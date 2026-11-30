@@ -176,6 +176,7 @@ async function pageRich(sha, page) {
 // ── library (home) ────────────────────────────────────────────────────────
 async function showHome() {
   S.sha = null; S.paper = null; S.exp = null; S.arr = null;
+  window.LoreShell?.focus?.now?.();   // L-Echo: no paper in front
   $("#app").classList.add("at-home");
   $("#home").hidden = false;
   shell.home(true);
@@ -379,6 +380,7 @@ async function openPaper(sha, page) {
     S.view = r.paper.view_mode === "flip" ? "flip" : "scroll"; S.fit = true; FL.spread = null; S.cur = Math.max(0, page - 1); $("#pageInput").value = "";
     markView();
     await Promise.all([loadAnnotations(), loadQuotes(), loadChat(), refreshExport()]);
+    window.LoreShell?.focus?.now?.();   // L-Echo: this paper is in front
     await buildView();
     refreshKb();
     readPaper(sha);
@@ -2863,6 +2865,12 @@ function readingExtras() {
 
 function wire() {
   mountShell();
+  // L-Echo has L-Reader's functions while this window is in front (lore_shell::focus, echo.rs): the
+  // paper, the page and the paragraph he is at; turns asked there are kept in this paper's 問這篇
+  window.LoreShell?.focus?.({
+    doc: () => (S.sha ? { doc: S.sha, title: S.paper?.title ?? "", state: { page: (S.cur ?? 0) + 1, ...(S.curPara ? { paragraph: S.curPara } : {}) } } : { doc: "", title: "", state: null }),
+    onTurn: () => { if (S.sha) loadChat().then(() => renderSide()).catch(() => {}); },
+  });
   buildBlocks();
   paintIcons();
   api("/api/models").then((m) => { S.models = m; renderSide(); }).catch(() => {});

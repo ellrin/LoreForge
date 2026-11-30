@@ -233,7 +233,8 @@ pub fn router(shared: Shared) -> Router {
     for (path, mime, body) in lore_shell::FILES {
         kit = kit.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *body) }));
     }
-    api.merge(kit).fallback_service(web)
+    // L-Echo follows the app in front (lore_shell::focus)
+    api.merge(kit).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf"))).fallback_service(web)
 }
 
 /// Bind 127.0.0.1 (`port`, else any free port) and register in ports.json as `ls`.
