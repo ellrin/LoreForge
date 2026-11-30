@@ -49,7 +49,7 @@ window.LoreEchoSel = (() => {
     const r = X.req;
     const where = [r.scope, r.source].find((x) => x && x.trim()) ?? "";
     const acts = h("div", { class: "sel-acts", role: "group", "aria-label": "對選取的文字" },
-      // the app in front has its own 解釋 · 翻譯 · 問 (focus.js): one row of them, not two
+      // the app in front has its own 解釋 · 翻譯 · 問 (infront.js): one row of them, not two
       (r.kind === "term" ? TERM : PASSAGE).filter(([id]) => !(r.readonly && id === "rewrite") && !(window.LoreEchoFocus?.talks(r.app) && ["explain", "translate", "ask"].includes(id))).map(([id, ic, label]) => {
         const b = h("button", { type: "button", class: "btn small", "data-act": id, onclick: () => act(id) }, h("span", { "data-icon": ic }), label);
         if (id === "translate") { b.append(h("span", { class: "caret", "data-icon": "chevron" })); b.setAttribute("aria-expanded", "false"); }
@@ -73,7 +73,7 @@ window.LoreEchoSel = (() => {
     window.LoreEchoFocus?.refresh();   // the app's functions that need a selection
   }
 
-  /** focus.js: the app in front changed; the buttons are drawn again (not while a rewrite is shown). */
+  /** infront.js: the app in front changed; the buttons are drawn again (not while a rewrite is shown). */
   function repaint() {
     if (!X.req || X.slot?.firstChild) return;
     X.watch?.disconnect(); X.watch = null;
@@ -218,7 +218,7 @@ window.LoreEchoSel = (() => {
     start: () => { if (!started) { started = true; poll(); } },
     take, escape, end: () => end(),
     active: () => !!X.req,
-    /** The app the shown selection came from (focus.js). */
+    /** The app the shown selection came from (infront.js). */
     app: () => X.req?.app ?? null,
     repaint,
     /** A rewrite is shown: the header's chip is the rewrite's model (app.js). */

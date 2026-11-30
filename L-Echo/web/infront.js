@@ -1,4 +1,5 @@
-// The Lore app in front and its functions (server: focus.rs, GET /api/focus/events).
+// The Lore app in front and its functions (server: focus.rs, GET /api/focus/events). This file is
+// infront.js because /focus.js is the shared reporter every other app loads (commons/ui/focus.js).
 // L-Echo has the functions of the Lore app he clicked last: the dialogue box shows that app's
 // name and document, and one button per function. They follow the app in front at once (the
 // server pushes every change), and go away when that app closes. L-Echo's own window never counts.
@@ -20,18 +21,22 @@ window.LoreEchoFocus = (() => {
   const selHere = () => !!F.cur && window.LoreEchoSel?.active() && window.LoreEchoSel.app?.() === F.cur.app;
   const usable = (f) => f.needs !== "selection" || selHere();
 
+  /** The app in front as the server says it (`{open, app, name, doc, title, functions}`). */
+  function apply(v) {
+    const next = v?.open ? v : null;
+    const key = next ? JSON.stringify([next.app, next.doc, next.title, next.functions]) : "";
+    if (key === F.key) return;
+    if (next?.app !== F.cur?.app || next?.doc !== F.cur?.doc) F.typedOn = true;   // another app or document: its typed function is on again
+    F.cur = next; F.key = key; F.pending = null;
+    paint();
+    window.LoreEchoSel?.repaint?.();   // its own buttons give way to the app's functions
+  }
+
+  /** Asked once, then pushed: every change arrives at once (the stream reconnects by itself). */
   function follow() {
+    api("GET", "/api/focus").then(apply).catch(() => {});
     const es = new EventSource("/api/focus/events");
-    es.addEventListener("focus", (e) => {
-      let v; try { v = JSON.parse(e.data); } catch { return; }
-      const next = v?.open ? v : null;
-      const key = next ? JSON.stringify([next.app, next.doc, next.title, next.functions]) : "";
-      if (key === F.key) return;
-      if (next?.app !== F.cur?.app || next?.doc !== F.cur?.doc) F.typedOn = true;   // another app or document: its typed function is on again
-      F.cur = next; F.key = key; F.pending = null;
-      paint();
-      window.LoreEchoSel?.repaint?.();   // its own buttons give way to the app's functions
-    });
+    es.addEventListener("focus", (e) => { try { apply(JSON.parse(e.data)); } catch { /* not ours */ } });
   }
 
   function paint() {

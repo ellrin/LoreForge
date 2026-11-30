@@ -24,7 +24,7 @@ const S = {
   line: null,          // the reply shown in the dialogue box (moves to the history on the next turn)
   busy: null,          // AbortController of the running reply
   turnSel: null,       // the selection the running turn is about (selected.js), kept for 「改用另一個」
-  turnApp: null,       // the function of the app in front the running turn belongs to (focus.js): { function, blank }
+  turnApp: null,       // the function of the app in front the running turn belongs to (infront.js): { function, blank }
   expanded: false,
   shell: null,
   models: { chat: "", polish: "", page: "", unrestricted: false, seen: [] },   // the model menu's choices
@@ -72,7 +72,7 @@ async function boot() {
   window.LoreEchoFind?.start();                  // 搜尋檔案 requests (find.js), after the first show
   window.LoreEchoSel?.start();                   // selected text from another app (selected.js)
   window.LoreEchoPage?.start();                  // a deck's page(s) from another app (page.js)
-  window.LoreEchoFocus?.start();                 // the Lore app in front and its functions (focus.js)
+  window.LoreEchoFocus?.start();                 // the Lore app in front and its functions (infront.js)
 }
 
 function mountShell() {
