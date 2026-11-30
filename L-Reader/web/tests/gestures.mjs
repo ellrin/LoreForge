@@ -28,6 +28,20 @@ const sw = await ev(`(() => { const b = document.querySelector("#selBar .sw"); c
 await mouse("mousePressed", sw.x, sw.y); await mouse("mouseReleased", sw.x, sw.y);
 await sleep(700);
 out.highlightsAfterOneClick = await ev(`document.querySelectorAll("#pages .hl").length`);
+// the text on a highlight selected again: the bar offers 移除螢光, one click removes it; ⌘Z brings it back
+{
+  await mouse("mousePressed", box.x + 4, box.y); await mouse("mouseMoved", box.x + box.w * 0.4, box.y); await mouse("mouseReleased", box.x + box.w * 0.4, box.y);
+  await sleep(400);
+  out.barOnHighlight = await ev(`[...document.querySelectorAll("#selBar button:not(.sw)")].map((b) => b.getAttribute("aria-label"))`);
+  const rb = await ev(`(() => { const b = document.querySelector('#selBar button[aria-label="移除螢光"]'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  if (rb) { await mouse("mousePressed", rb.x, rb.y); await mouse("mouseReleased", rb.x, rb.y); }
+  await sleep(600);
+  out.highlightsAfterBarRemove = await ev(`document.querySelectorAll("#pages .hl").length`);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", modifiers: 4, windowsVirtualKeyCode: 90 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", modifiers: 4, windowsVirtualKeyCode: 90 });
+  await sleep(600);
+  out.highlightsAfterUndoBarRemove = await ev(`document.querySelectorAll("#pages .hl").length`);
+}
 // 右鍵 on the highlight → 移除螢光; ⌘Z brings it back; then ⌘Z again takes the new one away
 {
   const hb = await ev(`(() => { const r = document.querySelector("#pages .hl").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);

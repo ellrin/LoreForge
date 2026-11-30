@@ -1299,10 +1299,20 @@ function sendToEcho(info) {
 
 // ── selection actions: the toolbar, the shortcuts and the context menu ────
 /** What can be done with a selection; `key` is its shortcut (digits = highlight colours). */
+/** The highlights and notes the selection lies on (their rectangles overlap, same page). */
+function hlsUnder(info) {
+  if (info.p.sha !== S.sha) return [];
+  const hit = (a, b) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]) > 0.002 && Math.min(a[3], b[3]) - Math.max(a[1], b[1]) > 0.002;
+  return S.annotations.filter((a) => a.kind !== "text" && a.page === info.p.page && (a.rects ?? []).some((r) => (info.rects ?? []).some((q) => hit(r, q))));
+}
+
 function selActions(info) {
   const colors = S.info?.colors ?? ["yellow", "green", "blue", "pink"];
+  const under = hlsUnder(info);
   return [
     ...colors.map((c, i) => ({ key: String(i + 1), color: c, label: `螢光（${COLOR_LABEL[c]}）`, run: () => addAnnotation(info, { kind: "highlight", color: c }) })),
+    // selected text that lies on a highlight: that highlight can be removed from here (0, or ⌘Z afterwards)
+    ...(under.length ? [{ key: "0", icon: "trash", label: "移除螢光", hint: "0", run: async () => { getSelection().removeAllRanges(); for (const a of under) await delAnnotation(a); } }] : []),
     { key: "n", icon: "pen", label: "加註記…", run: () => noteDialog(info) },
     { key: "c", icon: "copy", label: "複製", hint: "C", run: () => navigator.clipboard.writeText(info.text).then(() => toast("已複製"), () => document.execCommand("copy")) },
     { key: "t", icon: "languages", label: "翻譯", hint: "T", run: () => translate(info.text, info.context, info.box, info) },
@@ -1343,7 +1353,7 @@ function onSelKey(e) {
   if (!sel || sel.isCollapsed || !sel.anchorNode) return;
   if (!(sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode).closest?.(".page")) return;
   const k = e.key.toLowerCase();
-  if (!"1234ncataqk".includes(k)) return;
+  if (!"01234ncataqk".includes(k)) return;
   e.preventDefault();
   selectionInfo().then((info) => { if (!info) return; hideSelBar(); selActions(info).find((x) => x.key === k)?.run(); });
 }
@@ -1417,6 +1427,7 @@ async function onContextMenu(e) {
     item(pick("c")),
     h("hr"),
     h("div", { class: "swrow" }, h("span", { class: "swicon", "data-icon": "highlighter", title: "螢光" }), acts.filter((x) => x.color).map((x) => h("button", { type: "button", class: `sw c-${x.color}`, "aria-label": x.label, title: `${COLOR_LABEL[x.color]}色 (${x.key})`, onclick: () => { closeMenus(); x.run(); } }))),
+    ...(pick("0") ? [item(pick("0"))] : []),
     item(pick("n")),
     h("hr"),
     item(pick("t")), item(pick("a")), item(pick("q")), item(pick("k")),
@@ -2864,6 +2875,7 @@ function mountShell() {
       { group: "選取文字", label: "複製", keys: "C" },
       { group: "選取文字", label: "翻譯", keys: "T" },
       { group: "選取文字", label: "交給 L-Echo", keys: "A" },
+      { group: "選取文字", label: "移除螢光", keys: "0" },
       { group: "選取文字", label: "存成引用句", keys: "Q" },
       { group: "選取文字", label: "加入知識庫", keys: "K" },
       { group: "翻頁", label: "下一頁 · 上一頁", keys: "→ ← / PageDown PageUp" },
