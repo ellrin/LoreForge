@@ -2922,9 +2922,15 @@ function wire() {
       if (!S.sha) return { doc: "", title: "", state: null };
       const page = S.pages?.[S.cur]?.page ?? 1;
       const para = S.curPara && paraOf(S.curPara)?.page === page ? S.curPara : null;
-      return { doc: S.sha, title: S.paper?.title ?? "", state: { page, ...(para ? { paragraph: para } : {}) } };
+      // the text he last selected, with where it is on the page: a note L-Echo helps write lands on it
+      const i = echoSel?.info, anchor = i && i.p.sha === S.sha ? { page: i.p.page, quote: i.quote, rects: (i.rects ?? []).slice(0, 12) } : null;
+      return { doc: S.sha, title: S.paper?.title ?? "", state: { page, ...(para ? { paragraph: para } : {}), ...(anchor ? { anchor } : {}) } };
     },
-    onTurn: () => { if (S.sha) loadChat().then(() => renderSide()).catch(() => {}); },
+    onTurn: () => {
+      if (!S.sha) return;
+      // what was asked through L-Echo, and a note it helped write on a passage
+      Promise.all([loadChat(), loadAnnotations()]).then(() => { renderSide(); S.pages.filter((p) => p.rendered && p.sha === S.sha).forEach(drawHighlights); refreshExport(); }).catch(() => {});
+    },
     // L-Echo sits over the right panel, never over the pages
     area: () => ({ clear: $("#viewport"), room: $("#side") }),
   });

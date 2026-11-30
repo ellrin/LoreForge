@@ -15,3 +15,10 @@
   .fx-acts { gap: 4px; }
   .fx-acts .btn { padding: 0 6px; gap: 4px; }
 }
+
+/* a draft he confirms (做註記): the reply in a box he can change, in place of the line */
+.box.fx-drafting > .line { display: none; }
+.fx-draft { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 0; }
+.fx-draft-text { width: 100%; min-height: 96px; max-height: min(260px, 40vh); resize: vertical; font-size: 14px; line-height: 1.6; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); }
+.fx-draft-text:focus { outline: none; border-color: var(--accent-text); }
+.fx-draft-acts { display: flex; justify-content: flex-end; gap: 6px; }

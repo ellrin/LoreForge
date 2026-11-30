@@ -13,7 +13,7 @@
 "use strict";
 
 window.LoreEchoFocus = (() => {
-  const F = { cur: null, key: "", app: null, acts: null, typedOn: true, pending: null };
+  const F = { cur: null, key: "", app: null, acts: null, typedOn: true, pending: null, draft: null };
   const box = () => $("box");
   const fns = () => F.cur?.functions ?? [];
   const typed = () => fns().find((f) => f.kind === "talk" && f.typed) ?? null;
@@ -28,6 +28,7 @@ window.LoreEchoFocus = (() => {
     if (key === F.key) return;
     if (next?.app !== F.cur?.app || next?.doc !== F.cur?.doc) F.typedOn = true;   // another app or document: its typed function is on again
     F.cur = next; F.key = key; F.pending = null;
+    closeDraft();   // the server dropped it with the app that asked
     paint();
     window.LoreEchoSel?.repaint?.();   // its own buttons give way to the app's functions
   }
@@ -98,8 +99,48 @@ window.LoreEchoFocus = (() => {
     return t && F.typedOn ? { function: t.id, blank: false } : null;
   }
 
+  // ── a draft he confirms (a note for the paper): the reply in a box he can change ──
+  // The server keeps the draft until 存 (POST /api/focus/keep with his text, the app keeps it) or
+  // 不要 (/drop). Nothing is kept by itself; a new turn or another app in front drops it.
+  function draft(text, fn) {
+    closeDraft();
+    const f = fns().find((x) => x.id === fn);
+    const ta = h("textarea", { class: "fx-draft-text", rows: 5, "aria-label": f?.label ?? "草稿", spellcheck: "false" }, text);
+    const save = h("button", { type: "button", class: "btn small primary" }, h("span", { "data-icon": "check" }), "存成註記");
+    const no = h("button", { type: "button", class: "btn small" }, "不要");
+    const el = h("div", { class: "fx-draft" }, ta, h("div", { class: "fx-draft-acts" }, no, save));
+    save.addEventListener("click", async () => {
+      if (!ta.value.trim()) { ta.focus(); return; }
+      save.disabled = no.disabled = true;
+      try {
+        await api("POST", "/api/focus/keep", { answer: ta.value });
+        closeDraft();
+        LoreShell.toast("已存成註記");
+      } catch (e) {
+        save.disabled = no.disabled = false;
+        // 409: the draft is gone (another app came in front): nothing to try again
+        if (e.message.includes("沒有等你確認的草稿")) closeDraft();
+        LoreShell.toast(e.message, { err: true });
+      }
+    });
+    no.addEventListener("click", () => { api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); });
+    F.draft = el;
+    $("line").after(el);
+    box().classList.add("fx-drafting");
+    paintIcons(el);
+    ta.focus();
+  }
+  function closeDraft() {
+    F.draft?.remove(); F.draft = null;
+    box().classList.remove("fx-drafting");
+  }
+
   let started = false;
   return {
+    /** app.js: the finished reply of function `fn` is a draft to confirm. */
+    draft,
+    /** Esc (app.js): a draft is dropped first. */
+    escape: () => { if (!F.draft) return false; api("POST", "/api/focus/drop").catch(() => {}); closeDraft(); return true; },
     /** app.js, once boot() has opened or collapsed the window. */
     start: () => { if (!started) { started = true; follow(); } },
     take,

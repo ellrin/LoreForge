@@ -338,6 +338,7 @@ function wire() {
     if (window.LoreVoice?.escape()) return;      // speaking or listening: Esc stops that first
     if (window.LoreEchoPage?.escape()) return;   // 頁面修改: the larger picture, the wait, 再改, then page mode
     if (window.LoreEchoFind?.escape()) return;   // 搜尋檔案: Esc ends find mode
+    if (window.LoreEchoFocus?.escape()) return;  // a draft waiting to be kept: Esc drops it
     if (window.LoreEchoSel?.escape()) return;    // a selection: Esc closes its rewrite, then ends it
     if (window.LoreEchoActions?.escape()) return;   // a 功能列表 preview: closed when untouched, kept when edited
     if (!$("choices").hidden) { toggleChoices(false); $("text").focus(); }
@@ -422,6 +423,7 @@ async function send(engine) {
   S.chip.actual("");   // until this reply says which model answers, the prediction shows
   S.chip.busy(true);
   let reply = "", streamed = "";   // streamed: the deltas exactly (the spans of `say` count in it)
+  let draft = false;               // the reply is a draft the app keeps only when he confirms (infront.js)
   // 文字跟著聲音: the line shows as the voice says it (voice.js), else as it streams
   const follow = window.LoreVoice?.follow?.(speak, setLine) ?? null;
   try {
@@ -442,10 +444,10 @@ async function send(engine) {
       else if (ev === "start") { S.chip.actual(data.label); }
       else if (ev === "delta") { if (!reply) { clearTimeout(S.timers.wait); setState("speaking"); } reply += data.text; streamed += data.text; if (follow) follow.text(streamed); else setLine(reply, "pending"); }
       else if (ev === "say") follow?.say(data);
-      else if (ev === "done") { reply = data.text || reply; }
+      else if (ev === "done") { reply = data.text || reply; draft = !!data.draft; }
       else if (ev === "error") { follow?.all(); if (reply) keep(reply); failed(data.error); return; }
     }
-    if (reply.trim()) keep(reply, follow, streamed);
+    if (reply.trim()) { keep(reply, follow, streamed); if (draft) window.LoreEchoFocus?.draft(reply, S.turnApp?.function); }
     else { follow?.all(); failed("沒有收到回答"); }
   } catch (e) {
     if (ctrl.signal.aborted) return;
