@@ -1264,6 +1264,18 @@ function sectionAt(p, start) {
   return "";
 }
 
+/** A stuck point of a paragraph handed to L-Echo as if he had selected it there: the term (or
+ *  symbol, equation label) with its paragraph as the nearby text; L-Echo comes up. */
+async function handToEcho(text, para) {
+  S.curPara = para.id;
+  window.LoreShell?.focus?.now?.();
+  try {
+    const r = await fetch("/api/lore/selection", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ doc: S.sha, source: S.paper?.title ?? "PDF", text, prefix: "", suffix: "", context: (para.text ?? "").slice(0, 2400), scope: `第 ${para.page} 頁${para.section ? `：${para.section}` : ""}`, keep: [], readonly: true, launch: true }) });
+    if (!r.ok) toast((await r.json().catch(() => ({}))).error ?? "L-Echo 沒有回應");
+  } catch { toast("L-Echo 沒有回應"); }
+}
+
 /** What L-Echo gets for a selection (`selectionInfo()`); `readonly`: no rewrite comes back.
  *  Its 加入知識庫 comes back with `doc` and `scope`: the server reads the page from 「第 n 頁」 (`reading::scope_page`). */
 function echoPayload(info) {
@@ -1297,7 +1309,8 @@ function selActions(info) {
     { key: "n", icon: "pen", label: "加註記…", run: () => noteDialog(info) },
     { key: "c", icon: "copy", label: "複製", hint: "C", run: () => navigator.clipboard.writeText(info.text).then(() => toast("已複製"), () => document.execCommand("copy")) },
     { key: "t", icon: "languages", label: "翻譯", hint: "T", run: () => translate(info.text, info.context, info.box, info) },
-    { key: "a", icon: "chat", label: "問這篇", hint: "A", run: () => attach(info) },
+    // asking goes through L-Echo (it has L-Reader's functions while this window is in front)
+    { key: "a", icon: "send", label: "交給 L-Echo", hint: "A", run: () => sendToEcho(info) },
     { key: "q", icon: "excerpt", label: "存成引用句…", hint: "Q", run: () => quoteDialog(info) },
     { key: "k", icon: "cards", label: "加入知識庫…", hint: "K", run: () => addCardDialog({ title: info.text, sha: info.p.sha, page: info.p.page, context: info.context }) },
   ].map((x) => ({ hint: x.key === "n" ? "N" : undefined, ...x }));
@@ -1370,7 +1383,6 @@ async function onContextMenu(e) {
     item(pick("n")),
     h("hr"),
     item(pick("t")), item(pick("a")), item(pick("q")), item(pick("k")),
-    ...(window.LoreSelection ? [item({ icon: "send", label: "交給 L-Echo", run: () => sendToEcho(info) })] : []),
   );
   paintIcons(m);
   placeAt(m, e.clientX, e.clientY);
@@ -2167,7 +2179,7 @@ function chipMenu(p, kind, id, ev) {
   LoreShell.menu(btn, [
     { head: kind === "symbol" ? tex(label) : label },
     { icon: "eye", label: "看定義", run: () => showChipDef(kind, id, anchor) },
-    { icon: "chat", label: "問這篇", run: () => askClaude(p.id, { kind, id, label }) },
+    { icon: "send", label: "交給 L-Echo", run: () => handToEcho(label, p) },
     ...(kind === "equation" ? [{ icon: "spark", label: "動起來", run: () => animateEquation(id, p.text) }] : [{ icon: "cards", label: "加入知識庫…", run: () => addCardDialog({ title: kind === "symbol" ? "" : label, sha: S.sha, page: p.page, context: p.text.slice(0, 600) }) }]),
   ]);
 }
@@ -2249,7 +2261,7 @@ function parasPane() {
       chipBox, more,
       analysisBlock(a),
       h("div", { class: "para-acts" },
-        h("button", { type: "button", class: "btn small", onclick: () => askClaude(p.id, null) }, h("span", { "data-icon": "chat" }), "這段我卡住了"),
+        h("button", { type: "button", class: "btn small", onclick: () => handToEcho(p.text, p) }, h("span", { "data-icon": "send" }), "這段我卡住了"),
         p.understood
           ? h("button", { type: "button", class: "btn small ghost-muted", onclick: () => setUnderstood(p, false) }, "取消懂了")
           : h("button", { type: "button", class: "btn small", onclick: () => setUnderstood(p, true) }, h("span", { "data-icon": "check" }), "懂了"))));
@@ -2424,7 +2436,7 @@ const BLOCKS = [
   ["symbols", "符號", false],
   ["paras", "段落", false],
   ["quotes", "引用句", false],
-  ["chat", "問這篇", false],
+  ["chat", "問答紀錄", false],
 ];
 const blocks = {};
 function buildBlocks() {
@@ -2476,7 +2488,7 @@ function renderSide(which) {
     else if (id === "notes") body.replaceChildren(...notesPane());
     else if (id === "quotes") body.replaceChildren(...quotesPane());
     else {
-      body.replaceChildren(...chatPane(), composer());
+      body.replaceChildren(...chatPane());   // the record only: questions are asked in L-Echo
       const m = $(".msgs", body);
       if (m) m.scrollTop = m.scrollHeight;
     }
@@ -2562,7 +2574,7 @@ function chatPane() {
     : S.chatLocal ? h("button", { type: "button", class: "btn small", onclick: () => sendChat("local") }, "改用本機") : null;
   const err = S.chatError ? h("div", { class: "err-box" }, S.chatError, alt) : null;
   S.chatError = null;
-  return [head, h("div", { class: "msgs" }, msgs.length ? msgs : [h("p", { class: "empty" }, S.chatScope === "para" ? "這段還沒有對話" : "選取文字後按 A")]), err].filter(Boolean);
+  return [head, h("div", { class: "msgs" }, msgs.length ? msgs : [h("p", { class: "empty" }, S.chatScope === "para" ? "這段還沒有問答" : "還沒有問答")]), err].filter(Boolean);
 }
 
 /** Under an answer about a paragraph: write it back to the symbol table, keep it as
@@ -2864,7 +2876,7 @@ function mountShell() {
     },
     status: { onClick: () => saveNotes(statusAnchor()) },
     primary: [{ id: "actFind", icon: "search", label: "搜尋 ⌘F", run: openFind }],
-    ai: { id: "actAsk", icon: "spark", label: "問這篇", run: () => { setTab("chat"); setTimeout(() => $("#chatInput")?.focus(), 80); } },
+    ai: { id: "actAsk", icon: "spark", label: "問答紀錄", run: () => setTab("chat") },
     notation: () => openNotation(),
     export: [
       { icon: "save", label: "另存新檔（含筆記）…", run: () => saveNotes(null, { ask: false }) },
@@ -2880,10 +2892,9 @@ function mountShell() {
       { group: "選取文字", label: "加註記", keys: "N" },
       { group: "選取文字", label: "複製", keys: "C" },
       { group: "選取文字", label: "翻譯", keys: "T" },
-      { group: "選取文字", label: "問這篇", keys: "A" },
+      { group: "選取文字", label: "交給 L-Echo", keys: "A" },
       { group: "選取文字", label: "存成引用句", keys: "Q" },
       { group: "選取文字", label: "加入知識庫", keys: "K" },
-      { group: "問這篇", label: "送出", keys: "⌘↵" },
       { group: "翻頁", label: "下一頁 · 上一頁", keys: "→ ← / PageDown PageUp" },
       { group: "翻頁", label: "下一頁 · 上一頁", keys: "空白鍵 · ⇧空白鍵" },
       { group: "翻頁", label: "第一頁 · 最後一頁", keys: "Home · End" },

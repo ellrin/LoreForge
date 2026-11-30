@@ -58,7 +58,8 @@ LoreShell.focus.now();
 
 - L-Paper、L-Brain、L-Shelf 的專屬功能。
 - L-Reader 的翻譯方向（中→英、日文）：現在按「翻譯」是翻成繁體中文，其他方向要用打字說。
-- L-Reader 自己的翻譯小窗與 06 問這篇的輸入框還在，尚未改成走 L-Echo。
+- L-Reader 自己的翻譯小窗（T）還在，尚未改成走 L-Echo。06 那一格已改成「問答紀錄」，沒有自己的輸入框；選取後的 A、段落的「這段我卡住了」與卡住點選單都是交給 L-Echo。
+- L-Reader 裡舊的提問程式（`composer`、`sendChat`、`attach`、`askClaude`）已經沒有入口，還沒刪。
 - 翻譯、解釋、摘要的問答也存進 `chat.json`，之後問問題時會一起帶進先前的問答。
 - L-Brain、L-Shelf 的隔離伺服器還會找真的 L-Echo。
 - 真機上還沒驗證：多螢幕時的視窗座標、視窗到前景的事件在每個 App 都會觸發。
