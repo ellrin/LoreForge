@@ -234,7 +234,7 @@ pub fn engine_tasks() -> String {
 
 /// Reading aids that ask Claude first in `auto` (the local model only when Claude cannot run,
 /// or when the engine chip says 地).
-pub const CLOUD_FIRST: [&str; 2] = ["lr-classify-terms", "lr-paragraph"];
+pub const CLOUD_FIRST: [&str; 3] = ["lr-classify-terms", "lr-paragraph", "lr-notes"];
 /// Their Claude model in `auto`.
 pub const CLOUD_FIRST_REF: &str = "claude:haiku";
 

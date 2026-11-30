@@ -38,6 +38,14 @@ default = "claude:haiku"
 fallback = "local:current"
 max_tokens = 1500
 
+[task.lr-notes]
+label = "筆記濃縮"
+class = "tidy"
+needs = { context = 8000 }
+default = "claude:haiku"
+fallback = "local:current"
+max_tokens = 1500
+
 [task.lr-card]
 label = "知識卡摘要（上網查）"
 needs = { web = true }
