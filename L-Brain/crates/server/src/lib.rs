@@ -3,6 +3,7 @@
 //! L-Slide, JELearner, L-Deck's WKWebView with a `file://` / `null` origin)
 //! call it over CORS. L-Deck serves its desktop from a `deck://` scheme, so that origin is
 //! allowed too. `reminders` + `digest`: recall notifications and the daily e-mail (§4.5).
+//! `readnote`: 閱讀筆記 points and cards from them, `/api/readnote/{id}…` (routes in its module doc).
 
 pub mod api;
 pub mod batch;
@@ -13,6 +14,7 @@ pub mod hub;
 pub mod inbox;
 pub mod llm;
 pub mod notation;
+pub mod readnote;
 pub mod reminders;
 pub mod review;
 
@@ -148,7 +150,7 @@ fn router_with(shared: Shared, engines: lore_engines::Engines) -> Router {
     }
     // the shared equation tool (/plot/: a card's 動起來, the live view and simulation scenes); no model task here
     let plot = lore_plot::router(lore_plot::Plot::new(shared.home.clone()));
-    api::routes().merge(notation::routes()).merge(hub::routes(&shared)).merge(inbox::routes()).merge(figmake::routes()).with_state(shared).merge(lore_engines::router(engines)).merge(kit).merge(plot).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("kb", "L-Brain"))).fallback_service(web).layer(cors)
+    api::routes().merge(notation::routes()).merge(hub::routes(&shared)).merge(readnote::routes()).merge(inbox::routes()).merge(figmake::routes()).with_state(shared).merge(lore_engines::router(engines)).merge(kit).merge(plot).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("kb", "L-Brain"))).fallback_service(web).layer(cors)
 }
 
 /// Bind 127.0.0.1:`port` (0 = any free port), start the reminder scheduler and return the
