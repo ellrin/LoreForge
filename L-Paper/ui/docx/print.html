@@ -11,6 +11,10 @@
   @media print {
     html, body { background: #fff; }
     .toolbar, .ruler, header.app, nav { display: none !important; }
+    /* page after page, nothing after the last one (a trailing blank page otherwise) */
+    .superdoc__layers, .superdoc__document { margin: 0 !important; padding: 0 !important; }
+    .superdoc-page { margin: 0 !important; box-shadow: none !important; break-after: page; }
+    .superdoc-page:last-of-type { break-after: auto; }
   }
 </style>
 </head>

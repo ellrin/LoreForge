@@ -155,6 +155,8 @@
               selector: "#doc",
               documentMode: readOnly ? "viewing" : "editing",
               telemetry: { enabled: false },
+              // printing needs every page drawn; on screen only those near the view are (faster)
+              ...(o.print ? { layoutEngineOptions: { virtualization: { enabled: false } } } : {}),
               user: { name, email: name.replace(/\s+/g, "").toLowerCase() + "@localhost" },
               documents: [{ id: "doc", type: "docx", data: file }],
               onReady: () => resolve(),

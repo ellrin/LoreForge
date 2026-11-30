@@ -25,7 +25,8 @@
 // @typedef {Object} State    {bold, italic, underline: boolean, style: string, font: string, size: number, align: "left"|"center"|"right"|"justify", list: ""|"bullet"|"number"}
 //
 // engine.caps                              Caps
-// engine.load(bytes: Uint8Array, {readOnly?: boolean, user?: {name}}) → Promise<void>
+// engine.load(bytes: Uint8Array, {readOnly?: boolean, user?: {name}, print?: boolean}) → Promise<void>
+//                                               (print: every page drawn, for print.html)
 // engine.exportDocx() → Promise<Uint8Array>     the editor's whole package (never written to disk as is:
 //                                               the server carries the edits into the original, docx::patch)
 // engine.dirty() → boolean;  engine.markSaved()

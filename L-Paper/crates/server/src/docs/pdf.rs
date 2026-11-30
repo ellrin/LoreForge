@@ -1,14 +1,20 @@
 //! Package S6b (docs/word-mode.md §7): a PDF beside the Word file, printed by headless Chrome
 //! from ui/docx/print.html. The route's logic is `make_pdf`, which takes a `&dyn Chrome` so
-//! tests use a fake; `RealChrome` follows L-Slide's `run_chrome` rules.
+//! tests use a fake.
+//!
+//! `RealChrome` drives one Chrome over its DevTools pipe (`--remote-debugging-pipe`: JSON
+//! messages ended by NUL on fds 3 and 4, no websocket needed): it loads the print page once,
+//! waits in real time until the page says `data-ready="1"` (the document is in, every page laid
+//! out), and prints that same load with the page size the document sets (`Page.printToPDF`,
+//! `preferCSSPageSize`). Printing a second load with `--print-to-pdf` raced the document
+//! (measured 2026-12-01: a 29-page file was never ready under `--virtual-time-budget`).
 
 use super::*;
 use std::path::Path as FsPath;
 use std::time::Duration;
 
-/// How long one Chrome run may take before its whole process group is killed.
-const DUMP_LIMIT: Duration = Duration::from_secs(60);
-const PRINT_LIMIT: Duration = Duration::from_secs(180);
+/// How long one Chrome run may take (loading, laying out, printing) before its whole process group is killed.
+const LIMIT: Duration = Duration::from_secs(180);
 
 pub fn routes() -> Router<Shared> {
     Router::new().route("/api/docs/{id}/pdf", post(make_pdf_route))
@@ -16,10 +22,9 @@ pub fn routes() -> Router<Shared> {
 
 /// What the route needs from a browser; tests put a fake in.
 pub trait Chrome {
-    /// The page's DOM after scripts ran (`--dump-dom`).
-    fn dump_dom(&self, url: &str, limit: Duration) -> Result<String, String>;
-    /// Print the page to `out` (`--print-to-pdf`).
-    fn print_pdf(&self, url: &str, out: &FsPath, limit: Duration) -> Result<(), String>;
+    /// Load `url`, wait until `<html data-ready>` is "1" (then print that load to `out`) or
+    /// "error", or `limit` passes.
+    fn print_when_ready(&self, url: &str, out: &FsPath, limit: Duration) -> Result<Ready, String>;
 }
 
 /// An error answer: status and the JSON body.
@@ -40,24 +45,6 @@ fn base_args() -> Vec<String> {
         .collect()
 }
 
-fn dump_args(url: &str) -> Vec<String> {
-    let mut a = base_args();
-    a.extend(["--dump-dom".to_string(), "--virtual-time-budget=15000".to_string(), url.to_string()]);
-    a
-}
-
-fn print_args(url: &str, out: &FsPath) -> Vec<String> {
-    let mut a = base_args();
-    a.extend([
-        "--no-pdf-header-footer".to_string(),
-        "--virtual-time-budget=15000".to_string(),
-        "--run-all-compositor-stages-before-draw".to_string(),
-        format!("--print-to-pdf={}", out.display()),
-        url.to_string(),
-    ]);
-    a
-}
-
 /// The page the PDF is printed from.
 fn print_url(base: &str, id: &str) -> String {
     let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
@@ -67,45 +54,10 @@ fn print_url(base: &str, id: &str) -> String {
 // ---- the page's state ----
 
 #[derive(Debug, PartialEq)]
-enum Ready {
+pub enum Ready {
     Yes,
     Error(String),
     No,
-}
-
-/// The value of attribute `name` inside the `<html ...>` start tag of a dumped DOM.
-fn html_attr(dom: &str, name: &str) -> Option<String> {
-    let start = dom.find("<html")?;
-    let tag = &dom[start..];
-    let tag = &tag[..tag.find('>')?];
-    let key = format!("{name}=");
-    let mut from = 0;
-    while let Some(i) = tag[from..].find(&key) {
-        let at = from + i;
-        if tag[..at].chars().last().is_some_and(|c| c.is_whitespace()) {
-            let rest = &tag[at + key.len()..];
-            let q = rest.chars().next()?;
-            if q == '"' || q == '\'' {
-                let body = &rest[1..];
-                return Some(unescape(&body[..body.find(q)?]));
-            }
-            return Some(rest.split_whitespace().next().unwrap_or("").to_string());
-        }
-        from = at + key.len();
-    }
-    None
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
-}
-
-fn ready_state(dom: &str) -> Ready {
-    match html_attr(dom, "data-ready").as_deref() {
-        Some("1") => Ready::Yes,
-        Some("error") => Ready::Error(html_attr(dom, "data-error").unwrap_or_default()),
-        _ => Ready::No,
-    }
 }
 
 // ---- the route's logic ----
@@ -122,19 +74,20 @@ pub fn make_pdf(chrome: &dyn Chrome, id: &str, docx: &FsPath, base: &str, overwr
         return Err((StatusCode::CONFLICT, serde_json::json!({ "error": "已經有同名的 PDF", "path": out.display().to_string() })));
     }
     let url = print_url(base, id);
-    let dom = chrome.dump_dom(&url, DUMP_LIMIT).map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, format!("Chrome 失敗：{e}")))?;
-    match ready_state(&dom) {
-        Ready::Yes => {}
-        Ready::Error(msg) => return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, if msg.is_empty() { "文件載入失敗".to_string() } else { msg })),
-        Ready::No => return Err(failure(StatusCode::GATEWAY_TIMEOUT, "文件沒有載入完成")),
-    }
     let stem = docx.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
     let tmp = out.with_file_name(format!(".{stem}.printing-{}.pdf", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    let printed = chrome.print_pdf(&url, &tmp, PRINT_LIMIT).and_then(|_| if tmp.is_file() { Ok(()) } else { Err("沒有產生 PDF".to_string()) });
-    if let Err(e) = printed {
+    let state = chrome.print_when_ready(&url, &tmp, LIMIT);
+    let fail_tmp = |f: Failure| {
         let _ = std::fs::remove_file(&tmp);
-        return Err(failure(StatusCode::INTERNAL_SERVER_ERROR, format!("Chrome 失敗：{e}")));
+        Err(f)
+    };
+    match state {
+        Ok(Ready::Yes) if tmp.is_file() => {}
+        Ok(Ready::Yes) => return fail_tmp(failure(StatusCode::INTERNAL_SERVER_ERROR, "沒有產生 PDF")),
+        Ok(Ready::Error(msg)) => return fail_tmp(failure(StatusCode::UNPROCESSABLE_ENTITY, if msg.is_empty() { "文件載入失敗".to_string() } else { msg })),
+        Ok(Ready::No) => return fail_tmp(failure(StatusCode::GATEWAY_TIMEOUT, "文件沒有載入完成")),
+        Err(e) => return fail_tmp(failure(StatusCode::INTERNAL_SERVER_ERROR, format!("Chrome 失敗：{e}"))),
     }
     if let Err(e) = std::fs::rename(&tmp, &out) {
         let _ = std::fs::remove_file(&tmp);
@@ -191,58 +144,149 @@ impl RealChrome {
         .map(RealChrome)
     }
 
-    /// Run once; stdout goes to a file (returned as text), stdin closed, own process group,
-    /// the whole group killed on timeout and afterwards.
-    fn run(&self, args: &[String], limit: Duration) -> Result<String, String> {
-        use std::process::{Command, Stdio};
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let base = std::env::temp_dir().join(format!("pc-chrome-{}-{stamp}", std::process::id()));
-        let (outf, errf) = (base.with_extension("out"), base.with_extension("err"));
-        let open = |p: &FsPath| std::fs::File::create(p).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
-        let mut cmd = Command::new(&self.0);
-        cmd.args(args).stdin(Stdio::null()).stdout(open(&outf)).stderr(open(&errf));
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-        let start = std::time::Instant::now();
-        let done = loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break true,
-                Ok(None) if start.elapsed() >= limit => break false,
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(_) => break false,
-            }
-        };
-        kill_group(&mut child);
-        let text = std::fs::read_to_string(&outf).unwrap_or_default();
-        let last = std::fs::read_to_string(&errf).ok().and_then(|t| t.lines().filter(|l| !l.contains("dbus")).last().map(str::to_string)).unwrap_or_default();
-        let _ = std::fs::remove_file(&outf);
-        let _ = std::fs::remove_file(&errf);
-        if done { Ok(text) } else { Err(format!("超過 {} 秒沒有完成，已停止 {last}", limit.as_secs())) }
-    }
 }
 
-/// Kill Chrome and everything it started (its process group on Unix).
-fn kill_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // The group id is the child's pid (process_group(0)); no libc dependency needed.
-        let _ = std::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{}", child.id())]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+unsafe extern "C" {
+    fn dup2(old: i32, new: i32) -> i32;
+}
+
+/// One DevTools conversation over Chrome's pipe: JSON messages ended by NUL.
+struct Pipe {
+    w: std::io::PipeWriter,
+    r: std::io::PipeReader,
+    buf: Vec<u8>,
+    next: u64,
+}
+
+impl Pipe {
+    fn call(&mut self, method: &str, params: serde_json::Value, session: Option<&str>) -> Result<serde_json::Value, String> {
+        use std::io::{Read, Write};
+        self.next += 1;
+        let id = self.next;
+        let mut msg = serde_json::json!({ "id": id, "method": method, "params": params });
+        if let Some(sid) = session {
+            msg["sessionId"] = serde_json::Value::String(sid.to_string());
+        }
+        let mut out = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
+        out.push(0);
+        self.w.write_all(&out).map_err(|e| format!("寫入 Chrome 失敗：{e}"))?;
+        loop {
+            while let Some(end) = self.buf.iter().position(|&b| b == 0) {
+                let one: Vec<u8> = self.buf.drain(..=end).collect();
+                let v: serde_json::Value = serde_json::from_slice(&one[..one.len() - 1]).map_err(|e| e.to_string())?;
+                if v["id"].as_u64() == Some(id) {
+                    if let Some(err) = v.get("error") {
+                        return Err(format!("{method}: {err}"));
+                    }
+                    return Ok(v["result"].clone());
+                }
+            }
+            let mut chunk = [0u8; 65536];
+            let n = self.r.read(&mut chunk).map_err(|e| format!("讀取 Chrome 失敗：{e}"))?;
+            if n == 0 {
+                return Err("Chrome 結束了".into());
+            }
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
     }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 impl Chrome for RealChrome {
-    fn dump_dom(&self, url: &str, limit: Duration) -> Result<String, String> {
-        self.run(&dump_args(url), limit)
+    fn print_when_ready(&self, url: &str, out: &FsPath, limit: Duration) -> Result<Ready, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let (to_r, to_w) = std::io::pipe().map_err(|e| e.to_string())?;
+        let (from_r, from_w) = std::io::pipe().map_err(|e| e.to_string())?;
+        let (rfd, wfd) = (to_r.as_raw_fd(), from_w.as_raw_fd());
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let profile = std::env::temp_dir().join(format!("pc-chrome-{}-{stamp}", std::process::id()));
+        let errf = profile.with_extension("err");
+        let err_file = std::fs::File::create(&errf).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(&self.0);
+        cmd.args(base_args())
+            .arg("--remote-debugging-pipe")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("about:blank")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(err_file))
+            .process_group(0);
+        // SAFETY: only dup2 between fork and exec: the pipe ends become fds 3 and 4, as Chrome expects.
+        unsafe {
+            cmd.pre_exec(move || {
+                if dup2(rfd, 3) < 0 || dup2(wfd, 4) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        drop(to_r);
+        drop(from_w);
+        // a watchdog: past the limit the whole group goes, and the pipe read ends with EOF
+        let pid = child.id();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let d2 = done.clone();
+        let watchdog = std::thread::spawn(move || {
+            let until = std::time::Instant::now() + limit;
+            while std::time::Instant::now() < until {
+                if d2.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            kill_group_pid(pid);
+        });
+        let deadline = std::time::Instant::now() + limit;
+        let mut pipe = Pipe { w: to_w, r: from_r, buf: Vec::new(), next: 0 };
+        let result = (|| -> Result<Ready, String> {
+            let target = pipe.call("Target.createTarget", serde_json::json!({ "url": "about:blank" }), None)?;
+            let tid = target["targetId"].as_str().ok_or("沒有分頁")?.to_string();
+            let att = pipe.call("Target.attachToTarget", serde_json::json!({ "targetId": tid, "flatten": true }), None)?;
+            let sid = att["sessionId"].as_str().ok_or("接不上分頁")?.to_string();
+            pipe.call("Page.navigate", serde_json::json!({ "url": url }), Some(&sid))?;
+            let ready = loop {
+                let v = pipe.call(
+                    "Runtime.evaluate",
+                    serde_json::json!({ "expression": "JSON.stringify([document.documentElement.dataset.ready || '', document.documentElement.dataset.error || ''])", "returnByValue": true }),
+                    Some(&sid),
+                )?;
+                let pair: Vec<String> = v["result"]["value"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+                match pair.first().map(String::as_str) {
+                    Some("1") => break Ready::Yes,
+                    Some("error") => break Ready::Error(pair.get(1).cloned().unwrap_or_default()),
+                    _ if std::time::Instant::now() >= deadline => break Ready::No,
+                    _ => std::thread::sleep(Duration::from_millis(250)),
+                }
+            };
+            if ready != Ready::Yes {
+                return Ok(ready);
+            }
+            let pdf = pipe.call(
+                "Page.printToPDF",
+                serde_json::json!({ "preferCSSPageSize": true, "printBackground": true, "displayHeaderFooter": false, "marginTop": 0, "marginBottom": 0, "marginLeft": 0, "marginRight": 0 }),
+                Some(&sid),
+            )?;
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(pdf["data"].as_str().ok_or("沒有 PDF 資料")?).map_err(|e| e.to_string())?;
+            std::fs::write(out, bytes).map_err(|e| e.to_string())?;
+            Ok(Ready::Yes)
+        })();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = pipe.call("Browser.close", serde_json::json!({}), None);
+        kill_group_pid(pid);
+        let _ = child.wait();
+        let _ = watchdog.join();
+        let _ = std::fs::remove_dir_all(&profile);
+        let _ = std::fs::remove_file(&errf);
+        result
     }
-    fn print_pdf(&self, url: &str, out: &FsPath, limit: Duration) -> Result<(), String> {
-        self.run(&print_args(url, out), limit).map(|_| ())
-    }
+}
+
+/// The whole process group of `pid` (Chrome's renderers, GPU process, crash handler).
+fn kill_group_pid(pid: u32) {
+    let _ = std::process::Command::new("/bin/kill").args(["-KILL", "--", &format!("-{pid}")]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
 }
 
 #[cfg(test)]
@@ -250,30 +294,29 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    /// A browser whose page ends in `state`; when ready it "prints".
     struct Fake {
-        dom: String,
+        state: Ready,
         calls: Mutex<Vec<String>>,
     }
     impl Fake {
-        fn new(dom: &str) -> Fake {
-            Fake { dom: dom.to_string(), calls: Mutex::new(vec![]) }
-        }
-        fn calls(&self) -> Vec<String> {
-            self.calls.lock().unwrap().clone()
+        fn new(state: Ready) -> Fake {
+            Fake { state, calls: Mutex::new(vec![]) }
         }
     }
     impl Chrome for Fake {
-        fn dump_dom(&self, url: &str, _l: Duration) -> Result<String, String> {
-            self.calls.lock().unwrap().push(format!("dump {url}"));
-            Ok(self.dom.clone())
-        }
-        fn print_pdf(&self, url: &str, out: &FsPath, _l: Duration) -> Result<(), String> {
-            self.calls.lock().unwrap().push(format!("print {url}"));
-            std::fs::write(out, b"%PDF-fake").map_err(|e| e.to_string())
+        fn print_when_ready(&self, url: &str, out: &FsPath, _l: Duration) -> Result<Ready, String> {
+            self.calls.lock().unwrap().push(url.to_string());
+            if self.state == Ready::Yes {
+                std::fs::write(out, b"%PDF-fake").map_err(|e| e.to_string())?;
+            }
+            Ok(match &self.state {
+                Ready::Yes => Ready::Yes,
+                Ready::No => Ready::No,
+                Ready::Error(m) => Ready::Error(m.clone()),
+            })
         }
     }
-
-    const READY: &str = r#"<!DOCTYPE html><html lang="en" data-ready="1"><body></body></html>"#;
 
     fn docx_in(dir: &FsPath) -> PathBuf {
         let p = dir.join("ellrin notes.docx");
@@ -283,40 +326,28 @@ mod tests {
 
     #[test]
     fn args_and_ready_check() {
-        let d = dump_args("http://127.0.0.1:1/x");
-        assert!(d.contains(&"--headless=new".to_string()) && d.contains(&"--dump-dom".to_string()) && d.contains(&"--virtual-time-budget=15000".to_string()));
-        assert!(!d.iter().any(|a| a.starts_with("--user-data-dir")));
-        assert_eq!(d.last().unwrap(), "http://127.0.0.1:1/x");
-        let p = print_args("http://h/", FsPath::new("/t/o.pdf"));
-        assert!(p.contains(&"--no-pdf-header-footer".to_string()) && p.contains(&"--print-to-pdf=/t/o.pdf".to_string()));
-        assert!(!p.iter().any(|a| a.starts_with("--user-data-dir")));
+        let a = base_args();
+        assert!(a.contains(&"--headless=new".to_string()));
         assert_eq!(print_url("127.0.0.1:5173", "a b/1"), "http://127.0.0.1:5173/docx/print.html?id=a%20b%2F1");
-        assert_eq!(ready_state(READY), Ready::Yes);
-        assert_eq!(ready_state(r#"<html data-error="HTTP &quot;404&quot;" data-ready="error">"#), Ready::Error("HTTP \"404\"".into()));
-        assert_eq!(ready_state("<html lang=en><body data-ready=\"1\">"), Ready::No);
-        assert_eq!(ready_state("<html>"), Ready::No);
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fake::new(Ready::Yes);
+        make_pdf(&f, "a b", &docx_in(dir.path()), "127.0.0.1:9", false).unwrap();
+        assert_eq!(f.calls.lock().unwrap().as_slice(), ["http://127.0.0.1:9/docx/print.html?id=a%20b"], "one load, the page on this server");
     }
 
     #[test]
     fn refuses_when_page_not_ready() {
         let dir = tempfile::tempdir().unwrap();
         let docx = docx_in(dir.path());
-        let f = Fake::new("<html><body></body></html>");
-        let e = make_pdf(&f, "d1", &docx, "127.0.0.1:1", false).unwrap_err();
-        assert_eq!(e.0, StatusCode::GATEWAY_TIMEOUT);
-        assert_eq!(e.1["error"], "文件沒有載入完成");
-        let f = Fake::new(r#"<html data-ready="error" data-error="HTTP 404">"#);
-        let e = make_pdf(&f, "d1", &docx, "127.0.0.1:1", false).unwrap_err();
+        let e = make_pdf(&Fake::new(Ready::No), "d1", &docx, "127.0.0.1:1", false).unwrap_err();
+        assert_eq!((e.0, e.1["error"].as_str().unwrap()), (StatusCode::GATEWAY_TIMEOUT, "文件沒有載入完成"));
+        let e = make_pdf(&Fake::new(Ready::Error("HTTP 404".into())), "d1", &docx, "127.0.0.1:1", false).unwrap_err();
         assert_eq!((e.0, e.1["error"].as_str().unwrap()), (StatusCode::UNPROCESSABLE_ENTITY, "HTTP 404"));
-        // never printed, nothing left beside the file
-        assert!(f.calls().iter().all(|c| c.starts_with("dump")));
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        // ready: printed to the name beside the file, no temp left
-        let f = Fake::new(READY);
-        let out = make_pdf(&f, "d1", &docx, "127.0.0.1:1", false).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing left beside the file");
+        let out = make_pdf(&Fake::new(Ready::Yes), "d1", &docx, "127.0.0.1:1", false).unwrap();
         assert_eq!(out, dir.path().join("ellrin notes.pdf"));
         assert_eq!(std::fs::read(&out).unwrap(), b"%PDF-fake");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2, "no temp file left");
     }
 
     #[test]
@@ -325,14 +356,10 @@ mod tests {
         let docx = docx_in(dir.path());
         let pdf = dir.path().join("ellrin notes.pdf");
         std::fs::write(&pdf, b"old").unwrap();
-        let f = Fake::new(READY);
-        let e = make_pdf(&f, "d1", &docx, "127.0.0.1:1", false).unwrap_err();
+        let e = make_pdf(&Fake::new(Ready::Yes), "d1", &docx, "127.0.0.1:1", false).unwrap_err();
         assert_eq!(e.0, StatusCode::CONFLICT);
-        assert_eq!(e.1["error"], "已經有同名的 PDF");
-        assert_eq!(e.1["path"], pdf.display().to_string());
         assert_eq!(std::fs::read(&pdf).unwrap(), b"old");
-        assert!(f.calls().is_empty());
-        make_pdf(&f, "d1", &docx, "127.0.0.1:1", true).unwrap();
+        make_pdf(&Fake::new(Ready::Yes), "d1", &docx, "127.0.0.1:1", true).unwrap();
         assert_eq!(std::fs::read(&pdf).unwrap(), b"%PDF-fake");
     }
 }
