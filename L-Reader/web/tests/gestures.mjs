@@ -28,6 +28,23 @@ const sw = await ev(`(() => { const b = document.querySelector("#selBar .sw"); c
 await mouse("mousePressed", sw.x, sw.y); await mouse("mouseReleased", sw.x, sw.y);
 await sleep(700);
 out.highlightsAfterOneClick = await ev(`document.querySelectorAll("#pages .hl").length`);
+// 右鍵 on the highlight → 移除螢光; ⌘Z brings it back; then ⌘Z again takes the new one away
+{
+  const hb = await ev(`(() => { const r = document.querySelector("#pages .hl").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await ev(`getSelection().removeAllRanges()`);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: hb.x, y: hb.y, button: "right", buttons: 2, clickCount: 1 });
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: hb.x, y: hb.y, button: "right", buttons: 0, clickCount: 1 });
+  await sleep(300);
+  out.menuOnHighlight = await ev(`[...document.querySelectorAll("#ctxMenu [role=menuitem]")].map((b) => b.textContent)`);
+  const rm = await ev(`(() => { const b = [...document.querySelectorAll("#ctxMenu [role=menuitem]")].find((b) => b.textContent.includes("移除")); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await mouse("mousePressed", rm.x, rm.y); await mouse("mouseReleased", rm.x, rm.y);
+  await sleep(600);
+  out.highlightsAfterRemove = await ev(`document.querySelectorAll("#pages .hl").length`);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", modifiers: 4, windowsVirtualKeyCode: 90 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", modifiers: 4, windowsVirtualKeyCode: 90 });
+  await sleep(600);
+  out.highlightsAfterUndoRemove = await ev(`document.querySelectorAll("#pages .hl").length`);
+}
 await send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", modifiers: 4, windowsVirtualKeyCode: 90 });
 await send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", modifiers: 4, windowsVirtualKeyCode: 90 });
 await sleep(700);

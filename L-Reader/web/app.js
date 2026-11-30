@@ -1357,6 +1357,41 @@ function placeAt(el, x, y) {
   el.style.top = `${y + hh + 8 > innerHeight ? Math.max(8, y - hh) : y}px`;
 }
 
+/** The highlight or note under the pointer on a page (its rectangles are page fractions), or null. */
+function hlAt(e) {
+  const el = e.target.closest?.(".page");
+  const p = el && S.pages.find((x) => x.el === el);
+  if (!p || p.sha !== S.sha) return null;
+  const r = el.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+  return S.annotations.find((a) => a.kind !== "text" && a.page === p.page && (a.rects ?? []).some((q) => x >= q[0] && x <= q[2] && y >= q[1] && y <= q[3])) ?? null;
+}
+
+/** 右鍵 on an existing highlight: another colour, its note, or remove it (⌘Z brings it back). */
+function hlMenu(a, x, y) {
+  const m = $("#ctxMenu");
+  const colors = S.info?.colors ?? ["yellow", "green", "blue", "pink"];
+  const recolor = async (c) => {
+    if (c === a.color) return;
+    try {
+      const before = { color: a.color };
+      const out = await api(`/api/papers/${S.sha}/annotations/${a.id}`, { method: "PUT", body: { color: c } });
+      Object.assign(a, out.annotation);
+      window.LRNotes?.record({ type: "edit", a, before });
+      S.pages.filter((p) => p.rendered && p.sha === S.sha && p.page === a.page).forEach(drawHighlights);
+      renderSide(); refreshExport();
+    } catch (err) { fail(err); }
+  };
+  const row = (icon, label, run) => h("button", { type: "button", role: "menuitem", onclick: () => { closeMenus(); run(); } }, h("span", { "data-icon": icon }), label);
+  m.replaceChildren(
+    h("div", { class: "swrow" }, h("span", { class: "swicon", "data-icon": "highlighter", title: "螢光" }), colors.map((c) => h("button", { type: "button", class: `sw c-${c}`, "aria-label": `螢光（${COLOR_LABEL[c]}）`, "aria-pressed": String(c === a.color), title: `${COLOR_LABEL[c]}色`, onclick: () => { closeMenus(); recolor(c); } }))),
+    h("hr"),
+    row("pen", a.note ? "改註記…" : "加註記…", () => editNote(a)),
+    row("trash", a.kind === "note" && !(a.rects ?? []).length ? "移除註記" : "移除螢光", () => delAnnotation(a)));
+  paintIcons(m);
+  placeAt(m, x, y);
+}
+
 async function onContextMenu(e) {
   if (!e.target.closest(".page")) return;
   const mk = e.target.closest?.(".mk[data-t^=n]");
@@ -1364,6 +1399,11 @@ async function onContextMenu(e) {
     const n = S.nouns?.entries[+mk.dataset.t.slice(1)];
     if (n) { e.preventDefault(); nounMenu(n, e.clientX, e.clientY); }
     return;
+  }
+  // nothing selected, the pointer on a highlight: that highlight's own menu
+  if (getSelection().isCollapsed) {
+    const a = hlAt(e);
+    if (a) { e.preventDefault(); $("#selBar").hidden = true; hlMenu(a, e.clientX, e.clientY); return; }
   }
   const info = await selectionInfo();
   if (!info) return;
