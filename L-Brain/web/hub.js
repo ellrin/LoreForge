@@ -61,7 +61,8 @@ const Hub = (() => {
     const cur = S.fam?.id;
     ol.replaceChildren(...S.stats.families.filter((f) => f.app !== "kb").map((f) =>
       el("li", {}, el("button", { type: "button", "aria-current": f.id === cur ? "page" : null, onclick: () => { location.hash = famHash(f); } },
-        el("span", {}, f.label), el("span", { class: "count" }, f.count || "")))));
+        el("span", {}, f.label), el("span", { class: "count" }, f.count || "")))),
+      el("li", {}, el("button", { type: "button", class: "h-newsrc", "aria-current": S.view === "source" ? "page" : null, onclick: () => { location.hash = "#/hub/source"; } }, "＋ 外部來源")));
   }
 
   // ── the cover ──
@@ -92,8 +93,8 @@ const Hub = (() => {
     const row = (f, i) => el("tr", { class: "r", onclick: () => { location.hash = famHash(f); } },
       el("td", { class: "nm" }, el("i", { style: `background:${colour(i)}` }), f.label),
       el("td", { class: "n" }, fmt(f.count)),
-      el("td", {}, el("div", { class: "sb", style: `width:${Math.max((f.count / big) * 100, 1.5)}%;background:${colour(i)}`, "data-tip": total ? `${Math.round((f.count / total) * 100)}%` : null }),
-        el("div", { class: "sub" }, (f.parts ?? []).filter((p) => p.count).map((p) => `${p.label} ${fmt(p.count)}`).join(" · "))),
+      el("td", { class: "c3" }, el("div", { class: "sb", style: `width:${Math.max((f.count / big) * 100, 1.5)}%;background:${colour(i)}`, "data-tip": total ? `${Math.round((f.count / total) * 100)}%` : null }),
+        ((t) => el("div", { class: "sub", "data-tip": t || null }, t))((f.parts ?? []).filter((p) => p.count).map((p) => `${p.label} ${fmt(p.count)}`).join(" · "))),
       el("td", {}, spark(f, i)),
       el("td", { class: "use num" }, f.used_30d ? fmt(f.used_30d) : "—"),
       el("td", { class: `gap ${f.gap ? "" : "ok"}`, title: f.gap || null }, f.gap || "—"));
@@ -109,7 +110,7 @@ const Hub = (() => {
           el("a", { class: "h-box h-stat", href: "#/review" }, el("div", { class: "h-cap" }, "卡到期"), el("b", {}, S.cards.due ?? 0), el("span", {}, "張")))),
       el("div", { class: "h-col" }, el("div", { class: "h-box", style: "padding:16px 18px 6px" },
         el("table", { class: "h-table" },
-          el("tr", {}, el("th", {}, "類別"), el("th", { style: "text-align:right;padding-right:22px" }, "數量"), el("th", {}, "佔比與細項"),
+          el("tr", {}, el("th", {}, "類別"), el("th", { style: "text-align:right;padding-right:22px" }, "數量"), el("th", { class: "c3" }, "佔比與細項"),
             el("th", {}, "新增", marks.length ? el("span", { class: "h-ym" }, marks.length > 1 ? `${marks[0][1]} – ${marks.at(-1)[1]}` : marks[0][1]) : null),
             el("th", { style: "text-align:right" }, "30 天用到"), el("th", { style: "text-align:right;padding-right:6px" }, "缺口")),
           fams.map(row))), sourcesBox(sources)));
@@ -724,24 +725,82 @@ const Hub = (() => {
       wt.length ? [el("div", { class: "h-wh" }, "排隊中", el("small", {}, wt.length)), wt.slice(0, 20).map((e) => el("div", { class: "h-done" }, el("span", {}, e.text)))] : null);
   }
 
-  // ── ＋ 來源: an outside application's knowledge, by a file in the fixed format ──
+  // ── 外部來源 (docs/brain-hub.md §9): the cover lists them; the left column's ＋ opens the page that adds one ──
   function sourcesBox(sources) {
-    const out = el("div", { class: "h-srcout" });
-    const own = el("input", { type: "checkbox" });
+    if (!(sources ?? []).length) return null;
+    return el("a", { class: "h-box h-src", href: "#/hub/source" }, el("div", { class: "h-cap" }, "外部來源"),
+      sources.map((s) => el("div", { class: "h-srow" }, el("span", {}, s.name), el("span", { class: "d" }, s.sets.map((x) => `${catLabel(x.category)} ${x.count}${x.aligned ? "" : "（獨立）"}`).join(" · ")))));
+  }
+  /** The page behind ＋ 外部來源: who it is from, where it goes (into one of the categories, or a set of its own), the file. */
+  async function sourcePage() {
+    const sources = await api("GET", "/api/hub/sources").catch(() => []);
+    const fams = S.stats.families.filter((f) => f.app !== "kb" && !f.independent);
+    const T = { own: false, kind: "align", file: null, items: null };
+    const name = el("input", { placeholder: "應用程式的名字", "aria-label": "應用程式的名字", maxlength: 60, oninput: () => sync() });
+    const own = el("input", { type: "checkbox", onchange: () => { T.own = own.checked; if (T.own) T.kind = "align"; sync(); } });
+    const category = el("select", { "aria-label": "類別", onchange: () => sync() }, fams.map((f) => {
+      const cs = f.categories.map(cat).filter(Boolean);
+      return cs.length === 1 ? el("option", { value: cs[0].id }, f.label) : el("optgroup", { label: f.label }, cs.map((c) => el("option", { value: c.id }, c.label)));
+    }));
+    const setName = el("input", { placeholder: "這一組的名字", "aria-label": "這一組的名字", maxlength: 60, oninput: () => sync() });
+    const format = el("select", { "aria-label": "格式", onchange: () => sync() }, (S.meta?.formats ?? []).map((f) => el("option", { value: f.id, selected: f.id === "note" }, f.label)));
+    const seg = el("div", { class: "seg" }, [["align", "併入既有類別"], ["independent", "獨立一組"]].map(([k, t]) => el("button", { type: "button", "data-k": k, onclick: () => { T.kind = k; sync(); } }, t)));
+    const fileName = el("span", { class: "fn" });
     const file = el("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async (e) => {
       const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+      T.file = null; T.items = null;
       try {
-        const r = await fetch(`/api/hub/import${own.checked ? "?own=1" : ""}`, { method: "POST", headers: { "content-type": "application/json" }, body: await f.text() });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error ?? `${r.status}`);
-        out.replaceChildren(el("div", {}, `新增 ${j.added} · 取代 ${j.replaced} · 移除 ${j.removed}`), (j.problems ?? []).slice(0, 8).map((p) => el("div", { class: "bad" }, `${p.at}：${p.message}`)), (j.problems ?? []).length > 8 ? el("div", { class: "bad" }, `還有 ${j.problems.length - 8} 筆不符合`) : null);
-        S.meta = null; S.allDirty = true; await Promise.all([loadStats(), loadMeta()]);
-        S.root.querySelector(".h-cover")?.replaceWith(cover(await api("GET", "/api/hub/sources").catch(() => [])));
-      } catch (err) { out.replaceChildren(el("div", { class: "bad" }, err.message)); }
+        const j = JSON.parse(await f.text());
+        const items = Array.isArray(j) ? j : j?.items;
+        if (!Array.isArray(items)) throw new Error("檔案裡沒有 items");
+        T.file = f.name; T.items = items;
+        // a whole file says who and where itself: it fills what is still empty
+        if (!Array.isArray(j)) {
+          if (!name.value.trim() && typeof j.source === "string") name.value = j.source;
+          if (j.target?.kind === "independent" && !setName.value.trim()) { T.kind = "independent"; setName.value = j.target.name ?? ""; if (j.target.format) format.value = j.target.format; }
+          else if (j.target?.kind === "align" && cat(j.target.category)) { T.kind = "align"; category.value = j.target.category; }
+        }
+        out.replaceChildren();
+      } catch (err) { out.replaceChildren(el("div", { class: "bad" }, err instanceof SyntaxError ? "不是 JSON 檔" : err.message)); }
+      sync();
     } });
-    return el("div", { class: "h-box h-src" }, el("div", { class: "h-cap" }, "外部來源"),
-      (sources ?? []).map((s) => el("div", { class: "h-srow" }, el("span", {}, s.name), el("span", { class: "d" }, s.sets.map((x) => `${catLabel(x.category)} ${x.count}${x.aligned ? "" : "（獨立）"}`).join(" · ")))),
-      el("div", { class: "h-srow add" }, el("button", { type: "button", class: "h-plus", onclick: () => file.click() }, "＋ 來源"), el("label", { class: "own" }, own, "這是我自己的檔案"), file), out);
+    const out = el("div", { class: "h-srcout" });
+    const how = el("pre", { class: "h-how" });
+    const go = el("button", { type: "submit", class: "btn primary" }, "加入");
+    const target = () => (T.kind === "independent" ? { kind: "independent", name: setName.value.trim(), format: format.value } : { kind: "align", category: category.value });
+    const fmtOf = () => fdef(T.kind === "independent" ? format.value : cat(category.value)?.format);
+    function sync() {
+      name.disabled = T.own;
+      for (const b of seg.children) { b.setAttribute("aria-pressed", String(b.dataset.k === T.kind)); b.disabled = T.own && b.dataset.k === "independent"; }
+      category.hidden = T.kind !== "align"; indep.hidden = T.kind !== "independent";
+      fileName.textContent = T.file ? `${T.file} · ${T.items.length} 條` : "";
+      go.disabled = !(T.items && (T.own || name.value.trim()) && (T.kind === "align" ? category.value : setName.value.trim()));
+      // what the application has to write, for the place chosen
+      const fields = Object.fromEntries((fmtOf()?.fields ?? []).map((x) => [x.name, x.kind === "choice" ? x.choices.join(" | ") : `${x.label}${x.required ? "（必填）" : ""}`]));
+      how.textContent = JSON.stringify({ lore_know: 1, source: T.own ? "" : name.value.trim(), target: target(), items: [{ id: "", title: "名稱", fields, tags: {}, triggers: [] }] }, null, 2);
+    }
+    const indep = el("div", { class: "row" }, setName, format);
+    const form = el("form", { class: "h-box h-addsrc", onsubmit: async (e) => {
+      e.preventDefault(); if (go.disabled) return;
+      go.disabled = true;
+      try {
+        const r = await api("POST", `/api/hub/import${T.own ? "?own=1" : ""}`, { lore_know: 1, source: T.own ? "" : name.value.trim(), target: target(), items: T.items });
+        S.meta = null; S.allDirty = true; await Promise.all([loadStats(), loadMeta()]);
+        const fam = S.stats.families.find((f) => (f.categories ?? []).includes(r.category) || f.id === r.category);
+        out.replaceChildren(el("div", {}, `新增 ${r.added} · 取代 ${r.replaced} · 移除 ${r.removed}`, fam ? el("a", { class: "open", href: famHash(fam) }, `打開${fam.label}`) : null,
+          (r.problems ?? []).slice(0, 8).map((p) => el("div", { class: "bad" }, `${p.at}：${p.message}`)), (r.problems ?? []).length > 8 ? el("div", { class: "bad" }, `還有 ${r.problems.length - 8} 筆不符合`) : null));
+        T.file = null; T.items = null; sync();
+      } catch (err) { out.replaceChildren(el("div", { class: "bad" }, err.message)); sync(); }
+    } },
+      el("div", { class: "h-cap" }, "加入外部來源"),
+      el("div", { class: "f" }, el("div", { class: "l" }, "來自"), el("div", { class: "c" }, name, el("label", { class: "own" }, own, "這是我自己的檔案"))),
+      el("div", { class: "f" }, el("div", { class: "l" }, "放進"), el("div", { class: "c" }, seg, category, indep)),
+      el("div", { class: "f" }, el("div", { class: "l" }, "資料"), el("div", { class: "c" }, el("div", { class: "row" }, el("button", { type: "button", class: "h-plus", onclick: () => file.click() }, "選擇檔案"), fileName, file),
+        el("details", {}, el("summary", {}, "檔案寫法"), how, el("button", { type: "button", class: "h-plus", onclick: () => navigator.clipboard?.writeText(how.textContent).then(() => S.host.toast?.("已複製")) }, "複製")))),
+      el("div", { class: "f" }, el("div", { class: "l" }), el("div", { class: "c" }, go, out)));
+    sync();
+    return el("div", { class: "h-srcpage" }, form,
+      sources.length ? el("div", { class: "h-box h-src" }, el("div", { class: "h-cap" }, "已加入"), sources.map((s) => el("div", { class: "h-srow" }, el("span", {}, s.name), el("span", { class: "d" }, s.sets.map((x) => `${catLabel(x.category)} ${x.count}${x.aligned ? "" : "（獨立）"}`).join(" · "))))) : null);
   }
 
   /** Draw the hub for `arg` (undefined: the cover; a family id: its page). */
@@ -749,7 +808,8 @@ const Hub = (() => {
     S.root = root;
     try {
       await Promise.all([loadStats(), loadMeta()]);
-      S.view = arg === "inbox" ? "inbox" : arg === "proposals" ? "proposals" : arg === "review" ? "review" : "page";
+      S.view = arg === "inbox" ? "inbox" : arg === "proposals" ? "proposals" : arg === "review" ? "review" : arg === "source" ? "source" : "page";
+      if (arg === "source") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await sourcePage())); return; }
       if (arg === "review") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await review())); return; }
       if (arg === "inbox") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await inbox())); return; }
       if (arg === "proposals") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await proposals())); return; }
