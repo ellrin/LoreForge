@@ -18,7 +18,18 @@ const CONTEXT_CUT: usize = 1500;
 /// Longest page material of a summary (characters).
 const PAGE_CUT: usize = 6000;
 
-const ASK_EXTRA: &str = "用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。";
+const ASK_EXTRA: &str = "用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。\
+你不能自己存檔、寫註記或改動論文，也不要說你已經存了或記下了什麼；作者要把內容留下來時，告訴他按「做註記」。";
+
+/// He asked in words for a note to be kept (「幫我做個註記」「把這段記下來」): a typed or spoken
+/// sentence goes to 問問題, where a model can only talk; such a sentence is 做註記 instead (a draft
+/// he confirms, kept on the passage).
+fn wants_note(question: &str) -> bool {
+    let q = question.to_lowercase();
+    ["做註記", "做筆記", "做個註記", "做個筆記", "寫註記", "寫筆記", "加註記", "加個註記", "存成註記", "存註記", "寫成註記", "整理成註記", "做成註記", "記下來", "記一下", "幫我記", "筆記一下", "註記一下", "take a note", "make a note", "note this"]
+        .iter()
+        .any(|w| q.contains(w))
+}
 const TRANSLATE_DIRECTED: &str = "依照要求的語言翻譯選取的文字，保持原意，術語保留原文；只輸出譯文，不要加前言。";
 const EXPLAIN_RULES: &str = "解釋附上的詞或段落在這裡的意思，用作者已掌握的詞來說，3 到 6 句，不要 Markdown。";
 const NOTE_RULES: &str = "把附上的討論整理成作者自己看的一則註記，貼在這段文字上。用台灣繁體中文，術語保留英文。2 到 5 行短句：這段的重點、我原本卡住或懷疑的地方、討論後的結論；還沒解決的寫成一行「待查：…」。只根據附上的內容，不要加前言，不要 Markdown。";
@@ -165,7 +176,8 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
     let pid = req.state["paragraph"].as_str().filter(|p| !p.is_empty());
     let header = format!("〔論文〕{title}\n");
     let atts: Vec<Attachment> = picked.map(|p| vec![Attachment { text: p.text.clone(), page, context: p.context.clone() }]).unwrap_or_default();
-    match req.function.as_str() {
+    let function = if req.function == "ask" && wants_note(&req.question) { "note" } else { req.function.as_str() };
+    match function {
         "ask" => {
             let (context, para, ctx_string) = match (picked, pid) {
                 (Some(p), _) => (format!("{header}{}", selection_block(p, page)), None, None),

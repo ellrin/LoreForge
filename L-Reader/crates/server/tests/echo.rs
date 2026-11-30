@@ -126,7 +126,7 @@ async fn ask_brief_with_a_selection() {
     assert_eq!(cut.chars().count(), 1500);
     assert_eq!(b.message, "這是什麼？");
     assert!(b.rules.starts_with(&lr_server::llm::chat_system(&t)));
-    assert!(b.rules.ends_with("用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。"));
+    assert!(b.rules.contains("用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。") && b.rules.ends_with("告訴他按「做註記」。"));
     assert!(b.history.is_empty());
     assert_eq!(b.record["kind"], "ask");
     assert_eq!(b.record["attachments"][0]["page"], 3);
@@ -465,4 +465,22 @@ async fn an_anchor_for_other_text_is_not_used() {
     let a = e.shared.papers.annotations(&e.sha).unwrap().pop().unwrap();
     assert_eq!(a.quote.exact, "my selection");
     assert!(a.rects.is_empty());
+}
+
+/// Asked in words (typed or spoken, so through 問問題): 「幫我把這段做個註記」 is 做註記, a draft he
+/// confirms; an ordinary question stays a question, and its rules say nothing is saved by talking.
+#[tokio::test]
+async fn asking_for_a_note_in_words_is_the_note_function() {
+    let e = env(true).await;
+    let sel = || Some(picked("spectral boundary loss", "第 2 頁：Method", "The spectral boundary loss sharpens edges."));
+    let b = e.host.brief(req(&e, "ask", json!({ "page": 2 }), sel(), "幫我把這段做個註記，重點是邊界")).await.unwrap();
+    assert!(b.draft, "a draft he confirms");
+    assert_eq!(b.record["kind"], "note");
+    assert_eq!(b.message, "幫我把這段做個註記，重點是邊界");
+    for said in ["記下來", "幫我記一下這個", "Take a note of this"] {
+        assert!(e.host.brief(req(&e, "ask", json!({ "page": 2 }), sel(), said)).await.unwrap().draft, "{said}");
+    }
+    let b = e.host.brief(req(&e, "ask", json!({ "page": 2 }), sel(), "這段在說什麼？")).await.unwrap();
+    assert!(!b.draft && b.record["kind"] == "ask");
+    assert!(b.rules.contains("不要說你已經存了"), "{}", b.rules);
 }
