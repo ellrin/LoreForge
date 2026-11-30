@@ -21,6 +21,7 @@
     let comments = init.comments ?? [];
     let current = null;
     let nextId = paras.length + 1;
+    let findLen = 0;         // length of the last query, for replaceHit
     const calls = [];
     const fail = {};
     const emit = (t, d) => (on[t] ?? []).slice().forEach((f) => f(d));
@@ -72,6 +73,7 @@
       state: () => ({ bold: false, italic: false, underline: false, style: sel ? paras[sel.i].style : "Normal", font: "", size: 11, align: "left", list: "" }),
       find: (q, o = {}) => rec("find", [q, o], () => {
         need("find");
+        findLen = q.length;
         const hits = [];
         paras.forEach((p, i) => {
           const hay = o.matchCase ? p.text : p.text.toLowerCase();
@@ -85,7 +87,9 @@
       replaceHit: (id, text) => rec("replaceHit", [id, text], () => {
         need("find");
         const [i, at] = id.split(":").map(Number);
-        return { i, at, text };
+        if (!paras[i]) return false;
+        edit(() => { const p = paras[i]; p.text = p.text.slice(0, at) + text + p.text.slice(at + findLen); });
+        return true;
       }),
       replaceAll: (q, text) => rec("replaceAll", [q, text], () => {
         need("find");
