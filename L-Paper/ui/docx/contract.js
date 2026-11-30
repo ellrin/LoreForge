@@ -44,6 +44,6 @@
 // engine.replaceAll(q, text) → number            (one undo step)                       [caps.find]
 // engine.tracking() → boolean; engine.setTracking(on); engine.changes() → Change[]; engine.comments() → Comment[];
 // engine.accept(id) → boolean; engine.reject(id) → boolean; engine.addComment(text) → boolean      [caps.review]
-// engine.zoom(factor);  engine.destroy()
+// engine.zoom(factor);  engine.lock(on) — no editing while on (the baseline export);  engine.destroy()
 // A method behind a false cap throws Error("不支援").
 "use strict";

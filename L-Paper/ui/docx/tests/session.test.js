@@ -16,6 +16,13 @@ function setup(routes, opts = {}) {
 }
 const ok = (stamp = "s2") => () => ({ json: { stamp, changed: 1, added: 0, removed: 0 } });
 const tests = {
+  // 2026-12-01: an editor whose lock throws (SuperDoc's setLocked without collaboration) still opens
+  async a_failing_lock_still_opens() {
+    const { engine, s } = setup({});
+    engine.lock = () => { throw new Error("Cannot read properties of undefined (reading 'getMap')"); };
+    await s.open();
+    assert.equal(s.state, "saved");
+  },
   // review 2026-12-01: a change that leaves the text as saved (typed and undone) saves nothing
   async change_back_to_saved_saves_nothing() {
     const { engine, fetch, s } = setup({ "PUT /api/docs/a/file": ok() });
@@ -44,6 +51,8 @@ const tests = {
     assert.deepEqual(fetch.calls.map((c) => c.method + " " + c.url), ["GET /api/docs/a/file", "POST /api/docs/a/baseline"]);
     assert.equal(engine.calls.find((c) => c[0] === "load")[2].user.name, "ellrin");
     assert.equal(new TextDecoder().decode(fetch.calls[1].body), JSON.stringify(engine.paragraphs()));
+    // editing is locked only while the baseline is taken (2026-12-01: a long file shows first)
+    assert.deepEqual(engine.calls.filter((c) => c[0] === "lock").map((c) => c[1]), [true, false]);
   },
   async save_puts_with_stamp() {
     const { engine, fetch, s } = setup({ "PUT /api/docs/a/file": ok() }, { autosave: false });

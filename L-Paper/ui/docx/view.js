@@ -61,7 +61,16 @@ const PCDocxView = (() => {
       if (reviewer == null) reviewer = (await api("/api/setup/status").catch(() => null))?.git_tool?.name || "L-Paper";
       const session = PCDocxSession.create({ engine, id, fetch: window.fetch.bind(window), user: { name: reviewer } });
       cur.session = session;
-      session.on("state", () => { PCFrame.status(); renderStatus(); if (session.state === "needsChoice") askChoice(); if (session.state === "conflict") conflict(); });
+      let prepTimer = null;
+      session.on("state", () => {
+        PCFrame.status();
+        renderStatus();
+        // a long file: the pages are already there, editing waits a few seconds for the baseline
+        clearTimeout(prepTimer);
+        if (session.state === "preparing") prepTimer = setTimeout(() => { if (session.state === "preparing") LoreShell.toast("正在準備編輯…（長的檔案要幾秒）", { ms: 4000 }); }, 1200);
+        if (session.state === "needsChoice") askChoice();
+        if (session.state === "conflict") conflict();
+      });
       session.on("error", (m) => LoreShell.toast(m, { err: true, ms: 6000 }));
       await session.open();
       if (!cur || cur.id !== id) return false;
@@ -310,6 +319,7 @@ const PCDocxView = (() => {
       const li = el("li");
       const b = el("button", `lv${Math.min(h.level, 3)}`, h.text || "（無標題）");
       b.type = "button";
+      b.title = h.text || "";
       b.setAttribute("aria-current", String(h.id === currentId));
       b.onclick = () => cur?.outline?.click(h.id);
       li.append(b);
@@ -381,6 +391,7 @@ const PCDocxView = (() => {
   function status(shell) {
     const s = cur?.session?.state;
     if (s === "saving") return shell.setStatus("saving");
+    if (s === "loading" || s === "preparing") return shell.setStatus("saving", { title: "準備編輯中" });
     if (s === "dirty") return shell.setStatus("dirty", { title: "⌘S", action: save });
     if (s === "conflict") return shell.setStatus("error", { title: "檔案在外面被改過了", action: conflict });
     if (s === "needsChoice") return shell.setStatus("error", { title: "存檔要你選擇", action: askChoice });

@@ -105,6 +105,7 @@
       reject: (id) => rec("reject", [id], () => { need("review"); const n = changes.length; changes = changes.filter((c) => c.id !== id); return changes.length < n; }),
       addComment: (text) => rec("addComment", [text], () => { need("review"); if (!sel) return false; comments.push({ id: `c${nextId++}`, author: "ellrin", date: "2026-01-01T00:00:00Z", text, quote: paras[sel.i].text.slice(sel.from, sel.to) }); return true; }),
       zoom: (f) => rec("zoom", [f], () => {}),
+      lock: (on) => rec("lock", [on], () => {}),
       destroy: () => rec("destroy", [], () => {}),
       // ── test helpers ──
       select(i, from, to) { sel = { i, from, to }; emit("selection"); },

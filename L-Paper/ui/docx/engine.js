@@ -79,7 +79,10 @@
       if (!pp.styleId) return 0;
       const lv = inherited(pp.styleId, (s) => s.paragraphProperties?.outlineLvl);
       if (typeof lv === "number") return lv < 9 ? lv + 1 : 0;
-      const m = /^heading (\d)$/i.exec(styles()[pp.styleId]?.name ?? "");
+      // "heading 2" (Word's name) and "Heading2" (a style id or a custom name without the space, as
+      // some journal templates have): the same rule as pc_core::docx::text (2026-12-01, a real file's
+      // second-level headings were missing from the outline)
+      const m = /^heading\s*(\d)$/i.exec(styles()[pp.styleId]?.name ?? "") ?? /^heading\s*(\d)$/i.exec(pp.styleId ?? "");
       return m ? +m[1] : 0;
     }
     const pid = (node) => node.attrs.paraId || node.attrs.sdBlockId;
@@ -384,6 +387,8 @@
       _internal: () => ({ sd, ed }),
 
       zoom(factor) { live(); sd.setZoom(Math.round(factor * 100)); },
+      // the ProseMirror view itself (SuperDoc's setLocked needs a collaboration document)
+      lock(on) { live(); ed.view.setProps({ editable: () => !on && !readOnly }); },
       destroy() {
         offs.splice(0).forEach((f) => { try { f(); } catch {} });
         try { sd && sd.destroy(); } catch {}

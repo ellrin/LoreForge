@@ -1,7 +1,7 @@
 "use strict";
 // Word 模式 J3: opening, saving and conflicts of one Word document in the page (docs/word-mode.md §6, §7).
 //   const s = PCDocxSession.create({ engine, id, user });  await s.open();
-// state: loading | saved | dirty | saving | conflict | needsChoice | error
+// state: loading | preparing (shown, baseline being taken, editing locked) | saved | dirty | saving | conflict | needsChoice | error
 // events: "state" (new state), "saved" ({changed, added, removed}), "error" (message)
 
 (function (root) {
@@ -22,6 +22,7 @@
     const setState = (s) => { if (state !== s) { state = s; emit("state", s); } };
     const fail = (msg) => { message = msg; setState("error"); emit("error", msg); };
     const blocked = () => state === "conflict" || state === "needsChoice";
+    const opening = () => state === "loading" || state === "preparing";
     const errText = async (r) => { try { const j = await r.json(); return j.error || j.message || `HTTP ${r.status}`; } catch { return `HTTP ${r.status}`; } };
     const msgOf = (e) => String((e && e.message) || e);
 
@@ -35,7 +36,13 @@
         stamp = r.headers.get("X-Stamp");
         const bytes = new Uint8Array(await r.arrayBuffer());
         await engine.load(bytes, { user });
-        const first = await engine.exportDocx();
+        // the document shows now; editing waits until the baseline is taken (a long file takes seconds,
+        // and an edit made meanwhile must not end up in the baseline)
+        const lock = (on) => { try { engine.lock?.(on); } catch { /* an editor that cannot lock still opens */ } };
+        lock(true);
+        setState("preparing");
+        let first;
+        try { first = await engine.exportDocx(); } finally { lock(false); }
         const b = await fetch(`${base}/baseline`, { method: "POST", body: first });
         if (!b.ok) { fail(await errText(b)); return false; }
         engine.markSaved();
@@ -89,17 +96,17 @@
       }
       return startSave(forceWhole);
     }
-    function save() { return blocked() || state === "loading" ? Promise.resolve({ ok: false }) : run(false); }
+    function save() { return blocked() || opening() ? Promise.resolve({ ok: false }) : run(false); }
 
     function arm() {
       if (!autosave) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { if (!blocked() && state !== "loading") save(); }, idleMs);
+      timer = setTimeout(() => { if (!blocked() && !opening()) save(); }, idleMs);
     }
 
     engine.on("change", () => {
       seq++;
-      if (blocked() || state === "loading") return;
+      if (blocked() || opening()) return;
       // the editor also reports changes of its own (layout, undo back to the saved text): not an edit
       if (state !== "saving" && !engine.dirty()) { clearTimeout(timer); setState("saved"); return; }
       if (state !== "saving") setState("dirty");
