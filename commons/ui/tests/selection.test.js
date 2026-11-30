@@ -16,7 +16,9 @@ function page() {
   const document = {
     addEventListener: (t, f) => (on[t] ??= []).push(f),
   };
-  const fire = (t, e = {}) => (on[t] ?? []).forEach((f) => f({ type: t, ...e }));
+  const win = {};
+  const fire = (t, e = {}) => ((t === "focus" ? win : on)[t] ?? []).forEach((f) => f({ type: t, ...e }));
+  const closed = { v: false };
   const sent = [];
   let n = 0;
   const fetch = async (url, o = {}) => {
@@ -24,14 +26,14 @@ function page() {
       sent.push(JSON.parse(o.body).text);
       return { ok: true, status: 200, json: async () => ({ request: `r${++n}` }) };
     }
-    return { ok: true, status: 200, json: async () => ({ open: true, pending: [] }) };   // the poll: still open
+    return { ok: true, status: 200, json: async () => ({ open: !closed.v, pending: [] }) };   // the poll: still open
   };
-  const ctx = vm.createContext({ window: {}, document, fetch, console, setTimeout, clearTimeout, Date, JSON, Set, encodeURIComponent });
+  const ctx = vm.createContext({ window: { addEventListener: (t, f) => (win[t] ??= []).push(f) }, document, fetch, console, setTimeout, clearTimeout, Date, JSON, Set, encodeURIComponent });
   vm.runInContext(src, ctx);
   let text = "";
   ctx.window.LoreSelection.watch({ gather: () => (text ? { doc: "d", text } : null), apply: async () => true });
   return {
-    sel: ctx.window.LoreSelection, sent, fire,
+    sel: ctx.window.LoreSelection, sent, fire, closed,
     select(t) { text = t; fire("selectionchange"); },
     /** a press, the selection made while held, the release */
     async drag(t) { fire("mousedown"); this.select(""); this.select(t); fire("mouseup"); await sleep(480); },
@@ -81,6 +83,17 @@ function page() {
     // typing text in a field (input but no undo): a caret only, nothing to send
     p.fire("keydown"); p.fire("beforeinput", { inputType: "insertText" }); p.select(""); p.fire("keyup"); await sleep(480);
     assert.deepEqual(p.sent, ["one."]);
+  }
+  // a standing selection goes again when the window is in front again (L-Echo ended it for another app)
+  {
+    const p = page();
+    await p.drag("standing words.");
+    assert.deepEqual(p.sent, ["standing words."]);
+    p.fire("focus"); await sleep(50);                       // a request is still open: nothing goes
+    assert.equal(p.sent.length, 1);
+    p.closed.v = true; await sleep(1200);                   // the poll hears: ended in L-Echo
+    p.fire("focus"); await sleep(50);
+    assert.deepEqual(p.sent, ["standing words.", "standing words."]);
   }
   console.log("selection.test.js: ok");
   process.exit(0);   // the page's poll timers would keep node running

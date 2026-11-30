@@ -927,6 +927,7 @@
 
   function mount(opts) {
     S.opts = opts;
+    if (opts.app && opts.app !== "le") startFocus(opts.app);
     let top = $(opts.host);
     if (!top || top.tagName !== "HEADER") {
       const into = top ?? document.body;
@@ -1059,12 +1060,22 @@
   // });
   // LoreShell.focus.now();                     // the document or the place in it changed: tell L-Echo now
   // mount() starts it for every app but L-Echo itself; an app that never calls focus() only says it is in front.
-  // STUB (frozen seam): the package "shell focus reporter" writes it.
-  const FOCUS = { opts: null };
-  function focus(opts) { FOCUS.opts = opts || null; }
-  focus.now = () => {};
+  // (commons/ui/focus.js does it; opts given before it has loaded are kept)
+  let focusOpts = null;
+  const focus = (o) => { focusOpts = o; window.LoreFocus?.set(o); };
+  focus.now = () => window.LoreFocus?.now();
+  function startFocus(app) {
+    const go = () => { if (focusOpts) window.LoreFocus.set(focusOpts); window.LoreFocus.start(app); };
+    if (window.LoreFocus) { go(); return; }
+    if (document.querySelector('script[data-lore-focus]')) return;
+    const el = document.createElement("script");
+    el.src = "/focus.js";
+    el.dataset.loreFocus = "1";
+    el.onload = go;
+    document.head.appendChild(el);
+  }
 
-  window.LoreShell = { mount, place, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys, focus };
+  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireTips); else wireTips();
 })();
 
