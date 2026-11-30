@@ -40,6 +40,14 @@
         "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
       },
       {
+        "ext": ["doc"],
+        "name": "Word 97–2003 文件",
+        "role": "Editor",
+        "rank": "Alternate",
+        "contentTypes": ["com.microsoft.word.doc"],
+        "mimeType": "application/msword"
+      },
+      {
         "ext": ["tex"],
         "name": "LaTeX 原始檔",
         "role": "Editor",

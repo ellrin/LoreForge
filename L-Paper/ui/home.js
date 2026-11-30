@@ -13,7 +13,7 @@ const PCHome = (() => {
     { id: "paper", icon: "modePaper", label: "寫論文", enabled: true, onOpen: () => show(2) },
     { id: "book", icon: "modeBook", label: "寫書", enabled: true, onOpen: () => show(2, "book") },
     { id: "latex", icon: "openLatex", label: "開啟 LaTeX", enabled: true, onOpen: (card) => PCOpen.latex(card) },
-    { id: "word", icon: "openWord", label: "開啟 Word", enabled: true, onOpen: (card) => PCOpen.word(card) },
+    { id: "word", icon: "openWord", label: "Word 文件", enabled: true, onOpen: () => show(2, "word") },
     { id: "notes", icon: "notebook", label: "筆記", enabled: true, onOpen: () => PCNotes.open() },
   ];
 
@@ -93,6 +93,7 @@ const PCHome = (() => {
     box.append(inner);
     box = inner;
     if (mode === "book") return drawBooks(box, focus);
+    if (mode === "word") return drawWord(box, focus);
     const head = el("div", "home-head");
     const back = iconButton("back", "返回", () => show(1));
     const add = el("button", "primary small", "＋ 新論文");
@@ -114,8 +115,8 @@ const PCHome = (() => {
     // the last list at once, then the fresh one
     const fill = () => {
       const had = grid.contains(document.activeElement) && document.activeElement.dataset.paper;
-      sub.hidden = !papers?.some((p) => p.kind !== "book");
-      grid.replaceChildren(...(papers ?? []).filter((p) => p.kind !== "book").map(paperCard));
+      sub.hidden = !papers?.some((p) => p.kind !== "book" && p.kind !== "docx");
+      grid.replaceChildren(...(papers ?? []).filter((p) => p.kind !== "book" && p.kind !== "docx").map(paperCard));
       if (had) grid.querySelector(`[data-paper="${CSS.escape(had)}"]`)?.focus();
     };
     if (papers) fill();
@@ -189,9 +190,11 @@ const PCHome = (() => {
       b.dataset.paper = p.name;
       b.title = p.path ?? p.name;
       const where = p.path ? baseName(p.path.replace(/[\\/][^\\/]*[\\/]?$/, "")) : "";
-      b.append(icon(p.kind === "book" ? "modeBook" : p.path ? "openLatex" : "modePaper"), el("span", "open-name", p.name), el("span", "open-where", where));
-      b.onclick = () => openPaper(p.name);
-      if (p.kind !== "book") b.oncontextmenu = (e) => paperContext(e, p);
+      const docx = p.kind === "docx";
+      b.append(icon(p.kind === "book" ? "modeBook" : docx ? "openWord" : p.path ? "openLatex" : "modePaper"), el("span", "open-name", docx ? baseName(p.path) : p.name), el("span", "open-where", where));
+      b.onclick = () => (docx ? PCDocxView.open(p.name) : openPaper(p.name));
+      if (p.kind !== "book" && !docx) b.oncontextmenu = (e) => paperContext(e, p);
+      if (docx) b.oncontextmenu = (e) => docContext(e, p);
       li.append(b);
       ul.append(li);
     }
@@ -231,6 +234,116 @@ const PCHome = (() => {
     more.dataset.opensMenu = "";
     item.append(c, more);
     return item;
+  }
+
+  // ── Word 文件 ─────────────────────────────────────────
+  // Level 2 of 「Word 文件」: 新增 (blank or one of the author's templates), 開啟…, and the Word files opened before.
+  async function drawWord(box, focus) {
+    const head = el("div", "home-head");
+    const add = el("button", "primary small", "＋ 新增文件");
+    add.dataset.opensMenu = "";
+    add.onclick = () => newDocForm(add);
+    const openB = el("button", "ghost", "開啟…");
+    openB.prepend(icon("openWord"));
+    openB.dataset.opensMenu = "";
+    openB.onclick = () => PCOpen.word(openB);
+    head.append(iconButton("back", "返回", () => show(1)), el("h2", "", "Word 文件"), el("span", "grow"), add, openB);
+    const sub = el("div", "home-sub", "繼續");
+    const grid = el("div", "home-grid papers");
+    box.append(head, sub, grid);
+    if (focus) add.focus();
+    const fill = () => {
+      const docs = (papers ?? []).filter((p) => p.kind === "docx");
+      sub.hidden = !docs.length;
+      grid.replaceChildren(...docs.map(docCard));
+    };
+    if (papers) fill();
+    try { papers = await api("/api/home/papers"); } catch (e) { papers = papers ?? []; }
+    if (grid.isConnected) fill();
+  }
+
+  function docCard(p) {
+    const art = el("div", "home-art page");
+    const img = el("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = `/api/home/docs/${encodeURIComponent(p.name)}/thumb?t=${p.modified}`;
+    img.onerror = () => img.replaceWith(fauxPage(p));
+    art.append(img);
+    const f = el("span", "home-where");
+    f.append(icon("openWord"));
+    art.append(f);
+    const c = card(art, baseName(p.path) || p.name, () => PCDocxView.open(p.name));
+    c.dataset.paper = p.name;
+    c.title = p.path ?? "";
+    c.oncontextmenu = (e) => docContext(e, p);
+    c.setAttribute("aria-current", String(p.name === window.PCDocxView?.current()?.id));
+    const item = el("div", "home-item");
+    item.append(c);
+    return item;
+  }
+
+  /** Right-click on a Word file: 從清單移除 (the file stays where it is). */
+  function docContext(e, p) {
+    e.preventDefault();
+    const at = { x: e.clientX, y: e.clientY };
+    LoreShell.menu(at, [{ icon: "trash", label: "從清單移除", run: async () => {
+      if (!(await LoreShell.ask(at, [`從清單移除「${baseName(p.path) || p.name}」？`, "檔案留在原處。"], [{ label: "取消", value: null }, { label: "移除", value: true, danger: true, primary: true }]))) return;
+      if (window.PCDocxView?.current()?.id === p.name) await PCDocxView.close();
+      try { await api(`/api/docs/${encodeURIComponent(p.name)}/forget`, {}); } catch (err) { LoreShell.toast(err.message, { err: true }); return; }
+      papers = (papers ?? []).filter((x) => x.name !== p.name);
+      refresh();
+      LoreShell.toast("已從清單移除");
+    } }]);
+  }
+
+  /** 新增文件: name, template, folder (the last one used; the desktop app picks with the system dialog). */
+  async function newDocForm(anchor) {
+    const nd = PCDocxNew.create({});
+    const m = menuForm("新增 Word 文件", null, anchor);
+    const name = el("input", "field");
+    name.placeholder = "名稱";
+    const tpl = el("select", "field");
+    (await nd.templates()).forEach((t) => tpl.append(new Option(t.label, t.id)));
+    let dir = nd.defaultFolder() ?? "";
+    const where = el("span", "nd-where", dir ? baseName(dir) : "（選一個資料夾）");
+    where.title = dir;
+    const desktop = PCOpen.desktop();
+    const dirIn = el("input", "field");
+    dirIn.placeholder = "資料夾的完整路徑";
+    dirIn.value = dir;
+    const pick = el("button", "ghost small", "選資料夾…");
+    pick.onclick = async () => {
+      try {
+        const r = await api("/api/shell/dialog", { kind: "folder", ...(dir ? { start: dir } : {}) });
+        if (r?.path) { dir = r.path; where.textContent = baseName(dir); where.title = dir; }
+      } catch (e) { LoreShell.toast(e.message, { err: true }); }
+    };
+    const row = (label, ...c) => { const d = el("div", "nc-row"); d.append(el("span", "nc-label", label), ...c); m.append(d); };
+    row("名稱", name);
+    row("範本", tpl);
+    if (desktop) row("放在", where, pick); else row("放在", dirIn);
+    const err = el("div", "nd-err");
+    const go = el("button", "primary small", "建立");
+    const run = async () => {
+      if (!desktop) dir = dirIn.value.trim();
+      const bad = nd.validName(name.value) ?? (dir ? null : "請選一個資料夾");
+      err.textContent = bad ?? "";
+      if (bad) return;
+      go.disabled = true;
+      const r = await nd.create({ dir, name: name.value.trim(), template: tpl.value });
+      go.disabled = false;
+      if (r.error) { err.textContent = r.error; return; }
+      m.hidden = true;
+      await PCDocxView.open(r.id);
+    };
+    go.onclick = run;
+    name.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) run(); };
+    const foot = el("div", "form-foot");
+    foot.append(err, go);
+    m.append(foot);
+    keepOnScreen(m);
+    name.focus();
   }
 
   // ── 刪除論文 ──────────────────────────────────────────
@@ -284,7 +397,7 @@ const PCHome = (() => {
     if (e.key === "Escape") {
       if (!$("#fileMenu").hidden) return; // the menu closes first
       if (level === 2) show(1);
-      else if (state.paper) close();
+      else if (state.paper || window.PCDocxView?.isOpen()) close();
       return;
     }
     const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };

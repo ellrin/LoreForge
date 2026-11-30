@@ -8,13 +8,17 @@
 const PCFrame = (() => {
   let shell = null;
   const picker = () => shell?.el.querySelector(".picker");
+  const word = () => !!window.PCDocxView?.isOpen();
 
   /** The workspace's papers and the folders opened where they are, newest first. */
   async function recent() {
     let papers = [];
     try { papers = await api("/api/home/papers"); } catch {}
     if (!papers.length) return [];
-    return [{ head: "最近" }, ...papers.slice(0, 6).map((p) => ({
+    return [{ head: "最近" }, ...papers.slice(0, 6).map((p) => (p.kind === "docx" ? {
+      icon: "openWord", label: p.path?.split(/[\\/]/).pop() ?? p.name, title: p.path ?? p.name,
+      current: p.name === window.PCDocxView?.current()?.id, run: () => PCDocxView.open(p.name),
+    } : {
       icon: p.path ? "openLatex" : "modePaper", label: p.name, title: p.path ?? p.name,
       current: p.name === state.paper?.name, run: () => openPaper(p.name),
     }))];
@@ -60,6 +64,7 @@ const PCFrame = (() => {
 
   /** ⌘S: the paragraph being edited and the database are saved; git syncs in the background. */
   async function save() {
+    if (window.PCDocxView?.isOpen()) { await PCDocxView.save(); return status(); }
     await settle();
     if (state.db.dirty.size) await saveDb();
     if (state.git?.repo) syncNow();
@@ -69,6 +74,7 @@ const PCFrame = (() => {
   /** The one chip: 儲存中 / 未儲存 / 未能儲存 / 同步中 / 未同步 / 已儲存. */
   function status() {
     if (!shell) return;
+    if (window.PCDocxView?.isOpen()) return PCDocxView.status(shell);
     const g = state.git;
     const ta = document.querySelector("#paper .para > textarea");
     const editing = ta && ta.value.trim() !== (ta._was ?? "").trim();
@@ -141,14 +147,15 @@ const PCFrame = (() => {
       ],
       ai: { id: "actDraft", icon: "spark", label: "討論草稿", run: () => PCDraft.open() },
       notation: () => PCNotation.open(),
+      // Word mode (docx/view.js): PDF beside the file, the LaTeX version, the file in Finder
       export: [
-        { icon: "pdf", label: "PDF", kbd: "⌘P", run: () => PCExport.run("pdf") },
-        { icon: "pdf", label: "PDF（投稿版）", run: () => PCExport.run("pdf", true) },
-        { icon: "file", label: "Word", run: () => PCExport.run("docx") },
-        { icon: "code", label: "LaTeX（zip）", run: () => PCExport.run("latex") },
+        { icon: "pdf", label: "PDF", kbd: "⌘P", run: () => (word() ? PCDocxView.exportPdf() : PCExport.run("pdf")) },
+        { icon: "pdf", label: "PDF（投稿版）", run: () => PCExport.run("pdf", true), get disabled() { return word(); } },
+        { icon: "file", get label() { return word() ? "LaTeX 版本" : "Word"; }, run: () => (word() ? PCDocxSwitch.go("paper") : PCExport.run("docx")) },
+        { icon: "code", label: "LaTeX（zip）", run: () => PCExport.run("latex"), get disabled() { return word(); } },
         "-",
-        { icon: "printer", label: "列印", run: print },
-        { icon: "folder", label: "在資料夾中顯示", run: () => PCExport.reveal() },
+        { icon: "printer", label: "列印", run: print, get disabled() { return word(); } },
+        { icon: "folder", label: "在資料夾中顯示", run: () => (word() ? PCDocxView.reveal() : PCExport.reveal()) },
       ],
       drawers: { left: "aside.left", leftLabel: "導覽", leftIcon: "panelLeft", right: "aside.right", rightLabel: "面板" },
       search: () => { if (!document.querySelector("dialog[open]")) PCFind.open(false); },

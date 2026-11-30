@@ -528,7 +528,12 @@ const PCWrite = (() => {
       if (e.key === "b") { e.preventDefault(); wrap("\\textbf{", "}"); }
       if (e.key === "i") { e.preventDefault(); wrap("\\emph{", "}"); }
     });
-    window.LoreSelection?.watch({ gather: selectionPayload, apply: applyFromEcho });
+    // while a Word file is open its editor answers (docx/view.js); else the paper's paragraph
+    const wordOpen = () => !!window.PCDocxView?.isOpen();
+    window.LoreSelection?.watch({
+      gather: () => (wordOpen() ? PCDocxView.gather() : selectionPayload()),
+      apply: (after, item) => (wordOpen() ? PCDocxView.apply(after, item) : applyFromEcho(after, item)),
+    });
     document.addEventListener("keydown", undoEcho);   // after find.js / table.js / 骨架: theirs go first
   }
 

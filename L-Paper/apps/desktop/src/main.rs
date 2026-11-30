@@ -134,7 +134,7 @@ fn main() {
                 let picked: Vec<tauri_plugin_dialog::FilePath> = match req.kind.as_str() {
                     // a folder to put a new folder in
                     "folder" => d.set_can_create_directories(true).blocking_pick_folder().into_iter().collect(),
-                    "word" => d.add_filter("Word", &["docx"]).blocking_pick_file().into_iter().collect(),
+                    "word" => d.add_filter("Word", &["docx", "doc"]).blocking_pick_file().into_iter().collect(),
                     // 寫書's start panel: one or more PDFs
                     "pdf" => d.add_filter("PDF", &["pdf"]).blocking_pick_files().unwrap_or_default(),
                     // a project's .tex (its folder opens) or an archive

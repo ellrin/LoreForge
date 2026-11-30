@@ -1,0 +1,60 @@
+/* Word 模式 (docx/view.js): the page area holds the toolbar and the editor frame; LaTeX-only parts hide. */
+.app.word-mode #paper, .app.word-mode #writebar, .app.word-mode #keyValue,
+.app.word-mode aside.left > .nav-head, .app.word-mode aside.left > #nav { display: none !important; }
+/* LaTeX-only tools of the top bar */
+.app.word-mode #actRefs, .app.word-mode #actTpl, .app.word-mode #actDraft,
+.app.word-mode #actNotation, .app.word-mode #actDeck, .app.word-mode #modeSwitch { display: none !important; }
+.app.word-mode .page-area { display: flex; flex-direction: column; overflow: hidden; padding: 0; background-image: none; }
+.app.word-mode .statusbar { margin-top: 0; padding: 8px 32px 10px; display: flex; align-items: center; gap: 14px; }
+.docx-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.docx-bar { position: static; margin: 10px auto 8px; flex: none; }
+.docx-bar select { height: 28px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font: 500 12px var(--sans); padding: 0 4px; }
+.docx-bar .docx-style { width: 84px; }
+.docx-bar .docx-size { width: 56px; margin-left: 4px; }
+.docx-bar .ico.txt { font: 700 15px var(--serif); color: var(--muted); }
+.docx-bar .ico.txt.under { text-decoration: underline; text-underline-offset: 3px; }
+.docx-bar .ico[aria-pressed="true"] { background: var(--surface-2, var(--surface)); color: var(--accent-text); }
+.docx-find { display: flex; align-items: center; gap: 6px; margin: 0 auto 8px; padding: 6px 8px; flex: none;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel, var(--surface)); }
+.docx-find[hidden] { display: none; }
+.docx-find .field { width: 160px; height: 28px; }
+.docx-find-n { min-width: 44px; color: var(--muted); font: 500 12px var(--mono); text-align: center; }
+/* the editor frame: the document keeps its own colours (a page is never themed) */
+.docx-frame { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: transparent; }
+.docx-zoom { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font: 500 12px var(--mono); }
+
+/* navigator: the outline */
+.docx-nav { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.docx-nav .nav-head { display: flex; padding: 16px 16px 8px; }
+.docx-nav .outline { list-style: none; margin: 0; padding: 0 8px 16px; }
+.docx-nav .outline button { width: 100%; text-align: left; border: 0; background: none; color: var(--text); border-radius: 6px;
+  padding: 6px 10px; font: 500 13px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.docx-nav .outline button.lv1 { font-weight: 600; }
+.docx-nav .outline button.lv2 { padding-left: 22px; }
+.docx-nav .outline button.lv3 { padding-left: 34px; color: var(--muted); }
+.docx-nav .outline button:hover { background: var(--surface); }
+.docx-nav .outline button[aria-current="true"] { background: var(--accent-soft, var(--surface)); color: var(--accent-text); }
+.docx-nav .docx-empty { padding: 6px 10px; color: var(--faint); font-size: 13px; }
+
+/* right panel: only 審閱 in Word mode, and only while 審閱 is on */
+.app.word-mode aside.right > :not(#docxSide) { display: none !important; }
+.app.word-mode:not(.docx-review) aside.right { display: none; }
+.app.word-mode:not(.docx-review) { grid-template-columns: var(--left-w, 248px) 1fr 0; }
+.docx-side .docx-note { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.docx-side .docx-track { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 10px; }
+.docx-marks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.docx-marks .mk { display: grid; grid-template-columns: 1fr auto; gap: 2px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.docx-marks .who { color: var(--muted); font-size: 12px; }
+.docx-marks .what { grid-column: 1; overflow-wrap: anywhere; }
+.docx-marks .insert .what { color: var(--ok); }
+.docx-marks .delete .what { color: var(--err, var(--warn)); text-decoration: line-through; }
+.docx-marks .quote { grid-column: 1; color: var(--faint); font-style: italic; }
+.docx-marks .acts { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 2px; align-items: start; }
+
+/* the top bar's LaTeX｜Word */
+.format-switch[hidden] { display: none; }
+#docxModeSwitch { margin-left: 6px; }
+/* 新增 Word 文件 */
+.nd-where { font: 500 13px var(--sans); color: var(--text); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nd-err { flex: 1; color: var(--err, var(--warn)); font-size: 12px; }
+.docx-marks .quote { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

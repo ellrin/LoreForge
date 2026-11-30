@@ -8,8 +8,10 @@
 <!-- Theme-neutral on purpose: the editor shows a document, so it keeps document colours, not the Lore theme. -->
 <link rel="stylesheet" href="../vendor/docx-engine/style.css">
 <style>
-  html, body { margin: 0; height: 100%; background: #e8e8e8; }
+  html, body { margin: 0; height: 100%; background: transparent; }
   #doc { position: absolute; inset: 0; overflow: auto; }
+  /* the pages in the middle of the frame, with air above (L-Paper's paper sits the same way) */
+  .superdoc__layers { margin: 8px auto 40px !important; }
 </style>
 </head>
 <body>

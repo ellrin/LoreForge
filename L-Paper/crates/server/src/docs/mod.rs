@@ -5,7 +5,7 @@
 //! export, and (twin.rs) the one way to find a file's LaTeX or Word twin.
 //! Each package's routes are in its own file and merged by `routes()`.
 
-#![allow(dead_code)] // until the packages that use these land; taken out at integration
+
 
 use super::*;
 use pc_core::docx::registry::Docs;
@@ -26,6 +26,29 @@ pub fn routes() -> Router<Shared> {
         .merge(pdf::routes())
         .merge(twin_in::routes())
         .merge(twin_out::routes())
+        .route("/api/docs/{id}/reveal", post(reveal))
+}
+
+#[derive(Deserialize, Default)]
+struct RevealReq {
+    /// A file beside the Word file (its PDF); none = the Word file itself.
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+/// 在資料夾中顯示: the Word file (or a file beside it, such as its PDF) selected in Finder.
+async fn reveal(AxPath(id): AxPath<String>, body: Option<Json<RevealReq>>) -> axum::response::Response {
+    let Some(file) = path_of(&id) else { return fail(StatusCode::NOT_FOUND, "找不到這份文件") };
+    let target = match body.and_then(|Json(b)| b.path) {
+        // only beside the Word file: never an arbitrary path from the page
+        Some(p) if p.parent() == file.parent() && p.exists() => p,
+        Some(_) => return fail(StatusCode::BAD_REQUEST, "只能顯示這份文件旁邊的檔案"),
+        None => file,
+    };
+    match std::process::Command::new("open").arg("-R").arg(&target).status() {
+        Ok(s) if s.success() => Json(serde_json::json!({ "ok": true })).into_response(),
+        _ => fail(StatusCode::INTERNAL_SERVER_ERROR, "無法在 Finder 中顯示"),
+    }
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -98,7 +121,3 @@ pub(crate) fn fail(code: StatusCode, msg: impl Into<String>) -> axum::response::
     (code, Json(serde_json::json!({ "error": msg.into() }))).into_response()
 }
 
-/// A route of a package not built yet.
-pub(crate) async fn not_built() -> axum::response::Response {
-    fail(StatusCode::NOT_IMPLEMENTED, "尚未完成")
-}

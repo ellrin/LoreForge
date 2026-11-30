@@ -21,7 +21,20 @@ const PCOpen = (() => {
     if (p) await path(p, anchor);
   }
 
-  /** 開啟 Word…: a .docx, converted into a LaTeX folder (the .docx stays as it is). */
+  /** An old .doc: a new .docx beside it, after the author agrees (docx/newdoc.js). */
+  function docCard(r, anchor) {
+    const m = menuForm(`開啟 ${baseName(r.path)}`, null, anchor);
+    m.append(el("p", "nc-note", "舊的 .doc 會轉成一份新的 .docx 放在旁邊，原檔不動；標題樣式與圖片可能遺失。"), el("p", "nc-note", `新檔：${baseName(r.dest)}`));
+    foot(m, "轉成 .docx", async () => {
+      const out = await PCDocxNew.create({}).convert(r.path);
+      if (out.error) throw new Error(out.error);
+      m.hidden = true;
+      await PCDocxView.open(out.id);
+      PCHome.refresh();
+    });
+  }
+
+  /** 開啟 Word…: a .docx (or an old .doc) opens as Word, where it is (docx/view.js). */
   async function word(anchor) {
     if (!desktop()) { uploadWord(); return; }
     const p = await dialog("word").catch((e) => { LoreShell.toast(e.message, { err: true, ms: 6000 }); return null; });
@@ -31,16 +44,16 @@ const PCOpen = (() => {
   function uploadWord() {
     const f = el("input");
     f.type = "file";
-    f.accept = ".docx";
+    f.accept = ".docx";   // browser mode: the upload becomes a Word file in the workspace's documents/
     f.onchange = async () => {
       const file = f.files[0];
       if (!file) return;
-      LoreShell.toast("轉換中…", { ms: 60000 });
+      LoreShell.toast("上傳中…", { ms: 60000 });
       try {
         const r = await fetch(`/api/open/word-upload?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
         if (!r.ok) throw new Error(await r.text());
-        await done(await r.json());
-      } catch (e) { pandocOr(e, $("#actFile")); }
+        await route(await r.json(), $("#actFile"));
+      } catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
     };
     f.click();
   }
@@ -55,6 +68,8 @@ const PCOpen = (() => {
 
   async function route(r, anchor) {
     if (r.kind === "paper") return done(r);
+    if (r.kind === "docx") { $("#fileMenu").hidden = true; await PCDocxView.open(r.id); PCHome.refresh(); return; }
+    if (r.kind === "doc") return docCard(r, anchor);
     if (r.kind === "latex") return preview(r, anchor);
     if (r.kind === "archive") return destCard(r, anchor, "存到", "解壓縮", "/api/open/extract");
     if (r.kind === "word") {

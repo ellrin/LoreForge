@@ -120,6 +120,7 @@ const roleOf = (title) => ROLES.find((r) => r.toLowerCase() === title.toLowerCas
 const rank = (s) => ({ info: 1, warning: 2, error: 3 }[s] ?? 0);
 
 async function openPaper(name, { keepHome = false } = {}) {
+  if (window.PCDocxView?.isOpen()) await PCDocxView.close(); // Word mode ends: the file saves first
   const same = state.paper?.name === name; // reopened (after a pull): keep the place
   if (!keepHome) PCHome.close();
   try {
@@ -140,6 +141,7 @@ async function openPaper(name, { keepHome = false } = {}) {
   if (!same) $("#pageArea").scrollTop = 0;
   render(!same);
   window.PCReview?.load(); // review.js: tracked changes and comments
+  window.PCDocxSwitch?.render(); // LaTeX｜Word (docx/view.js)
 }
 
 /** Width and height of the paper's figures, read from their files by the server. */
@@ -1141,6 +1143,7 @@ async function placeDraft(text, how) {
 }
 
 function renderStatus() {
+  if (window.PCDocxView?.isOpen()) return PCDocxView.renderStatus();
   const paras = sections().reduce((n, s) => n + s.paragraphs.length, 0);
   const sec = curSection();
   const bar = $("#statusbar");
