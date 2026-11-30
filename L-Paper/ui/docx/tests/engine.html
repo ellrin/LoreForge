@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>engine checks</title></head>
+<body>
+<!-- Driven by scripts/docx-engine-check.sh: window.__run(fixtureNames) → {checks, exports}. Synthetic fixtures only. -->
+<script>
+"use strict";
+const results = [];
+const check = (name, ok, note = "") => results.push({ name, ok: !!ok, note: ok ? "" : String(note) });
+const guard = async (name, fn) => { try { await fn(); } catch (e) { check(name, false, "threw " + (e && e.message || e)); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const b64 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
+const frames = [];
+
+async function open(name, o) {
+  const f = document.createElement("iframe");
+  f.style.cssText = "width:900px;height:700px;border:0";
+  f.src = "../editor.html";
+  document.body.appendChild(f);
+  await new Promise((r) => (f.onload = r));
+  const eng = f.contentWindow.PCDocxEngine.create();
+  const bytes = new Uint8Array(await (await fetch("/fixtures/" + name)).arrayBuffer());
+  await eng.load(bytes, o);
+  frames.push(f);
+  return { eng, f, ed: eng._internal().ed, sd: eng._internal().sd };
+}
+// Select the first occurrence of `word` (inside one text node) by ProseMirror position.
+function select(ed, word) {
+  let hit = null;
+  ed.state.doc.descendants((n, pos) => {
+    if (hit || !n.isText) return;
+    const i = n.text.indexOf(word);
+    if (i >= 0) hit = [pos + i, pos + i + word.length];
+  });
+  if (!hit) throw new Error("no text " + word);
+  ed.commands.setTextSelection({ from: hit[0], to: hit[1] });
+  return hit;
+}
+// The first word of the first non-empty paragraph.
+function firstWord(ed) {
+  let hit = null;
+  ed.state.doc.descendants((n, pos) => {
+    if (hit || !n.isText) return;
+    const m = /\S+/.exec(n.text);
+    if (m) hit = [pos + m.index, pos + m.index + m[0].length, m[0]];
+  });
+  return hit;
+}
+
+async function perFixture(name, exportsOut) {
+  const { eng, ed, f } = await open(name);
+  check(`${name}: loads, not dirty`, !eng.dirty(), "dirty after load");
+  const first = await eng.exportDocx();
+  const second = await eng.exportDocx();
+  check(`${name}: export is bytes`, first instanceof Uint8Array && first.length > 500 && first[0] === 0x50 && first[1] === 0x4b, "not a zip");
+  const w = firstWord(ed);
+  let edited = null;
+  if (w) {
+    ed.commands.setTextSelection({ from: w[0], to: w[1] });
+    const ok = eng.replaceSelection(w[2] + "X");
+    check(`${name}: edit one word`, ok && eng.dirty(), "replace/dirty");
+    edited = await eng.exportDocx();
+  }
+  exportsOut.push({ fixture: name, first: b64(first), second: b64(second), edited: edited ? b64(edited) : "", editedOk: !!edited });
+  await sleep(150);   // let the editor's own async layout settle before it is torn down
+  eng.destroy();
+  f.remove();
+}
+
+async function features() {
+  // 3, 4, 5: selection, undo, outline, format on fixture 01 (Title, H1, body, H2, body, H1).
+  await guard("01 features", async () => {
+    const { eng, ed } = await open("01-headings.docx");
+    const base = eng.text();
+    check("text(): paragraphs by \\n", base === "Synthetic Title\nIntroduction\nFirst paragraph.\nBackground\nSecond paragraph.\nMethods", JSON.stringify(base));
+    const ol = eng.outline();
+    check("outline: levels [1,2,1] and texts", JSON.stringify(ol.map((h) => h.level)) === "[1,2,1]" && JSON.stringify(ol.map((h) => h.text)) === '["Introduction","Background","Methods"]', JSON.stringify(ol));
+    check("outline: ids unique and non-empty", new Set(ol.map((h) => h.id)).size === 3 && ol.every((h) => h.id), JSON.stringify(ol));
+    check("selection(): none when collapsed", eng.selection() === null);
+
+    // selection, headings above
+    select(ed, "Second");
+    const s = eng.selection();
+    check("selection(): text, paragraph, headings", s && s.text === "Second" && s.paragraph === "Second paragraph." && JSON.stringify(s.headings) === '["Introduction","Background"]', JSON.stringify(s));
+    check("selection(): before/after span paragraphs", s && s.before.endsWith("Background\n") && s.after.startsWith(" paragraph.\nMethods"), JSON.stringify(s));
+    check("currentHeading(): Background", eng.currentHeading() === ol[1].id, String(eng.currentHeading()));
+    select(ed, "Methods");
+    check("selection(): heading paragraph itself has outer headings only", JSON.stringify(eng.selection().headings) === "[]", JSON.stringify(eng.selection()));
+
+    // replace + undo
+    select(ed, "First");
+    check("canUndo false before edit", !eng.canUndo());
+    let changes = 0;
+    const off = eng.on("change", () => changes++);
+    const done = eng.replaceSelection("Primary");
+    check("replaceSelection: text changed", done && eng.text().includes("Primary paragraph.") && !eng.text().includes("First paragraph."), eng.text());
+    check("replaceSelection: 'change' event and dirty", changes >= 1 && eng.dirty(), "changes=" + changes);
+    check("replaceSelection: selection is the new text", eng.selection()?.text === "Primary", JSON.stringify(eng.selection()));
+    check("canUndo after edit", eng.canUndo() && !eng.canRedo());
+    eng.undo();
+    check("undo (one step) restores text", eng.text() === base, eng.text());
+    check("undo back to saved point: not dirty", !eng.dirty(), "dirty");
+    check("canRedo after undo", eng.canRedo() && !eng.canUndo());
+    eng.redo();
+    check("redo reapplies", eng.text().includes("Primary paragraph.") && eng.dirty());
+    eng.markSaved();
+    check("markSaved clears dirty", !eng.dirty());
+    eng.undo();
+    check("undo past saved point is dirty", eng.dirty());
+    eng.redo();
+    check("redo back to saved point is clean", !eng.dirty());
+    off();
+
+    // scrollTo / currentHeading
+    eng.scrollTo(ol[2].id);
+    check("scrollTo moves the cursor into the heading", eng.currentHeading() === ol[2].id, String(eng.currentHeading()));
+
+    // format / state on the first body paragraph
+    select(ed, "Primary");
+    eng.format("bold");
+    check("format bold → state().bold", eng.state().bold === true, JSON.stringify(eng.state()));
+    eng.format("italic");
+    check("format italic → state().italic", eng.state().italic === true, JSON.stringify(eng.state()));
+    eng.format("underline");
+    check("format underline → state().underline", eng.state().underline === true, JSON.stringify(eng.state()));
+    eng.format("bold");
+    check("format bold again turns it off", eng.state().bold === false);
+    check("format style Heading 1 → state().style", eng.format("style", "Heading 1") && eng.state().style === "Heading 1", JSON.stringify(eng.state()));
+    check("heading style shows in outline", eng.outline().length === 4, JSON.stringify(eng.outline()));
+    check("format style Normal back", eng.format("style", "Normal") && eng.state().style === "Normal", JSON.stringify(eng.state()));
+    check("format style unknown → false", eng.format("style", "No Such Style") === false);
+    eng.format("list", "bullet");
+    check("format list bullet → state().list", eng.state().list === "bullet", JSON.stringify(eng.state()));
+    eng.format("list", "number");
+    check("format list number → state().list", eng.state().list === "number", JSON.stringify(eng.state()));
+    eng.format("list", "");
+    check("format list '' → state().list ''", eng.state().list === "", JSON.stringify(eng.state()));
+    eng.format("align", "center");
+    check("format align center → state().align", eng.state().align === "center", JSON.stringify(eng.state()));
+    eng.format("align", "justify");
+    check("format align justify → state().align", eng.state().align === "justify", JSON.stringify(eng.state()));
+    eng.format("font", "Arial");
+    check("format font → state().font", eng.state().font === "Arial", JSON.stringify(eng.state()));
+    eng.format("size", 14);
+    check("format size → state().size", eng.state().size === 14, JSON.stringify(eng.state()));
+    check("state(): default size from the document", (() => { select(ed, "Methods"); return eng.state().size > 0; })());
+    // table, image
+    select(ed, "Second");
+    eng.format("table", { rows: 2, cols: 3 });
+    let tables = 0; ed.state.doc.descendants((n) => { if (n.type.name === "table") tables++; });
+    check("format table inserts a table", tables === 1, "tables=" + tables);
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    check("format image returns true", eng.format("image", { bytes: png, type: "image/png" }) === true);
+    let imgs = 0; ed.state.doc.descendants((n) => { if (n.type.name === "image") imgs++; });
+    check("format image inserts a picture", imgs === 1, "images=" + imgs);
+    const out = await eng.exportDocx();
+    check("export after format is bytes", out.length > 500);
+    // caps without a feature throw
+    eng.caps.find = false;
+    let threw = ""; try { eng.find("x"); } catch (e) { threw = e.message; }
+    check("false cap throws Error('不支援')", threw === "不支援", threw);
+    eng.zoom(1.25);
+    check("zoom does not throw", true);
+    eng.destroy();
+  });
+
+  // 6: find / replace.
+  await guard("find", async () => {
+    const { eng, ed } = await open("01-headings.docx");
+    check("caps.find true", eng.caps.find === true);
+    const base = eng.text();
+    const hits = eng.find("paragraph");
+    check("find: two hits with context", hits.length === 2 && hits[0].text === "paragraph" && hits[0].context === "First paragraph.", JSON.stringify(hits));
+    check("find: matchCase", eng.find("Paragraph", { matchCase: true }).length === 0 && eng.find("Paragraph").length === 2);
+    eng.gotoHit(hits[1].id);
+    check("gotoHit does not throw", true);
+    check("replaceHit", eng.replaceHit(hits[0].id, "section") && eng.text().includes("First section.") && eng.text().includes("Second paragraph."), eng.text());
+    eng.undo();
+    check("replaceHit undone", eng.text() === base, eng.text());
+    const n = eng.replaceAll("paragraph", "part");
+    check("replaceAll count and text", n === 2 && eng.text().includes("First part.") && eng.text().includes("Second part."), n + " " + eng.text());
+    eng.undo();
+    check("replaceAll is one undo step", eng.text() === base && !eng.dirty(), eng.text());
+    check("find still works after replaceAll and undo", eng.find("paragraph").length === 2);
+    select(ed, "First");
+    check("an edit while a search is live does not throw", eng.replaceSelection("Primary") && eng.find("paragraph").length === 2 && eng.text().includes("Primary"), eng.text());
+    eng.destroy();
+  });
+
+  // 6: review — tracked changes (fixture 11) and comments (fixture 12).
+  await guard("review tracked", async () => {
+    const { eng } = await open("11-tracked.docx");
+    check("caps.review true", eng.caps.review === true);
+    const ch = eng.changes();
+    check("changes(): one insert and one delete by daidai", ch.length === 2 && ch.some((c) => c.kind === "insert" && c.text.includes("carefully") && c.author === "daidai") && ch.some((c) => c.kind === "delete" && c.text === "quickly"), JSON.stringify(ch));
+    const ins = ch.find((c) => c.kind === "insert");
+    check("accept(insert) removes it from changes()", eng.accept(ins.id) === true && !eng.changes().some((c) => c.kind === "insert"), JSON.stringify(eng.changes()));
+    const del = eng.changes().find((c) => c.kind === "delete");
+    check("reject(delete) keeps the words", del && eng.reject(del.id) === true && eng.changes().length === 0 && eng.text().includes("quickly"), eng.text());
+    eng.destroy();
+  });
+  await guard("review tracking", async () => {
+    const { eng, ed } = await open("01-headings.docx");
+    check("tracking() off by default", eng.tracking() === false);
+    eng.setTracking(true);
+    check("setTracking(true) → tracking()", eng.tracking() === true);
+    select(ed, "First");
+    eng.replaceSelection("Primary");
+    const ch = eng.changes();
+    check("edit while tracking makes insert + delete", ch.some((c) => c.kind === "insert" && c.text === "Primary") && ch.some((c) => c.kind === "delete" && c.text === "First"), JSON.stringify(ch));
+    eng.setTracking(false);
+    check("setTracking(false)", eng.tracking() === false);
+    eng.destroy();
+  });
+  await guard("review comments", async () => {
+    const { eng, ed } = await open("12-comments.docx");
+    const cs = eng.comments();
+    check("comments(): the imported one", cs.length === 1 && cs[0].text === "Please check this." && cs[0].author === "daidai" && cs[0].quote.length > 0, JSON.stringify(cs));
+    select(ed, "sentence");
+    check("addComment on a selection", eng.addComment("Second note") === true && eng.comments().length === 2 && eng.comments().some((c) => c.text === "Second note" && c.quote === "sentence"), JSON.stringify(eng.comments()));
+    ed.commands.setTextSelection({ from: 3, to: 3 });
+    check("addComment without selection → false", eng.addComment("x") === false);
+    eng.destroy();
+  });
+  await guard("readOnly", async () => {
+    const { eng, ed } = await open("01-headings.docx", { readOnly: true });
+    select(ed, "First");
+    const done = eng.replaceSelection("Zed");
+    check("readOnly: replaceSelection refused, text intact", done === false && eng.text().includes("First paragraph.") && !eng.dirty(), eng.text());
+    eng.destroy();
+  });
+}
+
+window.__open = open;   // for `docx-engine-check.sh probe`
+window.__run = async (fixtures) => {
+  const exportsOut = [];
+  for (const n of fixtures) await guard(n, () => perFixture(n, exportsOut));
+  await features();
+  // 1: every resource the pages loaded is same-origin.
+  const urls = [...performance.getEntriesByType("resource").map((e) => e.name)];
+  frames.forEach((f) => { try { urls.push(...f.contentWindow.performance.getEntriesByType("resource").map((e) => e.name)); } catch {} });
+  const off = [...new Set(urls)].filter((u) => !u.startsWith(location.origin) && !u.startsWith("blob:") && !u.startsWith("data:"));
+  check("no resource outside this origin (" + new Set(urls).size + " loaded)", off.length === 0, off.join(", "));
+  return { checks: results, exports: exportsOut };
+};
+</script>
+</body></html>

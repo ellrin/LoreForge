@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word editor</title>
+<!-- Theme-neutral on purpose: the editor shows a document, so it keeps document colours, not the Lore theme. -->
+<link rel="stylesheet" href="../vendor/docx-engine/style.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #e8e8e8; }
+  #doc { position: absolute; inset: 0; overflow: auto; }
+</style>
+</head>
+<body>
+<div id="doc"></div>
+<script src="../vendor/docx-engine/superdoc.min.js"></script>
+<script src="engine.js"></script>
+</body>
+</html>

@@ -1,0 +1,395 @@
+// Word mode: PCDocxEngine over SuperDoc 1.47.2 (docs/word-mode.md §7 J1, contract in contract.js).
+// This is the only file that knows which editor is inside. It runs in editor.html, where the global
+// `SuperDoc` (ui/vendor/docx-engine/superdoc.min.js) is the class. Positions are ProseMirror
+// positions of `sd.activeEditor.state`; paragraphs carry attrs.paraId (Word's w14:paraId).
+"use strict";
+
+(function (root) {
+  const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const NOT_SUPPORTED = "不支援";
+
+  // A cheap fingerprint of the document: length + FNV-1a hash of its JSON (block ids and revision
+  // counters are editor bookkeeping, so they are left out).
+  function fingerprint(doc) {
+    const s = JSON.stringify(doc.toJSON(), (k, v) => (k === "sdBlockId" || k === "sdBlockRev" ? undefined : v));
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return s.length + ":" + h;
+  }
+
+  // Image size in pixels from PNG / JPEG / GIF bytes (synchronously), or null.
+  function imageSize(b) {
+    if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) {
+      const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+      return { width: dv.getUint32(16), height: dv.getUint32(20) };
+    }
+    if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49) return { width: b[6] | (b[7] << 8), height: b[8] | (b[9] << 8) };
+    if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < b.length) {
+        if (b[i] !== 0xff) { i++; continue; }
+        const m = b[i + 1];
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { height: (b[i + 5] << 8) | b[i + 6], width: (b[i + 7] << 8) | b[i + 8] };
+        i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+      }
+    }
+    return null;
+  }
+
+  function create() {
+    let sd = null;           // the SuperDoc instance
+    let ed = null;           // its active editor
+    let readOnly = false;
+    let saved = null;        // fingerprint at the last markSaved
+    let cache = { doc: null, fp: null };
+    let query = null;        // last find: {q, matchCase}
+    const listeners = {};
+    const offs = [];
+    const caps = { review: true, find: true, pages: true };
+
+    const emit = (t, d) => (listeners[t] ?? []).slice().forEach((f) => { try { f(d); } catch (e) { console.error(e); } });
+    const need = (c) => { if (!caps[c]) throw new Error(NOT_SUPPORTED); };
+    const live = () => { if (!ed) throw new Error("not loaded"); return ed; };
+    const fp = () => {
+      const doc = live().state.doc;
+      if (cache.doc !== doc) cache = { doc, fp: fingerprint(doc) };
+      return cache.fp;
+    };
+
+    // ---- styles -------------------------------------------------------------------------------
+    const styles = () => ed.converter?.translatedLinkedStyles?.styles ?? {};
+    const defaults = () => ed.converter?.translatedLinkedStyles?.docDefaults ?? {};
+    // First value of `get(style)` found walking the basedOn chain, or undefined.
+    function inherited(styleId, get) {
+      const all = styles();
+      for (let id = styleId, n = 0; id && all[id] && n < 20; id = all[id].basedOn, n++) {
+        const v = get(all[id]);
+        if (v !== undefined && v !== null) return v;
+      }
+      return undefined;
+    }
+    const styleName = (id) => {
+      const n = styles()[id]?.name ?? id ?? "Normal";
+      return n.charAt(0).toUpperCase() + n.slice(1);   // Word stores "heading 1"; the author sees "Heading 1"
+    };
+    function headingLevel(node) {
+      const pp = node.attrs.paragraphProperties ?? {};
+      const own = pp.outlineLvl;
+      if (typeof own === "number") return own < 9 ? own + 1 : 0;
+      if (!pp.styleId) return 0;
+      const lv = inherited(pp.styleId, (s) => s.paragraphProperties?.outlineLvl);
+      if (typeof lv === "number") return lv < 9 ? lv + 1 : 0;
+      const m = /^heading (\d)$/i.exec(styles()[pp.styleId]?.name ?? "");
+      return m ? +m[1] : 0;
+    }
+    const pid = (node) => node.attrs.paraId || node.attrs.sdBlockId;
+
+    // ---- document walks -------------------------------------------------------------------------
+    function paragraphs() {
+      const out = [];
+      ed.state.doc.descendants((n, pos) => { if (n.type.name === "paragraph") { out.push({ node: n, pos }); return false; } return true; });
+      return out;
+    }
+    const paragraphAt = (pos) => {
+      const $p = ed.state.doc.resolve(pos);
+      for (let d = $p.depth; d >= 0; d--) if ($p.node(d).type.name === "paragraph") return { node: $p.node(d), pos: $p.before(d) };
+      return null;
+    };
+    // The headings above a paragraph, outermost first; a heading paragraph's own level is not "above" it.
+    const headingsAbove = (para) => {
+      const out = [];
+      let lvl = para ? headingLevel(para.node) || 99 : 99;
+      const ps = paragraphs().filter((p) => p.pos < (para ? para.pos : 0));
+      for (let i = ps.length - 1; i >= 0; i--) {
+        const l = headingLevel(ps[i].node);
+        if (l && l < lvl) { out.unshift(ps[i].node.textContent); lvl = l; }
+      }
+      return out;
+    };
+    const selRange = () => { const { from, to } = ed.state.selection; return { from, to }; };
+
+    // ---- marks scan (tracked changes, comments) ------------------------------------------------
+    function scanChanges() {
+      const map = new Map();
+      ed.state.doc.descendants((n) => {
+        if (!n.isText) return;
+        n.marks.forEach((m) => {
+          const k = { trackInsert: "insert", trackDelete: "delete", trackFormat: "format" }[m.type.name];
+          if (!k) return;
+          const key = m.attrs.id + "|" + k;
+          const c = map.get(key) ?? { id: m.attrs.id, kind: k, author: m.attrs.author ?? "", date: m.attrs.date ?? "", text: "" };
+          c.text += n.text;
+          map.set(key, c);
+        });
+      });
+      const all = [...map.values()];
+      // An insert and a delete of one replacement share an id; the delete gets a "#d" suffix.
+      all.forEach((c) => { if (c.kind === "delete" && map.has(c.id + "|insert")) c.id = c.id + "#d"; });
+      return all;
+    }
+    // SuperDoc's search plugin throws when the document changes under a live search session
+    // (measured: replacing matches then searching again fails), so every edit made here ends it first.
+    const clearSearch = () => { if (query) { try { ed.commands.clearSearchSession(); } catch {} } };
+    const baseId = (id) => String(id).replace(/#d$/, "");
+
+    function find(q, o = {}) {
+      need("find");
+      live();
+      query = { q, matchCase: !!o.matchCase };
+      if (!q) return [];
+      const ms = ed.commands.search(q, { caseSensitive: query.matchCase, searchModel: "visible" }) ?? [];
+      return ms.map((m, i) => ({ id: "h" + i, m }));
+    }
+
+    const eng = {
+      caps,
+
+      async load(bytes, o = {}) {
+        if (sd) throw new Error("already loaded");
+        readOnly = !!o.readOnly;
+        const name = o.user?.name || "Author";
+        const file = new File([bytes], "document.docx", { type: DOCX_TYPE });
+        await new Promise((resolve, reject) => {
+          try {
+            sd = new root.SuperDoc({
+              selector: "#doc",
+              documentMode: readOnly ? "viewing" : "editing",
+              telemetry: { enabled: false },
+              user: { name, email: name.replace(/\s+/g, "").toLowerCase() + "@localhost" },
+              documents: [{ id: "doc", type: "docx", data: file }],
+              onReady: () => resolve(),
+              onException: (e) => { emit("error", e?.error ?? e); reject(e?.error ?? e); },
+            });
+          } catch (e) { reject(e); }
+        });
+        ed = sd.activeEditor;
+        const c = ed.commands;
+        caps.find = typeof c.search === "function" && typeof c.replaceAllSearchMatches === "function";
+        caps.review = typeof c.acceptTrackedChangeById === "function" && typeof c.addComment === "function" && typeof sd.setDocumentMode === "function";
+        caps.pages = !!ed.presentationEditor && typeof ed.presentationEditor.getPages === "function";
+        const on = (t, f) => { ed.on(t, f); offs.push(() => ed.off && ed.off(t, f)); };
+        on("update", () => emit("change"));
+        on("selectionUpdate", () => emit("selection"));
+        saved = fp();
+        emit("ready");
+      },
+
+      async exportDocx() {
+        live();
+        const blob = await sd.export({ triggerDownload: false });
+        // In the page's realm, so `instanceof Uint8Array` holds there.
+        const U8 = (root.parent && root.parent.Uint8Array) || Uint8Array;
+        return new U8(await blob.arrayBuffer());
+      },
+      dirty: () => fp() !== saved,
+      markSaved() { saved = fp(); },
+      on(t, f) {
+        (listeners[t] ??= []).push(f);
+        return () => { listeners[t] = (listeners[t] ?? []).filter((g) => g !== f); };
+      },
+
+      undo() { live(); return ed.commands.undo(); },
+      redo() { live(); return ed.commands.redo(); },
+      canUndo: () => live().can().undo(),
+      canRedo: () => live().can().redo(),
+
+      selection() {
+        live();
+        const { from, to } = selRange();
+        if (from === to) return null;
+        const doc = ed.state.doc;
+        const p = paragraphAt(from);
+        return {
+          text: doc.textBetween(from, to, "\n", "\n"),
+          before: doc.textBetween(0, from, "\n", "\n").slice(-400),
+          after: doc.textBetween(to, doc.content.size, "\n", "\n").slice(0, 400),
+          paragraph: p ? p.node.textContent : "",
+          headings: headingsAbove(p),
+        };
+      },
+      replaceSelection(text) {
+        live();
+        if (readOnly) return false;
+        const { from, to } = selRange();
+        if (from === to) return false;
+        clearSearch();
+        const st = ed.state;
+        const tr = st.tr.insertText(String(text), from, to);
+        const end = from + String(text).length;
+        if (end > from) tr.setSelection(st.selection.constructor.create(tr.doc, from, end));
+        ed.view.dispatch(tr);   // one transaction = one undo step
+        return true;
+      },
+
+      outline() {
+        live();
+        return paragraphs().map((p) => ({ p, l: headingLevel(p.node) })).filter((x) => x.l)
+          .map((x) => ({ id: pid(x.p.node), level: x.l, text: x.p.node.textContent }));
+      },
+      scrollTo(id) {
+        live();
+        const p = paragraphs().find((x) => pid(x.node) === id);
+        if (!p) return;
+        const at = p.pos + 1;
+        ed.commands.setTextSelection({ from: at, to: at });
+        if (ed.presentationEditor?.scrollToPosition) ed.presentationEditor.scrollToPosition(at);
+      },
+      currentHeading() {
+        live();
+        const head = ed.state.selection.head;
+        let cur = null;
+        for (const p of paragraphs()) {
+          if (p.pos > head) break;
+          if (headingLevel(p.node)) cur = pid(p.node);
+        }
+        return cur;
+      },
+      text: () => (live(), paragraphs().map((p) => p.node.textContent).join("\n")),
+
+      format(cmd, value) {
+        live();
+        if (readOnly) return false;
+        // `ed.commands` is bound to the state at access time, so it is read again for every call.
+        const c = new Proxy({}, { get: (_, k) => (...a) => ed.commands[k](...a) });
+        switch (cmd) {
+          case "bold": return c.toggleBold();
+          case "italic": return c.toggleItalic();
+          case "underline": return c.toggleUnderline();
+          case "style": {
+            const all = styles();
+            const want = String(value).toLowerCase();
+            const id = Object.keys(all).find((k) => all[k].type === "paragraph" && (String(all[k].name).toLowerCase() === want || k.toLowerCase() === want));
+            return id ? c.setStyleById(id) : false;
+          }
+          case "list": {
+            const cur = eng.state().list;
+            if (value === cur) return true;
+            if (!value) return cur === "bullet" ? c.toggleBulletList() : c.toggleOrderedList();
+            if (cur) (cur === "bullet" ? c.toggleBulletList() : c.toggleOrderedList());   // leave the other kind first
+            return value === "bullet" ? c.toggleBulletList() : c.toggleOrderedList();
+          }
+          case "align": return c.setTextAlign(value);
+          case "font": return c.setFontFamily(String(value));
+          case "size": return c.setFontSize(Number(value) + "pt");
+          case "table": return c.insertTable({ rows: value?.rows ?? 2, cols: value?.cols ?? 2 });
+          case "image": {
+            const bytes = value.bytes instanceof Uint8Array ? value.bytes : new Uint8Array(value.bytes);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            const src = `data:${value.type || "image/png"};base64,${btoa(bin)}`;
+            const dim = imageSize(bytes) ?? { width: 200, height: 150 };
+            const k = Math.min(1, 480 / dim.width);
+            const node = ed.schema.nodes.image.create({ src, size: { width: Math.round(dim.width * k), height: Math.round(dim.height * k) } });
+            ed.view.dispatch(ed.state.tr.replaceSelectionWith(node));
+            return true;
+          }
+          default: return false;
+        }
+      },
+      state() {
+        live();
+        const p = paragraphAt(ed.state.selection.from);
+        const pp = p?.node.attrs.paragraphProperties ?? {};
+        const ts = ed.getAttributes("textStyle") ?? {};
+        const J = { both: "justify", justify: "justify", center: "center", right: "right", end: "right" };
+        const lr = p?.node.attrs.listRendering;
+        let size = parseFloat(ts.fontSize);
+        if (!(size > 0)) {
+          const half = (p && pp.styleId && inherited(pp.styleId, (s) => s.runProperties?.fontSize)) ?? defaults().runProperties?.fontSize;
+          size = half ? half / 2 : 11;
+        }
+        return {
+          bold: !!ed.isActive("bold"),
+          italic: !!ed.isActive("italic"),
+          underline: !!ed.isActive("underline"),
+          style: styleName(pp.styleId || "Normal"),
+          font: ts.fontFamily ? String(ts.fontFamily).split(",")[0].trim() : "",
+          size,
+          align: J[pp.justification] ?? "left",
+          list: lr ? (lr.numberingType === "bullet" ? "bullet" : "number") : "",
+        };
+      },
+
+      // ---- find and replace ([caps.find]) ------------------------------------------------------
+      find(q, o = {}) {
+        return find(q, o).map(({ id, m }) => {
+          const p = paragraphAt(m.from);
+          return { id, text: m.text, context: p ? p.node.textContent : m.text };
+        });
+      },
+      gotoHit(id) {
+        need("find");
+        const h = find(query?.q ?? "", { matchCase: query?.matchCase }).find((x) => x.id === id);
+        if (h) sd.goToSearchResult(h.m);
+      },
+      replaceHit(id, text) {
+        need("find");
+        if (readOnly || !query) return false;
+        const h = find(query.q, { matchCase: query.matchCase }).find((x) => x.id === id);
+        if (!h) return false;
+        clearSearch();
+        ed.view.dispatch(ed.state.tr.insertText(String(text), h.m.from, h.m.to));
+        return true;
+      },
+      replaceAll(q, text) {
+        need("find");
+        if (readOnly) return 0;
+        const hits = find(q, { matchCase: query?.matchCase });
+        if (!hits.length) return 0;
+        clearSearch();
+        const tr = ed.state.tr;
+        // From the last match to the first so earlier positions stay valid; one transaction = one undo step.
+        hits.slice().sort((a, b) => b.m.from - a.m.from).forEach((h) => tr.insertText(String(text), h.m.from, h.m.to));
+        ed.view.dispatch(tr);
+        return hits.length;
+      },
+
+      // ---- review ([caps.review]) --------------------------------------------------------------
+      tracking() { need("review"); live(); return sd.config.documentMode === "suggesting"; },
+      setTracking(on) { need("review"); live(); if (!readOnly) sd.setDocumentMode(on ? "suggesting" : "editing"); },
+      changes() { need("review"); live(); return scanChanges(); },
+      comments() {
+        need("review");
+        live();
+        const quotes = new Map();
+        ed.state.doc.descendants((n) => {
+          if (!n.isText) return;
+          n.marks.forEach((m) => {
+            if (m.type.name !== "commentMark") return;
+            for (const k of [m.attrs.commentId, m.attrs.importedId]) if (k != null) quotes.set(String(k), (quotes.get(String(k)) ?? "") + n.text);
+          });
+        });
+        const strip = (h) => String(h ?? "").replace(/<[^>]*>/g, "").trim();
+        const list = sd.commentsStore?.commentsList ?? [];
+        return list.filter((c) => !c.trackedChange && !c.resolvedTime && !c.parentCommentId).map((c) => ({
+          id: String(c.commentId),
+          author: c.creatorName ?? "",
+          date: typeof c.createdTime === "number" ? new Date(c.createdTime).toISOString() : String(c.createdTime ?? ""),
+          text: strip(c.commentText),
+          quote: quotes.get(String(c.commentId)) ?? quotes.get(String(c.importedId)) ?? "",
+        }));
+      },
+      accept(id) { need("review"); live(); return !!ed.commands.acceptTrackedChangeById(baseId(id)); },
+      reject(id) { need("review"); live(); return !!ed.commands.rejectTrackedChangeById(baseId(id)); },
+      addComment(text) {
+        need("review");
+        live();
+        if (readOnly || ed.state.selection.from === ed.state.selection.to) return false;
+        return !!ed.commands.addComment(String(text));
+      },
+
+      // Test-only: the editor inside (tests/engine.html selects by position). Pages never call this.
+      _internal: () => ({ sd, ed }),
+
+      zoom(factor) { live(); sd.setZoom(Math.round(factor * 100)); },
+      destroy() {
+        offs.splice(0).forEach((f) => { try { f(); } catch {} });
+        try { sd && sd.destroy(); } catch {}
+        sd = ed = null;
+      },
+    };
+    return eng;
+  }
+
+  root.PCDocxEngine = { create };
+})(window);
