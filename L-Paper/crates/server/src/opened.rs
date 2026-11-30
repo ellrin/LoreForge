@@ -12,11 +12,11 @@
 //! | POST | /api/shell/dialog | `{kind: latex\|word\|folder\|pdf, start?}` → `{path}` (`pdf`: several may be chosen, also `{paths}`); 501 without the desktop app |
 //! | GET | /api/open/recent | opened folders, newest first, `exists` false when gone |
 //! | POST | /api/open/forget | `{id}`: drop from the list (the folder is not touched) |
-//! | POST | /api/open/inspect | `{path}` → `{kind: paper, id}` / `{kind: latex, plan}` / `{kind: archive, dest}` / `{kind: word, dest, pandoc, earlier?}` (a .docx converted before and unchanged → that paper; changed → `earlier` = its folder, the page asks) |
+//! | POST | /api/open/inspect | `{path}` → `{kind: paper, id}` / `{kind: latex, plan}` / `{kind: archive, dest}` / `{kind: docx, id}` (a .docx opens as the Word mode) / `{kind: doc, path, dest}` (a .doc, converted beside itself by `/api/docs/convert-doc`) |
 //! | POST | /api/open/latex | `{path, stamp, restructure?}`: open as it is (only `.papercomposer/` is added); `restructure` first copies the originals to `.papercomposer/original/` |
 //! | POST | /api/open/extract | `{path, dest}`: unpack an archive, then inspect the folder |
-//! | POST | /api/open/word | `{path, dest}`: convert into a new folder, then open |
-//! | POST | /api/open/word-upload?name= | browser mode: the .docx as the body becomes a workspace paper |
+//! | POST | /api/open/word | `{path, dest}`: convert into a new folder, then open (the LaTeX twin of a Word file; inspect no longer offers it) |
+//! | POST | /api/open/word-upload?name= | browser mode: the .docx as the body is stored in the workspace's `documents/` and opens as `{kind: docx, id}` |
 
 use super::*;
 use pc_core::open as inplace;
@@ -371,14 +371,11 @@ async fn inspect(State(s): State<Shared>, Json(b): Json<PathBody>) -> impl IntoR
         inspect_folder(&s, &folder_of_tex(&p)).await
     } else if is_archive(&p) {
         Ok(serde_json::json!({ "kind": "archive", "path": p, "dest": archive_dest(&p) }))
-    } else if n.ends_with(".docx") {
-        // the same .docx again: its earlier paper, never another copy; changed since → the page asks
-        match earlier_conversion(&registry(), &p) {
-            Some((dir, false)) => opened(&s, &dir, "word", Some(&p)).await,
-            earlier => Ok(serde_json::json!({ "kind": "word", "path": p, "dest": word::free_dest(&p), "pandoc": word::has_pandoc(), "earlier": earlier.map(|(d, _)| d) })),
-        }
+    } else if n.ends_with(".docx") || n.ends_with(".doc") {
+        // Word mode (docs/open.rs): a .docx opens as it is, a .doc waits to be converted beside itself
+        docs::open::describe(&p).expect("a .docx or .doc").map_err(|(_, e)| e)
     } else {
-        Err("請選 LaTeX 資料夾、.zip、.tar.gz、.tex 或 .docx".into())
+        Err("請選 LaTeX 資料夾、.zip、.tar.gz、.tex、.docx 或 .doc".into())
     };
     match res {
         Ok(v) => Json(v).into_response(),
@@ -513,22 +510,23 @@ struct UploadQuery {
     name: String,
 }
 
-/// Browser mode (no file paths): an uploaded .docx becomes a workspace paper.
+/// Browser mode (no file paths): an uploaded .docx is stored as `<workspace>/documents/<name>.docx`
+/// (never over a file: numbered) and opens as the Word mode.
 async fn word_upload(State(s): State<Shared>, AxQuery(q): AxQuery<UploadQuery>, body: axum::body::Bytes) -> impl IntoResponse {
     let Some(ws) = s.loaded.read().await.workspace.clone() else { return bad("no workspace") };
+    let dir = ws.join("documents");
     let base = id_from(q.name.trim_end_matches(".docx"));
-    let taken: Vec<String> = workspace_names(&s).await.into_iter().chain(registry().papers.into_iter().map(|e| e.id)).collect();
-    let name = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|n| !taken.contains(n)).expect("a free name");
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("papercomposer-upload-{}-{n}.docx", std::process::id()));
-    if let Err(e) = std::fs::write(&tmp, &body) {
-        return bad(&e.to_string());
-    }
-    let people = s.loaded.read().await.profile.as_ref().map(|p| p.authors.clone()).unwrap_or_default();
-    let res = word::convert(&tmp, &ws.join("papers").join(&name), &people).await;
-    let _ = std::fs::remove_file(&tmp);
+    let res = (|| -> Result<String, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dest = (1..)
+            .map(|k| dir.join(if k == 1 { format!("{base}.docx") } else { format!("{base} {k}.docx") }))
+            .find(|p| !p.exists())
+            .expect("a free name");
+        paper::write_atomic_bytes(&dest, &body).map_err(|e| e.to_string())?;
+        docs::register(&dest)
+    })();
     match res {
-        Ok(c) => Json(serde_json::json!({ "kind": "paper", "id": name, "converted": c })).into_response(),
+        Ok(id) => Json(serde_json::json!({ "kind": "docx", "id": id })).into_response(),
         Err(e) => bad(&e),
     }
 }

@@ -40,24 +40,38 @@ fn files_under(dir: &Path) -> Vec<String> {
     v
 }
 
-#[tokio::test]
-async fn opens_latex_and_word_where_they_are() {
-    let root = std::env::temp_dir().join(format!("pc-open-api-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    for d in ["ws/papers", "ws/profile", "home", "private", "Projects"] {
-        std::fs::create_dir_all(root.join(d)).unwrap();
-    }
-    // SAFETY: set before the server starts, in a test binary with this one test.
-    unsafe {
-        std::env::set_var("PAPERCOMPOSER_WORKSPACE", root.join("ws"));
-        std::env::set_var("PAPERCOMPOSER_OPENED", root.join("home/opened.toml"));
-        std::env::set_var("LOREFORGE_PRIVATE", root.join("private"));
-        std::env::set_var("PAPERCOMPOSER_ENGINES_ISOLATED", "1");
-        std::env::set_var("HOME", root.join("home"));
-    }
+/// One temporary workspace, home and list of opened folders for every test of this binary
+/// (the environment is process-wide, so it is set once; each test keeps to its own names).
+fn root() -> &'static Path {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("pc-open-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["ws/papers", "ws/profile", "home", "private", "Projects"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // SAFETY: set once, before any server of this binary starts.
+        unsafe {
+            std::env::set_var("PAPERCOMPOSER_WORKSPACE", root.join("ws"));
+            std::env::set_var("PAPERCOMPOSER_OPENED", root.join("home/opened.toml"));
+            std::env::set_var("LOREFORGE_PRIVATE", root.join("private"));
+            std::env::set_var("PAPERCOMPOSER_ENGINES_ISOLATED", "1");
+            std::env::set_var("HOME", root.join("home"));
+        }
+        root
+    })
+}
+
+async fn server() -> Api {
     let (addr, serve) = pc_server::bind(pc_server::Paths::from_repo(), 0).await.unwrap();
     tokio::spawn(serve);
-    let api = Api { base: format!("http://{addr}"), http: reqwest::Client::new() };
+    Api { base: format!("http://{addr}"), http: reqwest::Client::new() }
+}
+
+#[tokio::test]
+async fn opens_latex_and_word_where_they_are() {
+    let root = root().to_path_buf();
+    let api = server().await;
     let (_, ws) = api.get("/api/workspace").await;
     assert_eq!(ws["root"].as_str().map(PathBuf::from), Some(root.join("ws")));
     assert_eq!(ws["shell"], "browser");
@@ -158,14 +172,16 @@ async fn opens_latex_and_word_where_they_are() {
     assert!(shared.join("sections").is_dir());
     assert_eq!(std::fs::read(shared.join(".papercomposer/original/main.tex")).unwrap(), original, "the original is kept");
 
-    // Word: a new LaTeX folder beside the .docx, tracked changes in the review
+    // Word: inspect opens it as the Word mode; /api/open/word (the LaTeX twin's route) still converts
     let docx = root.join("Projects/Widgets.docx");
     std::fs::write(&docx, pc_server::word::synth::docx()).unwrap();
     let (_, v) = api.post("/api/open/inspect", json!({"path": docx})).await;
-    assert_eq!(v["kind"], "word");
-    assert_eq!(v["dest"].as_str().map(PathBuf::from), Some(root.join("Projects/Widgets (LaTeX)")));
-    if v["pandoc"] == true {
-        let (code, w) = api.post("/api/open/word", json!({"path": docx, "dest": v["dest"]})).await;
+    assert_eq!(v["kind"], "docx", "{v}");
+    assert!(v["id"].as_str().is_some());
+    if pc_server::word::has_pandoc() {
+        let dest = pc_server::word::free_dest(&docx);
+        assert_eq!(dest, root.join("Projects/Widgets (LaTeX)"));
+        let (code, w) = api.post("/api/open/word", json!({"path": docx, "dest": dest})).await;
         assert_eq!(code, 200, "{w}");
         assert_eq!(w["id"], "Widgets LaTeX");
         assert_eq!(w["converted"]["changes"], 3);
@@ -175,18 +191,10 @@ async fn opens_latex_and_word_where_they_are() {
         assert_eq!(r["comments"][0]["text"], "Please cite a second source here.");
         let (_, recent) = api.get("/api/open/recent").await;
         assert_eq!(recent[0]["kind"], "word");
-        // the same .docx again: its paper, no second copy
+        // the same .docx again is the Word mode again, not another conversion
         let (_, again) = api.post("/api/open/inspect", json!({"path": docx})).await;
-        assert_eq!((again["kind"].as_str(), again["id"].as_str()), (Some("paper"), Some("Widgets LaTeX")), "{again}");
+        assert_eq!(again["kind"], "docx", "{again}");
         assert!(!root.join("Projects/Widgets (LaTeX) 2").exists());
-        // changed since: the page asks, a new conversion would go to a free folder
-        let mut bytes = pc_server::word::synth::docx();
-        bytes.extend_from_slice(b"\0");
-        std::fs::write(&docx, bytes).unwrap();
-        let (_, asks) = api.post("/api/open/inspect", json!({"path": docx})).await;
-        assert_eq!(asks["kind"], "word");
-        assert_eq!(asks["earlier"].as_str().map(PathBuf::from), Some(root.join("Projects/Widgets (LaTeX)")));
-        assert_eq!(asks["dest"].as_str().map(PathBuf::from), Some(root.join("Projects/Widgets (LaTeX) 2")));
     }
 
     // a folder that is gone: greyed in the list, 404 for the paper
@@ -197,10 +205,106 @@ async fn opens_latex_and_word_where_they_are() {
     assert_eq!(api.get(&p).await.0, 404);
     assert_eq!(api.post("/api/open/forget", json!({"id": id})).await.0, 200);
     assert!(!api.get("/api/open/recent").await.1.as_array().unwrap().iter().any(|r| r["id"] == id.as_str()));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 async fn ws_names(api: &Api) -> Vec<String> {
     let (_, ws) = api.get("/api/workspace").await;
     ws["papers"].as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
+fn synth_docx() -> Vec<u8> {
+    pc_server::word::synth::docx()
+}
+
+#[tokio::test]
+async fn inspect_docx_opens_as_word() {
+    let dir = root().join("Projects/inspect-docx");
+    std::fs::create_dir_all(&dir).unwrap();
+    let api = server().await;
+    let f = dir.join("ellrin notes.docx");
+    std::fs::write(&f, synth_docx()).unwrap();
+    let (code, v) = api.post("/api/open/inspect", json!({"path": f})).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["kind"], "docx");
+    let id = v["id"].as_str().unwrap().to_string();
+    // the same file again is the same entry; nothing was converted beside it
+    let (_, again) = api.post("/api/open/inspect", json!({"path": f})).await;
+    assert_eq!(again["id"], id.as_str());
+    assert_eq!(files_under(&dir), ["ellrin notes.docx"]);
+}
+
+#[tokio::test]
+async fn doc_converts_beside() {
+    // the fake runner is tested in docs::open; here the routes around it
+    let dir = root().join("Projects/doc-convert");
+    std::fs::create_dir_all(&dir).unwrap();
+    let api = server().await;
+    let old = dir.join("daidai.doc");
+    std::fs::write(&old, b"old binary").unwrap();
+    let (code, v) = api.post("/api/open/inspect", json!({"path": old})).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!((v["kind"].as_str(), v["dest"].as_str().map(PathBuf::from)), (Some("doc"), Some(dir.join("daidai.docx"))));
+    assert_eq!(v["path"].as_str().map(PathBuf::from), Some(old.clone()));
+    assert_eq!(files_under(&dir), ["daidai.doc"], "asking writes nothing");
+    // (the 422 on a failed conversion is checked with the fake runner in docs::open)
+    assert_eq!(api.post("/api/docs/convert-doc", json!({"path": dir.join("gone.doc")})).await.0, 404);
+    // a real conversion (macOS textutil), when it is there
+    if Path::new("/usr/bin/textutil").exists() {
+        let html = dir.join("t.html");
+        std::fs::write(&html, "<html><body><p>Hello ellrin</p></body></html>").unwrap();
+        let real = dir.join("real.doc");
+        let st = std::process::Command::new("textutil").args(["-convert", "doc"]).arg(&html).arg("-output").arg(&real).status().unwrap();
+        assert!(st.success());
+        std::fs::remove_file(&html).unwrap();
+        let (code, v) = api.post("/api/docs/convert-doc", json!({"path": real})).await;
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["kind"], "docx");
+        assert!(dir.join("real.docx").is_file());
+        assert!(real.is_file(), "the .doc is never touched");
+    }
+}
+
+#[tokio::test]
+async fn open_route_matches_inspect() {
+    let dir = root().join("Projects/open-route");
+    std::fs::create_dir_all(&dir).unwrap();
+    let api = server().await;
+    let f = dir.join("same.docx");
+    std::fs::write(&f, synth_docx()).unwrap();
+    let old = dir.join("same.doc");
+    std::fs::write(&old, b"old").unwrap();
+    for p in [&f, &old] {
+        let a = api.post("/api/open/inspect", json!({"path": p})).await;
+        let b = api.post("/api/docs/open", json!({"path": p})).await;
+        assert_eq!(a, b);
+        assert_eq!(a.0, 200);
+    }
+    let txt = dir.join("a.txt");
+    std::fs::write(&txt, b"x").unwrap();
+    let (code, e) = api.post("/api/docs/open", json!({"path": txt})).await;
+    assert_eq!((code, e["error"].as_str()), (400, Some("請選 .docx 或 .doc")));
+    assert_eq!(api.post("/api/docs/open", json!({"path": dir.join("none.docx")})).await.0, 404);
+}
+
+#[tokio::test]
+async fn upload_stores_in_workspace_documents() {
+    let root = root();
+    let api = server().await;
+    let up = |name: &str| {
+        let url = format!("{}/api/open/word-upload?name={}", api.base, enc(name));
+        let http = api.http.clone();
+        async move { http.post(url).body(synth_docx()).send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let a = up("Uploaded ellrin.docx").await;
+    assert_eq!(a["kind"], "docx", "{a}");
+    let docs = root.join("ws/documents");
+    assert!(docs.join("Uploaded ellrin.docx").is_file());
+    // the same name again never overwrites: numbered
+    let b = up("Uploaded ellrin.docx").await;
+    assert_ne!(a["id"], b["id"]);
+    assert!(docs.join("Uploaded ellrin 2.docx").is_file());
+    assert_eq!(std::fs::read(docs.join("Uploaded ellrin.docx")).unwrap(), synth_docx());
+    // registered in documents.toml (beside opened.toml)
+    let list = std::fs::read_to_string(root.join("home/documents.toml")).unwrap();
+    assert!(list.contains("Uploaded ellrin.docx") && list.contains("Uploaded ellrin 2.docx"), "{list}");
 }
