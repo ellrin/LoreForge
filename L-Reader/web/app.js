@@ -173,6 +173,54 @@ async function pageRich(sha, page) {
   };
 }
 
+// ── selecting text: the pointer over empty space does not select the whole page ──
+// A PDF's text layer is absolutely placed spans. While a selection is dragged over the space
+// between or beside them, the browser extends it to the layer's end, so a sentence turns into
+// the whole paragraph or page. As pdf.js's own viewer does: each layer ends with an empty
+// `.endOfContent` block; while selecting it covers the layer and is moved next to the span the
+// selection ends at, so empty space resolves to "right after that span" and nothing further.
+function wireTextSelection() {
+  let prev = null;   // the selection's range at the last change
+  const layers = () => document.querySelectorAll("#pages .textLayer");
+  const endOf = (tl) => tl?.querySelector(":scope > .endOfContent, .endOfContent") ?? null;
+  const reset = (tl) => {
+    const end = endOf(tl);
+    if (end) { tl.append(end); end.style.width = ""; end.style.height = ""; end.style.userSelect = ""; }
+    tl.classList.remove("selecting");
+  };
+  const resetAll = () => { layers().forEach(reset); prev = null; };
+  document.addEventListener("pointerup", resetAll);
+  window.addEventListener("blur", resetAll);
+  document.addEventListener("keyup", () => { if (getSelection()?.isCollapsed) resetAll(); });
+  document.addEventListener("selectionchange", () => {
+    const sel = document.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) { resetAll(); return; }
+    const range = sel.getRangeAt(0);
+    for (const tl of layers()) {
+      if (range.intersectsNode(tl)) tl.classList.add("selecting"); else reset(tl);
+    }
+    // which end moves: the start when the other end stayed where it was
+    const fromStart = prev && (range.compareBoundaryPoints(Range.END_TO_END, prev) === 0 || range.compareBoundaryPoints(Range.START_TO_END, prev) === 0);
+    let anchor = fromStart ? range.startContainer : range.endContainer;
+    if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+    if (!fromStart && range.endOffset === 0) {
+      // the end sits before a node: the selection really ends at the last text before it
+      try {
+        do { while (!anchor.previousSibling) anchor = anchor.parentNode; anchor = anchor.previousSibling; } while (!anchor.childNodes.length);
+      } catch { prev = range.cloneRange(); return; }
+    }
+    const tl = anchor.parentElement?.closest?.(".textLayer");
+    const end = endOf(tl);
+    if (tl && end && anchor !== end) {
+      // (a term's mark is inside its line's span: the block goes beside the line, not inside it)
+      while (anchor.parentElement && anchor.parentElement !== tl && !anchor.parentElement.classList.contains("markedContent")) anchor = anchor.parentElement;
+      end.style.width = tl.style.width; end.style.height = tl.style.height; end.style.userSelect = "text";
+      anchor.parentElement.insertBefore(end, fromStart ? anchor : anchor.nextSibling);
+    }
+    prev = range.cloneRange();
+  });
+}
+
 // ── library (home) ────────────────────────────────────────────────────────
 async function showHome() {
   S.sha = null; S.paper = null; S.exp = null; S.arr = null;
@@ -2865,6 +2913,7 @@ function readingExtras() {
 
 function wire() {
   mountShell();
+  wireTextSelection();
   // L-Echo has L-Reader's functions while this window is in front (lore_shell::focus, echo.rs): the
   // paper, the page and the paragraph he is at; turns asked there are kept in this paper's 問這篇
   window.LoreShell?.focus?.({
