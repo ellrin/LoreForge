@@ -254,13 +254,18 @@ fn event(name: &str, data: serde_json::Value) -> Event {
 /// `cards`, the prompt note) and `shelf` (the turn's files from L-Shelf: `files`); each piece also goes to `speaker` when reading aloud. Stops the call
 /// when the page goes away (and queues nothing more to speak). `after` gets (engine label, whole reply)
 /// when the reply finished without error and is not blank.
-pub fn stream(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<Box<dyn FnOnce(String, String) + Send>>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
-    stream_as(route, req, kb, shelf, speaker, after, false)
+pub fn stream(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<After>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    stream_as(route, req, kb, shelf, speaker, after, false, None)
 }
 
+/// What happens to a finished reply: `(the model's label, the reply, it is a draft)`.
+pub type After = Box<dyn FnOnce(String, String, bool) + Send>;
+
 /// [`stream`]; with `draft` the `done` event also says `"draft": true` (the reply is only a
-/// draft the author confirms before it goes back to the app).
-pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<Box<dyn FnOnce(String, String) + Send>>, draft: bool) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+/// draft the author confirms before it goes back to the app). `mark`: a reply that begins with
+/// this is a draft too (the app's brief told the model to begin so when the author wants
+/// something kept): the mark is taken off the text of `done` and of what `after` gets.
+pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<After>, draft: bool, mark: Option<String>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let engine = route.provider.id();
     let speaker = std::sync::Arc::new(std::sync::Mutex::new(speaker));
@@ -303,11 +308,14 @@ pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbct
                 finish(false);
                 let _ = match r {
                     Ok(r) => {
-                        if let Some(f) = after.filter(|_| !r.text.trim().is_empty()) {
-                            f(crate::llm::engine_label(&engine), r.text.clone());
+                        let marked = mark.as_deref().filter(|m| !m.is_empty()).and_then(|m| r.text.trim_start().strip_prefix(m)).map(|rest| rest.trim().to_string());
+                        let is_draft = draft || marked.is_some();
+                        let text = marked.unwrap_or_else(|| r.text.clone());
+                        if let Some(f) = after.filter(|_| !text.trim().is_empty()) {
+                            f(crate::llm::engine_label(&engine), text.clone(), is_draft);
                         }
-                        let mut done = json!({ "engine": engine, "text": r.text });
-                        if draft {
+                        let mut done = json!({ "engine": engine, "text": text });
+                        if is_draft {
                             done["draft"] = json!(true);
                         }
                         tx.send(event("done", done))

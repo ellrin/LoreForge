@@ -183,6 +183,14 @@ pub struct Brief {
     /// for the author to change and hands it back only when he confirms; nothing is kept otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub draft: bool,
+    /// The model decides: a reply that begins with this mark is a draft as well (the rules tell the
+    /// model to begin so when the author asks, in any words, for something to be kept). L-Echo takes
+    /// the mark off, shows the rest for him to confirm, and hands it back with [`Brief::draft_record`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft_mark: String,
+    /// The token for a reply that turned out to be a draft by its mark (null = [`Brief::record`]).
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub draft_record: Value,
     /// The app's own token for this turn, handed back unchanged in [`TurnDone`].
     #[serde(default)]
     pub record: Value,

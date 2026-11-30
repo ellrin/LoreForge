@@ -291,6 +291,8 @@ fn brief() -> Brief {
         history: vec![Turn { role: "user".into(), text: "上一題".into() }, Turn { role: "assistant".into(), text: "上一答".into() }],
         persona: false,
         draft: false,
+        draft_mark: String::new(),
+        draft_record: serde_json::Value::Null,
         record: json!({ "turn": 7 }),
     }
 }
@@ -421,7 +423,7 @@ async fn a_plain_turn_is_unchanged() {
 }
 
 fn draft_brief() -> Brief {
-    Brief { draft: true, record: json!({ "note": "n1" }), ..brief() }
+    Brief { draft: true, draft_mark: String::new(), draft_record: serde_json::Value::Null, record: json!({ "note": "n1" }), ..brief() }
 }
 
 /// Run a draft turn and return its `done` event.
@@ -564,4 +566,38 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+/// The model decides: a reply that begins with the brief's mark is a draft (he asked, in any
+/// words, for something to be kept). The mark is taken off, nothing is handed back by itself, and
+/// what he confirms goes back under the brief's `draft_record`. A reply without the mark is an
+/// ordinary answer, handed back under `record`.
+#[tokio::test]
+async fn a_reply_that_begins_with_the_mark_is_a_draft_he_confirms() {
+    let marked = || Brief { draft_mark: "〔註記〕".into(), draft_record: json!({ "kind": "note", "page": 3 }), ..brief() };
+    let (t, _) = T::mock(vec!["〔註記〕\n文法錯誤".into()]);
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    *t.fake.brief.lock().unwrap() = Some(Ok(marked()));
+    let (s, b) = t.raw("POST", "/api/chat", Some(chat_body(json!({})))).await;
+    assert_eq!(s, StatusCode::OK);
+    let ev = sse(&b);
+    let done = &ev.last().unwrap().1;
+    assert_eq!((done["draft"].as_bool(), done["text"].as_str()), (Some(true), Some("文法錯誤")), "{done}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.fake.turns.lock().unwrap().is_empty(), "not kept until he confirms");
+    let (s, _) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "文法錯誤" }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let turns = t.fake.turns.lock().unwrap().clone();
+    assert_eq!(turns.len(), 1);
+    assert_eq!((turns[0].answer.as_str(), &turns[0].record), ("文法錯誤", &json!({ "kind": "note", "page": 3 })));
+
+    // no mark: an ordinary answer, handed back by itself under the plain record
+    let (t, _) = T::mock(vec!["這段在說信心不等於位置。".into()]);
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    *t.fake.brief.lock().unwrap() = Some(Ok(marked()));
+    let (_, b) = t.raw("POST", "/api/chat", Some(chat_body(json!({})))).await;
+    assert!(sse(&b).last().unwrap().1.get("draft").is_none());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let turns = t.fake.turns.lock().unwrap().clone();
+    assert_eq!((turns.len(), &turns[0].record), (1, &json!({ "turn": 7 })));
 }

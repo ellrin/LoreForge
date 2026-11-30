@@ -126,7 +126,7 @@ async fn ask_brief_with_a_selection() {
     assert_eq!(cut.chars().count(), 1500);
     assert_eq!(b.message, "這是什麼？");
     assert!(b.rules.starts_with(&lr_server::llm::chat_system(&t)));
-    assert!(b.rules.contains("用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。") && b.rules.ends_with("告訴他按「做註記」。"));
+    assert!(b.rules.contains("用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。") && b.rules.contains("〔註記〕"));
     assert!(b.history.is_empty());
     assert_eq!(b.record["kind"], "ask");
     assert_eq!(b.record["attachments"][0]["page"], 3);
@@ -483,4 +483,13 @@ async fn asking_for_a_note_in_words_is_the_note_function() {
     let b = e.host.brief(req(&e, "ask", json!({ "page": 2 }), sel(), "這段在說什麼？")).await.unwrap();
     assert!(!b.draft && b.record["kind"] == "ask");
     assert!(b.rules.contains("不要說你已經存了"), "{}", b.rules);
+    // any other wording is the model's to recognise: the question's brief carries the mark a note
+    // begins with and where such a note goes
+    let b = e.host.brief(req(&e, "ask", json!({ "page": 2 }), sel(), "只加這四個字：文法錯誤")).await.unwrap();
+    assert_eq!(b.draft_mark, "〔註記〕");
+    assert_eq!((b.draft_record["kind"].as_str(), b.draft_record["page"].as_u64(), b.draft_record["quote"].as_str()), (Some("note"), Some(2), Some("spectral boundary loss")));
+    // a note kept under that record becomes an annotation on the passage
+    e.host.turn(TurnDone { function: "ask".into(), doc: e.sha.clone(), record: b.draft_record.clone(), question: b.message.clone(), answer: "文法錯誤".into(), engine: "mock".into() }).await.unwrap();
+    let anns = e.shared.papers.annotations(&e.sha).unwrap();
+    assert!(anns.iter().any(|a| a.kind == "note" && a.note == "文法錯誤" && a.page == 2), "{anns:?}");
 }

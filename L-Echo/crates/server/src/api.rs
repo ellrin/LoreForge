@@ -349,17 +349,21 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
     if draft {
         s.focus.drop_pending();
     }
-    let after: Box<dyn FnOnce(String, String) + Send> = if draft {
-        // a draft waits for his confirmation (`POST /api/focus/keep`), never handed back by itself
-        let pending = crate::focus::Pending { report, function: function.to_string(), record: brief.record.clone(), message: brief.message.clone(), engine: String::new() };
-        Box::new(move |engine, _| state.focus.hold(crate::focus::Pending { engine, ..pending }))
-    } else {
-        let done = lore_shell::focus::TurnDone { function: function.to_string(), doc: report.doc.clone(), record: brief.record.clone(), question: brief.message.clone(), answer: String::new(), engine: String::new() };
-        Box::new(move |engine, answer| {
-            let done = lore_shell::focus::TurnDone { answer, engine, ..done };
+    // a draft waits for his confirmation (`POST /api/focus/keep`), never handed back by itself; so
+    // does a reply the model began with the brief's mark (he asked, in any words, for something to
+    // be kept): it is then kept under the brief's `draft_record`
+    let mark = Some(brief.draft_mark.clone()).filter(|m| !m.trim().is_empty() && !draft);
+    let (plain, marked) = (brief.record.clone(), if brief.draft_record.is_null() { brief.record.clone() } else { brief.draft_record.clone() });
+    let (function, message) = (function.to_string(), brief.message.clone());
+    let after: chat::After = Box::new(move |engine, answer, is_draft| {
+        if is_draft {
+            state.focus.drop_pending();
+            state.focus.hold(crate::focus::Pending { report, function, record: if draft { plain } else { marked }, message, engine });
+        } else {
+            let done = lore_shell::focus::TurnDone { function, doc: report.doc.clone(), record: plain, question: message, answer, engine };
             tokio::spawn(async move { state.focus.record(report, done).await });
-        })
-    };
+        }
+    });
     // L-Echo's own knowledge-base step (cards in the prompt, 記住這個, 考我) is not part of an app's turn: the app's rules stand alone
-    chat::stream_as(route, req, None, None, speaker, Some(after), draft).into_response()
+    chat::stream_as(route, req, None, None, speaker, Some(after), draft, mark).into_response()
 }

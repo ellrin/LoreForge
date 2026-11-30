@@ -19,7 +19,12 @@ const CONTEXT_CUT: usize = 1500;
 const PAGE_CUT: usize = 6000;
 
 const ASK_EXTRA: &str = "用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。\
-你不能自己存檔、寫註記或改動論文，也不要說你已經存了或記下了什麼；作者要把內容留下來時，告訴他按「做註記」。";
+作者要你把東西留在論文上（不管怎麼說：做註記、記下來、加上幾個字、寫在這段旁邊、幫我標一下…）時，你的回答就是那則註記本身：第一行以「〔註記〕」開頭，後面直接是註記的文字，不要任何其他的話。他指定了內容就只寫他指定的（他說加四個字就只寫那四個字），沒指定就把剛才針對這段的討論整理成 2 到 5 行短句。\
+你自己不會存檔：以「〔註記〕」開頭的回答會先給作者確認，再存到這段文字上。所以不要說你已經存了、記下了什麼，也不要叫他去按按鈕。";
+
+/// A reply of 問問題 that begins with this is a note the author asked for: L-Echo shows it as a
+/// draft and hands it back with the note's record.
+const NOTE_MARK: &str = "〔註記〕";
 
 /// He asked in words for a note to be kept (「幫我做個註記」「把這段記下來」): a typed or spoken
 /// sentence goes to 問問題, where a model can only talk; such a sentence is 做註記 instead (a draft
@@ -188,6 +193,14 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 },
                 (None, None) => (format!("{header}〔位置〕第 {page} 頁\n"), None, None),
             };
+            // should his words turn out to ask for a note (the model says so by its mark): where it goes
+            let mut note_rec = record("note", &atts, para.as_deref().or(pid), None);
+            note_rec["page"] = json!(page);
+            note_rec["anchor"] = picked.and_then(|p| anchor_for(&req.state, &p.text)).unwrap_or(Value::Null);
+            note_rec["quote"] = json!(match picked {
+                Some(p) => fold(&p.text).chars().take(160).collect::<String>(),
+                None => format!("第 {page} 頁"),
+            });
             let message = if !req.question.trim().is_empty() {
                 req.question.clone()
             } else if para.is_some() {
@@ -224,7 +237,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 message,
                 history,
                 persona: true,
-                draft: false, record: record("ask", &atts, para.as_deref(), ctx_string.as_deref()),
+                draft: false, draft_mark: NOTE_MARK.into(), draft_record: note_rec, record: record("ask", &atts, para.as_deref(), ctx_string.as_deref()),
             })
         }
         // 翻譯, 解釋 and 摘要 read where he is: the selection when there is one, else the paragraph
@@ -236,7 +249,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
             } else {
                 (TRANSLATE_DIRECTED.to_string(), req.question.clone())
             };
-            Ok(Brief { rules, context: format!("{header}{material}"), message, history: vec![], persona: false, draft: false, record: record("translate", &atts, para.as_deref(), None) })
+            Ok(Brief { rules, context: format!("{header}{material}"), message, history: vec![], persona: false, draft: false, draft_mark: String::new(), draft_record: serde_json::Value::Null, record: record("translate", &atts, para.as_deref(), None) })
         }
         "explain" => {
             let (material, para) = material(s, sha, picked, pid, page).await?;
@@ -250,7 +263,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 message: question_or(&req.question, default),
                 history: vec![],
                 persona: true,
-                draft: false, record: record("explain", &atts, para.as_deref(), None),
+                draft: false, draft_mark: String::new(), draft_record: serde_json::Value::Null, record: record("explain", &atts, para.as_deref(), None),
             })
         }
         "summary" => {
@@ -261,7 +274,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 message: question_or(&req.question, "摘要這段"),
                 history: vec![],
                 persona: false,
-                draft: false, record: record("summary", &atts, para.as_deref(), None),
+                draft: false, draft_mark: String::new(), draft_record: serde_json::Value::Null, record: record("summary", &atts, para.as_deref(), None),
             })
         }
         "note" => {
@@ -298,6 +311,8 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 history: vec![],
                 persona: false,
                 draft: true,
+                draft_mark: String::new(),
+                draft_record: serde_json::Value::Null,
                 record: rec,
             })
         }
