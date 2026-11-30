@@ -129,14 +129,18 @@ async fn sel_post(State(s): State<Shared>, Json(r): Json<SelectionRequest>) -> R
     if let Some(e) = invalid(&r) {
         return err(StatusCode::BAD_REQUEST, e);
     }
-    let (id, app) = (r.request.clone(), r.app.clone());
+    let (id, app, quiet) = (r.request.clone(), r.app.clone(), r.quiet);
     let old = s.selection.current.lock().unwrap().replace(r);
     if let Some(old) = old.filter(|o| o.request != id) {
         tokio::task::spawn_blocking(move || end_selection(&old));
     }
     s.page.end_now(); // one thing handed to L-Echo at a time: an open page request ends
-    s.focus.seat_for_app(&s, &app); // it opens off the app's main area
-    s.tell(DesktopEvent::Expanded(true));
+    // a selection the page handed over by itself never opens, raises or focuses the window: he is
+    // still working in the app, and a window that takes the focus eats his next click there
+    if !quiet {
+        s.focus.seat_for_app(&s, &app); // it opens off the app's main area
+        s.tell(DesktopEvent::Expanded(true));
+    }
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -147,6 +151,8 @@ async fn sel_get(State(s): State<Shared>) -> Json<Value> {
             "text": r.text, "scope": r.scope, "language": r.language, "kind": kind(&r.text),
             // a document that cannot be changed (a PDF): no rewrite, nothing sent back
             "readonly": r.readonly,
+            // handed over by the page itself: shown when the window is open, never opens it
+            "quiet": r.quiet,
             // what a rewrite or a question about it needs: the rest of its paragraph and the page
             "prefix": r.prefix, "suffix": r.suffix, "context": r.context, "keep": r.keep,
         }),
@@ -271,7 +277,7 @@ mod tests {
     #[test]
     fn selection_names_and_limits() {
         assert!(short_name("sc") && short_name("pc") && !short_name("") && !short_name("../x") && !short_name("SC") && !short_name("toolongname"));
-        let ok = SelectionRequest { request: "r1".into(), app: "sc".into(), port: Some(7000), doc: "d".into(), source: String::new(), text: "一句".into(), prefix: String::new(), suffix: String::new(), context: String::new(), scope: String::new(), keep: vec![], language: None, readonly: false };
+        let ok = SelectionRequest { request: "r1".into(), app: "sc".into(), port: Some(7000), doc: "d".into(), source: String::new(), text: "一句".into(), prefix: String::new(), suffix: String::new(), context: String::new(), scope: String::new(), keep: vec![], language: None, readonly: false, quiet: false };
         assert_eq!(invalid(&ok), None);
         assert!(invalid(&SelectionRequest { port: Some(0), ..ok.clone() }).is_some());
         assert!(invalid(&SelectionRequest { text: " ".into(), ..ok.clone() }).is_some());

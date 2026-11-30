@@ -40,9 +40,11 @@ window.LoreEchoSel = (() => {
     window.LoreEchoActions?.close();
     if (!$("choices").hidden) toggleChoices(false);
     X.req = r;
-    if (!S.expanded) show(true);
+    // a selection the page handed over by itself waits in the box: the window opens only for his
+    // own 交給 L-Echo (opening takes the focus away from the app he is working in)
+    if (!S.expanded && !r.quiet) show(true);
     mount();
-    $("text").focus();
+    if (!r.quiet) $("text").focus();
   }
 
   function mount() {

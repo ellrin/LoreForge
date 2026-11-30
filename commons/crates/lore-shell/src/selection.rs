@@ -69,6 +69,11 @@ pub struct SelectionRequest {
     /// The document cannot be changed (a PDF): L-Echo offers no rewrite and sends nothing back.
     #[serde(default)]
     pub readonly: bool,
+    /// The page handed it over by itself (a settled selection, not the author's 交給 L-Echo):
+    /// L-Echo shows it when its window is already open, and never opens, raises or focuses its
+    /// window for it (the author is still working in the app: his next click must land there).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// What L-Echo sends back (`POST /api/lore/selected` on the app).
@@ -279,6 +284,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(sel: Selections) -> axum::Router
                         keep: b.keep,
                         language: b.language.filter(|l| !l.trim().is_empty()),
                         readonly: b.readonly,
+                        quiet: !b.launch,
                     };
                     {
                         // one open request per document: the new selection ends the old one
@@ -573,7 +579,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         });
-        let req = SelectionRequest { request: id, app: "sc".into(), port: Some(port), doc: "d".into(), source: String::new(), text: "一句".into(), prefix: String::new(), suffix: String::new(), context: String::new(), scope: String::new(), keep: vec![], language: None, readonly: false };
+        let req = SelectionRequest { request: id, app: "sc".into(), port: Some(port), doc: "d".into(), source: String::new(), text: "一句".into(), prefix: String::new(), suffix: String::new(), context: String::new(), scope: String::new(), keep: vec![], language: None, readonly: false, quiet: false };
         let r = tokio::task::spawn_blocking(move || (send_selected(&req, "改好", None), end_selection(&req), send_selected(&req, "再改", None))).await.unwrap();
         assert_eq!(r.0, Ok("已套用".to_string()));
         assert_eq!(r.1, Ok(()));

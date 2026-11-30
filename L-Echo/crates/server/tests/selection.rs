@@ -23,6 +23,10 @@ async fn call(s: &Shared, method: &str, uri: &str, body: Value) -> (StatusCode, 
 }
 
 fn state(root: &Path) -> Shared {
+    state_with(root, None)
+}
+
+fn state_with(root: &Path, hook: Option<le_server::DesktopHook>) -> Shared {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ex = manifest.join("../../../private-example/LoreEcho");
     let to = root.join("private-example/LoreEcho");
@@ -34,7 +38,25 @@ fn state(root: &Path) -> Shared {
     }
     copy(&ex, &to);
     std::fs::create_dir_all(root.join("private")).unwrap();
-    AppState::new(lore_home::Home::at(root), root.join("web"), Llm::none(), None)
+    AppState::new(lore_home::Home::at(root), root.join("web"), Llm::none(), hook)
+}
+
+/// A selection the page handed over by itself (`quiet`) is kept and listed but never opens or
+/// focuses the window (the author is still working in the app: a window that takes the focus eats
+/// his next click there); his own 交給 L-Echo opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_selection_never_opens_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let events: Arc<Mutex<Vec<le_server::DesktopEvent>>> = Arc::default();
+    let e2 = events.clone();
+    let s = state_with(tmp.path(), Some(Arc::new(move |e| e2.lock().unwrap().push(e))));
+    let req = |id: &str, quiet: bool| json!({ "request": id, "app": "lr", "port": 9, "doc": "d", "text": "一句話。", "readonly": true, "quiet": quiet });
+    assert_eq!(call(&s, "POST", "/api/selection", req("q1", true)).await.0, StatusCode::OK);
+    let v = call(&s, "GET", "/api/selection", Value::Null).await.1;
+    assert_eq!((v["open"].as_bool(), v["quiet"].as_bool(), v["request"].as_str()), (Some(true), Some(true), Some("q1")));
+    assert!(events.lock().unwrap().is_empty(), "the window was told nothing: {:?}", events.lock().unwrap());
+    assert_eq!(call(&s, "POST", "/api/selection", req("q2", false)).await.0, StatusCode::OK);
+    assert_eq!(*events.lock().unwrap(), vec![le_server::DesktopEvent::Expanded(true)]);
 }
 
 type Log = Arc<Mutex<Vec<(String, Value)>>>;
@@ -116,7 +138,7 @@ async fn selection_request_apply_refuse_proxies_and_end() {
     let (c, v) = call(&s, "POST", "/api/selection", request("r1", port, "注意力機制")).await;
     assert_eq!((c, v), (StatusCode::OK, json!({ "ok": true })));
     let v = call(&s, "GET", "/api/selection", Value::Null).await.1;
-    assert_eq!(v, json!({ "open": true, "request": "r1", "app": "sc", "doc": "deck-a", "source": "slide 3", "text": "注意力機制", "scope": "bullet", "language": "zh", "kind": "term", "prefix": "前", "suffix": "後", "context": "整段", "keep": [], "readonly": false }));
+    assert_eq!(v, json!({ "open": true, "request": "r1", "app": "sc", "doc": "deck-a", "source": "slide 3", "text": "注意力機制", "scope": "bullet", "language": "zh", "kind": "term", "prefix": "前", "suffix": "後", "context": "整段", "keep": [], "readonly": false, "quiet": false }));
 
     // apply with a polish id: the app hears the result, then the proposal was used
     let (c, v) = call(&s, "POST", "/api/selection/apply", json!({ "after": "注意力", "polish": "p1" })).await;
