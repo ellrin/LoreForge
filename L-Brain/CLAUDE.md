@@ -92,6 +92,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   (`email_last_sent` persisted), catches up once after sleep, retries 3×/day 15 min apart.
   Tests use a mock SMTP server, a fake runner and `Reminders::isolated` (no keychain, no env).
   Real Gmail, real notifications and launchd: **not tested on real hardware**.
+- 閱讀筆記 (`../docs/reading-notes.md`): category `lr.notes` (declared by L-Reader in lore-know), format `reading`, one item per paper written by L-Reader's 輸出筆記. `crates/server/src/readnote.rs` = `/api/readnote/{id}` (the note with `reader_url`), a point edited (`edited: true`), added by hand (`m:` ids) or removed under the hub's revision check, and a card from a point: `…/card/draft` (task `kb-summarize-card`, a web search required, its own words, nothing saved) then `…/card` (the confirmed card with the paper and page, the web pages and `{type: "readnote"}` as sources; or `{link}` to an existing card). The page: `web/reading.js` + `reading.css`, a display of its own registered in `window.HubDisplays` (hub.js `open` asks it before the shared form).
 
 ## Rules
 
