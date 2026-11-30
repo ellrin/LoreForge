@@ -336,13 +336,15 @@ async fn red_terms(s: &crate::AppState, sha: &str) -> Vec<(String, String, u32)>
 }
 
 /// Fill in the long answers: a line from the model, else the first 200 characters. Returns the engine used ("" = none).
-async fn condense(s: &Shared, note: &mut ReadingNote, pending: Vec<Pending>) -> String {
+/// `model: false` = no model call at all (the draft that opens at once): every long answer is cut.
+async fn condense(s: &Shared, note: &mut ReadingNote, pending: Vec<Pending>, model: bool) -> String {
     if pending.is_empty() {
         return String::new();
     }
+    let use_model = model;
     let asked: Vec<(String, String, String)> = pending.iter().map(|p| (p.id.clone(), p.question.clone(), p.answer.clone())).collect();
     let model: Arc<dyn Condenser> = hooks_of(s).condenser.unwrap_or_else(|| Arc::new(TaskCondenser { shared: s.clone() }));
-    let got = model.condense(&asked).await;
+    let got = if use_model { model.condense(&asked).await } else { None };
     let engine = got.as_ref().map(|g| g.1.clone()).unwrap_or_default();
     for p in &pending {
         let Some(pt) = note.sections.iter_mut().flat_map(|s| s.points.iter_mut()).find(|x| x.id == p.id) else { continue };
@@ -368,7 +370,32 @@ fn known(s: &crate::AppState, sha: &str) -> Result<lr_core::papers::PaperMeta, A
     s.papers.meta(sha)?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({ "error": "沒有這份論文的資料" })))
 }
 
-async fn draft(State(s): State<Shared>, Path(sha): Path<String>) -> R {
+/// `{condense: false}`: the draft without the model step, at once (the page opens with it and asks
+/// again for the condensed answers in the background; a local model takes over a minute for them).
+#[derive(Deserialize, Default)]
+struct DraftBody {
+    #[serde(default = "yes")]
+    condense: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+/// A section heading as the author reads it: a manuscript's line number glued to its end
+/// (「1. Introduction25」) is not part of it.
+fn heading(title: &str) -> String {
+    let t = title.trim();
+    let cut = t.trim_end_matches(|c: char| c.is_ascii_digit());
+    if cut.len() < t.len() && cut.chars().last().is_some_and(|c| c.is_alphabetic()) { cut.to_string() } else { t.to_string() }
+}
+
+/// (tests) [`heading`].
+pub fn heading_for_tests(t: &str) -> String {
+    heading(t)
+}
+
+async fn draft(State(s): State<Shared>, Path(sha): Path<String>, body: Option<Json<DraftBody>>) -> R {
+    let with_model = body.map(|b| b.0.condense).unwrap_or(true);
     known(&s, &sha)?;
     let store = store_of(&s)?;
     let ps: Vec<Paragraph> = match reading::paras_of(&s, &sha) {
@@ -378,7 +405,10 @@ async fn draft(State(s): State<Shared>, Path(sha): Path<String>) -> R {
     };
     let red = if ps.is_empty() { vec![] } else { red_terms(&s, &sha).await };
     let (mut note, pending) = fresh_note(&s, &sha, &ps, &red);
-    let engine = condense(&s, &mut note, pending).await;
+    for sec in &mut note.sections {
+        sec.title = heading(&sec.title);
+    }
+    let engine = condense(&s, &mut note, pending, with_model).await;
     let (note, merge, existing) = match store.load(&sha).await {
         Some(k) => {
             let (n, c) = merge_counted(&k, note);

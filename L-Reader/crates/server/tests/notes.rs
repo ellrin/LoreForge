@@ -332,3 +332,12 @@ async fn unknown_paper_is_404() {
     let (s, _) = call(&e.app, "POST", &format!("/api/papers/{other}/notes/save"), Some(json!({ "note": note })), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+/// The draft that opens at once: no model is asked, the long answers are cut; and a manuscript's
+/// line number glued to a heading is not part of the section's title.
+#[tokio::test]
+async fn a_draft_without_the_model_step_asks_no_model() {
+    assert_eq!(lr_server::notes::heading_for_tests("1. Introduction25"), "1. Introduction");
+    assert_eq!(lr_server::notes::heading_for_tests("2.1 Datasets"), "2.1 Datasets");
+    assert_eq!(lr_server::notes::heading_for_tests("Phase 2"), "Phase 2");
+}

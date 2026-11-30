@@ -482,3 +482,24 @@ html, body, .app { overflow: clip; }
   .block[data-open="true"] .tiles { grid-template-columns: 1fr; }
   .tile { height: 64px; flex-direction: row; }
 }
+
+/* 輸出筆記: the draft of this paper's reading note (app.js exportNotes). Theme tokens only. */
+#dlg.rn-dlg { width: min(760px, 92vw); max-width: none; }
+#dlg.rn-dlg .rn-paper { font-size: 13px; margin: -4px 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rn-body { max-height: min(62vh, 640px); overflow-y: auto; padding-right: 6px; margin-bottom: 12px; }
+.rn-body h4 { margin: 14px 0 6px; font-size: 13px; color: var(--accent-text); }
+.rn-body section:first-child h4 { margin-top: 0; }
+.rn-pts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rn-pt { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; background: var(--surface); }
+.rn-pt.off { opacity: .45; }
+.rn-pt.off .rn-quote, .rn-pt.off textarea { text-decoration: line-through; }
+.rn-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--faint); }
+.rn-meta .grow { flex: 1; }
+.rn-pg { font-family: var(--mono); color: var(--muted); }
+.rn-kind { border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 7px; }
+.rn-pt.k-mine .rn-kind { color: var(--accent-text); border-color: var(--accent-text); }
+.rn-new { color: var(--ok); font-weight: 700; }
+.rn-kept { color: var(--muted); }
+.rn-by { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+.rn-quote { font-size: 12.5px; color: var(--muted); border-left: 2px solid var(--line-strong); padding-left: 8px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.rn-pt textarea { width: 100%; resize: vertical; font-size: 13.5px; line-height: 1.55; min-height: 30px; }

@@ -2624,6 +2624,75 @@ async function saveParaNote(m, p) {
   } catch (e) { fail(e); }
 }
 
+// ── 輸出筆記: this paper's reading note, checked by him, then kept in L-Brain ──────────
+// The server builds it (notes.rs): his highlights and notes, the sentences kept to cite, what he
+// asked with the answers condensed, and what is still open; merged over the note L-Brain already
+// has. Here he reads the draft, changes or leaves out points, and 存進 L-Brain keeps it.
+const POINT_KIND = { mine: "我的", asked: "問答", quote: "引用", open: "待釐清" };
+async function exportNotes() {
+  if (!S.sha) return;
+  const sha = S.sha;
+  // at once, without the model step; the condensed answers come in the background (a local
+  // model takes over a minute for them) and fill the points he has not touched
+  let d;
+  try { d = await api(`/api/papers/${sha}/notes/draft`, { body: { condense: false } }); } catch (e) { fail(e); return; }
+  if (S.sha !== sha) return;
+  const note = d.note, added = new Set(d.merge?.added ?? []), kept = new Set(d.merge?.kept ?? []);
+  const out = new Set();   // points he leaves out of this export
+  const boxes = new Map(); // point id → its textarea
+  let open = true;
+  const count = () => note.sections.reduce((n, s) => n + s.points.filter((p) => !out.has(p.id)).length, 0);
+  const saved = await dialog((dlg, close) => {
+    dlg.classList.add("rn-dlg");
+    const total = h("span", { class: "muted" });
+    const save = h("button", { class: "btn primary" }, "存進 L-Brain");
+    const paint = () => { const n = count(); total.textContent = `${n} 點`; save.disabled = !n; };
+    const point = (p) => {
+      const row = h("li", { class: `rn-pt k-${p.kind}` });
+      const ta = h("textarea", { rows: Math.min(6, Math.max(1, Math.ceil((p.text ?? "").length / 42))), "aria-label": "內容", placeholder: p.kind === "mine" ? "我的想法" : "" }, p.text ?? "");
+      ta.addEventListener("input", () => { p.text = ta.value; p.edited = true; if (p.kind !== "asked") p.by = ""; });
+      boxes.set(p.id, ta);
+      const rm = h("button", { type: "button", class: "ico small", "aria-label": "這次不放", "aria-pressed": "false", "data-icon": "x", onclick: () => {
+        const off = !out.has(p.id);
+        if (off) out.add(p.id); else out.delete(p.id);
+        row.classList.toggle("off", off); rm.setAttribute("aria-pressed", String(off)); ta.disabled = off; paint();
+      } });
+      row.append(...[
+        h("div", { class: "rn-meta" }, p.page ? h("span", { class: "rn-pg" }, `p.${p.page}`) : null, h("span", { class: "rn-kind" }, POINT_KIND[p.kind] ?? ""),
+          d.existing && added.has(p.id) ? h("span", { class: "rn-new" }, "新") : null, kept.has(p.id) ? h("span", { class: "rn-kept" }, "你改過") : null,
+          p.kind === "asked" ? h("span", { class: "rn-by", title: p.by || "" }, "L-Echo 的回答") : null, h("span", { class: "grow" }), rm),
+        p.quote ? h("div", { class: "rn-quote" }, p.quote) : null,
+        p.kind === "open" && !p.text ? null : ta].filter(Boolean));
+      return row;
+    };
+    const body = h("div", { class: "rn-body" }, note.sections.map((s) => h("section", {}, h("h4", {}, s.title || "整篇"), h("ul", { class: "rn-pts" }, s.points.map(point)))));
+    paint();
+    // the answers condensed to a line each, when the model is done: only where he changed nothing
+    const busy = h("span", { class: "muted rn-busy" }, note.sections.some((s) => s.points.some((p) => p.kind === "asked")) ? "整理問答中…" : "");
+    if (busy.textContent) api(`/api/papers/${sha}/notes/draft`, { body: {} }).then((full) => {
+      if (!open) return;
+      for (const s of full.note.sections) for (const q of s.points) {
+        if (q.kind !== "asked") continue;
+        const p = note.sections.flatMap((x) => x.points).find((x) => x.id === q.id), ta = boxes.get(q.id);
+        if (!p || p.edited || !ta) continue;
+        p.text = q.text; p.by = q.by; ta.value = q.text;
+      }
+    }).catch(() => {}).finally(() => { busy.textContent = ""; });
+    return h("form", { method: "dialog", onsubmit: (e) => { e.preventDefault(); close(true); } },
+      h("h3", {}, "閱讀筆記"), h("div", { class: "muted rn-paper" }, note.paper?.title ?? ""),
+      note.sections.length ? body : h("p", { class: "empty" }, "還沒有螢光、註記、引用句或問答"),
+      h("div", { class: "actions" }, total, busy, h("span", { class: "grow" }), h("button", { type: "button", class: "btn", onclick: () => close(null) }, "取消"), save));
+  });
+  open = false;
+  $("#dlg").classList.remove("rn-dlg");
+  if (!saved) return;
+  const keep = { ...note, sections: note.sections.map((s) => ({ ...s, points: s.points.filter((p) => !out.has(p.id)) })).filter((s) => s.points.length) };
+  try {
+    await api(`/api/papers/${sha}/notes/save`, { body: { note: keep } });
+    toast("已存進 L-Brain 的閱讀筆記");
+  } catch (e) { fail(e); }
+}
+
 // ── save with notes ───────────────────────────────────────────────────────
 // A copy of the paper's PDF with the notes written in (the original never changes).
 // Desktop: the native save panel; browser: a download. "儲存" overwrites the last copy.
@@ -2866,6 +2935,7 @@ function mountShell() {
     notation: () => openNotation(),
     export: [
       { icon: "save", label: "另存新檔（含筆記）…", run: () => saveNotes(null, { ask: false }) },
+      { icon: "excerpt", label: "輸出筆記…", run: exportNotes },
       "-",
       { icon: "printer", label: "列印", run: print },
     ],
