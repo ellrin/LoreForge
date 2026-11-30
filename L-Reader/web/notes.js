@@ -291,8 +291,10 @@ async function undo() {
       await api(`/api/papers/${S.sha}/annotations/${u.a.id}`, { method: "DELETE" });
       S.annotations = S.annotations.filter((x) => x.id !== u.a.id);
     } else if (u.type === "del") {
-      // back as a new annotation (new id) with the same place and text
-      const r = await api(`/api/papers/${S.sha}/annotations`, { body: { page: u.a.page, kind: "text", color: u.a.color, note: u.a.note, quote: { exact: "" }, rects: u.a.rects } });
+      // back as a new annotation (new id) with the same place, text and kind (a text box, a
+      // highlight or a note; a note kept for a paragraph keeps that paragraph)
+      const { id: _id, created_at: _c, updated_at: _u, ...same } = u.a;
+      const r = await api(`/api/papers/${S.sha}/annotations`, { body: { ...same, quote: same.quote ?? { exact: "" } } });
       S.annotations.push(r.annotation);
       NT.undo.forEach((x) => { if (x.a.id === u.a.id) x.a = r.annotation; });
     } else {
@@ -301,7 +303,15 @@ async function undo() {
       if (a) Object.assign(a, r.annotation);
     }
     changed(S.sha, u.a.page);
+    host().repaint?.(u.a.page);   // highlights are drawn by the page, not by this file
   } catch (err) { fail(err); }
+}
+
+/** app.js: a highlight or a note was added, changed or deleted; ⌘Z takes it back like a text box. */
+function record(u) {
+  const { S } = host();
+  if (NT.paper !== S.sha) { NT.paper = S.sha; NT.undo = []; }
+  NT.undo.push(u);
 }
 
 // ── triple-click: the clicked line only ──────────────────────────────────
@@ -379,5 +389,5 @@ function wire() {
   });
 }
 
-window.LRNotes = { draw, item, undo, _state: NT };
+window.LRNotes = { draw, item, undo, record, _state: NT };
 wire();

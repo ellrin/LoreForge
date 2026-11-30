@@ -1390,7 +1390,7 @@ async function addAnnotation(info, { kind, color, note = "" }) {
   try {
     const r = await api(`/api/papers/${info.p.sha}/annotations`, { body: { page: info.p.page, kind, color, note, quote: info.quote, rects: info.rects } });
     getSelection().removeAllRanges();
-    if (info.p.sha === S.sha) { S.annotations.push(r.annotation); renderSide("notes"); }
+    if (info.p.sha === S.sha) { S.annotations.push(r.annotation); renderSide("notes"); window.LRNotes?.record({ type: "add", a: r.annotation }); }
     S.pages.filter((p) => p.sha === info.p.sha && p.page === info.p.page && p.rendered).forEach(drawHighlights);
     toast(kind === "note" ? "已加註記" : "已螢光");
     refreshExport();
@@ -2463,8 +2463,10 @@ async function editNote(a) {
     h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: () => close(null) }, "取消"), h("button", { class: "btn primary" }, "儲存"))));
   if (r == null) return;
   try {
+    const before = { note: a.note ?? "" };
     const out = await api(`/api/papers/${S.sha}/annotations/${a.id}`, { method: "PUT", body: { note: r } });
     Object.assign(a, out.annotation);
+    window.LRNotes?.record({ type: "edit", a, before });
     renderSide();
     refreshExport();
     S.pages.filter((p) => p.rendered && p.page === a.page).forEach(drawHighlights);
@@ -2475,6 +2477,7 @@ async function delAnnotation(a) {
   try {
     await api(`/api/papers/${S.sha}/annotations/${a.id}`, { method: "DELETE" });
     S.annotations = S.annotations.filter((x) => x.id !== a.id);
+    window.LRNotes?.record({ type: "del", a });
     renderSide();
     refreshExport();
     S.pages.filter((p) => p.rendered && p.page === a.page).forEach(drawHighlights);
@@ -2560,6 +2563,8 @@ async function saveParaNote(m, p) {
   try {
     const r = await api(`/api/papers/${S.sha}/annotations`, { body: { page: p.page, kind: "note", color: "blue", note: m.text, quote: { exact: p.text.slice(0, 160), prefix: "", suffix: "" }, rects: [], paragraph: p.id, chip: m.chip ?? null } });
     S.annotations.push(r.annotation);
+    window.LRNotes?.record({ type: "add", a: r.annotation });
+    renderSide("notes"); refreshExport();
     toast("已存成註記");
   } catch (e) { fail(e); }
 }
@@ -2969,5 +2974,5 @@ wire();
 updateLegend();
 route();
 // For checks and the console.
-window.LRHost = { S, h, api, renderSide, refreshExport, jumpTo }; // for notes.js (text boxes)
+window.LRHost = { S, h, api, renderSide, refreshExport, jumpTo, repaint: (page) => S.pages.filter((p) => p.rendered && p.sha === S.sha && p.page === page).forEach(drawHighlights) }; // for notes.js (text boxes)
 window.LR = { S, pageText, pageRich, decorate, focusNoun, setZoom };
