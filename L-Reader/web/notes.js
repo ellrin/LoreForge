@@ -350,11 +350,14 @@ function item(a) {
 // ── wiring ────────────────────────────────────────────────────────────────
 function wire() {
   const pages = document.getElementById("pages");
-  // The second and third press of a click on a page: no word / paragraph / page selection.
+  // The second and third press of a click on a page: off the text, no paragraph / page selection.
   // Figure-only pages, image areas, the gaps between pages and the page-number labels
   // included: the browser would otherwise select the whole page element.
   pages.addEventListener("mousedown", (e) => {
     if (e.button !== 0 || e.detail < 2 || e.target.closest(".tn")) return;
+    // a double press on a word selects that word (the browser's own); a new text box is only for
+    // a double press on empty space
+    if (e.detail === 2 && e.target.closest?.(".textLayer span") && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
     e.preventDefault();
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     if (!e.target.closest(".page") || e.target.closest(".pgno")) { getSelection().removeAllRanges(); return; }
