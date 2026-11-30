@@ -55,7 +55,7 @@ model = "qwen3.5-9b-q8"                      # LOREREADER_LLM_MODEL
 | `annotations.json` | `schema: "lorereader.annotations/1"`，`annotations: [{id, page, kind: "highlight" \| "note" \| "text", color: yellow\|green\|blue\|pink, quote: {exact, prefix, suffix}, rects: [[x0,y0,x1,y1]…], note, created_at, updated_at}]`。`rects` 是相對於頁面的比例（左上為原點），所以任何縮放都對得上；`quote` 是原文與前後文，之後換渲染方式也能重新定位。`kind: "text"` 是放在頁面任意位置的文字框：一個 rect 是框，`note` 是文字，`quote` 空白 |
 | `quotes.json` | 引用句。`schema: "lorereader.quotes/1"`，`quotes: [{id, text, page, note, created_at}]`。`note` 是一行備註（可空白） |
 | `export.json` | 上一次「另存新檔（含筆記）」：`schema: "lorereader.export/1"`、`hash`（當時註記的 sha256）、`path`（存到哪裡；瀏覽器下載為 `null`）、`at`、`declined`（關閉時按「不儲存」的那一版註記） |
-| `chat.json` | 問 Claude 的對話。`schema: "lorereader.chat/1"`，`messages: [{role: user\|assistant, text, attachments: [{text, page, context}], at, engine, paragraph?, chip?: {kind: term\|symbol\|equation, id, label}, context?}]`（`context` 是附給模型的段落脈絡，重播歷史時用） |
+| `chat.json` | 透過 L-Echo 問的問答紀錄。`schema: "lorereader.chat/1"`，`messages: [{role: user\|assistant, text, attachments: [{text, page, context}], at, engine, paragraph?, chip?: {kind: term\|symbol\|equation, id, label}, context?}]`（`context` 是附給模型的段落脈絡，重播歷史時用） |
 | `symbols.json` | 符號表。`schema: "lorereader.symbols/1"`，`sha256`，`generated_at`，`entries`：lore-notation 登錄的欄位（`id`、`kind: "symbol"`、`latex`、`meaning`、`meaning_en`、`defined_at`、`tags`…）加上 `scope`（論文 sha256）、`grade`（`certain` ✅／`defined` 🟢／`inferred` 🟡／`conflict` 🔴／`unresolved` ⚪）、`resolved_by`（`program`／`local`／`claude`／`author`）、`evidence: [{quote, page, by, at?, meaning?}]`、`occurrences: [{page, s, e, bbox, latex, eq?}]`、`first: {page, sentence}`、`equations: [id]`、`note`；`equations`：lore-notation 的 `equation` 條目（`id`、`label: "(3)"`、`latex`、`uses`）加上 `page`、`number`、`bbox`、`s`、`e`。`bbox` 是頁面比例、左上為原點 |
 | `private/shared/my-vocab.json` | 我的詞彙（各 App 共用）。`schema: "lore.my-vocab/1"`，`sources: [sha256 或 "import:<名稱>"]`，`entries: [{key, text, sources}]` |
 | `paragraphs.json` | 段落分析的快取。`schema: "lorereader.paragraphs/1"`，`analyses: {<段落 id>: {role, equations: [{ref, inputs, outputs, target, effect}], motive, results: [{metric, comparison, values, difference, test, significance}], engine, at}}`。段落 id 是段落文字的雜湊，重新開檔不變；段落文字本身不存 |
@@ -112,7 +112,7 @@ model = "qwen3.5-9b-q8"                      # LOREREADER_LLM_MODEL
 - **螢光標記**（黃、綠、藍、粉紅）與**加註記…**：存在 `annotations.json`，右邊「註記」分頁列出，點一下跳到那裡。
 - **文字框**：在頁面任何地方（文字、空白、圖）點兩下，就在那裡開一個文字框直接打字；Enter 換行，⌘↵ 或點外面存，空的框不留（Esc 丟掉）。點一下編輯、拖曳移動、右下角調大小、選取時按 × 或 ⌫ 刪除，⌘Z 復原。點兩下不再反白；點三下只選那一行。
 - **翻譯**：lore-llm 任務 `lr-translate`，先用本機模型（`local:current`），連不上才用 Claude（`claude:selected`），與 L-Paper 的順序相同。結果在小視窗顯示，可以「加入知識庫」。
-- **問 Claude**：把選取的文字、頁碼和所在段落附到右邊的對話（任務 `lr-chat` → `claude:selected`；送出旁的引擎標籤可以改）。對話存在這篇論文的 `chat.json`。
+- **問問題、翻譯、解釋、摘要**：透過 L-Echo（L-Reader 在前景時，L-Echo 的對話框有這四顆；選取文字按 A 或右鍵「交給 L-Echo」）。有反白就讀反白，沒有就讀所在的段落或畫面上那一頁。問答存在這篇論文的 `chat.json`，右邊 06「問答紀錄」看得到。L-Reader 自己沒有提問框。
 - **存成引用句…**：句子（可修剪）＋一行備註，存在 `quotes.json`；右邊「引用句」分頁列出。
 - **加入知識庫…**：呼叫 L-Brain 的 `POST /api/nodes`。標題預填選取的文字，摘要自己寫（可按「用模型起草摘要」呼叫 L-Brain 的 `/api/draft`，論文標題與頁碼一併送出）。**初始狀態**可選「學習中」（預設：明天問、3 天後再問）或「已掌握」（已經熟的詞，直接記為「記得」，30 天後再確認）。來源記為 `{type: "pdf", ref: <sha256>, where: "p.<頁>", title: <論文標題>}`，內文附上所在的句子。
 

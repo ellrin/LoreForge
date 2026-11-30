@@ -63,7 +63,7 @@ KB 套用：上方列、齒輪、提示與詢問框、跨 app 連結、狀態列
 |---|---|---|
 | 創作與審稿 | 雲 → 地 | pc-compose-paragraph、pc-soft-check、pc-outline、pc-caption、pc-draft-plan／claims／review／outline／audit／revise／record、流程圖資料流、簡報設計建議 |
 | 整理與格式 | 地 → 雲 | kb-summarize-card、kb-extract-terms、lr-translate、lr-classify-terms、lr-paragraph、pc-decompose、pc-cite-extract、pc-ref-queries、pc-ref-rank、pc-ref-notes、pc-template-rules |
-| 問答 | 自動（有地用地，否則雲） | pc-draft-turn、lr-chat |
+| 問答 | 自動（有地用地，否則雲） | pc-draft-turn、le-chat（L-Reader 的問答也走 L-Echo） |
 
 每個 `tasks.toml` 的任務加一個 `class =`；lore-llm 依共用設定和類別決定先後。個別功能旁的引擎選擇保留在功能旁，統一成同一個小標籤（預設「自動」，並顯示實際用了哪個）。
 

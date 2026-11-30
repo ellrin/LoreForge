@@ -56,7 +56,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   `Shared`. `kb.rs` = L-Brain client (`names()` = its `GET /api/nodes`, else its card files while it is closed; cards are written through lore-cards (`AppState::brain`: L-Brain's API, else its folder), only from
   the author's action, `initial_state` learning|known; `lexicon()` = `GET /api/nodes` titles +
   aliases), `llm.rs` = lore-llm wired like L-Paper (`tasks.toml`: `lr-translate`
-  local:current → claude:selected, `lr-chat` claude:selected only, `lr-classify-terms` and `lr-paragraph`
+  local:current → claude:selected, `lr-classify-terms` and `lr-paragraph`
   claude:haiku → local:current (`CLOUD_FIRST`: Haiku is put ahead of the shared 整理 route's local-first order; the chip's 地 still means local only),
   `lr-card` = web-searched card summary (`needs.web`, Claude only, `complete_web` refuses an answer without search sources; prompt and source picking are `lore_cards::search`, shared with L-Paper's and L-Slide's 加入知識庫);
   `complete_on` = a per-call choice or the old models.json one (`auto | local | cloud | haiku | sonnet | opus`), strict, else the shared routes / overrides;

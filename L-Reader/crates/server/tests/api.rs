@@ -424,12 +424,6 @@ async fn translate_and_chat_through_lore_llm() {
     assert!(v["translation"].as_str().unwrap().contains("各向異性"));
     assert_eq!(v["fallback_used"], false);
 
-    // lr-chat is Claude only: with no Claude it fails and stores nothing.
-    let sha = import(&e.app, lr_core::synth::demo_paper(), "demo.pdf").await;
-    let (s, _, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/chat"), Some(json!({ "text": "這是什麼？", "attachments": [{ "text": "SBL", "page": 2, "context": "The SBL term matters." }] })), None).await;
-    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
-    let (_, v, _) = call(&e.app, "GET", &format!("/api/papers/{sha}/chat"), None, None).await;
-    assert_eq!(v["messages"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -463,7 +457,7 @@ async fn classification_is_one_cached_call_and_the_model_menu_picks_the_engine()
     let (s, v, _) = call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-classify-terms", "model": "haiku" })), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["tasks"][0]["choice"], "haiku");
-    assert_eq!(v["tasks"].as_array().unwrap().len(), 4);
+    assert_eq!(v["tasks"].as_array().unwrap().len(), 3);
     let (s, _, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/nouns/classify"), Some(json!({ "again": true })), None).await;
     assert!(s == StatusCode::OK || s == StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(*hits.lock().unwrap(), 1, "the local engine was not used");
@@ -747,23 +741,6 @@ async fn paragraphs_run_in_the_background_and_ask_claude_gets_the_context() {
     assert!(v["progress"]["total"].as_u64().unwrap() >= 4);
     let reading: Value = serde_json::from_slice(&std::fs::read(e.root.join("ws/papers").join(&sha).join("reading.json")).unwrap()).unwrap();
     assert_eq!(reading["understood"][0], pid);
-
-    // Ask Claude about a chip (here routed to the local engine with the model menu):
-    // title, section, paragraph, the chip and its definition, the author's KB states.
-    call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-chat", "model": "local" })), None).await;
-    let (s, v, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/chat"), Some(json!({ "text": "", "paragraph": pid, "chip": { "kind": "term", "id": "spectral boundary loss" } })), None).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["reply"]["paragraph"], pid);
-    let sent = got.lock().unwrap().last().unwrap().clone();
-    let user = sent["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-    for part in ["〔論文〕A Synthetic Study of Overlap Metrics", "〔章節〕2. Method", "〔段落，p.2〕", "〔卡住的地方〕Spectral Boundary Loss", "〔作者的知識庫〕", "U-Net", "〔問題〕只解釋我卡住的點，不要翻譯整段"] {
-        assert!(user.contains(part), "{part} not in {user}");
-    }
-    let (_, v, _) = call(&e.app, "GET", &format!("/api/papers/{sha}/chat"), None, None).await;
-    let m = &v["messages"][0];
-    assert_eq!((m["paragraph"].as_str(), m["chip"]["kind"].as_str(), m["text"].as_str()), (Some(pid), Some("term"), Some("只解釋我卡住的點，不要翻譯整段")));
-    let (s, _, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/chat"), Some(json!({ "text": "?", "paragraph": "pdeadbeef" })), None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
 
     // No model at all: the run stops with the reason, the paragraphs are still listed.
     let e = setup(&dead_url(), None);
@@ -1063,12 +1040,12 @@ async fn the_shared_shell_is_served_and_loaded_in_order() {
     let (s, v, _) = call(&e.app, "GET", "/api/engines", None, None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let tasks: Vec<&str> = v["tasks"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
-    for t in ["lr-chat", "lr-translate", "lr-classify-terms", "lr-paragraph"] {
+    for t in ["lr-translate", "lr-classify-terms", "lr-paragraph"] {
         assert!(tasks.contains(&t), "{t} in {tasks:?}");
     }
-    let (s, v, _) = call(&e.app, "PUT", "/api/engines", Some(json!({ "overrides": { "lr-chat": "local" } })), None).await;
-    assert_eq!((s, v["overrides"]["lr-chat"].as_str()), (StatusCode::OK, Some("local")), "{v}");
-    assert!(std::fs::read_to_string(e.root.join("ws/shared/engine.toml")).unwrap().contains("lr-chat"));
+    let (s, v, _) = call(&e.app, "PUT", "/api/engines", Some(json!({ "overrides": { "lr-translate": "local" } })), None).await;
+    assert_eq!((s, v["overrides"]["lr-translate"].as_str()), (StatusCode::OK, Some("local")), "{v}");
+    assert!(std::fs::read_to_string(e.root.join("ws/shared/engine.toml")).unwrap().contains("lr-translate"));
 }
 
 /// 加入全域: a row of the paper's symbol table goes into the global 對照表 once
@@ -1093,9 +1070,9 @@ async fn a_symbol_goes_into_the_global_notation_once() {
     let (_, v, _) = call(&e.app, "GET", "/api/notation/global", None, None).await;
     assert_eq!(v["entries"].as_array().map(Vec::len), Some(1));
     // the engine chip's 雲 is a model choice of its own
-    let (s, v, _) = call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-chat", "model": "cloud" })), None).await;
+    let (s, v, _) = call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-translate", "model": "cloud" })), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert!(v["tasks"].as_array().unwrap().iter().any(|t| t["id"] == "lr-chat" && t["choice"] == "cloud"));
+    assert!(v["tasks"].as_array().unwrap().iter().any(|t| t["id"] == "lr-translate" && t["choice"] == "cloud"));
 }
 
 #[tokio::test]

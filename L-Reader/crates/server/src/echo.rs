@@ -119,7 +119,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 return Err((400, "想問什麼？".into()));
             };
             let messages = s.papers.chat(sha).map_err(|e| (500, e.to_string()))?;
-            // the way `send_chat` composes a user turn
+            // a kept user turn as the model reads it again: its quotations or its paragraph context in front
             let compose = |text: &str, att: &[Attachment], ctx: Option<&str>| -> String {
                 match ctx {
                     Some(c) => format!("{c}\n〔問題〕{}", if text.trim().is_empty() { reading::DEFAULT_QUESTION } else { text }),

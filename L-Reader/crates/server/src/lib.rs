@@ -14,7 +14,7 @@
 //! | GET/POST | /api/papers/{sha}/quotes | citable sentences / add `{text, page, note?}` |
 //! | DELETE | /api/papers/{sha}/quotes/{id} | |
 //! | GET | /api/quotes | citable sentences of every paper (`sha256`, `paper_title`, `doi`) |
-//! | GET/POST/DELETE | /api/papers/{sha}/chat | conversation / `{text, attachments, paragraph?, chip?}` → reply (task `lr-chat`; a paragraph brings its context) / clear |
+//! | GET/DELETE | /api/papers/{sha}/chat | the paper's 問答紀錄 (asked through L-Echo, kept by [`echo`]) / clear |
 //! | POST | /api/compose | `{pages: [{sha, page}], title?}` → new PDF in the library + exports |
 //! | POST | /api/translate | `{text, context?}` (task `lr-translate`) |
 //! | POST | /api/papers/{sha}/read | the page's pdf.js text (all pages, items with fonts and positions) → noun list |
@@ -68,11 +68,11 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use lore_llm::{LlmRequest, Message};
+use lore_llm::LlmRequest;
 use lr_core::library::valid_sha;
 use lr_core::annotate;
 use lr_core::library::git_work_tree;
-use lr_core::papers::{Annotation, AnnotationPatch, Attachment, ChatMessage, Derived, PaperMeta, hash_annotations};
+use lr_core::papers::{Annotation, AnnotationPatch, Attachment, Derived, PaperMeta, hash_annotations};
 use lr_core::pdfops::{self, Pick};
 use lr_core::{Config, Library, Papers};
 use serde::Deserialize;
@@ -248,7 +248,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{sha}/quotes", get(quotes).post(add_quote))
         .route("/api/papers/{sha}/quotes/{id}", axum::routing::delete(delete_quote))
         .route("/api/quotes", get(all_quotes))
-        .route("/api/papers/{sha}/chat", get(chat).post(send_chat).delete(clear_chat))
+        .route("/api/papers/{sha}/chat", get(chat).delete(clear_chat))
         .route("/api/compose", post(compose))
         .route("/api/translate", post(translate))
         .route("/api/papers/{sha}/read", post(reading::read_paper).layer(DefaultBodyLimit::max(64 * 1024 * 1024)))
@@ -947,24 +947,6 @@ async fn chat(State(s): State<Shared>, Path(sha): Path<String>) -> R {
     Ok(Json(json!({ "messages": s.papers.chat(&sha)? })))
 }
 
-#[derive(Deserialize)]
-struct ChatBody {
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    attachments: Vec<Attachment>,
-    /// File the exchange under this paragraph and send its context.
-    #[serde(default)]
-    paragraph: Option<String>,
-    /// Run this question on this engine once (`local`, `haiku` ...) instead of the model
-    /// menu's choice: 「改用地端」 after Claude was not available.
-    #[serde(default)]
-    model: Option<String>,
-    /// The stuck point: `{kind: term|symbol|equation, id}`.
-    #[serde(default)]
-    chip: Option<reading::ChipRef>,
-}
-
 pub(crate) fn with_attachments(text: &str, att: &[Attachment]) -> String {
     let mut out = String::new();
     for a in att {
@@ -975,50 +957,6 @@ pub(crate) fn with_attachments(text: &str, att: &[Attachment]) -> String {
         out += "\n";
     }
     out + text
-}
-
-async fn send_chat(State(s): State<Shared>, Path(sha): Path<String>, Json(b): Json<ChatBody>) -> R {
-    sha_ok(&sha)?;
-    if b.text.trim().is_empty() && b.attachments.is_empty() && b.paragraph.is_none() {
-        return Err(bad("沒有內容"));
-    }
-    let title = s.papers.meta(&sha)?.map(|m| m.title).unwrap_or_default();
-    let (context, chip) = match &b.paragraph {
-        Some(pid) => {
-            let (c, chip) = reading::chat_context(&s, &sha, &title, pid, b.chip.as_ref()).await?;
-            (Some(c), chip)
-        }
-        None => (None, None),
-    };
-    let history = s.papers.chat(&sha)?;
-    let compose = |text: &str, att: &[Attachment], ctx: Option<&str>| -> String {
-        match ctx {
-            Some(c) => format!("{c}\n〔問題〕{}", if text.trim().is_empty() { reading::DEFAULT_QUESTION } else { text }),
-            None => with_attachments(text, att),
-        }
-    };
-    let mut msgs: Vec<Message> = history
-        .iter()
-        .rev()
-        .take(20)
-        .rev()
-        .map(|m| if m.role == "assistant" { Message::assistant(m.text.clone()) } else { Message::user(compose(&m.text, &m.attachments, m.context.as_deref())) })
-        .collect();
-    msgs.push(Message::user(compose(&b.text, &b.attachments, context.as_deref())));
-    let text = if b.text.trim().is_empty() && b.paragraph.is_some() { reading::DEFAULT_QUESTION.to_string() } else { b.text.clone() };
-    let user = ChatMessage { role: "user".into(), text, attachments: b.attachments.clone(), at: lr_core::now(), engine: None, paragraph: b.paragraph.clone(), chip: chip.clone(), context };
-    let choice = match b.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        Some(m) if llm::CHOICES.contains(&m) => Some(m.to_string()),
-        Some(_) => return Err(bad("模型只能是 auto、local、cloud、haiku、sonnet 或 opus")),
-        None => reading::model_choice(&s.workspace, "lr-chat"),
-    };
-    let a = s.llm.complete_on("lr-chat", choice.as_deref(), LlmRequest::chat(llm::chat_system(&title), msgs).max_tokens(2000)).await.map_err(llm_error)?;
-    let reply = ChatMessage { role: "assistant".into(), text: a.text, attachments: vec![], at: lr_core::now(), engine: Some(a.engine), paragraph: b.paragraph.clone(), chip, context: None };
-    {
-        let _g = s.write.lock().unwrap();
-        s.papers.push_chat(&sha, &[user, reply.clone()])?;
-    }
-    Ok(Json(json!({ "reply": reply })))
 }
 
 async fn clear_chat(State(s): State<Shared>, Path(sha): Path<String>) -> R {

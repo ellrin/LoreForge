@@ -75,7 +75,6 @@ const S = {
   symView: { grade: "" },
   paras: null,              // GET …/paragraphs: {paragraphs, status, progress, default_question}
   curPara: null,            // the paragraph the chat is about (id)
-  chatCtx: null,            // {paragraph, chip: {kind, id, label}|null} for the next question
   chatScope: "all",         // all | para
   orig: [],                 // [{sha, page}] of the open paper
   arr: null,                // pending edited list, or null
@@ -87,7 +86,6 @@ const S = {
   termsOn: false,
   models: null,             // GET /api/models: each feature's engine choice (the engine chips)
   search: { q: "", hits: [], i: -1 },
-  sending: false,
   used: {},                 // task → the engine that answered last (engine chip label)
 };
 try { S.fieldSkipped = localStorage.getItem("lr.fieldSkipped") === "1"; } catch {}
@@ -421,10 +419,9 @@ async function openPaper(sha, page) {
     const doc = await getDoc(sha);
     S.orig = Array.from({ length: doc.numPages }, (_, i) => ({ sha, page: i + 1 }));
     S.search = { q: "", hits: [], i: -1 }; $("#searchInput").value = ""; $("#searchCount").textContent = ""; closeFind();
-    S.att = []; S.chatDraft = "";
     S.nouns = null; S.nounMarks = new Map(); S.focusNoun = null;
     S.symbols = null; S.symSpans = []; S.symMarks = new Map();
-    S.paras = null; S.curPara = null; S.chatCtx = null; S.chatScope = "all";
+    S.paras = null; S.curPara = null; S.chatScope = "all";
     S.view = r.paper.view_mode === "flip" ? "flip" : "scroll"; S.fit = true; FL.spread = null; S.cur = Math.max(0, page - 1); $("#pageInput").value = "";
     markView();
     await Promise.all([loadAnnotations(), loadQuotes(), loadChat(), refreshExport()]);
@@ -2378,58 +2375,9 @@ function stepSearch(d) {
   setTimeout(() => scrollWithin($("#viewport"), $(".sr-cur")), 300);
 }
 
-// ── chat ──────────────────────────────────────────────────────────────────
-function attach(info) {
-  S.att.push({ text: info.text, page: info.p.page, context: info.context });
-  getSelection().removeAllRanges();
-  setTab("chat");
-  setTimeout(() => $("#chatInput")?.focus(), 50);
-}
-
-async function sendChat(model) {
-  const ta = $("#chatInput");
-  const text = ta.value.trim();
-  const ctx = S.chatCtx;
-  if (S.sending || (!text && !S.att.length && !ctx)) return;
-  S.sending = true;
-  const att = S.att; S.att = [];
-  const pending = { role: "user", text, attachments: att, at: new Date().toISOString(), pending: true, paragraph: ctx?.paragraph, chip: ctx?.chip };
-  S.chat.push(pending);
-  S.chatDraft = ""; S.chatCtx = null;
-  renderSide();
-  try {
-    const body = { text, attachments: att };
-    if (typeof model === "string") body.model = model;
-    if (ctx) { body.paragraph = ctx.paragraph; if (ctx.chip) body.chip = { kind: ctx.chip.kind, id: ctx.chip.id }; }
-    const r = await api(`/api/papers/${S.sha}/chat`, { body });
-    S.chat.pop();
-    await loadChat();
-  } catch (e) {
-    S.chat.pop(); S.att = att; S.chatDraft = text; S.chatCtx = ctx;
-    S.chatError = e.message;
-    // lore-llm's one-click alternative (「改用本機」／「改用 Claude」) when the other engine could answer
-    S.chatAlt = e.data?.alternative ?? null;
-    S.chatLocal = false;
-    if (!S.chatAlt && e.data?.llm_unavailable && !model) { try { S.chatLocal = !!(await api("/api/models")).local_engine; } catch {} }
-  }
-  S.sending = false;
-  renderSide();
-}
-
-/** Ask Claude about a paragraph (and one stuck point in it): the server attaches title,
- *  section, the paragraph, the point's known definition and the author's KB states. */
-function askClaude(pid, chip) {
-  S.curPara = pid;
-  S.chatCtx = { paragraph: pid, chip: chip ?? null };
-  S.chatDraft = S.paras?.default_question ?? "只解釋我卡住的點，不要翻譯整段";
-  S.chatScope = "para";
-  setTab("chat");
-  setTimeout(() => { const t = $("#chatInput"); t?.focus(); t?.select(); }, 60);
-}
-
 // ── side panel: the kit's numbered blocks ────────────────────────────────
-// 01 名詞 and 02 註記 open by default; 符號, 段落, 引用句 and 問這篇 start folded (the
-// AI button opens 問這篇). A block's body is built only while it is open.
+// 01 名詞 and 02 註記 open by default; 符號, 段落, 引用句 and 問答紀錄 start folded (the
+// AI button opens 問答紀錄). A block's body is built only while it is open.
 const BLOCKS = [
   ["nouns", "名詞", true, "紅：要學 · 黃：學習中 · 綠：記得"],
   ["notes", "註記", true],
@@ -2562,19 +2510,13 @@ function chatPane() {
   const head = h("div", { class: "pane-head" }, scope, h("span", { style: "flex:1" }),
     S.chat.length ? h("button", { class: "ico small", "aria-label": "清除全部對話", "data-icon": "trash", onclick: async () => { try { await api(`/api/papers/${S.sha}/chat`, { method: "DELETE" }); S.chat = []; renderSide(); } catch (e) { fail(e); } } }) : null);
   const shown = S.chatScope === "para" && cur ? S.chat.filter((m) => m.paragraph === cur.id) : S.chat;
-  const lastEngine = [...S.chat].reverse().find((m) => m.role === "assistant" && m.engine)?.engine;
-  if (lastEngine) S.used["lr-chat"] = lastEngine;
   const msgs = shown.map((m) => h("div", { class: `msg ${m.role}` },
     m.role === "user" && m.paragraph ? h("button", { type: "button", class: "para-badge", onclick: () => { S.curPara = m.paragraph; jumpPara(m.paragraph); } }, `p.${paraOf(m.paragraph)?.page ?? "?"}`, m.chip ? [" · ", chipText(m.chip)] : " · 整段") : null,
     ...(m.attachments ?? []).map((a) => h("span", { class: "att", title: a.context }, `p.${a.page}「${a.text}」`)),
     m.role === "assistant" ? mixed(m.text) : m.text,
     m.role === "assistant" && (m.engine || m.paragraph) ? h("div", { class: "eng-row" }, h("span", { class: "eng" }, m.engine ?? ""), m.paragraph ? answerActions(m) : null) : null,
     m.pending ? h("span", { class: "eng" }, "思考中…") : null));
-  const alt = S.chatAlt ? h("button", { type: "button", class: "btn small", onclick: () => sendChat(S.chatAlt.engine === "local" ? "local" : "cloud") }, S.chatAlt.label)
-    : S.chatLocal ? h("button", { type: "button", class: "btn small", onclick: () => sendChat("local") }, "改用本機") : null;
-  const err = S.chatError ? h("div", { class: "err-box" }, S.chatError, alt) : null;
-  S.chatError = null;
-  return [head, h("div", { class: "msgs" }, msgs.length ? msgs : [h("p", { class: "empty" }, S.chatScope === "para" ? "這段還沒有問答" : "還沒有問答")]), err].filter(Boolean);
+  return [head, h("div", { class: "msgs" }, msgs.length ? msgs : [h("p", { class: "empty" }, S.chatScope === "para" ? "這段還沒有問答" : "還沒有問答")])];
 }
 
 /** Under an answer about a paragraph: write it back to the symbol table, keep it as
@@ -2620,22 +2562,6 @@ async function saveParaNote(m, p) {
     S.annotations.push(r.annotation);
     toast("已存成註記");
   } catch (e) { fail(e); }
-}
-
-function composer() {
-  const ctxChip = S.chatCtx ? (() => {
-    const p = paraOf(S.chatCtx.paragraph);
-    return h("span", { class: "attchip ctx" },
-      h("span", {}, `p.${p?.page ?? "?"}`, S.chatCtx.chip ? [" · ", chipText(S.chatCtx.chip)] : " · 整段"),
-      h("button", { class: "ico small", "aria-label": "不附段落", "data-icon": "x", onclick: () => { S.chatCtx = null; renderSide(); } }));
-  })() : null;
-  const chips = h("div", { class: "chips" }, ctxChip, S.att.map((a, i) => h("span", { class: "attchip", title: a.context }, h("span", {}, `p.${a.page}「${a.text}」`),
-    h("button", { class: "ico small", "aria-label": "移除", "data-icon": "x", onclick: () => { S.att.splice(i, 1); renderSide(); } }))));
-  const ta = h("textarea", { id: "chatInput", placeholder: S.att.length || S.chatCtx ? "想問這段什麼？" : "問這篇論文" });
-  ta.value = S.chatDraft ?? "";
-  ta.addEventListener("input", () => { S.chatDraft = ta.value; });
-  ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(); } });
-  return h("div", { class: "composer" }, chips, ta, h("div", { class: "row" }, engineChip("lr-chat"), h("span", { class: "grow" }), h("button", { class: "btn small", disabled: S.sending, title: "⌘↵", onclick: sendChat }, h("span", { "data-icon": "send" }), S.sending ? "等待回覆…" : "送出")));
 }
 
 // ── save with notes ───────────────────────────────────────────────────────
@@ -2905,7 +2831,7 @@ function mountShell() {
   // 做成簡報 (commons/ui/makedeck.js): L-Slide reads this PDF from the library
   LoreMakeDeck.mount({ before: "header.top .slot-primary #actAsk", key: "lr.todeck", source: async () => (S.sha ? { kind: "lr", sha: S.sha } : null) });
   // 寫 review (commons/ui/makebook.js): L-Paper's 寫書 reads this PDF; the red terms, the
-  // paragraphs without 懂了 and 問這篇's questions go along (L-Paper also reads them from disk)
+  // paragraphs without 懂了 and the questions of 問答紀錄 go along (L-Paper also reads them from disk)
   LoreMakeBook.mount({ before: "header.top .slot-primary #actAsk", source: async () => (S.sha ? { kind: "lr", sha: S.sha, title: S.meta?.title ?? S.paper?.title ?? "" } : null), extras: readingExtras });
   paintIcons(shell.el);
   // the drawer toggles: 段落 chips are measured once the right panel is visible
@@ -2913,7 +2839,7 @@ function mountShell() {
 }
 
 /** What this reading has shown so far (memory only): red terms with their counts, paragraphs
- *  not marked 懂了, the questions asked in 問這篇. Empty parts are left out by makebook.js. */
+ *  not marked 懂了, the questions in 問答紀錄. Empty parts are left out by makebook.js. */
 function readingExtras() {
   if (!S.sha) return null;
   return {
@@ -2927,7 +2853,7 @@ function wire() {
   mountShell();
   wireTextSelection();
   // L-Echo has L-Reader's functions while this window is in front (lore_shell::focus, echo.rs): the
-  // paper, the page and the paragraph he is at; turns asked there are kept in this paper's 問這篇
+  // paper, the page and the paragraph he is at; turns asked there are kept in this paper's 問答紀錄
   window.LoreShell?.focus?.({
     // the page in view is the PDF's own page number (the view may hold pages of several PDFs); the
     // paragraph goes along only while it is on that page (S.curPara stays on the last one asked about)

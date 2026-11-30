@@ -1,6 +1,6 @@
 //! Model calls through lore-llm, wired like L-Paper's: every call is a task from
-//! `tasks.toml` (`lr-translate` → `local:current` then `claude:selected`; `lr-chat` →
-//! `claude:selected`). Local engines get temperature 0.2 and Taiwan usage; the API key
+//! `tasks.toml` (`lr-translate` → `local:current` then `claude:selected`; questions about a paper are
+//! asked through L-Echo, `crate::echo`). Local engines get temperature 0.2 and Taiwan usage; the API key
 //! comes from the shared LoreForge keychain item (the old `LoreReader` one still read) or
 //! ANTHROPIC_API_KEY, never a file. A route that cannot run comes back as
 //! [`LlmFail`]: lore-llm's JSON payload with the one-click alternative (「改用本機」…).
@@ -162,7 +162,7 @@ impl Llm {
         // translation and the chat are read on screen as they come: interactive for a local
         // model; term classification and paragraph runs keep their class default (background)
         let prio = |o: RouteOptions| match task {
-            "lr-translate" | "lr-chat" => o.with_priority(lore_llm::shared_runtime::Priority::Interactive),
+            "lr-translate" => o.with_priority(lore_llm::shared_runtime::Priority::Interactive),
             _ => o,
         };
         // the reading aids run on Claude first (opening or reading a paper never loads the
@@ -239,7 +239,7 @@ pub const CLOUD_FIRST: [&str; 2] = ["lr-classify-terms", "lr-paragraph"];
 pub const CLOUD_FIRST_REF: &str = "claude:haiku";
 
 /// The tasks the model menu offers, in menu order.
-pub const MENU_TASKS: [&str; 4] = ["lr-classify-terms", "lr-paragraph", "lr-chat", "lr-translate"];
+pub const MENU_TASKS: [&str; 3] = ["lr-classify-terms", "lr-paragraph", "lr-translate"];
 /// The engines of a feature's engine chip (`auto` = the task's order from tasks.toml,
 /// `cloud` = the selected Claude model, `local` = the local engine). haiku / sonnet / opus
 /// are the old model menu's choices: still accepted, so an older models.json keeps working.
@@ -288,8 +288,6 @@ mod tests {
         let t = Llm::task_table(None).unwrap();
         assert_eq!(t.task["lr-translate"].default, "local:current");
         assert_eq!(t.task["lr-translate"].fallback.as_deref(), Some("claude:selected"));
-        assert_eq!(t.task["lr-chat"].default, "claude:selected");
-        assert!(t.task["lr-chat"].fallback.is_none());
         assert_eq!(t.task["lr-classify-terms"].default, "claude:haiku");
         assert_eq!(t.task["lr-classify-terms"].fallback.as_deref(), Some("local:current"));
         assert_eq!(t.task["lr-paragraph"].default, "claude:haiku");
@@ -367,7 +365,6 @@ mod tests {
         l.isolate();
         let e = l.complete("lr-translate", LlmRequest::prompt("s", "u")).await.err().unwrap();
         assert!(!e.to_string().is_empty() && e.0["error"].is_string());
-        assert!(l.complete("lr-chat", LlmRequest::prompt("s", "u")).await.is_err());
     }
 
     #[test]
