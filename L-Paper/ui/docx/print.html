@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:">
+<title>Print</title>
+<link rel="stylesheet" href="../vendor/docx-engine/style.css">
+<style>
+  @page { margin: 0; }
+  html, body { margin: 0; padding: 0; background: #fff; }
+  @media print {
+    html, body { background: #fff; }
+    .toolbar, .ruler, header.app, nav { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<div id="doc"></div>
+<script src="../vendor/docx-engine/superdoc.min.js"></script>
+<script src="engine.js"></script>
+<script src="print.js"></script>
+</body>
+</html>
