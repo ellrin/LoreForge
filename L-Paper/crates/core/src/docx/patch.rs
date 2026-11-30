@@ -64,8 +64,16 @@ struct Para {
     text: String,
 }
 
+/// Ids an editor makes up anew on every export, never part of what the document says
+/// (measured 2026-12-01 on a real file: a horizontal rule's `w14:anchorId` and VML `id` changed
+/// between two exports with no edit, and the paragraphs around them were carried as "changed").
+const VOLATILE_ATTRS: &[&str] = &["w14:anchorId", "w14:editId", "wp14:anchorId", "wp14:editId", "o:spid"];
+
 fn strip(el: &mut Element) {
-    el.attrs.0.retain(|(k, _)| !(k.starts_with("w:rsid") || k == "w14:paraId" || k == "w14:textId" || k.starts_with("xmlns") || k == "mc:Ignorable"));
+    let vml = el.name.starts_with("v:");
+    el.attrs.0.retain(|(k, _)| {
+        !(k.starts_with("w:rsid") || k == "w14:paraId" || k == "w14:textId" || k.starts_with("xmlns") || k == "mc:Ignorable" || VOLATILE_ATTRS.contains(&k.as_str()) || (vml && k == "id"))
+    });
     for c in el.children.iter_mut() {
         if let Node::Element(e) = c {
             strip(e);
@@ -298,7 +306,7 @@ fn part_canon(pkg: &Package, name: &str) -> Option<String> {
         strip(&mut doc.root);
         Some(canonical(&doc.root))
     } else {
-        Some(format!("{:?}", d))
+        None
     }
 }
 
@@ -316,7 +324,9 @@ pub fn patch(original: &[u8], baseline: &[u8], edited: &[u8]) -> Result<Patched,
         if n == DOC || n == STYLES || OWN_PARTS.contains(&n) {
             continue;
         }
-        if part_canon(&pb, n) != part_canon(&pe, n) {
+        // pictures and other binary parts by their bytes; XML by its canonical form
+        let differs = if n.ends_with(".xml") || n.ends_with(".rels") { part_canon(&pb, n) != part_canon(&pe, n) } else { pb.get(n) != pe.get(n) };
+        if differs {
             let what = super::compare::label(n);
             let r = if what == "圖片" { "加了或換了圖片".to_string() } else { format!("改到了{what}（{n}）") };
             if !reasons.contains(&r) {
@@ -666,6 +676,20 @@ mod tests {
         assert_eq!(r.changed, 1);
         let d = doc_text(&r.bytes);
         assert!(d.contains("An equation, edited:") && d.contains("m:oMathPara"), "{d}");
+    }
+
+    #[test]
+    fn ids_the_editor_makes_up_anew_are_not_changes() {
+        // a horizontal rule (VML) whose ids differ between two exports with no edit
+        let rule = |anchor: &str, vid: &str| format!(r#"<w:p w14:paraId="A2"><w:r><w:pict w14:anchorId="{anchor}"><v:rect id="_x0000_i{vid}" style="width:0pt;height:1.5pt" o:hr="t"/></w:pict></w:r></w:p>"#);
+        let (o, b, e) = three(
+            &[&pid("A1", "One."), &rule("1", "1")],
+            &[&pid_editor("A1", "One."), &rule("481112386", "6320")],
+            &[&pid_editor("A1", "One, edited."), &rule("943850905", "3769")],
+        );
+        let r = patch(&o, &b, &e).unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (1, 0, 0), "only the edited paragraph");
+        assert!(doc_text(&r.bytes).contains(&rule("1", "1")), "the rule keeps the original's XML");
     }
 
     #[test]
