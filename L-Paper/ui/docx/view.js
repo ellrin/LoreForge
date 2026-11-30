@@ -315,7 +315,8 @@ const PCDocxView = (() => {
     head.append(el("h2", "panel-title", cur?.name ?? ""));
     const ol = el("ol", "nav outline");
     if (!items.length) ol.append(el("li", "docx-empty", "沒有標題"));
-    items.forEach((h) => {
+    // an empty heading paragraph (a blank line in a heading style) is not a heading he wrote
+    items.filter((h) => h.text && h.text.trim()).forEach((h) => {
       const li = el("li");
       const b = el("button", `lv${Math.min(h.level, 3)}`, h.text || "（無標題）");
       b.type = "button";
