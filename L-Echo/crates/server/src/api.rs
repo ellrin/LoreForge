@@ -343,11 +343,20 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
         s.voice.speaker_from(crate::voice::template(&character))
     });
     let state = s.clone();
-    let done = lore_shell::focus::TurnDone { function: function.to_string(), doc: report.doc.clone(), record: brief.record.clone(), question: brief.message.clone(), answer: String::new(), engine: String::new() };
-    let after: Box<dyn FnOnce(String, String) + Send> = Box::new(move |engine, answer| {
-        let done = lore_shell::focus::TurnDone { answer, engine, ..done };
-        tokio::spawn(async move { state.focus.record(report, done).await });
-    });
+    // a newer app turn replaces any draft still waiting
+    s.focus.drop_pending();
+    let draft = brief.draft;
+    let after: Box<dyn FnOnce(String, String) + Send> = if draft {
+        // a draft waits for his confirmation (`POST /api/focus/keep`), never handed back by itself
+        let pending = crate::focus::Pending { report, function: function.to_string(), record: brief.record.clone(), message: brief.message.clone(), engine: String::new() };
+        Box::new(move |engine, _| state.focus.hold(crate::focus::Pending { engine, ..pending }))
+    } else {
+        let done = lore_shell::focus::TurnDone { function: function.to_string(), doc: report.doc.clone(), record: brief.record.clone(), question: brief.message.clone(), answer: String::new(), engine: String::new() };
+        Box::new(move |engine, answer| {
+            let done = lore_shell::focus::TurnDone { answer, engine, ..done };
+            tokio::spawn(async move { state.focus.record(report, done).await });
+        })
+    };
     // L-Echo's own knowledge-base step (cards in the prompt, 記住這個, 考我) is not part of an app's turn: the app's rules stand alone
-    chat::stream(route, req, None, None, speaker, Some(after)).into_response()
+    chat::stream_as(route, req, None, None, speaker, Some(after), draft).into_response()
 }

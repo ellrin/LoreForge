@@ -9,6 +9,8 @@
 //! | POST | /api/focus | a `FocusReport` from an app's server → kept → `{ok}`; a different app in front ends the selection or page request another app had open |
 //! | GET | /api/focus | `{open, app?, name?, doc?, title?, functions?}` |
 //! | GET | /api/focus/events | server-sent events: `focus` = the same object, at once and on every change (the page follows it without polling) |
+//! | POST | /api/focus/keep `{answer}` | the draft of a `Brief::draft` turn as he edited it → handed to the app (`TurnDone`); 409 without a draft, 400 blank or over 8000 characters, the app's refusal passes through and the draft stays → `{ok}` |
+//! | POST | /api/focus/drop | forget the draft → `{ok}` |
 //! | POST | /api/focus/act `{function}` | a Mode function: the app's page is asked to start it (`lore_shell::focus::send_act`); the app's status passes through |
 //!
 //! A chat turn with `app: {function}` ([`crate::chat::AppTurn`]) is a Talk function: [`brief`] asks
@@ -62,8 +64,24 @@ impl Default for Link {
     }
 }
 
+/// A draft turn waiting for his confirmation (one at a time, in memory).
+#[derive(Clone)]
+pub struct Pending {
+    pub report: FocusReport,
+    pub function: String,
+    pub record: Value,
+    /// The message the model was given.
+    pub message: String,
+    /// The label of the model that wrote the draft.
+    pub engine: String,
+}
+
+/// The longest answer `keep` accepts, in characters.
+const KEEP_MAX: usize = 8000;
+
 /// The app in front.
 pub struct Focuser {
+    pending: Mutex<Option<Pending>>,
     pub(crate) current: Mutex<Option<FocusReport>>,
     link: Mutex<Link>,
     /// Counts changes of the report (events wake on it).
@@ -72,7 +90,7 @@ pub struct Focuser {
 
 impl Default for Focuser {
     fn default() -> Focuser {
-        Focuser { current: Mutex::new(None), link: Mutex::new(Link::default()), changed: tokio::sync::watch::channel(0).0 }
+        Focuser { pending: Mutex::new(None), current: Mutex::new(None), link: Mutex::new(Link::default()), changed: tokio::sync::watch::channel(0).0 }
     }
 }
 
@@ -101,6 +119,7 @@ impl Focuser {
         if c.as_ref() == Some(&r) {
             *c = None;
             drop(c);
+            self.drop_pending();
             self.notify();
         }
         None
@@ -110,6 +129,10 @@ impl Focuser {
     fn set(&self, r: FocusReport) {
         let mut c = self.current.lock().unwrap();
         let changed = c.as_ref() != Some(&r);
+        // another app in front: its draft is no longer wanted
+        if c.as_ref().is_some_and(|x| x.app != r.app) {
+            self.drop_pending();
+        }
         *c = Some(r);
         drop(c);
         if changed {
@@ -125,6 +148,16 @@ impl Focuser {
         }
     }
 
+    /// Forget the draft waiting for him, if any.
+    pub fn drop_pending(&self) {
+        *self.pending.lock().unwrap() = None;
+    }
+
+    /// Keep a finished draft until he confirms it.
+    pub fn hold(&self, p: Pending) {
+        *self.pending.lock().unwrap() = Some(p);
+    }
+
     /// Hand a finished turn back through this link (an error is only logged).
     pub async fn record(&self, report: FocusReport, done: TurnDone) {
         send_turn(self.link().turn, report, done).await;
@@ -132,7 +165,7 @@ impl Focuser {
 }
 
 pub fn routes() -> Router<Shared> {
-    Router::new().route("/api/focus", post(focus_post).get(focus_get)).route("/api/focus/events", get(events)).route("/api/focus/act", post(act_post))
+    Router::new().route("/api/focus", post(focus_post).get(focus_get)).route("/api/focus/events", get(events)).route("/api/focus/act", post(act_post)).route("/api/focus/keep", post(keep_post)).route("/api/focus/drop", post(drop_post))
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {
@@ -277,6 +310,49 @@ async fn act_post(State(s): State<Shared>, Json(b): Json<Act>) -> Response {
         Ok(Err(r)) => refusal(r),
         Err(_) => err(StatusCode::BAD_GATEWAY, GONE),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Keep {
+    #[serde(default)]
+    answer: String,
+}
+
+/// He confirmed the draft (maybe edited): it goes to the app; its refusal comes back and the draft stays.
+async fn keep_post(State(s): State<Shared>, Json(b): Json<Keep>) -> Response {
+    // the app that asked must still be the one in front, or the draft is gone
+    let front = s.focus.current().map(|r| r.app);
+    let pending = s.focus.pending.lock().unwrap().clone().filter(|p| front.as_deref() == Some(p.report.app.as_str()));
+    let Some(p) = pending else {
+        s.focus.drop_pending();
+        return err(StatusCode::CONFLICT, "沒有等你確認的草稿");
+    };
+    if b.answer.trim().is_empty() {
+        return err(StatusCode::BAD_REQUEST, "內容是空的");
+    }
+    if b.answer.chars().count() > KEEP_MAX {
+        return err(StatusCode::BAD_REQUEST, "內容太長");
+    }
+    let done = TurnDone { function: p.function.clone(), doc: p.report.doc.clone(), record: p.record.clone(), question: p.message.clone(), answer: b.answer, engine: p.engine.clone() };
+    let send = s.focus.link().turn;
+    let report = p.report.clone();
+    match tokio::task::spawn_blocking(move || send(&report, &done)).await {
+        Ok(Ok(())) => {
+            // drop only the draft that was kept (a newer one may have come meanwhile)
+            let mut cur = s.focus.pending.lock().unwrap();
+            if cur.as_ref().is_some_and(|c| c.record == p.record && c.message == p.message && c.engine == p.engine) {
+                *cur = None;
+            }
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(Err(r)) => refusal(r),
+        Err(_) => err(StatusCode::BAD_GATEWAY, GONE),
+    }
+}
+
+async fn drop_post(State(s): State<Shared>) -> Json<Value> {
+    s.focus.drop_pending();
+    Json(json!({ "ok": true }))
 }
 
 /// The brief of an app turn: asks the app in front. `selection` = the open selection when it came

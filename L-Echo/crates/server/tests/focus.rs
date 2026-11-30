@@ -420,6 +420,136 @@ async fn a_plain_turn_is_unchanged() {
     assert_eq!(t.json("POST", "/api/chat", Some(json!({ "messages": [] }))).await.0, StatusCode::BAD_REQUEST);
 }
 
+fn draft_brief() -> Brief {
+    Brief { draft: true, record: json!({ "note": "n1" }), ..brief() }
+}
+
+/// Run a draft turn and return its `done` event.
+async fn draft_turn(t: &T) -> Value {
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    *t.fake.brief.lock().unwrap() = Some(Ok(draft_brief()));
+    let (s, b) = t.raw("POST", "/api/chat", Some(chat_body(json!({})))).await;
+    assert_eq!(s, StatusCode::OK);
+    let ev = sse(&b);
+    let last = ev.last().unwrap();
+    assert_eq!(last.0, "done");
+    last.1.clone()
+}
+
+#[tokio::test]
+async fn a_draft_turn_is_not_handed_back_by_itself() {
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    let done = draft_turn(&t).await;
+    assert_eq!(done["draft"], json!(true));
+    assert_eq!(done["text"], "草稿。");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(t.fake.turns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_plain_app_turn_is_still_handed_back() {
+    let (t, _) = T::mock(vec!["答。".into()]);
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    *t.fake.brief.lock().unwrap() = Some(Ok(brief()));
+    let (_, b) = t.raw("POST", "/api/chat", Some(chat_body(json!({})))).await;
+    let ev = sse(&b);
+    assert!(ev.last().unwrap().1.get("draft").is_none());
+    for _ in 0..50 {
+        if !t.fake.turns.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(t.fake.turns.lock().unwrap().len(), 1);
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn keep_hands_back_what_he_confirmed() {
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    draft_turn(&t).await;
+    let (s, v) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "改過的筆記" }))).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({ "ok": true })));
+    {
+        let turns = t.fake.turns.lock().unwrap();
+        assert_eq!(turns.len(), 1);
+        let d = &turns[0];
+        assert_eq!((d.function.as_str(), d.doc.as_str(), d.answer.as_str(), d.question.as_str()), ("ask", "paper-1", "改過的筆記", "解釋這段"));
+        assert_eq!(d.record, json!({ "note": "n1" }));
+        assert!(!d.engine.is_empty());
+    }
+    // kept once: nothing pending any more
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn keep_without_a_draft_is_409() {
+    let (t, _) = T::mock(vec!["x".into()]);
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    let (s, e) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await;
+    assert_eq!((s, e["error"].as_str()), (StatusCode::CONFLICT, Some("沒有等你確認的草稿")));
+    assert!(t.fake.turns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn keep_refuses_blank_and_too_long() {
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    draft_turn(&t).await;
+    let (s, e) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "  \n" }))).await;
+    assert_eq!((s, e["error"].as_str()), (StatusCode::BAD_REQUEST, Some("內容是空的")));
+    let (s, e) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "字".repeat(8001) }))).await;
+    assert_eq!((s, e["error"].as_str()), (StatusCode::BAD_REQUEST, Some("內容太長")));
+    assert!(t.fake.turns.lock().unwrap().is_empty());
+    // 8000 is allowed, and the draft was still pending
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "字".repeat(8000) }))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_apps_refusal_to_keep_passes_through() {
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    draft_turn(&t).await;
+    let mut link = Link { brief: Arc::new(|_, _| Err((500, "no".into()))), turn: Arc::new(|_, _| Err((409, "筆記已經改過".into()))), act: Arc::new(|_, _| Ok(())), alive: Arc::new(|_| true) };
+    t.shared.focus.with_link(link.clone());
+    let (s, e) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await;
+    assert_eq!((s, e["error"].as_str()), (StatusCode::CONFLICT, Some("筆記已經改過")));
+    link.turn = Arc::new(|_, _| Err((0, "gone".into())));
+    t.shared.focus.with_link(link.clone());
+    let (s, e) = t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await;
+    assert_eq!((s, e["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("要求的 App 已經關了")));
+    // still pending: he can try again
+    link.turn = Arc::new(|_, _| Ok(()));
+    t.shared.focus.with_link(link);
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_draft_is_dropped_when_another_app_comes_in_front() {
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    draft_turn(&t).await;
+    t.json("POST", "/api/focus", Some(report("sc"))).await;
+    // even when the first app comes back
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
+    // and when the app is gone
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    draft_turn(&t).await;
+    t.fake.alive.store(false, Ordering::SeqCst);
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
+    t.fake.alive.store(true, Ordering::SeqCst);
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
+    assert!(t.fake.turns.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn drop_forgets_the_draft() {
+    let (t, _) = T::mock(vec!["草稿。".into()]);
+    draft_turn(&t).await;
+    assert_eq!(t.json("POST", "/api/focus/drop", None).await, (StatusCode::OK, json!({ "ok": true })));
+    assert_eq!(t.json("POST", "/api/focus/keep", Some(json!({ "answer": "x" }))).await.0, StatusCode::CONFLICT);
+    // dropping with nothing pending is fine
+    assert_eq!(t.json("POST", "/api/focus/drop", None).await.0, StatusCode::OK);
+}
+
 /// Every file under `dir` (to show nothing was written).
 fn tree(dir: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
