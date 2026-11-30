@@ -85,6 +85,11 @@ impl Registry {
         self.papers.iter().find(|e| e.id == id)
     }
 
+    /// The same folder or file, also through a link (docs/twin.rs).
+    pub fn same_path(a: &Path, b: &Path) -> bool {
+        Self::same(a, b)
+    }
+
     pub(crate) fn same(a: &Path, b: &Path) -> bool {
         a == b || a.canonicalize().ok().is_some_and(|x| b.canonicalize().ok().is_some_and(|y| x == y))
     }

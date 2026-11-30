@@ -13,6 +13,7 @@
 
 pub mod citecheck;
 pub mod convert;
+mod docs; // Word 模式: a .docx edited where it is (docs/word-mode.md)
 mod draft;
 pub mod floats; // figures and tables, one path for the editor and 寫書
 pub mod book; // 寫書: the job that writes a book from a paper (docs/book.md)
@@ -3640,6 +3641,7 @@ pub fn router(paths: Paths) -> Router {
         .merge(book::routes())
         .merge(sections::routes())
         .merge(opened::routes())
+        .merge(docs::routes())
         .merge(remove::routes())
         // 搜尋檔案 through L-Echo (lore_shell::findfile): a chosen file → a 實驗紀錄 record
         .merge(lore_shell::findfile::router(finds(&state)))
