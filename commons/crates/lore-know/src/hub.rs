@@ -662,7 +662,7 @@ writable = true
             ids,
             [
                 "pc.patterns", "pc.expressions", "pc.variants", "pc.rules", "pc.wording", "pc.exemplars", "pc.notes", "pc.templates", "pc.venues", "pc.stylerefs",
-                "sc.flow", "sc.flowrefs", "sc.flowspecs", "sc.voice", "sc.styles", "sc.arrangements", "shared.plotstyles"
+                "sc.flow", "sc.flowrefs", "sc.flowspecs", "sc.voice", "sc.styles", "sc.arrangements", "lr.notes", "shared.plotstyles"
             ]
         );
         let c = |id: &str| reg.get(id).unwrap().clone();
@@ -682,7 +682,7 @@ writable = true
             ["PaperComposer", "SlideComposer", "shared"].iter().map(|n| (n.to_string(), root.path().join(n))).collect();
         let h = Hub::open(hub.path().to_path_buf(), &crate::reader::builtin_manifests(), &dirs, &[]).unwrap();
         let counts = h.counts().unwrap();
-        assert_eq!(counts.len(), 17);
+        assert_eq!(counts.len(), 18);
         // the flow tool's own generators are there without any folder; everything else is empty
         for c in counts.iter().filter(|c| c.category != "sc.flow") {
             assert_eq!(c.total, 0, "{}", c.category);

@@ -112,9 +112,7 @@ impl ReadingNote {
     /// when its source is gone; fresh points that are new are added. The paper and `exported_at`
     /// are the fresh note's.
     pub fn merge(kept: &ReadingNote, fresh: ReadingNote) -> ReadingNote {
-        // STUB (frozen seam): the package "lore-know reading" writes it.
-        let _ = kept;
-        fresh
+        merge_counted(kept, fresh).0
     }
 }
 
@@ -129,10 +127,65 @@ pub struct MergeCount {
     pub dropped: Vec<String>,
 }
 
+/// A kept point a new export never replaces.
+fn protected(p: &Point) -> bool {
+    p.edited || !p.cards.is_empty() || p.id.starts_with("m:")
+}
+
+/// The section of the open points.
+const OPEN_SECTION: &str = "待釐清";
+
 /// [`ReadingNote::merge`], also saying what happened to which point ids.
 pub fn merge_counted(kept: &ReadingNote, fresh: ReadingNote) -> (ReadingNote, MergeCount) {
-    // STUB (frozen seam)
-    (ReadingNote::merge(kept, fresh), MergeCount::default())
+    let mut count = MergeCount::default();
+    let kept_by_id: std::collections::HashMap<&str, &Point> = kept.points().map(|p| (p.id.as_str(), p)).collect();
+    let mut out = ReadingNote { paper: fresh.paper, sections: fresh.sections, exported_at: fresh.exported_at };
+    let mut fresh_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for s in &mut out.sections {
+        for p in &mut s.points {
+            fresh_ids.insert(p.id.clone());
+            match kept_by_id.get(p.id.as_str()) {
+                None => count.added.push(p.id.clone()),
+                Some(k) if protected(k) => {
+                    p.text = k.text.clone();
+                    p.by = k.by.clone();
+                    p.edited = k.edited;
+                    p.cards = k.cards.clone();
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for ks in &kept.sections {
+        for k in &ks.points {
+            if !seen.insert(k.id.clone()) {
+                continue;
+            }
+            let in_fresh = fresh_ids.contains(&k.id);
+            if !protected(k) {
+                if !in_fresh {
+                    count.dropped.push(k.id.clone());
+                }
+                continue;
+            }
+            count.kept.push(k.id.clone());
+            if in_fresh {
+                continue;
+            }
+            let at = match out.sections.iter().position(|s| s.title == ks.title) {
+                Some(i) => i,
+                None => {
+                    let i = out.sections.iter().position(|s| s.title == OPEN_SECTION).unwrap_or(out.sections.len());
+                    out.sections.insert(i, Section { title: ks.title.clone(), points: vec![] });
+                    i
+                }
+            };
+            out.sections[at].points.push(k.clone());
+        }
+    }
+    out.sections.retain(|s| !s.points.is_empty());
+    (out, count)
 }
 
 /// The format.
@@ -150,17 +203,271 @@ impl Format for Reading {
         }
     }
     fn validate(&self, item: &Item) -> Vec<Problem> {
-        // STUB (frozen seam): a title, a note that parses, a paper sha, point ids unique.
-        let _ = item;
-        vec![]
+        let at = item.title.clone();
+        let p = |field: &str, message: &str| Problem { at: at.clone(), field: field.into(), message: message.into() };
+        let mut out = vec![];
+        if item.title.trim().is_empty() {
+            out.push(p("title", "標題不能空白"));
+        }
+        let Some(note) = ReadingNote::from_item(item) else {
+            out.push(p("note", "筆記的內容讀不懂"));
+            return out;
+        };
+        if note.paper.sha.trim().is_empty() {
+            out.push(p("note", "缺這篇論文的代號（sha）"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for pt in note.points() {
+            if pt.id.trim().is_empty() {
+                out.push(p("note", "有一點沒有代號"));
+            } else if !seen.insert(pt.id.as_str()) {
+                out.push(p("note", &format!("點的代號重複：{}", pt.id)));
+            }
+        }
+        out
     }
     fn line(&self, item: &Item) -> String {
-        // STUB (frozen seam): 「n 點 · m 張卡」
-        let _ = item;
-        String::new()
+        let Some(note) = ReadingNote::from_item(item) else { return String::new() };
+        let n = note.points().count();
+        let m: usize = note.points().map(|p| p.cards.len()).sum();
+        if m == 0 { format!("{n} 點") } else { format!("{n} 點 · {m} 張卡") }
     }
     fn prompt(&self, item: &Item) -> String {
-        // STUB (frozen seam): the paper's title, then each section's points as lines with their page.
-        item.title.clone()
+        let Some(note) = ReadingNote::from_item(item) else { return item.title.clone() };
+        let mut out = vec![if note.paper.title.trim().is_empty() { item.title.clone() } else { note.paper.title.clone() }];
+        for s in &note.sections {
+            if !s.title.is_empty() {
+                out.push(s.title.clone());
+            }
+            for pt in &s.points {
+                out.push(if pt.page == 0 { format!("- {}", pt.text) } else { format!("- (p.{}) {}", pt.page, pt.text) });
+            }
+        }
+        out.join("\n")
+    }
+}
+
+/// The kept item of the paper with this `sha`, read straight from the hub folder (L-Brain need
+/// not be open). `None` when there is none.
+pub fn load(hub_dir: &std::path::Path, sha: &str) -> crate::Result<Option<Item>> {
+    use crate::types::Sink;
+    open_store(hub_dir)?.get(&ReadingNote::item_id(sha))
+}
+
+/// Create or replace the item of the paper (`note.paper.sha`) in [`CATEGORY`], as the store does:
+/// `created_at` and what the author tagged stay, `revision` goes up by one.
+pub fn save(hub_dir: &std::path::Path, title: &str, note: &ReadingNote) -> crate::Result<Item> {
+    use crate::types::Sink;
+    let mut store = open_store(hub_dir)?;
+    let id = ReadingNote::item_id(&note.paper.sha);
+    let mut item = store.get(&id)?.unwrap_or_else(|| Item::new(CATEGORY, format::READING, title, crate::Source::lore("lr")));
+    item.id = id;
+    item.category = CATEGORY.into();
+    item.format = format::READING.into();
+    item.title = title.trim().into();
+    item.fields = note.fields();
+    store.put(item)
+}
+
+fn open_store(hub_dir: &std::path::Path) -> crate::Result<crate::store::Store> {
+    let registry = crate::registry::Registry::load(&crate::reader::builtin_manifests(), hub_dir)?;
+    crate::store::Store::open(hub_dir.to_path_buf(), registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::Hub;
+    use crate::index::Query;
+    use crate::types::Sink;
+    use std::collections::BTreeMap;
+
+    fn pt(id: &str, text: &str) -> Point {
+        Point { id: id.into(), page: 3, text: text.into(), quote: "q".into(), ..Default::default() }
+    }
+    fn sec(title: &str, points: Vec<Point>) -> Section {
+        Section { title: title.into(), points }
+    }
+    fn note(sections: Vec<Section>) -> ReadingNote {
+        ReadingNote { paper: Paper { sha: "abcdef0123456789ffff".into(), title: "A Made-up Study of Gradients".into(), doi: String::new() }, sections, exported_at: "2026-11-30T00:00:00Z".into() }
+    }
+    fn item_of(n: &ReadingNote) -> Item {
+        let mut i = Item::new(CATEGORY, format::READING, &n.paper.title, crate::Source::lore("lr"));
+        i.fields = n.fields();
+        i
+    }
+    fn ids(n: &ReadingNote) -> Vec<String> {
+        n.points().map(|p| p.id.clone()).collect()
+    }
+
+    #[test]
+    fn reading_validates() {
+        let n = note(vec![sec("1. Intro", vec![pt("a:1", "x"), pt("q:2", "y")])]);
+        assert!(Reading.validate(&item_of(&n)).is_empty());
+        let mut blank = item_of(&n);
+        blank.title = " ".into();
+        assert_eq!(Reading.validate(&blank).len(), 1);
+        let mut bad = item_of(&n);
+        bad.fields.insert("note".into(), Value::String("nope".into()));
+        assert_eq!(Reading.validate(&bad).len(), 1);
+        let mut nosha = n.clone();
+        nosha.paper.sha = " ".into();
+        assert_eq!(Reading.validate(&item_of(&nosha)).len(), 1);
+        let dup = note(vec![sec("a", vec![pt("a:1", "x")]), sec("b", vec![pt("a:1", "y"), pt("", "z")])]);
+        assert_eq!(Reading.validate(&item_of(&dup)).len(), 2);
+    }
+
+    #[test]
+    fn reading_line_and_prompt() {
+        let mut with_card = pt("a:2", "second");
+        with_card.cards = vec!["k1".into(), "k2".into()];
+        let mut whole = pt("a:3", "whole paper");
+        whole.page = 0;
+        let n = note(vec![sec("", vec![pt("a:1", "first")]), sec("2. Method", vec![with_card, whole])]);
+        let i = item_of(&n);
+        assert_eq!(Reading.line(&i), "3 點 · 2 張卡");
+        assert_eq!(Reading.prompt(&i), "A Made-up Study of Gradients\n- (p.3) first\n2. Method\n- (p.3) second\n- whole paper");
+        let none = note(vec![sec("x", vec![pt("a:1", "first")])]);
+        assert_eq!(Reading.line(&item_of(&none)), "1 點");
+        assert!(crate::formats::all().contains_key(format::READING));
+    }
+
+    #[test]
+    fn merge_adds_new_points() {
+        let kept = note(vec![sec("S", vec![pt("a:1", "one")])]);
+        let fresh = note(vec![sec("S", vec![pt("a:1", "one"), pt("a:2", "two")])]);
+        let (m, c) = merge_counted(&kept, fresh);
+        assert_eq!(ids(&m), ["a:1", "a:2"]);
+        assert_eq!(c.added, ["a:2"]);
+        assert!(c.kept.is_empty() && c.dropped.is_empty());
+    }
+
+    #[test]
+    fn merge_keeps_what_he_edited() {
+        let mut k = pt("a:1", "my words");
+        k.edited = true;
+        let kept = note(vec![sec("Old", vec![k])]);
+        let mut f = pt("a:1", "model words");
+        f.page = 9;
+        f.by = "model".into();
+        let fresh = note(vec![sec("New", vec![f, pt("a:2", "two")])]);
+        let (m, c) = merge_counted(&kept, fresh);
+        assert_eq!(m.sections.len(), 1);
+        assert_eq!(m.sections[0].title, "New");
+        let p = &m.sections[0].points[0];
+        assert_eq!((p.text.as_str(), p.page, p.by.as_str(), p.edited), ("my words", 9, "", true));
+        assert_eq!(c.kept, ["a:1"]);
+        assert_eq!(c.added, ["a:2"]);
+    }
+
+    #[test]
+    fn merge_keeps_points_with_cards() {
+        let mut k = pt("p:1", "old text");
+        k.cards = vec!["card1".into()];
+        let kept = note(vec![sec("S", vec![k])]);
+        let fresh = note(vec![sec("S", vec![pt("p:1", "new text")])]);
+        let m = ReadingNote::merge(&kept, fresh);
+        assert_eq!(m.sections[0].points[0].text, "old text");
+        assert_eq!(m.sections[0].points[0].cards, ["card1"]);
+    }
+
+    #[test]
+    fn merge_keeps_hand_added_points() {
+        let kept = note(vec![sec("S", vec![pt("a:1", "one"), pt("m:1", "mine")]), sec("Gone", vec![pt("m:2", "also mine")])]);
+        let fresh = note(vec![sec("S", vec![pt("a:1", "one"), pt("a:2", "two")]), sec(OPEN_SECTION, vec![pt("t:1", "term")])]);
+        let (m, c) = merge_counted(&kept, fresh);
+        assert_eq!(ids(&m), ["a:1", "a:2", "m:1", "m:2", "t:1"]);
+        assert_eq!(m.sections.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["S", "Gone", OPEN_SECTION]);
+        assert_eq!(c.kept, ["m:1", "m:2"]);
+    }
+
+    #[test]
+    fn merge_drops_a_point_whose_source_is_gone() {
+        let mut e = pt("a:3", "edited, source gone");
+        e.edited = true;
+        let kept = note(vec![sec("S", vec![pt("a:1", "one"), pt("a:2", "gone"), e]), sec("Empty", vec![pt("a:4", "gone too")])]);
+        let fresh = note(vec![sec("S", vec![pt("a:1", "one")])]);
+        let (m, c) = merge_counted(&kept, fresh);
+        assert_eq!(ids(&m), ["a:1", "a:3"]);
+        assert_eq!(c.dropped, ["a:2", "a:4"]);
+        assert_eq!(c.kept, ["a:3"]);
+        assert_eq!(m.sections.len(), 1);
+    }
+
+    #[test]
+    fn merge_is_idempotent() {
+        let mut e = pt("a:1", "mine");
+        e.edited = true;
+        let mut c1 = pt("a:5", "carded");
+        c1.cards = vec!["c".into()];
+        let kept = note(vec![sec("A", vec![e, pt("a:2", "x"), c1]), sec("B", vec![pt("m:1", "hand")])]);
+        let fresh = note(vec![sec("A", vec![pt("a:1", "model"), pt("a:2", "x2"), pt("a:9", "new")]), sec(OPEN_SECTION, vec![pt("p:1", "open")])]);
+        let once = ReadingNote::merge(&kept, fresh.clone());
+        let twice = ReadingNote::merge(&once, fresh);
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn item_round_trip() {
+        let n = note(vec![sec("S", vec![pt("a:1", "one")])]);
+        let mut i = item_of(&n);
+        i.id = ReadingNote::item_id(&n.paper.sha);
+        assert_eq!(i.id, "lr.notes:abcdef0123456789");
+        assert_eq!(ReadingNote::from_item(&i), Some(n.clone()));
+        let json = serde_json::to_string(&i).unwrap();
+        let back: Item = serde_json::from_str(&json).unwrap();
+        assert_eq!(ReadingNote::from_item(&back), Some(n));
+        assert_eq!(ReadingNote::from_item(&Item::default()), None);
+    }
+
+    #[test]
+    fn a_reading_note_lives_in_the_hub() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = Hub::open(dir.path().to_path_buf(), &crate::reader::builtin_manifests(), &BTreeMap::new(), &[]).unwrap();
+        let n = note(vec![sec("S", vec![pt("a:1", "vanishing gradient remedy")])]);
+        let mut i = item_of(&n);
+        i.id = ReadingNote::item_id(&n.paper.sha);
+        let stored = hub.put(i).unwrap();
+        assert_eq!(stored.revision, 1);
+        let q = |text: &str| Query { category: Some(CATEGORY.into()), text: text.into(), ..Default::default() };
+        let (listed, total) = hub.query(&q("")).unwrap();
+        assert_eq!((listed.len(), total), (1, 1));
+        let (found, _) = hub.query(&q("vanishing")).unwrap();
+        assert_eq!(found.len(), 1);
+        hub.remove(&stored.id).unwrap();
+        assert_eq!(hub.query(&q("vanishing")).unwrap().1, 0);
+        assert_eq!(hub.query(&q("")).unwrap().1, 0);
+    }
+
+    #[test]
+    fn save_then_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = note(vec![sec("S", vec![pt("a:1", "one")])]);
+        assert!(load(dir.path(), &n.paper.sha).unwrap().is_none());
+        let saved = save(dir.path(), "A Made-up Study of Gradients", &n).unwrap();
+        assert_eq!((saved.id.as_str(), saved.revision), ("lr.notes:abcdef0123456789", 1));
+        assert_eq!((saved.source.kind.as_str(), saved.source.name.as_str()), ("lore", "lr"));
+        let got = load(dir.path(), &n.paper.sha).unwrap().unwrap();
+        assert_eq!(ReadingNote::from_item(&got), Some(n.clone()));
+        let hub = Hub::open(dir.path().to_path_buf(), &crate::reader::builtin_manifests(), &BTreeMap::new(), &[]).unwrap();
+        assert_eq!(hub.query(&Query { category: Some(CATEGORY.into()), ..Default::default() }).unwrap().1, 1);
+    }
+
+    #[test]
+    fn save_twice_replaces_and_keeps_created_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = note(vec![sec("S", vec![pt("a:1", "one")])]);
+        let first = save(dir.path(), "T", &n).unwrap();
+        let mut n2 = note(vec![sec("S", vec![pt("a:1", "one"), pt("a:2", "two")])]);
+        n2.paper.title = "other".into();
+        let second = save(dir.path(), "T2", &n2).unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(second.revision, 2);
+        assert_eq!(second.created_at, first.created_at);
+        let store = open_store(dir.path()).unwrap();
+        assert_eq!(store.list(CATEGORY).unwrap().len(), 1);
+        let got = load(dir.path(), &n.paper.sha).unwrap().unwrap();
+        assert_eq!(got.title, "T2");
+        assert_eq!(ReadingNote::from_item(&got).unwrap().points().count(), 2);
     }
 }

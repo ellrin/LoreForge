@@ -22,6 +22,7 @@ const FORMATS: &[&str] = &[
     format::BUNDLE,
     format::LAYOUT,
     format::FIGURE,
+    format::READING,
 ];
 
 fn rank(origin: &str) -> u8 {
