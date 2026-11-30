@@ -2870,6 +2870,8 @@ function wire() {
   window.LoreShell?.focus?.({
     doc: () => (S.sha ? { doc: S.sha, title: S.paper?.title ?? "", state: { page: (S.cur ?? 0) + 1, ...(S.curPara ? { paragraph: S.curPara } : {}) } } : { doc: "", title: "", state: null }),
     onTurn: () => { if (S.sha) loadChat().then(() => renderSide()).catch(() => {}); },
+    // L-Echo sits over the right panel, never over the pages
+    area: () => ({ clear: $("#viewport"), room: $("#side") }),
   });
   buildBlocks();
   paintIcons();

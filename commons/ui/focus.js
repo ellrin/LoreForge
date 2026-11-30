@@ -26,12 +26,35 @@ window.LoreFocus = (() => {
 
   const front = () => { try { return !!document.hasFocus(); } catch { return false; } };
 
+  /** An element (or a client rectangle) as a rectangle on the screen, or null when it has no size. */
+  function onScreen(x) {
+    const r = x?.getBoundingClientRect ? x.getBoundingClientRect() : x;
+    if (!r || !(r.width > 0 && r.height > 0)) return null;
+    const ox = window.screenX ?? 0, oy = (window.screenY ?? 0) + Math.max(0, (window.outerHeight ?? 0) - (window.innerHeight ?? 0));
+    return { x: Math.round(ox + r.left), y: Math.round(oy + r.top), w: Math.round(r.width), h: Math.round(r.height) };
+  }
+
+  /** L-Echo never covers the main area: `clear` = what he reads or edits, `room` = where L-Echo may
+   *  sit (`opts.area`: the app's own elements; else the right strip of the window is the room). */
+  function areas() {
+    let a = null;
+    try { a = opts.area?.() ?? null; } catch { /* not ready */ }
+    let clear = onScreen(a?.clear), room = onScreen(a?.room);
+    if (!clear || !room) {
+      const W = window.innerWidth, H = window.innerHeight, s = Math.min(360, Math.round(W * 0.3));
+      clear = onScreen({ left: 0, top: 0, width: W - s, height: H });
+      room = onScreen({ left: W - s, top: 0, width: s, height: H });
+    }
+    return clear && room ? { clear, room } : {};
+  }
+
   function payload() {
+    let p = { doc: "", title: "", state: null };
     try {
       const d = opts.doc?.();
-      if (d && typeof d === "object") return { doc: d.doc ?? "", title: d.title ?? "", state: d.state ?? null };
+      if (d && typeof d === "object") p = { doc: d.doc ?? "", title: d.title ?? "", state: d.state ?? null };
     } catch { /* an app whose document is not ready: report empty */ }
-    return { doc: "", title: "", state: null };
+    return { ...p, ...areas() };
   }
 
   function report() {

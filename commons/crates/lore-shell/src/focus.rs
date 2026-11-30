@@ -16,7 +16,7 @@
 //!
 //! | method | path | who | what |
 //! |---|---|---|---|
-//! | POST | /api/lore/focus | the app's page | `{doc, title, state}` → `{ok, echo}` (`echo: false` = L-Echo is not running; never an error) |
+//! | POST | /api/lore/focus | the app's page | `{doc, title, state, clear?, room?}` (`clear` = the main area L-Echo must not cover, `room` = where it may sit; screen rectangles) → `{ok, echo}` (`echo: false` = L-Echo is not running; never an error) |
 //! | GET | /api/lore/focus/events | the app's page | server-sent events: `act` = `{function}` (L-Echo asked the page to start a mode) |
 //! | POST | /api/lore/brief | L-Echo | a [`BriefRequest`] → a [`Brief`]; the host's status and `{error}` otherwise |
 //! | POST | /api/lore/turn | L-Echo | a [`TurnDone`] → `{ok}` (the app keeps the turn) |
@@ -80,6 +80,21 @@ pub struct Function {
     pub typed: bool,
 }
 
+/// A rectangle on the screen (logical points, origin top-left).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Area {
+    pub fn overlaps(&self, o: &Area) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+}
+
 /// What L-Echo is told (`POST /api/focus` on L-Echo).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FocusReport {
@@ -101,6 +116,12 @@ pub struct FocusReport {
     pub state: Value,
     #[serde(default)]
     pub functions: Vec<Function>,
+    /// The app's main area (what he reads or edits): L-Echo's window never covers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<Area>,
+    /// Where L-Echo's window may sit instead (the app's side panel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Area>,
 }
 
 /// The selected text a turn is about.
@@ -239,6 +260,10 @@ struct FocusBody {
     title: String,
     #[serde(default)]
     state: Value,
+    #[serde(default)]
+    clear: Option<Area>,
+    #[serde(default)]
+    room: Option<Area>,
 }
 
 /// A refusal as a response; a status that is not an error becomes 500.
@@ -266,7 +291,7 @@ fn report(f: &Focus, port: Option<u16>, b: FocusBody) -> FocusReport {
         }
         seen |= func.typed;
     }
-    FocusReport { app: f.app.clone(), port, name: f.name.clone(), doc: b.doc, title: b.title, state: b.state, functions }
+    FocusReport { app: f.app.clone(), port, name: f.name.clone(), doc: b.doc, title: b.title, state: b.state, functions, clear: b.clear, room: b.room }
 }
 
 /// The five routes above, for any app state.
@@ -615,7 +640,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        let report = FocusReport { app: "lr".into(), port: Some(port), name: "L-Reader".into(), doc: "d".into(), title: String::new(), state: Value::Null, functions: vec![] };
+        let report = FocusReport { app: "lr".into(), port: Some(port), name: "L-Reader".into(), doc: "d".into(), title: String::new(), state: Value::Null, functions: vec![], clear: None, room: None };
         let breq = BriefRequest { function: "ask".into(), doc: "d".into(), state: Value::Null, selection: None, question: "q".into() };
         let done = TurnDone { function: "ask".into(), doc: "d".into(), record: json!(1), question: "m".into(), answer: "a".into(), engine: "e".into() };
         let (b, t, a) = tokio::task::spawn_blocking(move || (fetch_brief(&report, &breq), send_turn(&report, &done), send_act(&report, &Act { function: "page".into() }))).await.unwrap();
@@ -627,7 +652,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn echo_side_without_the_app() {
-        let report = FocusReport { app: "no-such-app-for-test".into(), port: None, name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![] };
+        let report = FocusReport { app: "no-such-app-for-test".into(), port: None, name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![], clear: None, room: None };
         let breq = BriefRequest { function: "ask".into(), doc: String::new(), state: Value::Null, selection: None, question: String::new() };
         let r = tokio::task::spawn_blocking(move || (fetch_brief(&report, &breq), send_act(&report, &Act { function: "x".into() }))).await.unwrap();
         assert_eq!(r.0, Err((0, "要求的 App 已經關了".to_string())));
@@ -638,7 +663,7 @@ mod tests {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        let report = FocusReport { app: "lr".into(), port: Some(port), name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![] };
+        let report = FocusReport { app: "lr".into(), port: Some(port), name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![], clear: None, room: None };
         let r = tokio::task::spawn_blocking(move || send_act(&report, &Act { function: "x".into() })).await.unwrap();
         assert_eq!(r, Err((409, "頁面沒有在聽".to_string())));
     }

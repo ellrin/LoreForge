@@ -66,6 +66,8 @@ pub enum DesktopEvent {
     Expanded(bool),
     /// The page dragged the open window's edge: the new size (already inside the limits).
     Size(f64, f64),
+    /// The open window's saved place or size changed from the server ([`focus::seat`]): move it there, without taking the focus.
+    Place,
     /// The global shortcut changed ("" = none).
     Shortcut(String),
 }

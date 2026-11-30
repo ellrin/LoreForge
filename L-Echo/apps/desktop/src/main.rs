@@ -136,6 +136,11 @@ fn saved_size(app: &AppHandle) -> (f64, f64) {
 /// Size and place the window for the bubble or the panel. The open window may be resized
 /// (limits `MIN_WIN`..`MAX_WIN`), the bubble not.
 fn place(win: &WebviewWindow, expanded: bool) {
+    place_with(win, expanded, true);
+}
+
+/// [`place`]; `focus: false` leaves the keyboard where it is (the window only moved).
+fn place_with(win: &WebviewWindow, expanded: bool, focus: bool) {
     let app = win.app_handle();
     let b = bubble_place(app);
     let size = saved_size(app);
@@ -156,7 +161,7 @@ fn place(win: &WebviewWindow, expanded: bool) {
     }
     let _ = win.set_size(LogicalSize::new(r.w, r.h));
     let _ = win.set_position(LogicalPosition::new(r.x, r.y));
-    if expanded {
+    if expanded && focus {
         let _ = win.set_focus();
     }
 }
@@ -309,6 +314,11 @@ fn on_desktop_event(app: &AppHandle, e: DesktopEvent) {
                     let _ = w.show();
                 }
                 place(&w, on);
+            }
+        }
+        DesktopEvent::Place => {
+            if let Some(w) = app2.get_webview_window("main") {
+                place_with(&w, true, false);
             }
         }
         DesktopEvent::Size(w, h) => {

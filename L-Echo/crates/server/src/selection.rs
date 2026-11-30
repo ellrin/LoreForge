@@ -129,12 +129,13 @@ async fn sel_post(State(s): State<Shared>, Json(r): Json<SelectionRequest>) -> R
     if let Some(e) = invalid(&r) {
         return err(StatusCode::BAD_REQUEST, e);
     }
-    let id = r.request.clone();
+    let (id, app) = (r.request.clone(), r.app.clone());
     let old = s.selection.current.lock().unwrap().replace(r);
     if let Some(old) = old.filter(|o| o.request != id) {
         tokio::task::spawn_blocking(move || end_selection(&old));
     }
     s.page.end_now(); // one thing handed to L-Echo at a time: an open page request ends
+    s.focus.seat_for_app(&s, &app); // it opens off the app's main area
     s.tell(DesktopEvent::Expanded(true));
     Json(json!({ "ok": true })).into_response()
 }

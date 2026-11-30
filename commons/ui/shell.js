@@ -1057,6 +1057,7 @@
   //   doc: () => ({ doc, title, state }),      // the open document and where he is in it ("" = none); optional
   //   acts: { page: () => {…} },               // a Mode function L-Echo asked the page to start; optional
   //   onTurn: () => {…},                       // the window is in front again: L-Echo may have added turns; optional
+  //   area: () => ({ clear: el, room: el }),   // the main area L-Echo must not cover, and where it may sit; optional
   // });
   // LoreShell.focus.now();                     // the document or the place in it changed: tell L-Echo now
   // mount() starts it for every app but L-Echo itself; an app that never calls focus() only says it is in front.

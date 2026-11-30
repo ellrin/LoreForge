@@ -104,6 +104,10 @@ async fn window_put(State(s): State<Shared>, body: Option<Json<WindowPatch>>) ->
     match s.save_window(&p) {
         Ok(w) => {
             if let Some(e) = p.expanded {
+                // opened by hand (the bubble, the shortcut): still never over the main area of the app in front
+                if e && let Some(r) = s.focus.current() {
+                    crate::focus::seat(&s, &r, true);
+                }
                 s.tell(DesktopEvent::Expanded(e));
             } else if p.w.is_some() || p.h.is_some() {
                 let (w, h) = w.size();
