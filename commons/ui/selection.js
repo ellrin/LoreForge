@@ -166,12 +166,6 @@ window.LoreSelection = (() => {
       document.addEventListener("mouseup", release, true);
       document.addEventListener("keyup", release, true);
       document.addEventListener("beforeinput", history, true);
-      // L-Echo ends another app's selection when a different app comes in front: coming back restores it
-      window.addEventListener("focus", () => {
-        if (cur || hushed()) return;
-        const p = gather();
-        if (p) post(p, false).catch((e) => { if (e.status !== 503) console.warn(e.message); });
-      });
     }
     return api;
   }

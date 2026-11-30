@@ -697,6 +697,7 @@ function scrollToPage(i, smooth = true) {
 function setCur(i) {
   if (i === S.cur && $("#pageInput").value === String(i + 1)) return;
   S.cur = i;
+  window.LoreShell?.focus?.now?.();   // L-Echo: the page in view (scrolling makes no press or key)
   $("#pageInput").value = i + 1;
   const lit = isFlip() && FL.spread != null ? spreadSides(FL.spread) : [i];
   $$(".thumb").forEach((t) => t.setAttribute("aria-current", lit.includes(+t.dataset.i) ? "true" : "false"));
@@ -2917,7 +2918,14 @@ function wire() {
   // L-Echo has L-Reader's functions while this window is in front (lore_shell::focus, echo.rs): the
   // paper, the page and the paragraph he is at; turns asked there are kept in this paper's 問這篇
   window.LoreShell?.focus?.({
-    doc: () => (S.sha ? { doc: S.sha, title: S.paper?.title ?? "", state: { page: (S.cur ?? 0) + 1, ...(S.curPara ? { paragraph: S.curPara } : {}) } } : { doc: "", title: "", state: null }),
+    // the page in view is the PDF's own page number (the view may hold pages of several PDFs); the
+    // paragraph goes along only while it is on that page (S.curPara stays on the last one asked about)
+    doc: () => {
+      if (!S.sha) return { doc: "", title: "", state: null };
+      const page = S.pages?.[S.cur]?.page ?? 1;
+      const para = S.curPara && paraOf(S.curPara)?.page === page ? S.curPara : null;
+      return { doc: S.sha, title: S.paper?.title ?? "", state: { page, ...(para ? { paragraph: para } : {}) } };
+    },
     onTurn: () => { if (S.sha) loadChat().then(() => renderSide()).catch(() => {}); },
     // L-Echo sits over the right panel, never over the pages
     area: () => ({ clear: $("#viewport"), room: $("#side") }),

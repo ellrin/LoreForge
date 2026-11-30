@@ -84,16 +84,16 @@ function page() {
     p.fire("keydown"); p.fire("beforeinput", { inputType: "insertText" }); p.select(""); p.fire("keyup"); await sleep(480);
     assert.deepEqual(p.sent, ["one."]);
   }
-  // a standing selection goes again when the window is in front again (L-Echo ended it for another app)
+  // the window coming back in front sends nothing by itself: a selection he ended in L-Echo (Esc,
+  // 套用, 新對話) must not come back; only a new gesture of his hands it over again
   {
     const p = page();
     await p.drag("standing words.");
     assert.deepEqual(p.sent, ["standing words."]);
-    p.fire("focus"); await sleep(50);                       // a request is still open: nothing goes
-    assert.equal(p.sent.length, 1);
+    p.fire("focus"); await sleep(50);
     p.closed.v = true; await sleep(1200);                   // the poll hears: ended in L-Echo
     p.fire("focus"); await sleep(50);
-    assert.deepEqual(p.sent, ["standing words.", "standing words."]);
+    assert.deepEqual(p.sent, ["standing words."]);
   }
   console.log("selection.test.js: ok");
   process.exit(0);   // the page's poll timers would keep node running

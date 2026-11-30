@@ -338,7 +338,6 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
         Ok(r) => r,
         Err(payload) => return (StatusCode::SERVICE_UNAVAILABLE, Json(payload)).into_response(),
     };
-    let kb = crate::kbctx::Pre::new(s, &b.messages, b.kb.clone());
     let speaker = (b.speak && s.voice.available()).then(|| {
         s.voice.stop_speaking();
         s.voice.speaker_from(crate::voice::template(&character))
@@ -349,5 +348,6 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
         let done = lore_shell::focus::TurnDone { answer, engine, ..done };
         tokio::spawn(async move { state.focus.record(report, done).await });
     });
-    chat::stream(route, req, Some(kb), None, speaker, Some(after)).into_response()
+    // L-Echo's own knowledge-base step (cards in the prompt, 記住這個, 考我) is not part of an app's turn: the app's rules stand alone
+    chat::stream(route, req, None, None, speaker, Some(after)).into_response()
 }

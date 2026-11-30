@@ -209,7 +209,11 @@ pub fn seat_for(open: Area, clear: Area, room: Area) -> Option<Area> {
     }
     let w = open.w.min(room.w).max(crate::store::MIN_WIN);
     let h = open.h.min(room.h).max(crate::store::MIN_WIN);
-    Some(Area { x: room.x + room.w - w, y: room.y + room.h - h, w, h })
+    let to = Area { x: room.x + room.w - w, y: room.y + room.h - h, w, h };
+    // already there (a room smaller than the smallest window still leaves a little over the main
+    // area): nothing to do, or every report would move it again
+    let same = |a: f64, b: f64| (a - b).abs() < 1.0;
+    (!(same(to.x, open.x) && same(to.y, open.y) && same(to.w, open.w) && same(to.h, open.h))).then_some(to)
 }
 
 /// L-Echo's window never covers the main area of the app in front (author, 2026-11-23 and again
@@ -295,11 +299,6 @@ pub async fn brief(s: &Shared, function: &str, selection: Option<&crate::chat::S
     Ok((report, brief))
 }
 
-/// Hand a finished turn back to its app through the default link (never fails the reply: an error
-/// is only logged). A chat turn uses [`Focuser::record`], which goes through the injected link.
-pub async fn record(report: FocusReport, done: TurnDone) {
-    send_turn(Link::default().turn, report, done).await;
-}
 
 async fn send_turn(send: TurnLink, report: FocusReport, done: TurnDone) {
     let app = report.app.clone();
@@ -341,5 +340,7 @@ mod seat_tests {
         assert_eq!(small.x + small.w, ROOM.x + ROOM.w);
         let narrow = seat_for(Area { x: 700.0, y: 0.0, w: 620.0, h: 900.0 }, CLEAR, Area { w: 200.0, ..ROOM }).unwrap();
         assert_eq!((narrow.w, narrow.h), (crate::store::MIN_WIN, 800.0));
+        // seated there, the next report moves nothing (it still overlaps a little: the room is too narrow)
+        assert_eq!(seat_for(narrow, CLEAR, Area { w: 200.0, ..ROOM }), None);
     }
 }

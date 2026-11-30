@@ -77,10 +77,15 @@ window.LoreEchoFocus = (() => {
       $("text").focus();
       return;
     }
-    // the button alone is the request: its label is what he said, the app writes the real sentence
-    F.pending = { function: f.id, blank: true };
-    $("text").value = f.label;
+    // 收句子, 搜尋檔案 and 頁面修改 take every sentence for themselves: no function turn meanwhile
+    if (window.LoreEchoCollect?.on || window.LoreEchoFind?.active?.() || window.LoreEchoPage?.active?.()) return;
+    // the button alone is the request: its label is what he said and the app writes the real
+    // sentence; what he had already typed goes with it as his own words
+    const draft = $("text").value.trim();
+    F.pending = { function: f.id, blank: !draft };
+    if (!draft) $("text").value = f.label;
     send();
+    F.pending = null;   // send() asked take() before its first wait; never left for a later sentence
   }
 
   /** send() asks: the app function this chat turn belongs to (once), or null for a turn of L-Echo's own. */
