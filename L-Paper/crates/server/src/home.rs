@@ -61,6 +61,34 @@ pub fn cards_with(papers: &Path, opened: &[(String, PathBuf)]) -> Vec<Card> {
     out
 }
 
+/// A Word file's card, or none when the file is gone. The title is read from
+/// the file (none when it cannot be read); `name` is its id in documents.toml.
+pub(crate) fn docx_card(id: &str, path: &Path) -> Option<Card> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let title = std::fs::read(path)
+        .ok()
+        .and_then(|b| pc_core::docx::text::paragraphs(&b).ok())
+        .and_then(|p| pc_core::docx::text::title(&p));
+    Some(Card {
+        name: id.to_string(),
+        modified,
+        title,
+        phase: None,
+        thumb: true,
+        path: Some(path.display().to_string()),
+        kind: Some("docx".to_string()),
+    })
+}
+
+/// Papers and Word files together, newest first.
+pub fn cards_with_docs(papers: &Path, opened: &[(String, PathBuf)], docs: &[(String, PathBuf)]) -> Vec<Card> {
+    let mut out = cards_with(papers, opened);
+    out.extend(docs.iter().filter_map(|(id, path)| docx_card(id, path)));
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 /// The newest modification time under `dir` (hidden entries and `export/`
 /// skipped: exports are rebuilt, not edited), `depth` folders deep.
 fn newest(dir: &Path, depth: u32) -> u64 {
@@ -153,7 +181,8 @@ async fn list(State(s): State<Shared>) -> impl IntoResponse {
     let ws = s.loaded.read().await.workspace.clone();
     let opened: Vec<(String, PathBuf)> = super::opened::registry().papers.into_iter().map(|e| (e.id, e.path)).collect();
     let papers = ws.map(|w| w.join("papers")).unwrap_or_default();
-    Json(cards_with(&papers, &opened))
+    let docs: Vec<(String, PathBuf)> = super::docs::docs().docs.into_iter().map(|e| (e.id, e.path)).collect();
+    Json(cards_with_docs(&papers, &opened, &docs))
 }
 
 /// The first page of the paper's newest compiled PDF, about 384 px wide.
@@ -246,6 +275,50 @@ mod tests {
         let c = cards_with(&root.join("ws/papers"), &[("daidai draft".into(), ext.clone()), ("moved away".into(), gone)]);
         assert_eq!(c.len(), 1, "a folder that is gone is not a card");
         assert_eq!((c[0].name.as_str(), c[0].title.as_deref(), c[0].path.as_deref()), ("daidai draft", Some("Outside"), Some(ext.to_str().unwrap())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn fake_docx(path: &Path, secs: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not a real docx").unwrap();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn docx_cards_mixed_by_time() {
+        let root = std::env::temp_dir().join(format!("pc-home-docx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let papers = root.join("papers");
+        let p = papers.join("ellrin-notes");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("main.tex"), "\\title{T}\n").unwrap();
+        for e in [p.join("main.tex"), p.clone(), papers.clone()] {
+            std::fs::File::open(&e).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000)).unwrap();
+        }
+        let old = root.join("w/old.docx");
+        let new = root.join("w/new.docx");
+        fake_docx(&old, 1_000);
+        fake_docx(&new, 3_000);
+        let docs = [("old".to_string(), old.clone()), ("new".to_string(), new.clone())];
+        let c = cards_with_docs(&papers, &[], &docs);
+        assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["new", "ellrin-notes", "old"]);
+        assert_eq!(c[0].kind.as_deref(), Some("docx"));
+        assert_eq!((c[0].modified, c[0].thumb, c[0].phase.clone()), (3_000, true, None));
+        assert_eq!(c[0].path.as_deref(), Some(new.to_str().unwrap()));
+        assert_eq!(c[0].title, None, "unreadable file has no title");
+        assert_eq!(c[1].kind, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_docx_not_listed() {
+        let root = std::env::temp_dir().join(format!("pc-home-docx-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let here = root.join("here.docx");
+        fake_docx(&here, 5);
+        let c = cards_with_docs(&root.join("papers"), &[], &[("here".into(), here), ("gone".into(), root.join("gone.docx"))]);
+        assert_eq!(c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["here"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
