@@ -29,7 +29,8 @@ fn mtime_ms(p: &Path) -> u64 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Newest modification under a paper folder (its own app folder and exports excluded).
+/// Newest modification of what a paper is written in (.tex, .bib, figures) under its folder;
+/// L-Paper's own files (review, notes, the draft session) and exports do not count.
 fn newest_in(dir: &Path, depth: u32) -> u64 {
     let mut best = 0;
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -40,10 +41,10 @@ fn newest_in(dir: &Path, depth: u32) -> u64 {
                 continue;
             }
             if p.is_dir() {
-                if depth > 0 {
+                if depth > 0 && !matches!(name.as_str(), "draft" | "notes" | "book") {
                     best = best.max(newest_in(&p, depth - 1));
                 }
-            } else {
+            } else if p.extension().is_some_and(|x| matches!(x.to_string_lossy().to_ascii_lowercase().as_str(), "tex" | "bib" | "png" | "jpg" | "jpeg" | "pdf" | "eps" | "svg")) && !name.starts_with("main.") || name == "main.tex" {
                 best = best.max(mtime_ms(&p));
             }
         }
@@ -51,20 +52,26 @@ fn newest_in(dir: &Path, depth: u32) -> u64 {
     best
 }
 
-/// The paper twin of the Word file at `docx`.
+/// The paper twin of the Word file at `docx`: the paper it was made from, or a paper converted
+/// from it, whichever is the newer link (a LaTeX version made again after an edit wins over the
+/// paper the file once came from).
 pub fn twin_of_docx(docx: &Path, paper_dir: impl Fn(&str) -> Option<PathBuf>) -> Option<Twin> {
     let d = docs();
-    if let Some(e) = d.by_path(docx)
-        && let Some(pid) = e.twin.as_deref()
-        && let Some(dir) = paper_dir(pid)
-    {
+    let made = d.by_path(docx).and_then(|e| {
+        let pid = e.twin.as_deref()?;
+        let dir = paper_dir(pid)?;
         let stale = mtime_ms(docx) > e.twin_made.unwrap_or(0) + SLACK_MS;
-        return Some(Twin { kind: "paper", id: Some(pid.to_string()), path: dir, stale });
-    }
+        Some((e.twin_made.unwrap_or(0), Twin { kind: "paper", id: Some(pid.to_string()), path: dir, stale }))
+    });
     let reg = opened::registry();
-    let (dir, changed) = opened::earlier_conversion(&reg, docx)?;
-    let id = reg.by_path(&dir).map(|e| e.id.clone());
-    Some(Twin { kind: "paper", id, path: dir, stale: changed })
+    let converted = opened::earlier_conversion(&reg, docx).map(|(dir, changed)| {
+        let entry = reg.by_path(&dir);
+        (entry.map(|e| e.opened).unwrap_or(0), Twin { kind: "paper", id: entry.map(|e| e.id.clone()), path: dir, stale: changed })
+    });
+    match (made, converted) {
+        (Some((tm, m)), Some((tc, c))) => Some(if tc > tm { c } else { m }),
+        (m, c) => m.or(c).map(|(_, t)| t),
+    }
 }
 
 /// The Word twin of the paper `paper` (its id) in `dir`.
@@ -121,6 +128,18 @@ mod tests {
         assert_eq!(t.id, None, "not listed as a Word file until it is opened");
         let back = twin_of_docx(&src, |_| None).expect("the .docx finds the paper converted from it");
         assert_eq!(back.id.as_deref(), Some(pid.as_str()));
+
+        // review 2026-12-01: a Word file made from a paper, then a LaTeX version made from it again,
+        // switches to the newer LaTeX version; the paper still finds the Word file made from it
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let again = root.join("daidai study (LaTeX)");
+        std::fs::create_dir_all(&again).unwrap();
+        std::fs::write(again.join("main.tex"), "\\documentclass{article}").unwrap();
+        let pid2 = opened::update(|r| r.add(&again, "word", Some(&made), &[])).unwrap();
+        let back = twin_of_docx(&made, lookup).expect("a twin");
+        assert_eq!(back.id.as_deref(), Some(pid2.as_str()), "the newer link wins");
+        let fwd = twin_of_paper("daidai study", &paper_dir).expect("the paper still finds its Word file");
+        assert_eq!(fwd.id.as_deref(), Some(id.as_str()));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

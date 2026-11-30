@@ -45,6 +45,12 @@ const tests = {
     assert.deepStrictEqual(plain(r.open), { kind: "paper", id: "p3" });
     assert.deepStrictEqual(JSON.parse(b.fetch.calls.find((c) => c.method === "POST").body), { recreate: true });
   },
+  // review 2026-12-01: an old conversion not listed yet (id null) that is stale is asked about too
+  async stale_unlisted_asks() {
+    const a = make({ "GET /api/docs/{id}/twin": () => ({ json: { exists: true, id: null, stale: true } }), "POST /api/docs/{id}/twin": () => ({ status: 409, json: { error: "原檔改過了" } }) });
+    assert.deepStrictEqual(plain(await a.t.switchTo({ kind: "docx", id: "a" })), { ask: "stale", twin: { id: null } });
+    assert.ok(!a.fetch.calls.some((c) => c.method === "POST"));
+  },
   async settles_before_switch() {
     const order = [];
     const { t, fetch } = make({ "GET /api/docs/{id}/twin": () => (order.push("get"), { json: { exists: true, id: "p", stale: false } }) },

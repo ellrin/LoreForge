@@ -127,6 +127,10 @@ async fn put_file(AxPath(id): AxPath<String>, AxQuery(q): AxQuery<PutQuery>, hea
     } else {
         let Ok(original) = std::fs::read(&path) else { return not_found() };
         match patch::patch(&original, &baseline, &body) {
+            // nothing of the author's changed (typed and undone): the file, its time and its versions stay
+            Ok(p) if p.untouched() => {
+                return Json(serde_json::json!({ "stamp": if_match, "changed": 0, "added": 0, "removed": 0 })).into_response();
+            }
             Ok(p) => (p.bytes, (p.changed, p.added, p.removed)),
             Err(reasons) => return fail_json(StatusCode::PRECONDITION_FAILED, serde_json::json!({ "needsChoice": true, "reasons": reasons })),
         }

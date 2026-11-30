@@ -16,6 +16,26 @@ function setup(routes, opts = {}) {
 }
 const ok = (stamp = "s2") => () => ({ json: { stamp, changed: 1, added: 0, removed: 0 } });
 const tests = {
+  // review 2026-12-01: a change that leaves the text as saved (typed and undone) saves nothing
+  async change_back_to_saved_saves_nothing() {
+    const { engine, fetch, s } = setup({ "PUT /api/docs/a/file": ok() });
+    await s.open();
+    engine.type(0, "!");
+    assert.equal(s.state, "dirty");
+    engine.undo();
+    assert.equal(s.state, "saved");
+    await sleep(80);
+    assert.equal(fetch.calls.filter((c) => c.method === "PUT").length, 0);
+  },
+  // review 2026-12-01: edits held by a save that waits for a choice still stop a close
+  async blocked_save_still_holds_edits() {
+    const { engine, s } = setup({ "PUT /api/docs/a/file": () => ({ status: 412, json: { needsChoice: true, reasons: ["改了表格的列、欄或頁面設定"] } }) }, { autosave: false });
+    await s.open();
+    engine.type(0, "!");
+    await s.save();
+    assert.equal(s.state, "needsChoice");
+    assert.equal(s.beforeClose(), true);
+  },
   async open_posts_baseline() {
     const { engine, fetch, s } = setup({});
     await s.open();

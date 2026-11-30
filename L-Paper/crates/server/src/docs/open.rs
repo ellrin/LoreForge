@@ -28,6 +28,10 @@ pub(crate) fn describe(path: &Path) -> Option<Result<serde_json::Value, Failure>
     if ext_is(path, "docx") {
         Some(register(path).map(|id| serde_json::json!({ "kind": "docx", "id": id })).map_err(|e| (StatusCode::BAD_REQUEST, e)))
     } else if ext_is(path, "doc") {
+        // converted before (and that file still there): open it, never convert again
+        if let Some(e) = docs().docs.iter().find(|e| e.origin.as_deref().is_some_and(|o| pc_core::docx::registry::same(o, path)) && e.path.is_file()) {
+            return Some(Ok(serde_json::json!({ "kind": "docx", "id": e.id })));
+        }
         Some(Ok(serde_json::json!({ "kind": "doc", "path": path, "dest": doc::dest_for(path) })))
     } else {
         None

@@ -96,6 +96,6 @@ async fn create(State(s): State<Shared>, AxPath(id): AxPath<String>, body: Optio
         Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     // documents.toml remembers the newest twin and when it was made
-    let _ = update_docs(|d| d.set_twin(&id, Some(pid.clone()), now_ms()));
+    // the link is opened.toml's source (twin.rs reads it); documents.toml's twin stays the paper this file was made from
     Json(serde_json::json!({ "id": pid, "notation": c.notation })).into_response()
 }

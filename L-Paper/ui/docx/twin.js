@@ -37,9 +37,9 @@
       try {
         await settle(); // let the current document save first
         const s = await status(current);
+        if (s.exists && s.stale && !recreate) return { ask: "stale", twin: { id: s.id } };   // listed or not (review 2026-12-01)
         if (s.exists && s.id != null) {
           if (!s.stale) return { open: { kind: otherKind(current.kind), id: s.id }, made: false };
-          if (!recreate) return { ask: "stale", twin: { id: s.id } };
           return await make(current, true);
         }
         return await make(current, false);

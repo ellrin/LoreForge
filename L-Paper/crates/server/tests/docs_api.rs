@@ -226,6 +226,10 @@ async fn put_carries_only_changed_paragraphs() {
     assert_eq!(code, 200, "{v}");
     assert_eq!((v["changed"].as_u64(), v["added"].as_u64(), v["removed"].as_u64()), (Some(0), Some(0), Some(0)));
     assert_eq!(std::fs::read(&path).unwrap(), on_disk);
+    // review 2026-12-01: a save that carries nothing writes nothing: same stamp (time), no new version
+    assert_eq!(v["stamp"], file::stamp(&path).unwrap().token().as_str());
+    let versions_after = std::fs::read_dir(dirs_versions(&id)).map(|r| r.count()).unwrap_or(0);
+    assert_eq!(versions_after, 1, "an untouched save must not push a version");
 }
 
 /// This document's versions folder (the cache is under the temp HOME).

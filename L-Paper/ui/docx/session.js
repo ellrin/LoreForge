@@ -100,6 +100,8 @@
     engine.on("change", () => {
       seq++;
       if (blocked() || state === "loading") return;
+      // the editor also reports changes of its own (layout, undo back to the saved text): not an edit
+      if (state !== "saving" && !engine.dirty()) { clearTimeout(timer); setState("saved"); return; }
       if (state !== "saving") setState("dirty");
       arm();
     });
@@ -121,7 +123,8 @@
 
     return {
       open, save, choose,
-      beforeClose: () => state === "dirty" || state === "saving",
+      // review 2026-12-01: a save stopped for a choice or a conflict still holds the author's edits
+      beforeClose: () => state === "dirty" || state === "saving" || ((blocked() || state === "error") && engine.dirty()),
       get state() { return state; },
       get stamp() { return stamp; },
       get reasons() { return reasons; },

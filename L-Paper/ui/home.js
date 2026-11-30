@@ -222,7 +222,7 @@ const PCHome = (() => {
       f.append(icon("folder"));
       art.append(f);
     }
-    c.setAttribute("aria-current", String(p.name === state.paper?.name));
+    c.setAttribute("aria-current", String(p.name === state.paper?.name && !window.PCDocxView?.isOpen()));
     if (p.phase) {
       const b = el("span", "home-badge", PHASES[p.phase] ?? p.phase);
       art.append(b);
@@ -291,7 +291,7 @@ const PCHome = (() => {
       if (!(await LoreShell.ask(at, [`從清單移除「${baseName(p.path) || p.name}」？`, "檔案留在原處。"], [{ label: "取消", value: null }, { label: "移除", value: true, danger: true, primary: true }]))) return;
       if (window.PCDocxView?.current()?.id === p.name) await PCDocxView.close();
       try { await api(`/api/docs/${encodeURIComponent(p.name)}/forget`, {}); } catch (err) { LoreShell.toast(err.message, { err: true }); return; }
-      papers = (papers ?? []).filter((x) => x.name !== p.name);
+      papers = (papers ?? []).filter((x) => x.name !== p.name || x.kind !== "docx");
       refresh();
       LoreShell.toast("已從清單移除");
     } }]);
@@ -356,10 +356,11 @@ const PCHome = (() => {
 
   /** Ask, then the server trashes a workspace paper or unlists one opened elsewhere (remove.rs). */
   async function removePaper(name, anchor) {
-    let p = papers?.find((x) => x.name === name);
+    // a paper and the Word file made from it can share a name: only the paper (review 2026-12-01)
+    let p = papers?.find((x) => x.name === name && x.kind !== "docx");
     if (!p) {
       try { papers = await api("/api/home/papers"); } catch {}
-      p = papers?.find((x) => x.name === name) ?? { name };
+      p = papers?.find((x) => x.name === name && x.kind !== "docx") ?? { name };
     }
     if (p.kind === "book") return;
     const lines = p.path ? [`從清單移除「${name}」？`, "資料夾留在原處。"] : [`刪除「${name}」？`, "移到垃圾桶，可從那裡復原。"];
@@ -370,7 +371,7 @@ const PCHome = (() => {
     let r;
     try { r = await api(`/api/papers/${encodeURIComponent(name)}/delete`, {}); }
     catch (err) { LoreShell.toast(err.message, { err: true, ms: 6000 }); return; }
-    papers = (papers ?? []).filter((x) => x.name !== name);
+    papers = (papers ?? []).filter((x) => x.name !== name || x.kind === "docx");
     if (store.get("pc.paper", null) === name) store.set("pc.paper", null);
     if (open) {
       state.paper = null;

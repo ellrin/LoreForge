@@ -20,7 +20,7 @@ const PCFrame = (() => {
       current: p.name === window.PCDocxView?.current()?.id, run: () => PCDocxView.open(p.name),
     } : {
       icon: p.path ? "openLatex" : "modePaper", label: p.name, title: p.path ?? p.name,
-      current: p.name === state.paper?.name, run: () => openPaper(p.name),
+      current: p.name === state.paper?.name && !window.PCDocxView?.isOpen(), run: () => openPaper(p.name),
     }))];
   }
 

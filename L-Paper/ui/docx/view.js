@@ -13,6 +13,7 @@
 const PCDocxView = (() => {
   let cur = null;          // { id, name, path, meta, frame, engine, session, outline, sel, find, review, mode, offs }
   let opening = null;      // the open() in flight
+  let reviewer = null;     // the name tracked changes carry
   const enc = encodeURIComponent;
   const STYLES = [["Normal", "內文"], ["Title", "標題"], ["Heading 1", "標題 1"], ["Heading 2", "標題 2"], ["Heading 3", "標題 3"]];
   const SIZES = [9, 10, 10.5, 11, 12, 14, 16, 18, 24];
@@ -34,7 +35,7 @@ const PCDocxView = (() => {
     try { meta = await api(`/api/docs/${enc(id)}`); }
     catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); return false; }
     // leave whatever is open: a paper's paragraph lands first, another Word file saves first
-    if (cur) await close();
+    if (cur && !(await close())) return false;
     if (state.paper) {
       await PCFrame.settle();
       state.paper = null;
@@ -56,7 +57,9 @@ const PCDocxView = (() => {
       const engine = await frameEngine(cur.frame);
       if (!cur || cur.id !== id) return false;
       cur.engine = engine;
-      const session = PCDocxSession.create({ engine, id, fetch: window.fetch.bind(window), user: { name: "ellrin" } });
+      // tracked changes and comments carry the author's name: the git author set in 一般, else the app's
+      if (reviewer == null) reviewer = (await api("/api/setup/status").catch(() => null))?.git_tool?.name || "L-Paper";
+      const session = PCDocxSession.create({ engine, id, fetch: window.fetch.bind(window), user: { name: reviewer } });
       cur.session = session;
       session.on("state", () => { PCFrame.status(); renderStatus(); if (session.state === "needsChoice") askChoice(); if (session.state === "conflict") conflict(); });
       session.on("error", (m) => LoreShell.toast(m, { err: true, ms: 6000 }));
@@ -95,11 +98,30 @@ const PCDocxView = (() => {
     });
   }
 
-  /** Leave Word mode; unsaved edits are saved first (unless `discard`). */
+  /**
+   * Leave Word mode; unsaved edits are saved first (unless `discard`). When the save is held
+   * (a choice, a conflict) the author decides: a copy beside it, drop the edits, or stay (→ false).
+   */
   async function close(discard = false) {
-    if (!cur) return;
+    if (!cur) return true;
     const c = cur;
-    if (!discard && c.session?.beforeClose()) await c.session.save().catch(() => {});
+    if (!discard && c.session?.beforeClose()) {
+      const st = c.session.state;
+      if (st === "dirty" || st === "saving") await c.session.save().catch(() => {});
+      if (c.session.beforeClose()) {
+        const pick = await LoreShell.ask($("#actFile") ?? document.body, ["這份 Word 檔還有沒存回去的修改。"], [
+          { label: "另存一份", value: "copy", primary: true },
+          { label: "放棄修改", value: "drop", danger: true },
+          { label: "留在這裡", value: null },
+        ]);
+        if (!pick) return false;
+        if (pick === "copy") {
+          const r = await c.session.choose("copy");
+          if (!r?.id) return false;
+          LoreShell.toast(`已另存為 ${r.path?.split(/[\\/]/).pop() ?? r.id}`);
+        }
+      }
+    }
     c.offs.forEach((off) => { try { off(); } catch {} });
     [c.outline, c.sel, c.find, c.review].forEach((m) => { try { m?.stop(); } catch {} });
     try { c.engine?.destroy(); } catch {}
@@ -108,10 +130,11 @@ const PCDocxView = (() => {
     document.querySelector("#docxStage")?.remove();
     document.querySelector("#docxSide")?.remove();
     document.querySelector("#docxNav")?.remove();
-    app().classList.remove("word-mode");
+    app().classList.remove("word-mode", "docx-review");
     PCFrame.setName(state.paper?.name ?? "—", state.paper?.path ?? state.paper?.name ?? "");
     PCDocxSwitch.render();
     PCFrame.status();
+    return true;
   }
 
   async function save() {
@@ -428,7 +451,12 @@ const PCDocxView = (() => {
     if (pick === "copy") {
       const r = await cur.session.choose("copy");
       if (r?.id) await open(r.id);
-    } else if (pick === "reload") await cur.session.choose("reload");
+    } else if (pick === "reload") {
+      // a fresh editor on the file as it is now (the editor loads a document once)
+      const id = cur.id;
+      await close(true);
+      await open(id);
+    }
   }
 
   // ── PDF, folder ────────────────────────────────────
@@ -494,7 +522,11 @@ const PCDocxView = (() => {
 
 // The LaTeX｜Word switch and, in Word mode, 寫作｜審閱 (top bar, before review.js's switch).
 const PCDocxSwitch = (() => {
-  const twin = () => PCDocxTwin.create({ fetch: window.fetch.bind(window), settle: async () => { if (PCDocxView.isOpen()) await PCDocxView.save(); else await PCFrame.settle(); } });
+  const twin = () => PCDocxTwin.create({ fetch: window.fetch.bind(window), settle: async () => {
+    if (!PCDocxView.isOpen()) return PCFrame.settle();
+    await PCDocxView.save();
+    if (PCDocxView._session()?.beforeClose()) throw new Error("這份 Word 檔還有沒存回去的修改，先處理存檔再切換");
+  } });
   let busy = false;
 
   function host() {

@@ -120,7 +120,7 @@ const roleOf = (title) => ROLES.find((r) => r.toLowerCase() === title.toLowerCas
 const rank = (s) => ({ info: 1, warning: 2, error: 3 }[s] ?? 0);
 
 async function openPaper(name, { keepHome = false } = {}) {
-  if (window.PCDocxView?.isOpen()) await PCDocxView.close(); // Word mode ends: the file saves first
+  if (window.PCDocxView?.isOpen() && !(await PCDocxView.close())) return; // Word mode ends: the file saves first, or he stays
   const same = state.paper?.name === name; // reopened (after a pull): keep the place
   if (!keepHome) PCHome.close();
   try {

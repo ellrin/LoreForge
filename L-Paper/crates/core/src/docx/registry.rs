@@ -29,6 +29,9 @@ pub struct Docs {
     pub docs: Vec<DocEntry>,
 }
 
+/// Path words of the routes beside /api/docs/{id}: a file may not take them as its id.
+const RESERVED: &[&str] = &["new", "open", "templates", "convert-doc"];
+
 /// The same file, also through a symbolic link or another spelling of the path.
 pub fn same(a: &Path, b: &Path) -> bool {
     a == b || a.canonicalize().ok().is_some_and(|x| b.canonicalize().ok().is_some_and(|y| x == y))
@@ -68,7 +71,7 @@ impl Docs {
             return e.id.clone();
         }
         let base = id_from(path);
-        let id = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|i| !self.docs.iter().any(|e| &e.id == i)).expect("a free id");
+        let id = (1..).map(|k| if k == 1 { base.clone() } else { format!("{base} {k}") }).find(|i| !RESERVED.contains(&i.as_str()) && !self.docs.iter().any(|e| &e.id == i)).expect("a free id");
         self.docs.push(DocEntry { id: id.clone(), path: path.to_path_buf(), opened: now, twin: None, twin_made: None, origin: None });
         id
     }
@@ -149,6 +152,7 @@ mod tests {
         assert_eq!(a, "ellrin plan");
         assert_eq!(b, "ellrin plan 2");
         assert_eq!(c, "document");
+        assert_eq!(r.add(Path::new("/w/new.docx"), 4), "new 2", "a route's word is never an id");
     }
 
     #[test]

@@ -3755,12 +3755,16 @@ pub fn seed_skeleton_demo(workspace: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// The port this server listens on (127.0.0.1), for pages it renders itself (docs/pdf.rs).
+pub static BOUND_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
 pub async fn bind(
     paths: Paths,
     port: u16,
 ) -> std::io::Result<(SocketAddr, impl std::future::Future<Output = std::io::Result<()>>)> {
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
     let addr = listener.local_addr()?;
+    let _ = BOUND_PORT.set(addr.port());
     let app = router(paths);
     Ok((addr, async move { axum::serve(listener, app).await }))
 }

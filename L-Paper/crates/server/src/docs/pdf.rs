@@ -152,10 +152,12 @@ struct PdfBody {
 async fn make_pdf_route(AxPath(id): AxPath<String>, headers: axum::http::HeaderMap, body: Option<Json<PdfBody>>) -> axum::response::Response {
     let overwrite = body.map(|b| b.0.overwrite).unwrap_or(false);
     let Some(docx) = path_of(&id) else { return fail(StatusCode::NOT_FOUND, "找不到這份文件") };
-    // This server binds 127.0.0.1 on any port; the request's Host header is its address.
-    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_string) else {
-        return fail(StatusCode::BAD_REQUEST, "請求沒有 Host");
+    // Chrome loads this server itself: 127.0.0.1 on its own port, never a host the request names
+    let _ = &headers;
+    let Some(port) = crate::BOUND_PORT.get().copied() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "伺服器位址未知");
     };
+    let host = format!("127.0.0.1:{port}");
     let Some(bin) = RealChrome::find() else { return fail(StatusCode::SERVICE_UNAVAILABLE, "找不到 Chrome") };
     let res = tokio::task::spawn_blocking(move || make_pdf(&bin, &id, &docx, &host, overwrite)).await;
     match res {

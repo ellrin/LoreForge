@@ -513,6 +513,9 @@ struct UploadQuery {
 /// Browser mode (no file paths): an uploaded .docx is stored as `<workspace>/documents/<name>.docx`
 /// (never over a file: numbered) and opens as the Word mode.
 async fn word_upload(State(s): State<Shared>, AxQuery(q): AxQuery<UploadQuery>, body: axum::body::Bytes) -> impl IntoResponse {
+    if !pc_core::docx::file::is_docx(&body) {
+        return bad("不是 .docx 檔");
+    }
     let Some(ws) = s.loaded.read().await.workspace.clone() else { return bad("no workspace") };
     let dir = ws.join("documents");
     let base = id_from(q.name.trim_end_matches(".docx"));
