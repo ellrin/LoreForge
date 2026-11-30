@@ -374,14 +374,27 @@ tlmgr search --global --file /xxx.sty
 首頁、「寫論文」與上方列的文件選單（論文名稱 ▾：最近 · 開啟 LaTeX… · 開啟 Word… · 新論文 · 另存新檔… · 首頁）都有這兩個入口；桌面版用系統的開檔對話框，論文**留在原來的地方**直接編輯、自動存檔（暫存檔＋改名，保留檔案權限）。
 
 - **開啟 LaTeX…**：選專案裡的任一個 `.tex`（開啟它所在的資料夾），或 `.zip`／`.tar.gz`／`.tgz`（先問解壓縮到哪裡，預設是壓縮檔旁、同名的資料夾）。**預設保持原樣**：主檔不改名、`\input`／`\include` 的檔案不併入、不移動，作者的檔案一個字都不動，App 只在資料夾裡加 `.papercomposer/`（`layout.toml` 記主檔名）。章節取自主檔本文的 `\input`／`\include`：檔案裡有 `\section` 的，標題讀自該檔；緊跟在主檔 `\section{…}` 之後的檔案是那一章的內文（改標題時只替換主檔那一行）；其他 `\input`（摘要、表格）不當章節、不會被寫入。直接寫在主檔裡的章節保持原樣、不列為章節。預覽卡列出主檔、章節與設定；要用 App 的章節檔結構時，按「整理成章節檔…」：列出新增、改寫、併入、移動的每個檔案，並且**先把每個會被改動的原檔複製到 `.papercomposer/original/`**（已存在時用 `original-2`…）才寫入。主檔沒有分檔章節時只提供整理這一種。預覽之後資料夾有變動就不做，請再開一次。`.git`、隱藏檔與編譯中間檔不動。已經是 L-Paper 格式的資料夾直接開啟。目前僅編輯、儲存、審閱、引用清單與封面讀取「保持原樣」的結構；匯出、預覽編譯、討論草稿、對照表檢查仍假設 `main.tex` 與 `sections/`（待 `pc_core::open::main_file`／`sources` 接入）。
-- **開啟 Word…**：`.docx` **不會被改寫**。轉成一個新的 LaTeX 資料夾（預設是 `.docx` 旁的 `<檔名> (LaTeX)`），原檔存成 `.papercomposer/reference.docx`，之後匯出 Word 沿用它的版面；匯出 Word 一律寫成新檔。需要 [Pandoc](https://pandoc.org/installing.html)（macOS：`brew install pandoc`），沒有時會提示。轉換做的事：Word 不認得的標題樣式（`Heading1`）當標題、手打的章節編號變成 `\label{sec:N}`、兩欄表格裡的公式＋手打 `(N)` 變成 `equation`＋`\label{eq:N}`、圖與表的說明拿掉手打的「Figure N.」並加上 `\label{fig:N}`／`\label{tab:N}`、表格寫成 `table`＋`tabular`（booktabs）、手打的 `[1]`、`[2, 3]`、`[4–6]` 變成 `\cite{ref1}`…、手打的「Fig. 1」「Table 1」「Eq. (1)」「Section 2」在有對應標籤時變成 `\ref`／`\eqref`（沒有對應的留著，對照表檢查會標出來）、參考文獻清單變成 `refs.bib`（每筆先以原文存為 `note`）、作者對到作者資料庫的寫進 `paper.toml`。**追蹤修訂與註解**不會遺失：論文內容是「全部接受」後的版本，每處修訂（含 Word 的作者與時間）與每則註解放進審閱模式（`review.json`，標示「Word 匯入」），在 L-Paper 裡逐一接受或拒絕。轉換後會用對照表（lore-notation）檢查手打編號與找不到標籤的 `\ref`。**同一個 `.docx` 再開一次**（Finder、L-Shelf、開啟 Word…）不會再轉一份：開啟上次轉出的論文（`opened.toml` 記的來源，或旁邊的 `<檔名> (LaTeX)` 裡 `.papercomposer/word-source.toml` 記的檔名、大小、時間；論文資料夾裡不記路徑）。`.docx` 之後改過（大小或時間不同，且內容與 `reference.docx` 不同）時問「開啟原本的論文／重新轉換成新的一份」；重新轉換寫到新的資料夾（`<檔名> (LaTeX) 2`…），舊的不動。
+- **開啟 Word…**：`.docx` 在原來的地方**直接以 Word 模式打開**（見下一節「Word 模式」），不再先轉成 LaTeX。要 LaTeX 版本時按上方的 **LaTeX｜Word**：第一次在旁邊轉出 `<檔名> (LaTeX)`（需要 [Pandoc](https://pandoc.org/installing.html)，macOS：`brew install pandoc`）。轉換做的事：Word 不認得的標題樣式（`Heading1`）當標題、手打的章節編號變成 `\label{sec:N}`、兩欄表格裡的公式＋手打 `(N)` 變成 `equation`＋`\label{eq:N}`、圖與表的說明拿掉手打的「Figure N.」並加上 `\label{fig:N}`／`\label{tab:N}`、表格寫成 `table`＋`tabular`（booktabs）、手打的 `[1]`、`[2, 3]`、`[4–6]` 變成 `\cite{ref1}`…、手打的「Fig. 1」「Table 1」「Eq. (1)」「Section 2」在有對應標籤時變成 `\ref`／`\eqref`（沒有對應的留著，對照表檢查會標出來）、參考文獻清單變成 `refs.bib`、作者對到作者資料庫的寫進 `paper.toml`。追蹤修訂與註解放進審閱模式（`review.json`，標示「Word 匯入」）。轉換後用對照表（lore-notation）檢查手打編號與找不到標籤的 `\ref`。以前轉好的論文就是那份 `.docx` 的 LaTeX 版本，不會再轉一份。舊的 `.doc` 先問一次，轉成旁邊的一份新 `.docx`（macOS 內建的 textutil，標題樣式與圖片可能遺失），原檔不動；再開同一份 `.doc` 直接開那份 `.docx`。
 - **章節**：導覽可以新增、改名、刪除（檔案留在 `sections/unused/`，可以還原）、拖曳排序，也能在一個章節裡打的 `\section` 處拆成兩章。原地開啟的論文照樣可用，主檔與 `\input` 路徑一起更新；復原一次還原整個動作。
 - **另存新檔…**（文件選單）：整份論文複製成新名字並開啟；工作區的論文存進工作區，在原地開啟的論文存在同一個上層資料夾（不帶 `export/`、`.git/`、`.papercomposer/original/`，名字已被用就不做）。
 - **最近**：首頁的「最近」與文件選單是同一份清單，工作區的論文與在原地開啟的資料夾合在一起（名稱與上層資料夾名），重新開啟 App 時直接回到上次的論文。在原地開啟的清單存在設定資料夾的 `opened.toml`（與 `config.toml` 同一處，只屬於這台電腦；清除快取不影響）。
 - **L-Paper 自己的檔案**：在原地開啟的論文，`paper.toml`、`review.json`、`citations.csv`、`notation.json`、討論草稿都放在論文資料夾裡的隱藏資料夾 `.papercomposer/`，論文資料夾最上層只有 LaTeX；`notation.tex` 照常在最上層、可直接編譯。工作區 `papers/` 裡原有的論文維持原樣（這些檔案在論文資料夾最上層）。匯出的檔案一樣放在論文資料夾的 `export/`（附 `.gitignore`）。
 - **在別處改過**：用其他編輯器改了 `.tex` 或 `git pull` 之後，回到 App（或每幾秒）會發現：沒有正在編輯的段落就直接重新載入；正在編輯時問「重新載入／保留我的版本」。存檔時若檔案已被別處改過，同樣會問，不會默默蓋掉。
-- **Finder**：桌面版登記為 `.docx` 與 `.tex` 的編輯程式；設成預設 App 用 `scripts/set-default-apps.sh`（見根目錄 README）；從 Finder 用 L-Paper 打開 `.docx` 走開啟 Word，`.tex` 開啟它的資料夾。
-- **瀏覽器開發模式**沒有檔案路徑：開啟 LaTeX 改用下方的匯入（複製進工作區），開啟 Word 上傳 `.docx` 轉成工作區裡的論文。
+- **Finder**：桌面版登記為 `.docx`、`.doc` 與 `.tex` 的編輯程式；設成預設 App 用 `scripts/set-default-apps.sh`（見根目錄 README）；從 Finder 用 L-Paper 打開 `.docx` 進 Word 模式，`.tex` 開啟它的資料夾。
+- **瀏覽器開發模式**沒有檔案路徑：開啟 LaTeX 改用下方的匯入（複製進工作區），開啟 Word 上傳的 `.docx` 存進工作區的 `documents/`，以 Word 模式打開。
+
+## Word 模式
+
+計畫書、空白文件或別人給的 `.docx`：在 L-Paper 裡直接編輯，存回原檔不跑版（設計與實測見 `docs/word-mode.md`）。
+
+- **首頁 → Word 文件**：**＋ 新增文件**（空白 A4、空白 Letter，或你放在 `private/PaperComposer/word-templates/` 的 `.docx` 範本，丟進去就會出現）、**開啟…**、以前開過的 Word 檔（第一頁的縮圖）。右鍵「從清單移除」，檔案留在原處。
+- **畫面**：中間是文件本身的頁面（真的分頁、頁首頁尾、表格，用文件自己的顏色），上方是和論文同一條工具列：段落樣式、字級、粗斜底線、項目符號與編號、對齊、表格、圖片、尋找與取代（⌘F）。左邊是大綱，下方是游標所在的標題與字數。LaTeX 才有的工具（本篇文獻、模板、討論草稿、對照表、做成簡報）在 Word 模式隱藏。
+- **存檔**：停手 3 秒自動存回原檔，⌘S 立刻存。存法是「只換改過的段落」：開檔時編輯器先匯出一份基準，存檔時比對基準與現在，找出改過、新增、刪除的段落，用 Word 的段落 id 對回原檔，只替換那幾段；原檔其他部分逐位元組保留。改了又復原，就不寫檔。做不到的情況（表格的列或欄變了、新的圖片、連結、清單或註解、改了頁首）會列出原因，問你「另存一份」或「直接存回」（直接存回用編輯器的整份檔案，版面可能變）。每次存回前保留上一版（最近 5 版，在快取資料夾）。檔案在 L-Paper 外被改過時不覆蓋，問你另存或重新開啟。
+- **L-Echo**：反白一段，和論文的段落一樣交給 L-Echo（問、改寫、翻譯）；改寫回來是一步復原。
+- **審閱**：上方的 寫作｜審閱 切到審閱，右側列出追蹤修訂與註解（可接受、拒絕，可開關追蹤修訂）；修訂與註解的作者是「一般」裡設定的 git 作者名稱。
+- **LaTeX｜Word**：第一次切換在旁邊建立另一種格式（Word → `<檔名> (LaTeX)` 資料夾；論文 → 資料夾旁的 `<論文名>.docx`），之後直接跳過去。兩份不同步；你目前這份在建立之後改過，會問要不要重新建立（舊的那份留著）。
+- **匯出**：PDF 放在 Word 檔旁邊（同名 `.pdf`，紙張跟文件一樣），由 Chrome 印出；「LaTeX 版本」等於按 LaTeX｜Word；「在資料夾中顯示」。
+- **編輯器**：SuperDoc 1.47.2（AGPL-3.0，最後一版不含專有引擎的版本），不放在 repo：`sh scripts/fetch-docx-engine.sh` 依固定版本與 sha256 下載到 `ui/vendor/docx-engine/`。它的回報功能關閉，編輯器頁面的 CSP 只允許連回本機。`sh scripts/docx-engine-check.sh` 用無頭 Chrome 在 12 份合成檔上檢查（不連外、不改不寫、改一字只換一段）。
 
 ## 匯入現有的論文
 
