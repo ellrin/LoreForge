@@ -797,7 +797,7 @@ async fn build_paragraphs(s: &crate::AppState, sha: &str) -> Result<Arc<Vec<Para
     Ok(ps)
 }
 
-fn paras_of(s: &crate::AppState, sha: &str) -> Option<Arc<Vec<Paragraph>>> {
+pub(crate) fn paras_of(s: &crate::AppState, sha: &str) -> Option<Arc<Vec<Paragraph>>> {
     s.paras.lock().unwrap().get(sha).cloned()
 }
 

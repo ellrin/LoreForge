@@ -965,7 +965,7 @@ struct ChatBody {
     chip: Option<reading::ChipRef>,
 }
 
-fn with_attachments(text: &str, att: &[Attachment]) -> String {
+pub(crate) fn with_attachments(text: &str, att: &[Attachment]) -> String {
     let mut out = String::new();
     for a in att {
         out += &format!("〔引文，p. {}〕「{}」\n", a.page, a.text.trim());
