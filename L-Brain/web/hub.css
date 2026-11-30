@@ -45,7 +45,6 @@ a.h-box:hover { border-color: var(--line-strong); }
 @container (max-width: 620px) { .h-table .c3 { display: none; } }
 /* below the width where the table's fixed columns fit beside the ring, the cover is one column; the ring keeps its size */
 @media (max-width: 1260px) { .h-cover { grid-template-columns: minmax(0, 1fr); } .h-ring { max-width: 350px; margin: 0 auto; } .h-col > .h-box > svg { max-height: 120px; } }
-.h-col > .h-box:has(> .h-table) { overflow-x: auto; }
 .h-table th .h-ym { margin-left: 8px; letter-spacing: 0; }
 .h-table td { padding: 13px 10px 13px 0; border-bottom: 1px solid var(--line); vertical-align: middle; font-size: 14px; }
 .h-table tr:last-child td { border-bottom: 0; }
@@ -379,3 +378,4 @@ details.h-run .h-row { padding-left: 26px; }
 .h-f .ro.md { white-space: normal; }
 .h-f .ro.md p { margin: 0 0 8px; }
 .h-f .ro.md ul { margin: 0 0 8px; padding-left: 18px; }
+.h-box[hidden] { display: none; }

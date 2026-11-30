@@ -733,14 +733,18 @@ const Hub = (() => {
   }
   /** The page behind ＋ 外部來源: who it is from, where it goes (into one of the categories, or a set of its own), the file. */
   async function sourcePage() {
-    const sources = await api("GET", "/api/hub/sources").catch(() => []);
+    const listed = el("div", { class: "h-box h-src" });
+    const list = async () => { const sources = await api("GET", "/api/hub/sources").catch(() => []); listed.hidden = !sources.length;
+      listed.replaceChildren(el("div", { class: "h-cap" }, "已加入"), ...sources.map((s) => el("div", { class: "h-srow" }, el("span", {}, s.name), el("span", { class: "d" }, s.sets.map((x) => `${catLabel(x.category)} ${x.count}${x.aligned ? "" : "（獨立）"}`).join(" · "))))); };
+    await list();
     const fams = S.stats.families.filter((f) => f.app !== "kb" && !f.independent);
     const T = { own: false, kind: "align", file: null, items: null };
     const name = el("input", { placeholder: "應用程式的名字", "aria-label": "應用程式的名字", maxlength: 60, oninput: () => sync() });
     const own = el("input", { type: "checkbox", onchange: () => { T.own = own.checked; if (T.own) T.kind = "align"; sync(); } });
     const category = el("select", { "aria-label": "類別", onchange: () => sync() }, fams.map((f) => {
-      const cs = f.categories.map(cat).filter(Boolean);
-      return cs.length === 1 ? el("option", { value: cs[0].id }, f.label) : el("optgroup", { label: f.label }, cs.map((c) => el("option", { value: c.id }, c.label)));
+      // only what can be written from here: a template or a layout is changed in its own app
+      const cs = f.categories.map(cat).filter((c) => c?.writable);
+      return !cs.length ? null : cs.length === 1 ? el("option", { value: cs[0].id }, f.label) : el("optgroup", { label: f.label }, cs.map((c) => el("option", { value: c.id }, c.label)));
     }));
     const setName = el("input", { placeholder: "這一組的名字", "aria-label": "這一組的名字", maxlength: 60, oninput: () => sync() });
     const format = el("select", { "aria-label": "格式", onchange: () => sync() }, (S.meta?.formats ?? []).map((f) => el("option", { value: f.id, selected: f.id === "note" }, f.label)));
@@ -785,7 +789,7 @@ const Hub = (() => {
       go.disabled = true;
       try {
         const r = await api("POST", `/api/hub/import${T.own ? "?own=1" : ""}`, { lore_know: 1, source: T.own ? "" : name.value.trim(), target: target(), items: T.items });
-        S.meta = null; S.allDirty = true; await Promise.all([loadStats(), loadMeta()]);
+        S.meta = null; S.allDirty = true; await Promise.all([loadStats(), loadMeta()]); await list();
         const fam = S.stats.families.find((f) => (f.categories ?? []).includes(r.category) || f.id === r.category);
         out.replaceChildren(el("div", {}, `新增 ${r.added} · 取代 ${r.replaced} · 移除 ${r.removed}`, fam ? el("a", { class: "open", href: famHash(fam) }, `打開${fam.label}`) : null,
           (r.problems ?? []).slice(0, 8).map((p) => el("div", { class: "bad" }, `${p.at}：${p.message}`)), (r.problems ?? []).length > 8 ? el("div", { class: "bad" }, `還有 ${r.problems.length - 8} 筆不符合`) : null));
@@ -799,8 +803,7 @@ const Hub = (() => {
         el("details", {}, el("summary", {}, "檔案寫法"), how, el("button", { type: "button", class: "h-plus", onclick: () => navigator.clipboard?.writeText(how.textContent).then(() => S.host.toast?.("已複製")) }, "複製")))),
       el("div", { class: "f" }, el("div", { class: "l" }), el("div", { class: "c" }, go, out)));
     sync();
-    return el("div", { class: "h-srcpage" }, form,
-      sources.length ? el("div", { class: "h-box h-src" }, el("div", { class: "h-cap" }, "已加入"), sources.map((s) => el("div", { class: "h-srow" }, el("span", {}, s.name), el("span", { class: "d" }, s.sets.map((x) => `${catLabel(x.category)} ${x.count}${x.aligned ? "" : "（獨立）"}`).join(" · "))))) : null);
+    return el("div", { class: "h-srcpage" }, form, listed);
   }
 
   /** Draw the hub for `arg` (undefined: the cover; a family id: its page). */
