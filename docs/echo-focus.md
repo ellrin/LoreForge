@@ -1,0 +1,64 @@
+# L-Echo 跟著前景的 App（echo-focus）
+
+L-Echo 是所有 Lore App 跟語言模型之間的媒介。它可以單獨使用。其他 Lore App 開著時，L-Echo 會有那個 App 的專屬功能，而且跟著作者最後點的那個 App 走：開兩個 App，點哪個，專屬功能就是哪個的。大型的端到端工作（一鍵做簡報、寫 review）留在各 App 裡，小的模型工作（翻譯、聊內容、摘要、解釋）直接跟 L-Echo 說。
+
+## 誰做什麼
+
+| 誰 | 做什麼 |
+|---|---|
+| App 的頁面（`commons/ui/focus.js`，`LoreShell.mount` 自動啟動，L-Echo 自己除外） | 視窗到前景時告訴自己的伺服器：開著的文件、作者在文件的哪裡、主要區與 L-Echo 可以待的區域 |
+| App 的伺服器（`lore_shell::focus`） | 加上這個 App 提供的功能，轉告已經在跑的 L-Echo（不會為此把 L-Echo 開起來） |
+| L-Echo 的伺服器（`L-Echo/crates/server/src/focus.rs`） | 記住最新的回報＝前景的 App；那個 App 關了就忘掉；視窗不蓋住主要區 |
+| L-Echo 的頁面（`L-Echo/web/infront.js`） | 對話框顯示 App 名稱、文件標題與每個功能一顆按鈕 |
+
+L-Echo 自己的視窗不回報，所以點 L-Echo 不會改變前景的 App。
+
+## 兩種功能
+
+- **Talk**：L-Echo 呼叫模型。它向 App 要一份 brief（回答的規則、內容、App 自己先前的問答），用 L-Echo 選的模型和聲音回答，回答完把這一輪交還給 App 保存。App 的規則取代 L-Echo 平常「一到三句」的規則。
+- **Mode**：App 已經有的交接方式（反白、簡報的某一頁）。L-Echo 請 App 的頁面開始它。
+
+標成 `typed` 的 Talk 功能是「打字預設去的地方」：它的按鈕按下時，作者打的或講的每一句都是在問這個文件；按起來 L-Echo 就恢復自己聊天。
+
+## 目前各 App
+
+| App | 功能 |
+|---|---|
+| L-Reader | 問問題（預設）、翻譯、解釋、摘要。讀的是反白的文字，沒有反白就讀作者所在的段落，再沒有就讀畫面上那一頁。每一輪存在這篇論文的 `chat.json`（06 問這篇看得到）。 |
+| L-Slide | 改這頁（把目前這一頁交給 L-Echo 的頁面修改）。 |
+| L-Paper、L-Brain、L-Shelf | 只回報自己在前景，還沒有專屬功能。 |
+
+## 視窗不蓋住主要區
+
+頁面回報兩個螢幕上的矩形：`clear`（作者在讀或在改的主要區）和 `room`（L-Echo 可以待的側邊區）。App 用 `LoreShell.focus({ area })` 指定；沒指定時，視窗右邊一條（最多 360 點或三成寬）是 `room`。L-Echo 打開著、或正要打開時，如果會蓋到 `clear`，就移進 `room`、縮成它的寬度（不小於 300 點）。作者自己放在主要區以外的視窗不會被移動。
+
+頁面自己帶過去的反白（不是作者按「交給 L-Echo」）是安靜的：L-Echo 視窗開著時顯示它，但不會為它打開、浮上來或搶走鍵盤焦點。
+
+## 接口
+
+型別與路由表在 `commons/crates/lore-shell/src/focus.rs` 的開頭。App 掛上去只要一行：
+
+```rust
+.merge(lore_shell::focus::router(Focus::new("lr", "L-Reader").with_host(host)))
+```
+
+頁面：
+
+```js
+LoreShell.focus({
+  doc: () => ({ doc, title, state }),
+  area: () => ({ clear: el, room: el }),
+  acts: { page: () => {…} },
+  onTurn: () => {…},
+});
+LoreShell.focus.now();
+```
+
+## 還沒做
+
+- L-Paper、L-Brain、L-Shelf 的專屬功能。
+- L-Reader 的翻譯方向（中→英、日文）：現在按「翻譯」是翻成繁體中文，其他方向要用打字說。
+- L-Reader 自己的翻譯小窗與 06 問這篇的輸入框還在，尚未改成走 L-Echo。
+- 翻譯、解釋、摘要的問答也存進 `chat.json`，之後問問題時會一起帶進先前的問答。
+- L-Brain、L-Shelf 的隔離伺服器還會找真的 L-Echo。
+- 真機上還沒驗證：多螢幕時的視窗座標、視窗到前景的事件在每個 App 都會觸發。
