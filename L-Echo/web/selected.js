@@ -161,11 +161,12 @@ window.LoreEchoSel = (() => {
     }
   }
 
-  /** send() asks: the selection this chat turn is about (解釋, or his question after 問他), once. */
+  /** send() asks: the selection this chat turn is about. While a selection is shown every turn is
+   *  about it (解釋, 翻譯, 問他, or a sentence he simply types); Esc ends the selection first when
+   *  he wants to talk about something else. */
   function take() {
     if (!X.req) return null;
     box().classList.add("sel-talk");   // a turn while a selection is shown: its reply shows under the quotation
-    if (!X.armed) return null;         // a message of his own, not about the selection
     const r = X.req;
     arm(false);
     return { text: r.text, scope: r.scope ?? "", context: [r.prefix, r.suffix, r.context].filter((x) => x && x.trim()).join("\n") };
