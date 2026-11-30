@@ -1,0 +1,17 @@
+/* The Lore app in front and its functions (focus.js): in the dialogue box, the app's name and
+   document above the selection, its functions above the line. Theme tokens only. */
+.fx-app { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: none; font-size: 11.5px; color: var(--faint); margin-bottom: 6px; }
+.fx-app b { color: var(--accent-text); font-weight: 700; white-space: nowrap; }
+.fx-app .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fx-acts { display: flex; flex-wrap: wrap; gap: 6px; flex: none; margin-bottom: 6px; }
+.fx-acts .btn[disabled] { opacity: .4; }
+.fx-acts .btn[aria-pressed="true"] { color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); }
+.box.sel-on .fx-acts { margin-top: 8px; }
+/* the greeting gives its room to the app's functions */
+.box.fx-on > .line.empty { display: none; }
+/* a rewrite, 搜尋檔案 or 頁面修改 has the box to itself */
+.box.sel-polish > :is(.fx-app, .fx-acts) { display: none; }
+@container win (max-width: 519.98px) {
+  .fx-acts { gap: 4px; }
+  .fx-acts .btn { padding: 0 6px; gap: 4px; }
+}

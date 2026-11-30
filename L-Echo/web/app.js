@@ -24,6 +24,7 @@ const S = {
   line: null,          // the reply shown in the dialogue box (moves to the history on the next turn)
   busy: null,          // AbortController of the running reply
   turnSel: null,       // the selection the running turn is about (selected.js), kept for 「改用另一個」
+  turnApp: null,       // the function of the app in front the running turn belongs to (focus.js): { function, blank }
   expanded: false,
   shell: null,
   models: { chat: "", polish: "", page: "", unrestricted: false, seen: [] },   // the model menu's choices
@@ -71,6 +72,7 @@ async function boot() {
   window.LoreEchoFind?.start();                  // 搜尋檔案 requests (find.js), after the first show
   window.LoreEchoSel?.start();                   // selected text from another app (selected.js)
   window.LoreEchoPage?.start();                  // a deck's page(s) from another app (page.js)
+  window.LoreEchoFocus?.start();                 // the Lore app in front and its functions (focus.js)
 }
 
 function mountShell() {
@@ -406,7 +408,8 @@ async function send(engine) {
     if (S.line) { addHist("assistant", S.line); S.line = null; }   // the last reply joins the history
     S.msgs.push({ role: "user", text });
     addHist("user", text);
-    S.turnSel = window.LoreEchoSel?.take() ?? null;   // 解釋／問他: this turn is about the selected text
+    S.turnSel = window.LoreEchoSel?.take() ?? null;   // this turn is about the selected text
+    S.turnApp = window.LoreEchoFocus?.take() ?? null; // and belongs to a function of the app in front
   }
   const ctrl = new AbortController();
   S.busy = ctrl;
@@ -424,7 +427,8 @@ async function send(engine) {
   try {
     const r = await fetch("/api/chat", {
       method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal,
-      body: JSON.stringify({ messages: S.msgs, character: S.char?.id, engine: engine ?? (S.models.chat || undefined), kb: window.LoreEchoKb?.ask(), speak, selection: S.turnSel ?? undefined }),
+      // a function's button alone: its label is shown as what he said, the app writes the real sentence
+      body: JSON.stringify({ messages: S.turnApp?.blank ? [...S.msgs.slice(0, -1), { role: "user", text: "" }] : S.msgs, character: S.char?.id, engine: engine ?? (S.models.chat || undefined), kb: window.LoreEchoKb?.ask(), speak, selection: S.turnSel ?? undefined, app: S.turnApp ? { function: S.turnApp.function } : undefined }),
     });
     if (!r.ok || !(r.headers.get("content-type") || "").startsWith("text/event-stream")) {
       const data = await r.json().catch(() => ({}));

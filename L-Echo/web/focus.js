@@ -1,0 +1,101 @@
+// The Lore app in front and its functions (server: focus.rs, GET /api/focus/events).
+// L-Echo has the functions of the Lore app he clicked last: the dialogue box shows that app's
+// name and document, and one button per function. They follow the app in front at once (the
+// server pushes every change), and go away when that app closes. L-Echo's own window never counts.
+//
+// A Talk function is a chat turn that carries `app: {function}`: the server asks the app for the
+// rules, the context and its earlier turns, answers with L-Echo's model and voice, and hands the
+// finished turn back to the app. The function marked `typed` (L-Reader's 問這篇) is on while its
+// button is pressed in: every sentence he types or says is then about the app's document (and
+// about the selected text while one is shown). Pressing it out makes L-Echo talk on its own again.
+// A Mode function (L-Slide's 改這頁) asks the app's page to start its hand-over.
+"use strict";
+
+window.LoreEchoFocus = (() => {
+  const F = { cur: null, key: "", app: null, acts: null, typedOn: true, pending: null };
+  const box = () => $("box");
+  const fns = () => F.cur?.functions ?? [];
+  const typed = () => fns().find((f) => f.kind === "talk" && f.typed) ?? null;
+  /** The selection shown now came from the app in front. */
+  const selHere = () => !!F.cur && window.LoreEchoSel?.active() && window.LoreEchoSel.app?.() === F.cur.app;
+  const usable = (f) => f.needs !== "selection" || selHere();
+
+  function follow() {
+    const es = new EventSource("/api/focus/events");
+    es.addEventListener("focus", (e) => {
+      let v; try { v = JSON.parse(e.data); } catch { return; }
+      const next = v?.open ? v : null;
+      const key = next ? JSON.stringify([next.app, next.doc, next.title, next.functions]) : "";
+      if (key === F.key) return;
+      if (next?.app !== F.cur?.app || next?.doc !== F.cur?.doc) F.typedOn = true;   // another app or document: its typed function is on again
+      F.cur = next; F.key = key; F.pending = null;
+      paint();
+      window.LoreEchoSel?.repaint?.();   // its own buttons give way to the app's functions
+    });
+  }
+
+  function paint() {
+    F.app?.remove(); F.acts?.remove(); F.app = F.acts = null;
+    const c = F.cur;
+    box().classList.toggle("fx-on", !!c);
+    if (!c) { place(); return; }
+    F.app = h("div", { class: "fx-app" }, h("b", {}, c.name), c.title ? h("span", { class: "t" }, c.title) : null);
+    const list = fns();
+    if (list.length) {
+      F.acts = h("div", { class: "fx-acts", role: "group", "aria-label": `${c.name} 的功能` }, list.map((f) => {
+        const b = h("button", { type: "button", class: "btn small", "data-fn": f.id, disabled: !usable(f), onclick: () => press(f) }, f.icon ? h("span", { "data-icon": f.icon }) : null, f.label);
+        if (f.kind === "talk" && f.typed) b.setAttribute("aria-pressed", String(F.typedOn));
+        return b;
+      }));
+    }
+    place();
+    paintIcons(box());
+  }
+
+  /** The app's line above the selection, its functions above the line; the input says what a sentence is about. */
+  function place() {
+    if (F.app) ($("sel") ?? $("line")).before(F.app);
+    if (F.acts) $("line").before(F.acts);
+    const t = typed();
+    if (!window.LoreEchoSel?.active()) $("text").placeholder = t && F.typedOn ? `${t.label}…` : "說點什麼…";
+  }
+
+  function press(f) {
+    if (S.busy) return;
+    if (f.kind === "mode") {
+      api("POST", "/api/focus/act", { function: f.id }).catch((e) => LoreShell.toast(e.message, { err: true }));
+      return;
+    }
+    if (f.typed) {                       // on / off: what a typed sentence is about
+      F.typedOn = !F.typedOn;
+      paint();
+      $("text").focus();
+      return;
+    }
+    // the button alone is the request: its label is what he said, the app writes the real sentence
+    F.pending = { function: f.id, blank: true };
+    $("text").value = f.label;
+    send();
+  }
+
+  /** send() asks: the app function this chat turn belongs to (once), or null for a turn of L-Echo's own. */
+  function take() {
+    const p = F.pending;
+    F.pending = null;
+    if (!F.cur) return null;
+    if (p) return p;
+    const t = typed();
+    return t && F.typedOn ? { function: t.id, blank: false } : null;
+  }
+
+  let started = false;
+  return {
+    /** app.js, once boot() has opened or collapsed the window. */
+    start: () => { if (!started) { started = true; follow(); } },
+    take,
+    /** selected.js: a selection came or went (buttons that need one, the order in the box). */
+    refresh: () => paint(),
+    /** selected.js: this app's Talk functions replace the selection's own 解釋 · 翻譯 · 問他. */
+    talks: (app) => !!F.cur && F.cur.app === app && fns().some((f) => f.kind === "talk"),
+  };
+})();
