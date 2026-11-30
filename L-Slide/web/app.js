@@ -2094,6 +2094,7 @@ function gotoSlide(uid) {
   u.searchParams.set("s", uid);
   history.replaceState(null, "", u);
   renderAll();
+  window.LoreShell?.focus?.now?.(); // L-Echo: the current slide changed
   $(`.thumb[data-uid="${uid}"]`)?.scrollIntoView({ block: "nearest" });
 }
 async function addSlide() {
@@ -2241,6 +2242,7 @@ async function openDeck(name) {
   POLISH.open = false;
   loadPolish(name, u.searchParams.get("polish") === "1");
   if (u.searchParams.has("polish")) { u.searchParams.delete("polish"); try { history.replaceState(null, "", u); } catch {} }
+  window.LoreShell?.focus?.now?.(); // L-Echo: a deck is open
 }
 
 /** Status bar: position, layout, save state (zoom is set by renderCanvas). */
@@ -2274,6 +2276,7 @@ async function showHome() {
   document.title = "L-Slide";
   S.reveal = null;
   S.deck = null;
+  window.LoreShell?.focus?.now?.(); // L-Echo: no deck open
   learnToggle(); // 不熟
   renderSide();
   const info = await api("/api/info");
@@ -2605,6 +2608,11 @@ function wire() {
   $("#insPolish").addEventListener("mousedown", (e) => e.preventDefault());
   $("#insPolish").onclick = (e) => (S.editing ? polishSelection(e.currentTarget) : toast("先在文字框裡選取要潤飾的文字"));
   LorePolish.mount({ doc: () => S.name });
+  // L-Echo offers 改這頁 while this app is in front; it hands the current slide over like the thumbnail menu
+  window.LoreShell?.focus?.({
+    doc: () => ({ doc: S.deck ? S.name ?? "" : "", title: S.deck ? S.name ?? "" : "", state: { slide: S.deck ? S.cur ?? "" : "", n: S.deck && S.cur ? slideNo(S.cur) : 0 } }),
+    acts: { page: () => { if (S.deck && S.cur) handPages([S.cur]); } },
+  });
   window.LoreSelection?.watch({ gather: selectionPayload, apply: (after) => (sentAnchor ? applyRewrite(sentAnchor, after) : "沒有選取的文字") });
   $("#insComp").onclick = (e) => openComponentMenu(e.currentTarget);
   $("#actReveal").onclick = () => openReveal();

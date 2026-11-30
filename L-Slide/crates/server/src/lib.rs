@@ -25,6 +25,7 @@
 //! | POST | /api/decks/{name}/file/write | `{force?}` write the deck back to its file (autosave) |
 //! | POST | /api/decks/{name}/file/reload | replace the deck with the file as it is on disk |
 //! | POST | /api/decks/{name}/file/save-as | `{path}` bind to a new file and write it |
+//! | POST | /api/lore/focus, /api/lore/act; GET /api/lore/focus/events | L-Echo follows the app in front (`lore_shell::focus`, echofocus.rs) |
 //! | POST | /api/shell/dialog | `{kind: open\|save, name?}` → `{path}` native dialog (desktop app only, else 501) |
 
 mod export_open;
@@ -42,6 +43,7 @@ pub mod deckvoice;
 pub mod deckstyle;
 pub mod todeck;
 pub mod pageedit; // 改頁 through L-Echo: constrained edit plans, previews, one undo step
+mod echofocus; // what L-Echo offers while L-Slide is in front (改這頁)
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -431,9 +433,14 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, voice: lore_voice
     let polish = rewrite::router(&shared, voice);
     let page_requests = lore_shell::pageedit::PageEdits::new("sc"); // L-Echo 改頁 requests; their applies go through the page
     let pageedits = pageedit::router(&shared, Some(page_requests.clone())).merge(lore_shell::pageedit::router(page_requests)); // 改頁 (pageedit.rs)
+    // L-Echo's functions for the app in front; the isolated router (real_kb off) never looks for a running L-Echo
+    let mut focus = lore_shell::focus::Focus::new("sc", "L-Slide").with_host(Arc::new(echofocus::SlideHost));
+    if !shared.real_kb.load(std::sync::atomic::Ordering::Relaxed) {
+        focus = focus.with_echo(Arc::new(|| None));
+    }
     // 加入知識庫 for selected words (lore-cards: L-Brain's API while it runs, else its folder)
     let cards = lore_cards::router(Arc::new(kbterms::brain(&shared)), Arc::new(kbterms::CardHost(shared.clone())), "slidecomposer");
-    routes().merge(plot::routes()).merge(flow::routes()).merge(know::routes()).with_state(shared).merge(cards).merge(plots).merge(flows).merge(polish).merge(pageedits).merge(lore_shell::permissions::router(perms)).merge(lore_shell::selection::router(lore_shell::selection::Selections::new("sc"))).merge(lore_engines::router(engines)).fallback_service(web)
+    routes().merge(plot::routes()).merge(flow::routes()).merge(know::routes()).with_state(shared).merge(cards).merge(plots).merge(flows).merge(polish).merge(pageedits).merge(lore_shell::permissions::router(perms)).merge(lore_shell::selection::router(lore_shell::selection::Selections::new("sc"))).merge(lore_shell::focus::router(focus)).merge(lore_engines::router(engines)).fallback_service(web)
 }
 
 pub fn state(ws: Workspace, web: PathBuf) -> Shared {
