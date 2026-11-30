@@ -231,11 +231,136 @@ impl Focus {
     }
 }
 
+#[derive(Deserialize)]
+struct FocusBody {
+    #[serde(default)]
+    doc: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    state: Value,
+}
+
+/// A refusal as a response; a status that is not an error becomes 500.
+fn refuse((code, msg): Refusal) -> axum::response::Response {
+    let code = if (400..600).contains(&code) { code } else { 500 };
+    crate::findfile::fail(code, &msg)
+}
+
+/// At most `max` characters; a cut ends with "…".
+fn clip(s: &mut String, max: usize) {
+    if s.chars().count() > max {
+        let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+        *s = format!("{cut}…");
+    }
+}
+
+/// The report for a page's `{doc, title, state}`: functions cut to [`MAX_FUNCTIONS`], one `typed`.
+fn report(f: &Focus, port: Option<u16>, b: FocusBody) -> FocusReport {
+    let mut functions = f.host.as_ref().map(|h| h.functions(&b.doc, &b.state)).unwrap_or_default();
+    functions.truncate(MAX_FUNCTIONS);
+    let mut seen = false;
+    for func in &mut functions {
+        if func.typed && seen {
+            func.typed = false;
+        }
+        seen |= func.typed;
+    }
+    FocusReport { app: f.app.clone(), port, name: f.name.clone(), doc: b.doc, title: b.title, state: b.state, functions }
+}
+
 /// The five routes above, for any app state.
 pub fn router<S: Clone + Send + Sync + 'static>(focus: Focus) -> axum::Router<S> {
-    // STUB (frozen seam): the package "lore-shell focus" writes the handlers.
-    let _ = focus;
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use serde_json::json;
+    let (f1, f2, f3, f4, f5) = (focus.clone(), focus.clone(), focus.clone(), focus.clone(), focus);
     axum::Router::new()
+        .route(
+            "/api/lore/focus",
+            post(move |headers: axum::http::HeaderMap, axum::Json(b): axum::Json<FocusBody>| {
+                let f = f1.clone();
+                async move {
+                    if b.doc.chars().count() > 1_000 || b.title.chars().count() > 1_000 {
+                        return crate::findfile::fail(400, "內容太長");
+                    }
+                    if b.state.to_string().len() > 4_000 {
+                        return crate::findfile::fail(400, "狀態太長");
+                    }
+                    let Some(port) = (f.echo)() else { return axum::Json(json!({ "ok": true, "echo": false })).into_response() };
+                    let r = report(&f, crate::findfile::port_of(&headers), b);
+                    let reached = tokio::task::spawn_blocking(move || crate::findfile::post_json(port, "/api/focus", &json!(r)).is_ok()).await.unwrap_or(false);
+                    axum::Json(json!({ "ok": true, "echo": reached })).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/lore/brief",
+            post(move |axum::Json(req): axum::Json<BriefRequest>| {
+                let f = f2.clone();
+                async move {
+                    let Some(host) = f.host.clone() else { return crate::findfile::fail(404, "這個 App 沒有這個功能") };
+                    match host.brief(req).await {
+                        Ok(mut b) => {
+                            clip(&mut b.rules, MAX_BRIEF);
+                            clip(&mut b.context, MAX_BRIEF);
+                            if b.history.len() > MAX_HISTORY {
+                                b.history.drain(..b.history.len() - MAX_HISTORY);
+                            }
+                            axum::Json(b).into_response()
+                        }
+                        Err(e) => refuse(e),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/lore/turn",
+            post(move |axum::Json(done): axum::Json<TurnDone>| {
+                let f = f3.clone();
+                async move {
+                    let Some(host) = f.host.clone() else { return crate::findfile::fail(404, "這個 App 沒有這個功能") };
+                    match host.turn(done).await {
+                        Ok(()) => axum::Json(json!({ "ok": true })).into_response(),
+                        Err(e) => refuse(e),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/lore/act",
+            post(move |axum::Json(act): axum::Json<Act>| {
+                let f = f4.clone();
+                async move {
+                    if f.acts.receiver_count() == 0 || f.acts.send(act).is_err() {
+                        return crate::findfile::fail(409, "頁面沒有在聽");
+                    }
+                    axum::Json(json!({ "ok": true })).into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/lore/focus/events",
+            get(move || {
+                let rx = f5.acts.subscribe();
+                async move {
+                    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                        loop {
+                            match rx.recv().await {
+                                Ok(act) => {
+                                    let ev = Event::default().event("act").data(json!({ "function": act.function }).to_string());
+                                    return Some((Ok::<_, std::convert::Infallible>(ev), rx));
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(_) => return None,
+                            }
+                        }
+                    });
+                    Sse::new(stream).keep_alive(KeepAlive::default())
+                }
+            }),
+        )
 }
 
 // ── L-Echo's side ─────────────────────────────────────────────
@@ -245,23 +370,276 @@ pub fn port_of(report: &FocusReport) -> Option<u16> {
     report.port.or_else(|| crate::findfile::live(&report.app))
 }
 
+fn app_port(report: &FocusReport) -> Result<u16, Refusal> {
+    port_of(report).ok_or_else(|| (0, "要求的 App 已經關了".to_string()))
+}
+
 /// L-Echo: ask the app in front for a turn's [`Brief`]. Blocking. `(0, …)` = the app was not reached.
 pub fn fetch_brief(report: &FocusReport, req: &BriefRequest) -> Result<Brief, Refusal> {
-    // STUB (frozen seam)
-    let _ = (report, req);
-    Err((0, "尚未實作".into()))
+    let v = crate::findfile::post_json(app_port(report)?, "/api/lore/brief", &serde_json::json!(req))?;
+    serde_json::from_value(v).map_err(|e| (0, format!("App 的回應看不懂：{e}")))
 }
 
 /// L-Echo: hand a finished turn back. Blocking.
 pub fn send_turn(report: &FocusReport, done: &TurnDone) -> Result<(), Refusal> {
-    // STUB (frozen seam)
-    let _ = (report, done);
-    Err((0, "尚未實作".into()))
+    crate::findfile::post_json(app_port(report)?, "/api/lore/turn", &serde_json::json!(done)).map(|_| ())
 }
 
 /// L-Echo: ask the app's page to start a mode. Blocking. 409 = no page is listening.
 pub fn send_act(report: &FocusReport, act: &Act) -> Result<(), Refusal> {
-    // STUB (frozen seam)
-    let _ = (report, act);
-    Err((0, "尚未實作".into()))
+    crate::findfile::post_json(app_port(report)?, "/api/lore/act", &serde_json::json!(act)).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+    use tower::ServiceExt;
+
+    async fn call(app: &axum::Router, uri: &str, body: Value) -> (u16, Value) {
+        let req = Request::builder().method("POST").uri(uri).header("host", "127.0.0.1:7878").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        let code = r.status().as_u16();
+        let b = http_body_util::BodyExt::collect(r.into_body()).await.unwrap().to_bytes();
+        (code, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    fn func(id: &str, typed: bool) -> Function {
+        Function { id: id.into(), label: id.into(), icon: String::new(), kind: Kind::Talk, needs: Needs::Doc, typed }
+    }
+
+    /// A host with canned answers; records what it was handed.
+    #[derive(Default)]
+    struct Fake {
+        functions: Vec<Function>,
+        brief: Mutex<Option<Result<Brief, Refusal>>>,
+        briefs: Mutex<Vec<BriefRequest>>,
+        turns: Mutex<Vec<TurnDone>>,
+        refuse_turn: Option<Refusal>,
+    }
+
+    impl Host for Fake {
+        fn functions(&self, _doc: &str, _state: &Value) -> Vec<Function> {
+            self.functions.clone()
+        }
+        fn brief(&self, req: BriefRequest) -> Fut<Brief> {
+            self.briefs.lock().unwrap().push(req);
+            let r = self.brief.lock().unwrap().clone().unwrap_or_else(|| Ok(Brief::default()));
+            Box::pin(async move { r })
+        }
+        fn turn(&self, done: TurnDone) -> Fut<()> {
+            self.turns.lock().unwrap().push(done);
+            let r = self.refuse_turn.clone().map_or(Ok(()), Err);
+            Box::pin(async move { r })
+        }
+    }
+
+    /// A fake L-Echo on a free port; it records what `/api/focus` is handed.
+    async fn fake_echo(status: u16) -> (u16, Arc<Mutex<Vec<Value>>>) {
+        let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let g = got.clone();
+        let echo: axum::Router = axum::Router::new().route(
+            "/api/focus",
+            axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
+                let g = g.clone();
+                async move {
+                    g.lock().unwrap().push(v);
+                    (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(json!({ "ok": true })))
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, echo).await.unwrap() });
+        (port, got)
+    }
+
+    fn focus_with(host: Fake, echo: Option<u16>) -> (Focus, Arc<Fake>) {
+        let host = Arc::new(host);
+        (Focus::new("lr", "L-Reader").with_host(host.clone()).with_echo(Arc::new(move || echo)), host)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn focus_reports_to_a_running_echo() {
+        let (port, got) = fake_echo(200).await;
+        let (f, _) = focus_with(Fake { functions: vec![func("ask", true)], ..Default::default() }, Some(port));
+        let app: axum::Router = router(f);
+        let (c, v) = call(&app, "/api/lore/focus", json!({ "doc": "paper-ellrin", "title": "A paper", "state": { "page": 3 } })).await;
+        assert_eq!((c, v), (200, json!({ "ok": true, "echo": true })));
+        let r: FocusReport = serde_json::from_value(got.lock().unwrap()[0].clone()).unwrap();
+        assert_eq!((r.app.as_str(), r.name.as_str(), r.port, r.doc.as_str(), r.title.as_str()), ("lr", "L-Reader", Some(7878), "paper-ellrin", "A paper"));
+        assert_eq!(r.state, json!({ "page": 3 }));
+        assert_eq!(r.functions.len(), 1);
+        // L-Echo refuses: echo false, still 200
+        let (port, _) = fake_echo(500).await;
+        let (f, _) = focus_with(Fake::default(), Some(port));
+        let (c, v) = call(&router::<()>(f), "/api/lore/focus", json!({})).await;
+        assert_eq!((c, v["echo"].clone()), (200, json!(false)));
+    }
+
+    #[tokio::test]
+    async fn focus_without_echo_is_quiet() {
+        let (f, _) = focus_with(Fake::default(), None);
+        let (c, v) = call(&router::<()>(f), "/api/lore/focus", json!({ "doc": "d" })).await;
+        assert_eq!((c, v), (200, json!({ "ok": true, "echo": false })));
+        // a port nobody listens on: still 200
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (f, _) = focus_with(Fake::default(), Some(dead));
+        let (c, v) = call(&router::<()>(f), "/api/lore/focus", json!({})).await;
+        assert_eq!((c, v), (200, json!({ "ok": true, "echo": false })));
+    }
+
+    #[tokio::test]
+    async fn focus_limits() {
+        let (f, _) = focus_with(Fake::default(), None);
+        let app: axum::Router = router(f);
+        let long = "字".repeat(1_001);
+        assert_eq!(call(&app, "/api/lore/focus", json!({ "doc": long })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/focus", json!({ "title": long })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/focus", json!({ "state": { "x": "a".repeat(4_000) } })).await.0, 400);
+        assert_eq!(call(&app, "/api/lore/focus", json!({ "doc": "字".repeat(1_000), "state": { "x": "a" } })).await.0, 200);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn focus_keeps_one_typed_function() {
+        let (port, got) = fake_echo(200).await;
+        let many: Vec<Function> = (0..12).map(|i| func(&format!("f{i}"), i >= 1)).collect();
+        let (f, _) = focus_with(Fake { functions: many, ..Default::default() }, Some(port));
+        call(&router::<()>(f), "/api/lore/focus", json!({ "doc": "d" })).await;
+        let r: FocusReport = serde_json::from_value(got.lock().unwrap()[0].clone()).unwrap();
+        assert_eq!(r.functions.len(), MAX_FUNCTIONS);
+        let typed: Vec<&str> = r.functions.iter().filter(|f| f.typed).map(|f| f.id.as_str()).collect();
+        assert_eq!(typed, vec!["f1"]);
+    }
+
+    #[tokio::test]
+    async fn brief_and_turn_reach_the_host() {
+        let brief = Brief { rules: "short".into(), message: "hi".into(), record: json!({ "n": 1 }), ..Default::default() };
+        let (f, host) = focus_with(Fake { brief: Mutex::new(Some(Ok(brief.clone()))), ..Default::default() }, None);
+        let app: axum::Router = router(f);
+        let (c, v) = call(&app, "/api/lore/brief", json!({ "function": "ask", "doc": "d", "question": "why?" })).await;
+        assert_eq!(c, 200);
+        assert_eq!(serde_json::from_value::<Brief>(v).unwrap(), brief);
+        assert_eq!(host.briefs.lock().unwrap()[0].question, "why?");
+        let (c, v) = call(&app, "/api/lore/turn", json!({ "function": "ask", "doc": "d", "record": { "n": 1 }, "question": "hi", "answer": "ok", "engine": "e" })).await;
+        assert_eq!((c, v), (200, json!({ "ok": true })));
+        let t = host.turns.lock().unwrap();
+        assert_eq!((t[0].answer.as_str(), t[0].record.clone()), ("ok", json!({ "n": 1 })));
+    }
+
+    #[tokio::test]
+    async fn brief_without_host_is_404() {
+        let app: axum::Router = router(Focus::new("lr", "L-Reader").with_echo(Arc::new(|| None)));
+        let (c, v) = call(&app, "/api/lore/brief", json!({ "function": "ask" })).await;
+        assert_eq!((c, v["error"].as_str()), (404, Some("這個 App 沒有這個功能")));
+        let (c, v) = call(&app, "/api/lore/turn", json!({ "function": "ask", "answer": "x" })).await;
+        assert_eq!((c, v["error"].as_str()), (404, Some("這個 App 沒有這個功能")));
+    }
+
+    #[tokio::test]
+    async fn brief_is_clipped() {
+        let history: Vec<Turn> = (0..30).map(|i| Turn { role: "user".into(), text: format!("t{i}") }).collect();
+        let big = Brief { rules: "r".repeat(MAX_BRIEF + 5), context: "字".repeat(MAX_BRIEF), history, ..Default::default() };
+        let (f, _) = focus_with(Fake { brief: Mutex::new(Some(Ok(big))), ..Default::default() }, None);
+        let (_, v) = call(&router::<()>(f), "/api/lore/brief", json!({ "function": "ask" })).await;
+        let b: Brief = serde_json::from_value(v).unwrap();
+        assert_eq!(b.rules.chars().count(), MAX_BRIEF);
+        assert!(b.rules.ends_with('…'));
+        assert_eq!(b.context.chars().count(), MAX_BRIEF, "exactly at the limit is kept");
+        assert!(!b.context.ends_with('…'));
+        assert_eq!(b.history.len(), MAX_HISTORY);
+        assert_eq!(b.history[0].text, "t10");
+        assert_eq!(b.history.last().unwrap().text, "t29");
+    }
+
+    #[tokio::test]
+    async fn host_refusal_passes_through() {
+        let (f, _) = focus_with(Fake { brief: Mutex::new(Some(Err((404, "沒有這份文件".into())))), refuse_turn: Some((400, "不能存".into())), ..Default::default() }, None);
+        let app: axum::Router = router(f);
+        let (c, v) = call(&app, "/api/lore/brief", json!({ "function": "ask" })).await;
+        assert_eq!((c, v["error"].as_str()), (404, Some("沒有這份文件")));
+        let (c, v) = call(&app, "/api/lore/turn", json!({ "function": "ask", "answer": "x" })).await;
+        assert_eq!((c, v["error"].as_str()), (400, Some("不能存")));
+        let (f, _) = focus_with(Fake { brief: Mutex::new(Some(Err((7, "怪".into())))), ..Default::default() }, None);
+        assert_eq!(call(&router::<()>(f), "/api/lore/brief", json!({ "function": "ask" })).await.0, 500);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn act_reaches_a_listening_page() {
+        let (f, _) = focus_with(Fake::default(), None);
+        let app: axum::Router = router(f);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let a2 = app.clone();
+        tokio::spawn(async move { axum::serve(l, a2).await.unwrap() });
+        // the page listens
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut s, b"GET /api/lore/focus/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
+        let mut seen = String::new();
+        let mut buf = [0u8; 1024];
+        for _ in 0..100 {
+            let (c, _) = call(&app, "/api/lore/act", json!({ "function": "page" })).await;
+            if c == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        for _ in 0..50 {
+            let n = tokio::time::timeout(std::time::Duration::from_millis(200), tokio::io::AsyncReadExt::read(&mut s, &mut buf)).await.ok().and_then(|r| r.ok()).unwrap_or(0);
+            seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            if seen.contains("event: act") {
+                break;
+            }
+        }
+        assert!(seen.contains("text/event-stream"), "{seen}");
+        assert!(seen.contains("event: act"), "{seen}");
+        assert!(seen.contains(r#"data: {"function":"page"}"#), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn act_without_page_is_409() {
+        let (f, _) = focus_with(Fake::default(), None);
+        let (c, v) = call(&router::<()>(f), "/api/lore/act", json!({ "function": "page" })).await;
+        assert_eq!((c, v["error"].as_str()), (409, Some("頁面沒有在聽")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn echo_side_round_trip() {
+        let brief = Brief { rules: "r".into(), message: "m".into(), ..Default::default() };
+        let (f, host) = focus_with(Fake { brief: Mutex::new(Some(Ok(brief.clone()))), ..Default::default() }, None);
+        let _listener = f.acts.subscribe();
+        let app: axum::Router = router(f);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let report = FocusReport { app: "lr".into(), port: Some(port), name: "L-Reader".into(), doc: "d".into(), title: String::new(), state: Value::Null, functions: vec![] };
+        let breq = BriefRequest { function: "ask".into(), doc: "d".into(), state: Value::Null, selection: None, question: "q".into() };
+        let done = TurnDone { function: "ask".into(), doc: "d".into(), record: json!(1), question: "m".into(), answer: "a".into(), engine: "e".into() };
+        let (b, t, a) = tokio::task::spawn_blocking(move || (fetch_brief(&report, &breq), send_turn(&report, &done), send_act(&report, &Act { function: "page".into() }))).await.unwrap();
+        assert_eq!(b, Ok(brief));
+        assert_eq!(t, Ok(()));
+        assert_eq!(a, Ok(()));
+        assert_eq!(host.turns.lock().unwrap()[0].answer, "a");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn echo_side_without_the_app() {
+        let report = FocusReport { app: "no-such-app-for-test".into(), port: None, name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![] };
+        let breq = BriefRequest { function: "ask".into(), doc: String::new(), state: Value::Null, selection: None, question: String::new() };
+        let r = tokio::task::spawn_blocking(move || (fetch_brief(&report, &breq), send_act(&report, &Act { function: "x".into() }))).await.unwrap();
+        assert_eq!(r.0, Err((0, "要求的 App 已經關了".to_string())));
+        assert_eq!(r.1, Err((0, "要求的 App 已經關了".to_string())));
+        // a refusal passes through: no page listening = 409 with its words
+        let (f, _) = focus_with(Fake::default(), None);
+        let app: axum::Router = router(f);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let report = FocusReport { app: "lr".into(), port: Some(port), name: String::new(), doc: String::new(), title: String::new(), state: Value::Null, functions: vec![] };
+        let r = tokio::task::spawn_blocking(move || send_act(&report, &Act { function: "x".into() })).await.unwrap();
+        assert_eq!(r, Err((409, "頁面沒有在聽".to_string())));
+    }
 }

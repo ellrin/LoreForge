@@ -7,7 +7,7 @@ description = "The shared LoreForge app shell (commons/ui icons.js, base.css, sh
 [features]
 # The shared /api/permissions routes (axum). lore-voice uses the types only.
 default = ["web"]
-web = ["dep:axum", "dep:tokio", "dep:lore-home"]
+web = ["dep:axum", "dep:tokio", "dep:lore-home", "dep:futures-util"]
 
 [dependencies]
 serde.workspace = true
@@ -15,8 +15,9 @@ serde_json.workspace = true
 axum = { workspace = true, optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 lore-home = { path = "../lore-home", optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
