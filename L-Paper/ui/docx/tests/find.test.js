@@ -36,17 +36,15 @@ const setup = (caps, delayMs = 20) => {
     const { eng, f, renders } = setup();
     f.search("model"); await sleep(60);
     f.next(); f.next();   // index 2, the last
-    // the fake's replaceHit is a stub, so replace it by a real single edit for this test
-    const real = eng.replaceHit;
-    eng.replaceHit = (id, t) => { real(id, t); eng.type(1, ""); return true; };
+    // the editor double replaces for real: one hit fewer, the same index is past the end, so the last
     assert.equal(f.replace("net"), true);
     assert.equal(eng.calls.filter((c) => c[0] === "replaceHit").at(-1)[1], "1:20");
-    assert.equal(renders.at(-1).index, 2);   // searched again, same index
-    eng.replaceHit = real;
+    assert.equal(renders.at(-1).hits, 2);
+    assert.equal(renders.at(-1).index, 1);   // searched again: the same index, or the last
     const before = eng.paragraphs().map((p) => p.text);
     const undoable = eng.canUndo();
     const n = f.replaceAll("net");
-    assert.equal(n, 3);
+    assert.equal(n, 2);   // the two left after the single replace
     assert.equal(JSON.stringify(renders.at(-1)), JSON.stringify({ hits: 0, index: -1, q: "model" }));
     assert.equal(eng.paragraphs()[1].text, "A net and another net.");
     eng.undo();   // one undo step restores all
