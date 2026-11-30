@@ -27,6 +27,8 @@ pub mod format {
     pub const BUNDLE: &str = "bundle";
     pub const LAYOUT: &str = "layout";
     pub const FIGURE: &str = "figure";
+    /// One paper's reading note ([`crate::formats::reading`]).
+    pub const READING: &str = "reading";
 }
 
 /// Tag facets (`Item::tags` keys). More may be added by the author.

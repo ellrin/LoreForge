@@ -1,1 +1,9 @@
-# L-Reader (docs/brain-hub.md §10): no categories declared yet.
+# L-Reader (docs/brain-hub.md §10, docs/reading-notes.md).
+
+[[category]]
+id = "lr.notes"
+label = "閱讀筆記"
+app = "lr"
+format = "reading"
+tasks = []
+writable = true

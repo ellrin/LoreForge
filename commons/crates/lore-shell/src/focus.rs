@@ -10,6 +10,8 @@
 //! - [`Kind::Talk`]: L-Echo makes the model call. It asks the app for a [`Brief`] (the rules of the
 //!   answer, the context, the app's own earlier turns), streams the reply with its own model
 //!   choice and voice, and hands the finished turn back ([`TurnDone`]) for the app to keep.
+//!   A brief may say its reply is a draft ([`Brief::draft`]): L-Echo then hands back what the
+//!   author confirmed, changed or not, and nothing when he does not.
 //! - [`Kind::Mode`]: something the app starts in L-Echo through a hand-over that already exists
 //!   (a selection, a page of a deck). L-Echo asks the app to start it ([`Act`]); the app's page
 //!   does the hand-over.
@@ -177,6 +179,10 @@ pub struct Brief {
     /// The character speaks (its persona goes into the prompt); false = a plain answer (a translation).
     #[serde(default)]
     pub persona: bool,
+    /// The reply is a draft of something the app will keep (a note on the paper): L-Echo shows it
+    /// for the author to change and hands it back only when he confirms; nothing is kept otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     /// The app's own token for this turn, handed back unchanged in [`TurnDone`].
     #[serde(default)]
     pub record: Value,

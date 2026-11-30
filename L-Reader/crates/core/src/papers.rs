@@ -179,6 +179,10 @@ pub struct Attachment {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    /// The L-Echo function that made this turn (`ask`, `translate`, `explain`, `summary`, `note`);
+    /// `None` = a question from before 2026-11-30. 輸出筆記 keeps questions, not translations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub role: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -675,7 +679,7 @@ mod tests {
         ps.delete_quote(&sha, &q.id).unwrap();
         assert!(ps.quotes(&sha).unwrap().is_empty());
 
-        ps.push_chat(&sha, &[ChatMessage { role: "user".into(), text: "?".into(), attachments: vec![Attachment { text: "x".into(), page: 1, context: "y".into() }], at: crate::now(), engine: None, paragraph: None, chip: None, context: None }]).unwrap();
+        ps.push_chat(&sha, &[ChatMessage { kind: None, role: "user".into(), text: "?".into(), attachments: vec![Attachment { text: "x".into(), page: 1, context: "y".into() }], at: crate::now(), engine: None, paragraph: None, chip: None, context: None }]).unwrap();
         assert_eq!(ps.chat(&sha).unwrap().len(), 1);
         ps.clear_chat(&sha).unwrap();
         assert!(ps.chat(&sha).unwrap().is_empty());

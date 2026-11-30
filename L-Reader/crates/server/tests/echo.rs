@@ -163,8 +163,8 @@ async fn ask_brief_carries_the_papers_history() {
     let e = env(false).await;
     let mut msgs = vec![];
     for i in 0..12 {
-        msgs.push(lr_core::papers::ChatMessage { role: "user".into(), text: format!("q{i}"), attachments: vec![], at: lr_core::now(), engine: None, paragraph: None, chip: None, context: None });
-        msgs.push(lr_core::papers::ChatMessage { role: "assistant".into(), text: format!("a{i}"), attachments: vec![], at: lr_core::now(), engine: Some("m".into()), paragraph: None, chip: None, context: None });
+        msgs.push(lr_core::papers::ChatMessage { kind: None, role: "user".into(), text: format!("q{i}"), attachments: vec![], at: lr_core::now(), engine: None, paragraph: None, chip: None, context: None });
+        msgs.push(lr_core::papers::ChatMessage { kind: None, role: "assistant".into(), text: format!("a{i}"), attachments: vec![], at: lr_core::now(), engine: Some("m".into()), paragraph: None, chip: None, context: None });
     }
     msgs[22].attachments = vec![lr_core::papers::Attachment { text: "quoted".into(), page: 2, context: "around it".into() }];
     msgs[22].context = None;

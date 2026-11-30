@@ -290,6 +290,7 @@ fn brief() -> Brief {
         message: "解釋這段".into(),
         history: vec![Turn { role: "user".into(), text: "上一題".into() }, Turn { role: "assistant".into(), text: "上一答".into() }],
         persona: false,
+        draft: false,
         record: json!({ "turn": 7 }),
     }
 }

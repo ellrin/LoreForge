@@ -145,7 +145,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 message,
                 history,
                 persona: true,
-                record: record("ask", &atts, para.as_deref(), ctx_string.as_deref()),
+                draft: false, record: record("ask", &atts, para.as_deref(), ctx_string.as_deref()),
             })
         }
         // 翻譯, 解釋 and 摘要 read where he is: the selection when there is one, else the paragraph
@@ -157,7 +157,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
             } else {
                 (TRANSLATE_DIRECTED.to_string(), req.question.clone())
             };
-            Ok(Brief { rules, context: format!("{header}{material}"), message, history: vec![], persona: false, record: record("translate", &atts, para.as_deref(), None) })
+            Ok(Brief { rules, context: format!("{header}{material}"), message, history: vec![], persona: false, draft: false, record: record("translate", &atts, para.as_deref(), None) })
         }
         "explain" => {
             let (material, para) = material(s, sha, picked, pid, page).await?;
@@ -171,7 +171,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 message: question_or(&req.question, default),
                 history: vec![],
                 persona: true,
-                record: record("explain", &atts, para.as_deref(), None),
+                draft: false, record: record("explain", &atts, para.as_deref(), None),
             })
         }
         "summary" => {
@@ -182,7 +182,7 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 message: question_or(&req.question, "摘要這段"),
                 history: vec![],
                 persona: false,
-                record: record("summary", &atts, para.as_deref(), None),
+                draft: false, record: record("summary", &atts, para.as_deref(), None),
             })
         }
         _ => Err((404, "沒有這個功能".into())),
@@ -201,8 +201,9 @@ async fn turn_of(s: &AppState, done: TurnDone) -> Result<(), Refusal> {
     let attachments: Vec<Attachment> = rec.get("attachments").and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_default();
     let paragraph = rec.get("paragraph").and_then(Value::as_str).map(String::from);
     let context = rec.get("context").and_then(Value::as_str).map(String::from);
-    let user = ChatMessage { role: "user".into(), text: done.question, attachments, at: lr_core::now(), engine: None, paragraph: paragraph.clone(), chip: None, context };
-    let reply = ChatMessage { role: "assistant".into(), text: done.answer, attachments: vec![], at: lr_core::now(), engine: Some(done.engine), paragraph, chip: None, context: None };
+    let kind = rec.get("kind").and_then(Value::as_str).map(String::from);
+    let user = ChatMessage { kind: kind.clone(), role: "user".into(), text: done.question, attachments, at: lr_core::now(), engine: None, paragraph: paragraph.clone(), chip: None, context };
+    let reply = ChatMessage { kind, role: "assistant".into(), text: done.answer, attachments: vec![], at: lr_core::now(), engine: Some(done.engine), paragraph, chip: None, context: None };
     let _g = s.write.lock().unwrap();
     s.papers.push_chat(&done.doc, &[user, reply]).map_err(|e| (500, e.to_string()))
 }

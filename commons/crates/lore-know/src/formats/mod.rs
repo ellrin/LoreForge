@@ -6,6 +6,7 @@
 //! * `figure` (K4): figure (component / module / figure; entity or reference).
 
 pub mod figure;
+pub mod reading;
 pub mod table;
 pub mod text;
 

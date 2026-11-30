@@ -54,6 +54,7 @@
 pub mod echo;
 pub mod kb;
 pub mod llm;
+pub mod notes;
 pub mod reading;
 
 use std::net::SocketAddr;
@@ -326,7 +327,7 @@ pub fn router(shared: Shared) -> Router {
     if shared.isolated {
         focus = focus.with_echo(Arc::new(|| None));
     }
-    routes().merge(plot_routes(&shared)).merge(lore_engines::router(engines(&shared))).merge(lore_shell::selection::router(sel)).merge(lore_shell::focus::router(focus)).with_state(shared).fallback_service(web)
+    routes().merge(notes::routes()).merge(plot_routes(&shared)).merge(lore_engines::router(engines(&shared))).merge(lore_shell::selection::router(sel)).merge(lore_shell::focus::router(focus)).with_state(shared).fallback_service(web)
 }
 
 /// The shell's 模型 tab (`GET/PUT /api/engines`) and `POST /api/links/open`, shared by every
