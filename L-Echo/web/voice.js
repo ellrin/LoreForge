@@ -88,8 +88,9 @@
   function listen() {
     const es = new EventSource("/api/voice/events");
     const on = (name, f) => es.addEventListener(name, (e) => { try { f(JSON.parse(e.data)); } catch {} });
-    on("hello", (d) => { V.speaking = !!d.speaking; });
-    on("listen_started", () => { V.listening = true; paintMic(); app().setState?.("listening"); duck(); });
+    // the server may already be listening (the page was reloaded meanwhile): the mic shows it
+    on("hello", (d) => { V.speaking = !!d.speaking; V.listening = !!d.listening; paintMic(); unwanted(); });
+    on("listen_started", () => { V.listening = true; paintMic(); app().setState?.("listening"); duck(); unwanted(); });
     on("partial", (d) => { if (V.listening || V.holding || V.continuous) put(d.text); });
     on("final", (d) => finalText(d.text));
     on("listen_ended", () => {
@@ -113,6 +114,7 @@
 
   function problem(d) {
     V.holding = false;
+    unwanted();
     if (d.kind === "microphone" || d.kind === "speech") {
       V.continuous = false; V.listening = false; paintMic();
       const what = d.kind;
@@ -160,10 +162,20 @@
   // a quick press: the stop goes after the start has reached the server
   const stopListening = () => Promise.resolve(V.starting).then(() => post("/api/voice/listen/stop")).catch(() => {});
 
+  /** The microphone is open only while he holds the button, or while 常駐 is on and not paused for
+   *  a reply. Listening that nobody wants (a release that came before the microphone had opened, an
+   *  error that ended the hold, a page reloaded while the server listened) is stopped here. */
+  const wanted = () => V.holding || (V.continuous && !V.paused);
+  function unwanted() {
+    if (V.listening && !wanted()) stopListening();
+  }
+
   function wireMic(mic) {
     // press and hold: pointer or Space/Enter held on the button
     const down = (e) => {
       if (!V.available || V.talk !== "hold" || V.holding) return;
+      // still listening with the button up: this press only turns it off
+      if (V.listening) { e.preventDefault(); stopListening(); return; }
       e.preventDefault();
       V.holding = true; start(false);
     };

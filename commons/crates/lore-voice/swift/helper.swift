@@ -318,12 +318,15 @@ final class Listener {
     var sfLast = ""
     var sfQuiet: DispatchWorkItem?
     var stopping = false
+    /// `stop` came while the microphone was still opening (a short press): it stops as soon as it is open.
+    var stopWhenOpen = false
 
     func start(language: String, continuous: Bool) {
         stopNow()
         self.continuous = continuous
         finished = ""
         stopping = false
+        stopWhenOpen = false
         withMicrophone { [self] in
             Task { @MainActor in await self.choose(language) }
         }
@@ -406,6 +409,12 @@ final class Listener {
             }
         }
         emit(["ev": "listen_start", "engine": "speech-transcriber"])
+        opened()
+    }
+
+    /// The microphone is open: a `stop` that arrived meanwhile takes effect now.
+    func opened() {
+        if stopWhenOpen { stopWhenOpen = false; stop() }
     }
 
     @MainActor func result(_ text: String, final: Bool) {
@@ -436,6 +445,7 @@ final class Listener {
         self.engine = engine
         running = true
         emit(["ev": "listen_start", "engine": r.supportsOnDeviceRecognition ? "sf-speech-on-device" : "sf-speech"])
+        opened()
     }
 
     func newSFTask() {
@@ -480,7 +490,9 @@ final class Listener {
 
     /// Press-and-hold released / 常駐 turned off: the last words are finalised, then `listen_end`.
     func stop() {
-        guard running, !stopping else { return }
+        // not open yet: `start` is still asking for the microphone or preparing the recogniser
+        if !running { stopWhenOpen = true; return }
+        guard !stopping else { return }
         stopping = true
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
