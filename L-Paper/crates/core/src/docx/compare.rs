@@ -153,7 +153,7 @@ pub mod fixtures {
         0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
-    const STYLES: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style><w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#;
+    const STYLES: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="56"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="JournalHeading2"><w:name w:val="Heading2"/><w:basedOn w:val="Normal"/><w:rPr><w:i/></w:rPr></w:style><w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>"#;
 
     pub const SECT: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>"#;
 
@@ -282,6 +282,11 @@ pub mod fixtures {
             ("10-cjk.docx", package(&format!("{cjk}{SECT}"), &[])),
             ("11-tracked.docx", package(&format!("{tracked}{SECT}"), &[])),
             ("12-comments.docx", package(&format!("{commented}{SECT}"), &[Extra { name: "word/comments.xml", ctype: ct("comments+xml"), rel: Some(("rId50", "comments")), data: comments }])),
+            // a journal template's second-level heading: a custom style named "Heading2" with no outline level
+            (
+                "13-custom-heading.docx",
+                package(&format!(r#"{}<w:p><w:pPr><w:pStyle w:val="JournalHeading2"/></w:pPr><w:r><w:t>1.1 Detection</w:t></w:r></w:p>{}{SECT}"#, h(1, "1. Introduction"), p("Body.")), &[]),
+            ),
         ]
     }
 }
@@ -309,7 +314,7 @@ mod tests {
     #[test]
     fn fixtures_are_valid_docx() {
         let all = fixtures::all();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         for (name, bytes) in all {
             let pkg = Package::from_bytes(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             for part in pkg.names().filter(|n| is_xml(n)) {

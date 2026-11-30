@@ -75,6 +75,19 @@ async function features() {
     const ol = eng.outline();
     check("outline: levels [1,2,1] and texts", JSON.stringify(ol.map((h) => h.level)) === "[1,2,1]" && JSON.stringify(ol.map((h) => h.text)) === '["Introduction","Background","Methods"]', JSON.stringify(ol));
     check("outline: ids unique and non-empty", new Set(ol.map((h) => h.id)).size === 3 && ol.every((h) => h.id), JSON.stringify(ol));
+    eng.destroy();
+  });
+  // a custom style named "Heading2" (no space, no outline level), as journal templates have (2026-12-01)
+  await guard("13 custom heading", async () => {
+    const { eng } = await open("13-custom-heading.docx");
+    const ol = eng.outline();
+    check("outline: a custom Heading2 style is level 2", JSON.stringify(ol.map((h) => [h.level, h.text])) === '[[1,"1. Introduction"],[2,"1.1 Detection"]]', JSON.stringify(ol));
+    eng.destroy();
+  });
+  await guard("01 features (continued)", async () => {
+    const { eng, ed } = await open("01-headings.docx");
+    const base = eng.text();
+    const ol = eng.outline();
     check("selection(): none when collapsed", eng.selection() === null);
 
     // selection, headings above

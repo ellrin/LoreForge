@@ -27,8 +27,10 @@
 .docx-nav { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
 .docx-nav .nav-head { display: flex; padding: 16px 16px 8px; }
 .docx-nav .outline { list-style: none; margin: 0; padding: 0 8px 16px; }
+/* a long heading wraps and shows all its words (a cut-off title was hard to tell apart) */
 .docx-nav .outline button { width: 100%; text-align: left; border: 0; background: none; color: var(--text); border-radius: 6px;
-  padding: 6px 10px; font: 500 13px var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  padding: 5px 10px; font: 500 13px/1.4 var(--sans); white-space: normal; overflow-wrap: anywhere; cursor: pointer;
+  display: block; grid-template-columns: none; }
 .docx-nav .outline button.lv1 { font-weight: 600; }
 .docx-nav .outline button.lv2 { padding-left: 22px; }
 .docx-nav .outline button.lv3 { padding-left: 34px; color: var(--muted); }
