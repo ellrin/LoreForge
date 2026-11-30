@@ -20,7 +20,7 @@ const PAGE_CUT: usize = 6000;
 
 const ASK_EXTRA: &str = "用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。";
 const TRANSLATE_DIRECTED: &str = "依照要求的語言翻譯選取的文字，保持原意，術語保留原文；只輸出譯文，不要加前言。";
-const EXPLAIN_RULES: &str = "解釋選取的詞在這段上下文裡的意思，用作者已掌握的詞來說，3 到 6 句，不要 Markdown。";
+const EXPLAIN_RULES: &str = "解釋附上的詞或段落在這裡的意思，用作者已掌握的詞來說，3 到 6 句，不要 Markdown。";
 const SUMMARY_RULES: &str = "用台灣繁體中文摘要附上的內容，術語保留英文。先用一句話說它的主張，再用 2 到 4 句說它怎麼支持這個主張。只根據附上的內容，不要加前言，不要 Markdown。";
 
 /// L-Reader as a [`Host`].
@@ -63,6 +63,28 @@ fn question_or(q: &str, default: impl Into<String>) -> String {
 /// The record handed back with the finished turn.
 fn record(kind: &str, attachments: &[Attachment], paragraph: Option<&str>, context: Option<&str>) -> Value {
     json!({ "kind": kind, "attachments": attachments, "paragraph": paragraph, "context": context })
+}
+
+/// What a function reads: the selection, else the paragraph he is at, else the page in view
+/// (`(labelled text, the paragraph's id when one was used)`). The paragraphs come from the text
+/// the page posted when the paper was opened; no model is called.
+async fn material(s: &AppState, sha: &str, picked: Option<&Picked>, pid: Option<&str>, page: u32) -> Result<(String, Option<String>), Refusal> {
+    if let Some(p) = picked {
+        return Ok((selection_block(p, page), None));
+    }
+    let unread = || (400u16, "這一頁的文字還沒讀到".to_string());
+    let ps = match reading::paras_of(s, sha) {
+        Some(ps) => ps,
+        None => reading::build_paragraphs(s, sha).await.map_err(|_| unread())?,
+    };
+    if let Some(p) = pid.and_then(|id| ps.iter().find(|p| p.id == id)) {
+        return Ok((format!("〔段落，p.{}〕{}\n", p.page(), p.text), Some(p.id.clone())));
+    }
+    let text = ps.iter().filter(|p| p.page() == page).map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n");
+    if text.trim().is_empty() {
+        return Err(unread());
+    }
+    Ok((format!("〔第 {page} 頁〕{}\n", text.chars().take(PAGE_CUT).collect::<String>()), None))
 }
 
 async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
@@ -126,44 +148,34 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 record: record("ask", &atts, para.as_deref(), ctx_string.as_deref()),
             })
         }
+        // 翻譯, 解釋 and 摘要 read where he is: the selection when there is one, else the paragraph
+        // he is at, else the page in view. Nothing has to be selected first.
         "translate" => {
-            let Some(p) = picked else { return Err((400, "先選取要翻譯的文字".into())) };
+            let (material, para) = material(s, sha, picked, pid, page).await?;
             let (rules, message) = if req.question.trim().is_empty() {
                 (crate::llm::TRANSLATE_SYSTEM.to_string(), "翻譯成繁體中文".to_string())
             } else {
                 (TRANSLATE_DIRECTED.to_string(), req.question.clone())
             };
-            Ok(Brief { rules, context: format!("{header}{}", selection_block(p, page)), message, history: vec![], persona: false, record: record("translate", &atts, None, None) })
+            Ok(Brief { rules, context: format!("{header}{material}"), message, history: vec![], persona: false, record: record("translate", &atts, para.as_deref(), None) })
         }
         "explain" => {
-            let Some(p) = picked else { return Err((400, "先選取要解釋的詞".into())) };
+            let (material, para) = material(s, sha, picked, pid, page).await?;
+            let default = match picked {
+                Some(p) => format!("解釋「{}」", p.text.trim()),
+                None => "解釋這段在說什麼".to_string(),
+            };
             Ok(Brief {
                 rules: format!("{}{EXPLAIN_RULES}", crate::llm::chat_system(&title)),
-                context: format!("{header}{}", selection_block(p, page)),
-                message: question_or(&req.question, format!("解釋「{}」", p.text.trim())),
+                context: format!("{header}{material}"),
+                message: question_or(&req.question, default),
                 history: vec![],
                 persona: true,
-                record: record("explain", &atts, None, None),
+                record: record("explain", &atts, para.as_deref(), None),
             })
         }
         "summary" => {
-            let (material, para) = match picked {
-                Some(p) => (selection_block(p, page), None),
-                None => {
-                    // never starts a build: the paragraphs are known once the page has read the paper
-                    let Some(ps) = reading::paras_of(s, sha) else { return Err((400, "這一頁的文字還沒讀到".into())) };
-                    match pid.and_then(|id| ps.iter().find(|p| p.id == id)) {
-                        Some(p) => (format!("〔段落，p.{}〕{}\n", p.page(), p.text), Some(p.id.clone())),
-                        None => {
-                            let text = ps.iter().filter(|p| p.page() == page).map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n");
-                            if text.trim().is_empty() {
-                                return Err((400, "這一頁的文字還沒讀到".into()));
-                            }
-                            (format!("〔第 {page} 頁〕{}\n", text.chars().take(PAGE_CUT).collect::<String>()), None)
-                        }
-                    }
-                }
-            };
+            let (material, para) = material(s, sha, picked, pid, page).await?;
             Ok(Brief {
                 rules: SUMMARY_RULES.into(),
                 context: format!("{header}{material}"),
@@ -201,9 +213,9 @@ impl Host for ReaderHost {
             return Vec::new();
         }
         vec![
-            function("ask", "問這篇", "chat", Needs::Doc, true),
-            function("translate", "翻譯", "languages", Needs::Selection, false),
-            function("explain", "解釋", "spark", Needs::Selection, false),
+            function("ask", "問問題", "chat", Needs::Doc, true),
+            function("translate", "翻譯", "languages", Needs::Doc, false),
+            function("explain", "解釋", "spark", Needs::Doc, false),
             function("summary", "摘要", "listUl", Needs::Doc, false),
         ]
     }

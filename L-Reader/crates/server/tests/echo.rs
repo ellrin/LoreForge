@@ -91,11 +91,11 @@ async fn functions_for_a_known_paper_and_none_otherwise() {
     let ids: Vec<&str> = f.iter().map(|f| f.id.as_str()).collect();
     assert_eq!(ids, ["ask", "translate", "explain", "summary"]);
     let labels: Vec<&str> = f.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(labels, ["問這篇", "翻譯", "解釋", "摘要"]);
+    assert_eq!(labels, ["問問題", "翻譯", "解釋", "摘要"]);
     let icons: Vec<&str> = f.iter().map(|f| f.icon.as_str()).collect();
     assert_eq!(icons, ["chat", "languages", "spark", "listUl"]);
     assert!(f.iter().all(|f| f.kind == Kind::Talk));
-    assert_eq!(f.iter().map(|f| f.needs).collect::<Vec<_>>(), [Needs::Doc, Needs::Selection, Needs::Selection, Needs::Doc]);
+    assert_eq!(f.iter().map(|f| f.needs).collect::<Vec<_>>(), [Needs::Doc, Needs::Doc, Needs::Doc, Needs::Doc]);
     assert_eq!(f.iter().map(|f| f.typed).collect::<Vec<_>>(), [true, false, false, false]);
     assert!(e.host.functions("", &Value::Null).is_empty());
     assert!(e.host.functions("not-a-sha", &Value::Null).is_empty());
@@ -205,13 +205,25 @@ async fn translate_plain_and_directed() {
     assert_eq!(b.message, "翻譯成英文");
 }
 
+/// Nothing has to be selected: 翻譯 and 解釋 read the paragraph he is at, else the page in view;
+/// only a paper whose text the page has not posted is refused.
 #[tokio::test]
-async fn translate_and_explain_need_a_selection() {
-    let e = env(false).await;
-    assert_eq!(e.host.brief(req(&e, "translate", json!({}), None, "")).await.unwrap_err(), (400, "先選取要翻譯的文字".to_string()));
-    assert_eq!(e.host.brief(req(&e, "explain", json!({}), None, "")).await.unwrap_err(), (400, "先選取要解釋的詞".to_string()));
+async fn translate_and_explain_read_where_he_is_without_a_selection() {
+    let e = env(true).await;
+    let (pid, page, text) = first_paragraph(&e);
+    let b = e.host.brief(req(&e, "translate", json!({ "page": page, "paragraph": pid }), None, "")).await.unwrap();
+    assert!(b.context.contains(&text) && b.context.contains("〔段落，p."), "{}", b.context);
+    assert_eq!(b.message, "翻譯成繁體中文");
+    assert_eq!(b.record["paragraph"], pid.as_str());
+    let b = e.host.brief(req(&e, "explain", json!({ "page": page }), None, "")).await.unwrap();
+    assert!(b.context.contains(&format!("〔第 {page} 頁〕")) && b.context.contains(&text), "{}", b.context);
+    assert_eq!(b.message, "解釋這段在說什麼");
+    // a blank selection counts as none
     let blank = Some(picked("  ", "第 1 頁", ""));
-    assert!(e.host.brief(req(&e, "explain", json!({}), blank, "")).await.is_err());
+    assert!(e.host.brief(req(&e, "explain", json!({ "page": page }), blank, "")).await.unwrap().context.contains(&text));
+    // no page text at all
+    let e = env(false).await;
+    assert_eq!(e.host.brief(req(&e, "translate", json!({}), None, "")).await.unwrap_err(), (400, "這一頁的文字還沒讀到".to_string()));
 }
 
 #[tokio::test]
@@ -222,7 +234,7 @@ async fn explain_brief() {
     let b = e.host.brief(req(&e, "explain", json!({ "page": 1 }), sel(), "")).await.unwrap();
     assert!(b.persona && b.history.is_empty());
     assert!(b.rules.starts_with(&lr_server::llm::chat_system(&t)));
-    assert!(b.rules.ends_with("解釋選取的詞在這段上下文裡的意思，用作者已掌握的詞來說，3 到 6 句，不要 Markdown。"));
+    assert!(b.rules.ends_with("解釋附上的詞或段落在這裡的意思，用作者已掌握的詞來說，3 到 6 句，不要 Markdown。"));
     assert_eq!(b.message, "解釋「Dice coefficient」");
     assert!(b.context.contains("所在段落：We report the Dice coefficient."));
     assert_eq!(b.record["kind"], "explain");

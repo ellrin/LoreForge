@@ -785,7 +785,7 @@ pub struct ReadingFile {
 }
 
 /// Split the paper and attach chips; kept in memory.
-async fn build_paragraphs(s: &crate::AppState, sha: &str) -> Result<Arc<Vec<Paragraph>>, ApiError> {
+pub(crate) async fn build_paragraphs(s: &crate::AppState, sha: &str) -> Result<Arc<Vec<Paragraph>>, ApiError> {
     let text = text_of(s, sha)?;
     let (inv, _, _) = inventory_of(s, sha).await?;
     let syms: SymbolFile = s.papers.load(sha, "symbols.json")?.unwrap_or_default();
