@@ -14,42 +14,251 @@
 //! A chat turn with `app: {function}` ([`crate::chat::AppTurn`]) is a Talk function: [`brief`] asks
 //! the app, [`crate::chat`] builds the request from it, and the finished reply goes back with [`record`].
 
-use std::sync::Mutex;
 
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Json;
 use axum::Router;
-use lore_shell::focus::{Brief, FocusReport, Refusal, TurnDone};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use lore_shell::focus::{Act, Brief, BriefRequest, FocusReport, Kind, MAX_FUNCTIONS, Picked, Refusal, TurnDone};
+use serde_json::{Value, json};
 
 use crate::Shared;
 
+/// How often the app in front is checked to still be running (events).
+const ALIVE_EVERY: Duration = Duration::from_secs(3);
+const NONE: &str = "沒有在前面的 App";
+const GONE: &str = "要求的 App 已經關了";
+
+pub type BriefLink = Arc<dyn Fn(&FocusReport, &BriefRequest) -> Result<Brief, Refusal> + Send + Sync>;
+pub type TurnLink = Arc<dyn Fn(&FocusReport, &TurnDone) -> Result<(), Refusal> + Send + Sync>;
+pub type ActLink = Arc<dyn Fn(&FocusReport, &Act) -> Result<(), Refusal> + Send + Sync>;
+pub type AliveLink = Arc<dyn Fn(&FocusReport) -> bool + Send + Sync>;
+
+/// How L-Echo reaches the app in front. The defaults are `lore_shell::focus`'s blocking calls and
+/// ports.json; tests replace them ([`Focuser::with_link`]). Every function is blocking.
+#[derive(Clone)]
+pub struct Link {
+    pub brief: BriefLink,
+    pub turn: TurnLink,
+    pub act: ActLink,
+    pub alive: AliveLink,
+}
+
+impl Default for Link {
+    fn default() -> Link {
+        Link {
+            brief: Arc::new(lore_shell::focus::fetch_brief),
+            turn: Arc::new(lore_shell::focus::send_turn),
+            act: Arc::new(lore_shell::focus::send_act),
+            alive: Arc::new(|r| lore_home::ports::live().contains_key(&r.app)),
+        }
+    }
+}
+
 /// The app in front.
-#[derive(Default)]
 pub struct Focuser {
     pub(crate) current: Mutex<Option<FocusReport>>,
+    link: Mutex<Link>,
+    /// Counts changes of the report (events wake on it).
+    changed: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Focuser {
+    fn default() -> Focuser {
+        Focuser { current: Mutex::new(None), link: Mutex::new(Link::default()), changed: tokio::sync::watch::channel(0).0 }
+    }
 }
 
 impl Focuser {
-    /// The app in front, when it is still running.
+    /// Replace how the app is reached (tests).
+    pub fn with_link(&self, link: Link) {
+        *self.link.lock().unwrap() = link;
+    }
+
+    fn link(&self) -> Link {
+        self.link.lock().unwrap().clone()
+    }
+
+    fn notify(&self) {
+        self.changed.send_modify(|n| *n += 1);
+    }
+
+    /// The app in front, when it is still running (a closed app is forgotten).
     pub fn current(&self) -> Option<FocusReport> {
-        // STUB (frozen seam): the package "L-Echo focus" adds the liveness check.
-        self.current.lock().unwrap().clone()
+        let r = self.current.lock().unwrap().clone()?;
+        if (self.link().alive)(&r) {
+            return Some(r);
+        }
+        let mut c = self.current.lock().unwrap();
+        // forget it only if it is still the one that was checked
+        if c.as_ref() == Some(&r) {
+            *c = None;
+            drop(c);
+            self.notify();
+        }
+        None
+    }
+
+    /// Keep `r` as the app in front.
+    fn set(&self, r: FocusReport) {
+        let mut c = self.current.lock().unwrap();
+        let changed = c.as_ref() != Some(&r);
+        *c = Some(r);
+        drop(c);
+        if changed {
+            self.notify();
+        }
+    }
+
+    /// What `GET /api/focus` and the events say.
+    fn view(&self) -> Value {
+        match self.current() {
+            Some(r) => json!({ "open": true, "app": r.app, "name": r.name, "doc": r.doc, "title": r.title, "functions": r.functions }),
+            None => json!({ "open": false }),
+        }
+    }
+
+    /// Hand a finished turn back through this link (an error is only logged).
+    pub async fn record(&self, report: FocusReport, done: TurnDone) {
+        send_turn(self.link().turn, report, done).await;
     }
 }
 
 pub fn routes() -> Router<Shared> {
-    // STUB (frozen seam)
-    Router::new()
+    Router::new().route("/api/focus", post(focus_post).get(focus_get)).route("/api/focus/events", get(events)).route("/api/focus/act", post(act_post))
+}
+
+fn err(code: StatusCode, msg: &str) -> Response {
+    (code, Json(json!({ "error": msg }))).into_response()
+}
+
+/// A refusal of the app as a response (status 0 = the app was not reached).
+pub fn refusal((code, msg): Refusal) -> Response {
+    if code == 0 {
+        return err(StatusCode::BAD_GATEWAY, GONE);
+    }
+    err(StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), &msg)
+}
+
+fn invalid(r: &FocusReport) -> Option<&'static str> {
+    let n = |s: &str| s.chars().count();
+    if !crate::selection::short_name(&r.app) {
+        return Some("不認得要求的 App");
+    }
+    if r.name.trim().is_empty() || n(&r.name) > 40 {
+        return Some("需要 name（最多 40 字）");
+    }
+    if r.port == Some(0) {
+        return Some("port 不對");
+    }
+    if r.functions.len() > MAX_FUNCTIONS {
+        return Some("功能太多");
+    }
+    for f in &r.functions {
+        if !(1..=24).contains(&f.id.len()) || !f.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            return Some("功能的 id 不對");
+        }
+        if f.label.trim().is_empty() || n(&f.label) > 12 {
+            return Some("功能的名稱不對（1 到 12 字）");
+        }
+    }
+    if n(&r.doc) > 1_000 || n(&r.title) > 1_000 {
+        return Some("內容太長");
+    }
+    None
+}
+
+async fn focus_post(State(s): State<Shared>, Json(r): Json<FocusReport>) -> Response {
+    if let Some(e) = invalid(&r) {
+        return err(StatusCode::BAD_REQUEST, e);
+    }
+    // one app's hand-over does not stay open while another app is in front
+    if s.selection.current().is_some_and(|x| x.app != r.app) {
+        s.selection.end_now();
+    }
+    if s.page.app().is_some_and(|a| a != r.app) {
+        s.page.end_now();
+    }
+    s.focus.set(r);
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn focus_get(State(s): State<Shared>) -> Json<Value> {
+    Json(s.focus.view())
+}
+
+/// The view at once, then on every change; the app's liveness is re-checked every few seconds.
+async fn events(State(s): State<Shared>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = s.focus.changed.subscribe();
+    let state = (s, rx, tokio::time::interval(ALIVE_EVERY), None::<Value>);
+    let stream = futures_util::stream::unfold(state, |(s, mut rx, mut tick, mut last)| async move {
+        loop {
+            let v = s.focus.view();
+            if last.as_ref() != Some(&v) {
+                let ev = Event::default().event("focus").data(v.to_string());
+                last = Some(v);
+                return Some((Ok(ev), (s, rx, tick, last)));
+            }
+            tokio::select! {
+                _ = rx.changed() => {}
+                _ = tick.tick() => {}
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn act_post(State(s): State<Shared>, Json(b): Json<Act>) -> Response {
+    let Some(report) = s.focus.current() else { return err(StatusCode::CONFLICT, NONE) };
+    if !report.functions.iter().any(|f| f.id == b.function && f.kind == Kind::Mode) {
+        return err(StatusCode::NOT_FOUND, "沒有這個功能");
+    }
+    let send = s.focus.link().act;
+    match tokio::task::spawn_blocking(move || send(&report, &b)).await {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(r)) => refusal(r),
+        Err(_) => err(StatusCode::BAD_GATEWAY, GONE),
+    }
 }
 
 /// The brief of an app turn: asks the app in front. `selection` = the open selection when it came
 /// from that same app; `question` = what he typed (empty = he pressed the function's button).
 pub async fn brief(s: &Shared, function: &str, selection: Option<&crate::chat::Selection>, question: &str) -> Result<(FocusReport, Brief), Refusal> {
-    // STUB (frozen seam)
-    let _ = (s, function, selection, question);
-    Err((409, "沒有在前面的 App".into()))
+    let report = s.focus.current().ok_or((409, NONE.to_string()))?;
+    if !report.functions.iter().any(|f| f.id == function && f.kind == Kind::Talk) {
+        return Err((404, "沒有這個功能".into()));
+    }
+    let req = BriefRequest {
+        function: function.into(),
+        doc: report.doc.clone(),
+        state: report.state.clone(),
+        selection: selection.map(|x| Picked { text: x.text.clone(), scope: x.scope.clone(), context: x.context.clone() }),
+        question: question.into(),
+    };
+    let fetch = s.focus.link().brief;
+    let r = report.clone();
+    let brief = tokio::task::spawn_blocking(move || fetch(&r, &req)).await.map_err(|_| (0, GONE.to_string()))??;
+    Ok((report, brief))
 }
 
-/// Hand a finished turn back to its app (never fails the reply: an error is only logged).
+/// Hand a finished turn back to its app through the default link (never fails the reply: an error
+/// is only logged). A chat turn uses [`Focuser::record`], which goes through the injected link.
 pub async fn record(report: FocusReport, done: TurnDone) {
-    // STUB (frozen seam)
-    let _ = (report, done);
+    send_turn(Link::default().turn, report, done).await;
+}
+
+async fn send_turn(send: TurnLink, report: FocusReport, done: TurnDone) {
+    let app = report.app.clone();
+    match tokio::task::spawn_blocking(move || send(&report, &done)).await {
+        Ok(Ok(())) => {}
+        Ok(Err((code, msg))) => eprintln!("L-Echo: {app} did not keep the turn ({code}): {msg}"),
+        Err(e) => eprintln!("L-Echo: handing the turn to {app} failed: {e}"),
+    }
 }

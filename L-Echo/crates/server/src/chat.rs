@@ -132,8 +132,8 @@ pub fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
 }
 
-/// Persona, name, the 角色設定 as short labelled lines, then the fixed brevity rule.
-pub fn system_prompt(c: &Character) -> String {
+/// Persona, name and the 角色設定 as short labelled lines (everything before the brevity rule).
+pub fn persona_prompt(c: &Character) -> String {
     let persona = if c.persona.trim().is_empty() { Character::builtin().persona } else { c.persona.trim().to_string() };
     let p = &c.profile;
     let mut lines: Vec<String> = vec![];
@@ -158,7 +158,12 @@ pub fn system_prompt(c: &Character) -> String {
         "被問到你是誰、你的來歷或名字由來時，根據「身分與背景」回答，不要只重複名字；沒寫到的事就說你還沒想過，不要編出和設定矛盾的身世。"
     };
     let profile = if lines.is_empty() { String::new() } else { format!("\n\n角色設定：\n{}", lines.join("\n")) };
-    format!("{persona}\n\n你的名字是「{}」。{profile}\n\n{about}\n\n{BREVITY_RULE}", c.name)
+    format!("{persona}\n\n你的名字是「{}」。{profile}\n\n{about}", c.name)
+}
+
+/// [`persona_prompt`], then the fixed brevity rule.
+pub fn system_prompt(c: &Character) -> String {
+    format!("{}\n\n{BREVITY_RULE}", persona_prompt(c))
 }
 
 /// The character's example pairs as earlier turns (user, character, …), oldest first.
@@ -207,14 +212,49 @@ pub fn request(c: &Character, messages: Vec<Message>) -> LlmRequest {
     LlmRequest::chat(system_prompt(c), all).temperature(LOCAL_TEMPERATURE)
 }
 
+/// The request of a turn for the app in front: the app's rules (with the persona when it asks for the
+/// character), its earlier turns, then its context and the author's message. Never the brevity rule.
+pub fn app_request(c: &Character, brief: &lore_shell::focus::Brief) -> Result<LlmRequest, String> {
+    let message = brief.message.trim();
+    if message.is_empty() {
+        return Err("沒有要回答的訊息".into());
+    }
+    let system = if brief.persona { format!("{}\n\n{}", persona_prompt(c), brief.rules) } else { brief.rules.clone() };
+    let mut history: Vec<Message> = brief
+        .history
+        .iter()
+        .filter(|t| !t.text.trim().is_empty())
+        .filter_map(|t| match t.role.as_str() {
+            "user" => Some(Message::user(clip(&t.text, MAX_CHARS))),
+            "assistant" => Some(Message::assistant(clip(&t.text, MAX_CHARS))),
+            _ => None,
+        })
+        .collect();
+    while history.first().is_some_and(|m| m.role != lore_llm::Role::User) {
+        history.remove(0);
+    }
+    if history.len() > MAX_TURNS {
+        history.drain(..history.len() - MAX_TURNS);
+        while history.first().is_some_and(|m| m.role != lore_llm::Role::User) {
+            history.remove(0);
+        }
+    }
+    let mut all = if brief.persona { example_turns(c) } else { vec![] };
+    all.extend(history);
+    let context = brief.context.trim();
+    all.push(Message::user(if context.is_empty() { message.to_string() } else { format!("{context}\n\n{message}") }));
+    Ok(LlmRequest::chat(system, all).temperature(LOCAL_TEMPERATURE))
+}
+
 fn event(name: &str, data: serde_json::Value) -> Event {
     Event::default().event(name).data(data.to_string())
 }
 
 /// Run `req` on `route` and stream it, after `kb` (the turn's L-Brain cards: `search`,
 /// `cards`, the prompt note) and `shelf` (the turn's files from L-Shelf: `files`); each piece also goes to `speaker` when reading aloud. Stops the call
-/// when the page goes away (and queues nothing more to speak).
-pub fn stream(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+/// when the page goes away (and queues nothing more to speak). `after` gets (engine label, whole reply)
+/// when the reply finished without error and is not blank.
+pub fn stream(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<Box<dyn FnOnce(String, String) + Send>>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let engine = route.provider.id();
     let speaker = std::sync::Arc::new(std::sync::Mutex::new(speaker));
@@ -256,7 +296,12 @@ pub fn stream(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::
             r = route.provider.stream(&req, &on) => {
                 finish(false);
                 let _ = match r {
-                    Ok(r) => tx.send(event("done", json!({ "engine": engine, "text": r.text }))),
+                    Ok(r) => {
+                        if let Some(f) = after.filter(|_| !r.text.trim().is_empty()) {
+                            f(crate::llm::engine_label(&engine), r.text.clone());
+                        }
+                        tx.send(event("done", json!({ "engine": engine, "text": r.text })))
+                    }
                     Err(e) => {
                         let msg = format!("模型沒有回答：{e}");
                         tx.send(event("error", json!({ "error": msg.lines().next().unwrap_or("").trim() })))
@@ -368,5 +413,66 @@ mod tests {
         c.name = "小咪".into();
         let s = system_prompt(&c);
         assert!(s.starts_with("你是一隻貓。") && s.contains("小咪") && s.contains(BREVITY_RULE));
+    }
+
+    fn brief(rules: &str, message: &str) -> lore_shell::focus::Brief {
+        lore_shell::focus::Brief { rules: rules.into(), message: message.into(), ..Default::default() }
+    }
+
+    fn lt(role: &str, text: &str) -> lore_shell::focus::Turn {
+        lore_shell::focus::Turn { role: role.into(), text: text.into() }
+    }
+
+    #[test]
+    fn app_request_plain_has_only_the_rules() {
+        let mut c = Character::builtin();
+        c.profile.examples = vec![crate::characters::Example { user: "問".into(), reply: "答".into() }];
+        let req = app_request(&c, &brief("只翻譯。", "hello")).unwrap();
+        assert_eq!(req.system, "只翻譯。");
+        assert_eq!(req.messages.len(), 1, "no example turns");
+        assert_eq!(req.messages[0].text(), "hello");
+    }
+
+    #[test]
+    fn app_request_with_persona_has_no_brevity_rule() {
+        let mut c = Character::builtin();
+        c.persona = "你是一隻貓。".into();
+        c.profile.examples = vec![crate::characters::Example { user: "問".into(), reply: "答".into() }];
+        let mut b = brief("用三句話。", "hi");
+        b.persona = true;
+        let req = app_request(&c, &b).unwrap();
+        assert!(req.system.starts_with("你是一隻貓。") && req.system.ends_with("\n\n用三句話。"), "{}", req.system);
+        assert!(!req.system.contains(BREVITY_RULE));
+        let texts: Vec<String> = req.messages.iter().map(|m| m.text().to_string()).collect();
+        assert_eq!(texts, ["問", "答", "hi"]);
+    }
+
+    #[test]
+    fn app_request_history_then_context_and_message() {
+        let c = Character::builtin();
+        let mut b = brief("r", "這段是什麼");
+        b.context = "段落：abc".into();
+        b.history = vec![lt("assistant", "開頭的助理"), lt("user", "  "), lt("system", "x"), lt("user", "舊問"), lt("assistant", &"字".repeat(MAX_CHARS + 50)), lt("user", "再問"), lt("assistant", "再答")];
+        let req = app_request(&c, &b).unwrap();
+        let texts: Vec<String> = req.messages.iter().map(|m| m.text().to_string()).collect();
+        assert_eq!(texts.len(), 5);
+        assert_eq!(texts[0], "舊問");
+        assert_eq!(texts[1].chars().count(), MAX_CHARS + 1, "clipped with the cut mark");
+        assert_eq!(texts[2], "再問");
+        assert_eq!(texts[4], "段落：abc\n\n這段是什麼");
+        // blank context: the message alone
+        b.context = "  ".into();
+        assert_eq!(app_request(&c, &b).unwrap().messages.last().unwrap().text(), "這段是什麼");
+        // only the newest turns
+        b.history = (0..100).map(|i| lt(if i % 2 == 0 { "user" } else { "assistant" }, &format!("{i}"))).collect();
+        let req = app_request(&c, &b).unwrap();
+        assert!(req.messages.len() <= MAX_TURNS + 1);
+        assert_eq!(req.messages[0].role, lore_llm::Role::User);
+    }
+
+    #[test]
+    fn app_request_needs_a_message() {
+        let c = Character::builtin();
+        assert_eq!(app_request(&c, &brief("r", "  ")).unwrap_err(), "沒有要回答的訊息");
     }
 }

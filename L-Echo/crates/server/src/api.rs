@@ -276,6 +276,9 @@ async fn picture(found: Option<(std::path::PathBuf, &'static str)>) -> Response 
 
 async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) -> Response {
     let Some(Json(b)) = body else { return bad(StatusCode::BAD_REQUEST, "要送 { messages, character }") };
+    if let Some(app) = &b.app {
+        return app_chat(&s, &b, &app.function).await;
+    }
     let messages = match chat::transcript(&b.messages) {
         Ok(m) => m,
         Err(e) => return bad(StatusCode::BAD_REQUEST, e),
@@ -304,5 +307,43 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let local = is_local(&route);
     let shelf = found.map(|f| crate::shelfctx::Pre::new(f, local));
     let messages = chat::with_selection(messages, b.selection.as_ref());
-    chat::stream(route, chat::request(&character, messages), Some(kb), shelf, speaker).into_response()
+    chat::stream(route, chat::request(&character, messages), Some(kb), shelf, speaker, None).into_response()
+}
+
+/// A turn for a function of the app in front: its brief replaces the page's transcript, the
+/// selection block and the brevity rule; the finished reply goes back to the app.
+async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
+    if b.messages.iter().any(|t| t.text.trim().chars().count() > chat::MAX_CHARS) {
+        return bad(StatusCode::BAD_REQUEST, format!("訊息太長（最多 {} 字）", chat::MAX_CHARS));
+    }
+    let question = b.messages.iter().rev().find(|t| t.role == "user").map(|t| t.text.trim().to_string()).unwrap_or_default();
+    // the selection counts only when the app in front handed it over
+    let front = s.focus.current().map(|r| r.app);
+    let same = front.is_some() && s.selection.current().map(|r| r.app) == front;
+    let selection = if same { b.selection.as_ref() } else { None };
+    let (report, brief) = match crate::focus::brief(s, function, selection, &question).await {
+        Ok(x) => x,
+        Err(r) => return crate::focus::refusal(r),
+    };
+    let character = s.character(b.character.as_deref());
+    let req = match chat::app_request(&character, &brief) {
+        Ok(r) => r,
+        Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+    };
+    let route = match s.llm.route(llm::TASK_CHAT, b.engine.as_deref()).await {
+        Ok(r) => r,
+        Err(payload) => return (StatusCode::SERVICE_UNAVAILABLE, Json(payload)).into_response(),
+    };
+    let kb = crate::kbctx::Pre::new(s, &b.messages, b.kb.clone());
+    let speaker = (b.speak && s.voice.available()).then(|| {
+        s.voice.stop_speaking();
+        s.voice.speaker_from(crate::voice::template(&character))
+    });
+    let state = s.clone();
+    let done = lore_shell::focus::TurnDone { function: function.to_string(), doc: report.doc.clone(), record: brief.record.clone(), question: brief.message.clone(), answer: String::new(), engine: String::new() };
+    let after: Box<dyn FnOnce(String, String) + Send> = Box::new(move |engine, answer| {
+        let done = lore_shell::focus::TurnDone { answer, engine, ..done };
+        tokio::spawn(async move { state.focus.record(report, done).await });
+    });
+    chat::stream(route, req, Some(kb), None, speaker, Some(after)).into_response()
 }

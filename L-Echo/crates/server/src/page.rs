@@ -48,6 +48,11 @@ impl Pager {
         self.current.lock().unwrap().clone()
     }
 
+    /// The app that handed over the open page request.
+    pub(crate) fn app(&self) -> Option<String> {
+        self.current.lock().unwrap().as_ref().map(|r| r.app.clone())
+    }
+
     /// Drop the open page request (a text selection replaces it), telling its app.
     pub(crate) fn end_now(&self) {
         if let Some(old) = self.current.lock().unwrap().take() {
