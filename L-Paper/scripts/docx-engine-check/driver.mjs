@@ -10,7 +10,7 @@ import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 
 const [uiDir, fixDir, exDir, mode, probeFile] = process.argv.slice(2);
-const KNOWN_REFUSED = new Set(["08-equation.docx"]);
+const KNOWN_REFUSED = new Set([]);   // fixtures whose edit docx::patch may refuse (none now)
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2", ".docx": "application/octet-stream" };
 

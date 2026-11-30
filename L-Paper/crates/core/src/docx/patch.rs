@@ -60,6 +60,8 @@ struct Para {
     /// Index of the paragraph among the parent's children (nodes, not only elements).
     index: usize,
     canon: String,
+    /// The words (`w:t`), for matching paragraphs that carry no id.
+    text: String,
 }
 
 fn strip(el: &mut Element) {
@@ -83,7 +85,8 @@ fn paragraphs(root: &Element) -> Vec<Para> {
         for (i, c) in el.children.iter().enumerate() {
             if let Node::Element(e) = c {
                 if e.name == "w:p" {
-                    out.push(Para { id: e.attr(PARA_ID).map(str::to_string), parent: path.clone(), index: i, canon: canon_of(e) });
+                    let text = e.find_all("w:t").iter().map(|t| t.text()).collect::<String>();
+                    out.push(Para { id: e.attr(PARA_ID).map(str::to_string), parent: path.clone(), index: i, canon: canon_of(e), text });
                 } else {
                     path.push(i);
                     walk(e, path, out);
@@ -223,6 +226,21 @@ fn align_original(b: &[Para], o: &[Para]) -> HashMap<usize, usize> {
         let free_o: Vec<usize> = ro.filter(|&k| o[k].id.is_none()).collect();
         if free_b.len() == free_o.len() {
             map.extend(free_b.into_iter().zip(free_o));
+        } else {
+            // the editor wrote more or fewer paragraphs here (an equation, a text box): match by words, in order,
+            // and only paragraphs whose words are unique on both sides of the gap
+            let unique = |xs: &[usize], ps: &[Para], t: &str| xs.iter().filter(|&&i| ps[i].text == t).count() == 1;
+            let mut from = 0;
+            for &i in &free_b {
+                let t = &b[i].text;
+                if t.trim().is_empty() || !unique(&free_b, b, t) || !unique(&free_o, o, t) {
+                    continue;
+                }
+                if let Some(pos) = free_o[from..].iter().position(|&k| &o[k].text == t) {
+                    map.insert(i, free_o[from + pos]);
+                    from += pos + 1;
+                }
+            }
         }
     }
     map
@@ -634,6 +652,20 @@ mod tests {
         let r = patch(&o, &b, &e).unwrap();
         let d = doc_text(&r.bytes);
         assert!(d.contains("Kept by Word only.") && d.contains("One!"), "{d}");
+    }
+
+    #[test]
+    fn without_ids_and_with_a_different_count_paragraphs_match_by_words() {
+        // the editor split the equation paragraph in two: positions no longer line up, words still do
+        let (o, b, e) = three(
+            &[&p("An equation:"), "<w:p><m:oMathPara><m:oMath><m:r><m:t>E</m:t></m:r></m:oMath></m:oMathPara></w:p>", &p("After it.")],
+            &[&pid_editor("E1", "An equation:"), &pid_editor("E2", ""), &pid_editor("E3", ""), &pid_editor("E4", "After it.")],
+            &[&pid_editor("E1", "An equation, edited:"), &pid_editor("E2", ""), &pid_editor("E3", ""), &pid_editor("E4", "After it.")],
+        );
+        let r = patch(&o, &b, &e).unwrap();
+        assert_eq!(r.changed, 1);
+        let d = doc_text(&r.bytes);
+        assert!(d.contains("An equation, edited:") && d.contains("m:oMathPara"), "{d}");
     }
 
     #[test]
