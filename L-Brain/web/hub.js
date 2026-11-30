@@ -477,6 +477,9 @@ const Hub = (() => {
   async function open(id) {
     S.sel = id;
     if (isCards()) { const it = S.items.find((x) => x.id === id); if (it) { detailEl = cardDetail(it); paint(); } else close(); return; }
+    // a format with a display of its own (window.HubDisplays, e.g. reading.js) is shown by it, not by the form
+    const own = window.HubDisplays?.[S.items.find((x) => x.id === id)?.format];
+    if (own) { detailEl = own(id, { close, fail: S.host.fail, toast: S.host.toast, refresh: () => loadItems().catch(() => {}) }); paint(false, true); return; }
     try {
       const d = await api("GET", `/api/hub/items/${enc(id)}`);
       detailEl = detail(d.item, d, false);
