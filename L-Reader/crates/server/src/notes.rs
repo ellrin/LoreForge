@@ -118,21 +118,39 @@ impl RealStore {
         reqwest::Client::builder().no_proxy().connect_timeout(std::time::Duration::from_secs(2)).timeout(std::time::Duration::from_secs(10)).build().unwrap_or_default()
     }
 
-    /// `Ok(None)`: L-Brain answers and has no such note. `Err(())`: L-Brain does not answer.
-    async fn kb_get(&self, sha: &str) -> Result<Option<ReadingNote>, ()> {
+    /// The kept item as L-Brain has it now. `Ok(None)`: L-Brain answers and has no such note (404).
+    /// `Err(())`: L-Brain does not answer, or cannot say (no hub, an error): the folder is used.
+    async fn kb_item(&self, sha: &str) -> Result<Option<lore_know::Item>, ()> {
         let url = format!("{}/api/hub/items/{}", self.base, ReadingNote::item_id(sha));
         let res = Self::http().get(url).send().await.map_err(|_| ())?;
-        if !res.status().is_success() {
+        if res.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
+        if !res.status().is_success() {
+            return Err(());
+        }
         let v: Value = res.json().await.unwrap_or(Value::Null);
-        let item: lore_know::Item = serde_json::from_value(v["item"].clone()).map_err(|_| ())?;
-        Ok(ReadingNote::from_item(&item))
+        serde_json::from_value(v["item"].clone()).map(Some).map_err(|_| ())
+    }
+}
+
+/// What L-Brain added to the kept note since the draft was made is not lost by a save: the cards
+/// made from a point stay on that point.
+fn keep_cards(kept: &ReadingNote, note: &mut ReadingNote) {
+    for p in note.sections.iter_mut().flat_map(|s| s.points.iter_mut()) {
+        if let Some(k) = kept.points().find(|k| k.id == p.id) {
+            for c in &k.cards {
+                if !p.cards.contains(c) {
+                    p.cards.push(c.clone());
+                }
+            }
+        }
     }
 }
 
 fn item_of(title: &str, note: &ReadingNote) -> lore_know::Item {
-    let mut item = lore_know::Item::new(lore_know::formats::reading::CATEGORY, "reading", title, lore_know::Source::lore("LoreReader"));
+    // the same source whichever way it is written (`reading::save` writes lore / lr)
+    let mut item = lore_know::Item::new(lore_know::formats::reading::CATEGORY, "reading", title, lore_know::Source::lore("lr"));
     item.id = ReadingNote::item_id(&note.paper.sha);
     item.fields = note.fields();
     item
@@ -141,17 +159,33 @@ fn item_of(title: &str, note: &ReadingNote) -> lore_know::Item {
 #[async_trait]
 impl NoteStore for RealStore {
     async fn load(&self, sha: &str) -> Option<ReadingNote> {
-        match self.kb_get(sha).await {
-            Ok(n) => n,
+        match self.kb_item(sha).await {
+            Ok(item) => item.as_ref().and_then(ReadingNote::from_item),
             Err(()) => file_load(&self.dir, sha),
         }
     }
 
     async fn save(&self, title: &str, note: &ReadingNote) -> Result<(String, String), String> {
-        let item = item_of(title, note);
+        // over the item L-Brain has now: its revision (a second export was refused as stale), its
+        // tags and the rest of the record stay, and cards made meanwhile stay on their points
+        let mut note = note.clone();
+        let item = match self.kb_item(&note.paper.sha).await {
+            Ok(Some(mut cur)) => {
+                if let Some(kept) = ReadingNote::from_item(&cur) {
+                    keep_cards(&kept, &mut note);
+                }
+                cur.title = title.to_string();
+                cur.fields = note.fields();
+                cur
+            }
+            Ok(None) => item_of(title, &note),
+            Err(()) => return file_save(&self.dir, title, &note).map(|id| (id, "file".into())),
+        };
+        let note = &note;
         let url = format!("{}/api/hub/items/{}", self.base, item.id);
         match Self::http().put(url).json(&item).send().await {
             Ok(res) if res.status().is_success() => Ok((item.id, "kb".into())),
+            Ok(res) if res.status() == reqwest::StatusCode::CONFLICT => Err("筆記剛在 L-Brain 被改過，請再開一次「輸出筆記」".into()),
             Ok(res) => {
                 let v: Value = res.json().await.unwrap_or(Value::Null);
                 Err(format!("L-Brain：{}", v["error"].as_str().unwrap_or("沒有存成")))
@@ -262,16 +296,28 @@ fn fresh_note(s: &crate::AppState, sha: &str, ps: &[Paragraph], red: &[(String, 
         placed.push(Placed { point, para: None });
     }
     let mut pending = vec![];
+    let mut seen_ids = std::collections::HashSet::new();
     let chat: Vec<ChatMessage> = s.papers.chat(sha).unwrap_or_default();
     for (i, m) in chat.iter().enumerate() {
         if m.role != "user" || !matches!(m.kind.as_deref(), None | Some("ask") | Some("explain")) {
+            continue;
+        }
+        // turns kept before the kind was recorded: a button's own sentence gives it away
+        let said = m.text.trim();
+        if m.kind.is_none() && (said.starts_with("翻譯") || said.starts_with("摘要") || said == "整理成註記") {
             continue;
         }
         let answer = chat.get(i + 1).filter(|n| n.role == "assistant");
         let para = m.paragraph.as_deref().and_then(|id| find_para(ps, id));
         let att = m.attachments.first();
         let page = att.map(|a| a.page).filter(|p| *p > 0).or_else(|| para.map(|i| ps[i].page())).unwrap_or(0);
-        let id = format!("c:{}", m.at);
+        // (the time has one-second steps and old turns have none: the same id twice would make
+        // the whole note invalid, so a repeat gets its place in the record)
+        let mut id = format!("c:{}", m.at);
+        if !seen_ids.insert(id.clone()) {
+            id = format!("c:{}#{}", m.at, seen_ids.len());
+            seen_ids.insert(id.clone());
+        }
         let q = fold(&m.text);
         let ans = answer.map(|a| a.text.trim().to_string()).unwrap_or_default();
         let engine = answer.and_then(|a| a.engine.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| "unknown".into());

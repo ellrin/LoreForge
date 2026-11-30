@@ -1334,6 +1334,7 @@ async function showSelBar() {
   const info = await selectionInfo();
   if (!info) { hideSelBar(); return; }
   echoSel = { info, said: norm(getSelection().toString()) };
+  window.LoreShell?.focus?.now?.();   // L-Echo: where this selection is (做註記 lands on it)
   const bar = $("#selBar");
   const go = (x) => () => { hideSelBar(); x.run(); };
   const acts = selActions(info);
@@ -2652,7 +2653,10 @@ async function exportNotes() {
       const ta = h("textarea", { rows: Math.min(6, Math.max(1, Math.ceil((p.text ?? "").length / 42))), "aria-label": "內容", placeholder: p.kind === "mine" ? "我的想法" : "" }, p.text ?? "");
       ta.addEventListener("input", () => { p.text = ta.value; p.edited = true; if (p.kind !== "asked") p.by = ""; });
       boxes.set(p.id, ta);
-      const rm = h("button", { type: "button", class: "ico small", "aria-label": "這次不放", "aria-pressed": "false", "data-icon": "x", onclick: () => {
+      // a point L-Brain holds more of than L-Reader can rebuild (his own point, his changed text,
+      // cards made from it) is not left out from here: that would delete it there
+      const locked = p.id.startsWith("m:") || (p.cards ?? []).length > 0 || kept.has(p.id);
+      const rm = locked ? null : h("button", { type: "button", class: "ico small", "aria-label": "這次不放", "aria-pressed": "false", "data-icon": "x", onclick: () => {
         const off = !out.has(p.id);
         if (off) out.add(p.id); else out.delete(p.id);
         row.classList.toggle("off", off); rm.setAttribute("aria-pressed", String(off)); ta.disabled = off; paint();
@@ -2993,7 +2997,9 @@ function wire() {
       const page = S.pages?.[S.cur]?.page ?? 1;
       const para = S.curPara && paraOf(S.curPara)?.page === page ? S.curPara : null;
       // the text he last selected, with where it is on the page: a note L-Echo helps write lands on it
-      const i = echoSel?.info, anchor = i && i.p.sha === S.sha ? { page: i.p.page, quote: i.quote, rects: (i.rects ?? []).slice(0, 12) } : null;
+      // kept small: a state over the limit is refused whole, and L-Echo would then hear nothing from this window
+      const i = echoSel?.info, r4 = (x) => Math.round(x * 1e4) / 1e4;
+      const anchor = i && i.p.sha === S.sha ? { page: i.p.page, quote: { exact: (i.quote?.exact ?? "").slice(0, 300), prefix: (i.quote?.prefix ?? "").slice(0, 40), suffix: "" }, rects: (i.rects ?? []).slice(0, 12).map((q) => q.map(r4)) } : null;
       return { doc: S.sha, title: S.paper?.title ?? "", state: { page, ...(para ? { paragraph: para } : {}), ...(anchor ? { anchor } : {}) } };
     },
     onTurn: () => {

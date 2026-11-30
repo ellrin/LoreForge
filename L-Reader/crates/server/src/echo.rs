@@ -105,7 +105,10 @@ fn anchor_for(state: &Value, selected: &str) -> Option<Value> {
     let a = state.get("anchor")?;
     let quote = a.get("quote")?;
     let exact = quote.get("exact")?.as_str()?;
-    if fold(exact) != fold(selected) {
+    // the page sends the start of a long selection (its state has a size limit): the anchor is
+    // for this selection when the selection begins with it
+    let (exact, selected) = (fold(exact), fold(selected));
+    if exact.is_empty() || !selected.starts_with(&exact) {
         return None;
     }
     let rects: Vec<Value> = a
@@ -269,6 +272,11 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
             let quote: String = fold(&passage).chars().take(160).collect();
             let mut rec = record("note", &atts, para.as_deref(), None);
             rec["page"] = json!(page);
+            // no place for the selected text (the page had not said it yet): the paragraph he is at
+            // gives the note its box, so it is still drawn on the page
+            if anchor.is_none() && para.is_none() && let Some(id) = pid {
+                rec["paragraph"] = json!(id);
+            }
             rec["anchor"] = anchor.unwrap_or(Value::Null);
             rec["quote"] = json!(quote);
             Ok(Brief {

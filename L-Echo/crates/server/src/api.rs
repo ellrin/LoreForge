@@ -343,9 +343,12 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
         s.voice.speaker_from(crate::voice::template(&character))
     });
     let state = s.clone();
-    // a newer app turn replaces any draft still waiting
-    s.focus.drop_pending();
+    // a newer draft replaces the one still waiting; a question he asks meanwhile leaves it (the
+    // box with his changes is still on screen, and 存成註記 must still find it)
     let draft = brief.draft;
+    if draft {
+        s.focus.drop_pending();
+    }
     let after: Box<dyn FnOnce(String, String) + Send> = if draft {
         // a draft waits for his confirmation (`POST /api/focus/keep`), never handed back by itself
         let pending = crate::focus::Pending { report, function: function.to_string(), record: brief.record.clone(), message: brief.message.clone(), engine: String::new() };
