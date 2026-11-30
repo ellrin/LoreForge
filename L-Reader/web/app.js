@@ -30,7 +30,7 @@ async function api(path, { method, body, raw } = {}) {
   const opt = { method: method ?? (body !== undefined ? "POST" : "GET"), headers: {} };
   if (body !== undefined) {
     if (raw) opt.body = body;
-    else { opt.body = JSON.stringify(body); opt.headers["content-type"] = "application/json"; }
+    else { opt.body = JSON.stringify(body, (_, v) => (typeof v === "string" ? wellFormed(v) : v)); opt.headers["content-type"] = "application/json"; }
   }
   const r = await fetch(path, opt);
   const v = await r.json().catch(() => ({}));
@@ -40,7 +40,11 @@ async function api(path, { method, body, raw } = {}) {
 /** The shell's toast (commons/ui/shell.js). */
 const toast = (msg, err = false) => LoreShell.toast(msg, { err });
 const fail = (e) => toast(e.message ?? String(e), true);
-const norm = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+/** A string without half of a surrogate pair. The letters of an equation (𝑤, 𝑦 …) are two code
+ *  units each; a slice of the page's text by offset can cut one in half, and a request carrying
+ *  that half is refused whole by the server (400): highlighting an equation failed. */
+const wellFormed = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
+const norm = (s) => wellFormed(s ?? "").replace(/\s+/g, " ").trim();
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const STATE_LABEL = { learning: "學習中", known: "記得", stale: "學習中", none: "學習中", new: "沒卡" };
 const NOUN_STATE = { known: "記得", learning: "學習中", stale: "學習中", none: "學習中", new: "沒卡" };

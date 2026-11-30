@@ -32,6 +32,10 @@ window.LoreSelection = (() => {
   let hushUntil = 0;        // an undo / redo just ran: what it selects is the new baseline, not a selection
   const toast = (msg, err) => (window.LoreShell?.toast ? LoreShell.toast(msg, { err }) : console.warn(msg));
 
+  // text cut by offset can end on half of a two-unit character (an equation's letters): a server
+  // refuses the whole request for it, so such halves are left out of what is sent
+  const wellFormed = (_, v) => (typeof v === "string" ? v.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "") : v);
+
   function stop() {
     if (cur) clearTimeout(cur.timer);
     cur = null;
@@ -85,7 +89,7 @@ window.LoreSelection = (() => {
     stop();
     let r;
     try {
-      r = await fetch("/api/lore/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...p, launch }) });
+      r = await fetch("/api/lore/selection", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...p, launch }, wellFormed) });
     } catch (e) {
       if (my === token) last = "";   // the server restarts: try again next time
       throw e;
