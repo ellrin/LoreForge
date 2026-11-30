@@ -1051,7 +1051,20 @@
     return shell;
   }
 
-  window.LoreShell = { mount, place, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys };
+  // ── the app in front, told to L-Echo (lore_shell::focus, docs/echo-focus.md) ──
+  // LoreShell.focus({
+  //   doc: () => ({ doc, title, state }),      // the open document and where he is in it ("" = none); optional
+  //   acts: { page: () => {…} },               // a Mode function L-Echo asked the page to start; optional
+  //   onTurn: () => {…},                       // the window is in front again: L-Echo may have added turns; optional
+  // });
+  // LoreShell.focus.now();                     // the document or the place in it changed: tell L-Echo now
+  // mount() starts it for every app but L-Echo itself; an app that never calls focus() only says it is in front.
+  // STUB (frozen seam): the package "shell focus reporter" writes it.
+  const FOCUS = { opts: null };
+  function focus(opts) { FOCUS.opts = opts || null; }
+  focus.now = () => {};
+
+  window.LoreShell = { mount, place, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys, focus };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireTips); else wireTips();
 })();
 

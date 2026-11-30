@@ -37,6 +37,7 @@
 //! | GET | /api/notation/global | the global 對照表 (`shared/notation.json`; empty when missing) |
 //! | GET | /icons.js, /base.css, /shell.js, /makedeck.js, /makebook.js, /polish.js | the shared shell (`lore_shell::FILES`); /notation-panel.js the shared 對照表 component |
 //! | POST/GET | /api/lore/selection…, /api/lore/selected | selected text handed to L-Echo (`lore_shell::selection`, `/selection.js`); the page sends `readonly: true` and refuses every rewrite |
+//! | POST/GET | /api/lore/focus…, /api/lore/{brief,turn,act} | the paper in front and L-Reader's functions through L-Echo (`lore_shell::focus`, [`echo`]): L-Echo makes the model call, a finished turn is kept in the paper's `chat.json` |
 //! | GET | /api/kb/status | is the KB server up, member, spaces |
 //! | POST | /api/kb/open | start the L-Brain app (macOS, local KB only; never when isolated) |
 //! | POST | /api/kb/cards | `{sha, page, title, summary, initial_state, kind?, context?, space?, web_sources?}` → the card through lore-cards (L-Brain's API, else its folder) |
@@ -50,6 +51,7 @@
 //! | POST | /api/print | `{sha}` → `{native}`: the desktop app opens its print dialog |
 //! | POST | /api/print/ready?id= | print.html is rendered (desktop: show the dialog) |
 
+pub mod echo;
 pub mod kb;
 pub mod llm;
 pub mod reading;
@@ -319,7 +321,12 @@ pub fn router(shared: Shared) -> Router {
     if shared.isolated {
         sel = sel.with_echo(Arc::new(|_| Err("L-Echo 沒有開".to_string())));
     }
-    routes().merge(plot_routes(&shared)).merge(lore_engines::router(engines(&shared))).merge(lore_shell::selection::router(sel)).with_state(shared).fallback_service(web)
+    // the app in front and its functions through L-Echo (echo.rs); an isolated server never looks for L-Echo
+    let mut focus = lore_shell::focus::Focus::new("lr", "L-Reader").with_host(echo::ReaderHost::new(shared.clone()));
+    if shared.isolated {
+        focus = focus.with_echo(Arc::new(|| None));
+    }
+    routes().merge(plot_routes(&shared)).merge(lore_engines::router(engines(&shared))).merge(lore_shell::selection::router(sel)).merge(lore_shell::focus::router(focus)).with_state(shared).fallback_service(web)
 }
 
 /// The shell's 模型 tab (`GET/PUT /api/engines`) and `POST /api/links/open`, shared by every

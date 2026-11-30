@@ -66,6 +66,18 @@ pub struct ChatBody {
     /// Text selected in another app that this turn is about.
     #[serde(default)]
     pub selection: Option<Selection>,
+    /// The turn belongs to a function of the app in front ([`crate::focus`]): the app's brief
+    /// replaces the selection block, the brevity rule and the page's own transcript.
+    #[serde(default)]
+    pub app: Option<AppTurn>,
+}
+
+/// A turn for the app in front (`lore_shell::focus`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AppTurn {
+    /// The function's id in the app's report.
+    #[serde(default)]
+    pub function: String,
 }
 
 /// The selection a turn is about (翻譯／解釋／問他 on selected text).
