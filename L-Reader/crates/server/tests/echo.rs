@@ -89,14 +89,14 @@ async fn functions_for_a_known_paper_and_none_otherwise() {
     let e = env(false).await;
     let f = e.host.functions(&e.sha, &json!({ "page": 1 }));
     let ids: Vec<&str> = f.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(ids, ["ask", "translate", "explain", "summary"]);
+    assert_eq!(ids, ["ask", "translate", "explain", "summary", "note"]);
     let labels: Vec<&str> = f.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(labels, ["問問題", "翻譯", "解釋", "摘要"]);
+    assert_eq!(labels, ["問問題", "翻譯", "解釋", "摘要", "做註記"]);
     let icons: Vec<&str> = f.iter().map(|f| f.icon.as_str()).collect();
-    assert_eq!(icons, ["chat", "languages", "spark", "listUl"]);
+    assert_eq!(icons, ["chat", "languages", "spark", "listUl", "pen"]);
     assert!(f.iter().all(|f| f.kind == Kind::Talk));
-    assert_eq!(f.iter().map(|f| f.needs).collect::<Vec<_>>(), [Needs::Doc, Needs::Doc, Needs::Doc, Needs::Doc]);
-    assert_eq!(f.iter().map(|f| f.typed).collect::<Vec<_>>(), [true, false, false, false]);
+    assert_eq!(f.iter().map(|f| f.needs).collect::<Vec<_>>(), [Needs::Doc; 5]);
+    assert_eq!(f.iter().map(|f| f.typed).collect::<Vec<_>>(), [true, false, false, false, false]);
     assert!(e.host.functions("", &Value::Null).is_empty());
     assert!(e.host.functions("not-a-sha", &Value::Null).is_empty());
     assert!(e.host.functions(&"a".repeat(64), &Value::Null).is_empty(), "a valid sha without metadata");
@@ -322,4 +322,147 @@ async fn a_blank_answer_is_refused() {
     let done = TurnDone { function: "ask".into(), doc: e.sha.clone(), record: Value::Null, question: "q".into(), answer: "  ".into(), engine: "m".into() };
     assert_eq!(e.host.turn(done).await.unwrap_err(), (400, "沒有回答".to_string()));
     assert!(e.shared.papers.chat(&e.sha).unwrap().is_empty());
+}
+
+fn msg(role: &str, kind: &str, text: &str, att: &[&str], para: Option<&str>) -> lr_core::papers::ChatMessage {
+    lr_core::papers::ChatMessage {
+        kind: Some(kind.into()),
+        role: role.into(),
+        text: text.into(),
+        attachments: att.iter().map(|t| lr_core::papers::Attachment { text: (*t).into(), page: 1, context: String::new() }).collect(),
+        at: "t".into(),
+        engine: None,
+        paragraph: para.map(String::from),
+        chip: None,
+        context: None,
+    }
+}
+
+fn exchange(e: &Env, kind: &str, q: &str, a: &str, att: &[&str], para: Option<&str>) {
+    e.shared.papers.push_chat(&e.sha, &[msg("user", kind, q, att, para), msg("assistant", kind, a, &[], para)]).unwrap();
+}
+
+#[tokio::test]
+async fn note_is_offered_after_summary() {
+    let e = env(false).await;
+    let f = e.host.functions(&e.sha, &json!({}));
+    let n = f.last().unwrap();
+    assert_eq!(f[f.len() - 2].id, "summary");
+    assert_eq!((n.id.as_str(), n.label.as_str(), n.icon.as_str(), n.kind, n.needs, n.typed), ("note", "做註記", "pen", Kind::Talk, Needs::Doc, false));
+}
+
+#[tokio::test]
+async fn note_brief_is_a_draft_with_the_passages_discussion() {
+    let e = env(false).await;
+    exchange(&e, "ask", "第一問", "第一答", &["boundary  loss"], None);
+    exchange(&e, "ask", "別的問題", "別的答", &["something else"], None);
+    exchange(&e, "translate", "翻譯成繁體中文", "邊界損失", &["boundary loss"], None);
+    exchange(&e, "explain", "第二問", &"長".repeat(700), &["boundary loss"], None);
+    let anchor = json!({ "page": 3, "quote": { "exact": "boundary loss", "prefix": "the ", "suffix": " is" }, "rects": [[0.1, 0.2, 0.3, 0.25]] });
+    let sel = picked("boundary loss", "第 3 頁", "");
+    let b = e.host.brief(req(&e, "note", json!({ "page": 3, "anchor": anchor }), Some(sel), "")).await.unwrap();
+    assert!(b.draft && !b.persona && b.history.is_empty());
+    assert!(b.rules.starts_with("把附上的討論整理成作者自己看的一則註記"));
+    assert_eq!(b.message, "整理成註記");
+    assert!(b.context.contains("〔選取的文字，p. 3〕「boundary loss」"));
+    let talk = &b.context[b.context.find("〔針對這段問過的〕").unwrap()..];
+    assert!(talk.contains("問：第一問\n答：第一答") && talk.contains("問：第二問"));
+    assert!(talk.find("第一問").unwrap() < talk.find("第二問").unwrap());
+    assert!(!talk.contains("別的") && !talk.contains("邊界損失"));
+    assert_eq!(talk.matches('長').count(), 600);
+    assert_eq!(b.record["kind"], "note");
+    assert_eq!(b.record["page"], 3);
+    assert!(b.record["paragraph"].is_null());
+    assert_eq!(b.record["quote"], "boundary loss");
+    assert_eq!(b.record["anchor"]["rects"], json!([[0.1, 0.2, 0.3, 0.25]]));
+    assert_eq!(b.record["attachments"][0]["text"], "boundary loss");
+    // his own instruction is the message; no discussion = no block
+    let b = e.host.brief(req(&e, "note", json!({ "page": 3 }), Some(picked("unrelated", "第 3 頁", "")), "寫短一點")).await.unwrap();
+    assert_eq!(b.message, "寫短一點");
+    assert!(!b.context.contains("〔針對這段問過的〕"));
+}
+
+#[tokio::test]
+async fn note_brief_without_a_passage_is_refused() {
+    let e = env(true).await;
+    let r = e.host.brief(req(&e, "note", json!({ "page": 1 }), None, "")).await.unwrap_err();
+    assert_eq!(r, (400, "先選一段文字或一個段落".to_string()));
+    let r = e.host.brief(req(&e, "note", json!({ "page": 1, "paragraph": "nope" }), None, "")).await.unwrap_err();
+    assert_eq!(r.0, 400);
+}
+
+#[tokio::test]
+async fn note_brief_uses_the_paragraph_without_a_selection() {
+    let e = env(true).await;
+    let (pid, page, text) = first_paragraph(&e);
+    exchange(&e, "ask", "這段在說什麼", "它在說…", &[], Some(&pid));
+    exchange(&e, "ask", "另一段", "另一答", &[], Some("other"));
+    let anchor = json!({ "page": page, "quote": { "exact": "stale", "prefix": "", "suffix": "" }, "rects": [[0, 0, 1, 1]] });
+    let b = e.host.brief(req(&e, "note", json!({ "page": page, "paragraph": pid, "anchor": anchor }), None, "")).await.unwrap();
+    assert!(b.context.contains(&format!("〔段落，p.{page}〕{text}")));
+    assert!(b.context.contains("問：這段在說什麼\n答：它在說…") && !b.context.contains("另一"));
+    assert_eq!(b.record["paragraph"], pid);
+    assert!(b.record["anchor"].is_null(), "no selection, no anchor");
+    assert!(b.draft);
+}
+
+#[tokio::test]
+async fn a_confirmed_note_becomes_an_annotation_on_the_selection() {
+    let e = env(false).await;
+    let before = e.shared.papers.annotations(&e.sha).unwrap().len();
+    let anchor = json!({ "page": 3, "quote": { "exact": "boundary loss", "prefix": "the ", "suffix": " is" }, "rects": [[0.1, 0.2, 0.3, 0.25], [0.1, 0.26, 0.2, 0.3]] });
+    let b = e.host.brief(req(&e, "note", json!({ "page": 3, "anchor": anchor }), Some(picked("boundary loss", "第 3 頁", "")), "")).await.unwrap();
+    let done = TurnDone { function: "note".into(), doc: e.sha.clone(), record: b.record, question: b.message, answer: "  重點：邊界。\n待查：定義  ".into(), engine: "Neon".into() };
+    e.host.turn(done).await.unwrap();
+    let list = e.shared.papers.annotations(&e.sha).unwrap();
+    assert_eq!(list.len(), before + 1);
+    let a = list.last().unwrap();
+    assert_eq!((a.kind.as_str(), a.color.as_str(), a.page), ("note", "blue", 3));
+    assert_eq!(a.note, "重點：邊界。\n待查：定義");
+    assert_eq!((a.quote.exact.as_str(), a.quote.prefix.as_str(), a.quote.suffix.as_str()), ("boundary loss", "the ", " is"));
+    assert_eq!(a.rects, vec![[0.1, 0.2, 0.3, 0.25], [0.1, 0.26, 0.2, 0.3]]);
+    assert_eq!(a.extra["via"], "loreecho");
+    assert!(a.extra.get("paragraph").is_none());
+    let chat = e.shared.papers.chat(&e.sha).unwrap();
+    assert_eq!(chat.len(), 2);
+    assert_eq!(chat[0].kind.as_deref(), Some("note"));
+    assert_eq!(chat[0].text, "整理成註記");
+    assert_eq!((chat[1].kind.as_deref(), chat[1].text.as_str()), (Some("note"), "  重點：邊界。\n待查：定義  "));
+}
+
+#[tokio::test]
+async fn a_note_without_an_anchor_is_anchored_by_quote_and_paragraph() {
+    let e = env(true).await;
+    let (pid, page, _) = first_paragraph(&e);
+    let b = e.host.brief(req(&e, "note", json!({ "page": page, "paragraph": pid }), None, "")).await.unwrap();
+    let done = TurnDone { function: "note".into(), doc: e.sha.clone(), record: b.record.clone(), question: b.message, answer: "一則註記".into(), engine: "Neon".into() };
+    e.host.turn(done).await.unwrap();
+    let a = e.shared.papers.annotations(&e.sha).unwrap().pop().unwrap();
+    assert_eq!(a.quote.exact, b.record["quote"].as_str().unwrap());
+    assert!(!a.quote.exact.is_empty() && a.quote.exact.chars().count() <= 160);
+    assert_eq!(a.extra["paragraph"], pid);
+    assert_eq!(a.page, page);
+    // the paragraph's box, page fractions
+    assert!(a.rects.len() <= 1 && a.rects.iter().all(|r| r.iter().all(|x| (0.0..=1.0).contains(x)) && r[0] <= r[2] && r[1] <= r[3]));
+    // a selection with no anchor is anchored by its quote alone
+    let b = e.host.brief(req(&e, "note", json!({ "page": 3 }), Some(picked("some words here", "第 3 頁", "")), "")).await.unwrap();
+    assert!(b.record["anchor"].is_null());
+    let done = TurnDone { function: "note".into(), doc: e.sha.clone(), record: b.record, question: b.message, answer: "n".into(), engine: "Neon".into() };
+    e.host.turn(done).await.unwrap();
+    let a = e.shared.papers.annotations(&e.sha).unwrap().pop().unwrap();
+    assert_eq!((a.quote.exact.as_str(), a.page), ("some words here", 3));
+    assert!(a.rects.is_empty() && a.extra.get("paragraph").is_none());
+}
+
+#[tokio::test]
+async fn an_anchor_for_other_text_is_not_used() {
+    let e = env(false).await;
+    let anchor = json!({ "page": 2, "quote": { "exact": "other text", "prefix": "", "suffix": "" }, "rects": [[0.1, 0.1, 0.2, 0.2]] });
+    let b = e.host.brief(req(&e, "note", json!({ "page": 2, "anchor": anchor }), Some(picked("my selection", "第 2 頁", "")), "")).await.unwrap();
+    assert!(b.record["anchor"].is_null());
+    let done = TurnDone { function: "note".into(), doc: e.sha.clone(), record: b.record, question: b.message, answer: "n".into(), engine: "Neon".into() };
+    e.host.turn(done).await.unwrap();
+    let a = e.shared.papers.annotations(&e.sha).unwrap().pop().unwrap();
+    assert_eq!(a.quote.exact, "my selection");
+    assert!(a.rects.is_empty());
 }

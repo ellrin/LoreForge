@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use lore_shell::focus::{Brief, BriefRequest, Function, Fut, Host, Kind, MAX_HISTORY, Needs, Picked, Refusal, Turn, TurnDone};
-use lr_core::papers::{Attachment, ChatMessage};
+use lr_core::papers::{Annotation, Attachment, ChatMessage, TextQuote};
 use serde_json::{Value, json};
 
 use crate::{AppState, Shared, reading, with_attachments};
@@ -21,6 +21,13 @@ const PAGE_CUT: usize = 6000;
 const ASK_EXTRA: &str = "用完整的句子回答，不要 Markdown 標題或列點；長度以把問題講清楚為準。";
 const TRANSLATE_DIRECTED: &str = "依照要求的語言翻譯選取的文字，保持原意，術語保留原文；只輸出譯文，不要加前言。";
 const EXPLAIN_RULES: &str = "解釋附上的詞或段落在這裡的意思，用作者已掌握的詞來說，3 到 6 句，不要 Markdown。";
+const NOTE_RULES: &str = "把附上的討論整理成作者自己看的一則註記，貼在這段文字上。用台灣繁體中文，術語保留英文。2 到 5 行短句：這段的重點、我原本卡住或懷疑的地方、討論後的結論；還沒解決的寫成一行「待查：…」。只根據附上的內容，不要加前言，不要 Markdown。";
+/// Longest answer of an earlier exchange in a note's context (characters).
+const NOTE_ANSWER_CUT: usize = 600;
+/// Most earlier exchanges in a note's context.
+const NOTE_EXCHANGES: usize = 6;
+/// Most rects of an anchor kept.
+const ANCHOR_RECTS: usize = 12;
 const SUMMARY_RULES: &str = "用台灣繁體中文摘要附上的內容，術語保留英文。先用一句話說它的主張，再用 2 到 4 句說它怎麼支持這個主張。只根據附上的內容，不要加前言，不要 Markdown。";
 
 /// L-Reader as a [`Host`].
@@ -85,6 +92,63 @@ async fn material(s: &AppState, sha: &str, picked: Option<&Picked>, pid: Option<
         return Err(unread());
     }
     Ok((format!("〔第 {page} 頁〕{}\n", text.chars().take(PAGE_CUT).collect::<String>()), None))
+}
+
+/// Whitespace folded to single spaces.
+fn fold(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The page's anchor `{page, quote: {exact, prefix, suffix}, rects}` of the last selection,
+/// when its quote is the selected text; at most 12 valid rects.
+fn anchor_for(state: &Value, selected: &str) -> Option<Value> {
+    let a = state.get("anchor")?;
+    let quote = a.get("quote")?;
+    let exact = quote.get("exact")?.as_str()?;
+    if fold(exact) != fold(selected) {
+        return None;
+    }
+    let rects: Vec<Value> = a
+        .get("rects")
+        .and_then(Value::as_array)
+        .map(|rs| {
+            rs.iter()
+                .filter(|r| r.as_array().is_some_and(|r| r.len() == 4 && r.iter().all(|x| x.as_f64().is_some())))
+                .take(ANCHOR_RECTS)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "page": a.get("page").and_then(Value::as_u64),
+        "quote": { "exact": exact, "prefix": quote.get("prefix").and_then(Value::as_str).unwrap_or(""), "suffix": quote.get("suffix").and_then(Value::as_str).unwrap_or("") },
+        "rects": rects,
+    }))
+}
+
+/// The `〔針對這段問過的〕` block: the last exchanges of the chat about this passage (a selection's
+/// text equals an attachment's, or the paragraph's id equals the exchange's); translations left out.
+fn discussion(messages: &[ChatMessage], selected: Option<&str>, pid: Option<&str>) -> String {
+    let want = selected.map(fold);
+    let mut found: Vec<String> = Vec::new();
+    for pair in messages.windows(2) {
+        let (q, a) = (&pair[0], &pair[1]);
+        if q.role != "user" || a.role != "assistant" || q.kind.as_deref() == Some("translate") {
+            continue;
+        }
+        let about = match &want {
+            Some(w) => q.attachments.iter().any(|t| fold(&t.text) == *w),
+            None => pid.is_some() && q.paragraph.as_deref() == pid,
+        };
+        if about {
+            found.push(format!("問：{}\n答：{}\n", q.text.trim(), a.text.trim().chars().take(NOTE_ANSWER_CUT).collect::<String>()));
+        }
+    }
+    if found.is_empty() {
+        return String::new();
+    }
+    let from = found.len().saturating_sub(NOTE_EXCHANGES);
+    format!("〔針對這段問過的〕\n{}", found[from..].join("\n"))
 }
 
 async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
@@ -185,8 +249,82 @@ async fn brief_of(s: &AppState, req: BriefRequest) -> Result<Brief, Refusal> {
                 draft: false, record: record("summary", &atts, para.as_deref(), None),
             })
         }
+        "note" => {
+            let refuse = || (400u16, "先選一段文字或一個段落".to_string());
+            let (block, para, passage) = match picked {
+                Some(p) => (selection_block(p, page), None, p.text.clone()),
+                None => {
+                    let pid = pid.ok_or_else(refuse)?;
+                    let ps = match reading::paras_of(s, sha) {
+                        Some(ps) => ps,
+                        None => reading::build_paragraphs(s, sha).await.map_err(|_| refuse())?,
+                    };
+                    let p = ps.iter().find(|p| p.id == pid).ok_or_else(refuse)?;
+                    (format!("〔段落，p.{}〕{}\n", p.page(), p.text), Some(p.id.clone()), p.text.clone())
+                }
+            };
+            let messages = s.papers.chat(sha).map_err(|e| (500, e.to_string()))?;
+            let talk = discussion(&messages, picked.map(|p| p.text.as_str()), para.as_deref());
+            let anchor = picked.and_then(|p| anchor_for(&req.state, &p.text));
+            let quote: String = fold(&passage).chars().take(160).collect();
+            let mut rec = record("note", &atts, para.as_deref(), None);
+            rec["page"] = json!(page);
+            rec["anchor"] = anchor.unwrap_or(Value::Null);
+            rec["quote"] = json!(quote);
+            Ok(Brief {
+                rules: NOTE_RULES.into(),
+                context: format!("{header}{block}{talk}"),
+                message: question_or(&req.question, "整理成註記"),
+                history: vec![],
+                persona: false,
+                draft: true,
+                record: rec,
+            })
+        }
         _ => Err((404, "沒有這個功能".into())),
     }
+}
+
+/// The annotation a confirmed note becomes: on the anchor's text and rects when there is an
+/// anchor, else on the quote with the paragraph's box (page fractions, top-left origin, the
+/// same form as an annotation's rects; the union of its ranges on the note's page).
+fn note_annotation(s: &AppState, sha: &str, rec: &serde_json::Map<String, Value>, text: &str) -> Annotation {
+    let anchor = rec.get("anchor").filter(|a| a.is_object());
+    let page = rec.get("page").and_then(Value::as_u64).map(|n| n as u32).filter(|n| *n >= 1).unwrap_or(1);
+    let paragraph = rec.get("paragraph").and_then(Value::as_str).map(String::from);
+    let mut rects: Vec<[f64; 4]> = Vec::new();
+    let quote = match anchor {
+        Some(a) => {
+            let q = &a["quote"];
+            for r in a["rects"].as_array().into_iter().flatten().take(ANCHOR_RECTS) {
+                let v: Vec<f64> = r.as_array().map(|r| r.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                if v.len() == 4 {
+                    rects.push([v[0], v[1], v[2], v[3]]);
+                }
+            }
+            TextQuote { exact: q["exact"].as_str().unwrap_or("").into(), prefix: q["prefix"].as_str().unwrap_or("").into(), suffix: q["suffix"].as_str().unwrap_or("").into() }
+        }
+        None => {
+            if let Some(p) = paragraph.as_deref().and_then(|id| reading::paras_of(s, sha).and_then(|ps| ps.iter().find(|p| p.id == id).cloned())) {
+                let mut u: Option<[f64; 4]> = None;
+                for r in p.ranges.iter().filter(|r| r.page == page && r.bbox.iter().any(|x| *x > 0.0)) {
+                    let b = r.bbox.map(f64::from);
+                    u = Some(match u {
+                        Some(u) => [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])],
+                        None => b,
+                    });
+                }
+                rects.extend(u);
+            }
+            TextQuote { exact: rec.get("quote").and_then(Value::as_str).unwrap_or("").into(), prefix: String::new(), suffix: String::new() }
+        }
+    };
+    let mut extra = serde_json::Map::new();
+    if let Some(p) = paragraph {
+        extra.insert("paragraph".into(), json!(p));
+    }
+    extra.insert("via".into(), json!("loreecho"));
+    Annotation { id: String::new(), page, kind: "note".into(), color: "blue".into(), quote, rects, note: text.trim().into(), created_at: String::new(), updated_at: String::new(), extra }
 }
 
 /// Keep the user's turn and the reply in the paper's `chat.json`; no model is called.
@@ -203,8 +341,12 @@ async fn turn_of(s: &AppState, done: TurnDone) -> Result<(), Refusal> {
     let context = rec.get("context").and_then(Value::as_str).map(String::from);
     let kind = rec.get("kind").and_then(Value::as_str).map(String::from);
     let user = ChatMessage { kind: kind.clone(), role: "user".into(), text: done.question, attachments, at: lr_core::now(), engine: None, paragraph: paragraph.clone(), chip: None, context };
+    let note = (kind.as_deref() == Some("note")).then(|| note_annotation(s, &done.doc, &rec, &done.answer));
     let reply = ChatMessage { kind, role: "assistant".into(), text: done.answer, attachments: vec![], at: lr_core::now(), engine: Some(done.engine), paragraph, chip: None, context: None };
     let _g = s.write.lock().unwrap();
+    if let Some(note) = note {
+        s.papers.add_annotation(&done.doc, note).map_err(|e| (400, e.to_string()))?;
+    }
     s.papers.push_chat(&done.doc, &[user, reply]).map_err(|e| (500, e.to_string()))
 }
 
@@ -218,6 +360,7 @@ impl Host for ReaderHost {
             function("translate", "翻譯", "languages", Needs::Doc, false),
             function("explain", "解釋", "spark", Needs::Doc, false),
             function("summary", "摘要", "listUl", Needs::Doc, false),
+            function("note", "做註記", "pen", Needs::Doc, false),
         ]
     }
 
