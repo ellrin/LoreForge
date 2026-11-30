@@ -9,3 +9,7 @@ target/
 /.claude/worktrees/
 # The voice helper copied by an app's apps/desktop/build.rs
 /*/apps/desktop/bin/
+# The Word mode editor, fetched by L-Paper/scripts/fetch-docx-engine.sh (AGPL, not kept here)
+/L-Paper/ui/vendor/docx-engine/
+# Shared target folder of the Word-mode agent worktrees
+/L-Paper/target-wt/

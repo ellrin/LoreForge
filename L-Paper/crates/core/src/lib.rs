@@ -12,6 +12,7 @@ pub mod book; // 寫書
 pub mod check;
 pub mod compose;
 pub mod decompose;
+pub mod docx; // Word 模式: .docx edited where it is (docs/word-mode.md)
 pub mod draft;
 pub mod front;
 pub mod journal;

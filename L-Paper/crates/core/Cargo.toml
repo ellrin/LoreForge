@@ -11,6 +11,10 @@ csv.workspace = true
 thiserror.workspace = true
 lore-notation.workspace = true
 lore-notes.workspace = true
+# Word 模式 (src/docx): reading and writing .docx packages
+lore-ooxml.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

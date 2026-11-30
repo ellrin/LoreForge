@@ -2366,6 +2366,7 @@ dependencies = [
  "base64 0.22.1",
  "lore-canvas",
  "lore-home",
+ "lore-icons",
  "lore-llm",
  "lore-math",
  "lore-notation",
@@ -2403,6 +2404,15 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "lore-icons"
+version = "0.1.0"
+dependencies = [
+ "lore-canvas",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2568,6 +2578,7 @@ name = "lore-shell"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "lore-home",
  "serde",
  "serde_json",
@@ -3144,11 +3155,14 @@ dependencies = [
  "csv",
  "lore-notation",
  "lore-notes",
+ "lore-ooxml",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "toml 0.8.23",
+ "zip",
 ]
 
 [[package]]
