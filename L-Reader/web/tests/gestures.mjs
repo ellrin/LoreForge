@@ -28,6 +28,17 @@ const sw = await ev(`(() => { const b = document.querySelector("#selBar .sw"); c
 await mouse("mousePressed", sw.x, sw.y); await mouse("mouseReleased", sw.x, sw.y);
 await sleep(700);
 out.highlightsAfterOneClick = await ev(`document.querySelectorAll("#pages .hl").length`);
+// a click on the highlight (nothing selected) shows its card: the paper's words and 加註記 · 移除
+{
+  const hb = await ev(`(() => { const r = document.querySelector("#pages .hl").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await ev(`getSelection().removeAllRanges()`);
+  await mouse("mousePressed", hb.x, hb.y); await mouse("mouseReleased", hb.x, hb.y);
+  await sleep(400);
+  out.clickOnHighlight = await ev(`(() => { const p = document.querySelector("#pop"); return p.hidden ? "nothing" : [...p.querySelectorAll("button")].map((b) => b.textContent).join(" · "); })()`);
+  out.rowInList = await ev(`!!document.querySelector("#side .item.flash")`);
+  await mouse("mousePressed", 5, 300); await mouse("mouseReleased", 5, 300);   // elsewhere: the card closes
+  await sleep(200);
+}
 // the text on a highlight selected again: the bar offers 移除螢光, one click removes it; ⌘Z brings it back
 {
   await mouse("mousePressed", box.x + 4, box.y); await mouse("mouseMoved", box.x + box.w * 0.4, box.y); await mouse("mouseReleased", box.x + box.w * 0.4, box.y);

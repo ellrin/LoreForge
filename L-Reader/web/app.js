@@ -1649,8 +1649,32 @@ function markUnderHl(p) {
   });
 }
 
+/** A click on a highlight or a note: its note in a small card (with 改 and 移除), and its row in
+ *  02 註記 brought into sight. */
+function showNoteOf(a, e) {
+  const edit = h("button", { type: "button", class: "btn small", onclick: () => { hidePop(); editNote(a); } }, h("span", { "data-icon": "pen" }), a.note ? "改註記" : "加註記");
+  const rm = h("button", { type: "button", class: "btn small", onclick: () => { hidePop(); delAnnotation(a); } }, h("span", { "data-icon": "trash" }), "移除");
+  $("#pop").classList.remove("hover-pop");
+  showPop({ left: e.clientX - 20, top: e.clientY - 8, bottom: e.clientY + 8 },
+    a.quote?.exact ? h("div", { class: "quote-box" }, a.quote.exact.length > 140 ? `${a.quote.exact.slice(0, 140)}…` : a.quote.exact) : null,
+    a.note ? h("div", { class: "note-text" }, a.note) : null,
+    h("div", { class: "actions" }, edit, rm));
+  setTab("notes");
+  setTimeout(() => {
+    const row = document.querySelector(`#side .item[data-a="${a.id}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+    row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash");
+  }, 60);
+}
+
 async function onPageClick(e) {
   const mk = e.target.closest?.(".mk[data-t]");
+  if (!mk && getSelection().isCollapsed && e.target.closest?.(".page") && !e.target.closest?.(".tn")) {
+    const a = hlAt(e);
+    if (a) showNoteOf(a, e);
+    return;
+  }
   if (!mk || !getSelection().isCollapsed) return;
   const p = S.pages[+mk.closest(".page").dataset.i];
   const t = mk.dataset.t;
@@ -2504,7 +2528,7 @@ function renderSide(which) {
 function notesPane() {
   if (!S.annotations.length) return [h("p", { class: "empty" }, "選取文字後按 1–4（螢光）或 N（註記）；在頁面上點兩下加文字")];
   const sorted = [...S.annotations].sort((a, b) => a.page - b.page || (a.rects?.[0]?.[1] ?? 0) - (b.rects?.[0]?.[1] ?? 0));
-  return [h("ul", { class: "items" }, sorted.map((a) => a.kind === "text" && window.LRNotes ? window.LRNotes.item(a) : h("li", { class: "item", onclick: (e) => { if (!e.target.closest("button")) jumpTo(a.page, a.id); } },
+  return [h("ul", { class: "items" }, sorted.map((a) => a.kind === "text" && window.LRNotes ? window.LRNotes.item(a) : h("li", { class: "item", "data-a": a.id, onclick: (e) => { if (!e.target.closest("button")) jumpTo(a.page, a.id); } },
     h("span", { class: `dot c-${a.color}` }),
     h("span", { class: "body" }, h("span", { class: "txt" }, a.quote?.exact || "（無文字）"), a.note ? h("span", { class: "note" }, a.note) : null, h("span", { class: "meta" }, `p.${a.page} · ${a.created_at.slice(5, 10)}`)),
     h("span", { class: "acts" },
