@@ -16,7 +16,11 @@
 
 use super::*;
 
+use std::sync::RwLock;
+use std::time::UNIX_EPOCH;
+
 use lore_flow::figure::FlowSpec;
+use lore_know::Sink;
 
 /// The model calls of the discussion and 助手, through this app's routing.
 struct FlowLlm(Arc<Llm>);
@@ -64,13 +68,147 @@ fn paper_notation(s: &Shared, name: &str) -> Option<lore_notation::Notation> {
     Some(crate::notation::load(&ws, &dir))
 }
 
-pub(crate) fn routes(state: &Shared) -> Router<Shared> {
-    let home = loreforge_home();
-    let s = state.clone();
-    let mut flow = lore_flow::web::Flow::new(home.clone()).with_llm(Arc::new(FlowLlm(state.llm.clone()))).with_notation(Arc::new(move |doc: &str| paper_notation(&s, doc)));
+fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn hash_file_meta(mut h: u64, path: &Path) -> u64 {
+    if let Ok(m) = std::fs::metadata(path) {
+        h = fnv1a_bytes(h, b"1");
+        h = fnv1a_bytes(h, &m.len().to_le_bytes());
+        if let Ok(mt) = m.modified()
+            && let Ok(dur) = mt.duration_since(UNIX_EPOCH)
+        {
+            h = fnv1a_bytes(h, &dur.as_secs().to_le_bytes());
+            h = fnv1a_bytes(h, &dur.subsec_nanos().to_le_bytes());
+        }
+    } else {
+        h = fnv1a_bytes(h, b"0");
+    }
+    h
+}
+
+fn hash_dir_tree(mut h: u64, dir: &Path, depth: usize) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return fnv1a_bytes(h, b"-");
+    };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    entries.sort();
+    h = fnv1a_bytes(h, &(entries.len() as u64).to_le_bytes());
+    for p in entries {
+        if let Some(name) = p.file_name() {
+            h = fnv1a_bytes(h, name.to_string_lossy().as_bytes());
+            h = fnv1a_bytes(h, b"\0");
+        }
+        if depth > 0 && p.is_dir() {
+            h = hash_dir_tree(h, &p, depth - 1);
+        } else {
+            h = hash_file_meta(h, &p);
+        }
+    }
+    h
+}
+
+fn knowledge_fingerprint(hub_dir: Option<&Path>, flow_dirs: &[PathBuf]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    if let Some(hub) = hub_dir.filter(|d| d.is_dir()) {
+        h = fnv1a_bytes(h, b"hub:");
+        h = fnv1a_bytes(h, hub.to_string_lossy().as_bytes());
+        h = hash_file_meta(h, &hub.join("categories.json"));
+        if let Ok(rd) = std::fs::read_dir(hub.join("items")) {
+            let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for d in dirs {
+                if d.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".flowspecs")) {
+                    h = fnv1a_bytes(h, d.to_string_lossy().as_bytes());
+                    h = hash_dir_tree(h, &d, 0);
+                }
+            }
+        }
+        h = hash_dir_tree(h, &hub.join("meta").join("sc.flow"), 0);
+    } else {
+        h = fnv1a_bytes(h, b"nohub");
+    }
+    for dir in flow_dirs {
+        h = fnv1a_bytes(h, dir.to_string_lossy().as_bytes());
+        h = hash_dir_tree(h, &dir.join("modules"), 1);
+    }
+    h
+}
+
+fn load_knowledge(hub_dir: Option<&Path>, flow_dirs: &[PathBuf]) -> lore_flow::knowledge::Knowledge {
+    if let Some(hub) = hub_dir.filter(|d| d.is_dir())
+        && let Ok(reg) = lore_know::registry::Registry::load(&lore_know::reader::builtin_manifests(), hub)
+        && let Ok(mut store) = lore_know::store::Store::open(hub.to_path_buf(), reg)
+    {
+        let save_dir = flow_dirs.iter().find(|d| d.to_string_lossy().contains("SlideComposer")).or_else(|| flow_dirs.last()).cloned().unwrap_or_else(|| hub.join("flow"));
+        let cats: Vec<lore_know::Category> = store.registry().all().to_vec();
+        for c in &cats {
+            if c.format == lore_know::format::FIGURE && c.native.kind == "flow" {
+                store.add_adapter(&c.id, Box::new(lore_know::hub::FlowItems::new(&c.id, lore_know::Source::lore(&c.app), flow_dirs.to_vec(), save_dir.clone())));
+            }
+        }
+        let mut items = Vec::new();
+        for c in &cats {
+            if c.format == lore_know::format::FIGURE
+                && matches!(c.native.kind.as_str(), "" | "flow")
+                && let Ok(list) = store.list(&c.id)
+            {
+                items.extend(list);
+            }
+        }
+        return lore_know::flowknow::knowledge(&items);
+    }
+    let dirs: Vec<&Path> = flow_dirs.iter().map(PathBuf::as_path).collect();
+    let cat = lore_flow::figure::Catalogue::load_all(&dirs);
+    let items = lore_know::formats::figure::from_catalogue(&cat, "sc.flow", lore_know::Source::lore("sc"));
+    lore_know::flowknow::knowledge(&items)
+}
+
+fn knowledge_provider(home: lore_home::Home, flow_dirs: Vec<PathBuf>) -> Arc<dyn Fn() -> lore_flow::knowledge::Knowledge + Send + Sync> {
+    let hub_dir = lore_know::reader::hub_dir(&home);
+    let cache: Arc<RwLock<Option<(u64, lore_flow::knowledge::Knowledge)>>> = Arc::new(RwLock::new(None));
+    Arc::new(move || {
+        let fp = knowledge_fingerprint(hub_dir.as_deref(), &flow_dirs);
+        if let Ok(guard) = cache.read()
+            && let Some((cached_fp, k)) = guard.as_ref()
+            && *cached_fp == fp
+        {
+            return k.clone();
+        }
+        let k = load_knowledge(hub_dir.as_deref(), &flow_dirs);
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some((fp, k.clone()));
+        }
+        k
+    })
+}
+
+/// Build L-Paper's `lore-flow` configuration for a given `home`: shared flow dir, read-only
+/// SlideComposer flow fallback (`with_extra_dir`), PaperComposer's own flow dir, and mtime-cached
+/// L-Brain `Knowledge`.
+pub(crate) fn build_flow(home: lore_home::Home) -> lore_flow::web::Flow {
+    let mut flow = lore_flow::web::Flow::new(home.clone());
+    if let Some(slide_flow) = home.app_dir("SlideComposer").map(|d| d.join("flow")) {
+        flow = flow.with_extra_dir(slide_flow);
+    }
     if let Some(d) = home.app_dir("PaperComposer") {
         flow = flow.with_app_dir(d.join("flow"));
     }
+    let dirs = flow.flow_dirs();
+    flow.with_knowledge(knowledge_provider(home, dirs))
+}
+
+pub(crate) fn routes(state: &Shared) -> Router<Shared> {
+    let home = loreforge_home();
+    let s = state.clone();
+    let flow = build_flow(home)
+        .with_llm(Arc::new(FlowLlm(state.llm.clone())))
+        .with_notation(Arc::new(move |doc: &str| paper_notation(&s, doc)));
     Router::new()
         .route("/api/papers/{name}/flow", get(spec_get).post(save).layer(axum::extract::DefaultBodyLimit::max(60 * 1024 * 1024)))
         .route("/api/papers/{name}/flow/source", get(source))
@@ -233,10 +371,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// Templates, themes and drawings: the public ones, `private/shared/flow`, `private/PaperComposer/flow`.
+/// Templates, themes and drawings: the public ones, `private/shared/flow`, `private/SlideComposer/flow`, `private/PaperComposer/flow`.
 fn catalogue() -> lore_flow::figure::Catalogue {
     let home = loreforge_home();
-    let dirs: Vec<PathBuf> = home.shared_dir().map(|d| d.join("flow")).into_iter().chain(home.app_dir("PaperComposer").map(|d| d.join("flow"))).collect();
+    let dirs: Vec<PathBuf> = [home.shared_dir(), home.app_dir("SlideComposer"), home.app_dir("PaperComposer")]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("flow"))
+        .collect();
     lore_flow::figure::Catalogue::load_all(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>())
 }
 
@@ -384,5 +526,72 @@ mod tests {
         assert!(t.contains("small encoder"), "method section: {t}");
         assert!(!t.contains("Café"), "results are not the method: {t}");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn extra_dir_custom_module_renders_and_hub_knowledge_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = lore_home::Home::at(dir.path());
+        // Place a custom module in SlideComposer's flow/ folder (secondary extra_dir for L-Paper)
+        let mod_dir = home.app_dir("SlideComposer").unwrap().join("flow/modules/custom-chip");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(
+            mod_dir.join("default.json"),
+            r#"{
+              "kind": "custom-chip",
+              "style": "default",
+              "level": "module",
+              "description": "Custom shared sensor chip",
+              "tags": ["sensor", "感測"],
+              "w": 60,
+              "h": 30,
+              "objects": [
+                {
+                  "id": 0, "name": "body", "type": "shape",
+                  "frame": { "x": 0, "y": 0, "w": 762000, "h": 381000 },
+                  "geom": { "prst": "roundRect" },
+                  "fill": { "kind": "solid", "color": "E3F2FD" },
+                  "line": { "color": "1565C0", "width_pt": 1.0 },
+                  "text": { "insets": [0,0,0,0], "anchor": "ctr", "wrap": true, "paras": [
+                    { "align": "ctr", "runs": [{ "kind": "text", "text": "{{label}}", "look": { "font": "Arial", "size": 10, "color": "role:text" } }] }
+                  ] }
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        // Also seed a synthetic L-Brain hub flowspec so Knowledge loads both modules & examples
+        let hub_specs = home.app_dir("KnowledgeBase").unwrap().join("hub/items/sc.flowspecs");
+        std::fs::create_dir_all(&hub_specs).unwrap();
+        let mut ex_item = lore_know::Item::new("sc.flowspecs", lore_know::format::FIGURE, "Sensor pipeline", lore_know::Source::author());
+        ex_item.entity = true;
+        ex_item.level = lore_know::level::FIGURE.into();
+        ex_item.set("what", "spec").set("description", "Sensor chip to classifier").set(
+            "params",
+            serde_json::json!({ "lore_flow": 1, "dsl": "fig s\nc: custom-chip \"Sensor\"\nm: box \"Model\"\nc -> m\n" }),
+        );
+        std::fs::write(hub_specs.join("s1.json"), serde_json::to_vec_pretty(&ex_item).unwrap()).unwrap();
+
+        let flow = build_flow(home);
+        let cat = lore_flow::web::catalogue_json(&flow);
+        assert_eq!(cat["knowledge"], true);
+        assert!(cat["modules"].as_array().unwrap().iter().any(|m| m["kind"] == "custom-chip" && m["builtin"] == false));
+
+        // Preview a DSL using the custom module from SlideComposer's flow dir
+        let spec = FlowSpec {
+            lore_flow: 1,
+            dsl: "fig demo\nc: custom-chip \"IMU\"\nm: box \"Encoder\"\nc -> m\n".into(),
+            ..Default::default()
+        };
+        let prev = lore_flow::web::preview(&flow, &spec, "", 600.0);
+        assert!(prev["error"].is_null(), "custom module from extra_dir must render cleanly: {prev}");
+        assert!(prev["svg"].as_str().unwrap().contains("<svg"));
+        assert!(prev["quality"].is_object());
+
+        // Knowledge includes both the custom module and the L-Brain hub example
+        let k = flow.knowledge();
+        assert!(k.modules.iter().any(|m| m.kind == "custom-chip"), "{:?}", k.modules);
+        assert!(k.examples.iter().any(|e| e.title == "Sensor pipeline"), "{:?}", k.examples);
     }
 }

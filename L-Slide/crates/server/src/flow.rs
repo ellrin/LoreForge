@@ -9,13 +9,16 @@
 //! The spec rides on the group (`GroupObj::data`): in `deck.json`, and in the .pptx's editor-state
 //! part, so a figure still re-opens after the file is saved and opened again.
 
-use std::sync::Arc;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use lore_canvas::{Kind, Object, Op};
 use lore_flow::figure::{Catalogue, FlowSpec, as_picture, render};
 use lore_flow::layout::Rect;
+use lore_know::Sink;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -42,10 +45,135 @@ fn deck_notation(s: &Shared, name: &str) -> Option<lore_notation::Notation> {
     Some(lore_notation::Notation::effective(&glob, &doc))
 }
 
+fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn hash_file_meta(mut h: u64, path: &FsPath) -> u64 {
+    if let Ok(m) = std::fs::metadata(path) {
+        h = fnv1a_bytes(h, b"1");
+        h = fnv1a_bytes(h, &m.len().to_le_bytes());
+        if let Ok(mt) = m.modified()
+            && let Ok(dur) = mt.duration_since(UNIX_EPOCH)
+        {
+            h = fnv1a_bytes(h, &dur.as_secs().to_le_bytes());
+            h = fnv1a_bytes(h, &dur.subsec_nanos().to_le_bytes());
+        }
+    } else {
+        h = fnv1a_bytes(h, b"0");
+    }
+    h
+}
+
+fn hash_dir_tree(mut h: u64, dir: &FsPath, depth: usize) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return fnv1a_bytes(h, b"-");
+    };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    entries.sort();
+    h = fnv1a_bytes(h, &(entries.len() as u64).to_le_bytes());
+    for p in entries {
+        if let Some(name) = p.file_name() {
+            h = fnv1a_bytes(h, name.to_string_lossy().as_bytes());
+            h = fnv1a_bytes(h, b"\0");
+        }
+        if depth > 0 && p.is_dir() {
+            h = hash_dir_tree(h, &p, depth - 1);
+        } else {
+            h = hash_file_meta(h, &p);
+        }
+    }
+    h
+}
+
+fn knowledge_fingerprint(hub_dir: Option<&FsPath>, flow_dirs: &[PathBuf]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    if let Some(hub) = hub_dir.filter(|d| d.is_dir()) {
+        h = fnv1a_bytes(h, b"hub:");
+        h = fnv1a_bytes(h, hub.to_string_lossy().as_bytes());
+        h = hash_file_meta(h, &hub.join("categories.json"));
+        if let Ok(rd) = std::fs::read_dir(hub.join("items")) {
+            let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            dirs.sort();
+            for d in dirs {
+                if d.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".flowspecs")) {
+                    h = fnv1a_bytes(h, d.to_string_lossy().as_bytes());
+                    h = hash_dir_tree(h, &d, 0);
+                }
+            }
+        }
+        h = hash_dir_tree(h, &hub.join("meta").join("sc.flow"), 0);
+    } else {
+        h = fnv1a_bytes(h, b"nohub");
+    }
+    for dir in flow_dirs {
+        h = fnv1a_bytes(h, dir.to_string_lossy().as_bytes());
+        h = hash_dir_tree(h, &dir.join("modules"), 1);
+    }
+    h
+}
+
+fn load_knowledge(hub_dir: Option<&FsPath>, flow_dirs: &[PathBuf]) -> lore_flow::knowledge::Knowledge {
+    if let Some(hub) = hub_dir.filter(|d| d.is_dir())
+        && let Ok(reg) = lore_know::registry::Registry::load(&lore_know::reader::builtin_manifests(), hub)
+        && let Ok(mut store) = lore_know::store::Store::open(hub.to_path_buf(), reg)
+    {
+        let save_dir = flow_dirs.last().cloned().unwrap_or_else(|| hub.join("flow"));
+        let cats: Vec<lore_know::Category> = store.registry().all().to_vec();
+        for c in &cats {
+            if c.format == lore_know::format::FIGURE && c.native.kind == "flow" {
+                store.add_adapter(&c.id, Box::new(lore_know::hub::FlowItems::new(&c.id, lore_know::Source::lore(&c.app), flow_dirs.to_vec(), save_dir.clone())));
+            }
+        }
+        let mut items = Vec::new();
+        for c in &cats {
+            if c.format == lore_know::format::FIGURE
+                && matches!(c.native.kind.as_str(), "" | "flow")
+                && let Ok(list) = store.list(&c.id)
+            {
+                items.extend(list);
+            }
+        }
+        return lore_know::flowknow::knowledge(&items);
+    }
+    let dirs: Vec<&FsPath> = flow_dirs.iter().map(PathBuf::as_path).collect();
+    let cat = Catalogue::load_all(&dirs);
+    let items = lore_know::formats::figure::from_catalogue(&cat, "sc.flow", lore_know::Source::lore("sc"));
+    lore_know::flowknow::knowledge(&items)
+}
+
+fn knowledge_provider(home: lore_home::Home, flow_dirs: Vec<PathBuf>) -> Arc<dyn Fn() -> lore_flow::knowledge::Knowledge + Send + Sync> {
+    let hub_dir = lore_know::reader::hub_dir(&home);
+    let cache: Arc<RwLock<Option<(u64, lore_flow::knowledge::Knowledge)>>> = Arc::new(RwLock::new(None));
+    Arc::new(move || {
+        let fp = knowledge_fingerprint(hub_dir.as_deref(), &flow_dirs);
+        if let Ok(guard) = cache.read()
+            && let Some((cached_fp, k)) = guard.as_ref()
+            && *cached_fp == fp
+        {
+            return k.clone();
+        }
+        let k = load_knowledge(hub_dir.as_deref(), &flow_dirs);
+        if let Ok(mut guard) = cache.write() {
+            *guard = Some((fp, k.clone()));
+        }
+        k
+    })
+}
+
 /// `/flow/*` (no app state needed).
 pub(crate) fn flow_router(shared: &Shared) -> axum::Router {
     let s = shared.clone();
-    let f = lore_flow::web::Flow::new(shared.home.clone()).with_app_dir(shared.ws.root.join("flow")).with_llm(Arc::new(FlowLlm(shared.clone()))).with_notation(Arc::new(move |doc: &str| deck_notation(&s, doc)));
+    let base = lore_flow::web::Flow::new(shared.home.clone())
+        .with_app_dir(shared.ws.root.join("flow"))
+        .with_llm(Arc::new(FlowLlm(shared.clone())))
+        .with_notation(Arc::new(move |doc: &str| deck_notation(&s, doc)));
+    let dirs = base.flow_dirs();
+    let f = base.with_knowledge(knowledge_provider(shared.home.clone(), dirs));
     lore_flow::web::router(f)
 }
 

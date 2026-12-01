@@ -1,5 +1,5 @@
 // LoreFlow.edit(): the flow-figure editor, a full-screen dialog over the host page (docs/flow-figures.md).
-// Same frame as the plotting editor (LorePlot.edit): top bar · left · figure · right · 助手.
+// Same frame as the plotting editor (LorePlot.edit): top bar · left · figure + ⌘K command bar · right · 助手.
 //
 //   const r = await LoreFlow.edit({
 //     spec,        // a figure to re-open (lore-flow FlowSpec JSON), null = start a new one
@@ -8,18 +8,17 @@
 //     frame,       // [w, h] pt the figure fits in (default: the spec's, else a 16:9 slide)
 //     pageWidth,   // mm: the document's width (a paper's \linewidth), offered as 「本文」 next to 寬
 //     doc,         // the document whose notation registry is in force (sent to the server)
-//     source,      // starting material for step 1 (a paper's title and method), or ""
-//     sources,     // async () => [{ label, text }]: papers to start from (L-Reader, L-Paper)
+//     source,      // starting material (a paper's title and method), or ""
+//     sources,     // async () => [{ label, text, load? }]: papers to start from (L-Reader, L-Paper)
 //     api,         // "/flow/api"
 //     save,        // async ({ spec }) → true | message; 完成 calls it (null: no 完成)
 //   });          // → { spec } when saved, null when closed
-//
-// Steps on the left (each one short exchange with the model, the author decides), the L1 text,
-// layout, colours and legend on the right. Editor chrome uses the app theme; the figure never does.
 (() => {
   "use strict";
   const LF = (window.LoreFlow = window.LoreFlow || {});
   const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
+  const MM_PT = 72 / 25.4;
+
   function h(tag, attrs, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs ?? {})) {
@@ -40,12 +39,18 @@
     b.onclick = fn;
     return b;
   }
-  function block(n, title, key, open = true) {
-    if (window.LoreShell?.block) return window.LoreShell.block({ n, title, key: `flow.${key}`, open });
-    const el = h("section", { class: "block", "data-open": "true" }, h("div", { class: "block-head" }, h("span", { class: "n" }, n), h("h3", {}, title)));
+  function block(n, title, key, open = true, count = "") {
+    if (window.LoreShell?.block) return window.LoreShell.block({ n, title, count, key: `flow.${key}`, open });
+    const isOpen = open;
+    const toggle = h("button", { type: "button", class: "toggle", "aria-expanded": String(isOpen) }, isOpen ? "−" : "+");
+    const c = h("span", { class: "c" }, count);
+    const el = h("section", { class: "block", "data-open": String(isOpen) }, h("div", { class: "block-head" }, h("span", { class: "n" }, n), h("h3", {}, title), c, toggle));
     el.body = h("div", { class: "block-body" });
     el.append(el.body);
-    el.setOpen = () => {};
+    el.setCount = (v) => { c.textContent = v ?? ""; };
+    el.setOpen = (on) => { el.dataset.open = String(on); toggle.textContent = on ? "−" : "+"; toggle.setAttribute("aria-expanded", String(on)); };
+    toggle.onclick = () => el.setOpen(el.dataset.open !== "true");
+    el.querySelector("h3").onclick = () => el.setOpen(el.dataset.open !== "true");
     return el;
   }
   async function post(api, path, body) {
@@ -54,6 +59,7 @@
     if (!r.ok) throw new Error(j.error || `${r.status}`);
     return j;
   }
+
   // KaTeX for symbols in the steps (the figure itself is drawn by the server)
   let katexLoading = null;
   function katex(base) {
@@ -75,9 +81,104 @@
     });
     return span;
   }
+
   const DASHES = [["solid", "實線"], ["dash", "虛線"], ["sysDash", "短虛線"], ["sysDot", "點線"], ["lgDash", "長虛線"], ["dashDot", "虛點線"]];
   const DASH_SVG = { solid: "", dash: "4 3", sysDash: "3 1", sysDot: "1 1", lgDash: "8 3", dashDot: "4 3 1 3", lgDashDot: "8 3 1 3" };
   const LINE_NAMES = { data: "資料流", side: "支線", supervision: "監督", feedback: "回饋", "loss-out": "損失輸出", compare: "比較", optional: "可選", shared: "共享權重", skip: "跳接", concat: "串接", down: "降採樣", up: "升採樣", cross: "跨 block", stage: "階段", repeat: "重複", zoom: "放大" };
+  const RATIOS = [[null, "自動"], [[16, 9], "16:9"], [[3, 2], "3:2"], [[5, 6], "5:6"]];
+
+  // ── DSL surgical helpers for inline node editing & module drawer ──
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escQ = (s) => String(s ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  function nodeLineRe(id) {
+    return new RegExp(`^(\\s*)(${escRe(id)}):(\\s+)(\\S+)(.*)$`);
+  }
+  function dslSetNodeLabel(dsl, id, label) {
+    const re = nodeLineRe(id);
+    const quoted = `"${escQ(label)}"`;
+    return String(dsl ?? "").split("\n").map((line) => {
+      const m = re.exec(line);
+      if (!m) return line;
+      const [, indent, nid, sp, mod, rest] = m;
+      // Find first quoted label before any key=val attribute or comment
+      const lm = /^(\s*)"((?:\\"|[^"])*)"(.*)$/.exec(rest);
+      if (lm) return `${indent}${nid}:${sp}${mod}${lm[1]}${quoted}${lm[3]}`;
+      return `${indent}${nid}:${sp}${mod} ${quoted}${rest}`;
+    }).join("\n");
+  }
+  function dslSetNodeModule(dsl, id, newMod) {
+    const re = nodeLineRe(id);
+    return String(dsl ?? "").split("\n").map((line) => {
+      const m = re.exec(line);
+      if (!m) return line;
+      const [, indent, nid, sp, , rest] = m;
+      // Drop stale style= when switching module kind
+      const cleaned = rest.replace(/\s+style=(?:"(?:\\"|[^"])*"|\S+)/g, "");
+      return `${indent}${nid}:${sp}${newMod}${cleaned}`;
+    }).join("\n");
+  }
+  function dslDeleteNode(dsl, id) {
+    const re = nodeLineRe(id);
+    const out = [];
+    for (const line of String(dsl ?? "").split("\n")) {
+      if (re.test(line)) continue;
+      const trimmed = line.trim();
+      // Align lines: remove id; drop if < 2 ids left
+      const am = /^(\s*align\s+(?:row|col)\s+)(.+)$/.exec(line);
+      if (am) {
+        const ids = am[2].trim().split(/\s+/).filter((x) => x !== id);
+        if (ids.length >= 2) out.push(`${am[1]}${ids.join(" ")}`);
+        continue;
+      }
+      // Edge lines (arrow outside quotes)
+      const hasArrow = trimmed.split('"').filter((_, i) => i % 2 === 0).some((p) => p.includes("->"));
+      if (hasArrow && !/^\s*(panel|region|var)\b/.test(line)) {
+        const indent = /^(\s*)/.exec(line)[1];
+        // Split chain from optional `: kind ...` suffix (outside quotes)
+        let colonIdx = -1, inQ = false;
+        for (let i = 0; i < trimmed.length; i++) {
+          if (trimmed[i] === '"' && trimmed[i - 1] !== "\\") inQ = !inQ;
+          else if (!inQ && trimmed[i] === ":") { colonIdx = i; break; }
+        }
+        const lhs = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
+        const rhs = colonIdx >= 0 ? ` ${trimmed.slice(colonIdx).trim()}` : "";
+        const nodes = lhs.split(/\s*->\s*/).map((s) => s.trim()).filter(Boolean);
+        if (nodes.includes(id)) {
+          // Keep remaining unbroken adjacent pairs
+          const pairs = [];
+          for (let i = 0; i + 1 < nodes.length; i++) {
+            if (nodes[i] !== id && nodes[i + 1] !== id) pairs.push(`${indent}${nodes[i]} -> ${nodes[i + 1]}${rhs}`);
+          }
+          out.push(...pairs);
+          continue;
+        }
+      }
+      out.push(line);
+    }
+    return out.join("\n");
+  }
+  function dslInsertNode(dsl, kind, label) {
+    const text = String(dsl ?? "");
+    const used = new Set();
+    for (const m of text.matchAll(/^\s*([A-Za-z_][\w-]*):/gm)) used.add(m[1]);
+    const base = kind.replace(/[^A-Za-z0-9_]/g, "_").replace(/^[^A-Za-z_]+/, "") || "n";
+    let id = base;
+    for (let k = 2; used.has(id); k++) id = `${base}${k}`;
+    const snippet = `${id}: ${kind} "${escQ(label || kind)}"`;
+    if (!text.trim()) return { dsl: `fig flow\n  ${snippet}\n`, id };
+    const lines = text.split("\n");
+    // Insert inside last open panel before its closing `end`, else append at end
+    let lastEnd = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim() === "end") { lastEnd = i; break; }
+    }
+    if (lastEnd > 0) {
+      lines.splice(lastEnd, 0, `  ${snippet}`);
+      return { dsl: lines.join("\n"), id };
+    }
+    const clean = text.endsWith("\n") ? text : `${text}\n`;
+    return { dsl: `${clean}${snippet}\n`, id };
+  }
 
   /**
    * The figure for a paper: its print size in mm, every line holding LaTeX set again with TeX glyphs
@@ -98,7 +199,6 @@
       const f = el.getAttribute("data-font") || "";
       return f === "KaTeX_Main" || !f ? "KaTeX_Main, 'Times New Roman', serif" : `'${f}', Carlito, 'Helvetica Neue', Arial, sans-serif`;
     };
-    // the fonts load before anything is measured (measurements are cached)
     const host = MS.ensureHost();
     const probe = document.createElement("span");
     probe.className = "lp-t";
@@ -125,11 +225,25 @@
     const api = opts.api ?? "/flow/api";
     const base = api.replace(/\/api$/, "");
     const frame = opts.frame ?? opts.spec?.frame ?? (opts.target === "paper" ? [496, 300] : [672, 357]);
+    const initSpec = opts.spec ? clone(opts.spec) : { lore_flow: 1, dsl: "", frame };
+    initSpec.dsl = initSpec.dsl ?? "";
+    initSpec.frame = initSpec.frame ?? frame;
+
     const S = {
-      spec: opts.spec ? clone(opts.spec) : { lore_flow: 1, dsl: "", frame },
-      hist: [], fut: [], cat: null, info: null, step: null, replies: {}, busy: {}, assist: false,
+      spec: initSpec,
+      hist: [], fut: [], cat: null, info: null,
+      leftMode: "quick", // "quick" | "discuss"
+      step: null, replies: {}, busy: {}, assist: false,
+      draftInfo: null, // { told, provider, passes, settled }
+      cmdFeedback: null, // { kind: "ok"|"warn"|"err", text }
+      qOpen: false,
+      zoom: null, // null = fit, number = explicit scale
+      picked: null, // selected edge key
+      selectedNode: null, // selected block node id
+      modQuery: "", modFilter: "all", modLimit: 60, modAction: "auto",
+      modsOpen: false,
     };
-    S.spec.frame = S.spec.frame ?? frame;
+    const hasFigure = () => Boolean(S.spec.timeline || (S.spec.dsl ?? "").trim());
     const disc = () => (S.spec.discussion ??= { source: opts.source ?? "", answers: {} });
     disc();
     if (!S.spec.discussion.source && opts.source) S.spec.discussion.source = opts.source;
@@ -144,29 +258,116 @@
     const cancelB = h("button", { type: "button", class: "ghost" }, "取消");
     const doneB = h("button", { type: "button", class: "primary small" }, opts.target === "slide" ? "插入投影片" : opts.target === "paper" ? "存入論文" : "完成");
     const top = h("header", { class: "top lf-top" }, h("span", { class: "lf-brand" }, ic("graph"), "流程圖"), name, h("span", { class: "lf-sep" }), undoB, redoB, aiB, h("span", { class: "lf-grow" }), svgB, cancelB, opts.save ? doneB : null);
-    const left = h("aside", { class: "lf-left", "aria-label": "步驟" });
+
+    const left = h("aside", { class: "lf-left", "aria-label": "起草與步驟" });
+    const stageWrap = h("div", { class: "lf-stage-wrap" });
     const stage = h("main", { class: "lf-stage" });
     const sheet = h("div", { class: "lf-sheet" });
     stage.append(sheet);
+    const nodeBar = h("div", { class: "lf-nodebar", hidden: true });
+    const zoomBar = h("div", { class: "lf-zoombar", role: "toolbar", "aria-label": "縮放" });
+    stageWrap.append(nodeBar, stage, zoomBar);
+
+    // ⌘K one-sentence command bar
+    const cmdInput = h("input", {
+      type: "text",
+      placeholder: "一句話調整版面：例如「把 loss 貼在 encoder 下方」「把 A 和 B 對齊同一列」",
+      "aria-label": "一句話調整版面 ⌘K",
+    });
+    const cmdBtn = h("button", { type: "button", class: "btn small primary" }, "套用");
+    const cmdFb = h("div", { class: "lf-cmdfb", hidden: true });
+    const cmdWrap = h("div", { class: "lf-cmdwrap" },
+      cmdFb,
+      h("div", { class: "lf-cmdrow" },
+        h("div", { class: "lf-cmdbox" }, ic("spark"), cmdInput, h("kbd", {}, "⌘K")),
+        cmdBtn,
+      ),
+    );
+
+    // Expandable quality & warnings panel + status bar
+    const qPanel = h("div", { class: "lf-qpanel", hidden: true });
     const info = h("span", { class: "lf-info" });
-    const warn = h("span", { class: "lf-warn" });
+    const ptBadge = h("span", { class: "lf-badge", hidden: true });
+    const qBadge = h("button", { type: "button", class: "lf-badge", hidden: true, "aria-expanded": "false" });
+    qBadge.onclick = () => { S.qOpen = !S.qOpen; renderQualityBar(); };
     const hint = h("span", { class: "lf-hint" });
-    const status = h("footer", { class: "statusbar lf-status" }, info, hint, warn, h("span", { class: "grow" }));
+    const status = h("footer", { class: "statusbar lf-status" }, info, ptBadge, qBadge, hint, h("span", { class: "grow" }));
+
     const assist = h("aside", { class: "lf-assist", "aria-label": "助手", hidden: true });
     const right = h("aside", { class: "lf-right", "aria-label": "版面與顏色" });
-    const body = h("div", { class: "lf-body" }, left, h("div", { class: "lf-mid" }, stage, status), assist, right);
+    const body = h("div", { class: "lf-body" }, left, h("div", { class: "lf-mid" }, stageWrap, cmdWrap, qPanel, status), assist, right);
     dlg.append(top, body);
     dlg.showModal();
     if (typeof window.paintIcons === "function") window.paintIcons(dlg);
     katex(base).then(() => { if (S.cat) buildLeft(); });
 
+    // ── zoom toolbar & pan/wheel ──
+    const zOutB = h("button", { type: "button", title: "縮小" }, "−");
+    const zFitB = h("button", { type: "button", title: "適合視窗", "aria-pressed": "true" }, "適合");
+    const z100B = h("button", { type: "button", title: "100%", "aria-pressed": "false" }, "100%");
+    const zInB = h("button", { type: "button", title: "放大" }, "+");
+    const zPct = h("span", { class: "lf-zpct" }, "100%");
+    zoomBar.append(zOutB, zFitB, z100B, zInB, zPct);
+
+    function currentScale() {
+      const svg = sheet.firstElementChild;
+      if (!svg || svg.tagName.toLowerCase() !== "svg") return 1;
+      const vb = svg.viewBox?.baseVal;
+      if (!vb || !(vb.width > 0 && vb.height > 0)) return 1;
+      const fit = Math.max(0.15, Math.min((stage.clientWidth - 72) / vb.width, (stage.clientHeight - 72) / vb.height, 3));
+      return S.zoom == null ? fit : S.zoom;
+    }
+    function setZoom(z) {
+      S.zoom = z == null ? null : Math.max(0.2, Math.min(4.5, z));
+      fitSvg();
+    }
+    zOutB.onclick = () => setZoom(currentScale() / 1.2);
+    zInB.onclick = () => setZoom(currentScale() * 1.2);
+    zFitB.onclick = () => setZoom(null);
+    z100B.onclick = () => setZoom(1);
+
+    stage.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        setZoom(currentScale() * factor);
+      }
+    }, { passive: false });
+
+    // Pan by middle-click, Space+drag, or dragging empty stage area
+    let spaceHeld = false;
+    stage.addEventListener("pointerdown", (e) => {
+      const onBg = e.target === stage || e.target === sheet;
+      if (!(e.button === 1 || (e.button === 0 && (spaceHeld || onBg)))) return;
+      e.preventDefault();
+      stage.classList.add("lf-panning");
+      const sx = e.clientX, sy = e.clientY, sl = stage.scrollLeft, st = stage.scrollTop;
+      const move = (m) => { stage.scrollLeft = sl - (m.clientX - sx); stage.scrollTop = st - (m.clientY - sy); };
+      const up = () => {
+        stage.classList.remove("lf-panning");
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    });
+
+    // ResizeObserver: client-side rescale ONLY (zero /flow/api/preview roundtrip!)
+    const stageRO = new ResizeObserver(() => fitSvg());
+    stageRO.observe(stage);
+    const activeObservers = [];
+    function clearObservers() { while (activeObservers.length) activeObservers.pop().disconnect(); }
+
     let closed = false;
     const close = (val) => {
       if (closed) return;
       closed = true;
+      stageRO.disconnect();
+      clearObservers();
       dlg.close();
       dlg.remove();
       document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("keyup", onKeyUp, true);
       resolve(val);
     };
     cancelB.onclick = async () => {
@@ -179,7 +380,7 @@
       return confirm("放棄這次的修改？");
     }
     doneB.onclick = async () => {
-      if (!S.spec.dsl.trim()) { toast("還沒有圖", { err: true }); return; }
+      if (!hasFigure()) { toast("還沒有圖", { err: true }); return; }
       if (S.info?.error) { toast(S.info.error, { err: true }); return; }
       doneB.disabled = true;
       const ok = await opts.save({ spec: clone(S.spec) });
@@ -189,11 +390,27 @@
     };
     const onKey = (e) => {
       if (!dlg.open) return;
+      if (e.code === "Space" && !e.target.matches?.("input, textarea, select, [contenteditable]")) spaceHeld = true;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        cmdInput.focus();
+        cmdInput.select();
+        return;
+      }
+      if (e.key === "Escape" && document.activeElement === cmdInput) {
+        e.preventDefault();
+        e.stopPropagation();
+        cmdInput.blur();
+        return;
+      }
       const inField = e.target.matches?.("input, textarea, select, [contenteditable]");
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !inField) { e.preventDefault(); e.shiftKey ? redo() : undo(); }
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && opts.save) { e.preventDefault(); doneB.click(); }
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && opts.save && document.activeElement !== cmdInput) { e.preventDefault(); doneB.click(); }
     };
+    const onKeyUp = (e) => { if (e.code === "Space") spaceHeld = false; };
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keyup", onKeyUp, true);
+
     aiB.onclick = () => {
       S.assist = !S.assist;
       aiB.setAttribute("aria-pressed", String(S.assist));
@@ -202,138 +419,488 @@
       if (S.assist) buildAssist();
     };
 
-    try { S.cat = await (await fetch(`${api}/catalogue`)).json(); } catch (e) { toast("讀不到流程圖設定：" + e.message, { err: true }); S.cat = { steps: [], layouts: [], palette: [], lines: [] }; }
+    try { S.cat = await (await fetch(`${api}/catalogue`)).json(); }
+    catch (e) { toast("讀不到流程圖設定：" + e.message, { err: true }); S.cat = { steps: [], layouts: [], themes: [], modules: [], timelines: [], palette: [], lines: [] }; }
     aiB.disabled = !S.cat.llm;
-    const STEPS = [...S.cat.steps, { id: "list", title: "線性列表" }];
-    // a new figure opens on the first step (the material may be filled in already), a half-discussed one where it stopped
+
+    const STEPS = [...(S.cat.steps ?? []), { id: "list", title: "線性列表" }];
     const begun = Object.keys(S.spec.discussion?.answers ?? {}).length > 0;
-    S.step = opts.spec?.dsl ? null : begun ? (STEPS.find((s) => !answered(s.id))?.id ?? "list") : "start";
+    S.leftMode = (!hasFigure() && begun) ? "discuss" : "quick";
+    S.step = hasFigure() ? null : begun ? (STEPS.find((s) => !answered(s.id))?.id ?? "list") : "start";
 
     // ── history ──
     let typing = null;
+    function pushHistory(before, coalesce) {
+      if (!(coalesce && typing === coalesce)) {
+        S.hist.push(before);
+        if (S.hist.length > 200) S.hist.shift();
+      }
+      typing = coalesce ?? null;
+      S.fut = [];
+      undoB.disabled = !S.hist.length;
+      redoB.disabled = !S.fut.length;
+    }
     function change(fn, coalesce) {
       const before = JSON.stringify(S.spec);
       fn(S.spec);
+      S.spec.dsl = S.spec.dsl ?? "";
       if (JSON.stringify(S.spec) === before) return;
-      if (!(coalesce && typing === coalesce)) { S.hist.push(before); if (S.hist.length > 200) S.hist.shift(); }
-      typing = coalesce ?? null;
-      S.fut = [];
+      pushHistory(before, coalesce);
       refresh(!coalesce);
     }
     function undo() {
       if (!S.hist.length) return;
       S.fut.push(JSON.stringify(S.spec));
       S.spec = JSON.parse(S.hist.pop());
+      S.spec.dsl = S.spec.dsl ?? "";
       typing = null;
+      S.picked = null;
+      S.selectedNode = null;
       refresh(true);
     }
     function redo() {
       if (!S.fut.length) return;
       S.hist.push(JSON.stringify(S.spec));
       S.spec = JSON.parse(S.fut.pop());
+      S.spec.dsl = S.spec.dsl ?? "";
       typing = null;
+      S.picked = null;
+      S.selectedNode = null;
       refresh(true);
     }
 
-    // ── preview ──
-    let tok = 0, timer = null, layTok = 0, layFor = "";
+    // ── ⌘K command bar execution ──
+    function renderCmdFeedback() {
+      cmdFb.innerHTML = "";
+      if (!S.cmdFeedback) { cmdFb.hidden = true; return; }
+      cmdFb.hidden = false;
+      cmdFb.className = `lf-cmdfb ${S.cmdFeedback.kind || ""}`;
+      const closeX = h("button", { type: "button", class: "lf-x", "aria-label": "關閉訊息" }, "×");
+      closeX.onclick = () => { S.cmdFeedback = null; renderCmdFeedback(); };
+      cmdFb.append(h("div", { class: "lf-cmdfb-body" }, S.cmdFeedback.text), closeX);
+    }
+    function syncCmdBar() {
+      const disabled = !S.cat?.llm || !S.spec.dsl?.trim() || Boolean(S.spec.timeline) || Boolean(S.busy.cmd);
+      cmdInput.disabled = !S.cat?.llm || Boolean(S.busy.cmd);
+      cmdBtn.disabled = disabled;
+      cmdBtn.textContent = S.busy.cmd ? "套用中…" : "套用";
+      if (S.spec.timeline) cmdInput.placeholder = "時間軸模式請使用右側時間軸面板編輯";
+      else if (!S.cat?.llm) cmdInput.placeholder = "尚未連接模型（無法使用一句話調整）";
+      else cmdInput.placeholder = "一句話調整版面：例如「把 loss 貼在 encoder 下方」「把 A 和 B 對齊同一列」";
+    }
+    async function runCommand() {
+      const instruction = cmdInput.value.trim();
+      if (!instruction) return;
+      if (!S.cat?.llm) { toast("尚未連接模型", { err: true }); return; }
+      if (S.spec.timeline) { toast("時間軸模式請在右側面板編輯", { err: true }); return; }
+      if (!S.spec.dsl?.trim()) { toast("請先建立初稿再調整", { err: true }); return; }
+      S.busy.cmd = true;
+      S.cmdFeedback = null;
+      renderCmdFeedback();
+      syncCmdBar();
+      try {
+        const r = await post(api, "/command", { spec: S.spec, instruction, doc: opts.doc ?? "", width: 1200 });
+        const applied = r.applied ?? [];
+        const cannot = r.cannot ?? [];
+        const unclear = (r.unclear ?? "").trim();
+        const lines = [];
+        if (applied.length) lines.push(`已套用：${applied.join("；")}`);
+        for (const c of cannot) {
+          lines.push(c.who?.length ? `無法套用：${c.why}（相關：${c.who.join("、")}）` : `無法套用：${c.why}`);
+        }
+        if (unclear) lines.push(`待釐清：${unclear}`);
+        if (!lines.length && r.note) lines.push(r.note);
+        if (!lines.length) lines.push("沒有變更。");
+
+        const kind = cannot.length || unclear ? (applied.length ? "warn" : "warn") : "ok";
+        S.cmdFeedback = { kind, text: lines.join("\n") };
+        renderCmdFeedback();
+
+        if (r.spec && (applied.length > 0 || r.spec.dsl !== S.spec.dsl)) {
+          const before = JSON.stringify(S.spec);
+          const keepDisc = S.spec.discussion;
+          S.spec = clone(r.spec);
+          S.spec.dsl = S.spec.dsl ?? "";
+          S.spec.discussion = keepDisc;
+          S.spec.frame = S.spec.frame ?? frame;
+          pushHistory(before);
+          cmdInput.value = "";
+          applyPreview(normalizePreview(r));
+          buildLeft();
+        }
+      } catch (e) {
+        S.cmdFeedback = { kind: "err", text: e.message };
+        renderCmdFeedback();
+      }
+      S.busy.cmd = false;
+      syncCmdBar();
+    }
+    cmdBtn.onclick = runCommand;
+    cmdInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); runCommand(); }
+    });
+
+    // ── preview & quality ──
+    let tok = 0, timer = null, layTok = 0;
+    function normalizePreview(r) {
+      if (!r) return null;
+      if (r.info && typeof r.info === "object") {
+        return { ...r.info, svg: r.svg, warnings: r.warnings ?? [], quality: r.quality ?? null, error: r.error ?? null };
+      }
+      return r;
+    }
     function refresh(rebuild = true) {
       undoB.disabled = !S.hist.length;
       redoB.disabled = !S.fut.length;
+      syncCmdBar();
       if (rebuild) buildLeft();
       clearTimeout(timer);
       timer = setTimeout(draw, 120);
     }
+
+    function computeMinTextPt(r, svg) {
+      if (typeof r?.quality?.min_text_pt === "number" && Number.isFinite(r.quality.min_text_pt)) {
+        return r.quality.min_text_pt;
+      }
+      if (!svg || !(S.spec.frame?.[0] > 0)) return null;
+      const vb = svg.viewBox?.baseVal;
+      if (!vb || !(vb.width > 0)) return null;
+      let minFs = Infinity;
+      for (const t of svg.querySelectorAll("text[font-size]")) {
+        const fs = parseFloat(t.getAttribute("font-size"));
+        if (fs > 0 && fs < minFs) minFs = fs;
+      }
+      if (!Number.isFinite(minFs)) return null;
+      return minFs * (S.spec.frame[0] / vb.width);
+    }
+
+    function ptGrade(pt) {
+      if (pt >= 7) return "ok";
+      if (pt >= 5.5) return "warn";
+      return "err";
+    }
+
+    function collectQualityItems(r) {
+      const items = [];
+      const seen = new Set();
+      const push = (kind, tag, text) => {
+        const t = String(text ?? "").trim();
+        if (!t || seen.has(t)) return;
+        seen.add(t);
+        items.push({ kind, tag, text: t });
+      };
+      if (r?.error) push("err", "錯誤", r.error);
+      for (const p of r?.problems ?? []) push("err", "問題", p);
+      for (const c of r?.cannot ?? []) push("warn", "樣式限制", c);
+      for (const w of r?.warnings ?? []) push("warn", "警告", w);
+      for (const f of r?.quality?.findings ?? []) push("warn", "排版", f);
+      return items;
+    }
+
+    function renderQualityBar() {
+      const r = S.info;
+      const svg = sheet.firstElementChild;
+      const pt = r && !r.error ? computeMinTextPt(r, svg) : null;
+      if (pt != null) {
+        const g = ptGrade(pt);
+        ptBadge.hidden = false;
+        ptBadge.className = `lf-badge ${g}`;
+        ptBadge.textContent = `最小印刷字級 ${pt.toFixed(1)} pt`;
+        ptBadge.title = g === "ok" ? "印刷字級清晰（≥ 7 pt）" : g === "warn" ? "印刷字級偏小（5.5–7 pt），建議加大寬度或精簡文字" : "印刷字級過小（< 5.5 pt），印刷會難以辨識";
+      } else {
+        ptBadge.hidden = true;
+      }
+
+      const items = collectQualityItems(r);
+      if (!r) {
+        qBadge.hidden = true;
+        qPanel.hidden = true;
+        return;
+      }
+      qBadge.hidden = false;
+      const hasErr = items.some((x) => x.kind === "err");
+      if (!items.length) {
+        qBadge.className = "lf-badge ok";
+        qBadge.textContent = "品質通過";
+        qBadge.setAttribute("aria-expanded", "false");
+        S.qOpen = false;
+        qPanel.hidden = true;
+        return;
+      }
+      qBadge.className = `lf-badge ${hasErr ? "err" : "warn"}`;
+      qBadge.textContent = `${hasErr ? "✕" : "⚠"} ${items.length} 個提示`;
+      qBadge.setAttribute("aria-expanded", String(S.qOpen));
+      qPanel.hidden = !S.qOpen;
+      if (S.qOpen) {
+        qPanel.innerHTML = "";
+        const closeB = h("button", { type: "button", class: "ghost", style: "margin-left:auto;height:22px;padding:0 6px;font-size:11.5px" }, "收合");
+        closeB.onclick = () => { S.qOpen = false; renderQualityBar(); };
+        qPanel.append(
+          h("div", { class: "lf-qpanel-head" }, `品質與警告（${items.length}）`, closeB),
+          h("ul", { class: "lf-qlist" }, ...items.map((it) => h("li", { class: `lf-qitem ${it.kind}` }, h("span", { class: "lf-qtag" }, it.tag), h("span", {}, it.text)))),
+        );
+      }
+    }
+
+    function fitSvg() {
+      const svg = sheet.firstElementChild;
+      if (!svg || svg.tagName.toLowerCase() !== "svg") return;
+      const vb = svg.viewBox?.baseVal;
+      if (!vb || !(vb.width > 0 && vb.height > 0)) return;
+      const z = currentScale();
+      svg.style.width = `${Math.max(80, vb.width * z)}px`;
+      svg.style.height = `${Math.max(40, vb.height * z)}px`;
+      svg.removeAttribute("width");
+      svg.removeAttribute("height");
+      zFitB.setAttribute("aria-pressed", String(S.zoom == null));
+      z100B.setAttribute("aria-pressed", String(S.zoom === 1));
+      zPct.textContent = `${Math.round(z * 100)}%`;
+      if (S.info?.geom) renderHands();
+    }
+
+    function applyPreview(r) {
+      S.info = r;
+      // Clear selectedNode / picked if no longer present in new geometry
+      if (S.selectedNode && !(r?.nodes ?? []).some((n) => n.id === S.selectedNode)) S.selectedNode = null;
+      if (S.picked && !(r?.geom?.edges ?? []).some((e) => e.key === S.picked)) S.picked = null;
+
+      if (r?.svg) {
+        sheet.innerHTML = r.svg;
+        fitSvg();
+        if (r.timeline) {
+          info.textContent = r.size ? `${Math.round(r.size[0] * 0.3528)} × ${Math.round(r.size[1] * 0.3528)} mm · ${(S.spec.timeline?.points ?? []).length} 個點 · ${r.style ?? ""}` : "時間軸";
+          hint.textContent = "在右側編輯時間點或切換時間軸樣式";
+        } else {
+          info.textContent = r.size ? `${Math.round(r.size[0] * 0.3528)} × ${Math.round(r.size[1] * 0.3528)} mm · ${(r.blocks ?? []).length} 個 block` : "";
+        }
+      }
+      renderQualityBar();
+      updateNodeBar();
+      buildRight();
+      buildList();
+      syncCmdBar();
+    }
+
     async function draw() {
-      if (!S.spec.dsl.trim()) {
+      if (!hasFigure()) {
         S.info = null;
+        S.picked = null;
+        S.selectedNode = null;
         sheet.innerHTML = "";
-        sheet.append(h("div", { class: "lf-empty" }, "從左邊開始"));
-        info.textContent = ""; warn.textContent = "";
+        sheet.append(h("div", { class: "lf-empty" },
+          "在左側輸入論文方法或描述，按「一鍵自動出初稿」",
+          h("small", {}, "也可以在右側積木庫點選元件直接開始，或切換至「引導討論」逐步設計"),
+        ));
+        info.textContent = "";
+        hint.textContent = "";
+        renderQualityBar();
+        updateNodeBar();
         buildRight();
+        syncCmdBar();
         return;
       }
       const my = ++tok;
       let r;
-      try { r = await post(api, "/preview", { spec: S.spec, doc: opts.doc ?? "", width: 1200 }); } catch (e) { warn.textContent = e.message; return; }
-      if (my !== tok) return;
-      S.info = r;
-      if (r.error) { warn.textContent = r.error; warn.classList.add("lf-err"); }
-      else { warn.classList.remove("lf-err"); warn.textContent = [...(r.problems ?? []), ...(r.warnings ?? [])].join("　"); }
-      if (r.svg) {
-        sheet.innerHTML = r.svg;
-        const svg = sheet.firstElementChild;
-        const vb = svg.viewBox.baseVal;
-        const z = Math.min((stage.clientWidth - 48) / vb.width, (stage.clientHeight - 48) / vb.height, 3);
-        svg.style.width = `${Math.max(80, vb.width * z)}px`;
-        svg.style.height = `${Math.max(40, vb.height * z)}px`;
-        svg.removeAttribute("width"); svg.removeAttribute("height");
-        info.textContent = r.size ? `${Math.round(r.size[0] * 0.3528)} × ${Math.round(r.size[1] * 0.3528)} mm · ${(r.blocks ?? []).length} 個 block` : "";
-        if (r.geom) hands(svg, r.geom);
+      try { r = await post(api, "/preview", { spec: S.spec, doc: opts.doc ?? "", width: 1200 }); }
+      catch (e) {
+        S.info = { error: e.message };
+        renderQualityBar();
+        return;
       }
-      buildRight();
-      buildList();
+      if (my !== tok) return;
+      applyPreview(r);
     }
-    // ── hands on the figure: drag a block (its arrows are routed again), pick the point a line
-    //    uses on a block. Everything is written into the spec (`place`, `ends`), never drawn here. ──
+
+    // ── inline block inspector (click-to-select block on canvas) ──
+    function updateNodeBar() {
+      const id = S.selectedNode;
+      const node = id ? (S.info?.nodes ?? []).find((n) => n.id === id) : null;
+      if (!node || S.spec.timeline) {
+        nodeBar.hidden = true;
+        nodeBar.innerHTML = "";
+        return;
+      }
+      nodeBar.hidden = false;
+      nodeBar.innerHTML = "";
+
+      const lblIn = h("input", { type: "text", class: "set-input", value: node.label ?? "", "aria-label": "方塊文字", placeholder: "標籤文字" });
+      const commitLabel = () => {
+        if (lblIn.value === (node.label ?? "")) return;
+        change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, id, lblIn.value); });
+      };
+      lblIn.onkeydown = (e) => {
+        if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); commitLabel(); lblIn.blur(); }
+        else if (e.key === "Escape") { e.stopPropagation(); S.selectedNode = null; renderHands(); updateNodeBar(); refreshModDrawerHint(); }
+      };
+      lblIn.onblur = commitLabel;
+
+      const mods = S.cat?.modules ?? [];
+      const builtins = mods.filter((m) => m.builtin);
+      const customs = mods.filter((m) => !m.builtin);
+      const modSel = h("select", { class: "set-input", "aria-label": "方塊種類" });
+      const addGroup = (label, list) => {
+        if (!list.length) return;
+        const og = h("optgroup", { label });
+        for (const m of list) og.append(h("option", { value: m.kind, selected: m.kind === node.module }, m.kind));
+        modSel.append(og);
+      };
+      if (!mods.some((m) => m.kind === node.module)) modSel.append(h("option", { value: node.module, selected: true }, node.module));
+      addGroup("常用內建", builtins);
+      addGroup("自訂積木", customs);
+      modSel.onchange = () => {
+        if (modSel.value && modSel.value !== node.module) {
+          change((sp) => { sp.dsl = dslSetNodeModule(sp.dsl, id, modSel.value); });
+        }
+      };
+
+      const resetBtn = S.spec.place?.[id]
+        ? h("button", { type: "button", class: "btn small", title: "放回自動排版位置", onclick: () => change((sp) => { if (sp.place) { delete sp.place[id]; if (!Object.keys(sp.place).length) delete sp.place; } }) }, "歸位")
+        : null;
+
+      const delBtn = h("button", { type: "button", class: "btn small danger", title: "刪除此方塊與連線" }, "刪除");
+      delBtn.onclick = () => {
+        S.selectedNode = null;
+        change((sp) => {
+          sp.dsl = dslDeleteNode(sp.dsl, id);
+          if (sp.place) { delete sp.place[id]; if (!Object.keys(sp.place).length) delete sp.place; }
+          if (sp.nodes) { delete sp.nodes[id]; if (!Object.keys(sp.nodes).length) delete sp.nodes; }
+          if (sp.ends) {
+            for (const k of Object.keys(sp.ends)) {
+              const base = k.split("#")[0];
+              const [a, b] = base.split(">");
+              if (a === id || b === id) delete sp.ends[k];
+            }
+            if (!Object.keys(sp.ends).length) delete sp.ends;
+          }
+        });
+      };
+
+      const closeX = iconBtn("x", "取消選取", () => { S.selectedNode = null; renderHands(); updateNodeBar(); refreshModDrawerHint(); }, "ico tiny");
+      nodeBar.append(h("span", { class: "lf-nid", title: `節點 id：${id}` }, id), lblIn, modSel, resetBtn, delBtn, closeX);
+    }
+
+    // ── hands on the figure (100% client-side overlay; zero preview roundtrip on selection!) ──
     const SVGNS = "http://www.w3.org/2000/svg";
     const sv = (tag, attrs = {}) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
-    let picked = null;   // the key of the line whose ends are being chosen
-    function hands(svg, geom) {
+
+    function renderHands() {
+      const svg = sheet.firstElementChild;
+      const geom = S.info?.geom;
+      if (!svg || svg.tagName.toLowerCase() !== "svg" || !geom) return;
+      svg.querySelector(".lf-hands")?.remove();
+
       const vb = svg.viewBox.baseVal;
-      const unit = () => vb.width / Math.max(1, svg.getBoundingClientRect().width);   // viewBox units per screen pixel
+      const unit = () => vb.width / Math.max(1, svg.getBoundingClientRect().width);
       const layer = sv("g", { class: "lf-hands" });
       svg.append(layer);
       const nodeOf = (id) => geom.nodes.find((n) => n.id === id);
-      // lines: a wide invisible stroke to click on
+
+      // Background click clears selection client-side (bind once per svg instance)
+      if (!svg._lfBgBound) {
+        svg._lfBgBound = true;
+        svg.addEventListener("click", () => {
+          if (S.picked || S.selectedNode) {
+            S.picked = null;
+            S.selectedNode = null;
+            renderHands();
+            updateNodeBar();
+            refreshModDrawerHint();
+          }
+        });
+      }
+
+      // Lines: click selects connection points client-side (NO server roundtrip!)
       for (const e of geom.edges) {
         if (!e.key || !e.points?.length) continue;
         const d = e.points.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ");
-        const hit = sv("path", { d, class: `lf-line${picked === e.key ? " on" : ""}` });
-        hit.addEventListener("click", (ev) => { ev.stopPropagation(); picked = picked === e.key ? null : e.key; draw(); });
-        hit.addEventListener("dblclick", (ev) => { ev.stopPropagation(); picked = null; change((sp) => { if (sp.ends) { delete sp.ends[e.key]; if (!Object.keys(sp.ends).length) delete sp.ends; } }); });
+        const hit = sv("path", { d, class: `lf-line${S.picked === e.key ? " on" : ""}` });
+        hit.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          S.picked = S.picked === e.key ? null : e.key;
+          S.selectedNode = null;
+          renderHands();
+          updateNodeBar();
+          refreshModDrawerHint();
+        });
+        hit.addEventListener("dblclick", (ev) => {
+          ev.stopPropagation();
+          S.picked = null;
+          change((sp) => { if (sp.ends) { delete sp.ends[e.key]; if (!Object.keys(sp.ends).length) delete sp.ends; } });
+        });
         layer.append(hit);
       }
-      // blocks: drag to move, twice to put back
+
+      // Blocks: click selects inline inspector, drag moves, dblclick resets position
       for (const n of geom.nodes) {
         const [x, y, w, hh] = n.rect;
         const moved = !!S.spec.place?.[n.id];
-        const box = sv("rect", { x, y, width: w, height: hh, class: `lf-block${moved ? " moved" : ""}` });
+        const sel = S.selectedNode === n.id;
+        const box = sv("rect", { x, y, width: w, height: hh, class: `lf-block${moved ? " moved" : ""}${sel ? " selected" : ""}` });
+        box.addEventListener("click", (ev) => ev.stopPropagation());
         box.addEventListener("pointerdown", (ev) => {
-          if (ev.button !== 0) return;
+          if (ev.button !== 0 || spaceHeld) return;
           ev.preventDefault();
-          try { box.setPointerCapture(ev.pointerId); } catch { /* a pointer that cannot be captured still drags while it stays over the block */ }
+          ev.stopPropagation();
+          try { box.setPointerCapture(ev.pointerId); } catch {}
           const start = [ev.clientX, ev.clientY], k = unit();
           const ghost = sv("rect", { x, y, width: w, height: hh, class: "lf-ghost" });
           let d = [0, 0];
-          const move = (m) => { d = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k]; if (!ghost.isConnected && Math.hypot(...d) > 2 * k) layer.append(ghost); ghost.setAttribute("x", x + d[0]); ghost.setAttribute("y", y + d[1]); };
-          const up = () => {
-            box.removeEventListener("pointermove", move); box.removeEventListener("pointerup", up); box.removeEventListener("pointercancel", up);
-            ghost.remove();
-            if (Math.hypot(...d) <= 2 * k) return;
-            const sc = geom.scale || 1;
-            change((sp) => { const was = sp.place?.[n.id] ?? [0, 0]; sp.place = { ...(sp.place ?? {}), [n.id]: [Math.round((was[0] + d[0] / sc) * 10) / 10, Math.round((was[1] + d[1] / sc) * 10) / 10] }; });
+          const move = (m) => {
+            d = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k];
+            if (!ghost.isConnected && Math.hypot(...d) > 2 * k) layer.append(ghost);
+            ghost.setAttribute("x", x + d[0]);
+            ghost.setAttribute("y", y + d[1]);
           };
-          box.addEventListener("pointermove", move); box.addEventListener("pointerup", up); box.addEventListener("pointercancel", up);
+          const up = () => {
+            box.removeEventListener("pointermove", move);
+            box.removeEventListener("pointerup", up);
+            box.removeEventListener("pointercancel", up);
+            ghost.remove();
+            if (Math.hypot(...d) <= 2 * k) {
+              // Pure click: toggle inline block selection (zero server roundtrip!)
+              S.selectedNode = S.selectedNode === n.id ? null : n.id;
+              S.picked = null;
+              renderHands();
+              updateNodeBar();
+              refreshModDrawerHint();
+              return;
+            }
+            const sc = geom.scale || 1;
+            change((sp) => {
+              const was = sp.place?.[n.id] ?? [0, 0];
+              sp.place = { ...(sp.place ?? {}), [n.id]: [Math.round((was[0] + d[0] / sc) * 10) / 10, Math.round((was[1] + d[1] / sc) * 10) / 10] };
+            });
+          };
+          box.addEventListener("pointermove", move);
+          box.addEventListener("pointerup", up);
+          box.addEventListener("pointercancel", up);
         });
-        box.addEventListener("dblclick", () => change((sp) => { if (sp.place) { delete sp.place[n.id]; if (!Object.keys(sp.place).length) delete sp.place; } }));
+        box.addEventListener("dblclick", (ev) => {
+          ev.stopPropagation();
+          change((sp) => { if (sp.place) { delete sp.place[n.id]; if (!Object.keys(sp.place).length) delete sp.place; } });
+        });
         layer.append(box);
       }
-      // the picked line: the sixteen points of its two blocks; the one in use is filled
-      const e = geom.edges.find((x) => x.key === picked);
+
+      // Picked line: 16 connection points of its two blocks
+      const e = geom.edges.find((x) => x.key === S.picked);
       if (e && e.from !== e.to) {
+        const rad = 3.2 * Math.max(0.7, unit());
         for (const [end, id, used] of [["from", e.from, e.from_site], ["to", e.to, e.to_site]]) {
           (nodeOf(id)?.sites ?? []).forEach((p, i) => {
-            const dot = sv("circle", { cx: p[0], cy: p[1], r: 3.2 * Math.max(1, unit()), class: `lf-site${i === used ? " on" : ""}` });
-            dot.addEventListener("click", (ev) => { ev.stopPropagation(); change((sp) => { sp.ends = { ...(sp.ends ?? {}), [e.key]: { ...(sp.ends?.[e.key] ?? {}), [end]: i } }; }); });
+            const dot = sv("circle", { cx: p[0], cy: p[1], r: rad, class: `lf-site${i === used ? " on" : ""}` });
+            dot.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              change((sp) => { sp.ends = { ...(sp.ends ?? {}), [e.key]: { ...(sp.ends?.[e.key] ?? {}), [end]: i } }; });
+            });
             layer.append(dot);
           });
         }
       }
-      // the picked line's runs that may be slid: a short bar on each, dragged across its run;
-      // every run's place is written (`turns`), the dragged one changed
+
+      // Picked line's slidable runs
       if (e) {
-        const k0 = Math.max(1, unit()), sc = geom.scale || 1;
+        const k0 = Math.max(0.7, unit()), sc = geom.scale || 1;
         for (const r of e.runs ?? []) {
           const vert = r.axis === "x", mid = [(r.a[0] + r.b[0]) / 2, (r.a[1] + r.b[1]) / 2];
           const len = Math.min(22 * k0, Math.max(8 * k0, Math.hypot(r.b[0] - r.a[0], r.b[1] - r.a[1]) * 0.6)), th = 7 * k0;
@@ -343,34 +910,43 @@
           bar.addEventListener("pointerdown", (ev) => {
             if (ev.button !== 0) return;
             ev.preventDefault(); ev.stopPropagation();
-            try { bar.setPointerCapture(ev.pointerId); } catch { /* as for a block */ }
+            try { bar.setPointerCapture(ev.pointerId); } catch {}
             const start = vert ? ev.clientX : ev.clientY, k = unit();
             const ghost = sv("path", { class: "lf-turn-ghost" });
             let d = 0;
             const move = (m) => {
               d = ((vert ? m.clientX : m.clientY) - start) * k;
               if (!ghost.isConnected && Math.abs(d) > 2 * k) layer.append(ghost);
-              const pts = e.points.map((q) => [...q]), i = r.index + 1;   // the run joins points i and i+1
+              const pts = e.points.map((q) => [...q]), i = r.index + 1;
               for (const j of [i, i + 1]) if (pts[j]) pts[j][vert ? 0 : 1] += d;
-              ghost.setAttribute("d", pts.map((q, n) => `${n ? "L" : "M"}${q[0]} ${q[1]}`).join(" "));
+              ghost.setAttribute("d", pts.map((q, idx) => `${idx ? "L" : "M"}${q[0]} ${q[1]}`).join(" "));
               bar.setAttribute(vert ? "x" : "y", (vert ? mid[0] - w / 2 : mid[1] - hh / 2) + d);
             };
             const up = () => {
-              bar.removeEventListener("pointermove", move); bar.removeEventListener("pointerup", up); bar.removeEventListener("pointercancel", up);
+              bar.removeEventListener("pointermove", move);
+              bar.removeEventListener("pointerup", up);
+              bar.removeEventListener("pointercancel", up);
               ghost.remove();
-              if (Math.abs(d) <= 2 * k) { draw(); return; }
+              if (Math.abs(d) <= 2 * k) { renderHands(); return; }
               const turns = e.runs.map((u) => Math.round((u.value + (u.index === r.index ? d / sc : 0)) * 10) / 10);
               change((sp) => { sp.ends = { ...(sp.ends ?? {}), [e.key]: { ...(sp.ends?.[e.key] ?? {}), turns } }; });
             };
-            bar.addEventListener("pointermove", move); bar.addEventListener("pointerup", up); bar.addEventListener("pointercancel", up);
+            bar.addEventListener("pointermove", move);
+            bar.addEventListener("pointerup", up);
+            bar.addEventListener("pointercancel", up);
           });
           layer.append(bar);
         }
       }
-      svg.addEventListener("click", () => { if (picked) { picked = null; draw(); } });
-      hint.textContent = picked ? (e?.runs?.length ? "點一個點：改接那裡。拖短桿：移動轉彎。連按兩下線：交回自動" : "點一個點：這條線改接那裡。連按兩下線：交回自動") : "拖方塊：箭頭跟著走。點一條線：選接點。連按兩下：放回原位";
+
+      if (S.picked) {
+        hint.textContent = e?.runs?.length ? "點接點改位置 · 拖短桿移轉彎 · 連按兩下線歸位" : "點接點改位置 · 連按兩下線歸位";
+      } else if (S.selectedNode) {
+        hint.textContent = "已選取方塊：上方列改標籤或換積木，右側積木庫可直接替換";
+      } else {
+        hint.textContent = "點方塊編輯 · 拖方塊移動 · 點線選接點 · ⌘K 一句話調整";
+      }
     }
-    new ResizeObserver(() => { clearTimeout(timer); timer = setTimeout(draw, 120); }).observe(stage);
 
     async function downloadSvg() {
       try {
@@ -381,16 +957,40 @@
       } catch (e) { toast(e.message, { err: true }); }
     }
 
-    // ── left: the steps ──
+    // ── shared source picker (L-Paper + L-Reader) ──
+    function makeSourcePicker(onPicked) {
+      if (!opts.sources) return null;
+      const pick = h("button", { type: "button", class: "btn small" }, ic("news"), "從論文");
+      pick.onclick = async () => {
+        let list = [];
+        try { list = await opts.sources(); } catch (e) { toast(e.message, { err: true }); return; }
+        if (!list.length) { toast("沒有可用的論文來源"); return; }
+        const items = list.map((x) => ({
+          label: x.label,
+          run: async () => {
+            let text = x.text ?? "";
+            if (typeof x.load === "function") {
+              try { text = (await x.load()) || text; } catch {}
+            }
+            onPicked(text);
+          },
+        }));
+        if (window.LoreShell?.menu) window.LoreShell.menu(pick, items);
+        else items[0].run();
+      };
+      return pick;
+    }
+
+    // ── left panel: Quick Draft (fast path) + Guided Discussion (7-step optional mode) ──
     function answered(id) {
       const a = S.spec.discussion?.answers?.[id];
-      if (id === "list") return !!S.spec.dsl.trim();
+      if (id === "list") return !!(S.spec.dsl ?? "").trim();
       if (id === "start") return !!(a || S.spec.discussion?.source || "").trim();
       return Array.isArray(a) ? a.length > 0 : !!(a && String(a).trim());
     }
     function summary(id) {
       const a = S.spec.discussion?.answers?.[id];
-      if (id === "list") return S.spec.dsl.trim() ? `${(S.info?.blocks ?? []).length || ""} block` : "";
+      if (id === "list") return (S.spec.dsl ?? "").trim() ? `${(S.info?.blocks ?? []).length || ""} block` : "";
       if (id === "start") return a || S.spec.discussion?.source || "";
       if (Array.isArray(a)) return id === "vars" ? a.map((x) => x.latex ? `$${x.latex}$` : x.id).join(" ") : `${a.length} 個 block`;
       return a ?? "";
@@ -398,20 +998,130 @@
     function setAnswer(id, v, coalesce) {
       change((sp) => { (sp.discussion ??= { source: "", answers: {} }).answers ??= {}; sp.discussion.answers[id] = v; }, coalesce);
     }
-    function buildLeft() {
-      left.innerHTML = "";
-      const list = h("ol", { class: "lf-steps" });
-      STEPS.forEach((st, i) => {
-        const cur = S.step === st.id;
-        const li = h("li", { class: `lf-step${cur ? " cur" : ""}${answered(st.id) ? " done" : ""}` });
-        const v = summary(st.id);
-        const head = h("button", { type: "button", class: "lf-sh", "aria-expanded": String(cur) }, h("span", { class: "n" }, String(i + 1)), h("span", { class: "t" }, st.title), h("span", { class: "v" }, cur ? "" : tex(String(v).replace(/\s+/g, " "))));
-        head.onclick = () => { S.step = cur ? null : st.id; buildLeft(); };
-        li.append(head);
-        if (cur) li.append(stepBody(st, i));
-        list.append(li);
+
+    async function runQuickDraft() {
+      const description = (S.spec.discussion?.source ?? "").trim();
+      if (!description) { toast("請先輸入論文方法或圖的描述", { err: true }); return; }
+      if (!S.cat?.llm) { toast("這個 app 沒有接模型", { err: true }); return; }
+      S.busy.draft = true;
+      buildLeft();
+      try {
+        const r = await post(api, "/draft", {
+          description,
+          doc: opts.doc ?? "",
+          page: S.spec.page ?? null,
+          width: 1200,
+        });
+        const before = JSON.stringify(S.spec);
+        const keepDisc = S.spec.discussion;
+        const keepFrame = S.spec.frame;
+        const keepTheme = S.spec.theme;
+        const keepPage = S.spec.page;
+        S.spec = clone(r.spec);
+        S.spec.dsl = S.spec.dsl ?? "";
+        S.spec.discussion = keepDisc;
+        S.spec.frame = S.spec.frame ?? keepFrame;
+        if (keepTheme) S.spec.theme = keepTheme;
+        if (keepPage && !S.spec.page) S.spec.page = keepPage;
+        delete S.spec.timeline;
+        S.picked = null;
+        S.selectedNode = null;
+        S.draftInfo = {
+          told: r.told ?? { modules: [], examples: [] },
+          provider: r.provider ?? "",
+          passes: r.info?.passes ?? 0,
+          settled: r.info?.settled ?? [],
+        };
+        pushHistory(before);
+        if (keepTheme) {
+          refresh(true);
+        } else {
+          applyPreview(normalizePreview(r));
+          buildLeft();
+        }
+      } catch (e) {
+        toast(e.message, { err: true });
+      }
+      S.busy.draft = false;
+      buildLeft();
+    }
+
+    function buildQuickPanel() {
+      const wrap = h("div", { class: "lf-quick" });
+      wrap.append(h("p", { class: "lf-quick-lead" }, "貼上論文方法或簡短描述，直接結合知識庫模組與自動幾何修正產出初稿。"));
+      const ta = h("textarea", { class: "set-input lf-ta", rows: 10, placeholder: "論文題目與方法段落，或一段架構描述…", "aria-label": "圖的描述" });
+      ta.value = S.spec.discussion?.source ?? "";
+      ta.oninput = () => change((sp) => { disc(); sp.discussion.source = ta.value; }, "source");
+      wrap.append(ta);
+
+      const pick = makeSourcePicker((text) => {
+        ta.value = text;
+        change((sp) => { disc(); sp.discussion.source = text; });
       });
-      left.append(list);
+
+      const draftBtn = h("button", {
+        type: "button",
+        class: "primary lf-quick-cta",
+        disabled: !S.cat?.llm || Boolean(S.busy.draft),
+        onclick: runQuickDraft,
+      }, ic("spark"), S.busy.draft ? "自動起草與檢查中…" : "一鍵自動出初稿");
+      wrap.append(draftBtn);
+
+      if (S.busy.draft) wrap.append(h("p", { class: "lf-wait" }, "正在參考知識庫並自動排版"));
+
+      const metaRow = h("div", { class: "lf-row" }, pick);
+      if (S.cat?.knowledge) metaRow.append(h("span", { class: "lf-meta-pill" }, "L-Brain 知識庫已連線"));
+      else if (!S.cat?.llm) metaRow.append(h("span", { class: "lf-meta-pill" }, "尚未接模型"));
+      if (metaRow.children.length) wrap.append(metaRow);
+
+      // Show subtle "已參考 N 個知識庫模組／範例" pill when available
+      if (S.draftInfo) {
+        const mods = S.draftInfo.told?.modules ?? [];
+        const exs = S.draftInfo.told?.examples ?? [];
+        const total = mods.length + exs.length;
+        const det = h("details", { class: "lf-told" });
+        const summaryText = total > 0
+          ? `已參考 ${total} 個知識庫模組／範例（${mods.length} 模組 · ${exs.length} 範例）`
+          : "已依內建規則產出初稿";
+        det.append(h("summary", {}, summaryText));
+        const ul = h("ul", { class: "lf-told-list" });
+        for (const m of mods) ul.append(h("li", {}, h("b", {}, m.kind), m.title ? ` ${m.title}` : "", m.why ? ` — ${m.why}` : ""));
+        for (const x of exs) ul.append(h("li", {}, h("b", {}, `範例：${x.title || x.id}`), x.why ? ` — ${x.why}` : ""));
+        if (S.draftInfo.passes > 0) ul.append(h("li", {}, `自動幾何修正：${S.draftInfo.passes} 輪`));
+        if (S.draftInfo.provider) ul.append(h("li", {}, `模型：${S.draftInfo.provider}`));
+        if (ul.children.length) det.append(ul);
+        wrap.append(det);
+      }
+
+      return wrap;
+    }
+
+    function buildLeft() {
+      const keep = left.scrollTop;
+      const act = document.activeElement;
+      if (left.contains(act) && act.matches("textarea, input")) return;
+      left.innerHTML = "";
+      const mQuick = h("button", { type: "button", role: "tab", "aria-selected": String(S.leftMode === "quick"), onclick: () => { S.leftMode = "quick"; buildLeft(); } }, "快速初稿");
+      const mDisc = h("button", { type: "button", role: "tab", "aria-selected": String(S.leftMode === "discuss"), onclick: () => { S.leftMode = "discuss"; if (!S.step) S.step = "start"; buildLeft(); } }, "引導討論");
+      left.append(h("div", { class: "lf-modebar", role: "tablist" }, mQuick, mDisc));
+
+      if (S.leftMode === "quick") {
+        left.append(buildQuickPanel());
+      } else {
+        const list = h("ol", { class: "lf-steps" });
+        STEPS.forEach((st, i) => {
+          const cur = S.step === st.id;
+          const li = h("li", { class: `lf-step${cur ? " cur" : ""}${answered(st.id) ? " done" : ""}` });
+          const v = summary(st.id);
+          const head = h("button", { type: "button", class: "lf-sh", "aria-expanded": String(cur) }, h("span", { class: "n" }, String(i + 1)), h("span", { class: "t" }, st.title), h("span", { class: "v" }, cur ? "" : tex(String(v).replace(/\s+/g, " "))));
+          head.onclick = () => { S.step = cur ? null : st.id; buildLeft(); };
+          li.append(head);
+          if (cur) li.append(stepBody(st, i));
+          list.append(li);
+        });
+        left.append(list);
+      }
+      left.scrollTop = keep;
     }
     function nav(i) {
       const prev = i > 0 ? h("button", { type: "button", class: "btn small", onclick: () => { S.step = STEPS[i - 1].id; buildLeft(); } }, "上一步") : null;
@@ -424,7 +1134,6 @@
       try {
         S.replies[step] = await post(api, "/discuss", { step, source: S.spec.discussion?.source ?? "", answers: S.spec.discussion?.answers ?? {}, doc: opts.doc ?? "" });
         const r = S.replies[step];
-        // the io rows are a proposal the author edits: take them when nothing is there yet
         if (step === "io" && Array.isArray(r.rows) && !(S.spec.discussion?.answers?.io ?? []).length) setAnswer("io", r.rows);
       } catch (e) { toast(e.message, { err: true }); }
       S.busy[step] = false;
@@ -439,7 +1148,7 @@
       return out;
     }
     function askBtn(step) {
-      return S.cat.llm ? h("button", { type: "button", class: "btn small", disabled: S.busy[step], onclick: () => ask(step) }, ic("spark"), S.replies[step] ? "再問一次" : "問模型") : null;
+      return S.cat?.llm ? h("button", { type: "button", class: "btn small", disabled: S.busy[step], onclick: () => ask(step) }, ic("spark"), S.replies[step] ? "再問一次" : "問模型") : null;
     }
     function stepBody(st, i) {
       const b = h("div", { class: "lf-sbody" });
@@ -449,17 +1158,7 @@
         ta.value = S.spec.discussion?.source ?? "";
         ta.oninput = () => change((sp) => { disc(); sp.discussion.source = ta.value; }, "source");
         b.append(ta);
-        if (opts.sources) {
-          const pick = h("button", { type: "button", class: "btn small" }, ic("news"), "從論文");
-          pick.onclick = async () => {
-            let list = [];
-            try { list = await opts.sources(); } catch (e) { toast(e.message, { err: true }); return; }
-            if (!list.length) { toast("沒有開著的論文"); return; }
-            const items = list.map((x) => ({ label: x.label, run: () => { ta.value = x.text; change((sp) => { disc(); sp.discussion.source = x.text; }); } }));
-            if (window.LoreShell?.menu) window.LoreShell.menu(pick, items); else items[0].run();
-          };
-          b.pick = pick;
-        }
+        b.pick = makeSourcePicker((text) => { ta.value = text; change((sp) => { disc(); sp.discussion.source = text; }); });
       }
       if (st.id !== "list") b.append(...reply(st.id));
       if (st.id === "vars") b.append(varsPicker());
@@ -469,22 +1168,20 @@
         const opts2 = S.replies[st.id]?.options ?? [];
         const cur = a[st.id] ?? "";
         const ta = h("textarea", { class: "set-input lf-ta", rows: 3, "aria-label": st.title, placeholder: "你的決定" });
-        {
-          if (opts2.length) {
-            const box = h("div", { class: "lf-opts" });
-            opts2.forEach((o, k) => {
-              const text = o.detail ? `${o.label}：${o.detail}` : o.label;
-              const btn = h("button", { type: "button", class: `lf-opt${S.replies[st.id].pick === k ? " rec" : ""}`, "aria-pressed": String(cur === text) }, h("b", {}, o.label), o.detail ? h("span", {}, o.detail) : null);
-              btn.onclick = () => setAnswer(st.id, text);
-              box.append(btn);
-            });
-            b.append(box);
-          }
-          if (st.id !== "start") {
-            ta.value = cur;
-            ta.oninput = () => setAnswer(st.id, ta.value, `a-${st.id}`);
-            b.append(ta);
-          }
+        if (opts2.length) {
+          const box = h("div", { class: "lf-opts" });
+          opts2.forEach((o, k) => {
+            const text = o.detail ? `${o.label}：${o.detail}` : o.label;
+            const btn = h("button", { type: "button", class: `lf-opt${S.replies[st.id].pick === k ? " rec" : ""}`, "aria-pressed": String(cur === text) }, h("b", {}, o.label), o.detail ? h("span", {}, o.detail) : null);
+            btn.onclick = () => setAnswer(st.id, text);
+            box.append(btn);
+          });
+          b.append(box);
+        }
+        if (st.id !== "start") {
+          ta.value = cur;
+          ta.oninput = () => setAnswer(st.id, ta.value, `a-${st.id}`);
+          b.append(ta);
         }
       }
       b.append(h("div", { class: "lf-row" }, st.id !== "list" ? askBtn(st.id) : null, b.pick ?? null));
@@ -504,7 +1201,6 @@
       };
       const seen = new Set();
       for (const x of [...(S.replies.vars?.options ?? []), ...chosen()]) { if (seen.has(x.id)) continue; seen.add(x.id); wrap.append(row(x)); }
-      // the registry: pick symbols the model did not offer
       const sel = h("select", { class: "set-input", "aria-label": "從對照表加" }, h("option", { value: "" }, "從對照表加…"));
       const fill = () => (notation ?? []).filter((e) => !seen.has(e.id)).forEach((e) => sel.append(h("option", { value: e.id }, `${e.id} — ${e.meaning || e.latex}`)));
       if (notation) fill(); else post(api, "/notation", { doc: opts.doc ?? "" }).then((r) => { notation = r.entries ?? []; fill(); }).catch(() => {});
@@ -518,9 +1214,9 @@
       const put = (i, k, v) => setAnswer("io", rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)), `io-${i}-${k}`);
       rows.forEach((r, i) => {
         const field = (k, label) => { const x = h("input", { class: "set-input", value: r[k] ?? "", "aria-label": label }); x.oninput = () => put(i, k, x.value); return h("div", { class: "lf-f" }, h("span", { class: "k" }, label), x); };
-        const name = h("input", { class: "set-input lf-bname", value: r.block ?? "", "aria-label": "block" });
-        name.oninput = () => put(i, "block", name.value);
-        wrap.append(h("div", { class: "lf-type" }, name, field("input", "輸入"), field("output", "輸出"), field("what", "是什麼")));
+        const bname = h("input", { class: "set-input lf-bname", value: r.block ?? "", "aria-label": "block" });
+        bname.oninput = () => put(i, "block", bname.value);
+        wrap.append(h("div", { class: "lf-type" }, bname, field("input", "輸入"), field("output", "輸出"), field("what", "是什麼")));
       });
       const add = h("button", { type: "button", class: "btn small", onclick: () => setAnswer("io", [...rows, { block: `block ${rows.length + 1}`, input: "", output: "", what: "" }]) }, ic("plus"), "block");
       wrap.append(h("div", { class: "lf-row" }, add));
@@ -529,12 +1225,12 @@
     let listEl = null;
     function listStep() {
       const wrap = h("div", { class: "lf-opts" });
-      const gen = h("button", { type: "button", class: "btn small", disabled: !S.cat.llm || S.busy.list }, ic("spark"), S.spec.dsl.trim() ? "重新產生" : "產生列表");
+      const gen = h("button", { type: "button", class: "btn small", disabled: !S.cat?.llm || S.busy.list }, ic("spark"), (S.spec.dsl ?? "").trim() ? "重新產生" : "產生列表");
       gen.onclick = async () => {
         S.busy.list = true; buildLeft();
         try {
-          const r = await post(api, "/graph", { source: S.spec.discussion?.source ?? "", answers: S.spec.discussion?.answers ?? {}, doc: opts.doc ?? "" });
-          change((sp) => { sp.dsl = r.dsl; });
+          const r = await post(api, "/graph", { source: S.spec.discussion?.source ?? "", answers: S.spec.discussion?.answers ?? {}, doc: opts.doc ?? "", page: S.spec.page ?? null });
+          change((sp) => { sp.dsl = r.dsl; delete sp.timeline; });
           if (r.findings?.length) toast(r.findings.map((f) => f.message).join("；"));
         } catch (e) { toast(e.message, { err: true }); }
         S.busy.list = false; buildLeft();
@@ -548,80 +1244,241 @@
     function fillList() { if (listEl) listEl.textContent = (S.info?.linear ?? []).join("\n") || "—"; }
     function buildList() { fillList(); const s = left.querySelector(".lf-step:last-child .lf-sh .v"); if (s && S.step !== "list") s.textContent = summary("list"); }
 
-    // ── right: L1 text, layout, colours, legend ──
+    // ── right panel: DSL/Timeline, Layout+PaperFormat, Theme+Colour, Legend, Searchable Module Drawer ──
     let codeEl = null;
+    let modSearchEl = null;
+    let modListEl = null;
+    let modHintEl = null;
+    let layCache = { key: "", list: [] };
+
     function buildRight() {
       const keep = right.scrollTop;
       const act = document.activeElement;
       if (act === codeEl) { buildRightRest(); return; }
-      // typing in a field on the right: rebuilt when it loses focus
-      if (right.contains(act) && act.matches("input[type=text], input:not([type]), textarea")) { act.addEventListener("blur", () => setTimeout(buildRight), { once: true }); return; }
+      if (act === modSearchEl) return;
+      if (right.contains(act) && act.matches("input[type=text], input[type=number], input:not([type]), textarea")) {
+        act.addEventListener("blur", () => setTimeout(buildRight), { once: true });
+        return;
+      }
+      clearObservers();
       right.innerHTML = "";
+      codeEl = null;
+      modSearchEl = null;
+      modListEl = null;
+      modHintEl = null;
+
+      if (S.spec.timeline) {
+        right.append(timelineBlock(), timelineStylesBlock());
+        right.scrollTop = keep;
+        return;
+      }
+
       const b1 = block("01", "列表", "dsl");
-      codeEl = h("textarea", { class: "set-input lf-code", spellcheck: "false", "aria-label": "列表（L1）", rows: 12 });
-      codeEl.value = S.spec.dsl;
+      codeEl = h("textarea", { class: "set-input lf-code", spellcheck: "false", "aria-label": "列表（L1）", rows: 11 });
+      codeEl.value = S.spec.dsl ?? "";
       codeEl.oninput = () => change((sp) => { sp.dsl = codeEl.value; }, "dsl");
       b1.body.append(codeEl);
       right.append(b1);
       right.append(h("div", { class: "lf-rest" }));
       buildRightRest();
+      right.append(moduleDrawerBlock());
       right.scrollTop = keep;
     }
+
     function buildRightRest() {
       const rest = right.querySelector(".lf-rest");
       if (!rest) return;
+      clearObservers();
       rest.innerHTML = "";
       if (!S.info || S.info.error) return;
       rest.append(layoutBlock(), colourBlock(), legendBlock());
     }
-    let layCache = { key: "", list: [] };
+
+    // ── Timeline mode blocks ──
+    function timelineBlock() {
+      const tl = S.spec.timeline;
+      const b = block("01", "時間軸", "timeline", true, String((tl.points ?? []).length));
+      const titleIn = h("input", { type: "text", class: "set-input", value: tl.title ?? "", placeholder: "時間軸標題", "aria-label": "標題" });
+      titleIn.oninput = () => change((sp) => { sp.timeline.title = titleIn.value; }, "tl-title");
+      b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "標題"), titleIn));
+
+      const styles = S.cat?.timelines ?? [];
+      const stSel = h("select", { class: "set-input", "aria-label": "時間軸樣式" },
+        ...styles.map((st) => h("option", { value: st.id, selected: (tl.style || styles[0]?.id) === st.id }, `${st.name || st.id}${st.private ? "（我的）" : ""}`)),
+      );
+      stSel.onchange = () => change((sp) => { sp.timeline.style = stSel.value; });
+      b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "樣式"), stSel));
+
+      const pts = tl.points ?? [];
+      b.body.append(h("div", { class: "lf-sub" }, `時間點（${pts.length}）`));
+      pts.forEach((pt, idx) => {
+        const upB = h("button", { type: "button", class: "ico tiny", disabled: idx === 0, title: "上移", onclick: () => change((sp) => { const a = sp.timeline.points; [a[idx - 1], a[idx]] = [a[idx], a[idx - 1]]; }) }, "↑");
+        const dnB = h("button", { type: "button", class: "ico tiny", disabled: idx === pts.length - 1, title: "下移", onclick: () => change((sp) => { const a = sp.timeline.points; [a[idx + 1], a[idx]] = [a[idx], a[idx + 1]]; }) }, "↓");
+        const delB = iconBtn("trash", "刪除時間點", () => change((sp) => { sp.timeline.points.splice(idx, 1); }), "ico tiny");
+        const tIn = h("input", { type: "text", class: "set-input", value: pt.time ?? "", placeholder: "時間（如 2024）", "aria-label": "時間" });
+        tIn.oninput = () => change((sp) => { sp.timeline.points[idx].time = tIn.value; }, `tl-t-${idx}`);
+        const hIn = h("input", { type: "text", class: "set-input", value: pt.title ?? "", placeholder: "標題", "aria-label": "標題" });
+        hIn.oninput = () => change((sp) => { sp.timeline.points[idx].title = hIn.value; }, `tl-h-${idx}`);
+        const bIn = h("input", { type: "text", class: "set-input", value: pt.body ?? "", placeholder: "說明", "aria-label": "說明" });
+        bIn.oninput = () => change((sp) => { sp.timeline.points[idx].body = bIn.value; }, `tl-b-${idx}`);
+        b.body.append(h("div", { class: "lf-tl-pt" },
+          h("div", { class: "lf-tl-head" }, h("span", { class: "lf-tl-idx" }, `#${idx + 1}`), tIn, upB, dnB, delB),
+          h("div", { class: "lf-f" }, h("span", { class: "k" }, "標題"), hIn),
+          h("div", { class: "lf-f" }, h("span", { class: "k" }, "說明"), bIn),
+        ));
+      });
+      const addPt = h("button", { type: "button", class: "btn small", onclick: () => change((sp) => { (sp.timeline.points ??= []).push({ time: "", title: `節點 ${pts.length + 1}`, body: "", icon: "" }); }) }, ic("plus"), "新增時間點");
+      b.body.append(h("div", { class: "lf-row" }, addPt));
+      return b;
+    }
+
+    function timelineStylesBlock() {
+      const b = block("02", "樣式預覽", "layout");
+      const grid = h("div", { class: "lf-layouts" });
+      b.body.append(grid);
+      const fill = (list) => {
+        grid.innerHTML = "";
+        for (const l of list) {
+          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String((S.spec.timeline?.style ?? "") === l.id), title: l.note || l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
+          btn.querySelector(".lf-pic").innerHTML = l.svg;
+          btn.onclick = () => change((sp) => { sp.timeline.style = l.id; });
+          grid.append(btn);
+        }
+      };
+      const key = JSON.stringify(["tl", S.spec.timeline?.points ?? []]);
+      const maybeLoad = () => {
+        if (b.dataset.open !== "true") return;
+        if (layCache.key === key) { fill(layCache.list); return; }
+        grid.innerHTML = "";
+        grid.append(h("p", { class: "lf-wait" }, "載入樣式"));
+        const my = ++layTok;
+        post(api, "/layouts", { spec: S.spec, doc: opts.doc ?? "", width: 160 }).then((r) => {
+          if (my !== layTok) return;
+          layCache = { key, list: r.layouts ?? [] };
+          fill(layCache.list);
+        }).catch(() => {});
+      };
+      maybeLoad();
+      const mo = new MutationObserver(maybeLoad);
+      mo.observe(b, { attributes: true, attributeFilter: ["data-open"] });
+      activeObservers.push(mo);
+      return b;
+    }
+
+    // ── 02 版面 (lazy-loaded /layouts + Paper Width & Aspect Ratio Presets + Direction) ──
     function layoutBlock() {
       const b = block("02", "版面", "layout");
       const grid = h("div", { class: "lf-layouts" });
       const fill = (list) => {
         grid.innerHTML = "";
         for (const l of list) {
-          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String((S.spec.layout ?? "") === (l.id === "auto" ? "" : l.id) || S.spec.layout === l.id), title: l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
+          const pressed = !S.spec.page && ((S.spec.layout ?? "") === (l.id === "auto" ? "" : l.id) || S.spec.layout === l.id);
+          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String(pressed), title: l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
           btn.querySelector(".lf-pic").innerHTML = l.svg;
-          btn.onclick = () => change((sp) => { sp.layout = l.id === "auto" ? "" : l.id; sp.dirs = {}; });
+          // Switching layout template clears stale place & ends in one undoable step
+          btn.onclick = () => change((sp) => {
+            sp.layout = l.id === "auto" ? "" : l.id;
+            sp.dirs = {};
+            delete sp.place;
+            delete sp.ends;
+            delete sp.page;
+          });
           grid.append(btn);
         }
       };
-      const key = JSON.stringify([S.spec.dsl, S.spec.types, S.spec.blocks, S.spec.nodes, S.spec.lines, S.spec.legend, S.spec.theme]);
-      if (layCache.key === key) fill(layCache.list);
-      else {
+      // Topology/DSL key ONLY — legend/colour/line edits do NOT re-fetch /layouts!
+      const key = JSON.stringify([S.spec.dsl, S.spec.theme ?? "", S.spec.page ?? null]);
+      const maybeLoad = () => {
+        if (b.dataset.open !== "true") return;
+        if (layCache.key === key) { fill(layCache.list); return; }
+        grid.innerHTML = "";
         grid.append(h("p", { class: "lf-wait" }, "排版"));
         const my = ++layTok;
-        post(api, "/layouts", { spec: S.spec, doc: opts.doc ?? "", width: 160 }).then((r) => { if (my !== layTok) return; layCache = { key, list: r.layouts ?? [] }; fill(layCache.list); }).catch(() => {});
-      }
+        post(api, "/layouts", { spec: S.spec, doc: opts.doc ?? "", width: 160 }).then((r) => {
+          if (my !== layTok) return;
+          layCache = { key, list: r.layouts ?? [] };
+          fill(layCache.list);
+        }).catch(() => {});
+      };
+      maybeLoad();
+      const mo = new MutationObserver(maybeLoad);
+      mo.observe(b, { attributes: true, attributeFilter: ["data-open"] });
+      activeObservers.push(mo);
       b.body.append(grid);
-      // width (mm; the frame is in pt): the document's own by default, any other by hand
-      const PT = 72 / 25.4;
-      const wNow = Math.round((S.spec.frame[0] / PT) * 10) / 10;
-      const setW = (mm) => { if (!(mm > 20)) return; change((sp) => { const k = (mm * PT) / sp.frame[0]; sp.frame = [Math.round(mm * PT * 10) / 10, Math.round(sp.frame[1] * k)]; }); };
-      const wIn = h("input", { class: "set-input lf-w", type: "number", step: "0.1", min: "20", value: String(wNow), "aria-label": "寬 mm" });
-      wIn.onchange = () => setW(+wIn.value);
-      const wRow = h("div", { class: "lf-f" }, h("span", { class: "k" }, "寬 mm"), wIn);
-      if (opts.pageWidth) {
-        const on = Math.abs(wNow - opts.pageWidth) < 0.6;
-        const pb = h("button", { type: "button", class: "ghost lf-wchip", "aria-pressed": String(on) }, `本文 ${opts.pageWidth}`);
-        pb.onclick = () => setW(opts.pageWidth);
-        wRow.append(pb);
+
+      // Paper format: width presets (單欄 85mm / 雙欄 175mm / 本文) + manual mm + aspect ratio chips
+      b.body.append(h("div", { class: "lf-sub" }, "紙張寬度與比例"));
+      const curPt = S.spec.page?.width_pt || S.spec.frame[0];
+      const wNow = Math.round((curPt / MM_PT) * 10) / 10;
+      const setW = (mm) => {
+        if (!(mm > 20)) return;
+        change((sp) => {
+          const wPt = Math.round(mm * MM_PT * 10) / 10;
+          if (sp.page) {
+            sp.page = { ...sp.page, width_pt: wPt };
+            const [a, br] = sp.page.ratio ?? [3, 2];
+            sp.frame = [wPt, Math.round((wPt * br) / Math.max(1, a))];
+          } else {
+            const k = wPt / Math.max(1, sp.frame[0]);
+            sp.frame = [wPt, Math.round(sp.frame[1] * k)];
+          }
+        });
+      };
+      const wChips = h("div", { class: "lf-chips" });
+      for (const [label, mm] of [["單欄 85mm", 85], ["雙欄 175mm", 175], ...(opts.pageWidth ? [[`本文 ${opts.pageWidth}mm`, opts.pageWidth]] : [])]) {
+        const chip = h("button", { type: "button", class: "lf-chipbtn", "aria-pressed": String(Math.abs(wNow - mm) < 0.8), onclick: () => setW(mm) }, label);
+        wChips.append(chip);
       }
-      b.body.append(wRow);
-      // direction per block
-      b.body.append(h("div", { class: "lf-sub" }, "方向"));
-      for (const bl of S.info.blocks ?? []) {
-        const dir = S.spec.dirs?.[bl.id] ?? "";
-        const seg = h("span", { class: "lf-seg" }, ...[["", "自動"], ["right", "→"], ["down", "↓"]].map(([v, t]) => {
-          const x = h("button", { type: "button", "aria-pressed": String(dir === v), "aria-label": v === "right" ? "左到右" : v === "down" ? "上到下" : "自動" }, t);
-          x.onclick = () => change((sp) => { sp.dirs ??= {}; if (v) sp.dirs[bl.id] = v; else delete sp.dirs[bl.id]; });
-          return x;
-        }));
-        b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k", title: bl.title }, bl.title || bl.id), seg));
+      b.body.append(wChips);
+
+      const wIn = h("input", { class: "set-input lf-w", type: "number", step: "0.5", min: "20", value: String(wNow), "aria-label": "寬 mm" });
+      wIn.onchange = () => setW(+wIn.value);
+      b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "寬 mm"), wIn));
+
+      // Aspect ratio chips setting spec.page
+      const curRatio = S.spec.page?.ratio ?? null;
+      const rSeg = h("span", { class: "lf-seg" }, ...RATIOS.map(([val, label]) => {
+        const active = val == null ? !curRatio : (curRatio && curRatio[0] === val[0] && curRatio[1] === val[1]);
+        const btn = h("button", { type: "button", "aria-pressed": String(Boolean(active)) }, label);
+        btn.onclick = () => change((sp) => {
+          if (val == null) {
+            delete sp.page;
+          } else {
+            const wPt = Math.round(((sp.page?.width_pt || sp.frame[0]) || 496) * 10) / 10;
+            sp.page = { width_pt: wPt, ratio: val, arrangement: sp.page?.arrangement ?? "" };
+            sp.frame = [wPt, Math.round((wPt * val[1]) / val[0])];
+          }
+        });
+        return btn;
+      }));
+      b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "比例"), rSeg));
+
+      // Live printed min font-size indicator right in paper format section too
+      const pt = computeMinTextPt(S.info, sheet.firstElementChild);
+      if (pt != null) {
+        const g = ptGrade(pt);
+        b.body.append(h("div", { class: "lf-f" },
+          h("span", { class: "k" }, "印刷字級"),
+          h("span", { class: `lf-badge ${g}` }, `最小印刷字級 ${pt.toFixed(1)} pt`),
+        ));
+      }
+
+      // Direction per block
+      if ((S.info?.blocks ?? []).length) {
+        b.body.append(h("div", { class: "lf-sub" }, "方向"));
+        for (const bl of S.info.blocks ?? []) {
+          const dir = S.spec.dirs?.[bl.id] ?? "";
+          const seg = h("span", { class: "lf-seg" }, ...[["", "自動"], ["right", "→"], ["down", "↓"]].map(([v, t]) => {
+            const x = h("button", { type: "button", "aria-pressed": String(dir === v), "aria-label": v === "right" ? "左到右" : v === "down" ? "上到下" : "自動" }, t);
+            x.onclick = () => change((sp) => { sp.dirs ??= {}; if (v) sp.dirs[bl.id] = v; else delete sp.dirs[bl.id]; });
+            return x;
+          }));
+          b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k", title: bl.title }, bl.title || bl.id), seg));
+        }
       }
       return b;
     }
+
     function swatchPop(anchor, colours, pick) {
       const pop = h("div", { class: "menu lf-swatches" });
       for (const [nm, fill, line] of colours) {
@@ -634,10 +1491,24 @@
       dlg.append(pop);
       setTimeout(() => document.addEventListener("click", (e) => { if (!pop.contains(e.target)) pop.remove(); }, { once: true }));
     }
+
+    // ── 03 顏色與線 (+ Theme picker from catalogue.themes) ──
     function colourBlock() {
       const b = block("03", "顏色與線", "colour");
+      // Theme selector
+      const themes = S.cat?.themes ?? [];
+      if (themes.length) {
+        const curTheme = S.spec.theme ?? "";
+        const thSel = h("select", { class: "set-input", "aria-label": "圖形主題" },
+          h("option", { value: "", selected: !curTheme }, "預設主題"),
+          ...themes.map((t) => h("option", { value: t.id, selected: curTheme === t.id }, t.name || t.id)),
+        );
+        thSel.onchange = () => change((sp) => { if (thSel.value) sp.theme = thSel.value; else delete sp.theme; });
+        b.body.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "主題"), thSel));
+      }
+
       const types = S.spec.types ?? [];
-      const pal = S.cat.palette ?? [];
+      const pal = S.cat?.palette ?? [];
       b.body.append(h("div", { class: "lf-sub" }, "block 種類"));
       types.forEach((t, i) => {
         const sw = h("button", { type: "button", class: "lf-sw", "aria-label": "顏色", style: `background:#${t.fill};border:2px solid #${t.line}` });
@@ -693,6 +1564,7 @@
       }
       return b;
     }
+
     function markSvg(key) {
       const [kind, id] = key.split(":");
       const svg = (inner) => { const s = h("span", { class: "lf-mark" }); s.innerHTML = `<svg viewBox="0 0 26 14" width="26" height="14">${inner}</svg>`; return s; };
@@ -704,6 +1576,7 @@
       const t = (S.spec.types ?? []).find((x) => x.id === id);
       return svg(t ? `<rect x="7" y="1" width="12" height="12" fill="#${t.fill}" stroke="#${t.line}"/>` : "");
     }
+
     function legendBlock() {
       const b = block("04", "圖例", "legend");
       const lg = S.spec.legend ?? {};
@@ -730,6 +1603,109 @@
       return b;
     }
 
+    // ── 05 積木庫 (Searchable Visual Module Drawer) ──
+    function refreshModDrawerHint() {
+      if (!modHintEl) return;
+      if (S.selectedNode && S.modAction !== "insert") {
+        modHintEl.hidden = false;
+        modHintEl.innerHTML = "";
+        const swapOff = h("button", { type: "button", class: "ghost", style: "height:20px;padding:0 5px;font-size:11px", onclick: () => { S.modAction = "insert"; refreshModDrawerHint(); } }, "改為插入");
+        modHintEl.append(h("span", {}, `已選「${S.selectedNode}」：點積木直接替換`), swapOff);
+      } else if (S.selectedNode && S.modAction === "insert") {
+        modHintEl.hidden = false;
+        modHintEl.innerHTML = "";
+        const swapOn = h("button", { type: "button", class: "ghost", style: "height:20px;padding:0 5px;font-size:11px", onclick: () => { S.modAction = "auto"; refreshModDrawerHint(); } }, "改為替換");
+        modHintEl.append(h("span", {}, "點擊將插入新方塊"), swapOn);
+      } else {
+        modHintEl.hidden = true;
+      }
+    }
+
+    function renderModList() {
+      if (!modListEl) return;
+      const all = S.cat?.modules ?? [];
+      const q = S.modQuery.trim().toLowerCase();
+      const filtered = all.filter((m) => {
+        if (S.modFilter === "common" && !m.builtin) return false;
+        if (S.modFilter === "module" && m.level !== "module") return false;
+        if (S.modFilter === "component" && m.level !== "component") return false;
+        if (!q) return true;
+        return (
+          (m.kind ?? "").toLowerCase().includes(q)
+          || (m.description ?? "").toLowerCase().includes(q)
+          || (m.tags ?? []).some((t) => String(t).toLowerCase().includes(q))
+        );
+      });
+      modListEl.innerHTML = "";
+      if (!filtered.length) {
+        modListEl.append(h("p", { class: "lf-meta-pill" }, "找不到符合的積木"));
+        return;
+      }
+      const lvlName = (l) => (l === "builtin" ? "常用" : l === "component" ? "元件" : "模組");
+      for (const m of filtered.slice(0, S.modLimit)) {
+        const card = h("button", { type: "button", class: "lf-mod-card" },
+          h("div", { class: "lf-mod-top" },
+            h("span", { class: "lf-mod-kind" }, m.kind),
+            h("span", { class: "lf-mod-lvl" }, lvlName(m.level)),
+          ),
+          m.description ? h("div", { class: "lf-mod-desc" }, m.description) : null,
+          m.tags?.length ? h("div", { class: "lf-mod-tags" }, ...m.tags.slice(0, 4).map((t) => h("span", {}, t))) : null,
+        );
+        card.onclick = () => {
+          if (S.selectedNode && S.modAction !== "insert") {
+            const targetId = S.selectedNode;
+            change((sp) => { sp.dsl = dslSetNodeModule(sp.dsl, targetId, m.kind); });
+          } else {
+            let newId = null;
+            change((sp) => {
+              const res = dslInsertNode(sp.dsl, m.kind, m.kind);
+              sp.dsl = res.dsl;
+              newId = res.id;
+            });
+            if (newId) S.selectedNode = newId;
+          }
+        };
+        modListEl.append(card);
+      }
+      if (filtered.length > S.modLimit) {
+        const more = h("button", { type: "button", class: "btn small", style: "margin-top:4px;justify-content:center" }, `顯示更多（剩餘 ${filtered.length - S.modLimit} 個）`);
+        more.onclick = () => { S.modLimit += 60; renderModList(); };
+        modListEl.append(more);
+      }
+    }
+
+    function moduleDrawerBlock() {
+      const mods = S.cat?.modules ?? [];
+      const b = block("05", "積木庫", "modules", false, String(mods.length));
+      const wrap = h("div", { class: "lf-modbar" });
+      modHintEl = h("div", { class: "lf-mod-hint", hidden: true });
+      refreshModDrawerHint();
+
+      modSearchEl = h("input", { type: "search", class: "set-input", value: S.modQuery, placeholder: "搜尋積木：名稱、說明、標籤…", "aria-label": "搜尋積木" });
+      modSearchEl.oninput = () => { S.modQuery = modSearchEl.value; S.modLimit = 60; renderModList(); };
+
+      const filters = [["all", "全部"], ["common", "常用"], ["module", "模組"], ["component", "元件"]];
+      const fRow = h("div", { class: "lf-chips" });
+      const fBtns = [];
+      for (const [id, label] of filters) {
+        const btn = h("button", { type: "button", class: "lf-chipbtn", "aria-pressed": String(S.modFilter === id) }, label);
+        btn.onclick = () => {
+          S.modFilter = id;
+          S.modLimit = 60;
+          for (const [fid, fb] of fBtns) fb.setAttribute("aria-pressed", String(fid === id));
+          renderModList();
+        };
+        fBtns.push([id, btn]);
+        fRow.append(btn);
+      }
+
+      modListEl = h("div", { class: "lf-mod-list" });
+      renderModList();
+      wrap.append(modHintEl, modSearchEl, fRow, modListEl);
+      b.body.append(wrap);
+      return b;
+    }
+
     // ── 助手 ──
     function buildAssist() {
       assist.innerHTML = "";
@@ -739,7 +1715,7 @@
       const alts = h("button", { type: "button", class: "btn small" }, "幾種版面");
       const busy = (on) => { go.disabled = alts.disabled = on; if (on) { out.innerHTML = ""; out.append(h("p", { class: "lf-wait" }, "想一下")); } };
       go.onclick = async () => {
-        if (!ta.value.trim() || !S.spec.dsl.trim()) return;
+        if (!ta.value.trim() || !(S.spec.dsl ?? "").trim()) return;
         busy(true);
         try {
           const r = await post(api, "/assist", { mode: "adjust", spec: S.spec, request: ta.value, doc: opts.doc ?? "" });
@@ -753,7 +1729,7 @@
         busy(false);
       };
       alts.onclick = async () => {
-        if (!S.spec.dsl.trim()) return;
+        if (!(S.spec.dsl ?? "").trim()) return;
         busy(true);
         try {
           const r = await post(api, "/assist", { mode: "alternatives", spec: S.spec, request: ta.value, doc: opts.doc ?? "" });
@@ -763,7 +1739,7 @@
             const pic = h("div", { class: "lf-pic" });
             pic.innerHTML = a.svg;
             const use = h("button", { type: "button", class: "btn small" }, "套用");
-            use.onclick = () => change((sp) => { sp.layout = a.spec.layout ?? ""; sp.dirs = a.spec.dirs ?? {}; sp.legend = a.spec.legend ?? sp.legend; });
+            use.onclick = () => change((sp) => { sp.layout = a.spec.layout ?? ""; sp.dirs = a.spec.dirs ?? {}; sp.legend = a.spec.legend ?? sp.legend; delete sp.place; delete sp.ends; });
             out.append(h("div", { class: "lf-alt" }, pic, h("p", {}, a.why), use));
           }
         } catch (e) { out.innerHTML = ""; out.append(h("p", { class: "lf-note lf-err" }, e.message)); }

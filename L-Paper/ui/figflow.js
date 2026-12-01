@@ -30,15 +30,63 @@
   async function source() {
     try { const r = await fetch(`${base()}/flow/source`); return r.ok ? (await r.json()).text ?? "" : ""; } catch { return ""; }
   }
-  /** Papers read in L-Reader, as other starting points (title + abstract). */
+  /** Build starting material text for an L-Reader paper (metadata + highlights/quotes/notes + symbols). */
+  async function loadReaderPaper(p) {
+    const head = [
+      p.title ? `Title: ${p.title}` : "",
+      p.authors || p.year || p.venue ? `Meta: ${[p.authors, p.year, p.venue].filter(Boolean).join(" · ")}` : "",
+    ].filter(Boolean);
+    try {
+      const r = await fetch(`/api/reader/papers/${encodeURIComponent(p.sha)}`);
+      if (!r.ok) return head.join("\n\n");
+      const data = await r.json();
+      const lines = [...head];
+      const items = (data.items ?? []).slice(0, 24);
+      if (items.length) {
+        lines.push("Notes & Excerpts:\n" + items.map((it) => {
+          const parts = [it.text?.trim(), it.note?.trim() ? `（筆記：${it.note.trim()}）` : ""].filter(Boolean);
+          return parts.length ? `- ${parts.join(" ")}` : "";
+        }).filter(Boolean).join("\n"));
+      }
+      const syms = (data.symbols ?? []).filter((s) => s.latex).slice(0, 20);
+      if (syms.length) {
+        lines.push("Symbols:\n" + syms.map((s) => `- $${s.latex}$: ${s.meaning || s.meaning_en || s.id}`).join("\n"));
+      }
+      return lines.join("\n\n").slice(0, 9000);
+    } catch {
+      return head.join("\n\n");
+    }
+  }
+  /** Papers read in L-Reader, as other starting points (title + notes/excerpts). */
   async function sources() {
     const own = await source();
     const out = own ? [{ label: state.paper?.title || state.paper?.name || "這篇", text: own }] : [];
+    try {
+      const q = state.paper?.name ? `?paper=${encodeURIComponent(state.paper.name)}` : "";
+      const r = await fetch(`/api/reader/papers${q}`);
+      if (!r.ok) return out;
+      const data = await r.json();
+      if (!data?.available || !Array.isArray(data.papers)) return out;
+      for (const p of data.papers.slice(0, 25)) {
+        if (!p?.sha || !p?.title?.trim()) continue;
+        const yr = p.year ? ` (${p.year})` : "";
+        const counts = [p.quotes ? `${p.quotes} 引` : "", p.marks ? `${p.marks} 註` : ""].filter(Boolean).join("·");
+        const suffix = counts ? ` [${counts}]` : "";
+        out.push({
+          label: `讀過：${p.title.trim()}${yr}${suffix}`,
+          text: `Title: ${p.title.trim()}`,
+          load: () => loadReaderPaper(p),
+        });
+      }
+    } catch {
+      return out;
+    }
     return out;
   }
   async function save(spec, replace) {
     const svg = await LoreFlow.paperSvg({ spec, api: "/flow/api", doc: state.paper.name, macros: await macros() });
-    const r = await fetch(`${base()}/flow`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stem: spec.dsl.match(/^fig\s+(\S+)/m)?.[1] ?? "flow", replace, spec, svg }) });
+    const stem = (spec.dsl ?? "").match(/^fig\s+(\S+)/m)?.[1] ?? (spec.timeline ? "timeline" : "flow");
+    const r = await fetch(`${base()}/flow`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stem, replace, spec, svg }) });
     if (!r.ok) throw new Error((await r.text()) || r.statusText);
     return r.json();
   }
