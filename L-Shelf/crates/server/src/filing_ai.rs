@@ -27,12 +27,14 @@ const PAPER_TEXT: usize = 1200;
 const FILE_TEXT: usize = 600;
 
 /// The places a local answer may name (a research one also names a topic).
-pub const TARGETS: [&str; 23] = [
+pub const TARGETS: [&str; 25] = [
     "Research/Papers",
     "Research/Manuscripts",
     "Research/Slides",
     "Research/Datasets",
     "Research/Code",
+    "Grants/NSTC",
+    "Grants/Proposals",
     "Projects",
     "Courses",
     "School/Travel",
@@ -117,9 +119,9 @@ fn clip(s: &str, n: usize) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
 }
 
-const PAPER_SYSTEM: &str = "You sort a researcher's papers and slide decks into research topics. Each item is the first text of one document (PDF extraction, may be broken). For each, give:\n- topic: the research area it belongs to, 1–3 English words, Title Case, broad enough that several papers share it (e.g. \"Medical Image Segmentation\", \"Fuzzy Systems\", \"Generative Models\"). Reuse a topic from the list given when one fits.\n- labels: 4–8 bilingual search keywords combining English and Traditional Chinese terms (e.g. \"Trauma\", \"CXR\", \"外傷\", \"胸部X光\", \"內科\", method names, datasets, venue).\nAnswer every item; copy its k.";
+const PAPER_SYSTEM: &str = "You sort a researcher's papers and slide decks into research topics. Each item is the first text of one document (PDF extraction, may be broken). For each, give:\n- topic: the research area it belongs to, 1–3 English words joined with underscores `_` and NO spaces (e.g. \"Medical_Image_Segmentation\", \"Fuzzy_Systems\", \"Trauma_CXR\"). Reuse a topic from the list given when one fits.\n- labels: 4–8 bilingual search keywords combining English and Traditional Chinese terms (e.g. \"Trauma\", \"CXR\", \"外傷\", \"胸部X光\", \"內科\", method names, datasets, venue).\nAnswer every item; copy its k.";
 
-const FILE_SYSTEM: &str = "你幫一位研究者把散落的檔案歸到他的新資料夾，並先做隱私判斷。每個檔案有檔名和開頭的文字（可能沒有）。\n對每個檔案回答：\n- target：只能從下面清單照抄一個；真的判斷不了就寫 unknown。\n- topic：target 是 Research/ 開頭時，給研究主題，1–3 個英文字、Title Case；其他留空。\n- personal：布林值。只要檔案包含個人資料（個人證件、醫療／健檢紀錄、財務／報稅／銀行帳戶／收據發票、合約、個人隱私資訊）就填 true；學術論文、程式碼、一般公開文件填 false。\n- labels：4–8 個雙語關鍵字（同時包含英文與繁體中文搜尋詞，例如 Trauma、CXR、外傷、胸部X光、內科）。\n清單：\n";
+const FILE_SYSTEM: &str = "你幫一位研究者把散落的檔案歸到他的新資料夾，並先做隱私判斷。每個檔案有檔名和開頭的文字（可能沒有）。\n特別注意：國科會／科技部專題研究計畫書（如表 CM03、計畫申請、審查意見回覆、結案報告）不是論文，請歸到 Grants/NSTC（其他研究計畫書歸 Grants/Proposals），不要放進 Research/.../Papers。\n對每個檔案回答：\n- target：只能從下面清單照抄一個；真的判斷不了就寫 unknown。\n- topic：target 是 Research/ 開頭時，給研究主題，1–3 個英文詞以底線 `_` 連接、不可包含空白（例如 Medical_Imaging、Trauma_CXR）；其他留空。\n- personal：布林值。只要檔案包含個人資料（個人證件、醫療／健檢紀錄、財務／報稅／銀行帳戶／收據發票、合約、個人隱私資訊）就填 true；學術論文、程式碼、一般公開文件填 false。\n- labels：4–8 個雙語關鍵字（同時包含英文與繁體中文搜尋詞，例如 Trauma、CXR、外傷、胸部X光、內科、國科會計畫）。\n清單：\n";
 
 pub fn paper_schema() -> Value {
     json!({
@@ -191,12 +193,12 @@ fn labels_of(x: &Value) -> Vec<String> {
     out
 }
 
-/// A topic usable as a folder name: ASCII words, at most 4, at most 40 characters.
+/// A topic usable as a folder name: ASCII words joined by `_` (no spaces), at most 4 words, at most 40 chars.
 pub fn clean_topic(t: &str) -> String {
     let t: String = t.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { ' ' }).collect();
     let words: Vec<&str> = t.split_whitespace().take(4).collect();
-    let t = words.join(" ").chars().take(40).collect::<String>().trim().to_string();
-    if matches!(t.to_lowercase().as_str(), "unknown" | "none" | "misc" | "other" | "general" | "n a" | "na") { String::new() } else { t }
+    let t = words.join("_").chars().take(40).collect::<String>().trim_matches('_').to_string();
+    if matches!(t.to_lowercase().as_str(), "unknown" | "none" | "misc" | "other" | "general" | "n_a" | "na") { String::new() } else { t }
 }
 
 /// The answers to one batch, by the asked file's id. For local answers, even when target is
@@ -492,7 +494,7 @@ pub fn apply(plan: &mut Plan, g: &Guesses, merges: &BTreeMap<String, String>) {
         if target.starts_with("Research/") && clean_topic(&x.topic).is_empty() {
             continue; // an old answer without a topic: still open
         }
-        let topic = merged.get(&norm(&x.topic)).map(|to| (*to).clone()).unwrap_or_else(|| x.topic.clone());
+        let topic = merged.get(&norm(&x.topic)).map(|to| crate::filing::sanitize_folder_segment(to)).unwrap_or_else(|| clean_topic(&x.topic));
         let x = Guess { target: target.to_string(), topic, ..x.clone() };
         if x.target == "Archive" || x.target == "Courses" {
             continue; // never by default (Archive) / needs its term (Courses)
@@ -506,10 +508,10 @@ fn place_row(r: &mut Row, x: &Guess, existing: &[String]) {
         // a rule's own leaf wins (`Research/?/Manuscripts` stays a manuscript)
         let leaf = r.target.as_deref().and_then(|t| t.strip_prefix(&format!("Research/{OPEN}/"))).unwrap_or(leaf).to_string();
         let topic = match match_topic(&x.topic, existing) {
-            Some(e) => e.clone(),
+            Some(e) => crate::filing::sanitize_folder_segment(e),
             None => {
                 r.flags.push("new-topic".into());
-                x.topic.clone()
+                crate::filing::sanitize_folder_segment(&x.topic)
             }
         };
         format!("Research/{topic}/{leaf}")
@@ -691,7 +693,7 @@ mod tests {
             g.guesses["p1"],
             Guess {
                 target: "Research/Papers".into(),
-                topic: "fuzzy systems".into(),
+                topic: "fuzzy_systems".into(),
                 labels: vec!["fuzzy".into(), "loss".into(), "2025".into(), "模糊系統".into()],
                 by: "cloud".into(),
                 personal: false,
@@ -744,7 +746,7 @@ mod tests {
         // (d) Chinese + English labels both survive read_answer and shown_labels (empty labels filtered)
         let shown = shown_labels(t.path());
         let ok_labels = &shown["p_ok"];
-        for want in ["Trauma Imaging", "Trauma", "CXR", "內科", "外傷", "胸部X光"] {
+        for want in ["Trauma_Imaging", "Trauma", "CXR", "內科", "外傷", "胸部X光"] {
             assert!(ok_labels.iter().any(|x| x == want), "missing {want} in {ok_labels:?}");
         }
         assert!(!ok_labels.iter().any(|x| x.eq_ignore_ascii_case("pdf")), "empty label should be stripped: {ok_labels:?}");

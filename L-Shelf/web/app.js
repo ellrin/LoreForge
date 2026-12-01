@@ -67,7 +67,7 @@
 
   // ── filters: 類型 and 用途 (OR within a group, AND across); `cat=pdf,paper` (lore_catalog::category ids) ──
   const TYPE_OF = { pdf: "pdf", document: "document", text: "document", ebook: "document", latex: "document", slides: "slides", spreadsheet: "spreadsheet", image: "image", video: "video", archive: "archive", code: "code", project: "project", dataset: "dataset", package: "package" };
-  const USE_LABEL = { paper: "論文", "id-doc": "證件", personal: "個人資料", homework: "作業", ticket: "票券收據", secret: "機密" };
+  const USE_LABEL = { paper: "論文", grant: "研究計畫", "id-doc": "證件", personal: "個人資料", homework: "作業", ticket: "票券收據", secret: "機密" };
   const isUse = (c) => c in USE_LABEL || c.startsWith("u:");   // u:<name> = a category the author made up
   const useLabel = (c) => USE_LABEL[c] ?? c.replace(/^u:/, "");
   const usesOf = (it) => it.cats.filter(isUse);

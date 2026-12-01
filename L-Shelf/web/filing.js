@@ -140,8 +140,10 @@
       const set = new Set(st.plan?.targets ?? []);
       const topics = st.plan?.topics ?? [];
       for (const t of topics) {
+        const clean = t.trim().replace(/\s+/g, "_");
+        if (!clean) continue;
         for (const leaf of ["Papers", "Slides", "Datasets", "Code", "Manuscripts"]) {
-          set.add(`Research/${t}/${leaf}`);
+          set.add(`Research/${clean}/${leaf}`);
         }
       }
       return [...set].sort();
@@ -270,7 +272,16 @@
           LoreShell.toast(`「${folderBasename(row.from)}」尚未指定完整目標路徑`, { err: true });
           return;
         }
+        if (/\s/.test(target)) {
+          LoreShell.toast(`目標資料夾名稱不可包含空白：「${target}」（請改用底線 _）`, { err: true });
+          return;
+        }
         const rename = effectiveRename(row).trim();
+        const isDir = row.kind === "bundle" || row.kind === "folder" || row.kind === "project" || row.kind === "dataset";
+        if (isDir && rename && /\s/.test(rename)) {
+          LoreShell.toast(`資料夾改名不可包含空白：「${rename}」（請改用底線 _）`, { err: true });
+          return;
+        }
         payload.push({ from, target, rename: rename || null });
       }
       if (!payload.length) return;
@@ -289,6 +300,46 @@
         onMoved?.();
       } catch (e) {
         LoreShell.toast(`搬移失敗：${e.message}`, { err: true });
+      } finally {
+        st.busy = false;
+        render();
+      }
+    }
+
+    async function runTrash(fromList, anchor) {
+      const paths = [...fromList];
+      if (!paths.length) return;
+      const byFrom = new Map((st.plan?.rows ?? []).map((r) => [r.from, r]));
+      const hasBundle = paths.some((f) => byFrom.get(f)?.kind === "bundle");
+      if (hasBundle) {
+        LoreShell.toast("整包保密（bundle）資料夾不可由此刪除，請先取消勾選", { err: true });
+        return;
+      }
+      if (anchor && LoreShell.ask) {
+        const msg = paths.length === 1
+          ? `將「${folderBasename(paths[0])}」移到垃圾桶？`
+          : `將勾選的 ${paths.length} 筆項目移到垃圾桶？`;
+        const ok = await LoreShell.ask(anchor, [msg, "（移至 macOS 垃圾桶，隨時可按「復原上一批」救回）"], [
+          { label: "取消", value: null },
+          { label: "移到垃圾桶", value: true, primary: true },
+        ]);
+        if (!ok) return;
+      }
+      st.busy = true;
+      render();
+      try {
+        const res = await api("POST", "/api/filing/trash", { rows: paths.map((from) => ({ from })) });
+        const n = res.trashed?.length ?? 0;
+        const sk = res.skipped?.length ?? 0;
+        for (const p of paths) st.selected.delete(p);
+        if (res.plan) applyPlan(res.plan);
+        LoreShell.toast(
+          sk ? `已移至垃圾桶 ${n} 筆，略過 ${sk} 筆` : `已移至垃圾桶 ${n} 筆`,
+          n ? { action: { label: "復原", run: () => runUndo() }, ms: 6000 } : {}
+        );
+        onMoved?.();
+      } catch (e) {
+        LoreShell.toast(`刪除失敗：${e.message}`, { err: true });
       } finally {
         st.busy = false;
         render();
@@ -331,6 +382,13 @@
             { icon: "layers", label: `整包不拆（bundle）`, run: () => updatePolicy("bundle", folderPath, true) },
             { icon: "alert", label: `標為個人資料（不上雲）`, run: () => updatePolicy("personal", folderPath, true) },
           ];
+      if (row.kind !== "bundle") {
+        items.push("-", {
+          icon: "trash",
+          label: "移到垃圾桶",
+          run: () => runTrash([row.from], btn),
+        });
+      }
       if (row.id) {
         items.push("-", {
           icon: "folder",
@@ -597,20 +655,20 @@
             const isBundleOrDir = row.kind === "bundle" || row.kind === "folder" || row.kind === "project" || row.kind === "dataset";
             const targetInp = h("input", {
               type: "text",
-              class: "fp-target" + (!curTarget || curTarget.includes("?") ? " warn" : ""),
+              class: "fp-target" + (!curTarget || curTarget.includes("?") || /\s/.test(curTarget) ? " warn" : ""),
               list: "filingTargets",
-              placeholder: "選擇或輸入目標路徑（例如 Research/Trauma/Papers）",
+              placeholder: "目標路徑（例：Research/Trauma_CXR/Papers，不可有空白）",
               value: curTarget,
               oninput: (e) => {
                 setEdit(row.from, { target: e.target.value });
-                e.target.classList.toggle("warn", !e.target.value.trim() || e.target.value.includes("?"));
+                e.target.classList.toggle("warn", !e.target.value.trim() || e.target.value.includes("?") || /\s/.test(e.target.value));
               },
             });
             const renameInp = isBundleOrDir
               ? h("input", {
                   type: "text",
                   class: "fp-rename",
-                  placeholder: row.kind === "bundle" ? "外層資料夾改名（選填，不動內部）" : "改名（選填）",
+                  placeholder: row.kind === "bundle" ? "外層資料夾改名（不可有空白，請用 _）" : "改名（不可有空白，請用 _）",
                   value: curRename,
                   oninput: (e) => setEdit(row.from, { rename: e.target.value }),
                 })
@@ -692,6 +750,17 @@
           },
           icon("undo"),
           "復原上一批"
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn danger fp-trash",
+            disabled: st.busy || st.selected.size === 0,
+            onclick: (e) => runTrash(st.selected, e.currentTarget),
+          },
+          icon("trash"),
+          `移到垃圾桶 (${st.selected.size})`
         ),
         h(
           "button",

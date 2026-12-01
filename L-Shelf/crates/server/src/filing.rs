@@ -169,7 +169,7 @@ fn personal(name: &str) -> Option<(&'static str, &'static str)> {
     PERSONAL.iter().find(|(_, _, words)| words.iter().any(|w| n.contains(w))).map(|(leaf, why, _)| (*leaf, *why))
 }
 
-fn place(kind: &str, name: &str, categories: &[String], sensitive: bool) -> Option<Place> {
+fn place(kind: &str, name: &str, categories: &[String], sensitive: bool, text: Option<&str>) -> Option<Place> {
     let has = |c: &str| categories.iter().any(|x| x == c);
     let p = |branch, leaf: &str, strong, why| Some(Place { branch, leaf: leaf.into(), strong, why, by_name: false });
     if has("secret") || lore_catalog::category::secret_name(kind, name) {
@@ -177,6 +177,16 @@ fn place(kind: &str, name: &str, categories: &[String], sensitive: bool) -> Opti
     }
     if has("id-doc") || (sensitive && !has("personal")) {
         return p("Personal", "IDs", true, "證件");
+    }
+    // Grant proposals (especially NSTC / 國科會計畫) are NOT papers and route to Grants/*.
+    if !matches!(kind, "project" | "dataset" | "package" | "code" | "image" | "video" | "audio") {
+        let names = [name.to_string()];
+        if lore_catalog::category::is_nstc_grant(&names, text) {
+            return p("Grants", "NSTC", true, "國科會計畫");
+        }
+        if has("grant") {
+            return p("Grants", "Proposals", true, "研究計畫");
+        }
     }
     // a paper about medicine is a paper; personal words count only for the rest
     if !has("paper") && !matches!(kind, "project" | "dataset" | "package" | "code" | "latex" | "slides") {
@@ -228,9 +238,29 @@ fn course_of(rel: &[String]) -> Option<(String, Option<String>, usize)> {
     Some((term.clone(), rest.get(k + 1).cloned(), i + 2 + k + usize::from(rest.len() > k + 1)))
 }
 
+/// Replace whitespace in a folder name segment with `_` so generated folder paths never contain spaces.
+pub fn sanitize_folder_segment(seg: &str) -> String {
+    let joined = seg.split_whitespace().collect::<Vec<_>>().join("_");
+    let mut out = String::with_capacity(joined.len());
+    let mut prev_us = false;
+    for c in joined.chars() {
+        if c == '_' {
+            if !prev_us && !out.is_empty() {
+                out.push('_');
+            }
+            prev_us = true;
+        } else {
+            out.push(c);
+            prev_us = false;
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
 fn course_target(term: &str, course: Option<&str>) -> String {
+    let term = sanitize_folder_segment(term);
     match course {
-        Some(c) => format!("Courses/{term}/{c}"),
+        Some(c) => format!("Courses/{term}/{}", sanitize_folder_segment(c)),
         None => format!("Courses/{term}"),
     }
 }
@@ -239,9 +269,9 @@ fn looks_like_term(s: &str) -> bool {
     s.chars().any(|c| c.is_ascii_digit())
 }
 
-/// A folder name usable as is: plain ASCII letters, digits and `-_. ` .
+/// A folder name usable as is: plain ASCII letters, digits and `-_.()` (no whitespace).
 pub fn plain(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_. ()".contains(c))
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.()".contains(c))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -324,7 +354,8 @@ pub fn plan(entries: &[Entry], s: &Settings, made: &str) -> Plan {
                 continue;
             }
             *copies.entry(e.item.id.as_str()).or_default() += 1;
-            by_source.entry(src.clone()).or_default().push(Thing { rel, entry: e, path: p.clone(), place: place(&e.item.kind, &e.item.name, &e.item.categories, e.item.sensitive) });
+            let text = (!e.text.is_empty()).then_some(e.text.as_str());
+            by_source.entry(src.clone()).or_default().push(Thing { rel, entry: e, path: p.clone(), place: place(&e.item.kind, &e.item.name, &e.item.categories, e.item.sensitive, text) });
         }
     }
     let mut rows = Vec::new();
@@ -452,7 +483,7 @@ fn leaf_path(p: &Place, folder: Option<&str>, flags: &mut Vec<String>) -> String
             if !plain(f) {
                 flags.push("need-name".into());
             }
-            format!("{base}/{f}")
+            format!("{base}/{}", sanitize_folder_segment(f))
         }
         None => base,
     }
@@ -462,7 +493,8 @@ fn leaf_path(p: &Place, folder: Option<&str>, flags: &mut Vec<String>) -> String
 /// opened as a container (`lab/rib/code` → `Research/rib/code`, `rib_data` → `Research/rib_data`).
 fn research_path(path: &[String]) -> String {
     let below = if path.len() >= 2 { &path[1..] } else { path };
-    format!("Research/{}", below.join("/"))
+    let clean: Vec<String> = below.iter().map(|s| sanitize_folder_segment(s)).collect();
+    format!("Research/{}", clean.join("/"))
 }
 
 /// The whole folder's row when everything in it goes to one place; `None` = open it.
@@ -497,7 +529,7 @@ fn folder_target(path: &[String], inner: &[&Thing]) -> Option<Row> {
     let fonts = inner.iter().filter(|t| t.entry.item.kind == "font").count();
     if fonts * 2 >= inner.len() {
         let flags = if plain(name) { vec![] } else { vec!["need-name".into()] };
-        return Some(Row { kind: "folder".into(), target: Some(format!("Software/{name}")), reason: "資料夾裡大多是字型".into(), flags, ..Row::default() });
+        return Some(Row { kind: "folder".into(), target: Some(format!("Software/{}", sanitize_folder_segment(name))), reason: "資料夾裡大多是字型".into(), flags, ..Row::default() });
     }
     let strong: Vec<&Place> = inner.iter().filter_map(|t| seen(t)).filter(|p| p.strong).collect();
     let branches = |ps: &[&Place]| {
@@ -534,7 +566,7 @@ fn folder_target(path: &[String], inner: &[&Thing]) -> Option<Row> {
         }
         research_path(path)
     } else if p.branch == "Software" && p.leaf != "Installers" {
-        format!("Software/{name}")
+        format!("Software/{}", sanitize_folder_segment(name))
     } else {
         leaf_path(&p, Some(name), &mut flags)
     };
@@ -631,10 +663,14 @@ pub struct Batch {
     pub moves: Vec<Moved>,
 }
 
-/// A free name next to `p` when `p` is taken (`a.pdf` → `a 2.pdf`).
-fn free(p: PathBuf) -> PathBuf {
+/// A free name next to `p` when `p` is taken (`a.pdf` → `a 2.pdf`; folders use `_2` with no space).
+fn free(p: PathBuf, is_dir: bool) -> PathBuf {
     if !p.exists() {
         return p;
+    }
+    if is_dir {
+        let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        return (2..).map(|n| p.with_file_name(format!("{name}_{n}"))).find(|q| !q.exists()).unwrap();
     }
     let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
@@ -657,7 +693,7 @@ pub fn apply(rows: &[Row], root: &Path, journal: &Path, at: &str) -> (Batch, Vec
             skipped.push(format!("{}：已經不在原處", r.from));
             continue;
         }
-        let to = free(to);
+        let to = free(to, from.is_dir());
         if let Some(parent) = to.parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
                 skipped.push(format!("{}：{e}", r.from));
@@ -670,6 +706,39 @@ pub fn apply(rows: &[Row], root: &Path, journal: &Path, at: &str) -> (Batch, Vec
                 write_journal(journal, &batch);
             }
             // EXDEV and anything else: leave it where it is
+            Err(e) => skipped.push(format!("{}：{e}", r.from)),
+        }
+    }
+    (batch, skipped)
+}
+
+/// Moves the rows into `trash_dir` (e.g. `~/.Trash`) by same-volume rename and records them in
+/// `journal` so [`undo`] can restore an accidental delete cleanly.
+pub fn trash(rows: &[Row], trash_dir: &Path, journal: &Path, at: &str) -> (Batch, Vec<String>) {
+    let mut batch = Batch { at: at.into(), moves: Vec::new() };
+    let mut skipped = Vec::new();
+    if let Err(e) = std::fs::create_dir_all(trash_dir) {
+        for r in rows {
+            skipped.push(format!("{}：無法開啟垃圾桶（{e}）", r.from));
+        }
+        return (batch, skipped);
+    }
+    for r in rows {
+        let from = Path::new(&r.from);
+        if !from.exists() {
+            skipped.push(format!("{}：已經不在原處", r.from));
+            continue;
+        }
+        let Some(fname) = from.file_name() else {
+            skipped.push(format!("{}：無效路徑", r.from));
+            continue;
+        };
+        let to = free(trash_dir.join(fname), from.is_dir());
+        match std::fs::rename(from, &to) {
+            Ok(()) => {
+                batch.moves.push(Moved { from: r.from.clone(), to: to.display().to_string() });
+                write_journal(journal, &batch);
+            }
             Err(e) => skipped.push(format!("{}：{e}", r.from)),
         }
     }
@@ -751,11 +820,14 @@ mod tests {
         let r = |kind: &str, t: Option<&str>, flags: &[&str]| Row { kind: kind.into(), target: t.map(String::from), flags: flags.iter().map(|f| f.to_string()).collect(), ..Row::default() };
         assert!(certain(&r("file", Some("Personal/Finance"), &["sensitive"])));
         assert!(certain(&r("file", Some("Media/Photos"), &[])));
-        assert_eq!(place("text", "github_token.txt", &[], false).unwrap().leaf, "Secrets");
+        assert_eq!(place("text", "github_token.txt", &[], false, None).unwrap().leaf, "Secrets");
         let at = |kind: &str, name: &str, cats: &[&str]| {
             let c: Vec<String> = cats.iter().map(|c| c.to_string()).collect();
-            place(kind, name, &c, false).map(|p| leaf_path(&p, None, &mut Vec::new()))
+            place(kind, name, &c, false, None).map(|p| leaf_path(&p, None, &mut Vec::new()))
         };
+        assert_eq!(at("pdf", "114年國科會計畫書_CM03.pdf", &["paper"]).as_deref(), Some("Grants/NSTC"));
+        assert_eq!(at("document", "NSTC_grant_draft.docx", &[]).as_deref(), Some("Grants/NSTC"));
+        assert_eq!(at("pdf", "research_proposal.pdf", &["grant"]).as_deref(), Some("Grants/Proposals"));
         assert_eq!(at("document", "國外出差旅費報告表.xlsx", &[]).as_deref(), Some("School/Travel"));
         assert_eq!(at("pdf", "IRB-送件證明.pdf", &[]).as_deref(), Some("School/IRB"));
         assert_eq!(at("pdf", "ellrin_cv_2024.pdf", &[]).as_deref(), Some("Career"));
@@ -889,7 +961,27 @@ mod tests {
         assert_eq!(course_of(&v("courses/2025-Fall/ML/a.pdf")).map(|x| (x.0, x.1)), Some(("2025-Fall".into(), Some("ML".into()))));
         assert_eq!(course_of(&v("courses/online/web/3_html/a.html")).map(|x| (x.0, x.1)), Some(("online".into(), Some("web".into()))));
         assert_eq!(course_of(&v("courses/topic/a.pdf")).map(|x| (x.0, x.1)), Some(("topic".into(), None)));
-        assert!(plain("term_1_1") && !plain("資料夾"));
+        assert!(plain("term_1_1") && !plain("資料夾") && !plain("has space"));
+        assert_eq!(sanitize_folder_segment("Medical  Imaging"), "Medical_Imaging");
+        assert_eq!(course_target("2025 Fall", Some("Deep Learning")), "Courses/2025_Fall/Deep_Learning");
+    }
+
+    #[test]
+    fn trash_moves_to_trash_dir_and_undoes() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("Downloads");
+        let trash_dir = d.path().join("Trash");
+        let journal = d.path().join("journal.jsonl");
+        let f1 = src.join("old_installer.dmg");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(&f1, "dmg").unwrap();
+        let rows = vec![Row { from: f1.display().to_string(), kind: "file".into(), files: 1, ..Row::default() }];
+        let (batch, skipped) = trash(&rows, &trash_dir, &journal, "t1");
+        assert_eq!((batch.moves.len(), skipped.len()), (1, 0));
+        assert!(!f1.exists() && trash_dir.join("old_installer.dmg").exists());
+        let (back, left) = undo(&journal).unwrap();
+        assert_eq!((back, left.len()), (1, 0));
+        assert!(f1.exists() && !trash_dir.join("old_installer.dmg").exists());
     }
 
     #[test]

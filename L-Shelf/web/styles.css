@@ -368,6 +368,8 @@ body { background: var(--bg); }
 .fp-foot .btn:hover:not(:disabled) { border-color: var(--accent-2-text); }
 .fp-foot .btn:disabled { opacity: .45; cursor: default; }
 .fp-foot .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.fp-foot .btn.danger { border-color: color-mix(in srgb, var(--warn) 65%, var(--line-strong)); color: var(--warn); }
+.fp-foot .btn.danger:hover:not(:disabled) { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
 .fp-foot .btn svg.i { width: 14px; height: 14px; }
 
 @media (max-width: 820px) {

@@ -178,6 +178,7 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/filing/plan", get(get_plan))
         .route("/api/filing/refresh", post(refresh_plan))
         .route("/api/filing/move", post(move_rows))
+        .route("/api/filing/trash", post(trash_rows))
         .route("/api/filing/undo", post(undo_last))
         .route("/api/filing/policy", put(update_policy))
         .with_state(shared)
@@ -238,6 +239,9 @@ fn validate_target(raw: &str) -> Result<String, &'static str> {
                 if s.is_empty() || s == "." || s == ".." {
                     return Err("目標路徑不可包含相對跳層");
                 }
+                if s.chars().any(char::is_whitespace) {
+                    return Err("資料夾名稱不可包含空白，請改用底線 _ 或連字號 -");
+                }
                 parts.push(s);
             }
             Component::ParentDir => return Err("目標路徑不可包含 .."),
@@ -251,7 +255,7 @@ fn validate_target(raw: &str) -> Result<String, &'static str> {
     Ok(parts.join("/"))
 }
 
-fn validate_rename(rename: Option<&str>) -> Result<Option<String>, &'static str> {
+fn validate_rename(rename: Option<&str>, is_folder: bool) -> Result<Option<String>, &'static str> {
     let Some(raw) = rename else {
         return Ok(None);
     };
@@ -263,6 +267,9 @@ fn validate_rename(rename: Option<&str>) -> Result<Option<String>, &'static str>
     }
     if raw.contains('/') || raw.contains('\\') || raw.contains('\0') || raw == "." || raw == ".." || raw.contains("..") {
         return Err("新名稱必須是單一檔名，不可包含路徑分隔或 ..");
+    }
+    if is_folder && raw.chars().any(char::is_whitespace) {
+        return Err("資料夾名稱不可包含空白，請改用底線 _ 或連字號 -");
     }
     let mut comps = Path::new(raw).components();
     match (comps.next(), comps.next()) {
@@ -329,7 +336,8 @@ async fn move_rows(State(s): State<Shared>, Json(req): Json<MoveReq>) -> Respons
         let mut validated = Vec::with_capacity(req.rows.len());
         for item in &req.rows {
             let target = validate_target(&item.target).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
-            let rename = validate_rename(item.rename.as_deref()).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
+            let is_folder = Path::new(&item.from).is_dir() || settings.is_bundle(Path::new(&item.from));
+            let rename = validate_rename(item.rename.as_deref(), is_folder).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
             validate_from(&item.from, &settings, &unit_roots).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
             validated.push((item.from.clone(), target, rename));
         }
@@ -366,6 +374,67 @@ async fn move_rows(State(s): State<Shared>, Json(req): Json<MoveReq>) -> Respons
         let plan = build_plan_response(&s);
         Ok(json!({
             "moved": batch.moves,
+            "skipped": skipped,
+            "plan": plan,
+        }))
+    })
+    .await;
+
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((code, msg))) => err(code, &msg),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TrashReq {
+    rows: Vec<TrashRowReq>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TrashRowReq {
+    from: String,
+}
+
+fn trash_dir() -> Result<PathBuf, &'static str> {
+    if let Some(custom) = std::env::var_os("LORESHELF_TRASH_DIR").filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(custom));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".Trash")).ok_or("找不到垃圾桶路徑")
+}
+
+async fn trash_rows(State(s): State<Shared>, Json(req): Json<TrashReq>) -> Response {
+    if req.rows.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "沒有要刪除的項目");
+    }
+    let r = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
+        let settings = load_or_default_settings(&s.catalog);
+        let tdir = trash_dir().map_err(|m| (StatusCode::INTERNAL_SERVER_ERROR, m.into()))?;
+        let now = now_rfc3339();
+        let (idx, _, _) = compute_plan(&s, &settings, &now);
+        let unit_roots: Vec<PathBuf> = idx
+            .entries
+            .iter()
+            .filter(|e| matches!(e.item.kind.as_str(), "project" | "dataset" | "package"))
+            .flat_map(|e| e.paths.iter().map(PathBuf::from))
+            .collect();
+
+        let mut rows_to_trash = Vec::with_capacity(req.rows.len());
+        for item in &req.rows {
+            validate_from(&item.from, &settings, &unit_roots).map_err(|m| (StatusCode::BAD_REQUEST, m.into()))?;
+            let p = Path::new(&item.from);
+            if settings.is_bundle(p) {
+                return Err((StatusCode::BAD_REQUEST, "整包保密（bundle）資料夾不可由此直接刪除，請先於策略解除".into()));
+            }
+            rows_to_trash.push(Row { from: item.from.clone(), ..Row::default() });
+        }
+
+        let (batch, skipped) = filing::trash(&rows_to_trash, &tdir, &s.catalog.join(filing::JOURNAL), &now);
+        s.invalidate();
+        let plan = build_plan_response(&s);
+        Ok(json!({
+            "trashed": batch.moves,
             "skipped": skipped,
             "plan": plan,
         }))
@@ -712,6 +781,11 @@ mod tests {
         let (st, _) = call_json(&fx.app, "POST", "/api/filing/move", Some(json!({ "rows": [{ "from": fx.downloads.join("legacy").display().to_string(), "target": "Archive" }] }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "must reject moving a parent container holding a bundle");
 
+        let (st, _) = call_json(&fx.app, "POST", "/api/filing/move", Some(json!({ "rows": [{ "from": doc.display().to_string(), "target": "Research/Has Space/Papers" }] }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "must reject spaces in target folder path");
+        let (st, _) = call_json(&fx.app, "POST", "/api/filing/move", Some(json!({ "rows": [{ "from": bundle_dir.display().to_string(), "target": "Personal", "rename": "My Vault" }] }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "must reject spaces in folder rename");
+
         // Reject applying folder policy to a source root itself.
         let (st, _) = call_json(&fx.app, "PUT", "/api/filing/policy", Some(json!({ "kind": "personal", "path": fx.downloads.display().to_string(), "enabled": true }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "must reject policy on entire source root");
@@ -838,7 +912,7 @@ mod tests {
             cxr_id,
             filing_ai::Guess {
                 target: "Research/Papers".into(),
-                topic: "Trauma CXR".into(),
+                topic: "Trauma_CXR".into(),
                 labels: vec!["Trauma".into(), "CXR".into(), "外傷".into(), "胸部X光".into(), "內科".into()],
                 by: "local".into(),
                 personal: false,
@@ -889,5 +963,21 @@ mod tests {
         assert!(info_dir.join("ellrin_passport.pdf").exists());
         assert!(info_dir.join("portrait.jpg").exists());
         assert!(!vault.exists());
+
+        // Trash endpoint moves a regular file to trash (not bundle) and supports undo.
+        let trash_tmp = tempfile::tempdir().unwrap();
+        let draft = fx.downloads.join("legacy/clinical_draft.pdf");
+        // Safety: reject trashing the bundle itself.
+        let (st, _) = call_json(&fx.app, "POST", "/api/filing/trash", Some(json!({ "rows": [{ "from": info_dir.display().to_string() }] }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "bundle cannot be trashed directly");
+
+        // Exercise filing::trash directly via trash_tmp (avoids mutating process env in parallel tests).
+        let (tb, sk) = filing::trash(&[Row { from: draft.display().to_string(), ..Row::default() }], trash_tmp.path(), &fx.catalog.join(filing::JOURNAL), "trash-test");
+        assert_eq!((tb.moves.len(), sk.len()), (1, 0));
+        assert!(!draft.exists() && trash_tmp.path().join("clinical_draft.pdf").exists());
+        let (st, un2) = call_json(&fx.app, "POST", "/api/filing/undo", None).await;
+        assert_eq!(st, StatusCode::OK, "{un2}");
+        assert_eq!(un2["restored"], 1);
+        assert!(draft.exists());
     }
 }

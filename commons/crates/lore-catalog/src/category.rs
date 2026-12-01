@@ -34,8 +34,9 @@ pub const TYPES: [(&str, &str); 11] = [
 pub const PERSONAL_TAG: &str = "個人資料";
 
 /// (id, label) of the use categories.
-pub const USES: [(&str, &str); 6] = [
+pub const USES: [(&str, &str); 7] = [
     ("paper", "論文"),
+    ("grant", "研究計畫"),
     ("id-doc", "證件"),
     ("personal", PERSONAL_TAG),
     ("homework", "作業"),
@@ -149,6 +150,26 @@ pub fn secret_name(kind: &str, name: &str) -> bool {
 
 const HOMEWORK_WORDS: [&str; 5] = ["hw", "homework", "作業", "assignment", "習題"];
 const TICKET_WORDS: [&str; 11] = ["車票", "ticket", "receipt", "收據", "invoice", "發票", "boarding", "機票", "e-ticket", "訂位", "boardingpass"];
+const NSTC_NAME_WORDS: [&str; 7] = ["國科會", "科技部", "nstc", "cm03", "c001", "c301", "國科會計畫"];
+const GRANT_NAME_WORDS: [&str; 15] = [
+    "國科會", "科技部", "nstc", "專題研究計畫", "專題研究計劃", "研究計畫", "研究計劃", "計畫書", "計劃書", "研究提案", "grant", "proposal", "cm03", "c001", "c301",
+];
+const NSTC_TEXT_MARKERS: [&str; 7] = [
+    "國家科學及技術委員會", "國科會", "科技部專題研究", "表cm03", "table cm03", "national science and technology council", "專題研究計畫申請書",
+];
+const GRANT_TEXT_MARKERS: [&str; 9] = [
+    "國家科學及技術委員會", "國科會", "科技部專題研究", "專題研究計畫", "專題研究計劃", "表cm03", "table cm03", "national science and technology council", "grant proposal",
+];
+
+fn text_has(text: &str, markers: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    markers.iter().any(|m| lower.contains(m))
+}
+
+/// Whether the file name or first-pages text indicates an NSTC / MOST (國科會／科技部) grant proposal.
+pub fn is_nstc_grant(names: &[String], text: Option<&str>) -> bool {
+    name_has(names, &NSTC_NAME_WORDS) || text.is_some_and(|t| text_has(t, &NSTC_TEXT_MARKERS))
+}
 
 /// Lower-case words of a name (split on non-alphanumerics and letter/digit changes).
 fn words(name: &str) -> Vec<String> {
@@ -252,6 +273,18 @@ pub static RULES: &[Rule] = &[
         test: |f| f.kind == "pdf" && f.pages == Some(1) && f.text.is_some_and(|t| t.trim().chars().count() < 20) && name_has(f.names, &ID_WORDS),
     },
     Rule { category: "secret", reason: "name", confidence: 0.9, test: |f| f.names.iter().any(|n| secret_name(f.kind, n)) },
+    Rule {
+        category: "grant",
+        reason: "name",
+        confidence: 0.95,
+        test: |f| !matches!(f.kind, "project" | "dataset" | "package" | "image" | "video" | "audio") && name_has(f.names, &GRANT_NAME_WORDS),
+    },
+    Rule {
+        category: "grant",
+        reason: "grant markers",
+        confidence: 0.9,
+        test: |f| matches!(f.kind, "pdf" | "document" | "text") && f.text.is_some_and(|t| text_has(t, &GRANT_TEXT_MARKERS)),
+    },
     Rule { category: "homework", reason: "name", confidence: 0.7, test: |f| f.kind != "dataset" && name_has(f.names, &HOMEWORK_WORDS) },
     Rule { category: "ticket", reason: "name", confidence: 0.7, test: |f| f.kind != "dataset" && f.kind != "project" && name_has(f.names, &TICKET_WORDS) },
 ];
@@ -271,6 +304,11 @@ pub fn rules(f: &Facts) -> Vec<Hit> {
             }
             None => best.push(Hit { id: r.category.into(), confidence: r.confidence, source: "rule".into(), reason: r.reason.into() }),
         }
+    }
+    // A grant proposal (e.g. NSTC / 國科會計畫) often cites DOIs & references, which must not
+    // misclassify it as a published paper.
+    if best.iter().any(|h| h.id == "grant") {
+        best.retain(|h| h.id != "paper");
     }
     best
 }
@@ -307,5 +345,22 @@ impl Filter {
     /// Does an item with these categories pass?
     pub fn accepts(&self, cats: &[String]) -> bool {
         (self.types.is_empty() || self.types.iter().any(|t| cats.contains(t))) && (self.uses.is_empty() || self.uses.iter().any(|u| cats.contains(u)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nstc_grant_suppresses_paper_rule() {
+        let names = vec!["114年國科會專題研究計畫書.pdf".to_string()];
+        let text = "國家科學及技術委員會專題研究計畫申請書\nAbstract\nReferences\n10.1000/test.doi\nIntroduction\nJournal\nIEEE";
+        let facts = Facts { kind: "pdf", names: &names, text: Some(text), ..Facts::default() };
+        let hits = rules(&facts);
+        let ids = members(&hits);
+        assert!(ids.contains(&"grant".to_string()), "expected grant in {ids:?}");
+        assert!(!ids.contains(&"paper".to_string()), "grant must not be tagged as paper: {ids:?}");
+        assert!(is_nstc_grant(&names, Some(text)));
     }
 }
