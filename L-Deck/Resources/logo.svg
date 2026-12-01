@@ -1,76 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1A0B33"/>
-      <stop offset="0.6" stop-color="#0C0619"/>
-      <stop offset="1" stop-color="#05030C"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D0E16"/>
+      <stop offset="1" stop-color="#2E2B02"/>
     </linearGradient>
-    <radialGradient id="haze" cx="0.5" cy="0.92" r="0.6">
-      <stop offset="0" stop-color="#FF2BD6" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#FF2BD6" stop-opacity="0"/>
-    </radialGradient>
     <clipPath id="tile">
       <rect x="32" y="32" width="960" height="960" rx="216"/>
     </clipPath>
-    <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
-      <feGaussianBlur stdDeviation="14" result="b1"/>
-      <feGaussianBlur in="SourceGraphic" stdDeviation="34" result="b2"/>
-      <feMerge>
-        <feMergeNode in="b2"/>
-        <feMergeNode in="b1"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-        <path id="scr" d="M 228 228 H 796 Q 824 228 824 256 V 604 Q 824 632 796 632 H 228 Q 200 632 200 604 V 256 Q 200 228 228 228 Z"/>
-    <path id="stand" d="M 512 632 V 740 M 392 772 H 632"/>
   </defs>
 
   <g clip-path="url(#tile)">
-    <rect x="0" y="0" width="1024" height="1024" fill="url(#bg)"/>
-    <rect x="0" y="0" width="1024" height="1024" fill="url(#haze)"/>
-
-    <!-- perspective grid floor -->
-    <g stroke="#FF2BD6" stroke-opacity="0.35" stroke-width="4" fill="none">
-      <line x1="0" y1="760" x2="1024" y2="760"/>
-      <line x1="0" y1="812" x2="1024" y2="812"/>
-      <line x1="0" y1="876" x2="1024" y2="876"/>
-      <line x1="0" y1="956" x2="1024" y2="956"/>
-      <line x1="512" y1="700" x2="512" y2="1024"/>
-      <line x1="512" y1="700" x2="292" y2="1024"/>
-      <line x1="512" y1="700" x2="732" y2="1024"/>
-      <line x1="512" y1="700" x2="72" y2="1024"/>
-      <line x1="512" y1="700" x2="952" y2="1024"/>
-      <line x1="512" y1="700" x2="-148" y2="1024"/>
-      <line x1="512" y1="700" x2="1172" y2="1024"/>
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- HUD corner brackets -->
+    <g fill="none" stroke="#FCEE0A" stroke-width="14" stroke-linecap="square" stroke-opacity="0.8">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
     </g>
-
-    <!-- scanlines -->
-    <g fill="#FFFFFF" fill-opacity="0.035">
-      <rect x="0" y="120" width="1024" height="6"/>
-      <rect x="0" y="240" width="1024" height="6"/>
-      <rect x="0" y="360" width="1024" height="6"/>
-      <rect x="0" y="480" width="1024" height="6"/>
-      <rect x="0" y="600" width="1024" height="6"/>
-    </g>
+    <!-- bottom color bar -->
+    <rect x="312" y="916" width="400" height="20" rx="10" fill="#FCEE0A"/>
   </g>
 
-  <use href="#scr" fill="#0A0616" fill-opacity="0.92"/>
-  <g fill="none" stroke-width="30" stroke-linejoin="round" stroke-linecap="round" opacity="0.85">
-    <use href="#scr" transform="translate(-12 0)" stroke="#FF2BD6"/>
-    <use href="#scr" transform="translate(12 0)" stroke="#00F0FF"/>
-    <use href="#stand" transform="translate(-12 0)" stroke="#FF2BD6"/>
-    <use href="#stand" transform="translate(12 0)" stroke="#00F0FF"/>
-  </g>
-  <g fill="none" stroke="#B8FBFF" stroke-width="26" stroke-linejoin="round" stroke-linecap="round" filter="url(#glow)">
-    <use href="#scr"/>
-    <use href="#stand"/>
-  </g>
+  <!-- outer rim -->
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#FCEE0A" stroke-opacity="0.7" stroke-width="14"/>
 
-  <g fill="none" stroke-linecap="round" filter="url(#glow)">
-    <circle cx="380" cy="430" r="96" stroke="#00F0FF" stroke-opacity="0.35" stroke-width="30"/>
-    <path d="M 284 430 A 96 96 0 0 1 448 362" stroke="#FF2BD6" stroke-width="30"/>
-    <line x1="548" y1="384" x2="712" y2="384" stroke="#00F0FF" stroke-width="34"/>
-    <line x1="548" y1="476" x2="652" y2="476" stroke="#00F0FF" stroke-opacity="0.6" stroke-width="34"/>
+  <!-- monochrome HUD bento dashboard totem -->
+  <g fill="none" stroke="#FCEE0A" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="188" y="236" width="648" height="440" rx="40"/>
+    <line x1="512" y1="676" x2="512" y2="778"/>
+    <line x1="378" y1="778" x2="646" y2="778"/>
+    <circle cx="360" cy="456" r="90"/>
+    <path d="M 360 456 L 418 398"/>
+    <rect x="520" y="338" width="234" height="94" rx="18"/>
+    <rect x="520" y="476" width="104" height="96" rx="18"/>
+    <rect x="650" y="476" width="104" height="96" rx="18"/>
   </g>
-  <circle cx="448" cy="362" r="22" fill="#FCEE0A" filter="url(#glow)"/>
 </svg>

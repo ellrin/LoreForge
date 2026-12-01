@@ -1,95 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1A0B33"/>
-      <stop offset="0.6" stop-color="#0C0619"/>
-      <stop offset="1" stop-color="#05030C"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D0E16"/>
+      <stop offset="1" stop-color="#30062A"/>
     </linearGradient>
-    <radialGradient id="haze" cx="0.5" cy="0.92" r="0.6">
-      <stop offset="0" stop-color="#FF2BD6" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#FF2BD6" stop-opacity="0"/>
-    </radialGradient>
     <clipPath id="tile">
       <rect x="32" y="32" width="960" height="960" rx="216"/>
     </clipPath>
-    <filter id="glow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
-      <feGaussianBlur stdDeviation="14" result="b1"/>
-      <feGaussianBlur in="SourceGraphic" stdDeviation="34" result="b2"/>
-      <feMerge>
-        <feMergeNode in="b2"/>
-        <feMergeNode in="b1"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-    <!-- an open book: two pages meeting at the spine -->
-    <path id="book" d="M 512 300 C 440 252 330 236 212 252 V 652 C 330 636 440 652 512 700 C 584 652 694 636 812 652 V 252 C 694 236 584 252 512 300 Z M 512 300 V 700"/>
   </defs>
 
   <g clip-path="url(#tile)">
-    <rect x="0" y="0" width="1024" height="1024" fill="url(#bg)"/>
-    <rect x="0" y="0" width="1024" height="1024" fill="url(#haze)"/>
-
-    <!-- perspective grid floor -->
-    <g stroke="#FF2BD6" stroke-opacity="0.35" stroke-width="4" fill="none">
-      <line x1="0" y1="760" x2="1024" y2="760"/>
-      <line x1="0" y1="812" x2="1024" y2="812"/>
-      <line x1="0" y1="876" x2="1024" y2="876"/>
-      <line x1="0" y1="956" x2="1024" y2="956"/>
-      <line x1="512" y1="700" x2="512" y2="1024"/>
-      <line x1="512" y1="700" x2="292" y2="1024"/>
-      <line x1="512" y1="700" x2="732" y2="1024"/>
-      <line x1="512" y1="700" x2="72" y2="1024"/>
-      <line x1="512" y1="700" x2="952" y2="1024"/>
-      <line x1="512" y1="700" x2="-148" y2="1024"/>
-      <line x1="512" y1="700" x2="1172" y2="1024"/>
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <!-- HUD corner brackets -->
+    <g fill="none" stroke="#FF2BD6" stroke-width="14" stroke-linecap="square" stroke-opacity="0.8">
+      <path d="M 116 218 V 116 H 218"/>
+      <path d="M 806 116 H 908 V 218"/>
+      <path d="M 116 806 V 908 H 218"/>
+      <path d="M 806 908 H 908 V 806"/>
     </g>
-
-    <!-- scanlines -->
-    <g fill="#FFFFFF" fill-opacity="0.035">
-      <rect x="0" y="120" width="1024" height="6"/>
-      <rect x="0" y="240" width="1024" height="6"/>
-      <rect x="0" y="360" width="1024" height="6"/>
-      <rect x="0" y="480" width="1024" height="6"/>
-      <rect x="0" y="600" width="1024" height="6"/>
-    </g>
+    <!-- bottom color bar -->
+    <rect x="312" y="916" width="400" height="20" rx="10" fill="#FF2BD6"/>
   </g>
 
-  <!-- dark page body so the neon reads on top of the grid -->
-  <use href="#book" fill="#0A0616" fill-opacity="0.92"/>
+  <!-- outer rim -->
+  <rect x="44" y="44" width="936" height="936" rx="204" fill="none" stroke="#FF2BD6" stroke-opacity="0.7" stroke-width="14"/>
 
-  <!-- chromatic-aberration ghosts -->
-  <g fill="none" stroke-width="30" stroke-linejoin="round" stroke-linecap="round" opacity="0.85">
-    <use href="#book" transform="translate(-12 0)" stroke="#FF2BD6"/>
-    <use href="#book" transform="translate(12 0)" stroke="#00F0FF"/>
+  <!-- monochrome open book + scan lens totem -->
+  <g fill="none" stroke="#FF2BD6" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 512 316 C 436 266 322 252 204 270 V 682 C 322 664 436 678 512 728 C 588 678 702 664 820 682 V 270 C 702 252 588 266 512 316 Z"/>
+    <line x1="512" y1="316" x2="512" y2="728"/>
+    <line x1="286" y1="384" x2="438" y2="400"/>
+    <line x1="286" y1="472" x2="438" y2="488"/>
+    <line x1="286" y1="560" x2="394" y2="572"/>
+    <line x1="586" y1="400" x2="738" y2="384"/>
   </g>
-
-  <!-- main neon outline -->
-  <g fill="none" stroke="#B8FBFF" stroke-width="26" stroke-linejoin="round" stroke-linecap="round" filter="url(#glow)">
-    <use href="#book"/>
+  <g stroke="#FF2BD6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="688" cy="586" r="114" fill="#0B0C14" stroke-width="32"/>
+    <line x1="770" y1="668" x2="846" y2="744" stroke-width="46"/>
+    <line x1="638" y1="586" x2="738" y2="586" stroke-width="24"/>
+    <line x1="688" y1="536" x2="688" y2="636" stroke-width="24"/>
   </g>
-
-  <!-- text lines; one term marked red (an unknown term), one quoted (a citable sentence) -->
-  <g stroke-width="22" stroke-linecap="round" filter="url(#glow)">
-    <line x1="278" y1="356" x2="448" y2="372" stroke="#00F0FF"/>
-    <line x1="278" y1="436" x2="360" y2="444" stroke="#00F0FF"/>
-    <line x1="384" y1="446" x2="448" y2="452" stroke="#FF3B5C"/>
-    <line x1="278" y1="516" x2="448" y2="532" stroke="#00F0FF"/>
-    <line x1="576" y1="372" x2="746" y2="356" stroke="#00F0FF"/>
-    <line x1="576" y1="452" x2="746" y2="436" stroke="#FFB13B"/>
-    <line x1="576" y1="532" x2="700" y2="520" stroke="#00F0FF"/>
-  </g>
-
-  <!-- magnifying lens over the right page: the reader looks closer (terms, quotes, chat) -->
-  <defs><clipPath id="inlens"><circle cx="700" cy="590" r="112"/></clipPath></defs>
-  <circle cx="700" cy="590" r="124" fill="#0A0616" fill-opacity="0.96"/>
-  <g clip-path="url(#inlens)" stroke-linecap="round" filter="url(#glow)">
-    <line x1="604" y1="546" x2="800" y2="532" stroke="#FFB13B" stroke-width="40"/>
-    <line x1="604" y1="634" x2="700" y2="626" stroke="#00F0FF" stroke-width="40" stroke-opacity="0.7"/>
-    <line x1="728" y1="624" x2="800" y2="618" stroke="#FF3B5C" stroke-width="40"/>
-  </g>
-  <g fill="none" stroke-width="28" stroke-linecap="round" opacity="0.85">
-    <circle cx="688" cy="590" r="124" stroke="#FF2BD6"/><circle cx="712" cy="590" r="124" stroke="#00F0FF"/>
-  </g>
-  <circle cx="700" cy="590" r="124" fill="none" stroke="#B8FBFF" stroke-width="26" filter="url(#glow)"/>
-  <line x1="790" y1="680" x2="872" y2="762" stroke="#FF2BD6" stroke-width="56" stroke-linecap="round" filter="url(#glow)"/>
 </svg>

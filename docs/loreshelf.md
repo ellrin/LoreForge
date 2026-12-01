@@ -28,7 +28,7 @@
 - 「下載時間」來自 quarantine，也包含從下載的壓縮檔解出來的檔案；有下載網址的只有直接下載的檔案。
 - **時間是多條軸**，各標來源：檔案建立／修改、下載時間與網址（`kMDItemWhereFroms`、quarantine）、文件內的日期（PDF `CreationDate`、pptx `core.xml`、論文年份、git log）、首次被看到、最後打開（`kMDItemLastUsedDate`）。
 - **邊**：`about`（主題／KB 卡）、`same-as`、`derived-from`（tex→pdf、匯出）、`cites`、`downloaded-from`、`opened-with`、`part-of`（專案內的子檔）。
-- **macOS package**（`.app`、`.framework`、`.bundle`、`.photoslibrary`…）與**資料集**（> 500 個檔且 ≥ 90% 同副檔名的資料夾）也各算一筆，不逐檔記錄。
+- **macOS package**（`.app`、`.framework`、`.bundle`、`.photoslibrary`…）與**資料集**（> 500 個檔且 ≥ 90% 同副檔名的資料夾）也各算一筆，不逐檔記錄；專案與資料集裡的文件（PDF、Word、簡報）不受此限，仍逐檔記錄。
 - **專案的身分**：git 專案用第一個 commit 的雜湊（同一個 repo 的兩份 clone 合成一筆）；非 git 專案用路徑 id 加指紋（標記類型＋頂層檔名），舊路徑消失、新路徑同指紋時合併，視為搬家。`build`、`target`、`node_modules` 只在專案內略過。
 - **版控只記作者的修改**：掃描結果（`files/`、`reports/`）不進本機 git；作者的標籤修改另存（`edits/`），每次修改 commit 一次。
 - **專案資料夾是一個單位**：有 `.git/`、`main.tex`＋`.bib`、`Cargo.toml`、`package.json`、`*.xcodeproj`、`pyproject.toml` 等標記的資料夾是一個節點（自己的／clone 來的看 remote）。標籤只從門面抽（README、`main.tex` 標題與摘要、git log 時間範圍）；`node_modules`、`target`、`build` 不讀；內部順序絕不動，搬檔只能整包。
@@ -76,7 +76,7 @@
 - 操作分兩種模式：**拉遠**時拖曳是在主題區域之間移動；**近看**時滑動是往那個方向跳到最吻合的鄰居，滑動中標出放開會去的那個。捏合縮放切換兩種模式；點一下聚焦、點兩下用預設 app 打開（PDF → L-Reader）；Esc 收起。
 - **左下資訊卡**：標題、2–3 句描述、標籤、時間軸、連到的 KB 卡數。**右下**留給 L-Echo。
 - 配色與字型：Lore 共用主題，由 `shelf-server` 送 `/theme.css`、`/theme.js`、`/api/theme`（和其他 app 同一套，跟著 `private/shared/ui.toml` 換）；縮圖與檔案圖示是文件，不套主題色。
-- Icon：草稿 A（資料夾裡是節點與線），`L-Shelf/apps/desktop/icons/logo.svg`。
+- Icon：紫外電紫（`#B44CFF`）戰術 HUD 單色描線書架圖騰，`L-Shelf/apps/desktop/icons/logo.svg`。
 - **省資源**：不動就不畫（render on demand）；圖示合成一張貼圖集；縮圖按需從磁碟 cache 讀，貼圖記憶體上限＋LRU；計算都在 Rust。原生 WebGL 或 regl，不用整套 three.js。
 - **沒在用時釋放資源**（依 `visibilitychange`、視窗 blur/focus，之後由 Tauri 傳入被蓋住／最小化）：① 使用中＝正常；② 失焦但看得到＝停止慣性與動畫，不再畫；③ 看不到超過 30 秒＝只留焦點縮圖，其他貼圖、線、鄰居快取都釋放，只留 id＋座標；④ 看不到超過 5 分鐘＝整個 WebGL 釋放，只留鏡頭與焦點狀態。回來時先畫焦點（目標 < 300 ms），鄰居再慢慢補。Tauri 透過 `L-Shelf.setActivity("active"|"blurred"|"hidden")` 告知狀態；系統自己收走 WebGL（context lost）也要能恢復；兩個延遲是常數（不放進齒輪）。後端掃描與模型標籤一律用背景優先權（macOS QoS background），有互動 app 用模型時讓路。
 - 設定（齒輪）：鄰居層數、小圖示數、線的數量、縮圖解析度、貼圖記憶體上限、最高幀率（60/30）、毛玻璃開關、**開啟時同步開啟 L-Echo**。
