@@ -29,6 +29,8 @@ lore-notation = { path = "../commons/crates/lore-notation" }
 lore-notes = { path = "../commons/crates/lore-notes" }
 # Shared local-only document library (TXT / MD / Word export + 3-layer auto-filing).
 lore-vault = { path = "../commons/crates/lore-vault" }
+# Read-only local file catalog (L-Shelf): searched directly when L-Shelf is closed without launching its window.
+lore-catalog = { path = "../commons/crates/lore-catalog" }
 lore-ooxml = { path = "../commons/crates/lore-ooxml" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 # Listening and speaking (macOS: the Apple engines through a Swift helper).

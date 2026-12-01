@@ -20,6 +20,7 @@ lore-store.workspace = true
 lore-notation.workspace = true
 lore-notes.workspace = true
 lore-vault.workspace = true
+lore-catalog.workspace = true
 lore-ooxml.workspace = true
 reqwest.workspace = true
 lore-voice.workspace = true
