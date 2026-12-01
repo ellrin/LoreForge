@@ -26,6 +26,7 @@ pub mod record;
 pub mod report;
 pub mod scan;
 pub mod store;
+pub mod tags;
 pub mod terms;
 pub mod times;
 

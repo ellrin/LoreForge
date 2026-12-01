@@ -34,6 +34,7 @@ pub mod classify;
 pub mod dataset;
 pub mod filing;
 pub mod filing_ai;
+pub mod filing_api;
 pub mod fulltext;
 pub mod index;
 pub mod kbtags;
@@ -234,7 +235,7 @@ pub fn router(shared: Shared) -> Router {
         kit = kit.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *body) }));
     }
     // L-Echo follows the app in front (lore_shell::focus)
-    api.merge(kit).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf"))).fallback_service(web)
+    api.merge(filing_api::router(shared.clone())).merge(kit).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf"))).fallback_service(web)
 }
 
 /// Bind 127.0.0.1 (`port`, else any free port) and register in ports.json as `ls`.

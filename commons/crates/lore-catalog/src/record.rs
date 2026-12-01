@@ -99,6 +99,9 @@ pub struct FileRecord {
     pub times: Vec<TimePoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download: Option<Download>,
+    /// Finder / xattr tags observed on disk (e.g. `個人資料`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finder_tags: Vec<String>,
     /// Fields written by later versions or by hand; kept as they are.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -111,11 +114,12 @@ pub struct Observation {
     pub name: String,
     pub times: Vec<TimePoint>,
     pub download: Download,
+    pub finder_tags: Vec<String>,
 }
 
 impl FileRecord {
     pub fn new(sha256: &str, size: u64, kind: &str) -> FileRecord {
-        FileRecord { sha256: sha256.into(), size, kind: kind.into(), names: vec![], seen_at: vec![], times: vec![], download: None, extra: Map::new() }
+        FileRecord { sha256: sha256.into(), size, kind: kind.into(), names: vec![], seen_at: vec![], times: vec![], download: None, finder_tags: vec![], extra: Map::new() }
     }
 
     /// Fold one observation in; `now` = the scan's start time (RFC 3339).

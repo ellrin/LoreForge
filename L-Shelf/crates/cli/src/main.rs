@@ -652,7 +652,7 @@ fn ask_of(e: &shelf_server::index::Entry, ft_dir: &std::path::Path) -> Option<sh
         }
     }
     let cloud = e.item.cloud_ok && text.trim().chars().count() >= 200;
-    Some(shelf_server::filing_ai::Ask { id: e.item.id.clone(), name: e.item.name.clone(), text, cloud })
+    Some(shelf_server::filing_ai::Ask { id: e.item.id.clone(), name: e.item.name.clone(), text, cloud, forced_personal: false })
 }
 
 /// Labels for every catalogued file with something to read (or a project / dataset name), the

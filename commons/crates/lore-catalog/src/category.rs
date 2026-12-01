@@ -30,11 +30,21 @@ pub const TYPES: [(&str, &str); 11] = [
     ("package", "套件"),
 ];
 
-/// (id, label) of the use categories.
-pub const USES: [(&str, &str); 5] = [("paper", "論文"), ("id-doc", "證件"), ("homework", "作業"), ("ticket", "票券收據"), ("secret", "機密")];
+/// Tag name used for personal-data files (blocks cloud models everywhere).
+pub const PERSONAL_TAG: &str = "個人資料";
 
-/// Use categories whose items are sensitive (thumbnails blurred, never sent anywhere).
-pub const SENSITIVE: [&str; 2] = ["id-doc", "secret"];
+/// (id, label) of the use categories.
+pub const USES: [(&str, &str); 6] = [
+    ("paper", "論文"),
+    ("id-doc", "證件"),
+    ("personal", PERSONAL_TAG),
+    ("homework", "作業"),
+    ("ticket", "票券收據"),
+    ("secret", "機密"),
+];
+
+/// Use categories whose items are sensitive (thumbnails blurred, never sent to cloud models).
+pub const SENSITIVE: [&str; 3] = ["id-doc", "secret", "personal"];
 
 /// A rule hit at or above this counts as membership.
 pub const INCLUDE_MIN: f32 = 0.5;

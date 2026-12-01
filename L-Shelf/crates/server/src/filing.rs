@@ -23,25 +23,70 @@ use std::path::{Path, PathBuf};
 
 pub const SETTINGS: &str = "filing.json";
 pub const PLAN: &str = "filing-plan.json";
+pub const LAST_AUTO: &str = "last-auto.txt";
 /// The open topic segment of a research row.
 pub const OPEN: &str = "?";
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub root: PathBuf,
     pub sources: Vec<PathBuf>,
     /// Never moved (folders apps keep their data in).
     #[serde(default)]
     pub keep: Vec<PathBuf>,
+    /// Atomic folders: never split internally; only moved or renamed as one folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle: Vec<PathBuf>,
+    /// Personal-data folders: files underneath inherit the `personal` (個人資料) tag and never go to cloud.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub personal: Vec<PathBuf>,
+    /// Sync curated labels & `個人資料` tag to macOS Finder xattr (never inside `keep`, git repos, or `secret`).
+    #[serde(default = "default_true")]
+    pub sync_finder_tags: bool,
     /// The author's topic merges: a model's topic → the folder it goes to (`Orthopedic Imaging` →
     /// `HipFracture`), matched ignoring case and spaces.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub topics: BTreeMap<String, String>,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            root: PathBuf::new(),
+            sources: Vec::new(),
+            keep: Vec::new(),
+            bundle: Vec::new(),
+            personal: Vec::new(),
+            sync_finder_tags: true,
+            topics: BTreeMap::new(),
+        }
+    }
+}
+
 impl Settings {
     pub fn load(catalog_dir: &Path) -> Option<Settings> {
         std::fs::read(catalog_dir.join(SETTINGS)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    pub fn save(&self, catalog_dir: &Path) -> Result<(), String> {
+        let b = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        lore_catalog::store::write_atomic(&catalog_dir.join(SETTINGS), &b).map_err(|e| e.to_string())
+    }
+
+    pub fn is_kept(&self, p: &Path) -> bool {
+        self.keep.iter().any(|k| p.starts_with(k))
+    }
+
+    pub fn is_bundle(&self, p: &Path) -> bool {
+        self.bundle.iter().any(|b| p.starts_with(b))
+    }
+
+    pub fn is_personal(&self, p: &Path) -> bool {
+        self.personal.iter().any(|d| p.starts_with(d)) || p.starts_with(self.root.join("Personal"))
     }
 
     /// First run: root `~/Documents/Shelf`, sources Downloads / Desktop / Documents, and the
@@ -60,7 +105,7 @@ impl Settings {
             }
         }
         keep.sort();
-        Settings { root, sources, keep, topics: BTreeMap::new() }
+        Settings { root, sources, keep, bundle: Vec::new(), personal: Vec::new(), sync_finder_tags: true, topics: BTreeMap::new() }
     }
 }
 
@@ -212,8 +257,11 @@ pub struct Row {
     pub id: String,
     /// Relative to the root, `?` for an open topic; `None` = cannot place.
     pub target: Option<String>,
+    /// Optional new outer folder / file name when moved (used for bundle / folder renames).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename: Option<String>,
     pub reason: String,
-    /// `need-topic`, `need-name`, `sensitive`, `duplicate`.
+    /// `need-topic`, `need-name`, `sensitive`, `duplicate`, `by-model`, `new-topic`, `bundle`, `personal`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
 }
@@ -321,7 +369,7 @@ fn file_row(t: &Thing) -> Row {
         t.place.as_ref().map(|p| leaf_path(p, None, &mut flags))
     };
     let reason = t.place.as_ref().map(|p| p.why.to_string()).unwrap_or_else(|| "規則判斷不了".into());
-    Row { from: t.path.clone(), kind, files: 1, id: it.id.clone(), target, reason, flags }
+    Row { from: t.path.clone(), kind, files: 1, id: it.id.clone(), target, rename: None, reason, flags }
 }
 
 /// `Research/?/Papers` (+ the folder's own name when it moves as a folder).
@@ -451,6 +499,27 @@ pub fn summary(plan: &Plan, sources: &[PathBuf]) -> Vec<(String, [usize; 6])> {
 pub const BATCH: &str = "filing-batch.json";
 /// Every move done, one batch per line (`<catalog>/filing-journal.jsonl`), for undo.
 pub const JOURNAL: &str = "filing-journal.jsonl";
+
+pub fn load_plan(catalog_dir: &Path) -> Option<Plan> {
+    std::fs::read(catalog_dir.join(PLAN)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+pub fn save_plan(catalog_dir: &Path, plan: &Plan) -> Result<(), String> {
+    let b = serde_json::to_vec_pretty(plan).map_err(|e| e.to_string())?;
+    lore_catalog::store::write_atomic(&catalog_dir.join(PLAN), &b).map_err(|e| e.to_string())
+}
+
+pub fn has_undo(catalog_dir: &Path) -> bool {
+    std::fs::read_to_string(catalog_dir.join(JOURNAL)).map(|t| t.lines().any(|l| !l.trim().is_empty())).unwrap_or(false)
+}
+
+pub fn last_auto_run(catalog_dir: &Path) -> Option<String> {
+    std::fs::read_to_string(catalog_dir.join(LAST_AUTO)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub fn write_last_auto(catalog_dir: &Path, at: &str) -> Result<(), String> {
+    lore_catalog::store::write_atomic(&catalog_dir.join(LAST_AUTO), format!("{at}\n").as_bytes()).map_err(|e| e.to_string())
+}
 
 /// A row the rules are sure of: a place, no open topic, no name to choose, and not a research
 /// topic or a folder of pictures (those wait for the model to group them into topics).
@@ -636,7 +705,7 @@ mod tests {
     }
 
     fn settings() -> Settings {
-        Settings { root: "/h/Documents/Shelf".into(), sources: vec!["/h/Downloads".into(), "/h/Documents".into()], keep: vec!["/h/Documents/LoreReader".into()], topics: BTreeMap::new() }
+        Settings { root: "/h/Documents/Shelf".into(), sources: vec!["/h/Downloads".into(), "/h/Documents".into()], keep: vec!["/h/Documents/LoreReader".into()], ..Settings::default() }
     }
 
     fn find<'a>(p: &'a Plan, from: &str) -> &'a Row {

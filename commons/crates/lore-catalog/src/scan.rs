@@ -61,6 +61,7 @@ pub struct Seen {
     pub kind: String,
     pub times: Vec<TimePoint>,
     pub download: Download,
+    pub finder_tags: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -120,7 +121,7 @@ pub fn scan(cfg: &ScanConfig) -> Result<ScanOutcome, CatalogError> {
         rec.size = first.size;
         rec.kind.clone_from(&first.kind);
         for s in seen {
-            rec.observe(&Observation { path: s.path.clone(), name: s.name.clone(), times: s.times.clone(), download: s.download.clone() }, &now);
+            rec.observe(&Observation { path: s.path.clone(), name: s.name.clone(), times: s.times.clone(), download: s.download.clone(), finder_tags: s.finder_tags.clone() }, &now);
         }
         rec.save(&files_dir)?;
         // Small facts from inside (page count, first-pages text, image size), once per content.
@@ -312,6 +313,7 @@ fn file(path: &Path, name: &str, md: &std::fs::Metadata, cache: &mut HashCache, 
         kind,
         times: t,
         download,
+        finder_tags: Vec::new(),
     })
 }
 

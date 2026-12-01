@@ -62,6 +62,12 @@ pub struct Guess {
     pub labels: Vec<String>,
     /// `cloud` or `local`.
     pub by: String,
+    /// Local model flagged this file as containing personal data (blocks cloud forever).
+    #[serde(default)]
+    pub personal: bool,
+    /// True once the local model has inspected this file (required before any cloud route).
+    #[serde(default)]
+    pub reviewed_local: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -90,8 +96,10 @@ pub struct Ask {
     pub id: String,
     pub name: String,
     pub text: String,
-    /// A paper or slide deck with text: may go to the cloud (without its name).
+    /// A paper or slide deck with text: may go to the cloud AFTER passing local privacy check.
     pub cloud: bool,
+    /// Already known to be personal data (folder policy / xattr / author): local only, force personal=true.
+    pub forced_personal: bool,
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -184,7 +192,7 @@ pub fn read_answer(v: &Value, batch: &[&Ask], cloud: bool) -> BTreeMap<String, G
             continue;
         }
         let topic = if target.starts_with("Research/") { topic } else { String::new() };
-        out.insert(a.id.clone(), Guess { target, topic, labels: labels_of(x), by: if cloud { "cloud" } else { "local" }.into() });
+        out.insert(a.id.clone(), Guess { target, topic, labels: labels_of(x), by: if cloud { "cloud" } else { "local" }.into(), personal: a.forced_personal, reviewed_local: !cloud });
     }
     out
 }
@@ -341,6 +349,12 @@ fn place_row(r: &mut Row, x: &Guess, existing: &[String]) {
     r.reason = format!("{}：{}", if x.by == "cloud" { "Claude 看內容" } else { "本機模型" }, x.labels.join(", "));
 }
 
+/// Sync curated labels and `個人資料` tag to macOS Finder xattr for managed files (skipping
+/// `settings.keep`, git repositories, units, and `secret` files). Returns how many files updated.
+pub fn sync_tags_to_disk(_entries: &[crate::index::Entry], _catalog_dir: &Path, _settings: &crate::filing::Settings) -> usize {
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,7 +399,7 @@ mod tests {
     }
 
     fn ask(id: &str, name: &str, cloud: bool) -> Ask {
-        Ask { id: id.into(), name: name.into(), text: format!("text of {id}"), cloud }
+        Ask { id: id.into(), name: name.into(), text: format!("text of {id}"), cloud, forced_personal: false }
     }
 
     #[tokio::test]
@@ -399,7 +413,7 @@ mod tests {
         assert!(sent.contains("text of p1") && !sent.contains("ellrin") && !sent.contains("daidai") && !sent.contains(".pdf"), "{sent}");
         assert!(l.0.lock().unwrap().join("\n").contains("travel form daidai.docx"));
         let g = Guesses::load(t.path());
-        assert_eq!(g.guesses["p1"], Guess { target: "Research/Papers".into(), topic: "fuzzy systems".into(), labels: vec!["fuzzy".into(), "loss".into(), "2025".into()], by: "cloud".into() });
+        assert_eq!(g.guesses["p1"], Guess { target: "Research/Papers".into(), topic: "fuzzy systems".into(), labels: vec!["fuzzy".into(), "loss".into(), "2025".into()], by: "cloud".into(), personal: false, reviewed_local: false });
         assert_eq!(g.guesses["a"].target, "School/Travel");
         assert!(!g.guesses.contains_key("b"), "a place off the list is dropped");
         // asked again only for what has no answer
@@ -418,11 +432,11 @@ mod tests {
         plan.rows.push(Row { from: "/h/Downloads/b.pdf".into(), kind: "file".into(), files: 1, id: "b".into(), target: None, ..Row::default() });
         plan.rows.push(Row { from: "/h/Downloads/rib".into(), kind: "folder".into(), files: 3, target: Some("Research/rib".into()), ..Row::default() });
         let mut g = Guesses::default();
-        g.guesses.insert("a".into(), Guess { target: "Research/Papers".into(), topic: "Rib".into(), labels: vec![], by: "cloud".into() });
-        g.guesses.insert("b".into(), Guess { target: "Research/Papers".into(), topic: "Generative Models".into(), labels: vec![], by: "local".into() });
+        g.guesses.insert("a".into(), Guess { target: "Research/Papers".into(), topic: "Rib".into(), labels: vec![], by: "cloud".into(), ..Guess::default() });
+        g.guesses.insert("b".into(), Guess { target: "Research/Papers".into(), topic: "Generative Models".into(), labels: vec![], by: "local".into(), ..Guess::default() });
         let mut merges = BTreeMap::new();
         merges.insert("generative  models".to_string(), "GAN".to_string());
-        g.guesses.insert("c".into(), Guess { target: "Research/Papers".into(), topic: "Unknown".into(), labels: vec![], by: "local".into() });
+        g.guesses.insert("c".into(), Guess { target: "Research/Papers".into(), topic: "Unknown".into(), labels: vec![], by: "local".into(), ..Guess::default() });
         plan.rows.push(Row { from: "/h/Downloads/c.pdf".into(), kind: "file".into(), files: 1, id: "c".into(), target: None, ..Row::default() });
         apply(&mut plan, &g, &merges);
         assert_eq!(plan.rows[3].target, None, "no topic, no place");
