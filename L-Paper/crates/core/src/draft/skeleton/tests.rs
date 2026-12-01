@@ -241,7 +241,7 @@ fn old_session() -> (Session, Vec<Turn>) {
         OutlineSection { section: "Methods".into(), subsection: None, paras: vec![op("p1", "損失", &["g1"])], confirmed: true },
         OutlineSection { section: "Results".into(), subsection: Some("Main".into()), paras: vec![op("p2", "A 對 B", &["i1"]), op("p3", "B 對 C", &["E1"]), op("p4", "外部", &["g3"])], confirmed: true },
     ];
-    s.drafts = vec![DraftSection { section: "Results".into(), paras: vec![DraftPara { para: "p2".into(), text: "Method A was better.".into(), problems: vec!["x".into()], pending: vec![] }], ..Default::default() }];
+    s.drafts = vec![DraftSection { section: "Results".into(), paras: vec![DraftPara { para: "p2".into(), text: "Method A was better.".into(), problems: vec!["x".into()], pending: vec![], ..Default::default() }], ..Default::default() }];
     let t = |n: usize, g: &str, who: Who, text: &str| Turn { n, group: g.into(), who, text: text.into(), options: vec![], engine: String::new(), about: String::new(), picked: vec![], cands: None };
     let turns = vec![t(1, "g1", Who::Ai, "為什麼加權？"), t(2, "g1", Who::Me, "模糊影格資訊很多"), t(3, "g2", Who::Ai, "A 為什麼好？"), t(4, "g2", Who::Me, "先驗較強"), t(5, "g3", Who::Ai, "外部呢？")];
     (s, turns)
@@ -744,8 +744,8 @@ fn the_later_steps_read_the_skeleton() {
     sk.para_mut("p1").unwrap().text = "Method A was better.".into();
     sk.para_mut("p1").unwrap().points.push(Point { text: "0.91".into(), from: None });
     sk.para_mut("p4").unwrap().text = "The prior helps \\pendingdep{P1}.".into();
-    s.drafts.push(DraftSection { section: "Abstract".into(), paras: vec![DraftPara { para: "abs".into(), text: "We compare.".into(), problems: vec![], pending: vec![] }], ..Default::default() });
-    s.drafts.push(DraftSection { section: "Results".into(), paras: vec![DraftPara { para: "old".into(), text: "Old.".into(), problems: vec![], pending: vec![] }], ..Default::default() });
+    s.drafts.push(DraftSection { section: "Abstract".into(), paras: vec![DraftPara { para: "abs".into(), text: "We compare.".into(), ..Default::default() }], ..Default::default() });
+    s.drafts.push(DraftSection { section: "Results".into(), paras: vec![DraftPara { para: "old".into(), text: "Old.".into(), ..Default::default() }], ..Default::default() });
     s.claims.push(crate::draft::session::Claim { zh: "舊流程留下的主張".into(), ..Default::default() });
     s.skeleton = Some(sk);
     let p = project::project(&s).unwrap();

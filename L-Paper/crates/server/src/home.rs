@@ -182,10 +182,28 @@ fn newest(dir: &Path, depth: u32) -> u64 {
     best
 }
 
-/// The session's phase as written (`interview`, `draft`, …). Read loosely so
-/// a session from an older or newer version still shows its phase.
+/// The session's phase as written (`interview`, `draft`, …). Reads the tiny
+/// `draft/meta.json` fast path first (avoiding multi-MB `session.json` parsing),
+/// falling back to `draft/session.json` when `meta.json` is missing or older.
 fn phase(paper: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(pc_core::draft::session::draft_dir(paper).join("session.json")).ok()?;
+    let dir = pc_core::draft::session::draft_dir(paper);
+    let meta_path = dir.join(pc_core::draft::session::META_FILE);
+    let sess_path = dir.join("session.json");
+    let meta_fresh = match (std::fs::metadata(&meta_path).and_then(|m| m.modified()), std::fs::metadata(&sess_path).and_then(|m| m.modified())) {
+        (Ok(mt), Ok(st)) => mt >= st,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    };
+    if meta_fresh {
+        if let Ok(text) = std::fs::read_to_string(&meta_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(p) = v.get("phase").and_then(|p| p.as_str()) {
+                    return Some(p.to_string());
+                }
+            }
+        }
+    }
+    let text = std::fs::read_to_string(&sess_path).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     Some(v.get("phase").and_then(|p| p.as_str()).unwrap_or("topic").to_string())
 }
@@ -408,6 +426,35 @@ mod tests {
         assert_eq!(phase(&root), None);
         std::fs::write(root.join("draft/session.json"), "{}").unwrap();
         assert_eq!(phase(&root).as_deref(), Some("topic"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn phase_uses_fast_meta_json_and_falls_back_to_session_json() {
+        let root = std::env::temp_dir().join(format!("pc-home-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // Session::save writes both session.json and tiny meta.json
+        let sess = pc_core::draft::session::Session { phase: pc_core::draft::session::Phase::Draft, ..Default::default() };
+        sess.save(&root).unwrap();
+        let meta_path = root.join("draft/meta.json");
+        assert!(meta_path.is_file(), "Session::save must write draft/meta.json");
+        assert_eq!(phase(&root).as_deref(), Some("draft"));
+
+        // Corrupt session.json with an older mtime so only meta.json can succeed:
+        // proves home::phase reads meta.json without deserializing session.json!
+        let sess_path = root.join("draft/session.json");
+        std::fs::write(&sess_path, "NOT_JSON_AND_WOULD_FAIL_IF_READ").unwrap();
+        let t_old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        let t_new = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_010);
+        std::fs::File::options().write(true).open(&sess_path).unwrap().set_modified(t_old).unwrap();
+        std::fs::File::options().write(true).open(&meta_path).unwrap().set_modified(t_new).unwrap();
+        assert_eq!(phase(&root).as_deref(), Some("draft"));
+
+        // Removing meta.json falls back cleanly to session.json.
+        std::fs::remove_file(&meta_path).unwrap();
+        std::fs::write(&sess_path, r#"{"phase":"audit"}"#).unwrap();
+        assert_eq!(phase(&root).as_deref(), Some("audit"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

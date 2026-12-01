@@ -895,7 +895,7 @@ fn parse_outline_in(reply: &str, only: Option<&str>) -> Result<Vec<OutlineSectio
                 .paras
                 .into_iter()
                 .filter(|p| !p.zh.trim().is_empty())
-                .map(|p| OutlinePara { id: String::new(), kind: p.kind, plan: p.plan, zh: p.zh, en: p.en.into_iter().filter(|e| !e.trim().is_empty()).collect(), sources: p.sources, cites: p.cites, pending: p.pending, floats: p.floats })
+                .map(|p| OutlinePara { id: String::new(), kind: p.kind, plan: p.plan, zh: p.zh, en: p.en.into_iter().filter(|e| !e.trim().is_empty()).collect(), sources: p.sources, cites: p.cites, pending: p.pending, floats: p.floats, keywords: vec![] })
                 .collect();
             Some((i, OutlineSection { section: SECTIONS[i].into(), subsection: x.subsection.filter(|s| !s.trim().is_empty()), paras, confirmed: false }))
         })
@@ -1198,7 +1198,7 @@ mod tests {
             Claim { id: "c1".into(), zh: "z".into(), en: "Reliability is a joint condition.".into(), home: "Results".into(), ..Default::default() },
             Claim { id: "c2".into(), zh: "z".into(), en: "Excluding hard frames is damaging.".into(), home: "Introduction".into(), ..Default::default() },
         ];
-        let p = OutlinePara { id: "p9".into(), kind: "Results key result".into(), plan: "table → numbers → L2".into(), zh: "主表".into(), en: vec![], sources: vec!["c1".into(), "c2".into()], cites: vec!["kim2019".into()], pending: vec![], floats: vec![] };
+        let p = OutlinePara { id: "p9".into(), kind: "Results key result".into(), plan: "table → numbers → L2".into(), zh: "主表".into(), en: vec![], sources: vec!["c1".into(), "c2".into()], cites: vec!["kim2019".into()], pending: vec![], floats: vec![], keywords: vec![] };
         let mut s = s;
         s.review = Some(Review { chain: vec![], suggestions: vec![Suggestion { id: "s1".into(), kind: "other".into(), detail: "No final scores in Methods.".into(), accepted: Some(true), ..Default::default() }] });
         let refs = vec![super::super::material::RefInfo { key: "kim2019".into(), title: "Excluding hard frames".into(), purpose: "Intro only".into(), ..Default::default() }];

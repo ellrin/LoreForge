@@ -6,7 +6,7 @@
 //! bank in the same way ("tone lock").
 
 use crate::profile::Profile;
-use crate::retrieve::{search, Hit, Query};
+use crate::retrieve::{search, search_transitions, Hit, Query};
 use crate::text::{strip_latex, tokens, word_count};
 use crate::usage::{Choice, Seen};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,9 @@ pub struct ComposeRequest {
     /// seed of the paper and the paragraph, so the author's own template is not always the first.
     #[serde(default)]
     pub turn: u64,
+    /// Optional tag / keyword hints (Chinese `place`/`tone` hints or English keywords from skeleton).
+    #[serde(default)]
+    pub tag_hints: Vec<String>,
 }
 
 impl ComposeRequest {
@@ -98,6 +101,8 @@ pub fn reference_phrases(profile: &Profile, req: &ComposeRequest, points: &[Poin
 /// One that still has an unused wording keeps its place.
 pub fn reference_phrases_seen(profile: &Profile, req: &ComposeRequest, points: &[Point], seen: &Seen) -> Vec<Hit> {
     let rank = |mut hits: Vec<Hit>, keep: usize| {
+        // the author's voice only: a row marked as guide material is never offered as his pattern
+        hits.retain(|h| !h.phrase.tags.iter().any(|t| crate::styleprofile::is_guide_mark(t)));
         for h in &mut hits {
             h.score -= seen.penalty(&h.phrase, &profile.variants);
         }
@@ -106,20 +111,70 @@ pub fn reference_phrases_seen(profile: &Profile, req: &ComposeRequest, points: &
         hits
     };
     let text = points.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" ");
+    let fn_want = req.function.as_deref().map(str::trim).filter(|f| !f.is_empty());
     // a wider net than is offered, so a used pattern has others to fall behind
-    let mut hits = rank(
-        search(
+    let mut hits = if let Some(f) = fn_want {
+        let mut exact = search(
             &profile.phrases,
-            &Query { section: Some(req.section.clone()), function: req.function.clone(), position: None, text: Some(text.clone()), limit: Some(24) },
-        ),
-        8,
-    );
-    // Always offer some transitions so sentences can be linked in the user's voice.
+            &Query {
+                section: Some(req.section.clone()),
+                function: Some(f.to_string()),
+                position: None,
+                text: Some(text.clone()),
+                tags: req.tag_hints.clone(),
+                limit: Some(24),
+            },
+        );
+        for h in &mut exact {
+            h.score += 3.0;
+        }
+        let mut chosen = rank(exact, 8);
+        if chosen.len() < 8 {
+            let mut broad = rank(
+                search(
+                    &profile.phrases,
+                    &Query {
+                        section: Some(req.section.clone()),
+                        function: None,
+                        position: None,
+                        text: Some(text.clone()),
+                        tags: req.tag_hints.clone(),
+                        limit: Some(24),
+                    },
+                ),
+                16,
+            );
+            for h in broad.drain(..) {
+                if chosen.len() >= 8 {
+                    break;
+                }
+                if !chosen.iter().any(|x| x.phrase.id == h.phrase.id) {
+                    chosen.push(h);
+                }
+            }
+        }
+        chosen
+    } else {
+        rank(
+            search(
+                &profile.phrases,
+                &Query {
+                    section: Some(req.section.clone()),
+                    function: None,
+                    position: None,
+                    text: Some(text.clone()),
+                    tags: req.tag_hints.clone(),
+                    limit: Some(24),
+                },
+            ),
+            8,
+        )
+    };
+    // Always offer some transitions so sentences can be linked in the user's voice:
+    // matches position=="transition" OR function=="transition", preferring the current section
+    // and falling back to any section with relevance scoring against points/context.
     let transitions = rank(
-        search(
-            &profile.phrases,
-            &Query { section: Some("Any".into()), function: Some("transition".into()), text: Some(text), limit: Some(9), ..Default::default() },
-        ),
+        search_transitions(&profile.phrases, &req.section, Some(&text), &req.tag_hints, 12),
         3,
     );
     for t in transitions {
@@ -127,8 +182,6 @@ pub fn reference_phrases_seen(profile: &Profile, req: &ComposeRequest, points: &
             hits.push(t);
         }
     }
-    // the author's voice only: a row marked as guide material is never offered as his pattern
-    hits.retain(|h| !h.phrase.tags.iter().any(|t| crate::styleprofile::is_guide_mark(t)));
     hits
 }
 
@@ -376,6 +429,7 @@ mod tests {
             affiliations: vec![],
             variants: Vec::new(),
             style_checks: Default::default(),
+            exemplar_tags: Default::default(),
             outside_exemplars: vec![],
             manifest: Manifest { name: "t".into(), schema_version: 1, language: "en".into() },
             phrases: vec![
@@ -403,6 +457,7 @@ mod tests {
             index: None,
             count: None,
             turn: 0,
+            tag_hints: vec![],
         }
     }
 
@@ -604,5 +659,46 @@ mod tests {
         assert_eq!(with_patterns(bare.clone(), &crate::patterns::block_for(&dir.join("none"), &r.situation())).user, bare.user);
         assert!(bare.system.contains("his motivation, the facts, his own view"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reference_phrases_find_position_transitions_without_any_section() {
+        let mut pr = profile();
+        // Real data shape: transitions live in real sections with position == "transition",
+        // NOT section == "Any" & function == "transition".
+        pr.phrases = vec![
+            Phrase { id: "P1".into(), section: "Method".into(), function: "overview".into(), position: "opening".into(), template: "Figure 1 shows {pipeline}.".into(), example: String::new(), tags: vec![], priority: 4 },
+            Phrase { id: "P2".into(), section: "Method".into(), function: "contrast".into(), position: "transition".into(), template: "In contrast to {prev}, we employ {method}.".into(), example: String::new(), tags: vec!["tone:對比".into()], priority: 3 },
+            Phrase { id: "P3".into(), section: "Result".into(), function: "elaboration".into(), position: "transition".into(), template: "Furthermore, {detail} confirms {finding}.".into(), example: String::new(), tags: vec![], priority: 4 },
+            Phrase { id: "P4".into(), section: "Discussion".into(), function: "flow".into(), position: "transition".into(), template: "Building on this finding, {next}.".into(), example: String::new(), tags: vec![], priority: 5 },
+        ];
+        let mut r = req();
+        r.section = "Method".into();
+        r.points = "- 與先前方法對比，採用新的流程".into();
+        let pts = parse_points(&r.points);
+        let refs = reference_phrases(&pr, &r, &pts);
+        let tr: Vec<&str> = refs.iter().filter(|h| h.phrase.position == "transition").map(|h| h.phrase.id.as_str()).collect();
+        assert_eq!(tr.len(), 3, "should retrieve 3 transitions even with no section==Any rows: {refs:?}");
+        assert_eq!(tr[0], "P2", "current section + relevant transition comes first");
+    }
+
+    #[test]
+    fn reference_phrases_rank_chinese_points_by_tags_and_kind() {
+        let mut pr = profile();
+        pr.phrases = vec![
+            Phrase { id: "P001".into(), section: "Introduction".into(), function: "background".into(), position: "opening".into(), template: "{Field} has attracted growing attention.".into(), example: String::new(), tags: vec!["place:前言/背景".into(), "tone:客觀陳述".into()], priority: 5 },
+            Phrase { id: "P002".into(), section: "Introduction".into(), function: "contribution".into(), position: "opening".into(), template: "In this paper, we propose {method}.".into(), example: String::new(), tags: vec!["place:前言/動機".into(), "tone:提出主張".into()], priority: 5 },
+            Phrase { id: "P009".into(), section: "Introduction".into(), function: "research_gap".into(), position: "body".into(), template: "However, existing approaches fail when {condition}.".into(), example: String::new(), tags: vec!["place:前言/轉折".into(), "tone:對比".into(), "trigger:限制".into()], priority: 2 },
+        ];
+        let (mapped_fn, hints) = crate::retrieve::map_kind("Intro turn");
+        let mut r = req();
+        r.section = "Introduction".into();
+        r.function = mapped_fn.map(str::to_string);
+        r.tag_hints = hints.iter().map(|s| s.to_string()).collect();
+        r.points = "- 現有方法在小樣本情境下有明顯限制，形成研究缺口".into();
+        let pts = parse_points(&r.points);
+        let refs = reference_phrases(&pr, &r, &pts);
+        assert_eq!(refs[0].phrase.id, "P009", "lowest-priority P009 must rank #1 via Chinese points + place/tone tags + kind");
+        assert!(refs[0].score > refs[1].score + 1.0, "relevance score must clearly beat ID/priority order: {refs:?}");
     }
 }

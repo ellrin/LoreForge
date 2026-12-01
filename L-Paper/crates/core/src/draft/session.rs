@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 pub const DRAFT_DIR: &str = "draft";
 const SESSION_FILE: &str = "session.json";
+pub const META_FILE: &str = "meta.json";
 const TRANSCRIPT_FILE: &str = "transcript.jsonl";
 pub const RECORDS_DIR: &str = "records";
 /// Earlier sessions (重新開始) and snapshots taken before a rewind or a
@@ -385,6 +386,9 @@ pub struct OutlinePara {
     /// Planned figures and tables (labels) the paragraph presents ([`super::figures`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub floats: Vec<String>,
+    /// Concise English retrieval keywords attached by the planner for bilingual phrase-bank matching.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -407,6 +411,12 @@ pub struct DraftPara {
     /// Pending results marked in it (`\pending…{P1}`): what depends on what.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<String>,
+    /// Titles of L-Brain knowledge cards retrieved as RAG context during drafting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_cards: Vec<String>,
+    /// Phrase-bank IDs retrieved/offered during drafting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_phrases: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -631,13 +641,22 @@ impl Session {
     }
 
     /// Write through a temporary file so a crash never leaves half a session.
+    /// Also writes a tiny `draft/meta.json` (`{"phase": "..."}`) so home-screen listing
+    /// avoids deserializing multi-MB `session.json`.
     pub fn save(&self, paper: &Path) -> Result<(), String> {
         let dir = draft_dir(paper);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let tmp = dir.join(".session.json.tmp");
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, json + "\n").map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, dir.join(SESSION_FILE)).map_err(|e| e.to_string())
+        std::fs::rename(&tmp, dir.join(SESSION_FILE)).map_err(|e| e.to_string())?;
+        let meta_tmp = dir.join(".meta.json.tmp");
+        if let Ok(meta) = serde_json::to_string(&serde_json::json!({ "phase": self.phase })) {
+            if std::fs::write(&meta_tmp, meta + "\n").is_ok() {
+                let _ = std::fs::rename(&meta_tmp, dir.join(META_FILE));
+            }
+        }
+        Ok(())
     }
 
     pub fn group(&self, id: &str) -> Option<&Group> {

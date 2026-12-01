@@ -705,7 +705,7 @@ mod tests {
     async fn audit_reads_the_draft_a_section_at_a_time() {
         let mut s = Session::default();
         for (sec, text) in [("Methods", "We use BCE."), ("Results", "Ours drives the improvement.")] {
-            s.drafts.push(DraftSection { section: sec.into(), paras: vec![DraftPara { para: "p1".into(), text: text.into(), problems: vec![], pending: vec![] }], new_symbols: vec![], engine: String::new(), placed: false });
+            s.drafts.push(DraftSection { section: sec.into(), paras: vec![DraftPara { para: "p1".into(), text: text.into(), ..Default::default() }], new_symbols: vec![], engine: String::new(), placed: false });
         }
         let f = |k: &str| format!(r#"{{"findings":[{{"kind":"{k}","para":"p1","quote":"q","why":"w","ask":""}}]}}"#);
         let e = NoClaude::new(&[&f("missing-why"), &f("overclaim")]);

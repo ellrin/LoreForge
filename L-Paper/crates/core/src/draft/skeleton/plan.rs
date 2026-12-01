@@ -46,6 +46,7 @@ pub fn schema() -> Value {
         ("sources", strings()),
         ("pending", strings()),
         ("answers", strings()),
+        ("keywords", strings()),
     ]);
     let block = json_object(&[("key", json_string()), ("title", json_string()), ("purpose", json_string()), ("of", json_string()), ("paras", json_array(para))]);
     let section = json_object(&[("title", json_string()), ("role", json_string()), ("blocks", json_array(block))]);
@@ -91,7 +92,8 @@ ends of the paper); `floats` = labels of the author's list below that it present
 result is read; a workflow figure in Methods); `cites` = keys of the paper's references it cites (only keys listed, \
 within the author's note on each reference); `sources` = record ids it draws on (E…, T…, H…, R…, P…; only ids listed); \
 `pending` = pending result ids (P…) whose value it states or concludes from; `answers` = ids of the interview groups whose \
-answers it uses (only when interview answers are listed, else []).\n\
+answers it uses (only when interview answers are listed, else []); `keywords` = 2 to 4 concise English retrieval keywords \
+describing the paragraph's academic move or technical focus (e.g. [\"baseline\", \"ablation\", \"limitation\"], for phrase-bank matching).\n\
 4. Each claim is said in full once, in its home section; elsewhere it is only called back.\n\
 5. Questions: only where the skeleton needs the author and the record cannot tell. Three kinds only: `conflict` (the \
 record and what the author said or the key value disagree), `choice` (the author must pick between ways to say or order \
@@ -169,6 +171,8 @@ struct RawPara {
     pending: Vec<String>,
     #[serde(default)]
     answers: Vec<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
 struct RawQuestion {
@@ -290,6 +294,15 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
                     continue;
                 }
                 let sources = keep(rp.sources, &known.sources);
+                let mut keywords: Vec<String> = vec![];
+                for kw in rp.keywords.into_iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+                    if !keywords.iter().any(|k| k.eq_ignore_ascii_case(&kw)) {
+                        keywords.push(kw);
+                    }
+                    if keywords.len() >= 6 {
+                        break;
+                    }
+                }
                 let mut p = Para {
                     id: sk.new_id("p"),
                     kind: rp.kind.trim().to_string(),
@@ -301,6 +314,7 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
                     cites: keep(rp.cites, &known.cites),
                     sources,
                     pending: keep(rp.pending, &known.pending),
+                    keywords,
                     ..Default::default()
                 };
                 p.settle_state();
@@ -699,6 +713,7 @@ pub fn outline_para(p: &Para) -> crate::draft::session::OutlinePara {
         cites: p.cites.clone(),
         pending: p.pending.clone(),
         floats: p.floats.clone(),
+        keywords: p.keywords.clone(),
     }
 }
 

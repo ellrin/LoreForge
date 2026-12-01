@@ -4,16 +4,60 @@
 //! paper folder is only searched for its class and style files.
 
 use pc_core::textable::{self, Measured, TexTable};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub fn pdflatex() -> Option<PathBuf> {
     tool("pdflatex")
 }
 
+/// Cached TeX/Pandoc binary lookups so repeated calls do not rescan PATH and TeX Live trees.
+static TOOL_CACHE: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
+
+/// Unique per-call temporary directory counter (eliminates concurrent PID-dir races).
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempWorkDir(PathBuf);
+
+impl TempWorkDir {
+    fn create(prefix: &str) -> Result<Self, String> {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("papercomposer-{prefix}-{}-{seq}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempWorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A TeX (or Pandoc) program: on PATH, or where distributions install it
-/// (GUI apps on macOS do not get the shell's PATH).
+/// (GUI apps on macOS do not get the shell's PATH). Cached in a `OnceLock` map.
 pub fn tool(name: &str) -> Option<PathBuf> {
+    let cache = TOOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(name) {
+            return found.clone();
+        }
+    }
+    let found = find_tool(name);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(name.to_string(), found.clone());
+    }
+    found
+}
+
+fn find_tool(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     dirs.extend(["/Library/TeX/texbin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
@@ -84,8 +128,8 @@ pub async fn measure(paper: &Path, t: &TexTable) -> Result<Measured, String> {
     let tex = pdflatex().ok_or("找不到 pdflatex：請先安裝 TeX")?;
     let main = std::fs::read_to_string(pc_core::open::main_file(paper)).map_err(|_| "論文沒有主檔".to_string())?;
     let pre = preamble(&main).ok_or("主檔沒有 \\begin{document}")?;
-    let dir = std::env::temp_dir().join(format!("papercomposer-measure-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let work = TempWorkDir::create("measure")?;
+    let dir = work.path();
     std::fs::write(dir.join("probe.tex"), probe(pre, t)).map_err(|e| e.to_string())?;
     let sep = if cfg!(windows) { ";" } else { ":" };
     let out = tokio::time::timeout(
@@ -142,8 +186,8 @@ pub async fn page(paper: &Path) -> Result<Page, String> {
         return Ok(p);
     }
     let tex = pdflatex().ok_or("找不到 pdflatex：請先安裝 TeX")?;
-    let dir = std::env::temp_dir().join(format!("papercomposer-page-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let work = TempWorkDir::create("page")?;
+    let dir = work.path();
     std::fs::write(dir.join("page.tex"), page_probe(&pre)).map_err(|e| e.to_string())?;
     let sep = if cfg!(windows) { ";" } else { ":" };
     let _ = tokio::time::timeout(

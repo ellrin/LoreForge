@@ -23,6 +23,7 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/skeleton/answer", post(post_answer))
         .route("/api/papers/{name}/draft/skeleton/note", post(post_note))
         .route("/api/papers/{name}/draft/skeleton/write", post(post_write))
+        .route("/api/papers/{name}/draft/skeleton/rewrite-stale", post(post_rewrite_stale))
         .route("/api/papers/{name}/draft/skeleton/refine", post(post_refine))
         .route("/api/papers/{name}/draft/skeleton/style", get(get_style))
         .route("/api/papers/{name}/draft/skeleton/place", post(post_place))
@@ -228,7 +229,12 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     let style = style_text(&c.ws);
     let venue = topaper::venue_of(c).outline();
     let inv = inventory::block(&k);
-    let prompt = skp::prompt(&skp::Input { context: &context, inventory: &inv, style: &style, venue: &venue, answers: &answers_text });
+    let mut prompt = skp::prompt(&skp::Input { context: &context, inventory: &inv, style: &style, venue: &venue, answers: &answers_text });
+    if crate::kb::rag_enabled(&c.ws) {
+        let kb_query = format!("{} {} {} {}", c.key_value, sess.hook.reader_accepts, sess.hook.twist, sess.record_summary);
+        let kb_cards = crate::kb::relevant_cards_for(&kb_query, 8);
+        prompt = crate::kb::add_context(prompt, &kb_cards);
+    }
     let known = skp::Known {
         labels: k.kept_labels().into_iter().collect(),
         cites: ref_keys(&mat).into_iter().collect(),
@@ -525,7 +531,7 @@ async fn post_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
             let k = sess.skeleton.as_mut().ok_or("還沒有骨架")?;
             clear_failed(k);
             let t = k.thread(&b.thread).cloned().ok_or("沒有這一題")?;
-            if t.question.is_empty() || !skp::QUESTION_KINDS.contains(&t.kind.as_str()) {
+            if t.question.is_empty() || !(skp::QUESTION_KINDS.contains(&t.kind.as_str()) || t.kind == "audit") {
                 return Err("這一串不是問題".into());
             }
             if t.status != "open" {
@@ -667,6 +673,84 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
     reply(&c, &sess)
 }
 
+/// Paragraphs that need batch re-drafting: marked with `STALE_TEXT`, failed status,
+/// or failed write (empty text with recorded problems).
+pub(crate) fn stale_para_ids(k: &Skeleton) -> Vec<String> {
+    k.paras()
+        .filter(|p| {
+            p.problems.iter().any(|x| x == skp::STALE_TEXT)
+                || p.busy.as_deref() == Some("failed")
+                || (p.text.trim().is_empty() && !p.problems.is_empty())
+        })
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+/// `POST /api/papers/{name}/draft/skeleton/rewrite-stale`:
+/// re-draft ONLY paragraphs marked with `STALE_TEXT` or failed status.
+async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
+    let c = tri!(ctx(&s, &name).await);
+    if !has_writing_engine(&s, None).await {
+        return bad("沒有可用的寫作引擎");
+    }
+    if s.loaded.read().await.profile.is_none() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
+    }
+    let Some(held) = hold(&c.dir, "job") else { return conflict("還有工作在進行") };
+    let (sess, ids) = tri!(
+        with_sk(&c.dir, |sess| {
+            let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
+            clear_failed(k);
+            let ids = stale_para_ids(k);
+            if ids.is_empty() {
+                return Ok(ids);
+            }
+            for p in k.paras_mut().filter(|p| ids.contains(&p.id)) {
+                p.busy = Some("write".into());
+            }
+            k.job = Some(job("write", "重寫過期段落", ids.len()));
+            Ok(ids)
+        })
+        .await
+    );
+    if ids.is_empty() {
+        return reply(&c, &sess);
+    }
+    let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.dir, &format!("para:{p}"))).collect();
+    let k0 = sess.skeleton.clone().unwrap_or_default();
+    let mut by_section: Vec<(String, Vec<String>)> = vec![];
+    for sec in &k0.sections {
+        let mine: Vec<String> = sec.blocks.iter().flat_map(|b| b.paras.iter()).filter(|p| ids.contains(&p.id)).map(|p| p.id.clone()).collect();
+        if !mine.is_empty() {
+            by_section.push((sec.id.clone(), mine));
+        }
+    }
+    let (s2, c2) = (s.clone(), own(&c));
+    tokio::spawn(async move {
+        let _held = (held, holds);
+        use futures_util::StreamExt;
+        let (sr, cr) = (&s2, &c2);
+        let errors: Vec<String> = futures_util::stream::iter(by_section.into_iter().map(|(sec, ids)| async move { write_section(sr, cr, &sec, &ids, true).await }))
+            .buffer_unordered(3)
+            .collect::<Vec<Vec<String>>>()
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        let _ = with_sk(&c2.dir, |sess| {
+            if let Some(k) = sess.skeleton.as_mut() {
+                for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("write")) {
+                    p.busy = None;
+                }
+            }
+            Ok(())
+        })
+        .await;
+        end_job(&c2.dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
+    });
+    reply(&c, &sess)
+}
+
 /// The paragraphs `ids` of section `sec`, one after the other; then the program's jump check on
 /// the blocks written (the repair task says why and how to fix, one call). Returns the errors.
 async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: bool) -> Vec<String> {
@@ -721,8 +805,12 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
                 if let (Ok((d, _)), false) = (&r, typed) {
                     x.text = d.text.clone();
                     x.problems = d.problems.clone();
+                    x.used_cards = d.used_cards.clone();
+                    x.used_phrases = d.used_phrases.clone();
                     x.state = sk::State::Text;
                     x.jump = None;
+                } else if let (Err(e), false) = (&r, typed) {
+                    x.problems = vec![format!("寫作失敗：{e}")];
                 }
             }
             if let Some(j) = k.job.as_mut() {

@@ -159,7 +159,7 @@ pub fn convert(a: &Aligned, default_priority: u8) -> Converted {
             }
             continue;
         };
-        c.exemplars.push(Exemplar { id, section: r.get("section").into(), function: r.get("function").into(), text: r.get("text").into(), source: r.get("source").into() });
+        c.exemplars.push(Exemplar { id, section: r.get("section").into(), function: r.get("function").into(), text: r.get("text").into(), source: r.get("source").into(), tags: vec![] });
     }
     c
 }
@@ -270,6 +270,7 @@ mod tests {
             affiliations: vec![],
             variants: Vec::new(),
             style_checks: Default::default(),
+            exemplar_tags: Default::default(),
         }
     }
 

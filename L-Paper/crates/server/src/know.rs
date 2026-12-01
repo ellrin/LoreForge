@@ -54,11 +54,117 @@ pub fn read_aligned(hub: &Path, read: AlignedReader) -> Aligned {
     Aligned { patterns: of(PATTERNS), expressions: of(EXPRESSIONS), wording: of(WORDING), exemplars: of(EXEMPLARS) }
 }
 
+/// Tag facets read from `<hub>/meta/<category>/<local>.json` (read-only, never written to CSV).
+const META_FACETS: &[&str] = &["place", "tone", "domain", "paper"];
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct MetaOverlay {
+    tags: std::collections::BTreeMap<String, Vec<String>>,
+    triggers: Vec<String>,
+}
+
+fn overlay_tags(m: &MetaOverlay) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |tag: String| {
+        if !tag.is_empty() && !pc_core::styleprofile::is_guide_mark(&tag) && !out.contains(&tag) {
+            out.push(tag);
+        }
+    };
+    for &facet in META_FACETS {
+        if let Some(vals) = m.tags.get(facet) {
+            for v in vals {
+                let v = v.trim();
+                if !v.is_empty() {
+                    push(format!("{facet}:{v}"));
+                }
+            }
+        }
+    }
+    for tr in &m.triggers {
+        let tr = tr.trim();
+        if !tr.is_empty() {
+            push(format!("trigger:{tr}"));
+        }
+    }
+    out
+}
+
+fn read_meta_dir(hub: &Path, category: &str) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    let dir = hub.join("meta").join(category);
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+        let Ok(raw) = std::fs::read_to_string(&p) else { continue };
+        let Ok(ov) = serde_json::from_str::<MetaOverlay>(&raw) else { continue };
+        let tags = overlay_tags(&ov);
+        if !tags.is_empty() {
+            out.insert(stem, tags);
+        }
+    }
+    out
+}
+
+fn append_unique(dst: &mut Vec<String>, src: &[String]) -> usize {
+    let mut added = 0;
+    for t in src {
+        if !dst.contains(t) {
+            dst.push(t.clone());
+            added += 1;
+        }
+    }
+    added
+}
+
+/// Enrich in-memory `phrases`, `expressions`, and `exemplars` with tag facets (`place`, `tone`,
+/// `domain`, `paper`) and `triggers` from L-Brain's `<hub>/meta/pc.{patterns,expressions,exemplars}/*.json`.
+/// Read-only and non-fatal when absent; never writes to CSV files.
+pub fn enrich_meta(profile: &mut Profile, hub: Option<&Path>) -> usize {
+    let Some(hub) = hub.filter(|h| h.join("meta").is_dir()) else { return 0 };
+    let mut enriched = 0;
+    let pat_meta = read_meta_dir(hub, PATTERNS);
+    if !pat_meta.is_empty() {
+        for p in &mut profile.phrases {
+            if let Some(tags) = pat_meta.get(&p.id).or_else(|| pat_meta.get(&lore_know::safe_local(&p.id))) {
+                enriched += append_unique(&mut p.tags, tags);
+            }
+        }
+    }
+    let exp_meta = read_meta_dir(hub, EXPRESSIONS);
+    if !exp_meta.is_empty() {
+        for e in &mut profile.expressions {
+            if let Some(tags) = exp_meta.get(&e.id).or_else(|| exp_meta.get(&lore_know::safe_local(&e.id))) {
+                enriched += append_unique(&mut e.tags, tags);
+            }
+        }
+    }
+    let ex_meta = read_meta_dir(hub, EXEMPLARS);
+    if !ex_meta.is_empty() {
+        for (id, tags) in &ex_meta {
+            let entry = profile.exemplar_tags.entry(id.clone()).or_default();
+            enriched += append_unique(entry, tags);
+        }
+        for ex in &mut profile.outside_exemplars {
+            if let Some(tags) = ex_meta.get(&ex.id).or_else(|| ex_meta.get(&lore_know::safe_local(&ex.id))) {
+                append_unique(&mut ex.tags, tags);
+            }
+        }
+    }
+    enriched
+}
+
 /// The merge point: no hub folder, an empty hub or nothing read = `profile` exactly as it was
 /// (never an error). `hub` is `lore_know::reader::hub_dir`.
 pub fn merge_hub(profile: &mut Profile, hub: Option<&Path>, read: AlignedReader) -> MergeReport {
     let Some(hub) = hub.filter(|h| h.is_dir()) else { return MergeReport::default() };
-    pc_core::aligned::merge(profile, read_aligned(hub, read))
+    let rep = pc_core::aligned::merge(profile, read_aligned(hub, read));
+    enrich_meta(profile, Some(hub));
+    rep
 }
 
 #[cfg(test)]
@@ -208,11 +314,12 @@ mod tests {
             affiliations: vec![],
             variants: Vec::new(),
             style_checks: Default::default(),
+            exemplar_tags: Default::default(),
         }
     }
 
     fn request() -> ComposeRequest {
-        ComposeRequest { points: "- recall improves by 12%".into(), section: "Result".into(), function: None, min_words: 10, max_words: 60, language: "en".into(), before: None, after: None, key_value: None, index: None, count: None, turn: 0 }
+        ComposeRequest { points: "- recall improves by 12%".into(), section: "Result".into(), function: None, min_words: 10, max_words: 60, language: "en".into(), before: None, after: None, key_value: None, index: None, count: None, turn: 0, tag_hints: vec![] }
     }
 
     #[test]
@@ -277,6 +384,37 @@ mod tests {
         let plain = Profile::load(&dir).unwrap().0;
         let without = crate::polish::preset_block_for(Some(&ws), Some(&plain), crate::polish::VOICE, &passage, &root.join("cache"));
         assert_eq!(with.split("\nParagraphs from outside sources").next().unwrap(), without.trim_end_matches('\n').to_string() + "\n".repeat(without.ends_with('\n') as usize).as_str());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn meta_facets_enrich_profile_in_memory_without_touching_csvs() {
+        let root = tmp("meta");
+        let dir = author_dir(&root);
+        std::fs::write(dir.join("expressions.csv"), "id,kind,text,usage,section,example,tags\nX001,connective,\"However,\",contrast,Introduction,,\n").unwrap();
+        let hub = root.join("hub");
+        for sub in ["meta/pc.patterns", "meta/pc.expressions", "meta/pc.exemplars"] {
+            std::fs::create_dir_all(hub.join(sub)).unwrap();
+        }
+        std::fs::write(
+            hub.join("meta/pc.patterns/P001.json"),
+            r#"{"tags":{"place":["結果/主要結果"],"tone":["客觀比較"],"domain":["imaging"],"paper":["p2024"]},"triggers":["improves","基線"]}"#,
+        )
+        .unwrap();
+        std::fs::write(hub.join("meta/pc.expressions/X001.json"), r#"{"tags":{"place":["前言/轉折"],"tone":["對比"]}}"#).unwrap();
+        std::fs::write(hub.join("meta/pc.exemplars/E001.json"), r#"{"tags":{"place":["結果/解讀"]}}"#).unwrap();
+        let before = files(&dir);
+
+        let l = crate::load_from(dir.clone(), Some(root.join("ws")), false, Some(&hub), nothing);
+        assert_eq!(files(&dir), before, "enrichment never writes CSVs");
+        let prof = l.profile.unwrap();
+        assert!(prof.phrases[0].tags.contains(&"place:結果/主要結果".to_string()));
+        assert!(prof.phrases[0].tags.contains(&"tone:客觀比較".to_string()));
+        assert!(prof.phrases[0].tags.contains(&"domain:imaging".to_string()));
+        assert!(prof.phrases[0].tags.contains(&"paper:p2024".to_string()));
+        assert!(prof.phrases[0].tags.contains(&"trigger:基線".to_string()));
+        assert!(prof.expressions[0].tags.contains(&"place:前言/轉折".to_string()));
+        assert!(prof.exemplar_tags.get("E001").is_some_and(|t| t.contains(&"place:結果/解讀".to_string())));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

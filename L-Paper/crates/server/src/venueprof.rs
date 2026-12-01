@@ -448,8 +448,8 @@ fn publishers(ws: &Path) -> PathBuf {
     ws.join("publishers")
 }
 
-fn template_or_err(ws: &Path, tpl: &str) -> Result<pc_core::journal::Journal, axum::response::Response> {
-    pc_core::journal::list(&publishers(ws)).into_iter().find(|j| j.id == tpl).ok_or_else(|| err(StatusCode::NOT_FOUND, "找不到這個模板"))
+fn template_or_err(s: &Shared, ws: &Path, tpl: &str) -> Result<pc_core::journal::Journal, axum::response::Response> {
+    s.template_cache.find(&publishers(ws), tpl).ok_or_else(|| err(StatusCode::NOT_FOUND, "找不到這個模板"))
 }
 
 /// The paper's own keywords (its `keywords` field), never sent anywhere.
@@ -480,7 +480,7 @@ fn view(js: &Jobs, job: &Job) -> Value {
 }
 
 async fn panel(s: &Shared, ws: &Path, tpl: &str) -> Result<Value, axum::response::Response> {
-    let j = template_or_err(ws, tpl)?;
+    let j = template_or_err(s, ws, tpl)?;
     let identity = Identity::from_table(j.meta.venue.as_ref());
     let submission = Submission::from_table(j.meta.submission.as_ref());
     let today = vp::today();
@@ -528,14 +528,7 @@ pub(crate) fn routes() -> Router<Shared> {
 
 async fn summaries(State(s): State<Shared>) -> axum::response::Response {
     let Some(ws) = workspace_root(&s).await else { return Json(json!({})).into_response() };
-    let today = vp::today();
-    let mut out = serde_json::Map::new();
-    for j in pc_core::journal::list(&publishers(&ws)) {
-        if let Some(p) = vp::current(&ws, &j.id, j.meta.venue.as_ref()) {
-            out.insert(j.id.clone(), json!({ "made": p.made, "stale": vp::is_stale(&p.made, &today), "n": p.articles.len(), "summary": vp::summary(&p) }));
-        }
-    }
-    Json(Value::Object(out)).into_response()
+    Json(Value::Object(s.venue_summary_cache.get_or_build(&ws, &s.template_cache))).into_response()
 }
 
 async fn sources(State(s): State<Shared>, AxQuery(q): AxQuery<HashMap<String, String>>) -> axum::response::Response {
@@ -555,9 +548,8 @@ async fn get_panel(State(s): State<Shared>, AxPath(tpl): AxPath<String>) -> axum
         Ok(w) => w,
         Err(r) => return r,
     };
-    // venues/requirements.toml edited by hand: its [submission] reaches the templates when the
-    // panel is looked at (only what changed is written; no button to remember)
-    let _ = apply_requirements(&ws);
+    // venues/requirements.toml edited by hand: only re-apply when its mtime/len actually changed
+    apply_requirements_if_changed(&s, &ws);
     match panel(&s, &ws, &tpl).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
@@ -590,9 +582,12 @@ async fn put_identity(State(s): State<Shared>, AxPath(tpl): AxPath<String>, Json
         return err(StatusCode::BAD_REQUEST, "請選一本期刊");
     }
     let id = identity_of(&b.source);
-    if let Err(e) = pc_core::journal::edit_meta(&publishers(&ws), &tpl, |m| m.venue = Some(id.to_table())) {
+    let pubs = publishers(&ws);
+    if let Err(e) = pc_core::journal::edit_meta(&pubs, &tpl, |m| m.venue = Some(id.to_table())) {
         return err(StatusCode::NOT_FOUND, e);
     }
+    s.template_cache.invalidate(&pubs);
+    s.venue_summary_cache.invalidate(&ws);
     match panel(&s, &ws, &tpl).await {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
@@ -618,7 +613,7 @@ pub(crate) async fn start(s: &Shared, ws: &Path, tpl: &str, topic: Vec<String>, 
 }
 
 pub(crate) async fn start_with(s: &Shared, ws: &Path, tpl: &str, topic: Vec<String>, kind: &str, engine: Option<String>, local: Vec<LocalPdf>) -> Result<Value, axum::response::Response> {
-    let j = template_or_err(ws, tpl)?;
+    let j = template_or_err(s, ws, tpl)?;
     if j.hidden {
         return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "這是基礎格式，不是一本期刊"));
     }
@@ -627,7 +622,10 @@ pub(crate) async fn start_with(s: &Shared, ws: &Path, tpl: &str, topic: Vec<Stri
         // the author's own PDFs need no OpenAlex: the journal is the template itself until confirmed
         None if !local.is_empty() => {
             let id = Identity { openalex: format!("local:{tpl}"), name: j.meta.name.clone(), kind: "journal".into(), ..Default::default() };
-            pc_core::journal::edit_meta(&publishers(ws), tpl, |m| m.venue = Some(id.to_table())).map_err(|e| err(StatusCode::NOT_FOUND, e))?;
+            let pubs = publishers(ws);
+            pc_core::journal::edit_meta(&pubs, tpl, |m| m.venue = Some(id.to_table())).map_err(|e| err(StatusCode::NOT_FOUND, e))?;
+            s.template_cache.invalidate(&pubs);
+            s.venue_summary_cache.invalidate(ws);
             id
         }
         None => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, "請先確認是哪一本期刊")),
@@ -706,7 +704,7 @@ async fn prompt(State(s): State<Shared>, AxPath(tpl): AxPath<String>, AxQuery(q)
         Ok(w) => w,
         Err(r) => return r,
     };
-    let j = match template_or_err(&ws, &tpl) {
+    let j = match template_or_err(&s, &ws, &tpl) {
         Ok(j) => j,
         Err(r) => return r,
     };
@@ -785,8 +783,7 @@ async fn resume(State(s): State<Shared>, AxPath(id): AxPath<String>) -> axum::re
 /// ```
 ///
 /// `(base, submission)` for a template id and / or a journal identity; None = not listed.
-pub fn requirements_for(ws: &Path, template: Option<&str>, id: Option<&Identity>) -> Option<(Option<String>, Option<toml::Table>)> {
-    let t: toml::Table = toml::from_str(&std::fs::read_to_string(ws.join(vp::DIR).join("requirements.toml")).ok()?).ok()?;
+fn requirements_in(t: &toml::Table, template: Option<&str>, id: Option<&Identity>) -> Option<(Option<String>, Option<toml::Table>)> {
     let entry = |e: &toml::Table| (e.get("base").and_then(|b| b.as_str()).map(String::from), e.get("submission").and_then(|b| b.as_table()).cloned());
     if let Some(e) = template.and_then(|tpl| t.get("template")?.as_table()?.get(tpl)?.as_table().cloned()) {
         return Some(entry(&e));
@@ -802,15 +799,28 @@ pub fn requirements_for(ws: &Path, template: Option<&str>, id: Option<&Identity>
     None
 }
 
+fn template_role_in(t: &toml::Table, tpl: &str) -> Option<String> {
+    let r = t.get("template")?.as_table()?.get(tpl)?.as_table()?.get("role")?.as_str()?.trim().to_string();
+    matches!(r.as_str(), "journal" | "base" | "umbrella").then_some(r)
+}
+
+pub fn requirements_for(ws: &Path, template: Option<&str>, id: Option<&Identity>) -> Option<(Option<String>, Option<toml::Table>)> {
+    let t: toml::Table = toml::from_str(&std::fs::read_to_string(ws.join(vp::DIR).join("requirements.toml")).ok()?).ok()?;
+    requirements_in(&t, template, id)
+}
+
 /// Write `[submission]` (and `role`) from `venues/requirements.toml` into every template it lists
-/// (by template id, or by the template's confirmed identity); the ids changed.
+/// (by template id, or by the template's confirmed identity); parses `requirements.toml` ONCE.
 pub fn apply_requirements(ws: &Path) -> Vec<String> {
+    let req_path = ws.join(vp::DIR).join("requirements.toml");
+    let Ok(raw) = std::fs::read_to_string(&req_path) else { return vec![] };
+    let Ok(table) = toml::from_str::<toml::Table>(&raw) else { return vec![] };
     let pubs = publishers(ws);
     let mut done = Vec::new();
     for j in pc_core::journal::list(&pubs) {
         let id = Identity::from_table(j.meta.venue.as_ref());
-        let role = template_role(ws, &j.id).filter(|r| *r != j.meta.role);
-        let sub = requirements_for(ws, Some(&j.id), id.as_ref()).and_then(|r| r.1).filter(|x| j.meta.submission.as_ref() != Some(x));
+        let role = template_role_in(&table, &j.id).filter(|r| *r != j.meta.role);
+        let sub = requirements_in(&table, Some(&j.id), id.as_ref()).and_then(|r| r.1).filter(|x| j.meta.submission.as_ref() != Some(x));
         if role.is_none() && sub.is_none() {
             continue;
         }
@@ -830,11 +840,30 @@ pub fn apply_requirements(ws: &Path) -> Vec<String> {
     done
 }
 
-/// `role` of `[template."<id>"]` in `venues/requirements.toml` (`journal`, `base`, `umbrella`).
-fn template_role(ws: &Path, tpl: &str) -> Option<String> {
-    let t: toml::Table = toml::from_str(&std::fs::read_to_string(ws.join(vp::DIR).join("requirements.toml")).ok()?).ok()?;
-    let r = t.get("template")?.as_table()?.get(tpl)?.as_table()?.get("role")?.as_str()?.trim().to_string();
-    matches!(r.as_str(), "journal" | "base" | "umbrella").then_some(r)
+/// Last-applied `(mtime, len)` of `venues/requirements.toml` per workspace so `GET /api/venue/t/{tpl}`
+/// only re-applies when `requirements.toml` actually changed.
+static REQ_APPLIED: OnceLock<std::sync::Mutex<HashMap<PathBuf, FileSig>>> = OnceLock::new();
+
+fn apply_requirements_if_changed(s: &Shared, ws: &Path) {
+    let req_path = ws.join(vp::DIR).join("requirements.toml");
+    let sig = file_sig(&req_path);
+    if sig == (None, 0) {
+        return;
+    }
+    let cache = REQ_APPLIED.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if guard.get(ws) == Some(&sig) {
+            return;
+        }
+    }
+    let updated = apply_requirements(ws);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(ws.to_path_buf(), sig);
+    }
+    if !updated.is_empty() {
+        s.template_cache.invalidate(&publishers(ws));
+        s.venue_summary_cache.invalidate(ws);
+    }
 }
 
 /// A base format for a journal from its publisher (the bases' own publisher and name words
@@ -875,7 +904,7 @@ async fn new_journal(State(s): State<Shared>, Json(b): Json<NewJournalBody>) -> 
         Err(r) => return r,
     };
     let pubs = publishers(&ws);
-    let all = pc_core::journal::list(&pubs);
+    let all = s.template_cache.list(&pubs);
     let id = identity_of(&b.source);
     // the same journal already has its template (confirmed, or by its name): that one, confirmed now
     let same_name = |j: &pc_core::journal::Journal| !j.hidden && [&j.meta.name, &j.meta.short].iter().any(|n| lore_research::norm_title(&vp::search_name(n)) == lore_research::norm_title(&id.name));
@@ -886,6 +915,8 @@ async fn new_journal(State(s): State<Shared>, Json(b): Json<NewJournalBody>) -> 
         if let Err(e) = pc_core::journal::edit_meta(&pubs, &j.id, |m| m.venue = Some(id.to_table())) {
             return err(StatusCode::INTERNAL_SERVER_ERROR, e);
         }
+        s.template_cache.invalidate(&pubs);
+        s.venue_summary_cache.invalidate(&ws);
         return Json(json!({ "id": j.id, "existing": true })).into_response();
     }
     let bases: Vec<pc_core::journal::Journal> = all.iter().filter(|j| j.hidden && j.meta.role != "umbrella" && j.meta.kind != "book").cloned().collect();
@@ -911,13 +942,26 @@ async fn new_journal(State(s): State<Shared>, Json(b): Json<NewJournalBody>) -> 
     }) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    s.template_cache.invalidate(&pubs);
+    s.venue_summary_cache.invalidate(&ws);
     let job = start(&s, &ws, &tpl, vec![], "article", None).await.ok();
     Json(json!({ "id": tpl, "base": base, "job": job })).into_response()
 }
 
 async fn apply_requirements_route(State(s): State<Shared>) -> axum::response::Response {
     match ws_or_err(&s).await {
-        Ok(ws) => Json(json!({ "updated": apply_requirements(&ws) })).into_response(),
+        Ok(ws) => {
+            let updated = apply_requirements(&ws);
+            if !updated.is_empty() {
+                s.template_cache.invalidate(&publishers(&ws));
+                s.venue_summary_cache.invalidate(&ws);
+            }
+            let sig = file_sig(&ws.join(vp::DIR).join("requirements.toml"));
+            if let Ok(mut guard) = REQ_APPLIED.get_or_init(|| std::sync::Mutex::new(HashMap::new())).lock() {
+                guard.insert(ws, sig);
+            }
+            Json(json!({ "updated": updated })).into_response()
+        }
         Err(r) => r,
     }
 }
@@ -938,7 +982,7 @@ async fn paper_journal(State(s): State<Shared>, AxPath(name): AxPath<String>, Js
         Ok(d) => d,
         Err(r) => return r,
     };
-    match template_or_err(&ws, &b.template) {
+    match template_or_err(&s, &ws, &b.template) {
         Ok(j) if !j.hidden => {}
         Ok(_) => return err(StatusCode::UNPROCESSABLE_ENTITY, "請選一本期刊，不是基礎格式"),
         Err(r) => return r,

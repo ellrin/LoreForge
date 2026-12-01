@@ -80,6 +80,9 @@ pub struct Para {
     pub sources: Vec<String>,
     #[serde(default)]
     pub pending: Vec<String>,
+    /// 2–4 concise English retrieval keywords for bilingual phrase-bank lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
     /// LaTeX prose once written.
     #[serde(default)]
     pub text: String,
@@ -91,6 +94,12 @@ pub struct Para {
     /// Checks on `text`.
     #[serde(default)]
     pub problems: Vec<String>,
+    /// Titles of L-Brain knowledge cards retrieved as RAG context when drafting this paragraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_cards: Vec<String>,
+    /// Phrase-bank IDs retrieved/offered when drafting this paragraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_phrases: Vec<String>,
     /// The author's reason for adding or moving it, until the next 暫存.
     #[serde(default)]
     pub reason: String,

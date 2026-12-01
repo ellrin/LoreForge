@@ -27,7 +27,10 @@ use kb_core::Node;
 use pc_core::compose::Prompt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 const APP: &str = "KnowledgeBase";
 
@@ -60,6 +63,12 @@ pub struct Card {
     pub summary: String,
     pub symbols: Vec<CardSymbol>,
     pub sources: Vec<CardSource>,
+    /// Tags and domains of the card (used for bilingual RAG matching).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Target card IDs linked from this card (used for bounded 1-hop RAG expansion).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<String>,
     /// The title or alias found in the paragraph ("" for a search hit).
     pub matched: String,
 }
@@ -102,7 +111,21 @@ fn node_card(space: &str, n: Node) -> Card {
         })
         .collect();
     let symbols = n.symbols.iter().filter(|s| !s.latex.trim().is_empty()).map(|s| CardSymbol { latex: s.latex.trim().to_string(), meaning: s.meaning.trim().to_string(), equation: is_equation(&s.latex) }).collect();
-    Card { id: n.id, space: space.to_string(), title: n.title, aliases: n.aliases, kind: n.kind, summary, symbols, sources, matched: String::new() }
+    let mut tags: Vec<String> = Vec::new();
+    for t in n.tags.into_iter().chain(n.domains.into_iter()) {
+        let t = t.trim().to_string();
+        if !t.is_empty() && !tags.contains(&t) {
+            tags.push(t);
+        }
+    }
+    let mut links: Vec<String> = Vec::new();
+    for l in n.links {
+        let to = l.to.trim().to_string();
+        if !to.is_empty() && !links.contains(&to) {
+            links.push(to);
+        }
+    }
+    Card { id: n.id, space: space.to_string(), title: n.title, aliases: n.aliases, kind: n.kind, summary, symbols, sources, tags, links, matched: String::new() }
 }
 
 fn is_equation(latex: &str) -> bool {
@@ -113,19 +136,82 @@ fn first_para(body: &str) -> String {
     body.split("\n\n").map(str::trim).find(|p| !p.is_empty() && !p.starts_with('#')).unwrap_or("").chars().take(300).collect()
 }
 
-/// Every card of the given spaces (read-only; unreadable files are skipped).
+/// Fingerprint of a space's `nodes/` folder: directory mtime + JSON file count + newest file mtime.
+/// Stat-only (no file reads / JSON parsing), invalidating the cache on any add, remove, or edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpaceStamp {
+    dir_mtime: Option<SystemTime>,
+    file_count: usize,
+    newest_file_mtime: Option<SystemTime>,
+}
+
+fn space_stamp(nodes_dir: &Path) -> Option<(SpaceStamp, Vec<PathBuf>)> {
+    let dir_mtime = std::fs::metadata(nodes_dir).ok()?.modified().ok();
+    let rd = std::fs::read_dir(nodes_dir).ok()?;
+    let mut files = Vec::new();
+    let mut newest: Option<SystemTime> = None;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "json") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+            if let Ok(m) = entry.metadata().and_then(|m| m.modified()) {
+                newest = Some(match newest {
+                    Some(prev) => prev.max(m),
+                    None => m,
+                });
+            }
+            files.push(p);
+        }
+    }
+    Some((SpaceStamp { dir_mtime, file_count: files.len(), newest_file_mtime: newest }, files))
+}
+
+type CardCacheMap = HashMap<PathBuf, (SpaceStamp, Arc<Vec<Card>>)>;
+static CARD_CACHE: OnceLock<Mutex<CardCacheMap>> = OnceLock::new();
+
+#[cfg(test)]
+static DISK_LOADS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+
+#[cfg(test)]
+fn disk_loads_for(root: &Path) -> usize {
+    DISK_LOADS.get_or_init(|| Mutex::new(HashMap::new())).lock().ok().and_then(|m| m.get(root).copied()).unwrap_or(0)
+}
+
+fn load_space_cached(root: &Path) -> Arc<Vec<Card>> {
+    let Ok(space) = lore_store::Space::open(root) else { return Arc::new(vec![]) };
+    let nodes_dir = space.nodes_dir();
+    let Some((stamp, mut files)) = space_stamp(&nodes_dir) else { return Arc::new(vec![]) };
+    let key = root.to_path_buf();
+    let cache = CARD_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((prev_stamp, cards)) = guard.get(&key) {
+            if *prev_stamp == stamp {
+                return cards.clone();
+            }
+        }
+    }
+    #[cfg(test)]
+    if let Ok(mut m) = DISK_LOADS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        *m.entry(key.clone()).or_default() += 1;
+    }
+    files.sort();
+    let mut out = Vec::with_capacity(files.len());
+    for f in files {
+        if let Some(n) = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Node>(&b).ok()).filter(|n| !n.id.is_empty() && !n.title.trim().is_empty()) {
+            out.push(node_card(space.id(), n));
+        }
+    }
+    let arc = Arc::new(out);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (stamp, arc.clone()));
+    }
+    arc
+}
+
+/// Every card of the given spaces (read-only, mtime-cached per space; unreadable files are skipped).
 pub fn load_cards(spaces: &[PathBuf]) -> Vec<Card> {
     let mut out = vec![];
     for root in spaces {
-        let Ok(space) = lore_store::Space::open(root) else { continue };
-        let Ok(rd) = std::fs::read_dir(space.nodes_dir()) else { continue };
-        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
-        files.sort();
-        for f in files {
-            if let Some(n) = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Node>(&b).ok()).filter(|n| !n.id.is_empty() && !n.title.trim().is_empty()) {
-                out.push(node_card(space.id(), n));
-            }
-        }
+        out.extend(load_space_cached(root).iter().cloned());
     }
     out
 }
@@ -230,9 +316,116 @@ pub fn search_in(cards: &[Card], q: &str, limit: usize) -> Vec<Card> {
     hits.into_iter().map(|(_, c)| c).take(limit).collect()
 }
 
+/// Fast Top-K relevance-filtered card selector over `cards`:
+/// matches on `title`, `aliases`, and `tags` (whole-word/CJK substring + bilingual token overlap),
+/// then performs bounded 1-hop `links` expansion from top direct matches.
+/// Strictly capped at `max_cards`; unrelated cards are never returned.
+pub fn relevant_cards_for_in(cards: &[Card], text: &str, max_cards: usize) -> Vec<Card> {
+    if cards.is_empty() || text.trim().is_empty() || max_cards == 0 {
+        return vec![];
+    }
+    let plain_text = plain(text);
+    let q_tokens: HashSet<String> = pc_core::text::tokens(text).into_iter().collect();
+    let mut scored: Vec<(f32, Card)> = Vec::new();
+    for c in cards {
+        let mut score: f32 = 0.0;
+        let mut matched = String::new();
+        // 1. Exact whole-word / CJK hit on title or aliases.
+        let exact = std::iter::once(c.title.as_str())
+            .chain(c.aliases.iter().map(String::as_str))
+            .map(str::trim)
+            .filter(|n| occurs(&plain_text, &n.to_lowercase()))
+            .max_by_key(|n| n.chars().count());
+        if let Some(n) = exact {
+            score += 10.0 + (n.chars().count().min(30) as f32 * 0.1);
+            matched = n.to_string();
+        } else if !q_tokens.is_empty() {
+            // 2. Bilingual token overlap on title / aliases (require full match or >=2 tokens).
+            for name in std::iter::once(c.title.as_str()).chain(c.aliases.iter().map(String::as_str)).map(str::trim) {
+                let n_toks: HashSet<String> = pc_core::text::tokens(name).into_iter().collect();
+                if n_toks.is_empty() {
+                    continue;
+                }
+                let hits = n_toks.intersection(&q_tokens).count();
+                if hits == n_toks.len() || hits >= 2 {
+                    let s = 5.0 * (hits as f32 / n_toks.len() as f32);
+                    if s > score {
+                        score = s;
+                        matched = name.to_string();
+                    }
+                }
+            }
+        }
+        // 3. Tag / domain match (substring or bilingual tokens).
+        let mut tag_score: f32 = 0.0;
+        for tag in &c.tags {
+            let t = tag.trim();
+            if t.is_empty() {
+                continue;
+            }
+            for seg in t.split('/').map(str::trim).filter(|s| !s.is_empty()) {
+                if occurs(&plain_text, &seg.to_lowercase()) {
+                    tag_score += 4.0;
+                    if matched.is_empty() {
+                        matched = format!("#{seg}");
+                    }
+                } else if !q_tokens.is_empty() {
+                    let t_toks: HashSet<String> = pc_core::text::tokens(seg).into_iter().collect();
+                    if !t_toks.is_empty() && t_toks.iter().all(|tok| q_tokens.contains(tok)) {
+                        tag_score += 3.0;
+                        if matched.is_empty() {
+                            matched = format!("#{seg}");
+                        }
+                    }
+                }
+            }
+        }
+        score += tag_score.min(8.0);
+        if score > 0.0 {
+            let mut hit = c.clone();
+            hit.matched = matched;
+            scored.push((score, hit));
+        }
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    let mut out: Vec<Card> = scored.into_iter().take(max_cards).map(|(_, c)| c).collect();
+    // 4. Bounded 1-hop `links` expansion from the top direct hits when slots remain.
+    if !out.is_empty() && out.len() < max_cards {
+        let by_id: HashMap<&str, &Card> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
+        let mut seen: HashSet<String> = out.iter().map(|c| c.id.clone()).collect();
+        let seeds: Vec<(String, Vec<String>)> = out.iter().take(3).map(|c| (c.title.clone(), c.links.clone())).collect();
+        'outer: for (from_title, links) in seeds {
+            for target_id in links {
+                if out.len() >= max_cards {
+                    break 'outer;
+                }
+                if seen.contains(&target_id) {
+                    continue;
+                }
+                if let Some(target) = by_id.get(target_id.as_str()) {
+                    seen.insert(target.id.clone());
+                    let mut linked = (*target).clone();
+                    linked.matched = format!("link:{from_title}");
+                    out.push(linked);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Relevance-filtered L-Brain cards for `text`, strictly capped at `max_cards` (default 8).
+pub fn relevant_cards_for(text: &str, max_cards: usize) -> Vec<Card> {
+    let spaces = space_dirs();
+    if spaces.is_empty() {
+        return vec![];
+    }
+    relevant_cards_for_in(&load_cards(&spaces), text, max_cards)
+}
+
 /// The private-retrieval entry: the author's cards that the paragraph is about.
 pub fn relevant_cards(paragraph: &str) -> Vec<Card> {
-    relevant_in(&load_cards(&space_dirs()), paragraph, 8)
+    relevant_cards_for(paragraph, 8)
 }
 
 // ── routes ──
@@ -262,6 +455,16 @@ pub(crate) async fn cards(Json(b): Json<CardsBody>) -> impl IntoResponse {
 
 fn context_on(ws: &Path) -> bool {
     std::fs::read_to_string(ws.join("config.toml")).ok().and_then(|t| t.parse::<toml::Table>().ok()).and_then(|t| t.get("kb")?.get("context")?.as_bool()).unwrap_or(false)
+}
+
+/// Whether drafting / planning should retrieve relevant L-Brain cards when available:
+/// active unless explicitly disabled via `[kb] context = false` in workspace `config.toml`.
+pub fn rag_enabled(ws: &Path) -> bool {
+    std::fs::read_to_string(ws.join("config.toml"))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("kb")?.get("context")?.as_bool())
+        .unwrap_or(true)
 }
 
 fn set_context(ws: &Path, on: bool) -> Result<(), String> {
@@ -309,7 +512,7 @@ pub fn add_context(mut prompt: Prompt, cards: &[Card]) -> Prompt {
     }
     prompt.system.push_str("\nThe author's own knowledge cards for terms in the points follow the points. Use them only for what a term means and how he names it; they are not a source of claims, numbers or findings, so add nothing from them that the points do not say.");
     prompt.user.push_str("\nKnowledge cards (the author's own definitions):\n");
-    for c in cards.iter().take(5) {
+    for c in cards.iter().take(8) {
         let sum: String = c.summary.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
         let alias = if c.aliases.is_empty() { String::new() } else { format!(" (also: {})", c.aliases.join(", ")) };
         prompt.user.push_str(&format!("- {}{alias}: {sum}\n", c.title));
@@ -525,5 +728,102 @@ mod tests {
         assert_eq!(out["use"][&t1]["label"], format!("eq:{t1}"));
         assert!(symbol_table(&c, 2).is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn card_cache_avoids_rereading_and_invalidates_on_change() {
+        let root = space("cache");
+        let before = disk_loads_for(&root);
+        let a = load_cards(&[root.clone()]);
+        let after_first = disk_loads_for(&root);
+        assert_eq!(after_first, before + 1, "first load reads from disk");
+        let b = load_cards(&[root.clone()]);
+        let after_second = disk_loads_for(&root);
+        assert_eq!(after_second, after_first, "second load hits cache");
+        assert_eq!(a.len(), b.len());
+
+        // Adding a new card invalidates the cache and reloads.
+        let extra = json!({
+            "id": "nAAAAAAAAAAAAAAAAAAAAAAAA9",
+            "kind": "concept",
+            "title": "Spectral Norm",
+            "summary": "Largest singular value of a matrix.",
+            "created_at": "2026-11-01T09:00:00Z",
+            "updated_at": "2026-11-01T09:00:00Z"
+        });
+        std::fs::write(root.join("nodes/nAAAAAAAAAAAAAAAAAAAAAAAA9.json"), serde_json::to_vec(&extra).unwrap()).unwrap();
+        let c = load_cards(&[root.clone()]);
+        let after_third = disk_loads_for(&root);
+        assert_eq!(after_third, after_second + 1, "new file invalidates cache");
+        assert_eq!(c.len(), a.len() + 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relevant_cards_for_filters_50_card_kb_with_tags_and_1hop_links() {
+        let mut kb = Vec::with_capacity(50);
+        // 47 completely unrelated cards
+        for i in 0..47 {
+            kb.push(Card {
+                id: format!("nUNRELATED{i:02}"),
+                space: "me".into(),
+                title: format!("Unrelated Topic {i}"),
+                aliases: vec![format!("ut{i}")],
+                kind: "concept".into(),
+                summary: format!("Unrelated summary {i}."),
+                symbols: vec![],
+                sources: vec![],
+                tags: vec![format!("domain-{i}")],
+                links: vec![],
+                matched: String::new(),
+            });
+        }
+        // Card A: matches Chinese query via title/tag and links to Card B (1-hop)
+        kb.push(Card {
+            id: "nTARGET_A".into(),
+            space: "me".into(),
+            title: "交並比".into(),
+            aliases: vec!["IoU".into()],
+            kind: "metric".into(),
+            summary: "衡量分割重疊度。".into(),
+            symbols: vec![],
+            sources: vec![],
+            tags: vec!["影像分割".into(), "segmentation".into()],
+            links: vec!["nLINKED_B".into()],
+            matched: String::new(),
+        });
+        // Card B: 1-hop linked prerequisite/contrast card
+        kb.push(Card {
+            id: "nLINKED_B".into(),
+            space: "me".into(),
+            title: "Dice Coefficient".into(),
+            aliases: vec!["DSC".into()],
+            kind: "metric".into(),
+            summary: "Harmonic mean overlap metric.".into(),
+            symbols: vec![],
+            sources: vec![],
+            tags: vec!["metric".into()],
+            links: vec!["nTWOHOP_C".into()],
+            matched: String::new(),
+        });
+        // Card C: 2-hop away — must NOT be pulled in by 1-hop expansion!
+        kb.push(Card {
+            id: "nTWOHOP_C".into(),
+            space: "me".into(),
+            title: "Hausdorff Distance".into(),
+            aliases: vec![],
+            kind: "metric".into(),
+            summary: "Boundary distance metric.".into(),
+            symbols: vec![],
+            sources: vec![],
+            tags: vec!["geometry".into()],
+            links: vec![],
+            matched: String::new(),
+        });
+
+        let picked = relevant_cards_for_in(&kb, "本實驗以影像分割任務評估交並比表現", 8);
+        let ids: Vec<&str> = picked.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["nTARGET_A", "nLINKED_B"], "only direct match + 1-hop link; 47 unrelated and 2-hop card excluded");
+        assert!(picked.len() <= 8);
     }
 }

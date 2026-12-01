@@ -342,21 +342,40 @@ async fn cards(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>
 }
 
 /// Cards whose title or an alias contains `q` (all when empty), not `known` for `member`.
+/// Uses the mtime-cached card store and O(1) `HashSet` deduplication (no O(N²) scans).
 pub fn unknown_cards(spaces: &[PathBuf], member: &str, q: &str, max: usize) -> Vec<Value> {
     let q = q.trim().to_lowercase();
-    let names = lore_learn::load_names(spaces, member);
-    let mut seen: Vec<&str> = vec![];
-    let mut out: Vec<(String, Value)> = vec![];
-    for n in &names {
-        if n.state == lore_learn::Familiar::Known || seen.contains(&n.card.as_str()) {
+    let cards = crate::kb::load_cards(spaces);
+    let mut progress_dirs: HashMap<String, PathBuf> = HashMap::new();
+    for root in spaces {
+        if let Ok(space) = lore_store::Space::open(root) {
+            if let Ok(pd) = space.progress_dir(member) {
+                progress_dirs.insert(space.id().to_string(), pd);
+            }
+        }
+    }
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(cards.len());
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for c in cards {
+        if !seen.insert(c.id.clone()) {
             continue;
         }
-        if !q.is_empty() && !names.iter().any(|m| m.card == n.card && m.name.to_lowercase().contains(&q)) {
+        if !q.is_empty()
+            && !c.title.to_lowercase().contains(&q)
+            && !c.aliases.iter().any(|a| a.to_lowercase().contains(&q))
+        {
             continue;
         }
-        seen.push(&n.card);
-        let state = if n.state == lore_learn::Familiar::Learning { "learning" } else { "unknown" };
-        out.push((n.title.to_lowercase(), json!({ "id": n.card, "title": n.title, "state": state })));
+        let prog = progress_dirs
+            .get(&c.space)
+            .and_then(|d| std::fs::read(d.join(format!("{}.json", c.id))).ok())
+            .and_then(|b| serde_json::from_slice::<kb_core::progress::Progress>(&b).ok());
+        let fam = lore_learn::familiar(prog.as_ref());
+        if fam == lore_learn::Familiar::Known {
+            continue;
+        }
+        let state = if fam == lore_learn::Familiar::Learning { "learning" } else { "unknown" };
+        out.push((c.title.to_lowercase(), json!({ "id": c.id, "title": c.title, "state": state })));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.into_iter().take(max).map(|(_, v)| v).collect()

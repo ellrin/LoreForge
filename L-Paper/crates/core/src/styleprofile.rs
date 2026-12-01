@@ -42,6 +42,9 @@ pub struct Exemplar {
     pub text: String,
     #[serde(default)]
     pub source: String,
+    /// In-memory facet tags enriched from L-Brain `hub/meta/pc.exemplars/*.json` (never written to CSV).
+    #[serde(skip)]
+    pub tags: Vec<String>,
 }
 
 /// `exemplars.csv` of a profile folder (missing or broken rows: skipped).
@@ -360,7 +363,7 @@ mod tests {
     }
 
     fn ex(id: &str, section: &str, function: &str, text: &str, source: &str) -> Exemplar {
-        Exemplar { id: id.into(), section: section.into(), function: function.into(), text: text.into(), source: source.into() }
+        Exemplar { id: id.into(), section: section.into(), function: function.into(), text: text.into(), source: source.into(), tags: vec![] }
     }
 
     fn guide() -> Vec<Pattern> {

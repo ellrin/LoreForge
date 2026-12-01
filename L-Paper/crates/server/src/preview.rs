@@ -7,8 +7,10 @@
 
 use crate::texmeasure::tool;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 #[derive(Serialize, Default, Debug, PartialEq)]
 pub struct Cite {
@@ -341,18 +343,43 @@ fn graphics_paths(main: &str) -> Vec<String> {
     v
 }
 
+type GraphicsPathsCache = HashMap<PathBuf, (Option<SystemTime>, u64, Vec<String>)>;
+static GRAPHICS_PATHS_CACHE: OnceLock<Mutex<GraphicsPathsCache>> = OnceLock::new();
+
+/// Cached `graphics_paths` keyed by `(paper_dir, main.tex mtime & len)`.
+fn cached_graphics_paths(paper: &Path) -> Vec<String> {
+    let main_path = paper.join("main.tex");
+    let (mtime, len) = match std::fs::metadata(&main_path) {
+        Ok(m) => (m.modified().ok(), m.len()),
+        Err(_) => return vec![String::new()],
+    };
+    let cache = GRAPHICS_PATHS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((prev_m, prev_len, paths)) = guard.get(paper) {
+            if *prev_m == mtime && *prev_len == len {
+                return paths.clone();
+            }
+        }
+    }
+    let main = std::fs::read_to_string(&main_path).unwrap_or_default();
+    let paths = graphics_paths(&main);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(paper.to_path_buf(), (mtime, len, paths.clone()));
+    }
+    paths
+}
+
 /// The file `\includegraphics{name}` means, inside the paper folder.
 pub fn resolve_figure(paper: &Path, name: &str) -> Option<PathBuf> {
     let name = name.trim();
     if name.contains("..") || name.starts_with('/') || name.contains('\\') {
         return None;
     }
-    let main = std::fs::read_to_string(paper.join("main.tex")).unwrap_or_default();
     let has_ext = Path::new(name).extension().is_some_and(|x| {
         let x = x.to_string_lossy().to_lowercase();
         IMAGE_EXT.contains(&x.as_str()) || CONVERT_EXT.contains(&x.as_str())
     });
-    for dir in graphics_paths(&main) {
+    for dir in cached_graphics_paths(paper) {
         let base = paper.join(&dir).join(name);
         if has_ext && base.is_file() {
             return Some(base);

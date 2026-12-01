@@ -36,7 +36,14 @@ pub fn project(sess: &Session) -> Option<Session> {
             .iter()
             .filter_map(|op| k.para(&op.id))
             .filter(|p| !p.text.trim().is_empty())
-            .map(|p| DraftPara { para: p.id.clone(), text: p.text.clone(), problems: p.problems.clone(), pending: lore_notation::pending::ids(&p.text).into_iter().collect() })
+            .map(|p| DraftPara {
+                para: p.id.clone(),
+                text: p.text.clone(),
+                problems: p.problems.clone(),
+                pending: lore_notation::pending::ids(&p.text).into_iter().collect(),
+                used_cards: p.used_cards.clone(),
+                used_phrases: p.used_phrases.clone(),
+            })
             .collect();
         if paras.is_empty() {
             continue;

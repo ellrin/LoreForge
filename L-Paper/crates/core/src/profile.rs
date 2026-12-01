@@ -158,6 +158,9 @@ pub struct Profile {
     /// The lists of the style checks (`style/checks.toml` in the workspace; empty without one).
     #[serde(skip)]
     pub style_checks: crate::stylecheck::StyleChecks,
+    /// In-memory facet tags loaded from L-Brain `hub/meta/pc.exemplars/*.json` (read-only).
+    #[serde(skip)]
+    pub exemplar_tags: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Profile {
@@ -279,7 +282,7 @@ impl Profile {
         let variants = crate::variants::load(root, &phrases, &mut issues);
 
         Ok((
-            Profile { root: root.to_path_buf(), manifest, phrases, expressions, vocabulary, rules, outside_exemplars: Vec::new(), authors, affiliations, variants, style_checks: Default::default() },
+            Profile { root: root.to_path_buf(), manifest, phrases, expressions, vocabulary, rules, outside_exemplars: Vec::new(), authors, affiliations, variants, style_checks: Default::default(), exemplar_tags: Default::default() },
             issues,
         ))
     }

@@ -92,6 +92,7 @@ pub(crate) fn abstract_para(sess: &Session, key_value: &str) -> ds::OutlinePara 
         cites: vec![],
         pending,
         floats: vec![],
+        keywords: vec![],
     }
 }
 

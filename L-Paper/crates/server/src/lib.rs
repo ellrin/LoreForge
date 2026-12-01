@@ -103,6 +103,141 @@ struct Loaded {
     demo: bool,
 }
 
+type FileSig = (Option<std::time::SystemTime>, u64);
+
+fn file_sig(path: &Path) -> FileSig {
+    match std::fs::metadata(path) {
+        Ok(m) => (m.modified().ok(), m.len()),
+        Err(_) => (None, 0),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TemplatesStamp {
+    dir_mtime: Option<std::time::SystemTime>,
+    entries: Vec<(String, FileSig, FileSig, FileSig)>,
+}
+
+pub(crate) fn templates_stamp(publishers: &Path) -> TemplatesStamp {
+    let dir_mtime = std::fs::metadata(publishers).ok().and_then(|m| m.modified().ok());
+    let mut entries = Vec::new();
+    for e in std::fs::read_dir(publishers).into_iter().flatten().flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(id) = e.file_name().into_string().ok() else { continue };
+        if id.starts_with('.') {
+            continue;
+        }
+        entries.push((
+            id,
+            file_sig(&p.join("template.toml")),
+            file_sig(&p.join("sample.tex")),
+            file_sig(&p.join("README.md")),
+        ));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    TemplatesStamp { dir_mtime, entries }
+}
+
+/// Mtime-invalidated in-memory cache of `publishers/` templates (`pc_core::journal::list`).
+#[derive(Default)]
+pub(crate) struct TemplateCache {
+    inner: std::sync::Mutex<std::collections::HashMap<PathBuf, (TemplatesStamp, Vec<pc_core::journal::Journal>)>>,
+    #[cfg(test)]
+    loads: std::sync::atomic::AtomicUsize,
+}
+
+impl TemplateCache {
+    pub(crate) fn list(&self, publishers: &Path) -> Vec<pc_core::journal::Journal> {
+        let stamp = templates_stamp(publishers);
+        if let Ok(guard) = self.inner.lock() {
+            if let Some((prev, list)) = guard.get(publishers) {
+                if *prev == stamp {
+                    return list.clone();
+                }
+            }
+        }
+        #[cfg(test)]
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let list = pc_core::journal::list(publishers);
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.insert(publishers.to_path_buf(), (stamp, list.clone()));
+        }
+        list
+    }
+
+    pub(crate) fn find(&self, publishers: &Path, id: &str) -> Option<pc_core::journal::Journal> {
+        self.list(publishers).into_iter().find(|j| j.id == id)
+    }
+
+    pub(crate) fn invalidate(&self, publishers: &Path) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.remove(publishers);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VenueSummaryStamp {
+    today: String,
+    templates: TemplatesStamp,
+    profiles: Vec<(String, FileSig)>,
+}
+
+/// Mtime-invalidated in-memory cache of `GET /api/venue/summaries`.
+#[derive(Default)]
+pub(crate) struct VenueSummaryCache {
+    inner: std::sync::Mutex<std::collections::HashMap<PathBuf, (VenueSummaryStamp, serde_json::Map<String, serde_json::Value>)>>,
+}
+
+impl VenueSummaryCache {
+    pub(crate) fn get_or_build(&self, ws: &Path, templates: &TemplateCache) -> serde_json::Map<String, serde_json::Value> {
+        let pubs = ws.join("publishers");
+        let today = pc_core::venueprofile::today();
+        let tpl_stamp = templates_stamp(&pubs);
+        let venues_dir = ws.join(pc_core::venueprofile::DIR);
+        let profiles: Vec<(String, FileSig)> = tpl_stamp
+            .entries
+            .iter()
+            .map(|(id, ..)| (id.clone(), file_sig(&venues_dir.join(id).join("profile.toml"))))
+            .collect();
+        let stamp = VenueSummaryStamp { today: today.clone(), templates: tpl_stamp, profiles };
+        if let Ok(guard) = self.inner.lock() {
+            if let Some((prev, map)) = guard.get(ws) {
+                if *prev == stamp {
+                    return map.clone();
+                }
+            }
+        }
+        let mut out = serde_json::Map::new();
+        for j in templates.list(&pubs) {
+            if let Some(p) = pc_core::venueprofile::current(ws, &j.id, j.meta.venue.as_ref()) {
+                out.insert(
+                    j.id.clone(),
+                    serde_json::json!({
+                        "made": p.made,
+                        "stale": pc_core::venueprofile::is_stale(&p.made, &today),
+                        "n": p.articles.len(),
+                        "summary": pc_core::venueprofile::summary(&p)
+                    }),
+                );
+            }
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.insert(ws.to_path_buf(), (stamp, out.clone()));
+        }
+        out
+    }
+
+    pub(crate) fn invalidate(&self, ws: &Path) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.remove(ws);
+        }
+    }
+}
+
 struct AppState {
     loaded: RwLock<Loaded>,
     /// Engines and task routing (lore-llm).
@@ -111,6 +246,10 @@ struct AppState {
     paths: Paths,
     /// Soft-check results by prompt hash: an unchanged paragraph is not re-sent.
     soft_cache: tokio::sync::Mutex<std::collections::HashMap<u64, Vec<SoftResult>>>,
+    /// Mtime-invalidated template list cache.
+    template_cache: TemplateCache,
+    /// Mtime-invalidated venue summaries cache.
+    venue_summary_cache: VenueSummaryCache,
 }
 
 type Shared = Arc<AppState>;
@@ -297,7 +436,9 @@ fn locate(paths: &Paths) -> (PathBuf, Option<PathBuf>, bool) {
 
 fn load(paths: &Paths) -> Loaded {
     let (path, workspace, demo) = locate(paths);
-    let hub = lore_know::reader::hub_dir(&loreforge_home());
+    let hub = lore_know::reader::hub_dir(&loreforge_home())
+        .filter(|h| h.is_dir())
+        .or_else(|| kb::space_dirs().into_iter().map(|d| d.join("hub")).find(|h| h.is_dir()));
     load_from(path, workspace, demo, hub.as_deref(), lore_know::reader::aligned)
 }
 
@@ -356,7 +497,7 @@ async fn workspace_info(State(s): State<Shared>) -> Json<WorkspaceInfo> {
         // names a new paper cannot take: the workspace's and those of papers opened elsewhere
         papers: ws.map(|w| subdirs(&w.join("papers"))).unwrap_or_default().into_iter().chain(opened::registry().papers.into_iter().map(|e| e.id)).collect(),
         publisher_titles: ws
-            .map(|w| pc_core::journal::list(&w.join("publishers")).into_iter().map(|j| (j.id, j.meta.name)).collect())
+            .map(|w| s.template_cache.list(&w.join("publishers")).into_iter().map(|j| (j.id, j.meta.name)).collect())
             .unwrap_or_default(),
         publishers,
         shell: if opened::DIALOG.get().is_some() { "desktop" } else { "browser" },
@@ -2397,7 +2538,7 @@ async fn publishers_dir(s: &Shared) -> Result<PathBuf, axum::response::Response>
 
 async fn list_templates(State(s): State<Shared>) -> impl IntoResponse {
     match publishers_dir(&s).await {
-        Ok(d) => Json(pc_core::journal::list(&d)).into_response(),
+        Ok(d) => Json(s.template_cache.list(&d)).into_response(),
         Err(r) => r,
     }
 }
@@ -2413,7 +2554,10 @@ struct NewJournal {
 async fn create_template(State(s): State<Shared>, Json(b): Json<NewJournal>) -> impl IntoResponse {
     let d = match publishers_dir(&s).await { Ok(d) => d, Err(r) => return r };
     match pc_core::journal::create(&d, b.meta, &b.from) {
-        Ok(id) => Json(pc_core::journal::load(&d, &id)).into_response(),
+        Ok(id) => {
+            s.template_cache.invalidate(&d);
+            Json(pc_core::journal::load(&d, &id)).into_response()
+        }
         Err(e) => bad(&e),
     }
 }
@@ -2421,7 +2565,10 @@ async fn create_template(State(s): State<Shared>, Json(b): Json<NewJournal>) -> 
 async fn update_template(State(s): State<Shared>, AxPath(id): AxPath<String>, Json(b): Json<pc_core::journal::Update>) -> impl IntoResponse {
     let d = match publishers_dir(&s).await { Ok(d) => d, Err(r) => return r };
     match pc_core::journal::update(&d, &id, b) {
-        Ok(j) => Json(j).into_response(),
+        Ok(j) => {
+            s.template_cache.invalidate(&d);
+            Json(j).into_response()
+        }
         Err(e) => bad(&e),
     }
 }
@@ -2445,7 +2592,10 @@ struct SampleBody {
 async fn put_template_sample(State(s): State<Shared>, AxPath(id): AxPath<String>, Json(b): Json<SampleBody>) -> impl IntoResponse {
     let d = match publishers_dir(&s).await { Ok(d) => d, Err(r) => return r };
     match pc_core::journal::write_sample(&d, &id, &b.text) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            s.template_cache.invalidate(&d);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => bad(&e),
     }
 }
@@ -3534,6 +3684,8 @@ pub fn router(paths: Paths) -> Router {
         models: manager,
         paths: paths.clone(),
         soft_cache: Default::default(),
+        template_cache: Default::default(),
+        venue_summary_cache: Default::default(),
     });
     models::register(state.models.clone());
     let voice = polish::voice();
@@ -3922,5 +4074,35 @@ mod tests {
         }
         let app = std::fs::read_to_string(ui.join("app.js")).unwrap();
         assert!(!app.contains("pc.theme") && !app.contains("pc.mode"));
+    }
+
+    #[test]
+    fn template_cache_hits_and_invalidates_on_file_edit() {
+        let root = std::env::temp_dir().join(format!("pc-tpl-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pubs = root.join("publishers");
+        let tpl = pubs.join("demo-j");
+        std::fs::create_dir_all(&tpl).unwrap();
+        std::fs::write(tpl.join("template.toml"), "name = \"Demo Journal\"\nkind = \"journal\"\n").unwrap();
+        std::fs::write(tpl.join("sample.tex"), "\\documentclass{article}\n\\begin{document}\nHi.\n\\end{document}\n").unwrap();
+
+        let cache = TemplateCache::default();
+        let first = cache.list(&pubs);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].meta.name, "Demo Journal");
+        assert_eq!(cache.loads.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // Second call hits cache without re-reading disk.
+        let second = cache.list(&pubs);
+        assert_eq!(second.len(), 1);
+        assert_eq!(cache.loads.load(std::sync::atomic::Ordering::Relaxed), 1, "cache hit must not reload");
+
+        // Editing template.toml invalidates cache and picks up the new name.
+        std::fs::write(tpl.join("template.toml"), "name = \"Demo Journal Revised\"\nkind = \"journal\"\n").unwrap();
+        let third = cache.list(&pubs);
+        assert_eq!(third[0].meta.name, "Demo Journal Revised");
+        assert_eq!(cache.loads.load(std::sync::atomic::Ordering::Relaxed), 2, "edit must invalidate cache");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

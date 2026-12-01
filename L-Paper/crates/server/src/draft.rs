@@ -2304,9 +2304,94 @@ pub(crate) fn forget_removed(ws: &Path, dir: &Path, section: &str, ids: &[&str])
     }
 }
 
+/// Extract every label referenced by `\ref{...}`, `\eqref{...}`, `\autoref{...}`, `\cref{...}`,
+/// `\Cref{...}`, or `\pageref{...}` in `text`, and return any labels in `floats` that are missing.
+pub(crate) fn missing_float_refs(floats: &[String], text: &str) -> Vec<String> {
+    if floats.is_empty() {
+        return vec![];
+    }
+    let mut referenced = std::collections::HashSet::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            let cmd = &text[start..j];
+            if matches!(cmd, "ref" | "eqref" | "autoref" | "cref" | "Cref" | "pageref") {
+                let mut k = j;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < bytes.len() && bytes[k] == b'{' {
+                    if let Some(rel_end) = text[k + 1..].find('}') {
+                        let inner = &text[k + 1..k + 1 + rel_end];
+                        for lbl in inner.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            referenced.insert(lbl.to_string());
+                        }
+                        i = k + 1 + rel_end + 1;
+                        continue;
+                    }
+                }
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    floats
+        .iter()
+        .map(|f| f.trim())
+        .filter(|f| !f.is_empty() && !referenced.contains(*f))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Bounded convergence tracker for `compose_one` (max 3 attempts):
+/// prefers candidates with fewer `lore-notation` blocking errors first, then fewer total
+/// remaining violations; stops early on 0 violations OR when total violations fail to strictly
+/// decrease (preventing oscillation while keeping the lowest-violation draft).
+#[derive(Debug)]
+pub(crate) struct BoundedBest<T> {
+    best: Option<((usize, usize), T)>,
+    prev_total: Option<usize>,
+}
+
+impl<T> Default for BoundedBest<T> {
+    fn default() -> Self {
+        Self { best: None, prev_total: None }
+    }
+}
+
+impl<T> BoundedBest<T> {
+    /// Record an attempt with `(notation_blocking, total_violations)`.
+    /// Returns `true` if the loop should stop early (converged to 0 or non-decreasing violations).
+    pub(crate) fn record(&mut self, notation_blocking: usize, total_violations: usize, value: T) -> bool {
+        let key = (notation_blocking, total_violations);
+        let better = self.best.as_ref().is_none_or(|(best_key, _)| key < *best_key);
+        if better {
+            self.best = Some((key, value));
+        }
+        if key == (0, 0) {
+            return true;
+        }
+        let stalled = self.prev_total.is_some_and(|prev| total_violations >= prev);
+        self.prev_total = Some(total_violations);
+        stalled
+    }
+
+    pub(crate) fn into_best(self) -> Option<T> {
+        self.best.map(|(_, v)| v)
+    }
+}
+
 /// One paragraph, `k` of `count` in its section, through the phrase bank with every check of the
-/// draft step (the notation registry with one rewrite, pending marks, record ids, banned words,
-/// punctuation and sentence length, the abstract's length) and the guard's safe fixes after.
+/// draft step (the notation registry, float `\ref` check, pending marks, record ids, banned words,
+/// punctuation and sentence length, the abstract's length) in a bounded convergence loop (max 3
+/// attempts) with deterministic guard fixes applied before counting remaining violations.
 /// `earlier` = this section's paragraphs before it; `more` = extra instructions (骨架: the
 /// block's purpose, the links to the paragraphs around it). Returns the paragraph and the
 /// symbols the registry does not have.
@@ -2323,10 +2408,18 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     let paper = c.dir.to_string_lossy().to_string();
     let para_key = format!("{section}/{}", p.id);
     let seen = pc_core::usage::Usage::load(&c.ws).seen(&paper, &para_key);
+    let (mapped_fn, kind_hints) = pc_core::retrieve::map_kind(&p.kind);
+    let mut tag_hints: Vec<String> = kind_hints.iter().map(|s| s.to_string()).collect();
+    for kw in &p.keywords {
+        let kw = kw.trim();
+        if !kw.is_empty() && !tag_hints.iter().any(|h| h.eq_ignore_ascii_case(kw)) {
+            tag_hints.push(kw.to_string());
+        }
+    }
     let req = ComposeRequest {
         points,
         section: bank_section(section).into(),
-        function: None,
+        function: mapped_fn.map(str::to_string),
         min_words,
         max_words,
         language: "en".into(),
@@ -2337,8 +2430,9 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         count: Some(count),
         // among equally used wordings the paper and the paragraph decide, not "the first one"
         turn: pc_core::usage::seed(&[&paper, &para_key]),
+        tag_hints,
     };
-    let (pts, refs, prompt, offered, published) = {
+    let (pts, refs, mut prompt, offered, published) = {
         let l = s.loaded.read().await;
         let Some(prof) = &l.profile else { return Err("profile not loaded".into()) };
         let pts = compose::parse_points(&req.points);
@@ -2350,13 +2444,24 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         let published: Vec<(String, String)> = prof.phrases.iter().filter(|x| !x.example.trim().is_empty()).map(|x| (x.id.clone(), x.example.clone())).collect();
         (pts, refs, prompt, offered, published)
     };
+    // Cached relevance-filtered L-Brain cards (when available and not explicitly disabled).
+    let used_cards: Vec<String> = if crate::kb::rag_enabled(&c.ws) {
+        let kb_query = format!("{} {} {} {}", p.kind, p.zh, p.en.join(" "), p.keywords.join(" "));
+        let found = tokio::task::spawn_blocking(move || crate::kb::relevant_cards_for(&kb_query, 8)).await.unwrap_or_default();
+        if !found.is_empty() {
+            prompt = crate::kb::add_context(prompt, &found);
+        }
+        found.into_iter().map(|c| c.title).collect()
+    } else {
+        vec![]
+    };
+    let used_phrases: Vec<String> = refs.iter().map(|h| h.phrase.id.clone()).collect();
     let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line();
     let mut feedback = extra.clone();
-    let mut done: Option<ds::DraftPara> = None;
-    let mut used: Vec<String> = vec![];
-    let mut new_symbols: Vec<String> = vec![];
+    let mut tracker: BoundedBest<(ds::DraftPara, Vec<String>, Vec<String>)> = BoundedBest::default();
     let mut err = String::new();
-    for _ in 0..2 {
+    const MAX_ATTEMPTS: usize = 3;
+    for _attempt in 0..MAX_ATTEMPTS {
         let reply = writing_complete(s, "pc-compose-paragraph", env.engine, &prompt, Some(&feedback), Some(compose::reply_schema())).await?;
         match compose::parse_draft(&reply) {
             Ok(mut d) => {
@@ -2364,7 +2469,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 let Some(prof) = &l.profile else { break };
                 let check = compose::check_draft(prof, &req, &pts, &refs, &mut d);
                 drop(l);
-                used = compose::used_keys(&refs, &offered, &d);
+                let used = compose::used_keys(&refs, &offered, &d);
                 // a sentence that repeats one he published, or one of this paper's earlier paragraphs
                 let again = said_before(&d, &published, &env.other_drafts, earlier);
                 // ≤, −, ⁺… as LaTeX before the checks, so pdflatex never stops on them
@@ -2373,25 +2478,29 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 // not in the abstract and conclusion: a conclusion there quoting a known number still rests on the result
                 let known = if matches!(section, "Abstract" | "Conclusion") { "" } else { env.known_values.as_str() };
                 // a pending result the outline names must be marked: checked before the pruning
-                let unmarked_before = pd::missing_marks(sess, &p.pending, &text);
+                let unmarked = pd::missing_marks(sess, &p.pending, &text);
                 let text = pd::prune_deps(sess, &p.pending, &text, known);
                 let over = pd::overmarked(&text);
-                // The registry's checks, in the context of the paper and the drafts so far.
+                // Apply safe deterministic fixes BEFORE counting remaining violations.
+                let (text, still_guard) = env.guard.finish(&text);
+                // The registry's checks run on EVERY attempt (never accept dropped/invented macros).
                 let mut ctx_texts = env.other_drafts.clone();
                 // planned figures and tables the paper does not have yet: their labels resolve
                 ctx_texts.extend(sess.figures.iter().flat_map(|f| f.kept()).filter(|f| !env.mat.floats.iter().any(|x| x.id == f.label)).map(pc_core::draft::figures::placeholder));
                 ctx_texts.push(earlier.join("\n\n"));
                 let nc = crate::notation::check(&c.dir, &env.notation, &env.check_opt, &ctx_texts, &text);
+                // Every float label listed in `p.floats` must be referenced via \ref / \eqref.
+                let missing_floats = missing_float_refs(&p.floats, &text);
+
                 let mut problems = check.problems.clone();
                 problems.extend(nc.shown.iter().map(|m| format!("對照表：{m}")));
+                problems.extend(missing_floats.iter().map(|lbl| format!("未引用圖表：{lbl}")));
                 problems.extend(again.iter().map(|(w, published)| if *published { format!("和你發表過的句子重複：「{w}」") } else { format!("和這篇前面的句子重複：「{w}」") }));
-                // a pending result the outline names must be marked, never written as a number
-                let unmarked = unmarked_before;
                 problems.extend(unmarked.iter().map(|id| format!("待補 {id} 沒有標記")));
                 // the record's ids (E1, T2…) are the discussion's, never the paper's
                 // only ids the record really has (a vertebra "T12" or a slice "P1" in a paper is prose)
-                let known = ca::known_ids(sess);
-                let leaked: Vec<String> = dp::leaked_ids(&text).into_iter().filter(|id| known.contains(id)).collect();
+                let known_rec = ca::known_ids(sess);
+                let leaked: Vec<String> = dp::leaked_ids(&text).into_iter().filter(|id| known_rec.contains(id)).collect();
                 problems.extend(leaked.iter().map(|id| format!("草稿寫出了記錄的編號 {id}")));
                 // the abstract's word limit is the journal's, counted, not trusted
                 let n_words = pc_core::text::strip_latex(&text).split_whitespace().count();
@@ -2403,19 +2512,18 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 // his own words from the interview: a word he banned is a hard failure
                 let banned = pc_core::draft::notes::banned_in(&pc_core::draft::notes::for_paragraph(sess, section, p), &text);
                 problems.extend(banned.iter().map(|w| format!("用了訪談裡說不要的「{w}」")));
-                // the punctuation and sentence rules, and the section's paragraph length
-                let broken = env.guard.check(&text);
                 let length = env.range.and_then(|r| r.problem(&text));
-                if (check.ok() && nc.blocking.is_empty() && unmarked.is_empty() && leaked.is_empty() && !too_long && over.is_empty() && broken.is_empty() && length.is_none() && banned.is_empty() && again.is_empty()) || done.is_some() {
-                    if let Some(l) = &length {
-                        problems.push(format!("段落長度：{l}"));
-                    }
-                    new_symbols.extend(nc.new_symbols.clone());
-                    done = Some(ds::DraftPara { pending: lore_notation::pending::ids(&text).into_iter().collect(), para: p.id.clone(), text, problems });
-                    break;
+                if let Some(l) = &length {
+                    problems.push(format!("段落長度：{l}"));
                 }
+                problems.extend(crate::guard::flags(&still_guard));
+
                 let mut why: Vec<String> = check.problems.clone();
                 why.extend(nc.blocking.iter().cloned());
+                why.extend(missing_floats.iter().map(|lbl| {
+                    let cmd = if lbl.starts_with("eq:") { format!("\\eqref{{{lbl}}}") } else { format!("\\ref{{{lbl}}}") };
+                    format!("this paragraph presents {lbl} but does not reference it: include {cmd} in the prose")
+                }));
                 why.extend(unmarked.iter().map(|id| format!("pending result {id} is not marked: use \\pending{{{id}}}{{…}} for its number and end every sentence that depends on it with \\pendingdep{{{id}}}")));
                 why.extend(leaked.iter().map(|id| format!("the text names the record's id {id}: the reader never saw the record; describe the experiment or table in words (or \\ref the table)")));
                 why.extend(over.iter().map(|(id, n)| format!("{n} sentences end in \\pendingdep{{{id}}}: keep it only on the sentences that state {id}'s value or conclude from it, at most {}; a sentence with only known numbers is not dependent", pd::MAX_DEPS)));
@@ -2423,8 +2531,8 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                     let whose = if *published { "a sentence the author already published" } else { "an earlier sentence of this paper" };
                     format!("the words \"{w}\" repeat {whose}: say it another way, with another verb and another order of parts")
                 }));
-                if !broken.is_empty() {
-                    why.push(lore_notation::punct::repair_note(&broken));
+                if !still_guard.is_empty() {
+                    why.push(lore_notation::punct::repair_note(&still_guard));
                 }
                 if !banned.is_empty() {
                     why.push(format!("the author said never to use: {}", banned.join(", ")));
@@ -2435,9 +2543,20 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 if too_long {
                     why.push(format!("the abstract has {n_words} words; the journal allows at most {max_words}: cut it to {min_words}–{max_words} words"));
                 }
-                feedback = format!("{extra}\nYour previous answer had problems: {}. Fix them.", why.join("; "));
-                new_symbols.extend(nc.new_symbols.clone());
-                done = Some(ds::DraftPara { pending: lore_notation::pending::ids(&text).into_iter().collect(), para: p.id.clone(), text, problems });
+
+                let draft_para = ds::DraftPara {
+                    pending: lore_notation::pending::ids(&text).into_iter().collect(),
+                    para: p.id.clone(),
+                    text,
+                    problems,
+                    used_cards: used_cards.clone(),
+                    used_phrases: used_phrases.clone(),
+                };
+                let stop = tracker.record(nc.blocking.len(), why.len(), (draft_para, used, nc.new_symbols));
+                if stop {
+                    break;
+                }
+                feedback = format!("{extra}\nYour previous answer still had problems: {}. Fix only these remaining issues.", why.join("; "));
             }
             Err(e) => {
                 err = e;
@@ -2445,12 +2564,8 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
             }
         }
     }
-    match done {
-        Some(mut d) => {
-            // after the repair: the safe mechanical fixes; what is left is flagged, never hidden
-            let (t, still) = env.guard.finish(&d.text);
-            d.text = t;
-            d.problems.extend(crate::guard::flags(&still));
+    match tracker.into_best() {
+        Some((d, used, new_symbols)) => {
             remember_used(&c.ws, &paper, &para_key, used);
             Ok((d, new_symbols))
         }
@@ -2603,13 +2718,55 @@ async fn put_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
     tri!(view(&c, &sess))
 }
 
-/// Put a finding's question back to the author: a 審稿追問 group in the
-/// section of the paragraph, with the question as its first turn.
+/// Convert an audit finding into an anchored `audit` thread on the matching skeleton paragraph
+/// without switching to legacy `Phase::Interview`. Returns the thread id when `sess.skeleton` exists.
+pub(crate) fn audit_finding_to_skeleton_thread(sess: &mut Session, f: &ds::Finding) -> Option<String> {
+    let k = sess.skeleton.as_mut()?;
+    let anchor = if !f.para.trim().is_empty() && k.has(f.para.trim()) {
+        f.para.trim().to_string()
+    } else {
+        k.paras().next().map(|p| p.id.clone()).unwrap_or_default()
+    };
+    if anchor.is_empty() {
+        return None;
+    }
+    let q = if f.ask.trim().is_empty() {
+        format!("{} 這裡要怎麼處理？", f.why.trim())
+    } else {
+        format!("{} {}", f.why.trim(), f.ask.trim())
+    };
+    if let Some(existing) = k.threads.iter().find(|t| t.kind == "audit" && t.anchor == anchor && t.question == q) {
+        return Some(existing.id.clone());
+    }
+    let tid = k.add_thread(pc_core::draft::skeleton::Thread {
+        id: String::new(),
+        anchor,
+        kind: "audit".into(),
+        status: "open".into(),
+        question: q.clone(),
+        options: vec![],
+        messages: vec![pc_core::draft::skeleton::Msg { who: "ai".into(), text: q }],
+        conclusion: String::new(),
+        changes: vec![],
+    });
+    k.rev += 1;
+    Some(tid)
+}
+
+/// Put a finding's question back to the author: when the session uses a skeleton, create an
+/// anchored `audit` thread on the matching skeleton paragraph (staying in the skeleton flow);
+/// otherwise create a legacy 審稿追問 group in `Phase::Interview`.
 async fn audit_ask(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.dir));
     let Some(f) = sess.audit.iter().find(|f| f.id == id).cloned() else { return bad("沒有這項審稿意見") };
+    if sess.skeleton.is_some() {
+        if audit_finding_to_skeleton_thread(&mut sess, &f).is_some() {
+            tri!(save(&c.dir, &sess));
+            return tri!(view(&c, &sess));
+        }
+    }
     let section = sess
         .outline
         .iter()
@@ -3217,5 +3374,77 @@ mod tests {
         for id in ["pc-draft-plan", "pc-draft-claims", "pc-draft-review", "pc-draft-outline"] {
             assert_eq!(t.task[id].default, "claude:sonnet", "{id}");
         }
+    }
+
+    #[test]
+    fn missing_float_refs_checks_ref_eqref_and_cref() {
+        let floats = vec!["fig:overview".into(), "tab:main".into(), "eq:loss".into()];
+        let full = r"As shown in Fig.~\ref{fig:overview} and \Cref{tab:main}, the objective \eqref{eq:loss} converges.";
+        assert!(missing_float_refs(&floats, full).is_empty());
+
+        let partial = r"Table~\ref{tab:main} reports the accuracy.";
+        assert_eq!(missing_float_refs(&floats, partial), vec!["fig:overview", "eq:loss"]);
+    }
+
+    #[test]
+    fn bounded_convergence_keeps_best_and_stops_on_non_decreasing() {
+        // Case 1: attempt 1 has 2 violations, attempt 2 regresses to 3 -> stops early and keeps attempt 1.
+        let mut b = BoundedBest::default();
+        assert!(!b.record(0, 2, "attempt-1"), "should retry after 2 violations");
+        assert!(b.record(0, 3, "attempt-2"), "should stop when violations fail to strictly decrease");
+        assert_eq!(b.into_best(), Some("attempt-1"));
+
+        // Case 2: attempt 1 has 1 notation error + 1 total, attempt 2 has 0 notation errors + 2 total -> keeps attempt 2 (notation safety first!).
+        let mut b2 = BoundedBest::default();
+        assert!(!b2.record(1, 1, "bad-macro"));
+        assert!(b2.record(0, 2, "safe-macro"));
+        assert_eq!(b2.into_best(), Some("safe-macro"));
+
+        // Case 3: converges cleanly to 0 violations on attempt 2.
+        let mut b3 = BoundedBest::default();
+        assert!(!b3.record(0, 2, "v1"));
+        assert!(b3.record(0, 0, "v2"));
+        assert_eq!(b3.into_best(), Some("v2"));
+    }
+
+    #[test]
+    fn audit_ask_creates_anchored_skeleton_thread_without_legacy_interview() {
+        use pc_core::draft::skeleton::{Block, Para, Section, Skeleton};
+        let mut sess = Session { phase: Phase::Audit, ..Default::default() };
+        sess.skeleton = Some(Skeleton {
+            rev: 1,
+            sections: vec![Section {
+                id: "s1".into(),
+                title: "Results".into(),
+                role: "results".into(),
+                blocks: vec![Block {
+                    id: "b1".into(),
+                    title: "Main".into(),
+                    purpose: "Report Table 1".into(),
+                    of: None,
+                    paras: vec![Para { id: "p1".into(), say: "A beats B".into(), text: "A reached 0.91.".into(), ..Default::default() }],
+                }],
+            }],
+            ..Default::default()
+        });
+        let finding = ds::Finding {
+            id: "f1".into(),
+            kind: "overclaim".into(),
+            para: "p1".into(),
+            quote: "A reached 0.91.".into(),
+            why: "未說明測試集大小".into(),
+            ask: "請確認樣本數".into(),
+            resolved: false,
+        };
+        let tid = audit_finding_to_skeleton_thread(&mut sess, &finding).expect("thread created");
+        assert_eq!(sess.phase, Phase::Audit, "must NOT switch to legacy Phase::Interview");
+        assert!(sess.groups.is_empty(), "must NOT create legacy interview group");
+        let k = sess.skeleton.as_ref().unwrap();
+        let t = k.thread(&tid).expect("thread present");
+        assert_eq!((t.anchor.as_str(), t.kind.as_str(), t.status.as_str()), ("p1", "audit", "open"));
+        assert!(t.question.contains("未說明測試集大小") && t.question.contains("請確認樣本數"));
+        // Calling again with the same finding is idempotent.
+        let tid2 = audit_finding_to_skeleton_thread(&mut sess, &finding).unwrap();
+        assert_eq!(tid2, tid);
     }
 }

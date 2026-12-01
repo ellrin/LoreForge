@@ -155,19 +155,74 @@ pub fn strip_latex(s: &str) -> String {
     out
 }
 
-/// Lowercase word tokens for keyword matching.
+/// Whether `c` is a CJK ideograph (Han / Hiragana / Katakana / Hangul) that
+/// has no whitespace boundaries and should be indexed by character bigrams.
+pub fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2A6DF
+            | 0x3040..=0x30FF
+            | 0xAC00..=0xD7AF
+    )
+}
+
+/// Lowercase bilingual tokens for keyword matching:
+/// - Latin / ASCII alphanumeric words of length >= 2 (excluding stopwords),
+/// - CJK character bigrams for contiguous CJK runs (or a 1-char token for a standalone CJK char).
 pub fn tokens(s: &str) -> Vec<String> {
-    strip_latex(s)
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| t.len() > 2 && !STOPWORDS.contains(t))
-        .map(str::to_string)
-        .collect()
+    let clean = strip_latex(s).to_lowercase();
+    let mut out = Vec::new();
+    let mut latin = String::new();
+    let mut cjk: Vec<char> = Vec::new();
+
+    let flush_latin = |buf: &mut String, out: &mut Vec<String>| {
+        if !buf.is_empty() {
+            if buf.chars().count() >= 2 && !STOPWORDS.contains(&buf.as_str()) {
+                out.push(std::mem::take(buf));
+            } else {
+                buf.clear();
+            }
+        }
+    };
+    let flush_cjk = |buf: &mut Vec<char>, out: &mut Vec<String>| {
+        if buf.len() == 1 {
+            out.push(buf[0].to_string());
+        } else if buf.len() >= 2 {
+            for w in buf.windows(2) {
+                let mut bg = String::with_capacity(8);
+                bg.push(w[0]);
+                bg.push(w[1]);
+                out.push(bg);
+            }
+        }
+        buf.clear();
+    };
+
+    for c in clean.chars() {
+        if is_cjk(c) {
+            flush_latin(&mut latin, &mut out);
+            cjk.push(c);
+        } else if c.is_alphanumeric() {
+            flush_cjk(&mut cjk, &mut out);
+            latin.push(c);
+        } else {
+            flush_latin(&mut latin, &mut out);
+            flush_cjk(&mut cjk, &mut out);
+        }
+    }
+    flush_latin(&mut latin, &mut out);
+    flush_cjk(&mut cjk, &mut out);
+    out
 }
 
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "are", "was", "were", "from", "our", "its",
     "has", "have", "been", "which", "into", "than", "can", "not", "but", "also",
+    "is", "in", "of", "to", "on", "at", "by", "as", "an", "or", "we", "it", "be", "do", "no",
+    "so", "if", "up",
 ];
 
 #[cfg(test)]
@@ -201,5 +256,17 @@ mod tests {
     #[test]
     fn word_count_ignores_latex() {
         assert_eq!(word_count(r"As shown in \cite{smith2020}, $x^2$ grows fast."), 5);
+    }
+
+    #[test]
+    fn bilingual_tokens_emit_english_words_and_cjk_bigrams() {
+        let t = tokens("在 3D CT 影像中，研究限制與 AI 對比很重要");
+        assert!(t.contains(&"3d".to_string()), "{t:?}");
+        assert!(t.contains(&"ct".to_string()), "{t:?}");
+        assert!(t.contains(&"ai".to_string()), "{t:?}");
+        assert!(t.contains(&"研究".to_string()), "{t:?}");
+        assert!(t.contains(&"限制".to_string()), "{t:?}");
+        assert!(t.contains(&"對比".to_string()), "{t:?}");
+        assert!(!t.contains(&"in".to_string()));
     }
 }
