@@ -10,6 +10,17 @@ pub fn routes() -> Router<Shared> {
         .route("/api/home/papers/{name}/thumb", get(thumbnail))
 }
 
+#[derive(Serialize, Debug, PartialEq, Clone)]
+pub struct VaultBadge {
+    pub rel_path: String,
+    pub l1: String,
+    pub l2: String,
+    pub l3: String,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+    pub in_drafts: bool,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Card {
     pub name: String,
@@ -24,9 +35,12 @@ pub struct Card {
     /// Where it is, for a paper opened outside the workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `book` for a book (寫書); none for a paper.
+    /// `book` for a book (寫書), `docx` for Word, `txt` for plain text; none for a paper.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Lore vault 3-layer classification & tags when stored inside the vault.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<VaultBadge>,
 }
 
 pub(crate) fn card(dir: &Path, name: String) -> Card {
@@ -38,6 +52,7 @@ pub(crate) fn card(dir: &Path, name: String) -> Card {
         name,
         path: None,
         kind: pc_core::meta::read_meta(dir).is_book().then(|| pc_core::meta::KIND_BOOK.to_string()),
+        vault: None,
     }
 }
 
@@ -78,6 +93,24 @@ pub(crate) fn docx_card(id: &str, path: &Path) -> Option<Card> {
         thumb: true,
         path: Some(path.display().to_string()),
         kind: Some("docx".to_string()),
+        vault: None,
+    })
+}
+
+/// A TXT/Markdown file's card, or none when the file is gone.
+pub(crate) fn txt_card(id: &str, path: &Path) -> Option<Card> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let title = pc_core::txt::file::read(path).ok().and_then(|t| pc_core::txt::file::extract_title_and_body(&t).0);
+    Some(Card {
+        name: id.to_string(),
+        modified,
+        title,
+        phase: None,
+        thumb: false,
+        path: Some(path.display().to_string()),
+        kind: Some("txt".to_string()),
+        vault: None,
     })
 }
 
@@ -85,6 +118,48 @@ pub(crate) fn docx_card(id: &str, path: &Path) -> Option<Card> {
 pub fn cards_with_docs(papers: &Path, opened: &[(String, PathBuf)], docs: &[(String, PathBuf)]) -> Vec<Card> {
     let mut out = cards_with(papers, opened);
     out.extend(docs.iter().filter_map(|(id, path)| docx_card(id, path)));
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// Papers, Word files and TXT files together, newest first, enriched with Lore vault badges.
+pub fn cards_with_all(
+    papers: &Path,
+    opened: &[(String, PathBuf)],
+    docs: &[(String, PathBuf)],
+    texts: &[(String, PathBuf)],
+    vault_root: Option<&Path>,
+) -> Vec<Card> {
+    let mut out = cards_with_docs(papers, opened, docs);
+    out.extend(texts.iter().filter_map(|(id, path)| txt_card(id, path)));
+    if let Some(root) = vault_root {
+        let idx = lore_vault::index::VaultIndex::load(root);
+        for c in &mut out {
+            let Some(p) = c.path.as_deref().map(Path::new) else { continue };
+            let in_drafts = lore_vault::config::is_in_drafts(root, p);
+            if let Some(e) = idx.find_by_path(root, p) {
+                c.vault = Some(VaultBadge {
+                    rel_path: e.rel_path.clone(),
+                    l1: e.l1.clone(),
+                    l2: e.l2.clone(),
+                    l3: e.l3.clone(),
+                    tags: e.tags.clone(),
+                    pinned: e.pinned,
+                    in_drafts,
+                });
+            } else if in_drafts {
+                c.vault = Some(VaultBadge {
+                    rel_path: String::new(),
+                    l1: String::new(),
+                    l2: String::new(),
+                    l3: String::new(),
+                    tags: vec![],
+                    pinned: false,
+                    in_drafts: true,
+                });
+            }
+        }
+    }
     out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
     out
 }
@@ -182,7 +257,10 @@ async fn list(State(s): State<Shared>) -> impl IntoResponse {
     let opened: Vec<(String, PathBuf)> = super::opened::registry().papers.into_iter().map(|e| (e.id, e.path)).collect();
     let papers = ws.map(|w| w.join("papers")).unwrap_or_default();
     let docs: Vec<(String, PathBuf)> = super::docs::docs().docs.into_iter().map(|e| (e.id, e.path)).collect();
-    Json(cards_with_docs(&papers, &opened, &docs))
+    let texts: Vec<(String, PathBuf)> = super::texts::texts().texts.into_iter().map(|e| (e.id, e.path)).collect();
+    let vroot = super::vault::vault_root();
+    let vopt = vroot.is_dir().then_some(vroot.as_path());
+    Json(cards_with_all(&papers, &opened, &docs, &texts, vopt))
 }
 
 /// The first page of the paper's newest compiled PDF, about 384 px wide.

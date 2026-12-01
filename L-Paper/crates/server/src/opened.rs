@@ -374,8 +374,10 @@ async fn inspect(State(s): State<Shared>, Json(b): Json<PathBody>) -> impl IntoR
     } else if n.ends_with(".docx") || n.ends_with(".doc") {
         // Word mode (docs/open.rs): a .docx opens as it is, a .doc waits to be converted beside itself
         docs::open::describe(&p).expect("a .docx or .doc").map_err(|(_, e)| e)
+    } else if pc_core::txt::file::is_text_path(&p) {
+        crate::texts::register(&p).map(|id| serde_json::json!({ "kind": "txt", "id": id, "path": p }))
     } else {
-        Err("請選 LaTeX 資料夾、.zip、.tar.gz、.tex、.docx 或 .doc".into())
+        Err("請選 LaTeX 資料夾、.zip、.tar.gz、.tex、.docx、.doc、.txt 或 .md".into())
     };
     match res {
         Ok(v) => Json(v).into_response(),

@@ -119,19 +119,65 @@ const roleOf = (title) => ROLES.find((r) => r.toLowerCase() === title.toLowerCas
   ?? ROLES.find((r) => title.toLowerCase().startsWith(r.toLowerCase().slice(0, 5))) ?? "Any";
 const rank = (s) => ({ info: 1, warning: 2, error: 3 }[s] ?? 0);
 
+async function refreshPaperVaultChip() {
+  const bar = $("#writebar");
+  if (!bar) return;
+  let slot = $("#paperVaultChip");
+  if (!state.paper || !window.PCVault?.renderChip) { slot?.remove(); return; }
+  if (!slot) {
+    slot = el("div", "grp paper-vault-slot");
+    slot.id = "paperVaultChip";
+    bar.append(slot);
+  }
+  PCVault.renderChip(slot, {
+    format: "latex",
+    id: state.paper.name,
+    path: state.paper.path,
+    inDrafts: !!state.paper.inDrafts,
+    inVault: Boolean(state.paper.vault || state.paper.inDrafts),
+    vault: state.paper.vault ?? null,
+    onUpdated: (res) => {
+      if (!state.paper || !res) return;
+      if (res.id) {
+        state.paper.name = res.id;
+        store.set("pc.paper", res.id);
+        PCTex.setFigureBase(`/api/papers/${encodeURIComponent(res.id)}/figure`);
+      }
+      if (res.path) state.paper.path = res.path;
+      if ("entry" in res) state.paper.vault = res.entry ?? null;
+      if (res.moved) state.paper.inDrafts = false;
+      else if (res.ok && res.path && /[\\/]_drafts[\\/]/.test(String(res.path))) state.paper.inDrafts = true;
+      PCFrame.setName(state.paper.name, state.paper.path ?? state.paper.name);
+      refreshPaperVaultChip();
+      PCHome.refresh();
+    },
+  });
+}
+window.refreshPaperVaultChip = refreshPaperVaultChip;
+
 async function openPaper(name, { keepHome = false } = {}) {
+  window.PCVault?.closePopover?.();
   if (window.PCDocxView?.isOpen() && !(await PCDocxView.close())) return; // Word mode ends: the file saves first, or he stays
+  if (window.PCTxtView?.isOpen() && !(await PCTxtView.close())) return;   // TXT mode ends: the file saves first, or he stays
   const same = state.paper?.name === name; // reopened (after a pull): keep the place
   if (!keepHome) PCHome.close();
   try {
     const res = await api(`/api/papers/${encodeURIComponent(name)}`);
-    state.paper = { name, sections: res.sections, front: res.front ?? "", back: res.back ?? "", fields: res.fields ?? [], bibliography: res.bibliography ?? [], meta: res.meta ?? { key_value: "", authors: [] }, word_limits: res.word_limits ?? {}, ref_words: res.ref_words ?? {}, captions: res.captions ?? {}, limits: res.limits ?? {}, stamp: res.stamp, path: res.path ?? null, base: {} };
+    state.paper = { name, sections: res.sections, front: res.front ?? "", back: res.back ?? "", fields: res.fields ?? [], bibliography: res.bibliography ?? [], meta: res.meta ?? { key_value: "", authors: [] }, word_limits: res.word_limits ?? {}, ref_words: res.ref_words ?? {}, captions: res.captions ?? {}, limits: res.limits ?? {}, stamp: res.stamp, path: res.path ?? null, inDrafts: false, vault: null, base: {} };
     res.sections.forEach(setBase);
     PCTex.setMacros(res.macros ?? {});
     PCTex.setNumbers(res.numbers);
     PCTex.setFigureBase(`/api/papers/${encodeURIComponent(name)}/figure`);
     state.cur = { s: 0, p: 0 };
     store.set("pc.paper", name);
+    if (state.paper.path && window.PCVault?.getEntry) {
+      PCVault.getEntry(state.paper.path).then((v) => {
+        if (!state.paper || state.paper.name !== name || !v) return;
+        state.paper.inDrafts = !!v.in_drafts;
+        state.paper.vault = v.entry ?? null;
+        refreshPaperVaultChip();
+      }).catch(() => {});
+    }
   } catch (e) {
     state.paper = null;
   }
@@ -140,6 +186,7 @@ async function openPaper(name, { keepHome = false } = {}) {
   await Promise.all([checkAll(), loadFigureSizes()]);
   if (!same) $("#pageArea").scrollTop = 0;
   render(!same);
+  refreshPaperVaultChip();
   window.PCReview?.load(); // review.js: tracked changes and comments
   window.PCDocxSwitch?.render(); // LaTeX｜Word (docx/view.js)
 }
@@ -1723,8 +1770,15 @@ function wire() {
     if (!e.target.closest("#exportPop, #actExport, .menu") && !PCExport.busy) PCExport.close();
   });
   document.addEventListener("keydown", (e) => {
-    // Ctrl+P: the submission PDF instead of printing the page.
-    if ((e.ctrlKey || e.metaKey) && e.key === "p") { e.preventDefault(); if (!document.querySelector("dialog[open]")) PCExport.run("pdf"); return; }
+    // Ctrl+P: export PDF for LaTeX or Word (no-op for TXT).
+    if ((e.ctrlKey || e.metaKey) && e.key === "p") {
+      e.preventDefault();
+      if (document.querySelector("dialog[open]")) return;
+      if (window.PCTxtView?.isOpen()) return;
+      if (window.PCDocxView?.isOpen()) { PCDocxView.exportPdf(); return; }
+      PCExport.run("pdf");
+      return;
+    }
     // Esc closes the paper menu's forms and the export panel; open windows close themselves.
     if (e.key !== "Escape" || document.querySelector("dialog[open]")) return;
     $("#fileMenu").hidden = true; PCExport.close();

@@ -34,8 +34,9 @@ const PCDocxView = (() => {
     let meta;
     try { meta = await api(`/api/docs/${enc(id)}`); }
     catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); return false; }
-    // leave whatever is open: a paper's paragraph lands first, another Word file saves first
+    // leave whatever is open: a paper's paragraph lands first, another Word or TXT file saves first
     if (cur && !(await close())) return false;
+    if (window.PCTxtView?.isOpen() && !(await PCTxtView.close())) return false;
     if (state.paper) {
       await PCFrame.settle();
       state.paper = null;
@@ -44,9 +45,12 @@ const PCDocxView = (() => {
       store.set("pc.paper", null);
       if (typeof render === "function") render(true);
     }
+    window.PCFind?.close?.();
+    window.PCVault?.closePopover?.();
+    app().classList.remove("reviewing");
     PCHome.close();
     app().classList.add("word-mode");
-    cur = { id, name: meta.name, path: meta.path, meta, mode: "write", offs: [] };
+    cur = { id, name: meta.name, path: meta.path, meta, inDrafts: !!meta.in_drafts, vault: meta.vault ?? null, mode: "write", offs: [] };
     store.set("pc.doc", id);
     PCFrame.setName(meta.name, meta.path);
     buildStage();
@@ -136,6 +140,7 @@ const PCDocxView = (() => {
     try { c.engine?.destroy(); } catch {}
     cur = null;
     store.set("pc.doc", null);
+    window.PCVault?.closePopover?.();
     document.querySelector("#docxStage")?.remove();
     document.querySelector("#docxSide")?.remove();
     document.querySelector("#docxNav")?.remove();
@@ -146,9 +151,49 @@ const PCDocxView = (() => {
     return true;
   }
 
+  function refreshVaultChip() {
+    const slot = document.querySelector("#docxVaultChip");
+    if (!slot || !cur || !window.PCVault?.renderChip) return;
+    PCVault.renderChip(slot, {
+      format: "word",
+      id: cur.id,
+      path: cur.path,
+      inDrafts: !!cur.inDrafts,
+      inVault: Boolean(cur.vault || cur.inDrafts),
+      vault: cur.vault,
+      onUpdated: applyVaultUpdate,
+    });
+  }
+
+  function applyVaultUpdate(res) {
+    if (!cur || !res) return;
+    if (res.path) cur.path = res.path;
+    if (res.name) cur.name = res.name;
+    if ("entry" in res) cur.vault = res.entry ?? null;
+    if (res.moved) cur.inDrafts = false;
+    else if (res.ok && res.path && /[\\/]_drafts[\\/]/.test(String(res.path))) cur.inDrafts = true;
+    PCFrame.setName(cur.name, cur.path);
+    refreshVaultChip();
+    window.PCHome?.refresh?.();
+  }
+
   async function save() {
     if (!cur?.session) return;
-    await cur.session.save();
+    const saved = await cur.session.save();
+    if (saved?.ok && window.PCVault?.onAfterSave && cur) {
+      const words = Number(cur.engine?.wordCount?.() ?? 0);
+      const chars = Math.max(words * 2, cur.engine?.text?.()?.replace(/\s+/g, "").length ?? 0);
+      const inVault = Boolean(cur.vault || cur.inDrafts);
+      await PCVault.onAfterSave({
+        format: "word",
+        id: cur.id,
+        path: cur.path,
+        inDrafts: !!cur.inDrafts,
+        inVault,
+        contentChars: chars || 25,
+        onRelocated: applyVaultUpdate,
+      }).catch(() => {});
+    }
   }
 
   // ── stage: toolbar + editor frame ─────────────────
@@ -195,6 +240,9 @@ const PCDocxView = (() => {
     grp(...[["tL", "靠左", "left"], ["tC", "置中", "center"], ["tR", "靠右", "right"], ["tJ", "左右對齊", "justify"]].map(([ic, label, v]) => tool(ic, label, () => fmt("align", v), { al: v })));
     grp(tool("table", "插入表格", (b) => tableForm(b)), tool("image", "插入圖片", () => pickImage()));
     grp(tool("search", "尋找與取代 ⌘F", () => toggleFind(true)));
+    const vSlot = el("div", "grp docx-vault-slot");
+    vSlot.id = "docxVaultChip";
+    bar.append(vSlot);
     const frame = el("iframe", "docx-frame");
     frame.id = "docxFrame";
     frame.title = "Word 文件";
@@ -202,6 +250,7 @@ const PCDocxView = (() => {
     stage.append(bar, findBar(), frame);
     cur.frame = frame;
     $("#pageArea").insertBefore(stage, $("#statusbar"));
+    refreshVaultChip();
   }
 
   /** The toolbar shows the format at the caret. */

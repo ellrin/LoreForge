@@ -34,6 +34,7 @@ pub mod variants; // 說法: confirmed other wordings and swap words of the patt
 pub mod venueprofile; // 期刊寫法: a journal template's habits from its own open-access articles
 pub mod text;
 pub mod textable;
+pub mod txt; // TXT 模式: plain-text (.txt / .md) files edited in L-Paper
 
 pub use check::{check_text, ParagraphReport, Severity, Finding};
 pub use profile::{Expression, Issue, Manifest, Phrase, Profile, Rule, RuleKind, VocabEntry, SCHEMA_VERSION};

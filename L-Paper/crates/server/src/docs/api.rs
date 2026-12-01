@@ -68,6 +68,9 @@ async fn meta(State(s): State<Shared>, AxPath(id): AxPath<String>) -> impl IntoR
         ws.as_ref().map(|w| w.join("papers").join(pid)).filter(|d| d.is_dir()).or_else(|| opened::external_dir(pid).filter(|d| d.is_dir()))
     })
     .map(|t| serde_json::json!({ "kind": t.kind, "id": t.id, "stale": t.stale }));
+    let vroot = crate::vault::vault_root();
+    let in_drafts = lore_vault::config::is_in_drafts(&vroot, &path);
+    let vault_entry = lore_vault::index::VaultIndex::load(&vroot).find_by_path(&vroot, &path).cloned();
     Json(serde_json::json!({
         "id": id,
         "name": path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
@@ -75,6 +78,8 @@ async fn meta(State(s): State<Shared>, AxPath(id): AxPath<String>) -> impl IntoR
         "stamp": stamp.token(),
         "marks": marks,
         "twin": twin,
+        "in_drafts": in_drafts,
+        "vault": vault_entry,
     }))
     .into_response()
 }
@@ -184,10 +189,17 @@ async fn templates() -> impl IntoResponse {
 
 #[derive(Deserialize)]
 struct NewDoc {
-    dir: PathBuf,
-    name: String,
+    #[serde(default)]
+    dir: Option<PathBuf>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default = "default_word_template")]
     template: String,
     page: Option<blank::Page>,
+}
+
+fn default_word_template() -> String {
+    "blank-a4".into()
 }
 
 /// `2026-12-01T08:09:10Z` from milliseconds since the epoch.
@@ -207,18 +219,57 @@ fn iso_utc(ms: u64) -> String {
 }
 
 async fn new_doc(Json(req): Json<NewDoc>) -> impl IntoResponse {
-    if !req.dir.is_dir() {
-        return fail(StatusCode::BAD_REQUEST, "找不到這個資料夾");
-    }
-    let name = req.name.trim();
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', ':', '\\']) {
-        return fail(StatusCode::BAD_REQUEST, "檔名不能空白，也不能含有 / : \\");
-    }
-    let file_name = if name.to_lowercase().ends_with(".docx") { name.to_string() } else { format!("{name}.docx") };
-    let target = req.dir.join(&file_name);
-    if target.exists() {
-        return fail(StatusCode::CONFLICT, "已經有同名的檔案");
-    }
+    let (target, file_name, in_drafts) = match (req.dir, req.name) {
+        (Some(dir), Some(raw_name)) => {
+            if !dir.is_dir() {
+                return fail(StatusCode::BAD_REQUEST, "找不到這個資料夾");
+            }
+            let name = raw_name.trim();
+            if name.is_empty() || name.starts_with('.') || name.contains(['/', ':', '\\']) {
+                return fail(StatusCode::BAD_REQUEST, "檔名不能空白，也不能含有 / : \\");
+            }
+            let file_name = if name.to_lowercase().ends_with(".docx") { name.to_string() } else { format!("{name}.docx") };
+            let target = dir.join(&file_name);
+            if target.exists() {
+                return fail(StatusCode::CONFLICT, "已經有同名的檔案");
+            }
+            (target, file_name, false)
+        }
+        (Some(dir), None) => {
+            if !dir.is_dir() {
+                return fail(StatusCode::BAD_REQUEST, "找不到這個資料夾");
+            }
+            return fail(StatusCode::BAD_REQUEST, "檔名不能空白，也不能含有 / : \\");
+        }
+        (None, opt_name) => {
+            let root = match crate::vault::ensure_ready() {
+                Ok(r) => r,
+                Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            let target = if let Some(raw_name) = opt_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if raw_name.starts_with('.') || raw_name.contains(['/', ':', '\\']) {
+                    return fail(StatusCode::BAD_REQUEST, "檔名不能空白，也不能含有 / : \\");
+                }
+                let drafts = root.join(lore_vault::DRAFTS_DIR).join("word");
+                if let Err(e) = std::fs::create_dir_all(&drafts) {
+                    return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                }
+                let fname = if raw_name.to_lowercase().ends_with(".docx") { raw_name.to_string() } else { format!("{raw_name}.docx") };
+                let p = drafts.join(&fname);
+                if p.exists() {
+                    return fail(StatusCode::CONFLICT, "已經有同名的檔案");
+                }
+                p
+            } else {
+                match lore_vault::ops::draft_path(&root, lore_vault::Format::Word, None) {
+                    Ok(p) => p,
+                    Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                }
+            };
+            let file_name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "draft.docx".into());
+            (target, file_name, true)
+        }
+    };
     let title = Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let tpl = if req.template == "blank" {
         // `page` picks the built-in blank when the template id does not say
@@ -239,7 +290,7 @@ async fn new_doc(Json(req): Json<NewDoc>) -> impl IntoResponse {
         return fail(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:?}"));
     }
     match register(&target) {
-        Ok(id) => Json(serde_json::json!({ "id": id, "path": target })).into_response(),
+        Ok(id) => Json(serde_json::json!({ "id": id, "path": target, "in_drafts": in_drafts })).into_response(),
         Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

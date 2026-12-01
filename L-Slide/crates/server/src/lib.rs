@@ -44,6 +44,7 @@ pub mod deckstyle;
 pub mod todeck;
 pub mod pageedit; // 改頁 through L-Echo: constrained edit plans, previews, one undo step
 mod echofocus; // what L-Echo offers while L-Slide is in front (改這頁)
+mod vault; // lore-vault: auto-tag and auto-file exported .pptx decks into the local Lore vault
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -146,7 +147,7 @@ fn deck_font_names(deck: &serde_json::Value) -> Vec<String> {
 pub type Shared = Arc<AppState>;
 
 #[derive(Debug)]
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -168,11 +169,11 @@ impl From<lore_canvas::OpError> for ApiError {
         ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
     }
 }
-fn bad(m: impl Into<String>) -> ApiError {
+pub(crate) fn bad(m: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, m.into())
 }
 
-type R = Result<Json<Value>, ApiError>;
+pub(crate) type R = Result<Json<Value>, ApiError>;
 
 pub fn repo_dir() -> PathBuf {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -249,6 +250,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/export/open", post(export_open::export_open))
         .route("/api/decks/{name}/learn", axum::routing::put(kbterms::understood))
         .merge(reader::routes())
+        .merge(vault::routes())
         .merge(todeck::routes().layer(local_cors()))
         .route("/api/info", get(info).layer(local_cors()))
 }
@@ -475,7 +477,7 @@ pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(SocketAddr, imp
     Ok((addr, async move { axum::serve(listener, app).await }))
 }
 
-fn session(s: &Shared, name: &str) -> Result<Arc<Mutex<Session>>, ApiError> {
+pub(crate) fn session(s: &Shared, name: &str) -> Result<Arc<Mutex<Session>>, ApiError> {
     let mut map = s.sessions.lock().unwrap();
     if let Some(x) = map.get(name) {
         return Ok(x.clone());
@@ -778,7 +780,7 @@ async fn save(State(s): State<Shared>, Path(name): Path<String>) -> R {
 /// edited): each box is rendered by headless Chrome from `object.html`.
 /// Runs without holding the session lock (the page reads the deck).
 /// Returns the pictures and, when some could not be made, why.
-async fn equation_fallbacks(s: &Shared, name: &str) -> (HashMap<String, Vec<u8>>, Option<String>) {
+pub(crate) async fn equation_fallbacks(s: &Shared, name: &str) -> (HashMap<String, Vec<u8>>, Option<String>) {
     let (mut cached, need) = cached_fallbacks(s, name);
     if need.is_empty() {
         return (cached, None);

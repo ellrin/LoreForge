@@ -53,6 +53,13 @@
         "role": "Editor",
         "rank": "Alternate",
         "mimeType": "application/x-tex"
+      },
+      {
+        "ext": ["txt", "md"],
+        "name": "純文字文件",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "text/plain"
       }
     ]
   }

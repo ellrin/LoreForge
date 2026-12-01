@@ -2404,6 +2404,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-vault"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "lore-home",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "lore-voice"
 version = "0.1.0"
 dependencies = [
@@ -3615,6 +3628,7 @@ dependencies = [
  "lore-polish",
  "lore-shell",
  "lore-store",
+ "lore-vault",
  "lore-voice",
  "lore-words",
  "regex",

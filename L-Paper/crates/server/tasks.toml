@@ -330,3 +330,13 @@ default = "claude:sonnet"
 fallback = "local:current"
 max_tokens = 8000
 offline = false
+
+# ── lore-vault（自動標籤與 3 層資料夾歸檔） ────────────────
+[task.lore-vault-organize]
+agy = true
+label = "自動標籤與歸檔"
+class = "tidy"
+needs = { json = true }
+default = "local:current"
+fallback = "claude:selected"
+offline = true

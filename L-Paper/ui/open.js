@@ -41,6 +41,32 @@ const PCOpen = (() => {
     if (p) await path(p, anchor);
   }
 
+  /** 開啟 TXT…: a .txt or .md opens in TXT mode (txt/view.js). */
+  async function txt(anchor) {
+    if (!desktop()) { uploadTxt(); return; }
+    const p = await dialog("txt").catch((e) => { LoreShell.toast(e.message, { err: true, ms: 6000 }); return null; });
+    if (p) await path(p, anchor);
+  }
+
+  function uploadTxt() {
+    const f = el("input");
+    f.type = "file";
+    f.accept = ".txt,.md,.markdown,text/plain";
+    f.onchange = async () => {
+      const file = f.files[0];
+      if (!file) return;
+      try {
+        const content = await file.text();
+        const ext = file.name.toLowerCase().endsWith(".md") ? "md" : "txt";
+        const r = await api("/api/texts/new", { content, ext });
+        $("#fileMenu").hidden = true;
+        await PCTxtView.open(r.id);
+        PCHome.refresh();
+      } catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
+    };
+    f.click();
+  }
+
   function uploadWord() {
     const f = el("input");
     f.type = "file";
@@ -69,6 +95,7 @@ const PCOpen = (() => {
   async function route(r, anchor) {
     if (r.kind === "paper") return done(r);
     if (r.kind === "docx") { $("#fileMenu").hidden = true; await PCDocxView.open(r.id); PCHome.refresh(); return; }
+    if (r.kind === "txt") { $("#fileMenu").hidden = true; await PCTxtView.open(r.id); PCHome.refresh(); return; }
     if (r.kind === "doc") return docCard(r, anchor);
     if (r.kind === "latex") return preview(r, anchor);
     if (r.kind === "archive") return destCard(r, anchor, "存到", "解壓縮", "/api/open/extract");
@@ -293,7 +320,7 @@ const PCOpen = (() => {
     setInterval(check, 4000);
   }
 
-  return { latex, word, path, conflict, watch, desktop };
+  return { latex, word, txt, path, conflict, watch, desktop };
 })();
 // bookjob.js looks it up as window.PCOpen
 window.PCOpen = PCOpen;

@@ -1,0 +1,434 @@
+/* Lore Vault & Auto-Filing UI styles (vault.js / PCVault).
+   Uses Lore theme tokens exclusively (--bg, --panel, --surface, --line,
+   --line-strong, --ink/--text, --muted, --faint, --accent, --accent-text,
+   --sans, --mono) so every dark/light theme renders with proper contrast. */
+
+/* ── Compact interactive status chip ───────────────────────────── */
+.vault-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 100%;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: 500 12px/1 var(--sans);
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.vault-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 82%, var(--line-strong));
+}
+
+.vault-chip:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.vault-chip[aria-expanded="true"] {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+}
+
+.vault-chip.is-draft {
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.vault-chip.is-external {
+  border-style: dashed;
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+
+.vault-chip svg.i {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  opacity: 0.82;
+}
+
+.vault-chip-text {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-chip-lock,
+.vault-chip-chev {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  opacity: 0.7;
+}
+
+.vault-chip-lock svg.i {
+  width: 12px;
+  height: 12px;
+  color: var(--accent-text);
+}
+
+.vault-chip-chev svg.i {
+  width: 12px;
+  height: 12px;
+}
+
+/* ── Anchored quick-edit popover ───────────────────────────────── */
+.vault-pop {
+  position: fixed;
+  z-index: 65;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  color: var(--text);
+}
+
+/* ── Full metadata panel (popover & right sidebar) ─────────────── */
+.vault-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font: 400 12.5px/1.45 var(--sans);
+  color: var(--text);
+}
+
+.vault-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vault-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.vault-crumbs svg.i {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--accent-text);
+  margin-right: 2px;
+}
+
+.vault-crumb {
+  color: var(--text);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.vault-crumb.is-muted {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.vault-sep {
+  color: var(--faint);
+  user-select: none;
+}
+
+.vault-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vault-relpath {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 11px/1.3 var(--mono);
+  color: var(--faint);
+}
+
+.vault-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.vault-pin:hover {
+  color: var(--text);
+}
+
+.vault-pin input[type="checkbox"] {
+  accent-color: var(--accent);
+  margin: 0;
+  cursor: pointer;
+}
+
+/* ── Tags section ──────────────────────────────────────────────── */
+.vault-tags-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vault-sec-lbl {
+  font: 500 11px/1.2 var(--mono);
+  color: var(--faint);
+  letter-spacing: 0.03em;
+}
+
+.vault-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.vault-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: 500 11.5px/1.35 var(--sans);
+}
+
+.vault-tag-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-tag-lbl::before {
+  content: "#";
+  color: var(--faint);
+  margin-right: 1px;
+}
+
+.vault-tag-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--faint);
+  font: 500 13px/1 var(--sans);
+  cursor: pointer;
+}
+
+.vault-tag-x:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--line-strong) 45%, transparent);
+}
+
+.vault-tag.is-compact {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+
+.vault-tag.is-more {
+  background: transparent;
+  border-style: dashed;
+  color: var(--faint);
+  font-family: var(--mono);
+}
+
+.vault-tag-in {
+  flex: 1 1 110px;
+  min-width: 92px;
+  height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 12px/1.3 var(--sans);
+}
+
+.vault-tag-in::placeholder {
+  color: var(--faint);
+}
+
+.vault-tag-in:focus {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.vault-tag-in:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* ── Actions & buttons ─────────────────────────────────────────── */
+.vault-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vault-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 500 12px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.vault-btn:hover:not(:disabled) {
+  border-color: var(--accent-text);
+  background: color-mix(in srgb, var(--surface) 78%, var(--line-strong));
+}
+
+.vault-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.vault-btn svg.i {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.vault-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink, var(--bg));
+  font-weight: 600;
+}
+
+.vault-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  border-color: var(--accent);
+}
+
+.vault-actions > .vault-btn.is-primary:only-child {
+  width: 100%;
+}
+
+/* ── Inline manual move form ───────────────────────────────────── */
+.vault-move-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.vault-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vault-field > span {
+  font: 500 11px/1.2 var(--mono);
+  color: var(--faint);
+}
+
+.vault-field select,
+.vault-field input {
+  width: 100%;
+  height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 12.5px/1.3 var(--sans);
+}
+
+.vault-field select:focus,
+.vault-field input:focus {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.vault-field input::placeholder {
+  color: var(--faint);
+}
+
+.vault-move-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* ── Home cards & recent list badges ───────────────────────────── */
+.vault-home-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  min-width: 0;
+  width: 100%;
+}
+
+.vault-home-path {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 11px/1.3 var(--sans);
+  color: var(--muted);
+}
+
+.vault-home-path.is-draft {
+  color: var(--faint);
+  font-style: italic;
+}
+
+.vault-home-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}

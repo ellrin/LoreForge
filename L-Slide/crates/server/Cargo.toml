@@ -31,6 +31,7 @@ lore-learn.workspace = true
 lore-cards.workspace = true
 lore-polish.workspace = true
 lore-voice.workspace = true
+lore-vault.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 regex = "1"
 serde.workspace = true

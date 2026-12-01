@@ -1,5 +1,6 @@
 /* Word 模式 (docx/view.js): the page area holds the toolbar and the editor frame; LaTeX-only parts hide. */
 .app.word-mode #paper, .app.word-mode #writebar, .app.word-mode #keyValue,
+.app.word-mode #reviewbar, .app.word-mode .find-dock,
 .app.word-mode aside.left > .nav-head, .app.word-mode aside.left > #nav { display: none !important; }
 /* LaTeX-only tools of the top bar */
 .app.word-mode #actRefs, .app.word-mode #actTpl, .app.word-mode #actDraft,

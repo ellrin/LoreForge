@@ -27,6 +27,7 @@ lore-learn.workspace = true
 lore-cards.workspace = true
 lore-polish.workspace = true
 lore-voice.workspace = true
+lore-vault.workspace = true
 lore-words = { path = "../../../commons/crates/lore-words" }
 # 寫書: a PDF's sha256 (the per-file checkpoint, L-Shelf's item id)
 sha2 = "0.10"

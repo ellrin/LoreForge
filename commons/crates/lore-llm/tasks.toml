@@ -115,3 +115,13 @@ default = "claude:haiku"
 fallback = "local:gemma-4-12b-q8"
 effort = "low"
 offline = true
+
+# ── lore-vault（共用的自動標籤與 3 層歸檔） ─────────────────
+
+[task.lore-vault-organize]
+label = "自動標籤與歸檔"
+class = "tidy"
+needs = { json = true }
+default = "local:qwen3.5-9b-q8"
+fallback = "claude:haiku"
+offline = true

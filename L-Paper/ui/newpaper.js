@@ -286,7 +286,7 @@ const PCNew = (() => {
         try { outline = (await api(`/api/venue/t/${encodeURIComponent(template)}/skeleton`)).outline ?? []; } catch {}
         if (!outline.length) api(`/api/venue/t/${encodeURIComponent(template)}/make`, {}).catch(() => {});
       }
-      const r = await api("/api/papers", { name: st.name.trim(), template, key_value: "", authors: st.chosen, outline });
+      const r = await api("/api/papers", { name: st.name.trim(), template, key_value: "", authors: st.chosen, outline, vault: true });
       st = null;
       $("#dlgNew").close();
       // a new paper is not an import: open it without the import message

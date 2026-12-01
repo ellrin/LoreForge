@@ -14,6 +14,8 @@
 pub mod citecheck;
 pub mod convert;
 mod docs; // Word 模式: a .docx edited where it is (docs/word-mode.md)
+pub mod texts; // TXT 模式: plain-text files (.txt / .md)
+pub mod vault; // Lore 專屬本機文件庫與智慧自動歸檔 (lore-vault)
 mod draft;
 pub mod floats; // figures and tables, one path for the editor and 寫書
 pub mod book; // 寫書: the job that writes a book from a paper (docs/book.md)
@@ -850,6 +852,9 @@ struct NewPaper {
     /// Results the user already has, placed in their sections in this order.
     #[serde(default)]
     tables: Vec<TableSpec>,
+    /// Create inside the local-only Lore vault (`_drafts/latex/`) instead of the git workspace.
+    #[serde(default)]
+    vault: bool,
 }
 
 #[derive(Deserialize)]
@@ -1022,9 +1027,10 @@ async fn no_cache(mut res: axum::response::Response) -> axum::response::Response
 }
 
 async fn create_paper(State(s): State<Shared>, Json(b): Json<NewPaper>) -> impl IntoResponse {
-    let Some(ws) = s.loaded.read().await.workspace.clone() else {
+    let ws = s.loaded.read().await.workspace.clone();
+    if ws.is_none() && (!b.vault || b.template.as_deref().is_some_and(|t| !t.is_empty())) {
         return bad("no workspace");
-    };
+    }
     // asked in 討論草稿 step 1 (or in the editor's key value bar) when left empty here
     let key_value = if b.key_value.trim().is_empty() { String::new() } else { match meta::check_key_value(&b.key_value) { Ok(k) => k, Err(e) => return bad(&e) } };
     let people = match resolve_people(&s, &b.authors).await { Ok(p) => p, Err(e) => return bad(&e) };
@@ -1039,13 +1045,35 @@ async fn create_paper(State(s): State<Shared>, Json(b): Json<NewPaper>) -> impl 
     } else {
         None
     };
-    if let Some(r) = name_taken_outside(&b.name) {
-        return r;
-    }
+    let (parent_dir, paper_name) = if b.vault {
+        let vroot = match vault::ensure_ready() { Ok(r) => r, Err(e) => return bad(&e) };
+        let drafts = vroot.join(lore_vault::DRAFTS_DIR).join("latex");
+        if let Err(e) = std::fs::create_dir_all(&drafts) {
+            return bad(&e.to_string());
+        }
+        let chosen = if b.name.trim().is_empty() {
+            match lore_vault::ops::draft_path(&vroot, lore_vault::Format::Latex, None) {
+                Ok(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "paper".into()),
+                Err(e) => return bad(&e.to_string()),
+            }
+        } else {
+            b.name.trim().to_string()
+        };
+        (drafts, chosen)
+    } else {
+        if let Some(r) = name_taken_outside(&b.name) {
+            return r;
+        }
+        let Some(ws_dir) = ws.as_ref() else { return bad("no workspace") };
+        (ws_dir.join("papers"), b.name.clone())
+    };
     let made = match b.template.as_deref().filter(|t| !t.is_empty()) {
         Some(t) if !paper::safe_name(t) => return bad("invalid template"),
-        Some(t) => paper::create_paper_from_template_with(&ws.join("papers"), &b.name, &ws.join("publishers").join(t), outline),
-        None => paper::create_paper_with(&ws.join("papers"), &b.name, outline),
+        Some(t) => {
+            let Some(ws_dir) = ws.as_ref() else { return bad("no workspace") };
+            paper::create_paper_from_template_with(&parent_dir, &paper_name, &ws_dir.join("publishers").join(t), outline)
+        }
+        None => paper::create_paper_with(&parent_dir, &paper_name, outline),
     };
     let dir = match made { Ok(d) => d, Err(e) => return bad(&e) };
     if let Err(e) = finish_paper(&dir, &key_value, b.title.as_deref(), &b.authors, people).and_then(|_| add_tables(&dir, b.template.as_deref(), &b.tables)) {
@@ -1056,6 +1084,12 @@ async fn create_paper(State(s): State<Shared>, Json(b): Json<NewPaper>) -> impl 
         let mut m = meta::read_meta(&dir);
         m.journal = Some(t.to_string());
         let _ = meta::write_meta(&dir, &m);
+    }
+    if b.vault {
+        return match opened::register(&s, &dir).await {
+            Ok(id) => Json(serde_json::json!({ "name": id, "path": dir, "in_drafts": true })).into_response(),
+            Err(e) => bad(&e),
+        };
     }
     Json(serde_json::json!({ "name": b.name.trim() })).into_response()
 }
@@ -3642,6 +3676,8 @@ pub fn router(paths: Paths) -> Router {
         .merge(sections::routes())
         .merge(opened::routes())
         .merge(docs::routes())
+        .merge(texts::routes())
+        .merge(vault::routes())
         .merge(remove::routes())
         // 搜尋檔案 through L-Echo (lore_shell::findfile): a chosen file → a 實驗紀錄 record
         .merge(lore_shell::findfile::router(finds(&state)))

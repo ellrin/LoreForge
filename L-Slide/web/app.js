@@ -2400,9 +2400,37 @@ async function deckRecent() {
 const exportItems = () => [
   { icon: "download", label: "PPTX", run: async () => { toast("匯出 PPTX…"); try { const r = await api(deckApi("/export"), { body: {} }); exportCard(r.path, r.warning); } catch (e) { toast(e.message, true); } } },
   { icon: "pdf", label: "PDF", run: async () => { toast("產生 PDF…"); try { const r = await api(deckApi("/pdf"), { body: {} }); exportCard(r.path); } catch (e) { toast(e.message, true); } } },
+  { icon: "library", label: "歸檔至 Lore 庫", run: fileToVault },
   "-",
   { icon: "printer", label: "列印", run: printDeck },
 ];
+async function fileToVault() {
+  if (!S.name) return;
+  toast("歸檔至 Lore 庫…");
+  try {
+    const r = await api(deckApi("/vault/file"), { body: {} });
+    document.querySelectorAll('.toast[data-kind="plain"]').forEach((x) => x.close?.());
+    const loc = [r.l1, r.l2, r.l3].filter(Boolean).join(" › ");
+    const msg = loc ? `已歸檔至 ${loc}` : `已歸檔至 ${r.rel_path || r.path}`;
+    const opt = r.move_id ? {
+      action: {
+        label: "復原",
+        run: async () => {
+          try {
+            await api("/api/vault/undo", { body: { move_id: r.move_id } });
+            toast("已復原歸檔");
+          } catch (e) {
+            toast(e.message, true);
+          }
+        },
+      },
+      ms: 10000,
+    } : {};
+    LoreShell.toast(msg, opt);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
 /** 列印: print.html (every visible slide on its own page) in a hidden frame, then the system print dialog. */
 function printDeck() {
   $(".print-frame")?.remove();

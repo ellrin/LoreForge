@@ -43,3 +43,4 @@ lore-cards = { path = "../commons/crates/lore-cards" }
 # 潤飾 (crates/server/src/polish.rs): the shared /api/polish routes; the voice for its hold-to-talk.
 lore-polish = { path = "../commons/crates/lore-polish" }
 lore-voice = { path = "../commons/crates/lore-voice" }
+lore-vault = { path = "../commons/crates/lore-vault" }

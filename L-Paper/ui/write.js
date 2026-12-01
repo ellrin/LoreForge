@@ -528,11 +528,12 @@ const PCWrite = (() => {
       if (e.key === "b") { e.preventDefault(); wrap("\\textbf{", "}"); }
       if (e.key === "i") { e.preventDefault(); wrap("\\emph{", "}"); }
     });
-    // while a Word file is open its editor answers (docx/view.js); else the paper's paragraph
+    // while a Word or TXT file is open its editor answers; else the paper's paragraph
     const wordOpen = () => !!window.PCDocxView?.isOpen();
+    const txtOpen = () => !!window.PCTxtView?.isOpen();
     window.LoreSelection?.watch({
-      gather: () => (wordOpen() ? PCDocxView.gather() : selectionPayload()),
-      apply: (after, item) => (wordOpen() ? PCDocxView.apply(after, item) : applyFromEcho(after, item)),
+      gather: () => (wordOpen() ? PCDocxView.gather() : txtOpen() ? PCTxtView.gather() : selectionPayload()),
+      apply: (after, item) => (wordOpen() ? PCDocxView.apply(after, item) : txtOpen() ? PCTxtView.apply(after, item) : applyFromEcho(after, item)),
     });
     document.addEventListener("keydown", undoEcho);   // after find.js / table.js / 骨架: theirs go first
   }

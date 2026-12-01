@@ -135,6 +135,7 @@ fn main() {
                     // a folder to put a new folder in
                     "folder" => d.set_can_create_directories(true).blocking_pick_folder().into_iter().collect(),
                     "word" => d.add_filter("Word", &["docx", "doc"]).blocking_pick_file().into_iter().collect(),
+                    "txt" => d.add_filter("純文字", &["txt", "md", "markdown"]).blocking_pick_file().into_iter().collect(),
                     // 寫書's start panel: one or more PDFs
                     "pdf" => d.add_filter("PDF", &["pdf"]).blocking_pick_files().unwrap_or_default(),
                     // a project's .tex (its folder opens) or an archive
