@@ -595,3 +595,4 @@ const PCHome = (() => {
 
   return { show, close, isOpen, refresh, wire, removePaper, MODES };
 })();
+window.PCHome = PCHome;

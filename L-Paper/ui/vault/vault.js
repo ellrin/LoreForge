@@ -553,14 +553,15 @@
           onRelocated: async (res) => {
             applyRelocation(session, res);
             drawChip();
-            await ctx.onRelocated?.(res);
+            await (ctx.onRelocated || ctx.onUpdated)?.(res);
           },
           onTagsChanged: (entry) => {
             if (entry && session.vault.entry) {
               session.vault.entry = { ...session.vault.entry, ...entry, tags: normalizeTags(entry.tags) };
             }
             drawChip();
-            ctx.onTagsChanged?.(entry);
+            if (ctx.onTagsChanged) ctx.onTagsChanged(entry);
+            else if (ctx.onUpdated) ctx.onUpdated({ entry });
           },
           onChange: (v) => {
             session.vault = v;
@@ -815,6 +816,7 @@
         const f1 = makeEl("label", "vault-field");
         f1.append(makeEl("span", "", "第一層分類 (L1)"));
         const sel1 = makeEl("select");
+        sel1.name = "l1";
         const cats = [...new Set([...(tree.categories || []), ...(tree.folders || []).map((f) => f.l1), curL1].filter(Boolean))];
         if (!cats.length) {
           const opt = makeEl("option", "", "（尚未載入分類）");
@@ -834,6 +836,7 @@
         f2.append(makeEl("span", "", "第二層主題 (L2)"));
         const in2 = makeEl("input");
         in2.type = "text";
+        in2.name = "l2";
         in2.value = curL2;
         in2.placeholder = "例如：醫學影像";
         in2.setAttribute("list", l2ListId);
@@ -846,6 +849,7 @@
         f3.append(makeEl("span", "", "第三層專案 (L3)"));
         const in3 = makeEl("input");
         in3.type = "text";
+        in3.name = "l3";
         in3.value = curL3;
         in3.placeholder = "例如：視網膜分割";
         in3.setAttribute("list", l3ListId);

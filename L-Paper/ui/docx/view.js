@@ -580,6 +580,7 @@ const PCDocxView = (() => {
 
   return { _engine: () => cur?.engine, _session: () => cur?.session, open, close, isOpen, current, save, status, renderStatus, setMode, exportPdf, reveal, gather, apply, toLatex, mode: () => cur?.mode ?? "write", toggleFind };
 })();
+window.PCDocxView = PCDocxView;
 
 // The LaTeX｜Word switch and, in Word mode, 寫作｜審閱 (top bar, before review.js's switch).
 const PCDocxSwitch = (() => {
@@ -664,3 +665,4 @@ const PCDocxSwitch = (() => {
 
   return { render, go };
 })();
+window.PCDocxSwitch = PCDocxSwitch;

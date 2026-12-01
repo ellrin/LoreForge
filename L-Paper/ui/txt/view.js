@@ -72,9 +72,9 @@
   }
 
   function fetchImpl(url, opts) {
-    const fn = root.fetch ?? (typeof fetch === "function" ? fetch : null);
-    if (!fn) throw new Error("fetch unavailable");
-    return fn(url, opts);
+    if (typeof root.fetch === "function") return root.fetch(url, opts);
+    if (typeof fetch === "function") return fetch(url, opts);
+    throw new Error("fetch unavailable");
   }
 
   function toast(msg, opts) {
@@ -913,6 +913,7 @@
     root.PCFrame?.setName?.(cur.name, cur.path);
     renderVaultChip();
     renderVaultPanel();
+    renderOutline();
     renderInfoStats();
     renderStatus();
     root.PCFrame?.status?.();

@@ -1191,6 +1191,7 @@ async function placeDraft(text, how) {
 
 function renderStatus() {
   if (window.PCDocxView?.isOpen()) return PCDocxView.renderStatus();
+  if (window.PCTxtView?.isOpen()) return PCTxtView.renderStatus();
   const paras = sections().reduce((n, s) => n + s.paragraphs.length, 0);
   const sec = curSection();
   const bar = $("#statusbar");

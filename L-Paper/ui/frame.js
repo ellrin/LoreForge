@@ -259,3 +259,4 @@ const PCFrame = (() => {
     get shell() { return shell; },
   };
 })();
+window.PCFrame = PCFrame;
