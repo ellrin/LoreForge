@@ -73,7 +73,7 @@ fn front_inputs(main: &str) -> Vec<String> {
         .collect()
 }
 
-/// Split a section file into its `\section{}` title and paragraphs.
+/// Split a section (or chapter) file into its `\section{}` / `\chapter{}` title and paragraphs.
 pub fn parse_section(file: &str, text: &str) -> Section {
     let mut title = String::new();
     let mut tail = String::new();
@@ -81,7 +81,7 @@ pub fn parse_section(file: &str, text: &str) -> Section {
     let mut seen = false;
     for line in text.lines() {
         let t = line.trim_start();
-        if !seen && t.starts_with("\\section") {
+        if !seen && (t.starts_with("\\section") || t.starts_with("\\chapter")) {
             if let Some((arg, rest)) = t.find('{').and_then(|i| braced(&t[i..])) {
                 title = arg.to_string();
                 tail = rest.trim().to_string();
@@ -126,7 +126,12 @@ fn braced(s: &str) -> Option<(&str, &str)> {
 /// (`text::paragraphs`: never inside an environment), so what is written
 /// reads back as the same list.
 pub fn render_section(s: &Section) -> String {
-    let mut out = format!("\\section{{{}}}{}\n", s.title, s.tail);
+    render_section_with("\\section", s)
+}
+
+/// Render a section or chapter file with a specific heading command (`\section` or `\chapter`).
+pub fn render_section_with(heading_cmd: &str, s: &Section) -> String {
+    let mut out = format!("{heading_cmd}{{{}}}{}\n", s.title, s.tail);
     for p in s.paragraphs.iter().flat_map(|p| crate::text::paragraphs(p)) {
         let p = p.trim();
         if p.is_empty() {

@@ -135,17 +135,17 @@ fn reply(c: &Ctx, sess: &Session) -> Resp {
 /// Read: a stored skeleton gets the record's new inventory items and is settled (both only
 /// written when something changed, so two reads with nothing in between give the same `rev`).
 async fn read(s: &Shared, c: &Ctx) -> Result<Session, Resp> {
-    let has = load(&c.dir)?.skeleton.is_some();
+    let has = load(&c.draft_dir)?.skeleton.is_some();
     if !has {
-        return load(&c.dir);
+        return load(&c.draft_dir);
     }
     let eqs = equations(c);
-    let dir = c.dir.clone();
-    let (sess, refill) = with_sk(&c.dir, |sess| {
+    let draft_dir = c.draft_dir.clone();
+    let (sess, refill) = with_sk(&c.draft_dir, |sess| {
         let fresh = inventory::fresh(sess, &eqs);
         let k = sess.skeleton.get_or_insert_with(Default::default);
         inventory::merge(k, fresh);
-        Ok(settle(&dir, k))
+        Ok(settle(&draft_dir, k))
     })
     .await?;
     for t in refill {
@@ -154,8 +154,8 @@ async fn read(s: &Shared, c: &Ctx) -> Result<Session, Resp> {
     Ok(sess)
 }
 
-async fn get_view(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn get_view(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let sess = tri!(read(&s, &c).await);
     reply(&c, &sess)
 }
@@ -170,11 +170,11 @@ struct InventoryBody {
     add: Vec<inventory::Added>,
 }
 
-async fn post_inventory(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<InventoryBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_inventory(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<InventoryBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let eqs = equations(&c);
     let (sess, _) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let fresh = inventory::fresh(sess, &eqs);
             let k = sess.skeleton.get_or_insert_with(Default::default);
             inventory::merge(k, fresh);
@@ -224,14 +224,19 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     let (mat, mtext) = material_of(c);
     let k = sess.skeleton.clone().unwrap_or_default();
     let context = dp::context(&c.key_value, sess, &mtext);
-    let turns = ds::read_turns(&c.dir);
+    let turns = ds::read_turns_in(&c.draft_dir);
     let answers_text = if answers { sk::convert::answers_block(sess, &turns) } else { String::new() };
     let style = style_text(&c.ws);
     let venue = topaper::venue_of(c).outline();
     let inv = inventory::block(&k);
-    let mut prompt = skp::prompt(&skp::Input { context: &context, inventory: &inv, style: &style, venue: &venue, answers: &answers_text });
+    let profile = doc_profile(c);
+    let mut prompt = skp::prompt(&skp::Input { context: &context, inventory: &inv, style: &style, venue: &venue, answers: &answers_text, profile: Some(&profile) });
     if crate::kb::rag_enabled(&c.ws) {
-        let kb_query = format!("{} {} {} {}", c.key_value, sess.hook.reader_accepts, sess.hook.twist, sess.record_summary);
+        let extra_q = match &profile {
+            skp::DocProfile::BookChapter { book_title, chapter_title, chapter_goal, .. } => format!("{book_title} {chapter_title} {chapter_goal}"),
+            skp::DocProfile::ResearchPaper => String::new(),
+        };
+        let kb_query = format!("{} {} {} {} {}", c.key_value, extra_q, sess.hook.reader_accepts, sess.hook.twist, sess.record_summary);
         let kb_cards = crate::kb::relevant_cards_for(&kb_query, 8);
         prompt = crate::kb::add_context(prompt, &kb_cards);
     }
@@ -252,7 +257,7 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool) {
     tokio::spawn(async move {
         let _held = held;
         let r = async {
-            let sess = load(&c2.dir).map_err(|_| "讀不到 session".to_string())?;
+            let sess = load(&c2.draft_dir).map_err(|_| "讀不到 session".to_string())?;
             let (prompt, known) = plan_input(&c2, &sess, convert);
             let base = sess.skeleton.clone().unwrap_or_default();
             // checked on a copy (a reply that does not pass is asked again); applied below on the fresh one
@@ -261,8 +266,8 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool) {
                 skp::parse(x, &known, &mut k).map(|_| x.to_string())
             })
             .await?;
-            let turns = ds::read_turns(&c2.dir);
-            with_sk(&c2.dir, |sess| {
+            let turns = ds::read_turns_in(&c2.draft_dir);
+            with_sk(&c2.draft_dir, |sess| {
                 let snapshot = sess.clone();
                 let k = sess.skeleton.get_or_insert_with(Default::default);
                 let planned = skp::parse(&reply, &known, k)?;
@@ -281,7 +286,7 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool) {
         if let Err(e) = &r {
             eprintln!("排骨架: {e}");
         }
-        end_job(&c2.dir, r).await;
+        end_job(&c2.draft_dir, r).await;
     });
 }
 
@@ -291,21 +296,21 @@ struct PlanBody {
     redo: bool,
 }
 
-async fn post_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<PlanBody>>) -> Resp {
+async fn post_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<PlanBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
-    let c = tri!(ctx(&s, &name).await);
-    let Some(held) = hold(&c.dir, "job") else { return conflict("還有工作在進行") };
-    let exists = tri!(load(&c.dir)).skeleton.as_ref().is_some_and(|k| k.exists());
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
+    let exists = tri!(load(&c.draft_dir)).skeleton.as_ref().is_some_and(|k| k.exists());
     if exists && !b.redo {
         return bad("已經有骨架了");
     }
     if exists {
         // 重排: the skeleton as it was goes to draft/archive/ first
-        tri!(ds::snapshot(&c.dir).map_err(|e| bad(&e)));
+        tri!(ds::snapshot_in(&c.draft_dir).map_err(|e| bad(&e)));
     }
     let eqs = equations(&c);
     let (sess, _) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let fresh = inventory::fresh(sess, &eqs);
             let k = sess.skeleton.get_or_insert_with(Default::default);
             inventory::merge(k, fresh);
@@ -320,18 +325,18 @@ async fn post_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, body: 
 
 /// 改用骨架: an old session → a skeleton (a copy archived first). With an outline: at once; in
 /// the middle of the interview: planned afresh with the answers, then the answers hang on it.
-async fn post_convert(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
-    let Some(held) = hold(&c.dir, "job") else { return conflict("還有工作在進行") };
-    let sess = tri!(load(&c.dir));
+async fn post_convert(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
+    let sess = tri!(load(&c.draft_dir));
     if !sk::convert::can_convert(&sess) {
         return bad("沒有可以轉換的內容");
     }
-    tri!(ds::snapshot(&c.dir).map_err(|e| bad(&e)));
-    let turns = ds::read_turns(&c.dir);
+    tri!(ds::snapshot_in(&c.draft_dir).map_err(|e| bad(&e)));
+    let turns = ds::read_turns_in(&c.draft_dir);
     let eqs = equations(&c);
     let (sess, later) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let fresh = inventory::fresh(sess, &eqs);
             let converted = sk::convert::from_session(sess, &turns);
             let k = sess.skeleton.get_or_insert_with(Default::default);
@@ -371,10 +376,10 @@ struct OpsBody {
 }
 
 /// The page's edits, in order, all or none; never a model call.
-async fn post_ops(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<OpsBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_ops(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<OpsBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let (sess, _) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
             clear_failed(k);
             k.apply_all(b.ops)
@@ -391,10 +396,10 @@ struct ChangeBody {
     accept: bool,
 }
 
-async fn post_change(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<ChangeBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_change(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<ChangeBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let (sess, _) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().ok_or("還沒有骨架")?;
             clear_failed(k);
             k.decide(&b.thread, &b.change, b.accept)
@@ -405,11 +410,11 @@ async fn post_change(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
 }
 
 /// 暫存: the touched paragraphs and their neighbours repaired in the background.
-async fn post_save(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
-    let Some(held) = hold(&c.dir, "job") else { return conflict("還有工作在進行") };
+async fn post_save(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
     let (sess, scope) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
             clear_failed(k);
             let (paras, blocks) = k.repair_scope();
@@ -426,7 +431,7 @@ async fn post_save(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Res
         .await
     );
     let Some((paras, blocks)) = scope else { return reply(&c, &sess) };
-    let holds: Vec<Held> = paras.iter().filter_map(|p| hold(&c.dir, &format!("para:{p}"))).collect();
+    let holds: Vec<Held> = paras.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
     let (s2, c2) = (s.clone(), own(&c));
     let k0 = sess.skeleton.clone().unwrap_or_default();
     tokio::spawn(async move {
@@ -434,7 +439,7 @@ async fn post_save(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Res
         let prompt = skp::repair_prompt(&c2.key_value, &k0, &paras, &blocks);
         let r = engine::structured(&engines(&s2), skp::REPAIR_TASK, &prompt, skp::repair_schema(), skp::parse_repair).await;
         let failed = r.as_ref().err().cloned();
-        let saved = with_sk(&c2.dir, |sess| {
+        let saved = with_sk(&c2.draft_dir, |sess| {
             let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
             for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("repair")) {
                 p.busy = None;
@@ -453,7 +458,7 @@ async fn post_save(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Res
             (None, Err(_)) => Err("存不進修補".to_string()),
             (None, Ok(_)) => Ok(()),
         };
-        end_job(&c2.dir, res).await;
+        end_job(&c2.draft_dir, res).await;
     });
     reply(&c, &sess)
 }
@@ -472,16 +477,16 @@ fn fill_target(k: &Skeleton, anchor: &str) -> Option<String> {
 /// as it is then (the paragraph found by id). A failed call still closes the thread with the
 /// answer as said (never asked again, never polled forever).
 fn spawn_fill(s: &Shared, c: &Ctx, thread: String) {
-    let Some(held) = hold(&c.dir, &format!("fill:{thread}")) else { return };
+    let Some(held) = hold(&c.draft_dir, &format!("fill:{thread}")) else { return };
     let (s2, c2) = (s.clone(), own(c));
     tokio::spawn(async move {
         let _held = held;
-        let Ok(sess) = load(&c2.dir) else { return };
+        let Ok(sess) = load(&c2.draft_dir) else { return };
         let Some(k) = sess.skeleton.clone() else { return };
         let Some(t) = k.thread(&thread).cloned() else { return };
         let target = fill_target(&k, &t.anchor);
-        let _para = target.as_ref().and_then(|p| hold(&c2.dir, &format!("para:{p}")));
-        let record = pc_core::draft::fallback::cut(&ds::records_text(&c2.dir, &sess.records, usize::MAX), 20_000);
+        let _para = target.as_ref().and_then(|p| hold(&c2.draft_dir, &format!("para:{p}")));
+        let record = pc_core::draft::fallback::cut(&ds::records_text_in(&c2.draft_dir, &sess.records, usize::MAX), 20_000);
         let prompt = skp::fill_prompt(&c2.key_value, &k, &t, &record);
         let r = engine::structured(&engines(&s2), skp::FILL_TASK, &prompt, skp::fill_schema(), skp::parse_fill).await;
         if let Err(e) = &r {
@@ -489,7 +494,7 @@ fn spawn_fill(s: &Shared, c: &Ctx, thread: String) {
         }
         let guard_on = crate::workspace_guard(&s2).await.active();
         let ids = ca::known_ids(&sess);
-        let _ = with_sk(&c2.dir, |sess| {
+        let _ = with_sk(&c2.draft_dir, |sess| {
             let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
             if k.thread(&thread).is_none_or(|t| t.status != "answered") {
                 return Ok(());
@@ -524,10 +529,10 @@ struct AnswerBody {
 }
 
 /// An answer: at once the thread is answered and `next` moves on; the fill-in runs behind.
-async fn post_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<AnswerBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<AnswerBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let (sess, fill) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().ok_or("還沒有骨架")?;
             clear_failed(k);
             let t = k.thread(&b.thread).cloned().ok_or("沒有這一題")?;
@@ -574,13 +579,13 @@ struct NoteBody {
 
 /// Something the author says about a paragraph or a block unasked: a `note` thread, folded in
 /// like an answer.
-async fn post_note(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<NoteBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_note(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<NoteBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if b.text.trim().is_empty() {
         return bad("說說看");
     }
     let (sess, id) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
             clear_failed(k);
             if !k.has(&b.anchor) {
@@ -609,17 +614,17 @@ struct WriteBody {
 /// Write the text of a paragraph (again), or of every paragraph without text in a block, a
 /// section or the whole paper, in the background: sections side by side, the paragraphs of a
 /// section in order (each sees the ones before it), each landing as soon as it is written.
-async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<WriteBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<WriteBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if !has_writing_engine(&s, None).await {
         return bad("沒有可用的寫作引擎");
     }
     if s.loaded.read().await.profile.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
     }
-    let Some(held) = hold(&c.dir, "job") else { return conflict("還有工作在進行") };
+    let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
     let (sess, ids) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
             clear_failed(k);
             let ids = skp::to_write(k, &b.id)?;
@@ -634,7 +639,7 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
         })
         .await
     );
-    let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.dir, &format!("para:{p}"))).collect();
+    let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
     // by section, in reading order
     let k0 = sess.skeleton.clone().unwrap_or_default();
     let mut by_section: Vec<(String, Vec<String>)> = vec![];
@@ -659,7 +664,7 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
             .flatten()
             .collect();
         // whatever did not land is not busy any more
-        let _ = with_sk(&c2.dir, |sess| {
+        let _ = with_sk(&c2.draft_dir, |sess| {
             if let Some(k) = sess.skeleton.as_mut() {
                 for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("write")) {
                     p.busy = None;
@@ -668,7 +673,7 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
             Ok(())
         })
         .await;
-        end_job(&c2.dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
+        end_job(&c2.draft_dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
     });
     reply(&c, &sess)
 }
@@ -688,17 +693,17 @@ pub(crate) fn stale_para_ids(k: &Skeleton) -> Vec<String> {
 
 /// `POST /api/papers/{name}/draft/skeleton/rewrite-stale`:
 /// re-draft ONLY paragraphs marked with `STALE_TEXT` or failed status.
-async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if !has_writing_engine(&s, None).await {
         return bad("沒有可用的寫作引擎");
     }
     if s.loaded.read().await.profile.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
     }
-    let Some(held) = hold(&c.dir, "job") else { return conflict("還有工作在進行") };
+    let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
     let (sess, ids) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
             clear_failed(k);
             let ids = stale_para_ids(k);
@@ -716,7 +721,7 @@ async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String
     if ids.is_empty() {
         return reply(&c, &sess);
     }
-    let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.dir, &format!("para:{p}"))).collect();
+    let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
     let k0 = sess.skeleton.clone().unwrap_or_default();
     let mut by_section: Vec<(String, Vec<String>)> = vec![];
     for sec in &k0.sections {
@@ -737,7 +742,7 @@ async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String
             .into_iter()
             .flatten()
             .collect();
-        let _ = with_sk(&c2.dir, |sess| {
+        let _ = with_sk(&c2.draft_dir, |sess| {
             if let Some(k) = sess.skeleton.as_mut() {
                 for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("write")) {
                     p.busy = None;
@@ -746,7 +751,7 @@ async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String
             Ok(())
         })
         .await;
-        end_job(&c2.dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
+        end_job(&c2.draft_dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
     });
     reply(&c, &sess)
 }
@@ -757,13 +762,13 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
     let mut errors = vec![];
     let mut blocks: Vec<String> = vec![];
     for id in ids {
-        let Ok(sess) = load(&c.dir) else { break };
+        let Ok(sess) = load(&c.draft_dir) else { break };
         let Some(k) = sess.skeleton.clone() else { break };
         // moved or removed meanwhile: written where it is now, or not at all
         let (Some(p), Some(section)) = (k.para(id).cloned(), k.section_of(id).cloned()) else { continue };
         // text typed meanwhile (a block, a section or all): left as it is
         if !force && !p.text.trim().is_empty() {
-            let _ = with_sk(&c.dir, |sess| {
+            let _ = with_sk(&c.draft_dir, |sess| {
                 if let Some(k) = sess.skeleton.as_mut() {
                     if let Some(x) = k.para_mut(id) {
                         x.busy = None;
@@ -796,7 +801,7 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
         if r.is_err() {
             errors.push(format!("{id}：{}", r.as_ref().err().cloned().unwrap_or_default()));
         }
-        let _ = with_sk(&c.dir, |sess| {
+        let _ = with_sk(&c.draft_dir, |sess| {
             let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
             let block = k.block_of(id).map(|b| b.id.clone());
             if let Some(x) = k.para_mut(id) {
@@ -824,13 +829,13 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
         .await;
     }
     // too far from the paragraph before: the program finds them, the model only says why
-    let k = load(&c.dir).ok().and_then(|x| x.skeleton);
+    let k = load(&c.draft_dir).ok().and_then(|x| x.skeleton);
     let Some(k) = k else { return errors };
     let cands: Vec<String> = blocks.iter().flat_map(|b| skp::jump_candidates(&k, b)).collect();
     if !cands.is_empty() {
         let prompt = skp::jump_prompt(&k, &cands);
         if let Ok((r, _)) = engine::structured(&engines(s), skp::REPAIR_TASK, &prompt, skp::repair_schema(), skp::parse_repair).await {
-            let _ = with_sk(&c.dir, |sess| {
+            let _ = with_sk(&c.draft_dir, |sess| {
                 if let Some(k) = sess.skeleton.as_mut() {
                     skp::apply_jumps(k, r, &cands);
                 }
@@ -853,17 +858,17 @@ struct RefineBody {
 /// 用字 / 我的風格 (lore-polish's presets, the same as the 潤飾 window: locked LaTeX, the
 /// notation check of the rewrite) or 檢查 (the program's checks only): a `refine` thread of
 /// proposed changes, made in the background (`busy = "refine"`).
-async fn post_refine(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<RefineBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn post_refine(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<RefineBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let preset = match b.preset.as_str() {
         "wording" => crate::polish::DICTION,
         "style" => crate::polish::VOICE,
         "check" => "check",
         _ => return bad("沒有這種細修"),
     };
-    let Some(held) = hold(&c.dir, &format!("para:{}", b.para)) else { return conflict("這一段正在處理") };
+    let Some(held) = hold(&c.draft_dir, &format!("para:{}", b.para)) else { return conflict("這一段正在處理") };
     let (sess, (text, section)) = tri!(
-        with_sk(&c.dir, |sess| {
+        with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().ok_or("還沒有骨架")?;
             clear_failed(k);
             let section = k.section_of(&b.para).map(|x| sk::old_section(x).to_string()).unwrap_or_default();
@@ -912,7 +917,7 @@ async fn post_refine(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
                 Err(e) => (vec![], format!("{label}沒有完成：{}", e.message())),
             }
         };
-        let _ = with_sk(&c2.dir, |sess| {
+        let _ = with_sk(&c2.draft_dir, |sess| {
             let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
             let Some(p) = k.para_mut(&para) else { return Ok(()) };
             p.busy = None;
@@ -926,9 +931,9 @@ async fn post_refine(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
 }
 
 /// 風格對照: the program's numbers per section next to the author's (no model).
-async fn get_style(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+async fn get_style(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let sess = tri!(load(&c.draft_dir));
     let Some(k) = sess.skeleton.as_ref().filter(|k| k.exists()) else { return bad("還沒有骨架") };
     let ranges = crate::guard::paragraph_ranges(&c.ws);
     let l = s.loaded.read().await;
@@ -956,14 +961,23 @@ struct PlaceBody {
 }
 
 /// 放進論文 from the skeleton: one section (the paper's section of its role) or every one with
-/// text, the abstract too; what the paper had is archived first (topaper::place). Nothing to
-/// place is an error, never a silent success.
-async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<PlaceBody>>) -> Resp {
+/// text, the abstract too; what the paper had is archived first (topaper::place). When scoped to a
+/// publish book chapter (`?chapter=<cid>`), writes directly into `chapters/<cid>.tex`, runs
+/// `lore-notation` checks, and marks the chapter `"placed"` in `book/outline.json`.
+async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<PlaceBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
-    let c = tri!(ctx(&s, &name).await);
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     let Some(k) = sess.skeleton.as_ref().filter(|k| k.exists()) else { return bad("還沒有骨架") };
+    let profile = doc_profile(&c);
+    if matches!(profile, skp::DocProfile::BookChapter { .. }) {
+        let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &sess, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
+        if placed.sections.is_empty() {
+            return bad("沒有放進任何章節");
+        }
+        return reply(&c, &sess);
+    }
     let only = match b.section.as_deref().filter(|x| !x.is_empty()) {
         None => None,
         Some(id) => match k.sections.iter().find(|x| x.id == id) {
@@ -975,7 +989,7 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, body:
     if !source.drafts.iter().any(|d| only.as_deref().is_none_or(|o| o == d.section) && d.paras.iter().any(|p| !p.text.trim().is_empty())) {
         return bad("沒有可以放進論文的文字");
     }
-    let placed = tri!(topaper::place(&c.dir, &topaper::venue_of(&c), &source, only.as_deref()).map_err(|e| bad(&e)));
+    let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, only.as_deref(), &profile).map_err(|e| bad(&e)));
     if placed.sections.is_empty() {
         return bad("沒有放進任何章節");
     }

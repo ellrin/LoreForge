@@ -28,14 +28,29 @@ pub struct PaperMeta {
     /// out of paper.toml; anything else reads as a paper too).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    /// Book mode: `"study"` (default when omitted) or `"publish"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book_mode: Option<String>,
 }
 
 pub const KIND_BOOK: &str = "book";
+pub const BOOK_MODE_STUDY: &str = "study";
+pub const BOOK_MODE_PUBLISH: &str = "publish";
 
 impl PaperMeta {
-    /// A book (寫書): no key value, no journal rules.
+    /// A book (寫書): either study review notes or an external publish book.
     pub fn is_book(&self) -> bool {
         self.kind == KIND_BOOK
+    }
+
+    /// Mode A (`study`): fast synthesis self-review book (default when `book_mode` is omitted).
+    pub fn is_study_book(&self) -> bool {
+        self.is_book() && self.book_mode.as_deref() != Some(BOOK_MODE_PUBLISH)
+    }
+
+    /// Mode B (`publish`): external paper-grade book with `book/outline.json` and per-chapter drafting.
+    pub fn is_publish_book(&self) -> bool {
+        self.is_book() && self.book_mode.as_deref() == Some(BOOK_MODE_PUBLISH)
     }
 }
 
@@ -158,7 +173,22 @@ mod tests {
         let b = PaperMeta { kind: KIND_BOOK.into(), ..Default::default() };
         write_meta(&dir, &b).unwrap();
         assert!(std::fs::read_to_string(dir.join(META_FILE)).unwrap().contains("kind = \"book\""));
-        assert!(read_meta(&dir).is_book());
+        let rb = read_meta(&dir);
+        assert!(rb.is_book());
+        assert!(rb.is_study_book());
+        assert!(!rb.is_publish_book());
+        let p = PaperMeta {
+            kind: KIND_BOOK.into(),
+            book_mode: Some(BOOK_MODE_PUBLISH.into()),
+            key_value: "Unified framework for medical vision".into(),
+            ..Default::default()
+        };
+        write_meta(&dir, &p).unwrap();
+        let rp = read_meta(&dir);
+        assert!(rp.is_book());
+        assert!(!rp.is_study_book());
+        assert!(rp.is_publish_book());
+        assert_eq!(rp.key_value, "Unified framework for medical vision");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

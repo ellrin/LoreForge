@@ -31,6 +31,19 @@ const PCBookSetup = (() => {
   const LANG = [["en-zh", "英中"], ["en", "English"], ["zh", "中文"]];
   const PAGE = [["b5", "B5"], ["a4", "A4"]];
   const DEFAULTS = { sources: [], keywords: [], cards: [], extras: {}, book: "new", title: "", folder: "", format: "notes", page: "b5", length: "standard", lang: "en-zh", make_cards: true };
+  const starterPublishChapters = () => [
+    { id: "ch01", title: "Introduction and Motivation", goal: "界定核心問題、全書主軸與各章路線圖。" },
+    { id: "ch02", title: "Foundations and Core Framework", goal: "建立共用符號、理論基礎與關鍵概念。" },
+    { id: "ch03", title: "Methods, Case Studies, and Synthesis", goal: "展開核心方法、實證案例與總結。" },
+  ];
+  const freshPublish = (folder = "") => ({
+    title: "",
+    premise: "",
+    key_value: "",
+    audience: "",
+    folder,
+    chapters: starterPublishChapters(),
+  });
   const KEEP = ["format", "page", "length", "lang", "make_cards"];   // remembered between books
   const pref = {
     // `web: 1`: saved since cards are searched on the web; an older `make_cards` was the forced-off default, not his choice
@@ -38,7 +51,7 @@ const PCBookSetup = (() => {
     set(s) { try { localStorage.setItem("pc.bookSetup", JSON.stringify({ ...Object.fromEntries(KEEP.map((k) => [k, s[k]])), web: 1 })); } catch {} },
   };
 
-  const S = { root: null, id: null, mock: false, setup: null, opt: null, cardNames: {}, picker: false, paperPicker: false, paperQuery: "", paperLimit: 50, busy: false };
+  const S = { root: null, id: null, mock: false, bookMode: "study", setup: null, pub: null, opt: null, cardNames: {}, picker: false, paperPicker: false, paperQuery: "", paperLimit: 50, busy: false };
 
   // ── the server, or a pretend one for ?book-setup=mock ──
   const MOCK = {
@@ -286,21 +299,130 @@ const PCBookSetup = (() => {
     return b;
   }
 
+  function modeBar() {
+    const bar = E("div", { class: "bks-mode-bar", role: "radiogroup", "aria-label": "寫書模式" });
+    const card = (id, title, desc) => E("button", {
+      type: "button",
+      class: "bks-mode-card",
+      "aria-pressed": String(S.bookMode === id),
+      onclick: () => { S.bookMode = id; draw(); },
+    }, E("span", { class: "t" }, title), E("span", { class: "d" }, desc));
+    bar.append(
+      card("study", "自讀 Review Paper", "從 L-Reader 論文、關鍵字、知識卡快速整合成講義或 Review，自動補不熟知識卡。"),
+      card("publish", "對外發表書籍", "先訂全書核心價值與章節大綱，再逐章以論文級草稿骨架、句型庫與 L-Brain 嚴謹起草。"),
+    );
+    return bar;
+  }
+
+  function publishMetaBlock() {
+    const pub = S.pub;
+    const b = LoreShell.block({ n: "01", title: "全書主軸與存放位置", key: "bks.pub.meta" });
+    const g = E("div", { class: "bks-pub-grid" });
+    const title = E("input", { class: "set-input bks-pub-title", value: pub.title, placeholder: "書名（必填）", "aria-label": "書名", oninput: (e) => (pub.title = e.target.value) });
+    const kv = E("input", { class: "set-input", value: pub.key_value, placeholder: "全書核心價值 / Key Value（一句話說清這本書要論證什麼）", "aria-label": "核心價值", oninput: (e) => (pub.key_value = e.target.value) });
+    const premise = E("textarea", { class: "set-input", placeholder: "全書主旨與論述脈絡（Premise）", "aria-label": "全書主旨", oninput: (e) => (pub.premise = e.target.value) }, pub.premise);
+    const audience = E("input", { class: "set-input", value: pub.audience, placeholder: "目標讀者（例：碩博研究人員、臨床工程師）", "aria-label": "目標讀者", oninput: (e) => (pub.audience = e.target.value) });
+    const folder = E("input", { class: "set-input bks-pub-folder", value: pub.folder, placeholder: "存放的資料夾（留空則用預設書籍資料夾）", "aria-label": "存放的資料夾", spellcheck: "false", oninput: (e) => (pub.folder = e.target.value) });
+    const folderRow = E("div", { class: "bks-row" }, folder);
+    if (window.PCOpen?.desktop?.() || S.mock) {
+      folderRow.append(E("button", { type: "button", class: "btn small", onclick: async () => {
+        if (S.mock) return;
+        try { const r = await srv.dialog("folder", folder.value); if (r?.path) { pub.folder = r.path; folder.value = r.path; folder.scrollLeft = folder.scrollWidth; } } catch (e) { toast(e.message, true); }
+      } }, ic("folder"), "選擇…"));
+    }
+    g.append(
+      E("label", {}, "書名", title),
+      E("label", {}, "核心價值（Key Value）", kv),
+      E("label", {}, "全書主旨（Premise）", premise),
+      E("label", {}, "目標讀者", audience),
+      E("label", {}, "存放資料夾", folderRow),
+    );
+    b.body.append(g);
+    return b;
+  }
+
+  function publishChaptersBlock() {
+    const pub = S.pub;
+    const b = LoreShell.block({ n: "02", title: "章節大綱（可事後隨時修改）", key: "bks.pub.chapters" });
+    const list = E("div", { class: "bks-ch-list" });
+    const swap = (i, j) => {
+      if (j < 0 || j >= pub.chapters.length) return;
+      [pub.chapters[i], pub.chapters[j]] = [pub.chapters[j], pub.chapters[i]];
+      draw();
+    };
+    pub.chapters.forEach((ch, i) => {
+      const num = E("span", { class: "bks-ch-num" }, `Ch ${i + 1}`);
+      const ti = E("input", { class: "set-input", value: ch.title, placeholder: `第 ${i + 1} 章標題`, "aria-label": `第 ${i + 1} 章標題`, oninput: (e) => (ch.title = e.target.value) });
+      const gi = E("input", { class: "set-input", value: ch.goal, placeholder: "本章目標 / 核心主張（建立骨架時會以此為準）", "aria-label": `第 ${i + 1} 章目標`, oninput: (e) => (ch.goal = e.target.value) });
+      const acts = E("div", { class: "bks-ch-acts" },
+        E("button", { type: "button", class: "btn small", disabled: i === 0, title: "上移", onclick: () => swap(i, i - 1) }, "↑"),
+        E("button", { type: "button", class: "btn small", disabled: i === pub.chapters.length - 1, title: "下移", onclick: () => swap(i, i + 1) }, "↓"),
+        E("button", { type: "button", class: "btn small", title: "移除本章", onclick: () => { pub.chapters.splice(i, 1); draw(); } }, "×"),
+      );
+      list.append(E("div", { class: "bks-ch-row" }, num, E("div", { class: "bks-ch-fields" }, ti, gi), acts));
+    });
+    const addBtn = E("button", { type: "button", class: "btn small", onclick: () => {
+      const next = pub.chapters.length + 1;
+      pub.chapters.push({ id: `ch${String(next).padStart(2, "0")}`, title: "", goal: "" });
+      draw();
+    } }, "＋ 新增章節");
+    b.body.append(list, E("div", { class: "bks-adds" }, addBtn));
+    return b;
+  }
+
   function draw() {
     const root = shell();
     const head = E("header", { class: "bkj-head" }, ic("bookWrite"), E("h2", {}, "新書"), E("span", { style: "flex:1" }),
       E("button", { type: "button", class: "ico close", "aria-label": "關閉 Esc", onclick: close }, ic("x")));
     if (!S.setup) { root.replaceChildren(head, E("div", { class: "bkj-body" }, E("p", { class: "bkj-msg" }, "…"))); paint(root); return; }
     const top = root.querySelector(".bkj-body")?.scrollTop ?? 0;
-    const bodyEl = E("div", { class: "bkj-body wide bks-body" }, startBlock(), bookBlock(), lookBlock());
+    const isPub = S.bookMode === "publish";
+    const bodyEl = isPub
+      ? E("div", { class: "bkj-body wide bks-body" }, modeBar(), publishMetaBlock(), publishChaptersBlock())
+      : E("div", { class: "bkj-body wide bks-body" }, modeBar(), startBlock(), bookBlock(), lookBlock());
     const foot = E("footer", { class: "bkj-foot" }, E("span", { style: "flex:1" }));
-    if (hasStart()) foot.append(
-      E("button", { type: "button", class: "btn", disabled: S.busy, onclick: () => start("direct") }, "直接產生"),
-      E("button", { type: "button", class: "btn primary", disabled: S.busy, onclick: () => start("review") }, "先看大綱"));
-    else foot.append(E("button", { type: "button", class: "btn primary", disabled: S.busy || S.setup.book !== "new", onclick: blank }, "建立空白的書"));
+    if (isPub) {
+      foot.append(E("button", { type: "button", class: "btn primary", disabled: S.busy, onclick: createPublish }, "建立書籍大綱"));
+    } else if (hasStart()) {
+      foot.append(
+        E("button", { type: "button", class: "btn", disabled: S.busy, onclick: () => start("direct") }, "直接產生"),
+        E("button", { type: "button", class: "btn primary", disabled: S.busy, onclick: () => start("review") }, "先看大綱"));
+    } else {
+      foot.append(E("button", { type: "button", class: "btn primary", disabled: S.busy || S.setup.book !== "new", onclick: blank }, "建立空白的書"));
+    }
     root.replaceChildren(head, bodyEl, foot);
     bodyEl.scrollTop = top;
     paint(root);
+  }
+
+  async function createPublish() {
+    const pub = S.pub;
+    if (!pub.title.trim()) { S.root.querySelector(".bks-pub-title")?.focus(); toast("請填寫書名", true); return; }
+    if (S.mock) { toast("示範：建立對外發表書籍大綱"); close(); return; }
+    S.busy = true; draw();
+    try {
+      const chapters = pub.chapters
+        .map((c, i) => ({
+          id: (c.id || `ch${String(i + 1).padStart(2, "0")}`).trim(),
+          title: (c.title || "").trim(),
+          file: "",
+          goal: (c.goal || "").trim(),
+          status: "outline",
+        }))
+        .filter((c) => c.title || c.goal);
+      const payload = {
+        title: pub.title.trim(),
+        premise: pub.premise.trim(),
+        key_value: pub.key_value.trim(),
+        audience: pub.audience.trim(),
+        chapters,
+        ...(pub.folder.trim() ? { folder: pub.folder.trim() } : {}),
+      };
+      const r = await api("/api/books/publish", payload);
+      close();
+      await openPaper(r.name || r.id);
+      toast("已建立書籍大綱");
+    } catch (e) { toast(e.message, true); } finally { S.busy = false; if (S.root && !S.root.hidden) draw(); }
   }
 
   async function blank() {
@@ -340,13 +462,15 @@ const PCBookSetup = (() => {
   async function open(id, prefill) {
     S.mock = id === "mock";
     S.id = id && !S.mock && id !== "new" ? id : null;
-    S.setup = null; S.picker = false; S.paperPicker = false; S.paperQuery = ""; S.paperLimit = 50; S.busy = false; S.cardNames = {};
+    S.bookMode = prefill?.book_mode === "publish" ? "publish" : "study";
+    S.setup = null; S.pub = freshPublish(); S.picker = false; S.paperPicker = false; S.paperQuery = ""; S.paperLimit = 50; S.busy = false; S.cardNames = {};
     shell().hidden = false;
     document.addEventListener("keydown", esc, true);
     draw();
     try {
       const [opt, given] = await Promise.all([srv.options(), srv.load(S.id)]);
       S.opt = opt;
+      S.pub = freshPublish(opt.folder ?? "");
       const v = { ...DEFAULTS, ...pref.get(), folder: opt.folder ?? "", ...given, ...(prefill ?? {}) };
       S.setup = { ...v, sources: [...(v.sources ?? [])], keywords: [...(v.keywords ?? [])], cards: [...(v.cards ?? [])], extras: { ...(v.extras ?? {}), terms: [...(v.extras?.terms ?? [])] } };
       if (!(opt.formats ?? []).some((f) => f.id === S.setup.format)) S.setup.format = "notes";

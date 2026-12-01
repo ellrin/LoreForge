@@ -1,6 +1,52 @@
 /* 寫書 start panel (booksetup.js). Theme tokens only; the small pages are a picture of a layout, not a document. */
 .bks-body { max-width: 860px; }
 .bks .block[data-open="true"] .block-body { display: grid; gap: 10px; }
+
+/* Dual-mode book toggle (study vs publish) */
+.bks-mode-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.bks-mode-card { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--muted); text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }
+.bks-mode-card:hover:not([aria-pressed="true"]) { color: var(--text); background: var(--surface-hover); }
+.bks-mode-card[aria-pressed="true"] { color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); }
+.bks-mode-card .t { font-size: 13.5px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+.bks-mode-card .d { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+/* Publish book outline builder inside setup panel */
+.bks-pub-grid { display: grid; gap: 8px; }
+.bks-pub-grid label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.bks-pub-grid textarea { width: 100%; box-sizing: border-box; min-height: 60px; resize: vertical; font: inherit; }
+.bks-ch-list { display: grid; gap: 8px; }
+.bks-ch-row { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.bks-ch-num { font: 600 12px var(--mono); color: var(--accent-text); padding-top: 6px; min-width: 34px; }
+.bks-ch-fields { display: grid; gap: 6px; min-width: 0; }
+.bks-ch-fields input { width: 100%; box-sizing: border-box; }
+.bks-ch-acts { display: flex; gap: 4px; align-items: center; }
+
+/* Full-book outline drawer/panel inside editor (publish books) */
+.book-outline-panel { margin: 8px auto 12px; max-width: 820px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); padding: 12px 14px; }
+.book-outline-panel[hidden] { display: none; }
+.bko-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.bko-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.bko-mode-pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 35%, transparent); }
+.bko-meta { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); margin-bottom: 10px; padding: 8px 10px; border-radius: var(--r); background: var(--surface); border: 1px solid var(--line); }
+.bko-meta b { color: var(--text); font-weight: 600; }
+.bko-chapters { display: grid; gap: 8px; }
+.bko-ch { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.bko-ch-info { flex: 1 1 280px; min-width: 0; display: grid; gap: 3px; }
+.bko-ch-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bko-ch-title { font-weight: 600; font-size: 13px; color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+.bko-ch-title:hover { color: var(--accent-text); text-decoration: underline; }
+.bko-ch-goal { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.bko-status { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); background: var(--panel); }
+.bko-status.drafting { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent-text); background: var(--accent-soft); }
+.bko-status.placed { border-color: color-mix(in srgb, var(--accent-2) 55%, transparent); color: var(--accent-2-text); background: color-mix(in srgb, var(--accent-2) 12%, transparent); }
+.bko-ch-actions { display: flex; gap: 6px; align-items: center; }
+.bko-edit-form { display: grid; gap: 10px; }
+.bko-edit-form label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.bko-edit-form textarea { width: 100%; box-sizing: border-box; min-height: 54px; font: inherit; }
+
+/* Chapter scope badge in #dlgDraft header */
+.df-chapter-badge { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 35%, transparent); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.df-chapter-badge[hidden] { display: none; }
 .bks-adds .ql { color: var(--muted); font-size: 12.5px; margin-right: 2px; }
 .bks-ic { display: inline-flex; }
 .bks-ic svg { width: 14px; height: 14px; }

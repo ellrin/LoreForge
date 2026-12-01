@@ -9,6 +9,7 @@ pub mod aligned; // rows outside applications aligned to the writing categories 
 pub mod authors;
 pub mod bib;
 pub mod book; // 寫書
+pub mod book_outline; // 對外發表書籍大綱 (book/outline.json)
 pub mod check;
 pub mod compose;
 pub mod decompose;

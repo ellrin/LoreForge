@@ -54,6 +54,25 @@ pub fn schema() -> Value {
     json_object(&[("sections", json_array(section)), ("questions", json_array(q))])
 }
 
+/// Whether the skeleton planner is laying out an IMRaD research paper or a single
+/// chapter of a publish book (`\section`/`\subsection` inside `\chapter`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DocProfile {
+    #[default]
+    ResearchPaper,
+    BookChapter {
+        book_title: String,
+        book_premise: String,
+        chapter_id: String,
+        chapter_title: String,
+        chapter_goal: String,
+        /// Earlier chapters `(title, goal)` so the planner avoids repeating earlier material.
+        prior_chapters: Vec<(String, String)>,
+        /// Target LaTeX file relative to the book folder, e.g. `"chapters/ch01.tex"`.
+        target_file: String,
+    },
+}
+
 /// What the planner reads.
 #[derive(Default)]
 pub struct Input<'a> {
@@ -68,9 +87,85 @@ pub struct Input<'a> {
     pub venue: &'a str,
     /// [`super::convert::answers_block`] when converting a session mid-interview.
     pub answers: &'a str,
+    /// Research paper (default) vs chapter of an external publish book.
+    pub profile: Option<&'a DocProfile>,
 }
 
 pub fn prompt(i: &Input) -> Prompt {
+    if let Some(DocProfile::BookChapter {
+        book_title,
+        book_premise,
+        chapter_id,
+        chapter_title,
+        chapter_goal,
+        prior_chapters,
+        target_file,
+    }) = i.profile
+    {
+        let system = format!(
+            "You lay out ONE chapter of a publication-grade book as a skeleton before any prose is written: \
+chapter sections (\\section inside \\chapter{{{chapter_title}}}) → blocks → paragraphs.\n\
+A block is a frame around a few paragraphs that serve one clear pedagogical or analytical purpose. \
+Each paragraph says ONE thing, in one line.\n\
+Ground every section in the book's overall thesis/premise and this chapter's goal. Do NOT repeat foundations \
+already established in prior chapters — cross-reference them instead. Keep all symbols and macros consistent \
+with the book's shared notation registry.\n\
+Rules:\n\
+1. Each item in `sections` becomes a \\section{{...}} inside this chapter (`{target_file}`). Set `role` to one of \
+introduction, related, methods, results, discussion, conclusion, or other (use the closest academic move, or `other` \
+for conceptual/worked-example sections). `title` = the \\section heading for this chapter.\n\
+2. Block: `key` (b1, b2 … yours), `title` and `purpose` for the author (what the reader knows after it), `of` = the key of \
+the block or paragraph it expands, else \"\".\n\
+3. Paragraph: `key` (x1, x2 … yours, unique), `kind` = one of the author's paragraph types from the style notes when one \
+fits, else \"\"; `say` = what it says in one line; `points` = what the record ALREADY supports for it, short lines, numbers \
+copied exactly as the record has them, each backed by an id in `sources` ([] when the record has nothing for it); \
+`link_prev` / `link_next` = in a few words how it follows the paragraph before and what it hands to the next (\"\" at the \
+chapter boundaries); `floats` = labels of the author's list below that it presents (each label presented once); \
+`cites` = keys of the book's references it cites (only keys listed); `sources` = record ids it draws on (E…, T…, H…, R…, P…; \
+only ids listed); `pending` = pending result ids (P…) whose value it states or concludes from; `answers` = ids of interview \
+groups whose answers it uses (else []); `keywords` = 2 to 4 concise English retrieval keywords describing the paragraph's \
+move or technical focus (for phrase-bank matching).\n\
+4. Each claim is developed in full once; elsewhere it is only called back or cross-referenced.\n\
+5. Questions: only where the chapter skeleton needs the author and the record cannot tell. Three kinds only: `conflict`, \
+`choice`, `missing`. Each is anchored to one paragraph (`para` = its key), most important first, at most {MAX_QUESTIONS}. \
+`options` = 2 or 3 likely answers. Never ask what the record or prior answers already say. Never name internal ids in the \
+wording; address the author as 「你」. Each question is one complete sentence ending with a question mark.\n\
+6. Do not invent results, numbers, or citations.\n\
+{TW} `say`, `points`, `link_*`, titles, purposes and questions are for the author. {PLAIN} Reply with JSON only."
+        );
+        let mut user = format!(
+            "## Book Chapter Context\n\
+Book title: {book_title}\n\
+Book premise: {book_premise}\n\
+Chapter: {chapter_id} — {chapter_title} ({target_file})\n\
+Chapter goal: {chapter_goal}\n"
+        );
+        if !prior_chapters.is_empty() {
+            user += "\nEarlier chapters already covered (do NOT repeat their material; build on or cross-reference them):\n";
+            for (pt, pg) in prior_chapters {
+                if pg.trim().is_empty() {
+                    user += &format!("- {pt}\n");
+                } else {
+                    user += &format!("- {pt}: {pg}\n");
+                }
+            }
+        }
+        user += "\n";
+        user += i.context;
+        user += i.inventory;
+        if !i.venue.trim().is_empty() {
+            user += "\n## Style / formatting guidance\n";
+            user += i.venue;
+        }
+        if !i.style.trim().is_empty() {
+            user += "\n## The author's style (paragraph types, proportions, habits)\n";
+            user += i.style;
+        }
+        user += i.answers;
+        user += "\nLay out this chapter's sections and paragraphs now.";
+        return Prompt { system, user };
+    }
+
     let system = format!(
         "You lay out a whole research paper as a skeleton before any text is written: sections → blocks → paragraphs.\n\
 A block is a frame around a few paragraphs that serve one purpose (\"explain Table 1\", \"why the external result differs\"). \

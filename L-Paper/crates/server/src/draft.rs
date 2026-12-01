@@ -81,17 +81,118 @@ pub fn routes() -> Router<Shared> {
 
 type Resp = axum::response::Response;
 
+#[derive(Deserialize, Default)]
+struct ChapterQuery {
+    #[serde(default)]
+    chapter: Option<String>,
+}
+
 struct Ctx {
+    /// Paper or book root folder (`main.tex`, `paper.toml`, `notation.json`, `book/outline.json`, `chapters/`).
     dir: PathBuf,
+    /// Scope-aware draft directory (`<app_dir>/draft` or `<app_dir>/draft/chapters/<cid>`).
+    draft_dir: PathBuf,
+    scope: ds::DraftScope,
     ws: PathBuf,
     key_value: String,
 }
 
 async fn ctx(s: &Shared, name: &str) -> Result<Ctx, Resp> {
+    ctx_scoped(s, name, None).await
+}
+
+async fn ctx_scoped(s: &Shared, name: &str, chapter: Option<&str>) -> Result<Ctx, Resp> {
     let dir = paper_dir(s, name).await?;
     let ws = s.loaded.read().await.workspace.clone().ok_or_else(|| bad("no workspace"))?;
-    let key_value = meta::read_meta(&dir).key_value;
-    Ok(Ctx { dir, ws, key_value })
+    let scope = ds::DraftScope::from_chapter(chapter).map_err(|e| bad(&e))?;
+    let draft_dir = scope.dir(&dir);
+    let mut key_value = meta::read_meta(&dir).key_value;
+    if let ds::DraftScope::Chapter(cid) = &scope {
+        if let Ok(Some(outline)) = pc_core::book_outline::load(&dir) {
+            if key_value.trim().is_empty() && !outline.key_value.trim().is_empty() {
+                key_value = outline.key_value.clone();
+            }
+            if let Some(ch) = outline.chapters.iter().find(|c| c.id == *cid) {
+                if key_value.trim().is_empty() && !ch.goal.trim().is_empty() {
+                    key_value = ch.goal.clone();
+                }
+            }
+        }
+    }
+    Ok(Ctx { dir, draft_dir, scope, ws, key_value })
+}
+
+/// Resolve the [`DocProfile`] for `c`: research paper by default, or `BookChapter`
+/// when scoped to a chapter (`?chapter=<cid>`).
+fn doc_profile(c: &Ctx) -> pc_core::draft::skeleton::plan::DocProfile {
+    use pc_core::draft::skeleton::plan::DocProfile;
+    let ds::DraftScope::Chapter(cid) = &c.scope else {
+        return DocProfile::ResearchPaper;
+    };
+    if let Ok(Some(outline)) = pc_core::book_outline::load(&c.dir) {
+        let mut prior = Vec::new();
+        for ch in &outline.chapters {
+            if ch.id == *cid {
+                return DocProfile::BookChapter {
+                    book_title: outline.title.clone(),
+                    book_premise: if outline.premise.trim().is_empty() { outline.key_value.clone() } else { outline.premise.clone() },
+                    chapter_id: ch.id.clone(),
+                    chapter_title: ch.title.clone(),
+                    chapter_goal: ch.goal.clone(),
+                    prior_chapters: prior,
+                    target_file: ch.file.clone(),
+                };
+            }
+            prior.push((ch.title.clone(), ch.goal.clone()));
+        }
+        return DocProfile::BookChapter {
+            book_title: outline.title,
+            book_premise: outline.premise,
+            chapter_id: cid.clone(),
+            chapter_title: cid.clone(),
+            chapter_goal: String::new(),
+            prior_chapters: prior,
+            target_file: format!("chapters/{cid}.tex"),
+        };
+    }
+    DocProfile::BookChapter {
+        book_title: c.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        book_premise: c.key_value.clone(),
+        chapter_id: cid.clone(),
+        chapter_title: cid.clone(),
+        chapter_goal: String::new(),
+        prior_chapters: vec![],
+        target_file: format!("chapters/{cid}.tex"),
+    }
+}
+
+/// Metadata about the active chapter (for the draft UI header), if scoped to one.
+fn chapter_info(c: &Ctx) -> Option<serde_json::Value> {
+    let ds::DraftScope::Chapter(cid) = &c.scope else {
+        return None;
+    };
+    if let Ok(Some(outline)) = pc_core::book_outline::load(&c.dir) {
+        if let Some((idx, ch)) = outline.chapters.iter().enumerate().find(|(_, ch)| ch.id == *cid) {
+            return Some(serde_json::json!({
+                "id": ch.id,
+                "index": idx + 1,
+                "title": ch.title,
+                "file": ch.file,
+                "goal": ch.goal,
+                "status": ch.status,
+                "book_title": outline.title,
+            }));
+        }
+    }
+    Some(serde_json::json!({
+        "id": cid,
+        "index": 1,
+        "title": cid,
+        "file": format!("chapters/{cid}.tex"),
+        "goal": "",
+        "status": "outline",
+        "book_title": "",
+    }))
 }
 
 /// The paper's tables, figures and references, and the same as prompt text.
@@ -107,12 +208,12 @@ fn ref_keys(m: &Material) -> Vec<String> {
     m.refs.iter().map(|r| r.key.clone()).collect()
 }
 
-fn load(dir: &Path) -> Result<Session, Resp> {
-    let mut s = Session::load(dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?;
-    settle_stale_prep(dir, &mut s);
+fn load(draft_dir: &Path) -> Result<Session, Resp> {
+    let mut s = Session::load_in(draft_dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?;
+    settle_stale_prep(draft_dir, &mut s);
     // a figure plan cut short (the app quit) is not running any more
     if let Some(f) = s.figures.as_mut().filter(|f| f.running) {
-        let live = FIGURING.lock().map(|v| v.contains(&dir.display().to_string())).unwrap_or(true);
+        let live = FIGURING.lock().map(|v| v.contains(&draft_dir.display().to_string())).unwrap_or(true);
         if !live {
             f.running = false;
             f.failed = "上次沒有做完（App 關掉了）".into();
@@ -121,8 +222,8 @@ fn load(dir: &Path) -> Result<Session, Resp> {
     Ok(s)
 }
 
-fn save(dir: &Path, sess: &Session) -> Result<(), Resp> {
-    sess.save(dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response())
+fn save(draft_dir: &Path, sess: &Session) -> Result<(), Resp> {
+    sess.save_in(draft_dir).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response())
 }
 
 /// The session's lens: its own choice, else `mine` / the first lens in the
@@ -145,10 +246,12 @@ fn view(c: &Ctx, sess: &Session) -> Result<Resp, Resp> {
     let states: Vec<_> = sess.groups.iter().map(|g| sess.group_state(&lens, &g.id)).collect();
     Ok(Json(serde_json::json!({
         "key_value": c.key_value,
+        "chapter": c.scope.chapter_id(),
+        "chapter_info": chapter_info(c),
         // the journal template (step 1 picks it; 期刊寫法 and the requirements follow it)
         "journal": meta::read_meta(&c.dir).journal,
         "session": sess,
-        "turns": ds::read_turns(&c.dir),
+        "turns": ds::read_turns_in(&c.draft_dir),
         "lens": {
             "name": lens.name,
             "available": Lens::available(&c.ws),
@@ -161,7 +264,7 @@ fn view(c: &Ctx, sess: &Session) -> Result<Resp, Resp> {
         // the record's answers each group shows for 對／不對 before its first question
         "to_confirm": sess.groups.iter().map(|g| (g.id.clone(), to_confirm(sess, &g.id))).filter(|(_, v)| !v.is_empty()).collect::<std::collections::BTreeMap<_, _>>(),
         // 規劃題組 started after 整理 is still running
-        "planning": planning(&c.dir),
+        "planning": planning(&c.draft_dir),
         "has_style": !style_text(&c.ws).trim().is_empty(),
         // 待補清單: the paper's marks (and the draft's, before it is copied in)
         "pending_report": pending_report(c, sess),
@@ -226,8 +329,8 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
         return;
     }
     let s2 = s.clone();
-    let c = Ctx { dir: c.dir.clone(), ws: c.ws.clone(), key_value: c.key_value.clone() };
-    let keys: Vec<String> = groups.iter().map(|g| prep_key(&c.dir, g)).collect();
+    let c = own(c);
+    let keys: Vec<String> = groups.iter().map(|g| prep_key(&c.draft_dir, g)).collect();
     if let Ok(mut v) = PREPARING.lock() {
         v.extend(keys.iter().cloned());
     }
@@ -235,10 +338,10 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
         // the items, in pieces of ca::BATCH (a long plan never outgrows one reply); each piece is
         // kept as it lands, a failed piece marks its items tried (重試 asks again)
         let ready = async {
-            let sess = Session::load(&c.dir)?;
+            let sess = Session::load_in(&c.draft_dir)?;
             let lens = lens_for(&c.ws, &sess).map_err(|_| "lens".to_string())?;
             let ids: Vec<String> = ca::targets(&sess, &lens, &groups).iter().map(|i| i.id.clone()).collect();
-            let record = ds::records_text(&c.dir, &sess.records, usize::MAX);
+            let record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
             let (_, mtext) = material_of(&c);
             let mtext = mtext + &topaper::venue_of(&c).emphasis();
             Ok::<_, String>((sess, lens, ids, record, mtext))
@@ -267,7 +370,7 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
             while let Some((piece, res)) = results.next().await {
                 let piece = piece.as_slice();
                 let _g = LOCK.lock().await;
-                let Ok(mut now) = Session::load(&c.dir) else { break };
+                let Ok(mut now) = Session::load_in(&c.draft_dir) else { break };
                 match &res {
                     Ok((checked, _)) => {
                         ca::apply(&mut now, piece, checked);
@@ -292,7 +395,7 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
                         }
                     }
                 }
-                let _ = now.save(&c.dir);
+                let _ = now.save_in(&c.draft_dir);
                 // the group the author is on: its next turn asked ahead with the options it now has
                 if let Some(cur) = now.current_group().map(|g| g.id.clone()).filter(|g| piece.iter().any(|id| now.items.iter().any(|i| &i.id == id && &i.group == g))) {
                     speculate(s_r, &c, &cur);
@@ -303,13 +406,13 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
         if let Ok(mut v) = PREPARING.lock() {
             v.retain(|k| !keys.contains(k));
         }
-        let Ok(mut sess) = Session::load(&c.dir) else { return };
+        let Ok(mut sess) = Session::load_in(&c.draft_dir) else { return };
         for g in &groups {
             if let Some(x) = sess.group_mut(g) {
                 x.prep = Some(if ok { Prep::Done } else { Prep::Failed });
             }
         }
-        let _ = sess.save(&c.dir);
+        let _ = sess.save_in(&c.draft_dir);
     });
 }
 
@@ -322,9 +425,9 @@ macro_rules! tri {
     };
 }
 
-async fn get_draft(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+async fn get_draft(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
@@ -392,8 +495,8 @@ struct TopicBody {
     lens: Option<String>,
 }
 
-async fn put_topic(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<TopicBody>) -> Resp {
-    let mut c = tri!(ctx(&s, &name).await);
+async fn put_topic(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<TopicBody>) -> Resp {
+    let mut c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if let Some(kv) = &b.key_value {
         let kv = match meta::check_key_value(kv) {
             Ok(k) => k,
@@ -408,11 +511,11 @@ async fn put_topic(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
         }
         c.key_value = kv;
     }
-    if c.key_value.trim().is_empty() {
+    if c.key_value.trim().is_empty() && c.scope.chapter_id().is_none() {
         return bad("請填寫 Key value：這篇論文通篇要強調的一件事");
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.hook = ds::Hook { reader_accepts: b.reader_accepts.trim().into(), twist: b.twist.trim().into() };
     if let Some(l) = b.lens.filter(|l| paper::safe_name(l)) {
         sess.lens = l;
@@ -420,7 +523,7 @@ async fn put_topic(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
     if sess.phase < Phase::Record {
         sess.phase = Phase::Record;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -429,34 +532,34 @@ struct PhaseBody {
     phase: Phase,
 }
 
-async fn put_phase(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<PhaseBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn put_phase(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<PhaseBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.phase = b.phase;
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
 // ── 重來 ────────────────────────────────────────────────
 
 /// 重新開始: the whole draft/ folder goes to draft/archive/<time>/.
-async fn restart(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn restart(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    if let Err(e) = ds::restart(&c.dir) {
+    if let Err(e) = ds::restart_in(&c.draft_dir) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
 /// 從這步重來: back to a step; later steps' results are cleared (a copy
 /// of the session goes to draft/archive/ first).
-async fn rewind(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<PhaseBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn rewind(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<PhaseBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    match ds::rewind(&c.dir, b.phase) {
+    match ds::rewind_in(&c.draft_dir, b.phase) {
         Ok(sess) => tri!(view(&c, &sess)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -467,6 +570,8 @@ async fn rewind(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): 
 #[derive(Deserialize)]
 struct RecordQuery {
     file: String,
+    #[serde(default)]
+    chapter: Option<String>,
 }
 
 /// A record file's bytes as stored: text as it is, a PDF as its text; formats to convert first are refused.
@@ -492,9 +597,9 @@ fn record_bytes(name: &str, body: &[u8]) -> Result<(String, Vec<u8>), String> {
 /// Store record files (already converted) in the session.
 async fn store_records(c: &Ctx, files: Vec<(String, Vec<u8>)>) -> Resp {
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     for (file, data) in files {
-        let rec = match ds::save_record(&c.dir, &file, &data) {
+        let rec = match ds::save_record_in(&c.draft_dir, &file, &data) {
             Ok(r) => r,
             Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         };
@@ -504,7 +609,7 @@ async fn store_records(c: &Ctx, files: Vec<(String, Vec<u8>)>) -> Resp {
     if sess.phase < Phase::Record {
         sess.phase = Phase::Record;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -514,8 +619,8 @@ struct RecordText {
 }
 
 /// A record the author typed or pasted: stored as `手寫紀錄-<time>.md`.
-async fn record_from_text(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<RecordText>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn record_from_text(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<RecordText>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if b.text.trim().is_empty() {
         return bad("沒有內容");
     }
@@ -526,7 +631,7 @@ async fn record_from_text(State(s): State<Shared>, AxPath(name): AxPath<String>,
 
 /// Text records are stored as they are; a PDF is stored as its text.
 async fn upload_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<RecordQuery>, body: axum::body::Bytes) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     match record_bytes(&q.file, &body) {
         Ok(f) => store_records(&c, vec![f]).await,
         Err(e) => bad(&e),
@@ -618,31 +723,31 @@ pub(crate) async fn record_picked(s: &Shared, name: &str, path: &Path, home: &Pa
     Ok(if skipped.is_empty() { names.join("、") } else { format!("{}（略過 {} 個）", names.join("、"), skipped.len()) })
 }
 
-async fn delete_record(State(s): State<Shared>, AxPath((name, file)): AxPath<(String, String)>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn delete_record(State(s): State<Shared>, AxPath((name, file)): AxPath<(String, String)>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if !paper::safe_name(&file) {
         return bad("invalid file");
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.records.retain(|r| r.file != file);
-    let _ = std::fs::remove_file(ds::draft_dir(&c.dir).join(ds::RECORDS_DIR).join(&file));
-    tri!(save(&c.dir, &sess));
+    let _ = std::fs::remove_file(c.draft_dir.join(ds::RECORDS_DIR).join(&file));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
-async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let sess = tri!(load(&c.draft_dir));
     if sess.records.is_empty() {
         return bad("先上傳實驗記錄");
     }
     let lens = tri!(lens_for(&c.ws, &sess));
-    let text = ds::records_text(&c.dir, &sess.records, usize::MAX);
+    let text = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
     let (_, mtext) = material_of(&c);
     let (r, used) = tri!(engine::record(&engines(&s), &c.key_value, &lens, &text, &mtext).await.map_err(|e| bad(&e)));
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.engines.insert("record".into(), used);
     sess.record_summary = r.summary;
     sess.experiments = r.experiments;
@@ -688,7 +793,7 @@ async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Re
     if sess.phase < Phase::Plan {
         sess.phase = Phase::Plan;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(&s, &c, prep);
     // the skeleton's 素材 lists the figure plan, so it is made as soon as the record is read. The
     // interview's question groups (and an Opus call per group for their options) are no longer
@@ -707,16 +812,16 @@ struct ExperimentsBody {
     timeline: Vec<ds::TimelineStep>,
 }
 
-async fn put_experiments(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<ExperimentsBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn put_experiments(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<ExperimentsBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if let Some(x) = b.summary {
         sess.record_summary = x;
     }
     sess.experiments = b.experiments;
     sess.timeline = b.timeline;
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -731,7 +836,13 @@ fn planning(dir: &Path) -> bool {
 }
 
 fn own(c: &Ctx) -> Ctx {
-    Ctx { dir: c.dir.clone(), ws: c.ws.clone(), key_value: c.key_value.clone() }
+    Ctx {
+        dir: c.dir.clone(),
+        draft_dir: c.draft_dir.clone(),
+        scope: c.scope.clone(),
+        ws: c.ws.clone(),
+        key_value: c.key_value.clone(),
+    }
 }
 
 /// 規劃題組 (with 圖表規劃 beside it and 預想選項 after it); the session it leaves.
@@ -740,12 +851,12 @@ async fn do_plan(s: &Shared, c: &Ctx) -> Result<Session, Resp> {
     if sess_figures_idle(c) {
         spawn_figures(s, c);
     }
-    let sess = load(&c.dir)?;
+    let sess = load(&c.draft_dir)?;
     let lens = lens_for(&c.ws, &sess)?;
     let (_, mtext) = material_of(c);
     let (groups, used) = engine::plan(&engines(s), &c.key_value, &sess, &lens, &style_text(&c.ws), &mtext).await.map_err(|e| bad(&e))?;
     let _g = LOCK.lock().await;
-    let mut sess = load(&c.dir)?;
+    let mut sess = load(&c.draft_dir)?;
     if sess.groups.iter().any(|g| g.turns > 0) {
         return Err(bad("已經開始對話了；要重新規劃請先在題組清單裡調整"));
     }
@@ -758,7 +869,7 @@ async fn do_plan(s: &Shared, c: &Ctx) -> Result<Session, Resp> {
     // 預想選項 for every group, before the interview starts
     let all: Vec<String> = sess.groups.iter().map(|g| g.id.clone()).collect();
     let prep = mark_prep(&mut sess, &lens, &all);
-    save(&c.dir, &sess)?;
+    save(&c.draft_dir, &sess)?;
     spawn_candidates(s, c, prep);
     Ok(sess)
 }
@@ -791,7 +902,7 @@ async fn run_plan(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp
         while planning(&c.dir) {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        let sess = tri!(load(&c.dir));
+        let sess = tri!(load(&c.draft_dir));
         return tri!(view(&c, &sess));
     }
     let sess = tri!(do_plan(&s, &c).await);
@@ -810,7 +921,7 @@ struct PlanEdit {
 async fn put_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<PlanEdit>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let mut groups = vec![];
     for mut g in b.groups {
         if !ds::SECTIONS.contains(&g.section.as_str()) {
@@ -853,7 +964,7 @@ async fn put_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b)
     }
     // the 待補項目 group comes back while results wait
     pd::sync_group(&mut sess);
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -1035,9 +1146,9 @@ fn speculate(s: &Shared, c: &Ctx, group: &str) {
     let (s2, c2, group) = (s.clone(), own(c), group.to_string());
     let mref = last_model(&c.dir);
     tokio::spawn(async move {
-        let Ok(sess) = Session::load(&c2.dir) else { return };
+        let Ok(sess) = Session::load_in(&c2.draft_dir) else { return };
         let Ok(lens) = lens_for(&c2.ws, &sess) else { return };
-        let turns = ds::read_turns(&c2.dir);
+        let turns = ds::read_turns_in(&c2.draft_dir);
         for (mut b, confirm) in likely_answers(&sess, &lens, &turns, &group) {
             let mut sx = sess.clone();
             if confirm {
@@ -1158,11 +1269,11 @@ fn waiting(turns: &[ds::Turn], group: &str) -> bool {
 }
 
 /// Start the next round if this one is answered and checked: its follow-ups become questions.
-fn advance_round(dir: &Path, sess: &mut Session) -> Result<(), String> {
-    let turns = ds::read_turns(dir);
+fn advance_round(draft_dir: &Path, sess: &mut Session) -> Result<(), String> {
+    let turns = ds::read_turns_in(draft_dir);
     let next = sess.advance_round(&|g| waiting(&turns, g));
     for (group, f) in next {
-        ds::append_turn_with(dir, ds::Turn { n: 0, group, who: Who::Ai, text: f.text, options: f.options, engine: f.engine, about: f.about, picked: vec![], cands: f.cands })?;
+        ds::append_turn_with_in(draft_dir, ds::Turn { n: 0, group, who: Who::Ai, text: f.text, options: f.options, engine: f.engine, about: f.about, picked: vec![], cands: f.cands })?;
     }
     if sess.interview_finished() && sess.phase == Phase::Interview {
         sess.phase = Phase::Claims;
@@ -1176,11 +1287,11 @@ async fn round_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
     let mref = tri!(model_ref(b.model.as_deref()));
     {
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         if sess.group(&b.group).is_none() {
             return bad("沒有這個題組");
         }
-        let turns = ds::read_turns(&c.dir);
+        let turns = ds::read_turns_in(&c.draft_dir);
         let mut parts: Vec<String> = vec![];
         if let Some(a) = apply_confirm(&mut sess, &b.group, &b.yes, &b.no) {
             parts.push(a);
@@ -1209,10 +1320,10 @@ async fn round_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
         // the question it answers is part of the transcript (round 1: the group's opening)
         if !waiting(&turns, &b.group) {
             let q = ds::Turn { n: 0, group: b.group.clone(), who: Who::Ai, text: sess.opening_question(&b.group), options: vec![], engine: String::new(), about: String::new(), picked: vec![], cands: Some(vec![]) };
-            tri!(ds::append_turn_with(&c.dir, q).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()));
+            tri!(ds::append_turn_with_in(&c.draft_dir, q).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()));
         }
         let me = ds::Turn { n: 0, group: b.group.clone(), who: Who::Me, text: parts.join("\n"), options: vec![], engine: String::new(), about: String::new(), picked, cands: None };
-        tri!(ds::append_turn_with(&c.dir, me).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()));
+        tri!(ds::append_turn_with_in(&c.draft_dir, me).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()));
         sess.start_group(&b.group);
         sess.active = None;
         for d in sess.discussions.iter_mut().filter(|d| d.group == b.group && d.status == dz::Status::Open) {
@@ -1226,10 +1337,10 @@ async fn round_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
         if sess.phase < Phase::Interview {
             sess.phase = Phase::Interview;
         }
-        tri!(save(&c.dir, &sess));
+        tri!(save(&c.draft_dir, &sess));
     }
     spawn_check(&s, &c, b.group.clone(), mref);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
@@ -1237,13 +1348,13 @@ async fn round_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
 async fn round_skip(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<RoundBody>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(g) = sess.group_mut(&b.group) else { return bad("沒有這個題組") };
     let said = g.turns > 0;
     g.follow = None;
     sess.close_group(&b.group, !said);
-    tri!(advance_round(&c.dir, &mut sess).map_err(|e| bad(&e)));
-    tri!(save(&c.dir, &sess));
+    tri!(advance_round(&c.draft_dir, &mut sess).map_err(|e| bad(&e)));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -1253,13 +1364,13 @@ async fn round_check(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
     let mref = tri!(model_ref(b.model.as_deref()));
     {
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         let Some(g) = sess.group_mut(&b.group) else { return bad("沒有這個題組") };
         g.grade = Some(Prep::Running);
-        tri!(save(&c.dir, &sess));
+        tri!(save(&c.draft_dir, &sess));
     }
     spawn_check(&s, &c, b.group.clone(), mref);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
@@ -1284,12 +1395,12 @@ fn spawn_check(s: &Shared, c: &Ctx, group: String, mref: Option<String>) {
         }
         if !done {
             let _g = LOCK.lock().await;
-            if let Ok(mut sess) = Session::load(&c2.dir) {
+            if let Ok(mut sess) = Session::load_in(&c2.draft_dir) {
                 if let Some(g) = sess.group_mut(&group) {
                     g.grade = Some(Prep::Failed);
                 }
-                let _ = advance_round(&c2.dir, &mut sess);
-                let _ = sess.save(&c2.dir);
+                let _ = advance_round(&c2.draft_dir, &mut sess);
+                let _ = sess.save_in(&c2.draft_dir);
             }
         }
     });
@@ -1298,9 +1409,9 @@ fn spawn_check(s: &Shared, c: &Ctx, group: String, mref: Option<String>) {
 async fn check_group(s: &Shared, c: &Ctx, group: &str, mref: Option<&str>) -> Result<(), String> {
     let (prompt, lens) = {
         let _g = LOCK.lock().await;
-        let sess = Session::load(&c.dir)?;
+        let sess = Session::load_in(&c.draft_dir)?;
         let lens = lens_for(&c.ws, &sess).map_err(|_| "讀不到視角".to_string())?;
-        let mut turns = ds::read_turns(&c.dir);
+        let mut turns = ds::read_turns_in(&c.draft_dir);
         // the answer to check: the group's last turn
         let Some(k) = turns.iter().rposition(|t| t.group == group && t.who == Who::Me) else { return Err("沒有回答".into()) };
         let answer = turns.remove(k).text;
@@ -1314,7 +1425,7 @@ async fn check_group(s: &Shared, c: &Ctx, group: &str, mref: Option<&str>) -> Re
     eprintln!("輪: 檢查 {group} {:.1} s", t0.elapsed().as_secs_f32());
     let (mat, _) = material_of(c);
     let _g = LOCK.lock().await;
-    let mut sess = Session::load(&c.dir)?;
+    let mut sess = Session::load_in(&c.draft_dir)?;
     if r.discuss {
         dp::drop_grading(&mut r);
     }
@@ -1327,8 +1438,8 @@ async fn check_group(s: &Shared, c: &Ctx, group: &str, mref: Option<&str>) -> Re
     let say = [r.reply.trim(), r.question.trim()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("\n");
     let asks = !r.question.trim().is_empty();
     let about = r.item.take().filter(|i| sess.items.iter().any(|x| &x.id == i && x.group == group)).unwrap_or_default();
-    let turns_now = ds::read_turns(&c.dir);
-    let (cands, options) = question_choices(&sess, &turns_now, group, &about, std::mem::take(&mut r.cands), std::mem::take(&mut r.options), || ds::records_text(&c.dir, &sess.records, usize::MAX));
+    let turns_now = ds::read_turns_in(&c.draft_dir);
+    let (cands, options) = question_choices(&sess, &turns_now, group, &about, std::mem::take(&mut r.cands), std::mem::take(&mut r.options), || ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX));
     let ready = sess.group_state(&lens, group).ready;
     if let Some(g) = sess.group_mut(group) {
         let keep = |new: String, old: &str| if new.trim().is_empty() { old.to_string() } else { new };
@@ -1348,8 +1459,8 @@ async fn check_group(s: &Shared, c: &Ctx, group: &str, mref: Option<&str>) -> Re
         sess.close_group(group, false);
     }
     let prep = mark_prep(&mut sess, &lens, &[group.to_string()]);
-    advance_round(&c.dir, &mut sess)?;
-    sess.save(&c.dir)?;
+    advance_round(&c.draft_dir, &mut sess)?;
+    sess.save_in(&c.draft_dir)?;
     spawn_candidates(s, c, prep);
     Ok(())
 }
@@ -1369,7 +1480,7 @@ async fn prefetch(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b)
     remember_model(&c.dir, mref.as_deref());
     let prep = {
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         let lens = tri!(lens_for(&c.ws, &sess));
         // the active group first (its piece lands first)
         let mut all: Vec<String> = sess.groups.iter().filter(|g| !matches!(g.status, ds::GroupStatus::Done | ds::GroupStatus::Skipped)).map(|g| g.id.clone()).collect();
@@ -1379,7 +1490,7 @@ async fn prefetch(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b)
         }
         let prep = mark_prep(&mut sess, &lens, &all);
         if !prep.is_empty() {
-            tri!(save(&c.dir, &sess));
+            tri!(save(&c.draft_dir, &sess));
         }
         prep
     };
@@ -1394,7 +1505,7 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
     let mut b = b;
     let (prompt, lens, me_turn, answer) = {
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         let lens = tri!(lens_for(&c.ws, &sess));
         if sess.group(&b.group).is_none() {
             return bad("沒有這個題組");
@@ -1405,7 +1516,7 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
                 None => return bad("沒有要確認的記錄"),
             }
         }
-        let turns = ds::read_turns(&c.dir);
+        let turns = ds::read_turns_in(&c.draft_dir);
         let p = prepare_turn(c, &sess, &lens, &turns, &b);
         // The answer is kept even if the model call fails; sending it again
         // after a failure does not record it twice.
@@ -1413,7 +1524,7 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
         let mut me_turn = None;
         if let Some(a) = p.answer.as_ref().filter(|_| !resent) {
             let t = ds::Turn { n: 0, group: b.group.clone(), who: Who::Me, text: a.clone(), options: vec![], engine: String::new(), about: if p.picked.is_empty() { String::new() } else { p.about.clone() }, picked: p.picked.clone(), cands: None };
-            match ds::append_turn_with(&c.dir, t) {
+            match ds::append_turn_with_in(&c.draft_dir, t) {
                 Ok(t) => me_turn = Some(t.n),
                 Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
             }
@@ -1426,7 +1537,7 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
         if sess.phase < Phase::Interview {
             sess.phase = Phase::Interview;
         }
-        tri!(save(&c.dir, &sess));
+        tri!(save(&c.draft_dir, &sess));
         (p.prompt, lens, me_turn, p.answer)
     };
     let t0 = std::time::Instant::now();
@@ -1437,14 +1548,14 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
     forget_speculation(&c.dir);
     let (mat, _) = material_of(c);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     // a question back: not an answer. It leaves the interview for 深度討論 (the model's
     // explanation opens it); nothing of it is graded or kept as material
     if r.discuss {
         dp::drop_grading(&mut r);
-        let last_q = ds::read_turns(&c.dir).into_iter().rev().find(|t| t.group == b.group && t.who == Who::Ai);
+        let last_q = ds::read_turns_in(&c.draft_dir).into_iter().rev().find(|t| t.group == b.group && t.who == Who::Ai);
         if let Some(n) = me_turn {
-            if let Err(e) = ds::remove_turn(&c.dir, n) {
+            if let Err(e) = ds::remove_turn_in(&c.draft_dir, n) {
                 return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
             }
             if let Some(g) = sess.group_mut(&b.group) {
@@ -1459,7 +1570,7 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
         if !r.reply.trim().is_empty() {
             d.messages.push(dz::Message { who: Who::Ai, text: r.reply.trim().to_string() });
         }
-        tri!(save(&c.dir, &sess));
+        tri!(save(&c.draft_dir, &sess));
         let mut v = tri!(view(c, &sess));
         v.headers_mut().insert("x-prefetch", axum::http::HeaderValue::from_static(tag));
         if let Some(h) = ready_h {
@@ -1495,17 +1606,17 @@ async fn turn_with(s: &Shared, c: &Ctx, b: TurnBody, confirm: Option<(Vec<String
     // the question's item: the prepared candidates that answer THIS question (never one already
     // picked); none named → the turn's own options, number-checked against the record
     let about = r.item.filter(|i| sess.items.iter().any(|x| &x.id == i && x.group == b.group)).unwrap_or_default();
-    let turns_now = ds::read_turns(&c.dir);
-    let (cands, options) = question_choices(&sess, &turns_now, &b.group, &about, r.cands, r.options, || ds::records_text(&c.dir, &sess.records, usize::MAX));
+    let turns_now = ds::read_turns_in(&c.draft_dir);
+    let (cands, options) = question_choices(&sess, &turns_now, &b.group, &about, r.cands, r.options, || ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX));
     if !say.is_empty() {
         let t = ds::Turn { n: 0, group: b.group.clone(), who: Who::Ai, text: say, options, engine: used.label.clone(), about, picked: vec![], cands };
-        if let Err(e) = ds::append_turn_with(&c.dir, t) {
+        if let Err(e) = ds::append_turn_with_in(&c.draft_dir, t) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
         }
     }
     // items the answer added: their candidates come in the background (the turn's own options meanwhile)
     let prep = mark_prep(&mut sess, &lens, std::slice::from_ref(&b.group));
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(s, c, prep);
     // the next answer is asked ahead while the author reads
     speculate(s, c, &b.group);
@@ -1554,7 +1665,7 @@ struct GroupBody {
 async fn group_action(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, Json(b): Json<GroupBody>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if sess.group(&id).is_none() {
         return bad("沒有這個題組");
     }
@@ -1580,7 +1691,7 @@ async fn group_action(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     if sess.interview_finished() && sess.phase == Phase::Interview {
         sess.phase = Phase::Claims;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(&s, &c, prep);
     tri!(view(&c, &sess))
 }
@@ -1598,17 +1709,17 @@ fn yes() -> bool {
 async fn exclude_item(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, Json(b): Json<ExcludeBody>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(it) = sess.items.iter_mut().find(|i| i.id == id) else { return bad("沒有這個項目") };
     it.excluded = b.excluded;
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
 // ── 圖表規劃 ─────────────────────────────────────────────
 
 fn sess_figures_idle(c: &Ctx) -> bool {
-    load(&c.dir).map(|s| !s.figures.as_ref().is_some_and(|f| f.running)).unwrap_or(false)
+    load(&c.draft_dir).map(|s| !s.figures.as_ref().is_some_and(|f| f.running)).unwrap_or(false)
 }
 
 /// Papers whose figure plan a task of this process is making now; a plan saved as running that
@@ -1624,8 +1735,8 @@ fn paper_labels(c: &Ctx) -> Vec<String> {
 /// looks again); the author's choices on an earlier list are kept for items with the same label.
 fn spawn_figures(s: &Shared, c: &Ctx) {
     let s2 = s.clone();
-    let c = Ctx { dir: c.dir.clone(), ws: c.ws.clone(), key_value: c.key_value.clone() };
-    let key = c.dir.display().to_string();
+    let c = own(c);
+    let key = c.draft_dir.display().to_string();
     if let Ok(mut v) = FIGURING.lock() {
         v.push(key.clone());
     }
@@ -1641,14 +1752,14 @@ fn spawn_figures(s: &Shared, c: &Ctx) {
         let _done = Done(key);
         {
             let _g = LOCK.lock().await;
-            let Ok(mut sess) = Session::load(&c.dir) else { return };
+            let Ok(mut sess) = Session::load_in(&c.draft_dir) else { return };
             let plan = sess.figures.get_or_insert_with(Default::default);
             plan.running = true;
             plan.failed.clear();
-            let _ = sess.save(&c.dir);
+            let _ = sess.save_in(&c.draft_dir);
         }
         let t0 = std::time::Instant::now();
-        let sess = match Session::load(&c.dir) { Ok(x) => x, Err(_) => return };
+        let sess = match Session::load_in(&c.draft_dir) { Ok(x) => x, Err(_) => return };
         let venue = topaper::venue_of(&c);
         let targets = venue.profile.as_ref().map(|p| p.float_targets());
         let floats = venue.profile.as_ref().map(|p| p.floats_block()).unwrap_or_default();
@@ -1661,7 +1772,7 @@ fn spawn_figures(s: &Shared, c: &Ctx) {
         let secs = t0.elapsed().as_secs();
         eprintln!("圖表規劃: {secs} s");
         let _g = LOCK.lock().await;
-        let Ok(mut now) = Session::load(&c.dir) else { return };
+        let Ok(mut now) = Session::load_in(&c.draft_dir) else { return };
         let old = now.figures.take().unwrap_or_default();
         let mut plan = pc_core::draft::figures::FigurePlan { figures: targets.map(|t| t.0), tables: targets.map(|t| t.1), seconds: Some(secs), ..Default::default() };
         match res {
@@ -1685,7 +1796,7 @@ fn spawn_figures(s: &Shared, c: &Ctx) {
         if !now.claims.is_empty() {
             pc_core::draft::figures::reconcile(&mut now);
         }
-        let _ = now.save(&c.dir);
+        let _ = now.save_in(&c.draft_dir);
     });
 }
 
@@ -1698,7 +1809,7 @@ async fn run_figures(State(s): State<Shared>, AxPath(name): AxPath<String>) -> R
     spawn_figures(&s, &c);
     // the task marks it running at once; the window looks again
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
@@ -1712,7 +1823,7 @@ async fn put_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
     use pc_core::draft::figures::{PlannedFloat, Status};
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let plan = sess.figures.get_or_insert_with(Default::default);
     let mut out: Vec<PlannedFloat> = vec![];
     for mut e in b.items {
@@ -1749,7 +1860,7 @@ async fn put_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
     if !sess.claims.is_empty() {
         pc_core::draft::figures::reconcile(&mut sess);
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -1764,7 +1875,7 @@ struct NotesEdit {
 async fn put_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<NotesEdit>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let mut out = vec![];
     let mut added = vec![];
     for e in b.notes {
@@ -1791,7 +1902,7 @@ async fn put_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
         let group = if sess.group(&e.group).is_some() { e.group.clone() } else { sess.active.clone().unwrap_or_default() };
         pc_core::draft::notes::add(&mut sess, &group, vec![pc_core::draft::notes::NoteUpdate { text: e.text, scope: e.scope, banned: e.banned }], guard_on);
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -1799,9 +1910,9 @@ async fn put_notes(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
 async fn keep_notes(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let (file, n) = tri!(pc_core::draft::notes::keep(&c.ws, &name, &pc_core::venueprofile::today(), &mut sess).map_err(|e| bad(&e)));
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     let _ = file;
     let mut v = tri!(view(&c, &sess));
     if n > 0 {
@@ -1821,20 +1932,20 @@ struct DiscussOpen {
 async fn discuss_open(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<DiscussOpen>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if sess.group(&b.group).is_none() {
         return bad("沒有這個題組");
     }
     // the question on screen: the group's waiting question, or (first round) its opening
-    let (about, text) = match ds::read_turns(&c.dir).into_iter().rev().find(|t| t.group == b.group) {
+    let (about, text) = match ds::read_turns_in(&c.draft_dir).into_iter().rev().find(|t| t.group == b.group) {
         Some(q) if q.who == Who::Ai => (q.about, q.text),
         _ => (String::new(), format!("{}：{}", sess.group(&b.group).map(|g| g.title.clone()).unwrap_or_default(), sess.opening_question(&b.group))),
     };
     let fresh = dz::open(&mut sess, &b.group, &about, &text).messages.is_empty();
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     if fresh {
         // while the author types the first question: the record goes into the prompt cache
-        let record = ds::records_text(&c.dir, &sess.records, usize::MAX);
+        let record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
         let warm = dz::warm_prompt(&c.key_value, &record);
         let s2 = s.clone();
         tokio::spawn(async move {
@@ -1858,31 +1969,31 @@ async fn discuss_say(State(s): State<Shared>, AxPath((name, id)): AxPath<(String
     }
     let prompt = {
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         let Some(d) = sess.discussions.iter_mut().find(|d| d.id == id && d.status == dz::Status::Open) else { return bad("這個討論已經結束") };
         // resent after a failure: not twice
         if !d.messages.last().is_some_and(|m| m.who == Who::Me && m.text == text) {
             d.messages.push(dz::Message { who: Who::Me, text });
         }
         let d = d.clone();
-        tri!(save(&c.dir, &sess));
-        let record = ds::records_text(&c.dir, &sess.records, usize::MAX);
-        dz::prompt(&c.key_value, &sess, &record, &ds::read_turns(&c.dir), &d)
+        tri!(save(&c.draft_dir, &sess));
+        let record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+        dz::prompt(&c.key_value, &sess, &record, &ds::read_turns_in(&c.draft_dir), &d)
     };
     let (reply, _) = tri!(engine::discuss(&engines(&s), &prompt).await.map_err(|e| bad(&e)));
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if let Some(d) = sess.discussions.iter_mut().find(|d| d.id == id) {
         d.messages.push(dz::Message { who: Who::Ai, text: reply });
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
 /// 整理成這題的回答: the author's answer from the discussion, for them to edit (nothing is sent yet).
 async fn discuss_answer(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     let Some(d) = sess.discussions.iter().find(|d| d.id == id) else { return bad("沒有這個討論") };
     if !d.messages.iter().any(|m| m.who == Who::Me) {
         return bad("還沒有討論內容");
@@ -1911,7 +2022,7 @@ async fn discuss_close(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
     let answer = b.answer.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(str::to_string);
     let d = {
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         let Some(d) = sess.discussions.iter_mut().find(|d| d.id == id) else { return bad("沒有這個討論") };
         d.status = if answer.is_some() { dz::Status::Answered } else { dz::Status::Closed };
         if let Some(a) = &answer {
@@ -1923,14 +2034,14 @@ async fn discuss_close(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
                 it.excluded = true;
             }
         }
-        tri!(save(&c.dir, &sess));
+        tri!(save(&c.draft_dir, &sess));
         d
     };
     match answer {
         // the discussion's answer is the round's answer to that question (checked like any other)
         Some(a) => round_answer(State(s), AxPath(name), Json(RoundBody { group: d.group.clone(), answer: Some(dz::as_answer(&d, &a)), model: b.model, ..Default::default() })).await,
         None => {
-            let sess = tri!(load(&c.dir));
+            let sess = tri!(load(&c.draft_dir));
             tri!(view(&c, &sess))
         }
     }
@@ -1941,7 +2052,7 @@ async fn discuss_close(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
 async fn run_claims(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     // 骨架: the skeleton read in the shapes this step takes
-    let sess = reading(tri!(load(&c.dir)));
+    let sess = reading(tri!(load(&c.draft_dir)));
     let lens = tri!(lens_for(&c.ws, &sess));
     let (mat, mtext) = material_of(&c);
     let (mut claims, used) = tri!(engine::claims(&engines(&s), &c.key_value, &sess, &lens, &mtext).await.map_err(|e| bad(&e)));
@@ -1950,7 +2061,7 @@ async fn run_claims(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Re
         c.refs.retain(|k| known.contains(k));
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.claims = claims;
     // 圖表規劃: each figure and table against the claims it backs
     pc_core::draft::figures::reconcile(&mut sess);
@@ -1958,7 +2069,7 @@ async fn run_claims(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Re
     if sess.phase < Phase::Review {
         sess.phase = Phase::Review;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -1970,7 +2081,7 @@ struct ClaimsBody {
 async fn put_claims(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<ClaimsBody>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let mut claims: Vec<ds::Claim> = b.claims.into_iter().filter(|c| !c.zh.trim().is_empty()).collect();
     let mut n = claims.iter().filter_map(|c| c.id.strip_prefix('c')?.parse::<usize>().ok()).max().unwrap_or(0);
     for c in &mut claims {
@@ -1980,24 +2091,24 @@ async fn put_claims(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
         }
     }
     sess.claims = claims;
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
 async fn run_review(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     // 骨架: the skeleton read in the shapes this step takes
-    let sess = reading(tri!(load(&c.dir)));
+    let sess = reading(tri!(load(&c.draft_dir)));
     let lens = tri!(lens_for(&c.ws, &sess));
     let (review, used) = tri!(engine::review(&engines(&s), &c.key_value, &sess, &lens).await.map_err(|e| bad(&e)));
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.review = Some(review);
     sess.engines.insert("review".into(), used);
     if sess.phase < Phase::Template {
         sess.phase = Phase::Template;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2010,7 +2121,7 @@ struct ReviewBody {
 async fn put_review(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<ReviewBody>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if let Some(r) = &mut sess.review {
         for x in &mut r.suggestions {
             if let Some(d) = b.decisions.get(&x.id) {
@@ -2018,7 +2129,7 @@ async fn put_review(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
             }
         }
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2049,7 +2160,7 @@ fn candidates(ws: &Path, except: &Path) -> Vec<venue::Candidate> {
 
 async fn template_choices(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     let suggested = venue::suggest(&sess, &candidates(&c.ws, &c.dir), 3);
     Json(serde_json::json!({ "current": meta::read_meta(&c.dir).journal, "suggested": suggested })).into_response()
 }
@@ -2123,11 +2234,11 @@ async fn put_template(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
         }
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if sess.phase < Phase::Outline && !b.stay {
         sess.phase = Phase::Outline;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2145,7 +2256,7 @@ struct OutlineBody {
 async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<OutlineBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     let lens = tri!(lens_for(&c.ws, &sess));
     let only = match (&b.section, &b.comment) {
         (Some(sec), comment) => {
@@ -2164,7 +2275,7 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
         p.cites.retain(|k| known.contains(k));
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     match only {
         Some((sec, _)) => dp::replace_section(&mut sess.outline, sec, new),
         None => {
@@ -2176,7 +2287,7 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
     if sess.phase < Phase::Outline {
         sess.phase = Phase::Outline;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2188,10 +2299,10 @@ struct OutlineEdit {
 async fn put_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<OutlineEdit>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.outline = b.outline.into_iter().filter(|o| ds::SECTIONS.contains(&o.section.as_str())).collect();
     dp::number_paras(&mut sess.outline);
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2255,9 +2366,9 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     let (mat, _) = material_of(c);
     // the record's facts (counts, datasets, settings) and every results table: what the draft
     // used to ask the author with [Author to confirm …] although the record had it
-    let facts = dp::record_facts(sess, &ds::records_text(&c.dir, &sess.records, usize::MAX), FACTS_CHARS) + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
+    let facts = dp::record_facts(sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), FACTS_CHARS) + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
     // the values the record already has: a sentence of only these never waits for a pending result
-    let known_values = ds::records_text(&c.dir, &sess.records, usize::MAX) + &sess.tables.iter().map(|t| t.tsv()).collect::<Vec<_>>().join("\n");
+    let known_values = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX) + &sess.tables.iter().map(|t| t.tsv()).collect::<Vec<_>>().join("\n");
     // Other sections already drafted count as context for the notation checks.
     let other_drafts: Vec<String> = sess.drafts.iter().filter(|d| d.section != section).map(|d| d.paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
     let (guide, _) = pc_core::patterns::load(&c.ws);
@@ -2406,7 +2517,10 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     let (min_words, max_words) = env.range.map(|r| r.aim(k)).unwrap_or((min_words, max_words));
     // the sentences this section has already said (its other paragraphs, and this one's last draft)
     let paper = c.dir.to_string_lossy().to_string();
-    let para_key = format!("{section}/{}", p.id);
+    let para_key = match c.scope.chapter_id() {
+        Some(cid) => format!("{cid}/{section}/{}", p.id),
+        None => format!("{section}/{}", p.id),
+    };
     let seen = pc_core::usage::Usage::load(&c.ws).seen(&paper, &para_key);
     let (mapped_fn, kind_hints) = pc_core::retrieve::map_kind(&p.kind);
     let mut tag_hints: Vec<String> = kind_hints.iter().map(|s| s.to_string()).collect();
@@ -2576,14 +2690,14 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
 /// Draft one section paragraph by paragraph through the phrase bank (the
 /// same tone lock as 寫作), with the outline's unit plan, the claim register
 /// and the author's style notes as extra instructions.
-async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<ComposeDraftBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<ComposeDraftBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let is_abstract = b.section == "Abstract";
     if !ds::SECTIONS.contains(&b.section.as_str()) && !is_abstract {
         return bad("未知的章節");
     }
     // 骨架: the skeleton read in the shapes this step takes
-    let sess = reading(tri!(load(&c.dir)));
+    let sess = reading(tri!(load(&c.draft_dir)));
     let paras: Vec<ds::OutlinePara> = if is_abstract {
         if sess.claims.is_empty() && sess.outline.is_empty() {
             return bad("先在骨架排出段落");
@@ -2616,7 +2730,7 @@ async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
         }
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     sess.drafts.retain(|d| d.section != b.section);
     new_symbols.sort();
     new_symbols.dedup();
@@ -2630,7 +2744,7 @@ async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
     if sess.phase < Phase::Draft {
         sess.phase = Phase::Draft;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2641,30 +2755,37 @@ struct InsertDraftBody {
     section: Option<String>,
 }
 
-/// 放進論文: the drafts into the paper's section files and the abstract into the title block.
-async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<InsertDraftBody>>) -> Resp {
+/// 放進論文: the drafts into the paper's section files and the abstract into the title block,
+/// or (when `?chapter=<cid>` is set) directly into the chapter's `chapters/<cid>.tex` file.
+async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<InsertDraftBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
-    let c = tri!(ctx(&s, &name).await);
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
-    let source = reading(sess.clone());
-    if source.drafts.is_empty() {
-        return bad("還沒有草稿");
-    }
-    let placed = tri!(topaper::place(&c.dir, &topaper::venue_of(&c), &source, b.section.as_deref()).map_err(|e| bad(&e)));
+    let mut sess = tri!(load(&c.draft_dir));
+    let profile = doc_profile(&c);
+    let source = if matches!(profile, pc_core::draft::skeleton::plan::DocProfile::BookChapter { .. }) && sess.skeleton.as_ref().is_some_and(|k| k.exists()) {
+        sess.clone()
+    } else {
+        let s = reading(sess.clone());
+        if s.drafts.is_empty() {
+            return bad("還沒有草稿");
+        }
+        s
+    };
+    let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
     for d in sess.drafts.iter_mut().filter(|d| placed.sections.iter().any(|(x, _)| *x == d.section)) {
         d.placed = true;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
 // ── Step 8 ──────────────────────────────────────────────
 
-async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     // 骨架: the skeleton read in the shapes this step takes
-    let sess = reading(tri!(load(&c.dir)));
+    let sess = reading(tri!(load(&c.draft_dir)));
     if sess.drafts.is_empty() {
         return bad("先在骨架寫出文字");
     }
@@ -2673,14 +2794,16 @@ async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Res
     let venue = topaper::venue_of(&c);
     let (findings, used) = tri!(engine::audit(&engines(&s), &c.key_value, &sess, &lens, &(style_text(&c.ws) + &venue.checklist()), &mtext).await.map_err(|e| bad(&e)));
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     // marked pending text is never a missing number or an overclaim
     sess.audit = pd::filter_findings(findings, &sess);
-    // the journal's requirements, checked by the code (abstract length, keywords, statements)
-    let n = sess.audit.len();
-    for (k, mut f) in topaper::requirement_findings(&c.dir, &venue, &reading(sess.clone())).into_iter().enumerate() {
-        f.id = format!("r{}", n + k + 1);
-        sess.audit.push(f);
+    // the journal's requirements, checked by the code (abstract length, keywords, statements) — papers only
+    if c.scope.chapter_id().is_none() {
+        let n = sess.audit.len();
+        for (k, mut f) in topaper::requirement_findings(&c.dir, &venue, &reading(sess.clone())).into_iter().enumerate() {
+            f.id = format!("r{}", n + k + 1);
+            sess.audit.push(f);
+        }
     }
     // 圖表規劃 against the journal's habit (warnings)
     let n = sess.audit.len();
@@ -2695,7 +2818,7 @@ async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Res
     }
     sess.engines.insert("audit".into(), used);
     sess.phase = Phase::Audit;
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2705,16 +2828,16 @@ struct AuditEdit {
     resolved: std::collections::HashMap<String, bool>,
 }
 
-async fn put_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<AuditEdit>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn put_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<AuditEdit>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     for f in &mut sess.audit {
         if let Some(r) = b.resolved.get(&f.id) {
             f.resolved = *r;
         }
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2756,14 +2879,14 @@ pub(crate) fn audit_finding_to_skeleton_thread(sess: &mut Session, f: &ds::Findi
 /// Put a finding's question back to the author: when the session uses a skeleton, create an
 /// anchored `audit` thread on the matching skeleton paragraph (staying in the skeleton flow);
 /// otherwise create a legacy 審稿追問 group in `Phase::Interview`.
-async fn audit_ask(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn audit_ask(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(f) = sess.audit.iter().find(|f| f.id == id).cloned() else { return bad("沒有這項審稿意見") };
     if sess.skeleton.is_some() {
         if audit_finding_to_skeleton_thread(&mut sess, &f).is_some() {
-            tri!(save(&c.dir, &sess));
+            tri!(save(&c.draft_dir, &sess));
             return tri!(view(&c, &sess));
         }
     }
@@ -2785,14 +2908,14 @@ async fn audit_ask(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, 
         let iid = sess.new_item_id();
         sess.items.push(ds::Item { id: iid, group: gid.clone(), label: if f.quote.is_empty() { f.why.clone() } else { f.quote.clone() }, role: "audit".into(), ..Default::default() });
         let q = if f.ask.trim().is_empty() { format!("{}\n這裡要怎麼處理？", f.why) } else { format!("{}\n{}", f.why, f.ask) };
-        if let Err(e) = ds::append_turn(&c.dir, &gid, Who::Ai, &q, vec![]) {
+        if let Err(e) = ds::append_turn_in(&c.draft_dir, &gid, Who::Ai, &q, vec![]) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
         }
     }
     sess.start_group(&gid);
     sess.phase = Phase::Interview;
     let prep = lens_for(&c.ws, &sess).map(|l| mark_prep(&mut sess, &l, std::slice::from_ref(&gid))).unwrap_or_default();
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(&s, &c, prep);
     tri!(view(&c, &sess))
 }
@@ -2804,13 +2927,13 @@ struct RegisterBody {
 
 /// Put symbols a draft or a revision introduced into the paper's registry
 /// (tagged `suggested`; the author fills in the meaning in the notation panel).
-async fn register_symbols(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<RegisterBody>) -> Resp {
-    let c = tri!(ctx(&s, &name).await);
+async fn register_symbols(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<RegisterBody>) -> Resp {
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     if let Err(e) = crate::notation::register(&c.dir, &b.symbols) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     for d in &mut sess.drafts {
         d.new_symbols.retain(|x| !b.symbols.contains(x));
     }
@@ -2819,7 +2942,7 @@ async fn register_symbols(State(s): State<Shared>, AxPath(name): AxPath<String>,
             p.new_symbols.retain(|x| !b.symbols.contains(x));
         }
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2872,7 +2995,7 @@ async fn new_revision(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
         }
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let n = sess.revisions.len() + 1;
     let (id, mut gid) = (format!("v{n}"), format!("v{n}"));
     while sess.group(&gid).is_some() {
@@ -2884,7 +3007,7 @@ async fn new_revision(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
     sess.revisions.push(Revision { id, request, group: gid.clone(), refs, figure: b.figure, status: RevisionStatus::Open, plan: None, pending: None });
     sess.start_group(&gid);
     let prep = lens_for(&c.ws, &sess).map(|l| mark_prep(&mut sess, &l, std::slice::from_ref(&gid))).unwrap_or_default();
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(&s, &c, prep);
     tri!(view(&c, &sess))
 }
@@ -2892,7 +3015,7 @@ async fn new_revision(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
 /// The concrete changes for a revision (Opus), from its conversation.
 async fn plan_revision(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     let Some(r) = sess.revisions.iter().find(|r| r.id == id).cloned() else { return bad("沒有這個修訂") };
     let fill = r.pending.as_deref().and_then(|p| sess.pending.iter().find(|x| x.id == p)).cloned();
     // 回填 as expected, nothing to write: the code fills the numbers, no model
@@ -2910,15 +3033,15 @@ async fn plan_revision(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
         }
         let plan = rv::RevisionPlan { summary: format!("{} 符合預期：只換數字（{} 處）", item.id, changes.len()), changes, effects: effects.clone(), new_symbols: vec![], engine: String::new() };
         let _g = LOCK.lock().await;
-        let mut sess = tri!(load(&c.dir));
+        let mut sess = tri!(load(&c.draft_dir));
         if let Some(x) = sess.revisions.iter_mut().find(|x| x.id == id) {
             x.plan = Some(plan);
             x.status = RevisionStatus::Planned;
         }
-        tri!(save(&c.dir, &sess));
+        tri!(save(&c.draft_dir, &sess));
         return tri!(view(&c, &sess));
     }
-    let conversation = ds::read_turns(&c.dir)
+    let conversation = ds::read_turns_in(&c.draft_dir)
         .iter()
         .filter(|t| t.group == r.group)
         .map(|t| format!("{}: {}", if t.who == Who::Ai { "Q" } else { "A" }, t.text))
@@ -2959,12 +3082,12 @@ async fn plan_revision(State(s): State<Shared>, AxPath((name, id)): AxPath<(Stri
     plan.new_symbols.sort();
     plan.new_symbols.dedup();
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     if let Some(x) = sess.revisions.iter_mut().find(|x| x.id == id) {
         x.plan = Some(plan);
         x.status = RevisionStatus::Planned;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -2976,7 +3099,7 @@ struct Decide {
 async fn decide_change(State(s): State<Shared>, AxPath((name, id, cid)): AxPath<(String, String, String)>, Json(b): Json<Decide>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(r) = sess.revisions.iter_mut().find(|x| x.id == id) else { return bad("沒有這個修訂") };
     let Some(plan) = r.plan.as_mut() else { return bad("還沒有修改方案") };
     let Some(ch) = plan.changes.iter_mut().find(|x| x.id == cid) else { return bad("沒有這項修改") };
@@ -3000,7 +3123,7 @@ async fn decide_change(State(s): State<Shared>, AxPath((name, id, cid)): AxPath<
     if plan.changes.iter().all(|x| x.applied.is_some()) {
         r.status = RevisionStatus::Done;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -3012,10 +3135,10 @@ struct RevStatus {
 async fn revision_status(State(s): State<Shared>, AxPath((name, id)): AxPath<(String, String)>, Json(b): Json<RevStatus>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(r) = sess.revisions.iter_mut().find(|x| x.id == id) else { return bad("沒有這個修訂") };
     r.status = b.status;
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -3036,7 +3159,7 @@ async fn add_floats(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(
     if let Err(e) = add_tables(&c.dir, meta::read_meta(&c.dir).journal.as_deref(), &b.tables) {
         return bad(&e);
     }
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
@@ -3053,7 +3176,7 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(t) = sess.tables.iter().find(|t| t.id == id).cloned() else { return bad("沒有這個表格") };
     let spec = TableSpec {
         kind: "table".into(),
@@ -3074,7 +3197,7 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     if let Some(x) = sess.tables.iter_mut().find(|x| x.id == id) {
         x.inserted = true;
     }
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
 
@@ -3082,7 +3205,7 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
 
 async fn pending_list(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
-    let sess = tri!(load(&c.dir));
+    let sess = tri!(load(&c.draft_dir));
     Json(serde_json::json!({ "items": sess.pending, "report": pending_report(&c, &sess) })).into_response()
 }
 
@@ -3100,7 +3223,7 @@ struct PendingBody {
 async fn put_pending(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<PendingBody>) -> Resp {
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     for i in &b.items {
         if !i.id.is_empty() && !lore_notation::pending::valid_id(&i.id) {
             return bad("待補編號只能用英數字");
@@ -3132,7 +3255,7 @@ async fn put_pending(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
     }
     pd::sync_group(&mut sess);
     let prep = lens_for(&c.ws, &sess).map(|l| mark_prep(&mut sess, &l, &[pd::GROUP_ID.to_string()])).unwrap_or_default();
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(&s, &c, prep);
     tri!(view(&c, &sess))
 }
@@ -3157,7 +3280,7 @@ async fn fill_pending(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
         return bad("請填結果");
     }
     let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.dir));
+    let mut sess = tri!(load(&c.draft_dir));
     let Some(k) = sess.pending.iter().position(|x| x.id == id) else { return bad("沒有這個待補項目") };
     {
         let it = &mut sess.pending[k];
@@ -3175,7 +3298,7 @@ async fn fill_pending(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
         it.status = PendingStatus::Filled;
     }
     let prep = open_fill(&c, &mut sess, k);
-    tri!(save(&c.dir, &sess));
+    tri!(save(&c.draft_dir, &sess));
     spawn_candidates(&s, &c, prep);
     tri!(view(&c, &sess))
 }

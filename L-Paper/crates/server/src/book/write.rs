@@ -849,7 +849,7 @@ pub async fn write(ctx: &Ctx<'_>, target: Target<'_>, src: &Sources, plan: &Plan
             let ask = Ask { task: TASK_CHAPTER, system: system.clone(), user: format!("{user}{extra}"), schema: schema(), max_tokens: 16000, engine: ctx.engine };
             let (reply, engine) = ctx.model.json(ask, ctx.on_chars).await?;
             co = ChapterOut { id: c.id.clone(), title: c.title.clone(), file: file.clone(), label: label.clone(), engine, ..Default::default() };
-            text = assemble(ctx, &book, &reply, c, src, r, &st.keys, &mut made, &mut co);
+            text = lore_notation::unicode::prose_to_latex(&assemble(ctx, &book, &reply, c, src, r, &st.keys, &mut made, &mut co));
             let checked = crate::notation::check(&book, &eff, &opt, &[], &text);
             if checked.blocking.is_empty() || attempt == 1 {
                 co.problems.extend(checked.blocking.iter().map(|b| format!("對照表：{b}")));

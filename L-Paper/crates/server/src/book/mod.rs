@@ -33,6 +33,7 @@ pub mod cards;
 pub mod model;
 pub mod pipeline;
 pub mod plan;
+pub mod publish;
 pub mod research;
 pub mod setup;
 pub mod source;

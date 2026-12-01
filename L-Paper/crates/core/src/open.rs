@@ -404,7 +404,7 @@ fn read_layout(dir: &Path, main: &str) -> Found {
                 i += rest.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
-            if let Some((arg, start)) = arg_of(rest, "\\section") {
+            if let Some((arg, start)) = arg_of(rest, "\\section").or_else(|| arg_of(rest, "\\chapter")) {
                 if pending.take().is_some() {
                     found.inline += 1;
                 }
@@ -415,7 +415,12 @@ fn read_layout(dir: &Path, main: &str) -> Found {
             if let Some((arg, start)) = ["\\input", "\\include"].iter().find_map(|c| arg_of(rest, c)) {
                 if let Some(file) = tex_file(dir, arg) {
                     let own = std::fs::read_to_string(dir.join(&file)).ok().and_then(|t| {
-                        t.lines().any(|l| l.trim_start().starts_with("\\section")).then(|| paper::parse_section(&file, &t).title)
+                        t.lines()
+                            .any(|l| {
+                                let lt = l.trim_start();
+                                lt.starts_with("\\section") || lt.starts_with("\\chapter")
+                            })
+                            .then(|| paper::parse_section(&file, &t).title)
                     });
                     if !found.entries.iter().any(|e| e.file == file) {
                         match (own, pending.take()) {
@@ -438,8 +443,22 @@ fn read_layout(dir: &Path, main: &str) -> Found {
     found
 }
 
+/// A publish book whose chapters live in `chapters/*.tex` and are `\input` from `main.tex`
+/// without `.papercomposer/layout.toml`.
+fn uses_chapters(dir: &Path) -> bool {
+    !is_custom(dir)
+        && dir.join("chapters").is_dir()
+        && paper::section_files(dir).is_empty()
+        && !read_layout(dir, "main.tex").entries.is_empty()
+}
+
+fn uses_layout(dir: &Path) -> bool {
+    is_custom(dir) || uses_chapters(dir)
+}
+
 fn entries(dir: &Path) -> Vec<Entry> {
-    read_layout(dir, &layout_main(dir).unwrap_or_default()).entries
+    let main = layout_main(dir).unwrap_or_else(|| "main.tex".into());
+    read_layout(dir, &main).entries
 }
 
 fn read_entry(dir: &Path, e: &Entry) -> Option<paper::Section> {
@@ -451,7 +470,7 @@ fn read_entry(dir: &Path, e: &Entry) -> Option<paper::Section> {
 
 /// The sections the editor shows.
 pub fn sections(dir: &Path) -> Vec<paper::Section> {
-    if !is_custom(dir) {
+    if !uses_layout(dir) {
         return paper::load_paper(dir);
     }
     entries(dir).iter().filter_map(|e| read_entry(dir, e)).collect()
@@ -459,7 +478,7 @@ pub fn sections(dir: &Path) -> Vec<paper::Section> {
 
 /// The section `file` (the id the page uses) of the paper.
 pub fn read_section(dir: &Path, file: &str) -> Option<paper::Section> {
-    if !is_custom(dir) {
+    if !uses_layout(dir) {
         if !paper::safe_name(file) {
             return None;
         }
@@ -472,7 +491,7 @@ pub fn read_section(dir: &Path, file: &str) -> Option<paper::Section> {
 /// Whether `file` may be written as a section of this paper: a section
 /// file of the standard layout, or a file the main file inputs.
 pub fn is_section_file(dir: &Path, file: &str) -> bool {
-    if is_custom(dir) {
+    if uses_layout(dir) {
         entries(dir).iter().any(|e| e.file == file)
     } else {
         paper::safe_name(file) && file.ends_with(".tex")
@@ -480,19 +499,26 @@ pub fn is_section_file(dir: &Path, file: &str) -> bool {
 }
 
 /// Write a section back. A section whose title is typed in the main file
-/// keeps it there: its file holds only the body.
+/// keeps it there: its file holds only the body. Chapter files keep `\chapter`.
 pub fn write_section(dir: &Path, s: &paper::Section) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
-    let Some(e) = is_custom(dir).then(|| entries(dir).into_iter().find(|e| e.file == s.file)).flatten() else {
+    let Some(e) = uses_layout(dir).then(|| entries(dir).into_iter().find(|e| e.file == s.file)).flatten() else {
         std::fs::create_dir_all(dir.join("sections")).map_err(io)?;
         return paper::write_atomic(&dir.join("sections").join(&s.file), &paper::render_section(s)).map_err(io);
     };
     let path = dir.join(&e.file);
-    let Some((a, b)) = e.title_in_main else {
-        return paper::write_atomic(&path, &paper::render_section(s)).map_err(io);
+    let is_chapter = std::fs::read_to_string(&path)
+        .ok()
+        .is_some_and(|t| t.lines().any(|l| l.trim_start().starts_with("\\chapter")));
+    let rendered = if is_chapter {
+        paper::render_section_with("\\chapter", s)
+    } else {
+        paper::render_section(s)
     };
-    let text = paper::render_section(s);
-    let body = text.split_once('\n').map(|x| x.1).unwrap_or("").trim_start_matches('\n');
+    let Some((a, b)) = e.title_in_main else {
+        return paper::write_atomic(&path, &rendered).map_err(io);
+    };
+    let body = rendered.split_once('\n').map(|x| x.1).unwrap_or("").trim_start_matches('\n');
     paper::write_atomic(&path, body).map_err(io)?;
     if s.title != e.title {
         let main = main_file(dir);
@@ -507,7 +533,7 @@ pub fn write_section(dir: &Path, s: &paper::Section) -> Result<(), String> {
 
 /// The paper's sources as they are on disk now (see `paper::stamp`).
 pub fn stamp(dir: &Path) -> String {
-    if !is_custom(dir) {
+    if !uses_layout(dir) {
         return paper::stamp(dir);
     }
     use std::hash::{Hash, Hasher};
@@ -522,7 +548,7 @@ pub fn stamp(dir: &Path) -> String {
 
 /// The main file and the section files: what the paper's text is read from.
 pub fn source_files(dir: &Path) -> Vec<PathBuf> {
-    if !is_custom(dir) {
+    if !uses_layout(dir) {
         return std::iter::once(dir.join("main.tex")).chain(paper::section_files(dir).into_iter().map(|f| dir.join("sections").join(f))).collect();
     }
     std::iter::once(main_file(dir)).chain(entries(dir).into_iter().map(|e| dir.join(e.file))).collect()

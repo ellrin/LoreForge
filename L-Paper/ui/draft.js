@@ -58,18 +58,62 @@ const PCDraft = (() => {
   const stepIdx = (k) => STEPS.findIndex(([x]) => x === k);
 
   const base = () => `/api/papers/${encodeURIComponent(D.name)}/draft`;
+  const withChapter = (url) => {
+    if (!D?.chapter) return url;
+    return `${url}${url.includes("?") ? "&" : "?"}chapter=${encodeURIComponent(D.chapter)}`;
+  };
   const sess = () => D.data.session;
   const lens = () => D.data.lens;
 
-  async function open() {
+  function renderChapterBadge() {
+    const hd = document.querySelector("#dlgDraft .dlg-head");
+    if (!hd) return;
+    let badge = hd.querySelector("#dfChapterBadge");
+    if (!badge) {
+      badge = el("span", "df-chapter-badge");
+      badge.id = "dfChapterBadge";
+      const h2 = hd.querySelector("h2");
+      if (h2) h2.after(badge);
+      else hd.prepend(badge);
+    }
+    if (!D?.chapter) {
+      badge.hidden = true;
+      badge.textContent = "";
+      return;
+    }
+    const info = D.data?.chapter_info ?? D.chapterMeta ?? {};
+    const idx = info.index ?? D.chapterMeta?.chapterIndex;
+    const title = info.title ?? D.chapterMeta?.chapterTitle ?? D.chapter;
+    badge.textContent = idx ? `第 ${idx} 章：${title}` : `章節：${title}`;
+    badge.title = info.goal ? `${title} — ${info.goal}` : title;
+    badge.hidden = false;
+  }
+
+  async function open(opts = null) {
     if (!state.paper?.name) { LoreShell.toast("先開啟一篇論文"); return; }
+    const chapter = opts?.chapter ? String(opts.chapter) : null;
     const d = $("#dlgDraft");
     if (!d.open) d.showModal();
-    if (!D || D.name !== state.paper.name) D = { name: state.paper.name, data: null, step: null, group: null, busy: null, err: null };
+    if (!D || D.name !== state.paper.name || (D.chapter ?? null) !== chapter) {
+      PCSkeleton.stop();
+      D = { name: state.paper.name, chapter, chapterMeta: opts ?? null, data: null, step: null, group: null, busy: null, err: null, skShown: false };
+    } else if (opts) {
+      D.chapterMeta = opts;
+    }
+    renderChapterBadge();
     if (!D.tableStyles) { try { D.tableStyles = await api("/api/textable/styles"); } catch { D.tableStyles = []; } }
     $("#dfModel").value = store.get("pc.draftModel", "auto");
     $("#dfModel").onchange = (e) => store.set("pc.draftModel", e.target.value);
-    d.onclose = () => { PCSkeleton.stop(); if (D) D.skShown = false; };
+    d.onclose = () => {
+      PCSkeleton.stop();
+      const wasChapter = !!D?.chapter;
+      const paperName = D?.name;
+      if (D) D.skShown = false;
+      if (wasChapter) {
+        window.PCBookOutline?.refresh?.();
+        if (paperName && state.paper?.name === paperName) openPaper(paperName);
+      }
+    };
     $("#dfRestart").onclick = async (e) => {
       if (!D?.data || D.busy) return;
       if (!(await LoreShell.ask(e.currentTarget, ["重新開始？", "目前的討論會移到 draft/archive/。"], [{ label: "取消", value: null }, { label: "重新開始", value: true, danger: true, primary: true }]))) return;
@@ -80,7 +124,8 @@ const PCDraft = (() => {
 
   async function reload() {
     try {
-      D.data = await api(base());
+      D.data = await api(withChapter(base()));
+      renderChapterBadge();
       schedulePrep();
       if (D.step == null) D.step = landing();
       D.err = null;
@@ -134,11 +179,11 @@ const PCDraft = (() => {
     if (!D.data || !(sess().groups.some((g) => g.prep === "running" || g.grade === "running") || sess().figures?.running || D.data.planning)) return;
     D.prepTimer = setTimeout(async () => {
       if (!$("#dlgDraft").open || D.busy) { schedulePrep(); return; }
-      try { D.data = await api(base()); draw(); } catch { /* next time */ }
+      try { D.data = await api(withChapter(base())); draw(); } catch { /* next time */ }
       schedulePrep();
     }, D.data.planning ? 1500 : 3000);
   }
-  const call = (path, body, method) => api(base() + path, body ?? {}, method);
+  const call = (path, body, method) => api(withChapter(base() + path), body ?? {}, method);
   // what was done in the skeleton (text written, placed) is read again when its page is left
   const go = (i) => { const left = STEPS[D.step]?.[0] === "skeleton" && i !== D.step; D.step = i; D.err = null; if (left) reload(); else draw(); };
 
@@ -298,7 +343,7 @@ const PCDraft = (() => {
     const sk = $("#dfSk");
     const showSk = (on) => {
       sk.hidden = !on; main.hidden = on;
-      if (on && !D.skShown) PCSkeleton.mount(sk, { call: (path, body, extra) => api(`${base()}/skeleton${path}`, body, undefined, extra) });
+      if (on && !D.skShown) PCSkeleton.mount(sk, { call: (path, body, extra) => api(withChapter(`${base()}/skeleton${path}`), body, undefined, extra) });
       if (!on && D.skShown) PCSkeleton.stop();
       D.skShown = on;
     };
@@ -444,7 +489,7 @@ const PCDraft = (() => {
     file.onchange = () => run("上傳", async () => {
       let v = null;
       for (const f of file.files) {
-        const r = await fetch(`${base()}/records?file=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+        const r = await fetch(withChapter(`${base()}/records?file=${encodeURIComponent(f.name)}`), { method: "POST", body: f });
         if (!r.ok) throw new Error(`${f.name}：${await r.text()}`);
         v = await r.json();
       }
@@ -459,7 +504,7 @@ const PCDraft = (() => {
       const v = txt.value;
       if (!v.trim()) return;
       run("加入", async () => {
-        const r = await fetch(`${base()}/records/text`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: v }) });
+        const r = await fetch(withChapter(`${base()}/records/text`), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: v }) });
         if (!r.ok) throw new Error(await r.text());
         return r.json();
       });
@@ -472,7 +517,7 @@ const PCDraft = (() => {
     sess().records.forEach((r) => {
       const li = el("li", "", `${r.file}（${Math.ceil(r.bytes / 1024)} KB）`);
       li.append(iconButton("trash", "移除", () => run("移除", async () => {
-        const x = await fetch(`${base()}/records/${encodeURIComponent(r.file)}`, { method: "DELETE" });
+        const x = await fetch(withChapter(`${base()}/records/${encodeURIComponent(r.file)}`), { method: "DELETE" });
         if (!x.ok) throw new Error(await x.text());
         return x.json();
       })));
@@ -577,7 +622,7 @@ const PCDraft = (() => {
       await PCStandIn.replace(label, r);
       LoreShell.toast(`已取代預留的 ${label}`);
       if (state.paper?.name) openPaper(state.paper.name);
-      D.data = await api(base());
+      D.data = await api(withChapter(base()));
       draw();
     } catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
   }

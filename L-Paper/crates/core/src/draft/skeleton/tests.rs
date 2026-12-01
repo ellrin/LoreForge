@@ -759,3 +759,27 @@ fn the_later_steps_read_the_skeleton() {
     assert_eq!((it.group.as_str(), it.label.as_str(), it.stance.as_str()), ("b1", "A 對 B", "0.91"));
     assert!(p.skeleton.is_some());
 }
+
+#[test]
+fn doc_profile_switches_skeleton_planner_prompt_between_paper_and_book_chapter() {
+    let paper_p = plan::prompt(&plan::Input { context: "ctx", inventory: "", style: "", venue: "", answers: "", profile: Some(&plan::DocProfile::ResearchPaper) });
+    assert!(paper_p.system.contains("whole research paper"), "paper profile uses IMRaD");
+    assert!(paper_p.user.contains("Lay out the whole paper now."));
+
+    let chap_profile = plan::DocProfile::BookChapter {
+        book_title: "Synthetic Signal Analysis".into(),
+        book_premise: "Unify filtering and estimation.".into(),
+        chapter_id: "ch02".into(),
+        chapter_title: "Core Estimation Models".into(),
+        chapter_goal: "Derive maximum-likelihood estimators and compare bias.".into(),
+        prior_chapters: vec![("Introduction".into(), "Motivate notation and signal model.".into())],
+        target_file: "chapters/ch02.tex".into(),
+    };
+    let chap_p = plan::prompt(&plan::Input { context: "ctx", inventory: "", style: "", venue: "", answers: "", profile: Some(&chap_profile) });
+    assert!(chap_p.system.contains("ONE chapter of a publication-grade book"), "{}", chap_p.system);
+    assert!(chap_p.system.contains("chapters/ch02.tex"));
+    assert!(chap_p.user.contains("Synthetic Signal Analysis"));
+    assert!(chap_p.user.contains("Earlier chapters already covered"));
+    assert!(chap_p.user.contains("Motivate notation and signal model."));
+    assert!(chap_p.user.contains("Lay out this chapter's sections and paragraphs now."));
+}

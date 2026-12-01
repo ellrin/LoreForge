@@ -3825,6 +3825,7 @@ pub fn router(paths: Paths) -> Router {
         .merge(home::routes())
         .merge(books::routes().layer(book::local_cors()))
         .merge(book::routes())
+        .merge(book::publish::routes().layer(book::local_cors()))
         .merge(sections::routes())
         .merge(opened::routes())
         .merge(docs::routes())

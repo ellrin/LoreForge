@@ -195,11 +195,42 @@ pub(crate) struct Placed {
     pub sections: Vec<(String, String)>,
     /// Paper sections that had text before (kept in draft/archive/).
     pub replaced: Vec<String>,
+    /// Blocking lore-notation warnings (if any) reported after placing a chapter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notation_warnings: Vec<String>,
 }
 
 /// Write the drafted sections (and the abstract) into the paper. Text already there is kept
 /// in `draft/archive/<time>/` first; nothing else in the paper changes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn place(dir: &Path, ws_venue: &Venue, sess: &Session, only: Option<&str>) -> Result<Placed, String> {
+    place_with_profile(dir, &ds::draft_dir(dir), None, ws_venue, sess, only, &pc_core::draft::skeleton::plan::DocProfile::ResearchPaper)
+}
+
+/// Profile-aware placement:
+/// - `DocProfile::ResearchPaper`: exact IMRaD section/abstract placement.
+/// - `DocProfile::BookChapter`: write chapter prose (`\section` / `\subsection` inside `\chapter`)
+///   directly into `target_file` (`chapters/<cid>.tex`), preserving `\chapter{...}` + label +
+///   existing floats, running `lore-notation` checks, and marking `"placed"` in `book/outline.json`.
+pub(crate) fn place_with_profile(
+    dir: &Path,
+    draft_dir: &Path,
+    ws: Option<&Path>,
+    ws_venue: &Venue,
+    sess: &Session,
+    only: Option<&str>,
+    profile: &pc_core::draft::skeleton::plan::DocProfile,
+) -> Result<Placed, String> {
+    if let pc_core::draft::skeleton::plan::DocProfile::BookChapter {
+        chapter_id,
+        chapter_title,
+        target_file,
+        ..
+    } = profile
+    {
+        return place_book_chapter(dir, draft_dir, ws, sess, only, chapter_id, chapter_title, target_file);
+    }
+
     let mut done = Placed::default();
     // main.tex reads sections but none can be read: never add a second set after the back matter
     let main = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
@@ -211,7 +242,7 @@ pub(crate) fn place(dir: &Path, ws_venue: &Venue, sess: &Session, only: Option<&
         let a = match &archive {
             Some(a) => a.clone(),
             None => {
-                let a = ds::new_archive(dir)?;
+                let a = ds::new_archive_in(draft_dir)?;
                 archive = Some(a.clone());
                 a
             }
@@ -263,6 +294,145 @@ pub(crate) fn place(dir: &Path, ws_venue: &Venue, sess: &Session, only: Option<&
         pc_core::open::write_section(dir, &target)?;
         done.sections.push((d.section.clone(), pc_core::text::strip_latex(&target.title)));
     }
+    Ok(done)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_book_chapter(
+    dir: &Path,
+    draft_dir: &Path,
+    ws: Option<&Path>,
+    sess: &Session,
+    only: Option<&str>,
+    chapter_id: &str,
+    chapter_title: &str,
+    target_file: &str,
+) -> Result<Placed, String> {
+    let mut paras: Vec<String> = Vec::new();
+    if let Some(k) = sess.skeleton.as_ref().filter(|k| k.exists()) {
+        for sec in &k.sections {
+            if let Some(o) = only {
+                if o != sec.id && o != sec.title && o != pc_core::draft::skeleton::old_section(sec) {
+                    continue;
+                }
+            }
+            let written: Vec<String> = sec
+                .blocks
+                .iter()
+                .flat_map(|b| b.paras.iter())
+                .map(|p| p.text.trim())
+                .filter(|t| !t.is_empty())
+                .map(lore_notation::unicode::prose_to_latex)
+                .collect();
+            if written.is_empty() {
+                continue;
+            }
+            if !sec.title.trim().is_empty() {
+                paras.push(format!("\\section{{{}}}", meta::tex_text(sec.title.trim())));
+            }
+            paras.extend(written);
+        }
+    } else {
+        for d in sess
+            .drafts
+            .iter()
+            .filter(|d| d.section != "Abstract" && only.is_none_or(|o| o == d.section))
+        {
+            let sec_paras: Vec<String> = section_paragraphs(sess, d)
+                .into_iter()
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| lore_notation::unicode::prose_to_latex(&t))
+                .collect();
+            if sec_paras.is_empty() {
+                continue;
+            }
+            paras.push(format!("\\section{{{}}}", meta::tex_text(&d.section)));
+            paras.extend(sec_paras);
+        }
+    }
+    if paras.is_empty() {
+        return Err("沒有可以放進章節的文字".into());
+    }
+
+    let path = dir.join(target_file);
+    let existing = std::fs::read_to_string(&path).ok();
+    let mut target = match &existing {
+        Some(text) => paper::parse_section(target_file, text),
+        None => paper::Section {
+            file: target_file.to_string(),
+            title: meta::tex_text(chapter_title),
+            paragraphs: vec![],
+            tail: format!("\\label{{chap:{chapter_id}}}"),
+        },
+    };
+    if target.title.trim().is_empty() {
+        target.title = meta::tex_text(chapter_title);
+    }
+    if target.tail.trim().is_empty() {
+        target.tail = format!("\\label{{chap:{chapter_id}}}");
+    }
+
+    let mut done = Placed::default();
+    if has_prose(&target) {
+        let a = ds::new_archive_in(draft_dir)?;
+        let prev = existing.unwrap_or_else(|| paper::render_section_with("\\chapter", &target));
+        std::fs::write(a.join(target_file.replace('/', "-")), prev).map_err(|e| e.to_string())?;
+        done.replaced.push(pc_core::text::strip_latex(&target.title));
+    }
+
+    // Preserve existing floats in the chapter so figures/tables survive re-placing.
+    let floats: Vec<String> = target
+        .paragraphs
+        .iter()
+        .filter(|p| is_float(p) && !paras.contains(p))
+        .cloned()
+        .collect();
+    let have = pc_core::open::source_files(dir)
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + &floats.join("\n");
+    let mut stand_ins: Vec<String> = vec![];
+    for it in sess.figures.iter().flat_map(|p| p.kept()) {
+        let lab = format!("\\label{{{}}}", it.label);
+        if !have.contains(&lab) && paras.iter().any(|p| p.contains(&format!("{{{}}}", it.label))) {
+            stand_ins.push(pc_core::draft::figures::placeholder(it));
+        }
+    }
+
+    target.paragraphs = paras;
+    target.paragraphs.extend(floats);
+    target.paragraphs.extend(stand_ins);
+
+    let rendered = paper::render_section_with("\\chapter", &target);
+
+    // Run lore-notation checks against the effective notation registry before saving.
+    let eff = match ws {
+        Some(w) => crate::notation::load(w, dir),
+        None => lore_notation::Notation::load(&paper::app_dir(dir).join("notation.json")).unwrap_or_default(),
+    };
+    let opt = lore_notation::CheckOptions::default();
+    let checked = crate::notation::check(dir, &eff, &opt, &[], &rendered);
+    if !checked.new_symbols.is_empty() {
+        let _ = crate::notation::register(dir, &checked.new_symbols);
+    }
+    done.notation_warnings = checked.blocking;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    paper::write_atomic(&path, &rendered).map_err(|e| e.to_string())?;
+
+    // Mark the chapter as "placed" in book/outline.json when present.
+    if let Ok(Some(mut outline)) = pc_core::book_outline::load(dir) {
+        if let Some(ch) = outline.chapters.iter_mut().find(|c| c.id == chapter_id) {
+            ch.status = pc_core::book_outline::STATUS_PLACED.into();
+            let _ = pc_core::book_outline::save(dir, &outline);
+        }
+    }
+
+    done.sections.push((chapter_id.to_string(), pc_core::text::strip_latex(&target.title)));
     Ok(done)
 }
 
@@ -449,5 +619,114 @@ mod tests {
         assert!(why.iter().any(|w| w.contains("預留文字")), "{why:?}");
         assert!(why.iter().any(|w| w.contains("還沒有標題")), "{why:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn book_chapter_place_writes_chapter_preserves_floats_passes_notation_and_marks_placed() {
+        use pc_core::book_outline::{self, BookOutline, STATUS_PLACED};
+        use pc_core::draft::session::DraftScope;
+        use pc_core::draft::skeleton::{self as sk, plan::DocProfile, Block, Para, Section, Skeleton};
+
+        let root = std::env::temp_dir().join(format!("pc-topaper-bookch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let (book_dir, outline) = book_outline::create_publish_book(
+            &root,
+            BookOutline {
+                title: "Foundations of Synthetic Signals".into(),
+                premise: "A rigorous guide to synthetic signal analysis.".into(),
+                key_value: "Unify signal filtering and error bounds".into(),
+                audience: "Researchers".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(outline.chapters[0].id, "ch01");
+
+        // Pre-seed ch01 with an existing figure that must be preserved on place.
+        let ch01_path = book_dir.join("chapters/ch01.tex");
+        std::fs::write(
+            &ch01_path,
+            "\\chapter{Introduction and Motivation}\\label{chap:ch01}\n\nOld placeholder prose.\n\n\\begin{figure}\n\\caption{Overview.}\n\\label{fig:overview}\n\\end{figure}\n",
+        )
+        .unwrap();
+
+        // Build a scoped chapter session in draft/chapters/ch01/ with a skeleton.
+        let scope_dir = DraftScope::Chapter("ch01".into()).dir(&book_dir);
+        let mut sess = Session::default();
+        let mut skel = Skeleton::default();
+        skel.sections = vec![Section {
+            id: "s1".into(),
+            title: "Problem Formulation".into(),
+            role: "introduction".into(),
+            blocks: vec![Block {
+                id: "b1".into(),
+                title: "動機".into(),
+                purpose: "Set up problem".into(),
+                of: None,
+                paras: vec![Para {
+                    id: "p1".into(),
+                    say: "Introduce problem and preview Chapter 2".into(),
+                    text: "As shown in Fig.~\\ref{fig:overview} and detailed in Chapter~\\ref{chap:ch02}, the bound holds for α ≤ 1.".into(),
+                    state: sk::State::Text,
+                    ..Default::default()
+                }],
+            }],
+        }];
+        sess.skeleton = Some(skel);
+        sess.save_in(&scope_dir).unwrap();
+
+        let profile = DocProfile::BookChapter {
+            book_title: outline.title.clone(),
+            book_premise: outline.premise.clone(),
+            chapter_id: "ch01".into(),
+            chapter_title: outline.chapters[0].title.clone(),
+            chapter_goal: outline.chapters[0].goal.clone(),
+            prior_chapters: vec![],
+            target_file: "chapters/ch01.tex".into(),
+        };
+
+        let placed = place_with_profile(&book_dir, &scope_dir, None, &Venue::default(), &sess, None, &profile).unwrap();
+        assert_eq!(placed.sections.len(), 1);
+        assert_eq!(placed.sections[0].0, "ch01");
+        assert_eq!(placed.replaced, ["Introduction and Motivation"]);
+        assert!(placed.notation_warnings.is_empty(), "{:?}", placed.notation_warnings);
+
+        let written = std::fs::read_to_string(&ch01_path).unwrap();
+        assert!(written.starts_with("\\chapter{Introduction and Motivation}\\label{chap:ch01}"), "{written}");
+        assert!(written.contains("\\section{Problem Formulation}"), "{written}");
+        assert!(written.contains("Fig.~\\ref{fig:overview}"), "{written}");
+        assert!(written.contains("Chapter~\\ref{chap:ch02}"), "{written}");
+        assert!(written.contains("\\label{fig:overview}"), "existing figure preserved: {written}");
+        assert!(!written.contains("Old placeholder prose"), "{written}");
+        assert!(!written.contains('≤'), "unicode math escaped via prose_to_latex: {written}");
+
+        // Status updated to "placed" in book/outline.json.
+        let updated = book_outline::load(&book_dir).unwrap().unwrap();
+        assert_eq!(updated.chapters[0].status, STATUS_PLACED);
+        assert_eq!(updated.chapters[1].status, book_outline::STATUS_OUTLINE);
+
+        // Full-book lore-notation check passes cleanly.
+        let files: Vec<(String, String)> = pc_core::open::source_files(&book_dir)
+            .into_iter()
+            .map(|p| {
+                let rel = p.strip_prefix(&book_dir).unwrap().to_string_lossy().replace('\\', "/");
+                (rel, std::fs::read_to_string(&p).unwrap())
+            })
+            .collect();
+        let issues = lore_notation::check_document(
+            lore_notation::Document::from_files(&files),
+            &lore_notation::Notation::default(),
+            &lore_notation::CheckOptions::default(),
+        )
+        .issues;
+        assert!(
+            !issues.iter().any(|i| i.code.starts_with("ref_") || i.code.starts_with("label_") || i.code.starts_with("hardcoded_")),
+            "unexpected notation issues: {:?}",
+            issues.iter().map(|i| (&i.code, &i.message)).collect::<Vec<_>>()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

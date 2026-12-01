@@ -622,13 +622,62 @@ pub struct GroupState {
     pub budget: usize,
 }
 
+/// Where a draft session lives inside a paper or publish-book folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DraftScope {
+    /// Whole research paper: `<app_dir>/draft/`.
+    #[default]
+    Paper,
+    /// Single chapter of a publish book: `<app_dir>/draft/chapters/<cid>/`.
+    Chapter(String),
+}
+
+impl DraftScope {
+    /// Parse an optional `?chapter=<cid>` query value, validating `cid` is safe ASCII
+    /// alphanumeric / `-` / `_` (never path traversal).
+    pub fn from_chapter(cid: Option<&str>) -> Result<Self, String> {
+        match cid.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(DraftScope::Paper),
+            Some(c) if crate::book_outline::valid_chapter_id(c) => Ok(DraftScope::Chapter(c.to_string())),
+            Some(_) => Err("不合法的章節代碼".into()),
+        }
+    }
+
+    pub fn chapter_id(&self) -> Option<&str> {
+        match self {
+            DraftScope::Paper => None,
+            DraftScope::Chapter(cid) => Some(cid.as_str()),
+        }
+    }
+
+    /// Directory holding `session.json`, `meta.json`, `transcript.jsonl`, `records/`, `archive/`.
+    pub fn dir(&self, paper: &Path) -> PathBuf {
+        match self {
+            DraftScope::Paper => draft_dir(paper),
+            DraftScope::Chapter(cid) => draft_dir(paper).join("chapters").join(cid),
+        }
+    }
+}
+
 pub fn draft_dir(paper: &Path) -> PathBuf {
     crate::paper::app_dir(paper).join(DRAFT_DIR)
 }
 
+/// Read the lightweight `meta.json` phase in `dir` without loading `session.json`.
+pub fn read_phase_in(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(META_FILE)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("phase")?.as_str().map(String::from)
+}
+
 impl Session {
     pub fn load(paper: &Path) -> Result<Session, String> {
-        Session::load_file(&draft_dir(paper).join(SESSION_FILE))
+        Session::load_in(&draft_dir(paper))
+    }
+
+    /// Load a session from a specific draft directory (paper or chapter scope).
+    pub fn load_in(dir: &Path) -> Result<Session, String> {
+        Session::load_file(&dir.join(SESSION_FILE))
     }
 
     /// A session file anywhere (an archived one); missing = a new session.
@@ -644,8 +693,12 @@ impl Session {
     /// Also writes a tiny `draft/meta.json` (`{"phase": "..."}`) so home-screen listing
     /// avoids deserializing multi-MB `session.json`.
     pub fn save(&self, paper: &Path) -> Result<(), String> {
-        let dir = draft_dir(paper);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        self.save_in(&draft_dir(paper))
+    }
+
+    /// Save a session into a specific draft directory (paper or chapter scope).
+    pub fn save_in(&self, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let tmp = dir.join(".session.json.tmp");
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, json + "\n").map_err(|e| e.to_string())?;
@@ -991,16 +1044,21 @@ pub struct RewindGone {
 
 /// A new, empty `draft/archive/<UTC time stamp>/` folder.
 pub fn new_archive(paper: &Path) -> Result<PathBuf, String> {
-    let base = draft_dir(paper).join(ARCHIVE_DIR);
+    new_archive_in(&draft_dir(paper))
+}
+
+/// A new, empty `<draft_dir>/archive/<UTC time stamp>/` folder.
+pub fn new_archive_in(dir: &Path) -> Result<PathBuf, String> {
+    let base = dir.join(ARCHIVE_DIR);
     let stamp = stamp(std::time::SystemTime::now());
-    let mut dir = base.join(&stamp);
+    let mut out = base.join(&stamp);
     let mut k = 2;
-    while dir.exists() {
-        dir = base.join(format!("{stamp}-{k}"));
+    while out.exists() {
+        out = base.join(format!("{stamp}-{k}"));
         k += 1;
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir)
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// `20261109-153012` (UTC) for a moment.
@@ -1023,13 +1081,18 @@ pub fn stamp(t: std::time::SystemTime) -> String {
 /// 重新開始: move everything in `draft/` (session, transcript, records)
 /// into a new archive folder; the next load starts a fresh session.
 pub fn restart(paper: &Path) -> Result<PathBuf, String> {
-    let dir = draft_dir(paper);
-    let to = new_archive(paper)?;
-    for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
-        if e.file_name() == ARCHIVE_DIR {
+    restart_in(&draft_dir(paper))
+}
+
+/// Scope-aware restart inside `dir` (preserves `archive/` and `chapters/`).
+pub fn restart_in(dir: &Path) -> Result<PathBuf, String> {
+    let to = new_archive_in(dir)?;
+    for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let name = e.file_name();
+        if name == ARCHIVE_DIR || name == "chapters" {
             continue;
         }
-        std::fs::rename(e.path(), to.join(e.file_name())).map_err(|e| e.to_string())?;
+        std::fs::rename(e.path(), to.join(name)).map_err(|e| e.to_string())?;
     }
     Ok(to)
 }
@@ -1037,9 +1100,14 @@ pub fn restart(paper: &Path) -> Result<PathBuf, String> {
 /// A copy of the session and the transcript in a new archive folder (before a rewind, a
 /// change to the skeleton's source such as 改用骨架 or 重排骨架). Returns the folder.
 pub fn snapshot(paper: &Path) -> Result<PathBuf, String> {
-    let snap = new_archive(paper)?;
+    snapshot_in(&draft_dir(paper))
+}
+
+/// Scope-aware snapshot inside `dir`.
+pub fn snapshot_in(dir: &Path) -> Result<PathBuf, String> {
+    let snap = new_archive_in(dir)?;
     for f in [SESSION_FILE, TRANSCRIPT_FILE] {
-        let from = draft_dir(paper).join(f);
+        let from = dir.join(f);
         if from.is_file() {
             std::fs::copy(&from, snap.join(f)).map_err(|e| e.to_string())?;
         }
@@ -1051,38 +1119,58 @@ pub fn snapshot(paper: &Path) -> Result<PathBuf, String> {
 /// archive folder first, then the session is rewound and the transcript
 /// keeps only the conversation that is still there.
 pub fn rewind(paper: &Path, to: Phase) -> Result<Session, String> {
-    let mut sess = Session::load(paper)?;
-    snapshot(paper)?;
+    rewind_in(&draft_dir(paper), to)
+}
+
+/// Scope-aware rewind inside `dir`.
+pub fn rewind_in(dir: &Path, to: Phase) -> Result<Session, String> {
+    let mut sess = Session::load_in(dir)?;
+    snapshot_in(dir)?;
     let gone = sess.rewind(to);
     if gone.all_turns || !gone.groups.is_empty() {
-        let kept: Vec<Turn> = if gone.all_turns { vec![] } else { read_turns(paper).into_iter().filter(|t| !gone.groups.contains(&t.group)).collect() };
+        let kept: Vec<Turn> = if gone.all_turns { vec![] } else { read_turns_in(dir).into_iter().filter(|t| !gone.groups.contains(&t.group)).collect() };
         let mut text = String::new();
         for t in &kept {
             text += &serde_json::to_string(t).map_err(|e| e.to_string())?;
             text.push('\n');
         }
-        let path = draft_dir(paper).join(TRANSCRIPT_FILE);
+        let path = dir.join(TRANSCRIPT_FILE);
         if path.exists() {
             std::fs::write(&path, text).map_err(|e| e.to_string())?;
         }
     }
-    sess.save(paper)?;
+    sess.save_in(dir)?;
     Ok(sess)
 }
 
 /// Append one turn to the transcript; its number is the line count + 1.
 pub fn append_turn(paper: &Path, group: &str, who: Who, text: &str, options: Vec<String>) -> Result<Turn, String> {
-    append_turn_by(paper, group, who, text, options, "")
+    append_turn_by_in(&draft_dir(paper), group, who, text, options, "")
+}
+
+/// Scope-aware [`append_turn`].
+pub fn append_turn_in(dir: &Path, group: &str, who: Who, text: &str, options: Vec<String>) -> Result<Turn, String> {
+    append_turn_by_in(dir, group, who, text, options, "")
 }
 
 /// [`append_turn`] noting the engine that wrote it.
 pub fn append_turn_by(paper: &Path, group: &str, who: Who, text: &str, options: Vec<String>, engine: &str) -> Result<Turn, String> {
-    append_turn_with(paper, Turn { n: 0, group: group.into(), who, text: text.into(), options, engine: engine.into(), about: String::new(), picked: vec![], cands: None })
+    append_turn_by_in(&draft_dir(paper), group, who, text, options, engine)
+}
+
+/// Scope-aware [`append_turn_by`].
+pub fn append_turn_by_in(dir: &Path, group: &str, who: Who, text: &str, options: Vec<String>, engine: &str) -> Result<Turn, String> {
+    append_turn_with_in(dir, Turn { n: 0, group: group.into(), who, text: text.into(), options, engine: engine.into(), about: String::new(), picked: vec![], cands: None })
 }
 
 /// Take turn `n` out of the interview (a question back moves to 深度討論, never an answer).
 pub fn remove_turn(paper: &Path, n: usize) -> Result<(), String> {
-    let mut turns = read_turns(paper);
+    remove_turn_in(&draft_dir(paper), n)
+}
+
+/// Scope-aware [`remove_turn`].
+pub fn remove_turn_in(dir: &Path, n: usize) -> Result<(), String> {
+    let mut turns = read_turns_in(dir);
     let before = turns.len();
     turns.retain(|t| t.n != n);
     if turns.len() == before {
@@ -1093,18 +1181,22 @@ pub fn remove_turn(paper: &Path, n: usize) -> Result<(), String> {
         text += &serde_json::to_string(t).map_err(|e| e.to_string())?;
         text.push('\n');
     }
-    let path = draft_dir(paper).join(TRANSCRIPT_FILE);
-    let tmp = draft_dir(paper).join(".transcript.jsonl.tmp");
+    let path = dir.join(TRANSCRIPT_FILE);
+    let tmp = dir.join(".transcript.jsonl.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 /// Append `t` (its number is given here).
-pub fn append_turn_with(paper: &Path, mut t: Turn) -> Result<Turn, String> {
-    let dir = draft_dir(paper);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+pub fn append_turn_with(paper: &Path, t: Turn) -> Result<Turn, String> {
+    append_turn_with_in(&draft_dir(paper), t)
+}
+
+/// Scope-aware [`append_turn_with`].
+pub fn append_turn_with_in(dir: &Path, mut t: Turn) -> Result<Turn, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     // after the max, not the count: a rewind may have dropped turns in between
-    t.n = read_turns(paper).iter().map(|t| t.n).max().unwrap_or(0) + 1;
+    t.n = read_turns_in(dir).iter().map(|t| t.n).max().unwrap_or(0) + 1;
     let mut line = serde_json::to_string(&t).map_err(|e| e.to_string())?;
     line.push('\n');
     use std::io::Write;
@@ -1119,7 +1211,12 @@ pub fn append_turn_with(paper: &Path, mut t: Turn) -> Result<Turn, String> {
 
 /// Every turn so far (unreadable lines are skipped, never fatal).
 pub fn read_turns(paper: &Path) -> Vec<Turn> {
-    std::fs::read_to_string(draft_dir(paper).join(TRANSCRIPT_FILE))
+    read_turns_in(&draft_dir(paper))
+}
+
+/// Scope-aware [`read_turns`].
+pub fn read_turns_in(dir: &Path) -> Vec<Turn> {
+    std::fs::read_to_string(dir.join(TRANSCRIPT_FILE))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -1128,7 +1225,12 @@ pub fn read_turns(paper: &Path) -> Vec<Turn> {
 
 /// Store an uploaded record under `records/`, with a safe, unique name.
 pub fn save_record(paper: &Path, name: &str, data: &[u8]) -> Result<RecordFile, String> {
-    let dir = draft_dir(paper).join(RECORDS_DIR);
+    save_record_in(&draft_dir(paper), name, data)
+}
+
+/// Scope-aware [`save_record`].
+pub fn save_record_in(draft_root: &Path, name: &str, data: &[u8]) -> Result<RecordFile, String> {
+    let dir = draft_root.join(RECORDS_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let clean: String = Path::new(name)
         .file_name()
@@ -1155,9 +1257,14 @@ pub fn save_record(paper: &Path, name: &str, data: &[u8]) -> Result<RecordFile, 
 
 /// The text of every record, each under its file name (for the prompt).
 pub fn records_text(paper: &Path, files: &[RecordFile], max_chars: usize) -> String {
+    records_text_in(&draft_dir(paper), files, max_chars)
+}
+
+/// Scope-aware [`records_text`].
+pub fn records_text_in(draft_root: &Path, files: &[RecordFile], max_chars: usize) -> String {
     let mut out = String::new();
     for f in files {
-        let Ok(bytes) = std::fs::read(draft_dir(paper).join(RECORDS_DIR).join(&f.file)) else { continue };
+        let Ok(bytes) = std::fs::read(draft_root.join(RECORDS_DIR).join(&f.file)) else { continue };
         let text = String::from_utf8_lossy(&bytes);
         out += &format!("=== {} ===\n{}\n\n", f.file, text.trim());
     }
@@ -1470,5 +1577,38 @@ max_turns_per_group = 2
         assert_eq!(s.engines.keys().map(String::as_str).collect::<Vec<_>>(), ["plan", "record"]);
         let json = serde_json::to_string(&Session::default()).unwrap();
         assert!(!json.contains("engines"), "nothing written until a step has run");
+    }
+
+    #[test]
+    fn draft_scope_isolates_chapters_from_each_other_and_paper_session() {
+        let p = tmp("scope");
+        assert!(DraftScope::from_chapter(Some("../bad")).is_err());
+        assert!(DraftScope::from_chapter(Some("ch/01")).is_err());
+        let s_paper = DraftScope::from_chapter(None).unwrap();
+        let s_ch1 = DraftScope::from_chapter(Some("ch01")).unwrap();
+        let s_ch2 = DraftScope::from_chapter(Some("ch02")).unwrap();
+
+        let mut sess_p = Session { phase: Phase::Topic, record_summary: "paper".into(), ..Default::default() };
+        let mut sess_1 = Session { phase: Phase::Outline, record_summary: "chapter 1".into(), ..Default::default() };
+        let mut sess_2 = Session { phase: Phase::Draft, record_summary: "chapter 2".into(), ..Default::default() };
+        sess_p.hook.twist = "paper twist".into();
+        sess_1.hook.twist = "ch01 twist".into();
+        sess_2.hook.twist = "ch02 twist".into();
+
+        sess_p.save_in(&s_paper.dir(&p)).unwrap();
+        sess_1.save_in(&s_ch1.dir(&p)).unwrap();
+        sess_2.save_in(&s_ch2.dir(&p)).unwrap();
+
+        assert_eq!(Session::load(&p).unwrap().record_summary, "paper");
+        assert_eq!(Session::load_in(&s_ch1.dir(&p)).unwrap().record_summary, "chapter 1");
+        assert_eq!(Session::load_in(&s_ch2.dir(&p)).unwrap().record_summary, "chapter 2");
+        assert_eq!(read_phase_in(&s_ch1.dir(&p)).as_deref(), Some("outline"));
+        assert_eq!(read_phase_in(&s_ch2.dir(&p)).as_deref(), Some("draft"));
+
+        // Restarting paper scope does NOT delete chapter drafts.
+        restart_in(&s_paper.dir(&p)).unwrap();
+        assert_eq!(Session::load(&p).unwrap().record_summary, "");
+        assert_eq!(Session::load_in(&s_ch1.dir(&p)).unwrap().record_summary, "chapter 1");
+        let _ = std::fs::remove_dir_all(&p);
     }
 }

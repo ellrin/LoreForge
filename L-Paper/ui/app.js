@@ -188,6 +188,7 @@ async function openPaper(name, { keepHome = false } = {}) {
   if (!same) $("#pageArea").scrollTop = 0;
   render(!same);
   refreshPaperVaultChip();
+  PCBookOutline.load(state.paper?.name);
   window.PCReview?.load(); // review.js: tracked changes and comments
   window.PCDocxSwitch?.render(); // LaTeX｜Word (docx/view.js)
   if (opened) {
@@ -389,19 +390,23 @@ function kvAdviceBar() {
 }
 
 // The paper's key value over the page: what every paragraph should serve.
-// Click to change it.
+// Click to change it. Study books hide it; publish books keep it editable and show the book outline toggle.
 function renderKeyValue() {
   const bar = $("#keyValue");
   bar.innerHTML = "";
   const adv = $("#kvAdvice");
   if (adv && (!state.paper || adv.paper !== state.paper.name)) { adv.replaceChildren(); adv.hidden = true; }
   if (adv) adv.paper = state.paper?.name;
-  // a book (寫書) has no key value
-  bar.hidden = !state.paper || state.paper.meta?.kind === "book";
-  if (bar.hidden) return;
+  const isPublishBook = state.paper?.meta?.kind === "book" && state.paper?.meta?.book_mode === "publish";
+  // a study book has no key value; a publish book keeps its key value / thesis editable
+  bar.hidden = !state.paper || (state.paper.meta?.kind === "book" && !isPublishBook);
+  if (bar.hidden) {
+    PCBookOutline.hide();
+    return;
+  }
   const kv = state.paper.meta?.key_value ?? "";
-  bar.append(el("span", "k", "KEY VALUE"));
-  const v = el("button", kv ? "v" : "v empty", kv || "尚未設定：點這裡填寫這篇論文通篇要強調的一件事");
+  bar.append(el("span", "k", isPublishBook ? "全書核心價值" : "KEY VALUE"));
+  const v = el("button", kv ? "v" : "v empty", kv || (isPublishBook ? "尚未設定：點這裡填寫全書要論證的核心價值" : "尚未設定：點這裡填寫這篇論文通篇要強調的一件事"));
   v.title = "點擊修改。生成段落與 R106 離題檢查都以它為準。";
   v.onclick = () => {
     const input = el("input", "kv-edit");
@@ -427,7 +432,236 @@ function renderKeyValue() {
     input.focus();
   };
   bar.append(v);
+  if (isPublishBook) {
+    const toggle = el("button", "btn small", PCBookOutline.isOpen() ? "收起全書大綱" : "全書大綱");
+    toggle.type = "button";
+    toggle.onclick = () => { PCBookOutline.toggle(); toggle.textContent = PCBookOutline.isOpen() ? "收起全書大綱" : "全書大綱"; };
+    bar.append(toggle);
+  }
 }
+
+// ── 全書大綱 drawer/panel for Mode B (`publish`) books ───────────────────────
+const PCBookOutline = (() => {
+  const STATUS_LABEL = { outline: "大綱", drafting: "起草中", placed: "已寫入" };
+  let S = { name: null, data: null, open: true, editing: false, draft: null, busy: false };
+
+  function host() {
+    let box = $("#bookOutlinePanel");
+    if (!box) {
+      box = el("section", "book-outline-panel");
+      box.id = "bookOutlinePanel";
+      box.hidden = true;
+      const anchor = $("#kvAdvice") || $("#keyValue");
+      if (anchor) anchor.after(box);
+      else $("#paper")?.before(box);
+    }
+    return box;
+  }
+
+  function hide() {
+    const box = $("#bookOutlinePanel");
+    if (box) box.hidden = true;
+  }
+
+  async function load(name) {
+    if (!name || state.paper?.name !== name || state.paper?.meta?.book_mode !== "publish") {
+      S.name = null; S.data = null; S.editing = false; S.draft = null;
+      hide();
+      return;
+    }
+    const switched = S.name !== name;
+    S.name = name;
+    if (switched) { S.open = true; S.editing = false; S.draft = null; }
+    try {
+      const res = await api(`/api/papers/${encodeURIComponent(name)}/book/outline`);
+      if (state.paper?.name !== name) return;
+      S.data = res;
+      render();
+    } catch {
+      hide();
+    }
+  }
+
+  async function refresh() {
+    if (state.paper?.name && state.paper?.meta?.book_mode === "publish") {
+      await load(state.paper.name);
+    }
+  }
+
+  function startEdit() {
+    const o = S.data?.outline;
+    if (!o) return;
+    S.editing = true;
+    S.draft = {
+      title: o.title ?? "",
+      premise: o.premise ?? "",
+      key_value: o.key_value ?? "",
+      audience: o.audience ?? "",
+      cross_claims: [...(o.cross_claims ?? [])],
+      chapters: (o.chapters ?? []).map((c) => ({ ...c })),
+    };
+    render();
+  }
+
+  async function saveEdit() {
+    if (!S.name || !S.draft || S.busy) return;
+    if (!S.draft.title.trim()) { LoreShell.toast("請填寫書名", { err: true }); return; }
+    if (!S.draft.chapters.length) { LoreShell.toast("至少要有一章", { err: true }); return; }
+    S.busy = true;
+    render();
+    try {
+      const res = await api(`/api/papers/${encodeURIComponent(S.name)}/book/outline`, S.draft, "PUT");
+      S.data = res;
+      S.editing = false;
+      S.draft = null;
+      LoreShell.toast("已儲存全書大綱並同步章節檔");
+      await openPaper(S.name);
+    } catch (e) {
+      LoreShell.toast(e.message, { err: true, ms: 6000 });
+    } finally {
+      S.busy = false;
+      render();
+    }
+  }
+
+  function jumpToChapter(file) {
+    const idx = sections().findIndex((s) => s.file === file);
+    if (idx >= 0) {
+      const node = document.querySelector(`#paper .sec-block[data-s="${idx}"]`);
+      node?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function render() {
+    const box = host();
+    const isPub = state.paper?.name === S.name && state.paper?.meta?.book_mode === "publish" && S.data?.outline;
+    if (!isPub || !S.open) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.replaceChildren();
+    const o = S.data.outline;
+    const progMap = new Map((S.data.chapters_progress ?? []).map((p) => [p.id, p]));
+
+    const hd = el("div", "bko-head");
+    hd.append(el("h3", "", "全書大綱"), el("span", "bko-mode-pill", "對外發表書籍"), el("span", "count", `${o.chapters.length} 章`));
+    const spacer = el("span"); spacer.style.flex = "1";
+    hd.append(spacer);
+    if (!S.editing) {
+      const editBtn = el("button", "btn small", "編輯大綱");
+      editBtn.type = "button";
+      editBtn.onclick = startEdit;
+      hd.append(editBtn);
+    } else {
+      const cancelBtn = el("button", "btn small", "取消");
+      cancelBtn.type = "button";
+      cancelBtn.disabled = S.busy;
+      cancelBtn.onclick = () => { S.editing = false; S.draft = null; render(); };
+      const saveBtn = el("button", "btn primary small", S.busy ? "儲存中…" : "儲存大綱");
+      saveBtn.type = "button";
+      saveBtn.disabled = S.busy;
+      saveBtn.onclick = saveEdit;
+      hd.append(cancelBtn, saveBtn);
+    }
+    box.append(hd);
+
+    if (S.editing && S.draft) {
+      const form = el("div", "bko-edit-form");
+      const mkInput = (label, value, placeholder, onInput, multi = false) => {
+        const l = el("label", "", label);
+        const f = el(multi ? "textarea" : "input", "set-input");
+        f.value = value;
+        f.placeholder = placeholder;
+        f.oninput = (e) => onInput(e.target.value);
+        l.append(f);
+        return l;
+      };
+      form.append(
+        mkInput("書名", S.draft.title, "書名", (v) => (S.draft.title = v)),
+        mkInput("全書核心價值", S.draft.key_value, "Key Value", (v) => (S.draft.key_value = v)),
+        mkInput("全書主旨（Premise）", S.draft.premise, "全書論述主軸", (v) => (S.draft.premise = v), true),
+        mkInput("目標讀者", S.draft.audience, "目標讀者", (v) => (S.draft.audience = v)),
+      );
+      const list = el("div", "bks-ch-list");
+      const swap = (i, j) => {
+        if (j < 0 || j >= S.draft.chapters.length) return;
+        [S.draft.chapters[i], S.draft.chapters[j]] = [S.draft.chapters[j], S.draft.chapters[i]];
+        render();
+      };
+      S.draft.chapters.forEach((ch, idx) => {
+        const rowEl = el("div", "bks-ch-row");
+        rowEl.append(el("span", "bks-ch-num", `Ch ${idx + 1}`));
+        const fields = el("div", "bks-ch-fields");
+        const ti = el("input", "set-input"); ti.value = ch.title ?? ""; ti.placeholder = `第 ${idx + 1} 章標題`; ti.oninput = (e) => (ch.title = e.target.value);
+        const gi = el("input", "set-input"); gi.value = ch.goal ?? ""; gi.placeholder = "本章目標"; gi.oninput = (e) => (ch.goal = e.target.value);
+        fields.append(ti, gi);
+        const acts = el("div", "bks-ch-acts");
+        const up = el("button", "btn small", "↑"); up.type = "button"; up.disabled = idx === 0; up.onclick = () => swap(idx, idx - 1);
+        const dn = el("button", "btn small", "↓"); dn.type = "button"; dn.disabled = idx === S.draft.chapters.length - 1; dn.onclick = () => swap(idx, idx + 1);
+        const rm = el("button", "btn small", "×"); rm.type = "button"; rm.onclick = () => { S.draft.chapters.splice(idx, 1); render(); };
+        acts.append(up, dn, rm);
+        rowEl.append(fields, acts);
+        list.append(rowEl);
+      });
+      const addCh = el("button", "btn small", "＋ 新增章節");
+      addCh.type = "button";
+      addCh.onclick = () => {
+        const n = S.draft.chapters.length + 1;
+        S.draft.chapters.push({ id: `ch${String(n).padStart(2, "0")}`, title: "", file: "", goal: "", status: "outline" });
+        render();
+      };
+      form.append(list, addCh);
+      box.append(form);
+      return;
+    }
+
+    if (o.premise || o.audience || (o.cross_claims?.length ?? 0) > 0) {
+      const meta = el("div", "bko-meta");
+      if (o.premise) { const p = el("div"); p.append(el("b", "", "主旨："), o.premise); meta.append(p); }
+      if (o.audience) { const p = el("div"); p.append(el("b", "", "讀者："), o.audience); meta.append(p); }
+      if (o.cross_claims?.length) { const p = el("div"); p.append(el("b", "", "跨章主張："), o.cross_claims.join("；")); meta.append(p); }
+      box.append(meta);
+    }
+
+    const list = el("div", "bko-chapters");
+    o.chapters.forEach((ch, idx) => {
+      const p = progMap.get(ch.id);
+      const st = p?.status ?? ch.status ?? "outline";
+      const rowEl = el("div", "bko-ch");
+      const info = el("div", "bko-ch-info");
+      const top = el("div", "bko-ch-top");
+      const titleBtn = el("button", "bko-ch-title", `第 ${idx + 1} 章：${ch.title}`);
+      titleBtn.type = "button";
+      titleBtn.title = `捲動到 ${ch.file}`;
+      titleBtn.onclick = () => jumpToChapter(ch.file);
+      let badgeText = STATUS_LABEL[st] ?? st;
+      if (st === "drafting" && p?.total_paras > 0) badgeText += `（${p.written_paras}/${p.total_paras} 段）`;
+      top.append(titleBtn, el("span", `bko-status ${st}`, badgeText));
+      info.append(top);
+      if (ch.goal) info.append(el("div", "bko-ch-goal", ch.goal));
+
+      const acts = el("div", "bko-ch-actions");
+      const draftBtn = el("button", "btn primary small", "像論文一樣起草本章");
+      draftBtn.type = "button";
+      draftBtn.onclick = () => PCDraft.open({ chapter: ch.id, chapterTitle: ch.title, chapterIndex: idx + 1 });
+      acts.append(draftBtn);
+
+      rowEl.append(info, acts);
+      list.append(rowEl);
+    });
+    box.append(list);
+  }
+
+  return {
+    load,
+    refresh,
+    hide,
+    isOpen: () => S.open,
+    toggle: () => { S.open = !S.open; render(); },
+  };
+})();
+window.PCBookOutline = PCBookOutline;
 
 // ── 待補 on the page ──────────────────────────────────
 // How many pending results the paper marks (\pending…{P1}); a click goes to
