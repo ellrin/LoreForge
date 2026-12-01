@@ -1188,3 +1188,60 @@ async fn selection_routes_are_mounted() {
     let html = String::from_utf8_lossy(&html);
     assert!(html.find("selection.js").is_some_and(|i| html.find("shell.js").is_some_and(|j| j < i)), "selection.js after shell.js");
 }
+
+#[tokio::test]
+async fn multi_window_bridge_reports_capability_and_routes_requests() {
+    type OpenCalls = Arc<Mutex<Vec<(Option<String>, Option<u32>)>>>;
+    struct MockOpener {
+        calls: OpenCalls,
+    }
+    impl lr_server::WindowOpener for MockOpener {
+        fn open(&self, sha: Option<&str>, page: Option<u32>) -> Result<(), String> {
+            self.calls.lock().unwrap().push((sha.map(str::to_string), page));
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let shared = lr_server::state(config(&root, &dead_url(), None), root.join("ws"), lr_server::repo_dir().join("web"), true);
+    let app = lr_server::router(shared.clone());
+    let sha = "ab".repeat(32);
+
+    // Without a WindowOpener: info reports multi_window = false, and open returns native = false.
+    let (st, v, _) = call(&app, "GET", "/api/info", None, None).await;
+    assert_eq!((st, v["multi_window"].as_bool()), (StatusCode::OK, Some(false)));
+    let (st, v, _) = call(&app, "POST", "/api/windows/open", Some(json!({ "sha": sha, "page": 5 })), None).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({ "native": false, "opened": false })));
+    let (st, _, _) = call(&app, "POST", "/api/windows/open", Some(json!({ "sha": "not-a-sha" })), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // With a mock WindowOpener installed: info reports multi_window = true.
+    let calls: OpenCalls = Arc::default();
+    *shared.windows.lock().unwrap() = Some(Arc::new(MockOpener { calls: calls.clone() }));
+    let (st, v, _) = call(&app, "GET", "/api/info", None, None).await;
+    assert_eq!((st, v["multi_window"].as_bool()), (StatusCode::OK, Some(true)));
+
+    // Open a paper at page 5.
+    let (st, v, _) = call(&app, "POST", "/api/windows/open", Some(json!({ "sha": sha, "page": 5 })), None).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({ "native": true, "opened": true })));
+
+    // Open library home (sha = None, page = None).
+    let (st, v, _) = call(&app, "POST", "/api/windows/open", Some(json!({})), None).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({ "native": true, "opened": true })));
+
+    // page: 0 is normalized to None.
+    let (st, v, _) = call(&app, "POST", "/api/windows/open", Some(json!({ "sha": sha, "page": 0 })), None).await;
+    assert_eq!((st, v), (StatusCode::OK, json!({ "native": true, "opened": true })));
+
+    // Invalid sha returns 400 and does not invoke the opener.
+    let (st, _, _) = call(&app, "POST", "/api/windows/open", Some(json!({ "sha": "../bad", "page": 2 })), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded, vec![
+        (Some(sha.clone()), Some(5)),
+        (None, None),
+        (Some(sha), None),
+    ]);
+}

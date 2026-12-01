@@ -50,6 +50,7 @@
 //! | GET | /api/dirty | every paper whose notes changed since their last export (not the close path: the shell and the page ask about the open paper only, via `…/export`) |
 //! | POST | /api/print | `{sha}` → `{native}`: the desktop app opens its print dialog |
 //! | POST | /api/print/ready?id= | print.html is rendered (desktop: show the dialog) |
+//! | POST | /api/windows/open | `{sha?, page?}` → `{native, opened}`: open a paper (or library home) in a new reader window (desktop) |
 
 pub mod echo;
 pub mod kb;
@@ -93,6 +94,12 @@ pub trait Saver: Send + Sync {
     fn choose(&self, dir: &std::path::Path, name: &str) -> Result<Option<PathBuf>, String>;
 }
 
+/// The desktop app's multi-window bridge: open a paper (or the library home when
+/// `sha` is `None`) in a new reader window, or focus the window already showing it.
+pub trait WindowOpener: Send + Sync {
+    fn open(&self, sha: Option<&str>, page: Option<u32>) -> Result<(), String>;
+}
+
 pub struct AppState {
     pub config: Config,
     /// The library, or why it cannot be used (e.g. inside a git work tree).
@@ -118,6 +125,7 @@ pub struct AppState {
     pub runs: Mutex<HashMap<String, reading::RunStatus>>,
     pub printer: Mutex<Option<Arc<dyn Printer>>>,
     pub saver: Mutex<Option<Arc<dyn Saver>>>,
+    pub windows: Mutex<Option<Arc<dyn WindowOpener>>>,
     /// Tests and the isolated example: never start other apps.
     pub isolated: bool,
     /// Where cards are written (lore-cards): L-Brain's API, else its folder.
@@ -224,6 +232,7 @@ pub fn state(config: Config, workspace: PathBuf, web: PathBuf, isolated: bool) -
         runs: Mutex::new(HashMap::new()),
         printer: Mutex::new(None),
         saver: Mutex::new(None),
+        windows: Mutex::new(None),
         isolated,
     })
 }
@@ -281,6 +290,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/dirty", get(dirty))
         .route("/api/print", post(print))
         .route("/api/print/ready", post(print_ready))
+        .route("/api/windows/open", post(open_window))
 }
 
 /// The shared shell (commons/ui icons.js, base.css, shell.js) through lore-shell.
@@ -447,6 +457,7 @@ async fn info(State(s): State<Shared>) -> R {
         "local_engine": s.llm.has_local(),
         "desktop": s.printer.lock().unwrap().is_some(),
         "save_dialog": s.saver.lock().unwrap().is_some(),
+        "multi_window": s.windows.lock().unwrap().is_some(),
         "colors": lr_core::papers::COLORS,
     })))
 }
@@ -1085,6 +1096,29 @@ async fn print_ready(State(s): State<Shared>, Query(q): Query<ReadyQ>) -> R {
         None => return Ok(Json(json!({ "native": false }))),
     }
     Ok(Json(json!({ "native": true })))
+}
+
+// ── windows ──────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct OpenWindowBody {
+    sha: Option<String>,
+    page: Option<u32>,
+}
+
+/// Desktop: open a paper (or library home when `sha` is `None`) in a new reader window,
+/// or focus the window already showing it. Browser: `{native: false, opened: false}`.
+async fn open_window(State(s): State<Shared>, Json(b): Json<OpenWindowBody>) -> R {
+    if let Some(ref sha) = b.sha {
+        sha_ok(sha)?;
+    }
+    let page = b.page.filter(|p| *p > 0);
+    let opener = s.windows.lock().unwrap().clone();
+    let Some(opener) = opener else {
+        return Ok(Json(json!({ "native": false, "opened": false })));
+    };
+    opener.open(b.sha.as_deref(), page).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e })))?;
+    Ok(Json(json!({ "native": true, "opened": true })))
 }
 
 #[cfg(test)]

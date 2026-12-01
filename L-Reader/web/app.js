@@ -7,6 +7,7 @@
 // page's own PDF (sha) and its page number in that PDF.
 
 import * as pdfjsLib from "./vendor/pdfjs/pdf.min.mjs";
+import { wantsNewWindow, isNewWindowShortcut, requestNewWindow } from "./multiwindow.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
 const FONTS = new URL("./vendor/pdfjs/standard_fonts/", import.meta.url).href;
@@ -267,7 +268,12 @@ function renderHome() {
   $("#recentBlock").hidden = !recent.length;
   $("#recentList").replaceChildren(...recent.map((p) => {
     const frame = h("div", { class: "frame" });
-    const card = h("button", { class: "paper-card", title: where(p), onclick: () => go(p.sha256, 1) }, frame,
+    const card = h("button", {
+      class: "paper-card",
+      title: `${where(p)}（⌘+點擊在新視窗開啟）`,
+      onclick: (ev) => (wantsNewWindow(ev) ? openInNewWindow(p.sha256) : go(p.sha256, 1)),
+      onauxclick: (ev) => { if (ev.button === 1) { ev.preventDefault(); openInNewWindow(p.sha256); } },
+    }, frame,
       h("span", { class: "name" }, p.title), h("span", { class: "when" }, at[p.sha256] ? shortDate(at[p.sha256]) : ""));
     thumbWhenVisible(frame, p.sha256);
     return card;
@@ -291,8 +297,18 @@ function renderLibrary() {
   const rows = list.map((p) => {
     const meta = [byline(p), `${p.pages} 頁`, p.added_at.slice(0, 10), p.doi ? `doi:${p.doi}` : "", p.derived_from ? "編輯版" : "", p.present ? "" : "不在這台電腦"].filter(Boolean).join(" · ");
     return h("div", { class: `lib-row${p.present ? "" : " missing"}` },
-      h("button", { class: "lib-open", title: where(p), onclick: () => p.present ? go(p.sha256, 1) : missingToast() },
+      h("button", {
+        class: "lib-open",
+        title: where(p),
+        onclick: (ev) => {
+          if (!p.present) { missingToast(); return; }
+          if (wantsNewWindow(ev)) openInNewWindow(p.sha256);
+          else go(p.sha256, 1);
+        },
+        onauxclick: (ev) => { if (p.present && ev.button === 1) { ev.preventDefault(); openInNewWindow(p.sha256); } },
+      },
         h("b", {}, p.title), h("span", { class: "meta" }, meta)),
+      p.present ? h("button", { class: "ico small newwin", "aria-label": "在新視窗開啟（⌘+點擊）", "data-icon": "external", onclick: () => openInNewWindow(p.sha256) }) : null,
       p.present ? h("button", { class: "ico small rename", "aria-label": "改標題", "data-icon": "pen", onclick: () => renameDialog(p) }) : null,
       p.present ? h("button", { class: "ico small mine", "aria-label": "我的論文", "aria-pressed": p.mine ? "true" : "false", "data-icon": "star", onclick: (ev) => toggleMine(p, ev.currentTarget) }) : null);
   });
@@ -395,6 +411,22 @@ async function go(sha, page = 1) {
   u.search = sha ? `?paper=${sha}&page=${page}` : "";
   history.pushState(null, "", u);
   route();
+}
+
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+
+async function openInNewWindow(sha = null, page = null) {
+  try {
+    await requestNewWindow({
+      sha,
+      page,
+      nativeAvailable: S.info?.multi_window ?? null,
+      post: (path, body) => api(path, { body }),
+      openFallback: (url) => window.open(url, "_blank", "noopener"),
+    });
+  } catch (e) {
+    fail(e);
+  }
 }
 
 async function importFiles(files) {
@@ -2951,6 +2983,7 @@ function mountShell() {
       recent: recentPapers,
       actions: [
         { icon: "upload", label: "加入 PDF…", run: () => $("#openFile").click() },
+        { icon: "external", label: "新增視窗", kbd: "⌘N", run: () => openInNewWindow(null) },
         { icon: "layers", label: "合併 PDF…", run: () => mergeDialog().catch(fail) },
         { icon: "pen", label: "改標題…", run: () => { if (S.paper) renameDialog(S.paper); } },
         "-",
@@ -2972,6 +3005,8 @@ function mountShell() {
     save: () => { if (S.sha && !S.arr && S.exp?.last?.exists) saveNotesLast(); else saveNotes(statusAnchor()); },
     general: generalTab,
     keys: [
+      { group: "視窗", label: "新增視窗", keys: "⌘N" },
+      { group: "視窗", label: "在新視窗開啟論文", keys: "⌘+點擊" },
       { group: "選取文字", label: "螢光（黃 · 綠 · 藍 · 粉紅）", keys: "1–4" },
       { group: "選取文字", label: "加註記", keys: "N" },
       { group: "選取文字", label: "複製", keys: "C" },
@@ -3086,6 +3121,7 @@ function wire() {
     if (!e.target.closest("#pop") && !e.target.closest(".mk[data-t]") && !e.target.closest("dialog")) hidePop();
   });
   document.addEventListener("keydown", (e) => {
+    if (!S.info?.multi_window && isNewWindowShortcut(e, IS_MAC)) { e.preventDefault(); openInNewWindow(null); return; }
     if (e.key === "Escape") { closeMenus(); hidePop(); hideSelBar(); if (!$("#find").hidden && !document.querySelector("dialog[open]")) closeFind(); }
     onSelKey(e);
   });

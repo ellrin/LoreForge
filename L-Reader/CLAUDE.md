@@ -69,19 +69,22 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   paragraph id), 一鍵加卡 (`POST …/nouns/card`: `lr-card` summary from a web search + the search's pages as
   sources, then `POST /api/nodes`; `save: false` = the add-card dialog's 起草摘要), 懂了 (`reading.json`), and `chat_context` (title, section, paragraph, chip
   + its definition here, the author's KB states) for Ask Claude.
-  `Printer` / `Saver` traits = the desktop print / save-panel bridges.
+  `Printer` / `Saver` / `WindowOpener` traits = the desktop print / save-panel / multi-window (`POST /api/windows/open`, `/api/info` `multi_window`) bridges.
   Selected text to L-Echo: `lore_shell::selection::router(Selections::new("lr"))` (isolated = L-Echo never reached) and `/selection.js`; the page's `echoGather` sends `{doc: sha, source: title, text, context: pageWindow(…) ±1,200 characters, scope: 第 n 頁[：section], readonly: true}` from the last selection the bar resolved, 右鍵 → 交給 L-Echo = `LoreSelection.send()`, every rewrite is refused (「這份文件不能修改」); `web/tests/selection.test.js` (node) tests `pageWindow`. L-Echo's 加入知識庫 for such a selection comes back as `POST /api/lore/card {title, doc: sha, scope: 第 n 頁… | page, context}` (`reading::echo_card`): the page from the scope, ±350 characters around the term from the page text, then the same `noun_card` (unknown paper 404, no page 400); `echoPayload`'s scope wording is therefore read by the server.
   `notes.rs` = 輸出筆記 (`../docs/reading-notes.md`): one `lore_know::formats::reading::ReadingNote` per paper from annotations, quotes, the questions of chat.json (`kind` ask / explain / none; long answers condensed by task `lr-notes`, `{condense: false}` = the draft that opens at once) and a last 待釐清 section; merged over the kept note (`merge_counted`); saved to L-Brain's category `lr.notes` (its `/api/hub/items` while it runs, else `reading::save` on its hub folder); `NoteStore` / `Condenser` are replaced in tests (`notes::install`). The page: 匯出 → 輸出筆記… (`exportNotes`).
   `echo.rs` = L-Reader through L-Echo (`lore_shell::focus`, `../docs/echo-focus.md`): `ReaderHost` offers 問問題 (typed), 翻譯, 解釋, 摘要 and 做註記 (a draft brief: the turn comes back only when he confirmed, and becomes an annotation on the selection's own rectangles from `state.anchor`, else the paragraph's box) for an open paper; a brief reads the selection, else the paragraph in `state`, else the page in view (paragraphs built from the text the page posted, no model), with `chat_system` / `TRANSLATE_SYSTEM` as the rules and the paper's last 20 turns for 問問題; a finished turn goes into `chat.json` under `write`. The page: `LoreShell.focus({doc, onTurn, area})` in `wire()` (the PDF's own page number, the paragraph only while on that page, pages = `clear`, the right panel = `room`). L-Reader has no question box of its own any more: 06 = 問答紀錄 (the record), the selection's A, 這段我卡住了 and a stuck point's menu hand over to L-Echo (`sendToEcho`, `handToEcho`). `wireTextSelection` = pdf.js's endOfContent handling (a drag over empty space does not select the whole page).
 - `apps/desktop` (`lorereader`): Tauri shell on 7890 (KB links point there); reuses an
-  lr-server already on 7890, else binds it (free port if taken). Registers `NativePrinter`:
-  print.html in a window, `WebviewWindow::print()` when `/api/print/ready` arrives.
+  lr-server already on 7890, else binds it (free port if taken). Registers `NativePrinter`
+  (`print-{id}` windows, `WebviewWindow::print()` on `/api/print/ready`), `NativeSaver`
+  (tauri-plugin-dialog), and `NativeWindowOpener`. Multi-window modules: `windows.rs`
+  (`WindowRegistry` deduplicates already-open/in-flight papers, reuses an idle Home window,
+  cascades new windows linearly, syncs native titles via `on_document_title_changed`, enables
+  macOS `tabbing_identifier`, handles Dock `Reopen`), `close_guard.rs` (per-window close check
+  for `⌘W` / red button and sequential multi-window check for `⌘Q`), and `menu.rs` (`新增視窗 ⌘N`
+  + custom `Quit L-Reader` — Dock Quit / logout still bypass the prompt).
   Registered as a PDF viewer (`fileAssociations`): `RunEvent::Opened` files go through
-  `POST /api/papers/import {path}` on whichever server it uses, then `/?paper=<sha>`.
-  `NativeSaver` (tauri-plugin-dialog). Close / ⌘Q: one prompt, for the paper in the window's
-  URL (`paper=<sha>`; `GET …/export` → `dirty`), the same 儲存 / 不儲存 / 取消 the page asks when
-  the author leaves a paper (no list across papers; `/api/dirty` stays for tests); the menu's Quit is our own item (the predefined one calls `terminate:`, which no
-  Tauri event can stop — Dock Quit / logout still bypass the prompt).
+  `POST /api/papers/import {path}` on whichever server it uses, then open in a reader window
+  (or focus the existing window without resetting its page).
 - `web/`: static HTML/CSS/JS, no build step; `app.js` is an ES module over pdf.js
   (`web/vendor/pdfjs`, 5.7.284, Apache-2.0; keep LICENSE + VERSION). `print.html` renders pages
   at ~216 dpi. The shared shell (`docs/shell.md`): `/icons.js`, `/base.css`, `/shell.js` are
