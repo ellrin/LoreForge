@@ -8,12 +8,14 @@
 //! | Route | |
 //! |---|---|
 //! | `GET /flow/`, `/flow/editor.js`, `/flow/editor.css`, `/flow/katex/*` | the editor (`commons/ui/flow/`, compiled in) |
-//! | `GET /flow/api/catalogue` | steps, layout templates, themes, line kinds, block colours |
+//! | `GET /flow/api/catalogue` | steps, layout templates, themes, line kinds, block colours, module summaries |
 //! | `POST /flow/api/notation` | `{doc}` → the registry entries (id, LaTeX, meaning) |
-//! | `POST /flow/api/preview` | `{spec, doc, width}` → `{svg, linear, blocks, nodes, lines, suggestions, problems, error}` |
+//! | `POST /flow/api/preview` | `{spec, doc, width}` → `{svg, linear, blocks, nodes, lines, suggestions, problems, warnings, quality, error}` |
 //! | `POST /flow/api/layouts` | `{spec, doc, width}` → `{layouts: [{id, name, private, svg}]}` (the figure in every template that fits) |
 //! | `POST /flow/api/discuss` | `{step, source, answers, doc}` → `{say, options, pick, question, rows?, engine}` |
-//! | `POST /flow/api/graph` | `{source, answers, doc}` → `{dsl, linear, vars_new, findings, engine}` |
+//! | `POST /flow/api/graph` | `{source, answers, doc, traits?, mode?, page?}` → `{dsl, linear, vars_new, findings, engine, warnings?, told?, quality?}` |
+//! | `POST /flow/api/draft` | `{description, doc?, page?, traits?}` → `{spec, svg, info, warnings, quality, told, provider}` |
+//! | `POST /flow/api/command` | `{spec, instruction, doc?}` → `{spec, applied, note, svg, info, warnings, quality, cannot?, unclear?}` |
 //! | `POST /flow/api/assist` | `{mode: adjust｜alternatives, spec, request, doc}` → `{spec, changes, note, question}` ｜ `{alternatives}` |
 //! | `POST /flow/api/svg` | `{spec, doc, tex}` → the figure as an SVG file (`tex`: print size in mm, each line with LaTeX maths marked `data-tex` for TeX glyphs — `LoreFlow.paperSvg`) |
 //!
@@ -21,25 +23,31 @@
 //! ([`Flow::with_notation`]). The author's own templates, themes, block colours,
 //! examples and habits live in `private/shared/flow/` (lore-home).
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
 
 use axum::Json;
 use axum::extract::Path;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use lore_llm::{LlmRequest, Message};
 use lore_notation::Notation;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::figure::{Catalogue, FlowSpec, PALETTE, linear, preview_svg, render};
+use crate::figure::{Catalogue, FlowSpec, PALETTE, PageSpec, linear, preview_svg, render};
+use crate::knowledge::Knowledge;
 use crate::llm::Llm;
 use crate::spec::{EdgeKind, Graph};
 use crate::text::NoMath;
 
 /// Resolves a document id to its notation registry (global + document).
 pub type NotationFn = dyn Fn(&str) -> Option<Notation> + Send + Sync;
+
+/// Resolves the author's figure knowledge (modules and worked examples from L-Brain).
+pub type KnowledgeFn = dyn Fn() -> Knowledge + Send + Sync;
 
 /// What the `/flow` routes need from the app.
 #[derive(Clone)]
@@ -51,15 +59,110 @@ pub struct Flow {
     pub dir: Option<PathBuf>,
     /// The app's own `flow/` folder (its templates, themes, drawings), read after the shared one.
     pub app_dir: Option<PathBuf>,
+    /// Additional flow folders (e.g., a sibling app's shared `flow/` dir), merged into `Catalogue`
+    /// and example lookup.
+    pub extra_dirs: Vec<PathBuf>,
+    /// Resolves L-Brain knowledge (modules & worked examples) for drafting routes.
+    pub knowledge: Option<Arc<KnowledgeFn>>,
+    /// Mtime + file-list fingerprint invalidated cache of the loaded [`Catalogue`].
+    cat_cache: Arc<RwLock<Option<(u64, Arc<Catalogue>)>>>,
+}
+
+fn new_cache() -> Arc<RwLock<Option<(u64, Arc<Catalogue>)>>> {
+    Arc::new(RwLock::new(None))
+}
+
+fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn hash_meta(mut h: u64, path: &FsPath) -> u64 {
+    if let Ok(m) = std::fs::metadata(path) {
+        h = fnv1a_bytes(h, b"1");
+        h = fnv1a_bytes(h, &m.len().to_le_bytes());
+        if let Ok(mt) = m.modified()
+            && let Ok(dur) = mt.duration_since(UNIX_EPOCH)
+        {
+            h = fnv1a_bytes(h, &dur.as_secs().to_le_bytes());
+            h = fnv1a_bytes(h, &dur.subsec_nanos().to_le_bytes());
+        }
+    } else {
+        h = fnv1a_bytes(h, b"0");
+    }
+    h
+}
+
+fn hash_dir_entries(mut h: u64, dir: &FsPath, recurse_once: bool) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return fnv1a_bytes(h, b"-");
+    };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    entries.sort();
+    h = fnv1a_bytes(h, &(entries.len() as u64).to_le_bytes());
+    for p in entries {
+        if let Some(name) = p.file_name() {
+            h = fnv1a_bytes(h, name.to_string_lossy().as_bytes());
+            h = fnv1a_bytes(h, b"\0");
+        }
+        if p.is_dir() && recurse_once {
+            h = hash_dir_entries(h, &p, false);
+        } else {
+            h = hash_meta(h, &p);
+        }
+    }
+    h
+}
+
+/// Fast metadata-only fingerprint over all flow directories (file names, counts, sizes, mtimes).
+fn dir_fingerprint(dirs: &[PathBuf]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    h = fnv1a_bytes(h, &(dirs.len() as u64).to_le_bytes());
+    for dir in dirs {
+        h = fnv1a_bytes(h, dir.to_string_lossy().as_bytes());
+        h = fnv1a_bytes(h, b"|");
+        if let Some(parent) = dir.parent() {
+            h = hash_meta(h, &parent.join("fonts.toml"));
+        }
+        h = hash_meta(h, &dir.join("palette.json"));
+        for sub in ["layouts", "templates", "themes", "timelines", "examples"] {
+            h = fnv1a_bytes(h, sub.as_bytes());
+            h = hash_dir_entries(h, &dir.join(sub), false);
+        }
+        h = fnv1a_bytes(h, b"modules");
+        h = hash_dir_entries(h, &dir.join("modules"), true);
+    }
+    h
 }
 
 impl Flow {
     pub fn new(home: lore_home::Home) -> Flow {
-        Flow { home: Some(home), llm: None, notation: None, dir: None, app_dir: None }
+        Flow {
+            home: Some(home),
+            llm: None,
+            notation: None,
+            dir: None,
+            app_dir: None,
+            extra_dirs: Vec::new(),
+            knowledge: None,
+            cat_cache: new_cache(),
+        }
     }
     /// No private folder (tests, demos).
     pub fn bare() -> Flow {
-        Flow { home: None, llm: None, notation: None, dir: None, app_dir: None }
+        Flow {
+            home: None,
+            llm: None,
+            notation: None,
+            dir: None,
+            app_dir: None,
+            extra_dirs: Vec::new(),
+            knowledge: None,
+            cat_cache: new_cache(),
+        }
     }
     pub fn with_llm(mut self, llm: Arc<dyn Llm>) -> Flow {
         self.llm = Some(llm);
@@ -71,10 +174,24 @@ impl Flow {
     }
     pub fn with_dir(mut self, dir: PathBuf) -> Flow {
         self.dir = Some(dir);
+        self.cat_cache = new_cache();
         self
     }
     pub fn with_app_dir(mut self, dir: PathBuf) -> Flow {
         self.app_dir = Some(dir);
+        self.cat_cache = new_cache();
+        self
+    }
+    /// Add an extra flow directory whose `modules/`, `themes/`, `layouts/`, `timelines/`,
+    /// and `examples/` are merged into [`Catalogue`] and example lookup.
+    pub fn with_extra_dir(mut self, dir: PathBuf) -> Self {
+        self.extra_dirs.push(dir);
+        self.cat_cache = new_cache();
+        self
+    }
+    /// Supply L-Brain [`Knowledge`] (modules & `sc.flowspecs` examples) to `/flow/api/graph` and `/flow/api/draft`.
+    pub fn with_knowledge(mut self, f: Arc<dyn Fn() -> Knowledge + Send + Sync>) -> Self {
+        self.knowledge = Some(f);
         self
     }
 
@@ -82,20 +199,69 @@ impl Flow {
     pub fn private_dir(&self) -> Option<PathBuf> {
         self.dir.clone().or_else(|| self.home.as_ref().and_then(|h| h.shared_dir()).map(|d| d.join("flow")))
     }
+    /// All flow directories in merge order: private shared dir, extra dirs, then app dir.
+    pub fn flow_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self.private_dir().into_iter().collect();
+        dirs.extend(self.extra_dirs.iter().cloned());
+        if let Some(a) = &self.app_dir {
+            dirs.push(a.clone());
+        }
+        dirs
+    }
+    /// Cached `Arc<Catalogue>`, automatically invalidated whenever any file under the configured
+    /// flow directories is added, removed, or modified.
+    pub fn catalogue_arc(&self) -> Arc<Catalogue> {
+        let dirs = self.flow_dirs();
+        let fp = dir_fingerprint(&dirs);
+        if let Ok(guard) = self.cat_cache.read()
+            && let Some((cached_fp, arc)) = guard.as_ref()
+            && *cached_fp == fp
+        {
+            return Arc::clone(arc);
+        }
+        let cat = Arc::new(Catalogue::load_all(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>()));
+        if let Ok(mut guard) = self.cat_cache.write() {
+            *guard = Some((fp, Arc::clone(&cat)));
+        }
+        cat
+    }
     pub fn catalogue(&self) -> Catalogue {
-        let dirs: Vec<PathBuf> = self.private_dir().into_iter().chain(self.app_dir.clone()).collect();
-        Catalogue::load_all(&dirs.iter().map(|d| d.as_path()).collect::<Vec<_>>())
+        (*self.catalogue_arc()).clone()
+    }
+    /// The author's L-Brain knowledge, or empty when no provider is configured.
+    pub fn knowledge(&self) -> Knowledge {
+        self.knowledge.as_ref().map(|f| f()).unwrap_or_default()
     }
     pub fn preferences(&self) -> String {
         self.private_dir().and_then(|d| std::fs::read_to_string(d.join("assist.md")).ok()).unwrap_or_default()
+    }
+    fn example_files(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = Vec::new();
+        for dir in self.flow_dirs() {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join("examples"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "json"))
+                .collect();
+            found.sort();
+            for p in found {
+                if !v.contains(&p) {
+                    v.push(p);
+                }
+            }
+        }
+        v
     }
     /// The worked examples for a figure of this kind (`examples/*.json` = `{ "description",
     /// "dsl", "traits": {scale, emphasis, shape, parts} }`): those most alike in kind first
     /// ([`crate::traits::pick`]), at most four. An example without traits is alike to nothing.
     pub fn examples_like(&self, lib: &crate::Library, want: &crate::traits::Traits) -> Vec<(String, Graph)> {
-        let Some(dir) = self.private_dir() else { return vec![] };
-        let mut v: Vec<_> = std::fs::read_dir(dir.join("examples")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-        v.sort();
+        let v = self.example_files();
+        if v.is_empty() {
+            return vec![];
+        }
         let all: Vec<(crate::traits::Traits, (String, Graph))> = v
             .iter()
             .filter_map(|p| {
@@ -110,9 +276,10 @@ impl Flow {
 
     /// Worked examples for the graph task: `examples/*.json` = `{ "description", "dsl" }`.
     pub fn examples(&self, lib: &crate::Library) -> Vec<(String, Graph)> {
-        let Some(dir) = self.private_dir() else { return vec![] };
-        let mut v: Vec<_> = std::fs::read_dir(dir.join("examples")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-        v.sort();
+        let v = self.example_files();
+        if v.is_empty() {
+            return vec![];
+        }
         v.iter()
             .filter_map(|p| {
                 let j: Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
@@ -124,8 +291,10 @@ impl Flow {
     }
     /// Block colours: the author's `palette.json` (`[[name, fill, line], …]`) or the neutral list.
     pub fn palette(&self) -> Value {
-        if let Some(v) = self.private_dir().and_then(|d| std::fs::read_to_string(d.join("palette.json")).ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_array) {
-            return v;
+        for dir in self.private_dir().into_iter().chain(self.app_dir.clone()).chain(self.extra_dirs.iter().cloned()) {
+            if let Some(v) = std::fs::read_to_string(dir.join("palette.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_array) {
+                return v;
+            }
         }
         json!(PALETTE.iter().map(|(n, f, l)| json!([n, f, l])).collect::<Vec<_>>())
     }
@@ -192,10 +361,104 @@ pub fn bad(code: StatusCode, msg: impl Into<String>) -> Response {
 
 // ── answers ──────────────────────────────────────────────────────────
 
+/// Geometric quality summary for a drawn figure: structured `look::check` counts, frame faults,
+/// hugging stretches, human-readable findings, and `min_text_pt` when a page is set.
+pub fn quality_report(fig: &crate::Figure, g: &Graph, page: Option<&PageSpec>) -> Value {
+    let rep = crate::look::check(fig.objects());
+    let ff = crate::look::frame_faults(g, &fig.layout);
+    let hugging = crate::route::hugging(&fig.layout, &fig.routes);
+    let findings = crate::llm::looks(fig);
+    let issues = rep.over_text.len()
+        + rep.through_open.len()
+        + rep.words_cut.len()
+        + rep.loose_ends.len()
+        + rep.on_line.len()
+        + rep.behind_block.len()
+        + rep.over_module.len()
+        + rep.hidden_heads.len()
+        + ff.count()
+        + hugging;
+    let min_text_pt = page
+        .filter(|p| p.width_pt > 0.0)
+        .map(|p| crate::look::page_text(fig.objects(), &fig.layout, p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1))));
+    json!({
+        "clean": issues == 0,
+        "issues": issues,
+        "over_text": rep.over_text.len(),
+        "through_open": rep.through_open.len(),
+        "words_cut": rep.words_cut.len(),
+        "loose_ends": rep.loose_ends.len(),
+        "on_line": rep.on_line.len(),
+        "behind_block": rep.behind_block.len(),
+        "over_module": rep.over_module.len(),
+        "hidden_heads": rep.hidden_heads.len(),
+        "hugging": hugging,
+        "frame_faults": ff.count(),
+        "findings": findings,
+        "min_text_pt": min_text_pt,
+    })
+}
+
+fn quality_score(fig: &crate::Figure, g: &Graph) -> usize {
+    let rep = crate::look::check(fig.objects());
+    let ff = crate::look::frame_faults(g, &fig.layout);
+    let hug = crate::route::hugging(&fig.layout, &fig.routes);
+    rep.over_text.len()
+        + rep.through_open.len()
+        + rep.words_cut.len()
+        + rep.loose_ends.len()
+        + rep.on_line.len()
+        + rep.behind_block.len()
+        + rep.over_module.len()
+        + rep.hidden_heads.len()
+        + ff.count()
+        + hug
+}
+
+fn told_json(shown: &crate::llm::Shown) -> Value {
+    json!({
+        "modules": shown.modules.iter().map(|m| json!({
+            "kind": m.item.kind,
+            "style": m.item.style,
+            "title": m.item.title,
+            "score": m.score,
+            "why": m.why,
+        })).collect::<Vec<_>>(),
+        "examples": shown.examples.iter().map(|e| json!({
+            "id": e.item.id,
+            "title": e.item.title,
+            "score": e.score,
+            "why": e.why,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &crate::Figure) -> Value {
+    let (_, theme, _) = spec.prepare(cat, spec.frame_rect()).unwrap_or_else(|_| (g.clone(), cat.theme(&spec.theme), Default::default()));
+    let lines: Vec<Value> = g
+        .line_kinds()
+        .into_iter()
+        .map(|k| {
+            let e = theme.edge(k);
+            json!({ "id": k.as_str(), "label": k.label(), "color": e.color, "dash": e.dash, "width": e.width, "meaning": spec.lines.get(k.as_str()).map(|l| l.meaning.clone()).unwrap_or_default() })
+        })
+        .collect();
+    json!({
+        "linear": linear(g),
+        "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
+        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel })).collect::<Vec<_>>(),
+        "lines": lines,
+        "suggestions": spec.legend_suggestions(g),
+        "problems": spec.problems(g),
+        "size": [fig.layout.bounds.w, fig.layout.bounds.h],
+        "geom": geometry(fig, g2),
+    })
+}
+
 /// Everything the page shows about a spec: the drawing, the per-block list, the
-/// blocks / nodes / lines it has (for the colour and legend blocks), what is wrong.
+/// blocks / nodes / lines it has (for the colour and legend blocks), what is wrong, and quality.
 pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
-    let cat = flow.catalogue();
+    let cat = flow.catalogue_arc();
     if let Some(t) = &spec.timeline {
         // a timeline has no blocks, lines or legend: the drawing, and what its style cannot draw yet
         return match render(spec, &cat, None, &NoMath, spec.frame_rect(), 2) {
@@ -235,6 +498,7 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         "warnings": fig.built.warnings,
         "size": [fig.layout.bounds.w, fig.layout.bounds.h],
         "geom": geometry(&fig, &g2),
+        "quality": quality_report(&fig, &g2, spec.page.as_ref()),
     })
 }
 
@@ -283,7 +547,7 @@ fn geometry(fig: &crate::Figure, g: &Graph) -> Value {
 /// The figure drawn in every layout template that fits its block count; a timeline, in every
 /// style (the same shape: `id`, `name`, `private`, `svg`, and `cannot` for a style).
 pub fn layouts(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
-    let cat = flow.catalogue();
+    let cat = flow.catalogue_arc();
     if let Some(t) = &spec.timeline {
         let out: Vec<Value> = cat
             .timelines
@@ -341,6 +605,39 @@ struct DiscussBody {
     /// examples shown to the model are those most alike in kind.
     #[serde(default)]
     traits: crate::traits::Traits,
+    /// Optional drafting mode for `/flow/api/graph` (`"text"` uses `propose_text_with`; default
+    /// keeps the JSON graph schema with `Knowledge` injected via `propose_with`).
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    page: Option<PageSpec>,
+}
+
+/// Request body for `POST /flow/api/draft`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct DraftRequest {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub page: Option<PageSpec>,
+    #[serde(default)]
+    pub traits: crate::traits::Traits,
+    #[serde(default)]
+    pub width: Option<f64>,
+}
+
+/// Request body for `POST /flow/api/command`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CommandRequest {
+    pub spec: Value,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub width: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -364,8 +661,54 @@ fn spec_of(v: Value) -> Result<FlowSpec, Response> {
     FlowSpec::from_value(v).map_err(|e| bad(StatusCode::BAD_REQUEST, e))
 }
 
-fn catalogue_json(flow: &Flow) -> Value {
-    let cat = flow.catalogue();
+fn modules_summary(cat: &Catalogue) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for (kind, desc) in crate::spec::MODULES {
+        let mut tags: Vec<String> = Vec::new();
+        if let Some(styles) = cat.library.templates.get(kind) {
+            for t in styles.values() {
+                for tag in &t.tags {
+                    if !tag.trim().is_empty() && !tags.contains(tag) {
+                        tags.push(tag.clone());
+                    }
+                }
+            }
+        }
+        out.push(json!({
+            "kind": kind,
+            "level": "builtin",
+            "description": desc,
+            "tags": tags,
+            "builtin": true,
+        }));
+    }
+    for kind in cat.library.kinds() {
+        let styles = &cat.library.templates[&kind];
+        let primary = styles.get(crate::modules::DEFAULT_STYLE).or_else(|| styles.values().next());
+        let level = primary.map(|t| if t.level.trim().is_empty() { "module" } else { t.level.trim() }).unwrap_or("module");
+        let description = cat.library.description(&kind);
+        let mut tags: Vec<String> = Vec::new();
+        for t in styles.values() {
+            for tag in &t.tags {
+                if !tag.trim().is_empty() && !tags.contains(tag) {
+                    tags.push(tag.clone());
+                }
+            }
+        }
+        out.push(json!({
+            "kind": kind,
+            "level": level,
+            "description": description,
+            "tags": tags,
+            "builtin": false,
+        }));
+    }
+    out
+}
+
+/// JSON payload for `GET /flow/api/catalogue`.
+pub fn catalogue_json(flow: &Flow) -> Value {
+    let cat = flow.catalogue_arc();
     let th = crate::theme::Theme::classic_bw();
     json!({
         "steps": crate::discuss::STEPS.iter().map(|s| json!({ "id": s.0, "title": s.1 })).collect::<Vec<_>>(),
@@ -373,18 +716,290 @@ fn catalogue_json(flow: &Flow) -> Value {
         "themes": cat.themes.iter().filter(|t| t.2.part.is_empty()).map(|t| json!({ "id": t.0, "name": t.1 })).collect::<Vec<_>>(),
         "lines": EdgeKind::ALL.iter().map(|k| { let e = th.edge(*k); json!({ "id": k.as_str(), "label": k.label(), "color": e.color, "dash": e.dash, "width": e.width }) }).collect::<Vec<_>>(),
         "palette": flow.palette(),
+        "modules": modules_summary(&cat),
         // the timeline styles (the neutral ones, then the author's), with what each cannot draw yet
         "timelines": cat.timelines.iter().map(|s| json!({ "id": s.id, "name": s.name, "note": s.note, "private": s.private, "cannot": s.cannot })).collect::<Vec<_>>(),
         "timeline_errors": cat.timeline_errors,
         "timeline_colors": cat.timeline_colors,
         "llm": flow.llm.is_some(),
+        "knowledge": flow.knowledge.is_some(),
     })
+}
+
+/// 1-click auto-draft: `propose_text_with` + `Flow`'s `Knowledge` (Top-K filtered) + `settle` +
+/// bounded geometric loop-correction (`look::check`, up to 2 passes keeping only strictly better score).
+pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode, String)> {
+    let desc = req.description.trim();
+    if desc.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "請提供圖的描述".into()));
+    }
+    let Some(llm) = flow.llm.clone() else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "這個 app 沒有接模型".into()));
+    };
+    let cat = flow.catalogue_arc();
+    let notation = flow.notation_of(&req.doc);
+    let k = flow.knowledge();
+    let examples = if req.traits == crate::traits::Traits::default() {
+        flow.examples(&cat.library)
+    } else {
+        flow.examples_like(&cat.library, &req.traits)
+    };
+    let page_fmt = req.page.as_ref().filter(|p| p.width_pt > 0.0).map(|p| crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1))));
+    let prompt = crate::llm::FlowPrompt {
+        description: desc,
+        image: None,
+        notation: notation.as_ref(),
+        library: &cat.library,
+        examples: &examples,
+        page: page_fmt,
+    };
+    let (proposal, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+
+    let mut best_spec = FlowSpec {
+        lore_flow: crate::figure::VERSION,
+        dsl: proposal.dsl.clone(),
+        page: req.page.clone(),
+        ..Default::default()
+    };
+    let (mut best_fig, mut best_g) = render(&best_spec, &cat, notation.as_ref(), &NoMath, best_spec.frame_rect(), 2)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let mut best_score = quality_score(&best_fig, &best_g);
+
+    // Apply structural settle rules; keep settled result when it renders cleanly without worsening score.
+    let (settled_g, mut settled_notes) = crate::settle::settle(&proposal.graph);
+    if !settled_notes.is_empty() {
+        let cand_spec = FlowSpec {
+            dsl: crate::dsl::to_dsl(&settled_g),
+            ..best_spec.clone()
+        };
+        if let Ok((cand_fig, cand_g)) = render(&cand_spec, &cat, notation.as_ref(), &NoMath, cand_spec.frame_rect(), 2) {
+            let cand_score = quality_score(&cand_fig, &cand_g);
+            if cand_score <= best_score {
+                best_spec = cand_spec;
+                best_fig = cand_fig;
+                best_g = cand_g;
+                best_score = cand_score;
+            } else {
+                settled_notes.clear();
+            }
+        } else {
+            settled_notes.clear();
+        }
+    }
+
+    // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
+    let mut passes = 0usize;
+    let kinds = cat.library.kinds();
+    for _ in 0..2 {
+        if best_score == 0 {
+            break;
+        }
+        let mut issues = crate::llm::looks(&best_fig);
+        let ff = crate::look::frame_faults(&best_g, &best_fig.layout);
+        for (a, b) in &ff.overlaps {
+            issues.push(format!("frame {a} overlaps frame {b}"));
+        }
+        for (a, b) in &ff.titles {
+            issues.push(format!("title of {a} clashes with {b}"));
+        }
+        for (n, f) in &ff.strays {
+            issues.push(format!("block {n} strays against frame {f}"));
+        }
+        if issues.is_empty() {
+            break;
+        }
+        let repair_sys = "You repair layout and routing faults in a lore-flow figure text. Reply with one JSON object {\"dsl\": \"<the full corrected figure text>\", \"vars_new\": []}. Keep every block and meaning the same; fix only pins (col=, lane=), labels, line sides (from=, to=), or kinds so the faults disappear.";
+        let repair_user = format!(
+            "Current figure text:\n```\n{}\n```\n\nGeometric check found these faults:\n- {}\n\nReturn the full corrected JSON object.",
+            best_spec.dsl.trim_end(),
+            issues.join("\n- ")
+        );
+        let repair_req = LlmRequest::chat(repair_sys.to_string(), vec![Message::user(repair_user)])
+            .json(crate::llm::text_schema())
+            .max_tokens(8000);
+        let Ok((val, _)) = llm.complete_json(crate::llm::TASK, repair_req).await else {
+            break;
+        };
+        let Ok(cand_dsl) = crate::llm::reply_text(&val) else {
+            break;
+        };
+        let Ok(cand_parsed) = crate::dsl::parse_with(&cand_dsl, &kinds) else {
+            break;
+        };
+        if cand_parsed.validate(&kinds).is_err() {
+            break;
+        }
+        let (cand_settled, _) = crate::settle::settle(&cand_parsed);
+        let cand_final_dsl = if cand_settled != cand_parsed { crate::dsl::to_dsl(&cand_settled) } else { cand_dsl };
+        let cand_spec = FlowSpec { dsl: cand_final_dsl, ..best_spec.clone() };
+        let Ok((cand_fig, cand_g)) = render(&cand_spec, &cat, notation.as_ref(), &NoMath, cand_spec.frame_rect(), 2) else {
+            break;
+        };
+        let cand_score = quality_score(&cand_fig, &cand_g);
+        if cand_score < best_score {
+            best_spec = cand_spec;
+            best_fig = cand_fig;
+            best_g = cand_g;
+            best_score = cand_score;
+            passes += 1;
+        } else {
+            break;
+        }
+    }
+
+    let width = req.width.unwrap_or(900.0).clamp(100.0, 4000.0);
+    let orig_g = best_spec.graph(&cat.library).unwrap_or_else(|_| best_g.clone());
+    let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);
+    info["settled"] = json!(settled_notes);
+    info["passes"] = json!(passes);
+
+    Ok(json!({
+        "spec": best_spec.to_value(),
+        "svg": preview_svg(&best_fig, width),
+        "info": info,
+        "warnings": best_fig.built.warnings,
+        "quality": quality_report(&best_fig, &best_g, best_spec.page.as_ref()),
+        "told": told_json(&shown),
+        "provider": proposal.provider,
+    }))
+}
+
+/// One-sentence adjustment via `say::say` (`flow-command`), applying closed-set `command::Command`s
+/// and re-rendering the preview.
+pub async fn apply_command(flow: &Flow, req: &CommandRequest) -> Result<Value, (StatusCode, String)> {
+    let instruction = req.instruction.trim();
+    if instruction.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "請輸入一句話調整指令".into()));
+    }
+    let Some(llm) = flow.llm.clone() else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "這個 app 沒有接模型".into()));
+    };
+    let mut spec = FlowSpec::from_value(req.spec.clone()).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let cat = flow.catalogue_arc();
+    let g = spec.graph(&cat.library).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let said = crate::say::say(llm.as_ref(), &g, instruction)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+
+    if !said.done.is_empty() {
+        spec.dsl = crate::dsl::to_dsl(&said.graph);
+    }
+
+    let clashes: Vec<Value> = said
+        .cannot
+        .iter()
+        .map(|c| json!({ "why": c.why, "who": c.who }))
+        .collect();
+
+    let mut note_parts: Vec<String> = Vec::new();
+    if !said.done.is_empty() {
+        note_parts.push(said.done.join("；"));
+    }
+    for c in &said.cannot {
+        if c.who.is_empty() {
+            note_parts.push(format!("無法套用：{}", c.why));
+        } else {
+            note_parts.push(format!("無法套用：{}（相關：{}）", c.why, c.who.join("、")));
+        }
+    }
+    if !said.unclear.trim().is_empty() {
+        note_parts.push(said.unclear.trim().to_string());
+    }
+    let note = note_parts.join("\n");
+
+    let notation = flow.notation_of(&req.doc);
+    let width = req.width.unwrap_or(900.0).clamp(100.0, 4000.0);
+    let (fig, g2) = render(&spec, &cat, notation.as_ref(), &NoMath, spec.frame_rect(), 2)
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let g_cur = spec.graph(&cat.library).unwrap_or_else(|_| g2.clone());
+    let info = render_info(&spec, &cat, &g_cur, &g2, &fig);
+
+    Ok(json!({
+        "spec": spec.to_value(),
+        "applied": said.done,
+        "commands": said.commands,
+        "cannot": clashes,
+        "unclear": said.unclear,
+        "note": note,
+        "provider": said.provider,
+        "retried": said.retried,
+        "svg": preview_svg(&fig, width),
+        "info": info,
+        "warnings": fig.built.warnings,
+        "quality": quality_report(&fig, &g2, spec.page.as_ref()),
+    }))
+}
+
+async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, String)> {
+    let Some(llm) = f.llm.clone() else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, "這個 app 沒有接模型".into()));
+    };
+    let n = f.notation_of(&b.doc);
+    let cat = f.catalogue_arc();
+    let k = f.knowledge();
+    let examples = if b.traits == crate::traits::Traits::default() { f.examples(&cat.library) } else { f.examples_like(&cat.library, &b.traits) };
+    let desc = crate::discuss::description(&b.source, &b.answers);
+    let page_fmt = b.page.as_ref().filter(|p| p.width_pt > 0.0).map(|p| crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1))));
+    let prompt = crate::llm::FlowPrompt {
+        description: &desc,
+        image: None,
+        notation: n.as_ref(),
+        library: &cat.library,
+        examples: &examples,
+        page: page_fmt,
+    };
+    if b.mode == "text" {
+        let (mut t, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
+            .await
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let empty = Notation { version: 1, entries: vec![], conventional: vec![], ignored: vec![] };
+        let not_rep = crate::notation::check_graph(&mut t.graph, n.as_ref().unwrap_or(&empty));
+        let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: t.dsl.clone(), page: b.page.clone(), ..Default::default() };
+        let quality = render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2)
+            .ok()
+            .map(|(fig, g2)| quality_report(&fig, &g2, spec.page.as_ref()));
+        Ok(json!({
+            "dsl": t.dsl,
+            "linear": linear(&t.graph),
+            "vars_new": t.graph.vars_new,
+            "findings": not_rep.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
+            "engine": t.provider,
+            "warnings": t.warnings,
+            "told": told_json(&shown),
+            "quality": quality,
+        }))
+    } else {
+        let (p, shown) = crate::llm::propose_with(llm.as_ref(), &prompt, &k)
+            .await
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: p.dsl.clone(), page: b.page.clone(), ..Default::default() };
+        let (warnings, quality) = match render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2) {
+            Ok((fig, g2)) => (fig.built.warnings.clone(), Some(quality_report(&fig, &g2, spec.page.as_ref()))),
+            Err(_) => (Vec::new(), None),
+        };
+        Ok(json!({
+            "dsl": p.dsl,
+            "linear": linear(&p.graph),
+            "vars_new": p.graph.vars_new,
+            "findings": p.notation.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
+            "engine": p.provider,
+            "warnings": warnings,
+            "told": told_json(&shown),
+            "quality": quality,
+        }))
+    }
 }
 
 /// `/flow/` (the editor and its files) and `/flow/api/*`.
 pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
     let f = Arc::new(flow);
-    let (f1, f2, f3, f4, f5, f6, f7, f8) = (f.clone(), f.clone(), f.clone(), f.clone(), f.clone(), f.clone(), f.clone(), f.clone());
+    let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
+        f.clone(), f.clone(), f.clone(), f.clone(), f.clone(),
+        f.clone(), f.clone(), f.clone(), f.clone(), f.clone(),
+    );
     axum::Router::new()
         .route("/flow", get(|| async { axum::response::Redirect::permanent("/flow/") }))
         .route("/flow/", get(|| async { file("index.html") }))
@@ -450,20 +1065,33 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
             post(move |Json(b): Json<DiscussBody>| {
                 let f = f6.clone();
                 async move {
-                    let Some(llm) = f.llm.clone() else { return bad(StatusCode::SERVICE_UNAVAILABLE, "這個 app 沒有接模型") };
-                    let n = f.notation_of(&b.doc);
-                    let cat = f.catalogue();
-                    let examples = if b.traits == crate::traits::Traits::default() { f.examples(&cat.library) } else { f.examples_like(&cat.library, &b.traits) };
-                    match crate::discuss::graph(llm.as_ref(), &b.source, &b.answers, n.as_ref(), &cat.library, &examples).await {
-                        Ok(p) => Json(json!({
-                            "dsl": p.dsl,
-                            "linear": linear(&p.graph),
-                            "vars_new": p.graph.vars_new,
-                            "findings": p.notation.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
-                            "engine": p.provider,
-                        }))
-                        .into_response(),
-                        Err(e) => bad(StatusCode::UNPROCESSABLE_ENTITY, e),
+                    match graph_answer(&f, &b).await {
+                        Ok(v) => Json(v).into_response(),
+                        Err((code, msg)) => bad(code, msg),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/flow/api/draft",
+            post(move |Json(b): Json<DraftRequest>| {
+                let f = f9.clone();
+                async move {
+                    match draft(&f, &b).await {
+                        Ok(v) => Json(v).into_response(),
+                        Err((code, msg)) => bad(code, msg),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/flow/api/command",
+            post(move |Json(b): Json<CommandRequest>| {
+                let f = f10.clone();
+                async move {
+                    match apply_command(&f, &b).await {
+                        Ok(v) => Json(v).into_response(),
+                        Err((code, msg)) => bad(code, msg),
                     }
                 }
             }),
@@ -475,7 +1103,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
                 async move {
                     let Some(llm) = f.llm.clone() else { return bad(StatusCode::SERVICE_UNAVAILABLE, "這個 app 沒有接模型") };
                     let spec = match spec_of(b.spec) { Ok(s) => s, Err(r) => return r };
-                    let cat = f.catalogue();
+                    let cat = f.catalogue_arc();
                     let r = if b.mode == "alternatives" {
                         let n = f.notation_of(&b.doc);
                         crate::assist::alternatives(llm.as_ref(), &cat, &spec, &b.request, &f.preferences(), n.as_ref(), 260.0).await
@@ -498,7 +1126,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
                 let f = f8.clone();
                 async move {
                     let spec = match spec_of(b.spec) { Ok(s) => s, Err(r) => return r };
-                    let cat = f.catalogue();
+                    let cat = f.catalogue_arc();
                     let n = f.notation_of(&b.doc);
                     let math: &dyn crate::MathSource = if b.tex { &crate::TexMath } else { &NoMath };
                     match render(&spec, &cat, n.as_ref(), math, spec.frame_rect(), 2) {
@@ -512,4 +1140,309 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
                 }
             }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::knowledge::{Example, ModuleNote, Var};
+    use std::sync::Mutex;
+
+    struct ScriptedLlm {
+        replies: Mutex<Vec<Value>>,
+        seen: Mutex<Vec<(String, LlmRequest)>>,
+    }
+
+    impl ScriptedLlm {
+        fn new(replies: Vec<Value>) -> Arc<Self> {
+            Arc::new(Self { replies: Mutex::new(replies), seen: Mutex::new(Vec::new()) })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Llm for ScriptedLlm {
+        async fn complete_json(&self, task: &str, req: LlmRequest) -> Result<(Value, String), String> {
+            self.seen.lock().unwrap().push((task.to_string(), req));
+            let mut r = self.replies.lock().unwrap();
+            if r.is_empty() {
+                Err("no more replies".into())
+            } else {
+                Ok((r.remove(0), "scripted".into()))
+            }
+        }
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().build().unwrap()
+    }
+
+    #[test]
+    fn catalogue_cache_hits_and_invalidates_on_new_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods = dir.path().join("modules/alpha");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(
+            mods.join("default.json"),
+            r#"{ "kind": "alpha", "description": "first custom block", "tags": ["seg", "分割"], "w": 50, "h": 30, "objects": [] }"#,
+        )
+        .unwrap();
+
+        let extra = tempfile::tempdir().unwrap();
+        let extra_mods = extra.path().join("modules/shared-block");
+        std::fs::create_dir_all(&extra_mods).unwrap();
+        std::fs::write(
+            extra_mods.join("default.json"),
+            r#"{ "kind": "shared-block", "level": "component", "description": "from extra dir", "tags": ["shared"], "w": 40, "h": 24, "objects": [] }"#,
+        )
+        .unwrap();
+        let extra_ex = extra.path().join("examples");
+        std::fs::create_dir_all(&extra_ex).unwrap();
+        std::fs::write(
+            extra_ex.join("ex1.json"),
+            r#"{ "description": "Extra example", "dsl": "fig ex\na: box \"A\"\n" }"#,
+        )
+        .unwrap();
+
+        let flow = Flow::bare().with_dir(dir.path().to_path_buf()).with_extra_dir(extra.path().to_path_buf());
+        let c1 = flow.catalogue_arc();
+        let c2 = flow.catalogue_arc();
+        assert!(Arc::ptr_eq(&c1, &c2), "second call must hit the in-memory Catalogue cache");
+        assert!(c1.library.kinds().contains(&"alpha".to_string()));
+        assert!(c1.library.kinds().contains(&"shared-block".to_string()));
+        assert_eq!(flow.examples(&c1.library).len(), 1);
+
+        // Catalogue JSON exposes lightweight modules summary list
+        let cat_v = catalogue_json(&flow);
+        let mods_list = cat_v["modules"].as_array().unwrap();
+        let alpha = mods_list.iter().find(|m| m["kind"] == "alpha").expect("alpha in modules");
+        assert_eq!(alpha["builtin"], false);
+        assert_eq!(alpha["level"], "module");
+        assert_eq!(alpha["description"], "first custom block");
+        assert_eq!(alpha["tags"], json!(["seg", "分割"]));
+        let shared = mods_list.iter().find(|m| m["kind"] == "shared-block").expect("shared-block");
+        assert_eq!(shared["level"], "component");
+        assert_eq!(shared["builtin"], false);
+        let builtin_box = mods_list.iter().find(|m| m["kind"] == "box").expect("builtin box");
+        assert_eq!(builtin_box["builtin"], true);
+        assert_eq!(builtin_box["level"], "builtin");
+
+        // Adding a new module file invalidates the cache immediately
+        let beta = dir.path().join("modules/beta");
+        std::fs::create_dir_all(&beta).unwrap();
+        std::fs::write(
+            beta.join("default.json"),
+            r#"{ "kind": "beta", "description": "added later", "w": 40, "h": 30, "objects": [] }"#,
+        )
+        .unwrap();
+        let c3 = flow.catalogue_arc();
+        assert!(!Arc::ptr_eq(&c1, &c3), "new module file must invalidate cached Catalogue");
+        assert!(c3.library.kinds().contains(&"beta".to_string()));
+    }
+
+    #[test]
+    fn preview_includes_quality_report_and_min_text_pt_with_page() {
+        let flow = Flow::bare();
+        let dsl = "fig p\npanel a \"a. Pipeline\"\n  x: image \"$x$\" col=0 lane=0\n  m: box \"Model\" col=1 lane=0\n  y: label \"Out\" col=2 lane=0\n  x -> m -> y\nend\n";
+        let spec_no_page = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() };
+        let v1 = preview(&flow, &spec_no_page, "", 600.0);
+        assert!(v1["svg"].as_str().unwrap().contains("<svg"));
+        assert!(v1["quality"].is_object());
+        assert!(v1["quality"]["issues"].is_u64());
+        assert!(v1["quality"]["findings"].is_array());
+        assert!(v1["quality"]["min_text_pt"].is_null());
+
+        let spec_with_page = FlowSpec {
+            lore_flow: 1,
+            dsl: dsl.into(),
+            page: Some(PageSpec { width_pt: 500.0, ratio: [3, 2], arrangement: String::new() }),
+            ..Default::default()
+        };
+        let v2 = preview(&flow, &spec_with_page, "", 600.0);
+        assert!(v2["quality"]["min_text_pt"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn draft_uses_knowledge_settle_and_bounded_loop_correction() {
+        let llm = ScriptedLlm::new(vec![json!({
+            "dsl": "fig seg\npanel a \"a. Pipeline\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  y: label \"Mask\" col=2 lane=0\n  x -> u -> y\nend\n",
+            "vars_new": []
+        })]);
+        let k = Knowledge {
+            modules: vec![ModuleNote {
+                kind: "unet".into(),
+                title: "3D segmentation U-Net".into(),
+                prompt: String::new(),
+                inputs: vec![Var { id: "x".into(), kind: "volume".into(), meaning: String::new() }],
+                outputs: vec![Var { id: "y".into(), kind: "mask".into(), meaning: String::new() }],
+                tags: vec!["segmentation".into()],
+                ..Default::default()
+            }],
+            examples: vec![Example {
+                id: "ex-seg".into(),
+                title: "My Seg".into(),
+                description: "CT volume to segmentation mask".into(),
+                dsl: "fig ex\nx: image \"$x$\"\nu: unet \"U\"\nx -> u\n".into(),
+                inputs: vec![Var { id: "x".into(), kind: "volume".into(), meaning: String::new() }],
+                outputs: vec![Var { id: "y".into(), kind: "mask".into(), meaning: String::new() }],
+                tags: vec!["segmentation".into()],
+            }],
+        };
+        let flow = Flow::bare()
+            .with_llm(llm.clone())
+            .with_knowledge(Arc::new(move || k.clone()));
+
+        let req = DraftRequest {
+            description: "A CT volume goes into a segmentation network and outputs a mask".into(),
+            doc: String::new(),
+            page: Some(PageSpec { width_pt: 500.0, ratio: [16, 9], arrangement: String::new() }),
+            traits: Default::default(),
+            width: Some(800.0),
+        };
+        let v = rt().block_on(draft(&flow, &req)).unwrap();
+        assert_eq!(v["provider"], "scripted");
+        assert!(v["svg"].as_str().unwrap().contains("<svg"));
+        assert!(v["spec"]["dsl"].as_str().unwrap().contains("u: unet"));
+        assert!(v["info"]["linear"].is_array());
+        assert!(v["warnings"].is_array());
+        assert!(v["quality"]["issues"].is_u64());
+        assert!(v["quality"]["min_text_pt"].as_f64().unwrap() > 0.0);
+        assert_eq!(v["told"]["modules"].as_array().unwrap().len(), 1);
+        assert_eq!(v["told"]["examples"].as_array().unwrap().len(), 1);
+        assert_eq!(v["told"]["modules"][0]["kind"], "unet");
+
+        // Bounded geometric loop-correction test: a saved block whose label spills past its box
+        // is repaired when a strictly better draft is returned.
+        let dir = tempfile::tempdir().unwrap();
+        let cap_dir = dir.path().join("modules/capped");
+        std::fs::create_dir_all(&cap_dir).unwrap();
+        std::fs::write(
+            cap_dir.join("x.json"),
+            r#"{ "kind": "capped", "style": "x", "description": "a tight block", "w": 40, "h": 20, "objects": [
+                { "id": 0, "name": "cap", "type": "shape", "frame": { "x": 0, "y": 0, "w": 508000, "h": 254000 }, "geom": { "prst": "rect" },
+                  "fill": { "kind": "solid", "color": "FFFFFF" }, "line": { "color": "000000", "width_pt": 1.0 },
+                  "text": { "insets": [0, 0, 0, 0], "anchor": "ctr", "wrap": true, "paras": [ { "align": "ctr", "runs": [ { "kind": "text", "text": "{{label}}", "look": { "font": "Arial", "size": 10, "color": "role:text" } } ] } ] } } ] }"#,
+        )
+        .unwrap();
+        // First reply spills; propose_text_with's polish gets same bad reply; then draft's bounded loop fixes it!
+        let bad_dsl = "fig f\nn: capped \"Supercalifragilisticexpialidocious\" style=x\n";
+        let good_dsl = "fig f\nn: capped \"Ok\" style=x\n";
+        let llm2 = ScriptedLlm::new(vec![
+            json!({ "dsl": bad_dsl, "vars_new": [] }),
+            json!({ "dsl": bad_dsl, "vars_new": [] }),
+            json!({ "dsl": good_dsl, "vars_new": [] }),
+        ]);
+        let flow2 = Flow::bare().with_dir(dir.path().to_path_buf()).with_llm(llm2);
+        let v2 = rt()
+            .block_on(draft(&flow2, &DraftRequest { description: "A tight capped block".into(), ..Default::default() }))
+            .unwrap();
+        assert!(v2["spec"]["dsl"].as_str().unwrap().contains("\"Ok\""), "{}", v2["spec"]["dsl"]);
+        assert_eq!(v2["quality"]["clean"], true);
+        assert_eq!(v2["info"]["passes"], 1);
+    }
+
+    #[test]
+    fn command_applies_closed_set_commands_and_reports_clashes() {
+        let dsl = "fig cmd\npanel a \"a. Flow\"\n  x: box \"A\" col=0 lane=0\n  y: box \"B\" col=1 lane=0\n  x -> y\nend\n";
+        let spec_v = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() }.to_value();
+
+        // Successful command: swap x and y
+        let llm = ScriptedLlm::new(vec![json!({
+            "commands": [{ "do": "swap", "a": "x", "b": "y" }],
+            "unclear": ""
+        })]);
+        let flow = Flow::bare().with_llm(llm);
+        let res = rt()
+            .block_on(apply_command(
+                &flow,
+                &CommandRequest {
+                    spec: spec_v.clone(),
+                    instruction: "把 x 和 y 對調".into(),
+                    doc: String::new(),
+                    width: Some(600.0),
+                },
+            ))
+            .unwrap();
+        assert_eq!(res["applied"].as_array().unwrap().len(), 1);
+        assert!(res["cannot"].as_array().unwrap().is_empty());
+        assert!(res["svg"].as_str().unwrap().contains("<svg"));
+        assert!(res["quality"].is_object());
+        assert!(!res["note"].as_str().unwrap().is_empty());
+
+        // Clash case: unknown block name triggers retry and surfaces helpful clash explanation
+        let llm_clash = ScriptedLlm::new(vec![
+            json!({ "commands": [{ "do": "swap", "a": "x", "b": "ghost" }], "unclear": "" }),
+            json!({ "commands": [{ "do": "swap", "a": "x", "b": "ghost" }], "unclear": "" }),
+        ]);
+        let flow_clash = Flow::bare().with_llm(llm_clash);
+        let res_clash = rt()
+            .block_on(apply_command(
+                &flow_clash,
+                &CommandRequest {
+                    spec: spec_v,
+                    instruction: "把 x 和 ghost 對調".into(),
+                    doc: String::new(),
+                    width: None,
+                },
+            ))
+            .unwrap();
+        assert!(res_clash["applied"].as_array().unwrap().is_empty());
+        assert_eq!(res_clash["cannot"].as_array().unwrap().len(), 1);
+        assert!(res_clash["note"].as_str().unwrap().contains("無法套用"), "{}", res_clash["note"]);
+        assert!(res_clash["svg"].as_str().unwrap().contains("<svg"));
+    }
+
+    #[test]
+    fn graph_endpoint_keeps_backwards_compat_and_adds_told_warnings_quality() {
+        let llm = ScriptedLlm::new(vec![
+            json!({
+                "fig": "seg",
+                "panels": [{ "id": "a", "title": "a. Seg" }],
+                "nodes": [
+                    { "id": "x", "module": "image", "label": "$x$", "panel": "a" },
+                    { "id": "u", "module": "unet", "label": "U-Net", "panel": "a" }
+                ],
+                "edges": [{ "from": "x", "to": "u", "kind": "data" }],
+                "vars_new": []
+            }),
+            json!({
+                "dsl": "fig seg\npanel a \"a. Seg\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  x -> u\nend\n",
+                "vars_new": []
+            }),
+        ]);
+        let k = Knowledge {
+            modules: vec![ModuleNote {
+                kind: "unet".into(),
+                title: "3D segmentation U-Net".into(),
+                tags: vec!["segmentation".into()],
+                ..Default::default()
+            }],
+            examples: vec![],
+        };
+        let flow = Flow::bare().with_llm(llm).with_knowledge(Arc::new(move || k.clone()));
+        let body = DiscussBody {
+            step: String::new(),
+            source: "A segmentation pipeline using a U-Net".into(),
+            answers: json!({ "start": "Segmentation" }),
+            doc: String::new(),
+            traits: Default::default(),
+            mode: String::new(),
+            page: None,
+        };
+        let v = rt().block_on(graph_answer(&flow, &body)).unwrap();
+        assert!(v["dsl"].as_str().unwrap().contains("unet"));
+        assert!(v["linear"].is_array());
+        assert!(v["vars_new"].is_array());
+        assert!(v["findings"].is_array());
+        assert_eq!(v["engine"], "scripted");
+        assert!(v["warnings"].is_array());
+        assert_eq!(v["told"]["modules"][0]["kind"], "unet");
+        assert!(v["quality"]["issues"].is_u64());
+
+        // Text mode also works and returns the same contract
+        let body_text = DiscussBody { mode: "text".into(), ..body };
+        let vt = rt().block_on(graph_answer(&flow, &body_text)).unwrap();
+        assert!(vt["dsl"].as_str().unwrap().contains("col=0 lane=0"));
+        assert_eq!(vt["engine"], "scripted");
+        assert!(vt["quality"]["issues"].is_u64());
+    }
 }

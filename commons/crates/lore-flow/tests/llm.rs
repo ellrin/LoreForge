@@ -162,3 +162,90 @@ fn model_ids_are_tidied() {
     let prop = rt().block_on(llm::propose(&mock, &p)).unwrap();
     assert_eq!(prop.graph.vars_new[0].latex, "\\theta_{seg}");
 }
+
+#[test]
+fn large_library_is_top_k_filtered_in_text_and_json_requests() {
+    use lore_flow::knowledge::{Example, Knowledge, ModuleNote, Var};
+
+    let mut lib = Library::default();
+    for i in 0..100 {
+        lib.add_json(&format!(
+            r#"{{ "kind": "noise-{i:03}", "description": "unrelated synthetic widget {i}", "tags": ["misc{i}"], "w": 40, "h": 30, "objects": [] }}"#
+        ))
+        .unwrap();
+    }
+    lib.add_json(
+        r#"{ "kind": "fuzzy-attn", "description": "multi-scale attention gate", "tags": ["attention", "注意力"], "names": ["Attention Gate"], "w": 50, "h": 40, "objects": [] }"#,
+    )
+    .unwrap();
+    lib.add_json(
+        r#"{ "kind": "seg-ladder", "description": "3D medical segmentation backbone", "tags": ["segmentation", "分割"], "w": 60, "h": 40, "objects": [] }"#,
+    )
+    .unwrap();
+    lib.add_json(
+        r#"{ "kind": "ex-only-block", "description": "custom block used only in a worked example", "w": 40, "h": 30, "objects": [] }"#,
+    )
+    .unwrap();
+
+    let k = Knowledge {
+        modules: vec![ModuleNote {
+            kind: "fuzzy-attn".into(),
+            title: "Attention gate module".into(),
+            prompt: String::new(), // empty prompt must still be picked!
+            tags: vec!["attention".into(), "注意力".into()],
+            ..Default::default()
+        }],
+        examples: vec![Example {
+            id: "ex1".into(),
+            title: "Seg Example".into(),
+            description: "CT volume segmentation with attention".into(),
+            dsl: "fig e\na: ex-only-block \"E\"\n".into(),
+            inputs: vec![Var { id: "x".into(), kind: "volume".into(), meaning: String::new() }],
+            outputs: vec![Var { id: "y".into(), kind: "mask".into(), meaning: String::new() }],
+            tags: vec!["segmentation".into()],
+        }],
+    };
+
+    let desc = "A CT volume passes through a segmentation network with attention to produce a mask";
+    let p = FlowPrompt { description: desc, image: None, notation: None, library: &lib, examples: &[], page: None };
+
+    // Text request: Top-K filtered, bounded prompt length, relevant & example kinds kept, unrelated noise excluded
+    let (treq, tshown) = llm::text_request_with(&p, &k);
+    assert_eq!(tshown.modules.len(), 1);
+    assert_eq!(tshown.modules[0].item.kind, "fuzzy-attn");
+    assert!(treq.system.contains("fuzzy-attn"), "tagged module must be included");
+    assert!(treq.system.contains("seg-ladder"), "relevant module must be included");
+    assert!(treq.system.contains("ex-only-block"), "kind used in selected example must be preserved");
+    assert!(!treq.system.contains("noise-050"), "unrelated custom kinds must be excluded");
+    assert!(!treq.system.contains("noise-099"), "unrelated custom kinds must be excluded");
+
+    // JSON request & schema: Top-K filtered too
+    let (jreq, _) = llm::request_with(&p, &k);
+    assert!(jreq.system.contains("fuzzy-attn"));
+    assert!(jreq.system.contains("seg-ladder"));
+    assert!(jreq.system.contains("ex-only-block"));
+    assert!(!jreq.system.contains("noise-050"));
+    let schema = jreq.json_schema.as_ref().unwrap();
+    let mods = schema["properties"]["nodes"]["items"]["properties"]["module"]["enum"].as_array().unwrap();
+    assert!(mods.contains(&json!("fuzzy-attn")));
+    assert!(mods.contains(&json!("seg-ladder")));
+    assert!(mods.contains(&json!("ex-only-block")));
+    assert!(!mods.contains(&json!("noise-050")));
+    assert!(mods.len() <= lore_flow::spec::MODULES.len() + llm::DEFAULT_MAX_CUSTOM_KINDS);
+
+    // Chinese query matches Chinese tags in large library
+    let p_zh = FlowPrompt {
+        description: "輸入醫學影像經過注意力模組完成分割任務",
+        image: None,
+        notation: None,
+        library: &lib,
+        examples: &[],
+        page: None,
+    };
+    let (zreq, zshown) = llm::text_request_with(&p_zh, &k);
+    assert_eq!(zshown.modules.len(), 1);
+    assert_eq!(zshown.modules[0].item.kind, "fuzzy-attn");
+    assert!(zreq.system.contains("fuzzy-attn"));
+    assert!(zreq.system.contains("seg-ladder"));
+    assert!(!zreq.system.contains("noise-050"));
+}

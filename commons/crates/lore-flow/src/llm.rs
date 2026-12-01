@@ -144,7 +144,7 @@ pub fn schema_with(lib: &Library) -> Value {
     })
 }
 
-fn system_with(p: &FlowPrompt, k: &Knowledge, shown: &Shown) -> String {
+fn system_with(p: &FlowPrompt, lib: &Library, k: &Knowledge, shown: &Shown) -> String {
     let with_styles = !k.modules.is_empty() || !k.examples.is_empty();
     let mut s = String::from(
         "You turn the description of a figure from a machine-learning paper into a data-flow graph. \
@@ -155,8 +155,8 @@ Every thing the description names is one node: {id, module, role?, label, var?, 
 - id: short, lower-case letters, digits and _ (unique).\n\
 - module: one of the kinds below, nothing else.\n",
     );
-    for (k, d) in module_list(p.library) {
-        let st = kind_styles(p.library, &k);
+    for (k, d) in module_list(lib) {
+        let st = kind_styles(lib, &k);
         if with_styles && st.len() > 1 {
             let mut names: Vec<&str> = st.iter().take(8).map(|x| x.as_str()).collect();
             if st.len() > 8 {
@@ -226,6 +226,8 @@ const MAX_DSL: usize = 2500;
 const MAX_EXAMPLES: usize = 4;
 const MAX_NOTES: usize = 12;
 const MAX_MADE: usize = 3;
+/// Default cap on custom saved module kinds included in an LLM prompt and schema.
+pub const DEFAULT_MAX_CUSTOM_KINDS: usize = 28;
 
 /// Styles a node of `kind` may name: the built-in ones and the library's.
 fn kind_styles(lib: &Library, kind: &str) -> Vec<String> {
@@ -293,7 +295,16 @@ fn notes_section(shown: &Shown) -> String {
     for m in &shown.modules {
         let m = &m.item;
         let style = if m.style.is_empty() { String::new() } else { format!(" / {}", m.style) };
-        s.push_str(&format!("- {}{style}: {}", m.kind, cut(m.prompt.trim(), MAX_NOTE)));
+        let body = if !m.prompt.trim().is_empty() {
+            cut(m.prompt.trim(), MAX_NOTE)
+        } else if !m.title.trim().is_empty() {
+            cut(m.title.trim(), MAX_NOTE)
+        } else if !m.tags.is_empty() {
+            format!("tags: {}", m.tags.join(", "))
+        } else {
+            m.kind.clone()
+        };
+        s.push_str(&format!("- {}{style}: {body}", m.kind));
         let vars = |v: &[crate::knowledge::Var]| v.iter().map(|x| format!("{} ({})", x.id, x.kind)).collect::<Vec<_>>().join(", ");
         match (m.inputs.is_empty(), m.outputs.is_empty()) {
             (false, false) => s.push_str(&format!(" in: {}; out: {}", vars(&m.inputs), vars(&m.outputs))),
@@ -305,6 +316,47 @@ fn notes_section(shown: &Shown) -> String {
     }
     s.push_str("A module's `style` may be set to one of the styles listed for its kind above when its note fits; otherwise leave `style` out.\n");
     s
+}
+
+/// Custom kinds referenced in selected examples or shown module notes: always preserved when
+/// filtering a large module library.
+fn preserve_kinds(p: &FlowPrompt, shown: &Shown) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |k: &str| {
+        if !k.is_empty() && !out.iter().any(|x| x == k) {
+            out.push(k.to_string());
+        }
+    };
+    for m in &shown.modules {
+        push(&m.item.kind);
+    }
+    let all_kinds = p.library.kinds();
+    for ex in &shown.examples {
+        if let Ok(g) = crate::dsl::parse_with(&ex.item.dsl, &all_kinds) {
+            for n in &g.nodes {
+                push(&n.module);
+            }
+        } else {
+            for line in ex.item.dsl.lines() {
+                if let Some((_, rhs)) = line.trim().split_once(':')
+                    && let Some(kind) = rhs.split_whitespace().next()
+                {
+                    push(kind);
+                }
+            }
+        }
+    }
+    for (_, g) in p.examples {
+        for n in &g.nodes {
+            push(&n.module);
+        }
+    }
+    out
+}
+
+fn relevant_library(p: &FlowPrompt, shown: &Shown) -> Library {
+    let keep = preserve_kinds(p, shown);
+    p.library.select_relevant_with(p.description, &keep, DEFAULT_MAX_CUSTOM_KINDS)
 }
 
 /// The picks for a description, as owned copies.
@@ -325,12 +377,13 @@ pub fn request(p: &FlowPrompt) -> LlmRequest {
 /// As [`request`], with the author's knowledge: what was put into the prompt comes back too.
 pub fn request_with(p: &FlowPrompt, k: &Knowledge) -> (LlmRequest, Shown) {
     let shown = shown_for(p.description, k);
+    let rel_lib = relevant_library(p, &shown);
     let user = format!("Description of the figure:\n\n{}\n\nReturn the graph as JSON.", p.description.trim());
     let msg = match &p.image {
         Some(img) => Message::user_with_images(format!("{user}\n\nThe attached picture shows the figure; use it for what the text leaves open."), vec![img.clone()]),
         None => Message::user(user),
     };
-    (LlmRequest::chat(system_with(p, k, &shown), vec![msg]).json(schema_with(p.library)).max_tokens(8000), shown)
+    (LlmRequest::chat(system_with(p, &rel_lib, k, &shown), vec![msg]).json(schema_with(&rel_lib)).max_tokens(8000), shown)
 }
 
 /// A node whose style is not one of its kind's loses it; their ids.
@@ -542,8 +595,8 @@ pub fn text_schema() -> Value {
 }
 
 const MAX_TEXT_EXAMPLE: usize = 4500;
-/// Room for the list of saved blocks in the drafting prompt (about 400 lines of 110 characters).
-const MAX_LIBRARY_CHARS: usize = 48_000;
+/// Room for the Top-K saved blocks in the drafting prompt (bounded instead of dumping the full library).
+const MAX_LIBRARY_CHARS: usize = 8_000;
 
 /// The language, taught once. Compact and exact: every sentence is one the parser reads.
 const LANGUAGE_GUIDE: &str = r##"You draw a figure by WRITING ITS TEXT in a small figure language. A program checks the text, lays it out and draws it. Reply with one JSON object {"dsl": "<the figure text>", "vars_new": [{"id","latex","meaning"}]}. Inside the JSON string a newline is \n, a quote is \" and every LaTeX backslash is doubled (\\mathcal).
@@ -643,13 +696,13 @@ The program warns when you give more words than the block has. Maths $...$ works
 `@id` in a label is a symbol of the notation table. A symbol that is not in the table is listed in vars_new as {id, latex, meaning} (or as a line `var id = "latex" "meaning"`) and then used as @id. `latex` is the bare symbol (\\hat{y}): no $, no definition. Never type a reference such as "Table 1" or "Fig. 2".
 "##;
 
-fn text_system(p: &FlowPrompt, shown: &Shown) -> String {
+fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
     let mut s = String::from(LANGUAGE_GUIDE);
     s.push_str("\n## Kinds of blocks (kind: what it draws)\n");
     for (kind, d) in MODULES.iter() {
         s.push_str(&format!("  - {kind}: {d}\n"));
     }
-    s.push_str(&library_section(p.library, p.description));
+    s.push_str(&library_section(lib, p.description));
     s.push_str(&notes_section(shown));
     match p.notation.filter(|n| !n.entries.is_empty()) {
         Some(n) => {
@@ -677,30 +730,33 @@ fn text_system(p: &FlowPrompt, shown: &Shown) -> String {
     s
 }
 
-/// Every saved block of the library, one line each: the modules first (the figures are built
-/// from them), then the components; within a level, the blocks whose name or description shares
-/// words with the description come first. Nothing is cut off by count: a block the model is not
-/// shown is a block it draws as a plain box.
+/// Top-K saved blocks of the library, one line each: modules first, then components; ranked by
+/// tag, bilingual alias, kind, and token relevance to the description, bounded by `MAX_LIBRARY_CHARS`.
 fn library_section(lib: &Library, description: &str) -> String {
-    let words: Vec<String> = description
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| w.len() >= 3)
-        .map(|w| w.to_ascii_lowercase())
-        .collect();
+    let q_toks = crate::knowledge::tokenize(description);
     let lower = description.to_lowercase();
-    let hits = |kind: &str, style: &str, d: &str, names: &[String]| -> usize {
-        let hay = format!("{kind} {style} {d}").to_ascii_lowercase();
-        let mut seen: Vec<&str> = Vec::new();
-        for w in &words {
-            if !seen.contains(&w.as_str()) && hay.contains(w.as_str()) {
-                seen.push(w);
+    let hits = |kind: &str, style: &str, t: &crate::modules::ModuleTemplate| -> usize {
+        let mut score = 0usize;
+        for tag in &t.tags {
+            let tr = tag.trim();
+            if !tr.is_empty() && crate::knowledge::find_word(&lower, &tr.to_lowercase()).is_some() {
+                score += 12;
             }
         }
-        // a name of the block found in the description (any language) counts for much more
-        let named = names.iter().filter(|n| !n.trim().is_empty() && lower.contains(&n.trim().to_lowercase())).count();
-        seen.len() + 10 * named
+        for name in &t.names {
+            let tr = name.trim();
+            if !tr.is_empty() && lower.contains(&tr.to_lowercase()) {
+                score += 10;
+            }
+        }
+        if crate::knowledge::find_word(&lower, &kind.to_lowercase()).is_some() {
+            score += 8;
+        }
+        let hay = format!("{kind} {style} {} {} {}", t.description, t.tags.join(" "), t.made_of.join(" "));
+        score += crate::knowledge::tokenize(&hay).into_iter().filter(|w| q_toks.contains(w)).count();
+        score
     };
-    // (is a module, shared words, kind, style, description and what follows it)
+    // (is a module, relevance score, kind, style, description and what follows it)
     let mut rows: Vec<(bool, usize, String, String, String)> = Vec::new();
     for (kind, styles) in &lib.templates {
         if MODULES.iter().any(|(m, _)| m == kind) {
@@ -719,7 +775,7 @@ fn library_section(lib: &Library, description: &str) -> String {
                 let shown: Vec<String> = fixed.iter().take(6).map(|w| cut(w, 18)).collect();
                 d.push_str(&format!(" [its words: {}{}]", shown.join(" | "), if fixed.len() > 6 { " …" } else { "" }));
             }
-            rows.push((t.level != "component", hits(kind, style, &t.description, &t.names), kind.clone(), style.clone(), d));
+            rows.push((t.level != "component", hits(kind, style, t), kind.clone(), style.clone(), d));
         }
     }
     if rows.is_empty() {
@@ -751,18 +807,19 @@ fn library_section(lib: &Library, description: &str) -> String {
 /// The request of the text draft (a picture attached when there is one).
 pub fn text_request_with(p: &FlowPrompt, k: &Knowledge) -> (LlmRequest, Shown) {
     let shown = shown_for(p.description, k);
+    let rel_lib = relevant_library(p, &shown);
     let page = p.page.as_ref().map(|f| format!("\n\n{}", page_words(f))).unwrap_or_default();
     let user = format!("Description of the figure:\n\n{}{page}\n\nReturn the JSON object with the figure text.", p.description.trim());
     let msg = match &p.image {
         Some(img) => Message::user_with_images(format!("{user}\n\nThe attached picture shows the figure; use it for what the text leaves open."), vec![img.clone()]),
         None => Message::user(user),
     };
-    (LlmRequest::chat(text_system(p, &shown), vec![msg]).json(text_schema()).max_tokens(8000), shown)
+    (LlmRequest::chat(text_system(p, &rel_lib, &shown), vec![msg]).json(text_schema()).max_tokens(8000), shown)
 }
 
 /// The text of a reply: its `dsl` with a `var` line for each symbol of `vars_new` the text does not
 /// declare itself. A doubled backslash before a letter (a JSON escaped once too often) is one.
-fn reply_text(v: &Value) -> Result<String, String> {
+pub(crate) fn reply_text(v: &Value) -> Result<String, String> {
     let dsl = v.get("dsl").and_then(Value::as_str).ok_or("the reply has no \"dsl\" text")?;
     let cs: Vec<char> = dsl.chars().collect();
     let mut text = String::new();
@@ -1493,8 +1550,7 @@ mod tests {
         assert!(s.contains("gadget style=plain: a block") && s.contains("gadget style=fancy: a block"), "{s}");
         // modules come first: the figures are built from them
         assert!(s.find("gadget style=").unwrap() < s.find("tiny-conv").unwrap());
-        // every block is listed: 150 are not cut to the first 120 (a block the model is not shown
-        // is one it draws as a plain box), and a block the description names leads its level
+        // large library: Top-K relevance filter keeps the matching block and excludes unrelated noise
         let mut big = Library::default();
         for i in 0..150 {
             big.add_json(&format!(r#"{{ "kind": "blk{i:03}", "description": "d", "w": 10, "h": 10, "objects": [] }}"#)).unwrap();
@@ -1502,8 +1558,9 @@ mod tests {
         big.add_json(r#"{ "kind": "zz-ladder", "description": "a U-Net drawn as a ladder", "w": 10, "h": 10, "objects": [] }"#).unwrap();
         let (req, _) = text_request_with(&prompt(&big, "The model is a U-Net with skip lines.", &[]), &Knowledge::default());
         let s = &req.system;
-        assert!(s.contains("blk000") && s.contains("blk149") && !s.contains("more\n"), "all listed");
-        assert!(s.find("zz-ladder").unwrap() < s.find("blk000").unwrap(), "the named block first");
+        assert!(s.contains("zz-ladder"), "matching block must be included");
+        assert!(!s.contains("blk149"), "unrelated blocks must be filtered out of large libraries");
+        assert!(s.len() < 25_000, "prompt size stays bounded: {}", s.len());
         // a reply's label line break survives, a spelt-out newline becomes one, LaTeX in maths is repaired
         let v = json!({ "dsl": "fig f\na: box \"One\\\\Two\"\nb: box \"Up\\nDown\"\nc: label \"$\\\\mathcal L$\"\n", "vars_new": [] });
         let t = reply_text(&v).unwrap();

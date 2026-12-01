@@ -99,7 +99,7 @@ fn is_word_char(c: char) -> bool {
 
 /// The byte position of the first whole-word occurrence of `term` in `text` (both lower case).
 /// A term with a non-ASCII letter matches anywhere; an ASCII one may carry a plural `s`.
-fn find_word(text: &str, term: &str) -> Option<usize> {
+pub(crate) fn find_word(text: &str, term: &str) -> Option<usize> {
     if term.is_empty() {
         return None;
     }
@@ -125,6 +125,94 @@ fn find_word(text: &str, term: &str) -> Option<usize> {
     None
 }
 
+/// Whether `c` is a CJK Unified Ideograph.
+pub(crate) fn is_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{4E00}'..='\u{9FFF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2A6DF}'
+    )
+}
+
+const STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "in", "into",
+    "is", "it", "its", "of", "on", "or", "that", "the", "this", "to", "use", "used", "using",
+    "was", "were", "with",
+];
+
+fn stem_ascii(w: &str) -> Option<String> {
+    let stem = if w.ends_with("ies") && w.len() >= 5 {
+        format!("{}y", &w[..w.len() - 3])
+    } else if (w.ends_with("xes") || w.ends_with("ses") || w.ends_with("ches") || w.ends_with("shes")) && w.len() >= 5 {
+        w[..w.len() - 2].to_string()
+    } else if w.ends_with('s') && w.len() >= 4 && !w.ends_with("ss") && !w.ends_with("us") && !w.ends_with("is") {
+        w[..w.len() - 1].to_string()
+    } else if w.ends_with("ation") && w.len() >= 8 {
+        w[..w.len() - 5].to_string()
+    } else if w.ends_with("ing") && w.len() >= 6 {
+        w[..w.len() - 3].to_string()
+    } else if w.ends_with("ed") && w.len() >= 5 {
+        w[..w.len() - 2].to_string()
+    } else if w.ends_with("er") && w.len() >= 6 {
+        w[..w.len() - 2].to_string()
+    } else {
+        return None;
+    };
+    if stem.len() >= 3 && !STOPWORDS.contains(&stem.as_str()) { Some(stem) } else { None }
+}
+
+/// Bilingual tokenizer: emits lowercased English/alphanumeric tokens (`>= 2` chars, with simple
+/// stemming and hyphenated compound normalization like `U-Net` -> `unet`) AND CJK character bigrams
+/// so Chinese queries match Chinese tags and descriptions.
+pub fn tokenize(text: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let lower = text.to_lowercase();
+    let chars: Vec<char> = lower.chars().collect();
+    let mut i = 0;
+    let push_ascii = |w: &str, out: &mut std::collections::BTreeSet<String>| {
+        if w.len() >= 2 && !STOPWORDS.contains(&w) {
+            out.insert(w.to_string());
+            if let Some(st) = stem_ascii(w) {
+                out.insert(st);
+            }
+        }
+    };
+    while i < chars.len() {
+        if is_cjk(chars[i]) {
+            let start = i;
+            while i < chars.len() && is_cjk(chars[i]) {
+                i += 1;
+            }
+            for w in chars[start..i].windows(2) {
+                let mut bg = String::with_capacity(w[0].len_utf8() + w[1].len_utf8());
+                bg.push(w[0]);
+                bg.push(w[1]);
+                out.insert(bg);
+            }
+        } else if chars[i].is_ascii_alphanumeric() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || ((chars[i] == '-' || chars[i] == '_') && i + 1 < chars.len() && chars[i + 1].is_ascii_alphanumeric())) {
+                i += 1;
+            }
+            let raw: String = chars[start..i].iter().collect();
+            if raw.contains('-') || raw.contains('_') {
+                let joined: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                push_ascii(&joined, &mut out);
+                for part in raw.split(|c| c == '-' || c == '_') {
+                    push_ascii(part, &mut out);
+                }
+            } else {
+                push_ascii(&raw, &mut out);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// What the description is about, as far as code can tell: the variable kinds it names.
 /// Pure and cheap (word lists, no model): `CT volume` → `volume`, `segmentation mask` → `mask`.
 /// Order of first appearance, no duplicates.
@@ -140,13 +228,10 @@ pub fn kinds_in(description: &str) -> Vec<String> {
     found.into_iter().map(|(_, _, k)| k.to_string()).collect()
 }
 
-/// Distinct words of at least four letters, lower case.
-fn long_words(text: &str) -> std::collections::BTreeSet<String> {
-    text.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|w| w.chars().count() >= 4).map(str::to_string).collect()
-}
-
 /// Score and reason of one candidate against the description.
-fn score(description: &str, wanted: &[String], inputs: &[Var], outputs: &[Var], tags: &[String], text: &str) -> Option<(f32, String)> {
+/// Tags carry the highest single-feature weight (`4.0` exact, `1.5` token overlap), followed by
+/// shared variable kinds (`3.0`), kind match (`2.5`), and bilingual text/title/prompt overlap (`0.5`).
+fn score(description: &str, wanted: &[String], kind: &str, inputs: &[Var], outputs: &[Var], tags: &[String], text: &str) -> Option<(f32, String)> {
     let kinds_of = |vars: &[Var]| -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         for x in vars {
@@ -164,10 +249,40 @@ fn score(description: &str, wanted: &[String], inputs: &[Var], outputs: &[Var], 
         }
     }
     let lower = description.to_lowercase();
-    let tags_hit: Vec<String> = tags.iter().filter(|t| !t.trim().is_empty() && find_word(&lower, &t.trim().to_lowercase()).is_some()).cloned().collect();
-    let mine = long_words(description);
-    let words: Vec<String> = long_words(text).into_iter().filter(|w| mine.contains(w)).take(6).collect();
-    let total = 3.0 * shared.len() as f32 + tags_hit.len() as f32 + 0.5 * words.len() as f32;
+    let mine = tokenize(description);
+    let mut tags_hit: Vec<String> = Vec::new();
+    let mut tag_score = 0.0f32;
+    for t in tags {
+        let trimmed = t.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tl = trimmed.to_lowercase();
+        if find_word(&lower, &tl).is_some() {
+            tags_hit.push(trimmed.to_string());
+            tag_score += 4.0;
+        } else {
+            let ttoks = tokenize(trimmed);
+            if !ttoks.is_empty() && ttoks.iter().any(|tok| mine.contains(tok)) {
+                tags_hit.push(trimmed.to_string());
+                tag_score += 1.5;
+            }
+        }
+    }
+    let kind_trimmed = kind.trim();
+    let kind_score = if !kind_trimmed.is_empty() {
+        let kl = kind_trimmed.to_lowercase();
+        if find_word(&lower, &kl).is_some() {
+            2.5
+        } else {
+            let ktoks = tokenize(kind_trimmed);
+            if !ktoks.is_empty() && ktoks.iter().any(|tok| mine.contains(tok)) { 1.5 } else { 0.0 }
+        }
+    } else {
+        0.0
+    };
+    let words: Vec<String> = tokenize(text).into_iter().filter(|w| mine.contains(w)).take(6).collect();
+    let total = tag_score + 3.0 * shared.len() as f32 + kind_score + 0.5 * words.len() as f32;
     if total <= 0.0 {
         return None;
     }
@@ -187,6 +302,9 @@ fn score(description: &str, wanted: &[String], inputs: &[Var], outputs: &[Var], 
         }
         why.push_str(&m);
     }
+    if why.is_empty() && kind_score > 0.0 {
+        why = format!("kind: {kind_trimmed}");
+    }
     Some((total, why))
 }
 
@@ -195,9 +313,9 @@ fn rank<T>(mut v: Vec<(Picked<&T>, String)>, limit: usize) -> Vec<Picked<&T>> {
     v.into_iter().take(limit).map(|x| x.0).collect()
 }
 
-/// The made figures closest to the description, best first, at most `limit`: ranked by the
-/// variable kinds they share with it (inputs and outputs), then by shared tags and words. A
-/// figure that shares nothing is not picked. Deterministic.
+/// The made figures closest to the description, best first, at most `limit`: ranked by shared
+/// tags, variable kinds (inputs and outputs), and bilingual words. A figure that shares nothing
+/// is not picked. Deterministic.
 pub fn pick_examples<'a>(description: &str, k: &'a Knowledge, limit: usize) -> Vec<Picked<&'a Example>> {
     let wanted = kinds_in(description);
     let v = k
@@ -205,24 +323,25 @@ pub fn pick_examples<'a>(description: &str, k: &'a Knowledge, limit: usize) -> V
         .iter()
         .filter_map(|e| {
             let text = format!("{} {}", e.title, e.description);
-            let (score, why) = score(description, &wanted, &e.inputs, &e.outputs, &e.tags, &text)?;
+            let (score, why) = score(description, &wanted, "", &e.inputs, &e.outputs, &e.tags, &text)?;
             Some((Picked { item: e, score, why }, e.id.clone()))
         })
         .collect();
     rank(v, limit)
 }
 
-/// The modules worth a line of their own in the prompt, best first, at most `limit`: those
-/// whose prompt is not empty and whose variables, tags or words meet the description.
+/// The modules worth a line of their own in the prompt, best first, at most `limit`: modules with
+/// tags, a title/description, or a prompt (even when `prompt` is empty!) whose tags, variables,
+/// kind, or bilingual words meet the description.
 pub fn pick_modules<'a>(description: &str, k: &'a Knowledge, limit: usize) -> Vec<Picked<&'a ModuleNote>> {
     let wanted = kinds_in(description);
     let v = k
         .modules
         .iter()
-        .filter(|m| !m.prompt.trim().is_empty())
+        .filter(|m| !m.prompt.trim().is_empty() || !m.title.trim().is_empty() || !m.tags.is_empty())
         .filter_map(|m| {
             let text = format!("{} {}", m.title, m.prompt);
-            let (score, why) = score(description, &wanted, &m.inputs, &m.outputs, &m.tags, &text)?;
+            let (score, why) = score(description, &wanted, &m.kind, &m.inputs, &m.outputs, &m.tags, &text)?;
             Some((Picked { item: m, score, why }, format!("{}\u{0}{}", m.kind, m.style)))
         })
         .collect();
@@ -346,5 +465,71 @@ mod tests {
         let ids = |k: &Knowledge| pick_examples("an image", k, 5).iter().map(|p| p.item.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&k), ["a", "b"]);
         assert_eq!(ids(&k), ids(&k));
+    }
+
+    #[test]
+    fn empty_prompt_modules_with_tags_or_description_are_picked_bilingually() {
+        let k = Knowledge {
+            modules: vec![
+                ModuleNote {
+                    kind: "cross-attn".into(),
+                    title: "Multi-scale cross attention block".into(),
+                    prompt: String::new(),
+                    tags: vec!["attention".into(), "transformer".into()],
+                    ..Default::default()
+                },
+                ModuleNote {
+                    kind: "zh-seg-head".into(),
+                    title: "多尺度醫學影像分割解碼器".into(),
+                    prompt: String::new(),
+                    tags: vec!["分割".into(), "注意力".into()],
+                    ..Default::default()
+                },
+                ModuleNote {
+                    kind: "unrelated-audio".into(),
+                    title: "Mel spectrogram encoder".into(),
+                    prompt: String::new(),
+                    tags: vec!["audio".into(), "語音".into()],
+                    ..Default::default()
+                },
+            ],
+            examples: vec![],
+        };
+        // English query matches empty-prompt module by tag + title
+        let en = pick_modules("A transformer with cross attention fuses features", &k, 5);
+        assert_eq!(en.len(), 1);
+        assert_eq!(en[0].item.kind, "cross-attn");
+        assert!(en[0].why.contains("tags:"));
+
+        // Chinese query matches empty-prompt module via CJK tags and CJK bigrams
+        let zh = pick_modules("輸入醫學影像經過多尺度注意力模組產生分割結果", &k, 5);
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].item.kind, "zh-seg-head");
+        assert!(zh[0].why.contains("tags: 分割, 注意力"), "{}", zh[0].why);
+
+        // CJK bigram matching works even when tags are empty (title-only, empty prompt)
+        let k_title_only = Knowledge {
+            modules: vec![ModuleNote {
+                kind: "zh-decoder".into(),
+                title: "多尺度特徵融合解碼器".into(),
+                prompt: String::new(),
+                tags: vec![],
+                ..Default::default()
+            }],
+            examples: vec![],
+        };
+        let zh2 = pick_modules("使用特徵融合來重建輸出", &k_title_only, 5);
+        assert_eq!(zh2.len(), 1);
+        assert_eq!(zh2[0].item.kind, "zh-decoder");
+    }
+
+    #[test]
+    fn bilingual_tokenize_emits_short_ascii_and_cjk_bigrams() {
+        let toks = tokenize("3D U-Net 醫學影像分割");
+        assert!(toks.contains("3d"));
+        assert!(toks.contains("unet"));
+        assert!(toks.contains("醫學"));
+        assert!(toks.contains("影像"));
+        assert!(toks.contains("分割"));
     }
 }

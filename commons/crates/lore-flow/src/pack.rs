@@ -352,6 +352,12 @@ fn columns(b: &[Box3], ends: &[usize], gap: f64) -> (Vec<f64>, Vec<Option<usize>
 /// The most row widths tried when a frame's rows are broken freely.
 const WIDTHS: usize = 40;
 
+/// Maximum representative Pareto width/height knees kept per frame / nested group.
+const MAX_PARETO_SHAPES: usize = 24;
+
+/// Maximum group-shape combinations carried forward during incremental pairwise merging.
+const MAX_COMBOS: usize = 24;
+
 /// How much wider than a column an item of a shorter row may be and still stand in it.
 const JOIN: f64 = 1.3;
 
@@ -365,12 +371,15 @@ struct Shape {
     kids: Vec<usize>,
 }
 
+type LeafCache = RefCell<BTreeMap<(usize, u32), Box3>>;
+
 struct Ctx2<'a> {
     g: &'a Graph,
     m: &'a Measure<'a>,
     air: &'a Air,
     fs: f64,
-    cache: RefCell<BTreeMap<(usize, u32), Box3>>,
+    cache: &'a LeafCache,
+    group_cache: RefCell<BTreeMap<(usize, u32), Vec<Shape>>>,
     /// Per area and per region: a band kept free above and below its rows, for notes that found
     /// no room in the air (the same above and below, so the objects stay centred).
     band_area: Vec<f64>,
@@ -422,14 +431,19 @@ impl Ctx2<'_> {
     }
 
     /// The shapes a region is offered in: all of them, or of many the narrowest, the middle one
-    /// and the widest.
+    /// and the widest. Memoized per `(region, grow)` across binary search iterations and placement.
     fn group_shapes(&self, r: usize, kids: &[Item], grow: u32) -> Vec<Shape> {
+        if let Some(cached) = self.group_cache.borrow().get(&(r, grow)) {
+            return cached.clone();
+        }
         let (band, tw) = self.region_title(r);
         let mut all = self.shapes(kids, grow, band, tw, true);
         for s in &mut all {
             s.h += 2.0 * self.band_reg[r];
         }
-        if all.len() > 3 { vec![all[0].clone(), all[all.len() / 2].clone(), all[all.len() - 1].clone()] } else { all }
+        let out = if all.len() > 3 { vec![all[0].clone(), all[all.len() / 2].clone(), all[all.len() - 1].clone()] } else { all };
+        self.group_cache.borrow_mut().insert((r, grow), out.clone());
+        out
     }
 
     /// A grid measured (see [`GridGeom`]).
@@ -556,7 +570,8 @@ impl Ctx2<'_> {
     }
 
     /// The shapes a frame can take at one enlargement: every way of breaking its items into
-    /// rows, with every shape of the frames among them, the unbeaten ones kept (narrowest first).
+    /// rows, with Pareto-pruned combinations of nested frame shapes, keeping up to
+    /// [`MAX_PARETO_SHAPES`] representative unbeaten width/height knees (narrowest first).
     /// `top` = the title's band, `min_w` = the title's width.
     fn shapes(&self, items: &[Item], grow: u32, top: f64, min_w: f64, framed: bool) -> Vec<Shape> {
         let n = items.len();
@@ -572,39 +587,73 @@ impl Ctx2<'_> {
                 Item::Group(r, kids) => self.group_shapes(*r, kids, grow).iter().enumerate().map(|(k, s)| (Box3 { w: s.w, up: s.h / 2.0, dn: s.h / 2.0, words: 0.0, over: 0.0, frame: true }, k)).collect(),
             })
             .collect();
-        let mut combos: Vec<Vec<usize>> = vec![vec![]];
+        // Incremental pairwise merge with Pareto frontier pruning capped at MAX_COMBOS
+        // (avoids exponential 3^k blowup when a frame has many nested regions).
+        let mut combos: Vec<(f64, f64, Vec<usize>)> = vec![(0.0, 0.0, Vec::with_capacity(n))];
         for o in &own {
-            let mut next = Vec::new();
-            for c in &combos {
-                for k in 0..o.len() {
+            if o.len() == 1 {
+                let bx = o[0].0;
+                for c in &mut combos {
+                    c.0 += bx.w;
+                    c.1 = c.1.max(bx.up + bx.dn);
+                    c.2.push(0);
+                }
+                continue;
+            }
+            let mut next: Vec<(f64, f64, Vec<usize>)> = Vec::with_capacity(combos.len() * o.len());
+            for (sw, mh, c) in &combos {
+                for (k, (bx, _)) in o.iter().enumerate() {
                     let mut c2 = c.clone();
                     c2.push(k);
-                    next.push(c2);
+                    next.push((sw + bx.w, mh.max(bx.up + bx.dn), c2));
                 }
             }
-            combos = next;
-            if combos.len() > 4000 {
-                // too many: every further frame takes its first shape
-                combos.truncate(4000);
+            if next.len() > MAX_COMBOS {
+                next.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
+                let mut pareto: Vec<(f64, f64, Vec<usize>)> = Vec::new();
+                let mut rest: Vec<(f64, f64, Vec<usize>)> = Vec::new();
+                for cand in next {
+                    if pareto.last().is_none_or(|p| cand.1 < p.1 - 0.01) {
+                        pareto.push(cand);
+                    } else {
+                        rest.push(cand);
+                    }
+                }
+                if pareto.len() > MAX_COMBOS {
+                    let len = pareto.len();
+                    combos = (0..MAX_COMBOS).map(|i| pareto[i * (len - 1) / (MAX_COMBOS - 1)].clone()).collect();
+                } else {
+                    let need = MAX_COMBOS - pareto.len();
+                    if !rest.is_empty() && need > 0 {
+                        let rlen = rest.len();
+                        let take = need.min(rlen);
+                        for i in 0..take {
+                            let idx = if take == 1 { rlen / 2 } else { i * (rlen - 1) / (take - 1) };
+                            pareto.push(rest[idx].clone());
+                        }
+                    }
+                    combos = pareto;
+                }
+            } else {
+                combos = next;
             }
         }
         let gap = self.gap();
         let mut out: Vec<Shape> = Vec::new();
-        for combo in &combos {
+        let mut pref_w: Vec<f64> = vec![0.0; n + 1];
+        let mut best: Vec<Option<(f64, usize)>> = vec![None; n + 1];
+        for (_, _, combo) in &combos {
             let b: Vec<Box3> = combo.iter().enumerate().map(|(i, k)| own[i][*k].0).collect();
             let kids: Vec<usize> = combo.iter().enumerate().map(|(i, k)| own[i][*k].1).collect();
-            // for every number of rows, the breaks with the least height, then the least width:
-            // best[k][i] = (height, width) of items ..i in k rows
-            let row = |a: usize, z: usize| -> (f64, f64) {
-                let w = b[a..z].iter().map(|x| x.w).sum::<f64>() + gap * (z - a - 1) as f64;
-                let (up, below, _, _) = row_parts(&b[a..z]);
-                (w, up + below)
-            };
-            // widths worth trying: every row's width; for each, the fewest-height breaking
-            let mut widths: Vec<f64> = Vec::new();
+            pref_w[0] = 0.0;
+            for i in 0..n {
+                pref_w[i + 1] = pref_w[i] + b[i].w;
+            }
+            // O(1) row width via prefix sum
+            let mut widths: Vec<f64> = Vec::with_capacity(n * (n + 1) / 2);
             for a in 0..n {
                 for z in a + 1..=n {
-                    widths.push(row(a, z).0);
+                    widths.push((pref_w[z] - pref_w[a]) + gap * (z - a - 1) as f64);
                 }
             }
             widths.sort_by(|x, y| x.partial_cmp(y).unwrap());
@@ -612,22 +661,41 @@ impl Ctx2<'_> {
             // many blocks give thousands of widths that differ by little: an even sample of
             // them finds the same shapes to within one block's width
             if widths.len() > WIDTHS {
-                let n = widths.len();
-                widths = (0..WIDTHS).map(|i| widths[i * (n - 1) / (WIDTHS - 1)]).collect();
+                let wlen = widths.len();
+                widths = (0..WIDTHS).map(|i| widths[i * (wlen - 1) / (WIDTHS - 1)]).collect();
             }
             let widest_one = b.iter().map(|x| x.w).fold(0.0, f64::max);
             for &wl in widths.iter().filter(|w| **w >= widest_one - 0.01) {
-                // least total height with every row at most `wl` wide
-                let mut best: Vec<Option<(f64, usize)>> = vec![None; n + 1];
+                // least total height with every row at most `wl` wide, using incremental O(1)
+                // row height updates and early break once width exceeds `wl`.
+                best.fill(None);
                 best[0] = Some((0.0, 0));
                 for z in 1..=n {
-                    for a in 0..z {
-                        let Some((h0, _)) = best[a] else { continue };
-                        let (w, h) = row(a, z);
+                    let mut leaf_up = 0.0f64;
+                    let mut over = 0.0f64;
+                    let mut frame_up = 0.0f64;
+                    let mut leaf_dn = 0.0f64;
+                    let mut words = 0.0f64;
+                    let mut frame_dn = 0.0f64;
+                    for a in (0..z).rev() {
+                        let w = (pref_w[z] - pref_w[a]) + gap * (z - a - 1) as f64;
                         if w > wl + 0.01 {
-                            continue;
+                            break;
                         }
-                        let tot = h0 + h + if a > 0 { gap } else { 0.0 };
+                        let x = b[a];
+                        if x.frame {
+                            frame_up = frame_up.max(x.up);
+                            frame_dn = frame_dn.max(x.dn);
+                        } else {
+                            leaf_up = leaf_up.max(x.up);
+                            over = over.max(x.over);
+                            leaf_dn = leaf_dn.max(x.dn);
+                            words = words.max(x.words);
+                        }
+                        let Some((h0, _)) = best[a] else { continue };
+                        let up = frame_up.max(leaf_up + over);
+                        let below = frame_dn.max(leaf_dn + words);
+                        let tot = h0 + up + below + if a > 0 { gap } else { 0.0 };
                         if best[z].is_none_or(|(t, _)| tot < t - 0.01) {
                             best[z] = Some((tot, a));
                         }
@@ -653,6 +721,10 @@ impl Ctx2<'_> {
             if kept.last().is_none_or(|k| s.h < k.h - 0.01) {
                 kept.push(s);
             }
+        }
+        if kept.len() > MAX_PARETO_SHAPES {
+            let len = kept.len();
+            kept = (0..MAX_PARETO_SHAPES).map(|i| kept[i * (len - 1) / (MAX_PARETO_SHAPES - 1)].clone()).collect();
         }
         kept
     }
@@ -784,11 +856,12 @@ fn fit(sh: &[Vec<Shape>], rows: &[Vec<usize>], w: f64, h: f64, between: f64) -> 
 /// (`a / b c`); empty = the graph's own `arrange`, else one area per row. `None` for a figure
 /// without blocks.
 pub fn pack(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air) -> Option<Packed> {
-    let mut p = pack_air(g, f, m, arrangement, air)?;
+    let leaf_cache: LeafCache = RefCell::new(BTreeMap::new());
+    let mut p = pack_air(g, f, m, arrangement, air, &leaf_cache)?;
     // text under the least size: the room kept for lines goes back to the plain gap, which
     // gives the text what it can; a page still under it says so (`Packed.small`)
     if p.text_pt < air.text_min_pt && air.line > air.gap {
-        if let Some(q) = pack_air(g, f, m, arrangement, &Air { line: air.gap, ..air.clone() }) {
+        if let Some(q) = pack_air(g, f, m, arrangement, &Air { line: air.gap, ..air.clone() }, &leaf_cache) {
             if q.text_pt > p.text_pt + 1e-6 {
                 p = q;
             }
@@ -798,21 +871,22 @@ pub fn pack(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air) ->
     Some(p)
 }
 
-fn pack_air(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air) -> Option<Packed> {
+fn pack_air(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, leaf_cache: &LeafCache) -> Option<Packed> {
     if g.nodes.is_empty() {
         return None;
     }
-    let n = areas(g).len();
-    let has: Vec<bool> = areas(g).iter().map(|a| a.grid.is_some()).collect();
+    let ar0 = areas(g);
+    let n = ar0.len();
+    let has: Vec<bool> = ar0.iter().map(|a| a.grid.is_some()).collect();
     // every area in rows broken freely: the largest the text gets
-    let free = pack_choice(g, f, m, arrangement, air, &vec![false; n])?;
+    let free = pack_choice(g, f, m, arrangement, air, &vec![false; n], leaf_cache)?;
     if !has.iter().any(|h| *h) || (air.paths <= 0.0 && !air.stated) {
         return Some(free);
     }
     // an area stands on the grid its text states when that makes its own lines simpler than
     // rows broken freely do (fewer bends, fewer blocks passed beneath); where it does not, the
     // freely broken rows are larger and no worse
-    let all = pack_choice(g, f, m, arrangement, air, &has)?;
+    let all = pack_choice(g, f, m, arrangement, air, &has, leaf_cache)?;
     if air.stated {
         return Some(all);
     }
@@ -849,13 +923,13 @@ fn pack_air(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air) ->
     let must: Vec<bool> = (0..n).map(|i| on[i] && through_words(&free, i) && !through_words(&all, i)).collect();
     // while the grids cost more of the text than `Air.paths` allows, the area whose rows broken
     // freely give the most back goes free
-    let mut cur = pack_choice(g, f, m, arrangement, air, &on)?;
+    let mut cur = pack_choice(g, f, m, arrangement, air, &on, leaf_cache)?;
     while cur.text_pt < air.paths * free.text_pt - 1e-6 && (0..n).any(|i| on[i] && !must[i]) {
         let mut best: Option<(usize, Packed)> = None;
         for i in (0..n).filter(|i| on[*i] && !must[*i]) {
             let mut v = on.clone();
             v[i] = false;
-            if let Some(p) = pack_choice(g, f, m, arrangement, air, &v) {
+            if let Some(p) = pack_choice(g, f, m, arrangement, air, &v, leaf_cache) {
                 if best.as_ref().is_none_or(|b| p.text_pt > b.1.text_pt + 1e-6) {
                     best = Some((i, p));
                 }
@@ -871,11 +945,11 @@ fn pack_air(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air) ->
 /// One packing with the areas named in `on_grid` on the grid their text states: notes go in the
 /// air the objects leave; a frame whose notes found none gets a band for them above and below
 /// its rows, and the page is packed again.
-fn pack_choice(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, on_grid: &[bool]) -> Option<Packed> {
+fn pack_choice(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, on_grid: &[bool], leaf_cache: &LeafCache) -> Option<Packed> {
     let (mut ba, mut br) = (vec![0.0; on_grid.len()], vec![0.0; g.regions.len()]);
     let mut out = None;
     for _ in 0..3 {
-        let (p, want) = pack_with(g, f, m, arrangement, air, &ba, &br, on_grid)?;
+        let (p, want) = pack_with(g, f, m, arrangement, air, &ba, &br, on_grid, leaf_cache)?;
         let done = p.crowded.is_empty();
         out = Some(p);
         if done {
@@ -900,7 +974,7 @@ enum Frame2 {
 /// One packing with the given bands; with it, for every note without free room, its frame and
 /// the band that would hold it.
 #[allow(clippy::too_many_arguments)]
-fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, band_area: &[f64], band_reg: &[f64], on_grid: &[bool]) -> Option<(Packed, Vec<(Frame2, f64)>)> {
+fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, band_area: &[f64], band_reg: &[f64], on_grid: &[bool], leaf_cache: &LeafCache) -> Option<(Packed, Vec<(Frame2, f64)>)> {
     let mut ar = areas(g);
     for (a, on) in ar.iter_mut().zip(on_grid) {
         if !on {
@@ -908,14 +982,18 @@ fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, b
         }
     }
     let rows = rows_of(g, &ar, arrangement);
-    let cx = Ctx2 { g, m, air, fs: m.theme.font.size, cache: RefCell::new(BTreeMap::new()), band_area: band_area.to_vec(), band_reg: band_reg.to_vec() };
+    let cx = Ctx2 { g, m, air, fs: m.theme.font.size, cache: leaf_cache, group_cache: RefCell::new(BTreeMap::new()), band_area: band_area.to_vec(), band_reg: band_reg.to_vec() };
     let mut want: Vec<(Frame2, f64)> = Vec::new();
     let between = air.between * cx.fs;
     let ratio = f.ratio.1.max(1) as f64 / f.ratio.0.max(1) as f64;
+    let area_cache: RefCell<BTreeMap<(usize, u32), Vec<Shape>>> = RefCell::new(BTreeMap::new());
     let shapes_at = |grow: &[u32]| -> Vec<Vec<Shape>> {
         ar.iter()
             .enumerate()
             .map(|(i, a)| {
+                if let Some(cached) = area_cache.borrow().get(&(i, grow[i])) {
+                    return cached.clone();
+                }
                 let (band, tw) = cx.area_title(a);
                 let mut v = match &a.grid {
                     Some(gr) => vec![cx.grid_shape(a, gr, grow[i])],
@@ -924,6 +1002,7 @@ fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, b
                 for s in &mut v {
                     s.h += 2.0 * cx.band_area[i];
                 }
+                area_cache.borrow_mut().insert((i, grow[i]), v.clone());
                 v
             })
             .collect()

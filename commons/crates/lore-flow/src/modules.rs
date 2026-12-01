@@ -71,6 +71,9 @@ pub struct ModuleTemplate {
     /// description that uses one of them is about this block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+    /// Domain and kind tags (`segmentation`, `attention`, `分割` …) for fast Top-K retrieval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// The built-in kinds or looks this block stands in for (`unet`, `chart=membership`,
     /// `image look=mask`): a draft that uses one of those is told about this block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -271,6 +274,132 @@ impl Library {
     pub fn description(&self, kind: &str) -> String {
         self.templates.get(kind).and_then(|m| m.values().find(|t| !t.description.is_empty())).map(|t| t.description.clone()).unwrap_or_default()
     }
+
+    /// Relevance-filtered copy of this library, capped at `max_kinds` custom module kinds.
+    /// When the library already has `<= max_kinds` custom kinds, returns a full clone unchanged.
+    pub fn select_relevant(&self, query: &str, max_kinds: usize) -> Library {
+        self.select_relevant_with(query, &[], max_kinds)
+    }
+
+    /// As [`Library::select_relevant`], additionally preserving every kind listed in
+    /// `preserve_kinds` (e.g., kinds referenced in selected examples or author module notes).
+    pub fn select_relevant_with(&self, query: &str, preserve_kinds: &[String], max_kinds: usize) -> Library {
+        let custom_count = self.templates.keys().filter(|k| !crate::spec::MODULES.iter().any(|(m, _)| m == k)).count();
+        if custom_count <= max_kinds {
+            return self.clone();
+        }
+        let q_lower = query.to_lowercase();
+        let q_toks = crate::knowledge::tokenize(query);
+
+        let mut out = Library::default();
+        // Keep built-in style overrides (they don't add new custom kinds).
+        for (kind, styles) in &self.templates {
+            if crate::spec::MODULES.iter().any(|(m, _)| m == kind) {
+                out.templates.insert(kind.clone(), styles.clone());
+            }
+        }
+
+        // Score every custom kind.
+        // Tuple: (explicit, score, is_module, kind)
+        let mut scored: Vec<(bool, f32, bool, &String)> = Vec::with_capacity(custom_count);
+        for (kind, styles) in &self.templates {
+            if crate::spec::MODULES.iter().any(|(m, _)| m == kind) {
+                continue;
+            }
+            let kind_lower = kind.to_lowercase();
+            let kind_toks = crate::knowledge::tokenize(kind);
+            let mut explicit = preserve_kinds.iter().any(|p| p == kind)
+                || crate::knowledge::find_word(&q_lower, &kind_lower).is_some();
+            let is_module = styles.values().any(|t| t.level != "component");
+
+            let mut best = 0.0f32;
+            for t in styles.values() {
+                let mut s = 0.0f32;
+                // Tags (highest weight)
+                for tag in &t.tags {
+                    let tr = tag.trim();
+                    if tr.is_empty() {
+                        continue;
+                    }
+                    let tl = tr.to_lowercase();
+                    if crate::knowledge::find_word(&q_lower, &tl).is_some() {
+                        s += 8.0;
+                    } else if crate::knowledge::tokenize(tr).iter().any(|tok| q_toks.contains(tok)) {
+                        s += 3.0;
+                    }
+                }
+                // Names (bilingual aliases)
+                for name in &t.names {
+                    let tr = name.trim();
+                    if tr.is_empty() {
+                        continue;
+                    }
+                    let nl = tr.to_lowercase();
+                    if q_lower.contains(&nl) {
+                        explicit = true;
+                        s += 7.0;
+                    } else if crate::knowledge::tokenize(tr).iter().any(|tok| q_toks.contains(tok)) {
+                        s += 2.5;
+                    }
+                }
+                // Kind name itself
+                if crate::knowledge::find_word(&q_lower, &kind_lower).is_some() {
+                    s += 6.0;
+                } else {
+                    let k_hits = kind_toks.iter().filter(|tok| q_toks.contains(*tok)).count();
+                    s += 2.0 * k_hits as f32;
+                }
+                // Replaces built-ins
+                for rep in &t.replaces {
+                    let tr = rep.trim();
+                    if tr.is_empty() {
+                        continue;
+                    }
+                    let rl = tr.to_lowercase();
+                    if crate::knowledge::find_word(&q_lower, &rl).is_some()
+                        || crate::knowledge::tokenize(tr).iter().any(|tok| q_toks.contains(tok))
+                    {
+                        s += 4.0;
+                    }
+                }
+                // Description tokens
+                if !t.description.trim().is_empty() {
+                    let d_hits = crate::knowledge::tokenize(&t.description).iter().filter(|tok| q_toks.contains(*tok)).count();
+                    s += 1.5 * d_hits.min(6) as f32;
+                }
+                // Made-of tokens
+                if !t.made_of.is_empty() {
+                    let m_joined = t.made_of.join(" ");
+                    let m_hits = crate::knowledge::tokenize(&m_joined).iter().filter(|tok| q_toks.contains(*tok)).count();
+                    s += 1.0 * m_hits.min(4) as f32;
+                }
+                if s > best {
+                    best = s;
+                }
+            }
+            scored.push((explicit, best, is_module, kind));
+        }
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.cmp(b.3))
+        });
+
+        let any_match = scored.iter().any(|(exp, s, _, _)| *exp || *s > 0.0);
+        let mut kept = 0usize;
+        for (explicit, score, _, kind) in scored {
+            if explicit {
+                out.templates.insert(kind.clone(), self.templates[kind].clone());
+                kept += 1;
+            } else if kept < max_kinds && (score > 0.0 || !any_match) {
+                out.templates.insert(kind.clone(), self.templates[kind].clone());
+                kept += 1;
+            }
+        }
+        out
+    }
 }
 
 /// `role:*` / `theme:*` replaced by a real colour so the objects parse.
@@ -437,7 +566,7 @@ pub fn template_from_objects(objects: &[Object], opt: &SaveOptions) -> Result<Mo
         }
         swap(&mut v, None, false, &picks);
     }
-    let t = ModuleTemplate { look: String::new(), kind: opt.kind.clone(), style: opt.style.clone(), description: opt.description.clone(), w: b.w as f64 / EMU_PT, h: b.h as f64 / EMU_PT, level: String::new(), made_of: Vec::new(), names: Vec::new(), replaces: Vec::new(), includes: Vec::new(), port: None, objects: v };
+    let t = ModuleTemplate { look: String::new(), kind: opt.kind.clone(), style: opt.style.clone(), description: opt.description.clone(), w: b.w as f64 / EMU_PT, h: b.h as f64 / EMU_PT, level: String::new(), made_of: Vec::new(), names: Vec::new(), tags: Vec::new(), replaces: Vec::new(), includes: Vec::new(), port: None, objects: v };
     // must load back
     Library::default().add(t.clone())?;
     Ok(t)

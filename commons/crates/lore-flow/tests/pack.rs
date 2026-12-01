@@ -845,3 +845,50 @@ fn short_words_in_a_box_are_written_upright() {
     let w = |p: &Packed| p.layout.nodes[0].art.w / p.layout.scale;
     assert!(w(&after) > w(&before), "the box is wider upright: {} vs {}", w(&after), w(&before));
 }
+
+/// Large 50-node single-panel figure with 2 regions must pack cleanly without non-linear blowup
+/// and with valid non-overlapping boxes.
+#[test]
+fn large_50_node_figure_with_two_regions_packs_fast_and_cleanly() {
+    let mut src = String::from("fig big50\npanel a \"Large Pipeline\"\n");
+    for i in 0..10 {
+        src.push_str(&format!("  in{i}: image \"In {i}\" look=photo\n"));
+    }
+    src.push_str("  region r1 \"Stage One\"\n");
+    for i in 0..15 {
+        src.push_str(&format!("    m{i}: box \"Block {i}\"\n"));
+    }
+    src.push_str("  end\n");
+    src.push_str("  region r2 \"Stage Two\"\n");
+    for i in 0..15 {
+        src.push_str(&format!("    d{i}: image \"Feat {i}\" look=photo\n"));
+    }
+    src.push_str("  end\n");
+    for i in 0..10 {
+        src.push_str(&format!("  out{i}: box \"Out {i}\"\n"));
+    }
+    src.push_str("end\n");
+
+    let g = graph(&src);
+    assert_eq!(g.nodes.len(), 50);
+    let theme = Theme::classic_bw();
+    let vars = Vars::default();
+    let lib = Library::default();
+    let m = Measure { theme: &theme, vars: &vars, library: &lib, image_size: &modules::no_images };
+
+    let t0 = std::time::Instant::now();
+    let p = pack::pack(&g, &Format::new(500.0, (16, 9)), &m, "", &Air::default()).expect("packed");
+    let elapsed = t0.elapsed();
+    assert!(elapsed.as_millis() < 250, "50-node pack took too long: {elapsed:?}");
+
+    let l = &p.layout;
+    assert_eq!(l.nodes.len(), 50);
+    assert_eq!(l.regions.len(), 2);
+    assert!(!l.regions[0].rect.inflate(-0.1).overlaps(&l.regions[1].rect.inflate(-0.1)));
+    for i in 0..l.nodes.len() {
+        assert!(l.panels[0].rect.inflate(0.5).contains(&l.nodes[i].art), "node {i} leaves panel");
+        for j in i + 1..l.nodes.len() {
+            assert!(!l.nodes[i].art.inflate(-0.1).overlaps(&l.nodes[j].art.inflate(-0.1)), "node {i} overlaps node {j}");
+        }
+    }
+}
