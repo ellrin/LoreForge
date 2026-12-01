@@ -1,8 +1,9 @@
-// L-Shelf filing confirmation panel: lets the author review planned moves (grouped by source
-// and confidence), edit destinations or outer bundle folder names, mark folder policies
-// (keep / bundle / personal), execute confirmed batches, and undo the last batch.
+// L-Shelf filing confirmation panel: lets the author review planned moves (grouped by source,
+// readiness bucket, or destination folder), pick research topics cleanly without raw "?" paths,
+// edit destinations or outer bundle folder names, mark folder policies (keep / bundle / personal /
+// off-hours auto_move), batch-move or trash items, and undo the last batch.
 //
-// Uses /api/filing/{plan,refresh,move,undo,policy}, LoreShell (menu / ask / toast), and icons.js.
+// Uses /api/filing/{plan,refresh,move,trash,undo,policy}, LoreShell (menu / ask / toast), and icons.js.
 "use strict";
 (() => {
   const h = (tag, attrs = {}, ...kids) => {
@@ -28,7 +29,8 @@
   const BUCKETS = [
     ["certain", "規則確定"],
     ["model", "模型建議"],
-    ["open", "待確認／例外"],
+    ["folders", "資料夾待審"],
+    ["need", "需指定去向"],
   ];
   const PAGE_SIZE = 20;
 
@@ -59,6 +61,23 @@
     return parts.length > 1 ? parts[0] : "";
   }
 
+  function needTopicLeaf(row) {
+    if (row.need_topic_leaf) return row.need_topic_leaf;
+    const m = (row.target || "").match(/^Research\/\?\/(.+)$/);
+    return m ? m[1] : null;
+  }
+
+  function uiBucket(row) {
+    if (row.bucket === "certain") return "certain";
+    if (row.bucket === "model") return "model";
+    return row.target && !row.target.includes("?") ? "folders" : "need";
+  }
+
+  function isValidTarget(t) {
+    const s = (t || "").trim();
+    return Boolean(s && !s.includes("?") && !/\s/.test(s));
+  }
+
   function formatStamp(s) {
     if (!s) return "尚未執行離峰排程";
     const d = new Date(s);
@@ -76,6 +95,8 @@
       source: "ALL",
       subfolder: "ALL",
       bucket: "certain",
+      groupByTarget: false,
+      expandedGroups: new Set(),
       query: "",
       page: 1,
       showPolicies: false,
@@ -103,6 +124,29 @@
     // ── panel container (persistent slots so filter input keeps focus & CJK IME state) ──
     const topSlot = h("div", { class: "fp-top-slot" });
     const bucketsEl = h("div", { class: "fp-buckets", role: "tablist" });
+    const viewListBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "fp-vbtn on",
+        "aria-pressed": "true",
+        onclick: () => { if (!st.groupByTarget) return; st.groupByTarget = false; renderBody(); },
+      },
+      icon("listUl"),
+      "清單"
+    );
+    const viewGroupBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "fp-vbtn",
+        "aria-pressed": "false",
+        onclick: () => { if (st.groupByTarget) return; st.groupByTarget = true; renderBody(); },
+      },
+      icon("layers"),
+      "依去向分組"
+    );
+    const viewToggleEl = h("div", { class: "fp-view", role: "group", "aria-label": "顯示方式" }, viewListBtn, viewGroupBtn);
     let composing = false;
     const qInput = h("input", {
       type: "search",
@@ -115,7 +159,7 @@
       oninput: (e) => { if (composing) return; st.query = e.target.value; st.page = 1; renderBody(); },
     });
     const pagerEl = h("div", { class: "fp-pager", hidden: true });
-    const barEl = h("div", { class: "fp-bar" }, bucketsEl, qInput, pagerEl);
+    const barEl = h("div", { class: "fp-bar" }, bucketsEl, viewToggleEl, qInput, pagerEl);
     const bodySlot = h("div", { class: "fp-body-slot" });
     const footSlot = h("div", { class: "fp-foot-slot" });
     const panelEl = h(
@@ -141,7 +185,7 @@
       const topics = st.plan?.topics ?? [];
       for (const t of topics) {
         const clean = t.trim().replace(/\s+/g, "_");
-        if (!clean) continue;
+        if (!clean || clean === "?") continue;
         for (const leaf of ["Papers", "Slides", "Datasets", "Code", "Manuscripts"]) {
           set.add(`Research/${clean}/${leaf}`);
         }
@@ -155,7 +199,9 @@
 
     function effectiveTarget(row) {
       const ed = st.edits.get(row.from);
-      return ed && ed.target !== undefined ? ed.target : (row.target ?? "");
+      if (ed && ed.target !== undefined) return ed.target;
+      const raw = row.target ?? "";
+      return raw.includes("?") ? "" : raw;
     }
 
     function effectiveRename(row) {
@@ -196,19 +242,22 @@
     }
 
     function filteredRows() {
-      const base = rowsAfterSubfolder().filter((r) => r.bucket === st.bucket);
+      const base = rowsAfterSubfolder().filter((r) => uiBucket(r) === st.bucket);
       const q = st.query.trim().toLowerCase();
       if (!q) return base;
       return base.filter((r) => {
-        const hay = [r.rel, r.from, effectiveTarget(r), r.reason, ...(r.labels ?? [])].join(" ").toLowerCase();
+        const hay = [r.rel, r.from, effectiveTarget(r), needTopicLeaf(r) ?? "", r.reason, ...(r.labels ?? [])].join(" ").toLowerCase();
         return hay.includes(q);
       });
     }
 
     function pickInitialBucket() {
       const base = rowsAfterSubfolder();
-      const counts = { certain: 0, model: 0, open: 0 };
-      for (const r of base) counts[r.bucket] = (counts[r.bucket] ?? 0) + 1;
+      const counts = { certain: 0, model: 0, folders: 0, need: 0 };
+      for (const r of base) {
+        const b = uiBucket(r);
+        counts[b] = (counts[b] ?? 0) + 1;
+      }
       if (counts[st.bucket] > 0) return;
       for (const [b] of BUCKETS) {
         if (counts[b] > 0) { st.bucket = b; return; }
@@ -261,12 +310,24 @@
       }
     }
 
-    async function runMove() {
-      const byFrom = new Map((st.plan?.rows ?? []).map((r) => [r.from, r]));
+    async function updateAutoMove(enabled) {
+      st.busy = true;
+      render();
+      try {
+        const res = await api("PUT", "/api/filing/policy", { kind: "auto_move", path: "", enabled });
+        if (res.plan) applyPlan(res.plan);
+        LoreShell.toast(enabled ? "已開啟離峰自動歸位（僅高信心安全項目）" : "已關閉離峰自動歸位（全部待人工確認）");
+      } catch (e) {
+        LoreShell.toast(`更新離峰自動歸位失敗：${e.message}`, { err: true });
+      } finally {
+        st.busy = false;
+        render();
+      }
+    }
+
+    async function runMoveRows(rows, anchor, confirmMsg) {
       const payload = [];
-      for (const from of st.selected) {
-        const row = byFrom.get(from);
-        if (!row) continue;
+      for (const row of rows) {
         const target = effectiveTarget(row).trim();
         if (!target || target.includes("?")) {
           LoreShell.toast(`「${folderBasename(row.from)}」尚未指定完整目標路徑`, { err: true });
@@ -282,16 +343,23 @@
           LoreShell.toast(`資料夾改名不可包含空白：「${rename}」（請改用底線 _）`, { err: true });
           return;
         }
-        payload.push({ from, target, rename: rename || null });
+        payload.push({ from: row.from, target, rename: rename || null });
       }
       if (!payload.length) return;
+      if (anchor && confirmMsg && LoreShell.ask) {
+        const ok = await LoreShell.ask(anchor, [confirmMsg, "（僅原地改名搬移，隨時可一鍵「復原上一批」）"], [
+          { label: "取消", value: null },
+          { label: "確定搬移", value: true, primary: true },
+        ]);
+        if (!ok) return;
+      }
       st.busy = true;
       render();
       try {
         const res = await api("POST", "/api/filing/move", { rows: payload });
         const movedN = res.moved?.length ?? 0;
         const skippedN = res.skipped?.length ?? 0;
-        st.selected.clear();
+        for (const item of payload) st.selected.delete(item.from);
         if (res.plan) applyPlan(res.plan);
         LoreShell.toast(
           skippedN ? `已搬移 ${movedN} 筆，略過 ${skippedN} 筆` : `已搬移 ${movedN} 筆`,
@@ -304,6 +372,16 @@
         st.busy = false;
         render();
       }
+    }
+
+    async function runMove() {
+      const byFrom = new Map((st.plan?.rows ?? []).map((r) => [r.from, r]));
+      const rows = [];
+      for (const from of st.selected) {
+        const row = byFrom.get(from);
+        if (row) rows.push(row);
+      }
+      return runMoveRows(rows);
     }
 
     async function runTrash(fromList, anchor) {
@@ -378,9 +456,9 @@
         ? [{ head: `來源根目錄（${folderLabel}）` }, { label: "無法對整個來源根套用資料夾策略", disabled: true }]
         : [
             { head: `資料夾策略：${folderLabel}` },
-            { icon: "lock", label: `固定不動（keep）`, run: () => updatePolicy("keep", folderPath, true) },
-            { icon: "layers", label: `整包不拆（bundle）`, run: () => updatePolicy("bundle", folderPath, true) },
-            { icon: "alert", label: `標為個人資料（不上雲）`, run: () => updatePolicy("personal", folderPath, true) },
+            { icon: "lock", label: "固定不動（keep）", run: () => updatePolicy("keep", folderPath, true) },
+            { icon: "layers", label: "整包不拆（bundle）", run: () => updatePolicy("bundle", folderPath, true) },
+            { icon: "alert", label: "標為個人資料（不上雲）", run: () => updatePolicy("personal", folderPath, true) },
           ];
       if (row.kind !== "bundle") {
         items.push("-", {
@@ -407,6 +485,24 @@
         ["bundle", "整包不拆（bundle）", "內部檔案鎖在一起，只允許整包搬移或改外層資料夾名"],
         ["personal", "個人資料區（personal）", "此區檔案自動標記「個人資料」，嚴禁雲端讀取內容"],
       ];
+      const autoChk = h("input", {
+        type: "checkbox",
+        disabled: st.busy,
+        onchange: (e) => updateAutoMove(e.target.checked),
+      });
+      autoChk.checked = Boolean(s.auto_move);
+      const autoRow = h(
+        "label",
+        { class: "fp-pol-auto" },
+        autoChk,
+        h(
+          "span",
+          { class: "fp-pol-auto-txt" },
+          h("b", {}, "離峰排程自動歸位高信心項目"),
+          h("span", {}, "僅自動搬移「規則確定」與「既有主題的模型建議」；個人資料、重複檔、新主題、保密盒與未定項目仍留待確認，每次皆可一鍵復原。")
+        )
+      );
+
       const pathInput = h("input", { type: "text", class: "fp-input", placeholder: "輸入本機資料夾絕對路徑…" });
       const kindSel = h(
         "select",
@@ -435,6 +531,7 @@
       return h(
         "div",
         { class: "fp-policies" },
+        autoRow,
         h("div", { class: "fp-pol-grid" }, ...groups.map(([key, title, desc]) => {
           const list = s[key] ?? [];
           return h(
@@ -465,12 +562,224 @@
       );
     }
 
+    function renderRow(row, onRowEdited) {
+      const checked = st.selected.has(row.from);
+      const curTarget = effectiveTarget(row);
+      const curRename = effectiveRename(row);
+      const leaf = needTopicLeaf(row);
+      const isBundleOrDir = row.kind === "bundle" || row.kind === "folder" || row.kind === "project" || row.kind === "dataset";
+      const targetPlaceholder = leaf
+        ? `待選研究主題（將放入 Research/<主題>/${leaf}）`
+        : "目標路徑（例：Research/Medical_Imaging/Papers，不可有空白）";
+      const targetInp = h("input", {
+        type: "text",
+        class: "fp-target" + (!isValidTarget(curTarget) ? " warn" : ""),
+        list: "filingTargets",
+        placeholder: targetPlaceholder,
+        value: curTarget,
+        oninput: (e) => {
+          setEdit(row.from, { target: e.target.value });
+          e.target.classList.toggle("warn", !isValidTarget(e.target.value));
+          onRowEdited?.();
+        },
+      });
+
+      let topicSel = null;
+      const topics = (st.plan?.topics ?? []).filter((t) => t && t !== "?");
+      if (leaf && topics.length) {
+        const suffix = `/${leaf}`;
+        const curTopic = curTarget.startsWith("Research/") && curTarget.endsWith(suffix)
+          ? curTarget.slice("Research/".length, curTarget.length - suffix.length)
+          : "";
+        topicSel = h(
+          "select",
+          {
+            class: "fp-topic-pick" + (!curTopic ? " empty" : ""),
+            "aria-label": `選擇研究主題（放入 Research/<主題>/${leaf}）`,
+            onchange: (e) => {
+              const topic = e.target.value;
+              if (!topic) return;
+              const next = `Research/${topic}/${leaf}`;
+              setEdit(row.from, { target: next });
+              targetInp.value = next;
+              targetInp.classList.remove("warn");
+              e.target.classList.remove("empty");
+              onRowEdited?.();
+            },
+          },
+          h("option", { value: "" }, `快速選主題（放入 …/${leaf}）`),
+          ...topics.map((t) => h("option", { value: t }, t))
+        );
+        if (curTopic && topics.includes(curTopic)) topicSel.value = curTopic;
+      }
+
+      const renameInp = isBundleOrDir
+        ? h("input", {
+            type: "text",
+            class: "fp-rename",
+            placeholder: row.kind === "bundle" ? "外層資料夾改名（不可有空白，請用 _）" : "改名（不可有空白，請用 _）",
+            value: curRename,
+            oninput: (e) => setEdit(row.from, { rename: e.target.value }),
+          })
+        : null;
+      const chk = h("input", {
+        type: "checkbox",
+        onchange: (e) => {
+          if (e.target.checked) st.selected.add(row.from);
+          else st.selected.delete(row.from);
+          renderBody();
+        },
+      });
+      chk.checked = checked;
+      const menuBtn = h("button", {
+        type: "button",
+        class: "ico fp-more",
+        "aria-label": "更多策略",
+        onclick: (e) => openRowMenu(e.currentTarget, row),
+      }, icon("menu"));
+
+      return h(
+        "div",
+        { class: "fp-row" + (checked ? " sel" : "") + (row.personal ? " pers" : "") },
+        h("label", { class: "fp-chk" }, chk),
+        h(
+          "div",
+          { class: "fp-src" },
+          h(
+            "div",
+            { class: "fp-src-top" },
+            h("span", { class: "kind" }, KIND_TAG[row.kind] ?? row.kind),
+            row.personal ? h("span", { class: "fp-pill-pers" }, icon("lock"), "個人資料") : null,
+            row.files > 1 ? h("span", { class: "f-n" }, `${row.files} 檔`) : null,
+            h("span", { class: "fp-path", title: row.from }, row.rel || folderBasename(row.from))
+          ),
+          h(
+            "div",
+            { class: "fp-src-sub" },
+            row.reason ? h("span", { class: "fp-why" }, row.reason) : null,
+            ...(row.labels ?? []).slice(0, 5).map((lb) => h("span", { class: "lab" }, lb))
+          )
+        ),
+        h("span", { class: "fp-arrow", "aria-hidden": "true" }, icon("arrow")),
+        h("div", { class: "fp-dst" }, topicSel, targetInp, renameInp),
+        menuBtn
+      );
+    }
+
+    function renderFoot(list, pageRows) {
+      const plan = st.plan;
+      const allRows = plan?.rows ?? [];
+      const byFrom = new Map(allRows.map((r) => [r.from, r]));
+      let selFiles = 0;
+      for (const f of st.selected) selFiles += byFrom.get(f)?.files ?? 0;
+
+      const allPageSelected = pageRows.length > 0 && pageRows.every((r) => st.selected.has(r.from));
+      const allChk = h("input", {
+        type: "checkbox",
+        disabled: !pageRows.length,
+        onchange: (e) => {
+          for (const r of pageRows) {
+            if (e.target.checked) st.selected.add(r.from);
+            else st.selected.delete(r.from);
+          }
+          renderBody();
+        },
+      });
+      allChk.checked = allPageSelected;
+
+      const readyInList = list.filter((r) => isValidTarget(effectiveTarget(r)));
+      const selectableAll = st.bucket === "need" && readyInList.length > 0 ? readyInList : list;
+      const allListSelected = selectableAll.length > 0 && selectableAll.every((r) => st.selected.has(r.from));
+      const showSelectAllBtn = list.length > 0 && (st.groupByTarget || list.length > pageRows.length || (st.bucket === "need" && readyInList.length > 0));
+      const selectAllLabel = allListSelected
+        ? "取消全選此分頁"
+        : (st.bucket === "need" && readyInList.length > 0 && readyInList.length < list.length
+            ? `全選已填去向 (${readyInList.length})`
+            : `全選此分頁全部 (${selectableAll.length})`);
+
+      const selectAllBtn = showSelectAllBtn
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "chip fp-sel-all" + (allListSelected ? " on" : ""),
+              onclick: () => {
+                for (const r of selectableAll) {
+                  if (allListSelected) st.selected.delete(r.from);
+                  else st.selected.add(r.from);
+                }
+                renderBody();
+              },
+            },
+            selectAllLabel
+          )
+        : null;
+
+      const clearSelBtn = st.selected.size > 0
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "chip fp-sel-clear",
+              onclick: () => { st.selected.clear(); renderBody(); },
+            },
+            "清除勾選"
+          )
+        : null;
+
+      const foot = h(
+        "footer",
+        { class: "fp-foot" },
+        !st.groupByTarget ? h("label", { class: "fp-all" }, allChk, "全選本頁") : null,
+        selectAllBtn,
+        clearSelBtn,
+        h("span", { class: "fp-sel-info" }, st.selected.size ? `已勾選 ${st.selected.size} 列（${selFiles} 個檔案）` : "僅搬移你勾選的項目，每次搬移皆可整批復原"),
+        h("div", { class: "fp-spacer" }),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn fp-undo",
+            disabled: st.busy || !plan?.can_undo,
+            onclick: (e) => runUndo(e.currentTarget),
+          },
+          icon("undo"),
+          "復原上一批"
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn danger fp-trash",
+            disabled: st.busy || st.selected.size === 0,
+            onclick: (e) => runTrash(st.selected, e.currentTarget),
+          },
+          icon("trash"),
+          `移到垃圾桶 (${st.selected.size})`
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "btn primary fp-go",
+            disabled: st.busy || st.selected.size === 0,
+            onclick: () => runMove(),
+          },
+          icon("check"),
+          `搬移已勾選 (${st.selected.size})`
+        )
+      );
+
+      footSlot.replaceChildren(foot);
+    }
+
     function render() {
       const plan = st.plan;
       const allRows = plan?.rows ?? [];
       const srcRows = rowsForSource();
 
       // Header
+      const autoStatus = plan ? ` · 離峰自動歸位：${plan.settings?.auto_move ? "開" : "關"}` : "";
       const head = h(
         "header",
         { class: "fp-head" },
@@ -478,7 +787,7 @@
           "div",
           { class: "fp-title" },
           h("h2", {}, "檔案歸位"),
-          h("span", { class: "fp-meta" }, plan ? `目標：${plan.root} · 上次排程：${formatStamp(plan.last_auto)}` : "載入中…")
+          h("span", { class: "fp-meta" }, plan ? `目標：${plan.root} · 上次排程：${formatStamp(plan.last_auto)}${autoStatus}` : "載入中…")
         ),
         h("div", { class: "fp-spacer" }),
         h(
@@ -535,7 +844,7 @@
         )
       );
 
-      // Subfolder quick filter when inside a single source with multiple folders (e.g. legacy backup in Documents)
+      // Subfolder quick filter when inside a single source with multiple folders
       let subBar = null;
       if (st.source !== "ALL") {
         const { folders, loose } = subfolderCounts(srcRows);
@@ -593,21 +902,146 @@
       renderBody();
     }
 
+    function renderGroupedBody(list, onRowEdited) {
+      const groups = new Map();
+      for (const r of list) {
+        const t = effectiveTarget(r).trim();
+        const leaf = needTopicLeaf(r);
+        const valid = isValidTarget(t);
+        const key = valid ? t : (leaf ? `__TOPIC__:${leaf}` : "__UNPLACED__");
+        if (!groups.has(key)) {
+          groups.set(key, {
+            key,
+            validTarget: valid ? t : null,
+            title: valid ? t : (leaf ? `待選研究主題（將放入 Research/<主題>/${leaf}）` : "尚未指定去向"),
+            rows: [],
+            files: 0,
+            hasPersonal: false,
+          });
+        }
+        const g = groups.get(key);
+        g.rows.push(r);
+        g.files += r.files ?? 1;
+        if (r.personal) g.hasPersonal = true;
+      }
+
+      const sorted = [...groups.values()].sort((a, b) => {
+        if (Boolean(a.validTarget) !== Boolean(b.validTarget)) return a.validTarget ? -1 : 1;
+        if (b.rows.length !== a.rows.length) return b.rows.length - a.rows.length;
+        return a.title.localeCompare(b.title);
+      });
+
+      return h(
+        "div",
+        { class: "fp-list fp-groups" },
+        ...sorted.map((g) => {
+          const expanded = st.expandedGroups.has(g.key);
+          const allSel = g.rows.length > 0 && g.rows.every((r) => st.selected.has(r.from));
+          const selInGrp = g.rows.filter((r) => st.selected.has(r.from)).length;
+          const preview = g.rows.slice(0, 3).map((r) => folderBasename(r.from)).join("、")
+            + (g.rows.length > 3 ? ` 等 ${g.rows.length} 筆` : "");
+
+          const selBtn = h(
+            "button",
+            {
+              type: "button",
+              class: "chip fp-grp-btn" + (allSel ? " on" : ""),
+              onclick: (e) => {
+                e.stopPropagation();
+                for (const r of g.rows) {
+                  if (allSel) st.selected.delete(r.from);
+                  else st.selected.add(r.from);
+                }
+                renderBody();
+              },
+            },
+            allSel ? "取消這組" : (selInGrp ? `全選這組 (${selInGrp}/${g.rows.length})` : "全選這組")
+          );
+
+          const moveGrpBtn = g.validTarget
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  class: "chip fp-grp-go",
+                  disabled: st.busy,
+                  onclick: (e) => {
+                    e.stopPropagation();
+                    const msg = `將這組 ${g.rows.length} 列（${g.files} 個檔案）全部搬移至「${g.validTarget}」？`;
+                    runMoveRows(g.rows, e.currentTarget, msg);
+                  },
+                },
+                icon("check"),
+                "整組搬移"
+              )
+            : null;
+
+          const header = h(
+            "div",
+            {
+              class: "fp-grp-head",
+              role: "button",
+              tabindex: "0",
+              "aria-expanded": String(expanded),
+              onclick: () => {
+                if (expanded) st.expandedGroups.delete(g.key);
+                else st.expandedGroups.add(g.key);
+                renderBody();
+              },
+              onkeydown: (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  if (expanded) st.expandedGroups.delete(g.key);
+                  else st.expandedGroups.add(g.key);
+                  renderBody();
+                }
+              },
+            },
+            h("span", { class: "fp-grp-chev" }, icon(expanded ? "chevron" : "next")),
+            h(
+              "div",
+              { class: "fp-grp-main" },
+              h(
+                "div",
+                { class: "fp-grp-top" },
+                h("span", { class: "fp-grp-path" + (g.validTarget ? "" : " warn") }, g.title),
+                h("span", { class: "f-n" }, `${g.rows.length} 列 · ${g.files} 檔`),
+                g.hasPersonal ? h("span", { class: "fp-pill-pers" }, icon("lock"), "含個人資料") : null
+              ),
+              !expanded ? h("div", { class: "fp-grp-prev" }, preview) : null
+            ),
+            h("div", { class: "fp-grp-acts" }, selBtn, moveGrpBtn)
+          );
+
+          return h(
+            "div",
+            { class: "fp-group" + (expanded ? " open" : "") },
+            header,
+            expanded ? h("div", { class: "fp-grp-body" }, ...g.rows.map((r) => renderRow(r, onRowEdited))) : null
+          );
+        })
+      );
+    }
+
     function renderBody() {
       const plan = st.plan;
       const allRows = plan?.rows ?? [];
       const subRows = rowsAfterSubfolder();
-      const bucketCounts = { certain: 0, model: 0, open: 0 };
-      for (const r of subRows) bucketCounts[r.bucket] = (bucketCounts[r.bucket] ?? 0) + 1;
+      const bucketCounts = { certain: 0, model: 0, folders: 0, need: 0 };
+      for (const r of subRows) {
+        const b = uiBucket(r);
+        bucketCounts[b] = (bucketCounts[b] ?? 0) + 1;
+      }
 
       const list = filteredRows();
       const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
       if (st.page > pages) st.page = pages;
-      const pageRows = list.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE);
+      const pageRows = st.groupByTarget ? list : list.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE);
 
-      const byFrom = new Map(allRows.map((r) => [r.from, r]));
-      let selFiles = 0;
-      for (const f of st.selected) selFiles += byFrom.get(f)?.files ?? 0;
+      viewListBtn.classList.toggle("on", !st.groupByTarget);
+      viewListBtn.setAttribute("aria-pressed", String(!st.groupByTarget));
+      viewGroupBtn.classList.toggle("on", st.groupByTarget);
+      viewGroupBtn.setAttribute("aria-pressed", String(st.groupByTarget));
 
       bucketsEl.replaceChildren(
         ...BUCKETS.map(([id, label]) =>
@@ -626,7 +1060,7 @@
         )
       );
 
-      if (pages > 1) {
+      if (!st.groupByTarget && pages > 1) {
         pagerEl.hidden = false;
         pagerEl.replaceChildren(
           h("button", { type: "button", class: "chip", disabled: st.page <= 1, onclick: () => { st.page -= 1; renderBody(); } }, "上一頁"),
@@ -638,145 +1072,21 @@
         pagerEl.replaceChildren();
       }
 
-      // Rows
+      const onRowEdited = () => renderFoot(list, pageRows);
+
       let body;
       if (st.loading && !plan) {
         body = h("div", { class: "fp-empty" }, "正在載入歸位計畫…");
-      } else if (!pageRows.length) {
+      } else if (!list.length) {
         body = h("div", { class: "fp-empty" }, allRows.length ? "這個分類底下目前沒有待處理項目。" : "所有來源資料夾都已整理完畢！");
+      } else if (st.groupByTarget) {
+        body = renderGroupedBody(list, onRowEdited);
       } else {
-        body = h(
-          "div",
-          { class: "fp-list" },
-          ...pageRows.map((row) => {
-            const checked = st.selected.has(row.from);
-            const curTarget = effectiveTarget(row);
-            const curRename = effectiveRename(row);
-            const isBundleOrDir = row.kind === "bundle" || row.kind === "folder" || row.kind === "project" || row.kind === "dataset";
-            const targetInp = h("input", {
-              type: "text",
-              class: "fp-target" + (!curTarget || curTarget.includes("?") || /\s/.test(curTarget) ? " warn" : ""),
-              list: "filingTargets",
-              placeholder: "目標路徑（例：Research/Trauma_CXR/Papers，不可有空白）",
-              value: curTarget,
-              oninput: (e) => {
-                setEdit(row.from, { target: e.target.value });
-                e.target.classList.toggle("warn", !e.target.value.trim() || e.target.value.includes("?") || /\s/.test(e.target.value));
-              },
-            });
-            const renameInp = isBundleOrDir
-              ? h("input", {
-                  type: "text",
-                  class: "fp-rename",
-                  placeholder: row.kind === "bundle" ? "外層資料夾改名（不可有空白，請用 _）" : "改名（不可有空白，請用 _）",
-                  value: curRename,
-                  oninput: (e) => setEdit(row.from, { rename: e.target.value }),
-                })
-              : null;
-            const chk = h("input", {
-              type: "checkbox",
-              onchange: (e) => {
-                if (e.target.checked) st.selected.add(row.from);
-                else st.selected.delete(row.from);
-                renderBody();
-              },
-            });
-            chk.checked = checked;
-            const menuBtn = h("button", {
-              type: "button",
-              class: "ico fp-more",
-              "aria-label": "更多策略",
-              onclick: (e) => openRowMenu(e.currentTarget, row),
-            }, icon("menu"));
-
-            return h(
-              "div",
-              { class: "fp-row" + (checked ? " sel" : "") + (row.personal ? " pers" : "") },
-              h("label", { class: "fp-chk" }, chk),
-              h(
-                "div",
-                { class: "fp-src" },
-                h(
-                  "div",
-                  { class: "fp-src-top" },
-                  h("span", { class: "kind" }, KIND_TAG[row.kind] ?? row.kind),
-                  row.personal ? h("span", { class: "fp-pill-pers" }, icon("lock"), "個人資料") : null,
-                  row.files > 1 ? h("span", { class: "f-n" }, `${row.files} 檔`) : null,
-                  h("span", { class: "fp-path", title: row.from }, row.rel || folderBasename(row.from))
-                ),
-                h(
-                  "div",
-                  { class: "fp-src-sub" },
-                  row.reason ? h("span", { class: "fp-why" }, row.reason) : null,
-                  ...(row.labels ?? []).slice(0, 5).map((lb) => h("span", { class: "lab" }, lb))
-                )
-              ),
-              h("span", { class: "fp-arrow", "aria-hidden": "true" }, icon("arrow")),
-              h("div", { class: "fp-dst" }, targetInp, renameInp),
-              menuBtn
-            );
-          })
-        );
+        body = h("div", { class: "fp-list" }, ...pageRows.map((row) => renderRow(row, onRowEdited)));
       }
 
-      // Footer
-      const allPageSelected = pageRows.length > 0 && pageRows.every((r) => st.selected.has(r.from));
-      const allChk = h("input", {
-        type: "checkbox",
-        disabled: !pageRows.length,
-        onchange: (e) => {
-          for (const r of pageRows) {
-            if (e.target.checked) st.selected.add(r.from);
-            else st.selected.delete(r.from);
-          }
-          renderBody();
-        },
-      });
-      allChk.checked = allPageSelected;
-
-      const foot = h(
-        "footer",
-        { class: "fp-foot" },
-        h("label", { class: "fp-all" }, allChk, "全選本頁"),
-        h("span", { class: "fp-sel-info" }, st.selected.size ? `已勾選 ${st.selected.size} 列（${selFiles} 個檔案）` : "僅搬移你勾選的項目，每次搬移皆可整批復原"),
-        h("div", { class: "fp-spacer" }),
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn fp-undo",
-            disabled: st.busy || !plan?.can_undo,
-            onclick: (e) => runUndo(e.currentTarget),
-          },
-          icon("undo"),
-          "復原上一批"
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn danger fp-trash",
-            disabled: st.busy || st.selected.size === 0,
-            onclick: (e) => runTrash(st.selected, e.currentTarget),
-          },
-          icon("trash"),
-          `移到垃圾桶 (${st.selected.size})`
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            class: "btn primary fp-go",
-            disabled: st.busy || st.selected.size === 0,
-            onclick: () => runMove(),
-          },
-          icon("check"),
-          `搬移已勾選 (${st.selected.size})`
-        )
-      );
-
       bodySlot.replaceChildren(body);
-      footSlot.replaceChildren(foot);
+      renderFoot(list, pageRows);
     }
 
     function open() {
@@ -802,13 +1112,19 @@
       else open();
     }
 
-    // Quiet initial badge load
+    // Quiet initial badge refresh (skip in demo mode)
     if (!isDemo?.()) {
       api("GET", "/api/filing/plan").then((d) => applyPlan(d)).catch(() => {});
     }
 
-    return { open, close, toggle, isOpen: () => st.open, refresh: () => loadPlan(true) };
+    return {
+      open,
+      close,
+      toggle,
+      refresh: () => loadPlan(true),
+      isOpen: () => st.open,
+    };
   }
 
-  window.LoreFiling = { mount };
+  window.LoreShelfFiling = { mount };
 })();

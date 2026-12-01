@@ -31,7 +31,7 @@ use shelf_server::kbtags::Vocabulary;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "用法：\n  loreshelf-cli scan <資料夾>...   只讀掃描，寫入本機目錄與報告\n  loreshelf-cli report            最新報告的位置\n  loreshelf-cli extract           讀取檔案全文到快取（只補還沒讀的）\n  loreshelf-cli terms             整理候選詞（知識庫還沒有的詞）\n  loreshelf-cli mastered <資料夾>...  這些資料夾的檔案我全懂（裡面的術語會做成已懂的卡）\n  loreshelf-cli known-cards [--write]  把上面那些資料夾的術語做成已懂的知識卡（不加 --write 只算數量）\n  loreshelf-cli study-cards [--write]  正在學的領域（private/shared/learning.json）的詞做成不熟的卡（L-Deck 會跳）\n  loreshelf-cli card-content      用 Claude Haiku 幫已懂的卡寫摘要與說明（基本詞不做卡）\n  loreshelf-cli known-cards --refill [--write]  先前只有原文引句的卡補上摘要與說明，基本詞移到垃圾桶（L-Brain 要開著）\n  loreshelf-cli card-titles       用 Claude Haiku 確認全懂資料夾的術語並給卡片標題（只送論文與簡報裡的詞和句子）\n  loreshelf-cli classify [數量] [--cloud]   本機模型分類候選詞（每批存檔，可中斷續跑；跑完把一般詞寫進忽略清單；--cloud 用 Claude Haiku，只問論文與簡報裡的詞）\n  loreshelf-cli plan [來源資料夾 [頁]]   歸位計畫：每個檔案／資料夾該去新資料夾樹的哪裡（只產生計畫，不搬）\n  loreshelf-cli move <來源資料夾> [--dry]   把規則確定的列搬過去（只改名搬移，不複製不刪除；記在日誌裡）\n  loreshelf-cli undo              復原上一批搬移\n  loreshelf-cli guess [來源資料夾]   規則放不了的檔案問模型（論文只送內容給 Claude，其他只用本機模型）\n  loreshelf-cli labels [--count]  每個檔案 3–5 個英文標籤（同上兩條路；--count 只算數量）\n  loreshelf-cli auto [--local-only] [--ac-only] [--idle-mins 分] [--notify]  離峰自動整理：掃描、補讀全文、本機優先標記、同步 Finder 標籤、更新歸位計畫（不自動搬移）\n  loreshelf-cli move <來源資料夾> --model [--dry]   搬模型放的列（先 --dry 看過）\n  loreshelf-cli ignore-words [--write]  一般詞與名稱寫進共用的「這不是術語」清單（不加 --write 只算數量）\n  loreshelf-cli kb-tags [--write] [--sample 數量] [--ids 卡片id,…] [--vocab tags.json]  知識卡的領域與標籤（只從詞彙表選；本機詞做的卡只給本機模型；不加 --write 只列出）";
+const USAGE: &str = "用法：\n  loreshelf-cli scan <資料夾>...   只讀掃描，寫入本機目錄與報告\n  loreshelf-cli report            最新報告的位置\n  loreshelf-cli extract           讀取檔案全文到快取（只補還沒讀的）\n  loreshelf-cli terms             整理候選詞（知識庫還沒有的詞）\n  loreshelf-cli mastered <資料夾>...  這些資料夾的檔案我全懂（裡面的術語會做成已懂的卡）\n  loreshelf-cli known-cards [--write]  把上面那些資料夾的術語做成已懂的知識卡（不加 --write 只算數量）\n  loreshelf-cli study-cards [--write]  正在學的領域（private/shared/learning.json）的詞做成不熟的卡（L-Deck 會跳）\n  loreshelf-cli card-content      用 Claude Haiku 幫已懂的卡寫摘要與說明（基本詞不做卡）\n  loreshelf-cli known-cards --refill [--write]  先前只有原文引句的卡補上摘要與說明，基本詞移到垃圾桶（L-Brain 要開著）\n  loreshelf-cli card-titles       用 Claude Haiku 確認全懂資料夾的術語並給卡片標題（只送論文與簡報裡的詞和句子）\n  loreshelf-cli classify [數量] [--cloud]   本機模型分類候選詞（每批存檔，可中斷續跑；跑完把一般詞寫進忽略清單；--cloud 用 Claude Haiku，只問論文與簡報裡的詞）\n  loreshelf-cli plan [來源資料夾 [頁]]   歸位計畫：每個檔案／資料夾該去新資料夾樹的哪裡（只產生計畫，不搬）\n  loreshelf-cli move <來源資料夾> [--dry]   把規則確定的列搬過去（只改名搬移，不複製不刪除；記在日誌裡）\n  loreshelf-cli undo              復原上一批搬移\n  loreshelf-cli guess [來源資料夾]   規則放不了的檔案問模型（論文只送內容給 Claude，其他只用本機模型）\n  loreshelf-cli labels [--count]  每個檔案 3–5 個英文標籤（同上兩條路；--count 只算數量）\n  loreshelf-cli auto [--local-only] [--ac-only] [--idle-mins 分] [--auto-move] [--notify]  離峰自動整理：掃描、補讀全文、本機優先標記、同步 Finder 標籤、更新歸位計畫（開啟 auto_move 或 --auto-move 時自動搬移高信心安全項目，每次皆可 undo）\n  loreshelf-cli move <來源資料夾> --model [--dry]   搬模型放的列（先 --dry 看過）\n  loreshelf-cli ignore-words [--write]  一般詞與名稱寫進共用的「這不是術語」清單（不加 --write 只算數量）\n  loreshelf-cli kb-tags [--write] [--sample 數量] [--ids 卡片id,…] [--vocab tags.json]  知識卡的領域與標籤（只從詞彙表選；本機詞做的卡只給本機模型；不加 --write 只列出）";
 
 /// RAII guard: releases this process's hold on the shared local model (`llama-server`) on exit,
 /// even when a command returns an error.
@@ -157,12 +157,13 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         Some("auto") => {
             let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
-            let (mut local_only, mut ac_only, mut notify, mut idle_mins) = (false, false, false, 0u64);
+            let (mut local_only, mut ac_only, mut auto_move, mut notify, mut idle_mins) = (false, false, false, false, 0u64);
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
                     "--local-only" => local_only = true,
                     "--ac-only" => ac_only = true,
+                    "--auto-move" => auto_move = true,
                     "--notify" => notify = true,
                     "--idle-mins" => {
                         i += 1;
@@ -176,11 +177,14 @@ fn run(args: &[String]) -> Result<String, String> {
                 }
                 i += 1;
             }
-            auto(&catalog_dir, &cache_dir, local_only, ac_only, idle_mins, notify)
+            auto(&catalog_dir, &cache_dir, local_only, ac_only, idle_mins, auto_move, notify)
         }
         Some("undo") => {
-            let (back, left) = shelf_server::filing::undo(&catalog_dir.join(shelf_server::filing::JOURNAL))?;
-            Ok(format!("搬回 {back} 個；留在原地 {} 個{}", left.len(), left.iter().map(|l| format!("\n  {l}")).collect::<String>()))
+            let (restored, left) = shelf_server::filing::undo_batch(&catalog_dir.join(shelf_server::filing::JOURNAL))?;
+            if !restored.is_empty() {
+                shelf_server::filing::record_moves_in_catalog(&catalog_dir, &restored, &now_rfc3339());
+            }
+            Ok(format!("搬回 {} 個；留在原地 {} 個{}", restored.len(), left.len(), left.iter().map(|l| format!("\n  {l}")).collect::<String>()))
         }
         Some("ignore-words") => {
             let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
@@ -637,8 +641,11 @@ fn move_certain(catalog_dir: &std::path::Path, src: &std::path::Path, dry: bool,
         }
         return Ok(format!("{out}{} {} 列（{} 個檔）；沒有搬", if model { "模型放的" } else { "確定的" }, rows.len(), rows.iter().map(|r| r.files).sum::<usize>()));
     }
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs().to_string()).unwrap_or_default();
+    let at = now_rfc3339();
     let (batch, skipped) = filing::apply(&rows, &p.root, &catalog_dir.join(filing::JOURNAL), &at);
+    if !batch.moves.is_empty() {
+        filing::record_moves_in_catalog(catalog_dir, &batch.moves, &at);
+    }
     for m in &batch.moves {
         out += &format!("  {}  →  {}\n", m.from, m.to);
     }
@@ -796,23 +803,30 @@ fn now_rfc3339() -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn notify_macos(pending: usize) {
-    let script = format!("display notification \"有 {pending} 筆檔案待確認歸位，請開啟 L-Shelf 查看\" with title \"L-Shelf\"");
+fn notify_macos(auto_moved: usize, pending: usize) {
+    let body = match (auto_moved, pending) {
+        (0, p) => format!("有 {p} 筆檔案待確認歸位，請開啟 L-Shelf 查看"),
+        (m, 0) => format!("已自動歸位 {m} 筆高信心檔案（可在 L-Shelf 一鍵復原）"),
+        (m, p) => format!("已自動歸位 {m} 筆，尚有 {p} 筆待確認歸位，請開啟 L-Shelf 查看"),
+    };
+    let script = format!("display notification \"{body}\" with title \"L-Shelf\"");
     let _ = std::process::Command::new("osascript").args(["-e", &script]).output();
 }
 
 #[cfg(not(target_os = "macos"))]
-fn notify_macos(_pending: usize) {}
+fn notify_macos(_auto_moved: usize, _pending: usize) {}
 
 /// Off-hours automated pipeline: optional AC power & idle guards, scan, fulltext extraction,
-/// local-first AI tagging, Finder tag sync, filing plan refresh, last-auto stamp, and optional
-/// macOS notification. Never moves files automatically; always releases local-model RAM on exit.
+/// local-first AI tagging, Finder tag sync, filing plan refresh, optional high-confidence
+/// auto-move (journaled for 1-click undo + catalog path sync), last-auto stamp, and optional
+/// macOS notification. Always releases local-model RAM on exit.
 fn auto(
     catalog_dir: &std::path::Path,
     cache_dir: &std::path::Path,
     local_only: bool,
     ac_only: bool,
     idle_mins: u64,
+    auto_move_flag: bool,
     notify: bool,
 ) -> Result<String, String> {
     use shelf_server::filing::{self, Settings};
@@ -886,14 +900,38 @@ fn auto(
     }
     let now = now_rfc3339();
     let mut p = filing::plan(&idx.entries, &settings, &now);
-    shelf_server::filing_ai::apply(&mut p, &shelf_server::filing_ai::Guesses::load(catalog_dir), &settings.topics);
+    let guesses = shelf_server::filing_ai::Guesses::load(catalog_dir);
+    let placed_guesses = shelf_server::filing_ai::Guesses {
+        version: guesses.version,
+        guesses: guesses.guesses.iter().filter(|(_, g)| !g.target.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect(),
+    };
+    shelf_server::filing_ai::apply(&mut p, &placed_guesses, &settings.topics);
+    for r in &mut p.rows {
+        let is_pers = settings.is_personal(std::path::Path::new(&r.from)) || (!r.id.is_empty() && guesses.guesses.get(&r.id).is_some_and(|g| g.personal));
+        if is_pers && !r.flags.iter().any(|f| f == "personal") {
+            r.flags.push("personal".into());
+        }
+    }
+    let mut auto_moved = 0usize;
+    if (auto_move_flag || settings.auto_move) && !settings.root.as_os_str().is_empty() {
+        let safe_rows: Vec<filing::Row> = p.rows.iter().filter(|r| filing::auto_movable(r)).cloned().collect();
+        if !safe_rows.is_empty() {
+            let (batch, _skipped) = filing::apply(&safe_rows, &settings.root, &catalog_dir.join(filing::JOURNAL), &now);
+            auto_moved = batch.moves.len();
+            if !batch.moves.is_empty() {
+                filing::record_moves_in_catalog(catalog_dir, &batch.moves, &now);
+                let moved_from: std::collections::HashSet<&str> = batch.moves.iter().map(|m| m.from.as_str()).collect();
+                p.rows.retain(|r| !moved_from.contains(r.from.as_str()));
+            }
+        }
+    }
     filing::save_plan(catalog_dir, &p)?;
     filing::write_last_auto(catalog_dir, &now)?;
-    if notify && !p.rows.is_empty() {
-        notify_macos(p.rows.len());
+    if notify && (auto_moved > 0 || !p.rows.is_empty()) {
+        notify_macos(auto_moved, p.rows.len());
     }
     Ok(format!(
-        "離峰整理完成：掃描 {scanned} 個檔、補讀全文 {}（有文字 {}）、模型標記 {answered}/{asked}、同步 Finder 標籤 {synced}、待確認歸位 {} 筆；{} 秒",
+        "離峰整理完成：掃描 {scanned} 個檔、補讀全文 {}（有文字 {}）、模型標記 {answered}/{asked}、同步 Finder 標籤 {synced}、自動歸位 {auto_moved} 筆、待確認歸位 {} 筆；{} 秒",
         filled.read,
         filled.with_text,
         p.rows.len(),
@@ -1337,5 +1375,63 @@ mod tests {
         let ask_n = ask_of(&normal_paper, &ft_dir, Some(&settings)).expect("normal paper should be asked");
         assert!(ask_n.cloud);
         assert!(!ask_n.forced_personal);
+    }
+
+    #[test]
+    fn auto_with_auto_move_moves_safe_rows_updates_catalog_and_keeps_uncertain_rows() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let downloads = base.join("Downloads");
+        let root = base.join("Shelf");
+        let catalog = base.join("catalog");
+        let cache = base.join("cache");
+        let bundle_dir = downloads.join("private_box");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+
+        let installer = downloads.join("ellrin_tool.dmg");
+        let unknown = downloads.join("mystery.xyz");
+        let bundle_item = bundle_dir.join("daidai_box.bin");
+        std::fs::write(&installer, b"dmg-installer-bytes").unwrap();
+        std::fs::write(&unknown, b"unknown-bytes").unwrap();
+        std::fs::write(&bundle_item, b"bundle-bytes").unwrap();
+
+        let settings = shelf_server::filing::Settings {
+            root: root.clone(),
+            sources: vec![downloads.clone()],
+            bundle: vec![bundle_dir.clone()],
+            personal: vec![bundle_dir.clone()],
+            sync_finder_tags: false,
+            auto_move: true,
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&catalog).unwrap();
+        settings.save(&catalog).unwrap();
+
+        let msg = auto(&catalog, &cache, true, false, 0, false, false).unwrap();
+        assert!(msg.contains("自動歸位 1 筆"), "{msg}");
+
+        let moved_dest = root.join("Software/Installers/ellrin_tool.dmg");
+        assert!(moved_dest.exists(), "safe installer should auto-move");
+        assert!(!installer.exists(), "original installer path should be moved");
+        assert!(unknown.exists(), "unknown file must stay pending");
+        assert!(bundle_item.exists(), "bundle must never auto-move");
+
+        // Catalog record already points to the moved path.
+        let installer_id = lore_catalog::hash::sha256_bytes(b"dmg-installer-bytes");
+        let rec = lore_catalog::record::FileRecord::load(&catalog.join("files"), &installer_id).unwrap();
+        assert_eq!(rec.seen_at[0].path, moved_dest.display().to_string());
+
+        // Pending plan keeps only the unmoved rows.
+        let p = shelf_server::filing::load_plan(&catalog).unwrap();
+        assert_eq!(p.rows.len(), 2, "unknown + bundle should remain pending: {:#?}", p.rows);
+        assert!(shelf_server::filing::has_undo(&catalog));
+
+        // Undo restores installer and syncs catalog back.
+        let (restored, left) = shelf_server::filing::undo_batch(&catalog.join(shelf_server::filing::JOURNAL)).unwrap();
+        assert_eq!((restored.len(), left.len()), (1, 0));
+        shelf_server::filing::record_moves_in_catalog(&catalog, &restored, "2026-02-02T00:00:00Z");
+        assert!(installer.exists() && !moved_dest.exists());
+        let rec_back = lore_catalog::record::FileRecord::load(&catalog.join("files"), &installer_id).unwrap();
+        assert_eq!(rec_back.seen_at[0].path, installer.display().to_string());
     }
 }

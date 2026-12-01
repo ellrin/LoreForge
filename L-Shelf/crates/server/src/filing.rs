@@ -47,6 +47,10 @@ pub struct Settings {
     /// Sync curated labels & `個人資料` tag to macOS Finder xattr (never inside `keep`, git repos, or `secret`).
     #[serde(default = "default_true")]
     pub sync_finder_tags: bool,
+    /// Automatically move high-confidence safe rows during off-hours `loreshelf-cli auto`.
+    /// Uncertain / new-topic / duplicate / bundle / personal / sensitive rows always wait for confirmation.
+    #[serde(default)]
+    pub auto_move: bool,
     /// The author's topic merges: a model's topic → the folder it goes to (`Orthopedic Imaging` →
     /// `HipFracture`), matched ignoring case and spaces.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -62,6 +66,7 @@ impl Default for Settings {
             bundle: Vec::new(),
             personal: Vec::new(),
             sync_finder_tags: true,
+            auto_move: false,
             topics: BTreeMap::new(),
         }
     }
@@ -105,7 +110,7 @@ impl Settings {
             }
         }
         keep.sort();
-        Settings { root, sources, keep, bundle: Vec::new(), personal: Vec::new(), sync_finder_tags: true, topics: BTreeMap::new() }
+        Settings { root, sources, keep, bundle: Vec::new(), personal: Vec::new(), sync_finder_tags: true, auto_move: false, topics: BTreeMap::new() }
     }
 }
 
@@ -631,6 +636,33 @@ pub fn certain(r: &Row) -> bool {
         && !(r.kind == "folder" && t.starts_with("Media/"))
 }
 
+/// Whether a row is safe to move automatically during off-hours `loreshelf-cli auto` when
+/// `settings.auto_move` is enabled: high-confidence rule rows (`certain`) or model-placed rows
+/// targeting an existing topic, strictly excluding bundles, personal/sensitive files, duplicates,
+/// new topics, and open or invalid target paths.
+pub fn auto_movable(r: &Row) -> bool {
+    if r.kind == "bundle"
+        || r.flags
+            .iter()
+            .any(|f| matches!(f.as_str(), "bundle" | "personal" | "sensitive" | "duplicate" | "new-topic" | "need-name" | "need-topic"))
+    {
+        return false;
+    }
+    let Some(t) = r.target.as_deref() else { return false };
+    if t.is_empty()
+        || t.contains(OPEN)
+        || t.starts_with('/')
+        || t == "Personal"
+        || t.starts_with("Personal/")
+        || t.contains("..")
+        || t.contains('\\')
+        || t.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    certain(r) || r.flags.iter().any(|f| f == "by-model")
+}
+
 /// Where a row lands: a `folder` row's target is its own full path (with optional `rename`
 /// replacing the last segment when the target has 2+ segments, else appending it); a `file`,
 /// `project`, `dataset`, `package`, or `bundle` row's target is the destination parent folder,
@@ -757,13 +789,15 @@ fn write_journal(journal: &Path, batch: &Batch) {
 }
 
 /// Undoes the journal's last batch (moves back what is still where it went, never over an
-/// existing file) and drops it from the journal. Returns (moved back, left as is).
-pub fn undo(journal: &Path) -> Result<(usize, Vec<String>), String> {
+/// existing file) and drops it from the journal. Returns `(restored_moves, left_as_is)` where
+/// each restored [`Moved`] points from the moved location back to the original location so
+/// callers can sync catalog records via [`record_moves_in_catalog`].
+pub fn undo_batch(journal: &Path) -> Result<(Vec<Moved>, Vec<String>), String> {
     let text = std::fs::read_to_string(journal).map_err(|_| "沒有可以復原的批次".to_string())?;
     let mut lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let last = lines.pop().ok_or("沒有可以復原的批次")?;
     let batch: Batch = serde_json::from_str(last).map_err(|e| e.to_string())?;
-    let (mut back, mut left) = (0, Vec::new());
+    let (mut restored, mut left) = (Vec::new(), Vec::new());
     for m in batch.moves.iter().rev() {
         let (to, from) = (Path::new(&m.to), Path::new(&m.from));
         if !to.exists() || from.exists() {
@@ -774,13 +808,155 @@ pub fn undo(journal: &Path) -> Result<(usize, Vec<String>), String> {
             let _ = std::fs::create_dir_all(p);
         }
         match std::fs::rename(to, from) {
-            Ok(()) => back += 1,
+            Ok(()) => restored.push(Moved { from: m.to.clone(), to: m.from.clone() }),
             Err(_) => left.push(m.to.clone()),
         }
     }
     let rest = if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" };
     std::fs::write(journal, rest).map_err(|e| e.to_string())?;
-    Ok((back, left))
+    Ok((restored, left))
+}
+
+/// Undoes the journal's last batch (moves back what is still where it went, never over an
+/// existing file) and drops it from the journal. Returns (moved back, left as is).
+pub fn undo(journal: &Path) -> Result<(usize, Vec<String>), String> {
+    let (restored, left) = undo_batch(journal)?;
+    Ok((restored.len(), left))
+}
+
+fn rewrite_moved_path(path: &str, pairs: &[(PathBuf, PathBuf)]) -> Option<(String, bool)> {
+    let p = Path::new(path);
+    for (from, to) in pairs {
+        if let Ok(rel) = p.strip_prefix(from) {
+            let exact = rel.as_os_str().is_empty();
+            let next = if exact { to.clone() } else { to.join(rel) };
+            return Some((next.display().to_string(), exact));
+        }
+    }
+    None
+}
+
+fn dedup_seen_at(seen: &mut Vec<lore_catalog::record::SeenAt>) {
+    let mut out: Vec<lore_catalog::record::SeenAt> = Vec::with_capacity(seen.len());
+    for s in seen.drain(..) {
+        if let Some(existing) = out.iter_mut().find(|o| o.path == s.path) {
+            if s.first_seen < existing.first_seen {
+                existing.first_seen = s.first_seen;
+            }
+            if s.last_seen > existing.last_seen {
+                existing.last_seen = s.last_seen;
+            }
+        } else {
+            out.push(s);
+        }
+    }
+    *seen = out;
+}
+
+/// Immediately updates `seen_at` paths (and names when renamed) in `<catalog>/files/*.json` and
+/// `<catalog>/{projects,packages,datasets}/*.json` after a filing move or undo, so opening or
+/// revealing moved files in L-Shelf works without waiting for the next full scan.
+/// Returns the number of catalog records updated.
+pub fn record_moves_in_catalog(catalog_dir: &Path, moves: &[Moved], at: &str) -> usize {
+    if moves.is_empty() {
+        return 0;
+    }
+    fn clean(s: &str) -> &str {
+        let t = s.trim_end_matches('/');
+        if t.is_empty() { s } else { t }
+    }
+    let pairs: Vec<(PathBuf, PathBuf)> = moves.iter().map(|m| (PathBuf::from(clean(&m.from)), PathBuf::from(clean(&m.to)))).collect();
+    let needles: Vec<String> = moves
+        .iter()
+        .filter_map(|m| serde_json::to_string(clean(&m.from)).ok())
+        .filter(|s| s.len() >= 2)
+        .map(|s| s[1..s.len() - 1].to_string())
+        .collect();
+    let mut updated = 0usize;
+
+    let files_dir = catalog_dir.join("files");
+    if let Ok(rd) = std::fs::read_dir(&files_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&p) else { continue };
+            if !needles.iter().any(|n| raw.contains(n.as_str())) {
+                continue;
+            }
+            let Ok(mut rec) = serde_json::from_str::<lore_catalog::record::FileRecord>(&raw) else { continue };
+            let mut changed = false;
+            for sa in &mut rec.seen_at {
+                let old_name = Path::new(&sa.path).file_name().map(|n| n.to_string_lossy().to_string());
+                if let Some((next, _)) = rewrite_moved_path(&sa.path, &pairs) {
+                    if next != sa.path {
+                        let new_name = Path::new(&next).file_name().map(|n| n.to_string_lossy().to_string());
+                        if let Some(fname) = new_name.filter(|f| !f.is_empty()) {
+                            if old_name.as_deref() != Some(fname.as_str()) {
+                                rec.names.retain(|n| n != &fname);
+                                rec.names.insert(0, fname);
+                            } else if !rec.names.contains(&fname) {
+                                rec.names.push(fname);
+                            }
+                        }
+                        sa.path = next;
+                        if !at.is_empty() {
+                            sa.last_seen = at.to_string();
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                dedup_seen_at(&mut rec.seen_at);
+                if rec.save(&files_dir).is_ok() {
+                    updated += 1;
+                }
+            }
+        }
+    }
+
+    for sub in ["projects", "packages", "datasets"] {
+        let dir = catalog_dir.join(sub);
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&p) else { continue };
+            if !needles.iter().any(|n| raw.contains(n.as_str())) {
+                continue;
+            }
+            let Ok(mut unit) = serde_json::from_str::<lore_catalog::project::UnitRecord>(&raw) else { continue };
+            let mut changed = false;
+            for sa in &mut unit.seen_at {
+                if let Some((next, exact)) = rewrite_moved_path(&sa.path, &pairs) {
+                    if next != sa.path {
+                        if exact {
+                            if let Some(fname) = Path::new(&next).file_name().map(|n| n.to_string_lossy().to_string()).filter(|f| !f.is_empty()) {
+                                unit.name = fname;
+                            }
+                        }
+                        sa.path = next;
+                        if !at.is_empty() {
+                            sa.last_seen = at.to_string();
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                dedup_seen_at(&mut unit.seen_at);
+                if unit.save(&dir).is_ok() {
+                    updated += 1;
+                }
+            }
+        }
+    }
+
+    updated
 }
 
 #[cfg(test)]
@@ -1091,5 +1267,121 @@ mod tests {
         assert_eq!(r.target.as_deref(), Some("Projects"));
         assert!(certain(r));
         assert_eq!(dest(r, &s.root), Some(s.root.join("Projects/ellrin_tool")));
+    }
+
+    #[test]
+    fn auto_movable_allows_only_high_confidence_non_personal_rows() {
+        let row = |kind: &str, t: Option<&str>, flags: &[&str]| Row {
+            kind: kind.into(),
+            target: t.map(String::from),
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+            ..Row::default()
+        };
+        assert!(auto_movable(&row("file", Some("Grants/NSTC"), &[])));
+        assert!(auto_movable(&row("project", Some("Projects"), &[])));
+        assert!(auto_movable(&row("file", Some("Research/Medical_Imaging/Papers"), &["by-model"])));
+        assert!(!auto_movable(&row("file", Some("Research/New_Topic/Papers"), &["by-model", "new-topic"])));
+        assert!(!auto_movable(&row("file", Some("Research/?/Papers"), &["need-topic"])));
+        assert!(!auto_movable(&row("file", Some("Grants/NSTC"), &["duplicate"])));
+        assert!(!auto_movable(&row("file", Some("Career"), &["personal"])));
+        assert!(!auto_movable(&row("file", Some("Personal/Finance"), &[])));
+        assert!(!auto_movable(&row("file", Some("Personal/IDs"), &["sensitive"])));
+        assert!(!auto_movable(&row("bundle", Some("Personal"), &["bundle"])));
+        assert!(!auto_movable(&row("folder", Some("Research/Has Space"), &["by-model"])));
+        assert!(!auto_movable(&row("file", None, &[])));
+    }
+
+    #[test]
+    fn record_moves_in_catalog_updates_files_and_folders_for_move_and_undo() {
+        let d = tempfile::tempdir().unwrap();
+        let cat = d.path().join("catalog");
+        let files_dir = cat.join("files");
+        let projs_dir = cat.join("projects");
+        std::fs::create_dir_all(&files_dir).unwrap();
+        std::fs::create_dir_all(&projs_dir).unwrap();
+
+        let mut f1 = lore_catalog::record::FileRecord::new("aaa111", 10, "pdf");
+        f1.names = vec!["ellrin_cv.pdf".into()];
+        f1.seen_at = vec![lore_catalog::record::SeenAt {
+            path: "/h/Downloads/ellrin_cv.pdf".into(),
+            first_seen: "2026-01-01T00:00:00Z".into(),
+            last_seen: "2026-01-01T00:00:00Z".into(),
+        }];
+        f1.save(&files_dir).unwrap();
+
+        let mut f2 = lore_catalog::record::FileRecord::new("bbb222", 20, "pdf");
+        f2.names = vec!["inside.pdf".into()];
+        f2.seen_at = vec![lore_catalog::record::SeenAt {
+            path: "/h/Downloads/box/sub/inside.pdf".into(),
+            first_seen: "2026-01-01T00:00:00Z".into(),
+            last_seen: "2026-01-01T00:00:00Z".into(),
+        }];
+        f2.save(&files_dir).unwrap();
+
+        let mut f3 = lore_catalog::record::FileRecord::new("ccc333", 30, "pdf");
+        f3.names = vec!["unrelated.pdf".into()];
+        f3.seen_at = vec![lore_catalog::record::SeenAt {
+            path: "/h/Downloads/box2/unrelated.pdf".into(),
+            first_seen: "2026-01-01T00:00:00Z".into(),
+            last_seen: "2026-01-01T00:00:00Z".into(),
+        }];
+        f3.save(&files_dir).unwrap();
+
+        let u = lore_catalog::project::UnitRecord {
+            id: "proj-1".into(),
+            kind: "project".into(),
+            name: "old_proj".into(),
+            markers: vec!["git".into()],
+            remotes: vec![],
+            root_commit: None,
+            fingerprint: None,
+            files: None,
+            bytes: None,
+            main_ext: None,
+            seen_at: vec![lore_catalog::record::SeenAt {
+                path: "/h/Downloads/old_proj".into(),
+                first_seen: "2026-01-01T00:00:00Z".into(),
+                last_seen: "2026-01-01T00:00:00Z".into(),
+            }],
+            times: vec![],
+            extra: serde_json::Map::new(),
+        };
+        u.save(&projs_dir).unwrap();
+
+        let moves = vec![
+            Moved { from: "/h/Downloads/ellrin_cv.pdf".into(), to: "/h/Shelf/Career/ellrin_cv_2026.pdf".into() },
+            Moved { from: "/h/Downloads/box".into(), to: "/h/Shelf/Personal/MyBox".into() },
+            Moved { from: "/h/Downloads/old_proj".into(), to: "/h/Shelf/Projects/new_proj".into() },
+        ];
+        let n = record_moves_in_catalog(&cat, &moves, "2026-02-01T00:00:00Z");
+        assert_eq!(n, 3, "should update f1, f2, and proj-1 without touching box2");
+
+        let r1 = lore_catalog::record::FileRecord::load(&files_dir, "aaa111").unwrap();
+        assert_eq!(r1.seen_at[0].path, "/h/Shelf/Career/ellrin_cv_2026.pdf");
+        assert_eq!(r1.names[0], "ellrin_cv_2026.pdf");
+        assert!(r1.names.contains(&"ellrin_cv.pdf".to_string()));
+
+        let r2 = lore_catalog::record::FileRecord::load(&files_dir, "bbb222").unwrap();
+        assert_eq!(r2.seen_at[0].path, "/h/Shelf/Personal/MyBox/sub/inside.pdf");
+
+        let r3 = lore_catalog::record::FileRecord::load(&files_dir, "ccc333").unwrap();
+        assert_eq!(r3.seen_at[0].path, "/h/Downloads/box2/unrelated.pdf", "prefix match must respect path boundaries");
+
+        let ru = lore_catalog::project::UnitRecord::load(&projs_dir, "proj-1").unwrap();
+        assert_eq!(ru.seen_at[0].path, "/h/Shelf/Projects/new_proj");
+        assert_eq!(ru.name, "new_proj");
+
+        // Reversed moves (undo) restore original paths and names.
+        let rev: Vec<Moved> = moves.iter().map(|m| Moved { from: m.to.clone(), to: m.from.clone() }).collect();
+        let n_rev = record_moves_in_catalog(&cat, &rev, "2026-02-02T00:00:00Z");
+        assert_eq!(n_rev, 3);
+        let r1_back = lore_catalog::record::FileRecord::load(&files_dir, "aaa111").unwrap();
+        assert_eq!(r1_back.seen_at[0].path, "/h/Downloads/ellrin_cv.pdf");
+        assert_eq!(r1_back.names[0], "ellrin_cv.pdf");
+        let r2_back = lore_catalog::record::FileRecord::load(&files_dir, "bbb222").unwrap();
+        assert_eq!(r2_back.seen_at[0].path, "/h/Downloads/box/sub/inside.pdf");
+        let ru_back = lore_catalog::project::UnitRecord::load(&projs_dir, "proj-1").unwrap();
+        assert_eq!(ru_back.seen_at[0].path, "/h/Downloads/old_proj");
+        assert_eq!(ru_back.name, "old_proj");
     }
 }

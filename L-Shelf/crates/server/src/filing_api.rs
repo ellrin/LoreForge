@@ -111,6 +111,7 @@ fn build_plan_response(s: &Shared) -> Value {
         let entry = if r.id.is_empty() { None } else { idx.get(&r.id) };
         let labels = entry.map(|e| e.item.labels.clone()).unwrap_or_default();
         let personal = r.flags.iter().any(|f| f == "personal" || f == "sensitive") || entry.is_some_and(|e| e.item.sensitive);
+        let need_topic_leaf = r.target.as_deref().and_then(|t| t.strip_prefix("Research/?/"));
 
         rows_json.push(json!({
             "from": r.from,
@@ -118,6 +119,7 @@ fn build_plan_response(s: &Shared) -> Value {
             "files": r.files,
             "id": r.id,
             "target": r.target,
+            "need_topic_leaf": need_topic_leaf,
             "rename": r.rename,
             "reason": r.reason,
             "flags": r.flags,
@@ -158,7 +160,15 @@ fn build_plan_response(s: &Shared) -> Value {
         }
     }
 
-    let topics = filing_ai::topics(&plan);
+    let mut topics = filing_ai::topics(&plan);
+    for t in settings.topics.values() {
+        let clean = filing::sanitize_folder_segment(t);
+        if !clean.is_empty() && clean != filing::OPEN {
+            topics.push(clean);
+        }
+    }
+    topics.sort();
+    topics.dedup();
 
     json!({
         "made": plan.made,
@@ -238,6 +248,9 @@ fn validate_target(raw: &str) -> Result<String, &'static str> {
                 let s = seg.to_str().ok_or("目標路徑包含不合法字元")?;
                 if s.is_empty() || s == "." || s == ".." {
                     return Err("目標路徑不可包含相對跳層");
+                }
+                if s.contains('?') {
+                    return Err("目標路徑尚未指定研究主題（不可包含 ?）");
                 }
                 if s.chars().any(char::is_whitespace) {
                     return Err("資料夾名稱不可包含空白，請改用底線 _ 或連字號 -");
@@ -370,6 +383,9 @@ async fn move_rows(State(s): State<Shared>, Json(req): Json<MoveReq>) -> Respons
         }
 
         let (batch, skipped) = filing::apply(&rows_to_apply, &settings.root, &s.catalog.join(filing::JOURNAL), &now);
+        if !batch.moves.is_empty() {
+            filing::record_moves_in_catalog(&s.catalog, &batch.moves, &now);
+        }
         s.invalidate();
         let plan = build_plan_response(&s);
         Ok(json!({
@@ -449,12 +465,15 @@ async fn trash_rows(State(s): State<Shared>, Json(req): Json<TrashReq>) -> Respo
 }
 
 async fn undo_last(State(s): State<Shared>) -> Response {
-    let r = tokio::task::spawn_blocking(move || match filing::undo(&s.catalog.join(filing::JOURNAL)) {
+    let r = tokio::task::spawn_blocking(move || match filing::undo_batch(&s.catalog.join(filing::JOURNAL)) {
         Ok((restored, left)) => {
+            if !restored.is_empty() {
+                filing::record_moves_in_catalog(&s.catalog, &restored, &now_rfc3339());
+            }
             s.invalidate();
             let plan = build_plan_response(&s);
             Ok(json!({
-                "restored": restored,
+                "restored": restored.len(),
                 "left": left,
                 "plan": plan,
             }))
@@ -473,20 +492,31 @@ async fn undo_last(State(s): State<Shared>) -> Response {
 #[derive(Debug, Deserialize)]
 struct PolicyReq {
     kind: String,
+    #[serde(default)]
     path: String,
     enabled: bool,
 }
 
 async fn update_policy(State(s): State<Shared>, Json(req): Json<PolicyReq>) -> Response {
-    if !matches!(req.kind.as_str(), "keep" | "bundle" | "personal") {
-        return err(StatusCode::BAD_REQUEST, "未知的規則種類，請使用 keep、bundle 或 personal");
+    if !matches!(req.kind.as_str(), "keep" | "bundle" | "personal" | "auto_move") {
+        return err(StatusCode::BAD_REQUEST, "未知的規則種類，請使用 keep、bundle、personal 或 auto_move");
     }
-    if req.path.trim().is_empty() || req.path.contains('\0') {
+    if req.kind != "auto_move" && (req.path.trim().is_empty() || req.path.contains('\0')) {
         return err(StatusCode::BAD_REQUEST, "路徑不可為空或包含不合法字元");
     }
 
     let r = tokio::task::spawn_blocking(move || -> Result<Value, (StatusCode, String)> {
         let mut settings = load_or_default_settings(&s.catalog);
+        if req.kind == "auto_move" {
+            settings.auto_move = req.enabled;
+            settings.save(&s.catalog).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("無法儲存設定：{e}")))?;
+            s.invalidate();
+            let plan = build_plan_response(&s);
+            return Ok(json!({
+                "ok": true,
+                "plan": plan,
+            }));
+        }
         let target_path = PathBuf::from(req.path.trim());
         if req.enabled {
             if settings.sources.iter().any(|sr| sr == &target_path) {
@@ -692,6 +722,7 @@ mod tests {
         assert!(err_body["error"].is_string());
 
         // POST /api/filing/move with a custom target moves the file on disk.
+        let file_id = rows[0]["id"].as_str().unwrap().to_string();
         let (st, moved) = call_json(
             &fx.app,
             "POST",
@@ -714,7 +745,14 @@ mod tests {
         assert_eq!(moved["plan"]["can_undo"], true);
         assert!(moved["plan"]["rows"].as_array().unwrap().is_empty());
 
-        // POST /api/filing/undo restores the file to its original path.
+        // Catalog paths are synced immediately so /api/files/{id} and /api/open/{id} find the new path (no 410 GONE).
+        let (st, detail) = call_json(&fx.app, "GET", &format!("/api/files/{file_id}"), None).await;
+        assert_eq!(st, StatusCode::OK, "{detail}");
+        assert_eq!(detail["paths"], json!([expected_dest.display().to_string()]));
+        let (st, opened) = call_json(&fx.app, "POST", &format!("/api/open/{file_id}"), None).await;
+        assert_eq!(st, StatusCode::OK, "moved file must open immediately: {opened}");
+
+        // POST /api/filing/undo restores the file to its original path and syncs catalog back.
         let (st, undone) = call_json(&fx.app, "POST", "/api/filing/undo", None).await;
         assert_eq!(st, StatusCode::OK, "{undone}");
         assert_eq!(undone["restored"], 1);
@@ -724,6 +762,12 @@ mod tests {
         assert_eq!(std::fs::read(&src_file).unwrap(), b"%PDF-1.4 ellrin receipt");
         assert_eq!(undone["plan"]["can_undo"], false);
         assert_eq!(undone["plan"]["rows"].as_array().unwrap().len(), 1);
+
+        let (st, detail_back) = call_json(&fx.app, "GET", &format!("/api/files/{file_id}"), None).await;
+        assert_eq!(st, StatusCode::OK, "{detail_back}");
+        assert_eq!(detail_back["paths"], json!([src_str]));
+        let (st, opened_back) = call_json(&fx.app, "POST", &format!("/api/open/{file_id}"), None).await;
+        assert_eq!(st, StatusCode::OK, "restored file must open immediately: {opened_back}");
     }
 
     #[tokio::test]
@@ -783,6 +827,8 @@ mod tests {
 
         let (st, _) = call_json(&fx.app, "POST", "/api/filing/move", Some(json!({ "rows": [{ "from": doc.display().to_string(), "target": "Research/Has Space/Papers" }] }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "must reject spaces in target folder path");
+        let (st, _) = call_json(&fx.app, "POST", "/api/filing/move", Some(json!({ "rows": [{ "from": doc.display().to_string(), "target": "Research/?/Papers" }] }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "must reject unresolved ? topic in target folder path");
         let (st, _) = call_json(&fx.app, "POST", "/api/filing/move", Some(json!({ "rows": [{ "from": bundle_dir.display().to_string(), "target": "Personal", "rename": "My Vault" }] }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "must reject spaces in folder rename");
 
@@ -892,6 +938,35 @@ mod tests {
         let (st, _) = call_json(&fx.app, "PUT", "/api/filing/policy", Some(json!({ "kind": "personal", "path": personal_dir.display().to_string(), "enabled": false }))).await;
         assert_eq!(st, StatusCode::OK);
         assert!(!Settings::load(&fx.catalog).unwrap().personal.contains(&personal_dir));
+
+        // Toggle auto_move ON then OFF without needing a folder path.
+        let (st, res) = call_json(&fx.app, "PUT", "/api/filing/policy", Some(json!({ "kind": "auto_move", "enabled": true }))).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert!(Settings::load(&fx.catalog).unwrap().auto_move);
+        assert_eq!(res["plan"]["settings"]["auto_move"], true);
+
+        let (st, res) = call_json(&fx.app, "PUT", "/api/filing/policy", Some(json!({ "kind": "auto_move", "enabled": false }))).await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert!(!Settings::load(&fx.catalog).unwrap().auto_move);
+        assert_eq!(res["plan"]["settings"]["auto_move"], false);
+    }
+
+    #[tokio::test]
+    async fn plan_exposes_need_topic_leaf_and_configured_topics() {
+        let fx = FilingFx::new(&[("revised_manuscript_v2.pdf", b"%PDF-1.4 ellrin manuscript")], &[]);
+        let mut s = Settings::load(&fx.catalog).unwrap();
+        s.topics.insert("medical image".into(), "Medical_Imaging".into());
+        s.topics.insert("fuzzy".into(), "Fuzzy Systems".into());
+        s.save(&fx.catalog).unwrap();
+
+        let (st, plan) = call_json(&fx.app, "POST", "/api/filing/refresh", None).await;
+        assert_eq!(st, StatusCode::OK, "{plan}");
+        let topics: Vec<&str> = plan["topics"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(topics.contains(&"Medical_Imaging"), "topics should include settings.topics values: {topics:?}");
+        assert!(topics.contains(&"Fuzzy_Systems"), "topics should sanitize spaces to underscores: {topics:?}");
+        let row = &plan["rows"].as_array().unwrap()[0];
+        assert_eq!(row["target"], "Research/?/Manuscripts");
+        assert_eq!(row["need_topic_leaf"], "Manuscripts");
     }
 
     #[tokio::test]
