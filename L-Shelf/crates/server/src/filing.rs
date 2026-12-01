@@ -152,9 +152,9 @@ const BY_NAME: [(&str, &str, &str, &[&str]); 10] = [
     ("School", "Travel", "出國出差", &["出國報告", "出差", "旅費", "差旅", "日支數額", "派赴國外", "國外進修", "travel"]),
     ("Career", "", "申請與履歷", &["cv", "vita", "resume", "履歷", "推薦函", "自傳", "獎學金", "傑出表現", "求職", "應徵", "applicant", "recommendation"]),
     ("School", "Forms", "學校表單", &["確認表", "申請表", "申請書", "報到", "表單", "調查表", "作答調查", "公告", "辦法"]),
-    ("Templates", "", "範本", &["template", "範本", "模板", "samplepaper"]),
+    ("Library", "Templates", "範本", &["template", "範本", "模板", "samplepaper"]),
     ("Software", "Manuals", "說明書", &["使用說明書", "說明書", "manual", "手冊", "userguide"]),
-    ("Learning", "Languages", "語言學習", &["japanese", "日文", "日語", "韓文", "verb", "vocabulary", "單字"]),
+    ("Library", "Languages", "語言學習", &["japanese", "日文", "日語", "韓文", "verb", "vocabulary", "單字"]),
     ("Research", "Manuscripts", "自己的稿件", &["manuscript", "highlights", "graphicalabstract", "responsetoreviewers", "rebuttal", "coverletter", "投稿"]),
     ("Library", "Books", "書", &["ebook", "textbook", "教科書"]),
 ];
@@ -175,7 +175,7 @@ fn place(kind: &str, name: &str, categories: &[String], sensitive: bool) -> Opti
     if has("secret") || lore_catalog::category::secret_name(kind, name) {
         return p("Personal", "Secrets", true, "機密（密碼、金鑰、token）");
     }
-    if sensitive || has("id-doc") {
+    if has("id-doc") || (sensitive && !has("personal")) {
         return p("Personal", "IDs", true, "證件");
     }
     // a paper about medicine is a paper; personal words count only for the rest
@@ -202,7 +202,7 @@ fn place(kind: &str, name: &str, categories: &[String], sensitive: bool) -> Opti
         "installer" | "package" => p("Software", "Installers", true, "安裝檔"),
         "font" => p("Software", "Fonts", false, "字型"),
         "dataset" => p("Research", "Datasets", true, "資料集"),
-        "project" => p("Research", "Code", true, "專案"),
+        "project" => p("Projects", "", true, "程式專案"),
         "latex" => p("Research", "Papers", true, "LaTeX"),
         "code" => p("Research", "Code", false, "程式"),
         "data" => p("Research", "Datasets", false, "資料"),
@@ -248,7 +248,7 @@ pub fn plain(name: &str) -> bool {
 pub struct Row {
     /// What moves: a file path or a folder path.
     pub from: String,
-    /// `file`, `folder`, `project`, `dataset`, `package`.
+    /// `file`, `folder`, `bundle`, `project`, `dataset`, `package`.
     pub kind: String,
     /// Catalogued files inside (1 for a file).
     pub files: usize,
@@ -283,19 +283,44 @@ struct Thing<'a> {
 
 /// The plan for these entries (paths of every catalogued file and unit).
 pub fn plan(entries: &[Entry], s: &Settings, made: &str) -> Plan {
+    let is_unit_kind = |k: &str| matches!(k, "project" | "dataset" | "package");
+    let unit_roots: Vec<PathBuf> = entries
+        .iter()
+        .filter(|e| is_unit_kind(&e.item.kind))
+        .flat_map(|e| e.paths.iter().map(PathBuf::from))
+        .collect();
     let mut by_source: BTreeMap<PathBuf, Vec<Thing>> = BTreeMap::new();
+    let mut bundles: BTreeMap<PathBuf, usize> = BTreeMap::new();
     // the content ids seen more than once among the things to move
     let mut copies: BTreeMap<&str, usize> = BTreeMap::new();
     for e in entries {
+        let entry_is_unit = is_unit_kind(&e.item.kind);
         for p in &e.paths {
             let pb = Path::new(p);
             if pb.starts_with(&s.root) || s.keep.iter().any(|k| pb.starts_with(k)) {
+                continue;
+            }
+            if !entry_is_unit && unit_roots.iter().any(|u| pb != u.as_path() && pb.starts_with(u)) {
                 continue;
             }
             let Some(src) = s.sources.iter().filter(|r| pb.starts_with(r)).max_by_key(|r| r.components().count()) else { continue };
             let rel: Vec<String> = pb.strip_prefix(src).unwrap().components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
             // hidden files and folders (browser temp files, `.localized`, checkpoints) are not the author's to file
             if rel.is_empty() || rel.iter().any(|x| x.starts_with('.')) || rel.last().is_some_and(|x| x == "desktop.ini" || x.starts_with("~$")) {
+                continue;
+            }
+            if let Some(b) = s
+                .bundle
+                .iter()
+                .filter(|b| {
+                    (pb == b.as_path() || pb.starts_with(b))
+                        && !b.starts_with(&s.root)
+                        && !s.keep.iter().any(|k| b.starts_with(k))
+                        && s.sources.iter().any(|r| b.starts_with(r))
+                })
+                .min_by_key(|b| b.components().count())
+            {
+                *bundles.entry(b.clone()).or_default() += 1;
                 continue;
             }
             *copies.entry(e.item.id.as_str()).or_default() += 1;
@@ -305,7 +330,35 @@ pub fn plan(entries: &[Entry], s: &Settings, made: &str) -> Plan {
     let mut rows = Vec::new();
     for (src, things) in &by_source {
         let refs: Vec<&Thing> = things.iter().collect();
-        split(src, &[], &refs, &mut rows);
+        split(src, &[], &refs, s, &mut rows);
+    }
+    for (b, count) in bundles {
+        let name = b.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let is_pers = s.is_personal(&b);
+        let target = if is_pers { Some("Personal".into()) } else { None };
+        let reason = if is_pers {
+            "個人資料整包（不拆內部，可改資料夾名）".into()
+        } else {
+            "整包資料夾（不拆內部）".into()
+        };
+        let mut flags = vec!["bundle".to_string()];
+        if is_pers {
+            flags.push("personal".into());
+            flags.push("sensitive".into());
+        }
+        if !plain(&name) {
+            flags.push("need-name".into());
+        }
+        rows.push(Row {
+            from: b.display().to_string(),
+            kind: "bundle".into(),
+            files: count,
+            id: String::new(),
+            target,
+            rename: None,
+            reason,
+            flags,
+        });
     }
     for r in &mut rows {
         if !r.id.is_empty() && copies.get(r.id.as_str()).is_some_and(|&n| n > 1) {
@@ -318,7 +371,7 @@ pub fn plan(entries: &[Entry], s: &Settings, made: &str) -> Plan {
 
 /// Rows for the things under `src/prefix`: one row for the folder when they agree, else per
 /// child folder and loose file.
-fn split(src: &Path, prefix: &[String], things: &[&Thing], rows: &mut Vec<Row>) {
+fn split(src: &Path, prefix: &[String], things: &[&Thing], s: &Settings, rows: &mut Vec<Row>) {
     let depth = prefix.len();
     let mut children: BTreeMap<&str, Vec<&Thing>> = BTreeMap::new();
     for t in things {
@@ -342,9 +395,18 @@ fn split(src: &Path, prefix: &[String], things: &[&Thing], rows: &mut Vec<Row>) 
     for (name, inner) in children {
         let mut p = prefix.to_vec();
         p.push(name.to_string());
+        let dir_path = src.join(p.join("/"));
+        // Never collapse a container that holds a protected keep / bundle / root directory inside it.
+        let holds_protected = (!s.root.as_os_str().is_empty() && s.root.starts_with(&dir_path))
+            || s.keep.iter().any(|k| !k.as_os_str().is_empty() && k.starts_with(&dir_path))
+            || s.bundle.iter().any(|b| !b.as_os_str().is_empty() && b.starts_with(&dir_path));
+        if holds_protected {
+            split(src, &p, &inner, s, rows);
+            continue;
+        }
         match folder_target(&p, &inner) {
-            Some(row) => rows.push(Row { from: src.join(p.join("/")).display().to_string(), files: inner.len(), ..row }),
-            None => split(src, &p, &inner, rows),
+            Some(row) => rows.push(Row { from: dir_path.display().to_string(), files: inner.len(), ..row }),
+            None => split(src, &p, &inner, s, rows),
         }
     }
 }
@@ -355,6 +417,9 @@ fn file_row(t: &Thing) -> Row {
     let mut flags = Vec::new();
     if it.sensitive {
         flags.push("sensitive".into());
+    }
+    if it.categories.iter().any(|c| c == "personal") {
+        flags.push("personal".into());
     }
     let folders = &t.rel[..t.rel.len() - 1];
     let target = if let Some((term, course, _)) = course_of(&t.rel) {
@@ -521,9 +586,12 @@ pub fn write_last_auto(catalog_dir: &Path, at: &str) -> Result<(), String> {
     lore_catalog::store::write_atomic(&catalog_dir.join(LAST_AUTO), format!("{at}\n").as_bytes()).map_err(|e| e.to_string())
 }
 
-/// A row the rules are sure of: a place, no open topic, no name to choose, and not a research
-/// topic or a folder of pictures (those wait for the model to group them into topics).
+/// A row the rules are sure of: a place, no open topic, no name to choose, and not a bundle,
+/// research topic or a folder of pictures (those wait for the author or model).
 pub fn certain(r: &Row) -> bool {
+    if r.kind == "bundle" || r.flags.iter().any(|f| f == "bundle") {
+        return false;
+    }
     let Some(t) = r.target.as_deref() else { return false };
     !t.contains(OPEN)
         && !r.flags.iter().any(|f| f == "need-name" || f == "need-topic" || f == "by-model")
@@ -531,14 +599,23 @@ pub fn certain(r: &Row) -> bool {
         && !(r.kind == "folder" && t.starts_with("Media/"))
 }
 
-/// Where a row lands: a folder row's target is its own new path; a file's (or unit's) target is
-/// the folder it goes into.
+/// Where a row lands: a `folder` row's target is its own full path (with optional `rename`
+/// replacing the last segment when the target has 2+ segments, else appending it); a `file`,
+/// `project`, `dataset`, `package`, or `bundle` row's target is the destination parent folder,
+/// into which the item lands under `rename` (if provided) or its original name.
 pub fn dest(r: &Row, root: &Path) -> Option<PathBuf> {
-    let t = root.join(r.target.as_deref()?);
+    let raw_target = r.target.as_deref()?;
+    let t = root.join(raw_target);
+    let rn = r.rename.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if r.kind == "folder" {
-        Some(t)
+        match rn {
+            Some(rn) if Path::new(raw_target).components().count() >= 2 => Some(t.with_file_name(rn)),
+            Some(rn) => Some(t.join(rn)),
+            None => Some(t),
+        }
     } else {
-        Some(t.join(Path::new(&r.from).file_name()?))
+        let fname = rn.map(std::ffi::OsStr::new).or_else(|| Path::new(&r.from).file_name())?;
+        Some(t.join(fname))
     }
 }
 
@@ -682,11 +759,15 @@ mod tests {
         assert_eq!(at("document", "國外出差旅費報告表.xlsx", &[]).as_deref(), Some("School/Travel"));
         assert_eq!(at("pdf", "IRB-送件證明.pdf", &[]).as_deref(), Some("School/IRB"));
         assert_eq!(at("pdf", "ellrin_cv_2024.pdf", &[]).as_deref(), Some("Career"));
-        assert_eq!(at("document", "JBHI_word_template.docx", &[]).as_deref(), Some("Templates"));
+        assert_eq!(at("document", "JBHI_word_template.docx", &[]).as_deref(), Some("Library/Templates"));
+        assert_eq!(at("pdf", "日文單字筆記.pdf", &[]).as_deref(), Some("Library/Languages"));
         assert_eq!(at("pdf", "revised manuscript X.pdf", &["paper"]).as_deref(), Some("Research/?/Manuscripts"));
         // whole words only, and a paper's title words are not school words
         assert_eq!(at("pdf", "cvpr2024.pdf", &["paper"]).as_deref(), Some("Research/?/Papers"));
         assert_eq!(at("pdf", "travel time estimation.pdf", &["paper"]).as_deref(), Some("Research/?/Papers"));
+        assert!(certain(&r("project", Some("Projects"), &[])));
+        assert!(!certain(&r("bundle", Some("Personal/MyDocs"), &["bundle", "personal", "sensitive"])));
+        assert!(!certain(&r("folder", Some("Personal/MyDocs"), &["bundle"])));
         assert!(!certain(&r("folder", Some("Media/Photos/fig"), &[])));
         assert!(!certain(&r("folder", Some("Research/x"), &[])));
         assert!(!certain(&r("file", Some("Research/?/Papers"), &["need-topic"])));
@@ -809,5 +890,114 @@ mod tests {
         assert_eq!(course_of(&v("courses/online/web/3_html/a.html")).map(|x| (x.0, x.1)), Some(("online".into(), Some("web".into()))));
         assert_eq!(course_of(&v("courses/topic/a.pdf")).map(|x| (x.0, x.1)), Some(("topic".into(), None)));
         assert!(plain("term_1_1") && !plain("資料夾"));
+    }
+
+    #[test]
+    fn bundle_folder_moves_whole_with_optional_rename_and_never_splits_personal_files() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("Documents");
+        let root = d.path().join("Shelf");
+        let journal = d.path().join("journal.jsonl");
+        let bundle_dir = src.join("個人資料箱");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        let id_scan = bundle_dir.join("ellrin_護照.jpg");
+        let tax_pdf = bundle_dir.join("2025_report.pdf");
+        let photo = bundle_dir.join("portrait.jpg");
+        std::fs::write(&id_scan, "id").unwrap();
+        std::fs::write(&tax_pdf, "pdf").unwrap();
+        std::fs::write(&photo, "jpg").unwrap();
+
+        let s = Settings {
+            root: root.clone(),
+            sources: vec![src.clone()],
+            bundle: vec![bundle_dir.clone()],
+            personal: vec![bundle_dir.clone()],
+            ..Settings::default()
+        };
+        let es = vec![
+            e("id1", "image", &["image", "id-doc"], &id_scan.display().to_string()),
+            e("pdf1", "pdf", &["paper"], &tax_pdf.display().to_string()),
+            e("img1", "image", &["image"], &photo.display().to_string()),
+        ];
+        let p = plan(&es, &s, "now");
+        assert_eq!(p.rows.len(), 1, "bundle folder must emit exactly 1 row: {:#?}", p.rows);
+        let mut r = p.rows[0].clone();
+        assert_eq!(r.from, bundle_dir.display().to_string());
+        assert_eq!(r.kind, "bundle");
+        assert_eq!(r.files, 3);
+        assert!(r.id.is_empty());
+        assert_eq!(r.target.as_deref(), Some("Personal"));
+        assert!(r.flags.contains(&"bundle".to_string()));
+        assert!(r.flags.contains(&"personal".to_string()));
+        assert!(r.flags.contains(&"sensitive".to_string()));
+        assert!(r.flags.contains(&"need-name".to_string()));
+        assert!(!certain(&r));
+        assert_eq!(dest(&r, &root).as_deref(), Some(root.join("Personal/個人資料箱").as_path()));
+
+        // A parent folder containing a bundle alongside sibling files must open instead of collapsing
+        let sibling_pdf = src.join("legacy/paper.pdf");
+        let nested_bundle = src.join("legacy/info");
+        let nested_file = nested_bundle.join("id.pdf");
+        let s_nested = Settings {
+            root: root.clone(),
+            sources: vec![src.clone()],
+            bundle: vec![nested_bundle.clone()],
+            personal: vec![nested_bundle.clone()],
+            ..Settings::default()
+        };
+        let p_nested = plan(
+            &[
+                e("sib", "pdf", &["paper"], &sibling_pdf.display().to_string()),
+                e("nid", "pdf", &["id-doc"], &nested_file.display().to_string()),
+            ],
+            &s_nested,
+            "now",
+        );
+        assert!(p_nested.rows.iter().all(|x| x.from != src.join("legacy").display().to_string()), "container holding bundle must not collapse");
+        assert!(p_nested.rows.iter().any(|x| x.from == nested_bundle.display().to_string() && x.kind == "bundle"));
+        assert!(p_nested.rows.iter().any(|x| x.from == sibling_pdf.display().to_string()));
+
+        r.rename = Some("MyDocs".into());
+        assert_eq!(dest(&r, &root), Some(root.join("Personal/MyDocs")));
+
+        let (batch, skipped) = apply(&[r], &root, &journal, "1");
+        assert_eq!((batch.moves.len(), skipped.len()), (1, 0), "{skipped:?}");
+        assert!(!bundle_dir.exists());
+        assert!(root.join("Personal/MyDocs/ellrin_護照.jpg").exists());
+        assert!(root.join("Personal/MyDocs/2025_report.pdf").exists());
+        assert!(root.join("Personal/MyDocs/portrait.jpg").exists());
+
+        let (back, left) = undo(&journal).unwrap();
+        assert_eq!((back, left.len()), (1, 0));
+        assert!(id_scan.exists() && tax_pdf.exists() && photo.exists());
+        assert!(!root.join("Personal/MyDocs").exists());
+    }
+
+    #[test]
+    fn project_documents_are_not_split_out_of_their_project_unit() {
+        let es = vec![
+            e("proj1", "project", &[], "/h/Downloads/cool_app"),
+            e("doc1", "pdf", &["paper"], "/h/Downloads/cool_app/docs/spec.pdf"),
+            e("doc2", "image", &["image"], "/h/Downloads/cool_app/assets/logo.png"),
+        ];
+        let p = plan(&es, &settings(), "now");
+        assert_eq!(p.rows.len(), 1, "inner files must not be split out: {:#?}", p.rows);
+        let r = &p.rows[0];
+        assert_eq!(r.from, "/h/Downloads/cool_app");
+        assert_eq!(r.kind, "project");
+        assert_eq!(r.target.as_deref(), Some("Projects"));
+    }
+
+    #[test]
+    fn standalone_project_routes_to_projects_root() {
+        let s = settings();
+        let es = vec![e("proj1", "project", &[], "/h/Downloads/ellrin_tool")];
+        let p = plan(&es, &s, "now");
+        assert_eq!(p.rows.len(), 1);
+        let r = &p.rows[0];
+        assert_eq!(r.kind, "project");
+        assert_eq!(r.target.as_deref(), Some("Projects"));
+        assert!(certain(r));
+        assert_eq!(dest(r, &s.root), Some(s.root.join("Projects/ellrin_tool")));
     }
 }

@@ -31,7 +31,17 @@ use shelf_server::kbtags::Vocabulary;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "用法：\n  loreshelf-cli scan <資料夾>...   只讀掃描，寫入本機目錄與報告\n  loreshelf-cli report            最新報告的位置\n  loreshelf-cli extract           讀取檔案全文到快取（只補還沒讀的）\n  loreshelf-cli terms             整理候選詞（知識庫還沒有的詞）\n  loreshelf-cli mastered <資料夾>...  這些資料夾的檔案我全懂（裡面的術語會做成已懂的卡）\n  loreshelf-cli known-cards [--write]  把上面那些資料夾的術語做成已懂的知識卡（不加 --write 只算數量）\n  loreshelf-cli study-cards [--write]  正在學的領域（private/shared/learning.json）的詞做成不熟的卡（L-Deck 會跳）\n  loreshelf-cli card-content      用 Claude Haiku 幫已懂的卡寫摘要與說明（基本詞不做卡）\n  loreshelf-cli known-cards --refill [--write]  先前只有原文引句的卡補上摘要與說明，基本詞移到垃圾桶（L-Brain 要開著）\n  loreshelf-cli card-titles       用 Claude Haiku 確認全懂資料夾的術語並給卡片標題（只送論文與簡報裡的詞和句子）\n  loreshelf-cli classify [數量] [--cloud]   本機模型分類候選詞（每批存檔，可中斷續跑；跑完把一般詞寫進忽略清單；--cloud 用 Claude Haiku，只問論文與簡報裡的詞）\n  loreshelf-cli plan [來源資料夾 [頁]]   歸位計畫：每個檔案／資料夾該去新資料夾樹的哪裡（只產生計畫，不搬）\n  loreshelf-cli move <來源資料夾> [--dry]   把規則確定的列搬過去（只改名搬移，不複製不刪除；記在日誌裡）\n  loreshelf-cli undo              復原上一批搬移\n  loreshelf-cli guess [來源資料夾]   規則放不了的檔案問模型（論文只送內容給 Claude，其他只用本機模型）\n  loreshelf-cli labels [--count]  每個檔案 3–5 個英文標籤（同上兩條路；--count 只算數量）\n  loreshelf-cli move <來源資料夾> --model [--dry]   搬模型放的列（先 --dry 看過）\n  loreshelf-cli ignore-words [--write]  一般詞與名稱寫進共用的「這不是術語」清單（不加 --write 只算數量）\n  loreshelf-cli kb-tags [--write] [--sample 數量] [--ids 卡片id,…] [--vocab tags.json]  知識卡的領域與標籤（只從詞彙表選；本機詞做的卡只給本機模型；不加 --write 只列出）";
+const USAGE: &str = "用法：\n  loreshelf-cli scan <資料夾>...   只讀掃描，寫入本機目錄與報告\n  loreshelf-cli report            最新報告的位置\n  loreshelf-cli extract           讀取檔案全文到快取（只補還沒讀的）\n  loreshelf-cli terms             整理候選詞（知識庫還沒有的詞）\n  loreshelf-cli mastered <資料夾>...  這些資料夾的檔案我全懂（裡面的術語會做成已懂的卡）\n  loreshelf-cli known-cards [--write]  把上面那些資料夾的術語做成已懂的知識卡（不加 --write 只算數量）\n  loreshelf-cli study-cards [--write]  正在學的領域（private/shared/learning.json）的詞做成不熟的卡（L-Deck 會跳）\n  loreshelf-cli card-content      用 Claude Haiku 幫已懂的卡寫摘要與說明（基本詞不做卡）\n  loreshelf-cli known-cards --refill [--write]  先前只有原文引句的卡補上摘要與說明，基本詞移到垃圾桶（L-Brain 要開著）\n  loreshelf-cli card-titles       用 Claude Haiku 確認全懂資料夾的術語並給卡片標題（只送論文與簡報裡的詞和句子）\n  loreshelf-cli classify [數量] [--cloud]   本機模型分類候選詞（每批存檔，可中斷續跑；跑完把一般詞寫進忽略清單；--cloud 用 Claude Haiku，只問論文與簡報裡的詞）\n  loreshelf-cli plan [來源資料夾 [頁]]   歸位計畫：每個檔案／資料夾該去新資料夾樹的哪裡（只產生計畫，不搬）\n  loreshelf-cli move <來源資料夾> [--dry]   把規則確定的列搬過去（只改名搬移，不複製不刪除；記在日誌裡）\n  loreshelf-cli undo              復原上一批搬移\n  loreshelf-cli guess [來源資料夾]   規則放不了的檔案問模型（論文只送內容給 Claude，其他只用本機模型）\n  loreshelf-cli labels [--count]  每個檔案 3–5 個英文標籤（同上兩條路；--count 只算數量）\n  loreshelf-cli auto [--local-only] [--ac-only] [--idle-mins 分] [--notify]  離峰自動整理：掃描、補讀全文、本機優先標記、同步 Finder 標籤、更新歸位計畫（不自動搬移）\n  loreshelf-cli move <來源資料夾> --model [--dry]   搬模型放的列（先 --dry 看過）\n  loreshelf-cli ignore-words [--write]  一般詞與名稱寫進共用的「這不是術語」清單（不加 --write 只算數量）\n  loreshelf-cli kb-tags [--write] [--sample 數量] [--ids 卡片id,…] [--vocab tags.json]  知識卡的領域與標籤（只從詞彙表選；本機詞做的卡只給本機模型；不加 --write 只列出）";
+
+/// RAII guard: releases this process's hold on the shared local model (`llama-server`) on exit,
+/// even when a command returns an error.
+struct LlmGuard;
+
+impl Drop for LlmGuard {
+    fn drop(&mut self) {
+        shelf_server::llm::quit();
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -101,6 +111,7 @@ fn run(args: &[String]) -> Result<String, String> {
             study_cards(&cache_dir, args.iter().any(|a| a == "--write"))
         }
         Some("card-content") => {
+            let _llm_guard = LlmGuard;
             let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
             let home = lore_home::Home::discover(&std::env::current_dir().unwrap_or_default());
             let llm = shelf_server::llm::Llm::new(home);
@@ -114,6 +125,7 @@ fn run(args: &[String]) -> Result<String, String> {
             Ok(format!("這次寫了 {asked}，答了 {answered}；有內容的卡 {}、當成基本詞不做 {dropped}", t.titles.values().filter(|x| x.written && x.keep).count()))
         }
         Some("card-titles") => {
+            let _llm_guard = LlmGuard;
             let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
             let home = lore_home::Home::discover(&std::env::current_dir().unwrap_or_default());
             let llm = shelf_server::llm::Llm::new(home);
@@ -142,6 +154,29 @@ fn run(args: &[String]) -> Result<String, String> {
             let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
             let src = args.get(1).filter(|a| !a.starts_with("--")).map(expand);
             guess(&catalog_dir, &cache_dir, src)
+        }
+        Some("auto") => {
+            let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
+            let (mut local_only, mut ac_only, mut notify, mut idle_mins) = (false, false, false, 0u64);
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--local-only" => local_only = true,
+                    "--ac-only" => ac_only = true,
+                    "--notify" => notify = true,
+                    "--idle-mins" => {
+                        i += 1;
+                        let v = args.get(i).ok_or_else(|| USAGE.to_string())?;
+                        idle_mins = v.parse::<u64>().map_err(|_| USAGE.to_string())?;
+                    }
+                    s if s.starts_with("--idle-mins=") => {
+                        idle_mins = s["--idle-mins=".len()..].parse::<u64>().map_err(|_| USAGE.to_string())?;
+                    }
+                    _ => return Err(USAGE.into()),
+                }
+                i += 1;
+            }
+            auto(&catalog_dir, &cache_dir, local_only, ac_only, idle_mins, notify)
         }
         Some("undo") => {
             let (back, left) = shelf_server::filing::undo(&catalog_dir.join(shelf_server::filing::JOURNAL))?;
@@ -273,19 +308,20 @@ fn study_cards(cache_dir: &std::path::Path, write: bool) -> Result<String, Strin
         .filter(|t| !t.mastered && t.verdict.as_deref() == Some("term") && t.field.as_deref().is_some_and(|f| fields.iter().any(|x| f.contains(x.as_str()))))
         .map(|t| t.key.clone())
         .collect();
-    let llm = shelf_server::llm::Llm::new(home.clone());
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let r = rt.block_on(async {
-        let cloud = llm.provider(shelf_server::llm::TASK_CARD_TITLES).await?;
-        let local = llm.provider(shelf_server::llm::TASK_CARD_LOCAL).await?;
-        let tick = |d: usize, t: usize| eprintln!("{d} / {t}");
-        shelf_server::cards::run_for(cache_dir, &*cloud, Some(&keys), false, tick).await?;
-        shelf_server::cards::run_for(cache_dir, &*local, Some(&keys), true, tick).await?;
-        shelf_server::cards::write_content_for(cache_dir, &*cloud, Some(&keys), false, tick).await?;
-        shelf_server::cards::write_content_for(cache_dir, &*local, Some(&keys), true, tick).await
-    });
-    // the local model this started is not left running
-    shelf_server::llm::quit();
+    let r = {
+        let _llm_guard = LlmGuard;
+        let llm = shelf_server::llm::Llm::new(home.clone());
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            let cloud = llm.provider(shelf_server::llm::TASK_CARD_TITLES).await?;
+            let local = llm.provider(shelf_server::llm::TASK_CARD_LOCAL).await?;
+            let tick = |d: usize, t: usize| eprintln!("{d} / {t}");
+            shelf_server::cards::run_for(cache_dir, &*cloud, Some(&keys), false, tick).await?;
+            shelf_server::cards::run_for(cache_dir, &*local, Some(&keys), true, tick).await?;
+            shelf_server::cards::write_content_for(cache_dir, &*cloud, Some(&keys), false, tick).await?;
+            shelf_server::cards::write_content_for(cache_dir, &*local, Some(&keys), true, tick).await
+        })
+    };
     r?;
     let titles = shelf_server::cards::Titles::load(cache_dir);
     let have: std::collections::HashSet<String> = known_cards(&home).iter().flat_map(|k| std::iter::once(&k.title).chain(k.aliases.iter())).flat_map(|x| title_keys(x)).collect();
@@ -502,6 +538,7 @@ fn kb_create(home: &lore_home::Home, card: &serde_json::Value) -> Result<(), Str
 /// The local model sorts the pool (background priority: it waits while the author uses the model).
 /// `cloud`: Claude Haiku instead, for the terms found in papers and slide decks only.
 fn classify(cache_dir: &std::path::Path, max: Option<usize>, cloud: bool) -> Result<String, String> {
+    let _llm_guard = LlmGuard;
     let home = lore_home::Home::discover(&std::env::current_dir().unwrap_or_default());
     let known = known_cards(&home);
     // the reader's fields: the domains of his cards, most frequent first
@@ -522,9 +559,7 @@ fn classify(cache_dir: &std::path::Path, max: Option<usize>, cloud: bool) -> Res
     let r = rt.block_on(async {
         let p = llm.provider(if cloud { shelf_server::llm::TASK_CARD_TITLES } else { shelf_server::llm::TASK_CLASSIFY }).await?;
         shelf_server::classify::run(cache_dir, &*p, &fields, &reader_filters(&home), max, cloud, |done, total| eprintln!("{done} / {total}")).await
-    });
-    shelf_server::llm::quit();
-    let r = r?;
+    })?;
     let added = ignore_words(&home, cache_dir, true)?;
     let pool = lore_catalog::terms::Pool::load(cache_dir).unwrap_or_default();
     let count = |v: &str| pool.terms.iter().filter(|t| t.verdict.as_deref() == Some(v)).count();
@@ -617,20 +652,25 @@ fn move_certain(catalog_dir: &std::path::Path, src: &std::path::Path, dry: bool,
 /// models — a paper or deck's text alone to Claude, everything else to the local model — then the
 /// plan again with the answers.
 fn guess(catalog_dir: &std::path::Path, cache_dir: &std::path::Path, src: Option<PathBuf>) -> Result<String, String> {
-    use shelf_server::filing::{self, Plan, OPEN};
+    use shelf_server::filing::{self, Plan, Settings, OPEN};
     plan(catalog_dir, cache_dir, None, 1)?;
     let p: Plan = serde_json::from_slice(&std::fs::read(catalog_dir.join(filing::PLAN)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let settings = Settings::load(catalog_dir);
     let idx = shelf_server::index::Index::load(catalog_dir, &lore_catalog::extract::Extract::dir(cache_dir));
     let by_id: std::collections::HashMap<&str, &shelf_server::index::Entry> = idx.entries.iter().map(|e| (e.item.id.as_str(), e)).collect();
     let ft_dir = lore_catalog::fulltext::FullText::dir(cache_dir);
     let mut asks = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
     for r in &p.rows {
         let open = r.target.as_deref().is_none_or(|t| t.contains(OPEN));
         if !open || r.id.is_empty() || r.flags.iter().any(|f| f == "by-model") || src.as_ref().is_some_and(|s| !std::path::Path::new(&r.from).starts_with(s)) {
             continue;
         }
+        if !seen_ids.insert(r.id.clone()) {
+            continue;
+        }
         let Some(e) = by_id.get(r.id.as_str()) else { continue };
-        if let Some(a) = ask_of(e, &ft_dir) {
+        if let Some(a) = ask_of(e, &ft_dir, settings.as_ref()) {
             asks.push(a);
         }
     }
@@ -639,10 +679,11 @@ fn guess(catalog_dir: &std::path::Path, cache_dir: &std::path::Path, src: Option
     Ok(format!("這次問了 {asked}，答了 {answered}\n{}", summary.lines().take(5).collect::<Vec<_>>().join("\n")))
 }
 
-/// What a file is asked with: never a sensitive one or a secret; its first text (the whole text's
-/// start when the first pages say little); to the cloud only a paper or deck with enough text.
-fn ask_of(e: &shelf_server::index::Entry, ft_dir: &std::path::Path) -> Option<shelf_server::filing_ai::Ask> {
-    if e.item.sensitive || lore_catalog::category::secret_name(&e.item.kind, &e.item.name) {
+/// What a file is asked with: never a secret; personal files stay local (`forced_personal: true`,
+/// `cloud: false`); its first text (the whole text's start when the first pages say little); to
+/// the cloud only a non-personal paper or deck with enough text.
+fn ask_of(e: &shelf_server::index::Entry, ft_dir: &std::path::Path, settings: Option<&shelf_server::filing::Settings>) -> Option<shelf_server::filing_ai::Ask> {
+    if e.item.categories.iter().any(|c| c == "secret") || lore_catalog::category::secret_name(&e.item.kind, &e.item.name) {
         return None;
     }
     let mut text = e.text.clone();
@@ -651,8 +692,12 @@ fn ask_of(e: &shelf_server::index::Entry, ft_dir: &std::path::Path) -> Option<sh
             text = ft.joined().chars().take(3000).collect();
         }
     }
-    let cloud = e.item.cloud_ok && text.trim().chars().count() >= 200;
-    Some(shelf_server::filing_ai::Ask { id: e.item.id.clone(), name: e.item.name.clone(), text, cloud, forced_personal: false })
+    let forced_personal = e.item.sensitive
+        || e.item.categories.iter().any(|c| c == "personal")
+        || settings.is_some_and(|s| e.paths.iter().any(|p| s.is_personal(std::path::Path::new(p))))
+        || e.paths.iter().any(|p| lore_catalog::tags::read_finder_tags(std::path::Path::new(p)).iter().any(|t| lore_catalog::tags::is_personal_tag(t)));
+    let cloud = !forced_personal && e.item.cloud_ok && text.trim().chars().count() >= 200;
+    Some(shelf_server::filing_ai::Ask { id: e.item.id.clone(), name: e.item.name.clone(), text, cloud, forced_personal })
 }
 
 /// Labels for every catalogued file with something to read (or a project / dataset name), the
@@ -661,12 +706,13 @@ fn labels(catalog_dir: &std::path::Path, cache_dir: &std::path::Path, count_only
     let idx = shelf_server::index::Index::load(catalog_dir, &lore_catalog::extract::Extract::dir(cache_dir));
     let ft_dir = lore_catalog::fulltext::FullText::dir(cache_dir);
     let have = shelf_server::filing_ai::Guesses::load(catalog_dir);
+    let settings = shelf_server::filing::Settings::load(catalog_dir);
     let asks: Vec<_> = idx
         .entries
         .iter()
-        .filter(|e| !have.guesses.contains_key(&e.item.id))
+        .filter(|e| !have.guesses.get(&e.item.id).is_some_and(|g| g.reviewed_local))
         .filter(|e| matches!(e.item.kind.as_str(), "pdf" | "document" | "slides" | "text" | "latex" | "spreadsheet" | "code" | "project" | "dataset" | "ebook"))
-        .filter_map(|e| ask_of(e, &ft_dir))
+        .filter_map(|e| ask_of(e, &ft_dir, settings.as_ref()))
         .collect();
     let n_cloud = asks.iter().filter(|a| a.cloud).count();
     if count_only {
@@ -678,23 +724,181 @@ fn labels(catalog_dir: &std::path::Path, cache_dir: &std::path::Path, count_only
 
 /// Papers and decks to Claude (their text only), the rest to the local model.
 fn ask_models(catalog_dir: &std::path::Path, asks: &[shelf_server::filing_ai::Ask]) -> Result<(usize, usize), String> {
+    let _llm_guard = LlmGuard;
+    ask_models_mode(catalog_dir, asks, false)
+}
+
+/// Like [`ask_models`], with `local_only = true` forcing every item onto the local model (`cloud = None`).
+fn ask_models_mode(catalog_dir: &std::path::Path, asks: &[shelf_server::filing_ai::Ask], local_only: bool) -> Result<(usize, usize), String> {
     use shelf_server::filing_ai;
+    let _llm_guard = LlmGuard;
     let home = lore_home::Home::discover(&std::env::current_dir().unwrap_or_default());
     let llm = shelf_server::llm::Llm::new(home);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let n_cloud = asks.iter().filter(|a| a.cloud).count();
+    let n_cloud = if local_only { 0 } else { asks.iter().filter(|a| a.cloud).count() };
     eprintln!("要問 {}：Claude（只送內容）{n_cloud}、本機 {}", asks.len(), asks.len() - n_cloud);
     rt.block_on(async {
-        let cloud = match llm.provider(shelf_server::llm::TASK_FILING_PAPERS).await {
-            Ok(p) => Some(p),
-            Err(e) => {
-                eprintln!("Claude 不能用（{e}），論文也交給本機模型");
-                None
+        let cloud = if local_only || n_cloud == 0 {
+            None
+        } else {
+            match llm.provider(shelf_server::llm::TASK_FILING_PAPERS).await {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    eprintln!("Claude 不能用（{e}），論文也交給本機模型");
+                    None
+                }
             }
         };
         let local = llm.provider(shelf_server::llm::TASK_FILING_FILES).await?;
         filing_ai::run(catalog_dir, asks, cloud.as_deref(), &*local, |d, t| eprintln!("{d} / {t}")).await
     })
+}
+
+/// True iff `pmset -g batt` output shows AC power.
+fn parse_ac_power(pmset_out: &str) -> bool {
+    pmset_out.contains("AC Power")
+}
+
+/// Extracts user idle duration in whole seconds from `ioreg -c IOHIDSystem` output (`"HIDIdleTime"` in ns).
+fn parse_idle_secs(ioreg_out: &str) -> Option<u64> {
+    for line in ioreg_out.lines() {
+        let Some((_, rest)) = line.split_once("\"HIDIdleTime\"") else { continue };
+        let Some((_, rhs)) = rest.split_once('=') else { continue };
+        let digits: String = rhs.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(ns) = digits.parse::<u64>() {
+            return Some(ns / 1_000_000_000);
+        }
+    }
+    None
+}
+
+/// Formats a Unix timestamp in seconds as UTC RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`).
+fn format_rfc3339(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let sod = unix_secs % 86_400;
+    let (hour, min, sec) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    format_rfc3339(secs)
+}
+
+#[cfg(target_os = "macos")]
+fn notify_macos(pending: usize) {
+    let script = format!("display notification \"有 {pending} 筆檔案待確認歸位，請開啟 L-Shelf 查看\" with title \"L-Shelf\"");
+    let _ = std::process::Command::new("osascript").args(["-e", &script]).output();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn notify_macos(_pending: usize) {}
+
+/// Off-hours automated pipeline: optional AC power & idle guards, scan, fulltext extraction,
+/// local-first AI tagging, Finder tag sync, filing plan refresh, last-auto stamp, and optional
+/// macOS notification. Never moves files automatically; always releases local-model RAM on exit.
+fn auto(
+    catalog_dir: &std::path::Path,
+    cache_dir: &std::path::Path,
+    local_only: bool,
+    ac_only: bool,
+    idle_mins: u64,
+    notify: bool,
+) -> Result<String, String> {
+    use shelf_server::filing::{self, Settings};
+    if ac_only {
+        if let Ok(out) = std::process::Command::new("pmset").args(["-g", "batt"]).output() {
+            if out.status.success() && !parse_ac_power(&String::from_utf8_lossy(&out.stdout)) {
+                return Ok("未插電，略過本次離峰整理".into());
+            }
+        }
+    }
+    if idle_mins > 0 {
+        if let Ok(out) = std::process::Command::new("ioreg").args(["-c", "IOHIDSystem"]).output() {
+            if out.status.success() && parse_idle_secs(&String::from_utf8_lossy(&out.stdout)).is_some_and(|s| s < idle_mins.saturating_mul(60)) {
+                return Ok(format!("使用中（閒置不足 {idle_mins} 分鐘），略過本次離峰整理"));
+            }
+        }
+    }
+    let _llm_guard = LlmGuard;
+    let t0 = std::time::Instant::now();
+    let settings = match Settings::load(catalog_dir) {
+        Some(s) => s,
+        None => {
+            let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("找不到家目錄")?;
+            let s = Settings::default_for(&home);
+            s.save(catalog_dir)?;
+            s
+        }
+    };
+    let roots: Vec<PathBuf> = settings.sources.iter().filter(|p| p.is_dir()).cloned().collect();
+    let scanned = if !roots.is_empty() {
+        let out = lore_catalog::scan(&ScanConfig {
+            roots,
+            catalog_dir: catalog_dir.to_path_buf(),
+            cache_dir: cache_dir.to_path_buf(),
+            guard: Guard::default(),
+        })
+        .map_err(|e| e.to_string())?;
+        out.report.files
+    } else {
+        0
+    };
+    let filled = if catalog_dir.join("files").is_dir() {
+        lore_catalog::fulltext::fill(catalog_dir, cache_dir, |_, _| {}).map_err(|e| e.to_string())?
+    } else {
+        lore_catalog::fulltext::Filled::default()
+    };
+    let extract_dir = lore_catalog::extract::Extract::dir(cache_dir);
+    let idx = shelf_server::index::Index::load(catalog_dir, &extract_dir);
+    let ft_dir = lore_catalog::fulltext::FullText::dir(cache_dir);
+    let have = shelf_server::filing_ai::Guesses::load(catalog_dir);
+    let asks: Vec<_> = idx
+        .entries
+        .iter()
+        .filter(|e| !have.guesses.get(&e.item.id).is_some_and(|g| g.reviewed_local))
+        .filter(|e| matches!(e.item.kind.as_str(), "pdf" | "document" | "slides" | "text" | "latex" | "spreadsheet" | "code" | "project" | "dataset" | "ebook" | "image"))
+        .filter_map(|e| ask_of(e, &ft_dir, Some(&settings)))
+        .collect();
+    let (asked, answered) = if asks.is_empty() {
+        (0, 0)
+    } else {
+        ask_models_mode(catalog_dir, &asks, local_only)?
+    };
+    let mut idx = shelf_server::index::Index::load(catalog_dir, &extract_dir);
+    let synced = if settings.sync_finder_tags {
+        shelf_server::filing_ai::sync_tags_to_disk(&idx.entries, catalog_dir, &settings)
+    } else {
+        0
+    };
+    for e in &mut idx.entries {
+        e.paths.retain(|p| std::fs::symlink_metadata(p).is_ok());
+    }
+    let now = now_rfc3339();
+    let mut p = filing::plan(&idx.entries, &settings, &now);
+    shelf_server::filing_ai::apply(&mut p, &shelf_server::filing_ai::Guesses::load(catalog_dir), &settings.topics);
+    filing::save_plan(catalog_dir, &p)?;
+    filing::write_last_auto(catalog_dir, &now)?;
+    if notify && !p.rows.is_empty() {
+        notify_macos(p.rows.len());
+    }
+    Ok(format!(
+        "離峰整理完成：掃描 {scanned} 個檔、補讀全文 {}（有文字 {}）、模型標記 {answered}/{asked}、同步 Finder 標籤 {synced}、待確認歸位 {} 筆；{} 秒",
+        filled.read,
+        filled.with_text,
+        p.rows.len(),
+        t0.elapsed().as_secs()
+    ))
 }
 
 /// The ignore list every reader of papers uses (L-Reader's 「這不是術語」, also read by
@@ -849,6 +1053,7 @@ fn read_cards(nodes: &std::path::Path) -> Vec<(shelf_server::kbtags::Card, u64)>
 /// each card is edited through L-Brain (its API with the card's revision, else kb-core).
 fn kb_tags(cache_dir: &std::path::Path, write: bool, sample: Option<usize>, ids: &[String], vocab_file: Option<PathBuf>) -> Result<String, String> {
     use shelf_server::kbtags;
+    let _llm_guard = LlmGuard;
     let home = lore_home::Home::discover(&std::env::current_dir().unwrap_or_default());
     let kb_dir = home.app_dir("KnowledgeBase").filter(|d| d.join("nodes").is_dir()).ok_or("找不到知識庫（private/KnowledgeBase）")?;
     let vocab = match &vocab_file {
@@ -871,7 +1076,7 @@ fn kb_tags(cache_dir: &std::path::Path, write: bool, sample: Option<usize>, ids:
     let llm = shelf_server::llm::Llm::new(home.clone());
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let list: Vec<kbtags::Card> = cards.iter().map(|(c, _)| c.clone()).collect();
-    let r = rt.block_on(async {
+    let got = rt.block_on(async {
         // every card to Claude Haiku (author, 2026-11-14); the local model only when Haiku is not there
         let (cloud, local) = match llm.provider(shelf_server::llm::TASK_CARD_TITLES).await {
             Ok(p) => (Some(p), None),
@@ -881,10 +1086,7 @@ fn kb_tags(cache_dir: &std::path::Path, write: bool, sample: Option<usize>, ids:
             }
         };
         kbtags::run(&list, &vocab, cloud.as_deref(), local.as_deref(), |d, t| eprintln!("{d} / {t}")).await
-    });
-    // the local model this started is not left running
-    shelf_server::llm::quit();
-    let got = r?;
+    })?;
     let missing: Vec<&kbtags::Card> = list.iter().filter(|c| !got.contains_key(&c.id)).collect();
     let mut out = String::new();
     for c in &list {
@@ -1057,5 +1259,83 @@ mod tests {
         let s = summary(&out);
         assert!(s.contains("重複 1 組") && s.contains("報告："), "{s}");
         assert_eq!(Catalog::latest_report(&base.join("catalog")), Some(out.report_md));
+    }
+
+    #[test]
+    fn power_and_idle_parsers_handle_macos_output() {
+        let ac = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=12345)\t100%; charged; 0:00 remaining present: true\n";
+        let batt = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=12345)\t78%; discharging; 4:12 remaining present: true\n";
+        assert!(parse_ac_power(ac));
+        assert!(!parse_ac_power(batt));
+        assert!(!parse_ac_power(""));
+
+        let ioreg = "+-o IOHIDSystem  <class IOHIDSystem, id 0x100000400, registered, matched, active>\n    {\n      \"HIDIdleTime\" = 1850000000000\n    }\n";
+        assert_eq!(parse_idle_secs(ioreg), Some(1850));
+        assert_eq!(parse_idle_secs("      \"HIDIdleTime\" = 0\n"), Some(0));
+        assert_eq!(parse_idle_secs("no idle field"), None);
+
+        assert_eq!(format_rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_rfc3339(1_709_251_199), "2024-02-29T23:59:59Z");
+    }
+
+    #[test]
+    fn ask_of_allows_personal_for_local_only_and_skips_secrets() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path();
+        let ft_dir = base.join("fulltext");
+        let settings = shelf_server::filing::Settings {
+            root: base.join("Shelf"),
+            personal: vec![base.join("PersonalVault")],
+            ..Default::default()
+        };
+        let long_text = "medical image registration evaluation ".repeat(10);
+        assert!(long_text.chars().count() >= 200);
+
+        let mut pem = shelf_server::index::Entry::synthetic("sec1", None, None, "2026-01-01T00:00:00Z");
+        pem.item.kind = "other".into();
+        pem.item.name = "ellrin_key.pem".into();
+        pem.paths = vec![base.join("Downloads/ellrin_key.pem").display().to_string()];
+        assert!(ask_of(&pem, &ft_dir, Some(&settings)).is_none());
+
+        let mut token = shelf_server::index::Entry::synthetic("sec2", None, None, "2026-01-01T00:00:00Z");
+        token.item.kind = "text".into();
+        token.item.name = "github_token.txt".into();
+        token.paths = vec![base.join("Downloads/github_token.txt").display().to_string()];
+        assert!(ask_of(&token, &ft_dir, Some(&settings)).is_none());
+
+        let mut sec_cat = shelf_server::index::Entry::synthetic("sec3", None, None, "2026-01-01T00:00:00Z");
+        sec_cat.item.categories = vec!["pdf".into(), "secret".into()];
+        assert!(ask_of(&sec_cat, &ft_dir, Some(&settings)).is_none());
+
+        let mut personal_paper = shelf_server::index::Entry::synthetic("p1", None, None, "2026-01-01T00:00:00Z");
+        personal_paper.item.kind = "pdf".into();
+        personal_paper.item.name = "ellrin_paper.pdf".into();
+        personal_paper.item.categories = vec!["pdf".into(), "paper".into()];
+        personal_paper.item.cloud_ok = true;
+        personal_paper.text = long_text.clone();
+        personal_paper.paths = vec![base.join("PersonalVault/ellrin_paper.pdf").display().to_string()];
+        let ask_p = ask_of(&personal_paper, &ft_dir, Some(&settings)).expect("personal file should still be asked locally");
+        assert!(!ask_p.cloud);
+        assert!(ask_p.forced_personal);
+
+        let mut sensitive_id = shelf_server::index::Entry::synthetic("p2", None, None, "2026-01-01T00:00:00Z");
+        sensitive_id.item.kind = "pdf".into();
+        sensitive_id.item.name = "daidai_id.pdf".into();
+        sensitive_id.item.sensitive = true;
+        sensitive_id.paths = vec![base.join("Downloads/daidai_id.pdf").display().to_string()];
+        let ask_s = ask_of(&sensitive_id, &ft_dir, Some(&settings)).expect("sensitive non-secret should be asked locally");
+        assert!(!ask_s.cloud);
+        assert!(ask_s.forced_personal);
+
+        let mut normal_paper = shelf_server::index::Entry::synthetic("n1", None, None, "2026-01-01T00:00:00Z");
+        normal_paper.item.kind = "pdf".into();
+        normal_paper.item.name = "daidai_survey.pdf".into();
+        normal_paper.item.categories = vec!["pdf".into(), "paper".into()];
+        normal_paper.item.cloud_ok = true;
+        normal_paper.text = long_text;
+        normal_paper.paths = vec![base.join("Downloads/daidai_survey.pdf").display().to_string()];
+        let ask_n = ask_of(&normal_paper, &ft_dir, Some(&settings)).expect("normal paper should be asked");
+        assert!(ask_n.cloud);
+        assert!(!ask_n.forced_personal);
     }
 }

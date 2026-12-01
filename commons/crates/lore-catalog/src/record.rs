@@ -139,6 +139,16 @@ impl FileRecord {
         if !o.download.is_empty() {
             self.download.get_or_insert_with(Download::default).merge(&o.download);
         }
+        for tag in &o.finder_tags {
+            let clean = tag.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            let lower = clean.to_lowercase();
+            if !self.finder_tags.iter().any(|existing| existing.to_lowercase() == lower) {
+                self.finder_tags.push(clean.to_string());
+            }
+        }
     }
 
     pub fn has_axis(&self, axis: &str) -> bool {

@@ -313,7 +313,7 @@ fn file(path: &Path, name: &str, md: &std::fs::Metadata, cache: &mut HashCache, 
         kind,
         times: t,
         download,
-        finder_tags: Vec::new(),
+        finder_tags: crate::tags::read_finder_tags(path),
     })
 }
 

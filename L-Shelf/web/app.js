@@ -67,7 +67,7 @@
 
   // ── filters: 類型 and 用途 (OR within a group, AND across); `cat=pdf,paper` (lore_catalog::category ids) ──
   const TYPE_OF = { pdf: "pdf", document: "document", text: "document", ebook: "document", latex: "document", slides: "slides", spreadsheet: "spreadsheet", image: "image", video: "video", archive: "archive", code: "code", project: "project", dataset: "dataset", package: "package" };
-  const USE_LABEL = { paper: "論文", "id-doc": "證件", homework: "作業", ticket: "票券收據" };
+  const USE_LABEL = { paper: "論文", "id-doc": "證件", personal: "個人資料", homework: "作業", ticket: "票券收據", secret: "機密" };
   const isUse = (c) => c in USE_LABEL || c.startsWith("u:");   // u:<name> = a category the author made up
   const useLabel = (c) => USE_LABEL[c] ?? c.replace(/^u:/, "");
   const usesOf = (it) => it.cats.filter(isUse);
@@ -1171,7 +1171,7 @@
       const r = await api("PUT", `/api/files/${encodeURIComponent(it.id)}/categories`, { categories: use });
       const now = r.categories ?? use;
       it.cats = [...it.cats.filter((c) => !isUse(c)), ...now];
-      it.sensitive = now.includes("id-doc");
+      it.sensitive = ["id-doc", "personal", "secret"].some((c) => now.includes(c));
       S.nbrs = new Map(); timeline = null;
       paintUses(it);
       loadCategories();
@@ -1392,11 +1392,13 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.target.closest?.("input, textarea, dialog") || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (filingCtl?.isOpen()) { if (e.key === "Escape") { e.preventDefault(); filingCtl.close(); } return; }
     if (S.ds && e.key !== "Escape") return;
     anyInput();
     const dirs = { ArrowRight: 0, ArrowUp: 90, ArrowLeft: 180, ArrowDown: 270 };
     if (e.key in dirs && S.open && near()) { e.preventDefault(); hop((dirs[e.key] * Math.PI) / 180); }
     else if (e.key === "/") { e.preventDefault(); qEl.focus(); qEl.select(); }
+    else if (e.key === "g" || e.key === "G") { e.preventDefault(); filingCtl?.toggle(); }
     else if (e.key === "0") zoomTo(0);
     else if (e.key === "=" || e.key === "+") zoomTo(S.zoomT < 1 ? 1 : S.zoomT + 0.25);
     else if (e.key === "-") zoomTo(S.zoomT > 1 ? Math.max(1, S.zoomT - 0.25) : 0);
@@ -1507,9 +1509,32 @@
     app: "ls", brand: "L/SHELF", host: "#top",
     home: () => zoomTo(S.zoomT < 0.5 ? 1 : 0),
     general: buildGeneral,
-    keys: [{ label: "搜尋", keys: "/" }, { label: "往該方向移動", keys: "← ↑ → ↓" }, { label: "放大／縮小", keys: "+ −" }, { label: "開啟", keys: "↵" }, { label: "收起", keys: "Esc" }],
+    keys: [{ label: "搜尋", keys: "/" }, { label: "檔案歸位", keys: "G" }, { label: "往該方向移動", keys: "← ↑ → ↓" }, { label: "放大／縮小", keys: "+ −" }, { label: "開啟", keys: "↵" }, { label: "收起", keys: "Esc" }],
   });
   document.querySelector("#top .brand").setAttribute("aria-label", "時間 0");
+
+  // ── filing confirmation drawer (in-app 歸位 button) ──
+  const filingCtl = window.LoreFiling?.mount({
+    slot: shell.slots.right,
+    host: shelfEl,
+    isDemo: () => S.demo || CFG.demo,
+    onOpenChange: (on) => {
+      if (on) { hidePreview(true); frames.pause(true); }
+      else if (S.open && S.tier === 1) { frames.pause(false); frames.invalidate(); }
+    },
+    onMoved: async () => {
+      S.detail.clear(); S.nbrs.clear();
+      try {
+        const raw = await api("GET", "/api/files");
+        const arr = Array.isArray(raw) ? raw : raw.files ?? [];
+        S.items.clear(); S.groups.clear();
+        S.list = arr.map(normalize);
+        for (const it of S.list) { S.items.set(it.id, it); it.gkey = groupKey(it); let g = S.groups.get(it.gkey); if (!g) S.groups.set(it.gkey, (g = [])); g.push(it.id); }
+        await loadCategories();
+        if (S.focus && S.items.has(S.focus)) setFocus(S.focus, { quiet: true });
+      } catch {}
+    },
+  });
 
   // L-Echo alongside (設定 → L-Echo): brought up when the shelf opens or comes back
   // (in the desktop app) seated in this window's bottom-right corner, at its narrowest
@@ -1544,7 +1569,7 @@
 
   // ── guided search: words need not be in a file name (first pages' text, categories, sources,
   // folders, years all count); the chips say how to go on ──
-  const VIA = { text: "內文", category: "類別", host: "來源", folder: "資料夾", time: "日期" };
+  const VIA = { label: "標籤", text: "內文", category: "類別", host: "來源", folder: "資料夾", time: "日期" };
   const find = { q: "", cats: new Set(), res: null, sel: 0, seq: 0, open: false, t: 0 };
   const qEl = h("input", { id: "q", type: "search", placeholder: "搜尋名稱、內文、類別、年份…", autocomplete: "off", spellcheck: "false", "aria-label": "搜尋 /" });
   const searchEl = h("label", { class: "search" }, h("span", { "data-icon": "search" }), qEl);

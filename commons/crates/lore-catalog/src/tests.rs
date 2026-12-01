@@ -621,3 +621,66 @@ fn documents_inside_a_dataset_or_a_project_are_recorded() {
     assert!(FileRecord::load(&files, &sha(b"tex in a project")).is_none(), "the rest of a project stays one record");
     assert!(FileRecord::load(&files, &sha(b"%PDF-1.4 vendored")).is_none());
 }
+
+#[test]
+fn personal_category_is_sensitive_and_scan_reads_finder_tags() {
+    assert!(category::SENSITIVE.contains(&"personal"));
+    assert_eq!(category::label("personal"), Some("個人資料"));
+
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = base.join("Docs");
+    let p = root.join("ellrin-note.txt");
+    let body = b"synthetic personal document";
+    write(&p, body);
+    tags::write_finder_tags(&p, &["個人資料".to_string(), "外傷".to_string()]).unwrap();
+
+    let cfg = ScanConfig {
+        roots: vec![root],
+        catalog_dir: base.join("catalog"),
+        cache_dir: base.join("cache/shelf"),
+        guard: guard(&base),
+    };
+    let out = scan(&cfg).unwrap();
+    let files = out.catalog.join("files");
+    let rec = FileRecord::load(&files, &sha(body)).unwrap();
+    assert_eq!(rec.names, vec!["ellrin-note.txt"]);
+
+    #[cfg(target_os = "macos")]
+    {
+        assert!(rec.finder_tags.contains(&"個人資料".to_string()));
+        assert!(rec.finder_tags.contains(&"外傷".to_string()));
+
+        // Adding a new Finder tag does not change mtime/content; a cached rescan still observes it.
+        assert!(tags::sync_finder_tags(&p, &["外傷".to_string(), "門診".to_string()]).unwrap());
+        let second = scan(&cfg).unwrap();
+        assert_eq!(second.report.hashed_files, 0);
+        assert_eq!(second.report.cached_files, 1);
+        let rec2 = FileRecord::load(&files, &sha(body)).unwrap();
+        assert_eq!(rec2.finder_tags, vec!["個人資料", "外傷", "門診"]);
+    }
+
+    // Direct FileRecord::observe case-insensitive dedup while preserving existing order.
+    let mut rec_mem = FileRecord::new(&sha(body), body.len() as u64, "text");
+    rec_mem.observe(
+        &record::Observation {
+            path: p.to_string_lossy().into(),
+            name: "ellrin-note.txt".into(),
+            times: vec![],
+            download: Download::default(),
+            finder_tags: vec!["Personal".into(), "外傷".into()],
+        },
+        "2026-12-01T00:00:00Z",
+    );
+    rec_mem.observe(
+        &record::Observation {
+            path: p.to_string_lossy().into(),
+            name: "ellrin-note.txt".into(),
+            times: vec![],
+            download: Download::default(),
+            finder_tags: vec!["personal".into(), "門診".into(), "外傷".into()],
+        },
+        "2026-12-01T00:01:00Z",
+    );
+    assert_eq!(rec_mem.finder_tags, vec!["Personal", "外傷", "門診"]);
+}

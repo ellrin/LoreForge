@@ -605,15 +605,28 @@ impl Index {
 
     /// [`Index::load`], reusing `ft` (the whole-text index of the same entries) when given.
     pub fn load_with(dir: &Path, extract: &Path, ft: Option<std::sync::Arc<crate::fulltext::FullIndex>>) -> Index {
+        let settings = crate::filing::Settings::load(dir);
+        let guesses = crate::filing_ai::Guesses::load(dir);
         let mut raws = Vec::new();
         if let Ok(rd) = std::fs::read_dir(dir.join("files")) {
             let mut names: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".json")).collect();
             names.sort();
             for n in names {
                 if let Some(r) = FileRecord::load(&dir.join("files"), n.trim_end_matches(".json")) {
+                    let is_personal = r.finder_tags.iter().any(|t| lore_catalog::tags::is_personal_tag(t))
+                        || settings.as_ref().is_some_and(|s| r.seen_at.iter().any(|sa| s.is_personal(Path::new(&sa.path))))
+                        || guesses.guesses.get(&r.sha256).is_some_and(|g| g.personal);
                     let ex = Extract::load(extract, &r.sha256);
                     let author = author_categories(dir, &r.sha256);
-                    raws.push(from_file(r, ex, author));
+                    let mut raw = from_file(r, ex, author);
+                    if is_personal {
+                        if !raw.item.categories.iter().any(|c| c == "personal") {
+                            raw.item.categories.push("personal".into());
+                        }
+                        raw.item.sensitive = true;
+                        raw.item.cloud_ok = false;
+                    }
+                    raws.push(raw);
                 }
             }
         }
@@ -1029,6 +1042,79 @@ mod tests {
         assert_eq!(n[0].shared, vec!["fuzzy-systems"]);
         assert!(n[0].parts.label > 0.4 && n[1].parts.label == 0.0 && n[1].shared.is_empty());
         assert_eq!(idx.get("a").unwrap().item.labels, vec!["Fuzzy Systems", "loss"]);
+    }
+
+    #[test]
+    fn personal_folder_xattr_and_local_guess_force_sensitive_and_block_cloud() {
+        let t = tempfile::tempdir().unwrap();
+        let catalog = t.path().join("catalog");
+        let files_dir = catalog.join("files");
+        let extract_dir = t.path().join("cache").join("extract");
+        std::fs::create_dir_all(&files_dir).unwrap();
+        std::fs::create_dir_all(&extract_dir).unwrap();
+
+        let personal_dir = t.path().join("Documents").join("EllrinPersonal");
+        let downloads = t.path().join("Downloads");
+
+        let settings = crate::filing::Settings {
+            root: t.path().join("Shelf"),
+            sources: vec![downloads.clone(), t.path().join("Documents")],
+            personal: vec![personal_dir.clone()],
+            ..crate::filing::Settings::default()
+        };
+        settings.save(&catalog).unwrap();
+
+        let mk_paper = |sha: &str, path: std::path::PathBuf, finder_tags: Vec<String>| {
+            let mut r = FileRecord::new(sha, 1024, "pdf");
+            r.names.push(path.file_name().unwrap().to_string_lossy().to_string());
+            r.seen_at.push(lore_catalog::record::SeenAt {
+                path: path.display().to_string(),
+                first_seen: "2026-01-01T00:00:00Z".into(),
+                last_seen: "2026-01-01T00:00:00Z".into(),
+            });
+            r.finder_tags = finder_tags;
+            r.save(&files_dir).unwrap();
+            let ex = Extract {
+                pages: Some(6),
+                text: Some("Abstract. https://doi.org/10.1234/med.2026.01 Introduction. References. Journal. Conference.".into()),
+                ..Default::default()
+            };
+            ex.save(&extract_dir, sha).unwrap();
+        };
+
+        mk_paper("sha_folder", personal_dir.join("folder_paper.pdf"), vec![]);
+        mk_paper("sha_xattr", downloads.join("xattr_paper.pdf"), vec![lore_catalog::category::PERSONAL_TAG.into()]);
+        mk_paper("sha_guess", downloads.join("guess_paper.pdf"), vec![]);
+        mk_paper("sha_normal", downloads.join("normal_paper.pdf"), vec![]);
+
+        let mut guesses = crate::filing_ai::Guesses { version: 1, ..Default::default() };
+        guesses.guesses.insert(
+            "sha_guess".into(),
+            crate::filing_ai::Guess {
+                target: String::new(),
+                topic: String::new(),
+                labels: vec!["健檢".into()],
+                by: "local".into(),
+                personal: true,
+                reviewed_local: true,
+            },
+        );
+        guesses.save(&catalog).unwrap();
+
+        let idx = Index::load(&catalog, &extract_dir);
+        for id in ["sha_folder", "sha_xattr", "sha_guess"] {
+            let item = &idx.get(id).unwrap().item;
+            assert!(item.categories.iter().any(|c| c == "paper"), "{id} should have matched paper rules: {:?}", item.categories);
+            assert!(item.categories.iter().any(|c| c == "personal"), "{id} must include personal category: {:?}", item.categories);
+            assert!(item.sensitive, "{id} must be sensitive");
+            assert!(!item.cloud_ok, "{id} must block cloud");
+        }
+
+        let normal = &idx.get("sha_normal").unwrap().item;
+        assert!(normal.categories.iter().any(|c| c == "paper"));
+        assert!(!normal.categories.iter().any(|c| c == "personal"));
+        assert!(!normal.sensitive);
+        assert!(normal.cloud_ok);
     }
 
 }

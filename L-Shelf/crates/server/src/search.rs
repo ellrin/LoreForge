@@ -77,6 +77,7 @@ pub fn search<'a>(idx: &'a Index, q: &str, filter: &Filter, limit: usize) -> (Ve
             continue;
         }
         let name = item.name.to_lowercase();
+        let item_labels: Vec<String> = item.labels.iter().map(|l| l.to_lowercase()).collect();
         let labels: Vec<String> = item.categories.iter().map(|c| cat_label(c).to_lowercase()).chain([kind_label(&item.kind).to_lowercase()]).collect();
         let host = item.download_host.as_deref().unwrap_or_default().to_lowercase();
         let folders = e.paths.iter().map(|p| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default()).collect::<Vec<_>>();
@@ -94,6 +95,9 @@ pub fn search<'a>(idx: &'a Index, q: &str, filter: &Filter, limit: usize) -> (Ve
             };
             if name.contains(term.as_str()) {
                 hit(3.0, "name");
+            }
+            if item_labels.iter().any(|l| l.contains(term.as_str())) {
+                hit(2.2, "label");
             }
             if labels.iter().any(|l| !l.is_empty() && l.contains(term.as_str())) {
                 hit(2.0, "category");
@@ -311,4 +315,30 @@ pub fn loose<'a>(idx: &'a Index, sentence: &str, filter: &Filter, limit: usize) 
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::Entry;
+    use std::collections::HashMap;
+
+    #[test]
+    fn guided_search_matches_bilingual_labels() {
+        let mut board = Entry::synthetic("t1", None, None, "2026-01-01T00:00:00Z");
+        board.item.name = "trauma_cxr_board.pdf".into();
+        let mut other = Entry::synthetic("t2", None, None, "2026-01-01T00:00:00Z");
+        other.item.name = "cooking_notes.pdf".into();
+        let mut idx = Index::from_entries(vec![board, other]);
+        let mut labels = HashMap::new();
+        labels.insert("t1".into(), vec!["Trauma".into(), "CXR".into(), "外傷".into(), "內科".into()]);
+        idx.set_labels(&labels);
+
+        for q in ["外傷", "內科", "外傷 內科"] {
+            let (found, total, _) = search(&idx, q, &Filter::default(), 10);
+            assert_eq!(total, 1, "query {q}");
+            assert_eq!(found[0].item.name, "trauma_cxr_board.pdf");
+            assert!(found[0].via.contains(&"label"), "query {q}: {:?}", found[0].via);
+        }
+    }
 }

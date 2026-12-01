@@ -1,22 +1,23 @@
-//! 歸位 phase D: where a file the rules cannot place goes, guessed by a model, with 3–5 English
-//! labels for L-Shelf's own search (never Finder tags, never the L-Brain).
+//! 歸位 phase D: where a file the rules cannot place goes, guessed by models with 4–8 bilingual
+//! labels (English + Traditional Chinese) for L-Shelf's search and optional Finder tag sync.
 //!
-//! Two routes (author, 2026-11-13):
-//! - a paper or a slide deck (`Item::cloud_ok`) → Claude Haiku (`shelf-filing-papers`) with its
-//!   first-pages text only — never its file name, path or folder names;
-//! - everything else → the local model only (`shelf-filing-files`), with its name and first text.
+//! Strict local-first 2-stage pipeline:
+//! 1. Local model (`shelf-filing-files`) inspects EVERY file first — judging `personal` (privacy
+//!    gate), target folder, and bilingual search labels.
+//! 2. Optional cloud refinement (`shelf-filing-papers`, Claude Haiku) runs ONLY for papers / slide
+//!    decks (`Ask::cloud && !Ask::forced_personal`) that local already reviewed and cleared
+//!    (`reviewed_local && !personal`), sending first-pages text only — never file name or path.
 //!
-//! A local answer must name one of [`TARGETS`] word for word, else it is dropped. A research file
-//! gets a short English topic; it joins an existing `Research/<Topic>` when the names agree
-//! ([`match_topic`]), else it is a new topic the author sees (`new-topic`). Answers are kept by
-//! content id in `<catalog>/filing-ai.json` (local only, like the plan), so a moved file keeps its
-//! answer; a model-placed row never moves without the author's look (`filing::certain` is false).
+//! A local answer must name one of [`TARGETS`] word for word (or legacy aliases via
+//! [`normalize_target`]); even when target is unknown, local `personal` verdicts and bilingual
+//! search labels are kept. Answers are stored by content id in `<catalog>/filing-ai.json` (local
+//! only), and a model-placed row never moves automatically (`filing::certain` is false).
 
 use crate::filing::{OPEN, Plan, Row};
 use lore_llm::{LlmProvider, LlmRequest, Message, complete_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "filing-ai.json";
@@ -26,22 +27,23 @@ const PAPER_TEXT: usize = 1200;
 const FILE_TEXT: usize = 600;
 
 /// The places a local answer may name (a research one also names a topic).
-pub const TARGETS: [&str; 22] = [
+pub const TARGETS: [&str; 23] = [
     "Research/Papers",
     "Research/Manuscripts",
     "Research/Slides",
     "Research/Datasets",
     "Research/Code",
+    "Projects",
     "Courses",
     "School/Travel",
     "School/Funding",
     "School/Forms",
     "School/IRB",
     "Career",
-    "Templates",
     "Mentoring",
-    "Learning/Languages",
     "Library/Books",
+    "Library/Languages",
+    "Library/Templates",
     "Software/Manuals",
     "Personal/IDs",
     "Personal/Finance",
@@ -50,6 +52,15 @@ pub const TARGETS: [&str; 22] = [
     "Media/Photos",
     "Archive",
 ];
+
+/// Map legacy target names from earlier plans/guesses onto the current target tree.
+pub fn normalize_target(t: &str) -> &str {
+    match t.trim() {
+        "Templates" => "Library/Templates",
+        "Learning/Languages" => "Library/Languages",
+        other => other,
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Guess {
@@ -106,9 +117,9 @@ fn clip(s: &str, n: usize) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect()
 }
 
-const PAPER_SYSTEM: &str = "You sort a researcher's papers and slide decks into research topics. Each item is the first text of one document (PDF extraction, may be broken). For each, give:\n- topic: the research area it belongs to, 1–3 English words, Title Case, broad enough that several papers share it (e.g. \"Medical Image Segmentation\", \"Fuzzy Systems\", \"Generative Models\"). Reuse a topic from the list given when one fits.\n- labels: 3–5 short English keywords for search (method names, datasets, venue, year).\nAnswer every item; copy its k.";
+const PAPER_SYSTEM: &str = "You sort a researcher's papers and slide decks into research topics. Each item is the first text of one document (PDF extraction, may be broken). For each, give:\n- topic: the research area it belongs to, 1–3 English words, Title Case, broad enough that several papers share it (e.g. \"Medical Image Segmentation\", \"Fuzzy Systems\", \"Generative Models\"). Reuse a topic from the list given when one fits.\n- labels: 4–8 bilingual search keywords combining English and Traditional Chinese terms (e.g. \"Trauma\", \"CXR\", \"外傷\", \"胸部X光\", \"內科\", method names, datasets, venue).\nAnswer every item; copy its k.";
 
-const FILE_SYSTEM: &str = "你幫一位研究者（博士生）把散落的檔案歸到他的新資料夾。每個檔案有檔名和開頭的文字（可能沒有）。\n對每個檔案回答：\n- target：只能從下面清單照抄一個；真的判斷不了就寫 unknown。\n- topic：target 是 Research/ 開頭時，給研究主題，1–3 個英文字、Title Case；其他留空。\n- labels：3–5 個英文關鍵字（給搜尋用：主題、文件種類、年份、場合）。\n清單：\n";
+const FILE_SYSTEM: &str = "你幫一位研究者把散落的檔案歸到他的新資料夾，並先做隱私判斷。每個檔案有檔名和開頭的文字（可能沒有）。\n對每個檔案回答：\n- target：只能從下面清單照抄一個；真的判斷不了就寫 unknown。\n- topic：target 是 Research/ 開頭時，給研究主題，1–3 個英文字、Title Case；其他留空。\n- personal：布林值。只要檔案包含個人資料（個人證件、醫療／健檢紀錄、財務／報稅／銀行帳戶／收據發票、合約、個人隱私資訊）就填 true；學術論文、程式碼、一般公開文件填 false。\n- labels：4–8 個雙語關鍵字（同時包含英文與繁體中文搜尋詞，例如 Trauma、CXR、外傷、胸部X光、內科）。\n清單：\n";
 
 pub fn paper_schema() -> Value {
     json!({
@@ -129,8 +140,14 @@ pub fn file_schema() -> Value {
         "type": "object",
         "properties": { "items": { "type": "array", "items": {
             "type": "object",
-            "properties": { "k": { "type": "string" }, "target": { "type": "string" }, "topic": { "type": "string" }, "labels": { "type": "array", "items": { "type": "string" } } },
-            "required": ["k", "target", "labels"],
+            "properties": {
+                "k": { "type": "string" },
+                "target": { "type": "string" },
+                "topic": { "type": "string" },
+                "personal": { "type": "boolean" },
+                "labels": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["k", "target", "personal", "labels"],
             "additionalProperties": false
         } } },
         "required": ["items"],
@@ -162,11 +179,15 @@ fn labels_of(x: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for l in x["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
         let l = l.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !l.is_empty() && l.chars().count() <= 40 && l.is_ascii() && !out.iter().any(|o| o.eq_ignore_ascii_case(&l)) {
+        if !l.is_empty()
+            && l.chars().count() <= 40
+            && !l.chars().any(|c| c.is_control())
+            && !out.iter().any(|o| o.to_lowercase() == l.to_lowercase())
+        {
             out.push(l);
         }
     }
-    out.truncate(5);
+    out.truncate(8);
     out
 }
 
@@ -178,8 +199,9 @@ pub fn clean_topic(t: &str) -> String {
     if matches!(t.to_lowercase().as_str(), "unknown" | "none" | "misc" | "other" | "general" | "n a" | "na") { String::new() } else { t }
 }
 
-/// The answers to one batch, by the asked file's id; a local answer naming no listed place, or a
-/// research place without a topic, is dropped.
+/// The answers to one batch, by the asked file's id. For local answers, even when target is
+/// unknown or invalid, `personal` verdicts and bilingual labels are retained so the privacy gate
+/// and search labels are never lost.
 pub fn read_answer(v: &Value, batch: &[&Ask], cloud: bool) -> BTreeMap<String, Guess> {
     let prefix = if cloud { "d" } else { "f" };
     let mut out = BTreeMap::new();
@@ -187,47 +209,178 @@ pub fn read_answer(v: &Value, batch: &[&Ask], cloud: bool) -> BTreeMap<String, G
         let Some(i) = x["k"].as_str().and_then(|k| k.trim().strip_prefix(prefix)).and_then(|n| n.parse::<usize>().ok()) else { continue };
         let Some(a) = i.checked_sub(1).and_then(|i| batch.get(i)) else { continue };
         let topic = clean_topic(x["topic"].as_str().unwrap_or(""));
-        let target = if cloud { "Research/Papers".to_string() } else { x["target"].as_str().unwrap_or("").trim().to_string() };
-        if !TARGETS.contains(&target.as_str()) || target.starts_with("Research/") && topic.is_empty() {
+        let labels = labels_of(x);
+        let target = if cloud {
+            "Research/Papers".to_string()
+        } else {
+            normalize_target(x["target"].as_str().unwrap_or("")).to_string()
+        };
+        let personal = x["personal"].as_bool().unwrap_or(false) || a.forced_personal || (!cloud && target.starts_with("Personal/"));
+        let valid_target = TARGETS.contains(&target.as_str()) && !(target.starts_with("Research/") && topic.is_empty());
+        if !valid_target {
+            if !cloud && (personal || !labels.is_empty()) {
+                out.insert(
+                    a.id.clone(),
+                    Guess {
+                        target: String::new(),
+                        topic: String::new(),
+                        labels,
+                        by: "local".into(),
+                        personal,
+                        reviewed_local: true,
+                    },
+                );
+            }
             continue;
         }
         let topic = if target.starts_with("Research/") { topic } else { String::new() };
-        out.insert(a.id.clone(), Guess { target, topic, labels: labels_of(x), by: if cloud { "cloud" } else { "local" }.into(), personal: a.forced_personal, reviewed_local: !cloud });
+        out.insert(
+            a.id.clone(),
+            Guess {
+                target,
+                topic,
+                labels,
+                by: if cloud { "cloud" } else { "local" }.into(),
+                personal,
+                reviewed_local: !cloud,
+            },
+        );
     }
     out
 }
 
-/// Ask about every file not answered yet, papers and decks in the cloud, the rest locally; saved
-/// after each batch. `cloud` may be `None` (then papers go locally too). Returns (asked, answered).
+fn known_topics(g: &Guesses) -> Vec<String> {
+    let mut topics: Vec<String> = g.guesses.values().filter(|x| !x.topic.is_empty()).map(|x| x.topic.clone()).collect();
+    topics.sort();
+    topics.dedup();
+    topics
+}
+
+/// Strict local-first 2-stage pipeline:
+/// 1. Every file not yet reviewed locally goes to `local` first (saved per batch).
+/// 2. Only if `cloud` is `Some`, papers/decks (`a.cloud && !a.forced_personal`) that local cleared
+///    (`reviewed_local && !personal && by != "cloud"`) are refined by `cloud` (text only).
+/// Returns (unique asked, unique answered).
 pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvider>, local: &dyn LlmProvider, mut progress: impl FnMut(usize, usize)) -> Result<(usize, usize), String> {
     let mut g = Guesses::load(catalog_dir);
-    let todo: Vec<&Ask> = asks.iter().filter(|a| !g.guesses.contains_key(&a.id)).collect();
-    let (papers, files): (Vec<&Ask>, Vec<&Ask>) = todo.iter().partition(|a| a.cloud && cloud.is_some());
-    let (total, mut done, mut answered) = (todo.len(), 0, 0);
-    for (list, size, on_cloud) in [(papers, PAPER_BATCH, true), (files, FILE_BATCH, false)] {
-        let p: &dyn LlmProvider = if on_cloud { cloud.unwrap() } else { local };
-        let mut failed = 0;
-        for chunk in list.chunks(size) {
+    let mut asked_ids: HashSet<String> = HashSet::new();
+    let mut answered_ids: HashSet<String> = HashSet::new();
+
+    // Stage 1: Local privacy gate + initial classification & bilingual labels
+    let local_todo: Vec<&Ask> = asks
+        .iter()
+        .filter(|a| g.guesses.get(&a.id).is_none_or(|x| !x.reviewed_local))
+        .collect();
+    for a in &local_todo {
+        asked_ids.insert(a.id.clone());
+    }
+    let s1_total = local_todo.len();
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    for chunk in local_todo.chunks(FILE_BATCH) {
+        let mut ask: Vec<&Ask> = chunk.to_vec();
+        for _ in 0..2 {
+            if ask.is_empty() {
+                break;
+            }
+            let topics = known_topics(&g);
+            let req = file_request(&ask, &topics);
+            match complete_json(local, &req).await {
+                Ok(v) => {
+                    let got = read_answer(&v, &ask, false);
+                    for id in got.keys() {
+                        answered_ids.insert(id.clone());
+                    }
+                    ask.retain(|a| !got.contains_key(&a.id));
+                    for (id, mut ng) in got {
+                        if g.guesses.get(&id).is_some_and(|prev| prev.personal) {
+                            ng.personal = true;
+                        }
+                        g.guesses.insert(id, ng);
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("一批沒有結果：{e}");
+                    if answered_ids.is_empty() && failed >= 2 {
+                        return Err(format!("模型沒有回答：{e}"));
+                    }
+                    break;
+                }
+            }
+        }
+        g.save(catalog_dir)?;
+        done += chunk.len();
+        progress(done, s1_total);
+    }
+
+    // Stage 2: Optional cloud refinement — strictly after local clearance (`reviewed_local && !personal`)
+    if let Some(cp) = cloud {
+        let cloud_todo: Vec<&Ask> = asks
+            .iter()
+            .filter(|a| {
+                a.cloud
+                    && !a.forced_personal
+                    && g.guesses
+                        .get(&a.id)
+                        .is_some_and(|x| x.reviewed_local && !x.personal && x.by != "cloud" && (x.target.is_empty() || x.target.starts_with("Research/")))
+            })
+            .collect();
+        for a in &cloud_todo {
+            asked_ids.insert(a.id.clone());
+        }
+        let grand_total = s1_total + cloud_todo.len();
+        let mut cloud_failed = 0usize;
+        for chunk in cloud_todo.chunks(PAPER_BATCH) {
             let mut ask: Vec<&Ask> = chunk.to_vec();
             for _ in 0..2 {
                 if ask.is_empty() {
                     break;
                 }
-                let mut topics: Vec<String> = g.guesses.values().filter(|x| !x.topic.is_empty()).map(|x| x.topic.clone()).collect();
-                topics.sort();
-                topics.dedup();
-                let req = if on_cloud { paper_request(&ask, &topics) } else { file_request(&ask, &topics) };
-                match complete_json(p, &req).await {
+                let topics = known_topics(&g);
+                let req = paper_request(&ask, &topics);
+                match complete_json(cp, &req).await {
                     Ok(v) => {
-                        let got = read_answer(&v, &ask, on_cloud);
-                        answered += got.len();
-                        ask.retain(|a| !got.contains_key(&a.id));
-                        g.guesses.extend(got);
+                        let got = read_answer(&v, &ask, true);
+                        for (id, cg) in got {
+                            answered_ids.insert(id.clone());
+                            let prev = g.guesses.get(&id);
+                            let target = match prev {
+                                Some(p) if p.target.starts_with("Research/") => p.target.clone(),
+                                _ => "Research/Papers".to_string(),
+                            };
+                            let topic = if !cg.topic.is_empty() {
+                                cg.topic
+                            } else {
+                                prev.map(|p| p.topic.clone()).unwrap_or_default()
+                            };
+                            let mut labels = cg.labels;
+                            if let Some(p) = prev {
+                                for l in &p.labels {
+                                    if !labels.iter().any(|o| o.to_lowercase() == l.to_lowercase()) {
+                                        labels.push(l.clone());
+                                    }
+                                }
+                            }
+                            labels.truncate(8);
+                            g.guesses.insert(
+                                id,
+                                Guess {
+                                    target,
+                                    topic,
+                                    labels,
+                                    by: "cloud".into(),
+                                    personal: false,
+                                    reviewed_local: true,
+                                },
+                            );
+                        }
+                        ask.retain(|a| g.guesses.get(&a.id).is_none_or(|x| x.by != "cloud"));
                     }
                     Err(e) => {
-                        failed += 1;
+                        cloud_failed += 1;
                         eprintln!("一批沒有結果：{e}");
-                        if answered == 0 && failed >= 2 {
+                        if answered_ids.is_empty() && cloud_failed >= 2 {
                             return Err(format!("模型沒有回答：{e}"));
                         }
                         break;
@@ -236,19 +389,20 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
             }
             g.save(catalog_dir)?;
             done += chunk.len();
-            progress(done, total);
+            progress(done, grand_total);
         }
     }
-    Ok((total, answered))
+    Ok((asked_ids.len(), answered_ids.len()))
 }
 
 /// Words that say nothing about what a file is about (its format, "a document", a bare year).
-const EMPTY_LABELS: [&str; 38] = [
+const EMPTY_LABELS: [&str; 49] = [
     "null", "none", "na", "untitled", "pdf", "document", "documents", "file", "files", "doc", "docx", "csv", "xlsx", "pptx", "text", "data", "code", "script", "programming", "research", "paper", "papers", "report", "notes", "note", "misc", "other", "unknown", "general", "metadata", "sample", "test", "draft", "version", "final", "academic", "study", "slides",
+    "無", "未命名", "檔案", "文件", "資料", "筆記", "報告", "其他", "未知", "草稿", "測試",
 ];
 
 /// What the page shows and the neighbours are weighed by: id → the research topic (after the
-/// author's merges) then the labels, without the empty ones and bare numbers; at most 5.
+/// author's merges) then the bilingual labels, without the empty ones and bare numbers; at most 8.
 pub fn shown_labels(catalog_dir: &Path) -> std::collections::HashMap<String, Vec<String>> {
     let merges = crate::filing::Settings::load(catalog_dir).map(|s| s.topics).unwrap_or_default();
     let merged: BTreeMap<String, &String> = merges.iter().map(|(k, v)| (norm(k), v)).collect();
@@ -258,13 +412,13 @@ pub fn shown_labels(catalog_dir: &Path) -> std::collections::HashMap<String, Vec
         let topic = merged.get(&norm(&topic)).map(|t| (*t).clone()).unwrap_or(topic);
         let mut labels: Vec<String> = Vec::new();
         for l in std::iter::once(topic).chain(g.labels) {
-            let k = norm(&l);
-            if k.is_empty() || k.chars().all(|c| c.is_ascii_digit()) || EMPTY_LABELS.contains(&k.as_str()) || labels.iter().any(|x| norm(x) == k) {
+            let k = label_norm(&l);
+            if k.is_empty() || k.chars().all(|c| c.is_ascii_digit()) || EMPTY_LABELS.contains(&k.as_str()) || labels.iter().any(|x| label_norm(x) == k) {
                 continue;
             }
             labels.push(l);
         }
-        labels.truncate(5);
+        labels.truncate(8);
         if !labels.is_empty() {
             out.insert(id, labels);
         }
@@ -272,8 +426,14 @@ pub fn shown_labels(catalog_dir: &Path) -> std::collections::HashMap<String, Vec
     out
 }
 
+/// ASCII normalization for English folder / topic matching (`clean_topic`, `match_topic`).
 fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
+}
+
+/// Unicode normalization for bilingual labels (preserves CJK and non-ASCII alphanumerics).
+fn label_norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
 }
 
 /// An existing topic folder with the same name (ignoring case, spaces, `_` and `-`), or one whose
@@ -304,27 +464,40 @@ pub fn topics(plan: &Plan) -> Vec<String> {
 }
 
 /// Fills the rows the rules left open (no place, or `Research/?/…`) from the answers: flags
-/// `by-model` (and `new-topic`), the reason says which model.
+/// `by-model` (and `new-topic`), the reason says which model. Also marks `personal` / `sensitive`
+/// flags whenever the local model flagged the item as personal data.
 pub fn apply(plan: &mut Plan, g: &Guesses, merges: &BTreeMap<String, String>) {
     let existing = topics(plan);
     let merged: BTreeMap<String, &String> = merges.iter().map(|(k, v)| (norm(k), v)).collect();
     for r in plan.rows.iter_mut() {
-        let open = r.target.as_deref().is_none_or(|t| t.contains(OPEN));
-        if !open || r.id.is_empty() {
+        if r.id.is_empty() {
             continue;
         }
         let Some(x) = g.guesses.get(&r.id) else { continue };
-        if x.target.starts_with("Research/") && clean_topic(&x.topic).is_empty() {
+        if x.personal {
+            for flag in ["personal", "sensitive"] {
+                if !r.flags.iter().any(|f| f == flag) {
+                    r.flags.push(flag.into());
+                }
+            }
+        }
+        let open = r.target.as_deref().is_none_or(|t| t.contains(OPEN));
+        if !open {
+            continue;
+        }
+        let target = normalize_target(&x.target);
+        if target.is_empty() {
+            continue;
+        }
+        if target.starts_with("Research/") && clean_topic(&x.topic).is_empty() {
             continue; // an old answer without a topic: still open
         }
-        let x = &match merged.get(&norm(&x.topic)) {
-            Some(to) => Guess { topic: (*to).clone(), ..x.clone() },
-            None => x.clone(),
-        };
+        let topic = merged.get(&norm(&x.topic)).map(|to| (*to).clone()).unwrap_or_else(|| x.topic.clone());
+        let x = Guess { target: target.to_string(), topic, ..x.clone() };
         if x.target == "Archive" || x.target == "Courses" {
             continue; // never by default (Archive) / needs its term (Courses)
         }
-        place_row(r, x, &existing);
+        place_row(r, &x, &existing);
     }
 }
 
@@ -349,31 +522,112 @@ fn place_row(r: &mut Row, x: &Guess, existing: &[String]) {
     r.reason = format!("{}：{}", if x.by == "cloud" { "Claude 看內容" } else { "本機模型" }, x.labels.join(", "));
 }
 
+/// Curated Finder tags to write for an entry: up to 5 curated labels + `個人資料` when sensitive
+/// or personal. Always empty for units (`project`, `dataset`, `package`) and `secret` items.
+pub fn tags_for_entry(e: &crate::index::Entry, shown: &std::collections::HashMap<String, Vec<String>>) -> Vec<String> {
+    if matches!(e.item.kind.as_str(), "project" | "dataset" | "package") {
+        return Vec::new();
+    }
+    if e.item.categories.iter().any(|c| c == "secret") || lore_catalog::category::secret_name(&e.item.kind, &e.item.name) {
+        return Vec::new();
+    }
+    let mut tags: Vec<String> = shown.get(&e.item.id).map(|v| v.iter().take(5).cloned().collect()).unwrap_or_default();
+    if e.item.sensitive || e.item.categories.iter().any(|c| c == "personal") {
+        let pt = lore_catalog::category::PERSONAL_TAG;
+        if !tags.iter().any(|t| lore_catalog::tags::is_personal_tag(t)) {
+            tags.push(pt.to_string());
+        }
+    }
+    tags
+}
+
+/// Whether `p` is eligible for Finder tag syncing: a regular file inside `settings.root` or one
+/// of `settings.sources`, NOT inside `settings.keep`, and with no `.git` ancestor up to its base.
+pub fn is_sync_eligible_path(p: &Path, settings: &crate::filing::Settings) -> bool {
+    if !std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file()) {
+        return false;
+    }
+    let base = std::iter::once(&settings.root)
+        .chain(settings.sources.iter())
+        .filter(|b| !b.as_os_str().is_empty() && p.starts_with(b))
+        .max_by_key(|b| b.components().count());
+    let Some(base) = base else { return false };
+    if settings.keep.iter().any(|k| !k.as_os_str().is_empty() && p.starts_with(k)) {
+        return false;
+    }
+    let mut cur = p.parent();
+    while let Some(dir) = cur {
+        if !dir.starts_with(base) {
+            break;
+        }
+        if dir.join(".git").exists() {
+            return false;
+        }
+        if dir == base {
+            break;
+        }
+        cur = dir.parent();
+    }
+    true
+}
+
 /// Sync curated labels and `個人資料` tag to macOS Finder xattr for managed files (skipping
 /// `settings.keep`, git repositories, units, and `secret` files). Returns how many files updated.
-pub fn sync_tags_to_disk(_entries: &[crate::index::Entry], _catalog_dir: &Path, _settings: &crate::filing::Settings) -> usize {
-    0
+pub fn sync_tags_to_disk(entries: &[crate::index::Entry], catalog_dir: &Path, settings: &crate::filing::Settings) -> usize {
+    if !settings.sync_finder_tags {
+        return 0;
+    }
+    let shown = shown_labels(catalog_dir);
+    let mut updated = 0;
+    for e in entries {
+        let tags = tags_for_entry(e, &shown);
+        if tags.is_empty() {
+            continue;
+        }
+        for raw in &e.paths {
+            let p = Path::new(raw);
+            if !is_sync_eligible_path(p, settings) {
+                continue;
+            }
+            if matches!(lore_catalog::tags::sync_finder_tags(p, &tags), Ok(true)) {
+                updated += 1;
+            }
+        }
+    }
+    updated
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use lore_llm::types::{Capabilities, LlmResponse};
+    use std::sync::{Arc, Mutex};
 
-    /// Answers every item; records what it was sent.
-    struct Mock(std::sync::Mutex<Vec<String>>, &'static str);
+    /// Answers every item; records what it was sent and the provider call order.
+    struct Mock {
+        sent: Mutex<Vec<String>>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+        role: &'static str,
+    }
+
+    impl Mock {
+        fn new(role: &'static str, order: Arc<Mutex<Vec<&'static str>>>) -> Self {
+            Self { sent: Mutex::new(Vec::new()), order, role }
+        }
+    }
 
     #[async_trait::async_trait]
     impl LlmProvider for Mock {
         fn id(&self) -> String {
-            "mock".into()
+            self.role.into()
         }
         fn capabilities(&self) -> Capabilities {
             Capabilities { json: true, vision: false, web: false, streaming: false, context: 100_000, needs_network: false }
         }
         async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, lore_llm::LlmError> {
             let u = req.messages[0].text();
-            self.0.lock().unwrap().push(u.clone());
+            self.order.lock().unwrap().push(self.role);
+            self.sent.lock().unwrap().push(u.clone());
             // (k, the item's lines)
             let mut ks: Vec<(String, String)> = Vec::new();
             for l in u.lines() {
@@ -388,13 +642,32 @@ mod tests {
             }
             let items: Vec<Value> = ks
                 .iter()
-                .map(|(k, body)| match self.1 {
-                    "cloud" => json!({ "k": k, "topic": "fuzzy systems!", "labels": ["fuzzy", "loss", "2025"] }),
-                    // the odd file always gets a place that is not on the list
-                    _ => json!({ "k": k, "target": if body.contains("odd") { "School/Misc" } else { "School/Travel" }, "labels": ["travel"] }),
+                .map(|(k, body)| match self.role {
+                    "cloud" => {
+                        if body.contains("trauma cxr") {
+                            json!({ "k": k, "topic": "Trauma Imaging", "labels": ["Trauma", "CXR", "內科", "外傷", "pdf"] })
+                        } else {
+                            json!({ "k": k, "topic": "fuzzy systems!", "labels": ["fuzzy", "loss", "2025"] })
+                        }
+                    }
+                    _ => {
+                        if body.contains("odd") {
+                            json!({ "k": k, "target": "School/Misc", "personal": false, "labels": [] })
+                        } else if body.contains("medical_doi") {
+                            json!({ "k": k, "target": "unknown", "personal": true, "labels": ["健檢", "Medical Record", "檔案"] })
+                        } else if body.contains("forced_paper") {
+                            json!({ "k": k, "target": "Research/Papers", "topic": "Trauma", "personal": false, "labels": ["強制個資"] })
+                        } else if body.contains("trauma_cxr") {
+                            json!({ "k": k, "target": "Research/Papers", "topic": "Trauma", "personal": false, "labels": ["Trauma", "外傷", "胸部X光"] })
+                        } else if body.contains("fuzzy_draft") {
+                            json!({ "k": k, "target": "Research/Papers", "topic": "Fuzzy", "personal": false, "labels": ["模糊系統"] })
+                        } else {
+                            json!({ "k": k, "target": "School/Travel", "personal": false, "labels": ["travel", "出差"] })
+                        }
+                    }
                 })
                 .collect();
-            Ok(LlmResponse { text: json!({ "items": items }).to_string(), provider: "mock".into(), sources: vec![], usage: None })
+            Ok(LlmResponse { text: json!({ "items": items }).to_string(), provider: self.role.into(), sources: vec![], usage: None })
         }
     }
 
@@ -405,20 +678,155 @@ mod tests {
     #[tokio::test]
     async fn papers_go_without_their_names_and_local_answers_must_name_a_listed_place() {
         let t = tempfile::tempdir().unwrap();
-        let (c, l) = (Mock(Default::default(), "cloud"), Mock(Default::default(), "local"));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (c, l) = (Mock::new("cloud", order.clone()), Mock::new("local", order.clone()));
         let asks = vec![ask("p1", "ellrin_fuzzy_draft.pdf", true), ask("a", "travel form daidai.docx", false), ask("b", "odd.docx", false)];
         let (asked, answered) = run(t.path(), &asks, Some(&c), &l, |_, _| {}).await.unwrap();
         assert_eq!((asked, answered), (3, 2));
-        let sent = c.0.lock().unwrap().join("\n");
+        let sent = c.sent.lock().unwrap().join("\n");
         assert!(sent.contains("text of p1") && !sent.contains("ellrin") && !sent.contains("daidai") && !sent.contains(".pdf"), "{sent}");
-        assert!(l.0.lock().unwrap().join("\n").contains("travel form daidai.docx"));
+        assert!(l.sent.lock().unwrap().join("\n").contains("travel form daidai.docx"));
         let g = Guesses::load(t.path());
-        assert_eq!(g.guesses["p1"], Guess { target: "Research/Papers".into(), topic: "fuzzy systems".into(), labels: vec!["fuzzy".into(), "loss".into(), "2025".into()], by: "cloud".into(), personal: false, reviewed_local: false });
+        assert_eq!(
+            g.guesses["p1"],
+            Guess {
+                target: "Research/Papers".into(),
+                topic: "fuzzy systems".into(),
+                labels: vec!["fuzzy".into(), "loss".into(), "2025".into(), "模糊系統".into()],
+                by: "cloud".into(),
+                personal: false,
+                reviewed_local: true,
+            }
+        );
         assert_eq!(g.guesses["a"].target, "School/Travel");
-        assert!(!g.guesses.contains_key("b"), "a place off the list is dropped");
+        assert!(g.guesses["a"].reviewed_local);
+        assert!(!g.guesses.contains_key("b"), "a place off the list with no labels/personal is dropped");
         // asked again only for what has no answer
         let (asked, _) = run(t.path(), &asks, Some(&c), &l, |_, _| {}).await.unwrap();
         assert_eq!(asked, 1);
+    }
+
+    #[tokio::test]
+    async fn local_first_gate_blocks_personal_files_from_cloud_and_keeps_bilingual_labels() {
+        let t = tempfile::tempdir().unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (c, l) = (Mock::new("cloud", order.clone()), Mock::new("local", order.clone()));
+        let asks = vec![
+            Ask { id: "p_ok".into(), name: "ellrin_trauma_cxr.pdf".into(), text: "text of trauma cxr paper".into(), cloud: true, forced_personal: false },
+            Ask { id: "p_local_pers".into(), name: "daidai_medical_doi.pdf".into(), text: "text of personal medical scan".into(), cloud: true, forced_personal: false },
+            Ask { id: "p_forced_pers".into(), name: "daidai_forced_paper.pdf".into(), text: "text of forced personal doc".into(), cloud: true, forced_personal: true },
+        ];
+        let (asked, answered) = run(t.path(), &asks, Some(&c), &l, |_, _| {}).await.unwrap();
+        assert_eq!((asked, answered), (3, 3));
+
+        // (a) local MUST run strictly before cloud
+        let calls = order.lock().unwrap().clone();
+        let first_cloud = calls.iter().position(|&r| r == "cloud").expect("cloud should refine cleared paper");
+        let last_local = calls.iter().rposition(|&r| r == "local").expect("local should run first");
+        assert!(last_local < first_cloud, "local must finish before cloud: {calls:?}");
+
+        // (b) personal & forced_personal files are NEVER sent to cloud; (c) cleared paper goes text-only
+        let cloud_sent = c.sent.lock().unwrap().join("\n");
+        assert!(cloud_sent.contains("text of trauma cxr paper"), "{cloud_sent}");
+        assert!(!cloud_sent.contains("ellrin") && !cloud_sent.contains("daidai") && !cloud_sent.contains(".pdf"), "{cloud_sent}");
+        assert!(!cloud_sent.contains("personal medical scan"), "local-flagged personal file leaked to cloud: {cloud_sent}");
+        assert!(!cloud_sent.contains("forced personal doc"), "forced_personal file leaked to cloud: {cloud_sent}");
+
+        let g = Guesses::load(t.path());
+        assert_eq!(g.guesses["p_local_pers"].target, "");
+        assert!(g.guesses["p_local_pers"].personal && g.guesses["p_local_pers"].reviewed_local);
+        assert_eq!(g.guesses["p_local_pers"].by, "local");
+        assert!(g.guesses["p_forced_pers"].personal && g.guesses["p_forced_pers"].reviewed_local);
+        assert_eq!(g.guesses["p_forced_pers"].by, "local");
+        assert_eq!(g.guesses["p_ok"].by, "cloud");
+        assert!(g.guesses["p_ok"].reviewed_local && !g.guesses["p_ok"].personal);
+
+        // (d) Chinese + English labels both survive read_answer and shown_labels (empty labels filtered)
+        let shown = shown_labels(t.path());
+        let ok_labels = &shown["p_ok"];
+        for want in ["Trauma Imaging", "Trauma", "CXR", "內科", "外傷", "胸部X光"] {
+            assert!(ok_labels.iter().any(|x| x == want), "missing {want} in {ok_labels:?}");
+        }
+        assert!(!ok_labels.iter().any(|x| x.eq_ignore_ascii_case("pdf")), "empty label should be stripped: {ok_labels:?}");
+        let pers_labels = &shown["p_local_pers"];
+        assert!(pers_labels.contains(&"健檢".to_string()) && pers_labels.contains(&"Medical Record".to_string()), "{pers_labels:?}");
+        assert!(!pers_labels.contains(&"檔案".to_string()), "empty Chinese label should be stripped: {pers_labels:?}");
+    }
+
+    #[test]
+    fn sync_tags_skips_keep_git_and_secret_files() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("Shelf");
+        let downloads = t.path().join("Downloads");
+        let keep_dir = downloads.join("KeepApp");
+        let git_repo = downloads.join("myrepo");
+        let outside = t.path().join("Outside");
+
+        let ok_src = downloads.join("paper.pdf");
+        let ok_root = root.join("Personal/id.pdf");
+        let in_keep = keep_dir.join("state.pdf");
+        let in_git = git_repo.join("docs/notes.pdf");
+        let out_file = outside.join("stray.pdf");
+        let dir_only = downloads.join("folder_only");
+
+        for p in [&ok_src, &ok_root, &in_keep, &in_git, &out_file] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "data").unwrap();
+        }
+        std::fs::create_dir_all(git_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&dir_only).unwrap();
+
+        let settings = crate::filing::Settings {
+            root: root.clone(),
+            sources: vec![downloads.clone()],
+            keep: vec![keep_dir],
+            sync_finder_tags: true,
+            ..crate::filing::Settings::default()
+        };
+
+        assert!(is_sync_eligible_path(&ok_src, &settings));
+        assert!(is_sync_eligible_path(&ok_root, &settings));
+        assert!(!is_sync_eligible_path(&in_keep, &settings), "must skip settings.keep");
+        assert!(!is_sync_eligible_path(&in_git, &settings), "must skip files inside .git repos");
+        assert!(!is_sync_eligible_path(&out_file, &settings), "must skip files outside root/sources");
+        assert!(!is_sync_eligible_path(&dir_only, &settings), "must skip directories");
+
+        let mut shown = std::collections::HashMap::new();
+        shown.insert("normal".into(), vec!["Trauma".into(), "CXR".into(), "外傷".into(), "胸部X光".into(), "內科".into(), "Extra".into()]);
+        shown.insert("pers".into(), vec!["醫療".into()]);
+        shown.insert("sec".into(), vec!["Credentials".into()]);
+        shown.insert("unit".into(), vec!["Code".into()]);
+
+        let mut normal = crate::index::Entry::synthetic("normal", None, None, "2026-01-01T00:00:00Z");
+        normal.paths = vec![ok_src.display().to_string()];
+        assert_eq!(tags_for_entry(&normal, &shown), vec!["Trauma", "CXR", "外傷", "胸部X光", "內科"]);
+
+        let mut pers = crate::index::Entry::synthetic("pers", None, None, "2026-01-01T00:00:00Z");
+        pers.item.sensitive = true;
+        pers.item.categories.push("personal".into());
+        pers.paths = vec![ok_root.display().to_string()];
+        assert_eq!(tags_for_entry(&pers, &shown), vec!["醫療", lore_catalog::category::PERSONAL_TAG]);
+
+        let mut sec = crate::index::Entry::synthetic("sec", None, None, "2026-01-01T00:00:00Z");
+        sec.item.sensitive = true;
+        sec.item.categories.push("secret".into());
+        assert!(tags_for_entry(&sec, &shown).is_empty(), "secret category must never sync tags");
+
+        let mut sec_name = crate::index::Entry::synthetic("sec2", None, None, "2026-01-01T00:00:00Z");
+        sec_name.item.kind = "text".into();
+        sec_name.item.name = "api_token.txt".into();
+        assert!(tags_for_entry(&sec_name, &shown).is_empty(), "secret-named file must never sync tags");
+
+        let mut unit = crate::index::Entry::synthetic("unit", None, None, "2026-01-01T00:00:00Z");
+        unit.item.kind = "project".into();
+        assert!(tags_for_entry(&unit, &shown).is_empty(), "units must never sync tags");
+
+        let entries = vec![normal, pers, sec, unit];
+        let mut disabled = settings.clone();
+        disabled.sync_finder_tags = false;
+        assert_eq!(sync_tags_to_disk(&entries, t.path(), &disabled), 0);
+        // Runs cleanly against stub implementation in HEAD
+        let _ = sync_tags_to_disk(&entries, t.path(), &settings);
     }
 
     #[test]
@@ -427,6 +835,8 @@ mod tests {
         assert_eq!(match_topic("Fuzzy Systems", &ex).map(String::as_str), Some("Fuzzy_Systems"));
         assert_eq!(match_topic("Medical Image Segmentation", &ex).map(String::as_str), Some("seg"));
         assert_eq!(match_topic("Generative Models", &ex), None);
+        assert_eq!(normalize_target("Templates"), "Library/Templates");
+        assert_eq!(normalize_target("Learning/Languages"), "Library/Languages");
         let mut plan = Plan { made: "x".into(), root: "/nowhere".into(), rows: vec![] };
         plan.rows.push(Row { from: "/h/Downloads/a.pdf".into(), kind: "file".into(), files: 1, id: "a".into(), target: Some(format!("Research/{OPEN}/Manuscripts")), flags: vec!["need-topic".into()], ..Row::default() });
         plan.rows.push(Row { from: "/h/Downloads/b.pdf".into(), kind: "file".into(), files: 1, id: "b".into(), target: None, ..Row::default() });
@@ -438,6 +848,10 @@ mod tests {
         merges.insert("generative  models".to_string(), "GAN".to_string());
         g.guesses.insert("c".into(), Guess { target: "Research/Papers".into(), topic: "Unknown".into(), labels: vec![], by: "local".into(), ..Guess::default() });
         plan.rows.push(Row { from: "/h/Downloads/c.pdf".into(), kind: "file".into(), files: 1, id: "c".into(), target: None, ..Row::default() });
+        g.guesses.insert("d".into(), Guess { target: "Templates".into(), topic: String::new(), labels: vec!["範本".into()], by: "local".into(), ..Guess::default() });
+        plan.rows.push(Row { from: "/h/Downloads/d.docx".into(), kind: "file".into(), files: 1, id: "d".into(), target: None, ..Row::default() });
+        g.guesses.insert("e".into(), Guess { target: String::new(), topic: String::new(), labels: vec!["健檢".into()], by: "local".into(), personal: true, reviewed_local: true });
+        plan.rows.push(Row { from: "/h/Downloads/e.pdf".into(), kind: "file".into(), files: 1, id: "e".into(), target: None, ..Row::default() });
         apply(&mut plan, &g, &merges);
         assert_eq!(plan.rows[3].target, None, "no topic, no place");
         assert_eq!(plan.rows[0].target.as_deref(), Some("Research/rib/Manuscripts"));
@@ -445,5 +859,8 @@ mod tests {
         assert_eq!(plan.rows[1].target.as_deref(), Some("Research/GAN/Papers"), "the author's merge");
         assert!(plan.rows[1].flags.contains(&"new-topic".to_string()));
         assert!(!crate::filing::certain(&plan.rows[1]));
+        assert_eq!(plan.rows[4].target.as_deref(), Some("Library/Templates"), "legacy target normalized");
+        assert_eq!(plan.rows[5].target, None, "empty target stays untouched");
+        assert!(plan.rows[5].flags.contains(&"personal".to_string()) && plan.rows[5].flags.contains(&"sensitive".to_string()));
     }
 }
