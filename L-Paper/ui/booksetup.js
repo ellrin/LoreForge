@@ -38,7 +38,7 @@ const PCBookSetup = (() => {
     set(s) { try { localStorage.setItem("pc.bookSetup", JSON.stringify({ ...Object.fromEntries(KEEP.map((k) => [k, s[k]])), web: 1 })); } catch {} },
   };
 
-  const S = { root: null, id: null, mock: false, setup: null, opt: null, cardNames: {}, picker: false, busy: false };
+  const S = { root: null, id: null, mock: false, setup: null, opt: null, cardNames: {}, picker: false, paperPicker: false, paperQuery: "", paperLimit: 50, busy: false };
 
   // ── the server, or a pretend one for ?book-setup=mock ──
   const MOCK = {
@@ -104,10 +104,12 @@ const PCBookSetup = (() => {
 
     // add: papers of L-Reader, files, a folder, L-Echo's search, cards; keywords are typed
     const papers = (S.opt?.papers ?? []).filter((p) => !st.sources.some((x) => x.kind === "lr" && x.sha === p.sha));
-    const addPaper = E("button", { type: "button", class: "btn small", disabled: !papers.length, title: papers.length ? null : "L-Reader 沒有其他論文", onclick: (e) => {
-      LoreShell.menu(e.currentTarget, papers.slice(0, 40).map((p) => ({ label: `${p.title || p.sha.slice(0, 8)}${p.year ? `　${p.year}` : ""}`, run: () => { addSource({ kind: "lr", sha: p.sha, title: p.title }); redraw(); } })));
+    if (!papers.length) S.paperPicker = false;
+    const addPaper = E("button", { type: "button", class: "btn small", disabled: !papers.length, "aria-pressed": String(S.paperPicker), title: papers.length ? null : "L-Reader 沒有其他論文", onclick: () => {
+      S.paperPicker = !S.paperPicker;
+      if (S.paperPicker) { S.picker = false; S.paperLimit = 50; }
+      redraw();
     } }, ic("library"), "論文");
-    addPaper.dataset.opensMenu = "";
     const pick = async (kind) => {
       try {
         const r = await srv.dialog(kind === "file" ? "pdf" : "folder", st.folder);
@@ -118,7 +120,7 @@ const PCBookSetup = (() => {
     };
     const addFile = E("button", { type: "button", class: "btn small", onclick: () => (S.mock ? (addSource({ kind: "file", path: "/Users/ellrin/Papers/method-a.pdf" }), redraw()) : pick("file")) }, ic("file"), "檔案");
     const addFolder = E("button", { type: "button", class: "btn small", onclick: () => (S.mock ? (addSource({ kind: "folder", path: "/Users/ellrin/Papers/contrastive" }), redraw()) : pick("folder")) }, ic("folder"), "資料夾");
-    const addCard = E("button", { type: "button", class: "btn small", "aria-pressed": String(S.picker), onclick: () => { S.picker = !S.picker; redraw(); } }, ic("cards"), "知識卡");
+    const addCard = E("button", { type: "button", class: "btn small", "aria-pressed": String(S.picker), onclick: () => { S.picker = !S.picker; if (S.picker) S.paperPicker = false; redraw(); } }, ic("cards"), "知識卡");
     const kw = E("input", { class: "set-input bks-kw", placeholder: "加關鍵字", "aria-label": "加關鍵字", spellcheck: "false" });
     const addKw = () => {
       const words = kw.value.split(/[,，、;\n]+/).map((w) => w.trim()).filter(Boolean);
@@ -137,9 +139,57 @@ const PCBookSetup = (() => {
     }
     adds.append(addCard, kw);
     b.body.append(chips, adds);
+    if (S.paperPicker) b.body.append(paperPicker(papers, redraw));
     if (S.picker) b.body.append(cardPicker(redraw));
     if (S.focusKw) { S.focusKw = false; setTimeout(() => kw.focus()); }
     return b;
+  }
+
+  /** L-Reader papers: live search by title / author / year, 50 at a time with 顯示更多. */
+  function paperPicker(papers, redraw) {
+    const PAGE = 50;
+    const box = E("div", { class: "bks-picker" });
+    const head = E("div", { class: "bks-paper-head" });
+    const q = E("input", { class: "set-input", type: "search", value: S.paperQuery, placeholder: "搜尋 L-Reader 論文（標題／作者／年份）", "aria-label": "搜尋 L-Reader 論文", spellcheck: "false" });
+    const count = E("span", { class: "bks-empty" });
+    head.append(q, count);
+    const list = E("div", { class: "bks-papers" });
+    const authorText = (p) => (Array.isArray(p.authors) ? p.authors.join(", ") : (p.authors ?? p.author ?? ""));
+    const fill = () => {
+      const needle = S.paperQuery.trim().toLowerCase();
+      const matched = needle
+        ? papers.filter((p) => `${p.title ?? ""} ${authorText(p)} ${p.year ?? ""} ${p.sha ?? ""}`.toLowerCase().includes(needle))
+        : papers;
+      count.textContent = needle ? `符合 ${matched.length} / ${papers.length} 篇` : `共 ${papers.length} 篇`;
+      list.replaceChildren();
+      if (!matched.length) {
+        list.append(E("span", { class: "bks-empty" }, "沒有符合的論文"));
+        return;
+      }
+      const shown = matched.slice(0, S.paperLimit);
+      for (const p of shown) {
+        const sub = [authorText(p), p.year].filter(Boolean).join(" · ");
+        list.append(E("button", {
+          type: "button",
+          class: "bks-paper-row",
+          onclick: () => { addSource({ kind: "lr", sha: p.sha, title: p.title }); redraw(); },
+        }, E("span", { class: "t" }, p.title || p.sha.slice(0, 8)), sub ? E("span", { class: "sub" }, sub) : null));
+      }
+      if (matched.length > S.paperLimit) {
+        const left = matched.length - S.paperLimit;
+        list.append(E("button", {
+          type: "button",
+          class: "btn small bks-paper-more",
+          onclick: () => { S.paperLimit += PAGE; fill(); },
+        }, `顯示更多（還有 ${left} 篇）`));
+      }
+    };
+    q.oninput = () => { S.paperQuery = q.value; S.paperLimit = PAGE; fill(); };
+    q.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); S.paperPicker = false; redraw(); } };
+    box.append(head, list);
+    fill();
+    setTimeout(() => { q.focus(); try { q.setSelectionRange(q.value.length, q.value.length); } catch {} });
+    return box;
   }
 
   /** No system dialog (the browser, or an older app): the path is typed or pasted. */
@@ -290,7 +340,7 @@ const PCBookSetup = (() => {
   async function open(id, prefill) {
     S.mock = id === "mock";
     S.id = id && !S.mock && id !== "new" ? id : null;
-    S.setup = null; S.picker = false; S.busy = false; S.cardNames = {};
+    S.setup = null; S.picker = false; S.paperPicker = false; S.paperQuery = ""; S.paperLimit = 50; S.busy = false; S.cardNames = {};
     shell().hidden = false;
     document.addEventListener("keydown", esc, true);
     draw();

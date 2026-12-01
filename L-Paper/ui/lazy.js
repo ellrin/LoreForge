@@ -159,5 +159,9 @@ const PCLazy = (() => {
     if (a) hold(v, () => reveal(a));
   }
 
-  return { attach, watch, reveal, revealView, jump, drawAll, hold: (container, fn) => { const v = views.get(container); if (v) hold(v, fn); else fn(); } };
+  return {
+    attach, watch, reveal, revealView, jump, drawAll,
+    firstVisible: (container) => { const v = views.get(container); return v ? firstVisible(v) : null; },
+    hold: (container, fn) => { const v = views.get(container); if (v) hold(v, fn); else fn(); },
+  };
 })();

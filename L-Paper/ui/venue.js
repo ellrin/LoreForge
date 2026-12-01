@@ -292,7 +292,7 @@ const PCVenue = (() => {
         const res = await fetch("/api/venue/journals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: s, base: base ?? null }) });
         r = await res.json();
       } catch (e) { list.replaceChildren(el("span", "vp-meta", e.message)); return; }
-      if (r?.id) { loadSummaries(true); opts.onDone?.(r.id); return; }
+      if (r?.id) { window.PCTemplates?.invalidate?.(); loadSummaries(true); opts.onDone?.(r.id); return; }
       // no base format known for this publisher: pick one
       if (!r?.bases?.length) { list.replaceChildren(el("span", "vp-meta", r?.error || "沒有建立")); return; }
       list.replaceChildren(el("span", "vp-meta", "格式"));
@@ -327,7 +327,7 @@ const PCVenue = (() => {
   /** 選期刊: move a paper on a base format onto a journal template. */
   async function chooseJournal(paper, onDone) {
     let tpls = [];
-    try { tpls = (await api("/api/templates")).filter((j) => j.kind !== "book" && !j.hidden); } catch {}
+    try { tpls = (await (window.PCTemplates?.get ? window.PCTemplates.get() : api("/api/templates"))).filter((j) => j.kind !== "book" && !j.hidden); } catch {}
     const d = el("dialog", "vp-dialog");
     let picked = "";
     const ok = el("button", "primary small", "套用");

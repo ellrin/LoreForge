@@ -230,6 +230,14 @@ const PCBookJob = (() => {
     const rows = rv.chapters.map((c) => ({ ...c, include: keep?.off?.includes(c.id) ? false : true, terms: [...(c.terms ?? [])], found: (c.found ?? []).map((f) => ({ ...f, on: false })) }));
     let makeCards = snap.options?.make_cards !== false;
     const cardsN = E("span", { class: "muted" });
+    const normTerm = (s) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+    const needsCard = (t) => t && t.state !== "learning" && t.state !== "known";
+    const baseUnknown = new Set();
+    for (const c of rv.chapters ?? []) {
+      for (const t of c.terms ?? []) {
+        if (needsCard(t)) { const k = normTerm(t.term); if (k) baseUnknown.add(k); }
+      }
+    }
     const opts = { length: "standard", lang: "en-zh", page: "b5", ...(snap.options ?? {}) };
     const sugg = (rv.suggestions ?? []).map((x, i) => ({ ...x, k: i, state: "" }));
     let newId = 0;
@@ -341,8 +349,32 @@ const PCBookJob = (() => {
     // 知識卡: how many the chapters kept would make, and the switch
     const cardsBox = E("input", { type: "checkbox", id: "bkjCards", checked: makeCards, onchange: (e) => { makeCards = e.target.checked; paintCards(); } });
     function paintCards() {
-      const extra = rows.filter((r) => r.include).reduce((n, r) => n + (r.found ?? []).filter((f) => f.on).length, 0);
-      cardsN.textContent = makeCards && rv.cards != null ? `${rv.cards + extra} 張` : "";
+      if (!makeCards || rv.cards == null) { cardsN.textContent = ""; return; }
+      const keptUnknown = new Set();
+      const extraFound = new Set();
+      for (const r of rows) {
+        if (!r.include) continue;
+        for (const t of r.terms ?? []) {
+          if (needsCard(t)) { const k = normTerm(t.term); if (k) keptUnknown.add(k); }
+        }
+        for (const f of r.found ?? []) {
+          if (f.on && needsCard(f)) { const k = normTerm(f.term); if (k) extraFound.add(k); }
+        }
+      }
+      let extra = 0;
+      for (const k of extraFound) if (!keptUnknown.has(k)) extra++;
+      let baseCount;
+      if (!keptUnknown.size) {
+        baseCount = 0;
+      } else if (baseUnknown.size) {
+        let dropped = 0, added = 0;
+        for (const k of baseUnknown) if (!keptUnknown.has(k)) dropped++;
+        for (const k of keptUnknown) if (!baseUnknown.has(k)) added++;
+        baseCount = Math.max(0, Math.min(keptUnknown.size, rv.cards - dropped + added));
+      } else {
+        baseCount = rows.some((r) => r.include) ? rv.cards : 0;
+      }
+      cardsN.textContent = `${baseCount + extra} 張`;
     }
     strip.append(E("span", { class: "ql" }, "知識卡"), E("label", { class: "bkj-cards", for: "bkjCards" }, cardsBox, "建立（標成不熟）", cardsN));
     paintCards();
@@ -401,7 +433,7 @@ const PCBookJob = (() => {
       if (snap.state === "running") J.live = true;
       if (snap.state === "review") { if (J.mode !== "review") paintReview(); }
       else paintProgress();
-      if (snap.state === "running" || snap.state === "review") J.timer = setTimeout(poll, 1000);
+      if (snap.state === "running") J.timer = setTimeout(poll, 1000);
     } catch (e) {
       shell().replaceChildren(head(null), E("div", { class: "bkj-body" }, E("p", { class: "bkj-msg err" }, e.message)),
         E("footer", { class: "bkj-foot" }, spacer(), E("button", { type: "button", class: "btn primary", onclick: poll }, "重試")));

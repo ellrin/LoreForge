@@ -22,10 +22,13 @@ const PCNew = (() => {
 
   async function open() {
     $("#fileMenu").hidden = true;
-    st = { step: "authors", name: "", nameEdited: false, template: store.get("pc.newTemplate", ""), tpls: [], people: { authors: [], affiliations: [] }, chosen: [], busy: false };
-    try { st.tpls = (await api("/api/templates")).filter((j) => j.kind !== "book"); } catch {}
+    st = { step: "authors", name: "", nameEdited: false, authorsEdited: false, template: store.get("pc.newTemplate", ""), tpls: [], people: { authors: [], affiliations: [] }, chosen: [], busy: false };
+    try { st.tpls = (await (window.PCTemplates?.get ? window.PCTemplates.get() : api("/api/templates"))).filter((j) => j.kind !== "book"); } catch {}
     if (st.template && !st.tpls.some((t) => t.id === st.template)) st.template = "";
     await loadPeople();
+    if (!st.chosen.length && st.people.authors.length) {
+      st.chosen.push({ id: st.people.authors[0].id, corresponding: true, equal: false });
+    }
     const d = $("#dlgNew");
     if (!d.open) d.showModal();
     draw();
@@ -124,7 +127,8 @@ const PCNew = (() => {
         query,
         onCancel: () => { list.hidden = false; q.hidden = false; showPanel(); },
         onDone: async (id) => {
-          try { const all = await api("/api/templates"); opts.tpls.splice(0, opts.tpls.length, ...all.filter((j) => j.kind !== "book")); } catch {}
+          window.PCTemplates?.invalidate?.();
+          try { const all = await (window.PCTemplates?.get ? window.PCTemplates.get(true) : api("/api/templates")); opts.tpls.splice(0, opts.tpls.length, ...all.filter((j) => j.kind !== "book")); } catch {}
           list.hidden = false; q.hidden = false; q.value = "";
           selected = id; opts.onPick?.(id); fill(); showPanel();
         },
@@ -196,11 +200,11 @@ const PCNew = (() => {
       const toggle = (key, text) => {
         const t = el("button", "tchip", text);
         t.setAttribute("aria-pressed", String(!!c[key]));
-        t.onclick = () => { c[key] = !c[key]; draw(); };
+        t.onclick = () => { c[key] = !c[key]; st.authorsEdited = true; draw(); };
         return t;
       };
-      const move = (d, ic, tip) => iconButton(ic, tip, () => { const j = i + d; if (j < 0 || j >= st.chosen.length) return; [st.chosen[i], st.chosen[j]] = [st.chosen[j], st.chosen[i]]; draw(); });
-      const del = iconButton("x", "移除", () => { st.chosen.splice(i, 1); draw(); });
+      const move = (d, ic, tip) => iconButton(ic, tip, () => { const j = i + d; if (j < 0 || j >= st.chosen.length) return; [st.chosen[i], st.chosen[j]] = [st.chosen[j], st.chosen[i]]; st.authorsEdited = true; draw(); });
+      const del = iconButton("x", "移除", () => { st.chosen.splice(i, 1); st.authorsEdited = true; draw(); });
       li.append(el("span", "n", String(i + 1)), who, toggle("corresponding", "通訊作者"), toggle("equal", "同等貢獻"), move(-1, "up", "上移"), move(1, "chevron", "下移"), del);
       chosen.append(li);
     });
@@ -219,7 +223,7 @@ const PCNew = (() => {
       rest.forEach((a) => {
         const b = el("button", "np-person");
         b.append(el("b", "", fullName(a)), el("span", "sub", [a.role, ...a.affiliations.map((id) => affil(id)?.organization ?? id)].filter(Boolean).join(" · ")));
-        b.onclick = () => { st.chosen.push({ id: a.id, corresponding: !st.chosen.length, equal: false }); draw(); };
+        b.onclick = () => { st.chosen.push({ id: a.id, corresponding: !st.chosen.length, equal: false }); st.authorsEdited = true; draw(); };
         list.append(b);
       });
     };
@@ -261,6 +265,7 @@ const PCNew = (() => {
         });
         await loadPeople();
         st.chosen.push({ id: r.id, corresponding: !st.chosen.length, equal: false });
+        st.authorsEdited = true;
         draw();
       } catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); save.disabled = false; }
     };
@@ -503,7 +508,7 @@ const PCNew = (() => {
   function wire() {}
 
   /** Has the user filled anything in that closing would lose? */
-  const dirty = () => !!st && !st.busy && !!(st.nameEdited || st.chosen.length);
+  const dirty = () => !!st && !st.busy && !!(st.nameEdited || st.authorsEdited);
 
   // ── Key value check (pc_core::thesis): advice under the field, never a gate ──
   /** Ask about `value` and show the problems and rewrites in `box`; a rewrite clicked → onPick(text).

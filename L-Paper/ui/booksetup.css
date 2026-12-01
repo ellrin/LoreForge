@@ -22,6 +22,14 @@
 .bks-adds .btn[aria-pressed="true"] { border-color: var(--accent-text); background: var(--accent-soft); }
 .bks-kw { flex: 1 1 160px; min-width: 120px; height: 26px; }
 .bks-picker { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.bks-paper-head { display: flex; align-items: center; gap: 8px; }
+.bks-paper-head input { flex: 1; min-width: 0; }
+.bks-papers { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; }
+.bks-paper-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: var(--r); background: none; color: var(--text); text-align: left; font-size: 12.5px; cursor: pointer; }
+.bks-paper-row:hover { background: var(--panel); border-color: var(--accent-text); }
+.bks-paper-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bks-paper-row .sub { flex: none; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.bks-paper-more { align-self: center; margin-top: 4px; }
 .bks-cards { display: flex; flex-wrap: wrap; gap: 4px; max-height: 120px; overflow: auto; }
 .bks-cards .chip { cursor: pointer; }
 .bks-cards .chip:hover { color: var(--text); border-color: var(--accent-text); }

@@ -234,6 +234,7 @@ const PCConvert = (() => {
     if (!(await LoreShell.ask(anchor, [`存進模板庫的檔案（${files.length} 個）`, files.join("、")], [{ label: "取消", value: null }, { label: "存進模板庫", value: true, primary: true }]))) return;
     try {
       const s = await api(`/api/convert/${enc()}/save`, {});
+      window.PCTemplates?.invalidate?.();
       store.set("pc.convertJob", null);
       store.set("pc.template", s.id);
       try { state.workspace = await api("/api/workspace"); } catch {}

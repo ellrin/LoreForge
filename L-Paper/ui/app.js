@@ -59,7 +59,7 @@ const state = {
   claude: null,
   composed: null,
   soft: {},           // soft-check results by section + paragraph text
-  db: { name: "phrases.csv", tables: {}, dirty: new Set(), issues: {} },
+  db: { name: "phrases.csv", tables: {}, dirty: new Set(), issues: {}, page: 1 },
 };
 
 /** `extra.signal`: an AbortSignal (PCWait, editor.js) that stops the request. */
@@ -182,34 +182,96 @@ async function openPaper(name, { keepHome = false } = {}) {
     state.paper = null;
   }
   PCFrame.setName(state.paper?.name ?? "—", state.paper?.path ?? state.paper?.name ?? "");
-  // the checks, and every figure's size (so its place is kept before it loads)
-  await Promise.all([checkAll(), loadFigureSizes()]);
+  // Unblock initial render: show typeset text immediately, then run checks and figure-size reads in the background.
+  const opened = state.paper;
+  state.reports = [];
   if (!same) $("#pageArea").scrollTop = 0;
   render(!same);
   refreshPaperVaultChip();
   window.PCReview?.load(); // review.js: tracked changes and comments
   window.PCDocxSwitch?.render(); // LaTeX｜Word (docx/view.js)
+  if (opened) {
+    loadFigureSizes(opened);
+    checkAll(opened);
+  }
 }
 
 /** Width and height of the paper's figures, read from their files by the server. */
-async function loadFigureSizes() {
-  if (!state.paper) return;
-  const all = [state.paper.front, ...sections().flatMap((s) => s.paragraphs)].join("\n");
+async function loadFigureSizes(paper = state.paper) {
+  if (!paper || state.paper !== paper) return;
+  const all = [paper.front, ...paper.sections.flatMap((s) => s.paragraphs)].join("\n");
   const paths = [...new Set([...all.matchAll(/\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g)].map((m) => m[1].trim()))];
   if (!paths.length) return;
-  try { PCTex.setFigureSizes(await api(`/api/papers/${encodeURIComponent(state.paper.name)}/figure-sizes`, { paths })); } catch {}
+  try {
+    const sizes = await api(`/api/papers/${encodeURIComponent(paper.name)}/figure-sizes`, { paths });
+    if (state.paper !== paper || !sizes) return;
+    PCTex.setFigureSizes(sizes);
+    const paperEl = $("#paper");
+    if (!paperEl) return;
+    PCLazy.hold(paperEl, () => {
+      paperEl.querySelectorAll("img.pending").forEach((img) => {
+        const size = sizes[img._path];
+        if (!size) return;
+        img.width = Math.max(1, Math.round(size[0]));
+        img.height = Math.max(1, Math.round(size[1]));
+        img.style.aspectRatio = "";
+      });
+    });
+  } catch {}
 }
 
-async function checkSection(i) {
-  const s = sections()[i];
+/** Apply a finished section check incrementally without rebuilding the whole page. */
+function applySectionCheck(si) {
+  document.querySelectorAll(`#nav .sec[data-s="${si}"] button[data-p]`).forEach((b) => {
+    const rep = state.reports[si]?.[+b.dataset.p];
+    const st = b.querySelector(".status");
+    if (st) st.className = `status ${rep ? rep.status ?? "" : ""}`;
+  });
+  const paperEl = $("#paper");
+  const sec = sections()[si];
+  const reports = state.reports[si];
+  if (paperEl && sec && reports?.some((r) => r?.findings?.length)) {
+    const updated = [];
+    PCLazy.hold(paperEl, () => {
+      PCTex.lazily(() => {
+        reports.forEach((rep, pi) => {
+          if (!rep?.findings?.length) return;
+          const cur = paraEl(si, pi);
+          if (!cur || cur.classList.contains("editing") || cur.classList.contains("tbl")) return;
+          const text = sec.paragraphs[pi];
+          if (text == null) return;
+          const next = paraNode(si, pi, text);
+          cur.replaceWith(next);
+          updated.push(next);
+        });
+      });
+      if (updated.length) {
+        PCTex.renumber(paperEl);
+        PCLazy.watch(paperEl, updated);
+        PCLazy.revealView(paperEl);
+        markCurrent();
+      }
+    });
+  }
+  if (state.cur.s === si) renderSide();
+}
+
+async function checkSection(i, paper = state.paper) {
+  const s = paper?.sections?.[i];
   if (!s) return;
   const text = s.paragraphs.join("\n\n");
-  try { state.reports[i] = text.trim() ? await api("/api/check", { text, section: roleOf(s.title) }) : []; }
-  catch { state.reports[i] = []; }
+  let res = [];
+  try { res = text.trim() ? await api("/api/check", { text, section: roleOf(s.title) }) : []; }
+  catch { res = []; }
+  if (state.paper !== paper) return;
+  state.reports[i] = res;
 }
-async function checkAll() {
+async function checkAll(paper = state.paper) {
+  if (!paper) return;
   state.reports = [];
-  await Promise.all(sections().map((_, i) => checkSection(i)));
+  await Promise.all(paper.sections.map((_, i) => checkSection(i, paper).then(() => {
+    if (state.paper === paper) applySectionCheck(i);
+  })));
 }
 
 /** A section as the server last gave it: a save says what it replaces. */
@@ -266,8 +328,10 @@ function render(fresh) {
 
 /** Rebuild the page without moving the paragraph at the top of the view. */
 function keepPlace(fn) {
-  const area = $("#pageArea"), top = area.getBoundingClientRect().top;
-  const at = [...document.querySelectorAll("#paper > .para")].find((p) => p.getBoundingClientRect().bottom > top);
+  const area = $("#pageArea"), paper = $("#paper"), top = area.getBoundingClientRect().top;
+  let at = window.PCLazy?.firstVisible?.(paper) ?? null;
+  while (at && !at.classList.contains("para")) at = at.nextElementSibling;
+  if (!at) at = [...document.querySelectorAll("#paper > .para")].find((p) => p.getBoundingClientRect().bottom > top);
   const place = at && { s: at.dataset.s, p: at.dataset.p, y: at.getBoundingClientRect().top - top };
   fn();
   const now = place && paraEl(place.s, place.p);
@@ -480,12 +544,25 @@ function renderNavSection(si) {
   PCLazy.watch($("#nav"), li.querySelectorAll("button"));
 }
 
+function isLongDoc() {
+  const secs = sections();
+  if (secs.length > 6) return true;
+  let total = 0;
+  for (const s of secs) {
+    total += s.paragraphs.length;
+    if (total > 150) return true;
+  }
+  return false;
+}
+
 function navSection(si) {
   const sec = sections()[si];
   const tree = navTree(sec);
   const li = el("li", "sec");
   li.dataset.s = si;
-  li.dataset.open = String(navOpen()[sec.file] !== false);
+  const saved = navOpen()[sec.file];
+  const open = saved !== undefined ? saved !== false : (!isLongDoc() || si === state.cur.s);
+  li.dataset.open = String(open);
   const head = el("button", "sec-head");
   const title = el("span", "t");
   title.append(PCTex.render(sec.title));
@@ -1476,7 +1553,7 @@ async function importCard(name, info, fresh = false) {
   if (info.journal) {
     const row = line("期刊", el("span", "", info.journal_name || info.journal), el("span", "nc-sub", "由 .cls 比對出的模板"));
     // on a base format (not one journal): 選期刊 moves it onto a journal template (venue.js)
-    api("/api/templates").then((all) => {
+    (window.PCTemplates?.get ? window.PCTemplates.get() : api("/api/templates")).then((all) => {
       if (!all.find((t) => t.id === info.journal)?.hidden) return;
       const b = el("button", "primary small", "選期刊");
       b.onclick = () => PCVenue.chooseJournal(name, () => openPaper(name));
@@ -1592,9 +1669,36 @@ async function openDb() {
 }
 
 const COL_CLASS = { id: "id", priority: "short", type: "short", kind: "short", position: "short", severity: "short", threshold: "short" };
+const DB_PAGE_SIZE = 50;
 
-function showTable(name) {
+function matchedRows(t) {
+  const q = ($("#dbFilter")?.value ?? "").trim().toLowerCase();
+  const sec = $("#dbSection")?.value ?? "";
+  const si = t.headers.indexOf("section");
+  const out = [];
+  for (let ri = 0; ri < t.rows.length; ri++) {
+    const row = t.rows[ri];
+    const okQ = !q || row.some((c) => String(c ?? "").toLowerCase().includes(q));
+    const okS = !sec || si < 0 || row[si] === sec || row[si] === "Any";
+    if (okQ && okS) out.push({ row, ri });
+  }
+  return out;
+}
+
+function dbPagerEl() {
+  let bar = $("#dbPager");
+  if (!bar) {
+    bar = el("div", "db-pager");
+    bar.id = "dbPager";
+    $(".grid-wrap")?.after(bar);
+  }
+  return bar;
+}
+
+function showTable(name, { keepPage = false } = {}) {
+  const switched = state.db.name !== name;
   state.db.name = name;
+  if (switched || !keepPage) state.db.page = 1;
   document.querySelectorAll("#dbTabs button").forEach((b) => {
     b.setAttribute("aria-selected", String(b.dataset.name === name));
     if (b.dataset.name !== "@refs") b.querySelector(".c").textContent = state.db.tables[b.dataset.name]?.rows.length ?? "";
@@ -1604,20 +1708,76 @@ function showTable(name) {
   $("#refsPane").hidden = !refs;
   if (refs) { PCRefs.renderPage(); return; }
   const t = state.db.tables[name];
-  const grid = $("#dbGrid");
-  grid.innerHTML = "";
-  const thead = el("thead"); const hr = el("tr");
-  t.headers.forEach((h) => hr.append(el("th", "", h)));
-  hr.append(el("th", "", ""));
-  thead.append(hr);
-  const tbody = el("tbody");
-  t.rows.forEach((row, ri) => tbody.append(rowEl(t, row, ri)));
-  grid.append(thead, tbody);
   $("#dbSection").hidden = !t.headers.includes("section");
   $("#dbDirty").hidden = !state.db.dirty.has(name);
   const iss = state.db.issues[name] ?? [];
   $("#dbIssues").textContent = iss.map((i) => `第 ${i.line} 行 ${i.column ?? ""}：${i.message}`).join("　");
-  applyFilter();
+  renderTablePage();
+}
+
+function renderTablePage() {
+  const t = state.db.tables[state.db.name];
+  if (!t) return;
+  const grid = $("#dbGrid");
+  grid.innerHTML = "";
+  const thead = el("thead");
+  const hr = el("tr");
+  t.headers.forEach((h) => hr.append(el("th", "", h)));
+  hr.append(el("th", "", ""));
+  thead.append(hr);
+
+  const matches = matchedRows(t);
+  const total = matches.length;
+  const pages = Math.max(1, Math.ceil(total / DB_PAGE_SIZE));
+  if (state.db.page > pages) state.db.page = pages;
+  if (state.db.page < 1) state.db.page = 1;
+  const start = (state.db.page - 1) * DB_PAGE_SIZE;
+  const slice = matches.slice(start, start + DB_PAGE_SIZE);
+
+  const tbody = el("tbody");
+  slice.forEach(({ row, ri }) => tbody.append(rowEl(t, row, ri)));
+  grid.append(thead, tbody);
+
+  const pager = dbPagerEl();
+  pager.innerHTML = "";
+  const filtered = total !== t.rows.length;
+  pager.append(el("span", "db-pager-count", filtered ? `符合 ${total} / ${t.rows.length} 筆` : `共 ${total} 筆`));
+  pager.append(el("span", "db-pager-spacer"));
+  if (pages > 1) {
+    const prev = el("button", "ghost small", "上一頁");
+    prev.type = "button";
+    prev.disabled = state.db.page <= 1;
+    prev.onclick = () => { state.db.page--; renderTablePage(); $(".grid-wrap").scrollTop = 0; };
+    const info = el("span", "db-pager-page", `第 ${state.db.page} / ${pages} 頁`);
+    const next = el("button", "ghost small", "下一頁");
+    next.type = "button";
+    next.disabled = state.db.page >= pages;
+    next.onclick = () => { state.db.page++; renderTablePage(); $(".grid-wrap").scrollTop = 0; };
+    pager.append(prev, info, next);
+  }
+}
+
+function cellEl(row, ci) {
+  const span = el("div", "cell cell-view", row[ci] ?? "");
+  span.tabIndex = 0;
+  const activate = () => {
+    const ta = el("textarea", "cell");
+    ta.rows = 1;
+    ta.value = row[ci] ?? "";
+    ta.oninput = () => { row[ci] = ta.value; markDirty(); };
+    ta.onblur = () => {
+      if (ta.isConnected) ta.replaceWith(cellEl(row, ci));
+    };
+    ta.onkeydown = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); ta.blur(); }
+    };
+    span.replaceWith(ta);
+    ta.focus();
+    try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch {}
+  };
+  span.onclick = activate;
+  span.onfocus = activate;
+  return span;
 }
 
 function rowEl(t, row, ri) {
@@ -1625,15 +1785,11 @@ function rowEl(t, row, ri) {
   if (row._new) tr.className = "new";
   t.headers.forEach((h, ci) => {
     const td = el("td", COL_CLASS[h] ?? "");
-    const ta = el("textarea", "cell");
-    ta.rows = 1;
-    ta.value = row[ci] ?? "";
-    ta.oninput = () => { row[ci] = ta.value; markDirty(); };
-    td.append(ta);
+    td.append(cellEl(row, ci));
     tr.append(td);
   });
   const td = el("td");
-  const del = iconButton("trash", "刪除這一列", () => { t.rows.splice(ri, 1); markDirty(); showTable(state.db.name); });
+  const del = iconButton("trash", "刪除這一列", () => { t.rows.splice(ri, 1); markDirty(); showTable(state.db.name, { keepPage: true }); });
   del.classList.add("del");
   td.append(del);
   tr.append(td);
@@ -1646,16 +1802,8 @@ function markDirty(name = state.db.name) {
 }
 
 function applyFilter() {
-  const q = $("#dbFilter").value.trim().toLowerCase();
-  const sec = $("#dbSection").value;
-  const t = state.db.tables[state.db.name];
-  const si = t.headers.indexOf("section");
-  document.querySelectorAll("#dbGrid tbody tr").forEach((tr, i) => {
-    const row = t.rows[i];
-    const okQ = !q || row.some((c) => String(c).toLowerCase().includes(q));
-    const okS = !sec || si < 0 || row[si] === sec || row[si] === "Any";
-    tr.hidden = !(okQ && okS);
-  });
+  state.db.page = 1;
+  renderTablePage();
 }
 
 function nextId(t, prefix) {
@@ -1798,14 +1946,23 @@ function wire() {
   $("#generate").onclick = compose;
   $("#points").onkeydown = (e) => { if ((e.key === "Enter" && !e.isComposing) && (e.ctrlKey || e.metaKey)) compose(); };
 
-  $("#dbFilter").oninput = applyFilter;
+  let dbFilterTimer = null;
+  $("#dbFilter").oninput = () => {
+    clearTimeout(dbFilterTimer);
+    dbFilterTimer = setTimeout(applyFilter, 150);
+  };
   $("#dbSection").onchange = applyFilter;
   $("#dbAdd").onclick = () => {
     const sec = $("#dbSection").value;
     addRow(state.db.name, sec ? { section: sec } : {});
-    showTable(state.db.name);
+    const t = state.db.tables[state.db.name];
+    const matches = matchedRows(t);
+    state.db.page = Math.max(1, Math.ceil(matches.length / DB_PAGE_SIZE));
+    showTable(state.db.name, { keepPage: true });
     const rows = document.querySelectorAll("#dbGrid tbody tr");
-    rows[rows.length - 1]?.querySelector(".cell:not([value])")?.focus();
+    const last = rows[rows.length - 1];
+    const emptyCell = [...(last?.querySelectorAll(".cell") ?? [])].find((c) => !(c.value ?? c.textContent).trim());
+    emptyCell?.focus();
   };
   $("#dbSave").onclick = saveDb;
   $("#dcRun").onclick = decompose;

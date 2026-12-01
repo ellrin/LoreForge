@@ -4,11 +4,21 @@
 
 const PCTemplates = (() => {
   let list = [];
+  let cached = null; // shared Promise<Array> cache for GET /api/templates
   let current = null;
   let query = "";
   let kind = null; // journal | conference, remembered per viewer
   const KINDS = [["journal", "期刊"], ["conference", "研討會"]];
   const kindOf = (j) => (j.kind === "conference" ? "conference" : "journal");
+
+  /** Shared GET /api/templates cache across app.js, draft.js, newpaper.js, venue.js, templates.js. */
+  function get(force = false) {
+    if (force || !cached) {
+      cached = api("/api/templates").catch((e) => { cached = null; throw e; });
+    }
+    return cached;
+  }
+  function invalidate() { cached = null; }
 
   const field = (label, input, tip) => {
     const l = el("label", "tf");
@@ -254,7 +264,7 @@ const PCTemplates = (() => {
 
   async function open(select) {
     kind ??= store.get("pc.tplKind", "journal");
-    try { list = (await api("/api/templates")).filter((j) => j.kind !== "book"); } catch (e) { list = []; LoreShell.toast(e.message, { err: true, ms: 5000 }); }
+    try { list = (await get()).filter((j) => j.kind !== "book"); } catch (e) { list = []; LoreShell.toast(e.message, { err: true, ms: 5000 }); }
     const picked = select && list.find((j) => j.id === select);
     if (picked) { current = picked.id; kind = kindOf(picked); store.set("pc.tplKind", kind); store.set("pc.template", picked.id); }
     if (current && !list.some((j) => j.id === current)) current = null;
@@ -371,6 +381,7 @@ const PCTemplates = (() => {
           class_options: opts.value, bib_style: style.value, ...rules.value(),
         }, "PUT");
         Object.assign(j, r);
+        invalidate();
         LoreShell.toast("已儲存模板");
         await refreshWorkspace();
         draw();
@@ -405,6 +416,7 @@ const PCTemplates = (() => {
       rulesSection,
       fromExisting: list.length ? newForm : null,
       done: async (id) => {
+        invalidate();
         current = id;
         store.set("pc.template", id);
         await refreshWorkspace();
@@ -436,6 +448,7 @@ const PCTemplates = (() => {
       go.disabled = true;
       try {
         const j = await api("/api/templates", { name: name.value, short: short.value, kind, from: from.value });
+        invalidate();
         current = j.id;
         store.set("pc.template", j.id);
         await refreshWorkspace();
@@ -463,7 +476,7 @@ const PCTemplates = (() => {
     ta.spellcheck = false;
     const save = el("button", "primary small", "儲存");
     save.onclick = async () => {
-      try { await api(`/api/templates/${encodeURIComponent(j.id)}/sample`, { text: ta.value }, "PUT"); LoreShell.toast("已儲存範本"); await open(); refreshGit(); }
+      try { await api(`/api/templates/${encodeURIComponent(j.id)}/sample`, { text: ta.value }, "PUT"); invalidate(); LoreShell.toast("已儲存範本"); await open(); refreshGit(); }
       catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
     };
     const back = el("button", "ghost", "取消");
@@ -492,5 +505,6 @@ const PCTemplates = (() => {
     n.focus();
   }
 
-  return { open };
+  return { open, get, invalidate };
 })();
+window.PCTemplates = PCTemplates;

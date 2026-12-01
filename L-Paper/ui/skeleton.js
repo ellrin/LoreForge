@@ -46,19 +46,23 @@ const PCSkeleton = (() => {
   const STATES = ["outline", "points", "text", "done"];
   const KINDS = [["table", "表"], ["figure", "圖"], ["flow", "流程圖"], ["equation", "公式"], ["algorithm", "偽代碼"], ["finding", "發現"]];
   const TARGET_OF = { table: "table", figure: "figure", flow: "figure", equation: "equation" };
-  const THREAD_ZH = { conflict: "不一致", choice: "取捨", missing: "要補", note: "你說", edit: "修補", refine: "細修" };
+  const THREAD_ZH = { conflict: "不一致", choice: "取捨", missing: "要補", audit: "審稿", note: "你說", edit: "修補", refine: "細修" };
   const BUSY_ZH = { fill: "整理中", write: "寫作中", refine: "細修中", repair: "修補中" };
   const PRESETS = [["wording", "用字"], ["style", "我的風格"], ["check", "檢查"]];
   const SEC_ZH = { introduction: "前言", related: "相關研究", methods: "方法", results: "結果", discussion: "討論", conclusion: "結論" };
-  const ASKED = ["conflict", "choice", "missing"];
+  const ASKED = ["conflict", "choice", "missing", "audit"];
   const STALE = "有新的回答還沒寫進文字"; // the server's mark on a text older than an answer (plan.rs STALE_TEXT)
+  const isStaleOrFailed = (p) =>
+    (p.problems ?? []).some((x) => x === STALE || x.startsWith("寫作失敗"))
+    || p.busy === "failed"
+    || (!(p.text ?? "").trim() && (p.problems ?? []).length > 0);
 
   const fresh = () => ({
     root: null, call: null, view: null, err: null,
     tab: "skeleton",            // inventory | skeleton | style
     hints: true,                // the hint layer (roles, links, jumps)
     active: null,               // the thread the author opened (else view.next)
-    openThreads: new Set(),     // finished threads shown in full, open jump notes
+    openThreads: new Set(),     // finished threads shown in full, open jump notes, open RAG details
     folded: new Set(),          // collapsed frames
     editing: null,              // { id, field }
     drafts: {},                 // unsent text by key
@@ -68,6 +72,7 @@ const PCSkeleton = (() => {
     rose: new Set(),            // frames that just firmed up or had their last question answered
     inflight: 0, chain: Promise.resolve(), seq: 0, tmp: 0, poll: null, drag: null, style: null, inline: false,
     pendingCommit: null, redrawing: false, ro: null, jobSince: null, clock: null,
+    cancelled: false, ac: null,
   });
   let S = fresh();
 
@@ -95,7 +100,7 @@ const PCSkeleton = (() => {
   /** Questions still open in a frame (on it or on its paragraphs). */
   const openIn = (b, v = S.view) => { const ids = new Set([b.id, ...b.paras.map((p) => p.id)]); return (v?.threads ?? []).filter((t) => isOpenQ(t) && ids.has(t.anchor)).length; };
   // a job that failed stays in the view with its error until the next action: nothing to wait for
-  const working = () => !!S.view && ((!!S.view.job && !S.view.job.error) || paras().some((p) => p.busy) || S.view.threads.some((t) => t.status === "answered"));
+  const working = () => !!S.view && ((!!S.view.job && !S.view.job.error) || paras().some((p) => p.busy && p.busy !== "failed") || S.view.threads.some((t) => t.status === "answered"));
 
   function setView(v, force) {
     if (!v || typeof v !== "object") return;
@@ -121,22 +126,41 @@ const PCSkeleton = (() => {
     if (v.job && !v.job.error) S.jobSince ??= Date.now(); else S.jobSince = null;
     if (v.job?.error && v.job.error !== old?.job?.error) toast(v.job.error, { err: true });
     S.view = v;
+    if (!working()) S.cancelled = false;
     if (!v.exists && S.tab !== "inventory") S.tab = "inventory";
     draw();
     watch();
   }
 
+  function cancelJob() {
+    S.cancelled = true;
+    clearTimeout(S.poll);
+    S.ac?.abort();
+    S.ac = null;
+    draw();
+  }
+
+  function resumeWatch() {
+    S.cancelled = false;
+    draw();
+    S.call("").then((v) => setView(v, true), () => {});
+  }
+
   function watch() {
     clearTimeout(S.poll);
-    if (!working() || !S.root?.isConnected) return;
+    if (S.cancelled || !working() || !S.root?.isConnected) return;
     S.poll = setTimeout(async () => {
       const seq = S.seq;
-      if (!S.inflight && !S.drag) {
+      if (!S.cancelled && !S.inflight && !S.drag) {
         try {
-          const v = await S.call("");
+          S.ac?.abort();
+          const ac = new AbortController();
+          S.ac = ac;
+          const v = await S.call("", undefined, { signal: ac.signal });
+          if (S.ac === ac) S.ac = null;
           // something was done here meanwhile: that answer is on its way, this one is old
-          if (seq === S.seq && !S.inflight && !S.drag) { setView(v); }
-        } catch { /* next time */ }
+          if (!S.cancelled && seq === S.seq && !S.inflight && !S.drag) { setView(v); }
+        } catch { /* next time or aborted */ }
       }
       watch();
     }, 800);
@@ -144,6 +168,7 @@ const PCSkeleton = (() => {
 
   /** Send in order. The view that comes back is shown once nothing else is on its way. */
   function post(path, body, label) {
+    S.cancelled = false;
     S.inflight++;
     S.seq++;
     const p = S.chain.then(() => S.call(path, body ?? {}));
@@ -376,8 +401,10 @@ const PCSkeleton = (() => {
     const act = nextThread();
     const anchored = ts.some((t) => t.id === act) || S.noteAt === p.id;
     const jumpOpen = S.openThreads.has(`jump:${p.id}`);
+    const ragOpen = S.openThreads.has(`rag:${p.id}`);
+    const busy = working();
     const reasonLine = !!p.reason || (p.touched && S.moved.has(p.id)) || isEditing(p.id, "reason");
-    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, reasonLine, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
+    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, ragOpen, busy, reasonLine, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
     const id = p.id;
     li.dataset.id = id;
     li.dataset.s = p.state;
@@ -389,18 +416,26 @@ const PCSkeleton = (() => {
     const head = h("header", "sk-phead");
     const grip = h("span", "sk-grip");
     grip.onpointerdown = (e) => dragStart(e, id, "para");
-    head.append(grip, dot(p.state, p.busy, true), h("span", "sk-n", `¶${n}`));
+    head.append(grip, dot(p.state, p.busy && p.busy !== "failed", true), h("span", "sk-n", `¶${n}`));
     if (p.kind) head.append(h("span", "sk-kind", p.kind));
-    if (p.busy) head.append(h("span", "sk-busy", BUSY_ZH[p.busy] ?? p.busy));
+    if (p.busy && p.busy !== "failed") head.append(h("span", "sk-busy", BUSY_ZH[p.busy] ?? p.busy));
     const tools = h("span", "sk-tools");
     if (!id.startsWith("tmp")) {
       tools.append(ico("comment", "對這段說一句", () => openNote(id)));
-      tools.append(ico("spark", hasText ? "重寫文字" : "寫文字", async (e) => {
+      const writeBtn = ico("spark", hasText ? "重寫文字" : "寫文字", async (e) => {
+        if (working()) return;
         if (hasText && !(await sure(e.currentTarget, ["重寫這一段？", "現在的文字會被換掉，可以復原。"], "重寫"))) return;
         post("/write", { id }, "寫文字");
-      }));
+      });
+      writeBtn.disabled = busy;
+      tools.append(writeBtn);
       if (hasText) {
-        tools.append(ico("polish", "細修", (e) => menu(e.currentTarget, PRESETS.map(([preset, label]) => [label, () => post("/refine", { para: id, preset }, label)]))));
+        const polishBtn = ico("polish", "細修", (e) => {
+          if (working()) return;
+          menu(e.currentTarget, PRESETS.map(([preset, label]) => [label, () => post("/refine", { para: id, preset }, label)]));
+        });
+        polishBtn.disabled = busy;
+        tools.append(polishBtn);
         const done = ico("check", p.state === "done" ? "取消完成" : "這段完成", () => op({ op: "done", id, done: find(id)?.para?.state !== "done" }));
         if (p.state === "done") done.setAttribute("aria-pressed", "true");
         tools.append(done);
@@ -445,11 +480,42 @@ const PCSkeleton = (() => {
         t.ondblclick = (e) => { e.stopPropagation(); S.editing = { id, field: "text" }; draw(); };
         li.append(t);
       }
-      for (const x of p.problems) {
-        const pr = h("p", "sk-problem", x);
-        if (x === STALE) pr.append(btn("重寫", () => post("/write", { id }, "寫文字"), "ghost sk-inlinebtn"));
-        li.append(pr);
+      const cards = p.used_cards ?? [];
+      const phrases = p.used_phrases ?? [];
+      if (cards.length || phrases.length) {
+        const rag = h("div", "sk-rag");
+        const parts = [cards.length && `${cards.length} 張知識卡`, phrases.length && `${phrases.length} 個句型`].filter(Boolean);
+        const pill = h("button", "sk-rag-pill", `參考：${parts.join(" · ")}`);
+        pill.type = "button";
+        pill.setAttribute("aria-expanded", String(ragOpen));
+        pill.title = [cards.length && `知識卡：${cards.join("、")}`, phrases.length && `句型：${phrases.join("、")}`].filter(Boolean).join("\n");
+        pill.onclick = (e) => { e.stopPropagation(); toggle(S.openThreads, `rag:${id}`); draw(); };
+        rag.append(pill);
+        if (ragOpen) {
+          const detail = h("div", "sk-rag-detail");
+          if (cards.length) {
+            const grp = h("div", "sk-rag-group");
+            grp.append(h("span", "sk-rag-lbl", "知識卡"), ...cards.map((c) => h("span", "sk-rag-item", c)));
+            detail.append(grp);
+          }
+          if (phrases.length) {
+            const grp = h("div", "sk-rag-group");
+            grp.append(h("span", "sk-rag-lbl", "句型"), ...phrases.map((x) => h("span", "sk-rag-item mono", x)));
+            detail.append(grp);
+          }
+          rag.append(detail);
+        }
+        li.append(rag);
       }
+    }
+    for (const x of p.problems ?? []) {
+      const pr = h("p", "sk-problem", x);
+      if (x === STALE || x.startsWith("寫作失敗") || !hasText) {
+        const rb = btn("重寫", () => post("/write", { id }, "寫文字"), "ghost sk-inlinebtn");
+        rb.disabled = busy;
+        pr.append(rb);
+      }
+      li.append(pr);
     }
     const chips = [...p.floats.map((x) => ["sk-ref", x]), ...p.cites.map((x) => ["sk-cite", x]), ...p.pending.map((x) => ["sk-pend", x])];
     if (chips.length && !hasText) { const c = h("div", "sk-chips"); chips.forEach(([cls, x]) => c.append(h("span", cls, x))); li.append(c); }
@@ -491,7 +557,8 @@ const PCSkeleton = (() => {
     const ofName = o?.block?.title || o?.para?.say || "";
     const now = thread(nextThread())?.anchor;
     const here = now === id || b.paras.some((p) => p.id === now);
-    const head = leaf(h("header", "sk-bhead"), "head", [id, b.title, ofName, level, b.paras.map((p) => [p.state, !!p.busy]), folded, editingOn(id), left, here]);
+    const busy = working();
+    const head = leaf(h("header", "sk-bhead"), "head", [id, b.title, ofName, level, b.paras.map((p) => [p.state, !!p.busy]), folded, editingOn(id), left, here, busy]);
     const grip = h("span", "sk-grip");
     grip.onpointerdown = (e) => dragStart(e, id, "block");
     const mark = h("span", "sk-level");
@@ -501,11 +568,15 @@ const PCSkeleton = (() => {
     titles.append(field(id, "title", b.title, "sk-btitle", "這幾段要做什麼"));
     if (ofName) titles.append(h("span", "sk-of", `展開「${ofName}」`));
     const dots = h("span", "sk-dots");
-    b.paras.forEach((p) => dots.append(dot(p.state, p.busy)));
+    b.paras.forEach((p) => dots.append(dot(p.state, p.busy && p.busy !== "failed")));
     const tools = h("span", "sk-tools");
     if (!id.startsWith("tmp")) {
       tools.append(ico("comment", "對這個框說一句", () => openNote(id)));
-      if (b.paras.some((p) => !p.text)) tools.append(ico("spark", "寫這個框還沒寫的段落", () => post("/write", { id }, "寫文字")));
+      if (b.paras.some((p) => !p.text)) {
+        const bWrite = ico("spark", "寫這個框還沒寫的段落", () => { if (!working()) post("/write", { id }, "寫文字"); });
+        bWrite.disabled = busy;
+        tools.append(bWrite);
+      }
       tools.append(ico("trash", "刪除這個框", () => remove(id)));
     }
     const fold = ico("chevron", folded ? "展開" : "摺起來", () => { toggle(S.folded, id); const first = rects(); draw(); glide(first); }, "ico small sk-fold");
@@ -897,13 +968,19 @@ const PCSkeleton = (() => {
       sec.append(addRow);
       main.append(sec);
     }
-    const foot = leaf(h("div", "sk-invfoot"), "foot", [v.exists, v.can_convert, !!v.job]);
-    if (!v.exists && v.can_convert) foot.append(btn("改用骨架", () => post("/convert", {}, "改用骨架"), "btn"));
+    const busy = working();
+    const foot = leaf(h("div", "sk-invfoot"), "foot", [v.exists, v.can_convert, busy]);
+    if (!v.exists && v.can_convert) {
+      const conv = btn("改用骨架", () => post("/convert", {}, "改用骨架"), "btn");
+      conv.disabled = busy;
+      foot.append(conv);
+    }
     const go = btn(v.exists ? "重排骨架" : "排骨架", async (e) => {
+      if (working()) return;
       if (S.view.exists && !(await sure(e.currentTarget, ["重排骨架？", "現在的骨架會先存一份。"], "重排"))) return;
       post("/plan", { redo: !!S.view.exists }, "排骨架");
     }, v.exists ? "btn" : "btn primary");
-    go.disabled = !!v.job && !v.job.error;
+    go.disabled = busy;
     foot.append(go);
     main.append(foot);
     return main;
@@ -952,8 +1029,11 @@ const PCSkeleton = (() => {
   // ── the frame of the page ────────────────────────────
   function head() {
     const v = S.view;
-    const written = paras().some((p) => p.text);
-    const bar = leaf(h("div", "sk-head"), "head", [S.tab, v.exists, v.job, v.dirty, v.can_undo, S.hints, written, v.sections.map((s) => [s.id, s.title])]);
+    const allParas = paras();
+    const written = allParas.some((p) => p.text);
+    const busy = working();
+    const staleCount = allParas.filter(isStaleOrFailed).length;
+    const bar = leaf(h("div", "sk-head"), "head", [S.tab, v.exists, v.job, v.dirty, v.can_undo, S.hints, written, busy, S.cancelled, staleCount, v.sections.map((s) => [s.id, s.title])]);
     const tabs = h("div", "seg");
     for (const [id, label] of [["inventory", "素材"], ["skeleton", "骨架"], ["style", "風格"]]) {
       const b = btn(label, () => { S.tab = id; if (id === "style") S.style = null; draw(); }, "");
@@ -963,10 +1043,12 @@ const PCSkeleton = (() => {
     }
     bar.append(tabs);
     if (v.job?.error) bar.append(h("span", "chip err", `${v.job.label}：${v.job.error}`));
-    else if (v.job) {
+    else if (S.cancelled) {
+      bar.append(h("span", "chip sk-interrupted", "已停止監看"), btn("恢復檢查", resumeWatch, "ghost small sk-resume"));
+    } else if (busy) {
       // a long job counts its seconds, so waiting never looks like being stuck (tick() keeps it current)
-      const c = h("span", "chip busy sk-job", jobText());
-      bar.append(c);
+      const c = h("span", "chip busy sk-job", jobText() || "處理中");
+      bar.append(c, btn("停止", cancelJob, "ghost small sk-stop"));
     }
     bar.append(h("span", "sk-grow"));
     if (v.exists && S.tab === "skeleton") {
@@ -975,20 +1057,32 @@ const PCSkeleton = (() => {
       const lay = btn("提示", () => { S.hints = !S.hints; draw(); }, "ghost sk-layer");
       lay.setAttribute("aria-pressed", S.hints);
       const writeIn = async (at, id) => {
+        if (working()) return;
         const left = S.view.threads.filter(isOpenQ).length;
         if (left && !(await sure(at, [`還有 ${left} 題沒答`, "現在寫，之後的回答要再重寫那幾段。"], "照寫"))) return;
         post("/write", { id }, "寫文字");
       };
-      const write = btn("寫文字", (e) => { const at = e.currentTarget; menu(at, [["還沒寫的全部", () => writeIn(at, "all")], ...S.view.sections.map((s) => [SEC_ZH[s.role] ?? s.title, () => writeIn(at, s.id)])]); }, "btn small");
+      const write = btn("寫文字", (e) => {
+        if (working()) return;
+        const at = e.currentTarget;
+        menu(at, [["還沒寫的全部", () => writeIn(at, "all")], ...S.view.sections.map((s) => [SEC_ZH[s.role] ?? s.title, () => writeIn(at, s.id)])]);
+      }, "btn small");
+      write.disabled = busy;
       const save = btn("暫存", () => post("/save", {}, "暫存"), "btn small sk-save");
-      save.disabled = !v.dirty || (!!v.job && !v.job.error);
+      save.disabled = !v.dirty || busy;
       if (v.dirty) save.dataset.dirty = "1";
       const place = btn("放進論文", async (e) => {
         if (!(await sure(e.currentTarget, ["放進論文？", "論文裡這些章節原有的文字會先存一份。"], "放進論文"))) return;
         if (await post("/place", {}, "放進論文")) toast("已放進論文");
       }, "btn small");
-      place.disabled = !written;
-      bar.append(undo, lay, h("span", "vsep"), save, write, place);
+      place.disabled = !written || busy;
+      bar.append(undo, lay, h("span", "vsep"), save);
+      if (staleCount > 0) {
+        const retryStale = btn(`重寫失敗／過期段落 (${staleCount})`, () => post("/rewrite-stale", {}, "重寫過期段落"), "ghost small sk-retry-stale");
+        retryStale.disabled = busy;
+        bar.append(retryStale);
+      }
+      bar.append(write, place);
     }
     return bar;
   }
@@ -999,7 +1093,7 @@ const PCSkeleton = (() => {
     const sec = S.jobSince ? Math.round((Date.now() - S.jobSince) / 1000) : 0;
     return `${j.label}${j.total > 1 ? ` ${j.done}/${j.total}` : ""}${sec >= 3 ? `　${sec} 秒` : ""}`;
   };
-  const tick = () => { const c = S.root?.querySelector(".sk-job"); if (c) c.textContent = jobText(); };
+  const tick = () => { const c = S.root?.querySelector(".sk-job"); if (c) c.textContent = jobText() || "處理中"; };
 
   function build() {
     const v = S.view;
@@ -1061,7 +1155,14 @@ const PCSkeleton = (() => {
     root.replaceChildren();
     root.classList.add("sk-root");
     root.onkeydown = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "z" && !e.shiftKey && !e.target.matches("textarea, input")) { e.preventDefault(); if (S.view?.can_undo) op({ op: "undo" }); }
+      if ((e.metaKey || e.ctrlKey) && e.key === "z" && !e.shiftKey && !e.target.matches("textarea, input")) {
+        e.preventDefault();
+        if (S.view?.can_undo) op({ op: "undo" });
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key) && !e.target.matches("textarea, input")) {
+        const t = thread(nextThread());
+        const opt = isOpenQ(t) ? t.options[+e.key - 1] : null;
+        if (opt) { e.preventDefault(); answer(t.id, "", [opt.id]); }
+      }
     };
     S.ro = new ResizeObserver(() => { if ((root.clientWidth < 900) !== S.inline) draw(); else place(); });
     S.ro.observe(root);
@@ -1087,11 +1188,11 @@ const PCSkeleton = (() => {
     }
     const base = `/api/papers/${encodeURIComponent(paper)}/draft/skeleton`;
     dlg.showModal();
-    return mount(dlg.querySelector("#skRoot"), { call: (path, body) => api(base + path, body) });
+    return mount(dlg.querySelector("#skRoot"), { call: (path, body, extra) => api(base + path, body, undefined, extra) });
   }
 
   /** Stop looking for changes (the page is put away; mount starts again). */
-  const stop = () => { clearTimeout(S.poll); clearInterval(S.clock); S.ro?.disconnect(); };
+  const stop = () => { clearTimeout(S.poll); clearInterval(S.clock); S.ac?.abort(); S.ac = null; S.ro?.disconnect(); };
 
   return { open, mount, stop, state: () => S, redraw: draw };
 })();
