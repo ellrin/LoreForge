@@ -563,7 +563,8 @@ pub fn source_of(doc: &Document) -> Option<String> {
 
 /// L-Reader's annotations and source marker in `bytes` (empty for any other PDF).
 pub fn read(bytes: &[u8]) -> Result<Embedded> {
-    let doc = load(bytes)?;
+    let doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load(bytes)))
+        .map_err(|_| crate::Error::Pdf("PDF 結構異常".into()))??;
     let mut out: Vec<Annotation> = vec![];
     // id → the note's visible text (sticky note, or the highlight when it has no sticky)
     let mut visible: Vec<(String, bool, String)> = vec![];

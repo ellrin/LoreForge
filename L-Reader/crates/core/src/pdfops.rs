@@ -34,8 +34,80 @@ pub(crate) fn load(bytes: &[u8]) -> Result<Document> {
     Ok(doc)
 }
 
+/// Panic-guarded `Document::load_mem` for read-only inspection during import.
+fn load_mem_safe(bytes: &[u8]) -> Option<Document> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Document::load_mem(bytes))).ok()?.ok()
+}
+
+/// Whether `bytes` carries a `%PDF-` header within the first 1 KiB.
+pub fn looks_like_pdf(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(5).any(|w| w == b"%PDF-")
+}
+
+fn parse_pdfinfo_pages(stdout: &str) -> Option<u32> {
+    stdout.lines().find_map(|l| {
+        let rest = l.trim_start().strip_prefix("Pages:")?;
+        rest.trim().parse::<u32>().ok().filter(|&n| n > 0)
+    })
+}
+
+/// Fallback page count via poppler's `pdfinfo -` when `lopdf` cannot parse a valid PDF 1.7
+/// (e.g. Canva / Illustrator / Figma exports that pdf.js renders cleanly).
+fn pdfinfo_page_count(bytes: &[u8]) -> Option<u32> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for bin in ["pdfinfo", "/opt/homebrew/bin/pdfinfo", "/usr/local/bin/pdfinfo"] {
+        let Ok(mut child) = Command::new(bin).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(bytes);
+        }
+        if let Ok(out) = child.wait_with_output()
+            && out.status.success()
+            && let Some(n) = parse_pdfinfo_pages(&String::from_utf8_lossy(&out.stdout))
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// Lightweight raw scan for `/Type /Page` (excluding `/Pages`), clamped to at least 1.
+fn raw_page_count(bytes: &[u8]) -> u32 {
+    let mut count = 0u32;
+    let mut i = 0;
+    while i + 5 <= bytes.len() {
+        if &bytes[i..i + 5] == b"/Type" {
+            let mut j = i + 5;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j..j + 5) == Some(b"/Page") && !bytes.get(j + 5).is_some_and(|b| b.is_ascii_alphanumeric()) {
+                count += 1;
+                i = j + 5;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    count.max(1)
+}
+
+/// Page count for importing and viewing a PDF: uses `lopdf` first, then falls back to `pdfinfo`
+/// and a raw `/Type /Page` scan so valid PDFs that `pdf.js` can render are never rejected.
 pub fn page_count(bytes: &[u8]) -> Result<u32> {
-    Ok(load(bytes)?.get_pages().len() as u32)
+    if !looks_like_pdf(bytes) {
+        return Err(Error::Pdf("這不是有效的 PDF 檔案".into()));
+    }
+    if let Some(doc) = load_mem_safe(bytes) {
+        let n = doc.get_pages().len() as u32;
+        if n > 0 {
+            return Ok(n);
+        }
+    }
+    Ok(pdfinfo_page_count(bytes).unwrap_or_else(|| raw_page_count(bytes)))
 }
 
 /// Plain text of one page (lopdf's extractor; good enough for synthetic PDFs, DOIs and
@@ -46,7 +118,7 @@ pub fn page_text(bytes: &[u8], page: u32) -> Result<String> {
 
 /// `/Title` from the document info, when it is a non-empty string.
 pub fn info_title(bytes: &[u8]) -> Option<String> {
-    let doc = Document::load_mem(bytes).ok()?;
+    let doc = load_mem_safe(bytes)?;
     let info = match doc.trailer.get(b"Info").ok()? {
         Object::Reference(id) => doc.get_dictionary(*id).ok()?,
         Object::Dictionary(d) => d,
@@ -122,7 +194,7 @@ pub fn find_doi(text: &str) -> Option<String> {
 
 /// DOI from the first two pages.
 pub fn doi_of(bytes: &[u8]) -> Option<String> {
-    let doc = Document::load_mem(bytes).ok()?;
+    let doc = load_mem_safe(bytes)?;
     let n = doc.get_pages().len() as u32;
     (1..=n.min(2)).find_map(|p| doc.extract_text(&[p]).ok().and_then(|t| find_doi(&t)))
 }
@@ -281,5 +353,15 @@ mod tests {
         assert_eq!(find_doi("version 10.2 of 10.12/ab"), None);
         assert_eq!(find_doi("10.1109/TMI.2020.12345Introduction"), Some("10.1109/TMI.2020.12345".into()));
         assert_eq!(page_count(&d).unwrap(), 3);
+    }
+
+    #[test]
+    fn page_count_falls_back_when_lopdf_cannot_parse_and_rejects_non_pdf() {
+        assert!(page_count(b"plain text not a pdf").is_err());
+        // Valid PDF header with xref broken for lopdf, but containing two /Type /Page dicts
+        let quirky = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 2 >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj << /Type /Page >> endobj\n%%EOF\n";
+        assert!(Document::load_mem(quirky).is_err());
+        assert_eq!(page_count(quirky).unwrap(), 2);
+        assert_eq!(parse_pdfinfo_pages("Title: Demo\nPages:          1\nEncrypted:      no\n"), Some(1));
     }
 }

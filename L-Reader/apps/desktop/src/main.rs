@@ -132,7 +132,16 @@ fn open_file(app: &AppHandle, path: PathBuf) {
             // page = None: opening an already-open PDF jumps to its window without losing page
             windows::open_target(&app, addr, Some(&sha), None, false);
         }
-        Err(e) => eprintln!("open {}: {e}", path.display()),
+        Err(e) => {
+            eprintln!("open {}: {e}", path.display());
+            use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string());
+            app.dialog()
+                .message(format!("無法開啟「{name}」：\n{e}"))
+                .title("L-Reader")
+                .kind(MessageDialogKind::Error)
+                .show(|_| {});
+        }
     });
 }
 
