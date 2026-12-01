@@ -271,6 +271,10 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{sha}/symbols/rebuild", post(reading::symbols_rebuild))
         .route("/api/papers/{sha}/symbols/{id}", put(reading::symbol_put))
         .route("/api/papers/{sha}/symbols/{id}/global", post(reading::symbol_to_global))
+        .route("/api/papers/{sha}/equations", post(reading::equation_add))
+        .route("/api/papers/{sha}/equations/extract", post(reading::equations_extract))
+        .route("/api/papers/{sha}/equations/{id}", put(reading::equation_put).delete(reading::equation_delete))
+        .route("/api/papers/{sha}/equations/{id}/global", post(reading::equation_to_global))
         .route("/api/notation/global", get(reading::global_notation_get))
         .route("/api/glyphs", get(reading::glyphs_get).put(reading::glyphs_put))
         .route("/api/papers/{sha}/paragraphs", get(reading::paragraphs_get))
@@ -1009,6 +1013,8 @@ struct CardBody {
     #[serde(default)]
     summary: String,
     kind: Option<String>,
+    #[serde(default)]
+    latex: Option<String>,
     /// learning (default) | known
     #[serde(default)]
     initial_state: String,
@@ -1043,6 +1049,9 @@ async fn kb_card(State(s): State<Shared>, Json(b): Json<CardBody>) -> Result<(St
         context: b.context.as_deref(),
     });
     let mut body = body;
+    if let Some(l) = b.latex.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        body["latex"] = json!(l);
+    }
     if let Some(list) = body["sources"].as_array_mut() {
         list.extend(b.web_sources.iter().filter(|u| u.starts_with("https://") || u.starts_with("http://")).take(5).map(|u| json!({ "type": "url", "ref": u })));
     }

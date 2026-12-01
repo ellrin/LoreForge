@@ -352,7 +352,7 @@
     const L = d.local ?? {}, C = d.claude ?? {};
     const have = { local: L.state && L.state !== "missing", claude: C.state === "ready" };
     const name = { local: `本機 ${L.label ?? L.model ?? ""}`.trim(), claude: `Claude ${(C.models ?? []).find((m) => m.id === C.model)?.label ?? C.model ?? ""}`.trim() };
-    const order = mode === "cloud" ? ["claude"] : mode === "local" ? ["local"] : cls?.auto ?? ["local", "claude"];
+    const order = mode === "cloud" ? ["claude"] : mode === "local" ? ["local"] : cls?.auto ?? ["claude", "local"];
     const kind = mode === "auto" ? order.find((k) => have[k]) : order[0];
     return { mode, kind: kind ?? null, label: kind ? name[kind] : "" };
   }

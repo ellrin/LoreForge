@@ -153,26 +153,36 @@ impl Llm {
         self.complete_on(task, None, req).await
     }
 
-    /// Run `req` as `task` on the engine picked in the model menu (`local`, `haiku`,
-    /// `sonnet`, `opus`): that engine or the reason it cannot run, no fallback.
-    /// `None` / `auto`: the task's own order from tasks.toml.
+    /// Run `req` as `task` on the engine picked in the model menu (`auto`, `local`, `cloud`,
+    /// `haiku`/`sonnet`/`opus`, or full refs `claude:<id>`, `local:<id>`, `agy:<id>`): that
+    /// engine or the reason it cannot run, no fallback. `None` / `auto`: the task's own order
+    /// (and any shared `設定 → 模型` purpose/step choice).
     pub async fn complete_on(&self, task: &str, choice: Option<&str>, req: LlmRequest) -> Result<Answer, LlmFail> {
         let router = Router::new(self.tasks.clone(), self.factory());
         let pick = model_ref(choice).map_err(LlmFail::message)?;
         // translation and the chat are read on screen as they come: interactive for a local
-        // model; term classification and paragraph runs keep their class default (background)
+        // model; term classification, paragraph and equation runs keep their class default
         let prio = |o: RouteOptions| match task {
             "lr-translate" => o.with_priority(lore_llm::shared_runtime::Priority::Interactive),
             _ => o,
         };
-        // the reading aids run on Claude first (opening or reading a paper never loads the
-        // local model by itself); the engine chip's 地 / 雲 still decides when set
         let opts = match pick {
             Some(r) => prio(RouteOptions::only(r)),
-            None => prio(if CLOUD_FIRST.contains(&task) { RouteOptions::prefer(CLOUD_FIRST_REF) } else { RouteOptions::default() }),
+            None => prio(RouteOptions::default()),
         };
         let claude = if CLOUD_FIRST.contains(&task) { CLOUD_FIRST_REF } else { "claude:selected" };
         complete_routed(&router, task, &opts, claude, req.temperature(LOCAL_TEMPERATURE)).await
+    }
+
+    /// Run `req` as `task` (respecting an optional model-menu choice) and parse a JSON answer.
+    pub async fn complete_json_on(&self, task: &str, choice: Option<&str>, req: LlmRequest) -> Result<(serde_json::Value, String), LlmFail> {
+        let router = Router::new(self.tasks.clone(), self.factory());
+        let pick = model_ref(choice).map_err(LlmFail::message)?;
+        let opts = match pick {
+            Some(r) => RouteOptions::only(r),
+            None => RouteOptions::default(),
+        };
+        complete_json_routed(&router, task, &opts, "claude:selected", req.temperature(LOCAL_TEMPERATURE)).await
     }
 
     /// Run `req` with web search on (`task` needs `web`, so no local model) and keep only an
@@ -216,6 +226,38 @@ pub async fn complete_routed<F: lore_llm::ProviderFactory>(router: &Router<F>, t
     Ok(Answer { text: text.trim().to_string(), engine: second.provider.id().to_string(), fallback_used: true })
 }
 
+/// Same as [`complete_routed`] for structured JSON tasks (e.g. `lr-extract-equations`).
+pub async fn complete_json_routed<F: lore_llm::ProviderFactory>(
+    router: &Router<F>,
+    task: &str,
+    opts: &RouteOptions,
+    claude: &str,
+    req: LlmRequest,
+) -> Result<(serde_json::Value, String), LlmFail> {
+    let route = router.provider_for_with(task, opts).await.map_err(|e| LlmFail(e.payload(opts.strict)))?;
+    let failed = match lore_llm::complete_json(route.provider.as_ref(), &route.apply(req.clone())).await {
+        Ok(v) => return Ok((v, route.provider.id().to_string())),
+        Err(e) => e,
+    };
+    let one_kind = opts.strict || router.plan(task, opts).is_none_or(|p| p.only.is_some());
+    if one_kind {
+        return Err(LlmFail::message(format!("模型沒有回答：{failed}")));
+    }
+    let other = if route.model.needs_network() { "local:current" } else { claude };
+    let mut again = RouteOptions::prefer(other);
+    again.priority = opts.priority;
+    let Ok(second) = router.provider_for_with(task, &again).await else {
+        return Err(LlmFail::message(format!("模型沒有回答：{failed}")));
+    };
+    if second.provider.id() == route.provider.id() {
+        return Err(LlmFail::message(format!("模型沒有回答：{failed}")));
+    }
+    let v = lore_llm::complete_json(second.provider.as_ref(), &second.apply(req))
+        .await
+        .map_err(|e| LlmFail::message(format!("{failed}；改用 {} 也失敗：{e}", second.provider.id())))?;
+    Ok((v, second.provider.id().to_string()))
+}
+
 impl Llm {
     /// Run `req` as `task` in the task's order and parse the JSON answer (the plotting tool).
     pub async fn complete_json(&self, task: &str, req: LlmRequest) -> Result<(serde_json::Value, String), String> {
@@ -239,10 +281,9 @@ pub const CLOUD_FIRST: [&str; 3] = ["lr-classify-terms", "lr-paragraph", "lr-not
 pub const CLOUD_FIRST_REF: &str = "claude:haiku";
 
 /// The tasks the model menu offers, in menu order.
-pub const MENU_TASKS: [&str; 3] = ["lr-classify-terms", "lr-paragraph", "lr-translate"];
-/// The engines of a feature's engine chip (`auto` = the task's order from tasks.toml,
-/// `cloud` = the selected Claude model, `local` = the local engine). haiku / sonnet / opus
-/// are the old model menu's choices: still accepted, so an older models.json keeps working.
+pub const MENU_TASKS: [&str; 4] = ["lr-classify-terms", "lr-paragraph", "lr-translate", "lr-extract-equations"];
+/// Legacy choices kept for backwards compatibility; full refs (`claude:<id>`, `local:<id>`, `agy:<id>`)
+/// are also accepted by [`model_ref`].
 pub const CHOICES: [&str; 6] = ["auto", "local", "cloud", "haiku", "sonnet", "opus"];
 
 /// A menu choice as a lore-llm model ref (`None` = the task's own order).
@@ -252,6 +293,13 @@ pub fn model_ref(choice: Option<&str>) -> Result<Option<String>, String> {
         Some("local") => Ok(Some("local:current".into())),
         Some("cloud") => Ok(Some("claude:selected".into())),
         Some(a @ ("haiku" | "sonnet" | "opus")) => Ok(Some(format!("claude:{a}"))),
+        Some(full)
+            if ["claude:", "local:", "agy:"]
+                .iter()
+                .any(|p| full.strip_prefix(p).is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))) =>
+        {
+            Ok(Some(full.into()))
+        }
         Some(other) => Err(format!("不認得的模型選擇「{other}」")),
     }
 }
@@ -286,38 +334,49 @@ mod tests {
     #[test]
     fn tasks_parse_with_the_intended_order() {
         let t = Llm::task_table(None).unwrap();
-        assert_eq!(t.task["lr-translate"].default, "local:current");
-        assert_eq!(t.task["lr-translate"].fallback.as_deref(), Some("claude:selected"));
+        assert_eq!(t.task["lr-translate"].default, "claude:selected");
+        assert_eq!(t.task["lr-translate"].fallback.as_deref(), Some("local:current"));
+        assert!(t.task["lr-translate"].agy);
         assert_eq!(t.task["lr-classify-terms"].default, "claude:haiku");
         assert_eq!(t.task["lr-classify-terms"].fallback.as_deref(), Some("local:current"));
+        assert!(t.task["lr-classify-terms"].agy);
         assert_eq!(t.task["lr-paragraph"].default, "claude:haiku");
         assert_eq!(t.task["lr-paragraph"].fallback.as_deref(), Some("local:current"));
+        assert!(t.task["lr-paragraph"].agy);
+        assert_eq!(t.task["lr-extract-equations"].default, "claude:sonnet");
+        assert_eq!(t.task["lr-extract-equations"].fallback.as_deref(), Some("local:current"));
+        assert!(t.task["lr-extract-equations"].agy);
         assert!(t.task["lr-card"].needs.web, "a card is drafted from a web search");
         assert_eq!(model_ref(Some("haiku")).unwrap().as_deref(), Some("claude:haiku"));
         assert_eq!(model_ref(Some("auto")).unwrap(), None);
         assert_eq!(model_ref(Some("cloud")).unwrap().as_deref(), Some("claude:selected"));
+        assert_eq!(model_ref(Some("agy:gemini-4-neon")).unwrap().as_deref(), Some("agy:gemini-4-neon"));
+        assert_eq!(model_ref(Some("claude:sonnet")).unwrap().as_deref(), Some("claude:sonnet"));
+        assert_eq!(model_ref(Some("local:qwen3.5-9b-q8")).unwrap().as_deref(), Some("local:qwen3.5-9b-q8"));
         assert!(model_ref(Some("gpt")).is_err());
+        assert!(model_ref(Some("agy:")).is_err());
     }
 
-    /// With the shared 模型 settings in place (整理 = local first in auto), the reading aids
-    /// still ask Claude first; the engine chip's 地 keeps them local.
+    /// With the shared 模型 settings in place (cloud first in auto, local as fallback), the
+    /// reading aids ask cloud first and respect an explicit local route or an Antigravity pick.
     #[test]
     fn reading_aids_ask_claude_first_under_the_shared_routes() {
         use lore_llm::shared::{EngineSettings, RouteMode};
         let t = Llm::task_table(None).unwrap();
         for task in CLOUD_FIRST {
             let spec = &t.task[task];
-            let p = lore_llm::router::plan(task, spec, None, &RouteOptions::prefer(CLOUD_FIRST_REF), Some(&EngineSettings::default()));
+            let p = lore_llm::router::plan(task, spec, None, &RouteOptions::default(), Some(&EngineSettings::default()));
             assert_eq!(p.candidates.first().map(String::as_str), Some(CLOUD_FIRST_REF), "{task}: {:?}", p.candidates);
             assert!(p.candidates.iter().any(|c| c.starts_with("local:")), "{task}: the local model stays the fallback");
             let mut local = EngineSettings::default();
             local.overrides.insert(task.to_string(), RouteMode::Local);
-            let p = lore_llm::router::plan(task, spec, None, &RouteOptions::prefer(CLOUD_FIRST_REF), Some(&local));
+            let p = lore_llm::router::plan(task, spec, None, &RouteOptions::default(), Some(&local));
             assert!(p.candidates.iter().all(|c| c.starts_with("local:")), "{task}: 地 means local only: {:?}", p.candidates);
+            let mut gem = EngineSettings::default();
+            gem.models.insert(task.to_string(), "agy:gemini-test".into());
+            let p = lore_llm::router::plan(task, spec, None, &RouteOptions::default(), Some(&gem));
+            assert_eq!(p.candidates, vec!["agy:gemini-test".to_string()], "{task}: Gemini pick in shared settings");
         }
-        // without the prefer, the 整理 class order would put the local model first
-        let p = lore_llm::router::plan("lr-paragraph", &t.task["lr-paragraph"], None, &RouteOptions::default(), Some(&EngineSettings::default()));
-        assert!(p.candidates[0].starts_with("local:"), "{:?}", p.candidates);
     }
 
     /// A factory over two mocks: `local:*` and `claude:*`, each failing (no replies) or answering.

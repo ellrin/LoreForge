@@ -24,7 +24,8 @@ offline = false
 [task.kb-inbox-pattern]
 label = "收件：句子變句型"
 class = "tidy"
+agy = true
 needs = { json = true }
-default = "local:current"
-fallback = "claude:selected"
+default = "claude:selected"
+fallback = "local:current"
 offline = true

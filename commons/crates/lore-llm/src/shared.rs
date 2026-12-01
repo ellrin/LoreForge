@@ -5,8 +5,8 @@
 //! | class | 名稱 | `auto` |
 //! |---|---|---|
 //! | `create` | 創作與審稿 | Claude, then local |
-//! | `tidy` | 整理與格式 | local, then Claude |
-//! | `ask` | 問答 | local, then Claude |
+//! | `tidy` | 整理與格式 | Claude, then local |
+//! | `ask` | 問答 | Claude, then local |
 //!
 //! `cloud` / `local` = that engine only; when it cannot run, the router's error carries a
 //! one-click [`Alternative`] (「改用本機」／「改用 Claude」) for that one call.
@@ -58,11 +58,10 @@ impl TaskClass {
         TaskClass::ALL.into_iter().find(|c| c.id() == s.trim())
     }
 
-    /// The order of `auto`.
+    /// The order of `auto`: cloud first, local as fallback (private/local-only tasks do not set a cloud candidate).
     pub fn auto_order(self) -> [EngineKind; 2] {
         match self {
-            TaskClass::Create => [EngineKind::Claude, EngineKind::Local],
-            TaskClass::Tidy | TaskClass::Ask => [EngineKind::Local, EngineKind::Claude],
+            TaskClass::Create | TaskClass::Tidy | TaskClass::Ask => [EngineKind::Claude, EngineKind::Local],
         }
     }
 }
@@ -390,10 +389,10 @@ class = "create"
         assert_eq!(r.candidates("c"), vec!["local:qwen", "claude:sonnet"], "class ignored, nothing filled");
         assert_eq!(r.candidates("a"), vec!["claude:sonnet"]);
         assert_eq!(r.provider_for("c").await.unwrap().provider.id(), "local");
-        // with default settings the class order applies and a missing kind is filled
+        // with default settings the class order applies (cloud first, local fallback) and a missing kind is filled
         let r = r.with_settings(EngineSettings::default());
         assert_eq!(r.candidates("c"), vec!["claude:sonnet", "local:qwen"]);
-        assert_eq!(r.candidates("a"), vec!["local:current", "claude:sonnet"]);
+        assert_eq!(r.candidates("a"), vec!["claude:sonnet", "local:current"]);
         assert_eq!(r.candidates("plain"), vec!["local:qwen", "claude:sonnet"], "no class: the task order");
     }
 
@@ -416,11 +415,11 @@ class = "create"
         assert_eq!(e.alternative().map(|a| a.model_ref.as_str()), Some("claude:sonnet"));
         let route = r.provider_for_with("t", &RouteOptions::only("claude:opus")).await.unwrap();
         assert_eq!(route.provider.id(), "claude");
-        // a preferred per-call ref and a saved override come first, then the class order
+        // a preferred per-call ref and a saved override come first, then the class order (cloud first, local fallback)
         let r = router(true, true, EngineSettings::default());
-        assert_eq!(r.candidates_with("t", &RouteOptions::prefer("claude:opus")), vec!["claude:opus", "local:qwen", "claude:sonnet"]);
+        assert_eq!(r.candidates_with("t", &RouteOptions::prefer("claude:opus")), vec!["claude:opus", "claude:sonnet", "local:qwen"]);
         r.set_override("t", Some("claude:opus")).unwrap();
-        assert_eq!(r.candidates("t"), vec!["claude:opus", "local:qwen", "claude:sonnet"]);
+        assert_eq!(r.candidates("t"), vec!["claude:opus", "claude:sonnet", "local:qwen"]);
         // a `local` route drops a saved Claude override
         let r = router(true, true, routes(TaskClass::Tidy, RouteMode::Local));
         r.set_override("t", Some("claude:opus")).unwrap();
@@ -454,7 +453,7 @@ class = "create"
         let s = EngineSettings { claude_via: Some(ClaudeVia::Subscription), claude_model: Some("opus".into()), ..Default::default() };
         let r = router(true, true, s);
         assert_eq!(r.candidates("c"), vec!["claude-code:sonnet", "local:qwen"], "a task's own model stays");
-        assert_eq!(r.candidates("a"), vec!["local:current", "claude-code:sonnet"]);
+        assert_eq!(r.candidates("a"), vec!["claude-code:sonnet", "local:current"]);
         assert_eq!(r.candidates("see"), vec!["claude-code:opus", "local:current"], "selected = the shared model and way in, images too");
         assert_eq!(r.candidates_with("t", &RouteOptions::only("claude-api:selected")), vec!["claude-api:opus"]);
     }

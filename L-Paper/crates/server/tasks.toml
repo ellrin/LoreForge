@@ -74,6 +74,7 @@ fallback = "claude:selected"
 offline = true
 
 [task.pc-ref-queries]
+agy = true
 label = "文獻搜尋關鍵字"
 class = "tidy"
 needs = { json = true }
@@ -82,6 +83,7 @@ fallback = "local:current"
 offline = false
 
 [task.pc-ref-rank]
+agy = true
 label = "文獻排序"
 class = "tidy"
 needs = { json = true }
@@ -90,14 +92,16 @@ fallback = "local:current"
 offline = false
 
 [task.pc-ref-notes]
+agy = true
 label = "文獻摘要與標籤"
 class = "tidy"
 needs = { json = true }
-default = "local:current"
-fallback = "claude:selected"
+default = "claude:selected"
+fallback = "local:current"
 offline = true
 
 [task.pc-cite-extract]
+agy = true
 label = "從貼上文字找出文獻"
 class = "tidy"
 needs = { json = true }
@@ -262,6 +266,7 @@ fallback = "local:current"
 max_tokens = 16000
 
 [task.pc-template-rules]
+agy = true
 label = "讀取投稿規則"
 class = "tidy"
 needs = { json = true }
@@ -323,6 +328,7 @@ max_tokens = 2000
 # 期刊寫法 (src/venueprof.rs, docs/long-paper.md §D): one call per open-access article of the
 # journal, labelling each paragraph with a content category (the shares are computed in code)
 [task.pc-venue-profile]
+agy = true
 label = "期刊寫法：標記段落"
 class = "tidy"
 needs = { json = true }

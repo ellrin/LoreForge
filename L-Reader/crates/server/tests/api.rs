@@ -1245,3 +1245,67 @@ async fn multi_window_bridge_reports_capability_and_routes_requests() {
         (Some(sha), None),
     ]);
 }
+
+#[tokio::test]
+async fn equations_crud_global_and_gemini_model_selection() {
+    let e = setup(&dead_url(), None);
+    let (st, v, _) = call(&e.app, "POST", "/api/papers/import?name=paper.pdf", None, Some(lr_core::synth::numbered_pdf(2, "P"))).await;
+    assert_eq!(st, StatusCode::OK);
+    let sha = v["paper"]["sha256"].as_str().unwrap().to_string();
+
+    // 1. Add an equation manually
+    let (st, v, _) = call(
+        &e.app,
+        "POST",
+        &format!("/api/papers/{sha}/equations"),
+        Some(json!({ "number": "1", "page": 2, "latex": "\\mathcal{L} = -\\sum_i y_i \\log p_i", "meaning": "交叉熵損失", "meaning_en": "Cross-entropy loss" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let eq_id = v["equation"]["id"].as_str().unwrap().to_string();
+    assert_eq!(eq_id, "eq:1");
+    assert_eq!(v["equation"]["label"], "(1)");
+    assert_eq!(v["equation"]["resolved_by"], "author");
+
+    // 2. Edit the equation
+    let (st, v, _) = call(
+        &e.app,
+        "PUT",
+        &format!("/api/papers/{sha}/equations/{eq_id}"),
+        Some(json!({ "meaning": "標準交叉熵損失", "note": "式 (1)" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["equation"]["meaning"], "標準交叉熵損失");
+    assert_eq!(v["equation"]["note"], "式 (1)");
+
+    // 3. Push equation to the global 對照表 (second push conflicts)
+    let (st, v, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/equations/{eq_id}/global"), Some(json!({})), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["entry"]["kind"], "equation");
+    let (st, _, _) = call(&e.app, "POST", &format!("/api/papers/{sha}/equations/{eq_id}/global"), Some(json!({})), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, glob, _) = call(&e.app, "GET", "/api/notation/global", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(glob["entries"].as_array().unwrap().iter().any(|x| x["kind"] == "equation" && x["meaning"] == "標準交叉熵損失"));
+
+    // 4. Delete the equation
+    let (st, _, _) = call(&e.app, "DELETE", &format!("/api/papers/{sha}/equations/{eq_id}"), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, syms, _) = call(&e.app, "GET", &format!("/api/papers/{sha}/symbols"), None, None).await;
+    assert!(syms["equations"].as_array().unwrap().is_empty());
+
+    // 5. Gemini (`agy:`) model choice is accepted by /api/models and exposed by /api/engines
+    let (st, v, _) = call(&e.app, "PUT", "/api/models", Some(json!({ "task": "lr-extract-equations", "model": "agy:gemini-4-neon" })), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let row = v["tasks"].as_array().unwrap().iter().find(|t| t["id"] == "lr-extract-equations").unwrap();
+    assert_eq!(row["choice"], "agy:gemini-4-neon");
+    let (st, eng, _) = call(&e.app, "GET", "/api/engines", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    for id in ["lr-translate", "lr-classify-terms", "lr-paragraph", "lr-notes", "lr-extract-equations", "equation-plot"] {
+        let task = eng["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap_or_else(|| panic!("missing task {id}"));
+        assert_eq!(task["agy"], true, "task {id} should allow Gemini (agy)");
+    }
+}

@@ -18,13 +18,15 @@
 [task.lr-translate]
 label = "翻譯"
 class = "tidy"
-default = "local:current"
-fallback = "claude:selected"
+agy = true
+default = "claude:selected"
+fallback = "local:current"
 offline = true
 
 [task.lr-classify-terms]
 label = "名詞分類"
 class = "tidy"
+agy = true
 needs = { context = 16000 }
 default = "claude:haiku"
 fallback = "local:current"
@@ -33,6 +35,7 @@ max_tokens = 8000
 [task.lr-paragraph]
 label = "段落分析"
 class = "tidy"
+agy = true
 needs = { context = 8000 }
 default = "claude:haiku"
 fallback = "local:current"
@@ -41,10 +44,21 @@ max_tokens = 1500
 [task.lr-notes]
 label = "筆記濃縮"
 class = "tidy"
+agy = true
 needs = { context = 8000 }
 default = "claude:haiku"
 fallback = "local:current"
 max_tokens = 1500
+
+[task.lr-extract-equations]
+label = "整理整篇方程式"
+class = "create"
+agy = true
+needs = { json = true, context = 32000 }
+default = "claude:sonnet"
+fallback = "local:current"
+offline = true
+max_tokens = 8000
 
 [task.lr-card]
 label = "知識卡摘要（上網查）"

@@ -435,15 +435,16 @@ mod tests {
         assert_eq!(first_candidates("pc-draft-skeleton-repair"), vec!["claude:sonnet".to_string(), "local:current".to_string()]);
     }
 
-    /// 補肉: Haiku first (class `create`; `ask` would put the local model first), then local.
+    /// 補肉: Haiku first (cloud first, local as fallback); an explicit `local` route puts local first.
     #[test]
     fn skeleton_fill_routes_claude_first() {
         assert_eq!(first_candidates("pc-draft-fill"), vec!["claude:haiku".to_string(), "local:current".to_string()]);
         let t = Llm::task_table(None).unwrap();
-        let mut spec = t.task.get("pc-draft-fill").unwrap().clone();
-        spec.class = Some(lore_llm::shared::TaskClass::Ask);
-        let other = lore_llm::router::plan("pc-draft-fill", &spec, None, &Default::default(), Some(&lore_llm::shared::EngineSettings::default())).candidates;
-        assert_eq!(other.first().map(String::as_str), Some("local:current"), "the proof bites: `ask` would have put local first");
+        let spec = t.task.get("pc-draft-fill").unwrap();
+        let mut local_only = lore_llm::shared::EngineSettings::default();
+        local_only.overrides.insert("pc-draft-fill".into(), lore_llm::shared::RouteMode::Local);
+        let other = lore_llm::router::plan("pc-draft-fill", spec, None, &Default::default(), Some(&local_only)).candidates;
+        assert_eq!(other.first().map(String::as_str), Some("local:current"), "an explicit local route puts local first");
     }
 
     #[test]

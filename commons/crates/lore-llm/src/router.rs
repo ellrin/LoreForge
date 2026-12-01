@@ -1291,7 +1291,7 @@ max_tokens = 9000
         });
         let r = Router::new(TaskTable::bundled(), f);
         assert_eq!(r.provider_for("sc-crop-modules").await.unwrap().provider.id(), "claude:claude-opus-5-5");
-        assert_eq!(r.provider_for("kb-summarize-card").await.unwrap().provider.id(), "llama-server:qwen3.5-9b-q8");
+        assert_eq!(r.provider_for("kb-summarize-card").await.unwrap().provider.id(), "claude:claude-haiku-5-5");
         r.set_online(false);
         let route = r.provider_for("sc-slide-content").await.unwrap();
         assert_eq!(route.provider.id(), "llama-server:gemma-4-12b-q8");

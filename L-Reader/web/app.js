@@ -55,7 +55,7 @@ const isKnown = (n) => n.state === "known" || (n.state === "new" && n.used);
 const nounState = (n) => (n.state === "new" ? (n.used ? "記得" : n.red ? "要學" : "沒卡") : NOUN_STATE[n.state] ?? n.state);
 const STATE_TIP = { learning: "學習中", stale: "學習中（久未複習）", none: "學習中（還沒有紀錄）", known: "記得" };
 const GRADE = { certain: ["✅", "確定"], defined: ["🟢", "有定義"], inferred: ["🟡", "推測"], conflict: ["🔴", "衝突"], unresolved: ["⚪", "查不到"] };
-const RESOLVER = { program: "規則", local: "地端", claude: "Claude", author: "作者" };
+const RESOLVER = { program: "規則", local: "地端", claude: "Claude", agy: "Gemini", author: "作者" };
 const GRADE_ORDER = { conflict: 0, inferred: 1, defined: 2, certain: 3, unresolved: 4 };
 const ROLE = { background: "背景", gap: "缺口", method: "方法", result: "結果", discussion: "討論", other: "其他" };
 const SECTION_KIND = { front: "標題與作者", abstract: "摘要", intro: "引言／相關研究", method: "方法", result: "結果", discussion: "討論", other: "其他" };
@@ -1578,9 +1578,15 @@ async function translate(text, context, box, info) {
 }
 
 // ── knowledge base ────────────────────────────────────────────────────────
-async function addCardDialog({ title, sha, page, context, hint, summary }) {
+async function addCardDialog({ title, sha, page, context, hint, summary, kind, latex }) {
   hidePop();
   const t = h("input", { value: title.length > 120 ? title.slice(0, 120) : title });
+  const lx = latex != null ? h("input", { value: latex, class: "mono", placeholder: "LaTeX" }) : null;
+  const lxPreview = lx ? h("div", { class: "tex-preview" }) : null;
+  if (lx && lxPreview) {
+    const paintLx = () => lxPreview.replaceChildren(lx.value.trim() ? tex(lx.value, true) : "");
+    lx.addEventListener("input", paintLx); paintLx();
+  }
   const sum = h("textarea", { placeholder: "用自己的話寫一兩句" }, summary ?? "");
   let state = "learning";
   const seg = h("div", { class: "seg", role: "group", "aria-label": "初始狀態" });
@@ -1598,8 +1604,10 @@ async function addCardDialog({ title, sha, page, context, hint, summary }) {
     draftBtn.disabled = false; draftBtn.replaceChildren(h("span", { "data-icon": "spark" }), "起草摘要"); paintIcons(draftBtn);
   } }, h("span", { "data-icon": "spark" }), "起草摘要");
   const r = await dialog((d, close) => h("form", { method: "dialog", onsubmit: (e) => { e.preventDefault(); close(true); } },
-    h("h3", {}, "加入知識庫"),
+    h("h3", {}, kind === "equation" ? "加入方程式知識卡" : "加入知識庫"),
     h("label", {}, "標題", t),
+    lx ? h("label", {}, "LaTeX", lx) : null,
+    lxPreview,
     hint ? h("div", { class: "quote-box" }, h("span", { class: "muted" }, "譯文："), hint) : null,
     h("label", {}, "摘要", sum),
     h("div", { style: "display:flex;flex-direction:column;gap:4px" }, h("span", { style: "font-size:12.5px;color:var(--muted)" }, "狀態"), seg),
@@ -1610,7 +1618,7 @@ async function addCardDialog({ title, sha, page, context, hint, summary }) {
       h("button", { class: "btn primary" }, "儲存"))));
   if (r !== true) return;
   try {
-    const out = await api("/api/kb/cards", { body: { sha, page, title: t.value, summary: sum.value, initial_state: state, context, web_sources: webSources } });
+    const out = await api("/api/kb/cards", { body: { sha, page, title: t.value, summary: sum.value, kind: kind || undefined, latex: lx ? lx.value : undefined, initial_state: state, context, web_sources: webSources } });
     toast(`已加入知識庫：${out.node.title}`);
     // The new card changes the noun list and the colouring of every page.
     refreshNouns();
@@ -1865,14 +1873,107 @@ function symbolsPane() {
         ...eqChips(e.equations ?? [], f)));
   }) : [h("p", { class: "empty" }, "沒有符合的符號")]);
   out.push(list);
-  if (f.equations?.length) {
-    out.push(h("h4", { class: "sym-sub" }, "式"));
-    out.push(h("div", { class: "sym-list eqs" }, f.equations.map((q) => h("div", { class: "eq-line" },
-      h("button", { type: "button", class: "eq-item", onclick: () => flashBox(q.page, q.bbox) },
-        h("span", { class: "eq-no" }, q.label ?? "無編號"), h("span", { class: "src" }, `p.${q.page}`), q.latex ? h("span", { class: "eq-tex" }, tex(q.latex)) : null),
-      q.latex ? h("button", { type: "button", class: "ico small eq-go", "aria-label": "動起來", title: "動起來", "data-icon": "spark", onclick: (e) => animateEquation(q.id, "", e.currentTarget) }) : null))));
+  const eqs = f.equations ?? [];
+  const eqBtn = h("button", { type: "button", class: "btn small", disabled: !!S.eqExtracting, onclick: extractEquations },
+    h("span", { "data-icon": "spark" }), S.eqExtracting ? "整理中…" : "模型整理方程式");
+  out.push(h("div", { class: "eq-head" },
+    h("h4", { class: "sym-sub" }, `方程式（${eqs.length}）`),
+    h("span", { style: "flex:1" }),
+    engineChip("lr-extract-equations"),
+    eqBtn,
+    h("button", { type: "button", class: "ico small", "aria-label": "新增方程式…", title: "新增方程式…", "data-icon": "plus", onclick: () => equationDialog(null) })));
+  if (eqs.length) {
+    out.push(h("div", { class: "sym-list eqs" }, eqs.map((q) => {
+      const hasBox = Array.isArray(q.bbox) && q.bbox.some((v) => v !== 0);
+      const jump = () => (hasBox ? flashBox(q.page, q.bbox) : scrollToPage(Math.max(0, (q.page || 1) - 1)));
+      const mean = q.meaning || q.meaning_en || "";
+      const by = q.resolved_by && q.resolved_by !== "program" ? h("span", { class: "sym-by" }, RESOLVER[q.resolved_by] ?? q.resolved_by) : null;
+      return h("div", { class: "eq-card" },
+        h("div", { class: "eq-line" },
+          h("button", { type: "button", class: "eq-item", onclick: jump },
+            h("span", { class: "eq-no" }, q.label ?? "無編號"), h("span", { class: "src" }, `p.${q.page}`), q.latex ? h("span", { class: "eq-tex" }, tex(q.latex)) : null),
+          h("span", { class: "eq-ops" },
+            q.latex ? h("button", { type: "button", class: "ico small eq-go", "aria-label": "動起來", title: "動起來", "data-icon": "spark", onclick: (e) => animateEquation(q.id, "", e.currentTarget) }) : null,
+            h("button", { type: "button", class: "ico small", "aria-label": "編輯方程式…", title: "編輯方程式…", "data-icon": "pen", onclick: () => equationDialog(q) }),
+            h("button", { type: "button", class: "ico small", "aria-label": "加入知識庫…", title: "存成方程式知識卡…", "data-icon": "cards", onclick: () => addEquationCard(q) }))),
+        mean || by || q.note ? h("div", { class: "eq-mean" }, mean ? mixed(mean) : null, q.meaning && q.meaning_en ? h("span", { class: "muted" }, " · ", q.meaning_en) : null, by, q.note ? h("span", { class: "sym-note" }, " · ", q.note) : null) : null);
+    })));
+  } else {
+    out.push(h("p", { class: "empty" }, "尚未偵測到方程式，可按「模型整理方程式」由 AI 掃描整篇整理，或點 ＋ 手動新增。"));
   }
   return out;
+}
+
+function addEquationCard(q) {
+  const ctx = (S.paras?.paragraphs ?? []).find((p) => (p.chips?.equations ?? []).includes(q.id))?.text ?? "";
+  const title = q.meaning || q.meaning_en || `${S.paper?.title ?? "論文"} ${q.label ?? "方程式"}`;
+  addCardDialog({ title, sha: S.sha, page: q.page || 1, context: ctx.slice(0, 600), summary: q.meaning || q.meaning_en || "", kind: "equation", latex: q.latex ?? "" });
+}
+
+async function extractEquations() {
+  if (!S.sha || S.eqExtracting) return;
+  S.eqExtracting = true;
+  renderSide("symbols");
+  try {
+    const r = await api(`/api/papers/${S.sha}/equations/extract`, { body: {} });
+    S.used["lr-extract-equations"] = r.engine;
+    setSymbols(r.symbols);
+    loadParagraphs(S.sha);
+    toast(`已整理 ${r.total} 條方程式（新增 ${r.added}、更新 ${r.updated}）· ${engineName(r.engine)}`);
+  } catch (e) {
+    if (e.data?.no_text) readPaper(S.sha);
+    else fail(e);
+  } finally {
+    S.eqExtracting = false;
+    renderSide("symbols");
+  }
+}
+
+async function equationDialog(q) {
+  const num = h("input", { value: q?.number ?? "", placeholder: "例：1、2a、3.1（可留空）", class: "mono" });
+  const pg = h("input", { type: "number", min: "1", value: String(q?.page ?? S.cur + 1), class: "mono" });
+  const latex = h("textarea", { class: "mono", placeholder: "例：\\mathcal{L} = -\\sum_i y_i \\log p_i", spellcheck: "false" }, q?.latex ?? "");
+  const preview = h("div", { class: "tex-preview" });
+  const paint = () => preview.replaceChildren(latex.value.trim() ? tex(latex.value, true) : "");
+  latex.addEventListener("input", paint); paint();
+  const zh = h("textarea", { placeholder: "這條方程式在做什麼（繁體中文）" }, q?.meaning ?? "");
+  const en = h("input", { value: q?.meaning_en ?? "", placeholder: "English name / description" });
+  const note = h("input", { value: q?.note ?? "", placeholder: "備註" });
+  const delBtn = q ? h("button", { type: "button", class: "btn danger", onclick: async () => {
+    try {
+      await api(`/api/papers/${S.sha}/equations/${encodeURIComponent(q.id)}`, { method: "DELETE" });
+      setSymbols(await api(`/api/papers/${S.sha}/symbols`));
+      toast("已刪除方程式");
+    } catch (x) { fail(x); }
+  } }, "刪除") : null;
+  const r = await dialog((d, close) => {
+    if (delBtn) {
+      const orig = delBtn.onclick;
+      delBtn.onclick = async () => { await orig(); close("deleted"); };
+    }
+    return h("form", { method: "dialog", onsubmit: (ev) => { ev.preventDefault(); close(true); } },
+      h("h3", {}, q ? "編輯方程式" : "新增方程式"),
+      h("div", { style: "display:grid;grid-template-columns:1fr 90px;gap:8px" },
+        h("label", {}, "編號", num),
+        h("label", {}, "頁碼", pg)),
+      h("label", {}, "LaTeX", latex), preview,
+      h("label", {}, "意思", zh),
+      h("label", {}, "英文名稱", en),
+      h("label", {}, "備註", note),
+      h("div", { class: "actions" },
+        delBtn,
+        h("span", { style: "flex:1" }),
+        h("button", { type: "button", class: "btn", onclick: () => close(null) }, "取消"),
+        h("button", { class: "btn primary" }, "儲存")));
+  });
+  if (r !== true) return;
+  const body = { number: num.value, page: Number(pg.value) || 1, latex: latex.value, meaning: zh.value, meaning_en: en.value, note: note.value };
+  try {
+    if (q) await api(`/api/papers/${S.sha}/equations/${encodeURIComponent(q.id)}`, { method: "PUT", body });
+    else await api(`/api/papers/${S.sha}/equations`, { body });
+    setSymbols(await api(`/api/papers/${S.sha}/symbols`));
+    toast("已儲存方程式");
+  } catch (x) { fail(x); }
 }
 
 /** 動起來: the equation's LaTeX, its symbols and the sentence around it → the shared equation editor (web/eqplot.js). */
@@ -2289,7 +2390,11 @@ function chipMenu(p, kind, id, ev) {
     { head: kind === "symbol" ? tex(label) : label },
     { icon: "eye", label: "看定義", run: () => showChipDef(kind, id, anchor) },
     { icon: "send", label: "交給 L-Echo", run: () => handToEcho(label, p) },
-    ...(kind === "equation" ? [{ icon: "spark", label: "動起來", run: () => animateEquation(id, p.text) }] : [{ icon: "cards", label: "加入知識庫…", run: () => addCardDialog({ title: kind === "symbol" ? "" : label, sha: S.sha, page: p.page, context: p.text.slice(0, 600) }) }]),
+    ...(kind === "equation" ? [
+      { icon: "spark", label: "動起來", run: () => animateEquation(id, p.text) },
+      { icon: "pen", label: "編輯方程式…", run: () => { const q = S.symbols?.equations.find((x) => x.id === id); if (q) equationDialog(q); } },
+      { icon: "cards", label: "加入方程式知識卡…", run: () => { const q = S.symbols?.equations.find((x) => x.id === id); if (q) addEquationCard(q); } },
+    ] : [{ icon: "cards", label: "加入知識庫…", run: () => addCardDialog({ title: kind === "symbol" ? "" : label, sha: S.sha, page: p.page, context: p.text.slice(0, 600) }) }]),
   ]);
 }
 
@@ -2428,24 +2533,57 @@ function fieldAsk() {
     h("button", { type: "button", class: "btn small ghost", onclick: () => { try { localStorage.setItem("lr.fieldSkipped", "1"); } catch {} S.fieldSkipped = true; renderSide(); } }, "略過"));
 }
 
-/** A feature's own engine (the kit's engine chip): 自動 · 雲 · 地, kept as the task's
- *  override in the shared engine settings (`PUT /api/engines` overrides). An older
- *  models.json choice (the former 模型 dialog) still wins until the chip is changed; it
- *  shows as 地 or 雲 (with the Claude model's name), and changing the chip clears it. */
+/** A feature's own model selector (`LoreShell.modelMenu`): 自動 / Claude / ANTIGRAVITY (Gemini) / 本機.
+ *  Stored in the shared engine settings (`PUT /api/engines` overrides) so Gemini (`agy:`), Claude,
+ *  and local models all work consistently across every app. Legacy `models.json` values are cleared
+ *  the moment a model is picked here. */
 function engineChip(task) {
-  const legacy = S.models?.tasks.find((x) => x.id === task)?.choice ?? "auto";
+  const legacy = () => S.models?.tasks.find((x) => x.id === task)?.choice ?? "auto";
+  const currentRef = () => {
+    const leg = legacy();
+    if (leg && leg !== "auto") {
+      if (leg.includes(":")) return leg;
+      if (["haiku", "sonnet", "opus"].includes(leg)) return `claude:${leg}`;
+      if (leg === "local") return "local:current";
+    }
+    const ov = LoreShell.engines.data?.overrides?.[task] ?? S.engines?.overrides?.[task] ?? "";
+    return ov && ov.includes(":") ? ov : "";
+  };
+  const taskMeta = () => (LoreShell.engines.data?.tasks ?? S.engines?.tasks ?? []).find((x) => x.id === task);
+  const t = taskMeta() ?? S.models?.tasks.find((x) => x.id === task);
+  const allowAgy = () => taskMeta()?.agy ?? true;
+  if (typeof LoreShell.modelMenu === "function") {
+    const chip = LoreShell.modelMenu({
+      task,
+      label: `${t?.label ?? "模型"}：模型`,
+      value: currentRef,
+      google: allowAgy,
+      kinds: () => (allowAgy() ? ["claude", "agy", "local"] : ["claude", "local"]),
+      onChange: async (ref) => {
+        const next = ref || "auto";
+        if (S.engines || LoreShell.engines.data) {
+          await LoreShell.engines.put({ overrides: { [task]: next } });
+          if (legacy() !== "auto") S.models = await api("/api/models", { method: "PUT", body: { task, model: "auto" } });
+        } else {
+          S.models = await api("/api/models", { method: "PUT", body: { task, model: next } });
+        }
+      },
+    });
+    if (S.used[task]) chip.actual?.(engineName(S.used[task]));
+    return chip;
+  }
   const d = S.engines;
-  const t = d?.tasks?.find((x) => x.id === task) ?? S.models?.tasks.find((x) => x.id === task);
-  const value = legacy !== "auto" ? (legacy === "local" ? "local" : "cloud") : d?.overrides?.[task] ?? "auto";
-  const used = ["haiku", "sonnet", "opus"].includes(legacy) ? MODEL_LABEL[legacy] : engineName(S.used[task] ?? d?.tasks?.find((x) => x.id === task)?.last);
+  const leg = legacy();
+  const value = leg !== "auto" ? (leg === "local" ? "local" : "cloud") : d?.overrides?.[task] ?? "auto";
+  const used = ["haiku", "sonnet", "opus"].includes(leg) ? MODEL_LABEL[leg] : engineName(S.used[task] ?? d?.tasks?.find((x) => x.id === task)?.last);
   return LoreShell.engineChip({ task, value, used, label: `${t?.label ?? "模型"}：模型`, onChange: async (v) => {
     if (!d) { S.models = await api("/api/models", { method: "PUT", body: { task, model: v } }); return; }
     await LoreShell.engines.put({ overrides: { [task]: v } });
-    if (legacy !== "auto") S.models = await api("/api/models", { method: "PUT", body: { task, model: "auto" } });
+    if (leg !== "auto") S.models = await api("/api/models", { method: "PUT", body: { task, model: "auto" } });
   } });
 }
-/** "claude:sonnet" → "sonnet", "local:qwen3.5-9b" → "qwen3.5-9b". */
-const engineName = (id) => (id ? String(id).replace(/^(claude|local)[:/-]/, "") : "");
+/** "claude:sonnet" → "sonnet", "local:qwen3.5-9b" → "qwen3.5-9b", "agy:gemini-4-neon" → "gemini-4-neon". */
+const engineName = (id) => (id ? String(id).replace(/^(claude|local|agy)[:/-]/, "") : "");
 
 // ── search: the ⌘F bar over the pages ─────────────────────────────────────
 let searchTimer;
@@ -2838,6 +2976,7 @@ async function print() {
 // 插入 copies the LaTeX; 新增 opens 新增符號; rows are not deleted here.
 let ntDlg = null, ntPanel = null, ntGlobal = new Set();
 const NT_FIELDS = { latex: "latex", meaning: "meaning", meaning_en: "meaning_en", note: "note" };
+const NT_EQ_FIELDS = { latex: "latex", meaning: "meaning", meaning_en: "meaning_en", gloss: "gloss", note: "note" };
 const texKey = (t) => String(t ?? "").replace(/\s+/g, "");
 
 function notationAssets() {
@@ -2854,7 +2993,7 @@ function notationView() {
   const f = S.symbols ?? {};
   const origin = (e) => (e.latex && ntGlobal.has(texKey(e.latex)) ? "global" : "document");
   const sym = (f.entries ?? []).map((e) => ({ ...e, kind: e.kind ?? "symbol", origin: origin(e) }));
-  const eqs = (f.equations ?? []).map((e) => ({ ...e, kind: "equation", origin: origin(e), readonly: true }));
+  const eqs = (f.equations ?? []).map((e) => ({ ...e, kind: "equation", origin: origin(e) }));
   return { version: 1, entries: [...sym, ...eqs] };
 }
 
@@ -2869,8 +3008,8 @@ function buildNotation() {
   close.onclick = () => ntDlg.close();
   ntPanel.actions = [{
     id: "global", label: "加入全域",
-    show: (e) => e.kind !== "equation" && !!e.latex && !ntGlobal.has(texKey(e.latex)),
-    run: (e) => addToGlobal(e.id),
+    show: (e) => !!e.latex && !ntGlobal.has(texKey(e.latex)),
+    run: (e) => addToGlobal(e),
   }];
   ntPanel.addEventListener("notation-insert", (e) => {
     const t = e.detail.entry?.latex ?? e.detail.text ?? "";
@@ -2880,14 +3019,45 @@ function buildNotation() {
     const { id, field, value } = e.detail;
     if (!id) return;
     const sym = S.symbols?.entries.find((x) => x.id === id);
-    if (!sym || !NT_FIELDS[field]) { toast(sym ? "這一欄在 L-Reader 不能改" : "式不能在這裡改", true); ntPanel.notation = notationView(); return; }
-    try {
-      await api(`/api/papers/${S.sha}/symbols/${encodeURIComponent(id)}`, { method: "PUT", body: { [NT_FIELDS[field]]: value ?? "" } });
-      setSymbols(await api(`/api/papers/${S.sha}/symbols`));
-    } catch (x) { fail(x); ntPanel.notation = notationView(); }
+    if (sym) {
+      if (!NT_FIELDS[field]) { toast("這一欄在 L-Reader 不能改", true); ntPanel.notation = notationView(); return; }
+      try {
+        await api(`/api/papers/${S.sha}/symbols/${encodeURIComponent(id)}`, { method: "PUT", body: { [NT_FIELDS[field]]: value ?? "" } });
+        setSymbols(await api(`/api/papers/${S.sha}/symbols`));
+      } catch (x) { fail(x); ntPanel.notation = notationView(); }
+      return;
+    }
+    const eq = S.symbols?.equations.find((x) => x.id === id);
+    if (eq) {
+      if (!NT_EQ_FIELDS[field]) { toast("這一欄在 L-Reader 不能改", true); ntPanel.notation = notationView(); return; }
+      try {
+        await api(`/api/papers/${S.sha}/equations/${encodeURIComponent(id)}`, { method: "PUT", body: { [NT_EQ_FIELDS[field]]: value ?? "" } });
+        setSymbols(await api(`/api/papers/${S.sha}/symbols`));
+      } catch (x) { fail(x); ntPanel.notation = notationView(); }
+      return;
+    }
+    ntPanel.notation = notationView();
   });
-  ntPanel.addEventListener("notation-add", () => { ntPanel.notation = notationView(); symbolDialog(null); });
-  ntPanel.addEventListener("notation-delete", () => { ntPanel.notation = notationView(); toast("符號表的列不能刪除", true); });
+  ntPanel.addEventListener("notation-add", (e) => {
+    const k = e.detail?.entry?.kind;
+    ntPanel.notation = notationView();
+    if (k === "equation") equationDialog(null);
+    else symbolDialog(null);
+  });
+  ntPanel.addEventListener("notation-delete", async (e) => {
+    const id = e.detail?.id;
+    const eq = S.symbols?.equations.find((x) => x.id === id);
+    if (eq) {
+      try {
+        await api(`/api/papers/${S.sha}/equations/${encodeURIComponent(id)}`, { method: "DELETE" });
+        setSymbols(await api(`/api/papers/${S.sha}/symbols`));
+        toast("已刪除方程式");
+      } catch (x) { fail(x); ntPanel.notation = notationView(); }
+      return;
+    }
+    ntPanel.notation = notationView();
+    toast("符號表的列不能刪除", true);
+  });
 }
 
 async function openNotation() {
@@ -2900,14 +3070,17 @@ async function openNotation() {
   if (!ntDlg.open) ntDlg.showModal();
 }
 
-async function addToGlobal(id) {
-  const e = S.symbols?.entries.find((x) => x.id === id);
-  if (!e) return;
+async function addToGlobal(entry) {
+  const isEq = entry?.kind === "equation";
+  const id = typeof entry === "string" ? entry : entry?.id;
+  const row = isEq ? S.symbols?.equations.find((x) => x.id === id) : S.symbols?.entries.find((x) => x.id === id);
+  if (!row) return;
+  const url = isEq ? `/api/papers/${S.sha}/equations/${encodeURIComponent(row.id)}/global` : `/api/papers/${S.sha}/symbols/${encodeURIComponent(row.id)}/global`;
   try {
-    await api(`/api/papers/${S.sha}/symbols/${encodeURIComponent(e.id)}/global`, { body: {} });
-    ntGlobal.add(texKey(e.latex));
+    await api(url, { body: {} });
+    ntGlobal.add(texKey(row.latex));
     ntPanel.notation = notationView();
-    toast(`已加入全域：${e.latex}`);
+    toast(`已加入全域：${row.label ?? row.latex}`);
   } catch (x) { fail(x); }
 }
 

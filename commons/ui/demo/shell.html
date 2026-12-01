@@ -80,8 +80,8 @@
       models: [{ id: "haiku", label: "Haiku", vision: true }, { id: "sonnet", label: "Sonnet", vision: true }, { id: "opus", label: "Opus", vision: true }] },
     classes: [
       { id: "create", label: "創作與審稿", route: "auto", auto: ["claude", "local"] },
-      { id: "tidy", label: "整理與格式", route: "auto", auto: ["local", "claude"] },
-      { id: "ask", label: "問答", route: "auto", auto: ["local", "claude"] },
+      { id: "tidy", label: "整理與格式", route: "auto", auto: ["claude", "local"] },
+      { id: "ask", label: "問答", route: "auto", auto: ["claude", "local"] },
     ],
     overrides: {},
     tasks: [{ id: "sc-flow-ai", label: "流程圖資料流", class: "create", last: "claude:sonnet" }],

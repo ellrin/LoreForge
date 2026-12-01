@@ -50,6 +50,10 @@ notation-panel .np-chip[aria-pressed=true]{border-color:var(--np-accent);color:v
 notation-panel .np-search{flex:1;min-width:120px;border:1px solid var(--np-line);border-radius:6px;padding:4px 8px;background:var(--np-bg);color:var(--np-fg);font:inherit}
 notation-panel .np-btn{border:1px solid var(--np-line);background:var(--np-bg);color:var(--np-fg);border-radius:6px;padding:3px 9px;cursor:pointer;font:inherit;white-space:nowrap}
 notation-panel .np-btn:hover{border-color:var(--np-accent)}
+notation-panel .np-add-group{display:inline-flex;align-items:stretch}
+notation-panel .np-add-kind{border:1px solid var(--np-line);border-right:0;border-radius:6px 0 0 6px;background:var(--np-bg);color:var(--np-fg);padding:3px 6px;font:inherit;cursor:pointer}
+notation-panel .np-add-group .np-btn.primary{border-radius:0 6px 6px 0}
+notation-panel td select{font:inherit;padding:1px 4px;border:1px solid var(--np-accent);border-radius:4px;background:var(--np-bg);color:var(--np-fg)}
 notation-panel .np-btn.primary{width:auto;display:inline-block;padding:3px 9px;border:1px solid var(--np-accent);border-radius:6px;font-weight:400;background:var(--np-accent);color:var(--np-ink)}
 notation-panel .np-btn.quiet{border-color:transparent;color:var(--np-mute);padding:3px 6px}
 notation-panel .np-btn.quiet:hover{color:var(--np-fg);border-color:var(--np-line)}
@@ -294,6 +298,7 @@ notation-panel[data-narrow] .np-txt{max-width:none;display:inline}
       this._report = null;
       this._mode = "macro";
       this._kind = "all";
+      this._addKind = "symbol";
       this._query = "";
       this._sort = { key: "kind", dir: "asc" };
       this._tab = "table";
@@ -500,7 +505,7 @@ notation-panel[data-narrow] .np-txt{max-width:none;display:inline}
       }
       const q = el("input", "np-search");
       q.type = "search";
-      q.placeholder = "搜尋符號、意義、巨集…";
+      q.placeholder = "搜尋符號、方程式、意義、巨集…";
       q.value = this._query;
       q.oninput = () => { this._query = q.value; this._renderRows(); };
       const seg = el("span", "np-seg");
@@ -511,9 +516,25 @@ notation-panel[data-narrow] .np-txt{max-width:none;display:inline}
         b.onclick = () => { this.mode = m; this.setAttribute("mode", m); };
         seg.append(b);
       }
-      const add = el("button", "np-btn primary", "新增");
-      add.onclick = () => this._add();
-      if (this.readOnly) bar.append(q, seg); else bar.append(q, seg, add);
+      if (this.readOnly) {
+        bar.append(q, seg);
+      } else {
+        const addGroup = el("span", "np-add-group");
+        const ks = el("select", "np-add-kind");
+        ks.setAttribute("aria-label", "新增種類");
+        const order = ["symbol", "equation", "operator", "abbrev", "term", "figure", "table"];
+        const currentKind = this._kind !== "all" ? this._kind : this._addKind;
+        for (const k of order) {
+          const opt = new Option(KIND[k], k);
+          opt.selected = k === currentKind;
+          ks.append(opt);
+        }
+        ks.onchange = () => { this._addKind = ks.value; };
+        const add = el("button", "np-btn primary", "新增");
+        add.onclick = () => this._add({ kind: ks.value });
+        addGroup.append(ks, add);
+        bar.append(q, seg, addGroup);
+      }
       this._renderRows();
     }
 
@@ -611,6 +632,33 @@ notation-panel[data-narrow] .np-txt{max-width:none;display:inline}
       const kind = cell("kind", "np-kind");
       kind.append(KIND[kindNow] ?? kindNow);
       if (this._origin[e.id] === "global") kind.append(el("span", "np-origin", "全域"));
+      if (!this.readOnly && !e.readonly) {
+        kind.title = "雙擊切換種類";
+        kind.ondblclick = (ev) => {
+          ev.stopPropagation();
+          if (kind.querySelector("select")) return;
+          const sel = el("select");
+          sel.setAttribute("aria-label", "種類");
+          for (const k of KINDS) {
+            const opt = new Option(KIND[k], k);
+            opt.selected = k === kindNow;
+            sel.append(opt);
+          }
+          kind.textContent = "";
+          kind.append(sel);
+          sel.focus();
+          let done = false;
+          const finish = (save) => {
+            if (done) return;
+            done = true;
+            if (save && sel.value !== kindNow) this.setField(e.id, "kind", sel.value);
+            else this._renderRows();
+          };
+          sel.onchange = () => finish(true);
+          sel.onblur = () => finish(false);
+          sel.onkeydown = (kev) => { if (kev.key === "Escape") finish(false); };
+        };
+      }
       const badMacro = macroName(e) ? this.macroProblem(e.id) : null;
       if (issues.length || badMacro) {
         const worst = badMacro || issues.some((i) => i.severity === "error") ? "error" : issues.some((i) => i.severity === "warning") ? "warning" : "info";

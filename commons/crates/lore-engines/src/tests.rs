@@ -59,8 +59,8 @@ async fn get_follows_the_contract() {
         v["classes"],
         json!([
             { "id": "create", "label": "創作與審稿", "route": "auto", "auto": ["claude", "local"] },
-            { "id": "tidy", "label": "整理與格式", "route": "auto", "auto": ["local", "claude"] },
-            { "id": "ask", "label": "問答", "route": "auto", "auto": ["local", "claude"] },
+            { "id": "tidy", "label": "整理與格式", "route": "auto", "auto": ["claude", "local"] },
+            { "id": "ask", "label": "問答", "route": "auto", "auto": ["claude", "local"] },
         ])
     );
     let turn = v["tasks"].as_array().unwrap().iter().find(|t| t["id"] == "pc-draft-turn").unwrap();

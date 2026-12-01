@@ -298,9 +298,14 @@ select { height: 30px; }
 .pg-chip:hover { border-color: var(--accent-text); }
 .pg-chip.eq { font-family: var(--sans); }
 .sym-sub { margin: 6px 0 0; font: 600 12px var(--mono); color: var(--muted); }
+.eq-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.eq-head .sym-sub { margin: 0; }
+.eq-card { display: flex; flex-direction: column; gap: 3px; }
 .eq-item { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 8px; align-items: center; text-align: left; background: var(--surface); border: 1px solid transparent; border-radius: var(--r); padding: 5px 8px; color: var(--text); }
 .eq-item:hover { border-color: var(--line-strong); }
 .eq-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.eq-ops { display: inline-flex; align-items: center; gap: 2px; }
+.eq-mean { font-size: 12px; color: var(--muted); padding: 0 6px; line-height: 1.45; overflow-wrap: anywhere; }
 .eq-go { color: var(--accent-text); }
 .eq-no { font: 600 12px var(--mono); color: var(--accent-text); white-space: nowrap; }
 .eq-tex { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; font-size: 12px; }

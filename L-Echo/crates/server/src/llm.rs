@@ -185,12 +185,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_task_is_ask_local_then_claude() {
+    fn chat_task_is_ask_cloud_then_local() {
         let t = Llm::task_table(None).unwrap();
         let chat = &t.task[TASK_CHAT];
-        assert_eq!(chat.default, "local:current");
-        assert_eq!(chat.fallback.as_deref(), Some("claude:selected"));
+        assert_eq!(chat.default, "claude:selected");
+        assert_eq!(chat.fallback.as_deref(), Some("local:current"));
         assert_eq!(chat.class, Some(lore_llm::TaskClass::Ask));
+        assert!(chat.agy);
     }
 
     #[test]

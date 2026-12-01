@@ -24,7 +24,7 @@ use lore_llm::LlmRequest;
 use lr_core::nouns::{self, Filters};
 use lr_core::paragraphs::{self, Analysis, Paragraph};
 use lr_core::myvocab::{self, MyVocab};
-use lr_core::symbols::{self, Evidence, Glyphs, SymbolEntry, SymbolFile};
+use lr_core::symbols::{self, EquationEntry, Evidence, Glyphs, SymbolEntry, SymbolFile};
 use lr_core::text::PaperText;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -619,7 +619,7 @@ fn apply_patch(e: &mut SymbolEntry, p: SymbolPatch) -> Result<(), ApiError> {
     }
     let by = p.by.clone().unwrap_or_else(|| "author".into());
     if !symbols::RESOLVERS.contains(&by.as_str()) || by == "program" {
-        return Err(bad("by 只能是 author、claude 或 local"));
+        return Err(bad("by 只能是 author、claude、agy 或 local"));
     }
     let clean = |x: String| Some(x.trim().to_string()).filter(|x| !x.is_empty());
     if let Some(l) = p.latex {
@@ -722,6 +722,389 @@ pub async fn symbol_to_global(State(s): State<Shared>, Path((sha, id)): Path<(St
     glob.entries.push(row.clone());
     glob.save(&path).map_err(|x| ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": x })))?;
     Ok(Json(json!({ "entry": row })))
+}
+
+// ── equations: CRUD, 加入全域, and full-paper LLM extraction ──────────────────
+
+#[derive(Deserialize, Default)]
+pub struct EquationPatch {
+    pub latex: Option<String>,
+    pub number: Option<String>,
+    pub label: Option<String>,
+    pub meaning: Option<String>,
+    pub meaning_en: Option<String>,
+    pub gloss: Option<String>,
+    pub note: Option<String>,
+    pub page: Option<u32>,
+}
+
+fn clean_opt(s: Option<String>) -> Option<String> {
+    s.map(|x| x.trim().to_string()).filter(|x| !x.is_empty())
+}
+
+fn normalize_eq_number(raw: Option<String>) -> Option<String> {
+    let s = clean_opt(raw)?;
+    let stripped = s.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']')).trim().to_string();
+    (!stripped.is_empty()).then_some(stripped)
+}
+
+fn engine_resolver(engine: &str) -> &'static str {
+    if engine.starts_with("agy:") {
+        "agy"
+    } else if engine.starts_with("claude") {
+        "claude"
+    } else {
+        "local"
+    }
+}
+
+fn link_equation_symbols(f: &mut SymbolFile, eq_id: &str, latex: Option<&str>, extra_uses: &[String]) {
+    let mut matched: Vec<String> = vec![];
+    let mut canon_keys: BTreeSet<String> = BTreeSet::new();
+    if let Some(l) = latex {
+        let (syms, _) = symbols::run_symbols(l);
+        for (k, _) in syms {
+            canon_keys.insert(k);
+        }
+    }
+    for u in extra_uses {
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            canon_keys.insert(lore_notation::math::canonical(trimmed));
+        }
+    }
+    for sym in &mut f.entries {
+        let hit = sym.entry.latex.as_deref().is_some_and(|l| canon_keys.contains(&lore_notation::math::canonical(l)))
+            || extra_uses.iter().any(|u| u.trim() == sym.entry.id);
+        if hit {
+            matched.push(sym.entry.id.clone());
+            if !sym.equations.iter().any(|q| q == eq_id) {
+                sym.equations.push(eq_id.to_string());
+            }
+        }
+    }
+    if let Some(eq) = f.equations.iter_mut().find(|q| q.entry.id == eq_id) {
+        for id in matched {
+            if !eq.entry.uses.contains(&id) {
+                eq.entry.uses.push(id);
+            }
+        }
+    }
+}
+
+fn apply_eq_patch(eq: &mut EquationEntry, p: EquationPatch) {
+    if let Some(l) = p.latex {
+        eq.entry.latex = clean_opt(Some(l));
+    }
+    if p.number.is_some() || p.label.is_some() {
+        let num = normalize_eq_number(p.number.or(p.label.clone()));
+        eq.number = num.clone();
+        eq.entry.label = match num {
+            Some(n) => Some(format!("({n})")),
+            None => clean_opt(p.label),
+        };
+    }
+    if let Some(m) = p.meaning {
+        eq.entry.meaning = clean_opt(Some(m));
+    }
+    if let Some(m) = p.meaning_en {
+        eq.entry.meaning_en = clean_opt(Some(m));
+    }
+    if let Some(g) = p.gloss {
+        eq.entry.gloss = clean_opt(Some(g));
+    }
+    if let Some(n) = p.note {
+        eq.note = clean_opt(Some(n));
+    }
+    if let Some(pg) = p.page.filter(|&pg| pg > 0) {
+        eq.page = pg;
+    }
+    eq.resolved_by = "author".into();
+}
+
+/// The author adds an equation manually.
+pub async fn equation_add(State(s): State<Shared>, Path(sha): Path<String>, Json(p): Json<EquationPatch>) -> Result<(StatusCode, Json<Value>), ApiError> {
+    sha_ok(&sha)?;
+    let latex = clean_opt(p.latex.clone()).ok_or_else(|| bad("需要方程式的 LaTeX"))?;
+    let number = normalize_eq_number(p.number.clone().or_else(|| p.label.clone()));
+    let loc = number.as_deref().and_then(|n| s.texts.lock().unwrap().get(&sha).and_then(|t| symbols::locate_equation_number(t, n, p.page)));
+    let (page, bbox, st, en) = match loc {
+        Some((pg, b, a, z)) => (p.page.filter(|&x| x > 0).unwrap_or(pg), b, a, z),
+        None => (p.page.unwrap_or(1).max(1), [0.0; 4], 0, 0),
+    };
+    let _g = s.write.lock().unwrap();
+    let mut f: SymbolFile = s.papers.load(&sha, "symbols.json")?.unwrap_or_else(|| SymbolFile { schema: symbols::SYMBOLS_SCHEMA.into(), sha256: sha.clone(), ..Default::default() });
+    let base_id = match &number {
+        Some(n) => format!("eq:{n}"),
+        None => format!("eq:a-{}", f.equations.len() + 1),
+    };
+    let mut id = base_id.clone();
+    let mut k = 2;
+    while f.equations.iter().any(|q| q.entry.id == id) {
+        id = format!("{base_id}-{k}");
+        k += 1;
+    }
+    let mut entry = lore_notation::Entry::new(&id, lore_notation::Kind::Equation);
+    entry.latex = Some(latex.clone());
+    entry.label = number.as_ref().map(|n| format!("({n})")).or_else(|| clean_opt(p.label.clone()));
+    let mut eq = EquationEntry { entry, scope: sha.clone(), page, number, bbox, s: st, e: en, resolved_by: "author".into(), note: None };
+    apply_eq_patch(&mut eq, EquationPatch { latex: None, number: None, label: None, page: None, ..p });
+    f.equations.push(eq.clone());
+    link_equation_symbols(&mut f, &id, Some(&latex), &[]);
+    f.equations.sort_by(|a, b| a.page.cmp(&b.page).then_with(|| symbols::eq_sort_key(a.number.as_deref()).cmp(&symbols::eq_sort_key(b.number.as_deref()))).then_with(|| a.s.cmp(&b.s)));
+    s.papers.save(&sha, "symbols.json", &f)?;
+    let saved = f.equations.into_iter().find(|q| q.entry.id == id).unwrap_or(eq);
+    Ok((StatusCode::CREATED, Json(json!({ "equation": saved }))))
+}
+
+/// The author edits an equation's LaTeX, number/label, meaning, gloss or note.
+pub async fn equation_put(State(s): State<Shared>, Path((sha, id)): Path<(String, String)>, Json(p): Json<EquationPatch>) -> R {
+    sha_ok(&sha)?;
+    let _g = s.write.lock().unwrap();
+    let mut f: SymbolFile = s.papers.load(&sha, "symbols.json")?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({ "error": "這篇論文還沒有符號表" })))?;
+    let eq = f.equations.iter_mut().find(|q| q.entry.id == id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({ "error": format!("沒有方程式 {id}") })))?;
+    apply_eq_patch(eq, p);
+    let latex = eq.entry.latex.clone();
+    let out = eq.clone();
+    link_equation_symbols(&mut f, &id, latex.as_deref(), &[]);
+    s.papers.save(&sha, "symbols.json", &f)?;
+    Ok(Json(json!({ "equation": out })))
+}
+
+/// Delete an equation row from this paper's symbol/equation table.
+pub async fn equation_delete(State(s): State<Shared>, Path((sha, id)): Path<(String, String)>) -> R {
+    sha_ok(&sha)?;
+    let _g = s.write.lock().unwrap();
+    let mut f: SymbolFile = s.papers.load(&sha, "symbols.json")?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({ "error": "這篇論文還沒有符號表" })))?;
+    let before = f.equations.len();
+    f.equations.retain(|q| q.entry.id != id);
+    if f.equations.len() == before {
+        return Err(ApiError(StatusCode::NOT_FOUND, json!({ "error": format!("沒有方程式 {id}") })));
+    }
+    for sym in &mut f.entries {
+        sym.equations.retain(|q| q != &id);
+    }
+    s.papers.save(&sha, "symbols.json", &f)?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+/// 加入全域: copy an equation of this paper into the global 對照表 (`private/shared/notation.json`).
+pub async fn equation_to_global(State(s): State<Shared>, Path((sha, id)): Path<(String, String)>) -> R {
+    sha_ok(&sha)?;
+    let _g = s.write.lock().unwrap();
+    let f: SymbolFile = s.papers.load(&sha, "symbols.json")?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({ "error": "這篇論文還沒有符號表" })))?;
+    let q = f.equations.iter().find(|q| q.entry.id == id).ok_or_else(|| ApiError(StatusCode::NOT_FOUND, json!({ "error": format!("沒有方程式 {id}") })))?;
+    let latex = q.entry.latex.clone().filter(|l| !l.trim().is_empty()).ok_or_else(|| bad("這條方程式沒有 LaTeX"))?;
+    let path = global_file(&s);
+    let mut glob = lore_notation::Notation::load(&path).map_err(bad)?;
+    if let Some(have) = glob.find_latex(&latex) {
+        return Err(ApiError(StatusCode::CONFLICT, json!({ "error": format!("全域對照表已經有這條方程式"), "id": have.id })));
+    }
+    let gid = glob.free_id(&q.entry.id);
+    let mut row = global_entry(&q.entry, &gid);
+    row.kind = Some(lore_notation::Kind::Equation);
+    glob.entries.push(row.clone());
+    glob.save(&path).map_err(|x| ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": x })))?;
+    Ok(Json(json!({ "entry": row })))
+}
+
+#[derive(Deserialize, Default)]
+pub struct ExtractEquationsBody {
+    /// Optional per-call model ref (e.g. `agy:<id>`, `claude:<id>`, `local:<id>`).
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+const EXTRACT_EQ_SYSTEM: &str = "你是學術論文數學公式整理助手。請從整篇論文文字（每頁標有 [Page N]）中找出所有展示方程式（display equations），尤其是右方帶有編號 (1)、(2)、(3)... 或 [1]、[2]... 的重要算式與損失函數。\
+只回傳嚴格 JSON，格式為 {\"equations\":[{\"number\":\"1\",\"page\":3,\"latex\":\"...\",\"meaning\":\"繁體中文簡短說明（10-30字）\",\"meaning_en\":\"short English name\",\"uses\":[\"\\\\lambda\",\"x\"]}]}。\
+規則：\
+1. latex 必須是合法、可直接用 KaTeX 渲染的標準 LaTeX（不要包 $ 或 $$，不要包含編號本身 (1)）；PDF 文字層若因斷行或怪字型破碎，請依上下文還原正確的 LaTeX。\
+2. number 填純編號字串（如 \"1\"、\"2a\"、\"3.1\"），無編號則填 null。\
+3. page 填方程式所在的 1-based 頁碼。\
+4. meaning 用台灣繁體中文精準說明這條方程式在做什麼；uses 列出式子裡主要變數的 LaTeX。\
+5. 依照頁碼與編號順序輸出，不要漏掉主要公式，也不要把正文裡的純行內變數當成展示方程式。";
+
+fn equations_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["equations"],
+        "properties": {
+            "equations": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["page", "latex", "meaning"],
+                    "properties": {
+                        "number": { "type": ["string", "null"] },
+                        "page": { "type": "integer", "minimum": 1 },
+                        "latex": { "type": "string" },
+                        "meaning": { "type": "string" },
+                        "meaning_en": { "type": ["string", "null"] },
+                        "uses": { "type": "array", "items": { "type": "string" } }
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Build the full-paper text payload for `lr-extract-equations`, keeping within ~80k chars.
+fn build_equation_prompt(title: &str, text: &PaperText, syms: &SymbolFile) -> String {
+    let mut out = format!("論文標題：{title}\n\n");
+    if !syms.entries.is_empty() {
+        out.push_str("【已偵測符號（供對齊記號用）】\n");
+        for e in syms.entries.iter().take(60) {
+            if let Some(l) = &e.entry.latex {
+                let m = e.entry.meaning.as_deref().or(e.entry.meaning_en.as_deref()).unwrap_or("");
+                if m.is_empty() {
+                    out.push_str(&format!("- {l}\n"));
+                } else {
+                    out.push_str(&format!("- {l}: {m}\n"));
+                }
+            }
+        }
+        out.push('\n');
+    }
+    if !syms.equations.is_empty() {
+        out.push_str("【規則初抓候選方程式（可能不完整或有雜訊，僅供參考）】\n");
+        for q in &syms.equations {
+            let num = q.number.as_deref().unwrap_or("無編號");
+            let tex = q.entry.latex.as_deref().unwrap_or("");
+            out.push_str(&format!("- p.{} ({num}): {tex}\n", q.page));
+        }
+        out.push('\n');
+    }
+    out.push_str("【論文全文（依頁碼）】\n");
+    const BUDGET: usize = 80_000;
+    let mut used = out.len();
+    for p in &text.pages {
+        let header = format!("\n[Page {}]\n", p.page);
+        let body = p.text.trim();
+        if body.is_empty() {
+            continue;
+        }
+        if used + header.len() + body.len() > BUDGET {
+            let remain = BUDGET.saturating_sub(used + header.len() + 64);
+            if remain > 200 {
+                let cut: String = body.chars().take(remain).collect();
+                out.push_str(&header);
+                out.push_str(&cut);
+                out.push_str("\n…（後續頁數已截斷）\n");
+            }
+            break;
+        }
+        out.push_str(&header);
+        out.push_str(body);
+        out.push('\n');
+        used = out.len();
+    }
+    out
+}
+
+/// `POST /api/papers/{sha}/equations/extract`: ask the model (cloud first, supports Gemini `agy:`
+/// and Claude, local fallback) to extract every display equation of the opened paper, attach PDF
+/// locations by equation number, and merge into `symbols.json` without overwriting author edits.
+pub async fn equations_extract(State(s): State<Shared>, Path(sha): Path<String>, body: Option<Json<ExtractEquationsBody>>) -> R {
+    sha_ok(&sha)?;
+    let text = text_of(&s, &sha)?;
+    let title = s.papers.meta(&sha)?.map(|m| m.title).unwrap_or_default();
+    let existing: SymbolFile = s.papers.load(&sha, "symbols.json")?.unwrap_or_else(|| SymbolFile { schema: symbols::SYMBOLS_SCHEMA.into(), sha256: sha.clone(), ..Default::default() });
+    let prompt = build_equation_prompt(&title, &text, &existing);
+    let choice = body.and_then(|b| clean_opt(b.0.model)).or_else(|| model_choice(&s.workspace, "lr-extract-equations"));
+    let mut req = LlmRequest::prompt(EXTRACT_EQ_SYSTEM, prompt);
+    req.json_schema = Some(equations_schema());
+    let (val, engine) = s.llm.complete_json_on("lr-extract-equations", choice.as_deref(), req).await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.0))?;
+    let items = val.get("equations").and_then(Value::as_array).ok_or_else(|| bad("模型回傳格式缺少 equations 陣列"))?;
+    let resolver = engine_resolver(&engine).to_string();
+    let max_page = text.pages.iter().map(|p| p.page).max().unwrap_or(1);
+
+    let (added, updated, saved_file) = {
+        let _g = s.write.lock().unwrap();
+        let mut f: SymbolFile = s.papers.load(&sha, "symbols.json")?.unwrap_or_else(|| SymbolFile { schema: symbols::SYMBOLS_SCHEMA.into(), sha256: sha.clone(), ..Default::default() });
+        let mut added = 0usize;
+        let mut updated = 0usize;
+        for raw in items {
+            let Some(latex) = raw.get("latex").and_then(Value::as_str).map(|x| x.trim().trim_matches('$').trim().to_string()).filter(|x| !x.is_empty()) else {
+                continue;
+            };
+            let number = normalize_eq_number(raw.get("number").and_then(Value::as_str).map(String::from));
+            let page_hint = raw.get("page").and_then(Value::as_u64).map(|n| (n as u32).clamp(1, max_page));
+            let meaning = clean_opt(raw.get("meaning").and_then(Value::as_str).map(String::from));
+            let meaning_en = clean_opt(raw.get("meaning_en").and_then(Value::as_str).map(String::from));
+            let uses_raw: Vec<String> = raw.get("uses").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+
+            let canon_new = lore_notation::math::canonical(&latex);
+            let existing_idx = f.equations.iter().position(|q| {
+                (number.is_some() && q.number == number)
+                    || q.entry.latex.as_deref().is_some_and(|l| lore_notation::math::canonical(l) == canon_new)
+            });
+
+            let eq_id = if let Some(idx) = existing_idx {
+                let q = &mut f.equations[idx];
+                let id = q.entry.id.clone();
+                if q.resolved_by != "author" {
+                    q.entry.latex = Some(latex.clone());
+                    if number.is_some() {
+                        q.number = number.clone();
+                        q.entry.label = number.as_ref().map(|n| format!("({n})"));
+                    }
+                    if meaning.is_some() {
+                        q.entry.meaning = meaning;
+                    }
+                    if meaning_en.is_some() {
+                        q.entry.meaning_en = meaning_en;
+                    }
+                    if !q.bbox.iter().any(|&x| x != 0.0)
+                        && let Some((pg, b, st, en)) = number.as_deref().and_then(|n| symbols::locate_equation_number(&text, n, page_hint))
+                    {
+                        q.page = pg;
+                        q.bbox = b;
+                        q.s = st;
+                        q.e = en;
+                    }
+                    q.resolved_by = resolver.clone();
+                    updated += 1;
+                }
+                id
+            } else {
+                let loc = number.as_deref().and_then(|n| symbols::locate_equation_number(&text, n, page_hint));
+                let (page, bbox, st, en) = match loc {
+                    Some((pg, b, a, z)) => (pg, b, a, z),
+                    None => (page_hint.unwrap_or(1), [0.0; 4], 0, 0),
+                };
+                let base_id = match &number {
+                    Some(n) => format!("eq:{n}"),
+                    None => format!("eq:p{page}-{}", f.equations.iter().filter(|q| q.page == page).count() + 1),
+                };
+                let mut id = base_id.clone();
+                let mut k = 2;
+                while f.equations.iter().any(|q| q.entry.id == id) {
+                    id = format!("{base_id}-{k}");
+                    k += 1;
+                }
+                let mut entry = lore_notation::Entry::new(&id, lore_notation::Kind::Equation);
+                entry.latex = Some(latex.clone());
+                entry.label = number.as_ref().map(|n| format!("({n})"));
+                entry.meaning = meaning;
+                entry.meaning_en = meaning_en;
+                f.equations.push(EquationEntry { entry, scope: sha.clone(), page, number, bbox, s: st, e: en, resolved_by: resolver.clone(), note: None });
+                added += 1;
+                id
+            };
+            link_equation_symbols(&mut f, &eq_id, Some(&latex), &uses_raw);
+        }
+        f.equations.sort_by(|a, b| a.page.cmp(&b.page).then_with(|| symbols::eq_sort_key(a.number.as_deref()).cmp(&symbols::eq_sort_key(b.number.as_deref()))).then_with(|| a.s.cmp(&b.s)));
+        s.papers.save(&sha, "symbols.json", &f)?;
+        (added, updated, f)
+    };
+    let _ = build_paragraphs(&s, &sha).await;
+    Ok(Json(json!({
+        "added": added,
+        "updated": updated,
+        "total": saved_file.equations.len(),
+        "engine": engine,
+        "symbols": saved_file,
+    })))
 }
 
 const GLYPHS_TEMPLATE: &str = "# 只寫要覆蓋的條目。例：\n# [glyphs]\n# \"ε\" = \"\\\\epsilon\"\n# [fonts]\n# math = [\"MyMathFont\"]\n";
@@ -1077,12 +1460,11 @@ pub async fn models_put(State(s): State<Shared>, Json(b): Json<ModelBody>) -> R 
     if !llm::MENU_TASKS.contains(&b.task.as_str()) {
         return Err(bad("沒有這個任務"));
     }
-    if !llm::CHOICES.contains(&b.model.as_str()) {
-        return Err(bad("模型只能是 auto、local、cloud、haiku、sonnet 或 opus"));
-    }
+    let norm = if b.model.trim().is_empty() { "auto".to_string() } else { b.model.trim().to_string() };
+    llm::model_ref(Some(&norm)).map_err(bad)?;
     let _g = s.write.lock().unwrap();
     let mut m = load_models(&s.workspace);
-    m.insert(b.task.clone(), b.model.clone());
+    m.insert(b.task.clone(), norm);
     let v = json!({ "schema": "lorereader.models/1", "choices": m });
     let mut bytes = serde_json::to_vec_pretty(&v).unwrap_or_default();
     bytes.push(b'\n');

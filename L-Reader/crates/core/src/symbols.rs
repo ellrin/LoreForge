@@ -1098,9 +1098,75 @@ fn join_letters(items: Vec<Item>, body: f32) -> Vec<Item> {
 
 fn eq_number(t: &str) -> Option<String> {
     let t = t.trim();
-    let inner = t.strip_prefix('(')?.strip_suffix(')')?.trim();
-    let ok = !inner.is_empty() && inner.len() <= 6 && inner.chars().next().is_some_and(|c| c.is_ascii_digit()) && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let inner = t.strip_prefix('(').and_then(|s| s.strip_suffix(')')).or_else(|| t.strip_prefix('[').and_then(|s| s.strip_suffix(']')))?.trim();
+    let ok = !inner.is_empty()
+        && inner.len() <= 8
+        && inner.chars().any(|c| c.is_ascii_digit())
+        && inner.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    // exclude 4-digit standalone years like (2024)
+    if inner.len() == 4 && inner.chars().all(|c| c.is_ascii_digit()) && (inner.starts_with("19") || inner.starts_with("20")) {
+        return None;
+    }
     ok.then(|| inner.to_string())
+}
+
+/// Trailing equation number on a line: one item `(1)` / `[1]` or up to three adjacent
+/// items split by PDF text extraction (`(`, `1`, `)`). Returns `(number, count_of_items)`.
+fn trailing_eq_number(items: &[Item], line: &[usize], body: f32) -> Option<(String, usize)> {
+    let max_k = line.len().min(3);
+    for k in 1..=max_k {
+        let tail = &line[line.len() - k..];
+        if k > 1 {
+            let close = tail.windows(2).all(|w| (items[w[1]].x - (items[w[0]].x + items[w[0]].w)).abs() < body * 1.2);
+            if !close {
+                continue;
+            }
+        }
+        let joined: String = tail.iter().map(|&i| items[i].str.trim()).collect();
+        if let Some(num) = eq_number(&joined) {
+            return Some((num, k));
+        }
+    }
+    None
+}
+
+fn has_math_relation(items: &[Item], idx: &[usize]) -> bool {
+    idx.iter().any(|&i| items[i].str.chars().any(|c| matches!(c, '=' | '≤' | '≥' | '≈' | '≠' | '≡' | '∈' | '∝' | '→' | '∑' | '∫' | '∏' | '±' | '∞')))
+}
+
+/// Locate a numbered equation line (e.g. `(1)` or `[1]`, including split `(` `1` `)`) on a
+/// PDF page so model-extracted equations can jump to and highlight their exact region.
+pub fn locate_equation_number(paper: &PaperText, number: &str, preferred_page: Option<u32>) -> Option<(u32, [f32; 4], usize, usize)> {
+    let want = number.trim().trim_matches(|c| matches!(c, '(' | ')' | '[' | ']')).trim();
+    if want.is_empty() {
+        return None;
+    }
+    let g = Glyphs::default();
+    let mut pages: Vec<&PageText> = paper.pages.iter().collect();
+    if let Some(pref) = preferred_page {
+        pages.sort_by_key(|p| if p.page == pref { 0 } else { 1 });
+    }
+    for p in pages {
+        if p.items.is_empty() {
+            continue;
+        }
+        let cx = PageCtx::new(p, &g);
+        let items = cx.items();
+        let all = lines(&cx);
+        for (_, l) in &all {
+            let Some((num, tail_k)) = trailing_eq_number(items, l, cx.body) else { continue };
+            if !num.eq_ignore_ascii_case(want) {
+                continue;
+            }
+            let body = if l.len() > tail_k { &l[..l.len() - tail_k] } else { l.as_slice() };
+            let target = if body.is_empty() { l.as_slice() } else { body };
+            let s = target.iter().map(|&i| items[i].s).min().unwrap_or(0);
+            let e = target.iter().map(|&i| items[i].e).max().unwrap_or(0);
+            return Some((p.page, cx.bbox(target), s, e));
+        }
+    }
+    None
 }
 
 /// Detect math runs and display equations on every page.
@@ -1261,12 +1327,17 @@ fn display_equations(cx: &PageCtx, det: &mut Detection, first_span: usize) {
         if total == 0 { 0.0 } else { math as f32 / total as f32 }
     };
     let mut kinds: Vec<Option<Option<String>>> = vec![None; ls.len()]; // Some(number?) = an equation line
+    let mut num_tail: Vec<usize> = vec![0; ls.len()]; // how many trailing items belong to the number
     for (k, l) in ls.iter().enumerate() {
         let (cl, cr) = column(l);
         let cw = (cr - cl).max(1.0);
         let last = *l.last().unwrap();
-        let number = eq_number(&items[last].str).filter(|_| items[last].x + items[last].w >= cr - cw * 0.06 && l.len() > 1);
-        let body: Vec<usize> = if number.is_some() { l[..l.len() - 1].to_vec() } else { l.clone() };
+        let trailing = trailing_eq_number(items, l, cx.body).filter(|&(_, tk)| l.len() > tk && items[last].x + items[last].w >= cr - cw * 0.14);
+        let (number, tk) = match trailing {
+            Some((n, tk)) => (Some(n), tk),
+            None => (None, 0),
+        };
+        let body: Vec<usize> = if number.is_some() { l[..l.len() - tk].to_vec() } else { l.clone() };
         if body.is_empty() {
             continue;
         }
@@ -1274,8 +1345,12 @@ fn display_equations(cx: &PageCtx, det: &mut Detection, first_span: usize) {
         let centre = (bx0 + bx1) / 2.0;
         let centred = (centre - (cl + cr) / 2.0).abs() < cw * 0.15 && bx0 > cl + cw * 0.06;
         let share = math_share(&body);
-        if (number.is_some() && share >= 0.5 && (centred || bx0 > cl + cw * 0.08)) || (centred && share >= 0.7 && bx1 - bx0 < cw * 0.85) {
+        let rel = has_math_relation(items, &body);
+        if (number.is_some() && ((share >= 0.3 && (centred || bx0 > cl + cw * 0.08 || rel)) || (rel && share >= 0.15)))
+            || (centred && share >= 0.7 && bx1 - bx0 < cw * 0.85)
+        {
             kinds[k] = Some(number);
+            num_tail[k] = tk;
         }
     }
     // A number on a line of its own: the row level with it is that equation (Word sets the
@@ -1284,13 +1359,14 @@ fn display_equations(cx: &PageCtx, det: &mut Detection, first_span: usize) {
     let mut gone = vec![false; ls.len()]; // number lines merged into their row
     for k in 0..ls.len() {
         let l = &ls[k];
-        let Some(num) = (l.len() == 1).then(|| eq_number(&items[l[0]].str)).flatten() else { continue };
+        let Some((num, tk)) = trailing_eq_number(items, l, cx.body).filter(|&(_, tk)| tk == l.len()) else { continue };
+        let last = *l.last().unwrap();
         let (cl, cr) = column(l);
-        if items[l[0]].x + items[l[0]].w < cr - (cr - cl) * 0.06 {
+        if items[last].x + items[last].w < cr - (cr - cl) * 0.14 {
             continue;
         }
         let level = (0..ls.len())
-            .filter(|&r| r != k && !gone[r] && (ys[r] - ys[k]).abs() < cx.body * 0.6 && !matches!(kinds[r], Some(Some(_))) && math_share(&ls[r]) >= 0.4)
+            .filter(|&r| r != k && !gone[r] && (ys[r] - ys[k]).abs() < cx.body * 0.6 && !matches!(kinds[r], Some(Some(_))) && (math_share(&ls[r]) >= 0.3 || has_math_relation(items, &ls[r])))
             .min_by(|&a, &b| (ys[a] - ys[k]).abs().partial_cmp(&(ys[b] - ys[k]).abs()).unwrap_or(std::cmp::Ordering::Equal));
         if let Some(r) = level {
             kinds[r] = Some(Some(num));
@@ -1298,11 +1374,12 @@ fn display_equations(cx: &PageCtx, det: &mut Detection, first_span: usize) {
             continue;
         }
         kinds[k] = Some(Some(num));
+        num_tail[k] = tk;
         for j in [k.wrapping_sub(1), k + 1] {
             if let Some(m) = ls.get(j)
                 && kinds[j].is_none()
                 && (ys[j] - ys[k]).abs() < cx.body * 1.6
-                && math_share(m) >= 0.4
+                && (math_share(m) >= 0.3 || has_math_relation(items, m))
             {
                 kinds[j] = Some(None);
             }
@@ -1336,8 +1413,14 @@ fn display_equations(cx: &PageCtx, det: &mut Detection, first_span: usize) {
             }
         }
         p = q;
-        let is_number = |i: usize| number.as_ref().is_some_and(|n| eq_number(&items[i].str).as_deref() == Some(n.as_str()));
-        let mut rows: Vec<(f32, Vec<usize>)> = members.iter().map(|&m| (ys[m], ls[m].iter().copied().filter(|&i| !is_number(i)).collect::<Vec<_>>())).filter(|r| !r.1.is_empty()).collect();
+        let mut rows: Vec<(f32, Vec<usize>)> = members
+            .iter()
+            .map(|&m| {
+                let keep = ls[m].len().saturating_sub(num_tail[m]);
+                (ys[m], ls[m][..keep].to_vec())
+            })
+            .filter(|r| !r.1.is_empty())
+            .collect();
         // a line of small type only (the limits under \sup, \sum) belongs to the row above or below
         let small = |r: &[usize]| r.iter().all(|&i| items[i].size < cx.body * 0.88);
         while rows.len() > 1
@@ -1667,8 +1750,12 @@ pub struct SymbolEntry {
     pub note: Option<String>,
 }
 
-/// A display equation: a lore-notation `equation` entry (`label`, `latex`, `uses`) plus
-/// its place in the PDF.
+fn default_program() -> String {
+    "program".into()
+}
+
+/// A display equation: a lore-notation `equation` entry (`label`, `latex`, `uses`, `meaning`,
+/// `meaning_en`, `gloss`) plus its place in the PDF.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EquationEntry {
     #[serde(flatten)]
@@ -1679,6 +1766,11 @@ pub struct EquationEntry {
     pub bbox: [f32; 4],
     pub s: usize,
     pub e: usize,
+    /// program | local | claude | agy | author
+    #[serde(default = "default_program")]
+    pub resolved_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1696,7 +1788,7 @@ pub struct SymbolFile {
 }
 
 pub const GRADES: [&str; 5] = ["certain", "defined", "inferred", "conflict", "unresolved"];
-pub const RESOLVERS: [&str; 4] = ["program", "local", "claude", "author"];
+pub const RESOLVERS: [&str; 5] = ["program", "local", "claude", "agy", "author"];
 
 fn sentence_at(p: &PageText, at: usize) -> String {
     let (s, e) = sentences(&p.text).into_iter().find(|(s, e)| *s <= at && at < *e).unwrap_or((at, at));
@@ -1791,7 +1883,7 @@ pub fn build(paper: &PaperText, det: &Detection, sha: &str) -> SymbolFile {
             entry.label = q.number.as_ref().map(|n| format!("({n})"));
             entry.latex = Some(q.latex.clone()).filter(|l| !l.is_empty());
             entry.uses = entries.iter().filter(|e| e.equations.contains(&q.id)).map(|e| e.entry.id.clone()).collect();
-            EquationEntry { entry, scope: sha.to_string(), page: q.page, number: q.number.clone(), bbox: q.bbox, s: q.s, e: q.e }
+            EquationEntry { entry, scope: sha.to_string(), page: q.page, number: q.number.clone(), bbox: q.bbox, s: q.s, e: q.e, resolved_by: "program".into(), note: None }
         })
         .collect();
     SymbolFile { schema: SYMBOLS_SCHEMA.into(), sha256: sha.into(), generated_at: crate::now(), entries, equations }
@@ -1828,7 +1920,42 @@ pub fn merge(old: Option<SymbolFile>, mut new: SymbolFile) -> SymbolFile {
         }
     }
     new.entries.extend(kept);
+    // Preserve author-edited and model-extracted equations across re-detection.
+    let mut kept_eqs: Vec<EquationEntry> = vec![];
+    for o in old.equations {
+        if o.resolved_by == "program" {
+            continue;
+        }
+        let hit = new.equations.iter_mut().find(|n| {
+            n.entry.id == o.entry.id
+                || (o.number.is_some() && n.number == o.number)
+                || (o.entry.latex.is_some() && n.entry.latex == o.entry.latex)
+        });
+        match hit {
+            Some(n) => {
+                let has_box = n.bbox.iter().any(|&x| x != 0.0);
+                let (page, bbox, s, e) = if has_box { (n.page, n.bbox, n.s, n.e) } else { (o.page, o.bbox, o.s, o.e) };
+                *n = EquationEntry { page, bbox, s, e, ..o };
+            }
+            None => kept_eqs.push(o),
+        }
+    }
+    new.equations.extend(kept_eqs);
+    new.equations.sort_by(|a, b| a.page.cmp(&b.page).then_with(|| eq_sort_key(a.number.as_deref()).cmp(&eq_sort_key(b.number.as_deref()))).then_with(|| a.s.cmp(&b.s)));
     new
+}
+
+/// Numeric-friendly sort key for equation numbers like "1", "2", "10", "2a", "A.1".
+pub fn eq_sort_key(num: Option<&str>) -> (u8, u32, String) {
+    let Some(s) = num.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (2, u32::MAX, String::new());
+    };
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if let Ok(n) = digits.parse::<u32>() {
+        (0, n, s.to_string())
+    } else {
+        (1, 0, s.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -2219,5 +2346,63 @@ mod tests {
         let t = "We use e.g. the Dice score of 0.81 here. Next one?\n\nNew para";
         let ss: Vec<String> = sentences(t).into_iter().map(|(s, e)| utf16_slice(t, s, e).trim().to_string()).collect();
         assert_eq!(ss, ["We use e.g. the Dice score of 0.81 here.", "Next one?", "New para"]);
+    }
+
+    #[test]
+    fn split_numbers_brackets_left_aligned_equations_and_locate() {
+        let mut pg = PageText { page: 2, width: 600.0, height: 800.0, text: String::new(), items: vec![] };
+        let mut add = |s: &str, x: f32, y: f32, w: f32, font: &str| {
+            let start = pg.text.encode_utf16().count();
+            pg.text.push_str(s);
+            let end = pg.text.encode_utf16().count();
+            pg.items.push(Item { str: s.into(), x, y, w, h: 10.0, size: 10.0, font: font.into(), bold: false, italic: false, eol: false, s: start, e: end });
+        };
+        // Normal prose lines to establish column bounds [50, 550]
+        for row in 0..4 {
+            add("Some normal academic prose filling the full width of the page column.", 50.0, 740.0 - row as f32 * 16.0, 500.0, "Times-Roman");
+        }
+        // Left-aligned equation with split "(", "1", ")" at the right edge
+        add("Loss", 52.0, 620.0, 22.0, "Times-Roman");
+        add("=", 78.0, 620.0, 8.0, "CMR10");
+        add("a", 92.0, 620.0, 6.0, "CMMI10");
+        add("+", 102.0, 620.0, 8.0, "CMR10");
+        add("b", 114.0, 620.0, 6.0, "CMMI10");
+        add("(", 525.0, 620.0, 4.0, "Times-Roman");
+        add("1", 530.0, 620.0, 6.0, "Times-Roman");
+        add(")", 537.0, 620.0, 4.0, "Times-Roman");
+        // Equation with bracketed number [2a]
+        add("y", 200.0, 560.0, 6.0, "CMMI10");
+        add("=", 212.0, 560.0, 8.0, "CMR10");
+        add("x", 224.0, 560.0, 6.0, "CMMI10");
+        add("[2a]", 515.0, 560.0, 22.0, "Times-Roman");
+        // Plain prose ending with a year (2024) must NOT be detected as an equation
+        add("Prior work explored this setting in detail", 50.0, 500.0, 380.0, "Times-Roman");
+        add("(2024)", 510.0, 500.0, 32.0, "Times-Roman");
+
+        let paper = PaperText { pages: vec![pg] };
+        let det = detect(&paper, &Glyphs::default());
+        let nums: Vec<Option<&str>> = det.equations.iter().map(|q| q.number.as_deref()).collect();
+        assert_eq!(nums, vec![Some("1"), Some("2a")], "{:?}", det.equations);
+        // locate_equation_number finds both split (1) and [2a] (normalized bbox in [0, 1])
+        let loc1 = locate_equation_number(&paper, "1", Some(2)).unwrap();
+        assert_eq!(loc1.0, 2);
+        assert!(loc1.1[0] > 0.0 && loc1.1[2] > loc1.1[0] && loc1.1[2] <= 1.0, "{:?}", loc1.1);
+        let loc2 = locate_equation_number(&paper, "(2a)", None).unwrap();
+        assert_eq!(loc2.0, 2);
+
+        // merge() preserves author/model equations even when re-detection misses them
+        let mut old = build(&paper, &det, "sha");
+        old.equations[0].entry.meaning = Some("總損失".into());
+        old.equations[0].resolved_by = "author".into();
+        let mut extra = Entry::new("eq:3", Kind::Equation);
+        extra.label = Some("(3)".into());
+        extra.latex = Some("z = w^T x".into());
+        extra.meaning = Some("線性投影".into());
+        old.equations.push(EquationEntry { entry: extra, scope: "sha".into(), page: 2, number: Some("3".into()), bbox: [0.0; 4], s: 0, e: 0, resolved_by: "agy".into(), note: None });
+        let merged = merge(Some(old), build(&paper, &det, "sha"));
+        assert_eq!(merged.equations.len(), 3);
+        assert_eq!(merged.equations[0].entry.meaning.as_deref(), Some("總損失"));
+        assert_eq!(merged.equations[0].resolved_by, "author");
+        assert!(merged.equations.iter().any(|q| q.entry.id == "eq:3" && q.resolved_by == "agy"));
     }
 }
