@@ -396,7 +396,7 @@ function arrangePane() {
 // ── Side panel: numbered blocks (L-Paper); explanations only behind "?" ──
 const BLOCKS = [
   { id: "polish", title: "排版用字", when: () => POLISH.open && POLISH.name === S.name, kids: () => polishPane(),
-    key: () => [POLISH.ver, S.deck?.slides.map((s) => s.uid).join(",")].join("|"),
+    key: () => [POLISH.ver, POLISH.busy ? 1 : 0, S.deck?.slides.map((s) => s.uid).join(",")].join("|"),
     help: "產生簡報後自動做的排版與用字修正。每一項可以單獨復原；用詞一致是建議，按套用才會改。都會進復原紀錄（⌘Z）。" },
   { id: "reveal", title: "漸進揭露", when: () => !!S.reveal, kids: () => revealPane(),
     help: "這一頁複製成數頁，每頁強調一組物件，其餘依底版的規則變淡（圖片透明、文字灰、線條淡）。在投影片上選物件（Shift 多選）後加入步驟，至少兩步。議程加粗：清單的每個第一層項目產生一頁，當前項目加粗。" },
@@ -728,13 +728,14 @@ function revealPane() {
 // opened with ?polish=1 after the job, or from the AI menu. 復原／套用 go through Rust
 // (POST /api/decks/{name}/polish/{item}), so they are ordinary undoable edits. ──
 const POLISH = { name: null, rep: null, open: false, ver: 0, busy: false };
+const polishHasContent = (rep) => Boolean(rep?.items?.length || rep?.notes?.length);
 
 async function loadPolish(name, open) {
   try {
     const rep = await api(`/api/decks/${encodeURIComponent(name)}/polish`);
     if (S.name !== name) return;
     Object.assign(POLISH, { name, rep, ver: POLISH.ver + 1 });
-    if (open && rep.items?.length) showPolish();
+    if (open && polishHasContent(rep)) showPolish();
     else renderSide();
   } catch {}
 }
@@ -743,7 +744,7 @@ async function loadPolish(name, open) {
 async function openPolish() {
   if (!S.name) return;
   if (POLISH.name !== S.name) await loadPolish(S.name, false);
-  if (!POLISH.rep?.items?.length) { toast("這份簡報沒有排版用字報告"); return; }
+  if (!polishHasContent(POLISH.rep)) { toast("這份簡報沒有排版用字報告"); return; }
   showPolish();
 }
 
@@ -754,6 +755,37 @@ function showPolish() {
   const side = $("#side"), r = side?.getBoundingClientRect();
   if (r && (r.width === 0 || r.left >= innerWidth - 4)) shell.drawer?.("right", true);
   $(`.block[data-id="polish"]`)?.scrollIntoView({ block: "start" });
+}
+
+async function recheckPolish() {
+  if (!S.name || POLISH.busy) return;
+  POLISH.busy = true;
+  POLISH.ver++;
+  renderSide();
+  await exitEdit();
+  const name = S.name;
+  try {
+    const rep = await serial(() => api(`/api/decks/${encodeURIComponent(name)}/polish`, { body: {} }));
+    if (S.name !== name) return;
+    if (rep.items?.some((i) => i.state === "applied")) {
+      const fresh = await api(`/api/decks/${encodeURIComponent(name)}`);
+      if (S.name === name && fresh?.deck) {
+        S.deck = fresh.deck;
+        S.status = fresh.status;
+        if ("file" in fresh) setFile(fresh.file);
+        undoButtons();
+      }
+    }
+    Object.assign(POLISH, { name, rep, ver: POLISH.ver + 1 });
+    renderAll();
+    toast("已完成重新檢查");
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    POLISH.busy = false;
+    POLISH.ver++;
+    renderSide();
+  }
 }
 
 async function polishAct(it, action) {
@@ -770,6 +802,7 @@ async function polishAct(it, action) {
 
 function polishPane() {
   const items = POLISH.rep?.items ?? [];
+  const notes = POLISH.rep?.notes ?? [];
   const no = (uid) => S.deck.slides.findIndex((s) => s.uid === uid) + 1;
   const line = (it, btn) => h("li", { class: `pol ${it.state}` },
     h("button", { class: "pg mono", title: "到這一頁", onclick: () => no(it.slide) && gotoSlide(it.slide) }, no(it.slide) ? String(no(it.slide)) : "—"),
@@ -783,10 +816,24 @@ function polishPane() {
   // the model's one-term-per-concept suggestions are deck-wide (no object)
   const terms = items.filter((i) => i.check === 6 && i.object == null && i.state !== "manual");
   const fixes = items.filter((i) => !terms.includes(i));
-  const kids = [];
+  const summary = [
+    notes.length ? `注意 ${notes.length}` : null,
+    items.length ? `項目 ${items.length}` : null,
+  ].filter(Boolean).join(" · ") || "沒有要修正的";
+  const kids = [
+    h("div", { class: "pol-head" },
+      h("span", { class: "pol-sum" }, summary),
+      h("button", { type: "button", class: "btn small", disabled: POLISH.busy, onclick: recheckPolish },
+        h("span", { "data-icon": "refresh" }),
+        POLISH.busy ? "檢查中…" : "重新檢查")),
+  ];
+  if (notes.length) {
+    kids.push(h("div", { class: "pol-warn", role: "status", "aria-label": "注意" },
+      h("div", { class: "pol-warn-head" }, "注意"),
+      h("ul", { class: "info polish-notes" }, ...notes.map((n) => h("li", {}, n)))));
+  }
   if (fixes.length) kids.push(sec(`修正 ${fixes.filter((i) => i.state === "applied").length}`, h("ul", { class: "pol-list" }, fixes.map((i) => line(i, act(i))))));
   if (terms.length) kids.push(sec(`用詞 ${terms.length}`, h("ul", { class: "pol-list" }, terms.map((i) => line(i, act(i))))));
-  if (POLISH.rep?.notes?.length) kids.push(h("ul", { class: "info polish-notes" }, ...POLISH.rep.notes.map((n) => h("li", {}, n))));
-  if (!kids.length) kids.push(h("div", { class: "empty" }, "沒有要修正的"));
+  if (!notes.length && !fixes.length && !terms.length) kids.push(h("div", { class: "empty" }, "沒有要修正的"));
   return kids;
 }

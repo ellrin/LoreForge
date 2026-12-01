@@ -2213,7 +2213,8 @@ function showFonts(list) {
   pop.append(ul);
 }
 
-async function openDeck(name) {
+async function openDeck(name, { polish = false } = {}) {
+  if (S.name && S.name !== name) { clearTimeout(FILE.timer); flushFileOnLeave(); }
   const r = await api(`/api/decks/${encodeURIComponent(name)}`);
   SC.addFontStacks(r.font_stacks);
   showFonts(r.fonts);
@@ -2237,13 +2238,14 @@ async function openDeck(name) {
   FILE.asked = false;
   setFile(r.file);
   renderAll();
-  // 排版用字: open right after a 論文報告 job (?polish=1), else kept for the AI menu
+  // 排版用字: open right after a 論文報告 job (?polish=1 or { polish: true }), else kept for the AI menu
   const u = new URL(location.href);
   POLISH.open = false;
-  loadPolish(name, u.searchParams.get("polish") === "1");
+  loadPolish(name, polish || u.searchParams.get("polish") === "1");
   if (u.searchParams.has("polish")) { u.searchParams.delete("polish"); try { history.replaceState(null, "", u); } catch {} }
   window.LoreShell?.focus?.now?.(); // L-Echo: a deck is open
 }
+window.openDeck = openDeck;
 
 /** Status bar: position, layout, save state (zoom is set by renderCanvas). */
 function statusLine() {
@@ -2357,6 +2359,7 @@ function openNewDeck() {
   const box = $("#baseList");
   box.textContent = "";
   const styles = S.info?.style_list ?? (S.info?.styles ?? []).map((id) => ({ id, name: id, previews: 0 }));
+  const frames = [];
   styles.forEach((st, i) => {
     const l = document.createElement("label");
     l.className = "base-opt";
@@ -2367,25 +2370,68 @@ function openNewDeck() {
     r.checked = i === 0;
     l.querySelector("span").textContent = st.name;
     box.append(l);
-    drawStyleCover(l.querySelector(".thumb16"), st.id).catch(() => l.querySelector(".thumb16").classList.add("blank"));
+    frames.push([l.querySelector(".thumb16"), st.id]);
   });
   $("#newBtn").disabled = !styles.length;
   $("#newName").value = "";
   $("#dlgNew").showModal();
+  const scrollRoot = box.closest(".np-body");
+  for (const [frame, id] of frames) observeStyleCover(frame, id, scrollRoot);
   $("#newName").focus();
 }
 
+/** Style sample cache (`styleId -> Promise<sample>`) shared across 新簡報, 論文報告 and 微調. */
+const styleSampleCache = new Map();
+function getStyleSample(id) {
+  let p = styleSampleCache.get(id);
+  if (!p) {
+    p = api(`/api/styles/${encodeURIComponent(id)}/sample`).catch((e) => {
+      styleSampleCache.delete(id);
+      throw e;
+    });
+    styleSampleCache.set(id, p);
+  }
+  return p;
+}
+
+/** Lazy-load style cover thumbnails per scroll container via IntersectionObserver. */
+const styleCoverObservers = new WeakMap();
+function styleCoverObserver(root) {
+  const key = root ?? document;
+  let io = styleCoverObservers.get(key);
+  if (!io && typeof IntersectionObserver === "function") {
+    io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target);
+        const id = e.target.dataset.styleId;
+        if (id) drawStyleCover(e.target, id).catch(() => e.target.classList.add("blank"));
+      }
+    }, { root: root ?? null, rootMargin: "120px" });
+    styleCoverObservers.set(key, io);
+  }
+  return io;
+}
+function observeStyleCover(frame, id, root = null) {
+  frame.dataset.styleId = id;
+  const io = styleCoverObserver(root);
+  if (io) io.observe(frame);
+  else drawStyleCover(frame, id).catch(() => frame.classList.add("blank"));
+}
+window.observeStyleCover = observeStyleCover;
+
 /** A style's cover page, rendered like a slide (layout background, starter objects). */
 async function drawStyleCover(frame, id) {
-  const r = await api(`/api/styles/${encodeURIComponent(id)}/sample`);
-  const sl = r.slides[0];
+  const r = await getStyleSample(id);
+  const sl = r.slides?.[0];
   if (!sl) return;
   const node = SC.renderSlide(sl, {
     size: r.size, backdrops: r.backdrops, slideNo: 1,
     assetUrl: (a) => `/api/styles/${encodeURIComponent(id)}/asset?id=${encodeURIComponent(a)}`,
     latex: () => undefined, needLatex: () => {},
   });
-  node.style.transform = `scale(${frame.clientWidth / SC.px(r.size.w)})`;
+  const w = frame.clientWidth || 96;
+  node.style.transform = `scale(${w / SC.px(r.size.w)})`;
   frame.textContent = "";
   frame.append(node);
 }

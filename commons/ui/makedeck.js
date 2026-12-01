@@ -61,7 +61,10 @@ window.LoreMakeDeck = (() => {
 .tdk-card .tdk-model .engine-chip { justify-self: start; }
 .tdk-card .seg { width: 100%; }
 .tdk-card .seg button { flex: 1; padding: 5px 6px; }
-.tdk-card .tdk-bases { display: flex; flex-wrap: wrap; gap: 6px; }
+.tdk-card .tdk-bases { display: flex; flex-wrap: wrap; gap: 6px; max-height: 180px; overflow-y: auto; align-content: start; }
+.tdk-card .tdk-search { width: 100%; min-width: 0; height: 26px; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; padding: 0 8px; }
+.tdk-card .tdk-search:focus { border-color: var(--accent-text); outline: none; }
+.tdk-card .tdk-search::placeholder { color: var(--muted); }
 .tdk-card .tdk-bases button { font-size: 12.5px; padding: 4px 9px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--muted); }
 .tdk-card .tdk-bases button:hover:not([aria-pressed="true"]) { color: var(--text); background: var(--surface-hover); }
 .tdk-card .tdk-bases button[aria-pressed="true"] { color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); font-weight: 600; }
@@ -120,30 +123,37 @@ window.LoreMakeDeck = (() => {
     return s;
   }
 
-  /** L-Slide answers: its port from the desktop apps' file, or the dev server's default. */
+  /** L-Slide answers: returns parsed `/api/info` JSON when reachable, else null. */
   async function alive() {
     await LoreLinks.refresh();
-    try { return (await fetch(`${sc()}/api/info`, { cache: "no-store" })).ok; } catch { return false; }
+    try {
+      const r = await fetch(`${sc()}/api/info`, { cache: "no-store" });
+      return r.ok ? await r.json() : null;
+    } catch { return null; }
   }
 
   /** Running already, else started behind this window (`open -g -a L-Slide`: the panel stays
-   *  in front while the author picks) and waited for. */
+   *  in front while the author picks) and waited for. Returns parsed `/api/info`. */
   async function reach(onWait) {
-    if (await alive()) return;
+    let info = await alive();
+    if (info) return info;
     onWait?.();
     await LoreLinks.open("sc", {}, { background: true });
     const end = Date.now() + WAIT_MS;
     while (Date.now() < end) {
       await new Promise((ok) => setTimeout(ok, 600));
-      if (await alive()) return;
+      info = await alive();
+      if (info) return info;
     }
     throw Object.assign(new Error("L-Slide 沒有開啟"), { open: true });
   }
 
-  async function bases() {
-    const r = await fetch(`${sc()}/api/info`);
-    if (!r.ok) throw new Error(String(r.status));
-    const info = await r.json();
+  async function bases(info) {
+    if (!info) {
+      const r = await fetch(`${sc()}/api/info`);
+      if (!r.ok) throw new Error(String(r.status));
+      info = await r.json();
+    }
     return info.style_list ?? (info.styles ?? []).map((id) => ({ id, name: id }));
   }
 
@@ -188,8 +198,8 @@ window.LoreMakeDeck = (() => {
     place();
     let styles, ppl;
     try {
-      await reach(() => { list.textContent = ""; list.append(h("span", { class: "tdk-note" }, "正在開啟 L-Slide…")); place(); });
-      [styles, ppl] = await Promise.all([bases(), people()]);
+      const info = await reach(() => { list.textContent = ""; list.append(h("span", { class: "tdk-note" }, "正在開啟 L-Slide…")); place(); });
+      [styles, ppl] = await Promise.all([bases(info), people()]);
     } catch {
       if (!card) return;
       list.textContent = "";
@@ -215,11 +225,37 @@ window.LoreMakeDeck = (() => {
     }
     list.textContent = "";
     const want = styles.some((s) => s.id === pref.get("style")) ? pref.get("style") : styles[0]?.id;
+    const styleBtns = [];
     for (const st of styles) {
-      list.append(h("button", { type: "button", title: st.id, "aria-pressed": String(st.id === want), onclick: (e) => {
+      const b = h("button", { type: "button", title: st.id, "aria-pressed": String(st.id === want), onclick: (e) => {
         pref.set("style", st.id);
-        list.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
-      } }, st.name || st.id));
+        styleBtns.forEach((x) => x.setAttribute("aria-pressed", String(x === e.currentTarget)));
+      } }, st.name || st.id);
+      b.dataset.q = `${st.name || ""} ${st.id}`.toLowerCase();
+      styleBtns.push(b);
+      list.append(b);
+    }
+    if (styles.length > 6) {
+      const empty = h("span", { class: "tdk-note", hidden: true }, "找不到相符底版");
+      list.append(empty);
+      const search = h("input", {
+        type: "search",
+        class: "tdk-search",
+        placeholder: "搜尋底版…",
+        "aria-label": "搜尋底版",
+        autocomplete: "off",
+        oninput: (e) => {
+          const q = e.target.value.trim().toLowerCase();
+          let shown = 0;
+          for (const b of styleBtns) {
+            const ok = !q || b.dataset.q.includes(q);
+            b.hidden = !ok;
+            if (ok) shown++;
+          }
+          empty.hidden = shown > 0;
+        },
+      });
+      list.before(search);
     }
     if (want) pref.set("style", want);
     go.disabled = direct.disabled = !styles.length;

@@ -392,6 +392,8 @@ struct ParamsBody {
     #[serde(default)]
     lang: Option<String>,
     #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
     audience: Option<String>,
     #[serde(default)]
     style: Option<String>,
@@ -418,6 +420,7 @@ async fn change_params(State(s): State<Shared>, UrlPath(id): UrlPath<String>, Js
     }
     if b.length.as_deref().is_some_and(|l| !matches!(l, "short" | "standard" | "long"))
         || b.lang.as_deref().is_some_and(|l| !matches!(l, "zh" | "en"))
+        || b.notes.as_deref().is_some_and(|l| !matches!(l, "zh" | "en"))
         || b.audience.as_deref().is_some_and(|a| !matches!(a, "" | "lab" | "seminar" | "conference" | "defense"))
     {
         return err(StatusCode::BAD_REQUEST, "不認得的長度、語言或聽眾");
@@ -436,7 +439,7 @@ async fn change_params(State(s): State<Shared>, UrlPath(id): UrlPath<String>, Js
     let old_brief: Vec<String> = serde_json::from_value(p["brief"].clone()).unwrap_or_default();
     let redo = changed("length", &b.length) || changed("lang", &b.lang) || changed("audience", &b.audience) || brief.as_ref().is_some_and(|x| *x != old_brief);
     js.set_params(&job, |p| {
-        for (k, v) in [("length", &b.length), ("lang", &b.lang), ("style", &b.style)] {
+        for (k, v) in [("length", &b.length), ("lang", &b.lang), ("notes", &b.notes), ("style", &b.style)] {
             if let Some(v) = v {
                 p[k] = v.clone().into();
             }

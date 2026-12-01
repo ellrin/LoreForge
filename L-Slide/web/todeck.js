@@ -31,6 +31,7 @@ async function openPaperDeck() {
   box.textContent = "";
   const styles = S.info?.style_list ?? (S.info?.styles ?? []).map((id) => ({ id, name: id, previews: 0 }));
   const want = styles.some((s) => s.id === pdPref.get("style")) ? pdPref.get("style") : styles[0]?.id;
+  const frames = [];
   for (const st of styles) {
     const l = document.createElement("label");
     l.className = "base-opt";
@@ -42,9 +43,14 @@ async function openPaperDeck() {
     r.onchange = () => pdPref.set("style", st.id);
     l.querySelector("span").textContent = st.name;
     box.append(l);
-    drawStyleCover(l.querySelector(".thumb16"), st.id).catch(() => l.querySelector(".thumb16").classList.add("blank"));
+    frames.push([l.querySelector(".thumb16"), st.id]);
   }
   $("#dlgPaper").showModal();
+  const scrollRoot = box.closest(".np-body");
+  for (const [frame, id] of frames) {
+    if (typeof observeStyleCover === "function") observeStyleCover(frame, id, scrollRoot);
+    else drawStyleCover(frame, id).catch(() => frame.classList.add("blank"));
+  }
   PD.list = null;
   pdPeople();
   await pdPapers();
@@ -159,7 +165,8 @@ const TDAPI = {
     return v;
   },
   post(path, body) { return this.j(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) }); },
-  get: (id) => TDAPI.j(`/api/todeck/jobs/${encodeURIComponent(id)}`),
+  get: (id, opt) => TDAPI.j(`/api/todeck/jobs/${encodeURIComponent(id)}`, opt),
+  events: (id, after = 0, opt) => TDAPI.j(`/api/todeck/jobs/${encodeURIComponent(id)}/events?after=${encodeURIComponent(after)}`, opt),
   list: () => TDAPI.j("/api/todeck/jobs?unfinished=1").then((v) => v.jobs ?? v),
   stop: (id) => TDAPI.post(`/api/todeck/jobs/${encodeURIComponent(id)}/stop`),
   resume: (id) => TDAPI.post(`/api/todeck/jobs/${encodeURIComponent(id)}/resume`),
@@ -172,10 +179,15 @@ const TDAPI = {
 const TDMOCK = (() => {
   const q = new URL(location.href).searchParams;
   const at = q.get("at") ?? "run";
-  let t0 = Date.now(), reviewed = null, stopped = false, redoAt = 0;
-  const options = { length: "standard", lang: "zh", style: null, brief: q.get("brief") === "1" ? ["提到我之前做的稀疏訊號去噪", "這個方法在小資料集上我試過，結果不穩"] : [] };
+  let t0 = Date.now(), reviewed = null, stopped = false, redoAt = 0, seq = 1;
+  const options = { length: "standard", lang: "zh", notes: "zh", style: null, brief: q.get("brief") === "1" ? ["提到我之前做的稀疏訊號去噪", "這個方法在小資料集上我試過，結果不穩"] : [] };
   const svg = (c, n) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='64' height='40'><rect width='64' height='40' fill='${c}'/><text x='32' y='25' font-size='14' text-anchor='middle' fill='#fff' font-family='sans-serif'>${n}</text></svg>`)}`;
-  const figures = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: `fig${n}`, label: `圖 ${n}`, thumb: svg(["#4a7", "#58b", "#a65", "#86a"][n % 4], n) }));
+  const figures = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({
+    id: `fig${n}`,
+    label: `圖 ${n}`,
+    caption: `Sparse signal alignment visualization for stage ${n} across noise regimes`,
+    thumb: svg(["#4a7", "#58b", "#a65", "#86a"][n % 4], n),
+  }));
   const outline = [
     ["title", "封面", [], "題目、作者、日期"], ["background", "研究背景", ["fig1"], "為什麼這個問題重要"],
     ["problem", "現有方法的缺口", [], "三個限制"], ["method", "整體架構", ["fig2"], "四個模組串成一條流程"],
@@ -238,17 +250,29 @@ const TDMOCK = (() => {
       out.stages = TD_STAGES.map(([id]) => ({ id, state: "done", ms: 5000, counts: id === "slides" ? { slide: 12, slides: 12 } : id === "polish" ? { checks: 23 } : undefined }));
     }
     if (stopped) out.state = "stopped";
+    out.seq = seq;
     return out;
   }
   return {
     get: async () => snapshot(),
+    events: async (_id, _after, opt) => {
+      await new Promise((ok, rej) => {
+        const t = setTimeout(ok, 1000);
+        opt?.signal?.addEventListener("abort", () => {
+          clearTimeout(t);
+          rej(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        }, { once: true });
+      });
+      seq++;
+      return snapshot();
+    },
     list: async () => [],
-    stop: async () => { stopped = true; },
-    resume: async () => { stopped = false; t0 = Date.now(); },
+    stop: async () => { stopped = true; seq++; },
+    resume: async () => { stopped = false; t0 = Date.now(); seq++; },
     discard: async () => {},
-    review: async (_id, body) => { reviewed = body; window.__tdReview = body; },
+    review: async (_id, body) => { reviewed = body; window.__tdReview = body; seq++; },
     params: async (_id, body) => {
-      if ((body.lang && body.lang !== options.lang) || (body.length && body.length !== options.length) || (body.brief && JSON.stringify(body.brief) !== JSON.stringify(options.brief))) { redoAt = Date.now(); suggestions = []; }
+      if ((body.lang && body.lang !== options.lang) || (body.length && body.length !== options.length) || (body.brief && JSON.stringify(body.brief) !== JSON.stringify(options.brief))) { redoAt = Date.now(); suggestions = []; seq++; }
       window.__tdParams = body;
       const { outline: _rows, ...rest } = body;
       Object.assign(options, rest);
@@ -257,8 +281,18 @@ const TDMOCK = (() => {
 })();
 const tdApi = () => (new URL(location.href).searchParams.get("job") === "mock" || TDJ.id === "mock" ? TDMOCK : TDAPI);
 
-/** The finished deck, with its 排版用字 report open in the right panel. */
-function openReport(name) {
+/** The finished deck, with its 排版用字 report open in the right panel (in-place when possible). */
+async function openReport(name) {
+  if (typeof window.openDeck === "function") {
+    try {
+      TDJ.close(true);
+      const u = new URL(location.href);
+      u.search = `?deck=${encodeURIComponent(name)}`;
+      try { history.replaceState(null, "", u); } catch {}
+      await window.openDeck(name, { polish: true });
+      return;
+    } catch {}
+  }
   location.search = `?deck=${encodeURIComponent(name)}&polish=1`;
 }
 
@@ -274,10 +308,28 @@ const TDJ = (() => {
     for (const c of kids.flat()) if (c != null && c !== false) e.append(c);
     return e;
   };
-  const J = { id: null, snap: null, at: 0, timer: 0, root: null, mode: "", busy: false, live: false };
+  const J = { id: null, snap: null, at: 0, seq: 0, timer: 0, ac: null, watchGen: 0, root: null, visible: false, mode: "", prog: null, busy: false, live: false, pill: null };
   const fmt = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${String(s % 60).padStart(2, "0")} 秒`; };
   const ic = (name) => { const s = document.createElement("span"); s.dataset.icon = name; s.style.display = "inline-flex"; return s; };
   const paint = (el) => { try { paintIcons(el); } catch {} };
+
+  function syncPill() {
+    const active = !J.visible && J.id && (J.snap?.state === "running" || J.snap?.state === "review");
+    if (!active) {
+      if (J.pill) { J.pill.remove(); J.pill = null; }
+      return;
+    }
+    const host = (typeof shell !== "undefined" && shell?.slots?.right) || $("header.top .slot-right");
+    if (!host) return;
+    if (!J.pill) {
+      J.pill = E("button", { type: "button", id: "tdJobPill", class: "tdj-pill", onclick: () => J.id && open(J.id) }, E("i", { "aria-hidden": "true" }), E("span", { class: "lbl" }));
+      host.prepend(J.pill);
+    }
+    const isReview = J.snap.state === "review";
+    J.pill.className = `tdj-pill ${J.snap.state}`;
+    J.pill.querySelector(".lbl").textContent = isReview ? "大綱待確認" : "論文報告進行中…";
+    J.pill.title = J.snap.title ? `${J.snap.title}（點此檢視）` : "檢視論文報告進度";
+  }
 
   function countText(st) {
     const c = st.counts;
@@ -293,7 +345,7 @@ const TDJ = (() => {
     return p.join(" · ");
   }
 
-  function shell() {
+  function shellEl() {
     if (J.root) return J.root;
     J.root = E("section", { class: "tdj", id: "tdJob", "aria-label": "論文報告" });
     document.body.append(J.root);
@@ -305,36 +357,74 @@ const TDJ = (() => {
       E("h2", {}, snap?.title ?? "論文報告"),
       E("span", { class: "grow", style: "flex:1" }),
       extra,
-      E("button", { type: "button", class: "ico close", "aria-label": "關閉 Esc", onclick: close }, ic("x")));
+      E("button", { type: "button", class: "ico close", "aria-label": "關閉 Esc", onclick: () => close(false) }, ic("x")));
     paint(h);
     return h;
   }
   const spacer = () => E("span", { style: "flex:1" });
   const stepOf = (snap) => snap.stages.filter((s) => s.state === "done").length + 1;
 
-  // ── progress ──
+  // ── progress (structural DOM built only on change; 1s ticker updates time spans in place) ──
+  function progressKey(snap) {
+    const warns = [...new Set([...(snap.warnings ?? []), ...(snap.result?.warnings ?? [])])];
+    return JSON.stringify([
+      snap.id, snap.title ?? "", snap.state, snap.error ?? "", snap.step ?? "", snap.deck ?? "",
+      warns,
+      TD_STAGES.map(([id]) => {
+        const st = snap.stages.find((x) => x.id === id) ?? { id, state: "pending" };
+        return [id, st.state, countText(st), st.chars ?? null];
+      }),
+    ]);
+  }
+
+  function tickProgress() {
+    if (!J.id || !J.visible || J.mode !== "progress" || !J.prog || !J.snap) return;
+    const snap = J.snap;
+    const now = Date.now() - J.at;
+    for (const [id, ref] of J.prog.rows) {
+      const st = snap.stages.find((x) => x.id === id) ?? { id, state: "pending", ms: 0 };
+      const run = st.state === "running" && snap.state === "running";
+      const el = st.state === "done" ? st.ms : st.state === "running" ? st.ms + (run ? now : 0) : 0;
+      const tmText = el > 0 ? fmt(el) : "";
+      if (ref.tm.textContent !== tmText) ref.tm.textContent = tmText;
+      if (ref.ago && run && st.chars != null) {
+        const ago = (st.agoMs ?? 0) + now;
+        const agoText = `${Math.max(1, Math.round(ago / 1000))} 秒前還在寫`;
+        if (ref.ago.textContent !== agoText) ref.ago.textContent = agoText;
+        ref.ago.classList.toggle("stale", ago > 30000);
+      }
+    }
+  }
+
   function paintProgress() {
     const snap = J.snap;
-    const root = shell();
-    const now = Date.now() - J.at;
+    const key = progressKey(snap);
+    if (J.mode === "progress" && J.prog?.key === key) {
+      tickProgress();
+      return;
+    }
+    const root = shellEl();
     const list = E("ol", { class: "tdj-stages" });
+    const rows = new Map();
     for (const [id, name] of TD_STAGES) {
       const st = snap.stages.find((x) => x.id === id) ?? { id, state: "pending", ms: 0 };
       const run = st.state === "running" && snap.state === "running";
       const parts = [];
       const ct = countText(st);
       if (ct) parts.push(E("span", {}, ct));
+      let agoEl = null;
       if (run && st.chars != null) {
         parts.push(E("span", {}, `${st.chars.toLocaleString()} 字`));
-        const ago = (st.agoMs ?? 0) + now;
-        parts.push(E("span", { class: ago > 30000 ? "stale" : "" }, `${Math.max(1, Math.round(ago / 1000))} 秒前還在寫`));
+        agoEl = E("span", { class: "ago" }, "");
+        parts.push(agoEl);
       }
-      const el = st.state === "done" ? st.ms : st.state === "running" ? st.ms + (run ? now : 0) : 0;
+      const tmEl = E("span", { class: "tm" }, "");
+      rows.set(id, { tm: tmEl, ago: agoEl });
       list.append(E("li", { class: `tdj-st ${st.state}`, "aria-current": run ? "step" : null },
         E("span", { class: "mk", "aria-hidden": "true" }, st.state === "done" ? ic("check") : ""),
         E("span", { class: "nm" }, name),
         E("span", { class: "ct" }, ...parts.flatMap((x, i) => (i ? [E("i", {}, "·"), x] : [x]))),
-        E("span", { class: "tm" }, el > 0 ? fmt(el) : "")));
+        tmEl));
     }
     const foot = E("footer", { class: "tdj-foot" }, spacer());
     const msg = snap.state === "failed" ? snap.error ?? "沒有完成" : snap.state === "stopped" ? "已停止" : snap.state === "interrupted" ? `上次做到第 ${snap.step ?? stepOf(snap)} 步` : "";
@@ -347,24 +437,29 @@ const TDJ = (() => {
     root.replaceChildren(head(snap), E("div", { class: "tdj-body" }, list, msg ? E("p", { class: "tdj-msg" + (snap.state === "failed" ? " err" : "") }, msg) : null, wl), foot);
     paint(root);
     J.mode = "progress";
+    J.prog = { key, rows };
+    tickProgress();
   }
 
-  async function stop() { try { await tdApi().stop(J.id); } catch (e) { toast(e.message, true); } poll(); }
-  async function resume() { try { await tdApi().resume(J.id); } catch (e) { toast(e.message, true); } J.live = true; poll(); }
-  async function discard() { try { await tdApi().discard(J.id); } catch (e) { toast(e.message, true); } close(); }
+  async function stop() { try { await tdApi().stop(J.id); } catch (e) { toast(e.message, true); } watch(false); }
+  async function resume() { try { await tdApi().resume(J.id); } catch (e) { toast(e.message, true); } J.live = true; watch(false); }
+  async function discard() { try { await tdApi().discard(J.id); } catch (e) { toast(e.message, true); } close(true); }
 
   // ── review window ──
   function paintReview() {
     const snap = J.snap, rv = snap.review ?? { outline: [], figures: [], unknown: [] };
-    const root = shell();
+    const root = shellEl();
     const rows = rv.outline.map((r) => ({ ...r, figs: [...(r.figs ?? [])] }));
+    const outlineStruct = (l) => JSON.stringify(l.map((r) => [r.id, r.title, r.figs]));
+    const initOutlineStruct = outlineStruct(rows);
+    const hasManualOutlineEdits = () => outlineStruct(rows) !== initOutlineStruct;
     const figs = new Map(rv.figures.map((f) => [f.id, f]));
     // answers, 我懂 and 記得 survive a redone outline (語言／長度)
     const keep = J.keep?.id === J.id ? J.keep : null;
     const ans = { audience: null, mainFig: null, modules: null, opinion: null, liveEq: null, ...(keep?.ans ?? {}) };
     const known = new Set(keep?.known ?? []);
     let remember = keep?.remember ?? false;
-    const opts = { length: "standard", lang: "zh", style: null, ...(snap.options ?? {}) };
+    const opts = { length: "standard", lang: "zh", notes: pdPref.get("notes", "zh"), style: null, ...(snap.options ?? {}) };
     let sugg = (rv.suggestions ?? []).map((x, i) => ({ ...x, k: i, state: "" }));
     let newId = 0;
     // 預想選項 (`review.interview`, may be absent): 2–3 candidates per page point and for 我想補充
@@ -400,7 +495,7 @@ const TDJ = (() => {
         const th = E("span", { class: "th" });
         for (const id of r.figs) {
           const f = figs.get(id);
-          th.append(E("button", { type: "button", class: "fig", title: `${f?.label ?? id}`, "aria-label": `換圖 ${f?.label ?? id}`, onclick: (e) => swap(e.currentTarget, r, id) }, f?.thumb ? E("img", { src: f.thumb, alt: f.label ?? id }) : f?.label ?? id));
+          th.append(E("button", { type: "button", class: "fig", title: f?.caption ? `${f.label}：${f.caption}` : `${f?.label ?? id}`, "aria-label": `換圖 ${f?.label ?? id}`, onclick: (e) => swap(e.currentTarget, r, id) }, f?.thumb ? E("img", { src: f.thumb, alt: f.label ?? id }) : f?.label ?? id));
         }
         if (!r.figs.length && rv.figures.length) th.append(E("button", { type: "button", class: "fig add", "aria-label": "加圖", onclick: (e) => swap(e.currentTarget, r, null) }, ic("plus")));
         // 重點: its candidates open under it while it is focused; picking one is the same as typing it
@@ -410,21 +505,33 @@ const TDJ = (() => {
         const mark = () => pc?.querySelectorAll(".df-cand").forEach((b, k) => b.classList.toggle("on", cs[k].text === r.point));
         const pm = LoreChoices.mic(pt, () => { r.point = pt.value; mark(); }, { language: opts.lang === "en" ? "en-US" : "zh-TW" });
         pm.classList.add("tiny");
+        let badge = null;
         if (pc) {
           pc.classList.add("pc");
           // a click on a card must not take the focus from the input (the cards would close before the click)
           for (const ev of ["pointerdown", "mousedown"]) pc.addEventListener(ev, (e) => e.preventDefault());
           pt.addEventListener("focus", () => pc.classList.add("open"));
           pt.addEventListener("blur", () => pc.classList.remove("open"));
+          badge = E("button", {
+            type: "button",
+            class: "tdj-cands-badge",
+            title: `檢視 ${cs.length} 個預想選項`,
+            "aria-label": `${cs.length} 個預想選項`,
+            onmousedown: (e) => e.preventDefault(),
+            onclick: () => {
+              if (document.activeElement === pt) pc.classList.toggle("open");
+              else { pt.focus(); pc.classList.add("open"); }
+            },
+          }, `✦ ${cs.length} 個預想選項`);
         }
         list.append(E("li", { class: "row" },
           E("span", { class: "mv" },
             E("button", { type: "button", class: "ico tiny", "aria-label": "上移", disabled: i === 0, onclick: () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; paintRows(); } }, ic("up")),
             E("button", { type: "button", class: "ico tiny down", "aria-label": "下移", disabled: i === rows.length - 1, onclick: () => { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; paintRows(); } }, ic("up"))),
           E("span", { class: "kd" }, TD_KINDS[r.kind] ?? r.kind),
-          E("input", { class: "ti", value: r.title, "aria-label": "標題", onchange: (e) => (r.title = e.target.value) }),
+          E("input", { class: "ti", value: r.title, "aria-label": "標題", oninput: (e) => (r.title = e.target.value), onchange: (e) => (r.title = e.target.value) }),
           th,
-          E("span", { class: "pw" }, pt, pm),
+          E("span", { class: "pw" }, pt, badge, pm),
           E("button", { type: "button", class: "ico tiny", "aria-label": "刪除", onclick: () => { rows.splice(i, 1); paintRows(); } }, ic("trash")),
           pc));
       });
@@ -492,9 +599,40 @@ const TDJ = (() => {
     }
     if (bS) bS.body.append(sl);
     function swap(anchor, r, cur) {
-      const items = rv.figures.map((f) => ({ label: f.label, current: f.id === cur, run: () => { if (cur == null) r.figs.push(f.id); else r.figs[r.figs.indexOf(cur)] = f.id; paintRows(); } }));
-      if (cur != null) items.push({ label: "移除", run: () => { r.figs = r.figs.filter((x) => x !== cur); paintRows(); } });
-      LoreShell.menu(anchor, items);
+      const items = rv.figures.map((f) => ({
+        label: f.label,
+        current: f.id === cur,
+        title: f.caption ? `${f.label}：${f.caption}` : f.label,
+        run: () => {
+          if (cur == null) r.figs.push(f.id);
+          else r.figs[r.figs.indexOf(cur)] = f.id;
+          paintRows();
+        },
+      }));
+      if (cur != null) items.push("-", { label: "移除", run: () => { r.figs = r.figs.filter((x) => x !== cur); paintRows(); } });
+      const m = LoreShell.menu(anchor, items);
+      if (!m) return;
+      m.classList.add("tdj-fig-menu");
+      const btns = m.querySelectorAll('button[role="menuitem"]');
+      rv.figures.forEach((f, idx) => {
+        const b = btns[idx];
+        if (!b) return;
+        const lbl = b.querySelector(".lbl");
+        const cap = (f.caption ?? "").trim();
+        const thumb = f.thumb
+          ? E("img", { class: "tdj-fm-thumb", src: f.thumb, alt: "", loading: "lazy" })
+          : E("span", { class: "tdj-fm-thumb empty", "aria-hidden": "true" }, f.label);
+        const info = E("span", { class: "tdj-fm-info" },
+          E("span", { class: "tdj-fm-lbl" }, f.label),
+          cap ? E("span", { class: "tdj-fm-cap" }, cap) : null);
+        if (lbl) lbl.replaceWith(thumb, info);
+        else b.prepend(thumb, info);
+      });
+      const ar = anchor.getBoundingClientRect();
+      const w = m.offsetWidth, hh = m.offsetHeight;
+      const below = ar.bottom + 4 + hh < innerHeight - 8 || ar.top - 4 - hh < 8;
+      m.style.top = `${Math.max(8, below ? ar.bottom + 4 : ar.top - 4 - hh)}px`;
+      m.style.left = `${Math.max(8, Math.min(ar.left, innerWidth - w - 8))}px`;
     }
     bOut.body.append(list);
     paintRows();
@@ -525,30 +663,44 @@ const TDJ = (() => {
     bT.body.append(tl, E("label", { class: "tdj-rem" }, E("input", { type: "checkbox", checked: remember, onchange: (e) => (remember = e.target.checked) }), "同時存進知識庫（記得）"));
     if (!rv.unknown.length) bT.style.display = "none";
 
-    // 語言／長度 redo the outline (the job runs again and comes back here); 底版 is kept for the slides
+    // 語言／長度 redo the outline (the job runs again and comes back here); 備忘稿／底版 stay in place
     const stash = () => { J.keep = { id: J.id, ans: { ...ans }, known: [...known], remember, brief: briefDirty() ? cleanBrief() : null }; };
-    const setOpt = async (key, v) => {
+    const setOpt = async (key, v, anchorEl) => {
       if (J.busy || opts[key] === v) return;
+      const redoesOutline = key === "length" || key === "lang";
+      if (redoesOutline && hasManualOutlineEdits()) {
+        const label = key === "length" ? "長度" : "語言";
+        const ok = await LoreShell.ask(
+          anchorEl ?? strip,
+          [`切換${label}會重新產生大綱`, "手動調整的頁序、標題、配圖或刪除的頁不會保留（修改過的重點會盡量保留）。確定要繼續嗎？"],
+          [{ label: "取消", value: false }, { label: "重新產生大綱", value: true, primary: true }],
+        );
+        if (!ok) { paintOpts(); return; }
+      }
       J.busy = true;
       try {
         stash();
-        // a new 長度／語言 rewrites the outline: the rows go along so the points he edited are carried over
-        await tdApi().params(J.id, key === "style" ? { [key]: v } : { [key]: v, outline: rowsOut() });
+        // a new 長度／語言 rewrites the outline: the rows go along so the points edited are carried over
+        await tdApi().params(J.id, redoesOutline ? { [key]: v, outline: rowsOut() } : { [key]: v });
         opts[key] = v;
-        if (key !== "style") { J.mode = ""; J.live = true; poll(); }
-        else box.querySelectorAll("input").forEach((r) => (r.checked = r.value === v));
+        if (key === "notes") pdPref.set("notes", v);
+        if (redoesOutline) { J.mode = ""; J.prog = null; J.live = true; watch(false); }
+        else if (key === "style") box.querySelectorAll("input").forEach((r) => (r.checked = r.value === v));
+        else paintOpts();
       } catch (e) { toast(e.message, true); paintOpts(); } finally { J.busy = false; }
     };
     const optSeg = (key, list) => {
       const g = E("div", { class: "seg", role: "radiogroup", "data-k": key });
-      for (const [v, t] of list) g.append(E("button", { type: "button", "aria-pressed": String(opts[key] === v), "data-v": v, onclick: () => setOpt(key, v) }, t));
+      for (const [v, t] of list) g.append(E("button", { type: "button", "aria-pressed": String(opts[key] === v), "data-v": v, onclick: (e) => setOpt(key, v, e.currentTarget) }, t));
       return g;
     };
     const box = E("div", { class: "tdj-bases", role: "radiogroup", "aria-label": "底版" });
     const strip = E("div", { class: "tdj-opts" },
-      E("span", { class: "ql" }, "長度"), optSeg("length", [["short", "短 5–10"], ["standard", "標準 10–15"], ["long", "長 16+"]]),
-      E("span", { class: "ql" }, "語言"), optSeg("lang", [["zh", "中文"], ["en", "English"]]),
-      E("span", { class: "ql" }, "底版"), box);
+      E("div", { class: "tdj-opt-row" },
+        E("span", { class: "tdj-opt-grp" }, E("span", { class: "ql" }, "長度"), optSeg("length", [["short", "短 5–10"], ["standard", "標準 10–15"], ["long", "長 16+"]])),
+        E("span", { class: "tdj-opt-grp" }, E("span", { class: "ql" }, "語言"), optSeg("lang", [["zh", "中文"], ["en", "English"]])),
+        E("span", { class: "tdj-opt-grp" }, E("span", { class: "ql" }, "備忘稿"), optSeg("notes", [["zh", "中文"], ["en", "English"]]))),
+      E("div", { class: "tdj-opt-base" }, E("span", { class: "ql" }, "底版"), box));
     function paintOpts() { strip.querySelectorAll(".seg").forEach((g) => g.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(opts[g.dataset.k] === b.dataset.v)))); }
     (async () => {
       if (!S.info) { try { S.info = await api("/api/info"); } catch {} }
@@ -557,9 +709,11 @@ const TDJ = (() => {
         const l = E("label", { class: "base-opt", title: st.name }, E("input", { type: "radio", name: "tdjbase", value: st.id }), E("div", { class: "thumb16" }), E("span", {}, st.name));
         const r = l.querySelector("input");
         r.checked = st.id === opts.style;
-        r.onchange = () => setOpt("style", st.id);
+        r.onchange = () => setOpt("style", st.id, l);
         box.append(l);
-        drawStyleCover(l.querySelector(".thumb16"), st.id).catch(() => l.querySelector(".thumb16").classList.add("blank"));
+        const thumb = l.querySelector(".thumb16");
+        if (typeof observeStyleCover === "function") observeStyleCover(thumb, st.id, box);
+        else drawStyleCover(thumb, st.id).catch(() => thumb.classList.add("blank"));
       }
     })();
 
@@ -612,7 +766,7 @@ const TDJ = (() => {
         J.keep.brief = null; // the lines come back from the job
         // the rows go with it, so the points already edited are carried onto the new outline
         await tdApi().params(J.id, { brief, outline: rowsOut() });
-        J.mode = ""; J.live = true; poll();
+        J.mode = ""; J.prog = null; J.live = true; watch(false);
       } catch (e) { toast(e.message, true); } finally { J.busy = false; }
     };
     bB.body.append(bCards, bl, E("div", { class: "tdj-badd" }, bIn, bMic, bAdd, bGo));
@@ -638,51 +792,136 @@ const TDJ = (() => {
         await tdApi().review(J.id, skip ? { skip: true } : { outline: rowsOut(), answers: ans, known: [...known], remember });
         J.keep = null;
         J.mode = "";
+        J.prog = null;
         J.live = true;
-        poll();
+        watch(false);
       } catch (e) { toast(e.message, true); } finally { J.busy = false; }
     };
     root.replaceChildren(head(snap, candSw), body, E("footer", { class: "tdj-foot" }, spacer(), E("button", { type: "button", class: "btn", onclick: () => submit(true) }, "略過"), okBtn));
     paint(root);
     J.mode = "review";
+    J.prog = null;
   }
 
-  // ── polling ──
-  async function poll() {
-    clearTimeout(J.timer);
-    if (!J.id) return;
-    try {
-      const snap = await tdApi().get(J.id);
-      J.snap = snap; J.at = Date.now();
-      if (snap.state === "running") J.live = true;
-      if (snap.state === "review") { if (J.mode !== "review") paintReview(); }
-      else {
+  // ── long-polling (/events) with safe 2s fallback; stops completely during review ──
+  function stopWatch() {
+    clearTimeout(J.timer); J.timer = 0;
+    if (J.ac) { try { J.ac.abort(); } catch {} J.ac = null; }
+  }
+
+  function applySnap(snap) {
+    J.snap = snap;
+    J.at = Date.now();
+    if (snap.seq != null) J.seq = snap.seq;
+    if (snap.state === "running") J.live = true;
+    syncPill();
+    if (J.visible) {
+      if (snap.state === "review") {
+        if (J.mode !== "review") paintReview();
+      } else {
         paintProgress();
-        if (snap.state === "done" && snap.deck && J.live) { J.live = false; const id = J.id; setTimeout(() => J.id === id && openReport(snap.deck), 1200); }
+        if (snap.state === "done" && snap.deck && J.live) {
+          J.live = false;
+          const id = J.id;
+          setTimeout(() => J.id === id && J.visible && openReport(snap.deck), 900);
+        }
       }
-      if (snap.state === "running" || snap.state === "review") J.timer = setTimeout(poll, 1000);
-    } catch (e) {
-      shell().replaceChildren(head(null), E("div", { class: "tdj-body" }, E("p", { class: "tdj-msg err" }, e.message)), E("footer", { class: "tdj-foot" }, spacer(), E("button", { type: "button", class: "btn primary", onclick: poll }, "重試")));
-      J.mode = "";
+    } else if (snap.state === "done" && snap.deck && J.live) {
+      J.live = false;
+      const deck = snap.deck;
+      J.id = null;
+      J.snap = null;
+      syncPill();
+      LoreShell.toast("論文報告已完成", { action: { label: "打開簡報", run: () => openReport(deck) }, ms: 10000 });
+    } else if (snap.state === "failed" && J.live) {
+      J.live = false;
+      const id = J.id;
+      LoreShell.toast(snap.error ?? "論文報告沒有完成", { err: true, action: { label: "檢視", run: () => open(id) }, ms: 9000 });
     }
   }
-  // between polls only the clock text moves
-  setInterval(() => { if (J.id && J.mode === "progress" && J.snap?.state === "running") paintProgress(); }, 1000);
+
+  async function watch(useEvents = false) {
+    const gen = ++J.watchGen;
+    stopWatch();
+    if (!J.id) return;
+    const id = J.id;
+    const ac = new AbortController();
+    J.ac = ac;
+    try {
+      let snap;
+      if (useEvents && typeof tdApi().events === "function") {
+        try {
+          snap = await tdApi().events(id, J.seq, { signal: ac.signal });
+        } catch (err) {
+          if (err?.name === "AbortError" || gen !== J.watchGen || J.id !== id) return;
+          // Safe fallback to 2s polling when /events fails
+          J.ac = null;
+          J.timer = setTimeout(() => { if (gen === J.watchGen && J.id === id) watch(false); }, 2000);
+          return;
+        }
+      } else {
+        snap = await tdApi().get(id, { signal: ac.signal });
+      }
+      if (gen !== J.watchGen || J.id !== id) return;
+      J.ac = null;
+      applySnap(snap);
+      if (snap.state === "running") watch(true);
+    } catch (e) {
+      if (e?.name === "AbortError" || gen !== J.watchGen || J.id !== id) return;
+      J.ac = null;
+      if (J.visible) {
+        shellEl().replaceChildren(
+          head(null),
+          E("div", { class: "tdj-body" }, E("p", { class: "tdj-msg err" }, e.message)),
+          E("footer", { class: "tdj-foot" }, spacer(), E("button", { type: "button", class: "btn primary", onclick: () => watch(false) }, "重試")),
+        );
+        J.mode = ""; J.prog = null;
+      } else {
+        J.timer = setTimeout(() => { if (gen === J.watchGen && J.id === id) watch(false); }, 4000);
+      }
+    }
+  }
+  // Lightweight 1s ticker: updates ONLY elapsed-time spans without rebuilding DOM
+  setInterval(tickProgress, 1000);
 
   function open(id) {
-    J.id = id; J.snap = null; J.mode = ""; J.live = false;
+    const same = J.id === id && J.snap;
     try { history.replaceState(null, "", `?job=${encodeURIComponent(id)}`); } catch {}
-    shell().hidden = false;
+    shellEl().hidden = false;
+    J.visible = true;
     document.addEventListener("keydown", esc, true);
-    poll();
+    if (same) {
+      syncPill();
+      if (J.snap.state === "review") {
+        if (J.mode !== "review") paintReview();
+      } else if (J.snap.state === "running") {
+        paintProgress();
+        if (!J.ac && !J.timer) watch(true);
+      } else {
+        watch(false);
+      }
+      return;
+    }
+    stopWatch();
+    J.id = id; J.snap = null; J.seq = 0; J.mode = ""; J.prog = null; J.live = false;
+    syncPill();
+    watch(false);
   }
-  const esc = (e) => { if (e.key === "Escape" && J.root && !J.root.hidden && !document.querySelector("dialog[open], .ask, .menu")) { e.preventDefault(); close(); } };
-  function close() {
-    clearTimeout(J.timer);
-    J.id = null; J.mode = "";
-    if (J.root) J.root.hidden = true;
+  const esc = (e) => { if (e.key === "Escape" && J.root && !J.root.hidden && !document.querySelector("dialog[open], .ask, .menu")) { e.preventDefault(); close(false); } };
+  function close(force = false) {
     document.removeEventListener("keydown", esc, true);
+    if (J.root) J.root.hidden = true;
+    J.visible = false;
     try { const u = new URL(location.href); u.searchParams.delete("job"); u.searchParams.delete("at"); history.replaceState(null, "", u); } catch {}
+    if (!force && J.id && (J.snap?.state === "running" || J.snap?.state === "review")) {
+      // Minimize to top-bar pill while keeping background job status (no polling during review)
+      syncPill();
+      return;
+    }
+    stopWatch();
+    J.watchGen++;
+    J.id = null; J.snap = null; J.seq = 0; J.mode = ""; J.prog = null; J.live = false;
+    syncPill();
   }
 
   // ── start-up: ?job=<id>, else 「上次做到第 N 步，繼續？」 for a job a quit left unfinished ──
@@ -690,8 +929,15 @@ const TDJ = (() => {
     const u = new URL(location.href);
     const id = u.searchParams.get("job");
     if (id) { open(id); return; }
-    let jobs = [];
-    try { jobs = (await TDAPI.list()).filter((j) => j.state === "interrupted"); } catch {}
+    let all = [];
+    try { all = await TDAPI.list(); } catch {}
+    const active = all.find((j) => j.state === "running" || j.state === "review");
+    if (active) {
+      J.id = active.id; J.snap = active; J.seq = active.seq ?? 0; J.visible = false;
+      syncPill();
+      if (active.state === "running") { J.live = true; watch(true); }
+    }
+    let jobs = all.filter((j) => j.state === "interrupted");
     if (u.searchParams.get("at") === "interrupted") jobs = [{ id: "mock", step: 4 }];
     const j = jobs[0];
     if (!j) return;
