@@ -4,7 +4,7 @@
 //! Full-text search uses the FTS5 `trigram` tokenizer (CJK has no spaces), as kb-core does;
 //! search words shorter than three characters fall back to `LIKE`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::types::Value as SqlValue;
@@ -12,20 +12,25 @@ use rusqlite::{Connection, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::select::tokenize_bilingual;
+use crate::select::hits;
 use crate::types::*;
 
 const SCHEMA: &str = r#"
-DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS item_tags; DROP TABLE IF EXISTS fts;
+DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS item_tags; DROP TABLE IF EXISTS fts; DROP TABLE IF EXISTS fts_bi;
 CREATE TABLE items(
   id TEXT PRIMARY KEY, category TEXT NOT NULL, app TEXT NOT NULL, title TEXT NOT NULL, title_key TEXT NOT NULL,
   source TEXT NOT NULL, level TEXT NOT NULL, level_rank INTEGER NOT NULL, entity INTEGER NOT NULL,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, used INTEGER NOT NULL, used_at TEXT NOT NULL,
-  tag_count INTEGER NOT NULL, body TEXT NOT NULL);
+  tag_count INTEGER NOT NULL, body TEXT NOT NULL, triggers_json TEXT NOT NULL, item_json TEXT NOT NULL);
 CREATE INDEX items_category ON items(category);
-CREATE TABLE item_tags(id TEXT NOT NULL, facet TEXT NOT NULL, tag TEXT NOT NULL);
+CREATE TABLE item_tags(id TEXT NOT NULL, facet TEXT NOT NULL, tag TEXT NOT NULL, facet_key TEXT NOT NULL, tag_key TEXT NOT NULL);
 CREATE INDEX item_tags_id ON item_tags(id);
 CREATE INDEX item_tags_ft ON item_tags(facet, tag);
+CREATE INDEX item_tags_fk_tk ON item_tags(facet_key, tag_key);
+CREATE INDEX item_tags_tk ON item_tags(tag_key);
 CREATE VIRTUAL TABLE fts USING fts5(id UNINDEXED, text, tokenize = 'trigram');
+CREATE VIRTUAL TABLE fts_bi USING fts5(id UNINDEXED, title_toks, body_toks, tokenize = 'unicode61');
 "#;
 
 /// Sort keys of [`Query::sort`]: id and its label. Every key sorts by value, ascending unless
@@ -63,6 +68,32 @@ pub struct Query {
     pub offset: usize,
 }
 
+/// Structured tag-first bilingual relevance query.
+#[derive(Debug, Clone, Default)]
+pub struct RelevantQuery<'a> {
+    /// Categories to search; empty = all categories.
+    pub categories: &'a [&'a str],
+    /// Hard filter: item must match every tag (supports `"facet:tag"` or bare `"tag"`).
+    pub required_tags: &'a [&'a str],
+    /// Soft boost (highest weight in ranking; supports `"facet:tag"` or bare `"tag"`).
+    pub boost_tags: &'a [&'a str],
+    /// Bilingual EN + CJK text query.
+    pub query_text: &'a str,
+    /// Skip `entity == false` reference stubs when true.
+    pub only_entities: bool,
+    /// Strict Top-K cap (e.g. 12). 0 returns empty.
+    pub limit: usize,
+}
+
+/// One ranked item returned by [`Index::query_relevant`] / [`crate::hub::Hub::query_relevant`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoredItem {
+    pub item: Item,
+    pub score: f64,
+    pub matched_tags: Vec<String>,
+    pub why: Vec<String>,
+}
+
 /// Numbers of one category.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -96,18 +127,28 @@ fn level_rank(l: &str) -> i64 {
     }
 }
 
+fn walk_json_strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| walk_json_strings(x, out)),
+        Value::Object(o) => o.values().for_each(|x| walk_json_strings(x, out)),
+        _ => {}
+    }
+}
+
 /// Everything a search looks at: title, string field values, tags, triggers.
 fn search_text(i: &Item) -> String {
-    fn walk(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::String(s) => out.push(s.clone()),
-            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
-            Value::Object(o) => o.values().for_each(|x| walk(x, out)),
-            _ => {}
-        }
-    }
     let mut parts = vec![i.title.clone()];
-    i.fields.values().for_each(|v| walk(v, &mut parts));
+    i.fields.values().for_each(|v| walk_json_strings(v, &mut parts));
+    parts.extend(i.all_tags().into_iter().map(String::from));
+    parts.extend(i.triggers.iter().cloned());
+    parts.join("\n")
+}
+
+/// Body text excluding the title (fields, tags, triggers) for weighted bilingual FTS5.
+fn search_body_only(i: &Item) -> String {
+    let mut parts = vec![];
+    i.fields.values().for_each(|v| walk_json_strings(v, &mut parts));
     parts.extend(i.all_tags().into_iter().map(String::from));
     parts.extend(i.triggers.iter().cloned());
     parts.join("\n")
@@ -115,6 +156,43 @@ fn search_text(i: &Item) -> String {
 
 fn like_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+/// Parse `"facet:tag"` or bare `"tag"` into `(Option<facet>, tag)`.
+fn parse_tag_spec(spec: &str) -> Option<(Option<&str>, &str)> {
+    let s = spec.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((f, t)) = s.split_once(':') {
+        let (f, t) = (f.trim(), t.trim());
+        if !f.is_empty() && !t.is_empty() {
+            return Some((Some(f), t));
+        }
+        if !t.is_empty() {
+            return Some((None, t));
+        }
+        return None;
+    }
+    Some((None, s))
+}
+
+/// Normalize `(category, id)` into a full `<category>:<local>` id.
+/// Accepts either local id (`"P012"`) or already-prefixed full id (`"pc.patterns:P012"`).
+pub(crate) fn normalize_ref(category: &str, id: &str) -> Option<(String, String)> {
+    let cat = category.trim();
+    let raw = id.trim();
+    if cat.is_empty() || raw.is_empty() {
+        return None;
+    }
+    let local = raw.strip_prefix(&format!("{cat}:")).unwrap_or(raw).trim();
+    if local.is_empty() || local.starts_with('.') || local.contains(['/', '\\', '\0', ':']) {
+        return None;
+    }
+    if cat.starts_with('.') || cat.contains(['/', '\\', '\0']) {
+        return None;
+    }
+    Some((cat.to_string(), local.to_string()))
 }
 
 /// The index.
@@ -164,12 +242,17 @@ impl Index {
 
     fn write(&self, i: &Item) -> Result<()> {
         let body = search_text(i);
+        let title_toks = tokenize_bilingual(&i.title).join(" ");
+        let body_toks = tokenize_bilingual(&search_body_only(i)).join(" ");
+        let triggers_json = serde_json::to_string(&i.triggers).unwrap_or_else(|_| "[]".into());
+        let item_json = serde_json::to_string(i).map_err(|e| KnowError::Other(format!("索引序列化失敗：{e}")))?;
         db(self.conn.execute("DELETE FROM items WHERE id = ?1", [&i.id]))?;
         db(self.conn.execute("DELETE FROM item_tags WHERE id = ?1", [&i.id]))?;
         db(self.conn.execute("DELETE FROM fts WHERE id = ?1", [&i.id]))?;
+        db(self.conn.execute("DELETE FROM fts_bi WHERE id = ?1", [&i.id]))?;
         db(self.conn.execute(
-            "INSERT INTO items(id, category, app, title, title_key, source, level, level_rank, entity, created_at, updated_at, used, used_at, tag_count, body)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            "INSERT INTO items(id, category, app, title, title_key, source, level, level_rank, entity, created_at, updated_at, used, used_at, tag_count, body, triggers_json, item_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             params![
                 i.id,
                 i.category,
@@ -185,15 +268,23 @@ impl Index {
                 i.used as i64,
                 i.used_at,
                 i.all_tags().len() as i64,
-                body
+                body,
+                triggers_json,
+                item_json
             ],
         ))?;
         for (f, tags) in &i.tags {
+            let f_key = f.to_lowercase();
             for t in tags {
-                db(self.conn.execute("INSERT INTO item_tags(id, facet, tag) VALUES (?1,?2,?3)", params![i.id, f, t]))?;
+                let t_key = t.to_lowercase();
+                db(self.conn.execute(
+                    "INSERT INTO item_tags(id, facet, tag, facet_key, tag_key) VALUES (?1,?2,?3,?4,?5)",
+                    params![i.id, f, t, f_key, t_key],
+                ))?;
             }
         }
         db(self.conn.execute("INSERT INTO fts(id, text) VALUES (?1,?2)", params![i.id, body]))?;
+        db(self.conn.execute("INSERT INTO fts_bi(id, title_toks, body_toks) VALUES (?1,?2,?3)", params![i.id, title_toks, body_toks]))?;
         Ok(())
     }
 
@@ -208,7 +299,66 @@ impl Index {
         db(self.conn.execute("DELETE FROM items WHERE id = ?1", [id]))?;
         db(self.conn.execute("DELETE FROM item_tags WHERE id = ?1", [id]))?;
         db(self.conn.execute("DELETE FROM fts WHERE id = ?1", [id]))?;
+        db(self.conn.execute("DELETE FROM fts_bi WHERE id = ?1", [id]))?;
         Ok(())
+    }
+
+    /// True when `id` is currently present in the index.
+    pub fn contains_id(&self, id: &str) -> bool {
+        self.conn
+            .query_row("SELECT 1 FROM items WHERE id = ?1", [id], |_| Ok(()))
+            .is_ok()
+    }
+
+    /// Update `used` and `used_at` in SQLite (columns and cached `item_json`). Returns `true` if updated.
+    pub(crate) fn set_used(&self, id: &str, used: u64, used_at: &str) -> Result<bool> {
+        let raw: Option<String> = match self.conn.query_row("SELECT item_json FROM items WHERE id = ?1", [id], |r| r.get(0)) {
+            Ok(s) => Some(s),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(KnowError::Other(format!("索引出錯：{e}"))),
+        };
+        let Some(raw) = raw else { return Ok(false) };
+        let new_json = match serde_json::from_str::<Item>(&raw) {
+            Ok(mut item) => {
+                item.used = used;
+                item.used_at = used_at.to_string();
+                serde_json::to_string(&item).unwrap_or(raw)
+            }
+            Err(_) => raw,
+        };
+        let n = db(self.conn.execute(
+            "UPDATE items SET used = ?1, used_at = ?2, item_json = ?3 WHERE id = ?4",
+            params![used as i64, used_at, new_json, id],
+        ))?;
+        Ok(n > 0)
+    }
+
+    /// Increment `used` and update `used_at` in the in-memory/SQLite index for `(category, id)` pairs.
+    /// Non-fatal for missing or invalid entries; returns how many entries were updated.
+    pub fn record_used(&self, refs: &[(&str, &str)]) -> Result<usize> {
+        if refs.is_empty() {
+            return Ok(0);
+        }
+        let stamp = now();
+        let mut updated = 0usize;
+        let tx = db(self.conn.unchecked_transaction())?;
+        for &(cat, raw_id) in refs {
+            let Some((c, local)) = normalize_ref(cat, raw_id) else { continue };
+            let id = item_id(&c, &local);
+            let cur: Option<i64> = match self.conn.query_row("SELECT used FROM items WHERE id = ?1", [&id], |r| r.get(0)) {
+                Ok(u) => Some(u),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(KnowError::Other(format!("索引出錯：{e}"))),
+            };
+            if let Some(u) = cur {
+                let next = (u.max(0) as u64) + 1;
+                if self.set_used(&id, next, &stamp)? {
+                    updated += 1;
+                }
+            }
+        }
+        db(tx.commit())?;
+        Ok(updated)
     }
 
     fn filter(q: &Query) -> (String, Vec<SqlValue>) {
@@ -285,6 +435,326 @@ impl Index {
         let rows = db(st.query_map(params_from_iter(params.iter()), |r| r.get::<_, String>(0)))?;
         let ids = db(rows.collect::<rusqlite::Result<Vec<_>>>())?;
         Ok((ids, total as usize))
+    }
+
+    fn relevant_hard_filter(q: &RelevantQuery) -> (Vec<String>, Vec<SqlValue>) {
+        let mut clauses: Vec<String> = Vec::new();
+        let mut params: Vec<SqlValue> = Vec::new();
+
+        let cats: Vec<&str> = q.categories.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if !cats.is_empty() {
+            let marks = vec!["?"; cats.len()].join(",");
+            clauses.push(format!("items.category IN ({marks})"));
+            params.extend(cats.into_iter().map(|c| SqlValue::from(c.to_string())));
+        }
+        if q.only_entities {
+            clauses.push("items.entity = 1".into());
+        }
+        for req in q.required_tags {
+            let Some((opt_facet, tag)) = parse_tag_spec(req) else { continue };
+            let tag_key = tag.to_lowercase();
+            let prefix = format!("{}/%", like_escape(&tag_key));
+            if let Some(facet) = opt_facet {
+                clauses.push(
+                    "EXISTS (SELECT 1 FROM item_tags t WHERE t.id = items.id AND t.facet_key = ? AND (t.tag_key = ? OR t.tag_key LIKE ? ESCAPE '\\'))"
+                        .into(),
+                );
+                params.push(facet.to_lowercase().into());
+                params.push(tag_key.into());
+                params.push(prefix.into());
+            } else {
+                clauses.push(
+                    "EXISTS (SELECT 1 FROM item_tags t WHERE t.id = items.id AND (t.tag_key = ? OR t.tag_key LIKE ? ESCAPE '\\'))"
+                        .into(),
+                );
+                params.push(tag_key.into());
+                params.push(prefix.into());
+            }
+        }
+        (clauses, params)
+    }
+
+    /// Tag-first bilingual Top-K relevance search.
+    ///
+    /// Hard-filters by `categories`, `only_entities`, and `required_tags` inside SQLite first,
+    /// then scores surviving candidates by:
+    /// 1. `boost_tags` match (highest weight),
+    /// 2. `triggers` match,
+    /// 3. bilingual FTS5 BM25 + token overlap on title/summary/body,
+    /// 4. logarithmic usage feedback boost `(used as f64 + 1.0).ln() * 0.35`.
+    ///
+    /// Hydrates full [`Item`] payloads only for the winning `<= q.limit` rows.
+    pub fn query_relevant(&self, q: &RelevantQuery) -> Result<Vec<ScoredItem>> {
+        if q.limit == 0 {
+            return Ok(vec![]);
+        }
+
+        let (hard_clauses, hard_params) = Self::relevant_hard_filter(q);
+        let hard_where = if hard_clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", hard_clauses.join(" AND "))
+        };
+
+        struct Cand {
+            id: String,
+            title_key: String,
+            used: u64,
+            triggers_json: String,
+        }
+
+        // Stage 1: hard-filtered lightweight candidate projection (no item_json loaded yet).
+        let cands: Vec<Cand> = {
+            let sql = format!("SELECT items.id, items.title_key, items.used, items.triggers_json FROM items{hard_where}");
+            let mut st = db(self.conn.prepare(&sql))?;
+            let rows = db(st.query_map(params_from_iter(hard_params.iter()), |r| {
+                Ok(Cand {
+                    id: r.get(0)?,
+                    title_key: r.get(1)?,
+                    used: r.get::<_, i64>(2)?.max(0) as u64,
+                    triggers_json: r.get(3)?,
+                })
+            }))?;
+            db(rows.collect::<rusqlite::Result<Vec<_>>>())?
+        };
+        if cands.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // Load tags for surviving candidates in one indexed join.
+        let mut tags_by_id: HashMap<String, Vec<(String, String, String, String)>> = HashMap::new();
+        {
+            let sql = format!(
+                "SELECT t.id, t.facet, t.tag, t.facet_key, t.tag_key FROM item_tags t JOIN items ON items.id = t.id{hard_where}"
+            );
+            let mut st = db(self.conn.prepare(&sql))?;
+            let rows = db(st.query_map(params_from_iter(hard_params.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            }))?;
+            for row in rows {
+                let (id, facet, tag, fk, tk) = db(row)?;
+                tags_by_id.entry(id).or_default().push((facet, tag, fk, tk));
+            }
+        }
+
+        // Stage 2: bilingual FTS5 BM25 + token overlap over surviving candidates.
+        let query_text = q.query_text.trim();
+        let query_toks = tokenize_bilingual(query_text);
+        let query_tok_set: HashSet<&str> = query_toks.iter().map(String::as_str).collect();
+        let mut fts_map: HashMap<String, (f64, usize, usize)> = HashMap::new();
+
+        if !query_toks.is_empty() {
+            let fts_expr = query_toks
+                .iter()
+                .take(48)
+                .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+
+            let mut fts_params: Vec<SqlValue> = Vec::with_capacity(hard_params.len() + 1);
+            fts_params.push(fts_expr.into());
+            fts_params.extend(hard_params.iter().cloned());
+
+            let extra_and = if hard_clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", hard_clauses.join(" AND "))
+            };
+            let sql = format!(
+                "SELECT fts_bi.id, -bm25(fts_bi, 0.0, 2.5, 1.0), fts_bi.title_toks, fts_bi.body_toks \
+                 FROM fts_bi JOIN items ON items.id = fts_bi.id \
+                 WHERE fts_bi MATCH ?{extra_and}"
+            );
+            let mut st = db(self.conn.prepare(&sql))?;
+            let rows = db(st.query_map(params_from_iter(fts_params.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }))?;
+            for row in rows {
+                let (id, bm25_pos, title_toks, body_toks) = db(row)?;
+                let title_hits = title_toks.split_whitespace().filter(|t| query_tok_set.contains(t)).count();
+                let body_hits = body_toks.split_whitespace().filter(|t| query_tok_set.contains(t)).count();
+                fts_map.insert(id, (bm25_pos, title_hits, body_hits));
+            }
+        }
+
+        // Pre-parse tag specs once.
+        let parse_specs = |specs: &[&str]| -> Vec<(Option<String>, String, String)> {
+            specs
+                .iter()
+                .filter_map(|s| {
+                    let (f, t) = parse_tag_spec(s)?;
+                    Some((f.map(|x| x.to_lowercase()), t.to_lowercase(), s.trim().to_string()))
+                })
+                .collect()
+        };
+        let req_specs = parse_specs(q.required_tags);
+        let boost_specs = parse_specs(q.boost_tags);
+
+        let match_tag = |item_tags: &[(String, String, String, String)],
+                         opt_f: &Option<String>,
+                         t_key: &str|
+         -> Option<(u8, String)> {
+            let prefix = format!("{t_key}/");
+            let mut best: Option<(u8, String)> = None;
+            for (facet, tag, fk, tk) in item_tags {
+                if let Some(want_f) = opt_f {
+                    if fk != want_f {
+                        continue;
+                    }
+                }
+                let strength = if tk == t_key {
+                    if opt_f.is_some() { 3 } else { 2 }
+                } else if tk.starts_with(&prefix) {
+                    1
+                } else {
+                    0
+                };
+                if strength > 0 && best.as_ref().is_none_or(|(b, _)| strength > *b) {
+                    best = Some((strength, format!("{facet}:{tag}")));
+                }
+            }
+            best
+        };
+
+        // Stage 3: score surviving candidates.
+        struct Ranked {
+            id: String,
+            title_key: String,
+            used: u64,
+            score: f64,
+            matched_tags: Vec<String>,
+            why: Vec<String>,
+        }
+
+        let mut ranked: Vec<Ranked> = Vec::with_capacity(cands.len());
+        let denom = query_toks.len().max(1) as f64;
+
+        for cand in cands {
+            let item_tags = tags_by_id.get(&cand.id).map(Vec::as_slice).unwrap_or(&[]);
+            let mut matched_tags: Vec<String> = Vec::new();
+            let mut why: Vec<String> = Vec::new();
+            let mut push_tag = |t: String| {
+                if !matched_tags.contains(&t) {
+                    matched_tags.push(t);
+                }
+            };
+
+            // Record required tag matches for transparency.
+            for (opt_f, t_key, _) in &req_specs {
+                if let Some((_, canon)) = match_tag(item_tags, opt_f, t_key) {
+                    push_tag(canon);
+                }
+            }
+
+            // 1. Boost tags (highest weight).
+            let mut boost_tag_score = 0.0_f64;
+            for (opt_f, t_key, display) in &boost_specs {
+                if let Some((strength, canon)) = match_tag(item_tags, opt_f, t_key) {
+                    boost_tag_score += match strength {
+                        3 => 8.0,
+                        2 => 6.5,
+                        _ => 4.5,
+                    };
+                    push_tag(canon);
+                    why.push(format!("tag:{display}"));
+                }
+            }
+
+            // 2. Triggers match.
+            let mut trigger_score = 0.0_f64;
+            if !query_text.is_empty() && cand.triggers_json != "[]" {
+                if let Ok(triggers) = serde_json::from_str::<Vec<String>>(&cand.triggers_json) {
+                    for trig in triggers {
+                        let h = hits(query_text, &trig);
+                        if h > 0 {
+                            trigger_score += 4.0 + (h as f64).ln().min(1.5);
+                            why.push(format!("trigger:{}", trig.trim()));
+                        }
+                    }
+                }
+            }
+
+            // 3. Bilingual FTS5 BM25 + token overlap + direct tag-in-query match.
+            let mut text_score = 0.0_f64;
+            if let Some(&(bm25_pos, title_hits, body_hits)) = fts_map.get(&cand.id) {
+                let bm25_part = (1.0 + bm25_pos.max(0.0)).ln() * 2.0;
+                let overlap_part = (title_hits as f64) * 1.5 + ((body_hits as f64) / denom) * 2.5;
+                let fts_total = bm25_part + overlap_part;
+                if fts_total > 0.0 {
+                    text_score += fts_total;
+                    why.push(format!("fts:{fts_total:.2}"));
+                }
+            }
+            if !query_text.is_empty() {
+                let mut tag_query_hits = 0usize;
+                for (facet, tag, _, _) in item_tags {
+                    if tag.chars().count() >= 2 && hits(query_text, tag) > 0 {
+                        push_tag(format!("{facet}:{tag}"));
+                        if tag_query_hits < 2 {
+                            text_score += 1.5;
+                            why.push(format!("tag_query:{tag}"));
+                            tag_query_hits += 1;
+                        }
+                    }
+                }
+            }
+
+            let relevance = boost_tag_score + trigger_score + text_score;
+            if !query_text.is_empty() && req_specs.is_empty() && relevance <= 0.0 {
+                continue;
+            }
+
+            // 4. Logarithmic usage feedback boost (gentle, never drowns relevance).
+            let usage_boost = ((cand.used as f64) + 1.0).ln() * 0.35;
+            if cand.used > 0 {
+                why.push(format!("used:{}", cand.used));
+            }
+
+            ranked.push(Ranked {
+                id: cand.id,
+                title_key: cand.title_key,
+                used: cand.used,
+                score: relevance + usage_boost,
+                matched_tags,
+                why,
+            });
+        }
+
+        ranked.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(b.used.cmp(&a.used))
+                .then_with(|| a.title_key.cmp(&b.title_key))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        ranked.truncate(q.limit);
+
+        // Stage 4: hydrate full Item payloads ONLY for the Top-K winners.
+        let mut st = db(self.conn.prepare("SELECT item_json FROM items WHERE id = ?1"))?;
+        let mut out: Vec<ScoredItem> = Vec::with_capacity(ranked.len());
+        for r in ranked {
+            let raw: String = db(st.query_row([&r.id], |row| row.get(0)))?;
+            let item: Item = serde_json::from_str(&raw)
+                .map_err(|e| KnowError::Other(format!("索引反序列化失敗（{}）：{e}", r.id)))?;
+            out.push(ScoredItem {
+                item,
+                score: r.score,
+                matched_tags: r.matched_tags,
+                why: r.why,
+            });
+        }
+        Ok(out)
     }
 
     /// One [`Count`] per category the index was built with (in that order; empty ones too), then
@@ -511,5 +981,220 @@ mod tests {
         assert_eq!(fig.keys().collect::<Vec<_>>(), [facet::DOMAIN]);
         assert_eq!(fig[facet::DOMAIN].len(), 2);
         assert!(ix.tag_counts(Some("pc.patterns")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn relevant_query_200_item_bilingual_hub_is_fast_and_tag_first() {
+        let categories = vec![
+            cat("pc.patterns", "pc", format::PATTERN),
+            cat("pc.rules", "pc", format::RULE),
+            cat("sc.figures", "sc", format::FIGURE),
+            cat("my.notes", "my", format::NOTE),
+        ];
+
+        // Build a synthetic 200-item multi-category bilingual EN+CJK hub.
+        let mut items: Vec<Item> = Vec::with_capacity(200);
+        for i in 0..200usize {
+            let (cat_id, domain, kind, use_tag) = match i % 4 {
+                0 => ("pc.patterns", "ml", "transition", "paper"),
+                1 => ("pc.rules", "systems", "clarity", "paper"),
+                2 => ("sc.figures", "vision", "architecture", "slide"),
+                _ => ("my.notes", "biology", "summary", "book"),
+            };
+            let mut item = it(
+                cat_id,
+                &format!("item{i:03}"),
+                &format!("Synthetic {domain} entry {i}"),
+                Source::author(),
+                "2026-01-01",
+                "2026-01-01",
+                0,
+                "",
+            );
+            item.tag(facet::DOMAIN, domain);
+            item.tag(facet::KIND, kind);
+            item.tag(facet::USE, use_tag);
+            item.set("body", format!("Generic synthetic description for {domain} topic number {i}."));
+
+            // Seed a rich subset of target items inside pc.patterns + domain:ml.
+            if cat_id == "pc.patterns" && i < 48 {
+                if i % 8 == 0 {
+                    // Top tier: required tag + boost tag + bilingual text + trigger
+                    item.title = format!("Attention Encoder Bridge {i} 注意力編碼銜接");
+                    item.tag(facet::PLACE, "Method/架構/注意力");
+                    item.tag(facet::KIND, "ablation");
+                    item.triggers.push("attention".into());
+                    item.set("body", "Connects encoder architecture and 注意力機制 ablation analysis.");
+                } else if i % 8 == 4 {
+                    // Mid tier: required tag + text match, no boost tag
+                    item.title = format!("Encoder Note {i}");
+                    item.set("body", "Discusses encoder setup without ablation focus.");
+                }
+            }
+
+            // Plant high-usage distractors in unrelated categories & tags to ensure hard-filter blocks them.
+            if cat_id == "my.notes" && i < 20 {
+                item.title = format!("Attention Ablation Distractor {i} 注意力編碼");
+                item.used = 500;
+                item.triggers.push("attention".into());
+            }
+            if cat_id == "sc.figures" && i < 20 {
+                // Reference stub that only_entities should exclude.
+                item.entity = false;
+                item.tag(facet::DOMAIN, "ml");
+                item.tag(facet::KIND, "ablation");
+                item.title = format!("Stub Attention Ref {i}");
+            }
+            items.push(item);
+        }
+        assert_eq!(items.len(), 200);
+
+        let ix = Index::build(&items, &categories).unwrap();
+
+        let q = RelevantQuery {
+            categories: &["pc.patterns", "sc.figures"],
+            required_tags: &["domain:ml"],
+            boost_tags: &["kind:ablation", "place:Method/架構"],
+            query_text: "attention encoder 注意力機制",
+            only_entities: true,
+            limit: 8,
+        };
+
+        // Warm once or measure directly — must stay well under 10ms.
+        let t0 = std::time::Instant::now();
+        let hits = ix.query_relevant(&q).unwrap();
+        let elapsed = t0.elapsed();
+
+        assert!(elapsed.as_millis() < 10, "expected <10ms for 200-item hub, took {elapsed:?}");
+        assert!(!hits.is_empty() && hits.len() <= 8, "strict Top-K cap: got {}", hits.len());
+
+        // Every returned item must satisfy categories, only_entities, and required_tags.
+        for h in &hits {
+            assert!(
+                h.item.category == "pc.patterns" || h.item.category == "sc.figures",
+                "unexpected category: {}",
+                h.item.category
+            );
+            assert!(h.item.entity, "reference stub leaked: {}", h.item.id);
+            assert!(
+                h.item.tags.get(facet::DOMAIN).is_some_and(|v| v.iter().any(|t| t == "ml")),
+                "unrelated domain leaked: {}",
+                h.item.id
+            );
+            assert!(h.matched_tags.iter().any(|t| t == "domain:ml"));
+        }
+
+        // The 6 boosted items (i = 0, 8, 16, 24, 32, 40) must all rank strictly ahead of unboosted items.
+        assert_eq!(hits.len(), 8);
+        for top in &hits[..6] {
+            assert!(
+                top.matched_tags.iter().any(|t| t == "kind:ablation"),
+                "expected boosted item in top 6, got {} ({:?})",
+                top.item.id,
+                top.matched_tags
+            );
+        }
+        assert!(hits[5].score > hits[6].score);
+
+        // limit = 0 returns empty immediately.
+        let zero = ix.query_relevant(&RelevantQuery { limit: 0, ..q }).unwrap();
+        assert!(zero.is_empty());
+    }
+
+    #[test]
+    fn relevant_query_chinese_matches_chinese_tagged_and_mixed_items() {
+        let categories = vec![cat("pc.patterns", "pc", format::PATTERN), cat("my.notes", "my", format::NOTE)];
+
+        let mut zh_tagged_en = it("pc.patterns", "p1", "Loss Convergence Analysis", Source::author(), "", "", 0, "");
+        zh_tagged_en.tag(facet::DOMAIN, "深度學習");
+        zh_tagged_en.tag(facet::PLACE, "Method/訓練/超參數設定");
+        zh_tagged_en.set("body", "Explains gradient scaling and learning rate schedules.");
+
+        let mut mixed = it("my.notes", "n1", "Transformer 訓練穩定性", Source::author(), "", "", 0, "");
+        mixed.set("body", "使用 warmup 提升深度學習模型的訓練收斂速度");
+
+        let mut pure_zh = it("my.notes", "n2", "深度學習超參數調整技巧", Source::author(), "", "", 0, "");
+        pure_zh.set("body", "批量大小與學習率的經驗法則");
+
+        let mut unrelated = it("my.notes", "n3", "Cooking Recipes", Source::author(), "", "", 20, "");
+        unrelated.tag(facet::DOMAIN, "food");
+        unrelated.set("body", "Boil pasta for eight minutes.");
+
+        let ix = Index::build(&[zh_tagged_en, mixed, pure_zh, unrelated], &categories).unwrap();
+
+        let res = ix
+            .query_relevant(&RelevantQuery {
+                categories: &[],
+                required_tags: &[],
+                boost_tags: &[],
+                query_text: "深度學習 訓練",
+                only_entities: true,
+                limit: 8,
+            })
+            .unwrap();
+
+        let got_ids: Vec<&str> = res.iter().map(|r| r.item.id.as_str()).collect();
+        assert_eq!(got_ids.len(), 3, "only relevant bilingual/Chinese items returned: {got_ids:?}");
+        assert!(got_ids.contains(&"pc.patterns:p1"), "Chinese-tagged English item must match");
+        assert!(got_ids.contains(&"my.notes:n1"), "mixed EN+CJK item must match");
+        assert!(got_ids.contains(&"my.notes:n2"), "pure Chinese item must match");
+        assert!(!got_ids.contains(&"my.notes:n3"), "unrelated high-used item must be excluded");
+    }
+
+    #[test]
+    fn index_record_used_breaks_ties_without_drowning_relevance() {
+        let categories = vec![cat("pc.patterns", "pc", format::PATTERN)];
+        let mut a = it("pc.patterns", "a", "Shared Topic Pattern", Source::author(), "", "", 0, "");
+        a.set("body", "Exact same relevance tokens for retrieval benchmark.");
+        let mut b = it("pc.patterns", "b", "Shared Topic Pattern", Source::author(), "", "", 0, "");
+        b.set("body", "Exact same relevance tokens for retrieval benchmark.");
+        let mut boosted = it("pc.patterns", "c", "Shared Topic Pattern", Source::author(), "", "", 0, "");
+        boosted.set("body", "Exact same relevance tokens for retrieval benchmark.");
+        boosted.tag(facet::KIND, "preferred");
+
+        let ix = Index::build(&[a, b, boosted], &categories).unwrap();
+
+        // Initially a < b by id tie-break when both have used=0.
+        let before = ix
+            .query_relevant(&RelevantQuery {
+                categories: &["pc.patterns"],
+                query_text: "retrieval benchmark",
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(before[0].item.id, "pc.patterns:a");
+        assert_eq!(before[1].item.id, "pc.patterns:b");
+
+        // Record usage on b (plus a missing item, which must be non-fatal).
+        let n = ix.record_used(&[("pc.patterns", "b"), ("pc.patterns", "missing"), ("bad/cat", "x")]).unwrap();
+        assert_eq!(n, 1);
+
+        let after = ix
+            .query_relevant(&RelevantQuery {
+                categories: &["pc.patterns"],
+                query_text: "retrieval benchmark",
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(after[0].item.id, "pc.patterns:b", "usage boost must lift b above tied a");
+        assert_eq!(after[0].item.used, 1);
+        assert!(!after[0].item.used_at.is_empty());
+
+        // Even after many uses on b, a boost_tags match on c still wins (usage never drowns relevance).
+        for _ in 0..15 {
+            ix.record_used(&[("pc.patterns", "b")]).unwrap();
+        }
+        let with_boost = ix
+            .query_relevant(&RelevantQuery {
+                categories: &["pc.patterns"],
+                boost_tags: &["kind:preferred"],
+                query_text: "retrieval benchmark",
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(with_boost[0].item.id, "pc.patterns:c");
     }
 }

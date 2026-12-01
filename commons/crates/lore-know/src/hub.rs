@@ -28,7 +28,7 @@ use crate::formats::figure::{self, Drawings, ReferenceDirs, what};
 use crate::formats::table::CsvAdapter;
 use crate::formats::text::{BundleDirs, LayoutFiles, LayoutList, NoteFiles};
 use crate::formats::{self, Formats};
-use crate::index::{Count, Index, Query};
+use crate::index::{Count, Index, Query, RelevantQuery, ScoredItem};
 use crate::intake::{self, Batch, Report};
 use crate::proposal::{self, Proposals};
 use crate::registry::Registry;
@@ -212,6 +212,27 @@ impl Hub {
         Ok(())
     }
 
+    /// Lightweight usage feedback taking `(category, id)` pairs: atomically increments `used` and
+    /// updates `used_at` + `last_used` on disk (`hub/meta/<cat>/<id>.json` or `hub/items/<cat>/<id>.json`)
+    /// and keeps the SQLite index immediately in sync. Non-fatal for missing or invalid entries.
+    pub fn record_used(&self, refs: &[(&str, &str)]) -> Result<usize> {
+        if refs.is_empty() {
+            return Ok(0);
+        }
+        let stamp = now();
+        let mut updated = 0usize;
+        for &(cat, raw_id) in refs {
+            let Some((c, local)) = crate::index::normalize_ref(cat, raw_id) else { continue };
+            let id = item_id(&c, &local);
+            let in_index = self.index.contains_id(&id);
+            if let Some((new_used, used_at)) = self.store.record_used_one(&c, &local, in_index, &stamp)? {
+                let _ = self.index.set_used(&id, new_used, &used_at)?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
     /// Count one use as [`Hub::record_use`] and log it: one line in `<hub>/usage.jsonl` with the
     /// step (`task`) and the day, which is what the dashboard's step figures are made from.
     pub fn record_use_by(&mut self, task: &str, ids: &[String], day: chrono::NaiveDate) -> Result<()> {
@@ -298,6 +319,12 @@ impl Hub {
             }
         }
         Ok((out, total))
+    }
+
+    /// Tag-first bilingual Top-K relevance search powered by SQLite FTS5/BM25 without scanning
+    /// adapters or hydrating non-matching items.
+    pub fn query_relevant(&self, q: &RelevantQuery) -> Result<Vec<ScoredItem>> {
+        self.index.query_relevant(q)
     }
 
     /// One [`Count`] per category.
@@ -783,5 +810,57 @@ writable = true
         let mut again = put.clone();
         again.title = "Pipeline 2".into();
         assert_eq!(h.put(again).unwrap().revision, put.revision + 1);
+    }
+
+    #[test]
+    fn hub_record_used_updates_meta_on_disk_and_boosts_relevant_ranking() {
+        let (hub, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        app(root.path());
+        // Add two identically-scoring notes in t.notes (adapter category -> hub/meta/t.notes/*.json).
+        std::fs::write(root.path().join("notes/alpha.md"), "# Same Guide\nBilingual retrieval tips 檢索策略.\n").unwrap();
+        std::fs::write(root.path().join("notes/beta.md"), "# Same Guide\nBilingual retrieval tips 檢索策略.\n").unwrap();
+
+        let h = open(hub.path(), root.path());
+        let q = RelevantQuery {
+            categories: &["t.notes"],
+            query_text: "retrieval 檢索策略",
+            only_entities: true,
+            limit: 5,
+            ..Default::default()
+        };
+
+        let before = h.query_relevant(&q).unwrap();
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].item.id, "t.notes:alpha");
+        assert_eq!(before[1].item.id, "t.notes:beta");
+
+        // Record usage on beta + a missing item (must be non-fatal).
+        let updated = h.record_used(&[("t.notes", "beta"), ("t.notes", "missing-id"), ("no.such", "x")]).unwrap();
+        assert_eq!(updated, 1);
+
+        // Verify meta file on disk has both `used == 1`, `used_at`, and `last_used`.
+        let meta_path = hub.path().join("meta/t.notes/beta.json");
+        assert!(meta_path.exists(), "expected meta file at {}", meta_path.display());
+        let meta_val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert_eq!(meta_val["used"], 1);
+        assert!(!meta_val["used_at"].as_str().unwrap_or("").is_empty());
+        assert_eq!(meta_val["last_used"], meta_val["used_at"]);
+        assert!(!hub.path().join("meta/t.notes/missing-id.json").exists());
+
+        // Subsequent query immediately reflects the usage tie-break boost.
+        let after = h.query_relevant(&q).unwrap();
+        assert_eq!(after[0].item.id, "t.notes:beta");
+        assert_eq!(after[0].item.used, 1);
+        assert!(after[0].score > after[1].score);
+
+        // Standalone reader::record_used increments the same meta file atomically.
+        let reader_n = crate::reader::record_used(hub.path(), &[("t.notes", "beta"), ("t.notes", "missing")]).unwrap();
+        assert_eq!(reader_n, 1);
+
+        // Re-opening Hub preserves used == 2 from disk.
+        let h2 = open(hub.path(), root.path());
+        let reloaded = h2.query_relevant(&q).unwrap();
+        assert_eq!(reloaded[0].item.id, "t.notes:beta");
+        assert_eq!(reloaded[0].item.used, 2);
     }
 }

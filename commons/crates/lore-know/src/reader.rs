@@ -79,6 +79,43 @@ pub fn record_use(hub: &Path, task: &str, ids: &[String], day: NaiveDate) -> cra
     Ok(())
 }
 
+/// Atomically increment `used` and update `used_at` + `last_used` directly in
+/// `<hub>/items/<cat>/<id>.json` or `<hub>/meta/<cat>/<id>.json` without opening a [`crate::hub::Hub`].
+/// Missing or unreadable files are skipped non-fatally; returns the count of updated files.
+pub fn record_used(hub: &Path, refs: &[(&str, &str)]) -> crate::Result<usize> {
+    if refs.is_empty() {
+        return Ok(0);
+    }
+    let stamp = crate::now();
+    let mut updated = 0usize;
+    for &(cat, raw_id) in refs {
+        let Some((c, local)) = crate::index::normalize_ref(cat, raw_id) else { continue };
+        let item_path = hub.join("items").join(&c).join(format!("{local}.json"));
+        let meta_path = hub.join("meta").join(&c).join(format!("{local}.json"));
+        let target = if item_path.exists() {
+            (item_path, false)
+        } else if meta_path.exists() {
+            (meta_path, true)
+        } else {
+            continue;
+        };
+        let Ok(text) = fs::read_to_string(&target.0) else { continue };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Some(obj) = val.as_object_mut() else { continue };
+        let next_used = obj.get("used").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+        obj.insert("used".into(), serde_json::Value::from(next_used));
+        obj.insert("used_at".into(), serde_json::Value::from(stamp.clone()));
+        if target.1 {
+            obj.insert("last_used".into(), serde_json::Value::from(stamp.clone()));
+        }
+        let bytes = serde_json::to_vec_pretty(&val)
+            .map_err(|e| crate::KnowError::Other(format!("存不了：{e}")))?;
+        crate::util::write_atomic(&target.0, &bytes)?;
+        updated += 1;
+    }
+    Ok(updated)
+}
+
 /// The log's lines from `since` on (a line of that day included), oldest first. Lines that are
 /// not in the shape above are skipped; a missing log is empty.
 pub fn usage(hub: &Path, since: NaiveDate) -> Vec<(NaiveDate, String, Vec<String>)> {

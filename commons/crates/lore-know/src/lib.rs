@@ -33,4 +33,6 @@ pub mod store;
 pub mod types;
 pub(crate) mod util;
 
+pub use index::{RelevantQuery, ScoredItem};
+pub use select::tokenize_bilingual;
 pub use types::*;

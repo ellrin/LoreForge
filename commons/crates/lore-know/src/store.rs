@@ -37,6 +37,9 @@ struct Meta {
     /// the native one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     know: BTreeMap<String, String>,
+    /// Mirror of `overlay.used_at` written by `record_used` for tools reading `last_used`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    last_used: String,
 }
 
 /// The fields of a figure item that a read-only native item may still take (the overlay's `know`).
@@ -199,7 +202,11 @@ impl Store {
             }
         }
         item.used = meta.overlay.used;
-        item.used_at = meta.overlay.used_at;
+        item.used_at = if !meta.overlay.used_at.is_empty() {
+            meta.overlay.used_at
+        } else {
+            meta.last_used
+        };
         item.revision = meta.revision.max(1);
         if !meta.created_at.is_empty() {
             item.created_at = meta.created_at;
@@ -299,10 +306,75 @@ impl Store {
                 let mut m = self.read_meta(id);
                 m.overlay.used += 1;
                 m.overlay.used_at = stamp.clone();
+                m.last_used = stamp.clone();
                 self.write_meta(id, &m)?;
             }
         }
         Ok(())
+    }
+
+    /// Atomically increment `used` and update `used_at` / `last_used` for one `(category, local)` pair.
+    ///
+    /// Fast path: updates `<hub>/items/<cat>/<local>.json` or `<hub>/meta/<cat>/<local>.json` directly
+    /// without invoking adapter scans. When neither file exists yet, creates `<hub>/meta/<cat>/<local>.json`
+    /// only if `known_in_index` is true or the item exists in a registered adapter. Non-fatal for missing files.
+    pub(crate) fn record_used_one(&self, cat: &str, local: &str, known_in_index: bool, stamp: &str) -> Result<Option<(u64, String)>> {
+        let id = item_id(cat, local);
+        let item_path = self.dir("items", cat).join(format!("{local}.json"));
+        if item_path.exists() {
+            let Ok(mut item) = read_json::<Item>(&item_path) else {
+                return Ok(None);
+            };
+            item.used += 1;
+            item.used_at = stamp.to_string();
+            write_json(&item_path, &item)?;
+            return Ok(Some((item.used, item.used_at)));
+        }
+
+        let meta_path = self.dir("meta", cat).join(format!("{local}.json"));
+        if meta_path.exists() {
+            let Ok(mut m) = read_json::<Meta>(&meta_path) else {
+                return Ok(None);
+            };
+            m.overlay.used += 1;
+            m.overlay.used_at = stamp.to_string();
+            m.last_used = stamp.to_string();
+            write_json(&meta_path, &m)?;
+            return Ok(Some((m.overlay.used, m.overlay.used_at)));
+        }
+
+        // Adapter item that has never had a meta file written yet.
+        let exists = known_in_index
+            || (self.registry.get(cat).is_some_and(|c| !c.native.kind.is_empty())
+                && self.get(&id).ok().flatten().is_some());
+        if exists {
+            let mut m = Meta::default();
+            m.overlay.used = 1;
+            m.overlay.used_at = stamp.to_string();
+            m.last_used = stamp.to_string();
+            write_json(&meta_path, &m)?;
+            return Ok(Some((1, stamp.to_string())));
+        }
+
+        Ok(None)
+    }
+
+    /// Lightweight usage feedback: atomically increment `used` and update `used_at` + `last_used`
+    /// in `<hub>/meta/<cat>/<id>.json` (or `<hub>/items/<cat>/<id>.json` for hub records) for each
+    /// `(category, id)` pair. Non-fatal for missing or invalid entries; returns the count updated.
+    pub fn record_used(&self, refs: &[(&str, &str)]) -> Result<usize> {
+        if refs.is_empty() {
+            return Ok(0);
+        }
+        let stamp = now();
+        let mut updated = 0usize;
+        for &(cat, raw_id) in refs {
+            let Some((c, local)) = crate::index::normalize_ref(cat, raw_id) else { continue };
+            if self.record_used_one(&c, &local, false, &stamp)?.is_some() {
+                updated += 1;
+            }
+        }
+        Ok(updated)
     }
 
     /// Write the bookkeeping of an adapter item: only what the adapter's own item does not carry.
@@ -337,6 +409,7 @@ impl Store {
             updated_at: item.updated_at.clone(),
             source,
             know,
+            last_used: item.used_at.clone(),
         };
         self.write_meta(&item.id, &m)
     }

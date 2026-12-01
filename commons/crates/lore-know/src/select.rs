@@ -5,19 +5,92 @@
 //! [`render`]s them in their format's shape and records [`used_ids`]. Everything here is pure:
 //! no I/O and no clock, so a result depends only on its arguments.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 
 use crate::types::{Category, Item};
 
-// ── step 1: matching ─────────────────────────────────────────────────────────
+// ── step 1: matching & bilingual tokenization ────────────────────────────────
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32,
         0x2E80..=0x2FDF | 0x3000..=0x303F | 0x3040..=0x30FF | 0x3100..=0x312F | 0x31A0..=0x31FF
         | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF
         | 0x20000..=0x2FA1F)
+}
+
+/// CJK content characters (ideographs, kana, hangul) — excludes CJK/fullwidth punctuation.
+pub(crate) fn is_cjk_ideograph(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+    )
+}
+
+/// Shared bilingual tokenizer for index and selection:
+///
+/// * Non-CJK alphanumeric runs are lowercased and kept when length `>= 2` characters.
+/// * Contiguous CJK ideograph/kana/hangul runs are split into overlapping 2-character bigrams.
+/// * Results are deduplicated in first-seen order.
+pub fn tokenize_bilingual(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push = |tok: String| {
+        if seen.insert(tok.clone()) {
+            out.push(tok);
+        }
+    };
+
+    let mut latin = String::new();
+    let mut cjk_run: Vec<char> = Vec::new();
+
+    let flush_latin = |latin: &mut String, push: &mut dyn FnMut(String)| {
+        if !latin.is_empty() {
+            if latin.chars().count() >= 2 {
+                push(std::mem::take(latin));
+            } else {
+                latin.clear();
+            }
+        }
+    };
+
+    let flush_cjk = |cjk_run: &mut Vec<char>, push: &mut dyn FnMut(String)| {
+        if cjk_run.len() >= 2 {
+            for w in cjk_run.windows(2) {
+                let mut bi = String::with_capacity(6);
+                bi.push(w[0]);
+                bi.push(w[1]);
+                push(bi);
+            }
+        }
+        cjk_run.clear();
+    };
+
+    for ch in text.chars() {
+        if is_cjk_ideograph(ch) {
+            flush_latin(&mut latin, &mut push);
+            cjk_run.push(ch);
+        } else if ch.is_alphanumeric() && !is_cjk(ch) {
+            flush_cjk(&mut cjk_run, &mut push);
+            for lc in ch.to_lowercase() {
+                latin.push(lc);
+            }
+        } else {
+            flush_latin(&mut latin, &mut push);
+            flush_cjk(&mut cjk_run, &mut push);
+        }
+    }
+    flush_latin(&mut latin, &mut push);
+    flush_cjk(&mut cjk_run, &mut push);
+
+    out
 }
 
 /// Occurrences of `trigger` in `text` (not overlapping), case-insensitive.
@@ -470,5 +543,18 @@ mod tests {
         assert_eq!(m["t1"], ["a.x", "my.w"]);
         assert_eq!(m["t2"], ["a.x"]);
         assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn bilingual_tokenizer_splits_en_tokens_and_cjk_bigrams() {
+        assert_eq!(tokenize_bilingual("A Transformer encoder v2!"), ["transformer", "encoder", "v2"]);
+        assert_eq!(tokenize_bilingual("深度學習模型"), ["深度", "度學", "學習", "習模", "模型"]);
+        assert_eq!(
+            tokenize_bilingual("Softmax 機率，分布與Transformer架構"),
+            ["softmax", "機率", "分布", "布與", "transformer", "架構"]
+        );
+        // deduplicates while keeping first-seen order; ignores single-char English & lone CJK
+        assert_eq!(tokenize_bilingual("ML ml a 圖 機率 機率"), ["ml", "機率"]);
+        assert!(tokenize_bilingual("a b c 。，！").is_empty());
     }
 }
