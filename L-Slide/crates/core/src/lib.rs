@@ -23,6 +23,8 @@ use std::collections::HashMap;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::Serialize;
 use lore_canvas::base::Base;
@@ -51,18 +53,83 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+type FileStamp = (Option<SystemTime>, u64);
+type DirStamp = Vec<(String, FileStamp)>;
+
+#[derive(Default)]
+struct WorkspaceCache {
+    styles: HashMap<String, (FileStamp, StyleSystem)>,
+    samples: HashMap<String, (DirStamp, StyleSample)>,
+    templates: HashMap<String, (DirStamp, Vec<u8>)>,
+    arrangements: Option<(DirStamp, Vec<serde_json::Value>)>,
+    #[cfg(test)]
+    sample_builds: u64,
+    #[cfg(test)]
+    arrangements_reads: u64,
+}
+
+impl std::fmt::Debug for WorkspaceCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkspaceCache")
+            .field("styles", &self.styles.len())
+            .field("samples", &self.samples.len())
+            .field("templates", &self.templates.len())
+            .field("arrangements", &self.arrangements.as_ref().map(|(_, v)| v.len()))
+            .finish()
+    }
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len())).unwrap_or((None, 0))
+}
+
+/// Deterministic stamp of all regular files in `dir` (up to depth 2, including `preview/`).
+fn dir_stamp(dir: &Path) -> DirStamp {
+    fn walk(base: &Path, cur: &Path, depth: usize, out: &mut DirStamp) {
+        for e in std::fs::read_dir(cur).into_iter().flatten().flatten() {
+            let p = e.path();
+            let rel = p.strip_prefix(base).unwrap_or(&p).to_string_lossy().to_string();
+            if p.is_dir() && depth < 2 {
+                walk(base, &p, depth + 1, out);
+            } else if p.is_file() {
+                out.push((rel, file_stamp(&p)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if dir.is_dir() {
+        walk(dir, dir, 0, &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    out
+}
+
+fn arrangements_stamp(dir: &Path) -> DirStamp {
+    let mut out: DirStamp = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| (p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), file_stamp(&p)))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 /// Where styles and decks live.
 #[derive(Debug, Clone)]
 pub struct Workspace {
     pub root: PathBuf,
     pub decks: PathBuf,
+    cache: Arc<Mutex<WorkspaceCache>>,
 }
 
 impl Workspace {
     pub fn new(root: impl Into<PathBuf>, decks: Option<PathBuf>) -> Self {
         let root = root.into();
         let decks = decks.unwrap_or_else(|| root.join("decks"));
-        Workspace { root, decks }
+        Workspace { root, decks, cache: Arc::new(Mutex::new(WorkspaceCache::default())) }
     }
 
     /// `SLIDECOMPOSER_WORKSPACE` (default `<repo>/../private/SlideComposer`), `SLIDECOMPOSER_DECKS`.
@@ -92,8 +159,19 @@ impl Workspace {
 
     pub fn style(&self, id: &str) -> Result<StyleSystem> {
         check_name(id)?;
-        let pack = StylePack::load_dir(&self.styles_dir().join(id))?;
-        Ok(StyleSystem::new(pack))
+        let dir = self.styles_dir().join(id);
+        let stamp = file_stamp(&dir.join("style.toml"));
+        if stamp != (None, 0)
+            && let Some(cached) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).styles.get(id).filter(|(s, _)| *s == stamp).map(|(_, st)| st.clone())
+        {
+            return Ok(cached);
+        }
+        let pack = StylePack::load_dir(&dir)?;
+        let st = StyleSystem::new(pack);
+        if stamp != (None, 0) {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).styles.insert(id.to_string(), (stamp, st.clone()));
+        }
+        Ok(st)
     }
 
     pub fn template(&self, id: &str) -> Result<PathBuf> {
@@ -114,24 +192,94 @@ impl Workspace {
     }
 
     /// Template bytes: compiled from base.json when present (nothing is written
-    /// into the style folder), else the style's template.pptx.
+    /// into the style folder), else the style's template.pptx. Cached in memory by file mtimes.
     pub fn template_bytes(&self, id: &str) -> Result<Vec<u8>> {
-        match self.base(id)? {
+        check_name(id)?;
+        let style_dir = self.styles_dir().join(id);
+        let stamp = dir_stamp(&style_dir);
+        if !stamp.is_empty()
+            && let Some(cached) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).templates.get(id).filter(|(s, _)| *s == stamp).map(|(_, b)| b.clone())
+        {
+            return Ok(cached);
+        }
+        let bytes = match self.base(id)? {
             Some(b) => {
                 let st = self.style(id)?;
-                let dir = self.styles_dir().join(id);
+                let dir = style_dir.clone();
                 let assets = move |a: &str| style_asset(&dir, a);
-                Ok(lore_canvas::base::compile(&b, &st.pack.palette.colors, &assets).map_err(|e| Error::Invalid(e.to_string()))?)
+                lore_canvas::base::compile(&b, &st.pack.palette.colors, &assets).map_err(|e| Error::Invalid(e.to_string()))?
             }
-            None => Ok(std::fs::read(self.template(id)?)?),
+            None => std::fs::read(self.template(id)?)?,
+        };
+        if !stamp.is_empty() {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).templates.insert(id.to_string(), (stamp, bytes.clone()));
         }
+        Ok(bytes)
     }
 
     /// What a style looks like (for previews): its cover and content page as a
     /// small deck (layout backdrops, title placeholders, starter objects).
     /// Pictures keep `pkg:` (inside the template) or `style:` (style folder) ids.
+    ///
+    /// Cached in memory by style directory file mtimes; when pre-rendered `preview/slide-1.png`
+    /// is present and up-to-date, returns a lightweight sample referencing it directly without
+    /// compiling a PPTX zip.
     pub fn style_sample(&self, id: &str) -> Result<StyleSample> {
+        check_name(id)?;
+        let style_dir = self.styles_dir().join(id);
+        let stamp = dir_stamp(&style_dir);
+        if !stamp.is_empty()
+            && let Some(cached) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).samples.get(id).filter(|(s, _)| *s == stamp).map(|(_, smp)| smp.clone())
+        {
+            return Ok(cached);
+        }
+        #[cfg(test)]
+        {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).sample_builds += 1;
+        }
         let st = self.style(id)?;
+
+        // Fast path: serve pre-rendered `preview/slide-1.png` directly without compiling a full PPTX zip.
+        let p1 = style_dir.join("preview/slide-1.png");
+        let base_path = style_dir.join("base.json");
+        let base_newer = base_path.is_file()
+            && file_stamp(&base_path).0.is_some_and(|bm| file_stamp(&p1).0.is_none_or(|pm| bm > pm));
+        if p1.is_file() && !base_newer {
+            let w = if st.pack.pack.slide_cx > 0 { st.pack.pack.slide_cx } else { 12_192_000 };
+            let h = if st.pack.pack.slide_cy > 0 { st.pack.pack.slide_cy } else { 6_858_000 };
+            let pic_slide = |uid: &str, asset: &str| {
+                let mut s = lore_canvas::Slide::new(uid.to_string(), None);
+                s.objects.push(lore_canvas::Object {
+                    id: 2,
+                    name: "Preview".into(),
+                    frame: lore_canvas::Frame::new(0, 0, w, h),
+                    hidden: false,
+                    ph: None,
+                    slot: None,
+                    kind: lore_canvas::Kind::Picture(lore_canvas::PicObj {
+                        asset: asset.to_string(),
+                        crop: lore_canvas::Crop::default(),
+                        alpha: 1.0,
+                        line: None,
+                        clip: "rect".into(),
+                        masks: vec![],
+                        effects: vec![],
+                    }),
+                    src: None,
+                });
+                s
+            };
+            let mut slides = vec![pic_slide("s-cover", "style:preview/slide-1.png")];
+            if style_dir.join("preview/slide-2.png").is_file() {
+                slides.push(pic_slide("s-content", "style:preview/slide-2.png"));
+            }
+            let smp = StyleSample { size: lore_canvas::Size { w, h }, backdrops: vec![], slides };
+            if !stamp.is_empty() {
+                self.cache.lock().unwrap_or_else(|e| e.into_inner()).samples.insert(id.to_string(), (stamp, smp.clone()));
+            }
+            return Ok(smp);
+        }
+
         let tpl = self.template_bytes(id)?;
         let od = ODeck::from_bytes(&tpl)?;
         let base = self.base(id)?;
@@ -148,7 +296,11 @@ impl Workspace {
             s.objects = objs;
             slides.push(s);
         }
-        Ok(StyleSample { size: lore_canvas::Size { w: od.slide_size.0, h: od.slide_size.1 }, backdrops: pptx_in::backdrops(&od), slides })
+        let smp = StyleSample { size: lore_canvas::Size { w: od.slide_size.0, h: od.slide_size.1 }, backdrops: pptx_in::backdrops(&od), slides };
+        if !stamp.is_empty() {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).samples.insert(id.to_string(), (stamp, smp.clone()));
+        }
+        Ok(smp)
     }
 
     /// A picture a style preview refers to: `pkg:<part>` inside the template, `style:<file>` in the style folder.
@@ -164,8 +316,18 @@ impl Workspace {
     /// Named arrangements (版型) the author saved: `arrangements/*.json` in the
     /// workspace (private), in file-name order. Each is free JSON the editor
     /// interprets (`split`, `regions`, …); unreadable files are skipped.
+    /// Cached in memory keyed by file mtimes and sizes.
     pub fn arrangements(&self) -> Vec<serde_json::Value> {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(self.root.join("arrangements"))
+        let dir = self.root.join("arrangements");
+        let stamp = arrangements_stamp(&dir);
+        if let Some(cached) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).arrangements.as_ref().filter(|(s, _)| *s == stamp).map(|(_, v)| v.clone()) {
+            return cached;
+        }
+        #[cfg(test)]
+        {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).arrangements_reads += 1;
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -173,7 +335,7 @@ impl Workspace {
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .collect();
         files.sort();
-        files
+        let out: Vec<serde_json::Value> = files
             .iter()
             .filter_map(|p| {
                 let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
@@ -182,7 +344,9 @@ impl Workspace {
                 }
                 Some(v)
             })
-            .collect()
+            .collect();
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).arrangements = Some((stamp, out.clone()));
+        out
     }
 
     /// Save a named arrangement as `arrangements/<id>.json` (atomic; an
@@ -193,6 +357,7 @@ impl Workspace {
         let dir = self.root.join("arrangements");
         std::fs::create_dir_all(&dir)?;
         write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec_pretty(v)?)?;
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).arrangements = None;
         Ok(id)
     }
 
@@ -771,4 +936,90 @@ pub fn store_asset(deck_dir: &Path, bytes: &[u8], ext: &str) -> Result<String> {
         write_atomic(&path, bytes)?;
     }
     Ok(format!("file:{rel}"))
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    const STYLE_TOML: &str = r#"[pack]
+id = "demo"
+name = "Demo Style"
+template = "template.pptx"
+slide_cx = 9144000
+slide_cy = 5143500
+
+[layouts]
+cover = "Cover"
+content = "Content"
+
+[palette.colors]
+black = "000000"
+white = "FFFFFF"
+accent = "1A5FB4"
+"#;
+
+    const BASE_JSON: &str = r#"{
+  "id": "demo", "name": "Demo",
+  "size": { "w": 9144000, "h": 5143500 },
+  "pages": {
+    "cover": { "layout": "Cover", "title": { "x": 457200, "y": 1828800, "w": 8229600, "h": 914400 } },
+    "content": { "layout": "Content", "title": { "x": 457200, "y": 228600, "w": 8229600, "h": 685800 } }
+  }
+}"#;
+
+    #[test]
+    fn style_sample_and_arrangements_cache_hit_and_invalidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st_dir = tmp.path().join("styles/demo");
+        std::fs::create_dir_all(&st_dir).unwrap();
+        std::fs::write(st_dir.join("style.toml"), STYLE_TOML).unwrap();
+        std::fs::write(st_dir.join("base.json"), BASE_JSON).unwrap();
+
+        let ws = Workspace::new(tmp.path(), None);
+
+        // 1. Compiled style_sample caches on second call and invalidates when base.json changes.
+        let s1 = ws.style_sample("demo").unwrap();
+        assert_eq!(s1.slides.len(), 2);
+        assert_eq!(ws.cache.lock().unwrap().sample_builds, 1);
+
+        let s2 = ws.style_sample("demo").unwrap();
+        assert_eq!(s2.slides.len(), 2);
+        assert_eq!(ws.cache.lock().unwrap().sample_builds, 1, "second style_sample must hit cache");
+
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(st_dir.join("base.json"), BASE_JSON.replace("Demo", "Demo Updated")).unwrap();
+        let _s3 = ws.style_sample("demo").unwrap();
+        assert_eq!(ws.cache.lock().unwrap().sample_builds, 2, "edited base.json must invalidate cache");
+
+        // 2. Pre-rendered preview/slide-1.png is served directly without compiling a PPTX zip.
+        let pre_dir = tmp.path().join("styles/prerendered");
+        std::fs::create_dir_all(pre_dir.join("preview")).unwrap();
+        std::fs::write(pre_dir.join("style.toml"), STYLE_TOML.replace("demo", "prerendered")).unwrap();
+        // Note: NO template.pptx and NO base.json — compiling a PPTX would fail if attempted!
+        std::fs::write(pre_dir.join("preview/slide-1.png"), b"\x89PNG fake preview").unwrap();
+        let pre = ws.style_sample("prerendered").unwrap();
+        assert_eq!(pre.slides.len(), 1);
+        assert_eq!(pre.size.w, 9_144_000);
+        assert!(matches!(&pre.slides[0].objects[0].kind, lore_canvas::Kind::Picture(p) if p.asset == "style:preview/slide-1.png"));
+        let builds_after_pre = ws.cache.lock().unwrap().sample_builds;
+        let _pre2 = ws.style_sample("prerendered").unwrap();
+        assert_eq!(ws.cache.lock().unwrap().sample_builds, builds_after_pre, "pre-rendered preview also hits cache");
+
+        // 3. Arrangements cache hits on repeated calls and invalidates on save or external edit.
+        let a0 = ws.arrangements();
+        assert!(a0.is_empty());
+        assert_eq!(ws.cache.lock().unwrap().arrangements_reads, 1);
+        let _a1 = ws.arrangements();
+        assert_eq!(ws.cache.lock().unwrap().arrangements_reads, 1, "arrangements must hit cache");
+
+        ws.save_arrangement(&serde_json::json!({ "id": "two-col", "label": "Two Columns" })).unwrap();
+        let a2 = ws.arrangements();
+        assert_eq!(a2.len(), 1);
+        assert_eq!(a2[0]["id"], "two-col");
+        assert_eq!(ws.cache.lock().unwrap().arrangements_reads, 2, "save_arrangement must invalidate cache");
+
+        let _a3 = ws.arrangements();
+        assert_eq!(ws.cache.lock().unwrap().arrangements_reads, 2, "subsequent read hits cache again");
+    }
 }

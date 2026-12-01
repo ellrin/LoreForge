@@ -126,7 +126,7 @@ fn paper(root: &Path) -> std::path::PathBuf {
 /// The engines of a test: 論文報告's own tasks run on Opus (`deck`), every other task (the
 /// term suggestions, 會動的方程式) on the shared Claude choice (`other`).
 fn engines(deck: Arc<dyn lore_llm::LlmProvider>, other: Arc<dyn lore_llm::LlmProvider>) -> MockFactory {
-    MockFactory::default().with("claude:opus", deck).with("claude:selected", other)
+    MockFactory::default().with("claude:opus", deck).with("claude:selected", other.clone()).with("claude:haiku", other)
 }
 
 /// An engine that answers by what it is asked: the first rule whose words the system prompt

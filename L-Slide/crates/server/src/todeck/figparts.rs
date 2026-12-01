@@ -10,6 +10,8 @@
 //! faint side. A call that fails is asked once more, then the figure is cut into equal
 //! parts — with a warning, never silently.
 
+use std::path::Path;
+
 use lore_docsrc::crop::{Axis, fit_png, ink_profile, snap_cut};
 use lore_llm::{Image, LlmRequest};
 use serde::{Deserialize, Serialize};
@@ -121,6 +123,40 @@ pub struct Ask<'a> {
     pub parts: Option<usize>,
     /// The method slides to assign to parts: (title, first lines).
     pub slides: &'a [(String, String)],
+    /// Optional cache folder (`<ws>/cache/todeck/<sha>/verify`): stores `figparts-<hash>.json`
+    /// so re-running outline for length/lang/brief never pays for Opus Vision again.
+    pub cache: Option<&'a Path>,
+}
+
+/// Stable content hash of the figures and request parameters for caching `sc-figure-parts`.
+fn cache_key(figs: &[&Fig], ask: &Ask<'_>) -> String {
+    let mut buf: Vec<u8> = b"figparts-v1\0".to_vec();
+    if let Some(f) = ask.figure {
+        buf.extend_from_slice(f.as_bytes());
+    }
+    buf.push(0);
+    if let Some(n) = ask.parts {
+        buf.extend_from_slice(&n.to_le_bytes());
+    }
+    buf.push(0);
+    for (t, l) in ask.slides {
+        buf.extend_from_slice(t.as_bytes());
+        buf.push(1);
+        buf.extend_from_slice(l.as_bytes());
+        buf.push(0);
+    }
+    buf.push(0);
+    for f in figs {
+        buf.extend_from_slice(f.id.as_bytes());
+        buf.push(1);
+        buf.extend_from_slice(f.caption.as_bytes());
+        buf.push(1);
+        if let Some(im) = &f.image {
+            buf.extend_from_slice(&lore_canvas::fnv(&im.bytes).to_le_bytes());
+        }
+        buf.push(0);
+    }
+    format!("figparts-{:016x}.json", lore_canvas::fnv(&buf))
 }
 
 fn request(figs: &[&Fig], ask: &Ask) -> Option<LlmRequest> {
@@ -229,6 +265,13 @@ pub async fn figure_parts(llm: &Llm, m: &Material, ask: &Ask<'_>) -> Outcome {
     if figs.is_empty() {
         return out;
     }
+    let cache_file = ask.cache.map(|dir| dir.join(cache_key(&figs, ask)));
+    if let Some(file) = &cache_file
+        && let Some(cached) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<FigureParts>(&b).ok())
+    {
+        out.parts = Some(cached);
+        return out;
+    }
     let mut why = String::new();
     for _ in 0..2 {
         let Some(req) = request(&figs, ask) else { break };
@@ -243,6 +286,14 @@ pub async fn figure_parts(llm: &Llm, m: &Material, ask: &Ask<'_>) -> Outcome {
                         if n < p.cuts.len() {
                             out.notes.push(format!("{}：{} 條切線裡有 {} 條附近沒有空白，照模型給的位置切", p.figure, p.cuts.len(), p.cuts.len() - n));
                         }
+                    }
+                    if p.by == "model"
+                        && let Some(file) = &cache_file
+                    {
+                        if let Some(dir) = file.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let _ = crate::jobs::write_atomic(file, &serde_json::to_vec(&p).unwrap_or_default());
                     }
                     out.parts = Some(p);
                     return out;
@@ -323,7 +374,7 @@ mod tests {
         let two = json!({ "main": "fig1", "split": true, "axis": "x", "cuts": [0.5], "parts": [{ "label": "a" }, { "label": "b" }], "slides": [1, 2, 2] });
         let (_d, llm, model) = llm(vec![three.clone(), two]);
         let slides = vec![("Encoder".to_string(), String::new()), ("Fusion".to_string(), String::new()), ("Decoder".to_string(), String::new())];
-        let ask = Ask { figure: Some("fig1"), parts: Some(2), slides: &slides };
+        let ask = Ask { figure: Some("fig1"), parts: Some(2), slides: &slides, cache: None };
         let out = figure_parts(&llm, &material(), &ask).await;
         let p = out.parts.unwrap();
         assert_eq!((out.calls, p.parts.len(), p.slides.clone()), (2, 2, vec![0, 1, 1]));
@@ -342,6 +393,27 @@ mod tests {
         let (_d, llm, _) = llm_same(json!({ "main": "fig1", "split": false, "axis": "x", "cuts": [], "parts": [] }));
         let p = figure_parts(&llm, &material(), &Ask::default()).await.parts.unwrap();
         assert!(!p.walk() && p.figure == "fig1");
+    }
+
+    #[tokio::test]
+    async fn figure_parts_caches_model_result_and_skips_second_vision_call() {
+        let answer = json!({ "main": "fig1", "split": true, "axis": "x", "cuts": [0.31, 0.68], "why": "three stages",
+            "parts": [{ "label": "Encoder", "about": "Finds lesions." }, { "label": "Fusion", "about": "Weighs them." }, { "label": "Decoder", "about": "Grades." }] });
+        let (d, llm, model) = llm(vec![answer]);
+        let cache = d.path().join("verify");
+        let mat = material();
+        let ask = Ask { cache: Some(&cache), ..Default::default() };
+
+        let first = figure_parts(&llm, &mat, &ask).await;
+        assert_eq!(first.calls, 1);
+        assert_eq!(model.seen.lock().unwrap().len(), 1);
+        assert!(first.parts.as_ref().is_some_and(|p| p.walk()));
+
+        // Second call with same material & ask hits cache without touching the LLM.
+        let second = figure_parts(&llm, &mat, &ask).await;
+        assert_eq!(second.calls, 0);
+        assert_eq!(model.seen.lock().unwrap().len(), 1, "cache hit must not call vision model again");
+        assert_eq!(second.parts, first.parts);
     }
 
     fn llm_same(v: Value) -> (tempfile::TempDir, Llm, Arc<MockProvider>) {

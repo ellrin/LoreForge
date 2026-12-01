@@ -695,6 +695,67 @@ pub fn brief_warning(line: &str) -> String {
     format!("補充的「{}」沒有放進大綱", clip(line, 40))
 }
 
+/// Compact list of the presenter's top unfamiliar domain terms (at most 12) for the outline
+/// prompt so speaker notes proactively include plain-language reminders for them.
+pub fn unfamiliar_terms_block(terms: &[String]) -> String {
+    let list: Vec<&str> = terms.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).take(12).collect();
+    if list.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## Terms the presenter is still learning\nThe presenter is not yet fluent in these terms from the paper: {}.\n\
+Whenever any of these terms appears on a slide, include a brief plain-language reminder of what it means in that slide's speaker `notes` (keep the slide bullets clean).",
+        list.join(", ")
+    )
+}
+
+/// Audience guidance for the outline prompt (`lab` | `seminar` | `conference` | `defense`).
+/// Empty / unknown returns `""` (request unchanged).
+pub fn audience_rule(audience: Option<&str>) -> String {
+    match audience.map(str::trim).unwrap_or("") {
+        "lab" => "\n- Audience: lab group meeting (實驗室組會). Prioritize technical depth: architectural details, implementation choices, training hyperparameters, failure cases, and critical discussion for reproducibility.".into(),
+        "seminar" | "conference" => "\n- Audience: seminar / conference (研討會). Emphasize crisp motivation, intuitive high-level method framing, key quantitative comparisons, and memorable takeaways; keep dense derivations concise.".into(),
+        "defense" => "\n- Audience: thesis / proposal defense (口試). Emphasize rigorous problem framing, explicit design justifications and ablations, clear statement of assumptions and limitations, and anticipate tough committee questions in speaker `notes`.".into(),
+        _ => String::new(),
+    }
+}
+
+/// Distance of `n` from the closed interval `[lo, hi]` (`0` when inside).
+fn range_dist(n: usize, lo: usize, hi: usize) -> usize {
+    if n < lo { lo - n } else if n > hi { n - hi } else { 0 }
+}
+
+/// Decide whether a corrective retry `fixed` truly improves over `old`.
+/// Rejects retries that regress critical invariants (`slide_count` target range, `brief`
+/// coverage, `explains` equation pairing) even if raw problem count went down.
+pub fn retry_improves(old: &Plan, fixed: &Plan, length: &str, parts: Option<&super::figparts::FigureParts>, brief: &[String]) -> bool {
+    if fixed.slides.len() < 3 {
+        return false;
+    }
+    let (lo, hi) = target_slides(length);
+    let old_dist = range_dist(old.slides.len(), lo, hi);
+    let new_dist = range_dist(fixed.slides.len(), lo, hi);
+    if new_dist > old_dist {
+        return false;
+    }
+    let old_brief = brief_missing(old, brief).len();
+    let new_brief = brief_missing(fixed, brief).len();
+    if new_brief > old_brief {
+        return false;
+    }
+    let old_unpaired: usize = old.slides.iter().map(|s| s.unpaired().len()).sum();
+    let new_unpaired: usize = fixed.slides.iter().map(|s| s.unpaired().len()).sum();
+    if new_unpaired > old_unpaired {
+        return false;
+    }
+    let old_total = check_plan(old, length).len() + part_problems(old, parts).len() + old_brief;
+    let new_total = check_plan(fixed, length).len() + part_problems(fixed, parts).len() + new_brief;
+    if new_total < old_total {
+        return true;
+    }
+    new_total == old_total && (new_dist < old_dist || new_brief < old_brief || new_unpaired < old_unpaired)
+}
+
 /// The rule for a draft with results still to come (`[pending: …]` in the material).
 pub const PENDING_RULE: &str = "\n- This is a draft: text marked [pending: …] or [pending] is a result the authors still wait for. \
 Where a slide uses it, write the mark as it is (\"[pending: external Dice]\"); never a number, a trend or a conclusion for it. \
@@ -812,11 +873,12 @@ pub fn clean_plan(mut p: Plan, m: &Material) -> Plan {
         s.explains.truncate(s.equations.len());
         s.retain_equations(|e| eqs.contains(e));
         s.cites.retain(|c| m.refs.contains_key(c));
-        s.title = strip_typed_refs(&s.title);
-        s.takeaway = strip_typed_refs(&s.takeaway);
+        s.title = strip_typed_refs(&super::extract::sanitize_inline_math(&s.title));
+        s.takeaway = strip_typed_refs(&super::extract::sanitize_inline_math(&s.takeaway));
         for b in s.bullets.iter_mut().chain(s.steps.iter_mut()) {
-            *b = strip_lead(&strip_typed_refs(b));
+            *b = strip_lead(&strip_typed_refs(&super::extract::sanitize_inline_math(b)));
         }
+        s.notes = super::extract::sanitize_inline_math(&s.notes);
         s.takeaway = strip_lead(&s.takeaway);
         s.retain_bullets(|b| !b.is_empty());
         s.fix_explains();
@@ -1148,5 +1210,75 @@ mod layout_tests {
         assert!(without.contains("explains = for each equation") && !without.contains("trained =") && !without.contains("part = the part"), "no parts, no part fields");
         let props = &schema()["properties"]["slides"]["items"]["properties"];
         assert!(props["part"]["type"] == "integer" && props["trained"]["type"] == "array" && props["explains"]["type"] == "array");
+    }
+
+    #[test]
+    fn unfamiliar_terms_and_audience_reach_the_plan_prompt() {
+        assert_eq!(unfamiliar_terms_block(&[]), "");
+        let many: Vec<String> = (1..=15).map(|i| format!("Term{i}")).collect();
+        let blk = unfamiliar_terms_block(&many);
+        assert!(blk.contains("## Terms the presenter is still learning"), "{blk}");
+        assert!(blk.contains("Term1, Term2") && blk.contains("Term12") && !blk.contains("Term13"), "capped at 12: {blk}");
+        assert!(blk.contains("plain-language reminder"));
+
+        assert_eq!(audience_rule(None), "");
+        assert_eq!(audience_rule(Some("")), "");
+        assert!(audience_rule(Some("lab")).contains("lab group meeting"));
+        assert!(audience_rule(Some("conference")).contains("conference"));
+        assert!(audience_rule(Some("seminar")).contains("seminar"));
+        assert!(audience_rule(Some("defense")).contains("defense"));
+    }
+
+    #[test]
+    fn retry_improves_rejects_regressions_in_critical_invariants() {
+        let slide = |i: usize| PlanSlide {
+            role: "method".into(),
+            title: format!("Method {i}"),
+            bullets: vec!["Short line".into()],
+            flow: vec!["Step A".into(), "Step B".into()],
+            ..Default::default()
+        };
+        let brief = vec!["Mention our earlier one-stage grader".to_string()];
+
+        // Base plan: 12 slides (in range 10..=15), covers brief, valid explains, 3 minor bullet-length issues.
+        let mut old = Plan { slides: (0..12).map(slide).collect(), ..Default::default() };
+        old.slides[1].notes = "Opening line.\n1. Mention our earlier one-stage grader.".into();
+        old.slides[2].equations = vec!["eq1".into()];
+        old.slides[2].explains = vec![1];
+        for i in 3..6 {
+            old.slides[i].bullets[0] = "x".repeat(limit::BULLET_VISUAL + 5);
+        }
+
+        // Case 1: Retry fixes the 3 long bullets by shrinking deck to 8 slides (OUT of 10..=15!).
+        // Raw problems dropped from 3 to 1, but slide_count regressed -> MUST BE REJECTED.
+        let mut regressed_count = old.clone();
+        regressed_count.slides.truncate(8);
+        for i in 3..6 {
+            regressed_count.slides[i].bullets[0] = "Short".into();
+        }
+        assert!(!retry_improves(&old, &regressed_count, "standard", None, &brief));
+
+        // Case 2: Retry fixes 3 long bullets but drops the brief point -> MUST BE REJECTED.
+        let mut regressed_brief = old.clone();
+        regressed_brief.slides[1].notes.clear();
+        for i in 3..6 {
+            regressed_brief.slides[i].bullets[0] = "Short".into();
+        }
+        assert!(!retry_improves(&old, &regressed_brief, "standard", None, &brief));
+
+        // Case 3: Retry fixes 3 long bullets but breaks `explains` pairing -> MUST BE REJECTED.
+        let mut regressed_explains = old.clone();
+        regressed_explains.slides[2].explains.clear();
+        for i in 3..6 {
+            regressed_explains.slides[i].bullets[0] = "Short".into();
+        }
+        assert!(!retry_improves(&old, &regressed_explains, "standard", None, &brief));
+
+        // Case 4: Genuine fix keeping all critical invariants -> ACCEPTED.
+        let mut good = old.clone();
+        for i in 3..6 {
+            good.slides[i].bullets[0] = "Short".into();
+        }
+        assert!(retry_improves(&old, &good, "standard", None, &brief));
     }
 }

@@ -29,6 +29,8 @@ pub const TASK_OUTLINE_REVIEW: &str = "sc-outline-review";
 /// 改頁 through L-Echo (pageedit.rs): the edit plan, and the look at the edited page.
 pub const TASK_PAGE_EDIT: &str = "sc-page-edit";
 pub const TASK_PAGE_CHECK: &str = "sc-page-check";
+/// 排版用字 rule 6 (deckpolish.rs): synonym grouping, lightweight tidy task.
+pub const TASK_POLISH_TERMS: &str = "sc-polish-terms";
 const TEMPERATURE: f32 = 0.3;
 
 /// What a model answered, and with which engine.
@@ -243,6 +245,8 @@ mod tests {
         assert!(t.task.contains_key("sc-flow-graph"));
         let polish = &t.task[lore_polish::TASK];
         assert_eq!((polish.class, polish.default.as_str()), (Some(lore_llm::TaskClass::Create), "claude:selected"));
+        let polish_terms = &t.task[TASK_POLISH_TERMS];
+        assert_eq!((polish_terms.class, polish_terms.default.as_str(), polish_terms.fallback.as_deref()), (Some(lore_llm::TaskClass::Tidy), "claude:haiku", Some("local:qwen3.5-9b-q8")));
     }
 
     #[tokio::test]

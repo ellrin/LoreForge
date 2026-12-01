@@ -202,6 +202,45 @@ impl<'de> Deserialize<'de> for SymbolNote {
     }
 }
 
+/// A high-signal highlight/note or quote the presenter saved in L-Reader while reading.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderNote {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// A Q&A turn from L-Reader's `chat.json` (what the presenter asked while reading).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderQa {
+    pub question: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+}
+
+/// Relevance-filtered, bounded reading context loaded read-only from L-Reader's per-paper
+/// files (`annotations.json`, `quotes.json`, `chat.json`, `reading.json`, `nouns.json`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderContext {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReaderNote>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<ReaderNote>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub qa: Vec<ReaderQa>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unread_paras: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub specialist_terms: Vec<String>,
+}
+
 /// Everything the plan and the build use, from either source.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -224,6 +263,9 @@ pub struct Material {
     pub notation: Notation,
     /// L-Reader's symbols.json (its rows are registered through `reader::register_into`).
     pub lr_symbols: Option<Value>,
+    /// Relevance-filtered reading context from L-Reader (highlights, notes, quotes, Q&A, specialist terms).
+    #[serde(default)]
+    pub reader: ReaderContext,
     /// Symbols of the paper's registry, for the notes under an equation.
     pub symbols: Vec<SymbolNote>,
     /// Pages of the PDF (L-Reader papers).
@@ -438,8 +480,234 @@ pub fn from_lorereader(r: &Reader, sha: &str, cache: &Path) -> Result<Material, 
     for r in &cat.references {
         m.refs.insert(r.key.clone(), r.text.trim().to_string());
     }
+    let query = format!(
+        "{} {} {}",
+        m.title,
+        m.abstract_text,
+        m.sections.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>().join(" ")
+    );
+    m.reader = lr_reader_context(r, sha, &query);
     m.slug = slug(&m.title);
     Ok(m)
+}
+
+/// L-Reader specialist ("red") noun categories (`L-Reader/crates/core/src/nouns.rs`).
+const LR_SPECIALIST: [&str; 6] = ["方法", "指標", "資料集", "統計", "臨床／解剖", "其他術語"];
+const MAX_READER_NOTES_AND_QUOTES: usize = 8;
+const MAX_READER_QA: usize = 5;
+const MAX_READER_UNREAD: usize = 5;
+const MAX_READER_TERMS: usize = 60;
+
+/// Load and relevance-filter L-Reader's per-paper reading files (read-only, non-fatal if missing).
+pub fn lr_reader_context(r: &Reader, sha: &str, query: &str) -> ReaderContext {
+    extract_reader_context(
+        r.annotations_json(sha).as_ref(),
+        r.quotes_json(sha).as_ref(),
+        r.chat_json(sha).as_ref(),
+        r.reading_json(sha).as_ref(),
+        r.paragraphs_json(sha).as_ref(),
+        r.nouns_json(sha).as_ref(),
+        query,
+    )
+}
+
+/// Pure extraction and Top-K relevance filtering of L-Reader's reading files.
+pub fn extract_reader_context(
+    annotations: Option<&Value>,
+    quotes: Option<&Value>,
+    chat: Option<&Value>,
+    reading: Option<&Value>,
+    paragraphs: Option<&Value>,
+    nouns: Option<&Value>,
+    query: &str,
+) -> ReaderContext {
+    let q_toks = crate::deckvoice::tokens(query);
+    let score_of = |s: &str| crate::deckvoice::tokens(s).intersection(&q_toks).count();
+    let clip = super::plan::clip;
+
+    // 1. Annotations & Quotes combined, bounded to MAX_READER_NOTES_AND_QUOTES highest-signal items.
+    //    (User-written notes receive strong priority over bare highlights.)
+    #[derive(Clone)]
+    struct Cand {
+        is_quote: bool,
+        score: usize,
+        order: usize,
+        item: ReaderNote,
+    }
+    let mut cands: Vec<Cand> = vec![];
+    let mut order = 0usize;
+    if let Some(a) = annotations {
+        for x in a["annotations"].as_array().into_iter().flatten() {
+            let text = crate::reader::clean(x["quote"]["exact"].as_str().unwrap_or(""));
+            let note = x["note"].as_str().unwrap_or("").trim().to_string();
+            if text.is_empty() && note.is_empty() {
+                continue;
+            }
+            let page = x["page"].as_u64().map(|p| p as u32);
+            let boost = if !note.is_empty() { 10 } else { 1 };
+            let sc = boost + score_of(&format!("{text} {note}"));
+            cands.push(Cand {
+                is_quote: false,
+                score: sc,
+                order,
+                item: ReaderNote { page, text: clip(&text, 240), note: clip(&note, 200) },
+            });
+            order += 1;
+        }
+    }
+    if let Some(q) = quotes {
+        for x in q["quotes"].as_array().into_iter().flatten() {
+            let text = crate::reader::clean(x["text"].as_str().unwrap_or(""));
+            let note = x["note"].as_str().unwrap_or("").trim().to_string();
+            if text.is_empty() {
+                continue;
+            }
+            let page = x["page"].as_u64().map(|p| p as u32);
+            // Explicitly saved quotes are strong signals (user chose to clip them).
+            let boost = if !note.is_empty() { 12 } else { 6 };
+            let sc = boost + score_of(&format!("{text} {note}"));
+            cands.push(Cand {
+                is_quote: true,
+                score: sc,
+                order,
+                item: ReaderNote { page, text: clip(&text, 240), note: clip(&note, 200) },
+            });
+            order += 1;
+        }
+    }
+    cands.sort_by(|a, b| b.score.cmp(&a.score).then(a.order.cmp(&b.order)));
+    let mut seen_norm = BTreeSet::new();
+    let mut notes = vec![];
+    let mut kept_quotes = vec![];
+    for c in cands {
+        if notes.len() + kept_quotes.len() >= MAX_READER_NOTES_AND_QUOTES {
+            break;
+        }
+        let key = crate::deckstyle::norm_text(&format!("{} {}", c.item.text, c.item.note));
+        if key.is_empty() || !seen_norm.insert(key) {
+            continue;
+        }
+        if c.is_quote {
+            kept_quotes.push(c.item);
+        } else {
+            notes.push(c.item);
+        }
+    }
+
+    // 2. Chat Q&A (up to MAX_READER_QA user questions with brief assistant answer if present).
+    let mut qa_cands: Vec<(usize, usize, ReaderQa)> = vec![];
+    if let Some(c) = chat {
+        let msgs = c["messages"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        for (i, m) in msgs.iter().enumerate() {
+            if m["role"].as_str() != Some("user") {
+                continue;
+            }
+            let raw_q = m["text"].as_str().unwrap_or("").trim();
+            let attach = m["attachments"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|x| x["text"].as_str())
+                .map(crate::reader::clean)
+                .unwrap_or_default();
+            let page = m["attachments"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|x| x["page"].as_u64())
+                .map(|p| p as u32);
+            let is_default_q = raw_q == "只解釋我卡住的點，不要翻譯整段";
+            let question = if raw_q.is_empty() || (is_default_q && !attach.is_empty()) {
+                attach.clone()
+            } else if !attach.is_empty() {
+                format!("{raw_q}（關於：{}）", clip(&attach, 100))
+            } else {
+                raw_q.to_string()
+            };
+            if question.trim().is_empty() || (is_default_q && attach.is_empty()) {
+                continue;
+            }
+            let answer = msgs
+                .get(i + 1)
+                .filter(|n| n["role"].as_str() == Some("assistant"))
+                .and_then(|n| n["text"].as_str())
+                .map(|t| clip(t.trim(), 180))
+                .unwrap_or_default();
+            let sc = 2 + score_of(&question) + if !is_default_q { 4 } else { 0 };
+            qa_cands.push((sc, i, ReaderQa { question: clip(&question, 220), answer, page }));
+        }
+    }
+    qa_cands.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut qa = vec![];
+    let mut seen_q = BTreeSet::new();
+    for (_, _, item) in qa_cands {
+        if qa.len() >= MAX_READER_QA {
+            break;
+        }
+        if seen_q.insert(crate::deckstyle::norm_text(&item.question)) {
+            qa.push(item);
+        }
+    }
+
+    // 3. Not-yet-understood paragraphs from reading.json + paragraphs.json (up to MAX_READER_UNREAD).
+    let mut unread_paras = vec![];
+    if let Some(rd) = reading {
+        let understood: BTreeSet<String> = rd["understood"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        // If paragraphs.json has analyses, surface summaries of paragraphs not yet marked understood.
+        if let Some(analyses) = paragraphs.and_then(|p| p["analyses"].as_object()) {
+            for (pid, a) in analyses {
+                if unread_paras.len() >= MAX_READER_UNREAD {
+                    break;
+                }
+                if understood.contains(pid) {
+                    continue;
+                }
+                let snippet = a["point"]
+                    .as_str()
+                    .or_else(|| a["summary"].as_str())
+                    .or_else(|| a["plain"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !snippet.is_empty() {
+                    unread_paras.push(clip(snippet, 160));
+                }
+            }
+        }
+        // Also support explicit `unread` / `stuck` lists if present in reading.json.
+        for key in ["unread", "stuck", "unfamiliar"] {
+            for v in rd[key].as_array().into_iter().flatten() {
+                if unread_paras.len() >= MAX_READER_UNREAD {
+                    break;
+                }
+                let text = v.as_str().or_else(|| v["text"].as_str()).unwrap_or("").trim();
+                if !text.is_empty() {
+                    unread_paras.push(clip(text, 160));
+                }
+            }
+        }
+    }
+
+    // 4. Specialist ("red") terms from nouns.json.
+    let mut specialist_terms = vec![];
+    if let Some(n) = nouns
+        && let Some(cats) = n["categories"].as_object()
+    {
+        for (term, cat) in cats {
+            if specialist_terms.len() >= MAX_READER_TERMS {
+                break;
+            }
+            let t = term.trim();
+            if !t.is_empty() && cat.as_str().is_some_and(|c| LR_SPECIALIST.contains(&c)) {
+                specialist_terms.push(t.to_string());
+            }
+        }
+    }
+
+    ReaderContext { notes, quotes: kept_quotes, qa, unread_paras, specialist_terms }
 }
 
 /// L-Reader's display equations (symbols.json `equations`): the label is the paper's

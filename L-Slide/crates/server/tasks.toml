@@ -100,3 +100,15 @@ needs = { vision = true, json = true }
 default = "claude:opus"
 fallback = "claude:sonnet"
 max_tokens = 1500
+
+# 排版用字 rule 6 (one term per concept): groups synonymous terms across the deck
+# (deckpolish.rs). Lightweight tidy task — never needs Opus.
+[task.sc-polish-terms]
+label = "排版用字：用詞一致"
+class = "tidy"
+agy = true
+needs = { json = true }
+default = "claude:haiku"
+fallback = "local:qwen3.5-9b-q8"
+offline = true
+max_tokens = 2000

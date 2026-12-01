@@ -92,6 +92,9 @@ pub struct AppState {
     /// One slide of a deck or of a preview as PNG (default: headless Chrome on /print.html, see
     /// [`pageshot_of`]); tests set a fake.
     pub pageshot: std::sync::OnceLock<Arc<dyn PageShot>>,
+    /// Cached `style_list` metadata for `/api/info`, keyed by style folder mtimes & preview count.
+    #[allow(clippy::type_complexity)]
+    pub style_list_cache: Mutex<Option<(Vec<(String, Option<std::time::SystemTime>, u64, usize)>, Vec<Value>)>>,
 }
 
 /// A native file dialog request from the page (`/api/shell/dialog`).
@@ -466,6 +469,7 @@ pub fn state_at(ws: Workspace, web: PathBuf, home: lore_home::Home) -> Shared {
         liveeq: std::sync::OnceLock::new(),
         typeset: std::sync::OnceLock::new(),
         pageshot: std::sync::OnceLock::new(),
+        style_list_cache: Mutex::new(None),
     })
 }
 
@@ -494,7 +498,7 @@ async fn info(State(s): State<Shared>) -> R {
         "workspace": s.ws.root,
         "decks_dir": s.ws.decks,
         "styles": s.ws.style_ids(),
-        "style_list": style_list(&s.ws),
+        "style_list": style_list(&s),
         "decks": s.ws.deck_names(),
         "pandoc": s.pandoc.available(),
         "chrome": sc_core::find_chrome().is_some(),
@@ -504,16 +508,34 @@ async fn info(State(s): State<Shared>) -> R {
 
 /// The styles for the start page: id, display name and how many preview pictures
 /// (`styles/<id>/preview/slide-<n>.png`, from the style_preview example) it has.
-fn style_list(ws: &Workspace) -> Vec<Value> {
-    ws.style_ids()
-        .into_iter()
+/// Cached in memory on [`AppState::style_list_cache`] keyed by `style.toml` mtimes/sizes and preview counts.
+fn style_list(s: &AppState) -> Vec<Value> {
+    let ws = &s.ws;
+    let ids = ws.style_ids();
+    let stamp: Vec<(String, Option<std::time::SystemTime>, u64, usize)> = ids
+        .iter()
         .map(|id| {
+            let dir = ws.styles_dir().join(id);
+            let meta = std::fs::metadata(dir.join("style.toml")).ok();
+            let (mt, len) = meta.map(|m| (m.modified().ok(), m.len())).unwrap_or((None, 0));
+            let pdir = dir.join("preview");
+            let previews = (1..).take_while(|n| pdir.join(format!("slide-{n}.png")).is_file()).count();
+            (id.clone(), mt, len, previews)
+        })
+        .collect();
+    if let Some(cached) = s.style_list_cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, _)| *k == stamp).map(|(_, v)| v.clone()) {
+        return cached;
+    }
+    let list: Vec<Value> = ids
+        .into_iter()
+        .zip(&stamp)
+        .map(|(id, (_, _, _, previews))| {
             let name = ws.style(&id).map(|st| st.pack.pack.name.clone()).unwrap_or_default();
-            let dir = ws.styles_dir().join(&id).join("preview");
-            let previews = (1..).take_while(|n| dir.join(format!("slide-{n}.png")).is_file()).count();
             json!({ "id": id, "name": if name.is_empty() { id.clone() } else { name }, "previews": previews })
         })
-        .collect()
+        .collect();
+    *s.style_list_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, list.clone()));
+    list
 }
 
 /// One preview picture of a style (`slide-<n>.png` only).

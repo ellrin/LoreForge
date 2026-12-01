@@ -149,6 +149,9 @@ pub struct MakeBody {
     /// The speaker notes' language (`zh` | `en`).
     #[serde(default)]
     pub notes: Option<String>,
+    /// Target audience (`lab` | `seminar` | `conference` | `defense`).
+    #[serde(default)]
+    pub audience: Option<String>,
     #[serde(default)]
     pub style: Option<String>,
     #[serde(default)]
@@ -187,6 +190,7 @@ fn new_job(s: &Shared, b: &MakeBody, direct: bool) -> Result<Arc<Job>, Response>
         length: b.length.clone().unwrap_or_else(|| "standard".into()),
         lang: b.lang.clone().unwrap_or_else(|| "zh".into()),
         notes: b.notes.clone().filter(|n| n == "en" || n == "zh").unwrap_or_else(|| "zh".into()),
+        audience: b.audience.clone().filter(|a| matches!(a.as_str(), "lab" | "seminar" | "conference" | "defense")),
         style,
         engine: crate::llm::deck_engine(b.engine.clone()),
         brief: vec![],
@@ -372,6 +376,9 @@ async fn review(State(s): State<Shared>, UrlPath(id): UrlPath<String>, body: Opt
     if !notes.is_empty() {
         b["notes"] = json!(notes);
     }
+    if let Some(aud) = b["answers"]["audience"].as_str().filter(|a| matches!(*a, "lab" | "seminar" | "conference" | "defense")) {
+        js.set_params(&job, |p| p["audience"] = aud.into());
+    }
     match js.submit(&job, "review", b) {
         Ok(()) => Json(js.view(&job)).into_response(),
         Err(m) => err(StatusCode::CONFLICT, m),
@@ -384,6 +391,8 @@ struct ParamsBody {
     length: Option<String>,
     #[serde(default)]
     lang: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
     #[serde(default)]
     style: Option<String>,
     /// 補充: what only the presenter can say, one line each (`stages::norm_brief`).
@@ -407,8 +416,11 @@ async fn change_params(State(s): State<Shared>, UrlPath(id): UrlPath<String>, Js
     if job.is_running() || job.status() != jobs::status::REVIEW {
         return err(StatusCode::CONFLICT, "這個工作沒有在等微調");
     }
-    if b.length.as_deref().is_some_and(|l| !matches!(l, "short" | "standard" | "long")) || b.lang.as_deref().is_some_and(|l| !matches!(l, "zh" | "en")) {
-        return err(StatusCode::BAD_REQUEST, "不認得的長度或語言");
+    if b.length.as_deref().is_some_and(|l| !matches!(l, "short" | "standard" | "long"))
+        || b.lang.as_deref().is_some_and(|l| !matches!(l, "zh" | "en"))
+        || b.audience.as_deref().is_some_and(|a| !matches!(a, "" | "lab" | "seminar" | "conference" | "defense"))
+    {
+        return err(StatusCode::BAD_REQUEST, "不認得的長度、語言或聽眾");
     }
     if let Some(st) = &b.style
         && let Err(e) = s.ws.style(st)
@@ -420,14 +432,17 @@ async fn change_params(State(s): State<Shared>, UrlPath(id): UrlPath<String>, Js
         Err(m) => return err(StatusCode::BAD_REQUEST, m),
     };
     let p = job.meta().params;
-    let changed = |k: &str, v: &Option<String>| v.as_deref().is_some_and(|v| p[k].as_str() != Some(v));
+    let changed = |k: &str, v: &Option<String>| v.as_deref().is_some_and(|v| p[k].as_str().unwrap_or("") != v);
     let old_brief: Vec<String> = serde_json::from_value(p["brief"].clone()).unwrap_or_default();
-    let redo = changed("length", &b.length) || changed("lang", &b.lang) || brief.as_ref().is_some_and(|x| *x != old_brief);
+    let redo = changed("length", &b.length) || changed("lang", &b.lang) || changed("audience", &b.audience) || brief.as_ref().is_some_and(|x| *x != old_brief);
     js.set_params(&job, |p| {
         for (k, v) in [("length", &b.length), ("lang", &b.lang), ("style", &b.style)] {
             if let Some(v) = v {
                 p[k] = v.clone().into();
             }
+        }
+        if let Some(a) = &b.audience {
+            p["audience"] = if a.is_empty() { Value::Null } else { a.clone().into() };
         }
         if let Some(x) = &brief {
             p["brief"] = json!(x);

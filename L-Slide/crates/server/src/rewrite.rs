@@ -40,7 +40,21 @@ impl lore_polish::Host for ScHost {
         let (glob, own) = crate::notation::load(&dir, crate::global_notation(&self.0).as_deref());
         let mut macros = lore_polish::lock::macros_of(&glob);
         macros.extend(lore_polish::lock::macros_of(&own));
-        let tone = if text.is_empty() { String::new() } else { crate::deckvoice::load(&self.0.home).map(|v| v.block(text, if mostly_latin(text) { "en" } else { "zh" }, TONE_CHARS)).unwrap_or_default() };
+        let tone = if text.is_empty() {
+            String::new()
+        } else {
+            let roles = slide_roles_for(&dir, text);
+            crate::deckvoice::load(&self.0.home)
+                .map(|v| {
+                    if roles.is_empty() {
+                        v.block(text, if mostly_latin(text) { "en" } else { "zh" }, TONE_CHARS)
+                    } else {
+                        let refs: Vec<&str> = roles.iter().map(String::as_str).collect();
+                        v.block_for_roles(&refs, text, TONE_CHARS)
+                    }
+                })
+                .unwrap_or_default()
+        };
         Ok(lore_polish::Doc { log: dir.join(LOG), macros, language: String::new(), phrases: vec![], tone, style: String::new() })
     }
     /// The shared wording rules (preferred spellings, hyphen compounds), not the punctuation marks.
@@ -60,6 +74,39 @@ fn llm(s: &AppState) -> &crate::llm::Llm {
 fn mostly_latin(s: &str) -> bool {
     let han = s.chars().filter(|c| ('\u{3400}'..='\u{9fff}').contains(c)).count();
     han * 3 <= s.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Find the classified role(s) of the slide(s) in `deck_dir` that contain `text`
+/// so single-slide polish retrieves only relevant voice examples.
+fn slide_roles_for(deck_dir: &std::path::Path, text: &str) -> Vec<String> {
+    let needle = text.trim();
+    if needle.is_empty() {
+        return vec![];
+    }
+    let Some(deck) = std::fs::read(deck_dir.join("deck.json")).ok().and_then(|b| serde_json::from_slice::<lore_canvas::Deck>(&b).ok()) else {
+        return vec![];
+    };
+    let h = deck.size.h.max(1);
+    let titles: Vec<String> = deck.slides.iter().map(|s| crate::deckstyle::title_text(s, h)).collect();
+    let roles = crate::deckstyle::classify(&titles);
+    let probe: String = needle.split('$').next().unwrap_or(needle).trim().chars().take(32).collect();
+    let probe = if probe.chars().count() >= 4 { probe } else { needle.to_string() };
+    let mut matched = vec![];
+    for (slide, role) in deck.slides.iter().zip(roles) {
+        if matches!(role.as_str(), "cover" | "thanks") {
+            continue;
+        }
+        let has = slide.objects.iter().any(|o| {
+            crate::deckstyle::body_of(o).is_some_and(|b| {
+                let plain = b.plain_text();
+                plain.contains(needle) || (!probe.is_empty() && plain.contains(&probe))
+            })
+        }) || (!slide.notes.is_empty() && (slide.notes.contains(needle) || (!probe.is_empty() && slide.notes.contains(&probe))));
+        if has && !matched.contains(&role) {
+            matched.push(role);
+        }
+    }
+    matched
 }
 
 /// `/api/polish*` and `/api/voice*` over `voice`.

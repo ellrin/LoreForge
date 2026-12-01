@@ -981,7 +981,7 @@ pub async fn suggest_terms(llm: &crate::llm::Llm, deck: &Deck, engine: Option<&s
     }
     let (system, user, schema) = terms_prompt(&terms);
     let req = LlmRequest::prompt(system, user).json(schema).max_tokens(2000);
-    let ans = llm.complete_json(crate::llm::TASK_PAPER_DECK, req, engine).await.map_err(|(m, _)| m)?;
+    let ans = llm.complete_json(crate::llm::TASK_POLISH_TERMS, req, engine).await.map_err(|(m, _)| m)?;
     let groups: Vec<Group> = serde_json::from_value(ans.value["groups"].clone()).map_err(|e| format!("模型的回答無法使用：{e}"))?;
     Ok((groups, terms, ans.engine))
 }

@@ -178,6 +178,36 @@ impl Reader {
         self.json(sha, "symbols.json")
     }
 
+    /// L-Reader's annotations.json (highlights and notes) of one paper, read-only.
+    pub fn annotations_json(&self, sha: &str) -> Option<Value> {
+        self.json(sha, "annotations.json")
+    }
+
+    /// L-Reader's quotes.json (saved citable quotes) of one paper, read-only.
+    pub fn quotes_json(&self, sha: &str) -> Option<Value> {
+        self.json(sha, "quotes.json")
+    }
+
+    /// L-Reader's chat.json (user Q&A while reading) of one paper, read-only.
+    pub fn chat_json(&self, sha: &str) -> Option<Value> {
+        self.json(sha, "chat.json")
+    }
+
+    /// L-Reader's reading.json (understood paragraph markers) of one paper, read-only.
+    pub fn reading_json(&self, sha: &str) -> Option<Value> {
+        self.json(sha, "reading.json")
+    }
+
+    /// L-Reader's paragraphs.json (paragraph analyses) of one paper, read-only.
+    pub fn paragraphs_json(&self, sha: &str) -> Option<Value> {
+        self.json(sha, "paragraphs.json")
+    }
+
+    /// L-Reader's nouns.json (classified specialist terms) of one paper, read-only.
+    pub fn nouns_json(&self, sha: &str) -> Option<Value> {
+        self.json(sha, "nouns.json")
+    }
+
     fn list_in(&self, sha: &str, file: &str, key: &str) -> Vec<Value> {
         self.json(sha, file).and_then(|v| v.get(key).and_then(Value::as_array).cloned()).unwrap_or_default()
     }

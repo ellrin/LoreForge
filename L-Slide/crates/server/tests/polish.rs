@@ -381,7 +381,7 @@ async fn polish_over_http_with_a_mock_model() {
     let shared = sc_server::state_at(ws, sc_server::repo_dir().join("web"), home.clone());
     let reply = json!({ "groups": [{ "preferred": "segmentation mask", "variants": ["mask map"] }] });
     let model = Arc::new(MockProvider::new(vec![reply.to_string()]));
-    let f = MockFactory::default().with("claude:opus", model.clone()).with("claude:selected", model.clone());
+    let f = MockFactory::default().with("claude:opus", model.clone()).with("claude:selected", model.clone()).with("claude:haiku", model.clone());
     assert!(shared.llm.set(sc_server::llm::Llm::with_factory(home, f)).is_ok());
     let app = sc_server::router_isolated(shared.clone());
 

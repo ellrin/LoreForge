@@ -336,62 +336,359 @@ pub fn tokens(s: &str) -> BTreeSet<String> {
     out
 }
 
-/// The `n` lines most similar to `query` (shared tokens; ties keep the stored order), never two
-/// near-copies of one line (the same bullet reused in several talks).
-fn best<'a>(lines: &'a [String], query: &BTreeSet<String>, n: usize) -> Vec<&'a String> {
+/// The `n` lines most similar to `query` (shared EN words + CJK bigrams; ties keep stored
+/// order), with their overlap score, never two near-copies of one line (the same bullet
+/// reused in several talks).
+fn best_scored<'a>(lines: &'a [String], query: &BTreeSet<String>, n: usize) -> Vec<(usize, &'a String)> {
     let mut v: Vec<(usize, usize, &String, BTreeSet<String>)> = lines.iter().enumerate().map(|(i, l)| { let t = tokens(l); (t.intersection(query).count(), i, l, t) }).collect();
     v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let mut out: Vec<(&String, BTreeSet<String>)> = vec![];
-    for (_, _, l, t) in v {
-        let near = out.iter().any(|(_, u)| { let common = t.intersection(u).count(); common * 10 >= t.union(u).count() * 6 });
+    let mut out: Vec<(usize, &String, BTreeSet<String>)> = vec![];
+    for (score, _, l, t) in v {
+        let near = out.iter().any(|(_, _, u)| {
+            let union = t.union(u).count();
+            union > 0 && t.intersection(u).count() * 10 >= union * 6
+        });
         if !near {
-            out.push((l, t));
+            out.push((score, l, t));
         }
         if out.len() == n {
             break;
         }
     }
-    out.into_iter().map(|(l, _)| l).collect()
+    out.into_iter().map(|(s, l, _)| (s, l)).collect()
 }
 
-fn quoted(lines: &[&String]) -> String {
-    lines.iter().map(|l| format!("\"{}\"", crate::todeck::plan::clip(l, 120))).collect::<Vec<_>>().join(" · ")
+/// Safe truncation to at most `max_chars` characters (including the ellipsis when clipped).
+fn fit_clip(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else if max_chars == 1 {
+        "…".to_string()
+    } else {
+        s.chars().take(max_chars - 1).collect::<String>() + "…"
+    }
+}
+
+fn quoted_strings(lines: &[String]) -> String {
+    lines.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(" · ")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Title,
+    Bullet,
+    Caption,
+}
+
+struct RoleSlot<'a> {
+    role: &'a str,
+    ranked_titles: Vec<(usize, &'a String)>,
+    ranked_bullets: Vec<(usize, &'a String)>,
+    ranked_captions: Vec<(usize, &'a String)>,
+    titles: Vec<String>,
+    bullets: Vec<String>,
+    captions: Vec<String>,
+    extras: Vec<(ItemKind, usize, &'a String)>,
+    cursor: usize,
+}
+
+impl<'a> RoleSlot<'a> {
+    fn bullet_label(&self) -> &'static str {
+        if self.role == "takeaway" { "take-home lines" } else { "lines" }
+    }
+
+    fn top_score(&self) -> usize {
+        self.ranked_titles
+            .first()
+            .map(|x| x.0)
+            .into_iter()
+            .chain(self.ranked_bullets.first().map(|x| x.0))
+            .chain(self.ranked_captions.first().map(|x| x.0))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn render(&self) -> String {
+        let mut parts = vec![];
+        if !self.titles.is_empty() {
+            parts.push(format!("titles {}", quoted_strings(&self.titles)));
+        }
+        if !self.bullets.is_empty() {
+            parts.push(format!("{} {}", self.bullet_label(), quoted_strings(&self.bullets)));
+        }
+        if !self.captions.is_empty() {
+            parts.push(format!("caption {}", quoted_strings(&self.captions)));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("- {}: {}\n", self.role, parts.join("; "))
+        }
+    }
+
+    fn clear_used(&mut self) {
+        self.titles.clear();
+        self.bullets.clear();
+        self.captions.clear();
+        self.extras.clear();
+        self.cursor = 0;
+    }
+
+    fn build_extras(&mut self) {
+        self.extras.clear();
+        self.cursor = 0;
+        for &(sc, t) in self.ranked_titles.iter().skip(self.titles.len()) {
+            self.extras.push((ItemKind::Title, sc, t));
+        }
+        for &(sc, b) in self.ranked_bullets.iter().skip(self.bullets.len()) {
+            self.extras.push((ItemKind::Bullet, sc, b));
+        }
+        for &(sc, c) in self.ranked_captions.iter().skip(self.captions.len()) {
+            self.extras.push((ItemKind::Caption, sc, c));
+        }
+        // Keep highest-relevance extras first within this role.
+        self.extras.sort_by(|a, b| b.1.cmp(&a.1));
+    }
+
+    /// Seed Pass 1 with top-1 title + top-1 bullet (or top-1 caption if neither exists),
+    /// clipped to at most `cap` characters per item.
+    fn seed_full(&mut self, cap: usize, captions_used: &mut usize) {
+        self.clear_used();
+        if let Some((_, t)) = self.ranked_titles.first() {
+            self.titles.push(fit_clip(t, cap));
+        }
+        if let Some((_, b)) = self.ranked_bullets.first() {
+            self.bullets.push(fit_clip(b, cap));
+        }
+        if self.titles.is_empty() && self.bullets.is_empty() && *captions_used < 2
+            && let Some((_, c)) = self.ranked_captions.first()
+        {
+            self.captions.push(fit_clip(c, cap));
+            *captions_used += 1;
+        }
+    }
+
+    /// Seed Pass 1 within a per-role character allowance so every active role is represented.
+    fn seed_bounded(&mut self, per_role: usize, captions_used: &mut usize) {
+        self.clear_used();
+        let prefix = self.role.chars().count() + 5; // "- {role}: \n"
+        let blabel = self.bullet_label().chars().count();
+        match (self.ranked_titles.first(), self.ranked_bullets.first()) {
+            (Some((_, t)), Some((_, b))) => {
+                // "- {role}: titles \"...\"; {label} \"...\"\n"
+                let both_overhead = prefix + 9 + 2 + blabel + 3; // "titles \"\"" (9) + "; " (2) + "{label} \"\"" (blabel+3)
+                if per_role >= both_overhead + 16 {
+                    let room = per_role - both_overhead;
+                    let t_cap = ((room * 2) / 5).max(8);
+                    let b_cap = room.saturating_sub(t_cap).max(8);
+                    self.titles.push(fit_clip(t, t_cap));
+                    self.bullets.push(fit_clip(b, b_cap));
+                    return;
+                }
+                let b_overhead = prefix + blabel + 3;
+                if per_role >= b_overhead + 6 {
+                    self.bullets.push(fit_clip(b, per_role - b_overhead));
+                }
+            }
+            (None, Some((_, b))) => {
+                let b_overhead = prefix + blabel + 3;
+                if per_role >= b_overhead + 6 {
+                    self.bullets.push(fit_clip(b, per_role - b_overhead));
+                }
+            }
+            (Some((_, t)), None) => {
+                let t_overhead = prefix + 9;
+                if per_role >= t_overhead + 6 {
+                    self.titles.push(fit_clip(t, per_role - t_overhead));
+                }
+            }
+            (None, None) => {
+                if *captions_used < 2
+                    && let Some((_, c)) = self.ranked_captions.first()
+                {
+                    let c_overhead = prefix + 10; // "caption \"\""
+                    if per_role >= c_overhead + 6 {
+                        self.captions.push(fit_clip(c, per_role - c_overhead));
+                        *captions_used += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mostly_latin_query(s: &str) -> bool {
+    let han = s.chars().filter(|c| ('\u{3400}'..='\u{9fff}').contains(c)).count();
+    han * 3 <= s.chars().filter(|c| !c.is_whitespace()).count()
 }
 
 impl Voice {
     /// The "write like these" block: per role a few titles, lines and captions, most similar to
     /// `query` (the paper) first, at most `budget` characters. `lang`: the deck's language.
+    /// Uses two-pass fair allocation so late roles (`results`, `ablation`, `visual`, `opinion`,
+    /// `takeaway`) are never starved by earlier roles.
     pub fn block(&self, query: &str, lang: &str, budget: usize) -> String {
+        self.block_roles(&ROLES, query, lang, budget)
+    }
+
+    /// Role-targeted voice block: retrieves ONLY the requested `roles` (e.g., for single-slide
+    /// polish), inferring language from `query`, bounded to `budget` characters.
+    pub fn block_for_roles(&self, roles: &[&str], query: &str, budget: usize) -> String {
+        let lang = if mostly_latin_query(query) { "en" } else { "zh" };
+        self.block_roles(roles, query, lang, budget)
+    }
+
+    fn block_roles(&self, roles: &[&str], query: &str, lang: &str, budget: usize) -> String {
         if self.count() == 0 {
             return String::new();
         }
         let q = tokens(query);
         let language = if lang == "en" { "English" } else { "Traditional Chinese (technical terms in English)" };
-        let mut o = format!(
+        let header = format!(
             "Write like the presenter. The lines below come from the presenter's own earlier decks about OTHER papers: imitate their tone — wording, length, how Chinese and English are mixed, verb-first bullets, punctuation, how take-home lines are phrased — never their content, and never copy them. \
 Some are in another language than this deck; they still show the tone, but write this deck in {language}.\n"
         );
-        let head = o.chars().count();
-        let mut captions = 0;
-        for r in ROLES {
-            let Some(rv) = self.roles.get(r) else { continue };
-            let mut parts = vec![];
-            if !rv.titles.is_empty() {
-                parts.push(format!("titles {}", quoted(&best(&rv.titles, &q, 2))));
+        let head = header.chars().count();
+        if head >= budget {
+            return String::new();
+        }
+        let mut seen = BTreeSet::new();
+        let mut slots: Vec<RoleSlot<'_>> = roles
+            .iter()
+            .copied()
+            .filter(|r| seen.insert(*r))
+            .filter_map(|r| {
+                let rv = self.roles.get(r)?;
+                if rv.titles.is_empty() && rv.bullets.is_empty() && rv.captions.is_empty() {
+                    return None;
+                }
+                Some(RoleSlot {
+                    role: r,
+                    ranked_titles: best_scored(&rv.titles, &q, 2),
+                    ranked_bullets: best_scored(&rv.bullets, &q, 3),
+                    ranked_captions: best_scored(&rv.captions, &q, 1),
+                    titles: vec![],
+                    bullets: vec![],
+                    captions: vec![],
+                    extras: vec![],
+                    cursor: 0,
+                })
+            })
+            .collect();
+        if slots.is_empty() {
+            return String::new();
+        }
+
+        // Pass 1: fair per-role seed (top-1 title + top-1 bullet per active role).
+        let mut captions_used = 0usize;
+        for slot in &mut slots {
+            slot.seed_full(120, &mut captions_used);
+        }
+        let mut total: usize = head + slots.iter().map(|s| s.render().chars().count()).sum::<usize>();
+        if total > budget {
+            let avail = budget - head;
+            let per_role = avail / slots.len();
+            captions_used = 0;
+            for slot in &mut slots {
+                slot.seed_bounded(per_role, &mut captions_used);
             }
-            if !rv.bullets.is_empty() {
-                let label = if r == "takeaway" { "take-home lines" } else { "lines" };
-                parts.push(format!("{label} {}", quoted(&best(&rv.bullets, &q, 3))));
+            total = head + slots.iter().map(|s| s.render().chars().count()).sum::<usize>();
+            // If even bounded seeding couldn't fit all roles (extremely tight budget),
+            // pack highest-relevance roles one by one while they fit.
+            let any_populated = slots.iter().any(|s| !s.render().is_empty());
+            if total > budget || !any_populated {
+                captions_used = 0;
+                for slot in &mut slots {
+                    slot.clear_used();
+                }
+                let mut order: Vec<usize> = (0..slots.len()).collect();
+                order.sort_by(|&a, &b| slots[b].top_score().cmp(&slots[a].top_score()).then(a.cmp(&b)));
+                total = head;
+                for idx in order {
+                    let rem = budget.saturating_sub(total);
+                    let before_cap = captions_used;
+                    slots[idx].seed_bounded(rem.min(120), &mut captions_used);
+                    let len = slots[idx].render().chars().count();
+                    if len > 0 && total + len <= budget {
+                        total += len;
+                    } else {
+                        slots[idx].clear_used();
+                        captions_used = before_cap;
+                    }
+                }
             }
-            if !rv.captions.is_empty() && captions < 2 {
-                captions += 1;
-                parts.push(format!("caption {}", quoted(&best(&rv.captions, &q, 1))));
+        }
+
+        // Pass 2: distribute remaining budget round-robin across roles by relevance score.
+        for slot in &mut slots {
+            slot.build_extras();
+        }
+        loop {
+            let mut candidates: Vec<(usize, usize)> = vec![];
+            for (idx, slot) in slots.iter_mut().enumerate() {
+                while slot.cursor < slot.extras.len() {
+                    let (kind, sc, _) = slot.extras[slot.cursor];
+                    if kind == ItemKind::Caption && captions_used >= 2 {
+                        slot.cursor += 1;
+                        continue;
+                    }
+                    candidates.push((sc, idx));
+                    break;
+                }
             }
-            let line = format!("- {r}: {}\n", parts.join("; "));
-            if o.chars().count() + line.chars().count() > budget {
+            if candidates.is_empty() {
                 break;
             }
-            o += &line;
+            // Highest relevance score first, breaking ties by canonical role order.
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let mut progressed = false;
+            for (_, idx) in candidates {
+                let slot = &mut slots[idx];
+                if slot.cursor >= slot.extras.len() {
+                    continue;
+                }
+                let (kind, _, raw) = slot.extras[slot.cursor];
+                slot.cursor += 1;
+                if kind == ItemKind::Caption && captions_used >= 2 {
+                    continue;
+                }
+                let old_len = slot.render().chars().count();
+                let clipped = fit_clip(raw, 120);
+                match kind {
+                    ItemKind::Title => slot.titles.push(clipped),
+                    ItemKind::Bullet => slot.bullets.push(clipped),
+                    ItemKind::Caption => slot.captions.push(clipped),
+                }
+                let new_len = slot.render().chars().count();
+                let delta = new_len.saturating_sub(old_len);
+                if total + delta <= budget {
+                    total += delta;
+                    if kind == ItemKind::Caption {
+                        captions_used += 1;
+                    }
+                    progressed = true;
+                } else {
+                    match kind {
+                        ItemKind::Title => { slot.titles.pop(); }
+                        ItemKind::Bullet => { slot.bullets.pop(); }
+                        ItemKind::Caption => { slot.captions.pop(); }
+                    }
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+
+        let mut o = header;
+        for slot in &slots {
+            let line = slot.render();
+            if !line.is_empty() {
+                o += &line;
+            }
         }
         if o.chars().count() == head { String::new() } else { o }
     }
@@ -586,9 +883,61 @@ mod tests {
         let first = full.find("\n- takeaway").unwrap() + 1;
         let budget = full[..first].chars().count() + 10;
         let small = v.block("x", "en", budget);
-        assert!(small.chars().count() <= budget && small.contains("background") && !small.contains("takeaway"), "{small}");
+        // Fair two-pass allocation: both roles still fit within `budget` instead of starving `takeaway`.
+        assert!(small.chars().count() <= budget && small.contains("background") && small.contains("takeaway"), "{small}");
         assert_eq!(v.block("x", "en", 300), "", "not even one role fits");
         assert_eq!(Voice::default().block("x", "en", 1000), "");
+    }
+
+    /// Synthetic 11-role voice bank (all non-cover/thanks roles populated with multiple lines):
+    /// proves that neither 2600 nor 1200 budget starves late roles like `results`, `ablation`,
+    /// `visual`, `opinion`, `takeaway`, and that `block_for_roles` isolates specific roles.
+    #[test]
+    fn eleven_role_bank_never_starves_late_roles_and_targets_specific_roles() {
+        const ACTIVE_11: [&str; 11] = [
+            "background", "challenge", "overview", "method", "loss",
+            "training", "results", "ablation", "visual", "opinion", "takeaway",
+        ];
+        let mut v = Voice { version: VERSION, decks: 4, roles: BTreeMap::new() };
+        for r in ACTIVE_11 {
+            v.roles.insert(
+                r.to_string(),
+                RoleVoice {
+                    titles: vec![
+                        format!("Clinical {r} overview for synthetic lesion grading"),
+                        format!("Secondary {r} perspective on retinal imaging workflow"),
+                    ],
+                    bullets: vec![
+                        format!("First detailed {r} bullet comparing synthetic lesion grading across clinical sites"),
+                        format!("Second {r} bullet highlighting 臨床分級模型穩定度與跨院驗證效果"),
+                        format!("Third {r} bullet discussing trade-offs in throughput and interpretability"),
+                    ],
+                    captions: vec![format!("Fig. 1 Synthetic {r} illustration of pipeline stages")],
+                },
+            );
+        }
+
+        // At budget = 2600, ALL 11 roles MUST appear in the output.
+        let b2600 = v.block("臨床分級模型與 synthetic lesion grading", "zh", 2600);
+        assert!(b2600.chars().count() <= 2600, "len {}", b2600.chars().count());
+        for r in ACTIVE_11 {
+            assert!(b2600.contains(&format!("- {r}:")), "missing role {r} at budget=2600:\n{b2600}");
+        }
+        // CJK bigram overlap boosts the bilingual CJK bullet into Pass 1/2.
+        assert!(b2600.contains("臨床分級模型穩定度"), "CJK bigram relevance should rank CJK bullet high:\n{b2600}");
+
+        // At budget = 1200, late roles like `results` and `takeaway` are STILL represented (not 100% starved).
+        let b1200 = v.block("Synthetic lesion grading results", "en", 1200);
+        assert!(b1200.chars().count() <= 1200, "len {}", b1200.chars().count());
+        for r in ["background", "results", "ablation", "visual", "opinion", "takeaway"] {
+            assert!(b1200.contains(&format!("- {r}:")), "missing role {r} at budget=1200:\n{b1200}");
+        }
+
+        // Role-targeted retrieval returns ONLY the requested role(s).
+        let targeted = v.block_for_roles(&["takeaway"], "Summarize the key clinical findings", 1200);
+        assert!(targeted.chars().count() <= 1200);
+        assert!(targeted.contains("- takeaway:"), "{targeted}");
+        assert!(!targeted.contains("- background:") && !targeted.contains("- challenge:"), "must not dump unrelated roles:\n{targeted}");
     }
 
     /// The author's real decks (never in CI): writes `private/SlideComposer/voice/examples.json`

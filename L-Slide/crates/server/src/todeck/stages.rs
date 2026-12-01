@@ -34,7 +34,7 @@ pub const STAGES: &[StageSpec] = &[
     StageSpec { id: "outline", label: "大綱", model: true, wait: false },
     StageSpec { id: "review", label: "微調", model: false, wait: true },
     StageSpec { id: "slides", label: "投影片", model: false, wait: false },
-    StageSpec { id: "polish", label: "排版用字", model: false, wait: false },
+    StageSpec { id: "polish", label: "排版用字", model: true, wait: false },
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,10 +60,23 @@ pub struct Params {
     /// The language of the speaker notes (`zh` | `en`); empty = `zh`.
     #[serde(default)]
     pub notes: String,
+    /// Target audience (`lab` | `seminar` | `conference` | `defense`).
+    #[serde(default)]
+    pub audience: Option<String>,
     /// 微調's 補充: what only the presenter can say, one line each ([`norm_brief`]); the
     /// outline prompt carries them and `plan::brief_missing` reports a line no slide carries.
     #[serde(default)]
     pub brief: Vec<String>,
+}
+
+/// Cache directory `<ws>/cache/todeck/<key>/verify` for vision results (`extract`, `figparts`).
+fn verify_cache_dir(ws_root: &Path, src: &Source) -> PathBuf {
+    let key = match (src.kind.as_str(), &src.sha, &src.path) {
+        ("lr", Some(sha), _) if !sha.is_empty() => sha.clone(),
+        (_, _, Some(path)) => format!("pc-{:016x}", lore_canvas::fnv(path.as_bytes())),
+        _ => "default".into(),
+    };
+    ws_root.join("cache/todeck").join(key).join("verify")
 }
 
 /// At most this many brief lines, of at most [`BRIEF_CHARS`] characters each.
@@ -164,7 +177,11 @@ impl Pipeline for PaperDeck {
     fn decorate(&self, job: &Job, snap: &mut Map<String, Value>) {
         let st = job.status();
         let p = job.meta().params;
-        snap.insert("options".into(), json!({ "length": p["length"], "lang": p["lang"], "style": p["style"], "brief": p.get("brief").cloned().unwrap_or(json!([])) }));
+        let mut opts = json!({ "length": p["length"], "lang": p["lang"], "style": p["style"], "brief": p.get("brief").cloned().unwrap_or(json!([])) });
+        if let Some(a) = p.get("audience").and_then(Value::as_str).filter(|a| !a.is_empty()) {
+            opts["audience"] = json!(a);
+        }
+        snap.insert("options".into(), opts);
         if st == status::DONE
             && let Some(out) = job.output("slides")
         {
@@ -206,32 +223,6 @@ async fn source(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
     if p.source.kind == "lr" {
         let sha = p.source.sha.clone().unwrap_or_default();
         let pages = m.pages;
-        type Prep = (HashMap<(u32, u32), Vec<u8>>, Vec<lore_docsrc::pdf::layout::TextPage>, Option<String>);
-        let (renders, text, why): Prep = {
-            let (home, cache, sha) = (home.clone(), cache.clone(), sha.clone());
-            tokio::task::spawn_blocking(move || {
-                let mut out = HashMap::new();
-                let Some(pdf) = Reader::discover(&home).and_then(|r| r.pdf(&sha)) else { return (out, vec![], Some("找不到 PDF".to_string())) };
-                let Some(tool) = crate::reader::pdftoppm() else { return (out, vec![], Some("需要 poppler 的 pdftoppm（brew install poppler）".to_string())) };
-                let mut why = None;
-                for n in 1..=pages {
-                    for dpi in [150, 200] {
-                        match crate::reader::render_page(&tool, &pdf, &sha, n, dpi, &cache) {
-                            Ok(b) => {
-                                out.insert((n, dpi), b);
-                            }
-                            Err(e) => why = Some(e),
-                        }
-                    }
-                }
-                (out, lore_docsrc::pdf::table::text_pages(&pdf).unwrap_or_default(), why)
-            })
-            .await
-            .map_err(join_err)?
-        };
-        if let Some(w) = why.filter(|_| renders.is_empty()) {
-            m.warnings.push(format!("論文的頁面無法轉成圖片（{w}）：圖、表、方程式沒有經過模型確認"));
-        }
         let mut hints: Vec<super::extract::Hint> = vec![];
         for (kind, list) in [("figure", &m.figures), ("table", &m.tables)] {
             hints.extend(list.iter().filter_map(|f| Some(super::extract::Hint { page: f.page?, kind, number: f.number.clone(), bbox: f.bbox, latex: String::new() })));
@@ -239,14 +230,57 @@ async fn source(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
         hints.extend(m.equations.iter().filter_map(|e| {
             Some(super::extract::Hint { page: e.page?, kind: "equation", number: e.label.clone().unwrap_or_default(), bbox: e.bbox, latex: if super::extract::has_control(&e.latex) { String::new() } else { e.latex.clone() } })
         }));
+
+        type Prep = (HashMap<(u32, u32), Vec<u8>>, Vec<lore_docsrc::pdf::layout::TextPage>, BTreeSet<u32>, Option<(PathBuf, PathBuf)>, Option<String>);
+        let (renders, text, skip_pages, lazy_ctx, why): Prep = {
+            let (home, cache, sha, hints_for_skip) = (home.clone(), cache.clone(), sha.clone(), hints.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut out = HashMap::new();
+                let Some(pdf) = Reader::discover(&home).and_then(|r| r.pdf(&sha)) else { return (out, vec![], BTreeSet::new(), None, Some("找不到 PDF".to_string())) };
+                let text = lore_docsrc::pdf::table::text_pages(&pdf).unwrap_or_default();
+                let page_lines: Vec<(u32, Vec<String>)> = text.iter().map(|tp| (tp.number, tp.lines.iter().map(|l| l.squeezed()).collect())).collect();
+                let skip_pages = super::extract::reference_tail_pages(&page_lines, &hints_for_skip);
+                let Some(tool) = crate::reader::pdftoppm() else { return (out, text, skip_pages, None, Some("需要 poppler 的 pdftoppm（brew install poppler）".to_string())) };
+                let mut why = None;
+                // Only render 150 DPI up front for non-skipped pages; 200 DPI is rendered lazily
+                // on demand only for pages where `sc-locate-material` found a figure/table/equation.
+                for n in 1..=pages {
+                    if skip_pages.contains(&n) {
+                        continue;
+                    }
+                    match crate::reader::render_page(&tool, &pdf, &sha, n, 150, &cache) {
+                        Ok(b) => {
+                            out.insert((n, 150), b);
+                        }
+                        Err(e) => why = Some(e),
+                    }
+                }
+                (out, text, skip_pages, Some((tool, pdf)), why)
+            })
+            .await
+            .map_err(join_err)?
+        };
+        if let Some(w) = why.filter(|_| renders.is_empty()) {
+            m.warnings.push(format!("論文的頁面無法轉成圖片（{w}）：圖、表、方程式沒有經過模型確認"));
+        }
         let real = s.real_kb.load(std::sync::atomic::Ordering::Relaxed);
         let typeset: Option<Arc<dyn super::extract::Typeset>> = s.typeset.get().cloned().or_else(|| (real && sc_core::find_chrome().is_some()).then(|| Arc::new(super::extract::ChromeTypeset { web: s.web.clone() }) as Arc<dyn super::extract::Typeset>));
         if typeset.is_none() {
             m.warnings.push("沒有 Chrome，方程式的比對沒有排版後的圖可以對照（模型直接讀 LaTeX 比對）".to_string());
         }
-        let page_png = |n: u32, dpi: u32| renders.get(&(n, dpi)).cloned();
+        let renders = Arc::new(Mutex::new(renders));
+        let (sha_lazy, cache_lazy) = (sha.clone(), cache.clone());
+        let page_png: Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync> = Arc::new(move |n: u32, dpi: u32| {
+            if let Some(b) = renders.lock().unwrap_or_else(|e| e.into_inner()).get(&(n, dpi)).cloned() {
+                return Some(b);
+            }
+            let (tool, pdf) = lazy_ctx.as_ref()?;
+            let b = crate::reader::render_page(tool, pdf, &sha_lazy, n, dpi, &cache_lazy).ok()?;
+            renders.lock().unwrap_or_else(|e| e.into_inner()).insert((n, dpi), b.clone());
+            Some(b)
+        });
         let table_grid = |n: u32, b: [f64; 4]| text.iter().find(|t| t.number == n).and_then(|t| lore_docsrc::pdf::table::grid_in(t, b));
-        let inp = super::extract::Input { pages, page_png: &page_png, table_grid: &table_grid, typeset: typeset.as_deref(), cache: cache.join(&sha).join("verify"), hints, candidates: m.lr_symbols.as_ref().map(super::source::lr_symbol_candidates).unwrap_or_default() };
+        let inp = super::extract::Input { pages, page_png, table_grid: &table_grid, typeset, cache: cache.join(&sha).join("verify"), hints, candidates: m.lr_symbols.as_ref().map(super::source::lr_symbol_candidates).unwrap_or_default(), skip_pages };
         cx.counts(json!({ "pages": pages, "looking": true }));
         let rep = super::extract::verify(super::llm(s), &mut m, &inp).await;
         calls = (rep.calls, rep.cached);
@@ -364,18 +398,25 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
     let p = params(cx)?;
     let m = material(cx, true)?;
     let prof: StyleProfile = typed(cx, "profile").unwrap_or_default();
+    let tr: terms::TermsResult = typed(cx, "terms").unwrap_or_default();
     let llm = super::llm(s);
     // first a model looks at the figures: which one is the method's big picture, and in how
     // many parts (and where cut) the talk walks through it — the plan is written for those parts
+    // (cached under `<ws>/cache/todeck/<sha>/verify/figparts-<hash>.json` so re-planning for
+    // length/lang/brief never pays for Opus Vision again)
     let mut warnings = vec![];
-    let seen = figparts::figure_parts(llm, &m, &figparts::Ask::default()).await;
+    let verify_cache = verify_cache_dir(&s.ws.root, &p.source);
+    let seen = figparts::figure_parts(llm, &m, &figparts::Ask { cache: Some(&verify_cache), ..Default::default() }).await;
     let mut calls = seen.calls;
     warnings.extend(seen.notes);
     let parts = seen.parts;
     let (mut system, user) = prompt(&m, &p.length, &p.lang, parts.as_ref());
+    // Top unfamiliar domain terms so speaker notes proactively carry plain-language reminders.
+    let unfamiliar: Vec<String> = tr.terms.iter().filter(|t| t.unfamiliar()).take(12).map(|t| t.text.clone()).collect();
     // 微調's 補充: what only the presenter can say (empty: the request is unchanged)
-    let user = user + &brief_block(&p.brief);
+    let user = user + &super::plan::unfamiliar_terms_block(&unfamiliar) + &brief_block(&p.brief);
     system += &super::plan::notes_rule(&p.notes);
+    system += &super::plan::audience_rule(p.audience.as_deref());
     // the presenter's own note patterns (private, optional, bounded)
     system += &crate::deckvoice::notes_guide(&s.home);
     if !prof.summary.trim().is_empty() {
@@ -445,7 +486,7 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
         let req = with_pictures(LlmRequest::prompt(system, again).json(schema()).max_tokens(OUTLINE_TOKENS));
         match outline::ask_json(llm, TASK_PAPER_DECK, req, p.engine.as_deref(), &|n| cx.chars(before + n)).await {
             Ok((v, _)) => match serde_json::from_value::<Plan>(v).map(|x| clean_plan(x, &m)) {
-                Ok(fixed) if fixed.slides.len() >= 3 && problems_of(&fixed).len() < problems.len() => plan = fixed,
+                Ok(fixed) if super::plan::retry_improves(&plan, &fixed, &p.length, parts.as_ref(), &p.brief) => plan = fixed,
                 _ => warnings.push("大綱不符合規則（字數、頁數、備忘稿格式等），請模型修正後沒有變好，沿用第一版".to_string()),
             },
             Err(e) => warnings.push(format!("大綱不符合規則（字數、頁數、備忘稿格式等），修正的請求沒有完成（{}）", e.message)),
@@ -473,28 +514,47 @@ async fn outline_stage(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageEr
     // 補充: a line the final plan does not carry is said, never dropped silently
     warnings.extend(brief_missing(&plan, &p.brief).iter().map(|b| brief_warning(b)));
     let n_parts = parts.as_ref().filter(|p| p.walk()).map_or(0, |p| p.parts.len());
-    // 建議: the progress keeps counting characters after the plan's
+    // 建議 + 預想選項 run concurrently via `tokio::join!` (both operate read-only on the final plan).
     let base = cx.job.meta().stages.get("outline").and_then(|s| s.chars).unwrap_or(0);
-    let suggestions = suggest::suggest(llm, &plan, &m, &p.length, &p.lang, &prof.summary, &voice_block(1200), p.engine.as_deref(), &|n| cx.chars(base + n)).await;
-    // 預想選項 for the review window (not with 直接產生): on the final plan, so the row ids match
-    let interview = if cx.job.meta().direct {
-        None
+    let voice_1200 = voice_block(1200);
+    let s_chars = std::sync::atomic::AtomicU64::new(0);
+    let i_chars = std::sync::atomic::AtomicU64::new(0);
+    let bump = || {
+        use std::sync::atomic::Ordering::Relaxed;
+        cx.chars(base + s_chars.load(Relaxed) + i_chars.load(Relaxed));
+    };
+    let on_suggest = |n: u64| {
+        s_chars.store(n, std::sync::atomic::Ordering::Relaxed);
+        bump();
+    };
+    let on_interview = |n: u64| {
+        i_chars.store(n, std::sync::atomic::Ordering::Relaxed);
+        bump();
+    };
+    calls += 1; // suggest call
+    let (suggestions, interview) = if cx.job.meta().direct {
+        let sug = suggest::suggest(llm, &plan, &m, &p.length, &p.lang, &prof.summary, &voice_1200, p.engine.as_deref(), &on_suggest).await;
+        (sug, None)
     } else {
-        let tr: terms::TermsResult = typed(cx, "terms").unwrap_or_default();
+        calls += 1; // interview call
         let presented = (p.source.kind == "pc").then(|| p.source.path.clone().map(PathBuf::from)).flatten();
         let (home, real) = (s.home.clone(), s.real_kb.load(std::sync::atomic::Ordering::Relaxed));
-        let own = tokio::task::spawn_blocking(move || {
-            let pc = if real { super::source::pc_papers(&home) } else { interview::papers_in_home(&home) };
-            interview::own_records(&home, &pc, presented.as_deref(), &tr)
-        })
-        .await
-        .map_err(join_err)?;
-        let recs: Vec<interview::Rec> = interview::paper_records(&m).into_iter().chain(own).collect();
-        let base = cx.job.meta().stages.get("outline").and_then(|s| s.chars).unwrap_or(0);
-        calls += 1;
-        let (got, notes) = interview::interview(llm, &plan, &m, &recs, &p.brief, &p.lang, &voice_block(1200), p.engine.as_deref(), &|n| cx.chars(base + n)).await;
+        let suggest_fut = suggest::suggest(llm, &plan, &m, &p.length, &p.lang, &prof.summary, &voice_1200, p.engine.as_deref(), &on_suggest);
+        let interview_fut = async {
+            let own = tokio::task::spawn_blocking(move || {
+                let pc = if real { super::source::pc_papers(&home) } else { interview::papers_in_home(&home) };
+                interview::own_records(&home, &pc, presented.as_deref(), &tr)
+            })
+            .await
+            .map_err(join_err)?;
+            let reader_recs = interview::reader_records(&m, &crate::deckvoice::Exclude::for_home(&s.home));
+            let recs: Vec<interview::Rec> = interview::paper_records(&m).into_iter().chain(reader_recs).chain(own).collect();
+            Ok::<_, StageError>(interview::interview(llm, &plan, &m, &recs, &p.brief, &p.lang, &voice_1200, p.engine.as_deref(), &on_interview).await)
+        };
+        let (sug, iv_res) = tokio::join!(suggest_fut, interview_fut);
+        let (got, notes) = iv_res?;
         warnings.extend(notes);
-        got
+        (sug, got)
     };
     cx.counts(json!({ "slides": plan.slides.len(), "parts": n_parts, "suggestions": suggestions.len(), "calls": calls, "warnings": warnings.len() }));
     to_value(&OutlineOut { plan, questions: vec![], boxes: vec![], parts, engine, suggestions, interview, warnings: uniq(warnings), calls })
@@ -537,11 +597,12 @@ async fn slides(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
             if listed.is_empty() && modules.is_some() {
                 warnings.push("大綱沒有可以分段講解架構圖的方法頁：「方法拆幾個模組」沒有作用".to_string());
             }
+            let verify_cache = verify_cache_dir(&s.ws.root, &p.source);
             let saved: Option<FigureParts> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok());
             let p = match saved.filter(|p: &FigureParts| p.slides.len() == listed.len() || listed.is_empty()) {
                 Some(p) => Some(p),
                 None => {
-                    let got = figparts::figure_parts(super::llm(s), &m, &figparts::Ask { figure: Some(&main), parts: modules, slides: &listed }).await;
+                    let got = figparts::figure_parts(super::llm(s), &m, &figparts::Ask { figure: Some(&main), parts: modules, slides: &listed, cache: Some(&verify_cache) }).await;
                     calls += got.calls;
                     warnings.extend(got.notes);
                     if let Some(p) = &got.parts {
@@ -579,23 +640,39 @@ async fn slides(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
     }
     let total = plan.slides.len();
     cx.counts(json!({ "slide": 0, "slides": total }));
-    // 會動的方程式: the main loss as a GIF (微調 → 不要 turns it off); best-effort
-    let live = if review["answers"]["liveEq"] == false {
-        (None, None)
-    } else {
-        let macros = serde_json::to_value(&n.macros).unwrap_or_default();
-        super::liveeq::prepare(s, &plan, &m, &macros, p.engine.as_deref(), &p.lang).await
+    // Run `liveeq::prepare` (LLM + Chrome GIF) concurrently with `build::build` (pandoc + crops),
+    // then attach the GIF to the built deck before saving.
+    let live_off = review["answers"]["liveEq"] == false;
+    let macros_val = serde_json::to_value(&n.macros).unwrap_or_default();
+    let live_fut = async {
+        if live_off {
+            (None, None)
+        } else {
+            super::liveeq::prepare(s, &plan, &m, &macros_val, p.engine.as_deref(), &p.lang).await
+        }
     };
     let count = cx.counter();
+    let (s_b, dir_b, p_b, m_b, n_b, plan_b, parts_b) = (s.clone(), cx.dir().to_path_buf(), p.clone(), m.clone(), n.clone(), plan.clone(), parts.clone());
+    let build_fut = tokio::task::spawn_blocking(move || build_deck_phase(&s_b, &dir_b, &p_b, &m_b, &n_b, &plan_b, parts_b, &|i, t| count(json!({ "slide": i, "slides": t }))));
+    let (live, built_res) = tokio::join!(live_fut, build_fut);
+    let built_phase = built_res.map_err(join_err)??;
+    let audience = review["answers"]["audience"].as_str().map(String::from).or_else(|| p.audience.clone());
     let (s, dir, engine) = (s.clone(), cx.dir().to_path_buf(), o.engine);
     let warnings = uniq(warnings);
-    tokio::task::spawn_blocking(move || make_deck(&s, &dir, &p, &m, &n, &plan, &tr, parts, modules, calls, warnings, live, &engine, &|i, t| count(json!({ "slide": i, "slides": t })))).await.map_err(join_err)?
+    tokio::task::spawn_blocking(move || finalize_deck(&s, &dir, built_phase, &n, &plan, &tr, parts, modules, calls, warnings, live, &engine, audience.as_deref())).await.map_err(join_err)?
 }
 
-/// The deck from the plan (blocking: pandoc, files). A crash half-way leaves the deck's name
-/// in `slides.pending`; the next try removes that half-made deck first.
+struct BuiltDeckPhase {
+    name: String,
+    sess: sc_core::Session,
+    deck: lore_canvas::Deck,
+    built: super::build::Built,
+}
+
+/// Phase A of deck construction (runs concurrently with `liveeq::prepare`): creates the deck
+/// folder, writes `slides.pending`, and builds the slide objects via `build::build`.
 #[allow(clippy::too_many_arguments)]
-fn make_deck(s: &AppState, dir: &Path, p: &Params, m: &Material, n: &NotationOut, plan: &Plan, tr: &terms::TermsResult, parts: Option<FigureParts>, modules: Option<usize>, calls: u32, before: Vec<String>, live: (Option<super::liveeq::EqGif>, Option<String>), engine: &str, progress: &dyn Fn(usize, usize)) -> Result<Value, StageError> {
+fn build_deck_phase(s: &AppState, dir: &Path, p: &Params, m: &Material, n: &NotationOut, plan: &Plan, parts: Option<FigureParts>, progress: &dyn Fn(usize, usize)) -> Result<BuiltDeckPhase, StageError> {
     let pending = dir.join("slides.pending");
     if let Ok(old) = std::fs::read_to_string(&pending) {
         let old = old.trim();
@@ -613,7 +690,7 @@ fn make_deck(s: &AppState, dir: &Path, p: &Params, m: &Material, n: &NotationOut
     };
     let name = s.ws.new_deck(&m.slug, &p.style).map_err(|e| api(e.into()))?;
     crate::jobs::write_atomic(&pending, name.as_bytes()).map_err(|e| StageError::new(500, e.to_string()))?;
-    let out = (|| -> Result<Value, StageError> {
+    let res = (|| -> Result<BuiltDeckPhase, StageError> {
         let mut sess = s.ws.open(&name).map_err(|e| api(e.into()))?;
         sess.editor.deck.fonts = fonts.clone();
         sess.editor.style = Some(st.clone());
@@ -622,9 +699,27 @@ fn make_deck(s: &AppState, dir: &Path, p: &Params, m: &Material, n: &NotationOut
         let built = {
             let mut uid = || deck.new_uid();
             let mut prog = |i: usize, t: usize| progress(i, t);
-            build(plan, m, BuildInput { ws: &s.ws, st: &st, source: &sess.source, deck_dir: &deck_dir, pandoc: &s.pandoc, macros: n.macros.clone(), lang: &p.lang, parts: parts.clone(), presenter: p.presenter.clone(), supervisor: p.supervisor.clone(), next_uid: &mut uid, progress: &mut prog })
+            build(plan, m, BuildInput { ws: &s.ws, st: &st, source: &sess.source, deck_dir: &deck_dir, pandoc: &s.pandoc, macros: n.macros.clone(), lang: &p.lang, parts, presenter: p.presenter.clone(), supervisor: p.supervisor.clone(), next_uid: &mut uid, progress: &mut prog })
                 .map_err(|e| StageError::new(422, e))?
         };
+        Ok(BuiltDeckPhase { name: name.clone(), sess, deck, built })
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_dir_all(s.ws.decks.join(&name));
+        let _ = std::fs::remove_file(&pending);
+    }
+    res
+}
+
+/// Phase B of deck construction (after `build_deck_phase` and `liveeq::prepare` both finish):
+/// attaches the live equation GIF, applies learn marks, expands reveals, saves deck & sidecars.
+#[allow(clippy::too_many_arguments)]
+fn finalize_deck(s: &AppState, dir: &Path, phase: BuiltDeckPhase, n: &NotationOut, plan: &Plan, tr: &terms::TermsResult, parts: Option<FigureParts>, modules: Option<usize>, calls: u32, before: Vec<String>, live: (Option<super::liveeq::EqGif>, Option<String>), engine: &str, audience: Option<&str>) -> Result<Value, StageError> {
+    let pending = dir.join("slides.pending");
+    let BuiltDeckPhase { name, mut sess, mut deck, built } = phase;
+    let api = |e: crate::ApiError| StageError::new(e.0.as_u16(), e.1);
+    let deck_dir = sess.dir.clone();
+    let out = (|| -> Result<Value, StageError> {
         let content = built.content.clone();
         let mut slides = built.slides;
         let mut warnings = before.clone();
@@ -684,6 +779,7 @@ fn make_deck(s: &AppState, dir: &Path, p: &Params, m: &Material, n: &NotationOut
             "parts": parts.as_ref().filter(|p| p.walk()).map_or(0, |p| p.parts.len()),
             "partsBy": parts.as_ref().map(|p| p.by.clone()),
             "modules": modules,
+            "audience": audience,
             "calls": calls,
             "notation": added,
             "unknown": tr.unfamiliar,
@@ -927,6 +1023,17 @@ pub fn apply_review(mut plan: Plan, review: &Value, m: &Material) -> Plan {
             plan.slides.insert(at, PlanSlide { role: "opinion".into(), title: "Some opinions".into(), ..Default::default() });
         }
         _ => {}
+    }
+    if let Some(aud) = a["audience"].as_str().filter(|x| matches!(*x, "lab" | "seminar" | "conference" | "defense"))
+        && let Some(cover) = plan.slides.iter_mut().find(|s| s.role == "cover")
+        && cover.notes.trim().is_empty()
+    {
+        cover.notes = match aud {
+            "lab" => "實驗室組會報告：著重方法細節、實作與實驗設定。".into(),
+            "seminar" | "conference" => "研討會報告：著重問題動機、核心直覺與主要結果。".into(),
+            "defense" => "口試報告：著重研究定位、設計取捨、消融驗證與限制說明。".into(),
+            _ => String::new(),
+        };
     }
     clean_plan(plan, m)
 }

@@ -22,7 +22,9 @@
 //! version), so a stopped or repeated job never pays for the same look twice. Every skipped
 //! or degraded item is a line of the returned notes (the job's warnings).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use lore_docsrc::crop::{crop_png_fraction, fit_png};
 use lore_llm::{Image, LlmRequest};
@@ -89,17 +91,19 @@ pub struct Hint {
 
 pub struct Input<'a> {
     pub pages: u32,
-    /// Page `n` (1-based) as PNG at a dpi.
-    pub page_png: &'a (dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync),
+    /// Page `n` (1-based) as PNG at a dpi (200 DPI rendered lazily on demand).
+    pub page_png: Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync>,
     /// The cells of the PDF's own text inside a box of a page.
     pub table_grid: &'a (dyn Fn(u32, [f64; 4]) -> Option<Vec<Vec<String>>> + Send + Sync),
-    pub typeset: Option<&'a dyn Typeset>,
+    pub typeset: Option<Arc<dyn Typeset>>,
     /// Where the answers are kept.
     pub cache: PathBuf,
     pub hints: Vec<Hint>,
     /// Meanings a program found for symbols (L-Reader): shown under an equation only when
     /// the model that compares the equation confirms them.
     pub candidates: Vec<SymbolCandidate>,
+    /// Pure References / Bibliography tail pages to skip `sc-locate-material` vision calls on.
+    pub skip_pages: BTreeSet<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +122,150 @@ pub struct Report {
 /// like): never shown to anybody as it is.
 pub fn has_control(s: &str) -> bool {
     s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+/// Restore LaTeX commands corrupted when model JSON output forgot to double-escape a backslash:
+/// `\beta` → `\x08eta`, `\bar` → `\x08ar`, `\frac` → `\x0crac`, `\theta` → `\theta` (`\t`+`heta`),
+/// `\rho` → `\r`+`ho`, `\nu` → `\n`+`u`, etc. Preserves real `\n` line breaks in multi-line math.
+pub fn sanitize_latex_controls(s: &str) -> String {
+    const TAB_CMDS: &[&str] = &[
+        "heta", "au", "ext", "ilde", "imes", "o", "op", "riangle", "anh", "an", "ag", "iny", "frac", "herefore", "hick",
+    ];
+    const NL_CMDS: &[&str] = &[
+        "u", "abla", "eq", "e", "eg", "otin", "ot", "i", "orm", "ewline", "onumber", "less", "gtr", "mid", "parallel", "atural", "warrow", "earrow",
+    ];
+    let matches_cmd = |rest: &str, cmds: &[&str], exact_word: bool| -> bool {
+        cmds.iter().any(|c| {
+            rest.strip_prefix(c)
+                .is_some_and(|after| !exact_word || after.chars().next().is_none_or(|ch| !ch.is_ascii_alphabetic()))
+        })
+    };
+    let mut out = String::with_capacity(s.len());
+    let mut iter = s.char_indices().peekable();
+    let mut prev_was_dbl_bs = false;
+    let bytes = s.as_bytes();
+    while let Some((i, c)) = iter.next() {
+        let rest = &s[i + c.len_utf8()..];
+        match c {
+            '\u{0008}' => {
+                if rest.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+                    out.push_str("\\b");
+                }
+            }
+            '\u{000C}' => {
+                if rest.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+                    out.push_str("\\f");
+                }
+            }
+            '\t' => {
+                if matches_cmd(rest, TAB_CMDS, false) {
+                    out.push_str("\\t");
+                } else {
+                    out.push('\t');
+                }
+            }
+            '\r' => {
+                if rest.starts_with('\n') {
+                    // CRLF line ending -> normalize to LF
+                } else if rest.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+                    out.push_str("\\r");
+                }
+            }
+            '\n' => {
+                if !prev_was_dbl_bs && matches_cmd(rest, NL_CMDS, true) {
+                    out.push_str("\\n");
+                } else {
+                    out.push('\n');
+                }
+            }
+            other => out.push(other),
+        }
+        prev_was_dbl_bs = c == '\\' && i > 0 && bytes[i - 1] == b'\\';
+    }
+    out
+}
+
+/// Sanitize JSON-corrupted LaTeX control chars inside inline `$...$` math spans while leaving
+/// prose newlines untouched.
+pub fn sanitize_inline_math(s: &str) -> String {
+    if !s.contains('$') || !s.chars().any(|c| c.is_control()) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    for (idx, part) in s.split('$').enumerate() {
+        if idx > 0 {
+            out.push('$');
+        }
+        if idx % 2 == 1 {
+            out.push_str(&sanitize_latex_controls(part));
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+/// Identify pure References / Bibliography tail pages from per-page extracted lines so
+/// `sc-locate-material` vision calls can be skipped safely. Never skips page 1, pages with
+/// figure/table/equation hints or captions, or Appendix / Supplementary pages.
+pub fn reference_tail_pages(page_lines: &[(u32, Vec<String>)], hints: &[Hint]) -> BTreeSet<u32> {
+    let is_ref_heading = |line: &str| -> bool {
+        let t = line.trim().trim_end_matches([':', '.', ' ']);
+        if t.is_empty() || t.chars().count() > 36 {
+            return false;
+        }
+        let stripped = t
+            .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')' | ' ' | 'I' | 'V' | 'X' | 'L' | 'C' | '§'))
+            .trim();
+        let low = stripped.to_lowercase();
+        let raw_low = t.to_lowercase();
+        matches!(low.as_str(), "references" | "bibliography" | "reference" | "參考文獻")
+            || matches!(raw_low.as_str(), "references" | "bibliography" | "reference" | "參考文獻")
+    };
+    let is_appendix_heading = |line: &str| -> bool {
+        let low = line.trim().to_lowercase();
+        low.len() <= 60
+            && (low.starts_with("appendix")
+                || low.starts_with("supplementary")
+                || low.starts_with("supporting information")
+                || low.starts_with("附錄"))
+    };
+    let is_caption_line = |line: &str| -> bool {
+        let t = line.trim();
+        let rest = t
+            .strip_prefix("Fig.")
+            .or_else(|| t.strip_prefix("Figure "))
+            .or_else(|| t.strip_prefix("Table "))
+            .or_else(|| t.strip_prefix("TABLE "));
+        rest.is_some_and(|r| r.trim_start().chars().next().is_some_and(|c| c.is_ascii_digit() || "IVX".contains(c)))
+    };
+
+    let mut pages = page_lines.to_vec();
+    pages.sort_by_key(|(n, _)| *n);
+    let hint_pages: BTreeSet<u32> = hints.iter().map(|h| h.page).collect();
+
+    let mut in_refs = false;
+    let mut skip = BTreeSet::new();
+    for (num, lines) in &pages {
+        let non_empty: Vec<&str> = lines.iter().map(String::as_str).map(str::trim).filter(|l| !l.is_empty()).collect();
+        if non_empty.iter().any(|l| is_appendix_heading(l)) {
+            in_refs = false;
+            continue;
+        }
+        let ref_pos = non_empty.iter().position(|l| is_ref_heading(l));
+        let page_clean = *num > 1 && !hint_pages.contains(num) && !non_empty.iter().any(|l| is_caption_line(l));
+        if let Some(pos) = ref_pos {
+            in_refs = true;
+            // Only skip the page where References starts if the heading is at the very top
+            // (at most a running header / page number above it), otherwise body content precedes it.
+            if pos <= 1 && page_clean {
+                skip.insert(*num);
+            }
+        } else if in_refs && page_clean {
+            skip.insert(*num);
+        }
+    }
+    skip
 }
 
 struct Asker<'a> {
@@ -278,7 +426,11 @@ fn check_schema() -> Value {
 /// The crop of `f` confirmed (at most three looks). Returns the final box, the crop and
 /// `Err(problem)` when the last look still found something wrong.
 async fn confirm(ask: &Asker<'_>, inp: &Input<'_>, f: &Found) -> (Option<([f64; 4], Vec<u8>)>, Result<(), String>) {
-    let Some(page) = (inp.page_png)(f.page, CROP_DPI) else { return (None, Err("頁面無法轉成圖片".into())) };
+    let page_fn = Arc::clone(&inp.page_png);
+    let pg = f.page;
+    let Some(page) = tokio::task::spawn_blocking(move || (page_fn)(pg, CROP_DPI)).await.ok().flatten() else {
+        return (None, Err("頁面無法轉成圖片".into()));
+    };
     let what = if f.kind == "table" { format!("Table {}", f.number) } else { format!("Figure {}", f.number) };
     let mut bbox = f.bbox;
     let mut last: Option<([f64; 4], Vec<u8>)> = None;
@@ -341,7 +493,8 @@ fn compare_schema() -> Value {
 }
 
 fn clean_latex(s: &str) -> String {
-    let mut t = s.trim();
+    let sanitized = sanitize_latex_controls(s);
+    let mut t = sanitized.trim();
     for (a, b) in [("$$", "$$"), ("\\[", "\\]"), ("$", "$")] {
         if let Some(x) = t.strip_prefix(a).and_then(|x| x.strip_suffix(b)) {
             t = x.trim();
@@ -365,7 +518,18 @@ async fn compare(ask: &Asker<'_>, inp: &Input<'_>, f: &Found, crop: &[u8]) -> Re
     let mut why = String::new();
     for _ in 0..2 {
         let typesets = !latex.is_empty() && !has_control(&latex) && lore_math::check::check_reading(&latex).is_ok();
-        let render = if typesets { inp.typeset.and_then(|t| t.png(&latex).ok()) } else { None };
+        let render = if typesets {
+            match &inp.typeset {
+                Some(t) => {
+                    let t = Arc::clone(t);
+                    let tex = latex.clone();
+                    tokio::task::spawn_blocking(move || t.png(&tex).ok()).await.ok().flatten()
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut user = format!("The equation {} of the paper. The transcription:\n{latex}", if f.number.is_empty() { String::new() } else { format!("({})", f.number) });
         if !typesets {
             user += "\n(This transcription cannot be typeset: write the correct one.)";
@@ -415,15 +579,18 @@ async fn compare(ask: &Asker<'_>, inp: &Input<'_>, f: &Found, crop: &[u8]) -> Re
 
 type Fut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Every future's result in order, [`PARALLEL`] of them running at a time.
-async fn run_all<T>(mut futs: Vec<Fut<'_, T>>) -> Vec<T> {
-    let mut out = Vec::with_capacity(futs.len());
-    while !futs.is_empty() {
-        let rest = futs.split_off(futs.len().min(PARALLEL));
-        out.extend(futures_util::future::join_all(futs).await);
-        futs = rest;
-    }
-    out
+/// Every future's result in original order, up to [`PARALLEL`] running concurrently via a
+/// sliding window (no chunk-barrier head-of-line blocking).
+async fn run_all<'a, T: Send + 'a>(futs: Vec<Fut<'a, T>>) -> Vec<T> {
+    use futures_util::stream::{self, StreamExt};
+    let tagged: Vec<Fut<'a, (usize, T)>> = futs
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| Box::pin(async move { (i, f.await) }) as Fut<'a, (usize, T)>)
+        .collect();
+    let mut indexed: Vec<(usize, T)> = stream::iter(tagged).buffer_unordered(PARALLEL).collect().await;
+    indexed.sort_by_key(|(i, _)| *i);
+    indexed.into_iter().map(|(_, v)| v).collect()
 }
 
 /// Look at every page, confirm every crop and reading, and put the result into `m` (its
@@ -433,13 +600,20 @@ pub async fn verify(llm: &Llm, m: &mut Material, inp: &Input<'_>) -> Report {
     let ask = Asker { llm, cache: &inp.cache, calls: Default::default(), cached: Default::default() };
     let mut notes: Vec<String> = vec![];
 
-    // 1. every page
-    let pages: Vec<u32> = (1..=inp.pages).collect();
+    // 1. every non-reference page
+    let skipped: Vec<u32> = (1..=inp.pages).filter(|n| inp.skip_pages.contains(n)).collect();
+    if !skipped.is_empty() {
+        let list: Vec<String> = skipped.iter().map(u32::to_string).collect();
+        notes.push(format!("第 {} 頁為純參考文獻頁，略過模型看圖", list.join("、")));
+    }
+    let pages: Vec<u32> = (1..=inp.pages).filter(|n| !inp.skip_pages.contains(n)).collect();
     let mut looks: Vec<Fut<'_, (u32, Result<Value, String>)>> = vec![];
     for &n in &pages {
         let ask = &ask;
+        let page_fn = Arc::clone(&inp.page_png);
         looks.push(Box::pin(async move {
-            let Some(png) = (inp.page_png)(n, PAGE_DPI).and_then(|p| fit_png(&p, SIDE).ok()) else { return (n, Err("頁面無法轉成圖片".to_string())) };
+            let png = tokio::task::spawn_blocking(move || (page_fn)(n, PAGE_DPI).and_then(|p| fit_png(&p, SIDE).ok())).await.ok().flatten();
+            let Some(png) = png else { return (n, Err("頁面無法轉成圖片".to_string())) };
             (n, ask.ask(&format!("locate-{V}-p{n}"), TASK_LOCATE, locate_request(n, inp.pages, &png, &inp.hints)).await)
         }));
     }
@@ -561,8 +735,12 @@ pub async fn verify(llm: &Llm, m: &mut Material, inp: &Input<'_>) -> Report {
     let mut reads: Vec<Fut<'_, (Option<Vec<u8>>, Result<(String, Vec<SymbolNote>), String>)>> = vec![];
     for f in &eqs {
         let ask = &ask;
+        let page_fn = Arc::clone(&inp.page_png);
+        let pg = f.page;
+        let bbox = f.bbox;
         reads.push(Box::pin(async move {
-            let Some(crop) = (inp.page_png)(f.page, CROP_DPI).and_then(|p| crop_png_fraction(&p, f.bbox, 10).ok()) else { return (None, Err("頁面無法轉成圖片".to_string())) };
+            let crop = tokio::task::spawn_blocking(move || (page_fn)(pg, CROP_DPI).and_then(|p| crop_png_fraction(&p, bbox, 10).ok())).await.ok().flatten();
+            let Some(crop) = crop else { return (None, Err("頁面無法轉成圖片".to_string())) };
             let r = compare(ask, inp, f, &crop).await;
             (Some(crop), r)
         }));
@@ -706,13 +884,13 @@ mod tests {
         let llm = Llm::with_factory(lore_home::Home::at(dir.path()), MockFactory::default().with("claude:opus", model.clone()));
         let png = page();
         let grid = vec![vec!["Method".to_string(), "Site A".into(), "Site B".into()], vec!["Ours".into(), "0.91".into(), "0.84".into()], vec!["Baseline".into(), "0.85".into(), "0.79".into()]];
-        let ts = FakeTypeset(Mutex::new(vec![]));
+        let ts = Arc::new(FakeTypeset(Mutex::new(vec![])));
         let cand = |l: &str, m: &str| SymbolCandidate { latex: l.into(), meaning: m.into(), quote: format!("Let ${l}$ denote {m}.") };
         let candidates = vec![cand("u", "the opening"), cand("G", "one of these descriptors"), cand("z", "a score")];
-        let page_png = |_: u32, _: u32| Some(png.clone());
+        let page_png: Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync> = Arc::new(move |_: u32, _: u32| Some(png.clone()));
         let table_grid = |_: u32, _: [f64; 4]| Some(grid.clone());
         let hints = vec![Hint { page: 1, kind: "equation", number: "(1)".into(), bbox: None, latex: String::new() }, Hint { page: 2, kind: "table", number: "I".into(), bbox: Some([0.1, 0.1, 0.9, 0.9]), latex: String::new() }];
-        let inp = Input { pages: 2, page_png: &page_png, table_grid: &table_grid, typeset: Some(&ts), cache: dir.path().join("cache"), hints, candidates: candidates.clone() };
+        let inp = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &table_grid, typeset: Some(ts.clone() as Arc<dyn Typeset>), cache: dir.path().join("cache"), hints, candidates: candidates.clone(), skip_pages: BTreeSet::new() };
         let mut m = material();
         let rep = verify(&llm, &mut m, &inp).await;
         assert!(!rep.unverified);
@@ -761,7 +939,7 @@ mod tests {
 
         // a table whose text does not give the columns the model saw: the picture, said so
         let bad = |_: u32, _: [f64; 4]| Some(vec![vec!["a".to_string(), "b".into()], vec!["c".into(), "d".into()]]);
-        let inp3 = Input { pages: 2, page_png: &page_png, table_grid: &bad, typeset: Some(&ts), cache: dir.path().join("cache"), hints: vec![], candidates: candidates.clone() };
+        let inp3 = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &bad, typeset: Some(ts.clone() as Arc<dyn Typeset>), cache: dir.path().join("cache"), hints: vec![], candidates: candidates.clone(), skip_pages: BTreeSet::new() };
         let mut m3 = material();
         let rep3 = verify(&llm, &mut m3, &inp3).await;
         assert!(m3.tables[0].grid.is_none() && m3.tables[0].image.is_some());
@@ -769,7 +947,7 @@ mod tests {
 
         // no engine: nothing is confirmed, the detector's material stays, said so
         let none = Llm::none(lore_home::Home::at(dir.path()));
-        let inp4 = Input { pages: 2, page_png: &page_png, table_grid: &table_grid, typeset: None, cache: dir.path().join("cache-none"), hints: vec![], candidates: vec![] };
+        let inp4 = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &table_grid, typeset: None, cache: dir.path().join("cache-none"), hints: vec![], candidates: vec![], skip_pages: BTreeSet::new() };
         let mut m4 = material();
         let rep4 = verify(&none, &mut m4, &inp4).await;
         assert!(rep4.unverified && m4.figures.len() == 2 && rep4.notes.len() == 1 && rep4.notes[0].contains("沒有經過確認"));
@@ -794,5 +972,79 @@ mod tests {
         assert!(shouting("DICE PER SITE ON THE SYNTHETIC SET") && !shouting("Dice per site (FFT, CNN)"));
         assert!(has_control("a \u{8} b") && !has_control("a\nb"));
         assert_eq!(clean_latex("$$ x = 1, \\tag{3}$$"), "x = 1");
+    }
+
+    #[test]
+    fn sanitize_latex_controls_restores_json_corrupted_commands() {
+        assert_eq!(sanitize_latex_controls("\u{0008}eta + \u{0008}ar{x}"), "\\beta + \\bar{x}");
+        assert_eq!(sanitize_latex_controls("\u{000C}rac{1}{2}"), "\\frac{1}{2}");
+        assert_eq!(sanitize_latex_controls("\theta = \tau \times \text{ms}"), "\\theta = \\tau \\times \\text{ms}");
+        assert_eq!(sanitize_latex_controls("\rho + \right)"), "\\rho + \\right)");
+        assert_eq!(sanitize_latex_controls("a + \nu_i \neq 0"), "a + \\nu_i \\neq 0");
+        // Real multi-line aligned math keeps its newline intact.
+        let aligned = "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}";
+        assert_eq!(sanitize_latex_controls(aligned), aligned);
+        // clean_latex integrates sanitization so KaTeX / lore_math checks succeed.
+        let fixed = clean_latex("y = \u{000C}rac{\u{0008}eta}{2}");
+        assert_eq!(fixed, "y = \\frac{\\beta}{2}");
+        assert!(!has_control(&fixed));
+        assert!(lore_math::check::check_reading(&fixed).is_ok());
+        // Inline math sanitization preserves prose newlines.
+        assert_eq!(sanitize_inline_math("Line one.\n1. Uses $\u{0008}eta$ and $\u{000C}rac{a}{b}$."), "Line one.\n1. Uses $\\beta$ and $\\frac{a}{b}$.");
+    }
+
+    #[test]
+    fn reference_tail_pages_skips_pure_bib_pages_but_keeps_body_and_appendix() {
+        let pages = vec![
+            (1, vec!["Paper Title".into(), "Abstract".into(), "Introduction".into()]),
+            (2, vec!["Conclusion".into(), "We conclude our study.".into(), "References".into(), "[1] A. Author, 2024.".into()]),
+            (3, vec!["[2] B. Author, 2025.".into(), "[3] C. Author, 2025.".into()]),
+            (4, vec!["[4] D. Author, 2025.".into(), "[5] E. Author, 2025.".into()]),
+            (5, vec!["Appendix A: Extra Results".into(), "Fig. 5 Extra plot.".into()]),
+        ];
+        // Page 2 has Conclusion above References -> keep page 2.
+        // Pages 3 and 4 are pure References -> skip pages 3 and 4.
+        // Page 5 starts Appendix -> keep page 5.
+        let skipped = reference_tail_pages(&pages, &[]);
+        assert_eq!(skipped, BTreeSet::from([3, 4]), "{skipped:?}");
+
+        // If a hint exists on page 3, do not skip page 3.
+        let hints = vec![Hint { page: 3, kind: "figure", number: "4".into(), bbox: None, latex: String::new() }];
+        assert_eq!(reference_tail_pages(&pages, &hints), BTreeSet::from([4]));
+
+        // When References starts at the very top of a page (index <= 1), skip that page too.
+        let top_ref = vec![
+            (1, vec!["Title".into(), "Body".into()]),
+            (2, vec!["References".into(), "[1] Someone, 2025.".into()]),
+        ];
+        assert_eq!(reference_tail_pages(&top_ref, &[]), BTreeSet::from([2]));
+    }
+
+    #[tokio::test]
+    async fn run_all_uses_sliding_window_and_preserves_order() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let slow_done = Arc::new(AtomicBool::new(false));
+        let fast_ran_while_slow_active = Arc::new(AtomicBool::new(false));
+        let mut futs: Vec<Fut<'_, usize>> = vec![];
+        for i in 0..6usize {
+            let slow_done = Arc::clone(&slow_done);
+            let flag = Arc::clone(&fast_ran_while_slow_active);
+            futs.push(Box::pin(async move {
+                if i == 0 {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    slow_done.store(true, Ordering::SeqCst);
+                } else {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    if i >= PARALLEL && !slow_done.load(Ordering::SeqCst) {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                }
+                i * 10
+            }));
+        }
+        let res = run_all(futs).await;
+        assert_eq!(res, vec![0, 10, 20, 30, 40, 50], "original input order must be preserved");
+        assert!(fast_ran_while_slow_active.load(Ordering::SeqCst), "items beyond PARALLEL must start without waiting for slow item 0");
     }
 }

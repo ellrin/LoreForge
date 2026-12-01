@@ -208,6 +208,73 @@ pub fn own_records(home: &lore_home::Home, pc: &[Value], presented: Option<&Path
     out
 }
 
+/// Grounded records from the presenter's L-Reader reading context (`reader:note1..`,
+/// `reader:quote1..`, `reader:qa1..`), filtered by [`Exclude`] so personal info never leaks.
+pub fn reader_records(m: &Material, ex: &Exclude) -> Vec<Rec> {
+    let mut out = vec![];
+    for (i, n) in m.reader.notes.iter().enumerate() {
+        let mut text = String::new();
+        if !n.text.trim().is_empty() {
+            text.push_str(n.text.trim());
+        }
+        if !n.note.trim().is_empty() {
+            if !text.is_empty() {
+                text.push_str(" — 筆記：");
+            }
+            text.push_str(n.note.trim());
+        }
+        let text = clip(&text, 200);
+        if text.is_empty() || !ex.allows(&text) {
+            continue;
+        }
+        let label = match n.page {
+            Some(p) => format!("閱讀筆記 p.{p}"),
+            None => "閱讀筆記".into(),
+        };
+        out.push(Rec { id: format!("reader:note{}", i + 1), label, text });
+    }
+    for (i, q) in m.reader.quotes.iter().enumerate() {
+        let mut text = q.text.trim().to_string();
+        if !q.note.trim().is_empty() {
+            text.push_str(" — 筆記：");
+            text.push_str(q.note.trim());
+        }
+        let text = clip(&text, 200);
+        if text.is_empty() || !ex.allows(&text) {
+            continue;
+        }
+        let label = match q.page {
+            Some(p) => format!("閱讀摘錄 p.{p}"),
+            None => "閱讀摘錄".into(),
+        };
+        out.push(Rec { id: format!("reader:quote{}", i + 1), label, text });
+    }
+    for (i, qa) in m.reader.qa.iter().enumerate() {
+        let mut text = format!("問：{}", qa.question.trim());
+        if !qa.answer.trim().is_empty() {
+            text.push_str(" 答：");
+            text.push_str(qa.answer.trim());
+        }
+        let text = clip(&text, 200);
+        if qa.question.trim().is_empty() || !ex.allows(&text) {
+            continue;
+        }
+        let label = match qa.page {
+            Some(p) => format!("閱讀提問 p.{p}"),
+            None => "閱讀提問".into(),
+        };
+        out.push(Rec { id: format!("reader:qa{}", i + 1), label, text });
+    }
+    for (i, u) in m.reader.unread_paras.iter().take(3).enumerate() {
+        let text = clip(u.trim(), 190);
+        if text.is_empty() || !ex.allows(&text) {
+            continue;
+        }
+        out.push(Rec { id: format!("reader:unread{}", i + 1), label: "閱讀未標懂段落".into(), text });
+    }
+    out
+}
+
 pub fn schema() -> Value {
     let s = json!({ "type": "string" });
     let cand = json!({ "type": "object", "additionalProperties": false, "required": ["text", "from"], "properties": { "text": s, "from": { "type": "array", "items": s } } });
@@ -229,7 +296,8 @@ pub fn prompt(plan: &Plan, m: &Material, recs: &[Rec], brief: &[String], lang: &
 The options of one slide differ in ANGLE (what to look at, which comparison, which consequence), never rewordings of each other or of the current point. \
 Each is tied to a figure, table, equation or section of the paper: cite its record ids in `from`.\n\
 2. brief: 2 or 3 lines only the presenter can add, which the paper itself does not say: for example that one of the presenter's own earlier papers or talks \
-(pc:, deck: records) is the predecessor of this work, or a concept the presenter already knows (card: records) the audience should recall. Each cites the records it stands on.\n\
+(pc:, deck: records) is the predecessor of this work, a concept the presenter already knows (card: records) the audience should recall, \
+or a note, highlight, quote or question the presenter recorded while reading this paper (reader: records) that is worth emphasizing or addressing. Each cites the records it stands on.\n\
 3. `from` uses only record ids listed under Records, exactly as written, at least one per option. Numbers only as the records write them, digit for digit; never a number the records do not have. \
 Never invent facts about the presenter's work beyond what its record says.\n\
 4. Write `text` in {language}; short and spoken. Never write figure, table or equation numbers.\n\
@@ -465,5 +533,54 @@ mod tests {
         let t = crate::llm::app_tasks();
         let spec = &t.task[TASK];
         assert_eq!((spec.default.as_str(), spec.fallback.as_deref(), spec.class), ("claude:opus", Some("claude:sonnet"), None));
+    }
+
+    #[test]
+    fn reader_context_becomes_grounded_reader_records_and_validates() {
+        use crate::todeck::source::extract_reader_context;
+        let ann = json!({ "annotations": [
+            { "id": "a1", "page": 2, "kind": "highlight", "quote": { "exact": "two-stage grading improves recall" }, "note": "確認在跨院資料是否成立" },
+            { "id": "a2", "page": 3, "kind": "highlight", "quote": { "exact": "contact secret@example.org" }, "note": "" }
+        ] });
+        let quotes = json!({ "quotes": [
+            { "id": "q1", "page": 4, "text": "Fusion reduces false positives by 18%.", "note": "報告必提" }
+        ] });
+        let chat = json!({ "messages": [
+            { "role": "user", "text": "為什麼 fusion 要放在第二階段？", "attachments": [{ "page": 3, "text": "late fusion combines proposals" }] },
+            { "role": "assistant", "text": "因為第一階段先篩掉背景，計算量小很多。" }
+        ] });
+        let nouns = json!({ "categories": { "anisotropic diffusion": "方法", "baseline": "一般學術詞" } });
+        let ctx = extract_reader_context(Some(&ann), Some(&quotes), Some(&chat), None, None, Some(&nouns), "two-stage grading fusion");
+        assert_eq!(ctx.notes.len(), 2);
+        assert_eq!(ctx.quotes.len(), 1);
+        assert_eq!(ctx.qa.len(), 1);
+        assert_eq!(ctx.specialist_terms, ["anisotropic diffusion"]);
+
+        let (plan, mut m, mut recs) = fixture();
+        m.reader = ctx;
+        let ex = Exclude::new(&[]);
+        let rrecs = reader_records(&m, &ex);
+        let rids: Vec<&str> = rrecs.iter().map(|r| r.id.as_str()).collect();
+        assert!(rids.contains(&"reader:note1") && rids.contains(&"reader:quote1") && rids.contains(&"reader:qa1"), "{rids:?}");
+        // Email address in annotation a2 is excluded by Exclude.
+        assert!(rrecs.iter().all(|r| !r.text.contains('@')), "{rrecs:?}");
+
+        recs.extend(rrecs);
+        let (sys, user) = prompt(&plan, &m, &recs, &[], "zh", "");
+        assert!(sys.contains("reader: records"), "{sys}");
+        assert!(user.contains("- reader:note1") && user.contains("- reader:quote1") && user.contains("- reader:qa1"), "{user}");
+
+        let reply = json!({
+            "points": [],
+            "brief": [
+                { "text": "重點強調第二階段融合降低 18% 偽陽性", "from": ["reader:quote1"] },
+                { "text": "補充說明為何採用 late fusion 而非早期融合", "from": ["reader:qa1"] }
+            ]
+        });
+        let (got, dropped) = validate(&reply, &plan, &recs);
+        let got = got.unwrap();
+        assert_eq!(dropped, 0);
+        assert_eq!(got.brief.len(), 2);
+        assert!(got.records.iter().any(|r| r.id == "reader:quote1") && got.records.iter().any(|r| r.id == "reader:qa1"));
     }
 }
