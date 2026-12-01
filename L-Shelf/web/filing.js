@@ -1126,5 +1126,5 @@
     };
   }
 
-  window.LoreShelfFiling = { mount };
+  window.LoreFiling = { mount };
 })();
