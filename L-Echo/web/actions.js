@@ -1,4 +1,4 @@
-// 功能列表 (design §4, server: actions.rs): 整理成筆記, 做成知識卡, 記下靈感.
+// 功能列表 (design §4, server: actions.rs): 整理成筆記, 存成文件, 做成知識卡, 記下靈感.
 // Each opens a preview in place of the history (the header and the dialogue box stay); the
 // author edits it and confirms, nothing is saved before. While the model drafts, the character
 // shows `noting`. After a save: a one-line toast with 打開 (LoreLinks).
@@ -33,7 +33,7 @@
     const card = document.querySelector("#win .card");
     const hist = document.getElementById("hist");
     hist.hidden = true;
-    A.panel = el("section", { class: `act act-${kind}`, "aria-label": { note: "整理成筆記", cards: "做成知識卡", idea: "記下靈感", fix: "修正知識卡" }[kind] }, ...kids);
+    A.panel = el("section", { class: `act act-${kind}`, "aria-label": { note: "整理成筆記", doc: "存成文件", cards: "做成知識卡", idea: "記下靈感", fix: "修正知識卡" }[kind] }, ...kids);
     card.append(A.panel);
     A.dirty = false;
     A.panel.addEventListener("input", () => { A.dirty = true; });
@@ -94,6 +94,8 @@
   }
 
   const tagsOf = (s) => s.split(/[,，、]/).map((t) => t.trim()).filter(Boolean);
+  const FORMAT_LABEL = { txt: "TXT", md: "Markdown", word: "Word" };
+  const layerTrail = (r) => [r?.l1, r?.l2, r?.l3].filter(Boolean).join(" › ") || r?.rel_path || "";
 
   // ── KaTeX (vendor/katex, loaded the first time a preview needs it) ──
   let katexReady = null;
@@ -176,6 +178,29 @@
     paintKb();
     const finds = findingsList(d.findings);
     const save = el("button", { type: "button", class: "btn primary" }, "存到 L-Paper");
+    const DEST_OPTS = [
+      ["note", "筆記（LaTeX）", "存到 L-Paper"],
+      ["txt", "TXT", "存成 TXT"],
+      ["word", "Word", "存成 Word"],
+    ];
+    let dest = "note";
+    let blocking = !!d.blocking;
+    let saving = false;
+    function syncSave() {
+      const opt = DEST_OPTS.find(([v]) => v === dest) || DEST_OPTS[0];
+      save.textContent = opt[2];
+      save.disabled = saving || (dest === "note" && blocking);
+    }
+    const destSeg = el("div", { class: "seg", role: "group", "aria-label": "存成" },
+      ...DEST_OPTS.map(([val, label]) => el("button", {
+        type: "button",
+        "aria-pressed": String(val === dest),
+        onclick: (e) => {
+          dest = val;
+          for (const b of destSeg.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+          syncSave();
+        },
+      }, label)));
     const mode = el("div", { class: "seg", role: "group" },
       el("button", { type: "button", "aria-pressed": "true", onclick: (e) => setMode(e, false) }, "預覽"),
       el("button", { type: "button", "aria-pressed": "false", onclick: (e) => setMode(e, true) }, "LaTeX"));
@@ -187,28 +212,150 @@
     const render = () => { view.innerHTML = latexHtml(src.value); };
     let t = 0;
     const recheck = async () => {
-      try { const r = await post("/api/actions/note/check", { body: src.value }); paintFindings(finds, r.findings); save.disabled = r.blocking; } catch {}
+      if (!A.panel) return;
+      try {
+        const r = await post("/api/actions/note/check", { body: src.value });
+        paintFindings(finds, r.findings);
+        blocking = !!r.blocking;
+        syncSave();
+      } catch {}
     };
     src.addEventListener("input", () => { clearTimeout(t); t = setTimeout(recheck, 500); });
-    save.disabled = !!d.blocking;
+    syncSave();
     save.addEventListener("click", async () => {
-      save.disabled = true;
-      try {
-        const r = await post("/api/actions/note/save", { title: title.value, body: src.value, kind: "note", tags: tagsOf(tags.value), kb: kb.map((c) => c.id) });
-        close();
-        saved("筆記已存", "pc", { note: r.id });
-      } catch (e) {
-        if (e.body?.findings) paintFindings(finds, e.body.findings);
-        LoreShell.toast(e.message, { err: true });
-        save.disabled = blocks(e.body?.findings);
+      saving = true;
+      syncSave();
+      if (dest === "note") {
+        try {
+          const r = await post("/api/actions/note/save", { title: title.value, body: src.value, kind: "note", tags: tagsOf(tags.value), kb: kb.map((c) => c.id) });
+          close();
+          saved("筆記已存", "pc", { note: r.id });
+        } catch (e) {
+          if (e.body?.findings) { paintFindings(finds, e.body.findings); blocking = blocks(e.body.findings); }
+          LoreShell.toast(e.message, { err: true });
+          saving = false;
+          syncSave();
+        }
+      } else {
+        try {
+          const r = await post("/api/actions/export/save", { format: dest, title: title.value, body: src.value, tags: tagsOf(tags.value) });
+          close();
+          const trail = layerTrail(r);
+          const fmt = FORMAT_LABEL[dest] || dest.toUpperCase();
+          saved(trail ? `已存成 ${fmt} · ${trail}` : `已存成 ${fmt}`, "pc", { path: r.path });
+        } catch (e) {
+          LoreShell.toast(e.message, { err: true });
+          saving = false;
+          syncSave();
+        }
       }
     });
     open("note", head("整理成筆記"),
       el("div", { class: "act-body" }, title, el("div", { class: "act-bar" }, mode, el("span", { class: "act-engine" }, d.label || "")), view, src, finds,
+        el("div", { class: "act-field" }, el("span", { class: "k" }, "存成"), destSeg),
         el("label", { class: "act-field" }, el("span", { class: "k" }, "標籤"), tags),
         kb.length ? el("div", { class: "act-field" }, el("span", { class: "k" }, "相關卡"), kbRow) : null),
       foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), save));
     render();
+    paint();
+  }
+
+  // ── 存成文件（TXT / Markdown / Word） ──
+  function doc() {
+    if (!hasTalk()) return;
+    const msgs = window.LoreEcho?.messages?.() ?? [];
+    const who = window.LoreEcho?.character?.()?.name || "L-Echo";
+    const firstUser = (msgs.find((m) => m.role === "user" && m.text?.trim())?.text || "").replace(/\s+/g, " ").trim();
+    const chars = [...firstUser];
+    const defaultTitle = chars.length > 32 ? chars.slice(0, 32).join("") : (firstUser || "對話記錄");
+    const transcript = msgs
+      .filter((m) => m.text && m.text.trim())
+      .map((m) => `## ${m.role === "user" ? "我" : who}\n${m.text.trim()}`)
+      .join("\n\n");
+
+    let format = "txt";
+    let summarizing = false;
+    let saving = false;
+
+    const title = el("input", { class: "set-input act-name", value: defaultTitle, "aria-label": "標題", placeholder: "標題" });
+    const body = el("textarea", { class: "act-src", style: "flex:1", spellcheck: "false", "aria-label": "內容", placeholder: "文件內容…" }, transcript);
+    const tags = el("input", { class: "set-input", value: "", "aria-label": "標籤", placeholder: "選填，逗號分隔（留空自動分類）" });
+    const engineLbl = el("span", { class: "act-engine" });
+
+    const fmtSeg = el("div", { class: "seg", role: "group", "aria-label": "格式" },
+      ...[
+        ["txt", "TXT (.txt)"],
+        ["md", "Markdown (.md)"],
+        ["word", "Word (.docx)"],
+      ].map(([val, label]) => el("button", {
+        type: "button",
+        "aria-pressed": String(val === format),
+        onclick: (e) => {
+          format = val;
+          for (const b of fmtSeg.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+        },
+      }, label)));
+
+    const aiBtn = el("button", { type: "button", class: "btn" }, "AI 精簡整理");
+    const save = el("button", { type: "button", class: "btn primary" }, "存進 Lore 庫並歸檔");
+
+    const syncBusy = () => {
+      aiBtn.disabled = summarizing || saving;
+      save.disabled = summarizing || saving;
+      aiBtn.textContent = summarizing ? "整理中…" : "AI 精簡整理";
+    };
+
+    aiBtn.addEventListener("click", async () => {
+      if (summarizing || saving) return;
+      summarizing = true;
+      syncBusy();
+      try {
+        const d = await draft("/api/actions/note/draft");
+        if (!A.panel) return;
+        if (d.title) title.value = d.title;
+        if (d.body) body.value = d.body;
+        if (Array.isArray(d.tags)) tags.value = d.tags.join(", ");
+        engineLbl.textContent = d.label || "";
+        A.dirty = true;
+      } catch (e) {
+        if (e.name !== "AbortError") LoreShell.toast(e.message, { err: true });
+      } finally {
+        summarizing = false;
+        syncBusy();
+      }
+    });
+
+    save.addEventListener("click", async () => {
+      if (summarizing || saving) return;
+      if (!body.value.trim()) { body.focus(); return; }
+      saving = true;
+      syncBusy();
+      try {
+        const r = await post("/api/actions/export/save", {
+          format,
+          title: title.value.trim() || defaultTitle,
+          body: body.value,
+          tags: tagsOf(tags.value),
+        });
+        close();
+        const trail = layerTrail(r);
+        const fmt = FORMAT_LABEL[format] || format.toUpperCase();
+        saved(trail ? `已歸檔至 ${trail}` : `已存成 ${fmt}`, "pc", { path: r.path });
+      } catch (e) {
+        LoreShell.toast(e.message, { err: true });
+        saving = false;
+        syncBusy();
+      }
+    });
+
+    open("doc", head("存成文件"),
+      el("div", { class: "act-body" },
+        title,
+        el("div", { class: "act-field" }, el("span", { class: "k" }, "格式"), fmtSeg),
+        el("div", { class: "act-bar" }, aiBtn, engineLbl),
+        body,
+        el("label", { class: "act-field" }, el("span", { class: "k" }, "標籤"), tags)),
+      foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), save));
     paint();
   }
 
@@ -357,7 +504,7 @@
     line.focus();
   }
 
-  const TOOLS = { note: () => note(), cards: () => cards(), idea, fix: () => fix() };
+  const TOOLS = { note: () => note(), doc: () => doc(), cards: () => cards(), idea, fix: () => fix() };
 
   window.LoreEchoActions = {
     run(tool) {

@@ -196,6 +196,10 @@ struct NewDoc {
     #[serde(default = "default_word_template")]
     template: String,
     page: Option<blank::Page>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
 }
 
 fn default_word_template() -> String {
@@ -278,12 +282,16 @@ async fn new_doc(Json(req): Json<NewDoc>) -> impl IntoResponse {
         blank::templates(templates_dir().as_deref()).into_iter().find(|t| t.id == req.template)
     };
     let Some(tpl) = tpl else { return fail(StatusCode::BAD_REQUEST, "沒有這個範本") };
+    let doc_title = req.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&title);
     let bytes = match (&tpl.path, tpl.page) {
         (Some(p), _) => match std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| blank::from_template(&b, &title, &iso_utc(now_ms()))) {
             Ok(b) => b,
             Err(e) => return fail(StatusCode::UNPROCESSABLE_ENTITY, format!("這個範本打不開：{e}")),
         },
-        (None, Some(page)) => blank::blank(page),
+        (None, Some(page)) => match req.content.as_deref().filter(|c| !c.trim().is_empty()) {
+            Some(content) => blank::from_markdown(page, doc_title, content, &iso_utc(now_ms())),
+            None => blank::blank(page),
+        },
         (None, None) => return fail(StatusCode::BAD_REQUEST, "沒有這個範本"),
     };
     if let Err(e) = file::write(&target, &bytes, None, &cache_dir(&file_name).join("versions")) {

@@ -8,6 +8,7 @@
 //! | POST | /api/actions/note/save | `{ title, body, kind: note\|idea, tags, kb }` → `{ via: pc\|file, id, path, findings }`; 422 `{ error, findings }` when a finding blocks |
 //! | POST | /api/actions/cards/draft | `{ messages, character?, engine? }` → `{ cards: [{ title, summary, body (ends with 來源: the pages the web search read), tags, links: [{ to, rel, title }] }], engine, label }` (task `le-cards`, web search required) |
 //! | POST | /api/actions/cards/save | `{ cards, topic? }` → `{ via: kb\|file, ids, space? }` (L-Brain's 待審 only, never its cards) |
+//! | POST | /api/actions/export/save | `{ format: txt\|md\|word, title?, body, tags? }` → `{ via: pc\|vault, format, id, path, rel_path, l1, l2, l3, tags }` |
 //!
 //! Where it goes: L-Paper's `POST /api/notes` while it runs (its port in ports.json, else
 //! 7878; it counts as running when `GET /api/notes` answers), else the note file in
@@ -57,6 +58,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/actions/note/save", post(note_save))
         .route("/api/actions/cards/draft", post(cards_draft))
         .route("/api/actions/cards/save", post(cards_save))
+        .route("/api/actions/export/save", post(export_save))
 }
 
 // ── L-Paper (like kbctx's L-Brain: pinned in tests, the machine's in `system()`) ──
@@ -713,9 +715,460 @@ async fn cards_save(State(s): State<Shared>, body: Option<Json<CardsSave>>) -> R
     }
 }
 
+// ── 匯出到文件庫（TXT / Markdown / Word） ──
+
+/// Serializes direct local `lore-vault` writes so concurrent saves never collide.
+static VAULT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Debug, Deserialize)]
+pub struct ExportSaveBody {
+    /// "txt" | "md" | "word"
+    pub format: String,
+    #[serde(default)]
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+fn clean_export_tags(tags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in tags {
+        let cleaned = t.trim().trim_start_matches('#').trim();
+        let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&cleaned)) {
+            out.push(cleaned);
+        }
+    }
+    out
+}
+
+fn merge_export_tags(primary: &[String], secondary: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in primary.iter().chain(secondary.iter()) {
+        let cleaned = t.trim().trim_start_matches('#').trim();
+        if !cleaned.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(cleaned)) {
+            out.push(cleaned.to_string());
+        }
+    }
+    out
+}
+
+/// Format plain-text or Markdown export content, prepending the title when non-empty
+/// and not already present at the start of `body`.
+fn format_text_export(format: &str, title: &str, body: &str) -> String {
+    let body = body.trim();
+    let title = title.trim();
+    if title.is_empty() {
+        return body.to_string();
+    }
+    let first_line = body.lines().next().unwrap_or("").trim();
+    let stripped_first = first_line.trim_start_matches('#').trim();
+    if stripped_first == title || body.starts_with(title) {
+        return body.to_string();
+    }
+    if format == "md" {
+        format!("# {title}\n\n{body}")
+    } else {
+        format!("{title}\n\n{body}")
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn docx_paragraph(style: Option<&str>, text: &str) -> String {
+    let ppr = style.map(|s| format!(r#"<w:pPr><w:pStyle w:val="{s}"/></w:pPr>"#)).unwrap_or_default();
+    let escaped = xml_escape(text);
+    format!(r#"<w:p>{ppr}<w:r><w:t xml:space="preserve">{escaped}</w:t></w:r></w:p>"#)
+}
+
+/// Build a clean minimal valid `.docx` using `lore_ooxml::package::Package`
+/// (Normal, Title, Heading1–3, ListParagraph styles + escaped paragraphs from `title` & `body`).
+fn build_minimal_docx(title: &str, body: &str) -> Result<Vec<u8>, String> {
+    const DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+    const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const REL_CORE: &str = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+    const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+    const CT_CORE: &str = "application/vnd.openxmlformats-package.core-properties+xml";
+
+    let types = format!(
+        r#"{DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CT_MAIN}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{CT_MAIN}.styles+xml"/><Override PartName="/word/settings.xml" ContentType="{CT_MAIN}.settings+xml"/><Override PartName="/docProps/core.xml" ContentType="{CT_CORE}"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"{DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_BASE}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="{REL_CORE}" Target="docProps/core.xml"/><Relationship Id="rId3" Type="{REL_BASE}/extended-properties" Target="docProps/app.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"{DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_BASE}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_BASE}/settings" Target="settings.xml"/></Relationships>"#
+    );
+
+    let mut styles = format!(r#"{DECL}<w:styles xmlns:w="{NS_W}">"#);
+    styles.push_str(r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"#);
+    styles.push_str(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>"#);
+    styles.push_str(r#"<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="240"/></w:pPr><w:rPr><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr></w:style>"#);
+    for (n, sz) in [(1, 32), (2, 26), (3, 24)] {
+        styles.push_str(&format!(
+            r#"<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="{}"/></w:pPr><w:rPr><w:b/><w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/></w:rPr></w:style>"#,
+            n - 1
+        ));
+    }
+    styles.push_str(r#"<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>"#);
+    styles.push_str("</w:styles>");
+
+    let title_trimmed = title.trim();
+    let mut paragraphs = String::new();
+    let mut skip_first_matching_title = false;
+    if !title_trimmed.is_empty() {
+        paragraphs.push_str(&docx_paragraph(Some("Title"), title_trimmed));
+        skip_first_matching_title = true;
+    }
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if skip_first_matching_title {
+            skip_first_matching_title = false;
+            if trimmed == title_trimmed || trimmed.trim_start_matches('#').trim() == title_trimmed {
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("### ").map(str::trim).filter(|s| !s.is_empty()) {
+            paragraphs.push_str(&docx_paragraph(Some("Heading3"), rest));
+        } else if let Some(rest) = trimmed.strip_prefix("## ").map(str::trim).filter(|s| !s.is_empty()) {
+            paragraphs.push_str(&docx_paragraph(Some("Heading2"), rest));
+        } else if let Some(rest) = trimmed.strip_prefix("# ").map(str::trim).filter(|s| !s.is_empty()) {
+            paragraphs.push_str(&docx_paragraph(Some("Heading1"), rest));
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            paragraphs.push_str(&docx_paragraph(Some("ListParagraph"), &format!("• {rest}")));
+        } else {
+            paragraphs.push_str(&docx_paragraph(None, trimmed));
+        }
+    }
+    if paragraphs.is_empty() {
+        paragraphs.push_str("<w:p/>");
+    }
+
+    let document = format!(
+        r#"{DECL}<w:document xmlns:w="{NS_W}" xmlns:r="{NS_R}"><w:body>{paragraphs}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+    );
+    let settings = format!(
+        r#"{DECL}<w:settings xmlns:w="{NS_W}"><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#
+    );
+    let core = format!(
+        r#"{DECL}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{}</dc:title><dc:creator>L-Echo</dc:creator></cp:coreProperties>"#,
+        xml_escape(title_trimmed)
+    );
+    let app = format!(
+        r#"{DECL}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>L-Echo</Application></Properties>"#
+    );
+
+    let mut pkg = lore_ooxml::package::Package::default();
+    pkg.set("[Content_Types].xml", types.into_bytes());
+    pkg.set("_rels/.rels", root_rels.into_bytes());
+    pkg.set("word/_rels/document.xml.rels", doc_rels.into_bytes());
+    pkg.set("word/document.xml", document.into_bytes());
+    pkg.set("word/styles.xml", styles.into_bytes());
+    pkg.set("word/settings.xml", settings.into_bytes());
+    pkg.set("docProps/core.xml", core.into_bytes());
+    pkg.set("docProps/app.xml", app.into_bytes());
+    pkg.to_bytes().map_err(|e| format!("建立 Word 檔失敗：{e}"))
+}
+
+fn export_to_vault(
+    home: &lore_home::Home,
+    format: &str,
+    clean_title: &str,
+    resolved_title: &str,
+    body: &str,
+    user_tags: &[String],
+) -> Result<lore_vault::ops::ApplyResult, String> {
+    let _guard = VAULT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = lore_vault::config::load_config(Some(home));
+    let root = lore_vault::config::resolve_root(Some(home));
+    lore_vault::ops::ensure_vault(&root, home.root.as_deref()).map_err(|e| format!("無法準備 Lore 文件庫：{e}"))?;
+
+    let (vault_fmt, ext_override) = match format {
+        "txt" => (lore_vault::Format::Txt, Some("txt")),
+        "md" => (lore_vault::Format::Txt, Some("md")),
+        "word" => (lore_vault::Format::Word, None),
+        _ => return Err("格式只能是 txt、md 或 word".into()),
+    };
+
+    let draft = lore_vault::ops::draft_path(&root, vault_fmt, ext_override).map_err(|e| format!("無法建立暫存草稿路徑：{e}"))?;
+    if format == "word" {
+        let bytes = build_minimal_docx(clean_title, body)?;
+        std::fs::write(&draft, &bytes).map_err(|e| format!("寫入 Word 檔失敗：{e}"))?;
+    } else {
+        let content = format_text_export(format, clean_title, body);
+        std::fs::write(&draft, content.as_bytes()).map_err(|e| format!("寫入文字檔失敗：{e}"))?;
+    }
+
+    let taxonomy = lore_vault::taxonomy::Taxonomy::load(&root);
+    let idx = lore_vault::index::VaultIndex::load(&root);
+    let tree = lore_vault::taxonomy::scan_tree(&root, Some(&idx));
+    let snippet = lore_vault::organize::DocSnippet {
+        format: vault_fmt,
+        title: resolved_title.to_string(),
+        body: body.to_string(),
+        hint: None,
+        existing_tags: user_tags.to_vec(),
+        current_name: draft.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+    };
+
+    let mut raw_plan = lore_vault::organize::fallback_plan(&snippet, &tree, &taxonomy);
+    if !user_tags.is_empty() {
+        raw_plan.tags = merge_export_tags(user_tags, &raw_plan.tags);
+    }
+    let plan = lore_vault::organize::converge_plan(raw_plan, vault_fmt, &tree, &taxonomy);
+    lore_vault::ops::apply_plan(&root, &draft, vault_fmt, resolved_title, &plan, cfg.date_prefix)
+        .map_err(|e| format!("歸檔到 Lore 文件庫失敗：{e}"))
+}
+
+async fn export_save(State(s): State<Shared>, body: Option<Json<ExportSaveBody>>) -> Response {
+    let Some(Json(b)) = body else { return bad(StatusCode::BAD_REQUEST, "要送 { format, body }") };
+    let fmt = b.format.trim().to_ascii_lowercase();
+    if !matches!(fmt.as_str(), "txt" | "md" | "word") {
+        return bad(StatusCode::BAD_REQUEST, "格式只能是 txt、md 或 word");
+    }
+    let body_trimmed = b.body.trim();
+    if body_trimmed.is_empty() {
+        return bad(StatusCode::BAD_REQUEST, "內容是空的");
+    }
+
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean_title = clip(&one_line(&b.title), TITLE_CHARS);
+    let resolved_title = if !clean_title.is_empty() {
+        clean_title.clone()
+    } else {
+        let first_line = body_trimmed
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .trim_start_matches('#')
+            .trim();
+        let derived = clip(&one_line(first_line), 30);
+        if derived.is_empty() { "對話匯出".to_string() } else { derived }
+    };
+    let user_tags = clean_export_tags(&b.tags);
+
+    if let Some(url) = s.pc.server().await {
+        let pc_vault_fmt = if fmt == "word" { "word" } else { "txt" };
+        let http = client();
+
+        // 1. Create document in L-Paper
+        let created_res = if fmt == "word" {
+            http.post(format!("{url}/api/docs/new"))
+                .json(&json!({ "title": resolved_title, "content": body_trimmed, "template": "blank-a4" }))
+                .send()
+                .await
+        } else {
+            let content = format_text_export(&fmt, &clean_title, body_trimmed);
+            http.post(format!("{url}/api/texts/new"))
+                .json(&json!({ "title": resolved_title, "content": content, "ext": fmt }))
+                .send()
+                .await
+        };
+
+        let (mut final_id, mut final_path) = match created_res {
+            Ok(r) => {
+                let status = r.status();
+                let v: Value = r.json().await.unwrap_or(Value::Null);
+                if status.is_success() {
+                    (
+                        v["id"].as_str().unwrap_or_default().to_string(),
+                        v["path"].as_str().unwrap_or_default().to_string(),
+                    )
+                } else {
+                    return bad(
+                        StatusCode::BAD_GATEWAY,
+                        format!("L-Paper 沒有存：{}", v["error"].as_str().unwrap_or(status.as_str())),
+                    );
+                }
+            }
+            Err(e) => return bad(StatusCode::BAD_GATEWAY, format!("L-Paper 沒有回應：{e}")),
+        };
+
+        let mut rel_path = String::new();
+        let mut l1 = String::new();
+        let mut l2 = String::new();
+        let mut l3 = String::new();
+        let mut tags: Vec<String> = Vec::new();
+
+        // 2. Auto-organize in L-Paper (best-effort: if organize fails, still return the created draft cleanly)
+        if let Ok(r) = http
+            .post(format!("{url}/api/vault/organize"))
+            .json(&json!({ "format": pc_vault_fmt, "id": final_id, "force_move": true }))
+            .send()
+            .await
+            && r.status().is_success()
+            && let Ok(org) = r.json::<Value>().await
+        {
+            if let Some(new_id) = org["id"].as_str().filter(|x| !x.is_empty()) {
+                final_id = new_id.to_string();
+            }
+            if let Some(new_path) = org["path"].as_str().filter(|x| !x.is_empty()) {
+                final_path = new_path.to_string();
+            }
+            if let Some(entry) = org.get("entry").filter(|e| e.is_object()) {
+                rel_path = entry["rel_path"].as_str().unwrap_or_default().to_string();
+                l1 = entry["l1"].as_str().unwrap_or_default().to_string();
+                l2 = entry["l2"].as_str().unwrap_or_default().to_string();
+                l3 = entry["l3"].as_str().unwrap_or_default().to_string();
+                tags = strings(&entry["tags"]);
+            }
+        }
+
+        // 3. Merge user tags via PUT /api/vault/tags when provided
+        if !user_tags.is_empty() {
+            let merged = merge_export_tags(&user_tags, &tags);
+            if let Ok(r) = http
+                .put(format!("{url}/api/vault/tags"))
+                .json(&json!({ "format": pc_vault_fmt, "id": final_id, "tags": merged }))
+                .send()
+                .await
+                && r.status().is_success()
+                && let Ok(v) = r.json::<Value>().await
+                && let Some(entry) = v.get("entry").filter(|e| e.is_object())
+            {
+                tags = strings(&entry["tags"]);
+                if rel_path.is_empty() {
+                    rel_path = entry["rel_path"].as_str().unwrap_or_default().to_string();
+                }
+                if l1.is_empty() {
+                    l1 = entry["l1"].as_str().unwrap_or_default().to_string();
+                }
+                if l2.is_empty() {
+                    l2 = entry["l2"].as_str().unwrap_or_default().to_string();
+                }
+                if l3.is_empty() {
+                    l3 = entry["l3"].as_str().unwrap_or_default().to_string();
+                }
+            } else {
+                tags = merged;
+            }
+        }
+
+        return Json(json!({
+            "via": "pc",
+            "format": fmt,
+            "id": final_id,
+            "path": final_path,
+            "rel_path": rel_path,
+            "l1": l1,
+            "l2": l2,
+            "l3": l3,
+            "tags": tags,
+        }))
+        .into_response();
+    }
+
+    // Path B: Direct local write into lore-vault
+    let home = s.home.clone();
+    let fmt_owned = fmt.clone();
+    let body_owned = body_trimmed.to_string();
+    match tokio::task::spawn_blocking(move || {
+        export_to_vault(&home, &fmt_owned, &clean_title, &resolved_title, &body_owned, &user_tags)
+    })
+    .await
+    {
+        Ok(Ok(applied)) => Json(json!({
+            "via": "vault",
+            "format": fmt,
+            "id": applied.entry.id,
+            "path": applied.abs_path,
+            "rel_path": applied.entry.rel_path,
+            "l1": applied.entry.l1,
+            "l2": applied.entry.l2,
+            "l3": applied.entry.l3,
+            "tags": applied.entry.tags,
+        }))
+        .into_response(),
+        Ok(Err(e)) => bad(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    static VAULT_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, val: &Path) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: serialized via VAULT_ENV_LOCK across tests in this module.
+            unsafe {
+                std::env::set_var(key, val);
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: serialized via VAULT_ENV_LOCK across tests in this module.
+            unsafe {
+                match &self.prev {
+                    Some(v) => std::env::set_var(self.key, v),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    fn test_state(home_root: &Path, pc_url: Option<String>) -> Shared {
+        let llm = crate::llm::Llm::with_factory(lore_llm::router::MockFactory::default());
+        let shared = crate::AppState::new(lore_home::Home::at(home_root), home_root.join("web"), llm, None);
+        shared.pc.pin(pc_url);
+        shared
+    }
+
+    async fn post_export(shared: &Shared, body: Value) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/actions/export/save")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = crate::router_isolated(shared.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
 
     fn t(role: &str, text: &str) -> Turn {
         Turn { role: role.into(), text: text.into() }
@@ -772,5 +1225,137 @@ mod tests {
         assert!(a.ends_with("-梯度") && a.starts_with(&now.format("%Y-%m-%d").to_string()));
         let text = std::fs::read_to_string(pa).unwrap();
         assert!(text.starts_with("% ---\n% source: loreecho\n% created: ") && text.ends_with("% ---\n\\section*{問題}\n"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn export_save_validation_errors() {
+        let home_tmp = tempfile::tempdir().unwrap();
+        let shared = test_state(home_tmp.path(), None);
+
+        let (status, v) = post_export(&shared, json!({ "format": "txt", "title": "測試", "body": "   \n  " })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["error"], "內容是空的");
+
+        let (status, v) = post_export(&shared, json!({ "format": "pdf", "title": "測試", "body": "有內容" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["error"], "格式只能是 txt、md 或 word");
+    }
+
+    #[tokio::test]
+    async fn export_save_direct_vault_txt_md_and_word() {
+        let _env_lock = VAULT_ENV_LOCK.lock().await;
+        let home_tmp = tempfile::tempdir().unwrap();
+        let vault_tmp = tempfile::tempdir().unwrap();
+        let vault_root = vault_tmp.path().join("Lore");
+        let _env = EnvGuard::set("LORE_VAULT_HOME", &vault_root);
+
+        let shared = test_state(home_tmp.path(), None);
+
+        // 1. TXT export
+        let (status, v) = post_export(
+            &shared,
+            json!({
+                "format": "txt",
+                "title": "視網膜分割閱讀筆記",
+                "body": "這是一段深度學習閱讀筆記摘要，討論 UNet 在視網膜分割的效果。",
+                "tags": ["OCT", "閱讀筆記"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["via"], "vault");
+        assert_eq!(v["format"], "txt");
+        let txt_path = PathBuf::from(v["path"].as_str().unwrap());
+        assert!(txt_path.is_file(), "expected file at {}", txt_path.display());
+        assert_eq!(txt_path.extension().and_then(|e| e.to_str()), Some("txt"));
+        assert!(!v["l1"].as_str().unwrap().is_empty());
+        assert!(!v["l2"].as_str().unwrap().is_empty());
+        assert!(!v["l3"].as_str().unwrap().is_empty());
+        let rel = v["rel_path"].as_str().unwrap();
+        assert_eq!(rel.split('/').count(), 4, "expected L1/L2/L3/file, got {rel}");
+        assert!(vault_root.join(lore_vault::LOCAL_ONLY_MARKER).is_file());
+        assert!(vault_root.join(lore_vault::META_DIR).join("index.json").is_file());
+        let txt_body = std::fs::read_to_string(&txt_path).unwrap();
+        assert!(txt_body.starts_with("視網膜分割閱讀筆記\n\n"), "{txt_body}");
+        assert!(txt_body.contains("UNet 在視網膜分割的效果"));
+        let idx = lore_vault::index::VaultIndex::load(&vault_root);
+        let entry = idx.find_by_id(v["id"].as_str().unwrap()).expect("entry in index.json");
+        assert_eq!(entry.rel_path, rel);
+        assert!(entry.tags.iter().any(|t| t == "OCT"));
+
+        // 2. Markdown export
+        let (status, v) = post_export(
+            &shared,
+            json!({
+                "format": "md",
+                "title": "擴散模型重點",
+                "body": "## 核心概念\n- 去噪分數匹配\n- 反向擴散過程",
+                "tags": ["擴散模型"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["via"], "vault");
+        assert_eq!(v["format"], "md");
+        let md_path = PathBuf::from(v["path"].as_str().unwrap());
+        assert!(md_path.is_file(), "expected file at {}", md_path.display());
+        assert_eq!(md_path.extension().and_then(|e| e.to_str()), Some("md"));
+        let md_rel = v["rel_path"].as_str().unwrap();
+        assert_eq!(md_rel.split('/').count(), 4, "expected L1/L2/L3/file, got {md_rel}");
+        let md_body = std::fs::read_to_string(&md_path).unwrap();
+        assert!(md_body.starts_with("# 擴散模型重點\n\n## 核心概念"), "{md_body}");
+
+        // 3. Word (.docx) export with XML special characters
+        let (status, v) = post_export(
+            &shared,
+            json!({
+                "format": "word",
+                "title": "A & B <實驗紀錄>",
+                "body": "## 步驟\n- 確認 x < 10 & y > 2\n一般段落內容 \"引號\"",
+                "tags": ["實驗"]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["via"], "vault");
+        assert_eq!(v["format"], "word");
+        let docx_path = PathBuf::from(v["path"].as_str().unwrap());
+        assert!(docx_path.is_file(), "expected file at {}", docx_path.display());
+        assert_eq!(docx_path.extension().and_then(|e| e.to_str()), Some("docx"));
+        let docx_rel = v["rel_path"].as_str().unwrap();
+        assert_eq!(docx_rel.split('/').count(), 4, "expected L1/L2/L3/file, got {docx_rel}");
+
+        let pkg = lore_ooxml::package::Package::open(&docx_path).expect("valid docx zip");
+        let doc_xml_bytes = pkg.get("word/document.xml").expect("word/document.xml present");
+        let doc_xml = std::str::from_utf8(doc_xml_bytes).unwrap();
+        // Ensure well-formed XML
+        lore_ooxml::xml::Document::parse(doc_xml_bytes).expect("well-formed word/document.xml");
+        assert!(doc_xml.contains("A &amp; B &lt;實驗紀錄&gt;"), "{doc_xml}");
+        assert!(doc_xml.contains("確認 x &lt; 10 &amp; y &gt; 2"), "{doc_xml}");
+        assert!(doc_xml.contains("&quot;引號&quot;"), "{doc_xml}");
+        assert!(doc_xml.contains(r#"w:pStyle w:val="Title""#), "{doc_xml}");
+        assert!(doc_xml.contains(r#"w:pStyle w:val="Heading2""#), "{doc_xml}");
+        assert!(doc_xml.contains(r#"w:pStyle w:val="ListParagraph""#), "{doc_xml}");
+        let styles_xml = std::str::from_utf8(pkg.get("word/styles.xml").unwrap()).unwrap();
+        for style_id in ["Normal", "Title", "Heading1", "Heading2", "Heading3", "ListParagraph"] {
+            assert!(styles_xml.contains(&format!(r#"w:styleId="{style_id}""#)), "missing {style_id}");
+        }
+    }
+
+    #[test]
+    fn export_helpers_format_title_and_merge_tags() {
+        assert_eq!(format_text_export("md", "標題", "內文"), "# 標題\n\n內文");
+        assert_eq!(format_text_export("md", "標題", "# 標題\n\n內文"), "# 標題\n\n內文");
+        assert_eq!(format_text_export("txt", "標題", "內文"), "標題\n\n內文");
+        assert_eq!(format_text_export("txt", "標題", "標題\n內文"), "標題\n內文");
+        assert_eq!(format_text_export("md", "", "內文"), "內文");
+        assert_eq!(
+            clean_export_tags(&[" #Rust ".into(), "rust".into(), "  深度 學習 ".into(), "".into()]),
+            vec!["Rust", "深度 學習"]
+        );
+        assert_eq!(
+            merge_export_tags(&["自訂".into(), "OCT".into()], &["oct".into(), "自動標籤".into()]),
+            vec!["自訂", "OCT", "自動標籤"]
+        );
     }
 }

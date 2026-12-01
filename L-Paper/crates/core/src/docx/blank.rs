@@ -28,8 +28,24 @@ const CT_MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocess
 const CT_CORE: &str = "application/vnd.openxmlformats-package.core-properties+xml";
 const DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 
+fn is_valid_xml_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().filter(|&c| is_valid_xml_char(c)) {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn style(kind: &str, id: &str, name: &str, extra: &str, default: bool) -> String {
@@ -65,9 +81,7 @@ fn core_xml(title: &str, now_iso: &str) -> String {
     )
 }
 
-/// A minimal valid .docx with Normal, Title, Heading 1–3, Caption and List
-/// Paragraph styles; no font is named.
-pub fn blank(page: Page) -> Vec<u8> {
+fn build_package(page: Page, body_xml: &str, title: &str, now_iso: &str) -> Vec<u8> {
     let (w, h) = match page {
         Page::A4 => (11906, 16838),
         Page::Letter => (12240, 15840),
@@ -82,7 +96,7 @@ pub fn blank(page: Page) -> Vec<u8> {
         r#"{DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_BASE}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_BASE}/settings" Target="settings.xml"/></Relationships>"#
     );
     let document = format!(
-        r#"{DECL}<w:document xmlns:w="{NS_W}" xmlns:r="{NS_R}"><w:body><w:p/><w:sectPr><w:pgSz w:w="{w}" w:h="{h}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+        r#"{DECL}<w:document xmlns:w="{NS_W}" xmlns:r="{NS_R}"><w:body>{body_xml}<w:sectPr><w:pgSz w:w="{w}" w:h="{h}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     );
     let settings = format!(
         r#"{DECL}<w:settings xmlns:w="{NS_W}"><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#
@@ -97,9 +111,85 @@ pub fn blank(page: Page) -> Vec<u8> {
     p.set("word/document.xml", document.into_bytes());
     p.set("word/styles.xml", styles_xml().into_bytes());
     p.set("word/settings.xml", settings.into_bytes());
-    p.set("docProps/core.xml", core_xml("", "1970-01-01T00:00:00Z").into_bytes());
+    p.set("docProps/core.xml", core_xml(title, now_iso).into_bytes());
     p.set("docProps/app.xml", app.into_bytes());
     p.to_bytes().expect("writing a package to memory")
+}
+
+fn para_xml(style_id: Option<&str>, text: &str) -> String {
+    let escaped = xml_escape(text);
+    match style_id {
+        Some(id) => format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{id}"/></w:pPr><w:r><w:t xml:space="preserve">{escaped}</w:t></w:r></w:p>"#
+        ),
+        None => format!(r#"<w:p><w:r><w:t xml:space="preserve">{escaped}</w:t></w:r></w:p>"#),
+    }
+}
+
+/// A minimal valid .docx with Normal, Title, Heading 1–3, Caption and List
+/// Paragraph styles; no font is named.
+pub fn blank(page: Page) -> Vec<u8> {
+    build_package(page, "<w:p/>", "", "1970-01-01T00:00:00Z")
+}
+
+/// Build a valid `.docx` from an optional title and lightweight Markdown body
+/// using the same package structure and styles as [`blank`].
+pub fn from_markdown(page: Page, title: &str, body: &str, now_iso: &str) -> Vec<u8> {
+    let mut body_xml = String::new();
+    let doc_title = title.trim();
+    if !doc_title.is_empty() {
+        let escaped_title = xml_escape(doc_title);
+        if !escaped_title.is_empty() {
+            body_xml.push_str(&format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t xml:space="preserve">{escaped_title}</w:t></w:r></w:p>"#
+            ));
+        }
+    }
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("###### ")
+            .or_else(|| trimmed.strip_prefix("##### "))
+            .or_else(|| trimmed.strip_prefix("#### "))
+            .or_else(|| trimmed.strip_prefix("### "))
+        {
+            let h = rest.trim();
+            if !xml_escape(h).is_empty() {
+                body_xml.push_str(&para_xml(Some("Heading3"), h));
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            let h = rest.trim();
+            if !xml_escape(h).is_empty() {
+                body_xml.push_str(&para_xml(Some("Heading2"), h));
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            let h = rest.trim();
+            if !xml_escape(h).is_empty() {
+                body_xml.push_str(&para_xml(Some("Heading1"), h));
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            let item = rest.trim();
+            if !xml_escape(item).is_empty() {
+                body_xml.push_str(&para_xml(Some("ListParagraph"), &format!("• {item}")));
+            }
+        } else if !xml_escape(trimmed).is_empty() {
+            body_xml.push_str(&para_xml(None, trimmed));
+        }
+    }
+
+    if body_xml.is_empty() {
+        body_xml.push_str("<w:p/>");
+    }
+
+    build_package(page, &body_xml, doc_title, now_iso)
 }
 
 /// Set the text of `<tag>` in the document, creating it when missing (an
@@ -353,5 +443,104 @@ mod tests {
         assert_eq!(t[2].label, "a");
         assert_eq!(t[2].path.as_deref(), Some(dir.path().join("a.docx").as_path()));
         assert_eq!(templates(Some(&dir.path().join("missing"))).len(), 2);
+    }
+
+    #[test]
+    fn from_markdown_produces_valid_docx_with_styles_cjk_and_escaping() {
+        let md = "\
+# 研究背景
+
+這是一段包含 & < > 符號與\x00\x01\x07\x08控制字元的繁體中文段落。
+
+## 方法與步驟
+
+### 資料前處理
+
+- 第一項：清理 <raw> 資料
+* 第二項：A & B 合併
+• 第三項：驗證 > 門檻
+
+第二段正文。
+";
+        let bytes = from_markdown(Page::A4, "實驗報告：A & B <初稿>", md, "2026-12-01T08:00:00Z");
+        let pkg = Package::from_bytes(&bytes).unwrap();
+        for part in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "word/_rels/document.xml.rels",
+            "word/document.xml",
+            "word/styles.xml",
+            "word/settings.xml",
+            "docProps/core.xml",
+            "docProps/app.xml",
+        ] {
+            assert!(pkg.has(part), "missing {part}");
+            pkg.xml(part).unwrap_or_else(|e| panic!("{part} not well-formed: {e}"));
+        }
+
+        let core = text(&pkg, "docProps/core.xml");
+        assert!(core.contains("<dc:title>實驗報告：A &amp; B &lt;初稿&gt;</dc:title>"), "{core}");
+        assert!(core.contains("2026-12-01T08:00:00Z"), "{core}");
+
+        let paras = crate::docx::text::paragraphs(&bytes).unwrap();
+        assert_eq!(
+            crate::docx::text::title(&paras).as_deref(),
+            Some("實驗報告：A & B <初稿>")
+        );
+        assert_eq!(paras[0].style.as_deref(), Some("Title"));
+        assert_eq!(paras[0].heading, None);
+
+        assert_eq!(paras[1].style.as_deref(), Some("Heading1"));
+        assert_eq!(paras[1].heading, Some(1));
+        assert_eq!(paras[1].text, "研究背景");
+
+        assert_eq!(paras[2].style, None);
+        assert_eq!(paras[2].heading, None);
+        assert_eq!(paras[2].text, "這是一段包含 & < > 符號與控制字元的繁體中文段落。");
+
+        assert_eq!(paras[3].style.as_deref(), Some("Heading2"));
+        assert_eq!(paras[3].heading, Some(2));
+        assert_eq!(paras[3].text, "方法與步驟");
+
+        assert_eq!(paras[4].style.as_deref(), Some("Heading3"));
+        assert_eq!(paras[4].heading, Some(3));
+        assert_eq!(paras[4].text, "資料前處理");
+
+        assert_eq!(paras[5].style.as_deref(), Some("ListParagraph"));
+        assert_eq!(paras[5].text, "• 第一項：清理 <raw> 資料");
+
+        assert_eq!(paras[6].style.as_deref(), Some("ListParagraph"));
+        assert_eq!(paras[6].text, "• 第二項：A & B 合併");
+
+        assert_eq!(paras[7].style.as_deref(), Some("ListParagraph"));
+        assert_eq!(paras[7].text, "• 第三項：驗證 > 門檻");
+
+        assert_eq!(paras[8].style, None);
+        assert_eq!(paras[8].text, "第二段正文。");
+        assert_eq!(paras.len(), 9);
+    }
+
+    #[test]
+    fn from_markdown_empty_inputs_never_emit_empty_body() {
+        let bytes = from_markdown(Page::Letter, "   ", "\n\n\x00\x08\n", "2026-12-01T08:00:00Z");
+        let pkg = Package::from_bytes(&bytes).unwrap();
+        pkg.xml("word/document.xml").unwrap();
+        let doc = text(&pkg, "word/document.xml");
+        assert!(doc.contains(r#"w:w="12240" w:h="15840""#));
+        assert!(doc.contains("<w:body><w:p/><w:sectPr>"), "{doc}");
+
+        let paras = crate::docx::text::paragraphs(&bytes).unwrap();
+        assert_eq!(paras.len(), 1);
+        assert_eq!(paras[0].text, "");
+        assert_eq!(crate::docx::text::title(&paras), None);
+    }
+
+    #[test]
+    fn from_markdown_without_title_uses_heading1_as_detected_title() {
+        let bytes = from_markdown(Page::A4, "", "# 第一章\n\n內文", "2026-12-01T08:00:00Z");
+        let paras = crate::docx::text::paragraphs(&bytes).unwrap();
+        assert_eq!(paras.len(), 2);
+        assert_eq!(paras[0].style.as_deref(), Some("Heading1"));
+        assert_eq!(crate::docx::text::title(&paras).as_deref(), Some("第一章"));
     }
 }

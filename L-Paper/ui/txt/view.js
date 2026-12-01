@@ -172,6 +172,7 @@
     if (cur?.id === id) {
       root.PCHome?.close?.();
       cur.editor?.focus?.();
+      root.LoreFocus?.now?.();
       return true;
     }
     if (opening) await opening.catch(() => {});
@@ -255,6 +256,7 @@
     wireGlobalKeys();
     renderStatus();
     root.PCFrame?.status?.();
+    root.LoreFocus?.now?.();
 
     cur.editor?.focus?.();
     return true;
@@ -309,6 +311,7 @@
     const paper = typeof state !== "undefined" ? state?.paper : null;
     root.PCFrame?.setName?.(paper?.name ?? "—", paper ? (paper.path ?? paper.name ?? "") : "");
     root.PCFrame?.status?.();
+    root.LoreFocus?.now?.();
     return true;
   }
 
@@ -408,6 +411,18 @@
       tool("save", "儲存 ⌘S", () => save({ organize: true })),
       tool("folder", "在資料夾中顯示", () => reveal())
     );
+    grp(
+      tool("send", "反白文字交給 L-Echo", () => {
+        if (!cur?.editor) return;
+        const a = cur.editor.selectionStart ?? 0;
+        const b = cur.editor.selectionEnd ?? 0;
+        if (b <= a || !cur.editor.value.slice(a, b).trim()) {
+          toast("先反白要交給 L-Echo 的文字");
+          return;
+        }
+        root.LoreSelection?.send?.();
+      })
+    );
 
     const chipHost = mk("div", "txt-vault-chip");
     bar.append(chipHost);
@@ -455,6 +470,27 @@
     editor.addEventListener("mouseup", onCaret);
     editor.addEventListener("click", onCaret);
     editor.addEventListener("select", onCaret);
+    editor.addEventListener("contextmenu", (e) => {
+      if (!cur || e.altKey || e.shiftKey || !root.LoreShell?.menu) return;
+      e.preventDefault();
+      const a = editor.selectionStart ?? 0;
+      const b = editor.selectionEnd ?? 0;
+      const selected = b > a ? editor.value.slice(a, b) : "";
+      const items = [];
+      if (selected.trim()) {
+        const source = cur.name;
+        items.push(
+          { icon: "send", label: "交給 L-Echo", run: () => root.LoreSelection?.send?.() },
+          { icon: "plus", label: "加入知識庫", run: () => root.LoreAddCard?.add?.({ title: selected, source }) },
+          "-"
+        );
+      }
+      items.push(
+        { icon: "search", label: "尋找與取代 ⌘F", run: () => openFind(false) },
+        { icon: "save", label: "儲存並歸檔 ⌘S", run: () => save({ organize: true }) }
+      );
+      root.LoreShell.menu({ x: e.clientX, y: e.clientY }, items);
+    });
 
     stage.append(editor);
     cur.stage = stage;
@@ -917,6 +953,7 @@
     renderInfoStats();
     renderStatus();
     root.PCFrame?.status?.();
+    root.LoreFocus?.now?.();
     root.PCHome?.refresh?.();
   }
 

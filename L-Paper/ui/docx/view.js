@@ -24,7 +24,7 @@ const PCDocxView = (() => {
 
   // ── open / close ──────────────────────────────────
   async function open(id) {
-    if (cur?.id === id) { PCHome.close(); return true; }
+    if (cur?.id === id) { PCHome.close(); window.LoreFocus?.now?.(); return true; }
     if (opening) await opening.catch(() => {});
     opening = doOpen(id);
     try { return await opening; } finally { opening = null; }
@@ -88,6 +88,7 @@ const PCDocxView = (() => {
       refreshBar();
       renderStatus();
       PCFrame.status();
+      window.LoreFocus?.now?.();
       return true;
     } catch (e) {
       LoreShell.toast(`打不開這份 Word 檔：${e.message ?? e}`, { err: true, ms: 8000 });
@@ -148,6 +149,7 @@ const PCDocxView = (() => {
     PCFrame.setName(state.paper?.name ?? "—", state.paper?.path ?? state.paper?.name ?? "");
     PCDocxSwitch.render();
     PCFrame.status();
+    window.LoreFocus?.now?.();
     return true;
   }
 
@@ -174,6 +176,7 @@ const PCDocxView = (() => {
     else if (res.ok && res.path && /[\\/]_drafts[\\/]/.test(String(res.path))) cur.inDrafts = true;
     PCFrame.setName(cur.name, cur.path);
     refreshVaultChip();
+    window.LoreFocus?.now?.();
     window.PCHome?.refresh?.();
   }
 
@@ -240,6 +243,17 @@ const PCDocxView = (() => {
     grp(...[["tL", "靠左", "left"], ["tC", "置中", "center"], ["tR", "靠右", "right"], ["tJ", "左右對齊", "justify"]].map(([ic, label, v]) => tool(ic, label, () => fmt("align", v), { al: v })));
     grp(tool("table", "插入表格", (b) => tableForm(b)), tool("image", "插入圖片", () => pickImage()));
     grp(tool("search", "尋找與取代 ⌘F", () => toggleFind(true)));
+    grp(
+      tool("send", "交給 L-Echo", () => {
+        if (!cur?.engine?.selection?.()?.text?.trim()) return LoreShell.toast("先反白要交給 L-Echo 的文字");
+        window.LoreSelection?.send?.();
+      }),
+      tool("cards", "加入知識庫", () => {
+        const t = cur?.engine?.selection?.()?.text?.trim();
+        if (!t) return LoreShell.toast("先反白要加入知識庫的詞");
+        window.LoreAddCard?.add?.({ title: t, source: cur.name });
+      })
+    );
     const vSlot = el("div", "grp docx-vault-slot");
     vSlot.id = "docxVaultChip";
     bar.append(vSlot);

@@ -204,6 +204,26 @@ const PCFrame = (() => {
     shell.slots.lead.append($("#modeSwitch"));
     // the paper menu's forms (開啟 LaTeX…, 另存新檔…) hang under the picker
     picker().id = "actFile";
+    window.LoreFocus?.set?.({
+      doc: () => {
+        if (window.PCNotes?.isOpen?.()) {
+          const n = window.PCNotes.current?.();
+          return { doc: "note:" + (n?.id ?? ""), title: n?.title ? "筆記：" + n.title : "筆記" };
+        }
+        if (txt()) {
+          const t = window.PCTxtView?.current?.();
+          return { doc: "txt:" + (t?.id ?? ""), title: t?.name || "純文字" };
+        }
+        if (word()) {
+          const w = window.PCDocxView?.current?.();
+          return { doc: "docx:" + (w?.id ?? ""), title: w?.name || "Word 文件" };
+        }
+        if (typeof state !== "undefined" && state?.paper) {
+          return { doc: "paper:" + state.paper.name, title: state.paper.name };
+        }
+        return { doc: "", title: "" };
+      },
+    });
     // 做成簡報 (commons/ui/makedeck.js): L-Slide reads the paper's folder
     LoreMakeDeck.mount({
       before: "header.top .slot-primary #actDraft",
@@ -255,7 +275,7 @@ const PCFrame = (() => {
 
   return {
     mount, status, home, save, print, settle,
-    setName: (n, title) => { shell?.setName(n); if (title != null && picker()) picker().title = title; },
+    setName: (n, title) => { shell?.setName(n); if (title != null && picker()) picker().title = title; window.LoreFocus?.now?.(); },
     get shell() { return shell; },
   };
 })();

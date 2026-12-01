@@ -2054,8 +2054,10 @@ dependencies = [
  "lore-llm",
  "lore-notation",
  "lore-notes",
+ "lore-ooxml",
  "lore-shell",
  "lore-store",
+ "lore-vault",
  "lore-voice",
  "reqwest 0.12.28",
  "serde",
@@ -2370,6 +2372,19 @@ dependencies = [
  "hex",
  "image",
  "serde",
+ "sha2",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "lore-vault"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "lore-home",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "toml 0.8.23",

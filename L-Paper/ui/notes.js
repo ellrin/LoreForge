@@ -9,6 +9,131 @@ window.PCNotes = (() => {
   const SOURCES = { loreecho: "學習夥伴", manual: "手寫" };
   const st = { notes: [], kind: "note", q: "", sel: null, sig: "", edit: null, findings: {}, timer: null, macros: null };
   let dlg = null;
+  let lastGather = null;
+  let menuCapture = null;
+
+  const isOpen = () => !!dlg?.open;
+  function current() {
+    if (!isOpen()) return null;
+    if (st.edit) {
+      const titleInput = dlg?.querySelector(".notes-title");
+      const existing = st.edit.id ? st.notes.find((x) => x.id === st.edit.id) : null;
+      const title = (titleInput ? titleInput.value.trim() : existing?.title) || existing?.id || "";
+      return { id: st.edit.id ?? "new", title, editing: true };
+    }
+    const n = st.notes.find((x) => x.id === st.sel);
+    if (!n) return null;
+    return { id: n.id, title: n.title || n.id, editing: false };
+  }
+
+  function sendWithCapture(cap) {
+    menuCapture = cap ?? null;
+    const sent = window.LoreSelection?.send?.();
+    menuCapture = null;
+    return sent;
+  }
+
+  function gather() {
+    if (!isOpen()) return null;
+    const ta = dlg?.querySelector(".notes-src-text");
+    if (st.edit && ta) {
+      const a = ta.selectionStart ?? 0;
+      const b = ta.selectionEnd ?? 0;
+      if (b > a) {
+        const val = ta.value;
+        const selected = val.slice(a, b);
+        if (selected.trim()) {
+          const paraStart = Math.max(0, val.lastIndexOf("\n\n", a - 1));
+          const paraEndRaw = val.indexOf("\n\n", b);
+          const paraEnd = paraEndRaw === -1 ? val.length : paraEndRaw;
+          const prefix = val.slice(Math.max(0, a - 400), a);
+          const suffix = val.slice(b, Math.min(val.length, b + 400));
+          const context = val.slice(paraStart, paraEnd).trim().slice(0, 4000);
+          const titleVal = dlg.querySelector(".notes-title")?.value?.trim();
+          const noteObj = st.edit.id ? st.notes.find((x) => x.id === st.edit.id) : null;
+          const title = titleVal || noteObj?.title || noteObj?.id || "";
+          lastGather = { start: a, end: b, selected };
+          return {
+            doc: "note:" + (st.edit.id || "new"),
+            source: title || "筆記",
+            text: selected,
+            prefix,
+            suffix,
+            context,
+            scope: "paragraph",
+            keep: [],
+          };
+        }
+      }
+    }
+    const paper = dlg?.querySelector(".notes-paper");
+    if (paper) {
+      const s = window.getSelection?.();
+      if (s && !s.isCollapsed && s.rangeCount) {
+        const range = s.getRangeAt(0);
+        if (paper.contains(range.commonAncestorContainer)) {
+          const selected = String(s);
+          if (selected.trim()) {
+            const node = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
+            const para = node?.closest?.(".notes-para");
+            const paraText = (para?.textContent || paper.textContent || "").trim().slice(0, 4000);
+            const curNote = st.notes.find((x) => x.id === (st.edit ? st.edit.id : st.sel));
+            const noteTitle = (st.edit ? dlg.querySelector(".notes-title")?.value?.trim() : null) || curNote?.title || curNote?.id || "筆記";
+            lastGather = null;
+            return {
+              doc: "note:" + (st.edit ? (st.edit.id || "new") : (st.sel || "")),
+              source: noteTitle,
+              text: selected,
+              prefix: "",
+              suffix: "",
+              context: paraText,
+              scope: "paragraph",
+              keep: [],
+              readonly: true,
+            };
+          }
+        }
+      }
+    }
+    return menuCapture || null;
+  }
+
+  function apply(afterText) {
+    if (!isOpen() || !st.edit) return "目前不在編輯狀態，無法套用改寫";
+    const ta = dlg?.querySelector(".notes-src-text");
+    if (!ta) return "目前不在編輯狀態，無法套用改寫";
+    const val = ta.value;
+    let start;
+    let end;
+    if (lastGather) {
+      const g = lastGather;
+      if (val.slice(g.start, g.end) === g.selected) {
+        start = g.start;
+        end = g.end;
+      } else if ((ta.selectionEnd ?? 0) > (ta.selectionStart ?? 0) && val.slice(ta.selectionStart, ta.selectionEnd) === g.selected) {
+        start = ta.selectionStart;
+        end = ta.selectionEnd;
+      } else {
+        return "選取的文字已經變了，沒有套用";
+      }
+    } else {
+      const a = ta.selectionStart ?? 0;
+      const b = ta.selectionEnd ?? 0;
+      if (b <= a) return "選取的文字已經變了，沒有套用";
+      start = a;
+      end = b;
+    }
+    const replacement = String(afterText ?? "");
+    const doReplace = () => {
+      ta.setRangeText(replacement, start, end, "end");
+      ta.setSelectionRange?.(start, start + replacement.length);
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    if (window.LoreSelection?.quiet) window.LoreSelection.quiet(doReplace);
+    else doReplace();
+    lastGather = { start, end: start + replacement.length, selected: replacement };
+    return true;
+  }
 
   const h = (tag, attrs = {}, ...kids) => {
     const e = document.createElement(tag);
@@ -49,13 +174,15 @@ window.PCNotes = (() => {
       if (!b) return;
       st.kind = b.dataset.v;
       st.sel = null;
+      lastGather = null;
       renderList();
+      window.LoreFocus?.now?.();
     };
     q("#notesQ").oninput = (e) => { st.q = e.target.value; renderList(); };
     q("#notesNew").onclick = () => leaveEdit().then((ok) => ok && edit(null));
     q(".close").onclick = () => close();
     dlg.addEventListener("cancel", (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-    dlg.addEventListener("close", () => { stopPoll(); if (paperMacros) setMacros(paperMacros); });
+    dlg.addEventListener("close", () => { stopPoll(); lastGather = null; if (paperMacros) setMacros(paperMacros); window.LoreFocus?.now?.(); });
   }
 
   // ── data ──────────────────────────────────────────────
@@ -126,7 +253,9 @@ window.PCNotes = (() => {
   async function pick(id) {
     if (!(await leaveEdit())) return;
     st.sel = id;
+    lastGather = null;
     renderList();
+    window.LoreFocus?.now?.();
   }
 
   // ── read ──────────────────────────────────────────────
@@ -141,6 +270,23 @@ window.PCNotes = (() => {
       box.append(p);
     }
     PCTex.hydrate?.(box);
+    box.addEventListener("contextmenu", (e) => {
+      if (e.altKey || e.shiftKey || !window.LoreShell?.menu) return;
+      const s = window.getSelection?.();
+      if (!s || s.isCollapsed || !s.rangeCount) return;
+      const range = s.getRangeAt(0);
+      if (!box.contains(range.commonAncestorContainer)) return;
+      const selected = String(s);
+      if (!selected.trim()) return;
+      e.preventDefault();
+      const curNote = st.notes.find((x) => x.id === (st.edit ? st.edit.id : st.sel));
+      const noteTitle = (st.edit ? dlg?.querySelector(".notes-title")?.value?.trim() : null) || curNote?.title || curNote?.id || "筆記";
+      const captured = gather();
+      LoreShell.menu({ x: e.clientX, y: e.clientY }, [
+        { icon: "send", label: "交給 L-Echo", run: () => sendWithCapture(captured) },
+        { icon: "plus", label: "加入知識庫", run: () => window.LoreAddCard?.add?.({ title: selected, source: noteTitle }) },
+      ]);
+    });
     return box;
   }
 
@@ -197,13 +343,16 @@ window.PCNotes = (() => {
     const r = await fetch(`/api/notes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
     if (!r.ok) { LoreShell.toast(await r.text(), { err: true }); return; }
     st.sel = null;
+    lastGather = null;
     await refresh(true);
+    window.LoreFocus?.now?.();
     LoreShell.toast("已移到垃圾桶");
   }
 
   // ── edit ──────────────────────────────────────────────
   function edit(n) {
     st.edit = { id: n?.id ?? null, dirty: false };
+    lastGather = null;
     const main = q("#notesMain");
     const title = h("input", { class: "notes-title", value: n?.title ?? "", placeholder: "標題", "aria-label": "標題" });
     const kind = h("div", { class: "seg", role: "group", "aria-label": "類別" },
@@ -227,7 +376,21 @@ window.PCNotes = (() => {
     text.addEventListener("keydown", (e) => {
       if ((e.key === "Enter" && !e.isComposing) && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save.click(); }
     });
-    cancel.onclick = async () => { if (await leaveEdit(cancel)) renderRead(); };
+    text.addEventListener("contextmenu", (e) => {
+      if (e.altKey || e.shiftKey || !window.LoreShell?.menu) return;
+      const a = text.selectionStart ?? 0;
+      const b = text.selectionEnd ?? 0;
+      const selected = b > a ? text.value.slice(a, b) : "";
+      if (!selected.trim()) return;
+      e.preventDefault();
+      const noteTitle = title.value.trim() || n?.title || n?.id || "筆記";
+      const captured = gather();
+      LoreShell.menu({ x: e.clientX, y: e.clientY }, [
+        { icon: "send", label: "交給 L-Echo", run: () => sendWithCapture(captured) },
+        { icon: "plus", label: "加入知識庫", run: () => window.LoreAddCard?.add?.({ title: selected, source: noteTitle }) },
+      ]);
+    });
+    cancel.onclick = async () => { if (await leaveEdit(cancel)) { renderRead(); window.LoreFocus?.now?.(); } };
     save.onclick = async () => {
       save.disabled = true;
       const body = {
@@ -249,9 +412,11 @@ window.PCNotes = (() => {
         const v = await r.json();
         st.findings[v.id] = v.findings;
         st.edit = null;
+        lastGather = null;
         st.sel = v.id;
         st.kind = body.kind;
         await refresh(true);
+        window.LoreFocus?.now?.();
         LoreShell.toast("已儲存");
       } catch (e) {
         LoreShell.toast(e.message, { err: true });
@@ -268,6 +433,7 @@ window.PCNotes = (() => {
     paint(main);
     draw();
     renderList();
+    window.LoreFocus?.now?.();
     (n ? text : title).focus();
   }
 
@@ -279,6 +445,7 @@ window.PCNotes = (() => {
       if (!ok) return false;
     }
     st.edit = null;
+    lastGather = null;
     return true;
   }
 
@@ -295,6 +462,7 @@ window.PCNotes = (() => {
       st.sel = n.id;
       renderList();
     }
+    window.LoreFocus?.now?.();
     startPoll();
   }
 
@@ -310,5 +478,5 @@ window.PCNotes = (() => {
     dlg.close();
   }
 
-  return { open, close, refresh };
+  return { open, close, refresh, isOpen, current, gather, apply };
 })();
