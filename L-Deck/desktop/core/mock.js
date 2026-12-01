@@ -84,6 +84,52 @@ export function createMock(emit) {
         { id: 'n2', title: 'Hausdorff distance', aliases: ['HD95'], summary: '兩個點集之間「最遠的最近距離」，對邊界誤差很敏感。', body: '', created: Date.now() - 9 * 86400e3, state: 'learning', streak: 1 },
         { id: 'n3', title: 'Focal loss', aliases: [], summary: '', body: '降低容易樣本的權重，讓訓練專注在難分類的樣本。', created: Date.now() - 2 * 3600e3, state: '', streak: 0 },
       ] };
+      case 'gitSummary': {
+        const mockGit = {
+          scannedAt: Date.now(),
+          aiStatus: 'cached',
+          refreshHours: 24,
+          staleChanges: false,
+          scanRoots: ['~/Projects'],
+          ai: {
+            provider: 'local:gemma-4-12b-q8',
+            generatedAt: Date.now() - 3 * 3600e3,
+            commitsBrief: '近期主力集中在 LoreForge 的 L-Paper Word 編輯體驗與全套賽博 HUD 圖示統一，另完成實驗腳本消融補丁。',
+            loreBrief: 'L-Paper 補齊長檔即時載入與 docx patch 去雜訊，其餘 5 個 Lore App 同步更新單色 HUD 圖示。',
+            repoNotes: {
+              LoreForge: '統一 6 款 Lore App 賽博圖示，優化 L-Paper Word 模式載入與存檔比對',
+              'thesis-exp': '補完跨資料集消融實驗腳本，尚有 2 個檔案未提交',
+            },
+            loreModules: {
+              'L-Paper': 'Word 大綱空標題過濾、長檔即時顯示與編輯鎖定、docx patch 排除雜訊 ID',
+              'L-Deck': '重構為 Monolith Zen 收束介面與多螢幕同步架構',
+              'L-Brain': '換上新版賽博龐克單色 HUD 圖示並同步說明文件',
+            },
+          },
+          repos: [
+            { name: 'LoreForge', path: '/Users/ellrin/LoreForge', branch: 'main', dirty: 0, recentCount: 5, lastCommitAt: Date.now() - 18 * 60e3, commits: [
+              { hash: '9716e59', short: '9716e59', time: Date.now() - 18 * 60e3, subject: 'icons: distinct cyberpunk HUD monochrome icons for Lore apps' },
+              { hash: 'ceb5561', short: 'ceb5561', time: Date.now() - 5 * 3600e3, subject: 'L-Paper Word outline: empty paragraph in heading style left out' },
+            ] },
+            { name: 'thesis-exp', path: '/Users/ellrin/thesis-exp', branch: 'feat/ablation', dirty: 2, recentCount: 2, lastCommitAt: Date.now() - 2 * 3600e3, commits: [
+              { hash: 'a1b2c3d', short: 'a1b2c3d', time: Date.now() - 2 * 3600e3, subject: 'add ablation evaluation sweep script' },
+            ] },
+          ],
+          lore: {
+            path: '/Users/ellrin/LoreForge',
+            dirtyTotal: 0,
+            modules: [
+              { name: 'L-Paper', commits: 4, dirty: 0, lastAt: Date.now() - 5 * 3600e3, subjects: ['Word outline empty heading fix', 'Long file instant display + edit lock', 'docx::patch ignore transient IDs'] },
+              { name: 'L-Deck', commits: 2, dirty: 0, lastAt: Date.now() - 18 * 60e3, subjects: ['cyberpunk HUD monochrome icon'] },
+              { name: 'L-Brain', commits: 1, dirty: 0, lastAt: Date.now() - 18 * 60e3, subjects: ['cyberpunk HUD monochrome icon'] },
+            ],
+          },
+        };
+        emit('gitSummary', mockGit);
+        return mockGit;
+      }
+      case 'pickFolders': return [];
+      case 'syncState': return true;
       case 'appIcon': return null;
       case 'pickApps': return [];
       case 'refreshDisk': return { free: 824e9, total: 995e9, at: Date.now() };

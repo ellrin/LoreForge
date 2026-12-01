@@ -1,0 +1,143 @@
+{
+  "shell": "monolith",
+  "ambient": ["clock"],
+  "rail": [
+    {
+      "id": "git",
+      "tag": "GIT",
+      "title": "DEV.SUMMARY",
+      "hue": "#2DE2FF",
+      "widgets": ["gitlog"]
+    },
+    {
+      "id": "sys",
+      "tag": "SYS",
+      "title": "SYSTEM.CORE",
+      "hue": "#3D8BFF",
+      "widgets": ["gauges", "net", "procs-mem"]
+    },
+    {
+      "id": "cal",
+      "tag": "CAL",
+      "title": "CALENDAR",
+      "hue": "#C04BFF",
+      "widgets": ["calendar"]
+    },
+    {
+      "id": "kb",
+      "tag": "KB",
+      "title": "KB.CARDS",
+      "hue": "#D35CFF",
+      "widgets": ["cards"]
+    },
+    {
+      "id": "news",
+      "tag": "NEW",
+      "title": "NEWS.FEED",
+      "hue": "#FF4FD8",
+      "widgets": ["news"]
+    },
+    {
+      "id": "app",
+      "tag": "APP",
+      "title": "LAUNCH & ALARM",
+      "hue": "#FFE600",
+      "widgets": ["launcher", "alarm"]
+    }
+  ],
+  "widgets": {
+    "clock": {
+      "type": "clock",
+      "config": {
+        "hideHeader": true,
+        "hour12": false,
+        "zone": ""
+      }
+    },
+    "gitlog": {
+      "type": "gitlog",
+      "config": {
+        "scanRoots": [],
+        "maxRepos": 10,
+        "days": 14,
+        "refreshHours": 24,
+        "aiProvider": "auto",
+        "hideHeader": true
+      }
+    },
+    "gauges": {
+      "type": "gauges",
+      "config": {
+        "hideHeader": true
+      }
+    },
+    "net": {
+      "type": "net",
+      "config": {
+        "title": "NET.LINK",
+        "tag": "NET"
+      }
+    },
+    "procs-mem": {
+      "type": "procs",
+      "config": {
+        "mode": "mem",
+        "rows": 5,
+        "title": "記憶體大戶",
+        "tag": "MEM"
+      }
+    },
+    "calendar": {
+      "type": "calendar",
+      "config": {
+        "title": "CALENDAR",
+        "tag": "CAL",
+        "todos": true,
+        "upcomingDays": 7,
+        "weekStart": 0,
+        "hideHeader": true
+      }
+    },
+    "cards": {
+      "type": "cards",
+      "config": {
+        "title": "KB.CARDS",
+        "tag": "KB",
+        "count": "auto",
+        "rotateSec": 60,
+        "newDays": 14,
+        "hideHeader": true
+      }
+    },
+    "news": {
+      "type": "news",
+      "config": {
+        "hideHeader": true
+      }
+    },
+    "launcher": {
+      "type": "launcher",
+      "config": {
+        "hideHeader": true
+      }
+    },
+    "alarm": {
+      "type": "alarm",
+      "config": {
+        "hideHeader": true
+      }
+    }
+  },
+  "positions": {
+    "clock":     { "x": 456, "y": 180, "w": 600, "h": 600 },
+    "gitlog":    { "x": 80,  "y": 80,  "w": 390, "h": 540 },
+    "gauges":    { "x": 80,  "y": 80,  "w": 390, "h": 116 },
+    "net":       { "x": 80,  "y": 208, "w": 390, "h": 156 },
+    "procs-mem": { "x": 80,  "y": 376, "w": 390, "h": 240 },
+    "calendar":  { "x": 80,  "y": 80,  "w": 390, "h": 540 },
+    "cards":     { "x": 80,  "y": 80,  "w": 390, "h": 420 },
+    "news":      { "x": 80,  "y": 80,  "w": 390, "h": 540 },
+    "launcher":  { "x": 80,  "y": 80,  "w": 390, "h": 240 },
+    "alarm":     { "x": 80,  "y": 332, "w": 390, "h": 90  }
+  }
+}

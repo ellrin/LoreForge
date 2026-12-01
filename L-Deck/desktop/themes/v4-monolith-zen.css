@@ -1,0 +1,399 @@
+@import url('https://fonts.googleapis.com/css2?family=Exo+2:wght@400;500;600;700;800&family=Orbitron:wght@500;700;800;900&display=swap');
+/* ==========================================================================
+ * V4 · Monolith Zen（C 單側指揮塔 × D 景深焦點 收束主題）
+ * 保留既有色調：電光黃（時間/啟動）、霓虹紫/洋紅（行程/知識/新聞）、青藍（Git/系統）。
+ * 原則：平常只顯示中置幾何環形時鐘、左側 58px 垂直光柱、底部無框微數據；
+ *       滑鼠移到光柱任一節點，才單獨滑出該功能面板，絕不滿屏開花。
+ * ========================================================================== */
+:root {
+  --y: #FFE600; --y2: #FFC300;
+  --p: #C04BFF; --p2: #9D3BFF; --pk: #FF4FD8;
+  --b: #3D8BFF; --c: #2DE2FF; --i: #5B6CFF; --i2: #4A62E0;
+  --fg: #F3EEFF;
+  --dim-fg: rgba(228, 218, 255, .64);
+  --ink: #07040E;
+  --desk-bg: transparent;
+  --edit-outline: var(--y);
+  --grid-line: rgba(255, 230, 0, .06);
+  --font: 'Exo 2', 'PingFang TC', -apple-system, sans-serif;
+  --mono: 'Orbitron', 'SF Mono', 'Exo 2', 'PingFang TC', monospace;
+  --net-chart: line;
+  --cut: 14px;
+}
+
+body {
+  font-size: 13px;
+  background:
+    radial-gradient(ellipse 680px 420px at 52% 50%, rgba(192, 75, 255, .10), transparent 72%),
+    radial-gradient(ellipse 520px 460px at 0% 50%, rgba(45, 226, 255, .09), transparent 70%),
+    transparent;
+}
+
+/* ---------- 色調分組 ---------- */
+.widget { --h: var(--b); color: var(--fg); }
+.w-gitlog { --h: var(--c); }
+.w-net { --h: var(--c); }
+.w-gauges, .w-procs, .w-sysinfo { --h: var(--b); }
+.w-calendar { --h: var(--p); }
+.w-reminders, .w-cards { --h: var(--p2); }
+.w-news { --h: var(--pk); }
+.w-clock, .w-alarm, .w-launcher { --h: var(--y); }
+
+/* Monolith 內的小工具不用重複套外框（由抽屜統一提供賽博外框，徹底收束視覺噪音） */
+body.mode-monolith .widget { filter: none; }
+body.mode-monolith .widget :is(.w-frame, .w-panel) {
+  padding: 0; background: none; clip-path: none; box-shadow: none;
+}
+body.mode-monolith .w-head { margin-bottom: 6px; }
+body.mode-monolith :is(.mz-pane-git, .mz-pane-cal, .mz-pane-kb, .mz-pane-news, .mz-pane-app) .w-head,
+body.mode-monolith .mz-pane-sys .w-gauges .w-head { display: none; }
+body.mode-monolith .w-tag {
+  font-family: var(--mono); font-weight: 800; font-size: 9.5px; letter-spacing: .14em;
+  padding: 1px 6px; background: var(--h); color: var(--ink);
+}
+body.mode-monolith .w-title {
+  font-family: var(--mono); font-weight: 700; font-size: 11px; letter-spacing: .16em;
+  color: var(--h);
+}
+
+/* ---------- 左側垂直霓虹指揮光柱（58px） ---------- */
+.mz-rail {
+  width: 58px;
+  padding: 36px 0 18px;
+  background: linear-gradient(180deg, rgba(10, 6, 22, .78), rgba(6, 3, 14, .82));
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border-right: 1px solid rgba(255, 255, 255, .09);
+  box-shadow: 6px 0 28px rgba(0, 0, 0, .42);
+}
+
+.mz-brand {
+  width: 24px; height: 2px;
+  background: var(--y);
+  box-shadow: 0 0 10px var(--y);
+  margin-bottom: auto;
+}
+
+.mz-slots {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  width: 100%; padding: 0 7px;
+}
+
+.mz-slot {
+  position: relative;
+  width: 44px; padding: 8px 2px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+.mz-slot::before {
+  content: "";
+  position: absolute; left: -7px; top: 50%; transform: translateY(-50%);
+  width: 2.5px; height: 0; border-radius: 0 2px 2px 0;
+  background: var(--h);
+  box-shadow: 0 0 10px var(--h);
+  transition: height .18s ease;
+}
+
+.mz-slot:hover, .mz-slot.active {
+  background: color-mix(in srgb, var(--h) 14%, rgba(255, 255, 255, .03));
+  border-color: color-mix(in srgb, var(--h) 55%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--h) 25%, transparent);
+}
+.mz-slot:hover::before, .mz-slot.active::before { height: 22px; }
+.mz-slot.locked {
+  border-color: var(--h);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--h) 45%, transparent);
+}
+
+.mz-tag {
+  font-family: var(--mono); font-weight: 800; font-size: 10px; letter-spacing: .08em;
+  color: var(--h);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--h) 45%, transparent);
+}
+.mz-sub {
+  margin-top: 2px;
+  font-family: var(--mono); font-size: 9px; letter-spacing: .03em;
+  color: var(--dim-fg);
+}
+
+.mz-foot {
+  margin-top: auto;
+  font-family: var(--mono); font-size: 9px; letter-spacing: .28em;
+  color: rgba(243, 238, 255, .24);
+  writing-mode: vertical-rl;
+}
+
+/* ---------- 單模組滑出抽屜（一次只展開一項） ---------- */
+.mz-drawer {
+  left: 70px;
+  top: 50%;
+  width: min(416px, calc(100vw - 92px));
+  max-height: calc(100vh - 84px);
+  transform: translate(-14px, -50%);
+  transition: transform .24s cubic-bezier(.22, 1, .36, 1), opacity .18s ease;
+  filter: drop-shadow(0 24px 44px rgba(0, 0, 0, .78))
+          drop-shadow(0 0 18px color-mix(in srgb, var(--h, #2DE2FF) 22%, transparent));
+}
+.mz-drawer.open {
+  transform: translate(0, -50%);
+}
+
+.mz-d-frame {
+  display: flex; flex-direction: column; min-height: 0; max-height: calc(100vh - 84px);
+  padding: 1px 1px 1px 3px;
+  background: linear-gradient(170deg, var(--h, #2DE2FF), color-mix(in srgb, var(--h, #2DE2FF) 25%, rgba(255, 255, 255, .08)) 65%, color-mix(in srgb, var(--h, #2DE2FF) 65%, transparent));
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+}
+
+.mz-d-panel {
+  display: flex; flex-direction: column; min-height: 0; max-height: calc(100vh - 88px);
+  padding: 14px 16px 16px;
+  background: linear-gradient(168deg, color-mix(in srgb, var(--h, #2DE2FF) 12%, rgba(16, 9, 34, .94)) 0%, rgba(9, 5, 19, .95) 55%, rgba(6, 3, 13, .97) 100%);
+  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(22px);
+  clip-path: polygon(calc(var(--cut) - 1px) 0, 100% 0, 100% calc(100% - var(--cut) + 1px), calc(100% - var(--cut) + 1px) 100%, 0 100%, 0 calc(var(--cut) - 1px));
+}
+
+.mz-d-head {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding-bottom: 10px; margin-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, .09);
+}
+.mz-d-tag {
+  font-family: var(--mono); font-weight: 800; font-size: 10px; letter-spacing: .12em;
+  padding: 2px 7px; background: var(--h, #2DE2FF); color: var(--ink);
+}
+.mz-d-title {
+  flex: 1;
+  font-family: var(--mono); font-weight: 700; font-size: 12px; letter-spacing: .18em;
+  color: var(--h, #2DE2FF);
+}
+.mz-d-pin {
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .04);
+  color: var(--dim-fg);
+  border-radius: 6px; padding: 2px 7px; font-size: 11px;
+  transition: all .15s;
+}
+.mz-d-pin:hover, .mz-d-pin.on {
+  border-color: var(--y);
+  background: rgba(255, 230, 0, .18);
+  color: var(--y);
+}
+
+.mz-d-panes {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+}
+.mz-pane { gap: 14px; }
+.mz-pane-git, .mz-pane-cal, .mz-pane-news { height: min(560px, calc(100vh - 170px)); }
+.mz-pane-git .widget, .mz-pane-cal .widget, .mz-pane-news .widget { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mz-pane-kb { max-height: min(460px, calc(100vh - 170px)); }
+.mz-pane-sys .w-net { height: 148px; flex: none; }
+.mz-pane-sys .w-procs { max-height: 230px; }
+
+/* ---------- 中置景深焦點：幾何環形時鐘（常駐主視覺） ---------- */
+.mz-stage {
+  padding-left: 58px;
+  padding-bottom: 24px;
+  transition: opacity .26s ease, filter .26s ease;
+}
+body.mz-open .mz-stage {
+  opacity: .30;
+  filter: blur(1.5px);
+}
+
+.mz-stage .w-clock {
+  width: clamp(340px, 50vmin, 520px);
+  height: clamp(340px, 50vmin, 520px);
+}
+
+.w-clock .ck-rings { display: block; }
+.r-outer { stroke: rgba(192, 75, 255, .26); stroke-width: 1; stroke-dasharray: 2 10; }
+.r-ticks { stroke: rgba(45, 226, 255, .18); stroke-width: 4; }
+.r-hours { stroke: rgba(45, 226, 255, .48); stroke-width: 8; }
+.r-track { stroke: rgba(255, 230, 0, .10); stroke-width: 2.5; }
+.r-sec { stroke: var(--y); stroke-width: 2.8; stroke-linecap: round; filter: drop-shadow(0 0 8px rgba(255, 230, 0, .8)); }
+.r-inner { stroke: rgba(192, 75, 255, .32); stroke-width: 1; }
+.r-cross { stroke: rgba(45, 226, 255, .42); stroke-width: 1.2; }
+
+.ck-stack { align-items: center; gap: 10px; }
+.ck-zone { order: 1; font-family: var(--mono); font-size: 10px; letter-spacing: .42em; color: rgba(192, 75, 255, .82); }
+.ck-zone-b, .ck-bottom { display: none; }
+.ck-time { order: 2; }
+.ck-dates { order: 3; gap: 8px; }
+
+.ck-hm {
+  font-family: var(--mono); font-weight: 900; font-size: 21cqw; letter-spacing: -.02em;
+  color: var(--y);
+  text-shadow: 0 0 34px rgba(255, 230, 0, .30), 0 4px 18px rgba(0, 0, 0, .55);
+}
+.ck-hm::before, .ck-hm::after { display: none; }
+
+.ck-chip {
+  font-family: var(--mono); font-weight: 700; font-size: 12px; letter-spacing: .14em;
+  padding: 3px 10px; border-radius: 4px;
+}
+.ck-day {
+  order: 1;
+  background: rgba(255, 230, 0, .12);
+  border: 1px solid rgba(255, 230, 0, .35);
+  color: var(--y);
+}
+.ck-wd {
+  order: 2;
+  background: rgba(192, 75, 255, .18);
+  border: 1px solid rgba(192, 75, 255, .45);
+  color: #E5B2FF;
+}
+.ck-sec-a {
+  order: 3;
+  font-family: var(--mono); font-weight: 700; font-size: 15px;
+  color: rgba(255, 230, 0, .72);
+}
+
+/* ---------- 底部無框微狀態列 ---------- */
+.mz-ambient {
+  bottom: 24px; left: calc(50% + 29px); transform: translateX(-50%);
+  gap: 14px;
+  font-family: var(--mono); font-size: 11px; letter-spacing: .06em;
+  color: rgba(243, 238, 255, .64);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, .85);
+  white-space: nowrap;
+  transition: opacity .24s ease;
+}
+body.mz-open .mz-ambient { opacity: .38; }
+.mz-amb-sep { opacity: .28; }
+.mz-amb-item b { font-weight: 800; margin-right: 4px; }
+
+/* ---------- 通用元件（收束乾淨版） ---------- */
+.num { font-family: var(--mono); font-weight: 700; color: var(--h); }
+.unit, .s { font-size: 11px; color: var(--dim-fg); }
+.hl { color: var(--y); }
+.danger { color: #FF6BD6; }
+[data-level=warn] .num, .num[data-level=warn] { color: var(--y2); }
+[data-level=danger] .num, .num[data-level=danger] { color: #FF4F7A; }
+
+.well {
+  background: rgba(0, 0, 0, .42);
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--h) 22%, rgba(255, 255, 255, .06));
+}
+
+.chip, .btn {
+  border: 1px solid color-mix(in srgb, var(--h) 34%, rgba(255, 255, 255, .10));
+  border-radius: 5px;
+  cursor: pointer; font-family: var(--font); font-weight: 700; letter-spacing: .04em;
+  padding: 5px 12px; color: var(--h);
+  background: rgba(0, 0, 0, .45);
+  transition: background .15s, color .15s, box-shadow .15s, border-color .15s;
+}
+.chip.mini { padding: 3px 10px; font-size: 11px; }
+.chip.on, .btn.primary, .chip:hover, .btn:hover {
+  background: var(--h); color: var(--ink); border-color: var(--h);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--h) 50%, transparent);
+}
+.chip.off { opacity: .5; }
+.btn.ghost { background: none; border-color: transparent; color: var(--dim-fg); }
+.btn.ghost:hover { background: rgba(255, 255, 255, .08); color: var(--fg); box-shadow: none; }
+
+input[type=text], input[type=time] {
+  font: inherit; font-size: 12px; color: var(--fg); padding: 6px 10px; outline: none;
+  border: 1px solid color-mix(in srgb, var(--h) 30%, rgba(255, 255, 255, .12));
+  border-radius: 5px; color-scheme: dark;
+  background: rgba(0, 0, 0, .55);
+}
+input:focus { border-color: var(--h); box-shadow: 0 0 10px color-mix(in srgb, var(--h) 35%, transparent); }
+
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--h) 40%, transparent); border-radius: 2px; }
+
+/* 浮層（新增鬧鐘、響鈴） */
+.panel-pop {
+  --h: var(--y);
+  color: var(--fg);
+  background: linear-gradient(165deg, #241c09, #0b0617 65%);
+  border: 1.5px solid var(--y);
+  box-shadow: 0 24px 44px rgba(0, 0, 0, .82), 0 0 24px rgba(255, 230, 0, .35);
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+}
+.al-ring-time { font-family: var(--mono); font-weight: 900; font-size: 64px; color: var(--y); text-shadow: 0 0 24px rgba(255, 230, 0, .65); }
+.alerting { animation: mz-alert .5s steps(2) infinite; }
+@keyframes mz-alert { 50% { border-color: var(--pk); box-shadow: 0 0 44px var(--pk); } }
+
+/* ---------- SYS 抽屜內：儀表精簡橫排 ---------- */
+.gg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.gg-item {
+  flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 8px 10px; border-radius: 6px;
+  background: rgba(0, 0, 0, .42);
+  border: 1px solid color-mix(in srgb, var(--h) 25%, rgba(255, 255, 255, .06));
+}
+.gg-dial { width: auto; height: auto; }
+.gg-dial svg, .gg-lbl { display: none; }
+.gg-center { position: static; align-items: flex-start; }
+.gg-key { font-family: var(--mono); font-size: 10px; letter-spacing: .12em; color: var(--dim-fg); }
+.gg-val { font-size: 18px; }
+.gg-sub { font-size: 10px; color: var(--dim-fg); }
+.gg-cpu .gg-val { color: #A6B8FF; } .gg-mem .gg-val { color: #8EC8FF; } .gg-ssd .gg-val { color: #7DF0FF; }
+
+/* ---------- 網速 ---------- */
+.nt-down { font-size: 24px; }
+.nt-up { font-size: 15px; color: #9DF0FF; }
+.nt-chart { padding: 4px; }
+.arrow { font-size: 10px; color: var(--dim-fg); }
+
+/* ---------- 程序排行 ---------- */
+.pr-rank { font-size: 10px; color: color-mix(in srgb, var(--h) 45%, #fff); }
+.pr-bar { background: rgba(255, 255, 255, .08); border-radius: 3px; }
+.pr-bar i { background: color-mix(in srgb, var(--h) 70%, #fff); border-radius: 2px; }
+.pr-row { font-size: 12px; border-radius: 5px; }
+.pr-row:hover { background: color-mix(in srgb, var(--h) 15%, transparent); }
+.pr-row.sel {
+  background: color-mix(in srgb, var(--h) 30%, #0b0617);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--h) 60%, #fff);
+}
+.pr-row.sel .pr-rank, .pr-row.sel .pr-val { color: var(--y); }
+.pr-detail { color: rgba(235, 230, 255, .86); }
+.pr-acts .chip { --h: var(--y); }
+
+/* ---------- 行事曆 & 待辦 ---------- */
+.cal-nav .mid { font-family: var(--mono); font-weight: 700; font-size: 14px; color: var(--h); }
+.cal-grid { font-size: 12px; }
+.cal-grid .day { border-radius: 4px; }
+.cal-grid .day.weekend { color: #E3A6FF; }
+.cal-grid .day:hover { background: color-mix(in srgb, var(--h) 18%, transparent); }
+.cal-grid .day.today { background: var(--h); color: var(--ink); font-weight: 800; box-shadow: 0 0 12px color-mix(in srgb, var(--h) 75%, transparent); }
+.cal-grid .day.selected:not(.today) { outline: 1px solid var(--h); outline-offset: -1px; }
+.cal-list { padding: 8px 10px; background: rgba(0, 0, 0, .42); border-radius: 6px; border: 1px solid rgba(192, 75, 255, .18); }
+.check { border: 1.5px solid var(--list-color, var(--h)); background: transparent; border-radius: 3px; }
+.check:hover { background: color-mix(in srgb, var(--h) 38%, transparent); }
+
+/* ---------- 知識卡 & 新聞 ---------- */
+.nw-kw, .kc-kw { font-family: var(--mono); font-size: 10px; color: var(--h); }
+.nw-title { font-size: 12.5px; }
+.nw-item, .kc-card { padding: 6px 8px; border-radius: 6px; border-left: 2px solid transparent; transition: background .15s, border-color .15s; }
+.nw-item:hover, .kc-card:hover { background: color-mix(in srgb, var(--h) 14%, transparent); border-left-color: var(--h); }
+.kc-t { font-size: 13.5px; font-weight: 700; }
+.kc-sum { font-size: 12px; color: color-mix(in srgb, var(--fg) 72%, transparent); }
+
+/* ---------- Git & Lore 摘要 ---------- */
+.gl-brief { border-left: 2.5px solid var(--c); background: rgba(45, 226, 255, .07); }
+.gl-card { border-left: 2px solid color-mix(in srgb, var(--h) 65%, transparent); }
+
+/* ---------- 快速啟動 & 鬧鐘 ---------- */
+.w-launcher .ln { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ln-item {
+  flex-direction: row; justify-content: center; gap: 8px;
+  padding: 10px 12px; border-radius: 6px; color: var(--y);
+  background: rgba(0, 0, 0, .48);
+  border: 1px solid rgba(255, 230, 0, .28);
+  transition: all .16s;
+}
+.ln-item img, .ln-item .ph { width: 18px; height: 18px; }
+.ln-item .n { font-family: var(--font); font-weight: 700; font-size: 12.5px; letter-spacing: .04em; }
+.ln-item:hover { background: var(--y); color: var(--ink); border-color: var(--y); box-shadow: 0 0 16px rgba(255, 230, 0, .55); }
+.ln-add .n::before { content: "＋ "; }
+.w-alarm .al { justify-content: flex-start; gap: 8px; }
+.al-chip { font-size: 11.5px; }

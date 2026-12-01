@@ -63,32 +63,58 @@ final class DeckSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
-// MARK: - 桌面視窗
+// MARK: - 桌面視窗與 WebView（免先點桌面、第一下點擊即生效）
 
-final class DesktopWindow: NSWindow {
+final class DeckWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+final class DesktopWindow: NSPanel {
     override var canBecomeKey: Bool { true }   // 讓輸入框（新增提醒、鬧鐘）可以打字
     override var canBecomeMain: Bool { false }
 }
 
-// MARK: - 控制器：視窗 + WebView + JS 橋接 + 推送排程
+// MARK: - 單一螢幕實例（延伸螢幕時每塊螢幕一個視窗，彼此鏡像同步）
+
+@MainActor
+final class DeckScreen {
+    let id: String
+    let window: DesktopWindow
+    let webView: DeckWebView
+    var ready = false
+    var hitRects: [CGRect] = []
+    var subscriptions = Set<String>()
+    var wasHovering = false
+    var lastHoverPoint: CGPoint = .init(x: -9999, y: -9999)
+
+    init(id: String, window: DesktopWindow, webView: DeckWebView) {
+        self.id = id
+        self.window = window
+        self.webView = webView
+    }
+}
+
+// MARK: - 控制器：多螢幕視窗 + WebView + JS 橋接 + 鏡像同步 + 推送排程
 
 @MainActor
 final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     let root: URL
-    private(set) var window: DesktopWindow!
-    private(set) var webView: WKWebView!
+    private(set) var screens: [DeckScreen] = []
     let stats = StatsService()
     let eventKit = EventKitService()
+    lazy var gitSummary = GitSummaryService(deckRoot: root)
+
     private var watcher: FileWatcher?
     private var timer: Timer?
+    private var gitTimer: Timer?
     private var tickCount = 0
     private var wasActive = false
-    private var ready = false
-    private var subscriptions = Set<String>()
     private var lastWrittenLayout: Data?
+    private var sharedUIState: [String: Any] = [:]
 
+    private(set) var isVisible = true
     private(set) var editMode = false
-    private(set) var currentTheme = "cyberpunk"
+    private(set) var currentTheme = "v4-monolith-zen"
     var onStateChange: (() -> Void)?
 
     var layoutURL: URL { root.appendingPathComponent("layout.json") }
@@ -99,10 +125,12 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
     }
 
     func start() {
-        buildWindow()
+        applySavedGitConfig()
+        syncScreens()
+
         eventKit.onChange = { [weak self] in
-            self?.send("calendarChanged", [:])
-            self?.send("remindersChanged", [:])
+            self?.sendAll("calendarChanged", [:])
+            self?.sendAll("remindersChanged", [:])
         }
         watcher = FileWatcher(path: root.path) { [weak self] paths in
             MainActor.assumeIsolated { self?.filesChanged(paths) }
@@ -114,141 +142,270 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         RunLoop.main.add(t, forMode: .common)
         timer = t
 
+        // 啟動時先做一次 Git 檢查（24h 內有快取不會重跑 AI），之後每小時檢查一次是否滿 24h
+        triggerGitSummary(force: false)
+        let gt = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.triggerGitSummary(force: false) }
+        }
+        gt.tolerance = 60
+        RunLoop.main.add(gt, forMode: .common)
+        gitTimer = gt
+
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.fitToScreen() }
+            MainActor.assumeIsolated { self?.syncScreens() }
         }
         startPassthrough()
     }
 
-    // MARK: 空白處穿透
-    // 只有滑鼠在小工具上時視窗才接收事件；其他地方的點擊 / 右鍵直接交給 Finder 桌面。
-    // 滑鼠在空白處：靠全域 mouseMoved 監聽（事件驅動，不輪詢）。
-    // 滑鼠在小工具上：用 10Hz 輪詢偵測何時離開（只有懸停在小工具上時才會跑）。
-
-    private var hitRects: [CGRect] = []
-    private var captureAll = false          // 編輯模式：整個畫面都要能拖曳
-    private var mouseMonitor: Any?
-    private var hoverPoll: Timer?
-
-    private func startPassthrough() {
-        window.ignoresMouseEvents = true
-        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updatePassthrough() }
-        }
-    }
-
-    private func updatePassthrough() {
-        let inside: Bool
-        if captureAll {
-            inside = true
-        } else {
-            let m = NSEvent.mouseLocation, f = window.frame
-            let p = CGPoint(x: m.x - f.minX, y: f.maxY - m.y)   // 轉成網頁座標（左上為原點）
-            inside = f.contains(m) && hitRects.contains { $0.insetBy(dx: -14, dy: -14).contains(p) }
-        }
-        if window.ignoresMouseEvents == inside { window.ignoresMouseEvents = !inside }
-
-        if inside && !captureAll && hoverPoll == nil {
-            let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updatePassthrough() }
+    private func applySavedGitConfig() {
+        if let obj = readLayout() as? [String: Any],
+           let widgets = obj["widgets"] as? [String: Any] {
+            for (_, v) in widgets {
+                if let w = v as? [String: Any],
+                   (w["type"] as? String) == "gitlog",
+                   let cfg = w["config"] as? [String: Any] {
+                    gitSummary.updateConfig(cfg)
+                    break
+                }
             }
-            RunLoop.main.add(t, forMode: .common)
-            hoverPoll = t
-        } else if (!inside || captureAll), let t = hoverPoll {
-            t.invalidate(); hoverPoll = nil
         }
     }
 
-    // MARK: Window
+    func triggerGitSummary(force: Bool) {
+        gitSummary.refresh(force: force) { [weak self] payload in
+            Task { @MainActor in
+                self?.sendAll("gitSummary", payload)
+            }
+        }
+    }
 
-    private func buildWindow() {
+    // MARK: 多螢幕視窗管理（延伸螢幕自動鏡像同步）
+
+    private func makeScreen(for nsScreen: NSScreen, index: Int) -> DeckScreen {
         let cfg = WKWebViewConfiguration()
         cfg.setURLSchemeHandler(DeckSchemeHandler(root: root), forURLScheme: "deck")
         cfg.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "deck")
         cfg.mediaTypesRequiringUserActionForPlayback = []
 
-        let wv = WKWebView(frame: .zero, configuration: cfg)
+        let wv = DeckWebView(frame: .zero, configuration: cfg)
         wv.setValue(false, forKey: "drawsBackground")   // 讓主題可以用透明背景透出系統桌布
         wv.isInspectable = true                          // Safari ▸ 開發 ▸ 可以檢查元素、調 CSS
         wv.navigationDelegate = self
-        webView = wv
 
-        let w = DesktopWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        let w = DesktopWindow(contentRect: nsScreen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false
+        w.isFloatingPanel = false
+        w.hidesOnDeactivate = false                      // 切換到其他 App 時絕對不能隱藏桌面
+        w.becomesKeyOnlyIfNeeded = true                  // 點按鈕直接觸發，不需先點一次啟用視窗
+        w.acceptsMouseMovedEvents = true
         w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        w.ignoresMouseEvents = !captureAll
         w.contentView = wv
-        window = w
-        fitToScreen()
-        w.orderFrontRegardless()
+        w.setFrame(nsScreen.frame, display: true)
+        if isVisible { w.orderFrontRegardless() }
 
+        let sid = "screen-\(index)-\(UUID().uuidString.prefix(6))"
+        let ds = DeckScreen(id: sid, window: w, webView: wv)
         wv.load(URLRequest(url: URL(string: "deck://app/index.html")!))
+        return ds
     }
 
-    func fitToScreen() {
-        guard let screen = NSScreen.screens.first else { return }
-        window.setFrame(screen.frame, display: true)
+    func syncScreens() {
+        let targets = NSScreen.screens
+        guard !targets.isEmpty else { return }
+
+        // 縮減多餘的螢幕視窗（外接螢幕拔除）
+        while screens.count > targets.count {
+            let removed = screens.removeLast()
+            removed.webView.configuration.userContentController.removeScriptMessageHandler(forName: "deck")
+            removed.window.orderOut(nil)
+            removed.window.close()
+        }
+
+        // 更新既有視窗的位置與尺寸
+        for (i, nsScreen) in targets.enumerated() {
+            if i < screens.count {
+                screens[i].window.setFrame(nsScreen.frame, display: true)
+                if isVisible { screens[i].window.orderFrontRegardless() }
+            } else {
+                screens.append(makeScreen(for: nsScreen, index: i))
+            }
+        }
+        updatePassthrough()
+        DeckLog.write("syncScreens: \(screens.count) display(s) active")
     }
 
     func setVisible(_ v: Bool) {
-        if v { window.orderFrontRegardless() } else { window.orderOut(nil) }
+        isVisible = v
+        for s in screens {
+            if v { s.window.orderFrontRegardless() } else { s.window.orderOut(nil) }
+        }
+        onStateChange?()
     }
 
     func reload() {
-        ready = false
-        subscriptions.removeAll()
-        hitRects = []; captureAll = false
+        captureAll = false
+        for s in screens {
+            s.ready = false
+            s.subscriptions.removeAll()
+            s.hitRects = []
+            s.webView.reload()
+        }
         updatePassthrough()
-        webView.reload()
     }
 
-    // MARK: Swift → JS
+    private func screen(for webView: WKWebView) -> DeckScreen? {
+        screens.first { $0.webView === webView }
+    }
 
-    func send(_ channel: String, _ payload: Any) {
-        guard ready,
+    private var allSubscriptions: Set<String> {
+        var out = Set<String>()
+        for s in screens { out.formUnion(s.subscriptions) }
+        return out
+    }
+
+    // MARK: 空白處穿透 + 免點擊全域懸停（縮小其他 App 回到桌面，滑鼠一移過去就展開）
+
+    private var captureAll = false          // 編輯模式：整個畫面都要能拖曳
+    private var mouseMonitor: Any?
+    private var hoverPoll: Timer?
+
+    private func startPassthrough() {
+        for s in screens { s.window.ignoresMouseEvents = true }
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePassthrough() }
+        }
+    }
+
+    /// 判斷滑鼠所在位置是否直接看得到桌面（沒被其他一般 App 視窗蓋住）。
+    /// 查詢單一頂層視窗 ID（O(1)），完全不掃描全系統視窗。
+    private func isDesktopUnobstructed(at m: CGPoint, on s: DeckScreen) -> Bool {
+        let topID = NSWindow.windowNumber(at: m, belowWindowWithWindowNumber: 0)
+        if topID <= 0 || topID == s.window.windowNumber { return true }
+        if screens.contains(where: { $0.window.windowNumber == topID }) { return true }
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(topID)) as? [[String: Any]],
+              let info = list.first,
+              let layer = info[kCGWindowLayer as String] as? Int else { return false }
+        // 一般 App 視窗在 layer >= 0；系統桌布與桌面圖示層在 layer < 0
+        return layer < 0
+    }
+
+    private func updatePassthrough() {
+        let m = NSEvent.mouseLocation
+        var anyInside = false
+
+        for s in screens {
+            let f = s.window.frame
+            let onThisScreen = f.contains(m)
+            let p = CGPoint(x: m.x - f.minX, y: f.maxY - m.y)   // 轉成網頁座標（左上為原點）
+
+            let inside: Bool
+            if captureAll {
+                inside = true
+            } else if onThisScreen {
+                let inHit = s.hitRects.contains { $0.insetBy(dx: -14, dy: -14).contains(p) }
+                inside = inHit && isDesktopUnobstructed(at: m, on: s)
+            } else {
+                inside = false
+            }
+
+            if s.window.ignoresMouseEvents == inside { s.window.ignoresMouseEvents = !inside }
+            if inside { anyInside = true }
+
+            // 原生懸停座標推送：即使 L-Deck 不是前景 App，移上光柱也會立刻展開
+            if !captureAll && s.ready {
+                if inside {
+                    let dx = abs(p.x - s.lastHoverPoint.x)
+                    let dy = abs(p.y - s.lastHoverPoint.y)
+                    if !s.wasHovering || dx >= 2 || dy >= 2 {
+                        s.wasHovering = true
+                        s.lastHoverPoint = p
+                        send(s, "nativeHover", ["x": p.x, "y": p.y, "inside": true])
+                    }
+                } else if s.wasHovering {
+                    s.wasHovering = false
+                    s.lastHoverPoint = CGPoint(x: -9999, y: -9999)
+                    send(s, "nativeHover", ["x": p.x, "y": p.y, "inside": false])
+                }
+            }
+        }
+
+        if anyInside && !captureAll && hoverPoll == nil {
+            let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePassthrough() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            hoverPoll = t
+        } else if (!anyInside || captureAll), let t = hoverPoll {
+            t.invalidate(); hoverPoll = nil
+        }
+    }
+
+    // MARK: Swift → JS（單一或全部螢幕廣播）
+
+    func send(_ screen: DeckScreen, _ channel: String, _ payload: Any) {
+        guard screen.ready,
               let data = try? JSONSerialization.data(withJSONObject: ["c": channel, "p": payload]),
               let json = String(data: data, encoding: .utf8) else { return }
-        webView.evaluateJavaScript("window.__deck&&window.__deck.receive(\(json))", completionHandler: nil)
+        screen.webView.evaluateJavaScript("window.__deck&&window.__deck.receive(\(json))", completionHandler: nil)
     }
 
-    func setEditMode(_ on: Bool, notifyJS: Bool = true) {
+    func sendAll(_ channel: String, _ payload: Any, except excluded: DeckScreen? = nil) {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["c": channel, "p": payload]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.__deck&&window.__deck.receive(\(json))"
+        for s in screens where s.ready && s !== excluded {
+            s.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func setEditMode(_ on: Bool, notifyJS: Bool = true, except excluded: DeckScreen? = nil) {
         editMode = on
-        if notifyJS { send("editMode", on) }
-        if on { NSApp.activate(ignoringOtherApps: true); window.makeKey() }
+        captureAll = on
+        updatePassthrough()
+        if notifyJS { sendAll("editMode", on, except: excluded) }
+        if on {
+            NSApp.activate(ignoringOtherApps: true)
+            screens.first?.window.makeKey()
+        }
         onStateChange?()
     }
 
     func addWidget(_ type: String) {
-        send("addWidget", type)
+        if let primary = screens.first {
+            send(primary, "addWidget", type)
+        }
         if !editMode { setEditMode(true) }
     }
 
     func setTheme(_ name: String) {
         currentTheme = name
-        send("setTheme", name)
+        sendAll("setTheme", name)
         onStateChange?()
     }
 
-    func refreshDisk() { send("disk", stats.disk()) }
+    func refreshDisk() { sendAll("disk", stats.disk()) }
 
     // MARK: 排程
 
     private func tick() {
         tickCount += 1
-        let visible = window.isVisible && window.occlusionState.contains(.visible)
-        guard ready, visible, !subscriptions.isEmpty else { wasActive = false; return }
+        let subs = allSubscriptions
+        let anyVisible = screens.contains { $0.ready && $0.window.isVisible && $0.window.occlusionState.contains(.visible) }
+        guard anyVisible, !subs.isEmpty else { wasActive = false; return }
 
         if !wasActive {             // 從「看不見」恢復：重設基準，避免第一筆數據是長時間平均
             stats.prime()
             wasActive = true
             return
         }
-        if subscriptions.contains("stats") { send("stats", stats.fast()) }
-        if subscriptions.contains("procs"), tickCount % 3 == 0 { send("procs", stats.procs()) }
-        if subscriptions.contains("slow"), tickCount % 30 == 0 { send("slow", stats.slow()) }
+        if subs.contains("stats") { sendAll("stats", stats.fast()) }
+        if subs.contains("procs"), tickCount % 3 == 0 { sendAll("procs", stats.procs()) }
+        if subs.contains("slow"), tickCount % 30 == 0 { sendAll("slow", stats.slow()) }
     }
 
     private func filesChanged(_ paths: [String]) {
@@ -258,12 +415,11 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             if ext == "css" { cssChanged = true }
             else if ext == "js" || ext == "html" { reloadPage = true }
             else if p.hasSuffix("/layout.json") {
-                // 我們自己存的版面不觸發重新載入；手動改 layout.json 才觸發
                 if let d = try? Data(contentsOf: layoutURL), d != lastWrittenLayout { reloadPage = true }
             }
         }
         if reloadPage { reload() }
-        else if cssChanged { send("cssChanged", [:]) }
+        else if cssChanged { sendAll("cssChanged", [:]) }
     }
 
     // MARK: 版面檔
@@ -274,7 +430,7 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             if let t = obj["theme"] as? String { currentTheme = t }
             return obj
         }
-        return ["theme": "cyberpunk", "widgets": []]
+        return ["theme": "v4-monolith-zen", "widgets": [:], "positions": [:]]
     }
 
     private func writeLayout(_ obj: Any) -> Bool {
@@ -300,51 +456,108 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         guard let body = message.body as? [String: Any], let method = body["method"] as? String else {
             replyHandler(nil, "bad message"); return
         }
+        let senderScreen = message.webView.flatMap { screen(for: $0) }
         let p = body["params"]
         let ps = p as? [String: Any] ?? [:]
 
         switch method {
         case "ready":
-            ready = true
-            let payload: [String: Any] = [
+            senderScreen?.ready = true
+            let frame = senderScreen?.window.frame ?? NSScreen.screens.first?.frame ?? .zero
+            var payload: [String: Any] = [
                 "layout": readLayout(),
                 "themes": listFiles("themes", ext: "css"),
                 "widgets": listFiles("widgets", ext: "js"),
                 "info": stats.staticInfo(),
-                "screen": ["w": window.frame.width, "h": window.frame.height],
+                "screen": ["w": frame.width, "h": frame.height, "id": senderScreen?.id ?? "primary", "count": screens.count],
+                "uiState": sharedUIState,
             ]
+            let gs = gitSummary.currentPayload()
+            if !gs.isEmpty { payload["gitSummary"] = gs }
             replyHandler(payload, nil)
             onStateChange?()
 
         case "subscribe":
-            subscriptions = Set(p as? [String] ?? [])
+            senderScreen?.subscriptions = Set(p as? [String] ?? [])
             stats.prime()
-            if subscriptions.contains("disk") { send("disk", stats.disk()) }
-            if subscriptions.contains("slow") { send("slow", stats.slow()) }
-            if subscriptions.contains("procs") { send("procs", stats.procs()) }
+            let subs = senderScreen?.subscriptions ?? []
+            if let s = senderScreen {
+                if subs.contains("disk") { send(s, "disk", stats.disk()) }
+                if subs.contains("slow") { send(s, "slow", stats.slow()) }
+                if subs.contains("procs") { send(s, "procs", stats.procs()) }
+                if subs.contains("gitSummary") {
+                    let gs = gitSummary.currentPayload()
+                    if !gs.isEmpty { send(s, "gitSummary", gs) }
+                    else { triggerGitSummary(force: false) }
+                }
+            }
             replyHandler(true, nil)
 
         case "saveLayout":
-            replyHandler(writeLayout(p as Any), nil)
+            let ok = writeLayout(p as Any)
+            if ok {
+                applySavedGitConfig()
+                // 鏡像同步版面 / 主題 / 小工具設定到其他延伸螢幕
+                sendAll("layoutUpdated", p as Any, except: senderScreen)
+            }
+            replyHandler(ok, nil)
             onStateChange?()
 
+        case "syncState":
+            // 純鏡像同步：把目前展開的側欄模組、分頁狀態同步到所有其他螢幕
+            if let patch = p as? [String: Any] {
+                for (k, v) in patch {
+                    if v is NSNull { sharedUIState.removeValue(forKey: k) }
+                    else { sharedUIState[k] = v }
+                }
+                sendAll("syncState", sharedUIState, except: senderScreen)
+            }
+            replyHandler(true, nil)
+
         case "setEditMode":
-            setEditMode((p as? Bool) ?? false, notifyJS: false)
+            let on = (p as? Bool) ?? false
+            setEditMode(on, notifyJS: true, except: senderScreen)
+            replyHandler(true, nil)
+
+        case "focusWindow":
+            // 使用者點擊輸入框時啟用鍵盤焦點，讓打字順暢
+            NSApp.activate(ignoringOtherApps: true)
+            senderScreen?.window.makeKey()
             replyHandler(true, nil)
 
         case "hitRegions":
             captureAll = ps["editing"] as? Bool ?? false
-            hitRects = (ps["rects"] as? [[Double]] ?? []).compactMap { r in
+            let rects = (ps["rects"] as? [[Double]] ?? []).compactMap { r in
                 r.count == 4 ? CGRect(x: r[0], y: r[1], width: r[2], height: r[3]) : nil
             }
+            senderScreen?.hitRects = rects
             updatePassthrough()
             replyHandler(true, nil)
 
         case "refreshDisk":
             replyHandler(stats.disk(), nil)
 
+        case "gitSummary":
+            if let cfg = ps["config"] as? [String: Any] {
+                gitSummary.updateConfig(cfg)
+            }
+            let force = ps["force"] as? Bool ?? false
+            triggerGitSummary(force: force)
+            let cur = gitSummary.currentPayload()
+            replyHandler(cur.isEmpty ? ["loading": true] : cur, nil)
+
+        case "pickFolders":
+            NSApp.activate(ignoringOtherApps: true)
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = true
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.directoryURL = URL(fileURLWithPath: NSHomeDirectory())
+            panel.prompt = "加入掃描資料夾"
+            let picked = panel.runModal() == .OK ? panel.urls.map(\.path) : []
+            replyHandler(picked, nil)
+
         case "open":
-            // 開啟 App / 檔案 / 資料夾 / 網址
             guard let target = p as? String else { replyHandler(false, nil); return }
             let url = target.hasPrefix("/") || target.hasPrefix("~")
                 ? URL(fileURLWithPath: (target as NSString).expandingTildeInPath)
@@ -396,7 +609,6 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             replyHandler(ProcSampler.activate(appPath: ps["appPath"] as? String, pid: ps["pid"] as? Int), nil)
 
         case "showCalendar":
-            // 打開「行事曆」並跳到那天（日 / 月檢視）；不能控制行事曆時（沒給自動化權限）只打開它
             let at = (ps["at"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
             let mode = (ps["view"] as? String) == "month" ? "month view" : "day view"
             Task.detached { Shell.showCalendar(at: at, view: mode) }
@@ -427,7 +639,6 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
             }
 
         case "kbCards":
-            // since = 小工具手上的版本；沒變就不重傳整包
             let deckRoot = root
             let since = ps["since"] as? Int ?? -1
             Task.detached {
@@ -458,7 +669,12 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
         decisionHandler(.allow)
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { reload() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let s = screen(for: webView) {
+            s.ready = false
+            s.webView.reload()
+        }
+    }
 }
 
 // MARK: - 記錄檔：~/Library/Logs/NeonDeck.log（JS 錯誤也會寫進來）

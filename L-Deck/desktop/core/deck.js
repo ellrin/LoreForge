@@ -1,33 +1,5 @@
 /*
- * L-Deck 核心：橋接 Swift、載入小工具、主題切換、版面編輯。
- *
- * ── 主題 ────────────────────────────────────────────────
- *   themes/<name>.css           美術風格
- *   themes/<name>.layout.json   這個主題的預設排版（第一次切到該主題時套用）
- *   切換主題時，小工具的「設定」共用（鬧鐘、捷徑、新聞關鍵字不會不見），「位置」每個主題各自記。
- *
- * ── layout.json ─────────────────────────────────────────
- *   { theme, widgets: { id: { type, config } },
- *     positions: { theme: { "<螢幕寬>x<高>": { ref: [w, h], items: { id: { x, y, w, h } } } } } }
- *   位置依「主題 × 螢幕解析度」分開存。座標以 ref（排版時的畫布大小）為準，
- *   顯示時整張畫布等比例縮放置中，所以換螢幕不會跑版。
- *   沒排過的解析度：借用比例最接近的那份來顯示；在這台螢幕上一編輯，就另存一份給它，不會動到原本的。
- *   主題附的 themes/<name>.layout.json 可用舊的扁平格式 { id: rect }，搭配 "screen": [w, h]（省略 = LEGACY_REF）。
- *
- * ── 小工具模組（widgets/<type>.js）─────────────────────────
- *   export default {
- *     title: 'NET.LINK', tag: 'NET',      // 標題列文字、標籤（主題決定要不要顯示）
- *     defaultSize: { w, h }, minSize: { w, h },
- *     channels: ['stats'],                 // 需要 Swift 推送的頻道：stats / procs / slow / disk
- *     defaultConfig: { ... },
- *     mount(body, ctx) { ...; return { resize() {}, destroy() {} } }
- *   }
- *
- * ── ctx ─────────────────────────────────────────────────
- *   ctx.config / ctx.save()     設定（存在 layout.json，跨主題共用）
- *   ctx.on(ch, fn)              訂閱頻道（含最後一次的值），卸載時自動取消；'theme' 頻道 = 主題切換 / CSS 熱更新
- *   ctx.call(method, params)    呼叫 Swift，回傳 Promise
- *   ctx.info / ctx.editing / ctx.setTitle(text) / ctx.el
+ * L-Deck 核心：橋接 Swift、載入小工具、主題切換、Monolith 收束外殼、多螢幕純鏡像同步、版面編輯。
  */
 
 const bridge = window.webkit?.messageHandlers?.deck;
@@ -63,7 +35,7 @@ console.error = (...a) => { _cerr(...a); call('log', 'console.error ' + a.map(x 
 
 // ---------------------------------------------------------------------------
 
-const DEFAULT_THEME = 'v3-diagonal';
+const DEFAULT_THEME = 'v4-monolith-zen';
 const desktop = document.getElementById('desktop');
 const themeLink = document.getElementById('theme-css');
 const SNAP = 8;
@@ -72,21 +44,21 @@ let layout = { theme: DEFAULT_THEME, widgets: {}, positions: {} };
 let available = { widgets: [], themes: [] };
 let info = {};
 let editing = false;
+let shellSpec = null;          // 目前主題的 monolith 設定（null = 自由擺放模式）
 const mounted = new Map();     // id -> { id, def, el, inst, unsubs }
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const snap = v => Math.round(v / SNAP) * SNAP;
 
-// ---------- 依螢幕解析度的版面 ----------
+// ---------- 依螢幕解析度的版面（自由擺放模式用） ----------
 
-const LEGACY_REF = [1512, 982];   // 舊版 layout.json / 主題預設排版是在這個大小排的
-let view = { key: '', entry: null, s: 1 };   // 目前顯示用的那份版面與縮放比例
+const LEGACY_REF = [1512, 982];
+let view = { key: '', entry: null, s: 1 };
 
 const screenKey = () => `${innerWidth}x${innerHeight}`;
 const themeScreens = (t = layout.theme) => (layout.positions[t] ||= {});
 const isRect = v => v && typeof v === 'object' && typeof v.x === 'number';
 
-/** 舊的扁平格式 { id: rect } → { "WxH": { ref, items } } */
 function normalizeScreens(p, ref = LEGACY_REF) {
   if (!p || typeof p !== 'object') return {};
   const vals = Object.values(p);
@@ -95,7 +67,6 @@ function normalizeScreens(p, ref = LEGACY_REF) {
   return p;
 }
 
-/** 這個螢幕自己的版面；沒有就挑比例、大小最接近的 */
 function pickEntry() {
   const screens = themeScreens();
   const key = screenKey();
@@ -110,8 +81,12 @@ function pickEntry() {
   return best || (screens[key] = { ref: [W, H], items: {} });
 }
 
-/** 把畫布縮放置中到目前螢幕 */
 function applyView() {
+  if (shellSpec?.shell === 'monolith') {
+    view.s = 1;
+    Object.assign(desktop.style, { inset: '0', left: '', top: '', width: '', height: '', transformOrigin: '', transform: '' });
+    return;
+  }
   const [w, h] = view.entry.ref;
   const s = Math.min(innerWidth / w, innerHeight / h);
   const ox = Math.round((innerWidth - w * s) / 2), oy = Math.round((innerHeight - h * s) / 2);
@@ -129,10 +104,8 @@ function selectView() {
   applyView();
 }
 
-/** 顯示用（唯讀） */
 const pos = () => view.entry.items;
 
-/** 要修改版面時呼叫：這個螢幕還沒有自己的版面，就把目前借用的那份複製一份給它 */
 function ownPos() {
   const screens = themeScreens();
   if (screens[view.key] !== view.entry) {
@@ -141,7 +114,6 @@ function ownPos() {
   return view.entry.items;
 }
 
-/** 對目前主題的每一份版面做同一件事（新增 / 刪除小工具要同步到各螢幕） */
 const eachEntry = fn => Object.values(themeScreens()).forEach(fn);
 
 let saveTimer;
@@ -151,17 +123,236 @@ function saveLayout() {
   reportHits();
 }
 
-// 告訴 Swift 哪些區域是小工具：只有這些地方接收滑鼠，其他地方的點擊 / 右鍵穿透到原本的桌面
+// ---------- Monolith 收束外殼（左側垂直光柱單項滑出 + 中置環鐘 + 底部無框微狀態） ----------
+
+let mz = null;  // { railEl, drawerEl, drawerTag, drawerTitle, drawerPin, stageEl, ambientEl, slots, panes, activeId, lockedId, closeTimer, unsubs }
+
+function destroyMonolith() {
+  if (!mz) return;
+  clearTimeout(mz.closeTimer);
+  mz.unsubs.forEach(u => u());
+  mz.railEl.remove();
+  mz.drawerEl.remove();
+  mz.stageEl.remove();
+  mz.ambientEl.remove();
+  document.body.classList.remove('mode-monolith', 'mz-open');
+  mz = null;
+}
+
+function setActiveRail(id, { broadcast = true, lock = undefined, forceUnlock = false } = {}) {
+  if (!mz) return;
+  clearTimeout(mz.closeTimer);
+
+  if (forceUnlock) mz.lockedId = null;
+  if (lock === true) mz.lockedId = id;
+  else if (lock === false) mz.lockedId = null;
+
+  const next = id || null;
+  const changed = mz.activeId !== next;
+  mz.activeId = next;
+
+  const group = next ? shellSpec.rail.find(r => r.id === next) : null;
+  document.body.classList.toggle('mz-open', !!group);
+  mz.drawerEl.classList.toggle('open', !!group);
+
+  if (group) {
+    mz.drawerEl.style.setProperty('--h', group.hue || '#2DE2FF');
+    mz.drawerTag.textContent = group.tag || group.id.toUpperCase();
+    mz.drawerTitle.textContent = group.title || group.id.toUpperCase();
+    mz.drawerPin.classList.toggle('on', mz.lockedId === group.id);
+    mz.drawerPin.title = mz.lockedId === group.id ? '已鎖定（點擊解除，或按 Esc）' : '點擊鎖定此面板';
+  }
+
+  for (const [rid, btn] of mz.slots) {
+    btn.classList.toggle('active', rid === next);
+    btn.classList.toggle('locked', rid === mz.lockedId);
+  }
+  for (const [rid, pane] of mz.panes) {
+    pane.classList.toggle('active', rid === next);
+  }
+
+  if (group) {
+    // 打開抽屜時通知裡面的小工具重算尺寸（例如 net.js 的 canvas）
+    requestAnimationFrame(() => {
+      for (const wid of group.widgets || []) mounted.get(wid)?.inst?.resize?.();
+      reportHits();
+    });
+  } else {
+    requestAnimationFrame(reportHits);
+  }
+
+  if (broadcast && (changed || lock !== undefined || forceUnlock)) {
+    call('syncState', { activeRail: mz.activeId, lockedRail: mz.lockedId }).catch(() => {});
+  }
+}
+
+function scheduleMonolithClose() {
+  if (!mz || mz.lockedId) return;
+  clearTimeout(mz.closeTimer);
+  mz.closeTimer = setTimeout(() => {
+    if (!mz || mz.lockedId) return;
+    // 若使用者正在抽屜內打字或有浮層開著，暫不收合
+    const focused = document.activeElement;
+    if (focused && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA') && mz.drawerEl.contains(focused)) return;
+    if (document.querySelector('.hit-extra')) return;
+    if (bridge) {
+      if (nativeInside) return;
+    } else if (mz.railEl.matches(':hover') || mz.drawerEl.matches(':hover')) {
+      return;
+    }
+    setActiveRail(null, { broadcast: true });
+  }, 240);
+}
+
+function buildMonolithShell(spec) {
+  destroyMonolith();
+  document.body.classList.add('mode-monolith');
+
+  const railEl = document.createElement('nav');
+  railEl.className = 'mz-rail';
+  railEl.innerHTML = `<div class="mz-brand"></div><div class="mz-slots"></div><div class="mz-foot">L-DECK</div>`;
+  const slotsWrap = railEl.querySelector('.mz-slots');
+
+  const drawerEl = document.createElement('aside');
+  drawerEl.className = 'mz-drawer';
+  drawerEl.innerHTML = `
+    <div class="mz-d-frame"><div class="mz-d-panel">
+      <div class="mz-d-head">
+        <span class="mz-d-tag"></span>
+        <span class="mz-d-title"></span>
+        <button class="mz-d-pin" title="鎖定面板">📌</button>
+      </div>
+      <div class="mz-d-panes"></div>
+    </div></div>`;
+  const panesWrap = drawerEl.querySelector('.mz-d-panes');
+  const drawerTag = drawerEl.querySelector('.mz-d-tag');
+  const drawerTitle = drawerEl.querySelector('.mz-d-title');
+  const drawerPin = drawerEl.querySelector('.mz-d-pin');
+
+  const stageEl = document.createElement('div');
+  stageEl.className = 'mz-stage';
+
+  const ambientEl = document.createElement('div');
+  ambientEl.className = 'mz-ambient';
+  ambientEl.innerHTML = `
+    <span class="mz-amb-item mz-amb-git"><b style="color:#2DE2FF">GIT</b> <span class="v">掃描中…</span></span>
+    <span class="mz-amb-sep">/</span>
+    <span class="mz-amb-item mz-amb-sys"><b style="color:#3D8BFF">SYS</b> <span class="v">--% · --%</span></span>
+    <span class="mz-amb-sep">/</span>
+    <span class="mz-amb-item mz-amb-cal"><b style="color:#C04BFF">DATE</b> <span class="v"></span></span>`;
+
+  desktop.append(stageEl, ambientEl, railEl, drawerEl);
+
+  const slots = new Map();
+  const panes = new Map();
+  const subLabels = new Map();
+
+  for (const g of spec.rail || []) {
+    const btn = document.createElement('button');
+    btn.className = 'mz-slot';
+    btn.dataset.rail = g.id;
+    btn.style.setProperty('--h', g.hue || '#2DE2FF');
+    btn.innerHTML = `<span class="mz-tag">${g.tag}</span><span class="mz-sub">·</span>`;
+    slotsWrap.append(btn);
+    slots.set(g.id, btn);
+    subLabels.set(g.id, btn.querySelector('.mz-sub'));
+
+    const pane = document.createElement('div');
+    pane.className = `mz-pane mz-pane-${g.id}`;
+    pane.dataset.rail = g.id;
+    panesWrap.append(pane);
+    panes.set(g.id, pane);
+
+    btn.addEventListener('mouseenter', () => {
+      if (editing) return;
+      clearTimeout(mz.closeTimer);
+      if (mz.lockedId && mz.lockedId !== g.id) {
+        setActiveRail(g.id, { broadcast: true, lock: true });
+      } else {
+        setActiveRail(g.id, { broadcast: true });
+      }
+    });
+
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (mz.lockedId === g.id) setActiveRail(null, { broadcast: true, forceUnlock: true });
+      else setActiveRail(g.id, { broadcast: true, lock: true });
+    });
+  }
+
+  drawerPin.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!mz?.activeId) return;
+    if (mz.lockedId === mz.activeId) setActiveRail(mz.activeId, { broadcast: true, lock: false });
+    else setActiveRail(mz.activeId, { broadcast: true, lock: true });
+  });
+
+  railEl.addEventListener('mouseleave', scheduleMonolithClose);
+  drawerEl.addEventListener('mouseenter', () => { if (mz) clearTimeout(mz.closeTimer); });
+  drawerEl.addEventListener('mouseleave', scheduleMonolithClose);
+
+  // 即時更新光柱微數值與底部無框微狀態
+  const unsubs = [];
+  const updateDateBadge = () => {
+    const d = new Date();
+    const md = `${d.getMonth() + 1}/${d.getDate()}`;
+    if (subLabels.get('cal')) subLabels.get('cal').textContent = md;
+    const wk = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'][d.getDay()];
+    ambientEl.querySelector('.mz-amb-cal .v').textContent = `${md} ${wk}`;
+  };
+  updateDateBadge();
+  const dateTimer = setInterval(updateDateBadge, 60000);
+  unsubs.push(() => clearInterval(dateTimer));
+
+  if (subLabels.get('kb')) subLabels.get('kb').textContent = 'KB';
+  if (subLabels.get('news')) subLabels.get('news').textContent = 'RSS';
+  if (subLabels.get('app')) subLabels.get('app').textContent = 'GO';
+
+  unsubs.push(on('stats', s => {
+    const cpu = s.cpu != null ? Math.round(s.cpu * 100) : null;
+    const mem = s.mem ? Math.round(s.mem.used / s.mem.total * 100) : null;
+    if (cpu != null && subLabels.get('sys')) subLabels.get('sys').textContent = `${cpu}%`;
+    ambientEl.querySelector('.mz-amb-sys .v').textContent = `CPU ${cpu ?? '--'}% · MEM ${mem ?? '--'}%`;
+  }));
+
+  unsubs.push(on('gitSummary', g => {
+    if (!g || g.loading) return;
+    const repos = g.repos || [];
+    const top = repos[0];
+    const totalDirty = repos.reduce((acc, r) => acc + (r.dirty || 0), 0);
+    if (subLabels.get('git')) {
+      subLabels.get('git').textContent = totalDirty > 0 ? `*${totalDirty}` : (top ? `+${top.recentCount || 0}` : '0');
+    }
+    const gitText = top
+      ? `${top.name}${top.recentCount ? ` +${top.recentCount}` : ''}${totalDirty > 0 ? ` · ${totalDirty} 未提交` : ''}`
+      : '尚無近期 commit';
+    ambientEl.querySelector('.mz-amb-git .v').textContent = gitText;
+  }));
+
+  mz = {
+    railEl, drawerEl, drawerTag, drawerTitle, drawerPin, stageEl, ambientEl,
+    slots, panes, activeId: null, lockedId: null, closeTimer: null, unsubs,
+  };
+}
+
+// ---------- 滑鼠穿透區域回報 ----------
+
 function reportHits() {
-  // 小工具本身 + 小工具打開的浮層（加上 class="hit-extra" 的元素，例如彈出框、響鈴畫面）
-  const els = [...[...mounted.values()].map(m => m.el), ...document.querySelectorAll('.hit-extra')];
+  const extras = [...document.querySelectorAll('.hit-extra')];
+  let els;
+  if (mz && !editing) {
+    // 收束模式：平常只攔截左側 58px 光柱；有打開單一抽屜時才加上該抽屜；其餘 95% 區域完全穿透！
+    els = [mz.railEl, ...(mz.activeId ? [mz.drawerEl] : []), ...extras];
+  } else {
+    els = [...[...mounted.values()].map(m => m.el), ...extras];
+  }
   const rects = els.map(el => {
     const r = el.getBoundingClientRect();
     return [r.x, r.y, r.width, r.height];
   }).filter(r => r[2] > 0 && r[3] > 0);
   call('hitRegions', { editing, rects }).catch(() => {});
 }
-// 換螢幕 / 解析度改變：換成該螢幕的版面（或重新縮放）
+
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
@@ -169,11 +360,10 @@ window.addEventListener('resize', () => {
     if (!view.entry) return;
     const prev = view.entry;
     selectView();
-    if (view.entry !== prev) {
+    if (!mz && view.entry !== prev) {
       for (const id of [...mounted.keys()]) unmountWidget(id);
       await mountAll();
     }
-    call('log', `screen ${view.key}, layout ref=${view.entry.ref.join('x')}, scale=${view.s.toFixed(3)}`).catch(() => {});
     reportHits();
   }, 150);
 });
@@ -186,15 +376,19 @@ async function themeDefaults(name) {
   catch { return { widgets: {}, positions: {} }; }
 }
 
-/** 確保目前主題有排版；沒有就套用主題附的預設排版 */
 async function ensureThemeLayout(name) {
-  layout.positions[name] = normalizeScreens(layout.positions[name]);
-  if (Object.values(layout.positions[name]).some(e => Object.keys(e.items).length)) return;
   const d = await themeDefaults(name);
+  shellSpec = d.shell === 'monolith' ? d : null;
+
+  // 確保這個主題需要的預設小工具都存在於 layout.widgets（不覆蓋使用者既有設定）
   for (const [id, w] of Object.entries(d.widgets || {})) {
     if (!layout.widgets[id]) layout.widgets[id] = structuredClone(w);
   }
-  layout.positions[name] = normalizeScreens(structuredClone(d.positions || {}), d.screen || LEGACY_REF);
+
+  layout.positions[name] = normalizeScreens(layout.positions[name]);
+  if (!Object.values(layout.positions[name]).some(e => Object.keys(e.items).length)) {
+    layout.positions[name] = normalizeScreens(structuredClone(d.positions || {}), d.screen || LEGACY_REF);
+  }
 }
 
 function loadThemeCSS(name) {
@@ -205,24 +399,26 @@ function loadThemeCSS(name) {
   });
 }
 
-async function switchTheme(name) {
+async function switchTheme(name, { save = true } = {}) {
   if (!available.themes.includes(name)) name = available.themes.includes(DEFAULT_THEME) ? DEFAULT_THEME : available.themes[0];
   for (const id of [...mounted.keys()]) unmountWidget(id);
+  destroyMonolith();
   layout.theme = name;
   await ensureThemeLayout(name);
   selectView();
   await loadThemeCSS(name);
+  if (shellSpec?.shell === 'monolith') buildMonolithShell(shellSpec);
   await mountAll();
   emit('theme', name);
   const sel = document.getElementById('eb-theme');
   if (sel) sel.value = name;
-  saveLayout();
+  if (save) saveLayout();
+  else reportHits();
 }
 
-on('setTheme', name => switchTheme(name), { replay: false });
+on('setTheme', name => switchTheme(name, { save: true }), { replay: false });
 
 on('cssChanged', () => {
-  // CSS 熱更新：只換樣式表，不重新載入頁面
   document.querySelectorAll('link[rel=stylesheet]').forEach(l => {
     const u = new URL(l.href, location.href);
     u.searchParams.set('v', Date.now());
@@ -231,11 +427,73 @@ on('cssChanged', () => {
   setTimeout(() => { emit('theme', layout.theme); reportHits(); }, 150);
 }, { replay: false });
 
+// ---------- 多螢幕純鏡像同步 & 原生免點擊懸停 ----------
+
+let nativeInside = false;
+
+on('nativeHover', ({ x, y, inside } = {}) => {
+  if (!mz || editing) return;
+  nativeInside = !!inside;
+  if (!inside) {
+    scheduleMonolithClose();
+    return;
+  }
+  const el = document.elementFromPoint(x, y);
+  const slot = el?.closest?.('.mz-slot');
+  if (slot) {
+    clearTimeout(mz.closeTimer);
+    const rid = slot.dataset.rail;
+    if (mz.activeId !== rid) {
+      if (mz.lockedId && mz.lockedId !== rid) setActiveRail(rid, { broadcast: true, lock: true });
+      else setActiveRail(rid, { broadcast: true });
+    }
+    return;
+  }
+  if (el?.closest?.('.mz-drawer, .hit-extra')) {
+    clearTimeout(mz.closeTimer);
+    return;
+  }
+  // 還在 14px 緩衝區邊緣、已經滑出實際面板外 → 準備收回
+  nativeInside = false;
+  if (mz.activeId && !mz.lockedId) scheduleMonolithClose();
+}, { replay: false });
+
+// 點進輸入框時才請 Swift 啟用視窗鍵盤焦點；平常點按鈕不搶前景且第一下就生效
+document.addEventListener('focusin', e => {
+  if (e.target?.matches?.('input, textarea')) call('focusWindow').catch(() => {});
+});
+
+on('syncState', st => {
+  if (!st || typeof st !== 'object') return;
+  if (mz && ('activeRail' in st || 'lockedRail' in st)) {
+    mz.lockedId = st.lockedRail || null;
+    setActiveRail(st.activeRail || null, { broadcast: false });
+  }
+}, { replay: false });
+
+on('layoutUpdated', async next => {
+  if (!next || typeof next !== 'object') return;
+  const prevTheme = layout.theme;
+  layout = {
+    theme: next.theme || DEFAULT_THEME,
+    widgets: structuredClone(next.widgets || {}),
+    positions: structuredClone(next.positions || {}),
+  };
+  for (const t of Object.keys(layout.positions)) layout.positions[t] = normalizeScreens(layout.positions[t]);
+  if (layout.theme !== prevTheme) {
+    await switchTheme(layout.theme, { save: false });
+  } else {
+    for (const id of [...mounted.keys()]) unmountWidget(id);
+    await mountAll();
+  }
+}, { replay: false });
+
 // ---------- 頻道訂閱 ----------
 
 function updateSubscriptions() {
   const set = new Set();
   for (const m of mounted.values()) (m.def.channels || []).forEach(c => set.add(c));
+  if (mz) { set.add('stats'); set.add('gitSummary'); }
   call('subscribe', [...set]).catch(() => {});
 }
 
@@ -248,7 +506,7 @@ async function loadDef(type) {
 }
 
 function place(el, p) {
-  // 超出畫布的只在顯示時拉回來，不改存檔
+  if (mz) return;   // Monolith 模式由外殼排版，不用絕對座標
   const [W, H] = view.entry.ref;
   const w = Math.min(p.w, W), h = Math.min(p.h, H);
   el.style.left = Math.max(0, Math.min(p.x, W - w)) + 'px';
@@ -257,10 +515,10 @@ function place(el, p) {
   el.style.height = h + 'px';
 }
 
-async function mountWidget(id, order) {
+async function mountWidget(id, order, targetContainer = null) {
   const w = layout.widgets[id];
   const p = pos()[id];
-  if (!w || !p) return;
+  if (!w || (!p && !targetContainer)) return;
   const el = document.createElement('section');
   el.className = `widget w-${w.type}`;
   el.dataset.id = id;
@@ -272,8 +530,8 @@ async function mountWidget(id, order) {
     </div></div>
     <button class="w-del" title="從這個主題移除">✕</button>
     <div class="w-resize"></div>`;
-  place(el, p);
-  desktop.appendChild(el);
+  if (p) place(el, p);
+  (targetContainer || desktop).appendChild(el);
   const body = el.querySelector('.w-body');
   const titleEl = el.querySelector('.w-title');
   const unsubs = [];
@@ -304,9 +562,10 @@ async function mountWidget(id, order) {
     get theme() { return layout.theme; },
     save: saveLayout,
     call,
+    syncState: patch => call('syncState', patch).catch(() => {}),
     on: (c, fn, opts) => { const u = on(c, fn, opts); unsubs.push(u); return u; },
     setTitle: t => { titleEl.textContent = t; },
-    refreshHits: () => requestAnimationFrame(reportHits),   // 打開 / 關閉 .hit-extra 浮層後呼叫
+    refreshHits: () => requestAnimationFrame(reportHits),
   };
 
   let inst = {};
@@ -322,10 +581,31 @@ async function mountWidget(id, order) {
     unsubs.push(() => ro.disconnect());
   }
   mounted.set(id, { id, def, el, inst, unsubs });
-  wireEditing(el, id, def);
+  if (!mz) wireEditing(el, id, def);
 }
 
 async function mountAll() {
+  if (mz && shellSpec) {
+    const jobs = [];
+    let order = 1;
+    const placed = new Set();
+    for (const id of shellSpec.ambient || []) {
+      placed.add(id);
+      jobs.push(mountWidget(id, order++, mz.stageEl));
+    }
+    for (const g of shellSpec.rail || []) {
+      const pane = mz.panes.get(g.id);
+      for (const id of g.widgets || []) {
+        placed.add(id);
+        jobs.push(mountWidget(id, order++, pane));
+      }
+    }
+    await Promise.all(jobs);
+    updateSubscriptions();
+    reportHits();
+    return;
+  }
+
   const ids = Object.keys(pos());
   await Promise.all(ids.map((id, i) => mountWidget(id, i + 1)));
   updateSubscriptions();
@@ -349,8 +629,7 @@ function wireEditing(el, id, def) {
   el.querySelector('.w-del').addEventListener('click', e => {
     e.stopPropagation();
     unmountWidget(id);
-    eachEntry(e => delete e.items[id]);   // 這個主題的每個螢幕版面都移除
-    // 沒有任何主題用到它，就連設定一起刪掉
+    eachEntry(e => delete e.items[id]);
     const used = Object.values(layout.positions).some(scr => Object.values(scr).some(e => e.items?.[id]));
     if (!used) delete layout.widgets[id];
     saveLayout();
@@ -366,7 +645,7 @@ function wireEditing(el, id, def) {
     if (!p) return;
     const sx = e.clientX, sy = e.clientY;
     const orig = { ...p };
-    const [maxW, maxH] = view.entry.ref;   // 座標都是畫布座標（縮放前）
+    const [maxW, maxH] = view.entry.ref;
     const s = view.s;
     el.classList.add('dragging');
     el.setPointerCapture(e.pointerId);
@@ -412,18 +691,22 @@ async function addWidget(type) {
   const id = type + '-' + uid();
   layout.widgets[id] = { type, config: structuredClone(def.defaultConfig || {}) };
   ownPos();
-  // 每個螢幕的版面都加進去，放在各自畫布正中間
   eachEntry(e => {
     const [W, H] = e.ref;
     e.items[id] = { x: snap((W - size.w) / 2), y: snap((H - size.h) / 2), w: size.w, h: size.h };
   });
-  await mountWidget(id, Object.keys(pos()).length);
+  if (!mz) await mountWidget(id, Object.keys(pos()).length);
   saveLayout();
   updateSubscriptions();
 }
 on('addWidget', type => addWidget(type), { replay: false });
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && editing) setEditing(false); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (editing) setEditing(false);
+    else if (mz?.activeId) setActiveRail(null, { broadcast: true, forceUnlock: true });
+  }
+});
 
 function setupEditBar() {
   const add = document.getElementById('eb-add');
@@ -432,7 +715,7 @@ function setupEditBar() {
   const theme = document.getElementById('eb-theme');
   for (const t of available.themes) theme.append(new Option(`主題：${t}`, t));
   theme.value = layout.theme;
-  theme.addEventListener('change', () => switchTheme(theme.value));
+  theme.addEventListener('change', () => switchTheme(theme.value, { save: true }));
   document.getElementById('eb-done').addEventListener('click', () => setEditing(false));
 }
 
@@ -448,19 +731,25 @@ async function boot() {
   available = { widgets: init.widgets || [], themes: init.themes || [] };
   info = init.info || {};
   emit('info', info);
+  if (init.gitSummary) emit('gitSummary', init.gitSummary);
 
-  // 深拷貝：Swift → JS 傳遞時，內容相同的物件（例如兩個空的 {}）可能變成同一個參照
   const l = JSON.parse(JSON.stringify(init.layout || {}));
-  // 舊格式（widgets 是陣列）直接換成新格式
   layout = Array.isArray(l.widgets) || !l.positions
     ? { theme: DEFAULT_THEME, widgets: {}, positions: {} }
     : { theme: l.theme || DEFAULT_THEME, widgets: l.widgets || {}, positions: l.positions || {} };
-  // 舊格式的位置（沒分螢幕）→ 當作在 LEGACY_REF 上排的
   for (const t of Object.keys(layout.positions)) layout.positions[t] = normalizeScreens(layout.positions[t]);
 
   setupEditBar();
-  await switchTheme(layout.theme);
-  call('log', `booted ${mounted.size} widgets, theme=${layout.theme}, screen=${view.key}, layout ref=${view.entry.ref.join("x")}, scale=${view.s.toFixed(3)}`).catch(() => {});
+  await switchTheme(layout.theme, { save: false });
+
+  // 套用從其他螢幕同步過來的展開狀態
+  if (init.uiState && mz) {
+    mz.lockedId = init.uiState.lockedRail || null;
+    if (init.uiState.activeRail) setActiveRail(init.uiState.activeRail, { broadcast: false });
+  }
+  if (init.uiState) emit('syncState', init.uiState);
+
+  call('log', `booted ${mounted.size} widgets, theme=${layout.theme}, mode=${mz ? 'monolith' : 'free'}, screen=${view.key}`).catch(() => {});
 }
 
 boot();

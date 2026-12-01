@@ -77,7 +77,7 @@ export default {
         seg.className = i < Math.floor(s / 5) ? 'on' : i === Math.floor(s / 5) ? 'half' : '';
       });
       wd.textContent = WD[d.getDay()];
-      day.textContent = ctx.theme === 'v2-center'
+      day.textContent = (ctx.theme === 'v2-center' || ctx.theme === 'v4-monolith-zen')
         ? `${d.getFullYear()}.${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}`
         : `${pad2(d.getDate())} ${MON[d.getMonth()]} ${d.getFullYear()}`;
       t = setTimeout(tick, 1000 - d.getMilliseconds() + 5);
