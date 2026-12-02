@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>L-Chron</title>
+  <!-- Served by ch-server (`cargo run -p ch-server` in L-Chron/): the shared theme and shell kit
+       come from root paths; theme.js sets data-theme before the first paint. Without /api the
+       page falls back to demo-data.js (synthetic data). -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/base.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="/theme.js"></script>
+</head>
+<body>
+  <div class="chron">
+    <header class="top" id="top"></header>
+    <nav class="rail" id="rail" aria-label="專案"></nav>
+    <main class="main" id="main"></main>
+  </div>
+  <script src="/icons.js"></script>
+  <script src="/shell.js"></script>
+  <script src="/choices.js"></script>
+  <script src="demo-data.js"></script>
+  <script src="api.js"></script>
+  <script src="blocks/registry.js"></script>
+  <script src="blocks/hero.js"></script>
+  <script src="blocks/milestones.js"></script>
+  <script src="blocks/ring.js"></script>
+  <script src="blocks/timeline.js"></script>
+  <script src="blocks/series.js"></script>
+  <script src="blocks/feed.js"></script>
+  <script src="blocks/digest.js"></script>
+  <script src="blocks/countdown.js"></script>
+  <script src="blocks/checklist.js"></script>
+  <script src="blocks/note.js"></script>
+  <script src="blocks/heatmap.js"></script>
+  <script src="blocks/sources.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
