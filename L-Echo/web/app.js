@@ -182,7 +182,12 @@ async function whileState(state, work) {
   finally { if (S.state === state) setState(S.busy ? "thinking" : before === "listening" ? "idle" : before); }
 }
 // voice.js (the mic, 朗讀回覆, the theme song) reads and drives the page through these
-window.LoreEcho = { setState, whileState, messages: () => S.msgs.slice(), state: () => S.state, busy: () => !!S.busy, send: () => send(), character: () => S.char, reloadCharacters: () => refreshChars() };
+window.LoreEcho = { setState, whileState, messages: () => S.msgs.slice(), state: () => S.state, busy: () => !!S.busy, send: () => send(), character: () => S.char, reloadCharacters: () => refreshChars(),
+  /** A line of Echo's own (a nudge, a confirmation): in the box, not a model turn. */
+  say: (text) => { if (S.line) addHist("assistant", S.line); S.line = text; setLine(text); },
+  /** What he said to a function (not a chat turn): shown in the history. */
+  echoUser: (text) => { if (S.line) { addHist("assistant", S.line); S.line = null; } addHist("user", text); },
+  show: () => { if (!S.expanded) show(true); } };
 
 /** A simple cue in a finished reply: happy | unsure | surprised | null. */
 function moodOf(text) {
@@ -397,6 +402,8 @@ async function send(engine) {
   window.LoreVoice?.beforeSend();
   // 搜尋檔案: the sentence describes a file for another app (find.js), never a chat turn
   if (!engine && window.LoreEchoFind?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
+  // 記到 Chron / 加里程碑 / 好 on its preview / the answer to L-Chron's question (actions.js): never a chat turn
+  if (!engine && $("text").value.trim() && await window.LoreEchoActions?.takeChron($("text").value.trim())) { $("text").value = ""; grow(); return; }
   // 收句子: the sentence goes to L-Brain's inbox (collect.js), never a chat turn
   if (!engine && window.LoreEchoCollect?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
   // 頁面修改: the sentence says what to change on the page(s) (page.js), never a chat turn

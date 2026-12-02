@@ -1,4 +1,4 @@
-// 功能列表 (design §4, server: actions.rs): 整理成筆記, 存成文件, 做成知識卡, 記下靈感.
+// 功能列表 (design §4, server: actions.rs): 整理成筆記, 存成文件, 做成知識卡, 記下靈感, 記到 Chron, 加里程碑.
 // Each opens a preview in place of the history (the header and the dialogue box stay); the
 // author edits it and confirms, nothing is saved before. While the model drafts, the character
 // shows `noting`. After a save: a one-line toast with 打開 (LoreLinks).
@@ -33,7 +33,7 @@
     const card = document.querySelector("#win .card");
     const hist = document.getElementById("hist");
     hist.hidden = true;
-    A.panel = el("section", { class: `act act-${kind}`, "aria-label": { note: "整理成筆記", doc: "存成文件", cards: "做成知識卡", idea: "記下靈感", fix: "修正知識卡" }[kind] }, ...kids);
+    A.panel = el("section", { class: `act act-${kind}`, "aria-label": { note: "整理成筆記", doc: "存成文件", cards: "做成知識卡", idea: "記下靈感", fix: "修正知識卡", chron: "記到 Chron", milestone: "加里程碑" }[kind] }, ...kids);
     card.append(A.panel);
     A.dirty = false;
     A.panel.addEventListener("input", () => { A.dirty = true; });
@@ -504,7 +504,169 @@
     line.focus();
   }
 
-  const TOOLS = { note: () => note(), doc: () => doc(), cards: () => cards(), idea, fix: () => fix() };
+  // ── 記到 Chron / 加里程碑 (server: chronctx.rs): L-Chron parses the sentence (`/api/quick`) and shows
+  // what it would write; nothing is saved before 存下 (the button, or him saying 好／對). L-Chron closed:
+  // the server only writes its inbox and says so. ──
+  const CH = { open: null, nudge: null, seen: "" };
+  const YES = /^(好|好的|對|對的|可以|確定|存|存下|ok|okay|yes|yeah)[。.!！\s]*$/i;
+
+  function chronInput(kind, text = "") {
+    const title = kind === "milestone" ? "加里程碑" : "記到 Chron";
+    const line = el("textarea", { class: "act-idea", rows: 3, "aria-label": title, placeholder: kind === "milestone" ? "例如：12 月底前寫完第三章（沒說期限就是無期限）" : "例如：今天讀了 20 頁、跑了 5 公里" }, text || document.getElementById("text")?.value.trim() || "");
+    const go = el("button", { type: "button", class: "btn primary" }, "看看會記成什麼");
+    const run = () => { if (!line.value.trim()) { line.focus(); return; } chronQuick(kind, line.value.trim()); };
+    go.addEventListener("click", run);
+    line.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); run(); } });
+    open(kind === "milestone" ? "milestone" : "chron", head(title), el("div", { class: "act-body" }, line), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), go));
+    paint();
+    line.focus();
+  }
+
+  /** The sentence to L-Chron → its preview card, or the inbox note when it is closed. */
+  async function chronQuick(kind, text, project) {
+    const pk = kind === "milestone" ? "milestone" : "chron";
+    const title = kind === "milestone" ? "加里程碑" : "記到 Chron";
+    open(pk, head(title), el("div", { class: "act-wait" }, "L-Chron 整理中…"), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消")));
+    paint();
+    A.ctrl = new AbortController();
+    const ctrl = A.ctrl;
+    try {
+      const run = () => post("/api/chron/quick", { text, kind, project }, ctrl.signal);
+      const d = window.LoreEcho?.whileState ? await window.LoreEcho.whileState("noting", run) : await run();
+      if (ctrl.signal.aborted) return;
+      if (d.via === "inbox") { close(); window.LoreEcho?.say?.(d.message); LoreShell.toast(d.message); return; }
+      chronPreview(kind, d);
+    } catch (e) {
+      if (e.name === "AbortError" || ctrl.signal.aborted) return;
+      open(pk, head(title), el("div", { class: "act-err" }, e.message), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), el("button", { type: "button", class: "btn", onclick: () => chronQuick(kind, text, project) }, "再試一次")));
+      paint();
+    }
+  }
+
+  function chronPreview(kind, d) {
+    const pv = structuredClone(d.preview);
+    const st = { pid: pv.project, name: d.project_name || "" };
+    const act = pv.action || {};
+    const isMs = act.do === "milestone";
+    const title = isMs ? "加里程碑" : "記到 Chron";
+    const fields = {};
+    const confirm = el("button", { type: "button", class: "btn primary" }, "存下");
+    const draw = () => {
+      const kids = [el("div", { class: "act-field" }, el("span", { class: "k" }, "專案"), el("span", { class: "set-name" }, st.name || st.pid || "（未指定）"))];
+      const alts = (pv.alternatives || []).filter(([id]) => id !== st.pid);
+      // unsure which project: the other likely ones are one click away
+      if ((pv.confidence ?? 1) < 0.6 && alts.length) {
+        kids.push(el("div", { class: "act-field fix-swap" }, el("span", { class: "k" }, "是哪一個專案？"),
+          el("span", {}, alts.map(([id, n]) => el("button", { type: "button", class: "link-chip", onclick: () => { st.pid = id; st.name = n; redraw(); } }, n)))));
+      }
+      if (isMs) {
+        const m = act.milestone;
+        const none = el("input", { type: "checkbox", id: "ch-none" });
+        const date = el("input", { type: "date", class: "set-input", "aria-label": "期限" });
+        const dl = m.deadline;
+        const rel = dl?.kind === "relative";
+        if (dl?.kind === "date") date.value = dl.date;
+        none.checked = !dl;
+        date.disabled = none.checked;
+        none.addEventListener("change", () => { date.disabled = none.checked; if (!none.checked && !date.value) date.focus(); });
+        fields.title = el("input", { class: "set-input act-name", value: m.title, "aria-label": "里程碑" });
+        fields.read = () => {
+          m.title = fields.title.value.trim() || m.title;
+          if (!rel) m.deadline = none.checked || !date.value ? null : { kind: "date", date: date.value };
+          else if (none.checked) m.deadline = null;
+        };
+        kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "里程碑"), fields.title));
+        kids.push(rel
+          ? el("div", { class: "act-field" }, el("span", { class: "k" }, "期限"), el("span", {}, `${dl.anchor} ${dl.offset_days >= 0 ? "+" : ""}${dl.offset_days} 天`), el("label", {}, none, " 無期限"))
+          : el("div", { class: "act-field" }, el("span", { class: "k" }, "期限"), date, el("label", {}, none, " 無期限")));
+      } else if (act.do === "entry") {
+        const e = act.entry;
+        fields.text = el("textarea", { class: "act-sum", rows: 3, "aria-label": "紀錄", spellcheck: "false" }, e.text);
+        fields.read = () => { e.text = fields.text.value; };
+        kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "紀錄"), fields.text));
+        kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "日期"), el("span", {}, e.date + (e.time ? ` ${e.time.slice(0, 5)}` : ""))));
+        const vals = Object.entries(e.values || {});
+        if (vals.length) kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "數值"), el("span", {}, vals.map(([k, v]) => `${k}：${Array.isArray(v) ? v.join("、") : v}`).join("　"))));
+      } else {
+        const vals = Object.entries(act.values || {});
+        fields.read = () => {};
+        kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "數值"), el("span", {}, `${act.date}　` + vals.map(([k, v]) => `${k}：${Array.isArray(v) ? v.join("、") : v}`).join("　"))));
+      }
+      return el("div", { class: "act-body" }, ...kids);
+    };
+    const redraw = () => {
+      fields.read?.();
+      A.panel.querySelector(".act-body")?.replaceWith(draw());
+      A.dirty = true;
+      paint();
+    };
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = true;
+      fields.read?.();
+      try {
+        const r = await post("/api/chron/commit", { preview: pv, project: st.pid });
+        if (CH.open === confirm) CH.open = null;
+        close();
+        window.LoreEcho?.say?.(r.message);
+        LoreShell.toast(r.message, { action: { label: "打開", run: () => fetch("/api/links/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: r.link }) }).catch(() => {}) } });
+      } catch (e) { LoreShell.toast(e.message, { err: true }); confirm.disabled = false; }
+    });
+    CH.open = confirm;
+    open(isMs ? "milestone" : "chron", head(title), draw(), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), confirm));
+    paint();
+  }
+
+  /** The sentence he just said, before it becomes a chat turn: 好／對 on a preview, the answer to a
+   *  nudge from L-Chron, or 「記到 Chron」／「加里程碑」. True = handled here. */
+  async function takeChron(text) {
+    const t = text.trim();
+    if (CH.open && A.panel && CH.open.isConnected) {
+      if (YES.test(t)) { window.LoreEcho?.echoUser?.(t); CH.open.click(); return true; }
+      return false;
+    }
+    if (CH.nudge) {
+      const n = CH.nudge;
+      CH.nudge = null;
+      try {
+        const r = await post("/api/lore/nudge/answer", { text: t });
+        if (r.handled && n.app === "ch") {
+          window.LoreEcho?.echoUser?.(t);
+          if (r.via === "inbox") { window.LoreEcho?.say?.(r.message); LoreShell.toast(r.message); }
+          else chronPreview("log", r);
+          return true;
+        }
+      } catch (e) { LoreShell.toast(e.message, { err: true }); return true; }
+      return false;
+    }
+    if (!/chron|里程碑|記到|記進/i.test(t)) return false;
+    try {
+      const r = await post("/api/chron/intent", { text: t });
+      if (!r.kind) return false;
+      window.LoreEcho?.echoUser?.(t);
+      if (r.text) chronQuick(r.kind, r.text); else chronInput(r.kind);
+      return true;
+    } catch { return false; }
+  }
+
+  // L-Chron's question (POST /api/lore/nudge): shown in the line (and spoken when 朗讀回覆 is on); his next
+  // sentence answers it (takeChron). Polled: a few seconds late is fine.
+  async function pollNudge() {
+    try {
+      const r = await fetch("/api/lore/nudge");
+      const { nudge } = await r.json();
+      if (!nudge) { CH.nudge = null; return; }
+      if (nudge.id === CH.seen) return;
+      CH.seen = nudge.id;
+      CH.nudge = nudge;
+      window.LoreEcho?.show?.();
+      window.LoreEcho?.say?.(nudge.text);
+      if (window.LoreVoice?.wantsSpeech?.()) fetch("/api/voice/speak", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: nudge.text }) }).catch(() => {});
+    } catch { /* the server is busy: next time */ }
+  }
+  setInterval(pollNudge, 10000);
+  setTimeout(pollNudge, 1500);
+
+  const TOOLS = { note: () => note(), doc: () => doc(), cards: () => cards(), idea, fix: () => fix(), chron: () => chronInput("log"), milestone: () => chronInput("milestone") };
 
   window.LoreEchoActions = {
     run(tool) {
@@ -518,6 +680,9 @@
       return true;
     },
     close,
+    takeChron,
+    /** L-Chron's pending question (a nudge), if any. */
+    nudge: () => CH.nudge,
     /** 「這張卡寫錯了」 in the chat (kbcards.js): the cards it may mean, [{id, title}]. */
     fix: (cards) => fix(cards),
     isOpen: () => !!A.panel,
