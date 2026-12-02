@@ -20,15 +20,13 @@
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/projects` | `?archived=0/1` | `[ProjectCard]`：`{project: Project, top: [ProgressRow ≤3], today: {entries, due, behind}}` |
-| POST | `/api/projects` | `{project: Project 或 IntakeForm, draft?: Draft}` | `Project`（給新 id；有 `draft` 時一起寫入積木） |
+| GET | `/api/projects` | — | `[ProjectCard]`：`{project: Project, top: [ProgressRow ≤3]}`（依建立日排序） |
+| POST | `/api/projects` | 空白：`{project: IntakeForm, draft?: Draft}`；從起手範例：`{starter: id, form: {name, summary, description, anchors}}` | `Project` 加 `ids`（起手範例的 id → 新 id；空白專案是 `{}`）。有 `draft` 時一起寫入積木；從範例建立時在寫入鎖內由 `lore_chron::starter::create_from` 做 |
 | GET | `/api/projects/{pid}` | — | `{project, series: [SeriesDef], milestones: [Milestone], sources: [SourceDef], reminders: [Reminder]}` |
 | PUT | `/api/projects/{pid}` | `Project` | `Project` |
 | DELETE | `/api/projects/{pid}` | — | 204（整個資料夾進 `trash/`） |
-| POST | `/api/projects/{pid}/archive` | `{archived: bool}` | `Project` |
-| PUT | `/api/projects/order` | `[pid…]` | 204 |
 | POST | `/api/projects/{pid}/starter` | `{save_as: "名稱"}` | `{starter: id}`（存成作者自己的起手範例） |
-| GET | `/api/starters` | — | `[{id, title, blurb, layouts: [lid]}]` |
+| GET | `/api/starters` | — | `[{id, title, blurb, anchors: [{name, required}]}]` |
 
 ## 紀錄
 
@@ -38,16 +36,13 @@
 | POST | `/api/projects/{pid}/entries` | `Entry`（`id` 空＝新增） | `Entry` |
 | PUT | `/api/projects/{pid}/entries/{eid}` | `Entry` | `Entry` |
 | DELETE | `/api/projects/{pid}/entries/{eid}` | — | 204 |
-| POST | `/api/suggest` | `{text, tags: [..], k?: 8}` | `[Suggestion]`（不用模型） |
-| POST | `/api/suggest/used` | `{urls: [..]}` | 204 |
+| POST | `/api/suggest` | `{text, tags: [..], k?: 8}` | `[Suggestion]`（L-Brain 的連結建議，不用模型） |
 
 ## 數值
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/projects/{pid}/series` | — | `[SeriesDef]` |
-| PUT | `/api/projects/{pid}/series` | `[SeriesDef]` | `[SeriesDef]` |
-| GET | `/api/projects/{pid}/series/{sid}/points` | `?from&to` | `[Point]` |
+| PUT | `/api/projects/{pid}/series` | `[SeriesDef]`（整份；加一檔股票 = 來源 + 數值）。讀取走 `GET /api/projects/{pid}` | `[SeriesDef]` |
 | POST | `/api/projects/{pid}/series/{sid}/points` | `Point` | 204 |
 | GET | `/api/projects/{pid}/series/{sid}/buckets` | `?from&to&period` | `[Bucket]` |
 
@@ -55,12 +50,8 @@
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/projects/{pid}/milestones` | — | `[Milestone]` |
-| PUT | `/api/projects/{pid}/milestones` | `[Milestone]`（整份） | `[Milestone]` |
-| POST | `/api/projects/{pid}/milestones` | `Milestone`（新增一個） | `Milestone` |
-| DELETE | `/api/projects/{pid}/milestones/{mid}` | `?children=keep/delete` | 204 |
+| PUT | `/api/projects/{pid}/milestones` | `[Milestone]`（整份；讀取走 `GET /api/projects/{pid}`） | `[Milestone]` |
 | GET | `/api/projects/{pid}/progress` | — | `[ProgressRow]`：`{milestone: Id, title, parent, value: ProgressValue}`，樹的先序 |
-| GET | `/api/projects/{pid}/progress/history` | `?mid&from&to` | `[[date, pct]]` |
 | POST | `/api/projects/{pid}/progress/preview` | `Milestone` | `ProgressValue`（改算法前先看新值） |
 | PUT | `/api/projects/{pid}/anchors` | `{anchor, date, dry_run: bool}` | `[Shift]`；`dry_run=false` 時同時寫入 |
 
@@ -71,18 +62,18 @@
 | GET | `/api/projects/{pid}/timeline` | `?from&to&zoom=day/week/month&milestone&tag&folder` | `[TimelineCell]`：`{start, end, digest?: string, entries: [Entry], values: [{series, value}], done: [Id], feed: [FeedItem]}` |
 | GET | `/api/projects/{pid}/digests` | `?period=day/week/month&from&to` | `[Digest]` |
 | POST | `/api/projects/{pid}/digests/rebuild` | `{period: DigestPeriod}` | `Digest`（輸入沒變就直接回舊的） |
-| GET | `/api/projects/{pid}/feed` | `?folder&month=YYYY-MM&q` | `[FeedItem]` |
+| GET | `/api/projects/{pid}/feed` | `?folder&month=YYYY-MM`（預設本月） | `[FeedItem]` |
 | GET | `/api/projects/{pid}/feed/folders` | — | `[{folder, months: [..]}]` |
 
 ## 來源
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/projects/{pid}/sources` | — | `[{source: SourceDef, last: RunReport?, next: datetime?}]` |
+| GET | `/api/projects/{pid}/sources` | — | `[{source: SourceDef, last: RunReport?, next: datetime?}]`（每個來源只有一份「上次執行」紀錄，由爬取層保管；`next` 由 `ch_crawl::next_due` 算，過去的時間 = 現在就該跑） |
 | PUT | `/api/projects/{pid}/sources` | `[SourceDef]` | `[SourceDef]` |
-| POST | `/api/projects/{pid}/sources/{sid}/run` | — | `RunReport` |
+| POST | `/api/projects/{pid}/sources/{sid}/run` | — | `RunReport`（立刻抓；和 `lorechron-cli due` 共用每個來源一把鎖，另一邊正在跑同一個來源時回 409） |
 | POST | `/api/projects/{pid}/sources/{sid}/forget` | — | `{freed: bytes}` |
-| POST | `/api/sources/extract` | `{url, want}` | `{rule: ExtractRule, value}`（作者確認後再 PUT sources） |
+| POST | `/api/sources/extract` | `{url, want}` | `{rule: ExtractRule, value}`（作者確認後再 PUT sources）。網頁經爬取層讀取：遵守 robots.txt 與同站間隔，不允許時回 503 |
 | GET | `/api/cache` | — | `{bytes}` |
 | POST | `/api/cache/purge` | — | `{freed}` |
 
@@ -92,12 +83,10 @@
 |---|---|---|---|
 | GET | `/api/projects/{pid}/layouts` | — | `[LayoutMeta]` |
 | GET | `/api/projects/{pid}/layouts/{lid}` | — | `{meta: LayoutMeta, spec: Spec, anchors: [HeroAnchor], hero_url?: string}` |
-| GET | `/api/projects/{pid}/layouts/{lid}/hero` | — | 圖檔（`image/png` 或 `image/svg+xml`） |
-| GET | `/api/projects/{pid}/layouts/current` | — | 同上，另加 `fallback: bool`；還沒選版面時是退路版面（最接近的起手範例改寫到這個專案，否則純清單），`meta` 為 null |
+| GET | `/api/projects/{pid}/layouts/{lid}/hero` | — | 圖檔（`image/png`、`image/jpeg`、`image/webp` 或 `image/svg+xml`；副檔名依生成時的 mime） |
+| GET | `/api/projects/{pid}/layouts/current` | — | 同上，另加 `fallback: bool`；還沒選版面時是退路版面（純清單），`meta` 為 null |
 | PUT | `/api/projects/{pid}/layouts/current` | `{lid}` | `Project` |
 | POST | `/api/projects/{pid}/layouts/round` | `{keep: [lid], prompt}` | `{job, plan: RoundPlan}` |
-| PUT | `/api/projects/{pid}/layouts/{lid}/anchors` | `[HeroAnchor]` | `[HeroAnchor]`（作者拖過的標 `manual`） |
-| GET | `/api/blocks` | — | `[{kind, doc}]`（元件登記表） |
 
 ## 建立流程與一句話
 
@@ -112,10 +101,10 @@
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/today` | — | `{date, entries: n, due: [ProgressRow], behind: [ProgressRow], reminders: [{project, text}]}`（L-Deck widget、L-Echo）。到期與落後由共用的 `lore_chron::today::summary` 算，L-Echo 的鈴鐺數字用同一個函式（`Today::bell()`，到期∪落後、每個里程碑只算一次）；沒有「待確認」數。`reminders` 是今天會響的提醒（不寫入任何東西） |
-| GET | `/api/jobs/{id}` | `?wait=秒` | `{state: running/done/failed, progress: 0–1, message, result?}` |
-| GET | `/api/settings` | — | `Settings` |
-| PUT | `/api/settings` | `Settings` | `Settings` |
+| GET | `/api/today` | — | `{date, entries: n, due: [ProgressRow], behind: [ProgressRow]}`（L-Deck widget、L-Echo）。到期與落後由共用的 `lore_chron::today::summary` 算，L-Echo 的鈴鐺數字用同一個函式（`Today::bell()`，到期∪落後、每個里程碑只算一次）；沒有「待確認」數 |
+| GET | `/api/jobs/{id}` | `?wait=秒&after=seq` | `{state: running/done/failed, message, seq, result?}` |
+| GET | `/api/settings` | — | `Settings` 加 `schedule: "installed" / "missing"`（背景排程 `~/Library/LaunchAgents/com.loreforge.lorechron.due.plist` 是否安裝；非 macOS 一律 `missing`） |
+| PUT | `/api/settings` | `Settings`（每日回顧時間等） | 同 GET |
 
 **共用路由**：`/api/engines*`、`/api/voice*`、`/api/lore/focus*`（id `ch`），以及 `lore_shell::FILES`。
 
@@ -127,7 +116,7 @@
 
 ## 提醒
 
-提醒不走 API：`lorechron-cli due`／server 的背景工作把到期的提醒寫進 macOS「提醒事項」的清單「L-Chron」（見 `docs/l-chron.md` §4.7）。
+提醒不走 API：`lorechron-cli due`（launchd 每 15 分鐘；server 自己不跑計時器）把到期的提醒寫進 macOS「提醒事項」的清單「L-Chron」（見 `docs/l-chron.md` §4.7）。
 
 ## 連結
 
