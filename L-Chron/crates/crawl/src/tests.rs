@@ -17,7 +17,6 @@ impl Http for Shared {
 struct FakeModel {
     summarize_calls: Mutex<Vec<usize>>,
     extract_calls: Mutex<u32>,
-    found: Vec<(String, String, String)>,
     extracted: Option<(ExtractRule, String)>,
 }
 #[async_trait]
@@ -25,9 +24,6 @@ impl Summarize for FakeModel {
     async fn summarize(&self, items: &[RawItem], _topic: &str) -> Result<Vec<String>, String> {
         self.summarize_calls.lock().unwrap().push(items.len());
         Ok(items.iter().enumerate().map(|(i, _)| format!("Summary {i}.")).collect())
-    }
-    async fn search(&self, _q: &str, _n: u32) -> Result<Vec<(String, String, String)>, String> {
-        Ok(self.found.clone())
     }
     async fn extract(&self, _t: &str, _w: &str) -> Result<(ExtractRule, String), String> {
         *self.extract_calls.lock().unwrap() += 1;
@@ -58,22 +54,6 @@ impl Sinks for FakeSinks {
 impl FakeSinks {
     fn feed_count(&self) -> usize {
         self.feeds.lock().unwrap().iter().map(|(_, v)| v.len()).sum()
-    }
-}
-
-#[derive(Default)]
-struct FakeLocal {
-    rows: Vec<(NaiveDate, f64, String)>,
-}
-impl LocalItems for FakeLocal {
-    fn local_files(&self, _p: &str, _s: Option<NaiveDate>) -> Vec<RawItem> {
-        vec![]
-    }
-    fn import_rows(&self, _f: ImportFormat, _p: &str) -> Result<Vec<(NaiveDate, f64, String)>, String> {
-        Ok(self.rows.clone())
-    }
-    fn lore_items(&self, _a: &str, _q: &LoreQuery, _s: Option<NaiveDate>) -> Vec<RawItem> {
-        vec![]
     }
 }
 
@@ -193,33 +173,28 @@ fn number_from_price_text() {
 // ───────────────────────────── schedule / retention ─────────────────────────────
 
 #[test]
-fn due_daily_weekly_hours_manual_paused() {
+fn next_due_by_schedule() {
     let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
-    let mk = |id: &str, s: Schedule, paused: bool| {
-        let mut d = feed_src(id, "https://e.com/f");
+    let mk = |s: Schedule, paused: bool| {
+        let mut d = feed_src("x", "https://e.com/f");
         d.schedule = s;
         d.paused = paused;
-        ("p".to_string(), d, None::<DateTime<Local>>)
+        d
     };
-    let n = now(); // Wednesday 10:00
-    let ids = |v: Vec<(String, String)>| v.into_iter().map(|x| x.1).collect::<Vec<_>>();
-    let mut v = vec![
-        mk("manual", Schedule::Manual, false),
-        mk("paused", Schedule::Hours { hours: 1 }, true),
-        mk("daily_never", Schedule::Daily { at: t(9, 0) }, false),
-        mk("daily_ran", Schedule::Daily { at: t(9, 0) }, false),
-        mk("daily_early", Schedule::Daily { at: t(11, 0) }, false),
-        mk("daily_yday", Schedule::Daily { at: t(9, 0) }, false),
-        mk("week_wed", Schedule::Weekly { weekday: 2, at: t(9, 0) }, false),
-        mk("week_mon", Schedule::Weekly { weekday: 0, at: t(9, 0) }, false),
-        mk("hours_old", Schedule::Hours { hours: 2 }, false),
-        mk("hours_new", Schedule::Hours { hours: 2 }, false),
-    ];
-    v[3].2 = Some(n - ChronoDuration::minutes(30));
-    v[5].2 = Some(n - ChronoDuration::days(1));
-    v[8].2 = Some(n - ChronoDuration::hours(3));
-    v[9].2 = Some(n - ChronoDuration::hours(1));
-    assert_eq!(ids(due(&v, n)), vec!["daily_never", "daily_yday", "week_wed", "hours_old"]);
+    let n = now(); // Wednesday 2026-12-02 10:00
+    let at = |d: u32, h, m| Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+    assert_eq!(next_due(&mk(Schedule::Manual, false), None, n), None);
+    assert_eq!(next_due(&mk(Schedule::Daily { at: t(9, 0) }, true), None, n), None, "paused");
+    // never ran: today's slot, past = due now, later = waits for it
+    assert_eq!(next_due(&mk(Schedule::Daily { at: t(9, 0) }, false), None, n), Some(at(2, 9, 0)));
+    assert_eq!(next_due(&mk(Schedule::Daily { at: t(11, 0) }, false), None, n), Some(at(2, 11, 0)));
+    // ran at 09:30 today: tomorrow; ran yesterday: today's slot has passed, so due now
+    assert_eq!(next_due(&mk(Schedule::Daily { at: t(9, 0) }, false), Some(at(2, 9, 30)), n), Some(at(3, 9, 0)));
+    assert_eq!(next_due(&mk(Schedule::Daily { at: t(9, 0) }, false), Some(at(1, 9, 30)), n), Some(at(2, 9, 0)));
+    // weekly on Wednesday (2) 09:00 / Monday (0) 09:00
+    assert_eq!(next_due(&mk(Schedule::Weekly { weekday: 2, at: t(9, 0) }, false), None, n), Some(at(2, 9, 0)));
+    assert_eq!(next_due(&mk(Schedule::Weekly { weekday: 0, at: t(9, 0) }, false), None, n), Some(at(7, 9, 0)));
+    assert_eq!(next_due(&mk(Schedule::Weekly { weekday: 6, at: t(9, 0) }, false), Some(n), n), Some(at(6, 9, 0)));
 }
 
 fn put(path: &Path, text: &str) {
@@ -227,48 +202,53 @@ fn put(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-fn log_line(source: &str, started: DateTime<Local>) -> String {
-    serde_json::to_string(&RunReport { source: source.into(), started: started.to_rfc3339(), ..Default::default() }).unwrap() + "\n"
-}
-
 #[test]
-fn purge_removes_old_only() {
+fn purge_removes_old_seen_only() {
     let dir = tempfile::tempdir().unwrap();
     let (c, _, _) = crawler(dir.path(), MockHttp::new(), small_policy());
-    let n = now();
     put(&dir.path().join("seen/p/s.txt"), "2026-12-01 aaaaaaaaaaaaaaaa\n2025-01-01 bbbbbbbbbbbbbbbb\n");
     put(&dir.path().join("seen/p/old.txt"), "2024-01-01 cccccccccccccccc\n");
-    let rf = |at: DateTime<Local>| serde_json::to_string(&RobotsFile { fetched_at: at.to_rfc3339(), rules: vec![], crawl_delay: None }).unwrap();
-    put(&dir.path().join("robots/old.json"), &rf(n - ChronoDuration::days(2)));
-    put(&dir.path().join("robots/new.json"), &rf(n - ChronoDuration::hours(1)));
-    put(&dir.path().join("runs.log"), &(log_line("a", n - ChronoDuration::days(40)) + &log_line("b", n - ChronoDuration::days(1))));
-    let freed = c.purge(n);
-    assert!(freed > 0);
+    put(&dir.path().join("seen/p/s.meta.json"), "{}");
+    assert!(c.purge(now()) > 0);
     assert_eq!(std::fs::read_to_string(dir.path().join("seen/p/s.txt")).unwrap(), "2026-12-01 aaaaaaaaaaaaaaaa\n");
     assert!(!dir.path().join("seen/p/old.txt").exists());
-    assert!(!dir.path().join("robots/old.json").exists());
-    assert!(dir.path().join("robots/new.json").exists());
-    let log = std::fs::read_to_string(dir.path().join("runs.log")).unwrap();
-    assert_eq!(log.lines().count(), 1);
-    assert!(log.contains("\"b\""));
+    assert!(dir.path().join("seen/p/s.meta.json").exists());
     assert!(c.cache_size() > 0);
 }
 
-#[test]
-fn forget_source() {
+#[tokio::test]
+async fn forget_source_and_last_run_record() {
     let dir = tempfile::tempdir().unwrap();
-    let (c, _, _) = crawler(dir.path(), MockHttp::new(), small_policy());
-    put(&dir.path().join("seen/p/s1.txt"), "2026-12-01 aaaaaaaaaaaaaaaa\n");
-    put(&dir.path().join("seen/p/s1.meta.json"), "{}");
-    put(&dir.path().join("seen/p/s2.txt"), "2026-12-01 bbbbbbbbbbbbbbbb\n");
-    put(&dir.path().join("runs.log"), &(log_line("s1", now()) + &log_line("s2", now())));
+    let (c, _, _) = crawler(dir.path(), rss_mock(), small_policy());
+    let (m, s) = (FakeModel::default(), FakeSinks::default());
+    c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
+    c.run("p", &feed_src("s2", "https://example.com/feed.xml"), &s, &m, now()).await;
+    // one last-run record per source, read back as the report and the start time
+    assert_eq!(c.last_run("s1").unwrap().new_items, 2);
+    assert_eq!(c.last_started("s1"), Some(now()));
+    assert!(c.last_run("nope").is_none());
     assert!(c.forget("p", "s1") > 0);
     assert!(!dir.path().join("seen/p/s1.txt").exists());
-    assert!(!dir.path().join("seen/p/s1.meta.json").exists());
-    assert!(dir.path().join("seen/p/s2.txt").exists());
-    let log = std::fs::read_to_string(dir.path().join("runs.log")).unwrap();
-    assert_eq!(log.lines().count(), 1);
-    assert!(log.contains("s2"));
+    assert!(c.last_run("s1").is_none());
+    assert!(dir.path().join("seen/p/s2.txt").exists() && c.last_run("s2").is_some());
+}
+
+#[tokio::test]
+async fn a_running_source_is_not_run_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, h, _) = crawler(dir.path(), rss_mock(), small_policy());
+    let (m, s) = (FakeModel::default(), FakeSinks::default());
+    let d = feed_src("s1", "https://example.com/feed.xml");
+    let lock = SourceLock::take(dir.path(), "s1").expect("free");
+    assert!(SourceLock::take(dir.path(), "s1").is_none(), "taken");
+    assert!(SourceLock::take(dir.path(), "s2").is_some(), "another source is free");
+    let rep = c.run("p", &d, &s, &m, now()).await;
+    assert!(rep.busy && rep.errors.is_empty(), "{rep:?}");
+    assert!(h.requests().is_empty() && c.last_run("s1").is_none(), "nothing done, nothing recorded");
+    drop(lock);
+    let rep = c.run("p", &d, &s, &m, now()).await;
+    assert!(!rep.busy && rep.new_items == 2);
+    assert!(SourceLock::take(dir.path(), "s1").is_some(), "released after the run");
 }
 
 // ───────────────────────────── runs ─────────────────────────────
@@ -278,7 +258,7 @@ async fn feed_run_summarizes_once_and_writes_no_original_text() {
     let dir = tempfile::tempdir().unwrap();
     let (c, _, _) = crawler(dir.path(), rss_mock(), small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
-    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
     assert_eq!(rep.new_items, 2, "{rep:?}");
     assert_eq!(*m.summarize_calls.lock().unwrap(), vec![2]);
     let feeds = s.feeds.lock().unwrap();
@@ -298,7 +278,6 @@ async fn feed_run_summarizes_once_and_writes_no_original_text() {
     let seen = std::fs::read_to_string(dir.path().join("seen/p/s1.txt")).unwrap();
     assert_eq!(seen.lines().count(), 2);
     assert!(seen.lines().all(|l| l.len() == 10 + 1 + 16 && l.starts_with("2026-12-02 ")));
-    assert!(std::fs::read_to_string(dir.path().join("runs.log")).unwrap().contains("\"s1\""));
 }
 
 #[tokio::test]
@@ -307,8 +286,8 @@ async fn feed_run_skips_seen() {
     let (c, _, _) = crawler(dir.path(), rss_mock(), small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
     let d = feed_src("s1", "https://example.com/feed.xml");
-    c.run("p", &d, &s, &m, &FakeLocal::default(), now()).await;
-    let rep = c.run("p", &d, &s, &m, &FakeLocal::default(), now()).await;
+    c.run("p", &d, &s, &m, now()).await;
+    let rep = c.run("p", &d, &s, &m, now()).await;
     assert_eq!(rep.new_items, 0);
     assert_eq!(rep.skipped_seen, 2);
     assert_eq!(m.summarize_calls.lock().unwrap().len(), 1);
@@ -321,7 +300,7 @@ async fn robots_disallow_blocks() {
     let http = MockHttp::new().on("robots.txt", Response::ok("User-agent: *\nDisallow: /feed")).on("feed.xml", Response::ok(RSS));
     let (c, h, _) = crawler(dir.path(), http, small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
-    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
     assert_eq!(rep.blocked_by_robots, 1);
     assert_eq!(rep.new_items, 0);
     assert_eq!(h.urls(), vec!["https://example.com/robots.txt"]);
@@ -329,9 +308,9 @@ async fn robots_disallow_blocks() {
     let dir2 = tempfile::tempdir().unwrap();
     let http = MockHttp::new().on("robots.txt", Response::status(500, "")).on("feed.xml", Response::ok(RSS));
     let (c, _, _) = crawler(dir2.path(), http, small_policy());
-    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
     assert_eq!(rep.blocked_by_robots, 1);
-    assert!(!dir2.path().join("robots/example.com.json").exists());
+    assert!(!dir2.path().join("robots").exists(), "robots.txt is read once per run, never kept on disk");
 }
 
 #[tokio::test]
@@ -340,16 +319,17 @@ async fn min_gap_per_host_across_sources() {
     let http = MockHttp::new().on("robots.txt", Response::status(404, "")).on("/a.xml", Response::ok(RSS)).on("/b.xml", Response::ok(RSS)).on("other.org", Response::ok(RSS));
     let (c, _, sleeps) = crawler(dir.path(), http, small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
-    c.run("p", &feed_src("a", "https://example.com/a.xml"), &s, &m, &FakeLocal::default(), now()).await;
-    c.run("p", &feed_src("b", "https://example.com/b.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    c.run("p", &feed_src("a", "https://example.com/a.xml"), &s, &m, now()).await;
+    c.run("p", &feed_src("b", "https://example.com/b.xml"), &s, &m, now()).await;
     {
         let sl = sleeps.lock().unwrap();
-        // robots (first request) no wait; a.xml waits; b.xml waits again.
-        assert_eq!(sl.len(), 2, "{sl:?}");
+        // run a: robots (first request) free, a.xml waits; run b reads robots.txt again (kept in
+        // memory per run only), so robots and b.xml both wait.
+        assert_eq!(sl.len(), 3, "{sl:?}");
         assert!(sl.iter().all(|d| *d >= Duration::from_millis(9500) && *d <= Duration::from_secs(13)), "{sl:?}");
     }
-    c.run("p", &feed_src("c", "https://other.org/c.xml"), &s, &m, &FakeLocal::default(), now()).await;
-    assert_eq!(sleeps.lock().unwrap().len(), 3, "other host: robots free, its feed waits once; example.com not delayed again");
+    c.run("p", &feed_src("c", "https://other.org/c.xml"), &s, &m, now()).await;
+    assert_eq!(sleeps.lock().unwrap().len(), 4, "other host: robots free, its feed waits once; example.com not delayed again");
 }
 
 #[tokio::test]
@@ -359,8 +339,8 @@ async fn etag_304_gives_no_items() {
     let (c, h, _) = crawler(dir.path(), http, small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
     let d = feed_src("s1", "https://example.com/feed.xml");
-    c.run("p", &d, &s, &m, &FakeLocal::default(), now()).await;
-    let rep = c.run("p", &d, &s, &m, &FakeLocal::default(), now()).await;
+    c.run("p", &d, &s, &m, now()).await;
+    let rep = c.run("p", &d, &s, &m, now()).await;
     assert_eq!((rep.new_items, rep.skipped_seen), (0, 0));
     assert!(rep.errors.is_empty(), "{rep:?}");
     let reqs = h.requests();
@@ -377,7 +357,7 @@ async fn backoff_on_429_then_pause_after_three_failures() {
     let http = MockHttp::new().on("robots.txt", Response::status(404, "")).seq("feed.xml", vec![Response::status(429, "").with_header("Retry-After", "5"), Response::status(429, ""), Response::status(429, "")]);
     let (c, h, sleeps) = crawler(dir.path(), http, small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
-    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
     assert!(rep.paused, "{rep:?}");
     assert_eq!(rep.requests, 4); // robots + 3 attempts
     assert_eq!(h.requests().len(), 4);
@@ -394,7 +374,7 @@ async fn retry_after_is_capped_and_success_resumes() {
     let http = MockHttp::new().on("robots.txt", Response::status(404, "")).seq("feed.xml", vec![Response::status(503, "").with_header("Retry-After", "9999"), Response::ok(RSS)]);
     let (c, _, sleeps) = crawler(dir.path(), http, small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
-    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
     assert!(!rep.paused);
     assert_eq!(rep.new_items, 2);
     assert!(sleeps.lock().unwrap().contains(&Duration::from_secs(120)));
@@ -405,7 +385,7 @@ async fn max_requests_cap() {
     let dir = tempfile::tempdir().unwrap();
     let (c, h, _) = crawler(dir.path(), rss_mock(), Policy { max_requests: 1, ..small_policy() });
     let (m, s) = (FakeModel::default(), FakeSinks::default());
-    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &feed_src("s1", "https://example.com/feed.xml"), &s, &m, now()).await;
     assert_eq!(rep.requests, 1);
     assert_eq!(h.requests().len(), 1);
     assert!(rep.errors.iter().any(|e| e.contains("cap")), "{rep:?}");
@@ -427,7 +407,7 @@ async fn page_rule_value_to_point() {
     let (c, _, _) = crawler(dir.path(), http, small_policy());
     let (m, s) = (FakeModel::default(), FakeSinks::default());
     let rule = ExtractRule { selector: Some(".quote span".into()), regex: None, sample: None, broken: false };
-    let rep = c.run("p", &page_src(Some(rule)), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &page_src(Some(rule)), &s, &m, now()).await;
     assert_eq!((rep.points, rep.new_items), (1, 1), "{rep:?}");
     let pts = s.points.lock().unwrap();
     assert_eq!(pts[0].0, "s_price");
@@ -450,45 +430,13 @@ async fn page_rule_broken_asks_model_and_flags() {
     let m = FakeModel { extracted: Some((new_rule, "98.6%".into())), ..Default::default() };
     let s = FakeSinks::default();
     let old = ExtractRule { selector: Some(".gone".into()), regex: None, sample: None, broken: false };
-    let rep = c.run("p", &page_src(Some(old)), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &page_src(Some(old)), &s, &m, now()).await;
     assert_eq!(*m.extract_calls.lock().unwrap(), 1);
     assert_eq!(*s.broken.lock().unwrap(), vec!["pg".to_string()]);
     assert_eq!(rep.points, 1);
     assert_eq!(s.points.lock().unwrap()[0].1.value, Value::Number(98.6));
     // No rule at all behaves the same way.
-    let rep = c.run("p", &page_src(None), &s, &m, &FakeLocal::default(), now()).await;
+    let rep = c.run("p", &page_src(None), &s, &m, now()).await;
     assert_eq!(rep.points, 1);
     assert_eq!(*m.extract_calls.lock().unwrap(), 2);
-}
-
-#[tokio::test]
-async fn search_source_dedupes() {
-    let dir = tempfile::tempdir().unwrap();
-    let (c, h, _) = crawler(dir.path(), MockHttp::new(), small_policy());
-    let m = FakeModel { found: vec![("A".into(), "https://a.example/x/".into(), "sa".into()), ("B".into(), "https://b.example/y".into(), "sb".into())], ..Default::default() };
-    let s = FakeSinks::default();
-    let d = src("sr", SourceKind::Search { query: "q".into(), max_items: 5 });
-    let r1 = c.run("p", &d, &s, &m, &FakeLocal::default(), now()).await;
-    assert_eq!(r1.new_items, 2);
-    let r2 = c.run("p", &d, &s, &m, &FakeLocal::default(), now()).await;
-    assert_eq!((r2.new_items, r2.skipped_seen), (0, 2));
-    assert_eq!(s.feed_count(), 2);
-    assert_eq!(s.feeds.lock().unwrap()[0].1[0].summary, "sa");
-    assert!(h.requests().is_empty());
-}
-
-#[tokio::test]
-async fn import_rows_to_points() {
-    let dir = tempfile::tempdir().unwrap();
-    let (c, _, _) = crawler(dir.path(), MockHttp::new(), small_policy());
-    let local = FakeLocal { rows: vec![(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(), 70.5, "a".into()), (NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(), 70.1, "b".into())] };
-    let mut d = src("im", SourceKind::Import { format: ImportFormat::Csv, path: "x.csv".into() });
-    d.outputs = Outputs { feed: false, series: Some("s_w".into()) };
-    let (m, s) = (FakeModel::default(), FakeSinks::default());
-    let rep = c.run("p", &d, &s, &m, &local, now()).await;
-    assert_eq!(rep.points, 2);
-    assert_eq!(s.points.lock().unwrap()[1].1.value, Value::Number(70.1));
-    assert_eq!(s.feed_count(), 0);
-    let rep = c.run("p", &d, &s, &m, &local, now()).await;
-    assert_eq!((rep.points, rep.skipped_seen), (0, 2));
 }

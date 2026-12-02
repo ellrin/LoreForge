@@ -71,10 +71,6 @@ impl Robots {
         out
     }
 
-    pub fn allow_all() -> Robots {
-        Robots::default()
-    }
-
     pub fn deny_all() -> Robots {
         Robots { rules: vec![(false, "/".to_string())], crawl_delay: None }
     }
@@ -141,7 +137,7 @@ mod tests {
         assert!(!r.allowed("/private/x"));
         let other = Robots::parse(txt, "Other/1.0");
         assert!(!other.allowed("/public"));
-        assert!(Robots::allow_all().allowed("/x"));
+        assert!(Robots::default().allowed("/x"));
         assert!(!Robots::deny_all().allowed("/x"));
     }
 
