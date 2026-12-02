@@ -21,13 +21,32 @@ fn msgs(s: &Spec, c: &Ctx) -> String {
 
 #[test]
 fn validate_accepts_starter_spec() {
-    let path = format!(
-        "{}/../../../private-example/LoreChron/starters/learning/layouts/l_starter_learning_a/spec.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let s: Spec = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let c = Ctx { series: vec!["s_words".into()], anchors: vec!["目標日".into()], ..ctx() };
-    assert_eq!(validate(&s, &c), vec![]);
+    // every starter layout validates against the ids and names its own files define
+    let root = format!("{}/../../../private-example/LoreChron/starters", env!("CARGO_MANIFEST_DIR"));
+    let mut seen = 0;
+    for st in std::fs::read_dir(&root).unwrap().flatten() {
+        let dir = st.path();
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        let toml_ids = |text: &str, key: &str, field: &str| -> Vec<String> {
+            text.parse::<toml::Table>().ok().and_then(|t| t.get(key).and_then(|v| v.as_array()).cloned()).unwrap_or_default().iter().filter_map(|x| x.get(field).and_then(|v| v.as_str()).map(String::from)).collect()
+        };
+        let ms: Vec<serde_json::Value> = serde_json::from_str(&read("milestones.json")).unwrap_or_default();
+        let layouts = dir.join("layouts");
+        for l in std::fs::read_dir(&layouts).into_iter().flatten().flatten() {
+            let s: Spec = serde_json::from_str(&std::fs::read_to_string(l.path().join("spec.json")).unwrap()).unwrap();
+            let has_hero = ["hero.svg", "hero.png"].iter().any(|h| l.path().join(h).exists());
+            let c = Ctx {
+                milestones: ms.iter().filter_map(|m| m["id"].as_str().map(String::from)).collect(),
+                series: toml_ids(&read("series.toml"), "series", "id"),
+                folders: toml_ids(&read("sources.toml"), "source", "folder"),
+                anchors: toml_ids(&read("starter.toml"), "anchor", "name"),
+                has_hero,
+            };
+            assert_eq!(validate(&s, &c), vec![], "{}", l.path().display());
+            seen += 1;
+        }
+    }
+    assert!(seen >= 5, "one layout per starter at least");
 }
 
 #[test]
