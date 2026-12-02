@@ -109,6 +109,7 @@ pub fn app_name(id: &str) -> &str {
         "kb" => "L-Brain",
         "le" => "L-Echo",
         "ls" => "L-Shelf",
+        "ch" => "L-Chron",
         other => other,
     }
 }

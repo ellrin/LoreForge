@@ -12,6 +12,9 @@
 //! via = "subscription"               # subscription | api
 //! model = "sonnet"                   # catalog alias or id
 //!
+//! [google]                           # the Google model (Antigravity CLI `agy models` id) `agy:selected` means
+//! model = "some-model-id"
+//!
 //! [route]                            # per task class: auto | cloud | local
 //! create = "auto"                    # 創作與審稿
 //! tidy = "auto"                      # 整理與格式
@@ -70,11 +73,21 @@ pub struct ClaudeChoice {
     pub model: Option<String>,
 }
 
+/// `[google]` of [`FILE`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GoogleChoice {
+    /// An id `agy models` lists; `None` = the first listed one.
+    pub model: Option<String>,
+}
+
 /// Everything in [`FILE`], checked: unknown values are dropped (with a note on stderr).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EngineSettings {
     pub engine: Option<SharedEngine>,
     pub claude: ClaudeChoice,
+    /// The Google model `agy:selected` means.
+    pub google: GoogleChoice,
     /// Class → route; a missing class is `auto`.
     pub route: BTreeMap<String, String>,
     /// Task id → route, or a named model (`auto` is never kept: it means "follow the class").
@@ -88,6 +101,7 @@ pub struct EngineSettings {
 struct EngineFile {
     engine: SharedEngine,
     claude: ClaudeChoice,
+    google: GoogleChoice,
     route: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     purpose: BTreeMap<String, String>,
@@ -146,6 +160,7 @@ impl Home {
         EngineSettings {
             engine,
             claude: ClaudeChoice { via, model: clean(f.claude.model) },
+            google: GoogleChoice { model: clean(f.google.model) },
             route: routes(f.route, "route", Some(&CLASSES)),
             overrides,
             purpose: f.purpose.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| PURPOSES.contains(&k.as_str()) && named_model(v)).collect(),
@@ -238,6 +253,12 @@ impl Home {
                 }
             }
         })
+    }
+
+    /// `[google] model` = the Google model `agy:selected` means (`None` or empty removes it).
+    pub fn set_google_model(&self, model: Option<&str>) -> std::io::Result<()> {
+        let v = model.map(str::trim).filter(|m| !m.is_empty());
+        self.edit_engine_file(|t| set_in(t, "google", "model", v))
     }
 
     /// `[route] <class> = <route>` (one of [`CLASSES`] and of [`ROUTES`]).
@@ -373,6 +394,13 @@ mod tests {
         assert!(s.overrides.is_empty());
         assert_eq!(s.claude, ClaudeChoice { via: Some("api".into()), model: None });
         assert_eq!(s.route.len(), 2, "set_engine_model keeps the routes");
+
+        // the Google choice is its own table and keeps the rest
+        home.set_google_model(Some(" m-2 ")).unwrap();
+        assert_eq!(home.engine_settings().google.model.as_deref(), Some("m-2"));
+        assert_eq!(home.engine_settings().claude.via.as_deref(), Some("api"));
+        home.set_google_model(Some("")).unwrap();
+        assert_eq!(home.engine_settings().google, GoogleChoice::default());
 
         // bad values are refused when written and dropped when read
         assert!(home.set_claude(Some("carrier-pigeon"), None).is_err());
