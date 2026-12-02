@@ -78,6 +78,17 @@ fn main() {
             let cache = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("LoreChron");
             let shared = ch_server::state(Some(home), data, cache, web);
 
+            let dlg = app.handle().clone();
+            let _ = ch_server::PICK_DIALOG.set(std::sync::Arc::new(move |kind: &str| {
+                use tauri_plugin_dialog::DialogExt;
+                let d = dlg.dialog().file();
+                let picked: Vec<tauri_plugin_dialog::FilePath> = match kind {
+                    "folder" => d.blocking_pick_folders().unwrap_or_default(),
+                    _ => d.blocking_pick_files().unwrap_or_default(),
+                };
+                picked.into_iter().filter_map(|p| p.into_path().ok()).collect()
+            }));
+
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -111,6 +122,7 @@ fn main() {
             }
             Ok(())
         })
+        .plugin(tauri_plugin_dialog::init())
         .manage(Links::default())
         .build(tauri::generate_context!())
         .expect("error while building L-Chron")

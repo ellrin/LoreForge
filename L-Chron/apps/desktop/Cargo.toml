@@ -12,5 +12,6 @@ ch-server = { path = "../../crates/server" }
 lore-home.workspace = true
 dirs.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 url = "2"

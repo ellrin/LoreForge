@@ -60,7 +60,8 @@ window.ChronApi = (function () {
     questions: (form) => w(() => post("/api/intake/questions", form)),
     draft: (intake) => w(() => post("/api/intake/draft", intake)),
     create: (project, draft) => w(() => post("/api/projects", draft ? { project, draft } : { project })),
-    createFromStarter: (starter, form) => w(() => post("/api/projects", { starter, form })),
+    createFromStarter: (starter, form, folders) => w(() => post("/api/projects", { starter, form, folders: folders || [] })),
+    pick: (kind) => (demo ? Promise.resolve({ items: [] }) : post("/api/pick", { kind })),
     putProject: (p) => put(`/api/projects/${p.id}`, p),
 
     // entries, quick, suggestions

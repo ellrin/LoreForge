@@ -303,35 +303,104 @@
     return wrap;
   }
 
-  // ── creation: starters + form → 直接建立, or (questions → draft → layouts) with the model ──
+  // ── creation: starters + form + native file/folder picker → 直接建立 or model flow ──
+  const STARTER_META = {
+    health: { icon: "flame", short: "體重・運動・飲食紀錄" },
+    language: { icon: "languages", short: "考試倒數・單字・文法" },
+    research: { icon: "book", short: "論文閱讀・實驗・卡片" },
+    stocks: { icon: "chart", short: "收盤走勢・精簡動態" },
+    travel: { icon: "calendar", short: "出發倒數・航線清單" },
+  };
+
   async function openCreate() {
     let starters;
     try { starters = await ChronApi.starters(); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
     let starter = null;
+    const attached = []; // { path, name, is_dir }
+
+    const cardHtml = (s) => {
+      const m = STARTER_META[s.id] || { icon: "target", short: s.blurb || "" };
+      return `<button type="button" class="starter" data-id="${esc(s.id)}">
+        <span class="st-head"><span class="st-ico">${ic(m.icon)}</span><span class="st">${esc(s.title)}</span></span>
+        <span class="sb">${esc(m.short)}</span>
+      </button>`;
+    };
+
     const dlg = document.createElement("dialog");
     dlg.className = "dialog create";
-    dlg.innerHTML = `<div class="dlg-head"><b>新增專案</b><span class="steps"><span class="on">1 基本資料</span>›<span>2 補充問題</span>›<span>3 草稿</span>›<span>4 版面</span></span><span style="flex:1"></span><button class="ico" id="x">${ic("x")}</button></div>
-      <div class="dlg-body">
-        <div class="set-label">從範例開始（可略過）</div>
-        <div class="starters">${starters.map((s) => `<button class="starter" data-id="${esc(s.id)}"><span class="st">${esc(s.title)}</span><span class="sb">${esc(s.blurb)}</span></button>`).join("")}<button class="starter blank on" data-id=""><span class="st">從空白開始</span><span class="sb">只填名稱與描述，其他交給模型提議。</span></button></div>
-        <div class="form">
-          <label>名稱</label><input class="set-input" id="fname" placeholder="例如：一個你想持續記錄的主題">
-          <label>一句話說明</label><input class="set-input" id="fsum" placeholder="想達成什麼，或只是想記錄什麼">
-          <label>總期限</label><div class="row"><span class="seg" id="fdl"><button data-v="0" aria-pressed="true">沒有</button><button data-v="1" aria-pressed="false">有</button></span><input class="set-input" type="date" id="fdldate" disabled></div>
-          <label>關鍵日期</label><div id="anchors"></div>
-          <label class="full">描述（打字或按住說話）</label>
-          <textarea class="set-input full" id="fdesc" placeholder="想到什麼就說什麼：要追蹤什麼、多久看一次、哪些資料夾或網站有相關的東西…"></textarea>
+    dlg.innerHTML = `<div class="dlg-head cr-head">
+        <b>新增專案</b>
+        <span class="steps"><span class="on"><i>1</i>基本</span><span><i>2</i>問題</span><span><i>3</i>草稿</span><span><i>4</i>版面</span></span>
+        <span style="flex:1"></span>
+        <button type="button" class="cr-close" id="x" aria-label="關閉">${ic("x")}</button>
+      </div>
+      <div class="dlg-body cr-body">
+        <div class="cr-sec">
+          <div class="cr-sec-title">起手範本</div>
+          <div class="starters">
+            ${starters.map(cardHtml).join("")}
+            <button type="button" class="starter blank on" data-id="">
+              <span class="st-head"><span class="st-ico">${ic("plus")}</span><span class="st">從空白開始</span></span>
+              <span class="sb">自由設定，由模型規劃</span>
+            </button>
+          </div>
+        </div>
+        <div class="cr-grid">
+          <div class="cr-field">
+            <label for="fname">專案名稱</label>
+            <input class="set-input" id="fname" placeholder="例如：機器人視覺研究、京都行程">
+          </div>
+          <div class="cr-field">
+            <label for="fsum">目標一句話（選填）</label>
+            <input class="set-input" id="fsum" placeholder="想完成什麼，或想追蹤什麼">
+          </div>
+          <div class="cr-field">
+            <label>總期限</label>
+            <div class="cr-inline">
+              <span class="seg" id="fdl"><button type="button" data-v="0" aria-pressed="true">無期限</button><button type="button" data-v="1" aria-pressed="false">有期限</button></span>
+              <input class="set-input" type="date" id="fdldate" hidden>
+            </div>
+          </div>
+          <div class="cr-field">
+            <label>關鍵日期</label>
+            <div id="anchors" class="cr-anchors"></div>
+          </div>
+          <div class="cr-field full">
+            <label>關聯資料夾與檔案</label>
+            <div class="cr-attach">
+              <div class="cr-attach-acts">
+                <button type="button" class="hud-btn cr-pick" id="pickDir">${ic("folder")}選擇資料夾</button>
+                <button type="button" class="hud-btn cr-pick" id="pickFiles">${ic("file")}新增檔案</button>
+                <span class="cr-attach-hint" id="attachHint">可讓範例或模型直接連結本機資料夾與參考檔</span>
+              </div>
+              <div class="cr-attach-list" id="attachList"></div>
+            </div>
+          </div>
+          <div class="cr-field full">
+            <label for="fdesc">補充說明</label>
+            <div class="cr-ta-wrap">
+              <textarea class="set-input" id="fdesc" placeholder="要追蹤什麼、多久看一次、相關網站或筆記重點…"></textarea>
+              <span class="cr-mic-slot" id="fmic"></span>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="dlg-foot"><span class="chip" id="fhint">「下一步」讓模型問 3–5 題選擇題；「直接建立」不用模型</span><span style="flex:1"></span><button class="ghost" id="cancel">取消</button><button class="btn" id="direct">直接建立</button><button class="btn primary" id="next">下一步</button></div>`;
+      <div class="dlg-foot cr-foot">
+        <span class="cr-hint" id="fhint"></span>
+        <span style="flex:1"></span>
+        <button type="button" class="ghost" id="cancel">取消</button>
+        <button type="button" class="btn" id="direct">直接建立</button>
+        <button type="button" class="btn primary" id="next">下一步</button>
+      </div>`;
     document.body.append(dlg);
     dlg.showModal();
+    $("#fname", dlg).focus();
 
     const anchorsBox = $("#anchors", dlg);
     function blankAnchorRow() {
       const r = document.createElement("div");
-      r.className = "row arow";
-      r.innerHTML = `<input class="set-input aname" placeholder="名稱，例如 出發日" style="width:160px"><input class="set-input" type="date">`;
+      r.className = "cr-inline arow";
+      r.innerHTML = `<input class="set-input aname" placeholder="例如：出發日"><input class="set-input" type="date">`;
       return r;
     }
     function drawAnchors() {
@@ -339,36 +408,74 @@
       if (starter && (starter.anchors || []).length) {
         for (const a of starter.anchors) {
           const r = document.createElement("div");
-          r.className = "row arow"; r.dataset.name = a.name; r.dataset.required = a.required ? "1" : "";
-          r.innerHTML = `<span style="min-width:110px">${esc(a.name)}${a.required ? " ＊" : ""}</span><input class="set-input" type="date"><span class="chip">${a.required ? "必填" : "未定"}</span>`;
-          const inp = r.querySelector("input"), chip = r.querySelector(".chip");
-          inp.onchange = () => (chip.hidden = !!inp.value);
+          r.className = "cr-inline arow"; r.dataset.name = a.name; r.dataset.required = a.required ? "1" : "";
+          r.innerHTML = `<span class="cr-aname">${esc(a.name)}${a.required ? " <em>*</em>" : ""}</span><input class="set-input" type="date">`;
           anchorsBox.append(r);
         }
       } else {
         anchorsBox.append(blankAnchorRow());
         const more = document.createElement("button");
-        more.className = "ghost"; more.innerHTML = `${ic("plus")}再加一個`;
+        more.type = "button";
+        more.className = "ghost cr-more-a"; more.innerHTML = `${ic("plus")}加日期`;
         more.onclick = () => anchorsBox.insertBefore(blankAnchorRow(), more);
         anchorsBox.append(more);
       }
     }
     drawAnchors();
+
+    function renderAttachments() {
+      const list = $("#attachList", dlg);
+      const hint = $("#attachHint", dlg);
+      hint.hidden = attached.length > 0;
+      list.innerHTML = "";
+      attached.forEach((it, idx) => {
+        const chip = document.createElement("span");
+        chip.className = "cr-chip" + (it.is_dir ? " dir" : "");
+        chip.title = it.path;
+        chip.innerHTML = `${ic(it.is_dir ? "folder" : "file")}<span>${esc(it.name)}</span><button type="button" aria-label="移除">✕</button>`;
+        chip.querySelector("button").onclick = () => { attached.splice(idx, 1); renderAttachments(); };
+        list.append(chip);
+      });
+    }
+    async function doPick(kind, btn) {
+      if (ChronApi.isDemo()) { LoreShell.toast("示範模式不開啟本機檔案視窗"); return; }
+      btn.disabled = true;
+      try {
+        const res = await ChronApi.pick(kind);
+        for (const it of (res && res.items) || []) {
+          if (!attached.some((x) => x.path === it.path)) attached.push(it);
+        }
+        renderAttachments();
+      } catch (e) { LoreShell.toast(e.message, { err: true }); }
+      btn.disabled = false;
+    }
+    $("#pickDir", dlg).onclick = (e) => doPick("folder", e.currentTarget);
+    $("#pickFiles", dlg).onclick = (e) => doPick("files", e.currentTarget);
+
     dlg.querySelectorAll("#fdl button").forEach((b) => (b.onclick = () => {
       dlg.querySelectorAll("#fdl button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
-      $("#fdldate", dlg).disabled = b.dataset.v !== "1";
+      const show = b.dataset.v === "1";
+      const inp = $("#fdldate", dlg);
+      inp.hidden = !show;
+      if (show) inp.focus();
     }));
     dlg.querySelectorAll(".starter").forEach((b) => (b.onclick = () => {
       dlg.querySelectorAll(".starter").forEach((x) => x.classList.remove("on"));
       b.classList.add("on");
       starter = starters.find((x) => x.id === b.dataset.id) || null;
-      if (starter) { $("#fname", dlg).value = starter.title; $("#fsum", dlg).value = starter.blurb; }
+      if (starter) {
+        const curName = $("#fname", dlg).value.trim();
+        if (!curName || starters.some((s) => s.title === curName)) $("#fname", dlg).value = starter.title;
+      }
       drawAnchors();
     }));
-    if (window.LoreChoices && LoreChoices.mic) { const m = LoreChoices.mic($("#fdesc", dlg), () => {}); if (m) $("#fdesc", dlg).after(m); }
+    if (window.LoreChoices && LoreChoices.mic) {
+      const m = LoreChoices.mic($("#fdesc", dlg), () => {});
+      if (m) $("#fmic", dlg).append(m);
+    }
     const close = () => { dlg.close(); dlg.remove(); };
     $("#x", dlg).onclick = close; $("#cancel", dlg).onclick = close;
-    const form = () => readForm(dlg);
+    const form = () => readForm(dlg, attached);
     $("#next", dlg).onclick = () => { const f = form(); if (check(f)) stepQuestions(dlg, close, f); };
     $("#direct", dlg).onclick = async () => {
       const f = form();
@@ -376,7 +483,8 @@
       const b = $("#direct", dlg); b.disabled = true;
       try {
         let r;
-        if (starter) r = await ChronApi.createFromStarter(starter.id, { name: f.name, summary: f.summary, description: f.description, anchors: f.anchors });
+        const folders = attached.filter((x) => x.is_dir).map((x) => x.path);
+        if (starter) r = await ChronApi.createFromStarter(starter.id, { name: f.name, summary: f.summary, description: f.description, anchors: f.anchors }, folders);
         else r = await ChronApi.create(f, null);
         if (!r) { LoreShell.toast("示範模式不能建立專案", { err: true }); b.disabled = false; return; }
         const p = r.project || r;
@@ -388,26 +496,33 @@
     };
 
     function check(f) {
-      if (!f.name) { LoreShell.toast("先填名稱", { err: true }); return false; }
+      if (!f.name) { LoreShell.toast("先填名稱", { err: true }); $("#fname", dlg).focus(); return false; }
       if (starter) {
         const miss = [...anchorsBox.querySelectorAll(".arow")].find((r) => r.dataset.required && !r.querySelector("input").value);
-        if (miss) { LoreShell.toast(`「${miss.dataset.name}」要填`, { err: true }); return false; }
+        if (miss) { LoreShell.toast(`請選擇「${miss.dataset.name}」`, { err: true }); miss.querySelector("input").focus(); return false; }
       }
       return true;
     }
   }
 
-  function readForm(dlg) {
+  function readForm(dlg, attached) {
     const anchors = [];
     dlg.querySelectorAll("#anchors .arow").forEach((r) => {
       const name = (r.dataset.name || r.querySelector(".aname").value).trim(), date = r.querySelector("input[type=date]").value;
       if (name && date) anchors.push({ name, date });
     });
     const has = $("#fdl button[aria-pressed=true]", dlg).dataset.v === "1" && $("#fdldate", dlg).value;
+    const extra = [];
+    const dirs = (attached || []).filter((x) => x.is_dir).map((x) => x.path);
+    const files = (attached || []).filter((x) => !x.is_dir).map((x) => x.path);
+    if (dirs.length) extra.push("關聯資料夾：" + dirs.join("、"));
+    if (files.length) extra.push("關聯檔案：" + files.join("、"));
+    const baseDesc = $("#fdesc", dlg).value.trim();
+    const description = [baseDesc, ...extra].filter(Boolean).join("\n");
     return {
       name: $("#fname", dlg).value.trim(), summary: $("#fsum", dlg).value.trim(),
       has_deadline: !!has, deadline: has ? $("#fdldate", dlg).value : null,
-      anchors, description: $("#fdesc", dlg).value.trim(),
+      anchors, description,
     };
   }
 

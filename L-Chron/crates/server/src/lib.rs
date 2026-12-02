@@ -36,6 +36,10 @@ pub const LOCK_WAIT_MS: u64 = 2000;
 /// The LaunchAgent `scripts/install-chron-schedule.sh` installs (`GET /api/settings` reports it).
 pub const SCHEDULE_PLIST: &str = "com.loreforge.lorechron.due.plist";
 
+/// Optional native file/folder picker callback registered by the Tauri desktop shell.
+/// Takes `"folder"` or `"files"` and returns picked filesystem paths.
+pub static PICK_DIALOG: OnceLock<Arc<dyn Fn(&str) -> Vec<PathBuf> + Send + Sync>> = OnceLock::new();
+
 pub struct AppState {
     pub home: Option<lore_home::Home>,
     /// `private/LoreChron`.
@@ -252,7 +256,8 @@ pub fn router(shared: Shared) -> Router {
         .route("/prefs.js", get(routes::shared::prefs_js))
         .route("/theme.css", get(routes::shared::theme_css))
         .route("/theme.js", get(routes::shared::theme_js))
-        .route("/api/theme", get(routes::shared::theme_get).put(routes::shared::theme_put));
+        .route("/api/theme", get(routes::shared::theme_get).put(routes::shared::theme_put))
+        .route("/api/pick", axum::routing::post(routes::misc::pick));
     shell_files(api)
         .merge(theme)
         .merge(lore_engines::router(routes::shared::engines(&shared)))

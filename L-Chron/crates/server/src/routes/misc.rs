@@ -52,3 +52,72 @@ pub async fn settings_put(State(s): State<Shared>, Body(b): Body<Settings>) -> R
         .await?;
     settings_json(&s, &out)
 }
+
+#[derive(Deserialize)]
+pub struct PickBody {
+    /// `"folder"` or `"files"`.
+    #[serde(default)]
+    kind: String,
+}
+
+#[cfg(target_os = "macos")]
+fn pick_via_osascript(kind: &str) -> Vec<std::path::PathBuf> {
+    let script = if kind == "folder" {
+        r#"set fs to choose folder with prompt "選擇相關資料夾" with multiple selections allowed
+set out to ""
+repeat with f in fs
+  set out to out & (POSIX path of f) & linefeed
+end repeat
+return out"#
+    } else {
+        r#"set fs to choose file with prompt "選擇相關檔案" with multiple selections allowed
+set out to ""
+repeat with f in fs
+  set out to out & (POSIX path of f) & linefeed
+end repeat
+return out"#
+    };
+    let Ok(out) = std::process::Command::new("osascript").args(["-e", script]).output() else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| std::path::PathBuf::from(l.trim_end_matches('/')))
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pick_via_osascript(_kind: &str) -> Vec<std::path::PathBuf> {
+    vec![]
+}
+
+/// Native file/folder picker for project creation (Tauri dialog in desktop app, osascript fallback in browser mode).
+pub async fn pick(State(s): State<Shared>, Body(b): Body<PickBody>) -> Res<Json<Value>> {
+    if s.isolated {
+        return Ok(Json(json!({ "items": [] })));
+    }
+    let kind = if b.kind == "folder" { "folder" } else { "files" }.to_string();
+    let paths = tokio::task::spawn_blocking(move || {
+        if let Some(cb) = crate::PICK_DIALOG.get() {
+            cb(&kind)
+        } else {
+            pick_via_osascript(&kind)
+        }
+    })
+    .await
+    .unwrap_or_default();
+    let items: Vec<Value> = paths
+        .into_iter()
+        .map(|p| {
+            let is_dir = p.is_dir();
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string());
+            json!({ "path": p.to_string_lossy(), "name": name, "is_dir": is_dir })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items })))
+}

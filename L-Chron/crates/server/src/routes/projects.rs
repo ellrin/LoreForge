@@ -67,6 +67,9 @@ pub struct CreateBody {
     starter: Option<String>,
     #[serde(default)]
     form: Option<FromStarter>,
+    /// Optional local folders chosen during creation; bound to empty folder/reader milestones.
+    #[serde(default)]
+    folders: Vec<String>,
 }
 
 /// The new project, plus `ids`: starter ids -> the new ids (empty for a blank project).
@@ -84,7 +87,33 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateBody>) -> Res<J
             return Err(ApiError::bad("專案要有名稱"));
         }
         let dir = starters::find(&s.data, s.home.as_ref(), &id)?;
-        let out = s.write(move |store| lore_chron::starter::create_from(store, &dir, &form, today)).await?;
+        let first_folder = b.folders.into_iter().find(|f| !f.trim().is_empty());
+        let out = s
+            .write(move |store| {
+                let c = lore_chron::starter::create_from(store, &dir, &form, today)?;
+                if let Some(folder) = first_folder {
+                    let mut ms = store.milestones(&c.project.id)?;
+                    let mut changed = false;
+                    for m in &mut ms {
+                        match &mut m.progress {
+                            Progress::Folder { path, .. } if path.trim().is_empty() => {
+                                *path = folder.clone();
+                                changed = true;
+                            }
+                            Progress::Reader { folder: rf, papers } if papers.is_empty() && rf.as_deref().map(str::trim).unwrap_or("").is_empty() => {
+                                *rf = Some(folder.clone());
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if changed {
+                        store.put_milestones(&c.project.id, &ms)?;
+                    }
+                }
+                Ok(c)
+            })
+            .await?;
         return Ok(Json(created_json(&out.project, serde_json::to_value(&out.ids).unwrap_or_default())));
     }
     let form = b.project.ok_or_else(|| ApiError::bad("缺少 project"))?;
