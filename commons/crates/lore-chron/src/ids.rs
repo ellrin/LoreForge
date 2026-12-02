@@ -1,4 +1,4 @@
-//! Prefixed ULIDs (`p_01J…`). FROZEN. Sorting by id sorts by creation time.
+//! Prefixed ULIDs (`p_01J…`). Sorting by id sorts by creation time.
 
 pub const PROJECT: &str = "p_";
 pub const ENTRY: &str = "e_";
