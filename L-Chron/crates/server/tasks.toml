@@ -1,0 +1,105 @@
+# L-Chron's LLM tasks (docs/l-chron.md §11), layered over lore-llm's shared tasks.toml. A user
+# file `private/LoreChron/tasks.toml` in the same format can add an `[override]`.
+#
+# Defaults (author, 2026-12-02): Gemini and the Claude Code subscription. Claude for web search
+# and strict structure (intake, draft, layout, svg, search); the Google model chosen in 模型
+# (`agy:selected`) for plain, high-volume text and for pictures, Claude as fallback.
+
+[task.ch-intake]
+label = "L-Chron 建立：出題"
+agy = true
+class = "create"
+needs = { json = true, context = 8000 }
+default = "claude:selected"
+fallback = "local:current"
+max_tokens = 1500
+
+[task.ch-draft]
+label = "L-Chron 建立：專案草稿"
+agy = true
+class = "create"
+needs = { json = true, context = 16000 }
+default = "claude:selected"
+fallback = "local:current"
+max_tokens = 6000
+
+[task.ch-layout]
+label = "L-Chron 版面"
+agy = true
+class = "create"
+needs = { json = true, context = 24000 }
+default = "claude:selected"
+max_tokens = 8000
+
+# The hero picture (docs/l-chron.md §8.2): only the Google model draws (lore_llm::image).
+[task.ch-image]
+label = "L-Chron 主視覺"
+agy = true
+image = true
+class = "create"
+needs = { image = true }
+default = "agy:selected"
+
+# Boxes of the parts on the picture: vision. Gemini is trained for 0–1000 boxes.
+[task.ch-anchors]
+label = "L-Chron 主視覺錨點"
+agy = true
+class = "tidy"
+needs = { json = true, vision = true, context = 8000 }
+default = "agy:selected"
+fallback = "claude:selected"
+max_tokens = 1500
+
+[task.ch-svg]
+label = "L-Chron 主視覺（SVG）"
+class = "create"
+needs = { context = 8000 }
+default = "claude:selected"
+max_tokens = 8000
+
+[task.ch-quick]
+label = "L-Chron 一句話記錄"
+agy = true
+class = "tidy"
+needs = { json = true, context = 8000 }
+default = "agy:selected"
+fallback = "claude:selected"
+offline = true
+max_tokens = 1200
+
+[task.ch-digest]
+label = "L-Chron 摘要"
+agy = true
+class = "tidy"
+needs = { context = 16000 }
+default = "agy:selected"
+fallback = "claude:selected"
+offline = true
+max_tokens = 1500
+
+[task.ch-feed]
+label = "L-Chron 動態摘要"
+agy = true
+class = "tidy"
+needs = { json = true, context = 32000 }
+default = "agy:selected"
+fallback = "claude:selected"
+offline = true
+max_tokens = 3000
+
+# The model searches the web itself: Claude only.
+[task.ch-search]
+label = "L-Chron 網路搜尋來源"
+class = "ask"
+needs = { json = true, web = true, context = 8000 }
+default = "claude:selected"
+max_tokens = 3000
+
+[task.ch-extract]
+label = "L-Chron 網頁擷取規則"
+agy = true
+class = "tidy"
+needs = { json = true, context = 24000 }
+default = "agy:selected"
+fallback = "claude:selected"
+max_tokens = 800
