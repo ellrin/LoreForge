@@ -2122,11 +2122,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "chrono",
  "futures-util",
  "http-body-util",
  "kb-core",
  "lore-cards",
  "lore-catalog",
+ "lore-chron",
  "lore-engines",
  "lore-home",
  "lore-know",
@@ -2327,6 +2329,27 @@ dependencies = [
  "thiserror 2.0.21",
  "xattr",
  "zip",
+]
+
+[[package]]
+name = "lore-chron"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "hex",
+ "kb-core",
+ "lore-catalog",
+ "lore-home",
+ "lore-know",
+ "lore-learn",
+ "quick-xml",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
 ]
 
 [[package]]

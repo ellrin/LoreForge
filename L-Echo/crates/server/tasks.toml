@@ -80,3 +80,15 @@ default = "claude:selected"
 fallback = "local:current"
 offline = true
 max_tokens = 3000
+
+# 記到 Chron / 加里程碑: one sentence → a preview (entry / values / milestone) for L-Chron's data, written only after
+# he confirms. Same contract as L-Chron's own `ch-quick`; the answer goes through lore-chron's `quick_parse`.
+[task.le-chron-quick]
+label = "L-Echo 記到 Chron（一句話記錄）"
+agy = true
+class = "tidy"
+needs = { json = true, context = 8000 }
+default = "agy:selected"
+fallback = "claude:selected"
+offline = true
+max_tokens = 1200
