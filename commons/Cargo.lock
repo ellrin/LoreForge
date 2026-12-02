@@ -1229,6 +1229,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-chron"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs",
+ "hex",
+ "kb-core",
+ "lore-catalog",
+ "lore-home",
+ "lore-know",
+ "lore-learn",
+ "quick-xml",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "lore-docsrc"
 version = "0.1.0"
 dependencies = [
