@@ -1,0 +1,97 @@
+[
+  {
+    "id": "m_vision",
+    "title": "機器視覺",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "reader",
+      "papers": [],
+      "folder": ""
+    }
+  },
+  {
+    "id": "m_rl",
+    "title": "強化學習",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "children"
+    }
+  },
+  {
+    "id": "m_rl_papers",
+    "parent": "m_rl",
+    "title": "強化學習論文",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "folder",
+      "path": "",
+      "done": {
+        "rule": "reader_understood",
+        "min_pct": 70
+      }
+    }
+  },
+  {
+    "id": "m_wm",
+    "parent": "m_rl",
+    "title": "世界模型",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "reader",
+      "papers": [],
+      "folder": ""
+    }
+  },
+  {
+    "id": "m_exp",
+    "title": "實驗",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "checklist",
+      "items": [
+        {
+          "text": "環境建好",
+          "done": false
+        },
+        {
+          "text": "跑通基準",
+          "done": false
+        },
+        {
+          "text": "做一個改動並比較",
+          "done": false
+        },
+        {
+          "text": "寫下結果",
+          "done": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "m_skill",
+    "title": "基礎觀念熟悉",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "brain",
+      "query": {
+        "tags": [
+          "research/basics"
+        ],
+        "kinds": [],
+        "ids": []
+      }
+    }
+  },
+  {
+    "id": "m_read",
+    "title": "本季讀完 20 篇",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "counter",
+      "series": "s_papers",
+      "target": 20,
+      "baseline": 0
+    }
+  }
+]

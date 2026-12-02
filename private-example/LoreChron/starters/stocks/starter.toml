@@ -1,0 +1,6 @@
+# A starter is data, not code: a project draft with a layout (docs/l-chron.md §6.2).
+# Ids inside are local; the server gives fresh ones on create.
+id = "stocks"
+title = "股票"
+blurb = "追一檔股票：每天抓收盤價畫線，新聞只留兩三句摘要，放在同一個資料夾。"
+tags = ["kind:stocks"]

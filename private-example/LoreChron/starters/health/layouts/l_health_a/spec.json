@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "columns": 12,
+  "blocks": [
+    {
+      "type": "series",
+      "span": 6,
+      "series": "s_veg",
+      "period": "week",
+      "chart": "bar"
+    },
+    {
+      "type": "series",
+      "span": 6,
+      "series": "s_weight",
+      "period": "week",
+      "chart": "line"
+    },
+    {
+      "type": "series",
+      "span": 6,
+      "series": "s_exercise",
+      "period": "week",
+      "chart": "bar"
+    },
+    {
+      "type": "milestones",
+      "span": 6,
+      "depth": 1,
+      "show": "pct"
+    },
+    {
+      "type": "heatmap",
+      "span": 6,
+      "entries": true,
+      "range": "90d"
+    },
+    {
+      "type": "digest",
+      "span": 6,
+      "period": "week"
+    },
+    {
+      "type": "timeline",
+      "span": 12,
+      "range": "30d"
+    }
+  ]
+}

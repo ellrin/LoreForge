@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "columns": 12,
+  "blocks": [
+    {
+      "type": "hero",
+      "span": 8
+    },
+    {
+      "type": "milestones",
+      "span": 4,
+      "depth": 2,
+      "show": "pct+status"
+    },
+    {
+      "type": "series",
+      "span": 6,
+      "series": "s_papers",
+      "period": "week",
+      "chart": "bar"
+    },
+    {
+      "type": "feed",
+      "span": 6,
+      "folder": "新論文",
+      "limit": 5
+    },
+    {
+      "type": "timeline",
+      "span": 12,
+      "range": "30d"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+[[reminder]]
+id = "r_book"
+when = "before_anchor"
+anchor = "出發日"
+days = 30
+text = "出發前 30 天：機票與住宿該訂了"
+
+[[reminder]]
+id = "r_pack"
+when = "before_anchor"
+anchor = "出發日"
+days = 7
+text = "出發前一週：照打包清單檢查"
+
+[[reminder]]
+id = "r_go"
+when = "before_anchor"
+anchor = "出發日"
+days = 1
+text = "明天出發：證件、充電、鬧鐘"
+

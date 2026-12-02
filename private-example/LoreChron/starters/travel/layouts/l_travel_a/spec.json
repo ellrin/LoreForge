@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "columns": 12,
+  "blocks": [
+    {
+      "type": "countdown",
+      "span": 4,
+      "anchor": "出發日"
+    },
+    {
+      "type": "milestones",
+      "span": 8,
+      "depth": 2,
+      "show": "pct+status"
+    },
+    {
+      "type": "checklist",
+      "span": 6,
+      "milestone": "m_pack"
+    },
+    {
+      "type": "feed",
+      "span": 6,
+      "folder": "目的地注意事項",
+      "limit": 4
+    },
+    {
+      "type": "timeline",
+      "span": 12,
+      "range": "30d"
+    }
+  ]
+}

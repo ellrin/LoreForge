@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "columns": 12,
+  "blocks": [
+    {
+      "type": "series",
+      "span": 8,
+      "series": "s_close",
+      "period": "day",
+      "chart": "line"
+    },
+    {
+      "type": "feed",
+      "span": 4,
+      "folder": "範例股票",
+      "limit": 6
+    },
+    {
+      "type": "series",
+      "span": 6,
+      "series": "s_close",
+      "period": "week",
+      "chart": "area"
+    },
+    {
+      "type": "digest",
+      "span": 6,
+      "period": "week"
+    },
+    {
+      "type": "timeline",
+      "span": 12,
+      "range": "30d"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+[[source]]
+id = "src_dest"
+name = "目的地注意事項"
+kind = "feed"
+url = ""   # fill in
+folder = "目的地注意事項"
+schedule = { every = "weekly", weekday = 0, at = "18:00:00" }
+outputs = { feed = true }
+

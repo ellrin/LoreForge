@@ -1,0 +1,16 @@
+[[series]]
+id = "s_words"
+name = "背了幾個字"
+unit = "字"
+kind = "count"
+period = "week"
+aggregate = "sum"
+
+[[series]]
+id = "s_listen"
+name = "聽力練習"
+unit = "分鐘"
+kind = "count"
+period = "week"
+aggregate = "sum"
+

@@ -1,0 +1,24 @@
+[[series]]
+id = "s_veg"
+name = "蔬菜種類"
+unit = "種"
+kind = "set"
+period = "week"
+aggregate = "unique"
+
+[[series]]
+id = "s_weight"
+name = "體重"
+unit = "kg"
+kind = "number"
+period = "week"
+aggregate = "last"
+
+[[series]]
+id = "s_exercise"
+name = "運動分鐘"
+unit = "分鐘"
+kind = "count"
+period = "week"
+aggregate = "sum"
+

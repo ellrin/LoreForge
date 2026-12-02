@@ -1,0 +1,10 @@
+# A starter is data, not code: a project draft with a layout (docs/l-chron.md §6.2).
+# Ids inside are local; the server gives fresh ones on create.
+id = "language"
+title = "語言"
+blurb = "有考試日的語言學習：階段拆成小目標，單字從計數算，文法從 L-Brain 卡片算。"
+tags = ["kind:language"]
+
+[[anchor]]
+name = "考試日"
+required = true

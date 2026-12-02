@@ -1,9 +1,0 @@
-# A starter is data, not code: a ready project draft with layouts (docs/l-chron.md §6.2).
-id = "learning"
-title = "學習目標"
-blurb = "一個大目標拆成幾層小目標，有的有期限，有的從單字卡或論文自動算進度。"
-tags = ["kind:learning"]
-
-[[anchor]]
-name = "目標日"
-date = 2027-06-30

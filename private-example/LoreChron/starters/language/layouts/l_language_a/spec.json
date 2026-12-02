@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "columns": 12,
+  "blocks": [
+    {
+      "type": "milestones",
+      "span": 7,
+      "depth": 3,
+      "show": "pct+status"
+    },
+    {
+      "type": "countdown",
+      "span": 5,
+      "anchor": "考試日"
+    },
+    {
+      "type": "series",
+      "span": 7,
+      "series": "s_words",
+      "period": "week",
+      "chart": "bar"
+    },
+    {
+      "type": "heatmap",
+      "span": 5,
+      "entries": true,
+      "range": "90d"
+    },
+    {
+      "type": "digest",
+      "span": 12,
+      "period": "week"
+    },
+    {
+      "type": "timeline",
+      "span": 12,
+      "range": "30d"
+    }
+  ]
+}

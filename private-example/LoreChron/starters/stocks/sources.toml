@@ -1,0 +1,19 @@
+[[source]]
+id = "src_quote"
+name = "範例股票 收盤價"
+kind = "page"
+url = ""   # fill in
+folder = "範例股票"
+schedule = { every = "daily", at = "18:00:00" }
+outputs = { feed = false, series = "s_close" }
+# rule: leave out; use 「抓樣本」 in the 來源 screen to make and confirm it.
+
+[[source]]
+id = "src_news"
+name = "範例股票 新聞"
+kind = "feed"
+url = ""   # fill in
+folder = "範例股票"
+schedule = { every = "daily", at = "08:00:00" }
+outputs = { feed = true }
+

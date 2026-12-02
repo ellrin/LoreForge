@@ -1,0 +1,10 @@
+# A starter is data, not code: a project draft with a layout (docs/l-chron.md §6.2).
+# Ids inside are local; the server gives fresh ones on create.
+id = "travel"
+title = "旅遊"
+blurb = "出發日定好，往回排護照、簽證、機票、住宿、打包；到點提醒。"
+tags = ["kind:travel"]
+
+[[anchor]]
+name = "出發日"
+required = true

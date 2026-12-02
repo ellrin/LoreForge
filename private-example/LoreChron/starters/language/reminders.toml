@@ -1,0 +1,7 @@
+[[reminder]]
+id = "r_exam"
+when = "before_anchor"
+anchor = "考試日"
+days = 7
+text = "考前一週：只複習錯題"
+

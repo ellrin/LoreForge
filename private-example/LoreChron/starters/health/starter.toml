@@ -1,0 +1,10 @@
+# A starter is data, not code: a project draft with a layout (docs/l-chron.md §6.2).
+# Ids inside are local; the server gives fresh ones on create.
+id = "health"
+title = "飲食健身"
+blurb = "體重、運動分鐘、每週吃了幾種蔬菜。只記錄也可以。"
+tags = ["kind:health"]
+
+[[anchor]]
+name = "體檢日"
+required = false

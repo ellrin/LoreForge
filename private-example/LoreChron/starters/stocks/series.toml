@@ -1,0 +1,8 @@
+[[series]]
+id = "s_close"
+name = "收盤價"
+unit = ""
+kind = "number"
+period = "day"
+aggregate = "last"
+

@@ -1,0 +1,16 @@
+{
+  "id": "l_research_a",
+  "round": 0,
+  "created": "2026-12-02T00:00:00+08:00",
+  "hero": {
+    "description": "線稿機器人，頭、眼、胸、手、腿各是一個可標註的部位",
+    "parts": [
+      "eyes",
+      "head",
+      "chest",
+      "hands",
+      "legs"
+    ],
+    "format": "svg"
+  }
+}

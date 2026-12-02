@@ -1,0 +1,7 @@
+[[reminder]]
+id = "r_checkup"
+when = "before_anchor"
+anchor = "體檢日"
+days = 7
+text = "體檢前一週：確認空腹與前一晚的飲食"
+

@@ -1,0 +1,9 @@
+[[source]]
+id = "src_arxiv"
+name = "新論文"
+kind = "feed"
+url = ""   # fill in
+folder = "新論文"
+schedule = { every = "daily", at = "08:00:00" }
+outputs = { feed = true }
+

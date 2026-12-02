@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <g fill="none" stroke="currentColor" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" opacity=".85">
+    <g id="part-head">
+      <rect x="370" y="120" width="260" height="200" rx="46"/>
+      <line x1="500" y1="120" x2="500" y2="70"/><circle cx="500" cy="58" r="14"/>
+    </g>
+    <g id="part-eyes"><circle cx="445" cy="215" r="30"/><circle cx="555" cy="215" r="30"/></g>
+    <g id="part-chest"><rect x="340" y="350" width="320" height="300" rx="40"/><rect x="430" y="420" width="140" height="110" rx="18"/></g>
+    <g id="part-hands">
+      <path d="M340 400 L240 520 L260 640"/><circle cx="262" cy="668" r="26"/>
+      <path d="M660 400 L760 520 L740 640"/><circle cx="738" cy="668" r="26"/>
+    </g>
+    <g id="part-legs">
+      <path d="M420 650 L410 860"/><path d="M580 650 L590 860"/>
+      <rect x="360" y="860" width="100" height="40" rx="12"/><rect x="540" y="860" width="100" height="40" rx="12"/>
+    </g>
+  </g>
+</svg>

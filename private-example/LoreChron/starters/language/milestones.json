@@ -1,0 +1,91 @@
+[
+  {
+    "id": "m_goal",
+    "title": "通過檢定",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "考試日",
+      "offset_days": 0
+    },
+    "progress": {
+      "kind": "children"
+    }
+  },
+  {
+    "id": "m_l1",
+    "parent": "m_goal",
+    "title": "第一階段",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "考試日",
+      "offset_days": -120
+    },
+    "progress": {
+      "kind": "children"
+    }
+  },
+  {
+    "id": "m_words",
+    "parent": "m_l1",
+    "title": "單字 2000",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "counter",
+      "series": "s_words",
+      "target": 2000,
+      "baseline": 300
+    }
+  },
+  {
+    "id": "m_grammar",
+    "parent": "m_l1",
+    "title": "文法卡片熟悉",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "brain",
+      "query": {
+        "tags": [
+          "japanese/grammar"
+        ],
+        "kinds": [],
+        "ids": []
+      }
+    }
+  },
+  {
+    "id": "m_l2",
+    "parent": "m_goal",
+    "title": "第二階段",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "考試日",
+      "offset_days": -30
+    },
+    "weight": 2,
+    "progress": {
+      "kind": "children"
+    }
+  },
+  {
+    "id": "m_mock",
+    "parent": "m_l2",
+    "title": "模擬考",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "checklist",
+      "items": [
+        {
+          "text": "第一次模擬考",
+          "done": false
+        },
+        {
+          "text": "第二次模擬考",
+          "done": false
+        }
+      ]
+    }
+  }
+]

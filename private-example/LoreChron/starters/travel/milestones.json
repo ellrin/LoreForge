@@ -1,0 +1,145 @@
+[
+  {
+    "id": "m_prep",
+    "title": "出發準備",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "出發日",
+      "offset_days": -1
+    },
+    "progress": {
+      "kind": "children"
+    }
+  },
+  {
+    "id": "m_passport",
+    "parent": "m_prep",
+    "title": "護照",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "出發日",
+      "offset_days": -90
+    },
+    "progress": {
+      "kind": "checklist",
+      "items": [
+        {
+          "text": "確認效期超過半年",
+          "done": false
+        },
+        {
+          "text": "備份影本",
+          "done": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "m_visa",
+    "parent": "m_prep",
+    "title": "簽證",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "出發日",
+      "offset_days": -60
+    },
+    "progress": {
+      "kind": "checklist",
+      "items": [
+        {
+          "text": "確認需不需要",
+          "done": false
+        },
+        {
+          "text": "準備文件",
+          "done": false
+        },
+        {
+          "text": "送件",
+          "done": false
+        }
+      ]
+    }
+  },
+  {
+    "id": "m_flight",
+    "parent": "m_prep",
+    "title": "機票",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "出發日",
+      "offset_days": -45
+    },
+    "progress": {
+      "kind": "manual",
+      "pct": 0
+    }
+  },
+  {
+    "id": "m_stay",
+    "parent": "m_prep",
+    "title": "住宿",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "出發日",
+      "offset_days": -30
+    },
+    "progress": {
+      "kind": "manual",
+      "pct": 0
+    }
+  },
+  {
+    "id": "m_pack",
+    "parent": "m_prep",
+    "title": "打包清單",
+    "created": "2026-12-01",
+    "deadline": {
+      "kind": "relative",
+      "anchor": "出發日",
+      "offset_days": -2
+    },
+    "progress": {
+      "kind": "checklist",
+      "items": [
+        {
+          "text": "證件與影本",
+          "done": false
+        },
+        {
+          "text": "轉接頭",
+          "done": false
+        },
+        {
+          "text": "常備藥",
+          "done": false
+        },
+        {
+          "text": "雨具",
+          "done": false
+        },
+        {
+          "text": "行動電源",
+          "done": false
+        },
+        {
+          "text": "換洗衣物",
+          "done": false
+        },
+        {
+          "text": "保險證明",
+          "done": false
+        },
+        {
+          "text": "當地現金",
+          "done": false
+        }
+      ]
+    }
+  }
+]

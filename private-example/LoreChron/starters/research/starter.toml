@@ -1,0 +1,6 @@
+# A starter is data, not code: a project draft with a layout (docs/l-chron.md §6.2).
+# Ids inside are local; the server gives fresh ones on create.
+id = "research"
+title = "研究／技術學習"
+blurb = "幾條研究主線：論文資料夾算讀了多少、實驗清單、L-Brain 卡片的熟悉度。"
+tags = ["kind:research"]

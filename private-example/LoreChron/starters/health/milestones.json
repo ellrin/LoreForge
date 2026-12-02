@@ -1,0 +1,24 @@
+[
+  {
+    "id": "m_weight",
+    "title": "體重目標",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "series_goal",
+      "series": "s_weight",
+      "target": 65,
+      "baseline": 70
+    }
+  },
+  {
+    "id": "m_exercise",
+    "title": "運動累計 600 分鐘",
+    "created": "2026-12-01",
+    "progress": {
+      "kind": "counter",
+      "series": "s_exercise",
+      "target": 600,
+      "baseline": 0
+    }
+  }
+]
