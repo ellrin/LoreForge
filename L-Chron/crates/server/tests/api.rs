@@ -343,15 +343,18 @@ async fn extract_respects_robots() {
 #[tokio::test]
 async fn create_from_starter_route() {
     let app = app_with(Models::scripted(&[]));
-    app.install_starter(&example_starters().join("learning"), "learning");
+    app.install_starter(&example_starters().join("language"), "language");
     let (st, list) = app.get("/api/starters").await;
     assert_eq!(st, StatusCode::OK, "{list}");
-    let card = list.as_array().unwrap().iter().find(|c| c["id"] == "learning").expect("the starter is listed");
+    let card = list.as_array().unwrap().iter().find(|c| c["id"] == "language").expect("the starter is listed");
     assert!(card["title"].is_string() && card["blurb"].is_string());
     assert!(card["anchors"].as_array().unwrap().iter().all(|a| a["name"].is_string() && a["required"].is_boolean()), "{card}");
     assert!(card.get("layouts").is_none());
-    let form = json!({ "name": "日語", "summary": "一年內過 N2", "description": "", "anchors": [{ "name": "目標日", "date": "2027-06-30" }] });
-    let (st, p) = app.post("/api/projects", json!({ "starter": "learning", "form": form })).await;
+    let form = json!({ "name": "日語", "summary": "一年內過 N2", "description": "", "anchors": [{ "name": "考試日", "date": "2027-07-04" }] });
+    // the exam date is required in this starter
+    let no_date = json!({ "name": "日語", "summary": "", "description": "", "anchors": [] });
+    assert_eq!(app.post("/api/projects", json!({ "starter": "language", "form": no_date })).await.0, StatusCode::BAD_REQUEST);
+    let (st, p) = app.post("/api/projects", json!({ "starter": "language", "form": form })).await;
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["name"], "日語");
     assert!(p["ids"].is_object(), "the new ids are in the answer: {p}");
@@ -360,6 +363,6 @@ async fn create_from_starter_route() {
     assert!(!one["milestones"].as_array().unwrap().is_empty(), "{one}");
     // errors: unknown starter, a form without a name, a starter without a form
     assert_eq!(app.post("/api/projects", json!({ "starter": "nope", "form": form })).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(app.post("/api/projects", json!({ "starter": "learning", "form": { "name": " " } })).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(app.post("/api/projects", json!({ "starter": "learning" })).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(app.post("/api/projects", json!({ "starter": "language", "form": { "name": " " } })).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(app.post("/api/projects", json!({ "starter": "language" })).await.0, StatusCode::BAD_REQUEST);
 }
