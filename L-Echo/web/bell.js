@@ -5,24 +5,6 @@
 (() => {
   const EVERY = 5 * 60 * 1000;
   const B = { rows: [], count: 0, btn: null, badge: null, bubble: null, pop: null };
-  const NS = "http://www.w3.org/2000/svg";
-
-  function icon() {
-    const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("class", "i");
-    svg.setAttribute("aria-hidden", "true");
-    const p = document.createElementNS(NS, "path");
-    p.setAttribute("d", "M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4");
-    p.setAttribute("fill", "none");
-    p.setAttribute("stroke", "currentColor");
-    p.setAttribute("stroke-width", "1.7");
-    p.setAttribute("stroke-linecap", "round");
-    p.setAttribute("stroke-linejoin", "round");
-    svg.append(p);
-    return svg;
-  }
-
   function el(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -32,15 +14,12 @@
 
   function paint() {
     const n = B.count;
+    const text = n > 99 ? "99+" : String(n);
     if (B.btn) {
       B.btn.hidden = n === 0;
       B.btn.setAttribute("aria-label", n ? `L-Chron：${n} 項快到期或落後` : "L-Chron 沒有要注意的");
-      B.badge.textContent = n > 99 ? "99+" : String(n);
     }
-    if (B.bubble) {
-      B.bubble.hidden = n === 0;
-      B.bubble.textContent = n > 99 ? "99+" : String(n);
-    }
+    for (const b of [B.badge, B.bubble]) if (b) { b.hidden = n === 0; b.textContent = text; }
     if (n === 0) closeList();
   }
 
@@ -98,7 +77,7 @@
       B.btn.id = "bell";
       B.btn.title = "L-Chron：快到期或落後的里程碑";
       B.badge = el("span", "bell-badge");
-      B.btn.append(icon(), B.badge);
+      B.btn.append(icon("bell"), B.badge);
       B.btn.addEventListener("click", list);
       host.append(B.btn);
       const bubble = document.getElementById("bubble");
@@ -106,7 +85,6 @@
       paint();
     },
     refresh,
-    count: () => B.count,
   };
 
   setTimeout(refresh, 1200);
