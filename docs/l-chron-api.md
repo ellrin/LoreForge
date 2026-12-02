@@ -1,6 +1,6 @@
 # L-Chron API 契約（凍結）
 
-`docs/l-chron.md` §10 的每條路由。型別名稱指 `L-Chron/crates/core/src/types.rs`（JSON 即其 serde 形式）。要改這份文件，經主模型。
+`docs/l-chron.md` §10 的每條路由。型別名稱指 `commons/crates/lore-chron/src/types.rs`（JSON 即其 serde 形式）。要改這份文件，經主模型。
 
 ## 通則
 
@@ -107,31 +107,27 @@
 | POST | `/api/intake/draft` | `Intake` | `Draft` |
 | POST | `/api/quick` | `{text, project?: Id, from?: "le"}` | `Preview`（不寫入） |
 | POST | `/api/quick/commit` | `{preview: Preview, project?: Id}`（可改過） | `{entry?: Entry, milestone?: Milestone}` |
-| GET | `/api/pending` | — | `[Preview]`（收件匣處理後等確認的） |
-| POST | `/api/pending/{id}/commit` | `{preview?: Preview}` | 同 `quick/commit` |
-| DELETE | `/api/pending/{id}` | — | 204 |
 
 ## 給其他 app
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/today` | — | `{date, entries: n, due: [ProgressRow], behind: [ProgressRow], reminders: [{project, text}], pending: n}`（L-Deck widget、L-Echo） |
+| GET | `/api/today` | — | `{date, entries: n, due: [ProgressRow], behind: [ProgressRow], reminders: [{project, text}]}`（L-Deck widget、L-Echo）。到期與落後由共用的 `lore_chron::today::summary` 算，L-Echo 的鈴鐺數字用同一個函式（`Today::bell()`，到期∪落後、每個里程碑只算一次）；沒有「待確認」數。`reminders` 是今天會響的提醒（不寫入任何東西） |
 | GET | `/api/jobs/{id}` | `?wait=秒` | `{state: running/done/failed, progress: 0–1, message, result?}` |
 | GET | `/api/settings` | — | `Settings` |
 | PUT | `/api/settings` | `Settings` | `Settings` |
 
 **共用路由**：`/api/engines*`、`/api/voice*`、`/api/lore/focus*`（id `ch`），以及 `lore_shell::FILES`。
 
-## 收件匣（L-Chron 沒開時，其他 app 的檔案約定）
+## 其他 app 直接寫入（沒有收件匣、沒有待確認）
 
-- 寫入：`private/LoreChron/inbox/<id>.json`，內容是 `InboxItem`。
-  - `id` 以 `i_` 開頭，後面只用 `[A-Za-z0-9_]`。
-  - 先寫暫存檔再改名。
-- 不寫其他任何檔案。
-- L-Chron（或 `lorechron-cli due`）讀到後：
-  - 解析成 `Preview`，放進 `pending/`。
-  - 刪掉收件匣的檔案。
-  - 作者在 L-Chron 確認才寫入。
+- 資料層是共用 crate `commons/crates/lore-chron`（像 L-Brain 的 kb-core）：L-Echo 等 app 直接用它的 `Store`、`ops::quick_ask`、`ops::apply_preview` 讀寫 `private/LoreChron/`，L-Chron 不必開著。
+- 寫入時拿 `Store::lock`；寫完後 L-Chron 的索引在下一次讀取前同步（`Index::sync` 只重讀有變的月檔），所以搜尋、一句話、建議、依標籤列紀錄都看得到別的 app 剛寫的東西。
+- 一句話流程：`/api/quick` 回 `Preview`（不寫入）→ 作者確認 → `/api/quick/commit`（或 app 自己呼叫 `ops::apply_preview`）。
+
+## 提醒
+
+提醒不走 API：`lorechron-cli due`／server 的背景工作把到期的提醒寫進 macOS「提醒事項」的清單「L-Chron」（見 `docs/l-chron.md` §4.7）。
 
 ## 連結
 

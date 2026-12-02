@@ -106,7 +106,7 @@ L-Chron 不複製知識，只**指向**它；L-Brain 不存日誌。L-Chron 提�
 日／週／月。內容 = 該期間的紀錄＋動態＋數值變化＋完成的里程碑。只在內容變了（輸入的雜湊不同）時才重生。
 
 ### 4.7 提醒
-`{when, text, milestone?}`。來源可以是期限、錨定日倒數，或每日回顧時間。送給 L-Echo；L-Echo 沒開時用系統通知。
+`{when, text, milestone?}`。來源可以是期限、錨定日倒數，或每日回顧時間。寫進 macOS 原生「提醒事項」的清單「L-Chron」（AppleScript `osascript`，只在 macOS；別的系統安靜略過）。每一筆的內文帶標記 `[lore-ch:<專案>/<提醒或里程碑 id>]`，重跑時找到同一筆就更新，不會重複；里程碑完成或被刪掉，它的提醒就標成完成；提醒本身被刪掉也一樣。期限前 N 天、錨定日前 N 天，是當天 09:00 到期的一筆；每日回顧（`chron.toml`）是一筆每天往前挪到當天該時間的「每日」提醒，文字「今天做了什麼？記到 L-Chron」（提醒事項的 AppleScript 沒有重複規則，所以用「挪到今天」模擬）。作者自己勾掉的不會再被打開（每日那筆隔天才回來）。L-Deck 的提醒 widget（EventKit）和 iPhone 因此都看得到。程式在 `L-Chron/crates/server/src/reminders.rs`，用 `Runner` 介面隔開 `osascript`，測試用假的。
 
 ### 4.8 例子只是積木的組合（驗證用，不寫進程式）
 
@@ -287,7 +287,7 @@ answers = [ … ]
 ## 9. 來源與抓取
 
 ### 9.1 執行
-- **排程**：一個 LaunchAgent（`StartInterval` 15 分鐘）執行一次性指令 `lorechron-cli due`：找出到期的來源與提醒，執行後結束。照 L-Shelf 的做法：可選「插電才跑」，寫執行紀錄，安裝腳本是 `scripts/install-chron-schedule.sh`。
+- **排程**：一個 LaunchAgent（`StartInterval` 15 分鐘）執行一次性指令 `lorechron-cli due`：找出到期的來源，並同步「提醒事項」，執行後結束。照 L-Shelf 的做法：可選「插電才跑」，寫執行紀錄，安裝腳本是 `scripts/install-chron-schedule.sh`。
 - **手動**：app 的「立即執行」呼叫同一段程式。
 - **互斥**：用鎖檔，同一個來源同時只跑一個。
 
@@ -397,8 +397,8 @@ GET    /api/jobs/{id}                                   背景工作（lore-jobs
 
 | 對象 | 方向 | 做法 | 要改哪裡 |
 |---|---|---|---|
-| **L-Echo** | Echo → Chron | 語音記一筆、加里程碑：Echo 呼叫 `/api/quick`（預覽）→ 唸出預覽 → 作者說「好」→ `/api/quick/commit`。Chron 沒開時，Echo 把原話寫進收件匣 `private/LoreChron/inbox/<id>.json`（§12A-9），不把 Chron 叫起來。 | L-Echo：新增 `chronctx.rs`、動作（照 `docs/loreecho.md` §4a） |
-| | Chron → Echo | 每日回顧、期限提醒：`due` 到時間時，Echo 開著就推給 Echo（新增 `POST /api/lore/nudge {app, text, actions}`），Echo 開口問；回答走上一列的流程。Echo 沒開 → 系統通知。 | L-Echo：nudge 路由與顯示 |
+| **L-Echo** | Echo → Chron | 語音記一筆、加里程碑：Echo 直接用 `lore-chron`（`ops::quick_ask` → 模型 → 唸出預覽 → 作者說「好」→ `ops::apply_preview`），Chron 開不開都一樣，沒有收件匣、沒有待確認（§12A-9）。 | L-Echo：`chronctx.rs` 改用 `lore-chron` |
+| | Chron → Echo | 鈴鐺：L-Echo 用 `lore_chron::today::summary` 的 `Today::bell()`（到期∪落後，每個里程碑一次）顯示數字。提醒不再推給 Echo，改寫進原生「提醒事項」（§4.7）。 | L-Echo：鈴鐺 |
 | | Chron → Echo | focus：Chron 回報目前的專案，Echo 才知道「這個」指誰。 | Chron：掛 focus router |
 | **L-Brain** | Chron 讀 | `brain` 進度：用 `lore-learn` 唯讀讀 kb-core 的卡片狀態（依標籤／種類／id）。 | `lore-learn`：加一個依條件算熟悉比例的函式 |
 | | Chron 寫 | 專案收尾或月摘要裡的「學到什麼」→ L-Brain 待審區（`POST /api/pending`，沒開就寫 `pending/`），作者在 L-Brain 確認。 | `lore-know/manifests/ch.toml`（宣告類別） |
@@ -450,8 +450,8 @@ GET    /api/jobs/{id}                                   背景工作（lore-jobs
    - 寫紀錄時用 `query_relevant`／kb-core 的全文索引取 Top-8，有界地多走一層連結。
    - 作者接受後呼叫 `record_used`，讓 Brain 的排序學到。
 9. **對方沒開就直接處理**：
-   - L-Echo 寫入時，L-Chron 沒開就把原話寫進收件匣 `private/LoreChron/inbox/<id>.json`，不把 L-Chron 叫起來。照 L-Echo 寫 L-Paper 筆記的做法：靠檔案格式約定，Echo 不依賴 Chron 的 crate。
-   - 收件匣由 `lorechron-cli due` 或下次開 Chron 時處理：解析成預覽，放進 `pending/`，作者確認才寫入。Echo 回覆「記下了，下次打開 Chron 確認」。
+   - 沒有收件匣：資料層是共用 crate `commons/crates/lore-chron`，L-Echo 等 app 直接透過它讀寫同一批檔案（`Store`、`ops::apply_preview`、`ops::quick_ask`），不必叫起 L-Chron。
+   - 別的 app 在 server 執行時寫月檔，所以每次讀索引（搜尋、一句話、建議、依標籤列紀錄）前先 `Index::sync`，它只重讀有變的檔案；`ops::quick_ask` 自己也會先同步。
    - L-Chron 讀別的 app 一律走唯讀讀取器。
 10. **畫面**：儀表板 API 回的是算好的彙整，背景工作用長輪詢（L-Slide 的做法）。
 11. **量測**：在 `scripts/check-real-scale.sh` 加入 L-Chron 項目（唯讀、只印數量與耗時）。
@@ -481,10 +481,10 @@ GET    /api/jobs/{id}                                   背景工作（lore-jobs
 我寫好驗證腳本，作者在 Mac 上跑（或把 Mac 透過 Remote Control 接到 session）。結果決定 §11 的 `ch-image`／`ch-anchors` 怎麼做；S1 不行的話，主視覺先走 SVG。
 
 ### 13.2 主模型先凍結（提交成 stub）
-1. `L-Chron/` 骨架：workspace、`crates/{core,crawl,server,cli}`、`apps/desktop`、`web/`、`CLAUDE.md`。
-2. `crates/core/src/types.rs`：§4、§5 的全部型別（serde），含 `Progress`、`Deadline`、`SourceKind`、`Schedule`。
+1. `L-Chron/` 骨架：workspace、`crates/{crawl,server,cli}`（資料層在 `commons/crates/lore-chron`）、`apps/desktop`、`web/`、`CLAUDE.md`。
+2. `commons/crates/lore-chron/src/types.rs`：§4、§5 的全部型別（serde），含 `Progress`、`Deadline`、`SourceKind`、`Schedule`。
 3. `docs/l-chron-api.md`：§10 每條路由的請求與回應 JSON。
-4. `crates/core/layout.schema.json`：§8.1。
+4. `commons/crates/lore-chron/layout.schema.json`：§8.1。
 5. `tasks.toml`：§11 每個任務的輸入與輸出 JSON 形狀。
 6. `private-example/LoreChron/`：空的 `chron.toml`＋ `starters/` 裡 5 個起手範例（合成資料，每個 2–3 個版面；主視覺在 S1 通過後生一次，存成檔案）。
 7. commons 的小改動：`ports`、`link_allowed`、`install-apps.sh`。
@@ -521,7 +521,7 @@ GET    /api/jobs/{id}                                   背景工作（lore-jobs
 
 不分 v0／v1 依序做。能同時做的就同時做，直接做到目標，再開始真正的測試與版本迭代。
 
-1. **凍結**（主模型）：型別、trait、API 格式、版面元件登記、LLM 任務的輸入輸出、收件匣格式，提交成可以編譯的 stub。每一包只依賴這些介面，不依賴別包的實作。
+1. **凍結**（主模型）：型別、trait、API 格式、版面元件登記、LLM 任務的輸入輸出，提交成可以編譯的 stub。每一包只依賴這些介面，不依賴別包的實作。
 2. **全部平行**：§13 的每一包同時開工，各自一個 worktree。只有「需要作者的 Mac 才能驗證」的部分（agy 生圖、看圖、去背）先對著假的寫，留到真實測試時確認。
 3. **同時**：主模型做畫面（先和作者看圖討論）。
 4. **收齊**：主模型逐包測試、提交；審查 agent 讀過並接線；整個 workspace 測試。
