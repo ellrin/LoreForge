@@ -1,1 +1,7 @@
-[]
+[
+  { "part": "words", "milestone": "m_words", "x": 0, "y": 0, "side": "left" },
+  { "part": "core", "milestone": "m_goal", "x": 0, "y": 0, "side": "left" },
+  { "part": "stage2", "milestone": "m_l2", "x": 0, "y": 0, "side": "right" },
+  { "part": "grammar", "milestone": "m_grammar", "x": 0, "y": 0, "side": "right" },
+  { "part": "mock", "milestone": "m_mock", "x": 0, "y": 0, "side": "right" }
+]

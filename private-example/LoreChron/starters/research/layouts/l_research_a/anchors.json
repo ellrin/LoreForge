@@ -1,37 +1,7 @@
 [
-  {
-    "part": "eyes",
-    "milestone": "m_vision",
-    "x": 0,
-    "y": 0,
-    "side": "left"
-  },
-  {
-    "part": "head",
-    "milestone": "m_rl",
-    "x": 0,
-    "y": 0,
-    "side": "right"
-  },
-  {
-    "part": "chest",
-    "milestone": "m_wm",
-    "x": 0,
-    "y": 0,
-    "side": "right"
-  },
-  {
-    "part": "hands",
-    "milestone": "m_exp",
-    "x": 0,
-    "y": 0,
-    "side": "left"
-  },
-  {
-    "part": "legs",
-    "milestone": "m_skill",
-    "x": 0,
-    "y": 0,
-    "side": "right"
-  }
+  { "part": "eyes", "milestone": "m_vision", "x": 458, "y": 207, "side": "left" },
+  { "part": "hands", "milestone": "m_exp", "x": 238, "y": 672, "side": "left" },
+  { "part": "head", "milestone": "m_rl", "x": 556, "y": 140, "side": "right" },
+  { "part": "chest", "milestone": "m_wm", "x": 518, "y": 478, "side": "right" },
+  { "part": "legs", "milestone": "m_skill", "x": 566, "y": 798, "side": "right" }
 ]

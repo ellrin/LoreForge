@@ -4,17 +4,17 @@
   "blocks": [
     {
       "type": "hero",
-      "span": 8
+      "span": 12
     },
     {
       "type": "milestones",
-      "span": 4,
+      "span": 5,
       "depth": 2,
       "show": "pct+status"
     },
     {
       "type": "series",
-      "span": 6,
+      "span": 7,
       "series": "s_papers",
       "period": "week",
       "chart": "bar"
@@ -27,7 +27,7 @@
     },
     {
       "type": "timeline",
-      "span": 12,
+      "span": 6,
       "range": "30d"
     }
   ]

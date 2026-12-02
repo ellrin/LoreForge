@@ -1,5 +1,16 @@
 {
   "id": "l_travel_a",
   "round": 0,
-  "created": "2026-12-02T00:00:00+08:00"
+  "created": "2026-12-02T00:00:00+08:00",
+  "hero": {
+    "description": "東亞等高線航線地圖：從台灣出發沿航線飛抵關西京都，標記護照、簽證、機票、住宿與行李節點",
+    "parts": [
+      "passport",
+      "visa",
+      "flight",
+      "stay",
+      "pack"
+    ],
+    "format": "svg"
+  }
 }

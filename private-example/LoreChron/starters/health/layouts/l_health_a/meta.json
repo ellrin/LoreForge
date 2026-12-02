@@ -1,5 +1,13 @@
 {
   "id": "l_health_a",
   "round": 0,
-  "created": "2026-12-02T00:00:00+08:00"
+  "created": "2026-12-02T00:00:00+08:00",
+  "hero": {
+    "description": "體態與心肺遙測儀表：上方為體重平衡刻度，下方為運動心率脈波",
+    "parts": [
+      "weight",
+      "exercise"
+    ],
+    "format": "svg"
+  }
 }

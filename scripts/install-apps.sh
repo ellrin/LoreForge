@@ -21,11 +21,11 @@ for a in "$@"; do
   case $a in
     --no-dock) dock=0 ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
-    L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck) apps+=$a ;;
+    L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck|L-Chron) apps+=$a ;;
     *) echo "不認得的 App：$a" >&2; exit 2 ;;
   esac
 done
-(( ${#apps} )) || apps=(L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck)
+(( ${#apps} )) || apps=(L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck L-Chron)
 
 sign_id=${LOREFORGE_SIGN:-LoreForge Local}
 security find-identity -p codesigning 2>/dev/null | grep -qF "\"$sign_id\"" || sign_id=""
@@ -46,7 +46,7 @@ sign_app() {
 quit() { osascript -e "tell application id \"$1\" to quit" >/dev/null 2>&1 || true; }
 
 # 改名前的 App 名稱：同一個 App（bundle id 沒變），安裝新名稱時把舊的那份移掉，Dock 上的舊圖示原地換成新的。
-typeset -A old_name=(L-Paper PaperComposer L-Slide SlideComposer L-Brain KnowledgeBase L-Reader LoreReader L-Echo LoreEcho L-Shelf LoreShelf L-Deck NeonDeck)
+typeset -A old_name=(L-Paper PaperComposer L-Slide SlideComposer L-Brain KnowledgeBase L-Reader LoreReader L-Echo LoreEcho L-Shelf LoreShelf L-Deck NeonDeck L-Chron LoreChron)
 
 installed=()
 for a in $apps; do
@@ -79,7 +79,7 @@ items = d.setdefault("persistent-apps", [])
 def url(p): return "file://" + urllib.parse.quote(p.rstrip("/") + "/")
 def name(it): return it.get("tile-data", {}).get("file-label", "")
 old = {"L-Paper": "PaperComposer", "L-Slide": "SlideComposer", "L-Brain": "KnowledgeBase", "L-Reader": "LoreReader",
-    "L-Echo": "LoreEcho", "L-Shelf": "LoreShelf", "L-Deck": "NeonDeck"}
+    "L-Echo": "LoreEcho", "L-Shelf": "LoreShelf", "L-Deck": "NeonDeck", "L-Chron": "LoreChron"}
 def tile(label, u): return {"tile-type": "file-tile", "tile-data": {"file-label": label,
     "file-data": {"_CFURLString": u, "_CFURLStringType": 15}}}
 for path in apps:

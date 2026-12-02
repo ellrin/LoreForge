@@ -1,0 +1,16 @@
+[package]
+name = "lorechron"
+version.workspace = true
+edition.workspace = true
+description = "L-Chron desktop app"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ch-server = { path = "../../crates/server" }
+lore-home.workspace = true
+dirs.workspace = true
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"

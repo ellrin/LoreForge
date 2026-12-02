@@ -3,31 +3,34 @@
   "columns": 12,
   "blocks": [
     {
-      "type": "series",
-      "span": 6,
-      "series": "s_veg",
-      "period": "week",
-      "chart": "bar"
+      "type": "hero",
+      "span": 8
+    },
+    {
+      "type": "ring",
+      "span": 4,
+      "milestone": "m_exercise"
     },
     {
       "type": "series",
-      "span": 6,
+      "span": 4,
       "series": "s_weight",
       "period": "week",
       "chart": "line"
     },
     {
       "type": "series",
-      "span": 6,
+      "span": 4,
       "series": "s_exercise",
       "period": "week",
       "chart": "bar"
     },
     {
-      "type": "milestones",
-      "span": 6,
-      "depth": 1,
-      "show": "pct"
+      "type": "series",
+      "span": 4,
+      "series": "s_veg",
+      "period": "week",
+      "chart": "bar"
     },
     {
       "type": "heatmap",

@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <defs>
+    <radialGradient id="mapSea" cx="52%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="var(--accent-2)" stop-opacity="0.16"/>
+      <stop offset="65%" stop-color="var(--accent-2)" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="var(--accent-2)" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mapLand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="var(--accent-2)" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="mapRoute" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="var(--ok)" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="var(--accent-2)" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <!-- sea glow & cartographic frame -->
+  <circle cx="500" cy="500" r="445" fill="url(#mapSea)"/>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.2">
+    <rect x="75" y="95" width="850" height="810" rx="22"/>
+    <!-- latitude lines -->
+    <line x1="75" y1="265" x2="925" y2="265" stroke-dasharray="4 8"/>
+    <line x1="75" y1="445" x2="925" y2="445" stroke-dasharray="4 8"/>
+    <line x1="75" y1="625" x2="925" y2="625" stroke-dasharray="4 8"/>
+    <line x1="75" y1="795" x2="925" y2="795" stroke-dasharray="4 8"/>
+    <!-- longitude lines -->
+    <line x1="235" y1="95" x2="235" y2="905" stroke-dasharray="4 8"/>
+    <line x1="465" y1="95" x2="465" y2="905" stroke-dasharray="4 8"/>
+    <line x1="695" y1="95" x2="695" y2="905" stroke-dasharray="4 8"/>
+  </g>
+  <g fill="currentColor" fill-opacity="0.34" font-family="monospace" font-size="18">
+    <text x="90" y="256">36°N</text>
+    <text x="90" y="436">32°N</text>
+    <text x="90" y="616">28°N</text>
+    <text x="90" y="786">24°N</text>
+    <text x="244" y="122">122°E</text>
+    <text x="474" y="122">130°E</text>
+    <text x="704" y="122">136°E</text>
+  </g>
+
+  <!-- background continental context (China coast & Korean Peninsula, subtle) -->
+  <g fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M75 290 L132 320 L158 372 L145 430 L172 486 L156 555 L118 618 L75 650 Z"/>
+    <path d="M368 105 L446 112 L462 184 L484 248 L452 296 L402 308 L374 268 L382 204 Z"/>
+  </g>
+
+  <!-- Japan archipelago: Kyushu, Shikoku, Honshu -->
+  <g fill="url(#mapLand)" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Kyushu -->
+    <path d="M498 398 L544 388 L568 424 L560 472 L532 512 L500 502 L486 456 L478 424 Z"/>
+    <!-- Shikoku -->
+    <path d="M582 406 L632 392 L658 412 L646 444 L604 452 L578 434 Z"/>
+    <!-- Honshu -->
+    <path d="M524 374 L584 352 L644 334 L678 332 L704 358 L734 342 L772 324 L816 336 L838 318 L854 252 L878 176 L852 138 L820 174 L806 246 L768 286 L724 294 L684 298 L636 308 L576 326 L532 350 Z"/>
+    <!-- topographic contour inside Honshu/Kansai -->
+    <path d="M610 330 L682 316 L752 308 L804 268" fill="none" stroke="var(--accent-2)" stroke-opacity="0.4" stroke-width="1.4" stroke-dasharray="4 5"/>
+    <!-- Hokkaido hint -->
+    <path d="M852 118 L896 105 L916 128 L874 140 Z" fill-opacity="0.5"/>
+  </g>
+
+  <!-- Ryukyu / Okinawa island chain -->
+  <g fill="url(#mapLand)" stroke="currentColor" stroke-width="1.8">
+    <ellipse cx="456" cy="512" rx="14" ry="7" transform="rotate(-38 456 512)"/>
+    <ellipse cx="404" cy="552" rx="20" ry="8" transform="rotate(-42 404 552)"/>
+    <ellipse cx="348" cy="594" rx="12" ry="6" transform="rotate(-35 348 594)"/>
+    <ellipse cx="304" cy="624" rx="9" ry="5" transform="rotate(-25 304 624)"/>
+  </g>
+
+  <!-- Taiwan -->
+  <g fill="url(#mapLand)" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round">
+    <path d="M236 654 L264 676 L268 724 L254 786 L232 824 L208 806 L192 752 L198 698 L216 664 Z"/>
+    <path d="M238 682 L244 736 L230 792" fill="none" stroke="var(--accent-2)" stroke-opacity="0.55" stroke-width="1.6"/>
+  </g>
+
+  <!-- City labels on map -->
+  <g fill="currentColor" fill-opacity="0.72" font-family="monospace" font-size="20" font-weight="600">
+    <text x="150" y="652">TPE</text>
+    <text x="722" y="378">KYOTO / KIX</text>
+  </g>
+
+  <!-- Great-circle flight path (Taipei -> Kansai / Kyoto) -->
+  <path d="M236 668 Q438 468 686 346" fill="none" stroke="url(#mapRoute)" stroke-width="3.6" stroke-dasharray="10 7" stroke-linecap="round"/>
+  <path d="M236 668 Q518 622 686 346" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5" stroke-dasharray="3 7"/>
+
+  <!-- part: passport (Taipei departure gate) -->
+  <g id="part-passport" fill="none" stroke="currentColor">
+    <circle cx="236" cy="668" r="24" fill="var(--ok)" fill-opacity="0.16" stroke="var(--ok)" stroke-width="2.2"/>
+    <circle cx="236" cy="668" r="8" fill="var(--ok)" stroke="var(--bg)" stroke-width="2"/>
+  </g>
+
+  <!-- part: pack (pre-departure gear on Taiwan) -->
+  <g id="part-pack" fill="none" stroke="currentColor" stroke-linejoin="round">
+    <circle cx="224" cy="768" r="22" fill="var(--panel)" fill-opacity="0.8" stroke="var(--accent-3)" stroke-width="2.2"/>
+    <rect x="213" y="759" width="22" height="17" rx="3" stroke="var(--accent-3)" stroke-width="2"/>
+    <path d="M219 759 L219 754 L229 754 L229 759" stroke="var(--accent-3)" stroke-width="1.8"/>
+  </g>
+
+  <!-- part: visa (Okinawa corridor checkpoint) -->
+  <g id="part-visa" fill="none" stroke="currentColor">
+    <circle cx="386" cy="540" r="22" fill="var(--panel)" fill-opacity="0.8" stroke="var(--warn)" stroke-width="2.2" stroke-dasharray="5 4"/>
+    <polygon points="386,527 397,534 397,546 386,553 375,546 375,534" fill="var(--warn)" fill-opacity="0.25" stroke="var(--warn)" stroke-width="2"/>
+  </g>
+
+  <!-- part: flight (mid-air delta jet on trajectory) -->
+  <g id="part-flight" fill="none" stroke="currentColor" stroke-linejoin="round">
+    <circle cx="518" cy="442" r="34" fill="var(--accent)" fill-opacity="0.12" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 5"/>
+    <path d="M494 452 L544 426 L520 464 L516 448 Z" fill="var(--accent)" fill-opacity="0.55" stroke="var(--accent)" stroke-width="2.2"/>
+  </g>
+
+  <!-- part: stay (Kyoto / Kansai destination beacon) -->
+  <g id="part-stay" fill="none" stroke="currentColor">
+    <circle cx="686" cy="346" r="36" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="1.6" stroke-dasharray="4 6"/>
+    <circle cx="686" cy="346" r="20" fill="var(--accent)" fill-opacity="0.2" stroke="var(--accent)" stroke-width="2.4"/>
+    <circle cx="686" cy="346" r="7" fill="var(--accent)"/>
+  </g>
+</svg>

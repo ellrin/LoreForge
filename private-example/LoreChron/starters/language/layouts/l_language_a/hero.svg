@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <defs>
+    <radialGradient id="lgHalo" cx="50%" cy="50%" r="46%">
+      <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="var(--accent-2)" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="var(--accent-2)" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="500" cy="500" r="420" fill="url(#lgHalo)"/>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.6">
+    <circle cx="500" cy="500" r="390" stroke-dasharray="5 9"/>
+    <circle cx="500" cy="500" r="300"/>
+    <circle cx="500" cy="500" r="210" stroke-dasharray="3 6"/>
+    <line x1="110" y1="500" x2="890" y2="500" stroke-dasharray="3 7"/>
+    <line x1="500" y1="110" x2="500" y2="890" stroke-dasharray="3 7"/>
+  </g>
+  <!-- part: core (overall exam goal) -->
+  <g id="part-core" fill="none" stroke="currentColor">
+    <polygon points="500,390 595,445 595,555 500,610 405,555 405,445" fill="var(--accent)" fill-opacity="0.14" stroke="var(--accent)" stroke-width="2.8"/>
+    <polygon points="500,432 560,466 560,534 500,568 440,534 440,466" stroke="var(--accent-2)" stroke-width="1.8"/>
+    <circle cx="500" cy="500" r="24" fill="var(--accent)" fill-opacity="0.32" stroke="var(--accent)" stroke-width="2.4"/>
+  </g>
+  <!-- part: words (left lexical orbital module) -->
+  <g id="part-words" fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M235 350 A300 300 0 0 0 235 650" stroke="var(--accent-2)" stroke-width="4"/>
+    <rect x="176" y="458" width="94" height="84" rx="14" fill="var(--panel)" fill-opacity="0.7" stroke="var(--accent-2)" stroke-width="2.4"/>
+    <line x1="196" y1="484" x2="250" y2="484" stroke="var(--accent-2)" stroke-width="2.4"/>
+    <line x1="196" y1="504" x2="238" y2="504" stroke-width="2"/>
+    <line x1="196" y1="522" x2="246" y2="522" stroke-width="2" stroke-opacity="0.65"/>
+  </g>
+  <!-- part: grammar (right syntax lattice) -->
+  <g id="part-grammar" fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M765 350 A300 300 0 0 1 765 650" stroke="var(--accent-3)" stroke-width="4"/>
+    <circle cx="778" cy="468" r="16" stroke="var(--accent-3)" stroke-width="2.4"/>
+    <circle cx="814" cy="524" r="16" stroke="var(--accent-3)" stroke-width="2.4"/>
+    <circle cx="744" cy="528" r="16" stroke="var(--accent-3)" stroke-width="2.4"/>
+    <line x1="778" y1="484" x2="806" y2="510" stroke="var(--accent-3)" stroke-width="2"/>
+    <line x1="772" y1="484" x2="752" y2="514" stroke="var(--accent-3)" stroke-width="2"/>
+    <line x1="760" y1="526" x2="798" y2="526" stroke="var(--accent-3)" stroke-width="2"/>
+  </g>
+  <!-- part: stage2 (upper advancement bridge) -->
+  <g id="part-stage2" fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M350 235 A300 300 0 0 1 650 235" stroke="var(--accent)" stroke-width="4"/>
+    <polygon points="500,152 544,218 456,218" fill="var(--accent)" fill-opacity="0.2" stroke="var(--accent)" stroke-width="2.4"/>
+  </g>
+  <!-- part: mock (lower calibration gate) -->
+  <g id="part-mock" fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M350 765 A300 300 0 0 0 650 765" stroke="var(--accent-2)" stroke-width="4"/>
+    <rect x="444" y="756" width="112" height="58" rx="10" fill="var(--panel)" fill-opacity="0.7" stroke="var(--accent-2)" stroke-width="2.4"/>
+    <polyline points="466,786 488,800 534,768" stroke="var(--ok)" stroke-width="3.2"/>
+  </g>
+</svg>

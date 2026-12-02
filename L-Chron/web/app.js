@@ -1,12 +1,12 @@
-// L-Chron page: the left rail, the per-project views (dashboard from the layout spec, timeline,
-// milestones, feed, sources, settings), the one-sentence input, and the creation flow.
-// Data only through ChronApi (demo data only with `?demo` in the URL).
+// L-Chron page: floating HUD rail, ambient telemetry stage, per-project views (dashboard from
+// layout spec, timeline, milestones, feed, sources, settings), one-sentence command input, and
+// the creation flow. Data only through ChronApi (demo data only with `?demo` in the URL).
 (async function () {
   const { esc } = ChronBlocks.util;
   const ic = (n) => icon(n).outerHTML;
   const $ = (s, r = document) => r.querySelector(s);
   const qs = new URLSearchParams(location.search);
-  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null };
+  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null, collapsed: false };
 
   LoreShell.mount({
     app: "ch", brand: "L/CHRON", host: "#top",
@@ -14,7 +14,86 @@
     keys: [{ label: "記一筆", keys: "/" }, { label: "新增專案", keys: "N" }],
   });
 
-  // ── left rail ──
+  // ── ambient telemetry backdrop (L-Shelf lback DNA: static, repainted only on resize / theme) ──
+  function parseCol(str) {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 1;
+    const x = cv.getContext("2d");
+    x.fillStyle = str || "#888";
+    x.fillRect(0, 0, 1, 1);
+    return x.getImageData(0, 0, 1, 1).data;
+  }
+  const rgba = (d, a) => `rgba(${d[0]},${d[1]},${d[2]},${a})`;
+  function paintAmb() {
+    const cv = $("#amb");
+    if (!cv) return;
+    const W = innerWidth, H = innerHeight;
+    const scale = Math.min(2, devicePixelRatio || 1) * 0.5;
+    cv.width = Math.max(1, Math.round(W * scale));
+    cv.height = Math.max(1, Math.round(H * scale));
+    const c = cv.getContext("2d");
+    c.setTransform(scale, 0, 0, scale, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const st = getComputedStyle(document.documentElement);
+    const light = document.documentElement.dataset.mode === "light";
+    const a1 = parseCol(st.getPropertyValue("--accent").trim());
+    const a2 = parseCol(st.getPropertyValue("--accent-2").trim());
+    const wire = parseCol(st.getPropertyValue("--line-strong").trim());
+    const surf = parseCol(st.getPropertyValue("--surface").trim());
+    const cx = W * 0.56, cy = H * 0.34, R = Math.min(W, H) * 0.34;
+    const k = light ? 0.55 : 1;
+
+    // soft central ambient lift
+    let g = c.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.68);
+    g.addColorStop(0, rgba(surf, 0.34 * k));
+    g.addColorStop(1, rgba(surf, 0));
+    c.fillStyle = g;
+    c.fillRect(0, 0, W, H);
+
+    // accent-2 orbital halo (signature L-Shelf glow)
+    g = c.createRadialGradient(cx, cy, R * 0.55, cx, cy, R * 1.45);
+    g.addColorStop(0, rgba(a2, 0));
+    g.addColorStop(0.42, rgba(a2, 0.085 * k));
+    g.addColorStop(1, rgba(a2, 0));
+    c.fillStyle = g;
+    c.fillRect(0, 0, W, H);
+
+    // secondary warm/accent counter-glow bottom-right
+    g = c.createRadialGradient(W * 0.88, H * 0.82, 0, W * 0.88, H * 0.82, Math.min(W, H) * 0.45);
+    g.addColorStop(0, rgba(a1, 0.055 * k));
+    g.addColorStop(1, rgba(a1, 0));
+    c.fillStyle = g;
+    c.fillRect(0, 0, W, H);
+
+    // subtle radial distance rays
+    c.lineWidth = 1;
+    for (let i = 0; i < 32; i++) {
+      const ang = (i / 32) * Math.PI * 2 + 0.09;
+      const r0 = R * (1.25 + 0.28 * ((i * 7) % 5) / 4), r1 = Math.max(W, H);
+      const ray = c.createLinearGradient(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0, cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      ray.addColorStop(0, rgba(wire, 0));
+      ray.addColorStop(0.28, rgba(wire, (light ? 0.22 : 0.16) * (i % 3 ? 0.55 : 1)));
+      ray.addColorStop(1, rgba(wire, 0));
+      c.strokeStyle = ray;
+      c.beginPath();
+      c.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+      c.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+      c.stroke();
+    }
+
+    // faint orbital guide ring
+    c.strokeStyle = rgba(a2, light ? 0.14 : 0.12);
+    c.setLineDash([4, 8]);
+    c.beginPath();
+    c.arc(cx, cy, R * 1.12, 0, Math.PI * 2);
+    c.stroke();
+    c.setLineDash([]);
+  }
+  paintAmb();
+  window.addEventListener("resize", paintAmb);
+  new MutationObserver(paintAmb).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-mode"] });
+
+  // ── left floating frosted rail ──
   const ACTS = [
     { view: "dashboard", icon: "layout", label: "儀表板" },
     { view: "timeline", icon: "calendar", label: "時間軸" },
@@ -23,33 +102,53 @@
     { view: "sources", icon: "link", label: "來源" },
     { view: "settings", icon: "gear", label: "設定" },
   ];
+
   function rail() {
     const el = $("#rail");
     el.innerHTML = "";
-    el.classList.toggle("empty", !S.projects.length);
+    const empty = !S.projects.length;
+    el.classList.toggle("empty", empty);
+    el.classList.toggle("collapsed", !empty && S.collapsed);
+
+    const topRow = document.createElement("div");
+    topRow.className = "rail-top";
     const add = document.createElement("button");
     add.className = "rail-add";
-    add.title = "新增專案";
-    add.innerHTML = S.projects.length ? `＋<span class="lbl">新增專案</span>` : "＋";
+    add.title = "新增專案 (N)";
+    add.innerHTML = empty || S.collapsed ? "＋" : `＋<span class="lbl">新增專案</span>`;
     add.onclick = openCreate;
-    el.append(add);
-    for (const { project: p, top } of S.projects) {
+    const tog = document.createElement("button");
+    tog.className = "rail-toggle";
+    tog.title = S.collapsed ? "展開側欄" : "收合側欄";
+    tog.setAttribute("aria-label", "切換側欄");
+    tog.innerHTML = ic("panelLeft");
+    tog.onclick = () => { S.collapsed = !S.collapsed; rail(); };
+    topRow.append(add, tog);
+    el.append(topRow);
+
+    for (const { project: p, top, today } of S.projects) {
       const row = document.createElement("div");
       row.className = "proj" + (p.id === S.pid ? " on" : "");
-      const pct = top[0] ? top[0].value.pct : 0, C = 2 * Math.PI * 8;
-      row.innerHTML = `<span class="pname">${esc(p.name)}</span>
-        <svg class="pmini" viewBox="0 0 22 22"><circle cx="11" cy="11" r="8" fill="none" stroke="var(--line)" stroke-width="3"/>
-        <circle cx="11" cy="11" r="8" fill="none" stroke="var(--accent)" stroke-width="3" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct / 100)}" transform="rotate(-90 11 11)"/></svg>
-        <span class="pacts"></span>`;
-      const acts = row.querySelector(".pacts");
-      for (const a of ACTS) {
-        const b = document.createElement("button");
-        b.className = "pact" + (p.id === S.pid && S.view === a.view ? " on" : "");
-        b.title = a.label;
-        b.innerHTML = ic(a.icon);
-        b.onclick = (e) => { e.stopPropagation(); select(p.id, a.view); };
-        acts.append(b);
-      }
+      row.title = p.name;
+      const pct = top && top.length ? Math.round(top.reduce((s, r) => s + (r.value ? r.value.pct : 0), 0) / top.length) : 0;
+      const hasProgress = top && top.length > 0;
+      const C = 2 * Math.PI * 12;
+      const behind = (today && today.behind) || (top || []).filter((r) => r.value && r.value.state === "behind").length;
+      const overdue = (top || []).filter((r) => r.value && r.value.state === "overdue").length;
+      const dotCls = overdue ? "err" : behind ? "warn" : hasProgress && pct >= 80 ? "ok" : "";
+      const subText = overdue ? `${overdue} 逾期` : behind ? `${behind} 落後` : hasProgress ? `${pct}%` : "";
+      row.innerHTML = `<span class="porb">
+          <svg viewBox="0 0 34 34">
+            <circle class="p-outer" cx="17" cy="17" r="15.5" fill="none" stroke-width="0.9"/>
+            <circle class="p-track" cx="17" cy="17" r="12" fill="none" stroke-width="2.4"/>
+            <circle class="p-val" cx="17" cy="17" r="12" fill="none" stroke-width="2.4" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - (hasProgress ? pct : 28) / 100)}" transform="rotate(-90 17 17)"/>
+          </svg>
+          <span class="p-pct">${hasProgress ? pct : "•"}</span>
+        </span>
+        <span class="pinfo">
+          <span class="pname">${esc(p.name)}</span>
+          ${subText ? `<span class="psub"><i class="pdot ${dotCls}"></i>${esc(subText)}</span>` : ""}
+        </span>`;
       row.onclick = () => select(p.id, "dashboard");
       el.append(row);
     }
@@ -78,25 +177,41 @@
     const mtitle = Object.fromEntries([...(detail.milestones || []).map((m) => [m.id, m.title]), ...progress.map((r) => [r.milestone, r.title])]);
     const stitle = Object.fromEntries((detail.series || []).map((s) => [s.id, s.name]));
     const ctx = {
-      pid, project: p, progress, series: detail.series, milestones: detail.milestones || [], reminders: detail.reminders || [],
+      pid, project: p, progress, series: detail.series || [], milestones: detail.milestones || [], reminders: detail.reminders || [],
       today: ChronApi.today(), api: ChronApi, view: S.view, filter: S.filter,
       open: (v, f) => select(pid, v, f), reloadProjects,
       sname: (id) => stitle[id] || id, mname: (id) => mtitle[id] || id,
     };
+
     const v = document.createElement("div");
     v.className = "view";
-    const title = { dashboard: "", timeline: "時間軸", milestones: "里程碑", feed: "動態", sources: "來源", settings: "設定" }[S.view];
-    v.innerHTML = `<div class="vhead"><h1>${esc(p.name)}</h1>${title ? `<span class="sub">／ ${title}</span>` : ""}<span class="sub">${esc(p.description)}</span><span class="spacer"></span>
-      ${S.view === "dashboard" ? `<button class="btn" id="relayout">${ic("layout")}換版面</button>` : ""}</div>`;
+    const viewLabel = { dashboard: "", timeline: "時間軸", milestones: "里程碑", feed: "動態", sources: "來源", settings: "設定" }[S.view];
+    const anchorsHtml = (p.anchor || []).map((a) => `<span class="lab rg0">${esc(a.name)} ${esc(a.date)}</span>`).join("");
+    const tabsHtml = ACTS.map((a) => `<button class="vtab${S.view === a.view ? " on" : ""}" data-view="${a.view}" title="${a.label}">${ic(a.icon)}<span>${a.label}</span></button>`).join("");
+
+    v.innerHTML = `<header class="vhead">
+        <div class="vhead-readout">
+          <h1>${esc(p.name)}</h1>
+          ${viewLabel ? `<span class="vmode">／ ${viewLabel}</span>` : ""}
+          <div class="vhead-tags">${anchorsHtml}</div>
+        </div>
+        <div class="vhead-controls">
+          <nav class="vtabs" aria-label="檢視切換">${tabsHtml}</nav>
+          ${S.view === "dashboard" ? `<button class="hud-btn" id="relayout">${ic("layout")}換版面</button>` : ""}
+        </div>
+      </header>`;
+
+    v.querySelectorAll(".vtab").forEach((b) => (b.onclick = () => select(pid, b.dataset.view)));
     v.append(quickBar(ctx));
     if (S.settings && S.settings.schedule === "missing") {
       const h = document.createElement("div");
       h.className = "sched-hint";
-      h.textContent = "排程沒有安裝：執行 scripts/install-chron-schedule.sh，來源才會自動更新";
+      h.textContent = "排程未安裝：執行 scripts/install-chron-schedule.sh，來源才會自動更新";
       v.append(h);
     }
     main.innerHTML = "";
     main.append(v);
+
     if (S.view === "dashboard") {
       const lay = await ChronApi.currentLayout(pid, p.layout);
       ctx.layout = lay;
@@ -104,14 +219,15 @@
       grid.className = "grid";
       v.append(grid);
       for (const b of lay.spec.blocks) grid.append(await ChronBlocks.render(b, ctx));
-      $("#relayout").onclick = () => openLayouts(ctx);
+      const rel = $("#relayout");
+      if (rel) rel.onclick = () => openLayouts(ctx);
     } else if (S.view === "timeline") {
       const zoom = S.filter.zoom || "day";
       const blk = document.createElement("section");
-      blk.className = "blk";
+      blk.className = "blk blk-type-timeline";
       const f = S.filter.milestone;
       const seg = ["day", "week", "month"].map((z) => `<button data-z="${z}" aria-pressed="${z === zoom}">${{ day: "日", week: "週", month: "月" }[z]}</button>`).join("");
-      blk.innerHTML = `<div class="blk-title"><span class="seg">${seg}</span>${f ? `<span class="chip">篩選：${esc(ctx.mname(f))} <button class="ghost chip-x" title="清除篩選">✕</button></span>` : ""}</div>`;
+      blk.innerHTML = `<div class="blk-title">時間軸<span class="seg" style="margin-left:8px">${seg}</span>${f ? `<span class="chip">篩選：${esc(ctx.mname(f))} <button class="ghost chip-x" title="清除篩選">✕</button></span>` : ""}</div>`;
       blk.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => select(pid, "timeline", { ...S.filter, zoom: b.dataset.z })));
       const x = blk.querySelector(".chip-x");
       if (x) x.onclick = () => select(pid, "timeline", { zoom });
@@ -139,7 +255,8 @@
   // ── one sentence → preview (+ up to 3 Brain cards) → confirm ──
   function quickBar(ctx) {
     const wrap = document.createElement("div");
-    wrap.innerHTML = `<div class="quick">${ic("pen")}<input id="qin" placeholder="記一筆，或加一個里程碑：「今天讀完兩篇論文」「加一個 RL 實驗，月底前」"><span id="qmic"></span><button class="btn" id="qgo">${ic("send")}</button></div><div id="qprev"></div>`;
+    wrap.className = "quick-wrap";
+    wrap.innerHTML = `<div class="quick">${ic("pen")}<input id="qin" placeholder="記一筆或新增里程碑…"><span class="kbd">/</span><span id="qmic"></span><button class="qsend" id="qgo" aria-label="送出">${ic("send")}</button></div><div id="qprev"></div>`;
     const input = wrap.querySelector("#qin");
     if (window.LoreChoices && LoreChoices.mic) { const m = LoreChoices.mic(input, () => go()); if (m) wrap.querySelector("#qmic").append(m); }
     async function go() {
@@ -154,7 +271,7 @@
         : `紀錄 <b>${esc(a.entry.text)}</b>${Object.keys(a.entry.values || {}).length ? "・" + vals(a.entry.values) : ""}`;
       const day = a.do === "values" ? a.date : a.entry ? a.entry.date : "";
       const prev = wrap.querySelector("#qprev");
-      prev.innerHTML = `<div class="preview-card"><span class="what">${esc(ctx.project.name)}・${esc(day)}<br>${what}<span class="sugg" id="qsug"></span></span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
+      prev.innerHTML = `<div class="preview-card"><span class="what"><span class="lab rg0">${esc(ctx.project.name)}</span> <span style="font:500 11px var(--mono);color:var(--faint)">${esc(day)}</span><br>${what}<span class="sugg" id="qsug"></span></span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
       const used = new Set();
       if (a.do === "entry") {
         ChronApi.suggest(a.entry.text, a.entry.tags || []).then((cards) => {
@@ -361,7 +478,7 @@
     };
   }
 
-  // ── layout rounds: three choices, keep some, prompt → next round (docs/l-chron.md §7) ──
+  // ── layout rounds ──
   async function watchJob(id, pid, onDone) {
     let after = null;
     for (;;) {

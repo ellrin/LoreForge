@@ -3,15 +3,19 @@
   "columns": 12,
   "blocks": [
     {
-      "type": "milestones",
-      "span": 7,
-      "depth": 3,
-      "show": "pct+status"
+      "type": "hero",
+      "span": 12
     },
     {
       "type": "countdown",
-      "span": 5,
+      "span": 4,
       "anchor": "考試日"
+    },
+    {
+      "type": "milestones",
+      "span": 8,
+      "depth": 3,
+      "show": "pct+status"
     },
     {
       "type": "series",
@@ -28,12 +32,12 @@
     },
     {
       "type": "digest",
-      "span": 12,
+      "span": 5,
       "period": "week"
     },
     {
       "type": "timeline",
-      "span": 12,
+      "span": 7,
       "range": "30d"
     }
   ]

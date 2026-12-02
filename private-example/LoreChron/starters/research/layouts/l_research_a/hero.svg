@@ -1,18 +1,81 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
-  <g fill="none" stroke="currentColor" stroke-width="10" stroke-linejoin="round" stroke-linecap="round" opacity=".85">
-    <g id="part-head">
-      <rect x="370" y="120" width="260" height="200" rx="46"/>
-      <line x1="500" y1="120" x2="500" y2="70"/><circle cx="500" cy="58" r="14"/>
-    </g>
-    <g id="part-eyes"><circle cx="445" cy="215" r="30"/><circle cx="555" cy="215" r="30"/></g>
-    <g id="part-chest"><rect x="340" y="350" width="320" height="300" rx="40"/><rect x="430" y="420" width="140" height="110" rx="18"/></g>
-    <g id="part-hands">
-      <path d="M340 400 L240 520 L260 640"/><circle cx="262" cy="668" r="26"/>
-      <path d="M660 400 L760 520 L740 640"/><circle cx="738" cy="668" r="26"/>
-    </g>
-    <g id="part-legs">
-      <path d="M420 650 L410 860"/><path d="M580 650 L590 860"/>
-      <rect x="360" y="860" width="100" height="40" rx="12"/><rect x="540" y="860" width="100" height="40" rx="12"/>
-    </g>
+  <defs>
+    <linearGradient id="rbCore" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="var(--accent-2)" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.06"/>
+    </linearGradient>
+    <radialGradient id="rbGlow" cx="50%" cy="46%" r="42%">
+      <stop offset="0%" stop-color="var(--accent-2)" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="var(--accent-2)" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- blueprint backdrop geometry -->
+  <circle cx="500" cy="480" r="395" fill="url(#rbGlow)"/>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.5">
+    <circle cx="500" cy="480" r="360" stroke-dasharray="6 10"/>
+    <circle cx="500" cy="480" r="265"/>
+    <line x1="500" y1="45" x2="500" y2="955" stroke-dasharray="4 8"/>
+    <line x1="120" y1="480" x2="880" y2="480" stroke-dasharray="4 8"/>
+  </g>
+  <!-- part: head (RL policy & cognition) -->
+  <g id="part-head" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M405 150 L440 105 L560 105 L595 150 L608 265 L575 308 L425 308 L392 265 Z" fill="url(#rbCore)" stroke-width="3.2"/>
+    <path d="M440 105 L455 142 L545 142 L560 105" stroke-width="1.6" stroke-opacity="0.7"/>
+    <line x1="500" y1="105" x2="500" y2="62" stroke-width="2.4"/>
+    <circle cx="500" cy="54" r="10" fill="var(--accent)" fill-opacity="0.35" stroke="var(--accent)" stroke-width="2.2"/>
+    <path d="M392 205 L368 205 L368 250 L394 250" stroke-width="2" stroke-opacity="0.75"/>
+    <path d="M608 205 L632 205 L632 250 L606 250" stroke-width="2" stroke-opacity="0.75"/>
+    <line x1="455" y1="308" x2="455" y2="342" stroke-width="2.4"/>
+    <line x1="545" y1="308" x2="545" y2="342" stroke-width="2.4"/>
+    <line x1="472" y1="324" x2="528" y2="324" stroke-width="1.6" stroke-opacity="0.7"/>
+  </g>
+  <!-- part: eyes (computer vision optical array) -->
+  <g id="part-eyes" fill="none" stroke="currentColor" stroke-linecap="round">
+    <rect x="414" y="176" width="172" height="62" rx="14" fill="var(--bg)" fill-opacity="0.45" stroke="var(--accent-2)" stroke-width="2.4"/>
+    <circle cx="458" cy="207" r="20" stroke="var(--accent-2)" stroke-width="2.2"/>
+    <circle cx="458" cy="207" r="9" fill="var(--accent-2)" fill-opacity="0.45" stroke="var(--accent-2)" stroke-width="1.6"/>
+    <circle cx="542" cy="207" r="20" stroke="var(--accent-2)" stroke-width="2.2"/>
+    <circle cx="542" cy="207" r="9" fill="var(--accent-2)" fill-opacity="0.45" stroke="var(--accent-2)" stroke-width="1.6"/>
+    <line x1="484" y1="207" x2="516" y2="207" stroke="var(--accent-2)" stroke-width="1.4" stroke-dasharray="3 3"/>
+  </g>
+  <!-- part: chest (world model core) -->
+  <g id="part-chest" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M358 348 L642 348 L664 410 L628 604 L575 642 L425 642 L372 604 L336 410 Z" fill="url(#rbCore)" stroke-width="3.2"/>
+    <path d="M384 374 L616 374 L596 574 L404 574 Z" stroke-width="1.5" stroke-opacity="0.5"/>
+    <polygon points="500,418 552,448 552,508 500,538 448,508 448,448" fill="var(--accent)" fill-opacity="0.16" stroke="var(--accent)" stroke-width="2.4"/>
+    <polygon points="500,444 528,460 528,496 500,512 472,496 472,460" stroke="var(--accent-2)" stroke-width="1.6"/>
+    <circle cx="500" cy="478" r="10" fill="var(--accent)" fill-opacity="0.7"/>
+    <line x1="392" y1="598" x2="608" y2="598" stroke-width="1.5" stroke-opacity="0.65"/>
+    <path d="M430 642 L416 686 L584 686 L570 642" stroke-width="2.4"/>
+  </g>
+  <!-- part: hands (manipulation & experiments) -->
+  <g id="part-hands" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+    <!-- left arm -->
+    <circle cx="328" cy="396" r="24" fill="url(#rbCore)" stroke-width="2.6"/>
+    <circle cx="328" cy="396" r="9" stroke="var(--accent-2)" stroke-width="1.8"/>
+    <path d="M308 412 L248 518 L272 532 L332 426" stroke-width="2.6"/>
+    <circle cx="256" cy="532" r="18" fill="url(#rbCore)" stroke-width="2.4"/>
+    <path d="M244 548 L228 648 L254 654 L270 550" stroke-width="2.6"/>
+    <path d="M222 652 L206 694 L224 708 M258 656 L270 698 L252 710" stroke="var(--accent)" stroke-width="2.6"/>
+    <circle cx="238" cy="672" r="8" fill="var(--accent)" fill-opacity="0.4" stroke="var(--accent)" stroke-width="1.8"/>
+    <!-- right arm -->
+    <circle cx="672" cy="396" r="24" fill="url(#rbCore)" stroke-width="2.6"/>
+    <circle cx="672" cy="396" r="9" stroke="var(--accent-2)" stroke-width="1.8"/>
+    <path d="M692 412 L752 518 L728 532 L668 426" stroke-width="2.6"/>
+    <circle cx="744" cy="532" r="18" fill="url(#rbCore)" stroke-width="2.4"/>
+    <path d="M756 548 L772 648 L746 654 L730 550" stroke-width="2.6"/>
+    <path d="M778 652 L794 694 L776 708 M742 656 L730 698 L748 710" stroke="var(--accent)" stroke-width="2.6"/>
+    <circle cx="762" cy="672" r="8" fill="var(--accent)" fill-opacity="0.4" stroke="var(--accent)" stroke-width="1.8"/>
+  </g>
+  <!-- part: legs (locomotion & fundamentals) -->
+  <g id="part-legs" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M432 686 L414 786 L458 786 L474 686" fill="url(#rbCore)" stroke-width="2.6"/>
+    <circle cx="434" cy="798" r="18" stroke="var(--accent-2)" stroke-width="2.2"/>
+    <path d="M418 814 L404 906 L454 906 L450 814" stroke-width="2.6"/>
+    <path d="M376 906 L468 906 L474 934 L366 934 Z" fill="url(#rbCore)" stroke-width="2.6"/>
+    <path d="M568 686 L586 786 L542 786 L526 686" fill="url(#rbCore)" stroke-width="2.6"/>
+    <circle cx="566" cy="798" r="18" stroke="var(--accent-2)" stroke-width="2.2"/>
+    <path d="M582 814 L596 906 L546 906 L550 814" stroke-width="2.6"/>
+    <path d="M532 906 L624 906 L634 934 L526 934 Z" fill="url(#rbCore)" stroke-width="2.6"/>
   </g>
 </svg>

@@ -1,1 +1,7 @@
-[]
+[
+  { "part": "visa", "milestone": "m_visa", "x": 0, "y": 0, "side": "left" },
+  { "part": "passport", "milestone": "m_passport", "x": 0, "y": 0, "side": "left" },
+  { "part": "pack", "milestone": "m_pack", "x": 0, "y": 0, "side": "left" },
+  { "part": "stay", "milestone": "m_stay", "x": 0, "y": 0, "side": "right" },
+  { "part": "flight", "milestone": "m_flight", "x": 0, "y": 0, "side": "right" }
+]

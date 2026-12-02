@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <defs>
+    <radialGradient id="hlGlow" cx="50%" cy="50%" r="44%">
+      <stop offset="0%" stop-color="var(--ok)" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="var(--accent-2)" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="var(--accent-2)" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="500" cy="500" r="410" fill="url(#hlGlow)"/>
+  <g fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.6">
+    <circle cx="500" cy="500" r="370" stroke-dasharray="4 8"/>
+    <circle cx="500" cy="500" r="280"/>
+    <line x1="120" y1="500" x2="880" y2="500" stroke-dasharray="3 6"/>
+    <line x1="500" y1="120" x2="500" y2="880" stroke-dasharray="3 6"/>
+  </g>
+  <!-- part: weight (precision balance gauge) -->
+  <g id="part-weight" fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M250 430 A260 260 0 0 1 750 430" stroke="var(--accent-2)" stroke-width="4"/>
+    <path d="M310 430 A200 200 0 0 1 690 430" stroke="var(--accent-2)" stroke-width="1.6" stroke-dasharray="4 6"/>
+    <line x1="500" y1="430" x2="585" y2="275" stroke="var(--accent)" stroke-width="3.2"/>
+    <circle cx="500" cy="430" r="14" fill="var(--accent)" fill-opacity="0.35" stroke="var(--accent)" stroke-width="2.4"/>
+  </g>
+  <!-- part: exercise (kinetic pulse telemetry) -->
+  <g id="part-exercise" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="230" y="540" width="540" height="170" rx="20" fill="var(--panel)" fill-opacity="0.58" stroke="var(--ok)" stroke-width="2"/>
+    <polyline points="260,625 365,625 405,578 448,678 492,554 536,668 575,606 612,625 740,625" stroke="var(--ok)" stroke-width="4.2"/>
+    <circle cx="492" cy="554" r="9" fill="var(--ok)" fill-opacity="0.5" stroke="var(--ok)" stroke-width="2"/>
+  </g>
+</svg>

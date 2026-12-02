@@ -3,6 +3,10 @@
   "columns": 12,
   "blocks": [
     {
+      "type": "hero",
+      "span": 12
+    },
+    {
       "type": "countdown",
       "span": 4,
       "anchor": "出發日"

@@ -1,1 +1,4 @@
-[]
+[
+  { "part": "weight", "milestone": "m_weight", "x": 0, "y": 0, "side": "left" },
+  { "part": "exercise", "milestone": "m_exercise", "x": 0, "y": 0, "side": "right" }
+]

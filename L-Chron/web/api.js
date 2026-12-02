@@ -34,7 +34,7 @@ window.ChronApi = (function () {
   const zoomSpan = { day: 30, week: 84, month: 365 };
   const fake = {
     projects: () => D().projects.map((p) => ({ project: p, top: D().progress[p.id].slice(0, 3), today: { entries: 1, due: 0, behind: 1 } })),
-    project: (pid) => ({ project: D().projects.find((p) => p.id === pid), series: D().series[pid], milestones: [], sources: [], reminders: [] }),
+    project: (pid) => ({ project: D().projects.find((p) => p.id === pid), series: D().series[pid] || [], milestones: (D().milestones && D().milestones[pid]) || [], sources: [], reminders: [] }),
     layout: (pid, lid) => ({ meta: { id: lid, round: 0 }, spec: D().specs[lid], anchors: D().anchors[lid] || [], hero_svg: D().hero[lid] || null }),
   };
   const dem = (f) => async (...a) => { await loadDemo(); return f(...a); };

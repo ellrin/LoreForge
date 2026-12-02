@@ -1,5 +1,16 @@
 {
   "id": "l_language_a",
   "round": 0,
-  "created": "2026-12-02T00:00:00+08:00"
+  "created": "2026-12-02T00:00:00+08:00",
+  "hero": {
+    "description": "語言精熟星盤：中央核心為總檢定，四方軌道分別對應單字、文法、二階與模擬考",
+    "parts": [
+      "core",
+      "words",
+      "grammar",
+      "stage2",
+      "mock"
+    ],
+    "format": "svg"
+  }
 }

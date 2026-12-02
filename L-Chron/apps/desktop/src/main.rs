@@ -1,0 +1,131 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+
+#[derive(Default)]
+struct Links {
+    addr: Mutex<Option<SocketAddr>>,
+    pending: Mutex<Vec<url::Url>>,
+}
+
+/// `lore-ch://project/<id>` or `lore-ch://project/<id>/<view>` → `?p=<id>&view=<view>`.
+fn link_query(u: &url::Url) -> Option<String> {
+    let host = u.host_str()?;
+    let segs: Vec<&str> = u.path().trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if host != "project" || segs.is_empty() {
+        return None;
+    }
+    let pid = segs[0];
+    if !pid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    let view = segs.get(1).copied().filter(|v| matches!(*v, "dashboard" | "timeline" | "milestones" | "feed" | "sources" | "settings"));
+    Some(match view {
+        Some(v) => format!("?p={pid}&view={v}"),
+        None => format!("?p={pid}"),
+    })
+}
+
+fn open_link(app: &AppHandle, u: url::Url) {
+    let st = app.state::<Links>();
+    let Some(addr) = *st.addr.lock().unwrap() else {
+        st.pending.lock().unwrap().push(u);
+        return;
+    };
+    let Some(q) = link_query(&u) else { return };
+    let Ok(target) = url::Url::parse(&format!("http://{addr}/{q}")) else { return };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.navigate(target);
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn repo_app_dir() -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    p.canonicalize().unwrap_or(p)
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let repo_app = repo_app_dir();
+            let web = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|d| d.join("web"))
+                .filter(|w| w.join("index.html").exists())
+                .unwrap_or_else(|| repo_app.join("web"));
+
+            let home = lore_home::Home::discover(&repo_app);
+            let data = match std::env::var_os("LORECHRON_DATA").filter(|v| !v.is_empty()) {
+                Some(d) => PathBuf::from(d),
+                None => match home.seed_app("LoreChron") {
+                    Ok(Some(d)) => d,
+                    Ok(None) => repo_app.join("../private/LoreChron"),
+                    Err(e) => {
+                        eprintln!("L-Chron: private/LoreChron: {e}");
+                        repo_app.join("../private/LoreChron")
+                    }
+                },
+            };
+            let cache = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("LoreChron");
+            let shared = ch_server::state(Some(home), data, cache, web);
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+                rt.block_on(async move {
+                    match ch_server::bind(shared, 0).await {
+                        Ok((addr, serve)) => {
+                            let _ = tx.send(Ok(addr));
+                            if let Err(e) = serve.await {
+                                eprintln!("L-Chron server stopped: {e}");
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                        }
+                    }
+                });
+            });
+            let addr = rx.recv()??;
+
+            let url = url::Url::parse(&format!("http://{addr}/"))?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title("L-Chron")
+                .inner_size(1400.0, 900.0)
+                .min_inner_size(920.0, 620.0)
+                .build()?;
+
+            *app.state::<Links>().addr.lock().unwrap() = Some(addr);
+            let pending: Vec<url::Url> = std::mem::take(&mut *app.state::<Links>().pending.lock().unwrap());
+            for u in pending {
+                open_link(app.handle(), u);
+            }
+            Ok(())
+        })
+        .manage(Links::default())
+        .build(tauri::generate_context!())
+        .expect("error while building L-Chron")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                ch_server::llm::Models::quit();
+                return;
+            }
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let RunEvent::Opened { urls } = event {
+                for u in urls.into_iter().filter(|u| u.scheme() == "lore-ch") {
+                    open_link(app, u);
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let _ = (app, event);
+        });
+}
