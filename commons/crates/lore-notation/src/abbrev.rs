@@ -55,11 +55,11 @@ pub fn acronyms(w: &str) -> Vec<String> {
         return vec![];
     }
     let first = parts[0];
-    let mixed_name = parts.iter().all(|p| p.chars().next().is_some_and(|c| c.is_uppercase()))
-        && plain_acronym(first).is_none()
+    let compound_name = parts.len() <= 3
+        && parts.iter().all(|p| p.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
         && first.len() > 1
         && !COMMON_PREFIX.contains(&first);
-    if mixed_name && parts.len() == 2 {
+    if compound_name {
         let whole = w.trim_end_matches('s');
         return vec![whole.to_string()];
     }

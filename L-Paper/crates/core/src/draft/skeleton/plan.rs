@@ -189,15 +189,16 @@ within the author's note on each reference); `sources` = record ids it draws on 
 `pending` = pending result ids (P…) whose value it states or concludes from; `answers` = ids of the interview groups whose \
 answers it uses (only when interview answers are listed, else []); `keywords` = 2 to 4 concise English retrieval keywords \
 describing the paragraph's academic move or technical focus (e.g. [\"baseline\", \"ablation\", \"limitation\"], for phrase-bank matching).\n\
-4. Each claim is said in full once, in its home section; elsewhere it is only called back.\n\
-5. Questions: only where the skeleton needs the author and the record cannot tell. Three kinds only: `conflict` (the \
+4. Each claim is said in full once, in its home section; elsewhere it is only called back. Never repeat the same baseline numbers across multiple Results paragraphs.\n\
+5. Concise Results & Mathematical Methods: In Results paragraphs, plan concise 65–125 word paragraphs (claim + 2–4 key comparisons/deltas + \\ref to the table/figure) — NEVER dump every row/cell of a multi-baseline table into paragraph points. In Methods paragraphs, include the core mathematical equations and symbol definitions from the record where applicable. NEVER put draft meta-notes or placeholders like \"[Author to confirm]\" or \"to be filled\" into `points`.\n\
+6. Questions: only where the skeleton needs the author and the record cannot tell. Three kinds only: `conflict` (the \
 record and what the author said or the key value disagree), `choice` (the author must pick between ways to say or order \
 something), `missing` (the paragraph needs a fact or a reason the record lacks). Each is anchored to one paragraph \
 (`para` = its key), most important first, at most {MAX_QUESTIONS}. `options` = 2 or 3 likely answers taken from the record. \
 Never ask what the record or the given answers already say. Never name internal ids (turn numbers, E1, g3, x4) in the \
 wording; address the author as 「你」; do not restate their earlier answers. Each question is one complete sentence that \
 asks one thing and ends with a question mark, never a noun phrase or a heading.\n\
-6. Do not invent results, numbers or citations.\n\
+7. Do not invent results, numbers or citations.\n\
 {TW} `say`, `points`, `link_*`, titles, purposes and questions are for the author. {PLAIN} Reply with JSON only."
     );
     let mut user = i.context.to_string();

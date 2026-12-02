@@ -128,8 +128,16 @@ pub(crate) fn paper_section(dir: &Path, section: &str) -> Option<paper::Section>
 pub(crate) fn section_paragraphs(sess: &Session, d: &ds::DraftSection) -> Vec<String> {
     let mut out = Vec::new();
     let mut current: Option<String> = None;
+    let sec_role = vp::canonical_role(&d.section);
     for p in &d.paras {
-        let sub = sess.outline.iter().find(|o| o.section == d.section && o.paras.iter().any(|x| x.id == p.para)).and_then(|o| o.subsection.clone());
+        let sub = sess
+            .outline
+            .iter()
+            .find(|o| o.section == d.section && o.paras.iter().any(|x| x.id == p.para))
+            .and_then(|o| o.subsection.clone())
+            // Never emit a redundant \subsection{Materials and Methods} inside \section{Method}
+            // or \subsection{Conclusions} inside \section{Conclusion}.
+            .filter(|s| vp::canonical_role(s) != sec_role);
         if sub.is_some() && sub != current {
             out.push(format!("\\subsection{{{}}}", meta::tex_text(sub.as_deref().unwrap_or(""))));
         }
@@ -278,14 +286,34 @@ pub(crate) fn place_with_profile(
         // tables and figures already in the section (inserted from step 2, 流程圖, 繪圖) stay:
         // the drafted text refers to them with \ref
         let floats: Vec<String> = target.paragraphs.iter().filter(|p| is_float(p) && !paras.contains(p)).cloned().collect();
-        // 圖表規劃: a planned figure or table this section is the first to \ref and the paper
-        // does not have yet gets a stand-in with its label (the real one replaces it)
+        // 圖表規劃 + 骨架素材清單: a planned figure, flowchart, or table this section is the first to
+        // \ref (or a kept flowchart belonging to Methods) and the paper does not have yet gets a
+        // stand-in with its label (the real figure/table replaces it cleanly).
         let have = pc_core::open::source_files(dir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n") + &floats.join("\n");
         let mut stand_ins: Vec<String> = vec![];
+        let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for it in sess.figures.iter().flat_map(|p| p.kept()) {
             let lab = format!("\\label{{{}}}", it.label);
-            if !have.contains(&lab) && paras.iter().any(|p| p.contains(&format!("{{{}}}", it.label))) {
+            if !have.contains(&lab) && seen_labels.insert(it.label.clone()) && paras.iter().any(|p| p.contains(&format!("{{{}}}", it.label))) {
                 stand_ins.push(pc_core::draft::figures::placeholder(it));
+            }
+        }
+        if let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) {
+            for inv in sk.inventory.iter().filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table")) {
+                let lab = format!("\\label{{{}}}", inv.label);
+                let referenced = paras.iter().any(|p| p.contains(&format!("{{{}}}", inv.label)));
+                let is_method_flow = inv.kind == "flow" && vp::canonical_role(&d.section) == "methods";
+                if !have.contains(&lab) && (referenced || is_method_flow) && seen_labels.insert(inv.label.clone()) {
+                    let kind = if inv.kind == "table" { "table" } else { "figure" };
+                    let pf = pc_core::draft::figures::PlannedFloat {
+                        id: inv.id.clone(),
+                        kind: kind.into(),
+                        label: inv.label.clone(),
+                        title: inv.title.clone(),
+                        ..Default::default()
+                    };
+                    stand_ins.push(pc_core::draft::figures::placeholder(&pf));
+                }
             }
         }
         target.paragraphs = paras;

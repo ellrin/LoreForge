@@ -84,6 +84,8 @@ fn math_symbol(c: char) -> Option<&'static str> {
         'Φ' => "\\Phi",
         'Ψ' => "\\Psi",
         'Ω' => "\\Omega",
+        '✓' | '✔' => "\\checkmark",
+        '✗' | '✘' | '✕' => "\\times",
         _ => return None,
     })
 }
@@ -218,20 +220,61 @@ pub fn to_latex(text: &str) -> String {
     out
 }
 
-/// Generated prose as LaTeX: [`to_latex`], and a bare `%` (a model's "39.1%") escaped, since in
-/// LaTeX it comments out the rest of the line (text lost, braces left open). Only for text a model
-/// wrote: an author's own file may hold real comments.
+/// Generated prose as LaTeX: [`to_latex`], plus safe escaping of characters models emit bare in
+/// prose that break `pdflatex`:
+/// - bare `%` → `\%` (otherwise comments out the rest of the line)
+/// - bare `&` outside math/tabular → `\&` (otherwise `Misplaced alignment tab character &` on names like `Syn&Select`)
+/// - ASCII `~` immediately before a digit (`~225GB`) → `\ensuremath{\sim}225GB` (while keeping LaTeX ties like `Fig.~\ref`)
+/// Only for text a model wrote: an author's own file may hold real comments or tabular rows.
 pub fn prose_to_latex(text: &str) -> String {
     let t = to_latex(text);
-    let mut out = String::with_capacity(t.len() + 8);
-    let mut prev = '\0';
-    for c in t.chars() {
-        if c == '%' && prev != '\\' {
-            out.push('\\');
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len() + 16);
+    let mut math: Option<&str> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            if let Some(&n) = chars.get(i + 1) {
+                match (n, math) {
+                    ('(', None) => math = Some("\\)"),
+                    ('[', None) => math = Some("\\]"),
+                    (')', Some("\\)")) | (']', Some("\\]")) => math = None,
+                    _ => {}
+                }
+                out.push(c);
+                out.push(n);
+                i += 2;
+                continue;
+            }
         }
-        out.push(c);
-        // `\\%` is a line break then a comment; rare in prose, kept as is
-        prev = if prev == '\\' && c == '\\' { '\0' } else { c };
+        if c == '$' {
+            let double = chars.get(i + 1) == Some(&'$');
+            match math {
+                None => math = Some(if double { "$$" } else { "$" }),
+                Some("$$") if double => math = None,
+                Some("$") => math = None,
+                _ => {}
+            }
+            out.push('$');
+            if double {
+                out.push('$');
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let in_math = math.is_some();
+        if c == '%' {
+            out.push_str("\\%");
+        } else if c == '&' && !in_math {
+            out.push_str("\\&");
+        } else if c == '~' && !in_math && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()) {
+            out.push_str("\\ensuremath{\\sim}");
+        } else {
+            out.push(c);
+        }
+        i += 1;
     }
     out
 }

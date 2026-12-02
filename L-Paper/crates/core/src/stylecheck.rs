@@ -134,14 +134,39 @@ pub fn run(kind: &str, list: &[Entry], prose: &str) -> Vec<Hit> {
     let hit = |e: &Entry| Hit { found: e.find.clone(), suggest: e.replace.clone() };
     match kind {
         "phrases" => list.iter().filter(|e| contains_word(&low, &e.find.to_lowercase())).map(hit).collect(),
-        "before_number" => list
-            .iter()
-            .filter(|e| {
-                let t = e.find.to_lowercase();
-                word_matches(&low, &t).any(|end| low[end..].trim_start().starts_with(|c: char| c.is_ascii_digit()))
-            })
-            .map(hit)
-            .collect(),
+        "before_number" => {
+            // Statistical/mathematical prepositional verbs ("averaged over 10 splits", "summed over 5 layers")
+            // use "over" as a domain preposition, not as a synonym for "more than".
+            const DOMAIN_OVER_VERBS: &[&str] = &[
+                "averaged", "average", "averaging", "summed", "sum", "summing",
+                "integrated", "integrate", "computed", "compute", "evaluated", "evaluate",
+                "trained", "train", "tested", "test", "aggregated", "aggregate",
+                "distributed", "spread", "taken", "calculated", "measured", "repeated",
+            ];
+            list.iter()
+                .filter(|e| {
+                    let t = e.find.to_lowercase();
+                    word_matches(&low, &t).any(|end| {
+                        if !low[end..].trim_start().starts_with(|c: char| c.is_ascii_digit()) {
+                            return false;
+                        }
+                        if t == "over" {
+                            let start = end - t.len();
+                            let prev = low[..start]
+                                .trim_end()
+                                .rsplit(|c: char| !c.is_alphanumeric())
+                                .next()
+                                .unwrap_or("");
+                            if DOMAIN_OVER_VERBS.contains(&prev) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                })
+                .map(hit)
+                .collect()
+        }
         "comma_splice" => list
             .iter()
             .filter(|e| {

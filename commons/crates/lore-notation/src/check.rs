@@ -419,12 +419,22 @@ impl<'a> Ctx<'a> {
     }
 
     fn abbreviations(&mut self) -> BTreeMap<String, abbrev::AbbrevInfo> {
+        /// Universal computing/SI units & file/dimension tokens that never need first-use expansion.
+        const BUILTIN_CONVENTIONAL: &[&str] = &[
+            "GB", "MB", "KB", "TB", "PB", "FPS", "CPU", "GPU", "TPU", "RAM", "VRAM",
+            "2D", "3D", "4D", "4K", "8K", "RGB", "RGBA", "PNG", "PDF", "CSV", "JSON", "SVG",
+            "HTML", "HTTP", "HTTPS", "URL", "API", "CLI", "USB",
+        ];
         let abbr = abbrev::analyze(self.scan);
         let reg_abbr: BTreeMap<String, &crate::model::Entry> =
             self.reg.entries.iter().filter(|e| e.kind() == Kind::Abbrev).filter_map(|e| e.short.clone().map(|s| (s, e))).collect();
         let has_abstract = self.scan.items.iter().any(|i| i.ctx.area == Area::Abstract);
         for (short, a) in &abbr {
-            if self.opt.allow_abbrevs.iter().any(|x| x == short) || reg_abbr.get(short).is_some_and(|e| e.is_conventional()) || self.reg.is_conventional(short) {
+            if BUILTIN_CONVENTIONAL.contains(&short.as_str())
+                || self.opt.allow_abbrevs.iter().any(|x| x == short)
+                || reg_abbr.get(short).is_some_and(|e| e.is_conventional())
+                || self.reg.is_conventional(short)
+            {
                 continue;
             }
             let entry = reg_abbr.get(short).map(|e| e.id.clone());

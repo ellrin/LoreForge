@@ -2570,11 +2570,12 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         vec![]
     };
     let used_phrases: Vec<String> = refs.iter().map(|h| h.phrase.id.clone()).collect();
-    let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line();
+    let quality_guard = "\nDrafting discipline: Never emit editorial meta-commentary or placeholders like \"[Author to confirm...]\", \"to be filled\", \"are planned\", or \"misprint to be replaced\". In Results paragraphs, stay concise (65–125 words): state the key finding, 2–4 headline comparisons/deltas, and \\ref{tab:...} rather than reciting every cell of a table. In Methods paragraphs, include core mathematical equations from the record with symbol definitions.\n";
+    let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line() + quality_guard;
     let mut feedback = extra.clone();
     let mut tracker: BoundedBest<(ds::DraftPara, Vec<String>, Vec<String>)> = BoundedBest::default();
     let mut err = String::new();
-    const MAX_ATTEMPTS: usize = 3;
+    const MAX_ATTEMPTS: usize = 2;
     for _attempt in 0..MAX_ATTEMPTS {
         let reply = writing_complete(s, "pc-compose-paragraph", env.engine, &prompt, Some(&feedback), Some(compose::reply_schema())).await?;
         match compose::parse_draft(&reply) {
@@ -2666,7 +2667,18 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                     used_cards: used_cards.clone(),
                     used_phrases: used_phrases.clone(),
                 };
-                let stop = tracker.record(nc.blocking.len(), why.len(), (draft_para, used, nc.new_symbols));
+                // Only force a second full LLM call for real structural/blocking defects (not minor
+                // soft warnings or slight length drift), keeping multi-section generation fast and crisp.
+                let severe_length = length.is_some() && n_words > max_words + 45;
+                let retry_triggers = nc.blocking.len()
+                    + missing_floats.len()
+                    + unmarked.len()
+                    + leaked.len()
+                    + banned.len()
+                    + usize::from(too_long)
+                    + usize::from(severe_length)
+                    + still_guard.len();
+                let stop = tracker.record(nc.blocking.len(), retry_triggers, (draft_para, used, nc.new_symbols));
                 if stop {
                     break;
                 }
@@ -3178,14 +3190,32 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     let Some(t) = sess.tables.iter().find(|t| t.id == id).cloned() else { return bad("沒有這個表格") };
+    // Match the table to any kept skeleton inventory table item (by record id or caption overlap)
+    // so the inserted table reuses the exact `\label{tab:...}` that drafted paragraphs `\ref`.
+    let matched_label: Option<String> = sess.skeleton.as_ref().and_then(|sk| {
+        sk.inventory
+            .iter()
+            .find(|i| i.keep && i.kind == "table" && !i.label.is_empty() && i.evidence.iter().any(|ev| ev.eq_ignore_ascii_case(&t.id)))
+            .or_else(|| {
+                let cap_low = t.caption.to_lowercase();
+                sk.inventory.iter().find(|i| {
+                    i.keep && i.kind == "table" && !i.label.is_empty() && {
+                        let tl = i.title.to_lowercase();
+                        !tl.is_empty() && (cap_low.contains(&tl) || tl.contains(&cap_low))
+                    }
+                })
+            })
+            .map(|i| i.label.clone())
+    });
     let spec = TableSpec {
         kind: "table".into(),
-        caption: lore_notation::unicode::prose_to_latex(&t.caption),
+        caption: t.caption.clone(),
         section: b.section.unwrap_or_else(|| "Results".into()),
         // the record's −0.039 and ≤ as LaTeX: the table compiles with pdflatex
         data: pd::table_tsv(&t, &sess.pending).lines().map(lore_notation::unicode::prose_to_latex).collect::<Vec<_>>().join("\n"),
         file: String::new(),
         style: None,
+        label: matched_label,
     };
     if let Err(e) = add_tables(&c.dir, meta::read_meta(&c.dir).journal.as_deref(), &[spec]) {
         return bad(&e);

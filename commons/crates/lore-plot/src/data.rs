@@ -48,13 +48,15 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Table>, ImportError> {
     if tables.is_empty() { Err(ImportError::Empty) } else { Ok(tables) }
 }
 
-/// A cell as JSON: a number when it reads as one (`1,234`, `−0.5`, `12%` stays text).
+/// A cell as JSON: a number when it reads as one (`1,234`, `−0.5`, `0.0286†`; `12%` stays text).
 pub fn cell(s: &str) -> Value {
     let t = s.trim();
     if t.is_empty() {
         return Value::Null;
     }
-    let n = t.replace(['−', '–'], "-").replace(',', "");
+    // Strip trailing statistical footnote markers (`†`, `‡`, `*`, `§`, `^a`) so numeric/SD cells parse cleanly.
+    let stripped = t.trim_end_matches(['†', '‡', '*', '§', 'ᵃ', 'ᵇ', 'ᶜ', '¹', '²', '³']).trim();
+    let n = stripped.replace(['−', '–'], "-").replace(',', "");
     if n.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
         && let Ok(v) = n.parse::<f64>()
         && v.is_finite()

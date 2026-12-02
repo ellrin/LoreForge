@@ -1017,6 +1017,96 @@ struct TableSpec {
     /// Table style id; empty = the journal's own.
     #[serde(default)]
     style: Option<String>,
+    /// Optional explicit LaTeX `\label{...}` (e.g. from skeleton inventory) so `\ref`s stay aligned.
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Math-aware LaTeX caption escaper: preserves `$...$` math and already-escaped `\%`, `\&`,
+/// `\_`, `\#`, `\ensuremath{...}` while escaping bare `%`, `&`, `#`, `_` outside math mode
+/// (never double-escaping `\%` into `\\%` which comments out the closing `}` of `\caption`).
+fn caption_to_latex(raw: &str) -> String {
+    let t = lore_notation::unicode::prose_to_latex(raw.trim());
+    let chars: Vec<char> = t.chars().collect();
+    let mut out = String::with_capacity(t.len() + 8);
+    let mut math: Option<&str> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            if let Some(&n) = chars.get(i + 1) {
+                match (n, math) {
+                    ('(', None) => math = Some("\\)"),
+                    ('[', None) => math = Some("\\]"),
+                    (')', Some("\\)")) | (']', Some("\\]")) => math = None,
+                    _ => {}
+                }
+                out.push(c);
+                out.push(n);
+                i += 2;
+                continue;
+            }
+        }
+        if c == '$' {
+            let double = chars.get(i + 1) == Some(&'$');
+            match math {
+                None => math = Some(if double { "$$" } else { "$" }),
+                Some("$$") if double => math = None,
+                Some("$") => math = None,
+                _ => {}
+            }
+            out.push('$');
+            if double {
+                out.push('$');
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if math.is_none() && matches!(c, '#' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Collect all existing `\label{...}` identifiers across the paper's sections so sequential
+/// `add_tables` / `insert_table` calls never emit duplicate labels.
+fn existing_labels(sections: &[paper::Section]) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in sections {
+        for p in &s.paragraphs {
+            let mut rest = p.as_str();
+            while let Some(i) = rest.find("\\label{") {
+                rest = &rest[i + 7..];
+                if let Some(j) = rest.find('}') {
+                    let lbl = rest[..j].trim().to_string();
+                    if !lbl.is_empty() && !out.contains(&lbl) {
+                        out.push(lbl);
+                    }
+                    rest = &rest[j + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Wrap wide tables (`>= 6` columns) in `\resizebox{\linewidth}{!}{...}` so they never overflow margins.
+fn fit_wide_table(rendered: String, ncols: usize, packages: &mut Vec<String>) -> String {
+    if ncols < 6 || rendered.contains("\\resizebox") {
+        return rendered;
+    }
+    if let (Some(start), Some(end_idx)) = (rendered.find("\\begin{tabular"), rendered.rfind("\\end{tabular}")) {
+        let end = end_idx + "\\end{tabular}".len();
+        packages.push("graphicx".into());
+        return format!("{}\\resizebox{{\\linewidth}}{{!}}{{{}}}{}", &rendered[..start], &rendered[start..end], &rendered[end..]);
+    }
+    rendered
 }
 
 /// The table style that matches a paper's class.
@@ -1063,17 +1153,21 @@ fn add_tables(dir: &Path, template: Option<&str>, specs: &[TableSpec]) -> Result
         return Err("這篇論文沒有章節可以放表格".into());
     }
     let mut packages: Vec<String> = Vec::new();
-    let mut labels: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = existing_labels(&sections);
     let mut touched = vec![false; sections.len()];
     let (mut nt, mut nf) = (0, 0);
     for spec in specs {
+        let explicit_label = spec.label.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let mut replacing_label: Option<String> = None;
         let block = if spec.kind == "figure" {
             if !figure_name_ok(&spec.file) {
                 return Err(format!("圖檔名稱不合法：{}", spec.file));
             }
-            let caption = if spec.caption.trim().is_empty() { format!("Figure {}", nf + 1) } else { meta::tex_text(&spec.caption) };
-            let label = float_label("fig", &spec.caption, nf, &labels);
-            labels.push(label.clone());
+            let caption = if spec.caption.trim().is_empty() { format!("Figure {}", nf + 1) } else { caption_to_latex(&spec.caption) };
+            let label = explicit_label.clone().unwrap_or_else(|| float_label("fig", &spec.caption, nf, &labels));
+            if !labels.contains(&label) {
+                labels.push(label.clone());
+            }
             nf += 1;
             packages.push("graphicx".into());
             format!("\\begin{{figure}}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{{figures/{}}}\n\\caption{{{caption}}}\n\\label{{{label}}}\n\\end{{figure}}", spec.file)
@@ -1082,25 +1176,53 @@ fn add_tables(dir: &Path, template: Option<&str>, specs: &[TableSpec]) -> Result
             if grid.is_empty() {
                 return Err(format!("第 {} 個表格沒有資料", nt + 1));
             }
+            let ncols = grid.iter().map(Vec::len).max().unwrap_or(0);
             let id = spec.style.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(default_style);
             let style = find_style(id).or_else(|| find_style("booktabs")).expect("booktabs style");
-            let caption = if spec.caption.trim().is_empty() { format!("Table {}", nt + 1) } else { meta::tex_text(&spec.caption) };
-            let label = float_label("tab", &spec.caption, nt, &labels);
-            labels.push(label.clone());
+            let caption = if spec.caption.trim().is_empty() { format!("Table {}", nt + 1) } else { caption_to_latex(&spec.caption) };
+            let label = match explicit_label {
+                Some(l) => {
+                    replacing_label = Some(l.clone());
+                    if !labels.contains(&l) {
+                        labels.push(l.clone());
+                    }
+                    l
+                }
+                None => {
+                    let l = float_label("tab", &spec.caption, nt, &labels);
+                    labels.push(l.clone());
+                    l
+                }
+            };
             nt += 1;
             let table = pc_core::textable::from_grid(&grid, &caption, &label, &style);
             packages.extend(style.packages.iter().cloned());
             packages.extend(pc_core::textable::needed_packages(&table));
-            pc_core::textable::render(&table).trim_end().to_string()
+            fit_wide_table(pc_core::textable::render(&table).trim_end().to_string(), ncols, &mut packages)
         };
-        let want = spec.section.trim();
-        let si = sections
-            .iter()
-            .position(|s| s.title.eq_ignore_ascii_case(want) || s.title.eq_ignore_ascii_case(&meta::tex_text(want)))
-            .or_else(|| sections.iter().position(|s| s.title.to_lowercase().contains("result")))
-            .unwrap_or(sections.len() - 1);
-        sections[si].paragraphs.push(block);
-        touched[si] = true;
+        // If a stand-in with the matching `\label{...}` already exists in any section, replace it in place!
+        let mut replaced_standin = false;
+        if let Some(ref rlbl) = replacing_label {
+            let needle = format!("\\label{{{rlbl}}}");
+            for (si, sec) in sections.iter_mut().enumerate() {
+                if let Some(pi) = sec.paragraphs.iter().position(|p| p.contains(&needle) && (p.contains("待放") || p.contains("預留") || p.contains("stand-in") || !p.contains("\\begin{tabular"))) {
+                    sec.paragraphs[pi] = block.clone();
+                    touched[si] = true;
+                    replaced_standin = true;
+                    break;
+                }
+            }
+        }
+        if !replaced_standin {
+            let want = spec.section.trim();
+            let si = sections
+                .iter()
+                .position(|s| s.title.eq_ignore_ascii_case(want) || s.title.eq_ignore_ascii_case(&meta::tex_text(want)))
+                .or_else(|| sections.iter().position(|s| s.title.to_lowercase().contains("result")))
+                .unwrap_or(sections.len() - 1);
+            sections[si].paragraphs.push(block);
+            touched[si] = true;
+        }
     }
     for (s, t) in sections.iter().zip(&touched) {
         if *t {

@@ -98,7 +98,8 @@ Answer with JSON only, matching the schema. Choose the chart type per panel: lin
 scatter (2-D embeddings / clusters; group = the class column), box or violin (distributions: one series per column), hist, heatmap (confusion matrix: first column = row names), \
 roc / pr (score + truth columns, or x/y columns of a computed curve), bland (two measurement methods: y and y2), km (survival: x = time, event, group), radar. \
 Use only column names that exist. Write axis labels with units in parentheses, LaTeX maths between $…$ where symbols appear (e.g. $\\tau$, $\\mathrm{HD}_{95}$). \
-One panel per metric when the sentence compares several metrics with different scales; otherwise one panel. Never choose colours, sizes or positions. \
+One panel per metric when the sentence compares several metrics with different scales; otherwise one panel. Limit multi-panel figures to at most 3 clean panels so tick labels never overlap; \
+if a table has more than 3 comparable datasets, select the 2–3 most informative panels. Never plot summary/delta/improvement rows alongside model rows. Never choose colours, sizes or positions. \
 caption: one sentence describing what is shown (no numbers, no conclusions), in English."
         .into()
 }
@@ -132,10 +133,79 @@ fn s(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()).map(str::to_string)
 }
 
+/// Strip inline `[20]` citation brackets & parenthetical `(Author et al. 2021)` clutter from
+/// overly long x-axis tick labels so bar charts stay crisp and readable.
+fn clean_tick_label(raw: &str) -> String {
+    let mut s = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(j) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let inside: String = chars[i + 1..i + 1 + j].iter().collect();
+                if inside.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '-' | '–' | ' ')) {
+                    i += j + 2;
+                    continue;
+                }
+            }
+        }
+        s.push(chars[i]);
+        i += 1;
+    }
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.len() > 26 {
+        // Trim trailing "(Author et al. 2021)" parenthetical if still long
+        if let Some(idx) = s.rfind(" (") {
+            let inside = &s[idx + 2..];
+            if inside.contains("et al") || inside.chars().filter(|c| c.is_ascii_digit()).count() >= 4 {
+                let trimmed = s[..idx].trim();
+                if trimmed.len() >= 4 {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Summary/delta rows ("Improvements led by...", "Relative Gain (%)", "Δ") should not be plotted as model bars.
+fn is_summary_row(row: &[Value]) -> bool {
+    let Some(first) = row.first().and_then(Value::as_str) else { return false };
+    let low = first.trim().to_ascii_lowercase();
+    low.starts_with("improvement")
+        || low.starts_with("relative gain")
+        || low.starts_with("gain ")
+        || low == "gain"
+        || low.starts_with("delta")
+        || low.starts_with('Δ')
+        || low.contains("improvements led by")
+}
+
+/// Clean a table copy for categorical bar charts (filter summary/delta rows, tidy tick labels).
+fn sanitize_table(t: &Table, has_bar: bool) -> Table {
+    let mut rows = Vec::with_capacity(t.rows.len());
+    for r in &t.rows {
+        if has_bar && is_summary_row(r) {
+            continue;
+        }
+        let mut nr = r.clone();
+        if has_bar {
+            if let Some(Value::String(lbl)) = nr.first_mut() {
+                *lbl = clean_tick_label(lbl);
+            }
+        }
+        rows.push(nr);
+    }
+    if rows.is_empty() {
+        rows = t.rows.clone();
+    }
+    Table { name: t.name.clone(), columns: t.columns.clone(), rows }
+}
+
 /// The model's reply → a spec (data from the request, everything visual from the style).
 pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     let first = a.tables.keys().next().cloned().ok_or("沒有資料")?;
-    let panels: Vec<Value> = reply["panels"]
+    let mut panels: Vec<Value> = reply["panels"]
         .as_array()
         .ok_or("回答沒有 panels")?
         .iter()
@@ -192,16 +262,66 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     if panels.is_empty() {
         return Err("模型沒有給任何一格".into());
     }
+    let has_bar = panels.iter().any(|p| p["type"].as_str() == Some("bar"));
+    let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| (k.clone(), sanitize_table(t, has_bar))).collect();
+
+    // When multiple panels share identical series labels (e.g. Real/Synthetic/Combined), show the
+    // legend cleanly on the first panel only so adjacent top legends never collide horizontally.
+    if panels.len() >= 2 {
+        let sig = |p: &Value| -> Vec<String> {
+            p["series"].as_array().into_iter().flatten().map(|s| s["label"].as_str().or_else(|| s["y"].as_str()).unwrap_or("").to_string()).collect()
+        };
+        let first_sig = sig(&panels[0]);
+        if !first_sig.is_empty() && panels[1..].iter().all(|p| sig(p) == first_sig) {
+            for p in &mut panels[1..] {
+                p["legend"] = json!({ "pos": "none" });
+            }
+        }
+    }
+
     let n = panels.len();
-    let cols = reply["grid_cols"].as_u64().map(|c| c.clamp(1, 4) as usize).unwrap_or(n.min(3)).min(n).max(1);
+    let cols = reply["grid_cols"].as_u64().map(|c| c.clamp(1, 3) as usize).unwrap_or(n.min(3)).min(n).max(1);
+    let rows = n.div_ceil(cols);
     let style = s(reply, "style").filter(|x| a.styles.contains(x)).unwrap_or_else(|| a.style.to_string());
-    let data: serde_json::Map<String, Value> = a.tables.iter().map(|(k, t)| (k.clone(), serde_json::to_value(t).unwrap_or_default())).collect();
+
+    // Compute a readable physical figure size (mm) so multi-panel and long-label bar charts never
+    // cram into a tiny 85x60mm single-column box and overlap tick labels / panel badges.
+    let mut max_cats: usize = 0;
+    let mut max_label_len: usize = 0;
+    for p in &panels {
+        if let Some(tbl) = p["data"].as_str().and_then(|id| cleaned_tables.get(id)) {
+            if p["type"].as_str() == Some("bar") {
+                max_cats = max_cats.max(tbl.rows.len());
+                let x_col = p["x"].as_str().and_then(|xc| tbl.columns.iter().position(|c| c == xc)).unwrap_or(0);
+                for r in &tbl.rows {
+                    if let Some(s) = r.get(x_col).and_then(Value::as_str) {
+                        max_label_len = max_label_len.max(s.chars().count());
+                    }
+                }
+            }
+        }
+    }
+    let rotated = has_bar && (max_cats > 5 || max_label_len > 10);
+    let width_mm: f64 = if cols >= 3 {
+        178.0
+    } else if cols == 2 {
+        172.0
+    } else if max_cats >= 7 || max_label_len >= 14 {
+        155.0
+    } else {
+        95.0
+    };
+    let row_h_mm: f64 = 66.0 + if rotated { (max_label_len.min(26) as f64) * 1.15 } else { 0.0 };
+    let gap_mm: f64 = if rotated { 14.0 } else { 8.0 };
+    let height_mm: f64 = (rows as f64 * row_h_mm + (rows.saturating_sub(1) as f64) * gap_mm).clamp(64.0, 225.0);
+
+    let data: serde_json::Map<String, Value> = cleaned_tables.iter().map(|(k, t)| (k.clone(), serde_json::to_value(t).unwrap_or_default())).collect();
     let v = json!({
         "lore_plot": crate::spec::VERSION,
         "style": style,
         "set": {},
-        "size": null,
-        "grid": { "cols": cols, "rows": n.div_ceil(cols), "gap": 5, "labels": if n > 1 { "a" } else { "none" } },
+        "size": [width_mm.round(), height_mm.round()],
+        "grid": { "cols": cols, "rows": rows, "gap": gap_mm.round(), "labels": if n > 1 { "a" } else { "none" } },
         "data": data,
         "panels": panels,
         "caption": s(reply, "caption").unwrap_or_default(),

@@ -657,7 +657,7 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         use futures_util::StreamExt;
         let (sr, cr) = (&s2, &c2);
         let errors: Vec<String> = futures_util::stream::iter(by_section.into_iter().map(|(sec, ids)| async move { write_section(sr, cr, &sec, &ids, force).await }))
-            .buffer_unordered(3)
+            .buffer_unordered(6)
             .collect::<Vec<Vec<String>>>()
             .await
             .into_iter()
@@ -967,31 +967,80 @@ struct PlaceBody {
 async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<PlaceBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
-    let _g = LOCK.lock().await;
-    let sess = tri!(load(&c.draft_dir));
-    let Some(k) = sess.skeleton.as_ref().filter(|k| k.exists()) else { return bad("還沒有骨架") };
-    let profile = doc_profile(&c);
-    if matches!(profile, skp::DocProfile::BookChapter { .. }) {
-        let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &sess, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
-        if placed.sections.is_empty() {
-            return bad("沒有放進任何章節");
+    let (sess, only, profile) = {
+        let _g = LOCK.lock().await;
+        let sess = tri!(load(&c.draft_dir));
+        let Some(k) = sess.skeleton.as_ref().filter(|k| k.exists()) else { return bad("還沒有骨架") };
+        let profile = doc_profile(&c);
+        if matches!(profile, skp::DocProfile::BookChapter { .. }) {
+            let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &sess, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
+            if placed.sections.is_empty() {
+                return bad("沒有放進任何章節");
+            }
+            return reply(&c, &sess);
         }
-        return reply(&c, &sess);
-    }
-    let only = match b.section.as_deref().filter(|x| !x.is_empty()) {
-        None => None,
-        Some(id) => match k.sections.iter().find(|x| x.id == id) {
-            Some(sec) => Some(sk::old_section(sec).to_string()),
-            None => return bad("沒有這一章"),
-        },
+        let only = match b.section.as_deref().filter(|x| !x.is_empty()) {
+            None => None,
+            Some(id) => match k.sections.iter().find(|x| x.id == id) {
+                Some(sec) => Some(sk::old_section(sec).to_string()),
+                None => return bad("沒有這一章"),
+            },
+        };
+        (sess, only, profile)
     };
-    let source = sk::project::reading(sess.clone());
+    let mut source = sk::project::reading(sess.clone());
     if !source.drafts.iter().any(|d| only.as_deref().is_none_or(|o| o == d.section) && d.paras.iter().any(|p| !p.text.trim().is_empty())) {
         return bad("沒有可以放進論文的文字");
     }
-    let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, only.as_deref(), &profile).map_err(|e| bad(&e)));
+    // When placing the whole paper via skeleton and no Abstract draft exists yet, automatically
+    // draft the Abstract from the completed sections + claims + key_value so `\abstract{}` is never left empty.
+    let venue = topaper::venue_of(&c);
+    if only.is_none() && !source.drafts.iter().any(|d| d.section == "Abstract" && d.paras.iter().any(|p| !p.text.trim().is_empty())) {
+        if has_writing_engine(&s, None).await && s.loaded.read().await.profile.is_some() {
+            let abs_para = topaper::abstract_para(&source, &c.key_value);
+            let abs_rules = topaper::abstract_rules(&venue);
+            let env = super::compose_env(&s, &c, &source, "Abstract", None).await;
+            if let Ok((abs_draft, new_syms)) = super::compose_one(&s, &c, &source, &env, &abs_para, 0, 1, &[], &abs_rules).await {
+                if !abs_draft.text.trim().is_empty() {
+                    source.drafts.insert(0, ds::DraftSection {
+                        section: "Abstract".into(),
+                        paras: vec![abs_draft],
+                        new_symbols: new_syms,
+                        engine: String::new(),
+                        placed: false,
+                    });
+                }
+            }
+        }
+    }
+    let _g = LOCK.lock().await;
+    let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &venue, &source, only.as_deref(), &profile).map_err(|e| bad(&e)));
     if placed.sections.is_empty() {
         return bad("沒有放進任何章節");
+    }
+    // Remove untouched empty scaffold sections (e.g. an empty `02-related-work.tex`) when placing the full paper.
+    if only.is_none() {
+        let secs = pc_core::open::sections(&c.dir);
+        let main_path = pc_core::open::main_file(&c.dir);
+        if let Ok(mut main_tex) = std::fs::read_to_string(&main_path) {
+            let mut changed = false;
+            for sec in secs {
+                if !topaper::has_prose(&sec) && !sec.paragraphs.iter().any(|p| p.contains("\\begin{")) {
+                    let stem = sec.file.trim_end_matches(".tex");
+                    let needle = format!("\\input{{sections/{stem}}}");
+                    let needle2 = format!("\\input{{{stem}}}");
+                    let filtered: Vec<&str> = main_tex.lines().filter(|l| !l.contains(&needle) && !l.contains(&needle2)).collect();
+                    let next = filtered.join("\n") + "\n";
+                    if next != main_tex {
+                        main_tex = next;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let _ = paper::write_atomic(&main_path, &main_tex);
+            }
+        }
     }
     reply(&c, &sess)
 }
