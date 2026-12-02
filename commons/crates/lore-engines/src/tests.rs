@@ -54,7 +54,7 @@ async fn get_follows_the_contract() {
     let ids: Vec<&str> = c["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["opus", "sonnet", "haiku", "fable"]);
     assert_eq!(c["models"][0]["label"], "Opus");
-    assert_eq!(v["google"], json!({ "selected": null, "chosen": null, "available": false, "models": [], "checked": null, "new": [] }), "no CLI, no list");
+    assert_eq!(v["google"], json!({ "selected": null, "available": false, "models": [], "checked": null, "new": [] }), "no CLI, no list");
     assert_eq!(
         v["classes"],
         json!([
@@ -576,11 +576,11 @@ async fn engines_google_selected_roundtrip() {
     let fake = FakeAgy::new(vec![Ok(vec!["m-1", "m-2"])]);
     let app: axum::Router = router(engines(d.path()).agy(fake, Some(file)));
     let (_, v) = call(&app, "POST", "/api/engines/refresh", None).await;
-    assert_eq!((v["google"]["selected"].as_str(), v["google"]["chosen"].is_null()), (Some("m-1"), true), "nothing saved: the first listed");
+    assert_eq!(v["google"]["selected"].as_str(), Some("m-1"), "nothing saved: the first listed");
 
     let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "google": { "model": "m-2" } }))).await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!((v["google"]["selected"].as_str(), v["google"]["chosen"].as_str()), (Some("m-2"), Some("m-2")));
+    assert_eq!(v["google"]["selected"].as_str(), Some("m-2"));
     let toml = std::fs::read_to_string(d.path().join("private/shared/engine.toml")).unwrap();
     assert!(toml.contains("[google]") && toml.contains("m-2"), "{toml}");
     // the installed routing turns `agy:selected` into the saved pick
@@ -592,10 +592,10 @@ async fn engines_google_selected_roundtrip() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(v["error"].as_str().unwrap().contains("nope"));
     let (_, v) = call(&app, "GET", "/api/engines", None).await;
-    assert_eq!(v["google"]["chosen"], "m-2");
+    assert_eq!(v["google"]["selected"], "m-2");
 
     // "" clears it
     let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "google": { "model": "" } }))).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!((v["google"]["selected"].as_str(), v["google"]["chosen"].is_null()), (Some("m-1"), true));
+    assert_eq!(v["google"]["selected"].as_str(), Some("m-1"));
 }

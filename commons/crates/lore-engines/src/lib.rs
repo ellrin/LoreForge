@@ -27,7 +27,7 @@
 //!   (plus `google.error` when the listing failed); a listing older than 24 hours refreshes itself
 //!   in the background, GET never waits for it.
 //! - `google.selected` = the model `agy:selected` means now (the saved pick, else the first listed
-//!   model, else null); `google.chosen` = the saved pick only. `PUT { google: { model } }` saves
+//!   model, else null); `PUT { google: { model } }` saves
 //!   the pick in `engine.toml` `[google] model` (must be in the stored list; "" clears it).
 //! - `claude.models` = the catalog's models first (order, labels, aliases unchanged), then every model
 //!   the API lists that the catalog lacks (`GET /v1/models`, `lore_llm::claude_models`, only with an
@@ -249,13 +249,10 @@ impl Engines {
             });
         }
         let s = stored.unwrap_or_default();
-        // `chosen` = the saved pick (null = none); `selected` = what `agy:selected` means now
-        // (the saved pick, else the first listed model, else null)
-        let chosen = self.home.engine_settings().google.model;
-        let selected = agy::resolve_selected(chosen.as_deref(), Some(&s)).ok();
+        // `selected` = what `agy:selected` means now (the saved pick, else the first listed model, else null)
+        let selected = agy::resolve_selected(self.home.engine_settings().google.model.as_deref(), Some(&s)).ok();
         json!({
             "selected": selected,
-            "chosen": chosen,
             "available": installed && !s.models.is_empty(),
             "models": s.models,
             "checked": (s.checked > 0).then_some(s.checked),
