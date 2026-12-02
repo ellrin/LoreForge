@@ -1,19 +1,18 @@
-// L-Chron page: the left rail (only ＋ at first), the per-project views (dashboard from the
-// layout spec, timeline, milestones), the one-sentence input, and the creation flow.
-// Draft of the screens (docs/l-chron.md §6–7); data through ChronApi (demo data offline).
+// L-Chron page: the left rail, the per-project views (dashboard from the layout spec, timeline,
+// milestones, feed, sources, settings), the one-sentence input, and the creation flow.
+// Data only through ChronApi (demo data only with `?demo` in the URL).
 (async function () {
   const { esc } = ChronBlocks.util;
   const ic = (n) => icon(n).outerHTML;
   const $ = (s, r = document) => r.querySelector(s);
   const qs = new URLSearchParams(location.search);
-  const S = { projects: [], pid: null, view: "dashboard", filter: {} };
+  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null };
 
-  const shell = LoreShell.mount({
+  LoreShell.mount({
     app: "ch", brand: "L/CHRON", host: "#top",
     home: () => select(S.projects[0] && S.projects[0].project.id, "dashboard"),
     keys: [{ label: "記一筆", keys: "/" }, { label: "新增專案", keys: "N" }],
   });
-  void shell;
 
   // ── left rail ──
   const ACTS = [
@@ -21,6 +20,8 @@
     { view: "timeline", icon: "calendar", label: "時間軸" },
     { view: "milestones", icon: "target", label: "里程碑" },
     { view: "feed", icon: "news", label: "動態" },
+    { view: "sources", icon: "link", label: "來源" },
+    { view: "settings", icon: "gear", label: "設定" },
   ];
   function rail() {
     const el = $("#rail");
@@ -54,6 +55,11 @@
     }
   }
 
+  async function reloadProjects() {
+    S.projects = await ChronApi.projects();
+    select(S.pid, S.view, S.filter);
+  }
+
   // ── views ──
   async function select(pid, view, filter) {
     S.pid = pid; S.view = view || "dashboard"; S.filter = filter || {};
@@ -63,17 +69,32 @@
       main.innerHTML = `<div class="empty-main"><div><b>還沒有專案</b><br>按左上角的「＋」開始：一件持續在做的事，或一個事件。</div></div>`;
       return;
     }
-    const card = S.projects.find((x) => x.project.id === pid);
-    const p = card.project;
-    const [progress, detail] = await Promise.all([ChronApi.progress(pid), ChronApi.project(pid)]);
-    const today = ChronApi.isDemo() ? window.CHRON_DEMO.today : new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-    const ctx = { pid, project: p, progress, series: detail.series, milestones: detail.milestones || [], today, api: ChronApi, open: (v, f) => select(pid, v, f) };
+    let progress, detail;
+    try {
+      if (!S.settings) S.settings = await ChronApi.settings().catch(() => ({}));
+      [progress, detail] = await Promise.all([ChronApi.progress(pid), ChronApi.project(pid)]);
+    } catch (e) { main.innerHTML = `<div class="empty-main"><div>讀不到這個專案：${esc(e.message)}</div></div>`; return; }
+    const p = detail.project;
+    const mtitle = Object.fromEntries([...(detail.milestones || []).map((m) => [m.id, m.title]), ...progress.map((r) => [r.milestone, r.title])]);
+    const stitle = Object.fromEntries((detail.series || []).map((s) => [s.id, s.name]));
+    const ctx = {
+      pid, project: p, progress, series: detail.series, milestones: detail.milestones || [], reminders: detail.reminders || [],
+      today: ChronApi.today(), api: ChronApi, view: S.view, filter: S.filter,
+      open: (v, f) => select(pid, v, f), reloadProjects,
+      sname: (id) => stitle[id] || id, mname: (id) => mtitle[id] || id,
+    };
     const v = document.createElement("div");
     v.className = "view";
-    const title = { dashboard: "", timeline: "時間軸", milestones: "里程碑", feed: "動態" }[S.view];
+    const title = { dashboard: "", timeline: "時間軸", milestones: "里程碑", feed: "動態", sources: "來源", settings: "設定" }[S.view];
     v.innerHTML = `<div class="vhead"><h1>${esc(p.name)}</h1>${title ? `<span class="sub">／ ${title}</span>` : ""}<span class="sub">${esc(p.description)}</span><span class="spacer"></span>
       ${S.view === "dashboard" ? `<button class="btn" id="relayout">${ic("layout")}換版面</button>` : ""}</div>`;
     v.append(quickBar(ctx));
+    if (S.settings && S.settings.schedule === "missing") {
+      const h = document.createElement("div");
+      h.className = "sched-hint";
+      h.textContent = "排程沒有安裝：執行 scripts/install-chron-schedule.sh，來源才會自動更新";
+      v.append(h);
+    }
     main.innerHTML = "";
     main.append(v);
     if (S.view === "dashboard") {
@@ -85,12 +106,19 @@
       for (const b of lay.spec.blocks) grid.append(await ChronBlocks.render(b, ctx));
       $("#relayout").onclick = () => openLayouts(ctx);
     } else if (S.view === "timeline") {
+      const zoom = S.filter.zoom || "day";
       const blk = document.createElement("section");
       blk.className = "blk";
-      const f = S.filter.milestone ? progress.find((r) => r.milestone === S.filter.milestone) : null;
-      blk.innerHTML = `<div class="blk-title"><span class="seg"><button class="on">日</button><button>週</button><button>月</button></span>${f ? `<span class="chip">篩選：${esc(f.title)} ✕</span>` : ""}</div>`;
+      const f = S.filter.milestone;
+      const seg = ["day", "week", "month"].map((z) => `<button data-z="${z}" aria-pressed="${z === zoom}">${{ day: "日", week: "週", month: "月" }[z]}</button>`).join("");
+      blk.innerHTML = `<div class="blk-title"><span class="seg">${seg}</span>${f ? `<span class="chip">篩選：${esc(ctx.mname(f))} <button class="ghost chip-x" title="清除篩選">✕</button></span>` : ""}</div>`;
+      blk.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => select(pid, "timeline", { ...S.filter, zoom: b.dataset.z })));
+      const x = blk.querySelector(".chip-x");
+      if (x) x.onclick = () => select(pid, "timeline", { zoom });
       v.append(blk);
-      ChronTimeline.draw(blk, await ChronApi.timeline(pid, { zoom: "day", ...S.filter }), ctx);
+      const q = { zoom };
+      if (f) q.milestone = f;
+      ChronTimeline.draw(blk, await ChronApi.timeline(pid, q), ctx, { zoom });
     } else if (S.view === "milestones") {
       const g = document.createElement("div"); g.className = "grid"; v.append(g);
       g.append(await ChronBlocks.render({ type: "milestones", span: 12, show: "pct+status" }, ctx));
@@ -99,10 +127,16 @@
       const folders = await ChronApi.feedFolders(pid);
       if (!folders.length) g.innerHTML = `<div class="set-empty">還沒有動態。來源設定好之後，抓到的訊息會依資料夾和月份放在這裡。</div>`;
       for (const { folder } of folders) g.append(await ChronBlocks.render({ type: "feed", span: 6, folder, limit: 10 }, ctx));
+    } else if (S.view === "sources") {
+      const box = document.createElement("div"); v.append(box);
+      await ChronViews.sources(box, ctx);
+    } else if (S.view === "settings") {
+      const box = document.createElement("div"); box.className = "grid-1"; v.append(box);
+      await ChronViews.settings(box, ctx);
     }
   }
 
-  // ── one sentence → preview → confirm ──
+  // ── one sentence → preview (+ up to 3 Brain cards) → confirm ──
   function quickBar(ctx) {
     const wrap = document.createElement("div");
     wrap.innerHTML = `<div class="quick">${ic("pen")}<input id="qin" placeholder="記一筆，或加一個里程碑：「今天讀完兩篇論文」「加一個 RL 實驗，月底前」"><span id="qmic"></span><button class="btn" id="qgo">${ic("send")}</button></div><div id="qprev"></div>`;
@@ -114,18 +148,37 @@
       let pv;
       try { pv = await ChronApi.quick(text, ctx.pid); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
       const a = pv.action;
-      const sname = (sid) => ((ctx.series || []).find((x) => x.id === sid) || {}).name || sid;
-      const vals = (v) => Object.entries(v || {}).map(([k, n]) => `${esc(sname(k))} ${Array.isArray(n) ? esc(n.join("、")) : "+" + n}`).join("・");
+      const vals = (v) => Object.entries(v || {}).map(([k, n]) => `${esc(ctx.sname(k))} ${Array.isArray(n) ? esc(n.join("、")) : "+" + n}`).join("・");
       const what = a.do === "milestone" ? `新里程碑 <b>${esc(a.milestone.title)}</b>${a.milestone.deadline ? "" : "（無期限）"}`
         : a.do === "values" ? `數值 <b>${vals(a.values)}</b>`
         : `紀錄 <b>${esc(a.entry.text)}</b>${Object.keys(a.entry.values || {}).length ? "・" + vals(a.entry.values) : ""}`;
       const day = a.do === "values" ? a.date : a.entry ? a.entry.date : "";
-      wrap.querySelector("#qprev").innerHTML = `<div class="preview-card"><span class="what">${esc(ctx.project.name)}・${esc(day)}<br>${what}</span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
-      wrap.querySelector("#qno").onclick = () => (wrap.querySelector("#qprev").innerHTML = "");
-      wrap.querySelector("#qok").onclick = async () => {
+      const prev = wrap.querySelector("#qprev");
+      prev.innerHTML = `<div class="preview-card"><span class="what">${esc(ctx.project.name)}・${esc(day)}<br>${what}<span class="sugg" id="qsug"></span></span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
+      const used = new Set();
+      if (a.do === "entry") {
+        ChronApi.suggest(a.entry.text, a.entry.tags || []).then((cards) => {
+          const box = prev.querySelector("#qsug");
+          if (!box) return;
+          for (const c of (cards || []).slice(0, 3)) {
+            const chip = document.createElement("button");
+            chip.className = "chip sug"; chip.title = c.url;
+            chip.textContent = c.title;
+            chip.onclick = () => {
+              a.entry.refs = a.entry.refs || [];
+              if (used.has(c.url)) { used.delete(c.url); a.entry.refs = a.entry.refs.filter((u) => u !== c.url); chip.classList.remove("on"); }
+              else { used.add(c.url); a.entry.refs.push(c.url); chip.classList.add("on"); }
+            };
+            box.append(chip);
+          }
+        }).catch(() => { /* suggestions are optional */ });
+      }
+      prev.querySelector("#qno").onclick = () => (prev.innerHTML = "");
+      prev.querySelector("#qok").onclick = async () => {
         try { await ChronApi.commit(pv); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
-        wrap.querySelector("#qprev").innerHTML = ""; input.value = ""; LoreShell.toast("記下了");
-        if (!ChronApi.isDemo()) { S.projects = await ChronApi.projects(); select(S.pid, S.view, S.filter); }
+        if (used.size) ChronApi.suggestUsed([...used]).catch(() => {});
+        prev.innerHTML = ""; input.value = ""; LoreShell.toast("記下了");
+        reloadProjects();
       };
     }
     wrap.querySelector("#qgo").onclick = go;
@@ -133,9 +186,11 @@
     return wrap;
   }
 
-  // ── creation: starters + form → (questions → draft → layouts) ──
+  // ── creation: starters + form → 直接建立, or (questions → draft → layouts) with the model ──
   async function openCreate() {
-    const starters = await ChronApi.starters();
+    let starters;
+    try { starters = await ChronApi.starters(); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
+    let starter = null;
     const dlg = document.createElement("dialog");
     dlg.className = "dialog create";
     dlg.innerHTML = `<div class="dlg-head"><b>新增專案</b><span class="steps"><span class="on">1 基本資料</span>›<span>2 補充問題</span>›<span>3 草稿</span>›<span>4 版面</span></span><span style="flex:1"></span><button class="ico" id="x">${ic("x")}</button></div>
@@ -145,36 +200,97 @@
         <div class="form">
           <label>名稱</label><input class="set-input" id="fname" placeholder="例如：一個你想持續記錄的主題">
           <label>一句話說明</label><input class="set-input" id="fsum" placeholder="想達成什麼，或只是想記錄什麼">
-          <label>總期限</label><div class="row"><span class="seg"><button class="on">沒有</button><button>有</button></span><input class="set-input" type="date" disabled></div>
-          <label>關鍵日期</label><div class="row"><input class="set-input" placeholder="名稱，例如 出發日" style="width:160px"><input class="set-input" type="date"><button class="ghost">${ic("plus")}再加一個</button></div>
+          <label>總期限</label><div class="row"><span class="seg" id="fdl"><button data-v="0" aria-pressed="true">沒有</button><button data-v="1" aria-pressed="false">有</button></span><input class="set-input" type="date" id="fdldate" disabled></div>
+          <label>關鍵日期</label><div id="anchors"></div>
           <label class="full">描述（打字或按住說話）</label>
           <textarea class="set-input full" id="fdesc" placeholder="想到什麼就說什麼：要追蹤什麼、多久看一次、哪些資料夾或網站有相關的東西…"></textarea>
         </div>
       </div>
-      <div class="dlg-foot"><span class="chip">送出後模型會問 3–5 題選擇題，只問一次</span><span style="flex:1"></span><button class="ghost" id="cancel">取消</button><button class="btn" id="next">下一步</button></div>`;
+      <div class="dlg-foot"><span class="chip" id="fhint">「下一步」讓模型問 3–5 題選擇題；「直接建立」不用模型</span><span style="flex:1"></span><button class="ghost" id="cancel">取消</button><button class="btn" id="direct">直接建立</button><button class="btn primary" id="next">下一步</button></div>`;
     document.body.append(dlg);
     dlg.showModal();
+
+    const anchorsBox = $("#anchors", dlg);
+    function blankAnchorRow() {
+      const r = document.createElement("div");
+      r.className = "row arow";
+      r.innerHTML = `<input class="set-input aname" placeholder="名稱，例如 出發日" style="width:160px"><input class="set-input" type="date">`;
+      return r;
+    }
+    function drawAnchors() {
+      anchorsBox.innerHTML = "";
+      if (starter && (starter.anchors || []).length) {
+        for (const a of starter.anchors) {
+          const r = document.createElement("div");
+          r.className = "row arow"; r.dataset.name = a.name; r.dataset.required = a.required ? "1" : "";
+          r.innerHTML = `<span style="min-width:110px">${esc(a.name)}${a.required ? " ＊" : ""}</span><input class="set-input" type="date"><span class="chip">${a.required ? "必填" : "未定"}</span>`;
+          const inp = r.querySelector("input"), chip = r.querySelector(".chip");
+          inp.onchange = () => (chip.hidden = !!inp.value);
+          anchorsBox.append(r);
+        }
+      } else {
+        anchorsBox.append(blankAnchorRow());
+        const more = document.createElement("button");
+        more.className = "ghost"; more.innerHTML = `${ic("plus")}再加一個`;
+        more.onclick = () => anchorsBox.insertBefore(blankAnchorRow(), more);
+        anchorsBox.append(more);
+      }
+    }
+    drawAnchors();
+    dlg.querySelectorAll("#fdl button").forEach((b) => (b.onclick = () => {
+      dlg.querySelectorAll("#fdl button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      $("#fdldate", dlg).disabled = b.dataset.v !== "1";
+    }));
     dlg.querySelectorAll(".starter").forEach((b) => (b.onclick = () => {
       dlg.querySelectorAll(".starter").forEach((x) => x.classList.remove("on"));
       b.classList.add("on");
-      const s = starters.find((x) => x.id === b.dataset.id);
-      if (s) { $("#fname", dlg).value = s.title; $("#fsum", dlg).value = s.blurb; }
+      starter = starters.find((x) => x.id === b.dataset.id) || null;
+      if (starter) { $("#fname", dlg).value = starter.title; $("#fsum", dlg).value = starter.blurb; }
+      drawAnchors();
     }));
     if (window.LoreChoices && LoreChoices.mic) { const m = LoreChoices.mic($("#fdesc", dlg), () => {}); if (m) $("#fdesc", dlg).after(m); }
     const close = () => { dlg.close(); dlg.remove(); };
     $("#x", dlg).onclick = close; $("#cancel", dlg).onclick = close;
-    $("#next", dlg).onclick = () => stepQuestions(dlg, close, readForm(dlg));
-    if (qs.get("step") === "2") stepQuestions(dlg, close, readForm(dlg));
+    const form = () => readForm(dlg);
+    $("#next", dlg).onclick = () => { const f = form(); if (check(f)) stepQuestions(dlg, close, f); };
+    $("#direct", dlg).onclick = async () => {
+      const f = form();
+      if (!check(f)) return;
+      const b = $("#direct", dlg); b.disabled = true;
+      try {
+        let r;
+        if (starter) r = await ChronApi.createFromStarter(starter.id, { name: f.name, summary: f.summary, description: f.description, anchors: f.anchors });
+        else r = await ChronApi.create(f, null);
+        if (!r) { LoreShell.toast("示範模式不能建立專案", { err: true }); b.disabled = false; return; }
+        const p = r.project || r;
+        close();
+        S.projects = await ChronApi.projects();
+        select(p.id, "dashboard");
+        LoreShell.toast("專案建立了");
+      } catch (e) { b.disabled = false; LoreShell.toast(e.message, { err: true }); }
+    };
+
+    function check(f) {
+      if (!f.name) { LoreShell.toast("先填名稱", { err: true }); return false; }
+      if (starter) {
+        const miss = [...anchorsBox.querySelectorAll(".arow")].find((r) => r.dataset.required && !r.querySelector("input").value);
+        if (miss) { LoreShell.toast(`「${miss.dataset.name}」要填`, { err: true }); return false; }
+      }
+      return true;
+    }
   }
 
   function readForm(dlg) {
-    const ins = dlg.querySelectorAll(".form .row input");
-    const anchorName = ins[1] ? ins[1].value.trim() : "", anchorDate = ins[2] ? ins[2].value : "";
+    const anchors = [];
+    dlg.querySelectorAll("#anchors .arow").forEach((r) => {
+      const name = (r.dataset.name || r.querySelector(".aname").value).trim(), date = r.querySelector("input[type=date]").value;
+      if (name && date) anchors.push({ name, date });
+    });
+    const has = $("#fdl button[aria-pressed=true]", dlg).dataset.v === "1" && $("#fdldate", dlg).value;
     return {
       name: $("#fname", dlg).value.trim(), summary: $("#fsum", dlg).value.trim(),
-      has_deadline: false, deadline: null,
-      anchors: anchorName && anchorDate ? [{ name: anchorName, date: anchorDate }] : [],
-      description: $("#fdesc", dlg).value.trim(),
+      has_deadline: !!has, deadline: has ? $("#fdldate", dlg).value : null,
+      anchors, description: $("#fdesc", dlg).value.trim(),
     };
   }
 
@@ -182,18 +298,12 @@
   function busy(dlg, on, text) { const b = $("#next", dlg); b.disabled = on; if (text) b.textContent = text; }
 
   async function stepQuestions(dlg, close, form) {
-    if (!ChronApi.isDemo() && !form.name) { LoreShell.toast("先填名稱", { err: true }); return; }
-    let qsx = [
-      { id: "q1", text: "多久看一次這個專案？", options: ["每天", "每週", "有事才看"] },
-      { id: "q2", text: "完成度要怎麼算？", options: ["自己勾選或拉", "從卡片熟悉度", "從論文讀懂多少", "不用算，純記錄"] },
-      { id: "q3", text: "要不要自動帶入外面的資料？", options: ["要，每天一次", "要，每週一次", "不用"] },
-      { id: "q4", text: "首頁最想先看到什麼？", options: ["一張圖看各部分進度", "趨勢圖", "倒數與清單", "最近的紀錄"] },
-    ];
-    if (!ChronApi.isDemo()) {
-      busy(dlg, true, "模型出題中…");
-      try { qsx = await ChronApi.questions(form); } catch (e) { busy(dlg, false, "下一步"); LoreShell.toast(e.message, { err: true }); return; }
-      busy(dlg, false);
-    }
+    let qsx;
+    busy(dlg, true, "模型出題中…");
+    try { qsx = await ChronApi.questions(form); } catch (e) { busy(dlg, false, "下一步"); LoreShell.toast(e.message, { err: true }); return; }
+    if (!qsx) { busy(dlg, false, "下一步"); LoreShell.toast("示範模式不能建立專案", { err: true }); return; }
+    busy(dlg, false);
+    $("#direct", dlg).hidden = true;
     setStep(dlg, 2);
     const picked = qsx.map(() => new Set([0]));
     $(".dlg-body", dlg).innerHTML = `<div class="set-label">模型想再確認幾件事（只問這一次；都不合適就選「其他」）</div>` + qsx.map((q, i) => `
@@ -206,7 +316,7 @@
         if (picked[i].has(o)) { picked[i].delete(o); b.classList.remove("on"); } else { picked[i].add(o); b.classList.add("on"); }
       }));
     });
-    $(".dlg-foot .chip", dlg).textContent = "送出後產生專案草稿：里程碑、數值、來源";
+    $("#fhint", dlg).textContent = "送出後產生專案草稿：里程碑、數值、來源";
     $("#next", dlg).textContent = "產生草稿";
     $("#next", dlg).onclick = () => {
       const answers = qsx.map((q, i) => {
@@ -218,39 +328,31 @@
   }
 
   async function stepDraft(dlg, close, intake) {
-    let draft = null;
-    if (!ChronApi.isDemo()) {
-      busy(dlg, true, "產生草稿中…");
-      try { draft = await ChronApi.draft(intake); } catch (e) { busy(dlg, false, "產生草稿"); LoreShell.toast(e.message, { err: true }); return; }
-      busy(dlg, false);
-    }
+    let draft;
+    busy(dlg, true, "產生草稿中…");
+    try { draft = await ChronApi.draft(intake); } catch (e) { busy(dlg, false, "產生草稿"); LoreShell.toast(e.message, { err: true }); return; }
+    busy(dlg, false);
     setStep(dlg, 3);
     const dl = (m) => !m.deadline ? "無期限" : m.deadline.kind === "date" ? "期限 " + m.deadline.date : `${m.deadline.anchor}${m.deadline.offset_days ? (m.deadline.offset_days < 0 ? "前 " : "後 ") + Math.abs(m.deadline.offset_days) + " 天" : ""}`;
     const kindName = { manual: "手動", checklist: "勾選", counter: "計數", series_goal: "數值目標", children: "子項加權", brain: "卡片熟悉度", reader: "論文讀懂", folder: "資料夾" };
     const sched = (x) => ({ manual: "手動", daily: `每天 ${(x.at || "").slice(0, 5)}`, hours: `每 ${x.hours} 小時`, weekly: `每週 ${"一二三四五六日"[x.weekday] || ""} ${(x.at || "").slice(0, 5)}` })[x.every] || "";
-    let rows;
-    if (draft) {
-      const depth = {};
-      for (const m of draft.milestones) depth[m.id] = m.parent ? (depth[m.parent] ?? 0) + 1 : 0;
-      rows = [
-        ...draft.milestones.map((m) => ["里程碑", "　".repeat(depth[m.id]) + `${m.title}（${kindName[m.progress.kind] || m.progress.kind}・${dl(m)}）`, "可改"]),
-        ...draft.series.map((x) => ["數值", `${x.name}${x.unit ? "（" + x.unit + "）" : ""}`, "可改"]),
-        ...draft.sources.map((x) => ["來源", `${x.name}・${sched(x.schedule)}・存到「${x.folder}」${x.url ? "・" + x.url : ""}`, "會連網"]),
-        ...draft.reminders.map((x) => ["提醒", x.text || x.when, "可改"]),
-      ];
-    } else {
-      rows = [["里程碑", "主要目標（有期限・子項加權）", "可改"], ["里程碑", "　第一階段 ・ 期限：目標日前 120 天", "可改"], ["里程碑", "　　2000 個字（計數）", "可改"],
-        ["數值", "背了幾個字（每週合計）", "可改"], ["來源", "每天 08:00 一個 RSS（只留兩三句摘要）・連到 1 個網站", "會連網"], ["提醒", "每天 21:30 問今天做了什麼", "可改"]];
-    }
-    const newTags = draft ? draft.new_tags : ["self-study"];
-    $(".dlg-body", dlg).innerHTML = `<div class="set-label">專案草稿：每一項都可以刪、改、加；確認後才建立</div>` + rows.map(([k, t, n]) => `<div class="set-row" style="border-top:1px solid var(--line);padding:6px 0"><span class="chip">${k}</span><span style="flex:1">${esc(t)}</span><span class="chip">${n}</span><button class="ico">${ic("trash")}</button></div>`).join("") +
-      (newTags.length ? `<div class="set-row"><span class="chip">新標籤</span><span style="color:var(--muted);font-size:12.5px">${newTags.map((t) => "「" + esc(t) + "」").join("")}不在既有標籤裡，要新增嗎？</span><button class="ghost">新增</button><button class="ghost">改用既有的</button></div>` : "");
-    $(".dlg-foot .chip", dlg).textContent = "建立後在背景產生 3 個版面";
+    const depth = {};
+    for (const m of draft.milestones) depth[m.id] = m.parent ? (depth[m.parent] ?? 0) + 1 : 0;
+    const rows = [
+      ...draft.milestones.map((m) => ["里程碑", "　".repeat(depth[m.id]) + `${m.title}（${kindName[m.progress.kind] || m.progress.kind}・${dl(m)}）`, ""]),
+      ...draft.series.map((x) => ["數值", `${x.name}${x.unit ? "（" + x.unit + "）" : ""}`, ""]),
+      ...draft.sources.map((x) => ["來源", `${x.name}・${sched(x.schedule)}・存到「${x.folder}」${x.url ? "・" + x.url : ""}`, "會連網"]),
+      ...draft.reminders.map((x) => ["提醒", x.text || x.when, ""]),
+    ];
+    const newTags = draft.new_tags || [];
+    $(".dlg-body", dlg).innerHTML = `<div class="set-label">專案草稿：確認後才建立，之後都能在各畫面改</div>` + rows.map(([k, t, n]) => `<div class="set-row" style="border-top:1px solid var(--line);padding:6px 0"><span class="chip">${k}</span><span style="flex:1">${esc(t)}</span>${n ? `<span class="chip">${n}</span>` : ""}</div>`).join("") +
+      (newTags.length ? `<div class="set-row"><span class="chip">新標籤</span><span style="color:var(--muted);font-size:12.5px">${newTags.map((t) => "「" + esc(t) + "」").join("")}會一起新增。</span></div>` : "");
+    $("#fhint", dlg).textContent = "建立後在背景產生 3 個版面";
     $("#next", dlg).textContent = "建立";
     $("#next", dlg).onclick = async () => {
-      if (!draft) { close(); LoreShell.toast("專案建立了，版面在背景產生中…"); return; }
       let p;
       try { p = await ChronApi.create(intake.form, draft); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
+      p = p.project || p;
       close();
       S.projects = await ChronApi.projects();
       select(p.id, "dashboard");
@@ -275,25 +377,16 @@
 
   async function openLayouts(ctx) {
     const pid = ctx.pid || S.pid;
-    const demo = ChronApi.isDemo();
-    let shown = [];
-    if (demo) {
-      shown = [
-        { id: "A", name: "主視覺＋拉線", spec: { blocks: [{ type: "hero", span: 8 }, { type: "milestones", span: 4 }, { span: 6 }, { span: 6 }, { span: 12 }] }, keep: true },
-        { id: "B", name: "里程碑樹＋趨勢", spec: { blocks: [{ span: 7 }, { span: 5 }, { span: 12 }, { span: 6 }, { span: 6 }] }, keep: true },
-        { id: "D", name: "時間軸為主", spec: { blocks: [{ span: 12 }, { span: 4 }, { span: 4 }, { span: 4 }, { span: 12 }] } },
-      ];
-    } else {
-      const all = await ChronApi.layouts(pid);
-      const last = all.reduce((m, x) => Math.max(m, x.round), 0);
-      const metas = all.filter((x) => x.round === last && last > 0);
-      shown = await Promise.all(metas.map(async (m, i) => ({ id: m.id, name: "ABCDEFGH"[i] || m.id, meta: m, error: m.error, spec: m.error ? null : (await ChronApi.layout(pid, m.id)).spec })));
-    }
-    const round = demo ? 2 : shown[0] ? shown[0].meta.round : 0;
+    if (ChronApi.isDemo()) { LoreShell.toast("示範模式沒有版面可換"); return; }
+    const all = await ChronApi.layouts(pid);
+    const last = all.reduce((m, x) => Math.max(m, x.round), 0);
+    const metas = all.filter((x) => x.round === last && last > 0);
+    const shown = await Promise.all(metas.map(async (m, i) => ({ id: m.id, name: "ABCDEFGH"[i] || m.id, meta: m, error: m.error, spec: m.error ? null : (await ChronApi.layout(pid, m.id)).spec })));
+    const round = shown[0] ? shown[0].meta.round : 0;
     const dlg = document.createElement("dialog");
     dlg.className = "dialog create";
     dlg.innerHTML = `<div class="dlg-head"><b>換版面</b><span class="chip">${round ? "第 " + round + " 輪" : "還沒有版面"}</span><span style="flex:1"></span><button class="ico" id="x">${ic("x")}</button></div>
-      <div class="dlg-body">${shown.length ? `<div class="choices3">${shown.map((o) => `<div class="lchoice${o.keep ? " keep" : ""}" data-id="${esc(o.id)}"><div class="lc-head">${esc(o.name)}${o.meta && o.meta.hero ? "・主視覺" : ""}<span class="spacer"></span><label style="font:500 11.5px var(--sans);display:flex;gap:4px;align-items:center"><input type="checkbox" class="keep" ${o.keep ? "checked" : ""} ${o.error ? "disabled" : ""}>保留</label></div>${o.error ? `<div class="set-empty">沒有做成：${esc(o.error)}</div>` : `<div class="mini">${mini(o.spec)}</div>`}<button class="btn use" ${o.error ? "disabled" : ""}>用這個</button></div>`).join("")}</div>` : `<div class="set-empty">還沒有產生過版面。按「再生一輪」做三個。</div>`}
+      <div class="dlg-body">${shown.length ? `<div class="choices3">${shown.map((o) => `<div class="lchoice" data-id="${esc(o.id)}"><div class="lc-head">${esc(o.name)}${o.meta && o.meta.hero ? "・主視覺" : ""}<span class="spacer"></span><label style="font:500 11.5px var(--sans);display:flex;gap:4px;align-items:center"><input type="checkbox" class="keep" ${o.error ? "disabled" : ""}>保留</label></div>${o.error ? `<div class="set-empty">沒有做成：${esc(o.error)}</div>` : `<div class="mini">${mini(o.spec)}</div>`}<button class="btn use" ${o.error ? "disabled" : ""}>用這個</button></div>`).join("")}</div>` : `<div class="set-empty">還沒有產生過版面。按「再生一輪」做三個。</div>`}
       <label class="set-label">想要怎麼改（下一輪只重生沒保留的）</label><textarea class="set-input" id="lprompt" style="min-height:64px" placeholder="例如：主視覺大一點，把動態放到右邊"></textarea></div>
       <div class="dlg-foot"><span class="chip">版面只改畫面，資料與功能不變</span><span style="flex:1"></span><button class="ghost" id="cancel">關閉</button><button class="btn" id="again">${ic("refresh")}再生一輪</button></div>`;
     document.body.append(dlg);
@@ -302,12 +395,10 @@
     $("#x", dlg).onclick = close; $("#cancel", dlg).onclick = close;
     dlg.querySelectorAll(".lchoice .keep").forEach((cb) => (cb.onchange = () => cb.closest(".lchoice").classList.toggle("keep", cb.checked)));
     dlg.querySelectorAll(".lchoice .use").forEach((b) => (b.onclick = async () => {
-      if (demo) return close();
       try { await ChronApi.useLayout(pid, b.closest(".lchoice").dataset.id); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
       close(); select(pid, "dashboard");
     }));
     $("#again", dlg).onclick = async () => {
-      if (demo) return close();
       const keep = [...dlg.querySelectorAll(".lchoice")].filter((x) => x.querySelector(".keep").checked).map((x) => x.dataset.id);
       let r;
       try { r = await ChronApi.round(pid, keep, $("#lprompt", dlg).value.trim()); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
@@ -318,11 +409,12 @@
   }
 
   // ── start ──
-  S.projects = qs.get("empty") ? [] : await ChronApi.projects();
+  await ChronApi.init();
+  try { S.projects = await ChronApi.projects(); }
+  catch (e) { $("#main").innerHTML = `<div class="empty-main"><div>連不上 L-Chron 伺服器：${esc(e.message)}</div></div>`; return; }
   const first = S.projects[0] && S.projects[0].project.id;
   await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
   if (qs.get("create")) openCreate();
-  if (qs.get("layouts")) openLayouts({});
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
     if (e.key === "/") { e.preventDefault(); const i = $("#qin"); if (i) i.focus(); }
