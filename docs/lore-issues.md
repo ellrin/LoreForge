@@ -77,6 +77,18 @@
   - 再加一張對照表，處理中英同義（`電腦視覺` ↔ `computer-vision`）；L-Brain 的 `tags.json` 已有中文 label，可以當作來源。
   - L-Shelf 的資料夾名稱照舊，只在比對時正規化。
 
+### A7. L-Brain 的索引只在記憶體裡，別的 app 讀不到　〔小〕
+- **位置**：`commons/crates/kb-core/src/kb.rs:32`（`KbOptions.index_path`）、`:115`；L-Brain 的伺服器沒有任何地方設定 `index_path`
+- **現況**：kb-core 支援把索引存成 SQLite 檔，但 L-Brain 沒有設定，所以索引每次開啟都在記憶體裡重建，關掉就沒了。
+- **影響**：
+  - 其他 app 想用標籤快速查卡片（例如「這組標籤的卡片熟了幾成」）時，沒有檔案可以讀，只能自己讀完所有卡片檔。
+  - L-Brain 每次啟動都要重建整個索引。
+- **建議**：
+  - L-Brain 把 `index_path` 設成 `private/KnowledgeBase/index.sqlite`（或放在 Application Support，比照其他 app 的快取）。
+  - 同時做 A1 的標籤索引。
+  - 讀取端一律用唯讀模式開啟。注意 `Index::open` 會清掉並重建結構，讀取端不能用它。
+- **關聯**：L-Chron 的 Brain 進度與建議連結依賴這一項；在它修好之前，這兩個功能在真的電腦上會顯示「讀不到」。
+
 ## B. 資料放的位置
 
 ### B1. L-Reader 的「最後開啟、最近順序」只存在 WebView 的 localStorage　〔小〕
@@ -136,7 +148,7 @@
 
 | 順序 | 項目 | 理由 |
 |---|---|---|
-| 1 | A1、A4、B1、C1 | 都是小改動，馬上見效 |
+| 1 | A1、A7、A4、B1、C1 | 都是小改動，馬上見效 |
 | 2 | A3、A5、A6 | 讓檢索與標籤在各 app 一致，之後的 app 不再複製 |
 | 3 | A2 | 依賴 A1、A5 |
 | 4 | C2、C3、D1 | 設計層級，最好跟 L-Chron 一起定 |
