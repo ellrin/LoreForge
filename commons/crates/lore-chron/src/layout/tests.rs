@@ -130,15 +130,11 @@ fn next_round_keep_two_makes_one() {
 }
 
 #[test]
-fn next_round_avoid_order_and_cap() {
-    let all = vec![
-        meta("l_1", 1, "2026-01-01", &["l_x1", "l_x2"]),
-        meta("l_2", 2, "2026-01-02", &["l_y1", "l_x1", "l_k"]),
-        meta("l_3", 3, "2026-01-03", &["l_z1", "l_z2", "l_z3"]),
-    ];
-    let p = next_round(&all, &ids(&["l_s1", "l_k"]), &ids(&["l_1"])).unwrap();
-    // shown (minus keep) first, then rejected of the newest metas first, deduped, keep excluded.
-    assert_eq!(p.avoid, ids(&["l_s1", "l_k", "l_z1", "l_z2", "l_z3", "l_y1"]));
+fn next_round_avoid_is_last_round_not_kept() {
+    let all = vec![meta("l_1", 1, "2026-01-01", &["l_old"]), meta("l_2", 1, "2026-01-01", &[]), meta("l_3", 1, "2026-01-01", &[])];
+    let p = next_round(&all, &ids(&["l_1", "l_2", "l_3", "l_2"]), &ids(&["l_1"])).unwrap();
+    // older rejections are forgotten; only the last round's unkept ids remain, once each
+    assert_eq!(p.avoid, ids(&["l_2", "l_3"]));
     assert_eq!(p.make, 2);
 }
 
@@ -206,38 +202,47 @@ fn merge_keeps_manual_and_drops_unasked() {
 }
 
 #[test]
-fn merge_bbox_centre() {
-    let det = vec![anchor("a", 0, 0, Some([100, 200, 300, 600]), false)];
-    let m = merge_anchors(&[], &det);
-    assert_eq!((m[0].x, m[0].y), (400, 200));
-}
-
-#[test]
-fn fallback_rewrites_starter_refs_and_validates() {
-    let sctx = Ctx { milestones: vec!["m_s1".into()], series: vec!["s_old".into()], anchors: vec!["起點".into()], folders: vec![], has_hero: true };
-    let st = spec(json!([
-        {"type": "hero", "span": 4},
-        {"type": "milestones", "span": 4, "root": "m_s1"},
-        {"type": "series", "span": 4, "series": "s_old", "period": "week"},
-        {"type": "countdown", "span": 4, "anchor": "起點"},
-        {"type": "feed", "span": 4, "folder": "f"},
-        {"type": "digest", "span": 4, "period": "day"}
-    ]));
-    let project = Ctx { milestones: vec!["m_p".into()], series: vec!["s_p".into()], folders: vec![], anchors: vec![], has_hero: false };
-    let out = fallback(&[(st, sctx)], &project);
-    assert!(validate(&out, &project).is_empty());
-    let kinds: Vec<_> = out.blocks.iter().map(|b| b.kind.as_str()).collect();
-    assert_eq!(kinds, vec!["milestones", "series", "digest"]);
-    assert_eq!(out.blocks[0].params["root"], "m_p");
-    assert_eq!(out.blocks[1].params["series"], "s_p");
-}
-
-#[test]
-fn fallback_plain_list_when_no_starter_fits() {
-    let st = spec(json!([{"type": "ring", "span": 4, "milestone": "m_s"}, {"type": "series", "span": 4, "series": "s"}, {"type": "digest", "span": 4}]));
-    let project = Ctx::default();
-    let out = fallback(&[(st, Ctx::default())], &project);
+fn fallback_is_plain_list() {
+    let out = fallback();
     assert_eq!(out.blocks.iter().map(|b| (b.kind.as_str(), b.span)).collect::<Vec<_>>(), vec![("milestones", 7), ("digest", 5), ("timeline", 12)]);
-    assert!(validate(&out, &project).is_empty());
-    assert_eq!(fallback(&[], &project), out);
+    assert_eq!(out.blocks[1].params["period"], "week");
+    assert!(validate(&out, &Ctx::default()).is_empty());
+}
+
+#[test]
+fn layout_checks_table_driven_same_results() {
+    let c = ctx();
+    let one = |b: serde_json::Value| msgs(&spec(json!([b])), &c);
+    // unknown parameter, per block
+    assert!(one(json!({"type": "digest", "span": 3, "colour": "red"})).contains("colour"));
+    assert!(one(json!({"type": "sources", "span": 3, "x": 1})).contains("x"));
+    // references
+    assert!(one(json!({"type": "ring", "span": 3, "milestone": "m_zzz"})).contains("m_zzz"));
+    assert!(one(json!({"type": "ring", "span": 3})).contains("缺少"));
+    assert!(one(json!({"type": "ring", "span": 3, "milestone": 5})).contains("必須是文字"));
+    assert!(one(json!({"type": "series", "span": 3})).contains("series"));
+    assert!(one(json!({"type": "feed", "span": 3, "folder": "nope"})).contains("nope"));
+    assert!(one(json!({"type": "ring", "span": 3, "milestone": "m_a"})).is_empty());
+    // ranges and options
+    assert!(!one(json!({"type": "milestones", "span": 3, "depth": 6})).is_empty());
+    assert!(!one(json!({"type": "milestones", "span": 3, "show": "all"})).is_empty());
+    assert!(one(json!({"type": "milestones", "span": 3, "depth": 5, "show": "pct", "root": "m_a"})).is_empty());
+    assert!(!one(json!({"type": "feed", "span": 3, "folder": "news", "limit": 51})).is_empty());
+    assert!(!one(json!({"type": "timeline", "span": 3, "range": "2d"})).is_empty());
+    assert!(!one(json!({"type": "series", "span": 3, "series": "s_words", "chart": "pie"})).is_empty());
+    assert!(!one(json!({"type": "heatmap", "span": 3, "series": "s_words", "range": "7d"})).is_empty());
+    // timeline filter
+    assert!(one(json!({"type": "timeline", "span": 3, "filter": {"folder": "news", "tag": "t", "milestone": "m_b"}})).is_empty());
+    assert!(one(json!({"type": "timeline", "span": 3, "filter": {"x": 1}})).contains("filter.x"));
+    assert!(one(json!({"type": "timeline", "span": 3, "filter": {"tag": 3}})).contains("filter.tag"));
+    assert!(one(json!({"type": "timeline", "span": 3, "filter": 3})).contains("物件"));
+    // exactly one of
+    assert!(one(json!({"type": "heatmap", "span": 3})).contains("恰好"));
+    assert!(one(json!({"type": "heatmap", "span": 3, "series": "s_words", "entries": true})).contains("恰好"));
+    assert!(one(json!({"type": "heatmap", "span": 3, "entries": true, "range": "1y"})).is_empty());
+    assert!(one(json!({"type": "heatmap", "span": 3, "entries": false})).contains("true"));
+    // text
+    assert!(one(json!({"type": "note", "span": 3})).contains("text"));
+    assert!(one(json!({"type": "note", "span": 3, "text": "字".repeat(501)})).contains("500"));
+    assert!(one(json!({"type": "note", "span": 3, "text": "ok"})).is_empty());
 }
