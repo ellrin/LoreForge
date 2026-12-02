@@ -60,6 +60,23 @@
   - 在 commons 放一份共用的切詞（可以就用 `lore-know` 的 `tokenize_bilingual`，把 lore-flow 的詞形處理併進去）與一份 `is_cjk`，各處改用它。
   - kb-core 的 FTS 要不要從 trigram 改成同一套，另外評估（要重建索引）。
 
+### A6. 三套標籤格式，沒有共同的正規化　〔中〕
+- **位置**：`commons/crates/kb-core/src/tags.rs`（L-Brain）；`commons/crates/lore-know/src/index.rs:455`（只轉小寫）；`L-Shelf/crates/server/src/filing_ai.rs:122-124`、`:197`（`clean_topic`）
+- **現況**：
+
+  | 系統 | 格式 | 例子 |
+  |---|---|---|
+  | L-Brain | 領域小寫加連字號，標籤用 `/` 分層，另有中文 label | `deep-learning`、`deep-learning/cnn` |
+  | lore-know | `facet` 加自由文字，比對只轉小寫 | `domain: machine learning` |
+  | L-Shelf | 研究主題用底線大寫（也是資料夾名稱），另有 4–8 個雙語關鍵字 | `Medical_Image_Segmentation`、`外傷` |
+
+- **影響**：同一個概念（`machine-learning`、`machine learning`、`Machine_Learning`）在三邊互相對不上。「用標籤快速精確地使用知識」只在同一個系統內成立，跨 app 就失效。
+- **建議**：
+  - commons 放一個共用的標籤鍵正規化：轉小寫；空白、`_`、`-` 一律變成 `-`；保留 `/` 分層；中文不變。
+  - 各索引另存正規化後的鍵（lore-know 已有 `tag_key` 欄位，只要改算法）。
+  - 再加一張對照表，處理中英同義（`電腦視覺` ↔ `computer-vision`）；L-Brain 的 `tags.json` 已有中文 label，可以當作來源。
+  - L-Shelf 的資料夾名稱照舊，只在比對時正規化。
+
 ## B. 資料放的位置
 
 ### B1. L-Reader 的「最後開啟、最近順序」只存在 WebView 的 localStorage　〔小〕
@@ -120,7 +137,7 @@
 | 順序 | 項目 | 理由 |
 |---|---|---|
 | 1 | A1、A4、B1、C1 | 都是小改動，馬上見效 |
-| 2 | A3、A5 | 讓檢索在各 app 一致，之後的 app 不再複製 |
+| 2 | A3、A5、A6 | 讓檢索與標籤在各 app 一致，之後的 app 不再複製 |
 | 3 | A2 | 依賴 A1、A5 |
 | 4 | C2、C3、D1 | 設計層級，最好跟 L-Chron 一起定 |
 
