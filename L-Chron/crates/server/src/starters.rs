@@ -3,7 +3,7 @@
 //! `private-example/LoreChron/starters/` (read only). "存成範例" writes the first kind.
 
 use crate::api::{ApiError, Res};
-use lore_chron::store::{Starter, Store};
+use lore_chron::store::Store;
 use lore_chron::types::Project;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -17,24 +17,9 @@ pub fn dirs(data: &Path, home: Option<&lore_home::Home>) -> Vec<PathBuf> {
     v
 }
 
-#[derive(Serialize)]
-pub struct StarterCard {
-    pub id: String,
-    pub title: String,
-    pub blurb: String,
-    pub layouts: Vec<String>,
-}
-
-pub fn card(s: &Starter) -> StarterCard {
-    let mut layouts: Vec<String> = std::fs::read_dir(s.dir.join("layouts"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
-    layouts.sort();
-    StarterCard { id: s.id.clone(), title: s.title.clone(), blurb: s.blurb.clone(), layouts }
+/// The folder of the starter `id` (the author's own before the public ones).
+pub fn find(data: &Path, home: Option<&lore_home::Home>, id: &str) -> Res<PathBuf> {
+    Store::starters(&dirs(data, home))?.into_iter().find(|s| s.id == id).map(|s| s.dir).ok_or_else(|| ApiError::not_found(format!("找不到這個起手範例：{id}")))
 }
 
 /// A folder-safe id from the author's name; names without ASCII letters get a short hash.
