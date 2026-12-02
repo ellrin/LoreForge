@@ -28,7 +28,9 @@ CREATE TABLE nodes(
   created_day TEXT NOT NULL, updated_day TEXT NOT NULL, revision INTEGER NOT NULL, image TEXT);
 CREATE TABLE node_tags(id TEXT NOT NULL, tag TEXT NOT NULL);
 CREATE INDEX node_tags_id ON node_tags(id);
+CREATE INDEX node_tags_tag ON node_tags(tag);
 CREATE TABLE node_domains(id TEXT NOT NULL, domain TEXT NOT NULL);
+CREATE INDEX node_domains_domain ON node_domains(domain);
 CREATE TABLE names(id TEXT NOT NULL, space TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL);
 CREATE INDEX names_key ON names(key, space);
 CREATE TABLE links(src TEXT NOT NULL, dst TEXT NOT NULL, rel TEXT NOT NULL);
@@ -216,7 +218,9 @@ impl Index {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        Index::init(Connection::open(path)?)
+        let conn = Connection::open(path)?;
+        let _ = conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;");
+        Index::init(conn)
     }
 
     fn init(conn: Connection) -> Result<Index> {
@@ -341,12 +345,16 @@ impl Index {
             args.push(v.into());
         }
         if let Some(v) = nonempty(&f.tag) {
-            sql.push_str(" AND EXISTS (SELECT 1 FROM node_tags t WHERE t.id = n.id AND (t.tag = ? OR substr(t.tag, 1, length(?) + 1) = ? || '/'))");
-            args.extend([v.clone().into(), v.clone().into(), v.into()]);
+            sql.push_str(" AND EXISTS (SELECT 1 FROM node_tags t WHERE t.id = n.id AND (t.tag = ? OR (t.tag >= ? AND t.tag < ?)))");
+            let lo = format!("{v}/");
+            let hi = format!("{v}0");
+            args.extend([v.into(), lo.into(), hi.into()]);
         }
         if let Some(v) = nonempty(&f.domain) {
-            sql.push_str(" AND EXISTS (SELECT 1 FROM node_domains d WHERE d.id = n.id AND (d.domain = ? OR substr(d.domain, 1, length(?) + 1) = ? || '/'))");
-            args.extend([v.clone().into(), v.clone().into(), v.into()]);
+            sql.push_str(" AND EXISTS (SELECT 1 FROM node_domains d WHERE d.id = n.id AND (d.domain = ? OR (d.domain >= ? AND d.domain < ?)))");
+            let lo = format!("{v}/");
+            let hi = format!("{v}0");
+            args.extend([v.into(), lo.into(), hi.into()]);
         }
         if let Some(v) = nonempty(&f.state) {
             match v.as_str() {

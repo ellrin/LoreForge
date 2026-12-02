@@ -15,7 +15,7 @@
 
 - **Widgets are JS, themes are CSS**: save a file and the desktop updates.
 - **Monolith Zen theme (`v4-monolith-zen`)**: minimal ring clock centerpiece + left vertical neon rail; hover any module to slide out a single focused panel.
-- **Built-in widgets**: Git commits & LoreForge changes AI summary (daily auto-refresh + manual refresh), system monitor, clock, alarm, calendar with reminders, news, launcher, L-Brain's card carousel with due-card notifications, and L-Chron's today panel (entries, behind/due milestones, pending count; `widgets/chron.js`).
+- **Built-in widgets**: Git commits & LoreForge changes AI summary (daily auto-refresh + manual refresh), system monitor, clock, alarm, calendar with reminders, news, launcher, and L-Brain's card carousel with due-card notifications.
 - **Multi-monitor mirror sync**: automatically mirrors across all connected displays and syncs expanded panel state.
 - **Light on resources**: system numbers come from syscalls; sampling pauses when the desktop is covered.
 

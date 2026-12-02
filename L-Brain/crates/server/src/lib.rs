@@ -88,6 +88,18 @@ impl AppState {
 
 pub type Shared = Arc<AppState>;
 
+/// Where L-Brain persists its rebuildable SQLite index (`private/KnowledgeBase/index.sqlite` by default)
+/// so other Lore apps (e.g. L-Chron) can open it read-only without scanning every card JSON file.
+pub fn default_index_path(config: &Config) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("KB_INDEX").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let home = lore_home::Home::discover(&config::repo_dir());
+    home.app_dir("KnowledgeBase")
+        .map(|d| d.join("index.sqlite"))
+        .or_else(|| config.spaces.first().map(|s| s.join("index.sqlite")))
+}
+
 /// Open the knowledge base described by `config`.
 pub fn open(config: &Config, opts: KbOptions) -> Result<KnowledgeBase, String> {
     let mut spaces = lore_store::Spaces::new();

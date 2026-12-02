@@ -10,7 +10,8 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let kb = match kb_server::open(&config, kb_core::KbOptions::default()) {
+    let opts = kb_core::KbOptions { index_path: kb_server::default_index_path(&config), ..Default::default() };
+    let kb = match kb_server::open(&config, opts) {
         Ok(kb) => kb,
         Err(e) => {
             eprintln!("kb-server: {e}");

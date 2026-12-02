@@ -69,7 +69,8 @@ fn main() {
             let addr = if kb_server_at(wanted) {
                 wanted
             } else {
-                let kb = kb_server::open(&config, kb_core::KbOptions::default())?;
+                let opts = kb_core::KbOptions { index_path: kb_server::default_index_path(&config), ..Default::default() };
+                let kb = kb_server::open(&config, opts)?;
                 // The server (and the reminder scheduler) runs on its own runtime thread.
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
