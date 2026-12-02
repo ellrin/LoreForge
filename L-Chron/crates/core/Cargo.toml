@@ -1,0 +1,24 @@
+[package]
+name = "ch-core"
+version.workspace = true
+edition.workspace = true
+description = "L-Chron core: projects, entries, series, milestones and their progress, feed files, the rebuildable index, tag translation, read-only Lore adapters, layout specs and the LLM task contracts. No network, no model calls."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+hex.workspace = true
+lore-home.workspace = true
+lore-know.workspace = true
+lore-learn.workspace = true
+lore-catalog.workspace = true
+kb-core.workspace = true
+quick-xml = "0.42"
+
+[dev-dependencies]
+tempfile.workspace = true

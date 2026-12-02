@@ -1,0 +1,21 @@
+[package]
+name = "ch-crawl"
+version.workspace = true
+edition.workspace = true
+description = "L-Chron sources: polite fetching (robots.txt, per-host spacing, backoff, conditional requests), parsing feeds and pages, de-duplication, summaries only on disk. Knows nothing of Chron's files: it writes through Sinks."
+
+[dependencies]
+ch-core.workspace = true
+lore-research.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+regex = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
