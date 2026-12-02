@@ -54,7 +54,7 @@ async fn get_follows_the_contract() {
     let ids: Vec<&str> = c["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["opus", "sonnet", "haiku", "fable"]);
     assert_eq!(c["models"][0]["label"], "Opus");
-    assert_eq!(v["google"], json!({ "available": false, "models": [], "checked": null, "new": [] }), "no CLI, no list");
+    assert_eq!(v["google"], json!({ "selected": null, "chosen": null, "available": false, "models": [], "checked": null, "new": [] }), "no CLI, no list");
     assert_eq!(
         v["classes"],
         json!([
@@ -184,6 +184,7 @@ fn only_loreforge_and_local_links_open() {
         "lore-sc://deck/x",
         "lore-lr://paper/abc?page=2",
         "lore-kb://node/12",
+        "lore-ch://project/p_01J",
         "lore-kb://",
         "http://127.0.0.1",
         "http://127.0.0.1/",
@@ -565,4 +566,36 @@ async fn a_failing_claude_listing_keeps_the_catalog_and_google() {
     assert_eq!((v["claude"]["error"].as_str(), v["google"]["error"].as_str()), (Some("down"), Some("agy down")));
     assert_eq!(claude_ids(&v).len(), 5);
     assert_eq!(v["google"]["models"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn engines_google_selected_roundtrip() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("cache").join("agy-models.json");
+    let fake = FakeAgy::new(vec![Ok(vec!["m-1", "m-2"])]);
+    let app: axum::Router = router(engines(d.path()).agy(fake, Some(file)));
+    let (_, v) = call(&app, "POST", "/api/engines/refresh", None).await;
+    assert_eq!((v["google"]["selected"].as_str(), v["google"]["chosen"].is_null()), (Some("m-1"), true), "nothing saved: the first listed");
+
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "google": { "model": "m-2" } }))).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["google"]["selected"].as_str(), v["google"]["chosen"].as_str()), (Some("m-2"), Some("m-2")));
+    let toml = std::fs::read_to_string(d.path().join("private/shared/engine.toml")).unwrap();
+    assert!(toml.contains("[google]") && toml.contains("m-2"), "{toml}");
+    // the installed routing turns `agy:selected` into the saved pick
+    let s = settings_of(&Home::at(d.path()));
+    assert_eq!(s.google_model.as_deref(), Some("m-2"));
+
+    // a model the list does not have is refused and nothing changes
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "google": { "model": "nope" } }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(v["error"].as_str().unwrap().contains("nope"));
+    let (_, v) = call(&app, "GET", "/api/engines", None).await;
+    assert_eq!(v["google"]["chosen"], "m-2");
+
+    // "" clears it
+    let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "google": { "model": "" } }))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!((v["google"]["selected"].as_str(), v["google"]["chosen"].is_null()), (Some("m-1"), true));
 }

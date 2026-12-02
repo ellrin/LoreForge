@@ -26,6 +26,9 @@
 //!   not in the listing before. `POST /api/engines/refresh` lists again now and returns the GET body
 //!   (plus `google.error` when the listing failed); a listing older than 24 hours refreshes itself
 //!   in the background, GET never waits for it.
+//! - `google.selected` = the model `agy:selected` means now (the saved pick, else the first listed
+//!   model, else null); `google.chosen` = the saved pick only. `PUT { google: { model } }` saves
+//!   the pick in `engine.toml` `[google] model` (must be in the stored list; "" clears it).
 //! - `claude.models` = the catalog's models first (order, labels, aliases unchanged), then every model
 //!   the API lists that the catalog lacks (`GET /v1/models`, `lore_llm::claude_models`, only with an
 //!   API key; the subscription cannot list), each `{ id (full), label, vision, new }`; `new` = not in
@@ -246,7 +249,13 @@ impl Engines {
             });
         }
         let s = stored.unwrap_or_default();
+        // `chosen` = the saved pick (null = none); `selected` = what `agy:selected` means now
+        // (the saved pick, else the first listed model, else null)
+        let chosen = self.home.engine_settings().google.model;
+        let selected = agy::resolve_selected(chosen.as_deref(), Some(&s)).ok();
         json!({
+            "selected": selected,
+            "chosen": chosen,
             "available": installed && !s.models.is_empty(),
             "models": s.models,
             "checked": (s.checked > 0).then_some(s.checked),
@@ -492,7 +501,7 @@ impl Engines {
                 json!({
                     "id": id, "label": t.label.clone().unwrap_or_else(|| id.clone()), "class": t.class.map(TaskClass::id),
                     // what the 模型 tab needs to offer a model per step: its own order, and whether a text-only model may answer
-                    "default": t.default, "fallback": t.fallback, "agy": t.agy && !t.needs.vision && !t.needs.web, "vision": t.needs.vision,
+                    "default": t.default, "fallback": t.fallback, "agy": t.agy && !t.needs.web, "vision": t.needs.vision,
                     "purpose": t.purpose_id(),
                     "last": last.as_ref().map(|l| l.0.clone()),
                     "last_label": last.as_ref().and_then(|l| self.catalog.engine_name(&l.0)),
@@ -512,7 +521,7 @@ impl Engines {
             // 用途: the same six in every Lore app; `model` = the one model its steps use ("" = each
             // step's own order), `agy` = whether a text-only Antigravity model may be named for it
             "purposes": shared::PURPOSES.iter().map(|(id, label)| json!({
-                "id": id, "label": label, "model": s.purposes.get(*id).cloned().unwrap_or_default(), "agy": !matches!(*id, "see" | "web"),
+                "id": id, "label": label, "model": s.purposes.get(*id).cloned().unwrap_or_default(), "agy": *id != "web",
                 "steps": self.tasks.task.values().filter(|t| t.purpose_id() == *id).count(),
             })).collect::<Vec<_>>(),
         })
@@ -574,6 +583,17 @@ impl Engines {
             };
             claude = Some((via, model));
         }
+        // google: the model `agy:selected` means ("" clears it: the first listed one again)
+        let mut google = None;
+        if let Some(g) = obj.get("google").filter(|v| !v.is_null()) {
+            if let Some(v) = g.get("model").filter(|v| !v.is_null()) {
+                let m = str_of(v, "Google 模型")?;
+                if !m.is_empty() && !self.stored().is_some_and(|s| s.models.iter().any(|x| x.id == m)) {
+                    return Err(format!("agy 的模型清單裡沒有「{m}」"));
+                }
+                google = Some(m);
+            }
+        }
         // routes
         let mut routes = Vec::new();
         if let Some(r) = obj.get("routes").filter(|v| !v.is_null()) {
@@ -599,8 +619,8 @@ impl Engines {
                     purposes.push((id.clone(), None));
                 } else if !shared::is_model_ref(&model) {
                     return Err(format!("不認得的模型「{model}」"));
-                } else if model.starts_with("agy:") && matches!(id.as_str(), "see" | "web") {
-                    return Err(format!("「{label}」不能用 Antigravity 的模型（它們只收文字，不能看圖也不能上網）"));
+                } else if model.starts_with("agy:") && id == "web" {
+                    return Err(format!("「{label}」不能用 Antigravity 的模型（它們不能上網）"));
                 } else {
                     purposes.push((id.clone(), Some(model)));
                 }
@@ -617,8 +637,8 @@ impl Engines {
                 if shared::is_model_ref(&mode) {
                     // a named model for this task: Antigravity's are text only and need the task's leave
                     let spec = &self.tasks.task[task];
-                    if mode.starts_with("agy:") && (!spec.agy || spec.needs.vision || spec.needs.web) {
-                        return Err(format!("「{}」不能用 Antigravity 的模型（要看圖、要上網，或沒有開放）", spec.label.clone().unwrap_or_else(|| task.clone())));
+                    if mode.starts_with("agy:") && (!spec.agy || spec.needs.web) {
+                        return Err(format!("「{}」不能用 Antigravity 的模型（要上網，或沒有開放）", spec.label.clone().unwrap_or_else(|| task.clone())));
                     }
                 } else if lore_llm::RouteMode::parse(&mode).is_none() {
                     return Err(format!("不認得的走向「{mode}」"));
@@ -639,6 +659,9 @@ impl Engines {
         }
         if let Some((via, model)) = claude {
             self.home.set_claude(via.as_deref(), model.as_deref()).map_err(io)?;
+        }
+        if let Some(m) = google {
+            self.home.set_google_model(Some(&m)).map_err(io)?;
         }
         for (c, m) in routes {
             self.home.set_route(&c, &m).map_err(io)?;
@@ -697,7 +720,7 @@ pub fn set_idle_minutes(home: &Home, minutes: u64) -> std::io::Result<()> {
 /// `private/shared/engine.toml` as lore-llm's routing settings.
 pub fn settings_of(home: &Home) -> EngineSettings {
     let s = home.engine_settings();
-    EngineSettings::from_strings(s.claude.via.as_deref(), s.claude.model.as_deref(), &s.route, &s.overrides).with_purposes(&s.purpose)
+    EngineSettings::from_strings(s.claude.via.as_deref(), s.claude.model.as_deref(), &s.route, &s.overrides).with_purposes(&s.purpose).with_google_model(s.google.model.as_deref())
 }
 
 /// Make every lore-llm router of this process follow `home`'s shared file.
@@ -790,13 +813,13 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
         )
 }
 
-/// `lore-pc://`, `lore-sc://`, `lore-lr://`, `lore-kb://` links and `http://127.0.0.1`
+/// `lore-pc://`, `lore-sc://`, `lore-lr://`, `lore-kb://`, `lore-ch://` links and `http://127.0.0.1`
 /// pages (any port) only; no spaces or control characters.
 pub fn link_allowed(url: &str) -> bool {
     if url.is_empty() || url.len() > 4096 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    if ["lore-pc://", "lore-sc://", "lore-lr://", "lore-kb://"].iter().any(|p| url.starts_with(p)) {
+    if ["lore-pc://", "lore-sc://", "lore-lr://", "lore-kb://", "lore-ch://"].iter().any(|p| url.starts_with(p)) {
         return true;
     }
     let Some(rest) = url.strip_prefix("http://127.0.0.1") else { return false };
