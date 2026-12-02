@@ -176,7 +176,6 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, get, "/api/projects/{pid}", projects::get_one);
     reg!(r, l, put, "/api/projects/{pid}", projects::put);
     reg!(r, l, delete, "/api/projects/{pid}", projects::delete);
-    reg!(r, l, post, "/api/projects/{pid}/starter", projects::save_starter);
     reg!(r, l, get, "/api/starters", projects::starters);
     // entries
     reg!(r, l, get, "/api/projects/{pid}/entries", entries::list);

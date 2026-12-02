@@ -165,16 +165,7 @@ pub async fn delete(State(s): State<Shared>, p: P) -> Res<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-pub struct StarterBody {
-    save_as: String,
-}
 
-pub async fn save_starter(State(s): State<Shared>, p: P, Body(b): Body<StarterBody>) -> Res<Json<Value>> {
-    let (pid, data) = (p.pid().to_string(), s.data.clone());
-    let id = s.write_with(false, move |store| starters::save(store, &data, &pid, &b.save_as).map_err(|e| lore_chron::Error::Invalid(e.body["error"].as_str().unwrap_or("存不了範例").to_string()))).await?;
-    Ok(Json(json!({ "starter": id })))
-}
 
 #[derive(Serialize)]
 pub struct StarterCard {

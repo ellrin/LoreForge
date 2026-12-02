@@ -25,7 +25,6 @@
 | GET | `/api/projects/{pid}` | — | `{project, series: [SeriesDef], milestones: [Milestone], sources: [SourceDef], reminders: [Reminder]}` |
 | PUT | `/api/projects/{pid}` | `Project` | `Project` |
 | DELETE | `/api/projects/{pid}` | — | 204（整個資料夾進 `trash/`） |
-| POST | `/api/projects/{pid}/starter` | `{save_as: "名稱"}` | `{starter: id}`（存成作者自己的起手範例） |
 | GET | `/api/starters` | — | `[{id, title, blurb, anchors: [{name, required}]}]` |
 
 ## 紀錄
