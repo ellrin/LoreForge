@@ -9,11 +9,12 @@ use crate::store::Store;
 use crate::types::*;
 use crate::{Error, Result, ids};
 use chrono::NaiveDate;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// What the creation form gives.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct FromStarter {
     pub name: String,
     pub summary: String,
@@ -22,7 +23,7 @@ pub struct FromStarter {
     pub anchors: Vec<Anchor>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct Created {
     pub project: Project,
     /// old id → new id (milestones, series, sources, reminders, layouts).
