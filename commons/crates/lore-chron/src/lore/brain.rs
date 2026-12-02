@@ -2,6 +2,7 @@
 //! card files are never read. (Never `kb_core::index::Index::open`: it recreates the schema.)
 
 use super::{Ratio, Suggestion};
+use crate::tags::like_escape;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, params_from_iter};
 use std::collections::HashMap;
@@ -12,10 +13,6 @@ pub fn open_ro(path: &Path) -> Option<Connection> {
         return None;
     }
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()
-}
-
-fn like_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
 /// `(col = ? OR col LIKE ? ESCAPE '\')` per key, OR-ed: the key itself or anything below it.
@@ -33,32 +30,19 @@ fn marks(n: usize) -> String {
     vec!["?"; n].join(",")
 }
 
-/// Known / all of the cards matching any tag key (children included) or id, of these kinds.
-/// `None` when the query selects nothing at all (no tags, ids or kinds) or the index is unreadable.
-pub fn ratio(conn: &Connection, member: &str, keys: &[String], kinds: &[String], ids: &[String]) -> Option<Ratio> {
-    if keys.is_empty() && ids.is_empty() && kinds.is_empty() {
+/// Known / all of the cards matching any tag key (children included). `None` when there is
+/// no key or the index is unreadable.
+pub fn ratio(conn: &Connection, member: &str, keys: &[String]) -> Option<Ratio> {
+    if keys.is_empty() {
         return None;
     }
     let mut args: Vec<Value> = vec![member.to_string().into()];
-    let mut sel: Vec<String> = vec![];
-    if !keys.is_empty() {
-        let p = tag_pred("tag", keys, &mut args);
-        sel.push(format!("n.id IN (SELECT id FROM node_tags WHERE {p})"));
-        let p = tag_pred("domain", keys, &mut args);
-        sel.push(format!("n.id IN (SELECT id FROM node_domains WHERE {p})"));
-    }
-    if !ids.is_empty() {
-        sel.push(format!("n.id IN ({})", marks(ids.len())));
-        args.extend(ids.iter().map(|i| Value::from(i.clone())));
-    }
-    let mut where_ = if sel.is_empty() { "1=1".to_string() } else { format!("({})", sel.join(" OR ")) };
-    if !kinds.is_empty() {
-        where_.push_str(&format!(" AND n.kind IN ({})", marks(kinds.len())));
-        args.extend(kinds.iter().map(|i| Value::from(i.clone())));
-    }
+    let tags = tag_pred("tag", keys, &mut args);
+    let domains = tag_pred("domain", keys, &mut args);
     let sql = format!(
         "SELECT count(*), coalesce(sum(CASE WHEN p.state = 'known' THEN 1 ELSE 0 END), 0) \
-         FROM nodes n LEFT JOIN progress p ON p.id = n.id AND p.member = ? WHERE {where_}"
+         FROM nodes n LEFT JOIN progress p ON p.id = n.id AND p.member = ? \
+         WHERE n.id IN (SELECT id FROM node_tags WHERE {tags}) OR n.id IN (SELECT id FROM node_domains WHERE {domains})"
     );
     let (total, done): (i64, i64) = conn.query_row(&sql, params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
     Some(Ratio { done: done as u64, total: total as u64 })

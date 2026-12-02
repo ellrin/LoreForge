@@ -5,7 +5,6 @@ use super::Ratio;
 use lore_learn::reader::{Reader, valid_sha};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -34,8 +33,7 @@ fn paragraph_count(p: &Path) -> Option<u64> {
 }
 
 impl Cache {
-    /// `loads` counts the papers that were really read (tests watch it).
-    pub fn ratios(&mut self, r: &Reader, papers: &[String], loads: &AtomicUsize) -> Vec<(String, Ratio)> {
+    pub fn ratios(&mut self, r: &Reader, papers: &[String]) -> Vec<(String, Ratio)> {
         let mut out = vec![];
         for sha in papers {
             if !valid_sha(sha) {
@@ -46,7 +44,6 @@ impl Cache {
             let ratio = match self.map.get(sha) {
                 Some((k, v)) if *k == key => v.clone(),
                 _ => {
-                    loads.fetch_add(1, Ordering::Relaxed);
                     let v = paragraph_count(&dir.join("paragraphs.json")).filter(|n| *n > 0).map(|total| {
                         let done = (r.understood(sha).len() as u64).min(total);
                         Ratio { done, total }

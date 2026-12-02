@@ -61,9 +61,6 @@ fn brain_ratio_counts_by_tag_with_children() {
     assert_eq!(l.brain_ratio(&q(&["nothing"])), Some(Ratio { done: 0, total: 0 }));
     // a query that selects nothing is no query
     assert_eq!(l.brain_ratio(&LoreQuery::default()), None);
-    // ids join the tags
-    let both = LoreQuery { tags: vec!["other".into()], ids: vec!["a".into()], ..Default::default() };
-    assert_eq!(l.brain_ratio(&both), Some(Ratio { done: 2, total: 2 }));
 }
 
 #[test]
@@ -103,21 +100,18 @@ fn reader_ratios_cached_until_file_changes() {
     let ask = vec![SHA.to_string(), SHA2.to_string(), "not-a-sha".to_string()];
     // the missing paper and the bad id are left out
     assert_eq!(l.reader_ratios(&ask), Some(vec![(SHA.to_string(), Ratio { done: 1, total: 4 })]));
-    let loads_after_first = l.load_counts().0;
     assert_eq!(l.reader_ratios(&ask).unwrap()[0].1, Ratio { done: 1, total: 4 });
-    assert_eq!(l.load_counts().0, loads_after_first, "second call came from the cache");
     // reading.json changes (size changes too): recomputed
     std::fs::write(paper.join("reading.json"), r#"{"understood":["p1","p2","p3"]}"#).unwrap();
     assert_eq!(l.reader_ratios(&ask).unwrap()[0].1, Ratio { done: 3, total: 4 });
-    assert!(l.load_counts().0 > loads_after_first);
 }
 
-fn add_record(cat: &Path, sha: &str, name: &str, path: &str, finder_tags: &[&str]) {
+fn add_record(cat: &Path, sha: &str, name: &str, path: &str) {
     std::fs::create_dir_all(cat.join("files")).unwrap();
     let rec = json!({
         "sha256": sha, "size": 1, "kind": "pdf", "names": [name],
         "seen_at": [{ "path": path, "first_seen": "2026-01-01", "last_seen": "2026-01-01" }],
-        "finder_tags": finder_tags
+        "finder_tags": []
     });
     std::fs::write(cat.join("files").join(format!("{sha}.json")), rec.to_string()).unwrap();
 }
@@ -130,46 +124,21 @@ fn catalog_lore(cat: PathBuf) -> LocalLore {
 fn folder_files_prefix_and_cache_invalidation() {
     let d = tempfile::tempdir().unwrap();
     let cat = d.path().join("cat");
-    add_record(&cat, SHA, "a.pdf", "/data/Research/a.pdf", &[]);
-    add_record(&cat, SHA2, "b.pdf", "/data/Research2/b.pdf", &[]);
+    add_record(&cat, SHA, "a.pdf", "/data/Research/a.pdf");
+    add_record(&cat, SHA2, "b.pdf", "/data/Research2/b.pdf");
     let l = catalog_lore(cat.clone());
     let got = l.folder_files("/data/Research").unwrap();
     // `Research2` is a different folder, not a prefix match of the text
     assert_eq!(got.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["a.pdf"]);
     assert_eq!(got[0].path, "/data/Research/a.pdf");
     assert_eq!(l.folder_files("/data").unwrap().len(), 2);
-    assert_eq!(l.load_counts().1, 1, "records read once");
     // a new record changes the stamp: read again
     let sha3 = "c".repeat(64);
-    add_record(&cat, &sha3, "c.pdf", "/data/Research/sub/c.pdf", &[]);
+    add_record(&cat, &sha3, "c.pdf", "/data/Research/sub/c.pdf");
     let got = l.folder_files("/data/Research").unwrap();
     assert_eq!(got.len(), 2);
-    assert_eq!(l.load_counts().1, 2);
     // no catalog: None
     assert!(LocalLore::from_paths(LorePaths::none()).folder_files("/data").is_none());
-}
-
-#[test]
-fn tagged_files_matches_topic_and_finder_tags() {
-    let d = tempfile::tempdir().unwrap();
-    let cat = d.path().join("cat");
-    add_record(&cat, SHA, "a.pdf", "/data/Medical_Image_Segmentation/a.pdf", &[]);
-    add_record(&cat, SHA2, "b.pdf", "/data/Misc/b.pdf", &["個人資料"]);
-    add_record(&cat, &"c".repeat(64), "c.pdf", "/data/Misc/c.pdf", &[]);
-    // a later edit gives c a label
-    std::fs::create_dir_all(cat.join("edits")).unwrap();
-    std::fs::write(cat.join("edits").join(format!("{}.json", "c".repeat(64))), r#"{"topic":"Fuzzy","labels":["模糊系統"]}"#).unwrap();
-    let l = catalog_lore(cat);
-    let names = |tags: &[&str], limit: usize| {
-        let t: Vec<String> = tags.iter().map(|s| s.to_string()).collect();
-        l.tagged_files(&t, limit).unwrap().into_iter().map(|f| f.name).collect::<Vec<_>>()
-    };
-    assert_eq!(names(&["domain:medical image segmentation"], 10), vec!["a.pdf"]);
-    assert_eq!(names(&["個人資料"], 10), vec!["b.pdf"]);
-    assert_eq!(names(&["模糊系統"], 10), vec!["c.pdf"]);
-    assert_eq!(names(&["個人資料", "fuzzy"], 10), vec!["b.pdf", "c.pdf"]);
-    assert_eq!(names(&["個人資料", "fuzzy"], 1).len(), 1);
-    assert!(names(&["nothing"], 10).is_empty());
 }
 
 #[test]
@@ -198,8 +167,6 @@ fn suggest_top_k_strict() {
     assert_eq!(l.suggest("segmentation", &[], 20).len(), 8);
     assert!(l.suggest("segmentation", &[], 0).is_empty());
     assert!(l.suggest("zzzzzz", &[], 5).is_empty());
-    // record_used on non-know urls is ignored
-    l.record_used(&["lore-kb://node/n0".to_string()]);
 }
 
 #[test]
@@ -207,14 +174,12 @@ fn discover_missing_apps_give_none() {
     let d = tempfile::tempdir().unwrap();
     let home = lore_home::Home::at(d.path());
     let paths = LorePaths::resolve(Some(&home), None);
-    assert!(paths.reader.is_none() && paths.hub.is_none() && paths.catalog.is_none());
+    assert!(paths.reader.is_none() && paths.catalog.is_none());
     let l = LocalLore::from_paths(paths);
     assert_eq!(l.brain_ratio(&q(&["x"])), None);
     assert_eq!(l.reader_ratios(&[SHA.to_string()]), None);
     assert_eq!(l.folder_files("/x"), None);
-    assert_eq!(l.tagged_files(&["x".to_string()], 5), None);
     assert!(l.suggest("anything here", &["x".to_string()], 5).is_empty());
-    l.record_used(&["lore-know://pc.patterns:x".to_string()]);
     // the same with no home at all
     let l = LocalLore::from_paths(LorePaths::resolve(None, None));
     assert_eq!(l.brain_ratio(&q(&["x"])), None);
