@@ -1,4 +1,4 @@
-//! `/api/projects/{pid}/series*`: definitions, points, buckets.
+//! `/api/projects/{pid}/series*`: definitions (PUT), adding a point, buckets.
 
 use crate::api::*;
 use crate::Shared;
@@ -10,12 +10,8 @@ use lore_chron::types::*;
 use chrono::{Duration, NaiveDate};
 use serde::Deserialize;
 
-/// Points and buckets without a range cover this many days back.
+/// Buckets without a range cover this many days back.
 pub const DEFAULT_DAYS: i64 = 90;
-
-pub async fn get_defs(State(s): State<Shared>, p: P) -> Res<Json<Vec<SeriesDef>>> {
-    Ok(Json(s.store()?.series_defs(p.pid())?))
-}
 
 pub async fn put_defs(State(s): State<Shared>, p: P, Body(mut defs): Body<Vec<SeriesDef>>) -> Res<Json<Vec<SeriesDef>>> {
     for d in &mut defs {
@@ -53,13 +49,6 @@ fn range(q: &RangeQ) -> (NaiveDate, NaiveDate) {
 
 fn def_of(store: &lore_chron::store::Store, pid: &str, sid: &str) -> Res<SeriesDef> {
     store.series_defs(pid)?.into_iter().find(|d| d.id == sid).ok_or_else(|| ApiError::not_found(format!("找不到這個數值：{sid}")))
-}
-
-pub async fn points(State(s): State<Shared>, p: P, Q(q): Q<RangeQ>) -> Res<Json<Vec<Point>>> {
-    let store = s.store()?;
-    def_of(&store, p.pid(), p.get("sid"))?;
-    let (from, to) = range(&q);
-    Ok(Json(store.points(p.pid(), p.get("sid"), from, to)?))
 }
 
 pub async fn add_point(State(s): State<Shared>, p: P, Body(pt): Body<Point>) -> Res<StatusCode> {

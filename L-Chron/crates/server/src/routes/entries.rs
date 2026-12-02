@@ -44,7 +44,7 @@ pub async fn list(State(s): State<Shared>, p: P, Q(q): Q<ListQ>) -> Res<Json<Vec
     let tags: Vec<String> = q.tag.as_deref().unwrap_or("").split(',').map(|t| lore_chron::tags::key(lore_chron::tags::parse(t.trim()).1)).filter(|k| !k.is_empty()).collect();
     if !text.is_empty() || !tags.is_empty() {
         // through the index: Top-limit hits, then only those entries are read
-        let hits = s.with_synced_index(|ix| ix.search(&Query { project: Some(pid), kinds: &[ItemKind::Entry], required_tags: &tags, boost_tags: &[], text, from: q.from, to: q.to, limit }))?;
+        let hits = s.with_synced_index(|ix| ix.search(&Query { project: Some(pid), kinds: &[ItemKind::Entry], required_tags: &tags, text, from: q.from, to: q.to, limit }))?;
         let mut months: std::collections::BTreeMap<(i32, u32), Vec<Entry>> = std::collections::BTreeMap::new();
         let mut out = Vec::new();
         for h in hits {
@@ -145,14 +145,4 @@ pub struct SuggestBody {
 pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestBody>) -> Json<Vec<lore_chron::lore::Suggestion>> {
     let k = b.k.unwrap_or(8).clamp(1, 12);
     Json(s.lore().suggest(&b.text, &b.tags, k))
-}
-
-#[derive(Deserialize)]
-pub struct UsedBody {
-    urls: Vec<String>,
-}
-
-pub async fn suggest_used(State(s): State<Shared>, Body(b): Body<UsedBody>) -> StatusCode {
-    s.lore().record_used(&b.urls);
-    StatusCode::NO_CONTENT
 }

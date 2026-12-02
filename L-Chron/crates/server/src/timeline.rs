@@ -1,7 +1,7 @@
 //! The time axis: cells of a day, week or month with the entries, value changes, finished
 //! milestones, feed items and the digest of that period. Only the requested range is read:
 //! month files of entries and feed overlapping it, the points of the range, the digests of
-//! the cells shown, progress snapshots of the range.
+//! the cells shown.
 
 use crate::api::*;
 use crate::{Shared, work};
@@ -16,8 +16,6 @@ use std::collections::BTreeSet;
 
 /// The most cells one request may ask for.
 pub const MAX_CELLS: usize = 400;
-/// Progress snapshots are read for at most this many milestones.
-pub const MAX_SNAPSHOT_MILESTONES: usize = 30;
 
 #[derive(Deserialize)]
 pub struct TimelineQ {
@@ -41,8 +39,6 @@ pub struct Cell {
     /// Milestones finished in this period.
     pub done: Vec<Id>,
     pub feed: Vec<FeedItem>,
-    /// Progress snapshots taken in this period: `{milestone, pct}` (the last one of each).
-    pub progress: Vec<serde_json::Value>,
 }
 
 /// The default look-back of a zoom when `from` is missing.
@@ -105,7 +101,7 @@ pub async fn timeline(State(s): State<Shared>, p: P, Q(q): Q<TimelineQ>) -> Res<
     }
     let spans = cell_starts(from, to, zoom)?;
     let (first, last) = (spans[0].0, spans[spans.len() - 1].1);
-    let mut cells: Vec<Cell> = spans.iter().map(|(a, b)| Cell { start: *a, end: *b, digest: None, entries: vec![], values: vec![], done: vec![], feed: vec![], progress: vec![] }).collect();
+    let mut cells: Vec<Cell> = spans.iter().map(|(a, b)| Cell { start: *a, end: *b, digest: None, entries: vec![], values: vec![], done: vec![], feed: vec![] }).collect();
     let at = |d: NaiveDate| spans.iter().position(|(a, b)| *a <= d && d <= *b);
 
     // the milestone (and everything under it) the screen is filtered to
@@ -160,16 +156,6 @@ pub async fn timeline(State(s): State<Shared>, p: P, Q(q): Q<TimelineQ>) -> Res<
     for m in ms.iter().filter(|m| subtree.as_ref().is_none_or(|set| set.contains(&m.id))) {
         if let Some(i) = m.done_at.and_then(at) {
             cells[i].done.push(m.id.clone());
-        }
-    }
-
-    // progress snapshots of the range
-    for m in ms.iter().filter(|m| subtree.as_ref().is_none_or(|set| set.contains(&m.id))).take(MAX_SNAPSHOT_MILESTONES) {
-        for (d, pct) in store.progress_history(pid, &m.id, first, last)? {
-            if let Some(i) = at(d) {
-                cells[i].progress.retain(|v| v["milestone"] != json!(m.id));
-                cells[i].progress.push(json!({ "milestone": m.id, "pct": pct }));
-            }
         }
     }
 
@@ -235,38 +221,22 @@ pub async fn digest_rebuild(State(s): State<Shared>, p: P, Body(b): Body<Rebuild
 #[derive(Deserialize)]
 pub struct FeedQ {
     folder: Option<String>,
+    /// `YYYY-MM`; default: this month.
     month: Option<String>,
-    q: Option<String>,
 }
 
-/// Months read when searching without a month.
-const SEARCH_MONTHS: usize = 12;
 const MAX_FEED_ITEMS: usize = 200;
 
 pub async fn feed(State(s): State<Shared>, p: P, Q(q): Q<FeedQ>) -> Res<Json<Vec<FeedItem>>> {
     let (pid, store) = (p.pid(), s.store()?);
-    let want = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_lowercase);
     let month = match &q.month {
-        Some(m) => Some(parse_month(m).ok_or_else(|| ApiError::bad("month 要寫成 YYYY-MM"))?),
-        None if want.is_none() => {
-            let t = today();
-            Some((t.year(), t.month()))
-        }
-        None => None,
+        Some(m) => parse_month(m).ok_or_else(|| ApiError::bad("month 要寫成 YYYY-MM"))?,
+        None => (today().year(), today().month()),
     };
     let mut out = Vec::new();
     for (folder, months) in store.feed_folders(pid)?.into_iter().filter(|(f, _)| q.folder.as_ref().is_none_or(|w| w == f)) {
-        // newest first; a month given reads only that one, a search reads the latest few
-        let picked: Vec<(i32, u32)> = match month {
-            Some(m) => months.iter().filter_map(|x| parse_month(x)).filter(|x| *x == m).collect(),
-            None => months.iter().filter_map(|x| parse_month(x)).take(SEARCH_MONTHS).collect(),
-        };
-        for (y, mo) in picked {
-            for it in store.feed(pid, &folder, y, mo)? {
-                if want.as_ref().is_none_or(|w| it.title.to_lowercase().contains(w) || it.summary.to_lowercase().contains(w)) {
-                    out.push(it);
-                }
-            }
+        if months.iter().filter_map(|x| parse_month(x)).any(|x| x == month) {
+            out.extend(store.feed(pid, &folder, month.0, month.1)?);
         }
     }
     out.sort_by(|a, b| (b.date, b.time).cmp(&(a.date, a.time)));
