@@ -108,6 +108,18 @@ async function main() {
       else report(`patch ${e.fixture} first vs edited: changed 1`, b === 1, b === 1 ? "" : String(b));
     }
   }
+  if (result.marginExport) {
+    const me = result.marginExport;
+    const orig = path.join(fixDir, me.fixture);
+    const first = path.join(tmp, "margin.first.docx");
+    const edited = path.join(tmp, "margin.edited.docx");
+    fs.writeFileSync(first, Buffer.from(me.first, "base64"));
+    fs.writeFileSync(edited, Buffer.from(me.edited, "base64"));
+    const r = spawnSync(path.join(exDir, "docx_patch"), [orig, first, edited, path.join(tmp, "margin.out.docx")], { encoding: "utf8" });
+    let j = null;
+    try { j = JSON.parse(r.stdout); } catch {}
+    report("patch margins-only edit succeeds (margins_changed: true, changed: 0)", !!(j && j.margins_changed === true && j.changed === 0), r.stdout.trim());
+  }
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(fails ? `${fails} FAILED` : "ALL PASS");
   code = fails ? 1 : 0;

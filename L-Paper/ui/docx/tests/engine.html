@@ -241,6 +241,68 @@ async function features() {
     check("readOnly: replaceSelection refused, text intact", done === false && eng.text().includes("First paragraph.") && !eng.dirty(), eng.text());
     eng.destroy();
   });
+
+  // 7: CJK line-breaking, kinsoku, and mixed-script justification (fixture 14).
+  await guard("14 cjk justify layout", async () => {
+    const { eng, f } = await open("14-cjk-justify.docx");
+    await sleep(300);
+    const doc = f.contentDocument;
+    const lines = [...doc.querySelectorAll(".superdoc-line")].map((el) => ({
+      text: el.textContent || "",
+      ws: parseFloat(el.style.wordSpacing || "0") || 0,
+    })).filter((l) => l.text.trim().length > 0);
+    const cjkLines = lines.filter((l) => /[\u4e00-\u9fff]/.test(l.text));
+    const latinLines = lines.filter((l) => !/[\u4e00-\u9fff]/.test(l.text));
+    const badStart = cjkLines.filter((l) => /^[，。、；：！？）》」』】]/.test(l.text));
+    const badEnd = cjkLines.filter((l) => /[（《「『【]$/.test(l.text));
+    const stretchedCjk = cjkLines.filter((l) => Math.abs(l.ws) > 0.5);
+    const latinJustified = latinLines.slice(0, -1).some((l) => l.ws > 0.1);
+    check("14-cjk: rendered multiple CJK lines", cjkLines.length >= 4 && cjkLines.length <= 8, JSON.stringify(cjkLines));
+    check("14-cjk: no kinsoku line-start punctuation", badStart.length === 0, JSON.stringify(badStart));
+    check("14-cjk: no kinsoku line-end opening punctuation", badEnd.length === 0, JSON.stringify(badEnd));
+    check("14-cjk: no stretched ASCII wordSpacing on CJK lines", stretchedCjk.length === 0, JSON.stringify(stretchedCjk));
+    check("14-cjk: pure English justified paragraph still justifies", latinJustified, JSON.stringify(latinLines));
+    eng.destroy();
+    f.remove();
+  });
+
+  // 8: page margins (presets, fine-tune, live relayout, undo/redo, docx_patch round-trip).
+  await guard("margins", async () => {
+    const { eng, f } = await open("14-cjk-justify.docx");
+    await sleep(250);
+    const init = eng.margins();
+    check("margins(): initial 2.54 cm", Math.abs(init.top - 2.54) < 0.05 && Math.abs(init.left - 2.54) < 0.05, JSON.stringify(init));
+    const baseExport = await eng.exportDocx();
+    const linesBefore = f.contentDocument.querySelectorAll(".superdoc-line").length;
+
+    const okNarrow = eng.format("margins", { top: 1.27, right: 1.27, bottom: 1.27, left: 1.27 });
+    await sleep(300);
+    const narrow = eng.margins();
+    const linesNarrow = f.contentDocument.querySelectorAll(".superdoc-line").length;
+    check("margins: narrow applied & dirty", okNarrow && eng.dirty() && Math.abs(narrow.left - 1.27) < 0.05 && Math.abs(narrow.top - 1.27) < 0.05, JSON.stringify(narrow));
+    check("margins: narrow widens text area (fewer or equal lines)", linesNarrow <= linesBefore, `before=${linesBefore} narrow=${linesNarrow}`);
+    const narrowExport = await eng.exportDocx();
+
+    const okWide = eng.format("margins", { top: 2.54, right: 5.08, bottom: 2.54, left: 5.08 });
+    await sleep(300);
+    const wide = eng.margins();
+    const linesWide = f.contentDocument.querySelectorAll(".superdoc-line").length;
+    check("margins: wide narrows text area (more lines than narrow)", okWide && Math.abs(wide.left - 5.08) < 0.05 && linesWide > linesNarrow, `narrow=${linesNarrow} wide=${linesWide}`);
+
+    eng.undo();
+    await sleep(200);
+    check("margins: undo restores narrow", Math.abs(eng.margins().left - 1.27) < 0.05, JSON.stringify(eng.margins()));
+    eng.undo();
+    await sleep(200);
+    check("margins: second undo restores initial and clears dirty", Math.abs(eng.margins().left - 2.54) < 0.05 && !eng.dirty(), JSON.stringify(eng.margins()) + " dirty=" + eng.dirty());
+    eng.redo();
+    await sleep(200);
+    check("margins: redo reapplies narrow", Math.abs(eng.margins().left - 1.27) < 0.05 && eng.dirty(), JSON.stringify(eng.margins()));
+
+    window.__marginExport = { fixture: "14-cjk-justify.docx", first: b64(baseExport), edited: b64(narrowExport) };
+    eng.destroy();
+    f.remove();
+  });
 }
 
 window.__open = open;   // for `docx-engine-check.sh probe`
@@ -253,7 +315,7 @@ window.__run = async (fixtures) => {
   frames.forEach((f) => { try { urls.push(...f.contentWindow.performance.getEntriesByType("resource").map((e) => e.name)); } catch {} });
   const off = [...new Set(urls)].filter((u) => !u.startsWith(location.origin) && !u.startsWith("blob:") && !u.startsWith("data:"));
   check("no resource outside this origin (" + new Set(urls).size + " loaded)", off.length === 0, off.join(", "));
-  return { checks: results, exports: exportsOut };
+  return { checks: results, exports: exportsOut, marginExport: window.__marginExport || null };
 };
 </script>
 </body></html>

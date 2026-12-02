@@ -159,7 +159,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
 - **Code is public, data is not.** Tests use temp dirs and synthetic files; no real paths or file
   names in code, docs or tests. Example users `ellrin`, `daidai`.
 - Projects, macOS packages (`.app`, …) and datasets (> 500 files, ≥ 90 % one extension) are one
-  record each; their insides are never catalogued file by file. Git projects are identified by
+  record each; their insides are never catalogued file by file, except the documents (PDF, Word, slides, `scan::is_document`) in a project or a dataset, which are still files of their own. Git projects are identified by
   their root commit (clones = one record); other units by path + fingerprint (moves keep the record).
 - `build` / `target` / `node_modules` are skipped only inside projects.
 - The local git versions only the author's edits; scans never commit.

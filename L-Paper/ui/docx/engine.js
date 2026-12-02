@@ -7,6 +7,37 @@
 (function (root) {
   const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   const NOT_SUPPORTED = "不支援";
+  const CM_PER_INCH = 2.54;
+  const TWIPS_PER_INCH = 1440;
+  const round2 = (n) => Math.round(n * 100) / 100;
+  const clampCm = (n) => Math.max(0, Math.min(10, Number(n)));
+
+  function readSectMarginsInches(sectPr) {
+    const pg = sectPr?.elements?.find((x) => x?.name === "w:pgMar");
+    const a = pg?.attributes;
+    if (!a) return null;
+    const pick = (k) => (a[k] != null && Number.isFinite(Number(a[k])) ? Number(a[k]) / TWIPS_PER_INCH : null);
+    const out = { top: pick("w:top"), right: pick("w:right"), bottom: pick("w:bottom"), left: pick("w:left") };
+    return Object.values(out).some((v) => v != null) ? out : null;
+  }
+
+  function writeSectMarginsInches(sectPr, inches) {
+    const next = sectPr ? JSON.parse(JSON.stringify(sectPr)) : { type: "element", name: "w:sectPr", elements: [] };
+    if (!Array.isArray(next.elements)) next.elements = [];
+    let pg = next.elements.find((x) => x?.name === "w:pgMar");
+    if (!pg) {
+      pg = { type: "element", name: "w:pgMar", attributes: {} };
+      const afterSz = next.elements.findIndex((x) => x?.name === "w:pgSz");
+      next.elements.splice(afterSz >= 0 ? afterSz + 1 : 0, 0, pg);
+    }
+    pg.attributes ||= {};
+    for (const k of ["top", "right", "bottom", "left"]) {
+      if (typeof inches[k] === "number" && Number.isFinite(inches[k])) {
+        pg.attributes[`w:${k}`] = String(Math.round(inches[k] * TWIPS_PER_INCH));
+      }
+    }
+    return next;
+  }
 
   // A cheap fingerprint of the document: length + FNV-1a hash of its JSON (block ids and revision
   // counters are editor bookkeeping, so they are left out).
@@ -43,6 +74,8 @@
     let saved = null;        // fingerprint at the last markSaved
     let cache = { doc: null, fp: null };
     let query = null;        // last find: {q, matchCase}
+    let initialBodySectPr = null;
+    let lastBodySectPrJson = null;
     const listeners = {};
     const offs = [];
     const caps = { review: true, find: true, pages: true };
@@ -144,6 +177,87 @@
       return ms.map((m, i) => ({ id: "h" + i, m }));
     }
 
+    // Keep SuperDoc's converter & page layout in sync with doc.attrs.bodySectPr (e.g. margin edits and undo/redo).
+    function syncBodySectPr(emitLayout) {
+      if (!ed?.converter) return;
+      const sect = ed.state.doc.attrs?.bodySectPr ?? initialBodySectPr;
+      const key = JSON.stringify(sect ?? null);
+      if (key === lastBodySectPrJson) return;
+      lastBodySectPrJson = key;
+      if (!sect) return;
+      const cloned = JSON.parse(key);
+      ed.converter.bodySectPr = cloned;
+      const bodyTag = ed.converter.savedTagsToRestore?.find((x) => x?.name === "w:body");
+      if (bodyTag && Array.isArray(bodyTag.elements)) {
+        bodyTag.elements = [...bodyTag.elements.filter((x) => x?.name !== "w:sectPr"), JSON.parse(key)];
+      }
+      const m = readSectMarginsInches(cloned);
+      if (m) {
+        ed.converter.pageStyles ||= {};
+        ed.converter.pageStyles.pageMargins ||= {};
+        const pm = ed.converter.pageStyles.pageMargins;
+        for (const k of ["top", "right", "bottom", "left"]) if (m[k] != null) pm[k] = m[k];
+      }
+      if (emitLayout && typeof ed.emit === "function") {
+        try { ed.emit("pageStyleUpdate", { pageMargins: ed.converter.pageStyles?.pageMargins, pageStyles: ed.converter.pageStyles }); } catch {}
+      }
+    }
+
+    function readMarginsCm() {
+      const from = ed.state.selection.from;
+      const secParas = [];
+      ed.state.doc.descendants((n, pos) => {
+        if (n.type?.name === "paragraph" && n.attrs?.paragraphProperties?.sectPr) secParas.push({ node: n, pos });
+      });
+      const hit = secParas.find((x) => from >= x.pos && from < x.pos + x.node.nodeSize) ?? secParas.find((x) => x.pos >= from);
+      const sect = hit?.node.attrs?.paragraphProperties?.sectPr ?? ed.state.doc.attrs?.bodySectPr ?? ed.converter?.bodySectPr ?? null;
+      const pm = ed.converter?.pageStyles?.pageMargins ?? {};
+      const m = readSectMarginsInches(sect) ?? {};
+      const pick = (k) => {
+        const v = m[k] ?? (typeof pm[k] === "number" ? pm[k] : 1);
+        return round2(v * CM_PER_INCH);
+      };
+      return { top: pick("top"), right: pick("right"), bottom: pick("bottom"), left: pick("left") };
+    }
+
+    function applyMarginsCm(value) {
+      if (!value || typeof value !== "object") return false;
+      const cur = readMarginsCm();
+      const inches = {};
+      let any = false;
+      for (const k of ["top", "right", "bottom", "left"]) {
+        if (value[k] !== undefined && value[k] !== null && Number.isFinite(Number(value[k]))) {
+          inches[k] = clampCm(value[k]) / CM_PER_INCH;
+          any = true;
+        } else {
+          inches[k] = cur[k] / CM_PER_INCH;
+        }
+      }
+      if (!any) return false;
+      clearSearch();
+      const tr = ed.state.tr;
+      // Apply across every section in the document in one undoable transaction so multi-section files stay consistent.
+      ed.state.doc.descendants((node, pos) => {
+        const sp = node.type?.name === "paragraph" ? node.attrs?.paragraphProperties?.sectPr : null;
+        if (!sp) return;
+        const nextSp = writeSectMarginsInches(sp, inches);
+        const sm = readSectMarginsInches(nextSp) ?? {};
+        const prevSm = node.attrs.sectionMargins ?? {};
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          paragraphProperties: { ...node.attrs.paragraphProperties, sectPr: nextSp },
+          sectionMargins: { ...prevSm, top: sm.top ?? prevSm.top ?? null, right: sm.right ?? prevSm.right ?? null, bottom: sm.bottom ?? prevSm.bottom ?? null, left: sm.left ?? prevSm.left ?? null },
+        }, node.marks);
+      });
+      const baseBody = ed.state.doc.attrs?.bodySectPr ?? ed.converter?.bodySectPr ?? initialBodySectPr;
+      const nextBody = writeSectMarginsInches(baseBody, inches);
+      tr.setDocAttribute("bodySectPr", nextBody);
+      tr.setMeta("forceUpdatePagination", true);
+      ed.view.dispatch(tr);
+      syncBodySectPr(true);
+      return true;
+    }
+
     const eng = {
       caps,
 
@@ -168,12 +282,14 @@
           } catch (e) { reject(e); }
         });
         ed = sd.activeEditor;
+        initialBodySectPr = ed.state.doc.attrs?.bodySectPr ?? (ed.converter?.bodySectPr ? JSON.parse(JSON.stringify(ed.converter.bodySectPr)) : null);
+        lastBodySectPrJson = JSON.stringify(initialBodySectPr);
         const c = ed.commands;
         caps.find = typeof c.search === "function" && typeof c.replaceAllSearchMatches === "function";
         caps.review = typeof c.acceptTrackedChangeById === "function" && typeof c.addComment === "function" && typeof sd.setDocumentMode === "function";
         caps.pages = !!ed.presentationEditor && typeof ed.presentationEditor.getPages === "function";
         const on = (t, f) => { ed.on(t, f); offs.push(() => ed.off && ed.off(t, f)); };
-        on("update", () => emit("change"));
+        on("update", () => { syncBodySectPr(true); emit("change"); });
         on("selectionUpdate", () => emit("selection"));
         saved = fp();
         emit("ready");
@@ -181,6 +297,7 @@
 
       async exportDocx() {
         live();
+        syncBodySectPr(false);
         const blob = await sd.export({ triggerDownload: false });
         // In the page's realm, so `instanceof Uint8Array` holds there.
         const U8 = (root.parent && root.parent.Uint8Array) || Uint8Array;
@@ -288,9 +405,11 @@
             ed.view.dispatch(ed.state.tr.replaceSelectionWith(node));
             return true;
           }
+          case "margins": return applyMarginsCm(value);
           default: return false;
         }
       },
+      margins() { live(); return readMarginsCm(); },
       state() {
         live();
         const p = paragraphAt(ed.state.selection.from);

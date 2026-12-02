@@ -44,7 +44,7 @@ fn match_source_idx(path: &Path, sources: &[PathBuf]) -> Option<usize> {
 fn row_bucket(r: &Row) -> &'static str {
     if filing::certain(r) {
         "certain"
-    } else if r.flags.iter().any(|f| f == "by-model") && r.target.as_deref().is_some_and(|t| !t.is_empty()) {
+    } else if r.flags.iter().any(|f| f == "by-model") && r.target.as_deref().is_some_and(|t| !t.is_empty() && !t.contains(filing::OPEN)) {
         "model"
     } else {
         "open"
@@ -52,7 +52,7 @@ fn row_bucket(r: &Row) -> &'static str {
 }
 
 /// Computes the live filing plan from the current index and settings, applying saved model
-/// guesses (only entries with a non-empty target) and personal flags.
+/// guesses (excluding unreviewed personal-only stubs) and personal flags.
 fn compute_plan(s: &Shared, settings: &Settings, now: &str) -> (std::sync::Arc<crate::index::Index>, filing::Plan, Guesses) {
     let idx = s.index();
     let mut entries = idx.entries.clone();
@@ -61,11 +61,16 @@ fn compute_plan(s: &Shared, settings: &Settings, now: &str) -> (std::sync::Arc<c
     }
     let mut plan = filing::plan(&entries, settings, now);
     let guesses = Guesses::load(&s.catalog);
-    // Filter out stub guesses (e.g. stamped with `personal: true` before classification) that have
-    // no target yet so `filing_ai::apply` never assigns an empty target string.
+    // Filter out unreviewed stub guesses (e.g. stamped with `personal: true` before classification)
+    // while keeping reviewed local answers so `filing_ai::apply` can update reasons / infer courses.
     let placed_guesses = Guesses {
         version: guesses.version,
-        guesses: guesses.guesses.iter().filter(|(_, g)| !g.target.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        guesses: guesses
+            .guesses
+            .iter()
+            .filter(|(_, g)| !g.target.is_empty() || g.reviewed_local)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     };
     filing_ai::apply(&mut plan, &placed_guesses, &settings.topics);
     for r in &mut plan.rows {
@@ -170,6 +175,8 @@ fn build_plan_response(s: &Shared) -> Value {
     topics.sort();
     topics.dedup();
 
+    let courses = filing_ai::courses(&plan);
+
     json!({
         "made": plan.made,
         "root": plan.root,
@@ -179,6 +186,7 @@ fn build_plan_response(s: &Shared) -> Value {
         "sources": sources,
         "targets": targets,
         "topics": topics,
+        "courses": courses,
         "rows": rows_json,
     })
 }

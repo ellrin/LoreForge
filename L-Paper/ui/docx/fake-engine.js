@@ -15,7 +15,8 @@
     const undo = [], redo = [];
     const on = {};
     let sel = null;          // {i, from, to}
-    let saved = JSON.stringify(paras);
+    let margins = { top: 2.54, right: 2.54, bottom: 2.54, left: 2.54, ...(init.margins ?? {}) };
+    let saved = JSON.stringify({ paras, margins });
     let tracking = false;
     let changes = init.changes ?? [];
     let comments = init.comments ?? [];
@@ -25,7 +26,7 @@
     const calls = [];
     const fail = {};
     const emit = (t, d) => (on[t] ?? []).slice().forEach((f) => f(d));
-    const snap = () => JSON.stringify(paras);
+    const snap = () => JSON.stringify({ paras, margins });
     const edit = (fn) => { undo.push(snap()); redo.length = 0; fn(); emit("change"); };
     const need = (c) => { if (!caps[c]) throw new Error("不支援"); };
     const rec = (name, args, fn) => { calls.push([name, ...args]); if (fail[name]) throw fail[name]; return fn(); };
@@ -42,12 +43,12 @@
       caps,
       calls, fail,
       load: (bytes, o = {}) => rec("load", [bytes, o], async () => { emit("ready"); }),
-      exportDocx: () => rec("exportDocx", [], async () => new TextEncoder().encode(snap())),
+      exportDocx: () => rec("exportDocx", [], async () => new TextEncoder().encode(JSON.stringify(paras))),
       dirty: () => snap() !== saved,
       markSaved: () => rec("markSaved", [], () => { saved = snap(); }),
       on: (t, f) => { (on[t] ??= []).push(f); return () => { on[t] = on[t].filter((g) => g !== f); }; },
-      undo: () => rec("undo", [], () => { if (!undo.length) return false; redo.push(snap()); paras = JSON.parse(undo.pop()); emit("change"); return true; }),
-      redo: () => rec("redo", [], () => { if (!redo.length) return false; undo.push(snap()); paras = JSON.parse(redo.pop()); emit("change"); return true; }),
+      undo: () => rec("undo", [], () => { if (!undo.length) return false; redo.push(snap()); const s = JSON.parse(undo.pop()); paras = s.paras; margins = s.margins; emit("change"); return true; }),
+      redo: () => rec("redo", [], () => { if (!redo.length) return false; undo.push(snap()); const s = JSON.parse(redo.pop()); paras = s.paras; margins = s.margins; emit("change"); return true; }),
       canUndo: () => undo.length > 0,
       canRedo: () => redo.length > 0,
       selection: () => rec("selection", [], () => {
@@ -68,8 +69,17 @@
       text: () => paras.map((p) => p.text).join("\n"),
       format: (cmd, value) => rec("format", [cmd, value], () => {
         if (cmd === "style" && sel) { edit(() => { paras[sel.i].style = value; }); return true; }
+        if (cmd === "margins" && value && typeof value === "object") {
+          edit(() => {
+            for (const k of ["top", "right", "bottom", "left"]) {
+              if (value[k] != null && Number.isFinite(Number(value[k]))) margins[k] = Math.max(0, Math.min(10, Number(value[k])));
+            }
+          });
+          return true;
+        }
         return true;
       }),
+      margins: () => ({ ...margins }),
       state: () => ({ bold: false, italic: false, underline: false, style: sel ? paras[sel.i].style : "Normal", font: "", size: 11, align: "left", list: "" }),
       find: (q, o = {}) => rec("find", [q, o], () => {
         need("find");

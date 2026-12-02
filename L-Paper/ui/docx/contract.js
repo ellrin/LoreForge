@@ -36,9 +36,11 @@
 // engine.replaceSelection(text) → boolean        one undo step
 // engine.outline() → Heading[];  engine.scrollTo(id);  engine.currentHeading() → id | null
 // engine.text() → string                         the whole document as plain text, paragraphs by "\n"
-// engine.format(cmd, value?) → boolean           cmd: bold italic underline style list align font size table image
+// engine.format(cmd, value?) → boolean           cmd: bold italic underline style list align font size table image margins
 //                                                (style: a style name such as "Heading 1"; list: "bullet"|"number"|"";
-//                                                 align: as State; size: points; table: {rows, cols}; image: {bytes, type})
+//                                                 align: as State; size: points; table: {rows, cols}; image: {bytes, type};
+//                                                 margins: {top, right, bottom, left} in cm)
+// engine.margins() → {top, right, bottom, left}  current page margins in cm
 // engine.state() → State                         at the selection, for the toolbar
 // engine.find(q, {matchCase?}) → Hit[]; engine.gotoHit(id); engine.replaceHit(id, text) → boolean;
 // engine.replaceAll(q, text) → number            (one undo step)                       [caps.find]

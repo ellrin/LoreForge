@@ -903,7 +903,12 @@ fn auto(
     let guesses = shelf_server::filing_ai::Guesses::load(catalog_dir);
     let placed_guesses = shelf_server::filing_ai::Guesses {
         version: guesses.version,
-        guesses: guesses.guesses.iter().filter(|(_, g)| !g.target.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        guesses: guesses
+            .guesses
+            .iter()
+            .filter(|(_, g)| !g.target.is_empty() || g.reviewed_local)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
     };
     shelf_server::filing_ai::apply(&mut p, &placed_guesses, &settings.topics);
     for r in &mut p.rows {

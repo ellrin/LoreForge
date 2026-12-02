@@ -17,6 +17,11 @@ const PCDocxView = (() => {
   const enc = encodeURIComponent;
   const STYLES = [["Normal", "內文"], ["Title", "標題"], ["Heading 1", "標題 1"], ["Heading 2", "標題 2"], ["Heading 3", "標題 3"]];
   const SIZES = [9, 10, 10.5, 11, 12, 14, 16, 18, 24];
+  const MARGIN_PRESETS = [
+    { id: "normal", label: "一般", note: "2.54 cm", m: { top: 2.54, right: 2.54, bottom: 2.54, left: 2.54 } },
+    { id: "narrow", label: "窄", note: "1.27 cm", m: { top: 1.27, right: 1.27, bottom: 1.27, left: 1.27 } },
+    { id: "wide", label: "寬", note: "左右 5.08", m: { top: 2.54, right: 5.08, bottom: 2.54, left: 5.08 } },
+  ];
 
   const isOpen = () => !!cur;
   const current = () => (cur ? { id: cur.id, name: cur.name, path: cur.path } : null);
@@ -241,7 +246,7 @@ const PCDocxView = (() => {
     grp(tool("listUl", "項目符號", () => fmt("list", cur?.engine?.state().list === "bullet" ? "" : "bullet"), { st: "bullet" }),
       tool("listOl", "編號", () => fmt("list", cur?.engine?.state().list === "number" ? "" : "number"), { st: "number" }));
     grp(...[["tL", "靠左", "left"], ["tC", "置中", "center"], ["tR", "靠右", "right"], ["tJ", "左右對齊", "justify"]].map(([ic, label, v]) => tool(ic, label, () => fmt("align", v), { al: v })));
-    grp(tool("table", "插入表格", (b) => tableForm(b)), tool("image", "插入圖片", () => pickImage()));
+    grp(tool("layout", "版型與邊界", (b) => marginForm(b)), tool("table", "插入表格", (b) => tableForm(b)), tool("image", "插入圖片", () => pickImage()));
     grp(tool("search", "尋找與取代 ⌘F", () => toggleFind(true)));
     grp(
       tool("send", "交給 L-Echo", () => {
@@ -290,6 +295,77 @@ const PCDocxView = (() => {
       if (![...sz.options].some((o) => o.value === v)) sz.append(new Option(v, v));
       sz.value = v;
     }
+  }
+
+  function marginForm(anchor) {
+    const m = menuForm("版型與邊界", null, anchor);
+    m.classList.add("docx-margins-pop");
+    const init = (() => {
+      try { return cur?.engine?.margins?.() ?? { top: 2.54, right: 2.54, bottom: 2.54, left: 2.54 }; }
+      catch { return { top: 2.54, right: 2.54, bottom: 2.54, left: 2.54 }; }
+    })();
+    const eq = (a, b) => ["top", "right", "bottom", "left"].every((k) => Math.abs((a[k] ?? 0) - (b[k] ?? 0)) <= 0.05);
+    const fmtNum = (n) => String(Math.round(Number(n) * 100) / 100);
+    const presetsEl = el("div", "docx-margin-presets");
+    const pBtns = [];
+    const inputs = {};
+
+    const syncActive = (vals) => {
+      pBtns.forEach(({ p, btn }) => btn.setAttribute("aria-pressed", String(eq(vals, p.m))));
+    };
+    const readInputs = () => {
+      const out = {};
+      for (const k of ["top", "right", "bottom", "left"]) {
+        const v = parseFloat(inputs[k].value);
+        out[k] = Number.isFinite(v) ? Math.max(0, Math.min(10, Math.round(v * 100) / 100)) : init[k];
+      }
+      return out;
+    };
+    const writeInputs = (vals) => {
+      for (const k of ["top", "right", "bottom", "left"]) inputs[k].value = fmtNum(vals[k]);
+      syncActive(vals);
+    };
+    const apply = (vals) => {
+      writeInputs(vals);
+      cur?.engine?.format?.("margins", vals);
+    };
+
+    MARGIN_PRESETS.forEach((p) => {
+      const btn = el("button", "docx-margin-preset");
+      btn.type = "button";
+      btn.append(el("span", "mp-name", p.label), el("span", "mp-note", p.note));
+      btn.onclick = () => apply(p.m);
+      presetsEl.append(btn);
+      pBtns.push({ p, btn });
+    });
+
+    const grid = el("div", "docx-margin-grid");
+    [["top", "上"], ["bottom", "下"], ["left", "左"], ["right", "右"]].forEach(([k, label]) => {
+      const cell = el("label", "docx-margin-cell");
+      const inp = el("input", "field");
+      inp.type = "number";
+      inp.min = "0";
+      inp.max = "10";
+      inp.step = "0.1";
+      inp.value = fmtNum(init[k]);
+      inp.onchange = () => apply(readInputs());
+      inp.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); apply(readInputs()); m.hidden = true; }
+      };
+      inputs[k] = inp;
+      cell.append(el("span", "mp-lbl", `${label} (cm)`), inp);
+      grid.append(cell);
+    });
+
+    const foot = el("div", "form-foot");
+    const done = el("button", "primary small", "完成");
+    done.type = "button";
+    done.onclick = () => { apply(readInputs()); m.hidden = true; };
+    foot.append(done);
+
+    syncActive(init);
+    m.append(presetsEl, grid, foot);
+    keepOnScreen(m);
   }
 
   function tableForm(anchor) {

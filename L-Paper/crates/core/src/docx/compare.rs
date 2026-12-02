@@ -250,6 +250,27 @@ pub mod fixtures {
         let math = r#"<w:p><m:oMathPara><m:oMath><m:r><m:t>E</m:t></m:r><m:r><m:t>=</m:t></m:r><m:r><m:t>m</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></m:oMathPara></w:p>"#;
         let textbox = r##"<w:p><w:r><w:pict><v:shape id="Box1" style="width:200pt;height:60pt" type="#_x0000_t202"><v:textbox><w:txbxContent><w:p><w:r><w:t>Words in a text box.</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"##;
         let cjk = r#"<w:p><w:r><w:rPr><w:rFonts w:hint="eastAsia"/><w:lang w:eastAsia="zh-TW"/></w:rPr><w:t>這是一段合成的中文段落，用來測試中日韓文字。</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Mixed 中英 text, 第二段。</w:t></w:r></w:p>"#;
+        // synthetic justified CJK + English paragraphs with split runs (reproducing mixed-script wrapping, kinsoku and justification)
+        let cjk_justify = concat!(
+            r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr>"#,
+            r#"<w:r><w:t xml:space="preserve">Sample </w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">module（合成元件）：在啟動與初始化階段，系統先進入 </w:t></w:r>"#,
+            r#"<w:r><w:t>warmup</w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">，內部緩衝較容易調整，節點可以彈性重新排列，因此能吸收尖峰負載並適應不同輸入。快取層（alpha beta gamma）也能在資料到達時分散部分壓力。</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr>"#,
+            r#"<w:r><w:t xml:space="preserve">Note: 系統在早期階段主要扮演 </w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">flexible </w:t></w:r>"#,
+            r#"<w:r><w:t>adapter，藉由 </w:t></w:r>"#,
+            r#"<w:r><w:t>warmup</w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">、節點重排與快取吸收尖峰並適應負載；到了穩定階段，系統轉向 </w:t></w:r>"#,
+            r#"<w:r><w:t>steady</w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">，並透過鎖定結構提高整體吞吐，成為 </w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">stable </w:t></w:r>"#,
+            r#"<w:r><w:t>pipeline</w:t></w:r>"#,
+            r#"<w:r><w:t xml:space="preserve">，以利輸出。這種由彈性到穩定的轉換，使系統能同時完成 peak absorption 與 steady output。</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr>"#,
+            r#"<w:r><w:t>This purely Latin justified paragraph contains enough ordinary English words to wrap across multiple lines cleanly without any CJK characters interfering with word spacing calculations.</w:t></w:r></w:p>"#,
+        );
         let tracked = r#"<w:p><w:r><w:t xml:space="preserve">The model was </w:t></w:r><w:del w:id="1" w:author="daidai" w:date="2026-01-02T10:00:00Z"><w:r><w:delText>quickly </w:delText></w:r></w:del><w:ins w:id="2" w:author="daidai" w:date="2026-01-02T10:01:00Z"><w:r><w:t xml:space="preserve">carefully </w:t></w:r></w:ins><w:r><w:t>trained.</w:t></w:r></w:p>"#;
         let commented = r#"<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>This sentence has a comment.</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>"#;
         let comments = part("w:comments", r#"<w:comment w:id="0" w:author="daidai" w:date="2026-01-02T11:00:00Z" w:initials="D"><w:p><w:r><w:t>Please check this.</w:t></w:r></w:p></w:comment>"#);
@@ -287,6 +308,7 @@ pub mod fixtures {
                 "13-custom-heading.docx",
                 package(&format!(r#"{}<w:p><w:pPr><w:pStyle w:val="JournalHeading2"/></w:pPr><w:r><w:t>1.1 Detection</w:t></w:r></w:p>{}{SECT}"#, h(1, "1. Introduction"), p("Body.")), &[]),
             ),
+            ("14-cjk-justify.docx", package(&format!("{cjk_justify}{SECT}"), &[])),
         ]
     }
 }
@@ -314,7 +336,7 @@ mod tests {
     #[test]
     fn fixtures_are_valid_docx() {
         let all = fixtures::all();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for (name, bytes) in all {
             let pkg = Package::from_bytes(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
             for part in pkg.names().filter(|n| is_xml(n)) {

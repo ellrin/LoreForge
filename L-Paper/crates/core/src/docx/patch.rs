@@ -41,13 +41,16 @@ pub struct Patched {
     pub changed: usize,
     pub added: usize,
     pub removed: usize,
+    /// True when body page margins (`w:pgMar`) were carried into the original.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub margins_changed: bool,
     /// Styles copied from the editor's styles because a carried paragraph uses them.
     pub styles_added: Vec<String>,
 }
 
 impl Patched {
     pub fn untouched(&self) -> bool {
-        self.changed + self.added + self.removed == 0
+        self.changed + self.added + self.removed == 0 && !self.margins_changed
     }
 }
 
@@ -108,12 +111,66 @@ fn paragraphs(root: &Element) -> Vec<Para> {
     out
 }
 
-/// The document without its paragraphs: tables, rows, cells, section settings.
+/// Canonical XML of a `w:sectPr` ignoring its `w:pgMar` child (margin edits are carried explicitly).
+fn canon_sect_pr_no_pg_mar(el: &Element) -> String {
+    let mut e = el.clone();
+    e.children.retain(|c| !matches!(c, Node::Element(ch) if ch.name == "w:pgMar"));
+    strip(&mut e);
+    canonical(&e)
+}
+
+fn body_pg_mar(doc: &Document) -> Option<&Element> {
+    doc.root.child("w:body")?.child("w:sectPr")?.child("w:pgMar")
+}
+
+/// Attribute-level diff of body `w:pgMar` between baseline and edited.
+fn diff_pg_mar(base: Option<&Element>, edited: Option<&Element>) -> Option<Vec<(String, Option<String>)>> {
+    let e = edited?;
+    let mut ops = Vec::new();
+    for (k, v) in e.attrs.iter() {
+        if base.and_then(|b| b.attr(k)) != Some(v) {
+            ops.push((k.to_string(), Some(v.to_string())));
+        }
+    }
+    if let Some(b) = base {
+        for (k, _) in b.attrs.iter() {
+            if e.attr(k).is_none() {
+                ops.push((k.to_string(), None));
+            }
+        }
+    }
+    if ops.is_empty() { None } else { Some(ops) }
+}
+
+fn apply_body_pg_mar(dox: &mut Document, edited_pg_mar: &Element, ops: &[(String, Option<String>)]) -> Result<(), String> {
+    let Some(body) = dox.root.elements_mut().find(|e| e.name == "w:body") else {
+        return Err("原檔缺少 w:body".into());
+    };
+    if body.child("w:sectPr").is_none() {
+        body.push(Element::new("w:sectPr"));
+    }
+    let sect = body.elements_mut().find(|e| e.name == "w:sectPr").expect("sectPr");
+    if let Some(pg_mar) = sect.elements_mut().find(|e| e.name == "w:pgMar") {
+        for (k, v) in ops {
+            pg_mar.attrs.set_opt(k, v.as_deref());
+        }
+    } else {
+        let pos = sect.children.iter().position(|n| matches!(n, Node::Element(e) if e.name == "w:pgSz")).map(|i| i + 1).unwrap_or(0);
+        sect.children.insert(pos, Node::Element(edited_pg_mar.clone()));
+    }
+    Ok(())
+}
+
+/// The document without its paragraphs: tables, rows, cells, section settings (except `w:pgMar`).
 fn skeleton(el: &Element, out: &mut String) {
     if el.name == "w:p" {
         return;
     }
-    let props = el.name.ends_with("Pr") || el.name == "w:tblGrid" || el.name == "w:sectPr";
+    if el.name == "w:sectPr" {
+        out.push_str(&canon_sect_pr_no_pg_mar(el));
+        return;
+    }
+    let props = el.name.ends_with("Pr") || el.name == "w:tblGrid";
     if props {
         out.push_str(&canon_of(el));
         return;
@@ -338,13 +395,26 @@ pub fn patch(original: &[u8], baseline: &[u8], edited: &[u8]) -> Result<Patched,
     let xml = |p: &Package, what: &str| p.xml(DOC).map_err(|e| vec![format!("{what}的內文讀不出來：{e}")]);
     let (mut dox, dbx, dex) = (xml(&po, "原檔")?, xml(&pb, "基準")?, xml(&pe, "新版")?);
 
-    // 2. tables, rows, cells and page settings unchanged
+    // 2. tables, rows, cells and non-margin page settings unchanged
     let (mut sb, mut se) = (String::new(), String::new());
     skeleton(&dbx.root, &mut sb);
     skeleton(&dex.root, &mut se);
     if sb != se {
         reasons.push("改了表格的列、欄或頁面設定".into());
     }
+    let (pg_mar_b, pg_mar_e) = (body_pg_mar(&dbx), body_pg_mar(&dex));
+    let pg_mar_differs = pg_mar_b.map(canon_of) != pg_mar_e.map(canon_of);
+    let margin_ops = if pg_mar_differs {
+        match diff_pg_mar(pg_mar_b, pg_mar_e) {
+            Some(ops) => Some(ops),
+            None => {
+                reasons.push("改了表格的列、欄或頁面設定".into());
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let (paras_o, paras_b, paras_e) = (paragraphs(&dox.root), paragraphs(&dbx.root), paragraphs(&dex.root));
     let edit = match align_edit(&paras_b, &paras_e) {
@@ -356,7 +426,7 @@ pub fn patch(original: &[u8], baseline: &[u8], edited: &[u8]) -> Result<Patched,
     };
     let to_o = align_original(&paras_b, &paras_o);
     let changed: Vec<(usize, usize)> = edit.pairs.iter().copied().filter(|&(i, j)| paras_b[i].canon != paras_e[j].canon).collect();
-    if changed.is_empty() && edit.added.is_empty() && edit.removed.is_empty() {
+    if changed.is_empty() && edit.added.is_empty() && edit.removed.is_empty() && margin_ops.is_none() {
         return if reasons.is_empty() { Ok(Patched { bytes: original.to_vec(), ..Default::default() }) } else { Err(reasons) };
     }
 
@@ -552,13 +622,20 @@ pub fn patch(original: &[u8], baseline: &[u8], edited: &[u8]) -> Result<Patched,
         }
     }
 
+    let margins_changed = if let (Some(ops), Some(ed_pg_mar)) = (&margin_ops, pg_mar_e) {
+        apply_body_pg_mar(&mut dox, ed_pg_mar, ops).map_err(|e| vec![e])?;
+        true
+    } else {
+        false
+    };
+
     let mut out = po.clone();
     out.set(DOC, dox.to_bytes());
     if let Some(s) = new_styles {
         out.set(STYLES, s.to_bytes());
     }
     let bytes = out.to_bytes().map_err(|e| vec![format!("寫不出來：{e}")])?;
-    Ok(Patched { bytes, changed: n_changed, added: n_added, removed: n_removed, styles_added })
+    Ok(Patched { bytes, changed: n_changed, added: n_added, removed: n_removed, margins_changed, styles_added })
 }
 
 #[cfg(test)]
@@ -754,5 +831,33 @@ mod tests {
         assert_eq!(r.changed, 1);
         assert!(doc_text(&r.bytes).contains("a changed"));
         assert!(doc_text(&r.bytes).contains(&pid("C2", "b")));
+    }
+
+    #[test]
+    fn changed_page_margins_are_carried_preserving_other_attrs_and_paragraphs() {
+        let sect_o = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>"#;
+        let sect_b = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+        let sect_e = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+        let o1 = pid("A1", "Keep me verbatim.");
+        let o = package(&format!("{o1}{sect_o}"), &[]);
+        let b = package(&format!("{}{sect_b}", pid_editor("A1", "Keep me verbatim.")), &[]);
+        let e = package(&format!("{}{sect_e}", pid_editor("A1", "Keep me verbatim.")), &[]);
+        let r = patch(&o, &b, &e).unwrap();
+        assert!(r.margins_changed && !r.untouched());
+        assert_eq!((r.changed, r.added, r.removed), (0, 0, 0));
+        let d = doc_text(&r.bytes);
+        assert!(d.contains(&o1), "untouched paragraph keeps original XML: {d}");
+        assert!(d.contains(r#"w:top="720""#) && d.contains(r#"w:left="720""#), "new margins applied: {d}");
+        assert!(d.contains(r#"w:header="851""#) && d.contains(r#"w:footer="992""#), "untouched pgMar attrs preserved: {d}");
+        others_identical(&o, &r.bytes);
+    }
+
+    #[test]
+    fn changed_page_size_is_still_refused() {
+        let sect_e = r#"<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+        let o = package(&format!("{}{SECT}", pid("A1", "One.")), &[]);
+        let e = package(&format!("{}{sect_e}", pid("A1", "One.")), &[]);
+        let r = patch(&o, &o, &e).unwrap_err();
+        assert!(r.iter().any(|x| x.contains("頁面設定")), "{r:?}");
     }
 }

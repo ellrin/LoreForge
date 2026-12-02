@@ -64,6 +64,30 @@ pub fn normalize_target(t: &str) -> &str {
     }
 }
 
+/// Normalize a model-returned `(target, topic)` pair so common valid subpaths emitted by small
+/// local models (`Courses/Biomechanics`, `Archive/2025`, `Research/Biomechanics/Papers`) are
+/// rescued cleanly instead of being discarded.
+fn normalize_target_and_topic(raw_target: &str, raw_topic: &str) -> (String, String) {
+    let t = normalize_target(raw_target);
+    let mut topic = clean_topic(raw_topic);
+    if t.starts_with("Courses/") {
+        return ("Courses".into(), String::new());
+    }
+    if t.starts_with("Archive/") {
+        return ("Archive".into(), String::new());
+    }
+    if let Some(rest) = t.strip_prefix("Research/") {
+        let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.len() == 2 && matches!(parts[1], "Papers" | "Manuscripts" | "Slides" | "Datasets" | "Code") {
+            if topic.is_empty() {
+                topic = clean_topic(parts[0]);
+            }
+            return (format!("Research/{}", parts[1]), topic);
+        }
+    }
+    (t.to_string(), topic)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Guess {
     /// One of [`TARGETS`].
@@ -210,13 +234,12 @@ pub fn read_answer(v: &Value, batch: &[&Ask], cloud: bool) -> BTreeMap<String, G
     for x in v["items"].as_array().into_iter().flatten() {
         let Some(i) = x["k"].as_str().and_then(|k| k.trim().strip_prefix(prefix)).and_then(|n| n.parse::<usize>().ok()) else { continue };
         let Some(a) = i.checked_sub(1).and_then(|i| batch.get(i)) else { continue };
-        let topic = clean_topic(x["topic"].as_str().unwrap_or(""));
-        let labels = labels_of(x);
-        let target = if cloud {
-            "Research/Papers".to_string()
+        let (target, topic) = if cloud {
+            ("Research/Papers".to_string(), clean_topic(x["topic"].as_str().unwrap_or("")))
         } else {
-            normalize_target(x["target"].as_str().unwrap_or("")).to_string()
+            normalize_target_and_topic(x["target"].as_str().unwrap_or(""), x["topic"].as_str().unwrap_or(""))
         };
+        let labels = labels_of(x);
         let personal = x["personal"].as_bool().unwrap_or(false) || a.forced_personal || (!cloud && target.starts_with("Personal/"));
         let valid_target = TARGETS.contains(&target.as_str()) && !(target.starts_with("Research/") && topic.is_empty());
         if !valid_target {
@@ -465,6 +488,52 @@ pub fn topics(plan: &Plan) -> Vec<String> {
     out
 }
 
+/// Existing course folders (`Courses/<Term>` or `Courses/<Term>/<Course>`) in the plan or on disk.
+pub fn courses(plan: &Plan) -> Vec<String> {
+    let mut out: Vec<String> = plan
+        .rows
+        .iter()
+        .filter_map(|r| r.target.as_deref())
+        .filter(|t| t.starts_with("Courses/") && !t.contains(OPEN))
+        .map(String::from)
+        .collect();
+    let base = plan.root.join("Courses");
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        for e in rd.flatten().filter(|e| e.path().is_dir()) {
+            let term = e.file_name().to_string_lossy().to_string();
+            if term.is_empty() || term.starts_with('.') || term.chars().any(char::is_whitespace) {
+                continue;
+            }
+            let mut has_child = false;
+            if let Ok(sub) = std::fs::read_dir(e.path()) {
+                for ce in sub.flatten().filter(|ce| ce.path().is_dir()) {
+                    let course = ce.file_name().to_string_lossy().to_string();
+                    if course.is_empty() || course.starts_with('.') || course.chars().any(char::is_whitespace) {
+                        continue;
+                    }
+                    has_child = true;
+                    out.push(format!("Courses/{term}/{course}"));
+                }
+            }
+            if !has_child {
+                out.push(format!("Courses/{term}"));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn labels_indicate_course(labels: &[String]) -> bool {
+    labels.iter().any(|l| {
+        matches!(
+            label_norm(l).as_str(),
+            "homework" | "coursework" | "lecturenotes" | "assignment" | "hw" | "homeworksolution" | "作業" | "講義" | "課程作業" | "期中考" | "期末考"
+        )
+    })
+}
+
 /// Fills the rows the rules left open (no place, or `Research/?/…`) from the answers: flags
 /// `by-model` (and `new-topic`), the reason says which model. Also marks `personal` / `sensitive`
 /// flags whenever the local model flagged the item as personal data.
@@ -487,18 +556,36 @@ pub fn apply(plan: &mut Plan, g: &Guesses, merges: &BTreeMap<String, String>) {
         if !open {
             continue;
         }
-        let target = normalize_target(&x.target);
+        let (target, raw_topic) = normalize_target_and_topic(&x.target, &x.topic);
         if target.is_empty() {
+            if x.reviewed_local && r.target.is_none() {
+                if labels_indicate_course(&x.labels) {
+                    let inferred = Guess { target: "Courses".into(), topic: String::new(), ..x.clone() };
+                    place_row(r, &inferred, &existing);
+                } else if r.reason == "規則判斷不了" {
+                    r.reason = "規則與本機模型皆未決定去向".into();
+                }
+            }
             continue;
         }
-        if target.starts_with("Research/") && clean_topic(&x.topic).is_empty() {
-            continue; // an old answer without a topic: still open
+        if let Some(leaf) = target.strip_prefix("Research/") {
+            if raw_topic.is_empty() {
+                // Model identified the research leaf (e.g. Papers / Datasets) but left topic open:
+                // expose `Research/?/<leaf>` so the UI offers the 1-click topic picker instead of
+                // misleadingly reporting "規則判斷不了".
+                if r.target.is_none() {
+                    r.target = Some(format!("Research/{OPEN}/{leaf}"));
+                    if !r.flags.iter().any(|f| f == "need-topic") {
+                        r.flags.push("need-topic".into());
+                    }
+                    let who = if x.by == "cloud" { "Claude 看內容" } else { "本機模型" };
+                    r.reason = format!("{who}建議 {target}（請選研究主題）");
+                }
+                continue;
+            }
         }
-        let topic = merged.get(&norm(&x.topic)).map(|to| crate::filing::sanitize_folder_segment(to)).unwrap_or_else(|| clean_topic(&x.topic));
-        let x = Guess { target: target.to_string(), topic, ..x.clone() };
-        if x.target == "Archive" || x.target == "Courses" {
-            continue; // never by default (Archive) / needs its term (Courses)
-        }
+        let topic = merged.get(&norm(&raw_topic)).map(|to| crate::filing::sanitize_folder_segment(to)).unwrap_or(raw_topic);
+        let x = Guess { target, topic, ..x.clone() };
         place_row(r, &x, &existing);
     }
 }
@@ -521,7 +608,8 @@ fn place_row(r: &mut Row, x: &Guess, existing: &[String]) {
     r.target = Some(target);
     r.flags.retain(|f| f != "need-topic");
     r.flags.push("by-model".into());
-    r.reason = format!("{}：{}", if x.by == "cloud" { "Claude 看內容" } else { "本機模型" }, x.labels.join(", "));
+    let who = if x.by == "cloud" { "Claude 看內容" } else { "本機模型" };
+    r.reason = if x.labels.is_empty() { who.to_string() } else { format!("{who}：{}", x.labels.join(", ")) };
 }
 
 /// Curated Finder tags to write for an entry: up to 5 curated labels + `個人資料` when sensitive
@@ -849,20 +937,35 @@ mod tests {
         let mut merges = BTreeMap::new();
         merges.insert("generative  models".to_string(), "GAN".to_string());
         g.guesses.insert("c".into(), Guess { target: "Research/Papers".into(), topic: "Unknown".into(), labels: vec![], by: "local".into(), ..Guess::default() });
-        plan.rows.push(Row { from: "/h/Downloads/c.pdf".into(), kind: "file".into(), files: 1, id: "c".into(), target: None, ..Row::default() });
+        plan.rows.push(Row { from: "/h/Downloads/c.pdf".into(), kind: "file".into(), files: 1, id: "c".into(), target: None, reason: "規則判斷不了".into(), ..Row::default() });
         g.guesses.insert("d".into(), Guess { target: "Templates".into(), topic: String::new(), labels: vec!["範本".into()], by: "local".into(), ..Guess::default() });
         plan.rows.push(Row { from: "/h/Downloads/d.docx".into(), kind: "file".into(), files: 1, id: "d".into(), target: None, ..Row::default() });
         g.guesses.insert("e".into(), Guess { target: String::new(), topic: String::new(), labels: vec!["健檢".into()], by: "local".into(), personal: true, reviewed_local: true });
-        plan.rows.push(Row { from: "/h/Downloads/e.pdf".into(), kind: "file".into(), files: 1, id: "e".into(), target: None, ..Row::default() });
+        plan.rows.push(Row { from: "/h/Downloads/e.pdf".into(), kind: "file".into(), files: 1, id: "e".into(), target: None, reason: "規則判斷不了".into(), ..Row::default() });
+        g.guesses.insert("f".into(), Guess { target: "Courses".into(), topic: String::new(), labels: vec!["Biomechanics".into(), "Homework".into()], by: "local".into(), reviewed_local: true, ..Guess::default() });
+        plan.rows.push(Row { from: "/h/Downloads/f.pdf".into(), kind: "file".into(), files: 1, id: "f".into(), target: None, reason: "規則判斷不了".into(), ..Row::default() });
+        g.guesses.insert("g".into(), Guess { target: "Archive".into(), topic: String::new(), labels: vec!["Source List".into()], by: "local".into(), reviewed_local: true, ..Guess::default() });
+        plan.rows.push(Row { from: "/h/Downloads/g.xlsx".into(), kind: "file".into(), files: 1, id: "g".into(), target: None, reason: "規則判斷不了".into(), ..Row::default() });
+        g.guesses.insert("h".into(), Guess { target: String::new(), topic: String::new(), labels: vec!["Lecture Notes".into()], by: "local".into(), reviewed_local: true, ..Guess::default() });
+        plan.rows.push(Row { from: "/h/Downloads/h.pdf".into(), kind: "file".into(), files: 1, id: "h".into(), target: None, reason: "規則判斷不了".into(), ..Row::default() });
         apply(&mut plan, &g, &merges);
-        assert_eq!(plan.rows[3].target, None, "no topic, no place");
+        assert_eq!(plan.rows[3].target.as_deref(), Some("Research/?/Papers"), "research guess without topic opens topic picker");
+        assert!(plan.rows[3].flags.contains(&"need-topic".to_string()) && !plan.rows[3].flags.contains(&"by-model".to_string()));
         assert_eq!(plan.rows[0].target.as_deref(), Some("Research/rib/Manuscripts"));
         assert_eq!(plan.rows[0].flags, vec!["by-model"]);
         assert_eq!(plan.rows[1].target.as_deref(), Some("Research/GAN/Papers"), "the author's merge");
         assert!(plan.rows[1].flags.contains(&"new-topic".to_string()));
         assert!(!crate::filing::certain(&plan.rows[1]));
         assert_eq!(plan.rows[4].target.as_deref(), Some("Library/Templates"), "legacy target normalized");
-        assert_eq!(plan.rows[5].target, None, "empty target stays untouched");
+        assert_eq!(plan.rows[5].target, None, "empty non-course target stays unplaced");
+        assert_eq!(plan.rows[5].reason, "規則與本機模型皆未決定去向");
         assert!(plan.rows[5].flags.contains(&"personal".to_string()) && plan.rows[5].flags.contains(&"sensitive".to_string()));
+        assert_eq!(plan.rows[6].target.as_deref(), Some("Courses"), "AI Courses suggestion is surfaced");
+        assert!(plan.rows[6].flags.contains(&"by-model".to_string()));
+        assert_eq!(plan.rows[7].target.as_deref(), Some("Archive"), "AI Archive suggestion is surfaced");
+        assert!(plan.rows[7].flags.contains(&"by-model".to_string()));
+        assert_eq!(plan.rows[8].target.as_deref(), Some("Courses"), "reviewed course labels infer Courses");
+        assert_eq!(normalize_target_and_topic("Courses/Biomechanics", ""), ("Courses".into(), String::new()));
+        assert_eq!(normalize_target_and_topic("Research/Deep_Learning/Papers", ""), ("Research/Papers".into(), "Deep_Learning".into()));
     }
 }

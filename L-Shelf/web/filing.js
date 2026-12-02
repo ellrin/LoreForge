@@ -182,6 +182,9 @@
 
     function targetChoices() {
       const set = new Set(st.plan?.targets ?? []);
+      for (const c of st.plan?.courses ?? []) {
+        if (c && !c.includes("?")) set.add(c);
+      }
       const topics = st.plan?.topics ?? [];
       for (const t of topics) {
         const clean = t.trim().replace(/\s+/g, "_");
@@ -586,6 +589,7 @@
 
       let topicSel = null;
       const topics = (st.plan?.topics ?? []).filter((t) => t && t !== "?");
+      const courses = (st.plan?.courses ?? []).filter((c) => c && !c.includes("?"));
       if (leaf && topics.length) {
         const suffix = `/${leaf}`;
         const curTopic = curTarget.startsWith("Research/") && curTarget.endsWith(suffix)
@@ -611,6 +615,27 @@
           ...topics.map((t) => h("option", { value: t }, t))
         );
         if (curTopic && topics.includes(curTopic)) topicSel.value = curTopic;
+      } else if (!leaf && courses.length && (row.target === "Courses" || curTarget === "Courses" || curTarget.startsWith("Courses/"))) {
+        const curCourse = courses.includes(curTarget) ? curTarget : "";
+        topicSel = h(
+          "select",
+          {
+            class: "fp-topic-pick" + (!curCourse ? " empty" : ""),
+            "aria-label": "快速選擇課程資料夾",
+            onchange: (e) => {
+              const next = e.target.value;
+              if (!next) return;
+              setEdit(row.from, { target: next });
+              targetInp.value = next;
+              targetInp.classList.remove("warn");
+              e.target.classList.remove("empty");
+              onRowEdited?.();
+            },
+          },
+          h("option", { value: "" }, "快速選課程（或保留 Courses）"),
+          ...courses.map((c) => h("option", { value: c }, c))
+        );
+        if (curCourse) topicSel.value = curCourse;
       }
 
       const renameInp = isBundleOrDir

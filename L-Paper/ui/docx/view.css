@@ -61,3 +61,18 @@
 .nd-where { font: 500 13px var(--sans); color: var(--text); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nd-err { flex: 1; color: var(--err, var(--warn)); font-size: 12px; }
 .docx-marks .quote { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 版型與邊界 popover */
+.docx-margins-pop { min-width: 248px; }
+.docx-margin-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+.docx-margin-preset { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 7px 6px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); cursor: pointer; font-family: var(--sans); }
+.docx-margin-preset:hover { background: var(--surface-2, var(--surface)); }
+.docx-margin-preset[aria-pressed="true"] { border-color: var(--accent-text); background: var(--accent-soft, var(--surface-2, var(--surface))); color: var(--accent-text); }
+.docx-margin-preset .mp-name { font-size: 13px; font-weight: 600; }
+.docx-margin-preset .mp-note { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.docx-margin-preset[aria-pressed="true"] .mp-note { color: var(--accent-text); }
+.docx-margin-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-bottom: 10px; }
+.docx-margin-cell { display: flex; flex-direction: column; gap: 3px; }
+.docx-margin-cell .mp-lbl { font-size: 11px; color: var(--muted); }
+.docx-margin-cell .field { width: 100%; height: 28px; box-sizing: border-box; font-family: var(--mono); }

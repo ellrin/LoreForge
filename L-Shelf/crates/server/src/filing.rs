@@ -151,7 +151,7 @@ const PERSONAL: [(&str, &str, &[&str]); 4] = [
 
 /// The author's other papers by name (2026-11-13 categories): (branch, leaf, why, words). ASCII
 /// words match whole words (`cv` is not `cvpr`); Chinese ones anywhere in the name.
-const BY_NAME: [(&str, &str, &str, &[&str]); 10] = [
+const BY_NAME: [(&str, &str, &str, &[&str]); 11] = [
     ("School", "IRB", "IRB", &["irb", "倫理審查", "人體研究", "受試者"]),
     ("School", "Funding", "經費補助", &["補助", "核定通知", "預算", "經費", "獎助", "貨款", "轉帳申請", "budget", "grant"]),
     ("School", "Travel", "出國出差", &["出國報告", "出差", "旅費", "差旅", "日支數額", "派赴國外", "國外進修", "travel"]),
@@ -160,8 +160,9 @@ const BY_NAME: [(&str, &str, &str, &[&str]); 10] = [
     ("Library", "Templates", "範本", &["template", "範本", "模板", "samplepaper"]),
     ("Software", "Manuals", "說明書", &["使用說明書", "說明書", "manual", "手冊", "userguide"]),
     ("Library", "Languages", "語言學習", &["japanese", "日文", "日語", "韓文", "verb", "vocabulary", "單字"]),
-    ("Research", "Manuscripts", "自己的稿件", &["manuscript", "highlights", "graphicalabstract", "responsetoreviewers", "rebuttal", "coverletter", "投稿"]),
+    ("Research", "Manuscripts", "自己的稿件", &["manuscript", "highlights", "graphicalabstract", "responsetoreviewers", "rebuttal", "coverletter", "replyto", "投稿"]),
     ("Library", "Books", "書", &["ebook", "textbook", "教科書"]),
+    ("Courses", "", "課程資料", &["syllabus", "lecturenotes", "coursework", "講義", "課程大綱", "期中考", "期末考", "考題"]),
 ];
 
 fn by_name(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
@@ -212,6 +213,9 @@ fn place(kind: &str, name: &str, categories: &[String], sensitive: bool, text: O
     }
     if has("ticket") {
         return p("Personal", "Finance", true, "票券收據");
+    }
+    if !has("paper") && !matches!(kind, "project" | "dataset" | "package" | "code" | "latex") && has("homework") {
+        return p("Courses", "", true, "作業");
     }
     match kind {
         "installer" | "package" => p("Software", "Installers", true, "安裝檔"),
@@ -654,6 +658,8 @@ pub fn auto_movable(r: &Row) -> bool {
         || t.starts_with('/')
         || t == "Personal"
         || t.starts_with("Personal/")
+        || t == "Courses"
+        || t == "Archive"
         || t.contains("..")
         || t.contains('\\')
         || t.chars().any(char::is_whitespace)
@@ -1010,6 +1016,9 @@ mod tests {
         assert_eq!(at("document", "JBHI_word_template.docx", &[]).as_deref(), Some("Library/Templates"));
         assert_eq!(at("pdf", "日文單字筆記.pdf", &[]).as_deref(), Some("Library/Languages"));
         assert_eq!(at("pdf", "revised manuscript X.pdf", &["paper"]).as_deref(), Some("Research/?/Manuscripts"));
+        assert_eq!(at("document", "Reply to JRNL-D-24-00123.doc", &[]).as_deref(), Some("Research/?/Manuscripts"));
+        assert_eq!(at("pdf", "411112001_hw_1.pdf", &["homework"]).as_deref(), Some("Courses"));
+        assert_eq!(at("pdf", "生物力學期中考筆記.pdf", &[]).as_deref(), Some("Courses"));
         // whole words only, and a paper's title words are not school words
         assert_eq!(at("pdf", "cvpr2024.pdf", &["paper"]).as_deref(), Some("Research/?/Papers"));
         assert_eq!(at("pdf", "travel time estimation.pdf", &["paper"]).as_deref(), Some("Research/?/Papers"));
@@ -1288,6 +1297,10 @@ mod tests {
         assert!(!auto_movable(&row("file", Some("Personal/IDs"), &["sensitive"])));
         assert!(!auto_movable(&row("bundle", Some("Personal"), &["bundle"])));
         assert!(!auto_movable(&row("folder", Some("Research/Has Space"), &["by-model"])));
+        assert!(!auto_movable(&row("file", Some("Courses"), &[])));
+        assert!(!auto_movable(&row("file", Some("Courses"), &["by-model"])));
+        assert!(!auto_movable(&row("file", Some("Archive"), &["by-model"])));
+        assert!(auto_movable(&row("folder", Some("Courses/2025_Fall/ML"), &[])));
         assert!(!auto_movable(&row("file", None, &[])));
     }
 
