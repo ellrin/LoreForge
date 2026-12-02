@@ -1,4 +1,4 @@
-//! P2 — series buckets and the timeline's periods (docs/l-chron.md §4.2, §6.5).
+//! Series buckets and the timeline's periods (docs/l-chron.md §4.2, §6.5).
 
 use crate::types::*;
 use chrono::{Datelike, Duration, NaiveDate};
@@ -112,8 +112,8 @@ pub fn digest_period(start: NaiveDate, p: Period) -> DigestPeriod {
 pub fn digest_name(p: &DigestPeriod) -> String {
     match p {
         DigestPeriod::Day { date } => date.format("%Y-%m-%d").to_string(),
-        DigestPeriod::Week { year, week } => format!("{year}-W{week:02}"),
-        DigestPeriod::Month { year, month } => format!("{year}-{month:02}"),
+        DigestPeriod::Week { year, week } => format!("{year:04}-W{week:02}"),
+        DigestPeriod::Month { year, month } => format!("{year:04}-{month:02}"),
     }
 }
 

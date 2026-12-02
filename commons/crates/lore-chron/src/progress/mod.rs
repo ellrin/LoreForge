@@ -1,4 +1,4 @@
-//! P2 — milestone percentages and deadline states (docs/l-chron.md §4.3). Pure: everything
+//! Milestone percentages and deadline states (docs/l-chron.md §4.3). Pure: everything
 //! outside the milestone list comes through [`Env`].
 
 use crate::lore::LoreRead;
@@ -41,66 +41,20 @@ fn unknown() -> ProgressValue {
     ProgressValue { pct: 0.0, detail: String::new(), state: None, due: None, known: false }
 }
 
-/// Ids of milestones that lie on a parent cycle.
-fn cyclic_nodes(ms: &[Milestone]) -> BTreeSet<&str> {
-    let parent: BTreeMap<&str, &str> =
-        ms.iter().filter_map(|m| m.parent.as_deref().map(|p| (m.id.as_str(), p))).collect();
-    let mut out = BTreeSet::new();
-    for m in ms {
-        // Walk up; if we come back to `m` it is on a cycle.
-        let mut cur = m.id.as_str();
-        let mut steps = 0;
-        while let Some(&p) = parent.get(cur) {
-            if p == m.id {
-                out.insert(m.id.as_str());
-                break;
-            }
-            cur = p;
-            steps += 1;
-            if steps > ms.len() {
-                break;
-            }
-        }
-    }
-    out
-}
-
 /// Every milestone's value. Children before parents; a cycle or a missing parent never loops
-/// (such a node is computed as if it had no children). Clamped to 0–100.
+/// (the tree guard is [`crate::rows::tree`]: such a node is computed as if it had no
+/// children). Clamped to 0–100.
 pub fn evaluate(ms: &[Milestone], env: &dyn Env) -> BTreeMap<Id, ProgressValue> {
-    let cyc = cyclic_nodes(ms);
-    let by_id: BTreeMap<&str, &Milestone> = ms.iter().map(|m| (m.id.as_str(), m)).collect();
-    let mut kids: BTreeMap<&str, Vec<&Milestone>> = BTreeMap::new();
-    for m in ms {
-        if let Some(p) = m.parent.as_deref() {
-            if by_id.contains_key(p) && !cyc.contains(p) {
-                kids.entry(p).or_default().push(m);
-            }
-        }
-    }
+    let (order, kids) = crate::rows::tree(ms);
     let mut done: BTreeMap<Id, ProgressValue> = BTreeMap::new();
-    for m in ms {
-        compute(m, &kids, env, &mut done);
+    // Pre-order reversed: every child comes before its parent.
+    for m in order.into_iter().rev() {
+        let vals: Vec<(f64, &ProgressValue)> =
+            kids.get(m.id.as_str()).into_iter().flatten().filter_map(|c| done.get(&c.id).map(|v| (c.weight, v))).collect();
+        let v = evaluate_one(m, &vals, env);
+        done.insert(m.id.clone(), v);
     }
     done
-}
-
-fn compute(
-    m: &Milestone,
-    kids: &BTreeMap<&str, Vec<&Milestone>>,
-    env: &dyn Env,
-    done: &mut BTreeMap<Id, ProgressValue>,
-) {
-    if done.contains_key(&m.id) {
-        return;
-    }
-    let children: Vec<&Milestone> = kids.get(m.id.as_str()).cloned().unwrap_or_default();
-    for c in &children {
-        compute(c, kids, env, done);
-    }
-    let vals: Vec<(f64, &ProgressValue)> = children.iter().filter_map(|c| done.get(&c.id).map(|v| (c.weight, v))).collect();
-    let v = evaluate_one(m, &vals, env);
-    done.insert(m.id.clone(), v);
 }
 
 /// One milestone alone; `children` = the already computed values of its children with weights.
@@ -151,11 +105,8 @@ fn base_value(m: &Milestone, children: &[(f64, &ProgressValue)], env: &dyn Env) 
             }
         }
         Progress::Children => {
-            let ks: Vec<(f64, f64)> = children
-                .iter()
-                .filter(|(_, v)| v.known)
-                .map(|(w, v)| (if w.is_finite() && *w > 0.0 { *w } else { 0.0 }, v.pct))
-                .collect();
+            // `max(0.0)` also turns a NaN weight into 0.
+            let ks: Vec<(f64, f64)> = children.iter().filter(|(_, v)| v.known).map(|(w, v)| (w.max(0.0), v.pct)).collect();
             if ks.is_empty() {
                 return unknown();
             }
@@ -209,26 +160,18 @@ fn folder_value(path: &str, rule: &FolderDone, env: &dyn Env) -> ProgressValue {
     let Some(files) = env.lore().folder_files(path) else {
         return unknown();
     };
-    let (n, total) = match rule {
-        FolderDone::ReaderUnderstood { min_pct } => {
-            let pdfs: Vec<&crate::lore::FileRef> = files.iter().filter(|f| is_pdf(&f.name)).collect();
-            let shas: Vec<String> = pdfs.iter().map(|f| f.sha256.clone()).collect();
-            let Some(ratios) = env.lore().reader_ratios(&shas) else {
-                return unknown();
-            };
-            let ok: BTreeSet<&str> = ratios
-                .iter()
-                .filter(|(_, r)| r.total > 0 && r.done as f64 / r.total as f64 * 100.0 >= *min_pct)
-                .map(|(s, _)| s.as_str())
-                .collect();
-            (pdfs.iter().filter(|f| ok.contains(f.sha256.as_str())).count(), pdfs.len())
-        }
-        FolderDone::Tagged { tag } => {
-            let want = tag.trim().to_lowercase();
-            let n = files.iter().filter(|f| f.finder_tags.iter().any(|t| t.trim().to_lowercase() == want)).count();
-            (n, files.len())
-        }
+    let FolderDone::ReaderUnderstood { min_pct } = rule;
+    let pdfs: Vec<&crate::lore::FileRef> = files.iter().filter(|f| is_pdf(&f.name)).collect();
+    let shas: Vec<String> = pdfs.iter().map(|f| f.sha256.clone()).collect();
+    let Some(ratios) = env.lore().reader_ratios(&shas) else {
+        return unknown();
     };
+    let ok: BTreeSet<&str> = ratios
+        .iter()
+        .filter(|(_, r)| r.total > 0 && r.done as f64 / r.total as f64 * 100.0 >= *min_pct)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    let (n, total) = (pdfs.iter().filter(|f| ok.contains(f.sha256.as_str())).count(), pdfs.len());
     let pct = if total == 0 { 0.0 } else { n as f64 / total as f64 * 100.0 };
     known(pct, format!("{n} / {total} 個檔案"))
 }
@@ -291,13 +234,9 @@ mod tests {
         fn folder_files(&self, _: &str) -> Option<Vec<FileRef>> {
             self.files.clone()
         }
-        fn tagged_files(&self, _: &[String], _: usize) -> Option<Vec<FileRef>> {
-            None
-        }
         fn suggest(&self, _: &str, _: &[String], _: usize) -> Vec<Suggestion> {
             vec![]
         }
-        fn record_used(&self, _: &[String]) {}
     }
 
     struct FakeEnv {
@@ -348,13 +287,8 @@ mod tests {
     fn r(done: u64, total: u64) -> Ratio {
         Ratio { done, total }
     }
-    fn file(sha: &str, name: &str, tags: &[&str]) -> FileRef {
-        FileRef {
-            sha256: sha.into(),
-            path: format!("/x/{name}"),
-            name: name.into(),
-            finder_tags: tags.iter().map(|s| s.to_string()).collect(),
-        }
+    fn file(sha: &str, name: &str) -> FileRef {
+        FileRef { sha256: sha.into(), path: format!("/x/{name}"), name: name.into() }
     }
     fn one(m: Milestone, env: &FakeEnv) -> ProgressValue {
         evaluate(&[m.clone()], env).remove(&m.id).unwrap()
@@ -470,10 +404,10 @@ mod tests {
                 ("f3".into(), r(0, 0)),
             ],
             files: Some(vec![
-                file("f1", "a.PDF", &[]),
-                file("f2", "b.pdf", &[]),
-                file("f3", "c.pdf", &[]),
-                file("n1", "notes.txt", &[]),
+                file("f1", "a.PDF"),
+                file("f2", "b.pdf"),
+                file("f3", "c.pdf"),
+                file("n1", "notes.txt"),
             ]),
             ..Default::default()
         };
@@ -493,32 +427,15 @@ mod tests {
         let lore = FakeLore {
             ratios: vec![("f1".into(), r(5, 10)), ("f2".into(), r(8, 10)), ("f3".into(), r(10, 10))],
             files: Some(vec![
-                file("f1", "a.pdf", &[]),
-                file("f2", "b.pdf", &[]),
-                file("f3", "c.pdf", &[]),
-                file("f4", "d.pdf", &[]),
+                file("f1", "a.pdf"),
+                file("f2", "b.pdf"),
+                file("f3", "c.pdf"),
+                file("f4", "d.pdf"),
             ]),
             ..Default::default()
         };
         let env = FakeEnv { lore, ..Default::default() };
         let p = Progress::Folder { path: "/x".into(), done: FolderDone::ReaderUnderstood { min_pct: 80.0 } };
-        let v = one(ms("a", None, 1.0, p), &env);
-        assert_eq!((v.pct, v.detail.as_str()), (50.0, "2 / 4 個檔案"));
-    }
-
-    #[test]
-    fn folder_tagged_case_insensitive() {
-        let lore = FakeLore {
-            files: Some(vec![
-                file("1", "a.txt", &["Done"]),
-                file("2", "b.txt", &[" done "]),
-                file("3", "c.txt", &["red"]),
-                file("4", "d.txt", &[]),
-            ]),
-            ..Default::default()
-        };
-        let env = FakeEnv { lore, ..Default::default() };
-        let p = Progress::Folder { path: "/x".into(), done: FolderDone::Tagged { tag: "DONE".into() } };
         let v = one(ms("a", None, 1.0, p), &env);
         assert_eq!((v.pct, v.detail.as_str()), (50.0, "2 / 4 個檔案"));
     }

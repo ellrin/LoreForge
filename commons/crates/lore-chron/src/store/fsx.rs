@@ -1,4 +1,5 @@
-//! Small file helpers shared by the store: atomic writes, plain-name checks, error helpers.
+//! Small file helpers shared by the store: atomic writes (also used by other crates through
+//! `store::write_atomic`), plain-name checks, error helpers.
 
 use crate::{Error, Result};
 use std::path::Path;
@@ -30,7 +31,7 @@ pub(crate) fn format_err(path: &Path, msg: impl std::fmt::Display) -> Error {
 
 /// Write `bytes` to a temp file in the same folder, then rename over `path`. A reader sees the
 /// old file or the new one, never half of it; a failed write leaves no temp file behind.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or_else(|| Error::Invalid("沒有上層資料夾".into()))?;
     std::fs::create_dir_all(dir)?;

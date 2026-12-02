@@ -1,5 +1,4 @@
 //! 「今天」 across projects: what L-Echo's bell, L-Deck and the server's /api/today show.
-//! FROZEN signatures.
 
 use crate::lore::LoreRead;
 use crate::rows::{self, ProgressRow};

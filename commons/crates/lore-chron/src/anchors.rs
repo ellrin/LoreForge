@@ -1,4 +1,4 @@
-//! P2 — moving an anchor date (docs/l-chron.md §4.4): what would change, before it changes.
+//! Moving an anchor date (docs/l-chron.md §4.4): what would change, before it changes.
 
 use crate::types::*;
 use chrono::{Duration, NaiveDate};

@@ -108,17 +108,14 @@ pub fn refresh_done(store: &Store, pid: &str, lore: &dyn LoreRead, today: NaiveD
     Ok(changed)
 }
 
-/// The project a hint names: by id, else by exact name (then ignoring case and surrounding spaces).
+/// The project a hint names: by id, else by name ignoring case and surrounding spaces.
 fn resolve_project<'a>(hint: &str, projects: &'a [Project]) -> Option<&'a Project> {
     let h = hint.trim();
     if h.is_empty() {
         return None;
     }
-    projects
-        .iter()
-        .find(|p| p.id == h)
-        .or_else(|| projects.iter().find(|p| p.name == h))
-        .or_else(|| projects.iter().find(|p| p.name.trim().to_lowercase() == h.to_lowercase()))
+    let lower = h.to_lowercase();
+    projects.iter().find(|p| p.id == h).or_else(|| projects.iter().find(|p| p.name.trim().to_lowercase() == lower))
 }
 
 /// The `ch-quick` ask for one sentence: the forced project if given (by id or exact name), else

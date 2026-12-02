@@ -1,4 +1,4 @@
-//! P1 — the files under `private/LoreChron/` (docs/l-chron.md §5). Atomic writes (temp file +
+//! The files under `private/LoreChron/` (docs/l-chron.md §5). Atomic writes (temp file +
 //! rename), never overwrite a user's file by accident, deletes go to `trash/`.
 //! One writer at a time per data folder: [`Store::lock`].
 
@@ -9,7 +9,9 @@ mod fsx;
 use crate::types::*;
 use crate::{Error, Result};
 use chrono::{Datelike, NaiveDate};
-use fsx::{format_err, now_secs, plain_name, read_opt, write_atomic};
+use crate::aggregate::digest_name;
+use fsx::{format_err, now_secs, plain_name, read_opt};
+pub use fsx::write_atomic;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
@@ -64,7 +66,7 @@ fn datetimes_to_strings(v: &mut toml::Value) {
     }
 }
 
-fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let Some(s) = read_opt(path)? else { return Ok(None) };
     let mut v: toml::Value = toml::from_str(&s).map_err(|e| format_err(path, e))?;
     datetimes_to_strings(&mut v);
@@ -74,7 +76,7 @@ fn write_toml<T: Serialize>(path: &Path, v: &T) -> Result<()> {
     let s = toml::to_string_pretty(v).map_err(|e| format_err(path, e))?;
     write_atomic(path, s.as_bytes())
 }
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match read_opt(path)? {
         None => Ok(None),
         Some(s) => serde_json::from_str(&s).map(Some).map_err(|e| format_err(path, e)),
@@ -112,6 +114,10 @@ fn entry_order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
 
 fn read_month_file(path: &Path) -> Result<Vec<Entry>> {
     let Some(text) = read_opt(path)? else { return Ok(vec![]) };
+    parse_month(path, &text)
+}
+
+fn parse_month(path: &Path, text: &str) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
@@ -120,6 +126,16 @@ fn read_month_file(path: &Path) -> Result<Vec<Entry>> {
         out.push(serde_json::from_str::<Entry>(line).map_err(|e| format_err(path, format!("第 {} 行：{e}", i + 1)))?);
     }
     Ok(out)
+}
+
+/// Read a month file once; `(index, entry, whole list)` when it holds `eid`.
+fn find_in_month(path: &Path, eid: &str) -> Result<Option<(usize, Entry, Vec<Entry>)>> {
+    let Some(text) = read_opt(path)? else { return Ok(None) };
+    if !text.contains(eid) {
+        return Ok(None);
+    }
+    let list = parse_month(path, &text)?;
+    Ok(list.iter().position(|e| e.id == eid).map(|i| (i, list[i].clone(), list)))
 }
 
 fn write_month_file(path: &Path, list: &mut Vec<Entry>) -> Result<()> {
@@ -288,9 +304,7 @@ impl Store {
         let mut files = self.entry_files(pid)?;
         files.reverse(); // newest month first
         for (path, _, _) in files {
-            if read_opt(&path)?.is_some_and(|t| t.contains(eid))
-                && let Some(e) = read_month_file(&path)?.into_iter().find(|e| e.id == eid)
-            {
+            if let Some(e) = find_in_month(&path, eid)?.map(|(_, e, _)| e) {
                 return Ok(e);
             }
         }
@@ -302,13 +316,10 @@ impl Store {
             if Some(path.as_path()) == except {
                 continue;
             }
-            if read_opt(&path)?.is_some_and(|t| t.contains(eid)) {
-                let mut list = read_month_file(&path)?;
-                if let Some(i) = list.iter().position(|e| e.id == eid) {
-                    let e = list.remove(i);
-                    write_month_file(&path, &mut list)?;
-                    return Ok(Some(e));
-                }
+            if let Some((i, e, mut list)) = find_in_month(&path, eid)? {
+                list.remove(i);
+                write_month_file(&path, &mut list)?;
+                return Ok(Some(e));
             }
         }
         Ok(None)
@@ -435,51 +446,6 @@ impl Store {
         }
         write_json(&self.pdir(pid)?.join("milestones.json"), &ms)
     }
-    fn progress_path(&self, pid: &str, year: i32) -> Result<PathBuf> {
-        Ok(self.pdir(pid)?.join("progress").join(format!("{year:04}.csv")))
-    }
-    fn read_progress(&self, pid: &str, year: i32) -> Result<Vec<(NaiveDate, String, f64)>> {
-        let path = self.progress_path(pid, year)?;
-        let Some(text) = read_opt(&path)? else { return Ok(vec![]) };
-        let mut out = Vec::new();
-        for (i, r) in csv::parse(&text).into_iter().enumerate() {
-            if i == 0 && r.first().is_some_and(|c| c == "date") {
-                continue;
-            }
-            if r.len() < 3 {
-                return Err(format_err(&path, format!("第 {} 列欄位不足", i + 1)));
-            }
-            let pct = r[2].trim().parse::<f64>().map_err(|e| format_err(&path, format!("第 {} 列：{e}", i + 1)))?;
-            out.push((parse_date(&path, &r[0])?, r[1].clone(), pct));
-        }
-        Ok(out)
-    }
-    /// Append `date,milestone,pct` rows to `progress/<YYYY>.csv` (one row per milestone per day;
-    /// a second snapshot on the same day replaces the first).
-    pub fn snapshot_progress(&self, pid: &str, date: NaiveDate, values: &[(String, f64)]) -> Result<()> {
-        if values.iter().any(|(_, v)| !v.is_finite()) {
-            return Err(Error::Invalid("百分比必須是有限的數字".into()));
-        }
-        let mut rows = self.read_progress(pid, date.year())?;
-        rows.retain(|r| r.0 != date);
-        let at = rows.iter().rposition(|r| r.0 < date).map(|i| i + 1).unwrap_or(0);
-        rows.splice(at..at, values.iter().map(|(m, v)| (date, m.clone(), *v)));
-        let mut s = String::from("date,milestone,pct\n");
-        for (d, m, v) in &rows {
-            s.push_str(&csv::line(&[&d.format("%Y-%m-%d").to_string(), m, &v.to_string()]));
-            s.push('\n');
-        }
-        write_atomic(&self.progress_path(pid, date.year())?, s.as_bytes())
-    }
-    pub fn progress_history(&self, pid: &str, mid: &str, from: NaiveDate, to: NaiveDate) -> Result<Vec<(NaiveDate, f64)>> {
-        let mut out = Vec::new();
-        for y in from.year()..=to.year() {
-            out.extend(self.read_progress(pid, y)?.into_iter().filter(|(d, m, _)| m == mid && *d >= from && *d <= to).map(|(d, _, v)| (d, v)));
-        }
-        out.sort_by_key(|x| x.0);
-        Ok(out)
-    }
-
     // feed
     fn feed_path(&self, pid: &str, folder: &str, y: i32, m: u32) -> Result<PathBuf> {
         Ok(self.pdir(pid)?.join("feed").join(plain_name("資料夾", folder)?).join(format!("{y:04}-{m:02}.md")))
@@ -525,12 +491,11 @@ impl Store {
 
     // digests
     fn digest_path(&self, pid: &str, period: &DigestPeriod) -> Result<PathBuf> {
-        let (year, name) = match period {
-            DigestPeriod::Day { date } => (date.year(), date.format("%Y-%m-%d").to_string()),
-            DigestPeriod::Week { year, week } => (*year, format!("{year:04}-W{week:02}")),
-            DigestPeriod::Month { year, month } => (*year, format!("{year:04}-{month:02}")),
+        let year = match period {
+            DigestPeriod::Day { date } => date.year(),
+            DigestPeriod::Week { year, .. } | DigestPeriod::Month { year, .. } => *year,
         };
-        Ok(self.pdir(pid)?.join("digests").join(format!("{year:04}")).join(format!("{name}.md")))
+        Ok(self.pdir(pid)?.join("digests").join(format!("{year:04}")).join(format!("{}.md", digest_name(period))))
     }
     pub fn digest(&self, pid: &str, period: &DigestPeriod) -> Result<Option<Digest>> {
         let Some(text) = read_opt(&self.digest_path(pid, period)?)? else { return Ok(None) };
@@ -638,7 +603,7 @@ impl Store {
 }
 
 /// A starter project folder: `starters/<id>/{starter.toml, milestones.json, series.toml,
-/// sources.toml, layouts/<lid>/…}` with synthetic sample entries.
+/// sources.toml, reminders.toml, layouts/<lid>/…}` (see [`crate::starter`]).
 #[derive(Clone, Debug)]
 pub struct Starter {
     pub id: String,

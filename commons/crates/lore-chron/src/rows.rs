@@ -36,17 +36,13 @@ fn num(v: &Value) -> Option<f64> {
     }
 }
 
-fn long_ago() -> NaiveDate {
-    NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or_default()
-}
-
 impl Env for StoreEnv<'_> {
     fn series_sum(&self, sid: &str, since: Option<NaiveDate>) -> Option<f64> {
-        let pts = self.store.points(self.pid, sid, since.unwrap_or_else(long_ago), self.today).ok()?;
+        let pts = self.store.points(self.pid, sid, since.unwrap_or(NaiveDate::MIN), self.today).ok()?;
         Some(pts.iter().filter_map(|p| num(&p.value)).sum())
     }
     fn series_last(&self, sid: &str) -> Option<f64> {
-        let pts = self.store.points(self.pid, sid, long_ago(), self.today).ok()?;
+        let pts = self.store.points(self.pid, sid, NaiveDate::MIN, self.today).ok()?;
         pts.iter().rev().find_map(|p| num(&p.value))
     }
     fn lore(&self) -> &dyn LoreRead {
@@ -60,8 +56,11 @@ impl Env for StoreEnv<'_> {
     }
 }
 
-/// Order of the milestone tree: `order`, then id (nodes on a cycle are appended, never lost).
-pub fn preorder(ms: &[Milestone]) -> Vec<&Milestone> {
+/// The milestone tree: nodes in pre-order (`order`, then id) and, for every node reached from a
+/// root, its children. A node whose parent is missing or itself is a root; nodes on a parent
+/// cycle (and what hangs below them) cannot be reached, are appended at the end and have no
+/// children, so no walk over this tree can loop. This is the one cycle guard.
+pub(crate) fn tree(ms: &[Milestone]) -> (Vec<&Milestone>, BTreeMap<&str, Vec<&Milestone>>) {
     let ids: BTreeSet<&str> = ms.iter().map(|m| m.id.as_str()).collect();
     let mut kids: BTreeMap<Option<&str>, Vec<&Milestone>> = BTreeMap::new();
     for m in ms {
@@ -71,23 +70,24 @@ pub fn preorder(ms: &[Milestone]) -> Vec<&Milestone> {
     for v in kids.values_mut() {
         v.sort_by(|a, b| (a.order, &a.id).cmp(&(b.order, &b.id)));
     }
-    let mut out = Vec::with_capacity(ms.len());
-    let mut seen = BTreeSet::new();
-    fn walk<'a>(at: Option<&'a str>, kids: &BTreeMap<Option<&'a str>, Vec<&'a Milestone>>, out: &mut Vec<&'a Milestone>, seen: &mut BTreeSet<&'a str>) {
-        for m in kids.get(&at).into_iter().flatten() {
-            if seen.insert(m.id.as_str()) {
-                out.push(m);
-                walk(Some(m.id.as_str()), kids, out, seen);
-            }
+    let mut order = Vec::with_capacity(ms.len());
+    let mut children: BTreeMap<&str, Vec<&Milestone>> = BTreeMap::new();
+    let mut stack: Vec<&Milestone> = kids.get(&None).into_iter().flatten().rev().copied().collect();
+    while let Some(m) = stack.pop() {
+        order.push(m);
+        if let Some(k) = kids.get(&Some(m.id.as_str())) {
+            children.insert(m.id.as_str(), k.clone());
+            stack.extend(k.iter().rev().copied());
         }
     }
-    walk(None, &kids, &mut out, &mut seen);
-    for m in ms {
-        if !seen.contains(m.id.as_str()) {
-            out.push(m);
-        }
-    }
-    out
+    let seen: BTreeSet<&str> = order.iter().map(|m| m.id.as_str()).collect();
+    order.extend(ms.iter().filter(|m| !seen.contains(m.id.as_str())));
+    (order, children)
+}
+
+/// Order of the milestone tree: `order`, then id (nodes on a cycle are appended, never lost).
+pub fn preorder(ms: &[Milestone]) -> Vec<&Milestone> {
+    tree(ms).0
 }
 
 /// Every milestone of a project as pre-order rows (order, then id; nodes on a cycle still listed).

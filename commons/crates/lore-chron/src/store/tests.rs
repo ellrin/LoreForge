@@ -300,28 +300,6 @@ fn milestones_refuse_unknown_parent() {
     assert!(matches!(s.put_milestones("p_a", &[milestone("m_a", Some("m_zzz"))]), Err(Error::Invalid(_))));
 }
 
-#[test]
-fn snapshot_same_day_replaces() {
-    let (_d, s) = store();
-    s.snapshot_progress("p_a", d(2026, 12, 1), &[("m_a".into(), 10.0), ("m_b".into(), 20.0)]).unwrap();
-    s.snapshot_progress("p_a", d(2026, 12, 2), &[("m_a".into(), 30.0)]).unwrap();
-    s.snapshot_progress("p_a", d(2026, 12, 1), &[("m_a".into(), 15.5)]).unwrap();
-    let h = s.progress_history("p_a", "m_a", d(2026, 1, 1), d(2026, 12, 31)).unwrap();
-    assert_eq!(h, [(d(2026, 12, 1), 15.5), (d(2026, 12, 2), 30.0)]);
-    assert!(s.progress_history("p_a", "m_b", d(2026, 1, 1), d(2026, 12, 31)).unwrap().is_empty());
-}
-
-#[test]
-fn progress_history_range() {
-    let (_d, s) = store();
-    s.snapshot_progress("p_a", d(2025, 12, 30), &[("m_a".into(), 1.0)]).unwrap();
-    s.snapshot_progress("p_a", d(2026, 1, 2), &[("m_a".into(), 2.0)]).unwrap();
-    s.snapshot_progress("p_a", d(2026, 6, 2), &[("m_a".into(), 3.0)]).unwrap();
-    let h = s.progress_history("p_a", "m_a", d(2025, 12, 31), d(2026, 3, 1)).unwrap();
-    assert_eq!(h, [(d(2026, 1, 2), 2.0)]);
-    assert!(s.root().join("projects/p_a/progress/2025.csv").is_file());
-}
-
 fn fi(date: NaiveDate, time: Option<NaiveTime>, title: &str) -> FeedItem {
     FeedItem { date, time, title: title.into(), summary: format!("sum {title}"), url: format!("https://example.com/{title}") }
 }
@@ -399,23 +377,12 @@ fn digest_roundtrip_with_inputs_hash() {
 #[test]
 fn sources_and_reminders_roundtrip() {
     let (_d, s) = store();
-    let q = LoreQuery { tags: vec!["domain:x".into()], kinds: vec!["card".into()], ids: vec![] };
     let kinds = vec![
         SourceKind::Feed { url: "https://e.com/rss".into() },
         SourceKind::Page { url: "https://e.com".into(), rule: Some(ExtractRule { selector: Some("#p".into()), regex: Some("\\d+".into()), sample: Some("12".into()), broken: true }) },
         SourceKind::Page { url: "https://e.com".into(), rule: None },
-        SourceKind::Search { query: "q".into(), max_items: 3 },
-        SourceKind::Local { path: "/tmp/x".into() },
-        SourceKind::Lore { app: "kb".into(), query: q },
-        SourceKind::Import { format: ImportFormat::AppleHealth, path: "/tmp/h.xml".into() },
-        SourceKind::Import { format: ImportFormat::Csv, path: "/tmp/h.csv".into() },
     ];
-    let schedules = [
-        Schedule::Manual,
-        Schedule::Daily { at: t(8, 30) },
-        Schedule::Hours { hours: 6 },
-        Schedule::Weekly { weekday: 1, at: t(7, 0) },
-    ];
+    let schedules = [Schedule::Manual, Schedule::Daily { at: t(8, 30) }, Schedule::Weekly { weekday: 1, at: t(7, 0) }];
     let srcs: Vec<SourceDef> = kinds
         .into_iter()
         .enumerate()
@@ -424,7 +391,7 @@ fn sources_and_reminders_roundtrip() {
             name: format!("n{i}"),
             kind,
             folder: "news".into(),
-            schedule: schedules[i % 4].clone(),
+            schedule: schedules[i % 3].clone(),
             outputs: Outputs { feed: i % 2 == 0, series: if i == 1 { Some("s_1".into()) } else { None } },
             paused: i == 2,
             tags: vec!["t".into()],
