@@ -1,7 +1,7 @@
 //! Starter acceptance: for every starter of `private-example/LoreChron/starters/` that has a
 //! week fixture `tests/fixtures/week-<id>.json`, create a project through the route, apply the
 //! week (anchors, entries with values, checklist ticks), then check progress and the timeline.
-//! A starter without a fixture is skipped; with no fixtures at all the test passes.
+//! Every starter must have a fixture: a starter is an example the author wants to run.
 //!
 //! Fixture: `{"anchors": {"<name>": "+<days>"}, "entries": [{"day": -6..0, "text", "values":
 //! {"<starter series id>": number | ["names"]}, "milestone"?: "<starter milestone id>"}],
@@ -88,13 +88,14 @@ async fn run_starter(id: &str, fixture: &Value) {
 
 #[tokio::test]
 async fn starters_acceptance() {
+    // every starter is an example the author wants to run: each must have a week fixture
     let mut ran = 0;
     for e in std::fs::read_dir(example_starters()).into_iter().flatten().flatten() {
         let id = e.file_name().to_string_lossy().to_string();
-        let Ok(text) = std::fs::read_to_string(fixtures_dir().join(format!("week-{id}.json"))) else { continue };
+        let text = std::fs::read_to_string(fixtures_dir().join(format!("week-{id}.json"))).unwrap_or_else(|_| panic!("starter {id} has no tests/fixtures/week-{id}.json"));
         let fixture: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("week-{id}.json: {e}"));
         run_starter(&id, &fixture).await;
         ran += 1;
     }
-    eprintln!("starters_acceptance: {ran} starter(s) with a fixture");
+    assert!(ran >= 5, "only {ran} starters ran");
 }
