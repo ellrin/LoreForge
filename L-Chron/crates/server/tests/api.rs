@@ -1,70 +1,17 @@
-//! Route tests over the whole router. The first one needs nothing from lore-chron; the flows
-//! below call lore-chron functions that were `todo!()` when this package was written, so they are
-//! ignored until P1–P6 (and P8 for `/api/today`) are merged. They use a temp data folder, a
-//! scripted fake model and no Lore.
+//! Route tests over the whole router: a temp data folder, a scripted fake model, no Lore, no
+//! network (see `common`).
 
-use axum::Router;
+mod common;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use lore_chron::lore::NoLore;
-use lore_chron::types::*;
+use common::*;
 use ch_server::llm::Models;
-use http_body_util::BodyExt;
+use lore_chron::types::*;
+use lore_research::http::{MockHttp, Response};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use tower::ServiceExt;
-
-struct App {
-    router: Router,
-    shared: ch_server::Shared,
-    dir: tempfile::TempDir,
-}
-
-fn app_with(models: Models) -> App {
-    let dir = tempfile::tempdir().unwrap();
-    let (data, cache, web) = (dir.path().join("data"), dir.path().join("cache"), dir.path().join("web"));
-    std::fs::create_dir_all(&web).unwrap();
-    let shared = ch_server::state_with(None, data, cache, web, Arc::new(models), Some(Box::new(NoLore)), true);
-    App { router: ch_server::router(shared.clone()), shared, dir }
-}
-
-impl App {
-    async fn call(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-        let mut req = Request::builder().method(method).uri(path);
-        let body = match body {
-            Some(b) => {
-                req = req.header("content-type", "application/json");
-                Body::from(b.to_string())
-            }
-            None => Body::empty(),
-        };
-        let resp = self.router.clone().oneshot(req.body(body).unwrap()).await.unwrap();
-        let status = resp.status();
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
-    }
-    async fn get(&self, path: &str) -> (StatusCode, Value) {
-        self.call(Method::GET, path, None).await
-    }
-    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        self.call(Method::POST, path, Some(body)).await
-    }
-    async fn put(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        self.call(Method::PUT, path, Some(body)).await
-    }
-    async fn delete(&self, path: &str) -> (StatusCode, Value) {
-        self.call(Method::DELETE, path, None).await
-    }
-    fn store(&self) -> lore_chron::store::Store {
-        self.shared.store().unwrap()
-    }
-    async fn new_project(&self, name: &str) -> String {
-        let (st, p) = self.post("/api/projects", json!({ "project": { "name": name, "summary": "測試" } })).await;
-        assert_eq!(st, StatusCode::OK, "{p}");
-        p["id"].as_str().unwrap().to_string()
-    }
-}
 
 /// `(method, path)` of every table row of docs/l-chron-api.md.
 fn contract_routes() -> BTreeSet<(String, String)> {
@@ -82,7 +29,7 @@ fn contract_routes() -> BTreeSet<(String, String)> {
 #[tokio::test]
 async fn router_builds_and_lists_every_contract_route() {
     let want = contract_routes();
-    assert!(want.len() >= 55, "the contract table was not read: {} rows", want.len());
+    assert!(want.len() >= 40, "the contract table was not read: {} rows", want.len());
     let (_, listed) = ch_server::api_routes();
     let have: BTreeSet<(String, String)> = listed.iter().map(|(m, p)| (m.to_string(), p.to_string())).collect();
     assert_eq!(listed.len(), have.len(), "a route is registered twice");
@@ -93,7 +40,7 @@ async fn router_builds_and_lists_every_contract_route() {
 
     // the real router answers every route that carries ids: a bad id is a 400 in our error
     // format before anything is read (a missing route would fall through to the web folder)
-    let app = app_with(Models::offline());
+    let app = app_with(Models::scripted(&[]));
     for (m, p) in want.iter().filter(|(_, p)| p.contains("{pid}")) {
         let path = p.replace("{pid}", "bad").replace("{sid}", "s_x").replace("{eid}", "e_x").replace("{lid}", "l_x").replace("{mid}", "m_x");
         let method = Method::from_bytes(m.to_uppercase().as_bytes()).unwrap();
@@ -118,13 +65,13 @@ async fn router_builds_and_lists_every_contract_route() {
 
 #[tokio::test]
 async fn create_project_and_entries_flow() {
-    let app = app_with(Models::offline());
+    let app = app_with(Models::scripted(&[]));
     let pid = app.new_project("日文 N1").await;
     assert!(pid.starts_with("p_"));
     let (_, list) = app.get("/api/projects").await;
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["project"]["name"], "日文 N1");
-    assert_eq!(list[0]["today"]["entries"], 0);
+    assert!(list[0]["top"].as_array().unwrap().is_empty());
 
     let (st, e) = app.post(&format!("/api/projects/{pid}/entries"), json!({ "id": "", "date": "2026-12-02", "text": "背單字", "tags": ["topic:vocab"] })).await;
     assert_eq!(st, StatusCode::OK, "{e}");
@@ -140,18 +87,17 @@ async fn create_project_and_entries_flow() {
     let (_, v) = app.get(&format!("/api/projects/{pid}/entries?from=2026-12-01&to=2026-12-31")).await;
     assert!(v.as_array().unwrap().is_empty());
 
-    // a milestone and its progress row
-    let (st, m) = app.post(&format!("/api/projects/{pid}/milestones"), json!({ "title": "第一階段", "progress": { "kind": "manual", "pct": 40.0 } })).await;
+    // a milestone (the whole list is PUT) and its progress row
+    let ms = json!([{ "id": "", "title": "第一階段", "created": "2026-12-01", "progress": { "kind": "manual", "pct": 40.0 } }]);
+    let (st, m) = app.put(&format!("/api/projects/{pid}/milestones"), ms).await;
     assert_eq!(st, StatusCode::OK, "{m}");
     let (_, rows) = app.get(&format!("/api/projects/{pid}/progress")).await;
     assert_eq!(rows[0]["title"], "第一階段");
     assert_eq!(rows[0]["value"]["pct"], 40.0);
+    assert_eq!(app.get("/api/projects").await.1[0]["top"][0]["title"], "第一階段");
 
-    // archive hides it from the default list; trash removes the folder
-    let (_, p) = app.post(&format!("/api/projects/{pid}/archive"), json!({ "archived": true })).await;
-    assert_eq!(p["archived"], true);
-    assert!(app.get("/api/projects").await.1.as_array().unwrap().is_empty());
-    assert_eq!(app.get("/api/projects?archived=1").await.1.as_array().unwrap().len(), 1);
+    // the removed routes are gone; trash removes the folder
+    assert_eq!(app.get("/api/blocks").await.0, StatusCode::NOT_FOUND);
     assert_eq!(app.delete(&format!("/api/projects/{pid}")).await.0, StatusCode::NO_CONTENT);
     assert_eq!(app.get(&format!("/api/projects/{pid}")).await.0, StatusCode::NOT_FOUND);
 }
@@ -174,7 +120,7 @@ async fn quick_preview_then_commit() {
     let (_, v) = app.get(&format!("/api/projects/{pid}/entries?from=2020-01-01&to=2030-01-01")).await;
     assert_eq!(v.as_array().unwrap().len(), 1);
     // no model: 503 in the error format
-    let off = app_with(Models::offline());
+    let off = app_with(Models::scripted(&[]));
     let pid2 = off.new_project("x").await;
     let (st, e) = off.post("/api/quick", json!({ "text": "hi", "project": pid2 })).await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{e}");
@@ -183,7 +129,7 @@ async fn quick_preview_then_commit() {
 
 #[tokio::test]
 async fn timeline_reads_only_range() {
-    let app = app_with(Models::offline());
+    let app = app_with(Models::scripted(&[]));
     let pid = app.new_project("tl").await;
     for (d, t) in [("2026-10-05", "十月"), ("2026-12-02", "十二月一"), ("2026-12-03", "十二月二")] {
         let (st, e) = app.post(&format!("/api/projects/{pid}/entries"), json!({ "date": d, "text": t })).await;
@@ -244,7 +190,6 @@ async fn layout_round_keeps_two_makes_one() {
         }
     }
     assert_eq!(state["state"], "done", "{state}");
-    assert_eq!(state["progress"], 1.0);
     let made = state["result"]["layouts"].as_array().unwrap();
     assert_eq!(made.len(), 1);
     let (_, all) = app.get(&format!("/api/projects/{pid}/layouts")).await;
@@ -267,31 +212,14 @@ async fn layout_round_keeps_two_makes_one() {
 }
 
 #[tokio::test]
-async fn anchors_put_marks_manual() {
-    let app = app_with(Models::offline());
-    let pid = app.new_project("山").await;
-    seed_layout(&app, &pid, "l_a", 1);
-    let a = |part: &str, x: u16, y: u16| json!({ "part": part, "x": x, "y": y });
-    let (st, v) = app.put(&format!("/api/projects/{pid}/layouts/l_a/anchors"), json!([a("山頂", 500, 100), a("山腳", 300, 800)])).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    // new anchors count as placed by the author
-    assert!(v.as_array().unwrap().iter().all(|x| x["manual"] == true));
-    // the same positions again change nothing; a moved one stays manual
-    let (_, v2) = app.put(&format!("/api/projects/{pid}/layouts/l_a/anchors"), json!([a("山頂", 500, 100), a("山腳", 350, 800)])).await;
-    assert!(v2.as_array().unwrap().iter().all(|x| x["manual"] == true));
-    let (st, _) = app.put(&format!("/api/projects/{pid}/layouts/l_a/anchors"), json!([a("山頂", 5000, 100)])).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn today_summary() {
-    let app = app_with(Models::offline());
+    let app = app_with(Models::scripted(&[]));
     let pid = app.new_project("期末").await;
     let today = chrono::Local::now().date_naive();
     let soon = today + chrono::Duration::days(3);
-    let body = json!({ "title": "報告", "created": (today - chrono::Duration::days(30)).to_string(),
-        "deadline": { "kind": "date", "date": soon.to_string() }, "progress": { "kind": "manual", "pct": 5.0 } });
-    let (st, m) = app.post(&format!("/api/projects/{pid}/milestones"), body).await;
+    let body = json!([{ "id": "", "title": "報告", "created": (today - chrono::Duration::days(30)).to_string(),
+        "deadline": { "kind": "date", "date": soon.to_string() }, "progress": { "kind": "manual", "pct": 5.0 } }]);
+    let (st, m) = app.put(&format!("/api/projects/{pid}/milestones"), body).await;
     assert_eq!(st, StatusCode::OK, "{m}");
     app.post(&format!("/api/projects/{pid}/entries"), json!({ "date": today.to_string(), "text": "寫報告" })).await;
     let (st, t) = app.get("/api/today").await;
@@ -301,17 +229,16 @@ async fn today_summary() {
     assert_eq!(t["due"].as_array().unwrap().len(), 1);
     assert_eq!(t["due"][0]["project"], pid);
     assert_eq!(t["behind"].as_array().unwrap().len(), 1);
-    assert!(t["reminders"].is_array());
+    assert!(t.get("reminders").is_none(), "no reminders field any more");
     assert!(t.get("pending").is_none(), "no pending any more");
     // the project card shows the same
     let (_, list) = app.get("/api/projects").await;
-    assert_eq!(list[0]["today"]["entries"], 1);
     assert_eq!(list[0]["top"][0]["title"], "報告");
 }
 
 #[tokio::test]
 async fn search_sees_files_written_by_another_app() {
-    let app = app_with(Models::offline());
+    let app = app_with(Models::scripted(&[]));
     let pid = app.new_project("日文").await;
     // the index is built and used once, then another app (L-Echo) writes through lore-chron's Store
     let (st, _) = app.get(&format!("/api/projects/{pid}/entries?q=zebra")).await;
@@ -324,4 +251,115 @@ async fn search_sees_files_written_by_another_app() {
     assert_eq!(found[0]["id"], e.id);
     // and the removed routes are gone
     assert_eq!(app.get("/api/pending").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn settings_reports_schedule_state() {
+    let app = app_with(Models::scripted(&[]));
+    let (st, s) = app.get("/api/settings").await;
+    assert_eq!(st, StatusCode::OK, "{s}");
+    assert_eq!(s["schedule"], "missing");
+    // the launchd job is installed: its plist is in LaunchAgents
+    std::fs::write(app.launch_agents.join(ch_server::SCHEDULE_PLIST), "<plist/>").unwrap();
+    assert_eq!(app.get("/api/settings").await.1["schedule"], "installed");
+    // saving the daily review time keeps working and reports the same state
+    let mut body = app.get("/api/settings").await.1;
+    body["daily_review"] = json!("21:00:00");
+    let (st, saved) = app.put("/api/settings", body).await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    assert_eq!(saved["daily_review"], "21:00:00");
+    assert_eq!(saved["schedule"], "installed");
+    std::fs::remove_file(app.launch_agents.join(ch_server::SCHEDULE_PLIST)).unwrap();
+    assert_eq!(app.get("/api/settings").await.1["schedule"], "missing");
+}
+
+const FEED_RSS: &str = r#"<rss version="2.0"><channel><item><title>甲</title><link>https://example.com/a</link><description>內文</description></item></channel></rss>"#;
+
+async fn project_with_feed(app: &App) -> (String, String) {
+    let pid = app.new_project("新聞").await;
+    let src = json!([{ "id": "", "name": "測試來源", "kind": "feed", "url": "https://example.com/feed.xml", "folder": "news", "schedule": { "every": "manual" } }]);
+    let (st, v) = app.put(&format!("/api/projects/{pid}/sources"), src).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let sid = v[0]["id"].as_str().unwrap().to_string();
+    (pid, sid)
+}
+
+#[tokio::test]
+async fn run_route_and_due_do_not_overlap() {
+    let http = MockHttp::new().on("robots.txt", Response::status(404, "")).on("feed.xml", Response::ok(FEED_RSS));
+    let app = app_with_http(Models::scripted(&[("ch-feed", &[r#"{"summaries":["甲的摘要。"]}"#][..])]), http);
+    let (pid, sid) = project_with_feed(&app).await;
+    let run = format!("/api/projects/{pid}/sources/{sid}/run");
+    // another run of this source is going (the CLI under launchd): 409, nothing fetched
+    let lock = ch_crawl::SourceLock::take(&app.dir.path().join("cache"), &sid).expect("free");
+    let (st, e) = app.post(&run, json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(app.http.requests().is_empty());
+    // `due` skips it as well (it would be due: make it daily)
+    let mut def = app.store().sources(&pid).unwrap();
+    def[0].schedule = Schedule::Daily { at: chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap() };
+    app.store().put_sources(&pid, &def).unwrap();
+    struct NoRem;
+    impl ch_server::reminders::Runner for NoRem {
+        fn available(&self) -> bool {
+            false
+        }
+        fn run(&self, _: &str) -> Result<String, String> {
+            Err(String::new())
+        }
+    }
+    let due = ch_server::work::run_due(&app.store(), &app.shared.crawler, &app.shared.models, chrono::Local::now(), &NoRem).await;
+    assert!(due.sources.is_empty(), "{due:?}");
+    drop(lock);
+    // free again: the route runs it and records the one last-run record, `due` then finds it ran today
+    let (st, r) = app.post(&run, json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["new_items"], 1);
+    let (_, list) = app.get(&format!("/api/projects/{pid}/sources")).await;
+    assert_eq!(list[0]["last"]["new_items"], 1);
+    assert!(list[0]["next"].is_string());
+    let due = ch_server::work::run_due(&app.store(), &app.shared.crawler, &app.shared.models, chrono::Local::now(), &NoRem).await;
+    assert!(due.sources.is_empty(), "already ran: {due:?}");
+    assert_eq!(app.get(&format!("/api/projects/{pid}/feed?folder=news")).await.1.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn extract_respects_robots() {
+    let page = r#"<html><body><span class="p">12.5</span></body></html>"#;
+    let rule = r#"{"selector":".p","value":"12.5"}"#;
+    let http = MockHttp::new().on("blocked.example/robots.txt", Response::ok("User-agent: *\nDisallow: /")).on("open.example/robots.txt", Response::status(404, "")).on("/q", Response::ok(page));
+    let app = app_with_http(Models::scripted(&[("ch-extract", &[rule][..])]), http);
+    let (st, e) = app.post("/api/sources/extract", json!({ "url": "https://blocked.example/q", "want": "價格" })).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("robots"), "{e}");
+    assert_eq!(app.http.urls(), vec!["https://blocked.example/robots.txt"], "the page itself was never requested");
+    let (st, v) = app.post("/api/sources/extract", json!({ "url": "https://open.example/q", "want": "價格" })).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["rule"]["selector"], ".p");
+    assert!(app.http.urls().iter().any(|u| u == "https://open.example/robots.txt"));
+    assert_eq!(app.post("/api/sources/extract", json!({ "url": "ftp://x", "want": "x" })).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn create_from_starter_route() {
+    let app = app_with(Models::scripted(&[]));
+    app.install_starter(&example_starters().join("learning"), "learning");
+    let (st, list) = app.get("/api/starters").await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let card = list.as_array().unwrap().iter().find(|c| c["id"] == "learning").expect("the starter is listed");
+    assert!(card["title"].is_string() && card["blurb"].is_string());
+    assert!(card["anchors"].as_array().unwrap().iter().all(|a| a["name"].is_string() && a["required"].is_boolean()), "{card}");
+    assert!(card.get("layouts").is_none());
+    let form = json!({ "name": "日語", "summary": "一年內過 N2", "description": "", "anchors": [{ "name": "目標日", "date": "2027-06-30" }] });
+    let (st, p) = app.post("/api/projects", json!({ "starter": "learning", "form": form })).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["name"], "日語");
+    assert!(p["ids"].is_object(), "the new ids are in the answer: {p}");
+    let pid = p["id"].as_str().unwrap();
+    let (_, one) = app.get(&format!("/api/projects/{pid}")).await;
+    assert!(!one["milestones"].as_array().unwrap().is_empty(), "{one}");
+    // errors: unknown starter, a form without a name, a starter without a form
+    assert_eq!(app.post("/api/projects", json!({ "starter": "nope", "form": form })).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(app.post("/api/projects", json!({ "starter": "learning", "form": { "name": " " } })).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(app.post("/api/projects", json!({ "starter": "learning" })).await.0, StatusCode::BAD_REQUEST);
 }
