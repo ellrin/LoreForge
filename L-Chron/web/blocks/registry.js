@@ -1,4 +1,4 @@
-// Block registry: one file per block kind (the list in ch-core layout::BLOCKS). A block is
+// Block registry: one file per block kind (the list in lore-chron layout::BLOCKS). A block is
 //   ChronBlocks.add(kind, { title?, render(el, params, ctx) })
 // ctx = { pid, project, progress (rows), open(view, q), api: ChronApi }. Blocks read data only
 // through ctx.api and never touch another block.

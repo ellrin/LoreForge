@@ -27,7 +27,7 @@ pub mod robots;
 use html::{Tok, Tree};
 use robots::Robots;
 
-/// Where results go (the server / CLI write them with ch-core's Store).
+/// Where results go (the server / CLI write them with lore-chron's Store).
 pub trait Sinks: Send + Sync {
     fn feed(&self, folder: &str, items: &[FeedItem]) -> lore_chron::Result<()>;
     fn point(&self, series: &str, p: &Point) -> lore_chron::Result<()>;
