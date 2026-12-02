@@ -1,6 +1,7 @@
 //! The one trait every engine implements.
 
 use crate::error::LlmError;
+use crate::image::{ImageRequest, ImageResult};
 use crate::types::{Capabilities, LlmRequest, LlmResponse, StreamEvent};
 use async_trait::async_trait;
 
@@ -27,6 +28,12 @@ pub trait LlmProvider: Send + Sync {
         }
         on(StreamEvent::Text { text: r.text.clone() });
         Ok(r)
+    }
+
+    /// Draw a picture (`lore_llm::image`). Only the Antigravity engine does; every other
+    /// engine refuses.
+    async fn generate_image(&self, _req: &ImageRequest) -> Result<ImageResult, LlmError> {
+        Err(LlmError::Unsupported(self.id(), "產生圖片".into()))
     }
 
     /// Just the reply text.
@@ -59,5 +66,8 @@ impl<T: LlmProvider + ?Sized> LlmProvider for std::sync::Arc<T> {
     }
     async fn stream(&self, req: &LlmRequest, on: OnEvent<'_>) -> Result<LlmResponse, LlmError> {
         (**self).stream(req, on).await
+    }
+    async fn generate_image(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
+        (**self).generate_image(req).await
     }
 }

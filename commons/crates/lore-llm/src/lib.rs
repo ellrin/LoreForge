@@ -6,7 +6,9 @@
 //!   [`ClaudeCode`] (the user's subscription through the Claude Code CLI),
 //!   [`OpenAiCompat`] / [`LlamaServer`] (llama-server and other
 //!   OpenAI-compatible servers), [`MockProvider`].
-//! - [`agy`]: Google models through the Antigravity CLI, for tasks with `agy = true` only (語句潤飾).
+//! - [`agy`]: Google models through the Antigravity CLI, for tasks with `agy = true` only (語句潤飾;
+//!   `agy:selected` = the model chosen in 模型 settings; with `needs.vision` it reads images; with
+//!   `image = true` it draws, see [`image`]).
 //! - [`catalog`]: the shared model catalog; [`local`]: the shared
 //!   `LOCAL_LLM_HOME` folder and llama-server's arguments.
 //! - [`shared_runtime`]: one llama-server per machine shared by every app in-process
@@ -30,6 +32,7 @@ pub mod claude_api;
 pub mod claude_code;
 pub mod claude_models;
 pub mod error;
+pub mod image;
 pub mod json;
 pub mod local;
 pub mod mock;
