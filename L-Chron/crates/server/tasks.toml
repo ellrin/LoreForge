@@ -34,10 +34,8 @@ max_tokens = 8000
 # The hero picture (docs/l-chron.md §8.2): only the Google model draws (lore_llm::image).
 [task.ch-image]
 label = "L-Chron 主視覺"
-agy = true
 image = true
 class = "create"
-needs = { image = true }
 default = "agy:selected"
 
 # Boxes of the parts on the picture: vision. Gemini is trained for 0–1000 boxes.
