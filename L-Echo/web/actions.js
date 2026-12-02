@@ -504,10 +504,10 @@
     line.focus();
   }
 
-  // ── 記到 Chron / 加里程碑 (server: chronctx.rs): L-Chron parses the sentence (`/api/quick`) and shows
-  // what it would write; nothing is saved before 存下 (the button, or him saying 好／對). L-Chron closed:
-  // the server only writes its inbox and says so. ──
-  const CH = { open: null, nudge: null, seen: "" };
+  // ── 記到 Chron / 加里程碑 (server: chronctx.rs): L-Echo's own model parses the sentence (task le-chron-quick) and
+  // shows what it would write; nothing is saved before 存下 (the button, or him saying 好／對), which writes
+  // L-Chron's files directly (L-Chron need not run). No model → the sentence goes back into the input. ──
+  const CH = { open: null };
   const YES = /^(好|好的|對|對的|可以|確定|存|存下|ok|okay|yes|yeah)[。.!！\s]*$/i;
 
   function chronInput(kind, text = "") {
@@ -522,11 +522,11 @@
     line.focus();
   }
 
-  /** The sentence to L-Chron → its preview card, or the inbox note when it is closed. */
+  /** The sentence → the preview card. When no model answers, the sentence goes back into the input. */
   async function chronQuick(kind, text, project) {
     const pk = kind === "milestone" ? "milestone" : "chron";
     const title = kind === "milestone" ? "加里程碑" : "記到 Chron";
-    open(pk, head(title), el("div", { class: "act-wait" }, "L-Chron 整理中…"), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消")));
+    open(pk, head(title), el("div", { class: "act-wait" }, "整理中…"), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消")));
     paint();
     A.ctrl = new AbortController();
     const ctrl = A.ctrl;
@@ -534,10 +534,12 @@
       const run = () => post("/api/chron/quick", { text, kind, project }, ctrl.signal);
       const d = window.LoreEcho?.whileState ? await window.LoreEcho.whileState("noting", run) : await run();
       if (ctrl.signal.aborted) return;
-      if (d.via === "inbox") { close(); window.LoreEcho?.say?.(d.message); LoreShell.toast(d.message); return; }
       chronPreview(kind, d);
     } catch (e) {
       if (e.name === "AbortError" || ctrl.signal.aborted) return;
+      // nothing was recorded: keep his sentence where he typed it
+      const box = document.getElementById("text");
+      if (box && !box.value.trim()) { box.value = text; box.dispatchEvent(new Event("input")); }
       open(pk, head(title), el("div", { class: "act-err" }, e.message), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), el("button", { type: "button", class: "btn", onclick: () => chronQuick(kind, text, project) }, "再試一次")));
       paint();
     }
@@ -608,6 +610,7 @@
         if (CH.open === confirm) CH.open = null;
         close();
         window.LoreEcho?.say?.(r.message);
+        window.LoreEchoBell?.refresh();
         LoreShell.toast(r.message, { action: { label: "打開", run: () => fetch("/api/links/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: r.link }) }).catch(() => {}) } });
       } catch (e) { LoreShell.toast(e.message, { err: true }); confirm.disabled = false; }
     });
@@ -616,26 +619,11 @@
     paint();
   }
 
-  /** The sentence he just said, before it becomes a chat turn: 好／對 on a preview, the answer to a
-   *  nudge from L-Chron, or 「記到 Chron」／「加里程碑」. True = handled here. */
+  /** The sentence he just said, before it becomes a chat turn: 好／對 on a preview, or 「記到 Chron」／「加里程碑」. True = handled here. */
   async function takeChron(text) {
     const t = text.trim();
     if (CH.open && A.panel && CH.open.isConnected) {
       if (YES.test(t)) { window.LoreEcho?.echoUser?.(t); CH.open.click(); return true; }
-      return false;
-    }
-    if (CH.nudge) {
-      const n = CH.nudge;
-      CH.nudge = null;
-      try {
-        const r = await post("/api/lore/nudge/answer", { text: t });
-        if (r.handled && n.app === "ch") {
-          window.LoreEcho?.echoUser?.(t);
-          if (r.via === "inbox") { window.LoreEcho?.say?.(r.message); LoreShell.toast(r.message); }
-          else chronPreview("log", r);
-          return true;
-        }
-      } catch (e) { LoreShell.toast(e.message, { err: true }); return true; }
       return false;
     }
     if (!/chron|里程碑|記到|記進/i.test(t)) return false;
@@ -647,24 +635,6 @@
       return true;
     } catch { return false; }
   }
-
-  // L-Chron's question (POST /api/lore/nudge): shown in the line (and spoken when 朗讀回覆 is on); his next
-  // sentence answers it (takeChron). Polled: a few seconds late is fine.
-  async function pollNudge() {
-    try {
-      const r = await fetch("/api/lore/nudge");
-      const { nudge } = await r.json();
-      if (!nudge) { CH.nudge = null; return; }
-      if (nudge.id === CH.seen) return;
-      CH.seen = nudge.id;
-      CH.nudge = nudge;
-      window.LoreEcho?.show?.();
-      window.LoreEcho?.say?.(nudge.text);
-      if (window.LoreVoice?.wantsSpeech?.()) fetch("/api/voice/speak", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: nudge.text }) }).catch(() => {});
-    } catch { /* the server is busy: next time */ }
-  }
-  setInterval(pollNudge, 10000);
-  setTimeout(pollNudge, 1500);
 
   const TOOLS = { note: () => note(), doc: () => doc(), cards: () => cards(), idea, fix: () => fix(), chron: () => chronInput("log"), milestone: () => chronInput("milestone") };
 
@@ -681,8 +651,6 @@
     },
     close,
     takeChron,
-    /** L-Chron's pending question (a nudge), if any. */
-    nudge: () => CH.nudge,
     /** 「這張卡寫錯了」 in the chat (kbcards.js): the cards it may mean, [{id, title}]. */
     fix: (cards) => fix(cards),
     isOpen: () => !!A.panel,

@@ -89,6 +89,7 @@ function mountShell() {
   const collapse = h("button", { type: "button", class: "ico", id: "actCollapse", "aria-label": "收起 Esc", title: "收起成泡泡（對話會清掉）" }, h("span", { "data-icon": "chevron" }));
   collapse.addEventListener("click", () => show(false));
   S.shell.el.prepend(collapse);
+  window.LoreEchoBell?.mount(S.shell.el);
   // which model answers: 自動 (the next reply's, then the one that answered) or the model he picked in
   // the chip's menu. The chat and the rewrite of a selection each remember their own (settings.toml
   // [models]); while a rewrite is shown the chip is the rewrite's. Google is a model like the others.
@@ -183,7 +184,7 @@ async function whileState(state, work) {
 }
 // voice.js (the mic, 朗讀回覆, the theme song) reads and drives the page through these
 window.LoreEcho = { setState, whileState, messages: () => S.msgs.slice(), state: () => S.state, busy: () => !!S.busy, send: () => send(), character: () => S.char, reloadCharacters: () => refreshChars(),
-  /** A line of Echo's own (a nudge, a confirmation): in the box, not a model turn. */
+  /** A line of Echo's own (a confirmation): in the box, not a model turn. */
   say: (text) => { if (S.line) addHist("assistant", S.line); S.line = text; setLine(text); },
   /** What he said to a function (not a chat turn): shown in the history. */
   echoUser: (text) => { if (S.line) { addHist("assistant", S.line); S.line = null; } addHist("user", text); },
@@ -402,7 +403,7 @@ async function send(engine) {
   window.LoreVoice?.beforeSend();
   // 搜尋檔案: the sentence describes a file for another app (find.js), never a chat turn
   if (!engine && window.LoreEchoFind?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
-  // 記到 Chron / 加里程碑 / 好 on its preview / the answer to L-Chron's question (actions.js): never a chat turn
+  // 記到 Chron / 加里程碑 / 好 on its preview (actions.js): never a chat turn
   if (!engine && $("text").value.trim() && await window.LoreEchoActions?.takeChron($("text").value.trim())) { $("text").value = ""; grow(); return; }
   // 收句子: the sentence goes to L-Brain's inbox (collect.js), never a chat turn
   if (!engine && window.LoreEchoCollect?.take($("text").value.trim())) { $("text").value = ""; grow(); return; }
