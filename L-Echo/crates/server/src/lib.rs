@@ -26,7 +26,7 @@
 //! | POST/GET | /api/selection, /api/selection/{end,apply,polish…,lore/card} | text selected in another app: kept in memory, results sent back, the app's 語句潤飾 and 加入知識庫 proxied ([`selection`], `lore_shell::selection`) |
 //! | POST/GET | /api/page, /api/page/{end,edit,edit/{id}/{revise,apply,undo,image/{which}}} | one or two pages of a deck from another app: kept in memory, the app's page-edit routes proxied ([`page`], `lore_shell::pageedit`) |
 //! | POST/GET | /api/focus, /api/focus/{events,act} | the Lore app in front and its functions ([`focus`], `lore_shell::focus`); a chat turn with `app` talks from that app's brief and hands the finished turn back |
-//! | POST/GET | /api/chron/{intent,quick,commit,today}, /api/lore/nudge{,/answer} | 記到 Chron / 加里程碑 through L-Chron's `/api/quick` (or its inbox file while it is closed), today's numbers, the nudge L-Chron pushes ([`chronctx`]) |
+//! | POST/GET | /api/chron/{intent,quick,commit,today} | 記到 Chron / 加里程碑 written straight into L-Chron's files through lore-chron (no L-Chron needed, no inbox), the bell and today's numbers ([`chronctx`]) |
 //! | … | /api/voice… | listening and speaking ([`voice`]) |
 //! | GET/POST | /api/permissions, /request, /open | microphone, speech, Personal Voice (lore-shell; asked at the desktop app's first launch) |
 
@@ -96,7 +96,7 @@ pub struct AppState {
     pub page: page::Pager,
     /// The Lore app in front and its functions, in memory only ([`focus`]).
     pub focus: focus::Focuser,
-    /// L-Chron: 記到 Chron / 加里程碑, the nudge and today's numbers ([`chronctx`]).
+    /// L-Chron: 記到 Chron / 加里程碑, the bell and today's numbers ([`chronctx`]).
     pub chron: chronctx::Chron,
     /// L-Paper, for 整理成筆記 / 記下靈感 ([`actions`]).
     pub pc: actions::Pc,
