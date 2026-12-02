@@ -44,7 +44,7 @@ pub async fn list(State(s): State<Shared>, p: P, Q(q): Q<ListQ>) -> Res<Json<Vec
     let tags: Vec<String> = q.tag.as_deref().unwrap_or("").split(',').map(|t| lore_chron::tags::key(lore_chron::tags::parse(t.trim()).1)).filter(|k| !k.is_empty()).collect();
     if !text.is_empty() || !tags.is_empty() {
         // through the index: Top-limit hits, then only those entries are read
-        let hits = s.with_index(|ix| ix.search(&Query { project: Some(pid), kinds: &[ItemKind::Entry], required_tags: &tags, boost_tags: &[], text, from: q.from, to: q.to, limit }))?;
+        let hits = s.with_synced_index(|ix| ix.search(&Query { project: Some(pid), kinds: &[ItemKind::Entry], required_tags: &tags, boost_tags: &[], text, from: q.from, to: q.to, limit }))?;
         let mut months: std::collections::BTreeMap<(i32, u32), Vec<Entry>> = std::collections::BTreeMap::new();
         let mut out = Vec::new();
         for h in hits {
@@ -85,46 +85,11 @@ pub fn entry_from(mut v: Value) -> Res<Entry> {
     Ok(e)
 }
 
-/// Write a new entry and the points of its `values` (a count entry moves its milestone).
-/// Call with the write lock held.
-pub fn save_new(store: &Store, pid: &str, e: &Entry) -> lore_chron::Result<()> {
-    store.put_entry(pid, e)?;
-    add_points(store, pid, e.date, &e.values, &e.text)
-}
-
-/// One point per `values` item whose series exists.
-pub fn add_points(store: &Store, pid: &str, date: NaiveDate, values: &std::collections::BTreeMap<Id, Value_>, note: &str) -> lore_chron::Result<()> {
-    if values.is_empty() {
-        return Ok(());
-    }
-    let defs = store.series_defs(pid)?;
-    let note: String = note.chars().take(40).collect();
-    for (sid, v) in values {
-        if defs.iter().any(|d| &d.id == sid) {
-            store.add_point(pid, sid, &Point { date, value: v.clone(), note: note.clone() })?;
-        }
-    }
-    Ok(())
-}
-
-type Value_ = lore_chron::types::Value;
-
-/// Milestones that reached 100 get `done_at` = today (kept when the value drops again).
+/// Milestones that reached 100 get `done_at` = today (shared `ops::refresh_done`); a failure is
+/// logged, never fatal to the write that came before.
 pub fn refresh_done(s: &Arc<AppState>, store: &Store, pid: &str) {
-    let today = today();
-    let Ok(rows) = crate::env::rows(store, pid, s.lore(), today) else { return };
-    let Ok(mut ms) = store.milestones(pid) else { return };
-    let mut changed = false;
-    for m in ms.iter_mut().filter(|m| m.done_at.is_none()) {
-        if rows.iter().any(|r| r.milestone == m.id && r.value.known && r.value.pct >= 100.0) {
-            m.done_at = Some(today);
-            changed = true;
-        }
-    }
-    if changed {
-        if let Err(e) = store.put_milestones(pid, &ms) {
-            eprintln!("ch-server: done_at of {pid}: {e}");
-        }
+    if let Err(e) = lore_chron::ops::refresh_done(store, pid, s.lore(), today()) {
+        eprintln!("ch-server: done_at of {pid}: {e}");
     }
 }
 
@@ -137,7 +102,7 @@ pub async fn create(State(s): State<Shared>, p: P, Body(v): Body<Value>) -> Res<
             store.project(&pid)?;
             if e.id.is_empty() {
                 e.id = lore_chron::ids::new(lore_chron::ids::ENTRY);
-                save_new(store, &pid, &e)?;
+                lore_chron::ops::save_new_entry(store, &pid, &e)?;
             } else {
                 store.put_entry(&pid, &e)?;
             }

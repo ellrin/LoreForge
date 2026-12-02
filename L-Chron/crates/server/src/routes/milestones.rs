@@ -160,7 +160,7 @@ pub async fn preview(State(s): State<Shared>, p: P, Body(v): Body<Json_>) -> Res
         Some(x) => *x = m.clone(),
         None => all.push(m.clone()),
     }
-    let env = StoreEnv { store: &store, pid: p.pid(), lore: s.lore(), anchors: project.anchors, today: today() };
+    let env = StoreEnv { store: &store, pid: p.pid(), lore: s.lore(), anchors: &project.anchors, today: today() };
     let values = progress::evaluate(&all, &env);
     let v = values.get(&m.id).cloned().ok_or_else(|| ApiError::internal("算不出進度"))?;
     Ok(Json(v))
