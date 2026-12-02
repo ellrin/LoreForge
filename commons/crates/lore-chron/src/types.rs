@@ -1,5 +1,4 @@
-//! Every data type of L-Chron (docs/l-chron.md §4, §5). FROZEN: packages build on these;
-//! a change goes through the main model.
+//! Every data type of L-Chron (docs/l-chron.md §4, §5).
 //!
 //! Serialized forms are the file formats: `project.toml`, `milestones.json`, `series.toml`,
 //! `series/<sid>.csv`, `entries/<YYYY>/<MM>.jsonl`, `feed/<folder>/<YYYY>-<MM>.md`,
@@ -296,15 +295,11 @@ pub struct CheckItem {
     pub done: bool,
 }
 
-/// What a Lore-backed progress or source looks at. Tag-first: `tags` is the normal way.
+/// What a Lore-backed progress looks at: L-Brain cards by tag.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoreQuery {
     #[serde(default)]
     pub tags: Vec<String>,
-    #[serde(default)]
-    pub kinds: Vec<String>,
-    #[serde(default)]
-    pub ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -312,8 +307,6 @@ pub struct LoreQuery {
 pub enum FolderDone {
     /// A PDF counts when at least `min_pct` of its paragraphs are understood in L-Reader.
     ReaderUnderstood { min_pct: f64 },
-    /// A file counts when it carries this Finder tag.
-    Tagged { tag: String },
 }
 
 /// A computed percentage.
@@ -375,21 +368,6 @@ pub enum SourceKind {
         #[serde(default)]
         rule: Option<ExtractRule>,
     },
-    /// A web search done by the model.
-    Search {
-        query: String,
-        #[serde(default = "five")]
-        max_items: u32,
-    },
-    /// A local folder (through L-Shelf's catalog): new files become items.
-    Local { path: String },
-    /// Another Lore app (`kb`, `lr`, `ls`) by query.
-    Lore { app: String, query: LoreQuery },
-    /// A file to import (CSV, Apple Health export).
-    Import { format: ImportFormat, path: String },
-}
-fn five() -> u32 {
-    5
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,19 +384,11 @@ pub struct ExtractRule {
     pub broken: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImportFormat {
-    Csv,
-    AppleHealth,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "every", rename_all = "snake_case")]
 pub enum Schedule {
     Manual,
     Daily { at: NaiveTime },
-    Hours { hours: u32 },
     /// `weekday`: 0 = Monday … 6 = Sunday.
     Weekly { weekday: u8, at: NaiveTime },
 }
