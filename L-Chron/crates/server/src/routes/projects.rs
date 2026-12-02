@@ -189,7 +189,7 @@ pub async fn starters(State(s): State<Shared>) -> Res<Json<Vec<StarterCard>>> {
     Ok(Json(
         all.into_iter()
             .map(|st| StarterCard {
-                anchors: lore_chron::starter::anchors_of(&st.dir).into_iter().map(|(name, required)| json!({ "name": name, "required": required })).collect(),
+                anchors: lore_chron::starter::anchors_of(&st.dir).unwrap_or_default().into_iter().map(|(name, required)| json!({ "name": name, "required": required })).collect(),
                 id: st.id,
                 title: st.title,
                 blurb: st.blurb,

@@ -62,14 +62,8 @@ pub async fn get_current(State(s): State<Shared>, p: P) -> Res<Json<Json_>> {
         let hero_url = store.layout_hero(pid, lid)?.map(|_| format!("/api/projects/{pid}/layouts/{lid}/hero"));
         return Ok(Json(json!({ "meta": meta, "spec": store.layout_spec(pid, lid)?, "anchors": store.layout_anchors(pid, lid)?, "hero_url": hero_url, "fallback": false })));
     }
-    let ctx = layout::Ctx {
-        milestones: store.milestones(pid)?.into_iter().map(|m| m.id).collect(),
-        series: store.series_defs(pid)?.into_iter().map(|x| x.id).collect(),
-        folders: store.feed_folders(pid)?.into_iter().map(|(f, _)| f).collect(),
-        anchors: project.anchors.iter().map(|a| a.name.clone()).collect(),
-        has_hero: false,
-    };
-    let spec = layout::fallback(&ctx);
+    // nothing chosen yet: the plain list (milestones, week digest, timeline)
+    let spec = layout::fallback();
     Ok(Json(json!({ "meta": null, "spec": spec, "anchors": [], "hero_url": null, "fallback": true })))
 }
 
