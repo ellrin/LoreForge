@@ -21,6 +21,7 @@ pub mod api;
 pub mod env;
 pub mod llm;
 pub mod rounds;
+pub mod reminders;
 pub mod routes;
 pub mod sinks;
 pub mod starters;
@@ -92,6 +93,18 @@ impl AppState {
         }
         let ix = g.as_ref().ok_or_else(|| ApiError::internal("索引打不開"))?;
         Ok(f(ix)?)
+    }
+
+    /// Run `f` on the index after bringing it up to date: other apps (L-Echo) write month files
+    /// while the server runs, and `sync` re-reads only the files that changed.
+    pub fn with_synced_index<T>(&self, f: impl FnOnce(&Index) -> lore_chron::Result<T>) -> Res<T> {
+        let store = self.store()?;
+        self.with_index(|ix| {
+            if let Err(e) = ix.sync(&store) {
+                eprintln!("ch-server: index: {e}");
+            }
+            f(ix)
+        })
     }
 
     /// Bring the index up to date (only month files that changed are read). Best effort.
@@ -201,14 +214,11 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, get, "/api/projects/{pid}/layouts/{lid}/hero", layouts::hero);
     reg!(r, l, put, "/api/projects/{pid}/layouts/{lid}/anchors", layouts::anchors);
     reg!(r, l, get, "/api/blocks", layouts::blocks);
-    // intake, one sentence, pending
+    // intake, one sentence
     reg!(r, l, post, "/api/intake/questions", intake::questions);
     reg!(r, l, post, "/api/intake/draft", intake::draft);
     reg!(r, l, post, "/api/quick", intake::quick);
     reg!(r, l, post, "/api/quick/commit", intake::commit);
-    reg!(r, l, get, "/api/pending", intake::pending);
-    reg!(r, l, post, "/api/pending/{id}/commit", intake::pending_commit);
-    reg!(r, l, delete, "/api/pending/{id}", intake::pending_drop);
     // for the other apps
     reg!(r, l, get, "/api/today", misc::today_page);
     reg!(r, l, get, "/api/jobs/{id}", misc::job);
@@ -266,7 +276,7 @@ pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(std::net::Socke
     Ok((addr, async move { axum::serve(listener, app).await }))
 }
 
-/// On startup and every [`DUE_EVERY`]: `work::run_due` (inbox, sources, reminders, digests,
+/// On startup and every [`DUE_EVERY`]: `work::run_due` (sources, reminders, digests,
 /// snapshot, purge); the index is brought up to date at the start and after each run.
 pub fn start_background(shared: &Shared) {
     let s = shared.clone();
