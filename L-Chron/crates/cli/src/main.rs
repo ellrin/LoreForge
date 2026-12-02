@@ -1,9 +1,8 @@
 //! P8 — `lorechron-cli`, run by launchd every 15 minutes (scripts/install-chron-schedule.sh):
 //!
-//!   lorechron-cli due [--ac-only] [--notify]   run due sources, reminders, digests, the inbox
+//!   lorechron-cli due [--ac-only] [--notify]   run due sources, reminders (native Reminders app), digests
 //!   lorechron-cli run <project> <source>       one source now
 //!   lorechron-cli purge                        crawl cache retention
-//!   lorechron-cli inbox                        turn inbox items into pending previews
 //!   lorechron-cli digest <project> [day|week|month]
 //!
 //! One-shot: does its work and exits. Takes the data folder's write lock; if L-Chron's server
@@ -21,10 +20,9 @@ use chrono::Local;
 use std::path::PathBuf;
 
 const USAGE: &str = "用法：
-  lorechron-cli due [--ac-only] [--notify] [--json]   執行到期的來源、提醒、摘要與收件匣
+  lorechron-cli due [--ac-only] [--notify] [--json]   執行到期的來源、提醒（寫進「提醒事項」）與摘要
   lorechron-cli run <專案> <來源> [--json]             立即執行一個來源
   lorechron-cli purge                                 清理抓取快取
-  lorechron-cli inbox                                 把收件匣變成待確認預覽
   lorechron-cli digest <專案> [day|week|month]         重做摘要（昨天／上週／上月；不指定則三種都做）";
 
 #[derive(Debug, PartialEq)]
@@ -32,7 +30,6 @@ enum Cmd {
     Due,
     Run { project: String, source: String },
     Purge,
-    Inbox,
     Digest { project: String, kind: Option<String> },
 }
 
@@ -62,11 +59,10 @@ fn parse(args: &[String]) -> Result<(Cmd, Flags), String> {
     let cmd = match (name, rest) {
         ("due", []) => Cmd::Due,
         ("purge", []) => Cmd::Purge,
-        ("inbox", []) => Cmd::Inbox,
         ("run", [p, s]) => Cmd::Run { project: p.to_string(), source: s.to_string() },
         ("digest", [p]) => Cmd::Digest { project: p.to_string(), kind: None },
         ("digest", [p, k]) if matches!(*k, "day" | "week" | "month") => Cmd::Digest { project: p.to_string(), kind: Some(k.to_string()) },
-        ("due" | "purge" | "inbox" | "run" | "digest", _) => return Err(format!("{name} 的參數不對")),
+        ("due" | "purge" | "run" | "digest", _) => return Err(format!("{name} 的參數不對")),
         (other, _) => return Err(format!("不認得的指令：{other}")),
     };
     Ok((cmd, flags))
@@ -149,11 +145,12 @@ async fn run(cmd: Cmd, flags: Flags) -> i32 {
                 println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
             } else {
                 println!(
-                    "收件匣 {}・來源 {}（新動態 {}）・提醒 {}・摘要 {}・快照 {}・清掉 {} 位元組",
-                    rep.inbox,
+                    "來源 {}（新動態 {}）・提醒 新增 {} 更新 {} 完成 {}・摘要 {}・快照 {}・清掉 {} 位元組",
                     rep.sources.len(),
                     new_items,
-                    rep.reminders.len(),
+                    rep.reminders.created,
+                    rep.reminders.updated,
+                    rep.reminders.completed,
                     rep.digests,
                     rep.snapshots,
                     rep.purged_bytes
@@ -198,16 +195,6 @@ async fn run(cmd: Cmd, flags: Flags) -> i32 {
             println!("清掉 {n} 位元組");
             0
         }
-        Cmd::Inbox => match work::process_inbox(&store, &cache, &models).await {
-            Ok(n) => {
-                println!("{n} 筆收件匣已變成待確認預覽");
-                0
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
         Cmd::Digest { project, kind } => {
             let Some(pid) = find_project(&store, &project) else {
                 eprintln!("找不到專案：{project}");
@@ -253,9 +240,6 @@ fn summary(rep: &work::DueReport, new_items: usize) -> String {
     let mut parts = vec![];
     if new_items > 0 {
         parts.push(format!("新增 {new_items} 則動態"));
-    }
-    if rep.inbox > 0 {
-        parts.push(format!("{} 筆待確認", rep.inbox));
     }
     if rep.digests > 0 {
         parts.push(format!("更新 {} 篇摘要", rep.digests));
