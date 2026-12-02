@@ -195,24 +195,6 @@ pub fn plan(store: &Store, now: NaiveDateTime) -> Vec<Item> {
     out
 }
 
-/// A reminder that fires today (for `/api/today`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Nudge {
-    pub project: String,
-    pub text: String,
-    /// `lore-ch://…` to open.
-    pub link: String,
-}
-
-/// Reminders whose day is `now`'s (rolling ones from their time on); nothing is written.
-pub fn due_today(store: &Store, now: NaiveDateTime) -> Vec<Nudge> {
-    plan(store, now)
-        .into_iter()
-        .filter(|i| !i.done && i.due.is_some_and(|d| d.date() == now.date() && (!i.roll || d <= now)))
-        .map(|i| Nudge { project: i.project, text: i.title, link: i.link })
-        .collect()
-}
-
 /// What to change in the list so it matches `items`.
 pub fn diff(items: &[Item], existing: &[Existing], now: NaiveDateTime) -> Vec<Op> {
     let today = now.date();
@@ -565,9 +547,6 @@ mod tests {
         sync(&s, &fake, now(2026, 12, 4, 8)).unwrap();
         assert_eq!(fake.list.borrow().len(), 1);
         assert_eq!(fake.list.borrow()[0].due, Some(now(2026, 12, 4, 21)));
-        // today's list shows it from 21:00
-        assert!(due_today(&s, now(2026, 12, 4, 20)).is_empty());
-        assert_eq!(due_today(&s, now(2026, 12, 4, 21)).len(), 1);
     }
 
     #[test]
@@ -590,17 +569,5 @@ mod tests {
         let got = parse_listing(&out);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].marker.as_str(), got[0].completed, got[0].due), ("_/daily-review", true, Some(now(2026, 12, 2, 21))));
-    }
-
-    #[test]
-    fn due_today_lists_what_fires_today() {
-        let anchors = vec![Anchor { name: "考試日".into(), date: d(2026, 12, 20) }];
-        let (_t, s) = store_with(anchors, vec![ms("m_rel", Some(Deadline::Relative { anchor: "考試日".into(), offset_days: -5 }))], vec![rem("r_2", ReminderWhen::BeforeDeadline { milestone: "m_rel".into(), days: 0 }, "今天要交"), rem("r_4", ReminderWhen::BeforeAnchor { anchor: "考試日".into(), days: 7 }, "")]);
-        assert!(due_today(&s, now(2026, 12, 6, 12)).is_empty());
-        let t = due_today(&s, now(2026, 12, 13, 12));
-        assert_eq!(t.len(), 1);
-        assert!(t[0].text.contains("考試日"));
-        let t = due_today(&s, now(2026, 12, 15, 12));
-        assert_eq!((t.len(), t[0].text.as_str(), t[0].link.as_str()), (1, "今天要交", "lore-ch://project/p_a/timeline?milestone=m_rel"));
     }
 }

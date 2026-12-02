@@ -1,6 +1,5 @@
-//! Model calls through lore-llm for the tasks of `tasks.toml`. FROZEN signatures: the CLI (P8)
-//! uses [`Models`] too. Build with `lore_chron::llm::*_prompt`, send with [`Models::complete`],
-//! parse with `*_parse`.
+//! Model calls through lore-llm for the tasks of `tasks.toml`; the CLI uses [`Models`] too. Build
+//! with `lore_chron::llm::*_prompt`, send with [`Models::complete`], parse with `*_parse`.
 //!
 //! Wiring follows L-Reader: the task table is lore-llm's bundled tasks + this app's
 //! `tasks.toml` + the author's `private/LoreChron/tasks.toml`; the engine is the task's own
@@ -16,6 +15,7 @@ use lore_llm::router::{ApiAccess, LocalAccess, StandardFactory, SubscriptionAcce
 use lore_llm::secrets::{Account, SharedKeys};
 use lore_llm::shared_runtime::SharedRuntime;
 use lore_llm::{Image, LlmProvider, LlmRequest, ModelRef, ProviderFactory, RouteOptions, Router, TaskTable};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -25,19 +25,11 @@ pub const SERVICE: &str = "LoreChron";
 pub const APP: &str = "ch";
 /// Local engines: a little randomness, never wild.
 pub const LOCAL_TEMPERATURE: f32 = 0.2;
-/// What [`Models::image`] says until lore-llm has picture output.
-pub const IMAGE_NOT_WIRED: &str = "生圖尚未接上（等 lore-llm 的圖像輸出）";
-
-/// Tests: a provider by task id (`None` = nothing can run that task).
-pub type FakeProviders = Arc<dyn Fn(&str) -> Option<Arc<dyn LlmProvider>> + Send + Sync>;
-
 enum Backend {
     /// Real engines (keychain, `claude` CLI, shared local model).
     Real(Box<Real>),
-    /// Canned providers; no router (tests).
-    Fake(FakeProviders),
-    /// Nothing can run (tests, a machine without models).
-    Offline,
+    /// One canned provider per task id; any other task cannot run (tests).
+    Scripted(BTreeMap<String, Arc<dyn LlmProvider>>),
 }
 
 struct Real {
@@ -116,33 +108,17 @@ impl Models {
         Models { tasks, backend: Backend::Real(Box::new(real)) }
     }
 
-    /// Nothing can run: every call is an error, `available` is false, no keychain or CLI is
-    /// touched (tests).
-    pub fn offline() -> Models {
-        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Offline }
-    }
-
-    /// Canned providers by task id, no routing (tests).
-    pub fn with_providers(f: impl Fn(&str) -> Option<Arc<dyn LlmProvider>> + Send + Sync + 'static) -> Models {
-        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Fake(Arc::new(f)) }
-    }
-
     /// One [`lore_llm::MockProvider`] per task id with its queued replies (the last repeats
-    /// forever); other tasks cannot run (tests).
+    /// forever); every other task cannot run. `scripted(&[])` is a machine without models (tests).
     pub fn scripted(script: &[(&str, &[&str])]) -> Models {
-        let map: std::collections::BTreeMap<String, Arc<dyn LlmProvider>> = script
+        let map = script
             .iter()
             .map(|(t, replies)| {
                 let p: Arc<dyn LlmProvider> = Arc::new(lore_llm::MockProvider::new(replies.iter().map(|r| r.to_string()).collect()).named(format!("mock-{t}")));
                 (t.to_string(), p)
             })
             .collect();
-        Models::with_providers(move |t| map.get(t).cloned())
-    }
-
-    /// The task table in force (tests, the 模型 tab).
-    pub fn tasks(&self) -> &TaskTable {
-        &self.tasks
+        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map) }
     }
 
     /// At quit: this app's hold on the shared local model goes.
@@ -150,22 +126,18 @@ impl Models {
         SharedRuntime::shutdown_process();
     }
 
-    fn request(&self, task_id: &str, prompt: &Prompt) -> LlmRequest {
+    fn request(&self, prompt: &Prompt) -> LlmRequest {
         let mut req = LlmRequest::prompt(prompt.system.clone(), prompt.user.clone()).temperature(LOCAL_TEMPERATURE);
         if let Some(schema) = &prompt.schema {
             req = req.json(schema.clone());
-        }
-        if task_id == task::SEARCH {
-            req = req.web(true);
         }
         req
     }
 
     async fn run(&self, task_id: &str, req: LlmRequest) -> Result<String, String> {
         match &self.backend {
-            Backend::Offline => Err(format!("沒有可用的模型（{task_id}）")),
-            Backend::Fake(f) => {
-                let p = f(task_id).ok_or_else(|| format!("沒有可用的模型（{task_id}）"))?;
+            Backend::Scripted(map) => {
+                let p = map.get(task_id).ok_or_else(|| format!("沒有可用的模型（{task_id}）"))?;
                 p.complete(&req).await.map(|t| t.trim().to_string()).map_err(|e| e.to_string())
             }
             Backend::Real(real) => {
@@ -200,12 +172,12 @@ impl Models {
 
     /// One call of `task`; returns the answer text. Errors are Traditional Chinese messages.
     pub async fn complete(&self, task: &str, prompt: &Prompt) -> Result<String, String> {
-        self.run(task, self.request(task, prompt)).await
+        self.run(task, self.request(prompt)).await
     }
 
     /// Same with pictures attached (ch-anchors).
     pub async fn complete_with_images(&self, task: &str, prompt: &Prompt, images: &[&Path]) -> Result<String, String> {
-        let mut req = self.request(task, prompt);
+        let mut req = self.request(prompt);
         for p in images {
             let img = Image::from_file(p).map_err(|e| format!("讀不到圖片 {}：{e}", p.display()))?;
             req = req.image(img);
@@ -213,41 +185,16 @@ impl Models {
         self.run(task, req).await
     }
 
-    /// A picture for `prompt` (ch-image): PNG bytes. Wired by the main model once lore-llm has
-    /// picture output (P7); until then an error saying so.
-    // TODO(main): P7 — send `prompt` as task `ch-image` and return the picture bytes.
-    pub async fn image(&self, prompt: &str) -> Result<Vec<u8>, String> {
+    /// A picture for `prompt` (ch-image): the bytes and their media type (`image/png`, `image/jpeg`
+    /// or `image/webp`). Tests and machines without a drawing engine get an error, and the SVG
+    /// fallback takes over.
+    pub async fn image(&self, prompt: &str) -> Result<lore_llm::image::ImageResult, String> {
         match &self.backend {
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
-                let req = lore_llm::image::ImageRequest::new(prompt);
-                let out = lore_llm::image::generate(&router, lore_chron::llm::task::IMAGE, &req).await.map_err(|e| e.to_string())?;
-                Ok(out.bytes)
+                lore_llm::image::generate(&router, task::IMAGE, &lore_llm::image::ImageRequest::new(prompt)).await.map_err(|e| e.to_string())
             }
-            // Tests and machines without engines: the SVG fallback takes over.
-            Backend::Fake(_) | Backend::Offline => Err(IMAGE_NOT_WIRED.to_string()),
-        }
-    }
-
-    /// Is any engine usable for `task` right now (for greying out buttons)? Starts nothing.
-    pub async fn available(&self, task: &str) -> bool {
-        match &self.backend {
-            Backend::Offline => false,
-            Backend::Fake(f) => f(task).is_some(),
-            Backend::Real(real) => {
-                let router = Router::new(self.tasks.clone(), real.factory());
-                let (Some(spec), Some(plan)) = (router.task(task).cloned(), router.plan(task, &RouteOptions::default())) else { return false };
-                for c in &plan.candidates {
-                    let Ok(m) = ModelRef::parse(c) else { continue };
-                    if matches!(m, ModelRef::Agy(_)) && !spec.agy {
-                        continue;
-                    }
-                    if router.factory.check(&m, &spec).await.is_ok() {
-                        return true;
-                    }
-                }
-                false
-            }
+            Backend::Scripted(_) => Err("沒有可用的繪圖引擎".to_string()),
         }
     }
 }
@@ -257,11 +204,6 @@ impl ch_crawl::Summarize for Models {
     async fn summarize(&self, items: &[RawItem], topic: &str) -> Result<Vec<String>, String> {
         let answer = self.complete(task::FEED, &llm::feed_prompt(items, topic)).await?;
         llm::feed_parse(&answer, items.len()).map_err(|e| e.to_string())
-    }
-    async fn search(&self, query: &str, max_items: u32) -> Result<Vec<(String, String, String)>, String> {
-        let today = chrono::Local::now().date_naive();
-        let answer = self.complete(task::SEARCH, &llm::search_prompt(query, max_items, today)).await?;
-        llm::search_parse(&answer, max_items).map_err(|e| e.to_string())
     }
     async fn extract(&self, page_text: &str, want: &str) -> Result<(ExtractRule, String), String> {
         let answer = self.complete(task::EXTRACT, &llm::extract_prompt(page_text, want)).await?;
@@ -276,11 +218,9 @@ mod tests {
     #[test]
     fn models_task_table_parses() {
         let t = task_table(None).unwrap();
-        for id in [task::INTAKE, task::DRAFT, task::LAYOUT, task::ANCHORS, task::SVG, task::QUICK, task::DIGEST, task::FEED, task::SEARCH, task::EXTRACT] {
+        for id in [task::INTAKE, task::DRAFT, task::LAYOUT, task::ANCHORS, task::SVG, task::QUICK, task::DIGEST, task::FEED, task::EXTRACT] {
             assert!(t.task.contains_key(id), "missing task {id}");
         }
-        // ch-image arrives with lore-llm's picture output (P7); until then it may be absent
-        assert!(t.task[task::SEARCH].needs.web, "the model searches the web itself");
         assert!(t.task[task::ANCHORS].needs.vision);
         assert!(t.task[task::QUICK].agy && !t.task[task::LAYOUT].default.is_empty());
         // the author's file adds to the table
@@ -294,20 +234,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_not_wired_error_message() {
-        let m = Models::offline();
-        let e = m.image("a mountain").await.unwrap_err();
-        assert_eq!(e, "生圖尚未接上（等 lore-llm 的圖像輸出）");
-        assert!(!m.available(task::QUICK).await);
-        assert!(m.complete(task::QUICK, &Prompt { system: "s".into(), user: "u".into(), schema: None }).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn scripted_models_answer_per_task_and_send_json_mode() {
+    async fn scripted_models_answer_per_task_and_nothing_else() {
         let m = Models::scripted(&[(task::DIGEST, &["今天做了三件事。"][..])]);
-        assert!(m.available(task::DIGEST).await && !m.available(task::QUICK).await);
         let p = Prompt { system: "s".into(), user: "u".into(), schema: Some(serde_json::json!({"type": "object"})) };
         assert_eq!(m.complete(task::DIGEST, &p).await.unwrap(), "今天做了三件事。");
+        assert!(m.complete(task::QUICK, &p).await.is_err(), "a task without a script cannot run");
+        assert!(m.image("a mountain").await.is_err());
         let d = tempfile::tempdir().unwrap();
         assert!(m.complete_with_images(task::DIGEST, &p, &[&d.path().join("nope.png")]).await.unwrap_err().contains("讀不到圖片"));
     }

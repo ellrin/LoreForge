@@ -1,179 +1,64 @@
-//! P8 — background work shared by the server (on open, on a timer while open) and
-//! `lorechron-cli due` (launchd). FROZEN signatures. Every function takes the data folder's
-//! write lock for its writes and is safe to run twice.
-//!
-//! Layout of this file: the frozen functions, a few extra `pub` helpers for the CLI
-//! (`run_source`, `purge`, `system_notify`), then the `*_with` generic cores (so tests can
-//! pass fakes instead of [`Models`]), then pure helpers (digests, battery). Reminders are in
-//! [`crate::reminders`] (native Reminders app).
+//! Background work: `lorechron-cli due` (launchd, every 15 minutes) runs [`run_due`]; the server
+//! calls [`refresh_digest`] (digest rebuild) and [`StoreSinks`] (「立刻抓」) from its routes. Every
+//! write takes the data folder's write lock; a source never runs twice at once (the crawler's
+//! per-source lock file), so the CLI and a 「立刻抓」 click cannot collide.
 
 use crate::llm::Models;
-use crate::reminders::{self, Nudge, Osascript};
-use async_trait::async_trait;
-use lore_chron::llm::{self as cl, task, DigestAsk, Prompt};
-use lore_chron::lore::{LocalLore, LoreRead};
-use lore_chron::progress;
-use lore_chron::rows::StoreEnv;
-use lore_chron::store::Store;
-use lore_chron::{Digest, DigestPeriod, Entry, FeedItem, Point, Project, SourceDef, SourceKind};
-use ch_crawl::{Crawler, LocalItems, Policy, Sinks, Summarize};
+use crate::reminders;
+use ch_crawl::{Crawler, Policy, RunReport, Sinks};
 use chrono::{DateTime, Datelike, Duration as Days, Local, NaiveDate, Weekday};
-use lore_research::http::{Http, ReqwestHttp};
+use lore_chron::llm::{self as cl, DigestAsk, task};
+use lore_chron::store::Store;
+use lore_chron::{Digest, DigestPeriod, Entry, FeedItem, Point, SourceKind};
+use lore_research::http::ReqwestHttp;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How long a write waits for the data folder's lock.
-const LOCK_WAIT_MS: u64 = 2000;
+const LOCK_WAIT_MS: u64 = crate::LOCK_WAIT_MS;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DueReport {
-    pub sources: Vec<ch_crawl::RunReport>,
-    pub reminders: crate::reminders::SyncReport,
+    pub sources: Vec<RunReport>,
+    pub reminders: reminders::SyncReport,
     pub digests: usize,
-    pub snapshots: usize,
-    pub purged_bytes: u64,
     pub errors: Vec<String>,
 }
 
-// ───────────────────────────── the frozen functions ─────────────────────────────
-
-/// Everything that is due: due sources, the Reminders list, stale digests (day
-/// digests of yesterday, week of last week, month of last month), today's progress
-/// snapshot, crawl cache purge. `ac_only`: skip sources when on battery.
-pub async fn run_due(store: &Store, cache: &Path, models: &Models, now: DateTime<Local>, ac_only: bool) -> DueReport {
+/// The crawler with the real HTTP client and the polite default policy.
+pub fn crawler(cache: &Path) -> Crawler {
     let policy = Policy::default();
-    let http: Box<dyn Http> = Box::new(ReqwestHttp::new(&policy.user_agent, policy.timeout));
-    let lore = LocalLore::discover(Some(lore_home::Home::discover(store.root())));
-    run_due_with(store, cache, models, http, &lore, now, ac_only && on_battery(), &Osascript).await
+    Crawler::new(Box::new(ReqwestHttp::new(&policy.user_agent, policy.timeout)), cache, policy)
 }
 
-/// Reminders whose day is `now`'s (for `/api/today`); nothing is written or remembered.
-pub fn due_reminders(store: &Store, now: DateTime<Local>) -> Vec<Nudge> {
-    crate::reminders::due_today(store, now.naive_local())
-}
-
-/// Make the digest of `period` for a project when missing or stale (layered: day from entries
-/// and feed, week from day digests, month from week digests).
-pub async fn refresh_digest(store: &Store, models: &Models, pid: &str, period: &DigestPeriod) -> Result<bool, String> {
-    refresh_digest_with(store, models, pid, period, true, Local::now().date_naive()).await
-}
-
-// ───────────────────────────── extras for the CLI ─────────────────────────────
-
-/// One source now (`lorechron-cli run`), whether or not it is due. The run time is recorded
-/// like a scheduled run.
-pub async fn run_source(store: &Store, cache: &Path, models: &Models, pid: &str, source: &str, now: DateTime<Local>) -> Result<ch_crawl::RunReport, String> {
-    let src = store
-        .sources(pid)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|s| s.id == source || s.name == source)
-        .ok_or_else(|| format!("找不到來源：{source}"))?;
-    let policy = Policy::default();
-    let http: Box<dyn Http> = Box::new(ReqwestHttp::new(&policy.user_agent, policy.timeout));
-    let crawler = Crawler::new(http, cache, policy);
-    let sinks = StoreSinks { store, pid };
-    let report = crawler.run(pid, &src, &sinks, models, &NoLocal, now).await;
-    let mut runs = LastRuns::load(cache);
-    runs.set(pid, &src.id, now);
-    runs.save(cache);
-    Ok(report)
-}
-
-/// Crawl cache retention (`lorechron-cli purge`). Returns bytes freed.
-pub fn purge(cache: &Path, now: DateTime<Local>) -> u64 {
-    let policy = Policy::default();
-    let http: Box<dyn Http> = Box::new(ReqwestHttp::new(&policy.user_agent, policy.timeout));
-    Crawler::new(http, cache, policy).purge(now)
-}
-
-/// A macOS notification; false elsewhere or when `osascript` fails.
-pub fn system_notify(title: &str, text: &str) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let script = format!("display notification {} with title {}", reminders::quote(text), reminders::quote(title));
-    std::process::Command::new("osascript").args(["-e", &script]).output().map(|o| o.status.success()).unwrap_or(false)
-}
-
-// ───────────────────────────── seams for tests ─────────────────────────────
-
-/// The one model call the work code makes itself (digests). [`Models`] is the real one.
-#[async_trait]
-pub(crate) trait Complete: Send + Sync {
-    async fn complete(&self, task: &str, prompt: &Prompt) -> Result<String, String>;
-}
-
-#[async_trait]
-impl Complete for Models {
-    async fn complete(&self, task: &str, prompt: &Prompt) -> Result<String, String> {
-        Models::complete(self, task, prompt).await
-    }
-}
-
-/// Local, Lore and import sources are not served from here yet (they need L-Shelf's catalog
-/// and the import readers); such sources produce no items.
-struct NoLocal;
-
-impl LocalItems for NoLocal {
-    fn local_files(&self, _: &str, _: Option<NaiveDate>) -> Vec<lore_chron::llm::RawItem> {
-        vec![]
-    }
-    fn import_rows(&self, _: lore_chron::ImportFormat, _: &str) -> Result<Vec<(NaiveDate, f64, String)>, String> {
-        Err("這個版本還不能匯入檔案".into())
-    }
-    fn lore_items(&self, _: &str, _: &lore_chron::LoreQuery, _: Option<NaiveDate>) -> Vec<lore_chron::llm::RawItem> {
-        vec![]
-    }
-}
-
-// ───────────────────────────── run_due ─────────────────────────────
-
-pub(crate) async fn run_due_with<A: Complete + Summarize>(
-    store: &Store,
-    cache: &Path,
-    ai: &A,
-    http: Box<dyn Http>,
-    lore: &dyn LoreRead,
-    now: DateTime<Local>,
-    skip_sources: bool,
-    rem: &(dyn reminders::Runner + Sync),
-) -> DueReport {
+/// What is due now: sources whose time has come, the Reminders list, stale digests (yesterday,
+/// last week, last month), the crawl cache retention. Safe to run twice.
+pub async fn run_due(store: &Store, crawler: &Crawler, models: &Models, now: DateTime<Local>, rem: &(dyn reminders::Runner + Sync)) -> DueReport {
     let mut rep = DueReport::default();
     let today = now.date_naive();
-
-    let projects: Vec<Project> = match store.projects() {
-        Ok(p) => p.into_iter().filter(|p| !p.archived).collect(),
+    let projects = match store.projects() {
+        Ok(p) => p.into_iter().filter(|p| !p.archived).collect::<Vec<_>>(),
         Err(e) => {
             push_err(&mut rep.errors, e.to_string());
             vec![]
         }
     };
 
-    // 1. due sources
-    let policy = Policy::default();
-    let crawler = Crawler::new(http, cache, policy);
-    if !skip_sources {
-        let mut runs = LastRuns::load(cache);
-        let mut all: Vec<(String, SourceDef, Option<DateTime<Local>>)> = vec![];
-        for p in &projects {
-            for s in store.sources(&p.id).unwrap_or_default().into_iter().filter(|s| !s.paused) {
-                let last = runs.get(&p.id, &s.id);
-                all.push((p.id.clone(), s, last));
+    // 1. due sources, one record of each source's last run (the crawler keeps it)
+    for p in &projects {
+        for src in store.sources(&p.id).unwrap_or_default() {
+            if !ch_crawl::next_due(&src, crawler.last_started(&src.id), now).is_some_and(|t| t <= now) {
+                continue;
             }
-        }
-        for (pid, sid) in ch_crawl::due(&all, now) {
-            let Some(src) = all.iter().find(|(p, s, _)| *p == pid && s.id == sid).map(|(_, s, _)| s.clone()) else { continue };
-            let sinks = StoreSinks { store, pid: &pid };
-            let r = crawler.run(&pid, &src, &sinks, ai, &NoLocal, now).await;
+            let r = crawler.run(&p.id, &src, &StoreSinks::new(store.root(), &p.id), models, now).await;
+            if r.busy {
+                continue; // somebody else is running it right now
+            }
             for e in &r.errors {
                 push_err(&mut rep.errors, format!("{}：{e}", src.name));
             }
-            runs.set(&pid, &sid, now);
             rep.sources.push(r);
         }
-        runs.save(cache);
     }
 
     // 2. the Reminders list (native app; quietly nothing elsewhere)
@@ -183,10 +68,9 @@ pub(crate) async fn run_due_with<A: Complete + Summarize>(
     }
 
     // 3. digests: yesterday, last week, last month, per active project
-    let periods = last_periods(today);
     for p in &projects {
-        for per in &periods {
-            match refresh_digest_with(store, ai, &p.id, per, true, today).await {
+        for per in &last_periods(today) {
+            match refresh(store, models, &p.id, per, true, today).await {
                 Ok(true) => rep.digests += 1,
                 Ok(false) => {}
                 Err(e) => push_err(&mut rep.errors, format!("{}：{e}", p.name)),
@@ -194,22 +78,8 @@ pub(crate) async fn run_due_with<A: Complete + Summarize>(
         }
     }
 
-    // 4. today's progress snapshot
-    for p in &projects {
-        match snapshot_progress(store, lore, p, today) {
-            Ok(true) => rep.snapshots += 1,
-            Ok(false) => {}
-            Err(e) => push_err(&mut rep.errors, format!("{}：{e}", p.name)),
-        }
-    }
-
-    // 5. crawl cache retention, at most once a day
-    let mut runs = LastRuns::load(cache);
-    if runs.get("_", "purge").map(|t| t.date_naive() != today).unwrap_or(true) {
-        rep.purged_bytes = crawler.purge(now);
-        runs.set("_", "purge", now);
-        runs.save(cache);
-    }
+    // 4. crawl cache retention (reads the seen lists; rewrites one only when it has old lines)
+    crawler.purge(now);
     rep
 }
 
@@ -219,110 +89,51 @@ fn push_err(errors: &mut Vec<String>, e: String) {
     }
 }
 
-/// Today's milestone percentages → `progress/<YYYY>.csv` (only values that could be read).
-fn snapshot_progress(store: &Store, lore: &dyn LoreRead, p: &Project, today: NaiveDate) -> Result<bool, String> {
-    let ms = store.milestones(&p.id).map_err(|e| e.to_string())?;
-    if ms.is_empty() {
-        return Ok(false);
-    }
-    let env = StoreEnv { store, pid: &p.id, lore, anchors: &p.anchors, today };
-    let values = progress::evaluate(&ms, &env);
-    let rows: Vec<(String, f64)> = ms.iter().filter_map(|m| values.get(&m.id).filter(|v| v.known).map(|v| (m.id.clone(), v.pct))).collect();
-    if rows.is_empty() {
-        return Ok(false);
-    }
-    let _g = store.lock(LOCK_WAIT_MS).map_err(|e| e.to_string())?;
-    store.snapshot_progress(&p.id, today, &rows).map_err(|e| e.to_string())?;
-    Ok(true)
+/// Make the digest of `period` for a project when missing or stale (layered: day from entries
+/// and feed, week from day digests, month from week digests). True when one was written.
+pub async fn refresh_digest(store: &Store, models: &Models, pid: &str, period: &DigestPeriod) -> Result<bool, String> {
+    refresh(store, models, pid, period, true, Local::now().date_naive()).await
 }
 
-/// Writes crawl results through the store, one lock per write.
-struct StoreSinks<'a> {
-    store: &'a Store,
-    pid: &'a str,
+/// Writes crawl results through the store, one lock per write (opened per write, so it is
+/// `Send` for the server's routes).
+pub struct StoreSinks {
+    data: PathBuf,
+    project: String,
 }
 
-impl Sinks for StoreSinks<'_> {
+impl StoreSinks {
+    pub fn new(data: &Path, project: &str) -> StoreSinks {
+        StoreSinks { data: data.to_path_buf(), project: project.to_string() }
+    }
+
+    fn locked<T>(&self, f: impl FnOnce(&Store) -> lore_chron::Result<T>) -> lore_chron::Result<T> {
+        let store = Store::open(&self.data)?;
+        let _lock = store.lock(LOCK_WAIT_MS)?;
+        f(&store)
+    }
+}
+
+impl Sinks for StoreSinks {
     fn feed(&self, folder: &str, items: &[FeedItem]) -> lore_chron::Result<()> {
-        let _g = self.store.lock(LOCK_WAIT_MS)?;
-        self.store.feed_append(self.pid, folder, items)
+        self.locked(|s| s.feed_append(&self.project, folder, items))
     }
     fn point(&self, series: &str, p: &Point) -> lore_chron::Result<()> {
-        let _g = self.store.lock(LOCK_WAIT_MS)?;
-        self.store.add_point(self.pid, series, p)
+        self.locked(|s| s.add_point(&self.project, series, p))
     }
     fn rule_broken(&self, source: &str) -> lore_chron::Result<()> {
-        let _g = self.store.lock(LOCK_WAIT_MS)?;
-        let mut all = self.store.sources(self.pid)?;
-        let mut changed = false;
-        for s in all.iter_mut().filter(|s| s.id == source) {
-            if let SourceKind::Page { rule: Some(r), .. } = &mut s.kind {
-                r.broken = true;
-                changed = true;
+        self.locked(|s| {
+            let mut all = s.sources(&self.project)?;
+            let mut changed = false;
+            for src in all.iter_mut().filter(|x| x.id == source) {
+                if let SourceKind::Page { rule: Some(r), .. } = &mut src.kind {
+                    r.broken = true;
+                    changed = true;
+                }
             }
-        }
-        if changed {
-            self.store.put_sources(self.pid, &all)?;
-        }
-        Ok(())
+            if changed { s.put_sources(&self.project, &all) } else { Ok(()) }
+        })
     }
-}
-
-/// Last run time of every source (`last_runs.json` in the cache), keyed `<project>/<source>`.
-/// Kept here because the crawler's own run log is its private format.
-#[derive(Default, Serialize, Deserialize)]
-struct LastRuns(BTreeMap<String, String>);
-
-impl LastRuns {
-    fn path(cache: &Path) -> std::path::PathBuf {
-        cache.join("last_runs.json")
-    }
-    fn load(cache: &Path) -> LastRuns {
-        std::fs::read(Self::path(cache)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-    }
-    fn save(&self, cache: &Path) {
-        write_json_atomic(&Self::path(cache), self);
-    }
-    fn get(&self, pid: &str, sid: &str) -> Option<DateTime<Local>> {
-        let t = self.0.get(&format!("{pid}/{sid}"))?;
-        DateTime::parse_from_rfc3339(t).ok().map(|d| d.with_timezone(&Local))
-    }
-    fn set(&mut self, pid: &str, sid: &str, at: DateTime<Local>) {
-        self.0.insert(format!("{pid}/{sid}"), at.to_rfc3339());
-    }
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, v: &T) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("tmp");
-    if let Ok(b) = serde_json::to_vec_pretty(v) {
-        if std::fs::write(&tmp, b).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
-    }
-}
-
-// ───────────────────────────── battery ─────────────────────────────
-
-/// `pmset -g batt` says `Now drawing from 'Battery Power'` when unplugged.
-pub(crate) fn parse_on_battery(pmset_out: &str) -> bool {
-    pmset_out.contains("Battery Power")
-}
-
-/// True only on a Mac running on battery; other systems count as AC.
-fn on_battery() -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    std::process::Command::new("pmset")
-        .args(["-g", "batt"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| parse_on_battery(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or(false)
 }
 
 // ───────────────────────────── digests ─────────────────────────────
@@ -424,24 +235,9 @@ fn feed_in_range(store: &Store, pid: &str, from: NaiveDate, to: NaiveDate, cap: 
     out
 }
 
-/// `title: from → to %` for milestones whose snapshots moved in the period, and the ones done.
+/// The milestones finished in the period.
 fn progress_lines(store: &Store, pid: &str, from: NaiveDate, to: NaiveDate) -> Vec<String> {
-    let mut out = vec![];
-    for m in store.milestones(pid).unwrap_or_default() {
-        if m.done_at.is_some_and(|d| d >= from && d <= to) {
-            out.push(format!("完成：{}", m.title));
-            continue;
-        }
-        let hist = store.progress_history(pid, &m.id, from - Days::days(60), to).unwrap_or_default();
-        let before = hist.iter().rev().find(|(d, _)| *d < from).map(|(_, v)| *v);
-        let after = hist.iter().rev().find(|(d, _)| *d >= from && *d <= to).map(|(_, v)| *v);
-        if let (Some(b), Some(a)) = (before, after) {
-            if (a - b).abs() >= 0.5 {
-                out.push(format!("{}: {:.0} → {:.0} %", m.title, b, a));
-            }
-        }
-    }
-    out
+    store.milestones(pid).unwrap_or_default().into_iter().filter(|m| m.done_at.is_some_and(|d| d >= from && d <= to)).map(|m| format!("完成：{}", m.title)).collect()
 }
 
 /// Strip a code fence a model may wrap its text in.
@@ -455,14 +251,7 @@ fn clean_answer(a: &str) -> String {
 /// remade when stale); when false (a month's weeks) a missing one is made from the day digests
 /// that already exist, and existing ones are used as they are. `today` bounds which lower
 /// periods are worth making.
-pub(crate) async fn refresh_digest_with<C: Complete>(
-    store: &Store,
-    ai: &C,
-    pid: &str,
-    period: &DigestPeriod,
-    make_lower: bool,
-    today: NaiveDate,
-) -> Result<bool, String> {
+async fn refresh(store: &Store, models: &Models, pid: &str, period: &DigestPeriod, make_lower: bool, today: NaiveDate) -> Result<bool, String> {
     let project = store.project(pid).map_err(|e| e.to_string())?;
     let (from, to) = period_range(period).ok_or_else(|| "日期不正確".to_string())?;
 
@@ -483,7 +272,7 @@ pub(crate) async fn refresh_digest_with<C: Complete>(
                 if make_lower || d.is_none() {
                     // Week → days (which have nothing below); month → weeks, made from days that exist.
                     let lower_make = matches!(lower, DigestPeriod::Day { .. });
-                    let r = Box::pin(refresh_digest_with(store, ai, pid, &lower, lower_make, today)).await;
+                    let r = Box::pin(refresh(store, models, pid, &lower, lower_make, today)).await;
                     if let Err(e) = r {
                         if d.is_none() {
                             return Err(e);
@@ -506,7 +295,7 @@ pub(crate) async fn refresh_digest_with<C: Complete>(
     if store.digest(pid, period).map_err(|e| e.to_string())?.is_some_and(|d| d.inputs == hash) {
         return Ok(false);
     }
-    let answer = ai.complete(task::DIGEST, &cl::digest_prompt(&ask)).await?;
+    let answer = models.complete(task::DIGEST, &cl::digest_prompt(&ask)).await?;
     let text = clean_answer(&answer);
     if text.is_empty() {
         return Err("模型沒有回傳摘要".into());
@@ -522,36 +311,11 @@ pub(crate) async fn refresh_digest_with<C: Complete>(
 mod tests {
     use super::*;
     use chrono::NaiveTime;
-    use lore_chron::Anchor;
+    use lore_chron::{Project, SourceDef};
+    use lore_research::http::{MockHttp, Response};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
-    }
-    fn at(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).unwrap()
-    }
-    fn project(anchors: Vec<Anchor>) -> Project {
-        Project {
-            id: "p_a".into(),
-            name: "日語".into(),
-            description: String::new(),
-            tags: vec![],
-            created: d(2026, 1, 1),
-            archived: false,
-            order: 0,
-            anchors,
-            layout: None,
-            starter: None,
-            intake: None,
-        }
-    }
-    #[test]
-    fn battery_detection_parses_pmset() {
-        let batt = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1) 62%; discharging; 3:10 remaining present: true";
-        let ac = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1) 100%; charged; 0:00 remaining present: true";
-        assert!(parse_on_battery(batt));
-        assert!(!parse_on_battery(ac));
-        assert!(!parse_on_battery(""));
     }
 
     #[test]
@@ -584,7 +348,7 @@ mod tests {
         let e = |i: usize, text: String| Entry {
             id: format!("e_{i}"),
             date: d(2026, 12, 1),
-            time: (i == 0).then(|| at(8, 5)),
+            time: (i == 0).then(|| NaiveTime::from_hms_opt(8, 5, 0).unwrap()),
             text,
             tags: vec![],
             refs: vec![],
@@ -605,7 +369,50 @@ mod tests {
         assert_eq!(clean_answer(" 今天讀了書。 "), "今天讀了書。");
     }
 
-    // ── need the other packages (P1 store/index, P2 progress, P4 crawler, P5 prompts) ──
+    fn new_project(store: &Store, name: &str) -> Project {
+        let p = Project {
+            id: lore_chron::ids::new(lore_chron::ids::PROJECT),
+            name: name.into(),
+            description: String::new(),
+            tags: vec![],
+            created: d(2026, 1, 1),
+            archived: false,
+            order: 0,
+            anchors: vec![],
+            layout: None,
+            starter: None,
+            intake: None,
+        };
+        store.put_project(&p).unwrap();
+        p
+    }
+
+    fn entry(text: &str, day: NaiveDate) -> Entry {
+        Entry { id: lore_chron::ids::new(lore_chron::ids::ENTRY), date: day, time: None, text: text.into(), tags: vec![], refs: vec![], milestone: None, values: Default::default(), origin: Default::default() }
+    }
+
+    #[tokio::test]
+    async fn refresh_digest_skips_unchanged() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::open(&t.path().join("data")).unwrap();
+        let p = new_project(&store, "日語");
+        let day = d(2026, 12, 1);
+        let e = entry("讀了兩章", day);
+        store.put_entry(&p.id, &e).unwrap();
+        let ai = Models::scripted(&[(task::DIGEST, &["昨天讀了兩章。"][..])]);
+        let per = DigestPeriod::Day { date: day };
+        let today = d(2026, 12, 2);
+        assert!(refresh(&store, &ai, &p.id, &per, true, today).await.unwrap());
+        assert!(!refresh(&store, &ai, &p.id, &per, true, today).await.unwrap(), "same inputs: skipped");
+        let mut e2 = e.clone();
+        e2.text = "讀了三章".into();
+        store.put_entry(&p.id, &e2).unwrap();
+        assert!(refresh(&store, &ai, &p.id, &per, true, today).await.unwrap(), "changed inputs: remade");
+        // a week over that day makes from the day digest, and an empty day makes nothing
+        let wk = DigestPeriod::Week { year: 2026, week: 49 };
+        assert!(refresh(&store, &ai, &p.id, &wk, true, today).await.unwrap());
+        assert!(!refresh(&store, &ai, &p.id, &DigestPeriod::Day { date: d(2026, 12, 5) }, true, today).await.unwrap());
+    }
 
     struct NoRem;
     impl reminders::Runner for NoRem {
@@ -617,101 +424,36 @@ mod tests {
         }
     }
 
-    struct Fake;
-
-    #[async_trait]
-    impl Complete for Fake {
-        async fn complete(&self, task: &str, _: &Prompt) -> Result<String, String> {
-            match task {
-                _ => Ok("昨天讀了兩章。".into()),
-            }
-        }
-    }
-
-    #[async_trait]
-    impl Summarize for Fake {
-        async fn summarize(&self, items: &[lore_chron::llm::RawItem], _: &str) -> Result<Vec<String>, String> {
-            Ok(items.iter().map(|_| "摘要一。摘要二。".to_string()).collect())
-        }
-        async fn search(&self, _: &str, _: u32) -> Result<Vec<(String, String, String)>, String> {
-            Ok(vec![])
-        }
-        async fn extract(&self, _: &str, _: &str) -> Result<(lore_chron::ExtractRule, String), String> {
-            Err("fake".into())
-        }
-    }
-
-    fn new_project(store: &Store, name: &str) -> Project {
-        let mut p = project(vec![]);
-        p.id = lore_chron::ids::new(lore_chron::ids::PROJECT);
-        p.name = name.into();
-        store.put_project(&p).unwrap();
-        p
-    }
-
     #[tokio::test]
-    async fn refresh_digest_skips_unchanged() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::open(&t.path().join("data")).unwrap();
-        let p = new_project(&store, "日語");
-        let day = d(2026, 12, 1);
-        let e = Entry {
-            id: lore_chron::ids::new(lore_chron::ids::ENTRY),
-            date: day,
-            time: None,
-            text: "讀了兩章".into(),
-            tags: vec![],
-            refs: vec![],
-            milestone: None,
-            values: Default::default(),
-            origin: Default::default(),
-        };
-        store.put_entry(&p.id, &e).unwrap();
-        let ai = Fake;
-        let per = DigestPeriod::Day { date: day };
-        let today = d(2026, 12, 2);
-        assert!(refresh_digest_with(&store, &ai, &p.id, &per, true, today).await.unwrap());
-        assert!(!refresh_digest_with(&store, &ai, &p.id, &per, true, today).await.unwrap(), "same inputs: skipped");
-        let mut e2 = e.clone();
-        e2.text = "讀了三章".into();
-        store.put_entry(&p.id, &e2).unwrap();
-        assert!(refresh_digest_with(&store, &ai, &p.id, &per, true, today).await.unwrap(), "changed inputs: remade");
-        // a week over that day makes from the day digest, and an empty day makes nothing
-        let wk = DigestPeriod::Week { year: 2026, week: 49 };
-        assert!(refresh_digest_with(&store, &ai, &p.id, &wk, true, today).await.unwrap());
-        assert!(!refresh_digest_with(&store, &ai, &p.id, &DigestPeriod::Day { date: d(2026, 12, 5) }, true, today).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn run_due_end_to_end_with_fakes() {
-        use lore_research::http::{MockHttp, Response};
+    async fn run_due_runs_what_is_due_once() {
         let t = tempfile::tempdir().unwrap();
         let store = Store::open(&t.path().join("data")).unwrap();
         let cache = t.path().join("cache");
         let p = new_project(&store, "新聞");
-        let src = SourceDef {
+        let src = |name: &str, schedule| SourceDef {
             id: lore_chron::ids::new(lore_chron::ids::SOURCE),
-            name: "測試來源".into(),
+            name: name.into(),
             kind: SourceKind::Feed { url: "https://example.com/feed.xml".into() },
             folder: "news".into(),
-            schedule: lore_chron::Schedule::Hours { hours: 1 },
+            schedule,
             outputs: Default::default(),
             paused: false,
             tags: vec![],
         };
-        store.put_sources(&p.id, std::slice::from_ref(&src)).unwrap();
+        let daily = src("每天", lore_chron::Schedule::Daily { at: NaiveTime::from_hms_opt(0, 0, 0).unwrap() });
+        let manual = src("手動", lore_chron::Schedule::Manual);
+        store.put_sources(&p.id, &[daily.clone(), manual]).unwrap();
         let rss = r#"<rss version="2.0"><channel><item><title>甲</title><link>https://example.com/a</link><description>內文</description></item></channel></rss>"#;
         let http = MockHttp::new().on("robots.txt", Response::status(404, "")).on("feed.xml", Response::ok(rss));
-        let ai = Fake;
+        let c = Crawler::new(Box::new(http), &cache, Policy { min_gap: std::time::Duration::ZERO, ..Policy::default() });
+        let ai = Models::scripted(&[(task::FEED, &[r#"{"summaries":["甲的摘要。"]}"#][..]), (task::DIGEST, &["摘要。"][..])]);
         let now = Local::now();
-        let rep = run_due_with(&store, &cache, &ai, Box::new(http), &lore_chron::lore::NoLore, now, false, &NoRem).await;
-        assert_eq!(rep.sources.len(), 1, "{rep:?}");
-        // second run in the same minute: the source is not due again
-        let http2 = MockHttp::new();
-        let rep2 = run_due_with(&store, &cache, &ai, Box::new(http2), &lore_chron::lore::NoLore, now, false, &NoRem).await;
-        assert!(rep2.sources.is_empty());
-        // on battery: sources skipped
-        let rep3 = run_due_with(&store, &cache, &ai, Box::new(MockHttp::new()), &lore_chron::lore::NoLore, now + Days::hours(5), true, &NoRem).await;
-        assert!(rep3.sources.is_empty());
+        let rep = run_due(&store, &c, &ai, now, &NoRem).await;
+        assert_eq!(rep.sources.len(), 1, "only the daily one is due: {rep:?}");
+        assert_eq!(rep.sources[0].new_items, 1);
+        assert_eq!(c.last_run(&daily.id).unwrap().new_items, 1, "the one last-run record");
+        // again at once: it ran today, so it is not due again
+        let rep2 = run_due(&store, &c, &ai, now, &NoRem).await;
+        assert!(rep2.sources.is_empty(), "{rep2:?}");
     }
 }

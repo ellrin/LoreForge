@@ -87,14 +87,6 @@ fallback = "claude:selected"
 offline = true
 max_tokens = 3000
 
-# The model searches the web itself: Claude only.
-[task.ch-search]
-label = "L-Chron 網路搜尋來源"
-class = "ask"
-needs = { json = true, web = true, context = 8000 }
-default = "claude:selected"
-max_tokens = 3000
-
 [task.ch-extract]
 label = "L-Chron 網頁擷取規則"
 agy = true

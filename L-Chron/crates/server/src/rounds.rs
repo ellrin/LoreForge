@@ -3,7 +3,7 @@
 //!
 //! Stages: `plan` asks `ch-layout` for the new specs (each with a hero description and its
 //! parts); `make` then works on every spec in parallel: hero (`Models::image`, else a sanitized
-//! SVG from `ch-svg`, else none) → anchors (`ch-anchors`, PNG only) → `layout::validate` (one
+//! SVG from `ch-svg`, else none) → anchors (`ch-anchors`, pictures only) → `layout::validate` (one
 //! retry of the layout call with the issues appended) → `Store::put_layout`. A spec that still
 //! fails is stored with `meta.error` so the screen shows it and the other versions go on.
 
@@ -101,11 +101,25 @@ fn issues_text(issues: &[layout::Issue]) -> Vec<String> {
     }).collect()
 }
 
-/// A hero picture: generated PNG, else a sanitized SVG, else nothing.
+/// The file extension of a generated picture's media type (`None` = not a picture we keep).
+pub fn hero_ext(mime: &str) -> Option<&'static str> {
+    match mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+/// A hero picture: the generated one (saved with the extension of its media type), else a
+/// sanitized SVG, else nothing.
 async fn make_hero(env: &MakeEnv, hero: &HeroMeta) -> Option<(&'static str, Vec<u8>)> {
     let style = &env.ask.style;
     match env.models.image(&llm::image_prompt(hero, style)).await {
-        Ok(png) if !png.is_empty() => return Some(("png", png)),
+        Ok(img) if !img.bytes.is_empty() => match hero_ext(&img.mime) {
+            Some(ext) => return Some((ext, img.bytes)),
+            None => eprintln!("ch-server: hero image: unknown type {}", img.mime),
+        },
         Ok(_) => {}
         Err(e) => eprintln!("ch-server: hero image: {e}"),
     }
@@ -115,12 +129,12 @@ async fn make_hero(env: &MakeEnv, hero: &HeroMeta) -> Option<(&'static str, Vec<
     Some(("svg", clean.into_bytes()))
 }
 
-/// Anchors of the parts on a PNG hero; empty when the vision model cannot say.
-async fn make_anchors(env: &MakeEnv, i: usize, png: &[u8], idea: &LayoutIdea, parts: &[String]) -> Vec<HeroAnchor> {
+/// Anchors of the parts on a picture hero (`ext`: png, jpg or webp); empty when the vision model cannot say.
+async fn make_anchors(env: &MakeEnv, i: usize, ext: &str, png: &[u8], idea: &LayoutIdea, parts: &[String]) -> Vec<HeroAnchor> {
     if parts.is_empty() {
         return vec![];
     }
-    let path = env.work.join(format!("hero-{i}.png"));
+    let path = env.work.join(format!("hero-{i}.{ext}"));
     if std::fs::create_dir_all(&env.work).and_then(|_| std::fs::write(&path, png)).is_err() {
         return vec![];
     }
@@ -152,7 +166,6 @@ async fn make_one(env: Arc<MakeEnv>, i: usize, mut idea: LayoutIdea) -> Result<I
     if let Some(h) = idea.hero.clone() {
         hero_file = make_hero(&env, &h).await;
         match hero_file.as_ref().map(|(f, b)| (*f, b)) {
-            Some(("png", png)) => anchors = make_anchors(&env, i, png, &idea, &h.parts).await,
             // An SVG names its parts itself (`<g id="part-<name>">`): keep the part → milestone
             // links with x = y = 0, and the page places them from the drawing's own boxes.
             Some(("svg", _)) => {
@@ -163,7 +176,8 @@ async fn make_one(env: Arc<MakeEnv>, i: usize, mut idea: LayoutIdea) -> Result<I
                     .map(|(part, m)| HeroAnchor { part: part.clone(), milestone: m.clone(), x: 0, y: 0, bbox: None, side: LabelSide::Auto, manual: false })
                     .collect()
             }
-            _ => {}
+            Some((ext, img)) => anchors = make_anchors(&env, i, ext, img, &idea, &h.parts).await,
+            None => {}
         }
     }
     let ctx = Ctx { has_hero: hero_file.is_some(), ..env.ctx.clone() };
@@ -265,8 +279,8 @@ fn is_settled(state: &str) -> bool {
     !matches!(state, lore_jobs::status::RUNNING | lore_jobs::status::REVIEW)
 }
 
-/// `{state: running|done|failed, progress: 0–1, message, seq, result?}` of a job. A stopped or
-/// interrupted job is `failed` (the page offers a new round).
+/// `{state: running|done|failed, message, seq, result?}` of a job. A stopped or interrupted job
+/// is `failed` (the page offers a new round).
 pub fn job_json(jobs: &Jobs, job: &Job) -> Value {
     let view = jobs.view(job);
     let raw = view["state"].as_str().unwrap_or("running");
@@ -275,34 +289,14 @@ pub fn job_json(jobs: &Jobs, job: &Job) -> Value {
         lore_jobs::status::RUNNING | lore_jobs::status::REVIEW => "running",
         _ => "failed",
     };
-    let stages = view["stages"].as_array().cloned().unwrap_or_default();
-    let n = stages.len().max(1) as f64;
-    let mut sum = 0.0;
-    let mut label = String::new();
-    for st in &stages {
-        match st["state"].as_str() {
-            Some("done") => sum += 1.0,
-            Some("running") => {
-                let c = &st["counts"];
-                if let (Some(d), Some(t)) = (c["done"].as_f64(), c["total"].as_f64()) {
-                    sum += if t > 0.0 { d / t } else { 0.0 };
-                    label = format!("{}（{}/{}）", st["label"].as_str().unwrap_or(""), d, t);
-                } else {
-                    label = st["label"].as_str().unwrap_or("").to_string();
-                }
-            }
-            _ => {}
-        }
-    }
-    let progress = if state == "done" { 1.0 } else { (sum / n).clamp(0.0, 0.99) };
     let message = match (state, raw) {
         ("failed", lore_jobs::status::STOPPED) => "已停止".to_string(),
         ("failed", lore_jobs::status::INTERRUPTED) => "上次沒有做完（程式中途關閉）".to_string(),
         ("failed", _) => view["error"].as_str().unwrap_or("失敗").to_string(),
         ("done", _) => "完成".to_string(),
-        _ => label,
+        _ => String::new(),
     };
-    let mut out = json!({ "state": state, "progress": progress, "message": message, "seq": view["seq"] });
+    let mut out = json!({ "state": state, "message": message, "seq": view["seq"] });
     if state == "done" {
         if let Some(r) = jobs.specs().last().and_then(|sp| job.output(sp.id)) {
             out["result"] = r;
@@ -360,6 +354,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hero_extension_from_mime() {
+        assert_eq!(hero_ext("image/png"), Some("png"));
+        assert_eq!(hero_ext("image/jpeg"), Some("jpg"));
+        assert_eq!(hero_ext("image/webp"), Some("webp"));
+        assert_eq!(hero_ext("IMAGE/PNG; charset=binary"), Some("png"));
+        assert_eq!(hero_ext("image/gif"), None);
+        assert_eq!(hero_ext("text/html"), None);
+        // and the route serves each extension back as its own type
+        for ext in ["png", "jpg", "webp", "svg"] {
+            let mime = crate::routes::layouts::hero_mime(ext);
+            assert_eq!(hero_ext(mime).unwrap_or("svg"), ext, "{mime}");
+        }
+    }
+
     #[tokio::test]
     async fn jobs_long_poll_returns_on_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -370,16 +379,7 @@ mod tests {
         let first = poll(&jobs, &job.id, Duration::from_secs(5), Some(0)).await.unwrap();
         assert_eq!(first["state"], "running");
         assert!(running_for(&jobs, "p_1") && !running_for(&jobs, "p_2"));
-        // wait until b reports its counts
-        for _ in 0..200 {
-            if job_json(&jobs, &job)["message"].as_str().is_some_and(|m| m.contains("1/2")) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let v = job_json(&jobs, &job);
-        assert_eq!(v["state"], "running");
-        assert!((v["progress"].as_f64().unwrap() - 0.75).abs() < 1e-9, "{v}");
+        assert_eq!(first["message"], "");
         // a poll started now returns as soon as the job changes, not after the full wait
         let (jobs2, id) = (jobs.clone(), job.id.clone());
         let waiter = tokio::spawn(async move {
@@ -395,7 +395,6 @@ mod tests {
         job.settled().await;
         let done = job_json(&jobs, &job);
         assert_eq!(done["state"], "done");
-        assert_eq!(done["progress"], 1.0);
         assert_eq!(done["result"]["layouts"][0], "l_x");
         assert!(v["seq"].as_u64().unwrap() > 0);
         // a settled job answers at once; an unknown one is None
