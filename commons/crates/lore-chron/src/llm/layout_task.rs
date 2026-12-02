@@ -20,7 +20,7 @@ spec 規則：\n\
 各種版面之間要有明顯差異（重點不同、排列不同）。保留的版面不要重做；被淘汰的版面是「不要這樣」，避開它們的風格。\n\
 輸出 JSON 物件：{{\"ideas\":[{{\"spec\":…,\"hero\":…}}]}}，剛好 {n} 個 idea，不要多餘的文字。",
         n = ask.make,
-        blocks = block_list()
+        blocks = crate::layout::catalog_for_prompt()
     );
     let p = &ask.project;
     let mut u = format!("專案：{}\n", cap_chars(&p.name, MAX_TEXT_FIELD));

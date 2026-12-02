@@ -27,34 +27,14 @@ pub(crate) fn cap_chars(s: &str, n: usize) -> String {
     }
 }
 
-/// The first JSON value in `text` that satisfies `pred`: the whole text, a fenced block,
-/// or any `{`/`[` start (trailing prose after the value is ignored).
+/// The first JSON value in `text` that satisfies `pred`: the whole text, or any `{`/`[` start
+/// (prose and ``` fences around the value are ignored).
 pub(crate) fn extract_json(text: &str, pred: fn(&Value) -> bool) -> Option<Value> {
     let t = text.trim();
     if let Ok(v) = serde_json::from_str::<Value>(t)
         && pred(&v)
     {
         return Some(v);
-    }
-    // Fenced blocks.
-    let mut rest = t;
-    while let Some(a) = rest.find("```") {
-        let after = &rest[a + 3..];
-        let Some(b) = after.find("```") else { break };
-        let mut body = &after[..b];
-        // Drop the language tag line (```json).
-        if let Some(nl) = body.find('\n') {
-            let first = body[..nl].trim();
-            if first.chars().all(|c| c.is_ascii_alphanumeric()) {
-                body = &body[nl + 1..];
-            }
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(body.trim())
-            && pred(&v)
-        {
-            return Some(v);
-        }
-        rest = &after[b + 3..];
     }
     // Any value start, tolerating prose before and after.
     for (i, c) in t.char_indices() {
@@ -106,9 +86,10 @@ pub(crate) fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Description of every block kind, built from the registry (P6's catalog is not used).
-pub(crate) fn block_list() -> String {
-    crate::layout::BLOCKS.iter().map(|b| format!("- {}：{}", b.kind, b.doc)).collect::<Vec<_>>().join("\n")
+/// A plain http(s) URL without whitespace.
+pub(crate) fn is_http(u: &str) -> bool {
+    let l = u.trim().to_ascii_lowercase();
+    (l.starts_with("http://") && l.len() > 7 || l.starts_with("https://") && l.len() > 8) && !l.chars().any(char::is_whitespace)
 }
 
 pub(crate) fn tag_list(tags: &[String]) -> String {
@@ -126,7 +107,7 @@ period 為 day、week、month；aggregate 為 last、sum、avg、min、max、uni
 series_goal（series、target、baseline：數值從 baseline 走向 target，可以往下）、children（子項加權平均）、\
 brain（query：符合標籤的知識卡片中已懂的比例）、reader（papers 或 folder：論文已讀懂的比例）、folder（path 與 done 規則：資料夾內達標檔案的比例）。
 3. 錨定日（anchor）：有名稱的關鍵日期，相對期限與提醒都從它算。
-4. 來源（source）：kind 為 feed（RSS／Atom 網址）、page（單一網頁加擷取規則）、search（由模型搜尋）、local（本機資料夾）；\
-優先順序是 feed ＞ page ＞ search，能用前面的就不要用後面的。每個來源有 folder（動態存放的資料夾名稱）與 schedule。
+4. 來源（source）：kind 為 feed（RSS／Atom 網址）或 page（單一網頁加擷取規則）；\
+優先用 feed，沒有才用 page。每個來源有 folder（動態存放的資料夾名稱）與 schedule。
 5. 提醒（reminder）：每日回顧、期限前 N 天、錨定日前 N 天。
 6. 標籤：沿用已有的標籤；沒有合適的才新增，新標籤要短。";

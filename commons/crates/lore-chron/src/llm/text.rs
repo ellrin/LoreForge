@@ -1,9 +1,8 @@
-//! ch-digest, ch-feed, ch-search, ch-extract.
+//! ch-digest, ch-feed, ch-extract.
 
 use super::util::*;
 use super::{DigestAsk, Prompt, RawItem};
 use crate::types::*;
-use chrono::NaiveDate;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -124,48 +123,6 @@ pub fn feed_parse(answer: &str, n: usize) -> crate::Result<Vec<String>> {
     Ok(out)
 }
 
-// ───────────────────────────── search ─────────────────────────────
-
-pub fn search_prompt(query: &str, max_items: u32, today: NaiveDate) -> Prompt {
-    let system = format!(
-        "你是網路搜尋助手，使用繁體中文。今天是 {today}。請上網搜尋使用者給的查詢，挑出最相關、最新的結果，最多 {max_items} 則。\n\
-規則：\n\
-- 每則有 title、url（真實、可開啟的 http 或 https 網址，來自搜尋結果，不要編造）、summary（2 到 3 句繁體中文，客觀陳述事實，不加意見）。\n\
-- 沒有可靠的結果就回空陣列，不要湊數。\n\
-- 輸出 JSON 物件 {{\"items\":[…]}}，不要多餘的文字。"
-    );
-    let user = format!("查詢：{}\n", cap_chars(query, 500));
-    let schema = json!({
-        "type": "object", "required": ["items"],
-        "properties": {"items": {"type": "array", "maxItems": max_items, "items": {
-            "type": "object", "required": ["title", "url", "summary"],
-            "properties": {"title": {"type": "string"}, "url": {"type": "string"}, "summary": {"type": "string"}}}}}
-    });
-    Prompt { system, user, schema: Some(schema) }
-}
-
-fn is_http(u: &str) -> bool {
-    let l = u.to_ascii_lowercase();
-    (l.starts_with("http://") && l.len() > 7 || l.starts_with("https://") && l.len() > 8) && !u.chars().any(char::is_whitespace)
-}
-
-pub fn search_parse(answer: &str, max_items: u32) -> crate::Result<Vec<(String, String, String)>> {
-    let items = array_answer(answer, &["items", "results"], "搜尋結果")?;
-    let mut out: Vec<(String, String, String)> = Vec::new();
-    for it in &items {
-        let (Some(title), Some(url)) = (str_of(it, "title"), str_of(it, "url")) else { continue };
-        if !is_http(url) || out.iter().any(|(_, u, _)| u == url) {
-            continue;
-        }
-        let summary = cut_sentences(str_of(it, "summary").unwrap_or(""), 3);
-        out.push((title.to_string(), url.to_string(), summary));
-        if out.len() >= max_items as usize {
-            break;
-        }
-    }
-    Ok(out)
-}
-
 // ───────────────────────────── extract ─────────────────────────────
 
 pub fn extract_prompt(page_text: &str, want: &str) -> Prompt {
@@ -246,22 +203,6 @@ mod tests {
         assert!(feed_parse(r#"["a","b"]"#, 3).is_err());
         assert!(feed_parse(r#"["a",""]"#, 2).is_err());
         assert!(feed_parse("no json", 1).is_err());
-    }
-
-    #[test]
-    fn search_parse_filters_bad_urls() {
-        let a = r#"{"items":[
-         {"title":"a","url":"https://x.example/1","summary":"一。二。三。四。"},
-         {"title":"b","url":"javascript:alert(1)","summary":"s"},
-         {"title":"c","url":"ftp://x/y","summary":"s"},
-         {"title":"d","url":"https://x.example/1","summary":"dup"},
-         {"title":"e","url":"http://x.example/2","summary":"ok"},
-         {"title":"f","url":"https://x.example/3","summary":"ok"}]}"#;
-        let v = search_parse(a, 2).unwrap();
-        assert_eq!(v.len(), 2);
-        assert_eq!(v[0].2, "一。二。三。");
-        assert_eq!(v[1].1, "http://x.example/2");
-        assert!(search_parse("[]", 3).unwrap().is_empty());
     }
 
     #[test]

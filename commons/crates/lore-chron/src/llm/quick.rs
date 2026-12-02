@@ -91,7 +91,6 @@ pub fn parse(answer: &str, ask: &QuickAsk) -> crate::Result<Preview> {
     let confidence = match v.get("confidence").and_then(Value::as_f64) {
         None => 0.5,
         Some(c) if (0.0..=1.0).contains(&c) => c,
-        Some(c) if c > 1.0 && c <= 100.0 => c / 100.0,
         Some(c) => return Err(invalid(format!("一句話：confidence {c} 不在 0–1"))),
     };
 
@@ -108,7 +107,7 @@ pub fn parse(answer: &str, ask: &QuickAsk) -> crate::Result<Preview> {
         .filter_map(|t| t.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
         .collect();
 
-    let what = str_of(&v, "do").or_else(|| str_of(&v, "kind")).unwrap_or("entry");
+    let what = str_of(&v, "do").unwrap_or("entry");
     let action = match what {
         "entry" | "values" => {
             let values = values_of(&v, &project, ask)?;
@@ -194,14 +193,13 @@ pub fn parse(answer: &str, ask: &QuickAsk) -> crate::Result<Preview> {
 
 fn values_of(v: &Value, project: &str, ask: &QuickAsk) -> crate::Result<BTreeMap<Id, Value2>> {
     let mut out = BTreeMap::new();
-    let list: Vec<(String, Value)> = match v.get("values") {
-        Some(Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| Some((str_of(x, "series")?.to_string(), x.get("value")?.clone())))
-            .collect(),
-        Some(Value::Object(o)) => o.iter().map(|(k, x)| (k.clone(), x.clone())).collect(),
-        _ => vec![],
-    };
+    let list: Vec<(String, Value)> = v
+        .get("values")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|x| Some((str_of(x, "series")?.to_string(), x.get("value")?.clone())))
+        .collect();
     for (sid, raw) in list {
         let Some((_, _, name, kind, _)) = ask.series.iter().find(|(p, id, ..)| p == project && *id == sid) else {
             return Err(invalid(format!("一句話：數值「{sid}」不屬於這個專案")));
@@ -214,9 +212,6 @@ fn values_of(v: &Value, project: &str, ask: &QuickAsk) -> crate::Result<BTreeMap
                         continue;
                     }
                     Value2::Names(names)
-                }
-                Value::String(s) if !s.trim().is_empty() => {
-                    Value2::Names(s.split(['、', ',', '，', ';', '；']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
                 }
                 _ => return Err(invalid(format!("一句話：「{name}」要填名稱"))),
             },

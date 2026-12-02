@@ -117,7 +117,7 @@ mod tests {
     fn intake_prompt_has_schema_and_no_topic_words() {
         let p = prompt(&form(), &["alpha".into(), "beta".into()]);
         assert!(p.schema.is_some());
-        assert!(p.system.contains("繁體中文") && p.system.contains("manual") && p.system.contains("feed ＞ page ＞ search"));
+        assert!(p.system.contains("繁體中文") && p.system.contains("manual") && p.system.contains("優先用 feed"));
         assert!(p.user.contains("測試專案") && p.user.contains("alpha"));
         let all = format!("{}{}", p.system, p.user);
         for w in ["股票", "日文", "飲食", "旅遊", "體重", "機器人", "論文研究", "健身"] {

@@ -18,8 +18,8 @@ milestone.parent、progress.series（counter、series_goal）、source.outputs.s
 - anchors：把表單裡的關鍵日期原樣列入（name、date），需要時可再加；相對期限與 before_anchor 提醒只能用 anchors 裡有的名稱。\n\
 - milestone.deadline：null、{{\"kind\":\"date\",\"date\":\"YYYY-MM-DD\"}} 或 {{\"kind\":\"relative\",\"anchor\":\"名稱\",\"offset_days\":-30}}。\n\
 - milestone.progress 的 kind 只能是 manual、checklist、counter、series_goal、children、brain、reader、folder。\n\
-- source.kind 只能是 feed、page、search、local；feed 要有 url，page 要有 url，search 要有 query，local 要有 path；網址必須是 http 或 https。\
-source.schedule：{{\"every\":\"manual\"}}、{{\"every\":\"daily\",\"at\":\"HH:MM\"}}、{{\"every\":\"hours\",\"hours\":N}}、{{\"every\":\"weekly\",\"weekday\":0到6（0=週一，6=週日），\"at\":\"HH:MM\"}}。\
+- source.kind 只能是 feed、page；都要有 url，網址必須是 http 或 https。\
+source.schedule：{{\"every\":\"manual\"}}、{{\"every\":\"daily\",\"at\":\"HH:MM\"}}、{{\"every\":\"weekly\",\"weekday\":0到6（0=週一，6=週日），\"at\":\"HH:MM\"}}。\
 來源只在使用者的描述真的需要外部資訊時才提議，且只提議你有把握的網址。\n\
 - reminder：{{\"when\":\"daily\",\"at\":\"HH:MM\"}}、{{\"when\":\"before_deadline\",\"milestone\":暫時id,\"days\":N}}、{{\"when\":\"before_anchor\",\"anchor\":名稱,\"days\":N}}，text 為提醒文字。\n\
 - 項目不要太多：數值與里程碑各以必要為限；用不到的積木就給空陣列。\n\
@@ -67,10 +67,7 @@ fn schema() -> Value {
             "items": {"type": "array", "items": {"type": "object", "required": ["text"],
                 "properties": {"text": {"type": "string"}, "done": {"type": "boolean"}}}},
             "series": {"type": "string"}, "target": {"type": "number"}, "baseline": {"type": "number"},
-            "query": {"type": "object", "properties": {
-                "tags": {"type": "array", "items": {"type": "string"}},
-                "kinds": {"type": "array", "items": {"type": "string"}},
-                "ids": {"type": "array", "items": {"type": "string"}}}},
+            "query": {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}},
             "papers": {"type": "array", "items": {"type": "string"}},
             "folder": {"type": "string"}, "path": {"type": "string"},
             "done": {"type": "object"}
@@ -100,9 +97,8 @@ fn schema() -> Value {
             "sources": {"type": "array", "items": {"type": "object", "required": ["id", "name", "kind"],
                 "properties": {
                     "id": {"type": "string"}, "name": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["feed", "page", "search", "local"]},
-                    "url": {"type": "string"}, "query": {"type": "string"}, "max_items": {"type": "integer"},
-                    "path": {"type": "string"}, "folder": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["feed", "page"]},
+                    "url": {"type": "string"}, "folder": {"type": "string"},
                     "schedule": {"type": "object"}, "outputs": {"type": "object"}, "tags": tags}}},
             "reminders": {"type": "array", "items": {"type": "object", "required": ["when"],
                 "properties": {
@@ -257,27 +253,11 @@ pub fn parse_with(answer: &str, known_tags: &[String], today: NaiveDate, intake_
         let name = str_of(&s, "name").ok_or_else(|| invalid("來源缺少名稱"))?.to_string();
         m.insert("id".into(), ids::new(ids::SOURCE).into());
         let kind = str_of(&s, "kind").unwrap_or("");
-        match kind {
-            "feed" | "page" => {
-                let url = str_of(&s, "url").unwrap_or("");
-                if !is_http(url) {
-                    return Err(invalid(format!("來源「{name}」的網址必須是 http 或 https")));
-                }
-            }
-            "search" => {
-                if str_of(&s, "query").is_none() {
-                    return Err(invalid(format!("來源「{name}」缺少 query")));
-                }
-            }
-            "local" => {
-                if str_of(&s, "path").is_none() {
-                    return Err(invalid(format!("來源「{name}」缺少 path")));
-                }
-            }
-            _ => return Err(invalid(format!("來源「{name}」的 kind「{kind}」不認得（只能 feed、page、search、local）"))),
+        if !matches!(kind, "feed" | "page") {
+            return Err(invalid(format!("來源「{name}」的 kind「{kind}」不認得（只能 feed、page）")));
         }
-        if let Some(Value::Number(n)) = m.get("max_items").cloned() {
-            m.insert("max_items".into(), n.as_u64().unwrap_or(5).clamp(1, 20).into());
+        if !is_http(str_of(&s, "url").unwrap_or("")) {
+            return Err(invalid(format!("來源「{name}」的網址必須是 http 或 https")));
         }
         if str_of(&s, "folder").is_none() {
             m.insert("folder".into(), name.clone().into());
@@ -294,9 +274,6 @@ pub fn parse_with(answer: &str, known_tags: &[String], today: NaiveDate, intake_
             o.insert("series".into(), new.map(Value::from).unwrap_or(Value::Null));
         }
         let src: SourceDef = serde_json::from_value(Value::Object(m)).map_err(|e| invalid(format!("來源「{name}」：{e}")))?;
-        if let Schedule::Hours { hours: 0 } = src.schedule {
-            return Err(invalid(format!("來源「{name}」的間隔不能是 0 小時")));
-        }
         draft.sources.push(src);
     }
 
@@ -339,11 +316,6 @@ pub fn parse_with(answer: &str, known_tags: &[String], today: NaiveDate, intake_
         }
     }
     Ok(draft)
-}
-
-fn is_http(u: &str) -> bool {
-    let l = u.trim().to_ascii_lowercase();
-    (l.starts_with("http://") && l.len() > 7) || (l.starts_with("https://") && l.len() > 8)
 }
 
 fn check_milestone(m: &Milestone, anchors: &HashSet<String>) -> crate::Result<()> {

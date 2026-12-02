@@ -1,4 +1,4 @@
-//! P5 — the LLM tasks' contracts (docs/l-chron.md §11): for each task, the input, a prompt
+//! The LLM tasks' contracts (docs/l-chron.md §11): for each task, the input, a prompt
 //! builder and a parser of the model's answer. No model is called here (the server sends the
 //! [`Prompt`] through lore-llm). Inputs are already capped by the caller (Top-K, §12A-7);
 //! builders still truncate defensively. Every user-facing text is Traditional Chinese.
@@ -14,13 +14,19 @@ mod quick;
 mod text;
 mod util;
 
+pub use draft::{parse as draft_parse, parse_with as draft_parse_with, prompt as draft_prompt};
+pub use hero::{anchors_parse, anchors_prompt, image_prompt, svg_parse, svg_prompt};
+pub use intake::{parse as intake_parse, prompt as intake_prompt};
+pub use layout_task::{parse as layout_parse, parse_with as layout_parse_with, prompt as layout_prompt};
+pub use quick::{parse as quick_parse, prompt as quick_prompt};
+pub use text::{digest_inputs_hash, digest_prompt, extract_parse, extract_prompt, feed_parse, feed_prompt};
 pub use util::MAX_FEED_ITEMS;
 
 use crate::types::*;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-/// Task ids as in `tasks.toml`. FROZEN.
+/// Task ids as in `tasks.toml`.
 pub mod task {
     pub const INTAKE: &str = "ch-intake";
     pub const DRAFT: &str = "ch-draft";
@@ -31,7 +37,6 @@ pub mod task {
     pub const QUICK: &str = "ch-quick";
     pub const DIGEST: &str = "ch-digest";
     pub const FEED: &str = "ch-feed";
-    pub const SEARCH: &str = "ch-search";
     pub const EXTRACT: &str = "ch-extract";
 }
 
@@ -41,15 +46,6 @@ pub struct Prompt {
     pub user: String,
     /// JSON schema the answer must follow, when the task answers JSON.
     pub schema: Option<serde_json::Value>,
-}
-
-// ── ch-intake: 3–5 multiple-choice questions, asked once ──
-pub fn intake_prompt(form: &IntakeForm, known_tags: &[String]) -> Prompt {
-    intake::prompt(form, known_tags)
-}
-/// 3–5 questions, each 2–4 options, ids unique.
-pub fn intake_parse(answer: &str) -> crate::Result<Vec<Question>> {
-    intake::parse(answer)
 }
 
 // ── ch-draft: the project's building blocks ──
@@ -63,13 +59,6 @@ pub struct Draft {
     pub reminders: Vec<Reminder>,
     /// Tags the model made up (not in `known_tags`): the screen asks the author.
     pub new_tags: Vec<String>,
-}
-pub fn draft_prompt(intake: &Intake, known_tags: &[String], today: NaiveDate) -> Prompt {
-    draft::prompt(intake, known_tags, today)
-}
-/// Gives fresh ids (the model's ids are only references between items and are remapped).
-pub fn draft_parse(answer: &str, known_tags: &[String], today: NaiveDate) -> crate::Result<Draft> {
-    draft::parse(answer, known_tags, today)
 }
 
 // ── ch-layout: N specs, each with a hero description and its parts ──
@@ -95,35 +84,6 @@ pub struct LayoutIdea {
     /// part name → milestone id.
     pub parts: Vec<(String, Option<Id>)>,
 }
-pub fn layout_prompt(ask: &LayoutAsk) -> Prompt {
-    layout_task::prompt(ask)
-}
-pub fn layout_parse(answer: &str, make: usize) -> crate::Result<Vec<LayoutIdea>> {
-    layout_task::parse(answer, make)
-}
-
-// ── ch-image: the picture (image output; no parser, the server gets bytes) ──
-pub fn image_prompt(hero: &HeroMeta, style: &str) -> String {
-    hero::image_prompt(hero, style)
-}
-
-// ── ch-anchors: boxes of named parts on the picture (vision) ──
-pub fn anchors_prompt(parts: &[String]) -> Prompt {
-    hero::anchors_prompt(parts)
-}
-/// `[{part, box_2d: [ymin, xmin, ymax, xmax]}]`, 0–1000; unknown parts dropped; x/y = centre.
-pub fn anchors_parse(answer: &str, parts: &[String]) -> crate::Result<Vec<HeroAnchor>> {
-    hero::anchors_parse(answer, parts)
-}
-
-// ── ch-svg: fallback picture ──
-pub fn svg_prompt(hero: &HeroMeta, style: &str) -> Prompt {
-    hero::svg_prompt(hero, style)
-}
-/// The `<svg>…</svg>` element out of the answer (sanitizing is `layout::sanitize_svg`).
-pub fn svg_parse(answer: &str) -> crate::Result<String> {
-    hero::svg_parse(answer)
-}
 
 // ── ch-quick: one sentence → entry / values / milestone ──
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,13 +99,6 @@ pub struct QuickAsk {
     /// Series of the candidate projects (project, id, name, kind, unit).
     pub series: Vec<(Id, Id, String, SeriesKind, String)>,
 }
-pub fn quick_prompt(ask: &QuickAsk) -> Prompt {
-    quick::prompt(ask)
-}
-/// Refuses a project or series id not offered in `ask`.
-pub fn quick_parse(answer: &str, ask: &QuickAsk) -> crate::Result<Preview> {
-    quick::parse(answer, ask)
-}
 
 // ── ch-digest: layered (day ← entries+feed, week ← days, month ← weeks) ──
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -158,13 +111,6 @@ pub struct DigestAsk {
     /// `title: from → to %` and milestones done in the period.
     pub progress: Vec<String>,
 }
-pub fn digest_prompt(ask: &DigestAsk) -> Prompt {
-    text::digest_prompt(ask)
-}
-/// The inputs hash written with the digest (stable across runs).
-pub fn digest_inputs_hash(ask: &DigestAsk) -> String {
-    text::digest_inputs_hash(ask)
-}
 
 // ── ch-feed: 2–3 sentences per item, one call per run ──
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -173,41 +119,6 @@ pub struct RawItem {
     pub url: String,
     /// Body text, already cut to a few thousand characters. Never stored.
     pub text: String,
-}
-pub fn feed_prompt(items: &[RawItem], topic: &str) -> Prompt {
-    text::feed_prompt(items, topic)
-}
-/// One summary per item, same order; a summary longer than three sentences is cut.
-pub fn feed_parse(answer: &str, n: usize) -> crate::Result<Vec<String>> {
-    text::feed_parse(answer, n)
-}
-
-// ── ch-search: web search source (the model searches) ──
-pub fn search_prompt(query: &str, max_items: u32, today: NaiveDate) -> Prompt {
-    text::search_prompt(query, max_items, today)
-}
-/// Items with title, url, and a 2–3 sentence summary each.
-pub fn search_parse(answer: &str, max_items: u32) -> crate::Result<Vec<(String, String, String)>> {
-    text::search_parse(answer, max_items)
-}
-
-// ── ch-extract: propose a rule for one value on a page ──
-pub fn extract_prompt(page_text: &str, want: &str) -> Prompt {
-    text::extract_prompt(page_text, want)
-}
-/// The rule and the value it found on this page.
-pub fn extract_parse(answer: &str) -> crate::Result<(ExtractRule, String)> {
-    text::extract_parse(answer)
-}
-
-/// Like [`draft_parse`], also accepting the intake form's anchors for relative deadlines.
-pub fn draft_parse_with(answer: &str, known_tags: &[String], today: NaiveDate, intake_anchors: &[Anchor]) -> crate::Result<Draft> {
-    draft::parse_with(answer, known_tags, today, intake_anchors)
-}
-
-/// Like [`layout_parse`]; a part's milestone id not in `milestone_ids` becomes `None`.
-pub fn layout_parse_with(answer: &str, make: usize, milestone_ids: &[Id]) -> crate::Result<Vec<LayoutIdea>> {
-    layout_task::parse_with(answer, make, milestone_ids)
 }
 
 #[cfg(test)]
