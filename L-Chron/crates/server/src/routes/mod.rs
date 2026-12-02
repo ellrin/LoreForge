@@ -1,0 +1,13 @@
+//! Handlers by area; every one is a plain async fn over [`crate::Shared`].
+
+pub mod entries;
+pub mod intake;
+pub mod layouts;
+pub mod milestones;
+pub mod misc;
+pub mod projects;
+pub mod series;
+pub mod shared;
+pub mod sources;
+
+pub use crate::timeline;
