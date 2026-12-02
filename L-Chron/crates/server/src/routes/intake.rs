@@ -6,10 +6,10 @@ use crate::Shared;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use ch_core::index::{ItemKind, Query};
-use ch_core::llm::{self, Draft, QuickAsk, task};
-use ch_core::store::Store;
-use ch_core::types::*;
+use lore_chron::index::{ItemKind, Query};
+use lore_chron::llm::{self, Draft, QuickAsk, task};
+use lore_chron::store::Store;
+use lore_chron::types::*;
 use serde::Deserialize;
 use serde_json::{Value as Json_, json};
 
@@ -51,7 +51,7 @@ fn quick_ask(s: &Shared, store: &Store, b: &QuickBody) -> Res<QuickAsk> {
     let text = b.text.trim();
     let mut projects: Vec<Project> = Vec::new();
     if let Some(pid) = &b.project {
-        if !ch_core::ids::valid(pid) {
+        if !lore_chron::ids::valid(pid) {
             return Err(ApiError::bad(format!("編號不對：{pid}")));
         }
         projects.push(store.project(pid)?);
@@ -125,14 +125,14 @@ pub struct CommitBody {
 }
 
 /// Write what a preview says. Call with the write lock held. Returns `{entry?, milestone?}`.
-pub fn apply(store: &Store, pid: &str, preview: &Preview) -> ch_core::Result<Json_> {
+pub fn apply(store: &Store, pid: &str, preview: &Preview) -> lore_chron::Result<Json_> {
     store.project(pid)?;
     let mut out = json!({});
     match &preview.action {
         PreviewAction::Entry { entry } => {
             let mut e = entry.clone();
-            if e.id.is_empty() || !ch_core::ids::valid(&e.id) {
-                e.id = ch_core::ids::new(ch_core::ids::ENTRY);
+            if e.id.is_empty() || !lore_chron::ids::valid(&e.id) {
+                e.id = lore_chron::ids::new(lore_chron::ids::ENTRY);
             }
             if e.origin == Origin::Manual && preview.from == "le" {
                 e.origin = Origin::Echo;
@@ -145,8 +145,8 @@ pub fn apply(store: &Store, pid: &str, preview: &Preview) -> ch_core::Result<Jso
         }
         PreviewAction::Milestone { milestone } => {
             let mut m = milestone.clone();
-            if m.id.is_empty() || !ch_core::ids::valid(&m.id) {
-                m.id = ch_core::ids::new(ch_core::ids::MILESTONE);
+            if m.id.is_empty() || !lore_chron::ids::valid(&m.id) {
+                m.id = lore_chron::ids::new(lore_chron::ids::MILESTONE);
             }
             let mut all = store.milestones(pid)?;
             m.order = all.iter().filter(|x| x.parent == m.parent).map(|x| x.order).max().map_or(0, |o| o + 1);
@@ -160,7 +160,7 @@ pub fn apply(store: &Store, pid: &str, preview: &Preview) -> ch_core::Result<Jso
 
 async fn commit_preview(s: &Shared, preview: Preview, project: Option<Id>) -> Res<Json<Json_>> {
     let pid = project.unwrap_or_else(|| preview.project.clone());
-    if !ch_core::ids::valid(&pid) {
+    if !lore_chron::ids::valid(&pid) {
         return Err(ApiError::bad(format!("編號不對：{pid}")));
     }
     let s2 = s.clone();
@@ -168,9 +168,9 @@ async fn commit_preview(s: &Shared, preview: Preview, project: Option<Id>) -> Re
         .write(move |store| {
             let out = apply(store, &pid, &preview)?;
             // a preview that came from the inbox is done
-            if ch_core::ids::valid(&preview.id) {
+            if lore_chron::ids::valid(&preview.id) {
                 match store.drop_pending(&preview.id) {
-                    Ok(()) | Err(ch_core::Error::NotFound(_)) => {}
+                    Ok(()) | Err(lore_chron::Error::NotFound(_)) => {}
                     Err(e) => return Err(e),
                 }
             }

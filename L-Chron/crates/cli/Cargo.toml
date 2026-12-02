@@ -8,7 +8,7 @@ name = "lorechron-cli"
 path = "src/main.rs"
 
 [dependencies]
-ch-core.workspace = true
+lore-chron.workspace = true
 ch-crawl.workspace = true
 ch-server = { path = "../server" }
 lore-home.workspace = true

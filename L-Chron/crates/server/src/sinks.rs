@@ -1,10 +1,10 @@
 //! What the crawler writes through and reads from: [`StoreSinks`] (feed lines, points, a broken
 //! rule flag, each under the write lock) and [`LoreItems`] (local folders, Lore queries, CSV).
 
-use ch_core::llm::RawItem;
-use ch_core::lore::LoreRead;
-use ch_core::store::Store;
-use ch_core::types::*;
+use lore_chron::llm::RawItem;
+use lore_chron::lore::LoreRead;
+use lore_chron::store::Store;
+use lore_chron::types::*;
 use chrono::NaiveDate;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ pub struct StoreSinks {
 }
 
 impl StoreSinks {
-    fn locked<T>(&self, f: impl FnOnce(&Store) -> ch_core::Result<T>) -> ch_core::Result<T> {
+    fn locked<T>(&self, f: impl FnOnce(&Store) -> lore_chron::Result<T>) -> lore_chron::Result<T> {
         let store = Store::open(&self.data)?;
         let _lock = store.lock(WAIT_MS)?;
         f(&store)
@@ -25,13 +25,13 @@ impl StoreSinks {
 }
 
 impl ch_crawl::Sinks for StoreSinks {
-    fn feed(&self, folder: &str, items: &[FeedItem]) -> ch_core::Result<()> {
+    fn feed(&self, folder: &str, items: &[FeedItem]) -> lore_chron::Result<()> {
         self.locked(|s| s.feed_append(&self.project, folder, items))
     }
-    fn point(&self, series: &str, p: &Point) -> ch_core::Result<()> {
+    fn point(&self, series: &str, p: &Point) -> lore_chron::Result<()> {
         self.locked(|s| s.add_point(&self.project, series, p))
     }
-    fn rule_broken(&self, source: &str) -> ch_core::Result<()> {
+    fn rule_broken(&self, source: &str) -> lore_chron::Result<()> {
         self.locked(|s| {
             let mut all = s.sources(&self.project)?;
             let mut changed = false;

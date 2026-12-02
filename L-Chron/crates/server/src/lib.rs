@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::Router;
 use axum::http::header;
 use axum::routing::get;
-use ch_core::index::Index;
-use ch_core::lore::{LocalLore, LoreRead};
-use ch_core::store::Store;
+use lore_chron::index::Index;
+use lore_chron::lore::{LocalLore, LoreRead};
+use lore_chron::store::Store;
 
 pub mod api;
 pub mod env;
@@ -61,7 +61,7 @@ pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: 
 }
 
 /// [`state`] with the model side and the Lore readers given (tests use [`llm::Models::scripted`]
-/// and [`ch_core::lore::NoLore`]).
+/// and [`lore_chron::lore::NoLore`]).
 pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf, models: Arc<llm::Models>, lore: Option<Box<dyn LoreRead>>, isolated: bool) -> Shared {
     let pipeline = Arc::new(rounds::RoundPipeline { data: data.clone(), models: models.clone(), home: home.clone() });
     let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
@@ -84,10 +84,10 @@ impl AppState {
     }
 
     /// Run `f` on the index, opening `cache/index.sqlite` first when needed.
-    pub fn with_index<T>(&self, f: impl FnOnce(&Index) -> ch_core::Result<T>) -> Res<T> {
+    pub fn with_index<T>(&self, f: impl FnOnce(&Index) -> lore_chron::Result<T>) -> Res<T> {
         let mut g = self.index.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
-            std::fs::create_dir_all(&self.cache).map_err(ch_core::Error::from)?;
+            std::fs::create_dir_all(&self.cache).map_err(lore_chron::Error::from)?;
             *g = Some(Index::open(&self.cache.join("index.sqlite"))?);
         }
         let ix = g.as_ref().ok_or_else(|| ApiError::internal("索引打不開"))?;
@@ -103,12 +103,12 @@ impl AppState {
     }
 
     /// One write: take the write lock (2 s, else 409), run `f`, release, sync the index.
-    pub async fn write<T: Send + 'static>(self: &Arc<Self>, f: impl FnOnce(&Store) -> ch_core::Result<T> + Send + 'static) -> Res<T> {
+    pub async fn write<T: Send + 'static>(self: &Arc<Self>, f: impl FnOnce(&Store) -> lore_chron::Result<T> + Send + 'static) -> Res<T> {
         self.write_with(true, f).await
     }
 
     /// [`AppState::write`]; `sync` = false for writes the index does not hold (layouts, settings).
-    pub async fn write_with<T: Send + 'static>(self: &Arc<Self>, sync: bool, f: impl FnOnce(&Store) -> ch_core::Result<T> + Send + 'static) -> Res<T> {
+    pub async fn write_with<T: Send + 'static>(self: &Arc<Self>, sync: bool, f: impl FnOnce(&Store) -> lore_chron::Result<T> + Send + 'static) -> Res<T> {
         let me = self.clone();
         let out = tokio::task::spawn_blocking(move || -> Res<T> {
             let store = Store::open(&me.data)?;

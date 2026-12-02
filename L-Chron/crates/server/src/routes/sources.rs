@@ -3,7 +3,7 @@
 use crate::api::*;
 use crate::sinks::{LoreItems, StoreSinks};
 use crate::Shared;
-use ch_core::types::*;
+use lore_chron::types::*;
 use ch_crawl::{Crawler, Policy, RunReport};
 use axum::Json;
 use axum::extract::State;
@@ -27,7 +27,7 @@ fn read_last(cache: &Path, sid: &str) -> Option<RunReport> {
 }
 
 fn save_last(cache: &Path, r: &RunReport) {
-    if !ch_core::ids::valid(&r.source) {
+    if !lore_chron::ids::valid(&r.source) {
         return;
     }
     let dir = last_dir(cache);
@@ -91,8 +91,8 @@ pub async fn list(State(s): State<Shared>, p: P) -> Res<Json<Vec<SourceRow>>> {
 pub async fn put(State(s): State<Shared>, p: P, Body(mut list): Body<Vec<SourceDef>>) -> Res<Json<Vec<SourceDef>>> {
     for src in &mut list {
         if src.id.is_empty() {
-            src.id = ch_core::ids::new(ch_core::ids::SOURCE);
-        } else if !ch_core::ids::valid(&src.id) {
+            src.id = lore_chron::ids::new(lore_chron::ids::SOURCE);
+        } else if !lore_chron::ids::valid(&src.id) {
             return Err(ApiError::bad(format!("編號不對：{}", src.id)));
         }
         if !plain_name(&src.folder) {

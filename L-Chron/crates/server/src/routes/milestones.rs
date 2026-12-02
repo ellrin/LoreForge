@@ -6,8 +6,8 @@ use crate::Shared;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use ch_core::types::*;
-use ch_core::{anchors as anchor_shift, progress};
+use lore_chron::types::*;
+use lore_chron::{anchors as anchor_shift, progress};
 use chrono::{Duration, NaiveDate};
 use serde::Deserialize;
 use serde_json::Value as Json_;
@@ -20,8 +20,8 @@ pub async fn put_all(State(s): State<Shared>, p: P, Body(mut ms): Body<Vec<Miles
     let today = today();
     for m in &mut ms {
         if m.id.is_empty() {
-            m.id = ch_core::ids::new(ch_core::ids::MILESTONE);
-        } else if !ch_core::ids::valid(&m.id) {
+            m.id = lore_chron::ids::new(lore_chron::ids::MILESTONE);
+        } else if !lore_chron::ids::valid(&m.id) {
             return Err(ApiError::bad(format!("編號不對：{}", m.id)));
         }
         let _ = today;
@@ -48,7 +48,7 @@ fn milestone_from(mut v: Json_) -> Res<Milestone> {
         v["created"] = Json_::String(today().to_string());
     }
     let m: Milestone = serde_json::from_value(v).map_err(|e| ApiError::bad(format!("里程碑內容不對：{e}")))?;
-    if !m.id.is_empty() && !ch_core::ids::valid(&m.id) {
+    if !m.id.is_empty() && !lore_chron::ids::valid(&m.id) {
         return Err(ApiError::bad(format!("編號不對：{}", m.id)));
     }
     if m.title.trim().is_empty() {
@@ -60,7 +60,7 @@ fn milestone_from(mut v: Json_) -> Res<Milestone> {
 pub async fn create(State(s): State<Shared>, p: P, Body(v): Body<Json_>) -> Res<Json<Milestone>> {
     let mut m = milestone_from(v)?;
     if m.id.is_empty() {
-        m.id = ch_core::ids::new(ch_core::ids::MILESTONE);
+        m.id = lore_chron::ids::new(lore_chron::ids::MILESTONE);
     }
     let pid = p.pid().to_string();
     let s2 = s.clone();
@@ -68,7 +68,7 @@ pub async fn create(State(s): State<Shared>, p: P, Body(v): Body<Json_>) -> Res<
         .write(move |store| {
             let mut all = store.milestones(&pid)?;
             if all.iter().any(|x| x.id == m.id) {
-                return Err(ch_core::Error::Invalid(format!("已經有這個里程碑：{}", m.id)));
+                return Err(lore_chron::Error::Invalid(format!("已經有這個里程碑：{}", m.id)));
             }
             m.order = all.iter().filter(|x| x.parent == m.parent).map(|x| x.order).max().map_or(0, |o| o + 1);
             all.push(m.clone());
@@ -94,7 +94,7 @@ pub async fn delete(State(s): State<Shared>, p: P, Q(q): Q<DelQ>) -> Res<StatusC
     let (pid, mid) = (p.pid().to_string(), p.get("mid").to_string());
     s.write(move |store| {
         let all = store.milestones(&pid)?;
-        let gone = all.iter().find(|m| m.id == mid).ok_or_else(|| ch_core::Error::NotFound(format!("里程碑：{mid}")))?.clone();
+        let gone = all.iter().find(|m| m.id == mid).ok_or_else(|| lore_chron::Error::NotFound(format!("里程碑：{mid}")))?.clone();
         let mut remove = std::collections::BTreeSet::from([mid.clone()]);
         if drop_children {
             // the whole subtree
@@ -139,7 +139,7 @@ pub struct HistQ {
 }
 
 pub async fn history(State(s): State<Shared>, p: P, Q(q): Q<HistQ>) -> Res<Json<Vec<(NaiveDate, f64)>>> {
-    if !ch_core::ids::valid(&q.mid) {
+    if !lore_chron::ids::valid(&q.mid) {
         return Err(ApiError::bad(format!("編號不對：{}", q.mid)));
     }
     let to = q.to.unwrap_or_else(today);
@@ -175,10 +175,10 @@ pub struct AnchorBody {
 }
 
 /// The project and the shifts a new date for `anchor` would make.
-fn shifts_for(store: &ch_core::store::Store, pid: &str, anchor: &str, date: NaiveDate) -> ch_core::Result<(Project, Vec<anchor_shift::Shift>)> {
+fn shifts_for(store: &lore_chron::store::Store, pid: &str, anchor: &str, date: NaiveDate) -> lore_chron::Result<(Project, Vec<anchor_shift::Shift>)> {
     let project = store.project(pid)?;
     if !project.anchors.iter().any(|a| a.name == anchor) {
-        return Err(ch_core::Error::NotFound(format!("錨定日：{anchor}")));
+        return Err(lore_chron::Error::NotFound(format!("錨定日：{anchor}")));
     }
     let shifts = anchor_shift::preview(&store.milestones(pid)?, &project.anchors, anchor, date);
     Ok((project, shifts))

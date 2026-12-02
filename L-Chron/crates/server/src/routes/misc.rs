@@ -5,7 +5,7 @@ use crate::env::ProgressRow;
 use crate::{Shared, rounds, work};
 use axum::Json;
 use axum::extract::{Path, State};
-use ch_core::types::Settings;
+use lore_chron::types::Settings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;

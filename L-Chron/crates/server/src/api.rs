@@ -44,8 +44,8 @@ impl ApiError {
 }
 
 /// The status a core error answers with (docs/l-chron-api.md 通則).
-pub fn status_of(e: &ch_core::Error) -> StatusCode {
-    use ch_core::Error as E;
+pub fn status_of(e: &lore_chron::Error) -> StatusCode {
+    use lore_chron::Error as E;
     match e {
         E::NotFound(_) => StatusCode::NOT_FOUND,
         E::Invalid(_) => StatusCode::BAD_REQUEST,
@@ -56,8 +56,8 @@ pub fn status_of(e: &ch_core::Error) -> StatusCode {
     }
 }
 
-impl From<ch_core::Error> for ApiError {
-    fn from(e: ch_core::Error) -> ApiError {
+impl From<lore_chron::Error> for ApiError {
+    fn from(e: lore_chron::Error) -> ApiError {
         ApiError::new(status_of(&e), e.to_string())
     }
 }
@@ -76,7 +76,7 @@ pub fn model_failed(msg: String) -> ApiError {
 }
 
 /// A model answer that does not parse is a content problem (422).
-pub fn answer_unusable(e: ch_core::Error) -> ApiError {
+pub fn answer_unusable(e: lore_chron::Error) -> ApiError {
     ApiError::unprocessable(format!("模型的回答不能用：{e}"), vec![e.to_string()])
 }
 
@@ -98,7 +98,7 @@ impl<S: Send + Sync> FromRequestParts<S> for P {
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<P, ApiError> {
         let axum::extract::Path(m) = axum::extract::Path::<HashMap<String, String>>::from_request_parts(parts, state).await.map_err(|e| ApiError::bad(e.to_string()))?;
         for (k, v) in &m {
-            if !ch_core::ids::valid(v) {
+            if !lore_chron::ids::valid(v) {
                 return Err(ApiError::bad(format!("編號不對（{k}）：{v}")));
             }
         }
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn error_mapping_status_codes() {
-        use ch_core::Error as E;
+        use lore_chron::Error as E;
         assert_eq!(status_of(&E::NotFound("p_x".into())), StatusCode::NOT_FOUND);
         assert_eq!(status_of(&E::Invalid("x".into())), StatusCode::BAD_REQUEST);
         assert_eq!(status_of(&E::Format { file: "a.toml".into(), message: "m".into() }), StatusCode::CONFLICT);

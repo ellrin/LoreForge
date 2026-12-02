@@ -8,10 +8,10 @@
 //! fails is stored with `meta.error` so the screen shows it and the other versions go on.
 
 use crate::llm::Models;
-use ch_core::layout::{self, Ctx, RoundPlan};
-use ch_core::llm::{self, LayoutAsk, LayoutIdea, task};
-use ch_core::store::Store;
-use ch_core::types::*;
+use lore_chron::layout::{self, Ctx, RoundPlan};
+use lore_chron::llm::{self, LayoutAsk, LayoutIdea, task};
+use lore_chron::store::Store;
+use lore_chron::types::*;
 use lore_jobs::{Job, Jobs, Pipeline, StageCx, StageError, StageFuture, StageSpec};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -185,7 +185,7 @@ async fn make_one(env: Arc<MakeEnv>, i: usize, mut idea: LayoutIdea) -> Result<I
             }
         }
     }
-    let lid = ch_core::ids::new(ch_core::ids::LAYOUT);
+    let lid = lore_chron::ids::new(lore_chron::ids::LAYOUT);
     let hero_meta = idea.hero.as_ref().zip(hero_file.as_ref()).map(|(h, (fmt, _))| HeroMeta { description: h.description.clone(), parts: h.parts.clone(), format: fmt.to_string() });
     let meta = LayoutMeta {
         id: lid.clone(),
@@ -199,7 +199,7 @@ async fn make_one(env: Arc<MakeEnv>, i: usize, mut idea: LayoutIdea) -> Result<I
     };
     let (data, pid) = (env.data.clone(), env.pid.clone());
     let meta2 = meta.clone();
-    tokio::task::spawn_blocking(move || -> ch_core::Result<()> {
+    tokio::task::spawn_blocking(move || -> lore_chron::Result<()> {
         let store = Store::open(&data)?;
         let _lock = store.lock(LOCK_MS)?;
         let hero = hero_file.as_ref().map(|(f, b)| (*f, b.as_slice()));

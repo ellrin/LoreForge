@@ -6,9 +6,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use ch_core::layout;
-use ch_core::llm::task;
-use ch_core::types::*;
+use lore_chron::layout;
+use lore_chron::llm::task;
+use lore_chron::types::*;
 use serde::Deserialize;
 use serde_json::{Value as Json_, json};
 
@@ -31,7 +31,7 @@ pub async fn get_one(State(s): State<Shared>, p: P) -> Res<Json<Json_>> {
 pub async fn hero(State(s): State<Shared>, p: P) -> Res<Response> {
     let store = s.store()?;
     let path = store.layout_hero(p.pid(), p.get("lid"))?.ok_or_else(|| ApiError::not_found("這個版面沒有主視覺"))?;
-    let bytes = std::fs::read(&path).map_err(ch_core::Error::from)?;
+    let bytes = std::fs::read(&path).map_err(lore_chron::Error::from)?;
     let svg = path.extension().is_some_and(|e| e == "svg");
     let mime = if svg { "image/svg+xml" } else { "image/png" };
     // an SVG is drawn as a picture only: no script, nothing loaded
@@ -59,7 +59,7 @@ pub async fn get_current(State(s): State<Shared>, p: P) -> Res<Json<Json_>> {
         anchors: project.anchors.iter().map(|a| a.name.clone()).collect(),
         has_hero: false,
     };
-    let starters: Vec<(Spec, layout::Ctx)> = ch_core::store::Store::starters(&crate::starters::dirs(&s.data, s.home.as_ref()))
+    let starters: Vec<(Spec, layout::Ctx)> = lore_chron::store::Store::starters(&crate::starters::dirs(&s.data, s.home.as_ref()))
         .unwrap_or_default()
         .iter()
         .flat_map(|st| starter_specs(&st.dir))
@@ -97,14 +97,14 @@ pub struct CurrentBody {
 }
 
 pub async fn current(State(s): State<Shared>, p: P, Body(b): Body<CurrentBody>) -> Res<Json<Project>> {
-    if !ch_core::ids::valid(&b.lid) {
+    if !lore_chron::ids::valid(&b.lid) {
         return Err(ApiError::bad(format!("編號不對：{}", b.lid)));
     }
     let pid = p.pid().to_string();
     let out = s
         .write_with(false, move |store| {
             if !store.layouts(&pid)?.iter().any(|m| m.id == b.lid) {
-                return Err(ch_core::Error::NotFound(format!("版面：{}", b.lid)));
+                return Err(lore_chron::Error::NotFound(format!("版面：{}", b.lid)));
             }
             let mut x = store.project(&pid)?;
             x.layout = Some(b.lid);
@@ -125,7 +125,7 @@ pub struct RoundBody {
 
 /// Start a round: `{job, plan}`. The work runs in the background (`GET /api/jobs/{job}`).
 pub async fn round(State(s): State<Shared>, p: P, Body(b): Body<RoundBody>) -> Res<Json<Json_>> {
-    if let Some(bad) = b.keep.iter().find(|k| !ch_core::ids::valid(k)) {
+    if let Some(bad) = b.keep.iter().find(|k| !lore_chron::ids::valid(k)) {
         return Err(ApiError::bad(format!("編號不對：{bad}")));
     }
     let pid = p.pid();

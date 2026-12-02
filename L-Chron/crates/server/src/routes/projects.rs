@@ -6,8 +6,8 @@ use crate::{Shared, starters};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use ch_core::llm::Draft;
-use ch_core::types::*;
+use lore_chron::llm::Draft;
+use lore_chron::types::*;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ pub struct ProjectCard {
 }
 
 /// Rows and today's part of one project (an unreadable project gives empty ones).
-pub fn today_part(s: &Shared, store: &ch_core::store::Store, pid: &str, today: NaiveDate) -> (Vec<ProgressRow>, TodayPart) {
+pub fn today_part(s: &Shared, store: &lore_chron::store::Store, pid: &str, today: NaiveDate) -> (Vec<ProgressRow>, TodayPart) {
     let rows = match env::rows(store, pid, s.lore(), today) {
         Ok(r) => r,
         Err(e) => {
@@ -101,7 +101,7 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateBody>) -> Res<J
     if p.name.trim().is_empty() {
         return Err(ApiError::bad("專案要有名稱"));
     }
-    p.id = ch_core::ids::new(ch_core::ids::PROJECT);
+    p.id = lore_chron::ids::new(lore_chron::ids::PROJECT);
     p.archived = false;
     let draft = b.draft;
     let out = s
@@ -183,7 +183,7 @@ pub async fn archive(State(s): State<Shared>, p: P, Body(b): Body<ArchiveBody>) 
 }
 
 pub async fn order(State(s): State<Shared>, Body(ids): Body<Vec<String>>) -> Res<StatusCode> {
-    if let Some(bad) = ids.iter().find(|i| !ch_core::ids::valid(i)) {
+    if let Some(bad) = ids.iter().find(|i| !lore_chron::ids::valid(i)) {
         return Err(ApiError::bad(format!("編號不對：{bad}")));
     }
     s.write(move |store| {
@@ -207,12 +207,12 @@ pub struct StarterBody {
 
 pub async fn save_starter(State(s): State<Shared>, p: P, Body(b): Body<StarterBody>) -> Res<Json<Value>> {
     let (pid, data) = (p.pid().to_string(), s.data.clone());
-    let id = s.write_with(false, move |store| starters::save(store, &data, &pid, &b.save_as).map_err(|e| ch_core::Error::Invalid(e.body["error"].as_str().unwrap_or("存不了範例").to_string()))).await?;
+    let id = s.write_with(false, move |store| starters::save(store, &data, &pid, &b.save_as).map_err(|e| lore_chron::Error::Invalid(e.body["error"].as_str().unwrap_or("存不了範例").to_string()))).await?;
     Ok(Json(json!({ "starter": id })))
 }
 
 pub async fn starters(State(s): State<Shared>) -> Res<Json<Vec<starters::StarterCard>>> {
     let dirs = starters::dirs(&s.data, s.home.as_ref());
-    let all = ch_core::store::Store::starters(&dirs)?;
+    let all = lore_chron::store::Store::starters(&dirs)?;
     Ok(Json(all.iter().map(starters::card).collect()))
 }

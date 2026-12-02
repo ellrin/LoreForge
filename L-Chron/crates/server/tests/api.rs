@@ -6,8 +6,8 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use ch_core::lore::NoLore;
-use ch_core::types::*;
+use lore_chron::lore::NoLore;
+use lore_chron::types::*;
 use ch_server::llm::Models;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -56,7 +56,7 @@ impl App {
     async fn delete(&self, path: &str) -> (StatusCode, Value) {
         self.call(Method::DELETE, path, None).await
     }
-    fn store(&self) -> ch_core::store::Store {
+    fn store(&self) -> lore_chron::store::Store {
         self.shared.store().unwrap()
     }
     async fn new_project(&self, name: &str) -> String {

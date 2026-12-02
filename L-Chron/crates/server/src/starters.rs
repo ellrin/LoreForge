@@ -3,8 +3,8 @@
 //! `private-example/LoreChron/starters/` (read only). "存成範例" writes the first kind.
 
 use crate::api::{ApiError, Res};
-use ch_core::store::{Starter, Store};
-use ch_core::types::Project;
+use lore_chron::store::{Starter, Store};
+use lore_chron::types::Project;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -107,7 +107,7 @@ pub fn save(store: &Store, data: &Path, pid: &str, name: &str) -> Res<String> {
     };
     let from = data.join("projects").join(pid).join("layouts");
     for lid in chosen {
-        if ch_core::ids::valid(lid) && from.join(lid).is_dir() {
+        if lore_chron::ids::valid(lid) && from.join(lid).is_dir() {
             copy_dir(&from.join(lid), &dir.join("layouts").join(lid)).map_err(io)?;
         }
     }
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn toml_of_wraps_a_list_under_its_key() {
-        let a = vec![ch_core::types::Anchor { name: "目標日".into(), date: chrono::NaiveDate::from_ymd_opt(2027, 6, 30).unwrap() }];
+        let a = vec![lore_chron::types::Anchor { name: "目標日".into(), date: chrono::NaiveDate::from_ymd_opt(2027, 6, 30).unwrap() }];
         let t = toml_of("anchor", &a).unwrap();
         assert!(t.contains("[[anchor]]") && t.contains("2027-06-30"), "{t}");
     }

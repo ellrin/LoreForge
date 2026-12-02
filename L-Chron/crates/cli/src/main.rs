@@ -13,8 +13,8 @@
 //! to `due`. Exit codes: 0 ok (also when skipped because the folder is busy), 1 errors in the
 //! report, 2 usage. `LORECHRON_DATA` / `LORECHRON_CACHE` override the two folders.
 
-use ch_core::store::Store;
-use ch_core::DigestPeriod;
+use lore_chron::store::Store;
+use lore_chron::DigestPeriod;
 use ch_server::llm::Models;
 use ch_server::work;
 use chrono::Local;

@@ -1,5 +1,5 @@
 //! Model calls through lore-llm for the tasks of `tasks.toml`. FROZEN signatures: the CLI (P8)
-//! uses [`Models`] too. Build with `ch_core::llm::*_prompt`, send with [`Models::complete`],
+//! uses [`Models`] too. Build with `lore_chron::llm::*_prompt`, send with [`Models::complete`],
 //! parse with `*_parse`.
 //!
 //! Wiring follows L-Reader: the task table is lore-llm's bundled tasks + this app's
@@ -8,8 +8,8 @@
 //! A call that fails once it runs is tried once more on the other kind of engine.
 
 use async_trait::async_trait;
-use ch_core::llm::{self, Prompt, RawItem, task};
-use ch_core::types::ExtractRule;
+use lore_chron::llm::{self, Prompt, RawItem, task};
+use lore_chron::types::ExtractRule;
 use lore_llm::catalog::Catalog;
 use lore_llm::claude_code::{Cache, Cli};
 use lore_llm::router::{ApiAccess, LocalAccess, StandardFactory, SubscriptionAccess};
@@ -221,7 +221,7 @@ impl Models {
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
                 let req = lore_llm::image::ImageRequest::new(prompt);
-                let out = lore_llm::image::generate(&router, ch_core::llm::task::IMAGE, &req).await.map_err(|e| e.to_string())?;
+                let out = lore_llm::image::generate(&router, lore_chron::llm::task::IMAGE, &req).await.map_err(|e| e.to_string())?;
                 Ok(out.bytes)
             }
             // Tests and machines without engines: the SVG fallback takes over.

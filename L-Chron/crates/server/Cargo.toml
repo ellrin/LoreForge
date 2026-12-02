@@ -7,7 +7,7 @@ edition.workspace = true
 # the JSON API of docs/l-chron-api.md. Handlers are plain async fns over `Shared`.
 
 [dependencies]
-ch-core.workspace = true
+lore-chron.workspace = true
 ch-crawl.workspace = true
 lore-home.workspace = true
 lore-llm.workspace = true

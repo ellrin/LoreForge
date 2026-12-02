@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/crawl", "crates/server", "crates/cli"]
+members = ["crates/crawl", "crates/server", "crates/cli"]
 # The desktop shell (apps/desktop) joins once the screens exist; `cargo build` /
 # `cargo test` never need WebView libraries.
-default-members = ["crates/core", "crates/crawl", "crates/server", "crates/cli"]
+default-members = ["crates/crawl", "crates/server", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-ch-core = { path = "crates/core" }
+lore-chron = { path = "../commons/crates/lore-chron" }
 ch-crawl = { path = "crates/crawl" }
 lore-home = { path = "../commons/crates/lore-home" }
 lore-llm = { path = "../commons/crates/lore-llm" }

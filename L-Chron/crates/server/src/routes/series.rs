@@ -5,8 +5,8 @@ use crate::Shared;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use ch_core::aggregate;
-use ch_core::types::*;
+use lore_chron::aggregate;
+use lore_chron::types::*;
 use chrono::{Duration, NaiveDate};
 use serde::Deserialize;
 
@@ -20,8 +20,8 @@ pub async fn get_defs(State(s): State<Shared>, p: P) -> Res<Json<Vec<SeriesDef>>
 pub async fn put_defs(State(s): State<Shared>, p: P, Body(mut defs): Body<Vec<SeriesDef>>) -> Res<Json<Vec<SeriesDef>>> {
     for d in &mut defs {
         if d.id.is_empty() {
-            d.id = ch_core::ids::new(ch_core::ids::SERIES);
-        } else if !ch_core::ids::valid(&d.id) {
+            d.id = lore_chron::ids::new(lore_chron::ids::SERIES);
+        } else if !lore_chron::ids::valid(&d.id) {
             return Err(ApiError::bad(format!("編號不對：{}", d.id)));
         }
         if d.name.trim().is_empty() {
@@ -51,7 +51,7 @@ fn range(q: &RangeQ) -> (NaiveDate, NaiveDate) {
     (q.from.unwrap_or(to - Duration::days(DEFAULT_DAYS)), to)
 }
 
-fn def_of(store: &ch_core::store::Store, pid: &str, sid: &str) -> Res<SeriesDef> {
+fn def_of(store: &lore_chron::store::Store, pid: &str, sid: &str) -> Res<SeriesDef> {
     store.series_defs(pid)?.into_iter().find(|d| d.id == sid).ok_or_else(|| ApiError::not_found(format!("找不到這個數值：{sid}")))
 }
 
@@ -66,10 +66,10 @@ pub async fn add_point(State(s): State<Shared>, p: P, Body(pt): Body<Point>) -> 
     let (pid, sid) = (p.pid().to_string(), p.get("sid").to_string());
     let s2 = s.clone();
     s.write(move |store| {
-        let def = store.series_defs(&pid)?.into_iter().find(|d| d.id == sid).ok_or_else(|| ch_core::Error::NotFound(format!("這個數值：{sid}")))?;
-        let ok = matches!((&def.kind, &pt.value), (SeriesKind::Set, ch_core::types::Value::Names(_)) | (SeriesKind::Number | SeriesKind::Count, ch_core::types::Value::Number(_)));
+        let def = store.series_defs(&pid)?.into_iter().find(|d| d.id == sid).ok_or_else(|| lore_chron::Error::NotFound(format!("這個數值：{sid}")))?;
+        let ok = matches!((&def.kind, &pt.value), (SeriesKind::Set, lore_chron::types::Value::Names(_)) | (SeriesKind::Number | SeriesKind::Count, lore_chron::types::Value::Number(_)));
         if !ok {
-            return Err(ch_core::Error::Invalid("數值的種類和這個數值不合".into()));
+            return Err(lore_chron::Error::Invalid("數值的種類和這個數值不合".into()));
         }
         store.add_point(&pid, &sid, &pt)?;
         super::entries::refresh_done(&s2, store, &pid);

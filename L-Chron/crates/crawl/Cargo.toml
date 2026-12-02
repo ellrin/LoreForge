@@ -5,7 +5,7 @@ edition.workspace = true
 description = "L-Chron sources: polite fetching (robots.txt, per-host spacing, backoff, conditional requests), parsing feeds and pages, de-duplication, summaries only on disk. Knows nothing of Chron's files: it writes through Sinks."
 
 [dependencies]
-ch-core.workspace = true
+lore-chron.workspace = true
 lore-research.workspace = true
 async-trait.workspace = true
 tokio.workspace = true

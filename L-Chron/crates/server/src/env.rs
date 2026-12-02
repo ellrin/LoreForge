@@ -1,10 +1,10 @@
 //! Progress over the files: the [`Env`] ch-core's `progress::evaluate` asks, and the
 //! pre-order rows the screens read.
 
-use ch_core::lore::LoreRead;
-use ch_core::progress::{self, Env};
-use ch_core::store::Store;
-use ch_core::types::*;
+use lore_chron::lore::LoreRead;
+use lore_chron::progress::{self, Env};
+use lore_chron::store::Store;
+use lore_chron::types::*;
 use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -89,13 +89,13 @@ pub fn preorder(ms: &[Milestone]) -> Vec<&Milestone> {
 }
 
 /// Every milestone's value as pre-order rows.
-pub fn rows(store: &Store, pid: &str, lore: &dyn LoreRead, today: NaiveDate) -> ch_core::Result<Vec<ProgressRow>> {
+pub fn rows(store: &Store, pid: &str, lore: &dyn LoreRead, today: NaiveDate) -> lore_chron::Result<Vec<ProgressRow>> {
     let ms = store.milestones(pid)?;
     let project = store.project(pid)?;
     rows_of(store, pid, lore, today, &ms, project.anchors)
 }
 
-pub fn rows_of(store: &Store, pid: &str, lore: &dyn LoreRead, today: NaiveDate, ms: &[Milestone], anchors: Vec<Anchor>) -> ch_core::Result<Vec<ProgressRow>> {
+pub fn rows_of(store: &Store, pid: &str, lore: &dyn LoreRead, today: NaiveDate, ms: &[Milestone], anchors: Vec<Anchor>) -> lore_chron::Result<Vec<ProgressRow>> {
     let env = StoreEnv { store, pid, lore, anchors, today };
     let values = progress::evaluate(ms, &env);
     Ok(preorder(ms)

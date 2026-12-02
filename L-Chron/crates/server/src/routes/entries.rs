@@ -5,9 +5,9 @@ use crate::{AppState, Shared};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use ch_core::index::{ItemKind, Query};
-use ch_core::store::Store;
-use ch_core::types::*;
+use lore_chron::index::{ItemKind, Query};
+use lore_chron::store::Store;
+use lore_chron::types::*;
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::Deserialize;
 use serde_json::Value;
@@ -41,7 +41,7 @@ pub async fn list(State(s): State<Shared>, p: P, Q(q): Q<ListQ>) -> Res<Json<Vec
     store.project(pid)?;
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let text = q.q.as_deref().unwrap_or("").trim();
-    let tags: Vec<String> = q.tag.as_deref().unwrap_or("").split(',').map(|t| ch_core::tags::key(ch_core::tags::parse(t.trim()).1)).filter(|k| !k.is_empty()).collect();
+    let tags: Vec<String> = q.tag.as_deref().unwrap_or("").split(',').map(|t| lore_chron::tags::key(lore_chron::tags::parse(t.trim()).1)).filter(|k| !k.is_empty()).collect();
     if !text.is_empty() || !tags.is_empty() {
         // through the index: Top-limit hits, then only those entries are read
         let hits = s.with_index(|ix| ix.search(&Query { project: Some(pid), kinds: &[ItemKind::Entry], required_tags: &tags, boost_tags: &[], text, from: q.from, to: q.to, limit }))?;
@@ -76,7 +76,7 @@ pub fn entry_from(mut v: Value) -> Res<Entry> {
         v["id"] = Value::String(String::new());
     }
     let e: Entry = serde_json::from_value(v).map_err(|e| ApiError::bad(format!("紀錄內容不對：{e}")))?;
-    if !e.id.is_empty() && !ch_core::ids::valid(&e.id) {
+    if !e.id.is_empty() && !lore_chron::ids::valid(&e.id) {
         return Err(ApiError::bad(format!("編號不對：{}", e.id)));
     }
     if e.text.trim().is_empty() && e.values.is_empty() {
@@ -87,13 +87,13 @@ pub fn entry_from(mut v: Value) -> Res<Entry> {
 
 /// Write a new entry and the points of its `values` (a count entry moves its milestone).
 /// Call with the write lock held.
-pub fn save_new(store: &Store, pid: &str, e: &Entry) -> ch_core::Result<()> {
+pub fn save_new(store: &Store, pid: &str, e: &Entry) -> lore_chron::Result<()> {
     store.put_entry(pid, e)?;
     add_points(store, pid, e.date, &e.values, &e.text)
 }
 
 /// One point per `values` item whose series exists.
-pub fn add_points(store: &Store, pid: &str, date: NaiveDate, values: &std::collections::BTreeMap<Id, Value_>, note: &str) -> ch_core::Result<()> {
+pub fn add_points(store: &Store, pid: &str, date: NaiveDate, values: &std::collections::BTreeMap<Id, Value_>, note: &str) -> lore_chron::Result<()> {
     if values.is_empty() {
         return Ok(());
     }
@@ -107,7 +107,7 @@ pub fn add_points(store: &Store, pid: &str, date: NaiveDate, values: &std::colle
     Ok(())
 }
 
-type Value_ = ch_core::types::Value;
+type Value_ = lore_chron::types::Value;
 
 /// Milestones that reached 100 get `done_at` = today (kept when the value drops again).
 pub fn refresh_done(s: &Arc<AppState>, store: &Store, pid: &str) {
@@ -136,7 +136,7 @@ pub async fn create(State(s): State<Shared>, p: P, Body(v): Body<Value>) -> Res<
         .write(move |store| {
             store.project(&pid)?;
             if e.id.is_empty() {
-                e.id = ch_core::ids::new(ch_core::ids::ENTRY);
+                e.id = lore_chron::ids::new(lore_chron::ids::ENTRY);
                 save_new(store, &pid, &e)?;
             } else {
                 store.put_entry(&pid, &e)?;
@@ -177,7 +177,7 @@ pub struct SuggestBody {
 }
 
 /// Top-`k` related things across Lore, no model (k ≤ 12).
-pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestBody>) -> Json<Vec<ch_core::lore::Suggestion>> {
+pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestBody>) -> Json<Vec<lore_chron::lore::Suggestion>> {
     let k = b.k.unwrap_or(8).clamp(1, 12);
     Json(s.lore().suggest(&b.text, &b.tags, k))
 }

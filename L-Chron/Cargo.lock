@@ -265,11 +265,11 @@ name = "ch-cli"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "ch-core",
  "ch-crawl",
  "ch-server",
  "chrono",
  "dirs",
+ "lore-chron",
  "lore-home",
  "lore-llm",
  "lore-research",
@@ -280,34 +280,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ch-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "hex",
- "kb-core",
- "lore-catalog",
- "lore-home",
- "lore-know",
- "lore-learn",
- "quick-xml",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "toml",
-]
-
-[[package]]
 name = "ch-crawl"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "ch-core",
  "chrono",
  "hex",
+ "lore-chron",
  "lore-research",
  "regex",
  "serde",
@@ -324,11 +303,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "ch-core",
  "ch-crawl",
  "chrono",
  "dirs",
  "http-body-util",
+ "lore-chron",
  "lore-engines",
  "lore-home",
  "lore-jobs",
@@ -1263,6 +1242,27 @@ dependencies = [
  "thiserror",
  "xattr",
  "zip",
+]
+
+[[package]]
+name = "lore-chron"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs",
+ "hex",
+ "kb-core",
+ "lore-catalog",
+ "lore-home",
+ "lore-know",
+ "lore-learn",
+ "quick-xml",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

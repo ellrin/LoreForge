@@ -7,8 +7,8 @@ use crate::api::*;
 use crate::{Shared, work};
 use axum::Json;
 use axum::extract::State;
-use ch_core::aggregate;
-use ch_core::types::*;
+use lore_chron::aggregate;
+use lore_chron::types::*;
 use chrono::{Datelike, Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -72,11 +72,11 @@ pub fn cell_starts(from: NaiveDate, to: NaiveDate, z: Period) -> Res<Vec<(NaiveD
 /// Does the entry carry every filter tag (a parent filter matches its children)?
 pub fn has_tags(tags: &[String], filter: &[String]) -> bool {
     filter.iter().all(|f| {
-        let (ff, ft) = ch_core::tags::parse(f);
-        let fk = ch_core::tags::key(ft);
+        let (ff, ft) = lore_chron::tags::parse(f);
+        let fk = lore_chron::tags::key(ft);
         tags.iter().any(|t| {
-            let (tf, tt) = ch_core::tags::parse(t);
-            (ff.is_empty() || ff == tf) && ch_core::tags::under(&ch_core::tags::key(tt), &fk)
+            let (tf, tt) = lore_chron::tags::parse(t);
+            (ff.is_empty() || ff == tf) && lore_chron::tags::under(&lore_chron::tags::key(tt), &fk)
         })
     })
 }

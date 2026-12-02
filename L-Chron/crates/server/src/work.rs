@@ -8,12 +8,12 @@
 
 use crate::llm::Models;
 use async_trait::async_trait;
-use ch_core::index::{Index, ItemKind, Query};
-use ch_core::llm::{self as cl, task, DigestAsk, Prompt, QuickAsk};
-use ch_core::lore::{LocalLore, LoreRead};
-use ch_core::progress::{self, Env};
-use ch_core::store::Store;
-use ch_core::{
+use lore_chron::index::{Index, ItemKind, Query};
+use lore_chron::llm::{self as cl, task, DigestAsk, Prompt, QuickAsk};
+use lore_chron::lore::{LocalLore, LoreRead};
+use lore_chron::progress::{self, Env};
+use lore_chron::store::Store;
+use lore_chron::{
     Anchor, Deadline, Digest, DigestPeriod, Entry, FeedItem, Milestone, Point, Project, Reminder, ReminderWhen, Settings, SourceDef,
     SourceKind, Value,
 };
@@ -191,13 +191,13 @@ impl Complete for Models {
 struct NoLocal;
 
 impl LocalItems for NoLocal {
-    fn local_files(&self, _: &str, _: Option<NaiveDate>) -> Vec<ch_core::llm::RawItem> {
+    fn local_files(&self, _: &str, _: Option<NaiveDate>) -> Vec<lore_chron::llm::RawItem> {
         vec![]
     }
-    fn import_rows(&self, _: ch_core::ImportFormat, _: &str) -> Result<Vec<(NaiveDate, f64, String)>, String> {
+    fn import_rows(&self, _: lore_chron::ImportFormat, _: &str) -> Result<Vec<(NaiveDate, f64, String)>, String> {
         Err("這個版本還不能匯入檔案".into())
     }
-    fn lore_items(&self, _: &str, _: &ch_core::LoreQuery, _: Option<NaiveDate>) -> Vec<ch_core::llm::RawItem> {
+    fn lore_items(&self, _: &str, _: &lore_chron::LoreQuery, _: Option<NaiveDate>) -> Vec<lore_chron::llm::RawItem> {
         vec![]
     }
 }
@@ -363,15 +363,15 @@ struct StoreSinks<'a> {
 }
 
 impl Sinks for StoreSinks<'_> {
-    fn feed(&self, folder: &str, items: &[FeedItem]) -> ch_core::Result<()> {
+    fn feed(&self, folder: &str, items: &[FeedItem]) -> lore_chron::Result<()> {
         let _g = self.store.lock(LOCK_WAIT_MS)?;
         self.store.feed_append(self.pid, folder, items)
     }
-    fn point(&self, series: &str, p: &Point) -> ch_core::Result<()> {
+    fn point(&self, series: &str, p: &Point) -> lore_chron::Result<()> {
         let _g = self.store.lock(LOCK_WAIT_MS)?;
         self.store.add_point(self.pid, series, p)
     }
-    fn rule_broken(&self, source: &str) -> ch_core::Result<()> {
+    fn rule_broken(&self, source: &str) -> lore_chron::Result<()> {
         let _g = self.store.lock(LOCK_WAIT_MS)?;
         let mut all = self.store.sources(self.pid)?;
         let mut changed = false;
@@ -457,7 +457,7 @@ pub(crate) async fn process_inbox_with<C: Complete>(store: &Store, cache: &Path,
         preview.from = item.from.clone();
         // A stable id makes a second run replace the same preview instead of adding another.
         preview.id = format!("q_{}", item.id.trim_start_matches("i_"));
-        let step = (|| -> ch_core::Result<()> {
+        let step = (|| -> lore_chron::Result<()> {
             let _g = store.lock(LOCK_WAIT_MS)?;
             store.put_pending(&preview)?;
             store.take_inbox(&item.id)
@@ -890,7 +890,7 @@ mod tests {
             weight: 1.0,
             order: 0,
             done_at: None,
-            progress: ch_core::Progress::Manual { pct: 10.0 },
+            progress: lore_chron::Progress::Manual { pct: 10.0 },
         }
     }
     fn rem(id: &str, when: ReminderWhen, text: &str) -> Reminder {
@@ -1054,20 +1054,20 @@ mod tests {
 
     #[async_trait]
     impl Summarize for Fake {
-        async fn summarize(&self, items: &[ch_core::llm::RawItem], _: &str) -> Result<Vec<String>, String> {
+        async fn summarize(&self, items: &[lore_chron::llm::RawItem], _: &str) -> Result<Vec<String>, String> {
             Ok(items.iter().map(|_| "摘要一。摘要二。".to_string()).collect())
         }
         async fn search(&self, _: &str, _: u32) -> Result<Vec<(String, String, String)>, String> {
             Ok(vec![])
         }
-        async fn extract(&self, _: &str, _: &str) -> Result<(ch_core::ExtractRule, String), String> {
+        async fn extract(&self, _: &str, _: &str) -> Result<(lore_chron::ExtractRule, String), String> {
             Err("fake".into())
         }
     }
 
     fn new_project(store: &Store, name: &str) -> Project {
         let mut p = project(vec![]);
-        p.id = ch_core::ids::new(ch_core::ids::PROJECT);
+        p.id = lore_chron::ids::new(lore_chron::ids::PROJECT);
         p.name = name.into();
         store.put_project(&p).unwrap();
         p
@@ -1078,7 +1078,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = Store::open(&t.path().join("data")).unwrap();
         let p = new_project(&store, "日語");
-        let item = ch_core::InboxItem {
+        let item = lore_chron::InboxItem {
             id: "i_test1".into(),
             at: "2026-12-02T09:00:00+08:00".into(),
             text: "今天背了 30 個單字".into(),
@@ -1097,7 +1097,7 @@ mod tests {
         assert_eq!(pend.len(), 1);
         assert_eq!(pend[0].from, "le");
         // a failing model leaves the item in place
-        std::fs::write(store.root().join("inbox/i_test2.json"), serde_json::to_vec(&ch_core::InboxItem { id: "i_test2".into(), ..item }).unwrap()).unwrap();
+        std::fs::write(store.root().join("inbox/i_test2.json"), serde_json::to_vec(&lore_chron::InboxItem { id: "i_test2".into(), ..item }).unwrap()).unwrap();
         let bad = Fake { quick: Err("沒有可用的模型".into()) };
         assert!(process_inbox_with(&store, &t.path().join("cache"), &bad, Local::now()).await.is_err());
         assert_eq!(store.inbox().unwrap().len(), 1);
@@ -1110,7 +1110,7 @@ mod tests {
         let p = new_project(&store, "日語");
         let day = d(2026, 12, 1);
         let e = Entry {
-            id: ch_core::ids::new(ch_core::ids::ENTRY),
+            id: lore_chron::ids::new(lore_chron::ids::ENTRY),
             date: day,
             time: None,
             text: "讀了兩章".into(),
@@ -1144,11 +1144,11 @@ mod tests {
         let cache = t.path().join("cache");
         let p = new_project(&store, "新聞");
         let src = SourceDef {
-            id: ch_core::ids::new(ch_core::ids::SOURCE),
+            id: lore_chron::ids::new(lore_chron::ids::SOURCE),
             name: "測試來源".into(),
             kind: SourceKind::Feed { url: "https://example.com/feed.xml".into() },
             folder: "news".into(),
-            schedule: ch_core::Schedule::Hours { hours: 1 },
+            schedule: lore_chron::Schedule::Hours { hours: 1 },
             outputs: Default::default(),
             paused: false,
             tags: vec![],
@@ -1158,14 +1158,14 @@ mod tests {
         let http = MockHttp::new().on("robots.txt", Response::status(404, "")).on("feed.xml", Response::ok(rss));
         let ai = Fake { quick: Err(String::new()) };
         let now = Local::now();
-        let rep = run_due_with(&store, &cache, &ai, Box::new(http), &ch_core::lore::NoLore, now, false).await;
+        let rep = run_due_with(&store, &cache, &ai, Box::new(http), &lore_chron::lore::NoLore, now, false).await;
         assert_eq!(rep.sources.len(), 1, "{rep:?}");
         // second run in the same minute: the source is not due again
         let http2 = MockHttp::new();
-        let rep2 = run_due_with(&store, &cache, &ai, Box::new(http2), &ch_core::lore::NoLore, now, false).await;
+        let rep2 = run_due_with(&store, &cache, &ai, Box::new(http2), &lore_chron::lore::NoLore, now, false).await;
         assert!(rep2.sources.is_empty());
         // on battery: sources skipped
-        let rep3 = run_due_with(&store, &cache, &ai, Box::new(MockHttp::new()), &ch_core::lore::NoLore, now + Days::hours(5), true).await;
+        let rep3 = run_due_with(&store, &cache, &ai, Box::new(MockHttp::new()), &lore_chron::lore::NoLore, now + Days::hours(5), true).await;
         assert!(rep3.sources.is_empty());
     }
 }

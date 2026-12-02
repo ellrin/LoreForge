@@ -9,8 +9,8 @@
 //! run, a generic User-Agent with nothing about the author.
 
 use async_trait::async_trait;
-use ch_core::llm::RawItem;
-use ch_core::types::*;
+use lore_chron::llm::RawItem;
+use lore_chron::types::*;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -29,10 +29,10 @@ use robots::Robots;
 
 /// Where results go (the server / CLI write them with ch-core's Store).
 pub trait Sinks: Send + Sync {
-    fn feed(&self, folder: &str, items: &[FeedItem]) -> ch_core::Result<()>;
-    fn point(&self, series: &str, p: &Point) -> ch_core::Result<()>;
+    fn feed(&self, folder: &str, items: &[FeedItem]) -> lore_chron::Result<()>;
+    fn point(&self, series: &str, p: &Point) -> lore_chron::Result<()>;
     /// A page rule stopped matching; the source page asks the author.
-    fn rule_broken(&self, source: &str) -> ch_core::Result<()>;
+    fn rule_broken(&self, source: &str) -> lore_chron::Result<()>;
 }
 
 /// The model side (ch-feed, ch-search, ch-extract through lore-llm).

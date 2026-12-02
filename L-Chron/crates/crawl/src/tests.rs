@@ -42,15 +42,15 @@ struct FakeSinks {
     broken: Mutex<Vec<String>>,
 }
 impl Sinks for FakeSinks {
-    fn feed(&self, folder: &str, items: &[FeedItem]) -> ch_core::Result<()> {
+    fn feed(&self, folder: &str, items: &[FeedItem]) -> lore_chron::Result<()> {
         self.feeds.lock().unwrap().push((folder.into(), items.to_vec()));
         Ok(())
     }
-    fn point(&self, series: &str, p: &Point) -> ch_core::Result<()> {
+    fn point(&self, series: &str, p: &Point) -> lore_chron::Result<()> {
         self.points.lock().unwrap().push((series.into(), p.clone()));
         Ok(())
     }
-    fn rule_broken(&self, source: &str) -> ch_core::Result<()> {
+    fn rule_broken(&self, source: &str) -> lore_chron::Result<()> {
         self.broken.lock().unwrap().push(source.into());
         Ok(())
     }
