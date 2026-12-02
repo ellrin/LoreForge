@@ -64,7 +64,7 @@ fn milestone(id: &str, parent: Option<&str>) -> Milestone {
 #[test]
 fn lock_is_exclusive_and_released_on_drop() {
     let (_d, s) = store();
-    for sub in ["projects", "inbox", "pending", "trash"] {
+    for sub in ["projects", "trash"] {
         assert!(s.root().join(sub).is_dir());
     }
     let l = s.lock(0).unwrap();
@@ -485,35 +485,6 @@ fn layout_roundtrip_with_png_hero() {
     s.put_layout_anchors("p_a", "l_b", &[]).unwrap();
     assert!(s.layout_anchors("p_a", "l_b").unwrap().is_empty());
     assert!(matches!(s.layout_spec("p_a", "l_none"), Err(Error::NotFound(_))));
-}
-
-#[test]
-fn inbox_and_pending() {
-    let (_d, s) = store();
-    let it = InboxItem { id: "i_1".into(), at: "2026-12-02T10:00:00+08:00".into(), text: "背了 50 個字".into(), project: None, from: "le".into() };
-    std::fs::write(s.root().join("inbox/i_1.json"), serde_json::to_string(&it).unwrap()).unwrap();
-    std::fs::write(s.root().join("inbox/i_bad.json"), "{oops").unwrap();
-    assert_eq!(s.inbox().unwrap(), [it]);
-    s.take_inbox("i_1").unwrap();
-    s.take_inbox("i_1").unwrap();
-    assert!(s.inbox().unwrap().is_empty());
-
-    let pv = Preview {
-        id: "q_1".into(),
-        text: "t".into(),
-        project: "p_a".into(),
-        alternatives: vec![("p_b".into(), "B".into())],
-        confidence: 0.8,
-        action: PreviewAction::Entry { entry: entry("e_1", d(2026, 12, 2), None, "x") },
-        from: "le".into(),
-    };
-    let pv2 = Preview { id: "q_0".into(), action: PreviewAction::Values { date: d(2026, 12, 2), values: BTreeMap::from([("s_1".to_string(), Value::Number(50.0))]) }, ..pv.clone() };
-    s.put_pending(&pv).unwrap();
-    s.put_pending(&pv2).unwrap();
-    std::fs::write(s.root().join("pending/q_bad.json"), "nope").unwrap();
-    assert_eq!(s.pending().unwrap(), [pv2, pv]);
-    s.drop_pending("q_1").unwrap();
-    assert_eq!(s.pending().unwrap().len(), 1);
 }
 
 #[test]

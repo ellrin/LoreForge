@@ -7,7 +7,6 @@ pub const MILESTONE: &str = "m_";
 pub const SOURCE: &str = "src_";
 pub const REMINDER: &str = "r_";
 pub const LAYOUT: &str = "l_";
-pub const INBOX: &str = "i_";
 pub const PREVIEW: &str = "q_";
 
 /// A new id with this prefix.
@@ -18,7 +17,7 @@ pub fn new(prefix: &str) -> String {
 
 /// Ids are file names: only `[A-Za-z0-9_]`, 3–40 characters, a known prefix.
 pub fn valid(id: &str) -> bool {
-    let known = [PROJECT, ENTRY, SERIES, MILESTONE, SOURCE, REMINDER, LAYOUT, INBOX, PREVIEW].iter().any(|p| id.starts_with(p));
+    let known = [PROJECT, ENTRY, SERIES, MILESTONE, SOURCE, REMINDER, LAYOUT, PREVIEW].iter().any(|p| id.starts_with(p));
     known && (3..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 

@@ -3,7 +3,7 @@
 //!
 //! Serialized forms are the file formats: `project.toml`, `milestones.json`, `series.toml`,
 //! `series/<sid>.csv`, `entries/<YYYY>/<MM>.jsonl`, `feed/<folder>/<YYYY>-<MM>.md`,
-//! `sources.toml`, `reminders.toml`, `layouts/<lid>/…`, `inbox/<id>.json`, `pending/<id>.json`.
+//! `sources.toml`, `reminders.toml`, `layouts/<lid>/…`.
 //!
 //! Tags are strings `"facet:text"` or bare `"text"` (as lore-know); [`crate::tags::key`] gives
 //! the normalized key used for matching across Lore.
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Prefixed ULID: `p_` project, `e_` entry, `s_` series, `m_` milestone, `src_` source,
-/// `r_` reminder, `l_` layout, `i_` inbox item, `q_` pending preview. See [`crate::ids`].
+/// `r_` reminder, `l_` layout, `q_` preview. See [`crate::ids`].
 pub type Id = String;
 
 fn is_false(b: &bool) -> bool {
@@ -576,25 +576,9 @@ pub enum LabelSide {
     Bottom,
 }
 
-// ───────────────────────────── inbox & previews ─────────────────────────────
+// ───────────────────────────── previews ─────────────────────────────
 
-/// `inbox/<id>.json`: written by L-Echo (or anything) while L-Chron is closed. The file
-/// contract other apps rely on; they never link this crate.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct InboxItem {
-    pub id: Id,
-    /// RFC 3339 local time.
-    pub at: String,
-    /// What the author said or typed, as is.
-    pub text: String,
-    /// A project name or id the speaker named, if any.
-    #[serde(default)]
-    pub project: Option<String>,
-    /// `le`, `pc`… the app that wrote it.
-    pub from: String,
-}
-
-/// A parsed one-sentence input waiting for the author (`/api/quick` result, `pending/<id>.json`).
+/// A parsed one-sentence input waiting for the author (`/api/quick` result; apps write it with `ops::apply_preview` once confirmed).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preview {
     pub id: Id,

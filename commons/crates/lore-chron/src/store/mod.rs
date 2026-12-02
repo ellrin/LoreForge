@@ -163,9 +163,9 @@ fn cell_to_value(s: &str) -> Value {
 }
 
 impl Store {
-    /// Open the data folder (created if missing, with `projects/`, `inbox/`, `pending/`, `trash/`).
+    /// Open the data folder (created if missing, with `projects/`, `trash/`).
     pub fn open(root: &Path) -> Result<Store> {
-        for d in ["projects", "inbox", "pending", "trash"] {
+        for d in ["projects", "trash"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         Ok(Store { root: root.to_path_buf() })
@@ -611,44 +611,6 @@ impl Store {
             return Err(Error::NotFound(format!("版面 {lid}")));
         }
         write_json(&dir.join("anchors.json"), &anchors)
-    }
-
-    // inbox & pending previews
-    fn read_dir_json<T: DeserializeOwned>(dir: PathBuf, key: impl Fn(&T) -> String) -> Result<Vec<T>> {
-        let mut out: Vec<T> = Vec::new();
-        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(vec![]) };
-        for f in rd {
-            let p = f?.path();
-            if p.extension().is_some_and(|x| x == "json")
-                && let Ok(Some(v)) = read_json::<T>(&p)
-            {
-                out.push(v);
-            }
-        }
-        out.sort_by_key(|v| key(v));
-        Ok(out)
-    }
-    pub fn inbox(&self) -> Result<Vec<InboxItem>> {
-        Self::read_dir_json(self.root.join("inbox"), |i: &InboxItem| i.id.clone())
-    }
-    fn remove_if_exists(path: &Path) -> Result<()> {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
-    }
-    /// Remove an inbox file once it became a preview.
-    pub fn take_inbox(&self, id: &str) -> Result<()> {
-        Self::remove_if_exists(&self.root.join("inbox").join(format!("{}.json", plain_name("收件匣", id)?)))
-    }
-    pub fn pending(&self) -> Result<Vec<Preview>> {
-        Self::read_dir_json(self.root.join("pending"), |p: &Preview| p.id.clone())
-    }
-    pub fn put_pending(&self, p: &Preview) -> Result<()> {
-        write_json(&self.root.join("pending").join(format!("{}.json", plain_name("預覽", &p.id)?)), p)
-    }
-    pub fn drop_pending(&self, id: &str) -> Result<()> {
-        Self::remove_if_exists(&self.root.join("pending").join(format!("{}.json", plain_name("預覽", id)?)))
     }
 
     // starters (private first, then private-example; read only)
