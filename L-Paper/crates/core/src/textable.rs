@@ -966,6 +966,11 @@ fn tex_cell(s: &str) -> String {
         if c == '$' && prev != '\\' {
             math = !math;
         }
+        if !math && matches!(c, '<' | '>') {
+            out.push_str(if c == '<' { "\\ensuremath{<}" } else { "\\ensuremath{>}" });
+            prev = c;
+            continue;
+        }
         if !math && matches!(c, '&' | '%' | '#' | '_') && prev != '\\' {
             out.push('\\');
         }

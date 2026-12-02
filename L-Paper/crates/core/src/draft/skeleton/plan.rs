@@ -819,14 +819,36 @@ pub fn write_more(sk: &Skeleton, id: &str) -> String {
     let (Some(p), Some(b)) = (sk.para(id), sk.block_of(id)) else { return String::new() };
     let (_, next) = sk.neighbours(id);
     let mut x = format!("\nThis paragraph belongs to a frame of paragraphs \"{}\" whose purpose is: {}\nThis paragraph's one job: {}\n", b.title, b.purpose, p.say);
+    if !p.floats.is_empty() {
+        let mut refs = Vec::new();
+        for lab in &p.floats {
+            if let Some(inv) = sk.inventory.iter().find(|i| i.keep && i.label == *lab) {
+                let prefix = if inv.kind == "table" { "Table" } else { "Fig." };
+                refs.push(format!("{prefix}~\\ref{{{lab}}} ({})", inv.title));
+            } else {
+                let prefix = if lab.starts_with("tab:") { "Table" } else { "Fig." };
+                refs.push(format!("{prefix}~\\ref{{{lab}}}"));
+            }
+        }
+        if !refs.is_empty() {
+            x += &format!("Planned visual items anchored to this paragraph (cite them naturally in prose): {}\n", refs.join("; "));
+        }
+    }
     if !p.link_prev.trim().is_empty() {
         x += &format!("How it follows the paragraph before (make the transition visible in its first sentence, without restating that paragraph): {}\n", p.link_prev);
     }
     if !p.link_next.trim().is_empty() {
-        x += &format!("What it hands to the next paragraph (its last sentence prepares this): {}\n", p.link_next);
+        x += &format!("What it hands to the next paragraph (vary phrasing naturally; never reuse the same closing template like \", motivating ...\" across consecutive paragraphs): {}\n", p.link_next);
     }
     if let Some(n) = next.and_then(|n| sk.para(&n)) {
         x += &format!("The next paragraph will say (do not say it here): {}\n", n.say);
+    }
+    // Encourage faithful mathematical equations whenever the paragraph's points reference losses/objectives/formulas
+    let pts_low = p.points.iter().map(|pt| pt.text.as_str()).collect::<Vec<_>>().join(" ").to_lowercase();
+    if p.kind.to_lowercase().contains("method")
+        && (pts_low.contains("loss") || pts_low.contains("objective") || pts_low.contains("equation") || pts_low.contains("formula") || pts_low.contains("數學") || pts_low.contains("損失") || pts_low.contains("公式"))
+    {
+        x += "Mathematical equations: when defining a loss, objective, or core mathematical formulation documented in the notes, write the exact LaTeX equation (inline $...$ or display \\begin{equation}...\\end{equation}) using the exact symbols from the notes; never claim equations are presented without writing them.\n";
     }
     x
 }

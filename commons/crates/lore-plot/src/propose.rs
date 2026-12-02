@@ -265,6 +265,57 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     let has_bar = panels.iter().any(|p| p["type"].as_str() == Some("bar"));
     let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| (k.clone(), sanitize_table(t, has_bar))).collect();
 
+    // Verify every plotted y-column actually contains numeric data (prevents blank/empty charts),
+    // and zoom bar charts whose values sit tightly clustered near the top of [0, 1] or [0, 100].
+    for p in &mut panels {
+        let ptype = p["type"].as_str().unwrap_or("");
+        if !matches!(ptype, "bar" | "line" | "scatter") {
+            continue;
+        }
+        let Some(tbl) = p["data"].as_str().and_then(|id| cleaned_tables.get(id)) else { continue };
+        let mut y_cols: Vec<String> = Vec::new();
+        if let Some(yc) = p["y"].as_str() {
+            y_cols.push(yc.to_string());
+        }
+        if let Some(ser) = p["series"].as_array() {
+            for q in ser {
+                if let Some(yc) = q["y"].as_str() {
+                    y_cols.push(yc.to_string());
+                }
+            }
+        }
+        let mut vals: Vec<f64> = Vec::new();
+        for yc in &y_cols {
+            if let Some(ci) = tbl.columns.iter().position(|c| c == yc) {
+                for r in &tbl.rows {
+                    if let Some(v) = r.get(ci).and_then(Value::as_f64).filter(|v| v.is_finite()) {
+                        vals.push(v);
+                    }
+                }
+            }
+        }
+        if !y_cols.is_empty() && vals.is_empty() {
+            return Err(format!("圖表欄位 {} 沒有任何數值資料", y_cols.join(", ")));
+        }
+        // For tightly clustered positive bar metrics (e.g. F1 0.79..0.87 or Dice 73..88), start
+        // the y-axis cleanly below the minimum so small experimental gains stay visually legible.
+        if ptype == "bar" && vals.len() >= 3 && p["yaxis"]["log"].as_bool() != Some(true) {
+            let vmin = vals.iter().copied().fold(f64::INFINITY, f64::min);
+            let vmax = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if vmin > 0.0 && vmax > vmin && vmin / vmax >= 0.72 {
+                let span = vmax - vmin;
+                let step = if vmax <= 1.05 { 0.05 } else if vmax <= 105.0 { 5.0 } else { 10.0 };
+                let y_lo = ((vmin - span * 0.6).max(0.0) / step).floor() * step;
+                let y_hi = ((vmax + span * 0.35) / step).ceil() * step;
+                let y_hi = if vmax <= 1.0 && y_hi > 1.0 { 1.0 } else if vmax <= 100.0 && y_hi > 100.0 { 100.0 } else { y_hi };
+                if y_lo > 0.0 && y_hi > y_lo {
+                    p["yaxis"]["min"] = json!(y_lo);
+                    p["yaxis"]["max"] = json!(y_hi);
+                }
+            }
+        }
+    }
+
     // When multiple panels share identical series labels (e.g. Real/Synthetic/Combined), show the
     // legend cleanly on the first panel only so adjacent top legends never collide horizontally.
     if panels.len() >= 2 {

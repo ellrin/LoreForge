@@ -48,14 +48,14 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<Vec<Table>, ImportError> {
     if tables.is_empty() { Err(ImportError::Empty) } else { Ok(tables) }
 }
 
-/// A cell as JSON: a number when it reads as one (`1,234`, `−0.5`, `0.0286†`; `12%` stays text).
+/// A cell as JSON: a number when it reads as one (`1,234`, `−0.5`, `0.0286†`, `0.004\*`; `12%` stays text).
 pub fn cell(s: &str) -> Value {
     let t = s.trim();
     if t.is_empty() {
         return Value::Null;
     }
-    // Strip trailing statistical footnote markers (`†`, `‡`, `*`, `§`, `^a`) so numeric/SD cells parse cleanly.
-    let stripped = t.trim_end_matches(['†', '‡', '*', '§', 'ᵃ', 'ᵇ', 'ᶜ', '¹', '²', '³']).trim();
+    // Strip trailing statistical footnote markers (`†`, `‡`, `*`, `\`, `§`, superscripts) so numeric/SD cells parse cleanly.
+    let stripped = t.trim_end_matches(['†', '‡', '*', '\\', '§', 'ᵃ', 'ᵇ', 'ᶜ', '¹', '²', '³']).trim();
     let n = stripped.replace(['−', '–'], "-").replace(',', "");
     if n.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
         && let Ok(v) = n.parse::<f64>()
@@ -199,9 +199,36 @@ fn tex_cell(s: &str) -> String {
     t.chars().filter(|c| !matches!(c, '{' | '}' | '$')).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Columns whose cells read `a ± b` → `col` (a) and `col_sd` (b).
+/// Parse a `mean ± sd`, `mean(±sd)`, `mean \pm sd`, or `mean (sd)` cell into `(mean, sd)`.
+fn parse_pm_cell(s: &str) -> Option<(Value, Value)> {
+    let clean = s.replace("$\\pm$", "±").replace("\\pm", "±");
+    if let Some((a, b)) = clean.split_once('±') {
+        let a_clean = a.trim().trim_end_matches(['(', '[']).trim();
+        let b_clean = b.trim().trim_start_matches(['(', '[']).trim_end_matches([')', ']', '*', '\\', '†', '‡']).trim();
+        let va = cell(a_clean);
+        let vb = cell(b_clean);
+        if va.is_number() || vb.is_number() {
+            return Some((va, vb));
+        }
+    }
+    // Also handle `82.18 (1.55)` where both parts are strictly numeric
+    if let Some((a, rest)) = clean.split_once('(') {
+        if let Some((b, _)) = rest.split_once(')') {
+            let va = cell(a.trim());
+            let vb = cell(b.trim());
+            if va.is_number() && vb.is_number() {
+                return Some((va, vb));
+            }
+        }
+    }
+    None
+}
+
+/// Columns whose cells read `a ± b` or `a(±b)` or `a (b)` → `col` (a) and `col_sd` (b).
 pub fn split_pm(t: Table) -> Table {
-    let pm: Vec<bool> = (0..t.columns.len()).map(|i| t.rows.iter().any(|r| r.get(i).and_then(Value::as_str).is_some_and(|s| s.contains('±')))).collect();
+    let pm: Vec<bool> = (0..t.columns.len())
+        .map(|i| t.rows.iter().any(|r| r.get(i).and_then(Value::as_str).is_some_and(|s| parse_pm_cell(s).is_some())))
+        .collect();
     if !pm.iter().any(|b| *b) {
         return t;
     }
@@ -222,10 +249,10 @@ pub fn split_pm(t: Table) -> Table {
                     out.push(v.clone());
                     continue;
                 }
-                match v.as_str().and_then(|s| s.split_once('±')) {
-                    Some((a, b)) => {
-                        out.push(cell(a));
-                        out.push(cell(b));
+                match v.as_str().and_then(parse_pm_cell) {
+                    Some((va, vb)) => {
+                        out.push(va);
+                        out.push(vb);
                     }
                     None => {
                         out.push(v.clone());

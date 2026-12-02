@@ -94,7 +94,7 @@ impl KeyStore {
     }
 
     fn keychain_get(&self, account: &str) -> Option<String> {
-        if !self.use_keychain {
+        if !self.use_keychain || std::env::var_os("LOREFORGE_NO_KEYCHAIN").is_some_and(|v| !v.is_empty() && v != "0") {
             return None;
         }
         let mut c = CACHED.lock().unwrap_or_else(|e| e.into_inner());

@@ -184,7 +184,8 @@ loss-out (a model's output that is a loss) | compare (prediction against target,
 shared (shared weights) | skip (skip connection) | concat (an input of a concatenation node) | down | up | \
 cross (from one panel to another) | stage | repeat | zoom (an enlarged detail of a node) | gather (a caption or heading to EACH thing it is about: plain lines without heads that fork from it).\n\
 - Two paths that join meet in an op node (label + for add, x for multiply, . for element-wise product, C for concatenation).\n\
-- A prediction and its target both go INTO the loss node: prediction by data, target by supervision.\n\n\
+- A prediction and its target both go INTO the loss node: prediction by data, target by supervision. Never leave a loss node dangling: connect every training loss back to the updated model via a feedback edge (or group them into one total objective that feeds back).\n\
+- Keep all conditional inputs faithful (for conditional GANs, route the conditioning mask/input to BOTH the generator and the discriminator when the description says so; never invent loss terms not in the description).\n\n\
 ## Panels\n\
 One panel per stage / sub-figure (a., b., c. …) with its title; `dir` is \"right\" unless the description says top to bottom. \
 `arrange` lists rows of panel ids when the description says how the panels are placed (e.g. one above two).\n\n\

@@ -1041,6 +1041,43 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
                 let _ = paper::write_atomic(&main_path, &main_tex);
             }
         }
+        // Populate placeholder Springer `\keywords{keyword1, Keyword2, Keyword3, Keyword4}` from paper keywords/title
+        if let Ok(main_tex) = std::fs::read_to_string(&main_path) {
+            if main_tex.contains("\\keywords{keyword1, Keyword2, Keyword3, Keyword4}") {
+                let mut kws: Vec<String> = Vec::new();
+                if let Some(sk) = sess.skeleton.as_ref() {
+                    for sec in &sk.sections {
+                        for b in &sec.blocks {
+                            for p in &b.paras {
+                                for kw in &p.keywords {
+                                    let k = kw.trim();
+                                    if k.is_ascii() && k.len() >= 3 && k.len() <= 36 && !kws.iter().any(|e| e.eq_ignore_ascii_case(k)) {
+                                        kws.push(k.to_string());
+                                    }
+                                    if kws.len() >= 5 {
+                                        break;
+                                    }
+                                }
+                                if kws.len() >= 5 {
+                                    break;
+                                }
+                            }
+                            if kws.len() >= 5 {
+                                break;
+                            }
+                        }
+                        if kws.len() >= 5 {
+                            break;
+                        }
+                    }
+                }
+                if kws.len() >= 3 {
+                    let kw_line = kws.into_iter().take(5).map(|k| pc_core::meta::tex_text(&k)).collect::<Vec<_>>().join(", ");
+                    let updated = main_tex.replacen("\\keywords{keyword1, Keyword2, Keyword3, Keyword4}", &format!("\\keywords{{{kw_line}}}"), 1);
+                    let _ = paper::write_atomic(&main_path, &updated);
+                }
+            }
+        }
     }
     reply(&c, &sess)
 }

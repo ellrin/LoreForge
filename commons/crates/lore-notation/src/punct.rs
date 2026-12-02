@@ -106,7 +106,7 @@ impl Rule {
         }
         let marks: String = self.allowed.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(" and ");
         let mut s = format!(
-            "Punctuation in prose: only {marks} (parentheses only for an abbreviation or statistics). No colons, semicolons, dashes, quotation marks or exclamation marks; a range is written \"0.70 to 0.75\"; write compounds as open words (\"data driven\", not \"data-driven\") unless the term is a name."
+            "Punctuation in prose: only {marks} (parentheses only for an abbreviation or statistics). No colons, semicolons, dashes, quotation marks or exclamation marks; a range is written \"0.70 to 0.75\"; keep hyphenated technical terms from the notes and standard bound-prefix compounds (e.g. \"semi-supervised\", \"pre-trained\", \"multi-scale\", \"non-linear\", \"end-to-end\", \"cross-modal\") intact, and avoid coining decorative compounds."
         );
         if let Some(w) = self.max_words {
             s += &format!(" At most {w} words per sentence.");

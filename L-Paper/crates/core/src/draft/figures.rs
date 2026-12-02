@@ -294,21 +294,39 @@ pub fn outline_block(sess: &Session) -> String {
 }
 
 /// The planned floats a paragraph presents (by label), for its prompt.
+/// Reads both the legacy `sess.figures` plan and the skeleton's kept `inventory` so
+/// skeleton-drafted paragraphs always know the exact `\ref{fig:...}` / `\ref{tab:...}` labels.
 pub fn paragraph_block(sess: &Session, labels: &[String]) -> String {
-    let Some(plan) = &sess.figures else { return String::new() };
-    let mine: Vec<&PlannedFloat> = plan.kept().filter(|i| labels.contains(&i.label)).collect();
-    if mine.is_empty() {
+    if labels.is_empty() {
         return String::new();
     }
-    let mut s = "Figures and tables this paragraph presents (Fig.~\\ref{label} / Table~\\ref{label}; never write \"Figure 1\" or \"Table 2\"):\n".to_string();
-    for it in mine {
-        s += &format!("- {}: {}", it.label, it.caption);
-        if !it.pending.is_empty() {
-            s += &format!(" (its numbers wait for {}: mark them as pending)", it.pending.join(", "));
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(plan) = &sess.figures {
+        for it in plan.kept().filter(|i| labels.contains(&i.label)) {
+            if seen.insert(it.label.clone()) {
+                let mut line = format!("- {}: {}", it.label, it.caption);
+                if !it.pending.is_empty() {
+                    line += &format!(" (its numbers wait for {}: mark them as pending)", it.pending.join(", "));
+                }
+                lines.push(line);
+            }
         }
-        s += "\n";
     }
-    s
+    if let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) {
+        for it in sk.inventory.iter().filter(|i| i.keep && !i.label.is_empty() && labels.contains(&i.label)) {
+            if seen.insert(it.label.clone()) {
+                lines.push(format!("- {}: {}", it.label, it.title));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Figures and tables this paragraph presents (cite every listed label explicitly using Fig.~\\ref{{label}} or Table~\\ref{{label}}; never write bare \"Figure 1\" or \"Table 2\"):\n{}\n",
+        lines.join("\n")
+    )
 }
 
 /// Stand-in floats for the labels the paper does not have yet: the notation check resolves the

@@ -3191,15 +3191,34 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     let mut sess = tri!(load(&c.draft_dir));
     let Some(t) = sess.tables.iter().find(|t| t.id == id).cloned() else { return bad("沒有這個表格") };
     // Match the table to any kept skeleton inventory table item (by record id or caption overlap)
-    // so the inserted table reuses the exact `\label{tab:...}` that drafted paragraphs `\ref`.
+    // that has not already been placed as a real table, so each table gets a unique `\label{tab:...}`.
+    let taken_real: Vec<String> = pc_core::paper::load_paper(&c.dir)
+        .iter()
+        .flat_map(|sec| sec.paragraphs.iter())
+        .filter(|p| !p.contains("Planned table"))
+        .flat_map(|p| {
+            let mut out = Vec::new();
+            let mut rest = p.as_str();
+            while let Some(i) = rest.find("\\label{") {
+                rest = &rest[i + 7..];
+                if let Some(j) = rest.find('}') {
+                    out.push(rest[..j].trim().to_string());
+                    rest = &rest[j + 1..];
+                } else {
+                    break;
+                }
+            }
+            out
+        })
+        .collect();
     let matched_label: Option<String> = sess.skeleton.as_ref().and_then(|sk| {
         sk.inventory
             .iter()
-            .find(|i| i.keep && i.kind == "table" && !i.label.is_empty() && i.evidence.iter().any(|ev| ev.eq_ignore_ascii_case(&t.id)))
+            .find(|i| i.keep && i.kind == "table" && !i.label.is_empty() && !taken_real.contains(&i.label) && i.evidence.iter().any(|ev| ev.eq_ignore_ascii_case(&t.id)))
             .or_else(|| {
                 let cap_low = t.caption.to_lowercase();
                 sk.inventory.iter().find(|i| {
-                    i.keep && i.kind == "table" && !i.label.is_empty() && {
+                    i.keep && i.kind == "table" && !i.label.is_empty() && !taken_real.contains(&i.label) && {
                         let tl = i.title.to_lowercase();
                         !tl.is_empty() && (cap_low.contains(&tl) || tl.contains(&cap_low))
                     }

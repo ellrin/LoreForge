@@ -412,12 +412,13 @@ pub fn draft_caption(g: &lore_flow::spec::Graph) -> String {
         .panels
         .iter()
         .filter(|p| !p.title.trim().is_empty())
-        .map(|p| {
+        .enumerate()
+        .map(|(idx, p)| {
             let t = p.title.trim();
             // "a. Datasets" / "(a) Datasets" → ("a", "Datasets")
             let (k, rest) = match t.split_once(". ").or_else(|| t.strip_prefix('(').and_then(|r| r.split_once(") "))) {
                 Some((k, r)) if k.len() <= 2 && k.chars().all(|c| c.is_ascii_alphanumeric()) => (k.to_string(), r.trim().to_string()),
-                _ => (p.id.clone(), t.to_string()),
+                _ => (((b'a' + (idx as u8).min(25)) as char).to_string(), t.to_string()),
             };
             (k, rest)
         })

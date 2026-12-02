@@ -616,8 +616,8 @@
       case "center right": return { x: box.x + box.w - leg.w - m, y: box.y + (box.h - leg.h) / 2 };
       case "center": return { x: box.x + (box.w - leg.w) / 2, y: box.y + (box.h - leg.h) / 2 };
       case "outside right": return { x: cell.x + cell.w - leg.w, y: box.y };
-      case "below": return { x: box.x + (box.w - leg.w) / 2, y: cell.y + cell.h - leg.h };
-      case "above": return { x: box.x + (box.w - leg.w) / 2, y: cell.y + (cell.top ?? 0) };
+      case "below": return { x: clamp(box.x + (box.w - leg.w) / 2, cell.x + 1, Math.max(cell.x + 1, cell.x + cell.w - leg.w - 1)), y: cell.y + cell.h - leg.h };
+      case "above": return { x: clamp(box.x + (box.w - leg.w) / 2, cell.x + 1, Math.max(cell.x + 1, cell.x + cell.w - leg.w - 1)), y: cell.y + (cell.top ?? 0) };
       default: return { x: box.x + box.w - leg.w - m, y: box.y + m };
     }
   }
@@ -815,7 +815,19 @@
     let top = cell.y + Math.max(title ? title.h + pad : 0, pl ? pl.h + pad * 0.5 : 0) + (title || pl ? 0 : pad);
     let left = cell.x + (pl && !title ? 0 : 0), right = cell.x + cell.w, bottom = cell.y + cell.h;
     const outsideTopMax = st.legend.top_max ?? 6;
-    const leg = legItems.length && pos !== "direct" ? legendBlock(legItems, fLeg, st, { ...p.legend, cols: p.legend?.cols ?? (pos === "below" || pos === "above" ? Math.min(legItems.length, outsideTopMax) : 1) }, T) : null;
+    let leg = null;
+    if (legItems.length && pos !== "direct") {
+      if ((pos === "below" || pos === "above") && p.legend?.cols == null) {
+        let cols = Math.min(legItems.length, outsideTopMax);
+        leg = legendBlock(legItems, fLeg, st, { ...p.legend, cols }, T);
+        while (cols > 1 && leg.w > cell.w - 4) {
+          cols -= 1;
+          leg = legendBlock(legItems, fLeg, st, { ...p.legend, cols }, T);
+        }
+      } else {
+        leg = legendBlock(legItems, fLeg, st, { ...p.legend, cols: p.legend?.cols ?? (pos === "below" || pos === "above" ? Math.min(legItems.length, outsideTopMax) : 1) }, T);
+      }
+    }
     const legTop = top;
     if (leg && pos === "outside right") right -= leg.w + pad;
     if (leg && pos === "below") bottom -= leg.h + pad;

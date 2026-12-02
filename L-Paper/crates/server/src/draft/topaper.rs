@@ -299,11 +299,28 @@ pub(crate) fn place_with_profile(
             }
         }
         if let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) {
+            let sec_role = vp::canonical_role(&d.section);
+            let mut placed_method_flow = false;
+            let mut placed_result_plot = false;
             for inv in sk.inventory.iter().filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table")) {
                 let lab = format!("\\label{{{}}}", inv.label);
                 let referenced = paras.iter().any(|p| p.contains(&format!("{{{}}}", inv.label)));
-                let is_method_flow = inv.kind == "flow" && vp::canonical_role(&d.section) == "methods";
-                if !have.contains(&lab) && (referenced || is_method_flow) && seen_labels.insert(inv.label.clone()) {
+                let low = format!("{} {}", inv.label.to_lowercase(), inv.title.to_lowercase());
+                let looks_like_flow = inv.kind == "flow"
+                    || (inv.kind == "figure"
+                        && ["workflow", "pipeline", "arch", "framework", "overview", "system", "diagram", "流程", "架構"].iter().any(|k| low.contains(k)));
+                let looks_like_result_fig = inv.kind == "figure"
+                    && !looks_like_flow
+                    && ["result", "ablation", "compare", "comparison", "curve", "tradeoff", "perf", "metric", "消融", "比較", "結果"].iter().any(|k| low.contains(k));
+                let auto_method = sec_role == "methods" && looks_like_flow && !placed_method_flow;
+                let auto_result = sec_role == "results" && looks_like_result_fig && !placed_result_plot;
+                if !have.contains(&lab) && (referenced || auto_method || auto_result) && seen_labels.insert(inv.label.clone()) {
+                    if auto_method {
+                        placed_method_flow = true;
+                    }
+                    if auto_result {
+                        placed_result_plot = true;
+                    }
                     let kind = if inv.kind == "table" { "table" } else { "figure" };
                     let pf = pc_core::draft::figures::PlannedFloat {
                         id: inv.id.clone(),

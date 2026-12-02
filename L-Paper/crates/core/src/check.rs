@@ -79,6 +79,17 @@ pub fn check_text(profile: &Profile, text: &str, section: Option<&str>) -> Vec<P
 }
 
 fn check_paragraph(profile: &Profile, index: usize, para: &str, section: Option<&str>) -> ParagraphReport {
+    let trimmed = para.trim_start();
+    if trimmed.starts_with("\\begin{table")
+        || trimmed.starts_with("\\begin{figure")
+        || trimmed.starts_with("\\begin{algorithm")
+        || trimmed.starts_with("\\begin{sideways")
+        || trimmed.starts_with("\\section")
+        || trimmed.starts_with("\\subsection")
+        || trimmed.starts_with("\\subsubsection")
+    {
+        return ParagraphReport { index, sentences: 0, sentence_text: Vec::new(), words: 0, status: None, findings: Vec::new(), pending: Vec::new() };
+    }
     let sents = sentences(para);
     let words: usize = sents.iter().map(|s| word_count(s)).sum();
     let mut findings = Vec::new();

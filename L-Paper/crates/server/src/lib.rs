@@ -1096,15 +1096,16 @@ fn existing_labels(sections: &[paper::Section]) -> Vec<String> {
     out
 }
 
-/// Wrap wide tables (`>= 6` columns) in `\resizebox{\linewidth}{!}{...}` so they never overflow margins.
-fn fit_wide_table(rendered: String, ncols: usize, packages: &mut Vec<String>) -> String {
-    if ncols < 6 || rendered.contains("\\resizebox") {
+/// Keep wide tables (`>= 6` columns) within the column width using class-safe font size and
+/// column padding (never `\resizebox`, which breaks Springer `sn-jnl`'s redefined `tabular`).
+fn fit_wide_table(rendered: String, ncols: usize, _packages: &mut Vec<String>) -> String {
+    if ncols < 6 || rendered.contains("\\tabcolsep") || rendered.contains("\\resizebox") {
         return rendered;
     }
     if let (Some(start), Some(end_idx)) = (rendered.find("\\begin{tabular"), rendered.rfind("\\end{tabular}")) {
         let end = end_idx + "\\end{tabular}".len();
-        packages.push("graphicx".into());
-        return format!("{}\\resizebox{{\\linewidth}}{{!}}{{{}}}{}", &rendered[..start], &rendered[start..end], &rendered[end..]);
+        let (size_cmd, pad) = if ncols >= 8 { ("\\scriptsize", "2.5pt") } else { ("\\footnotesize", "3.5pt") };
+        return format!("{}{{{size_cmd}\\setlength{{\\tabcolsep}}{{{pad}}}\n{}\n}}{}", &rendered[..start], &rendered[start..end], &rendered[end..]);
     }
     rendered
 }
@@ -1182,11 +1183,24 @@ fn add_tables(dir: &Path, template: Option<&str>, specs: &[TableSpec]) -> Result
             let caption = if spec.caption.trim().is_empty() { format!("Table {}", nt + 1) } else { caption_to_latex(&spec.caption) };
             let label = match explicit_label {
                 Some(l) => {
-                    replacing_label = Some(l.clone());
-                    if !labels.contains(&l) {
-                        labels.push(l.clone());
+                    let needle = format!("\\label{{{l}}}");
+                    let is_standin = sections.iter().any(|s| s.paragraphs.iter().any(|p| p.contains(&needle) && p.contains("Planned table")));
+                    if is_standin {
+                        replacing_label = Some(l.clone());
+                        if !labels.contains(&l) {
+                            labels.push(l.clone());
+                        }
+                        l
+                    } else {
+                        let mut uniq = l.clone();
+                        let mut n = 2;
+                        while labels.contains(&uniq) {
+                            uniq = format!("{l}-{n}");
+                            n += 1;
+                        }
+                        labels.push(uniq.clone());
+                        uniq
                     }
-                    l
                 }
                 None => {
                     let l = float_label("tab", &spec.caption, nt, &labels);
@@ -1275,7 +1289,13 @@ fn finish_paper(dir: &Path, key_value: &str, title: Option<&str>, chosen: &[Pape
     let path = dir.join("main.tex");
     let mut main = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
-        main = pc_core::front::set_field(&main, "title", 0, &meta::tex_text(t))?;
+        let tex_t = meta::tex_text(t);
+        main = pc_core::front::set_field(&main, "title", 0, &tex_t)?;
+        // Replace Springer Nature template's placeholder running header `\title[Article Title]{...}`
+        if main.contains("\\title[Article Title]{") {
+            let short: String = tex_t.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+            main = main.replacen("\\title[Article Title]{", &format!("\\title[{short}]{{"), 1);
+        }
     }
     if let Some((p, a)) = people {
         main = authors::apply(&main, &p, &a);
