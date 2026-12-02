@@ -1,0 +1,50 @@
+{
+  "anchors": {},
+  "entries": [
+    {
+      "day": -6,
+      "text": "收盤",
+      "values": {
+        "s_close": 101.2
+      }
+    },
+    {
+      "day": -5,
+      "text": "收盤",
+      "values": {
+        "s_close": 102.8
+      }
+    },
+    {
+      "day": -4,
+      "text": "收盤",
+      "values": {
+        "s_close": 100.9
+      }
+    },
+    {
+      "day": -3,
+      "text": "收盤，財報前觀望",
+      "values": {
+        "s_close": 103.5
+      }
+    },
+    {
+      "day": -2,
+      "text": "收盤",
+      "values": {
+        "s_close": 104.1
+      }
+    },
+    {
+      "day": 0,
+      "text": "收盤",
+      "values": {
+        "s_close": 103.7
+      }
+    }
+  ],
+  "checklist_done": {},
+  "expect": {},
+  "timeline_days_with_entries": 6
+}

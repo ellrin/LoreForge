@@ -1,0 +1,70 @@
+{
+  "anchors": {
+    "體檢日": "+30"
+  },
+  "entries": [
+    {
+      "day": -6,
+      "text": "早餐加了菠菜和番茄",
+      "values": {
+        "s_veg": [
+          "菠菜",
+          "番茄"
+        ]
+      }
+    },
+    {
+      "day": -5,
+      "text": "慢跑三十分鐘",
+      "values": {
+        "s_exercise": 30
+      }
+    },
+    {
+      "day": -4,
+      "text": "早上量體重",
+      "values": {
+        "s_weight": 70.2
+      }
+    },
+    {
+      "day": -3,
+      "text": "午餐吃沙拉，下班後走路",
+      "values": {
+        "s_veg": [
+          "高麗菜",
+          "胡蘿蔔",
+          "番茄"
+        ],
+        "s_exercise": 20
+      }
+    },
+    {
+      "day": -1,
+      "text": "重訓與伸展",
+      "values": {
+        "s_exercise": 40,
+        "s_weight": 69.5
+      }
+    },
+    {
+      "day": 0,
+      "text": "量體重，感覺不錯",
+      "values": {
+        "s_weight": 69.0
+      }
+    }
+  ],
+  "checklist_done": {},
+  "expect": {
+    "m_weight": {
+      "pct_min": 19,
+      "pct_max": 21
+    },
+    "m_exercise": {
+      "pct_min": 0,
+      "pct_max": 16
+    }
+  },
+  "timeline_days_with_entries": 6
+}

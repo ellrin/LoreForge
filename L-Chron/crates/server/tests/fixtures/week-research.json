@@ -1,0 +1,58 @@
+{
+  "anchors": {},
+  "entries": [
+    {
+      "day": -6,
+      "text": "讀完一篇視覺基礎的論文",
+      "values": {
+        "s_papers": 1
+      },
+      "milestone": "m_vision"
+    },
+    {
+      "day": -5,
+      "text": "把實驗環境建好",
+      "values": {},
+      "milestone": "m_exp"
+    },
+    {
+      "day": -3,
+      "text": "讀了兩篇強化學習的論文",
+      "values": {
+        "s_papers": 2
+      },
+      "milestone": "m_rl_papers"
+    },
+    {
+      "day": -2,
+      "text": "跑通基準，結果記在筆記",
+      "values": {},
+      "milestone": "m_exp"
+    },
+    {
+      "day": 0,
+      "text": "讀完世界模型的綜述第一節",
+      "values": {
+        "s_papers": 1
+      },
+      "milestone": "m_wm"
+    }
+  ],
+  "checklist_done": {
+    "m_exp": [
+      0,
+      1
+    ]
+  },
+  "expect": {
+    "m_exp": {
+      "pct_min": 49,
+      "pct_max": 51
+    },
+    "m_read": {
+      "pct_min": 0,
+      "pct_max": 21
+    }
+  },
+  "timeline_days_with_entries": 5
+}

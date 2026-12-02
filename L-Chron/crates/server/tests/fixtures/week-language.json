@@ -1,0 +1,69 @@
+{
+  "anchors": {
+    "考試日": "+180"
+  },
+  "entries": [
+    {
+      "day": -6,
+      "text": "背了 40 個單字",
+      "values": {
+        "s_words": 40
+      }
+    },
+    {
+      "day": -5,
+      "text": "聽力練習半小時",
+      "values": {
+        "s_listen": 30
+      }
+    },
+    {
+      "day": -4,
+      "text": "背了 50 個單字；文法複習被動形",
+      "values": {
+        "s_words": 50
+      }
+    },
+    {
+      "day": -2,
+      "text": "背了 30 個單字",
+      "values": {
+        "s_words": 30
+      }
+    },
+    {
+      "day": -1,
+      "text": "做了第一次模擬考",
+      "values": {},
+      "milestone": "m_mock"
+    },
+    {
+      "day": 0,
+      "text": "背了 60 個單字，聽力 20 分鐘",
+      "values": {
+        "s_words": 60,
+        "s_listen": 20
+      }
+    }
+  ],
+  "checklist_done": {
+    "m_mock": [
+      0
+    ]
+  },
+  "expect": {
+    "m_words": {
+      "pct_min": 14,
+      "pct_max": 24
+    },
+    "m_mock": {
+      "pct_min": 49,
+      "pct_max": 51
+    },
+    "m_l2": {
+      "pct_min": 49,
+      "pct_max": 51
+    }
+  },
+  "timeline_days_with_entries": 6
+}

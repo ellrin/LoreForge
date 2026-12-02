@@ -1,0 +1,78 @@
+{
+  "anchors": {
+    "出發日": "+75"
+  },
+  "entries": [
+    {
+      "day": -6,
+      "text": "確認護照效期，還有兩年多",
+      "values": {},
+      "milestone": "m_passport"
+    },
+    {
+      "day": -5,
+      "text": "備份護照影本",
+      "values": {},
+      "milestone": "m_passport"
+    },
+    {
+      "day": -3,
+      "text": "查簽證規定：需要線上申請",
+      "values": {},
+      "milestone": "m_visa"
+    },
+    {
+      "day": -2,
+      "text": "比了三家航空的價格",
+      "values": {},
+      "milestone": "m_flight"
+    },
+    {
+      "day": 0,
+      "text": "列出住宿的候選",
+      "values": {},
+      "milestone": "m_stay"
+    }
+  ],
+  "checklist_done": {
+    "m_passport": [
+      0,
+      1
+    ],
+    "m_visa": [
+      0
+    ],
+    "m_pack": [
+      0,
+      1,
+      2
+    ]
+  },
+  "expect": {
+    "m_passport": {
+      "pct_min": 99,
+      "pct_max": 100
+    },
+    "m_visa": {
+      "pct_min": 32,
+      "pct_max": 34
+    },
+    "m_pack": {
+      "pct_min": 37,
+      "pct_max": 38
+    },
+    "m_flight": {
+      "pct_min": 0,
+      "pct_max": 0
+    },
+    "m_stay": {
+      "pct_min": 0,
+      "pct_max": 0
+    },
+    "m_prep": {
+      "pct_min": 33,
+      "pct_max": 35
+    }
+  },
+  "timeline_days_with_entries": 5
+}
