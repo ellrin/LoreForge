@@ -1,0 +1,7 @@
+[[series]]
+id = "s_words"
+name = "背了幾個字"
+unit = "字"
+kind = "count"
+period = "week"
+aggregate = "sum"
