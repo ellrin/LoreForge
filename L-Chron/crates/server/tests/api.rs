@@ -1,5 +1,5 @@
-//! Route tests over the whole router. The first one needs nothing from ch-core; the flows
-//! below call ch-core functions that were `todo!()` when this package was written, so they are
+//! Route tests over the whole router. The first one needs nothing from lore-chron; the flows
+//! below call lore-chron functions that were `todo!()` when this package was written, so they are
 //! ignored until P1–P6 (and P8 for `/api/today`) are merged. They use a temp data folder, a
 //! scripted fake model and no Lore.
 
@@ -301,7 +301,8 @@ async fn today_summary() {
     assert_eq!(t["due"].as_array().unwrap().len(), 1);
     assert_eq!(t["due"][0]["project"], pid);
     assert_eq!(t["behind"].as_array().unwrap().len(), 1);
-    assert!(t["reminders"].is_array() && t["pending"].is_number());
+    assert!(t["reminders"].is_array());
+    assert!(t.get("pending").is_none(), "no pending any more");
     // the project card shows the same
     let (_, list) = app.get("/api/projects").await;
     assert_eq!(list[0]["today"]["entries"], 1);
@@ -309,36 +310,18 @@ async fn today_summary() {
 }
 
 #[tokio::test]
-async fn inbox_contract_roundtrip() {
+async fn search_sees_files_written_by_another_app() {
     let app = app_with(Models::offline());
     let pid = app.new_project("日文").await;
-    // another app drops a file (docs/l-chron-api.md 收件匣); Store reads it as an InboxItem
-    let inbox = app.dir.path().join("data/inbox");
-    std::fs::create_dir_all(&inbox).unwrap();
-    std::fs::write(inbox.join("i_abc123.json"), json!({ "id": "i_abc123", "at": "2026-12-02T09:00:00+08:00", "text": "背了 30 個字", "from": "le" }).to_string()).unwrap();
-    let items = app.store().inbox().unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].from, "le");
-    // what `process_inbox` leaves behind: a preview in pending/
-    let e = Entry { id: String::new(), date: "2026-12-02".parse().unwrap(), time: None, text: "背了 30 個字".into(), tags: vec![], refs: vec![], milestone: None, values: Default::default(), origin: Origin::Echo };
-    let prev = |id: &str| Preview { id: id.into(), text: "背了 30 個字".into(), project: pid.clone(), alternatives: vec![], confidence: 0.8, action: PreviewAction::Entry { entry: e.clone() }, from: "le".into() };
-    app.store().put_pending(&prev("q_one")).unwrap();
-    app.store().put_pending(&prev("q_two")).unwrap();
-    let (_, p) = app.get("/api/pending").await;
-    assert_eq!(p.as_array().unwrap().len(), 2);
-    // confirm one as changed by the author, drop the other
-    let mut changed = prev("q_one");
-    if let PreviewAction::Entry { entry } = &mut changed.action {
-        entry.text = "背了 35 個字".into();
-    }
-    let (st, out) = app.post("/api/pending/q_one/commit", json!({ "preview": changed })).await;
-    assert_eq!(st, StatusCode::OK, "{out}");
-    assert_eq!(out["entry"]["text"], "背了 35 個字");
-    assert_eq!(app.delete("/api/pending/q_two").await.0, StatusCode::NO_CONTENT);
-    assert!(app.get("/api/pending").await.1.as_array().unwrap().is_empty());
-    assert_eq!(app.post("/api/pending/q_gone/commit", json!({})).await.0, StatusCode::NOT_FOUND);
-    // an empty body confirms as it is
-    app.store().put_pending(&prev("q_three")).unwrap();
-    let resp = app.router.clone().oneshot(Request::post("/api/pending/q_three/commit").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    // the index is built and used once, then another app (L-Echo) writes through lore-chron's Store
+    let (st, _) = app.get(&format!("/api/projects/{pid}/entries?q=zebra")).await;
+    assert_eq!(st, StatusCode::OK);
+    let e = Entry { id: lore_chron::ids::new(lore_chron::ids::ENTRY), date: chrono::Local::now().date_naive(), time: None, text: "今天看到一隻 zebra".into(), tags: vec![], refs: vec![], milestone: None, values: Default::default(), origin: Origin::Echo };
+    app.store().put_entry(&pid, &e).unwrap();
+    let (st, found) = app.get(&format!("/api/projects/{pid}/entries?q=zebra")).await;
+    assert_eq!(st, StatusCode::OK, "{found}");
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found[0]["id"], e.id);
+    // and the removed routes are gone
+    assert_eq!(app.get("/api/pending").await.0, StatusCode::NOT_FOUND);
 }
