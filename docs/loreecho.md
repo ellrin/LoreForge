@@ -49,6 +49,11 @@ icon 草圖：`docs/assets/loreecho-logo-draft.svg`（賽博龐克機器人頭�
 | 整理成筆記 | 把這段討論整理成完整筆記（問題、討論過程、結論、待查） | **L-Paper 新增的「筆記」功能**（§5） |
 | 做成知識卡 | 抽出 1–N 張卡的候選（標題、內容、標籤、連結到既有卡），逐張勾選 | L-Brain 的**待審區**（作者定案），回 KB 確認後才變成正式卡（`learning`） |
 | 記下靈感 | 一句話的快速記錄，不整理 | 筆記的「靈感」收件匣 |
+| 記到 Chron | 一句話記進 L-Chron 的專案（句子由 L-Chron 解析） | L-Chron 開著走 `/api/quick` → 預覽 → 確認 → `/api/quick/commit`；沒開寫進 `private/LoreChron/inbox/` |
+| 加里程碑 | 加一個里程碑，句子裡有日期就是期限，沒有就無期限 | 同上 |
+
+**L-Chron**（`L-Echo/crates/server/src/chronctx.rs`，介面見 `docs/l-chron-api.md`）：功能列表的「記到 Chron」「加里程碑」，也可以用說的（句首「記到 Chron」「加里程碑」）。流程照 §4a：預覽卡（專案名、要寫的紀錄或里程碑標題與期限／無期限；信心低於 0.6 時其他專案列成選項）→ 你按「存下」或說「好／對」，也可以先改 → 寫入 → 一行提示加「打開」（`lore-ch://project/<pid>`）。L-Chron 沒開：把原話寫成收件匣檔（`i_<id>.json`：`id, at, text, project?, from: "le"`，先寫暫存檔再改名），回「記下了，下次打開 L-Chron 確認」，不把 L-Chron 叫起來。
+L-Chron 主動問：`POST /api/lore/nudge {app, text, link?}`（app 要是已知的短代號、text ≤ 300 字、link 要過 `lore_engines::link_allowed`）；同時只留一個（新的蓋掉舊的），30 分鐘沒回就作廢；Echo 把它當一個問題顯示（讀回覆開著就唸出來），你的下一句回答若來自 `ch`，自動走「記到 Chron」。問進度、今天、期限時，Echo 會把 `GET /api/today` 的前 10 行放進上下文（雲端模型也可以，作者 2026-12-02 定）。
 
 寫入的路徑：對方 app 開著時走它的 API（`ports.json` 找埠，例如 KB 的 `POST /api/nodes`），
 沒開時直接用 `kb-core`（KB）或寫進 L-Paper 的筆記資料夾，下次開 app 時索引會補上。
