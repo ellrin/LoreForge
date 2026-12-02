@@ -75,6 +75,33 @@ let route = router.provider_for_with("jl-generate", &RouteOptions::only("claude-
     .map_err(|e| e.reason())?;
 ```
 
+### Google through `agy` (opt-in per task)
+
+`agy:<model>` refs (Antigravity CLI, the author's own subscription) need `agy = true` on the task. Three
+opt-ins build on it; a task without them behaves exactly as before.
+
+- `agy:selected` (`router::AGY_SELECTED`): the Google model chosen in 模型 settings. Shared settings
+  (`engine.toml` `[google] model`, `lore-engines` `PUT /api/engines { google: { model } }`,
+  `EngineSettings::google_model`) rewrite it first; else `StandardFactory::selected_google`; else the first
+  model of the stored `agy models` list; none → `NotConfigured` (「尚未設定：…」).
+- Vision: `agy = true` + `needs = { vision = true }`. The request's images are copied into the call's empty temp
+  folder (`img1.png`, …) and named in the prompt; still `--mode plan` (`agy::VISION_MODE`, `VISION_EXTRA_ARGS`).
+  Web is still refused.
+- Picture output: `agy = true`, `image = true`, `needs = { image = true }` (TOML; `image` without `agy`, or
+  `needs.image` without `image`, does not load). Only `agy:` refs serve it.
+  ```rust
+  let r = lore_llm::image::generate(&router, "lc-cover", &ImageRequest::new("a quiet harbour")).await?;
+  // r.bytes, r.mime ("image/png" | "image/jpeg" | "image/webp"), r.provider, r.text
+  ```
+  `Router::image_provider_for` routes it (other tasks: `RouteError::ImageNotAllowed`; non-agy refs are skipped
+  with a reason); `LlmProvider::generate_image` is implemented by `Agy` only. The call runs in an empty temp
+  folder (`agy::IMAGE_MODE`), the prompt asks for `out.png`, new png/jpg/webp files are collected afterwards
+  (`out.png`, then the largest). Cap 20 MB (`image::MAX_IMAGE_BYTES`), timeout 180 s
+  (`ImageRequest::timeout`, `Agy::image_timeout`); the folder is always removed.
+
+The flags that are guesses (not run on the real CLI): `agy::VISION_MODE`, `VISION_EXTRA_ARGS`, `IMAGE_MODE`,
+`IMAGE_EXTRA_ARGS`.
+
 ### App-level refs and per-call choices
 
 - `local:current` (`LOCAL_CURRENT`): the local engine that is connected — `LocalAccess.external`
@@ -193,6 +220,8 @@ say "改用本機模型（Claude：離線）". `claude:` tries the subscription 
 
 ## Not tested on real hardware
 
+- `agy` vision and picture output (fake CLI only): the `--mode` / extra flags in `agy::VISION_*` and `IMAGE_*`
+  are unverified; check on a real Mac (image tool draws with Gemini's image model, writes `out.png`).
 - `ClaudeApi` against the real API (mock servers only), incl. streaming web search and
   `pause_turn` resumption.
 - `ClaudeCode` with a real account / real CLI (fake CLI only), incl. `--tools WebSearch

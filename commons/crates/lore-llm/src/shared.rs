@@ -156,6 +156,8 @@ pub struct EngineSettings {
     pub claude_via: Option<ClaudeVia>,
     /// `claude:selected` means this model (`None` = the app's own pick).
     pub claude_model: Option<String>,
+    /// `agy:selected` means this Google model (`None` = the first one `agy models` lists).
+    pub google_model: Option<String>,
     pub routes: BTreeMap<TaskClass, RouteMode>,
     /// Task id → mode; wins over the task's class.
     pub overrides: BTreeMap<String, RouteMode>,
@@ -191,11 +193,18 @@ impl EngineSettings {
                 _ => None,
             },
             claude_model: model.map(str::trim).filter(|m| !m.is_empty()).map(String::from),
+            google_model: None,
             routes: routes.into_iter().filter_map(|(c, m)| Some((TaskClass::parse(c)?, RouteMode::parse(m)?))).collect(),
             overrides: ov.iter().filter(|(_, m)| !is_model_ref(m)).filter_map(|(t, m)| Some((t.clone(), RouteMode::parse(m)?))).collect(),
             models: ov.iter().filter(|(_, m)| is_model_ref(m)).map(|(t, m)| (t.clone(), m.trim().to_string())).collect(),
             purposes: BTreeMap::new(),
         }
+    }
+
+    /// With the Google model `agy:selected` means (empty = unset).
+    pub fn with_google_model(mut self, model: Option<&str>) -> EngineSettings {
+        self.google_model = model.map(str::trim).filter(|m| !m.is_empty()).map(String::from);
+        self
     }
 
     /// With the models named per purpose (unknown purposes and values that are no model are left out).

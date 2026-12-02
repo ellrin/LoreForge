@@ -26,6 +26,13 @@
 #   local:<catalog id>      llama-server with a catalog model; an id prefix also works
 #                           (local:gemma-4-12b → the first downloaded gemma-4-12b-*)
 #   mock:<name>             tests
+#   agy:<model id>          Google through the Antigravity CLI; only for a task with `agy = true`.
+#                           agy:selected = the Google model picked in 模型 settings (else the first listed).
+#
+# Opt-ins on the task (without them nothing changes):
+#   agy = true              may use agy: refs (text); with needs.vision it also reads images
+#   image = true            the task draws (lore_llm::image::generate): needs agy = true and
+#                           needs = { image = true }; only agy: refs serve it
 #
 # Users override a task's model in their own tasks.toml (same format):
 #

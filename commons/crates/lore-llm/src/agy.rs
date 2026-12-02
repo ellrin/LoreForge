@@ -9,7 +9,12 @@
 //!   starts from the same environment allowlist as the Claude engine.
 //! - Every call is `--mode plan`: the CLI is an agent with tools, and this is what denies them
 //!   (see [`Agy::args`]); a reply that tried a tool is an error, never a half answer.
-//! - No streaming, no images, no web (capabilities say so).
+//! - No streaming, no web (capabilities say so). Images only when the task opted in with
+//!   `agy = true` and `needs.vision = true` ([`Agy::vision`]): they are copied into the empty
+//!   folder and named in the prompt (still `--mode plan`, see [`VISION_EXTRA_ARGS`]).
+//! - Picture output ([`Agy::generate_image_impl`], task `image = true`): [`IMAGE_MODE`] instead of
+//!   plan, the model is asked to save `out.png` in the empty folder, new image files are collected.
+//! - `agy:selected` ([`resolve_selected`]): the Google model chosen in 模型 settings.
 //! - [`ModelLister`] / [`CliLister`]: `agy models`; [`Stored`]: the last list in the cache
 //!   folder (`agy-models.json`, wipeable runtime data). Model ids are never hard-coded.
 //!
@@ -22,8 +27,10 @@
 
 use crate::claude_code::ALLOW_ENV;
 use crate::error::LlmError;
+use crate::image::{self, ImageRequest, ImageResult};
 use crate::provider::{LlmProvider, check_request};
-use crate::types::{Capabilities, LlmRequest, LlmResponse, Usage};
+use crate::types::{Capabilities, Image, LlmRequest, LlmResponse, Part, Usage};
+use base64::Engine as _;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -32,6 +39,39 @@ use std::time::Duration;
 use tokio::process::Command;
 
 const NAME: &str = "Google 模型（agy）";
+
+// ── flags that must be verified on a real Mac ───────────
+// Everything below is a guess from third-party reports; the CLI could not be run where this was
+// written. Adjust here only; nothing else in the crate names these flags.
+
+/// `--mode` of a call that reads images (task `needs.vision`). Verify on real Mac.
+pub const VISION_MODE: &str = "plan";
+/// Extra flags a vision call needs so plan mode may read the image files in its own folder
+/// (empty = plan mode already allows reading them). Verify on real Mac.
+pub const VISION_EXTRA_ARGS: &[&str] = &[];
+/// `--mode` of a picture-drawing call: must allow the CLI's image tool and file writing in the
+/// working folder. Verify on real Mac.
+pub const IMAGE_MODE: &str = "agent";
+/// Extra flags a picture call needs (e.g. an auto-approve flag for the image tool); empty until
+/// checked. Verify on real Mac.
+pub const IMAGE_EXTRA_ARGS: &[&str] = &[];
+/// The file the model is asked to write.
+pub const IMAGE_OUT_NAME: &str = "out.png";
+
+/// The model name of `agy:selected`.
+pub const SELECTED: &str = "selected";
+
+/// `agy:selected`: the saved choice, else the first model of the stored `agy models` list, else
+/// a Chinese [`LlmError::NotConfigured`].
+pub fn resolve_selected(saved: Option<&str>, stored: Option<&Stored>) -> Result<String, LlmError> {
+    if let Some(m) = saved.map(str::trim).filter(|m| !m.is_empty() && *m != SELECTED) {
+        return Ok(m.to_string());
+    }
+    stored
+        .and_then(|s| s.models.first())
+        .map(|m| m.id.clone())
+        .ok_or_else(|| LlmError::NotConfigured("還沒有選 Google 模型，也沒有 agy 的模型清單；請先在「模型」設定選一個".into()))
+}
 
 /// The prompt is an argument; keep well under the OS limit.
 const MAX_PROMPT_BYTES: usize = 800_000;
@@ -81,11 +121,78 @@ pub struct Agy {
     pub timeout: Duration,
     pub context: u32,
     pub temp_prefix: String,
+    /// May read images ([`VISION_MODE`]); set by the router for a task with `needs.vision`.
+    pub vision: bool,
+    /// Timeout of a picture call (default [`image::DEFAULT_TIMEOUT`]).
+    pub image_timeout: Duration,
+    /// Biggest picture taken (default [`image::MAX_IMAGE_BYTES`]).
+    pub max_image_bytes: usize,
+}
+
+/// A call's temporary folder, removed when dropped (every path out of a call).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(prefix: &str) -> Result<Scratch, LlmError> {
+        let dir = std::env::temp_dir().join(format!("{}-{}-{}", prefix, std::process::id(), unique()));
+        std::fs::create_dir_all(&dir).map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
+        Ok(Scratch(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ext_of(media_type: &str) -> &'static str {
+    match media_type {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    }
+}
+
+/// The images of a request, in order, as `(file name, image)`: `img1.png`, `img2.jpg`, …
+fn request_images(req: &LlmRequest) -> Vec<(String, &Image)> {
+    let imgs: Vec<&Image> = req.messages.iter().flat_map(|m| m.content.iter()).filter_map(|p| if let Part::Image(i) = p { Some(i) } else { None }).collect();
+    named_images(imgs)
+}
+
+fn named_images(imgs: Vec<&Image>) -> Vec<(String, &Image)> {
+    imgs.into_iter().enumerate().map(|(i, img)| (format!("img{}.{}", i + 1, ext_of(&img.media_type)), img)).collect()
+}
+
+/// Copy the images into `dir`.
+fn write_images(dir: &Path, imgs: &[(String, &Image)]) -> Result<(), LlmError> {
+    for (name, img) in imgs {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(img.data.as_bytes()).map_err(|e| LlmError::Parse(NAME.into(), format!("圖片資料壞了：{e}")))?;
+        std::fs::write(dir.join(name), bytes).map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The sentence that points the model at the image files.
+fn image_note(imgs: &[(String, &Image)]) -> String {
+    let names: Vec<String> = imgs.iter().map(|(n, _)| format!("./{n}")).collect();
+    format!("The images for this request are files in the working folder: {}. Read each one (in this order) before answering.", names.join(", "))
 }
 
 impl Agy {
     pub fn new(model: impl Into<String>) -> Agy {
-        Agy { bin: None, model: model.into(), effort: None, timeout: Duration::from_secs(600), context: 128_000, temp_prefix: "lore-llm-agy".into() }
+        Agy {
+            bin: None,
+            model: model.into(),
+            effort: None,
+            timeout: Duration::from_secs(600),
+            context: 128_000,
+            temp_prefix: "lore-llm-agy".into(),
+            vision: false,
+            image_timeout: image::DEFAULT_TIMEOUT,
+            max_image_bytes: image::MAX_IMAGE_BYTES,
+        }
     }
 
     /// Command-line arguments for one call. The prompt is the value of `-p=`.
@@ -97,8 +204,15 @@ impl Agy {
     /// CLI: reading a file outside the folder, writing one, listing a folder, a shell command and
     /// a web fetch were each denied, a plain answer and a `--json-schema` answer were not affected.
     pub fn args(&self, req: &LlmRequest) -> Vec<String> {
-        let prompt = if req.system.trim().is_empty() { req.flatten() } else { format!("{}\n\n{}", req.system.trim(), req.flatten()) };
-        let mut a = vec![format!("-p={prompt}"), "--output-format".into(), "json".into(), "--disable-slash-commands".into(), "--mode".into(), "plan".into(), "--model".into(), self.model.clone()];
+        let mut prompt = if req.system.trim().is_empty() { req.flatten() } else { format!("{}\n\n{}", req.system.trim(), req.flatten()) };
+        let imgs = if self.vision { request_images(req) } else { vec![] };
+        if !imgs.is_empty() {
+            prompt = format!("{}\n\n{prompt}", image_note(&imgs));
+        }
+        let mut a = self.base_args(prompt, if self.vision { VISION_MODE } else { "plan" });
+        if self.vision {
+            a.extend(VISION_EXTRA_ARGS.iter().map(|x| x.to_string()));
+        }
         if let Some(e) = req.effort.as_ref().or(self.effort.as_ref()) {
             a.extend(["--effort".into(), e.clone()]);
         }
@@ -107,6 +221,105 @@ impl Agy {
         }
         a
     }
+
+    fn base_args(&self, prompt: String, mode: &str) -> Vec<String> {
+        vec![format!("-p={prompt}"), "--output-format".into(), "json".into(), "--disable-slash-commands".into(), "--mode".into(), mode.into(), "--model".into(), self.model.clone()]
+    }
+
+    fn binary_or_err(&self) -> Result<PathBuf, LlmError> {
+        self.bin.clone().filter(|p| p.is_file()).or_else(|| if self.bin.is_none() { binary() } else { None }).ok_or_else(not_found)
+    }
+
+    /// Run the CLI in `dir`; stdout, stderr, success.
+    async fn run(&self, bin: &Path, dir: &Path, args: Vec<String>, timeout: Duration) -> Result<(Vec<u8>, Vec<u8>, bool), LlmError> {
+        let mut c = command(bin);
+        c.current_dir(dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = c.spawn().map_err(|e| LlmError::Network(NAME.into(), format!("無法啟動 agy：{e}")))?;
+        let out = tokio::time::timeout(timeout, child.wait_with_output())
+            .await
+            .map_err(|_| LlmError::Network(NAME.into(), format!("超過 {} 秒沒有回應", timeout.as_secs())))?
+            .map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
+        Ok((out.stdout, out.stderr, out.status.success()))
+    }
+
+    /// Draw a picture: the call runs in an empty temp folder ([`IMAGE_MODE`]), the model is asked
+    /// to save [`IMAGE_OUT_NAME`] there, and the new image files are collected afterwards
+    /// (`out.png` first, then the largest, then the newest). The folder is always removed.
+    /// **Not tested on real hardware.**
+    pub async fn generate_image_impl(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
+        let bin = self.binary_or_err()?;
+        let refs = named_images(req.references.iter().collect());
+        let mut prompt = String::new();
+        if !req.system.trim().is_empty() {
+            prompt.push_str(req.system.trim());
+            prompt.push_str("\n\n");
+        }
+        if !refs.is_empty() {
+            prompt.push_str(&image_note(&refs));
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(req.prompt.trim());
+        prompt.push_str(&format!("\n\nDraw this picture with your image tool and save it as {IMAGE_OUT_NAME} in the current working folder. Do not write any other file."));
+        if prompt.len() > MAX_PROMPT_BYTES {
+            return Err(LlmError::Unsupported(NAME.into(), "這麼長的文字".into()));
+        }
+        let mut args = self.base_args(prompt, IMAGE_MODE);
+        args.extend(IMAGE_EXTRA_ARGS.iter().map(|x| x.to_string()));
+        let scratch = Scratch::new(&self.temp_prefix)?;
+        write_images(&scratch.0, &refs)?;
+        let before: Vec<String> = refs.iter().map(|(n, _)| n.clone()).collect();
+        let timeout = req.timeout.unwrap_or(self.image_timeout);
+        let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, timeout).await?;
+        // tool denials are not an error here: the pictures decide
+        let (text, _) = parse_output_with(&stdout, &stderr, ok, false)?;
+        match collect_images(&scratch.0, &before, self.max_image_bytes)? {
+            Collected::Found { bytes, mime } => Ok(ImageResult { bytes, mime: mime.into(), provider: self.id(), text }),
+            Collected::TooBig => Err(LlmError::Parse(NAME.into(), format!("圖片超過 {} MB 上限", self.max_image_bytes / (1024 * 1024)))),
+            Collected::None => {
+                let said: String = text.trim().chars().take(300).collect();
+                Err(LlmError::Parse(NAME.into(), if said.is_empty() { "沒有產生圖片檔".into() } else { format!("沒有產生圖片檔；agy 回覆：{said}") }))
+            }
+        }
+    }
+}
+
+enum Collected {
+    Found { bytes: Vec<u8>, mime: &'static str },
+    TooBig,
+    None,
+}
+
+type Candidate = (bool, u64, std::time::SystemTime, PathBuf, &'static str);
+
+/// New png / jpg / webp files in `dir` (not in `before`): `out.png` first, then the largest, then
+/// the newest; files over `cap` bytes are passed over.
+fn collect_images(dir: &Path, before: &[String], cap: usize) -> Result<Collected, LlmError> {
+    let mut files: Vec<Candidate> = Vec::new();
+    let mut too_big = false;
+    let rd = std::fs::read_dir(dir).map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(mime) = image::mime_of_name(&name) else { continue };
+        if before.contains(&name) {
+            continue;
+        }
+        let Ok(md) = e.metadata() else { continue };
+        if !md.is_file() || md.len() == 0 {
+            continue;
+        }
+        if md.len() as usize > cap {
+            too_big = true;
+            continue;
+        }
+        files.push((name == IMAGE_OUT_NAME, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH), e.path(), mime));
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+    for (_, _, _, path, mime) in files {
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Ok(Collected::Found { bytes, mime });
+        }
+    }
+    Ok(if too_big { Collected::TooBig } else { Collected::None })
 }
 
 #[async_trait]
@@ -116,37 +329,38 @@ impl LlmProvider for Agy {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { json: true, vision: false, web: false, streaming: false, context: self.context, needs_network: true }
+        Capabilities { json: true, vision: self.vision, web: false, streaming: false, context: self.context, needs_network: true }
     }
 
     async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
         check_request(NAME, &self.capabilities(), req)?;
-        let bin = self.bin.clone().filter(|p| p.is_file()).or_else(|| if self.bin.is_none() { binary() } else { None }).ok_or_else(not_found)?;
+        let bin = self.binary_or_err()?;
         let args = self.args(req);
         if args[0].len() > MAX_PROMPT_BYTES {
             return Err(LlmError::Unsupported(NAME.into(), "這麼長的文字".into()));
         }
-        let dir = std::env::temp_dir().join(format!("{}-{}-{}", self.temp_prefix, std::process::id(), unique()));
-        std::fs::create_dir_all(&dir).map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
-        let mut c = command(&bin);
-        c.current_dir(&dir).args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let result = async {
-            let child = c.spawn().map_err(|e| LlmError::Network(NAME.into(), format!("無法啟動 agy：{e}")))?;
-            let out = tokio::time::timeout(self.timeout, child.wait_with_output())
-                .await
-                .map_err(|_| LlmError::Network(NAME.into(), format!("超過 {} 秒沒有回應", self.timeout.as_secs())))?
-                .map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
-            parse_output(&out.stdout, &out.stderr, out.status.success())
+        let scratch = Scratch::new(&self.temp_prefix)?;
+        if self.vision {
+            write_images(&scratch.0, &request_images(req))?;
         }
-        .await;
-        let _ = std::fs::remove_dir_all(&dir);
-        let (text, usage) = result?;
+        let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.timeout).await?;
+        let (text, usage) = parse_output(&stdout, &stderr, ok)?;
         Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
+    }
+
+    async fn generate_image(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
+        self.generate_image_impl(req).await
     }
 }
 
 /// The `--output-format json` result.
 pub fn parse_output(stdout: &[u8], stderr: &[u8], ok: bool) -> Result<(String, Option<Usage>), LlmError> {
+    parse_output_with(stdout, stderr, ok, true)
+}
+
+/// [`parse_output`]; with `strict` false a reply that tried a tool, or has no text, is not an
+/// error (a picture call: the files decide).
+pub fn parse_output_with(stdout: &[u8], stderr: &[u8], ok: bool, strict: bool) -> Result<(String, Option<Usage>), LlmError> {
     let err_text = || {
         let e = String::from_utf8_lossy(stderr);
         let e = e.trim();
@@ -167,7 +381,7 @@ pub fn parse_output(stdout: &[u8], stderr: &[u8], ok: bool) -> Result<(String, O
         return Err(LlmError::Api(NAME.into(), 0, msg));
     }
     // the model tried a tool (a file, a command, the web) and was refused: no answer of its own
-    if let Some(denied) = v.get("denied_actions").and_then(|d| d.as_array()).filter(|d| !d.is_empty()) {
+    if let Some(denied) = v.get("denied_actions").and_then(|d| d.as_array()).filter(|d| strict && !d.is_empty()) {
         let what: Vec<&str> = denied.iter().filter_map(|a| a.get("action").and_then(|x| x.as_str())).collect();
         return Err(LlmError::Api(NAME.into(), 0, format!("模型想使用工具（{}），已拒絕；Google 模型在這裡只能回答文字", what.join("、"))));
     }
@@ -178,7 +392,7 @@ pub fn parse_output(stdout: &[u8], stderr: &[u8], ok: bool) -> Result<(String, O
     if let Some(s) = v.get("structured_output").filter(|s| s.is_object() || s.is_array()) {
         return Ok((s.to_string(), usage));
     }
-    if response.trim().is_empty() {
+    if strict && response.trim().is_empty() {
         return Err(LlmError::Parse(NAME.into(), "沒有文字內容".into()));
     }
     Ok((response, usage))
@@ -304,7 +518,8 @@ impl Stored {
 
 /// A stand-in `agy` for offline tests (Unix shells only). `models` prints `models.txt` (or fails
 /// without it); `-p` records its arguments in `last-args` and the working folder's entry count in
-/// `cwd-entries`, then prints `reply.json` (default: an `OK` reply).
+/// `cwd-entries` (their names and sizes in `cwd-list`, the folder in `last-cwd`), drops the files
+/// listed in `drop-files.txt` (`<name> <bytes>` lines) into it, then prints `reply.json` (default: an `OK` reply).
 #[cfg(unix)]
 pub mod fake {
     use std::path::{Path, PathBuf};
@@ -322,6 +537,11 @@ if [ "$1" = "models" ]; then
 fi
 printf '%s\n' "$@" > "$D/last-args"
 ls -A | wc -l | tr -d ' ' > "$D/cwd-entries"
+for f in * .[!.]*; do [ -f "$f" ] && printf '%s %s\n' "$f" "$(wc -c < "$f" | tr -d ' ')"; done > "$D/cwd-list"
+pwd > "$D/last-cwd"
+if [ -f "$D/drop-files.txt" ]; then
+  while read -r n sz; do {{ printf '\211PNG\r\n'; head -c "$sz" /dev/zero; }} > "$n"; done < "$D/drop-files.txt"
+fi
 env | cut -d= -f1 | sort > "$D/last-env-names"
 if [ -f "$D/reply.json" ]; then cat "$D/reply.json"; else
   printf '{{"conversation_id":"x","status":"SUCCESS","response":"OK\\n","num_turns":1,"usage":{{"input_tokens":3,"output_tokens":1}}}}'
@@ -433,5 +653,149 @@ mod tests {
         p.bin = Some("/nonexistent/agy".into());
         assert!(matches!(p.send(&LlmRequest::prompt("s", "u")).await, Err(LlmError::NotConfigured(_))));
         assert!(matches!(p.send(&LlmRequest::prompt("s", "u").web(true)).await, Err(LlmError::Unsupported(..))));
+    }
+
+    // ── agy:selected, vision, web ───────────────────────
+
+    fn listed(ids: &[&str]) -> Stored {
+        Stored { checked: 1, models: ids.iter().map(|i| ModelInfo { id: (*i).into(), label: (*i).into() }).collect(), new: vec![] }
+    }
+
+    /// A factory over a fake agy and a stored model list in `dir`.
+    #[cfg(unix)]
+    fn factory(dir: &Path, ids: &[&str]) -> crate::router::StandardFactory {
+        let mut f = crate::router::StandardFactory::new(crate::Catalog::bundled());
+        f.agy_bin = Some(fake::write(dir));
+        if !ids.is_empty() {
+            let file = dir.join("agy-models.json");
+            listed(ids).save(&file).unwrap();
+            f.agy_models_file = Some(file);
+        } else {
+            f.agy_models_file = Some(dir.join("none.json"));
+        }
+        f
+    }
+
+    #[cfg(unix)]
+    fn spec_for(agy: bool, needs: crate::types::Needs) -> crate::router::TaskSpec {
+        let mut t = crate::router::TaskTable::parse("[task.t]\ndefault = \"claude:sonnet\"\nagy = true\n").unwrap().task.remove("t").unwrap();
+        t.agy = agy;
+        t.needs = needs;
+        t
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_selected_resolves_to_saved_choice() {
+        use crate::router::{ModelRef, ProviderFactory};
+        // the pure rule: the saved pick wins, also when the list does not show it
+        assert_eq!(resolve_selected(Some(" m-2 "), Some(&listed(&["m-1", "m-2"]))).unwrap(), "m-2");
+        assert_eq!(resolve_selected(Some("gone"), Some(&listed(&["m-1"]))).unwrap(), "gone");
+        // the factory (the app's pick)
+        let d = tempfile::tempdir().unwrap();
+        let mut f = factory(d.path(), &["m-1", "m-2"]);
+        f.selected_google = Some("m-2".into());
+        let p = f.make(&ModelRef::parse("agy:selected").unwrap(), &spec_for(true, Default::default())).await.unwrap();
+        assert_eq!(p.id(), "agy:m-2");
+        // the shared settings' pick is written into the ref before the factory sees it
+        let s = crate::shared::EngineSettings::default().with_google_model(Some("m-1"));
+        let plan = crate::router::plan("t", &spec_for(true, Default::default()), Some("agy:selected".into()), &crate::router::RouteOptions::default(), Some(&s));
+        assert_eq!(plan.candidates[0], "agy:m-1");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_selected_falls_back_to_first_listed() {
+        use crate::router::{ModelRef, ProviderFactory};
+        let d = tempfile::tempdir().unwrap();
+        let mut f = factory(d.path(), &["m-1", "m-2"]);
+        let sel = ModelRef::parse("agy:selected").unwrap();
+        assert_eq!(f.make(&sel, &spec_for(true, Default::default())).await.unwrap().id(), "agy:m-1");
+        f.selected_google = Some("  ".into());
+        assert_eq!(f.make(&sel, &spec_for(true, Default::default())).await.unwrap().id(), "agy:m-1", "a blank pick is no pick");
+        assert_eq!(resolve_selected(None, Some(&listed(&["z-9", "a-1"]))).unwrap(), "z-9", "list order, not alphabetical");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_selected_none_is_not_configured() {
+        use crate::router::{ModelRef, ProviderFactory};
+        assert!(matches!(resolve_selected(None, None), Err(LlmError::NotConfigured(_))));
+        assert!(matches!(resolve_selected(None, Some(&listed(&[]))), Err(LlmError::NotConfigured(_))));
+        let d = tempfile::tempdir().unwrap();
+        let f = factory(d.path(), &[]);
+        let e = f.make(&ModelRef::parse("agy:selected").unwrap(), &spec_for(true, Default::default())).await.err().unwrap();
+        assert!(e.contains("尚未設定") && e.contains("Google"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_vision_allowed_only_with_opt_in() {
+        use crate::router::{RouteError, RouteOptions, Router, TaskTable};
+        let d = tempfile::tempdir().unwrap();
+        let t = TaskTable::parse(
+            "[task.plain]\ndefault = \"claude:sonnet\"\nneeds = { vision = true }\n\
+             [task.see]\ndefault = \"claude:sonnet\"\nagy = true\nneeds = { vision = true }\n\
+             [task.text]\ndefault = \"claude:sonnet\"\nagy = true\n",
+        )
+        .unwrap();
+        let r = Router::new(t, factory(d.path(), &["m-1"])).with_settings(crate::shared::EngineSettings::default());
+        let only = RouteOptions::only("agy:m-1");
+        // no opt-in: still refused
+        assert!(matches!(r.provider_for_with("plain", &only).await.unwrap_err(), RouteError::AgyNotAllowed { .. }));
+        assert!(!r.task("plain").unwrap().takes("agy:m-1"));
+        // agy = true + needs.vision: reads images
+        let p = r.provider_for_with("see", &only).await.unwrap().provider;
+        assert!(p.capabilities().vision && p.id() == "agy:m-1");
+        assert!(r.task("see").unwrap().takes("agy:m-1"));
+        // agy = true without needs.vision: still text only, and a request with an image is refused
+        let p = r.provider_for_with("text", &only).await.unwrap().provider;
+        assert!(!p.capabilities().vision);
+        let req = LlmRequest::prompt("s", "u").image(Image::from_bytes("image/png", b"x"));
+        assert!(matches!(p.send(&req).await, Err(LlmError::Unsupported(..))));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_vision_copies_images_into_temp_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Agy::new("m-1");
+        p.bin = Some(fake::write(dir.path()));
+        p.vision = true;
+        let req = LlmRequest::prompt("sys", "what is in them?").image(Image::from_bytes("image/jpeg", b"defgh")).image(Image::from_bytes("image/png", b"abc"));
+        p.send(&req).await.unwrap();
+        let list = std::fs::read_to_string(dir.path().join("cwd-list")).unwrap();
+        let mut lines: Vec<&str> = list.lines().collect();
+        lines.sort();
+        // images keep the order they were added in
+        assert_eq!(lines, ["img1.jpg 5", "img2.png 3"], "the call's folder held the images");
+        let args = std::fs::read_to_string(dir.path().join("last-args")).unwrap();
+        assert!(args.contains("./img1.jpg, ./img2.png") && args.contains("what is in them?"), "{args}");
+        let has = |k: &str, v: &str| args.lines().collect::<Vec<_>>().windows(2).any(|w| w[0] == k && w[1] == v);
+        assert!(has("--mode", VISION_MODE) && VISION_MODE == "plan", "still plan mode: {args}");
+        let cwd = std::fs::read_to_string(dir.path().join("last-cwd")).unwrap();
+        assert!(!Path::new(cwd.trim()).exists(), "the folder is removed");
+        // without vision nothing is copied and the prompt is untouched
+        let mut q = Agy::new("m-1");
+        q.bin = p.bin.clone();
+        q.send(&LlmRequest::prompt("sys", "plain")).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("cwd-entries")).unwrap().trim(), "0");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_web_still_refused() {
+        use crate::router::{RouteError, RouteOptions, Router, TaskTable};
+        let d = tempfile::tempdir().unwrap();
+        let t = TaskTable::parse("[task.net]\ndefault = \"claude:sonnet\"\nagy = true\nneeds = { vision = true, web = true }\n").unwrap();
+        let r = Router::new(t, factory(d.path(), &["m-1"])).with_settings(crate::shared::EngineSettings::default());
+        assert!(!r.task("net").unwrap().takes("agy:m-1"), "a task that searches the web is not opened to agy");
+        let e = r.provider_for_with("net", &RouteOptions::only("agy:m-1")).await.unwrap_err();
+        assert!(matches!(&e, RouteError::Unavailable { skipped, .. } if skipped[0].reason.contains("網路搜尋")), "{e:?}");
+        let mut p = Agy::new("m");
+        p.vision = true;
+        p.bin = Some(fake::write(d.path()));
+        assert!(matches!(p.send(&LlmRequest::prompt("s", "u").web(true)).await, Err(LlmError::Unsupported(..))));
+        assert!(!p.capabilities().web);
     }
 }
