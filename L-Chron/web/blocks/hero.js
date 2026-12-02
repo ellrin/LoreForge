@@ -48,7 +48,6 @@ ChronBlocks.add("hero", {
         const r = byM[a.milestone], v = r.value;
         const px = ox + a.x * s, py = oy + a.y * s;
         const cy = H * (i + 1) / (list.length + 1);
-        const cx = side === "left" ? 8 : W - 8;
         const elbow = side === "left" ? Math.max(px - 60, 150) : Math.min(px + 60, W - 150);
         const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
         path.setAttribute("class", "lead");
@@ -66,7 +65,6 @@ ChronBlocks.add("hero", {
         c.innerHTML = `<span class="t">${esc(r.title)}</span><span class="pct">${pctText(v)}</span><div class="bar ${cls}"><i style="width:${v.pct}%"></i></div>`;
         c.onclick = () => ctx.open("timeline", { milestone: a.milestone });
         box.append(c);
-        void cx;
       });
       lay1(left, "left"); lay1(right, "right");
     };

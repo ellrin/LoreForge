@@ -8,9 +8,18 @@ window.ChronBlocks = (function () {
   const pctText = (v) => (v.known === false ? "—" : Math.round(v.pct) + "%");
   const stateText = { done: "完成", overdue: "逾期", behind: "落後", on_track: "進度正常" };
   const daysTo = (iso, today) => Math.round((new Date(iso) - new Date(today)) / 864e5);
+  // ISO week (Monday first) of a YYYY-MM-DD date, as the server's DigestPeriod::Week.
+  const isoWeek = (iso) => {
+    const d = new Date(iso + "T00:00:00Z");
+    const dow = (d.getUTCDay() + 6) % 7;
+    d.setUTCDate(d.getUTCDate() - dow + 3);
+    const year = d.getUTCFullYear();
+    const first = new Date(Date.UTC(year, 0, 4));
+    const week = 1 + Math.round(((d - first) / 864e5 - 3 + ((first.getUTCDay() + 6) % 7)) / 7);
+    return { period: "week", year, week };
+  };
   return {
     add(kind, def) { kinds[kind] = def; },
-    has: (kind) => !!kinds[kind],
     async render(block, ctx) {
       const el = document.createElement("section");
       el.className = "blk";
@@ -29,6 +38,6 @@ window.ChronBlocks = (function () {
       try { await def.render(body, block, ctx); } catch (e) { body.textContent = "讀不到：" + e.message; }
       return el;
     },
-    util: { esc, pctText, stateText, daysTo },
+    util: { esc, pctText, stateText, daysTo, isoWeek },
   };
 })();
