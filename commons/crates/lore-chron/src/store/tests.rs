@@ -112,7 +112,7 @@ fn toml_native_dates_are_read() {
 fn settings_default_and_roundtrip() {
     let (_d, s) = store();
     assert_eq!(s.settings().unwrap(), Settings::default());
-    let mut st = Settings { daily_review: Some(t(21, 30)), ac_only: false, aliases: BTreeMap::new() };
+    let mut st = Settings { daily_review: Some(t(21, 30)), aliases: BTreeMap::new() };
     st.aliases.insert("computer-vision".into(), vec!["電腦視覺".into()]);
     s.put_settings(&st).unwrap();
     assert_eq!(s.settings().unwrap(), st);

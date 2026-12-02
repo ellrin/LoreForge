@@ -583,15 +583,12 @@ pub struct Settings {
     /// When L-Echo asks 「今天做了什麼？」; `None` = never.
     #[serde(default)]
     pub daily_review: Option<NaiveTime>,
-    /// Run sources only on AC power.
-    #[serde(default = "yes")]
-    pub ac_only: bool,
     /// Tag aliases the author added (`電腦視覺` = `computer-vision`): key → aliases.
     #[serde(default)]
     pub aliases: BTreeMap<String, Vec<String>>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { daily_review: None, ac_only: true, aliases: BTreeMap::new() }
+        Settings { daily_review: None, aliases: BTreeMap::new() }
     }
 }

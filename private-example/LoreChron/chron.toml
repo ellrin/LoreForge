@@ -1,6 +1,5 @@
 # L-Chron settings (seeded into private/LoreChron on first run; never written here).
 # daily_review = "21:30"   # when L-Echo asks 「今天做了什麼？」; leave out = never
-ac_only = true
 
 [aliases]
 # "computer-vision" = ["電腦視覺", "機器視覺"]
