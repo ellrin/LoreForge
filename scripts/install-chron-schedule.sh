@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 安裝／管理 L-Chron 背景排程的 macOS launchd 設定（LaunchAgent）。
-# 每 15 分鐘執行一次 `lorechron-cli due`：到期的來源、提醒、摘要、收件匣。
+# 每 15 分鐘執行一次 `lorechron-cli due`（沒有任何參數）：到期的來源、提醒、摘要。
 # 只動 LaunchAgent 設定與記錄檔，不碰任何私人資料。
 #
 # 用法：
@@ -70,8 +70,6 @@ print_plist() {
   <array>
     <string>${bin_xml}</string>
     <string>due</string>
-    <string>--ac-only</string>
-    <string>--notify</string>
   </array>
   <key>WorkingDirectory</key>
   <string>${repo_xml}</string>
@@ -147,15 +145,21 @@ print_plist > "$PLIST"
 launchctl bootout "gui/$UID_NUM" "$PLIST" 2>/dev/null || true
 launchctl bootstrap "gui/$UID_NUM" "$PLIST"
 
+# 確認真的裝好了：設定檔在，而且 launchd 認得它（L-Chron 的設定頁也是看這個檔案）
+if [[ ! -f "$PLIST" ]] || ! launchctl print "gui/${UID_NUM}/${LABEL}" >/dev/null 2>&1; then
+  echo "排程沒有裝好：${PLIST}（用 --status 查看）" >&2
+  exit 1
+fi
+
 cat <<EOF
 
 ✔ 已安裝並載入 L-Chron 背景排程
-  頻率：每 15 分鐘（插電才抓來源；提醒、收件匣、摘要不受影響）
+  頻率：每 15 分鐘（到期的來源、提醒、摘要）
   設定檔：${PLIST}
   執行檔：${BIN}
 
 手動立即試跑：
-  "${BIN}" due --notify
+  "${BIN}" due
 透過 launchd 立即觸發：
   launchctl kickstart -k "gui/${UID_NUM}/${LABEL}"
 查看狀態與紀錄：
