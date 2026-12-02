@@ -302,6 +302,9 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     if found.as_ref().is_some_and(|f| !f.cloud_ok()) && !is_local(&route) && let Ok(r) = s.llm.route(llm::TASK_CHAT, Some("local")).await {
         route = r;
     }
+    // L-Chron's numbers for a question about progress / today / deadlines: project and milestone
+    // names may go to a cloud model too (author, 2026-12-02)
+    let today = crate::chronctx::context_for(&s, &last).await;
     let kb = crate::kbctx::Pre::new(&s, &b.messages, b.kb.clone());
     // 朗讀回覆: the reply is spoken sentence by sentence as it streams (a new reply stops the old one)
     let speaker = (b.speak && s.voice.available()).then(|| {
@@ -311,7 +314,12 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let local = is_local(&route);
     let shelf = found.map(|f| crate::shelfctx::Pre::new(f, local));
     let messages = chat::with_selection(messages, b.selection.as_ref());
-    chat::stream(route, chat::request(&character, messages), Some(kb), shelf, speaker, None).into_response()
+    let mut req = chat::request(&character, messages);
+    if !today.is_empty() {
+        req.system.push_str("\n\n");
+        req.system.push_str(&today);
+    }
+    chat::stream(route, req, Some(kb), shelf, speaker, None).into_response()
 }
 
 /// A turn for a function of the app in front: its brief replaces the page's transcript, the
