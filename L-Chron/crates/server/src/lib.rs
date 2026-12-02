@@ -2,12 +2,13 @@
 //! routes (`lore_engines`, `lore_shell::FILES`, `/api/voice*`, focus as `ch`). Registers itself
 //! in `ports.json` as `ch`.
 //!
-//! Layout: `api` (errors, extractors), `env` (progress rows), `rounds` (layout generation job),
-//! `timeline` (cells), `sinks` (what the crawler writes through), `starters`, `routes/*`
-//! (handlers by area). Writes go through [`AppState::write`]: one writer at a time, 2 s wait
+//! Layout: `api` (errors, extractors), `rounds` (layout generation job), `timeline` (cells),
+//! `work` (due work shared with the CLI, what the crawler writes through), `starters`,
+//! `routes/*` (handlers by area). Nothing runs on a timer here: launchd runs `lorechron-cli due`. Writes go through [`AppState::write`]: one writer at a time, 2 s wait
 //! for the lock then 409, the index brought up to date afterwards.
 
 use std::path::PathBuf;
+use ch_crawl::Crawler;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Router;
@@ -18,12 +19,10 @@ use lore_chron::lore::{LocalLore, LoreRead};
 use lore_chron::store::Store;
 
 pub mod api;
-pub mod env;
 pub mod llm;
 pub mod rounds;
 pub mod reminders;
 pub mod routes;
-pub mod sinks;
 pub mod starters;
 pub mod timeline;
 pub mod work;
@@ -34,8 +33,8 @@ pub const TASKS: &str = include_str!("../tasks.toml");
 
 /// Wait for the write lock this long, then answer 409.
 pub const LOCK_WAIT_MS: u64 = 2000;
-/// `work::run_due` runs at start and then this often while the server is up.
-pub const DUE_EVERY: std::time::Duration = std::time::Duration::from_secs(600);
+/// The LaunchAgent `scripts/install-chron-schedule.sh` installs (`GET /api/settings` reports it).
+pub const SCHEDULE_PLIST: &str = "com.loreforge.lorechron.due.plist";
 
 pub struct AppState {
     pub home: Option<lore_home::Home>,
@@ -45,7 +44,11 @@ pub struct AppState {
     pub cache: PathBuf,
     pub web: PathBuf,
     pub models: Arc<llm::Models>,
-    /// Tests: no keychain, CLI, OS opener, voice, L-Echo, background work.
+    /// Polite fetching for source runs and rule proposals (one spacing table for both).
+    pub crawler: Crawler,
+    /// `~/Library/LaunchAgents` on macOS, else `None` (the schedule then reads as missing).
+    pub launch_agents: Option<PathBuf>,
+    /// Tests: no keychain, CLI, OS opener, voice, L-Echo.
     pub isolated: bool,
     /// The layout rounds running or finished (`cache/jobs`).
     pub jobs: Arc<lore_jobs::Jobs>,
@@ -55,22 +58,34 @@ pub struct AppState {
 
 pub type Shared = Arc<AppState>;
 
-/// The state of a normal run: real models, Lore discovered from `home`.
-pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf) -> Shared {
-    let models = Arc::new(llm::Models::new(home.clone(), &data));
-    state_with(home, data, cache, web, models, None, false)
+/// What the server is built from besides its folders.
+pub struct Deps {
+    pub models: Arc<llm::Models>,
+    /// `None` = discover Lore from `home`; tests give [`lore_chron::lore::NoLore`].
+    pub lore: Option<Box<dyn LoreRead>>,
+    pub crawler: Crawler,
+    pub launch_agents: Option<PathBuf>,
+    pub isolated: bool,
 }
 
-/// [`state`] with the model side and the Lore readers given (tests use [`llm::Models::scripted`]
-/// and [`lore_chron::lore::NoLore`]).
-pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf, models: Arc<llm::Models>, lore: Option<Box<dyn LoreRead>>, isolated: bool) -> Shared {
+/// The state of a normal run: real models, real HTTP, Lore discovered from `home`.
+pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf) -> Shared {
+    let models = Arc::new(llm::Models::new(home.clone(), &data));
+    let launch_agents = if cfg!(target_os = "macos") { dirs::home_dir().map(|h| h.join("Library/LaunchAgents")) } else { None };
+    let crawler = work::crawler(&cache);
+    state_with(home, data, cache, web, Deps { models, lore: None, crawler, launch_agents, isolated: false })
+}
+
+/// [`state`] with the model side, Lore readers and crawler given (tests).
+pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf, deps: Deps) -> Shared {
+    let Deps { models, lore, crawler, launch_agents, isolated } = deps;
     let pipeline = Arc::new(rounds::RoundPipeline { data: data.clone(), models: models.clone(), home: home.clone() });
     let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
     let cell = OnceLock::new();
     if let Some(l) = lore {
         let _ = cell.set(l);
     }
-    Arc::new(AppState { home, data, cache, web, models, isolated, jobs, index: Mutex::new(None), lore: cell })
+    Arc::new(AppState { home, data, cache, web, models, crawler, launch_agents, isolated, jobs, index: Mutex::new(None), lore: cell })
 }
 
 impl AppState {
@@ -139,10 +154,6 @@ impl AppState {
         out
     }
 
-    /// Settings, defaults when the file cannot be read.
-    pub fn ac_only(&self) -> bool {
-        self.store().and_then(|s| Ok(s.settings()?)).map(|s| s.ac_only).unwrap_or(true)
-    }
 }
 
 type Listed = Vec<(&'static str, &'static str)>;
@@ -162,11 +173,9 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     // projects
     reg!(r, l, get, "/api/projects", projects::list);
     reg!(r, l, post, "/api/projects", projects::create);
-    reg!(r, l, put, "/api/projects/order", projects::order);
     reg!(r, l, get, "/api/projects/{pid}", projects::get_one);
     reg!(r, l, put, "/api/projects/{pid}", projects::put);
     reg!(r, l, delete, "/api/projects/{pid}", projects::delete);
-    reg!(r, l, post, "/api/projects/{pid}/archive", projects::archive);
     reg!(r, l, post, "/api/projects/{pid}/starter", projects::save_starter);
     reg!(r, l, get, "/api/starters", projects::starters);
     // entries
@@ -175,20 +184,13 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, put, "/api/projects/{pid}/entries/{eid}", entries::put);
     reg!(r, l, delete, "/api/projects/{pid}/entries/{eid}", entries::delete);
     reg!(r, l, post, "/api/suggest", entries::suggest);
-    reg!(r, l, post, "/api/suggest/used", entries::suggest_used);
     // series
-    reg!(r, l, get, "/api/projects/{pid}/series", series::get_defs);
     reg!(r, l, put, "/api/projects/{pid}/series", series::put_defs);
-    reg!(r, l, get, "/api/projects/{pid}/series/{sid}/points", series::points);
     reg!(r, l, post, "/api/projects/{pid}/series/{sid}/points", series::add_point);
     reg!(r, l, get, "/api/projects/{pid}/series/{sid}/buckets", series::buckets);
     // milestones and progress
-    reg!(r, l, get, "/api/projects/{pid}/milestones", milestones::list);
     reg!(r, l, put, "/api/projects/{pid}/milestones", milestones::put_all);
-    reg!(r, l, post, "/api/projects/{pid}/milestones", milestones::create);
-    reg!(r, l, delete, "/api/projects/{pid}/milestones/{mid}", milestones::delete);
     reg!(r, l, get, "/api/projects/{pid}/progress", milestones::progress);
-    reg!(r, l, get, "/api/projects/{pid}/progress/history", milestones::history);
     reg!(r, l, post, "/api/projects/{pid}/progress/preview", milestones::preview);
     reg!(r, l, put, "/api/projects/{pid}/anchors", milestones::anchors);
     // timeline, digests, feed
@@ -212,8 +214,6 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/projects/{pid}/layouts/round", layouts::round);
     reg!(r, l, get, "/api/projects/{pid}/layouts/{lid}", layouts::get_one);
     reg!(r, l, get, "/api/projects/{pid}/layouts/{lid}/hero", layouts::hero);
-    reg!(r, l, put, "/api/projects/{pid}/layouts/{lid}/anchors", layouts::anchors);
-    reg!(r, l, get, "/api/blocks", layouts::blocks);
     // intake, one sentence
     reg!(r, l, post, "/api/intake/questions", intake::questions);
     reg!(r, l, post, "/api/intake/draft", intake::draft);
@@ -242,7 +242,7 @@ pub fn router(shared: Shared) -> Router {
         .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache")))
         .service(tower_http::services::ServeDir::new(&shared.web).append_index_html_on_directories(true));
     let (api, _) = api_routes();
-    let mut focus = lore_shell::focus::Focus::new("ch", "L-Chron").with_host(routes::shared::ChronHost::new());
+    let mut focus = lore_shell::focus::Focus::new("ch", "L-Chron");
     if shared.isolated {
         focus = focus.with_echo(Arc::new(|| None));
     }
@@ -263,36 +263,16 @@ pub fn router(shared: Shared) -> Router {
         .fallback_service(web)
 }
 
-/// Bind 127.0.0.1:`port` (0 = free), register `ch` in ports.json, start the background work,
-/// return the address and the serving future.
+/// Bind 127.0.0.1:`port` (0 = free), register `ch` in ports.json, bring the index up to date in
+/// the background, return the address and the serving future.
 pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(std::net::SocketAddr, impl std::future::Future<Output = std::io::Result<()>>)> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let addr = listener.local_addr()?;
     if !shared.isolated {
         lore_home::ports::register(llm::APP, addr.port());
-        start_background(&shared);
+        let s = shared.clone();
+        tokio::task::spawn_blocking(move || s.sync_index());
     }
     let app = router(shared);
     Ok((addr, async move { axum::serve(listener, app).await }))
-}
-
-/// On startup and every [`DUE_EVERY`]: `work::run_due` (sources, reminders, digests,
-/// snapshot, purge); the index is brought up to date at the start and after each run.
-pub fn start_background(shared: &Shared) {
-    let s = shared.clone();
-    tokio::spawn(async move {
-        let s2 = s.clone();
-        let _ = tokio::task::spawn_blocking(move || s2.sync_index()).await;
-        loop {
-            if let Ok(store) = s.store() {
-                let report = work::run_due(&store, &s.cache, &s.models, chrono::Local::now(), s.ac_only()).await;
-                for e in &report.errors {
-                    eprintln!("ch-server: due: {e}");
-                }
-            }
-            let s2 = s.clone();
-            let _ = tokio::task::spawn_blocking(move || s2.sync_index()).await;
-            tokio::time::sleep(DUE_EVERY).await;
-        }
-    });
 }

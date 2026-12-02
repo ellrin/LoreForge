@@ -1,14 +1,11 @@
-//! The routes every LoreForge app has: theme and fonts, the 模型 tab (`/api/engines*`), and the
-//! focus host that tells L-Echo which project is in front.
+//! The routes every LoreForge app has: theme and fonts, the 模型 tab (`/api/engines*`).
 
 use crate::{AppState, Shared, llm};
 use axum::Json;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
-use lore_shell::focus::{Brief, BriefRequest, Function, Fut, Host, TurnDone};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 const NO_CACHE: &str = "no-cache";
 
@@ -51,26 +48,4 @@ pub fn engines(s: &AppState) -> lore_engines::Engines {
         return e;
     }
     e
-}
-
-/// What L-Echo knows about L-Chron: the page reports `doc = lore-ch://project/<pid>` and a
-/// title through the focus route; L-Chron offers no talk functions of its own yet.
-pub struct ChronHost;
-
-impl ChronHost {
-    pub fn new() -> Arc<ChronHost> {
-        Arc::new(ChronHost)
-    }
-}
-
-impl Host for ChronHost {
-    fn functions(&self, _doc: &str, _state: &Value) -> Vec<Function> {
-        vec![]
-    }
-    fn brief(&self, _req: BriefRequest) -> Fut<Brief> {
-        Box::pin(async { Err((404, "L-Chron 目前沒有可以和 L-Echo 談的功能".to_string())) })
-    }
-    fn turn(&self, _done: TurnDone) -> Fut<()> {
-        Box::pin(async { Ok(()) })
-    }
 }
