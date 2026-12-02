@@ -143,8 +143,8 @@ pub struct TaskSpec {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agy: bool,
     /// Opt-in to picture output ([`crate::image`]): the task draws, served by `agy:` refs only
-    /// (so it needs `agy = true` too and `needs.image = true`). Any other task refuses
-    /// [`Router::image_provider_for`] ([`RouteError::ImageNotAllowed`]).
+    /// (it implies `agy = true`). Any other task refuses [`Router::image_provider_for`]
+    /// ([`RouteError::ImageNotAllowed`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image: bool,
 }
@@ -183,12 +183,9 @@ impl TaskSpec {
 
     /// May this named model answer the step at all? An Antigravity model needs the task's
     /// leave (`agy = true`), cannot search the web, and reads images only through that same
-    /// leave. A task that draws (`needs.image`) is not a text step: only `agy:` refs draw.
+    /// leave.
     pub fn takes(&self, model_ref: &str) -> bool {
         let agy = model_ref.trim_start().starts_with("agy:");
-        if self.needs.image {
-            return agy && self.agy && self.image;
-        }
         !agy || (self.agy && !self.needs.web)
     }
 }
@@ -200,7 +197,10 @@ impl TaskTable {
     }
 
     pub fn parse(s: &str) -> Result<TaskTable, String> {
-        let t: TaskTable = toml::from_str(s).map_err(|e| format!("tasks.toml：{e}"))?;
+        let mut t: TaskTable = toml::from_str(s).map_err(|e| format!("tasks.toml：{e}"))?;
+        for spec in t.task.values_mut() {
+            spec.agy |= spec.image; // a picture task is an Antigravity task
+        }
         t.check()?;
         Ok(t)
     }
@@ -214,12 +214,6 @@ impl TaskTable {
                 if matches!(m, ModelRef::Agy(_)) && !t.agy {
                     return Err(format!("[task.{id}] {what}：這個任務不能使用 Google 模型"));
                 }
-            }
-            if t.image && !t.agy {
-                return Err(format!("[task.{id}] image = true 需要 agy = true（目前只有 Google 模型能畫圖）"));
-            }
-            if t.needs.image && !t.image {
-                return Err(format!("[task.{id}] needs.image 需要 image = true"));
             }
         }
         for (id, r) in &self.overrides {
@@ -692,8 +686,7 @@ impl<F: ProviderFactory> Router<F> {
 
     /// The engine that draws for a task with `image = true` ([`crate::image`]): its `agy:`
     /// candidates only, every other ref is skipped with a reason. A task without `image = true`
-    /// is refused ([`RouteError::ImageNotAllowed`]). The text path ([`Router::provider_for`])
-    /// never serves a task that `needs.image`.
+    /// is refused ([`RouteError::ImageNotAllowed`]).
     pub async fn image_provider_for(&self, task: &str, opts: &RouteOptions) -> Result<Route, RouteError> {
         self.route(task, opts, true).await
     }
@@ -704,7 +697,7 @@ impl<F: ProviderFactory> Router<F> {
         eff.priority = Some(opts.priority.or(spec.priority).unwrap_or_else(|| Priority::for_class(spec.class)));
         let spec = &eff;
         let label = spec.label.clone().unwrap_or_else(|| task.to_string());
-        if image && !(spec.image && spec.agy) {
+        if image && !spec.image {
             return Err(RouteError::ImageNotAllowed { task: task.into(), label });
         }
         let online = self.is_online();
@@ -749,12 +742,7 @@ impl<F: ProviderFactory> Router<F> {
                 }
             };
             let caps = p.capabilities();
-            // a picture task's `needs.image` is served by the image path, not by a capability
-            let mut needs = spec.needs.clone();
-            if image {
-                needs.image = false;
-            }
-            if let Some(why) = caps.shortfall(&needs) {
+            if let Some(why) = caps.shortfall(&spec.needs) {
                 skipped.push(skip(why));
                 continue;
             }
@@ -875,14 +863,13 @@ pub struct StandardFactory {
     /// The Google model picked in the app's settings, for `agy:selected` (`None` = the first model
     /// of the stored `agy models` list). When shared settings are installed their `[google] model`
     /// wins before this is read ([`crate::shared::EngineSettings::google_model`]).
-    pub selected_google: Option<String>,
     /// Where the stored `agy models` list is (tests); `None` = [`crate::agy::default_path`].
     pub agy_models_file: Option<std::path::PathBuf>,
 }
 
 impl StandardFactory {
     pub fn new(catalog: Catalog) -> StandardFactory {
-        StandardFactory { catalog, prefer_subscription: true, api: None, subscription: None, local: None, selected_claude: None, agy_bin: None, selected_google: None, agy_models_file: None }
+        StandardFactory { catalog, prefer_subscription: true, api: None, subscription: None, local: None, selected_claude: None, agy_bin: None, agy_models_file: None }
     }
 
     /// The Claude model `claude:<model>` means: `selected` → the settings'
@@ -993,7 +980,7 @@ impl StandardFactory {
         let model = if model == AGY_SELECTED {
             let file = self.agy_models_file.clone().or_else(crate::agy::default_path);
             let stored = file.as_deref().and_then(crate::agy::Stored::load);
-            crate::agy::resolve_selected(self.selected_google.as_deref(), stored.as_ref()).map_err(|e| e.to_string())?
+            crate::agy::resolve_selected(None, stored.as_ref()).map_err(|e| e.to_string())?
         } else {
             model.to_string()
         };
@@ -1003,9 +990,7 @@ impl StandardFactory {
         if p.bin.is_none() && crate::agy::binary().is_none() || p.bin.as_ref().is_some_and(|b| !b.is_file()) {
             return Err("找不到 Antigravity CLI（agy）".into());
         }
-        let mut needs = task.needs.clone();
-        needs.image = needs.image && !task.image; // a picture task is served by `generate_image`
-        if let Some(short) = p.capabilities().shortfall(&needs) {
+        if let Some(short) = p.capabilities().shortfall(&task.needs) {
             return Err(format!("Google 模型{short}"));
         }
         Ok(Arc::new(p))

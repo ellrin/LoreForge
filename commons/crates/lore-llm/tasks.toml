@@ -31,8 +31,8 @@
 #
 # Opt-ins on the task (without them nothing changes):
 #   agy = true              may use agy: refs (text); with needs.vision it also reads images
-#   image = true            the task draws (lore_llm::image::generate): needs agy = true and
-#                           needs = { image = true }; only agy: refs serve it
+#   image = true            the task draws (lore_llm::image::generate); implies agy = true,
+#                           only agy: refs serve it
 #
 # Users override a task's model in their own tasks.toml (same format):
 #

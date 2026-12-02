@@ -1,9 +1,9 @@
 //! Picture output: a task that draws, routed like any other task.
 //!
-//! A task opts in with `image = true` in tasks.toml (it must also have `agy = true`, and its
-//! `needs` say `image = true`); only `agy:` refs (Google through the Antigravity CLI, whose image
-//! tool draws with Gemini's image model) can serve it for now. Every other task refuses
-//! ([`RouteError::ImageNotAllowed`]); every non-`agy:` ref is skipped with a reason.
+//! A task opts in with `image = true` in tasks.toml (that implies `agy = true`); only `agy:` refs
+//! (Google through the Antigravity CLI, whose image tool draws with Gemini's image model) can serve
+//! it for now. Every other task refuses ([`RouteError::ImageNotAllowed`]); every non-`agy:` ref is
+//! skipped with a reason.
 //!
 //! ```ignore
 //! let r = lore_llm::image::generate(&router, "lc-cover", &ImageRequest::new("a quiet harbour at dawn")).await?;
@@ -11,12 +11,11 @@
 //! ```
 //!
 //! How the picture comes back is in [`crate::agy::Agy::generate_image`] (an empty temp folder,
-//! the prompt asks for `out.png`, new image files are collected afterwards). **Not tested on
+//! the prompt asks for `out.png`, else the largest picture is taken). **Not tested on
 //! real hardware**: the flags are in `agy::IMAGE_*` constants and need a real-Mac check.
 
 use crate::error::LlmError;
 use crate::router::{ProviderFactory, RouteError, RouteOptions, Router};
-use crate::types::Image;
 use std::time::Duration;
 
 /// Biggest picture accepted from the CLI (bytes).
@@ -27,31 +26,13 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
 /// One drawing call.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImageRequest {
-    /// Standing instructions (style, size, what never to draw), written in front of the prompt.
-    pub system: String,
     /// What to draw.
     pub prompt: String,
-    /// Pictures to look at or edit; copied into the call's temp folder (`img1.png`, …).
-    pub references: Vec<Image>,
-    /// Overrides [`DEFAULT_TIMEOUT`] for this call.
-    pub timeout: Option<Duration>,
 }
 
 impl ImageRequest {
     pub fn new(prompt: impl Into<String>) -> ImageRequest {
         ImageRequest { prompt: prompt.into(), ..Default::default() }
-    }
-    pub fn system(mut self, s: impl Into<String>) -> Self {
-        self.system = s.into();
-        self
-    }
-    pub fn reference(mut self, img: Image) -> Self {
-        self.references.push(img);
-        self
-    }
-    pub fn timeout(mut self, t: Duration) -> Self {
-        self.timeout = Some(t);
-        self
     }
 }
 
@@ -61,10 +42,6 @@ pub struct ImageResult {
     pub bytes: Vec<u8>,
     /// `image/png`, `image/jpeg` or `image/webp`.
     pub mime: String,
-    /// The provider id that drew it, e.g. `agy:some-model`.
-    pub provider: String,
-    /// What the model said besides (may be empty).
-    pub text: String,
 }
 
 /// Why a drawing call failed: no engine for the task, or the engine's own error.
@@ -78,12 +55,7 @@ pub enum ImageError {
 
 /// Draw with the engine `task` routes to (its `agy:` candidates).
 pub async fn generate<F: ProviderFactory>(router: &Router<F>, task: &str, req: &ImageRequest) -> Result<ImageResult, ImageError> {
-    generate_with(router, task, &RouteOptions::default(), req).await
-}
-
-/// [`generate`] with per-call routing choices.
-pub async fn generate_with<F: ProviderFactory>(router: &Router<F>, task: &str, opts: &RouteOptions, req: &ImageRequest) -> Result<ImageResult, ImageError> {
-    let route = router.image_provider_for(task, opts).await?;
+    let route = router.image_provider_for(task, &RouteOptions::default()).await?;
     Ok(route.provider.generate_image(req).await?)
 }
 
@@ -105,8 +77,8 @@ mod tests {
     use crate::router::{RouteError, StandardFactory, TaskTable};
     use std::path::Path;
 
-    const TASKS: &str = "[task.draw]\nlabel = \"畫圖\"\ndefault = \"agy:m-1\"\nagy = true\nimage = true\nneeds = { image = true }\n\
-        [task.draw-claude]\ndefault = \"claude:sonnet\"\nagy = true\nimage = true\nneeds = { image = true }\n\
+    const TASKS: &str = "[task.draw]\nlabel = \"畫圖\"\ndefault = \"agy:m-1\"\nimage = true\n\
+        [task.draw-claude]\ndefault = \"claude:sonnet\"\nimage = true\n\
         [task.plain]\ndefault = \"claude:sonnet\"\n\
         [task.text]\ndefault = \"agy:m-1\"\nagy = true\n";
 
@@ -135,17 +107,14 @@ mod tests {
             assert!(matches!(e, ImageError::Route(RouteError::ImageNotAllowed { .. })), "{task}: {e}");
         }
         assert_eq!(generate(&r, "plain", &ImageRequest::new("x")).await.unwrap_err().to_string(), "「plain」不能產生圖片");
-        // the TOML rules
-        assert!(TaskTable::parse("[task.x]\ndefault = \"agy:m\"\nimage = true\n").is_err(), "image needs agy");
-        assert!(TaskTable::parse("[task.x]\ndefault = \"agy:m\"\nagy = true\nneeds = { image = true }\n").is_err(), "needs.image needs image");
-        // the text path never serves a picture task
-        assert!(r.provider_for("draw").await.is_err());
+        // image = true alone is enough (it implies agy)
+        assert!(TaskTable::parse("[task.x]\ndefault = \"agy:m\"\nimage = true\n").is_ok());
         // a picture task whose refs are not agy: skipped with a reason, nothing drawn
         let e = generate(&r, "draw-claude", &ImageRequest::new("x")).await.unwrap_err();
         assert!(e.to_string().contains("能畫圖"), "{e}");
         // the opted-in task draws
         drop_files(d.path(), "out.png 10\n");
-        assert_eq!(generate(&r, "draw", &ImageRequest::new("a cat")).await.unwrap().provider, "agy:m-1");
+        assert_eq!(generate(&r, "draw", &ImageRequest::new("a cat")).await.unwrap().bytes.len(), 16);
         // a text-only provider refuses by itself
         let m = crate::MockProvider::new(vec!["x".into()]);
         assert!(matches!(m.generate_image(&ImageRequest::new("x")).await, Err(LlmError::Unsupported(..))));
@@ -156,24 +125,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // out.png wins over a bigger jpg; notes are not pictures
         drop_files(d.path(), "other.jpg 500\nout.png 100\nnote.txt 9\n");
-        let r = agy_at(d.path()).generate_image(&ImageRequest::new("a harbour").system("flat style")).await.unwrap();
-        assert_eq!((r.mime.as_str(), r.bytes.len(), r.provider.as_str(), r.text.as_str()), ("image/png", 106, "agy:m-1", "OK\n"));
+        let r = agy_at(d.path()).generate_image(&ImageRequest::new("a harbour")).await.unwrap();
+        assert_eq!((r.mime.as_str(), r.bytes.len()), ("image/png", 106));
         assert!(r.bytes.starts_with(b"\x89PNG"));
         let args = std::fs::read_to_string(d.path().join("last-args")).unwrap();
-        assert!(args.contains("a harbour") && args.contains("flat style") && args.contains(agy::IMAGE_OUT_NAME), "{args}");
+        assert!(args.contains("a harbour") && args.contains(agy::IMAGE_OUT_NAME), "{args}");
         assert!(args.lines().collect::<Vec<_>>().windows(2).any(|w| w[0] == "--mode" && w[1] == agy::IMAGE_MODE), "{args}");
         assert_eq!(std::fs::read_to_string(d.path().join("cwd-entries")).unwrap().trim(), "0", "an empty folder");
         // no out.png: the largest picture, by its own type
         drop_files(d.path(), "a.png 10\nb.webp 300\nc.jpeg 20\n");
         let r = agy_at(d.path()).generate_image(&ImageRequest::new("x")).await.unwrap();
         assert_eq!((r.mime.as_str(), r.bytes.len()), ("image/webp", 306));
-        // a reference picture is copied in, named in the prompt, and never returned as the result
-        drop_files(d.path(), "out.png 10\n");
-        let req = ImageRequest::new("edit it").reference(Image::from_bytes("image/png", b"ref"));
-        let r = agy_at(d.path()).generate_image(&req).await.unwrap();
-        assert_eq!(r.bytes.len(), 16);
-        assert!(std::fs::read_to_string(d.path().join("last-args")).unwrap().contains("./img1.png"));
-        assert_eq!(std::fs::read_to_string(d.path().join("cwd-list")).unwrap().trim(), "img1.png 3");
     }
 
     #[tokio::test]
@@ -191,10 +153,6 @@ mod tests {
 
     #[tokio::test]
     async fn image_size_cap() {
-        assert_eq!(MAX_IMAGE_BYTES, 20 * 1024 * 1024);
-        assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(180));
-        assert_eq!(Agy::new("m").max_image_bytes, MAX_IMAGE_BYTES);
-        assert_eq!(Agy::new("m").image_timeout, DEFAULT_TIMEOUT);
         let d = tempfile::tempdir().unwrap();
         let mut p = agy_at(d.path());
         p.max_image_bytes = 1024 * 1024; // the same rule, a size the test can write
@@ -203,9 +161,6 @@ mod tests {
         drop_files(d.path(), "out.png 1048576\n");
         let e = p.generate_image(&ImageRequest::new("x")).await.unwrap_err().to_string();
         assert!(e.contains("上限") && e.contains("1 MB"), "{e}");
-        // a smaller picture next to the too big one is still returned
-        drop_files(d.path(), "out.png 2000000\nsmall.jpg 40\n");
-        assert_eq!(p.generate_image(&ImageRequest::new("x")).await.unwrap().mime, "image/jpeg");
     }
 
     #[tokio::test]

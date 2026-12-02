@@ -244,10 +244,6 @@ pub struct Needs {
     /// Token-by-token streaming (a chat window). Engines without it still
     /// answer, in one piece; set this only when one piece is not acceptable.
     pub streaming: bool,
-    /// The task draws a picture (`lore_llm::image`). No text provider has this capability, so
-    /// the text path ([`crate::Router::provider_for`]) refuses such a task; only
-    /// [`crate::Router::image_provider_for`] routes it, and only to an `agy:` model.
-    pub image: bool,
 }
 
 /// What a provider can do.
@@ -277,9 +273,6 @@ impl Capabilities {
         }
         if needs.web && !self.web {
             missing.push("網路搜尋".to_string());
-        }
-        if needs.image {
-            missing.push("產生圖片".to_string());
         }
         if needs.streaming && !self.streaming {
             missing.push("逐字串流".to_string());
