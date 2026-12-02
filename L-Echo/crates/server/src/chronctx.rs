@@ -4,7 +4,6 @@
 //!
 //! | method | path | what |
 //! |---|---|---|
-//! | POST | /api/chron/intent | `{ text }` → `{ kind: log\|milestone\|null, text }` (the sentence without the 「記到 Chron」 lead) |
 //! | POST | /api/chron/quick | `{ text, project?, kind? }` → `{ via: chron, preview, project_name?, link }` (`ops::quick_ask` → task `le-chron-quick` → `quick_parse`; nothing written). No model answering = 503 `{ error, keep: true }`: the page keeps the sentence |
 //! | POST | /api/chron/commit | `{ preview, project? }` (the author may have edited it) → `{ via: chron, entry?, milestone?, project, project_name?, link, message }` (`Store::lock` + `ops::apply_preview`) |
 //! | GET | /api/chron/today | `{ date, entries, bell, rows: [{ project, project_name, milestone, title, pct, due?, kind: due\|behind, link }], items: [≤ 10 lines] }` computed locally with `today::summary` |
@@ -14,7 +13,6 @@
 
 use std::path::PathBuf;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Json;
 use axum::Router;
@@ -26,7 +24,7 @@ use chrono::NaiveDate;
 use lore_chron::index::Index;
 use lore_chron::lore::{LoreRead, LocalLore, NoLore};
 use lore_chron::store::Store;
-use lore_chron::today::Today;
+use lore_chron::today::{Today, TodayRow};
 use lore_llm::{LlmRequest, Message};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,33 +41,34 @@ pub const TODAY_ITEMS: usize = 10;
 /// What he is told when no model could answer (his sentence stays in the input).
 pub const MODEL_DOWN: &str = "模型現在不能用，這句話沒有記下";
 
-/// Pins for tests: where the index lives and what day it is.
+/// Where the index lives, what day it is, and whether the other apps' Lore is read (the real app).
 #[derive(Debug, Clone, Default)]
 pub struct Pins {
     pub cache: Option<PathBuf>,
     pub today: Option<NaiveDate>,
+    pub system: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Chron {
-    system: AtomicBool,
     pins: RwLock<Pins>,
 }
 
 impl Chron {
     /// The real app: the shared cache folder and the Lore of the other apps.
     pub fn use_system(&self) {
-        self.system.store(true, Ordering::Relaxed);
+        self.pins.write().unwrap_or_else(|e| e.into_inner()).system = true;
     }
 
     /// Tests: the index in `cache`, today = `today`.
     pub fn pin(&self, cache: PathBuf, today: NaiveDate) {
-        *self.pins.write().unwrap_or_else(|e| e.into_inner()) = Pins { cache: Some(cache), today: Some(today) };
+        let mut p = self.pins.write().unwrap_or_else(|e| e.into_inner());
+        p.cache = Some(cache);
+        p.today = Some(today);
     }
 
     fn ctx(&self, home: &lore_home::Home) -> Ctx {
-        let pins = self.pins.read().unwrap_or_else(|e| e.into_inner()).clone();
-        Ctx { home: home.clone(), system: self.system.load(Ordering::Relaxed), pins }
+        Ctx { home: home.clone(), pins: self.pins.read().unwrap_or_else(|e| e.into_inner()).clone() }
     }
 }
 
@@ -77,7 +76,6 @@ impl Chron {
 #[derive(Clone)]
 struct Ctx {
     home: lore_home::Home,
-    system: bool,
     pins: Pins,
 }
 
@@ -98,18 +96,17 @@ impl Ctx {
 
     /// The index; `None` when it cannot be opened (the ask then uses the project order).
     fn index(&self, data: &std::path::Path) -> Option<Index> {
-        let dir = self.pins.cache.clone().or_else(|| if self.system { lore_chron::today::cache_dir() } else { None }).unwrap_or_else(|| data.join(".cache"));
+        let dir = self.pins.cache.clone().or_else(|| if self.pins.system { lore_chron::today::cache_dir() } else { None }).unwrap_or_else(|| data.join(".cache"));
         Index::open(&dir.join("index.sqlite")).ok()
     }
 
     fn lore(&self) -> Box<dyn LoreRead> {
-        if self.system { Box::new(LocalLore::discover(Some(self.home.clone()))) } else { Box::new(NoLore) }
+        if self.pins.system { Box::new(LocalLore::discover(Some(self.home.clone()))) } else { Box::new(NoLore) }
     }
 }
 
 pub fn routes() -> Router<Shared> {
     Router::new()
-        .route("/api/chron/intent", post(intent_post))
         .route("/api/chron/quick", post(quick_post))
         .route("/api/chron/commit", post(commit_post))
         .route("/api/chron/today", get(today_get))
@@ -121,51 +118,6 @@ fn bad(status: StatusCode, msg: impl Into<String>) -> Response {
 
 fn link_of(pid: &str) -> String {
     format!("lore-ch://project/{pid}")
-}
-
-// ── what the author said ──
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Log,
-    Milestone,
-}
-
-/// 「記到 Chron：…」 / 「加里程碑：…」 at the start of a sentence (zh/en): the kind and the rest.
-pub fn intent(text: &str) -> Option<(Kind, String)> {
-    let t = text.trim();
-    let lower = t.to_lowercase();
-    const LOG: &[&str] = &["記到 chron", "記到chron", "記進 chron", "記進chron", "記錄到 chron", "log to chron", "log in chron", "chron log"];
-    const MS: &[&str] = &["加個里程碑", "加一個里程碑", "加里程碑", "新增里程碑", "新增一個里程碑", "add a milestone", "add milestone"];
-    let strip = |lead: &str| -> String {
-        let rest = t.chars().skip(lead.chars().count()).collect::<String>();
-        rest.trim_start_matches([':', '：', ',', '，', '、', ' ', '　']).trim().to_string()
-    };
-    for l in LOG {
-        if lower.starts_with(l) {
-            return Some((Kind::Log, strip(l)));
-        }
-    }
-    for l in MS {
-        if lower.starts_with(l) {
-            return Some((Kind::Milestone, strip(l)));
-        }
-    }
-    None
-}
-
-/// 好／對 …: the author confirms what is on screen.
-pub fn is_yes(text: &str) -> bool {
-    let t = text.trim().trim_end_matches(['。', '.', '!', '！', ' ']).to_lowercase();
-    ["好", "好的", "對", "對的", "可以", "確定", "存", "存下", "ok", "okay", "yes", "yeah"].contains(&t.as_str())
-}
-
-async fn intent_post(body: Option<Json<Value>>) -> Response {
-    let text = body.as_ref().and_then(|b| b["text"].as_str()).unwrap_or("");
-    match intent(text) {
-        Some((k, rest)) => Json(json!({ "kind": if k == Kind::Log { "log" } else { "milestone" }, "text": rest })).into_response(),
-        None => Json(json!({ "kind": null, "text": text })).into_response(),
-    }
 }
 
 // ── quick: the sentence → a preview ──
@@ -188,18 +140,10 @@ fn unreadable() -> Response {
 pub async fn ask_model(s: &Shared, ask: &lore_chron::llm::QuickAsk) -> Result<lore_chron::Preview, Response> {
     let prompt = lore_chron::llm::quick_prompt(ask);
     let Ok(route) = s.llm.route(TASK_QUICK, None).await else { return Err(model_down()) };
-    let mut req = LlmRequest::chat(prompt.system.clone(), vec![Message::user(prompt.user.clone())]).temperature(0.2);
-    if let Some(schema) = prompt.schema.clone() {
-        req = req.json(schema);
-    }
-    let req = route.apply(req);
-    let text = if req.json_schema.is_some() {
-        lore_llm::complete_json(route.provider.as_ref(), &req).await.map(|v| v.to_string())
-    } else {
-        route.provider.send(&req).await.map(|r| r.text)
-    };
-    let text = match text {
-        Ok(t) => t,
+    let Some(schema) = prompt.schema.clone() else { return Err(unreadable()) };
+    let req = route.apply(LlmRequest::chat(prompt.system.clone(), vec![Message::user(prompt.user.clone())]).temperature(0.2).json(schema));
+    let text = match lore_llm::complete_json(route.provider.as_ref(), &req).await {
+        Ok(v) => v.to_string(),
         Err(lore_llm::LlmError::Parse(..) | lore_llm::LlmError::Truncated(_)) => return Err(unreadable()),
         Err(_) => return Err(model_down()),
     };
@@ -231,9 +175,7 @@ pub async fn run_quick(s: &Shared, text: &str, project: Option<&str>, kind: Opti
         Ok(p) => p,
         Err(r) => return r,
     };
-    let ctx = s.chron.ctx(&s.home);
-    let pid = preview.project.clone();
-    let name = tokio::task::spawn_blocking(move || ctx.store().ok().and_then(|(st, _)| st.project(&pid).ok()).map(|p| p.name)).await.ok().flatten();
+    let name = ask.projects.iter().find(|p| p.0 == preview.project).map(|p| p.1.clone());
     let pv = serde_json::to_value(&preview).unwrap_or(Value::Null);
     Json(json!({ "via": "chron", "preview": pv, "project_name": name, "link": link_of(&preview.project) })).into_response()
 }
@@ -293,32 +235,24 @@ async fn commit_post(State(s): State<Shared>, body: Option<Json<CommitBody>>) ->
 
 // ── today's numbers: the bell and the chat context ──
 
-/// The bell's list: due ∪ behind, each milestone once (one that is both is labelled `due`).
-pub fn bell_json(t: &Today) -> Value {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut rows = Vec::new();
-    for (kind, list) in [("due", &t.due), ("behind", &t.behind)] {
-        for r in list {
-            if seen.contains(&r.row.milestone.as_str()) {
-                continue;
-            }
-            seen.push(r.row.milestone.as_str());
-            rows.push(json!({ "project": r.project, "project_name": r.project_name, "milestone": r.row.milestone, "title": r.row.title, "pct": r.row.value.pct, "due": r.row.value.due, "kind": kind, "link": link_of(&r.project) }));
-        }
-    }
-    json!({ "date": t.date, "entries": t.entries, "bell": t.bell(), "rows": rows, "items": today_lines(t) })
+/// Due ∪ behind, each milestone once (one that is both is labelled `due`).
+fn listed(t: &Today) -> impl Iterator<Item = (&'static str, &TodayRow)> {
+    t.due.iter().map(|r| ("due", r)).chain(t.behind.iter().filter(|r| !t.due.iter().any(|d| d.row.milestone == r.row.milestone)).map(|r| ("behind", r)))
 }
 
-fn row_line(label: &str, r: &lore_chron::today::TodayRow) -> String {
-    let due = r.row.value.due.map(|d| format!("，期限 {d}")).unwrap_or_default();
-    format!("{label}：{} · {}，{:.0}%{due}", clip(&r.project_name, 30), clip(r.row.title.trim(), 60), r.row.value.pct)
+/// The bell's list.
+pub fn bell_json(t: &Today) -> Value {
+    let rows: Vec<Value> = listed(t).map(|(kind, r)| json!({ "project": r.project, "project_name": r.project_name, "milestone": r.row.milestone, "title": r.row.title, "pct": r.row.value.pct, "due": r.row.value.due, "kind": kind, "link": link_of(&r.project) })).collect();
+    json!({ "date": t.date, "entries": t.entries, "bell": t.bell(), "rows": rows, "items": today_lines(t) })
 }
 
 /// At most [`TODAY_ITEMS`] short lines.
 pub fn today_lines(t: &Today) -> Vec<String> {
     let mut out = vec![format!("今天已記 {} 筆", t.entries)];
-    out.extend(t.due.iter().map(|r| row_line("快到期", r)));
-    out.extend(t.behind.iter().filter(|r| !t.due.iter().any(|d| d.row.milestone == r.row.milestone)).map(|r| row_line("落後", r)));
+    out.extend(listed(t).map(|(kind, r)| {
+        let due = r.row.value.due.map(|d| format!("，期限 {d}")).unwrap_or_default();
+        format!("{}：{} · {}，{:.0}%{due}", if kind == "due" { "快到期" } else { "落後" }, clip(&r.project_name, 30), clip(r.row.title.trim(), 60), r.row.value.pct)
+    }));
     out.truncate(TODAY_ITEMS);
     out
 }
@@ -371,18 +305,7 @@ async fn today_get(State(s): State<Shared>) -> Response {
 mod tests {
     use super::*;
     use lore_chron::rows::ProgressRow;
-    use lore_chron::today::TodayRow;
     use lore_chron::ProgressValue;
-
-    #[test]
-    fn chron_intent_detection() {
-        assert_eq!(intent("記到 Chron：今天讀了 20 頁"), Some((Kind::Log, "今天讀了 20 頁".into())));
-        assert_eq!(intent("記到chron 跑步 5 公里"), Some((Kind::Log, "跑步 5 公里".into())));
-        assert_eq!(intent("加里程碑，12 月底前寫完第三章"), Some((Kind::Milestone, "12 月底前寫完第三章".into())));
-        assert_eq!(intent("加個里程碑：讀完這本書"), Some((Kind::Milestone, "讀完這本書".into())));
-        assert_eq!(intent("今天天氣如何"), None);
-        assert!(is_yes("好。") && is_yes("對") && !is_yes("好像不對"));
-    }
 
     pub(crate) fn trow(i: usize, pct: f64) -> TodayRow {
         TodayRow {

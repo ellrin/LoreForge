@@ -509,15 +509,33 @@
   // L-Chron's files directly (L-Chron need not run). No model → the sentence goes back into the input. ──
   const CH = { open: null };
   const YES = /^(好|好的|對|對的|可以|確定|存|存下|ok|okay|yes|yeah)[。.!！\s]*$/i;
+  const LEADS = {
+    log: ["記到 chron", "記到chron", "記進 chron", "記進chron", "記錄到 chron", "log to chron", "log in chron", "chron log"],
+    milestone: ["加個里程碑", "加一個里程碑", "加里程碑", "新增里程碑", "新增一個里程碑", "add a milestone", "add milestone"],
+  };
+  const kindTitle = (kind) => (kind === "milestone" ? "加里程碑" : "記到 Chron");
+
+  /** 「記到 Chron：…」 / 「加里程碑：…」 at the start of a sentence (zh/en): the kind and the rest, or null. */
+  function intent(text) {
+    const lower = text.toLowerCase();
+    for (const [kind, leads] of Object.entries(LEADS)) {
+      const lead = leads.find((l) => lower.startsWith(l));
+      if (lead) return { kind, text: [...text].slice([...lead].length).join("").replace(/^[:：,，、\s　]+/, "").trim() };
+    }
+    return null;
+  }
+
+  const fmtValues = (v) => Object.entries(v || {}).map(([k, x]) => `${k}：${Array.isArray(x) ? x.join("、") : x}`).join("　");
 
   function chronInput(kind, text = "") {
-    const title = kind === "milestone" ? "加里程碑" : "記到 Chron";
+    const title = kindTitle(kind);
+    const pk = kind === "milestone" ? "milestone" : "chron";
     const line = el("textarea", { class: "act-idea", rows: 3, "aria-label": title, placeholder: kind === "milestone" ? "例如：12 月底前寫完第三章（沒說期限就是無期限）" : "例如：今天讀了 20 頁、跑了 5 公里" }, text || document.getElementById("text")?.value.trim() || "");
     const go = el("button", { type: "button", class: "btn primary" }, "看看會記成什麼");
     const run = () => { if (!line.value.trim()) { line.focus(); return; } chronQuick(kind, line.value.trim()); };
     go.addEventListener("click", run);
     line.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); run(); } });
-    open(kind === "milestone" ? "milestone" : "chron", head(title), el("div", { class: "act-body" }, line), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), go));
+    open(pk, head(title), el("div", { class: "act-body" }, line), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), go));
     paint();
     line.focus();
   }
@@ -525,7 +543,7 @@
   /** The sentence → the preview card. When no model answers, the sentence goes back into the input. */
   async function chronQuick(kind, text, project) {
     const pk = kind === "milestone" ? "milestone" : "chron";
-    const title = kind === "milestone" ? "加里程碑" : "記到 Chron";
+    const title = kindTitle(kind);
     open(pk, head(title), el("div", { class: "act-wait" }, "整理中…"), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消")));
     paint();
     A.ctrl = new AbortController();
@@ -550,7 +568,8 @@
     const st = { pid: pv.project, name: d.project_name || "" };
     const act = pv.action || {};
     const isMs = act.do === "milestone";
-    const title = isMs ? "加里程碑" : "記到 Chron";
+    const pk = isMs ? "milestone" : "chron";
+    const title = kindTitle(pk);
     const fields = {};
     const confirm = el("button", { type: "button", class: "btn primary" }, "存下");
     const draw = () => {
@@ -587,12 +606,11 @@
         fields.read = () => { e.text = fields.text.value; };
         kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "紀錄"), fields.text));
         kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "日期"), el("span", {}, e.date + (e.time ? ` ${e.time.slice(0, 5)}` : ""))));
-        const vals = Object.entries(e.values || {});
-        if (vals.length) kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "數值"), el("span", {}, vals.map(([k, v]) => `${k}：${Array.isArray(v) ? v.join("、") : v}`).join("　"))));
+        const vals = fmtValues(e.values);
+        if (vals) kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "數值"), el("span", {}, vals)));
       } else {
-        const vals = Object.entries(act.values || {});
         fields.read = () => {};
-        kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "數值"), el("span", {}, `${act.date}　` + vals.map(([k, v]) => `${k}：${Array.isArray(v) ? v.join("、") : v}`).join("　"))));
+        kids.push(el("div", { class: "act-field" }, el("span", { class: "k" }, "數值"), el("span", {}, `${act.date}　${fmtValues(act.values)}`)));
       }
       return el("div", { class: "act-body" }, ...kids);
     };
@@ -615,25 +633,22 @@
       } catch (e) { LoreShell.toast(e.message, { err: true }); confirm.disabled = false; }
     });
     CH.open = confirm;
-    open(isMs ? "milestone" : "chron", head(title), draw(), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), confirm));
+    open(pk, head(title), draw(), foot(el("button", { type: "button", class: "btn", onclick: close }, "取消"), confirm));
     paint();
   }
 
   /** The sentence he just said, before it becomes a chat turn: 好／對 on a preview, or 「記到 Chron」／「加里程碑」. True = handled here. */
-  async function takeChron(text) {
+  function takeChron(text) {
     const t = text.trim();
     if (CH.open && A.panel && CH.open.isConnected) {
       if (YES.test(t)) { window.LoreEcho?.echoUser?.(t); CH.open.click(); return true; }
       return false;
     }
-    if (!/chron|里程碑|記到|記進/i.test(t)) return false;
-    try {
-      const r = await post("/api/chron/intent", { text: t });
-      if (!r.kind) return false;
-      window.LoreEcho?.echoUser?.(t);
-      if (r.text) chronQuick(r.kind, r.text); else chronInput(r.kind);
-      return true;
-    } catch { return false; }
+    const r = intent(t);
+    if (!r) return false;
+    window.LoreEcho?.echoUser?.(t);
+    if (r.text) chronQuick(r.kind, r.text); else chronInput(r.kind);
+    return true;
   }
 
   const TOOLS = { note: () => note(), doc: () => doc(), cards: () => cards(), idea, fix: () => fix(), chron: () => chronInput("log"), milestone: () => chronInput("milestone") };

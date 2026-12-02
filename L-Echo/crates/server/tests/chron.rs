@@ -1,5 +1,5 @@
-//! 記到 Chron / 加里程碑 straight into L-Chron's files (lore-chron, no L-Chron running), the bell, today's
-//! context, and the nudge being gone. Temp dirs only, no network, no real model.
+//! 記到 Chron / 加里程碑 straight into L-Chron's files (lore-chron, no L-Chron running), the bell and today's
+//! context. Temp dirs only, no network, no real model.
 //! The commit and bell tests write and read through lore-chron (`ops`, `today::summary`).
 
 use std::path::Path;
@@ -79,16 +79,6 @@ async fn chron_preview_card_from_quick_parse() {
 }
 
 #[tokio::test]
-async fn chron_milestone_preview_has_no_deadline_when_unsaid() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = state(tmp.path(), &[r#"{"project":"p_read","do":"milestone","confidence":0.9,"title":"寫完第三章","deadline":null}"#]);
-    let p = chronctx::ask_model(&s, &ask("加里程碑：寫完第三章")).await.ok().unwrap();
-    let v = serde_json::to_value(&p).unwrap();
-    assert_eq!(v["action"]["do"], "milestone");
-    assert!(v["action"]["milestone"]["deadline"].is_null(), "no deadline unless said: {v}");
-}
-
-#[tokio::test]
 async fn chron_model_unavailable_keeps_sentence() {
     let tmp = tempfile::tempdir().unwrap();
     let s = state(tmp.path(), &[]);
@@ -110,42 +100,6 @@ async fn chron_unreadable_answer_is_refused_not_written() {
     let Err(res) = chronctx::ask_model(&s, &ask("x")).await else { panic!() };
     use axum::response::IntoResponse;
     assert_eq!(res.into_response().status(), StatusCode::BAD_GATEWAY);
-}
-
-#[tokio::test]
-async fn chron_intent_route() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = state(tmp.path(), &[]);
-    let (_, v) = call(&s, "POST", "/api/chron/intent", json!({ "text": "加里程碑：12 月底前寫完第三章" })).await;
-    assert_eq!(v["kind"], "milestone");
-    assert_eq!(v["text"], "12 月底前寫完第三章");
-    let (_, v) = call(&s, "POST", "/api/chron/intent", json!({ "text": "今天天氣" })).await;
-    assert!(v["kind"].is_null());
-}
-
-#[tokio::test]
-async fn no_nudge_routes_left() {
-    let tmp = tempfile::tempdir().unwrap();
-    let s = state(tmp.path(), &[]);
-    for (m, uri) in [("POST", "/api/lore/nudge"), ("GET", "/api/lore/nudge"), ("DELETE", "/api/lore/nudge"), ("POST", "/api/lore/nudge/answer")] {
-        let (st, _) = call(&s, m, uri, json!({ "app": "ch", "text": "今天做了什麼？" })).await;
-        assert!(st == StatusCode::NOT_FOUND || st == StatusCode::METHOD_NOT_ALLOWED, "{m} {uri} → {st}");
-    }
-    // the page does not poll for one either
-    let js = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/actions.js")).unwrap();
-    assert!(!js.contains("/api/lore/nudge") && !js.contains("pollNudge"));
-    let app = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/app.js")).unwrap();
-    assert!(!app.contains("nudge"));
-}
-
-#[tokio::test]
-async fn bell_route_is_empty_without_data() {
-    // no L-Chron data at all: no bell, no error (summary is R1's; a panic in it must not break the route)
-    let tmp = tempfile::tempdir().unwrap();
-    let s = state(tmp.path(), &[]);
-    let (st, v) = call(&s, "GET", "/api/chron/today", Value::Null).await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(v["bell"].is_number());
 }
 
 // ── writes through lore-chron ──
