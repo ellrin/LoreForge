@@ -13,7 +13,7 @@
 //!   `agy = true` and `needs.vision = true` ([`Agy::vision`]): they are copied into the empty
 //!   folder and named in the prompt (still `--mode plan`, see [`VISION_EXTRA_ARGS`]).
 //! - Picture output ([`Agy::generate_image_impl`], task `image = true`): [`IMAGE_MODE`] instead of
-//!   plan, the model is asked to save `out.png` in the empty folder, new image files are collected.
+//!   plan, the model is asked to save `out.png` in the empty folder, which is collected afterwards.
 //! - `agy:selected` ([`resolve_selected`]): the Google model chosen in 模型 settings.
 //! - [`ModelLister`] / [`CliLister`]: `agy models`; [`Stored`]: the last list in the cache
 //!   folder (`agy-models.json`, wipeable runtime data). Model ids are never hard-coded.
@@ -44,8 +44,6 @@ const NAME: &str = "Google 模型（agy）";
 // Everything below is a guess from third-party reports; the CLI could not be run where this was
 // written. Adjust here only; nothing else in the crate names these flags.
 
-/// `--mode` of a call that reads images (task `needs.vision`). Verify on real Mac.
-pub const VISION_MODE: &str = "plan";
 /// Extra flags a vision call needs so plan mode may read the image files in its own folder
 /// (empty = plan mode already allows reading them). Verify on real Mac.
 pub const VISION_EXTRA_ARGS: &[&str] = &[];
@@ -121,7 +119,7 @@ pub struct Agy {
     pub timeout: Duration,
     pub context: u32,
     pub temp_prefix: String,
-    /// May read images ([`VISION_MODE`]); set by the router for a task with `needs.vision`.
+    /// May read images (still `--mode plan`); set by the router for a task with `needs.vision`.
     pub vision: bool,
     /// Timeout of a picture call (default [`image::DEFAULT_TIMEOUT`]).
     pub image_timeout: Duration,
@@ -157,12 +155,8 @@ fn ext_of(media_type: &str) -> &'static str {
 
 /// The images of a request, in order, as `(file name, image)`: `img1.png`, `img2.jpg`, …
 fn request_images(req: &LlmRequest) -> Vec<(String, &Image)> {
-    let imgs: Vec<&Image> = req.messages.iter().flat_map(|m| m.content.iter()).filter_map(|p| if let Part::Image(i) = p { Some(i) } else { None }).collect();
-    named_images(imgs)
-}
-
-fn named_images(imgs: Vec<&Image>) -> Vec<(String, &Image)> {
-    imgs.into_iter().enumerate().map(|(i, img)| (format!("img{}.{}", i + 1, ext_of(&img.media_type)), img)).collect()
+    let imgs = req.messages.iter().flat_map(|m| m.content.iter()).filter_map(|p| if let Part::Image(i) = p { Some(i) } else { None });
+    imgs.enumerate().map(|(i, img)| (format!("img{}.{}", i + 1, ext_of(&img.media_type)), img)).collect()
 }
 
 /// Copy the images into `dir`.
@@ -209,7 +203,7 @@ impl Agy {
         if !imgs.is_empty() {
             prompt = format!("{}\n\n{prompt}", image_note(&imgs));
         }
-        let mut a = self.base_args(prompt, if self.vision { VISION_MODE } else { "plan" });
+        let mut a = self.base_args(prompt, "plan");
         if self.vision {
             a.extend(VISION_EXTRA_ARGS.iter().map(|x| x.to_string()));
         }
@@ -243,39 +237,23 @@ impl Agy {
     }
 
     /// Draw a picture: the call runs in an empty temp folder ([`IMAGE_MODE`]), the model is asked
-    /// to save [`IMAGE_OUT_NAME`] there, and the new image files are collected afterwards
-    /// (`out.png` first, then the largest, then the newest). The folder is always removed.
-    /// **Not tested on real hardware.**
+    /// to save [`IMAGE_OUT_NAME`] there, and the picture is collected afterwards (`out.png`, else the
+    /// largest one). The folder is always removed. **Not tested on real hardware.**
     pub async fn generate_image_impl(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
         let bin = self.binary_or_err()?;
-        let refs = named_images(req.references.iter().collect());
-        let mut prompt = String::new();
-        if !req.system.trim().is_empty() {
-            prompt.push_str(req.system.trim());
-            prompt.push_str("\n\n");
-        }
-        if !refs.is_empty() {
-            prompt.push_str(&image_note(&refs));
-            prompt.push_str("\n\n");
-        }
-        prompt.push_str(req.prompt.trim());
-        prompt.push_str(&format!("\n\nDraw this picture with your image tool and save it as {IMAGE_OUT_NAME} in the current working folder. Do not write any other file."));
+        let prompt = format!("{}\n\nDraw this picture with your image tool and save it as {IMAGE_OUT_NAME} in the current working folder. Do not write any other file.", req.prompt.trim());
         if prompt.len() > MAX_PROMPT_BYTES {
             return Err(LlmError::Unsupported(NAME.into(), "這麼長的文字".into()));
         }
         let mut args = self.base_args(prompt, IMAGE_MODE);
         args.extend(IMAGE_EXTRA_ARGS.iter().map(|x| x.to_string()));
         let scratch = Scratch::new(&self.temp_prefix)?;
-        write_images(&scratch.0, &refs)?;
-        let before: Vec<String> = refs.iter().map(|(n, _)| n.clone()).collect();
-        let timeout = req.timeout.unwrap_or(self.image_timeout);
-        let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, timeout).await?;
+        let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.image_timeout).await?;
         // tool denials are not an error here: the pictures decide
         let (text, _) = parse_output_with(&stdout, &stderr, ok, false)?;
-        match collect_images(&scratch.0, &before, self.max_image_bytes)? {
-            Collected::Found { bytes, mime } => Ok(ImageResult { bytes, mime: mime.into(), provider: self.id(), text }),
-            Collected::TooBig => Err(LlmError::Parse(NAME.into(), format!("圖片超過 {} MB 上限", self.max_image_bytes / (1024 * 1024)))),
-            Collected::None => {
+        match collect_images(&scratch.0, self.max_image_bytes)? {
+            Some((bytes, mime)) => Ok(ImageResult { bytes, mime: mime.into() }),
+            None => {
                 let said: String = text.trim().chars().take(300).collect();
                 Err(LlmError::Parse(NAME.into(), if said.is_empty() { "沒有產生圖片檔".into() } else { format!("沒有產生圖片檔；agy 回覆：{said}") }))
             }
@@ -283,43 +261,27 @@ impl Agy {
     }
 }
 
-enum Collected {
-    Found { bytes: Vec<u8>, mime: &'static str },
-    TooBig,
-    None,
-}
-
-type Candidate = (bool, u64, std::time::SystemTime, PathBuf, &'static str);
-
-/// New png / jpg / webp files in `dir` (not in `before`): `out.png` first, then the largest, then
-/// the newest; files over `cap` bytes are passed over.
-fn collect_images(dir: &Path, before: &[String], cap: usize) -> Result<Collected, LlmError> {
-    let mut files: Vec<Candidate> = Vec::new();
-    let mut too_big = false;
-    let rd = std::fs::read_dir(dir).map_err(|e| LlmError::Network(NAME.into(), e.to_string()))?;
-    for e in rd.flatten() {
+/// The picture a call left in `dir`: `out.png`, else the largest png / jpg / webp. Over `cap` bytes is an error.
+fn collect_images(dir: &Path, cap: usize) -> Result<Option<(Vec<u8>, &'static str)>, LlmError> {
+    let io = |e: std::io::Error| LlmError::Network(NAME.into(), e.to_string());
+    let mut best: Option<((bool, u64), PathBuf, &'static str)> = None;
+    for e in std::fs::read_dir(dir).map_err(io)?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some(mime) = image::mime_of_name(&name) else { continue };
-        if before.contains(&name) {
-            continue;
-        }
         let Ok(md) = e.metadata() else { continue };
         if !md.is_file() || md.len() == 0 {
             continue;
         }
-        if md.len() as usize > cap {
-            too_big = true;
-            continue;
-        }
-        files.push((name == IMAGE_OUT_NAME, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH), e.path(), mime));
-    }
-    files.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
-    for (_, _, _, path, mime) in files {
-        if let Ok(bytes) = std::fs::read(&path) {
-            return Ok(Collected::Found { bytes, mime });
+        let key = (name == IMAGE_OUT_NAME, md.len());
+        if best.as_ref().is_none_or(|b| key > b.0) {
+            best = Some((key, e.path(), mime));
         }
     }
-    Ok(if too_big { Collected::TooBig } else { Collected::None })
+    let Some(((_, len), path, mime)) = best else { return Ok(None) };
+    if len as usize > cap {
+        return Err(LlmError::Parse(NAME.into(), format!("圖片超過 {} MB 上限", cap / (1024 * 1024))));
+    }
+    Ok(Some((std::fs::read(path).map_err(io)?, mime)))
 }
 
 #[async_trait]
@@ -686,46 +648,26 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn agy_selected_resolves_to_saved_choice() {
+    async fn agy_selected_resolution() {
         use crate::router::{ModelRef, ProviderFactory};
-        // the pure rule: the saved pick wins, also when the list does not show it
+        // the pure rule: the saved pick wins (also when the list does not show it), else the first listed
         assert_eq!(resolve_selected(Some(" m-2 "), Some(&listed(&["m-1", "m-2"]))).unwrap(), "m-2");
         assert_eq!(resolve_selected(Some("gone"), Some(&listed(&["m-1"]))).unwrap(), "gone");
-        // the factory (the app's pick)
-        let d = tempfile::tempdir().unwrap();
-        let mut f = factory(d.path(), &["m-1", "m-2"]);
-        f.selected_google = Some("m-2".into());
-        let p = f.make(&ModelRef::parse("agy:selected").unwrap(), &spec_for(true, Default::default())).await.unwrap();
-        assert_eq!(p.id(), "agy:m-2");
-        // the shared settings' pick is written into the ref before the factory sees it
-        let s = crate::shared::EngineSettings::default().with_google_model(Some("m-1"));
-        let plan = crate::router::plan("t", &spec_for(true, Default::default()), Some("agy:selected".into()), &crate::router::RouteOptions::default(), Some(&s));
-        assert_eq!(plan.candidates[0], "agy:m-1");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn agy_selected_falls_back_to_first_listed() {
-        use crate::router::{ModelRef, ProviderFactory};
-        let d = tempfile::tempdir().unwrap();
-        let mut f = factory(d.path(), &["m-1", "m-2"]);
-        let sel = ModelRef::parse("agy:selected").unwrap();
-        assert_eq!(f.make(&sel, &spec_for(true, Default::default())).await.unwrap().id(), "agy:m-1");
-        f.selected_google = Some("  ".into());
-        assert_eq!(f.make(&sel, &spec_for(true, Default::default())).await.unwrap().id(), "agy:m-1", "a blank pick is no pick");
-        assert_eq!(resolve_selected(None, Some(&listed(&["z-9", "a-1"]))).unwrap(), "z-9", "list order, not alphabetical");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn agy_selected_none_is_not_configured() {
-        use crate::router::{ModelRef, ProviderFactory};
+        assert_eq!(resolve_selected(Some("  "), Some(&listed(&["z-9", "a-1"]))).unwrap(), "z-9", "list order; a blank pick is no pick");
         assert!(matches!(resolve_selected(None, None), Err(LlmError::NotConfigured(_))));
         assert!(matches!(resolve_selected(None, Some(&listed(&[]))), Err(LlmError::NotConfigured(_))));
+        // the factory: the stored list's first model, none = not configured
+        let sel = ModelRef::parse("agy:selected").unwrap();
         let d = tempfile::tempdir().unwrap();
-        let f = factory(d.path(), &[]);
-        let e = f.make(&ModelRef::parse("agy:selected").unwrap(), &spec_for(true, Default::default())).await.err().unwrap();
+        let f = factory(d.path(), &["m-1", "m-2"]);
+        assert_eq!(f.make(&sel, &spec_for(true, Default::default())).await.unwrap().id(), "agy:m-1");
+        let d2 = tempfile::tempdir().unwrap();
+        let e = factory(d2.path(), &[]).make(&sel, &spec_for(true, Default::default())).await.err().unwrap();
         assert!(e.contains("尚未設定") && e.contains("Google"), "{e}");
+        // the shared settings' pick is written into the ref before the factory sees it
+        let s = crate::shared::EngineSettings::default().with_google_model(Some("m-2"));
+        let plan = crate::router::plan("t", &spec_for(true, Default::default()), Some("agy:selected".into()), &crate::router::RouteOptions::default(), Some(&s));
+        assert_eq!(plan.candidates[0], "agy:m-2");
     }
 
     #[cfg(unix)]
@@ -772,7 +714,7 @@ mod tests {
         let args = std::fs::read_to_string(dir.path().join("last-args")).unwrap();
         assert!(args.contains("./img1.jpg, ./img2.png") && args.contains("what is in them?"), "{args}");
         let has = |k: &str, v: &str| args.lines().collect::<Vec<_>>().windows(2).any(|w| w[0] == k && w[1] == v);
-        assert!(has("--mode", VISION_MODE) && VISION_MODE == "plan", "still plan mode: {args}");
+        assert!(has("--mode", "plan"), "still plan mode: {args}");
         let cwd = std::fs::read_to_string(dir.path().join("last-cwd")).unwrap();
         assert!(!Path::new(cwd.trim()).exists(), "the folder is removed");
         // without vision nothing is copied and the prompt is untouched
