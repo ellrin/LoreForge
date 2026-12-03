@@ -76,13 +76,17 @@ class DoclingEngine:
             t0 = time.perf_counter()
             img = Image.open(image_path).convert("RGB")
             if fine_route is None and hasattr(self.model, "predict_fine_route"):
-                tiles = self.processor.image_processor(img, return_tensors="np")
-                fine_route = bool(
-                    self.model.predict_fine_route(
-                        mx.array(tiles["pixel_values"]),
-                        mx.array(tiles["pixel_attention_mask"]),
-                    ).item()
-                )
+                try:
+                    tiles = self.processor.image_processor(img, return_tensors="np")
+                    fine_route = bool(
+                        self.model.predict_fine_route(
+                            mx.array(tiles["pixel_values"]),
+                            mx.array(tiles["pixel_attention_mask"]),
+                        ).item()
+                    )
+                except ValueError:
+                    # Docling V2 2B has no density router (only 500M does).
+                    fine_route = None
             prompt = apply_chat_template(
                 self.processor, self.model.config, prompt_tag, num_images=1
             )
