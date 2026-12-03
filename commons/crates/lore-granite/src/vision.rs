@@ -5,8 +5,16 @@
 //! L-Shelf's local inbox (IDs, receipts, screenshots, photos).
 
 use lore_llm::{Image, LlmProvider, LlmRequest, Message, complete_json};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Official catalog id for Granite Vision 5.0 4B Q8_0 GGUF.
 pub const VISION_MODEL_Q8: &str = "granite-vision-5.0-4b-q8";
@@ -40,23 +48,23 @@ impl VisionTag {
 pub struct ImageKvp {
     /// One of: `id_card`, `passport`, `driver_license`, `receipt`, `invoice`, `bank_statement`,
     /// `medical`, `contract`, `paper_figure`, `slide`, `screenshot`, `photo`, `note`, `other`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub doc_type: String,
     /// Document title, issuer, or main subject (short, clean, no file extension).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub title_or_issuer: String,
     /// ISO date (`YYYY-MM-DD` or `YYYY-MM`) if clearly visible, else empty.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub date: String,
     /// Owner, person, project, or topic label.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub owner_or_topic: String,
     /// 2–5 concise tags (Traditional Chinese or English).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub suggested_tags: Vec<String>,
     /// True if this image contains personal ID, financial, medical, or confidential data
     /// that must NEVER leave the machine.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub sensitive: bool,
 }
 
@@ -99,24 +107,17 @@ pub fn image_kvp_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "doc_type": {
-                "type": "string",
-                "enum": [
-                    "id_card", "passport", "driver_license", "receipt", "invoice",
-                    "bank_statement", "medical", "contract", "paper_figure", "slide",
-                    "screenshot", "photo", "note", "other"
-                ]
-            },
-            "title_or_issuer": { "type": "string" },
-            "date": { "type": "string" },
-            "owner_or_topic": { "type": "string" },
+            "doc_type": { "type": ["string", "null"] },
+            "title_or_issuer": { "type": ["string", "null"] },
+            "date": { "type": ["string", "null"] },
+            "owner_or_topic": { "type": ["string", "null"] },
             "suggested_tags": {
-                "type": "array",
+                "type": ["array", "null"],
                 "items": { "type": "string" }
             },
-            "sensitive": { "type": "boolean" }
+            "sensitive": { "type": ["boolean", "null"] }
         },
-        "required": ["doc_type", "title_or_issuer", "date", "owner_or_topic", "suggested_tags", "sensitive"]
+        "required": ["doc_type", "sensitive"]
     })
 }
 
@@ -207,6 +208,18 @@ mod tests {
         assert_eq!(kvp.doc_type, "driver_license");
         assert!(kvp.sensitive, "ID doc_type must force sensitive=true");
         assert_eq!(kvp.suggested_tags, vec!["證件", "駕照"]);
+    }
+
+    #[tokio::test]
+    async fn kvp_tolerates_explicit_null_fields_from_granite_vision() {
+        let mock = MockProvider::new(vec![
+            r#"{"doc_type":"research_paper","title_or_issuer":"Hard Frame Detection","date":null,"owner_or_topic":null,"suggested_tags":null,"sensitive":false}"#.into(),
+        ]);
+        let img = Image::from_bytes("image/png", b"fake-png");
+        let kvp = extract_image_kvp(&mock, img, None).await.unwrap();
+        assert_eq!(kvp.doc_type, "research_paper");
+        assert_eq!(kvp.title_or_issuer, "Hard Frame Detection");
+        assert!(kvp.date.is_empty() && kvp.suggested_tags.is_empty() && !kvp.sensitive);
     }
 
     #[tokio::test]
