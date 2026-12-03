@@ -242,6 +242,51 @@ pub fn prose_to_latex(text: &str) -> String {
                     (')', Some("\\)")) | (']', Some("\\]")) => math = None,
                     _ => {}
                 }
+                // Copy opaque LaTeX command arguments verbatim (e.g. \label{fig:a_b}, \ref{...}, \cite{...}, \includegraphics{...})
+                // so underscores inside keys/paths are never escaped.
+                if n.is_ascii_alphabetic() {
+                    let mut k = i + 1;
+                    while k < chars.len() && chars[k].is_ascii_alphabetic() {
+                        k += 1;
+                    }
+                    let cmd: String = chars[i + 1..k].iter().collect();
+                    if matches!(cmd.as_str(), "label" | "ref" | "eqref" | "cref" | "Cref" | "autoref" | "cite" | "citep" | "citet" | "includegraphics" | "input" | "url" | "href" | "pending" | "pendingdep" | "begin" | "end") {
+                        for &ch in &chars[i..k] {
+                            out.push(ch);
+                        }
+                        i = k;
+                        // Copy optional [...] and mandatory {...} argument verbatim
+                        if i < chars.len() && chars[i] == '[' {
+                            while i < chars.len() {
+                                out.push(chars[i]);
+                                let done = chars[i] == ']';
+                                i += 1;
+                                if done {
+                                    break;
+                                }
+                            }
+                        }
+                        if i < chars.len() && chars[i] == '{' {
+                            let mut depth = 0usize;
+                            while i < chars.len() {
+                                let ch = chars[i];
+                                out.push(ch);
+                                if ch == '{' {
+                                    depth += 1;
+                                } else if ch == '}' {
+                                    depth = depth.saturating_sub(1);
+                                    i += 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                i += 1;
+                            }
+                        }
+                        continue;
+                    }
+                }
                 out.push(c);
                 out.push(n);
                 i += 2;
@@ -269,6 +314,8 @@ pub fn prose_to_latex(text: &str) -> String {
             out.push_str("\\%");
         } else if c == '&' && !in_math {
             out.push_str("\\&");
+        } else if c == '_' && !in_math {
+            out.push_str("\\_");
         } else if c == '~' && !in_math && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit()) {
             out.push_str("\\ensuremath{\\sim}");
         } else {

@@ -325,7 +325,7 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
         let first_sig = sig(&panels[0]);
         if !first_sig.is_empty() && panels[1..].iter().all(|p| sig(p) == first_sig) {
             for p in &mut panels[1..] {
-                p["legend"] = json!({ "pos": "none" });
+                p["legend"] = json!({ "show": false });
             }
         }
     }

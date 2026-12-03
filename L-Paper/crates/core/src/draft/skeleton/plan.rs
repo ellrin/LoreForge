@@ -190,7 +190,7 @@ within the author's note on each reference); `sources` = record ids it draws on 
 answers it uses (only when interview answers are listed, else []); `keywords` = 2 to 4 concise English retrieval keywords \
 describing the paragraph's academic move or technical focus (e.g. [\"baseline\", \"ablation\", \"limitation\"], for phrase-bank matching).\n\
 4. Each claim is said in full once, in its home section; elsewhere it is only called back. Never repeat the same baseline numbers across multiple Results paragraphs.\n\
-5. Concise Results & Mathematical Methods: In Results paragraphs, plan concise 65–125 word paragraphs (claim + 2–4 key comparisons/deltas + \\ref to the table/figure) — NEVER dump every row/cell of a multi-baseline table into paragraph points. In Methods paragraphs, include the core mathematical equations and symbol definitions from the record where applicable. NEVER put draft meta-notes or placeholders like \"[Author to confirm]\" or \"to be filled\" into `points`.\n\
+5. Concise Results & Mathematical Methods: In Results paragraphs, lead with the finding and plan concise analytical points (key comparisons/deltas + \\ref to the table/figure) — NEVER dump every row/cell of a multi-baseline table into paragraph points. In Methods paragraphs, include the core mathematical equations and symbol definitions from the record where applicable. NEVER put draft meta-notes or placeholders like \"[Author to confirm]\" or \"to be filled\" into `points`.\n\
 6. Questions: only where the skeleton needs the author and the record cannot tell. Three kinds only: `conflict` (the \
 record and what the author said or the key value disagree), `choice` (the author must pick between ways to say or order \
 something), `missing` (the paragraph needs a fact or a reason the record lacks). Each is anchored to one paragraph \
@@ -478,8 +478,54 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
 }
 
 /// A checked plan becomes the skeleton (the inventory and the counters stay; questions get ids).
+/// Kept inventory figures/tables not explicitly assigned to a paragraph by the planner are bound
+/// deterministically to the first Methods/Results paragraph sharing their evidence so prose cites them.
 pub fn install(sk: &mut Skeleton, p: Planned) {
     sk.sections = p.sections;
+    let mut assigned: BTreeSet<String> = sk
+        .sections
+        .iter()
+        .flat_map(|s| s.blocks.iter())
+        .flat_map(|b| b.paras.iter())
+        .flat_map(|pa| pa.floats.iter().cloned())
+        .collect();
+    let unattached: Vec<(String, String, String, Vec<String>)> = sk
+        .inventory
+        .iter()
+        .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table") && !assigned.contains(&i.label))
+        .map(|i| (i.label.clone(), i.kind.clone(), i.title.clone(), i.evidence.clone()))
+        .collect();
+    for (label, kind, title, evidence) in unattached {
+        let low = format!("{} {}", label.to_lowercase(), title.to_lowercase());
+        let target_role = if kind == "table" {
+            "results"
+        } else if kind == "flow" || ["workflow", "pipeline", "arch", "framework", "overview", "system", "diagram", "流程", "架構"].iter().any(|k| low.contains(k)) {
+            "methods"
+        } else {
+            "results"
+        };
+        let mut placed = false;
+        if !evidence.is_empty() {
+            'outer: for sec in sk.sections.iter_mut().filter(|s| s.role == target_role) {
+                for b in &mut sec.blocks {
+                    for pa in &mut b.paras {
+                        if pa.sources.iter().any(|src| evidence.iter().any(|ev| ev.eq_ignore_ascii_case(src))) {
+                            pa.floats.push(label.clone());
+                            assigned.insert(label.clone());
+                            placed = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        if !placed {
+            if let Some(pa) = sk.sections.iter_mut().filter(|s| s.role == target_role).flat_map(|s| s.blocks.iter_mut()).flat_map(|b| b.paras.iter_mut()).next() {
+                pa.floats.push(label.clone());
+                assigned.insert(label);
+            }
+        }
+    }
     sk.threads.clear();
     sk.undo.clear();
     sk.seams.clear();
@@ -838,7 +884,7 @@ pub fn write_more(sk: &Skeleton, id: &str) -> String {
         x += &format!("How it follows the paragraph before (make the transition visible in its first sentence, without restating that paragraph): {}\n", p.link_prev);
     }
     if !p.link_next.trim().is_empty() {
-        x += &format!("What it hands to the next paragraph (vary phrasing naturally; never reuse the same closing template like \", motivating ...\" across consecutive paragraphs): {}\n", p.link_next);
+        x += &format!("What it hands to the next paragraph (vary transition phrasing naturally across consecutive paragraphs): {}\n", p.link_next);
     }
     if let Some(n) = next.and_then(|n| sk.para(&n)) {
         x += &format!("The next paragraph will say (do not say it here): {}\n", n.say);

@@ -474,14 +474,31 @@ impl Vars {
                 while j > i + 1 && ".:-".contains(cs[j - 1]) {
                     j -= 1;
                 }
-                let id: String = cs[i + 1..j].iter().collect();
-                if let Some(l) = self.ids.get(&id) {
+                // Match longest prefix in `self.ids` at `-`/`.`/`:` boundaries so `@p_val-value` resolves `p_val`
+                let mut end = j;
+                let mut found: Option<&String> = None;
+                loop {
+                    let cand: String = cs[i + 1..end].iter().collect();
+                    if let Some(l) = self.ids.get(&cand) {
+                        found = Some(l);
+                        break;
+                    }
+                    if let Some(sep) = cs[i + 1..end].iter().rposition(|ch| ".:-".contains(*ch)) {
+                        end = i + 1 + sep;
+                        if end <= i + 1 {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(l) = found {
                     if math {
                         out.push_str(&format!("{{{l}}}"));
                     } else {
                         out.push_str(&format!("${l}$"));
                     }
-                    i = j;
+                    i = end;
                     continue;
                 }
             }
@@ -505,11 +522,28 @@ impl Vars {
                 while j > i + 1 && ".:-".contains(cs[j - 1]) {
                     j -= 1;
                 }
+                let mut end = j;
+                let mut matched = false;
+                loop {
+                    let cand: String = cs[i + 1..end].iter().collect();
+                    if self.ids.contains_key(&cand) {
+                        matched = true;
+                        break;
+                    }
+                    if let Some(sep) = cs[i + 1..end].iter().rposition(|ch| ".:-".contains(*ch)) {
+                        end = i + 1 + sep;
+                        if end <= i + 1 {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
                 let id: String = cs[i + 1..j].iter().collect();
-                if !id.is_empty() && !self.ids.contains_key(&id) {
+                if !matched && !id.is_empty() {
                     out.push(id);
                 }
-                i = j.max(i + 1);
+                i = if matched { end } else { j.max(i + 1) };
             } else {
                 i += 1;
             }

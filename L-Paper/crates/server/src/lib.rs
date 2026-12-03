@@ -1289,7 +1289,8 @@ fn finish_paper(dir: &Path, key_value: &str, title: Option<&str>, chosen: &[Pape
     let path = dir.join("main.tex");
     let mut main = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
-        let tex_t = meta::tex_text(t);
+        let cleaned_t = t.replace('`', "");
+        let tex_t = meta::tex_text(&cleaned_t);
         main = pc_core::front::set_field(&main, "title", 0, &tex_t)?;
         // Replace Springer Nature template's placeholder running header `\title[Article Title]{...}`
         if main.contains("\\title[Article Title]{") {

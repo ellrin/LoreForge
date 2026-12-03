@@ -2570,7 +2570,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         vec![]
     };
     let used_phrases: Vec<String> = refs.iter().map(|h| h.phrase.id.clone()).collect();
-    let quality_guard = "\nDrafting discipline: Never emit editorial meta-commentary or placeholders like \"[Author to confirm...]\", \"to be filled\", \"are planned\", or \"misprint to be replaced\". In Results paragraphs, stay concise (65–125 words): state the key finding, 2–4 headline comparisons/deltas, and \\ref{tab:...} rather than reciting every cell of a table. In Methods paragraphs, include core mathematical equations from the record with symbol definitions.\n";
+    let quality_guard = "\nDrafting discipline: Never emit editorial meta-commentary or placeholders like \"[Author to confirm...]\", \"to be filled\", \"are planned\", or \"misprint to be replaced\". In Results paragraphs, lead with the key finding and cite \\ref{tab:...}/\\ref{fig:...} rather than reciting every cell of a table verbatim. In Methods paragraphs, include core mathematical equations from the record with symbol definitions.\n";
     let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line() + quality_guard;
     let mut feedback = extra.clone();
     let mut tracker: BoundedBest<(ds::DraftPara, Vec<String>, Vec<String>)> = BoundedBest::default();

@@ -1000,7 +1000,11 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
             let abs_para = topaper::abstract_para(&source, &c.key_value);
             let abs_rules = topaper::abstract_rules(&venue);
             let env = super::compose_env(&s, &c, &source, "Abstract", None).await;
-            if let Ok((abs_draft, new_syms)) = super::compose_one(&s, &c, &source, &env, &abs_para, 0, 1, &[], &abs_rules).await {
+            let mut abs_res = super::compose_one(&s, &c, &source, &env, &abs_para, 0, 1, &[], &abs_rules).await;
+            if abs_res.is_err() {
+                abs_res = super::compose_one(&s, &c, &source, &env, &abs_para, 0, 1, &[], &abs_rules).await;
+            }
+            if let Ok((abs_draft, new_syms)) = abs_res {
                 if !abs_draft.text.trim().is_empty() {
                     source.drafts.insert(0, ds::DraftSection {
                         section: "Abstract".into(),
@@ -1041,9 +1045,17 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
                 let _ = paper::write_atomic(&main_path, &main_tex);
             }
         }
-        // Populate placeholder Springer `\keywords{keyword1, Keyword2, Keyword3, Keyword4}` from paper keywords/title
+        // Populate placeholder Springer `\keywords{keyword1, Keyword2, Keyword3, Keyword4}` from domain keywords
         if let Ok(main_tex) = std::fs::read_to_string(&main_path) {
             if main_tex.contains("\\keywords{keyword1, Keyword2, Keyword3, Keyword4}") {
+                const META_KW: &[&str] = &[
+                    "clinical motivation", "prior work", "related work", "baseline", "ablation",
+                    "limitation", "limitations", "future work", "gap", "motivation", "overview",
+                    "background", "setup", "experiment", "experiments", "evaluation", "method",
+                    "methods", "result", "results", "discussion", "conclusion", "contribution",
+                    "contributions", "dataset", "datasets", "implementation", "metric", "metrics",
+                    "comparison", "summary", "problem statement",
+                ];
                 let mut kws: Vec<String> = Vec::new();
                 if let Some(sk) = sess.skeleton.as_ref() {
                     for sec in &sk.sections {
@@ -1051,7 +1063,13 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
                             for p in &b.paras {
                                 for kw in &p.keywords {
                                     let k = kw.trim();
-                                    if k.is_ascii() && k.len() >= 3 && k.len() <= 36 && !kws.iter().any(|e| e.eq_ignore_ascii_case(k)) {
+                                    let low = k.to_lowercase();
+                                    if k.is_ascii()
+                                        && k.len() >= 3
+                                        && k.len() <= 36
+                                        && !META_KW.contains(&low.as_str())
+                                        && !kws.iter().any(|e| e.eq_ignore_ascii_case(k))
+                                    {
                                         kws.push(k.to_string());
                                     }
                                     if kws.len() >= 5 {

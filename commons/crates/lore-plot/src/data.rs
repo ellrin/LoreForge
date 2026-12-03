@@ -54,8 +54,8 @@ pub fn cell(s: &str) -> Value {
     if t.is_empty() {
         return Value::Null;
     }
-    // Strip trailing statistical footnote markers (`†`, `‡`, `*`, `\`, `§`, superscripts) so numeric/SD cells parse cleanly.
-    let stripped = t.trim_end_matches(['†', '‡', '*', '\\', '§', 'ᵃ', 'ᵇ', 'ᶜ', '¹', '²', '³']).trim();
+    // Strip surrounding LaTeX math `$` and trailing statistical footnote markers (`†`, `‡`, `*`, `\`, `§`, superscripts).
+    let stripped = t.trim_matches('$').trim().trim_end_matches(['†', '‡', '*', '\\', '§', 'ᵃ', 'ᵇ', 'ᶜ', '¹', '²', '³']).trim();
     let n = stripped.replace(['−', '–'], "-").replace(',', "");
     if n.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
         && let Ok(v) = n.parse::<f64>()
@@ -199,12 +199,12 @@ fn tex_cell(s: &str) -> String {
     t.chars().filter(|c| !matches!(c, '{' | '}' | '$')).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Parse a `mean ± sd`, `mean(±sd)`, `mean \pm sd`, or `mean (sd)` cell into `(mean, sd)`.
+/// Parse a `mean ± sd`, `mean(±sd)`, `$mean \pm sd$`, or `mean (sd)` cell into `(mean, sd)`.
 fn parse_pm_cell(s: &str) -> Option<(Value, Value)> {
-    let clean = s.replace("$\\pm$", "±").replace("\\pm", "±");
+    let clean = s.trim().trim_matches('$').replace("$\\pm$", "±").replace("\\pm", "±");
     if let Some((a, b)) = clean.split_once('±') {
-        let a_clean = a.trim().trim_end_matches(['(', '[']).trim();
-        let b_clean = b.trim().trim_start_matches(['(', '[']).trim_end_matches([')', ']', '*', '\\', '†', '‡']).trim();
+        let a_clean = a.trim().trim_start_matches('$').trim_end_matches(['(', '[', '$']).trim();
+        let b_clean = b.trim().trim_start_matches(['(', '[', '$']).trim_end_matches([')', ']', '*', '\\', '†', '‡', '$']).trim();
         let va = cell(a_clean);
         let vb = cell(b_clean);
         if va.is_number() || vb.is_number() {
