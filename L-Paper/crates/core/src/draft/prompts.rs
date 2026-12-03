@@ -1006,11 +1006,27 @@ pub fn record_facts(s: &Session, record: &str, max_chars: usize) -> String {
     let mut x = String::new();
     let rec = record.trim();
     if !rec.is_empty() {
-        let cut: String = rec.chars().take(max_chars).collect();
-        x += "\n## The experiment record (facts to use: counts, datasets, splits, settings, numbers; never invent beyond it, never write its ids E1/T2/H1 in the paper)\n";
-        x += &cut;
-        if rec.chars().count() > max_chars {
-            x += "\n[… record cut …]";
+        let total = rec.chars().count();
+        x += "\n## The experiment record (facts to use: equations, counts, datasets, splits, hyperparameters, hardware, numbers; never invent beyond it, never write its ids E1/T2/H1 in the paper)\n";
+        if total <= max_chars {
+            x += rec;
+        } else {
+            // Preserve head (~65% of budget) AND salvage equations, headings, dataset splits,
+            // and hyperparameters from the truncated tail so Methods never loses late sections.
+            let tail_budget = (max_chars / 3).min(max_chars.saturating_sub(1));
+            let head_budget = max_chars.saturating_sub(tail_budget);
+            let head_end_byte = rec
+                .char_indices()
+                .nth(head_budget)
+                .map(|(idx, _)| idx)
+                .unwrap_or(rec.len());
+            x += &rec[..head_end_byte];
+            x += "\n[… record cut …]\n";
+            let salvaged = extract_technical_tail(&rec[head_end_byte..], tail_budget);
+            if !salvaged.is_empty() {
+                x += "### Key equations, datasets & settings from the remainder of the record\n";
+                x += &salvaged;
+            }
         }
         x += "\n";
     }
@@ -1025,6 +1041,57 @@ pub fn record_facts(s: &Session, record: &str, max_chars: usize) -> String {
         }
     }
     x
+}
+
+/// Salvage equations, section headings, dataset splits, hyperparameters, and hardware specs from
+/// the truncated tail of a long experiment note when `record.chars().count() > max_chars`.
+fn extract_technical_tail(tail: &str, budget: usize) -> String {
+    if budget < 40 || tail.trim().is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut in_math_block = false;
+    for raw_line in tail.lines() {
+        let line = raw_line.trim_end();
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let toggles_math = trimmed.starts_with("$$") || trimmed.starts_with("\\begin{equation") || trimmed.starts_with("\\begin{align");
+        let ends_math = trimmed.ends_with("$$") && trimmed.len() > 2 || trimmed.contains("\\end{equation") || trimmed.contains("\\end{align");
+        let lower = trimmed.to_ascii_lowercase();
+        let keep = in_math_block
+            || toggles_math
+            || trimmed.starts_with('#')
+            || trimmed.contains("$$")
+            || (trimmed.contains('$') && (trimmed.contains('=') || trimmed.contains('\\')))
+            || [
+                "equation", "formula", "loss", "optimizer", "adam", "sgd", "learning rate", "lr =", "lr=",
+                "batch size", "epoch", "dropout", "weight decay", "gpu", "nvidia", "tesla", "rtx", "a100",
+                "dataset", "train", "validation", "test set", "fold", "split", "threshold", "hyperparameter",
+                "architecture", "backbone", "parameter", "flops", "gflops", "inference", "implementation",
+                "資料集", "超參數", "公式", "訓練", "硬體", "損失函數",
+            ]
+            .iter()
+            .any(|kw| lower.contains(kw));
+        if toggles_math && !ends_math {
+            in_math_block = true;
+        } else if ends_math {
+            in_math_block = false;
+        }
+        if !keep {
+            continue;
+        }
+        let add_len = line.chars().count() + 1;
+        if used + add_len > budget {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+        used += add_len;
+    }
+    out
 }
 
 // ── Step 8: reviewer pass ────────────────────────────────
@@ -1260,6 +1327,26 @@ mod tests {
         assert!(x.contains("never ask for a count, dataset, split, setting or number the record gives"));
         assert!(record_facts(&Session::default(), "  ", 100).is_empty());
         assert!(record_facts(&Session::default(), &"x".repeat(50), 10).contains("record cut"));
+    }
+
+    #[test]
+    fn record_facts_salvages_tail_equations_and_hyperparameters_when_truncated() {
+        let filler = "Background prose line without technical keywords.\n".repeat(40);
+        let tail = "\n## Core Equations & Implementation\n\
+$$S(V_t) = \\frac{\\sigma_{\\min}}{\\sigma_{\\max} - \\sigma_{\\min}}$$\n\
+- Training hyperparameters: Adam optimizer, learning rate = 1e-4, batch size = 16, 100 epochs.\n\
+- Hardware: 2x NVIDIA Tesla K80 GPUs.\n";
+        let long_rec = format!("{filler}{tail}");
+        // When max_chars >= len, full record is preserved verbatim without cut.
+        let full = record_facts(&Session::default(), &long_rec, 64_000);
+        assert!(!full.contains("record cut"));
+        assert!(full.contains("sigma_{\\min}") && full.contains("Tesla K80"));
+        // Even under tight truncation (e.g. local 12B budget), tail equations & hyperparameters survive.
+        let tight = record_facts(&Session::default(), &long_rec, 1_200);
+        assert!(tight.contains("record cut"));
+        assert!(tight.contains("sigma_{\\min}"), "equation must be salvaged from tail: {tight}");
+        assert!(tight.contains("batch size = 16, 100 epochs"), "hyperparameters must be salvaged: {tight}");
+        assert!(tight.contains("Tesla K80"), "hardware must be salvaged: {tight}");
     }
 
     #[test]

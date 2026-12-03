@@ -223,7 +223,11 @@ fn clear_failed(k: &mut Skeleton) {
 fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     let (mat, mtext) = material_of(c);
     let k = sess.skeleton.clone().unwrap_or_default();
-    let context = dp::context(&c.key_value, sess, &mtext);
+    let mut context = dp::context(&c.key_value, sess, &mtext);
+    let raw_record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+    if !raw_record.trim().is_empty() {
+        context += &dp::record_facts(&Session::default(), &raw_record, 64_000);
+    }
     let turns = ds::read_turns_in(&c.draft_dir);
     let answers_text = if answers { sk::convert::answers_block(sess, &turns) } else { String::new() };
     let style = style_text(&c.ws);
@@ -486,7 +490,7 @@ fn spawn_fill(s: &Shared, c: &Ctx, thread: String) {
         let Some(t) = k.thread(&thread).cloned() else { return };
         let target = fill_target(&k, &t.anchor);
         let _para = target.as_ref().and_then(|p| hold(&c2.draft_dir, &format!("para:{p}")));
-        let record = pc_core::draft::fallback::cut(&ds::records_text_in(&c2.draft_dir, &sess.records, usize::MAX), 20_000);
+        let record = pc_core::draft::fallback::cut(&ds::records_text_in(&c2.draft_dir, &sess.records, usize::MAX), 64_000);
         let prompt = skp::fill_prompt(&c2.key_value, &k, &t, &record);
         let r = engine::structured(&engines(&s2), skp::FILL_TASK, &prompt, skp::fill_schema(), skp::parse_fill).await;
         if let Err(e) = &r {

@@ -13,7 +13,7 @@ use serde_json::Value;
 /// The model task (Sonnet, cloud only: a fluent conversation).
 pub const TASK: &str = "pc-draft-discuss";
 /// The record given to the discussion (a long record is cut).
-pub const RECORD_CHARS: usize = 20_000;
+pub const RECORD_CHARS: usize = 64_000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

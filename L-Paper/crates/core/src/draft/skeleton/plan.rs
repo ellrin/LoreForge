@@ -177,7 +177,7 @@ one) and Conclusion. Return the sections in PAPER order (Introduction first).\n\
 Rules:\n\
 1. Section `role`: introduction, related, methods, results, discussion, conclusion or other. `title` = the section title \
 in English (the journal's wording when given).\n\
-2. Block: `key` (b1, b2 … yours), `title` and `purpose` for the author (what the reader knows after it), `heading` = a concise English \\subsection heading (2–6 words, e.g. \"Network Architecture\", \"Ablation Study\", \"Limitations\") when a section has multiple blocks (\"\" for Introduction, Conclusion, or single-block sections; must be English, never identical to the section title), `of` = the key of \
+2. Block: `key` (b1, b2 … yours), `title` and `purpose` for the author (what the reader knows after it), `heading` = a concise English \\subsection heading (2–6 words, e.g. \"Datasets and Preprocessing\", \"Network Architecture\", \"Loss Function\", \"Ablation Study\", \"Limitations\") when a section has >= 2 blocks (\"\" for Introduction, Conclusion, or single-block sections; must be English, never identical to the section title; when a section—especially Methods, Results, or Discussion—has >= 2 blocks, EVERY block in that section MUST have a non-empty, distinct English heading so later architecture/experiment blocks never fall under an earlier subsection), `of` = the key of \
 the block or paragraph it expands (a Discussion block that explains a Results block), else \"\".\n\
 3. Paragraph: `key` (x1, x2 … yours, unique), `kind` = one of the author's paragraph types from the style notes when one \
 fits, else \"\"; `say` = what it says in one line; `points` = what the record ALREADY supports for it, short lines, numbers \

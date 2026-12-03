@@ -2326,7 +2326,8 @@ fn bank_section(s: &str) -> &str {
 }
 
 /// The record's text given to each paragraph (a long record is cut).
-const FACTS_CHARS: usize = 12_000;
+const FACTS_CHARS_CLOUD: usize = 64_000;
+const FACTS_CHARS_LOCAL: usize = 12_000;
 
 /// What drafting the paragraphs of one section needs, loaded once: the journal's habits, the
 /// author's rules and guard, the notation registry, the record's facts, the other drafts.
@@ -2367,7 +2368,8 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     let (mat, _) = material_of(c);
     // the record's facts (counts, datasets, settings) and every results table: what the draft
     // used to ask the author with [Author to confirm …] although the record had it
-    let facts = dp::record_facts(sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), FACTS_CHARS) + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
+    let facts_budget = if matches!(engine, Some(EngineChoice::Local)) { FACTS_CHARS_LOCAL } else { FACTS_CHARS_CLOUD };
+    let facts = dp::record_facts(sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), facts_budget) + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
     // the values the record already has: a sentence of only these never waits for a pending result
     let known_values = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX) + &sess.tables.iter().map(|t| t.tsv()).collect::<Vec<_>>().join("\n");
     // Other sections already drafted count as context for the notation checks.
@@ -3065,11 +3067,8 @@ async fn audit_apply(
         "properties": { "text": { "type": "string" } },
         "required": ["text"]
     });
-    let facts_clip: String = serde_json::to_string(&sess.records)
-        .unwrap_or_default()
-        .chars()
-        .take(6000)
-        .collect();
+    let raw_record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+    let facts_clip = dp::record_facts(&sess, &raw_record, FACTS_CHARS_CLOUD);
 
     let revised: Vec<(String, String, String, String, Vec<String>)> = stream::iter(grouped)
         .map(|(pid, sec_title, before, findings)| {
