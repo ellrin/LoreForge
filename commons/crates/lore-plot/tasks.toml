@@ -2,6 +2,7 @@
 # (TaskTable::merge) so the router and the 模型 tab know it.
 
 [task.plot-propose]
+purpose = "tidy"
 label = "自動產生圖表"
 class = "create"
 agy = true

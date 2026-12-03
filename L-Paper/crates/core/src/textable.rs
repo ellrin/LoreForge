@@ -1006,6 +1006,166 @@ pub fn from_grid(grid: &[Vec<String>], caption: &str, label: &str, style: &Style
     t
 }
 
+/// Strip raw numeric bracket citations (`[12]`, `[1, 2]`, `[3-5]`) from grid cells when a paper
+/// has zero `.bib` entries, preventing dangling citation markers in exported tables (LP-3).
+pub fn strip_dangling_numeric_refs(grid: &mut [Vec<String>]) {
+    for row in grid.iter_mut() {
+        for cell in row.iter_mut() {
+            let cleaned = strip_numeric_brackets(cell);
+            if cleaned != *cell {
+                *cell = cleaned;
+            }
+        }
+    }
+}
+
+fn strip_numeric_brackets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_end) = s[i + 1..].find(']') {
+                let inside = s[i + 1..i + 1 + rel_end].trim();
+                let looks_numeric_ref = !inside.is_empty()
+                    && !inside.starts_with('0')
+                    && inside.chars().any(|c| c.is_ascii_digit())
+                    && inside.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '-' | '–' | ' '));
+                if looks_numeric_ref {
+                    // Trim one preceding space if present so `"U-Net [12]"` -> `"U-Net"`.
+                    if out.ends_with(' ') {
+                        out.pop();
+                    }
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MetricDir {
+    Higher,
+    Lower,
+}
+
+fn metric_direction(header: &str) -> Option<MetricDir> {
+    let low = header.to_lowercase();
+    let tokens: Vec<&str> = low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    // Skip clearly non-performance identifier/metadata columns.
+    if tokens.iter().any(|t| matches!(*t, "method" | "model" | "dataset" | "fold" | "epoch" | "epochs" | "year" | "size" | "samples" | "count" | "id" | "no" | "num")) {
+        return None;
+    }
+    if header.contains('↓')
+        || tokens.iter().any(|t| {
+            matches!(
+                *t,
+                "hd" | "hd95" | "asd" | "assd" | "msd" | "mae" | "mse" | "rmse" | "nrmse"
+                    | "loss" | "err" | "error" | "fpr" | "fnr" | "eer" | "wer" | "cer"
+                    | "fid" | "lpips" | "latency" | "runtime" | "time" | "ms" | "params" | "flops"
+            )
+        })
+    {
+        return Some(MetricDir::Lower);
+    }
+    if header.contains('↑')
+        || tokens.iter().any(|t| {
+            matches!(
+                *t,
+                "dice" | "dsc" | "iou" | "miou" | "ja" | "jaccard" | "acc" | "accuracy"
+                    | "auc" | "auroc" | "auprc" | "f1" | "precision" | "prec" | "recall"
+                    | "se" | "sp" | "sens" | "sensitivity" | "spec" | "specificity"
+                    | "psnr" | "ssim" | "map" | "ap" | "ndcg" | "r2" | "fps" | "score" | "kappa" | "mcc"
+            )
+        })
+    {
+        return Some(MetricDir::Higher);
+    }
+    None
+}
+
+fn parse_leading_metric_float(cell: &str) -> Option<f64> {
+    let s = cell
+        .trim()
+        .trim_start_matches('$')
+        .trim_start_matches("\\textbf{")
+        .trim();
+    if s.is_empty() || s == "-" || s == "--" || s.eq_ignore_ascii_case("n/a") {
+        return None;
+    }
+    let mut num = String::new();
+    for (idx, ch) in s.chars().enumerate() {
+        if ch.is_ascii_digit() || ch == '.' || (idx == 0 && matches!(ch, '+' | '-')) {
+            num.push(ch);
+        } else {
+            break;
+        }
+    }
+    if num.is_empty() || num == "-" || num == "+" || num == "." {
+        return None;
+    }
+    num.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Automatically highlight the best numeric value per directional metric column with `\textbf{...}`
+/// (LP-6). Requires >= 3 data rows and a recognizable metric direction in the header; never
+/// double-wraps cells already containing `\textbf`.
+pub fn bold_best_metric_cells(table: &mut TexTable) {
+    if table.rows.len() < 4 {
+        return; // header + at least 3 compared rows
+    }
+    let ncols = table.cols.len();
+    for col in 1..ncols {
+        let Some(header_cell) = table.rows[0].get(col) else { continue };
+        let Some(dir) = metric_direction(&header_cell.text) else { continue };
+        let mut parsed: Vec<(usize, f64)> = Vec::new();
+        let mut already_bold = false;
+        for (ri, row) in table.rows.iter().enumerate().skip(1) {
+            let Some(c) = row.get(col) else { continue };
+            if c.text.contains("\\textbf{") {
+                already_bold = true;
+                break;
+            }
+            if let Some(v) = parse_leading_metric_float(&c.text) {
+                parsed.push((ri, v));
+            }
+        }
+        if already_bold || parsed.len() < 3 {
+            continue;
+        }
+        let best_val = match dir {
+            MetricDir::Higher => parsed.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max),
+            MetricDir::Lower => parsed.iter().map(|(_, v)| *v).fold(f64::INFINITY, f64::min),
+        };
+        let mut best_rows: Vec<usize> = parsed
+            .iter()
+            .filter(|(_, v)| (*v - best_val).abs() < 1e-9)
+            .map(|(ri, _)| *ri)
+            .collect();
+        // Skip degenerate all-equal columns.
+        if best_rows.is_empty() || best_rows.len() == parsed.len() {
+            continue;
+        }
+        best_rows.truncate(2);
+        for ri in best_rows {
+            if let Some(cell) = table.rows[ri].get_mut(col) {
+                let t = cell.text.trim();
+                if !t.is_empty() && !t.contains("\\textbf{") {
+                    cell.text = format!("\\textbf{{{t}}}");
+                }
+            }
+        }
+    }
+}
+
 // ── layout: fit the table to the journal's page ────────
 
 pub const FONT_STEPS: &[&str] = &["normalsize", "small", "footnotesize", "scriptsize"];
@@ -1393,5 +1553,25 @@ Project & Energy & $\sigma_{calc}$ \\
         let t = parse(r"\begin{tabular}{ll}R\&D & {a & b}\\ x & $1\\2$\\\end{tabular}").unwrap();
         assert_eq!(t.rows[0][0].text, "R\\&D");
         assert_eq!(t.rows[0][1].text, "{a & b}");
+    }
+
+    #[test]
+    fn strips_dangling_numeric_refs_and_bolds_best_metric_cells() {
+        let mut grid = vec![
+            vec!["Method".into(), "Dice (%)".into(), "HD95 (mm)".into()],
+            vec!["U-Net [12]".into(), "88.0".into(), "9.4".into()],
+            vec!["UNet++ [1, 2]".into(), "93.2".into(), "6.1".into()],
+            vec!["Ours".into(), "96.0".into(), "4.2".into()],
+        ];
+        strip_dangling_numeric_refs(&mut grid);
+        assert_eq!(grid[1][0], "U-Net");
+        assert_eq!(grid[2][0], "UNet++");
+
+        let style = builtin_styles().into_iter().next().unwrap();
+        let mut t = from_grid(&grid, "Comparison", "tab:comp", &style);
+        bold_best_metric_cells(&mut t);
+        assert_eq!(t.rows[3][1].text, "\\textbf{96.0}", "highest Dice bolded");
+        assert_eq!(t.rows[3][2].text, "\\textbf{4.2}", "lowest HD95 bolded");
+        assert_eq!(t.rows[1][1].text, "88.0");
     }
 }

@@ -1173,10 +1173,13 @@ fn add_tables(dir: &Path, template: Option<&str>, specs: &[TableSpec]) -> Result
             packages.push("graphicx".into());
             format!("\\begin{{figure}}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{{figures/{}}}\n\\caption{{{caption}}}\n\\label{{{label}}}\n\\end{{figure}}", spec.file)
         } else {
-            let grid = pc_core::textable::parse_grid(&spec.data);
+            let mut grid = pc_core::textable::parse_grid(&spec.data);
             if grid.is_empty() {
                 return Err(format!("第 {} 個表格沒有資料", nt + 1));
             }
+            // LP-3: always strip raw unlinked numeric `[12]` citation brackets from table cells
+            // (real LaTeX citations use `\cite{...}`, never raw `[N]`; templates often ship sample `.bib` files).
+            pc_core::textable::strip_dangling_numeric_refs(&mut grid);
             let ncols = grid.iter().map(Vec::len).max().unwrap_or(0);
             let id = spec.style.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(default_style);
             let style = find_style(id).or_else(|| find_style("booktabs")).expect("booktabs style");
@@ -1209,7 +1212,9 @@ fn add_tables(dir: &Path, template: Option<&str>, specs: &[TableSpec]) -> Result
                 }
             };
             nt += 1;
-            let table = pc_core::textable::from_grid(&grid, &caption, &label, &style);
+            let mut table = pc_core::textable::from_grid(&grid, &caption, &label, &style);
+            // LP-6: auto-bold the best value per directional metric column.
+            pc_core::textable::bold_best_metric_cells(&mut table);
             packages.extend(style.packages.iter().cloned());
             packages.extend(pc_core::textable::needed_packages(&table));
             fit_wide_table(pc_core::textable::render(&table).trim_end().to_string(), ncols, &mut packages)
@@ -1228,14 +1233,34 @@ fn add_tables(dir: &Path, template: Option<&str>, specs: &[TableSpec]) -> Result
             }
         }
         if !replaced_standin {
-            let want = spec.section.trim();
-            let si = sections
-                .iter()
-                .position(|s| s.title.eq_ignore_ascii_case(want) || s.title.eq_ignore_ascii_case(&meta::tex_text(want)))
-                .or_else(|| sections.iter().position(|s| s.title.to_lowercase().contains("result")))
-                .unwrap_or(sections.len() - 1);
-            sections[si].paragraphs.push(block);
-            touched[si] = true;
+            // LP-6: place float right after the first paragraph that `\ref{<label>}`s it so
+            // table/figure numbering matches narrative citation order.
+            let label_ref = block
+                .split("\\label{")
+                .nth(1)
+                .and_then(|r| r.split('}').next())
+                .map(|l| format!("\\ref{{{l}}}"));
+            let mut inserted_by_ref = false;
+            if let Some(ref ref_needle) = label_ref {
+                for (si, sec) in sections.iter_mut().enumerate() {
+                    if let Some(pi) = sec.paragraphs.iter().position(|p| p.contains(ref_needle)) {
+                        sec.paragraphs.insert(pi + 1, block.clone());
+                        touched[si] = true;
+                        inserted_by_ref = true;
+                        break;
+                    }
+                }
+            }
+            if !inserted_by_ref {
+                let want = spec.section.trim();
+                let si = sections
+                    .iter()
+                    .position(|s| s.title.eq_ignore_ascii_case(want) || s.title.eq_ignore_ascii_case(&meta::tex_text(want)))
+                    .or_else(|| sections.iter().position(|s| s.title.to_lowercase().contains("result")))
+                    .unwrap_or(sections.len() - 1);
+                sections[si].paragraphs.push(block);
+                touched[si] = true;
+            }
         }
     }
     for (s, t) in sections.iter().zip(&touched) {

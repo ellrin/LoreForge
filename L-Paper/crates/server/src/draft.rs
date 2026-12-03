@@ -61,6 +61,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/compose", post(run_compose))
         .route("/api/papers/{name}/draft/insert", post(insert_drafts))
         .route("/api/papers/{name}/draft/audit", post(run_audit).put(put_audit))
+        .route("/api/papers/{name}/draft/audit/apply", post(audit_apply))
         .route("/api/papers/{name}/draft/audit/{id}/ask", post(audit_ask))
         .route("/api/papers/{name}/draft/phase", put(put_phase))
         .route("/api/papers/{name}/draft/restart", post(restart))
@@ -2499,6 +2500,45 @@ impl<T> BoundedBest<T> {
     }
 }
 
+/// LP-4: compact cross-section ledger of factual/numeric claims already stated in earlier sections
+/// so `compose_one` references them concisely instead of repeating full parameter/metric descriptions.
+pub(crate) fn stated_facts_ledger(other_drafts: &[String], current_section: &str) -> String {
+    if other_drafts.is_empty() || current_section.eq_ignore_ascii_case("Abstract") {
+        return String::new();
+    }
+    let mut facts: Vec<String> = Vec::new();
+    for para in other_drafts {
+        for raw_sent in para.split(". ") {
+            let s = raw_sent.trim().trim_end_matches('.');
+            if s.len() < 35 || s.len() > 260 {
+                continue;
+            }
+            if !s.chars().any(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if !facts.iter().any(|f| f == s) {
+                facts.push(s.to_string());
+                if facts.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        if facts.len() >= 8 {
+            break;
+        }
+    }
+    if facts.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\nAlready stated in other sections (do NOT repeat verbatim; cite briefly if needed):\n");
+    for f in facts {
+        out.push_str("- ");
+        out.push_str(&f);
+        out.push('\n');
+    }
+    out
+}
+
 /// One paragraph, `k` of `count` in its section, through the phrase bank with every check of the
 /// draft step (the notation registry, float `\ref` check, pending marks, record ids, banned words,
 /// punctuation and sentence length, the abstract's length) in a bounded convergence loop (max 3
@@ -2570,8 +2610,21 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         vec![]
     };
     let used_phrases: Vec<String> = refs.iter().map(|h| h.phrase.id.clone()).collect();
+    let ledger_guard = stated_facts_ledger(&env.other_drafts, section);
+    let methods_symbol_guard = if bank_section(section) == "Method" && !env.notation.entries.is_empty() {
+        let syms: Vec<String> = env
+            .notation
+            .entries
+            .iter()
+            .take(24)
+            .map(|e| format!("- {} ({})", e.latex.as_deref().unwrap_or(&e.id), e.meaning.as_deref().unwrap_or("")))
+            .collect();
+        format!("\nMethods symbol discipline (LP-5): Define every mathematical symbol used in equations or the workflow diagram on first appearance in prose. Registered notation:\n{}\n", syms.join("\n"))
+    } else {
+        String::new()
+    };
     let quality_guard = "\nDrafting discipline: Never emit editorial meta-commentary or placeholders like \"[Author to confirm...]\", \"to be filled\", \"are planned\", or \"misprint to be replaced\". In Results paragraphs, lead with the key finding and cite \\ref{tab:...}/\\ref{fig:...} rather than reciting every cell of a table verbatim. In Methods paragraphs, include core mathematical equations from the record with symbol definitions.\n";
-    let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line() + quality_guard;
+    let extra = dp::compose_extra(p, sess, section, &env.style, earlier, &env.mat.refs, &env.facts) + more + &env.venue_extra + &env.guard.rule.prompt_line() + quality_guard + &methods_symbol_guard + &ledger_guard;
     let mut feedback = extra.clone();
     let mut tracker: BoundedBest<(ds::DraftPara, Vec<String>, Vec<String>)> = BoundedBest::default();
     let mut err = String::new();
@@ -2851,6 +2904,267 @@ async fn put_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
     }
     tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
+}
+
+#[derive(Deserialize, Default)]
+struct AuditApplyBody {
+    /// Specific finding ids (`["f1", "f2"]`); empty = all unresolved fixable findings.
+    #[serde(default)]
+    ids: Vec<String>,
+    /// Maximum number of affected paragraphs to revise in one batch (default 12).
+    #[serde(default)]
+    max_paras: Option<usize>,
+    /// When true, immediately re-place revised sections into `sections/*.tex`.
+    #[serde(default)]
+    place: bool,
+}
+
+/// Select unresolved findings that can be fixed in prose without inventing external facts (LP-1).
+pub(crate) fn select_fixable_findings<'a>(audit: &'a [ds::Finding], ids: &[String]) -> Vec<&'a ds::Finding> {
+    let want_all = ids.is_empty();
+    let priority = |kind: &str| -> u8 {
+        match kind {
+            "contradiction" => 0,
+            "overclaim" => 1,
+            "missing-number" => 2,
+            "repeat" => 3,
+            "buried-origin" => 4,
+            "venue" => 5,
+            "generic" => 6,
+            _ => 7,
+        }
+    };
+    let mut picked: Vec<&ds::Finding> = audit
+        .iter()
+        .filter(|f| {
+            !f.resolved
+                && !f.para.trim().is_empty()
+                && (if want_all { true } else { ids.iter().any(|x| x == &f.id) })
+        })
+        .collect();
+    picked.sort_by_key(|f| (priority(&f.kind), f.id.clone()));
+    picked
+}
+
+/// Unwrap structured `{"text": "..."}` replies from `pc-draft-revise`, handling accidental
+/// double-wrapped JSON envelopes and stray literal `\n` escapes that would break LaTeX.
+pub(crate) fn unwrap_revised_text(reply: &str) -> Option<String> {
+    let trimmed = reply.trim();
+    let json_slice = trimmed
+        .find('{')
+        .and_then(|s| trimmed.rfind('}').map(|e| &trimmed[s..=e]))
+        .unwrap_or(trimmed);
+    let mut cur = serde_json::from_str::<serde_json::Value>(json_slice)
+        .ok()
+        .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(|s| s.trim().to_string()))?;
+    for _ in 0..3 {
+        let t = cur.trim();
+        if !(t.starts_with('{') && t.ends_with('}')) {
+            break;
+        }
+        let parsed = serde_json::from_str::<serde_json::Value>(t)
+            .or_else(|_| serde_json::from_str::<serde_json::Value>(&t.replace('\n', "\\n")));
+        match parsed.ok().and_then(|v| v.get("text").and_then(|x| x.as_str()).map(|s| s.trim().to_string())) {
+            Some(inner) if !inner.is_empty() => cur = inner,
+            _ => break,
+        }
+    }
+    // Guard against stray literal `\n` (not part of `\nu`, `\neq`, `\nabla`, `\noindent`, etc.).
+    let chars: Vec<char> = cur.chars().collect();
+    let mut clean = String::with_capacity(cur.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == 'n' {
+            let next_is_letter = chars.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic());
+            if !next_is_letter {
+                clean.push('\n');
+                i += 2;
+                continue;
+            }
+        }
+        clean.push(chars[i]);
+        i += 1;
+    }
+    let out = clean.trim().to_string();
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// LP-1: closed-loop audit-to-revision handler (`POST /api/papers/{name}/draft/audit/apply`).
+async fn audit_apply(
+    State(s): State<Shared>,
+    AxPath(name): AxPath<String>,
+    AxQuery(q): AxQuery<ChapterQuery>,
+    body: Option<Json<AuditApplyBody>>,
+) -> Resp {
+    use futures_util::stream::{self, StreamExt};
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let max_paras = b.max_paras.unwrap_or(12).clamp(1, 30);
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+
+    let (sess, grouped): (Session, Vec<(String, String, String, Vec<ds::Finding>)>) = {
+        let _g = LOCK.lock().await;
+        let sess = tri!(load(&c.draft_dir));
+        let picked = select_fixable_findings(&sess.audit, &b.ids);
+        if picked.is_empty() {
+            return Json(serde_json::json!({
+                "applied_paras": 0,
+                "resolved_findings": 0,
+                "remaining_unresolved": sess.audit.iter().filter(|f| !f.resolved).count(),
+                "diffs": [],
+            }))
+            .into_response();
+        }
+        let mut by_para: std::collections::BTreeMap<String, Vec<ds::Finding>> = std::collections::BTreeMap::new();
+        for f in picked {
+            by_para.entry(f.para.trim().to_string()).or_default().push(f.clone());
+        }
+        let mut tasks = Vec::new();
+        for (pid, findings) in by_para {
+            if tasks.len() >= max_paras {
+                break;
+            }
+            let current = sess
+                .skeleton
+                .as_ref()
+                .and_then(|k| {
+                    k.sections.iter().find_map(|sec| {
+                        sec.blocks
+                            .iter()
+                            .flat_map(|b| b.paras.iter())
+                            .find(|p| p.id == pid && !p.text.trim().is_empty())
+                            .map(|p| (sec.title.clone(), p.text.clone()))
+                    })
+                })
+                .or_else(|| {
+                    sess.drafts.iter().find_map(|d| {
+                        d.paras
+                            .iter()
+                            .find(|p| p.para == pid && !p.text.trim().is_empty())
+                            .map(|p| (d.section.clone(), p.text.clone()))
+                    })
+                });
+            if let Some((sec_title, text)) = current {
+                tasks.push((pid, sec_title, text, findings));
+            }
+        }
+        (sess, tasks)
+    };
+
+    if grouped.is_empty() {
+        return Json(serde_json::json!({
+            "applied_paras": 0,
+            "resolved_findings": 0,
+            "remaining_unresolved": sess.audit.iter().filter(|f| !f.resolved).count(),
+            "diffs": [],
+        }))
+        .into_response();
+    }
+
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "required": ["text"]
+    });
+    let facts_clip: String = serde_json::to_string(&sess.records)
+        .unwrap_or_default()
+        .chars()
+        .take(6000)
+        .collect();
+
+    let revised: Vec<(String, String, String, String, Vec<String>)> = stream::iter(grouped)
+        .map(|(pid, sec_title, before, findings)| {
+            let s = s.clone();
+            let schema = schema.clone();
+            let facts_clip = facts_clip.clone();
+            async move {
+                let mut issues_txt = String::new();
+                let mut fids = Vec::new();
+                for f in &findings {
+                    fids.push(f.id.clone());
+                    issues_txt.push_str(&format!("- [{}] {}", f.kind, f.why.trim()));
+                    if !f.quote.trim().is_empty() {
+                        issues_txt.push_str(&format!(" (quote: \"{}\")", f.quote.trim()));
+                    }
+                    issues_txt.push('\n');
+                }
+                let prompt = pc_core::compose::Prompt {
+                    system: "You revise ONE academic LaTeX paragraph to resolve specific peer-review audit findings. \
+Keep all valid experimental numbers, \\ref{...}, \\eqref{...}, \\cite{...}, and \\label{...} intact. \
+Tone down overclaims, resolve contradictions against the record, remove verbatim repetition, and NEVER invent new numbers or citations. \
+Never output editorial placeholders or meta-comments. \
+Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field (never nest another JSON object inside text)."
+                        .into(),
+                    user: format!(
+                        "Section: {sec_title}\nParagraph ID: {pid}\n\nCurrent LaTeX paragraph:\n{before}\n\nAudit findings to resolve:\n{issues_txt}\nRecord excerpt (ground truth):\n{facts_clip}\n\nRevise the paragraph now."
+                    ),
+                };
+                let reply = writing_complete(&s, "pc-draft-revise", None, &prompt, None, Some(schema)).await.ok()?;
+                let raw = unwrap_revised_text(&reply)?;
+                if raw.is_empty() || raw == before.trim() {
+                    return None;
+                }
+                let after = lore_notation::unicode::prose_to_latex(&raw);
+                Some((pid, sec_title, before, after, fids))
+            }
+        })
+        .buffer_unordered(4)
+        .filter_map(|x| async move { x })
+        .collect()
+        .await;
+
+    let _g = LOCK.lock().await;
+    let mut sess = tri!(load(&c.draft_dir));
+    let mut diffs = Vec::new();
+    let mut resolved_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for (pid, sec_title, before, after, fids) in &revised {
+        if let Some(k) = sess.skeleton.as_mut() {
+            if let Some(p) = k.para_mut(pid) {
+                p.text = after.clone();
+                p.settle_state();
+                k.rev += 1;
+            }
+        }
+        for d in &mut sess.drafts {
+            if let Some(p) = d.paras.iter_mut().find(|x| x.para == *pid) {
+                p.text = after.clone();
+            }
+        }
+        for id in fids {
+            resolved_ids.insert(id.clone());
+        }
+        diffs.push(serde_json::json!({
+            "para": pid,
+            "section": sec_title,
+            "before": before,
+            "after": after,
+            "findings": fids,
+        }));
+    }
+    let mut resolved_count = 0usize;
+    for f in &mut sess.audit {
+        if resolved_ids.contains(&f.id) && !f.resolved {
+            f.resolved = true;
+            resolved_count += 1;
+        }
+    }
+    tri!(save(&c.draft_dir, &sess));
+
+    if b.place && !revised.is_empty() {
+        let source = pc_core::draft::skeleton::project::reading(sess.clone());
+        let venue = topaper::venue_of(&c);
+        let profile = pc_core::draft::skeleton::plan::DocProfile::ResearchPaper;
+        let _ = topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &venue, &source, None, &profile);
+    }
+
+    let remaining = sess.audit.iter().filter(|f| !f.resolved).count();
+    Json(serde_json::json!({
+        "applied_paras": diffs.len(),
+        "resolved_findings": resolved_count,
+        "remaining_unresolved": remaining,
+        "diffs": diffs,
+    }))
+    .into_response()
 }
 
 /// Convert an audit finding into an anchored `audit` thread on the matching skeleton paragraph
@@ -3559,6 +3873,39 @@ mod tests {
     }
 
     #[test]
+    fn stated_facts_ledger_extracts_numeric_claims_and_skips_abstract() {
+        let other = vec![
+            "Our model achieved 94.2% Dice on the validation cohort with batch size 16. This is general prose without numbers.".to_string(),
+        ];
+        let led = stated_facts_ledger(&other, "Discussion");
+        assert!(led.contains("94.2% Dice"), "{led}");
+        assert!(!led.contains("general prose"));
+        assert!(stated_facts_ledger(&other, "Abstract").is_empty());
+    }
+
+    #[test]
+    fn select_fixable_findings_prioritizes_contradiction_and_overclaim() {
+        let f = |id: &str, kind: &str, para: &str, resolved: bool| ds::Finding {
+            id: id.into(),
+            kind: kind.into(),
+            para: para.into(),
+            quote: String::new(),
+            why: "issue".into(),
+            ask: String::new(),
+            resolved,
+        };
+        let audit = vec![
+            f("f1", "generic", "p1", false),
+            f("f2", "contradiction", "p2", false),
+            f("f3", "overclaim", "p3", true),
+            f("f4", "overclaim", "p4", false),
+        ];
+        let picked = select_fixable_findings(&audit, &[]);
+        let ids: Vec<&str> = picked.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, vec!["f2", "f4", "f1"]);
+    }
+
+    #[test]
     fn bounded_convergence_keeps_best_and_stops_on_non_decreasing() {
         // Case 1: attempt 1 has 2 violations, attempt 2 regresses to 3 -> stops early and keeps attempt 1.
         let mut b = BoundedBest::default();
@@ -3592,6 +3939,7 @@ mod tests {
                 blocks: vec![Block {
                     id: "b1".into(),
                     title: "Main".into(),
+                    heading: None,
                     purpose: "Report Table 1".into(),
                     of: None,
                     paras: vec![Para { id: "p1".into(), say: "A beats B".into(), text: "A reached 0.91.".into(), ..Default::default() }],
@@ -3618,5 +3966,26 @@ mod tests {
         // Calling again with the same finding is idempotent.
         let tid2 = audit_finding_to_skeleton_thread(&mut sess, &finding).unwrap();
         assert_eq!(tid2, tid);
+    }
+
+    #[test]
+    fn unwrap_revised_text_handles_plain_double_json_and_stray_backslash_n() {
+        assert_eq!(
+            unwrap_revised_text(r#"{"text": "Plain LaTeX with 15\\% and $\\neq 0$."}"#).as_deref(),
+            Some(r#"Plain LaTeX with 15\% and $\neq 0$."#)
+        );
+        // Double-wrapped JSON envelope (observed when model nests {"text": "..."} inside schema text field).
+        let nested = serde_json::json!({
+            "text": r#"{"text": "Contributions:\n\\begin{itemize}\n\\item One (15\\%).\n\\end{itemize}"}"#
+        })
+        .to_string();
+        let got = unwrap_revised_text(&nested).expect("unwrapped");
+        assert!(!got.starts_with('{'), "must strip nested JSON wrapper: {got}");
+        assert!(got.contains("Contributions:\n") && got.contains(r"\begin{itemize}") && got.contains(r"15\%"));
+        // Preserves valid LaTeX commands starting with \n (\neq, \nabla, \nu).
+        let math = r#"{"text": "Given $\\nu \\neq 0$ and $\\nabla f$, see below:\\n\\begin{itemize}"}"#;
+        let got_math = unwrap_revised_text(math).expect("math preserved");
+        assert!(got_math.contains(r"\nu") && got_math.contains(r"\neq") && got_math.contains(r"\nabla"));
+        assert!(got_math.contains("below:\n\\begin{itemize}"));
     }
 }

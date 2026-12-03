@@ -48,7 +48,7 @@ pub fn schema() -> Value {
         ("answers", strings()),
         ("keywords", strings()),
     ]);
-    let block = json_object(&[("key", json_string()), ("title", json_string()), ("purpose", json_string()), ("of", json_string()), ("paras", json_array(para))]);
+    let block = json_object(&[("key", json_string()), ("title", json_string()), ("heading", json_string()), ("purpose", json_string()), ("of", json_string()), ("paras", json_array(para))]);
     let section = json_object(&[("title", json_string()), ("role", json_string()), ("blocks", json_array(block))]);
     let q = json_object(&[("para", json_string()), ("kind", json_string()), ("question", json_string()), ("options", strings())]);
     json_object(&[("sections", json_array(section)), ("questions", json_array(q))])
@@ -177,7 +177,7 @@ one) and Conclusion. Return the sections in PAPER order (Introduction first).\n\
 Rules:\n\
 1. Section `role`: introduction, related, methods, results, discussion, conclusion or other. `title` = the section title \
 in English (the journal's wording when given).\n\
-2. Block: `key` (b1, b2 … yours), `title` and `purpose` for the author (what the reader knows after it), `of` = the key of \
+2. Block: `key` (b1, b2 … yours), `title` and `purpose` for the author (what the reader knows after it), `heading` = a concise English \\subsection heading (2–6 words, e.g. \"Network Architecture\", \"Ablation Study\", \"Limitations\") when a section has multiple blocks (\"\" for Introduction, Conclusion, or single-block sections; must be English, never identical to the section title), `of` = the key of \
 the block or paragraph it expands (a Discussion block that explains a Results block), else \"\".\n\
 3. Paragraph: `key` (x1, x2 … yours, unique), `kind` = one of the author's paragraph types from the style notes when one \
 fits, else \"\"; `say` = what it says in one line; `points` = what the record ALREADY supports for it, short lines, numbers \
@@ -236,6 +236,8 @@ struct RawBlock {
     key: String,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    heading: String,
     #[serde(default)]
     purpose: String,
     #[serde(default)]
@@ -384,7 +386,12 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
         let role = if ROLES.contains(&rs.role.trim()) { rs.role.trim().to_string() } else { role_of(&rs.title) };
         let mut sec = Section { id: String::new(), title: rs.title.trim().to_string(), role, blocks: vec![] };
         for rb in rs.blocks {
-            let mut b = Block { id: String::new(), title: rb.title.trim().to_string(), purpose: rb.purpose.trim().to_string(), of: None, paras: vec![] };
+            let heading = {
+                let h = rb.heading.trim();
+                // Keep concise English headings only (never leak author-language titles into LaTeX).
+                (!h.is_empty() && h.is_ascii() && h.len() <= 80 && !h.eq_ignore_ascii_case(&sec.title)).then(|| h.to_string())
+            };
+            let mut b = Block { id: String::new(), title: rb.title.trim().to_string(), heading, purpose: rb.purpose.trim().to_string(), of: None, paras: vec![] };
             for rp in rb.paras {
                 if rp.say.trim().is_empty() {
                     continue;

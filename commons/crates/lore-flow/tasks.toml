@@ -3,6 +3,7 @@
 # A description alone needs no vision; with a picture attached the vision task is used.
 
 [task.sc-flow-graph]
+purpose = "plan"
 label = "分析流程圖資料流"
 class = "create"
 agy = true

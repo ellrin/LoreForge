@@ -126,6 +126,10 @@ pub struct Block {
     pub id: String,
     #[serde(default)]
     pub title: String,
+    /// Optional concise English subsection heading emitted as `\subsection{...}` when a section
+    /// has >= 2 blocks (LP-2). Kept separate from `title` (which is for the author in zh-TW).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
     #[serde(default)]
     pub purpose: String,
     /// The block or paragraph it expands.

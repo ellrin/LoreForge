@@ -708,6 +708,7 @@ mod tests {
             blocks: vec![Block {
                 id: "b1".into(),
                 title: "動機".into(),
+                heading: None,
                 purpose: "Set up problem".into(),
                 of: None,
                 paras: vec![Para {

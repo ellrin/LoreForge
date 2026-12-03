@@ -958,6 +958,10 @@ async fn get_style(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
 struct PlaceBody {
     #[serde(default)]
     section: Option<String>,
+    /// LP-7: when true, wait synchronously for auto-Abstract generation before responding
+    /// (headless CLI/eval); defaults to false so UI clicks finish in <1s while Abstract drafts in background.
+    #[serde(default)]
+    sync_abstract: bool,
 }
 
 /// 放進論文 from the skeleton: one section (the paper's section of its role) or every one with
@@ -992,11 +996,16 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     if !source.drafts.iter().any(|d| only.as_deref().is_none_or(|o| o == d.section) && d.paras.iter().any(|p| !p.text.trim().is_empty())) {
         return bad("沒有可以放進論文的文字");
     }
-    // When placing the whole paper via skeleton and no Abstract draft exists yet, automatically
-    // draft the Abstract from the completed sections + claims + key_value so `\abstract{}` is never left empty.
+    // LP-7: When placing the whole paper via skeleton and no Abstract draft exists yet:
+    // - `sync_abstract: true` (batch/CLI): wait synchronously so `main.tex` immediately contains Abstract.
+    // - `sync_abstract: false` (default UI): place sections immediately (<1s) and spawn a background
+    //   job that drafts Abstract (with 1 retry) and writes `\abstract{...}` into `main.tex` atomically.
     let venue = topaper::venue_of(&c);
-    if only.is_none() && !source.drafts.iter().any(|d| d.section == "Abstract" && d.paras.iter().any(|p| !p.text.trim().is_empty())) {
-        if has_writing_engine(&s, None).await && s.loaded.read().await.profile.is_some() {
+    let need_auto_abstract = only.is_none()
+        && !source.drafts.iter().any(|d| d.section == "Abstract" && d.paras.iter().any(|p| !p.text.trim().is_empty()));
+    let mut spawn_bg_abstract = false;
+    if need_auto_abstract && has_writing_engine(&s, None).await && s.loaded.read().await.profile.is_some() {
+        if b.sync_abstract {
             let abs_para = topaper::abstract_para(&source, &c.key_value);
             let abs_rules = topaper::abstract_rules(&venue);
             let env = super::compose_env(&s, &c, &source, "Abstract", None).await;
@@ -1015,6 +1024,8 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
                     });
                 }
             }
+        } else {
+            spawn_bg_abstract = true;
         }
     }
     let _g = LOCK.lock().await;
@@ -1022,6 +1033,47 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     if placed.sections.is_empty() {
         return bad("沒有放進任何章節");
     }
+    drop(_g);
+    if spawn_bg_abstract {
+        let s_bg = s.clone();
+        let dir_bg = c.dir.clone();
+        let draft_dir_bg = c.draft_dir.clone();
+        let ws_bg = c.ws.clone();
+        let kv_bg = c.key_value.clone();
+        let scope_bg = c.scope.clone();
+        let source_bg = source.clone();
+        tokio::spawn(async move {
+            let c_bg = Ctx { dir: dir_bg, draft_dir: draft_dir_bg, scope: scope_bg, ws: ws_bg, key_value: kv_bg };
+            let venue_bg = topaper::venue_of(&c_bg);
+            let abs_para = topaper::abstract_para(&source_bg, &c_bg.key_value);
+            let abs_rules = topaper::abstract_rules(&venue_bg);
+            let env = super::compose_env(&s_bg, &c_bg, &source_bg, "Abstract", None).await;
+            let mut abs_res = super::compose_one(&s_bg, &c_bg, &source_bg, &env, &abs_para, 0, 1, &[], &abs_rules).await;
+            if abs_res.is_err() {
+                abs_res = super::compose_one(&s_bg, &c_bg, &source_bg, &env, &abs_para, 0, 1, &[], &abs_rules).await;
+            }
+            if let Ok((abs_draft, new_syms)) = abs_res
+                && !abs_draft.text.trim().is_empty()
+            {
+                let _g = LOCK.lock().await;
+                if let Ok(mut live_sess) = load(&c_bg.draft_dir) {
+                    live_sess.drafts.retain(|d| d.section != "Abstract");
+                    live_sess.drafts.insert(0, ds::DraftSection {
+                        section: "Abstract".into(),
+                        paras: vec![abs_draft],
+                        new_symbols: new_syms,
+                        engine: String::new(),
+                        placed: true,
+                    });
+                    let _ = save(&c_bg.draft_dir, &live_sess);
+                    let src_now = sk::project::reading(live_sess);
+                    let prof = skp::DocProfile::ResearchPaper;
+                    let _ = topaper::place_with_profile(&c_bg.dir, &c_bg.draft_dir, Some(&c_bg.ws), &venue_bg, &src_now, Some("Abstract"), &prof);
+                }
+            }
+        });
+    }
+    let _g = LOCK.lock().await;
     // Remove untouched empty scaffold sections (e.g. an empty `02-related-work.tex`) when placing the full paper.
     if only.is_none() {
         let secs = pc_core::open::sections(&c.dir);

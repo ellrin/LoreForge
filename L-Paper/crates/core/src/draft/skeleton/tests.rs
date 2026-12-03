@@ -27,10 +27,10 @@ fn small() -> Skeleton {
     let mut sk = Skeleton {
         sections: vec![
             Section { id: "s1".into(), title: "Results".into(), role: "results".into(), blocks: vec![
-                Block { id: "b1".into(), title: "A vs B".into(), purpose: "A wins".into(), of: None, paras: vec![para("p1", "A 對 B"), para("p2", "B 對 C")] },
-                Block { id: "b2".into(), title: "外部".into(), purpose: "".into(), of: None, paras: vec![para("p3", "外部結果")] },
+                Block { id: "b1".into(), title: "A vs B".into(), heading: None, purpose: "A wins".into(), of: None, paras: vec![para("p1", "A 對 B"), para("p2", "B 對 C")] },
+                Block { id: "b2".into(), title: "外部".into(), heading: None, purpose: "".into(), of: None, paras: vec![para("p3", "外部結果")] },
             ] },
-            Section { id: "s2".into(), title: "Discussion".into(), role: "discussion".into(), blocks: vec![Block { id: "b3".into(), title: "為什麼".into(), purpose: "".into(), of: Some("b2".into()), paras: vec![para("p4", "解釋"), para("p5", "限制")] }] },
+            Section { id: "s2".into(), title: "Discussion".into(), role: "discussion".into(), blocks: vec![Block { id: "b3".into(), title: "為什麼".into(), heading: None, purpose: "".into(), of: Some("b2".into()), paras: vec![para("p4", "解釋"), para("p5", "限制")] }] },
         ],
         ..Default::default()
     };

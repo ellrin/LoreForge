@@ -343,26 +343,57 @@ async fn outline_by_section(e: &dyn Engines, c: &Cand, b: usize, key_value: &str
     Ok(dp::merge_outline_parts(parts))
 }
 
-/// Step 8. A small model reads the draft a section at a time; findings are
-/// numbered across sections.
+/// Step 8. Reads the draft in parallel across sections (`buffer_unordered(5)`) whenever there are
+/// multiple sections (or a context budget), numbering findings deterministically in section order (LP-8).
 pub async fn audit(e: &dyn Engines, key_value: &str, sess: &Session, lens: &Lens, style: &str, material: &str) -> Result<(Vec<Finding>, EngineUsed), String> {
     let task = "pc-draft-audit";
     let schema = dp::audit_schema();
     first_working!(e, task, None, |c| match c.budget {
-        None => ask(e, task, &c, &dp::audit_prompt(key_value, sess, lens, style, material), &schema, dp::parse_audit).await,
-        Some(b) => audit_by_section(e, &c, b, key_value, sess, lens, style, material).await,
+        None if sess.drafts.len() < 3 => ask(e, task, &c, &dp::audit_prompt(key_value, sess, lens, style, material), &schema, dp::parse_audit).await,
+        None => audit_by_section_parallel(e, &c, None, key_value, sess, lens, style, material).await,
+        Some(b) => audit_by_section_parallel(e, &c, Some(b), key_value, sess, lens, style, material).await,
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn audit_by_section(e: &dyn Engines, c: &Cand, b: usize, key_value: &str, sess: &Session, lens: &Lens, style: &str, material: &str) -> Result<Vec<Finding>, Fail> {
+async fn audit_by_section_parallel(
+    e: &dyn Engines,
+    c: &Cand,
+    budget: Option<usize>,
+    key_value: &str,
+    sess: &Session,
+    lens: &Lens,
+    style: &str,
+    material: &str,
+) -> Result<Vec<Finding>, Fail> {
+    use futures_util::stream::{self, StreamExt};
     let task = "pc-draft-audit";
     let schema = dp::audit_schema();
-    let (st, m) = small_parts(b, style, material);
+    let (st, m) = match budget {
+        Some(b) => small_parts(b, style, material),
+        None => (style.to_string(), material.to_string()),
+    };
+    let sections: Vec<(usize, String)> = sess
+        .drafts
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (i, d.section.clone()))
+        .collect();
+    let results: Vec<(usize, Result<Vec<Finding>, Fail>)> = stream::iter(sections)
+        .map(|(idx, sec_name)| {
+            let prompt = dp::audit_prompt_for(key_value, sess, lens, &st, &m, Some(&[sec_name.as_str()]));
+            let schema = schema.clone();
+            async move { (idx, ask(e, task, c, &prompt, &schema, dp::parse_audit).await) }
+        })
+        .buffer_unordered(5)
+        .collect()
+        .await;
+
+    let mut ordered = results;
+    ordered.sort_by_key(|(idx, _)| *idx);
     let mut all: Vec<Finding> = vec![];
-    for d in &sess.drafts {
-        let only = [d.section.as_str()];
-        all.extend(ask(e, task, c, &dp::audit_prompt_for(key_value, sess, lens, &st, &m, Some(&only)), &schema, dp::parse_audit).await?);
+    for (_, res) in ordered {
+        all.extend(res?);
     }
     for (i, f) in all.iter_mut().enumerate() {
         f.id = format!("f{}", i + 1);

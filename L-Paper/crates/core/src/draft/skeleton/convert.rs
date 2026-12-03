@@ -120,7 +120,7 @@ pub fn from_session(sess: &Session, turns: &[Turn]) -> Option<Skeleton> {
                     Some(g) => (g.title.clone(), g.purpose.clone()),
                     None => (o.subsection.clone().unwrap_or_default(), String::new()),
                 };
-                sk.sections[si].blocks.push(Block { id: id.clone(), title, purpose, of: None, paras: vec![] });
+                sk.sections[si].blocks.push(Block { id: id.clone(), title, heading: None, purpose, of: None, paras: vec![] });
                 current = Some((id, gid.clone()));
             }
             let pid = if p.id.strip_prefix('p').is_some_and(|n| n.parse::<u64>().is_ok()) && !seen.contains(&p.id) { p.id.clone() } else { String::new() };

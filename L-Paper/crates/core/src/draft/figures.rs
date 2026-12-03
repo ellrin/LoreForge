@@ -336,7 +336,8 @@ pub fn placeholder(it: &PlannedFloat) -> String {
     let env = if it.kind == "table" { "table" } else { "figure" };
     let ascii = |t: &str| t.is_ascii() && !t.trim().is_empty();
     let from_label = it.label.split_once(':').map(|(_, n)| n).unwrap_or(&it.label).replace('-', " ");
-    let caption = crate::meta::tex_text(if ascii(&it.caption) { it.caption.trim() } else { from_label.trim() });
+    let raw_cap = if ascii(&it.caption) { it.caption.trim() } else { from_label.trim() };
+    let caption = lore_notation::unicode::prose_to_latex(raw_cap);
     let boxed = format!("\\fbox{{\\parbox{{0.9\\linewidth}}{{\\centering\\vspace{{2em}}Planned {env} {}\\vspace{{2em}}}}}}", it.id);
     let cap = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
     // a table's caption above it, a figure's below

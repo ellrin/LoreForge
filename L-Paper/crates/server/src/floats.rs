@@ -56,7 +56,8 @@ pub fn new_label(paper: &Path, prefix: &str, caption: &str, also: &[String]) -> 
 /// The figure environment for `path` (in `figures/`) and its label; graphicx loaded.
 pub fn figure_block(ws: Option<&Path>, paper: &Path, path: &str, caption: &str, words: &str, also: &[String]) -> Result<(String, String, Vec<String>), String> {
     let label = new_label(paper, "fig", if words.trim().is_empty() { caption } else { words }, also);
-    let block = lore_plot::figure::figure_block(path, caption, &label, caption_above(ws, paper, "figure"));
+    let safe_caption = lore_notation::unicode::prose_to_latex(caption);
+    let block = lore_plot::figure::figure_block(path, &safe_caption, &label, caption_above(ws, paper, "figure"));
     let added = paper::ensure_packages(paper, &["graphicx".to_string()])?;
     Ok((label, block, added))
 }
@@ -117,7 +118,8 @@ pub(crate) async fn replace_stand_in_route(State(s): State<Shared>, AxPath(name)
     let Some(si) = pc_core::draft::figures::stand_ins(&dir).into_iter().find(|x| x.label == b.label && x.kind == "figure") else { return bad("論文裡沒有這個預留的圖") };
     let ws = s.loaded.read().await.workspace.clone();
     let caption = if b.caption.trim().is_empty() { si.caption.clone() } else { b.caption.trim().to_string() };
-    let block = lore_plot::figure::figure_block(&b.path, &caption, &si.label, caption_above(ws.as_deref(), &dir, "figure"));
+    let safe_caption = lore_notation::unicode::prose_to_latex(&caption);
+    let block = lore_plot::figure::figure_block(&b.path, &safe_caption, &si.label, caption_above(ws.as_deref(), &dir, "figure"));
     let added = match paper::ensure_packages(&dir, &["graphicx".to_string()]) { Ok(a) => a, Err(e) => return bad(&e) };
     match pc_core::draft::figures::replace_stand_in(&dir, &si.label, &block) {
         Ok(file) => Json(serde_json::json!({ "label": si.label, "file": file, "added": added })).into_response(),
@@ -152,6 +154,8 @@ mod tests {
         let (tl, tb, _) = table_block(None, &d, &[vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]], "Two numbers", &["tab:two-numbers".into()]).unwrap();
         assert_eq!(tl, "tab:two-numbers-2");
         assert!(tb.contains("\\begin{table}") && tb.contains("\\label{tab:two-numbers-2}"), "{tb}");
+        let (_, fb_esc, _) = figure_block(None, &d, "figures/x.png", "(a) EAGC_UNet++ and DropRes_GCN ($T \\in [0, 0.45]$)", "arch", &[]).unwrap();
+        assert!(fb_esc.contains("EAGC\\_UNet++") && fb_esc.contains("DropRes\\_GCN") && fb_esc.contains("$T \\in [0, 0.45]$"), "{fb_esc}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

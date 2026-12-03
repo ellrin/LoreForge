@@ -20,6 +20,7 @@
 # in 設定 → 模型 → 各步驟; the tasks that look at pictures or search the web do not have it.
 
 [task.pc-compose-paragraph]
+purpose = "write"
 agy = true
 label = "撰寫段落"
 class = "create"
@@ -125,7 +126,7 @@ offline = true
 # fits prompts to its context, reads long material in pieces, repairs replies).
 
 [task.pc-draft-record]
-purpose = "plan"
+purpose = "write"
 agy = true
 label = "整理實驗記錄"
 class = "create"
@@ -157,6 +158,7 @@ fallback = "local:current"
 max_tokens = 16000
 
 [task.pc-draft-turn]
+purpose = "tidy"
 agy = true
 label = "草稿問答"
 class = "ask"
@@ -211,6 +213,7 @@ max_tokens = 8000
 # 補肉: one answer → the paragraph's points, in the background. `create` keeps Claude first
 # (`ask` would put the local model first).
 [task.pc-draft-fill]
+purpose = "tidy"
 agy = true
 label = "要點回填"
 class = "create"
@@ -246,7 +249,7 @@ fallback = "local:current"
 max_tokens = 16000
 
 [task.pc-draft-audit]
-purpose = "plan"
+purpose = "write"
 agy = true
 label = "審稿檢查"
 class = "create"
@@ -256,7 +259,7 @@ fallback = "local:current"
 max_tokens = 16000
 
 [task.pc-draft-revise]
-purpose = "plan"
+purpose = "write"
 agy = true
 label = "修訂方案"
 class = "create"

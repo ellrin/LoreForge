@@ -1,6 +1,8 @@
 {
   "note": "L-Paper's own one-line descriptions of the shared catalog's local models (lore-llm catalog.json is written for every app). Applied by models::catalog() unless the user keeps a models/catalog.json override. Speeds are generation tokens per second on the catalog's reference Mac.",
   "summaries": {
+    "granite-vision-5.0-4b-q8": "文件特化視覺：圖表轉 CSV／摘要、複雜表格、表單 JSON 抽取（非論文寫作模型）",
+    "granite-vision-5.0-4b-q4": "文件特化視覺（省記憶體版）：圖表、複雜表格、表單 JSON 抽取",
     "qwen3.5-4b-q8": "最快（約 31 tokens/秒）；適合改寫單句、快速檢查，長段落品質較弱",
     "gemma-4-e4b-q8": "很快（約 28 tokens/秒）；適合改寫與檢查",
     "gemma-4-12b-q4": "省記憶體版（約 18 tokens/秒），16 GB 的電腦用這個",
