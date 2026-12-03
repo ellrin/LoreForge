@@ -51,3 +51,14 @@ needs = { json = true, context = 16000 }
 default = "local:current"
 offline = true
 max_tokens = 8000
+
+# Background Downloads/Desktop image & scan KVP extraction (IDs, receipts, screenshots, photos).
+# Strictly local-only: runs Granite Vision 5.0 4B GGUF first, falls back to the shared local model.
+[task.shelf-vision-kvp]
+label = "背景圖片與證件辨識（本機）"
+class = "tidy"
+needs = { vision = true, json = true }
+default = "local:granite-vision-5.0-4b-q8"
+fallback = "local:current"
+offline = true
+max_tokens = 1024

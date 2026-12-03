@@ -268,6 +268,7 @@ async fn source(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
         if typeset.is_none() {
             m.warnings.push("沒有 Chrome，方程式的比對沒有排版後的圖可以對照（模型直接讀 LaTeX 比對）".to_string());
         }
+        let pdf_path = lazy_ctx.as_ref().map(|(_, p)| p.clone());
         let renders = Arc::new(Mutex::new(renders));
         let (sha_lazy, cache_lazy) = (sha.clone(), cache.clone());
         let page_png: Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync> = Arc::new(move |n: u32, dpi: u32| {
@@ -280,7 +281,7 @@ async fn source(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
             Some(b)
         });
         let table_grid = |n: u32, b: [f64; 4]| text.iter().find(|t| t.number == n).and_then(|t| lore_docsrc::pdf::table::grid_in(t, b));
-        let inp = super::extract::Input { pages, page_png, table_grid: &table_grid, typeset, cache: cache.join(&sha).join("verify"), hints, candidates: m.lr_symbols.as_ref().map(super::source::lr_symbol_candidates).unwrap_or_default(), skip_pages };
+        let inp = super::extract::Input { pages, page_png, table_grid: &table_grid, typeset, cache: cache.join(&sha).join("verify"), hints, candidates: m.lr_symbols.as_ref().map(super::source::lr_symbol_candidates).unwrap_or_default(), skip_pages, pdf_path };
         cx.counts(json!({ "pages": pages, "looking": true }));
         let rep = super::extract::verify(super::llm(s), &mut m, &inp).await;
         calls = (rep.calls, rep.cached);

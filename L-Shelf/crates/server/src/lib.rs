@@ -36,6 +36,7 @@ pub mod filing;
 pub mod filing_ai;
 pub mod filing_api;
 pub mod fulltext;
+pub mod inbox;
 pub mod index;
 pub mod kbtags;
 pub mod llm;
@@ -43,6 +44,7 @@ pub mod openwith;
 pub mod search;
 pub mod thumbs;
 pub mod timeline;
+pub mod watcher;
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -133,6 +135,8 @@ pub struct AppState {
     ft: Mutex<Option<(Option<PathBuf>, Arc<fulltext::FullIndex>)>>,
     /// What another app asked the page to do (`POST /api/act`): a counter and the last request.
     acts: tokio::sync::watch::Sender<(u64, Value)>,
+    /// Event-driven background watcher & on-demand Granite local workers (Issue #4).
+    pub watcher: Arc<watcher::WatcherController>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -140,6 +144,7 @@ pub type Shared = Arc<AppState>;
 impl AppState {
     /// `cache` = the shelf cache folder (`<cache>/LoreForge/shelf`).
     pub fn new(home: lore_home::Home, web: PathBuf, catalog: PathBuf, cache: PathBuf, runner: Arc<dyn Runner>) -> Shared {
+        let watcher = watcher::WatcherController::new(&catalog);
         Arc::new(AppState {
             home,
             web,
@@ -152,6 +157,7 @@ impl AppState {
             cache: Mutex::new(None),
             ft: Mutex::new(None),
             acts: tokio::sync::watch::channel((0, Value::Null)).0,
+            watcher,
         })
     }
 
@@ -235,7 +241,11 @@ pub fn router(shared: Shared) -> Router {
         kit = kit.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *body) }));
     }
     // L-Echo follows the app in front (lore_shell::focus)
-    api.merge(filing_api::router(shared.clone())).merge(kit).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf"))).fallback_service(web)
+    api.merge(filing_api::router(shared.clone()))
+        .merge(watcher::router(shared.clone()))
+        .merge(kit)
+        .merge(lore_shell::focus::router(lore_shell::focus::Focus::new("ls", "L-Shelf")))
+        .fallback_service(web)
 }
 
 /// Bind 127.0.0.1 (`port`, else any free port) and register in ports.json as `ls`.
@@ -246,6 +256,7 @@ pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(std::net::Socke
     };
     let addr = listener.local_addr()?;
     lore_home::ports::register(PORT_NAME, addr.port());
+    watcher::spawn_background_watcher(shared.clone());
     let app = router(shared);
     Ok((addr, async move { axum::serve(listener, app).await }))
 }
@@ -383,19 +394,67 @@ struct SearchQ {
     limit: Option<usize>,
     /// The query is a spoken sentence (L-Echo): [`search::loose`].
     loose: Option<String>,
+    /// Also include Granite Embedding 748M Vision R2 visual RAG page matches.
+    visual: Option<String>,
 }
 
 /// Guided search (`search.rs`): `{ total, items: [{ item, via, snippet }], facets }`.
 async fn search_h(State(s): State<Shared>, Query(q): Query<SearchQ>) -> Json<Value> {
     let idx = s.index();
     let f = Filter::parse(q.cat.as_deref());
+    let query_text = q.q.as_deref().unwrap_or_default().trim();
+    let want_visual = q.visual.is_some() || q.loose.is_some();
+
+    let visual_hits = if want_visual && !query_text.is_empty() {
+        let vpath = s.catalog.join("visual_index.sqlite");
+        if vpath.is_file()
+            && let Some(embed) = s.watcher.embed_service(&s.home)
+            && let Ok(vidx) = lore_granite::embed::VisualIndex::open(&vpath)
+        {
+            embed.search_with_rerank(&vidx, query_text, q.limit.unwrap_or(5).min(12), 8).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     if q.loose.is_some() {
-        let found = search::loose(&idx, q.q.as_deref().unwrap_or_default(), &f, q.limit.unwrap_or(5));
-        let items: Vec<Value> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "score": (x.score * 10.0).round() / 10.0, "at": x.at })).collect();
+        let found = search::loose(&idx, query_text, &f, q.limit.unwrap_or(5));
+        let mut seen: std::collections::HashSet<String> = found.iter().map(|x| x.item.id.clone()).collect();
+        let mut items: Vec<Value> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "score": (x.score * 10.0).round() / 10.0, "at": x.at })).collect();
+        for vh in visual_hits {
+            if seen.insert(vh.file_id.clone())
+                && let Some(e) = idx.get(&vh.file_id)
+                && f.accepts(&e.item.categories)
+            {
+                items.push(json!({
+                    "item": e.item,
+                    "via": ["visual"],
+                    "score": ((vh.score as f64) * 10.0).round() / 10.0,
+                    "at": format!("第 {} 頁", vh.page),
+                }));
+            }
+        }
         return Json(json!({ "total": items.len(), "items": items, "facets": [] }));
     }
-    let (found, total, facets) = search::search(&idx, q.q.as_deref().unwrap_or_default(), &f, q.limit.unwrap_or(30));
-    let items: Vec<Value> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "snippet": x.snippet, "at": x.at })).collect();
+    let (found, mut total, facets) = search::search(&idx, query_text, &f, q.limit.unwrap_or(30));
+    let mut seen: std::collections::HashSet<String> = found.iter().map(|x| x.item.id.clone()).collect();
+    let mut items: Vec<Value> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "snippet": x.snippet, "at": x.at })).collect();
+    for vh in visual_hits {
+        if seen.insert(vh.file_id.clone())
+            && let Some(e) = idx.get(&vh.file_id)
+            && f.accepts(&e.item.categories)
+        {
+            total += 1;
+            items.push(json!({
+                "item": e.item,
+                "via": ["visual"],
+                "snippet": Value::Null,
+                "at": format!("第 {} 頁", vh.page),
+            }));
+        }
+    }
     Json(json!({ "total": total, "items": items, "facets": facets }))
 }
 

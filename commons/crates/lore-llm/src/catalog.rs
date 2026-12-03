@@ -97,6 +97,9 @@ pub struct Model {
     /// Reads images (has a vision projector).
     #[serde(default)]
     pub vision: bool,
+    /// Specialized document/vision extractor: selectable by id, never auto-recommended as general chat brain.
+    #[serde(default)]
+    pub specialized: bool,
     /// Refusals removed (abliterated): tagged, never recommended.
     #[serde(default)]
     pub uncensored: bool,
@@ -229,7 +232,7 @@ pub struct Machine {
 /// Abliterated models are never recommended.
 pub fn recommend(cat: &Catalog, m: &Machine) -> Option<String> {
     let pool = m.memory_gb.max(m.gpu_memory_gb.unwrap_or(0.0));
-    let fits: Vec<&Model> = cat.brains(false).filter(|x| pool + 0.5 >= x.min_memory_gb).collect();
+    let fits: Vec<&Model> = cat.brains(false).filter(|x| !x.specialized && pool + 0.5 >= x.min_memory_gb).collect();
     fits.iter()
         .find(|x| x.id == cat.defaults.brain)
         .or_else(|| fits.iter().max_by(|a, b| a.min_memory_gb.total_cmp(&b.min_memory_gb).then(a.approx_gb.total_cmp(&b.approx_gb))))
@@ -309,5 +312,8 @@ mod tests {
         assert_eq!(c.resolve_local("gemma-4-12b", |m| m.id.ends_with("q8")).unwrap().id, "gemma-4-12b-q8");
         assert!(c.resolve_local("gemma-4-12b-a", |_| true).is_none(), "abliterated only by exact id");
         assert!(c.resolve_local("apple-speech", |_| true).is_none(), "not a brain");
+        let gv = c.resolve_local("granite-vision-5.0-4b", |_| false).expect("granite vision in catalog");
+        assert_eq!(gv.id, "granite-vision-5.0-4b-q8");
+        assert!(gv.vision && gv.specialized);
     }
 }

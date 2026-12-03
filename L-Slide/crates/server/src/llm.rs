@@ -64,6 +64,14 @@ pub fn app_tasks() -> TaskTable {
 }
 
 impl Llm {
+    pub fn local_home(&self) -> Option<std::path::PathBuf> {
+        self.home.local_home()
+    }
+
+    pub fn shared_runtime(&self) -> Option<Arc<SharedRuntime>> {
+        self.shared.clone()
+    }
+
     pub fn new(home: lore_home::Home) -> Llm {
         Llm {
             home,

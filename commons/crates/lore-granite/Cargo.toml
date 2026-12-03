@@ -1,0 +1,19 @@
+[package]
+name = "lore-granite"
+version.workspace = true
+edition.workspace = true
+description = "IBM Granite document-specialized local models: Vision 5.0 4B (GGUF), Docling V2 (MLX), and Embedding 748M Vision R2 (MPS) with compact visual RAG index."
+
+[dependencies]
+lore-llm = { path = "../lore-llm" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile.workspace = true

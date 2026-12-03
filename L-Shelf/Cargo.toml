@@ -16,9 +16,11 @@ lore-home = { path = "../commons/crates/lore-home" }
 lore-shell = { path = "../commons/crates/lore-shell" }
 lore-words = { path = "../commons/crates/lore-words" }
 lore-llm = { path = "../commons/crates/lore-llm" }
+lore-granite = { path = "../commons/crates/lore-granite" }
+notify = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs", "set-header"] }
 chrono = "0.4"

@@ -11,6 +11,7 @@ lr-core = { path = "../core" }
 lore-home.workspace = true
 lore-know.workspace = true
 lore-llm.workspace = true
+lore-granite.workspace = true
 lore-notation.workspace = true
 lore-shell.workspace = true
 lore-cards.workspace = true

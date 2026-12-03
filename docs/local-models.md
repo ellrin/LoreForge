@@ -112,6 +112,18 @@
 只讓出 GPU 時間；工具結束（或程序死掉、清理時發現 pid 不在）就放開。之後「以圖產圖」的大模型（Qwen-Image-Edit）
 是真的要換掉語言模型，那一步另外設計（屆時 `tools` 的 `tool` 可帶需要的記憶體）。
 
+## 7b. IBM Granite 文件特化模型（`lore-granite`）
+
+對應 Issue #3 / #4，三個輕量 Apache-2.0 文件特化模型共享 `LOCAL_LLM_HOME` 並遵守同一份 `local-model.json` 協調規則：
+
+| 模型 | 角色 | 路徑（`<LOCAL_LLM_HOME>/...`） | 執行與釋放方式 |
+|---|---|---|---|
+| **Granite Vision 5.0 4B** (`granite-vision-5.0-4b-q8` / `q4`) | 圖表轉 CSV／摘要、複雜表格、圖片／證件／收據 JSON KVP | `gguf/ibm-granite/granite-vision-5.0-4b-GGUF/` | 併入 `catalog.json`（`specialized: true`，不當預設通用對話模型），直接走共用 `llama-server` |
+| **Granite Docling V2** (`500m-mlx` / `2b-mlx`) | 整頁 PDF／影像轉結構化 `DocLang`（閱讀順序、座標、表格、LaTeX 公式、圖說） | `mlx/ibm-granite/granite-docling-v2-{500m,2b}-mlx/` + `runtimes/granite/venv-docling` | 獨立 MLX-VLM sidecar，以 `begin_tool_blocking("granite-docling")` 讓出 GPU，預設閒置 180 秒自動結束釋放 RAM |
+| **Granite Embedding 748M Vision R2** | 免 OCR 跨語視覺檢索（1.5 KiB／頁 fp16 單向量初篩＋Top-K MaxSim 多向量精排） | `hf/ibm-granite/granite-embedding-748m-vision-r2/` + `runtimes/granite/venv-embed` | 獨立 MPS sidecar，以 `begin_tool_blocking("granite-embed")` 協調，預設閒置 180 秒自動結束；索引存於 `<catalog>/visual_index.sqlite`（WAL） |
+
+背景工作（如 `L-Shelf` 的 `FSEvents` 監聽器）喚醒特化模型前一律檢查 `lore_granite::foreground_is_busy`（前景互動 App 使用中就讓路）與選用的低電量保護，且任何標記 `sensitive: true` 的證件／財務檔案一律硬鎖不離機。
+
 ## 8. 選 (a) 的代價（作者已接受）
 
 - L-Paper 為某個任務載入另一個大模型時，L-Echo 的對話會等它用完，或在它用完後才換回來。

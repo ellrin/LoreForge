@@ -104,6 +104,9 @@ pub struct Input<'a> {
     pub candidates: Vec<SymbolCandidate>,
     /// Pure References / Bibliography tail pages to skip `sc-locate-material` vision calls on.
     pub skip_pages: BTreeSet<u32>,
+    /// Optional path to the source PDF on disk; when present and Granite Docling V2 is installed,
+    /// page structure / boxes / equations are parsed locally first before falling back to cloud.
+    pub pdf_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -593,6 +596,91 @@ async fn run_all<'a, T: Send + 'a>(futs: Vec<Fut<'a, T>>) -> Vec<T> {
     indexed.into_iter().map(|(_, v)| v).collect()
 }
 
+/// Extract a leading figure / table number (`"Figure 2:"` -> `"2"`, `"Table IV."` -> `"IV"`).
+fn caption_number(caption: &str) -> String {
+    let trimmed = caption.trim();
+    for prefix in ["Figure ", "Fig. ", "Fig ", "Table ", "TABLE ", "圖 ", "表 "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let tok: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
+                .collect();
+            let tok = tok.trim_end_matches('.');
+            if !tok.is_empty() {
+                return tok.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Convert one [`lore_granite::doclang::PageDoc`] into the exact JSON payload expected by
+/// `sc-locate-material` (`authors`, `figures`, `tables`, `equations`), allowing Granite Docling
+/// V2 2B to offload per-page vision extraction locally without touching downstream verification.
+pub fn docling_page_to_locate_json(doc: &lore_granite::doclang::PageDoc) -> Value {
+    let figures: Vec<Value> = doc
+        .figures
+        .iter()
+        .filter_map(|f| {
+            let b = f.bbox?;
+            let cap = f.caption.as_deref().unwrap_or("").trim();
+            Some(json!({
+                "number": caption_number(cap),
+                "box": b,
+                "caption": cap,
+            }))
+        })
+        .collect();
+    let tables: Vec<Value> = doc
+        .tables
+        .iter()
+        .filter_map(|t| {
+            let b = t.bbox?;
+            let cap = t.caption.as_deref().unwrap_or("").trim();
+            let rows = t.table_rows.len();
+            let cols = t.table_rows.iter().map(Vec::len).max().unwrap_or(0);
+            Some(json!({
+                "number": caption_number(cap),
+                "box": b,
+                "caption": cap,
+                "rows": rows,
+                "cols": cols,
+            }))
+        })
+        .collect();
+    let equations: Vec<Value> = doc
+        .formulas
+        .iter()
+        .filter_map(|eq| {
+            let b = eq.bbox?;
+            let latex = clean_latex(&eq.content);
+            if latex.is_empty() {
+                return None;
+            }
+            let num = eq
+                .content
+                .split("\\tag{")
+                .nth(1)
+                .and_then(|r| r.split('}').next())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            Some(json!({
+                "number": num,
+                "box": b,
+                "latex": latex,
+            }))
+        })
+        .collect();
+    json!({
+        "source": "granite-docling-v2",
+        "authors": [],
+        "figures": figures,
+        "tables": tables,
+        "equations": equations,
+    })
+}
+
 /// Look at every page, confirm every crop and reading, and put the result into `m` (its
 /// figures, tables, equations, authors). The detector's material stays only where no model
 /// could look, and the report says so.
@@ -607,6 +695,54 @@ pub async fn verify(llm: &Llm, m: &mut Material, inp: &Input<'_>) -> Report {
         notes.push(format!("第 {} 頁為純參考文獻頁，略過模型看圖", list.join("、")));
     }
     let pages: Vec<u32> = (1..=inp.pages).filter(|n| !inp.skip_pages.contains(n)).collect();
+
+    // Local-first pass with Granite Docling V2 (2B preferred, 500M fallback) when installed:
+    // populates `locate-v1-p{n}.json` cache entries so cloud `sc-locate-material` is skipped.
+    if std::env::var("LOREFORGE_DISABLE_DOCLING").as_deref() != Ok("1")
+        && let Some(pdf_path) = &inp.pdf_path
+        && let Some(layout) = lore_granite::GraniteLayout::from_env_or(llm.local_home().as_deref())
+    {
+        let variant = if layout.has_docling_ready(lore_granite::docling::DoclingModel::B2) {
+            Some(lore_granite::docling::DoclingModel::B2)
+        } else if layout.has_docling_ready(lore_granite::docling::DoclingModel::M500) {
+            Some(lore_granite::docling::DoclingModel::M500)
+        } else {
+            None
+        };
+        let uncached: Vec<u32> = pages
+            .iter()
+            .copied()
+            .filter(|n| !inp.cache.join(format!("locate-{V}-p{n}.json")).is_file())
+            .collect();
+        if let Some(variant) = variant
+            && !uncached.is_empty()
+            && let Ok(runner) = lore_granite::docling::DoclingRunner::from_layout(&layout, variant, llm.shared_runtime())
+        {
+            let pdf_owned = pdf_path.clone();
+            let cache_dir = inp.cache.clone();
+            let opts = lore_granite::docling::ConvertOptions {
+                variant,
+                pages: uncached,
+                ..Default::default()
+            };
+            if let Ok(Ok(res)) = tokio::task::spawn_blocking(move || runner.convert_blocking(&pdf_owned, &opts)).await {
+                let _ = std::fs::create_dir_all(&cache_dir);
+                let mut written = 0usize;
+                for page_doc in &res.pages {
+                    let v = docling_page_to_locate_json(page_doc);
+                    let path = cache_dir.join(format!("locate-{V}-p{}.json", page_doc.page));
+                    if let Ok(bytes) = serde_json::to_vec(&v)
+                        && std::fs::write(&path, bytes).is_ok()
+                    {
+                        written += 1;
+                    }
+                }
+                if written > 0 {
+                    notes.push(format!("{} 地端解析 {written} 頁（免雲端視覺呼叫）", variant.id()));
+                }
+            }
+        }
+    }
     let mut looks: Vec<Fut<'_, (u32, Result<Value, String>)>> = vec![];
     for &n in &pages {
         let ask = &ask;
@@ -890,7 +1026,7 @@ mod tests {
         let page_png: Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync> = Arc::new(move |_: u32, _: u32| Some(png.clone()));
         let table_grid = |_: u32, _: [f64; 4]| Some(grid.clone());
         let hints = vec![Hint { page: 1, kind: "equation", number: "(1)".into(), bbox: None, latex: String::new() }, Hint { page: 2, kind: "table", number: "I".into(), bbox: Some([0.1, 0.1, 0.9, 0.9]), latex: String::new() }];
-        let inp = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &table_grid, typeset: Some(ts.clone() as Arc<dyn Typeset>), cache: dir.path().join("cache"), hints, candidates: candidates.clone(), skip_pages: BTreeSet::new() };
+        let inp = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &table_grid, typeset: Some(ts.clone() as Arc<dyn Typeset>), cache: dir.path().join("cache"), hints, candidates: candidates.clone(), skip_pages: BTreeSet::new(), pdf_path: None };
         let mut m = material();
         let rep = verify(&llm, &mut m, &inp).await;
         assert!(!rep.unverified);
@@ -939,7 +1075,7 @@ mod tests {
 
         // a table whose text does not give the columns the model saw: the picture, said so
         let bad = |_: u32, _: [f64; 4]| Some(vec![vec!["a".to_string(), "b".into()], vec!["c".into(), "d".into()]]);
-        let inp3 = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &bad, typeset: Some(ts.clone() as Arc<dyn Typeset>), cache: dir.path().join("cache"), hints: vec![], candidates: candidates.clone(), skip_pages: BTreeSet::new() };
+        let inp3 = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &bad, typeset: Some(ts.clone() as Arc<dyn Typeset>), cache: dir.path().join("cache"), hints: vec![], candidates: candidates.clone(), skip_pages: BTreeSet::new(), pdf_path: None };
         let mut m3 = material();
         let rep3 = verify(&llm, &mut m3, &inp3).await;
         assert!(m3.tables[0].grid.is_none() && m3.tables[0].image.is_some());
@@ -947,7 +1083,7 @@ mod tests {
 
         // no engine: nothing is confirmed, the detector's material stays, said so
         let none = Llm::none(lore_home::Home::at(dir.path()));
-        let inp4 = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &table_grid, typeset: None, cache: dir.path().join("cache-none"), hints: vec![], candidates: vec![], skip_pages: BTreeSet::new() };
+        let inp4 = Input { pages: 2, page_png: Arc::clone(&page_png), table_grid: &table_grid, typeset: None, cache: dir.path().join("cache-none"), hints: vec![], candidates: vec![], skip_pages: BTreeSet::new(), pdf_path: None };
         let mut m4 = material();
         let rep4 = verify(&none, &mut m4, &inp4).await;
         assert!(rep4.unverified && m4.figures.len() == 2 && rep4.notes.len() == 1 && rep4.notes[0].contains("沒有經過確認"));
@@ -1046,5 +1182,25 @@ mod tests {
         let res = run_all(futs).await;
         assert_eq!(res, vec![0, 10, 20, 30, 40, 50], "original input order must be preserved");
         assert!(fast_ran_while_slow_active.load(Ordering::SeqCst), "items beyond PARALLEL must start without waiting for slow item 0");
+    }
+
+    #[test]
+    fn docling_page_converts_to_locate_json_schema() {
+        let doc = lore_granite::doclang::parse_doclang(
+            3,
+            r#"<doclang>
+<picture><loc_50><loc_60><loc_460><loc_240><caption>Figure 2: Network overview.</caption></picture>
+<otsl><loc_40><loc_260><loc_470><loc_380><caption>Table I: Benchmark comparison.</caption><ched/>Method<ched/>Score<nl/><fcel/>Ours<fcel/>95.8<nl/></otsl>
+<formula><loc_100><loc_400><loc_400><loc_440>L = \alpha + \beta \tag{4}</formula>
+</doclang>"#,
+        );
+        let v = docling_page_to_locate_json(&doc);
+        assert_eq!(v["figures"][0]["number"], "2");
+        assert_eq!(v["figures"][0]["caption"], "Figure 2: Network overview.");
+        assert_eq!(v["tables"][0]["number"], "I");
+        assert_eq!(v["tables"][0]["rows"], 2);
+        assert_eq!(v["tables"][0]["cols"], 2);
+        assert_eq!(v["equations"][0]["number"], "4");
+        assert_eq!(v["equations"][0]["latex"], r"L = \alpha + \beta");
     }
 }

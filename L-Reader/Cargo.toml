@@ -13,6 +13,7 @@ edition = "2024"
 lore-home = { path = "../commons/crates/lore-home" }
 lore-know = { path = "../commons/crates/lore-know" }
 lore-llm = { path = "../commons/crates/lore-llm" }
+lore-granite = { path = "../commons/crates/lore-granite" }
 lore-notation = { path = "../commons/crates/lore-notation" }
 lore-shell = { path = "../commons/crates/lore-shell" }
 lore-cards = { path = "../commons/crates/lore-cards" }

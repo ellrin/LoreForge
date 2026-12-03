@@ -1001,9 +1001,81 @@ fn build_equation_prompt(title: &str, text: &PaperText, syms: &SymbolFile) -> St
     out
 }
 
-/// `POST /api/papers/{sha}/equations/extract`: ask the model (cloud first, supports Gemini `agy:`
-/// and Claude, local fallback) to extract every display equation of the opened paper, attach PDF
-/// locations by equation number, and merge into `symbols.json` without overwriting author edits.
+/// Try extracting display equations locally via Granite Docling V2 (2B preferred, 500M fallback)
+/// before spending cloud tokens on `lr-extract-equations`. Returns `None` if Docling is disabled,
+/// not installed, or yields zero equations (seamless fallback to cloud/local LLM).
+async fn try_docling_extract_equations(s: &crate::AppState, sha: &str) -> Option<(Value, String)> {
+    if std::env::var("LOREFORGE_DISABLE_DOCLING").as_deref() == Ok("1") {
+        return None;
+    }
+    let layout = lore_granite::GraniteLayout::from_env_or(s.home.local_home().as_deref())?;
+    let variant = if layout.has_docling_ready(lore_granite::docling::DoclingModel::B2) {
+        lore_granite::docling::DoclingModel::B2
+    } else if layout.has_docling_ready(lore_granite::docling::DoclingModel::M500) {
+        lore_granite::docling::DoclingModel::M500
+    } else {
+        return None;
+    };
+    let runner = lore_granite::docling::DoclingRunner::from_layout(&layout, variant, None).ok()?;
+    let bytes = s.library.as_ref().ok()?.read(sha).ok()?;
+    let sha_owned = sha.to_string();
+    let res = tokio::task::spawn_blocking(move || -> Option<lore_granite::docling::ConvertResult> {
+        let tmp = std::env::temp_dir().join(format!("lore-reader-docling-{sha_owned}.pdf"));
+        std::fs::write(&tmp, &bytes).ok()?;
+        let opts = lore_granite::docling::ConvertOptions {
+            variant,
+            ..Default::default()
+        };
+        let out = runner.convert_blocking(&tmp, &opts).ok();
+        let _ = std::fs::remove_file(&tmp);
+        out
+    })
+    .await
+    .ok()??;
+
+    let mut eqs: Vec<Value> = Vec::new();
+    for page_doc in &res.pages {
+        for f in &page_doc.formulas {
+            let raw = f.content.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let num = raw
+                .split("\\tag{")
+                .nth(1)
+                .and_then(|r| r.split('}').next())
+                .map(|x| x.trim().to_string());
+            let clean = raw
+                .split("\\tag{")
+                .next()
+                .unwrap_or(raw)
+                .trim()
+                .trim_matches('$')
+                .trim()
+                .to_string();
+            if clean.is_empty() {
+                continue;
+            }
+            eqs.push(json!({
+                "latex": clean,
+                "number": num,
+                "page": page_doc.page,
+                "meaning": "",
+                "meaning_en": "",
+                "uses": [],
+            }));
+        }
+    }
+    if eqs.is_empty() {
+        return None;
+    }
+    Some((json!({ "equations": eqs }), format!("local:{}", variant.id())))
+}
+
+/// `POST /api/papers/{sha}/equations/extract`: extract every display equation of the opened paper
+/// (local-first via Granite Docling V2 when installed and no explicit cloud override is set;
+/// otherwise cloud/local LLM via `lr-extract-equations`), attach PDF locations by equation number,
+/// and merge into `symbols.json` without overwriting author edits.
 pub async fn equations_extract(State(s): State<Shared>, Path(sha): Path<String>, body: Option<Json<ExtractEquationsBody>>) -> R {
     sha_ok(&sha)?;
     let text = text_of(&s, &sha)?;
@@ -1011,9 +1083,15 @@ pub async fn equations_extract(State(s): State<Shared>, Path(sha): Path<String>,
     let existing: SymbolFile = s.papers.load(&sha, "symbols.json")?.unwrap_or_else(|| SymbolFile { schema: symbols::SYMBOLS_SCHEMA.into(), sha256: sha.clone(), ..Default::default() });
     let prompt = build_equation_prompt(&title, &text, &existing);
     let choice = body.and_then(|b| clean_opt(b.0.model)).or_else(|| model_choice(&s.workspace, "lr-extract-equations"));
-    let mut req = LlmRequest::prompt(EXTRACT_EQ_SYSTEM, prompt);
-    req.json_schema = Some(equations_schema());
-    let (val, engine) = s.llm.complete_json_on("lr-extract-equations", choice.as_deref(), req).await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.0))?;
+    let (val, engine) = if choice.is_none()
+        && let Some(local_res) = try_docling_extract_equations(&s, &sha).await
+    {
+        local_res
+    } else {
+        let mut req = LlmRequest::prompt(EXTRACT_EQ_SYSTEM, prompt);
+        req.json_schema = Some(equations_schema());
+        s.llm.complete_json_on("lr-extract-equations", choice.as_deref(), req).await.map_err(|e| ApiError(StatusCode::BAD_GATEWAY, e.0))?
+    };
     let items = val.get("equations").and_then(Value::as_array).ok_or_else(|| bad("模型回傳格式缺少 equations 陣列"))?;
     let resolver = engine_resolver(&engine).to_string();
     let max_page = text.pages.iter().map(|p| p.page).max().unwrap_or(1);

@@ -6,6 +6,8 @@ description = "L-Shelf local server on 127.0.0.1: serves web/ with the shared th
 
 [dependencies]
 lore-llm.workspace = true
+lore-granite.workspace = true
+notify.workspace = true
 async-trait = "0.1"
 lore-catalog.workspace = true
 lore-home.workspace = true

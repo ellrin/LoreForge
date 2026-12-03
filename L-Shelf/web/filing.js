@@ -27,6 +27,7 @@
     file: "檔案",
   };
   const BUCKETS = [
+    ["inbox", "自動收件匣"],
     ["certain", "規則確定"],
     ["model", "模型建議"],
     ["folders", "資料夾待審"],
@@ -102,6 +103,9 @@
       showPolicies: false,
       selected: new Set(),      // row.from
       edits: new Map(),         // row.from -> { target, rename }
+      inbox: null,              // { count, items, watcher, granite }
+      inboxSelected: new Set(), // proposal.from
+      inboxEdits: new Map(),    // proposal.from -> { target, rename }
     };
 
     // ── top bar button ──
@@ -174,10 +178,112 @@
     host.append(panelEl, datalistEl);
 
     function updateBadge() {
-      const n = st.plan?.rows?.length ?? 0;
+      const n = (st.plan?.rows?.length ?? 0) + (st.inbox?.count ?? 0);
       badgeEl.textContent = String(n);
       badgeEl.hidden = n === 0;
       trigBtn.classList.toggle("has-items", n > 0);
+    }
+
+    async function loadInbox() {
+      if (isDemo?.()) return;
+      try {
+        const d = await api("GET", "/api/inbox");
+        st.inbox = d;
+        const valid = new Set((d.items ?? []).map((x) => x.from));
+        for (const k of [...st.inboxSelected]) if (!valid.has(k)) st.inboxSelected.delete(k);
+        for (const k of [...st.inboxEdits.keys()]) if (!valid.has(k)) st.inboxEdits.delete(k);
+        for (const item of d.items ?? []) {
+          if (item.status === "pending" && item.suggested_target && !st.inboxSelected.has(item.from)) {
+            st.inboxSelected.add(item.from);
+          }
+        }
+        updateBadge();
+        if (st.open && st.bucket === "inbox") renderBody();
+      } catch {
+        // Ignore if server not ready yet.
+      }
+    }
+
+    async function toggleWatcher() {
+      const cur = st.inbox?.watcher?.config;
+      if (!cur) return;
+      st.busy = true;
+      renderBody();
+      try {
+        await api("PUT", "/api/watcher/config", { ...cur, enabled: !cur.enabled });
+        await loadInbox();
+        LoreShell.toast(!cur.enabled ? "已開啟背景監聽" : "已暫停背景監聽");
+      } catch (e) {
+        LoreShell.toast(`切換背景監聽失敗：${e.message}`, { err: true });
+      } finally {
+        st.busy = false;
+        renderBody();
+      }
+    }
+
+    async function scanInboxNow() {
+      st.busy = true;
+      renderBody();
+      try {
+        const res = await api("POST", "/api/inbox/scan", { limit: 20 });
+        await loadInbox();
+        LoreShell.toast(res.added > 0 ? `已解析 ${res.added} 筆新檔案提案` : "目前沒有新的未處理檔案");
+      } catch (e) {
+        LoreShell.toast(`掃描失敗：${e.message}`, { err: true });
+      } finally {
+        st.busy = false;
+        renderBody();
+      }
+    }
+
+    async function dismissInbox(paths) {
+      if (!paths.length) return;
+      st.busy = true;
+      renderBody();
+      try {
+        await api("POST", "/api/inbox/dismiss", { paths });
+        await loadInbox();
+        LoreShell.toast(`已略過 ${paths.length} 筆提案`);
+      } catch (e) {
+        LoreShell.toast(`略過失敗：${e.message}`, { err: true });
+      } finally {
+        st.busy = false;
+        renderBody();
+      }
+    }
+
+    async function applyInboxSelected() {
+      const items = (st.inbox?.items ?? [])
+        .filter((it) => st.inboxSelected.has(it.from))
+        .map((it) => {
+          const ed = st.inboxEdits.get(it.from) ?? {};
+          return {
+            from: it.from,
+            target: (ed.target ?? it.suggested_target ?? "").trim(),
+            rename: (ed.rename ?? it.suggested_name ?? "").trim() || null,
+            tags: it.suggested_tags ?? [],
+            sensitive: Boolean(it.sensitive),
+          };
+        })
+        .filter((x) => isValidTarget(x.target));
+      if (!items.length) {
+        LoreShell.toast("請先勾選並確認有效的目標去向", { err: true });
+        return;
+      }
+      st.busy = true;
+      renderBody();
+      try {
+        const res = await api("POST", "/api/inbox/apply", { items });
+        const moved = res.moved?.length ?? 0;
+        LoreShell.toast(`已改名並歸檔 ${moved} 筆檔案（可隨時復原）`);
+        await Promise.all([loadInbox(), loadPlan(false)]);
+        onMoved?.();
+      } catch (e) {
+        LoreShell.toast(`套用提案失敗：${e.message}`, { err: true });
+      } finally {
+        st.busy = false;
+        renderBody();
+      }
     }
 
     function targetChoices() {
@@ -256,7 +362,7 @@
 
     function pickInitialBucket() {
       const base = rowsAfterSubfolder();
-      const counts = { certain: 0, model: 0, folders: 0, need: 0 };
+      const counts = { inbox: st.inbox?.count ?? 0, certain: 0, model: 0, folders: 0, need: 0 };
       for (const r of base) {
         const b = uiBucket(r);
         counts[b] = (counts[b] ?? 0) + 1;
@@ -1048,25 +1154,225 @@
       );
     }
 
+    function renderInboxView() {
+      const data = st.inbox;
+      const cfg = data?.watcher?.config;
+      const rt = data?.watcher?.runtime;
+      const g = data?.granite;
+      const allItems = data?.items ?? [];
+      const q = st.query.trim().toLowerCase();
+      const list = !q
+        ? allItems
+        : allItems.filter((it) => {
+            const hay = [it.name, it.suggested_name, it.suggested_target, it.summary, ...(it.suggested_tags ?? [])]
+              .join(" ")
+              .toLowerCase();
+            return hay.includes(q);
+          });
+
+      const modelChips = g
+        ? [
+            ["Docling 500M", g.docling_500m && g.docling_venv],
+            ["Vision 5.0 4B", g.vision_4b_q8 || g.vision_4b_q4],
+            ["Embed 748M", g.embed_vision && g.embed_venv],
+          ].map(([lbl, ok]) => h("span", { class: "fp-in-pill" + (ok ? " ok" : "") }, ok ? `● ${lbl}` : `○ ${lbl}`))
+        : [];
+
+      const watchBar = h(
+        "div",
+        { class: "fp-in-bar" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: "chip" + (cfg?.enabled ? " on" : ""),
+            disabled: st.busy || !cfg,
+            onclick: toggleWatcher,
+          },
+          cfg?.enabled ? "背景監聽：開啟" : "背景監聽：已暫停"
+        ),
+        rt?.yielded_to_foreground ? h("span", { class: "fp-in-pill warn" }, "讓路前景 App") : null,
+        rt?.paused_low_battery ? h("span", { class: "fp-in-pill warn" }, "低電量暫停") : null,
+        ...modelChips,
+        h(
+          "button",
+          { type: "button", class: "chip fp-in-scan", disabled: st.busy, onclick: scanInboxNow },
+          st.busy ? "處理中…" : "立即掃描新檔"
+        )
+      );
+
+      const rowsEl = !list.length
+        ? h("div", { class: "fp-empty" }, "收件匣目前清空，下載或桌面出現新檔會自動出現在這裡。")
+        : h(
+            "div",
+            { class: "fp-list" },
+            ...list.map((it) => {
+              const ed = st.inboxEdits.get(it.from) ?? {};
+              const renameVal = ed.rename !== undefined ? ed.rename : (it.suggested_name ?? "");
+              const targetVal = ed.target !== undefined ? ed.target : (it.suggested_target ?? "");
+              const checked = st.inboxSelected.has(it.from);
+              const isDup = it.status === "duplicate";
+              const updateEdit = (patch) => {
+                const cur = st.inboxEdits.get(it.from) ?? {};
+                st.inboxEdits.set(it.from, { ...cur, ...patch });
+                renderInboxFoot(list);
+              };
+
+              return h(
+                "div",
+                { class: "fp-row fp-in-row" + (checked ? " sel" : "") + (it.sensitive ? " pers" : "") + (isDup ? " dup" : "") },
+                h(
+                  "label",
+                  { class: "fp-chk" },
+                  h("input", {
+                    type: "checkbox",
+                    checked,
+                    onchange: (e) => {
+                      if (e.target.checked) st.inboxSelected.add(it.from);
+                      else st.inboxSelected.delete(it.from);
+                      renderInboxView();
+                    },
+                  })
+                ),
+                h(
+                  "div",
+                  { class: "fp-src" },
+                  h(
+                    "div",
+                    { class: "fp-src-top" },
+                    h("span", { class: "fp-path", title: it.from }, it.name),
+                    it.sensitive ? h("span", { class: "fp-pill-pers" }, icon("lock"), "敏感不離機") : null,
+                    isDup ? h("span", { class: "fp-in-pill warn" }, "重複檔") : null,
+                    it.visual_indexed ? h("span", { class: "fp-in-pill ok" }, `視覺索引 ${it.visual_pages || 1} 頁`) : null
+                  ),
+                  h(
+                    "div",
+                    { class: "fp-src-sub" },
+                    h("span", { class: "fp-why" }, it.summary || ""),
+                    ...(it.suggested_tags ?? []).map((t) => h("span", { class: "fp-in-tag" }, t))
+                  )
+                ),
+                h("span", { class: "fp-arrow" }, icon("arrowRight")),
+                h(
+                  "div",
+                  { class: "fp-dst" },
+                  h("input", {
+                    type: "text",
+                    class: "fp-in-rename",
+                    value: renameVal,
+                    placeholder: "建議檔名（留空維持原名）",
+                    oninput: (e) => updateEdit({ rename: e.target.value }),
+                  }),
+                  h("input", {
+                    type: "text",
+                    class: "fp-target" + (!isDup && !isValidTarget(targetVal) ? " warn" : ""),
+                    list: "filingTargets",
+                    value: targetVal,
+                    placeholder: isDup ? "重複檔無需歸檔，可按右側略過" : "目標資料夾（如 Research/Papers）",
+                    oninput: (e) => updateEdit({ target: e.target.value }),
+                  })
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "chip fp-in-dismiss",
+                    disabled: st.busy,
+                    title: "略過這筆提案",
+                    onclick: () => dismissInbox([it.from]),
+                  },
+                  "略過"
+                )
+              );
+            })
+          );
+
+      bodySlot.replaceChildren(h("div", { class: "fp-in-wrap" }, watchBar, rowsEl));
+      renderInboxFoot(list);
+    }
+
+    function renderInboxFoot(list) {
+      const readySel = list.filter((it) => {
+        if (!st.inboxSelected.has(it.from)) return false;
+        const ed = st.inboxEdits.get(it.from) ?? {};
+        return isValidTarget(ed.target !== undefined ? ed.target : it.suggested_target);
+      });
+      footSlot.replaceChildren(
+        h(
+          "div",
+          { class: "fp-foot" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "chip",
+              onclick: () => {
+                for (const it of list) if (it.status === "pending") st.inboxSelected.add(it.from);
+                renderInboxView();
+              },
+            },
+            "全選待歸檔"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "chip",
+              onclick: () => {
+                st.inboxSelected.clear();
+                renderInboxView();
+              },
+            },
+            "取消全選"
+          ),
+          h("span", { class: "fp-sel-info" }, `已選 ${readySel.length} 筆可套用`),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn",
+              disabled: st.busy,
+              onclick: async () => {
+                st.busy = true;
+                renderInboxView();
+                try {
+                  const res = await api("POST", "/api/filing/undo");
+                  LoreShell.toast(`已復原 ${res.restored ?? 0} 筆檔案`);
+                  await Promise.all([loadInbox(), loadPlan(false)]);
+                  onMoved?.();
+                } catch (e) {
+                  LoreShell.toast(`復原失敗：${e.message}`, { err: true });
+                } finally {
+                  st.busy = false;
+                  renderInboxView();
+                }
+              },
+            },
+            "復原上一批"
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn primary",
+              disabled: st.busy || readySel.length === 0,
+              onclick: applyInboxSelected,
+            },
+            `套用已選提案（${readySel.length}）`
+          )
+        )
+      );
+    }
+
     function renderBody() {
       const plan = st.plan;
       const allRows = plan?.rows ?? [];
       const subRows = rowsAfterSubfolder();
-      const bucketCounts = { certain: 0, model: 0, folders: 0, need: 0 };
+      const bucketCounts = { inbox: st.inbox?.count ?? 0, certain: 0, model: 0, folders: 0, need: 0 };
       for (const r of subRows) {
         const b = uiBucket(r);
         bucketCounts[b] = (bucketCounts[b] ?? 0) + 1;
       }
-
-      const list = filteredRows();
-      const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
-      if (st.page > pages) st.page = pages;
-      const pageRows = st.groupByTarget ? list : list.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE);
-
-      viewListBtn.classList.toggle("on", !st.groupByTarget);
-      viewListBtn.setAttribute("aria-pressed", String(!st.groupByTarget));
-      viewGroupBtn.classList.toggle("on", st.groupByTarget);
-      viewGroupBtn.setAttribute("aria-pressed", String(st.groupByTarget));
 
       bucketsEl.replaceChildren(
         ...BUCKETS.map(([id, label]) =>
@@ -1084,6 +1390,24 @@
           )
         )
       );
+
+      if (st.bucket === "inbox") {
+        viewToggleEl.hidden = true;
+        pagerEl.hidden = true;
+        renderInboxView();
+        return;
+      }
+      viewToggleEl.hidden = false;
+
+      const list = filteredRows();
+      const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+      if (st.page > pages) st.page = pages;
+      const pageRows = st.groupByTarget ? list : list.slice((st.page - 1) * PAGE_SIZE, st.page * PAGE_SIZE);
+
+      viewListBtn.classList.toggle("on", !st.groupByTarget);
+      viewListBtn.setAttribute("aria-pressed", String(!st.groupByTarget));
+      viewGroupBtn.classList.toggle("on", st.groupByTarget);
+      viewGroupBtn.setAttribute("aria-pressed", String(st.groupByTarget));
 
       if (!st.groupByTarget && pages > 1) {
         pagerEl.hidden = false;
@@ -1121,6 +1445,7 @@
       trigBtn.setAttribute("aria-expanded", "true");
       onOpenChange?.(true);
       render();
+      loadInbox();
       loadPlan(false);
     }
 
@@ -1140,6 +1465,7 @@
     // Quiet initial badge refresh (skip in demo mode)
     if (!isDemo?.()) {
       api("GET", "/api/filing/plan").then((d) => applyPlan(d)).catch(() => {});
+      loadInbox();
     }
 
     return {

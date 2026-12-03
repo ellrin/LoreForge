@@ -22,6 +22,7 @@ async-trait = "0.1"
 futures-util = "0.3"
 lore-engines.workspace = true
 lore-llm.workspace = true
+lore-granite.workspace = true
 lore-docsrc.workspace = true
 lore-words.workspace = true
 kb-core.workspace = true

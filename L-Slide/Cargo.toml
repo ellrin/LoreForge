@@ -22,6 +22,7 @@ lore-flow = { path = "../commons/crates/lore-flow" }
 lore-know = { path = "../commons/crates/lore-know" }
 lore-engines = { path = "../commons/crates/lore-engines" }
 lore-llm = { path = "../commons/crates/lore-llm" }
+lore-granite = { path = "../commons/crates/lore-granite" }
 lore-docsrc = { path = "../commons/crates/lore-docsrc" }
 lore-words = { path = "../commons/crates/lore-words" }
 kb-core = { path = "../commons/crates/kb-core" }

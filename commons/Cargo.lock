@@ -1328,6 +1328,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-granite"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "lore-llm",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "lore-home"
 version = "0.1.0"
 dependencies = [

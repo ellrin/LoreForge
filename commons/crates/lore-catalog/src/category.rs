@@ -348,6 +348,15 @@ impl Filter {
     }
 }
 
+/// Cross-app privacy hard-lock (Issue #4): returns `true` when an item is marked `sensitive`,
+/// categorized as `id` / `secret`, or matches a secret filename — NO LoreForge app may ever send
+/// such a file to a cloud model.
+pub fn is_cloud_blocked(sensitive: bool, categories: &[String], kind: &str, name: &str) -> bool {
+    sensitive
+        || categories.iter().any(|c| c == "id" || c == "secret")
+        || secret_name(kind, name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
