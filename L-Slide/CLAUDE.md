@@ -1,25 +1,23 @@
 # L-Slide — notes for Claude Code
 
-Task-driven slide editor, Rust, local-first, later a Mac app (Tauri). Same structure and
-habits as L-Paper / JELearner / L-Brain. Design: `../private/shared/docs/ecosystem-design.md` (author's private notes) §7.
+Task-driven slide editor, Rust, local-first, a Mac app (Tauri). Same structure and
+habits as L-Paper / L-Brain. Design: `../private/shared/docs/ecosystem-design.md` (author's private notes) §7.
 
 ## Commands
 
 ```sh
-cargo test                                         # sc-core + sc-server, offline (synthetic decks)
+cargo test -p sc-server <filter>                   # or -p sc-core; offline (synthetic decks)
 cargo run -p slidecomposer                         # desktop window (Tauri), free port; not in default-members
 ../scripts/install-apps.sh L-Slide           # build the .app, install to /Applications, Dock
 cargo run -p sc-server                             # http://127.0.0.1:7880, workspace ../private/SlideComposer
 SLIDECOMPOSER_DECKS=/tmp/decks cargo run --release -p sc-server
 cd ../commons && cargo test -p lore-canvas        # the canvas core
 LORE_DECKS="a.pptx:b.pptx" LORE_STYLE_DIR=../private/SlideComposer/styles/my-style \
-  cargo run --release -p lore-canvas --example deck_roundtrip   # real decks: unedited export identical?
+  cargo run --release -p lore-canvas --example deck_roundtrip   # real decks (only when the author asks): unedited export identical?
 ```
 
-`CARGO_TARGET_DIR`: this workspace builds into `target/`; commons into `commons/target/canvas`
+`CARGO_TARGET_DIR`: this workspace builds into `target/`; commons into `../commons/target/canvas`
 when working on lore-canvas in parallel with other agents.
-
-Before a commit, the tests of the code you changed must pass (affected scope only, see the root CLAUDE.md).
 
 ## Layout
 
@@ -58,18 +56,18 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   PDFs read-only (`LOREREADER_WORKSPACE`, else lore-home's `private/LoreReader`; the library from L-Reader's
   config). Pages are rendered with `pdftoppm` into the workspace's `cache/lorereader/`; a figure is the whole
   page as one asset, cropped by the picture. Symbols and equations register into the deck's own `notation.json`.
-- 論文報告 (home tile, `web/todeck.js`; L-Paper's and L-Reader's 做成簡報 = `commons/ui/makedeck.js`, calls the same route): `crates/server/src/todeck/` (stages) + `../commons/crates/lore-jobs` (the runner, re-exported as `sc_server::jobs`; 論文報告 is a job, see docs/paper-deck.md §API)
+- 論文報告 (home tile, `web/todeck.js`; L-Paper's and L-Reader's 做成簡報 = `../commons/ui/makedeck.js`, calls the same route): `crates/server/src/todeck/` (stages) + `../commons/crates/lore-jobs` (the runner, re-exported as `sc_server::jobs`; 論文報告 is a job, see `../docs/paper-deck.md` §API)
   turns an L-Paper LaTeX folder or an L-Reader PDF (lore-docsrc, read-only) into a paper-report deck: one
-  lore-llm call (`sc-paper-deck`, `crates/server/tasks.toml`; `llm.rs`; every 論文報告 task is Opus → Sonnet, no class) plans the slides in the
+  lore-llm call (`sc-paper-deck`, `crates/server/tasks.toml`; `llm.rs`; every 論文報告 task is Opus → Sonnet, no class, except 會動的方程式 (`equation-plot`, class `create`, Sonnet → local) and the polish stage's 用詞一致的建議 (`sc-polish-terms`, class `tidy`, Haiku → local); his rule in `../docs/paper-deck.md` (2026-11-19) is no local model, and his 2026-12-03 GitHub issue #3 asks for local Granite models to read pages (below); these two came on 2026-12-01 (3f7098f): whether they stay is his call, leave them as they are until he says) plans the slides in the
   design §7.1 order by material id. An L-Reader PDF's material is seen and confirmed by a model in the `source` stage (`todeck/extract.rs`,
-  docs/paper-deck.md 「素材」): one look per page (`sc-locate-material`: figures, tables, display equations with LaTeX, authors; the detector and L-Reader's
+  `../docs/paper-deck.md` 「素材」): when Granite Docling V2 is installed (`lore-granite`), it reads the pages first on this machine and the cloud look is skipped for them; otherwise one look per page (`sc-locate-material`: figures, tables, display equations with LaTeX, authors; the detector and L-Reader's
   text-layer LaTeX are proposals only), every crop shown back (`sc-check-crop`, re-cut from the model's tight box), table cells from the PDF's own words
   (`lore_docsrc::pdf::table::grid_in`), every equation's typeset reading compared with its crop (`sc-read-equation`, `AppState::typeset` = Chrome + KaTeX or a
   test fake); answers cached per paper (`cache/todeck/<sha>/verify/`); the planner gets the pictures too. Before the plan a vision call looks at the figures (`sc-figure-parts`, `todeck/figparts.rs`): which one is the
   method's big picture, whether to explain it in parts and where to cut (cuts snapped to blank gutters, `lore_docsrc::crop::snap_cut`; 微調's
   方法拆幾個模組 fixes the number; two failed calls = an equal split with a warning). The plan has one walk-through slide per part: the figure across
   the body (never a small copy), that part clear and the rest at the style's ghost alpha, its lines appearing one by one over the faint side
-  (`build::LineReveal` → `expand_reveals`: copies of the slide, as many per deck as there are walk-through slides). Three plan fields are layout (docs/paper-deck.md
+  (`build::LineReveal` → `expand_reveals`: copies of the slide, as many per deck as there are walk-through slides). Three plan fields are layout (`../docs/paper-deck.md`
   「每一頁都對著東西講」): `part` = the confirmed part of the main figure a non-walk slide is about, cropped beside its lines (`Crop` on the same asset, never an equal split);
   `trained` = the parts clear on the training slide, the rest ghost (`build::ghosted`, shared with the walk-through; no `kv` there); `explains` = the bullet each equation goes with
   (one: under its line in 內文; two that fit: columns `內文 n` + `配對方程式 n`, `build::math_w`). Checked in `plan::check_plan` / `part_problems`, settled with warnings in
@@ -79,14 +77,14 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   A draft paper's 待補 marks (lore-notation `pending`) stay marks: `[pending: …]` in text (lore-docsrc), `[pending]` in table cells and after a
   dependent sentence (`source.rs`, `build.rs`), and `plan::PENDING_RULE` tells the planner to copy them, never a number (`../docs/long-paper.md` §E).
   L-Paper papers are found like L-Paper does (`PAPERCOMPOSER_WORKSPACE`, its config, lore-home).
-  Layout rules (docs/paper-deck.md 「版面」, the author 2026-11-19): one size per text tag across the deck and nothing shrunk to fit (`plan::limit`,
+  Layout rules (`../docs/paper-deck.md` 「版面」, the author 2026-11-19): one size per text tag across the deck and nothing shrunk to fit (`plan::limit`,
   `check_plan` → one corrective request → `enforce_limits` splits or reports; polish runs with `keep_sizes`), every content page shares `build::page_frames`
   (the layout's own title frame, one body line, `Ref:` beside the logo: whole entries only), the deck's fonts are the author's `[deck]` fonts
   (`private/shared/fonts.toml` → `Deck::fonts` → `StyleSystem::with_fonts` at `Workspace::open`; never a font name in this repo), the cover's Speaker / Supervisor
   come from L-Paper's people (`todeck/people.rs`, `GET /api/todeck/people`: id + name only; last choice in the workspace's `paper-deck.json`). Everything
-  skipped or degraded is a line of the job's `warnings` (job view, 微調, the deck's 排版用字 notes), never silent. Guard: `tests/todeck.rs` `assert_one_size_per_role`.
+  skipped or degraded is a line of the job's `warnings` (job view, 微調, the deck's 排版用字 notes), never silent. Guard: `crates/server/tests/todeck.rs` `assert_one_size_per_role`.
   微調 window: 長度／語言／底版 (`POST …/jobs/{id}/params`: 語言 or 長度 redo only the outline, `Jobs::redo_from`),
-  建議 (`todeck/suggest.rs`, task `sc-outline-review`, class `create`, best-effort inside the outline stage: ≤5
+  建議 (`todeck/suggest.rs`, task `sc-outline-review`, best-effort inside the outline stage: ≤5
   structured edits on the review rows, applied by the page). 補充 (`Params.brief`, `params` → redo the outline; `plan::brief_block`
   in the prompt, empty = unchanged; `plan::brief_missing` → warning) and 預想選項 (`todeck/interview.rs`, task `sc-deck-interview`, not in direct mode:
   2–3 options per point and for the brief, each citing records sent — `paper:` `pc:` `deck:` `card:` — numbers and ids checked in code; `review.interview`).
@@ -105,7 +103,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   (`kbterms.rs`: terms, L-Brain states, `Matcher`) lives in `../commons/crates/lore-learn`, shared with
   L-Paper's 寫書; `kbterms.rs` re-exports it and keeps the slide marks, 我懂 and the L-Brain write.
 - 改頁 through L-Echo (`crates/server/src/pageedit.rs`, `../docs/paper-deck.md` 「改頁」): one or two slides + an instruction → task `sc-page-edit` returns a constrained plan (`set_text`, `set_notes`, `split_slide` (a group member is an object id or `{obj, paras}` = some paragraphs of one text box, so a title-and-one-box page splits; each part laid out again: `pageedit::reflow`; the old notes' symbol definitions go with the pages that use the symbol: `carry_symbols`), `insert_slide` (built by `todeck::build::build`), `split_object` (2x2 / row / column in the object's place), `highlight_crop` (a model's `box`, snapped to the gutters: `srcRect` beside the lines by `build::part_frame`, or the ghost alpha with the box clear by `build::clear_piece`; no `part`: a finished deck does not keep the confirmed cuts), `add_equation` (display, under its line or as `build::paired_columns`)), checked (role limits, notes shape, LaTeX → OMML, a new notation error/warning refuses the edit) and compiled to ops on a preview copy, rendered (`pageshot_of`; before and after with `preview=`, where `print.html` draws empty picture slots with their 建議放 line), checked by code (`over_box` = 排版用字's rule: `fill_ratio` > 1.05 and more than one line, `deckpolish::overlaps`; a new notation issue refuses unless `order_was_so`) and by `sc-page-check`, one corrective round; 套用 = one transaction 「L-Echo 改頁」 through the open L-Echo request's page (`lore_shell::pageedit`, `request` in the body) or the server; 復原 from L-Echo = that page's own undo (`PageQueue::undo`, ops `{undo: true}` → `pageApply` in `web/app.js`), the server's when the page is gone (410 / 504), `undone: "already"` after the author's own ⌘Z.
-  Guards: `pageedit::tests`, `tests/pageedit.rs` (Keyed mock, fake shot and queue).
+  Guards: `pageedit::tests`, `crates/server/tests/pageedit.rs` (Keyed mock, fake shot and queue).
 - 繪圖 (toolbar 圖表, `web/figplot.js`, `crates/server/src/plot.rs`, `../docs/plot.md`): the shared lore-plot editor (`/plot/*`); the figure is a
   300 dpi PNG picture that carries its spec (`iTXt`, survives the .pptx); the selected figure's 編輯 button (`SC_FIGURE_TOOLS`, drawn by `renderOverlay`) re-opens it and replaces the image in place (one undo step); a double-click is not special.
 - 會動的方程式 (toolbar `#insLiveEq`, `web/figplot.js` `create("equation")`, `../docs/plot.md` §10): an equation figure is a GIF picture (spec in its `LOREPLOT1.0`
@@ -117,7 +115,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   .pptx); the selected figure's 編輯流程圖 button or 排列 → 編輯流程圖 replaces it in place (one undo step); new variables go to the deck's `notation.json`.
   排列 → 一張圖 (group as one picture / toggle the lock), 另存圖片 PNG/SVG/PDF of any object (`/api/decks/{name}/image`, object.html through Chrome).
 - 語句潤飾 (toolbar 潤飾 `#insPolish` and the right-click menu of a text box being edited, `polishSelection` in `web/app.js`;
-  `crates/server/src/rewrite.rs`, `../docs/long-paper.md` §A): the shared `commons/ui/polish.js` over lore-polish's `/api/polish*`
+  `crates/server/src/rewrite.rs`, `../docs/long-paper.md` §A): the shared `../commons/ui/polish.js` over lore-polish's `/api/polish*`
   (`doc` = the deck) and lore-voice's `/api/voice*` (unavailable in `router_isolated`). One paragraph's selection is sent with
   equation runs as `$latex$` and breaks as `\n` (locked, `keep`; fields / LaTeX-less equations as `⟪n⟫`), the deck's registry
   macros locked too; 套用 = `exitEdit()` first (typing is its own step), then one `set_obj /text` transaction 「潤飾」 with the
@@ -139,11 +137,8 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   `web/` bundled as a resource, workspace from `sc_server::default_workspace()`. Icon source
   `icons/logo.svg` (L-Paper's neon style).
 - `web/`: static HTML/CSS/JS, no build step; the top bar, gear, menus, toast, ask and drawers are the shared shell (`lore_shell::FILES` serves `/icons.js` `/base.css` `/shell.js`; `mountShell` in `app.js`), ⌘F is `find.js`. `render.js` is the only renderer (editor canvas,
-  thumbnails, `print.html` for PDF). UI text in Traditional Chinese; icons from
-  L-Brain/L-Paper. Colours: the theme all LoreForge apps share — `/theme.css` and
-  `/theme.js` are `commons/ui/theme.{css,js}` (through `lore_home::theme`), `/api/theme` reads and
-  sets the shared choice, 設定 has the 外觀 picker (`LoreTheme.picker`). Slides, thumbnails, the
-  show, `object.html` and `print.html` never use theme tokens. KaTeX vendored in `web/vendor/katex`.
+  thumbnails, `print.html` for PDF). Icons from
+  L-Brain/L-Paper. KaTeX vendored in `web/vendor/katex`.
 - `../private-example/SlideComposer/`: starting layout of the private workspace (copied to `../private/SlideComposer` on first run).
 
 ## Decisions
@@ -166,7 +161,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
 - Progressive reveal = duplicate slides + ghost (default, design §13-4); animations optional.
 - Equations: imported OMML kept raw; display via pandoc OMML→LaTeX (cached per deck) + KaTeX;
   new equations LaTeX → OMML via `lore-math` (pandoc). PDF: headless Chrome prints `print.html`
-  (**v2: Typst**). Fonts not installed here (a template's brand font, Calibri, 微軟正黑體) fall back to
+  (**v2: Typst**). Fonts not installed here (a template's brand font, Office fonts) fall back to
   PT Sans / PingFang TC — widths differ slightly.
 
 ## Gaps (v1, prioritised)
@@ -179,7 +174,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
 3. Editing: children inside groups can be text-edited but not moved/resized individually;
    connector text labels; custom geometry point editing; merged-cell editing UI; per-cell
    borders UI; picture mask rectangles are edited numerically (no handles).
-4. Locked objects (charts/SmartArt/OLE) are kept but cannot be moved (none in the 4 decks).
+4. Locked objects (charts/SmartArt/OLE) are kept but cannot be moved.
 5. Equation edit replaces the first math run of a box. New/edited equation boxes get an
    `mc:Fallback` picture rendered by headless Chrome (`object.html`, KaTeX — looks close to,
    not identical with, PowerPoint's own rendering); without Chrome they export with no
@@ -189,13 +184,6 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
 
 ## Rules
 
-- Never commit keys, tokens, personal data, real user paths, real decks or the user's e-mail.
-  Real decks live only in the private workspace or a scratch folder; tests use synthetic decks.
-- Example and test users: `ellrin`, then `daidai`. Never invent names that look like real people.
 - Never overwrite a user's file, except the .pptx a deck is bound to (opened there or chosen in
   另存新檔): one-time backup first, atomic write, never over a version changed elsewhere. Exports never
   overwrite; deck.json writes are atomic; no code deletes backups or caches automatically.
-- Every frontend change (web/) is reviewed afterwards (screenshots in light/dark and narrow
-  widths); new CSS uses `--accent-text` for accent text, line icons and thin borders.
-- Commits: ellrin is the only author; no `Co-Authored-By` or AI attribution trailers.
-- Replies to the author in Traditional Chinese (繁體中文).
