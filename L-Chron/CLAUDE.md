@@ -10,9 +10,9 @@ layout the model generates and the author picks. Design: `../docs/l-chron.md`; A
 - Crates: the data layer is `../commons/crates/lore-chron` (`lore-chron`: types, files, index, progress, rows,
   today, ops, tags, Lore readers, layout, LLM task contracts; no network, no model calls; shared like kb-core,
   L-Echo and the CLI read and write the same files without L-Chron running), `crates/crawl` (`ch-crawl`), `crates/server`
-  (`ch-server`), `crates/cli` (`lorechron-cli`). `web/` is vanilla JS, one file per block in
+  (`ch-server`), `crates/cli` (`ch-cli`, binary `lorechron-cli`). `web/` is vanilla JS, one file per block in
   `web/blocks/`.
-- `commons/crates/lore-chron/src/types.rs`, `ids.rs`, `error.rs`, the `LoreRead` trait, the block list and
+- `../commons/crates/lore-chron/src/types.rs`, `ids.rs`, `error.rs`, the `LoreRead` trait, the block list and
   the task ids are FROZEN: change them through the main model only.
 - The program knows no topic. Topics live in a project's settings, proposed by the model and
   confirmed by the author. Never add topic-specific code (stocks, languages, diets…).
@@ -32,5 +32,4 @@ cargo test -p ch-crawl <filter>
 cargo run -p ch-server             # browser mode
 ```
 
-Tests use temp dirs and synthetic data, never `private/`, never the network or a real model.
-Replies to the author in Traditional Chinese (繁體中文).
+Tests never use the network or a real model.
