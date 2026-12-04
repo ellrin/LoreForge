@@ -1,18 +1,19 @@
 # L-Reader — notes for Claude Code
 
-Local-first PDF reader for research papers, Rust, later a Mac app (Tauri). Same structure and
+Local-first PDF reader for research papers, Rust, a Mac app (Tauri). Same structure and
 habits as L-Slide / L-Paper / L-Brain. Goal: learn fast what a paper needs you
 to master; the KB holds only what was digested (cards only on explicit action); the main output
 is citable sentences for L-Paper. Not in scope: PDF content editing, slide wizard (the top bar's 做成簡報 =
-`commons/ui/makedeck.js` hands the PDF to L-Slide's 論文報告, `{kind: "lr", sha}`), writing a review
-(the top bar's 寫 review = `commons/ui/makebook.js` hands it to L-Paper's 寫書, `docs/book.md`, with
-`readingExtras()` = red terms, paragraphs without 懂了, 問這篇 questions). Downloaded open-access papers come
+`../commons/ui/makedeck.js` hands the PDF to L-Slide's 論文報告, `{kind: "lr", sha}`), writing a review
+(the top bar's 寫 review = `../commons/ui/makebook.js` hands it to L-Paper's 寫書, `../docs/book.md`, with
+`readingExtras()` = red terms, paragraphs without 懂了, the questions in 問答紀錄). Downloaded open-access papers come
 in through `POST /api/papers/import {path}` (`lore_research::import_into_reader`).
 
 ## Commands
 
 ```sh
-cargo test                                         # lr-core + lr-server, offline (synthetic PDFs, fake KB, fake engine)
+cargo test -p lr-server <filter>                   # or -p lr-core; offline (synthetic PDFs, fake KB, fake engine)
+# when work here changes L-Brain's web/ or API, run L-Brain's tests too
 cargo run -p lr-server                             # http://127.0.0.1:7890, workspace ../private/LoreReader
 cargo run -p lorereader                            # desktop window (Tauri); not in default-members
 ../scripts/install-apps.sh L-Reader              # build the .app, install to /Applications, Dock
@@ -20,8 +21,6 @@ cargo run -p lr-core --example synth_pdf -- demo out.pdf   # the synthetic demo 
 cargo run -p lr-server --example isolated_server -- <empty folder> [port] [kb url]   # UI without model, keychain or claude CLI
 LOREREADER_LIBRARY=/tmp/lib LOREREADER_EXPORTS=/tmp/out LOREREADER_WORKSPACE=/tmp/ws cargo run -p lr-server
 ```
-
-Before a commit, the tests of the code you changed must pass (affected scope only, see the root CLAUDE.md; L-Brain's when its web/ or API changes).
 
 ## Layout
 
@@ -56,23 +55,21 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   `Shared`. `kb.rs` = L-Brain client (`names()` = its `GET /api/nodes`, else its card files while it is closed; cards are written through lore-cards (`AppState::brain`: L-Brain's API, else its folder), only from
   the author's action, `initial_state` learning|known; `lexicon()` = `GET /api/nodes` titles +
   aliases), `llm.rs` = lore-llm wired like L-Paper (`tasks.toml`: `lr-translate`
-  local:current → claude:selected, `lr-classify-terms` and `lr-paragraph`
-  claude:haiku → local:current (`CLOUD_FIRST`: Haiku is put ahead of the shared 整理 route's local-first order; the chip's 地 still means local only),
-  `lr-card` = web-searched card summary (`needs.web`, Claude only, `complete_web` refuses an answer without search sources; prompt and source picking are `lore_cards::search`, shared with L-Paper's and L-Slide's 加入知識庫);
-  `complete_on` = a per-call choice or the old models.json one (`auto | local | cloud | haiku | sonnet | opus`), strict, else the shared routes / overrides;
+  claude:selected → local:current, `lr-classify-terms`, `lr-paragraph` and `lr-notes`
+  claude:haiku → local:current (`CLOUD_FIRST`: they ask Claude first in `auto`; the chip's 地 still means local only),
+  `lr-card` = web-searched card summary (`lore_cards::search`);
+  `complete_on` = a per-call choice or the old models.json one (`auto | local | cloud | haiku | sonnet | opus`, or a full `claude:` / `local:` / `agy:` ref), strict, else the shared routes / overrides;
   in auto a call that fails after its engine was picked is tried once on the other kind; errors are `LlmFail` = lore-llm's `payload` (with `alternative`); keys `SharedKeys::for_app("LoreReader")`; the local
-  engine is config `[engine]`, else the shared model id of `private/shared/engine.toml` (re-read per
-  call) on the machine's one llama-server (lore-llm `shared_runtime`, `../docs/local-models.md`;
-  `llm::quit()` on Quit / ⌘Q / Ctrl-C)),
+  engine is config `[engine]`, else the shared one (lore-llm `shared_runtime`; `llm::quit()` on Quit / ⌘Q / Ctrl-C)),
   `reading.rs` = the reading aids over the text the page posts once per open (memory only):
   nouns, symbols, paragraphs (background run per paper started by 分析段落, newest run wins, cached per
   paragraph id), 一鍵加卡 (`POST …/nouns/card`: `lr-card` summary from a web search + the search's pages as
   sources, then `POST /api/nodes`; `save: false` = the add-card dialog's 起草摘要), 懂了 (`reading.json`), and `chat_context` (title, section, paragraph, chip
-  + its definition here, the author's KB states) for Ask Claude.
+  + its definition here, the author's KB states) for 問問題 through L-Echo (`echo.rs`).
   `Printer` / `Saver` / `WindowOpener` traits = the desktop print / save-panel / multi-window (`POST /api/windows/open`, `/api/info` `multi_window`) bridges.
   Selected text to L-Echo: `lore_shell::selection::router(Selections::new("lr"))` (isolated = L-Echo never reached) and `/selection.js`; the page's `echoGather` sends `{doc: sha, source: title, text, context: pageWindow(…) ±1,200 characters, scope: 第 n 頁[：section], readonly: true}` from the last selection the bar resolved, 右鍵 → 交給 L-Echo = `LoreSelection.send()`, every rewrite is refused (「這份文件不能修改」); `web/tests/selection.test.js` (node) tests `pageWindow`. L-Echo's 加入知識庫 for such a selection comes back as `POST /api/lore/card {title, doc: sha, scope: 第 n 頁… | page, context}` (`reading::echo_card`): the page from the scope, ±350 characters around the term from the page text, then the same `noun_card` (unknown paper 404, no page 400); `echoPayload`'s scope wording is therefore read by the server.
   `notes.rs` = 輸出筆記 (`../docs/reading-notes.md`): one `lore_know::formats::reading::ReadingNote` per paper from annotations, quotes, the questions of chat.json (`kind` ask / explain / none; long answers condensed by task `lr-notes`, `{condense: false}` = the draft that opens at once) and a last 待釐清 section; merged over the kept note (`merge_counted`); saved to L-Brain's category `lr.notes` (its `/api/hub/items` while it runs, else `reading::save` on its hub folder); `NoteStore` / `Condenser` are replaced in tests (`notes::install`). The page: 匯出 → 輸出筆記… (`exportNotes`).
-  `echo.rs` = L-Reader through L-Echo (`lore_shell::focus`, `../docs/echo-focus.md`): `ReaderHost` offers 問問題 (typed), 翻譯, 解釋, 摘要 and 做註記 (a draft brief: the turn comes back only when he confirmed, and becomes an annotation on the selection's own rectangles from `state.anchor`, else the paragraph's box) for an open paper; a brief reads the selection, else the paragraph in `state`, else the page in view (paragraphs built from the text the page posted, no model), with `chat_system` / `TRANSLATE_SYSTEM` as the rules and the paper's last 20 turns for 問問題; a finished turn goes into `chat.json` under `write`. The page: `LoreShell.focus({doc, onTurn, area})` in `wire()` (the PDF's own page number, the paragraph only while on that page, pages = `clear`, the right panel = `room`). L-Reader has no question box of its own any more: 06 = 問答紀錄 (the record), the selection's A, 這段我卡住了 and a stuck point's menu hand over to L-Echo (`sendToEcho`, `handToEcho`). `wireTextSelection` = pdf.js's endOfContent handling (a drag over empty space does not select the whole page).
+  `echo.rs` = L-Reader through L-Echo (`lore_shell::focus`, `../docs/echo-focus.md`): `ReaderHost` offers 問問題 (typed), 翻譯, 解釋, 摘要 and 做註記 (a draft brief: the turn comes back only when he confirmed, and becomes an annotation on the selection's own rectangles from `state.anchor`, else the paragraph's box) for an open paper; a brief reads the selection, else the paragraph in `state`, else the page in view (paragraphs built from the text the page posted, no model), with `chat_system` / `TRANSLATE_SYSTEM` as the rules and the paper's last 20 turns for 問問題; a finished turn goes into `chat.json` under `write`. The page: `LoreShell.focus({doc, onTurn, area})` in `wire()` (the PDF's own page number, the paragraph only while on that page, pages = `clear`, the right panel = `room`). L-Reader has no question box of its own: 06 = 問答紀錄 (the record), the selection's A, 這段我卡住了 and a stuck point's menu hand over to L-Echo (`sendToEcho`, `handToEcho`). `wireTextSelection` = pdf.js's endOfContent handling (a drag over empty space does not select the whole page).
 - `apps/desktop` (`lorereader`): Tauri shell on 7890 (KB links point there); reuses an
   lr-server already on 7890, else binds it (free port if taken). Registers `NativePrinter`
   (`print-{id}` windows, `WebviewWindow::print()` on `/api/print/ready`), `NativeSaver`
@@ -87,10 +84,10 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   (or focus the existing window without resetting its page).
 - `web/`: static HTML/CSS/JS, no build step; `app.js` is an ES module over pdf.js
   (`web/vendor/pdfjs`, 5.7.284, Apache-2.0; keep LICENSE + VERSION). `print.html` renders pages
-  at ~216 dpi. The shared shell (`docs/shell.md`): `/icons.js`, `/base.css`, `/shell.js` are
+  at ~216 dpi. The shared shell (`../docs/shell.md`): `/icons.js`, `/base.css`, `/shell.js` are
   `lore_shell::FILES` (no icons.js in web/), `/notation-panel.js` the shared 對照表 component;
   `LoreShell.mount` builds the top bar, gear (一般 · 外觀 · 模型 · 快捷鍵), drawers, ⌘F / ⌘S;
-  the right panel is `LoreShell.block`s (01 名詞 … 06 問這篇). 翻頁 (`S.view = "flip"`, the `FL` section of
+  the right panel is `LoreShell.block`s (01 名詞 … 06 問答紀錄). 翻頁 (`S.view = "flip"`, the `FL` section of
   app.js): the same page elements in a `.book` (`.bk-l`/`.bk-r`, page 1 alone on the right; one page when
   ≤1100px or portrait), the spread's neighbours in a laid-out invisible `.stash` (pre-rendered, text layers
   measure right), the rest unrendered and detached; `scrollToPage` / `jumpTo` / `flashBox` go through
@@ -99,8 +96,8 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   engine chips' `overrides`) and `/api/links/open` are `lore_engines::router` (isolated: no
   keychain / CLI / opener, process routing not installed). styles.css keeps only what base.css
   does not own.
-- 動起來 (`web/eqplot.js`, `animateEquation` in app.js): lore-plot's router is mounted (`plot_routes`, `/plot/*`), its tasks merged A composite loss or a distribution objective first offers its simulation scenes (`LorePlot.animateLatex`, `/plot/api/equation/scenes`, no model; `../docs/plot.md` §11).
-  (`equation-plot`; `llm::engine_tasks()` for the 模型 tab); the editor opens with the equation's LaTeX, its symbols (colour roles) and paragraph.
+- 動起來 (`web/eqplot.js`, `animateEquation` in app.js): lore-plot's router is mounted (`plot_routes`, `/plot/*`), its tasks merged
+  (`equation-plot`; `llm::engine_tasks()` for the 模型 tab); the editor opens with the equation's LaTeX, its symbols (colour roles) and paragraph. A composite loss or a distribution objective first offers its simulation scenes (`LorePlot.animateLatex`, `/plot/api/equation/scenes`, no model; `../docs/plot.md` §11).
 - `../private-example/LoreReader/`: seed of the private workspace (README, `ignore-words.txt`, `papers/`).
 
 ## Decisions
@@ -117,7 +114,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   amber = learning / stale / no state; green = known. The page sends all pages' pdf.js text
   once (`POST /api/papers/{sha}/read`); the server never stores the paper's text. KB names
   come from `GET /api/nodes` (read only; no `/api/scan`, no encounters).
-  `ignore-words.txt` replaced `known-words.txt` (migrated once by `reading::ignore_file`).
+  The ignore list is `ignore-words.txt`; an old `known-words.txt` is moved into it once (`reading::ignore_file`).
 - Opening a paper calls no model: 分類名詞 and 分析段落 are buttons (the reader who only looks at the PDF
   never loads the local model).
 - Classification: `lr-classify-terms` (Haiku first, then local) in batches of 15 (`{limit}`), each saved and
@@ -148,11 +145,6 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   L-Slide (`crates/server/src/reader.rs`, the 論文 panel) read the library's `papers/<sha256>/*.json`
   and PDFs straight from disk, read-only; they do not call `/api/quotes`. Changing these files' schema
   means changing both readers too.
-- Theme: the one all LoreForge apps share. `/theme.css` and `/theme.js` are `commons/ui/theme.{css,js}`
-  (compiled in through `lore_home::theme`; the script carries the shared choice from
-  `private/shared/ui.toml`), `GET`/`PUT /api/theme` read and set it; the gear's 外觀 tab is the
-  picker (`LoreTheme.picker`). `data-mode` (dark / light) follows the theme. PDF pages,
-  thumbnails and `print.html` never use theme tokens.
 - Symbol table: `papers/<sha256>/symbols.json` (lore-notation fields + scope, grade,
   resolved_by). Grades are evidence-based: the program gives 🟢 only with the quoted sentence,
   🔴 only for two definitions in the same paper (never vs the author's notation). Keys are
@@ -164,17 +156,10 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
 
 ## Not tested on real hardware
 
-- The Tauri app (no WebKitGTK here: `apps/desktop` does not compile on this Linux box), the
-  native print dialog and a real printer; real local models / Claude; real papers.
+- The Tauri app, the native print dialog and a real printer; real local models / Claude; real papers.
 - 翻頁 in WKWebView (the 3D turn, `backface-visibility`), a real trackpad swipe and touch; checked only
   in headless Chrome with synthetic events.
 
 ## Rules
 
-- Never commit PDFs (other than tests' generated bytes), personal data, real user paths, keys
-  or the user's e-mail. The library is outside git by construction; tests use temp dirs.
 - Tests never call the real KB, a real model, the `claude` CLI or the keychain (`state(…, isolated=true)`).
-- Every web/ change is reviewed with screenshots in light/dark and narrow widths; new CSS uses
-  `--accent-text` for accent text, line icons and thin borders. UI text in Traditional Chinese.
-- Commits: ellrin is the only author; no `Co-Authored-By` or AI attribution trailers.
-- Replies to the author in Traditional Chinese (繁體中文).
