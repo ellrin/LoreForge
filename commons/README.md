@@ -104,6 +104,23 @@ impl Plot {
 ```
 - 期刊規格決議順序：`doc` → `Plot::venue_fn(&doc)`（`L-Paper` 讀 `PaperComposer/venues/<template>/profile.toml`）→ `None` 時 fallback `venue_of(&style)`。
 
+#### Result 圖表硬性流程限制（Guardrails）
+
+```rust
+// 套用於 lore-plot propose/validate 與 L-Paper 放進論文前檢核：
+// 1. ours Emphasis Gate:
+//    多系列比較（bar / line / roc / pr 且 series.len() >= 2）須明確標記 `ours: true`（或 `no_ours: true`），
+//    確保 `mine.toml` 的深梅紫 `#5E2A6E` 落在主角方法上。
+// 2. Data-Caption Gate:
+//    資料表含 `err` / `ci_low` / `ci_high` 時，對應 series 必帶 `err` 繪製誤差線；
+//    反之所有 series 皆無 `err` 時，驗證器禁止 caption 宣稱 "95% CI" / "± SD"。
+// 3. Style + survey.md Gate:
+//    論文固定預設 `style = settings.default_style`（"mine"），投影片固定 `settings.slide_style`（"mine-slide"），
+//    禁止硬寫 fallback `"clean"`；ROC/PR 圖例必含 `AUROC/AUPRC = 0.xxx`，混淆矩陣固定 `cmap = "purples"`。
+// 4. No Stand-in Gate（L-Paper）:
+//    編譯／審稿前掃描 `sections/*.tex` 是否殘留 `Planned figure F*` 佔位框，有則列出缺圖清單提醒補畫。
+```
+
 ### 3. `lore-know::flowknow` ↔ `lore-flow::knowledge`（凍結型別）
 
 ```rust
