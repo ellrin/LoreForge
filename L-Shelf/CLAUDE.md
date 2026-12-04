@@ -1,14 +1,17 @@
 # L-Shelf — notes for Claude Code
 
-Local file catalog: finds files by content (sha256), time axes and (later) tags, without ever
-moving them. Design draft: `../docs/loreshelf.md`. Wave 1 = read-only scan + report
-(`../commons/crates/lore-catalog`); later waves add content extraction, local-model tags, the
-3D view, L-Echo and L-Brain links.
+Local file catalog: finds files by content (sha256), time axes and labels; files move only
+through 歸位 (Decisions). Design draft: `../docs/loreshelf.md`. The scan + report are
+`../commons/crates/lore-catalog`; L-Shelf adds content extraction, model labels, the 3D view,
+歸位, the background inbox, and the L-Echo and L-Brain links.
 
 ## Commands
 
+Commands that change anything (move, rename, tag, `--write`, `undo`) or call a model over his files run
+only when the author asks; counts and `--dry` runs are free.
+
 ```sh
-cargo test                                   # CLI + shelf-server tests, offline (temp catalog, fake opener)
+cargo test -p shelf-server <filter>          # server tests, offline (temp catalog, fake opener); the CLI's: -p loreshelf-cli
 cargo run -p shelf-server                    # http://127.0.0.1:7900 (ports.json `ls`; LORESHELF_PORT, next free port if taken)
 cargo run -p loreshelf                       # desktop window (Tauri); not in default-members
 ../scripts/install-apps.sh L-Shelf         # build the .app, install to /Applications, Dock
@@ -21,35 +24,38 @@ cargo run --release -p loreshelf-cli -- mastered <dir>...  # folders he knows al
 cargo run --release -p loreshelf-cli -- known-cards [--write]  # their terms (model verdict `term`) → known KB cards (API while KB runs, else kb-core); no file names in cards
 cargo run --release -p loreshelf-cli -- classify [N] [--cloud]  # the local model sorts the pool; per batch, resumable, background priority (hours); then ignore-words --write. --cloud: Claude Haiku (shelf-card-titles) for the terms found in papers / slide decks only (Term::cloud_ok), with only their sentences; the rest wait for the local model
 cargo run --release -p loreshelf-cli -- plan [<source> [page]]  # 歸位 phase A: where each file / folder should go (`<catalog>/filing-plan.json`); nothing moves
-cargo run --release -p loreshelf-cli -- move <source> [--dry]  # 歸位 phase B (CLI): move the rows the rules are sure of (`filing::certain`), rename only, journaled
+cargo run --release -p loreshelf-cli -- move <source> [--dry]  # 歸位 phase B from the CLI: move the rows the rules are sure of (`filing::certain`), rename only, journaled
 cargo run --release -p loreshelf-cli -- undo  # move the last batch back (`<catalog>/filing-journal.jsonl`)
-cargo run --release -p loreshelf-cli -- guess [<source>]  # 歸位 phase D: rows the rules left open → Haiku (paper / deck text only) or the local model (the rest); `<catalog>/filing-ai.json`
+cargo run --release -p loreshelf-cli -- guess [<source>]  # 歸位 phase D: rows the rules left open → the local model first (every file asked), then Claude Haiku for the papers / decks it cleared (text only); `<catalog>/filing-ai.json`
 cargo run --release -p loreshelf-cli -- move <source> --model [--dry]  # move the rows the model placed (only after the author looked at the --dry list)
-cargo run --release -p loreshelf-cli -- ignore-words [--write]  # general words + names → private/LoreReader/ignore-words.txt (「這不是術語」, every paper reader; lines tagged `# L-Shelf`)
-cargo run --release -p loreshelf-cli -- card-content      # Claude Haiku writes each kept card's zh-TW summary + 2–4 sentence body (a card never gets PDF quotes)
-cargo run --release -p loreshelf-cli -- known-cards --refill [--write]  # cards L-Shelf made with quotes only (progress log `via: loreshelf`) get those words, through L-Brain's API
+cargo run --release -p loreshelf-cli -- ignore-words [--write]  # general words + names → private/LoreReader/ignore-words.txt (「這不是術語」, every paper reader; lines tagged `# LoreShelf`)
+cargo run --release -p loreshelf-cli -- card-content      # Claude Haiku writes each kept card's zh-TW summary + 2–4 sentence body (a card never gets PDF quotes; no web search yet: a code to-do, his rule is 知識建立一定要上網查)
+cargo run --release -p loreshelf-cli -- known-cards --refill [--write]  # cards L-Shelf made (progress log `via: loreshelf`) whose body is still only quotes get those words; the ones card-content dropped as basics go to L-Brain's trash; through L-Brain's API (it must be open)
 cargo run --release -p loreshelf-cli -- study-cards [--write]  # terms of the fields in private/shared/learning.json → 不熟 (learning) cards (L-Deck's 知識卡輪播); paper terms by Claude, the rest by the local model
-cargo run --release -p loreshelf-cli -- ignore-words --recheck [--write]  # words called general under the old rule that are not everyday: off the ignore list, asked again by classify
+cargo run --release -p loreshelf-cli -- ignore-words --recheck [--write]  # words marked general that are not everyday words (`Filters::is_everyday`): off the ignore list (`# LoreShelf` lines only), asked again by classify
 cargo run --release -p loreshelf-cli -- kb-tags [--write] [--sample N] [--ids a,b] [--vocab tags.json]  # every KB card: domains (first = colour) + 2–4 `domain/subtopic` tags, only from the vocabulary (`--vocab`, default the KB's tags.json; the author's list lives in private only); every card on Haiku (`shelf-card-titles`; author 2026-11-14: knowledge cards may go to the cloud), the local model (`shelf-card-local`) only when Haiku is unavailable; --write = `PUT /api/tags` + `PUT /api/nodes/{id}` with the revision (kb-core when KB is closed). known-cards / study-cards write registered domains only (`Vocabulary::map_field`), `classify` reads the fields by their zh labels
-cargo run --release -p loreshelf-cli -- card-titles       # Claude Haiku (subscription CLI, else ANTHROPIC_API_KEY; never the keychain) checks the mastered terms once and titles the cards; paper / slide terms and sentences only
+cargo run --release -p loreshelf-cli -- card-titles       # Claude Haiku (the subscription's `claude` CLI, else `ANTHROPIC_API_KEY` from the environment; L-Shelf does not read the keychain, whose prompt would stop a background run) checks the mastered terms once and titles the cards; paper / slide terms and sentences only
+cargo run --release -p loreshelf-cli -- labels [--count]  # search labels for every document, project and dataset the local model has not seen yet: the local model first, Claude Haiku only for the papers / decks it cleared (text only); `<catalog>/filing-ai.json`
+cargo run --release -p loreshelf-cli -- auto [--local-only] [--ac-only] [--idle-mins N] [--auto-move] [--notify]  # off-hours run: scan the 歸位 sources, extract, labels, Finder tags (`sync_finder_tags`), refresh the plan; with `--auto-move` or `auto_move` on it also moves the `filing::auto_movable` rows (journaled, `undo`)
+../scripts/install-shelf-schedule.sh [--weekly D HH:MM | --daily HH:MM] [--idle-mins N] [--uninstall | --status]  # launchd job running `auto --ac-only --idle-mins N --local-only --notify` (default Sundays 03:00)
 LORESHELF_HOME=/tmp/shelf LOREFORGE_CACHE=/tmp/cache cargo run -p loreshelf-cli -- scan <dir>   # throwaway catalog
 ```
 
-Before a commit, the tests of the code you changed must pass (affected scope only, see the root CLAUDE.md).
-
 ## Layout
 
-- `crates/cli` (package `loreshelf-cli`, `loreshelf-cli` binary): `scan <dir>...`, `report`. Reads `LORESHELF_HOME` and the
-  cache dir; everything else is in `lore-catalog`.
+- `crates/cli` (package `loreshelf-cli`, `loreshelf-cli` binary): the commands above (`scan`, `report`, `extract`, `terms`,
+  `mastered`, `known-cards`, `study-cards`, `classify`, `card-titles`, `card-content`, `ignore-words`, `kb-tags`, `plan`,
+  `move`, `undo`, `guess`, `labels`, `auto`); no argument or an unknown one prints the usage. Reads `LORESHELF_HOME` and the
+  cache dir; the scan, whole text and term pool are in `lore-catalog`, the rest in `shelf-server`'s modules.
 - `crates/server` (`shelf-server`): axum on 127.0.0.1 only. Serves `web/` (no-cache), the shared
   theme (`/theme.css`, `/theme.js`, `/api/theme`) and shell kit (`/icons.js`, `/base.css`,
-  `/shell.js`), `/api/health`, and a read-only API over the catalog: `GET /api/files?limit=`
+  `/shell.js`), `/api/health`, and an API over the catalog: `GET /api/files?limit=`
   (names only, no paths), `GET /api/files/{id}` (+ `paths`, generated `description`),
   `GET /api/neighbors/{id}?k=12&layers=2` (`index.rs`: name tokens IDF cosine, time kernel,
   kind/ext, download host, shared folder; `parts` = each factor's share), `POST /api/open/{id}`
   (`openwith.rs`, one table `BY_EXT`: PDF → L-Reader, .pptx → L-Slide, .docx / .tex / a LaTeX
   project's `main.tex` → L-Paper, `open -a <App>`; the app not in `/Applications` (`Runner::installed`)
-  or any other type (.key / .ppt / .doc: no Lore app reads them) → the system default; datasets as before;
+  or any other type (.key / .ppt / .doc: no Lore app reads them) → the system default; datasets too;
   an `.app` is revealed, never launched), `POST /api/reveal/{id}` (`open -R`). `GET /api/thumb/{id}?s=512`
   (`thumbs.rs`: QuickLook `qlmanage -t` through the `Runner`, 5 s timeout, 2 at a time, cache
   `<cache>/LoreForge/shelf/thumbs/<id>-<s>.png` + `.none` markers, LRU 200 MB; never app bundles,
@@ -99,8 +105,10 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   keep / title / field per mastered `term` with `cloud_ok`, answers in `<cache>/card-titles.json`
   (beside the pool, so a running classify never drops them); `known-cards` makes one card per title,
   none the KB already has.
-  歸位 (`filing.rs`, phase A, plan only): settings `<catalog>/filing.json` (`root` = `~/Documents/Shelf`,
-  `sources`, `keep` = folders apps use); rows = a folder whose contents agree (course folders under
+  歸位 (`filing.rs`; phase A = the plan): settings `<catalog>/filing.json` (`root` = `~/Documents/Shelf`,
+  `sources`, `keep` = folders apps use, `bundle` = folders moved only whole, `personal` = folders whose
+  files never go to the cloud, `topics` = topic merges, `sync_finder_tags` (on by default), `auto_move`
+  (off by default)); rows = a folder whose contents agree (course folders under
   `courses/[<school>/]<term>/<course>`, a research folder = a topic of its own `Research/<path below the
   opened container>`, a tool's fonts → `Software/<name>`), else its parts; projects / datasets / packages
   one row; personal papers by name (`PERSONAL` words, never a paper) → `Personal/{IDs, Finance, Medical,
@@ -109,13 +117,22 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   `need-name` (not plain ASCII), `sensitive`, `duplicate`. Name words (`BY_NAME`: School/{IRB, Funding, Travel, Forms}, Career,
   Templates, Software/Manuals, Learning/Languages, Research/?/Manuscripts, Library/Books) place a file
   only, never its folder (`Place::by_name`); `secret` names (lore-catalog `category::secret_name`) →
-  `Personal/Secrets`, never read into full text. Phase B from the CLI: `move` = `filing::certain` rows
-  (rename only, `free` name beside a taken one, journal per batch, `undo` = last batch back); the
-  plan drops paths no longer on disk. Phase D (`filing_ai.rs`): open rows → Haiku with the text alone
-  (`d1`, `d2` keys; no name / path / folder) or the local model (name + text; answer must be one of
-  `TARGETS`); topic joins an existing `Research/<Topic>` by `match_topic`, else `new-topic`; labels
-  (3–5 English) stay in `filing-ai.json` for L-Shelf's own search (no Finder tags, author
-  2026-11-13); `by-model` rows are never `certain`.
+  `Personal/Secrets`, never read into full text. Phase B: the CLI `move` (`filing::certain` rows;
+  `--model` = the model-placed ones) and the 歸位 drawer (`/api/filing/{plan,refresh,move,trash,undo,policy}`,
+  `filing_api.rs`); `filing::apply` renames only (same volume; `free` name beside a taken one), journals
+  per batch (`filing-journal.jsonl`) and updates the catalog's paths (`record_moves_in_catalog`);
+  移到垃圾桶 = a rename into `~/.Trash`, journaled the same way; `undo` = the last batch back. The
+  plan drops paths no longer on disk. Phase D (`filing_ai.rs`; `guess` = open rows, `labels` = every
+  document, project and dataset): the local model first, for every file asked (name + text: `personal`
+  or not, a target that must be one of `TARGETS`, labels), then Claude Haiku only for the papers /
+  slide decks it cleared as not personal, with the text alone (`d1`, `d2` keys; no name / path /
+  folder); topic joins an existing `Research/<Topic>` by `match_topic`, else `new-topic`; labels
+  (4–8, English and Traditional Chinese) stay in `filing-ai.json` for L-Shelf's own search
+  (`via: label`; no Finder tags, author 2026-11-13), but `auto` writes up to 5 of them and the
+  個人資料 tag as Finder tags while `sync_finder_tags` is on, its default (never in `keep` folders,
+  git repos, projects, datasets, packages or secret files; code of 2026-12-01, after his word): whether it
+  stays is his call, leave it as it is until he says; `by-model` rows are
+  never `certain`.
   `web/` (no build step; shared files from root paths): `app.js` = the globe (the focus at the pole of a
   wire sphere, neighbours on it as small round nodes, drag = turning it, `place` → `toVec`; canvases
   `lback` ¼ res / `lglobe` ½ res / `lbond` full res, nodes are DOM), the callouts outside the limb
@@ -124,7 +141,16 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   (`/`; chips = the server's facets, Enter = go to that file on the globe), the
   readout at the bottom-left with the 用途 chips (`+` → known ones or a new `u:<name>`), filters,
   timeline, dataset view and the release tiers; `scene.js` = frame scheduler and kind pictures;
-  `compass.js` = factor shares → angle. Colours only from theme tokens (`readTheme`).
+  `compass.js` = factor shares → angle; `filing.js` = the 歸位 drawer (`window.LoreFiling.mount`, in
+  the top bar's right slot, key G): groups 自動收件匣 / 規則確定 / 模型建議 / 資料夾待審 / 需指定去向,
+  20 rows a page, select all, confirm, move, 移到垃圾桶, 復原上一批, folder policies (keep / bundle /
+  personal) and 離峰自動歸位 (`auto_move`). Colours only from theme tokens (`readTheme`).
+- Background inbox (`watcher.rs`, `inbox.rs`; `<catalog>/watcher.json`, on by default, started by
+  `bind`, so by the server and the desktop app): new files in the watched folders (default the 歸位 `sources`) → sha256 duplicate check, then
+  local models only (Granite through `lore-granite`, task `shelf-vision-kvp`) → proposals in
+  `<catalog>/inbox.json`, shown as 自動收件匣 in the drawer; nothing moves until the author applies a
+  batch (`POST /api/inbox/apply` → `filing::apply`, journaled). Routes `/api/inbox*`, `/api/watcher/*`,
+  `/api/visual/*`.
 - `apps/desktop` (package `loreshelf`, Tauri 2): shelf-server in-process on 7900 (next free port
   if taken; an existing shelf-server answering `/api/health` there is reused), ports.json `ls`.
   One transparent window (`macOSPrivateApi`; the usual window buttons over the page, `TitleBarStyle::Overlay`, no title — the red button quits the app, full screen works, the saved size skips full screen) with vibrancy
@@ -132,7 +158,7 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
   編輯, 視窗 最小化 ⌘M / 收起 ⌘W); Dock click (`RunEvent::Reopen`) hides the window when it is in
   front, else shows it. Page → app: `window.__TAURI__.core.invoke("hide")` (Esc), allowed through
   the app manifest in `build.rs` + `capabilities/default.json` (`allow-hide`, remote 127.0.0.1).
-  App → page: `window.L-Shelf && L-Shelf.setActivity("active" | "blurred" | "hidden")` on
+  App → page: `window.LoreShelf && LoreShelf.setActivity("active" | "blurred" | "hidden")` on
   focus / blur and, polled once a second on the main thread, hide / minimise / macOS occlusion
   (`NSWindow.occlusionState` via objc2); sent only on change. Icon source `icons/logo.svg`; to
   change it, export a 1024 px `logo.png` (`sips -s format png -Z 1024 icons/logo.svg --out
@@ -149,15 +175,18 @@ Before a commit, the tests of the code you changed must pass (affected scope onl
 - **Files move only in a batch the author confirms** (歸位, author 2026-11-13). Scans only read
   (no xattrs written, no Finder tags, no renames); placeholders and dataless iCloud files are never
   opened (no downloads). Phase A (`filing.rs`, `loreshelf-cli plan`) only writes a plan; the move
-  itself (phase B: popup, 20 rows a page, select all, confirm, undo per batch; same volume = plain
-  rename, other volume = copy, check the hash, then remove) comes later. Every folder name of the
-  new tree is English.
+  itself (phase B: the 歸位 drawer, 20 rows a page, select all, confirm, undo per batch; or `move` /
+  `undo` from the CLI) renames on the same volume; a row that would cross volumes is skipped and
+  reported. In code, `auto` also moves the `filing::auto_movable` rows without a batch confirmation
+  while `auto_move` is on (off by default; the drawer's 離峰自動歸位; code of 2026-12-01). His word is that
+  nothing moves without his confirmation (2026-11-13, GitHub issue #4 2026-12-03); whether the switch stays
+  is his call, leave it as it is until he says. Every folder
+  name of the new tree is English.
 - **Catalog is local-only.** It holds names and paths: never in a repo with a remote, never in
   iCloud Drive or this repo, never pushed (hook + `lore-gitsync` refusal). A cloud model may
   read the text of a paper or slide deck (`cloud_ok`), never a file name, path or folder name;
   every other file stays with the local model.
-- **Code is public, data is not.** Tests use temp dirs and synthetic files; no real paths or file
-  names in code, docs or tests. Example users `ellrin`, `daidai`.
+- **Code is public, data is not.** No real paths or file names in code, docs or tests.
 - Projects, macOS packages (`.app`, …) and datasets (> 500 files, ≥ 90 % one extension) are one
   record each; their insides are never catalogued file by file, except the documents (PDF, Word, slides, `scan::is_document`) in a project or a dataset, which are still files of their own. Git projects are identified by
   their root commit (clones = one record); other units by path + fingerprint (moves keep the record).
