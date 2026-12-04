@@ -393,16 +393,22 @@ pub async fn adjust(llm: &dyn Llm, ctx: &Context, spec: &Value, ask: &str, image
     Ok(Reply { alternatives: vec![], spec: Some(new), changes, note: v["note"].as_str().unwrap_or("").into(), question: v["question"].as_str().filter(|q| !q.trim().is_empty()).map(str::to_string), skipped: vec![], engine })
 }
 
-/// The author's preferences for the prompt: `private/shared/plot/assist.md` and his default style.
+/// The author's preferences for the prompt: `private/shared/plot/assist.md`, `survey.md`, and his default style.
 pub fn preferences(home: &lore_home::Home) -> String {
     let dir = crate::style::private_dir(home);
-    let mut s = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("assist.md")).ok()).unwrap_or_default();
+    let read = |name: &str| {
+        dir.as_ref()
+            .and_then(|d| std::fs::read_to_string(d.join(name)).ok())
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    };
+    let mut parts: Vec<String> = ["assist.md", "survey.md"].into_iter().filter_map(read).collect();
     let settings = crate::style::settings(home);
     if let Some(d) = settings.default_style {
-        s += &format!("\nDefault style for papers: {d}.");
+        parts.push(format!("Default style for papers: {d}."));
     }
     if let Some(d) = settings.slide_style {
-        s += &format!("\nDefault style for slides: {d}.");
+        parts.push(format!("Default style for slides: {d}."));
     }
-    s
+    parts.join("\n\n")
 }

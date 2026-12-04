@@ -373,34 +373,88 @@ pub fn module_note(item: &Item) -> Option<ModuleNote> {
     })
 }
 
-/// A made figure as a worked example.
+fn params_value(item: &Item) -> Option<Value> {
+    match item.fields.get("params") {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok(),
+        Some(v @ Value::Object(_)) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+fn has_nonempty_timeline(params: &Value) -> bool {
+    match params.get("timeline") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(o)) => !o.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Bool(b)) => *b,
+        Some(_) => true,
+    }
+}
+
+/// A made figure or reference figure as a worked example.
 pub fn example(item: &Item) -> Option<Example> {
-    if item.field("what") != what::SPEC {
+    let what_ = item.field("what");
+    if !matches!(what_, what::SPEC | what::REFERENCE) {
         return None;
     }
-    let author = item.field("prompt").trim();
-    let commands = item.field("commands").trim();
-    let dsl = match item.fields.get("params") {
-        Some(Value::Object(o)) => o.get("dsl").and_then(Value::as_str).unwrap_or("").to_string(),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok().and_then(|v| v.get("dsl").and_then(Value::as_str).map(str::to_string)).unwrap_or_default(),
-        _ => String::new(),
+    let params = params_value(item);
+    let params_dsl = params.as_ref().and_then(|v| v.get("dsl")).and_then(Value::as_str).unwrap_or("");
+    let dsl = if what_ == what::SPEC {
+        if params.as_ref().is_some_and(has_nonempty_timeline) && params_dsl.trim().is_empty() {
+            return None;
+        }
+        if !params_dsl.trim().is_empty() {
+            params_dsl.to_string()
+        } else {
+            item.field("commands").trim().to_string()
+        }
+    } else {
+        params_dsl.to_string()
     };
-    // how the figure was commanded, when it is known, is what the draft reads in place of the raw text
-    let dsl = if commands.is_empty() { dsl } else { commands.to_string() };
+    let prompt = item.field("prompt").trim();
+    let description = if prompt.is_empty() { item.field("description").trim().to_string() } else { prompt.to_string() };
+    let mut tags = tags_of(item);
+    if what_ == what::REFERENCE
+        && (item.field("by").trim() == "author" || item.all_tags().contains(&"author"))
+        && !tags.iter().any(|t| t == "author")
+    {
+        tags.push("author".to_string());
+    }
     Some(Example {
         id: item.id.clone(),
         title: item.title.clone(),
-        description: if author.is_empty() { item.field("description").trim().to_string() } else { author.to_string() },
+        description,
         dsl,
         inputs: vars_of(item.field("inputs")),
         outputs: vars_of(item.field("outputs")),
-        tags: tags_of(item),
+        tags,
     })
 }
 
-/// Every module and made figure among `items`, in order.
+/// Every module and made figure (plus unconverted reference figures) among `items`.
+/// Made specs come first; a reference already converted into a spec (`made_from`) is omitted
+/// so it never shadows or duplicates its made figure.
 pub fn knowledge(items: &[Item]) -> Knowledge {
-    Knowledge { modules: items.iter().filter_map(module_note).collect(), examples: items.iter().filter_map(example).collect() }
+    let made_refs: std::collections::HashSet<&str> = items
+        .iter()
+        .filter(|i| i.field("what") == what::SPEC)
+        .map(|i| i.field("made_from").trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut examples: Vec<Example> = items
+        .iter()
+        .filter(|i| i.field("what") == what::SPEC)
+        .filter_map(example)
+        .collect();
+    for item in items.iter().filter(|i| i.field("what") == what::REFERENCE) {
+        if !made_refs.contains(item.id.as_str()) {
+            if let Some(ex) = example(item) {
+                examples.push(ex);
+            }
+        }
+    }
+    Knowledge { modules: items.iter().filter_map(module_note).collect(), examples }
 }
 
 #[cfg(test)]
@@ -468,16 +522,18 @@ mod tests {
         f.id = "c:k1".into();
         f.set("what", "spec").set("params", json!({"dsl": DSL})).set("description", "Derived.").set("outputs", "p | image | pred");
         let mut r = Item::new("c", format::FIGURE, "Ref", Source::author());
-        r.set("what", "reference");
+        r.id = "c:r1".into();
+        r.set("what", "reference").set("description", "A reference.");
         let k = knowledge(&[m, f.clone(), r]);
         assert_eq!(k.modules.len(), 1);
         let n = &k.modules[0];
         assert_eq!((n.kind.as_str(), n.style.as_str(), n.prompt.as_str()), ("unet", "bars", "For masks."));
         assert_eq!(n.inputs[1].kind, "other");
         assert_eq!(n.tags, ["medical", "unet"]);
-        assert_eq!(k.examples.len(), 1);
+        assert_eq!(k.examples.len(), 2);
         let e = &k.examples[0];
         assert_eq!((e.id.as_str(), e.description.as_str(), e.dsl.as_str()), ("c:k1", "Derived.", DSL));
+        assert_eq!((k.examples[1].id.as_str(), k.examples[1].description.as_str()), ("c:r1", "A reference."));
         f.set("prompt", "Author's words.");
         assert_eq!(example(&f).unwrap().description, "Author's words.");
     }
@@ -566,13 +622,72 @@ mod tests {
     }
 
     #[test]
-    fn a_made_figures_commands_reach_the_next_draft() {
+    fn params_dsl_is_not_overwritten_by_commands() {
         let mut f = Item::new("c", format::FIGURE, "Whole", Source::author());
         f.set("what", "spec").set("params", json!({"dsl": DSL}));
         assert_eq!(example(&f).unwrap().dsl, DSL);
         fill_item(&mut f, &Library::default());
+        assert!(!f.field("commands").is_empty());
         let e = example(&f).unwrap();
-        assert!(e.dsl.starts_with("# 0 開頭\nfig t") && e.dsl.contains("# 3 串起來"), "{}", e.dsl);
+        assert_eq!(e.dsl, DSL);
+
+        // Only falls back to commands when params.dsl is empty
+        let mut fallback = Item::new("c", format::FIGURE, "Fallback", Source::author());
+        fallback.set("what", "spec").set("params", json!({"dsl": ""})).set("commands", "fig f\na: box \"A\"\n");
+        assert_eq!(example(&fallback).unwrap().dsl, "fig f\na: box \"A\"");
+    }
+
+    #[test]
+    fn timeline_specs_are_filtered_out_of_examples() {
+        let mut tl = Item::new("sc.flowspecs", format::FIGURE, "Timeline", Source::author());
+        tl.set("what", "spec")
+            .set("params", json!({ "lore_flow": 1, "timeline": { "style": "chevrons", "points": [{ "time": "2024", "title": "Start" }] } }))
+            .set("commands", "# 1 點\n2024 | Start |  | ");
+        assert!(example(&tl).is_none());
+
+        let mut tl_str = Item::new("sc.flowspecs", format::FIGURE, "TimelineStr", Source::author());
+        tl_str
+            .set("what", "spec")
+            .set("params", r#"{"dsl":"","timeline":{"points":[{"time":"2024","title":"A"}]}}"#);
+        assert!(example(&tl_str).is_none());
+
+        // Null or empty timeline does not filter out a valid spec; non-empty dsl also passes
+        let mut empty_tl = Item::new("sc.flowspecs", format::FIGURE, "Flow", Source::author());
+        empty_tl.set("what", "spec").set("params", json!({ "dsl": DSL, "timeline": null }));
+        assert_eq!(example(&empty_tl).unwrap().dsl, DSL);
+    }
+
+    #[test]
+    fn reference_items_become_examples_with_author_tag() {
+        let mut r = Item::new("sc.flowrefs", format::FIGURE, "Overview", Source::lore("sc"));
+        r.id = "sc.flowrefs:f44".into();
+        r.set("what", "reference")
+            .set("description", "Fallback description.")
+            .set("inputs", "x | image | scan")
+            .set("outputs", "y | mask | pred")
+            .set("by", "author");
+        r.tag(facet::DOMAIN, "medical");
+        let ex = example(&r).expect("reference should become an example");
+        assert_eq!(ex.id, "sc.flowrefs:f44");
+        assert_eq!(ex.title, "Overview");
+        assert_eq!(ex.description, "Fallback description.");
+        assert_eq!(ex.dsl, "");
+        assert_eq!(ex.inputs.len(), 1);
+        assert_eq!(ex.outputs.len(), 1);
+        assert_eq!(ex.tags, vec!["medical".to_string(), "author".to_string()]);
+
+        // prompt overrides description; params.dsl is extracted if present; tags containing "author" add "author"
+        let mut r2 = Item::new("sc.flowrefs", format::FIGURE, "Pipeline", Source::lore("sc"));
+        r2.id = "sc.flowrefs:f01".into();
+        r2.set("what", "reference")
+            .set("description", "Old desc.")
+            .set("prompt", "Author prompt.")
+            .set("params", json!({ "dsl": "fig p\na: box \"A\"\n" }));
+        r2.tag(facet::USE, "author");
+        let ex2 = example(&r2).expect("reference with prompt & dsl");
+        assert_eq!(ex2.description, "Author prompt.");
+        assert_eq!(ex2.dsl, "fig p\na: box \"A\"\n");
+        assert_eq!(ex2.tags, vec!["author".to_string()]);
     }
     /// Found by a review of the joined pieces: a region written with a line of ids lost its
     /// members to the heading, and a label with an arrow in it was filed as a line.

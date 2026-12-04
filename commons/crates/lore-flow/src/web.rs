@@ -745,21 +745,38 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         flow.examples_like(&cat.library, &req.traits)
     };
     let page_fmt = req.page.as_ref().filter(|p| p.width_pt > 0.0).map(|p| crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1))));
+    let assets = crate::icons::gather_assets(desc, notation.as_ref(), &k, lore_icons::Look::Line);
+    let enriched_desc = format!("{desc}{}", crate::icons::assets_prompt_block(&assets));
     let prompt = crate::llm::FlowPrompt {
-        description: desc,
+        description: &enriched_desc,
         image: None,
         notation: notation.as_ref(),
         library: &cat.library,
         examples: &examples,
         page: page_fmt,
     };
-    let (proposal, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
+    let (mut proposal, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
 
+    if let Ok(resolved) = crate::icons::resolve_icons(&proposal.dsl, lore_icons::Look::Line, llm.as_ref()).await {
+        if !resolved.resolved.is_empty() {
+            proposal.dsl = resolved.dsl;
+            if let Ok(g_new) = crate::dsl::parse_with(&proposal.dsl, &cat.library.kinds()) {
+                proposal.graph = g_new;
+            }
+        }
+    }
+
+    let default_theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") {
+        "lore-macaron".to_string()
+    } else {
+        String::new()
+    };
     let mut best_spec = FlowSpec {
         lore_flow: crate::figure::VERSION,
         dsl: proposal.dsl.clone(),
+        theme: default_theme,
         page: req.page.clone(),
         ..Default::default()
     };
@@ -942,14 +959,21 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
     let k = f.knowledge();
     let examples = if b.traits == crate::traits::Traits::default() { f.examples(&cat.library) } else { f.examples_like(&cat.library, &b.traits) };
     let desc = crate::discuss::description(&b.source, &b.answers);
+    let assets = crate::icons::gather_assets(&desc, n.as_ref(), &k, lore_icons::Look::Line);
+    let enriched_desc = format!("{desc}{}", crate::icons::assets_prompt_block(&assets));
     let page_fmt = b.page.as_ref().filter(|p| p.width_pt > 0.0).map(|p| crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1))));
     let prompt = crate::llm::FlowPrompt {
-        description: &desc,
+        description: &enriched_desc,
         image: None,
         notation: n.as_ref(),
         library: &cat.library,
         examples: &examples,
         page: page_fmt,
+    };
+    let default_theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") {
+        "lore-macaron".to_string()
+    } else {
+        String::new()
     };
     if b.mode == "text" {
         let (mut t, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
@@ -957,7 +981,12 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
         let empty = Notation { version: 1, entries: vec![], conventional: vec![], ignored: vec![] };
         let not_rep = crate::notation::check_graph(&mut t.graph, n.as_ref().unwrap_or(&empty));
-        let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: t.dsl.clone(), page: b.page.clone(), ..Default::default() };
+        if let Ok(resolved) = crate::icons::resolve_icons(&t.dsl, lore_icons::Look::Line, llm.as_ref()).await {
+            if !resolved.resolved.is_empty() {
+                t.dsl = resolved.dsl;
+            }
+        }
+        let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: t.dsl.clone(), theme: default_theme, page: b.page.clone(), ..Default::default() };
         let quality = render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2)
             .ok()
             .map(|(fig, g2)| quality_report(&fig, &g2, spec.page.as_ref()));
@@ -1068,6 +1097,23 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
                     match graph_answer(&f, &b).await {
                         Ok(v) => Json(v).into_response(),
                         Err((code, msg)) => bad(code, msg),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/flow/api/assets",
+            post({
+                let f_assets = f9.clone();
+                move |Json(b): Json<Value>| {
+                    let f = f_assets.clone();
+                    async move {
+                        let desc = b["description"].as_str().unwrap_or("");
+                        let doc = b["doc"].as_str().unwrap_or("");
+                        let n = f.notation_of(doc);
+                        let k = f.knowledge();
+                        let assets = crate::icons::gather_assets(desc, n.as_ref(), &k, lore_icons::Look::Line);
+                        Json(assets).into_response()
                     }
                 }
             }),

@@ -76,7 +76,7 @@ pub fn schema(a: &Ask) -> Value {
                     "x": col, "y": col, "group": col, "event": col,
                     "series": { "type": "array", "items": { "type": "object", "properties": {
                         "y": col, "err": col, "y2": col, "score": col, "truth": col, "x": col,
-                        "label": { "type": "string" } } } },
+                        "label": { "type": "string" }, "ours": { "type": "boolean" } } } },
                     "title": { "type": "string" },
                     "xlabel": { "type": "string" },
                     "ylabel": { "type": "string" },
@@ -100,6 +100,8 @@ roc / pr (score + truth columns, or x/y columns of a computed curve), bland (two
 Use only column names that exist. Write axis labels with units in parentheses, LaTeX maths between $…$ where symbols appear (e.g. $\\tau$, $\\mathrm{HD}_{95}$). \
 One panel per metric when the sentence compares several metrics with different scales; otherwise one panel. Limit multi-panel figures to at most 3 clean panels so tick labels never overlap; \
 if a table has more than 3 comparable datasets, select the 2–3 most informative panels. Never plot summary/delta/improvement rows alongside model rows. Never choose colours, sizes or positions. \
+When comparing >= 2 methods (bar, line, roc, pr), mark the author's proposed method with \"ours\": true on its series so the emphasis colour highlights it. \
+If the table has err, ci_low, or ci_high columns, bind err on the series; if no error column is bound, do NOT claim \"95% CI\" or \"± SD\" in caption. \
 caption: one sentence describing what is shown (no numbers, no conclusions), in English."
         .into()
 }
@@ -221,6 +223,9 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
                                 if let Some(x) = s(q, k) {
                                     o.insert(k.into(), x.into());
                                 }
+                            }
+                            if q["ours"].as_bool() == Some(true) {
+                                o.insert("ours".into(), true.into());
                             }
                             Value::Object(o)
                         })

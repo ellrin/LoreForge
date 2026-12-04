@@ -488,6 +488,35 @@ fn propose_builds_a_valid_spec_and_retries_bad_columns() {
 }
 
 #[test]
+fn propose_schema_and_validation_accept_ours_and_enforce_gates() {
+    let tables = tables();
+    let styles = vec!["clean".to_string(), "nature".to_string()];
+    let ask = propose::Ask { tables: &tables, sentence: "compare two methods", styles: &styles, style: "clean", target: Some("paper"), examples: &[] };
+    let schema = propose::schema(&ask);
+    let series_props = &schema["properties"]["panels"]["items"]["properties"]["series"]["items"]["properties"];
+    assert_eq!(series_props["ours"], json!({ "type": "boolean" }));
+    let req = propose::request(&ask);
+    assert!(req.system.contains("\"ours\": true") && req.system.contains("95% CI") && req.system.contains("ci_low"));
+
+    let reply = json!({
+        "caption": "Dice comparison between baseline and proposed method.",
+        "panels": [{
+            "type": "bar",
+            "table": "t1",
+            "x": "method",
+            "series": [
+                { "y": "Dice", "err": "Dice_sd", "label": "Baseline", "ours": false },
+                { "y": "HD95", "label": "Proposed", "ours": true }
+            ]
+        }]
+    });
+    assert!(lore_llm::json::validate(&reply, &schema).is_ok());
+    let spec = propose::to_spec(&reply, &ask).unwrap();
+    assert!(spec.validate().is_ok());
+    assert_eq!(spec.panels[0].series[1].rest.get("ours"), Some(&json!(true)));
+}
+
+#[test]
 fn private_examples_are_read_without_their_data() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("a.json"), serde_json::to_string(&json!({ "sentence": "bars", "spec": sample_spec() })).unwrap()).unwrap();
@@ -617,9 +646,51 @@ fn assist_reads_the_authors_preferences_privately() {
     let plot = tmp.path().join("private/shared/plot");
     std::fs::create_dir_all(&plot).unwrap();
     std::fs::write(plot.join("assist.md"), "Prefer dashed lines with circle markers.").unwrap();
-    std::fs::write(plot.join("settings.toml"), "default_style = \"mine\"\n").unwrap();
+    std::fs::write(plot.join("survey.md"), "Use Times New Roman and highlight ours.").unwrap();
+    std::fs::write(plot.join("settings.toml"), "default_style = \"mine\"\nslide_style = \"mine-slide\"\n").unwrap();
     let p = assist::preferences(&home);
-    assert!(p.contains("dashed lines") && p.contains("Default style for papers: mine."));
+    assert!(p.contains("dashed lines"));
+    assert!(p.contains("Times New Roman and highlight ours."));
+    assert!(p.contains("Default style for papers: mine."));
+    assert!(p.contains("Default style for slides: mine-slide."));
+    // survey.md alone (without assist.md) still loads cleanly
+    std::fs::remove_file(plot.join("assist.md")).unwrap();
+    let p2 = assist::preferences(&home);
+    assert!(p2.starts_with("Use Times New Roman"));
+    assert!(p2.contains("Default style for papers: mine."));
+}
+
+#[test]
+fn plot_with_venue_resolves_doc_and_falls_back() {
+    struct Capture(std::sync::Mutex<Option<String>>);
+    #[async_trait::async_trait]
+    impl propose::Llm for Capture {
+        async fn complete_json(&self, _task: &str, req: lore_llm::LlmRequest) -> Result<(Value, String), String> {
+            *self.0.lock().unwrap() = Some(req.system);
+            Ok((json!({ "note": "ok", "alternatives": [{ "why": "bar", "panels": [{ "type": "bar", "table": "t1", "x": "method", "series": [{ "y": "Dice", "ours": true }] }] }] }), "mock".into()))
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let cap = std::sync::Arc::new(Capture(std::sync::Mutex::new(None)));
+    let plot = std::sync::Arc::new(
+        Plot::new(lore_home::Home::at(tmp.path()))
+            .with_llm(cap.clone())
+            .with_venue(std::sync::Arc::new(|doc| (doc == "paper-jiim").then(|| "JIIM (figures 4-7, tables 2-4)".into()))),
+    );
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let tbl = serde_json::to_value(tables()).unwrap();
+    let body = super::AssistBody { mode: "alternatives".into(), doc: Some("paper-jiim".into()), spec: None, tables: Some(tbl.clone()), request: String::new(), style: Some("nature".into()), svg: None, look: false };
+    let resp = rt.block_on(super::assist_route(plot.clone(), body));
+    assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    let sys = cap.0.lock().unwrap().take().unwrap();
+    assert!(sys.contains("Venue: JIIM (figures 4-7, tables 2-4)"), "{sys}");
+
+    // Unknown doc falls back to venue_of(&current)
+    let body2 = super::AssistBody { mode: "alternatives".into(), doc: Some("other".into()), spec: None, tables: Some(tbl), request: String::new(), style: Some("nature".into()), svg: None, look: false };
+    let resp2 = rt.block_on(super::assist_route(plot, body2));
+    assert_eq!(resp2.status(), axum::http::StatusCode::OK);
+    let sys2 = cap.0.lock().unwrap().take().unwrap();
+    assert!(sys2.contains("Venue: Nature"), "{sys2}");
 }
 
 /// Colours a reader with deutan, protan or tritan vision can still tell apart: Machado 2009

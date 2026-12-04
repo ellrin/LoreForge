@@ -100,24 +100,30 @@ fn knowledge_fingerprint(hub_dir: Option<&FsPath>, flow_dirs: &[PathBuf]) -> u64
             let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
             dirs.sort();
             for d in dirs {
-                if d.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".flowspecs")) {
+                if d.file_name().is_some_and(|n| {
+                    let s = n.to_string_lossy();
+                    s.ends_with(".flowspecs") || s.ends_with(".flowrefs")
+                }) {
                     h = fnv1a_bytes(h, d.to_string_lossy().as_bytes());
                     h = hash_dir_tree(h, &d, 0);
                 }
             }
         }
         h = hash_dir_tree(h, &hub.join("meta").join("sc.flow"), 0);
+        h = hash_dir_tree(h, &hub.join("meta").join("sc.flowspecs"), 0);
+        h = hash_dir_tree(h, &hub.join("meta").join("sc.flowrefs"), 0);
     } else {
         h = fnv1a_bytes(h, b"nohub");
     }
     for dir in flow_dirs {
         h = fnv1a_bytes(h, dir.to_string_lossy().as_bytes());
         h = hash_dir_tree(h, &dir.join("modules"), 1);
+        h = hash_dir_tree(h, &dir.join("examples"), 1);
     }
     h
 }
 
-fn load_knowledge(hub_dir: Option<&FsPath>, flow_dirs: &[PathBuf]) -> lore_flow::knowledge::Knowledge {
+fn load_knowledge(hub_dir: Option<&FsPath>, home: &lore_home::Home, flow_dirs: &[PathBuf]) -> lore_flow::knowledge::Knowledge {
     if let Some(hub) = hub_dir.filter(|d| d.is_dir())
         && let Ok(reg) = lore_know::registry::Registry::load(&lore_know::reader::builtin_manifests(), hub)
         && let Ok(mut store) = lore_know::store::Store::open(hub.to_path_buf(), reg)
@@ -127,12 +133,18 @@ fn load_knowledge(hub_dir: Option<&FsPath>, flow_dirs: &[PathBuf]) -> lore_flow:
         for c in &cats {
             if c.format == lore_know::format::FIGURE && c.native.kind == "flow" {
                 store.add_adapter(&c.id, Box::new(lore_know::hub::FlowItems::new(&c.id, lore_know::Source::lore(&c.app), flow_dirs.to_vec(), save_dir.clone())));
+            } else if c.format == lore_know::format::FIGURE
+                && c.native.kind == "dir"
+                && let Some(app_root) = home.app_dir(&c.native.app_dir)
+            {
+                let place = if c.native.path.is_empty() { app_root } else { app_root.join(&c.native.path) };
+                store.add_adapter(&c.id, Box::new(lore_know::formats::figure::ReferenceDirs { dir: place, category: c.id.clone(), source: lore_know::Source::lore(&c.app) }));
             }
         }
         let mut items = Vec::new();
         for c in &cats {
             if c.format == lore_know::format::FIGURE
-                && matches!(c.native.kind.as_str(), "" | "flow")
+                && matches!(c.native.kind.as_str(), "" | "flow" | "dir")
                 && let Ok(list) = store.list(&c.id)
             {
                 items.extend(list);
@@ -157,7 +169,7 @@ fn knowledge_provider(home: lore_home::Home, flow_dirs: Vec<PathBuf>) -> Arc<dyn
         {
             return k.clone();
         }
-        let k = load_knowledge(hub_dir.as_deref(), &flow_dirs);
+        let k = load_knowledge(hub_dir.as_deref(), &home, &flow_dirs);
         if let Ok(mut guard) = cache.write() {
             *guard = Some((fp, k.clone()));
         }
@@ -355,4 +367,49 @@ async fn image(State(s): State<Shared>, Path(name): Path<String>, Json(b): Json<
     .map_err(|e| bad(e.to_string()))?
     .map_err(bad)?;
     Ok(Json(json!({ "path": out, "warning": res })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hub_knowledge_includes_flowrefs_and_fingerprint_tracks_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = lore_home::Home::at(dir.path());
+        let sc_flow = home.app_dir("SlideComposer").unwrap().join("flow");
+        let ref_dir = sc_flow.join("examples/f44");
+        std::fs::create_dir_all(&ref_dir).unwrap();
+        std::fs::write(ref_dir.join("desc.md"), "# f44 Reference pipeline\n\nTwo-stage encoder.\n").unwrap();
+
+        let hub_dir = lore_know::reader::hub_dir(&home).unwrap();
+        let hub_specs = hub_dir.join("items/sc.flowspecs");
+        std::fs::create_dir_all(&hub_specs).unwrap();
+        let mut spec_item = lore_know::Item::new("sc.flowspecs", lore_know::format::FIGURE, "Spec fig", lore_know::Source::author());
+        spec_item.entity = true;
+        spec_item.level = lore_know::level::FIGURE.into();
+        spec_item.set("what", "spec").set("description", "Pipeline spec").set("params", json!({ "lore_flow": 1, "dsl": "fig s\na: box \"A\"\n" }));
+        std::fs::write(hub_specs.join("s1.json"), serde_json::to_vec_pretty(&spec_item).unwrap()).unwrap();
+
+        let flow_dirs = vec![sc_flow];
+        let provider = knowledge_provider(home, flow_dirs.clone());
+        let k = provider();
+        assert!(k.examples.iter().any(|e| e.id == "sc.flowrefs:f44" && e.title == "Reference pipeline"), "{:?}", k.examples);
+        assert!(k.examples.iter().any(|e| e.title == "Spec fig"), "{:?}", k.examples);
+
+        let meta_specs = hub_dir.join("meta/sc.flowspecs");
+        let meta_refs = hub_dir.join("meta/sc.flowrefs");
+        std::fs::create_dir_all(&meta_specs).unwrap();
+        std::fs::create_dir_all(&meta_refs).unwrap();
+        let fp1 = knowledge_fingerprint(Some(&hub_dir), &flow_dirs);
+        std::fs::write(meta_specs.join("s1.json"), r#"{"used":1}"#).unwrap();
+        let fp2 = knowledge_fingerprint(Some(&hub_dir), &flow_dirs);
+        assert_ne!(fp1, fp2);
+        std::fs::write(meta_refs.join("f44.json"), r#"{"know":{"prompt":"Use for dual-stage models."}}"#).unwrap();
+        let fp3 = knowledge_fingerprint(Some(&hub_dir), &flow_dirs);
+        assert_ne!(fp2, fp3);
+        let k2 = provider();
+        let f44 = k2.examples.iter().find(|e| e.id == "sc.flowrefs:f44").unwrap();
+        assert_eq!(f44.description, "Use for dual-stage models.");
+    }
 }

@@ -42,17 +42,21 @@ use serde_json::{Value, json};
 pub use export::{Format, Tools};
 pub use spec::{Panel, Series, Size, Spec, SpecError, Table};
 
+/// Resolves a document id (`doc`) to a venue constraint string for `plot-assist`.
+pub type VenueFn = dyn Fn(&str) -> Option<String> + Send + Sync;
+
 /// What the `/plot` routes need from the app.
 #[derive(Clone)]
 pub struct Plot {
     pub home: lore_home::Home,
     pub tools: Arc<Tools>,
     pub llm: Option<Arc<dyn propose::Llm>>,
+    pub venue_fn: Option<Arc<VenueFn>>,
 }
 
 impl Plot {
     pub fn new(home: lore_home::Home) -> Plot {
-        Plot { home, tools: Arc::new(Tools::find()), llm: None }
+        Plot { home, tools: Arc::new(Tools::find()), llm: None, venue_fn: None }
     }
     pub fn with_llm(mut self, llm: Arc<dyn propose::Llm>) -> Plot {
         self.llm = Some(llm);
@@ -60,6 +64,10 @@ impl Plot {
     }
     pub fn with_tools(mut self, tools: Tools) -> Plot {
         self.tools = Arc::new(tools);
+        self
+    }
+    pub fn with_venue(mut self, f: Arc<VenueFn>) -> Self {
+        self.venue_fn = Some(f);
         self
     }
 }
@@ -96,6 +104,8 @@ struct AssistBody {
     /// "alternatives" | "adjust"
     mode: String,
     #[serde(default)]
+    doc: Option<String>,
+    #[serde(default)]
     spec: Option<Value>,
     #[serde(default)]
     tables: Option<Value>,
@@ -127,7 +137,8 @@ async fn assist_route(p: Arc<Plot>, b: AssistBody) -> Response {
     let preset = list["styles"].as_array().into_iter().flatten().find(|s| s["id"] == current.as_str()).cloned().unwrap_or_default();
     let formats_json = assets::get("formats.json").map(|f| String::from_utf8_lossy(f.1).to_string()).unwrap_or_default();
     let codes: Vec<String> = serde_json::from_str::<Value>(&formats_json).ok().and_then(|c| c["formats"].as_array().map(|a| a.iter().filter_map(|f| f["code"].as_str().map(str::to_string)).collect())).unwrap_or_default();
-    let ctx = assist::Context { catalogue: assist::catalogue_text(&formats_json), style_preset: format!("{current}: {preset}"), venue: venue_of(&current), preferences: assist::preferences(&p.home) };
+    let venue = b.doc.as_deref().and_then(|d| p.venue_fn.as_ref().and_then(|f| f(d))).unwrap_or_else(|| venue_of(&current));
+    let ctx = assist::Context { catalogue: assist::catalogue_text(&formats_json), style_preset: format!("{current}: {preset}"), venue, preferences: assist::preferences(&p.home) };
     let r = if b.mode == "adjust" {
         let Some(spec) = b.spec else { return bad(StatusCode::BAD_REQUEST, "沒有目前的圖") };
         let image = match (b.look, b.svg) {

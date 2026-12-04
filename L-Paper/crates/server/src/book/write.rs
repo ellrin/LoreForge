@@ -365,7 +365,10 @@ pub fn plot_spec(p: &Value, caption: &str) -> Result<lore_plot::Spec, String> {
     } else {
         json!({ "type": chart, "data": "t", "x": "x", "series": ser, "xaxis": { "label": p["x_label"] }, "yaxis": { "label": p["y_label"] } })
     };
-    let spec = json!({ "lore_plot": 1, "style": "clean", "size": { "w": 90, "h": 60 }, "data": { "t": { "name": "notes", "columns": columns, "rows": rows } }, "panels": [panel], "caption": caption });
+    let home = crate::loreforge_home();
+    let styles = lore_plot::style::list(&home);
+    let style = styles["default"].as_str().unwrap_or("clean");
+    let spec = json!({ "lore_plot": 1, "style": style, "size": { "w": 90, "h": 60 }, "data": { "t": { "name": "notes", "columns": columns, "rows": rows } }, "panels": [panel], "caption": caption });
     let s = lore_plot::Spec::from_value(spec).map_err(|e| e.to_string())?;
     s.validate().map_err(|e| e.to_string())?;
     Ok(s)

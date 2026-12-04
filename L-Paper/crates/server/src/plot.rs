@@ -37,8 +37,53 @@ impl lore_plot::propose::Llm for PlotLlm {
     }
 }
 
+fn paper_dir_now(s: &Shared, name: &str) -> Option<PathBuf> {
+    if !paper::safe_name(name) {
+        return None;
+    }
+    let ws = s.loaded.try_read().ok().and_then(|l| l.workspace.clone());
+    ws.map(|w| w.join("papers").join(name)).filter(|d| d.is_dir()).or_else(|| opened::external_dir(name).filter(|d| d.is_dir()))
+}
+
+fn format_venue(p: &pc_core::venueprofile::Profile) -> String {
+    let (figs, tabs) = p.float_targets();
+    let mut details = Vec::new();
+    if figs[1] > 0 {
+        details.push(format!("figures {}-{}", figs[0], figs[1]));
+    }
+    if tabs[1] > 0 {
+        details.push(format!("tables {}-{}", tabs[0], tabs[1]));
+    }
+    if !p.figure_kinds.is_empty() {
+        let kinds: Vec<&str> = p.figure_kinds.iter().take(4).map(|k| k.id.as_str()).collect();
+        details.push(format!("common: {}", kinds.join(", ")));
+    }
+    let label = if p.venue.trim().is_empty() {
+        p.template.to_uppercase()
+    } else {
+        format!("{} — {}", p.template.to_uppercase(), p.venue.trim())
+    };
+    if details.is_empty() { label } else { format!("{label} ({})", details.join(", ")) }
+}
+
+fn venue_for_doc(s: &Shared, home: &lore_home::Home, doc: &str) -> Option<String> {
+    let dir = paper_dir_now(s, doc)?;
+    let template = pc_core::meta::read_meta(&dir).journal.filter(|t| !t.trim().is_empty())?;
+    let ws = s.loaded.try_read().ok().and_then(|l| l.workspace.clone());
+    let profile = ws
+        .as_deref()
+        .and_then(|w| pc_core::venueprofile::load(w, &template))
+        .or_else(|| home.app_dir("PaperComposer").and_then(|w| pc_core::venueprofile::load(&w, &template)))?;
+    Some(format_venue(&profile))
+}
+
 pub(crate) fn routes(state: &Shared) -> Router<Shared> {
-    let plot = lore_plot::Plot::new(loreforge_home()).with_llm(Arc::new(PlotLlm(state.clone())));
+    let home = loreforge_home();
+    let s = state.clone();
+    let h = home.clone();
+    let plot = lore_plot::Plot::new(home)
+        .with_llm(Arc::new(PlotLlm(state.clone())))
+        .with_venue(Arc::new(move |doc: &str| venue_for_doc(&s, &h, doc)));
     Router::new()
         .route("/api/papers/{name}/plot", get(spec_get).post(save).layer(axum::extract::DefaultBodyLimit::max(60 * 1024 * 1024)))
         .route("/api/papers/{name}/plot/macros", get(macros))
@@ -152,5 +197,25 @@ mod tests {
         assert_eq!(figure_path(d, "../x.pdf"), None);
         assert_eq!(figure_path(d, "/etc/x.pdf"), None);
         assert_eq!(figure_path(d, ""), None);
+    }
+
+    #[test]
+    fn format_venue_summarizes_profile_targets_and_kinds() {
+        let p = pc_core::venueprofile::Profile {
+            template: "jiim".into(),
+            venue: "Journal of Imaging Informatics in Medicine".into(),
+            figure_target: Some([4, 7]),
+            table_target: Some([2, 4]),
+            figure_kinds: vec![
+                pc_core::venueprofile::FloatKind { id: "workflow".into(), label: "workflow".into(), count: 6, of: 6 },
+                pc_core::venueprofile::FloatKind { id: "roc".into(), label: "ROC".into(), count: 4, of: 6 },
+            ],
+            ..Default::default()
+        };
+        let text = format_venue(&p);
+        assert!(text.contains("JIIM"), "{text}");
+        assert!(text.contains("figures 4-7"), "{text}");
+        assert!(text.contains("tables 2-4"), "{text}");
+        assert!(text.contains("common: workflow, roc"), "{text}");
     }
 }
