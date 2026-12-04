@@ -1,100 +1,52 @@
 # L-Brain — notes for Claude Code
 
-Personal knowledge base, Rust, local-first, with a Mac app (Tauri, `apps/desktop`). Same structure
-and habits as L-Paper. Design: `../private/shared/docs/ecosystem-design.md` (author's private notes) §3 and §4.
+Personal knowledge base, Rust, local-first, with a Mac app (Tauri). Design:
+`../private/shared/docs/ecosystem-design.md` (author's private notes) §3 and §4; the hub: `../docs/brain-hub.md`.
 
 ## Commands
 
 ```sh
 cargo test -p kb-server <filter>        # kb-server API tests, offline
-cargo run -p kb-server                  # http://127.0.0.1:7700, mounts ../private/KnowledgeBase
-cargo run -p knowledgebase              # desktop window (Tauri); not in default-members
-../scripts/install-apps.sh L-Brain   # build the .app, install to /Applications, Dock
-cargo run -p kb-server -- --space <dir> --member ellrin --port 7700
 cd ../commons && cargo test -p kb-core -p lore-store
+cargo run -p kb-server                  # http://127.0.0.1:7700, mounts ../private/KnowledgeBase
+cargo run -p kb-server -- --space <dir> --member ellrin --port 7700
+cargo run -p kb-server --example isolated_server -- <empty folder> <port>   # for tests and screenshots
+cargo run -p knowledgebase              # desktop window (Tauri); not in default-members
+../scripts/install-apps.sh L-Brain      # build the .app, install to /Applications, Dock
+scripts/install-launchd.sh              # start kb-server at login
 ```
 
 ## Layout
 
-- `../commons/crates/lore-store`: spaces (`space.toml`, personal / household, members),
-  `progress/<member>/`, content-addressed assets (iCloud Drive folder or git folder),
-  `free_path` / `copy_missing` / `write_atomic`.
-- `../commons/crates/kb-core`: nodes, kinds/apps registry, tags, learning state machine,
-  SQLite + FTS5 index (rusqlite 0.32, bundled — it shares libsqlite3-sys 0.30 with sqlx 0.8),
-  term scanner, `CardAssistant` (LLM trait, mock), `KnowledgeBase` façade.
-- `crates/server` (`kb-server`): axum on 127.0.0.1:7700; `api.rs` handlers (plain fns over
-  `Shared`, can become Tauri commands), `llm.rs` (lore-llm wiring for the card draft, `tasks.toml`), `config.rs` (args > env > config.toml > `../private/KnowledgeBase`),
-  `reminders.rs` (settings/state in `<app dir>` = `$KB_HOME` or `<config dir>/KnowledgeBase`,
-  stats, notification slots + osascript fallback via an injected `CommandRunner`, the minute
-  scheduler), `digest.rs` (daily e-mail, lettre + rustls). SMTP password: keychain through
-  `lore_secrets::KeyStore` (service `KnowledgeBase`, account `smtp-password`).
-- `scripts/install-launchd.sh` + `scripts/launchd/kb-server.plist.template`: start at login.
-- `web/`: static HTML/CSS/JS, no build step; visual language from L-Paper (icons, panels). The
-  card's reading sheet is the theme's `--paper`; domain colours `--g1…--g12` only differ between dark and light themes. KaTeX vendored in `web/vendor/katex`
-  (copied from L-Paper). Graph (`graph.js`): Obsidian-style canvas view, Barnes–Hut force
-  layout, global / local (`#/graph/<id>`), filters, playback; data from `/api/graph?full=true&missing=true`.
-  Colour = a card's first domain (`--g1…--g12`, slot = the domain's place among `tags.json`'s domains
-  — alphabetical, kb-core keeps them in a BTreeMap — so at most 12 domains), the same in the graph and the
-  card list. Tag bar above the canvas (`renderTagBar`, fixed two rows: domains by count with their colour,
-  then the chosen domain's subtopics): one selection `F.tags` for the bar, the panel's tree and 「標出這個
-  標籤」, set only through `setTags` — matching cards (`tagLit`, recomputed in `rebuild`, so local view and
-  playback keep it) stay lit, the rest dim in place (no rebuild, no reheat), a soft glow per selected tag in
-  its domain colour (`drawGlow`, half-res layer); hover lists a card's tags. `PUT /api/tags` replaces the
-  vocabulary (kb-core `set_vocabulary`; L-Shelf's `kb-tags` writes it). The card list is an index: grouped by domain, one line per
-  card, summary in a hover preview. The server sends web/ with `Cache-Control: no-cache` (the
-  desktop WebView kept old files otherwise).
-- Shared shell (`../commons/ui`, `../docs/shell.md` §F): `icons.js`, `base.css`, `shell.js` are served by
-  `lore_shell::FILES` (no own icons.js); load order `theme.css → base.css → styles.css`, `theme.js → icons.js →
-  shell.js → app.js`. `mountShell()` in `app.js` builds the top bar: lead = `#q` + member chip, primary =
-  新增知識卡, AI = 起草摘要, right = 對照表 · 匯出▾ (Markdown, 列印 of the open card) · gear. Gear tabs 一般
-  (numbers, 重建索引), 外觀, 模型, 快捷鍵, 提醒 (到期通知), 郵件 (digest; forms are `<template>`s in index.html).
-  Status chip only while a card is open. `confirm()` → `LoreShell.ask`, toasts → `LoreShell.toast`.
-  對照表 = `<notation-panel>` (`/notation-panel.js`, `notation.rs`) over the global registry
-  `private/shared/notation.json` (`GET/PUT /api/notation`). 動起來: kb-server mounts lore-plot's router (`/plot/*`, no model task); a display equation in a card (`md.js` `.eq-block`) has a ✦ that opens the shared equation tool through `LorePlot.animateLatex` (`web/eqlive.js`; simulation scenes for a composite loss or a distribution, `../docs/plot.md` §11). `/api/engines` is `lore-engines` (mounted in `router`; `router_isolated` + `examples/isolated_server` for tests and screenshots).
-- Hub (`../docs/brain-hub.md`; lore-know over the personal space): `hub.rs` = `/api/hub/*` (categories,
-  items, proposals, import / export, outside sources), `inbox.rs` = 收件, `review.rs` = 確認, `figmake.rs` =
-  製作 in the shared flow editor (`/flow`), `batch.rs` = every 待製作 drafted into a folder (nothing
-  saved); page `web/hub.js` + `hub.css` (總覽 in the left nav).
-- `../private-example/KnowledgeBase/`: starting layout of a personal space (copied to `../private/KnowledgeBase` on first run).
-- L-Deck widget: `../L-Deck/desktop/widgets/knowledge.js`.
-- `apps/desktop` (`knowledgebase`): Tauri shell on the configured port (7700, what the L-Deck
-  widget reads); if a kb-server already answers `/api/health` there (launchd), it opens that one.
-  `lore-kb://node/<id>` (URL scheme in `apps/desktop/Info.plist`, merged by tauri build) opens the
-  app on that card — L-Deck's card widget uses it. Icon source `icons/logo.svg` (L-Paper's neon style).
-
-## Decisions
-
-- Files are the source of truth: `nodes/<id>.json` (content only), `progress/<member>/<id>.json`
-  (learning state). The index is rebuilt from them at start (`POST /api/reindex`) into
-  `private/KnowledgeBase/index.sqlite` (WAL, `KB_INDEX` overrides; in memory in tests), which L-Chron reads.
-- Ids are `n` + ULID; renaming never renames files. Edits bump `revision` and `updated_at`;
-  `PUT` with a stale `revision` returns 409. Delete = move to `trash/`; `POST /api/nodes/{id}/restore`
-  moves the latest trashed copy back (the web UI's 復原 toast, no confirm dialog).
-- Every write names its space. Only `share(id, to_space)` moves content between spaces (a
-  copy with a new id). Household cards never link to or record personal ids; the relation is
-  kept on the personal side (`copies`).
-- Familiarity: two consecutive due `remembered` (+1 d, +3 d) → known; forgot / unfamiliar
-  reset; known maintenance +30/+90 (optional); stale after 180 d without activity. An early
-  `remembered` is logged but does not advance (`count_early`). Intervals in config.
-- Scanner: Aho-Corasick over titles + aliases, Unicode case-folding, English plural forms,
-  word boundaries only for Latin names; spans in UTF-16 offsets for JavaScript.
-- Card draft (`POST /api/draft`): `kb_core::{draft_prompt, parse_draft, clean_source}` build/check the
-  request, `crates/server/src/llm.rs` runs it through lore-llm as task `kb-summarize-card`
-  (`crates/server/tasks.toml`; 知識建立一定要上網查 (author, 2026-11-17): a web search is required, so
-  Claude only (the local model cannot search), see `lore_llm::complete_json_web`); the pages read end the body as 來源 and come back as `sources`; optional
-  body `engine: "local"|"claude"`. Never saved; no engine = 503 with one line. Candidate terms still use `CardAssistant`/`MockAssistant` (tests and offline only).
-- 待審區: `<space>/pending/<id>.json` (kb-core `pending`, README there), not nodes (never in list/search/review). `GET/POST /api/pending`, `POST /api/pending/{id}/accept` (edits; `merge_into` folds into an existing card), `DELETE`. UI: left nav 待審 N (hidden at 0), `#/pending`, `#/pending/<id>` = card editor in 待審 mode (確認 · 丟掉; 合併到既有卡 when title/alias matches).
-- iCloud placeholders (`.<name>.icloud`) are fetched with `brctl download` through an injected
-  runner: **not tested on real hardware**. Tests never touch the real iCloud folder.
-- Reminders: a notification slot is handled once (L-Deck claims it; kb-server shows it with
-  `osascript` after `grace_minutes` if nobody did). The digest is sent once per local day
-  (`email_last_sent` persisted), catches up once after sleep, retries 3×/day 15 min apart.
-  Tests use a mock SMTP server, a fake runner and `Reminders::isolated` (no keychain, no env).
-  Real Gmail, real notifications and launchd: **not tested on real hardware**.
-- 閱讀筆記 (`../docs/reading-notes.md`): category `lr.notes` (declared by L-Reader in lore-know), format `reading`, one item per paper written by L-Reader's 輸出筆記. `crates/server/src/readnote.rs` = `/api/readnote/{id}` (the note with `reader_url`), a point edited (`edited: true`), added by hand (`m:` ids) or removed under the hub's revision check, and a card from a point: `…/card/draft` (task `kb-summarize-card`, a web search required, its own words, nothing saved) then `…/card` (the confirmed card with the paper and page, the web pages and `{type: "readnote"}` as sources; or `{link}` to an existing card). The page: `web/reading.js` + `reading.css`, a display of its own registered in `window.HubDisplays` (hub.js `open` asks it before the shared form).
+- `../commons/crates/kb-core` (nodes, index, term scanner, learning states) and `lore-store` (spaces, members, assets).
+- `crates/server` (`kb-server`): axum on 127.0.0.1:7700; card drafts, reminders, the daily e-mail, the hub,
+  閱讀筆記 (`../docs/reading-notes.md`).
+- `apps/desktop` (`knowledgebase`): Tauri shell.
+- `web/`: static HTML/CSS/JS on the shared shell (`../docs/shell.md` §F), no build step. The server sends it
+  with `Cache-Control: no-cache` so the desktop app never shows stale files.
+- `../private-example/KnowledgeBase/`: starting layout of a personal space.
 
 ## Rules
 
 - Household spaces are only ever created in temp dirs by tests; the real one will live in the
   JELearner shared repo (`knowledge/`).
 - Never overwrite a user's file (`free_path`, `copy_missing`); writes are atomic.
+- Files are the source of truth: `nodes/<id>.json` (content only), `progress/<member>/<id>.json`
+  (learning state). The index is rebuilt from them; L-Chron reads it.
+- Renaming never renames files. Delete = move to `<space>/trash/`.
+- Every write names its space. Only `share(id, to_space)` moves content between spaces (a
+  copy with a new id). Household cards never link to or record personal ids; the relation is
+  kept on the personal side (`copies`).
+- 待審區 cards (`<space>/pending/`) are not nodes: never in list, search or review.
+- Card drafts: 知識建立一定要上網查, so a web search is required and Claude only (the local model cannot
+  search); a draft is never saved.
+- Other apps rely on: port 7700 (L-Deck's widget `../L-Deck/desktop/widgets/knowledge.js`);
+  `lore-kb://node/<id>` (L-Deck's card widget); the notification slots (L-Deck claims one, else kb-server shows it
+  after `grace_minutes`); `PUT /api/tags` (L-Shelf's `kb-tags` writes the vocabulary); category `lr.notes`
+  (one item per paper, written by L-Reader's 輸出筆記). A card's colour is its first domain's (`--g1…--g12`),
+  so at most 12 domains.
+- Tests never touch the real iCloud folder; reminders and the digest use a mock SMTP server, a fake runner
+  and `Reminders::isolated` (no keychain, no env).
+
+**Not tested on real hardware:** fetching iCloud placeholders (`brctl download`), real Gmail, real
+notifications, launchd.
