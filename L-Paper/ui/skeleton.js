@@ -72,9 +72,67 @@ const PCSkeleton = (() => {
     rose: new Set(),            // frames that just firmed up or had their last question answered
     inflight: 0, chain: Promise.resolve(), seq: 0, tmp: 0, poll: null, drag: null, style: null, inline: false,
     pendingCommit: null, redrawing: false, ro: null, jobSince: null, clock: null,
-    cancelled: false, ac: null,
+    cancelled: false, ac: null, pregenTriggeredForPlan: false, figTick: 0,
   });
   let S = fresh();
+
+  const modelOf = (step) => {
+    const m = typeof PCDraft !== "undefined" && PCDraft.stepModel ? PCDraft.stepModel(step) : "";
+    return m ? { model: m } : {};
+  };
+  const paperId = () => (typeof state !== "undefined" && state?.paper?.name) || new URLSearchParams(location.search).get("paper") || "";
+  const figUrl = (file, v) => {
+    const id = paperId();
+    if (!id || !file) return "";
+    return `/api/papers/${encodeURIComponent(id)}/figure?path=${encodeURIComponent(file)}&w=512${v ? `&v=${v}` : ""}`;
+  };
+  function floatCardData(label) {
+    const inv = (S.view?.inventory ?? []).find((x) => x.label === label);
+    const info = typeof PCDraft !== "undefined" && PCDraft.floatInfo ? PCDraft.floatInfo(label) : null;
+    const tool = inv?.tool || info?.tool || (inv?.kind === "flow" ? "flow" : "");
+    const title = inv?.title || info?.title || "";
+    const caption = info?.caption || inv?.note || info?.supports || "";
+    const file = info?.file || "";
+    const v = info?.v || S.figTick || 0;
+    return { label, tool, title, caption, file, v };
+  }
+  function triggerMakeFloat(label, tool, file) {
+    if (typeof PCDraft === "undefined" || !PCDraft.makeFloat) return;
+    Promise.resolve(PCDraft.makeFloat(label, tool, file)).then((r) => {
+      if (r) { S.figTick++; draw(); }
+    });
+  }
+  function floatCardNode(label) {
+    const d = floatCardData(label);
+    const card = h("div", "sk-fig-card");
+    const url = figUrl(d.file, d.v);
+    if (url) {
+      const img = h("img", "sk-fig-thumb");
+      img.src = url;
+      img.alt = d.title || label;
+      img.loading = "lazy";
+      img.onerror = () => img.remove();
+      card.append(img);
+    }
+    const info = h("div", "sk-fig-info");
+    const top = h("div", "sk-fig-top");
+    top.append(h("span", "sk-ref", label));
+    if (d.title) top.append(h("span", "sk-fig-title", d.title));
+    info.append(top);
+    if (d.caption && d.caption !== d.title) {
+      const cap = h("div", "sk-fig-cap", d.caption);
+      cap.title = d.caption;
+      info.append(cap);
+    }
+    card.append(info);
+    if (d.tool === "flow" || d.tool === "plot") {
+      const lbl = d.tool === "flow" ? "畫流程圖" : "繪圖";
+      const b = btn(lbl, () => triggerMakeFloat(label, d.tool, d.file), "ghost small sk-fig-btn");
+      if (d.file) b.title = d.tool === "flow" ? "編輯流程圖" : "編輯圖表";
+      card.append(b);
+    }
+    return card;
+  }
 
   // ── the view ─────────────────────────────────────────
   const paras = (v = S.view) => (v?.sections ?? []).flatMap((s) => s.blocks.flatMap((b) => b.paras));
@@ -122,7 +180,10 @@ const PCSkeleton = (() => {
       }
     }
     // the skeleton has just been made (planned, planned again, or converted): show it
-    if (v.exists && old && (!old.exists || (old.job && !v.job && (old.job.kind === "plan" || old.job.kind === "convert")))) S.tab = "skeleton";
+    if (v.exists && old && (!old.exists || (old.job && !v.job && (old.job.kind === "plan" || old.job.kind === "convert")))) {
+      S.tab = "skeleton";
+      S.pregenTriggeredForPlan = false;
+    }
     if (v.job && !v.job.error) S.jobSince ??= Date.now(); else S.jobSince = null;
     if (v.job?.error && v.job.error !== old?.job?.error) toast(v.job.error, { err: true });
     S.view = v;
@@ -130,6 +191,46 @@ const PCSkeleton = (() => {
     if (!v.exists && S.tab !== "inventory") S.tab = "inventory";
     draw();
     watch();
+    maybePregen(v);
+  }
+
+  function readyForPregen(v = S.view) {
+    if (!v?.exists) return [];
+    const blocked = new Set();
+    for (const t of v.threads ?? []) {
+      if (t.status === "open" || t.status === "answered") blocked.add(t.anchor);
+    }
+    const out = [];
+    for (const s of v.sections ?? []) {
+      for (const b of s.blocks ?? []) {
+        if (blocked.has(b.id)) continue;
+        for (const p of b.paras ?? []) {
+          if (
+            p.state !== "text" && p.state !== "done" &&
+            !(p.text ?? "").trim() && !p.busy &&
+            !(p.pending ?? []).length &&
+            ((p.say ?? "").trim() || (p.points ?? []).length) &&
+            !blocked.has(p.id)
+          ) out.push(p);
+        }
+      }
+    }
+    return out;
+  }
+
+  function maybePregen(v = S.view) {
+    if (!v?.exists || S.pregenTriggeredForPlan || S.cancelled || S.inflight || working()) return;
+    if (!(v.threads ?? []).some(isOpenQ)) return;
+    if (!readyForPregen(v).length) return;
+    S.pregenTriggeredForPlan = true;
+    S.inflight++;
+    S.seq++;
+    const p = S.chain.then(() => S.call("/pregen", { ...modelOf("write") }));
+    S.chain = p.then(() => {}, () => {});
+    p.then(
+      (nv) => { S.inflight--; if (!S.inflight && nv) setView(nv, true); },
+      () => { S.inflight--; },
+    );
   }
 
   function cancelJob() {
@@ -138,6 +239,9 @@ const PCSkeleton = (() => {
     S.ac?.abort();
     S.ac = null;
     draw();
+    S.call("/cancel", {})
+      .then(() => S.call(""))
+      .then((v) => { if (v) setView(v, true); }, () => {});
   }
 
   function resumeWatch() {
@@ -404,7 +508,8 @@ const PCSkeleton = (() => {
     const ragOpen = S.openThreads.has(`rag:${p.id}`);
     const busy = working();
     const reasonLine = !!p.reason || (p.touched && S.moved.has(p.id)) || isEditing(p.id, "reason");
-    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, ragOpen, busy, reasonLine, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
+    const floatSigs = (p.floats ?? []).map((lbl) => floatCardData(lbl));
+    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, ragOpen, busy, reasonLine, floatSigs, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
     const id = p.id;
     li.dataset.id = id;
     li.dataset.s = p.state;
@@ -425,7 +530,7 @@ const PCSkeleton = (() => {
       const writeBtn = ico("spark", hasText ? "重寫文字" : "寫文字", async (e) => {
         if (working()) return;
         if (hasText && !(await sure(e.currentTarget, ["重寫這一段？", "現在的文字會被換掉，可以復原。"], "重寫"))) return;
-        post("/write", { id }, "寫文字");
+        post("/write", { id, ...modelOf("write") }, "寫文字");
       });
       writeBtn.disabled = busy;
       tools.append(writeBtn);
@@ -511,13 +616,18 @@ const PCSkeleton = (() => {
     for (const x of p.problems ?? []) {
       const pr = h("p", "sk-problem", x);
       if (x === STALE || x.startsWith("寫作失敗") || !hasText) {
-        const rb = btn("重寫", () => post("/write", { id }, "寫文字"), "ghost sk-inlinebtn");
+        const rb = btn("重寫", () => post("/write", { id, ...modelOf("write") }, "寫文字"), "ghost sk-inlinebtn");
         rb.disabled = busy;
         pr.append(rb);
       }
       li.append(pr);
     }
-    const chips = [...p.floats.map((x) => ["sk-ref", x]), ...p.cites.map((x) => ["sk-cite", x]), ...p.pending.map((x) => ["sk-pend", x])];
+    if ((p.floats ?? []).length) {
+      const fl = h("div", "sk-floats");
+      for (const lbl of p.floats) fl.append(floatCardNode(lbl));
+      li.append(fl);
+    }
+    const chips = [...p.cites.map((x) => ["sk-cite", x]), ...p.pending.map((x) => ["sk-pend", x])];
     if (chips.length && !hasText) { const c = h("div", "sk-chips"); chips.forEach(([cls, x]) => c.append(h("span", cls, x))); li.append(c); }
     // a paragraph the author added or moved: one optional line of why, read at the next 暫存
     if (reasonLine) li.append(field(id, "reason", p.reason, "sk-reason", "理由（可空）"));
@@ -573,7 +683,7 @@ const PCSkeleton = (() => {
     if (!id.startsWith("tmp")) {
       tools.append(ico("comment", "對這個框說一句", () => openNote(id)));
       if (b.paras.some((p) => !p.text)) {
-        const bWrite = ico("spark", "寫這個框還沒寫的段落", () => { if (!working()) post("/write", { id }, "寫文字"); });
+        const bWrite = ico("spark", "寫這個框還沒寫的段落", () => { if (!working()) post("/write", { id, ...modelOf("write") }, "寫文字"); });
         bWrite.disabled = busy;
         tools.append(bWrite);
       }
@@ -651,7 +761,7 @@ const PCSkeleton = (() => {
     S.view.next = null;
     draw();
     reveal(nextThread());
-    post("/answer", { thread: tid, text, picked, skip: !!skip }, "回答");
+    post("/answer", { thread: tid, text, picked, skip: !!skip, ...modelOf("fill") }, "回答");
   }
 
   function threadNode(t) {
@@ -917,9 +1027,6 @@ const PCSkeleton = (() => {
   }
 
   // ── 素材 ─────────────────────────────────────────────
-  /** The shared drawing tools, for a figure the paper already holds a place for. */
-  const drawTool = (x) => (typeof PCDraft !== "undefined" && PCDraft.makeFloat && (x.tool === "flow" || x.tool === "plot") && x.label ? () => PCDraft.makeFloat(x.label, x.tool) : null);
-
   function inventory() {
     const v = S.view;
     const main = group(h("div", "sk-inv"), "inv");
@@ -929,7 +1036,8 @@ const PCSkeleton = (() => {
       const tk = TARGET_OF[kind];
       const range = (kind !== "flow" && tk && v.targets?.[tk]) || null;
       const n = range ? v.inventory.filter((x) => x.keep && TARGET_OF[x.kind] === tk).length : 0;
-      const sec = leaf(h("section", "sk-invsec"), kind, [items, range, n]);
+      const invFloatSigs = items.map((x) => (x.label ? floatCardData(x.label) : null));
+      const sec = leaf(h("section", "sk-invsec"), kind, [items, range, n, invFloatSigs]);
       const hd = h("header", "sk-invhead");
       hd.append(h("h3", "", zh), h("span", "sk-count", String(items.filter((x) => x.keep).length)));
       if (range) {
@@ -945,14 +1053,35 @@ const PCSkeleton = (() => {
         cb.type = "checkbox";
         cb.checked = x.keep;
         cb.onchange = () => { const it = S.view.inventory.find((y) => y.id === x.id); if (it) it.keep = cb.checked; draw(); post("/inventory", { keep: keep(), add: [] }, "素材"); };
+        const fd = x.label ? floatCardData(x.label) : null;
         const body = h("span", "sk-invbody");
-        body.append(h("b", "", x.title));
+        const headLine = h("span", "sk-inv-head");
+        headLine.append(h("b", "", x.title));
+        if (x.label) headLine.append(h("span", "sk-ref", x.label));
+        body.append(headLine);
+        const cap = fd?.caption && fd.caption !== x.title ? fd.caption : "";
         if (x.note) body.append(h("span", "sk-invnote", x.note));
+        else if (cap) body.append(h("span", "sk-invnote", cap));
+        const url = fd?.file ? figUrl(fd.file, fd.v) : "";
+        if (url) {
+          const img = h("img", "sk-inv-thumb");
+          img.src = url;
+          img.alt = x.title || x.label;
+          img.loading = "lazy";
+          img.onerror = () => img.remove();
+          body.append(img);
+        }
         const meta = h("span", "sk-chips");
         if (x.pending) meta.append(h("span", "sk-pend", "等資料"));
         x.evidence.forEach((e) => meta.append(h("span", "sk-src", e)));
-        const tool = drawTool(x);
-        if (tool) meta.append(ico(x.tool === "flow" ? "conn" : "chart", x.tool === "flow" ? "畫流程圖" : "繪圖", tool, "ico tiny"));
+        const toolKind = x.tool === "flow" || x.kind === "flow" ? "flow" : x.tool === "plot" ? "plot" : null;
+        if (toolKind && x.label && typeof PCDraft !== "undefined" && PCDraft.makeFloat) {
+          const b = h("button", "ghost small sk-fig-btn", toolKind === "flow" ? "畫流程圖" : "繪圖");
+          b.type = "button";
+          if (fd?.file) b.title = toolKind === "flow" ? "編輯流程圖" : "編輯圖表";
+          b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); triggerMakeFloat(x.label, toolKind, fd?.file || ""); };
+          meta.append(b);
+        }
         row.append(cb, body, meta);
         sec.append(row);
       }
@@ -971,14 +1100,15 @@ const PCSkeleton = (() => {
     const busy = working();
     const foot = leaf(h("div", "sk-invfoot"), "foot", [v.exists, v.can_convert, busy]);
     if (!v.exists && v.can_convert) {
-      const conv = btn("改用骨架", () => post("/convert", {}, "改用骨架"), "btn");
+      const conv = btn("改用骨架", () => { S.pregenTriggeredForPlan = false; post("/convert", {}, "改用骨架"); }, "btn");
       conv.disabled = busy;
       foot.append(conv);
     }
     const go = btn(v.exists ? "重排骨架" : "排骨架", async (e) => {
       if (working()) return;
       if (S.view.exists && !(await sure(e.currentTarget, ["重排骨架？", "現在的骨架會先存一份。"], "重排"))) return;
-      post("/plan", { redo: !!S.view.exists }, "排骨架");
+      S.pregenTriggeredForPlan = false;
+      post("/plan", { redo: !!S.view.exists, ...modelOf("skeleton") }, "排骨架");
     }, v.exists ? "btn" : "btn primary");
     go.disabled = busy;
     foot.append(go);
@@ -1060,12 +1190,17 @@ const PCSkeleton = (() => {
         if (working()) return;
         const left = S.view.threads.filter(isOpenQ).length;
         if (left && !(await sure(at, [`還有 ${left} 題沒答`, "現在寫，之後的回答要再重寫那幾段。"], "照寫"))) return;
-        post("/write", { id }, "寫文字");
+        post("/write", { id, ...modelOf("write") }, "寫文字");
       };
       const write = btn("寫文字", (e) => {
         if (working()) return;
         const at = e.currentTarget;
-        menu(at, [["還沒寫的全部", () => writeIn(at, "all")], ...S.view.sections.map((s) => [SEC_ZH[s.role] ?? s.title, () => writeIn(at, s.id)])]);
+        const readyN = readyForPregen().length;
+        menu(at, [
+          ["還沒寫的全部", () => writeIn(at, "all")],
+          ...(readyN > 0 ? [[`預生成無待答段落 (${readyN})`, () => post("/pregen", { ...modelOf("write") }, "背景預生成")]] : []),
+          ...S.view.sections.map((s) => [SEC_ZH[s.role] ?? s.title, () => writeIn(at, s.id)]),
+        ]);
       }, "btn small");
       write.disabled = busy;
       const save = btn("暫存", () => post("/save", {}, "暫存"), "btn small sk-save");
@@ -1073,7 +1208,11 @@ const PCSkeleton = (() => {
       if (v.dirty) save.dataset.dirty = "1";
       const place = btn("放進論文", async (e) => {
         if (!(await sure(e.currentTarget, ["放進論文？", "論文裡這些章節原有的文字會先存一份。"], "放進論文"))) return;
-        if (await post("/place", {}, "放進論文")) toast("已放進論文");
+        const res = await post("/place", {}, "放進論文");
+        if (res) {
+          if (typeof PCDraft !== "undefined" && PCDraft.syncPlacedFloats) await PCDraft.syncPlacedFloats();
+          toast("已放進論文");
+        }
       }, "btn small");
       place.disabled = !written || busy;
       bar.append(undo, lay, h("span", "vsep"), save);
@@ -1090,8 +1229,9 @@ const PCSkeleton = (() => {
   const jobText = () => {
     const j = S.view?.job;
     if (!j) return "";
+    const label = j.label === "預先寫段落" ? "背景預生成中…" : j.label;
     const sec = S.jobSince ? Math.round((Date.now() - S.jobSince) / 1000) : 0;
-    return `${j.label}${j.total > 1 ? ` ${j.done}/${j.total}` : ""}${sec >= 3 ? `　${sec} 秒` : ""}`;
+    return `${label}${j.total > 1 ? ` ${j.done}/${j.total}` : ""}${sec >= 3 ? `　${sec} 秒` : ""}`;
   };
   const tick = () => { const c = S.root?.querySelector(".sk-job"); if (c) c.textContent = jobText() || "處理中"; };
 

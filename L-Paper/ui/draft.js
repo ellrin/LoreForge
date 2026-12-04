@@ -89,6 +89,134 @@ const PCDraft = (() => {
     badge.hidden = false;
   }
 
+  const STEP_META = {
+    record:   { label: "整理實驗記錄", task: "pc-draft-record",      def: "Gemini 4 Neon (Medium) → Opus" },
+    figures:  { label: "圖表規劃",     task: "pc-draft-figures",     def: "Gemini 4 Hydrogen (Medium) → Sonnet" },
+    skeleton: { label: "排骨架",       task: "pc-draft-skeleton",    def: "Gemini 4 Hydrogen (High) → Sonnet" },
+    fill:     { label: "要點回填",     task: "pc-draft-fill",        def: "Gemini 4 Hydrogen (Low) → Haiku" },
+    write:    { label: "寫文字",       task: "pc-compose-paragraph", def: "Sonnet → Gemini 4 Hydrogen (Medium)" },
+    abstract: { label: "生成摘要",     task: "pc-compose-paragraph", def: "Sonnet → Gemini 4 Hydrogen (Medium)" },
+    audit:    { label: "審稿檢查",     task: "pc-draft-audit",       def: "Gemini 4 Neon (Medium) → Opus" },
+    revise:   { label: "修訂方案",     task: "pc-draft-revise",      def: "Gemini 4 Hydrogen (High) → Sonnet" },
+  };
+  let enginesCatalog = null;
+  function stepModel(step) {
+    if (!step) return "";
+    const v = store.get(`pc.draftModel.${step}`, "");
+    return typeof v === "string" && v && v !== "auto" ? v : "";
+  }
+  const modelBody = (step) => { const m = stepModel(step); return m ? { model: m } : {}; };
+  function formatEngineRef(ref, d) {
+    if (!ref) return "";
+    const i = ref.indexOf(":");
+    if (i < 0) return ref;
+    const kind = ref.slice(0, i), id = ref.slice(i + 1);
+    if (kind === "agy") return (d?.google?.models ?? []).find((m) => m.id === id)?.label ?? id;
+    if (kind.startsWith("claude")) return (d?.claude?.models ?? []).find((m) => m.id === id)?.label ?? (id === "selected" ? "Claude" : id);
+    if (kind === "local") return d?.local?.label ? `本機 ${d.local.label}` : "本機";
+    return ref;
+  }
+  function activeModelStep() {
+    if (!D || D.step == null) return null;
+    const key = STEPS[D.step]?.[0];
+    if (!key || key === "topic") return null;
+    if (key === "skeleton") return $("#dfModelSub")?.value || D.modelSub || "skeleton";
+    return key;
+  }
+  function syncModelPicker() {
+    const sel = $("#dfModel"), sub = $("#dfModelSub"), box = $("#dfModelBox"), lbl = $("#dfModelLabel");
+    if (!sel || !box) return;
+    const key = D && D.step != null ? STEPS[D.step]?.[0] : null;
+    if (sub) {
+      sub.hidden = key !== "skeleton";
+      if (key === "skeleton" && D?.modelSub && sub.value !== D.modelSub) sub.value = D.modelSub;
+    }
+    const step = activeModelStep();
+    if (!step) {
+      sel.disabled = true;
+      sel.value = "";
+      if (lbl) lbl.textContent = "模型";
+      box.dataset.tip = "主題步驟不使用模型";
+      box.title = "主題步驟不使用模型";
+      return;
+    }
+    sel.disabled = false;
+    const meta = STEP_META[step] ?? { label: step, task: "", def: "" };
+    const tSpec = (enginesCatalog?.tasks ?? []).find((t) => t.id === meta.task);
+    const defText = tSpec
+      ? [tSpec.default, tSpec.fallback].filter(Boolean).map((r) => formatEngineRef(r, enginesCatalog)).filter(Boolean).join(" → ")
+      : meta.def;
+    const tip = `${meta.label}｜預設：${defText || "自動"}`;
+    if (lbl) lbl.textContent = key === "skeleton" ? "步驟模型" : `${meta.label}模型`;
+    box.dataset.tip = tip;
+    box.title = tip;
+    sel.title = tip;
+    const saved = stepModel(step);
+    if (saved && ![...sel.options].some((o) => o.value === saved)) {
+      const opt = document.createElement("option");
+      opt.value = saved;
+      opt.textContent = formatEngineRef(saved, enginesCatalog) || saved;
+      sel.append(opt);
+    }
+    sel.value = saved;
+  }
+  function renderModelOptions(d) {
+    enginesCatalog = d || enginesCatalog;
+    const sel = $("#dfModel");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.replaceChildren();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "預設（自動依步驟）";
+    sel.append(defOpt);
+    const data = enginesCatalog;
+    const agyModels = (data?.google?.available !== false ? data?.google?.models ?? [] : []).filter((m) => !/^claude/i.test(m.id));
+    if (agyModels.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "Antigravity";
+      for (const m of agyModels) {
+        const o = document.createElement("option");
+        o.value = `agy:${m.id}`;
+        o.textContent = m.label ?? m.id;
+        grp.append(o);
+      }
+      sel.append(grp);
+    }
+    const claudeModels = data?.claude?.models?.length
+      ? data.claude.models
+      : [{ id: "opus", label: "Opus" }, { id: "sonnet", label: "Sonnet" }, { id: "haiku", label: "Haiku" }];
+    const cGrp = document.createElement("optgroup");
+    cGrp.label = "Claude";
+    for (const m of claudeModels) {
+      const o = document.createElement("option");
+      o.value = `claude:${m.id}`;
+      o.textContent = `Claude ${m.label ?? m.id}`;
+      cGrp.append(o);
+    }
+    sel.append(cGrp);
+    if (data?.local?.state && data.local.state !== "missing") {
+      const lGrp = document.createElement("optgroup");
+      lGrp.label = "本機";
+      const o = document.createElement("option");
+      o.value = "local:current";
+      o.textContent = data.local.label ? `本機 ${data.local.label}` : "本機模型";
+      lGrp.append(o);
+      sel.append(lGrp);
+    }
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    syncModelPicker();
+  }
+  async function loadModelOptions() {
+    let d = null;
+    try {
+      if (window.LoreShell?.engines?.get) d = await LoreShell.engines.get(true);
+      else { const r = await fetch("/api/engines", { cache: "no-store" }); if (r.ok) d = await r.json(); }
+    } catch { /* fallback to defaults */ }
+    renderModelOptions(d);
+  }
+  document.addEventListener("lore-engines", (e) => { if ($("#dlgDraft")?.open) renderModelOptions(e.detail); });
+
   async function open(opts = null) {
     if (!state.paper?.name) { LoreShell.toast("先開啟一篇論文"); return; }
     const chapter = opts?.chapter ? String(opts.chapter) : null;
@@ -96,14 +224,22 @@ const PCDraft = (() => {
     if (!d.open) d.showModal();
     if (!D || D.name !== state.paper.name || (D.chapter ?? null) !== chapter) {
       PCSkeleton.stop();
-      D = { name: state.paper.name, chapter, chapterMeta: opts ?? null, data: null, step: null, group: null, busy: null, err: null, skShown: false };
+      D = { name: state.paper.name, chapter, chapterMeta: opts ?? null, data: null, step: null, group: null, busy: null, err: null, skShown: false, abort: null, modelSub: "skeleton" };
     } else if (opts) {
       D.chapterMeta = opts;
     }
     renderChapterBadge();
     if (!D.tableStyles) { try { D.tableStyles = await api("/api/textable/styles"); } catch { D.tableStyles = []; } }
-    $("#dfModel").value = store.get("pc.draftModel", "auto");
-    $("#dfModel").onchange = (e) => store.set("pc.draftModel", e.target.value);
+    renderModelOptions(enginesCatalog);
+    loadModelOptions();
+    $("#dfModel").onchange = (e) => {
+      const step = activeModelStep();
+      if (step) store.set(`pc.draftModel.${step}`, e.target.value);
+    };
+    $("#dfModelSub").onchange = (e) => {
+      if (D) D.modelSub = e.target.value;
+      syncModelPicker();
+    };
     d.onclose = () => {
       PCSkeleton.stop();
       const wasChapter = !!D?.chapter;
@@ -153,8 +289,27 @@ const PCDraft = (() => {
   setInterval(() => {
     if (!D?.busy || !D.busySince) return;
     const s = Math.round((Date.now() - D.busySince) / 1000);
-    if (s >= 3) document.querySelectorAll("#dlgDraft .df-busy").forEach((x) => (x.dataset.t = `${s} 秒`));
+    if (s >= 3) document.querySelectorAll("#dlgDraft .df-busy-txt").forEach((x) => (x.dataset.t = `${s} 秒`));
   }, 1000);
+  async function cancelRun() {
+    if (!D) return;
+    D.cancelled = true;
+    D.abort?.abort();
+    D.abort = null;
+    D.busy = null;
+    D.busySince = null;
+    D.dropConsumed = false;
+    document.querySelectorAll("#dlgDraft [data-consumed]").forEach((x) => delete x.dataset.consumed);
+    if (D.data?.session?.figures) D.data.session.figures.running = false;
+    draw();
+    try { await api(withChapter(`${base()}/cancel`), {}); } catch { /* best effort */ }
+    try {
+      if (D && $("#dlgDraft")?.open) {
+        D.data = await api(withChapter(base()));
+        draw();
+      }
+    } catch { /* next draw */ }
+  }
   async function run(label, fn, auto = false) {
     if (D.busy) return;
     // the field this action sends (the focused one, or the one in / just above the button's row) is
@@ -162,14 +317,18 @@ const PCDraft = (() => {
     // itself after a poll) sends none
     const c = auto ? null : consumedField();
     if (c) c.dataset.consumed = "1";
+    const ac = new AbortController();
+    D.abort = ac;
+    D.cancelled = false;
     D.busy = label; D.busySince = Date.now(); D.err = null; draw();
     let ok = false;
-    try { const v = await fn(); if (v) D.data = v; ok = true; }
-    catch (e) { D.err = e.message; }
+    try { const v = await fn(ac.signal); if (v && !ac.signal.aborted) D.data = v; ok = !ac.signal.aborted; }
+    catch (e) { D.err = (e?.name === "AbortError" || ac.signal.aborted) ? null : e.message; }
+    if (D.abort === ac) D.abort = null;
     D.dropConsumed = ok;
     if (!ok) document.querySelectorAll("#dlgDraft [data-consumed]").forEach((x) => delete x.dataset.consumed);
     D.busy = null; draw();
-    if (!ok) $("#dfMain .df-note.bad")?.scrollIntoView({ block: "nearest" });
+    if (!ok && D.err) $("#dfMain .df-note.bad")?.scrollIntoView({ block: "nearest" });
     schedulePrep();
   }
 
@@ -183,7 +342,10 @@ const PCDraft = (() => {
       schedulePrep();
     }, D.data.planning ? 1500 : 3000);
   }
-  const call = (path, body, method) => api(withChapter(base() + path), body ?? {}, method);
+  const call = (path, body, method, extra) => {
+    const ex = extra?.signal ? extra : D?.abort ? { ...(extra ?? {}), signal: D.abort.signal } : extra;
+    return api(withChapter(base() + path), body ?? {}, method, ex);
+  };
   // what was done in the skeleton (text written, placed) is read again when its page is left
   const go = (i) => { const left = STEPS[D.step]?.[0] === "skeleton" && i !== D.step; D.step = i; D.err = null; if (left) reload(); else draw(); };
 
@@ -317,8 +479,18 @@ const PCDraft = (() => {
     for (const root of [main, side]) for (const x of root.querySelectorAll(FIELDS)) if (x.tagName !== "DETAILS") x.dataset.orig = x.value;
   }
 
+  function busyBar(text) {
+    const box = el("div", "df-busy");
+    box.append(el("span", "df-busy-txt", text));
+    const stopBtn = el("button", "ghost small df-stop", "停止");
+    stopBtn.type = "button";
+    stopBtn.onclick = () => cancelRun();
+    box.append(stopBtn);
+    return box;
+  }
   function draw() {
     if (!D) return;
+    syncModelPicker();
     const main = $("#dfMain"), side = $("#dfSide"), steps = $("#dfSteps");
     const restore = D.drawnStep === D.step ? keepTyping(main, side) : null;
     D.drawnStep = D.step;
@@ -350,16 +522,16 @@ const PCDraft = (() => {
     const gated = !!refsLeft() && CITING.includes(key);
     // the skeleton needs the record read (or to exist already); until then its page says what to do
     // a record read before the figure plan was tied to it: plan the figures once, here
-    if (key === "skeleton" && recordRead() && !hasSkeleton() && !sess().figures && !D.figAsked && !D.busy && !D.err) {
+    if (key === "skeleton" && recordRead() && !hasSkeleton() && !sess().figures && !D.figAsked && !D.busy && !D.err && !D.cancelled) {
       D.figAsked = true;
-      queueMicrotask(() => run("規劃圖表", () => call("/figures"), true));
+      queueMicrotask(() => run("規劃圖表", () => call("/figures", modelBody("figures")), true));
     }
     const figuring = !!sess().figures?.running && !hasSkeleton();
     const skReady = key === "skeleton" && !gated && !D.busy && !D.err && !figuring && (hasSkeleton() || recordRead());
     refsChip();
     showSk(skReady);
     if (skReady) { $("#dlgDraft").classList.remove("with-side"); return; }
-    if (D.busy) main.append(el("div", "df-busy", `${D.busy}…`));
+    if (D.busy) main.append(busyBar(`${D.busy}…`));
     if (D.err) main.append(el("div", "df-note bad", D.err));
     if (gated) {
       const p = refsLeft(), gate = el("div", "df-gate");
@@ -369,10 +541,10 @@ const PCDraft = (() => {
     }
     // records that were added but never read: every later step would work from nothing, so it says so
     if (D.step > stepIdx("record") && sess().records.length && !recordRead() && !D.busy)
-      main.append(row(note(`${sess().records.length} 份實驗記錄還沒整理`, "warn"), btn("整理實驗記錄", () => run("整理實驗記錄", () => call("/record")))));
+      main.append(row(note(`${sess().records.length} 份實驗記錄還沒整理`, "warn"), btn("整理實驗記錄", () => run("整理實驗記錄", () => call("/record", modelBody("record"))))));
     if (key === "skeleton") {
       // 素材 lists the figure plan: wait for it, so the first list is the whole one
-      if (figuring) { main.append(el("div", "df-busy", "規劃圖表…")); schedulePrep(); return; }
+      if (figuring) { main.append(busyBar("規劃圖表…")); schedulePrep(); return; }
       if (!sess().records.length && !D.busy) main.append(row(note("骨架從實驗記錄排出來"), btn("上傳實驗記錄", () => go(stepIdx("record")))));
       return;
     }
@@ -540,7 +712,9 @@ const PCDraft = (() => {
         });
         t.append(tr);
       });
-      expBox.append(t);
+      const wrap = el("div", "df-table-wrap");
+      wrap.append(t);
+      expBox.append(wrap);
     }
     // 待補 and 加入圖表 fold away; 待補 opens when it holds something
     const pendBox = el("details", "df-fold");
@@ -610,21 +784,86 @@ const PCDraft = (() => {
     }
     // the step's one main action, at the end: 整理 until it has run, then 下一步
     const done = sess().experiments.length > 0;
-    const tidy = btn(done ? "重新整理" : "整理實驗記錄", () => run("整理實驗記錄", () => call("/record")), done ? "ghost small" : "primary small");
+    const tidy = btn(done ? "重新整理" : "整理實驗記錄", () => run("整理實驗記錄", () => call("/record", modelBody("record"))), done ? "ghost small" : "primary small");
     main.append(row(tidy, stepTag("record"), el("span", "df-grow"), ...(done ? [btn("下一步", () => go(stepIdx("skeleton")), "primary small")] : [])));
   }
 
 
-  async function makeFromStandIn(label, tool) {
-    const r = tool === "flow" ? await PCFlow.create() : await PCPlot.create();
-    if (!r) return;
+  const figKey = () => (D?.name ? `pc.draftFigs.${D.name}` : null);
+  const getSavedFigs = () => { const k = figKey(); return k ? store.get(k, {}) : {}; };
+  function setSavedFig(label, info) {
+    const k = figKey();
+    if (!k || !label) return;
+    const all = getSavedFigs();
+    all[label] = { ...info, v: Date.now() };
+    store.set(k, all);
+  }
+  function floatInfo(label) {
+    if (!label) return null;
+    const mat = (D?.data?.material?.floats ?? []).find((f) => f.id === label);
+    const plan = (D?.data?.session?.figures?.items ?? []).find((f) => f.label === label);
+    const si = (D?.data?.stand_ins ?? []).find((s) => s.label === label);
+    const saved = getSavedFigs()[label];
+    const file = mat?.file || si?.file || saved?.file || "";
+    const caption = plan?.caption || mat?.caption || si?.caption || saved?.caption || "";
+    const title = plan?.title || "";
+    const supports = plan?.supports || "";
+    const tool = plan?.tool || "";
+    if (!mat && !plan && !si && !saved) return null;
+    return { label, file, caption, title, supports, tool, v: saved?.v || 0 };
+  }
+  async function syncPlacedFloats() {
+    const saved = getSavedFigs();
+    const entries = Object.entries(saved);
+    if (!entries.length || !window.PCStandIn) return;
     try {
-      await PCStandIn.replace(label, r);
-      LoreShell.toast(`已取代預留的 ${label}`);
-      if (state.paper?.name) openPaper(state.paper.name);
-      D.data = await api(withChapter(base()));
+      const standIns = await PCStandIn.list();
+      let replaced = 0;
+      for (const s of standIns) {
+        const hit = saved[s.label];
+        if (!hit?.file) continue;
+        await PCStandIn.replace(s.label, hit);
+        replaced++;
+      }
+      if (replaced > 0) {
+        if (state.paper?.name) openPaper(state.paper.name);
+        D.data = await api(withChapter(base()));
+        draw();
+      }
+    } catch { /* best effort */ }
+  }
+  async function makeFromStandIn(label, tool, existingFile) {
+    try {
+      if (existingFile) {
+        const edited = tool === "flow" ? await window.PCFlow?.reedit?.(existingFile) : await window.PCPlot?.reedit?.(existingFile);
+        if (edited) {
+          setSavedFig(label, { file: existingFile, caption: floatInfo(label)?.caption ?? "" });
+          if (state.paper?.name) openPaper(state.paper.name);
+          if (D) D.data = await api(withChapter(base()));
+          draw();
+          window.PCSkeleton?.redraw?.();
+          return { file: existingFile };
+        }
+      }
+      const r = tool === "flow" ? await PCFlow.create() : await PCPlot.create();
+      if (!r) return null;
+      setSavedFig(label, { file: r.file, caption: r.caption ?? "" });
+      const standIns = window.PCStandIn ? await PCStandIn.list() : [];
+      if (standIns.some((s) => s.label === label)) {
+        await PCStandIn.replace(label, r);
+        LoreShell.toast(`已取代預留的 ${label}`);
+        if (state.paper?.name) openPaper(state.paper.name);
+      } else {
+        LoreShell.toast(`已儲存圖檔 ${r.file}（${label}）`);
+      }
+      if (D) D.data = await api(withChapter(base()));
       draw();
-    } catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
+      window.PCSkeleton?.redraw?.();
+      return r;
+    } catch (e) {
+      LoreShell.toast(e.message, { err: true, ms: 6000 });
+      return null;
+    }
   }
 
   // ── 寫法筆記: how he said to write, in his words; the drafts follow them ──
@@ -690,7 +929,7 @@ const PCDraft = (() => {
     main.append(hq("摘要", "從骨架已寫出的文字整理，字數照投稿期刊。放進論文：寫進標題區，原來的先存在 draft/archive/。"));
     if (!written()) { main.append(row(note("先在骨架寫出文字"), btn("回到骨架", () => go(stepIdx("skeleton")), "ghost"))); return; }
     const d = sess().drafts.find((x) => x.section === "Abstract");
-    const r = row(btn(d ? "重新生成" : "生成摘要", () => run("生成摘要", () => call("/compose", { section: "Abstract", engine: chosenEngine() })), d ? "ghost" : "primary small"));
+    const r = row(btn(d ? "重新生成" : "生成摘要", () => run("生成摘要", () => call("/compose", { section: "Abstract", engine: chosenEngine(), ...modelBody("abstract") })), d ? "ghost" : "primary small"));
     if (d?.engine) r.append(engineTag(d.engine));
     if (d) r.append(el("span", "df-note", `${d.paras.map((p) => p.text).join(" ").split(/\s+/).filter(Boolean).length} 字`), el("span", "df-grow"), d.placed ? el("span", "df-badge flag", "已放進論文") : btn("放進論文", () => putIn("Abstract")));
     main.append(r);
@@ -718,7 +957,7 @@ const PCDraft = (() => {
   function audit(main, side) {
     writingNotes(side, true);
     main.append(hq("審稿檢查", "檢查矛盾、宣稱強度、缺數字、空泛句、重複與埋掉的發想。要補的在骨架那一段的邊欄補。沒有 Claude 時由本機模型逐章審。"));
-    main.append(row(btn(sess().audit.length ? "重新審稿" : "審稿", () => run("審稿中", () => call("/audit"))), stepTag("audit")));
+    main.append(row(btn(sess().audit.length ? "重新審稿" : "審稿", () => run("審稿中", () => call("/audit", modelBody("audit")))), stepTag("audit")));
     pendingList(main);
     sess().audit.forEach((f) => {
       const card = el("div", `df-card ${f.resolved ? "no" : ""}`);
@@ -909,7 +1148,9 @@ const PCDraft = (() => {
       });
       tb.append(tr);
     });
-    wrap.append(tb);
+    const tbWrap = el("div", "df-table-wrap");
+    tbWrap.append(tb);
+    wrap.append(tbWrap);
     if (items.length && !t.inserted) {
       const nr = input("", "新的一列（等資料）");
       const addRow = () => {
@@ -1028,6 +1269,6 @@ const PCDraft = (() => {
     });
   }
 
-  // makeFloat is shared with 骨架 (skeleton.js)
-  return { open, reload, makeFloat: makeFromStandIn };
+  // makeFloat, floatInfo, syncPlacedFloats and stepModel are shared with 骨架 (skeleton.js)
+  return { open, reload, makeFloat: makeFromStandIn, floatInfo, syncPlacedFloats, stepModel };
 })();

@@ -423,22 +423,22 @@ mod tests {
         lore_llm::router::plan(task, spec, None, &Default::default(), Some(&s)).candidates
     }
 
-    /// 排骨架 lays out the whole paper: Claude only (no class: the local model is never a candidate).
+    /// 排骨架 lays out the whole paper: cloud only (no class: the local model is never a candidate).
     #[test]
     fn skeleton_plan_never_routes_to_the_local_model() {
-        assert_eq!(first_candidates("pc-draft-skeleton"), vec!["claude:opus".to_string()]);
+        assert_eq!(first_candidates("pc-draft-skeleton"), vec!["agy:gemini-4-hydrogen-high".to_string(), "claude:sonnet".to_string()]);
     }
 
-    /// 暫存's repair: Sonnet first, the local model after it.
+    /// 暫存's repair: fast cloud first, the local model after it.
     #[test]
     fn skeleton_repair_routes_claude_first() {
-        assert_eq!(first_candidates("pc-draft-skeleton-repair"), vec!["claude:sonnet".to_string(), "local:current".to_string()]);
+        assert_eq!(first_candidates("pc-draft-skeleton-repair"), vec!["agy:gemini-4-hydrogen-low".to_string(), "claude:haiku".to_string(), "local:current".to_string()]);
     }
 
-    /// 補肉: Haiku first (cloud first, local as fallback); an explicit `local` route puts local first.
+    /// 補肉: fast cloud first (cloud first, local as fallback); an explicit `local` route puts local first.
     #[test]
     fn skeleton_fill_routes_claude_first() {
-        assert_eq!(first_candidates("pc-draft-fill"), vec!["claude:haiku".to_string(), "local:current".to_string()]);
+        assert_eq!(first_candidates("pc-draft-fill"), vec!["agy:gemini-4-hydrogen-low".to_string(), "claude:haiku".to_string(), "local:current".to_string()]);
         let t = Llm::task_table(None).unwrap();
         let spec = t.task.get("pc-draft-fill").unwrap();
         let mut local_only = lore_llm::shared::EngineSettings::default();
@@ -493,22 +493,26 @@ mod tests {
             assert_eq!(t.task[id].default, "claude:selected");
             assert_eq!(t.task[id].fallback.as_deref(), Some("local:current"));
         }
-        assert_eq!(t.task["pc-compose-paragraph"].default, "local:current", "the app's order: local first");
+        assert_eq!(t.task["pc-compose-paragraph"].default, "claude:sonnet");
+        assert_eq!(t.task["pc-compose-paragraph"].fallback.as_deref(), Some("agy:gemini-4-hydrogen-medium"));
     }
 
     #[tokio::test]
     async fn choices_map_to_strict_overrides() {
-        // Nothing set up: no engine at all, and a choice says why.
+        // Nothing set up: no local/Claude engine, and a choice says why.
         let l = llm(None);
         assert!(!l.ready(EngineChoice::Local).await && !l.ready(EngineChoice::Api).await);
         let e = l.route("pc-compose-paragraph", Some(EngineChoice::Local)).await.unwrap_err();
         assert!(e.contains("本機"), "{e}");
-        assert!(l.route("pc-compose-paragraph", None).await.is_err());
+        assert!(l.route("pc-caption", None).await.is_err());
 
-        // An external server is the local engine; auto picks it first.
+        // An external server is the local engine; local-first tasks pick it without fallback.
         let l = llm(Some("http://127.0.0.1:9/v1".into()));
         assert!(l.ready(EngineChoice::Local).await);
-        let r = l.route("pc-compose-paragraph", None).await.unwrap();
+        let r = l.route("pc-caption", None).await.unwrap();
+        assert_eq!(r.provider.id(), "llama-server:local");
+        assert!(!r.fallback_used);
+        let r = l.route("pc-compose-paragraph", Some(EngineChoice::Local)).await.unwrap();
         assert_eq!(r.provider.id(), "llama-server:local");
         assert!(!r.fallback_used);
         // Asking for the API without a key does not fall back to local.

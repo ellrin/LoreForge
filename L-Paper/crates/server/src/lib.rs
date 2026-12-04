@@ -250,6 +250,8 @@ struct AppState {
     template_cache: TemplateCache,
     /// Mtime-invalidated venue summaries cache.
     venue_summary_cache: VenueSummaryCache,
+    /// Per-draft-dir cancellation signals for active background/long-running draft & skeleton tasks.
+    cancel_tokens: std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Sender<bool>>>,
 }
 
 type Shared = Arc<AppState>;
@@ -829,6 +831,31 @@ async fn writing_complete(s: &Shared, task: &str, choice: Option<EngineChoice>, 
 
 async fn has_writing_engine(s: &Shared, choice: Option<EngineChoice>) -> bool {
     resolve_engine(s, choice).await.is_some()
+}
+
+async fn has_writing_engine_for(s: &Shared, choice: Option<EngineChoice>, model_ref: Option<&str>) -> bool {
+    if let Some(m) = model_ref {
+        if s.llm.mock.is_some() {
+            return true;
+        }
+        if m.starts_with("agy:") {
+            return lore_llm::agy::binary().is_some();
+        }
+        if m.starts_with("local:") {
+            return s.llm.ready(EngineChoice::Local).await;
+        }
+        if m.starts_with("claude-code:") {
+            return s.llm.ready(EngineChoice::Subscription).await;
+        }
+        if m.starts_with("claude-api:") {
+            return s.llm.ready(EngineChoice::Api).await;
+        }
+        if m.starts_with("claude") {
+            return s.llm.ready(EngineChoice::Subscription).await || s.llm.ready(EngineChoice::Api).await;
+        }
+    }
+    has_writing_engine(s, choice).await
+        || (choice.is_none() && !cfg!(test) && !engines_isolated() && lore_llm::agy::binary().is_some())
 }
 
 #[derive(Deserialize)]
@@ -3854,6 +3881,7 @@ pub fn router(paths: Paths) -> Router {
         soft_cache: Default::default(),
         template_cache: Default::default(),
         venue_summary_cache: Default::default(),
+        cancel_tokens: Default::default(),
     });
     models::register(state.models.clone());
     let voice = polish::voice();

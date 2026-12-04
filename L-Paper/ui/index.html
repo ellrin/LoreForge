@@ -154,15 +154,18 @@
         <span class="count" id="dfLens" hidden></span>
         <button class="ghost small df-refs" id="dfRefs" hidden></button>
         <button class="ghost small" id="dfRestart">重新開始</button>
-        <label class="df-model" hidden data-tip="對話問答用的模型；其他步驟先用 Claude，沒有時用本機">問答模型
-          <select id="dfModel">
-            <option value="auto">自動（Haiku）</option>
-            <option value="haiku">Haiku</option>
-            <option value="sonnet">Sonnet</option>
-            <option value="opus">Opus</option>
-            <option value="local">本機模型</option>
+        <div class="df-model" id="dfModelBox" data-tip="目前步驟使用的模型；預設為自動依步驟選擇">
+          <label for="dfModel" id="dfModelLabel">模型</label>
+          <select id="dfModelSub" class="df-model-sub" aria-label="骨架子步驟" hidden>
+            <option value="skeleton">排骨架</option>
+            <option value="fill">要點回填</option>
+            <option value="write">寫文字</option>
+            <option value="figures">圖表規劃</option>
           </select>
-        </label>
+          <select id="dfModel" aria-label="步驟模型">
+            <option value="">預設（自動依步驟）</option>
+          </select>
+        </div>
         <button class="ico close" data-icon="x" aria-label="關閉 Esc"></button>
       </div>
       <div class="df-body">

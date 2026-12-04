@@ -54,7 +54,7 @@ async fn get_follows_the_contract() {
     let ids: Vec<&str> = c["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["opus", "sonnet", "haiku", "fable"]);
     assert_eq!(c["models"][0]["label"], "Opus");
-    assert_eq!(v["google"], json!({ "selected": null, "available": false, "models": [], "checked": null, "new": [] }), "no CLI, no list");
+    assert_eq!(v["google"], json!({ "selected": null, "available": false, "models": [], "checked": null, "new": [], "reconnecting": false }), "no CLI, no list");
     assert_eq!(
         v["classes"],
         json!([
@@ -598,4 +598,73 @@ async fn engines_google_selected_roundtrip() {
     let (st, v) = call(&app, "PUT", "/api/engines", Some(json!({ "google": { "model": "" } }))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["google"]["selected"].as_str(), Some("m-1"));
+}
+
+#[tokio::test]
+async fn google_tracks_disconnect_and_auto_reconnects_in_background() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("agy-models.json");
+    let fake = FakeAgy::new(vec![Err("connection lost"), Err("still offline"), Ok(vec!["m-1", "m-2"])]);
+    let e = engines(d.path())
+        .agy(fake.clone(), Some(file.clone()))
+        .agy_retry_delays(vec![std::time::Duration::from_millis(20), std::time::Duration::from_millis(20)]);
+    let app: axum::Router = router(e);
+
+    // First GET triggers background refresh which fails and enters reconnecting state.
+    let (_, v) = call(&app, "GET", "/api/engines", None).await;
+    assert_eq!(v["google"]["available"], false);
+
+    // Wait until at least the first failure is recorded.
+    for _ in 0..50 {
+        let (_, v) = call(&app, "GET", "/api/engines", None).await;
+        if v["google"]["error"].is_string() {
+            assert_eq!(v["google"]["reconnecting"], true);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    // Background reconnect retries and automatically recovers without manual refresh.
+    for _ in 0..100 {
+        if fake.calls.load(std::sync::atomic::Ordering::SeqCst) == 3 && lore_llm::agy::Stored::load(&file).is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (_, v) = call(&app, "GET", "/api/engines", None).await;
+    assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(v["google"]["available"], true);
+    assert_eq!(v["google"]["reconnecting"], false);
+    assert!(v["google"]["error"].is_null(), "error cleared on recovery: {}", v["google"]);
+    assert_eq!(v["google"]["models"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn google_refresh_failure_exposes_reconnecting_and_recovers() {
+    let _g = SERIAL.lock().await;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("agy-models.json");
+    let fake = FakeAgy::new(vec![Err("agy disconnected"), Ok(vec!["m-9"])]);
+    let e = engines(d.path())
+        .agy(fake.clone(), Some(file.clone()))
+        .agy_retry_delays(vec![std::time::Duration::from_millis(20)]);
+    let app: axum::Router = router(e);
+
+    let (st, v) = call(&app, "POST", "/api/engines/refresh", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["google"]["error"], "agy disconnected");
+    assert_eq!(v["google"]["reconnecting"], true);
+
+    for _ in 0..100 {
+        if fake.calls.load(std::sync::atomic::Ordering::SeqCst) == 2 && lore_llm::agy::Stored::load(&file).is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (_, v) = call(&app, "GET", "/api/engines", None).await;
+    assert_eq!(v["google"]["available"], true);
+    assert_eq!(v["google"]["reconnecting"], false);
+    assert!(v["google"]["error"].is_null());
+    assert_eq!(v["google"]["selected"], "m-9");
 }

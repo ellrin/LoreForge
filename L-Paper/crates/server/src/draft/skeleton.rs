@@ -23,6 +23,8 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/skeleton/answer", post(post_answer))
         .route("/api/papers/{name}/draft/skeleton/note", post(post_note))
         .route("/api/papers/{name}/draft/skeleton/write", post(post_write))
+        .route("/api/papers/{name}/draft/skeleton/pregen", post(post_pregen))
+        .route("/api/papers/{name}/draft/skeleton/cancel", post(super::cancel_draft))
         .route("/api/papers/{name}/draft/skeleton/rewrite-stale", post(post_rewrite_stale))
         .route("/api/papers/{name}/draft/skeleton/refine", post(post_refine))
         .route("/api/papers/{name}/draft/skeleton/style", get(get_style))
@@ -256,8 +258,9 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
 
 /// Plan (or, `convert`, plan with the interview's answers and hang them on the paragraphs) on a
 /// task of its own. The job is marked and held by the caller.
-fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool) {
+fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<String>) {
     let (s2, c2) = (s.clone(), own(c));
+    let mut cancel = super::cancel_rx(s, &c.draft_dir);
     tokio::spawn(async move {
         let _held = held;
         let r = async {
@@ -265,11 +268,26 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool) {
             let (prompt, known) = plan_input(&c2, &sess, convert);
             let base = sess.skeleton.clone().unwrap_or_default();
             // checked on a copy (a reply that does not pass is asked again); applied below on the fresh one
-            let (reply, _used) = engine::structured(&engines(&s2), skp::TASK, &prompt, skp::schema(), |x| {
-                let mut k = base.clone();
-                skp::parse(x, &known, &mut k).map(|_| x.to_string())
-            })
-            .await?;
+            let eng = engines(&s2);
+            let reply_res = tokio::select! {
+                _ = super::wait_cancel(&mut cancel) => {
+                    let _ = with_sk(&c2.draft_dir, |sess| {
+                        if let Some(k) = sess.skeleton.as_mut()
+                            && k.job.as_ref().is_some_and(|j| j.error.is_empty())
+                        {
+                            k.job = None;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                    return Ok::<(), String>(());
+                }
+                res = engine::structured(&eng, skp::TASK, &prompt, skp::schema(), model.as_deref(), |x| {
+                    let mut k = base.clone();
+                    skp::parse(x, &known, &mut k).map(|_| x.to_string())
+                }) => res,
+            };
+            let (reply, _used) = reply_res?;
             let turns = ds::read_turns_in(&c2.draft_dir);
             with_sk(&c2.draft_dir, |sess| {
                 let snapshot = sess.clone();
@@ -298,10 +316,13 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool) {
 struct PlanBody {
     #[serde(default)]
     redo: bool,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 async fn post_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<PlanBody>>) -> Resp {
     let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(super::model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
     let exists = tri!(load(&c.draft_dir)).skeleton.as_ref().is_some_and(|k| k.exists());
@@ -323,7 +344,7 @@ async fn post_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
         })
         .await
     );
-    spawn_plan(&s, &c, held, false);
+    spawn_plan(&s, &c, held, false, mref);
     reply(&c, &sess)
 }
 
@@ -367,7 +388,7 @@ async fn post_convert(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQ
         .await
     );
     if later {
-        spawn_plan(&s, &c, held, true);
+        spawn_plan(&s, &c, held, true, None);
     }
     reply(&c, &sess)
 }
@@ -438,10 +459,29 @@ async fn post_save(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
     let holds: Vec<Held> = paras.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
     let (s2, c2) = (s.clone(), own(&c));
     let k0 = sess.skeleton.clone().unwrap_or_default();
+    let mut cancel = super::cancel_rx(&s, &c.draft_dir);
     tokio::spawn(async move {
         let _held = (held, holds);
         let prompt = skp::repair_prompt(&c2.key_value, &k0, &paras, &blocks);
-        let r = engine::structured(&engines(&s2), skp::REPAIR_TASK, &prompt, skp::repair_schema(), skp::parse_repair).await;
+        let eng = engines(&s2);
+        let r = tokio::select! {
+            _ = super::wait_cancel(&mut cancel) => {
+                let _ = with_sk(&c2.draft_dir, |sess| {
+                    if let Some(k) = sess.skeleton.as_mut() {
+                        for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("repair")) {
+                            p.busy = None;
+                        }
+                        if k.job.as_ref().is_some_and(|j| j.error.is_empty()) {
+                            k.job = None;
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+                return;
+            }
+            res = engine::structured(&eng, skp::REPAIR_TASK, &prompt, skp::repair_schema(), None, skp::parse_repair) => res,
+        };
         let failed = r.as_ref().err().cloned();
         let saved = with_sk(&c2.draft_dir, |sess| {
             let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
@@ -481,8 +521,13 @@ fn fill_target(k: &Skeleton, anchor: &str) -> Option<String> {
 /// as it is then (the paragraph found by id). A failed call still closes the thread with the
 /// answer as said (never asked again, never polled forever).
 fn spawn_fill(s: &Shared, c: &Ctx, thread: String) {
+    spawn_fill_with(s, c, thread, None);
+}
+
+fn spawn_fill_with(s: &Shared, c: &Ctx, thread: String, model: Option<String>) {
     let Some(held) = hold(&c.draft_dir, &format!("fill:{thread}")) else { return };
     let (s2, c2) = (s.clone(), own(c));
+    let mut cancel = super::cancel_rx(s, &c.draft_dir);
     tokio::spawn(async move {
         let _held = held;
         let Ok(sess) = load(&c2.draft_dir) else { return };
@@ -492,7 +537,30 @@ fn spawn_fill(s: &Shared, c: &Ctx, thread: String) {
         let _para = target.as_ref().and_then(|p| hold(&c2.draft_dir, &format!("para:{p}")));
         let record = pc_core::draft::fallback::cut(&ds::records_text_in(&c2.draft_dir, &sess.records, usize::MAX), 64_000);
         let prompt = skp::fill_prompt(&c2.key_value, &k, &t, &record);
-        let r = engine::structured(&engines(&s2), skp::FILL_TASK, &prompt, skp::fill_schema(), skp::parse_fill).await;
+        let eng = engines(&s2);
+        let r = tokio::select! {
+            _ = super::wait_cancel(&mut cancel) => {
+                let _ = with_sk(&c2.draft_dir, |sess| {
+                    if let Some(k) = sess.skeleton.as_mut() {
+                        if let Some(pid) = &target
+                            && let Some(p) = k.para_mut(pid)
+                            && p.busy.as_deref() == Some("fill")
+                        {
+                            p.busy = None;
+                        }
+                        if let Some(th) = k.thread_mut(&thread)
+                            && th.status == "answered"
+                        {
+                            th.status = "done".into();
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+                return;
+            }
+            res = engine::structured(&eng, skp::FILL_TASK, &prompt, skp::fill_schema(), model.as_deref(), skp::parse_fill) => res,
+        };
         if let Err(e) = &r {
             eprintln!("要點回填 {thread}: {e}");
         }
@@ -521,8 +589,9 @@ fn spawn_fill(s: &Shared, c: &Ctx, thread: String) {
     });
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct AnswerBody {
+    #[serde(default)]
     thread: String,
     #[serde(default)]
     text: String,
@@ -530,10 +599,14 @@ struct AnswerBody {
     picked: Vec<String>,
     #[serde(default)]
     skip: bool,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 /// An answer: at once the thread is answered and `next` moves on; the fill-in runs behind.
-async fn post_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<AnswerBody>) -> Resp {
+async fn post_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<AnswerBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(super::model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let (sess, fill) = tri!(
         with_sk(&c.draft_dir, |sess| {
@@ -570,7 +643,7 @@ async fn post_answer(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQu
         .await
     );
     if fill {
-        spawn_fill(&s, &c, b.thread.clone());
+        spawn_fill_with(&s, &c, b.thread.clone(), mref);
     }
     reply(&c, &sess)
 }
@@ -610,17 +683,86 @@ async fn post_note(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
 
 // ── 文字 ─────────────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct WriteBody {
+    #[serde(default)]
     id: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct PregenBody {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+fn group_by_section(k: &Skeleton, ids: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut by_section: Vec<(String, Vec<String>)> = vec![];
+    for sec in &k.sections {
+        let mine: Vec<String> = sec.blocks.iter().flat_map(|b| b.paras.iter()).filter(|p| ids.contains(&p.id)).map(|p| p.id.clone()).collect();
+        if !mine.is_empty() {
+            by_section.push((sec.id.clone(), mine));
+        }
+    }
+    by_section
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_write_sections(
+    s: &Shared,
+    c: &Ctx,
+    held: Held,
+    holds: Vec<Held>,
+    by_section: Vec<(String, Vec<String>)>,
+    force: bool,
+    model: Option<String>,
+    concurrency: usize,
+) {
+    let (s2, c2) = (s.clone(), own(c));
+    let mut cancel = super::cancel_rx(s, &c.draft_dir);
+    tokio::spawn(async move {
+        let _held = (held, holds);
+        use futures_util::StreamExt;
+        let (sr, cr) = (&s2, &c2);
+        let work = futures_util::stream::iter(by_section.into_iter().map(|(sec, ids)| {
+            let model_ref = model.clone();
+            async move { write_section(sr, cr, &sec, &ids, force, model_ref.as_deref()).await }
+        }))
+        .buffer_unordered(concurrency)
+        .collect::<Vec<Vec<String>>>();
+        let outcome = tokio::select! {
+            _ = super::wait_cancel(&mut cancel) => None,
+            res = work => Some(res),
+        };
+        // whatever did not land is not busy any more
+        let _ = with_sk(&c2.draft_dir, |sess| {
+            if let Some(k) = sess.skeleton.as_mut() {
+                for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("write")) {
+                    p.busy = None;
+                }
+                if outcome.is_none() && k.job.as_ref().is_some_and(|j| j.error.is_empty()) {
+                    k.job = None;
+                }
+            }
+            Ok(())
+        })
+        .await;
+        if let Some(res) = outcome {
+            let errors: Vec<String> = res.into_iter().flatten().collect();
+            end_job(&c2.draft_dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
+        }
+    });
 }
 
 /// Write the text of a paragraph (again), or of every paragraph without text in a block, a
 /// section or the whole paper, in the background: sections side by side, the paragraphs of a
 /// section in order (each sees the ones before it), each landing as soon as it is written.
-async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<WriteBody>) -> Resp {
+async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<WriteBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(super::model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
-    if !has_writing_engine(&s, None).await {
+    if !has_writing_engine_for(&s, None, mref.as_deref()).await {
         return bad("沒有可用的寫作引擎");
     }
     if s.loaded.read().await.profile.is_none() {
@@ -644,41 +786,71 @@ async fn post_write(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         .await
     );
     let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
-    // by section, in reading order
     let k0 = sess.skeleton.clone().unwrap_or_default();
-    let mut by_section: Vec<(String, Vec<String>)> = vec![];
-    for sec in &k0.sections {
-        let mine: Vec<String> = sec.blocks.iter().flat_map(|b| b.paras.iter()).filter(|p| ids.contains(&p.id)).map(|p| p.id.clone()).collect();
-        if !mine.is_empty() {
-            by_section.push((sec.id.clone(), mine));
-        }
-    }
+    let by_section = group_by_section(&k0, &ids);
     // one paragraph asked: written again; a block, a section or all: only while it has no text
     let force = k0.para(&b.id).is_some();
-    let (s2, c2) = (s.clone(), own(&c));
-    tokio::spawn(async move {
-        let _held = (held, holds);
-        use futures_util::StreamExt;
-        let (sr, cr) = (&s2, &c2);
-        let errors: Vec<String> = futures_util::stream::iter(by_section.into_iter().map(|(sec, ids)| async move { write_section(sr, cr, &sec, &ids, force).await }))
-            .buffer_unordered(6)
-            .collect::<Vec<Vec<String>>>()
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        // whatever did not land is not busy any more
-        let _ = with_sk(&c2.draft_dir, |sess| {
-            if let Some(k) = sess.skeleton.as_mut() {
-                for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("write")) {
-                    p.busy = None;
-                }
-            }
-            Ok(())
+    spawn_write_sections(&s, &c, held, holds, by_section, force, mref, 6);
+    reply(&c, &sess)
+}
+
+/// Paragraphs ready for background pre-generation: not yet written (`state != Text/Done`),
+/// not busy/pending/empty, and having no open or in-flight Q&A threads.
+pub(crate) fn pregen_ready_ids(k: &Skeleton) -> Vec<String> {
+    k.paras()
+        .filter(|p| {
+            p.state != sk::State::Text
+                && p.state != sk::State::Done
+                && p.text.trim().is_empty()
+                && p.busy.is_none()
+                && p.pending.is_empty()
+                && (!p.say.trim().is_empty() || !p.points.is_empty())
+                && !k.threads.iter().any(|t| {
+                    matches!(t.status.as_str(), "open" | "answered")
+                        && (t.anchor == p.id
+                            || k.block(&t.anchor).is_some_and(|b| b.paras.iter().any(|bp| bp.id == p.id)))
+                })
         })
-        .await;
-        end_job(&c2.draft_dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
-    });
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+/// `POST /api/papers/{name}/draft/skeleton/pregen`:
+/// pre-generate paragraphs that have no open Q&A threads while the author answers remaining threads.
+async fn post_pregen(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<PregenBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(super::model_ref(b.model.as_deref()));
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    if !has_writing_engine_for(&s, None, mref.as_deref()).await {
+        return bad("沒有可用的寫作引擎");
+    }
+    if s.loaded.read().await.profile.is_none() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
+    }
+    let Some(held) = hold(&c.draft_dir, "job") else { return conflict("還有工作在進行") };
+    let (sess, ids) = tri!(
+        with_sk(&c.draft_dir, |sess| {
+            let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
+            clear_failed(k);
+            let ids = pregen_ready_ids(k);
+            if ids.is_empty() {
+                return Ok(ids);
+            }
+            for p in k.paras_mut().filter(|p| ids.contains(&p.id)) {
+                p.busy = Some("write".into());
+            }
+            k.job = Some(job("write", "預先寫段落", ids.len()));
+            Ok(ids)
+        })
+        .await
+    );
+    if ids.is_empty() {
+        return reply(&c, &sess);
+    }
+    let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
+    let k0 = sess.skeleton.clone().unwrap_or_default();
+    let by_section = group_by_section(&k0, &ids);
+    spawn_write_sections(&s, &c, held, holds, by_section, false, mref, 6);
     reply(&c, &sess)
 }
 
@@ -727,42 +899,14 @@ async fn post_rewrite_stale(State(s): State<Shared>, AxPath(name): AxPath<String
     }
     let holds: Vec<Held> = ids.iter().filter_map(|p| hold(&c.draft_dir, &format!("para:{p}"))).collect();
     let k0 = sess.skeleton.clone().unwrap_or_default();
-    let mut by_section: Vec<(String, Vec<String>)> = vec![];
-    for sec in &k0.sections {
-        let mine: Vec<String> = sec.blocks.iter().flat_map(|b| b.paras.iter()).filter(|p| ids.contains(&p.id)).map(|p| p.id.clone()).collect();
-        if !mine.is_empty() {
-            by_section.push((sec.id.clone(), mine));
-        }
-    }
-    let (s2, c2) = (s.clone(), own(&c));
-    tokio::spawn(async move {
-        let _held = (held, holds);
-        use futures_util::StreamExt;
-        let (sr, cr) = (&s2, &c2);
-        let errors: Vec<String> = futures_util::stream::iter(by_section.into_iter().map(|(sec, ids)| async move { write_section(sr, cr, &sec, &ids, true).await }))
-            .buffer_unordered(3)
-            .collect::<Vec<Vec<String>>>()
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-        let _ = with_sk(&c2.draft_dir, |sess| {
-            if let Some(k) = sess.skeleton.as_mut() {
-                for p in k.paras_mut().filter(|p| p.busy.as_deref() == Some("write")) {
-                    p.busy = None;
-                }
-            }
-            Ok(())
-        })
-        .await;
-        end_job(&c2.draft_dir, if errors.is_empty() { Ok(()) } else { Err(errors.join("；")) }).await;
-    });
+    let by_section = group_by_section(&k0, &ids);
+    spawn_write_sections(&s, &c, held, holds, by_section, true, None, 3);
     reply(&c, &sess)
 }
 
 /// The paragraphs `ids` of section `sec`, one after the other; then the program's jump check on
 /// the blocks written (the repair task says why and how to fix, one call). Returns the errors.
-async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: bool) -> Vec<String> {
+async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: bool, model: Option<&str>) -> Vec<String> {
     let mut errors = vec![];
     let mut blocks: Vec<String> = vec![];
     for id in ids {
@@ -789,7 +933,7 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
         let section_paras: Vec<&sk::Para> = section.blocks.iter().flat_map(|b| b.paras.iter()).collect();
         let at = section_paras.iter().position(|x| x.id == *id).unwrap_or(0);
         let earlier: Vec<String> = section_paras[..at].iter().map(|x| x.text.clone()).filter(|t| !t.trim().is_empty()).collect();
-        let mut env = super::compose_env(s, c, &sess, sk::old_section(&section), None).await;
+        let mut env = super::compose_env(s, c, &sess, sk::old_section(&section), None, model.map(str::to_string)).await;
         // the other sections' text, for the notation checks
         env.other_drafts = k.sections.iter().filter(|x| x.id != section.id).map(|x| x.blocks.iter().flat_map(|b| b.paras.iter()).map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
         // the kept inventory's labels the paper and the figure plan lack: stand-ins, so `\ref`s resolve
@@ -838,7 +982,7 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
     let cands: Vec<String> = blocks.iter().flat_map(|b| skp::jump_candidates(&k, b)).collect();
     if !cands.is_empty() {
         let prompt = skp::jump_prompt(&k, &cands);
-        if let Ok((r, _)) = engine::structured(&engines(s), skp::REPAIR_TASK, &prompt, skp::repair_schema(), skp::parse_repair).await {
+        if let Ok((r, _)) = engine::structured(&engines(s), skp::REPAIR_TASK, &prompt, skp::repair_schema(), None, skp::parse_repair).await {
             let _ = with_sk(&c.draft_dir, |sess| {
                 if let Some(k) = sess.skeleton.as_mut() {
                     skp::apply_jumps(k, r, &cands);
@@ -1012,7 +1156,7 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         if b.sync_abstract {
             let abs_para = topaper::abstract_para(&source, &c.key_value);
             let abs_rules = topaper::abstract_rules(&venue);
-            let env = super::compose_env(&s, &c, &source, "Abstract", None).await;
+            let env = super::compose_env(&s, &c, &source, "Abstract", None, None).await;
             let mut abs_res = super::compose_one(&s, &c, &source, &env, &abs_para, 0, 1, &[], &abs_rules).await;
             if abs_res.is_err() {
                 abs_res = super::compose_one(&s, &c, &source, &env, &abs_para, 0, 1, &[], &abs_rules).await;
@@ -1051,7 +1195,7 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
             let venue_bg = topaper::venue_of(&c_bg);
             let abs_para = topaper::abstract_para(&source_bg, &c_bg.key_value);
             let abs_rules = topaper::abstract_rules(&venue_bg);
-            let env = super::compose_env(&s_bg, &c_bg, &source_bg, "Abstract", None).await;
+            let env = super::compose_env(&s_bg, &c_bg, &source_bg, "Abstract", None, None).await;
             let mut abs_res = super::compose_one(&s_bg, &c_bg, &source_bg, &env, &abs_para, 0, 1, &[], &abs_rules).await;
             if abs_res.is_err() {
                 abs_res = super::compose_one(&s_bg, &c_bg, &source_bg, &env, &abs_para, 0, 1, &[], &abs_rules).await;
@@ -1154,4 +1298,51 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         }
     }
     reply(&c, &sess)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pregen_ready_ids_filters_written_busy_pending_empty_and_open_threads() {
+        use pc_core::draft::skeleton::{Block, Para, Point, Section, Skeleton, State, Thread};
+        let mut sk = Skeleton::default();
+        sk.sections.push(Section {
+            id: "s1".into(),
+            title: "Results".into(),
+            role: "results".into(),
+            blocks: vec![
+                Block {
+                    id: "b1".into(),
+                    title: "B1".into(),
+                    paras: vec![
+                        Para { id: "p1".into(), say: "Ready outline".into(), state: State::Outline, ..Default::default() },
+                        Para { id: "p2".into(), say: "Has open thread".into(), state: State::Outline, ..Default::default() },
+                        Para { id: "p3".into(), say: "Already written".into(), text: "Done text.".into(), state: State::Text, ..Default::default() },
+                        Para { id: "p4".into(), say: "Busy para".into(), state: State::Outline, busy: Some("fill".into()), ..Default::default() },
+                        Para { id: "p5".into(), say: "Pending para".into(), state: State::Outline, pending: vec!["P1".into()], ..Default::default() },
+                        Para { id: "p6".into(), say: "".into(), points: vec![], state: State::Outline, ..Default::default() },
+                        Para { id: "p7".into(), say: "Closed thread ready".into(), points: vec![Point { text: "pt".into(), from: Some("q2".into()) }], state: State::Points, ..Default::default() },
+                        Para { id: "p8".into(), say: "Answered filling".into(), state: State::Outline, ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                Block {
+                    id: "b2".into(),
+                    title: "B2".into(),
+                    paras: vec![
+                        Para { id: "p9".into(), say: "Block has open thread".into(), state: State::Outline, ..Default::default() },
+                    ],
+                    ..Default::default()
+                },
+            ],
+        });
+        sk.threads.push(Thread { id: "q1".into(), anchor: "p2".into(), kind: "missing".into(), status: "open".into(), question: "?".into(), ..Default::default() });
+        sk.threads.push(Thread { id: "q2".into(), anchor: "p7".into(), kind: "missing".into(), status: "done".into(), question: "?".into(), ..Default::default() });
+        sk.threads.push(Thread { id: "q3".into(), anchor: "p8".into(), kind: "missing".into(), status: "answered".into(), question: "?".into(), ..Default::default() });
+        sk.threads.push(Thread { id: "q4".into(), anchor: "b2".into(), kind: "choice".into(), status: "open".into(), question: "?".into(), ..Default::default() });
+
+        assert_eq!(pregen_ready_ids(&sk), vec!["p1".to_string(), "p7".to_string()]);
+    }
 }

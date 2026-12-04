@@ -25,8 +25,8 @@ agy = true
 label = "撰寫段落"
 class = "create"
 needs = { json = true }
-default = "local:current"
-fallback = "claude:selected"
+default = "claude:sonnet"
+fallback = "agy:gemini-4-hydrogen-medium"
 offline = true
 
 [task.pc-soft-check]
@@ -131,8 +131,8 @@ agy = true
 label = "整理實驗記錄"
 class = "create"
 needs = { json = true }
-default = "claude:opus"
-fallback = "local:current"
+default = "agy:gemini-4-neon-medium"
+fallback = "claude:opus"
 max_tokens = 16000
 
 [task.pc-draft-plan]
@@ -141,8 +141,8 @@ agy = true
 label = "規劃題組"
 class = "create"
 needs = { json = true }
-default = "claude:sonnet"
-fallback = "local:current"
+default = "agy:gemini-4-hydrogen-medium"
+fallback = "claude:sonnet"
 max_tokens = 8000
 
 # 預想選項: 2–3 possible answers per item, from the record, before the interview
@@ -163,8 +163,8 @@ agy = true
 label = "草稿問答"
 class = "ask"
 needs = { json = true }
-default = "claude:haiku"
-fallback = "local:current"
+default = "agy:gemini-4-hydrogen-low"
+fallback = "claude:haiku"
 
 # 圖表規劃: the paper's figures and tables from the record and the journal's habit (one call,
 # in parallel with 規劃題組)
@@ -174,7 +174,7 @@ agy = true
 label = "圖表規劃"
 class = "create"
 needs = { json = true }
-default = "claude:opus"
+default = "agy:gemini-4-hydrogen-medium"
 fallback = "claude:sonnet"
 max_tokens = 8000
 
@@ -196,7 +196,8 @@ purpose = "plan"
 agy = true
 label = "排骨架"
 needs = { json = true }
-default = "claude:opus"
+default = "agy:gemini-4-hydrogen-high"
+fallback = "claude:sonnet"
 # the reply is the whole paper's skeleton and its questions: a long paper passes 16000
 max_tokens = 32000
 
@@ -206,8 +207,8 @@ agy = true
 label = "骨架修補"
 class = "create"
 needs = { json = true }
-default = "claude:sonnet"
-fallback = "local:current"
+default = "agy:gemini-4-hydrogen-low"
+fallback = "claude:haiku"
 max_tokens = 8000
 
 # 補肉: one answer → the paragraph's points, in the background. `create` keeps Claude first
@@ -218,8 +219,8 @@ agy = true
 label = "要點回填"
 class = "create"
 needs = { json = true }
-default = "claude:haiku"
-fallback = "local:current"
+default = "agy:gemini-4-hydrogen-low"
+fallback = "claude:haiku"
 
 [task.pc-draft-claims]
 agy = true
@@ -254,8 +255,8 @@ agy = true
 label = "審稿檢查"
 class = "create"
 needs = { json = true }
-default = "claude:opus"
-fallback = "local:current"
+default = "agy:gemini-4-neon-medium"
+fallback = "claude:opus"
 max_tokens = 16000
 
 [task.pc-draft-revise]
@@ -264,8 +265,8 @@ agy = true
 label = "修訂方案"
 class = "create"
 needs = { json = true }
-default = "claude:opus"
-fallback = "local:current"
+default = "agy:gemini-4-hydrogen-high"
+fallback = "claude:sonnet"
 max_tokens = 16000
 
 [task.pc-template-rules]

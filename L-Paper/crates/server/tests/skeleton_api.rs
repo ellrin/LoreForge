@@ -399,5 +399,55 @@ async fn skeleton_routes_end_to_end() {
     let (code, msg) = call(&http, M::POST, murl("/place"), json!({})).await;
     assert_eq!(code, 400, "nothing written yet: never a silent success ({msg})");
 
+    // ── pregen, per-step model override, and real cancellation ──
+    paper(&ws, "pregen");
+    let purl = |p: &str| format!("http://{addr}/api/papers/pregen/draft/skeleton{p}");
+    let pdurl = |p: &str| format!("http://{addr}/api/papers/pregen/draft{p}");
+    let (code, v) = call(&http, M::POST, purl("/plan"), json!({ "redo": false, "model": "agy:gemini-4-hydrogen-high" })).await;
+    assert_eq!(code, 200, "{v}");
+    let v = until(&http, purl(""), |v| v["job"].is_null()).await;
+    assert_eq!(order(&v), ["p1", "p2", "p3", "p4"]);
+
+    // pregen writes only p1 (no open threads); p2/p3/p4 have open threads and stay untouched
+    let (code, v) = call(&http, M::POST, purl("/pregen"), json!({ "model": "agy:gemini-4-hydrogen-medium" })).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["job"]["kind"], "write");
+    assert_eq!(para(&v, "p1")["busy"], "write");
+    assert_eq!(para(&v, "p2")["busy"], Value::Null);
+    let v = until(&http, purl(""), |v| v["job"].is_null()).await;
+    assert_eq!(para(&v, "p1")["state"], "text");
+    assert!(para(&v, "p1")["text"].as_str().unwrap().starts_with("Method A reached"));
+    assert_eq!(para(&v, "p2")["text"], "");
+    assert_eq!(para(&v, "p3")["text"], "");
+    assert_eq!(para(&v, "p4")["text"], "");
+
+    // cancel during delayed fill (q1 on p3)
+    let (code, v) = call(&http, M::POST, purl("/answer"), json!({ "thread": "q1", "text": "資料不同", "model": "agy:gemini-4-hydrogen-low" })).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(para(&v, "p3")["busy"], "fill");
+    let (code, c_res) = call(&http, M::POST, purl("/cancel"), Value::Null).await;
+    assert_eq!(code, 200, "{c_res}");
+    assert_eq!(c_res["cancelled"], true);
+    let (_, v) = call(&http, M::GET, purl(""), Value::Null).await;
+    assert_eq!(para(&v, "p3")["busy"], Value::Null);
+    assert_eq!(v["threads"].as_array().unwrap().iter().find(|t| t["id"] == "q1").unwrap()["status"], "done");
+
+    // cancel during delayed write (p2) via /draft/cancel
+    let (code, v) = call(&http, M::POST, purl("/write"), json!({ "id": "p2", "model": "claude:sonnet" })).await;
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(para(&v, "p2")["busy"], "write");
+    let (code, c_res) = call(&http, M::POST, pdurl("/cancel"), Value::Null).await;
+    assert_eq!(code, 200, "{c_res}");
+    assert_eq!(c_res["cancelled"], true);
+    let (_, v) = call(&http, M::GET, purl(""), Value::Null).await;
+    assert_eq!(v["job"], Value::Null);
+    assert_eq!(para(&v, "p2")["busy"], Value::Null);
+
+    // empty-body POST and model override on /draft/audit
+    let (code, v) = call(&http, M::POST, pdurl("/audit"), Value::Null).await;
+    assert_eq!(code, 200, "{v}");
+    let (code, v) = call(&http, M::POST, pdurl("/audit"), json!({ "model": "agy:gemini-4-neon-medium" })).await;
+    assert_eq!(code, 200, "{v}");
+
     let _ = std::fs::remove_dir_all(&root);
 }

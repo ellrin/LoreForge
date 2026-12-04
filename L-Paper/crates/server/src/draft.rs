@@ -64,6 +64,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/audit/apply", post(audit_apply))
         .route("/api/papers/{name}/draft/audit/{id}/ask", post(audit_ask))
         .route("/api/papers/{name}/draft/phase", put(put_phase))
+        .route("/api/papers/{name}/draft/cancel", post(cancel_draft))
         .route("/api/papers/{name}/draft/restart", post(restart))
         .route("/api/papers/{name}/draft/rewind", post(rewind))
         .route("/api/papers/{name}/draft/templates", get(template_choices))
@@ -82,8 +83,122 @@ pub fn routes() -> Router<Shared> {
 
 type Resp = axum::response::Response;
 
+fn cancel_key(draft_dir: &Path) -> String {
+    draft_dir.display().to_string()
+}
+
+pub(crate) fn cancel_rx(s: &Shared, draft_dir: &Path) -> tokio::sync::watch::Receiver<bool> {
+    let key = cancel_key(draft_dir);
+    let mut map = s.cancel_tokens.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tx) = map.get(&key)
+        && !*tx.borrow()
+    {
+        return tx.subscribe();
+    }
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    map.insert(key, tx);
+    rx
+}
+
+pub(crate) fn trigger_cancel(s: &Shared, draft_dir: &Path) {
+    let key = cancel_key(draft_dir);
+    let tx = {
+        let mut map = s.cancel_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&key)
+    };
+    if let Some(tx) = tx {
+        let _ = tx.send(true);
+    }
+}
+
+pub(crate) async fn wait_cancel(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            if *rx.borrow() {
+                return;
+            }
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Cancel any active draft/skeleton background or long-running tasks for this paper, clear
+/// `busy` / `running` flags in `session.json` / `skeleton`, and return `{ "cancelled": true }`.
+pub(crate) async fn cancel_draft(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+    let c = match ctx_scoped(&s, &name, q.chapter.as_deref()).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    trigger_cancel(&s, &c.draft_dir);
+    let _g = LOCK.lock().await;
+    if let Ok(mut sess) = load(&c.draft_dir) {
+        let mut changed = false;
+        if let Some(f) = sess.figures.as_mut().filter(|f| f.running) {
+            f.running = false;
+            changed = true;
+        }
+        for g in &mut sess.groups {
+            if g.prep == Some(Prep::Running) {
+                let some = sess.items.iter().any(|i| i.group == g.id && i.candidates_tried);
+                g.prep = Some(if some { Prep::Done } else { Prep::Failed });
+                changed = true;
+            }
+        }
+        if let Some(k) = sess.skeleton.as_mut() {
+            let mut sk_changed = false;
+            if k.job.as_ref().is_some_and(|j| j.error.is_empty()) {
+                k.job = None;
+                sk_changed = true;
+            }
+            for p in k.paras_mut() {
+                if p.busy.is_some() {
+                    p.busy = None;
+                    sk_changed = true;
+                }
+            }
+            for t in &mut k.threads {
+                if t.status == "answered" {
+                    t.status = "done".into();
+                    if t.conclusion.trim().is_empty() {
+                        t.conclusion = t
+                            .messages
+                            .iter()
+                            .filter(|m| m.who == "me")
+                            .map(|m| m.text.clone())
+                            .collect::<Vec<_>>()
+                            .join("。")
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                    }
+                    sk_changed = true;
+                }
+            }
+            if sk_changed {
+                k.rev += 1;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = save(&c.draft_dir, &sess);
+        }
+    }
+    Json(serde_json::json!({ "cancelled": true })).into_response()
+}
+
 #[derive(Deserialize, Default)]
-struct ChapterQuery {
+struct ModelBody {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct ChapterQuery {
     #[serde(default)]
     chapter: Option<String>,
 }
@@ -335,6 +450,7 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
     if let Ok(mut v) = PREPARING.lock() {
         v.extend(keys.iter().cloned());
     }
+    let mut cancel = cancel_rx(s, &c.draft_dir);
     tokio::spawn(async move {
         // the items, in pieces of ca::BATCH (a long plan never outgrows one reply); each piece is
         // kept as it lands, a failed piece marks its items tried (重試 asks again)
@@ -368,7 +484,13 @@ fn spawn_candidates(s: &Shared, c: &Ctx, groups: Vec<String>) {
                 (piece, res)
             }))
             .buffered(3);
-            while let Some((piece, res)) = results.next().await {
+            while let Some((piece, res)) = tokio::select! {
+                _ = wait_cancel(&mut cancel) => {
+                    ok = false;
+                    None
+                }
+                item = results.next() => item,
+            } {
                 let piece = piece.as_slice();
                 let _g = LOCK.lock().await;
                 let Ok(mut now) = Session::load_in(&c.draft_dir) else { break };
@@ -737,7 +859,9 @@ async fn delete_record(State(s): State<Shared>, AxPath((name, file)): AxPath<(St
     tri!(view(&c, &sess))
 }
 
-async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<ModelBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let sess = tri!(load(&c.draft_dir));
     if sess.records.is_empty() {
@@ -746,7 +870,14 @@ async fn run_record(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     let lens = tri!(lens_for(&c.ws, &sess));
     let text = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
     let (_, mtext) = material_of(&c);
-    let (r, used) = tri!(engine::record(&engines(&s), &c.key_value, &lens, &text, &mtext).await.map_err(|e| bad(&e)));
+    let mut cancel = cancel_rx(&s, &c.draft_dir);
+    let eng = engines(&s);
+    let (r, used) = tokio::select! {
+        _ = wait_cancel(&mut cancel) => return bad("已取消"),
+        res = engine::record(&eng, &c.key_value, &lens, &text, &mtext, mref.as_deref()) => {
+            tri!(res.map_err(|e| bad(&e)))
+        }
+    };
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     sess.engines.insert("record".into(), used);
@@ -855,7 +986,15 @@ async fn do_plan(s: &Shared, c: &Ctx) -> Result<Session, Resp> {
     let sess = load(&c.draft_dir)?;
     let lens = lens_for(&c.ws, &sess)?;
     let (_, mtext) = material_of(c);
-    let (groups, used) = engine::plan(&engines(s), &c.key_value, &sess, &lens, &style_text(&c.ws), &mtext).await.map_err(|e| bad(&e))?;
+    let mut cancel = cancel_rx(s, &c.draft_dir);
+    let eng = engines(s);
+    let style = style_text(&c.ws);
+    let (groups, used) = tokio::select! {
+        _ = wait_cancel(&mut cancel) => return Err(bad("已取消")),
+        res = engine::plan(&eng, &c.key_value, &sess, &lens, &style, &mtext) => {
+            res.map_err(|e| bad(&e))?
+        }
+    };
     let _g = LOCK.lock().await;
     let mut sess = load(&c.draft_dir)?;
     if sess.groups.iter().any(|g| g.turns > 0) {
@@ -886,12 +1025,24 @@ fn spawn_plan(s: &Shared, c: &Ctx) {
         v.push(c.dir.clone());
     }
     let (s2, c2) = (s.clone(), own(c));
+    let mut cancel = cancel_rx(s, &c.draft_dir);
     tokio::spawn(async move {
-        if let Err(e) = do_plan(&s2, &c2).await {
-            eprintln!("規劃題組: {}", e.status());
+        struct PlanDone(PathBuf);
+        impl Drop for PlanDone {
+            fn drop(&mut self) {
+                if let Ok(mut v) = PLANNING.lock() {
+                    v.retain(|d| d != &self.0);
+                }
+            }
         }
-        if let Ok(mut v) = PLANNING.lock() {
-            v.retain(|d| d != &c2.dir);
+        let _done = PlanDone(c2.dir.clone());
+        tokio::select! {
+            _ = wait_cancel(&mut cancel) => {}
+            res = do_plan(&s2, &c2) => {
+                if let Err(e) = res {
+                    eprintln!("規劃題組: {}", e.status());
+                }
+            }
         }
     });
 }
@@ -988,11 +1139,18 @@ struct TurnBody {
     model: Option<String>,
 }
 
-fn model_ref(m: Option<&str>) -> Result<Option<String>, Resp> {
+pub(crate) fn model_ref(m: Option<&str>) -> Result<Option<String>, Resp> {
     match m.map(str::trim).filter(|m| !m.is_empty() && *m != "auto") {
         None => Ok(None),
         Some("local") => Ok(Some("local:current".into())),
         Some(a @ ("haiku" | "sonnet" | "opus")) => Ok(Some(format!("claude:{a}"))),
+        Some(full)
+            if ["claude:", "claude-api:", "claude-code:", "local:", "agy:"]
+                .iter()
+                .any(|p| full.strip_prefix(p).is_some_and(|id| !id.trim().is_empty())) =>
+        {
+            Ok(Some(full.to_string()))
+        }
         Some(_) => Err(bad("未知的模型")),
     }
 }
@@ -1735,12 +1893,17 @@ fn paper_labels(c: &Ctx) -> Vec<String> {
 /// One call on a task of its own: the list lands in the session when it is ready (the window
 /// looks again); the author's choices on an earlier list are kept for items with the same label.
 fn spawn_figures(s: &Shared, c: &Ctx) {
+    spawn_figures_with(s, c, None);
+}
+
+fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
     let s2 = s.clone();
     let c = own(c);
     let key = c.draft_dir.display().to_string();
     if let Ok(mut v) = FIGURING.lock() {
         v.push(key.clone());
     }
+    let mut cancel = cancel_rx(s, &c.draft_dir);
     tokio::spawn(async move {
         struct Done(String);
         impl Drop for Done {
@@ -1769,7 +1932,21 @@ fn spawn_figures(s: &Shared, c: &Ctx) {
         let prompt = pc_core::draft::figures::prompt(&context, &floats, targets);
         let known = ca::known_ids(&sess);
         let pending: Vec<String> = sess.pending.iter().filter(|p| p.status == PendingStatus::Waiting).map(|p| p.id.clone()).collect();
-        let res = engine::figures(&engines(&s2), &prompt, &known, &pending, &paper_labels(&c)).await;
+        let eng = engines(&s2);
+        let labels = paper_labels(&c);
+        let res = tokio::select! {
+            _ = wait_cancel(&mut cancel) => {
+                let _g = LOCK.lock().await;
+                if let Ok(mut now) = Session::load_in(&c.draft_dir) {
+                    if let Some(f) = now.figures.as_mut() {
+                        f.running = false;
+                    }
+                    let _ = now.save_in(&c.draft_dir);
+                }
+                return;
+            }
+            res = engine::figures(&eng, &prompt, &known, &pending, &labels, mref.as_deref()) => res,
+        };
         let secs = t0.elapsed().as_secs();
         eprintln!("圖表規劃: {secs} s");
         let _g = LOCK.lock().await;
@@ -1802,12 +1979,14 @@ fn spawn_figures(s: &Shared, c: &Ctx) {
 }
 
 /// 重新規劃圖表 (or the first time, when the plan already exists).
-async fn run_figures(State(s): State<Shared>, AxPath(name): AxPath<String>) -> Resp {
+async fn run_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<ModelBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(model_ref(b.model.as_deref()));
     let c = tri!(ctx(&s, &name).await);
     if !sess_figures_idle(&c) {
         return bad("圖表規劃還在進行");
     }
-    spawn_figures(&s, &c);
+    spawn_figures_with(&s, &c, mref);
     // the task marks it running at once; the window looks again
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     let sess = tri!(load(&c.draft_dir));
@@ -2309,11 +2488,14 @@ async fn put_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
 
 // ── Step 7 ──────────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ComposeDraftBody {
+    #[serde(default)]
     section: String,
     #[serde(default)]
     engine: Option<EngineChoice>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 /// Section names in the phrase bank ("Method", "Result").
@@ -2349,10 +2531,11 @@ struct ComposeEnv {
     pub other_drafts: Vec<String>,
     guide: Vec<pc_core::patterns::Pattern>,
     pub engine: Option<EngineChoice>,
+    pub model: Option<String>,
 }
 
 /// Load the [`ComposeEnv`] of `section` for `sess`.
-async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine: Option<EngineChoice>) -> ComposeEnv {
+async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine: Option<EngineChoice>, model: Option<String>) -> ComposeEnv {
     let is_abstract = section == "Abstract";
     let venue = topaper::venue_of(c);
     let words = if is_abstract { topaper::abstract_words(&venue) } else { (60, 160) };
@@ -2368,14 +2551,15 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     let (mat, _) = material_of(c);
     // the record's facts (counts, datasets, settings) and every results table: what the draft
     // used to ask the author with [Author to confirm …] although the record had it
-    let facts_budget = if matches!(engine, Some(EngineChoice::Local)) { FACTS_CHARS_LOCAL } else { FACTS_CHARS_CLOUD };
+    let is_local_pick = matches!(engine, Some(EngineChoice::Local)) || model.as_deref().is_some_and(|m| m.starts_with("local:"));
+    let facts_budget = if is_local_pick { FACTS_CHARS_LOCAL } else { FACTS_CHARS_CLOUD };
     let facts = dp::record_facts(sess, &ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX), facts_budget) + &material::describe(&Material { floats: mat.floats.clone(), refs: vec![] });
     // the values the record already has: a sentence of only these never waits for a pending result
     let known_values = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX) + &sess.tables.iter().map(|t| t.tsv()).collect::<Vec<_>>().join("\n");
     // Other sections already drafted count as context for the notation checks.
     let other_drafts: Vec<String> = sess.drafts.iter().filter(|d| d.section != section).map(|d| d.paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
     let (guide, _) = pc_core::patterns::load(&c.ws);
-    ComposeEnv { section: section.to_string(), is_abstract, words, range, guard, venue_extra, notation, check_opt, style, mat, facts, known_values, other_drafts, guide, engine }
+    ComposeEnv { section: section.to_string(), is_abstract, words, range, guard, venue_extra, notation, check_opt, style, mat, facts, known_values, other_drafts, guide, engine, model }
 }
 
 /// Runs of words a draft repeats: (the words, true = from a sentence the author published,
@@ -2632,7 +2816,17 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     let mut err = String::new();
     const MAX_ATTEMPTS: usize = 2;
     for _attempt in 0..MAX_ATTEMPTS {
-        let reply = writing_complete(s, "pc-compose-paragraph", env.engine, &prompt, Some(&feedback), Some(compose::reply_schema())).await?;
+        let reply = if let Some(m) = env.model.as_deref() {
+            engine::raw(&engines(s), "pc-compose-paragraph", Some(m), &prompt, Some(&feedback), compose::reply_schema())
+                .await
+                .map(|(r, _)| r)?
+        } else if env.engine.is_some() {
+            writing_complete(s, "pc-compose-paragraph", env.engine, &prompt, Some(&feedback), Some(compose::reply_schema())).await?
+        } else {
+            engine::raw(&engines(s), "pc-compose-paragraph", None, &prompt, Some(&feedback), compose::reply_schema())
+                .await
+                .map(|(r, _)| r)?
+        };
         match compose::parse_draft(&reply) {
             Ok(mut d) => {
                 let l = s.loaded.read().await;
@@ -2730,6 +2924,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                     + unmarked.len()
                     + leaked.len()
                     + banned.len()
+                    + again.iter().filter(|(_, published)| *published).count()
                     + usize::from(too_long)
                     + usize::from(severe_length)
                     + still_guard.len();
@@ -2757,7 +2952,9 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
 /// Draft one section paragraph by paragraph through the phrase bank (the
 /// same tone lock as 寫作), with the outline's unit plan, the claim register
 /// and the author's style notes as extra instructions.
-async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<ComposeDraftBody>) -> Resp {
+async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<ComposeDraftBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let is_abstract = b.section == "Abstract";
     if !ds::SECTIONS.contains(&b.section.as_str()) && !is_abstract {
@@ -2776,19 +2973,24 @@ async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQu
     if paras.is_empty() {
         return bad("這個章節在骨架裡還沒有段落");
     }
-    if !has_writing_engine(&s, b.engine).await {
+    if !has_writing_engine_for(&s, b.engine, mref.as_deref()).await {
         return bad("沒有可用的寫作引擎");
     }
     if s.loaded.read().await.profile.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
     }
-    let env = compose_env(&s, &c, &sess, &b.section, b.engine).await;
+    let env = compose_env(&s, &c, &sess, &b.section, b.engine, mref.clone()).await;
     let mut new_symbols: Vec<String> = vec![];
     let mut out: Vec<ds::DraftPara> = vec![];
     forget_removed(&c.ws, &c.dir, &b.section, &paras.iter().map(|p| p.id.as_str()).collect::<Vec<_>>());
+    let mut cancel = cancel_rx(&s, &c.draft_dir);
     for (k, p) in paras.iter().enumerate() {
         let earlier: Vec<String> = out.iter().map(|d| d.text.clone()).collect();
-        match compose_one(&s, &c, &sess, &env, p, k, paras.len(), &earlier, "").await {
+        let res = tokio::select! {
+            _ = wait_cancel(&mut cancel) => return bad("已取消"),
+            res = compose_one(&s, &c, &sess, &env, p, k, paras.len(), &earlier, "") => res,
+        };
+        match res {
             Ok((d, syms)) => {
                 new_symbols.extend(syms);
                 out.push(d);
@@ -2801,10 +3003,14 @@ async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQu
     sess.drafts.retain(|d| d.section != b.section);
     new_symbols.sort();
     new_symbols.dedup();
-    let engine = match resolve_engine(&s, b.engine).await {
-        Some(EngineChoice::Local) => "本機".to_string(),
-        Some(_) => pc_core::draft::fallback::engine_label(&format!("claude:{}", s.llm.model())),
-        None => String::new(),
+    let engine = if let Some(m) = mref.as_deref() {
+        pc_core::draft::fallback::engine_label(m)
+    } else {
+        match resolve_engine(&s, b.engine).await {
+            Some(EngineChoice::Local) => "本機".to_string(),
+            Some(_) => pc_core::draft::fallback::engine_label(&format!("claude:{}", s.llm.model())),
+            None => String::new(),
+        }
     };
     sess.drafts.push(ds::DraftSection { section: b.section.clone(), paras: out, new_symbols, engine, placed: false });
     sess.drafts.sort_by_key(|d| ds::SECTIONS.iter().position(|x| *x == d.section));
@@ -2849,7 +3055,9 @@ async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, Ax
 
 // ── Step 8 ──────────────────────────────────────────────
 
-async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>) -> Resp {
+async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, body: Option<Json<ModelBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(model_ref(b.model.as_deref()));
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     // 骨架: the skeleton read in the shapes this step takes
     let sess = reading(tri!(load(&c.draft_dir)));
@@ -2859,7 +3067,15 @@ async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
     let lens = tri!(lens_for(&c.ws, &sess));
     let (_, mtext) = material_of(&c);
     let venue = topaper::venue_of(&c);
-    let (findings, used) = tri!(engine::audit(&engines(&s), &c.key_value, &sess, &lens, &(style_text(&c.ws) + &venue.checklist()), &mtext).await.map_err(|e| bad(&e)));
+    let mut cancel = cancel_rx(&s, &c.draft_dir);
+    let eng = engines(&s);
+    let audit_style = style_text(&c.ws) + &venue.checklist();
+    let (findings, used) = tokio::select! {
+        _ = wait_cancel(&mut cancel) => return bad("已取消"),
+        res = engine::audit(&eng, &c.key_value, &sess, &lens, &audit_style, &mtext, mref.as_deref()) => {
+            tri!(res.map_err(|e| bad(&e)))
+        }
+    };
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
     // marked pending text is never a missing number or an overclaim
@@ -3842,6 +4058,8 @@ mod tests {
         assert_eq!(model_ref(Some("auto")).unwrap(), None);
         assert_eq!(model_ref(Some("local")).unwrap().as_deref(), Some("local:current"));
         assert_eq!(model_ref(Some("sonnet")).unwrap().as_deref(), Some("claude:sonnet"));
+        assert_eq!(model_ref(Some("agy:gemini-4-hydrogen-medium")).unwrap().as_deref(), Some("agy:gemini-4-hydrogen-medium"));
+        assert_eq!(model_ref(Some("claude:opus")).unwrap().as_deref(), Some("claude:opus"));
         assert!(model_ref(Some("gpt")).is_err());
         assert_eq!(bank_section("Methods"), "Method");
     }
@@ -3849,14 +4067,20 @@ mod tests {
     #[test]
     fn draft_tasks_route_as_intended() {
         let t = Llm::task_table(None).unwrap();
-        assert_eq!(t.task["pc-draft-turn"].default, "claude:haiku");
-        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref(), Some("local:current"));
-        assert_eq!(t.task["pc-draft-audit"].default, "claude:opus");
-        assert_eq!(t.task["pc-draft-audit"].fallback.as_deref(), Some("local:current"), "without Claude the reviewer pass runs locally");
-        assert_eq!(t.task["pc-draft-record"].default, "claude:opus", "reading tables out of a record is Opus work");
-        assert_eq!(t.task["pc-draft-revise"].default, "claude:opus", "editing an existing paper is Opus work");
+        assert_eq!(t.task["pc-draft-turn"].default, "agy:gemini-4-hydrogen-low");
+        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref(), Some("claude:haiku"));
+        assert_eq!(t.task["pc-draft-audit"].default, "agy:gemini-4-neon-medium");
+        assert_eq!(t.task["pc-draft-audit"].fallback.as_deref(), Some("claude:opus"));
+        assert_eq!(t.task["pc-draft-record"].default, "agy:gemini-4-neon-medium");
+        assert_eq!(t.task["pc-draft-record"].fallback.as_deref(), Some("claude:opus"));
+        assert_eq!(t.task["pc-draft-revise"].default, "agy:gemini-4-hydrogen-high");
+        assert_eq!(t.task["pc-draft-revise"].fallback.as_deref(), Some("claude:sonnet"));
+        assert_eq!(t.task["pc-draft-plan"].default, "agy:gemini-4-hydrogen-medium");
+        assert_eq!(t.task["pc-draft-plan"].fallback.as_deref(), Some("claude:sonnet"));
+        assert_eq!(t.task["pc-draft-figures"].default, "agy:gemini-4-hydrogen-medium");
+        assert_eq!(t.task["pc-draft-figures"].fallback.as_deref(), Some("claude:sonnet"));
         assert_eq!(t.task["pc-draft-candidates"].default, "claude:opus", "預想選項 think on Opus, before the interview");
-        for id in ["pc-draft-plan", "pc-draft-claims", "pc-draft-review", "pc-draft-outline"] {
+        for id in ["pc-draft-claims", "pc-draft-review", "pc-draft-outline"] {
             assert_eq!(t.task[id].default, "claude:sonnet", "{id}");
         }
     }

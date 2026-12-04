@@ -195,11 +195,11 @@ fn small_parts(b: usize, style: &str, material: &str) -> (String, String) {
 
 /// Step 2. `records` is the whole record text; tables whose numbers are not
 /// in it get a note (whatever engine ran).
-pub async fn record(e: &dyn Engines, key_value: &str, lens: &Lens, records: &str, material: &str) -> Result<(RecordReply, EngineUsed), String> {
+pub async fn record(e: &dyn Engines, key_value: &str, lens: &Lens, records: &str, material: &str, picked: Option<&str>) -> Result<(RecordReply, EngineUsed), String> {
     let task = "pc-draft-record";
     let schema = dp::record_schema();
     let parse = |x: &str| dp::parse_record(x, lens);
-    let (mut r, used) = first_working!(e, task, None, |c| match c.budget {
+    let (mut r, used) = first_working!(e, task, picked, |c| match c.budget {
         None => {
             let text = if records.chars().count() > RECORD_MAX_CHARS { records.chars().take(RECORD_MAX_CHARS).collect::<String>() + "\n[… record truncated …]\n" } else { records.to_string() };
             ask(e, task, &c, &dp::record_prompt(key_value, lens, &text, material), &schema, parse).await
@@ -273,10 +273,10 @@ pub async fn turn(e: &dyn Engines, picked: Option<&str>, prompt: &Prompt) -> Res
 }
 
 /// 圖表規劃: the list, checked by code.
-pub async fn figures(e: &dyn Engines, prompt: &Prompt, known: &std::collections::BTreeSet<String>, pending: &[String], paper_labels: &[String]) -> Result<(Vec<pc_core::draft::figures::PlannedFloat>, EngineUsed), String> {
+pub async fn figures(e: &dyn Engines, prompt: &Prompt, known: &std::collections::BTreeSet<String>, pending: &[String], paper_labels: &[String], picked: Option<&str>) -> Result<(Vec<pc_core::draft::figures::PlannedFloat>, EngineUsed), String> {
     let task = pc_core::draft::figures::TASK;
     let schema = pc_core::draft::figures::schema();
-    first_working!(e, task, None, |c| ask(e, task, &c, prompt, &schema, |x| pc_core::draft::figures::parse(x, known, pending, paper_labels)).await)
+    first_working!(e, task, picked, |c| ask(e, task, &c, prompt, &schema, |x| pc_core::draft::figures::parse(x, known, pending, paper_labels)).await)
 }
 
 /// 深度討論: one reply (Sonnet; cloud only, the task has no local fallback).
@@ -345,10 +345,10 @@ async fn outline_by_section(e: &dyn Engines, c: &Cand, b: usize, key_value: &str
 
 /// Step 8. Reads the draft in parallel across sections (`buffer_unordered(5)`) whenever there are
 /// multiple sections (or a context budget), numbering findings deterministically in section order (LP-8).
-pub async fn audit(e: &dyn Engines, key_value: &str, sess: &Session, lens: &Lens, style: &str, material: &str) -> Result<(Vec<Finding>, EngineUsed), String> {
+pub async fn audit(e: &dyn Engines, key_value: &str, sess: &Session, lens: &Lens, style: &str, material: &str, picked: Option<&str>) -> Result<(Vec<Finding>, EngineUsed), String> {
     let task = "pc-draft-audit";
     let schema = dp::audit_schema();
-    first_working!(e, task, None, |c| match c.budget {
+    first_working!(e, task, picked, |c| match c.budget {
         None if sess.drafts.len() < 3 => ask(e, task, &c, &dp::audit_prompt(key_value, sess, lens, style, material), &schema, dp::parse_audit).await,
         None => audit_by_section_parallel(e, &c, None, key_value, sess, lens, style, material).await,
         Some(b) => audit_by_section_parallel(e, &c, Some(b), key_value, sess, lens, style, material).await,
@@ -425,8 +425,14 @@ pub async fn revise(e: &dyn Engines, key_value: &str, sess: &Session, r: &Revisi
 
 /// One structured call of a 骨架 task (`pc-draft-skeleton`, `-repair`, `pc-draft-fill`): the
 /// task's candidates in order (an Opus refusal moves on to Sonnet), the reply checked by `parse`.
-pub async fn structured<T>(e: &dyn Engines, task: &str, prompt: &Prompt, schema: Value, parse: impl Fn(&str) -> Result<T, String>) -> Result<(T, EngineUsed), String> {
-    first_working!(e, task, None, |c| ask(e, task, &c, prompt, &schema, &parse).await)
+pub async fn structured<T>(e: &dyn Engines, task: &str, prompt: &Prompt, schema: Value, picked: Option<&str>, parse: impl Fn(&str) -> Result<T, String>) -> Result<(T, EngineUsed), String> {
+    first_working!(e, task, picked, |c| ask(e, task, &c, prompt, &schema, &parse).await)
+}
+
+/// One raw completion call (used by `compose_one` when a per-call model override is set or
+/// default routing applies), trying the task's candidates (or `picked` only) until one responds.
+pub async fn raw(e: &dyn Engines, task: &str, picked: Option<&str>, prompt: &Prompt, extra: Option<&str>, schema: Value) -> Result<(String, EngineUsed), String> {
+    first_working!(e, task, picked, |c| e.complete(task, &c.model, prompt, extra, schema.clone()).await.map_err(Fail::Engine))
 }
 
 #[cfg(test)]
@@ -461,12 +467,13 @@ mod tests {
                 return vec![p.into()];
             }
             let t = crate::llm::Llm::task_table(None).unwrap();
-            let t = &t.task[task];
-            [Some(t.default.clone()), t.fallback.clone()].into_iter().flatten().collect()
+            let spec = &t.task[task];
+            let settings = lore_llm::shared::EngineSettings::default();
+            lore_llm::router::plan(task, spec, None, &Default::default(), Some(&settings)).candidates
         }
         async fn complete(&self, task: &str, model_ref: &str, prompt: &Prompt, _extra: Option<&str>, _schema: Value) -> Result<String, String> {
             self.tasks.lock().unwrap().push(task.into());
-            if model_ref.starts_with("claude") && !self.claude {
+            if (model_ref.starts_with("claude") || model_ref.starts_with("agy:")) && !self.claude {
                 return Err("沒有登入 Claude，也沒有 API key".into());
             }
             self.seen.lock().unwrap().push((model_ref.into(), prompt.clone()));
@@ -535,7 +542,7 @@ mod tests {
             }
         }
         let p = Prompt { system: String::new(), user: String::new() };
-        let (v, used) = structured(&TableRefuses, pc_core::draft::skeleton::plan::TASK, &p, Value::Null, |x| serde_json::from_str::<Value>(x).map_err(|e| e.to_string())).await.unwrap();
+        let (v, used) = structured(&TableRefuses, pc_core::draft::skeleton::plan::TASK, &p, Value::Null, None, |x| serde_json::from_str::<Value>(x).map_err(|e| e.to_string())).await.unwrap();
         assert_eq!(v["ok"], true);
         assert_eq!(used.label, "Sonnet");
     }
@@ -555,9 +562,11 @@ mod tests {
     #[test]
     fn every_draft_task_falls_back_to_local() {
         let t = crate::llm::Llm::task_table(None).unwrap();
+        let settings = lore_llm::shared::EngineSettings::default();
         for id in ["pc-draft-candidates", "pc-draft-record", "pc-draft-plan", "pc-draft-turn", "pc-draft-claims", "pc-draft-review", "pc-draft-outline", "pc-draft-audit", "pc-draft-revise"] {
-            assert!(t.task[id].default.starts_with("claude:"), "{id}: Claude first");
-            assert_eq!(t.task[id].fallback.as_deref(), Some("local:current"), "{id}");
+            assert!(t.task[id].default.starts_with("claude:") || t.task[id].default.starts_with("agy:"), "{id}: cloud first");
+            let cands = lore_llm::router::plan(id, &t.task[id], None, &Default::default(), Some(&settings)).candidates;
+            assert_eq!(cands.last().map(String::as_str), Some("local:current"), "{id}: {cands:?}");
             assert_ne!(t.task[id].offline, Some(false), "{id} runs offline on the local model");
         }
     }
@@ -578,7 +587,7 @@ mod tests {
         replies[1] = piece(1, "Made up", "0.97");
         replies[0] = format!("```json\n{}\n```", replies[0]);
         let e = NoClaude { context: 8_192, ..NoClaude::new(&replies.iter().map(String::as_str).collect::<Vec<_>>()) };
-        let (r, used) = record(&e, "kv", &lens(), &records, "").await.unwrap();
+        let (r, used) = record(&e, "kv", &lens(), &records, "", None).await.unwrap();
         fell_back(&used, "Opus");
         all_local_strict(&e);
         let calls = e.calls();
@@ -657,10 +666,11 @@ mod tests {
         let p = dp::turn_prompt("kv", &s, &lens(), "g1", &[], None, "");
         let (r, used) = turn(&e, None, &p).await.unwrap();
         assert_eq!(r.item.as_deref(), Some("i1"));
-        assert_eq!(used.label, "Haiku", "the interview stays on its fast model");
+        assert_eq!(used.label, "gemini-4-hydrogen-low", "the interview stays on its fast model");
         assert!(e.tasks.lock().unwrap().iter().all(|t| t == "pc-draft-turn"));
         let t = crate::llm::Llm::task_table(None).unwrap();
-        assert_eq!(t.task["pc-draft-turn"].default, "claude:haiku");
+        assert_eq!(t.task["pc-draft-turn"].default, "agy:gemini-4-hydrogen-low");
+        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref(), Some("claude:haiku"));
         assert_eq!(t.task["pc-draft-candidates"].default, "claude:opus");
     }
 
@@ -740,7 +750,7 @@ mod tests {
         }
         let f = |k: &str| format!(r#"{{"findings":[{{"kind":"{k}","para":"p1","quote":"q","why":"w","ask":""}}]}}"#);
         let e = NoClaude::new(&[&f("missing-why"), &f("overclaim")]);
-        let (found, used) = audit(&e, "kv", &s, &lens(), "", "").await.unwrap();
+        let (found, used) = audit(&e, "kv", &s, &lens(), "", "", None).await.unwrap();
         fell_back(&used, "Opus");
         let calls = e.calls();
         assert_eq!(calls.len(), 2);
@@ -762,7 +772,7 @@ mod tests {
           "effects":[],"caption":null}"#;
         let e = NoClaude::new(&[reply]);
         let (plan, used) = revise(&e, "kv", &Session::default(), &r, &dir, "", "", "Q: 放哪？\nA: 主表後").await.unwrap();
-        fell_back(&used, "Opus");
+        fell_back(&used, "Sonnet");
         assert!(e.calls()[0].1.user.contains("first sentence") && !e.calls()[0].1.user.contains("must not be lost"));
         assert_eq!(plan.changes.len(), 1);
         assert_eq!((plan.changes[0].id.as_str(), plan.changes[0].action.as_str()), ("x1", "insert-after"));
@@ -779,5 +789,20 @@ mod tests {
         let e = NoClaude::new(&["not json", "still not"]);
         let err = review(&e, "kv", &Session::default(), &lens()).await.unwrap_err();
         assert!(err.contains("本機："), "{err}");
+    }
+
+    #[tokio::test]
+    async fn per_call_model_override_routes_to_exact_model() {
+        let e = NoClaude { claude: true, ..NoClaude::new(&[r#"{"ok":true}"#, r#"{"findings":[]}"#]) };
+        let p = Prompt { system: "S".into(), user: "U".into() };
+        let (v, used) = structured(&e, "pc-draft-skeleton", &p, Value::Null, Some("agy:gemini-4-hydrogen-high"), |x| serde_json::from_str::<Value>(x).map_err(|e| e.to_string())).await.unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(used.label, "gemini-4-hydrogen-high");
+        assert_eq!(e.calls()[0].0, "agy:gemini-4-hydrogen-high");
+
+        let s = Session::default();
+        let (_, used) = audit(&e, "kv", &s, &lens(), "", "", Some("claude:opus")).await.unwrap();
+        assert_eq!(used.label, "Opus");
+        assert_eq!(e.calls()[1].0, "claude:opus");
     }
 }

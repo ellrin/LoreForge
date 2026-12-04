@@ -125,6 +125,9 @@ pub struct Agy {
     pub image_timeout: Duration,
     /// Biggest picture taken (default [`image::MAX_IMAGE_BYTES`]).
     pub max_image_bytes: usize,
+    /// Backoff delays between retries on transient network / connection-drop errors.
+    /// Empty = no retries; default is `[2s, 5s]` (up to 2 retries).
+    pub retry_delays: Vec<Duration>,
 }
 
 /// A call's temporary folder, removed when dropped (every path out of a call).
@@ -186,6 +189,7 @@ impl Agy {
             vision: false,
             image_timeout: image::DEFAULT_TIMEOUT,
             max_image_bytes: image::MAX_IMAGE_BYTES,
+            retry_delays: vec![Duration::from_secs(2), Duration::from_secs(5)],
         }
     }
 
@@ -247,15 +251,46 @@ impl Agy {
         }
         let mut args = self.base_args(prompt, IMAGE_MODE);
         args.extend(IMAGE_EXTRA_ARGS.iter().map(|x| x.to_string()));
-        let scratch = Scratch::new(&self.temp_prefix)?;
-        let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.image_timeout).await?;
-        // tool denials are not an error here: the pictures decide
-        let (text, _) = parse_output_with(&stdout, &stderr, ok, false)?;
-        match collect_images(&scratch.0, self.max_image_bytes)? {
-            Some((bytes, mime)) => Ok(ImageResult { bytes, mime: mime.into() }),
-            None => {
-                let said: String = text.trim().chars().take(300).collect();
-                Err(LlmError::Parse(NAME.into(), if said.is_empty() { "沒有產生圖片檔".into() } else { format!("沒有產生圖片檔；agy 回覆：{said}") }))
+        self.with_retry(|| {
+            let bin = bin.clone();
+            let args = args.clone();
+            async move {
+                let scratch = Scratch::new(&self.temp_prefix)?;
+                let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.image_timeout).await?;
+                // tool denials are not an error here: the pictures decide
+                let (text, _) = parse_output_with(&stdout, &stderr, ok, false)?;
+                match collect_images(&scratch.0, self.max_image_bytes)? {
+                    Some((bytes, mime)) => Ok(ImageResult { bytes, mime: mime.into() }),
+                    None => {
+                        let said: String = text.trim().chars().take(300).collect();
+                        Err(LlmError::Parse(NAME.into(), if said.is_empty() { "沒有產生圖片檔".into() } else { format!("沒有產生圖片檔；agy 回覆：{said}") }))
+                    }
+                }
+            }
+        })
+        .await
+    }
+
+    /// Run `op` and retry transient network / connection-drop errors with exponential backoff.
+    async fn with_retry<T, F, Fut>(&self, mut op: F) -> Result<T, LlmError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T, LlmError>>,
+    {
+        let mut attempt = 0;
+        loop {
+            match op().await {
+                Ok(v) => return Ok(v),
+                Err(err) => {
+                    let Some(&delay) = self.retry_delays.get(attempt) else {
+                        return Err(err);
+                    };
+                    if !is_retryable_error(&err) {
+                        return Err(err);
+                    }
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                }
             }
         }
     }
@@ -301,13 +336,22 @@ impl LlmProvider for Agy {
         if args[0].len() > MAX_PROMPT_BYTES {
             return Err(LlmError::Unsupported(NAME.into(), "這麼長的文字".into()));
         }
-        let scratch = Scratch::new(&self.temp_prefix)?;
-        if self.vision {
-            write_images(&scratch.0, &request_images(req))?;
-        }
-        let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.timeout).await?;
-        let (text, usage) = parse_output(&stdout, &stderr, ok)?;
-        Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
+        let imgs = if self.vision { request_images(req) } else { vec![] };
+        self.with_retry(|| {
+            let bin = bin.clone();
+            let args = args.clone();
+            let imgs = &imgs;
+            async move {
+                let scratch = Scratch::new(&self.temp_prefix)?;
+                if !imgs.is_empty() {
+                    write_images(&scratch.0, imgs)?;
+                }
+                let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.timeout).await?;
+                let (text, usage) = parse_output(&stdout, &stderr, ok)?;
+                Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
+            }
+        })
+        .await
     }
 
     async fn generate_image(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
@@ -318,6 +362,76 @@ impl LlmProvider for Agy {
 /// The `--output-format json` result.
 pub fn parse_output(stdout: &[u8], stderr: &[u8], ok: bool) -> Result<(String, Option<Usage>), LlmError> {
     parse_output_with(stdout, stderr, ok, true)
+}
+
+fn is_auth_message(low: &str) -> bool {
+    ["login", "sign in", "sign-in", "not logged in", "auth", "unauthorized", "unauthenticated"]
+        .iter()
+        .any(|k| low.contains(k))
+}
+
+fn is_cancel_message(low: &str) -> bool {
+    ["cancel", "interrupted", "sigint", "aborted by user", "user abort"]
+        .iter()
+        .any(|k| low.contains(k))
+}
+
+fn is_connection_drop_message(low: &str) -> bool {
+    [
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "connection dropped",
+        "connection lost",
+        "connection aborted",
+        "connection timed out",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "enotfound",
+        "epipe",
+        "ehostunreach",
+        "enetunreach",
+        "eai_again",
+        "socket hang up",
+        "broken pipe",
+        "unexpected eof",
+        "early eof",
+        "network error",
+        "network is unreachable",
+        "fetch failed",
+        "timed out",
+        "timeout",
+        "disconnected",
+        "stream closed",
+        "reset by peer",
+        "transport error",
+        "service unavailable",
+        "bad gateway",
+        "gateway timeout",
+        "502",
+        "503",
+        "504",
+        "429",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+}
+
+fn is_retryable_error(err: &LlmError) -> bool {
+    match err {
+        LlmError::Network(_, msg) => {
+            let low = msg.to_lowercase();
+            !is_auth_message(&low) && !is_cancel_message(&low)
+        }
+        LlmError::Api(_, status, msg) => {
+            let low = msg.to_lowercase();
+            !is_auth_message(&low)
+                && !is_cancel_message(&low)
+                && (*status == 429 || *status == 529 || *status >= 500 || is_connection_drop_message(&low))
+        }
+        _ => false,
+    }
 }
 
 /// [`parse_output`]; with `strict` false a reply that tried a tool, or has no text, is not an
@@ -331,8 +445,14 @@ pub fn parse_output_with(stdout: &[u8], stderr: &[u8], ok: bool, strict: bool) -
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(stdout) else {
         let e = err_text();
         let low = e.to_lowercase();
-        if low.contains("login") || low.contains("sign in") || low.contains("sign-in") || low.contains("auth") {
+        if is_auth_message(&low) {
             return Err(LlmError::NotConfigured("Antigravity CLI（agy）尚未登入".into()));
+        }
+        if is_cancel_message(&low) {
+            return Err(LlmError::Api(NAME.into(), 0, e));
+        }
+        if is_connection_drop_message(&low) || (!ok && e.is_empty()) {
+            return Err(LlmError::Network(NAME.into(), if e.is_empty() { "agy 連線中斷（沒有回傳結果）".into() } else { e }));
         }
         return Err(LlmError::Parse(NAME.into(), if e.is_empty() { "agy 沒有回傳結果".into() } else { e }));
     };
@@ -340,6 +460,13 @@ pub fn parse_output_with(stdout: &[u8], stderr: &[u8], ok: bool, strict: bool) -
     let response = v.get("response").and_then(|r| r.as_str()).unwrap_or_default().to_string();
     if !ok || !status.eq_ignore_ascii_case("SUCCESS") {
         let msg = if response.is_empty() { v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| status.to_string()) } else { response };
+        let low = msg.to_lowercase();
+        if is_auth_message(&low) {
+            return Err(LlmError::NotConfigured("Antigravity CLI（agy）尚未登入".into()));
+        }
+        if !is_cancel_message(&low) && is_connection_drop_message(&low) {
+            return Err(LlmError::Network(NAME.into(), msg));
+        }
         return Err(LlmError::Api(NAME.into(), 0, msg));
     }
     // the model tried a tool (a file, a command, the web) and was refused: no answer of its own
@@ -739,5 +866,100 @@ mod tests {
         p.bin = Some(fake::write(d.path()));
         assert!(matches!(p.send(&LlmRequest::prompt("s", "u").web(true)).await, Err(LlmError::Unsupported(..))));
         assert!(!p.capabilities().web);
+    }
+
+    #[cfg(unix)]
+    fn write_script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("agy-retry-test");
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retries_transient_network_and_connection_drops_then_succeeds() {
+        let d = tempfile::tempdir().unwrap();
+        let count_file = d.path().join("calls");
+        let bin = write_script(
+            d.path(),
+            &format!(
+                "#!/bin/sh\n\
+                 C=$(($(cat \"{cf}\" 2>/dev/null || echo 0) + 1))\n\
+                 printf '%s' \"$C\" > \"{cf}\"\n\
+                 if [ \"$C\" -le 2 ]; then\n\
+                   echo \"connection reset by peer\" >&2\n\
+                   exit 1\n\
+                 fi\n\
+                 printf '{{\"status\":\"SUCCESS\",\"response\":\"recovered\",\"num_turns\":1}}'\n",
+                cf = count_file.display()
+            ),
+        );
+        let mut p = Agy::new("m-1");
+        assert_eq!(p.retry_delays, vec![Duration::from_secs(2), Duration::from_secs(5)]);
+        p.bin = Some(bin);
+        p.retry_delays = vec![Duration::from_millis(10), Duration::from_millis(20)];
+        let r = p.send(&LlmRequest::prompt("s", "u")).await.unwrap();
+        assert_eq!(r.text, "recovered");
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "3");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stops_after_max_retries_on_persistent_network_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let count_file = d.path().join("calls");
+        let bin = write_script(
+            d.path(),
+            &format!(
+                "#!/bin/sh\n\
+                 C=$(($(cat \"{cf}\" 2>/dev/null || echo 0) + 1))\n\
+                 printf '%s' \"$C\" > \"{cf}\"\n\
+                 echo \"ECONNRESET socket hang up\" >&2\n\
+                 exit 1\n",
+                cf = count_file.display()
+            ),
+        );
+        let mut p = Agy::new("m-1");
+        p.bin = Some(bin);
+        p.retry_delays = vec![Duration::from_millis(10), Duration::from_millis(20)];
+        let err = p.send(&LlmRequest::prompt("s", "u")).await.unwrap_err();
+        assert!(matches!(err, LlmError::Network(..)), "{err:?}");
+        assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "3", "1 initial + 2 retries");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn does_not_retry_auth_cancellation_or_permanent_errors() {
+        for (label, stderr, stdout, check_auth) in [
+            ("auth", "please sign in first", "", true),
+            ("cancel", "cancelled by user", "", false),
+            ("quota", "", r#"{"status":"ERROR","response":"quota exceeded"}"#, false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let count_file = d.path().join("calls");
+            let bin = write_script(
+                d.path(),
+                &format!(
+                    "#!/bin/sh\n\
+                     C=$(($(cat \"{cf}\" 2>/dev/null || echo 0) + 1))\n\
+                     printf '%s' \"$C\" > \"{cf}\"\n\
+                     printf '%s' '{stderr}' >&2\n\
+                     printf '%s' '{stdout}'\n\
+                     exit 1\n",
+                    cf = count_file.display()
+                ),
+            );
+            let mut p = Agy::new("m-1");
+            p.bin = Some(bin);
+            p.retry_delays = vec![Duration::from_millis(10), Duration::from_millis(20)];
+            let err = p.send(&LlmRequest::prompt("s", "u")).await.unwrap_err();
+            if check_auth {
+                assert!(matches!(err, LlmError::NotConfigured(_)), "{label}: {err:?}");
+            }
+            assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "1", "{label} must not retry");
+        }
     }
 }

@@ -106,6 +106,10 @@ pub struct Engines {
     agy_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Unix seconds of the last listing attempt, so a failing CLI is not retried at every GET.
     agy_tried: Arc<std::sync::atomic::AtomicU64>,
+    /// Last error and background reconnect state for `agy models`.
+    agy_state: Arc<std::sync::Mutex<AgyState>>,
+    /// Backoff schedule between automatic `agy` reconnect attempts.
+    agy_retry_delays: Vec<std::time::Duration>,
     /// `GET /v1/models` (a fake in tests), where its last answer is kept, like the Google list.
     pub claude_lister: Arc<dyn ClaudeLister>,
     pub claude_file: Option<std::path::PathBuf>,
@@ -115,8 +119,19 @@ pub struct Engines {
 
 /// A listing is refreshed by itself when older than this (a day).
 pub const AGY_MAX_AGE: u64 = 24 * 3600;
-/// After a failed automatic listing, wait this long before trying again.
+/// After a failed automatic Claude listing, wait this long before trying again.
 const AGY_RETRY: u64 = 600;
+/// Initial reconnect delay (seconds) when `agy` disconnects or fails.
+pub const AGY_RECONNECT_INITIAL_SECS: u64 = 30;
+
+#[derive(Debug, Default)]
+struct AgyState {
+    error: Option<String>,
+    failures: u32,
+    reconnecting: bool,
+    reconnect_running: bool,
+    generation: u64,
+}
 
 /// No CLI at all (isolated engines).
 struct NoAgy;
@@ -162,6 +177,11 @@ impl Engines {
             agy_file: agy::default_path(),
             agy_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             agy_tried: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            agy_state: Arc::new(std::sync::Mutex::new(AgyState::default())),
+            agy_retry_delays: [AGY_RECONNECT_INITIAL_SECS, 60, 120, 300, AGY_RETRY]
+                .into_iter()
+                .map(std::time::Duration::from_secs)
+                .collect(),
             claude_lister: Arc::new(HttpLister::default()),
             claude_file: claude_models::default_path(),
             claude_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -212,13 +232,64 @@ impl Engines {
         self
     }
 
+    /// Backoff schedule for automatic `agy` reconnects (tests).
+    pub fn agy_retry_delays(mut self, delays: Vec<std::time::Duration>) -> Self {
+        self.agy_retry_delays = delays;
+        self
+    }
+
+    fn agy_retry_delay(&self, failures: u32) -> std::time::Duration {
+        let idx = failures.saturating_sub(1) as usize;
+        self.agy_retry_delays
+            .get(idx)
+            .copied()
+            .or_else(|| self.agy_retry_delays.last().copied())
+            .unwrap_or_else(|| std::time::Duration::from_secs(AGY_RECONNECT_INITIAL_SECS))
+    }
+
+    fn should_reconnect(&self, epoch: u64) -> bool {
+        let st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+        st.generation == epoch && st.error.is_some() && self.agy_lister.installed()
+    }
+
+    fn finish_reconnect(&self, epoch: u64) {
+        let mut st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+        if st.generation == epoch {
+            st.reconnecting = false;
+            st.reconnect_running = false;
+        }
+    }
+
+    async fn google_reconnect_loop(&self, epoch: u64) {
+        loop {
+            let delay = {
+                let mut st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+                if st.generation != epoch || st.error.is_none() || !self.agy_lister.installed() {
+                    if st.generation == epoch {
+                        st.reconnecting = false;
+                        st.reconnect_running = false;
+                    }
+                    return;
+                }
+                self.agy_retry_delay(st.failures)
+            };
+            tokio::time::sleep(delay).await;
+            if !self.should_reconnect(epoch) {
+                self.finish_reconnect(epoch);
+                return;
+            }
+            if let Err(err) = self.refresh_google_once().await {
+                eprintln!("lore-engines: agy reconnect failed: {err}");
+            }
+        }
+    }
+
     fn stored(&self) -> Option<Stored> {
         self.agy_file.as_deref().and_then(Stored::load)
     }
 
-    /// Run `agy models` now and keep the answer. One listing at a time (a second caller gets
-    /// the stored one back untouched).
-    pub async fn refresh_google(&self) -> Result<(), String> {
+    /// Execute one `agy models` listing and update `agy_state` without spawning a reconnect loop.
+    async fn refresh_google_once(&self) -> Result<(), String> {
         use std::sync::atomic::Ordering::SeqCst;
         if self.agy_busy.compare_exchange(false, true, SeqCst, SeqCst).is_err() {
             return Ok(());
@@ -231,33 +302,104 @@ impl Engines {
         }
         .await;
         self.agy_busy.store(false, SeqCst);
+        match &r {
+            Ok(()) => {
+                let mut st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+                st.error = None;
+                st.failures = 0;
+                st.reconnecting = false;
+                st.reconnect_running = false;
+                st.generation = st.generation.wrapping_add(1);
+            }
+            Err(err) => {
+                let installed = self.agy_lister.installed();
+                let mut st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+                st.error = Some(err.clone());
+                st.failures = st.failures.saturating_add(1);
+                st.reconnecting = installed;
+            }
+        }
+        r
+    }
+
+    /// Run `agy models` now and keep the answer. One listing at a time (a second caller gets
+    /// the stored one back untouched). On failure while `agy` is installed, records the error
+    /// and schedules an automatic background reconnect with backoff.
+    pub async fn refresh_google(&self) -> Result<(), String> {
+        let r = self.refresh_google_once().await;
+        if r.is_err() && self.agy_lister.installed() {
+            let spawn_gen = {
+                let mut st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+                if st.error.is_some() && !st.reconnect_running {
+                    st.reconnect_running = true;
+                    Some(st.generation)
+                } else {
+                    None
+                }
+            };
+            if let Some(epoch) = spawn_gen {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    me.google_reconnect_loop(epoch).await;
+                });
+            }
+        }
         r
     }
 
     /// The `google` part of the GET body; starts a background listing when the stored one is
-    /// missing or older than [`AGY_MAX_AGE`].
+    /// missing or older than [`AGY_MAX_AGE`], and surfaces any disconnect / reconnect state.
     async fn google(&self) -> Value {
         use std::sync::atomic::Ordering::SeqCst;
         let installed = self.agy_lister.installed();
         let stored = self.stored();
         let now = agy::now();
-        let due = stored.as_ref().is_none_or(|s| s.stale(now, AGY_MAX_AGE)) && now.saturating_sub(self.agy_tried.load(SeqCst)) >= AGY_RETRY;
-        if installed && due && !self.agy_busy.load(SeqCst) {
-            let me = self.clone();
-            tokio::spawn(async move {
-                let _ = me.refresh_google().await;
-            });
+        let (last_error, reconnecting, reconnect_running, failures) = {
+            let st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+            (st.error.clone(), st.reconnecting, st.reconnect_running, st.failures)
+        };
+        let cooldown = if failures == 0 { AGY_RETRY } else { self.agy_retry_delay(failures).as_secs() };
+        let due = (stored.as_ref().is_none_or(|s| s.stale(now, AGY_MAX_AGE)) || last_error.is_some())
+            && now.saturating_sub(self.agy_tried.load(SeqCst)) >= cooldown;
+        if installed && due && !self.agy_busy.load(SeqCst) && !reconnect_running {
+            let spawn_gen = {
+                let mut st = self.agy_state.lock().unwrap_or_else(|x| x.into_inner());
+                if !st.reconnect_running {
+                    st.reconnect_running = true;
+                    Some(st.generation)
+                } else {
+                    None
+                }
+            };
+            if let Some(epoch) = spawn_gen {
+                let me = self.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = me.refresh_google().await {
+                        eprintln!("lore-engines: agy background refresh failed: {err}");
+                        me.google_reconnect_loop(epoch).await;
+                    } else if me.should_reconnect(epoch) {
+                        me.google_reconnect_loop(epoch).await;
+                    } else {
+                        me.finish_reconnect(epoch);
+                    }
+                });
+            }
         }
         let s = stored.unwrap_or_default();
         // `selected` = what `agy:selected` means now (the saved pick, else the first listed model, else null)
         let selected = agy::resolve_selected(self.home.engine_settings().google.model.as_deref(), Some(&s)).ok();
-        json!({
+        let mut out = json!({
             "selected": selected,
             "available": installed && !s.models.is_empty(),
             "models": s.models,
             "checked": (s.checked > 0).then_some(s.checked),
             "new": s.new,
-        })
+            "reconnecting": reconnecting,
+        });
+        if let Some(err) = last_error {
+            out["error"] = Value::from(err);
+        }
+        out
     }
 
     /// The shared llama-server, as this process sees it. Its idle check (every app, the

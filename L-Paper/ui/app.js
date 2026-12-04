@@ -1300,6 +1300,57 @@ async function loadEngines(fresh = false) {
   markSettings();
 }
 
+let agyPollTimer = null;
+function renderAgyIndicator() {
+  const on = !!state.agyReconnecting;
+  const makeChip = (id) => {
+    const c = el("span", "agy-reconnecting");
+    c.id = id;
+    c.title = "Antigravity CLI 斷線，正在自動重連";
+    c.append(el("span", "dot"), "agy 重新連線中…");
+    return c;
+  };
+  const slot = window.PCFrame?.shell?.slots?.right;
+  if (slot) {
+    const cur = slot.querySelector("#agyReconnectChip");
+    if (on && !cur) slot.prepend(makeChip("agyReconnectChip"));
+    else if (!on && cur) cur.remove();
+  }
+  const dlgHead = document.querySelector("#dlgDraft .dlg-head");
+  if (dlgHead) {
+    const cur = dlgHead.querySelector("#dfAgyReconnect");
+    if (on && !cur) {
+      const box = dlgHead.querySelector("#dfModelBox");
+      if (box) box.before(makeChip("dfAgyReconnect"));
+      else dlgHead.append(makeChip("dfAgyReconnect"));
+    } else if (!on && cur) cur.remove();
+  }
+}
+function syncAgyReconnecting(d) {
+  const on = !!d?.google?.reconnecting;
+  const changed = !!state.agyReconnecting !== on;
+  state.agyReconnecting = on;
+  renderAgyIndicator();
+  if (changed) renderStatus();
+  clearTimeout(agyPollTimer);
+  agyPollTimer = null;
+  if (on) {
+    agyPollTimer = setTimeout(pollAgyReconnect, 10000);
+  }
+}
+async function pollAgyReconnect() {
+  clearTimeout(agyPollTimer);
+  agyPollTimer = null;
+  let d = null;
+  try {
+    if (window.LoreShell?.engines?.get) d = await LoreShell.engines.get(true);
+    else { const r = await fetch("/api/engines", { cache: "no-store" }); if (r.ok) d = await r.json(); }
+  } catch { /* ignore */ }
+  if (d) syncAgyReconnecting(d);
+  else if (state.agyReconnecting) agyPollTimer = setTimeout(pollAgyReconnect, 10000);
+}
+document.addEventListener("lore-engines", (e) => syncAgyReconnecting(e.detail));
+
 /** claude-sonnet-5-5 → Sonnet 5.5 */
 const modelName = (id) => {
   const [, family = id, ...ver] = String(id).split("-");
@@ -1519,7 +1570,14 @@ function renderStatus() {
   eng.append(dot, name);
   eng.title = "寫作引擎（右側可切換）";
   eng.onclick = () => Setup.model(pick && pick !== "local" ? "claude" : "local");
-  bar.append(eng, PCZoom.control());
+  bar.append(eng);
+  if (state.agyReconnecting) {
+    const rc = el("span", "agy-reconnecting", "");
+    rc.title = "Antigravity CLI 斷線，正在自動重連";
+    rc.append(el("span", "dot"), "agy 重新連線中…");
+    bar.append(rc);
+  }
+  bar.append(PCZoom.control());
   PCFrame.status();
 }
 
@@ -2246,6 +2304,7 @@ async function boot() {
   render();
   PCHome.show(1);
   await loadEngines();
+  pollAgyReconnect();
   // setup.js loads after this file; by now it is defined.
   Setup.wire();
   await Setup.maybeOpen();
