@@ -21,17 +21,161 @@
 | `lore-fonts` | 字型代替：文件指定的字型在這台電腦變成什麼（作者規則 → 字寬相同的開源字 → 分類預設），掃描系統與 `private/shared/fonts/` 的字型，產生私人字型的 `@font-face` |
 | `lore-canvas` | 簡報畫布：場景模型、標籤字型規則、可復原操作、漸進揭露、PPTX ↔ 畫布 |
 | `lore-docsrc` | 論文素材擷取：從 arXiv LaTeX 或 PDF 找出圖、表、方程式並裁切 |
+| `lore-flow` | 流程圖與時間軸：DSL/L1 → 佈局 → 畫布物件、共用編輯器 `ui/flow/` 與 `/flow` 路由（見 `../docs/flow-figures.md`） |
+| `lore-plot` | 結果圖表與動態方程式：figure spec、資料匯入、風格預設、匯出、`plot-propose`、`/plot` 路由（見 `../docs/plot.md`） |
+| `lore-icons` | 開源圖示庫（`commons/icons/`：Tabler Icons + Health Icons）：整詞搜尋、轉 `lore-canvas` 形狀（見 `../docs/icons.md`） |
+| `lore-know` | L-Brain 知識 Hub：各 App manifest 類別、`formats`、store、`flowknow`（見 `../docs/brain-hub.md`） |
+| `lore-engines` | 共用模型設定：`/api/engines`（Claude / local / agy 清單、六大用途路由、覆寫與重連狀態） |
+| `lore-shell` | 共用殼層與 UI 腳本（`base.css`、`shell.js`、`icons.js`、`focus`、`selection`、`findfile` 等） |
 
 `ui/` 是不需建置的 Web Components（例如 `notation-panel/`），各自附 `demo.html`。
 
 各 crate 的 API 與遷移說明在它自己的 `README.md`。
 
+## 跨 App 依賴與契約對照（改共用模組前必看）
+
+| 共用 crate | 直接依賴的 App / crate | 不可破壞的關鍵契約 |
+|---|---|---|
+| `lore-flow` | `lore-know`、`pc-server`（L-Paper）、`sc-server`（L-Slide）、`kb-server`（L-Brain） | `FlowSpec` / `TimelineSpec` / `PALETTE[0..6]`、`web::Flow`（含 `with_notation` / `with_knowledge`）、`llm::FlowPrompt` / `TextProposal` / `Shown`、`tasks.toml` 路徑（`L-Slide` 直接 `include_str!`）、`L-Slide` 一鍵生成投影片（`todeck/build.rs`）與 `L-Brain` `figmake.rs` |
+| `lore-plot` | `pc-server`（L-Paper）、`sc-server`（L-Slide）、`kb-server`（L-Brain）、`lr-server`（L-Reader） | `Plot` / `Spec` / `style::list`（`styles[]` 與 `slide` 鍵）、`equation::{propose, assign_roles, spec_for}`（`L-Slide` `todeck/liveeq.rs` 直接改寫 `spec["panels"][0]["eq"]["animate"]`）、`assist::task_table()` |
+| `lore-icons` | `lore-flow`（間接影響所有 `lore-flow` 下游） | 搜尋與轉 `lore-canvas` 形狀介面；`docs/icons.md` 凍結介面 |
+| `lore-know` | `lore-chron`、`pc-server`、`sc-server`、`kb-server`、`lr-server`、`le-server` | `Registry` / `Store` / `hub::FlowItems`、`flowknow::{knowledge, fill_item, forget_derived}`、`formats::figure` |
+| `lore-notation` | `lore-flow`、`lore-plot`、`lore-polish`、`lore-notes`、`L-Paper`、`L-Slide`、`L-Brain`、`L-Reader`、`L-Echo` | `Notation::effective`、`lore_flow::notation::{check_graph, register_new}`（**L-Paper 與 L-Slide 兩邊皆已透過 `with_notation` 接通代數符號一致化與自動登記 `vars_new`**） |
+
+## 共用串接 Schema 契約
+
+### 1. `lore-plot`：`propose::schema`（`commons/crates/lore-plot/src/propose.rs`）
+
+```json
+{
+  "panels": {
+    "items": {
+      "properties": {
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "y":     { "type": ["string", "null"], "enum": ["<cols...>", null] },
+              "err":   { "type": ["string", "null"], "enum": ["<cols...>", null] },
+              "y2":    { "type": ["string", "null"], "enum": ["<cols...>", null] },
+              "score": { "type": ["string", "null"], "enum": ["<cols...>", null] },
+              "truth": { "type": ["string", "null"], "enum": ["<cols...>", null] },
+              "x":     { "type": ["string", "null"], "enum": ["<cols...>", null] },
+              "label": { "type": "string" },
+              "ours":  { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+- `series[].ours == true` → 前端 `charts.js` 套用 `style.colors.emphasis`（`mine.toml` 為 `#5E2A6E`）。
+
+### 2. `lore-plot`：`Plot::with_venue` 與 `POST /plot/api/assist`
+
+```rust
+// commons/crates/lore-plot/src/lib.rs
+pub type VenueFn = dyn Fn(&str) -> Option<String> + Send + Sync;
+impl Plot {
+    pub fn with_venue(self, f: Arc<VenueFn>) -> Self;
+}
+
+// commons/crates/lore-plot/src/assist.rs
+// preferences(&Home) 依序讀取並串接：
+//   1. private/shared/plot/assist.md
+//   2. private/shared/plot/survey.md
+//   3. private/shared/plot/settings.toml (default_style, slide_style)
+```
+
+```json
+{
+  "mode": "alternatives | adjust",
+  "doc": "paper-20261203",
+  "spec": {},
+  "tables": {},
+  "request": "string",
+  "style": "mine",
+  "svg": "string | null",
+  "look": false
+}
+```
+- 期刊規格決議順序：`doc` → `Plot::venue_fn(&doc)`（`L-Paper` 讀 `PaperComposer/venues/<template>/profile.toml`）→ `None` 時 fallback `venue_of(&style)`。
+
+### 3. `lore-know::flowknow` ↔ `lore-flow::knowledge`（凍結型別）
+
+```rust
+// 凍結型別（commons/crates/lore-flow/src/knowledge.rs），不可破壞：
+pub struct Var        { pub id: String, pub kind: String, pub meaning: String }
+pub struct ModuleNote { pub kind: String, pub style: String, pub title: String, pub prompt: String, pub inputs: Vec<Var>, pub outputs: Vec<Var>, pub tags: Vec<String> }
+pub struct Example    { pub id: String, pub title: String, pub description: String, pub dsl: String, pub inputs: Vec<Var>, pub outputs: Vec<Var>, pub tags: Vec<String> }
+pub struct Knowledge  { pub modules: Vec<ModuleNote>, pub examples: Vec<Example> }
+```
+
+- `flowknow::example(&Item)` 規則：
+  - `what == "spec"`：若 `params.timeline` 非空且 `params.dsl` 為空 → `None`（不混入一般流程圖）；`dsl` 固定取 `params.dsl`（不被 `commands` 覆蓋）。
+  - `what == "reference"`（`sc.flowrefs`）：`description = prompt.if_empty(description)`、`dsl = params.dsl`（若有）；含作者標記者加 tag `"author"`。
+- `L-Paper` / `L-Slide` `flow.rs` 類別過濾：`c.format == format::FIGURE && matches!(c.native.kind.as_str(), "" | "flow" | "dir")`，快取指紋含 `hub/meta/sc.flowspecs` 與 `hub/meta/sc.flowrefs`。
+
+### 4. `lore-flow` ↔ `lore-icons` 挑圖示契約（獨立可選步驟）
+
+```rust
+// 呼叫順序：propose_text_with() -> notation::check_graph() -> resolve_icons() -> settle()
+// 嚴格正交於 lore-notation：不改動 @var、node.var、vars_new。
+pub struct IconResolveResult {
+    pub dsl: String,
+    pub resolved: Vec<(String, String)>, // (keyword, "<set>:<name>")
+    pub unresolved: Vec<String>,
+}
+
+pub async fn resolve_icons(
+    dsl: &str,
+    look: lore_icons::Look,
+    llm: &dyn crate::llm::Llm,
+) -> Result<IconResolveResult, String>;
+```
+
+`flow-icons` LLM 回覆 JSON Schema：
+```json
+{
+  "type": "object",
+  "required": ["picks"],
+  "properties": {
+    "picks": {
+      "type": "object",
+      "additionalProperties": { "type": ["string", "null"] }
+    }
+  }
+}
+```
+- 每個回傳 id 必須通過 `lore_icons::exists(&id)`，否則視為 `null`（保留虛線框與警告）。
+
+### 5. `lore-flow` 預設主題與 `FlowPrompt` 相容規則
+
+- 主題決議順序：`spec.theme` → `catalogue.themes` 存在 `"lore-macaron"` 時採用 → 否則沿用原預設。
+- `FlowPrompt` 不新增必填欄位，維持 `L-Slide` 與 `L-Brain` 呼叫端編譯相容。
+
 ## 指令
 
 ```sh
-cargo test                 # 全部，離線
+cargo test                 # commons 全部，離線
 cargo test -p <crate>      # 單一模組
 sh ../scripts/install-hooks.sh   # 安裝 LoreForge 的 commit 前檢查（見根目錄 README）
+```
+
+改動 `lore-flow` / `lore-plot` / `lore-know` / `lore-icons` 後的跨專案回歸測試矩陣：
+
+```sh
+cargo test --manifest-path commons/Cargo.toml
+cargo test --manifest-path L-Paper/Cargo.toml
+cargo test --manifest-path L-Slide/Cargo.toml
+cargo test --manifest-path L-Brain/Cargo.toml
+# 若動到 lore-know / lore-notation 公開簽名，再加跑：
+cargo test --manifest-path L-Reader/Cargo.toml
+cargo test --manifest-path L-Echo/Cargo.toml
+cargo test --manifest-path L-Chron/Cargo.toml
 ```
 
 ## 開發說明
