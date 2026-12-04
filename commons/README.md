@@ -119,11 +119,60 @@ pub struct Knowledge  { pub modules: Vec<ModuleNote>, pub examples: Vec<Example>
   - `what == "reference"`（`sc.flowrefs`）：`description = prompt.if_empty(description)`、`dsl = params.dsl`（若有）；含作者標記者加 tag `"author"`。
 - `L-Paper` / `L-Slide` `flow.rs` 類別過濾：`c.format == format::FIGURE && matches!(c.native.kind.as_str(), "" | "flow" | "dir")`，快取指紋含 `hub/meta/sc.flowspecs` 與 `hub/meta/sc.flowrefs`。
 
-### 4. `lore-flow` ↔ `lore-icons` 挑圖示契約（獨立可選步驟）
+### 4. `lore-flow` — 找素材步驟（`Gather Assets`）與 `lore-icons` / `lore-notation` 串接契約
+
+流程順序：`source` → **`gather_assets()`（找素材：多撈候選）** → `propose_text_with()` → `notation::check_graph()` → `resolve_icons()` → `settle()`
 
 ```rust
-// 呼叫順序：propose_text_with() -> notation::check_graph() -> resolve_icons() -> settle()
+// 獨立可選步驟，不動既有 FlowPrompt / Knowledge 凍結型別；
+// 讓流程圖起草前先像「分區塊」一樣集中蒐集所有可用素材（多找候選再給模型／使用者挑）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FlowAssets {
+    /// 1) 圖示候選（lore-icons：Tabler + Health Icons，每組關鍵詞多撈 6–8 個）
+    pub icons: Vec<IconGroup>,
+    /// 2) 變數候選（lore-notation 已登記符號 + 文中出現的代數符號）
+    pub variables: Vec<AssetVar>,
+    /// 3) 方程式候選（lore-notation 已登記方程式 + lore-plot::equation 可繪製公式）
+    pub equations: Vec<AssetEq>,
+    /// 4) 模塊與範例候選（Knowledge.modules + Knowledge.examples，含 sc.flowrefs 如 f44）
+    pub modules: Vec<String>,
+    pub examples: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IconGroup {
+    pub query: String,           // 模型／關鍵詞抽取出的概念詞（如 "doctor", "radiograph", "lock"）
+    pub hits: Vec<IconCandidate>, // lore_icons::search(query, look, 8)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetVar {
+    pub id: String,              // notation @id（如 "x", "h_hat"）
+    pub latex: String,           // LaTeX 寫法（如 "\\hat{h}_c"）
+    pub meaning: String,         // 語意說明
+    pub source: String,          // "notation" | "extracted"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetEq {
+    pub id: String,              // notation 方程式 id（如 "eq:loss"）
+    pub latex: String,           // 完整 LaTeX 方程式
+    pub role: String,            // "loss" | "transform" | "calibration" | "metric" | "other"
+    pub animatable: bool,        // 是否可銜接 lore-plot::equation 動態方程式工具
+}
+```
+
+#### `lore-icons` 挑圖示契約（獨立可選步驟）
+
+```rust
 // 嚴格正交於 lore-notation：不改動 @var、node.var、vars_new。
+pub struct IconCandidate {
+    pub id: String,      // "<set>:<name>", e.g. "healthicons:doctor-outline"
+    pub set: String,     // "healthicons" | "tabler"
+    pub title: String,
+    pub look: String,    // "line" | "filled"
+}
+
 pub struct IconResolveResult {
     pub dsl: String,
     pub resolved: Vec<(String, String)>, // (keyword, "<set>:<name>")
