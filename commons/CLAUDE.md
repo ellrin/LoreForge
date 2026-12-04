@@ -26,8 +26,7 @@ cargo test -p lore-home          # after any change to ui/theme.css or ui/theme.
   `lore-plot` (繪圖, 會動的方程式, `../docs/plot.md`), `lore-granite` (IBM Granite document models, local),
   `lore-icons` (open icon sets for figures, `../docs/icons.md`), `lore-vault` (the document library and its
   auto-filing; the filing task `lore-vault-organize` sends a document's title, current name and a body excerpt
-  to a model: Claude Haiku first in the shared table, the local model first in L-Paper's, Google allowed;
-  this goes against his rule that file names never go to a cloud model: his call, leave it until he says),
+  to a model: Claude Haiku first in the shared table, the local model first in L-Paper's, Google allowed),
   `lore-words` (the word-frequency filter for domain terms).
 - `ui/`: framework-free scripts and Web Components for the apps' pages (no build step).
 

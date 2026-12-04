@@ -49,9 +49,7 @@ LOREECHO_LLM_URL=http://127.0.0.1:8080/v1 cargo run -p le-server   # a local Ope
   request back (L-Reader's `/api/lore/card` makes the card).
 - His files: a turn whose files are all `cloud_ok` (papers, slide decks; L-Shelf decides) keeps the chosen
   engine and the names; with any other file the local model answers when one can, whatever the chip says,
-  and only it gets the names; a cloud model is then only told that some were found. Code to-do, start
-  only when he says: cloud turns still carry these names, while his rule is that file names and paths never
-  go to a cloud model.
+  and only it gets the names; a cloud model is then only told that some were found.
 - L-Chron's today summary in a chat prompt may go to cloud models too (his decision). L-Chron is read through `lore-chron`:
   no L-Chron HTTP, no inbox, no nudge. Reminders are macOS Reminders' business, not L-Echo's.
 - Voices are system voices only, no Qwen3-TTS.
