@@ -7,11 +7,12 @@
 use crate::Shared;
 use crate::api::{ApiError, Body, Res};
 use crate::llm::{self, Ask};
+use crate::routes::files;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use lc_core::{Cloud, Error, Meeting, RoleKind, Seat, Topic, roles, text};
+use lc_core::{Cloud, Content, Error, Meeting, RoleKind, SCENES, Seat, Topic, roles, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -32,10 +33,18 @@ pub async fn topics(State(s): State<Shared>) -> Res<Json<Value>> {
 
 #[derive(Deserialize)]
 pub struct SuggestIn {
-    topic: Topic,
+    /// The paper of L-Paper the meeting edits; none = a meeting without a document.
+    #[serde(default)]
+    topic: Option<Topic>,
     #[serde(default)]
     purpose: String,
+    /// The files the author added: only their titles are told to the model.
+    #[serde(default)]
+    contents: Vec<Content>,
 }
+
+/// The titles of the files told to the model when there is no paper.
+const SUGGEST_TITLES: usize = 20;
 
 /// What the model is asked for: `{experts: [{name, field, why}]}`.
 fn suggest_schema() -> Value {
@@ -60,6 +69,16 @@ fn suggest_schema() -> Value {
 }
 
 const SUGGEST_SYSTEM: &str = "你是論文討論會的召集人。依論文的題目與作者的目的，建議 2 到 4 位領域專家來開會。\n\
+規則：\n\
+- 每位專家的領域彼此不同，不要重複。\n\
+- name：這位專家的簡稱，最多 4 個字（例如「微氣候」）。\n\
+- field：這位專家的領域，一個短語。\n\
+- why：一句話，說明這個目的為什麼需要這個領域。\n\
+- 全部用繁體中文，只回 JSON。";
+
+/// The prompt of a meeting without a paper: the 議題 and the titles of the files the author gave.
+/// Its rules are [`SUGGEST_SYSTEM`]'s (a test keeps them equal).
+const SUGGEST_TALK_SYSTEM: &str = "你是討論會的召集人。依議題與作者給的內容，建議 2 到 4 位領域專家來開會。\n\
 規則：\n\
 - 每位專家的領域彼此不同，不要重複。\n\
 - name：這位專家的簡稱，最多 4 個字（例如「微氣候」）。\n\
@@ -97,17 +116,52 @@ fn unprocessable(msg: impl Into<String>) -> ApiError {
     ApiError { status: StatusCode::UNPROCESSABLE_ENTITY, body: json!({ "error": msg.into() }) }
 }
 
-/// `POST /api/suggest` `{"topic": Topic, "purpose": "…"}` → `{"experts": [{"name": "微氣候",
-/// "field": "都市微氣候", "why": "…", "cloud": {"model": "sonnet", "effort": "high"}}]}`: 2 to 4
-/// experts, names of at most 4 characters. `cloud` is the expert role's own (the menu's starting
-/// value, the default when the role file says nothing), the same for every expert.
-pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestIn>) -> Res<Json<Value>> {
-    if b.topic.doc.trim().is_empty() {
-        return Err(ApiError::bad("請先選一篇論文。"));
+/// The paper the page named. A topic that is not a document (app `lc`: a meeting's own 議題) is
+/// no paper: it is the server that makes the topic of a meeting without one.
+fn paper_of(topic: Option<Topic>) -> Option<Topic> {
+    topic.filter(Topic::is_document)
+}
+
+/// What the model is told about a meeting without a paper: the 議題 and, when the author gave
+/// files, their titles (at most [`SUGGEST_TITLES`], one for each line).
+fn talk_ask(purpose: &str, contents: &[Content]) -> String {
+    let mut out = format!("議題：{purpose}");
+    let titles: Vec<&str> = contents.iter().map(|c| c.title.trim()).filter(|t| !t.is_empty()).take(SUGGEST_TITLES).collect();
+    if !titles.is_empty() {
+        out.push_str("\n作者給的內容：\n");
+        out.push_str(&titles.join("\n"));
     }
-    let title = if b.topic.title.trim().is_empty() { b.topic.doc.trim() } else { b.topic.title.trim() };
-    let purpose = if b.purpose.trim().is_empty() { "（作者沒有寫）" } else { b.purpose.trim() };
-    let ask = Ask::new(SUGGEST_SYSTEM, format!("論文：{title}\n目的：{purpose}")).json(suggest_schema());
+    out
+}
+
+/// `POST /api/suggest` `{"topic": Topic?, "purpose": "…", "contents": [Content]?}` →
+/// `{"experts": [{"name": "微氣候", "field": "都市微氣候", "why": "…", "cloud": {"model":
+/// "sonnet", "effort": "high"}}]}`: 2 to 4 experts, names of at most 4 characters. `cloud` is the
+/// expert role's own (the menu's starting value, the default when the role file says nothing),
+/// the same for every expert.
+///
+/// With a `topic` (a paper of L-Paper) the model reads the paper's title and the purpose, and
+/// `contents` is not used. Without one, the 議題 (`purpose`) is required (400) and the model
+/// reads it and the titles of the files.
+pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestIn>) -> Res<Json<Value>> {
+    let purpose = b.purpose.trim();
+    let ask = match paper_of(b.topic) {
+        Some(topic) => {
+            if topic.doc.trim().is_empty() {
+                return Err(ApiError::bad("請先選一篇論文。"));
+            }
+            let title = if topic.title.trim().is_empty() { topic.doc.trim() } else { topic.title.trim() };
+            let purpose = if purpose.is_empty() { "（作者沒有寫）" } else { purpose };
+            Ask::new(SUGGEST_SYSTEM, format!("論文：{title}\n目的：{purpose}"))
+        }
+        None => {
+            if purpose.is_empty() {
+                return Err(ApiError::bad("請先寫議題。"));
+            }
+            Ask::new(SUGGEST_TALK_SYSTEM, talk_ask(purpose, &b.contents))
+        }
+    }
+    .json(suggest_schema());
     let answer = s.models.json(llm::task::SUGGEST, &ask).await.map_err(|e| ApiError::unavailable(format!("現在沒有可用的模型，請自己挑選專家。（{e}）")))?;
     let mut experts = clean_experts(&answer);
     if experts.len() < *EXPERTS.start() {
@@ -167,9 +221,17 @@ pub struct ExpertIn {
 
 #[derive(Deserialize)]
 pub struct CreateIn {
-    topic: Topic,
+    /// An id of [`SCENES`]; empty = `revise` with a paper, `talk` without.
+    #[serde(default)]
+    scene: String,
+    /// The paper of L-Paper the meeting edits; none = a meeting without a document.
+    #[serde(default)]
+    topic: Option<Topic>,
     #[serde(default)]
     purpose: String,
+    /// The files the author added. Only their paths are used: each is read again by the server.
+    #[serde(default)]
+    contents: Vec<Content>,
     experts: Vec<ExpertIn>,
     /// The cloud model of a seat by seat id (`scribe`, `search`, `user`, `echo`, `expert-1`…).
     #[serde(default)]
@@ -202,18 +264,38 @@ fn choose_clouds(seats: &mut [Seat], experts: &[ExpertIn], clouds: &BTreeMap<Str
     Ok(())
 }
 
-/// `POST /api/meetings` `{"topic": Topic, "purpose": "…", "experts": [{"name", "field", "cloud"?:
-/// {"model", "effort"}}], "clouds"?: {"<seat id>": {"model", "effort"}}}` →
-/// `{"meeting": Meeting, "job": "<id>"}`: the meeting is created in the store with its seats
-/// ([`lc_core::roles::seats`]) and its 會前閱讀 job is started (`s.jobs`, params `{"meeting": id}`).
+/// `POST /api/meetings` `{"scene"?: "talk", "topic"?: Topic, "purpose": "…", "contents"?:
+/// [Content], "experts": [{"name", "field", "cloud"?: {"model", "effort"}}], "clouds"?: {"<seat
+/// id>": {"model", "effort"}}}` → `{"meeting": Meeting, "job": "<id>"}`: the meeting is created in
+/// the store with its seats ([`lc_core::roles::seats`]) and its 會前閱讀 job is started (`s.jobs`,
+/// params `{"meeting": id}`).
+///
+/// `scene` is empty or an id of [`SCENES`] (else 400); empty is `revise` with a `topic` and `talk`
+/// without. With a `topic` (a paper of L-Paper) the meeting edits it. Without one the 議題
+/// (`purpose`) is required (400), the meeting's topic is made from it ([`Topic::talk`]) and the
+/// meeting has no echo seat: there is nothing to rewrite.
+///
+/// `contents` are the files the author added. The server reads each again by its `path`
+/// ([`crate::contents::add`]) and stores what it read, never what the page sent; the same file
+/// twice is one entry, and more than [`files::MAX`] is a 400.
 ///
 /// Every seat's `role.cloud` is what the author chose here: an expert's `cloud`, or the seat's
 /// entry in `clouds`; with neither, the role file's own (Sonnet, high when it says nothing). A
 /// `cloud` that lacks a key has the default for it. A seat id that is not in the meeting, or a
 /// cloud that is not a model name with `low`, `medium` or `high`, is a 400 and nothing is made.
 pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Json<Value>> {
-    if b.topic.doc.trim().is_empty() {
-        return Err(ApiError::bad("請先選一篇論文。"));
+    let scene = b.scene.trim();
+    if !scene.is_empty() && !SCENES.iter().any(|(id, _)| *id == scene) {
+        return Err(ApiError::bad("沒有這個情境。"));
+    }
+    let paper = paper_of(b.topic);
+    match &paper {
+        Some(topic) if topic.doc.trim().is_empty() => return Err(ApiError::bad("請先選一篇論文。")),
+        None if b.purpose.trim().is_empty() => return Err(ApiError::bad("請先寫議題。")),
+        _ => {}
+    }
+    if b.contents.len() > files::MAX {
+        return Err(ApiError::bad(files::TOO_MANY));
     }
     if !EXPERTS.contains(&b.experts.len()) {
         return Err(ApiError::bad(format!("專家要 {} 到 {} 位。", EXPERTS.start(), EXPERTS.end())));
@@ -231,15 +313,27 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Jso
     if let Some(dup) = seats.iter().enumerate().find(|(i, x)| seats[..*i].iter().any(|y| y.id == x.id)).map(|(_, x)| x.id.clone()) {
         return Err(ApiError::conflict(format!("兩個座位的代號重複：{dup}。請改角色資料夾的名稱。")));
     }
+    // nothing can be rewritten in a meeting without a document
+    if paper.is_none() {
+        seats.retain(|x| x.role.kind != RoleKind::Echo);
+    }
     choose_clouds(&mut seats, &b.experts, &b.clouds)?;
 
+    // reading the files is the slow part (a large PDF takes seconds): after everything that can refuse
+    let paths: Vec<String> = b.contents.iter().map(|c| c.path.clone()).collect();
+    let cache = s.cache.clone();
+    let contents = tokio::task::spawn_blocking(move || files::read_paths(&cache, &paths)).await.map_err(|e| ApiError::internal(format!("讀檔出了問題：{e}")))??;
+
     let id = text::new_id("m");
-    let title = if b.topic.title.trim().is_empty() { b.topic.doc.trim() } else { b.topic.title.trim() };
+    let purpose = b.purpose.trim().to_string();
+    let topic = paper.unwrap_or_else(|| Topic::talk(&id, &purpose));
+    let scene = if scene.is_empty() { if topic.is_document() { "revise" } else { "talk" } } else { scene };
+    let title = if topic.title.trim().is_empty() { topic.doc.trim() } else { topic.title.trim() };
     let job = s.jobs.create(json!({ "meeting": id }), true, title).map_err(|e| ApiError::internal(format!("無法建立會前閱讀：{e}")))?;
     // `Jobs::create` runs the job at once, but its first stage reads the meeting, which is not
     // stored yet: hold it until the meeting is there, then run it from the start.
     s.jobs.stop(&job).await;
-    let meeting = Meeting { id, topic: b.topic, purpose: b.purpose.trim().to_string(), seats, created: text::now(), prep: Some(job.id.clone()), scene: String::new(), contents: Vec::new() };
+    let meeting = Meeting { id, topic, purpose, seats, created: text::now(), prep: Some(job.id.clone()), scene: scene.to_string(), contents };
     if let Err(e) = s.cx.store.create(&meeting) {
         if let Err(why) = s.jobs.delete(&job) {
             eprintln!("lc-server: 會前閱讀 {} 沒有刪掉：{why}", job.id);
@@ -535,7 +629,8 @@ mod tests {
         let bad = [
             ("no paper", json!({"topic": {"app": "pc", "doc": "", "title": "x"}, "purpose": "p", "experts": [e("甲"), e("乙")]})),
             ("blank paper", json!({"topic": {"app": "pc", "doc": "  ", "title": "x"}, "purpose": "p", "experts": [e("甲"), e("乙")]})),
-            ("no topic", json!({"purpose": "p", "experts": [e("甲"), e("乙")]})),
+            // (a body without a paper and with a 議題 is a meeting without a document: see below)
+            ("no paper and no 議題", json!({"experts": [e("甲"), e("乙")]})),
             ("no experts", with(vec![])),
             ("one expert", with(vec![e("甲")])),
             ("five experts", with(vec![e("一"), e("二"), e("三"), e("四"), e("五")])),
@@ -834,5 +929,238 @@ mod tests {
         assert_eq!(out.len(), 4);
         assert_eq!(out[0]["name"], "一二三四");
         assert!(clean_experts(&json!({})).is_empty() && clean_experts(&json!({"experts": [1, null, "x"]})).is_empty());
+    }
+
+    // ── a meeting without a paper ──
+
+    /// A file with this text in the kit's temp folder; where it is.
+    fn file(kit: &Kit, name: &str, text: &str) -> String {
+        let p = kit.dir.path().join("files").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    /// A content as the page sends it: whatever it likes, only the path counts.
+    fn sent(path: &str) -> Value {
+        json!({"id": "cffffffffff", "path": path, "title": "from the page.pdf", "kind": "pdf", "pages": 99, "chars": 123456})
+    }
+
+    /// `n` files that are not on this machine, as a page would list them.
+    fn listed(n: usize) -> Vec<Value> {
+        (1..=n).map(|i| json!({"id": format!("c{i:010x}"), "path": format!("/files/study-{i:02}.pdf"), "title": format!("study-{i:02}.pdf"), "kind": "pdf"})).collect()
+    }
+
+    fn two_experts() -> Value {
+        json!([{"name": "樹冠", "field": "樹冠量測"}, {"name": "熱環境", "field": "都市熱環境"}])
+    }
+
+    const IDEA: &str = "行道樹的降溫效果怎麼量才公平";
+
+    #[tokio::test]
+    async fn experts_are_suggested_from_the_topic_and_the_files_when_there_is_no_paper() {
+        let kit = kit_suggesting(&[&reply(&[("樹冠", "樹冠量測"), ("熱環境", "都市熱環境")])]);
+        let body = json!({"purpose": format!("  {IDEA}\n第二行  "), "contents": listed(25)});
+        let (status, answer) = call(&kit.app(), "POST", "/api/suggest", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let experts = answer["experts"].as_array().unwrap();
+        assert_eq!(experts.len(), 2);
+        assert_eq!(experts[0], json!({"name": "樹冠", "field": "樹冠量測", "why": "因為需要", "cloud": {"model": "sonnet", "effort": "high"}}));
+
+        // what the model was asked: the 議題 as written, then the titles of the first twenty files
+        let sent = kit.shared.models.sent();
+        assert_eq!(sent.len(), 1);
+        let (task, ask) = &sent[0];
+        assert_eq!(task, llm::task::SUGGEST);
+        assert!(ask.schema.as_ref().unwrap()["properties"]["experts"].is_object());
+        assert!(ask.system.contains("討論會的召集人") && ask.system.contains("2 到 4") && ask.system.contains("4 個字") && !ask.system.contains("論文"), "{}", ask.system);
+        let titles: Vec<String> = (1..=20).map(|i| format!("study-{i:02}.pdf")).collect();
+        assert_eq!(ask.user, format!("議題：{IDEA}\n第二行\n作者給的內容：\n{}", titles.join("\n")));
+        assert!(!ask.user.contains("/files/") && !ask.user.contains("study-21"), "only titles, and at most twenty: {}", ask.user);
+
+        // no files: the 議題 alone
+        let kit = kit_suggesting(&[&reply(&[("樹冠", "樹冠量測"), ("熱環境", "都市熱環境")])]);
+        let (status, _) = call(&kit.app(), "POST", "/api/suggest", Some(json!({"topic": null, "purpose": IDEA}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(kit.shared.models.sent()[0].1.user, format!("議題：{IDEA}"));
+    }
+
+    #[tokio::test]
+    async fn a_paper_keeps_its_prompt_even_when_files_are_sent() {
+        let kit = kit_suggesting(&[&reply(&[("微氣候", "都市微氣候"), ("植物", "植物生理")])]);
+        let body = json!({"topic": topic(), "purpose": "投稿前把論點再檢查一次", "contents": listed(3)});
+        assert_eq!(call(&kit.app(), "POST", "/api/suggest", Some(body)).await.0, StatusCode::OK);
+        let sent = kit.shared.models.sent();
+        assert_eq!(sent[0].1.system, SUGGEST_SYSTEM);
+        assert_eq!(sent[0].1.user, "論文：行道樹對街道氣溫的影響\n目的：投稿前把論點再檢查一次");
+        // the two prompts have the same rules
+        let rules = |p: &str| p.split_once("開會。\n").unwrap().1.to_string();
+        assert_eq!(rules(SUGGEST_SYSTEM), rules(SUGGEST_TALK_SYSTEM));
+    }
+
+    #[tokio::test]
+    async fn no_paper_and_no_topic_is_refused() {
+        let kit = kit_suggesting(&[&reply(&[("甲", "一"), ("乙", "二")])]);
+        let lc_topic = json!({"app": "lc", "doc": "m1", "title": ""});
+        for body in [
+            json!({}),
+            json!({"purpose": "  "}),
+            json!({"topic": null, "purpose": "\n"}),
+            json!({"purpose": "", "contents": listed(3)}),
+            json!({"topic": lc_topic, "purpose": ""}),
+        ] {
+            let (status, answer) = call(&kit.app(), "POST", "/api/suggest", Some(body.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert_eq!(answer["error"], "請先寫議題。", "{body}");
+        }
+        assert!(kit.shared.models.sent().is_empty(), "no model call without a topic");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_meeting_without_a_paper_has_its_topic_its_files_and_no_echo() {
+        let kit = Kit::with(Fakes::new(), Models::scripted(&[]));
+        write_roles(&kit);
+        let (a, b) = (file(&kit, "shade.txt", "樹蔭讓人行道涼快。"), file(&kit, "roots.md", "根部的土壤空間決定樹冠長多大。"));
+        let purpose = format!("  {IDEA}\n想找出別人還沒做過的題目 ");
+        let body = json!({"scene": "idea", "purpose": purpose, "contents": [sent(&a), sent(&b)], "experts": two_experts()});
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let (m, job) = (&reply["meeting"], reply["job"].as_str().unwrap());
+        let id = m["id"].as_str().unwrap();
+        assert!(text::valid_id(id) && id.starts_with('m'), "{id}");
+        assert_eq!(m["topic"], json!({"app": "lc", "doc": id, "title": IDEA}), "the meeting's own id is the topic's document");
+        assert_eq!(m["purpose"], purpose.trim());
+        assert_eq!(m["scene"], "idea");
+        let seats: Vec<&str> = m["seats"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert_eq!(seats, ["scribe", "search", "expert-1", "expert-2", "user"], "no echo: nothing can be rewritten");
+        assert!(m["seats"].as_array().unwrap().iter().all(|x| x["role"]["kind"] != "echo"));
+
+        // the files are what the server read, in the order they were sent
+        let want: Vec<Content> = [&a, &b].iter().map(|p| crate::contents::add(&kit.shared.cache, std::path::Path::new(p))).collect();
+        assert_eq!(m["contents"], serde_json::to_value(&want).unwrap());
+        assert_eq!((want[0].title.as_str(), want[1].title.as_str()), ("shade.txt", "roots.md"));
+
+        // stored as it was answered, and it is a meeting without a document
+        let stored = kit.fakes.store.meeting(id).unwrap();
+        assert_eq!(serde_json::to_value(&stored).unwrap(), *m);
+        assert!(!stored.has_document());
+        assert_eq!((stored.scene_id(), stored.scene_name()), ("idea", "研究發想"));
+        // its reading is the topic's title
+        let meta = kit.shared.jobs.get(job).expect("the job exists").meta();
+        assert_eq!((meta.params, meta.title.as_str()), (json!({"meeting": id}), IDEA));
+
+        // no scene: a talk; no files: none stored
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(json!({"purpose": IDEA, "experts": two_experts()}))).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["meeting"]["scene"], "talk");
+        assert!(reply["meeting"].get("contents").is_none(), "{reply}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_meeting_without_a_paper_needs_a_topic() {
+        let kit = Kit::with(Fakes::new(), Models::scripted(&[]));
+        write_roles(&kit);
+        let a = file(&kit, "shade.txt", "樹蔭讓人行道涼快。");
+        let lc_topic = json!({"app": "lc", "doc": "m1", "title": "x"});
+        for (what, body) in [
+            ("nothing", json!({"experts": two_experts()})),
+            ("a blank 議題", json!({"purpose": "  \n ", "experts": two_experts()})),
+            ("files but no 議題", json!({"purpose": "", "contents": [sent(&a)], "experts": two_experts()})),
+            ("a topic that is not a paper", json!({"topic": lc_topic, "purpose": " ", "experts": two_experts()})),
+            ("a null topic", json!({"topic": null, "experts": two_experts()})),
+        ] {
+            let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {reply}");
+            assert_eq!(reply["error"], "請先寫議題。", "{what}");
+        }
+        // there is no echo seat to choose a model for
+        let body = json!({"purpose": IDEA, "experts": two_experts(), "clouds": {"echo": {"model": "opus", "effort": "low"}}});
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("「echo」"), "{reply}");
+        nothing_was_made(&kit);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_paper_meeting_keeps_its_files_and_its_scene() {
+        let kit = Kit::with(Fakes::new(), Models::scripted(&[]));
+        write_roles(&kit);
+        let a = file(&kit, "shade.txt", "樹蔭讓人行道涼快。");
+        let body = json!({"scene": "plan", "topic": topic(), "purpose": "p", "contents": [sent(&a)], "experts": two_experts()});
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let m = &reply["meeting"];
+        assert_eq!((m["topic"].clone(), m["scene"].as_str()), (topic(), Some("plan")));
+        assert_eq!(m["contents"].as_array().unwrap().len(), 1);
+        assert_eq!(m["contents"][0]["title"], "shade.txt");
+        assert_eq!(m["seats"].as_array().unwrap().last().unwrap()["id"], "echo", "a paper keeps echo");
+        let stored = kit.fakes.store.meeting(m["id"].as_str().unwrap()).unwrap();
+        assert!(stored.has_document());
+        assert_eq!((stored.contents.len(), stored.scene_name()), (1, "寫計劃書"));
+        let meta = kit.shared.jobs.get(reply["job"].as_str().unwrap()).unwrap().meta();
+        assert_eq!(meta.title, "行道樹對街道氣溫的影響", "the paper's title, as before");
+
+        // no scene: revise, and no files: none stored (the old body of this route)
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(create_body())).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["meeting"]["scene"], "revise");
+        assert!(reply["meeting"].get("contents").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unknown_scene_is_refused() {
+        let kit = Kit::with(Fakes::new(), Models::scripted(&[]));
+        write_roles(&kit);
+        for scene in ["party", "TALK", "改論文", "talk idea"] {
+            let body = json!({"scene": scene, "topic": topic(), "purpose": "p", "experts": two_experts()});
+            let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{scene}: {reply}");
+            assert_eq!(reply["error"], "沒有這個情境。");
+        }
+        nothing_was_made(&kit);
+        // every situation of the entrance is one; a blank one is none
+        for &(scene, _) in SCENES.iter().chain([("", ""), (" ", "")].iter()) {
+            let body = json!({"scene": scene, "purpose": IDEA, "experts": two_experts()});
+            let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{scene}: {reply}");
+            assert_eq!(reply["meeting"]["scene"], if scene.trim().is_empty() { "talk" } else { scene }, "{scene}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_files_stored_are_what_the_server_read_not_what_the_page_sent() {
+        let kit = Kit::with(Fakes::new(), Models::scripted(&[]));
+        write_roles(&kit);
+        let text = "根部的土壤空間決定樹冠長多大。";
+        let (a, copy) = (file(&kit, "roots.md", text), file(&kit, "again/roots copy.md", text));
+        let gone = kit.dir.path().join("files/gone.pdf").to_string_lossy().into_owned();
+        let photo = file(&kit, "street.png", "not a picture");
+        let body = json!({"purpose": IDEA, "experts": two_experts(), "contents": [sent(&a), sent(&copy), sent(&gone), sent(&photo)]});
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let stored = kit.fakes.store.meeting(reply["meeting"]["id"].as_str().unwrap()).unwrap();
+        let titles: Vec<&str> = stored.contents.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["roots.md", "gone.pdf", "street.png"], "the same bytes once, the first path");
+        let first = &stored.contents[0];
+        assert_ne!(first.id, "cffffffffff");
+        assert_eq!((first.kind.as_str(), first.pages, first.chars, first.note.as_str()), ("text", 0, text.chars().count(), ""));
+        assert_eq!(first.path, a);
+        // what could not be read is listed with why, not dropped and not as the page said
+        assert_eq!((stored.contents[1].kind.as_str(), stored.contents[1].chars, stored.contents[1].note.as_str()), ("pdf", 0, "檔案不在這個位置了"));
+        assert_eq!((stored.contents[2].kind.as_str(), stored.contents[2].note.as_str()), ("", "這種檔案讀不了"));
+        assert!(stored.contents.iter().all(|c| c.pages == 0 && c.id != "cffffffffff"));
+
+        // more than the most: refused before anything is read or made
+        let before = (kit.fakes.store.meetings().unwrap().len(), kit.shared.jobs.list().len());
+        let body = json!({"purpose": IDEA, "experts": two_experts(), "contents": listed(files::MAX + 1)});
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(reply["error"], "一場會議最多 40 份檔案。");
+        assert_eq!((kit.fakes.store.meetings().unwrap().len(), kit.shared.jobs.list().len()), before);
+        // exactly the most is fine
+        let body = json!({"purpose": IDEA, "experts": two_experts(), "contents": listed(files::MAX)});
+        let (status, reply) = call(&kit.app(), "POST", "/api/meetings", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["meeting"]["contents"].as_array().unwrap().len(), files::MAX);
     }
 }
