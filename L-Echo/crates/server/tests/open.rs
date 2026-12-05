@@ -46,8 +46,9 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn papers() -> Vec<Doc> {
-    let d = |title: &str, name: &str| Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2F{name}") };
-    vec![d("Sparse Attention for Long Documents", "sparse-attn"), d("Graph Pooling Revisited", "graph-pool"), d("Graph Contrastive Pretraining", "graph-cl")]
+    let d = |title: &str, name: &str| Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2F{name}"), cloud_ok: true };
+    let word = Doc { title: "budget memo".into(), name: "budget memo".into(), url: "lore-pc://open?path=%2Ftmp%2Fnotes%2Fbudget+memo.docx".into(), cloud_ok: false };
+    vec![word, d("Sparse Attention for Long Documents", "sparse-attn"), d("Graph Pooling Revisited", "graph-pool"), d("Graph Contrastive Pretraining", "graph-cl")]
 }
 
 impl T {
@@ -75,8 +76,8 @@ impl T {
                 asked.lock().unwrap().push((app.to_string(), start));
                 let docs = match app {
                     "pc" => papers(),
-                    "sc" => vec![Doc { title: "group meeting".into(), name: "group meeting".into(), url: "lore-sc://deck/group%20meeting".into() }],
-                    "lr" => vec![Doc { title: "Sparse Attention for Long Documents".into(), name: "sa".into(), url: "lore-lr://paper/ab12".into() }],
+                    "sc" => vec![Doc { title: "group meeting".into(), name: "group meeting".into(), url: "lore-sc://deck/group%20meeting".into(), cloud_ok: true }],
+                    "lr" => vec![Doc { title: "Sparse Attention for Long Documents".into(), name: "sa".into(), url: "lore-lr://paper/ab12".into(), cloud_ok: true }],
                     _ => vec![],
                 };
                 Box::pin(async move { docs })
@@ -284,6 +285,49 @@ async fn open_chron_answers_progress_first_and_goes_to_the_project() {
     assert!(seen[0].system.contains("今天已記 0 筆"), "today's numbers although the sentence has none of their words: {}", seen[0].system);
     assert!(seen[0].system.contains("先照上面的狀況回答他，再"));
     assert_eq!(of(&ev, "done").unwrap()["text"], "今天還沒記喔。要打開 L-Chron 的《日語》嗎？");
+}
+
+#[tokio::test]
+async fn open_chron_adding_only_asks_and_today_alone_is_not_progress() {
+    let (t, mock) = T::mock(&["要打開 L-Chron 嗎？", "要打開 L-Paper 嗎？", "今天沒有快到期的。"]);
+    // 「新增」: no progress first, although L-Chron is the app
+    let ev = t.say("幫我新增一個跑步時程", json!({})).await;
+    assert_eq!(of(&ev, "open").unwrap()["app"], "ch");
+    // 「今天」 with another app: today's numbers may be in the prompt, the offer does not answer from them
+    let ev = t.say("今天想改一下論文", json!({})).await;
+    assert_eq!(of(&ev, "open").unwrap()["app"], "pc");
+    let seen = mock.seen.lock().unwrap();
+    assert!(!seen[0].system.contains("先照上面的狀況回答他") && !seen[0].system.contains("今天已記"), "{}", seen[0].system);
+    assert!(!seen[1].system.contains("先照上面的狀況回答他"), "{}", seen[1].system);
+    drop(seen);
+    // a progress turn whose reply lost the name keeps its answer and gets the question added
+    let ev = t.say("確認一下時程", json!({})).await;
+    assert_eq!(of(&ev, "done").unwrap()["text"], "今天沒有快到期的。\n要開 L-Chron 嗎？");
+}
+
+#[tokio::test]
+async fn open_turns_about_a_selection_or_a_quiz_are_left_alone() {
+    let (t, mock) = T::mock(&["改寫好了。", "答對了。", "要開 L-Paper 嗎？"]);
+    let ev = t.say("幫我改寫這段論文", json!({ "selection": { "text": "We propose a method.", "scope": "段落", "context": "" } })).await;
+    assert!(of(&ev, "open").is_none());
+    assert_eq!(of(&ev, "done").unwrap()["text"], "改寫好了。");
+    assert!(mock.seen.lock().unwrap()[0].messages.last().unwrap().text().contains("We propose a method."));
+    let ev = t.say("是用來改論文的工具", json!({ "kb": { "quiz": "card-1", "cited": [] } })).await;
+    assert!(of(&ev, "open").is_none(), "the answer to a quiz is not a request");
+    // the app's name still counts
+    let ev = t.say("幫我開 L-Paper", json!({ "selection": { "text": "We propose a method.", "scope": "", "context": "" } })).await;
+    assert_eq!(of(&ev, "open").unwrap()["app"], "pc");
+}
+
+#[tokio::test]
+async fn open_a_word_files_name_goes_to_no_model() {
+    let (t, mock) = T::mock(&["不該被問到"]);
+    let ev = t.say("幫我打開 budget memo 那個檔案", json!({})).await;
+    let o = of(&ev, "open").unwrap();
+    assert_eq!((o["name"].as_str(), o["title"].as_str()), (Some("L-Paper"), Some("budget memo")));
+    assert_eq!(of(&ev, "done").unwrap()["text"], "要開 L-Paper 的《budget memo》嗎？");
+    assert!(mock.seen.lock().unwrap().is_empty(), "no model saw the name");
+    assert!(o.get("private").is_none() && o.get("progress").is_none());
 }
 
 #[tokio::test]

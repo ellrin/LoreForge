@@ -334,6 +334,8 @@ pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbct
                         let is_draft = draft || marked.is_some();
                         let text = marked.unwrap_or_else(|| r.text.clone());
                         let text = match &open {
+                            // (a progress turn keeps its answer: the question is added)
+                            Some(o) if !o.said_in(&text) && o.progress && !text.trim().is_empty() => format!("{}\n{}", text.trim_end(), o.ask),
                             Some(o) if !o.said_in(&text) => o.ask.clone(),
                             _ => text,
                         };

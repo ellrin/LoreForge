@@ -9,15 +9,20 @@
 //!
 //! | where | what |
 //! |---|---|
-//! | `POST /api/chat` SSE `open` | an [`Offer`]: `{ app, name, url?, title?, choices: [{ title, url }], ask }` for the page's button(s) |
+//! | `POST /api/chat` SSE `open` | an [`Offer`]: `{ app, name, url?, title?, choices: [{ title, url }], more?, ask }` for the page's button(s) |
 //! | `POST /api/chat { open: { app, url? } }` | the offer still on the page; with 「好」 as the new message the app is opened: SSE `opened { app, name }`, `done` |
 //! | `POST /api/open { app, url? }` | the button → `{ ok, name }`; 400 an app or link that is not offered here; 500 `{ error }` it did not open |
 //!
 //! Words: `crates/server/open.toml` (neutral, compiled in) plus the author's own in
 //! `private/LoreEcho/open.toml`. His documents are read on this machine: L-Paper's papers, L-Slide's
 //! decks and L-Reader's papers from the app's own server (started behind the other windows when it
-//! is closed), L-Chron's projects through `lore-chron`. A title found goes into the turn's prompt (papers may go to a cloud model, the
-//! author's rule for his files; project names too, as with today's numbers).
+//! is closed), L-Chron's projects through `lore-chron`. A title found goes into the turn's prompt (papers and decks may go to a cloud
+//! model, the author's rule for his files; project names too, as with today's numbers); a Word or
+//! text file's name does not: that offer is the fixed question, no model ([`Offer::private`]).
+//!
+//! 「幫我打開 xxx 檔案」 names no app: the three lists are searched and the app that has it is offered
+//! ([`file_ask`], [`FILE_FIT`]). A turn that carries a selection or a quiz answer, or belongs to a
+//! function of the app in front, offers only when it names the app.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -68,12 +73,15 @@ pub struct Table {
     /// Title words that say nothing about which document it is.
     #[serde(default)]
     pub ignore: Vec<String>,
-    /// 「打開」: with one of these and no app, the documents' names decide ([`FileAsk`]).
+    /// 「打開」: with one of these and no app, the documents' names decide ([`file_ask`]).
     #[serde(default)]
     pub open: Vec<String>,
     /// 「檔案」: he means a file, so a closed app may be started to look.
     #[serde(default)]
     pub files: Vec<String>,
+    /// 「確認」: an L-Chron offer with one of these answers today's progress first.
+    #[serde(default)]
+    pub check: Vec<String>,
     #[serde(default)]
     pub app: BTreeMap<String, Words>,
 }
@@ -98,6 +106,7 @@ impl Table {
         tidy(&mut t.ignore);
         tidy(&mut t.open);
         tidy(&mut t.files);
+        tidy(&mut t.check);
         for w in t.app.values_mut() {
             tidy(&mut w.names);
             tidy(&mut w.verbs);
@@ -117,8 +126,10 @@ impl Table {
         self.ignore.extend(more.ignore);
         self.open.extend(more.open);
         self.files.extend(more.files);
+        self.check.extend(more.check);
         tidy(&mut self.open);
         tidy(&mut self.files);
+        tidy(&mut self.check);
         for (id, w) in more.app {
             let mine = self.app.entry(id).or_default();
             mine.names.extend(w.names);
@@ -149,7 +160,7 @@ impl Table {
 
     /// Every word of the table (none of them says which document a sentence means).
     fn all(&self) -> Vec<&str> {
-        self.app.values().flat_map(|w| w.names.iter().chain(&w.verbs).chain(&w.things)).chain(&self.open).chain(&self.files).map(String::as_str).collect()
+        self.app.values().flat_map(|w| w.names.iter().chain(&w.verbs).chain(&w.things)).chain(&self.open).chain(&self.files).chain(&self.check).map(String::as_str).collect()
     }
 }
 
@@ -241,6 +252,15 @@ pub fn file_ask(t: &Table, text: &str) -> Option<bool> {
     t.open.iter().any(|v| has(&s, v)).then(|| t.files.iter().any(|f| has(&s, f)))
 }
 
+/// Is he checking on something (「確認 xx 時程」), not adding to it?
+pub fn checks(t: &Table, text: &str) -> bool {
+    let s = clean(t, text);
+    t.check.iter().any(|c| has(&s, c))
+}
+
+/// A name said without its app must fit this well: the whole name or title, or two title words.
+pub const FILE_FIT: usize = 2;
+
 /// 「好」 → `Some(true)`, 「不用」 → `Some(false)`, anything else `None` (a new sentence).
 pub fn answer(text: &str) -> Option<bool> {
     let t = text.trim().trim_end_matches(['。', '.', '!', '！', '～', '~', ' ', '　']).to_lowercase();
@@ -266,6 +286,9 @@ pub struct Doc {
     pub name: String,
     /// The app's own link to it (`lore-pc://open?path=…`, `lore-ch://project/<id>`).
     pub url: String,
+    /// Its title may go to a cloud model: papers, decks and L-Chron's projects (the author's rules);
+    /// not a Word or text file.
+    pub cloud_ok: bool,
 }
 
 fn cjk(c: char) -> bool {
@@ -282,11 +305,21 @@ fn sayable(s: &str) -> bool {
 /// (Latin words of four letters or more that are not in `ignore` or in the table; three CJK
 /// characters in a row). The best only, at most [`MAX_CHOICES`]; none when the sentence names none.
 pub fn pick(t: &Table, text: &str, docs: &[Doc]) -> Vec<Doc> {
-    rank(t, text, docs).1
+    rank(t, text, docs).docs
 }
 
-/// [`pick`] with how well the best fit (0 = none).
-pub fn rank(t: &Table, text: &str, docs: &[Doc]) -> (usize, Vec<Doc>) {
+/// What [`rank`] found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    /// How well the best fit (0 = none; 1000 = a whole name or title).
+    pub score: usize,
+    pub docs: Vec<Doc>,
+    /// As good as those, but past [`MAX_CHOICES`].
+    pub more: usize,
+}
+
+/// [`pick`] with how well the best fit and how many more fit as well.
+pub fn rank(t: &Table, text: &str, docs: &[Doc]) -> Found {
     let s = clean(t, text);
     let table = t.all();
     let common = |w: &str| t.ignore.iter().any(|x| x == w) || table.contains(&w);
@@ -311,8 +344,9 @@ pub fn rank(t: &Table, text: &str, docs: &[Doc]) -> (usize, Vec<Doc>) {
         n + seen.len()
     };
     let scored: Vec<(usize, &Doc)> = docs.iter().map(|d| (score(d), d)).filter(|(n, _)| *n > 0).collect();
-    let Some(top) = scored.iter().map(|(n, _)| *n).max() else { return (0, vec![]) };
-    (top, scored.into_iter().filter(|(n, _)| *n == top).map(|(_, d)| d.clone()).take(MAX_CHOICES).collect())
+    let Some(top) = scored.iter().map(|(n, _)| *n).max() else { return Found::default() };
+    let best: Vec<Doc> = scored.into_iter().filter(|(n, _)| *n == top).map(|(_, d)| d.clone()).collect();
+    Found { score: top, more: best.len().saturating_sub(MAX_CHOICES), docs: best.into_iter().take(MAX_CHOICES).collect() }
 }
 
 // ── the offer ──────────────────────────────────────────────────────────────
@@ -336,14 +370,29 @@ pub struct Offer {
     pub title: Option<String>,
     /// Several found: he picks one.
     pub choices: Vec<Choice>,
+    /// As many more fit as well and are not listed (he says it more exactly).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
     /// The question in fixed words (no model, or a reply that lost the name).
     pub ask: String,
+    /// A title here may not go to a cloud model (a Word or text file): the fixed question, no model.
+    #[serde(skip)]
+    pub private: bool,
+    /// The turn answers today's L-Chron progress first, then asks (「確認 xx 時程」).
+    #[serde(skip)]
+    pub progress: bool,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// The offer for `app` with the documents the sentence named.
-pub fn offer(app: &str, found: Vec<Doc>) -> Offer {
+pub fn offer(app: &str, found: Found) -> Offer {
     let name = lore_home::ports::app_name(app).to_string();
-    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, choices: vec![] };
+    let private = found.docs.iter().any(|d| !d.cloud_ok);
+    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, choices: vec![], more: found.more, private, progress: false };
+    let found = found.docs;
     match found.len() {
         0 => {}
         1 => {
@@ -502,7 +551,7 @@ pub fn decks_from(info: &Value) -> Vec<Doc> {
         .filter_map(|n| {
             let mut u = reqwest::Url::parse("lore-sc://deck/x").ok()?;
             u.path_segments_mut().ok()?.clear().push(n);
-            Some(Doc { title: n.to_string(), name: n.to_string(), url: u.to_string() })
+            Some(Doc { title: n.to_string(), name: n.to_string(), url: u.to_string(), cloud_ok: true })
         })
         .collect()
 }
@@ -516,7 +565,7 @@ pub fn read_from(list: &Value) -> Vec<Doc> {
             let sha = p["sha256"].as_str().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()))?;
             let name = p["original_name"].as_str().unwrap_or_default().trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
             let title = p["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| name.clone());
-            (!title.is_empty()).then(|| Doc { title, name, url: format!("lore-lr://paper/{sha}") })
+            (!title.is_empty()).then(|| Doc { title, name, url: format!("lore-lr://paper/{sha}"), cloud_ok: true })
         })
         .collect()
 }
@@ -535,7 +584,9 @@ pub fn papers_from(root: Option<&str>, cards: &Value) -> Vec<Doc> {
         let Ok(url) = reqwest::Url::parse_with_params("lore-pc://open", [("path", path.as_str())]) else { continue };
         let base = Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let title = c["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| if c["kind"].is_string() && !base.is_empty() { base.clone() } else { name.clone() });
-        out.push(Doc { title, name: if c["path"].is_string() && !base.is_empty() { base } else { name }, url: url.to_string() });
+        // a Word or text file is not a paper: its name stays on this machine
+        let cloud_ok = !matches!(c["kind"].as_str(), Some("docx" | "txt"));
+        out.push(Doc { title, name: if c["path"].is_string() && !base.is_empty() { base } else { name }, url: url.to_string(), cloud_ok });
     }
     out
 }
@@ -554,28 +605,31 @@ pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
     // 「幫我打開 xxx 檔案」: no app said (or only 檔案, L-Shelf's word): the app that has a document of that name
     if !named_only && hit.as_ref().is_none_or(|h| !h.named && h.app == "ls") && let Some(start) = file_ask(&table, text) {
         let lists = futures_util::future::join_all(FILE_APPS.iter().map(|app| s.opening.docs(app, start))).await;
-        let mut best: Option<(usize, &str, Vec<Doc>)> = None;
+        let mut best: Option<(&str, Found)> = None;
         for (app, docs) in FILE_APPS.iter().zip(&lists) {
-            let (score, found) = rank(&table, text, docs);
-            if score > best.as_ref().map_or(0, |b| b.0) {
-                best = Some((score, app, found));
+            let found = rank(&table, text, docs);
+            if found.score >= FILE_FIT && found.score > best.as_ref().map_or(0, |b| b.1.score) {
+                best = Some((app, found));
             }
         }
-        if let Some((_, app, found)) = best {
+        if let Some((app, found)) = best {
             return Some(offer(app, found));
         }
     }
     let hit = hit?;
     let docs = match hit.app.as_str() {
         "pc" | "sc" | "lr" => s.opening.docs(&hit.app, true).await,
-        "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc { url: format!("lore-ch://project/{id}"), title: name.clone(), name }).collect(),
+        "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc { url: format!("lore-ch://project/{id}"), title: name.clone(), name, cloud_ok: true }).collect(),
         _ => vec![],
     };
-    let found = pick(&table, text, &docs);
-    if found.is_empty() && s.focus.current().is_some_and(|r| r.app == hit.app) {
+    let found = rank(&table, text, &docs);
+    if found.docs.is_empty() && s.focus.current().is_some_and(|r| r.app == hit.app) {
         return None;
     }
-    Some(offer(&hit.app, found))
+    let mut o = offer(&hit.app, found);
+    // 「確認 xx 時程」 answers today's progress first; 「新增 xx 時程」 only asks
+    o.progress = hit.app == "ch" && (checks(&table, text) || crate::chronctx::wants_today(text));
+    Some(o)
 }
 
 /// Open `app` (on `url`): the application's name, or why it did not open.
@@ -677,9 +731,36 @@ mod tests {
         assert_eq!(file_ask(&t, "幫我打開 budget-plan"), Some(false));
         assert_eq!(file_ask(&t, "今天很開心"), None);
         assert_eq!(file_ask(&t, "這個檔案是什麼"), None);
+        assert_eq!(file_ask(&t, "這個存檔打不開"), Some(false), "「檔」 alone starts nothing");
         // the kinds are things of their apps
         assert_eq!(app("幫我打開那個 pptx").as_deref(), Some("sc"));
         assert_eq!(app("open the latex").as_deref(), Some("pc"));
+    }
+
+    #[test]
+    fn checking_is_not_adding() {
+        let t = Table::builtin();
+        assert!(checks(&t, "我要確認一下日語的時程") && checks(&t, "check my schedule"));
+        assert!(!checks(&t, "幫我新增一個跑步時程") && !checks(&t, "我想改一下論文"));
+    }
+
+    /// A library of a hundred papers whose titles share common words, and ordinary sentences with
+    /// 「開」 or "open" in them: a name said without its app needs more than one common word.
+    #[test]
+    fn ordinary_sentences_with_open_in_them_fit_no_document() {
+        let t = Table::builtin();
+        let (a, b, c) = (["graph", "model", "neural", "learning", "attention", "deep", "data", "network", "image", "language"], ["pooling", "pruning", "training", "search", "transfer", "alignment", "sampling", "retrieval", "tuning", "compression"], ["efficient", "robust", "scalable", "adaptive", "sparse", "unified", "online", "modular", "causal", "hybrid"]);
+        let docs: Vec<Doc> = (0..100).map(|i| doc(&format!("{} {} {} at scale", c[i % 10], a[i / 10], b[(i * 3) % 10]), &format!("p{i:03}"))).collect();
+        let ordinary = [
+            "open the window please", "can you open up about the graph model", "幫我開燈", "這個存檔打不開", "我打開了新的 model 來試", "open source 的 attention 實作有哪些", "打開心房聊聊 learning", "開一下冷氣", "the open problem in deep learning", "我開了一個新的 data 專案",
+            "how to open a network socket", "開車去學校要多久", "open question: what is a neural network", "幫我開個頭，講 language model", "打開話題吧", "開個玩笑", "image 打不開怎麼辦", "open the door to the lab", "我想開一個讀書會", "開了冷氣還是很熱",
+        ];
+        let fits = |s: &str| rank(&t, s, &docs).score >= FILE_FIT;
+        let wrong: Vec<&str> = ordinary.iter().copied().filter(|s| file_ask(&t, s).is_some() && fits(s)).collect();
+        assert_eq!(wrong, Vec::<&str>::new());
+        // said on purpose: the name, the whole title, or two of its words
+        assert!(fits("幫我打開 p042") && fits("open sparse graph pruning at scale") && fits("幫我打開 causal attention 那個"));
+        assert!(!fits("幫我打開 attention 那個"), "one common word is not enough");
     }
 
     #[test]
@@ -696,7 +777,7 @@ mod tests {
     }
 
     fn doc(title: &str, name: &str) -> Doc {
-        Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2F{name}") }
+        Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2F{name}"), cloud_ok: true }
     }
 
     #[test]
@@ -717,7 +798,9 @@ mod tests {
     fn pick_keeps_every_best_match_up_to_the_limit() {
         let t = Table::builtin();
         let docs: Vec<Doc> = (0..8).map(|i| doc(&format!("Transformer Variant {i}"), &format!("tv{i}"))).collect();
-        assert_eq!(pick(&t, "改 transformer 論文", &docs).len(), MAX_CHOICES);
+        let r = rank(&t, "改 transformer 論文", &docs);
+        assert_eq!((r.docs.len(), r.more, r.score), (MAX_CHOICES, 3, 1));
+        assert_eq!(serde_json::to_value(offer("pc", r)).unwrap()["more"], 3);
         // two words beat one
         let docs = [doc("Transformer Pruning", "a"), doc("Transformer Distillation", "b")];
         assert_eq!(pick(&t, "改 transformer pruning 論文", &docs).into_iter().map(|d| d.name).collect::<Vec<_>>(), ["a"]);
@@ -725,16 +808,17 @@ mod tests {
 
     #[test]
     fn offers_say_the_name_and_the_title_exactly() {
-        let none = offer("pc", vec![]);
+        let found = |docs: Vec<Doc>| Found { score: 1, docs, more: 0 };
+        let none = offer("pc", Found::default());
         assert_eq!((none.name.as_str(), none.ask.as_str(), none.url.as_deref()), ("L-Paper", "要開 L-Paper 嗎？", None));
         assert!(none.note(false).contains("原樣寫成「L-Paper」") && none.note(false).contains("沒對到"));
-        let one = offer("pc", vec![doc("Graph Pooling", "gp")]);
+        let one = offer("pc", found(vec![doc("Graph Pooling", "gp")]));
         assert_eq!(one.ask, "要開 L-Paper 的《Graph Pooling》嗎？");
         assert_eq!((one.title.as_deref(), one.url.as_deref(), one.choices.len()), (Some("Graph Pooling"), Some("lore-pc://open?path=%2Ftmp%2Fgp"), 0));
         assert!(one.note(false).contains("《Graph Pooling》"));
         assert!(one.said_in("要開 L-Paper 的 Graph Pooling 嗎") && !one.said_in("要開 L-Paper 的那篇嗎") && !one.said_in("要開 Graph Pooling 嗎"));
         assert!(none.said_in("開 L-Paper？") && !none.said_in("開 l-paper？"));
-        let many = offer("ch", vec![doc("a", "a"), doc("b", "b")]);
+        let many = offer("ch", found(vec![doc("a", "a"), doc("b", "b")]));
         assert_eq!((many.ask.as_str(), many.url.as_deref(), many.choices.len()), ("要開 L-Chron 的哪一個？", None, 2));
         assert!(many.note(true).contains("先照上面的狀況回答他") && many.note(true).contains("《a》、《b》"));
         assert_eq!(serde_json::to_value(&none).unwrap(), json!({ "app": "pc", "name": "L-Paper", "choices": [], "ask": "要開 L-Paper 嗎？" }));
@@ -759,7 +843,9 @@ mod tests {
         ]);
         let docs = papers_from(Some("/tmp/ws"), &cards);
         assert_eq!(docs.len(), 3);
-        assert_eq!(docs[0], Doc { title: "Graph Pooling".into(), name: "graph-pool".into(), url: "lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fgraph-pool".into() });
+        assert_eq!(docs[0], Doc { title: "Graph Pooling".into(), name: "graph-pool".into(), url: "lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fgraph-pool".into(), cloud_ok: true });
+        assert_eq!(docs.iter().map(|d| d.cloud_ok).collect::<Vec<_>>(), [true, true, false], "a Word file's name stays on this machine");
+        assert!(offer("pc", Found { score: 1000, docs: vec![docs[2].clone()], more: 0 }).private && !offer("pc", Found { score: 1000, docs: vec![docs[0].clone()], more: 0 }).private);
         assert_eq!((docs[1].title.as_str(), docs[1].name.as_str()), ("o1", "thesis"));
         assert!(docs[1].url.starts_with("lore-pc://open?path=") && !docs[1].url.contains(' '));
         assert_eq!((docs[2].title.as_str(), docs[2].name.as_str()), ("report", "report"));
@@ -769,7 +855,7 @@ mod tests {
         assert_eq!(decks.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(), ["lore-sc://deck/group%20meeting", "lore-sc://deck/%E7%B0%A1%E5%A0%B1%20%E4%B8%80"]);
         assert!(decks.iter().all(|d| allowed("sc", Some(&d.url)).is_ok()));
         let read = read_from(&json!({ "papers": [{ "sha256": "ab12", "title": "Graph Pooling", "original_name": "gp.pdf" }, { "sha256": "cd34", "title": "", "original_name": "scan 3.pdf" }, { "sha256": "../x", "title": "bad" }] }));
-        assert_eq!(read, [Doc { title: "Graph Pooling".into(), name: "gp".into(), url: "lore-lr://paper/ab12".into() }, Doc { title: "scan 3".into(), name: "scan 3".into(), url: "lore-lr://paper/cd34".into() }]);
+        assert_eq!(read, [Doc { title: "Graph Pooling".into(), name: "gp".into(), url: "lore-lr://paper/ab12".into(), cloud_ok: true }, Doc { title: "scan 3".into(), name: "scan 3".into(), url: "lore-lr://paper/cd34".into(), cloud_ok: true }]);
         // no workspace: only the ones with their own path
         assert_eq!(papers_from(None, &cards).len(), 2);
         assert!(papers_from(Some("/tmp/ws"), &json!({})).is_empty());

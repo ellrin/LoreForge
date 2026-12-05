@@ -55,8 +55,11 @@ LOREECHO_LLM_URL=http://127.0.0.1:8080/v1 cargo run -p le-server   # a local Ope
 - Opening another Lore app (`crates/server/src/open.rs`, words in `crates/server/open.toml`, his own in
   `private/LoreEcho/open.toml`): code decides the app and the document, the model only phrases the question,
   and nothing opens before his 「好」 or the button. Only the six apps (not L-Echo, not L-Deck) and their own
-  links. A sentence for a function of the app in front offers only when it names the app. Tests use a
-  recording fake: never a real launch.
+  links. A turn for a function of the app in front, about selected text or answering a quiz offers only
+  when it names the app. 「幫我打開 xxx 檔案」 (no app) looks the name up in L-Paper, L-Slide and L-Reader and
+  needs the whole name or two title words; a closed app is started hidden to list its documents. A Word or
+  text file's name goes to no model (the fixed question). 「確認 xx 時程」 answers today's progress first,
+  「新增 xx 時程」 only asks. Tests use a recording fake: never a real launch.
 - Voices are system voices only, no Qwen3-TTS.
 - The character pictures are shown as they are.
 - `apps/desktop/capabilities/default.json` lets the page call `startDragging` only. The icon

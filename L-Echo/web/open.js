@@ -55,6 +55,7 @@
       O.offer = d;
       const many = d.choices?.length;
       r.replaceChildren(...(many ? d.choices.map((c) => button(d.app, c.url, c.title, c.title)) : [button(d.app, d.url, "開啟", d.title ? `${d.name}：${d.title}` : d.name)]));
+      if (d.more) r.append(el("span", { class: "note" }, `還有 ${d.more} 個`));   // not listed: he says it more exactly
       r.hidden = false;
       if (typeof paintIcons === "function") paintIcons(r);
       const hist = document.getElementById("hist");   // the row took room from the history: keep its end in view

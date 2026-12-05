@@ -296,8 +296,10 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
         };
     }
     // a sentence that means another Lore app: L-Echo asks whether to open it (a sentence for a
-    // function of the app in front only when it names the app; such a turn is not handed to that app)
-    let offer = crate::open::plan(&s, &last, b.app.is_some()).await;
+    // function of the app in front only when it names the app; such a turn is not handed to that app;
+    // the same for a turn about selected text and for the answer to a quiz)
+    let about_else = b.app.is_some() || b.selection.as_ref().is_some_and(|x| !x.text.trim().is_empty()) || b.kb.as_ref().is_some_and(|k| k.quiz.is_some());
+    let offer = crate::open::plan(&s, &last, about_else).await;
     if let (None, Some(app)) = (&offer, &b.app) {
         return app_chat(&s, &b, &app.function).await;
     }
@@ -308,6 +310,10 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let character = s.character(b.character.as_deref());
     // the author's files (L-Shelf, while it runs): a turn that carries a file a cloud model may not
     // read (anything but papers and slides) is answered on this machine when a local model can
+    // a Word or text file's name goes to no model: the question in fixed words
+    if let Some(o) = offer.as_ref().filter(|o| o.private) {
+        return chat::fixed(vec![("open", json!(o))], o.ask.clone(), speaker_for(&character)).into_response();
+    }
     let found = if offer.is_none() && s.shelf.load(std::sync::atomic::Ordering::Relaxed) { crate::shelfctx::lookup(&last).await } else { None };
     let mut route = match s.llm.route(llm::TASK_CHAT, b.engine.as_deref()).await {
         Ok(r) => r,
@@ -327,8 +333,8 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     }
     // L-Chron's numbers for a question about progress / today / deadlines: project and milestone
     // names may go to a cloud model too (author, 2026-12-02)
-    // (a turn that offers L-Chron answers from them first, whatever its words)
-    let today = if offer.as_ref().is_some_and(|o| o.app == "ch") { crate::chronctx::today_context(&s).await } else { crate::chronctx::context_for(&s, &last).await };
+    // (「確認 xx 時程」 answers from them first, whatever its other words)
+    let today = if offer.as_ref().is_some_and(|o| o.progress) { crate::chronctx::today_context(&s).await } else { crate::chronctx::context_for(&s, &last).await };
     // an offer turn is about the app, not about his cards
     let kb = offer.is_none().then(|| crate::kbctx::Pre::new(&s, &b.messages, b.kb.clone()));
     let speaker = speaker_for(&character);
@@ -342,7 +348,7 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     }
     if let Some(o) = &offer {
         req.system.push_str("\n\n");
-        req.system.push_str(&o.note(!today.is_empty()));
+        req.system.push_str(&o.note(o.progress && !today.is_empty()));
     }
     chat::stream_as(route, req, kb, shelf, speaker, None, false, None, offer).into_response()
 }

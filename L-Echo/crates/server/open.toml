@@ -9,10 +9,13 @@
 
 # 「幫我打開 xxx 檔案」: no app is said. With one of `open` in the sentence, the name is looked up in
 # the papers of L-Paper, the decks of L-Slide and the papers of L-Reader, and the app that has it is
-# offered. A closed app is started (behind the other windows) for this only when the sentence also
+# offered (its whole name or title, or two words of the title: one common word is not enough). A closed app is started (behind the other windows) for this only when the sentence also
 # has one of `files`.
 open = ["打開", "開啟", "開", "open"]
-files = ["檔案", "檔", "file"]
+files = ["檔案", "file"]
+
+# 「確認 xx 時程」: with one of these an L-Chron offer answers today's progress first (「新增 xx 時程」 only asks).
+check = ["確認", "看一下", "查", "check"]
 
 # Words that only look like a verb above (「開」心, 「改」天): taken out of the sentence before it is read.
 skip = ["開心", "開始", "開會", "公開", "離開", "展開", "改天", "參加", "加油", "更加", "修課"]
