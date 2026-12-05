@@ -105,6 +105,68 @@ impl LlmProvider for Keyed {
     }
 }
 
+/// The text of the messages of a request.
+fn user_text(req: &lore_llm::LlmRequest) -> String {
+    let mut s = String::new();
+    for m in &req.messages {
+        for p in &m.content {
+            if let lore_llm::Part::Text { text } = p {
+                s.push_str(text);
+            }
+        }
+    }
+    s
+}
+
+/// The speech of a seat on the walk: `plain` as it is, except that a seat whose latest words to
+/// answer are the author's and have 「查」 in them promises a lookup and marks its question
+/// (`promise`), and a seat that is asked to report what it looked up reports (`report`). This is
+/// how the walk shows one pending lookup from the page without a model that follows the marker.
+struct Promising {
+    plain: Arc<dyn LlmProvider>,
+    promise: Arc<dyn LlmProvider>,
+    report: Arc<dyn LlmProvider>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for Promising {
+    fn id(&self) -> String {
+        "mock-promising".into()
+    }
+    fn capabilities(&self) -> lore_llm::Capabilities {
+        self.plain.capabilities()
+    }
+    async fn send(&self, req: &lore_llm::LlmRequest) -> Result<lore_llm::LlmResponse, lore_llm::LlmError> {
+        let user = user_text(req);
+        let (scene, ask) = user.split_at(user.rfind("〔現在〕").unwrap_or(user.len()));
+        if ask.contains("你剛才舉手說：查到了：") || scene.contains("〔剛查到的〕") {
+            return self.report.send(req).await;
+        }
+        let last = scene.trim_end().rsplit("\n\n").next().unwrap_or("");
+        if last.starts_with("【作者") && last.contains('查') { self.promise.send(req).await } else { self.plain.send(req).await }
+    }
+}
+
+/// A model that takes `ms` milliseconds over a quick lookup (low effort): what the page shows
+/// while a seat's lookup is pending.
+struct Late(Arc<dyn LlmProvider>, u64);
+
+#[async_trait::async_trait]
+impl LlmProvider for Late {
+    fn id(&self) -> String {
+        "mock-late".into()
+    }
+    fn capabilities(&self) -> lore_llm::Capabilities {
+        self.0.capabilities()
+    }
+    async fn send(&self, req: &lore_llm::LlmRequest) -> Result<lore_llm::LlmResponse, lore_llm::LlmError> {
+        if req.effort.as_deref() == Some("low") {
+            tokio::time::sleep(std::time::Duration::from_millis(self.1)).await;
+        }
+        self.0.send(req).await
+    }
+}
+
 /// `paper` for a meeting with a paper, `talk` for one whose request holds `needle`.
 fn keyed(needle: &'static str, paper: Arc<dyn LlmProvider>, talk: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
     Arc::new(Keyed { needle, talk, paper })
@@ -157,8 +219,10 @@ struct Served {
 /// Scripted models (the last reply of a task repeats; a task that serves both kinds of meeting
 /// answers a meeting without a document with its own lines, [`keyed`]), the fake desk paper read
 /// through the table, a temp folder, no voice, a file dialog that answers with [`walk_files`].
-/// Every seat takes `hand_ms` to decide whether it raises its hand.
-fn served(dir: &std::path::Path, hand_ms: u64) -> Served {
+/// Every seat takes `hand_ms` to decide whether it raises its hand; a quick lookup takes
+/// `search_ms`. An author sentence with 「查」 makes the seat that answers promise a lookup
+/// ([`Promising`]).
+fn served(dir: &std::path::Path, hand_ms: u64, search_ms: u64) -> Served {
     let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。"}).to_string()]).with_sources(&["https://example.org/canopy"]));
     let experts = json!({"experts": [{"name": "微氣候", "field": "都市微氣候", "why": "氣溫的量測"}, {"name": "樹木", "field": "都市林業", "why": "樹種與樹冠"}, {"name": "統計", "field": "實驗設計與統計", "why": "樣本與推論"}]});
     let talk_experts = json!({"experts": [{"name": "量測", "field": "遙測與量測方法", "why": "十份的量法不同"}, {"name": "樹籍", "field": "行道樹管理與修剪", "why": "修剪紀錄與樹籍"}]});
@@ -177,11 +241,15 @@ fn served(dir: &std::path::Path, hand_ms: u64) -> Served {
         (task::HAND, keyed("這場會議沒有要改的文件", mock(&["樣本只有三條街", "樹種沒有分開看", "夜間的資料呢"]), mock(&["量法要先分三種", "修剪紀錄有沒有日期", "固定測站夠不夠"]))),
         (
             task::SPEAK,
-            keyed(
-                "這場會議沒有要改的文件",
-                mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"]),
-                mock(&["十份的量法大致分三種：空拍影像配手持紅外線、光達分開算樹高與冠幅、衛星地表溫度。先比較這三種，再看我們自己的資料做得出哪一種。", "修剪紀錄是十份裡都沒有的。要先確認它有沒有日期與修剪量，才能對上同一街段的溫度。"]),
-            ),
+            Arc::new(Promising {
+                plain: keyed(
+                    "這場會議沒有要改的文件",
+                    mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"]),
+                    mock(&["十份的量法大致分三種：空拍影像配手持紅外線、光達分開算樹高與冠幅、衛星地表溫度。先比較這三種，再看我們自己的資料做得出哪一種。", "修剪紀錄是十份裡都沒有的。要先確認它有沒有日期與修剪量，才能對上同一街段的溫度。"]),
+                ),
+                promise: mock(&["這個我要查一下。修剪前後的樹冠對照，我手上的資料沒有。\n〔要查：修剪前後的樹冠對照有哪些研究〕"]),
+                report: mock(&["查到了。修剪前後的樹冠對照在幾篇研究裡做過，用空拍影像比較同一街段。先用這個做對照，再看我們自己的修剪紀錄對得上幾條街。"]),
+            }),
         ),
         (
             task::GHOST,
@@ -191,7 +259,17 @@ fn served(dir: &std::path::Path, hand_ms: u64) -> Served {
                 mock(&[talk_brief, talk_brief_again]),
             ),
         ),
-        (task::SEARCH, pages),
+        (
+            task::SEARCH,
+            Arc::new(Late(
+                keyed(
+                    "修剪前後的樹冠對照",
+                    pages,
+                    Arc::new(MockProvider::new(vec![json!({"answer": "修剪前後的樹冠對照在幾篇研究裡做過。做法是用空拍影像比較同一街段修剪前後的樹冠，再對上路面溫度。"}).to_string()]).with_sources(&["https://example.org/pruning"])),
+                ),
+                search_ms,
+            )),
+        ),
         (
             task::SCRIBE,
             keyed(
@@ -243,8 +321,10 @@ async fn walk() {
     let port: u16 = std::env::var("LC_WALK_PORT").ok().and_then(|p| p.parse().ok()).expect("LC_WALK_PORT");
     let seconds: u64 = std::env::var("LC_WALK_SECONDS").ok().and_then(|p| p.parse().ok()).unwrap_or(900);
     let hand_ms: u64 = std::env::var("LC_WALK_HAND_MS").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+    // `LC_WALK_SEARCH_MS`: a lookup a seat asked for takes this long (a real one takes up to a minute)
+    let search_ms: u64 = std::env::var("LC_WALK_SEARCH_MS").ok().and_then(|p| p.parse().ok()).unwrap_or(6000);
     let dir = tempfile::tempdir().expect("temp dir");
-    let served = served(dir.path(), hand_ms);
+    let served = served(dir.path(), hand_ms, search_ms);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("the port");
     println!("walk: http://127.0.0.1:{port}/ for {seconds} s");
     let _ = tokio::time::timeout(std::time::Duration::from_secs(seconds), axum::serve(listener, crate::router(served.shared.clone()))).await;
@@ -309,15 +389,15 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     assert_eq!(log[0].text, "緒論 第 1–4 段");
     assert_eq!(log[2].text, "這一段的推論太快。樣本只有三條街。夜間的資料也還沒有。");
 
-    // the seat that spoke got one more version, from the exchange; the question its 背後靈 asks
-    // again is the one already answered, so nothing is looked up twice
+    // every seat got one more version, from the exchange (the seat that spoke first); the
+    // question their 背後靈 ask again is the one already answered, so nothing is looked up twice
     assert_eq!(store.queries(id).expect("queries").len(), 4);
     for seat in GHOST_SEATS {
         assert_eq!(store.buffer(id, seat).expect("buffer").len(), 1, "{seat}");
-        assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 3 } else { 2 }, "{seat}");
+        assert_eq!(notes(seat, "intro.tex"), 3, "{seat}");
         assert_eq!(notes(seat, "method.tex"), 1, "{seat}: the next section was not talked about");
     }
-    assert_eq!(ghosts(), 12 + 1, "one after the speech");
+    assert_eq!(ghosts(), 12 + 4, "four after the speech, one for each seat");
     let latest = store.briefs(id, "expert-1").expect("briefs").into_iter().filter(|b| b.key == "intro.tex").max_by_key(|b| b.version).expect("a 文案");
     assert_eq!(latest.upto, log[2].seq, "it read up to the speech");
 
@@ -345,9 +425,10 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     room.settled().await;
     assert_eq!(*fakes.paper.writes.lock().unwrap(), 1);
     assert_eq!(store.proposals(id).expect("proposals")[0].state, ProposalState::Applied);
-    assert_eq!(ghosts(), 13 + 4);
+    // four after echo's exchange, four after the rewrite was written
+    assert_eq!(ghosts(), 16 + 4 + 4);
     for seat in GHOST_SEATS {
-        assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 4 } else { 3 }, "{seat}");
+        assert_eq!(notes(seat, "intro.tex"), 5, "{seat}");
     }
     assert!(!kinds(&hub, id).contains(&"error"), "{:?}", kinds(&hub, id));
     assert!(room.view(id).await.expect("view").warnings.is_empty());
@@ -366,7 +447,7 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
 async fn a_meeting_without_a_document_runs_from_setup_to_minutes() {
     use crate::testkit::{call, call_raw};
     let dir = tempfile::tempdir().expect("temp dir");
-    let served = served(dir.path(), 0);
+    let served = served(dir.path(), 0, 0);
     let app = crate::router(served.shared.clone());
     let texts = dir.path().join("mine");
     std::fs::create_dir_all(&texts).expect("folder");
@@ -448,4 +529,70 @@ async fn a_meeting_without_a_document_runs_from_setup_to_minutes() {
     assert_eq!(status.as_u16(), 202);
     assert_eq!(served.shared.cx.store.view(&id).expect("view"), None);
     served.room.settled().await;
+}
+
+/// One pending lookup from the page's side, through the real routes, the real turn machine and
+/// the real speaker on scripted models: the author's words have 「查」 in them, the seat that
+/// answers promises and marks its question, shows as asking while the search person is slow, and
+/// raises its hand with the answer; nobody is made to listen to it, and when it is picked it
+/// reports from what was found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seat_s_lookup_is_pending_then_raises_its_hand_and_is_heard_when_picked() {
+    use crate::testkit::call;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let served = served(dir.path(), 0, 400);
+    let app = crate::router(served.shared.clone());
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "修剪紀錄有三年。\n\n每條街的修剪日期不同。").expect("a file");
+    let (_, added) = call(&app, "POST", "/api/contents", Some(json!({"paths": [file.to_string_lossy()]}))).await;
+    let contents = added["contents"].clone();
+    let purpose = "量樹冠和路面溫度的方法差在哪";
+    let (_, suggested) = call(&app, "POST", "/api/suggest", Some(json!({"purpose": purpose, "contents": contents}))).await;
+    let experts: Vec<_> = suggested["experts"].as_array().unwrap().iter().map(|e| json!({"name": e["name"], "field": e["field"]})).collect();
+    let (status, made) = call(&app, "POST", "/api/meetings", Some(json!({"purpose": purpose, "contents": contents, "experts": experts}))).await;
+    assert_eq!(status.as_u16(), 200, "{made}");
+    let id = made["meeting"]["id"].as_str().expect("an id").to_string();
+    if let Some(job) = served.shared.jobs.get(made["job"].as_str().expect("a job")) {
+        served.shared.jobs.stop(&job).await;
+    }
+    served.room.settled().await;
+
+    let (status, _) = call(&app, "POST", &format!("/api/meetings/{id}/say"), Some(json!({"text": "修剪前後的樹冠對照有人查過嗎？"}))).await;
+    assert_eq!(status.as_u16(), 202);
+    // the seat shows as asking while the search person is slow
+    let mut asking = None;
+    for _ in 0..200 {
+        let (_, view) = call(&app, "GET", &format!("/api/meetings/{id}"), None).await;
+        asking = view["statuses"].as_array().unwrap().iter().find(|s| s["asking"] == true).map(|s| s["seat"].as_str().unwrap().to_string());
+        if asking.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let seat = asking.expect("a seat is asking while its lookup is pending");
+    let (_, view) = call(&app, "GET", &format!("/api/meetings/{id}"), None).await;
+    let said: Vec<&str> = view["log"].as_array().unwrap().iter().filter(|u| u["seat"] == seat.as_str() && u["kind"] == "say").map(|u| u["text"].as_str().unwrap()).collect();
+    assert!(said.iter().any(|t| t.starts_with("這個我要查一下。")), "{said:?}");
+    assert!(view["hands"].as_array().unwrap().iter().all(|h| !h["line"].as_str().unwrap_or("").starts_with("查到了")), "nothing is reported before the answer");
+
+    served.room.settled().await;
+    let (_, view) = call(&app, "GET", &format!("/api/meetings/{id}"), None).await;
+    let log = view["log"].as_array().unwrap();
+    assert!(log.iter().all(|u| !u["text"].as_str().unwrap_or("").contains('〔')), "the marker is nowhere in the record: {log:?}");
+    assert!(log.iter().any(|u| u["seat"] == "search" && u["kind"] == "answer"), "the search person's answer is in the record");
+    assert!(view["statuses"].as_array().unwrap().iter().all(|s| s["asking"] == false), "{}", view["statuses"]);
+    let report = view["hands"].as_array().unwrap().iter().find(|h| h["seat"] == seat.as_str()).expect("its hand is up");
+    assert!(report["line"].as_str().unwrap().starts_with("查到了："), "{report}");
+    let says = log.iter().filter(|u| u["seat"] == seat.as_str() && u["kind"] == "say").count();
+
+    // picked, it reports from what it found
+    let (status, _) = call(&app, "POST", &format!("/api/meetings/{id}/hands/{seat}"), None).await;
+    assert_eq!(status.as_u16(), 202);
+    served.room.settled().await;
+    let (_, view) = call(&app, "GET", &format!("/api/meetings/{id}"), None).await;
+    let log = view["log"].as_array().unwrap();
+    assert_eq!(log.iter().filter(|u| u["seat"] == seat.as_str() && u["kind"] == "say").count(), says + 1);
+    let last = log.iter().rev().find(|u| u["seat"] == seat.as_str() && u["kind"] == "say").unwrap();
+    assert!(last["text"].as_str().unwrap().starts_with("查到了。"), "{last}");
+    assert!(view["hands"].as_array().unwrap().iter().all(|h| h["seat"] != seat.as_str() || !h["line"].as_str().unwrap_or("").starts_with("查到了")), "its report hand is down");
 }

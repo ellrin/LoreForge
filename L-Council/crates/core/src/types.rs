@@ -830,6 +830,10 @@ pub enum TurnEvent {
     Interrupted,
     /// The scribe found a contradiction.
     ScribeHand { hand: Hand },
+    /// A seat that went to look something up has the answer (or the deadline came): it raises its
+    /// hand with the report (「查到了：…」). It does not speak and nobody is cut off; the hand stays
+    /// up until the seat is picked or asked directly, whatever the author says meanwhile.
+    Raised { hand: Hand },
 }
 
 /// What the machine wants done, in order.

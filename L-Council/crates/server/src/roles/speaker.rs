@@ -13,7 +13,7 @@
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
-use lc_core::prompt::{hand_ask, scene_context, speak_ask};
+use lc_core::prompt::{LookupGuard, hand_ask, lookup_line, scene_context, speak_ask};
 use lc_core::{Error, OnPiece, Result, SENTENCES_MAX, Situation, Speaker};
 use std::sync::{Arc, Mutex};
 
@@ -55,8 +55,11 @@ impl Speaker for ModelSpeaker {
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
         let ask = Ask::of(&scene_context(&s.seat, &s.meeting, &s.scene, speak_ask(s.line.as_deref())));
         let filter = Mutex::new(Filter::new());
+        // the marker of a lookup comes out of the pieces before anything else sees them
+        let marks = Mutex::new(LookupGuard::new());
         let relay = |piece: &str| {
-            let out = lock(&filter).push(piece);
+            let kept = marks.lock().unwrap_or_else(|e| e.into_inner()).push(piece);
+            let out = lock(&filter).push(&kept);
             if !out.is_empty() {
                 on(&out);
             }
@@ -64,19 +67,30 @@ impl Speaker for ModelSpeaker {
         let whole = self.models.stream(task::SPEAK, &ask, &relay).await?;
         // what is left in the filter: an engine that gave no piece at all hands over its text now; what
         // was held back at a line start (it may have been a list marker) is let go
-        let (tail, text) = {
+        let (tail, text, question) = {
+            let mut m = marks.lock().unwrap_or_else(|e| e.into_inner());
             let mut f = lock(&filter);
-            let mut tail = if !f.fed && !whole.is_empty() { f.push(&whole) } else { String::new() };
+            let mut tail = String::new();
+            if !f.fed && !whole.is_empty() {
+                let kept = m.push(&whole);
+                tail.push_str(&f.push(&kept));
+            }
+            let rest = m.finish();
+            tail.push_str(&f.push(&rest));
             tail.push_str(&f.finish());
-            (tail, f.out.trim().to_string())
+            (tail, f.out.trim().to_string(), m.question())
         };
         if !tail.is_empty() {
             on(&tail);
         }
-        if text.is_empty() {
-            return Err(Error::Unavailable(SAID_NOTHING.into()));
+        match (text.is_empty(), question) {
+            // the speech, then the marker for the conductor, which looks the question up
+            (false, Some(q)) => Ok(format!("{text}\n{}", lookup_line(&q))),
+            // a seat that wrote only the marker: the conductor says the one sentence for it
+            (true, Some(q)) => Ok(lookup_line(&q)),
+            (true, None) => Err(Error::Unavailable(SAID_NOTHING.into())),
+            (false, None) => Ok(text),
         }
-        Ok(text)
     }
 }
 

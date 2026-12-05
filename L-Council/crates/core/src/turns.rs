@@ -24,13 +24,17 @@ pub struct Machine {
     scribe: Option<Hand>,
     /// The hands waiting for the author, in table order, at most [`WAITING_MAX`].
     waiting: Vec<Hand>,
+    /// The hands of seats that went to look something up and now report (one per seat). They
+    /// stay up whatever the author says, until the seat is picked or asked: a report-back never
+    /// cuts into the author, and what he says next does not make it vanish.
+    reports: Vec<Hand>,
     /// Lines were asked for and are not back yet.
     asking: bool,
 }
 
 impl Machine {
     pub fn new(seats: &[Seat]) -> Machine {
-        Machine { seats: seats.to_vec(), speaking: None, scribe: None, waiting: Vec::new(), asking: false }
+        Machine { seats: seats.to_vec(), speaking: None, scribe: None, waiting: Vec::new(), reports: Vec::new(), asking: false }
     }
 
     fn known(&self, seat: &str) -> bool {
@@ -43,13 +47,16 @@ impl Machine {
 
     /// The raised hands as the page shows them: the scribe's first.
     fn shown(&self) -> Vec<Hand> {
-        self.scribe.iter().chain(self.waiting.iter()).cloned().collect()
+        self.scribe.iter().chain(self.reports.iter()).chain(self.waiting.iter()).cloned().collect()
     }
 
     /// Takes the raised hand of a seat away (one hand per seat).
     fn take_hand(&mut self, seat: &str) -> Option<Hand> {
         if self.scribe.as_ref().is_some_and(|h| h.seat == seat) {
             return self.scribe.take();
+        }
+        if let Some(at) = self.reports.iter().position(|h| h.seat == seat) {
+            return Some(self.reports.remove(at));
         }
         let at = self.waiting.iter().position(|h| h.seat == seat)?;
         Some(self.waiting.remove(at))
@@ -62,13 +69,14 @@ impl Machine {
         }
     }
 
-    /// Takes every raised hand down, telling the page only when something was shown.
+    /// Takes every raised hand down except the reports of seats that looked something up,
+    /// telling the page only when something was shown.
     fn lower_hands(&mut self, out: &mut Vec<Command>) {
-        let was_shown = !self.shown().is_empty();
+        let was_shown = self.scribe.is_some() || !self.waiting.is_empty();
         self.scribe = None;
         self.waiting.clear();
         if was_shown {
-            out.push(Command::Hands { hands: Vec::new() });
+            out.push(Command::Hands { hands: self.shown() });
         }
     }
 
@@ -85,7 +93,8 @@ impl Machine {
         let cut = self.speaking.is_some();
         self.stop(&mut out);
         self.lower_hands(&mut out);
-        let asked: Vec<SeatId> = self.seats.iter().filter(|s| s.role.speaks_first).map(|s| s.id.clone()).collect();
+        // a seat that has its report up has something to say already: it is not asked again
+        let asked: Vec<SeatId> = self.seats.iter().filter(|s| s.role.speaks_first && !self.reports.iter().any(|h| h.seat == s.id)).map(|s| s.id.clone()).collect();
         if asked.is_empty() {
             self.asking = false;
             out.push(Command::Note);
@@ -108,7 +117,14 @@ impl Machine {
         }
         let mut out = Vec::new();
         self.stop(&mut out);
+        // asked directly, the seat reports in its answer: its hand goes down with the others
+        let had_report = self.reports.iter().any(|h| h.seat == seat);
+        self.reports.retain(|h| h.seat != seat);
+        let told = out.len();
         self.lower_hands(&mut out);
+        if had_report && out.len() == told {
+            out.push(Command::Hands { hands: self.shown() });
+        }
         self.asking = false;
         self.start(&mut out, seat, None);
         out
@@ -121,7 +137,7 @@ impl Machine {
         }
         self.asking = false;
         // Known seats only, one hand each, in table order.
-        let mut raised: Vec<Hand> = self.seats.iter().filter_map(|s| hands.iter().find(|h| h.seat == s.id).cloned()).collect();
+        let mut raised: Vec<Hand> = self.seats.iter().filter(|s| !self.reports.iter().any(|h| h.seat == s.id)).filter_map(|s| hands.iter().find(|h| h.seat == s.id).cloned()).collect();
         let mut out = Vec::new();
         if raised.is_empty() {
             out.push(Command::Note);
@@ -164,6 +180,18 @@ impl Machine {
         out
     }
 
+    /// A seat reports what it looked up: its hand goes up (in front of the waiting ones, after the
+    /// scribe's). Nobody is cut off and nobody is asked; a newer report of the seat replaces the older.
+    fn raised(&mut self, hand: Hand) -> Vec<Command> {
+        if !self.known(&hand.seat) {
+            return Vec::new();
+        }
+        self.waiting.retain(|h| h.seat != hand.seat);
+        self.reports.retain(|h| h.seat != hand.seat);
+        self.reports.push(hand);
+        vec![Command::Hands { hands: self.shown() }]
+    }
+
     /// The scribe found a contradiction: its hand goes in front of the others, nobody is cut off.
     fn scribe_hand(&mut self, hand: Hand) -> Vec<Command> {
         if !self.known(&hand.seat) {
@@ -202,6 +230,7 @@ impl Turns for Machine {
                 None => Vec::new(),
             },
             TurnEvent::ScribeHand { hand } => self.scribe_hand(hand),
+            TurnEvent::Raised { hand } => self.raised(hand),
         }
     }
 
@@ -652,5 +681,63 @@ mod tests {
         assert!(speeches > 300, "only {speeches} speeches");
         assert!(stops > 100, "only {stops} stops");
         assert!(raised_seen > 1_000, "hands were rarely up: {raised_seen}");
+    }
+
+    // ── a seat reports what it looked up ──
+
+    fn raise(m: &mut Machine, seat: &str, line: &str) -> Vec<Command> {
+        m.step(TurnEvent::Raised { hand: hand(seat, line) })
+    }
+
+    #[test]
+    fn a_report_raises_a_hand_and_cuts_nobody_off() {
+        let mut m = machine();
+        three_lines(&mut m);
+        // expert-1 is speaking, 2 and 3 wait: the report of the user expert comes in
+        let cmds = raise(&mut m, "user", "查到了：甲");
+        assert_eq!(cmds, vec![show(&[("user", "查到了：甲"), ("expert-2", "b"), ("expert-3", "c")])]);
+        let st = m.state();
+        assert_eq!(st.speaking.as_deref(), Some("expert-1"), "nobody was cut off");
+        // a newer report of the same seat replaces the older; an unknown seat is nothing
+        assert_eq!(raise(&mut m, "user", "沒查到：乙").len(), 1);
+        assert_eq!(m.state().hands.iter().filter(|h| h.seat == "user").count(), 1);
+        assert!(raise(&mut m, "stranger", "查到了：x").is_empty());
+    }
+
+    #[test]
+    fn a_report_stays_up_while_the_author_speaks_again() {
+        let mut m = machine();
+        three_lines(&mut m);
+        m.step(said("expert-1"));
+        raise(&mut m, "expert-2", "查到了：甲");
+        // the author speaks to the room: the waiting hands go down, the report stays, and its
+        // seat is not asked again for a line
+        let cmds = m.step(author(None));
+        assert_eq!(cmds, vec![show(&[("expert-2", "查到了：甲")]), Command::AskHands { seats: vec!["expert-1".into(), "expert-3".into()] }]);
+        // nobody else has a line: the report is still up and nobody speaks
+        let cmds = m.step(TurnEvent::Hands { hands: Vec::new() });
+        assert_eq!(cmds, vec![Command::Note, turn(None)]);
+        assert_eq!(m.state().hands, lines(&[("expert-2", "查到了：甲")]));
+        // a hand of the others that does come speaks as always, the report still up
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: lines(&[("expert-3", "c")]) });
+        assert_eq!(cmds, vec![turn(Some("expert-3")), speak("expert-3", Some("c"))], "the page already shows the report");
+        assert_eq!(m.state().hands, lines(&[("expert-2", "查到了：甲")]));
+    }
+
+    #[test]
+    fn a_report_speaks_when_its_seat_is_picked_or_asked() {
+        let mut m = machine();
+        m.step(author(None));
+        m.step(TurnEvent::Hands { hands: Vec::new() });
+        raise(&mut m, "expert-2", "查到了：甲");
+        let cmds = m.step(picked("expert-2"));
+        assert_eq!(cmds, vec![show(&[]), turn(Some("expert-2")), speak("expert-2", Some("查到了：甲"))]);
+        assert!(m.state().hands.is_empty());
+        // asked directly, the hand goes down with the answer
+        let mut m = machine();
+        raise(&mut m, "expert-2", "沒查到：乙");
+        let cmds = m.step(author(Some("expert-2")));
+        assert_eq!(cmds, vec![show(&[]), turn(Some("expert-2")), speak("expert-2", None)]);
     }
 }

@@ -26,6 +26,21 @@ const SYSTEM: &str = "你是會議裡的搜尋人員，負責上網查資料，�
 5. 使用者訊息的第一段是要查的問題；若後面有「這場會議的主題」，只當作判斷該查什麼的背景。\n\
 只輸出一個 JSON 物件：{\"answer\": \"你的回答\"}。";
 
+/// Added to what the search person is told when it is asked at low effort: a lookup a seat asked
+/// for while the meeting goes on. It is sized to the time it may take, so it searches little.
+const QUICK_RULE: &str = "6. 這是會議進行中的快問，要在一分鐘內答完：最多搜尋兩三次，讀到第一個足以回答的來源就停，不要為了更完整再往下查；答案寫三到五句，先講結論。\n";
+
+/// The instructions for a request at this effort: the quick rule is added at `low`.
+fn system_for(cloud: &Cloud) -> String {
+    if cloud.effort != "low" {
+        return SYSTEM.to_string();
+    }
+    match SYSTEM.split_once("只輸出一個 JSON") {
+        Some((rules, json)) => format!("{rules}{QUICK_RULE}只輸出一個 JSON{json}"),
+        None => SYSTEM.to_string(),
+    }
+}
+
 /// What lore-llm says when a web call came back with no page read (`complete_json_web`).
 const NO_SEARCH_MARK: &str = "沒有上網查資料";
 
@@ -52,7 +67,7 @@ impl Search for WebSearcher {
         if question.is_empty() {
             return Err(Error::Invalid("問題是空的。請先寫下要查什麼".into()));
         }
-        let ask = Ask::new(SYSTEM, user_text(question, about)).json(schema()).cloud(cloud);
+        let ask = Ask::new(system_for(cloud), user_text(question, about)).json(schema()).cloud(cloud);
         let (value, found) = self.models.web_json(task::SEARCH, &ask).await.map_err(cannot_run)?;
         let text = value.get("answer").and_then(Value::as_str).unwrap_or("").trim().to_string();
         if text.is_empty() {
@@ -201,6 +216,24 @@ mod tests {
         let ask = &models.sent()[0].1;
         assert!(ask.user.starts_with("路面溫度的感測器有哪幾種\n") && ask.user.contains(&format!("這場會議的主題：{}", m.purpose)), "{}", ask.user);
         assert!(!ask.system.contains("論文") && !ask.user.contains("論文"));
+    }
+
+    /// A lookup a seat asked for (low effort) is told it has a minute and a few searches; the
+    /// others keep the instructions as they were, and the JSON line stays last.
+    #[tokio::test]
+    async fn a_quick_lookup_is_told_to_search_little_and_the_others_are_not() {
+        let quick = Cloud { effort: "low".into(), ..Cloud::default() };
+        let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
+        s.answer(&quick, "行道樹的根系有多深", "街樹").await.unwrap();
+        let system = models.sent()[0].1.system.clone();
+        assert!(system.contains("一分鐘內答完") && system.contains("最多搜尋兩三次"), "{system}");
+        assert!(system.find("一分鐘內").unwrap() < system.find("只輸出一個 JSON").unwrap());
+        assert!(system.contains("沒有回答這個問題"), "the other rules stay");
+
+        let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
+        s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap();
+        assert!(!models.sent()[0].1.system.contains("一分鐘"));
+        assert_eq!(system_for(&Cloud { effort: "high".into(), ..Cloud::default() }), SYSTEM);
     }
 
     // ── step 2 ──

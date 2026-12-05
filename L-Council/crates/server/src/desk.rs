@@ -8,6 +8,7 @@
 //! those of the first batch, less `focus` (the author scrolls now: `Room::look`), plus [`tidy`].
 
 use lc_core::buffer::part;
+use lc_core::prompt::Arrived;
 use lc_core::record::{minutes_tokens, tidy_due};
 use lc_core::text::{anchor_hash, new_id, norm, now, sentences};
 use lc_core::{
@@ -24,6 +25,19 @@ const NO_PAGE: &str = "沒有讀到任何頁面，查不出可靠的內容，請
 /// How long a read of the paper may take before the meeting goes on without it. L-Paper's own
 /// client waits four minutes; a meeting must not.
 pub(crate) const PAPER_WAIT: Duration = Duration::from_secs(30);
+/// The quick tier of a lookup a seat asked for while it spoke: the search person answers within
+/// this many seconds at low effort, with a few searches, and a report is made when the time is up
+/// whatever there is. To be tuned after measuring.
+pub(crate) const QUICK_SECONDS: u64 = 60;
+/// The deep tier (what the 背後靈 asked for, and what the quick tier did not finish): the search
+/// person may research for this many seconds at the effort of its own seat, in the background.
+pub(crate) const DEEP_SECONDS: u64 = 300;
+pub(crate) const QUICK: Duration = Duration::from_secs(QUICK_SECONDS);
+pub(crate) const DEEP: Duration = Duration::from_secs(DEEP_SECONDS);
+/// The effort of the quick tier.
+const QUICK_EFFORT: &str = "low";
+/// A line of a report (a raised hand) keeps at most this many characters of what it names.
+const REPORT_CHARS: usize = 40;
 
 /// Held for the short stretches that read a list of a meeting (minutes, the 暫存區), change it
 /// and write it back, so two calls at the same moment cannot lose each other's change. A seat's
@@ -118,11 +132,15 @@ async fn main_shown(cx: &Ctx, meeting: &str) -> Option<Shown> {
     main_from(None, paper.as_ref())
 }
 
-/// The search person's answer; one without a page read is an error, never an answer.
+/// The search person's answer; one without a page read is an error, never an answer. `cloud`
+/// is the search person's model of this meeting unless the quick tier gives its own.
 async fn find(cx: &Ctx, m: &Meeting, question: &str, about: &str) -> Result<SearchAnswer> {
-    // the search person's model in this meeting (a meeting without one cannot get here)
     let cloud = seat_of(m, RoleKind::Search).map(|s| s.role.cloud.clone()).unwrap_or_default();
-    let a = cx.search.answer(&cloud, question, about).await?;
+    find_with(cx, &cloud, question, about).await
+}
+
+async fn find_with(cx: &Ctx, cloud: &lc_core::Cloud, question: &str, about: &str) -> Result<SearchAnswer> {
+    let a = cx.search.answer(cloud, question, about).await?;
     if a.sources.is_empty() {
         return Err(Error::Unavailable(NO_PAGE.into()));
     }
@@ -346,13 +364,26 @@ pub struct Queried {
 /// the requests that failed (the conductor then updates the seats, sends their status and tells
 /// the author; nothing is sent from here).
 pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
+    run_queries_within(cx, meeting, Duration::from_secs(DEEP_SECONDS)).await
+}
+
+/// [`run_queries`], each request answered within `within` (the deep tier's deadline): one that is
+/// not answered by then is a request that failed, and says so.
+pub async fn run_queries_within(cx: &Ctx, meeting: &str, within: Duration) -> Result<Queried> {
     let m = cx.store.meeting(meeting)?;
     let about = about(&m);
     let mut got: Vec<SeatId> = Vec::new();
     let mut failed = Vec::new();
     while let Some(mut q) = claim(cx, meeting)? {
         // a request of a seat that is not at this table has nowhere to be answered to
-        let answer = if m.seat(&q.seat).is_some() { find(cx, &m, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
+        let answer = if m.seat(&q.seat).is_some() {
+            match tokio::time::timeout(within, find(cx, &m, &q.question, &about)).await {
+                Ok(found) => found,
+                Err(_) => Err(Error::Unavailable(format!("查了 {} 秒還沒查完，先放下", within.as_secs().max(1)))),
+            }
+        } else {
+            Err(Error::NotFound(format!("座位 {}", q.seat)))
+        };
         match answer {
             Ok(a) => {
                 let kept = {
@@ -385,6 +416,116 @@ pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
     }
     got.sort_by_key(|id| m.seats.iter().position(|s| &s.id == id));
     Ok(Queried { grown: got, failed })
+}
+
+// ── the quick tier: a seat looks something up ───────────
+
+/// A request of the quick tier has an id that starts with `k`, the deep tier's follow-up of one
+/// that did not finish with `f`; the 背後靈's requests start with `q`. The prefixes are all there is
+/// to tell them apart, so that the records need no new field.
+pub(crate) fn is_quick(q: &Query) -> bool {
+    q.id.starts_with('k')
+}
+
+/// A request that carries on in the background after a quick one did not finish: it is not what
+/// makes the seat `asking`.
+pub(crate) fn is_follow_up(q: &Query) -> bool {
+    q.id.starts_with('f')
+}
+
+/// What a quick lookup came to, for the seat to report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quick {
+    /// The line of the seat's raised hand (「查到了：…」, 「沒查到：…」, 「還沒查完：…」).
+    pub line: String,
+    /// What the seat reads when it is picked.
+    pub arrived: Arrived,
+    /// Pages were read: the answer is in the seat's material and in the record.
+    pub found: bool,
+    /// The deadline came first: the deep tier goes on with the question.
+    pub follow_up: bool,
+    /// For the meeting's warnings: why nothing was found, or that the deadline came.
+    pub warning: Option<String>,
+}
+
+/// `text` cut to `max` characters, with `…` when it was longer.
+fn cut_chars(text: &str, max: usize) -> String {
+    let flat = norm(text);
+    let head: String = flat.chars().take(max).collect();
+    if flat.chars().count() > max { format!("{head}…") } else { head }
+}
+
+/// The seat of request `q` (stored as running) looks it up for the seat: the question goes into
+/// the log, the search person answers within `within` at low effort with a few searches, and
+/// what came of it is stored, kept in the seat's material and, when pages were read, put in the
+/// log as the search person's answer. Never silent: a failure or the deadline is a report with
+/// its reason too. `Err` only when the store failed.
+pub async fn quick_lookup(cx: &Ctx, meeting: &str, q: Query, within: Duration) -> Result<Quick> {
+    let m = cx.store.meeting(meeting)?;
+    let search = seat_of(&m, RoleKind::Search).map(|s| s.id.clone()).ok_or_else(|| Error::Invalid("這場會議沒有搜尋人員，開會時請一位入座".into()))?;
+    let who = m.name_of(&q.seat);
+    said(cx, meeting, Utterance::new(&q.seat, UtteranceKind::Ask, q.question.as_str()))?;
+    let mut cloud = seat_of(&m, RoleKind::Search).map(|s| s.role.cloud.clone()).unwrap_or_default();
+    cloud.effort = QUICK_EFFORT.into();
+    let about = about(&m);
+    let mut q = q;
+    let got = tokio::time::timeout(within, find_with(cx, &cloud, &q.question, &about)).await;
+    let ask = cut_chars(&q.question, REPORT_CHARS);
+    let out = match got {
+        Ok(Ok(a)) => {
+            let kept = {
+                let _held = desk_lock();
+                cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))
+            };
+            q.state = QueryState::Done;
+            q.answer = a.text.clone();
+            q.sources = a.sources.clone();
+            said(cx, meeting, Utterance::new(search, UtteranceKind::Answer, a.text.as_str()))?;
+            let first = sentences(&a.text).first().map(|s| s.to_string()).unwrap_or_else(|| a.text.clone());
+            Quick {
+                line: format!("查到了：{}", cut_chars(&first, REPORT_CHARS)),
+                arrived: Arrived { question: q.question.clone(), text: a.text.clone(), sources: a.sources.iter().map(|s| (s.title.clone(), s.url.clone())).collect(), found: true },
+                found: true,
+                follow_up: false,
+                warning: kept.err().map(|e| format!("{who} 查到的「{ask}」存不進它的資料：{e}")),
+            }
+        }
+        Ok(Err(e)) => {
+            q.state = QueryState::Failed;
+            Quick {
+                line: format!("沒查到：{ask}"),
+                arrived: Arrived { question: q.question.clone(), text: e.to_string(), sources: Vec::new(), found: false },
+                found: false,
+                follow_up: false,
+                warning: Some(format!("{who} 要查的「{ask}」沒有查到：{e}")),
+            }
+        }
+        Err(_) => {
+            let secs = within.as_secs().max(1);
+            q.state = QueryState::Failed;
+            Quick {
+                line: format!("還沒查完：{ask}"),
+                arrived: Arrived { question: q.question.clone(), text: format!("{secs} 秒內還沒查完，目前沒有查到可以引用的網頁。搜尋人員在背景繼續查，查到會放進你的資料。"), sources: Vec::new(), found: false },
+                found: false,
+                follow_up: true,
+                warning: Some(format!("{who} 要查的「{ask}」{secs} 秒內沒有查完，先回報，背景繼續查")),
+            }
+        }
+    };
+    cx.store.put_query(meeting, &q)?;
+    Ok(out)
+}
+
+/// The same report from a lookup that was already done (the seat asked the same question again).
+pub fn quick_from(q: &Query) -> Quick {
+    let first = sentences(&q.answer).first().map(|s| s.to_string()).unwrap_or_else(|| q.answer.clone());
+    Quick {
+        line: format!("查到了：{}", cut_chars(&first, REPORT_CHARS)),
+        arrived: Arrived { question: q.question.clone(), text: q.answer.clone(), sources: q.sources.iter().map(|s| (s.title.clone(), s.url.clone())).collect(), found: true },
+        found: true,
+        follow_up: false,
+        warning: None,
+    }
 }
 
 // ── rewriting the paper ────────────────────────────────

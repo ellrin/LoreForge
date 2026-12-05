@@ -39,7 +39,25 @@ pub struct Scene {
     /// The record: the scribe's items, then the latest utterances ([`crate::record::read`]).
     pub minutes: Vec<MinuteItem>,
     pub recent: Vec<Utterance>,
+    /// What the seat went to look up and the search person brought back, until the seat has
+    /// reported it. Read last, after the latest words ([`scene_text`]).
+    pub arrived: Vec<Arrived>,
 }
+
+/// A looked-up answer that has just arrived for a seat: what it asked, the search person's
+/// tidied text and the pages it was read from (title, address). `found` = false: nothing could
+/// be cited, and `text` says why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arrived {
+    pub question: String,
+    pub text: String,
+    pub sources: Vec<(String, String)>,
+    pub found: bool,
+}
+
+/// The most of a looked-up answer a seat reads (estimated tokens), and the most pages it is told.
+const ARRIVED_TOKENS: usize = 500;
+const ARRIVED_PAGES: usize = 5;
 
 /// What did not go into a scene as it was; each is one line for the meeting's warnings.
 pub type Notes = Vec<String>;
@@ -177,6 +195,20 @@ pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
     for u in &scene.recent {
         s.push_str(&render_said(u, meeting));
     }
+    // last: it changes at every report, so nothing before it is read again
+    for a in &scene.arrived {
+        let (text, _) = cut_to(a.text.trim(), ARRIVED_TOKENS);
+        if a.found {
+            s.push_str(&format!("〔剛查到的〕你說要查「{}」，搜尋人員查到的（已整理）：\n{}\n", a.question.trim(), text));
+            let pages: Vec<String> = a.sources.iter().take(ARRIVED_PAGES).map(|(title, url)| format!("{}（{}）", title.trim(), url.trim())).collect();
+            if !pages.is_empty() {
+                s.push_str(&format!("來源：{}\n", pages.join("；")));
+            }
+        } else {
+            s.push_str(&format!("〔剛查的結果〕你說要查「{}」，沒有查到：{}\n", a.question.trim(), text));
+        }
+        s.push('\n');
+    }
     s
 }
 
@@ -306,8 +338,148 @@ pub fn hand_ask() -> String {
 /// The last lines of a request for a speech; `line` = the line the seat raised its hand with.
 pub fn speak_ask(line: Option<&str>) -> String {
     match line.map(str::trim).filter(|l| !l.is_empty()) {
-        Some(l) => format!("〔現在〕輪到你發言。你剛才舉手說：{l}\n用 3 到 10 句講完，不要條列。\n"),
-        None => "〔現在〕輪到你發言。用 3 到 10 句講完，不要條列。\n".to_string(),
+        // a seat that raised its hand to report what it looked up reports it, from 〔剛查到的〕
+        Some(l) if is_report(l) => format!("〔現在〕輪到你發言。你剛才舉手說：{l}\n用〔剛查到的〕的內容回報，先講結論，3 到 6 句，不要條列，不要再說要查。\n"),
+        Some(l) => format!("〔現在〕輪到你發言。你剛才舉手說：{l}\n用 3 到 10 句講完，不要條列。\n{LOOKUP_ASK}"),
+        None => format!("〔現在〕輪到你發言。用 3 到 10 句講完，不要條列。\n{LOOKUP_ASK}"),
+    }
+}
+
+/// What a seat is told about looking something up: two lines, at the end of a speech's ask. The
+/// marker line is taken out of the speech by [`LookupGuard`] and never shown or read aloud.
+pub const LOOKUP_ASK: &str = "資料裡沒有答案、要上網才查得到時：先說一句「這個我要查一下。」，最後另起一行寫〔要查：完整的問題〕（這一行不會被念出來）；資料裡有答案就不要寫這一行。\n";
+
+/// A hand line that reports a lookup (the seat raised it itself when the answer came, or at the
+/// deadline).
+pub fn is_report(line: &str) -> bool {
+    let l = line.trim();
+    ["查到了：", "沒查到：", "還沒查完："].iter().any(|p| l.starts_with(p))
+}
+
+// ── the marker of a lookup ─────────────────────────────
+
+const OPENERS: [char; 3] = ['〔', '[', '【'];
+const CLOSERS: [char; 3] = ['〕', ']', '】'];
+/// The words after the opening bracket, then a colon.
+const TAG: [char; 2] = ['要', '查'];
+/// A marker body longer than this (characters) is not one: it is dropped as it stands.
+const MARK_MAX: usize = 300;
+/// The longest question a lookup carries (characters).
+const QUESTION_MAX: usize = 200;
+
+/// The marker line as a speech carries it from the model's side to the conductor.
+pub fn lookup_line(question: &str) -> String {
+    format!("〔要查：{}〕", question.trim())
+}
+
+/// What a speech held besides its words.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Lookup {
+    /// The speech without the marker, trimmed.
+    pub speech: String,
+    /// What the seat marked to look up (the first marker; one line, at most 200 characters).
+    pub question: Option<String>,
+    /// A marker was there but could not be used (no closing mark, or no question in it): it is
+    /// not in the speech, and no lookup was marked.
+    pub malformed: bool,
+}
+
+/// [`LookupGuard`] over a whole text.
+pub fn split_lookup(text: &str) -> Lookup {
+    let mut g = LookupGuard::new();
+    let mut speech = g.push(text);
+    speech.push_str(&g.finish());
+    Lookup { speech: speech.trim().to_string(), question: g.question(), malformed: g.malformed }
+}
+
+/// Takes the marker 〔要查：…〕 out of a speech as it streams, wherever it stands: what could still
+/// become a marker is held back until it is known, and a marker never gets out (not whole, not
+/// a piece of it, not one that was cut short). `[要查:…]` and `【要查：…】` count too.
+#[derive(Debug, Default)]
+pub struct LookupGuard {
+    held: String,
+    question: Option<String>,
+    /// A marker was seen that could not be used.
+    pub malformed: bool,
+}
+
+impl LookupGuard {
+    pub fn new() -> LookupGuard {
+        LookupGuard::default()
+    }
+
+    /// The question marked so far.
+    pub fn question(&self) -> Option<String> {
+        self.question.clone()
+    }
+
+    /// The next piece of the speech; what may be shown now (maybe nothing).
+    pub fn push(&mut self, piece: &str) -> String {
+        let mut out = String::new();
+        for c in piece.chars() {
+            self.feed(c, &mut out);
+        }
+        out
+    }
+
+    /// The speech is over: a marker that was cut short is dropped, a bracket that never became
+    /// one is let go.
+    pub fn finish(&mut self) -> String {
+        let held = std::mem::take(&mut self.held);
+        if held.chars().count() <= 1 {
+            return held;
+        }
+        // 〔要 and 〔要查： cut short: nothing of it is shown
+        self.malformed = true;
+        String::new()
+    }
+
+    fn feed(&mut self, c: char, out: &mut String) {
+        if self.held.is_empty() {
+            if OPENERS.contains(&c) {
+                self.held.push(c);
+            } else {
+                out.push(c);
+            }
+            return;
+        }
+        self.held.push(c);
+        let body: Vec<char> = self.held.chars().skip(1).collect();
+        let n = body.len();
+        // the tag, then a colon
+        let fits = match n {
+            1 | 2 => body[n - 1] == TAG[n - 1],
+            3 => matches!(body[2], '：' | ':'),
+            _ => true,
+        };
+        if !fits {
+            // not a marker: let it go, and look at the character that broke it again
+            let mut held = std::mem::take(&mut self.held);
+            held.pop();
+            out.push_str(&held);
+            self.feed(c, out);
+            return;
+        }
+        if n >= 4 && (c == '\n' || n > MARK_MAX) {
+            // a marker that never closed: dropped as far as it went; a line break is kept
+            self.held.clear();
+            self.malformed = true;
+            if c == '\n' {
+                out.push(c);
+            }
+            return;
+        }
+        if n >= 4 && CLOSERS.contains(&c) {
+            let q: String = body[3..n - 1].iter().collect();
+            let q = q.split_whitespace().collect::<Vec<_>>().join(" ");
+            let q: String = q.chars().take(QUESTION_MAX).collect();
+            self.held.clear();
+            if q.is_empty() {
+                self.malformed = true;
+            } else if self.question.is_none() {
+                self.question = Some(q);
+            }
+        }
     }
 }
 
@@ -512,5 +684,98 @@ mod tests {
         assert!(c.user().starts_with(&c.stream) && c.user().ends_with(&c.ask));
         assert!(c.ask.contains("樹冠密度比樹種重要") && hand_ask().contains("略過"));
         assert!(c.stream.contains("【作者】") && c.stream.contains("〔作者看到：緒論 第 1–4 段〕"));
+    }
+
+    // ── looking something up ──
+
+    /// The guard over a speech given in pieces of `n` characters.
+    fn guarded(text: &str, n: usize) -> (String, Option<String>, bool) {
+        let mut g = LookupGuard::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut shown = String::new();
+        for piece in chars.chunks(n) {
+            shown.push_str(&g.push(&piece.iter().collect::<String>()));
+        }
+        shown.push_str(&g.finish());
+        (shown, g.question(), g.malformed)
+    }
+
+    #[test]
+    fn the_marker_is_taken_out_wherever_the_pieces_are_cut() {
+        let text = "這個我要查一下。\n〔要查：樹冠覆蓋率用空拍影像怎麼量〕";
+        for n in [1, 2, 3, 5, 100] {
+            let (shown, q, bad) = guarded(text, n);
+            assert_eq!(shown.trim(), "這個我要查一下。", "pieces of {n}");
+            assert_eq!(q.as_deref(), Some("樹冠覆蓋率用空拍影像怎麼量"), "pieces of {n}");
+            assert!(!bad);
+        }
+        let l = split_lookup(text);
+        assert_eq!((l.speech.as_str(), l.question.as_deref(), l.malformed), ("這個我要查一下。", Some("樹冠覆蓋率用空拍影像怎麼量"), false));
+        // other brackets, an ascii colon, a marker in the middle of the speech
+        assert_eq!(split_lookup("先講。[要查:a b]\n後講。").question.as_deref(), Some("a b"));
+        assert_eq!(split_lookup("先講。【要查：問題】後講。").speech, "先講。後講。");
+        assert_eq!(lookup_line("  問題 "), "〔要查：問題〕");
+        assert_eq!(split_lookup(&lookup_line("問題")).question.as_deref(), Some("問題"));
+    }
+
+    #[test]
+    fn a_bracket_that_is_not_a_marker_stays_in_the_speech() {
+        for text in ["見圖〔1〕與表[2]。", "他說【重點】在這裡", "〔要點〕有三個", "結尾是[", "[查：不是]"] {
+            for n in [1, 4] {
+                let (shown, q, bad) = guarded(text, n);
+                assert_eq!((shown.as_str(), q, bad), (text, None, false), "{text} in pieces of {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_marker_that_is_malformed_never_gets_into_the_speech() {
+        // no closing mark before the line ends, cut short at the end, empty, too long
+        for (text, speech) in [("好。\n〔要查：沒有結尾\n接著講", "好。\n\n接著講"), ("好。〔要查：沒有結尾", "好。"), ("好。〔要", "好。"), ("好。〔要查：", "好。"), ("好。〔要查：〕後面", "好。後面")] {
+            let l = split_lookup(text);
+            assert_eq!((l.speech.as_str(), l.question.clone(), l.malformed), (speech, None, true), "{text}");
+            let (shown, q, bad) = guarded(text, 1);
+            assert_eq!((shown.trim(), q, bad), (speech.trim(), None, true), "{text} one character at a time");
+        }
+        let long = format!("好。〔要查：{}〕", "字".repeat(MARK_MAX + 10));
+        let l = split_lookup(&long);
+        assert!(l.malformed && l.question.is_none() && !l.speech.contains('〔') && !l.speech.contains("要查"), "{l:?}");
+        // a lone opening bracket at the very end is only a bracket
+        assert_eq!(split_lookup("講完了〔").speech, "講完了〔");
+        // the first marker counts; a second does not make a second lookup
+        assert_eq!(split_lookup("〔要查：甲〕〔要查：乙〕").question.as_deref(), Some("甲"));
+        // a question is one line of at most 200 characters
+        let q = split_lookup(&format!("〔要查：{}〕", "問 ".repeat(110))).question.unwrap();
+        assert!(q.chars().count() <= 200 && !q.contains('\n'));
+    }
+
+    #[test]
+    fn a_seat_is_told_how_to_look_something_up_at_the_end_of_its_ask() {
+        for ask in [speak_ask(None), speak_ask(Some("樹冠密度比樹種重要"))] {
+            assert!(ask.ends_with(LOOKUP_ASK) && ask.contains("〔要查：") && ask.contains("這個我要查一下。") && ask.lines().count() <= 4, "{ask}");
+        }
+        // a seat that reports what it looked up is not told to look things up again
+        let report = speak_ask(Some("查到了：空拍影像用植被指數分出樹冠"));
+        assert!(!report.contains("〔要查：") && report.contains("〔剛查到的〕") && report.lines().count() <= 4, "{report}");
+        assert!(is_report("查到了：甲") && is_report("沒查到：乙") && is_report("還沒查完：丙") && !is_report("查一下"));
+    }
+
+    #[test]
+    fn what_a_seat_looked_up_is_the_last_block_of_its_scene() {
+        let m = sample::talk();
+        let log = sample::log(&m, 4);
+        let found = Arrived { question: "修剪對遮蔭的影響怎麼量".into(), text: "查到兩篇，都是單一樹種。".into(), sources: vec![("甲論文".into(), "https://example.org/a".into())], found: true };
+        let scene = Scene { recent: log, arrived: vec![found.clone()], ..Scene::default() };
+        let text = scene_text(&scene, &m);
+        let at = text.find("〔剛查到的〕").expect("the block");
+        assert!(text[at..].contains("修剪對遮蔭的影響怎麼量") && text[at..].contains("查到兩篇，都是單一樹種。") && text[at..].contains("來源：甲論文（https://example.org/a）"), "{text}");
+        assert!(text[..at].contains("【作者】"), "after the latest words");
+        assert!(text[at..].ends_with("\n\n") && !text[at..].contains("【"), "nothing after it");
+        // without it the scene is what it was
+        assert_eq!(scene_text(&Scene { arrived: vec![], ..scene.clone() }, &m), text[..at]);
+        // nothing found: it says so and cites nothing
+        let none = Arrived { text: "查到的網頁沒有回答這個問題".into(), sources: vec![], found: false, ..found };
+        let text = scene_text(&Scene { arrived: vec![none], ..Scene::default() }, &m);
+        assert!(text.starts_with("〔剛查的結果〕") && text.contains("沒有查到：查到的網頁沒有回答這個問題") && !text.contains("來源"), "{text}");
     }
 }
