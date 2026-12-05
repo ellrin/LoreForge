@@ -4,55 +4,945 @@
 //!
 //! Frozen: the eight signatures below.
 
-use lc_core::{Ctx, Decision, Error, Hand, ParkedAction, Result, SeatId};
+use lc_core::buffer::part;
+use lc_core::text::{anchor_hash, new_id, norm, now, sentences};
+use lc_core::{
+    AUTHOR, Anchor, BufferSource, Contradiction, Ctx, Decision, Error, Event, Hand, Meeting, Parked, ParkedAction, ParkedState, Proposal, ProposalState, Query, QueryState, Result, Rewrite,
+    RoleKind, Screen, SearchAnswer, Seat, SeatId, Shown, Utterance, UtteranceKind, park,
+};
+use std::sync::{Mutex, MutexGuard};
 
-fn todo<T>() -> Result<T> {
-    Err(Error::Unavailable("這個功能還沒做好".into()))
+/// What the author sees when a search or a card comes back without a single page read: nothing
+/// is made up in its place.
+const NO_PAGE: &str = "沒有讀到任何頁面，查不出可靠的內容，請稍後再試一次";
+
+/// Held for the short stretches that read a list of a meeting (minutes, the 暫存區), change it
+/// and write it back, so two calls at the same moment cannot lose each other's change. Never held
+/// across an `await`.
+static DESK: Mutex<()> = Mutex::new(());
+
+fn desk_lock() -> MutexGuard<'static, ()> {
+    DESK.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+// ── small helpers ──────────────────────────────────────
+
+/// The first seat of a kind.
+fn seat_of(m: &Meeting, kind: RoleKind) -> Option<&Seat> {
+    m.seats.iter().find(|s| s.role.kind == kind)
+}
+
+/// What the meeting is about, in a line or two, for the search person.
+fn about(m: &Meeting) -> String {
+    let title = if m.topic.title.trim().is_empty() { m.topic.doc.as_str() } else { m.topic.title.trim() };
+    match m.purpose.trim() {
+        "" => title.to_string(),
+        purpose => format!("{title}。目的：{purpose}"),
+    }
+}
+
+/// Put an utterance in the log and tell the pages.
+fn said(cx: &Ctx, meeting: &str, u: Utterance) -> Result<Utterance> {
+    let u = cx.store.append_utterance(meeting, u)?;
+    cx.emit.emit(meeting, Event::Said { utterance: u.clone() });
+    Ok(u)
+}
+
+/// A `Focus` utterance of the author: the discussion is on this paragraph now.
+fn focus_on(anchor: Anchor, text: &str) -> Utterance {
+    Utterance { about: Some(anchor), ..Utterance::new(AUTHOR, UtteranceKind::Focus, text) }
+}
+
+/// What the main projection shows now: the paragraph the discussion last moved to, read from the
+/// log alone (no round trip to L-Paper), so its title is the file name, not the section's.
+fn main_shown(log: &[Utterance]) -> Option<Shown> {
+    Screen::main_of(log, None)
+}
+
+/// The search person's answer; one without a page read is an error, never an answer.
+async fn find(cx: &Ctx, question: &str, about: &str) -> Result<SearchAnswer> {
+    let a = cx.search.answer(question, about).await?;
+    if a.sources.is_empty() {
+        return Err(Error::Unavailable(NO_PAGE.into()));
+    }
+    Ok(a)
+}
+
+/// The first dozen characters of an utterance, for a line that names it.
+fn snippet(text: &str) -> String {
+    let flat = norm(text);
+    let head: String = flat.chars().take(12).collect();
+    if flat.chars().count() > 12 { format!("{head}…") } else { head }
+}
+
+/// The scribe's one line for a contradiction: who said each, how it starts, and the note.
+fn hand_line(m: &Meeting, log: &[Utterance], c: &Contradiction) -> String {
+    let who = |seq: u64| log.iter().find(|u| u.seq == seq).map(|u| format!("{}說「{}」", m.name_of(&u.seat), snippet(&u.text))).unwrap_or_default();
+    let line = format!("{}，{}，前後不一致", who(c.a), who(c.b));
+    match c.note.trim() {
+        "" => line,
+        note => format!("{line}：{note}"),
+    }
+}
+
+/// The sentence of `text` that holds `term` (the whole text when none does).
+fn context_of(text: &str, term: &str) -> String {
+    let all = sentences(text);
+    let lower = term.to_lowercase();
+    all.iter()
+        .find(|s| s.contains(term))
+        .or_else(|| all.iter().find(|s| s.to_lowercase().contains(&lower)))
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| text.trim().to_string())
+}
+
+/// Read the 暫存區, let `f` change it, and when it changed store it and tell the pages.
+fn change_parked<T>(cx: &Ctx, meeting: &str, f: impl FnOnce(&mut Vec<Parked>) -> Result<T>) -> Result<T> {
+    let _held = desk_lock();
+    let mut list = cx.store.parked(meeting)?;
+    let before = list.clone();
+    let out = f(&mut list)?;
+    if list != before {
+        cx.store.put_parked(meeting, &list)?;
+        cx.emit.emit(meeting, Event::Parked { parked: list });
+    }
+    Ok(out)
+}
+
+// ── the scribe ─────────────────────────────────────────
 
 /// The scribe reads what is new in the log: the minutes grow (`minute` event). Returns the
 /// scribe's hand when it found a contradiction (the line names the two utterances).
-pub async fn note(_cx: &Ctx, _meeting: &str) -> Result<Option<Hand>> {
-    todo()
+pub async fn note(cx: &Ctx, meeting: &str) -> Result<Option<Hand>> {
+    let m = cx.store.meeting(meeting)?;
+    let Some(scribe) = seat_of(&m, RoleKind::Scribe).map(|s| s.id.clone()) else {
+        return Ok(None);
+    };
+    let log = cx.store.log(meeting)?;
+    let minutes = cx.store.minutes(meeting)?;
+    let new: Vec<Utterance> = log.iter().filter(|u| matches!(u.kind, UtteranceKind::Say | UtteranceKind::Answer) && u.seq > minutes.upto).cloned().collect();
+    let Some(last) = new.last().map(|u| u.seq) else {
+        return Ok(None);
+    };
+    let out = cx.scribe.note(&m, &log, &new, &minutes).await?;
+
+    let _held = desk_lock();
+    // the minutes as they are now: another call may have written while the scribe was thinking
+    let mut minutes = cx.store.minutes(meeting)?;
+    minutes.items.extend(out.items);
+    let mut raised = None;
+    for c in out.contradictions {
+        let real = |seq: u64| log.iter().any(|u| u.seq == seq);
+        let known = minutes.contradictions.iter().any(|x| (x.a == c.a && x.b == c.b) || (x.a == c.b && x.b == c.a));
+        if c.a == c.b || !real(c.a) || !real(c.b) || known {
+            continue;
+        }
+        if raised.is_none() {
+            raised = Some(Hand { seat: scribe.clone(), line: hand_line(&m, &log, &c) });
+        }
+        minutes.contradictions.push(c);
+    }
+    minutes.upto = minutes.upto.max(last);
+    cx.store.put_minutes(meeting, &minutes)?;
+    cx.emit.emit(meeting, Event::Minute { minutes });
+    Ok(raised)
 }
+
+// ── terms ──────────────────────────────────────────────
 
 /// Terms of utterance `seq` the author does not know yet go to the 暫存區 (at most 8) and the
 /// pages are told (`parked` event). Returns the terms that did not fit, for the meeting's warnings.
-pub async fn spot(_cx: &Ctx, _meeting: &str, _seq: u64) -> Result<Vec<String>> {
-    todo()
+pub async fn spot(cx: &Ctx, meeting: &str, seq: u64) -> Result<Vec<String>> {
+    let log = cx.store.log(meeting)?;
+    let Some(u) = log.iter().find(|u| u.seq == seq && matches!(u.kind, UtteranceKind::Say | UtteranceKind::Answer)) else {
+        return Ok(Vec::new());
+    };
+    let mut found: Vec<Parked> = Vec::new();
+    for term in cx.terms.spot(&u.text).await? {
+        let term = term.trim().to_string();
+        if term.is_empty() || found.iter().any(|p| p.term == term) {
+            continue;
+        }
+        found.push(Parked { context: context_of(&u.text, &term), term, seq, state: ParkedState::Waiting, draft: None });
+    }
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    change_parked(cx, meeting, |list| Ok(park(list, found)))
 }
+
+/// A parked term: draft its card from a web search, save the draft as a pending card, or drop it.
+pub async fn parked(cx: &Ctx, meeting: &str, term: &str, a: ParkedAction) -> Result<()> {
+    let cur = cx.store.parked(meeting)?.into_iter().find(|p| p.term == term).ok_or_else(|| Error::NotFound(format!("名詞 {term}")))?;
+    match a {
+        ParkedAction::Draft => {
+            if cur.state == ParkedState::Saved {
+                return Err(Error::Invalid("這個名詞已經存成待審卡了".into()));
+            }
+            let draft = cx.terms.card(term, &cur.context).await?;
+            if draft.sources.is_empty() {
+                return Err(Error::Unavailable(NO_PAGE.into()));
+            }
+            change_parked(cx, meeting, |list| {
+                let p = list.iter_mut().find(|p| p.term == term).ok_or_else(|| Error::NotFound(format!("名詞 {term}")))?;
+                p.draft = Some(draft);
+                p.state = ParkedState::Drafted;
+                Ok(())
+            })?;
+            let main = main_shown(&cx.store.log(meeting)?);
+            cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Card { term: term.to_string() }) } });
+        }
+        ParkedAction::Save => {
+            let draft = match (cur.state, cur.draft) {
+                (ParkedState::Drafted, Some(d)) => d,
+                (ParkedState::Saved, _) => return Err(Error::Invalid("這個名詞已經存成待審卡了".into())),
+                _ => return Err(Error::Invalid("還沒有卡片草稿，先成卡再存".into())),
+            };
+            cx.cards.save_pending(&draft, &cur.context).await?;
+            change_parked(cx, meeting, |list| {
+                if let Some(p) = list.iter_mut().find(|p| p.term == term) {
+                    p.state = ParkedState::Saved;
+                }
+                Ok(())
+            })?;
+        }
+        ParkedAction::Drop => change_parked(cx, meeting, |list| {
+            let at = list.iter().position(|p| p.term == term).ok_or_else(|| Error::NotFound(format!("名詞 {term}")))?;
+            list.remove(at);
+            Ok(())
+        })?,
+    }
+    Ok(())
+}
+
+// ── the search person ──────────────────────────────────
 
 /// The author asks the search person: the question and the answer go into the log (`Ask`,
 /// `Answer`), the answer with its pages onto the second screen.
-pub async fn ask_search(_cx: &Ctx, _meeting: &str, _question: &str) -> Result<()> {
-    todo()
+pub async fn ask_search(cx: &Ctx, meeting: &str, question: &str) -> Result<()> {
+    let question = question.trim();
+    if question.is_empty() {
+        return Err(Error::Invalid("先寫下要問搜尋人員的問題".into()));
+    }
+    let m = cx.store.meeting(meeting)?;
+    let search = seat_of(&m, RoleKind::Search).map(|s| s.id.clone()).ok_or_else(|| Error::Invalid("這場會議沒有搜尋人員，開會時請一位入座".into()))?;
+    said(cx, meeting, Utterance::new(AUTHOR, UtteranceKind::Ask, question))?;
+    let mut q = Query { id: new_id("q"), seat: AUTHOR.into(), question: question.into(), state: QueryState::Running, answer: String::new(), sources: Vec::new(), at: now() };
+    cx.store.put_query(meeting, &q)?;
+    match find(cx, question, &about(&m)).await {
+        Ok(a) => {
+            q.state = QueryState::Done;
+            q.answer = a.text.clone();
+            q.sources = a.sources.clone();
+            cx.store.put_query(meeting, &q)?;
+            said(cx, meeting, Utterance::new(search, UtteranceKind::Answer, a.text.as_str()))?;
+            let main = main_shown(&cx.store.log(meeting)?);
+            cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Answer { text: a.text, sources: a.sources }) } });
+            Ok(())
+        }
+        Err(e) => {
+            q.state = QueryState::Failed;
+            cx.store.put_query(meeting, &q)?;
+            cx.emit.emit(meeting, Event::Error { seat: Some(search), message: e.to_string(), action: "確認網路後再問一次".into() });
+            Err(e)
+        }
+    }
+}
+
+/// The next query of a seat that is open: it is `Running` from now on, so no other call takes it.
+fn claim(cx: &Ctx, meeting: &str) -> Result<Option<Query>> {
+    let _held = desk_lock();
+    let Some(mut q) = cx.store.queries(meeting)?.into_iter().find(|q| q.state == QueryState::Open && q.seat != AUTHOR) else {
+        return Ok(None);
+    };
+    q.state = QueryState::Running;
+    cx.store.put_query(meeting, &q)?;
+    Ok(Some(q))
+}
+
+/// The text of a `Search` part: the question, the answer, then one line per page read.
+fn search_text(question: &str, a: &SearchAnswer) -> String {
+    let mut text = format!("{}\n{}", question.trim(), a.text.trim());
+    for s in &a.sources {
+        let line = format!("{} {}", s.title.trim(), s.url.trim());
+        text.push('\n');
+        text.push_str(line.trim());
+    }
+    text
 }
 
 /// Every open query request of a seat is answered by the search person; an answer becomes a
 /// `Search` part of the buffer of the seat that asked. Returns the seats whose knowledge grew (the
 /// conductor then updates them and sends their status; nothing is sent from here).
-pub async fn run_queries(_cx: &Ctx, _meeting: &str) -> Result<Vec<SeatId>> {
-    todo()
+pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Vec<SeatId>> {
+    let m = cx.store.meeting(meeting)?;
+    let about = about(&m);
+    let mut got: Vec<SeatId> = Vec::new();
+    while let Some(mut q) = claim(cx, meeting)? {
+        // a request of a seat that is not at this table has nowhere to be answered to
+        let answer = if m.seat(&q.seat).is_some() { find(cx, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
+        match answer {
+            Ok(a) => {
+                cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))?;
+                if !got.contains(&q.seat) {
+                    got.push(q.seat.clone());
+                }
+                q.state = QueryState::Done;
+                q.answer = a.text;
+                q.sources = a.sources;
+            }
+            Err(_) => q.state = QueryState::Failed,
+        }
+        cx.store.put_query(meeting, &q)?;
+    }
+    got.sort_by_key(|id| m.seats.iter().position(|s| &s.id == id));
+    Ok(got)
 }
+
+// ── rewriting the paper ────────────────────────────────
 
 /// `seat` (echo or the user expert) proposes a rewrite of the paragraph under discussion; echo
 /// follows `instruction`. The proposal is stored and shown on the second screen.
-pub async fn propose(_cx: &Ctx, _meeting: &str, _seat: &str, _instruction: &str) -> Result<()> {
-    todo()
+pub async fn propose(cx: &Ctx, meeting: &str, seat: &str, instruction: &str) -> Result<()> {
+    let m = cx.store.meeting(meeting)?;
+    let log = cx.store.log(meeting)?;
+    let anchor = log
+        .iter()
+        .rev()
+        .find(|u| u.kind == UtteranceKind::Focus)
+        .and_then(|u| u.about.clone())
+        .ok_or_else(|| Error::Invalid("先選要改的那一段".into()))?;
+    let who = m.seat(seat).ok_or_else(|| Error::NotFound(format!("座位 {seat}")))?;
+    let proposals = cx.store.proposals(meeting)?;
+    let doc = m.topic.doc.as_str();
+    let p = match who.role.kind {
+        RoleKind::Echo => cx.editor.propose(&Rewrite { doc: doc.into(), anchor: anchor.clone(), instruction: instruction.into(), preset: lc_core::Preset::Plain, seat: seat.into() }, &proposals).await?,
+        RoleKind::User => {
+            // the same rule as echo's: one rewrite waits for the author at a time
+            if proposals.iter().any(|p| p.state == ProposalState::Open) {
+                return Err(Error::Conflict("先決定上一處改寫".into()));
+            }
+            cx.stylist.another(doc, &anchor, seat).await?
+        }
+        _ => return Err(Error::Invalid(format!("{}不能改寫論文，請選 echo 或使用者專家", who.role.name))),
+    };
+    cx.store.put_proposal(meeting, &p)?;
+    cx.emit.emit(meeting, Event::Proposal { proposal: p.clone() });
+    let main = main_shown(&log);
+    cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Proposal { id: p.id }) } });
+    Ok(())
 }
 
 /// 同意／不要／退回 for one proposal.
-pub async fn decide(_cx: &Ctx, _meeting: &str, _proposal: &str, _d: Decision) -> Result<()> {
-    todo()
+pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Result<()> {
+    let m = cx.store.meeting(meeting)?;
+    let p = cx.store.proposals(meeting)?.into_iter().find(|p| p.id == proposal).ok_or_else(|| Error::NotFound(format!("提案 {proposal}")))?;
+    match cx.editor.decide(&m.topic.doc, &p, d).await {
+        Ok(now) => {
+            cx.store.put_proposal(meeting, &now)?;
+            cx.emit.emit(meeting, Event::Proposal { proposal: now.clone() });
+            // the paragraph reads differently now: the discussion is on its new text
+            let moved = match d {
+                Decision::Agree => Some(now.after.as_str()),
+                Decision::Undo => Some(now.before.as_str()),
+                Decision::Reject => None,
+            };
+            if let Some(text) = moved {
+                let anchor = Anchor { file: now.anchor.file.clone(), index: now.anchor.index, hash: anchor_hash(text) };
+                said(cx, meeting, focus_on(anchor, text))?;
+            }
+            let main = main_shown(&cx.store.log(meeting)?);
+            cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: None } });
+            Ok(())
+        }
+        Err(e @ Error::Conflict(_)) => {
+            let stale = Proposal { state: ProposalState::Stale, ..p };
+            cx.store.put_proposal(meeting, &stale)?;
+            cx.emit.emit(meeting, Event::Proposal { proposal: stale });
+            Err(e)
+        }
+        Err(e) => Err(e),
+    }
 }
 
-/// A parked term: draft its card from a web search, save the draft as a pending card, or drop it.
-pub async fn parked(_cx: &Ctx, _meeting: &str, _term: &str, _a: ParkedAction) -> Result<()> {
-    todo()
-}
+// ── moving the discussion ──────────────────────────────
 
 /// The discussion moves to a paragraph: a `Focus` utterance in the log and the paragraph on the
 /// main projection.
-pub async fn focus(_cx: &Ctx, _meeting: &str, _file: &str, _index: usize) -> Result<()> {
-    todo()
+pub async fn focus(cx: &Ctx, meeting: &str, file: &str, index: usize) -> Result<()> {
+    let m = cx.store.meeting(meeting)?;
+    let paper = cx.paper.read(&m.topic.doc).await?;
+    let section = paper.section(file).ok_or_else(|| Error::NotFound(file.to_string()))?;
+    let text = section.paragraphs.get(index).ok_or_else(|| Error::NotFound(format!("{file} 第 {} 段", index + 1)))?;
+    let anchor = paper.anchor(file, index).ok_or_else(|| Error::NotFound(format!("{file} 第 {} 段", index + 1)))?;
+    said(cx, meeting, focus_on(anchor.clone(), text))?;
+    let main = Some(Shown::Paragraph { anchor, title: section.title.clone(), text: text.clone() });
+    cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: None } });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use lc_core::fake::Fakes;
+    use lc_core::{CardDraft, Search, Source, Store, sample};
+    use std::sync::Arc;
+
+    const M: &str = "m0sample";
+
+    /// The sample meeting (40 utterances, `seq` 1001 to 1040) with every seam a fake.
+    fn sample_desk() -> (Fakes, Ctx) {
+        let f = Fakes::sample(40, 3_000);
+        let cx = f.ctx();
+        (f, cx)
+    }
+
+    /// The sample meeting with an empty log.
+    fn empty_desk() -> (Fakes, Ctx) {
+        let f = Fakes::new();
+        f.store.create(&sample::meeting()).unwrap();
+        let cx = f.ctx();
+        (f, cx)
+    }
+
+    fn talk(cx: &Ctx, seat: &str, text: &str) -> Utterance {
+        cx.store.append_utterance(M, Utterance::new(seat, UtteranceKind::Say, text)).unwrap()
+    }
+
+    fn since(f: &Fakes, from: usize) -> Vec<String> {
+        f.emit.kinds(M)[from..].to_vec()
+    }
+
+    fn screen_of(e: &Event) -> &Screen {
+        match e {
+            Event::Screen { screen } => screen,
+            other => panic!("not a screen event: {other:?}"),
+        }
+    }
+
+    fn first12(text: &str) -> String {
+        assert!(text.chars().count() > 12);
+        format!("{}…", text.chars().take(12).collect::<String>())
+    }
+
+    fn open_query(cx: &Ctx, id: &str, seat: &str, question: &str) {
+        let q = Query { id: id.into(), seat: seat.into(), question: question.into(), state: QueryState::Open, answer: String::new(), sources: vec![], at: String::new() };
+        cx.store.put_query(M, &q).unwrap();
+    }
+
+    fn parked_term(term: &str) -> Parked {
+        Parked { term: term.into(), context: format!("{term}要先定義。"), seq: 1002, state: ParkedState::Waiting, draft: None }
+    }
+
+    // ── step 1: focus, note ──
+
+    #[tokio::test]
+    async fn focus_logs_the_paragraph_and_shows_it() {
+        let (f, cx) = sample_desk();
+        let before = cx.store.log(M).unwrap().len();
+        focus(&cx, M, "method.tex", 2).await.unwrap();
+
+        let paper = sample::paper();
+        let want = paper.sections[1].paragraphs[2].clone();
+        let anchor = paper.anchor("method.tex", 2).unwrap();
+        let log = cx.store.log(M).unwrap();
+        assert_eq!(log.len(), before + 1);
+        let u = log.last().unwrap();
+        assert_eq!((u.kind, u.seat.as_str(), u.text.as_str()), (UtteranceKind::Focus, AUTHOR, want.as_str()));
+        assert_eq!(u.about, Some(anchor.clone()));
+        assert_eq!(f.emit.kinds(M), ["said", "screen"]);
+        let events = f.emit.events(M);
+        assert_eq!(screen_of(&events[1]), &Screen { main: Some(Shown::Paragraph { anchor, title: "方法".into(), text: want }), second: None });
+
+        // a paragraph that is not there: an error, and nothing logged or sent
+        for (file, index) in [("nope.tex", 0), ("intro.tex", 6)] {
+            let e = focus(&cx, M, file, index).await.unwrap_err();
+            assert!(matches!(e, Error::NotFound(_)), "{e}");
+        }
+        assert_eq!((cx.store.log(M).unwrap().len(), f.emit.kinds(M).len()), (before + 1, 2));
+    }
+
+    #[tokio::test]
+    async fn the_scribe_adds_items_and_raises_a_hand_only_for_a_contradiction() {
+        let (f, cx) = sample_desk();
+        // the first read: the minutes grow, nobody raises a hand
+        assert_eq!(note(&cx, M).await.unwrap(), None);
+        let log = cx.store.log(M).unwrap();
+        let last_say = log.iter().rev().find(|u| u.kind == UtteranceKind::Say).unwrap().seq;
+        let minutes = cx.store.minutes(M).unwrap();
+        assert_eq!((minutes.items.len(), minutes.upto, minutes.contradictions.len()), (1, last_say, 0));
+        assert_eq!(f.emit.kinds(M), ["minute"]);
+
+        // the next read finds two utterances that do not agree
+        let more = talk(&cx, "expert-1", "樹冠覆蓋率在窄街更明顯。");
+        f.scribe.contradict(1002, 1003, "前面說三條街，後面說五條。");
+        let hand = note(&cx, M).await.unwrap().expect("a contradiction raises a hand");
+        let (a, b) = (log.iter().find(|u| u.seq == 1002).unwrap(), log.iter().find(|u| u.seq == 1003).unwrap());
+        assert_eq!(hand, Hand { seat: "scribe".into(), line: format!("作者說「{}」，設計說「{}」，前後不一致：前面說三條街，後面說五條。", first12(&a.text), first12(&b.text)) });
+        let minutes = cx.store.minutes(M).unwrap();
+        assert_eq!(minutes.contradictions, [Contradiction { a: 1002, b: 1003, note: "前面說三條街，後面說五條。".into() }]);
+        assert_eq!((minutes.items.len(), minutes.upto), (2, more.seq));
+        assert_eq!(f.emit.kinds(M), ["minute", "minute"]);
+        match &f.emit.events(M)[1] {
+            Event::Minute { minutes: sent } => assert_eq!(sent, &minutes),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_contradiction_must_name_two_real_utterances() {
+        let (f, cx) = sample_desk();
+        let mut hands = Vec::new();
+        // the same utterance twice; one that is not in the log; a good pair; the good pair again, turned round
+        for (i, (a, b)) in [(1002, 1002), (1002, 9999), (1002, 1003), (1003, 1002)].into_iter().enumerate() {
+            talk(&cx, "expert-1", &format!("第 {i} 次的新發言。"));
+            f.scribe.contradict(a, b, "兩句不一致");
+            hands.push(note(&cx, M).await.unwrap().is_some());
+        }
+        assert_eq!(hands, [false, false, true, false]);
+        let minutes = cx.store.minutes(M).unwrap();
+        assert_eq!(minutes.contradictions.len(), 1);
+        assert_eq!((minutes.contradictions[0].a, minutes.contradictions[0].b), (1002, 1003));
+        // every read still added its item and told the pages
+        assert_eq!(minutes.items.len(), 4);
+        assert_eq!(f.emit.kinds(M).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn nothing_new_means_no_call() {
+        let (f, cx) = sample_desk();
+        note(&cx, M).await.unwrap();
+        assert_eq!(*f.scribe.calls.lock().unwrap(), 1);
+        // nothing new: no call, no event
+        assert_eq!(note(&cx, M).await.unwrap(), None);
+        assert_eq!((*f.scribe.calls.lock().unwrap(), f.emit.kinds(M).len()), (1, 1));
+        // a move to a paragraph and a question to the search person are not read either
+        cx.store.append_utterance(M, Utterance::new(AUTHOR, UtteranceKind::Focus, "一段論文")).unwrap();
+        cx.store.append_utterance(M, Utterance::new(AUTHOR, UtteranceKind::Ask, "一個問題")).unwrap();
+        assert_eq!(note(&cx, M).await.unwrap(), None);
+        assert_eq!(*f.scribe.calls.lock().unwrap(), 1);
+        // an answer is
+        cx.store.append_utterance(M, Utterance::new("search", UtteranceKind::Answer, "一個答案")).unwrap();
+        note(&cx, M).await.unwrap();
+        assert_eq!((*f.scribe.calls.lock().unwrap(), f.emit.kinds(M).len()), (2, 2));
+    }
+
+    // ── step 2: spot, parked ──
+
+    #[tokio::test]
+    async fn terms_are_parked_up_to_eight_and_the_rest_are_returned() {
+        let (f, cx) = sample_desk();
+        let names = ["術語一", "術語二", "術語三", "術語四", "術語五", "術語六", "術語七", "術語八", "術語九", "術語十"];
+        f.terms.unknown(&names);
+        let u = talk(&cx, "expert-1", &names.iter().map(|n| format!("{n}要先定義。")).collect::<String>());
+
+        let left = spot(&cx, M, u.seq).await.unwrap();
+        assert_eq!(left, ["術語九", "術語十"]);
+        let list = cx.store.parked(M).unwrap();
+        assert_eq!(list.len(), 8);
+        assert_eq!(list[2], Parked { term: "術語三".into(), context: "術語三要先定義。".into(), seq: u.seq, state: ParkedState::Waiting, draft: None });
+        assert_eq!(f.emit.kinds(M), ["parked"]);
+        match &f.emit.events(M)[0] {
+            Event::Parked { parked } => assert_eq!(parked, &list),
+            other => panic!("{other:?}"),
+        }
+
+        // the same utterance again: the list is as it was, so nothing is sent; the two are still reported
+        assert_eq!(spot(&cx, M, u.seq).await.unwrap(), ["術語九", "術語十"]);
+        assert_eq!((cx.store.parked(M).unwrap(), f.emit.kinds(M).len()), (list, 1));
+    }
+
+    #[tokio::test]
+    async fn only_a_speech_or_an_answer_is_searched_for_terms() {
+        let (f, cx) = empty_desk();
+        f.terms.unknown(&["術語一"]);
+        let focus = cx.store.append_utterance(M, Utterance::new(AUTHOR, UtteranceKind::Focus, "術語一在這一段。")).unwrap();
+        let ask = cx.store.append_utterance(M, Utterance::new(AUTHOR, UtteranceKind::Ask, "術語一是什麼？")).unwrap();
+        for seq in [focus.seq, ask.seq, 99] {
+            assert!(spot(&cx, M, seq).await.unwrap().is_empty());
+        }
+        assert!(cx.store.parked(M).unwrap().is_empty() && f.emit.kinds(M).is_empty());
+        let answer = cx.store.append_utterance(M, Utterance::new("search", UtteranceKind::Answer, "術語一指的是這個。另一句。")).unwrap();
+        assert!(spot(&cx, M, answer.seq).await.unwrap().is_empty());
+        let list = cx.store.parked(M).unwrap();
+        assert_eq!((list.len(), list[0].context.as_str()), (1, "術語一指的是這個。"));
+    }
+
+    #[tokio::test]
+    async fn a_card_is_drafted_then_saved_and_never_saved_without_a_draft() {
+        let (f, cx) = sample_desk();
+        cx.store.put_parked(M, &[parked_term("葉面積指數"), parked_term("反照率")]).unwrap();
+
+        // not before there is a draft
+        let e = parked(&cx, M, "葉面積指數", ParkedAction::Save).await.unwrap_err();
+        assert!(matches!(e, Error::Invalid(_)) && e.to_string().contains("成卡"), "{e}");
+        assert!(f.cards.saved.lock().unwrap().is_empty() && f.emit.kinds(M).is_empty());
+        // an unknown term
+        assert!(matches!(parked(&cx, M, "沒有的詞", ParkedAction::Draft).await, Err(Error::NotFound(_))));
+
+        // draft: the card is made from its context, shown on the second screen
+        parked(&cx, M, "葉面積指數", ParkedAction::Draft).await.unwrap();
+        assert_eq!(*f.terms.drafted.lock().unwrap(), ["葉面積指數"]);
+        let list = cx.store.parked(M).unwrap();
+        assert_eq!((list[0].state, list[0].draft.clone()), (ParkedState::Drafted, Some(sample::draft("葉面積指數"))));
+        assert_eq!((list[1].state, list[1].draft.is_none()), (ParkedState::Waiting, true));
+        assert_eq!(f.emit.kinds(M), ["parked", "screen"]);
+        let events = f.emit.events(M);
+        assert_eq!(screen_of(&events[1]).second, Some(Shown::Card { term: "葉面積指數".into() }));
+        assert_eq!(screen_of(&events[1]).main, Screen::main_of(&cx.store.log(M).unwrap(), None));
+
+        // save: a pending card, with the sentence it came from
+        parked(&cx, M, "葉面積指數", ParkedAction::Save).await.unwrap();
+        assert_eq!(*f.cards.saved.lock().unwrap(), [(sample::draft("葉面積指數"), "葉面積指數要先定義。".to_string())]);
+        assert_eq!(cx.store.parked(M).unwrap()[0].state, ParkedState::Saved);
+        assert_eq!(f.emit.kinds(M), ["parked", "screen", "parked"]);
+
+        // once saved it is neither saved again nor drafted again
+        for a in [ParkedAction::Save, ParkedAction::Draft] {
+            assert!(matches!(parked(&cx, M, "葉面積指數", a).await, Err(Error::Invalid(_))));
+        }
+        assert_eq!((f.cards.saved.lock().unwrap().len(), f.emit.kinds(M).len()), (1, 3));
+    }
+
+    #[tokio::test]
+    async fn a_card_without_a_page_read_is_refused() {
+        struct Bare;
+        #[async_trait]
+        impl lc_core::Terms for Bare {
+            async fn spot(&self, _text: &str) -> Result<Vec<String>> {
+                Ok(vec![])
+            }
+            async fn card(&self, term: &str, _context: &str) -> Result<CardDraft> {
+                Ok(CardDraft { term: term.into(), body: "沒有來源".into(), sources: vec![] })
+            }
+        }
+        let (f, mut cx) = sample_desk();
+        cx.terms = Arc::new(Bare);
+        cx.store.put_parked(M, &[parked_term("反照率")]).unwrap();
+        assert!(matches!(parked(&cx, M, "反照率", ParkedAction::Draft).await, Err(Error::Unavailable(_))));
+        assert_eq!(cx.store.parked(M).unwrap()[0].state, ParkedState::Waiting);
+        assert!(f.emit.kinds(M).is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_a_term_removes_it() {
+        let (f, cx) = sample_desk();
+        cx.store.put_parked(M, &[parked_term("葉面積指數"), parked_term("反照率")]).unwrap();
+        parked(&cx, M, "葉面積指數", ParkedAction::Drop).await.unwrap();
+        let list = cx.store.parked(M).unwrap();
+        assert_eq!(list.iter().map(|p| p.term.as_str()).collect::<Vec<_>>(), ["反照率"]);
+        assert_eq!(f.emit.kinds(M), ["parked"]);
+        match &f.emit.events(M)[0] {
+            Event::Parked { parked } => assert_eq!(parked, &list),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parked(&cx, M, "葉面積指數", ParkedAction::Drop).await, Err(Error::NotFound(_))));
+        assert_eq!(f.emit.kinds(M).len(), 1);
+    }
+
+    // ── step 3: ask_search, run_queries ──
+
+    #[tokio::test]
+    async fn a_search_answer_is_logged_and_shown_with_its_pages() {
+        let (f, cx) = sample_desk();
+        let before = cx.store.log(M).unwrap().len();
+        ask_search(&cx, M, "  樹蔭可以降溫多少？ ").await.unwrap();
+
+        let log = cx.store.log(M).unwrap();
+        assert_eq!(log.len(), before + 2);
+        let (ask, answer) = (&log[before], &log[before + 1]);
+        assert_eq!((ask.seat.as_str(), ask.kind, ask.text.as_str()), (AUTHOR, UtteranceKind::Ask, "樹蔭可以降溫多少？"));
+        assert_eq!((answer.seat.as_str(), answer.kind, answer.text.as_str()), ("search", UtteranceKind::Answer, "查到的：樹蔭可以降溫多少？"));
+
+        let queries = cx.store.queries(M).unwrap();
+        assert_eq!(queries.len(), 1);
+        let q = &queries[0];
+        assert_eq!((q.seat.as_str(), q.state, q.question.as_str(), q.answer.as_str()), (AUTHOR, QueryState::Done, "樹蔭可以降溫多少？", "查到的：樹蔭可以降溫多少？"));
+        assert_eq!(q.sources, [Source { url: "https://example.org/found".into(), title: "查到的頁面".into() }]);
+
+        assert_eq!(f.emit.kinds(M), ["said", "said", "screen"]);
+        let events = f.emit.events(M);
+        let screen = screen_of(&events[2]);
+        // the main projection stays on the paragraph under discussion
+        assert_eq!(screen.main, Screen::main_of(&log, None));
+        assert_eq!(screen.second, Some(Shown::Answer { text: answer.text.clone(), sources: q.sources.clone() }));
+
+        // an empty question is not asked
+        assert!(matches!(ask_search(&cx, M, "  ").await, Err(Error::Invalid(_))));
+        assert_eq!((cx.store.log(M).unwrap().len(), f.emit.kinds(M).len()), (before + 2, 3));
+    }
+
+    #[tokio::test]
+    async fn a_failed_search_says_what_to_do() {
+        let (f, cx) = sample_desk();
+        f.search.fail(true);
+        let before = cx.store.log(M).unwrap().len();
+        let e = ask_search(&cx, M, "樹蔭可以降溫多少？").await.unwrap_err();
+        assert!(matches!(e, Error::Unavailable(_)));
+
+        // the question stays in the log, there is no answer, the query says it failed
+        let log = cx.store.log(M).unwrap();
+        assert_eq!((log.len(), log[before].kind), (before + 1, UtteranceKind::Ask));
+        assert_eq!(cx.store.queries(M).unwrap()[0].state, QueryState::Failed);
+        assert_eq!(f.emit.kinds(M), ["said", "error"]);
+        assert_eq!(f.emit.events(M)[1], Event::Error { seat: Some("search".into()), message: e.to_string(), action: "確認網路後再問一次".into() });
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_page_is_refused() {
+        struct NoPages;
+        #[async_trait]
+        impl Search for NoPages {
+            async fn answer(&self, _question: &str, _about: &str) -> Result<SearchAnswer> {
+                Ok(SearchAnswer { text: "憑空的答案".into(), sources: vec![] })
+            }
+        }
+        let (f, mut cx) = sample_desk();
+        cx.search = Arc::new(NoPages);
+        assert!(matches!(ask_search(&cx, M, "問題").await, Err(Error::Unavailable(_))));
+        assert_eq!(f.emit.kinds(M), ["said", "error"]);
+        assert!(cx.store.log(M).unwrap().iter().all(|u| u.kind != UtteranceKind::Answer));
+        open_query(&cx, "q1", "expert-1", "另一個問題");
+        assert!(run_queries(&cx, M).await.unwrap().is_empty());
+        assert!(cx.store.buffer(M, "expert-1").unwrap().iter().all(|p| p.source != BufferSource::Search));
+    }
+
+    #[tokio::test]
+    async fn query_answers_reach_the_seat_that_asked() {
+        let (f, cx) = sample_desk();
+        open_query(&cx, "q1", "expert-2", "蒸散量怎麼量？");
+        open_query(&cx, "q2", "expert-1", "葉面積指數是什麼？");
+        open_query(&cx, "q3", "expert-2", "土壤水分的影響？");
+        open_query(&cx, "q4", AUTHOR, "作者自己問的");
+        let mut done = Query { id: "q5".into(), seat: "expert-3".into(), question: "早就查過".into(), state: QueryState::Done, answer: "有了".into(), sources: vec![], at: String::new() };
+        cx.store.put_query(M, &done).unwrap();
+        done.id = "q6".into();
+        done.state = QueryState::Running;
+        cx.store.put_query(M, &done).unwrap();
+        let buffers_before: Vec<usize> = ["expert-1", "expert-2", "expert-3"].iter().map(|s| cx.store.buffer(M, s).unwrap().len()).collect();
+
+        // in the order of the table, each seat once
+        assert_eq!(run_queries(&cx, M).await.unwrap(), ["expert-1", "expert-2"]);
+        assert_eq!(*f.search.calls.lock().unwrap(), ["蒸散量怎麼量？", "葉面積指數是什麼？", "土壤水分的影響？"]);
+        assert!(f.emit.kinds(M).is_empty(), "the desk sends nothing here");
+
+        let grew = |seat: &str, i: usize| cx.store.buffer(M, seat).unwrap().len() - buffers_before[i];
+        assert_eq!((grew("expert-1", 0), grew("expert-2", 1), grew("expert-3", 2)), (1, 2, 0));
+        let e1 = cx.store.buffer(M, "expert-1").unwrap();
+        let part = e1.last().unwrap();
+        assert_eq!(part.source, BufferSource::Search);
+        assert_eq!(part.text, "葉面積指數是什麼？\n查到的：葉面積指數是什麼？\n查到的頁面 https://example.org/found");
+        assert!(part.seq > 1040, "the store placed it after everything so far");
+        let e2 = cx.store.buffer(M, "expert-2").unwrap();
+        assert!(e2[e2.len() - 2].text.starts_with("蒸散量怎麼量？") && e2[e2.len() - 1].text.starts_with("土壤水分的影響？"));
+
+        let states: Vec<(String, QueryState)> = cx.store.queries(M).unwrap().into_iter().map(|q| (q.id, q.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("q1".into(), QueryState::Done),
+                ("q2".into(), QueryState::Done),
+                ("q3".into(), QueryState::Done),
+                ("q4".into(), QueryState::Open),
+                ("q5".into(), QueryState::Done),
+                ("q6".into(), QueryState::Running),
+            ]
+        );
+        let q2 = &cx.store.queries(M).unwrap()[1];
+        assert_eq!((q2.answer.as_str(), q2.sources.len()), ("查到的：葉面積指數是什麼？", 1));
+        // nothing is open any more: no second search
+        assert!(run_queries(&cx, M).await.unwrap().is_empty());
+        assert_eq!(f.search.calls.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failed_query_does_not_stop_the_others() {
+        struct BadOnes;
+        #[async_trait]
+        impl Search for BadOnes {
+            async fn answer(&self, question: &str, _about: &str) -> Result<SearchAnswer> {
+                if question.contains("壞") {
+                    return Err(Error::Unavailable("斷線了".into()));
+                }
+                Ok(SearchAnswer { text: format!("答：{question}"), sources: vec![Source { url: "https://example.org/a".into(), title: String::new() }] })
+            }
+        }
+        let (_f, mut cx) = sample_desk();
+        cx.search = Arc::new(BadOnes);
+        open_query(&cx, "q1", "expert-1", "壞的問題");
+        open_query(&cx, "q2", "expert-2", "好的問題");
+        open_query(&cx, "q3", "expert-1", "壞的問題二");
+        let n = cx.store.buffer(M, "expert-1").unwrap().len();
+
+        assert_eq!(run_queries(&cx, M).await.unwrap(), ["expert-2"]);
+        let states: Vec<QueryState> = cx.store.queries(M).unwrap().into_iter().map(|q| q.state).collect();
+        assert_eq!(states, [QueryState::Failed, QueryState::Done, QueryState::Failed]);
+        assert_eq!(cx.store.buffer(M, "expert-1").unwrap().len(), n, "a failed query gives its seat nothing");
+        // a source without a title is just its address
+        assert_eq!(cx.store.buffer(M, "expert-2").unwrap().last().unwrap().text, "好的問題\n答：好的問題\nhttps://example.org/a");
+    }
+
+    #[tokio::test]
+    async fn a_request_of_a_seat_that_is_not_at_the_table_fails() {
+        let (f, cx) = sample_desk();
+        open_query(&cx, "q1", "expert-9", "沒人問的問題");
+        assert!(run_queries(&cx, M).await.unwrap().is_empty());
+        assert_eq!(cx.store.queries(M).unwrap()[0].state, QueryState::Failed);
+        assert!(f.search.calls.lock().unwrap().is_empty());
+    }
+
+    // ── step 4: propose, decide ──
+
+    #[tokio::test]
+    async fn echo_needs_a_paragraph_and_shows_the_rewrite_on_the_second_screen() {
+        // nothing was focused yet
+        let (f, cx) = empty_desk();
+        let e = propose(&cx, M, "echo", "短一點").await.unwrap_err();
+        assert!(matches!(e, Error::Invalid(_)) && e.to_string() == "先選要改的那一段", "{e}");
+        assert!(cx.store.proposals(M).unwrap().is_empty() && f.emit.kinds(M).is_empty());
+
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        let n = f.emit.kinds(M).len();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+
+        let paper = sample::paper();
+        let before = paper.sections[0].paragraphs[1].clone();
+        let stored = cx.store.proposals(M).unwrap();
+        assert_eq!(stored.len(), 1);
+        let p = &stored[0];
+        assert_eq!((p.seat.as_str(), p.state, p.before.as_str(), p.after.as_str()), ("echo", ProposalState::Open, before.as_str(), format!("{before}（改寫）").as_str()));
+        assert_eq!(p.anchor, paper.anchor("intro.tex", 1).unwrap());
+        assert_eq!(since(&f, n), ["proposal", "screen"]);
+        let events = f.emit.events(M);
+        assert_eq!(events[n], Event::Proposal { proposal: p.clone() });
+        let screen = screen_of(&events[n + 1]);
+        assert_eq!(screen.main, Some(Shown::Paragraph { anchor: p.anchor.clone(), title: "intro.tex".into(), text: before }));
+        assert_eq!(screen.second, Some(Shown::Proposal { id: p.id.clone() }));
+
+        // one rewrite at a time, whoever proposes it
+        assert!(matches!(propose(&cx, M, "echo", "再短一點").await, Err(Error::Conflict(_))));
+        assert!(matches!(propose(&cx, M, "user", "").await, Err(Error::Conflict(_))));
+        assert_eq!(cx.store.proposals(M).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_user_expert_proposes_another_way_and_other_seats_cannot() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 3).await.unwrap();
+        for seat in ["scribe", "search", "expert-1"] {
+            assert!(matches!(propose(&cx, M, seat, "改").await, Err(Error::Invalid(_))), "{seat}");
+        }
+        assert!(matches!(propose(&cx, M, "nobody", "改").await, Err(Error::NotFound(_))));
+        assert!(cx.store.proposals(M).unwrap().is_empty());
+
+        propose(&cx, M, "user", "").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        assert_eq!((p.seat.as_str(), p.state), ("user", ProposalState::Open));
+        assert_eq!(p.anchor, sample::paper().anchor("intro.tex", 3).unwrap());
+        assert_eq!(*f.paper.writes.lock().unwrap(), 0);
+        // while it waits, echo cannot propose either
+        assert!(matches!(propose(&cx, M, "echo", "短一點").await, Err(Error::Conflict(_))));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_written_before_the_author_agrees() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let id = cx.store.proposals(M).unwrap()[0].id.clone();
+        assert_eq!((*f.paper.writes.lock().unwrap(), f.paper.doc.lock().unwrap().clone()), (0, sample::paper()));
+
+        let (n, logged) = (f.emit.kinds(M).len(), cx.store.log(M).unwrap().len());
+        decide(&cx, M, &id, Decision::Reject).await.unwrap();
+        assert_eq!((*f.paper.writes.lock().unwrap(), f.paper.doc.lock().unwrap().clone()), (0, sample::paper()));
+        assert_eq!(cx.store.proposals(M).unwrap()[0].state, ProposalState::Rejected);
+        // the paragraph is the same: nothing new in the log, the second screen is cleared
+        assert_eq!(cx.store.log(M).unwrap().len(), logged);
+        assert_eq!(since(&f, n), ["proposal", "screen"]);
+        assert_eq!(screen_of(&f.emit.events(M)[n + 1]).second, None);
+        assert!(matches!(decide(&cx, M, "p-none", Decision::Agree).await, Err(Error::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn agreeing_moves_the_discussion_to_the_new_text() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        let n = f.emit.kinds(M).len();
+
+        decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
+        assert_eq!(*f.paper.writes.lock().unwrap(), 1);
+        let now = cx.store.proposals(M).unwrap().remove(0);
+        assert_eq!((now.state, now.change.is_some()), (ProposalState::Applied, true));
+
+        // the log moves to the paragraph as it reads now
+        let new_anchor = f.paper.doc.lock().unwrap().anchor("intro.tex", 1).unwrap();
+        let log = cx.store.log(M).unwrap();
+        let moved = log.last().unwrap();
+        assert_eq!((moved.kind, moved.seat.as_str(), moved.text.as_str()), (UtteranceKind::Focus, AUTHOR, p.after.as_str()));
+        assert_eq!(moved.about, Some(new_anchor.clone()));
+        assert_ne!(new_anchor.hash, p.anchor.hash);
+        assert_eq!(since(&f, n), ["proposal", "said", "screen"]);
+        let screen = screen_of(&f.emit.events(M)[n + 2]).clone();
+        assert_eq!(screen, Screen { main: Some(Shown::Paragraph { anchor: new_anchor, title: "intro.tex".into(), text: p.after.clone() }), second: None });
+
+        // the next rewrite is of the new text
+        propose(&cx, M, "echo", "再短一點").await.unwrap();
+        assert_eq!(cx.store.proposals(M).unwrap()[1].before, p.after);
+    }
+
+    #[tokio::test]
+    async fn undo_puts_the_paragraph_back() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
+        let n = f.emit.kinds(M).len();
+
+        decide(&cx, M, &p.id, Decision::Undo).await.unwrap();
+        assert_eq!(f.paper.doc.lock().unwrap().clone(), sample::paper());
+        assert_eq!(cx.store.proposals(M).unwrap()[0].state, ProposalState::Undone);
+        let log = cx.store.log(M).unwrap();
+        let moved = log.last().unwrap();
+        assert_eq!((moved.kind, moved.text.as_str()), (UtteranceKind::Focus, p.before.as_str()));
+        assert_eq!(moved.about, Some(p.anchor.clone()), "the old text has its old hash again");
+        assert_eq!(since(&f, n), ["proposal", "said", "screen"]);
+        let screen = screen_of(&f.emit.events(M)[n + 2]).clone();
+        assert_eq!(screen, Screen { main: Some(Shown::Paragraph { anchor: p.anchor.clone(), title: "intro.tex".into(), text: p.before.clone() }), second: None });
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_changed_elsewhere_makes_the_proposal_stale() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        f.paper.edit_outside("intro.tex", 1, "在別處改過的內容。");
+        let (n, logged) = (f.emit.kinds(M).len(), cx.store.log(M).unwrap().len());
+
+        let e = decide(&cx, M, &p.id, Decision::Agree).await.unwrap_err();
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+        let stale = cx.store.proposals(M).unwrap().remove(0);
+        assert_eq!(stale, Proposal { state: ProposalState::Stale, ..p });
+        assert_eq!(f.emit.events(M)[n..], [Event::Proposal { proposal: stale }]);
+        assert_eq!((*f.paper.writes.lock().unwrap(), cx.store.log(M).unwrap().len()), (0, logged));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_returned_and_nothing_is_stored() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        f.paper.refuse(true);
+        let (n, logged) = (f.emit.kinds(M).len(), cx.store.log(M).unwrap().len());
+
+        let e = decide(&cx, M, &p.id, Decision::Agree).await.unwrap_err();
+        assert!(matches!(e, Error::Refused(_)), "{e}");
+        assert_eq!(cx.store.proposals(M).unwrap(), [p]);
+        assert_eq!((f.emit.kinds(M).len(), cx.store.log(M).unwrap().len(), *f.paper.writes.lock().unwrap()), (n, logged, 0));
+    }
 }
