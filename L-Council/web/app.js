@@ -29,6 +29,7 @@
   let prepStopped = null;  // a reading that did not finish: { job, why }
   let put = "";            // the written rewrite the author closed (a proposal id)
   let asked = false;       // the author spoke to the table and nobody has the turn yet (hands are being asked)
+  let deciding = "";       // the rewrite whose 同意／不要／復原 is on its way (a proposal id): its buttons wait
   let drawn = false;
 
   const shell = LoreShell.mount({
@@ -63,7 +64,12 @@
   const seatName = (id) => (id === "author" ? "作者" : S.meeting.seats.find((x) => x.id === id)?.role.name || id);
   const PROPOSAL = { applied: "已寫入", rejected: "不要了", undone: "已復原", stale: "段落已經變了" };
   const PARKED = { waiting: "待處理", drafted: "有草稿", saved: "已存到 L-Brain" };
-  const decide = (id, action) => () => run(api.decideProposal(S.meeting.id, id, action));
+  // one decision at a time: a second click while L-Paper is written does nothing
+  const decide = (id, action) => () => {
+    if (deciding) return;
+    deciding = id; render();
+    run(api.decideProposal(S.meeting.id, id, action)).finally(() => { deciding = ""; render(); });
+  };
   const card = (term, action) => () => run(api.parked(S.meeting.id, term, action));
 
   function shown(x) {
@@ -72,8 +78,9 @@
     if (x.kind === "proposal") {
       const p = x.proposal;
       if (!p) return null;
-      const actions = p.state === "open" ? [{ label: "不要", run: decide(p.id, "reject") }, { label: "同意", primary: true, disabled: !p.ok, run: decide(p.id, "agree") }]
-        : p.state === "applied" ? [{ label: "復原", run: decide(p.id, "undo") }] : [];
+      const wait = deciding === p.id;
+      const actions = p.state === "open" ? [{ label: "不要", disabled: wait, run: decide(p.id, "reject") }, { label: "同意", primary: true, disabled: wait || !p.ok, run: decide(p.id, "agree") }]
+        : p.state === "applied" ? [{ label: "復原", disabled: wait, run: decide(p.id, "undo") }] : [];
       if (p.id === put) return null;
       const close = p.state === "open" ? null : () => { put = p.id; render(); };
       return { head: [seatName(p.seat), "改寫", PROPOSAL[p.state]], text: p.after, why: p.ok ? "" : p.problems[0] || "檢查沒過", actions, close };
@@ -201,8 +208,9 @@
       const reload = env.type === "error" && !env.seq;   // the stream's own notice: the page and the meeting no longer match
       const spoke = S.turn;   // who had the turn before this event
       if (!reload) S = LC.apply(S, env);
-      // a rewrite was written into the paper, or taken out again: the projection shows the paper as it is now
-      if (env.type === "proposal" && ["applied", "undone"].includes(env.proposal?.state)) readPaper();
+      // a rewrite was written into the paper, taken out again, or no longer fits (the paragraph
+      // was changed in L-Paper): the projection shows the paper as it is now
+      if (env.type === "proposal" && ["applied", "undone", "stale"].includes(env.proposal?.state)) readPaper();
       if (env.type === "delta" || env.type === "said" || (env.type === "turn" && env.seat)) quiet = S.lastSeq;
       // the first wait after the author speaks can be long (every seat reads before it answers)
       if (env.type === "said" && env.utterance?.seat === "author" && env.utterance.kind === "say" && !env.utterance.to) asked = true;

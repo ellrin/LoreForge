@@ -87,6 +87,9 @@ async fn walk() {
     let experts = json!({"experts": [{"name": "微氣候", "field": "都市微氣候", "why": "氣溫的量測"}, {"name": "樹木", "field": "都市林業", "why": "樹種與樹冠"}, {"name": "統計", "field": "實驗設計與統計", "why": "樣本與推論"}]});
     let models = Arc::new(Models::with_providers(vec![
         (task::SUGGEST, mock(&[&experts.to_string()])),
+        // 會前閱讀: the search strings can be written; there is no network here, so the reading
+        // finds no paper, says so, and goes on to every seat's 文案 from the paper alone
+        (task::PREP_QUERIES, mock(&[&json!({"queries": [{"q": "street trees afternoon air temperature review", "aim": "review"}, {"q": "canopy cover cooling street canyon", "aim": "classic"}]}).to_string()])),
         (task::HAND, mock(&["樣本只有三條街", "樹種沒有分開看", "夜間的資料呢"])),
         (task::SPEAK, mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"])),
         (task::GHOST, mock(&[r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":"全篇談行道樹與午後氣溫，樣本偏少。","queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":null,"queries":[]}"#])),
