@@ -65,7 +65,7 @@ impl LPaper {
         let res = self.wire.save(&format!("/api/papers/{}/sections/{}", enc(doc), enc(&sec.file)), &body).await?;
         match res.status {
             200..=299 => Ok(()),
-            409 => Err(Error::Conflict("這一節在 L-Paper 裡剛被改過，什麼都沒寫入，請重讀這一段。".into())),
+            409 => Err(Error::Conflict("這一節在 L-Paper 裡剛被改過，什麼都沒寫入；要改寫請再問一次。".into())),
             // any other no, 404 and 5xx too, is L-Paper refusing the save: shown in its words
             _ => Err(refused(&res)),
         }
@@ -223,7 +223,7 @@ fn one_paragraph(text: &str) -> Result<()> {
 
 /// The paragraph moved or was edited since the proposal was made.
 fn changed() -> Error {
-    Error::Conflict("這一段在 L-Paper 裡已經改過了，請重讀這一段。".into())
+    Error::Conflict("這一段在 L-Paper 裡改過了，這處改寫沒有寫入；要改寫請再問一次。".into())
 }
 
 /// The section of `a` when its paragraph at `a.index` still reads `text` (white space aside);

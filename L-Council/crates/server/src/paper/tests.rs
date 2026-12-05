@@ -232,7 +232,7 @@ async fn a_stale_anchor_is_a_conflict_before_anything_is_asked() {
     let l = lp(&http);
     let mut rw = rewrite(&doc, 0, 2, "改短", Preset::Plain);
     rw.anchor.hash = anchor_hash("another text");
-    assert!(matches!(l.propose(&rw).await, Err(Error::Conflict(m)) if m.contains("重讀")));
+    assert!(matches!(l.propose(&rw).await, Err(Error::Conflict(m)) if m.contains("要改寫請再問一次")));
     let mut rw = rewrite(&doc, 0, 2, "改短", Preset::Plain);
     rw.anchor.index = 99;
     assert!(matches!(l.propose(&rw).await, Err(Error::Conflict(_))));
@@ -368,7 +368,7 @@ async fn a_paragraph_changed_since_the_proposal_is_not_written() {
     now.sections[1].paragraphs[2] = "作者剛剛自己改過這一段。".into();
     let http = saving(&now, vec![]);
     let e = lp(&http).apply(DOC, &p).await.err();
-    assert!(matches!(e, Some(Error::Conflict(ref m)) if m.contains("重讀")), "{e:?}");
+    assert!(matches!(e, Some(Error::Conflict(ref m)) if m.contains("要改寫請再問一次")), "{e:?}");
     assert!(http.requests().iter().all(|r| r.method == Method::Get), "no write, nothing told to 潤飾");
     // the paragraph moved (one was inserted above it): the place no longer holds it
     let mut moved = doc.clone();

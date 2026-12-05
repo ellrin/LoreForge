@@ -2036,7 +2036,7 @@ mod tests {
         // L-Paper said no: its own words say why
         c.inner.error(&m, "echo", &Error::Refused("L-Paper 拒絕：沒有通過檢查".into()));
         // the paragraph changed in L-Paper (the paper was read again by then): asking again helps
-        c.inner.error(&m, "echo", &Error::Conflict("這一段在 L-Paper 裡已經改過了，請重讀這一段。".into()));
+        c.inner.error(&m, "echo", &Error::Conflict("這一段在 L-Paper 裡改過了，這處改寫沒有寫入；要改寫請再問一次。".into()));
         // a rewrite still waits for the author: asking again does not
         let anchor = sample::paper().anchor("method.tex", 1).unwrap();
         let p = f.paper.propose(&Rewrite { doc: "street-trees".into(), anchor, instruction: String::new(), preset: lc_core::Preset::Plain, seat: "echo".into() }).await.unwrap();
