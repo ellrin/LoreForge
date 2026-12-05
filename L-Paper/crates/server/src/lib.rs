@@ -3039,6 +3039,16 @@ struct SectionBody {
     /// None = write anyway (保留我的版本).
     #[serde(default)]
     base: Option<SectionBase>,
+    /// Where this save comes from when the author did not type it on the page (L-Council: "lc").
+    /// The tracked changes the save creates carry it as their `source`; the author stays the
+    /// author and the save never switches 追蹤修訂 on or off. None = as typed here.
+    #[serde(default)]
+    source: Option<String>,
+}
+
+/// A save's source tag: 1 to 40 of lowercase letters, digits, `-`, `_`, `:`.
+fn valid_source(s: &str) -> bool {
+    (1..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b':'))
 }
 
 #[derive(Deserialize)]
@@ -3059,6 +3069,9 @@ async fn put_section(
     if !file.ends_with(".tex") || !pc_core::open::is_section_file(&dir, &file) {
         return bad("invalid section file");
     }
+    if b.source.as_deref().is_some_and(|x| !valid_source(x)) {
+        return bad("來源標記只能是 1 到 40 個小寫英數字或 - _ :");
+    }
     // the review (review.json) sees every save: tracked changes, comment anchors
     let _review = REVIEW_LOCK.lock().await;
     // Keep what follows \section{} (e.g. \label) from the file on disk.
@@ -3076,7 +3089,7 @@ async fn put_section(
     }
     // Return what is now on disk, re-read, so the UI shows the saved form.
     let saved = pc_core::open::read_section(&dir, &file).unwrap_or_else(|| paper::parse_section(&file, ""));
-    review_saved(&dir, &file, &was.map(|s| s.paragraphs).unwrap_or_default(), &saved.paragraphs);
+    review_saved_from(&dir, &file, &was.map(|s| s.paragraphs).unwrap_or_default(), &saved.paragraphs, b.source.as_deref());
     let mut v = serde_json::to_value(&saved).unwrap_or_default();
     v["stamp"] = serde_json::Value::String(pc_core::open::stamp(&dir));
     Json(v).into_response()
@@ -3167,12 +3180,23 @@ pub(crate) fn review_author() -> String {
 
 /// A section file went from `old` to `new` paragraphs (hold REVIEW_LOCK).
 pub(crate) fn review_saved(dir: &Path, file: &str, old: &[String], new: &[String]) {
+    review_saved_from(dir, file, old, new, None)
+}
+
+/// [`review_saved`] for a save that came from elsewhere (`source`, e.g. "lc"): the changes it
+/// creates carry the tag, the way Word mode's carry "word"; changes already there keep theirs.
+pub(crate) fn review_saved_from(dir: &Path, file: &str, old: &[String], new: &[String], source: Option<&str>) {
     let mut r = pc_core::review::load(dir);
     if !r.tracking && !r.changes.iter().any(|c| c.file == file) && !r.comments.iter().any(|c| c.file == file) {
         return;
     }
     let before = r.clone();
     pc_core::review::record(&mut r, file, old, new, &review_author(), &pc_core::review::now());
+    if let Some(tag) = source {
+        for c in r.changes.iter_mut().filter(|c| !before.changes.iter().any(|b| b.id == c.id)) {
+            c.source = Some(tag.to_string());
+        }
+    }
     if r != before {
         if let Err(e) = pc_core::review::save(dir, &r) {
             eprintln!("review.json: {e}");
