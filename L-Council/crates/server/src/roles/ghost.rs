@@ -235,7 +235,8 @@ fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
          資料最多約 {BRIEF_TOKENS} 字。\n\
          overall：用同樣的寫法寫整篇論文的資料，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。\n\
          queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
-         用繁體中文。回覆一個 JSON：{{\"brief\": 字串, \"overall\": 字串或 null, \"queries\": [字串]}}\n"
+         brief 與 overall 用繁體中文寫，論文是別的語言也一樣；論文與材料裡的術語、專有名詞、符號照原文寫（論文寫英文就留英文），不要翻譯，專家才能對上畫面上的段落。queries 用查得到資料的語言寫。\n\
+         回覆一個 JSON：{{\"brief\": 字串, \"overall\": 字串或 null, \"queries\": [字串]}}\n"
     ));
     s
 }
