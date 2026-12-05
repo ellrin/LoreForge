@@ -67,7 +67,15 @@ impl T {
                 o.lock().unwrap().push((name.to_string(), url.map(str::to_string)));
                 Ok(())
             }),
-            Arc::new(|| Box::pin(async { papers() })),
+            Arc::new(|app| {
+                let docs = match app {
+                    "pc" => papers(),
+                    "sc" => vec![Doc { title: "group meeting".into(), name: "group meeting".into(), url: "lore-sc://deck/group%20meeting".into() }],
+                    "lr" => vec![Doc { title: "Sparse Attention for Long Documents".into(), name: "sa".into(), url: "lore-lr://paper/ab12".into() }],
+                    _ => vec![],
+                };
+                Box::pin(async move { docs })
+            }),
         );
         let briefs = Arc::new(AtomicUsize::new(0));
         let b = briefs.clone();
@@ -218,6 +226,19 @@ async fn open_names_the_paper_and_opens_that_one() {
     assert!(o.get("url").is_none() && o.get("title").is_none());
     assert_eq!(o["choices"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Graph Pooling Revisited", "Graph Contrastive Pretraining"]);
     assert!(mock.seen.lock().unwrap()[1].system.contains("《Graph Pooling Revisited》、《Graph Contrastive Pretraining》"));
+}
+
+#[tokio::test]
+async fn open_names_a_deck_or_a_paper_to_read() {
+    let t = T::new(Llm::none());
+    let ev = t.say("我想改 group meeting 的簡報", json!({})).await;
+    let o = of(&ev, "open").unwrap();
+    assert_eq!((o["name"].as_str(), o["title"].as_str(), o["url"].as_str()), (Some("L-Slide"), Some("group meeting"), Some("lore-sc://deck/group%20meeting")));
+    let ev = t.say("我想讀 sparse attention 那篇論文", json!({})).await;
+    let o = of(&ev, "open").unwrap();
+    assert_eq!((o["name"].as_str(), o["url"].as_str()), (Some("L-Reader"), Some("lore-lr://paper/ab12")));
+    assert_eq!(of(&ev, "done").unwrap()["text"], "要開 L-Reader 的《Sparse Attention for Long Documents》嗎？");
+    assert!(t.opened().is_empty());
 }
 
 #[tokio::test]

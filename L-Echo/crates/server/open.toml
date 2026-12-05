@@ -1,7 +1,7 @@
 # Which sentence means "open that Lore app" (crates/server/src/open.rs).
 #
 # A sentence offers an app when it names the app, or when one of the app's `verbs` comes before one of its
-# `things` (「改一下論文」), or a thing begins with one (「讀論文」). The longest thing found decides (「讀論文」 before 「論文」).
+# `things` (「改一下論文」), or a thing begins with one (「讀論文」). The longest thing found decides (「讀論文」 before 「論文」); two apps with the same thing: L-Paper first, in the order of `APPS`.
 # Nothing opens from this table alone: L-Echo asks, the author confirms.
 #
 # `private/LoreEcho/open.toml` (same format, optional) adds the author's own words; it cannot
@@ -26,7 +26,7 @@ things = ["簡報", "投影片", "slides", "deck"]
 [app.lr]
 names = ["l-reader", "lreader"]
 verbs = ["打開", "開啟", "開", "讀", "open", "read"]
-things = ["讀論文", "pdf"]
+things = ["讀論文", "論文", "paper", "pdf"]
 
 [app.kb]
 names = ["l-brain", "lbrain"]

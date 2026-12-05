@@ -14,9 +14,9 @@
 //! | `POST /api/open { app, url? }` | the button → `{ ok, name }`; 400 an app or link that is not offered here; 500 `{ error }` it did not open |
 //!
 //! Words: `crates/server/open.toml` (neutral, compiled in) plus the author's own in
-//! `private/LoreEcho/open.toml`. His documents are read on this machine: L-Paper's list from its
-//! own server (started behind the other windows when it is closed), L-Chron's projects through
-//! `lore-chron`. A title found goes into the turn's prompt (papers may go to a cloud model, the
+//! `private/LoreEcho/open.toml`. His documents are read on this machine: L-Paper's papers, L-Slide's
+//! decks and L-Reader's papers from the app's own server (started behind the other windows when it
+//! is closed), L-Chron's projects through `lore-chron`. A title found goes into the turn's prompt (papers may go to a cloud model, the
 //! author's rule for his files; project names too, as with today's numbers).
 
 use std::collections::BTreeMap;
@@ -42,7 +42,7 @@ pub const APPS: [&str; 6] = ["pc", "sc", "lr", "kb", "ls", "ch"];
 pub const FILE: &str = "open.toml";
 /// Most documents offered to choose from.
 pub const MAX_CHOICES: usize = 5;
-/// How long a closed L-Paper may take to come up behind the other windows before the question is
+/// How long a closed app may take to come up behind the other windows before the question is
 /// asked without a title.
 pub const PAPERS_WAIT: Duration = Duration::from_secs(8);
 const DEFAULT: &str = include_str!("../open.toml");
@@ -200,8 +200,9 @@ pub fn detect(t: &Table, text: &str, named_only: bool) -> Option<Hit> {
     if named_only {
         return None;
     }
-    let mut best: Option<(usize, usize, &String)> = None; // (thing's length, where, app)
-    for (id, w) in &t.app {
+    let mut best: Option<(usize, usize, &str)> = None; // (thing's length, where, app)
+    // in the order of APPS: of two apps with the same thing at the same place the first stays
+    for (id, w) in APPS.iter().filter_map(|id| t.app.get(*id).map(|w| (*id, w))) {
         for thing in &w.things {
             let own = w.verbs.iter().any(|v| thing.starts_with(v.as_str()));
             for at in places(&s, thing) {
@@ -215,7 +216,7 @@ pub fn detect(t: &Table, text: &str, named_only: bool) -> Option<Hit> {
             }
         }
     }
-    best.map(|(_, _, id)| Hit { app: id.clone(), named: false })
+    best.map(|(_, _, id)| Hit { app: id.to_string(), named: false })
 }
 
 /// 「好」 → `Some(true)`, 「不用」 → `Some(false)`, anything else `None` (a new sentence).
@@ -378,31 +379,31 @@ pub fn allowed(app: &str, url: Option<&str>) -> Result<(), String> {
 
 /// Open the application `name` (to the front), on `url` when there is one.
 pub type Launch = Arc<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
-/// L-Paper's documents.
-pub type Papers = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<Doc>> + Send>> + Send + Sync>;
+/// The documents of an app (`pc`, `sc`, `lr`) that it can open directly.
+pub type Docs = Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = Vec<Doc>> + Send>> + Send + Sync>;
 
-/// How apps are opened and L-Paper is asked: nothing until [`Opening::use_system`] (the real
+/// How apps are opened and asked for their documents: nothing until [`Opening::use_system`] (the real
 /// app) or [`Opening::with`] (tests: a recording fake, never a launch).
 #[derive(Default)]
 pub struct Opening {
     launch: RwLock<Option<Launch>>,
-    papers: RwLock<Option<Papers>>,
+    docs: RwLock<Option<Docs>>,
 }
 
 impl Opening {
     pub fn use_system(&self) {
-        self.with(Arc::new(os_launch), Arc::new(|| Box::pin(pc_papers())));
+        self.with(Arc::new(os_launch), Arc::new(|app| Box::pin(app_docs(app.to_string()))));
     }
 
-    pub fn with(&self, launch: Launch, papers: Papers) {
+    pub fn with(&self, launch: Launch, docs: Docs) {
         *self.launch.write().unwrap_or_else(|e| e.into_inner()) = Some(launch);
-        *self.papers.write().unwrap_or_else(|e| e.into_inner()) = Some(papers);
+        *self.docs.write().unwrap_or_else(|e| e.into_inner()) = Some(docs);
     }
 
-    async fn papers(&self) -> Vec<Doc> {
-        let f = self.papers.read().unwrap_or_else(|e| e.into_inner()).clone();
+    async fn docs(&self, app: &str) -> Vec<Doc> {
+        let f = self.docs.read().unwrap_or_else(|e| e.into_inner()).clone();
         match f {
-            Some(f) => f().await,
+            Some(f) => f(app).await,
             None => vec![],
         }
     }
@@ -424,14 +425,14 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().timeout(Duration::from_secs(4)).no_proxy().build().unwrap_or_default()
 }
 
-/// L-Paper's server: the running one, else started behind the other windows (its window stays
+/// An app's server: the running one, else started behind the other windows (its window stays
 /// hidden) and waited for up to [`PAPERS_WAIT`].
-async fn pc_server() -> Option<String> {
-    let live = || lore_home::ports::live().get("pc").map(|p| format!("http://127.0.0.1:{p}"));
+async fn server(app: &str) -> Option<String> {
+    let live = || lore_home::ports::live().get(app).map(|p| format!("http://127.0.0.1:{p}"));
     if let Some(u) = live() {
         return Some(u);
     }
-    lore_engines::os_start("lore-pc://").ok()?;
+    lore_engines::os_start(&format!("lore-{app}://")).ok()?;
     let until = std::time::Instant::now() + PAPERS_WAIT;
     while std::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -442,15 +443,51 @@ async fn pc_server() -> Option<String> {
     None
 }
 
-async fn pc_papers() -> Vec<Doc> {
-    let Some(base) = pc_server().await else { return vec![] };
+async fn app_docs(app: String) -> Vec<Doc> {
+    if !["pc", "sc", "lr"].contains(&app.as_str()) {
+        return vec![];
+    }
+    let Some(base) = server(&app).await else { return vec![] };
     let get = |path: &'static str| {
         let url = format!("{base}{path}");
         async move { client().get(url).send().await.ok()?.json::<Value>().await.ok() }
     };
-    let root = get("/api/workspace").await.and_then(|v| v["root"].as_str().map(str::to_string));
-    let cards = get("/api/home/papers").await.unwrap_or_default();
-    papers_from(root.as_deref(), &cards)
+    match app.as_str() {
+        "pc" => {
+            let root = get("/api/workspace").await.and_then(|v| v["root"].as_str().map(str::to_string));
+            papers_from(root.as_deref(), &get("/api/home/papers").await.unwrap_or_default())
+        }
+        "sc" => decks_from(&get("/api/info").await.unwrap_or_default()),
+        _ => read_from(&get("/api/papers").await.unwrap_or_default()),
+    }
+}
+
+/// L-Slide's decks (`GET /api/info` `decks`: names) as documents: `lore-sc://deck/<name>`.
+pub fn decks_from(info: &Value) -> Vec<Doc> {
+    let names = info["decks"].as_array().map(Vec::as_slice).unwrap_or_default();
+    names
+        .iter()
+        .filter_map(|n| n.as_str().map(str::trim).filter(|n| !n.is_empty() && !n.contains(['/', '\\'])))
+        .filter_map(|n| {
+            let mut u = reqwest::Url::parse("lore-sc://deck/x").ok()?;
+            u.path_segments_mut().ok()?.clear().push(n);
+            Some(Doc { title: n.to_string(), name: n.to_string(), url: u.to_string() })
+        })
+        .collect()
+}
+
+/// L-Reader's papers (`GET /api/papers` `papers`) as documents: `lore-lr://paper/<sha256>`.
+pub fn read_from(list: &Value) -> Vec<Doc> {
+    let papers = list["papers"].as_array().map(Vec::as_slice).unwrap_or_default();
+    papers
+        .iter()
+        .filter_map(|p| {
+            let sha = p["sha256"].as_str().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()))?;
+            let name = p["original_name"].as_str().unwrap_or_default().trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
+            let title = p["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| name.clone());
+            (!title.is_empty()).then(|| Doc { title, name, url: format!("lore-lr://paper/{sha}") })
+        })
+        .collect()
 }
 
 /// L-Paper's start-screen list (`GET /api/home/papers`) as documents: a paper of the workspace
@@ -484,7 +521,7 @@ pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
     let table = Table::load(s.dir.as_deref());
     let hit = detect(&table, text, named_only)?;
     let docs = match hit.app.as_str() {
-        "pc" => s.opening.papers().await,
+        "pc" | "sc" | "lr" => s.opening.docs(&hit.app).await,
         "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc { url: format!("lore-ch://project/{id}"), title: name.clone(), name }).collect(),
         _ => vec![],
     };
@@ -545,6 +582,9 @@ mod tests {
         // the longest thing decides
         assert_eq!(app("我想讀論文").as_deref(), Some("lr"));
         assert_eq!(app("打開來讀論文").as_deref(), Some("lr"));
+        assert_eq!(app("我想讀 sparse attention 那篇論文").as_deref(), Some("lr"));
+        // the same thing for two apps: L-Paper first
+        assert_eq!(app("打開論文").as_deref(), Some("pc"));
     }
 
     #[test]
@@ -666,6 +706,12 @@ mod tests {
         assert!(docs[1].url.starts_with("lore-pc://open?path=") && !docs[1].url.contains(' '));
         assert_eq!((docs[2].title.as_str(), docs[2].name.as_str()), ("report", "report"));
         assert!(docs.iter().all(|d| allowed("pc", Some(&d.url)).is_ok()));
+        // L-Slide's decks by name, L-Reader's papers by hash
+        let decks = decks_from(&json!({ "decks": ["group meeting", "簡報 一", "a/b", ""] }));
+        assert_eq!(decks.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(), ["lore-sc://deck/group%20meeting", "lore-sc://deck/%E7%B0%A1%E5%A0%B1%20%E4%B8%80"]);
+        assert!(decks.iter().all(|d| allowed("sc", Some(&d.url)).is_ok()));
+        let read = read_from(&json!({ "papers": [{ "sha256": "ab12", "title": "Graph Pooling", "original_name": "gp.pdf" }, { "sha256": "cd34", "title": "", "original_name": "scan 3.pdf" }, { "sha256": "../x", "title": "bad" }] }));
+        assert_eq!(read, [Doc { title: "Graph Pooling".into(), name: "gp".into(), url: "lore-lr://paper/ab12".into() }, Doc { title: "scan 3".into(), name: "scan 3".into(), url: "lore-lr://paper/cd34".into() }]);
         // no workspace: only the ones with their own path
         assert_eq!(papers_from(None, &cards).len(), 2);
         assert!(papers_from(Some("/tmp/ws"), &json!({})).is_empty());

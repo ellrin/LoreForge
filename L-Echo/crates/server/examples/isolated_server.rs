@@ -68,7 +68,10 @@ async fn main() {
                 println!("open {name} {}", url.unwrap_or(""));
                 Ok(())
             }),
-            std::sync::Arc::new(move || Box::pin(async move { papers() })),
+            std::sync::Arc::new(move |app| {
+                let docs = if app == "pc" { papers() } else { vec![] };
+                Box::pin(async move { docs })
+            }),
         );
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind 127.0.0.1");
