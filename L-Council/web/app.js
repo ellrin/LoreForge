@@ -339,7 +339,9 @@
     const view = json("view").then((v) => ({ ...v, view: params.has("fresh") ? null : v.view, screen: params.get("second") === "0" ? { ...v.screen, second: null } : v.screen }));
     const looks = (window.__looks = []);
     // the meeting without a document (`m0talk`); `?mock&talk` opens the page's first meeting as one
-    const talk = json("talk");
+    // `?mock&closing`: the author asked to wrap up, the scribe wrote its closing list
+    const wrapped = (v) => ({ ...v, minutes: { ...v.minutes, items: [...v.minutes.items, ...["結論：題目往「修剪前後的樹冠變化與同一街段的路面溫度」做；十份裡沒有人用多年修剪紀錄對街段溫度。", "結論：街道走向要控制，東西向與南北向分開比。", "待辦（作者）：確認修剪紀錄有沒有日期與修剪量；確認哪些街段有溫度資料。", "待辦（搜尋人員）：找固定測站的公開資料涵蓋哪幾個行政區。", "未解：溫度用手持量還是固定測站。"].map((text) => ({ at: "2026-12-06T09:20:00Z", text: "【整理】" + text, refs: [] }))] } });
+    const talk = json("talk").then((v) => (params.has("closing") ? wrapped(v) : v));
     const of = (id) => (id === "m0talk" || params.has("talk") ? talk : view);
     const line = (v) => ({ id: v.meeting.id, topic: v.meeting.topic, purpose: v.meeting.purpose, created: v.meeting.created, seats: v.meeting.seats.length, scene: v.meeting.scene || "revise", contents: (v.meeting.contents || []).length });
     // twenty meetings held, as many as the list shows: the two of the sample, then older ones

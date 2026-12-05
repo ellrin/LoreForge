@@ -146,6 +146,7 @@
 
     // ── a meeting without a document: its 議題 and the record so far ──
     const LABEL = /^(結論|決定|待辦(?:（[^）]*）)?|未解|想法)：/;
+    const CLOSING = "【整理】";   // lc_core::export::CLOSING_MARK: the list the scribe writes when the author wraps up
     function fileMenu(show, r) {
       const menu = $("#main .secs");
       menu.hidden = !show;
@@ -178,14 +179,24 @@
       sheet.className = "sheet record";
       sheet.replaceChildren(...String(r.topic || "").split("\n").map((x) => x.trim()).filter(Boolean).map((x) => el("p", "topic", x)));
       if (r.items.length) {
-        const ul = el("ul");
-        for (const it of r.items) {
-          const li = el("li"), text = el("span"), m = LABEL.exec(it.text);
-          if (m) text.append(el("b", "", m[1]), it.text.slice(m[0].length)); else text.textContent = it.text;
-          li.append(el("time", "", it.at || ""), text);
-          ul.append(li);
-        }
-        sheet.append(el("h3", "", "會議記錄"), ul);
+        const closing = (it) => it.text.trimStart().startsWith(CLOSING);
+        // the closing is the last run of marked items: it gets its own heading, without the times
+        let from = r.items.length;
+        while (from > 0 && closing(r.items[from - 1])) from--;
+        const list = (items, timed) => {
+          const ul = el("ul");
+          for (const it of items) {
+            const body = closing(it) ? it.text.trimStart().slice(CLOSING.length) : it.text;
+            const li = el("li"), text = el("span"), m = LABEL.exec(body);
+            if (m) text.append(el("b", "", m[1]), body.slice(m[0].length)); else text.textContent = body;
+            if (timed) li.append(el("time", "", it.at || ""));
+            li.append(text);
+            ul.append(li);
+          }
+          return ul;
+        };
+        if (from > 0) sheet.append(el("h3", "", "會議記錄"), list(r.items.slice(0, from), true));
+        if (from < r.items.length) sheet.append(el("h3", "", "整理"), list(r.items.slice(from), false));
       }
       if (follow) sheet.scrollTop = sheet.scrollHeight;
     }
