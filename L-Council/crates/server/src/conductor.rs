@@ -24,7 +24,7 @@ use futures_util::future::join_all;
 use lc_core::prompt::Scene;
 use lc_core::{
     AUTHOR, Anchor, BlockKind, Brief, BriefIn, Command, Ctx, Decision, Emit, Envelope, Error, Event, Hand, Link, Meeting, MeetingView, PaperDoc, PaperSection, ParkedAction, Picture, Proposal, ProposalState, Query,
-    QueryState, Result, RoleKind, Room, Screen, Seat, SeatId, SeatStatus, Shown, Situation, TurnEvent, Turns, Utterance, UtteranceKind, View, text,
+    QueryState, Result, RoleKind, Room, Screen, Seat, SeatId, SeatStatus, Shown, Situation, Store, Topic, TurnEvent, Turns, Utterance, UtteranceKind, View, text,
 };
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -284,6 +284,22 @@ impl Meet {
         }
     }
 
+    /// A meeting without a document: its 議題 is the one section ([`Topic::TALK_FILE`]) and all of
+    /// it is always in view; nothing is scrolled, so no view is ever needed or logged.
+    fn talk(&self) -> bool {
+        !self.meeting.has_document()
+    }
+
+    /// What is in view: the stored view of a meeting with a paper (none before the author looked);
+    /// the whole 議題 of a meeting without a document, whatever the page sent.
+    fn in_view(&self, store: &Arc<dyn Store>, paper: Option<&PaperDoc>) -> Result<Option<View>> {
+        if !self.talk() {
+            return store.view(&self.id);
+        }
+        let lines = paper.and_then(|p| p.section(Topic::TALK_FILE)).map_or(0, |s| s.paragraphs.len());
+        Ok(Some(View { file: Topic::TALK_FILE.into(), first: 0, last: lines.saturating_sub(1), current: 0 }))
+    }
+
     fn ghost_gate(&self, seat: &str) -> Arc<tokio::sync::Mutex<()>> {
         lock(&self.ghosts).entry(seat.to_string()).or_default().clone()
     }
@@ -539,6 +555,10 @@ impl Inner {
     /// there is none); `None` when he has not looked anywhere or the paper cannot be had. Never
     /// called with the gate held: a read of the paper waits for L-Paper.
     async fn place(&self, m: &Meet) -> Option<Place> {
+        // a meeting without a document has no place to be at: no `Focus` line, ever
+        if m.talk() {
+            return None;
+        }
         let view = self.cx.store.view(&m.id).ok().flatten()?;
         let paper = m.paper(&self.cx, Need::Kept).await?;
         let section = paper.section(&view.file)?;
@@ -610,6 +630,10 @@ impl Inner {
             return Err(Error::Invalid("看到的範圍不對".into()));
         }
         let m = self.meet(id)?;
+        if m.talk() {
+            // the whole 議題 is in view already: nothing is kept, shown, logged or stocked
+            return Ok(());
+        }
         let paper = m.paper(&self.cx, Need::Has(&v)).await;
         let v = match &paper {
             Some(p) => clamped(&v, p.section(&v.file).ok_or_else(|| Error::Invalid("論文裡沒有這一節，請重新整理".into()))?.paragraphs.len()),
@@ -647,7 +671,7 @@ impl Inner {
             return;
         }
         let store = &self.cx.store;
-        let Some(view) = store.view(&m.id).ok().flatten() else { return };
+        let Some(view) = m.in_view(store, m.kept().as_deref()).ok().flatten() else { return };
         if !store.briefs(&m.id, &seat.id).is_ok_and(|b| b.iter().any(|b| b.key == view.file)) {
             return;
         }
@@ -826,8 +850,8 @@ impl Inner {
     /// latest words. What did not fit is said in the meeting's warnings.
     fn situation(&self, m: &Meet, seat: &Seat, log: &[Utterance], line: Option<String>) -> Result<Situation> {
         let store = &self.cx.store;
-        let (briefs, minutes, view) = (store.briefs(&m.id, &seat.id)?, store.minutes(&m.id)?, store.view(&m.id)?);
         let paper = m.kept();
+        let (briefs, minutes, view) = (store.briefs(&m.id, &seat.id)?, store.minutes(&m.id)?, m.in_view(store, paper.as_deref())?);
         let (scene, notes) = Scene::of(paper.as_deref(), view.as_ref(), &briefs, &minutes, log);
         for note in notes {
             m.warn(note);
@@ -1120,6 +1144,9 @@ impl Inner {
     /// The section the seats talk about now: the one in view; before the author has looked
     /// anywhere, the first section that has a block.
     async fn section_in_view(&self, m: &Meet) -> Option<String> {
+        if m.talk() {
+            return Some(Topic::TALK_FILE.to_string());
+        }
         if let Some(v) = self.cx.store.view(&m.id).ok().flatten() {
             return Some(v.file);
         }
@@ -1263,6 +1290,12 @@ impl Inner {
             let upto = mine.as_ref().map_or(0, |b| b.upto);
             log.iter().filter(|u| u.seq > upto).cloned().collect()
         };
+        // a meeting without a document: a 文案 written again after the search person's answer has
+        // nothing newer than itself to read, but the author has talked, so the 背後靈 must not be
+        // told 「作者還沒談到這裡」: it gets the last of the record again
+        if m.talk() && exchange.is_empty() && !ahead {
+            exchange = log.iter().filter(|u| u.kind != UtteranceKind::Focus).cloned().collect();
+        }
         if exchange.len() > GHOST_EXCHANGE {
             exchange.drain(..exchange.len() - GHOST_EXCHANGE);
         }
@@ -1273,7 +1306,7 @@ impl Inner {
             seat: seat.clone(),
             paper: (*paper).clone(),
             part: file.to_string(),
-            view: store.view(id)?.filter(|v| v.file == file),
+            view: m.in_view(store, Some(&paper))?.filter(|v| v.file == file),
             library: store.buffer(id, &seat.id)?,
             pictures: self.pictures(m, section).await,
             brief: mine,
@@ -3521,4 +3554,126 @@ mod tests {
         assert_eq!(seats, ["expert-1", "expert-3", "user"], "a scene read without the notes would be read again when they come");
     }
 
+    // ── a meeting without a document ───────────────────
+
+    const T: &str = "m0talk";
+
+    /// A conductor over the sample 議題 meeting (no document, ten files): the paper it reads is the
+    /// 議題 itself.
+    fn talk_room() -> (Fakes, Arc<Conductor>) {
+        let f = Fakes::new();
+        f.store.create(&sample::talk()).unwrap();
+        let c = Conductor::new(lc_core::table::seated(f.ctx()));
+        (f, c)
+    }
+
+    /// A speaker that keeps what each seat read when it spoke.
+    #[derive(Default)]
+    struct Seeing {
+        seen: Mutex<Vec<Situation>>,
+    }
+
+    #[async_trait]
+    impl Speaker for Seeing {
+        async fn hand(&self, _s: &Situation) -> Result<Option<String>> {
+            Ok(None)
+        }
+        async fn speak(&self, s: &Situation, _on: OnPiece<'_>) -> Result<String> {
+            lock(&self.seen).push(s.clone());
+            Ok("先看量法差在哪。".into())
+        }
+    }
+
+    /// The author speaks, expert-1 answers, and its 背後靈 learns from it.
+    async fn talk_exchange(f: &Fakes, c: &Conductor) {
+        f.script(vec![speak("expert-1", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+        c.say(T, "量法差在哪？", None).await.unwrap();
+        c.settled().await;
+    }
+
+    fn errors_of(f: &Fakes) -> Vec<String> {
+        f.emit.events(T).into_iter().filter_map(|e| if let Event::Error { message, .. } = e { Some(message) } else { None }).collect()
+    }
+
+    fn brief_in(f: &Fakes, seat: &str) -> Brief {
+        f.store.briefs(T, seat).unwrap().into_iter().find(|b| b.key == Topic::TALK_FILE).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_meeting_without_a_document_needs_no_view_to_let_a_seat_speak() {
+        let f = Fakes::new();
+        f.store.create(&sample::talk()).unwrap();
+        let seeing = Arc::new(Seeing::default());
+        let mut cx = lc_core::table::seated(f.ctx());
+        cx.speaker = seeing.clone();
+        let c = Conductor::new(cx);
+        // the notes of the 議題 are there (the 會前閱讀 wrote them)
+        f.store.put_brief(T, "expert-1", Brief::new(Topic::TALK_FILE, "議題要先看量法。", "s", 0)).unwrap();
+        assert_eq!(f.store.view(T).unwrap(), None);
+        f.script(vec![speak("expert-1", None)]);
+        c.say(T, "量法差在哪？", None).await.unwrap();
+        c.settled().await;
+        assert!(errors_of(&f).is_empty(), "{:?}", errors_of(&f));
+        let log = f.store.log(T).unwrap();
+        assert_eq!(log.iter().map(|u| (u.seat.as_str(), u.kind)).collect::<Vec<_>>(), [(AUTHOR, UtteranceKind::Say), ("expert-1", UtteranceKind::Say)]);
+        // the seat read the 議題 as being in view, with its notes, though no view was ever stored
+        let sit = lock(&seeing.seen)[0].clone();
+        assert_eq!(sit.scene.view.as_ref().map(|v| v.file.as_str()), Some(Topic::TALK_FILE));
+        assert_eq!(sit.scene.brief.as_ref().map(|b| b.text.as_str()), Some("議題要先看量法。"));
+        assert_eq!(f.store.view(T).unwrap(), None);
+        assert_eq!(c.view(T).await.unwrap().view, None);
+        // a view a client sends anyway is not kept
+        c.look(T, View { file: "topic".into(), first: 0, last: 0, current: 0 }).await.unwrap();
+        c.settled().await;
+        assert_eq!(f.store.view(T).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_meeting_without_a_document_logs_no_focus_line() {
+        let (f, c) = talk_room();
+        // a client that sends a view anyway, before and between the author's words
+        let v = View { file: "topic".into(), first: 0, last: 0, current: 0 };
+        c.look(T, v.clone()).await.unwrap();
+        c.settled().await;
+        talk_exchange(&f, &c).await;
+        c.look(T, v).await.unwrap();
+        c.say(T, "再說一次", None).await.unwrap();
+        c.pick(T, "expert-2").await.unwrap();
+        c.settled().await;
+        let log = f.store.log(T).unwrap();
+        assert!(log.len() >= 3, "{log:?}");
+        assert!(log.iter().all(|u| u.kind != UtteranceKind::Focus), "{log:?}");
+        let said: Vec<UtteranceKind> = f.emit.events(T).into_iter().filter_map(|e| if let Event::Said { utterance } = e { Some(utterance.kind) } else { None }).collect();
+        assert!(!said.contains(&UtteranceKind::Focus), "{said:?}");
+        assert!(f.emit.events(T).iter().all(|e| !matches!(e, Event::Screen { .. })), "a view that is not kept is not shown");
+    }
+
+    #[tokio::test]
+    async fn a_meeting_without_a_document_briefs_every_ghost_on_the_topic() {
+        let (f, c) = talk_room();
+        talk_exchange(&f, &c).await;
+        let briefs = lock(&f.ghost.briefs).clone();
+        assert_eq!(briefs.len(), 1, "the seat that spoke is written for");
+        let input = &briefs[0];
+        assert_eq!((input.seat.id.as_str(), input.part.as_str()), ("expert-1", "topic"));
+        assert_eq!(input.paper.sections.len(), 1);
+        assert_eq!(input.view, Some(View { file: "topic".into(), first: 0, last: 0, current: 0 }));
+        assert_eq!(input.exchange.iter().map(|u| u.kind).collect::<Vec<_>>(), [UtteranceKind::Say, UtteranceKind::Say]);
+        let b = brief_in(&f, "expert-1");
+        assert_eq!((b.version, b.upto), (1, f.store.log(T).unwrap().last().unwrap().seq));
+        // the search person's answer makes the seat's notes be written again: the author has
+        // talked, so the 背後靈 is not told he has not
+        f.ghost.ask("expert-1", "修剪紀錄有人用過嗎？");
+        f.script(vec![speak("expert-1", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+        c.say(T, "再說一次", None).await.unwrap();
+        c.settled().await;
+        let all = lock(&f.ghost.briefs).clone();
+        assert!(all.len() >= 3, "{}", all.len());
+        for input in &all {
+            assert_eq!(input.part, "topic");
+            assert!(!input.exchange.is_empty(), "{:?}", input.exchange);
+        }
+    }
 }

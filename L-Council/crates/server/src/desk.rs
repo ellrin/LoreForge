@@ -44,6 +44,15 @@ fn seat_of(m: &Meeting, kind: RoleKind) -> Option<&Seat> {
 
 /// What the meeting is about, in a line or two, for the search person.
 fn about(m: &Meeting) -> String {
+    // a meeting without a document: its title is only the first line of the purpose, so the
+    // purpose (the 議題) is said once
+    if !m.has_document() {
+        return match m.purpose.trim() {
+            "" if m.topic.title.trim().is_empty() => m.topic.doc.clone(),
+            "" => m.topic.title.trim().to_string(),
+            purpose => format!("議題：{purpose}"),
+        };
+    }
     let title = if m.topic.title.trim().is_empty() { m.topic.doc.as_str() } else { m.topic.title.trim() };
     match m.purpose.trim() {
         "" => title.to_string(),
@@ -936,6 +945,30 @@ mod tests {
         // the request that got no page is handed back with its reason, to be told to the author
         assert_eq!(round.failed.iter().map(|(seat, q, why)| (seat.as_str(), q.as_str(), why.contains("沒有讀到任何頁面"))).collect::<Vec<_>>(), [("expert-1", "另一個問題", true)]);
         assert!(cx.store.buffer(M, "expert-1").unwrap().iter().all(|p| p.source != BufferSource::Search));
+    }
+
+    #[tokio::test]
+    async fn the_search_person_is_told_the_topic_once_in_a_meeting_without_a_document() {
+        struct Heard(Arc<std::sync::Mutex<Vec<String>>>);
+        #[async_trait]
+        impl Search for Heard {
+            async fn answer(&self, _cloud: &lc_core::Cloud, _question: &str, about: &str) -> Result<SearchAnswer> {
+                self.0.lock().unwrap().push(about.to_string());
+                Ok(SearchAnswer { text: "答".into(), sources: vec![Source { url: "https://example.org/a".into(), title: String::new() }] })
+            }
+        }
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let f = Fakes::new();
+        let talk = sample::talk();
+        f.store.create(&talk).unwrap();
+        let mut cx = f.ctx();
+        cx.search = Arc::new(Heard(heard.clone()));
+        ask_search(&cx, &talk.id, "修剪紀錄有人用過嗎？").await.unwrap();
+        let about = heard.lock().unwrap()[0].clone();
+        assert_eq!(about, format!("議題：{}", talk.purpose));
+        assert_eq!(about.matches(talk.topic.title.trim_end_matches('…')).count(), 1, "{about}");
+        // a meeting with a paper is told as before
+        assert_eq!(super::about(&sample::meeting()), format!("{}。目的：{}", sample::meeting().topic.title, sample::meeting().purpose));
     }
 
     #[tokio::test]

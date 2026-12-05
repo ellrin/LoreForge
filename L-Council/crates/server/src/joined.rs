@@ -41,6 +41,9 @@ fn kinds(hub: &Hub, id: &str) -> Vec<&'static str> {
 /// The real parts over `store` and `hub` on these models; the paper, the cards and the mouth are
 /// the fakes.
 fn parts(store: Arc<FileStore>, hub: Arc<Hub>, fakes: &Fakes, models: Arc<Models>) -> Ctx {
+    // every meeting reads what lies on its table through one seam, as the real server does: the
+    // fake desk paper for a paper, the meeting's own 議題 without a document
+    let paper: Arc<dyn lc_core::Paper> = Arc::new(lc_core::table::Table::new(fakes.paper.clone(), store.clone()));
     Ctx {
         store,
         emit: hub,
@@ -51,9 +54,9 @@ fn parts(store: Arc<FileStore>, hub: Arc<Hub>, fakes: &Fakes, models: Arc<Models
         terms: Arc::new(BrainTerms::new(models.clone(), None)),
         cards: fakes.cards.clone(),
         scribe: Arc::new(ModelScribe::new(models.clone())),
-        paper: fakes.paper.clone(),
-        editor: Arc::new(Echo::new(fakes.paper.clone())),
-        stylist: Arc::new(UserExpert::new(fakes.paper.clone())),
+        editor: Arc::new(Echo::new(paper.clone())),
+        stylist: Arc::new(UserExpert::new(paper.clone())),
+        paper,
         mouth: fakes.mouth.clone(),
     }
 }
@@ -72,34 +75,136 @@ impl lc_core::Speaker for SlowHands {
     }
 }
 
-/// Not a test: the whole server on the joined parts, for walking the page by hand or with a
-/// driver without a real model, a real paper, the network or `private/`. Scripted models (the last
-/// reply of a task repeats), the fake desk paper, a temp folder, no voice.
-/// `LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture`; it serves
-/// for `LC_WALK_SECONDS` (900).
-#[tokio::test]
-#[ignore = "serves the page until its time is up"]
-async fn walk() {
-    let port: u16 = std::env::var("LC_WALK_PORT").ok().and_then(|p| p.parse().ok()).expect("LC_WALK_PORT");
-    let seconds: u64 = std::env::var("LC_WALK_SECONDS").ok().and_then(|p| p.parse().ok()).unwrap_or(900);
-    let dir = tempfile::tempdir().expect("temp dir");
+/// A scripted model that answers by what it is asked: `talk` when the request (its system text or
+/// a message) holds `needle`, else `paper`. One task serves both kinds of meeting on the walk, so
+/// a meeting without a document gets its own lines and the paper meeting keeps its own.
+struct Keyed {
+    needle: &'static str,
+    talk: Arc<dyn LlmProvider>,
+    paper: Arc<dyn LlmProvider>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for Keyed {
+    fn id(&self) -> String {
+        "mock-keyed".into()
+    }
+    fn capabilities(&self) -> lore_llm::Capabilities {
+        self.paper.capabilities()
+    }
+    async fn send(&self, req: &lore_llm::LlmRequest) -> Result<lore_llm::LlmResponse, lore_llm::LlmError> {
+        let mut seen = req.system.clone();
+        for m in &req.messages {
+            for p in &m.content {
+                if let lore_llm::Part::Text { text } = p {
+                    seen.push_str(text);
+                }
+            }
+        }
+        if seen.contains(self.needle) { self.talk.send(req).await } else { self.paper.send(req).await }
+    }
+}
+
+/// `paper` for a meeting with a paper, `talk` for one whose request holds `needle`.
+fn keyed(needle: &'static str, paper: Arc<dyn LlmProvider>, talk: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
+    Arc::new(Keyed { needle, talk, paper })
+}
+
+/// Ten synthetic files of street-tree notes in `dir/files` (some with long names, a few
+/// paragraphs each, `.txt` or `.md`); the last one is empty, so that its row says no text could
+/// be read. Nothing of them is real.
+fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let folder = dir.join("files");
+    std::fs::create_dir_all(&folder).expect("the files folder");
+    let names = [
+        "canopy-cover-and-pavement-surface-temperature-field-notes-summer-campaign-three-districts-complete-version.md",
+        "inventory-methods-lidar-versus-field-survey-reading-notes.md",
+        "行道樹健康檢查作業手冊讀書筆記（第三版）含附錄與現場記錄表範例.txt",
+        "species-diversity-municipal-planting.txt",
+        "pruning-frequency-and-branch-failure-ten-year-record-summary.md",
+        "shade-provision-models-for-sidewalks.md",
+        "颱風季倒樹統計與樹種別分析.txt",
+        "root-space-and-soil-volume-notes.md",
+        "volunteer-survey-notes.md",
+        "empty-placeholder.txt",
+    ];
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let path = folder.join(name);
+            let body = if i == names.len() - 1 {
+                String::new()
+            } else {
+                (1..=4).map(|n| format!("第 {n} 段（{name}）：街道上的行道樹以樹冠遮蔭降低路面溫度，量測的方法、時間與地點各篇不同，樹冠覆蓋率與路面溫度的關係要看量法才能比較。")).collect::<Vec<_>>().join("\n\n")
+            };
+            std::fs::write(&path, body).expect("a file");
+            path
+        })
+        .collect()
+}
+
+/// The whole server on the joined parts, in `dir`: what [`walk`] serves and what the tests of the
+/// entrance go through.
+struct Served {
+    shared: crate::Shared,
+    /// For `settled()`: the same conductor the state holds.
+    room: Arc<Conductor>,
+    /// The synthetic files the fake file dialog answers with.
+    files: Vec<std::path::PathBuf>,
+}
+
+/// Scripted models (the last reply of a task repeats; a task that serves both kinds of meeting
+/// answers a meeting without a document with its own lines, [`keyed`]), the fake desk paper read
+/// through the table, a temp folder, no voice, a file dialog that answers with [`walk_files`].
+/// Every seat takes `hand_ms` to decide whether it raises its hand.
+fn served(dir: &std::path::Path, hand_ms: u64) -> Served {
     let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。"}).to_string()]).with_sources(&["https://example.org/canopy"]));
     let experts = json!({"experts": [{"name": "微氣候", "field": "都市微氣候", "why": "氣溫的量測"}, {"name": "樹木", "field": "都市林業", "why": "樹種與樹冠"}, {"name": "統計", "field": "實驗設計與統計", "why": "樣本與推論"}]});
+    let talk_experts = json!({"experts": [{"name": "量測", "field": "遙測與量測方法", "why": "十份的量法不同"}, {"name": "樹籍", "field": "行道樹管理與修剪", "why": "修剪紀錄與樹籍"}]});
+    let talk_brief = r#"{"brief":"議題從本領域看：十份的量法分三種，修剪前後的對照還沒有人做；要確認紀錄的日期。","overall":"十份是行道樹與路面溫度的筆記，量法不同。","queries":["修剪對遮蔭的影響怎麼量？"]}"#;
+    let talk_brief_again = r#"{"brief":"議題從本領域看：十份的量法分三種，修剪前後的對照還沒有人做；要確認紀錄的日期。","overall":null,"queries":[]}"#;
+    let talk_notes = [
+        json!({"items": [{"text": "結論：十份的量法分三種，先比較量法再選題目。", "refs": []}, {"text": "待辦（作者）：確認修剪紀錄有沒有日期與修剪量。", "refs": []}, {"text": "未解：溫度用手持量還是固定測站，還沒談。", "refs": []}, {"text": "想法：用修剪前後的樹冠變化當同一街段的對照。", "refs": []}], "contradictions": []}).to_string(),
+        json!({"items": [{"text": "決定：往修剪前後的樹冠變化與路面溫度做。", "refs": []}], "contradictions": []}).to_string(),
+        json!({"items": [], "contradictions": []}).to_string(),
+    ];
     let models = Arc::new(Models::with_providers(vec![
-        (task::SUGGEST, mock(&[&experts.to_string()])),
+        (task::SUGGEST, keyed("你是討論會的召集人",mock(&[&experts.to_string()]), mock(&[&talk_experts.to_string()]))),
         // 會前閱讀: the search strings can be written; there is no network here, so the reading
         // finds no paper, says so, and goes on to every seat's 文案 from the paper alone
         (task::PREP_QUERIES, mock(&[&json!({"queries": [{"q": "street trees afternoon air temperature review", "aim": "review"}, {"q": "canopy cover cooling street canyon", "aim": "classic"}]}).to_string()])),
-        (task::HAND, mock(&["樣本只有三條街", "樹種沒有分開看", "夜間的資料呢"])),
-        (task::SPEAK, mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"])),
-        (task::GHOST, mock(&[r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":"全篇談行道樹與午後氣溫，樣本偏少。","queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":null,"queries":[]}"#])),
+        (task::HAND, keyed("這場會議沒有要改的文件", mock(&["樣本只有三條街", "樹種沒有分開看", "夜間的資料呢"]), mock(&["量法要先分三種", "修剪紀錄有沒有日期", "固定測站夠不夠"]))),
+        (
+            task::SPEAK,
+            keyed(
+                "這場會議沒有要改的文件",
+                mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"]),
+                mock(&["十份的量法大致分三種：空拍影像配手持紅外線、光達分開算樹高與冠幅、衛星地表溫度。先比較這三種，再看我們自己的資料做得出哪一種。", "修剪紀錄是十份裡都沒有的。要先確認它有沒有日期與修剪量，才能對上同一街段的溫度。"]),
+            ),
+        ),
+        (
+            task::GHOST,
+            keyed(
+                "這場會議沒有要編輯的文件",
+                mock(&[r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":"全篇談行道樹與午後氣溫，樣本偏少。","queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":null,"queries":[]}"#]),
+                mock(&[talk_brief, talk_brief_again]),
+            ),
+        ),
         (task::SEARCH, pages),
-        (task::SCRIBE, mock(&[r#"{"items":[{"text":"樣本只有三條街，推論要保守。","refs":[]}],"contradictions":[]}"#, r#"{"items":[],"contradictions":[]}"#])),
+        (
+            task::SCRIBE,
+            keyed(
+                "這場會議沒有要編輯的文件",
+                mock(&[r#"{"items":[{"text":"樣本只有三條街，推論要保守。","refs":[]}],"contradictions":[]}"#, r#"{"items":[],"contradictions":[]}"#]),
+                mock(&[&talk_notes[0], &talk_notes[1], &talk_notes[2]]),
+            ),
+        ),
     ]));
     // the example roles, as a first run seeds them
     let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../private-example/LoreCouncil/roles");
     for role in std::fs::read_dir(&example).expect("the example roles").flatten() {
-        let to = dir.path().join("data/roles").join(role.file_name());
+        let to = dir.join("data/roles").join(role.file_name());
         std::fs::create_dir_all(&to).expect("a role folder");
         for file in std::fs::read_dir(role.path()).expect("a role").flatten() {
             std::fs::copy(file.path(), to.join(file.file_name())).expect("a role file");
@@ -107,18 +212,55 @@ async fn walk() {
     }
     let hub = Arc::new(Hub::new());
     let fakes = Fakes::new();
-    let store = Arc::new(FileStore::open(&dir.path().join("data")));
+    let store = Arc::new(FileStore::open(&dir.join("data")));
     let mut cx = parts(store, hub.clone(), &fakes, models.clone());
     // `LC_WALK_HAND_MS`: every seat takes this long to decide whether it raises its hand (a real
     // first round takes minutes; the wait is part of what the page has to show)
-    let wait = std::time::Duration::from_millis(std::env::var("LC_WALK_HAND_MS").ok().and_then(|p| p.parse().ok()).unwrap_or(0));
-    cx.speaker = Arc::new(SlowHands(cx.speaker.clone(), wait));
-    let deps = crate::Deps { models, room: Conductor::new(cx.clone()), cx, hub, http: Arc::new(lore_research::MockHttp::new()), voice: lore_voice::Voice::unavailable("這裡沒有語音"), isolated: true };
+    cx.speaker = Arc::new(SlowHands(cx.speaker.clone(), std::time::Duration::from_millis(hand_ms)));
+    let room = Conductor::new(cx.clone());
+    let deps = crate::Deps { models, room: room.clone(), cx, hub, http: Arc::new(lore_research::MockHttp::new()), voice: lore_voice::Voice::unavailable("這裡沒有語音"), isolated: true };
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
-    let shared = crate::state_with(None, dir.path().join("data"), dir.path().join("cache"), web, deps);
+    let shared = crate::state_with(None, dir.join("data"), dir.join("cache"), web, deps);
+    // 「加入檔案」: the dialog of the desktop shell answers with the ten files
+    let files = walk_files(dir);
+    let chosen = files.clone();
+    let _ = shared.dialog.set(Arc::new(move |_req| chosen.clone()));
+    Served { shared, room, files }
+}
+
+/// Not a test: the whole server on the joined parts, for walking the page by hand or with a
+/// driver without a real model, a real paper, the network or `private/` ([`served`]). It serves
+/// for `LC_WALK_SECONDS` (900).
+/// `LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture`
+///
+/// A meeting with a paper is made as always (the fake desk paper). A meeting without a document
+/// is reached through the entrance's own requests: `POST /api/shell/dialog {"kind":"files"}` (ten
+/// synthetic files, the last one empty), `POST /api/contents {"paths"}`, `POST /api/suggest`
+/// without a `topic` (two experts) and `POST /api/meetings` without a `topic`.
+#[tokio::test]
+#[ignore = "serves the page until its time is up"]
+async fn walk() {
+    let port: u16 = std::env::var("LC_WALK_PORT").ok().and_then(|p| p.parse().ok()).expect("LC_WALK_PORT");
+    let seconds: u64 = std::env::var("LC_WALK_SECONDS").ok().and_then(|p| p.parse().ok()).unwrap_or(900);
+    let hand_ms: u64 = std::env::var("LC_WALK_HAND_MS").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let served = served(dir.path(), hand_ms);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("the port");
     println!("walk: http://127.0.0.1:{port}/ for {seconds} s");
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(seconds), axum::serve(listener, crate::router(shared))).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(seconds), axum::serve(listener, crate::router(served.shared.clone()))).await;
+}
+
+#[test]
+fn the_walk_has_ten_files_and_one_of_them_has_no_text() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let files = walk_files(dir.path());
+    assert_eq!(files.len(), 10);
+    let read: Vec<lc_core::Content> = files.iter().map(|f| crate::contents::add(&dir.path().join("cache"), f)).collect();
+    assert_eq!(read.iter().filter(|c| c.chars == 0).count(), 1, "{read:?}");
+    let empty = read.iter().find(|c| c.chars == 0).expect("one");
+    assert_eq!((empty.title.as_str(), empty.note.is_empty()), ("empty-placeholder.txt", false));
+    assert!(read.iter().any(|c| c.title.chars().count() > 80), "a long name is there");
+    assert!(read.iter().all(|c| c.kind == "text"));
 }
 
 #[tokio::test]
@@ -215,4 +357,95 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     assert_eq!(again.log(id).expect("log").len(), store.log(id).expect("log").len());
     assert_eq!(again.briefs(id, "expert-1").expect("briefs").len(), store.briefs(id, "expert-1").expect("briefs").len());
     assert!(again.warnings(id).is_empty());
+}
+
+/// The entrance and the room of a meeting without a document, through the real routes: files are
+/// added, the meeting is made without a topic, the author speaks, a seat answers, the scribe
+/// keeps labelled items, and the minutes come out grouped. Nothing in it reads a paper.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_meeting_without_a_document_runs_from_setup_to_minutes() {
+    use crate::testkit::{call, call_raw};
+    let dir = tempfile::tempdir().expect("temp dir");
+    let served = served(dir.path(), 0);
+    let app = crate::router(served.shared.clone());
+    let texts = dir.path().join("mine");
+    std::fs::create_dir_all(&texts).expect("folder");
+    let (a, b) = (texts.join("canopy-notes.txt"), texts.join("pruning-record.md"));
+    std::fs::write(&a, "樹冠覆蓋率的量法。\n\n空拍影像與手持紅外線。").expect("a file");
+    std::fs::write(&b, "修剪紀錄有三年。\n\n每條街的修剪日期不同。").expect("a file");
+
+    // the dialog of the shell answers with the ten files of the walk; the two files are added by path
+    let (status, chosen) = call(&app, "POST", "/api/shell/dialog", Some(json!({"kind": "files"}))).await;
+    assert_eq!((status.as_u16(), chosen["paths"].as_array().map(Vec::len)), (200, Some(10)), "{chosen}");
+    assert_eq!(chosen["paths"][0], served.files[0].to_string_lossy().as_ref());
+    let paths = [a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+    let (status, added) = call(&app, "POST", "/api/contents", Some(json!({"paths": paths}))).await;
+    assert_eq!(status.as_u16(), 200, "{added}");
+    let contents = added["contents"].clone();
+    assert_eq!(contents.as_array().map(Vec::len), Some(2));
+    assert!(contents.as_array().unwrap().iter().all(|c| c["chars"].as_u64().unwrap_or(0) > 0), "{contents}");
+
+    // two experts are suggested for a 議題 without a topic
+    let purpose = "量樹冠和路面溫度的方法差在哪\n想找我們自己資料做得出來的題目";
+    let (status, suggested) = call(&app, "POST", "/api/suggest", Some(json!({"purpose": purpose, "contents": contents}))).await;
+    assert_eq!(status.as_u16(), 200, "{suggested}");
+    assert_eq!(suggested["experts"].as_array().map(Vec::len), Some(2), "{suggested}");
+
+    // the meeting: no topic, no echo seat
+    let experts: Vec<_> = suggested["experts"].as_array().unwrap().iter().map(|e| json!({"name": e["name"], "field": e["field"]})).collect();
+    let (status, made) = call(&app, "POST", "/api/meetings", Some(json!({"purpose": purpose, "contents": contents, "experts": experts}))).await;
+    assert_eq!(status.as_u16(), 200, "{made}");
+    let id = made["meeting"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(made["meeting"]["topic"]["app"], "lc");
+    let seats: Vec<&str> = made["meeting"]["seats"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(seats, ["scribe", "search", "expert-1", "expert-2", "user"], "no echo seat");
+    // the reading before the meeting is not what is tested here: it is stopped, so that nothing
+    // it writes meets the author's words
+    if let Some(job) = served.shared.jobs.get(made["job"].as_str().expect("a job")) {
+        served.shared.jobs.stop(&job).await;
+    }
+
+    // the author speaks once; seats raise their hands and one speaks; the scribe writes items
+    let (status, _) = call(&app, "POST", &format!("/api/meetings/{id}/say"), Some(json!({"text": "十份的量法差在哪？"}))).await;
+    assert_eq!(status.as_u16(), 202);
+    served.room.settled().await;
+    let (status, view) = call(&app, "GET", &format!("/api/meetings/{id}"), None).await;
+    assert_eq!(status.as_u16(), 200);
+    let log = view["log"].as_array().unwrap();
+    assert!(log.iter().all(|u| u["kind"] != "focus"), "no place is logged: {log:?}");
+    assert!(log.iter().any(|u| u["seat"] == "author" && u["kind"] == "say"));
+    assert!(log.iter().any(|u| u["seat"].as_str().is_some_and(|s| s.starts_with("expert") || s == "user") && u["kind"] == "say"), "a seat answered: {log:?}");
+    assert_eq!(view["view"], serde_json::Value::Null, "no view was ever reported");
+    let items: Vec<&str> = view["minutes"]["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()).collect();
+    assert!(items.iter().any(|t| t.starts_with("結論：")) && items.iter().any(|t| t.starts_with("待辦（作者）：")), "{items:?}");
+
+    // the minutes: the 議題, both files, the grouped items
+    let (status, bytes) = call_raw(&app, "GET", &format!("/api/meetings/{id}/minutes.md"), None).await;
+    assert_eq!(status.as_u16(), 200);
+    let md = String::from_utf8(bytes).expect("text");
+    assert!(md.contains("## 議題\n\n> 量樹冠和路面溫度的方法差在哪\n> 想找我們自己資料做得出來的題目\n"), "{md}");
+    assert!(md.contains("canopy-notes.txt") && md.contains("pruning-record.md"), "{md}");
+    assert!(md.contains("\n## 結論\n\n- ") && md.contains("\n## 待辦\n\n- ") && md.contains("作者：確認修剪紀錄"), "{md}");
+    assert!(!md.contains("目的："), "{md}");
+
+    // a file's text, by its content id
+    let first = &contents[0];
+    let (status, got) = call(&app, "GET", &format!("/api/meetings/{id}/contents/{}", first["id"].as_str().unwrap()), None).await;
+    assert_eq!(status.as_u16(), 200, "{got}");
+    assert!(got["text"].as_str().unwrap().contains("樹冠覆蓋率的量法"), "{got}");
+
+    // a rewrite cannot be had here: one that was stored is refused with the table's own words and
+    // nothing is written; a seat that is not at the table cannot be pointed at
+    let stale = lc_core::Proposal { id: "p1".into(), seat: "user".into(), ..sample::proposal() };
+    served.shared.cx.store.put_proposal(&id, &stale).expect("a proposal");
+    let (status, refused) = call(&app, "POST", &format!("/api/meetings/{id}/proposals/p1"), Some(json!({"action": "agree"}))).await;
+    assert!(!status.is_success() && refused["error"].as_str().is_some_and(|e| e.contains("沒有要編輯的文件")), "{status} {refused}");
+    assert_eq!(served.shared.cx.store.proposals(&id).expect("proposals")[0].state, ProposalState::Open);
+    let (status, _) = call(&app, "POST", &format!("/api/meetings/{id}/hands/echo"), None).await;
+    assert_eq!(status.as_u16(), 400);
+    // a view the page should not send is accepted and changes nothing
+    let (status, _) = call(&app, "POST", &format!("/api/meetings/{id}/view"), Some(json!({"file": "topic", "first": 0, "last": 0, "current": 0}))).await;
+    assert_eq!(status.as_u16(), 202);
+    assert_eq!(served.shared.cx.store.view(&id).expect("view"), None);
+    served.room.settled().await;
 }

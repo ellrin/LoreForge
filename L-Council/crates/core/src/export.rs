@@ -25,6 +25,9 @@ pub fn markdown(view: &MeetingView) -> String {
     if !when.is_empty() {
         blocks.push(plain(&when));
     }
+    if !m.has_document() {
+        return talk_markdown(view, blocks);
+    }
     let purpose = one_line(&m.purpose);
     if !purpose.is_empty() {
         blocks.push(format!("目的：{purpose}"));
@@ -54,17 +57,136 @@ pub fn markdown(view: &MeetingView) -> String {
     let rewrites = view.proposals.iter().map(|p| proposal(view, p));
     section(&mut blocks, "改寫", rewrites.collect(), "\n\n");
 
-    let parked = view.parked.iter().map(|p| {
-        let state = match p.state {
-            ParkedState::Waiting => "待處理",
-            ParkedState::Drafted => "已有草稿",
-            ParkedState::Saved => "已寫入 L-Brain",
-        };
-        item(&format!("{}：{state}", p.term))
-    });
+    let parked = view.parked.iter().map(|p| item(&format!("{}：{}", p.term, parked_state(p.state))));
     section(&mut blocks, "暫存的名詞", parked.collect(), "\n");
 
     blocks.join("\n\n") + "\n"
+}
+
+/// The minutes of a meeting without a document, after its title and date (`blocks`): the 議題 as
+/// the author wrote it, his files, who sat there, then what the scribe kept, grouped by what it
+/// is (the label that opens each item, [`Label`]). There is no 改寫 section: nothing was edited.
+fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>) -> String {
+    let m = &view.meeting;
+    let lines: Vec<&str> = m.purpose.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if !lines.is_empty() {
+        blocks.push("## 議題".into());
+        blocks.push(quote(&lines.join("\n"), ""));
+    }
+
+    let files = m.contents.iter().map(|c| {
+        let pages = if c.pages > 0 { format!("（{} 頁）", c.pages) } else { String::new() };
+        let note = one_line(&c.note);
+        let note = if note.is_empty() { String::new() } else { format!("：{note}") };
+        item(&format!("{}{pages}{note}", one_line(&c.title)))
+    });
+    section(&mut blocks, "資料", files.collect(), "\n");
+
+    let seats = m.seats.iter().map(|s| {
+        let field = one_line(&s.field);
+        if field.is_empty() {
+            item(&s.role.name)
+        } else {
+            item(&format!("{}（{field}）", s.role.name))
+        }
+    });
+    section(&mut blocks, "與會者", seats.collect(), "\n");
+
+    // each group in time order (the sort is stable: what has the same time keeps its place)
+    let mut kept: Vec<(Label, &MinuteItem, String)> = view
+        .minutes
+        .items
+        .iter()
+        .map(|i| {
+            let (label, text) = Label::split(&i.text);
+            (label, i, text)
+        })
+        .collect();
+    kept.sort_by_key(|(_, i, _)| chrono::DateTime::parse_from_rfc3339(i.at.trim()).ok().map(|t| t.timestamp_millis()));
+    for label in Label::ALL {
+        let items = kept.iter().filter(|(l, _, _)| *l == label).map(|(_, i, text)| {
+            let at = stamp(&i.at, "%H:%M");
+            item(&if at.is_empty() { text.clone() } else { format!("{at} {text}") })
+        });
+        section(&mut blocks, label.heading(), items.collect(), "\n");
+    }
+
+    let contradictions = view.minutes.contradictions.iter().map(|c| format!("{}\n\n{}\n\n{}", item(&c.note), said(view, c.a), said(view, c.b)));
+    section(&mut blocks, "前後不一致", contradictions.collect(), "\n\n");
+
+    let parked = view.parked.iter().map(|p| item(&format!("{}：{}", p.term, parked_state(p.state))));
+    section(&mut blocks, "暫存的名詞", parked.collect(), "\n");
+
+    blocks.join("\n\n") + "\n"
+}
+
+/// Which kind of item the scribe of a meeting without a document wrote: the label it opened the
+/// item with. An item without one (or with another) is a plain record.
+#[derive(Clone, Copy, PartialEq)]
+enum Label {
+    Concluded,
+    Decided,
+    Todo,
+    Open,
+    Record,
+}
+
+impl Label {
+    /// The sections, in the order they are written.
+    const ALL: [Label; 5] = [Label::Concluded, Label::Decided, Label::Todo, Label::Open, Label::Record];
+
+    fn heading(self) -> &'static str {
+        match self {
+            Label::Concluded => "結論",
+            Label::Decided => "決定",
+            Label::Todo => "待辦",
+            Label::Open => "未解",
+            Label::Record => "記錄",
+        }
+    }
+
+    /// The label of an item and the item without it. 「待辦（誰）：」 keeps who as 「誰：…」;
+    /// 「待辦：」 and 「待辦（沒說誰）：」 say nobody. 「想法：」 and every other opening stay in the
+    /// record as they are. A label with nothing after it is left as it is, never dropped.
+    fn split(text: &str) -> (Label, String) {
+        let text = text.trim();
+        let plain = || (Label::Record, text.to_string());
+        let words = [("結論", Label::Concluded), ("決定", Label::Decided), ("待辦", Label::Todo), ("未解", Label::Open), ("未決", Label::Open)];
+        let Some((word, label)) = words.into_iter().find(|(w, _)| text.starts_with(w)) else {
+            return plain();
+        };
+        let mut rest = &text[word.len()..];
+        let mut who = String::new();
+        if label == Label::Todo
+            && let Some(inner) = rest.strip_prefix('（').or_else(|| rest.strip_prefix('('))
+            && let Some(end) = inner.find(['）', ')'])
+        {
+            who = inner[..end].trim().to_string();
+            let close = inner[end..].chars().next().map_or(0, char::len_utf8);
+            rest = &inner[end + close..];
+        }
+        let rest = rest.trim_start();
+        let Some(body) = rest.strip_prefix('：').or_else(|| rest.strip_prefix(':')) else {
+            return plain();
+        };
+        let body = body.trim();
+        if body.is_empty() {
+            return plain();
+        }
+        if label == Label::Todo && !who.is_empty() && who != "沒說誰" {
+            return (label, format!("{who}：{body}"));
+        }
+        (label, body.to_string())
+    }
+}
+
+/// What became of a parked term, as the minutes say it.
+fn parked_state(state: ParkedState) -> &'static str {
+    match state {
+        ParkedState::Waiting => "待處理",
+        ParkedState::Drafted => "已有草稿",
+        ParkedState::Saved => "已寫入 L-Brain",
+    }
 }
 
 /// A heading and its items; nothing at all when there are no items.
@@ -452,5 +574,147 @@ mod tests {
         let text = markdown(&v);
         assert!(text.contains("\n\ngestern\n\n"), "{text}");
         assert!(text.contains("- kurz nach neun 還是記下來\n"), "{text}");
+    }
+
+    /// Two seats of the sample talk, a purpose of two lines with an empty one between, two files.
+    fn small_talk() -> Meeting {
+        let m = sample::meeting();
+        let pick: Vec<Seat> = ["scribe", "expert-1"].iter().filter_map(|id| m.seat(id).cloned()).collect();
+        let purpose = "量樹冠和路面溫度的方法差在哪\n\n  想找我們自己資料做得出來的題目  \n";
+        let file = |title: &str, pages: usize, note: &str| Content { id: "c1".into(), path: "/x/y".into(), title: title.into(), kind: "pdf".into(), pages, chars: 10, note: note.into() };
+        Meeting {
+            id: "m0talk".into(),
+            topic: Topic::talk("m0talk", purpose),
+            purpose: purpose.into(),
+            seats: pick,
+            created: "2026-12-06T09:00:00Z".into(),
+            prep: None,
+            scene: "idea".into(),
+            contents: vec![file("canopy-review.pdf", 3, ""), file("survey-notes.md", 0, "沒有文字（可能是掃描檔）")],
+        }
+    }
+
+    #[test]
+    fn a_meeting_without_a_document_exports_to_exactly_this() {
+        let mut v = bare(small_talk());
+        v.minutes.items = vec![
+            minute("2026-12-06T09:03:00Z", "結論：先看量法的差別。"),
+            minute("2026-12-06T09:05:00Z", "想法：用修剪紀錄當對照。"),
+            minute("2026-12-06T09:06:00Z", "待辦（作者）：確認修剪紀錄有沒有日期。"),
+            minute("2026-12-06T09:07:00Z", "待辦（沒說誰）：問有沒有固定測站。"),
+            minute("2026-12-06T09:08:00Z", "未解：固定測站夠不夠？"),
+            minute("2026-12-06T09:09:00Z", "樹籍有三年的紀錄。"),
+            minute("2026-12-06T09:10:00Z", "決定：往修剪前後的方向做。"),
+            minute("2026-12-06T09:11:00Z", "待辦：整理有溫度資料的街段。"),
+            minute("2026-12-06T09:12:00Z", "結論：量法分三種。"),
+        ];
+        let expected = "\
+# 會議記錄：量樹冠和路面溫度的方法差在哪
+
+2026-12-06 09:00
+
+## 議題
+
+> 量樹冠和路面溫度的方法差在哪
+> 想找我們自己資料做得出來的題目
+
+## 資料
+
+- canopy-review.pdf（3 頁）
+- survey-notes.md：沒有文字（可能是掃描檔）
+
+## 與會者
+
+- 書記
+- 微氣候（都市微氣候）
+
+## 結論
+
+- 09:03 先看量法的差別。
+- 09:12 量法分三種。
+
+## 決定
+
+- 09:10 往修剪前後的方向做。
+
+## 待辦
+
+- 09:06 作者：確認修剪紀錄有沒有日期。
+- 09:07 問有沒有固定測站。
+- 09:11 整理有溫度資料的街段。
+
+## 未解
+
+- 09:08 固定測站夠不夠？
+
+## 記錄
+
+- 09:05 想法：用修剪紀錄當對照。
+- 09:09 樹籍有三年的紀錄。
+";
+        assert_eq!(markdown(&v), expected);
+    }
+
+    #[test]
+    fn the_minutes_of_the_sample_talk_group_its_conclusions_things_to_do_and_open_questions() {
+        let v = sample::talk_view();
+        let text = markdown(&v);
+        assert!(text.starts_with("# 會議記錄：這十份裡面，樹冠覆蓋率和路面溫度的關係大家量法都不一樣，我想找出"), "{text}");
+        assert!(text.contains("\n## 議題\n\n> 這十份裡面"), "{text}");
+        assert!(!text.contains("目的："));
+        assert_eq!(v.meeting.contents.len(), 10);
+        let files = text.split("## 資料\n\n").nth(1).unwrap().split("\n\n## ").next().unwrap();
+        assert_eq!(files.lines().count(), 10, "{files}");
+        for c in &v.meeting.contents {
+            assert!(files.contains(&c.title), "{}", c.title);
+        }
+        assert!(!text.contains("/Users/"), "a path is never in the minutes");
+        assert!(text.contains("（41 頁）") && text.contains("沒有文字（可能是掃描檔）"));
+        assert!(text.contains("\n## 結論\n\n- 09:16 題目往「修剪前後的樹冠變化與同一街段的路面溫度」做。\n"), "{text}");
+        assert!(text.contains("\n## 待辦\n\n- 09:16 作者：確認修剪紀錄有沒有日期與修剪量；確認哪些街段有溫度資料。\n"), "{text}");
+        assert!(text.contains("\n## 未解\n\n- 09:16 溫度用手持量還是固定測站，還沒談。\n"), "{text}");
+        // the label is gone from the items, the unlabelled ones stay in the record
+        for gone in ["結論：", "待辦（", "未決："] {
+            assert!(!text.contains(&format!("- 09:16 {gone}")), "{gone}");
+        }
+        assert!(text.contains("\n## 記錄\n\n- 09:04 十份的量法分三種"), "{text}");
+        assert!(!text.contains("## 改寫"));
+        let at: Vec<usize> = ["## 議題", "## 資料", "## 與會者", "## 結論", "## 待辦", "## 未解", "## 記錄", "## 暫存的名詞"].iter().map(|h| text.find(h).unwrap_or_else(|| panic!("{h}"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+    }
+
+    #[test]
+    fn a_file_title_cannot_break_the_structure() {
+        let mut m = small_talk();
+        m.contents[0].title = "# 第一章\n## 偷來的標題".into();
+        m.contents[1].title = "- 假的清單".into();
+        m.purpose = "# 不是標題\n- 不是清單\n```\n程式".into();
+        let text = markdown(&bare(m));
+        assert!(text.contains("\n- \\# 第一章 ## 偷來的標題（3 頁）\n"), "{text}");
+        assert!(text.contains("\n- \\- 假的清單：沒有文字（可能是掃描檔）\n"), "{text}");
+        assert!(text.contains("\n> \\# 不是標題\n> \\- 不是清單\n> \\```\n> 程式\n"), "{text}");
+        // the headings are the ones of the minutes and nothing else
+        let headings: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
+        assert_eq!(headings, ["# 會議記錄：量樹冠和路面溫度的方法差在哪", "## 議題", "## 資料", "## 與會者"]);
+    }
+
+    #[test]
+    fn a_label_is_split_off_an_item_only_when_it_is_one() {
+        for (text, label, body) in [
+            ("結論：好", "結論", "好"),
+            ("結論:好", "結論", "好"),
+            ("待辦（ellrin）：寄出", "待辦", "ellrin：寄出"),
+            ("待辦(daidai):寄出", "待辦", "daidai：寄出"),
+            ("待辦（沒說誰）：寄出", "待辦", "寄出"),
+            ("待辦：寄出", "待辦", "寄出"),
+            ("未解：夠不夠", "未解", "夠不夠"),
+            ("想法：或許", "記錄", "想法：或許"),
+            ("結論", "記錄", "結論"),
+            ("結論：", "記錄", "結論："),
+            ("結論很清楚。", "記錄", "結論很清楚。"),
+        ] {
+            let (l, b) = Label::split(text);
+            assert_eq!((l.heading(), b.as_str()), (label, body), "{text}");
+        }
     }
 }
