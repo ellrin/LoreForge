@@ -290,7 +290,7 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     };
     // 「好」 to the offer the page still shows: the app is opened, no model is asked
     if let Some(p) = b.open.as_ref().filter(|_| crate::open::answer(&last) == Some(true)) {
-        return match crate::open::go(&s, &p.app, p.url.as_deref()).await {
+        return match crate::open::go(&s, p).await {
             Ok(name) => chat::fixed(vec![("opened", json!({ "app": p.app, "name": name }))], format!("{name} 開了。"), speaker_for(&s.character(b.character.as_deref()))).into_response(),
             Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e),
         };

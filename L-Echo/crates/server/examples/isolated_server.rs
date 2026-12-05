@@ -60,7 +60,7 @@ async fn main() {
             ["Sparse Attention for Long Documents", "Graph Pooling Revisited: A Unified View of Hierarchical Readout Functions", "Graph Contrastive Pretraining with Hard Negatives", "Graph Transformers under Distribution Shift", "A Graph Benchmark for Molecular Property Prediction at Scale", "Graph Rewiring for Long-Range Dependencies", "以注意力機制做影像分割"]
                 .iter()
                 .enumerate()
-                .map(|(i, t)| le_server::open::Doc { title: t.to_string(), name: format!("paper-{i}"), url: format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fpaper-{i}"), cloud_ok: true })
+                .map(|(i, t)| le_server::open::Doc::linked(*t, format!("paper-{i}"), format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fpaper-{i}"), true))
                 .collect()
         };
         shared.opening.with(

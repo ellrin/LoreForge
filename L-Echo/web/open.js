@@ -28,10 +28,10 @@
     if (O.row?.isConnected) { O.row.replaceChildren(); O.row.hidden = true; }
   }
 
-  async function go(app, url, btn) {
+  async function go(app, url, file, btn) {
     btn.disabled = true;
     try {
-      const r = await fetch("/api/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ app, url: url || undefined }) });
+      const r = await fetch("/api/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ app, url: url || undefined, file: file || undefined }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `${r.status}`);
       clear();
@@ -42,19 +42,20 @@
     }
   }
 
-  function button(app, url, label, title) {
-    const b = el("button", { type: "button", class: "btn small", title, onclick: () => go(app, url, b) }, el("span", { "data-icon": "external" }), el("span", { class: "t" }, label));
+  /** `what`: `{ url?, file? }` (a file of L-Shelf's catalog has no link yet); `place`: where the file is. */
+  function button(app, what, label, title, place) {
+    const b = el("button", { type: "button", class: "btn small", title, onclick: () => go(app, what.url, what.file, b) }, el("span", { "data-icon": "external" }), el("span", { class: "t" }, label, ...(place ? [el("span", { class: "place" }, place)] : [])));
     return b;
   }
 
   window.LoreEchoOpen = {
-    /** SSE `open`: `{ app, name, url?, title?, choices: [{ title, url }] }`. */
+    /** SSE `open`: `{ app, name, url? | file?, title?, choices: [{ title, url? | file?, app?, place? }], more? }`. */
     event(d) {
       const r = row();
       if (!r || !d?.app) return;
       O.offer = d;
       const many = d.choices?.length;
-      r.replaceChildren(...(many ? d.choices.map((c) => button(d.app, c.url, c.title, c.title)) : [button(d.app, d.url, "開啟", d.title ? `${d.name}：${d.title}` : d.name)]));
+      r.replaceChildren(...(many ? d.choices.map((c) => button(c.app || d.app, c, c.title, c.title, c.place)) : [button(d.app, d, "開啟", d.title ? `${d.name}：${d.title}` : d.name)]));
       if (d.more) r.append(el("span", { class: "note" }, `還有 ${d.more} 個`));   // not listed: he says it more exactly
       r.hidden = false;
       if (typeof paintIcons === "function") paintIcons(r);
@@ -65,7 +66,7 @@
     pending() {
       const o = O.offer;
       clear();
-      return o && !o.choices?.length ? { app: o.app, url: o.url } : undefined;
+      return o && !o.choices?.length ? { app: o.app, url: o.url, file: o.file } : undefined;
     },
     clear,
   };

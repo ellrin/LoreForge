@@ -33,6 +33,8 @@ struct T {
     fail: Arc<Mutex<Option<String>>>,
     /// Which apps were asked for their documents: `(app, a closed one may be started)`.
     asks: Arc<Mutex<Vec<(String, bool)>>>,
+    /// Files an app was asked to take in: `(app, path)`.
+    imports: Arc<Mutex<Vec<(String, String)>>>,
     /// Briefs the fake app in front was asked for.
     briefs: Arc<AtomicUsize>,
 }
@@ -46,8 +48,8 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn papers() -> Vec<Doc> {
-    let d = |title: &str, name: &str| Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2F{name}"), cloud_ok: true };
-    let word = Doc { title: "budget memo".into(), name: "budget memo".into(), url: "lore-pc://open?path=%2Ftmp%2Fnotes%2Fbudget+memo.docx".into(), cloud_ok: false };
+    let d = |title: &str, name: &str| Doc::linked(title, name, format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2F{name}"), true);
+    let word = Doc::linked("budget memo", "budget memo", "lore-pc://open?path=%2Ftmp%2Fnotes%2Fbudget+memo.docx", false);
     vec![word, d("Sparse Attention for Long Documents", "sparse-attn"), d("Graph Pooling Revisited", "graph-pool"), d("Graph Contrastive Pretraining", "graph-cl")]
 }
 
@@ -76,13 +78,25 @@ impl T {
                 asked.lock().unwrap().push((app.to_string(), start));
                 let docs = match app {
                     "pc" => papers(),
-                    "sc" => vec![Doc { title: "group meeting".into(), name: "group meeting".into(), url: "lore-sc://deck/group%20meeting".into(), cloud_ok: true }],
-                    "lr" => vec![Doc { title: "Sparse Attention for Long Documents".into(), name: "sa".into(), url: "lore-lr://paper/ab12".into(), cloud_ok: true }],
+                    "sc" => vec![Doc::linked("group meeting", "group meeting", "lore-sc://deck/group%20meeting", true)],
+                    "lr" => vec![Doc::linked("Sparse Attention for Long Documents", "sa", "lore-lr://paper/ab12", true)],
                     _ => vec![],
                 };
                 Box::pin(async move { docs })
             }),
         );
+        // taking a file in: recorded, never a real app
+        let imports: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let im = imports.clone();
+        shared.opening.with_import(Arc::new(move |app, path| {
+            im.lock().unwrap().push((app.to_string(), path.to_string()));
+            let url = match app {
+                "pc" => "lore-pc://open?path=%2Ftmp%2Fx.tex".to_string(),
+                "sc" => "lore-sc://deck/quarterly%20review".to_string(),
+                _ => "lore-lr://paper/cd34".to_string(),
+            };
+            Box::pin(async move { Ok(url) })
+        }));
         let briefs = Arc::new(AtomicUsize::new(0));
         let b = briefs.clone();
         shared.focus.with_link(Link {
@@ -94,7 +108,7 @@ impl T {
             act: Arc::new(|_, _| Ok(())),
             alive: Arc::new(|_| true),
         });
-        T { _tmp: tmp, root, shared, opened, fail, briefs, asks }
+        T { _tmp: tmp, root, shared, opened, fail, briefs, asks, imports }
     }
 
     fn mock(replies: &[&str]) -> (T, Arc<MockProvider>) {
@@ -260,7 +274,7 @@ async fn open_a_file_by_name_finds_the_app_that_has_it() {
     let ev = t.say("幫我打開 graph-pool", json!({})).await;
     assert_eq!((of(&ev, "open").unwrap()["name"].as_str(), of(&ev, "open").unwrap()["title"].as_str()), (Some("L-Paper"), Some("Graph Pooling Revisited")));
     assert!(t.asks.lock().unwrap().iter().all(|(_, start)| !start));
-    // a file nobody has: 檔案 is still L-Shelf's word
+    // a file nobody has, and no catalog here: 檔案 is still L-Shelf's word
     let ev = t.say("幫我打開 budget-plan 那個檔案", json!({})).await;
     assert_eq!(of(&ev, "open").unwrap(), &json!({ "app": "ls", "name": "L-Shelf", "choices": [], "ask": "要開 L-Shelf 嗎？" }));
     // nothing to open in the sentence: nobody is asked
@@ -268,6 +282,59 @@ async fn open_a_file_by_name_finds_the_app_that_has_it() {
     let (s, _) = t.raw("/api/chat", json!({ "messages": [{ "role": "user", "text": "group meeting 是什麼時候" }] })).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "an ordinary sentence, and no model here");
     assert!(t.asks.lock().unwrap().is_empty() && t.opened().is_empty());
+}
+
+/// A synthetic L-Shelf catalog (no L-Shelf running): `(id, name)` files that exist in a temp folder.
+fn catalog(t: &T, files: &[(&str, &str)]) -> PathBuf {
+    let (data, cat) = (t.root.join("files"), t.root.join("catalog"));
+    for d in [data.clone(), cat.join("files"), cat.join("edits")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for (id, name) in files {
+        let path = data.join(name);
+        std::fs::write(&path, "x").unwrap();
+        let rec = json!({ "sha256": id, "size": 1, "kind": "document", "names": [name], "seen_at": [{ "path": path.to_string_lossy(), "first_seen": "2026-11-01T00:00:00Z", "last_seen": "2026-11-02T00:00:00Z" }], "times": [{ "axis": "fs_modified", "value": "2026-11-02T10:00:00Z", "source": "fs" }] });
+        std::fs::write(cat.join("files").join(format!("{id}.json")), rec.to_string()).unwrap();
+    }
+    t.shared.find.pin_catalog(&cat);
+    data
+}
+
+#[tokio::test]
+async fn open_a_file_no_app_has_yet_is_found_in_the_catalog_and_taken_in() {
+    let (t, mock) = T::mock(&["不該被問到"]);
+    let data = catalog(&t, &[("aa11", "quarterly review.pptx"), ("bb22", "quarterly numbers.csv"), ("cc33", "reading list.pdf"), ("dd44", "reading notes.tex")]);
+    // one file fits: the app its kind belongs to, no link yet, no model sees the name
+    let ev = t.say("我最近開了一個 quarterly review 的檔案，能幫我打開嗎", json!({})).await;
+    let o = of(&ev, "open").unwrap();
+    assert_eq!((o["name"].as_str(), o["title"].as_str(), o["file"].as_str(), o.get("url")), (Some("L-Slide"), Some("quarterly review.pptx"), Some("aa11"), None));
+    assert_eq!(of(&ev, "done").unwrap()["text"], "要用 L-Slide 開《quarterly review.pptx》嗎？");
+    assert!(mock.seen.lock().unwrap().is_empty() && t.imports.lock().unwrap().is_empty() && t.opened().is_empty(), "asking takes nothing in");
+    // 「好」: L-Slide takes the file in (found again by its id), then opens what it made of it
+    let ev = t.say("好", json!({ "open": { "app": "sc", "file": "aa11" } })).await;
+    assert_eq!(of(&ev, "done").unwrap()["text"], "L-Slide 開了。");
+    assert_eq!(*t.imports.lock().unwrap(), [("sc".to_string(), data.join("quarterly review.pptx").to_string_lossy().to_string())]);
+    assert_eq!(t.opened(), [("L-Slide".to_string(), Some("lore-sc://deck/quarterly%20review".to_string()))]);
+    // two kinds fit: he chooses, each with its own app; a kind no app opens (csv) is not offered
+    let ev = t.say("幫我打開 reading 那個檔案", json!({})).await;
+    let o = of(&ev, "open").unwrap();
+    let mut got: Vec<(String, String)> = o["choices"].as_array().unwrap().iter().map(|c| (c["title"].as_str().unwrap().to_string(), c["app"].as_str().unwrap().to_string())).collect();
+    got.sort();
+    assert_eq!(got, [("reading list.pdf".to_string(), "lr".to_string()), ("reading notes.tex".to_string(), "pc".to_string())]);
+    assert_eq!(of(&ev, "done").unwrap()["text"], "要開哪一個？");
+    // the button: the file's own kind decides the app, whatever the page says
+    assert_eq!(t.json("/api/open", json!({ "app": "pc", "file": "cc33" })).await, (StatusCode::OK, json!({ "ok": true, "name": "L-Reader" })));
+    assert_eq!(t.imports.lock().unwrap().last().unwrap().0, "lr");
+    // a file that is gone, or an id that is none
+    std::fs::remove_file(data.join("reading notes.tex")).unwrap();
+    assert_eq!(t.json("/api/open", json!({ "app": "pc", "file": "dd44" })).await, (StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "這個檔案已經不在原處" })));
+    assert_eq!(t.json("/api/open", json!({ "app": "pc", "file": "../../etc" })).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    // 「xxx.pptx」 with the kind said: L-Slide has no such deck, the catalog has the file
+    let ev = t.say("幫我打開 quarterly review 那個 pptx", json!({})).await;
+    assert_eq!(of(&ev, "open").unwrap()["file"], "aa11");
+    // nothing fits: L-Shelf is offered, as before
+    let ev = t.say("幫我打開 holiday 那個檔案", json!({})).await;
+    assert_eq!(of(&ev, "open").unwrap()["app"], "ls");
 }
 
 #[tokio::test]

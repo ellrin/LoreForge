@@ -11,7 +11,7 @@
 //! |---|---|
 //! | `POST /api/chat` SSE `open` | an [`Offer`]: `{ app, name, url?, title?, choices: [{ title, url }], more?, ask }` for the page's button(s) |
 //! | `POST /api/chat { open: { app, url? } }` | the offer still on the page; with 「好」 as the new message the app is opened: SSE `opened { app, name }`, `done` |
-//! | `POST /api/open { app, url? }` | the button → `{ ok, name }`; 400 an app or link that is not offered here; 500 `{ error }` it did not open |
+//! | `POST /api/open { app, url? \| file? }` | the button (`file` = a file of L-Shelf's catalog: the app its kind belongs to takes it in, then opens it) → `{ ok, name }`; 400 an app or link that is not offered here; 500 `{ error }` it did not open |
 //!
 //! Words: `crates/server/open.toml` (neutral, compiled in) plus the author's own in
 //! `private/LoreEcho/open.toml`. His documents are read on this machine: L-Paper's papers, L-Slide's
@@ -22,7 +22,9 @@
 //!
 //! 「幫我打開 xxx 檔案」 names no app: the three lists are searched and the app that has it is offered
 //! ([`file_ask`], [`FILE_FIT`]). A turn that carries a selection or a quiz answer, or belongs to a
-//! function of the app in front, offers only when it names the app.
+//! function of the app in front, offers only when it names the app. A file none of the three has is
+//! looked up in L-Shelf's catalog ([`shelved`]; its name goes to no model) and taken in by its app on
+//! yes: L-Paper opens the path, L-Reader and L-Slide import it ([`Import`]).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -287,8 +289,38 @@ pub struct Doc {
     /// The app's own link to it (`lore-pc://open?path=…`, `lore-ch://project/<id>`).
     pub url: String,
     /// Its title may go to a cloud model: papers, decks and L-Chron's projects (the author's rules);
-    /// not a Word or text file.
+    /// not a Word or text file, and no file found through L-Shelf.
     pub cloud_ok: bool,
+    /// A file of L-Shelf's catalog (its id) that the app has not opened before: `url` is empty, the
+    /// app takes the file in when he says yes ([`go`]).
+    pub file: Option<String>,
+    /// The app that opens it, when the documents of one list belong to several apps.
+    pub app: Option<String>,
+    /// Where it is (`~/…`), to tell two files of one name apart.
+    pub place: String,
+}
+
+impl Doc {
+    /// A document an app lists and opens by its own link.
+    pub fn linked(title: impl Into<String>, name: impl Into<String>, url: impl Into<String>, cloud_ok: bool) -> Doc {
+        Doc { title: title.into(), name: name.into(), url: url.into(), cloud_ok, file: None, app: None, place: String::new() }
+    }
+}
+
+/// The app that opens a file of this name: LaTeX, Word and text in L-Paper, a deck in L-Slide, a
+/// PDF in L-Reader.
+pub fn app_for(name: &str) -> Option<&'static str> {
+    match Path::new(name).extension()?.to_str()?.to_lowercase().as_str() {
+        "tex" | "docx" | "doc" | "txt" | "md" => Some("pc"),
+        "pptx" => Some("sc"),
+        "pdf" => Some("lr"),
+        _ => None,
+    }
+}
+
+/// The extensions [`app_for`] knows, for `app` (`None`: all of them).
+pub fn exts_of(app: Option<&str>) -> Vec<String> {
+    ["tex", "docx", "doc", "txt", "md", "pptx", "pdf"].iter().filter(|e| app.is_none_or(|a| app_for(&format!("x.{e}")) == Some(a))).map(|e| e.to_string()).collect()
 }
 
 fn cjk(c: char) -> bool {
@@ -354,7 +386,17 @@ pub fn rank(t: &Table, text: &str, docs: &[Doc]) -> Found {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Choice {
     pub title: String,
-    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A file of L-Shelf's catalog instead of a link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The app that opens this one (the offer's app when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Where it is (`~/…`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub place: String,
 }
 
 /// What L-Echo asks to open (SSE `open`).
@@ -368,6 +410,9 @@ pub struct Offer {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The one document is a file of L-Shelf's catalog (no link yet).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     /// Several found: he picks one.
     pub choices: Vec<Choice>,
     /// As many more fit as well and are not listed (he says it more exactly).
@@ -391,18 +436,22 @@ fn is_zero(n: &usize) -> bool {
 pub fn offer(app: &str, found: Found) -> Offer {
     let name = lore_home::ports::app_name(app).to_string();
     let private = found.docs.iter().any(|d| !d.cloud_ok);
-    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, choices: vec![], more: found.more, private, progress: false };
+    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, file: None, choices: vec![], more: found.more, private, progress: false };
     let found = found.docs;
+    let link = |d: &Doc| (!d.url.is_empty()).then(|| d.url.clone());
     match found.len() {
         0 => {}
         1 => {
-            o.ask = format!("要開 {} 的《{}》嗎？", o.name, found[0].title);
-            o.url = Some(found[0].url.clone());
+            // a file from L-Shelf: the app is new to it, so 「用 … 開」
+            o.ask = if found[0].file.is_some() { format!("要用 {} 開《{}》嗎？", o.name, found[0].title) } else { format!("要開 {} 的《{}》嗎？", o.name, found[0].title) };
+            o.url = link(&found[0]);
+            o.file = found[0].file.clone();
             o.title = Some(found[0].title.clone());
         }
         _ => {
-            o.ask = format!("要開 {} 的哪一個？", o.name);
-            o.choices = found.into_iter().map(|d| Choice { title: d.title, url: d.url }).collect();
+            let mixed = found.iter().any(|d| d.app.as_deref().is_some_and(|a| a != app));
+            o.ask = if mixed || found[0].file.is_some() { "要開哪一個？".to_string() } else { format!("要開 {} 的哪一個？", o.name) };
+            o.choices = found.into_iter().map(|d| Choice { url: link(&d), title: d.title, file: d.file, app: d.app, place: d.place }).collect();
         }
     }
     o
@@ -438,6 +487,9 @@ pub struct Pending {
     pub app: String,
     #[serde(default)]
     pub url: Option<String>,
+    /// A file of L-Shelf's catalog (its id) instead of a link.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 /// Only the six apps, and only that app's own link.
@@ -459,17 +511,26 @@ pub type Launch = Arc<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + 
 /// started (behind the other windows) to ask it, `false` = only a running one is asked.
 pub type Docs = Arc<dyn Fn(&str, bool) -> Pin<Box<dyn Future<Output = Vec<Doc>> + Send>> + Send + Sync>;
 
+/// An app (`pc`, `sc`, `lr`) takes in the file at this path: the app's link to it.
+pub type Import = Arc<dyn Fn(&str, &str) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync>;
+
 /// How apps are opened and asked for their documents: nothing until [`Opening::use_system`] (the real
 /// app) or [`Opening::with`] (tests: a recording fake, never a launch).
 #[derive(Default)]
 pub struct Opening {
     launch: RwLock<Option<Launch>>,
     docs: RwLock<Option<Docs>>,
+    import: RwLock<Option<Import>>,
 }
 
 impl Opening {
     pub fn use_system(&self) {
         self.with(Arc::new(os_launch), Arc::new(|app, start| Box::pin(app_docs(app.to_string(), start))));
+        self.with_import(Arc::new(|app, path| Box::pin(app_import(app.to_string(), path.to_string()))));
+    }
+
+    pub fn with_import(&self, import: Import) {
+        *self.import.write().unwrap_or_else(|e| e.into_inner()) = Some(import);
     }
 
     pub fn with(&self, launch: Launch, docs: Docs) {
@@ -523,6 +584,38 @@ async fn server(app: &str, start: bool) -> Option<String> {
     None
 }
 
+/// The app's link to the file at `path`: L-Paper opens a path as it is; L-Reader and L-Slide take
+/// the file in first (their own import routes, by path) and say what it is called there.
+async fn app_import(app: String, path: String) -> Result<String, String> {
+    let name = lore_home::ports::app_name(&app).to_string();
+    if app == "pc" {
+        return reqwest::Url::parse_with_params("lore-pc://open", [("path", path.as_str())]).map(|u| u.to_string()).map_err(|e| e.to_string());
+    }
+    let base = server(&app, true).await.ok_or_else(|| format!("{name} 沒有回應（打開 {name} 再試一次）"))?;
+    let route = if app == "lr" { "/api/papers/import" } else { "/api/decks/import" };
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(60)).no_proxy().build().unwrap_or_default();
+    // L-Slide makes a new deck of every import: a deck already called like the file is that file, opened as it is
+    // (L-Reader knows a PDF it already has by its content)
+    if app == "sc" {
+        let stem = Path::new(&path).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+        let info: Value = match client.get(format!("{base}/api/info")).send().await {
+            Ok(r) => r.json().await.unwrap_or(Value::Null),
+            Err(_) => Value::Null,
+        };
+        if let Some(d) = decks_from(&info).into_iter().find(|d| d.name == stem) {
+            return Ok(d.url);
+        }
+    }
+    let r = client.post(format!("{base}{route}")).json(&json!({ "path": path })).send().await.map_err(|e| format!("{name}：{e}"))?;
+    let ok = r.status().is_success();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    if !ok {
+        return Err(v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("{name} 收不下這個檔案")));
+    }
+    let docs = if app == "lr" { read_from(&json!({ "papers": [v["paper"]] })) } else { decks_from(&json!({ "decks": [v["name"]] })) };
+    docs.into_iter().next().map(|d| d.url).ok_or_else(|| format!("{name} 收不下這個檔案"))
+}
+
 async fn app_docs(app: String, start: bool) -> Vec<Doc> {
     if !FILE_APPS.contains(&app.as_str()) {
         return vec![];
@@ -551,7 +644,7 @@ pub fn decks_from(info: &Value) -> Vec<Doc> {
         .filter_map(|n| {
             let mut u = reqwest::Url::parse("lore-sc://deck/x").ok()?;
             u.path_segments_mut().ok()?.clear().push(n);
-            Some(Doc { title: n.to_string(), name: n.to_string(), url: u.to_string(), cloud_ok: true })
+            Some(Doc::linked(n, n, u.to_string(), true))
         })
         .collect()
 }
@@ -565,7 +658,7 @@ pub fn read_from(list: &Value) -> Vec<Doc> {
             let sha = p["sha256"].as_str().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()))?;
             let name = p["original_name"].as_str().unwrap_or_default().trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
             let title = p["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| name.clone());
-            (!title.is_empty()).then(|| Doc { title, name, url: format!("lore-lr://paper/{sha}"), cloud_ok: true })
+            (!title.is_empty()).then(|| Doc::linked(title, name, format!("lore-lr://paper/{sha}"), true))
         })
         .collect()
 }
@@ -586,7 +679,7 @@ pub fn papers_from(root: Option<&str>, cards: &Value) -> Vec<Doc> {
         let title = c["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| if c["kind"].is_string() && !base.is_empty() { base.clone() } else { name.clone() });
         // a Word or text file is not a paper: its name stays on this machine
         let cloud_ok = !matches!(c["kind"].as_str(), Some("docx" | "txt"));
-        out.push(Doc { title, name: if c["path"].is_string() && !base.is_empty() { base } else { name }, url: url.to_string(), cloud_ok });
+        out.push(Doc::linked(title, if c["path"].is_string() && !base.is_empty() { base } else { name }, url.to_string(), cloud_ok));
     }
     out
 }
@@ -615,14 +708,22 @@ pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
         if let Some((app, found)) = best {
             return Some(offer(app, found));
         }
+        // none of the three has it: his files (L-Shelf's catalog), when he says it is a file
+        if start && let Some(o) = shelved(s, &table, text, None).await {
+            return Some(o);
+        }
     }
     let hit = hit?;
     let docs = match hit.app.as_str() {
         "pc" | "sc" | "lr" => s.opening.docs(&hit.app, true).await,
-        "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc { url: format!("lore-ch://project/{id}"), title: name.clone(), name, cloud_ok: true }).collect(),
+        "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc::linked(name.clone(), name, format!("lore-ch://project/{id}"), true)).collect(),
         _ => vec![],
     };
     let found = rank(&table, text, &docs);
+    // 「幫我打開 xxx.pptx」: L-Slide has no such deck yet, his files may
+    if found.docs.is_empty() && !named_only && FILE_APPS.contains(&hit.app.as_str()) && file_ask(&table, text).is_some() && let Some(o) = shelved(s, &table, text, Some(&hit.app)).await {
+        return Some(o);
+    }
     if found.docs.is_empty() && s.focus.current().is_some_and(|r| r.app == hit.app) {
         return None;
     }
@@ -632,8 +733,44 @@ pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
     Some(o)
 }
 
+/// His files that the sentence names (L-Shelf's catalog, [`crate::find::lookup`]), of the kinds `app`
+/// opens (`None`: any of the three). One word of the name is enough here: he said it is a file, and
+/// what is found is only listed. The names go to no model ([`Offer::private`]).
+async fn shelved(s: &Shared, table: &Table, text: &str, app: Option<&str>) -> Option<Offer> {
+    let found = crate::find::lookup(s, text, &exts_of(app)).await;
+    let docs: Vec<Doc> = found
+        .into_iter()
+        .filter_map(|c| {
+            let app = app_for(&c.name)?;
+            let stem = Path::new(&c.name).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+            Some(Doc { title: c.name, name: stem, url: String::new(), cloud_ok: false, file: Some(c.id), app: Some(app.to_string()), place: c.folder })
+        })
+        .collect();
+    // a file's name is its title: its words are what he says
+    let named: Vec<Doc> = docs.iter().map(|d| Doc { title: d.name.clone(), ..d.clone() }).collect();
+    let fit = rank(table, text, &named);
+    if fit.docs.is_empty() {
+        return None;
+    }
+    let keep: Vec<Doc> = fit.docs.iter().filter_map(|n| docs.iter().find(|d| d.file == n.file).cloned()).collect();
+    let first = keep.first()?.app.clone()?;
+    Some(offer(&first, Found { score: fit.score, more: fit.more, docs: keep }))
+}
+
+/// Open what he said yes to: the application's name, or why it did not open. A file of L-Shelf's
+/// catalog is found again by its id (the page sends no path) and taken in by the app its kind
+/// belongs to, whatever app the page names.
+pub async fn go(s: &Shared, p: &Pending) -> Result<String, String> {
+    let Some(id) = p.file.as_deref() else { return go_link(s, &p.app, p.url.as_deref()).await };
+    let path = crate::find::located(s, id).await.ok_or("這個檔案已經不在原處")?;
+    let app = app_for(&path).ok_or("這種檔案沒有 App 可以開")?;
+    let import = s.opening.import.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| format!("這裡不能打開 {}", lore_home::ports::app_name(app)))?;
+    let url = import(app, &path).await?;
+    go_link(s, app, Some(&url)).await
+}
+
 /// Open `app` (on `url`): the application's name, or why it did not open.
-pub async fn go(s: &Shared, app: &str, url: Option<&str>) -> Result<String, String> {
+pub async fn go_link(s: &Shared, app: &str, url: Option<&str>) -> Result<String, String> {
     allowed(app, url)?;
     let name = lore_home::ports::app_name(app).to_string();
     let Some(launch) = s.opening.launch.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Err(format!("這裡不能打開 {name}")) };
@@ -648,10 +785,10 @@ pub fn routes() -> Router<Shared> {
 
 async fn open_post(State(s): State<Shared>, body: Option<Json<Pending>>) -> Response {
     let Some(Json(b)) = body else { return (StatusCode::BAD_REQUEST, Json(json!({ "error": "要送 { app, url? }" }))).into_response() };
-    if let Err(e) = allowed(&b.app, b.url.as_deref()) {
+    if b.file.is_none() && let Err(e) = allowed(&b.app, b.url.as_deref()) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
     }
-    match go(&s, &b.app, b.url.as_deref()).await {
+    match go(&s, &b).await {
         Ok(name) => Json(json!({ "ok": true, "name": name })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
     }
@@ -764,6 +901,21 @@ mod tests {
     }
 
     #[test]
+    fn a_files_kind_says_its_app() {
+        assert_eq!((app_for("a.tex"), app_for("b.PPTX"), app_for("c.pdf"), app_for("d.docx"), app_for("e.csv"), app_for("noext")), (Some("pc"), Some("sc"), Some("lr"), Some("pc"), None, None));
+        assert_eq!(exts_of(Some("sc")), ["pptx"]);
+        assert_eq!(exts_of(None).len(), 7);
+        // a file from L-Shelf: no link yet, its name stays here, 「用 … 開」
+        let f = Doc { title: "budget plan.pptx".into(), name: "budget plan".into(), url: String::new(), cloud_ok: false, file: Some("aa11".into()), app: Some("sc".into()), place: "~/Documents".into() };
+        let one = offer("sc", Found { score: 2, docs: vec![f.clone()], more: 0 });
+        assert_eq!((one.ask.as_str(), one.url.as_deref(), one.file.as_deref(), one.private), ("要用 L-Slide 開《budget plan.pptx》嗎？", None, Some("aa11"), true));
+        let g = Doc { title: "budget plan.pdf".into(), file: Some("bb22".into()), app: Some("lr".into()), ..f.clone() };
+        let two = offer("sc", Found { score: 2, docs: vec![f, g], more: 0 });
+        assert_eq!(two.ask, "要開哪一個？");
+        assert_eq!(serde_json::to_value(&two.choices).unwrap(), json!([{ "title": "budget plan.pptx", "file": "aa11", "app": "sc", "place": "~/Documents" }, { "title": "budget plan.pdf", "file": "bb22", "app": "lr", "place": "~/Documents" }]));
+    }
+
+    #[test]
     fn yes_and_no() {
         for y in ["好", "好的。", "OK", "開吧！", " 嗯 "] {
             assert_eq!(answer(y), Some(true), "{y}");
@@ -777,7 +929,7 @@ mod tests {
     }
 
     fn doc(title: &str, name: &str) -> Doc {
-        Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2F{name}"), cloud_ok: true }
+        Doc::linked(title, name, format!("lore-pc://open?path=%2Ftmp%2F{name}"), true)
     }
 
     #[test]
@@ -843,7 +995,7 @@ mod tests {
         ]);
         let docs = papers_from(Some("/tmp/ws"), &cards);
         assert_eq!(docs.len(), 3);
-        assert_eq!(docs[0], Doc { title: "Graph Pooling".into(), name: "graph-pool".into(), url: "lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fgraph-pool".into(), cloud_ok: true });
+        assert_eq!(docs[0], Doc::linked("Graph Pooling", "graph-pool", "lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fgraph-pool", true));
         assert_eq!(docs.iter().map(|d| d.cloud_ok).collect::<Vec<_>>(), [true, true, false], "a Word file's name stays on this machine");
         assert!(offer("pc", Found { score: 1000, docs: vec![docs[2].clone()], more: 0 }).private && !offer("pc", Found { score: 1000, docs: vec![docs[0].clone()], more: 0 }).private);
         assert_eq!((docs[1].title.as_str(), docs[1].name.as_str()), ("o1", "thesis"));
@@ -855,7 +1007,7 @@ mod tests {
         assert_eq!(decks.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(), ["lore-sc://deck/group%20meeting", "lore-sc://deck/%E7%B0%A1%E5%A0%B1%20%E4%B8%80"]);
         assert!(decks.iter().all(|d| allowed("sc", Some(&d.url)).is_ok()));
         let read = read_from(&json!({ "papers": [{ "sha256": "ab12", "title": "Graph Pooling", "original_name": "gp.pdf" }, { "sha256": "cd34", "title": "", "original_name": "scan 3.pdf" }, { "sha256": "../x", "title": "bad" }] }));
-        assert_eq!(read, [Doc { title: "Graph Pooling".into(), name: "gp".into(), url: "lore-lr://paper/ab12".into(), cloud_ok: true }, Doc { title: "scan 3".into(), name: "scan 3".into(), url: "lore-lr://paper/cd34".into(), cloud_ok: true }]);
+        assert_eq!(read, [Doc::linked("Graph Pooling", "gp", "lore-lr://paper/ab12", true), Doc::linked("scan 3", "scan 3", "lore-lr://paper/cd34", true)]);
         // no workspace: only the ones with their own path
         assert_eq!(papers_from(None, &cards).len(), 2);
         assert!(papers_from(Some("/tmp/ws"), &json!({})).is_empty());

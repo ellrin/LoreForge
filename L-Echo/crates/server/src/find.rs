@@ -449,6 +449,27 @@ pub async fn candidates(base: &str, q: &str, exts: &[String]) -> Result<Vec<Cand
     Ok(found)
 }
 
+/// The author's files that fit `q`, for any caller: L-Shelf while it runs, else its catalog on this
+/// machine (read-only; L-Shelf is not started). Empty when there is neither.
+pub async fn lookup(s: &Shared, q: &str, exts: &[String]) -> Vec<Candidate> {
+    if let Some(base) = shelf(s) {
+        return candidates(&base, q.trim(), exts).await.unwrap_or_default();
+    }
+    let Some(dir) = catalog_dir(s) else { return vec![] };
+    let (s2, q, exts) = (s.clone(), q.trim().to_string(), exts.to_vec());
+    tokio::task::spawn_blocking(move || local_candidates(&s2, &dir, &q, &exts)).await.unwrap_or_default()
+}
+
+/// Where the file `id` of [`lookup`] is now (`None`: no longer there).
+pub async fn located(s: &Shared, id: &str) -> Option<String> {
+    if let Some(base) = shelf(s) {
+        return path_of(&base, id).await;
+    }
+    let dir = catalog_dir(s)?;
+    let (s2, id) = (s.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || local_path_of(&s2, &dir, &id)).await.ok().flatten()
+}
+
 #[derive(serde::Deserialize)]
 struct SearchQ {
     q: Option<String>,
