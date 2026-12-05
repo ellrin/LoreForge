@@ -153,6 +153,41 @@ impl OpenAiCompat {
     }
 }
 
+/// What of a streamed reply may be shown. With `zh_tw` a piece is held until its clause ends
+/// (`zhtw::Clauses`): a character or half a word converted alone comes out wrong (发 of 头发,
+/// 数 of 数据), and what was shown cannot be taken back.
+struct Relay {
+    #[cfg(feature = "zhtw")]
+    clauses: Option<crate::zhtw::Clauses>,
+}
+
+impl Relay {
+    fn new(zh_tw: bool) -> Relay {
+        let _ = zh_tw;
+        Relay {
+            #[cfg(feature = "zhtw")]
+            clauses: zh_tw.then(crate::zhtw::Clauses::default),
+        }
+    }
+
+    fn push(&mut self, piece: &str) -> String {
+        #[cfg(feature = "zhtw")]
+        if let Some(c) = &mut self.clauses {
+            return c.push(piece);
+        }
+        piece.to_string()
+    }
+
+    /// The end: what was still held, and the whole reply (`all` as it came, or as it was shown).
+    fn finish(&mut self, all: String) -> (String, String) {
+        #[cfg(feature = "zhtw")]
+        if let Some(c) = &mut self.clauses {
+            return c.finish();
+        }
+        (String::new(), all)
+    }
+}
+
 #[async_trait]
 impl LlmProvider for OpenAiCompat {
     fn id(&self) -> String {
@@ -197,7 +232,8 @@ impl LlmProvider for OpenAiCompat {
         let mut parser = SseParser::new();
         let mut text = String::new();
         let mut finish = Value::Null;
-        let mut handle = |data: &str, text: &mut String| {
+        let mut relay = Relay::new(self.cfg.zh_tw);
+        let mut handle = |data: &str, text: &mut String, relay: &mut Relay| {
             if data == "[DONE]" {
                 return;
             }
@@ -206,8 +242,10 @@ impl LlmProvider for OpenAiCompat {
                 && !d.is_empty()
             {
                 text.push_str(d);
-                // Chunk-wise conversion is approximate; the final text is converted whole.
-                on(StreamEvent::Text { text: self.polish(d.to_string()) });
+                let show = relay.push(d);
+                if !show.is_empty() {
+                    on(StreamEvent::Text { text: show });
+                }
             }
             if !v["choices"][0]["finish_reason"].is_null() {
                 finish = v["choices"][0]["finish_reason"].clone();
@@ -217,16 +255,20 @@ impl LlmProvider for OpenAiCompat {
         while let Some(chunk) = bytes.next().await {
             let chunk = chunk.map_err(|e| LlmError::Network(name.clone(), e.to_string()))?;
             for ev in parser.push(&chunk) {
-                handle(&ev.data, &mut text);
+                handle(&ev.data, &mut text, &mut relay);
             }
         }
         for ev in parser.finish() {
-            handle(&ev.data, &mut text);
+            handle(&ev.data, &mut text, &mut relay);
+        }
+        let (rest, text) = relay.finish(text);
+        if !rest.is_empty() {
+            on(StreamEvent::Text { text: rest });
         }
         if finish == "length" {
             return Err(LlmError::Truncated(name));
         }
-        Ok(LlmResponse { text: self.polish(text), provider: self.id(), sources: vec![], usage: None })
+        Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage: None })
     }
 }
 
@@ -316,6 +358,27 @@ mod tests {
         let r = p.stream(&LlmRequest::prompt("s", "u"), &|e| got.lock().unwrap().push(e)).await.unwrap();
         assert_eq!(r.text, "Hello");
         assert_eq!(got.into_inner().unwrap(), vec![StreamEvent::Text { text: "Hel".into() }, StreamEvent::Text { text: "lo".into() }]);
+    }
+
+    /// Deltas cut inside a word (头|发, 数|据): what is shown is held to the end of the clause,
+    /// so the pieces shown are the whole reply converted, and the reply returned is what was shown.
+    #[cfg(feature = "zhtw")]
+    #[tokio::test]
+    async fn a_zh_tw_stream_is_converted_clause_by_clause() {
+        let pieces = ["头", "发的数", "据不", "够，", "风向明", "显改变。"];
+        let mut sse = String::new();
+        for p in pieces {
+            sse.push_str(&format!("data: {}\n\n", json!({"choices": [{"delta": {"content": p}}]})));
+        }
+        sse.push_str("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+        let app = Router::new().route("/v1/chat/completions", post(move || async move { sse }));
+        let base = serve(app).await;
+        let mut cfg = OpenAiCompatConfig::llama_server(format!("{base}/v1"), "m");
+        cfg.zh_tw = true;
+        let got = std::sync::Mutex::new(Vec::new());
+        let r = OpenAiCompat::new(cfg).stream(&LlmRequest::prompt("s", "u"), &|e| got.lock().unwrap().push(e)).await.unwrap();
+        assert_eq!(r.text, "頭髮的資料不夠，風向明顯改變。");
+        assert_eq!(got.into_inner().unwrap(), vec![StreamEvent::Text { text: "頭髮的資料不夠，".into() }, StreamEvent::Text { text: "風向明顯改變。".into() }]);
     }
 
     #[cfg(feature = "zhtw")]
