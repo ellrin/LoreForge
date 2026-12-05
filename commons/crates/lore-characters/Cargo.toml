@@ -1,0 +1,13 @@
+[package]
+name = "lore-characters"
+description = "The reading half of L-Echo's characters: name, persona, voice, profile and the picture per state, read from a folder"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

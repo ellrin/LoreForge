@@ -34,6 +34,8 @@ lore-vault = { path = "../commons/crates/lore-vault" }
 # Read-only local file catalog (L-Shelf): searched directly when L-Shelf is closed without launching its window.
 lore-catalog = { path = "../commons/crates/lore-catalog" }
 lore-ooxml = { path = "../commons/crates/lore-ooxml" }
+# The reading half of the characters (shared with L-Council's echo seat); editing stays in crates/server/src/characters.rs.
+lore-characters = { path = "../commons/crates/lore-characters" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 # Listening and speaking (macOS: the Apple engines through a Swift helper).
 lore-voice = { path = "../commons/crates/lore-voice" }

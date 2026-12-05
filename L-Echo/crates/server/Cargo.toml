@@ -24,6 +24,7 @@ lore-notes.workspace = true
 lore-vault.workspace = true
 lore-catalog.workspace = true
 lore-ooxml.workspace = true
+lore-characters.workspace = true
 reqwest.workspace = true
 lore-voice.workspace = true
 tower = { version = "0.5", features = ["util"] }

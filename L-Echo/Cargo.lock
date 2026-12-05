@@ -2128,6 +2128,7 @@ dependencies = [
  "kb-core",
  "lore-cards",
  "lore-catalog",
+ "lore-characters",
  "lore-chron",
  "lore-engines",
  "lore-home",
@@ -2329,6 +2330,14 @@ dependencies = [
  "thiserror 2.0.21",
  "xattr",
  "zip",
+]
+
+[[package]]
+name = "lore-characters"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml 0.8.23",
 ]
 
 [[package]]
