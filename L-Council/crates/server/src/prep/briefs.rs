@@ -160,6 +160,9 @@ async fn run_seat(sh: &Shared<'_>, plan: &Plan<'_>) -> Run {
                 continue;
             }
         };
+        // the versions this call starts from: a newer one written meanwhile (the meeting is open
+        // and a seat just spoke) is the one that stays
+        let seen = Seen { part: version_of(&have, &section.file), overall: version_of(&have, Brief::OVERALL) };
         let pictures: Vec<(String, Picture)> = figures_of(section).into_iter().filter_map(|image| sh.figures.get(&image).map(|p| (image, p.clone()))).collect();
         let input = BriefIn {
             meeting: sh.meeting.clone(),
@@ -184,7 +187,7 @@ async fn run_seat(sh: &Shared<'_>, plan: &Plan<'_>) -> Run {
         }
         let brief = out.brief.as_deref().map(str::trim).filter(|t| !t.is_empty());
         match brief {
-            Some(text) => match keep(env, id, &seat.id, section, sh.paper, text, &out) {
+            Some(text) => match keep(env, id, &seat.id, section, sh.paper, text, &out, seen) {
                 Ok(()) => run.written += 1,
                 Err(e) => {
                     run.failed += 1;
@@ -198,7 +201,7 @@ async fn run_seat(sh: &Shared<'_>, plan: &Plan<'_>) -> Run {
                 run.warnings.push(format!("「{name}」的背後靈沒有寫成「{title}」的資料：{why}"));
                 run.last_why = Some(why);
                 // what came with it besides the 文案 is kept all the same
-                if let Err(e) = keep_rest(env, id, &seat.id, sh.paper, &out) {
+                if let Err(e) = keep_rest(env, id, &seat.id, sh.paper, &out, seen) {
                     run.warnings.push(format!("「{name}」的背後靈留下的問題寫不進去（{e}）。"));
                 }
             }
@@ -208,16 +211,39 @@ async fn run_seat(sh: &Shared<'_>, plan: &Plan<'_>) -> Run {
     run
 }
 
+/// The versions of a seat's 文案 (a section's, the whole paper's) a call started from.
+#[derive(Clone, Copy)]
+struct Seen {
+    part: Option<u32>,
+    overall: Option<u32>,
+}
+
+fn version_of(briefs: &[Brief], key: &str) -> Option<u32> {
+    briefs.iter().filter(|b| b.key == key).map(|b| b.version).max()
+}
+
+/// Whether the 文案 `key` got a newer version than the one a call started from. The reading
+/// writes ahead with no exchange in hand; the meeting, when it is already open, writes after one.
+/// The meeting's is the better one, so the reading's does not go on top of it.
+fn overtaken(env: &Env<'_>, id: &str, seat: &str, key: &str, from: Option<u32>) -> lc_core::Result<bool> {
+    Ok(version_of(&env.deps.store.briefs(id, seat)?, key) > from)
+}
+
 /// A 文案 of a section, and what came with it.
-fn keep(env: &Env<'_>, id: &str, seat: &str, section: &PaperSection, paper: &lc_core::PaperDoc, text: &str, out: &lc_core::BriefOut) -> lc_core::Result<()> {
-    env.deps.store.put_brief(id, seat, Brief::new(section.file.clone(), text, part_stamp(section), 0))?;
-    keep_rest(env, id, seat, paper, out)
+#[allow(clippy::too_many_arguments)]
+fn keep(env: &Env<'_>, id: &str, seat: &str, section: &PaperSection, paper: &lc_core::PaperDoc, text: &str, out: &lc_core::BriefOut, seen: Seen) -> lc_core::Result<()> {
+    if !overtaken(env, id, seat, &section.file, seen.part)? {
+        env.deps.store.put_brief(id, seat, Brief::new(section.file.clone(), text, part_stamp(section), 0))?;
+    }
+    keep_rest(env, id, seat, paper, out, seen)
 }
 
 /// The whole-paper 文案 and the questions for the search person that came with a call.
-fn keep_rest(env: &Env<'_>, id: &str, seat: &str, paper: &lc_core::PaperDoc, out: &lc_core::BriefOut) -> lc_core::Result<()> {
+fn keep_rest(env: &Env<'_>, id: &str, seat: &str, paper: &lc_core::PaperDoc, out: &lc_core::BriefOut, seen: Seen) -> lc_core::Result<()> {
     let store = &env.deps.store;
-    if let Some(overall) = out.overall.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(overall) = out.overall.as_deref().map(str::trim).filter(|t| !t.is_empty())
+        && !overtaken(env, id, seat, Brief::OVERALL, seen.overall)?
+    {
         store.put_brief(id, seat, Brief::new(Brief::OVERALL, overall, text::paper_stamp(paper), 0))?;
     }
     if out.queries.is_empty() {

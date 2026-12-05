@@ -1286,3 +1286,46 @@ async fn without_a_network_the_paper_alone_is_read_and_the_job_says_so() {
     }
     assert!(!root.path().join("prep").exists() || std::fs::read_dir(root.path().join("prep")).unwrap().next().is_none());
 }
+
+/// A 背後靈 that is still writing about one section when the meeting, already open, writes its own
+/// 文案 of that section and of the whole paper (a seat just spoke).
+struct OvertakenGhost {
+    inner: Arc<lc_core::fake::QuietGhost>,
+    store: Arc<lc_core::fake::MemStore>,
+}
+
+#[async_trait]
+impl Ghost for OvertakenGhost {
+    async fn update(&self, input: GhostIn) -> GhostOut {
+        self.inner.update(input).await
+    }
+    async fn fold(&self, meeting: &lc_core::Meeting, seat: &lc_core::Seat, parts: &[lc_core::BufferPart]) -> lc_core::Result<String> {
+        self.inner.fold(meeting, seat, parts).await
+    }
+    async fn brief(&self, input: BriefIn) -> BriefOut {
+        if input.seat.id == "expert-1" && input.part == "results.tex" {
+            let doc = sample::paper();
+            let sec = doc.sections.iter().find(|s| s.file == "results.tex").unwrap();
+            self.store.put_brief(MEETING, "expert-1", Brief::new("results.tex", "會議裡問答之後寫的", lc_core::text::part_stamp(sec), 1012)).unwrap();
+            self.store.put_brief(MEETING, "expert-1", Brief::new(Brief::OVERALL, "會議裡寫的全篇", lc_core::text::paper_stamp(&doc), 1012)).unwrap();
+        }
+        self.inner.brief(input).await
+    }
+}
+
+#[tokio::test]
+async fn what_the_meeting_wrote_meanwhile_is_not_covered_by_the_reading() {
+    let mut r = rig(Models::scripted(&[]), MockHttp::new(), None);
+    r.prep.deps.ghost = Arc::new(OvertakenGhost { inner: r.fakes.ghost.clone(), store: r.fakes.store.clone() });
+    write_briefs(&r).await.unwrap();
+    // the section the meeting wrote about keeps the meeting's 文案, and so does the whole paper
+    let results = latest(&r, "expert-1", "results.tex").unwrap();
+    assert_eq!((results.text.as_str(), results.upto), ("會議裡問答之後寫的", 1012));
+    let overall = latest(&r, "expert-1", Brief::OVERALL).unwrap();
+    assert_eq!(overall.text, "會議裡寫的全篇", "a later section's call started from it and wrote no other");
+    // every other section of that seat, and every other seat, has the reading's
+    for file in FILES.iter().filter(|f| **f != "results.tex") {
+        assert_eq!(latest(&r, "expert-1", file).unwrap().upto, 0, "{file}");
+    }
+    assert_eq!(latest(&r, "expert-2", "results.tex").unwrap().upto, 0);
+}
