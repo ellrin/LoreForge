@@ -94,6 +94,8 @@
         const again = el("button", "btn", "重新整理"); again.type = "button"; again.onclick = show;
         papers.replaceChildren(again);
       });
+      // a role file that could not be read is said here, where a meeting is set up
+      api.roles().then((r) => { if (r.warnings?.length && say.hidden) tell(r.warnings.join(" "), true); }).catch(() => {});
       api.meetings().then((r) => {
         const all = r.meetings || [];
         recent.hidden = !all.length;

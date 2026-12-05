@@ -27,6 +27,7 @@
   let prepLines = [];      // what the reading left out or could not do (the drawer's 警告)
   let prepStopped = null;  // a reading that did not finish: { job, why }
   let put = "";            // the written rewrite the author closed (a proposal id)
+  let asked = false;       // the author spoke to the table and nobody has the turn yet (hands are being asked)
   let drawn = false;
 
   const shell = LoreShell.mount({
@@ -103,7 +104,7 @@
     }));
     const sp = LC.speech(S), n = S.notice && S.notice.seq > quiet ? S.notice : null;
     const idle = !sp || (!sp.text && !sp.speaking);
-    const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
+    const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : asked ? { notice: "…" } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
     const sc = LC.screens(S);
     // nothing on the projector yet: its one action is to pick the paragraph to discuss
     const second = shown(sc.second), main = shown(sc.main) || (second ? null : { head: [], ask: { label: "選一段", run: () => drawer("paper") } });
@@ -229,6 +230,9 @@
       const reload = env.type === "error" && !env.seq;   // the stream's own notice: the page and the meeting no longer match
       if (!reload) S = LC.apply(S, env);
       if (env.type === "delta" || env.type === "said" || (env.type === "turn" && env.seat)) quiet = S.lastSeq;
+      // the first wait after the author speaks can be long (every seat reads before it answers)
+      if (env.type === "said" && env.utterance?.seat === "author" && env.utterance.kind === "say" && !env.utterance.to) asked = true;
+      else if (env.type === "turn" || env.type === "error") asked = false;
       if (reload || S.needsReload) return enter(id);
       later();
     }, (state) => {
@@ -243,7 +247,7 @@
 
   function leave() {
     if (stop) stop();
-    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; outline = null; put = "";
+    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; outline = null; put = ""; asked = false;
   }
 
   // 會前閱讀 goes on while the meeting is open: its stage shows in the box while nobody speaks, a
