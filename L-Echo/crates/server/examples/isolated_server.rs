@@ -68,7 +68,7 @@ async fn main() {
                 println!("open {name} {}", url.unwrap_or(""));
                 Ok(())
             }),
-            std::sync::Arc::new(move |app| {
+            std::sync::Arc::new(move |app, _| {
                 let docs = if app == "pc" { papers() } else { vec![] };
                 Box::pin(async move { docs })
             }),

@@ -7,6 +7,13 @@
 # `private/LoreEcho/open.toml` (same format, optional) adds the author's own words; it cannot
 # add an app or remove a word from here. Lowercase for Latin words.
 
+# 「幫我打開 xxx 檔案」: no app is said. With one of `open` in the sentence, the name is looked up in
+# the papers of L-Paper, the decks of L-Slide and the papers of L-Reader, and the app that has it is
+# offered. A closed app is started (behind the other windows) for this only when the sentence also
+# has one of `files`.
+open = ["打開", "開啟", "開", "open"]
+files = ["檔案", "檔", "file"]
+
 # Words that only look like a verb above (「開」心, 「改」天): taken out of the sentence before it is read.
 skip = ["開心", "開始", "開會", "公開", "離開", "展開", "改天", "參加", "加油", "更加", "修課"]
 
@@ -16,12 +23,12 @@ ignore = ["with", "from", "using", "based", "into", "over", "under", "that", "th
 [app.pc]
 names = ["l-paper", "lpaper"]
 verbs = ["打開", "開啟", "開", "改", "修", "寫", "編輯", "繼續", "open", "edit", "write", "revise", "continue"]
-things = ["論文", "稿子", "paper", "manuscript"]
+things = ["論文", "稿子", "paper", "manuscript", "latex", "tex"]
 
 [app.sc]
 names = ["l-slide", "lslide"]
 verbs = ["打開", "開啟", "開", "改", "修", "做", "編輯", "繼續", "open", "edit", "make", "continue"]
-things = ["簡報", "投影片", "slides", "deck"]
+things = ["簡報", "投影片", "slides", "deck", "pptx", "ppt"]
 
 [app.lr]
 names = ["l-reader", "lreader"]

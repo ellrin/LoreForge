@@ -35,6 +35,7 @@ L-Echo 自己的視窗不回報，所以點 L-Echo 不會改變前景的 App。
 - 哪句話對應哪個 App 由程式判斷：講出 App 名稱，或那個 App 的動詞出現在它的東西前面（「改…論文」）。字詞表是 `L-Echo/crates/server/open.toml`，作者自己的說法加在 `private/LoreEcho/open.toml`（同格式，只加不蓋）。
 - 問句由模型用角色的口氣說，App 名稱和文件標題由程式檢查，少了就換成固定的「要開 L-Paper 嗎？」。沒有模型時也是這句。
 - 句子裡講到某一份文件（標題或檔名的字），直接開到那一份，好幾份就列出來選：L-Paper 的論文、L-Slide 的簡報、L-Reader 的論文。清單向那個 App 要，App 沒開時先在背景叫起來。「讀…論文」是 L-Reader，其他講論文的是 L-Paper。L-Chron 認專案名稱，直接開到那個專案，而且先照今天的進度回答再問。其他 App 開到它平常的開始畫面。
+- 不講 App 也可以：「幫我打開 xxx 檔案」會拿 xxx 去對 L-Paper、L-Slide、L-Reader 三份清單，哪個 App 有就問要不要用它開。句子裡有「檔案」才會為了查清單把沒開的 App 在背景叫起來，沒有就只問正在跑的。三個 App 都沒有的檔案（沒匯入過的 pptx、pdf）還找不到。
 - 正按著前景 App 的專屬功能時（L-Reader 的問問題），要講出 App 名稱才會問，這一輪不交給那個 App。
 - 已經在前景的 App 不再問，除非句子指到某一份文件。
 - 可以開的是 L-Paper、L-Slide、L-Reader、L-Brain、L-Shelf、L-Chron。不記錄開過什麼。
@@ -67,7 +68,7 @@ LoreShell.focus.now();
 
 ## 還沒做
 
-- 從 L-Echo 打開 App：真的把 App 開起來還沒在真機上驗證。
+- 從 L-Echo 打開 App：還沒進過任何 App 的檔案（要經過 L-Shelf 的目錄找到再匯入）。真的把 App 開起來還沒在真機上驗證。
 
 - L-Paper、L-Brain、L-Shelf 的專屬功能。
 - L-Reader 的翻譯方向（中→英、日文）：現在按「翻譯」是翻成繁體中文，其他方向要用打字說。

@@ -31,6 +31,8 @@ struct T {
     opened: Opened,
     /// Refuse to open (the app is not installed).
     fail: Arc<Mutex<Option<String>>>,
+    /// Which apps were asked for their documents: `(app, a closed one may be started)`.
+    asks: Arc<Mutex<Vec<(String, bool)>>>,
     /// Briefs the fake app in front was asked for.
     briefs: Arc<AtomicUsize>,
 }
@@ -59,6 +61,8 @@ impl T {
         let opened: Opened = Arc::default();
         let fail: Arc<Mutex<Option<String>>> = Arc::default();
         let (o, f) = (opened.clone(), fail.clone());
+        let asked: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let asks = asked.clone();
         shared.opening.with(
             Arc::new(move |name, url| {
                 if let Some(e) = f.lock().unwrap().clone() {
@@ -67,7 +71,8 @@ impl T {
                 o.lock().unwrap().push((name.to_string(), url.map(str::to_string)));
                 Ok(())
             }),
-            Arc::new(|app| {
+            Arc::new(move |app, start| {
+                asked.lock().unwrap().push((app.to_string(), start));
                 let docs = match app {
                     "pc" => papers(),
                     "sc" => vec![Doc { title: "group meeting".into(), name: "group meeting".into(), url: "lore-sc://deck/group%20meeting".into() }],
@@ -88,7 +93,7 @@ impl T {
             act: Arc::new(|_, _| Ok(())),
             alive: Arc::new(|_| true),
         });
-        T { _tmp: tmp, root, shared, opened, fail, briefs }
+        T { _tmp: tmp, root, shared, opened, fail, briefs, asks }
     }
 
     fn mock(replies: &[&str]) -> (T, Arc<MockProvider>) {
@@ -239,6 +244,29 @@ async fn open_names_a_deck_or_a_paper_to_read() {
     assert_eq!((o["name"].as_str(), o["url"].as_str()), (Some("L-Reader"), Some("lore-lr://paper/ab12")));
     assert_eq!(of(&ev, "done").unwrap()["text"], "要開 L-Reader 的《Sparse Attention for Long Documents》嗎？");
     assert!(t.opened().is_empty());
+}
+
+#[tokio::test]
+async fn open_a_file_by_name_finds_the_app_that_has_it() {
+    let t = T::new(Llm::none());
+    // he says it is a file: the three apps are asked, closed ones may be started
+    let ev = t.say("我最近開了一個 group meeting 的檔案，能幫我打開嗎", json!({})).await;
+    let o = of(&ev, "open").unwrap();
+    assert_eq!((o["name"].as_str(), o["url"].as_str()), (Some("L-Slide"), Some("lore-sc://deck/group%20meeting")));
+    assert_eq!(*t.asks.lock().unwrap(), [("pc".to_string(), true), ("sc".to_string(), true), ("lr".to_string(), true)]);
+    // no 檔案: only running apps are asked
+    t.asks.lock().unwrap().clear();
+    let ev = t.say("幫我打開 graph-pool", json!({})).await;
+    assert_eq!((of(&ev, "open").unwrap()["name"].as_str(), of(&ev, "open").unwrap()["title"].as_str()), (Some("L-Paper"), Some("Graph Pooling Revisited")));
+    assert!(t.asks.lock().unwrap().iter().all(|(_, start)| !start));
+    // a file nobody has: 檔案 is still L-Shelf's word
+    let ev = t.say("幫我打開 budget-plan 那個檔案", json!({})).await;
+    assert_eq!(of(&ev, "open").unwrap(), &json!({ "app": "ls", "name": "L-Shelf", "choices": [], "ask": "要開 L-Shelf 嗎？" }));
+    // nothing to open in the sentence: nobody is asked
+    t.asks.lock().unwrap().clear();
+    let (s, _) = t.raw("/api/chat", json!({ "messages": [{ "role": "user", "text": "group meeting 是什麼時候" }] })).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "an ordinary sentence, and no model here");
+    assert!(t.asks.lock().unwrap().is_empty() && t.opened().is_empty());
 }
 
 #[tokio::test]

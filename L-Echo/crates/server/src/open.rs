@@ -68,6 +68,12 @@ pub struct Table {
     /// Title words that say nothing about which document it is.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// 「打開」: with one of these and no app, the documents' names decide ([`FileAsk`]).
+    #[serde(default)]
+    pub open: Vec<String>,
+    /// 「檔案」: he means a file, so a closed app may be started to look.
+    #[serde(default)]
+    pub files: Vec<String>,
     #[serde(default)]
     pub app: BTreeMap<String, Words>,
 }
@@ -90,6 +96,8 @@ impl Table {
         t.app.retain(|id, _| APPS.contains(&id.as_str()));
         tidy(&mut t.skip);
         tidy(&mut t.ignore);
+        tidy(&mut t.open);
+        tidy(&mut t.files);
         for w in t.app.values_mut() {
             tidy(&mut w.names);
             tidy(&mut w.verbs);
@@ -107,6 +115,10 @@ impl Table {
     pub fn add(&mut self, more: Table) {
         self.skip.extend(more.skip);
         self.ignore.extend(more.ignore);
+        self.open.extend(more.open);
+        self.files.extend(more.files);
+        tidy(&mut self.open);
+        tidy(&mut self.files);
         for (id, w) in more.app {
             let mine = self.app.entry(id).or_default();
             mine.names.extend(w.names);
@@ -137,7 +149,7 @@ impl Table {
 
     /// Every word of the table (none of them says which document a sentence means).
     fn all(&self) -> Vec<&str> {
-        self.app.values().flat_map(|w| w.names.iter().chain(&w.verbs).chain(&w.things)).map(String::as_str).collect()
+        self.app.values().flat_map(|w| w.names.iter().chain(&w.verbs).chain(&w.things)).chain(&self.open).chain(&self.files).map(String::as_str).collect()
     }
 }
 
@@ -219,6 +231,16 @@ pub fn detect(t: &Table, text: &str, named_only: bool) -> Option<Hit> {
     best.map(|(_, _, id)| Hit { app: id.to_string(), named: false })
 }
 
+/// The apps whose documents have names he may say without the app.
+pub const FILE_APPS: [&str; 3] = ["pc", "sc", "lr"];
+
+/// 「幫我打開 xxx 檔案」: does the sentence ask to open something (one of `open`)? `Some(start)`:
+/// `start` = it says it is a file (one of `files`), so a closed app may be started to look.
+pub fn file_ask(t: &Table, text: &str) -> Option<bool> {
+    let s = clean(t, text);
+    t.open.iter().any(|v| has(&s, v)).then(|| t.files.iter().any(|f| has(&s, f)))
+}
+
 /// 「好」 → `Some(true)`, 「不用」 → `Some(false)`, anything else `None` (a new sentence).
 pub fn answer(text: &str) -> Option<bool> {
     let t = text.trim().trim_end_matches(['。', '.', '!', '！', '～', '~', ' ', '　']).to_lowercase();
@@ -260,6 +282,11 @@ fn sayable(s: &str) -> bool {
 /// (Latin words of four letters or more that are not in `ignore` or in the table; three CJK
 /// characters in a row). The best only, at most [`MAX_CHOICES`]; none when the sentence names none.
 pub fn pick(t: &Table, text: &str, docs: &[Doc]) -> Vec<Doc> {
+    rank(t, text, docs).1
+}
+
+/// [`pick`] with how well the best fit (0 = none).
+pub fn rank(t: &Table, text: &str, docs: &[Doc]) -> (usize, Vec<Doc>) {
     let s = clean(t, text);
     let table = t.all();
     let common = |w: &str| t.ignore.iter().any(|x| x == w) || table.contains(&w);
@@ -284,8 +311,8 @@ pub fn pick(t: &Table, text: &str, docs: &[Doc]) -> Vec<Doc> {
         n + seen.len()
     };
     let scored: Vec<(usize, &Doc)> = docs.iter().map(|d| (score(d), d)).filter(|(n, _)| *n > 0).collect();
-    let Some(top) = scored.iter().map(|(n, _)| *n).max() else { return vec![] };
-    scored.into_iter().filter(|(n, _)| *n == top).map(|(_, d)| d.clone()).take(MAX_CHOICES).collect()
+    let Some(top) = scored.iter().map(|(n, _)| *n).max() else { return (0, vec![]) };
+    (top, scored.into_iter().filter(|(n, _)| *n == top).map(|(_, d)| d.clone()).take(MAX_CHOICES).collect())
 }
 
 // ── the offer ──────────────────────────────────────────────────────────────
@@ -379,8 +406,9 @@ pub fn allowed(app: &str, url: Option<&str>) -> Result<(), String> {
 
 /// Open the application `name` (to the front), on `url` when there is one.
 pub type Launch = Arc<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
-/// The documents of an app (`pc`, `sc`, `lr`) that it can open directly.
-pub type Docs = Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = Vec<Doc>> + Send>> + Send + Sync>;
+/// The documents of an app (`pc`, `sc`, `lr`) that it can open directly; `true` = a closed app is
+/// started (behind the other windows) to ask it, `false` = only a running one is asked.
+pub type Docs = Arc<dyn Fn(&str, bool) -> Pin<Box<dyn Future<Output = Vec<Doc>> + Send>> + Send + Sync>;
 
 /// How apps are opened and asked for their documents: nothing until [`Opening::use_system`] (the real
 /// app) or [`Opening::with`] (tests: a recording fake, never a launch).
@@ -392,7 +420,7 @@ pub struct Opening {
 
 impl Opening {
     pub fn use_system(&self) {
-        self.with(Arc::new(os_launch), Arc::new(|app| Box::pin(app_docs(app.to_string()))));
+        self.with(Arc::new(os_launch), Arc::new(|app, start| Box::pin(app_docs(app.to_string(), start))));
     }
 
     pub fn with(&self, launch: Launch, docs: Docs) {
@@ -400,10 +428,10 @@ impl Opening {
         *self.docs.write().unwrap_or_else(|e| e.into_inner()) = Some(docs);
     }
 
-    async fn docs(&self, app: &str) -> Vec<Doc> {
+    async fn docs(&self, app: &str, start: bool) -> Vec<Doc> {
         let f = self.docs.read().unwrap_or_else(|e| e.into_inner()).clone();
         match f {
-            Some(f) => f(app).await,
+            Some(f) => f(app, start).await,
             None => vec![],
         }
     }
@@ -427,10 +455,13 @@ fn client() -> reqwest::Client {
 
 /// An app's server: the running one, else started behind the other windows (its window stays
 /// hidden) and waited for up to [`PAPERS_WAIT`].
-async fn server(app: &str) -> Option<String> {
+async fn server(app: &str, start: bool) -> Option<String> {
     let live = || lore_home::ports::live().get(app).map(|p| format!("http://127.0.0.1:{p}"));
     if let Some(u) = live() {
         return Some(u);
+    }
+    if !start {
+        return None;
     }
     lore_engines::os_start(&format!("lore-{app}://")).ok()?;
     let until = std::time::Instant::now() + PAPERS_WAIT;
@@ -443,11 +474,11 @@ async fn server(app: &str) -> Option<String> {
     None
 }
 
-async fn app_docs(app: String) -> Vec<Doc> {
-    if !["pc", "sc", "lr"].contains(&app.as_str()) {
+async fn app_docs(app: String, start: bool) -> Vec<Doc> {
+    if !FILE_APPS.contains(&app.as_str()) {
         return vec![];
     }
-    let Some(base) = server(&app).await else { return vec![] };
+    let Some(base) = server(&app, start).await else { return vec![] };
     let get = |path: &'static str| {
         let url = format!("{base}{path}");
         async move { client().get(url).send().await.ok()?.json::<Value>().await.ok() }
@@ -519,9 +550,24 @@ pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
         return None;
     }
     let table = Table::load(s.dir.as_deref());
-    let hit = detect(&table, text, named_only)?;
+    let hit = detect(&table, text, named_only);
+    // 「幫我打開 xxx 檔案」: no app said (or only 檔案, L-Shelf's word): the app that has a document of that name
+    if !named_only && hit.as_ref().is_none_or(|h| !h.named && h.app == "ls") && let Some(start) = file_ask(&table, text) {
+        let lists = futures_util::future::join_all(FILE_APPS.iter().map(|app| s.opening.docs(app, start))).await;
+        let mut best: Option<(usize, &str, Vec<Doc>)> = None;
+        for (app, docs) in FILE_APPS.iter().zip(&lists) {
+            let (score, found) = rank(&table, text, docs);
+            if score > best.as_ref().map_or(0, |b| b.0) {
+                best = Some((score, app, found));
+            }
+        }
+        if let Some((_, app, found)) = best {
+            return Some(offer(app, found));
+        }
+    }
+    let hit = hit?;
     let docs = match hit.app.as_str() {
-        "pc" | "sc" | "lr" => s.opening.docs(&hit.app).await,
+        "pc" | "sc" | "lr" => s.opening.docs(&hit.app, true).await,
         "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc { url: format!("lore-ch://project/{id}"), title: name.clone(), name }).collect(),
         _ => vec![],
     };
@@ -622,6 +668,18 @@ mod tests {
         assert_eq!(detect(&Table::load(Some(tmp.path())), "改講稿", false).map(|h| h.app).as_deref(), Some("sc"));
         std::fs::write(tmp.path().join(FILE), "not toml [").unwrap();
         assert_eq!(Table::load(Some(tmp.path())), Table::builtin());
+    }
+
+    #[test]
+    fn asking_to_open_something_without_an_app() {
+        let t = Table::builtin();
+        assert_eq!(file_ask(&t, "我最近開了一個 budget-plan 的檔案，能幫我打開嗎"), Some(true));
+        assert_eq!(file_ask(&t, "幫我打開 budget-plan"), Some(false));
+        assert_eq!(file_ask(&t, "今天很開心"), None);
+        assert_eq!(file_ask(&t, "這個檔案是什麼"), None);
+        // the kinds are things of their apps
+        assert_eq!(app("幫我打開那個 pptx").as_deref(), Some("sc"));
+        assert_eq!(app("open the latex").as_deref(), Some("pc"));
     }
 
     #[test]
