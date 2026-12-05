@@ -324,7 +324,7 @@
       say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok,
       paper: () => Promise.resolve(mockPaper()),
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),
-      job: () => Promise.resolve({ state: "done", seq: 1, step: 7, total: 7, stages: [], result: { lines: [] } }), resumeJob: ok,
+      job: () => Promise.resolve({ state: "done", seq: 1, step: 8, total: 8, stages: [], result: { lines: [] } }), resumeJob: ok,
       // `?mock=play`: the sample's events, one a second
       source() {
         const src = { close() { clearInterval(src.t); }, addEventListener(type, f) { (src.on[type] ||= []).push(f); }, on: {} };
