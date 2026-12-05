@@ -491,6 +491,17 @@ pub struct Screen {
     pub second: Option<Shown>,
 }
 
+impl Screen {
+    /// What the main projection shows: the paragraph the discussion last moved to (the last
+    /// `Focus` of the log). The title is the section's when the paper is at hand, else the file.
+    pub fn main_of(log: &[Utterance], paper: Option<&PaperDoc>) -> Option<Shown> {
+        let u = log.iter().rev().find(|u| u.kind == UtteranceKind::Focus)?;
+        let anchor = u.about.clone()?;
+        let title = paper.and_then(|p| p.section(&anchor.file)).map(|s| s.title.clone()).unwrap_or_else(|| anchor.file.clone());
+        Some(Shown::Paragraph { anchor, title, text: u.text.clone() })
+    }
+}
+
 /// A pushed event (`GET /api/meetings/{id}/events`). The names are §5.3's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -16,9 +16,9 @@ pub async fn note(_cx: &Ctx, _meeting: &str) -> Result<Option<Hand>> {
     todo()
 }
 
-/// Terms of utterance `seq` the author does not know yet go to the 暫存區 (at most 8; what does
-/// not fit is not lost silently) and the pages are told (`parked` event).
-pub async fn spot(_cx: &Ctx, _meeting: &str, _seq: u64) -> Result<()> {
+/// Terms of utterance `seq` the author does not know yet go to the 暫存區 (at most 8) and the
+/// pages are told (`parked` event). Returns the terms that did not fit, for the meeting's warnings.
+pub async fn spot(_cx: &Ctx, _meeting: &str, _seq: u64) -> Result<Vec<String>> {
     todo()
 }
 
@@ -28,9 +28,9 @@ pub async fn ask_search(_cx: &Ctx, _meeting: &str, _question: &str) -> Result<()
     todo()
 }
 
-/// Every open query request is answered by the search person; an answer becomes a `Search` part
-/// of the buffer of the seat that asked, and that seat's status is sent. Returns the seats whose
-/// knowledge grew.
+/// Every open query request of a seat is answered by the search person; an answer becomes a
+/// `Search` part of the buffer of the seat that asked. Returns the seats whose knowledge grew (the
+/// conductor then updates them and sends their status; nothing is sent from here).
 pub async fn run_queries(_cx: &Ctx, _meeting: &str) -> Result<Vec<SeatId>> {
     todo()
 }

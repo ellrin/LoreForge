@@ -254,6 +254,13 @@ mod tests {
         assert!(b.windows(2).all(|w| w[0].seq < w[1].seq) && b.last().unwrap().seq < v.log[0].seq);
         // the proposal's anchor fits the sample paper
         assert_eq!(paper().paragraph(&v.proposals[0].anchor), Some(v.proposals[0].before.as_str()));
+        // the main projection is the paragraph the discussion last moved to
+        let last_focus = v.log.iter().rev().find(|u| u.kind == UtteranceKind::Focus).unwrap();
+        match Screen::main_of(&v.log, Some(&paper())) {
+            Some(Shown::Paragraph { anchor, title, text }) => assert_eq!((Some(anchor), title.as_str(), &text), (last_focus.about.clone(), "緒論", &last_focus.text)),
+            other => panic!("{other:?}"),
+        }
+        assert!(Screen::main_of(&[], None).is_none());
         // every seat's speech has 3 to 10 sentences
         for u in v.log.iter().filter(|u| u.seat != AUTHOR && u.kind == UtteranceKind::Say) {
             let n = crate::text::sentences(&u.text).len();
