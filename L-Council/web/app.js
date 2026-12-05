@@ -21,6 +21,7 @@
   let quiet = 0;           // the seq of the notice the meeting has moved past
   let link = "";           // a line about the connection, shown in the box while it lasts
   let open = "";           // the open drawer: "" | "minutes" | "parked"
+  let reading = null;      // a file of the meeting he opened on the second screen: { title, text }
   let paper = null;        // the paper on the projection: null while it is read, { key, sections } or { error }
   let goto = null;         // where the projection goes once: { n, file, index, tell }
   let reads = 0;           // how many times the paper was read (a new key each time it changed)
@@ -61,6 +62,16 @@
 
   // ── what the room draws ─────────────────────────────────────────
   const title = () => (S ? S.meeting.topic.title || S.meeting.topic.doc : "");
+  // a meeting without a document: the projection is its 議題 and the record, not a paper
+  const talk = () => S.meeting.topic.app === "lc";
+  function readFile(f) {
+    const id = S.meeting.id;
+    reading = { title: f.title, text: "…" }; render();
+    api.content(id, f.id).then((r) => {
+      if (!S || S.meeting.id !== id || !reading || reading.title !== f.title) return;
+      reading = { title: f.title, text: r.text || r.content?.note || "讀不到文字" }; render();
+    }, (e) => { reading = null; fail(e); render(); });
+  }
   const seatName = (id) => (id === "author" ? "作者" : S.meeting.seats.find((x) => x.id === id)?.role.name || id);
   const PROPOSAL = { applied: "已寫入", rejected: "不要了", undone: "已復原", stale: "段落已經變了" };
   const PARKED = { waiting: "待處理", drafted: "有草稿", saved: "已存到 L-Brain" };
@@ -108,8 +119,12 @@
     const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : asked ? { notice: "…" } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
     const sc = LC.screens(S);
     // the projection is the paper, whole; while it cannot be read, why and the one thing to do
-    const main = !paper ? null : paper.error ? { head: [], text: paper.error, ask: { label: "重新整理", run: readPaper } } : { paper, goto };
-    return { seats, speech, main, second: shown(sc.second), aloud };
+    const items = () => S.minutes.items.map((i) => ({ at: hhmm(i.at), text: i.text }));
+    const main = talk() ? { record: { topic: S.meeting.purpose, items: items(), files: (S.meeting.contents || []).map((c) => ({ id: c.id, title: c.title })), read: readFile } }
+      : !paper ? null : paper.error ? { head: [], text: paper.error, ask: { label: "重新整理", run: readPaper } } : { paper, goto };
+    // a file he opened to read lies on the second screen until he closes it or the meeting shows something there
+    const second = reading ? { head: [reading.title], text: reading.text, plain: true, close: () => { reading = null; render(); } } : shown(sc.second);
+    return { seats, speech, main, second, aloud };
   }
 
   function render() {
@@ -201,13 +216,15 @@
     shell.home(false); shell.setName(title());
     try { aloud = !!(await api.aloud()).on; } catch { aloud = null; }
     render();
-    readPaper();
+    // a meeting without a document has no place to report: the 議題 is in view, whole
+    if (!talk()) readPaper();
     if (S.meeting.prep) watchPrep(id, S.meeting.prep);
     let broke = false;
     stop = LC.events(source, "", id, S.lastSeq, (env) => {
       const reload = env.type === "error" && !env.seq;   // the stream's own notice: the page and the meeting no longer match
       const spoke = S.turn;   // who had the turn before this event
       if (!reload) S = LC.apply(S, env);
+      if (env.type === "screen") reading = null;
       // a rewrite was written into the paper, taken out again, or no longer fits (the paragraph
       // was changed in L-Paper): the projection shows the paper as it is now
       if (env.type === "proposal" && ["applied", "undone", "stale"].includes(env.proposal?.state)) readPaper();
@@ -231,7 +248,7 @@
 
   function leave() {
     if (stop) stop();
-    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; paper = null; goto = null; put = ""; asked = false;
+    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; paper = null; goto = null; put = ""; asked = false; reading = null;
   }
 
   // 會前閱讀 goes on while the meeting is open: its stage shows in the box while nobody speaks, a

@@ -5,6 +5,8 @@
 //   speech:  { name, text, notice? }            what the box shows
 //   main:    { paper: { key, sections: [{ file, title, blocks: [{ text, kind, caption, picture? }] }] },
 //              goto?: { n, file, index, tell } }   the whole paper, scrolled (`goto`: go to a block once per `n`)
+//            | { record: { topic, items: [{ at, text }], files: [{ id, title }], read(file) } }
+//                                                a meeting without a document: its 議題, then the scribe's record
 //            | { head: [bold, rest…], text, ask?: { label, run } } | null   (`ask`: a line and its one action)
 //   second:  { head, text, plain?, sources?, actions?: [{ label, primary, run }], why? } | null
 (function () {
@@ -48,6 +50,7 @@
     let told = "";        // the view last reported
     let settle = 0;
     let wish = null;      // a place just gone to: a picture that loads above it must not push it away
+    let rec = "";         // the record of a meeting without a document, as drawn
 
     const svg = (tag, attrs, cls) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); if (cls) n.setAttribute("class", cls); scene.append(n); return n; };
     const ell = (cx, cy, rx, ry, cls) => svg("ellipse", { cx, cy, rx, ry }, cls);
@@ -139,6 +142,52 @@
         if (s.why) foot.append(el("span", "why", s.why));
         for (const a of s.actions || []) { const b = el("button", "btn" + (a.primary ? " primary" : ""), a.label); b.type = "button"; b.disabled = !!a.disabled; b.onclick = a.run; foot.append(b); }
       }
+    }
+
+    // ── a meeting without a document: its 議題 and the record so far ──
+    const LABEL = /^(結論|決定|待辦(?:（[^）]*）)?|未解|想法)：/;
+    function fileMenu(show, r) {
+      const menu = $("#main .secs");
+      menu.hidden = !show;
+      $("#main header .where")?.setAttribute("aria-expanded", String(!!show));
+      if (!show) return;
+      menu.replaceChildren(...r.files.map((f) => {
+        const b = el("button", "", f.title); b.type = "button"; b.title = f.title; b.setAttribute("role", "menuitem");
+        b.onclick = () => { fileMenu(false); r.read(f); };
+        return b;
+      }));
+    }
+    function fillRecord(node, s) {
+      node.hidden = false;
+      const r = s.record, head = node.querySelector("header"), sheet = node.querySelector(".sheet");
+      const words = [el("b", "", "議題"), el("span", "grow")];
+      if (r.files.length) {
+        const where = el("button", "where files"); where.type = "button"; where.setAttribute("aria-haspopup", "menu");
+        const more = el("span", "ico-in"); more.dataset.icon = "chevron";
+        where.append(el("b", "", "資料"), el("span", "", String(r.files.length)), more);
+        where.onclick = () => fileMenu($("#main .secs").hidden, r);
+        words.push(where);
+      }
+      head.replaceChildren(...words); head.hidden = false;
+      node.querySelector(".secs").classList.add("right");
+      const was = sheet.classList.contains("record"), key = JSON.stringify([r.topic, r.items]);
+      if (was && key === rec) return;
+      // the record follows its end until the author scrolls up
+      const follow = was && sheet.scrollTop + sheet.clientHeight >= sheet.scrollHeight - 24;
+      rec = key;
+      sheet.className = "sheet record";
+      sheet.replaceChildren(...String(r.topic || "").split("\n").map((x) => x.trim()).filter(Boolean).map((x) => el("p", "topic", x)));
+      if (r.items.length) {
+        const ul = el("ul");
+        for (const it of r.items) {
+          const li = el("li"), text = el("span"), m = LABEL.exec(it.text);
+          if (m) text.append(el("b", "", m[1]), it.text.slice(m[0].length)); else text.textContent = it.text;
+          li.append(el("time", "", it.at || ""), text);
+          ul.append(li);
+        }
+        sheet.append(el("h3", "", "會議記錄"), ul);
+      }
+      if (follow) sheet.scrollTop = sheet.scrollHeight;
     }
 
     // ── the paper on the main screen ───────────────────────────────
@@ -256,7 +305,8 @@
     function fillPaper(node, s) {
       node.hidden = false;
       const head = node.querySelector("header"), sheet = node.querySelector(".sheet");
-      if (!head.querySelector(".where")) {
+      node.querySelector(".secs").classList.remove("right");
+      if (!head.querySelector(".where:not(.files)")) {
         const where = el("button", "where"); where.type = "button"; where.setAttribute("aria-haspopup", "menu");
         const more = el("span", "ico-in"); more.dataset.icon = "chevron";
         where.append(el("b"), el("span"), more);
@@ -303,7 +353,11 @@
       if (!W || !H) return;
       scene.replaceChildren(); seatsEl.replaceChildren(); scene.setAttribute("viewBox", `0 0 ${W} ${H}`);
       if (view.main?.paper) fillPaper($("#main"), view.main);
-      else { doc = null; cur = null; told = ""; secMenu(false); fillScreen($("#main"), view.main); }
+      else {
+        doc = null; cur = null; told = "";
+        if (view.main?.record) fillRecord($("#main"), view.main);
+        else { secMenu(false); rec = ""; fillScreen($("#main"), view.main); }
+      }
       fillScreen($("#second"), view.second);
       if (doc) keep(() => layout(W, H)); else layout(W, H);
       if (doc) { const sh = sheetOf(); sh.style.setProperty("--tail", Math.round(sh.clientHeight * 0.55) + "px"); follow(view.main.goto); }
@@ -340,7 +394,7 @@
     return {
       /** Draw the room for this view. A change of the speech text alone does not redraw the scene. */
       render(next) {
-        const key = (v) => JSON.stringify([v.seats, v.main && (v.main.paper ? [v.main.paper.key, v.main.goto?.n] : [v.main.head, v.main.text, v.main.parts, !!v.main.ask]), v.second && [v.second.head, v.second.text, v.second.parts, v.second.why, (v.second.actions || []).map((a) => [a.label, a.disabled])]]);
+        const key = (v) => JSON.stringify([v.seats, v.main && (v.main.paper ? [v.main.paper.key, v.main.goto?.n] : v.main.record ? [v.main.record.topic, v.main.record.items, v.main.record.files.length] : [v.main.head, v.main.text, v.main.parts, !!v.main.ask]), v.second && [v.second.head, v.second.text, v.second.parts, v.second.why, (v.second.actions || []).map((a) => [a.label, a.disabled])]]);
         const scene_changed = key(next) !== key(view);
         view = next;
         if (scene_changed) draw();

@@ -23,7 +23,8 @@ html, body { height: 100%; overflow: hidden; }
 :root[data-mode="light"] .screen { box-shadow: 0 10px 30px color-mix(in srgb, var(--text) 14%, transparent); }
 .screen[hidden] { display: none; }
 .screen > header { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; font: 500 11px var(--mono); color: var(--muted); border-bottom: 1px solid var(--line); }
-.screen > header b { font-weight: 600; color: var(--accent-2-text); }
+.screen > header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--accent-2-text); }
+.screen > header .ico, .screen > header .where { flex: none; }
 .screen > header .grow { flex: 1; }
 .screen > header .ico { width: 24px; height: 24px; }
 .screen > header[hidden] { display: none; }
@@ -60,6 +61,15 @@ html, body { height: 100%; overflow: hidden; }
 .screen .secs { position: absolute; top: 32px; left: 6px; z-index: 2; min-width: 160px; max-width: 70%; max-height: calc(100% - 44px); overflow-y: auto; display: flex; flex-direction: column; padding: 4px; border-radius: var(--r);
   background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 8px 24px color-mix(in srgb, var(--bg) 60%, transparent); }
 .screen .secs[hidden] { display: none; }
+.screen .secs.right { left: auto; right: 6px; }
+/* a meeting without a document: its 議題, then the record as the scribe keeps it */
+.sheet.record { white-space: normal; padding: 16px 22px 28px; }
+.sheet.record .topic { margin: 0 0 6px; font-size: 17px; font-weight: 700; line-height: 1.55; }
+.sheet.record h3 { margin: 16px 0 10px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--paper-ink) 18%, transparent); font-size: 13px; font-weight: 700; opacity: .65; }
+.sheet.record ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.sheet.record li { display: flex; gap: 12px; align-items: baseline; }
+.sheet.record time { flex: none; width: 3.2em; font: 500 12px var(--mono); opacity: .55; }
+.sheet.record li b { margin-right: .6em; font-weight: 700; }
 .screen .secs button { border: 0; background: none; text-align: left; padding: 6px 10px; border-radius: var(--r); color: var(--text); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .screen .secs button:hover, .screen .secs button:focus-visible { background: var(--surface-hover); }
 .screen .secs button[aria-current="true"] { color: var(--accent-text); font-weight: 600; }
