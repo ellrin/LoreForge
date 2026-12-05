@@ -29,7 +29,9 @@ pub async fn theme_css() -> impl IntoResponse {
 }
 
 pub async fn theme_js(State(s): State<Shared>) -> impl IntoResponse {
-    let body = s.home.as_ref().map(lore_home::theme::script).unwrap_or_default();
+    // without a LoreForge folder there is no shared choice, but the page still needs the script
+    // (the theme picker, the default theme, the walk server's pictures)
+    let body = s.home.as_ref().map(lore_home::theme::script).unwrap_or_else(|| lore_home::theme::JS.to_string());
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, NO_CACHE)], body)
 }
 

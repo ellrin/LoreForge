@@ -265,5 +265,14 @@ mod tests {
             let res = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), status, "{uri}");
         }
+        // the page's scripts are never empty, also without a LoreForge folder (an empty theme.js
+        // left the page without its themes: no dark picture could be taken of the walk)
+        for uri in ["/theme.js", "/shell.js", "/icons.js"] {
+            let res = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+            assert!(body.len() > 1000, "{uri} is {} bytes", body.len());
+        }
+        let theme = app.clone().oneshot(Request::get("/theme.js").body(Body::empty()).unwrap()).await.unwrap();
+        assert!(String::from_utf8_lossy(&axum::body::to_bytes(theme.into_body(), 1 << 22).await.unwrap()).contains("window.LoreTheme"));
     }
 }
