@@ -59,6 +59,7 @@
       try { experts = ((await api.suggest(topic, purpose.value.trim())).experts || []).map((x) => ({ name: x.name || "", field: x.field || "", why: x.why || "" })); }
       catch (e) { tell(e.message, true); if (experts.length < 2) experts = [{ name: "", field: "" }, { name: "", field: "" }]; }
       find.disabled = false; who.hidden = false; drawExperts();
+      find.classList.remove("primary");   // 開會 is the one main action now
     };
 
     go.onclick = async () => {
@@ -76,7 +77,7 @@
     }
 
     async function show() {
-      topic = null; experts = []; what.hidden = who.hidden = true; purpose.value = ""; tell("");
+      topic = null; experts = []; what.hidden = who.hidden = true; purpose.value = ""; tell(""); find.classList.add("primary");
       papers.replaceChildren(); list.replaceChildren(); recent.hidden = true;
       api.topics().then((r) => {
         const all = r.topics || [];

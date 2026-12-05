@@ -12,6 +12,7 @@
 //   api.say(id, text, to?)                POST …/say
 //   api.pick(id, seat)                    POST …/hands/{seat}
 //   api.interrupt(id)                     POST …/interrupt
+//   api.paper(id)                         GET  …/paper             the paragraphs to pick from
 //   api.focus(id, file, index)            POST …/focus
 //   api.search(id, question)              POST …/search
 //   api.decideProposal(id, pid, action)   POST …/proposals/{pid}   agree | reject | undo
@@ -76,6 +77,7 @@
       say: (id, text, to) => post(`${meeting(id)}/say`, to ? { text, to } : { text }),
       pick: (id, seat) => post(`${meeting(id)}/hands/${e(seat)}`),
       interrupt: (id) => post(`${meeting(id)}/interrupt`),
+      paper: (id) => get(`${meeting(id)}/paper`),
       focus: (id, file, index) => post(`${meeting(id)}/focus`, { file, index }),
       search: (id, question) => post(`${meeting(id)}/search`, { question }),
       decideProposal: (id, pid, action) => post(`${meeting(id)}/proposals/${e(pid)}`, { action }),

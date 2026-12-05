@@ -20,9 +20,13 @@
   let aloud = null;        // the 「出聲」 switch; null = this machine has no voice
   let quiet = 0;           // the seq of the notice the meeting has moved past
   let link = "";           // a line about the connection, shown in the box while it lasts
-  let open = "";           // the open drawer: "" | "minutes" | "parked"
+  let open = "";           // the open drawer: "" | "minutes" | "parked" | "paper"
+  let outline = null;      // 段落: null while it is read, { sections } or { error }
+  let unfolded = new Set();   // the sections open in 段落
   let prep = "";           // 會前閱讀's stage, shown in the box while it runs
   let prepLines = [];      // what the reading left out or could not do (the drawer's 警告)
+  let prepStopped = null;  // a reading that did not finish: { job, why }
+  let put = "";            // the written rewrite the author closed (a proposal id)
   let drawn = false;
 
   const shell = LoreShell.mount({
@@ -67,14 +71,16 @@
 
   function shown(x) {
     if (!x) return null;
-    if (x.kind === "paragraph") return { head: [sectionTitle(x), `第 ${x.anchor.index + 1} 段`], text: x.text };
+    if (x.kind === "paragraph") return { head: [sectionTitle(x), `第 ${x.anchor.index + 1} 段`], text: x.text, open: () => drawer("paper") };
     if (x.kind === "answer") return { head: ["搜尋"], text: x.text, plain: true, sources: x.sources };
     if (x.kind === "proposal") {
       const p = x.proposal;
       if (!p) return null;
       const actions = p.state === "open" ? [{ label: "不要", run: decide(p.id, "reject") }, { label: "同意", primary: true, disabled: !p.ok, run: decide(p.id, "agree") }]
         : p.state === "applied" ? [{ label: "復原", run: decide(p.id, "undo") }] : [];
-      return { head: [seatName(p.seat), "改寫", PROPOSAL[p.state]], text: p.after, why: p.ok ? "" : p.problems[0] || "檢查沒過", actions };
+      if (p.id === put) return null;
+      const close = p.state === "open" ? null : () => { put = p.id; render(); };
+      return { head: [seatName(p.seat), "改寫", PROPOSAL[p.state]], text: p.after, why: p.ok ? "" : p.problems[0] || "檢查沒過", actions, close };
     }
     if (x.kind === "card") {
       if (!x.parked) return null;   // the term was dropped
@@ -98,7 +104,9 @@
     const idle = !sp || (!sp.text && !sp.speaking);
     const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
     const sc = LC.screens(S);
-    return { seats, speech, main: shown(sc.main), second: shown(sc.second), aloud };
+    // nothing on the projector yet: its one action is to pick the paragraph to discuss
+    const second = shown(sc.second), main = shown(sc.main) || (second ? null : { head: [], ask: { label: "選一段", run: () => drawer("paper") } });
+    return { seats, speech, main, second, aloud };
   }
 
   function render() {
@@ -109,7 +117,7 @@
   }
   const later = () => { if (!drawn) { drawn = true; requestAnimationFrame(render); } };
 
-  // ── 會議記錄, 暫存區 ─────────────────────────────────────────────
+  // ── 會議記錄, 暫存區, 段落 ───────────────────────────────────────
   const hhmm = (iso) => { const d = new Date(iso); return Number.isNaN(+d) ? "" : d.toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false }); };
   const iconBtn = (name, label, onclick) => { const b = el("button", "ico small"); b.type = "button"; b.dataset.icon = name; b.title = label; b.setAttribute("aria-label", label); b.onclick = onclick; return b; };
 
@@ -117,20 +125,66 @@
     if (!S) return;
     open = open === which ? "" : which;
     side.hidden = !open;
+    if (open === "paper") readPaper();
     if (open) fillDrawer();
+  }
+
+  // 段落: the paper as L-Paper has it now, read each time the list is opened
+  const onScreen = () => { const m = S && LC.screens(S).main; return m && m.kind === "paragraph" ? m.anchor : null; };
+  function readPaper() {
+    const id = S.meeting.id;
+    outline = null;
+    api.paper(id).then((r) => ({ sections: (r.sections || []).filter((x) => x.paragraphs.length) }), (e) => ({ error: e.message || String(e) })).then((r) => {
+      if (!S || S.meeting.id !== id || open !== "paper") return;
+      outline = r;
+      for (const x of r.sections || []) titles.set(x.file, x.title || x.file);
+      const at = onScreen();
+      unfolded = new Set([at ? at.file : r.sections?.[0]?.file].filter(Boolean));
+      fillDrawer();
+    });
+  }
+  function paperList(list) {
+    if (!outline) return;
+    if (outline.error) {
+      const again = el("button", "btn", "重新整理"); again.type = "button"; again.onclick = () => { readPaper(); fillDrawer(); };
+      return list.append(el("div", "empty", outline.error), again);
+    }
+    const at = onScreen();
+    for (const sec of outline.sections) {
+      const on = unfolded.has(sec.file);
+      const head = el("button", "sec"); head.type = "button"; head.setAttribute("aria-expanded", String(on));
+      head.append(el("span", "grow", sec.title || sec.file), el("span", "tag", String(sec.paragraphs.length)));
+      head.onclick = () => { if (on) unfolded.delete(sec.file); else unfolded.add(sec.file); fillDrawer(); };
+      list.append(head);
+      if (on) sec.paragraphs.forEach((line, i) => {
+        const row = el("button", "para"); row.type = "button";
+        row.setAttribute("aria-current", String(!!at && at.file === sec.file && at.index === i));
+        row.append(el("span", "tag", String(i + 1)), el("span", "grow", line));
+        row.onclick = () => run(api.focus(S.meeting.id, sec.file, i));
+        list.append(row);
+      });
+    }
+    if (!list.children.length) list.append(el("div", "empty", "這篇論文還沒有段落"));
   }
 
   function fillDrawer() {
     const head = el("header"), list = el("div", "list");
-    head.append(el("span", "", open === "minutes" ? "會議記錄" : "暫存區"), el("span", "grow"));
+    const was = side.dataset.kind === open ? side.querySelector(".list")?.scrollTop || 0 : 0;   // a refill keeps the place
+    side.dataset.kind = open;
+    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區", paper: "段落" }[open]), el("span", "grow"));
     if (open === "minutes") {
       const a = el("a", "ico small"); a.href = minutesUrl(S.meeting.id); a.download = ""; a.dataset.icon = "download"; a.title = "下載"; a.setAttribute("aria-label", "下載");
       head.append(a);
       for (const it of S.minutes.items) { const row = el("div", "item"); row.append(el("time", "", hhmm(it.at)), el("span", "grow", it.text)); list.append(row); }
       for (const c of S.minutes.contradictions) { const row = el("div", "item clash"); row.append(el("span", "tag", "矛盾"), el("span", "grow", c.note)); list.append(row); }
+      if (prepStopped) {
+        const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", `會前閱讀沒有完成${prepStopped.why ? "：" + prepStopped.why : ""}`), iconBtn("refresh", "繼續", resumePrep));
+        list.append(row);
+      }
       for (const w of [...S.warnings, ...prepLines]) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
       if (!list.children.length) list.append(el("div", "empty", "還沒有記錄"));
-    } else {
+    } else if (open === "paper") paperList(list);
+    else {
       for (const p of S.parked) {
         const row = el("div", "item");
         row.append(el("span", "grow", p.term), el("span", "tag", PARKED[p.state] || ""));
@@ -143,6 +197,7 @@
     }
     head.append(iconBtn("x", "關閉", () => drawer(open)));
     side.replaceChildren(head, list);
+    list.scrollTop = was;
     window.paintIcons?.();
   }
 
@@ -176,7 +231,7 @@
 
   function leave() {
     if (stop) stop();
-    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = [];
+    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; outline = null; put = "";
   }
 
   // 會前閱讀 goes on while the meeting is open: its stage shows in the box while nobody speaks, a
@@ -194,9 +249,20 @@
       prep = running ? `會前閱讀 ${v.step}/${v.total}：${(v.stages || [])[v.step - 1]?.label || ""}` : "";
       later();
       if (running) continue;
-      if (v.state !== "done") LoreShell.toast(`會前閱讀沒有完成${v.error ? "：" + v.error : ""}`, { err: true, action: { label: "繼續", run: () => run(api.resumeJob(job).then(() => watchPrep(meeting, job))) } });
+      if (v.state !== "done") {
+        // one line here; why it stopped is in 會議記錄, with 繼續 again
+        prepStopped = { job, why: v.error || "" };
+        LoreShell.toast("會前閱讀沒有完成", { err: true, action: { label: "繼續", run: resumePrep } });
+        later();
+      }
       return;
     }
+  }
+  function resumePrep() {
+    if (!S || !prepStopped) return;
+    const meeting = S.meeting.id, job = prepStopped.job;
+    prepStopped = null; later();
+    run(api.resumeJob(job).then(() => watchPrep(meeting, job)));
   }
 
   function showHome() {
@@ -236,6 +302,9 @@
       meetings: () => view.then((v) => ({ meetings: [line(v)] })),
       view: () => view,
       say: ok, pick: ok, interrupt: ok, focus: ok, search: ok, decideProposal: ok, parked: ok,
+      // a paper of ordinary size: eight sections, sixty paragraphs
+      paper: () => Promise.resolve({ sections: [["intro.tex", "緒論", 6], ["related.tex", "相關研究", 9], ["method.tex", "方法", 12], ["data.tex", "資料", 8], ["results.tex", "結果", 10], ["discussion.tex", "討論", 7], ["limits.tex", "限制", 5], ["conclusion.tex", "結論", 3]]
+        .map(([file, title, n]) => ({ file, title, paragraphs: Array.from({ length: n }, (_, i) => ["行道樹的樹冠在夏季午後讓人行道的氣溫比沒有遮蔭的路段低，這個差距…", "量測點設在樹冠正下方與相鄰的無遮蔭路段，每十分鐘記錄一次氣溫與…", "Street trees lower the afternoon air temperature of a sidewalk by…", "圖 2 比較了三種樹種在相同路寬下的降溫幅度。"][(i + title.length) % 4]) })) }),
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),
       job: () => Promise.resolve({ state: "done", seq: 1, step: 7, total: 7, stages: [], result: { lines: [] } }), resumeJob: ok,
       // `?mock=play`: the sample's events, one a second

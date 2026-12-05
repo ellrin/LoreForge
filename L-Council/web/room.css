@@ -26,11 +26,16 @@ html, body { height: 100%; overflow: hidden; }
 .screen > header b { font-weight: 600; color: var(--accent-2-text); }
 .screen > header .grow { flex: 1; }
 .screen > header .ico { width: 24px; height: 24px; }
+.screen > header[hidden] { display: none; }
+.screen > header .where { border: 0; background: none; display: inline-flex; align-items: center; gap: 8px; height: 24px; margin-left: -6px; padding: 0 6px; border-radius: var(--r); font: inherit; color: inherit; }
+.screen > header .where:hover, .screen > header .where:focus-visible { background: var(--surface-hover); color: var(--text); }
+.screen > header .where svg.i { width: 12px; height: 12px; }
 .sheet { flex: 1; min-height: 0; margin: 10px; padding: 14px 18px; border-radius: 4px; overflow-y: auto; scrollbar-width: none; background: var(--paper); color: var(--paper-ink);
   font: 400 15px/1.62 "Source Serif 4", "Noto Serif TC", Georgia, serif; white-space: pre-wrap; }
 .sheet::-webkit-scrollbar, .line::-webkit-scrollbar { display: none; }
 .sheet mark { background: var(--paper-soft); color: inherit; border-radius: 2px; }
 .sheet.plain { background: none; color: var(--text); font: 400 14px/1.7 var(--sans); padding: 6px 8px; }
+.sheet.empty { display: flex; align-items: center; justify-content: center; background: none; font: 400 13px var(--sans); }
 .sheet .src { display: block; margin-top: 10px; font: 500 11px/1.6 var(--mono); color: var(--muted); }
 .sheet .src a { color: var(--accent-text); }
 .screen > footer { flex: none; display: flex; gap: 8px; justify-content: flex-end; padding: 0 10px 10px; }
@@ -88,3 +93,12 @@ html, body { height: 100%; overflow: hidden; }
 .drawer .item .grow { flex: 1; min-width: 0; }
 .drawer .item.clash { color: var(--warn); }
 .drawer .empty { color: var(--faint); font-size: 13px; }
+.drawer .sec, .drawer .para { border: 0; background: none; display: flex; gap: 10px; align-items: baseline; width: 100%; text-align: left; padding: 6px 8px; border-radius: var(--r); color: var(--text); font-size: 14px; line-height: 1.5; }
+.drawer .sec { font-weight: 600; }
+.drawer .sec:not(:first-child) { margin-top: 4px; }
+.drawer .para { font-size: 13px; color: var(--muted); }
+.drawer .para .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer .sec:hover, .drawer .para:hover, .drawer .sec:focus-visible, .drawer .para:focus-visible { background: var(--surface-hover); color: var(--text); }
+.drawer .para[aria-current="true"] { background: var(--accent-soft); color: var(--text); }
+.drawer .sec .tag, .drawer .para .tag { flex: none; min-width: 1.4em; font: 500 11px var(--mono); color: var(--faint); }
+.drawer .list:has(.sec) { gap: 2px; }

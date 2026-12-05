@@ -148,6 +148,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings/{id}/say", meeting::say);
     reg!(r, l, post, "/api/meetings/{id}/hands/{seat}", meeting::pick);
     reg!(r, l, post, "/api/meetings/{id}/interrupt", meeting::interrupt);
+    reg!(r, l, get, "/api/meetings/{id}/paper", meeting::paper);
     reg!(r, l, post, "/api/meetings/{id}/focus", meeting::focus);
     reg!(r, l, post, "/api/meetings/{id}/search", meeting::search);
     reg!(r, l, post, "/api/meetings/{id}/proposals/{pid}", meeting::proposal);

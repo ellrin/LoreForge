@@ -103,6 +103,38 @@ pub async fn focus(State(s): State<Shared>, Path(id): Path<String>, Body(b): Bod
     accepted()
 }
 
+#[derive(Serialize)]
+pub struct Outline {
+    sections: Vec<OutlineSection>,
+}
+
+#[derive(Serialize)]
+pub struct OutlineSection {
+    file: String,
+    title: String,
+    /// One line per paragraph, in the paper's order: its opening words.
+    paragraphs: Vec<String>,
+}
+
+/// How much of a paragraph the list shows.
+const OPENING: usize = 40;
+
+fn opening(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= OPENING { words } else { words.chars().take(OPENING).chain(['…']).collect() }
+}
+
+/// `GET /api/meetings/{id}/paper` → `{"sections": [{"file", "title", "paragraphs": ["…"]}]}`: the
+/// meeting's paper as L-Paper has it now, each paragraph as its opening words. The author picks
+/// the paragraph to discuss from it (`POST …/focus` with the file and the position in the list).
+pub async fn paper(State(s): State<Shared>, Path(id): Path<String>) -> Res<Json<Outline>> {
+    meeting_id(&id)?;
+    let m = s.cx.store.meeting(&id)?;
+    let doc = s.cx.paper.read(&m.topic.doc).await?;
+    let sections = doc.sections.into_iter().map(|x| OutlineSection { paragraphs: x.paragraphs.iter().map(|p| opening(p)).collect(), file: x.file, title: x.title }).collect();
+    Ok(Json(Outline { sections }))
+}
+
 #[derive(Deserialize)]
 pub struct Ask {
     question: String,
@@ -205,6 +237,33 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, serde_json::to_value(sample::view()).expect("json"));
         assert_eq!(calls(&kit), ["view m0sample"]);
+    }
+
+    #[tokio::test]
+    async fn the_paper_is_listed_by_section_with_each_paragraph_s_opening_words() {
+        let kit = Kit::new();
+        let (status, body) = call(&kit.app(), "GET", "/api/meetings/m0sample/paper", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let want = sample::paper();
+        let sections = body["sections"].as_array().expect("sections");
+        assert_eq!(sections.len(), want.sections.len());
+        for (got, sec) in sections.iter().zip(&want.sections) {
+            assert_eq!((got["file"].as_str(), got["title"].as_str()), (Some(sec.file.as_str()), Some(sec.title.as_str())));
+            let lines = got["paragraphs"].as_array().expect("paragraphs");
+            // one line per paragraph, in order: the position in the list is the index `focus` takes
+            assert_eq!(lines.len(), sec.paragraphs.len());
+            for (line, text) in lines.iter().zip(&sec.paragraphs) {
+                let line = line.as_str().expect("a line");
+                assert!(line.chars().count() <= OPENING + 1, "{line}");
+                assert!(text.starts_with(line.trim_end_matches('…')), "{line} is not how {text} opens");
+            }
+        }
+        assert!(sections.iter().flat_map(|x| x["paragraphs"].as_array().expect("paragraphs")).any(|l| l.as_str().is_some_and(|l| l.ends_with('…'))), "a long paragraph is cut");
+        // a short paragraph is whole, breaks inside it are one space
+        assert_eq!(opening("  行道樹\n  降溫。 "), "行道樹 降溫。");
+        // no such meeting; an id that is no folder name
+        assert_eq!(call(&kit.app(), "GET", "/api/meetings/nope/paper", None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&kit.app(), "GET", "/api/meetings/a%20b/paper", None).await.0, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

@@ -54,14 +54,14 @@ test("every route of the plan has its call", async () => {
   // the routes the server registers: (method, path template)
   const lib = fs.readFileSync(path.join(__dirname, "..", "..", "crates", "server", "src", "lib.rs"), "utf8");
   const routes = [...lib.matchAll(/reg!\(r, l, (\w+), "([^"]+)"/g)].map((m) => ({ method: m[1].toUpperCase(), path: m[2] }));
-  assert.ok(routes.length >= 19, "the route table was found");
+  assert.ok(routes.length >= 20, "the route table was found");
   const matcher = (r) => new RegExp("^" + r.path.replace(/\{[^}]+\}/g, "[^/]+").replace(/\./g, "\\.") + "$");
 
   const fetchFn = fakeFetch();
   const a = api(fetchFn, "");
   const given = {
     topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [x.topic, x.purpose, x.experts],
-    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], focus: [x.id, x.focus.file, x.focus.index],
+    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], focus: [x.id, x.focus.file, x.focus.index],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job],
   };

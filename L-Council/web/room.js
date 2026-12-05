@@ -3,7 +3,8 @@
 // call back (`on.pick`, `on.say`, …). The view is plain data:
 //   seats:   [{ id, name, kind, picture?, speaking, hand?, status?: { link, label, asking } }]
 //   speech:  { name, text, notice? }            what the box shows
-//   main:    { head: [bold, rest…], text, marks? } | null
+//   main:    { head: [bold, rest…], text, marks?, open?: () => …, ask?: { label, run } } | null
+//            (`open`: the head is a button; `ask`: an empty screen with its one action)
 //   second:  { head, text, plain?, sources?, actions?: [{ label, primary, run }], why? } | null
 (function () {
   "use strict";
@@ -109,11 +110,19 @@
       node.hidden = !s;
       if (!s) return;
       const head = node.querySelector("header"), sheet = node.querySelector(".sheet"), foot = node.querySelector("footer");
-      head.replaceChildren(...(s.head || []).filter(Boolean).map((t, i) => el(i ? "span" : "b", "", t)), el("span", "grow"));
+      const words = (s.head || []).filter(Boolean).map((t, i) => el(i ? "span" : "b", "", t));
+      if (s.open && words.length) {
+        const where = el("button", "where"); where.type = "button"; where.onclick = s.open;
+        const more = el("span", "ico-in"); more.dataset.icon = "chevron";
+        where.append(...words, more);
+        head.replaceChildren(where, el("span", "grow"));
+      } else head.replaceChildren(...words, el("span", "grow"));
+      head.hidden = !words.length;
       if (s.close) { const x = el("button", "ico small"); x.type = "button"; x.dataset.icon = "x"; x.setAttribute("aria-label", "關閉"); x.onclick = s.close; head.append(x); }
-      sheet.className = "sheet" + (s.plain ? " plain" : "");
+      sheet.className = "sheet" + (s.plain ? " plain" : "") + (s.ask ? " empty" : "");
       sheet.replaceChildren();
-      for (const part of s.parts || [{ text: s.text || "" }]) sheet.append(part.mark ? el("mark", "", part.text) : document.createTextNode(part.text));
+      if (s.ask) { const b = el("button", "btn primary", s.ask.label); b.type = "button"; b.onclick = s.ask.run; sheet.append(b); }
+      else for (const part of s.parts || [{ text: s.text || "" }]) sheet.append(part.mark ? el("mark", "", part.text) : document.createTextNode(part.text));
       if (s.sources?.length) {
         const src = el("span", "src");
         s.sources.forEach((p, i) => { const a = el("a", "", p.title || p.url); a.href = p.url; a.target = "_blank"; a.rel = "noreferrer"; src.append(i ? " · " : "", a); });
@@ -164,7 +173,7 @@
     return {
       /** Draw the room for this view. A change of the speech text alone does not redraw the scene. */
       render(next) {
-        const key = (v) => JSON.stringify([v.seats, v.main && [v.main.head, v.main.text, v.main.parts], v.second && [v.second.head, v.second.text, v.second.parts, v.second.why, (v.second.actions || []).map((a) => [a.label, a.disabled])]]);
+        const key = (v) => JSON.stringify([v.seats, v.main && [v.main.head, v.main.text, v.main.parts, !!v.main.ask], v.second && [v.second.head, v.second.text, v.second.parts, v.second.why, (v.second.actions || []).map((a) => [a.label, a.disabled])]]);
         const scene_changed = key(next) !== key(view);
         view = next;
         if (scene_changed) draw();
