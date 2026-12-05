@@ -42,7 +42,8 @@
   const room = Room.mount(stage, {
     pick: (seat) => run(api.pick(S.meeting.id, seat)),
     say: (text) => run(api.say(S.meeting.id, text)),
-    typing: () => { if (S && S.turn) run(api.interrupt(S.meeting.id)); },
+    // the voice may still be reading a speech whose turn is over, so 出聲 alone is a reason to stop
+    typing: () => { if (S && (S.turn || aloud)) run(api.interrupt(S.meeting.id)); },
     aloud: (on) => run(api.setAloud(on).then((r) => { aloud = !!(r && r.on); render(); })),
   });
   const side = el("aside", "drawer"); side.hidden = true; stage.append(side);
@@ -126,7 +127,18 @@
     open = open === which ? "" : which;
     side.hidden = !open;
     if (open === "paper") readPaper();
+    if (open === "minutes") readWarnings();
     if (open) fillDrawer();
+  }
+
+  // A warning of the meeting comes with no event: the list is read again each time it is opened.
+  function readWarnings() {
+    const id = S.meeting.id;
+    api.view(id).then((v) => {
+      if (!S || S.meeting.id !== id) return;
+      S = { ...S, warnings: v.warnings || [] };
+      if (open === "minutes") fillDrawer();
+    }, () => {});
   }
 
   // 段落: the paper as L-Paper has it now, read each time the list is opened

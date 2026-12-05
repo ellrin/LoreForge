@@ -82,6 +82,7 @@ impl Machine {
     /// The author spoke to the room: every seat that may speak first is asked for a line.
     fn author_said_to_all(&mut self) -> Vec<Command> {
         let mut out = Vec::new();
+        let cut = self.speaking.is_some();
         self.stop(&mut out);
         self.lower_hands(&mut out);
         let asked: Vec<SeatId> = self.seats.iter().filter(|s| s.role.speaks_first).map(|s| s.id.clone()).collect();
@@ -91,6 +92,10 @@ impl Machine {
             out.push(Command::Turn { seat: None });
         } else {
             self.asking = true;
+            // nobody speaks while the hands are asked: the page must not go on showing the cut seat
+            if cut {
+                out.push(Command::Turn { seat: None });
+            }
             out.push(Command::AskHands { seats: asked });
         }
         out
@@ -286,7 +291,8 @@ mod tests {
         // A speaker is cut off and shown hands are taken down first.
         let mut m = machine();
         three_lines(&mut m);
-        assert_eq!(m.step(author(None)), vec![stop("expert-1"), show(&[]), experts()]);
+        // … and the page is told that nobody speaks while the lines are asked for.
+        assert_eq!(m.step(author(None)), vec![stop("expert-1"), show(&[]), turn(None), experts()]);
         let st = m.state();
         assert!(st.asking && st.speaking.is_none() && st.hands.is_empty());
 
@@ -488,7 +494,7 @@ mod tests {
 
         // The next message takes it down with the others.
         m.step(TurnEvent::ScribeHand { hand: hand("scribe", "又一個") });
-        assert_eq!(m.step(author(None)), vec![stop("scribe"), show(&[]), experts()]);
+        assert_eq!(m.step(author(None)), vec![stop("scribe"), show(&[]), turn(None), experts()]);
 
         // A scribe hand raised while lines are asked for stays in front of what comes back.
         let mut m = machine();

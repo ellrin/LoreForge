@@ -220,8 +220,8 @@ test("a new speaker clears the speech", () => {
 
   push({ type: "turn", seat: a });
   push({ type: "delta", seat: a, text: "說到一半" });
-  push({ type: "turn", seat: a });
-  assert.equal(s.speech.text, "說到一半", "the same speaker again, mid-speech: kept");
+  push({ type: "delta", seat: a, text: "又說" });
+  assert.equal(s.speech.text, "說到一半又說");
   push({ type: "turn", seat: b });
   assert.equal(s.speech, null);
   assert.equal(s.turn, b);
@@ -243,6 +243,12 @@ test("a new speaker clears the speech", () => {
   push({ type: "delta", seat: b, text: "被打斷" });
   push({ type: "turn", seat: null });
   assert.deepEqual(LC.speech(s), { seat: b, name: LC.speech(s).name, text: "被打斷", complete: false, speaking: false });
+
+  // the author asks that seat again: its new words are not added to the cut-off ones
+  push({ type: "turn", seat: b });
+  assert.equal(s.speech, null);
+  push({ type: "delta", seat: b, text: "重新說" });
+  assert.equal(s.speech.text, "重新說");
 });
 
 test("with no speech in progress the last speech of the log is shown", () => {

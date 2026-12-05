@@ -50,12 +50,11 @@
   const KINDS = {
     turn: {
       ok: () => true,
-      // A new speaker clears the speech in progress; the same speaker mid-speech, or the author's
-      // turn, keeps it (the last speech stays to be read).
+      // A seat that starts to speak clears the speech shown, its own cut-off one too (its new
+      // words must not be added to the old ones); the author's turn keeps it to be read.
       run(s, e) {
         const seat = e.seat ?? null;
-        const keep = seat === null || (s.speech && s.speech.seat === seat && !s.speech.complete);
-        return keep ? { turn: seat } : { turn: seat, speech: null };
+        return seat === null ? { turn: seat } : { turn: seat, speech: null };
       },
     },
     delta: {
