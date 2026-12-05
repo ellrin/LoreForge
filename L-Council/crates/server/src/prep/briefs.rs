@@ -88,7 +88,11 @@ pub async fn briefs(env: &Env<'_>, meeting_id: &str, progress: Progress<'_>) -> 
     let mut plans: Vec<Plan<'_>> = Vec::new();
     for seat in seats_of(&meeting) {
         let have = store.briefs(meeting_id, &seat.id).map_err(store_failed)?;
-        let current = |s: &PaperSection| have.iter().any(|b| b.key == s.file && b.stamp == part_stamp(s));
+        // a 文案 stands when the section reads as it did and it was written with the seat's
+        // material in hand: one the open meeting wrote before the literature arrived (the author
+        // looked at the paper while the reading was still going) is written again
+        let material = store.buffer(meeting_id, &seat.id).map_err(store_failed)?.into_iter().map(|p| p.at).max();
+        let current = |s: &PaperSection| have.iter().any(|b| b.key == s.file && b.stamp == part_stamp(s) && material.as_ref().is_none_or(|at| b.at >= *at));
         let (kept, todo): (Vec<&PaperSection>, Vec<&PaperSection>) = sections.iter().copied().partition(|s| current(s));
         plans.push(Plan { seat, todo, kept: kept.len() });
     }
@@ -232,8 +236,13 @@ fn overtaken(env: &Env<'_>, id: &str, seat: &str, key: &str, from: Option<u32>) 
 /// A 文案 of a section, and what came with it.
 #[allow(clippy::too_many_arguments)]
 fn keep(env: &Env<'_>, id: &str, seat: &str, section: &PaperSection, paper: &lc_core::PaperDoc, text: &str, out: &lc_core::BriefOut, seen: Seen) -> lc_core::Result<()> {
-    if !overtaken(env, id, seat, &section.file, seen.part)? {
-        env.deps.store.put_brief(id, seat, Brief::new(section.file.clone(), text, part_stamp(section), 0))?;
+    {
+        // judged and written under the one lock: a version the meeting writes is either seen
+        // here or comes after this one
+        let _held = desk_lock();
+        if !overtaken(env, id, seat, &section.file, seen.part)? {
+            env.deps.store.put_brief(id, seat, Brief::new(section.file.clone(), text, part_stamp(section), 0))?;
+        }
     }
     keep_rest(env, id, seat, paper, out, seen)
 }
@@ -241,6 +250,8 @@ fn keep(env: &Env<'_>, id: &str, seat: &str, section: &PaperSection, paper: &lc_
 /// The whole-paper 文案 and the questions for the search person that came with a call.
 fn keep_rest(env: &Env<'_>, id: &str, seat: &str, paper: &lc_core::PaperDoc, out: &lc_core::BriefOut, seen: Seen) -> lc_core::Result<()> {
     let store = &env.deps.store;
+    // each part judged and written under the one lock
+    let _held = desk_lock();
     if let Some(overall) = out.overall.as_deref().map(str::trim).filter(|t| !t.is_empty())
         && !overtaken(env, id, seat, Brief::OVERALL, seen.overall)?
     {
@@ -249,8 +260,6 @@ fn keep_rest(env: &Env<'_>, id: &str, seat: &str, paper: &lc_core::PaperDoc, out
     if out.queries.is_empty() {
         return Ok(());
     }
-    // the questions already there are read and the new ones written under the one lock
-    let _held = desk_lock();
     let mut known: Vec<String> = store.queries(id)?.into_iter().filter(|q| q.seat == seat && q.state != QueryState::Failed).map(|q| text::norm(&q.question)).collect();
     for question in &out.queries {
         let key = text::norm(question);

@@ -877,6 +877,35 @@ async fn every_seat_gets_notes_for_every_section_ahead() {
 }
 
 #[tokio::test]
+async fn notes_written_before_the_seat_s_literature_arrived_are_written_again() {
+    let r = rig(Models::scripted(&[]), MockHttp::new(), None);
+    let doc = sample::paper();
+    let stamp = |file: &str| lc_core::text::part_stamp(doc.section(file).unwrap());
+    // the author opened the room while the reading was still going and looked at the method:
+    // the meeting wrote expert-1's and expert-2's 文案 of it, with nothing read yet
+    for seat in ["expert-1", "expert-2"] {
+        let early = Brief { at: "2026-12-05T09:00:00Z".into(), ..Brief::new("method.tex", "還沒讀文獻時寫的", stamp("method.tex"), 0) };
+        r.fakes.store.put_brief(MEETING, seat, early).unwrap();
+    }
+    // then expert-1's literature arrived
+    let mut part = lc_core::buffer::part(BufferSource::Prep, "Ellrin Example (2001). Synthetic Paper A\n主張：甲");
+    part.at = "2026-12-05T09:05:00Z".into();
+    r.fakes.store.append_part(MEETING, "expert-1", part).unwrap();
+
+    let out = write_briefs(&r).await.unwrap();
+    // expert-1: all five, the early one included; expert-2 holds no literature, its early one stands
+    assert_eq!(counts(&out)[..2], [("expert-1", 5, 0, 0), ("expert-2", 4, 1, 0)]);
+    let again = latest(&r, "expert-1", "method.tex").unwrap();
+    assert_eq!(again.version, 2);
+    assert!(again.text.contains("讀了 1 份材料"), "{}", again.text);
+    assert_eq!(latest(&r, "expert-2", "method.tex").unwrap().text, "還沒讀文獻時寫的");
+
+    // a second run has nothing to do: what was written with the literature in hand stands
+    let second = write_briefs(&r).await.unwrap();
+    assert_eq!(counts(&second)[..2], [("expert-1", 0, 5, 0), ("expert-2", 0, 5, 0)]);
+}
+
+#[tokio::test]
 async fn a_resumed_job_writes_only_what_is_missing() {
     let r = rig(Models::scripted(&[]), MockHttp::new(), None);
     // the first run: the 背後靈 of expert-2 is off
