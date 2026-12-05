@@ -407,6 +407,18 @@ pub async fn propose(cx: &Ctx, meeting: &str, seat: &str, instruction: &str) -> 
 pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Result<()> {
     let m = cx.store.meeting(meeting)?;
     let p = cx.store.proposals(meeting)?.into_iter().find(|p| p.id == proposal).ok_or_else(|| Error::NotFound(format!("提案 {proposal}")))?;
+    // judged on the rewrite as it is stored now, before L-Paper is asked anything: a second 同意
+    // or 退回 (a double click) changes neither the paper nor what the first one stored
+    let fits = match d {
+        Decision::Agree | Decision::Reject => p.state == ProposalState::Open,
+        Decision::Undo => p.state == ProposalState::Applied,
+    };
+    if !fits {
+        return Err(Error::Invalid(match d {
+            Decision::Undo => "這處改寫沒有寫入，或已經退回了".into(),
+            _ => "這處改寫已經決定過了".into(),
+        }));
+    }
     match cx.editor.decide(&m.topic.doc, &p, d).await {
         Ok(now) => {
             cx.store.put_proposal(meeting, &now)?;
@@ -437,9 +449,12 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
         // the paragraph changed under an open rewrite: it no longer fits. An undo that L-Paper
         // refuses leaves the rewrite as it is (written), so it can be undone there.
         Err(e @ Error::Conflict(_)) if d == Decision::Agree => {
-            let stale = Proposal { state: ProposalState::Stale, ..p };
-            cx.store.put_proposal(meeting, &stale)?;
-            cx.emit.emit(meeting, Event::Proposal { proposal: stale });
+            // only a rewrite that still waits: one that was written meanwhile keeps its 退回
+            if cx.store.proposals(meeting)?.iter().any(|x| x.id == p.id && x.state == ProposalState::Open) {
+                let stale = Proposal { state: ProposalState::Stale, ..p };
+                cx.store.put_proposal(meeting, &stale)?;
+                cx.emit.emit(meeting, Event::Proposal { proposal: stale });
+            }
             Err(e)
         }
         Err(e) => Err(e),
@@ -1168,6 +1183,65 @@ mod tests {
         assert_eq!(stale, Proposal { state: ProposalState::Stale, ..p });
         assert_eq!(f.emit.events(M)[n..], [Event::Proposal { proposal: stale }]);
         assert_eq!((*f.paper.writes.lock().unwrap(), cx.store.log(M).unwrap().len()), (0, logged));
+    }
+
+    #[tokio::test]
+    async fn a_second_agree_or_undo_changes_nothing() {
+        let (f, cx) = sample_desk();
+        at(&cx, "intro.tex", 1);
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
+        let applied = cx.store.proposals(M).unwrap().remove(0);
+        assert!(applied.change.is_some());
+        let (n, logged) = (f.emit.kinds(M).len(), cx.store.log(M).unwrap().len());
+
+        // 同意 twice (a double click), then 不要 on what is written: the rewrite stays written, with its 退回
+        for d in [Decision::Agree, Decision::Reject] {
+            let e = decide(&cx, M, &p.id, d).await.unwrap_err();
+            assert!(matches!(e, Error::Invalid(_)), "{e}");
+        }
+        assert_eq!(cx.store.proposals(M).unwrap().remove(0), applied);
+        assert_eq!((*f.paper.writes.lock().unwrap(), f.emit.kinds(M).len(), cx.store.log(M).unwrap().len()), (1, n, logged));
+
+        // 退回 twice: taken back once
+        decide(&cx, M, &p.id, Decision::Undo).await.unwrap();
+        let (n, writes) = (f.emit.kinds(M).len(), *f.paper.writes.lock().unwrap());
+        let e = decide(&cx, M, &p.id, Decision::Undo).await.unwrap_err();
+        assert!(matches!(e, Error::Invalid(_)), "{e}");
+        assert_eq!(cx.store.proposals(M).unwrap()[0].state, ProposalState::Undone);
+        assert_eq!((*f.paper.writes.lock().unwrap(), f.emit.kinds(M).len()), (writes, n));
+        assert_eq!(f.paper.doc.lock().unwrap().clone(), sample::paper());
+    }
+
+    /// An editor that finds the rewrite written by another 同意 while it was asking L-Paper.
+    struct WrittenMeanwhile(Arc<dyn lc_core::Store>);
+
+    #[async_trait]
+    impl lc_core::Editor for WrittenMeanwhile {
+        async fn propose(&self, _r: &lc_core::Rewrite, _open: &[Proposal]) -> Result<Proposal> {
+            Err(Error::Invalid("不在這個測試裡".into()))
+        }
+        async fn decide(&self, _doc: &str, p: &Proposal, _d: Decision) -> Result<Proposal> {
+            self.0.put_proposal(M, &Proposal { state: ProposalState::Applied, change: Some("c1".into()), ..p.clone() })?;
+            Err(Error::Conflict("這一段在別處改過了，請重新讀取".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rewrite_written_meanwhile_is_not_marked_as_no_longer_fitting() {
+        let (f, mut cx) = sample_desk();
+        at(&cx, "intro.tex", 1);
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        cx.editor = Arc::new(WrittenMeanwhile(cx.store.clone()));
+        let n = f.emit.kinds(M).len();
+
+        let e = decide(&cx, M, &p.id, Decision::Agree).await.unwrap_err();
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+        let now = cx.store.proposals(M).unwrap().remove(0);
+        assert_eq!((now.state, now.change.as_deref()), (ProposalState::Applied, Some("c1")));
+        assert_eq!(f.emit.kinds(M).len(), n);
     }
 
     #[tokio::test]

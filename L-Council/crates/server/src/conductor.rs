@@ -217,6 +217,10 @@ struct Meet {
     ahead: Mutex<HashMap<SeatId, AbortHandle>>,
     /// One reading of the scribe at a time (and its tidying).
     scribe: tokio::sync::Mutex<()>,
+    /// One 同意／不要／退回 at a time: each is judged on what the one before it left.
+    deciding: tokio::sync::Mutex<()>,
+    /// One rewrite is made at a time: the second finds the first waiting for the author.
+    proposing: tokio::sync::Mutex<()>,
     warnings: Mutex<Vec<String>>,
 }
 
@@ -431,6 +435,8 @@ impl Inner {
             talking: Arc::new(AtomicUsize::new(0)),
             ahead: Mutex::new(HashMap::new()),
             scribe: tokio::sync::Mutex::new(()),
+            deciding: tokio::sync::Mutex::new(()),
+            proposing: tokio::sync::Mutex::new(()),
             warnings: Mutex::new(Vec::new()),
         });
         // A request that was being answered when the app closed would wait forever: a seat's
@@ -685,18 +691,34 @@ impl Inner {
         Ok(())
     }
 
-    /// 同意／不要／退回. A rewrite written or taken back changes the paper: it is read again, and
-    /// the 文案 of that section is written again in the background (its stamp changed).
+    /// 同意／不要／退回, one at a time (a second 同意 sent while the first is being written finds
+    /// the rewrite written and is refused). A rewrite written or taken back changes the paper, and
+    /// one that L-Paper says no longer fits means the paper was changed there: either way it is
+    /// read again, and the 文案 of that section is written again in the background.
     async fn proposal(self: &Arc<Self>, id: &str, proposal: &str, d: Decision) -> Result<()> {
         let m = self.meet(id)?;
-        desk::decide(&self.cx, id, proposal, d).await?;
-        if matches!(d, Decision::Agree | Decision::Undo) {
-            m.paper(&self.cx, Need::Again).await;
-            if let Some(p) = self.cx.store.proposals(id).unwrap_or_default().into_iter().find(|p| p.id == proposal) {
-                self.write_ahead(&m, &p.anchor.file);
-            }
+        let done = {
+            let _one = m.deciding.lock().await;
+            desk::decide(&self.cx, id, proposal, d).await
+        };
+        let changed = match &done {
+            Ok(()) => matches!(d, Decision::Agree | Decision::Undo),
+            Err(e) => matches!(e, Error::Conflict(_)),
+        };
+        if changed {
+            let file = self.cx.store.proposals(id).unwrap_or_default().into_iter().find(|p| p.id == proposal).map(|p| p.anchor.file);
+            self.read_again(&m, file).await;
         }
-        Ok(())
+        done
+    }
+
+    /// The paper is not what the copy kept here says any more: it is read again, and each seat's
+    /// 文案 of `file` is written again where the section now reads differently.
+    async fn read_again(self: &Arc<Self>, m: &Arc<Meet>, file: Option<String>) {
+        m.paper(&self.cx, Need::Again).await;
+        if let Some(file) = file {
+            self.write_ahead(m, &file);
+        }
     }
 
     async fn parked(self: &Arc<Self>, id: &str, term: &str, a: ParkedAction) -> Result<()> {
@@ -771,9 +793,16 @@ impl Inner {
     }
 
     fn error(&self, m: &Meet, seat: &str, e: &Error) {
-        // what was asked could not be done as asked: the message itself says what to do, and
-        // asking the same again would not help
-        let action = if matches!(e, Error::Invalid(_)) { String::new() } else { AGAIN.to_string() };
+        // what was asked could not be done as asked, L-Paper said no, or a rewrite still waits
+        // for the author: the message itself says what to do, and asking the same again would
+        // not help
+        let waits = || self.cx.store.proposals(&m.id).unwrap_or_default().iter().any(|p| p.state == ProposalState::Open);
+        let told = match e {
+            Error::Invalid(_) | Error::Refused(_) => true,
+            Error::Conflict(_) => waits(),
+            _ => false,
+        };
+        let action = if told { String::new() } else { AGAIN.to_string() };
         self.emit(&m.id, Event::Error { seat: Some(seat.to_string()), message: format!("{} 這次沒成功：{e}", m.meeting.name_of(seat)), action });
     }
 
@@ -947,7 +976,20 @@ impl Inner {
         let (me, m2, live2, seat2) = (self.clone(), m.clone(), live.clone(), seat.clone());
         self.spawn(async move {
             let done = match &work {
-                Work::Propose(instruction) => desk::propose(&me.cx, &m2.id, &seat2.id, instruction).await,
+                Work::Propose(instruction) => {
+                    let done = {
+                        let _one = m2.proposing.lock().await;
+                        desk::propose(&me.cx, &m2.id, &seat2.id, instruction).await
+                    };
+                    // no rewrite waits, so the conflict is L-Paper's: the paragraph is not what
+                    // the copy kept here says. Read again before the author is told to ask again
+                    // (his next words then log the place as it reads now).
+                    if matches!(done, Err(Error::Conflict(_))) && !me.cx.store.proposals(&m2.id).unwrap_or_default().iter().any(|p| p.state == ProposalState::Open) {
+                        let file = me.cx.store.view(&m2.id).ok().flatten().map(|v| v.file);
+                        me.read_again(&m2, file).await;
+                    }
+                    done
+                }
                 Work::Search(question) => desk::ask_search(&me.cx, &m2.id, question).await,
             };
             let mut g = m2.gate.lock().await;
@@ -1937,6 +1979,124 @@ mod tests {
         let e = errors(&f);
         assert_eq!((e[0].1.contains("請說要怎麼改這一段"), e[0].2.as_str()), (true, ""));
         assert_eq!(e[1].2, AGAIN);
+        // L-Paper said no: its own words say why
+        c.inner.error(&m, "echo", &Error::Refused("L-Paper 拒絕：沒有通過檢查".into()));
+        // the paragraph changed in L-Paper (the paper was read again by then): asking again helps
+        c.inner.error(&m, "echo", &Error::Conflict("這一段在 L-Paper 裡已經改過了，請重讀這一段。".into()));
+        // a rewrite still waits for the author: asking again does not
+        let anchor = sample::paper().anchor("method.tex", 1).unwrap();
+        let p = f.paper.propose(&Rewrite { doc: "street-trees".into(), anchor, instruction: String::new(), preset: lc_core::Preset::Plain, seat: "echo".into() }).await.unwrap();
+        f.store.put_proposal(M, &p).unwrap();
+        c.inner.error(&m, "echo", &Error::Conflict("請先決定上一處改寫，再改下一處".into()));
+        let e = errors(&f);
+        assert_eq!([e[2].2.as_str(), e[3].2.as_str(), e[4].2.as_str()], ["", AGAIN, ""]);
+    }
+
+    /// An editor whose every decision waits a little, as L-Paper does.
+    struct Waiting(Arc<dyn lc_core::Editor>);
+
+    #[async_trait]
+    impl lc_core::Editor for Waiting {
+        async fn propose(&self, r: &Rewrite, open: &[Proposal]) -> Result<Proposal> {
+            self.0.propose(r, open).await
+        }
+        async fn decide(&self, doc: &str, p: &Proposal, d: Decision) -> Result<Proposal> {
+            let_tasks_run().await;
+            self.0.decide(doc, p, d).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_agree_while_the_first_is_written_keeps_the_rewrite_and_its_undo() {
+        let f = Fakes::sample(10, 3_000);
+        let mut cx = f.ctx();
+        cx.editor = Arc::new(Waiting(cx.editor.clone()));
+        let c = Conductor::new(cx);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let anchor = sample::paper().anchor("method.tex", 1).unwrap();
+        let p = f.paper.propose(&Rewrite { doc: "street-trees".into(), anchor, instruction: "短一點".into(), preset: lc_core::Preset::Plain, seat: "echo".into() }).await.unwrap();
+        f.store.put_proposal(M, &p).unwrap();
+
+        // two 同意 at the same moment (a double click), each waiting for L-Paper
+        let (a, b) = tokio::join!(c.proposal(M, &p.id, Decision::Agree), c.proposal(M, &p.id, Decision::Agree));
+        c.settled().await;
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} {b:?}");
+        let now = f.store.proposals(M).unwrap().remove(0);
+        assert_eq!((now.state, now.change.is_some()), (ProposalState::Applied, true));
+        assert_eq!(*f.paper.writes.lock().unwrap(), 1);
+
+        // and two 退回
+        let (a, b) = tokio::join!(c.proposal(M, &p.id, Decision::Undo), c.proposal(M, &p.id, Decision::Undo));
+        c.settled().await;
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1, "{a:?} {b:?}");
+        assert_eq!(f.store.proposals(M).unwrap()[0].state, ProposalState::Undone);
+        assert_eq!(f.paper.doc.lock().unwrap().clone(), sample::paper());
+    }
+
+    #[tokio::test]
+    async fn a_rewrite_asked_of_a_paragraph_changed_in_l_paper_can_be_asked_again() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        f.paper.edit_outside("method.tex", 2, "在 L-Paper 裡改過的方法段落。");
+        // the place is logged from the copy kept here, which is old: L-Paper does not find the paragraph
+        f.script(vec![speak("echo", None)]);
+        f.script(vec![]);
+        c.say(M, "把這一段改短", Some("echo")).await.unwrap();
+        c.settled().await;
+        let e = errors(&f);
+        assert_eq!((e.len(), e[0].2.as_str()), (1, AGAIN), "{e:?}");
+        assert!(f.store.proposals(M).unwrap().is_empty());
+        assert_eq!(meet(&c).kept().unwrap().section("method.tex").unwrap().paragraphs[2], "在 L-Paper 裡改過的方法段落。");
+
+        // asked again, as the message says: the place is logged as it reads now and the rewrite is made
+        f.script(vec![speak("echo", None)]);
+        f.script(vec![]);
+        c.pick(M, "echo").await.unwrap();
+        c.settled().await;
+        let proposals = f.store.proposals(M).unwrap();
+        assert_eq!((proposals.len(), proposals[0].before.as_str()), (1, "在 L-Paper 裡改過的方法段落。"));
+        assert_eq!(errors(&f).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_changed_in_l_paper_is_read_again_when_a_rewrite_meets_it() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let m = meet(&c);
+        let old = m.kept().unwrap().section("method.tex").unwrap().paragraphs[2].clone();
+        let calls = || lock(&f.ghost.briefs).len();
+        let before = calls();
+
+        // the author asks echo, then changes the paragraph in L-Paper before he agrees
+        f.script(vec![speak("echo", None)]);
+        f.script(vec![]);
+        c.say(M, "把這一段改短", Some("echo")).await.unwrap();
+        c.settled().await;
+        let p = f.store.proposals(M).unwrap().remove(0);
+        f.paper.edit_outside("method.tex", 2, "在 L-Paper 裡改過的方法段落。");
+        let e = c.proposal(M, &p.id, Decision::Agree).await.unwrap_err();
+        c.settled().await;
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+        assert_eq!(f.store.proposals(M).unwrap()[0].state, ProposalState::Stale);
+
+        // the copy kept here is the paper as it reads now, and every seat's 文案 of the section is written again
+        let now = m.kept().unwrap().section("method.tex").unwrap().paragraphs[2].clone();
+        assert_eq!((now.as_str(), now != old), ("在 L-Paper 裡改過的方法段落。", true));
+        assert_eq!(calls(), before + 4);
+
+        // his next words to echo log the place as it reads now, and the rewrite is made from it
+        f.script(vec![speak("echo", None)]);
+        f.script(vec![]);
+        c.say(M, "那改這一版", Some("echo")).await.unwrap();
+        c.settled().await;
+        let proposals = f.store.proposals(M).unwrap();
+        assert_eq!((proposals.len(), proposals[1].before.as_str(), proposals[1].state), (2, "在 L-Paper 裡改過的方法段落。", ProposalState::Open));
+        assert!(errors(&f).is_empty(), "{:?}", errors(&f));
     }
 
     #[tokio::test]
@@ -2820,7 +2980,8 @@ mod tests {
         assert!(f.store.log(M).unwrap().iter().any(|u| u.seat == "search" && u.kind == UtteranceKind::Answer));
         let e = errors(&f);
         assert_eq!(e.iter().map(|x| x.0.as_deref()).collect::<Vec<_>>(), [Some("user")]);
-        assert!(e.iter().all(|x| x.2 == "再點一次這一席，或先聽其他人" && !x.1.is_empty()));
+        // … in the message's own words: pointing at the seat again would not help
+        assert!(e.iter().all(|x| x.2.is_empty() && x.1.contains("先決定上一處改寫")), "{e:?}");
         let said = |s: &str| [TurnEvent::Picked { seat: s.to_string() }, TurnEvent::Said { seat: s.to_string() }];
         let expect: Vec<TurnEvent> = said("echo").into_iter().chain(said("search")).chain([TurnEvent::Picked { seat: "user".into() }, TurnEvent::Failed { seat: "user".into() }]).collect();
         assert_eq!(fed(&f), expect);
