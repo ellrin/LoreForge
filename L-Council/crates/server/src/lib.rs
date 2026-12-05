@@ -123,21 +123,38 @@ pub struct Deps {
 
 /// The state of a normal run: every seam is its real part.
 pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf) -> Shared {
+    build(home, data, cache, web, false)
+}
+
+/// The state of a trial server (`LORECOUNCIL_ALONE=1`, main.rs) that reaches the real models and the
+/// network but no other app: no L-Reader import, no L-Paper (it is never found or started), no
+/// L-Brain card save, no voice, no L-Echo, no port in ports.json. `data` and `cache` are the
+/// caller's own folders.
+pub fn state_alone(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf) -> Shared {
+    build(home, data, cache, web, true)
+}
+
+fn build(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf, alone: bool) -> Shared {
     use std::time::Duration;
     let models = Arc::new(llm::Models::new(home.clone(), &data));
     let http: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", Duration::from_secs(60)));
     // L-Paper's 潤飾 is a model call (two with a repair): its answers may take minutes
     let to_paper: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", Duration::from_secs(240)));
-    let voice = lore_voice::Voice::system();
+    let voice = if alone { lore_voice::Voice::unavailable("這個伺服器單獨運作，沒有語音") } else { lore_voice::Voice::system() };
     let hub = Arc::new(events::Hub::new());
     // L-Paper is found while it runs, and started in the background when it does not (the shared
     // rule of lore-home: what the author asks for never stops at "please open it first")
     let at = |port: u16| format!("http://127.0.0.1:{port}");
-    let paper: Arc<dyn lc_core::Paper> = Arc::new(
-        paper::LPaper::new(to_paper, Arc::new(move || lore_home::ports::live().get("pc").copied().map(at))).opening(Arc::new(move || lore_home::ports::ensure("pc", None).map(at))),
-    );
+    let paper: Arc<dyn lc_core::Paper> = if alone {
+        // never found, never started: a meeting without a document does not read it
+        Arc::new(paper::LPaper::new(to_paper, Arc::new(|| None)))
+    } else {
+        Arc::new(
+            paper::LPaper::new(to_paper, Arc::new(move || lore_home::ports::live().get("pc").copied().map(at))).opening(Arc::new(move || lore_home::ports::ensure("pc", None).map(at))),
+        )
+    };
     let mouth = Arc::new(voice::VoiceMouth::new(voice.clone()));
-    lc_core::Mouth::set_on(mouth.as_ref(), voice::aloud_kept(&cache));
+    lc_core::Mouth::set_on(mouth.as_ref(), !alone && voice::aloud_kept(&cache));
     // every meeting reads what lies on its table through one seam: L-Paper's paper, or its own 議題
     let store: Arc<dyn lc_core::Store> = Arc::new(lc_core::store::FileStore::open(&data));
     let paper: Arc<dyn lc_core::Paper> = Arc::new(lc_core::table::Table::new(paper, store.clone()));
@@ -149,7 +166,8 @@ pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: 
         ghost: Arc::new(roles::ghost::CloudGhost::new(models.clone())),
         search: Arc::new(roles::search::WebSearcher::new(models.clone())),
         terms: Arc::new(roles::terms::BrainTerms::new(models.clone(), home.clone())),
-        cards: Arc::new(roles::cards::BrainCards::new(home.clone())),
+        // alone: no home, so a card can never be saved into L-Brain
+        cards: Arc::new(roles::cards::BrainCards::new(if alone { None } else { home.clone() })),
         scribe: Arc::new(roles::scribe::ModelScribe::new(models.clone())),
         editor: Arc::new(roles::echo::Echo::new(paper.clone())),
         stylist: Arc::new(roles::user::UserExpert::new(paper.clone())),
@@ -157,7 +175,7 @@ pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: 
         mouth,
     };
     let room = conductor::Conductor::new(cx.clone());
-    state_with(home, data, cache, web, Deps { models, cx, room, hub, http, voice, isolated: false })
+    state_with(home, data, cache, web, Deps { models, cx, room, hub, http, voice, isolated: alone })
 }
 
 /// [`state`] with the model side and the seams given.
