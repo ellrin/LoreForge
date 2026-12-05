@@ -151,6 +151,10 @@ pub struct Profile {
     pub id: Option<String>,
     /// Display name.
     pub name: Option<String>,
+    /// The Chinese of model replies: `"taiwan"` = always rewritten in Traditional characters
+    /// and Taiwan's words (`lore_llm::zhtw`, with `shared/zhtw-words.txt`); unset = as the
+    /// model wrote it.
+    pub chinese: Option<String>,
 }
 
 /// `shared/fonts.toml`.

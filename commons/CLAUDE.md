@@ -39,6 +39,12 @@ cargo test -p lore-home          # after any change to ui/theme.css or ui/theme.
 - All LLM calls go through `lore-llm`. Model names live in catalog/config, never in code (tests excepted).
   Local models: one llama-server per machine shared by every app in-process, `lore_llm::shared_runtime`
   (`../docs/local-models.md`; no broker process).
+- Chinese replies of local models are rewritten in Traditional characters and Taiwan's words by
+  `lore_llm::zhtw` (in-process: OpenCC's tables, jieba's word borders, no model, no network). It is the
+  user's own habit: an app sets `zh_tw: lore_llm::zhtw::from_home(home)`, on only when
+  `private/shared/profile.toml` says `chinese = "taiwan"`; the user's own wording is
+  `private/shared/zhtw-words.txt`, never a list in code. A stream is converted clause by clause
+  (`zhtw::Clauses`), never piece by piece.
 - Tests never call real Claude, the real `claude` CLI, a real llama-server, the network or Apple-only
   engines: use mocks/fakes. Things that cannot be tested here are marked **not tested on real hardware**.
 - Personal vs household data (design §3): personal data never flows into a household

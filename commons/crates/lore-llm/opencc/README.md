@@ -6,4 +6,5 @@
 from one that is already Traditional, and to put Taiwan's words in place of the
 mainland's.
 
-Lore's own entries are not here: `../zhtw-words.txt`.
+The entries added for everybody are in `../zhtw-words.txt`; a user's own wording is in
+`private/shared/zhtw-words.txt`.

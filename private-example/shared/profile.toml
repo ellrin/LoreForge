@@ -3,3 +3,5 @@ id = "ellrin"        # 使用者 id：知識庫的 progress/<id>/ 等（小寫�
 name = "Ellrin"      # 顯示名稱
 # 你的領域與程度：L-Reader 的名詞分類用它判斷哪些詞對你是「基礎」、不必標紅（不寫就用下面的預設）。
 # field = "researcher in medical image analysis and deep learning"
+# 模型回覆的中文：taiwan = 一律在本機轉成繁體字與台灣用詞（對照詞：zhtw-words.txt）；不寫 = 照模型寫的。
+# chinese = "taiwan"

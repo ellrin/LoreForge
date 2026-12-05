@@ -1,5 +1,5 @@
-# Lore's Taiwan wording dictionary: what differs from OpenCC's table (opencc/TWPhrases.txt).
-# Shared by every app; lore_llm::zhtw reads it for each reply of a local model.
+# The words lore_llm::zhtw adds to OpenCC's table (opencc/TWPhrases.txt) for everybody.
+# A user's own wording is not here: private/shared/zhtw-words.txt, same format.
 #
 #   word<TAB>written   the word is replaced by what is written for it
 #   word<TAB>word      the word stays as it is (OpenCC's table would replace it)
@@ -9,58 +9,11 @@
 # Words are written in Traditional characters. A longer word of a table wins over a
 # shorter one (文件夾 → 資料夾 although 文件 stays).
 
-# Standard in Taiwan with a meaning of its own: stays as written. OpenCC's table was made
-# for software text: 參數 "parameter" would become 引數 "argument", 研究對象 → 物件,
-# 血液循環 → 迴圈, 交互作用 → 互動, 文件 "document" → 檔案 "file".
+# 文件 is Taiwan's word for a document; OpenCC's table makes it 檔案, a file.
 文件	文件
-支持	支持
-參數	參數
-函數	函數
-對象	對象
-循環	循環
-交互	交互
-類型	類型
-項目	項目
-程序	程序
-局部	局部
-聯繫	聯繫
-保存	保存
-通過	通過
-聲明	聲明
-設備	設備
-設置	設置
-連接	連接
-運行	運行
-高級	高級
-低級	低級
-實例	實例
-消息	消息
-像素	像素
-映射	映射
-鏡像	鏡像
-範式	範式
-分區	分區
-登錄	登錄
-審覈	審核
-呼出	呼出
-剪切	剪切
-溢出	溢出
-禁用	禁用
-界面	界面
-社區	社區
-視圖	視圖
-算子	算子
-擴展	擴展
-權限	權限
-持久性	持久性
-發佈	發佈
-綁定	綁定
-腳本	腳本
 
-# The mainland's word, with Taiwan's word where OpenCC's is not one.
-全局	全域
-激活	活化
-捲積	卷積
+# Place names of OpenCC's table that are found inside other words (包羅萬象 is not 永珍).
+萬象	萬象
 
 # Simplified writing made only of characters that are Traditional too: in a Traditional
 # sentence its characters are left alone one by one, the word says what it is.

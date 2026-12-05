@@ -3,9 +3,12 @@
 複製到 `private/shared/` 再改；那裡是自己的私人 repo，不在公開 repo 裡。
 
 ```
-profile.toml     你是誰（id、name），以及 field = 你的領域與程度（名詞分類判斷「基礎」用）
+profile.toml     你是誰（id、name），field = 你的領域與程度（名詞分類判斷「基礎」用），
+                 chinese = 模型回覆的中文要不要轉成繁體與台灣用詞
 fonts.toml       介面字型、[deck] 論文報告簡報的字型
 deny-words.txt   commit 前擋下的字
+zhtw-words.txt   我的用詞對照：模型回覆轉繁體、台灣用詞時自己的詞（profile.toml 的
+                 chinese = "taiwan" 開啟；轉換在本機做）
 my-vocab.json    我的詞彙：自己論文裡的詞與詞組（L-Reader 標「我的論文」時建立；
                  每個詞記下來源：論文 sha256，或 import:<名稱> 的匯入清單），之後
                  L-Slide、L-Paper 也會讀；這些詞在 L-Reader 算「記得」
