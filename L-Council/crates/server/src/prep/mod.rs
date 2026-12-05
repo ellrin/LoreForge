@@ -7,11 +7,19 @@
 //!
 //! The stages, in order: `queries` (search strings per expert), `find`, `rank`, `download`,
 //! `reader` (L-Reader's library), `notes` (one model call for each picked paper, from its PDF's
-//! full text through [`crate::PrepDeps::fulltext`], else from its abstract), `buffer` (for each
-//! expert seat one `Prep` part for each paper it picked: what its 背後靈 reads besides the paper
-//! itself), `briefs` (for each expert and the user expert, a 文案 for every section and one for
-//! the whole paper, by [`lc_core::Ghost::brief`]; a section already written from the paper as it
-//! reads now is not written again).
+//! full text through [`crate::PrepDeps::fulltext`], else from its abstract; and one for each file
+//! the author gave, from its text through [`crate::PrepDeps::content_text`]), `buffer` (for each
+//! expert seat one `Prep` part for each file and each paper it picked: what its 背後靈 reads
+//! besides the paper itself), `briefs` (for each expert and the user expert, a 文案 for every
+//! section and one for the whole paper, by [`lc_core::Ghost::brief`]; a section already written
+//! from the paper as it reads now is not written again).
+//!
+//! A meeting may have no document ([`lc_core::Meeting::has_document`]): the room then reads the
+//! 議題 as a paper of one section, the stages work as they do, and nothing they say or ask a model
+//! calls it a paper (論文): the search strings come from the 議題 and the titles of the files, and
+//! the job's lines say 議題. The files the author gave ([`lc_core::Content`]) join the table at
+//! `notes` and `buffer` and not before: each one with text gets notes from its whole text and goes
+//! first in every expert seat's buffer, exactly like the literature; `reader` never sees them.
 //!
 //! Frozen: [`pipeline`]. The job's params are `{"meeting": "<id>"}`.
 //!
@@ -24,7 +32,9 @@
 //! /api/jobs/{id}` while the job runs and after it):
 //!
 //! ```text
-//! counts: {found, downloaded, missing, briefs}      briefs = 文案 written for sections
+//! counts: {found, downloaded, missing, given, briefs}
+//!                                                   given = files the author gave whose notes were written
+//!                                                   briefs = 文案 written for sections
 //! result: {missing: [{title, reason}], waiting: [{title, path}], offline,
 //!          full_text (some notes come from a full text),
 //!          lines: [one Traditional Chinese line each]}
@@ -109,8 +119,38 @@ pub(crate) fn load_meeting(env: &Env<'_>, id: &str) -> Result<Meeting, StageErro
     env.deps.store.meeting(id).map_err(|e| StageError::new(404, format!("讀不到這場會議（{e}）：請回到首頁重新開會。")))
 }
 
+/// What the room reads as the paper: L-Paper's paper, or in a meeting without a document the
+/// 議題 as a paper of one section. The error of a paper that cannot be read says to open
+/// L-Paper; a meeting without a document has no L-Paper to open.
 pub(crate) async fn load_paper(env: &Env<'_>, m: &Meeting) -> Result<PaperDoc, StageError> {
-    env.deps.paper.read(&m.topic.doc).await.map_err(|e| StageError::new(503, format!("讀不到論文「{}」（{e}）：請先打開 L-Paper，再按繼續。", m.topic.doc)))
+    env.deps.paper.read(&m.topic.doc).await.map_err(|e| {
+        if m.has_document() {
+            StageError::new(503, format!("讀不到論文「{}」（{e}）：請先打開 L-Paper，再按繼續。", m.topic.doc))
+        } else {
+            StageError::new(503, format!("讀不到這場會議的議題（{e}）：請回到首頁重新開會。"))
+        }
+    })
+}
+
+/// How much of the 議題 of a meeting without a document goes into one line of a prompt.
+pub(crate) const TOPIC_CHARS: usize = 600;
+
+/// The 議題 in the author's own words (the title when there are none), cut to `limit` characters.
+pub(crate) fn topic_text(m: &Meeting, limit: usize) -> String {
+    let purpose = m.purpose.trim();
+    let text = if purpose.is_empty() { m.topic.title.trim() } else { purpose };
+    text.chars().take(limit).collect()
+}
+
+/// The line of a prompt that says what the meeting is about: the paper under discussion
+/// (`paper_label` is what that line starts with), or in a meeting without a document the 議題.
+pub(crate) fn about(m: &Meeting, paper_label: &str) -> String {
+    if m.has_document() {
+        let topic = if m.topic.title.is_empty() { &m.topic.doc } else { &m.topic.title };
+        format!("{paper_label}: {topic}")
+    } else {
+        format!("Topic of the meeting: {}", topic_text(m, TOPIC_CHARS))
+    }
 }
 
 pub(crate) fn model_error(what: &str, e: &lc_core::Error) -> StageError {
@@ -200,7 +240,8 @@ fn result_of(job: &Job) -> (Value, Value) {
     lines.extend(reader.iter().flat_map(|o| o.warnings.clone()));
     if let Some(n) = &notes {
         let full = n.from_full.len();
-        let abstract_only = n.notes.keys().filter(|k| !n.from_full.contains(k)).count();
+        // the author's files are neither: they are always read whole, and counted apart (`given`)
+        let abstract_only = n.notes.keys().filter(|k| !n.from_full.contains(k) && !n.given.contains(k)).count();
         if full + abstract_only > 0 {
             lines.push(format!("{full} 篇依全文寫了筆記，{abstract_only} 篇只有摘要。"));
         }
@@ -209,11 +250,19 @@ fn result_of(job: &Job) -> (Value, Value) {
     lines.extend(buffer.iter().flat_map(|o| o.warnings.clone()));
     lines.extend(briefs.iter().flat_map(|o| o.warnings.clone()));
     let offline = find.as_ref().is_some_and(|f| f.offline) || download.as_ref().is_some_and(|d| d.offline);
-    // no paper's notes reached any seat that was filled now: their 背後靈 read the paper alone
+    // no literature reached any seat that was filled now: their 背後靈 read the paper (or, in a
+    // meeting without a document, the 議題) and the author's files only. In a meeting about a
+    // paper the files are not counted here: there it is said only when nothing at all was handed over.
     if let Some(b) = &buffer {
         let filled: Vec<&SeatBuffer> = b.seats.iter().filter(|s| s.state == "filled").collect();
-        if !filled.is_empty() && filled.iter().all(|s| s.parts == 0) {
-            lines.push(if offline { "沒有網路：背後靈只讀了論文本身。".into() } else { "沒有可讀的文獻：背後靈只讀了論文本身。".into() });
+        let bare = |s: &&SeatBuffer| if b.no_document { s.parts == s.given } else { s.parts == 0 };
+        if !filled.is_empty() && filled.iter().all(bare) {
+            let read = match (b.no_document, b.files > 0) {
+                (false, _) => "論文本身",
+                (true, true) => "議題與你給的檔案",
+                (true, false) => "議題",
+            };
+            lines.push(format!("{}背後靈只讀了{read}。", if offline { "沒有網路：" } else { "沒有可讀的文獻：" }));
         }
     }
 
@@ -221,6 +270,7 @@ fn result_of(job: &Job) -> (Value, Value) {
         "found": find.as_ref().map_or(0, |f| f.papers.len()),
         "downloaded": download.as_ref().map_or(0, |d| d.files.len()),
         "missing": download.as_ref().map_or(0, |d| d.missing.len()),
+        "given": notes.as_ref().map_or(0, |n| n.given.len()),
         "briefs": briefs.as_ref().map_or(0, |b| b.seats.iter().map(|s| s.written).sum::<usize>()),
     });
     let result = json!({

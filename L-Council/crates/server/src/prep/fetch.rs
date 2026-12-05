@@ -35,7 +35,7 @@ pub async fn download(env: &Env<'_>, r: &RankOut, progress: Progress<'_>) -> Dow
         progress(json!({ "downloaded": out.files.len(), "missing": out.missing.len() }));
     }
     if out.offline {
-        out.warnings.push("下載到一半沒有網路，後面的論文沒有下載。".into());
+        out.warnings.push("下載到一半沒有網路，後面的文獻沒有下載。".into());
     }
     out
 }

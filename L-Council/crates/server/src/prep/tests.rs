@@ -6,7 +6,7 @@ use super::*;
 use crate::llm::{Models, task};
 use lc_core::fake::Fakes;
 use lc_core::text::estimate_tokens;
-use lc_core::{BufferSource, Store, sample};
+use lc_core::{BufferSource, Content, Store, sample};
 use lore_jobs::{Jobs, status};
 use lore_research::{MockHttp, Pace, Record, Response, Source};
 use std::collections::BTreeMap;
@@ -35,6 +35,8 @@ fn prep_over(fakes: &Fakes, models: Arc<Models>, http: Arc<MockHttp>, reader: Op
 }
 
 struct Rig {
+    /// The meeting the rig holds.
+    id: String,
     fakes: Fakes,
     models: Arc<Models>,
     http: Arc<MockHttp>,
@@ -43,12 +45,19 @@ struct Rig {
 }
 
 fn rig(models: Models, http: MockHttp, reader: Option<&str>) -> Rig {
+    rig_for(sample::meeting(), models, http, reader)
+}
+
+/// The prep of this meeting over fakes. A meeting without a document reads its 議題 through
+/// [`lc_core::table::Table`] as the server does; the fake paper alone knows nothing of it.
+fn rig_for(meeting: Meeting, models: Models, http: MockHttp, reader: Option<&str>) -> Rig {
     let fakes = Fakes::new();
-    fakes.store.create(&sample::meeting()).unwrap();
+    fakes.store.create(&meeting).unwrap();
     let (models, http) = (Arc::new(models), Arc::new(http));
     let dir = tempfile::tempdir().unwrap();
-    let prep = prep_over(&fakes, models.clone(), http.clone(), reader, dir.path().join("prep"));
-    Rig { fakes, models, http, dir, prep }
+    let mut prep = prep_over(&fakes, models.clone(), http.clone(), reader, dir.path().join("prep"));
+    prep.deps.paper = Arc::new(lc_core::table::Table::new(fakes.paper.clone(), fakes.store.clone()));
+    Rig { id: meeting.id, fakes, models, http, dir, prep }
 }
 
 impl Rig {
@@ -59,7 +68,7 @@ impl Rig {
         self.models.sent().iter().filter(|(t, _)| t == task).count()
     }
     fn buffer(&self, seat: &str) -> Vec<lc_core::BufferPart> {
-        self.fakes.store.buffer(MEETING, seat).unwrap()
+        self.fakes.store.buffer(&self.id, seat).unwrap()
     }
 }
 
@@ -1188,7 +1197,7 @@ async fn a_job_resumes_where_it_stopped() {
     assert!(v["error"].as_str().unwrap().contains("設定 → 模型"), "{}", v["error"]);
     let states: Vec<&str> = v["stages"].as_array().unwrap().iter().map(|s| s["state"].as_str().unwrap()).collect();
     assert_eq!(states, ["done", "done", "failed", "pending", "pending", "pending", "pending", "pending"]);
-    assert_eq!(v["counts"], json!({ "found": 3, "downloaded": 0, "missing": 0, "briefs": 0 }), "a job that stopped still shows what it knows");
+    assert_eq!(v["counts"], json!({ "found": 3, "downloaded": 0, "missing": 0, "given": 0, "briefs": 0 }), "a job that stopped still shows what it knows");
     assert_eq!(v["stages"][1]["counts"]["found"], 3);
     assert!(job.checkpoint("queries").is_some() && job.checkpoint("find").is_some() && job.checkpoint("rank").is_none());
     assert_eq!(models1.sent().iter().filter(|(t, _)| t == task::PREP_QUERIES).count(), 3);
@@ -1212,7 +1221,7 @@ async fn a_job_resumes_where_it_stopped() {
 
     let v = jobs2.view(&job2);
     assert_eq!(v["state"], "done");
-    assert_eq!(v["counts"], json!({ "found": 3, "downloaded": 2, "missing": 1, "briefs": 20 }));
+    assert_eq!(v["counts"], json!({ "found": 3, "downloaded": 2, "missing": 1, "given": 0, "briefs": 20 }));
     assert_eq!(v["result"]["missing"], json!([{ "title": "Synthetic Paper Beta", "reason": "不是開放取用，沒有下載" }]));
     assert_eq!(v["result"]["waiting"], json!([]));
     assert_eq!(v["result"]["offline"], false);
@@ -1288,7 +1297,7 @@ async fn without_a_network_the_paper_alone_is_read_and_the_job_says_so() {
 
     assert_eq!(job.status(), status::DONE, "{:?}", job.meta().error);
     let v = jobs.view(&job);
-    assert_eq!(v["counts"], json!({ "found": 0, "downloaded": 0, "missing": 0, "briefs": 20 }));
+    assert_eq!(v["counts"], json!({ "found": 0, "downloaded": 0, "missing": 0, "given": 0, "briefs": 20 }));
     assert_eq!(v["result"]["offline"], true);
     let lines = lines_of(&v);
     assert_eq!(lines.iter().filter(|l| l.contains("只讀了論文本身")).count(), 1, "{lines:?}");
@@ -1339,4 +1348,678 @@ async fn what_the_meeting_wrote_meanwhile_is_not_covered_by_the_reading() {
         assert_eq!(latest(&r, "expert-1", file).unwrap().upto, 0, "{file}");
     }
     assert_eq!(latest(&r, "expert-2", "results.tex").unwrap().upto, 0);
+}
+
+// ── the author's files, and a meeting without a document ──
+
+/// The system prompts of a meeting about a paper, as they were before the author's files and
+/// the meetings without a document: written out here, so that a change to them shows.
+const PAPER_QUERIES_SYSTEM: &str = "You help a domain expert prepare for a meeting about a paper. \
+You write search strings for scholarly databases (OpenAlex, arXiv, Semantic Scholar) that find what the expert's field has published on the paper's topic. \
+Reply with JSON only: {\"queries\": [{\"q\": \"...\", \"aim\": \"review\"}]} with 3 to 5 entries. \
+Each q is a short English keyword string of 3 to 8 words (translate the field and the topic into English when they are not), no boolean operators, no quotes. \
+aim is \"review\" for a string that should find review or survey papers (use words such as review, survey, overview), or \"classic\" for a string that should find the foundational, much cited papers of the field (theory, methods). \
+Use both aims, and make the strings different from each other.";
+
+const PAPER_RANK_SYSTEM: &str = "You choose what a domain expert reads before a meeting about a paper. \
+Choose only from the numbered candidates; never add, rename or invent a paper. \
+Pick review or survey papers of the expert's field (\"reviews\", at most 10) and the foundational, much cited papers of the field (\"classics\", at most 10), best first; \
+a candidate is in one list only, and in all at most 15. Prefer papers that bear on the paper under discussion. \
+Reply with JSON only: {\"reviews\": [{\"id\": 0, \"reason\": \"...\"}], \"classics\": [{\"id\": 1, \"reason\": \"...\"}]}. \
+reason is one short sentence in Traditional Chinese (繁體中文) on why the expert should read it.";
+
+#[tokio::test]
+async fn a_paper_meeting_reads_as_before() {
+    let (qreplies, search_http) = job_fixture();
+    let mut r = rig(scripted(vec![(task::PREP_QUERIES, qreplies), (task::PREP_RANK, vec![rank_reply()]), (task::PREP_NOTES, vec![full_reply()])]), search_http, None);
+    read_files(&mut r);
+    let q = search::queries(&r.env(), MEETING, &noop).await.unwrap();
+    let f = search::find(&r.env(), &q, &noop).await.unwrap();
+    let rk = search::rank(&r.env(), MEETING, &f, &noop).await.unwrap();
+    // the first paper is read in full, the others from their abstracts
+    let d = downloaded(&r, &[("p1", "Methods\n\nThe plane trees were watered every Friday.")]);
+    read::notes(&r.env(), MEETING, &rk, &d, &noop).await.unwrap();
+
+    let doc = sample::paper();
+    let sent = r.models.sent();
+    let of = |t: &str| sent.iter().filter(|(task, _)| task == t).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+
+    // search strings: the paper's title, the purpose, the section titles, its first paragraphs, the field
+    let asks = of(task::PREP_QUERIES);
+    assert_eq!(asks.len(), 3);
+    let first = &doc.sections[0].paragraphs[..3];
+    assert!(first.iter().map(|p| p.chars().count()).sum::<usize>() < 1_500, "the sample's first paragraphs fit whole");
+    for (ask, field) in asks.iter().zip(["都市微氣候", "植物生理", "都市設計"]) {
+        assert_eq!(ask.system, PAPER_QUERIES_SYSTEM);
+        let want = format!("Paper under discussion: 行道樹對街道氣溫的影響\nPurpose of the meeting: 投稿前把論點與用詞再檢查一次\nSections: 緒論 / 方法 / 結果 / 討論 / 結論\nFirst paragraphs:\n{}\n{}\n{}\n\nThe expert's field: {field}\n", first[0], first[1], first[2]);
+        assert_eq!(ask.user, want);
+    }
+
+    // the ranking
+    let rank = of(task::PREP_RANK).remove(0);
+    assert_eq!(rank.system, PAPER_RANK_SYSTEM);
+    let line = |i: usize, title: &str, year: u32, cites: u32, abs: u32| format!("[{i}] {title} (Ellrin Example, Daidai Example; {year}; Journal of Demo Studies; cited {cites}; found by a review search)\n    This synthetic study {abs} measures canopy cover and air temperature along street segments.\n");
+    let want = format!("The expert's field: 都市微氣候\nPaper under discussion: 行道樹對街道氣溫的影響\n\nCandidates:\n{}{}{}", line(0, "Synthetic Paper Alpha", 2001, 30, 1), line(1, "Synthetic Paper Beta", 2002, 20, 2), line(2, "Synthetic Paper Gamma", 2003, 10, 3));
+    assert_eq!(rank.user, want);
+
+    // the notes: from the full text (the first), from abstracts (the others)
+    let notes = of(task::PREP_NOTES);
+    assert_eq!(notes.len(), 3);
+    let head = |title: &str, year: u32| format!("Paper under discussion in the meeting: 行道樹對街道氣溫的影響\n\nTitle: {title}\nAuthors: Ellrin Example, Daidai Example\nYear: {year}\nVenue: Journal of Demo Studies\n\n");
+    let full = notes.iter().find(|a| a.user.contains("Full text:")).unwrap();
+    assert_eq!(full.user, format!("{}Full text:\nMethods\n\nThe plane trees were watered every Friday.\n", head("Synthetic Paper Alpha", 2001)));
+    assert!(full.system.starts_with("You write notes of a paper for the cloud-side assistant of a domain expert who will discuss it in a meeting. "));
+    let abs = notes.iter().find(|a| a.user.contains("Synthetic Paper Beta")).unwrap();
+    assert_eq!(abs.user, format!("{}Abstract:\n{}\n", head("Synthetic Paper Beta", 2002), tree_abstract(2)));
+    assert!(abs.system.starts_with("You write notes for a domain expert who will speak about a paper in a meeting. "));
+}
+
+// ── step 1 to 4: the author's files ────────────────────
+
+const TALK: &str = "m0talk";
+
+/// A file the author gave; `chars` 0 is one without text.
+fn given_file(n: usize, title: &str, chars: usize) -> Content {
+    Content {
+        id: format!("c{:010x}", n * 0x1111),
+        path: format!("street-trees/{title}"),
+        title: title.into(),
+        kind: "pdf".into(),
+        pages: 3,
+        chars,
+        note: if chars == 0 { "沒有文字（可能是掃描檔）".into() } else { String::new() },
+    }
+}
+
+fn paper_meeting_with(contents: Vec<Content>) -> Meeting {
+    Meeting { contents, ..sample::meeting() }
+}
+
+/// The text of a file: one sentence that only this file has.
+fn text_of(c: &Content) -> String {
+    format!("Only {} says the plane trees were watered every Friday.", c.title)
+}
+
+/// From now on every file of the rig reads as its own sentence.
+fn read_contents(r: &mut Rig) {
+    r.prep.deps.content_text = Arc::new(|c| Ok(text_of(c)));
+}
+
+/// What the model answers for any notes task: every list of every kind of notes.
+fn union_reply() -> String {
+    json!({
+        "what": ["一份行道樹量測報告"], "points": ["樹蔭讓街道降溫"], "claims": ["樹蔭讓街道降溫"], "results": ["午後氣溫降低 3.2 度"],
+        "numbers": ["共量測三條街"], "methods": ["以感測器逐時量測"], "limits": [], "definitions": [], "figures": []
+    })
+    .to_string()
+}
+
+fn given_asks(r: &Rig, title: &str) -> Vec<crate::llm::Ask> {
+    r.models.sent().into_iter().filter(|(t, a)| t == task::PREP_NOTES && a.user.contains(title)).map(|(_, a)| a).collect()
+}
+
+#[tokio::test]
+async fn the_author_s_files_are_read_whole_and_reach_every_expert() {
+    let files = vec![given_file(1, "Street tree survey 2019.pdf", 61_200), given_file(2, "volunteer-notes.md", 4_200)];
+    let mut r = rig_for(paper_meeting_with(files.clone()), scripted(vec![(task::PREP_NOTES, vec![union_reply()])]), MockHttp::new(), None);
+    read_contents(&mut r);
+    // the downloads' reader must never be asked for a file of the author's
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    r.prep.deps.fulltext = Arc::new(move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Err("讀不懂這個 PDF".into())
+    });
+    // one paper of the literature, picked by the first expert only
+    let rk = ranked(vec![paper(1, "Synthetic Paper A", None)], &[("expert-1", vec![pick(1, Kind::Review)])]);
+    let n = read::notes(&r.env(), MEETING, &rk, &DownloadOut::default(), &noop).await.unwrap();
+
+    assert_eq!(n.given, [files[0].id.clone(), files[1].id.clone()], "the meeting's order");
+    assert!(n.from_full.is_empty() && !n.full_text, "the files are not literature read in full");
+    assert_eq!(n.notes.keys().cloned().collect::<Vec<_>>(), [files[0].id.clone(), files[1].id.clone(), "p1".to_string()]);
+    assert!(n.warnings.iter().all(|w| w.contains("Synthetic Paper A")), "only the paper's own line: {:?}", n.warnings);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "not through the downloads");
+    assert_eq!(r.asked(task::PREP_NOTES), 3);
+
+    // each file: its whole text, by its title, from the task's own model, as a file and not a paper
+    let first = given_asks(&r, "Street tree survey 2019.pdf");
+    assert_eq!(first.len(), 1);
+    let a = &first[0];
+    assert_eq!(a.user, format!("Paper under discussion in the meeting: 行道樹對街道氣溫的影響\n\nFile the author gave: Street tree survey 2019.pdf\n\nFull text:\n{}\n", text_of(&files[0])));
+    assert!(a.system.starts_with("You write notes of a file the author gave for a meeting") && a.system.contains("may be a paper") && a.system.contains("what this file is"), "{}", a.system);
+    let mut fields: Vec<&String> = a.schema.as_ref().unwrap()["properties"].as_object().unwrap().keys().collect();
+    fields.sort();
+    assert!(a.cloud.is_none() && fields == ["methods", "numbers", "points", "what"], "{fields:?}");
+    assert!(!a.user.contains(&text_of(&files[1])), "a request carries one file");
+    let note = &n.notes[&files[0].id];
+    for want in ["是什麼：一份行道樹量測報告", "重點：樹蔭讓街道降溫", "數字：共量測三條街", "方法：以感測器逐時量測"] {
+        assert!(note.contains(want), "{want} in {note}");
+    }
+    assert!(!note.contains("限制") && !note.contains("結果"), "{note}");
+
+    // every expert reads them, after the literature (the newest parts); the others read nothing here
+    let out = read::buffer(&r.env(), MEETING, &rk, &n, &noop).await.unwrap();
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert_eq!(out.seats.iter().map(|s| (s.seat.as_str(), s.parts, s.given)).collect::<Vec<_>>(), [("expert-1", 3, 2), ("expert-2", 2, 2), ("expert-3", 2, 2)]);
+    for seat in ["expert-1", "expert-2", "expert-3"] {
+        let b = r.buffer(seat);
+        assert!(b.iter().all(|p| p.source == BufferSource::Prep && p.tokens == estimate_tokens(&p.text)), "{seat}");
+        let at = b.len() - 2;
+        assert_eq!(b[at].text, format!("作者給的檔案：{}\n{}", files[0].title, n.notes[&files[0].id]), "{seat}: the title, then the notes");
+        assert_eq!(b[at + 1].text, format!("作者給的檔案：{}\n{}", files[1].title, n.notes[&files[1].id]), "{seat}");
+        assert_eq!(b.len(), if seat == "expert-1" { 3 } else { 2 });
+    }
+    assert!(r.buffer("expert-1")[0].text.starts_with("Ellrin Example, Daidai Example (2001). Synthetic Paper A\n"), "the literature before the files");
+    for seat in ["user", "scribe", "search", "echo"] {
+        assert!(r.buffer(seat).is_empty(), "{seat}");
+    }
+}
+
+#[tokio::test]
+async fn a_long_file_is_cut_at_a_page_and_said() {
+    let long = given_file(1, "Long report.pdf", 1_000_000);
+    let mut r = rig_for(paper_meeting_with(vec![long]), scripted(vec![(task::PREP_NOTES, vec![union_reply()])]), MockHttp::new(), None);
+    // thirty pages of about 5,000 tokens each: 120,000 are given
+    let pages: Vec<String> = (0..30).map(|i| format!("頁{i}開始{}頁{i}結束", "樹".repeat(4_990))).collect();
+    let text = pages.join("\n\n");
+    r.prep.deps.content_text = Arc::new(move |_| Ok(text.clone()));
+    let n = read::notes(&r.env(), MEETING, &ranked(vec![], &[]), &DownloadOut::default(), &noop).await.unwrap();
+    let body = given_asks(&r, "Long report.pdf").remove(0).user;
+    let body = body.split("Full text:\n").nth(1).unwrap().to_string();
+    assert!(estimate_tokens(&body) <= read::FULLTEXT_TOKENS + 2 && body.contains("頁0開始") && !body.contains("頁29開始"));
+    assert_eq!(n.warnings.iter().filter(|w| w.contains("Long report.pdf") && w.contains("太長")).count(), 1, "{:?}", n.warnings);
+    assert_eq!(n.given.len(), 1);
+}
+
+#[tokio::test]
+async fn the_author_s_files_come_first_when_a_library_is_too_large() {
+    // eight papers of 30,000 tokens each, and two small files: a seat holds the files and three papers
+    let files = vec![given_file(1, "Street tree survey 2019.pdf", 61_200), given_file(2, "volunteer-notes.md", 4_200)];
+    let r = rig_for(paper_meeting_with(files.clone()), Models::scripted(&[]), MockHttp::new(), None);
+    let papers: Vec<Paper> = (1..=8).map(|i| paper(i, &format!("Synthetic Paper {i}"), None)).collect();
+    let picks: Vec<Pick> = (1..=8).map(|i| pick(i, Kind::Review)).collect();
+    let rk = ranked(papers, &[("expert-1", picks)]);
+    let mut n = notes_for(8, &"蔭".repeat(30_000));
+    n.notes.insert(files[0].id.clone(), "是什麼：一份報告".into());
+    n.notes.insert(files[1].id.clone(), "是什麼：一份筆記".into());
+    n.given = files.iter().map(|c| c.id.clone()).collect();
+    let out = read::buffer(&r.env(), MEETING, &rk, &n, &noop).await.unwrap();
+
+    let b = r.buffer("expert-1");
+    let titles: Vec<&str> = b.iter().map(|p| p.text.lines().next().unwrap()).collect();
+    // picked first, so none of them is left out; written last, so they are the newest parts
+    assert_eq!(&titles[3..], ["作者給的檔案：Street tree survey 2019.pdf", "作者給的檔案：volunteer-notes.md"]);
+    assert_eq!(b.len(), 5, "{titles:?}");
+    assert!(titles[..3].iter().all(|t| t.contains("Synthetic Paper")));
+    let s = out.seats.iter().find(|s| s.seat == "expert-1").unwrap();
+    assert_eq!((s.parts, s.given, s.left_out.len()), (5, 2, 5));
+    assert!(s.left_out.iter().all(|l| l.title.starts_with("Synthetic Paper") && l.reason == "放不下"), "no file of the author's was left out: {:?}", s.left_out);
+    assert!(out.warnings.iter().any(|w| w.contains("放不下 5 篇")) && !out.warnings.iter().any(|w| w.contains("份你給的檔案")), "{:?}", out.warnings);
+    // the experts who picked nothing still hold the files
+    assert_eq!(r.buffer("expert-2").len(), 2);
+
+    // files that are too many themselves: the first ones stay, the rest is said as files
+    let many: Vec<Content> = (1..=5).map(|i| given_file(i, &format!("Report {i}.pdf"), 90_000)).collect();
+    let r = rig_for(paper_meeting_with(many.clone()), Models::scripted(&[]), MockHttp::new(), None);
+    let mut n = notes_for(0, "");
+    for c in &many {
+        n.notes.insert(c.id.clone(), "蔭".repeat(30_000));
+    }
+    let rk = ranked(vec![paper(1, "Synthetic Paper 1", None)], &[("expert-1", vec![pick(1, Kind::Review)])]);
+    n.notes.insert("p1".into(), "主張：甲".into());
+    let out = read::buffer(&r.env(), MEETING, &rk, &n, &noop).await.unwrap();
+    let titles: Vec<String> = r.buffer("expert-1").iter().map(|p| p.text.lines().next().unwrap().to_string()).collect();
+    assert_eq!(titles, ["作者給的檔案：Report 1.pdf", "作者給的檔案：Report 2.pdf", "作者給的檔案：Report 3.pdf"]);
+    assert!(out.warnings.iter().any(|w| w.contains("微氣候") && w.contains("放不下 2 份你給的檔案")), "{:?}", out.warnings);
+    assert!(out.warnings.iter().any(|w| w.contains("微氣候") && w.contains("放不下 1 篇")), "{:?}", out.warnings);
+}
+
+#[tokio::test]
+async fn a_file_without_text_is_said_and_the_rest_goes_on() {
+    let mut scan = given_file(2, "scan.pdf", 0);
+    let mut bare = given_file(3, "blank.pdf", 0);
+    bare.note = String::new();
+    scan.note = "沒有文字（可能是掃描檔）".into();
+    let files = vec![given_file(1, "report.pdf", 5_000), scan, bare, given_file(4, "notes.md", 800)];
+    let mut r = rig_for(paper_meeting_with(files.clone()), scripted(vec![(task::PREP_NOTES, vec![union_reply()])]), MockHttp::new(), None);
+    let opened = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = opened.clone();
+    r.prep.deps.content_text = Arc::new(move |c| {
+        seen.lock().unwrap().push(c.title.clone());
+        Ok(text_of(c))
+    });
+    let n = read::notes(&r.env(), MEETING, &ranked(vec![], &[]), &DownloadOut::default(), &noop).await.unwrap();
+
+    assert_eq!(n.warnings, ["「scan.pdf」沒有文字可讀：沒有文字（可能是掃描檔）", "「blank.pdf」沒有文字可讀。"]);
+    assert_eq!(n.given, [files[0].id.clone(), files[3].id.clone()]);
+    let mut opened = opened.lock().unwrap().clone();
+    opened.sort();
+    assert_eq!(opened, ["notes.md", "report.pdf"], "a file without text is not read again (the files are read at the same time, in no set order)");
+    assert_eq!(r.asked(task::PREP_NOTES), 2, "and no model is asked about it");
+
+    // it is not picked, so it is not a left-out part either: the seats hold the two others
+    let out = read::buffer(&r.env(), MEETING, &ranked(vec![], &[]), &n, &noop).await.unwrap();
+    assert!(out.warnings.is_empty() && out.seats.iter().all(|s| s.parts == 2 && s.given == 2 && s.left_out.is_empty()), "{out:?}");
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_now_is_said() {
+    let files = vec![given_file(1, "report.pdf", 5_000), given_file(2, "moved.pdf", 5_000), given_file(3, "empty-now.pdf", 5_000)];
+    let mut r = rig_for(paper_meeting_with(files.clone()), scripted(vec![(task::PREP_NOTES, vec![union_reply()])]), MockHttp::new(), None);
+    r.prep.deps.content_text = Arc::new(|c| match c.title.as_str() {
+        "moved.pdf" => Err("檔案不在原來的位置了：請把它放回去，或從這場會議拿掉。".into()),
+        "empty-now.pdf" => Ok("  \n ".into()),
+        _ => Ok(text_of(c)),
+    });
+    let n = read::notes(&r.env(), MEETING, &ranked(vec![], &[]), &DownloadOut::default(), &noop).await.unwrap();
+
+    assert_eq!(n.given, [files[0].id.clone()]);
+    assert!(!n.notes.contains_key(&files[1].id) && !n.notes.contains_key(&files[2].id), "no note for what could not be read");
+    assert_eq!(r.asked(task::PREP_NOTES), 1, "no model call for them");
+    assert_eq!(n.warnings.len(), 2, "{:?}", n.warnings);
+    let moved = n.warnings.iter().find(|w| w.contains("moved.pdf")).unwrap();
+    assert!(moved.contains("讀不到：") && moved.contains("檔案不在原來的位置了：請把它放回去"), "{moved}");
+    let empty = n.warnings.iter().find(|w| w.contains("empty-now.pdf")).unwrap();
+    assert!(empty.contains("讀不到：") && empty.contains("沒有文字（可能是掃描檔）"), "{empty}");
+
+    // the seats hold what was read, and the buffer says what it did not get
+    let out = read::buffer(&r.env(), MEETING, &ranked(vec![], &[]), &n, &noop).await.unwrap();
+    let s = &out.seats[0];
+    assert_eq!((s.parts, s.given), (1, 1));
+    assert_eq!(s.left_out.iter().map(|l| (l.title.as_str(), l.reason.as_str())).collect::<Vec<_>>(), [("moved.pdf", "沒有筆記"), ("empty-now.pdf", "沒有筆記")]);
+    assert!(out.warnings.iter().any(|w| w.contains("微氣候") && w.contains("2 份你給的檔案沒有筆記")), "{:?}", out.warnings);
+
+    // a model that gives nothing for a file: said, and the file has no notes (it has no abstract to fall back on)
+    let empty = json!({ "what": [], "points": [" "], "numbers": [], "methods": [] }).to_string();
+    let mut r = rig_for(paper_meeting_with(files[..1].to_vec()), scripted(vec![(task::PREP_NOTES, vec![empty])]), MockHttp::new(), None);
+    read_contents(&mut r);
+    let n = read::notes(&r.env(), MEETING, &ranked(vec![], &[]), &DownloadOut::default(), &noop).await.unwrap();
+    assert!(n.notes.is_empty() && n.given.is_empty());
+    assert_eq!(n.warnings, ["模型沒有給「report.pdf」任何筆記。"]);
+
+    // a model that cannot run: the stage fails, and says what to do
+    let mut r = rig_for(paper_meeting_with(files[..1].to_vec()), Models::scripted(&[]), MockHttp::new(), None);
+    read_contents(&mut r);
+    let e = read::notes(&r.env(), MEETING, &ranked(vec![], &[]), &DownloadOut::default(), &noop).await.unwrap_err();
+    assert!(e.message.contains("檔案") && e.message.contains("設定 → 模型") && e.message.contains("繼續"), "{}", e.message);
+}
+
+/// A job over a meeting about a paper that has these files, on the job fixture's literature
+/// (three papers, two of them downloaded; L-Reader is open). `read_files`: what the files read as.
+async fn paper_job(files: Vec<Content>, read_files: impl Fn(&Content) -> Result<String, String> + Send + Sync + 'static) -> (Value, Arc<MockHttp>, Vec<(String, Option<Value>)>, Arc<Models>) {
+    let fakes = Fakes::new();
+    fakes.store.create(&paper_meeting_with(files)).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (qreplies, search_http) = job_fixture();
+    let models = Arc::new(scripted(vec![(task::PREP_QUERIES, qreplies), (task::PREP_RANK, vec![rank_reply()]), (task::PREP_NOTES, vec![union_reply()])]));
+    let http = Arc::new(download_routes(search_http));
+    let mut p = prep_over(&fakes, models.clone(), http.clone(), Some(READER), root.path().join("prep"));
+    p.deps.content_text = Arc::new(read_files);
+    let jobs = Jobs::open(root.path().join("jobs"), Arc::new(p));
+    let job = jobs.create(json!({ "meeting": MEETING }), true, "會前閱讀").unwrap();
+    job.settled().await;
+    assert_eq!(job.status(), status::DONE, "{:?}", job.meta().error);
+    let outputs = ["rank", "download", "reader", "notes"].iter().map(|s| (s.to_string(), job.output(s))).collect();
+    (jobs.view(&job), http, outputs, models)
+}
+
+#[tokio::test]
+async fn the_author_s_files_are_not_handed_to_l_reader() {
+    let files = vec![given_file(1, "Street tree survey 2019.pdf", 61_200), given_file(2, "volunteer-notes.md", 4_200)];
+    let (v, http, outputs, _) = paper_job(files.clone(), |c| Ok(text_of(c))).await;
+    let out = |s: &str| outputs.iter().find(|(k, _)| k == s).unwrap().1.clone().unwrap();
+
+    // L-Reader got the two downloaded papers and nothing of the author's
+    let imports: Vec<_> = http.requests().into_iter().filter(|r| r.url.ends_with("/api/papers/import")).collect();
+    assert_eq!(imports.len(), 2);
+    for req in &imports {
+        let body = String::from_utf8_lossy(req.body.as_deref().unwrap()).to_string();
+        assert!(!body.contains("survey") && !body.contains("volunteer") && !body.contains(&files[0].id), "{body}");
+    }
+    let reader = out("reader");
+    assert_eq!((reader["imported"].clone(), reader["waiting"].clone(), reader["refused"].clone()), (json!(2), json!([]), json!([])));
+    // the checkpoints of the literature stages never held them; the notes did
+    for stage in ["rank", "download"] {
+        let text = out(stage).to_string();
+        assert!(files.iter().all(|c| !text.contains(&c.id)), "{stage}: {text}");
+    }
+    assert_eq!(out("notes")["given"], json!([files[0].id, files[1].id]));
+    assert_eq!(v["result"]["waiting"], json!([]));
+}
+
+#[tokio::test]
+async fn the_job_counts_the_author_s_files() {
+    // two files that read, one without text, one that cannot be read now
+    let files = vec![given_file(1, "report.pdf", 5_000), given_file(2, "scan.pdf", 0), given_file(3, "moved.pdf", 5_000), given_file(4, "notes.md", 800)];
+    let (v, _, _, models) = paper_job(files, |c| if c.title == "moved.pdf" { Err("檔案不在原來的位置了".into()) } else { Ok(text_of(c)) }).await;
+
+    assert_eq!(v["counts"], json!({ "found": 3, "downloaded": 2, "missing": 1, "given": 2, "briefs": 20 }));
+    let lines = lines_of(&v);
+    assert!(lines.contains(&"「scan.pdf」沒有文字可讀：沒有文字（可能是掃描檔）"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("moved.pdf") && l.contains("讀不到：檔案不在原來的位置了")), "{lines:?}");
+    // the three papers are told as before: the files are not among the ones read from an abstract
+    assert!(lines.contains(&"0 篇依全文寫了筆記，3 篇只有摘要。"), "{lines:?}");
+    // five notes calls: three papers and two files
+    assert_eq!(models.sent().iter().filter(|(t, _)| t == task::PREP_NOTES).count(), 5);
+    // a paper meeting that had literature says nothing about reading the paper alone
+    assert!(!lines.iter().any(|l| l.contains("只讀了")), "{lines:?}");
+}
+
+#[test]
+fn old_checkpoints_still_read() {
+    // written before the author's files: no `given`, no `files`, no `no_document`
+    let n: NotesOut = serde_json::from_value(json!({ "notes": { "p1": "主張：甲" }, "full_text": true, "from_full": ["p1"], "warnings": [] })).unwrap();
+    assert!(n.given.is_empty() && n.from_full == ["p1"]);
+    let b: BufferOut = serde_json::from_value(json!({ "seats": [{ "seat": "expert-1", "state": "filled", "parts": 1, "tokens": 10, "left_out": [] }], "warnings": [] })).unwrap();
+    assert_eq!((b.no_document, b.files, b.seats[0].given), (false, 0, 0));
+    let rk: RankOut = serde_json::from_value(json!({ "papers": [], "seats": [{ "seat": "expert-1", "picks": [{ "key": "p1", "kind": "review" }, { "key": "p2", "kind": "classic" }] }] })).unwrap();
+    assert_eq!(rk.seats[0].picks.iter().map(|p| p.kind).collect::<Vec<_>>(), [Kind::Review, Kind::Classic]);
+    assert_eq!(serde_json::to_value(Kind::Given).unwrap(), json!("given"));
+}
+
+// ── step 3: a meeting without a document ───────────────
+
+#[tokio::test]
+async fn a_meeting_without_a_paper_searches_from_its_topic_and_its_files() {
+    let m = sample::talk();
+    let (qreplies, search_http) = job_fixture();
+    let r = rig_for(m.clone(), scripted(vec![(task::PREP_QUERIES, qreplies), (task::PREP_RANK, vec![rank_reply()])]), search_http, None);
+    let q = search::queries(&r.env(), TALK, &noop).await.unwrap();
+    assert_eq!(q.seats.iter().map(|s| s.seat.as_str()).collect::<Vec<_>>(), ["expert-1", "expert-2", "expert-3"]);
+
+    // the 議題 in his words and every file's title (a long one cut), and nothing of a paper
+    assert!(m.contents[0].title.chars().count() > 120, "the sample has a title that is cut");
+    let titles: String = m.contents.iter().map(|c| format!("- {}\n", c.title.chars().take(120).collect::<String>())).collect();
+    let asks: Vec<crate::llm::Ask> = r.models.sent().into_iter().map(|(_, a)| a).collect();
+    assert_eq!(asks.len(), 3);
+    let doc = sample::paper();
+    for (ask, field) in asks.iter().zip(["都市微氣候", "植物生理", "都市設計"]) {
+        assert_eq!(ask.user, format!("Topic of the meeting (the author's own words):\n{}\nFiles the author gave:\n{titles}\nThe expert's field: {field}\n", m.purpose));
+        assert!(ask.system.starts_with("You help a domain expert prepare for a meeting about a topic. ") && ask.system.contains("on the topic of the meeting"), "{}", ask.system);
+        for gone in ["about a paper", "paper's topic", "Paper under discussion", "First paragraphs", "Sections:", doc.title.as_str(), doc.sections[0].paragraphs[0].as_str()] {
+            assert!(!ask.system.contains(gone) && !ask.user.contains(gone), "{gone}");
+        }
+    }
+    assert!(asks[0].user.contains("颱風季倒樹統計與樹種別分析.pdf"), "a file without text still says what the meeting is about");
+
+    // the ranking is told the 議題, not a paper
+    let f = search::find(&r.env(), &q, &noop).await.unwrap();
+    search::rank(&r.env(), TALK, &f, &noop).await.unwrap();
+    let ask = r.models.sent().into_iter().find(|(t, _)| t == task::PREP_RANK).unwrap().1;
+    assert!(ask.system.starts_with("You choose what a domain expert reads before a meeting about a topic. ") && ask.system.contains("bear on the topic of the meeting"), "{}", ask.system);
+    assert!(!ask.system.contains("paper under discussion") && !ask.system.contains("about a paper"));
+    assert!(ask.user.starts_with(&format!("The expert's field: 都市微氣候\nTopic of the meeting: {}\n\nCandidates:\n[0] ", m.purpose)), "{}", ask.user);
+    assert!(!ask.user.contains("Paper under discussion"));
+
+    // many files: the first twenty titles, then how many more
+    let many: Vec<Content> = (1..=25).map(|i| given_file(i, &format!("Report {i}.pdf"), 1_000)).collect();
+    let r = rig_for(Meeting { contents: many, ..m.clone() }, scripted(vec![(task::PREP_QUERIES, vec![queries_reply(&[("a", "review"), ("b", "classic"), ("c", "review")])])]), MockHttp::new(), None);
+    search::queries(&r.env(), TALK, &noop).await.unwrap();
+    let user = r.models.sent()[0].1.user.clone();
+    assert!(user.contains("- Report 20.pdf\n(and 5 more)\n") && !user.contains("Report 21.pdf"), "{user}");
+
+    // no files: the 議題 alone
+    let r = rig_for(Meeting { contents: vec![], ..m.clone() }, scripted(vec![(task::PREP_QUERIES, vec![queries_reply(&[("a", "review"), ("b", "classic"), ("c", "review")])])]), MockHttp::new(), None);
+    search::queries(&r.env(), TALK, &noop).await.unwrap();
+    assert_eq!(r.models.sent()[0].1.user, format!("Topic of the meeting (the author's own words):\n{}\n\nThe expert's field: 都市微氣候\n", m.purpose));
+}
+
+/// The whole job of the sample meeting without a document, with these files (all read as their
+/// own sentence), search strings and network. Returns what the job's page shows, the models (to
+/// see what they were sent) and the fakes.
+async fn talk_job(contents: Vec<Content>, queries: Vec<String>, http: MockHttp) -> (Fakes, Arc<Models>, Value) {
+    let fakes = Fakes::new();
+    fakes.store.create(&Meeting { contents, ..sample::talk() }).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let models = Arc::new(scripted(vec![(task::PREP_QUERIES, queries), (task::PREP_RANK, vec![rank_reply()]), (task::PREP_NOTES, vec![union_reply()])]));
+    let mut p = prep_over(&fakes, models.clone(), Arc::new(http), Some(READER), root.path().join("prep"));
+    p.deps.paper = Arc::new(lc_core::table::Table::new(fakes.paper.clone(), fakes.store.clone()));
+    p.deps.content_text = Arc::new(|c| Ok(text_of(c)));
+    let jobs = Jobs::open(root.path().join("jobs"), Arc::new(p));
+    let job = jobs.create(json!({ "meeting": TALK }), true, "會前閱讀").unwrap();
+    job.settled().await;
+    assert_eq!(job.status(), status::DONE, "{:?}", job.meta().error);
+    let v = jobs.view(&job);
+    (fakes, models, v)
+}
+
+fn three_queries() -> Vec<String> {
+    let q = queries_reply(&[("jobnothing", "review"), ("jobnothing2", "classic"), ("jobnothing3", "review")]);
+    vec![q.clone(), q.clone(), q]
+}
+
+/// Nothing a model was sent and nothing the job says calls the 議題 a paper (論文), and every
+/// request of a seat's reading names the 議題 where a paper would have been.
+fn assert_never_a_paper(models: &Models, v: &Value) {
+    let lines = lines_of(v);
+    for l in &lines {
+        assert!(!l.contains("論文"), "{l}");
+    }
+    let sent = models.sent();
+    assert!(!sent.is_empty());
+    for (t, a) in &sent {
+        assert!(!a.system.contains("論文") && !a.user.contains("論文"), "{t}: {}{}", a.system, a.user);
+        let own = t == task::PREP_QUERIES || t == task::PREP_RANK || a.system.starts_with("You write notes of a file");
+        if own {
+            for gone in ["Paper under discussion", "about a paper", "paper's topic", "the paper under discussion"] {
+                assert!(!a.system.contains(gone) && !a.user.contains(gone), "{t}: {gone}");
+            }
+        } else {
+            // the notes of a paper of the literature: the paper itself is described as before
+            assert!(a.user.starts_with("Topic of the meeting: ") && !a.user.contains("Paper under discussion"), "{}", a.user);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_meeting_without_a_paper_never_speaks_of_a_paper() {
+    let files = sample::contents();
+    // 1. the lines that name literature fire: too few search strings, the network going while
+    // searching and while downloading
+    let works = vec![
+        work(1, "Synthetic Paper Alpha", Some(&tree_abstract(1)), Some("https://example.org/papers/alpha.pdf"), 30),
+        work(2, "Synthetic Paper Beta", Some(&tree_abstract(2)), None, 20),
+        work(3, "Synthetic Paper Gamma", Some(&tree_abstract(3)), Some("https://example.org/papers/gamma.pdf"), 10),
+    ];
+    let http = MockHttp::new().on("search=jobreview", results(works)).offline("search=jobdrop").on("example.org/papers/alpha.pdf", pdf("alpha")).offline("example.org/papers/gamma.pdf").on("api/papers/import", import_ok());
+    let mut queries = three_queries();
+    queries[0] = queries_reply(&[("jobreview", "review"), ("jobdrop", "classic")]);
+    let (fakes, models, v) = talk_job(files.clone(), queries, http).await;
+    let lines = lines_of(&v);
+    for want in ["搜尋到一半沒有網路，只找到一部分文獻。", "下載到一半沒有網路，後面的文獻沒有下載。", "「颱風季倒樹統計與樹種別分析.pdf」沒有文字可讀：沒有文字（可能是掃描檔）"] {
+        assert!(lines.contains(&want), "{want} in {lines:?}");
+    }
+    assert!(lines.iter().any(|l| l.contains("只有 2 條搜尋用語") && l.contains("找到的文獻可能比較少")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("只讀了")), "literature reached the seats: {lines:?}");
+    assert_eq!(v["counts"], json!({ "found": 3, "downloaded": 1, "missing": 2, "given": 9, "briefs": 4 }));
+    assert_never_a_paper(&models, &v);
+    // the literature's notes and the ranking were told the 議題; the files' notes too
+    let sent = models.sent();
+    let purpose = sample::talk().purpose;
+    assert!(sent.iter().filter(|(t, _)| t == task::PREP_RANK).all(|(_, a)| a.user.contains(&format!("Topic of the meeting: {purpose}\n"))));
+    assert_eq!(sent.iter().filter(|(t, a)| t == task::PREP_NOTES && a.user.starts_with(&format!("Topic of the meeting: {purpose}\n\nFile the author gave: "))).count(), 9);
+    assert_eq!(sent.iter().filter(|(t, a)| t == task::PREP_NOTES && a.user.starts_with(&format!("Topic of the meeting: {purpose}\n\nTitle: "))).count(), 3);
+    // each seat holds the literature it picked and then the nine files, the newest parts; every
+    // seat has the 議題's 文案
+    let b = fakes.store.buffer(TALK, "expert-1").unwrap();
+    assert_eq!(b.len(), 3 + 9);
+    assert!(b[3..].iter().zip(files.iter().filter(|c| c.chars > 0)).all(|(p, c)| p.text.starts_with(&format!("作者給的檔案：{}\n", c.title))));
+    assert_eq!(fakes.store.buffer(TALK, "expert-2").unwrap().len(), 9);
+    for seat in SEATS {
+        let mut keys: Vec<String> = fakes.store.briefs(TALK, seat).unwrap().into_iter().map(|b| b.key).collect();
+        keys.sort();
+        assert_eq!(keys, ["", lc_core::Topic::TALK_FILE], "{seat}");
+    }
+    assert!(fakes.ghost.briefs.lock().unwrap().iter().all(|c| c.paper.sections.len() == 1 && c.paper.sections[0].title == "議題"));
+
+    // 2. no network at all: the 背後靈 read the 議題 and the files
+    let (_, models, v) = talk_job(files.clone(), three_queries(), MockHttp::new()).await;
+    let lines = lines_of(&v);
+    assert_eq!(lines.iter().filter(|l| l.contains("只讀了")).count(), 1, "{lines:?}");
+    assert!(lines.contains(&"沒有網路：背後靈只讀了議題與你給的檔案。"), "{lines:?}");
+    assert_eq!(v["counts"]["given"], 9);
+    assert_never_a_paper(&models, &v);
+
+    // 3. the network is there and finds nothing
+    let none = MockHttp::new().on("search=jobnothing", results(vec![]));
+    let (_, models, v) = talk_job(files, three_queries(), none).await;
+    assert!(lines_of(&v).contains(&"沒有可讀的文獻：背後靈只讀了議題與你給的檔案。"), "{:?}", lines_of(&v));
+    assert_never_a_paper(&models, &v);
+
+    // 4. no files at all: the 議題 alone
+    let (fakes, models, v) = talk_job(vec![], three_queries(), MockHttp::new()).await;
+    let lines = lines_of(&v);
+    assert!(lines.contains(&"沒有網路：背後靈只讀了議題。"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("你給的檔案")));
+    assert_eq!(v["counts"], json!({ "found": 0, "downloaded": 0, "missing": 0, "given": 0, "briefs": 4 }));
+    assert_never_a_paper(&models, &v);
+    assert!(fakes.store.buffer(TALK, "expert-1").unwrap().is_empty());
+}
+
+/// A paper that cannot be had, as when L-Paper is not there.
+struct Gone;
+
+fn gone<T>() -> lc_core::Result<T> {
+    Err(lc_core::Error::Unavailable("連不上".into()))
+}
+
+#[async_trait]
+impl lc_core::Paper for Gone {
+    async fn list(&self) -> lc_core::Result<Vec<lc_core::Topic>> {
+        gone()
+    }
+    async fn read(&self, _: &str) -> lc_core::Result<lc_core::PaperDoc> {
+        gone()
+    }
+    async fn propose(&self, _: &lc_core::Rewrite) -> lc_core::Result<lc_core::Proposal> {
+        gone()
+    }
+    async fn apply(&self, _: &str, _: &lc_core::Proposal) -> lc_core::Result<lc_core::Proposal> {
+        gone()
+    }
+    async fn undo(&self, _: &str, _: &lc_core::Proposal) -> lc_core::Result<lc_core::Proposal> {
+        gone()
+    }
+    async fn figure(&self, _: &str, _: &str) -> lc_core::Result<lc_core::Picture> {
+        gone()
+    }
+}
+
+#[tokio::test]
+async fn a_meeting_without_a_document_never_sends_the_author_to_l_paper() {
+    let mut r = rig_for(sample::talk(), Models::scripted(&[]), MockHttp::new(), None);
+    r.prep.deps.paper = Arc::new(Gone);
+    let e = briefs::briefs(&r.env(), TALK, &noop).await.unwrap_err();
+    assert!(e.message.contains("讀不到這場會議的議題") && e.message.contains("重新開會"), "{}", e.message);
+    assert!(!e.message.contains("L-Paper") && !e.message.contains("論文"), "{}", e.message);
+    // the search strings come from the meeting itself: they do not wait for a paper
+    let r2 = rig_for(sample::talk(), scripted(vec![(task::PREP_QUERIES, vec![queries_reply(&[("a", "review"), ("b", "classic"), ("c", "review")])])]), MockHttp::new(), None);
+    let mut r2 = r2;
+    r2.prep.deps.paper = Arc::new(Gone);
+    assert!(search::queries(&r2.env(), TALK, &noop).await.is_ok());
+
+    // a meeting about a paper is told, as before, to open L-Paper
+    let mut r = rig(Models::scripted(&[]), MockHttp::new(), None);
+    r.prep.deps.paper = Arc::new(Gone);
+    let e = briefs::briefs(&r.env(), MEETING, &noop).await.unwrap_err();
+    assert_eq!(e.message, "讀不到論文「street-trees」（連不上）：請先打開 L-Paper，再按繼續。");
+    let e = search::queries(&r.env(), MEETING, &noop).await.unwrap_err();
+    assert_eq!(e.message, "讀不到論文「street-trees」（連不上）：請先打開 L-Paper，再按繼續。");
+}
+
+// ── what the 背後靈 reads of the seat's material ───────
+
+/// What the real 背後靈 (`roles::ghost`, on a scripted model) is sent when it briefs `seat` of this
+/// meeting without a document on the material the store holds for it now: its whole request,
+/// and what it said it left out.
+async fn ghost_request(r: &Rig, m: &Meeting, seat: &str) -> (String, Vec<String>) {
+    let models = Arc::new(Models::scripted(&[(task::GHOST, &[r#"{"brief": "資料", "overall": null, "queries": []}"#][..])]));
+    let ghost = crate::roles::ghost::CloudGhost::new(models.clone());
+    let input = BriefIn {
+        meeting: m.clone(),
+        seat: m.seat(seat).unwrap().clone(),
+        paper: lc_core::table::talk_doc(m),
+        part: lc_core::Topic::TALK_FILE.into(),
+        view: None,
+        library: r.buffer(seat),
+        pictures: vec![],
+        brief: None,
+        overall: None,
+        minutes: lc_core::Minutes::default(),
+        log: vec![],
+        exchange: vec![],
+        queries: vec![],
+        before: SeatStatus::new(seat),
+    };
+    let out = ghost.brief(input).await;
+    assert!(out.brief.is_some(), "{:?}", out.why);
+    let ask = models.sent().into_iter().find(|(t, _)| t == task::GHOST).expect("the 背後靈 asked").1;
+    (ask.user, out.notes)
+}
+
+#[tokio::test]
+async fn the_note_of_an_added_file_names_its_title() {
+    // the sample's ten files: titles that are long, in Chinese, and one without text
+    let m = sample::talk();
+    let readable: Vec<&Content> = m.contents.iter().filter(|c| c.chars > 0).collect();
+    let mut r = rig_for(m.clone(), scripted(vec![(task::PREP_NOTES, vec![union_reply()])]), MockHttp::new(), None);
+    read_contents(&mut r);
+    let rk = ranked(vec![], &[]);
+    let n = read::notes(&r.env(), TALK, &rk, &DownloadOut::default(), &noop).await.unwrap();
+    read::buffer(&r.env(), TALK, &rk, &n, &noop).await.unwrap();
+
+    // each part says which file it is of on its first line, by the whole title, then the notes
+    let b = r.buffer("expert-1");
+    assert_eq!(b.len(), readable.len());
+    for (p, c) in b.iter().zip(&readable) {
+        assert_eq!(p.text, format!("作者給的檔案：{}\n{}", c.title, n.notes[&c.id]));
+    }
+    assert!(readable.iter().any(|c| c.title.chars().count() > 120), "a long title is not cut");
+
+    // the 背後靈 is shown each part only under the heading of every 會前閱讀 part; the title is
+    // right below it
+    let (user, _) = ghost_request(&r, &m, "expert-1").await;
+    for c in &readable {
+        assert!(user.contains(&format!("〔材料・會前閱讀〕\n作者給的檔案：{}\n是什麼：", c.title)), "{}", c.title);
+    }
+    assert!(!user.contains("沒有文字（可能是掃描檔）\n是什麼"), "the file without text has no part");
+
+    // a part of the literature still begins with its citation
+    let r = rig_for(sample::meeting(), Models::scripted(&[]), MockHttp::new(), None);
+    let rk = ranked(vec![paper(1, "Synthetic Paper A", None)], &[("expert-1", vec![pick(1, Kind::Review)])]);
+    read::buffer(&r.env(), MEETING, &rk, &notes_for(1, "主張：甲"), &noop).await.unwrap();
+    assert!(r.buffer("expert-1")[0].text.starts_with("Ellrin Example, Daidai Example (2001). Synthetic Paper A\n"));
+}
+
+#[tokio::test]
+async fn the_authors_files_are_the_last_to_be_dropped_from_a_full_library() {
+    // three papers of 30,000 tokens and three files: all fit the job's own limit (about 93,000)
+    let files: Vec<Content> = (1..=3).map(|i| given_file(i, &format!("Report {i}.pdf"), 90_000)).collect();
+    let m = Meeting { contents: files.clone(), ..sample::talk() };
+    let r = rig_for(m.clone(), Models::scripted(&[]), MockHttp::new(), None);
+    let papers: Vec<Paper> = (1..=3).map(|i| paper(i, &format!("Synthetic Paper {i}"), None)).collect();
+    let rk = ranked(papers, &[("expert-1", (1..=3).map(|i| pick(i, Kind::Review)).collect())]);
+    let mut n = notes_for(3, &"蔭".repeat(30_000));
+    for c in &files {
+        n.notes.insert(c.id.clone(), format!("是什麼：一份報告\n{}", "樹".repeat(1_000)));
+    }
+    let out = read::buffer(&r.env(), TALK, &rk, &n, &noop).await.unwrap();
+    assert!(out.warnings.is_empty() && out.seats[0].parts == 6, "{out:?}");
+
+    // every file was placed after every paper, so a 背後靈 that leaves the oldest out first
+    // leaves the papers out first
+    let b = r.buffer("expert-1");
+    let (papers_seq, files_seq): (Vec<u64>, Vec<u64>) = (b[..3].iter().map(|p| p.seq).collect(), b[3..].iter().map(|p| p.seq).collect());
+    assert!(b[..3].iter().all(|p| !p.text.starts_with("作者給的檔案：")) && b[3..].iter().all(|p| p.text.starts_with("作者給的檔案：")));
+    assert!(papers_seq.iter().max() < files_seq.iter().min(), "{papers_seq:?} {files_seq:?}");
+
+    // the seat also gets a search answer later in the meeting: the material is now too much for the
+    // 背後靈 (it counts the headings and every part, whatever its source)
+    r.fakes.store.append_part(TALK, "expert-1", lc_core::buffer::part(BufferSource::Search, &"蔭".repeat(40_000))).unwrap();
+    let (user, notes) = ghost_request(&r, &m, "expert-1").await;
+    assert!(notes.iter().any(|n| n.contains("最舊的 1 份")), "{notes:?}");
+    assert!(!user.contains("Synthetic Paper 1") && user.contains("Synthetic Paper 2") && user.contains("Synthetic Paper 3"), "the oldest paper went");
+    for c in &files {
+        assert!(user.contains(&format!("作者給的檔案：{}\n是什麼：一份報告", c.title)), "{} was left out", c.title);
+    }
 }

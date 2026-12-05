@@ -74,6 +74,9 @@ pub struct FindOut {
 pub enum Kind {
     Review,
     Classic,
+    /// A file the author gave for the meeting: put before the literature of every expert seat in
+    /// the notes and buffer stages, never written by `rank`.
+    Given,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,13 +157,16 @@ pub struct ReaderOut {
 /// Stage `notes`: `notes` maps a paper's key to the text a seat's 背後靈 reads. `from_full` names
 /// the papers (by key) whose notes were written from the full text of the downloaded PDF; every
 /// other note comes from the abstract. `full_text` is `true` when `from_full` is not empty (the
-/// job's result shows it).
+/// job's result shows it). `given` names the files the author gave (by content id) whose notes
+/// were written, always from the whole text; they are in `notes` but never in `from_full`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NotesOut {
     pub notes: BTreeMap<String, String>,
     pub full_text: bool,
     #[serde(default)]
     pub from_full: Vec<String>,
+    #[serde(default)]
+    pub given: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -181,13 +187,23 @@ pub struct SeatBuffer {
     pub parts: usize,
     /// Estimated tokens of those parts.
     pub tokens: usize,
+    /// How many of `parts` are the author's files (the rest is literature).
+    #[serde(default)]
+    pub given: usize,
     pub left_out: Vec<Left>,
 }
 
-/// Stage `buffer`.
+/// Stage `buffer`. `no_document` and `files` say what the meeting was when the seats were filled,
+/// so that the job's result can say what the 背後靈 read besides the literature.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BufferOut {
     pub seats: Vec<SeatBuffer>,
+    /// The meeting has no document: the 議題 stands where the paper would.
+    #[serde(default)]
+    pub no_document: bool,
+    /// How many files the author gave the meeting.
+    #[serde(default)]
+    pub files: usize,
     #[serde(default)]
     pub warnings: Vec<String>,
 }

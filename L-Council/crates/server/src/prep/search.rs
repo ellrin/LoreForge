@@ -4,7 +4,7 @@
 //! the job.
 
 use super::types::*;
-use super::{Env, Progress, experts, field_of, load_meeting, load_paper, model_error};
+use super::{Env, Progress, about, experts, field_of, load_meeting, load_paper, model_error, topic_text};
 use crate::llm::{Ask, task};
 use lc_core::{Meeting, PaperDoc};
 use lore_jobs::StageError;
@@ -32,6 +32,14 @@ const ABSTRACT_CHARS: usize = 320;
 
 const QUERIES_SYSTEM: &str = "You help a domain expert prepare for a meeting about a paper. \
 You write search strings for scholarly databases (OpenAlex, arXiv, Semantic Scholar) that find what the expert's field has published on the paper's topic. \
+Reply with JSON only: {\"queries\": [{\"q\": \"...\", \"aim\": \"review\"}]} with 3 to 5 entries. \
+Each q is a short English keyword string of 3 to 8 words (translate the field and the topic into English when they are not), no boolean operators, no quotes. \
+aim is \"review\" for a string that should find review or survey papers (use words such as review, survey, overview), or \"classic\" for a string that should find the foundational, much cited papers of the field (theory, methods). \
+Use both aims, and make the strings different from each other.";
+
+/// The same for a meeting without a document: the topic is the author's own words.
+const QUERIES_SYSTEM_TALK: &str = "You help a domain expert prepare for a meeting about a topic. \
+You write search strings for scholarly databases (OpenAlex, arXiv, Semantic Scholar) that find what the expert's field has published on the topic of the meeting. \
 Reply with JSON only: {\"queries\": [{\"q\": \"...\", \"aim\": \"review\"}]} with 3 to 5 entries. \
 Each q is a short English keyword string of 3 to 8 words (translate the field and the topic into English when they are not), no boolean operators, no quotes. \
 aim is \"review\" for a string that should find review or survey papers (use words such as review, survey, overview), or \"classic\" for a string that should find the foundational, much cited papers of the field (theory, methods). \
@@ -81,6 +89,29 @@ fn paper_context(meeting: &Meeting, paper: &PaperDoc) -> String {
     s
 }
 
+/// How many titles of the author's files the request names, and how much of each.
+const FILE_TITLES: usize = 20;
+const TITLE_CHARS: usize = 120;
+
+/// What the model reads of a meeting without a document: the 議題 in the author's words and the
+/// titles of the files he gave (all of them, whether or not they have text: a title says what the
+/// file is about).
+fn topic_context(meeting: &Meeting) -> String {
+    let mut s = format!("Topic of the meeting (the author's own words):\n{}\n", topic_text(meeting, CONTEXT_CHARS));
+    let titles: Vec<String> = meeting.contents.iter().map(|c| c.title.trim()).filter(|t| !t.is_empty()).take(FILE_TITLES).map(|t| t.chars().take(TITLE_CHARS).collect()).collect();
+    if !titles.is_empty() {
+        s.push_str("Files the author gave:\n");
+        for t in &titles {
+            s.push_str(&format!("- {t}\n"));
+        }
+        let more = meeting.contents.len().saturating_sub(titles.len());
+        if more > 0 {
+            s.push_str(&format!("(and {more} more)\n"));
+        }
+    }
+    s
+}
+
 fn aim_of(s: &str) -> Aim {
     let s = s.to_lowercase();
     if s.contains("review") || s.contains("survey") {
@@ -117,22 +148,27 @@ fn parse_queries(v: &Value, field: &str) -> (Vec<Phrase>, Vec<String>) {
         warnings.push(format!("「{field}」的搜尋用語多了 {over} 條，只用前 {QUERIES_MAX} 條。"));
     }
     if !out.is_empty() && out.len() < QUERIES_MIN {
-        warnings.push(format!("「{field}」只有 {} 條搜尋用語（要 {QUERIES_MIN} 到 {QUERIES_MAX} 條），找到的論文可能比較少。", out.len()));
+        warnings.push(format!("「{field}」只有 {} 條搜尋用語（要 {QUERIES_MIN} 到 {QUERIES_MAX} 條），找到的文獻可能比較少。", out.len()));
     }
     (out, warnings)
 }
 
-/// Stage `queries`: one model call for each expert seat.
+/// Stage `queries`: one model call for each expert seat. A meeting about a paper is told the
+/// paper; one without a document is told the 議題 and the titles of the author's files.
 pub async fn queries(env: &Env<'_>, meeting_id: &str, progress: Progress<'_>) -> Result<QueriesOut, StageError> {
     let meeting = load_meeting(env, meeting_id)?;
-    let paper = load_paper(env, &meeting).await?;
-    let context = paper_context(&meeting, &paper);
+    let (system, context) = if meeting.has_document() {
+        let paper = load_paper(env, &meeting).await?;
+        (QUERIES_SYSTEM, paper_context(&meeting, &paper))
+    } else {
+        (QUERIES_SYSTEM_TALK, topic_context(&meeting))
+    };
     let mut out = QueriesOut::default();
     let mut chars = 0u64;
     for seat in experts(&meeting) {
         let field = field_of(seat);
         let user = format!("{context}\nThe expert's field: {field}\n");
-        let ask = Ask::new(QUERIES_SYSTEM, user).json(queries_schema());
+        let ask = Ask::new(system, user).json(queries_schema());
         let v = env.deps.models.json(task::PREP_QUERIES, &ask).await.map_err(|e| model_error(&format!("「{field}」專家的搜尋用語"), &e))?;
         chars += v.to_string().chars().count() as u64;
         progress(json!({ "chars": chars }));
@@ -250,7 +286,7 @@ pub async fn find(env: &Env<'_>, q: &QueriesOut, progress: Progress<'_>) -> Resu
         }
     }
     if offline && !table.records.is_empty() {
-        warnings.push("搜尋到一半沒有網路，只找到一部分論文。".into());
+        warnings.push("搜尋到一半沒有網路，只找到一部分文獻。".into());
     }
     // only a paper with an abstract can be read now (the notes come from it)
     let mut no_abstract: Vec<String> = Vec::new();
@@ -282,6 +318,14 @@ const RANK_SYSTEM: &str = "You choose what a domain expert reads before a meetin
 Choose only from the numbered candidates; never add, rename or invent a paper. \
 Pick review or survey papers of the expert's field (\"reviews\", at most 10) and the foundational, much cited papers of the field (\"classics\", at most 10), best first; \
 a candidate is in one list only, and in all at most 15. Prefer papers that bear on the paper under discussion. \
+Reply with JSON only: {\"reviews\": [{\"id\": 0, \"reason\": \"...\"}], \"classics\": [{\"id\": 1, \"reason\": \"...\"}]}. \
+reason is one short sentence in Traditional Chinese (繁體中文) on why the expert should read it.";
+
+/// The same for a meeting without a document.
+const RANK_SYSTEM_TALK: &str = "You choose what a domain expert reads before a meeting about a topic. \
+Choose only from the numbered candidates; never add, rename or invent a paper. \
+Pick review or survey papers of the expert's field (\"reviews\", at most 10) and the foundational, much cited papers of the field (\"classics\", at most 10), best first; \
+a candidate is in one list only, and in all at most 15. Prefer papers that bear on the topic of the meeting. \
 Reply with JSON only: {\"reviews\": [{\"id\": 0, \"reason\": \"...\"}], \"classics\": [{\"id\": 1, \"reason\": \"...\"}]}. \
 reason is one short sentence in Traditional Chinese (繁體中文) on why the expert should read it.";
 
@@ -358,8 +402,8 @@ pub async fn rank(env: &Env<'_>, meeting_id: &str, f: &FindOut, progress: Progre
                 order.truncate(RANK_CANDIDATES);
             }
             let cands: Vec<(&Found, &Paper)> = order.into_iter().filter_map(|x| f.papers.iter().find(|p| p.key == x.key).map(|p| (x, p))).collect();
-            let topic = if meeting.topic.title.is_empty() { &meeting.topic.doc } else { &meeting.topic.title };
-            let mut user = format!("The expert's field: {field}\nPaper under discussion: {topic}\n\nCandidates:\n");
+            let subject = about(&meeting, "Paper under discussion");
+            let mut user = format!("The expert's field: {field}\n{subject}\n\nCandidates:\n");
             for (i, (x, p)) in cands.iter().enumerate() {
                 let r = &p.record;
                 let abs: String = r.abstract_text.as_deref().unwrap_or("").chars().take(ABSTRACT_CHARS).collect();
@@ -374,8 +418,9 @@ pub async fn rank(env: &Env<'_>, meeting_id: &str, f: &FindOut, progress: Progre
                     aims_of(&x.via)
                 ));
             }
-            let ask = Ask::new(RANK_SYSTEM, user).json(rank_schema());
-            let v = env.deps.models.json(task::PREP_RANK, &ask).await.map_err(|e| model_error(&format!("「{field}」專家要讀哪些論文的排序"), &e))?;
+            let system = if meeting.has_document() { RANK_SYSTEM } else { RANK_SYSTEM_TALK };
+            let ask = Ask::new(system, user).json(rank_schema());
+            let v = env.deps.models.json(task::PREP_RANK, &ask).await.map_err(|e| model_error(&format!("「{field}」專家要讀哪些文獻的排序"), &e))?;
             chars += v.to_string().chars().count() as u64;
             progress(json!({ "chars": chars }));
             let (mut taken, mut ignored) = (Vec::new(), 0usize);
