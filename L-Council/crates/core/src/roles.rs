@@ -12,6 +12,10 @@ const PICTURES: [&str; 4] = ["picture.png", "picture.jpg", "picture.jpeg", "pict
 /// The most characters of a role's 特點.
 const TRAITS_MAX: usize = 600;
 
+/// What a role's `[cloud]` may say (the end of the line that says it is wrong; also what the
+/// server answers when a meeting is set up with a cloud that cannot be one).
+pub const CLOUD_ALLOWED: &str = "model 用 haiku、sonnet、opus 這類名稱，effort 用 low、medium、high。";
+
 /// Every role under `dir` (the `roles/` folder), by id, with `id` and `picture` filled in; and
 /// one line per role that could not be read or does not validate (they are left out).
 ///
@@ -60,6 +64,7 @@ fn read_role(dir: &Path, folder: &str) -> Result<Role, String> {
     let mut role: Role = toml::from_str(&text).map_err(|e| format!("role.toml 讀不懂（{}）。請照其他角色的寫法修改。", e.message()))?;
     role.id = folder.to_string();
     role.name = role.name.trim().to_string();
+    role.cloud.model = role.cloud.model.trim().to_string();
     role.picture = picture(dir, folder).and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
     let problems = validate(&role);
     if !problems.is_empty() {
@@ -89,6 +94,9 @@ pub fn validate(role: &Role) -> Vec<String> {
     }
     if role.traits.chars().count() > TRAITS_MAX {
         out.push(format!("特點（traits）最多 {TRAITS_MAX} 個字。"));
+    }
+    if !role.cloud.valid() {
+        out.push(format!("roles/{}/role.toml 的 cloud 寫錯了：{}", role.id, CLOUD_ALLOWED));
     }
     out
 }
@@ -224,6 +232,100 @@ mod tests {
         // four characters count as four, not as bytes
         assert!(validate(&role("a", RoleKind::User, "四個中文")).is_empty());
         assert_eq!(validate(&role("a", RoleKind::User, "五個中文字")).len(), 1);
+    }
+
+    #[test]
+    fn a_role_without_a_cloud_table_gets_sonnet_high() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "expert", "name = \"專家\"\nkind = \"expert\"\n", &[]);
+        // a table with one key: the other key is the default
+        put(d.path(), "scribe", "name = \"書記\"\nkind = \"scribe\"\n\n[cloud]\nmodel = \"haiku\"\n", &[]);
+        put(d.path(), "search", "name = \"搜尋\"\nkind = \"search\"\nweb = true\n\n[cloud]\neffort = \"low\"\n", &[]);
+        put(d.path(), "user", "name = \"使用者\"\nkind = \"user\"\n\n[cloud]\n", &[]);
+        let (roles, warnings) = load(d.path());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cloud = |id: &str| roles.iter().find(|r| r.id == id).unwrap().cloud.clone();
+        assert_eq!(cloud("expert"), crate::Cloud { model: "sonnet".into(), effort: "high".into() });
+        assert_eq!(cloud("expert"), crate::Cloud::default());
+        assert_eq!(cloud("scribe"), crate::Cloud { model: "haiku".into(), effort: "high".into() }, "no effort: high");
+        assert_eq!(cloud("search"), crate::Cloud { model: "sonnet".into(), effort: "low".into() }, "no model: sonnet");
+        assert_eq!(cloud("user"), crate::Cloud::default(), "an empty table is the default");
+    }
+
+    #[test]
+    fn a_role_s_cloud_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "expert", "name = \"專家\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"opus\"\neffort = \"medium\"\n", &[]);
+        put(d.path(), "scribe", "name = \"書記\"\nkind = \"scribe\"\n\n[cloud]\nmodel = \" claude-haiku-4.5 \"\neffort = \"low\"\n", &[]);
+        let (roles, warnings) = load(d.path());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cloud = |id: &str| roles.iter().find(|r| r.id == id).unwrap().cloud.clone();
+        assert_eq!(cloud("expert"), crate::Cloud { model: "opus".into(), effort: "medium".into() });
+        assert_eq!(cloud("scribe").model, "claude-haiku-4.5", "the model name is trimmed");
+        assert_eq!(cloud("scribe").model_ref(), "claude:claude-haiku-4.5");
+
+        // an expert seat made from the role has the role's cloud; the others keep their own
+        let seats = seats(&roles, &[("熱傳".to_string(), "熱傳".to_string())]);
+        let of = |id: &str| seats.iter().find(|s| s.id == id).unwrap().role.cloud.clone();
+        assert_eq!(of("expert-1"), crate::Cloud { model: "opus".into(), effort: "medium".into() });
+        assert_eq!(of("scribe").effort, "low");
+
+        // it is part of the role as the page gets it, and of the meeting file
+        let expert = roles.iter().find(|r| r.id == "expert").unwrap();
+        assert_eq!(serde_json::to_value(expert).unwrap()["cloud"], serde_json::json!({"model": "opus", "effort": "medium"}));
+        let meeting = crate::Meeting { seats, ..crate::sample::meeting() };
+        let data = tempfile::tempdir().unwrap();
+        let store = crate::store::FileStore::open(data.path());
+        crate::Store::create(&store, &meeting).unwrap();
+        let on_disk = std::fs::read_to_string(data.path().join("meetings").join(&meeting.id).join("meeting.toml")).unwrap();
+        assert!(on_disk.contains("model = \"opus\"") && on_disk.contains("effort = \"medium\""), "{on_disk}");
+        assert_eq!(crate::Store::meeting(&store, &meeting.id).unwrap(), meeting, "and it reads back as it was");
+    }
+
+    #[test]
+    fn a_cloud_that_is_not_a_model_name_or_effort_is_reported() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "fine", "name = \"好\"\nkind = \"user\"\n\n[cloud]\nmodel = \"opus\"\neffort = \"low\"\n", &[]);
+        put(d.path(), "bad-effort", "name = \"一\"\nkind = \"expert\"\n\n[cloud]\neffort = \"extreme\"\n", &[]);
+        put(d.path(), "upper-effort", "name = \"二\"\nkind = \"expert\"\n\n[cloud]\neffort = \"High\"\n", &[]);
+        put(d.path(), "spaced-model", "name = \"三\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"my model\"\n", &[]);
+        put(d.path(), "colon-model", "name = \"四\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"claude:opus\"\n", &[]);
+        put(d.path(), "empty-model", "name = \"五\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"  \"\n", &[]);
+        put(d.path(), "wrong-type", "name = \"六\"\nkind = \"expert\"\n\n[cloud]\nmodel = 3\n", &[]);
+        let (roles, warnings) = load(d.path());
+        assert_eq!(roles.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["fine"], "a role with a wrong cloud is left out");
+        assert_eq!(warnings.len(), 6, "{warnings:#?}");
+        let line = |folder: &str| warnings.iter().find(|w| w.contains(&format!("「{folder}」"))).unwrap_or_else(|| panic!("no line names {folder}: {warnings:#?}")).clone();
+        for folder in ["bad-effort", "upper-effort", "spaced-model", "colon-model", "empty-model"] {
+            let w = line(folder);
+            assert!(w.contains(&format!("roles/{folder}/role.toml")) && w.contains("cloud 寫錯了"), "{w}");
+            assert!(w.contains("haiku、sonnet、opus") && w.contains("low、medium、high"), "the line says what to write: {w}");
+        }
+        assert!(line("wrong-type").contains("role.toml"), "a value of the wrong type is a role.toml that cannot be read");
+        assert!(warnings.iter().all(|w| w.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))));
+
+        // validate says it too, once, next to the other problems
+        let mut r = role("expert", RoleKind::Expert, "專家");
+        r.cloud.effort = "max".into();
+        assert_eq!(validate(&r).len(), 1);
+        r.web = true;
+        assert_eq!(validate(&r).len(), 2);
+    }
+
+    #[test]
+    fn the_example_roles_still_load_and_the_expert_shows_the_cloud_option() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../private-example/LoreCouncil/roles");
+        let (roles, warnings) = load(&example);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ids: Vec<&str> = roles.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["echo", "expert", "scribe", "search", "user"]);
+        assert!(roles.iter().all(|r| r.cloud == crate::Cloud::default()), "the example says nothing different from the default");
+        let text = |id: &str| std::fs::read_to_string(example.join(id).join("role.toml")).unwrap();
+        let expert = text("expert");
+        assert!(expert.contains("[cloud]") && expert.contains("model = \"sonnet\"") && expert.contains("effort = \"high\""), "{expert}");
+        for id in ["echo", "scribe", "search", "user"] {
+            assert!(!text(id).contains("[cloud]"), "{id}: only the expert example shows the option");
+        }
     }
 
     #[test]
