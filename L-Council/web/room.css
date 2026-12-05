@@ -106,6 +106,7 @@ html, body { height: 100%; overflow: hidden; }
 .box .input { flex: none; display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
 .box .input input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 0; border-radius: var(--r); background: none; color: var(--text); font: inherit; outline: none; }
 .box .input .ico.on { color: var(--accent-text); box-shadow: 0 0 0 1px var(--accent-text); }
+.box .input .df-mic { align-self: center; }
 .say-on { position: absolute; top: -13px; right: 14px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .say-on[aria-pressed="false"] { color: var(--faint); }
 

@@ -33,7 +33,7 @@
         <span class="nametag"></span>
         <div class="line" aria-live="polite"></div>
         <button class="ico small say-on" data-icon="speaker" aria-label="出聲" title="出聲" aria-pressed="true"></button>
-        <form class="input"><span id="mic"></span><input id="say" autocomplete="off" aria-label="發言" placeholder="發言"><button class="ico" data-icon="send" aria-label="送出" title="送出 ↵"></button></form>
+        <form class="input"><input id="say" autocomplete="off" aria-label="發言" placeholder="發言"><span id="mic"></span><button class="ico" data-icon="send" aria-label="送出" title="送出 ↵"></button></form>
       </section>`;
     const $ = (sel) => stage.querySelector(sel);
     const scene = $("#scene"), seatsEl = $("#seats"), box = $("#box"), line = $(".line"), input = $("#say");
@@ -331,7 +331,8 @@
     $(".say-on").onclick = () => on.aloud?.(!view.aloud);
     $("form.input").onsubmit = (e) => { e.preventDefault(); const t = input.value.trim(); if (!t) return; input.value = ""; on.say?.(t); };
     input.addEventListener("input", () => { if (input.value.length === 1) on.typing?.(); });
-    // 按住說話 is the shared button (commons/ui/choices.js): the words land in the field, ↵ sends them
+    // 按住說話 is the shared button (commons/ui/choices.js): the words land in the field, ↵ sends them.
+    // It sits right before 送出, as next to every field of L-Paper: speaking and sending follow each other.
     if (window.LoreChoices) { const mic = LoreChoices.mic(input, () => {}); mic.addEventListener("pointerdown", () => on.typing?.()); $("#mic").replaceWith(mic); }
     else $("#mic").remove();
     new ResizeObserver(draw).observe(stage);
