@@ -643,12 +643,19 @@ impl Inner {
         let task = self.spawn(async move {
             let _ = me.cx.speaker.read(&sit).await;
         });
-        if let Some(old) = lock(&m.ahead).insert(seat.id.clone(), task) {
+        let mut ahead = lock(&m.ahead);
+        if m.talking.load(Ordering::SeqCst) > 0 {
+            // a seat was asked between the check above and here: this reading does not start
+            task.abort();
+            return;
+        }
+        if let Some(old) = ahead.insert(seat.id.clone(), task) {
             old.abort();
         }
     }
 
-    /// A seat is asked for its hand or speaks: whatever is still reading ahead stops.
+    /// A seat is asked for its hand or speaks: whatever is still reading ahead stops. The caller
+    /// has counted itself in `talking` first, so no reading begins after this.
     fn stop_reading(&self, m: &Meet) {
         for (_, task) in lock(&m.ahead).drain() {
             task.abort();
@@ -814,8 +821,8 @@ impl Inner {
             }
             Err(e) => m.warn(format!("發言紀錄讀不到，這一輪舉手都當作略過：{e}")),
         }
-        self.stop_reading(m);
         let talking = Talking::begin(m);
+        self.stop_reading(m);
         let (me, m) = (self.clone(), m.clone());
         g.round_task = Some(self.spawn(async move {
             let _talking = talking;
@@ -888,8 +895,8 @@ impl Inner {
                 return self.fail(m, &seat.id, &e, queue);
             }
         };
-        self.stop_reading(m);
         let talking = Talking::begin(m);
+        self.stop_reading(m);
         let live = Arc::new(AtomicBool::new(true));
         let (me, m2, live2, seat2) = (self.clone(), m.clone(), live.clone(), seat.clone());
         let abort = self.spawn(async move {

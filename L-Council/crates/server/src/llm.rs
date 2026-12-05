@@ -244,6 +244,9 @@ impl Models {
         });
         let catalog = Catalog::bundled();
         let taiwan = lore_llm::zhtw::from_home(home.as_ref());
+        if !taiwan {
+            eprintln!("lc-server: 模型的回答不會轉成繁體與台灣用詞（private/shared/profile.toml 沒有 chinese = \"taiwan\"，或找不到 LoreForge 資料夾）");
+        }
         let real = Real {
             keys: SharedKeys::for_app(SERVICE, None),
             cli: Cli::default(),
