@@ -17,6 +17,9 @@ pub mod routes;
 pub mod testkit;
 pub mod voice;
 
+#[cfg(test)]
+mod joined;
+
 use axum::Router;
 use axum::http::header;
 use axum::routing::get;
