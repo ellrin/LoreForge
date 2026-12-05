@@ -6,8 +6,9 @@ description = "The single LLM layer for every app: providers (Claude API, Claude
 
 [features]
 default = ["zhtw"]
-# Taiwan-usage post-processing for local-model replies (OpenCC s2twp).
-zhtw = ["dep:ferrous-opencc"]
+# Taiwan usage for model replies (OpenCC's tables; jieba's word list keeps a word of the table
+# from being found across two other words).
+zhtw = ["dep:ferrous-opencc", "dep:jieba-rs"]
 
 [dependencies]
 serde.workspace = true
@@ -23,6 +24,7 @@ libc = "0.2"
 lore-secrets = { path = "../lore-secrets" }
 lore-home = { path = "../lore-home" }
 ferrous-opencc = { workspace = true, optional = true }
+jieba-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

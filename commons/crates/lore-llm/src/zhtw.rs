@@ -12,88 +12,45 @@
 //!    Simplified, so OpenCC's phrase table, which is keyed in Simplified, sees
 //!    头发 and answers 頭髮. A character that is only Traditional is never
 //!    replaced. (Running the Simplified table over Traditional text as it stands
-//!    damages it: 風向明顯 → 風嚮明顯, because the table knows 向明 → 嚮明.)
+//!    damages it: 風向明顯 → 風嚮明顯, because the table knows 向明 → 嚮明 and
+//!    not where a word ends; see [`traditional_run`].)
 //! 2. Taiwan's words for the mainland's (資料, 網路, 影片, 資訊, 程式碼), from
 //!    OpenCC's Taiwan phrase table, the longest word at each place; [`OURS`]
-//!    are the entries that differ from it.
+//!    are the entries that differ from it. A word counts only where it begins
+//!    and ends with words of the sentence (jieba's segmentation): 變量 → 變數,
+//!    but 改變量測 is 改變 and 量測 and stays, as do 可能性能夠, 心智能力, 包羅萬象.
 //! 3. Taiwan's forms of a character (裏 → 裡, 爲 → 為).
 //!
 //! A reply that comes in pieces goes through [`Clauses`], never piece by
 //! piece: a word cut in two (数 then 据) is in no table.
 //!
 //! Known cost: a family name that is also a Simplified form (余, 范, 朴) is
-//! read as the Simplified one unless a phrase says otherwise.
+//! read as the Simplified one unless a phrase says otherwise; and where jieba
+//! cuts a sentence wrongly a word of the table is still found across two
+//! others (it is taught the words `zhtw-words.txt` names).
 
 use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-/// Entries that differ from OpenCC's Taiwan phrase table (a word → what is written for it).
-///
-/// The table was made for software text. A word that is itself standard in Taiwan, where the
-/// table's answer changes the meaning, stays as written: 參數 "parameter" (→ 引數 "argument"),
-/// 函數 (→ 函式), 研究對象 (→ 物件), 血液循環 (→ 迴圈), 交互作用 (→ 互動), 文件 "document"
-/// (→ 檔案 "file"), 支持 "to back a claim" (→ 支援). Longer words still follow the table
-/// (文件夾 → 資料夾, 交互式 → 互動式, 構造函數 → 建構函式).
-const OURS: &[(&str, &str)] = &[
-    // standard in Taiwan with a meaning of its own: as written
-    ("文件", "文件"),
-    ("支持", "支持"),
-    ("參數", "參數"),
-    ("函數", "函數"),
-    ("對象", "對象"),
-    ("循環", "循環"),
-    ("交互", "交互"),
-    ("類型", "類型"),
-    ("項目", "項目"),
-    ("程序", "程序"),
-    ("局部", "局部"),
-    ("聯繫", "聯繫"),
-    ("保存", "保存"),
-    ("通過", "通過"),
-    ("聲明", "聲明"),
-    ("設備", "設備"),
-    ("設置", "設置"),
-    ("連接", "連接"),
-    ("運行", "運行"),
-    ("高級", "高級"),
-    ("低級", "低級"),
-    ("實例", "實例"),
-    ("消息", "消息"),
-    ("像素", "像素"),
-    ("映射", "映射"),
-    ("鏡像", "鏡像"),
-    ("範式", "範式"),
-    ("分區", "分區"),
-    ("登錄", "登錄"),
-    ("審覈", "審核"),
-    ("呼出", "呼出"),
-    ("剪切", "剪切"),
-    ("溢出", "溢出"),
-    ("禁用", "禁用"),
-    ("界面", "界面"),
-    ("社區", "社區"),
-    ("視圖", "視圖"),
-    ("算子", "算子"),
-    ("擴展", "擴展"),
-    ("權限", "權限"),
-    ("持久性", "持久性"),
-    ("發佈", "發佈"),
-    ("綁定", "綁定"),
-    ("腳本", "腳本"),
-    // the mainland's word, with Taiwan's word where the table's is not one
-    ("全局", "全域"),
-    ("激活", "活化"),
-    ("捲積", "卷積"),
-    // short entries of the table that are found across two other words (目的士兵, 包羅萬象, 乍得知)
-    ("的士", "的士"),
-    ("萬象", "萬象"),
-    ("乍得", "乍得"),
-];
+/// Lore's own dictionary, shared by every app: the entries that differ from OpenCC's Taiwan
+/// phrase table and the Taiwan words the segmenter is taught (`zhtw-words.txt` says how it
+/// is written).
+const OURS: &str = include_str!("../zhtw-words.txt");
+
+/// `word → written` of [`OURS`].
+fn ours() -> impl Iterator<Item = (&'static str, &'static str)> {
+    rows(OURS).filter_map(|(k, forms)| Some((k, *forms.first()?)))
+}
 
 /// A character the phrase table would rewrite that is Taiwan's own writing as it stands
-/// (平台, 了解, 家具, 折合, 朱紅): (written, the table's answer).
-const AS_WRITTEN: &[(char, char)] = &[('台', '臺'), ('了', '瞭'), ('家', '傢'), ('折', '摺'), ('朱', '硃')];
+/// (平台, 了解, 家具, 折合, 朱紅, 托著): (written, the table's answer).
+const AS_WRITTEN: &[(char, char)] = &[('台', '臺'), ('了', '瞭'), ('家', '傢'), ('折', '摺'), ('朱', '硃'), ('托', '託')];
+
+/// How often jieba is told Taiwan's own words occur: the words the table writes (程式, 介面,
+/// 記憶體) and the words [`OURS`] names. Its word list, made from the mainland's writing, has them
+/// rarely or not at all: without them 寫進程式 is cut 寫 / 進程 / 式.
+const TAIWAN_WORD_FREQ: usize = 20000;
 
 /// OpenCC's Simplified → Traditional characters: `key<TAB>candidates…`.
 const ST_CHARACTERS: &str = include_str!("../opencc/STCharacters.txt");
@@ -105,6 +62,7 @@ fn is_cjk(c: char) -> bool {
 }
 
 struct Tables {
+    words_of: jieba_rs::Jieba,
     simplify: OpenCC,
     s2t: OpenCC,
     variants: OpenCC,
@@ -112,6 +70,9 @@ struct Tables {
     /// or also a Traditional character of its own (后, 里, 干).
     may_be_simplified: HashSet<char>,
     only_simplified: HashSet<char>,
+    /// Also Traditional, but in Simplified text mostly another character (后 → 後, 于 → 於):
+    /// OpenCC lists that other one first.
+    mostly_simplified: HashSet<char>,
     /// A word → what is written for it; the first characters of the words; the longest word.
     words: HashMap<Vec<char>, String>,
     firsts: HashSet<char>,
@@ -119,9 +80,9 @@ struct Tables {
 }
 
 fn rows(table: &'static str) -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
-    table.lines().filter(|l| !l.starts_with('#')).filter_map(|l| {
-        let (key, values) = l.split_once('\t')?;
-        Some((key, values.split_whitespace().collect()))
+    table.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| match l.split_once('\t') {
+        Some((key, values)) => (key, values.split_whitespace().collect()),
+        None => (l, Vec::new()),
     })
 }
 
@@ -132,31 +93,45 @@ fn tables() -> Option<&'static Tables> {
             let mut it = s.chars();
             it.next().filter(|_| it.next().is_none())
         };
-        let (mut may_be_simplified, mut only_simplified) = (HashSet::new(), HashSet::new());
+        let (mut may_be_simplified, mut only_simplified, mut mostly_simplified) = (HashSet::new(), HashSet::new(), HashSet::new());
         for (key, forms) in rows(ST_CHARACTERS) {
             let Some(k) = one(key) else { continue };
             may_be_simplified.insert(k);
             if !forms.iter().any(|f| *f == key) {
                 only_simplified.insert(k);
+            } else if forms.first() != Some(&key) {
+                mostly_simplified.insert(k);
             }
         }
         let variants = OpenCC::from_config(BuiltinConfig::T2tw).ok()?;
         // a word is found in OpenCC's writing (集羣, 審覈) and in Taiwan's (集群, 審核)
         let mut words = HashMap::new();
         let table = rows(TW_PHRASES).filter_map(|(k, forms)| Some((k, *forms.first()?)));
-        for (key, word) in table.chain(OURS.iter().copied()) {
+        for (key, word) in table.chain(ours()) {
             for k in [key.to_string(), variants.convert(key)] {
                 words.insert(k.chars().collect::<Vec<char>>(), word.to_string());
             }
         }
         let firsts = words.keys().filter_map(|k| k.first().copied()).collect();
         let longest = words.keys().map(Vec::len).max().unwrap_or(0);
+        let simplify = OpenCC::from_config(BuiltinConfig::T2s).ok()?;
+        let mut words_of = jieba_rs::Jieba::new();
+        // the words OpenCC's table and ours write in place of another (程式 for 程序, also where
+        // ours leaves 程序 as it is), not the words that only stand for themselves
+        let written = rows(TW_PHRASES).filter_map(|(k, forms)| Some((k, *forms.first()?))).chain(ours()).filter(|(k, w)| k != w).map(|(_, w)| w);
+        let taught = rows(OURS).filter(|(_, forms)| forms.is_empty()).map(|(k, _)| k);
+        let own: HashSet<String> = written.chain(taught).filter(|w| w.chars().count() > 1 && w.chars().all(is_cjk)).map(|w| simplify.convert(w)).collect();
+        for word in own {
+            words_of.add_word(&word, Some(TAIWAN_WORD_FREQ), None);
+        }
         Some(Tables {
-            simplify: OpenCC::from_config(BuiltinConfig::T2s).ok()?,
+            words_of,
+            simplify,
             s2t: OpenCC::from_config(BuiltinConfig::S2t).ok()?,
             variants,
             may_be_simplified,
             only_simplified,
+            mostly_simplified,
             words,
             firsts,
             longest,
@@ -166,27 +141,102 @@ fn tables() -> Option<&'static Tables> {
 }
 
 /// One run of Chinese characters with what is Simplified in it made Traditional.
+///
+/// The run is written in Simplified and read twice by OpenCC's table: as a whole, and word by
+/// word (jieba's words). The table matches from the left without knowing where words end, so
+/// read as a whole it finds 向明 in 风向明显 and 内核 in 国内核准; read word by word it misses a
+/// phrase of several words. A character that is only Simplified (够) takes the answer of its
+/// word, and so does every other one in a run that has such a character (关系 → 關係). In a
+/// run without any, a character that is also Traditional as it stands changes only when it is
+/// mostly a Simplified one (后, 于, 并) and both readings agree; 布, 回, 念, 向 stay.
 fn traditional_run(t: &Tables, run: &[char]) -> String {
     let same: String = run.iter().collect();
     if !run.iter().any(|c| t.may_be_simplified.contains(c)) {
         return same;
     }
-    // the whole run in Simplified is the context the phrase table reads
-    let turned: Vec<char> = t.s2t.convert(&t.simplify.convert(&same)).chars().collect();
-    if turned.len() != run.len() {
+    let simplified = t.simplify.convert(&same);
+    let whole: Vec<char> = t.s2t.convert(&simplified).chars().collect();
+    if simplified.chars().count() != run.len() || whole.len() != run.len() {
         // no place by place answer: the table as it is, and only when something must change
         return if run.iter().any(|c| t.only_simplified.contains(c)) { t.s2t.convert(&same) } else { same };
     }
-    run.iter().zip(turned).map(|(c, x)| if t.may_be_simplified.contains(c) && !AS_WRITTEN.contains(&(*c, x)) { x } else { *c }).collect()
+    // the answer word by word, and whether the place is in a word of several characters
+    let mut by_word: Vec<(char, bool)> = whole.iter().map(|c| (*c, false)).collect();
+    for word in t.words_of.cut(&simplified, false) {
+        let turned: Vec<char> = t.s2t.convert(word.word).chars().collect();
+        if word.end > run.len() || turned.len() != word.end - word.start {
+            continue;
+        }
+        for (k, x) in turned.into_iter().enumerate() {
+            by_word[word.start + k] = (x, word.end - word.start > 1);
+        }
+    }
+    let simplified_run = run.iter().any(|c| t.only_simplified.contains(c));
+    let place = |i: usize, c: char| -> char {
+        let (a, (b, in_word)) = (whole[i], by_word[i]);
+        let of_word = if in_word { b } else { a };
+        if t.only_simplified.contains(&c) {
+            return of_word;
+        }
+        if !t.may_be_simplified.contains(&c) {
+            return c;
+        }
+        let to = if simplified_run {
+            of_word
+        } else if t.mostly_simplified.contains(&c) && a == b {
+            a
+        } else {
+            c
+        };
+        if AS_WRITTEN.contains(&(c, to)) { c } else { to }
+    };
+    run.iter().enumerate().map(|(i, c)| place(i, *c)).collect()
 }
 
-/// Taiwan's words in place of the mainland's: at each place the longest word of the table.
+/// Where the words of a run of Chinese begin and end: `[i]` is true when a word begins at
+/// character `i` (and at the end of the run). The run is read in Simplified, which is what
+/// jieba's word list is written in; a run that cannot be placed character by character has a
+/// border everywhere.
+fn borders(t: &Tables, run: &[char]) -> Vec<bool> {
+    let simplified = t.simplify.convert(&run.iter().collect::<String>());
+    if simplified.chars().count() != run.len() {
+        return vec![true; run.len() + 1];
+    }
+    let mut at = vec![false; run.len() + 1];
+    at[0] = true;
+    for word in t.words_of.cut(&simplified, false) {
+        at[word.end.min(run.len())] = true;
+    }
+    at
+}
+
+/// Taiwan's words in place of the mainland's: at each place the longest word of the table that
+/// begins and ends where words of the sentence do.
 fn taiwan_words(t: &Tables, text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
+    // the run of Chinese the place is in: (start, end, its borders once a word was found in it)
+    let mut run: (usize, usize, Option<Vec<bool>>) = (0, 0, None);
     let mut i = 0;
     while i < chars.len() {
-        let hit = if t.firsts.contains(&chars[i]) { (1..=t.longest.min(chars.len() - i)).rev().find_map(|n| t.words.get(&chars[i..i + n]).map(|w| (n, w))) } else { None };
+        if is_cjk(chars[i]) && i >= run.1 {
+            run = (i, (i..chars.len()).find(|j| !is_cjk(chars[*j])).unwrap_or(chars.len()), None);
+        }
+        let mut hit = None;
+        if t.firsts.contains(&chars[i]) {
+            for n in (1..=t.longest.min(chars.len() - i)).rev() {
+                let Some(word) = t.words.get(&chars[i..i + n]) else { continue };
+                // a word with a letter in it (U盤) stands by itself; one of Chinese is checked
+                if chars[i..i + n].iter().all(|c| is_cjk(*c)) {
+                    let at = run.2.get_or_insert_with(|| borders(t, &chars[run.0..run.1]));
+                    if !(at[i - run.0] && at[i + n - run.0]) {
+                        continue;
+                    }
+                }
+                hit = Some((n, word));
+                break;
+            }
+        }
         match hit {
             Some((n, w)) => {
                 out.push_str(w);
@@ -296,6 +346,7 @@ mod tests {
         assert_eq!(to_taiwan("那么這個方法只适用于窄街嗎？"), "那麼這個方法只適用於窄街嗎？");
         assert_eq!(to_taiwan("由于樣本少，并且制造的過程不同，根据特征再分。"), "由於樣本少，並且製造的過程不同，根據特徵再分。");
         assert_eq!(to_taiwan("台风過后，台灯還亮著。"), "颱風過後，檯燈還亮著。");
+        assert_eq!(to_taiwan("委托制作，关系不大。"), "委託製作，關係不大。");
     }
 
     /// The Simplified table damages Traditional text (it knows 向明 → 嚮明); what is written
@@ -314,6 +365,7 @@ mod tests {
             "表一列出各系所的資料，手錶記錄的時間只差一秒，關係不大。",
             "葉片的鹹度與游離的離子有關，旅遊資料另計。",
             "折合三成，朱紅色的硃砂，家具與傢俱，了解與瞭望。",
+            "累積分布的回流，念完之後，托著球的地方，國內核准的藥物，不寫進程式。",
             "開闢新的方向，復辟，僕人與前仆後繼。",
             "憂鬱與馥郁，防禦與御用，山嶽與岳父，紮實與掙扎，征服與徵求。",
         ] {
@@ -335,8 +387,24 @@ mod tests {
         // the table writes 集羣, 僞代碼, 審覈; text in Taiwan's forms is found too
         assert_eq!(to_taiwan("集群上的伪代码"), "叢集上的虛擬碼");
         assert_eq!(to_taiwan("集群與偽代碼經過審核"), "叢集與虛擬碼經過審核");
-        // a short entry is not found across two other words
-        assert_eq!(to_taiwan("目的士兵，包羅萬象"), "目的士兵，包羅萬象");
+    }
+
+    /// A word of the table counts only where words of the sentence begin and end: 變量 is in
+    /// 改變量測 only for the eye.
+    #[test]
+    fn a_word_found_across_two_other_words_is_left() {
+        for s in [
+            "不一定改變量測結果的變異",
+            "目的士兵，包羅萬象",
+            "這個可能性能夠解釋，心智能力與其實時間無關",
+            "如圖標示的位置，收集成果之後，國內核准的藥物",
+            "多數組別的病人，體內置入的支架，看第二批量測的結果",
+        ] {
+            assert_eq!(to_taiwan(s), s);
+        }
+        // the same words, standing as words, are replaced
+        assert_eq!(to_taiwan("這個變量的性能與智能，圖標在內核裡，實時顯示數組"), "這個變數的效能與智慧，圖示在核心裡，即時顯示陣列");
+        assert_eq!(to_taiwan("变量的数据在线更新"), "變數的資料線上更新");
     }
 
     #[test]

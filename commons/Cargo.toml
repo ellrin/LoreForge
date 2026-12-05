@@ -20,6 +20,7 @@ futures-util = "0.3"
 base64 = "0.22"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 ferrous-opencc = "0.4"
+jieba-rs = "0.11"
 axum = "0.8"
 tempfile = "3"
 # lore-ooxml / lore-math (A4)
