@@ -6,13 +6,14 @@
 //   api.topics()                          GET  /api/topics
 //   api.suggest(topic, purpose)           POST /api/suggest
 //   api.roles()                           GET  /api/roles
-//   api.createMeeting(topic, purpose, experts)   POST /api/meetings
+//   api.createMeeting(topic, purpose, experts, clouds?)   POST /api/meetings   experts: [{ name, field, cloud? }], clouds: { <seat id>: { model, effort } }
 //   api.meetings()                        GET  /api/meetings
 //   api.view(id)                          GET  /api/meetings/{id}
 //   api.say(id, text, to?)                POST …/say
 //   api.pick(id, seat)                    POST …/hands/{seat}
 //   api.interrupt(id)                     POST …/interrupt
-//   api.paper(id)                         GET  …/paper             the paragraphs to pick from
+//   api.paper(id)                         GET  …/paper             the whole paper, a list of blocks per section
+//   api.look(id, view)                    POST …/view              what the author sees: { file, first, last, current }
 //   api.focus(id, file, index)            POST …/focus
 //   api.search(id, question)              POST …/search
 //   api.decideProposal(id, pid, action)   POST …/proposals/{pid}   agree | reject | undo
@@ -70,7 +71,7 @@
       topics: () => get("/api/topics"),
       suggest: (topic, purpose) => post("/api/suggest", { topic, purpose }),
       roles: () => get("/api/roles"),
-      createMeeting: (topic, purpose, experts) => post("/api/meetings", { topic, purpose, experts }),
+      createMeeting: (topic, purpose, experts, clouds) => post("/api/meetings", clouds && Object.keys(clouds).length ? { topic, purpose, experts, clouds } : { topic, purpose, experts }),
       // the meeting
       meetings: () => get("/api/meetings"),
       view: (id) => get(meeting(id)),

@@ -20,9 +20,10 @@
   let aloud = null;        // the 「出聲」 switch; null = this machine has no voice
   let quiet = 0;           // the seq of the notice the meeting has moved past
   let link = "";           // a line about the connection, shown in the box while it lasts
-  let open = "";           // the open drawer: "" | "minutes" | "parked" | "paper"
-  let outline = null;      // 段落: null while it is read, { sections } or { error }
-  let unfolded = new Set();   // the sections open in 段落
+  let open = "";           // the open drawer: "" | "minutes" | "parked"
+  let paper = null;        // the paper on the projection: null while it is read, { key, sections } or { error }
+  let goto = null;         // where the projection goes once: { n, file, index, tell }
+  let reads = 0;           // how many times the paper was read (a new key each time it changed)
   let prep = "";           // 會前閱讀's stage, shown in the box while it runs
   let prepLines = [];      // what the reading left out or could not do (the drawer's 警告)
   let prepStopped = null;  // a reading that did not finish: { job, why }
@@ -46,6 +47,8 @@
     // the voice may still be reading a speech whose turn is over, so 出聲 alone is a reason to stop
     typing: () => { if (S && (S.turn || aloud)) run(api.interrupt(S.meeting.id)); },
     aloud: (on) => run(api.setAloud(on).then((r) => { aloud = !!(r && r.on); render(); })),
+    // 滑到哪邊討論到哪邊: what he sees now; a place the paper no longer has means it changed in L-Paper
+    look: (v) => { const id = S.meeting.id; api.look(id, v).catch((e) => { fail(e); if (S && S.meeting.id === id && e.status === 400) readPaper(); }); },
   });
   const side = el("aside", "drawer"); side.hidden = true; stage.append(side);
   const home = Home.mount(homeEl, api, { open: (id) => go(id) });
@@ -63,17 +66,8 @@
   const decide = (id, action) => () => run(api.decideProposal(S.meeting.id, id, action));
   const card = (term, action) => () => run(api.parked(S.meeting.id, term, action));
 
-  // A paragraph's screen names its section; some events carry only the file name, so the title
-  // seen for a file is kept and used again.
-  const titles = new Map();
-  function sectionTitle(x) {
-    if (x.title && x.title !== x.anchor.file) titles.set(x.anchor.file, x.title);
-    return titles.get(x.anchor.file) || x.title || x.anchor.file;
-  }
-
   function shown(x) {
     if (!x) return null;
-    if (x.kind === "paragraph") return { head: [sectionTitle(x), `第 ${x.anchor.index + 1} 段`], text: x.text, open: () => drawer("paper") };
     if (x.kind === "answer") return { head: ["搜尋"], text: x.text, plain: true, sources: x.sources };
     if (x.kind === "proposal") {
       const p = x.proposal;
@@ -106,9 +100,9 @@
     const idle = !sp || (!sp.text && !sp.speaking);
     const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : asked ? { notice: "…" } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
     const sc = LC.screens(S);
-    // nothing on the projector yet: its one action is to pick the paragraph to discuss
-    const second = shown(sc.second), main = shown(sc.main) || (second ? null : { head: [], ask: { label: "選一段", run: () => drawer("paper") } });
-    return { seats, speech, main, second, aloud };
+    // the projection is the paper, whole; while it cannot be read, why and the one thing to do
+    const main = !paper ? null : paper.error ? { head: [], text: paper.error, ask: { label: "重新整理", run: readPaper } } : { paper, goto };
+    return { seats, speech, main, second: shown(sc.second), aloud };
   }
 
   function render() {
@@ -127,7 +121,6 @@
     if (!S) return;
     open = open === which ? "" : which;
     side.hidden = !open;
-    if (open === "paper") readPaper();
     if (open === "minutes") readWarnings();
     if (open) fillDrawer();
   }
@@ -142,49 +135,27 @@
     }, () => {});
   }
 
-  // 段落: the paper as L-Paper has it now, read each time the list is opened
-  const onScreen = () => { const m = S && LC.screens(S).main; return m && m.kind === "paragraph" ? m.anchor : null; };
+  // The paper as L-Paper has it now: read when the meeting opens and after a rewrite was written or
+  // undone. The place is the one the meeting remembers; a meeting with none starts at the top and says so.
   function readPaper() {
-    const id = S.meeting.id;
-    outline = null;
-    api.paper(id).then((r) => ({ sections: (r.sections || []).filter((x) => x.paragraphs.length) }), (e) => ({ error: e.message || String(e) })).then((r) => {
-      if (!S || S.meeting.id !== id || open !== "paper") return;
-      outline = r;
-      for (const x of r.sections || []) titles.set(x.file, x.title || x.file);
-      const at = onScreen();
-      unfolded = new Set([at ? at.file : r.sections?.[0]?.file].filter(Boolean));
-      fillDrawer();
+    const id = S.meeting.id, first = !paper || !!paper.error;
+    api.paper(id).then((r) => ({ key: `${id}/${++reads}`, sections: (r.sections || []).filter((x) => x.blocks.length) }), (e) => ({ error: e.message || String(e) })).then((r) => {
+      if (!S || S.meeting.id !== id) return;
+      if (!r.error && !r.sections.length) r = { error: "這篇論文還沒有段落" };
+      paper = r;
+      if (!r.error && first) {
+        const v = S.view, sec = r.sections[0];
+        goto = v ? { n: reads, file: v.file, index: v.current, tell: false } : { n: reads, file: sec.file, index: 0, tell: true };
+      }
+      render();
     });
-  }
-  function paperList(list) {
-    if (!outline) return;
-    if (outline.error) {
-      const again = el("button", "btn", "重新整理"); again.type = "button"; again.onclick = () => { readPaper(); fillDrawer(); };
-      return list.append(el("div", "empty", outline.error), again);
-    }
-    const at = onScreen();
-    for (const sec of outline.sections) {
-      const on = unfolded.has(sec.file);
-      const head = el("button", "sec"); head.type = "button"; head.setAttribute("aria-expanded", String(on));
-      head.append(el("span", "grow", sec.title || sec.file), el("span", "tag", String(sec.paragraphs.length)));
-      head.onclick = () => { if (on) unfolded.delete(sec.file); else unfolded.add(sec.file); fillDrawer(); };
-      list.append(head);
-      if (on) sec.paragraphs.forEach((line, i) => {
-        const row = el("button", "para"); row.type = "button";
-        row.setAttribute("aria-current", String(!!at && at.file === sec.file && at.index === i));
-        row.append(el("span", "tag", String(i + 1)), el("span", "grow", line));
-        row.onclick = () => run(api.focus(S.meeting.id, sec.file, i));
-        list.append(row);
-      });
-    }
-    if (!list.children.length) list.append(el("div", "empty", "這篇論文還沒有段落"));
   }
 
   function fillDrawer() {
     const head = el("header"), list = el("div", "list");
     const was = side.dataset.kind === open ? side.querySelector(".list")?.scrollTop || 0 : 0;   // a refill keeps the place
     side.dataset.kind = open;
-    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區", paper: "段落" }[open]), el("span", "grow"));
+    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區" }[open]), el("span", "grow"));
     if (open === "minutes") {
       const a = el("a", "ico small"); a.href = minutesUrl(S.meeting.id); a.download = ""; a.dataset.icon = "download"; a.title = "下載"; a.setAttribute("aria-label", "下載");
       head.append(a);
@@ -196,8 +167,7 @@
       }
       for (const w of [...S.warnings, ...prepLines]) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
       if (!list.children.length) list.append(el("div", "empty", "還沒有記錄"));
-    } else if (open === "paper") paperList(list);
-    else {
+    } else {
       for (const p of S.parked) {
         const row = el("div", "item");
         row.append(el("span", "grow", p.term), el("span", "tag", PARKED[p.state] || ""));
@@ -224,12 +194,15 @@
     shell.home(false); shell.setName(title());
     try { aloud = !!(await api.aloud()).on; } catch { aloud = null; }
     render();
+    readPaper();
     if (S.meeting.prep) watchPrep(id, S.meeting.prep);
     let broke = false;
     stop = LC.events(source, "", id, S.lastSeq, (env) => {
       const reload = env.type === "error" && !env.seq;   // the stream's own notice: the page and the meeting no longer match
       const spoke = S.turn;   // who had the turn before this event
       if (!reload) S = LC.apply(S, env);
+      // a rewrite was written into the paper, or taken out again: the projection shows the paper as it is now
+      if (env.type === "proposal" && ["applied", "undone"].includes(env.proposal?.state)) readPaper();
       if (env.type === "delta" || env.type === "said" || (env.type === "turn" && env.seat)) quiet = S.lastSeq;
       // the first wait after the author speaks can be long (every seat reads before it answers)
       if (env.type === "said" && env.utterance?.seat === "author" && env.utterance.kind === "say" && !env.utterance.to) asked = true;
@@ -250,7 +223,7 @@
 
   function leave() {
     if (stop) stop();
-    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; outline = null; put = ""; asked = false;
+    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = []; prepStopped = null; paper = null; goto = null; put = ""; asked = false;
   }
 
   // 會前閱讀 goes on while the meeting is open: its stage shows in the box while nobody speaks, a
@@ -308,22 +281,48 @@
   route();
 
   // ── ?mock: the fixtures in place of the server ──────────────────
+  // A paper of ordinary size in the shape of `GET …/paper`: eight sections, sixty blocks, with LaTeX
+  // as L-Paper keeps it, two figures (drawn here: the mock has no figure route), a table, an equation.
+  function mockPaper() {
+    const P = [
+      "行道樹的樹冠在夏季午後讓人行道的氣溫比沒有遮蔭的路段低，這個差距在窄街最明顯。我們在三種街道各選四個街段，於七月與八月的晴天午後量測氣溫、黑球溫度與風速，量測高度統一為離地 1.5~m。結果顯示樹冠覆蓋率每增加 10\\%，午後氣溫平均下降 0.4~$^\\circ$C \\cite{street2019,canopy2021}。",
+      "量測點設在樹冠正下方與相鄰的無遮蔭路段，每十分鐘記錄一次氣溫與相對溼度。為了避免車流廢熱的影響，量測點距離車道邊緣至少 2~m，並以 \\textit{paired design} 比較同一街段的兩個點（見圖~\\ref{fig:canopy} 與表~\\ref{tab:streets}）。",
+      "Street trees lower the afternoon air temperature of a sidewalk by shading the pavement and by transpiration. The size of the effect depends on canopy cover $c$, street width $w$ and the sky view factor $\\psi_{\\mathrm{sky}}$, as earlier studies of narrow streets have shown \\citep{oke1988}.",
+      "樹種之間的差異比預期小：在相同路寬與相同覆蓋率下，三種常見樹種的降溫幅度差距不到 0.2~$^\\circ$C，落在儀器誤差範圍內。這表示決定降溫效果的是樹冠的密度與連續性，而不是樹種本身。",
+    ];
+    const fig = (label, caption, k) => ({ kind: "figure", label, caption, image: `figures/${label.slice(4)}.pdf`, picture: mockPlot(k), text: `\\begin{figure}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{figures/${label.slice(4)}.pdf}\n\\caption{${caption}}\n\\label{${label}}\n\\end{figure}` });
+    const special = {
+      "method.tex/3": { kind: "equation", label: "eq:cool", caption: "", text: "\\begin{equation}\n\\Delta T = T_{\\mathrm{open}} - T_{\\mathrm{shade}} = \\alpha\\, c + \\beta\\, \\psi_{\\mathrm{sky}} + \\varepsilon\n\\label{eq:cool}\n\\end{equation}" },
+      "data.tex/2": fig("fig:sites", "十二個量測街段的位置與樹冠覆蓋率。", 1),
+      "results.tex/2": fig("fig:canopy", "樹冠覆蓋率與午後街道氣溫的關係，每一點是一個街段。", 0),
+      "results.tex/4": { kind: "table", label: "tab:streets", caption: "三種街道的午後平均氣溫與黑球溫度。", text: "\\begin{table}[t]\n\\caption{三種街道的午後平均氣溫與黑球溫度。}\n\\label{tab:streets}\n\\begin{tabular}{lrrrr}\n\\toprule\n街道 & 樹冠覆蓋率 & 氣溫 ($^\\circ$C) & 黑球溫度 ($^\\circ$C) & 風速 (m/s) \\\\\n\\midrule\n窄街 & 62\\% & 30.1 & 33.5 & 0.8 \\\\\n大路 & 18\\% & 33.4 & 41.2 & 1.9 \\\\\n廣場 & 5\\% & 34.8 & 45.0 & 2.3 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{table}" },
+    };
+    return { title: "行道樹對街道氣溫的影響", sections: [["intro.tex", "緒論", 6], ["related.tex", "相關研究", 9], ["method.tex", "方法", 12], ["data.tex", "資料", 8], ["results.tex", "結果", 10], ["discussion.tex", "討論", 7], ["limits.tex", "限制", 5], ["conclusion.tex", "結論", 3]]
+      .map(([file, title, n]) => ({ file, title, blocks: Array.from({ length: n }, (_, i) => special[`${file}/${i}`] || { kind: "text", caption: "", label: "", text: P[(i + title.length) % 4] }) })) };
+  }
+  // a scatter plot as a picture (synthetic points), in the proportion of a paper's figure
+  function mockPlot(k) {
+    let seed = 7 + k * 13; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const dots = Array.from({ length: 36 }, () => { const x = rnd(); return `<circle cx="${70 + x * 500}" cy="${60 + (k ? rnd() : 0.15 + 0.6 * x + 0.2 * (rnd() - 0.5)) * 250}" r="5" fill="${k ? "#2a7" : "#c33"}" fill-opacity=".7"/>`; }).join("");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400"><rect width="640" height="400" fill="#fff"/><path d="M60 40V340H600" fill="none" stroke="#222" stroke-width="1.5"/>${dots}<text x="330" y="380" text-anchor="middle" font-size="16" font-family="serif">canopy cover (%)</text><text x="24" y="190" text-anchor="middle" font-size="16" font-family="serif" transform="rotate(-90 24 190)">air temperature</text></svg>`;
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
   function mockApi() {
     const json = (name) => fetch(`tests/fixtures/${name}.json`).then((r) => r.json());
     const ok = () => Promise.resolve({});
-    const view = json("view");
+    // `?mock&second=0`: the projection alone; `?mock&fresh`: a meeting nobody has looked at yet
+    const view = json("view").then((v) => ({ ...v, view: params.has("fresh") ? null : v.view, screen: params.get("second") === "0" ? { ...v.screen, second: null } : v.screen }));
+    const looks = (window.__looks = []);
     const line = (v) => ({ id: v.meeting.id, topic: v.meeting.topic, purpose: v.meeting.purpose, created: v.meeting.created, seats: v.meeting.seats.length });
     return {
       topics: () => view.then((v) => ({ topics: [v.meeting.topic, { app: "pc", doc: "bus-shelters", title: "候車亭遮蔭與等車時間的感受" }, { app: "pc", doc: "school-routes", title: "通學步道的寬度與行人流量" }] })),
-      suggest: () => Promise.resolve({ experts: [{ name: "微氣候", field: "都市微氣候", why: "" }, { name: "樹木", field: "都市林業", why: "" }, { name: "統計", field: "實驗設計與統計", why: "" }] }),
-      roles: () => Promise.resolve({ roles: [], warnings: [] }),
+      suggest: () => Promise.resolve({ experts: [["微氣候", "都市微氣候"], ["樹木", "都市林業"], ["統計", "實驗設計與統計"]].map(([name, field]) => ({ name, field, why: "", cloud: { model: "sonnet", effort: "high" } })) }),
+      roles: () => Promise.resolve({ roles: [["scribe", "書記"], ["search", "搜尋人員"]].map(([id, name]) => ({ id, kind: id, name, cloud: { model: "sonnet", effort: "high" } })), warnings: [] }),
       createMeeting: () => view.then((v) => ({ meeting: v.meeting, job: "" })),
       meetings: () => view.then((v) => ({ meetings: [line(v)] })),
       view: () => view,
-      say: ok, pick: ok, interrupt: ok, focus: ok, search: ok, decideProposal: ok, parked: ok,
-      // a paper of ordinary size: eight sections, sixty paragraphs
-      paper: () => Promise.resolve({ sections: [["intro.tex", "緒論", 6], ["related.tex", "相關研究", 9], ["method.tex", "方法", 12], ["data.tex", "資料", 8], ["results.tex", "結果", 10], ["discussion.tex", "討論", 7], ["limits.tex", "限制", 5], ["conclusion.tex", "結論", 3]]
-        .map(([file, title, n]) => ({ file, title, paragraphs: Array.from({ length: n }, (_, i) => ["行道樹的樹冠在夏季午後讓人行道的氣溫比沒有遮蔭的路段低，這個差距…", "量測點設在樹冠正下方與相鄰的無遮蔭路段，每十分鐘記錄一次氣溫與…", "Street trees lower the afternoon air temperature of a sidewalk by…", "圖 2 比較了三種樹種在相同路寬下的降溫幅度。"][(i + title.length) % 4]) })) }),
+      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok,
+      paper: () => Promise.resolve(mockPaper()),
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),
       job: () => Promise.resolve({ state: "done", seq: 1, step: 7, total: 7, stages: [], result: { lines: [] } }), resumeJob: ok,
       // `?mock=play`: the sample's events, one a second

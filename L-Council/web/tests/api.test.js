@@ -144,6 +144,12 @@ test("the calls send what the routes take", async () => {
   assert.equal(last().url, `${base}/api/meetings`);
   assert.equal(last().method, "POST");
   assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose, experts: x.experts });
+  // the cloud model of the seats every meeting has goes along when one was chosen
+  const clouds = { scribe: { model: "haiku", effort: "low" } };
+  await a.createMeeting(x.topic, x.purpose, x.experts, clouds);
+  assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose, experts: x.experts, clouds });
+  await a.createMeeting(x.topic, x.purpose, x.experts, {});
+  assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose, experts: x.experts });
   for (const name of ["topics", "roles", "meetings", "aloud"]) {
     await a[name]();
     assert.equal(last().method, "GET", name);

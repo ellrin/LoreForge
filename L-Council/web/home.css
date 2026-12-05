@@ -17,7 +17,18 @@
 .home .line input.grow { flex: 1; }
 .home .line input.nm { flex: none; width: 6.5em; }
 .home .line .btn { height: 34px; flex: none; }
+.home .line span.nm { flex: none; width: 6.5em; padding: 0 10px; font-weight: 600; }
+.home .line span.grow { flex: 1; }
+.home .line span.gap { flex: none; width: 26px; }
+.home .line .pick { flex: none; height: 34px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); font-size: 13px; }
+.home .line .pick:focus { outline: none; border-color: var(--accent-text); }
 .home .line.end { justify-content: flex-end; margin-top: 6px; }
 .home .say { font-size: 13px; color: var(--muted); }
 .home .say.err { color: var(--warn); }
-@media (max-width: 700px) { .home { padding: 20px 16px 40px; } }
+/* narrow: an expert's name and field on one line, its model under them */
+@media (max-width: 700px) {
+  .home { padding: 20px 16px 40px; }
+  .home .rows .line:not(.fixed) { flex-wrap: wrap; justify-content: flex-end; margin-bottom: 6px; }
+  .home .rows .line:not(.fixed) input.grow { flex: 1 0 calc(100% - 6.5em - 8px); }
+  .home .line span.gap { display: none; }
+}

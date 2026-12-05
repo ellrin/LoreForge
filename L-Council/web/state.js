@@ -3,7 +3,7 @@
 // (`require("./state.js")`, for the tests). The shapes are lc-core `types.rs` (MeetingView,
 // Envelope, Event, Screen, Shown, SeatStatus, Hand, Parked, Proposal, Minutes).
 //
-//   LC.initial(view)           → state: { meeting, log, turn, hands, statuses, screen, parked,
+//   LC.initial(view)           → state: { meeting, log, turn, hands, statuses, screen, view, parked,
 //                                 proposals, minutes, warnings, lastSeq, speech, notice,
 //                                 needsReload }
 //   LC.apply(state, envelope)  → the next state (a new object; the input is never changed)
@@ -29,6 +29,9 @@
       hands: view.hands || [],
       statuses: view.statuses || [],
       screen: view.screen || { main: null, second: null },
+      // What the author was looking at when the meeting was last open (`View`), or null: where the
+      // projection opens. The page does not follow it afterwards (it is the one that reports it).
+      view: view.view || null,
       parked: view.parked || [],
       proposals: view.proposals || [],
       minutes: view.minutes || EMPTY_MINUTES,

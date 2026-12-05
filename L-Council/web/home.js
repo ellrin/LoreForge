@@ -1,5 +1,7 @@
 // 設定會議 (docs/l-council.md §6): the home screen. 01 開始 asks one thing at a time: which paper,
-// what to discuss, who sits down (the model suggests 2–4 experts, the author edits them); 02 最近
+// what to discuss, who sits down (the model suggests 2–4 experts, the author edits them; every role
+// that has a cloud model behind it — an expert's 背後靈, 書記, 搜尋人員 — has its model and effort
+// to choose, Sonnet and 高 unless its role file says otherwise); 02 最近
 // lists the meetings held. `Home.mount(el, api, { open })` → { show() }; `open(id)` enters a meeting.
 (function () {
   "use strict";
@@ -18,6 +20,23 @@
     recent.body.append(list);
 
     let topic = null, experts = [];
+    let fixed = [];      // the seats every meeting has that ask a cloud model: [{ id, name, cloud }]
+    let models = [];     // the Claude models of 設定 → 模型: [{ id, label }]
+    const EFFORT = [["low", "低"], ["medium", "中"], ["high", "高"]];
+    const DEFAULT = { model: "sonnet", effort: "high" };
+
+    // The model and effort of one role, as two small menus; `c` is changed in place.
+    function cloudPick(c, who) {
+      const m = el("select", "pick"), e = el("select", "pick");
+      m.setAttribute("aria-label", `${who}的雲端模型`); m.title = "雲端模型";
+      e.setAttribute("aria-label", `${who}的思考程度`); e.title = "思考程度";
+      const list = models.some((x) => x.id === c.model) ? models : [{ id: c.model, label: c.model }, ...models];
+      for (const x of list) { const o = el("option", "", x.label || x.id); o.value = x.id; o.selected = x.id === c.model; m.append(o); }
+      for (const [v, label] of EFFORT) { const o = el("option", "", label); o.value = v; o.selected = v === c.effort; e.append(o); }
+      m.onchange = () => { c.model = m.value; };
+      e.onchange = () => { c.effort = e.value; };
+      return [m, e];
+    }
     const tell = (text, err) => { say.textContent = text || ""; say.classList.toggle("err", !!err); say.hidden = !text; };
 
     // what to discuss
@@ -40,7 +59,11 @@
         field.oninput = () => { x.field = field.value; };
         const out = el("button", "ico small"); out.type = "button"; out.dataset.icon = "x"; out.setAttribute("aria-label", "拿掉"); out.title = "拿掉";
         out.onclick = () => { experts.splice(i, 1); drawExperts(); };
-        line.append(name, field, out);
+        line.append(name, field, ...cloudPick(x.cloud, x.name || "專家"), out);
+        return line;
+      }), ...fixed.map((x) => {
+        const line = el("div", "line fixed");
+        line.append(el("span", "nm", x.name), el("span", "grow"), ...cloudPick(x.cloud, x.name), el("span", "gap"));
         return line;
       }));
       window.paintIcons?.();
@@ -51,13 +74,13 @@
       const named = experts.filter((x) => x.name.trim()).length;
       go.disabled = experts.length < 2 || experts.length > 4 || named !== experts.length;
     }
-    add.onclick = () => { experts.push({ name: "", field: "" }); drawExperts(); seats.lastChild?.querySelector("input")?.focus(); };
+    add.onclick = () => { experts.push({ name: "", field: "", cloud: { ...(experts[0]?.cloud || DEFAULT) } }); drawExperts(); seats.children[experts.length - 1]?.querySelector("input")?.focus(); };
 
     find.onclick = async () => {
       if (!topic) return;
       find.disabled = true; tell("");
-      try { experts = ((await api.suggest(topic, purpose.value.trim())).experts || []).map((x) => ({ name: x.name || "", field: x.field || "", why: x.why || "" })); }
-      catch (e) { tell(e.message, true); if (experts.length < 2) experts = [{ name: "", field: "" }, { name: "", field: "" }]; }
+      try { experts = ((await api.suggest(topic, purpose.value.trim())).experts || []).map((x) => ({ name: x.name || "", field: x.field || "", why: x.why || "", cloud: { ...DEFAULT, ...x.cloud } })); }
+      catch (e) { tell(e.message, true); if (experts.length < 2) experts = [{ name: "", field: "", cloud: { ...DEFAULT } }, { name: "", field: "", cloud: { ...DEFAULT } }]; }
       find.disabled = false; who.hidden = false; drawExperts();
       find.classList.remove("primary");   // 開會 is the one main action now
     };
@@ -65,7 +88,7 @@
     go.onclick = async () => {
       go.disabled = true; tell("");
       try {
-        const made = await api.createMeeting(topic, purpose.value.trim(), experts.map((x) => ({ name: x.name.trim(), field: x.field.trim() })));
+        const made = await api.createMeeting(topic, purpose.value.trim(), experts.map((x) => ({ name: x.name.trim(), field: x.field.trim(), cloud: x.cloud })), Object.fromEntries(fixed.map((x) => [x.id, x.cloud])));
         open(made.meeting.id);
       } catch (e) { tell(e.message, true); check(); }
     };
@@ -95,7 +118,13 @@
         papers.replaceChildren(again);
       });
       // a role file that could not be read is said here, where a meeting is set up
-      api.roles().then((r) => { if (r.warnings?.length && say.hidden) tell(r.warnings.join(" "), true); }).catch(() => {});
+      api.roles().then((r) => {
+        if (r.warnings?.length && say.hidden) tell(r.warnings.join(" "), true);
+        // one seat per role of these kinds, the seat's id is the role's
+        fixed = (r.roles || []).filter((x) => x.kind === "scribe" || x.kind === "search").map((x) => ({ id: x.id, name: x.name, cloud: { ...DEFAULT, ...x.cloud } }));
+        if (!who.hidden) drawExperts();
+      }).catch(() => {});
+      Promise.resolve(window.LoreShell?.engines?.get()).then((d) => { models = (d?.claude?.models || []).map((x) => ({ id: x.id, label: x.label })); if (!who.hidden) drawExperts(); }).catch(() => {});
       api.meetings().then((r) => {
         const all = r.meetings || [];
         recent.hidden = !all.length;
