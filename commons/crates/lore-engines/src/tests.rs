@@ -185,6 +185,7 @@ fn only_loreforge_and_local_links_open() {
         "lore-lr://paper/abc?page=2",
         "lore-kb://node/12",
         "lore-ch://project/p_01J",
+        "lore-lc://meeting/m0sample",
         "lore-kb://",
         "http://127.0.0.1",
         "http://127.0.0.1/",

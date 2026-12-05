@@ -21,11 +21,11 @@ for a in "$@"; do
   case $a in
     --no-dock) dock=0 ;;
     -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
-    L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck|L-Chron) apps+=$a ;;
+    L-Paper|L-Slide|L-Brain|L-Reader|L-Echo|L-Shelf|L-Deck|L-Chron|L-Council) apps+=$a ;;
     *) echo "不認得的 App：$a" >&2; exit 2 ;;
   esac
 done
-(( ${#apps} )) || apps=(L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck L-Chron)
+(( ${#apps} )) || apps=(L-Paper L-Slide L-Brain L-Reader L-Echo L-Shelf L-Deck L-Chron L-Council)
 
 sign_id=${LOREFORGE_SIGN:-LoreForge Local}
 security find-identity -p codesigning 2>/dev/null | grep -qF "\"$sign_id\"" || sign_id=""
@@ -46,7 +46,7 @@ sign_app() {
 quit() { osascript -e "tell application id \"$1\" to quit" >/dev/null 2>&1 || true; }
 
 # 改名前的 App 名稱：同一個 App（bundle id 沒變），安裝新名稱時把舊的那份移掉，Dock 上的舊圖示原地換成新的。
-typeset -A old_name=(L-Paper PaperComposer L-Slide SlideComposer L-Brain KnowledgeBase L-Reader LoreReader L-Echo LoreEcho L-Shelf LoreShelf L-Deck NeonDeck L-Chron LoreChron)
+typeset -A old_name=(L-Paper PaperComposer L-Slide SlideComposer L-Brain KnowledgeBase L-Reader LoreReader L-Echo LoreEcho L-Shelf LoreShelf L-Deck NeonDeck L-Chron LoreChron L-Council LoreCouncil)
 
 installed=()
 for a in $apps; do

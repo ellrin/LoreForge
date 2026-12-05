@@ -52,3 +52,9 @@ things = ["檔案"]
 names = ["l-chron", "lchron"]
 verbs = ["打開", "開啟", "開", "確認", "新增", "加", "改", "排", "open", "check", "add"]
 things = ["時程", "里程碑", "行程", "schedule"]
+
+# 「開會」 stays in `skip` (a meeting of his day is not this app): L-Council opens by its name or its table.
+[app.lc]
+names = ["l-council", "lcouncil"]
+verbs = ["打開", "開啟", "開", "open"]
+things = ["圓桌", "會議室"]

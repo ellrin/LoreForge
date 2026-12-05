@@ -952,13 +952,13 @@ pub fn router<S: Clone + Send + Sync + 'static>(e: Engines) -> axum::Router<S> {
         )
 }
 
-/// `lore-pc://`, `lore-sc://`, `lore-lr://`, `lore-kb://`, `lore-ch://` links and `http://127.0.0.1`
+/// `lore-pc://`, `lore-sc://`, `lore-lr://`, `lore-kb://`, `lore-ch://`, `lore-lc://` links and `http://127.0.0.1`
 /// pages (any port) only; no spaces or control characters.
 pub fn link_allowed(url: &str) -> bool {
     if url.is_empty() || url.len() > 4096 || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
-    if ["lore-pc://", "lore-sc://", "lore-lr://", "lore-kb://", "lore-ch://"].iter().any(|p| url.starts_with(p)) {
+    if ["lore-pc://", "lore-sc://", "lore-lr://", "lore-kb://", "lore-ch://", "lore-lc://"].iter().any(|p| url.starts_with(p)) {
         return true;
     }
     let Some(rest) = url.strip_prefix("http://127.0.0.1") else { return false };

@@ -6,7 +6,7 @@ Monorepo of the author's local-first apps. Each app folder is its own Cargo work
 - `commons/`: shared crates and web components; apps depend on `../commons/crates/<name>`.
 - Folders, app bundles and window names use the `L-` names; identifiers that data depends on keep the
   old ones (PaperComposer, KnowledgeBase, SlideComposer, LoreReader, LoreEcho, LoreShelf, NeonDeck,
-  LoreChron) in `private/<App>/`, `~/Library/Application Support/<App>/`, keychain services, env vars,
+  LoreChron, LoreCouncil) in `private/<App>/`, `~/Library/Application Support/<App>/`, keychain services, env vars,
   crates, bundle ids, the type `KnowledgeBase`.
 - `private-example/` (public): the minimal content each app needs to open, same layout as `private/`.
   Apps seed `private/<App>` from it on first run and never write into it.
