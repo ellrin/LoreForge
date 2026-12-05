@@ -556,13 +556,14 @@ async fn every_expert_reads_the_paper_first_then_its_papers() {
 
 #[tokio::test]
 async fn a_seat_never_holds_more_than_its_share() {
-    // a paper of about 19,000 tokens and notes of 3,000 each: only some of them fit
+    // a paper that fits whole and notes of 2,000 each: only some of them fit
     let r = rig(Models::scripted(&[]), MockHttp::new(), None);
-    r.fakes.paper.doc.lock().unwrap().sections[0].paragraphs.push("樹".repeat(15_000));
+    r.fakes.paper.doc.lock().unwrap().sections[0].paragraphs.push("樹".repeat(4_000));
     let papers: Vec<Paper> = (1..=8).map(|i| paper(i, &format!("Synthetic Paper {i}"), None)).collect();
     let picks: Vec<Pick> = (1..=8).map(|i| pick(i, if i <= 4 { Kind::Review } else { Kind::Classic })).collect();
     let rk = ranked(papers, &[("expert-1", picks)]);
-    let out = read::buffer(&r.env(), MEETING, &rk, &notes_for(8, &"蔭".repeat(3_000)), &noop).await.unwrap();
+    let out = read::buffer(&r.env(), MEETING, &rk, &notes_for(8, &"蔭".repeat(2_000)), &noop).await.unwrap();
+    assert!(out.warnings.iter().all(|w| !w.contains("每段只留")), "the paper is whole: {:?}", out.warnings);
 
     let b = r.buffer("expert-1");
     let held: usize = b.iter().map(|p| p.tokens).sum();
@@ -574,18 +575,53 @@ async fn a_seat_never_holds_more_than_its_share() {
     assert_eq!(s.tokens, held);
     assert_eq!(s.left_out.len(), 8 - fit);
     assert_eq!(s.left_out[0], Left { title: format!("Synthetic Paper {}", fit + 1), reason: "放不下".into() });
-    assert!(out.warnings.iter().any(|w| w.contains(&format!("放不下 {} 篇", 8 - fit)) && w.contains("30000")), "{:?}", out.warnings);
+    assert!(out.warnings.iter().any(|w| w.contains(&format!("放不下 {} 篇", 8 - fit)) && w.contains(&read::SEAT_PREP_TOKENS.to_string())), "{:?}", out.warnings);
     // the seats that read no papers are not touched by the cap
     assert_eq!(r.buffer("expert-2").len(), 1);
 
-    // a paper that alone is more than the share: it is given whole, no notes come with it
+    // a paper that cannot be shortened to its share (one endless sentence): it is given as it
+    // is, that is said, and no notes come with it
     let r = rig(Models::scripted(&[]), MockHttp::new(), None);
     r.fakes.paper.doc.lock().unwrap().sections[0].paragraphs.push("樹".repeat(35_000));
     let rk = ranked(vec![paper(1, "Synthetic Paper 1", None)], &[("expert-1", vec![pick(1, Kind::Review)])]);
     let out = read::buffer(&r.env(), MEETING, &rk, &notes_for(1, "主張：甲"), &noop).await.unwrap();
     assert_eq!(r.buffer("expert-1").len(), 1);
-    assert!(out.warnings.iter().any(|w| w.contains("光是論文就超過")), "{:?}", out.warnings);
+    assert!(out.warnings.iter().any(|w| w.contains("光是論文就超過")) && out.warnings.iter().any(|w| w.contains("只留第一句還是放不下")), "{:?}", out.warnings);
     assert_eq!(out.seats[0].left_out.len(), 1);
+}
+
+#[tokio::test]
+async fn a_long_paper_keeps_the_opening_sentences_of_every_paragraph() {
+    // 100 paragraphs of ten sentences, each sentence 30 tokens and marked by its place
+    const MARK: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+    let sentence = |s: usize| format!("{}{}。", MARK[s], "樹".repeat(28));
+    let long = lc_core::PaperDoc {
+        name: "long".into(),
+        title: "很長的論文".into(),
+        sections: vec![lc_core::PaperSection { file: "all.tex".into(), title: "全文".into(), paragraphs: (0..100).map(|_| (0..10).map(sentence).collect::<String>()).collect() }],
+        stamp: String::new(),
+    };
+    assert_eq!(estimate_tokens(&sentence(0)), 30);
+    let limit = read::PAPER_TOKENS;
+    assert_eq!(limit, 12_000, "the arithmetic below is for this share");
+    let (text, kept) = read::paper_text(&long, limit);
+    // the most sentences that fit: three (100 × 3 × 30 = 9,000 and a little), four would be 12,000 and a little
+    assert_eq!(kept, Some(3));
+    assert!(estimate_tokens(&text) <= limit && estimate_tokens(&text) > 9_000, "{}", estimate_tokens(&text));
+    assert_eq!((text.matches("丙").count(), text.matches("丁").count(), text.matches("…").count()), (100, 0, 100));
+    assert!(text.contains("很長的論文") && text.contains("## 全文"));
+    // a paper that fits is not touched
+    let (whole, kept) = read::paper_text(&sample::paper(), limit);
+    assert_eq!(kept, None);
+    assert!(sample::paper().sections.iter().flat_map(|s| &s.paragraphs).all(|p| whole.contains(p.as_str())));
+
+    // the seats get the shortened paper, and the job says so
+    let r = rig(Models::scripted(&[]), MockHttp::new(), None);
+    *r.fakes.paper.doc.lock().unwrap() = lc_core::PaperDoc { name: sample::paper().name, ..long };
+    let out = read::buffer(&r.env(), MEETING, &ranked(vec![], &[]), &notes_for(0, ""), &noop).await.unwrap();
+    assert!(out.warnings.iter().any(|w| w.contains("每段只留開頭 3 句")), "{:?}", out.warnings);
+    assert_eq!(r.buffer("expert-1")[0].text, text);
+    assert!(r.buffer("expert-1")[0].tokens <= limit);
 }
 
 #[tokio::test]

@@ -17,7 +17,7 @@ use futures_util::future::join_all;
 use lc_core::prompt;
 use lc_core::{
     AUTHOR, BufferPart, BufferSource, Command, Ctx, Decision, Emit, Envelope, Error, Event, GhostIn, Hand, Link, Meeting, MeetingView, ParkedAction,
-    ProposalState, Query, QueryState, Result, RoleKind, Room, SEAT_TOKENS, Screen, Seat, SeatId, SeatStatus, Shown, Situation, TurnEvent, Turns,
+    ProposalState, Query, QueryState, Result, RoleKind, Room, SEAT_ROOM, Screen, Seat, SeatId, SeatStatus, Shown, Situation, TurnEvent, Turns,
     Utterance, UtteranceKind, buffer, text,
 };
 use std::collections::{HashMap, VecDeque};
@@ -724,7 +724,12 @@ impl Inner {
             }
             Err(e) => m.warn(format!("查詢請求沒有處理完：{e}")),
         }
+        // every seat reads the whole meeting, so each of them fills up as it goes on: the one
+        // that just spoke first, then the others
         self.fold(m, seat, buffer::due, buffer::folded).await;
+        for other in m.meeting.seats.iter().filter(|s| has_ghost(s) && s.id != seat.id) {
+            self.fold(m, other, buffer::due, buffer::folded).await;
+        }
     }
 
     async fn update_seat(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat) {
@@ -750,6 +755,7 @@ impl Inner {
         let before = self.spy.status(id, &seat.id).unwrap_or_else(|| self.default_status(id, &seat.id));
         let out = self.cx.ghost.update(GhostIn { meeting: m.meeting.clone(), seat: seat.clone(), items: prompt::items(&parts, &log), exchange, queries: queries.clone(), before }).await;
         for t in out.append.iter().filter(|t| !t.trim().is_empty()) {
+            let _held = desk::desk_lock();
             store.append_part(id, &seat.id, buffer::part(BufferSource::Ghost, t))?;
         }
         let mut known: Vec<String> = queries.iter().map(|q| text::norm(&q.question)).collect();
@@ -787,13 +793,19 @@ impl Inner {
         let parts = store.buffer(id, &seat.id)?;
         let log = store.log(id)?;
         let tokens = prompt::stream_tokens(&prompt::items(&parts, &log), &m.meeting);
-        let Some(take) = due(&parts, tokens, SEAT_TOKENS).filter(|n| *n > 0) else {
+        let Some(take) = due(&parts, tokens, SEAT_ROOM).filter(|n| *n > 0) else {
+            if tokens > SEAT_ROOM {
+                m.warn(format!("{} 要讀的內容超過本機模型一次能讀的長度，也沒有可以再整理的了；它的回答可能改由備用模型產生，會比較慢。", seat.role.name));
+            }
             return Ok(());
         };
         let oldest: Vec<BufferPart> = parts.iter().filter(|p| p.source != BufferSource::Paper).take(take).cloned().collect();
         let summary = self.cx.ghost.fold(&m.meeting, seat, &oldest).await?;
         // Parts that arrived while the summary was written stay; if the old ones themselves
         // changed, nothing is folded now (the next update tries again).
+        // read and written back under the lock every append takes: a part added at this moment
+        // is either in `fresh` or comes after the replacement, never lost
+        let _held = desk::desk_lock();
         let fresh = store.buffer(id, &seat.id)?;
         if fresh.len() < parts.len() || fresh[..parts.len()] != parts[..] {
             return Ok(());
@@ -1534,6 +1546,35 @@ mod tests {
         let last = sent.last().unwrap();
         assert_eq!((last.seat.as_str(), last.asking, last.link, last.updated.as_deref()), ("expert-3", false, Link::Slow, Some("2026-12-05T10:00:00Z")), "only the asking mark changes");
         assert!(lock(&f.ghost.calls).is_empty(), "no update for a seat that learned nothing");
+    }
+
+    #[tokio::test]
+    async fn every_seat_that_is_full_is_folded_and_one_that_cannot_be_is_said() {
+        // buffers as full as a seat can hold today: every seat with a buffer is due
+        let f = Fakes::sample(10, SEAT_ROOM);
+        let c = conductor(&f);
+        let m = meet(&c);
+        let seat = m.meeting.seat("expert-1").cloned().unwrap();
+        let tokens = |id: &str| f.store.buffer(M, id).unwrap().iter().map(|p| p.tokens).sum::<usize>();
+        let before: Vec<usize> = ["expert-1", "expert-2", "expert-3", "user"].iter().map(|id| tokens(id)).collect();
+        c.inner.after_queries(&m, &seat, Ok(desk::Queried::default())).await;
+        for (id, was) in ["expert-1", "expert-2", "expert-3", "user"].iter().zip(before) {
+            let b = f.store.buffer(M, id).unwrap();
+            assert!(tokens(id) < was && tokens(id) <= SEAT_ROOM * 8 / 10, "{id}: {was} → {}", tokens(id));
+            assert_eq!(b[0].source, BufferSource::Paper, "{id}: the paper stays first");
+            assert!(b.iter().any(|p| p.source == BufferSource::Summary), "{id}");
+        }
+        assert!(warnings(&c).await.is_empty());
+
+        // a seat whose paper alone is over the room has nothing to fold: that is said, once
+        let paper_only = vec![BufferPart { text: "樹".repeat(SEAT_ROOM + 1), tokens: SEAT_ROOM + 1, ..f.store.buffer(M, "expert-2").unwrap().remove(0) }];
+        f.store.replace_buffer(M, "expert-2", &paper_only).unwrap();
+        c.inner.after_queries(&m, &seat, Ok(desk::Queried::default())).await;
+        c.inner.after_queries(&m, &seat, Ok(desk::Queried::default())).await;
+        let w = warnings(&c).await;
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains(&m.meeting.name_of("expert-2")) && w[0].contains("超過"), "{w:?}");
+        assert_eq!(f.store.buffer(M, "expert-2").unwrap(), paper_only);
     }
 
     #[tokio::test]

@@ -17,11 +17,12 @@ use std::sync::{Mutex, MutexGuard};
 const NO_PAGE: &str = "沒有讀到任何頁面，查不出可靠的內容，請稍後再試一次";
 
 /// Held for the short stretches that read a list of a meeting (minutes, the 暫存區), change it
-/// and write it back, so two calls at the same moment cannot lose each other's change. Never held
-/// across an `await`.
+/// and write it back, so two calls at the same moment cannot lose each other's change. A seat's
+/// buffer grows and is folded under it too (here and in the conductor). Never held across an
+/// `await`.
 static DESK: Mutex<()> = Mutex::new(());
 
-fn desk_lock() -> MutexGuard<'static, ()> {
+pub(crate) fn desk_lock() -> MutexGuard<'static, ()> {
     DESK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -294,7 +295,10 @@ pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
         let answer = if m.seat(&q.seat).is_some() { find(cx, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
         match answer {
             Ok(a) => {
-                cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))?;
+                {
+                    let _held = desk_lock();
+                    cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))?;
+                }
                 if !got.contains(&q.seat) {
                     got.push(q.seat.clone());
                 }

@@ -16,9 +16,15 @@ use serde_json::{Value, json};
 
 /// One paper's notes, in estimated tokens, at most.
 pub const NOTES_TOKENS: usize = 1_000;
-/// What a seat holds from this job (the paper and the notes), in estimated tokens, at most. The
-/// rest of the seat's 40,000 is for the meeting itself.
-pub const SEAT_PREP_TOKENS: usize = 30_000;
+/// What a seat holds from this job (the paper and the notes), in estimated tokens, at most: two
+/// thirds of what a seat can hold today. The rest is for the meeting itself.
+pub const SEAT_PREP_TOKENS: usize = lc_core::SEAT_ROOM * 2 / 3;
+/// The paper itself takes at most half of what a seat can hold. A longer paper keeps the opening
+/// sentences of every paragraph (the paragraph under discussion reaches the seat whole, in the
+/// meeting's log).
+pub const PAPER_TOKENS: usize = lc_core::SEAT_ROOM / 2;
+/// A shortened paper keeps at most this many sentences of a paragraph.
+const OPENING_SENTENCES: usize = 8;
 /// Notes written at the same time.
 const NOTES_PARALLEL: usize = 4;
 
@@ -170,18 +176,43 @@ pub async fn notes(env: &Env<'_>, meeting_id: &str, r: &RankOut, progress: Progr
 
 // ── stage 7: buffer ────────────────────────────────────
 
-/// The paper under discussion as one text: its title, then every section title and paragraph.
-fn paper_text(p: &PaperDoc) -> String {
+/// The paper as one text: its title, then every section title and paragraph, each paragraph
+/// through `cut`.
+fn paper_as(p: &PaperDoc, cut: impl Fn(&str) -> String) -> String {
     let mut s = String::new();
     let title = if p.title.is_empty() { &p.name } else { &p.title };
     s.push_str(&format!("# {title}\n"));
     for sec in &p.sections {
         s.push_str(&format!("\n## {}\n", sec.title));
         for para in &sec.paragraphs {
-            s.push_str(&format!("\n{para}\n"));
+            s.push_str(&format!("\n{}\n", cut(para)));
         }
     }
     s
+}
+
+/// The first `k` sentences of a paragraph, with `…` when something was left out.
+fn opening(para: &str, k: usize) -> String {
+    let all = lc_core::text::sentences(para);
+    if all.len() <= k { para.to_string() } else { format!("{} …", all[..k].join(" ")) }
+}
+
+/// The paper under discussion as a seat holds it, and how it was shortened to fit `limit`
+/// estimated tokens: `None` = whole; `Some(k)` = the first `k` sentences of every paragraph, the
+/// most that fits; `Some(0)` = even one sentence a paragraph does not fit, and that is what the
+/// seat gets (its requests will be over the local model's size).
+pub(super) fn paper_text(p: &PaperDoc, limit: usize) -> (String, Option<usize>) {
+    let whole = paper_as(p, |para| para.to_string());
+    if estimate_tokens(&whole) <= limit {
+        return (whole, None);
+    }
+    for k in (1..=OPENING_SENTENCES).rev() {
+        let cut = paper_as(p, |para| opening(para, k));
+        if estimate_tokens(&cut) <= limit {
+            return (cut, Some(k));
+        }
+    }
+    (paper_as(p, |para| opening(para, 1)), Some(0))
 }
 
 /// `Authors (year). Title`, whichever of them is known.
@@ -211,9 +242,14 @@ struct Plan {
 pub async fn buffer(env: &Env<'_>, meeting_id: &str, r: &RankOut, n: &NotesOut, progress: Progress<'_>) -> Result<BufferOut, StageError> {
     let meeting = load_meeting(env, meeting_id)?;
     let paper = load_paper(env, &meeting).await?;
-    let text = paper_text(&paper);
+    let (text, shortened) = paper_text(&paper, PAPER_TOKENS);
     let store_error = |e: lc_core::Error| StageError::new(500, format!("寫不進專家手上的資料（{e}）：請確認資料夾還在，再按繼續。"));
     let mut out = BufferOut::default();
+    match shortened {
+        None => {}
+        Some(0) => out.warnings.push(format!("論文比專家一次能讀的長很多（上限 {PAPER_TOKENS}）：每段只留第一句還是放不下，專家的回答可能改由備用模型產生，會比較慢。")),
+        Some(k) => out.warnings.push(format!("論文比專家一次能讀的長（上限 {PAPER_TOKENS}）：每段只留開頭 {k} 句。討論到的那一段，專家會讀到全文。")),
+    }
     let mut plans: Vec<Plan> = Vec::new();
     for seat in meeting.seats.iter().filter(|s| matches!(s.role.kind, RoleKind::Expert | RoleKind::User)) {
         let held = env.deps.store.buffer(meeting_id, &seat.id).map_err(store_error)?;

@@ -12,8 +12,13 @@ pub type SeatId = String;
 pub const AUTHOR: &str = "author";
 /// The 暫存區 holds at most this many terms per meeting.
 pub const PARKED_MAX: usize = 8;
-/// What one seat may hold (its buffer and the meeting so far), in estimated tokens.
+/// What one seat is meant to hold (its buffer and the meeting so far), in estimated tokens.
 pub const SEAT_TOKENS: usize = 40_000;
+/// What a seat's request can hold today, in estimated tokens. Lore's shared local model gives a
+/// request 32,000 (`lc-hand`, `lc-speak` in the server's tasks.toml); the answer, the instructions
+/// and the estimate running low for English and LaTeX (it assumes four characters a token, three
+/// is common) take the rest. Becomes [`SEAT_TOKENS`] with the shared local seats (package C1).
+pub const SEAT_ROOM: usize = 24_000;
 /// A seat's speech is 3 to 10 sentences.
 pub const SENTENCES_MIN: usize = 3;
 pub const SENTENCES_MAX: usize = 10;

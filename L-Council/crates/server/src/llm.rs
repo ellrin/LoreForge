@@ -301,6 +301,19 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn what_a_seat_holds_fits_the_request_its_model_is_given() {
+        let t = task_table(None).unwrap();
+        for id in [task::HAND, task::SPEAK] {
+            let spec = &t.task[id];
+            let context = spec.needs.context.unwrap_or(0) as usize;
+            let answer = spec.max_tokens.unwrap_or(0) as usize;
+            // the estimate assumes four characters a token; English and LaTeX can take a quarter more
+            assert!(lc_core::SEAT_ROOM * 5 / 4 + answer + 500 <= context, "{id}: a seat of {} does not fit a request of {context}", lc_core::SEAT_ROOM);
+        }
+        assert!(lc_core::SEAT_ROOM <= lc_core::SEAT_TOKENS);
+    }
+
+    #[test]
     fn the_task_table_has_every_task_of_this_app() {
         let t = task_table(None).unwrap();
         for id in task::ALL {
