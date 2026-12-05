@@ -352,7 +352,9 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
                 said(cx, meeting, focus_on(anchor, text))?;
             }
             let main = main_shown(&cx.store.log(meeting)?);
-            cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: None } });
+            // a rewrite just written stays on the second screen: that is where 復原 is
+            let second = (d == Decision::Agree).then(|| Shown::Proposal { id: now.id.clone() });
+            cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second } });
             Ok(())
         }
         Err(e @ Error::Conflict(_)) => {
@@ -886,7 +888,8 @@ mod tests {
         assert_ne!(new_anchor.hash, p.anchor.hash);
         assert_eq!(since(&f, n), ["proposal", "said", "screen"]);
         let screen = screen_of(&f.emit.events(M)[n + 2]).clone();
-        assert_eq!(screen, Screen { main: Some(Shown::Paragraph { anchor: new_anchor, title: "intro.tex".into(), text: p.after.clone() }), second: None });
+        // the written rewrite stays on the second screen, where it can be undone
+        assert_eq!(screen, Screen { main: Some(Shown::Paragraph { anchor: new_anchor, title: "intro.tex".into(), text: p.after.clone() }), second: Some(Shown::Proposal { id: p.id.clone() }) });
 
         // the next rewrite is of the new text
         propose(&cx, M, "echo", "再短一點").await.unwrap();
@@ -908,6 +911,8 @@ mod tests {
         let log = cx.store.log(M).unwrap();
         let moved = log.last().unwrap();
         assert_eq!((moved.kind, moved.text.as_str()), (UtteranceKind::Focus, p.before.as_str()));
+        // an undone rewrite leaves the second screen
+        assert_eq!(screen_of(f.emit.events(M).last().unwrap()).second, None);
         assert_eq!(moved.about, Some(p.anchor.clone()), "the old text has its old hash again");
         assert_eq!(since(&f, n), ["proposal", "said", "screen"]);
         let screen = screen_of(&f.emit.events(M)[n + 2]).clone();
