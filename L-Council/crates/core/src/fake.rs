@@ -244,6 +244,10 @@ impl Speaker for TalkingSpeaker {
         self.seen("hand", s)?;
         Ok(lock(&self.lines).get(&s.seat.id).cloned())
     }
+    async fn read(&self, s: &Situation) -> Result<bool> {
+        self.seen("read", s)?;
+        Ok(true)
+    }
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
         self.seen("speak", s)?;
         let text = crate::sample::text(&format!("{}{}", s.seat.id, s.items.len() + s.scene.recent.len()), 4);

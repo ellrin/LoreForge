@@ -42,6 +42,16 @@ impl Speaker for ModelSpeaker {
         Ok(hand_line(&answer))
     }
 
+    /// The scene alone, without an ask: the beginning of the seat's next request, word for word.
+    async fn read(&self, s: &Situation) -> Result<bool> {
+        let whole = scene_context(&s.seat, &s.meeting, &s.scene, String::new());
+        let ask = Ask::of(&lc_core::prompt::Context { ask: String::new(), ..whole });
+        if ask.user.trim().is_empty() {
+            return Ok(false);
+        }
+        self.models.read(task::HAND, &ask).await
+    }
+
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
         let ask = Ask::of(&scene_context(&s.seat, &s.meeting, &s.scene, speak_ask(s.line.as_deref())));
         let filter = Mutex::new(Filter::new());
@@ -569,6 +579,26 @@ mod tests {
         assert_eq!(at(&"a".repeat(70)).await, "a".repeat(60));
         let mixed = "canopy 樹冠 density 密度 matters more than species";
         assert_eq!(at(mixed).await, mixed);
+    }
+
+    #[tokio::test]
+    async fn reading_ahead_is_the_beginning_of_the_next_request_and_takes_no_answer() {
+        let s = situation(None);
+        let models = models_with(&["樹蔭的降溫要分街道類型看"], &[]);
+        let speaker = ModelSpeaker::new(models.clone());
+        assert!(speaker.read(&s).await.unwrap());
+        // the one scripted answer is still there for the hand
+        assert!(speaker.hand(&s).await.unwrap().is_some());
+        let sent = models.sent();
+        assert_eq!(sent.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), vec!["lc-hand:read", task::HAND]);
+        let (read, hand) = (&sent[0].1, &sent[1].1);
+        assert_eq!(read.system, hand.system);
+        assert_eq!(read.user, scene_text(&s.scene, &s.meeting), "the scene and nothing after it");
+        assert!(hand.user.starts_with(&read.user) && hand.user.len() > read.user.len());
+        // nothing to read: no call
+        let empty = situation_of(Scene::default(), None);
+        assert!(!speaker.read(&empty).await.unwrap());
+        assert_eq!(models.sent().len(), 2);
     }
 
     #[tokio::test]

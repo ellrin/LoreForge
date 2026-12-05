@@ -292,6 +292,30 @@ impl Models {
         }
     }
 
+    /// Has the local model that answers `task` read `ask` and say nothing (one token): what it
+    /// read stays with it, so the next request that begins the same way reads only its end.
+    /// `Ok(false)` = nothing was read, because a cloud model answers this task now (it keeps
+    /// nothing between calls: reading ahead there would only cost). Never tries another engine.
+    /// Scripted models take no answer for it; it is listed in [`Models::sent`] as `<task>:read`.
+    pub async fn read(&self, task_id: &str, ask: &Ask) -> Result<bool> {
+        match &self.backend {
+            Backend::Scripted(_) => {
+                self.sent.lock().unwrap_or_else(|e| e.into_inner()).push((format!("{task_id}:read"), ask.clone()));
+                Ok(true)
+            }
+            Backend::Real(real) => {
+                let router = Router::new(self.tasks.clone(), real.factory());
+                let route = router.provider_for_with(task_id, &ask.route()).await.map_err(|e| Error::Unavailable(e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string()))?;
+                if route.model.needs_network() {
+                    return Ok(false);
+                }
+                let req = route.apply(ask.request()).max_tokens(1);
+                route.provider.complete(&req).await.map_err(|e| Error::Unavailable(e.to_string()))?;
+                Ok(true)
+            }
+        }
+    }
+
     /// The answer as text.
     pub async fn text(&self, task: &str, ask: &Ask) -> Result<String> {
         match self.run(task, ask, Call::Text).await.map_err(Error::Unavailable)? {

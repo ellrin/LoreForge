@@ -83,6 +83,13 @@ pub trait Speaker: Send + Sync {
     async fn hand(&self, s: &Situation) -> Result<Option<String>>;
     /// The speech, 3 to 10 sentences; `on` gets it piece by piece. Returns the whole text.
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String>;
+    /// Reads the seat's scene ahead and says nothing, so that the seat's next `hand` or `speak`
+    /// reads only what was said since (a local model keeps what it read; a new section is
+    /// several thousand tokens, ten seconds and more for four seats at once). `Ok(false)` =
+    /// nothing was read ahead (the seat is not answered by a local model now).
+    async fn read(&self, _s: &Situation) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
