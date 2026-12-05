@@ -228,11 +228,14 @@
     let broke = false;
     stop = LC.events(source, "", id, S.lastSeq, (env) => {
       const reload = env.type === "error" && !env.seq;   // the stream's own notice: the page and the meeting no longer match
+      const spoke = S.turn;   // who had the turn before this event
       if (!reload) S = LC.apply(S, env);
       if (env.type === "delta" || env.type === "said" || (env.type === "turn" && env.seat)) quiet = S.lastSeq;
       // the first wait after the author speaks can be long (every seat reads before it answers)
       if (env.type === "said" && env.utterance?.seat === "author" && env.utterance.kind === "say" && !env.utterance.to) asked = true;
-      else if (env.type === "turn" || env.type === "error") asked = false;
+      // over when a seat starts or the round ends with nobody; a seat the author's words cut off
+      // also gives the turn back (a turn to nobody right after), and that is not the end of it
+      else if (env.type === "error" || (env.type === "turn" && (env.seat || !spoke))) asked = false;
       if (reload || S.needsReload) return enter(id);
       later();
     }, (state) => {

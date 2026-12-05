@@ -58,6 +58,20 @@ fn parts(store: Arc<FileStore>, hub: Arc<Hub>, fakes: &Fakes, models: Arc<Models
     }
 }
 
+/// A speaker whose hands take a while.
+struct SlowHands(Arc<dyn lc_core::Speaker>, std::time::Duration);
+
+#[async_trait::async_trait]
+impl lc_core::Speaker for SlowHands {
+    async fn hand(&self, s: &lc_core::Situation) -> lc_core::Result<Option<String>> {
+        tokio::time::sleep(self.1).await;
+        self.0.hand(s).await
+    }
+    async fn speak(&self, s: &lc_core::Situation, on: lc_core::OnPiece<'_>) -> lc_core::Result<String> {
+        self.0.speak(s, on).await
+    }
+}
+
 /// Not a test: the whole server on the joined parts, for walking the page by hand or with a
 /// driver without a real model, a real paper, the network or `private/`. Scripted models (the last
 /// reply of a task repeats), the fake desk paper, a temp folder, no voice.
@@ -91,7 +105,11 @@ async fn walk() {
     let hub = Arc::new(Hub::new());
     let fakes = Fakes::new();
     let store = Arc::new(FileStore::open(&dir.path().join("data")));
-    let cx = parts(store, hub.clone(), &fakes, models.clone());
+    let mut cx = parts(store, hub.clone(), &fakes, models.clone());
+    // `LC_WALK_HAND_MS`: every seat takes this long to decide whether it raises its hand (a real
+    // first round takes minutes; the wait is part of what the page has to show)
+    let wait = std::time::Duration::from_millis(std::env::var("LC_WALK_HAND_MS").ok().and_then(|p| p.parse().ok()).unwrap_or(0));
+    cx.speaker = Arc::new(SlowHands(cx.speaker.clone(), wait));
     let deps = crate::Deps { models, room: Conductor::new(cx.clone()), cx, hub, http: Arc::new(lore_research::MockHttp::new()), voice: lore_voice::Voice::unavailable("這裡沒有語音"), isolated: true };
     let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
     let shared = crate::state_with(None, dir.path().join("data"), dir.path().join("cache"), web, deps);
