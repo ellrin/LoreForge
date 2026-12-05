@@ -37,7 +37,7 @@ export default {
           onclick: e => { if (e.target.closest('.x')) return; a.on = !a.on; ctx.save(); render(); },
         }, h('span', {}, `${a.on ? 'ALARM ' : ''}${a.time} ${dayText(a.days)}`),
         h('span.x.btn', { onclick: () => { cfg.alarms = cfg.alarms.filter(x => x !== a); ctx.save(); render(); } }, '✕'))),
-        h('button.al-chip.chip.add.edit-live', { onclick: openPop, title: '新增鬧鐘' }, h('span', {}, '＋')),
+        h('button.al-chip.chip.add.edit-live', { onclick: openPop, title: '新增鬧鐘' }, h('span', {}, '＋ 鬧鐘')),
       );
     }
 

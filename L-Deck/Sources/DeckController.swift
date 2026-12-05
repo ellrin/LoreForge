@@ -390,6 +390,82 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
 
     func refreshDisk() { sendAll("disk", stats.disk()) }
 
+    private func openTarget(_ target: String, completion: @escaping @MainActor (Bool) -> Void) {
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        cfg.hidesOthers = false
+
+        if target.hasPrefix("/") || target.hasPrefix("~") {
+            let expanded = (target as NSString).expandingTildeInPath
+            guard FileManager.default.fileExists(atPath: expanded) else {
+                DeckLog.write("open: path not found: \(expanded)")
+                completion(false)
+                return
+            }
+            let url = URL(fileURLWithPath: expanded)
+            if url.pathExtension.lowercased() == "app" {
+                NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, err in
+                    Task { @MainActor in
+                        if let app {
+                            app.unhide()
+                            app.activate(options: .activateAllWindows)
+                            completion(true)
+                            return
+                        }
+                        DeckLog.write("openApplication failed: \(expanded) -> \(err?.localizedDescription ?? "unknown")")
+                        Self.fallbackOpen(args: ["-a", expanded], completion: completion)
+                    }
+                }
+            } else {
+                NSWorkspace.shared.open(url, configuration: cfg) { _, err in
+                    Task { @MainActor in
+                        if let err {
+                            DeckLog.write("open file failed: \(expanded) -> \(err.localizedDescription)")
+                            Self.fallbackOpen(args: [expanded], completion: completion)
+                        } else {
+                            completion(true)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        guard let url = URL(string: target) else {
+            DeckLog.write("open: invalid url: \(target)")
+            completion(false)
+            return
+        }
+        NSWorkspace.shared.open(url, configuration: cfg) { _, err in
+            Task { @MainActor in
+                if let err {
+                    DeckLog.write("open url failed: \(target) -> \(err.localizedDescription)")
+                    completion(false)
+                } else {
+                    completion(true)
+                }
+            }
+        }
+    }
+
+    private static func fallbackOpen(args: [String], completion: @escaping @MainActor (Bool) -> Void) {
+        Task.detached {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = args
+            let ok: Bool
+            do {
+                try p.run()
+                p.waitUntilExit()
+                ok = (p.terminationStatus == 0)
+            } catch {
+                DeckLog.write("fallback /usr/bin/open failed: \(error.localizedDescription)")
+                ok = false
+            }
+            await MainActor.run { completion(ok) }
+        }
+    }
+
     // MARK: 排程
 
     private func tick() {
@@ -559,10 +635,9 @@ final class DeckController: NSObject, WKScriptMessageHandlerWithReply, WKNavigat
 
         case "open":
             guard let target = p as? String else { replyHandler(false, nil); return }
-            let url = target.hasPrefix("/") || target.hasPrefix("~")
-                ? URL(fileURLWithPath: (target as NSString).expandingTildeInPath)
-                : URL(string: target)
-            replyHandler(url.map { NSWorkspace.shared.open($0) } ?? false, nil)
+            openTarget(target) { ok in
+                replyHandler(ok, nil)
+            }
 
         case "appIcon":
             replyHandler(Shell.iconDataURL(path: (p as? String) ?? "") ?? NSNull(), nil)
