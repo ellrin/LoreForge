@@ -5,58 +5,413 @@
 //! route as written in its comment.
 
 use crate::Shared;
-use crate::api::{ApiError, Res};
+use crate::api::{ApiError, Body, Res};
 use axum::Json;
-use axum::extract::State;
-use serde_json::Value;
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use lc_core::{Decision, MeetingLine, MeetingView, ParkedAction, text};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// A meeting id must be a folder name before anything is done with it.
+fn meeting_id(id: &str) -> Res<()> {
+    if text::valid_id(id) { Ok(()) } else { Err(ApiError::bad("會議的編號不對")) }
+}
+
+fn seat_id(id: &str) -> Res<()> {
+    if text::valid_id(id) { Ok(()) } else { Err(ApiError::bad("座位的編號不對")) }
+}
+
+/// What every action answers: accepted, the work goes on in the background.
+type Accepted = Res<(StatusCode, Json<Value>)>;
+
+fn accepted() -> Accepted {
+    Ok((StatusCode::ACCEPTED, Json(json!({}))))
+}
+
+#[derive(Serialize)]
+pub struct Meetings {
+    meetings: Vec<MeetingLine>,
+}
 
 /// `GET /api/meetings` → `{"meetings": [MeetingLine]}`, newest first (from `s.cx.store`).
-pub async fn list(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn list(State(s): State<Shared>) -> Res<Json<Meetings>> {
+    let mut all = s.cx.store.meetings()?;
+    // The store's order is its own business; "newest" is the time written in the meeting
+    // (RFC 3339 in UTC sorts as text). The sort is stable: equal times keep the store's order.
+    all.sort_by(|a, b| b.created.cmp(&a.created));
+    let meetings = all.into_iter().map(|m| MeetingLine { seats: m.seats.len(), id: m.id, topic: m.topic, purpose: m.purpose, created: m.created }).collect();
+    Ok(Json(Meetings { meetings }))
 }
 
 /// `GET /api/meetings/{id}` → `MeetingView`.
-pub async fn view(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn view(State(s): State<Shared>, Path(id): Path<String>) -> Res<Json<MeetingView>> {
+    meeting_id(&id)?;
+    Ok(Json(s.room.view(&id).await?))
+}
+
+#[derive(Deserialize)]
+pub struct Say {
+    text: String,
+    to: Option<String>,
 }
 
 /// `POST /api/meetings/{id}/say` `{"text": "…", "to": "expert-1"?}` → 202 `{}`. Empty text is 400.
-pub async fn say(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn say(State(s): State<Shared>, Path(id): Path<String>, Body(b): Body<Say>) -> Accepted {
+    meeting_id(&id)?;
+    if let Some(to) = &b.to {
+        seat_id(to)?;
+    }
+    let said = b.text.trim();
+    if said.is_empty() {
+        return Err(ApiError::bad("先寫一句話再送出"));
+    }
+    s.room.say(&id, said, b.to.as_deref()).await?;
+    accepted()
 }
 
 /// `POST /api/meetings/{id}/hands/{seat}` → 202 `{}`: the author points at a seat.
-pub async fn pick(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn pick(State(s): State<Shared>, Path((id, seat)): Path<(String, String)>) -> Accepted {
+    meeting_id(&id)?;
+    seat_id(&seat)?;
+    s.room.pick(&id, &seat).await?;
+    accepted()
 }
 
 /// `POST /api/meetings/{id}/interrupt` → 202 `{}`: the author began to talk or type.
-pub async fn interrupt(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn interrupt(State(s): State<Shared>, Path(id): Path<String>) -> Accepted {
+    meeting_id(&id)?;
+    s.room.interrupt(&id).await?;
+    accepted()
+}
+
+#[derive(Deserialize)]
+pub struct Focus {
+    file: String,
+    index: usize,
 }
 
 /// `POST /api/meetings/{id}/focus` `{"file": "intro.tex", "index": 0}` → 202 `{}`.
-pub async fn focus(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn focus(State(s): State<Shared>, Path(id): Path<String>, Body(b): Body<Focus>) -> Accepted {
+    meeting_id(&id)?;
+    let file = b.file.trim();
+    if file.is_empty() {
+        return Err(ApiError::bad("要指出是哪一段"));
+    }
+    s.room.focus(&id, file, b.index).await?;
+    accepted()
+}
+
+#[derive(Deserialize)]
+pub struct Ask {
+    question: String,
 }
 
 /// `POST /api/meetings/{id}/search` `{"question": "…"}` → 202 `{}`.
-pub async fn search(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn search(State(s): State<Shared>, Path(id): Path<String>, Body(b): Body<Ask>) -> Accepted {
+    meeting_id(&id)?;
+    let question = b.question.trim();
+    if question.is_empty() {
+        return Err(ApiError::bad("先寫下要問的問題"));
+    }
+    s.room.search(&id, question).await?;
+    accepted()
+}
+
+#[derive(Deserialize)]
+pub struct Decide {
+    action: Decision,
 }
 
 /// `POST /api/meetings/{id}/proposals/{pid}` `{"action": "agree" | "reject" | "undo"}` → 202 `{}`.
-pub async fn proposal(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn proposal(State(s): State<Shared>, Path((id, pid)): Path<(String, String)>, Body(b): Body<Decide>) -> Accepted {
+    meeting_id(&id)?;
+    s.room.proposal(&id, &pid, b.action).await?;
+    accepted()
+}
+
+#[derive(Deserialize)]
+pub struct Handle {
+    action: ParkedAction,
 }
 
 /// `POST /api/meetings/{id}/parked/{term}` `{"action": "draft" | "save" | "drop"}` → 202 `{}`.
-pub async fn parked(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn parked(State(s): State<Shared>, Path((id, term)): Path<(String, String)>, Body(b): Body<Handle>) -> Accepted {
+    meeting_id(&id)?;
+    // `Path` has already taken the percent-encoding off.
+    let term = term.trim();
+    if term.is_empty() {
+        return Err(ApiError::bad("要指出是哪個名詞"));
+    }
+    s.room.parked(&id, term, b.action).await?;
+    accepted()
 }
 
 /// `GET /api/meetings/{id}/minutes.md` → `text/markdown; charset=utf-8`
 /// ([`lc_core::export::markdown`] of the meeting's view), offered as a download.
-pub async fn minutes_md(State(_s): State<Shared>) -> Res<Json<Value>> {
-    Err(ApiError::todo())
+pub async fn minutes_md(State(s): State<Shared>, Path(id): Path<String>) -> Res<impl IntoResponse> {
+    meeting_id(&id)?;
+    let view = s.room.view(&id).await?;
+    let md = lc_core::export::markdown(&view);
+    // `id` is a valid folder name: nothing in it needs quoting.
+    Ok(([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"minutes-{id}.md\""))], md))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{Kit, call};
+    use axum::body::Body as HttpBody;
+    use axum::http::Request;
+    use lc_core::{Meeting, Store, sample};
+    use tower::ServiceExt;
+
+    const M: &str = "m0sample";
+
+    fn calls(kit: &Kit) -> Vec<String> {
+        kit.fakes.room.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn meeting(id: &str, created: &str) -> Meeting {
+        Meeting { id: id.into(), created: created.into(), ..sample::meeting() }
+    }
+
+    #[tokio::test]
+    async fn the_list_is_newest_first() {
+        let kit = Kit::new();
+        // stored in an order that is neither oldest nor newest first
+        kit.fakes.store.create(&meeting("mnewest", "2026-12-06T08:00:00Z")).expect("create");
+        kit.fakes.store.create(&meeting("moldest", "2026-12-04T08:00:00Z")).expect("create");
+        let (status, body) = call(&kit.app(), "GET", "/api/meetings", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let lines = body["meetings"].as_array().expect("meetings");
+        let order: Vec<&str> = lines.iter().map(|l| l["id"].as_str().unwrap_or("")).collect();
+        assert_eq!(order, ["mnewest", "m0sample", "moldest"]);
+        let want = sample::meeting();
+        let first: MeetingLine = serde_json::from_value(lines[1].clone()).expect("a MeetingLine");
+        assert_eq!((first.id.as_str(), &first.topic, first.purpose.as_str(), first.created.as_str(), first.seats), (M, &want.topic, want.purpose.as_str(), want.created.as_str(), want.seats.len()));
+        // nothing but the line's own fields
+        assert_eq!(lines[1].as_object().map(|o| o.len()), Some(5));
+        // no meeting at all is an empty list, not an error
+        let (status, body) = call(&Kit::with(lc_core::fake::Fakes::new(), crate::llm::Models::scripted(&[])).app(), "GET", "/api/meetings", None).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({ "meetings": [] })));
+    }
+
+    #[tokio::test]
+    async fn the_view_is_the_room_s_view() {
+        let kit = Kit::new();
+        let (status, body) = call(&kit.app(), "GET", "/api/meetings/m0sample", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::to_value(sample::view()).expect("json"));
+        assert_eq!(calls(&kit), ["view m0sample"]);
+    }
+
+    #[tokio::test]
+    async fn the_minutes_are_markdown_to_download() {
+        let kit = Kit::new();
+        let res = kit.app().oneshot(Request::get("/api/meetings/m0sample/minutes.md").body(HttpBody::empty()).expect("request")).await.expect("response");
+        assert_eq!(res.status(), StatusCode::OK);
+        let h = res.headers().clone();
+        assert_eq!(h["content-type"], "text/markdown; charset=utf-8");
+        assert_eq!(h["content-disposition"], "attachment; filename=\"minutes-m0sample.md\"");
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.expect("body");
+        // exactly what the exporter makes of the room's view
+        assert_eq!(String::from_utf8_lossy(&body), lc_core::export::markdown(&sample::view()));
+        assert_eq!(calls(&kit), ["view m0sample"]);
+        // an unknown meeting is no download
+        let (status, body) = call(&kit.app(), "GET", "/api/meetings/m9nothing/minutes.md", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body["error"].is_string(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn say_needs_text_and_reaches_the_room() {
+        let kit = Kit::new();
+        let app = kit.app();
+        let (status, body) = call(&app, "POST", "/api/meetings/m0sample/say", Some(json!({ "text": "  這一段的論點夠不夠？ " }))).await;
+        assert_eq!((status, body), (StatusCode::ACCEPTED, json!({})));
+        let (status, _) = call(&app, "POST", "/api/meetings/m0sample/say", Some(json!({ "text": "請你回答", "to": "expert-2" }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(calls(&kit), ["say m0sample 這一段的論點夠不夠？ -", "say m0sample 請你回答 expert-2"]);
+        // empty or blank text, no text, a body that is not JSON, a bad seat: 400 and the room is not asked
+        for (b, why) in [
+            (Some(json!({ "text": "" })), "empty"),
+            (Some(json!({ "text": " \n\t " })), "blank"),
+            (Some(json!({ "to": "expert-1" })), "no text"),
+            (Some(json!({ "text": 3 })), "not a string"),
+            (Some(json!({ "text": "hi", "to": "Expert 1" })), "bad seat"),
+            (Some(json!({ "text": "hi", "to": "" })), "empty seat"),
+            (None, "no body"),
+        ] {
+            let (status, body) = call(&app, "POST", "/api/meetings/m0sample/say", b).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
+            assert!(body["error"].as_str().is_some_and(|e| !e.is_empty()), "{why}: {body}");
+        }
+        assert_eq!(calls(&kit).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn every_action_reaches_the_room_and_answers_202() {
+        let kit = Kit::new();
+        let app = kit.app();
+        let term = "%E8%91%89%E9%9D%A2%E7%A9%8D%E6%8C%87%E6%95%B8"; // 葉面積指數
+        let asks: Vec<(&str, String, Option<Value>)> = vec![
+            ("POST", "/api/meetings/m0sample/hands/expert-2".into(), None),
+            ("POST", "/api/meetings/m0sample/interrupt".into(), None),
+            ("POST", "/api/meetings/m0sample/focus".into(), Some(json!({ "file": "intro.tex", "index": 3 }))),
+            ("POST", "/api/meetings/m0sample/search".into(), Some(json!({ "question": " 樹冠覆蓋率怎麼量？ " }))),
+            ("POST", "/api/meetings/m0sample/proposals/p0sample".into(), Some(json!({ "action": "agree" }))),
+            ("POST", "/api/meetings/m0sample/proposals/p0sample".into(), Some(json!({ "action": "reject" }))),
+            ("POST", "/api/meetings/m0sample/proposals/p0sample".into(), Some(json!({ "action": "undo" }))),
+            ("POST", format!("/api/meetings/m0sample/parked/{term}"), Some(json!({ "action": "draft" }))),
+            ("POST", format!("/api/meetings/m0sample/parked/{term}"), Some(json!({ "action": "save" }))),
+            ("POST", format!("/api/meetings/m0sample/parked/{term}"), Some(json!({ "action": "drop" }))),
+        ];
+        for (method, uri, body) in asks {
+            let (status, answer) = call(&app, method, &uri, body).await;
+            assert_eq!((status, answer), (StatusCode::ACCEPTED, json!({})), "{uri}");
+        }
+        assert_eq!(
+            calls(&kit),
+            [
+                "pick m0sample expert-2",
+                "interrupt m0sample",
+                "focus m0sample intro.tex 3",
+                "search m0sample 樹冠覆蓋率怎麼量？",
+                "proposal m0sample p0sample Agree",
+                "proposal m0sample p0sample Reject",
+                "proposal m0sample p0sample Undo",
+                "parked m0sample 葉面積指數 Draft",
+                "parked m0sample 葉面積指數 Save",
+                "parked m0sample 葉面積指數 Drop",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_ids_bad_actions_and_unknown_meetings_are_refused() {
+        let kit = Kit::new();
+        let app = kit.app();
+        let say = Some(json!({ "text": "hi" }));
+        let focus = Some(json!({ "file": "intro.tex", "index": 0 }));
+        let search = Some(json!({ "question": "why?" }));
+        let agree = Some(json!({ "action": "agree" }));
+        let draft = Some(json!({ "action": "draft" }));
+        // (method, path under a meeting, body)
+        let routes: Vec<(&str, &str, Option<Value>)> = vec![
+            ("GET", "", None),
+            ("GET", "/minutes.md", None),
+            ("POST", "/say", say.clone()),
+            ("POST", "/hands/expert-1", None),
+            ("POST", "/interrupt", None),
+            ("POST", "/focus", focus.clone()),
+            ("POST", "/search", search.clone()),
+            ("POST", "/proposals/p0sample", agree.clone()),
+            ("POST", "/parked/term", draft.clone()),
+        ];
+        for (method, path, body) in &routes {
+            // a meeting id that cannot be a folder name
+            for id in ["M0Sample", "-x", "a%2Fb", "m0sample.", &"m".repeat(41)] {
+                let (status, answer) = call(&app, method, &format!("/api/meetings/{id}{path}"), body.clone()).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {id}{path}");
+                assert!(answer["error"].as_str().is_some_and(|e| !e.is_empty()), "{answer}");
+            }
+            // one that is fine but unknown: the room's NotFound
+            let (status, answer) = call(&app, method, &format!("/api/meetings/m9nothing{path}"), body.clone()).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} m9nothing{path}");
+            assert!(answer["error"].as_str().is_some_and(|e| !e.is_empty()), "{answer}");
+        }
+        // a bad seat id
+        for uri in ["/api/meetings/m0sample/hands/Expert", "/api/meetings/m0sample/hands/-x", "/api/meetings/m0sample/hands/a%2Fb"] {
+            assert_eq!(call(&app, "POST", uri, None).await.0, StatusCode::BAD_REQUEST, "{uri}");
+        }
+        // an action that does not exist, none at all, the wrong kind for the route
+        for (uri, b) in [
+            ("/api/meetings/m0sample/proposals/p0sample", json!({ "action": "maybe" })),
+            ("/api/meetings/m0sample/proposals/p0sample", json!({ "action": "draft" })),
+            ("/api/meetings/m0sample/proposals/p0sample", json!({})),
+            ("/api/meetings/m0sample/parked/term", json!({ "action": "agree" })),
+            ("/api/meetings/m0sample/parked/term", json!({ "action": "" })),
+            // empty or missing input
+            ("/api/meetings/m0sample/search", json!({ "question": "  " })),
+            ("/api/meetings/m0sample/search", json!({})),
+            ("/api/meetings/m0sample/focus", json!({ "file": "", "index": 0 })),
+            ("/api/meetings/m0sample/focus", json!({ "file": "intro.tex" })),
+            ("/api/meetings/m0sample/focus", json!({ "file": "intro.tex", "index": -1 })),
+            ("/api/meetings/m0sample/focus", json!({ "file": "intro.tex", "index": "0" })),
+            // a term that is only a space
+            ("/api/meetings/m0sample/parked/%20", json!({ "action": "drop" })),
+        ] {
+            let (status, answer) = call(&app, "POST", uri, Some(b.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {b}");
+            assert!(answer["error"].as_str().is_some_and(|e| !e.is_empty()), "{uri}: {answer}");
+        }
+        // nothing of that reached the room
+        assert!(calls(&kit).is_empty(), "{:?}", calls(&kit));
+    }
+
+    /// A room that always says no, with an error of its own.
+    struct Refusing(fn() -> lc_core::Error);
+
+    #[async_trait::async_trait]
+    impl lc_core::Room for Refusing {
+        async fn view(&self, _: &str) -> lc_core::Result<MeetingView> {
+            Err((self.0)())
+        }
+        async fn say(&self, _: &str, _: &str, _: Option<&str>) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+        async fn pick(&self, _: &str, _: &str) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+        async fn interrupt(&self, _: &str) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+        async fn focus(&self, _: &str, _: &str, _: usize) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+        async fn search(&self, _: &str, _: &str) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+        async fn proposal(&self, _: &str, _: &str, _: Decision) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+        async fn parked(&self, _: &str, _: &str, _: ParkedAction) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_of_the_room_keeps_its_status_and_its_words() {
+        use lc_core::Error;
+        let cases: [(fn() -> Error, StatusCode, &str); 4] = [
+            (|| Error::Conflict("這一段在別處改過了，請重新讀取".into()), StatusCode::CONFLICT, "這一段在別處改過了，請重新讀取"),
+            (|| Error::Unavailable("模型現在不能用".into()), StatusCode::SERVICE_UNAVAILABLE, "模型現在不能用"),
+            (|| Error::Refused("L-Paper 沒有接受".into()), StatusCode::BAD_GATEWAY, "L-Paper 沒有接受"),
+            (|| Error::Invalid("這一席不在會議裡".into()), StatusCode::BAD_REQUEST, "這一席不在會議裡"),
+        ];
+        for (make, status, words) in cases {
+            let kit = Kit::build(lc_core::fake::Fakes::sample(40, 2_000), crate::llm::Models::scripted(&[]), |mut d| {
+                d.room = std::sync::Arc::new(Refusing(make));
+                d
+            });
+            let app = kit.app();
+            for (method, uri, body) in [
+                ("GET", "/api/meetings/m0sample", None),
+                ("GET", "/api/meetings/m0sample/minutes.md", None),
+                ("POST", "/api/meetings/m0sample/say", Some(json!({ "text": "hi" }))),
+                ("POST", "/api/meetings/m0sample/hands/expert-1", None),
+                ("POST", "/api/meetings/m0sample/interrupt", None),
+                ("POST", "/api/meetings/m0sample/focus", Some(json!({ "file": "intro.tex", "index": 0 }))),
+                ("POST", "/api/meetings/m0sample/search", Some(json!({ "question": "why?" }))),
+                ("POST", "/api/meetings/m0sample/proposals/p0sample", Some(json!({ "action": "agree" }))),
+                ("POST", "/api/meetings/m0sample/parked/term", Some(json!({ "action": "save" }))),
+            ] {
+                let (got, answer) = call(&app, method, uri, body).await;
+                assert_eq!(got, status, "{uri}");
+                assert_eq!(answer["error"].as_str(), Some(words), "{uri}");
+            }
+        }
+    }
 }
