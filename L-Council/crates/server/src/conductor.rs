@@ -1142,15 +1142,17 @@ impl Inner {
     /// only while `look` is still the newest view (a call already running is not cut). With
     /// the 文案 of the section in view in hand the seat reads ahead ([`Inner::read_ahead`]).
     fn stock(self: &Arc<Self>, m: &Arc<Meet>, view: &View, look: u64) {
-        for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned() {
-            let (me, m, file) = (self.clone(), m.clone(), view.file.clone());
+        let seats: Vec<Seat> = m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned().collect();
+        let left = Arc::new(AtomicUsize::new(seats.len()));
+        for seat in seats {
+            let (me, m, file, left) = (self.clone(), m.clone(), view.file.clone(), left.clone());
             self.spawn(async move {
                 for step in 0..2 {
                     if m.looks.load(Ordering::SeqCst) != look {
-                        return;
+                        break;
                     }
                     let target = if step == 0 { Some(file.clone()) } else { m.kept().and_then(|p| next_section(&p, &file)) };
-                    let Some(target) = target else { return };
+                    let Some(target) = target else { break };
                     if let Err(e) = me.write_brief(&m, &seat, &target, How::Stock(Some(look))).await {
                         m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
                     }
@@ -1158,7 +1160,12 @@ impl Inner {
                         me.read_ahead(&m, &seat);
                     }
                 }
-                me.answer_ahead(&m).await;
+                // one round of the search person for one look, when the last seat is done: what
+                // the round's own writes ask waits for the next time, so a look never chains
+                // searches
+                if left.fetch_sub(1, Ordering::SeqCst) == 1 && m.looks.load(Ordering::SeqCst) == look {
+                    me.answer_ahead(&m).await;
+                }
             });
         }
     }
@@ -1175,14 +1182,19 @@ impl Inner {
     /// The 文案 of one section is written again for every seat with a 背後靈, in the background,
     /// where its stamp says the section changed (a rewrite was written or taken back).
     fn write_ahead(self: &Arc<Self>, m: &Arc<Meet>, file: &str) {
-        for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned() {
-            let (me, m, file) = (self.clone(), m.clone(), file.to_string());
+        let seats: Vec<Seat> = m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned().collect();
+        let left = Arc::new(AtomicUsize::new(seats.len()));
+        for seat in seats {
+            let (me, m, file, left) = (self.clone(), m.clone(), file.to_string(), left.clone());
             self.spawn(async move {
                 if let Err(e) = me.write_brief(&m, &seat, &file, How::Stock(None)).await {
                     m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
                 }
                 me.read_ahead(&m, &seat);
-                me.answer_ahead(&m).await;
+                // one round for all of them, as in the stock
+                if left.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    me.answer_ahead(&m).await;
+                }
             });
         }
     }
@@ -3040,6 +3052,33 @@ mod tests {
         let mine: Vec<bool> = statuses(&f).into_iter().filter(|s| s.seat == "expert-2").map(|s| s.asking).collect();
         assert_eq!((mine.first(), mine.last()), (Some(&true), Some(&false)), "{mine:?}");
         assert_eq!(f.store.log(M).unwrap().len(), logged, "and nothing was logged");
+    }
+
+    /// A 背後靈 that asks a question it has not asked before at every write.
+    #[derive(Default)]
+    struct Curious(AtomicUsize);
+
+    #[async_trait]
+    impl Ghost for Curious {
+        async fn brief(&self, input: BriefIn) -> BriefOut {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            BriefOut { status: SeatStatus::new(&input.seat.id), brief: Some(format!("第 {n} 次寫的")), overall: None, queries: vec![format!("第 {n} 個問題？")], why: None, notes: vec![] }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_look_is_one_round_of_the_search_person_however_much_is_asked() {
+        let f = Fakes::sample(10, 3_000);
+        let ghost = Arc::new(Curious::default());
+        let c = with_ghost(&f, ghost.clone());
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        // four seats wrote two sections each and asked eight questions: one round answers them,
+        // each seat is written for once more, and what those four writes ask waits for the next time
+        assert_eq!(lock(&f.search.calls).len(), 8);
+        assert_eq!(ghost.0.load(Ordering::SeqCst), 8 + 4);
+        let open = f.store.queries(M).unwrap().iter().filter(|q| q.state == QueryState::Open).count();
+        assert_eq!(open, 4);
     }
 
     #[tokio::test]
