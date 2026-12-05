@@ -138,8 +138,23 @@ pub fn estimate_tokens(text: &str) -> usize {
     ascii.div_ceil(4) + other
 }
 
+/// Whether the `.` between `before` and `after` belongs to a short form, not to the end of a
+/// sentence: `Fig. 2`, `et al. 2019`, `e.g. shade`, `vs. 大路`. A speech in Chinese about a paper in
+/// English is full of these, and each would count as a sentence of the ten a seat may say.
+fn abbreviation(before: &str, after: &str) -> bool {
+    const SHORT: [&str; 16] = ["fig", "figs", "eq", "eqs", "tab", "sec", "ref", "refs", "al", "vs", "cf", "e.g", "i.e", "no", "approx", "etc"];
+    let word = before.rsplit(|c: char| !(c.is_ascii_alphabetic() || c == '.')).next().unwrap_or("").to_ascii_lowercase();
+    let next = after.trim_start().chars().next();
+    // `etc.` often ends a sentence: it does when a capital letter follows
+    if word == "etc" {
+        return next.is_some_and(|c| !c.is_ascii_uppercase());
+    }
+    SHORT.contains(&word.as_str()) && next.is_some()
+}
+
 /// The sentences of a speech. A sentence ends at `。` `！` `？` `!` `?`, or at `.` followed by
-/// white space or the end (so `3.5` stays whole); closing quotes and brackets stay with it.
+/// white space or the end (so `3.5` stays whole) unless the `.` is a short form's (`Fig. 2`,
+/// `et al.`); closing quotes and brackets stay with it.
 pub fn sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -147,7 +162,7 @@ pub fn sentences(text: &str) -> Vec<&str> {
     while let Some((i, c)) = it.next() {
         let ends = match c {
             '。' | '！' | '？' | '!' | '?' => true,
-            '.' => it.peek().is_none_or(|(_, n)| n.is_whitespace()),
+            '.' => it.peek().is_none_or(|(_, n)| n.is_whitespace()) && !abbreviation(&text[start..i], &text[i + 1..]),
             _ => false,
         };
         if !ends {
@@ -236,5 +251,8 @@ mod tests {
     fn sentences_split_on_both_kinds_of_stops() {
         assert_eq!(sentences("第一句。第二句！Is it 3.5 m? Yes. 他說「好。」然後走了"), vec!["第一句。", "第二句！", "Is it 3.5 m?", "Yes.", "他說「好。」", "然後走了"]);
         assert!(sentences("  ").is_empty());
+        // a short form's dot is not a sentence's end
+        assert_eq!(sentences("如 Fig. 2 所示，Oke et al. 的結果一致。See Eq. 3, e.g. the narrow street vs. 大路。Trees, shrubs, etc. 都算。We end with etc. Then more."), vec!["如 Fig. 2 所示，Oke et al. 的結果一致。", "See Eq. 3, e.g. the narrow street vs. 大路。", "Trees, shrubs, etc. 都算。", "We end with etc.", "Then more."]);
+        assert_eq!(sentences("It ends with et al."), vec!["It ends with et al."]);
     }
 }

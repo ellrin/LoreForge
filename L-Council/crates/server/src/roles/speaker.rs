@@ -17,7 +17,8 @@ use lc_core::prompt::{hand_ask, scene_context, speak_ask};
 use lc_core::{Error, OnPiece, Result, SENTENCES_MAX, Situation, Speaker};
 use std::sync::{Arc, Mutex};
 
-/// A raised hand is one short line: at most this many characters.
+/// A raised hand is one short line: at most this many characters (a Latin letter, digit or sign
+/// is half of one, so a line with the paper's English terms in it keeps about as much on the screen).
 const HAND_CHARS: usize = 30;
 
 /// What the author sees when a seat said nothing at all.
@@ -81,7 +82,27 @@ fn hand_line(answer: &str) -> Option<String> {
     if is_pass(&line) {
         return None;
     }
-    Some(line.chars().take(HAND_CHARS).collect::<String>().trim_end().to_string())
+    Some(cut_line(&line))
+}
+
+/// `line` cut to [`HAND_CHARS`], never inside a Latin word or a number: a word that does not fit
+/// whole is left out (one single word longer than the line is cut where the line ends).
+fn cut_line(line: &str) -> String {
+    let (mut width, mut end, mut word) = (0usize, line.len(), 0usize);
+    let mut prev_word = false;
+    for (i, c) in line.char_indices() {
+        let in_word = c.is_ascii_alphanumeric();
+        if in_word && !prev_word {
+            word = i;
+        }
+        width += if c.is_ascii() { 1 } else { 2 };
+        if width > HAND_CHARS * 2 {
+            end = if in_word && prev_word && word > 0 { word } else { i };
+            break;
+        }
+        prev_word = in_word;
+    }
+    line[..end].trim_end().to_string()
 }
 
 /// One line of an answer without a list marker and without quotes or brackets around all of it.
@@ -373,6 +394,15 @@ mod tests {
     use lore_llm::{Capabilities, LlmError, LlmProvider, LlmRequest, LlmResponse, StreamEvent};
 
     const LINE: &str = "樹冠密度比樹種重要";
+    /// The asks as a seat gets them: the language of the answer is their last line (the sample's
+    /// author speaks Chinese, and so does a meeting where nobody spoke yet).
+    fn hand_ask() -> String {
+        format!("{}{}", lc_core::prompt::hand_ask(), lc_core::prompt::tongue_line(&[]))
+    }
+    fn speak_ask(line: Option<&str>) -> String {
+        format!("{}{}", lc_core::prompt::speak_ask(line), lc_core::prompt::tongue_line(&[]))
+    }
+
     const OVERALL_NOTES: &str = "全篇的資料：窄街的樹蔭降溫最明顯。";
     const METHOD_NOTES: &str = "方法這一節的資料：量測高度要統一。";
 
@@ -524,16 +554,21 @@ mod tests {
         let cut30 = at(long).await;
         assert_eq!(cut30.chars().count(), 30);
         assert!(long.starts_with(&cut30));
+        // the paper's English terms: half a character each, and never cut inside a word
+        let mixed = at("這一段的 sky view factor 和 height-to-width ratio 定義要先講，再談 transpiration 的影響才合理").await;
+        assert_eq!(mixed, "這一段的 sky view factor 和 height-to-width ratio 定義要先講");
+        assert_eq!(at("The canopy cover explains more of the cooling than the species of the tree does.").await, "The canopy cover explains more of the cooling than the");
         let quoted = at(&format!("「{long}」")).await;
         assert_eq!(quoted, cut30, "quotes come off before the cut");
-        // exactly 30 stays whole, 31 loses one; Latin and mixed text count characters too
+        // exactly 30 stays whole, 31 loses one; a Latin letter is half a character, and one word
+        // longer than the line is the only thing cut inside a word
         let thirty: String = long.chars().take(30).collect();
         assert_eq!(at(&thirty).await, thirty);
         assert_eq!(at(&format!("{thirty}字")).await, thirty);
-        assert_eq!(at(&"a".repeat(45)).await, "a".repeat(30));
+        assert_eq!(at(&"a".repeat(60)).await, "a".repeat(60));
+        assert_eq!(at(&"a".repeat(70)).await, "a".repeat(60));
         let mixed = "canopy 樹冠 density 密度 matters more than species";
-        let got = at(mixed).await;
-        assert_eq!((got.chars().count(), mixed.starts_with(&got)), (30, true));
+        assert_eq!(at(mixed).await, mixed);
     }
 
     #[tokio::test]
@@ -690,7 +725,7 @@ mod tests {
         let (a, b) = (hand.user.strip_suffix(&hand_ask()).unwrap(), speak.user.strip_suffix(&speak_ask(Some(LINE))).unwrap());
         assert_eq!(a, b, "the scene is the same, only the ask differs");
         assert_eq!(a, scene_text(&s.scene, &s.meeting), "and what is read is the scene");
-        assert!(hand_ask().lines().count() <= 2 && speak_ask(Some(LINE)).lines().count() <= 3 && speak_ask(Some(LINE)).contains(LINE));
+        assert!(hand_ask().lines().count() <= 3 && speak_ask(Some(LINE)).lines().count() <= 4 && speak_ask(Some(LINE)).contains(LINE));
         // a speech without a line asks without it
         speaker.speak(&situation(None), &|_| {}).await.unwrap();
         assert!(models.sent()[2].1.user.ends_with(&speak_ask(None)));

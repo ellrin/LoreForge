@@ -246,8 +246,43 @@ pub fn scene_tokens(scene: &Scene, meeting: &Meeting) -> usize {
 }
 
 /// A seat's request from its scene: `system`, then the scene and the ask as the one user message.
+/// The ask ends with the language to answer in ([`tongue_line`]): the last line a small model
+/// reads is the one it follows, and the paper on the screen may be in another language than the talk.
 pub fn scene_context(seat: &Seat, meeting: &Meeting, scene: &Scene, ask: String) -> Context {
-    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask }
+    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: format!("{ask}{}", tongue_line(&scene.recent)) }
+}
+
+/// The language a seat answers in: the one the author last spoke. The language of the paper does
+/// not decide it (a paper in English is discussed in Chinese, or the other way round).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tongue {
+    /// Traditional Chinese: the author's last words have Chinese in them, or he has not spoken yet.
+    Chinese,
+    /// The author's last words have no Chinese: the seat answers in the language of those words.
+    AsAuthor,
+}
+
+/// Which language the author last spoke, from the latest of his own words that say enough to tell
+/// (a Chinese character, or at least three letters); none of them → Chinese.
+pub fn tongue(recent: &[Utterance]) -> Tongue {
+    for u in recent.iter().rev().filter(|u| u.seat == crate::AUTHOR && matches!(u.kind, UtteranceKind::Say | UtteranceKind::Ask)) {
+        if u.text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c) || ('\u{3400}'..='\u{4dbf}').contains(&c)) {
+            return Tongue::Chinese;
+        }
+        if u.text.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+            return Tongue::AsAuthor;
+        }
+    }
+    Tongue::Chinese
+}
+
+/// The last line of every ask of a seat: the language of the answer, and that the paper's own
+/// terms stay as the paper writes them.
+pub fn tongue_line(recent: &[Utterance]) -> &'static str {
+    match tongue(recent) {
+        Tongue::Chinese => "用繁體中文回答；論文裡的術語、專有名詞照論文的寫法，不要翻譯。\n",
+        Tongue::AsAuthor => "作者剛才不是用中文說的：用作者剛才說話的語言回答；論文裡的術語、專有名詞照論文的寫法。\n",
+    }
 }
 
 /// What a seat is told once, the same for the whole meeting.
@@ -270,7 +305,7 @@ pub fn system(seat: &Seat, meeting: &Meeting) -> String {
         s.push_str(&format!("你的特點：{}\n", seat.role.traits.trim()));
     }
     s.push_str(&format!("同桌的還有：作者、{}。\n", others.join("、")));
-    s.push_str("規則：用繁體中文。只根據下面的資料、畫面上的段落與大家的發言；資料裡沒有的就直說不知道、請搜尋人員查，不要編。你不能自己上網查。\n");
+    s.push_str("規則：跟著作者說話的語言回答，平常是繁體中文，論文是別的語言也一樣；論文裡的術語、專有名詞照論文的寫法，不要翻譯。只根據下面的資料、畫面上的段落與大家的發言；資料裡沒有的就直說不知道、請搜尋人員查，不要編。你不能自己上網查。\n");
     s
 }
 
@@ -311,6 +346,39 @@ mod tests {
     use super::*;
     use crate::sample;
 
+    fn said(seat: &str, kind: UtteranceKind, text: &str) -> Utterance {
+        Utterance { seq: 1, seat: seat.into(), at: String::new(), kind, text: text.into(), to: None, about: None }
+    }
+
+    #[test]
+    fn a_seat_answers_in_the_language_the_author_last_spoke() {
+        let zh = said(crate::AUTHOR, UtteranceKind::Say, "這一段的 sky view factor 定義清楚嗎");
+        let en = said(crate::AUTHOR, UtteranceKind::Say, "Is the sky view factor defined before it is used?");
+        let seat_en = said("expert-1", UtteranceKind::Say, "The definition comes two paragraphs later.");
+        let short = said(crate::AUTHOR, UtteranceKind::Say, "ok");
+        let looked = said(crate::AUTHOR, UtteranceKind::Focus, "Methods 第 2–4 段");
+        // nobody spoke yet; the paper's language is not asked: Chinese
+        assert_eq!(tongue(&[]), Tongue::Chinese);
+        assert_eq!(tongue(&[looked.clone(), seat_en.clone()]), Tongue::Chinese);
+        // Chinese with the paper's English terms in it is Chinese
+        assert_eq!(tongue(&[en.clone(), zh.clone(), seat_en.clone()]), Tongue::Chinese);
+        // his last words decide, not a seat's and not where he looked; a word too short to tell is passed over
+        assert_eq!(tongue(&[zh.clone(), en.clone(), seat_en.clone(), looked.clone(), short.clone()]), Tongue::AsAuthor);
+        assert_eq!(tongue(&[short]), Tongue::Chinese);
+        // the line is the end of the request of a seat
+        let m = sample::meeting();
+        let seat = m.seats.iter().find(|s| s.role.kind == RoleKind::Expert).expect("an expert").clone();
+        for (recent, want) in [(vec![zh], "用繁體中文回答"), (vec![en], "用作者剛才說話的語言回答")] {
+            let scene = Scene { recent, ..Scene::default() };
+            let cx = scene_context(&seat, &m, &scene, speak_ask(None));
+            let last = cx.user();
+            let last = last.trim_end().lines().last().expect("a last line");
+            assert!(last.contains(want) && last.contains("照論文的寫法"), "{last}");
+            assert!(cx.ask.starts_with(&speak_ask(None)));
+        }
+        assert!(system(&seat, &m).contains("論文是別的語言也一樣"));
+    }
+
     fn paper() -> PaperDoc {
         let sec = |file: &str, title: &str, n: usize| crate::PaperSection { file: file.into(), title: title.into(), paragraphs: (0..n).map(|i| format!("{title}的第 {} 段，講樹冠與氣溫。", i + 1)).collect() };
         PaperDoc { name: "street-trees".into(), title: "行道樹與街道氣溫".into(), sections: vec![sec("intro.tex", "前言", 6), sec("method.tex", "方法", 8)], stamp: String::new() }
@@ -341,7 +409,7 @@ mod tests {
         assert!(scene_tokens(&scene, &m) <= crate::SCENE_TOKENS);
         let seat = m.seat("expert-1").unwrap();
         let c = scene_context(seat, &m, &scene, hand_ask());
-        assert!(c.user().starts_with(&text) && c.user().ends_with(&hand_ask()));
+        assert!(c.user().starts_with(&text) && c.ask.starts_with(&hand_ask()) && c.user().ends_with(tongue_line(&scene.recent)));
     }
 
     #[test]
