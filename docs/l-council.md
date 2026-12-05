@@ -194,13 +194,13 @@ prep/<job>/                     會前閱讀的工作（lore-jobs）
 | 路由 | 用途 |
 |---|---|
 | `GET /api/topics` | 可以選的論文 |
-| `POST /api/suggest` | 依議題與目的建議與會者 |
-| `POST /api/meetings`、`GET /api/meetings`、`GET /api/meetings/{id}` | 開會、清單、目前的全貌 |
+| `POST /api/suggest` | 依議題與目的建議與會者（每位帶專家角色預設的 `cloud`） |
+| `POST /api/meetings`、`GET /api/meetings`、`GET /api/meetings/{id}` | 開會、清單、目前的全貌。開會的內容：`experts[i].cloud`、`clouds: {座位: {model, effort}}`（書記、搜尋人員）；沒給的是角色檔寫的，再沒有就是 Sonnet、high |
 | `POST …/{id}/say {text, to?}` | 作者發言（可指定座位） |
 | `POST …/{id}/hands/{seat}` | 讓舉手的那位講（點任何一席＝指定那位回答） |
 | `POST …/{id}/interrupt` | 作者開口或開始打字：正在講的那位停下 |
 | `GET …/{id}/paper` | 整篇論文：每一節的每一塊（全文、是段落／圖／表／式子、圖說、標籤、圖的位址） |
-| `GET …/{id}/figure?file=` | 一張圖 |
+| `GET …/{id}/figure?file=` | 一張圖（向 L-Paper 原有的 `GET /api/papers/{name}/figure?path=&w=1536` 要；PDF 的圖由 L-Paper 轉成 PNG） |
 | `POST …/{id}/view {file, first, last, current}` | 作者把投影捲到這裡（捲動停下來才送） |
 | `POST …/{id}/search {question}` | 直接問搜尋人員 |
 | `POST …/{id}/proposals/{pid} {action}` | 同意或不要一處改寫 |
@@ -351,12 +351,14 @@ UI 主任＝主線（Fable）。這是作者要的角色，工作是：
 | G2 背後靈 | `Ghost::brief`：讀全部，寫一節的新版文案（與全篇的）、查詢請求；圖交給模型看 | `roles/ghost.rs` | 請求裡有整篇論文與全部材料；文案不超過上限；逾時→慢、失敗→斷並說原因；用的是這一席選的模型 |
 | H2 書記 | `Scribe::tidy`；書記用它那一席的模型 | `roles/scribe.rs` | 整理後不超過一半、最新幾條不動、來源編號都還在 |
 | F2 會前閱讀 | PDF 全文（`lore-catalog` 的讀法）→ 依全文寫筆記 → 放進每席的材料 → 每席每節先寫好文案 | `prep/` | 全文進了請求；讀不到全文的改用摘要並列出；每席每節都有文案；可接續 |
-| J3 圖 | L-Paper 給圖檔的路由（PDF 的圖轉成頁面與模型都能看的圖）、`Paper::figure` | `paper/`、L-Paper 伺服器裡新的一小段與它的測試 | 圖讀得到；不在 `figures/` 裡的讀不到；L-Paper 原有行為不變 |
+| J3 圖 | `Paper::figure`：L-Paper 本來就有給圖的路由（PDF 會轉成圖），直接用，沒有另做 | `paper/`、L-Paper 的合約測試 | 圖讀得到；論文資料夾外的不送出；L-Paper 原有行為不變 |
 | B6 主持與會務 | 看到哪裡→備好這一節與下一節的文案；發言前組 `Scene`；發言後背後靈寫新版；記錄太長叫書記整理；論文被改後文案重寫 | `conductor.rs`、`desk.rs` | 捲動不進紀錄、開口才記一行；只更新該更新的那一席；寫入用同一把鎖；第一批的行為測試照過 |
 | K2 設定會議 | 角色檔與開會的請求帶雲端模型與用力程度 | `routes/setup.rs`、`lc-core/src/roles.rs`、`private-example/LoreCouncil/roles/` | 沒寫的是 Sonnet high；不合法的被拒絕；存進會議的那一席 |
 | 量測 | Qwen3.5 4B 對關掉思考的 Gemma 4 E4B；四席各約 7,600 的重讀時間；共用層的啟動參數下別席講話後還留不留得住 | （不改程式） | — |
 
 主線同時做：投影改成可捲動的論文（含圖表、當前段落）、設定會議的模型選單、頁面的狀態；各包收回後刪掉舊的接口、接線、離線走一遍。
+
+收件中另外做的（主線）：討論的語言跟著作者、不跟論文（§0d 第 6 列）；會議已開時會前閱讀晚寫完的文案不蓋掉會議裡的新版；離線走查伺服器的主題腳本；本機模型「先讀不回答」的接口（`Speaker::read`、`Models::read`），照 §8 的量測接進主持：作者捲到新的一節停下來、或這一節的文案有新版時各席先讀，有人要舉手或發言時先讀讓路。
 
 ### 作者看過提案後
 
