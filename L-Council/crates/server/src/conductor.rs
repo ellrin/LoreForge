@@ -28,7 +28,7 @@ use lc_core::{
 };
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::task::{AbortHandle, JoinHandle};
 
@@ -210,9 +210,30 @@ struct Meet {
     /// The 文案 (seat, section) a 背後靈 failed to write, with the stamp it was asked for and when.
     failed: Mutex<HashMap<(SeatId, String), (String, std::time::Instant)>>,
     waits: Waits,
+    /// The rounds of hands and the speeches of a model in progress: while there is one, no seat
+    /// reads ahead.
+    talking: Arc<AtomicUsize>,
+    /// The reading ahead in progress, by seat; a seat that is asked cuts all of it.
+    ahead: Mutex<HashMap<SeatId, AbortHandle>>,
     /// One reading of the scribe at a time (and its tidying).
     scribe: tokio::sync::Mutex<()>,
     warnings: Mutex<Vec<String>>,
+}
+
+/// Held by a round of hands or a model's speech for as long as it runs, also when it is cut.
+struct Talking(Arc<AtomicUsize>);
+
+impl Talking {
+    fn begin(m: &Meet) -> Talking {
+        m.talking.fetch_add(1, Ordering::SeqCst);
+        Talking(m.talking.clone())
+    }
+}
+
+impl Drop for Talking {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What a caller needs of the kept paper.
@@ -407,6 +428,8 @@ impl Inner {
             ghosts: Mutex::new(HashMap::new()),
             failed: Mutex::new(HashMap::new()),
             waits: self.waits,
+            talking: Arc::new(AtomicUsize::new(0)),
+            ahead: Mutex::new(HashMap::new()),
             scribe: tokio::sync::Mutex::new(()),
             warnings: Mutex::new(Vec::new()),
         });
@@ -591,9 +614,45 @@ impl Inner {
             n
         };
         if paper.is_some() {
+            // each seat's 文案 of this section is made sure of, then the seat reads ahead
             self.stock(&m, &v, n);
         }
         Ok(())
+    }
+
+    // ── reading ahead ──────────────────────────────────
+
+    /// The seat reads its scene now, before anybody asks it anything: a new section is a whole
+    /// read for a local model (seconds, more when all seats read at once), and the author should
+    /// not wait for it after he has spoken. Only with the seat's 文案 of the section in view (a
+    /// scene read without it is read again when it comes), and never while a seat is asked or
+    /// speaks: that one goes first ([`Inner::stop_reading`]).
+    fn read_ahead(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat) {
+        if m.talking.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        let store = &self.cx.store;
+        let Some(view) = store.view(&m.id).ok().flatten() else { return };
+        if !store.briefs(&m.id, &seat.id).is_ok_and(|b| b.iter().any(|b| b.key == view.file)) {
+            return;
+        }
+        let Ok(log) = store.log(&m.id) else { return };
+        let Ok(sit) = self.situation(m, seat, &log, None) else { return };
+        let me = self.clone();
+        // what goes wrong here is said when the seat is really asked
+        let task = self.spawn(async move {
+            let _ = me.cx.speaker.read(&sit).await;
+        });
+        if let Some(old) = lock(&m.ahead).insert(seat.id.clone(), task) {
+            old.abort();
+        }
+    }
+
+    /// A seat is asked for its hand or speaks: whatever is still reading ahead stops.
+    fn stop_reading(&self, m: &Meet) {
+        for (_, task) in lock(&m.ahead).drain() {
+            task.abort();
+        }
     }
 
     async fn search(self: &Arc<Self>, id: &str, question: &str) -> Result<()> {
@@ -755,8 +814,11 @@ impl Inner {
             }
             Err(e) => m.warn(format!("發言紀錄讀不到，這一輪舉手都當作略過：{e}")),
         }
+        self.stop_reading(m);
+        let talking = Talking::begin(m);
         let (me, m) = (self.clone(), m.clone());
         g.round_task = Some(self.spawn(async move {
+            let _talking = talking;
             if m.round.load(Ordering::SeqCst) != round {
                 return;
             }
@@ -826,9 +888,12 @@ impl Inner {
                 return self.fail(m, &seat.id, &e, queue);
             }
         };
+        self.stop_reading(m);
+        let talking = Talking::begin(m);
         let live = Arc::new(AtomicBool::new(true));
         let (me, m2, live2, seat2) = (self.clone(), m.clone(), live.clone(), seat.clone());
         let abort = self.spawn(async move {
+            let _talking = talking;
             let on = |piece: &str| {
                 if live2.load(Ordering::SeqCst) {
                     me.emit(&m2.id, Event::Delta { seat: seat2.id.clone(), text: piece.to_string() });
@@ -933,6 +998,10 @@ impl Inner {
             me.update_seat(&m, &seat).await;
             let round = desk::run_queries(&me.cx, &m.id).await;
             me.after_queries(&m, round).await;
+            // the 文案 changed: the seats read again, unless one of them is being asked
+            for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)) {
+                me.read_ahead(&m, seat);
+            }
         });
     }
 
@@ -989,7 +1058,8 @@ impl Inner {
 
     /// The stock: for every seat with a 背後靈, at the same time, the 文案 of the section in
     /// view and then of the next one, each only when it is missing or the section changed, and
-    /// only while `look` is still the newest view (a call already running is not cut).
+    /// only while `look` is still the newest view (a call already running is not cut). With
+    /// the 文案 of the section in view in hand the seat reads ahead ([`Inner::read_ahead`]).
     fn stock(self: &Arc<Self>, m: &Arc<Meet>, view: &View, look: u64) {
         for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned() {
             let (me, m, file) = (self.clone(), m.clone(), view.file.clone());
@@ -1002,6 +1072,9 @@ impl Inner {
                     let Some(target) = target else { return };
                     if let Err(e) = me.write_brief(&m, &seat, &target, How::Stock(Some(look))).await {
                         m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
+                    }
+                    if step == 0 && m.looks.load(Ordering::SeqCst) == look {
+                        me.read_ahead(&m, &seat);
                     }
                 }
             });
@@ -1017,6 +1090,7 @@ impl Inner {
                 if let Err(e) = me.write_brief(&m, &seat, &file, How::Stock(None)).await {
                     m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
                 }
+                me.read_ahead(&m, &seat);
             });
         }
     }
@@ -2925,4 +2999,106 @@ mod tests {
         fn takes(_: &dyn Store) {}
         takes(&MemStore::new());
     }
+    // ── reading ahead ──────────────────────────────────
+
+    fn reads(f: &Fakes) -> Vec<String> {
+        lock(&f.speaker.calls).iter().filter(|c| c.0 == "read").map(|c| c.1.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn where_the_author_stops_every_seat_reads_ahead_once_its_notes_are_there() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let mut seats = reads(&f);
+        seats.sort();
+        assert_eq!(seats, ["expert-1", "expert-2", "expert-3", "user"], "once each, for the section in view only");
+        // nothing was asked of anybody, and nothing was said
+        assert!(lock(&f.speaker.calls).iter().all(|c| c.0 == "read"));
+        assert!(fed(&f).is_empty());
+        // he scrolls on inside the section: the notes cost no call, the seats read what is in view now
+        let asked_before = asked(&f).len();
+        c.look(M, View { file: "method.tex".into(), first: 3, last: 5, current: 4 }).await.unwrap();
+        c.settled().await;
+        assert_eq!((asked(&f).len(), reads(&f).len()), (asked_before, 8));
+    }
+
+    /// A speaker whose reading ahead takes for ever; `done` counts the readings that ended.
+    struct SlowReader(Arc<dyn Speaker>, Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Speaker for SlowReader {
+        async fn hand(&self, s: &Situation) -> Result<Option<String>> {
+            self.0.hand(s).await
+        }
+        async fn read(&self, _: &Situation) -> Result<bool> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            self.2.fetch_add(1, Ordering::SeqCst);
+            Ok(true)
+        }
+        async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
+            self.0.speak(s, on).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_is_asked_does_not_wait_for_the_reading_ahead() {
+        let f = Fakes::sample(10, 3_000);
+        let (began, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let c = with_speaker(&f, Arc::new(SlowReader(f.speaker.clone(), began.clone(), done.clone())));
+        c.look(M, method_view()).await.unwrap();
+        // the notes are written and the four seats begin to read; none of them will end by itself
+        for _ in 0..200 {
+            if began.load(Ordering::SeqCst) == 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(began.load(Ordering::SeqCst), 4);
+        let reading: Vec<AbortHandle> = lock(&meet(&c).ahead).values().cloned().collect();
+        assert_eq!(reading.len(), 4);
+        // the author speaks: those readings are cut and the hands are asked at once
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into(), "expert-3".into()] }]);
+        c.say(M, "方法這一段的量測高度要不要寫明？", None).await.unwrap();
+        for _ in 0..400 {
+            if reading.iter().all(|t| t.is_finished()) && lock(&f.speaker.calls).iter().any(|c| c.0 == "hand") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(reading.iter().all(|t| t.is_finished()), "the readings in progress were cut");
+        assert!(lock(&f.speaker.calls).iter().any(|c| c.0 == "hand"), "the hands did not wait");
+        assert_eq!(done.load(Ordering::SeqCst), 0, "no reading ahead went on to its end");
+    }
+
+    #[tokio::test]
+    async fn nobody_reads_ahead_while_a_seat_is_asked_or_speaks() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        let m = meet(&c);
+        let talking = Talking::begin(&m);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert!(reads(&f).is_empty(), "the one that is asked goes first");
+        assert!(brief_of(&f, "expert-1", "method.tex").is_some(), "the notes are written all the same");
+        drop(talking);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(reads(&f).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_seat_without_its_notes_of_the_section_does_not_read_ahead() {
+        let f = Fakes::sample(10, 3_000);
+        f.ghost.link("expert-2", Link::Off);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let mut seats = reads(&f);
+        seats.sort();
+        assert_eq!(seats, ["expert-1", "expert-3", "user"], "a scene read without the notes would be read again when they come");
+    }
+
 }
