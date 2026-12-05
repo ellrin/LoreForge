@@ -1,0 +1,24 @@
+{
+  "name": "walk",
+  "meeting": {
+    "scene": "revise",
+    "topic": "first",
+    "purpose": "看這一篇的方法有沒有講清楚",
+    "files": [],
+    "experts": [
+      { "name": "微氣候", "field": "都市微氣候" },
+      { "name": "樹木", "field": "都市林業" }
+    ],
+    "clouds": {}
+  },
+  "prep": { "wait": true, "timeout_s": 120 },
+  "steps": [
+    { "say": "我先講一下，這一篇只量了三條街，你們覺得推論夠不夠？" },
+    { "pick": "hands" },
+    { "say": "那夜間的資料怎麼辦？", "to": "expert-1" },
+    { "search": "樹冠覆蓋率一般是怎麼量的？" },
+    { "say": "照剛剛查到的，我們這篇要怎麼寫比較穩？" },
+    { "pause_s": 2 }
+  ],
+  "limits": { "turn_timeout_s": 60, "settle_quiet_s": 3, "settle_max_s": 30 }
+}
