@@ -1,0 +1,164 @@
+// L-Council: the calls to the server and the pushed event stream. No DOM, no state of its own
+// beyond the position in the stream. A plain <script> (adds to `window.LC`) and loadable in node
+// (`require("./api.js")`, for the tests). Routes: docs/l-council.md §5.3, lc-server `lib.rs`.
+//
+//   const api = LC.api(fetch, base)       base: "" (same origin) or "http://127.0.0.1:1234"
+//   api.topics()                          GET  /api/topics
+//   api.suggest(topic, purpose)           POST /api/suggest
+//   api.roles()                           GET  /api/roles
+//   api.createMeeting(topic, purpose, experts)   POST /api/meetings
+//   api.meetings()                        GET  /api/meetings
+//   api.view(id)                          GET  /api/meetings/{id}
+//   api.say(id, text, to?)                POST …/say
+//   api.pick(id, seat)                    POST …/hands/{seat}
+//   api.interrupt(id)                     POST …/interrupt
+//   api.focus(id, file, index)            POST …/focus
+//   api.search(id, question)              POST …/search
+//   api.decideProposal(id, pid, action)   POST …/proposals/{pid}   agree | reject | undo
+//   api.parked(id, term, action)          POST …/parked/{term}     draft | save | drop
+//   api.aloud() / api.setAloud(on)        GET / PUT /api/aloud
+//   api.job(id, { wait, after }?)         GET  /api/jobs/{id}
+// Each call returns the parsed JSON (null for a 204). A request that is not ok throws an `Error`
+// whose `message` is the server's `error` text and whose `status` is the HTTP status (0 when the
+// server could not be reached at all).
+//
+//   const stop = LC.events(makeSource, base, id, after, onEnvelope, onState, opts?)
+//     makeSource(url) → an EventSource (or a fake one in tests); `after` = the `last_event` of the
+//     view. Every envelope goes to onEnvelope(envelope) in the order it came; the page's `apply`
+//     drops repeats. After a broken connection the stream is opened again from the last `seq`
+//     delivered (`?after=`). onState(state, detail): "connecting" | "open" | "reconnecting" |
+//     "bad" (a frame that could not be read; detail says so) | "closed". `stop()` closes it.
+//     opts: { delay: 500, maxDelay: 8000, setTimeout, clearTimeout } (a retry waits `delay`,
+//     twice as long after each failure in a row, up to `maxDelay`).
+"use strict";
+(function (root) {
+  const clean = (base) => String(base || "").replace(/\/+$/, "");
+  const e = encodeURIComponent;
+
+  function api(fetchFn, base) {
+    const origin = clean(base);
+
+    async function call(method, path, body) {
+      const init = { method };
+      if (body !== undefined) { init.headers = { "content-type": "application/json" }; init.body = JSON.stringify(body); }
+      let res;
+      try {
+        res = await fetchFn(origin + path, init);
+      } catch (cause) {
+        const err = new Error("連不上 L-Council，請確認它還開著");
+        err.status = 0;
+        err.cause = cause;
+        throw err;
+      }
+      if (!res.ok) {
+        let message = "";
+        try { message = (await res.json()).error; } catch { /* not JSON */ }
+        const err = new Error(typeof message === "string" && message ? message : res.statusText || `伺服器回了 ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      return res.status === 204 ? null : res.json();
+    }
+    const get = (path) => call("GET", path);
+    const post = (path, body = {}) => call("POST", path, body);
+    const meeting = (id) => `/api/meetings/${e(id)}`;
+
+    return {
+      // setting up
+      topics: () => get("/api/topics"),
+      suggest: (topic, purpose) => post("/api/suggest", { topic, purpose }),
+      roles: () => get("/api/roles"),
+      createMeeting: (topic, purpose, experts) => post("/api/meetings", { topic, purpose, experts }),
+      // the meeting
+      meetings: () => get("/api/meetings"),
+      view: (id) => get(meeting(id)),
+      say: (id, text, to) => post(`${meeting(id)}/say`, to ? { text, to } : { text }),
+      pick: (id, seat) => post(`${meeting(id)}/hands/${e(seat)}`),
+      interrupt: (id) => post(`${meeting(id)}/interrupt`),
+      focus: (id, file, index) => post(`${meeting(id)}/focus`, { file, index }),
+      search: (id, question) => post(`${meeting(id)}/search`, { question }),
+      decideProposal: (id, pid, action) => post(`${meeting(id)}/proposals/${e(pid)}`, { action }),
+      parked: (id, term, action) => post(`${meeting(id)}/parked/${e(term)}`, { action }),
+      // the 「出聲」 switch
+      aloud: () => get("/api/aloud"),
+      setAloud: (on) => call("PUT", "/api/aloud", { on: !!on }),
+      // 會前閱讀's progress; a long poll when `wait` (seconds) is given
+      job(id, { wait, after } = {}) {
+        const q = [];
+        if (wait != null) q.push(`wait=${e(wait)}`);
+        if (after != null) q.push(`after=${e(after)}`);
+        return get(`/api/jobs/${e(id)}${q.length ? "?" + q.join("&") : ""}`);
+      },
+    };
+  }
+
+  // The names of the events the server sends (`event:` = the type of the envelope).
+  const TYPES = ["turn", "delta", "said", "hand", "status", "screen", "parked", "proposal", "minute", "error"];
+
+  function events(makeSource, base, id, after, onEnvelope, onState, opts = {}) {
+    const url = (from) => `${clean(base)}/api/meetings/${e(id)}/events?after=${from}`;
+    const wait = opts.setTimeout || ((f, ms) => setTimeout(f, ms));
+    const unwait = opts.clearTimeout || ((t) => clearTimeout(t));
+    const first = opts.delay ?? 500;
+    const longest = opts.maxDelay ?? 8000;
+    const note = (state, detail) => { if (onState) onState(state, detail); };
+
+    let last = Number.isFinite(after) ? after : 0;   // the highest seq handed over
+    let src = null, timer = null, closed = false, failures = 0;
+
+    function open() {
+      const mine = makeSource(url(last));
+      src = mine;
+      const live = () => !closed && src === mine;
+      const take = (ev) => {
+        if (!live()) return;
+        let env = null;
+        try { env = JSON.parse(ev.data); } catch { /* reported below */ }
+        if (!env || typeof env !== "object" || !Number.isFinite(env.seq)) return note("bad", "收到讀不懂的事件");
+        failures = 0;
+        if (env.seq > last) last = env.seq;
+        onEnvelope(env);
+      };
+      mine.addEventListener("open", () => { if (live()) { failures = 0; note("open"); } });
+      for (const type of TYPES) {
+        // `error` is both an event of the server (with data) and the connection's own failure
+        mine.addEventListener(type, type === "error" ? (ev) => (ev && typeof ev.data === "string" ? take(ev) : broke(mine)) : take);
+      }
+      mine.addEventListener("message", take);
+    }
+
+    /** The connection broke: close it and open it again from the last seq delivered. */
+    function broke(which) {
+      if (closed || src !== which) return;
+      src = null;
+      try { which.close(); } catch { /* already closed */ }
+      note("reconnecting");
+      retry();
+    }
+
+    function retry() {
+      const ms = Math.min(longest, first * 2 ** failures);
+      failures++;
+      timer = wait(() => {
+        timer = null;
+        if (closed) return;
+        try { open(); } catch (err) { note("reconnecting", String(err && err.message ? err.message : err)); retry(); }
+      }, ms);
+    }
+
+    note("connecting");
+    open();
+    return function stop() {
+      if (closed) return;
+      closed = true;
+      if (timer !== null) { unwait(timer); timer = null; }
+      const s = src; src = null;
+      if (s) { try { s.close(); } catch { /* already closed */ } }
+      note("closed");
+    };
+  }
+
+  const exported = { api, events };
+  if (typeof module !== "undefined" && module.exports) module.exports = exported;
+  else root.LC = Object.assign(root.LC || {}, exported);
+})(typeof window !== "undefined" ? window : globalThis);
