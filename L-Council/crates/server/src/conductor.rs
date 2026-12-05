@@ -261,6 +261,14 @@ impl Inner {
             scribe: tokio::sync::Mutex::new(()),
             warnings: Mutex::new(Vec::new()),
         });
+        // A request that was being answered when the app closed would wait forever: a seat's
+        // request is open again, the author's own question has to be asked again.
+        for mut q in self.cx.store.queries(id).unwrap_or_default().into_iter().filter(|q| q.state == QueryState::Running) {
+            q.state = if q.seat == AUTHOR { QueryState::Failed } else { QueryState::Open };
+            if let Err(e) = self.cx.store.put_query(id, &q) {
+                m.warn(format!("上次沒查完的「{}」沒辦法重新排進去：{e}", q.question));
+            }
+        }
         g.insert(id.to_string(), m.clone());
         Ok(m)
     }
@@ -668,17 +676,29 @@ impl Inner {
     /// What follows the search person's round: the seats whose knowledge grew learn once more
     /// (no new search round: their new questions wait for the next time), then `seat` is folded
     /// if it is full and idle.
-    async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, grown: Result<Vec<SeatId>>) {
-        match grown {
-            Ok(ids) => {
+    async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, round: Result<desk::Queried>) {
+        match round {
+            Ok(desk::Queried { grown, failed }) => {
                 let mut seats: Vec<Seat> = Vec::new();
-                for id in ids {
+                for id in grown {
                     match m.meeting.seat(&id) {
                         Some(s) if has_ghost(s) && !seats.iter().any(|x| x.id == s.id) => seats.push(s.clone()),
                         _ => {}
                     }
                 }
                 join_all(seats.iter().map(|s| self.update_seat(m, s))).await;
+                // a request that was not answered is said, and its seat no longer shows as asking
+                // (a seat that also got an answer was just updated: its status is already new)
+                let mut told: Vec<&SeatId> = Vec::new();
+                for (id, question, why) in &failed {
+                    m.warn(format!("{} 要的資料沒有查到：「{question}」（{why}）", m.meeting.name_of(id)));
+                    if m.meeting.seat(id).is_some() && !seats.iter().any(|s| &s.id == id) && !told.contains(&id) {
+                        told.push(id);
+                        let now = self.default_status(&m.id, id);
+                        let before = self.spy.status(&m.id, id).unwrap_or_else(|| now.clone());
+                        self.emit(&m.id, Event::Status { status: SeatStatus { asking: now.asking, ..before } });
+                    }
+                }
             }
             Err(e) => m.warn(format!("查詢請求沒有處理完：{e}")),
         }
@@ -1416,7 +1436,7 @@ mod tests {
         let m = meet(&c);
         let seat = m.meeting.seat("expert-1").cloned().unwrap();
         let grown = vec!["expert-2".to_string(), "expert-2".to_string(), "user".into(), "echo".into(), AUTHOR.into(), "nobody".into()];
-        c.inner.after_queries(&m, &seat, Ok(grown)).await;
+        c.inner.after_queries(&m, &seat, Ok(desk::Queried { grown, failed: Vec::new() })).await;
         let mut calls = lock(&f.ghost.calls).clone();
         calls.sort();
         assert_eq!(calls, ["expert-2", "user"], "each once, only seats with a buffer");
@@ -1426,6 +1446,43 @@ mod tests {
 
         c.inner.after_queries(&m, &seat, Err(Error::Unavailable("現在不能上網查".into()))).await;
         assert!(c.view(M).await.unwrap().warnings.iter().any(|w| w.contains("現在不能上網查")));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_was_not_answered_is_said_and_the_seat_stops_asking() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        let m = meet(&c);
+        let seat = m.meeting.seat("expert-1").cloned().unwrap();
+        // the seat was shown as asking; its only request has failed by now
+        let asking = SeatStatus { asking: true, ..status("expert-3", Link::Slow, Some("2026-12-05T10:00:00Z"), true) };
+        c.inner.cx.emit.emit(M, Event::Status { status: asking });
+        for q in f.store.queries(M).unwrap().into_iter().filter(|q| q.seat == "expert-3") {
+            f.store.put_query(M, &Query { state: QueryState::Failed, ..q }).unwrap();
+        }
+        let n = statuses(&f).len();
+        let failed = vec![("expert-3".to_string(), "樹冠覆蓋率怎麼量？".to_string(), "現在不能上網查".to_string()), ("expert-3".to_string(), "第二個問題".to_string(), "現在不能上網查".to_string())];
+        c.inner.after_queries(&m, &seat, Ok(desk::Queried { grown: Vec::new(), failed })).await;
+
+        let w = c.view(M).await.unwrap().warnings;
+        assert!(w.iter().any(|x| x.contains("樹冠覆蓋率怎麼量？") && x.contains("現在不能上網查")) && w.iter().any(|x| x.contains("第二個問題")), "{w:?}");
+        let sent = statuses(&f);
+        assert_eq!(sent.len(), n + 1, "one status for the seat, not one per request");
+        let last = sent.last().unwrap();
+        assert_eq!((last.seat.as_str(), last.asking, last.link, last.updated.as_deref()), ("expert-3", false, Link::Slow, Some("2026-12-05T10:00:00Z")), "only the asking mark changes");
+        assert!(lock(&f.ghost.calls).is_empty(), "no update for a seat that learned nothing");
+    }
+
+    #[tokio::test]
+    async fn a_request_left_running_by_a_quit_is_open_again() {
+        let f = Fakes::sample(10, 3_000);
+        let q = |id: &str, seat: &str| Query { id: id.into(), seat: seat.into(), question: format!("{id} 的問題"), state: QueryState::Running, answer: String::new(), sources: Vec::new(), at: text::now() };
+        f.store.put_query(M, &q("q-seat", "expert-1")).unwrap();
+        f.store.put_query(M, &q("q-author", AUTHOR)).unwrap();
+        let c = conductor(&f);
+        meet(&c);
+        let state = |id: &str| f.store.queries(M).unwrap().into_iter().find(|x| x.id == id).unwrap().state;
+        assert_eq!((state("q-seat"), state("q-author")), (QueryState::Open, QueryState::Failed));
     }
 
     fn due_two(_parts: &[BufferPart], _tokens: usize, _limit: usize) -> Option<usize> {

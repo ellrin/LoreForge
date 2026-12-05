@@ -271,13 +271,24 @@ fn search_text(question: &str, a: &SearchAnswer) -> String {
     text
 }
 
+/// What a round of the seats' query requests came to.
+#[derive(Debug, Default, PartialEq)]
+pub struct Queried {
+    /// The seats whose knowledge grew, in table order.
+    pub grown: Vec<SeatId>,
+    /// The requests that were not answered: the seat, its question, why.
+    pub failed: Vec<(SeatId, String, String)>,
+}
+
 /// Every open query request of a seat is answered by the search person; an answer becomes a
-/// `Search` part of the buffer of the seat that asked. Returns the seats whose knowledge grew (the
-/// conductor then updates them and sends their status; nothing is sent from here).
-pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Vec<SeatId>> {
+/// `Search` part of the buffer of the seat that asked. Returns the seats whose knowledge grew and
+/// the requests that failed (the conductor then updates the seats, sends their status and tells
+/// the author; nothing is sent from here).
+pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
     let m = cx.store.meeting(meeting)?;
     let about = about(&m);
     let mut got: Vec<SeatId> = Vec::new();
+    let mut failed = Vec::new();
     while let Some(mut q) = claim(cx, meeting)? {
         // a request of a seat that is not at this table has nowhere to be answered to
         let answer = if m.seat(&q.seat).is_some() { find(cx, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
@@ -291,12 +302,15 @@ pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Vec<SeatId>> {
                 q.answer = a.text;
                 q.sources = a.sources;
             }
-            Err(_) => q.state = QueryState::Failed,
+            Err(e) => {
+                q.state = QueryState::Failed;
+                failed.push((q.seat.clone(), q.question.clone(), e.to_string()));
+            }
         }
         cx.store.put_query(meeting, &q)?;
     }
     got.sort_by_key(|id| m.seats.iter().position(|s| &s.id == id));
-    Ok(got)
+    Ok(Queried { grown: got, failed })
 }
 
 // ── rewriting the paper ────────────────────────────────
@@ -706,7 +720,10 @@ mod tests {
         assert_eq!(f.emit.kinds(M), ["said", "error"]);
         assert!(cx.store.log(M).unwrap().iter().all(|u| u.kind != UtteranceKind::Answer));
         open_query(&cx, "q1", "expert-1", "另一個問題");
-        assert!(run_queries(&cx, M).await.unwrap().is_empty());
+        let round = run_queries(&cx, M).await.unwrap();
+        assert!(round.grown.is_empty());
+        // the request that got no page is handed back with its reason, to be told to the author
+        assert_eq!(round.failed.iter().map(|(seat, q, why)| (seat.as_str(), q.as_str(), why.contains("沒有讀到任何頁面"))).collect::<Vec<_>>(), [("expert-1", "另一個問題", true)]);
         assert!(cx.store.buffer(M, "expert-1").unwrap().iter().all(|p| p.source != BufferSource::Search));
     }
 
@@ -725,7 +742,7 @@ mod tests {
         let buffers_before: Vec<usize> = ["expert-1", "expert-2", "expert-3"].iter().map(|s| cx.store.buffer(M, s).unwrap().len()).collect();
 
         // in the order of the table, each seat once
-        assert_eq!(run_queries(&cx, M).await.unwrap(), ["expert-1", "expert-2"]);
+        assert_eq!(run_queries(&cx, M).await.unwrap().grown, ["expert-1", "expert-2"]);
         assert_eq!(*f.search.calls.lock().unwrap(), ["蒸散量怎麼量？", "葉面積指數是什麼？", "土壤水分的影響？"]);
         assert!(f.emit.kinds(M).is_empty(), "the desk sends nothing here");
 
@@ -754,7 +771,7 @@ mod tests {
         let q2 = &cx.store.queries(M).unwrap()[1];
         assert_eq!((q2.answer.as_str(), q2.sources.len()), ("查到的：葉面積指數是什麼？", 1));
         // nothing is open any more: no second search
-        assert!(run_queries(&cx, M).await.unwrap().is_empty());
+        assert_eq!(run_queries(&cx, M).await.unwrap(), Queried::default());
         assert_eq!(f.search.calls.lock().unwrap().len(), 3);
     }
 
@@ -777,7 +794,7 @@ mod tests {
         open_query(&cx, "q3", "expert-1", "壞的問題二");
         let n = cx.store.buffer(M, "expert-1").unwrap().len();
 
-        assert_eq!(run_queries(&cx, M).await.unwrap(), ["expert-2"]);
+        assert_eq!(run_queries(&cx, M).await.unwrap().grown, ["expert-2"]);
         let states: Vec<QueryState> = cx.store.queries(M).unwrap().into_iter().map(|q| q.state).collect();
         assert_eq!(states, [QueryState::Failed, QueryState::Done, QueryState::Failed]);
         assert_eq!(cx.store.buffer(M, "expert-1").unwrap().len(), n, "a failed query gives its seat nothing");
@@ -789,7 +806,8 @@ mod tests {
     async fn a_request_of_a_seat_that_is_not_at_the_table_fails() {
         let (f, cx) = sample_desk();
         open_query(&cx, "q1", "expert-9", "沒人問的問題");
-        assert!(run_queries(&cx, M).await.unwrap().is_empty());
+        let round = run_queries(&cx, M).await.unwrap();
+        assert!(round.grown.is_empty() && round.failed.len() == 1 && round.failed[0].0 == "expert-9", "{round:?}");
         assert_eq!(cx.store.queries(M).unwrap()[0].state, QueryState::Failed);
         assert!(f.search.calls.lock().unwrap().is_empty());
     }
