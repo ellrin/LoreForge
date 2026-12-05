@@ -20,6 +20,11 @@ use wire::{MAX_PICTURE, Wire, enc, picture_of, refused, unreadable};
 /// L-Paper's address while it runs (`http://127.0.0.1:<port>`), or `None`.
 pub type Base = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
+/// Starts L-Paper in the background when it is not running and gives its address once it is
+/// there, or why it did not come up. Blocking (it waits for the app); the real one is
+/// `lore_home::ports::ensure`.
+pub type Opener = Arc<dyn Fn() -> std::result::Result<String, String> + Send + Sync>;
+
 /// The `source` a save carries, so L-Paper's review record shows the meeting made the change.
 const SOURCE: &str = "lc";
 /// L-Paper's preset ids (`L-Paper/crates/server/src/polish.rs` `DICTION`, `VOICE`).
@@ -42,6 +47,13 @@ impl LPaper {
     /// Tests give `lore_research::MockHttp` and a fixed address.
     pub fn new(http: Arc<dyn lore_research::Http>, base: Base) -> LPaper {
         LPaper { wire: Wire::new(http, base) }
+    }
+
+    /// The author asking for his paper never stops at 「請先打開 L-Paper」: when it is not running,
+    /// `open` starts it. Not given in tests and trial servers, which start no app.
+    pub fn opening(mut self, open: Opener) -> LPaper {
+        self.wire.open = Some(open);
+        self
     }
 
     /// The paper as it reads now, from `GET /api/papers/{name}`.

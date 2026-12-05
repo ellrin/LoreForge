@@ -132,6 +132,32 @@ async fn a_paper_l_paper_does_not_know_is_not_found_and_odd_answers_are_said() {
 }
 
 #[tokio::test]
+async fn l_paper_that_is_not_running_is_started_and_then_asked() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let doc = sample::paper();
+    let http = Arc::new(MockHttp::new().on("/api/papers/", ok(page(&doc))));
+    // not running until it is opened; the opener starts it and says where it is
+    let (up, opened) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (up2, up3, opened2) = (up.clone(), up.clone(), opened.clone());
+    let l = LPaper::new(http.clone(), Arc::new(move || up2.load(Ordering::SeqCst).then(|| BASE.to_string()))).opening(Arc::new(move || {
+        opened2.fetch_add(1, Ordering::SeqCst);
+        up3.store(true, Ordering::SeqCst);
+        Ok(BASE.to_string())
+    }));
+    assert_eq!(l.read(DOC).await.unwrap().sections.len(), doc.sections.len());
+    assert!(http.requests()[0].url.starts_with(BASE));
+    // once it runs it is not opened again
+    l.read(DOC).await.unwrap();
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+
+    // an app that does not come up: nothing is sent, and the reason is the opener's own
+    let none = Arc::new(MockHttp::new());
+    let l = LPaper::new(none.clone(), Arc::new(|| None)).opening(Arc::new(|| Err("L-Paper 沒有回應（打開 L-Paper 再試一次）".into())));
+    assert!(matches!(l.list().await, Err(Error::Unavailable(m)) if m.contains("開不起來") && m.contains("打開 L-Paper 再試一次")));
+    assert!(none.requests().is_empty());
+}
+
+#[tokio::test]
 async fn without_l_paper_running_it_says_so() {
     let doc = sample::paper();
     let http = Arc::new(MockHttp::new());

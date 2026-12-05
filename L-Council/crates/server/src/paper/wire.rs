@@ -16,16 +16,31 @@ pub(super) const MAX_PICTURE: u64 = 20 * 1024 * 1024;
 pub(super) struct Wire {
     http: Arc<dyn Http>,
     base: Base,
+    /// Starts L-Paper when it is not running ([`super::Opener`]); `None` = never (tests, a trial server).
+    pub(super) open: Option<super::Opener>,
 }
 
 impl Wire {
     pub(super) fn new(http: Arc<dyn Http>, base: Base) -> Wire {
-        Wire { http, base }
+        Wire { http, base, open: None }
     }
 
-    /// `base` + `path`; L-Paper not running is `Unavailable` with what to do.
-    fn url(&self, path: &str) -> Result<String> {
-        let base = (self.base)().map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| !b.is_empty());
+    /// `base` + `path`. When L-Paper is not running it is started in the background (where an
+    /// opener was given) and waited for; only when it does not come up is it `Unavailable`, with
+    /// what to do.
+    async fn url(&self, path: &str) -> Result<String> {
+        let tidy = |b: String| Some(b.trim().trim_end_matches('/').to_string()).filter(|b| !b.is_empty());
+        let mut base = (self.base)().and_then(tidy);
+        if base.is_none()
+            && let Some(open) = self.open.clone()
+        {
+            // the opener waits for the app (seconds): off the async threads
+            base = match tokio::task::spawn_blocking(move || open()).await {
+                Ok(Ok(b)) => tidy(b),
+                Ok(Err(why)) => return Err(Error::Unavailable(format!("L-Paper 開不起來：{why}"))),
+                Err(_) => None,
+            };
+        }
         match base {
             Some(b) => Ok(format!("{b}{path}")),
             None => Err(Error::Unavailable("L-Paper 沒有開著，請先打開 L-Paper。".into())),
@@ -39,7 +54,7 @@ impl Wire {
     /// A GET whose answer is a file (a figure), handed back whatever its status so that the caller
     /// reads it. A body past `max` bytes is stopped while it is read: `Invalid("這張圖太大")`.
     pub(super) async fn get_file(&self, path: &str, max: u64) -> Result<Response> {
-        let req = Request { max_body: Some(max), ..Request::get(self.url(path)?) };
+        let req = Request { max_body: Some(max), ..Request::get(self.url(path).await?) };
         match self.http.send(req).await {
             Ok(res) => Ok(res),
             Err(lore_research::Error::TooLarge { .. }) => Err(Error::Invalid("這張圖太大".into())),
@@ -49,13 +64,13 @@ impl Wire {
 
     /// A GET whose answer is JSON. `doc`: the paper it is about (a 404 says which one is missing).
     pub(super) async fn get(&self, path: &str, doc: Option<&str>) -> Result<Value> {
-        let res = self.send(Request::get(self.url(path)?)).await?;
+        let res = self.send(Request::get(self.url(path).await?)).await?;
         json_of(res, doc)
     }
 
     /// A POST with a JSON body whose answer is JSON.
     pub(super) async fn post(&self, path: &str, body: &Value, doc: Option<&str>) -> Result<Value> {
-        let res = self.send(Request::post_json(self.url(path)?, body)).await?;
+        let res = self.send(Request::post_json(self.url(path).await?, body)).await?;
         json_of(res, doc)
     }
 
@@ -63,7 +78,7 @@ impl Wire {
     pub(super) async fn save(&self, path: &str, body: &Value) -> Result<Response> {
         let req = Request {
             method: SAVE_METHOD,
-            url: self.url(path)?,
+            url: self.url(path).await?,
             headers: vec![("content-type".into(), "application/json".into())],
             body: Some(serde_json::to_vec(body).unwrap_or_default()),
             max_body: None,

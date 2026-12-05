@@ -102,7 +102,12 @@
     async function show() {
       topic = null; experts = []; what.hidden = who.hidden = true; purpose.value = ""; tell(""); find.classList.add("primary");
       papers.replaceChildren(); list.replaceChildren(); recent.hidden = true;
+      // L-Paper is started in the background when it is not running: that takes a few seconds
+      const WAIT = "正在打開 L-Paper…";
+      const slow = setTimeout(() => { if (say.hidden) tell(WAIT); }, 800);
+      const waited = () => { clearTimeout(slow); if (say.textContent === WAIT) tell(""); };
       api.topics().then((r) => {
+        waited();
         const all = r.topics || [];
         if (!all.length) return tell("L-Paper 裡還沒有論文。");
         papers.replaceChildren(...all.map((t) => {
@@ -113,6 +118,7 @@
           return row;
         }));
       }).catch((e) => {
+        waited();
         tell(e.message, true);
         const again = el("button", "btn", "重新整理"); again.type = "button"; again.onclick = show;
         papers.replaceChildren(again);

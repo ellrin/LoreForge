@@ -108,7 +108,12 @@ pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: 
     let to_paper: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", Duration::from_secs(240)));
     let voice = lore_voice::Voice::system();
     let hub = Arc::new(events::Hub::new());
-    let paper: Arc<dyn lc_core::Paper> = Arc::new(paper::LPaper::new(to_paper, Arc::new(|| lore_home::ports::live().get("pc").map(|p| format!("http://127.0.0.1:{p}")))));
+    // L-Paper is found while it runs, and started in the background when it does not (the shared
+    // rule of lore-home: what the author asks for never stops at "please open it first")
+    let at = |port: u16| format!("http://127.0.0.1:{port}");
+    let paper: Arc<dyn lc_core::Paper> = Arc::new(
+        paper::LPaper::new(to_paper, Arc::new(move || lore_home::ports::live().get("pc").copied().map(at))).opening(Arc::new(move || lore_home::ports::ensure("pc", None).map(at))),
+    );
     let mouth = Arc::new(voice::VoiceMouth::new(voice.clone()));
     lc_core::Mouth::set_on(mouth.as_ref(), voice::aloud_kept(&cache));
     let cx = Ctx {
