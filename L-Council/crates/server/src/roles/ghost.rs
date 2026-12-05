@@ -1,14 +1,19 @@
-//! Package E: a seat's 背後靈 (`lc-ghost`): from the seat's knowledge and the last exchange, what to
-//! append and what to ask the search person; too slow is `Link::Slow`, a failure `Link::Off`. No
-//! conversation is kept. Also 整理 (`fold`).
+//! A seat's 背後靈 (`lc-ghost`), the cloud side of an expert. It reads everything (the whole paper,
+//! the seat's whole material, the whole record, the figures) and writes the 文案 its seat's small
+//! local model speaks from ([`Ghost::brief`]), and what to ask the search person; too slow is
+//! `Link::Slow`, a failure `Link::Off`. No conversation is kept: every call stands alone.
+//! `update` and `fold` are the old way (the 背後靈 read only what its seat read) and go away.
 //!
 //! Frozen: the name [`CloudGhost`], [`CloudGhost::new`], and `impl lc_core::Ghost for CloudGhost`.
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
 use lc_core::prompt::{self, StreamItem};
-use lc_core::text::{estimate_tokens, norm, now, sentences};
-use lc_core::{BufferPart, Error, Ghost, GhostIn, GhostOut, Link, Meeting, Query, QueryState, Result, Seat, SeatStatus};
+use lc_core::text::{block, estimate_tokens, norm, now, sentences};
+use lc_core::{
+    BRIEF_TOKENS, BlockKind, BriefIn, BriefOut, BufferPart, BufferSource, Error, Ghost, GhostIn, GhostOut, LIBRARY_TOKENS, Link, Meeting, MinuteItem, Minutes, OVERALL_TOKENS, PaperDoc, PaperSection, Query, QueryState, Result, Seat,
+    SeatStatus, Utterance,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
@@ -26,6 +31,9 @@ const APPEND_MAX: usize = 5;
 const APPEND_TOKENS: usize = 1_500;
 /// At most this many new questions for the search person per update.
 const QUERIES_MAX: usize = 3;
+/// The most of the record's utterances a [`Ghost::brief`] request holds, newest kept, in estimated
+/// tokens. The 背後靈 is a cloud model: this is far above what a seat's local model reads.
+const UTTERANCE_TOKENS: usize = 30_000;
 
 /// Where the exchange and the questions already asked begin in the request (after the stream).
 const EXCHANGE_HEAD: &str = "〔這一次的問答〕\n";
@@ -195,6 +203,295 @@ fn tidy_queries(queries: &[String], known: &[Query]) -> Vec<String> {
     out
 }
 
+// ── brief: what the 背後靈 reads and what it writes ─────
+
+/// Marks the section to write for, in the paper as the 背後靈 reads it.
+const MARKED: &str = "【要寫資料的就是這一節】";
+
+/// The 背後靈's instructions for writing one 文案 for one expert. The same text for the same seat
+/// every time.
+fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
+    let title = if meeting.topic.title.is_empty() { &meeting.topic.doc } else { &meeting.topic.title };
+    let mut s = format!("你是「{}」這位專家的背後靈，在背景替它寫它發言時看的資料。你只為這一位專家工作。\n", seat.role.name);
+    if !seat.field.trim().is_empty() {
+        s.push_str(&format!("這位專家的領域：{}\n", seat.field.trim()));
+    }
+    if !seat.role.traits.trim().is_empty() {
+        s.push_str(&format!("這位專家的特點：{}\n", seat.role.traits.trim()));
+    }
+    s.push_str(&format!("議題：{title}\n"));
+    if !meeting.purpose.trim().is_empty() {
+        s.push_str(&format!("目的：{}\n", meeting.purpose.trim()));
+    }
+    s.push_str(&format!(
+        "\n你會讀到：整篇論文（要寫資料的那一節有標出來）、這位專家手上的全部材料與它們的來源、會議的全部記錄、這位專家現在的資料、作者現在看的地方、這一次的問答、已經問過搜尋人員的問題；有圖時，圖會依序附在這份文字之前。\n\
+         這位專家的本機小模型讀不到你讀的這些。它只讀你寫的資料、畫面上的段落與會議記錄，並立刻回答。所以你寫的資料就是它發言的根據，要寫到它能直接用。\n\
+         請為標出來的那一節寫新版的資料（brief）：\n\
+         1. 這一節從這個領域的觀點看什麼重要，最重要的是作者現在看的那幾段。\n\
+         2. 材料裡支持或反對它的事實、數字與結論，每一項寫出材料標的來源（作者、年份）。材料與論文裡沒有的，一個字都不要加。\n\
+         3. 這一節裡有附上圖片的每一張圖：圖上畫的是什麼（座標軸、趨勢、離群的點），讓專家不看圖也能談它。\n\
+         4. 這次會議對這一節已經談定的事（看記錄），不要再重複。\n\
+         5. 用短句，讓小模型直接拿來用。不要標題，不要超過幾項的條列。\n\
+         資料最多約 {BRIEF_TOKENS} 字。\n\
+         overall：用同樣的寫法寫整篇論文的資料，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。\n\
+         queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
+         用繁體中文。回覆一個 JSON：{{\"brief\": 字串, \"overall\": 字串或 null, \"queries\": [字串]}}\n"
+    ));
+    s
+}
+
+fn brief_schema() -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "brief": {"type": "string"},
+            "overall": {"type": ["string", "null"]},
+            "queries": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": ["brief", "overall", "queries"]
+    })
+}
+
+/// What the model answers to a brief request.
+#[derive(Deserialize)]
+struct BriefReply {
+    brief: String,
+    #[serde(default)]
+    overall: Option<String>,
+    #[serde(default)]
+    queries: Option<Vec<String>>,
+}
+
+/// Where a material part came from, as the 背後靈 is told (the labels a seat's stream used).
+fn source_label(s: BufferSource) -> &'static str {
+    match s {
+        BufferSource::Paper => "論文",
+        BufferSource::Prep => "會前閱讀",
+        BufferSource::Ghost => "補充",
+        BufferSource::Search => "查到的",
+        BufferSource::Summary => "先前的整理",
+    }
+}
+
+/// The figure of the paper whose file is `file`: its section, its place and its caption.
+fn find_figure<'a>(paper: &'a PaperDoc, file: &str) -> Option<(&'a PaperSection, usize, String)> {
+    paper.sections.iter().find_map(|sec| {
+        sec.paragraphs.iter().enumerate().find_map(|(i, p)| {
+            let b = block(p);
+            (b.kind == BlockKind::Figure && b.image.as_deref() == Some(file)).then_some((sec, i, b.caption))
+        })
+    })
+}
+
+/// One block of a section as the 背後靈 reads it: its place, what kind it is, its source; a figure
+/// also says whether its picture is attached (`attached` = the files, in the order attached).
+fn block_text(i: usize, text: &str, attached: &[&str], refused: &[&str]) -> String {
+    let b = block(text);
+    let kind = match b.kind {
+        BlockKind::Text => "",
+        BlockKind::Figure => "・圖",
+        BlockKind::Table => "・表",
+        BlockKind::Equation => "・式",
+    };
+    let mut s = format!("（第 {} 段{kind}）{}\n", i + 1, text.trim());
+    if let Some(img) = b.image.as_deref() {
+        if let Some(n) = attached.iter().position(|p| *p == img) {
+            s.push_str(&format!("〔這張圖有附上：圖 {}〕\n", n + 1));
+        } else if refused.contains(&img) {
+            s.push_str("〔這張圖的檔案沒有附上，只有圖說〕\n");
+        }
+    }
+    s
+}
+
+/// The whole paper: its title, every section with its title and every block numbered within it;
+/// the section to write for is marked.
+fn paper_text(paper: &PaperDoc, part: &str, attached: &[&str], refused: &[&str]) -> String {
+    let title = if paper.title.trim().is_empty() { &paper.name } else { &paper.title };
+    let mut s = format!("〔整篇論文〕\n標題：{}\n\n", title.trim());
+    for (n, sec) in paper.sections.iter().enumerate() {
+        let mark = if sec.file == part { MARKED } else { "" };
+        s.push_str(&format!("〔第 {} 節：{}（{}）〕{mark}\n", n + 1, sec.title.trim(), sec.file));
+        for (i, p) in sec.paragraphs.iter().enumerate() {
+            s.push_str(&block_text(i, p, attached, refused));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// The figures attached to the request, in the order attached, and those that could not be.
+fn pictures_text(paper: &PaperDoc, attached: &[&str], refused: &[&str]) -> String {
+    if attached.is_empty() && refused.is_empty() {
+        return String::new();
+    }
+    let where_of = |file: &str| match find_figure(paper, file) {
+        Some((sec, i, caption)) => format!("（{} 第 {} 段，圖說：{}）", sec.title.trim(), i + 1, if caption.is_empty() { "沒有" } else { &caption }),
+        None => String::new(),
+    };
+    let mut s = String::from("〔附上的圖，依附上的順序〕\n");
+    for (n, file) in attached.iter().enumerate() {
+        s.push_str(&format!("圖 {}：{file}{}\n", n + 1, where_of(file)));
+    }
+    for file in refused {
+        s.push_str(&format!("沒有附上：{file}（模型打不開這種檔案，只有圖說）{}\n", where_of(file)));
+    }
+    s.push('\n');
+    s
+}
+
+/// The seat's material, every part with where it came from, at most [`LIBRARY_TOKENS`]: when it is
+/// more, the oldest 會前閱讀 parts are left out first (then the oldest of the rest), and `notes`
+/// says how many.
+fn library_text(library: &[BufferPart], notes: &mut Vec<String>) -> String {
+    let mut order: Vec<usize> = (0..library.len()).collect();
+    order.sort_by_key(|&i| library[i].seq);
+    let rendered: Vec<String> = library.iter().map(|p| format!("〔材料・{}〕\n{}\n\n", source_label(p.source), p.text.trim())).collect();
+    let tokens: Vec<usize> = rendered.iter().map(|r| estimate_tokens(r)).collect();
+    let mut total: usize = tokens.iter().sum();
+    let mut left = vec![false; library.len()];
+    let mut dropped = 0usize;
+    while total > LIBRARY_TOKENS {
+        let oldest = |only_prep: bool| order.iter().copied().find(|&i| !left[i] && (!only_prep || library[i].source == BufferSource::Prep));
+        let Some(i) = oldest(true).or_else(|| oldest(false)) else { break };
+        left[i] = true;
+        dropped += 1;
+        total -= tokens[i];
+    }
+    if dropped > 0 {
+        notes.push(format!("這位專家的材料超過 {LIBRARY_TOKENS}，最舊的 {dropped} 份沒有讀到（先丟會前閱讀的）。"));
+    }
+    let mut s = String::from("〔這位專家手上的材料〕\n");
+    if library.len() == dropped {
+        s.push_str("（沒有）\n\n");
+    }
+    for i in order.into_iter().filter(|&i| !left[i]) {
+        s.push_str(&rendered[i]);
+    }
+    s
+}
+
+/// The record: the scribe's minutes (all items), then the utterances, at most [`UTTERANCE_TOKENS`],
+/// the newest kept (the newest one always, whatever its length); `notes` says how many were left out.
+fn record_text(meeting: &Meeting, minutes: &Minutes, log: &[Utterance], notes: &mut Vec<String>) -> String {
+    let mut s = String::from("〔會議記錄・書記整理〕\n");
+    if minutes.items.is_empty() {
+        s.push_str("（還沒有）\n");
+    }
+    for MinuteItem { text, .. } in &minutes.items {
+        s.push_str(&format!("- {}\n", text.trim()));
+    }
+    if !minutes.contradictions.is_empty() {
+        s.push_str("〔書記指出的矛盾〕\n");
+        for c in &minutes.contradictions {
+            s.push_str(&format!("- {}\n", c.note.trim()));
+        }
+    }
+    let (mut used, mut kept) = (0usize, 0usize);
+    for u in log.iter().rev() {
+        let t = estimate_tokens(&prompt::render_said(u, meeting));
+        if kept > 0 && used + t > UTTERANCE_TOKENS {
+            break;
+        }
+        used += t;
+        kept += 1;
+    }
+    if kept < log.len() {
+        notes.push(format!("記錄太長，最舊的 {} 則發言沒有讀到（書記整理的記錄還在）。", log.len() - kept));
+    }
+    s.push_str("\n〔會議的發言，由舊到新〕\n");
+    if log.is_empty() {
+        s.push_str("（還沒有發言）\n");
+    }
+    for u in &log[log.len() - kept..] {
+        s.push_str(&prompt::render_said(u, meeting));
+    }
+    s
+}
+
+/// The new questions: each through [`norm`], none empty, none that was asked before (in any state),
+/// none twice, at most 3.
+fn brief_queries(queries: &[String], known: &[Query]) -> Vec<String> {
+    let key = |s: &str| norm(s).to_lowercase();
+    let mut seen: HashSet<String> = known.iter().map(|q| key(&q.question)).collect();
+    let mut out = Vec::new();
+    for q in queries.iter().map(|q| norm(q)).filter(|q| !q.is_empty()) {
+        if seen.insert(key(&q)) {
+            out.push(q);
+        }
+        if out.len() == QUERIES_MAX {
+            break;
+        }
+    }
+    out
+}
+
+/// A text of the answer: trimmed; `None` when empty; cut at a sentence end when longer than `max`
+/// (and `notes` says so, with the name of what it is).
+fn fit_text(text: Option<&str>, max: usize, what: &str, notes: &mut Vec<String>) -> Option<String> {
+    let text = text.map(str::trim).filter(|t| !t.is_empty())?;
+    if estimate_tokens(text) <= max {
+        return Some(text.to_string());
+    }
+    notes.push(format!("{what}的資料超過 {max}，只留到句子結尾。"));
+    Some(cut_at_sentence(text, max).trim().to_string()).filter(|t| !t.is_empty())
+}
+
+impl CloudGhost {
+    /// The one request of a [`Ghost::brief`], and what it had to leave out or could not attach: the
+    /// whole paper, the seat's material, the record, what the seat has, where the author is
+    /// looking, this exchange, the questions already asked; the pictures ride along.
+    fn brief_ask(input: &BriefIn, section: &PaperSection) -> (Ask, Vec<String>) {
+        let mut notes = Vec::new();
+        let mut ask = Ask::new(brief_system(&input.seat, &input.meeting), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
+        let (mut attached, mut refused) = (Vec::new(), Vec::new());
+        for (file, picture) in &input.pictures {
+            if ask.picture(picture) {
+                attached.push(file.as_str());
+            } else {
+                refused.push(file.as_str());
+                notes.push(format!("圖 {file} 的檔案模型打不開，只讀了圖說。"));
+            }
+        }
+        let mut user = paper_text(&input.paper, &input.part, &attached, &refused);
+        user.push_str(&pictures_text(&input.paper, &attached, &refused));
+        user.push_str(&library_text(&input.library, &mut notes));
+        user.push_str(&record_text(&input.meeting, &input.minutes, &input.log, &mut notes));
+
+        let title = section.title.trim();
+        let have = |b: &Option<lc_core::Brief>| b.as_ref().map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "（還沒有）".into());
+        user.push_str(&format!("\n〔這位專家現在的資料・全篇〕\n{}\n\n〔這位專家現在的資料・{title}〕\n{}\n\n", have(&input.overall), have(&input.brief)));
+        if let Some(v) = &input.view {
+            let at = input.paper.section(&v.file).map(|s| s.title.trim().to_string()).unwrap_or_else(|| v.file.clone());
+            user.push_str(&format!("〔作者現在看的地方〕\n{at} {}，當前段落是第 {} 段。\n\n", v.label(), v.current + 1));
+        }
+        user.push_str("〔這一次的問答〕\n");
+        if input.exchange.is_empty() {
+            user.push_str("（這份資料是事先寫的：作者還沒談到這裡，沒有新的發言。）\n");
+        }
+        for u in &input.exchange {
+            user.push_str(&prompt::render_said(u, &input.meeting));
+        }
+        user.push_str(&format!("\n{ASKED_HEAD}"));
+        if input.queries.is_empty() {
+            user.push_str("（還沒有）\n");
+        }
+        for q in &input.queries {
+            user.push_str(&format!("- {}（{}）\n", q.question.trim(), state_label(q.state)));
+        }
+        let overall = if input.overall.is_none() { "全篇的資料還沒有，這次也要寫（overall）。" } else { "全篇的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。" };
+        user.push_str(&format!("\n〔現在〕請為「{title}」這一節寫新版的資料。{overall}\n"));
+        ask.user = user;
+        (ask, notes)
+    }
+
+    /// A `brief` that wrote nothing: the link says why; the time and `asking` stay as they were.
+    fn brief_failed(input: &BriefIn, link: Link, why: String) -> BriefOut {
+        let status = SeatStatus { seat: input.seat.id.clone(), link, updated: input.before.updated.clone(), asking: input.before.asking };
+        BriefOut { status, brief: None, overall: None, queries: vec![], why: Some(why), notes: vec![] }
+    }
+}
+
 #[async_trait]
 impl Ghost for CloudGhost {
     async fn update(&self, input: GhostIn) -> GhostOut {
@@ -235,9 +532,30 @@ impl Ghost for CloudGhost {
         }
         Ok(text.to_string())
     }
-    async fn brief(&self, input: lc_core::BriefIn) -> lc_core::BriefOut {
-        // a stand-in until the package that owns this file builds it
-        lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: Some("背後靈還不會寫這一段的資料".into()), notes: vec![] }
+    async fn brief(&self, input: BriefIn) -> BriefOut {
+        // a part the paper no longer has is not worth a call; asking again cannot fix it either
+        let Some(section) = input.paper.section(&input.part) else {
+            return CloudGhost::brief_failed(&input, input.before.link, format!("論文裡已經沒有 {} 這一節，不用再寫它的資料。", input.part));
+        };
+        let (ask, mut notes) = CloudGhost::brief_ask(&input, section);
+        let answered = tokio::time::timeout(self.give_up, self.models.json(task::GHOST, &ask)).await;
+        let value = match answered {
+            // not finished in time: the call is dropped, what it would have said is lost
+            Err(_) => return CloudGhost::brief_failed(&input, Link::Slow, format!("等了 {} 秒沒有回答", self.give_up.as_secs())),
+            Ok(Err(e)) => return CloudGhost::brief_failed(&input, Link::Off, e.to_string()),
+            Ok(Ok(v)) => v,
+        };
+        let Ok(reply) = serde_json::from_value::<BriefReply>(value) else {
+            return CloudGhost::brief_failed(&input, Link::Off, "回覆不是約定的格式".into());
+        };
+        let brief = fit_text(Some(&reply.brief), BRIEF_TOKENS, &format!("「{}」這一節", section.title.trim()), &mut notes);
+        let overall = fit_text(reply.overall.as_deref(), OVERALL_TOKENS, "全篇", &mut notes);
+        let queries = brief_queries(&reply.queries.unwrap_or_default(), &input.queries);
+        // the time moves only when something was written
+        let grew = brief.is_some() || overall.is_some();
+        let status = SeatStatus { seat: input.seat.id.clone(), link: Link::Ok, updated: if grew { Some(now()) } else { input.before.updated.clone() }, asking: !queries.is_empty() };
+        let why = brief.is_none().then(|| "這一次沒有寫出這一節的資料，先用原來的。".to_string());
+        BriefOut { status, brief, overall, queries, why, notes }
     }
 }
 
@@ -553,5 +871,501 @@ mod tests {
         assert!(sent[1].1.system.contains(&second.seat.role.name) && !sent[1].1.system.contains(&first.seat.field));
         // the defaults of the limits
         assert_eq!((ghost.slow, ghost.give_up), (Duration::from_secs(20), Duration::from_secs(90)));
+    }
+
+    // ── `brief`: the 背後靈 reads everything and writes one section's 文案 ──────────────
+
+    mod brief {
+        use super::*;
+        use lc_core::{Brief, Cloud, Minutes, Picture, View};
+
+        const PART: &str = "method.tex";
+
+        fn say(seq: u64, seat: &str, text: &str) -> Utterance {
+            Utterance { seq, at: "2026-12-05T09:00:00Z".into(), ..Utterance::new(seat, UtteranceKind::Say, text) }
+        }
+
+        /// The request of a seat in the middle of a meeting: the sample paper, three parts of
+        /// material, twenty utterances (the first and the last ones with a marker of their own), a
+        /// minute item, the seat's 文案 so far, two utterances of this exchange, no question yet.
+        fn brief_in() -> BriefIn {
+            let meeting = sample::meeting();
+            let seat = meeting.seat(SEAT).unwrap().clone();
+            let mut log = sample::log(&meeting, 20);
+            log[0] = say(1001, "author", "UNIQ-FIRST-UTTERANCE 先從方法談起。");
+            log[19] = say(1020, SEAT, "UNIQ-LAST-UTTERANCE 方法要說明量測高度。");
+            let mut library = sample::buffer(SEAT, 3_000);
+            library.push(BufferPart { source: BufferSource::Search, seq: 50, ..sample::part(BufferSource::Search, "UNIQ-SEARCH-ANSWER 樹冠覆蓋率每增加一成，午後氣溫約低零點三度（某團隊，2019）。") });
+            library[0].text = format!("UNIQ-PAPER-PART {}", library[0].text);
+            library[1].text = format!("UNIQ-PREP-PART {}", library[1].text);
+            BriefIn {
+                meeting,
+                seat,
+                paper: sample::paper(),
+                part: PART.into(),
+                view: Some(View { file: PART.into(), first: 1, last: 2, current: 2 }),
+                library,
+                pictures: vec![],
+                brief: Some(Brief { version: 2, ..Brief::new(PART, "UNIQ-CURRENT-BRIEF 方法這一節要看量測高度。", "s", 0) }),
+                overall: Some(Brief::new(Brief::OVERALL, "UNIQ-CURRENT-OVERALL 全篇講樹蔭降溫。", "s", 0)),
+                minutes: Minutes { items: vec![lc_core::MinuteItem { at: String::new(), text: "UNIQ-MINUTE-ITEM 樹冠密度比樹種重要。".into(), refs: vec![1002] }], contradictions: vec![], upto: 1010 },
+                log: log.clone(),
+                exchange: vec![say(1021, "author", "UNIQ-EXCHANGE-QUESTION 量測高度有差嗎？"), say(1022, SEAT, "UNIQ-EXCHANGE-ANSWER 高度會差到一度。")],
+                queries: vec![],
+                before: SeatStatus { updated: Some("2026-12-05T08:00:00Z".into()), asking: true, ..SeatStatus::new(SEAT) },
+            }
+        }
+
+        fn answer(brief: &str, overall: Option<&str>, queries: &[&str]) -> String {
+            json!({"brief": brief, "overall": overall, "queries": queries}).to_string()
+        }
+
+        /// A ghost over one scripted answer, and the models to look at what was sent.
+        fn ghost(answer: &str) -> (CloudGhost, Arc<Models>) {
+            let models = scripted(&[answer]);
+            (CloudGhost::new(models.clone()), models)
+        }
+
+        /// What was sent to the model: its one request.
+        fn sent_once(models: &Models) -> Ask {
+            let sent = models.sent();
+            assert_eq!(sent.len(), 1, "exactly one model call");
+            assert_eq!(sent[0].0, task::GHOST);
+            sent[0].1.clone()
+        }
+
+        /// Where `what` stands in `text` (it must be there).
+        fn at(text: &str, what: &str) -> usize {
+            text.find(what).unwrap_or_else(|| panic!("the request lacks {what}"))
+        }
+
+        // ── step 1: the request ─────────────────────────────
+
+        #[tokio::test]
+        async fn the_ghost_reads_everything() {
+            let mut input = brief_in();
+            input.queries = vec![query("UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量", QueryState::Done)];
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let (meeting, paper, log, exchange, parts) = (input.meeting.clone(), input.paper.clone(), input.log.clone(), input.exchange.clone(), input.library.clone());
+            let seat = input.seat.clone();
+            ghost.brief(input).await;
+            let ask = sent_once(&models);
+            let user = &ask.user;
+
+            // the whole paper: its title, and a block of every section, numbered within it
+            assert!(user.contains(&format!("標題：{}", paper.title)));
+            for (n, sec) in paper.sections.iter().enumerate() {
+                assert!(user.contains(&format!("〔第 {} 節：{}（{}）〕", n + 1, sec.title, sec.file)), "{}", sec.file);
+                for i in [0, sec.paragraphs.len() - 1] {
+                    assert!(user.contains(&format!("（第 {} 段", i + 1)) && user.contains(sec.paragraphs[i].trim()), "{} block {i}", sec.file);
+                }
+            }
+            // the section asked for, and only it, is marked
+            assert_eq!(user.matches(MARKED).count(), 1);
+            let marked = user.lines().find(|l| l.contains(MARKED)).unwrap();
+            assert!(marked.starts_with("〔第 2 節：方法（method.tex）〕"), "{marked}");
+
+            // the material, every part with where it came from, in the order of the request
+            let material = &user[at(user, "〔這位專家手上的材料〕")..at(user, "〔會議記錄・書記整理〕")];
+            let library = material;
+            for (marker, label) in [("UNIQ-PAPER-PART", "論文"), ("UNIQ-PREP-PART", "會前閱讀"), ("UNIQ-SEARCH-ANSWER", "查到的")] {
+                assert!(library.contains(&format!("〔材料・{label}〕\n{marker}")), "{marker} is not under its label");
+            }
+            for p in &parts {
+                assert!(material.contains(p.text.trim()), "a part of the material is missing: {}", p.text.chars().take(20).collect::<String>());
+            }
+            // the record: the minutes, then every utterance from the oldest to the newest
+            let record = &user[at(user, "〔會議記錄・書記整理〕")..at(user, "〔這位專家現在的資料・全篇〕")];
+            let (minute, speech) = (at(record, "UNIQ-MINUTE-ITEM"), at(record, "〔會議的發言，由舊到新〕"));
+            let (first, last) = (at(record, &prompt::render_said(&log[0], &meeting)), at(record, &prompt::render_said(&log[19], &meeting)));
+            assert!(minute < speech && speech < first && first < last);
+            for u in &log {
+                assert!(record.contains(&prompt::render_said(u, &meeting)), "{}", u.seq);
+            }
+            // what the seat has now, the place the author looks at, this exchange, the questions asked
+            let now = &user[at(user, "〔這位專家現在的資料・全篇〕")..at(user, "〔作者現在看的地方〕")];
+            assert!(now.contains("全篇〕\nUNIQ-CURRENT-OVERALL") && now.contains("・方法〕\nUNIQ-CURRENT-BRIEF"), "{now}");
+            assert!(user.contains("〔作者現在看的地方〕\n方法 第 2–3 段，當前段落是第 3 段。"));
+            let talk = &user[at(user, "〔這一次的問答〕")..at(user, ASKED_HEAD)];
+            for u in &exchange {
+                assert!(talk.contains(&prompt::render_said(u, &meeting)), "{}", u.seq);
+            }
+            assert!(user[at(user, ASKED_HEAD)..].contains("- UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量（已查到）"));
+            // the order is the order of the brief
+            let heads = ["〔整篇論文〕", "〔這位專家手上的材料〕", "〔會議記錄・書記整理〕", "〔這位專家現在的資料・全篇〕", "〔作者現在看的地方〕", "〔這一次的問答〕", ASKED_HEAD, "〔現在〕"];
+            let places: Vec<usize> = heads.iter().map(|h| at(user, h)).collect();
+            assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+            assert!(user.ends_with("這一節寫新版的資料。全篇的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。\n"));
+
+            // the instructions are for this one expert, in Traditional Chinese
+            let (bt, ot) = (BRIEF_TOKENS.to_string(), OVERALL_TOKENS.to_string());
+            for want in [seat.role.name.as_str(), seat.field.as_str(), "背後靈", "搜尋人員", "一個字都不要加", "brief", "overall", "queries", "已經談定", bt.as_str(), ot.as_str()] {
+                assert!(ask.system.contains(want), "system lacks {want}");
+            }
+            // the shape asked for
+            let schema = ask.schema.clone().expect("a JSON schema");
+            assert_eq!(schema["required"], json!(["brief", "overall", "queries"]));
+            assert_eq!(schema["properties"]["overall"]["type"], json!(["string", "null"]));
+            assert!(ask.pictures.is_empty());
+        }
+
+        #[tokio::test]
+        async fn it_asks_with_the_seat_s_own_model() {
+            let mut input = brief_in();
+            input.seat.role.cloud = Cloud { model: "opus".into(), effort: "medium".into() };
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            ghost.brief(input).await;
+            assert_eq!(sent_once(&models).cloud, Some(Cloud { model: "opus".into(), effort: "medium".into() }));
+            // a seat that chose nothing asks with the author's default
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            ghost.brief(brief_in()).await;
+            assert_eq!(sent_once(&models).cloud, Some(Cloud::default()));
+        }
+
+        #[tokio::test]
+        async fn written_ahead_says_so() {
+            let mut ahead = brief_in();
+            ahead.exchange = vec![];
+            ahead.brief = None;
+            ahead.overall = None;
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            ghost.brief(ahead).await;
+            let user = sent_once(&models).user;
+            let talk = &user[at(&user, "〔這一次的問答〕")..at(&user, ASKED_HEAD)];
+            assert!(talk.contains("事先寫的") && !talk.contains("UNIQ-EXCHANGE"), "{talk}");
+            // nothing yet: said so, for the part and for the whole paper
+            assert_eq!(user.matches("（還沒有）").count(), 3, "the 文案 of the whole paper, of the part, the questions");
+            assert!(user.contains("全篇的資料還沒有，這次也要寫"));
+            // with an exchange it is not said
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            ghost.brief(brief_in()).await;
+            assert!(!sent_once(&models).user.contains("事先寫的"));
+        }
+
+        // ── step 2: the answer ──────────────────────────────
+
+        #[tokio::test]
+        async fn the_answer_becomes_the_part_s_notes_the_whole_paper_s_and_the_questions() {
+            let part = "方法這一節：量測高度固定在一點五公尺，數字來自資料（某團隊，2019）。";
+            let whole = "全篇：樹冠覆蓋率與午後氣溫成反比。";
+            let (ghost, _) = ghost(&answer(&format!("  \n{part}\n  "), Some(&format!(" {whole} ")), &["  樹冠覆蓋率   與午後氣溫 的實測", "鋪面反照率的典型範圍"]));
+            let input = brief_in();
+            let before = input.before.clone();
+            let out = ghost.brief(input).await;
+            assert_eq!((out.brief.as_deref(), out.overall.as_deref()), (Some(part), Some(whole)));
+            assert_eq!(out.queries, vec!["樹冠覆蓋率 與午後氣溫 的實測", "鋪面反照率的典型範圍"]);
+            assert_eq!((out.status.seat.as_str(), out.status.link, out.status.asking), (SEAT, Link::Ok, true));
+            let updated = out.status.updated.clone().expect("the time moved");
+            assert!(updated.ends_with('Z') && Some(&updated) != before.updated.as_ref(), "{updated}");
+            assert!(out.why.is_none() && out.notes.is_empty(), "{:?} {:?}", out.why, out.notes);
+
+            // no whole-paper 文案 when the answer has none (null, or only white space); no question: not asking
+            for overall in [None, Some("  ")] {
+                let (ghost, _) = self::ghost(&answer(part, overall, &[]));
+                let out = ghost.brief(brief_in()).await;
+                assert_eq!((out.brief.as_deref(), out.overall, out.queries.len(), out.status.asking), (Some(part), None, 0, false));
+            }
+        }
+
+        #[tokio::test]
+        async fn notes_over_their_share_are_cut_at_a_sentence_and_said() {
+            let long = sample::text("long", 120);
+            let long_overall = sample::text("long-overall", 60);
+            assert!(estimate_tokens(&long) > BRIEF_TOKENS && estimate_tokens(&long_overall) > OVERALL_TOKENS, "the test texts are long enough");
+            let (ghost, _) = ghost(&answer(&long, Some(&long_overall), &[]));
+            let out = ghost.brief(brief_in()).await;
+            let (brief, overall) = (out.brief.expect("a part 文案"), out.overall.expect("a whole-paper 文案"));
+            for (cut, whole, max) in [(&brief, &long, BRIEF_TOKENS), (&overall, &long_overall, OVERALL_TOKENS)] {
+                assert!(whole.starts_with(cut.as_str()) && cut.len() < whole.len(), "a prefix of what was written");
+                assert!(cut.ends_with('。') && estimate_tokens(cut) <= max && estimate_tokens(cut) + 80 > max, "{}", estimate_tokens(cut));
+            }
+            // each cut is said, with the name of the thing
+            assert_eq!(out.notes.len(), 2, "{:?}", out.notes);
+            assert!(out.notes[0].contains("方法") && out.notes[0].contains(&BRIEF_TOKENS.to_string()), "{:?}", out.notes);
+            assert!(out.notes[1].contains("全篇") && out.notes[1].contains(&OVERALL_TOKENS.to_string()), "{:?}", out.notes);
+            assert!(out.status.updated.is_some() && out.why.is_none());
+
+            // one that fits is not cut and says nothing; no sentence end at all: cut at the limit, not dropped
+            let exact = "樹".repeat(BRIEF_TOKENS);
+            let (ghost, _) = self::ghost(&answer(&exact, None, &[]));
+            let out = ghost.brief(brief_in()).await;
+            assert_eq!((out.brief.as_deref(), out.notes.is_empty()), (Some(exact.as_str()), true));
+            let never_ends = "沒有句點的一長串".repeat(400);
+            let (ghost, _) = self::ghost(&answer(&never_ends, None, &[]));
+            let out = ghost.brief(brief_in()).await;
+            let cut = out.brief.expect("cut, not dropped");
+            assert!(never_ends.starts_with(&cut) && estimate_tokens(&cut) <= BRIEF_TOKENS && estimate_tokens(&cut) > BRIEF_TOKENS - 10);
+            assert_eq!(out.notes.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn an_empty_answer_changes_nothing_and_says_why() {
+            for (brief, overall) in [("", None), ("  \n ", None), ("", Some("  "))] {
+                let (ghost, _) = ghost(&answer(brief, overall, &[" ", ""]));
+                let input = brief_in();
+                let before = input.before.clone();
+                let out = ghost.brief(input).await;
+                assert!(out.brief.is_none() && out.overall.is_none() && out.queries.is_empty());
+                assert!(out.why.as_deref().is_some_and(|w| !w.trim().is_empty()), "says why");
+                // the model answered, so the link is fine; nothing grew, so the time stays, and so does the asking
+                assert_eq!((out.status.link, out.status.updated, out.status.asking), (Link::Ok, before.updated, false));
+            }
+            // an empty part 文案 with a question: the question is still asked, the part keeps what it has
+            let (ghost, _) = self::ghost(&answer("", None, &["要查的問題"]));
+            let out = ghost.brief(brief_in()).await;
+            assert!(out.brief.is_none() && out.why.is_some());
+            assert_eq!((out.queries, out.status.asking), (vec!["要查的問題".to_string()], true));
+        }
+
+        #[tokio::test]
+        async fn a_question_already_asked_is_not_asked_again() {
+            let (ghost, _) = ghost(&answer(
+                "好。",
+                None,
+                &["  樹冠覆蓋率   與午後氣溫 ", "abc DEF", "Failed One", "新問題", "  新問題 ", "另一個新問題", "第四個問題", ""],
+            ));
+            let mut input = brief_in();
+            input.queries = vec![query("樹冠覆蓋率 與午後氣溫", QueryState::Open), query("ABC  def", QueryState::Done), query("failed one", QueryState::Failed), query("run", QueryState::Running)];
+            let out = ghost.brief(input).await;
+            // the questions already asked are dropped, in any state and however the white space lies; none twice; at most three
+            assert_eq!(out.queries, vec!["新問題", "另一個新問題", "第四個問題"]);
+            assert!(out.status.asking);
+
+            // nothing new: no question, and the seat is not asking
+            let (ghost, _) = self::ghost(&answer("好。", None, &["abc def"]));
+            let mut input = brief_in();
+            input.queries = vec![query("ABC DEF", QueryState::Done)];
+            let out = ghost.brief(input).await;
+            assert!(out.queries.is_empty() && !out.status.asking);
+        }
+
+        // ── step 3: limits and pictures ─────────────────────
+
+        /// The material part of a request.
+        fn material(user: &str) -> &str {
+            &user[at(user, "〔這位專家手上的材料〕")..at(user, "〔會議記錄・書記整理〕")]
+        }
+
+        fn big_part(source: BufferSource, seq: u64, marker: &str, tokens: usize) -> BufferPart {
+            BufferPart { seq, ..sample::part(source, &format!("{marker} {}", "樹".repeat(tokens))) }
+        }
+
+        #[tokio::test]
+        async fn material_over_the_limit_leaves_out_the_oldest_and_says_so() {
+            // a part of the paper, six 會前閱讀 parts of 30,000 each, a search answer: 190,000 and more
+            let mut library = vec![big_part(BufferSource::Paper, 1, "KEEP-PAPER", 100)];
+            library.extend((1..=6).map(|n| big_part(BufferSource::Prep, 1 + n, &format!("PREP-{n}"), 30_000)));
+            library.push(big_part(BufferSource::Search, 100, "KEEP-SEARCH", 100));
+            let mut input = brief_in();
+            input.library = library;
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            let user = sent_once(&models).user;
+            let read = material(&user);
+            // the oldest 會前閱讀 parts went first, as many as it took; everything else stayed
+            let left: Vec<usize> = (1..=6).filter(|n| !read.contains(&format!("PREP-{n} "))).collect();
+            assert_eq!(left, vec![1, 2, 3], "the three oldest");
+            assert!(read.contains("KEEP-PAPER") && read.contains("KEEP-SEARCH"));
+            assert!(estimate_tokens(read) <= LIBRARY_TOKENS, "{}", estimate_tokens(read));
+            // and the order of what is left is the order of the material
+            assert!(at(read, "PREP-4") < at(read, "PREP-5") && at(read, "KEEP-PAPER") < at(read, "PREP-4") && at(read, "PREP-6") < at(read, "KEEP-SEARCH"));
+            // one line says how many, and the answer is used all the same
+            assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
+            assert!(out.notes[0].contains('3') && out.notes[0].contains(&LIBRARY_TOKENS.to_string()), "{}", out.notes[0]);
+            assert_eq!(out.brief.as_deref(), Some("好。"));
+
+            // 會前閱讀 gone and still too much: the oldest of the rest, and said
+            let mut input = brief_in();
+            input.library = vec![big_part(BufferSource::Search, 1, "OLD-SEARCH", 70_000), big_part(BufferSource::Search, 2, "NEW-SEARCH", 70_000)];
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            let user = sent_once(&models).user;
+            assert!(!material(&user).contains("OLD-SEARCH") && material(&user).contains("NEW-SEARCH"));
+            assert_eq!(out.notes.len(), 1);
+
+            // within the limit: all of it, in order, and nothing said
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(brief_in()).await;
+            let user = sent_once(&models).user;
+            assert!(out.notes.is_empty(), "{:?}", out.notes);
+            assert!(at(material(&user), "UNIQ-PAPER-PART") < at(material(&user), "UNIQ-PREP-PART") && at(material(&user), "UNIQ-PREP-PART") < at(material(&user), "UNIQ-SEARCH-ANSWER"));
+        }
+
+        #[tokio::test]
+        async fn a_long_record_keeps_its_latest_words_and_says_so() {
+            let mut input = brief_in();
+            let meeting = input.meeting.clone();
+            // 300 utterances of about 215 estimated tokens each: about 64,000 in all
+            input.log = (1..=300u64).map(|n| say(n, if n % 2 == 0 { "author" } else { SEAT }, &format!("UTT-{n:04} {}", "樹".repeat(200)))).collect();
+            input.minutes = Minutes { items: (0..40).map(|n| lc_core::MinuteItem { at: String::new(), text: format!("MIN-{n:02} 記錄一行。"), refs: vec![] }).collect(), contradictions: vec![], upto: 0 };
+            let log = input.log.clone();
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            let user = sent_once(&models).user;
+            let record = &user[at(&user, "〔會議記錄・書記整理〕")..at(&user, "〔這位專家現在的資料・全篇〕")];
+            // the newest are kept, the oldest are not, and what is kept is the newest in an unbroken run
+            let kept: Vec<usize> = (1..=300).filter(|n| record.contains(&format!("UTT-{n:04} "))).collect();
+            assert_eq!(kept.last(), Some(&300));
+            assert!(kept.len() < 300 && kept.len() > 100 && kept.windows(2).all(|w| w[1] == w[0] + 1), "{}", kept.len());
+            let spoken = &record[at(record, "〔會議的發言，由舊到新〕")..];
+            let held: usize = log[300 - kept.len()..].iter().map(|u| estimate_tokens(&prompt::render_said(u, &meeting))).sum();
+            assert!(held <= UTTERANCE_TOKENS && estimate_tokens(spoken) <= UTTERANCE_TOKENS + 40, "{held}");
+            // the scribe's minutes are all there, and the cut is said with its number
+            assert!((0..40).all(|n| record.contains(&format!("MIN-{n:02} "))));
+            assert_eq!(out.notes.len(), 1, "{:?}", out.notes);
+            assert!(out.notes[0].contains(&(300 - kept.len()).to_string()), "{}", out.notes[0]);
+
+            // the newest utterance is kept whatever its length, and nothing is said when nothing was left out
+            let mut input = brief_in();
+            input.log = vec![say(1, "author", "UTT-SHORT 短的。"), say(2, "author", &format!("UTT-HUGE {}", "樹".repeat(UTTERANCE_TOKENS + 5_000)))];
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            let user = sent_once(&models).user;
+            assert!(user.contains("UTT-HUGE") && !user.contains("UTT-SHORT"), "the newest alone fills the limit");
+            assert_eq!(out.notes.len(), 1);
+            let (ghost, _) = self::ghost(&answer("好。", None, &[]));
+            assert!(ghost.brief(brief_in()).await.notes.is_empty());
+        }
+
+        fn png(byte: u8) -> Picture {
+            Picture { mime: "image/png".into(), bytes: vec![byte, 1, 2] }
+        }
+
+        /// The sample paper with a second figure in the results (block 6).
+        fn paper_with_two_figures() -> lc_core::PaperDoc {
+            let mut paper = sample::paper();
+            let results = paper.sections.iter_mut().find(|s| s.file == "results.tex").unwrap();
+            results.paragraphs[5] = "\\begin{figure}\n\\includegraphics{figures/second.png}\n\\caption{第二張圖：高度與氣溫}\n\\label{fig:second}\n\\end{figure}".into();
+            paper
+        }
+
+        #[tokio::test]
+        async fn a_picture_goes_to_the_model_and_a_pdf_is_said() {
+            let pdf = Picture { mime: "application/pdf".into(), bytes: vec![9, 9] };
+            let mut input = brief_in();
+            input.paper = paper_with_two_figures();
+            input.part = "results.tex".into();
+            input.view = None;
+            input.pictures = vec![("figures/canopy-temperature.pdf".into(), pdf), ("figures/second.png".into(), png(7))];
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            let ask = sent_once(&models);
+            // the picture goes along, the pdf does not, and the request says which is which
+            assert_eq!(ask.pictures, vec![png(7)]);
+            assert!(ask.user.contains("〔附上的圖，依附上的順序〕\n圖 1：figures/second.png（結果 第 6 段，圖說：第二張圖：高度與氣溫）"), "{}", &ask.user[at(&ask.user, "〔附上的圖")..]);
+            assert!(ask.user.contains("沒有附上：figures/canopy-temperature.pdf"));
+            // in the paper itself: the attached figure is marked with its number, the other says it has only its caption
+            assert!(ask.user.contains("〔這張圖有附上：圖 1〕") && ask.user.contains("〔這張圖的檔案沒有附上，只有圖說〕"));
+            assert!(ask.user.contains("（第 3 段・圖）") && ask.user.contains("（第 5 段・表）"));
+            // and it is said to the author, in the words of the brief
+            assert_eq!(out.notes, vec!["圖 figures/canopy-temperature.pdf 的檔案模型打不開，只讀了圖說。".to_string()]);
+            assert_eq!(out.brief.as_deref(), Some("好。"));
+
+            // two pictures go in the order they were given, and the request names them in that order
+            let mut input = brief_in();
+            input.paper = paper_with_two_figures();
+            input.part = "results.tex".into();
+            input.pictures = vec![("figures/second.png".into(), png(1)), ("figures/canopy-temperature.pdf".into(), png(2))];
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            let ask = sent_once(&models);
+            assert_eq!(ask.pictures, vec![png(1), png(2)]);
+            let list = &ask.user[at(&ask.user, "〔附上的圖")..at(&ask.user, "〔這位專家手上的材料〕")];
+            assert!(at(list, "圖 1：figures/second.png") < at(list, "圖 2：figures/canopy-temperature.pdf"), "{list}");
+            assert!(out.notes.is_empty());
+
+            // no picture: no list, nothing said
+            let (ghost, models) = self::ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(brief_in()).await;
+            assert!(!sent_once(&models).user.contains("〔附上的圖") && out.notes.is_empty());
+        }
+
+        // ── step 4: failures ────────────────────────────────
+
+        fn assert_nothing(out: &BriefOut, before: &SeatStatus) {
+            assert!(out.brief.is_none() && out.overall.is_none() && out.queries.is_empty());
+            assert!(out.why.as_deref().is_some_and(|w| !w.trim().is_empty()), "says why");
+            assert_eq!((out.status.seat.as_str(), &out.status.updated, out.status.asking), (SEAT, &before.updated, before.asking));
+        }
+
+        #[tokio::test]
+        async fn too_slow_is_slow_and_a_failure_is_off_with_the_reason() {
+            // too slow: dropped at give-up time (the real wait is a few hundred milliseconds), nothing used
+            let models = Slowly::models(Duration::from_secs(60), Some(&answer("來不及的資料。", Some("來不及的全篇。"), &["來不及的問題"])));
+            let ghost = CloudGhost::new(models).with_timeouts(Duration::from_millis(50), Duration::from_millis(200));
+            let input = brief_in();
+            let before = input.before.clone();
+            let began = std::time::Instant::now();
+            let out = ghost.brief(input).await;
+            assert!(began.elapsed() < Duration::from_secs(5), "the call was dropped at give-up time");
+            assert_eq!(out.status.link, Link::Slow);
+            assert_nothing(&out, &before);
+            assert!(out.why.as_deref().unwrap().contains("等了"), "{:?}", out.why);
+
+            // a failed call: off, and the reason of the engine is the reason said
+            let out = CloudGhost::new(Slowly::models(Duration::ZERO, None)).brief(brief_in()).await;
+            assert_eq!(out.status.link, Link::Off);
+            assert_nothing(&out, &before);
+            assert!(out.why.as_deref().unwrap().contains("斷線了"), "{:?}", out.why);
+
+            // no model at all, an answer that is no JSON, and JSON of another shape: all off, each with a reason
+            for models in [
+                Arc::new(Models::scripted(&[])),
+                scripted(&["我覺得不用寫。"]),
+                scripted(&[r#"{"資料": "x"}"#]),
+                scripted(&[r#"{"brief": 5, "overall": null, "queries": []}"#]),
+                scripted(&[r#"{"brief": "x", "overall": null, "queries": "y"}"#]),
+            ] {
+                let out = CloudGhost::new(models).brief(brief_in()).await;
+                assert_eq!(out.status.link, Link::Off);
+                assert_nothing(&out, &before);
+            }
+            // a seat that was not asking before is not asking after, and a seat that was keeps asking
+            let quiet = BriefIn { before: SeatStatus { asking: false, ..before.clone() }, ..brief_in() };
+            let out = CloudGhost::new(Slowly::models(Duration::ZERO, None)).brief(quiet).await;
+            assert!(!out.status.asking);
+        }
+
+        #[tokio::test]
+        async fn a_late_answer_within_the_give_up_time_is_used() {
+            // the 20 s of `update` ("late but used is Slow") is not part of `brief`: only giving up is Slow
+            let models = Slowly::models(Duration::from_millis(300), Some(&answer("晚到的資料。", None, &[])));
+            let ghost = CloudGhost::new(models).with_timeouts(Duration::from_millis(100), Duration::from_secs(10));
+            let out = ghost.brief(brief_in()).await;
+            assert_eq!((out.status.link, out.brief.as_deref()), (Link::Ok, Some("晚到的資料。")));
+        }
+
+        #[tokio::test]
+        async fn a_part_the_paper_does_not_have_is_not_asked_for() {
+            let mut input = brief_in();
+            input.part = "gone.tex".into();
+            let before = input.before.clone();
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            assert!(models.sent().is_empty(), "no call is spent on it");
+            assert!(out.why.as_deref().is_some_and(|w| w.contains("gone.tex")) && out.brief.is_none() && out.overall.is_none());
+            assert_eq!((out.status.link, out.status.updated, out.status.asking), (before.link, before.updated, before.asking));
+        }
+
+        #[tokio::test]
+        async fn nothing_is_kept_between_briefs() {
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let first = brief_in();
+            let mut second = brief_in();
+            second.seat = second.meeting.seat("expert-2").unwrap().clone();
+            second.before = SeatStatus::new("expert-2");
+            second.exchange = vec![say(1030, "author", "只有第二位聽到的獨特問題")];
+            second.queries = vec![query("只有第二位問過的獨特問題", QueryState::Done)];
+            ghost.brief(first.clone()).await;
+            ghost.brief(second.clone()).await;
+            ghost.brief(first.clone()).await;
+            let sent = models.sent();
+            assert_eq!(sent.len(), 3);
+            // the same input gives the same request, whatever came between; and nothing of the second is in the first
+            assert_eq!(sent[0].1, sent[2].1);
+            assert!(sent[1].1.user.contains("只有第二位聽到的獨特問題") && !sent[0].1.user.contains("只有第二位聽到的獨特問題"));
+            assert!(!sent[0].1.user.contains("只有第二位問過的獨特問題") && !sent[2].1.user.contains("只有第二位問過的獨特問題"));
+            assert!(sent[1].1.system.contains(&second.seat.role.name) && !sent[1].1.system.contains(&first.seat.field));
+        }
     }
 }
