@@ -321,14 +321,27 @@
     // `?mock&second=0`: the projection alone; `?mock&fresh`: a meeting nobody has looked at yet
     const view = json("view").then((v) => ({ ...v, view: params.has("fresh") ? null : v.view, screen: params.get("second") === "0" ? { ...v.screen, second: null } : v.screen }));
     const looks = (window.__looks = []);
-    const line = (v) => ({ id: v.meeting.id, topic: v.meeting.topic, purpose: v.meeting.purpose, created: v.meeting.created, seats: v.meeting.seats.length });
+    // the meeting without a document (`m0talk`); `?mock&talk` opens the page's first meeting as one
+    const talk = json("talk");
+    const of = (id) => (id === "m0talk" || params.has("talk") ? talk : view);
+    const line = (v) => ({ id: v.meeting.id, topic: v.meeting.topic, purpose: v.meeting.purpose, created: v.meeting.created, seats: v.meeting.seats.length, scene: v.meeting.scene || "revise", contents: (v.meeting.contents || []).length });
+    // twenty meetings held, as many as the list shows: the two of the sample, then older ones
+    const older = (a, b) => Array.from({ length: 18 }, (_, i) => {
+      const from = i % 3 ? b : a, day = new Date(Date.parse("2026-12-04T09:00:00Z") - i * 3 * 864e5).toISOString();
+      const said = ["候車亭的遮蔭要不要分上午和下午來量，還是只看午後最熱的兩小時", "通學步道的寬度", "計畫書的方法一節：樹冠影像怎麼標、誰來標、標幾張才夠", "把上週量的十二個街段先對一遍，看哪幾個要重量"][i % 4];
+      return { ...line(from), id: `m${i + 1}old`, purpose: said, created: day, contents: i % 3 ? (i * 7) % 11 : 0 };
+    });
     return {
       topics: () => view.then((v) => ({ topics: [v.meeting.topic, { app: "pc", doc: "bus-shelters", title: "候車亭遮蔭與等車時間的感受" }, { app: "pc", doc: "school-routes", title: "通學步道的寬度與行人流量" }] })),
       suggest: () => Promise.resolve({ experts: [["微氣候", "都市微氣候"], ["樹木", "都市林業"], ["統計", "實驗設計與統計"]].map(([name, field]) => ({ name, field, why: "", cloud: { model: "sonnet", effort: "high" } })) }),
       roles: () => Promise.resolve({ roles: [["scribe", "書記"], ["search", "搜尋人員"]].map(([id, name]) => ({ id, kind: id, name, cloud: { model: "sonnet", effort: "high" } })), warnings: [] }),
-      createMeeting: () => view.then((v) => ({ meeting: v.meeting, job: "" })),
-      meetings: () => view.then((v) => ({ meetings: [line(v)] })),
-      view: () => view,
+      createMeeting: (m) => (m.topic ? view : talk).then((v) => ({ meeting: v.meeting, job: "" })),
+      meetings: () => Promise.all([view, talk]).then(([a, b]) => ({ meetings: [line(b), line(a), ...older(a, b)] })),
+      view: (id) => of(id),
+      // the native dialog answers with the sample's ten files; a file added twice is one file
+      pickFiles: () => talk.then((v) => ({ paths: v.meeting.contents.map((c) => c.path) })),
+      addContents: (paths) => talk.then((v) => ({ contents: paths.map((p) => v.meeting.contents.find((c) => c.path === p) || { id: "c" + p.length, path: p, title: p.split("/").pop(), kind: "pdf", pages: 0, chars: 0, note: "讀不到文字" }) })),
+      content: (id, cid) => talk.then((v) => { const c = v.meeting.contents.find((x) => x.id === cid) || v.meeting.contents[0]; return { content: c, text: Array.from({ length: 30 }, (_, i) => `（${c.title}，第 ${i + 1} 段）行道樹的樹冠覆蓋率與午後路面溫度的關係，量測在十二個街段進行，每個街段沿人行道每十公尺一個點。`).join("\n\n") }; }),
       say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok,
       paper: () => Promise.resolve(mockPaper()),
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),

@@ -277,6 +277,71 @@ pub fn view() -> MeetingView {
     }
 }
 
+/// The meeting without a document as the page shows it: the 議題 on the table, a few utterances,
+/// the scribe's record so far (conclusions, things to do, open questions), one hand, one seat
+/// still looking something up.
+pub fn talk_view() -> MeetingView {
+    let m = talk();
+    let said = [
+        (AUTHOR, "先講我想要的：十份裡面量樹冠和路面溫度的方法都不一樣，我想知道差在哪，再看我們自己的資料做得出什麼。"),
+        ("expert-1", "量法大致分三種。空拍影像算樹冠覆蓋率，配手持紅外線量路面，是最多篇用的。光達的那兩篇把樹高和冠幅分開算，遮蔭可以直接模擬。還有一篇只用衛星地表溫度，解析度到不了單一街段。"),
+        (AUTHOR, "那我們的資料比較接近哪一種？"),
+        ("expert-2", "你們有逐株的樹籍和三年的修剪紀錄，這是十份裡都沒有的。樹冠在修剪前後的變化可以對上同一街段的溫度，等於每條街自己當對照。"),
+        ("expert-3", "要小心街道走向。同樣的覆蓋率，東西向和南北向的午後遮蔭差很多，有兩篇沒有控制這一點。"),
+        (AUTHOR, "修剪前後這個角度有人做過嗎？幫我查一下。"),
+        ("search", "查到兩篇談修剪對遮蔭的影響，都是單一樹種、一個夏天；沒有看到用多年修剪紀錄對街段溫度的。"),
+        (AUTHOR, "好，那就往這個方向。資料夠不夠先不管，把要確認的列出來。"),
+    ];
+    let log: Vec<Utterance> = said
+        .iter()
+        .enumerate()
+        .map(|(i, (seat, text))| Utterance {
+            seq: 2001 + i as u64,
+            seat: seat.to_string(),
+            at: format!("2026-12-06T09:{:02}:00Z", 2 + i * 2),
+            kind: if *seat == "search" { UtteranceKind::Answer } else if i == 5 { UtteranceKind::Ask } else { UtteranceKind::Say },
+            text: text.to_string(),
+            to: None,
+            about: None,
+        })
+        .collect();
+    let item = |at: usize, text: &str, refs: &[u64]| MinuteItem { at: format!("2026-12-06T09:{at:02}:00Z"), text: text.into(), refs: refs.to_vec() };
+    let minutes = Minutes {
+        items: vec![
+            item(4, "十份的量法分三種：空拍影像配手持紅外線（最多）、光達分開算樹高與冠幅、衛星地表溫度（到不了單一街段）。", &[2001, 2002]),
+            item(8, "我們有而十份都沒有的：逐株樹籍與三年修剪紀錄，可以拿同一街段修剪前後互相對照。", &[2003, 2004]),
+            item(10, "注意：街道走向要控制，東西向與南北向的午後遮蔭差很多；十份裡有兩篇沒有做。", &[2005]),
+            item(14, "查過：修剪對遮蔭的研究有兩篇，都是單一樹種、一個夏天；沒有用多年修剪紀錄對街段溫度的。", &[2006, 2007]),
+            item(16, "結論：題目往「修剪前後的樹冠變化與同一街段的路面溫度」做。", &[2008]),
+            item(16, "待辦（作者）：確認修剪紀錄有沒有日期與修剪量；確認哪些街段有溫度資料。", &[2008]),
+            item(16, "未決：溫度用手持量還是固定測站，還沒談。", &[2008]),
+        ],
+        contradictions: vec![],
+        upto: 2008,
+    };
+    let status = |seat: &str, link: Link, updated: Option<&str>, asking: bool| SeatStatus { seat: seat.into(), link, updated: updated.map(String::from), asking };
+    let seen = View { file: Topic::TALK_FILE.into(), first: 0, last: 0, current: 0 };
+    MeetingView {
+        turn: None,
+        hands: vec![Hand { seat: "expert-3".into(), line: "固定測站太少，建議先盤點有溫度資料的街段".into() }],
+        statuses: vec![
+            status("expert-1", Link::Ok, Some("2026-12-06T09:16:00Z"), false),
+            status("expert-2", Link::Ok, Some("2026-12-06T09:12:00Z"), true),
+            status("expert-3", Link::Ok, Some("2026-12-06T09:15:00Z"), false),
+            status("user", Link::Ok, Some("2026-12-06T09:02:00Z"), false),
+        ],
+        screen: Screen { main: Some(Shown::Paper { view: seen.clone() }), second: None },
+        parked: vec![Parked { term: "冠幅".into(), context: said[1].1.into(), seq: 2002, state: ParkedState::Waiting, draft: None }],
+        proposals: vec![],
+        minutes,
+        view: Some(seen),
+        last_event: 0,
+        warnings: vec![],
+        log,
+        meeting: m,
+    }
+}
+
 /// One event of every kind, in envelopes numbered from 1 (the page's tests read these).
 pub fn events() -> Vec<Envelope> {
     let v = view();
@@ -349,7 +414,7 @@ mod tests {
     #[test]
     fn the_fixtures_of_the_page_are_this_sample() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/tests/fixtures");
-        let files = [("view.json", serde_json::to_value(view()).unwrap()), ("events.json", serde_json::to_value(events()).unwrap()), ("paper.json", serde_json::to_value(paper()).unwrap())];
+        let files = [("view.json", serde_json::to_value(view()).unwrap()), ("events.json", serde_json::to_value(events()).unwrap()), ("paper.json", serde_json::to_value(paper()).unwrap()), ("talk.json", serde_json::to_value(talk_view()).unwrap())];
         for (name, v) in files {
             let path = dir.join(name);
             if std::env::var_os("LC_WRITE_FIXTURES").is_some() {

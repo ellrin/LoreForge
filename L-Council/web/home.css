@@ -1,34 +1,81 @@
-/* 設定會議: the home screen. 01 開始 asks one thing at a time (the paper, what to discuss, who sits
-   down); 02 最近 lists the meetings held. Theme tokens only. */
-.home { overflow-y: auto; padding: 40px 56px 64px; background: var(--bg); }
-.home > .block { max-width: 720px; margin: 0 auto; padding: 18px 0; }
-.home .rows { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
-.home .row { display: flex; align-items: baseline; gap: 12px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); color: var(--text); }
-.home .row:hover, .home .row:focus-visible { border-color: var(--accent-text); }
-.home .row[aria-current="true"] { border-color: var(--accent-text); background: var(--accent-soft); }
-.home .row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.home .row .m { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
-.home .row time { flex: none; font: 500 11px var(--mono); color: var(--faint); }
-.home .step { margin-top: 20px; display: flex; flex-direction: column; gap: 8px; }
-.home .step[hidden] { display: none; }
+/* The entrance (home.js): the look of L-Paper's opening screen (dotted ground, one panel, numbered
+   blocks, cards). Theme tokens only. */
+.home { overflow-y: auto; padding: 32px 24px 48px; background-color: var(--bg); background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 16px 16px; }
+.home-inner { max-width: 720px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.home-block + .home-block { border-top: 1px solid var(--line); padding-top: 14px; }
+.home-block[hidden] { display: none; }
+.home-bh { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; min-height: 30px; }
+.home-bh .n { font: 600 11px var(--mono); color: var(--accent-text); }
+.home-bh h3 { margin: 0; font: 700 13px var(--sans); color: var(--accent-text); }
+.home-bh .c { font: 500 11px var(--mono); color: var(--faint); }
+.home-head { display: flex; align-items: center; gap: 10px; }
+.home-head h2 { margin: 0; font: 700 15px/1.2 var(--sans); }
+
+/* 01 開會: a card for each situation */
+.home-grid { display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); gap: 12px; }
+.home-card { width: 100%; height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-align: center; }
+.home-card:hover, .home-card:focus-visible { background: var(--surface-hover, var(--surface)); border-color: var(--accent-text); }
+.home-card .art { display: grid; place-items: center; color: var(--muted); }
+.home-card .art svg.i { width: 30px; height: 30px; stroke-width: 1.5; }
+.home-card:hover .art, .home-card:focus-visible .art { color: var(--accent-text); }
+.home-label { font: 700 15px/1.2 var(--sans); }
+.home-desc { font: 400 11.5px/1.3 var(--sans); color: var(--muted); }
+
+/* a list: the meetings held, the files added, the papers of L-Paper */
+.open-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.open-list[hidden] { display: none; }
+.open-list.under { margin-top: 10px; }
+.open-list.cap { max-height: 289px; overflow-y: auto; margin-bottom: 10px; }
+/* more below: the last row in sight fades */
+.open-list.cap.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 30px), transparent); mask-image: linear-gradient(#000 calc(100% - 30px), transparent); }
+.open-list li { display: flex; align-items: center; gap: 4px; }
+.open-item { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; background: none; border: 0; border-radius: 6px; color: var(--text); text-align: left; font: 13px var(--sans); }
+button.open-item:hover, button.open-item:focus-visible, .open-item[aria-current="true"] { background: var(--surface); }
+.open-item[aria-current="true"] { box-shadow: inset 0 0 0 1px var(--accent-text); }
+.open-item .art { display: grid; place-items: center; flex: none; color: var(--muted); }
+.open-item .art svg.i { width: 17px; height: 17px; }
+.open-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.open-where { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); color: var(--faint); }
+.open-where.warn { color: var(--warn); font-family: var(--sans); }
+.open-item time { flex: none; width: 3.2em; text-align: right; font: 500 11px var(--mono); color: var(--faint); }
+
+/* the template */
+.home .btn .art { display: grid; place-items: center; }
+.home .seg button { padding: 6px 14px; font-size: 13px; }
+.home .seg button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-soft); }
 .home .line { display: flex; gap: 8px; align-items: center; }
-.home .line input { height: 34px; min-width: 0; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); }
-.home .line input:focus { outline: none; border-color: var(--accent-text); }
+.home .line.multi { align-items: flex-end; }
+.home .line input, .home .line textarea { min-width: 0; box-sizing: border-box; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); font: 14px var(--sans); }
+.home .line input { height: 34px; padding: 0 10px; }
+.home .line textarea { flex: 1; resize: none; min-height: 34px; max-height: 128px; padding: 6px 10px; line-height: 1.5; }
+.home .line input:focus, .home .line textarea:focus { outline: none; border-color: var(--accent-text); }
 .home .line input.grow { flex: 1; }
 .home .line input.nm { flex: none; width: 6.5em; }
 .home .line .btn { height: 34px; flex: none; }
-.home .line span.nm { flex: none; width: 6.5em; padding: 0 10px; font-weight: 600; }
+.home .line .df-mic { flex: none; align-self: flex-end; }
+.home .line span.nm { flex: none; width: 6.5em; padding: 0 10px; box-sizing: border-box; font: 600 14px var(--sans); }
 .home .line span.grow { flex: 1; }
 .home .line span.gap { flex: none; width: 26px; }
 .home .line .pick { flex: none; height: 34px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); font-size: 13px; }
 .home .line .pick:focus { outline: none; border-color: var(--accent-text); }
 .home .line.end { justify-content: flex-end; margin-top: 6px; }
-.home .say { font-size: 13px; color: var(--muted); }
+.home .rows { display: flex; flex-direction: column; gap: 6px; }
+.home .who { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.home .who[hidden] { display: none; }
+.home .say { margin-top: 8px; font-size: 13px; color: var(--muted); }
 .home .say.err { color: var(--warn); }
-/* narrow: an expert's name and field on one line, its model under them */
+.home .say[hidden] { display: none; }
+
+/* narrow: two cards a row; an expert's name and field on one line, its model under them */
 @media (max-width: 700px) {
-  .home { padding: 20px 16px 40px; }
+  .home { padding: 12px 10px 32px; }
+  .home-inner { padding: 14px 12px; }
+  .home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home .seg { display: flex; width: 100%; }
+  .home .seg button { flex: 1; padding: 6px 4px; }
   .home .rows .line:not(.fixed) { flex-wrap: wrap; justify-content: flex-end; margin-bottom: 6px; }
   .home .rows .line:not(.fixed) input.grow { flex: 1 0 calc(100% - 6.5em - 8px); }
   .home .line span.gap { display: none; }
+  /* a warning stays (nothing is skipped silently); the rest gives its room to the name */
+  .open-where:not(.warn) { display: none; }
 }
