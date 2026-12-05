@@ -60,6 +60,8 @@ pub struct PrepDeps {
     pub models: Arc<llm::Models>,
     pub store: Arc<dyn lc_core::Store>,
     pub paper: Arc<dyn lc_core::Paper>,
+    /// The seats' 背後靈: the last stage has it write every seat's 文案 for every section.
+    pub ghost: Arc<dyn lc_core::Ghost>,
     /// The web (paper search and download); tests give `lore_research::MockHttp`.
     pub http: Arc<dyn lore_research::Http>,
     /// L-Reader's address while it runs (`http://127.0.0.1:<port>`); `None` = not running, and
@@ -116,7 +118,7 @@ pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, 
     let Deps { models, cx, room, hub, http, voice, isolated } = deps;
     let reader: Arc<dyn Fn() -> Option<String> + Send + Sync> =
         if isolated { Arc::new(|| None) } else { Arc::new(|| lore_home::ports::live().get("lr").map(|p| format!("http://127.0.0.1:{p}"))) };
-    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), http, reader, downloads: cache.join("prep") });
+    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), ghost: cx.ghost.clone(), http, reader, downloads: cache.join("prep") });
     let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
     Arc::new(AppState { home, data, cache, web, isolated, models, cx, room, hub, jobs, voice })
 }
