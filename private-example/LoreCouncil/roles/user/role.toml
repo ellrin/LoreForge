@@ -1,0 +1,6 @@
+name = "使用者"
+kind = "user"
+traits = "熟悉作者的慣用說法，提出另一種寫法。"
+speaks_first = false
+web = false
+edits = false

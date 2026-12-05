@@ -1,0 +1,31 @@
+[package]
+name = "lorecouncil"
+version.workspace = true
+edition.workspace = true
+description = "L-Council desktop app"
+
+# Desktop shell: starts the local server in-process on a free 127.0.0.1 port and opens a native
+# window on it. Windows uses WebView2, macOS uses WKWebView. The page has no Tauri IPC (it asks the
+# local server), so there is no dialog plugin and no capabilities folder.
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lc-server = { path = "../../crates/server" }
+# valid meeting ids (`lc_core::text::valid_id`) for the lore-lc:// links
+lc-core.workspace = true
+lore-home.workspace = true
+dirs.workspace = true
+# the first-launch permission prompts (lore_shell::permissions::ask_at_launch): microphone, speech
+lore-shell.workspace = true
+# Only for build.rs: DEP_LORE_VOICE_HELPER (the Swift helper to bundle).
+lore-voice.workspace = true
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"
+
+[dev-dependencies]
+# the tests read the example roles and tauri.conf.json
+toml.workspace = true
+serde_json.workspace = true
