@@ -99,9 +99,10 @@ pub struct Models {
     sent: Mutex<Vec<(String, Ask)>>,
 }
 
-/// The tasks of this app over lore-llm's shared ones, then the author's file.
+/// The tasks of this app and lore-cards' card task (the search person drafts cards with it) over
+/// lore-llm's shared ones, then the author's file.
 fn task_table(user_file: Option<&Path>) -> std::result::Result<TaskTable, String> {
-    let base = TaskTable::bundled().merge(TaskTable::parse(crate::TASKS)?);
+    let base = TaskTable::bundled().merge(TaskTable::parse(crate::TASKS)?).merge(lore_cards::search::task_table());
     TaskTable::load(base, user_file.filter(|p| p.is_file()))
 }
 

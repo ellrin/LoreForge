@@ -77,16 +77,35 @@ pub struct Deps {
     pub isolated: bool,
 }
 
-/// The state of a normal run.
-///
-/// W0: every seam is still a fake over the sample meeting (the page runs on mock data); each
-/// package's real part is wired in here when it lands.
+/// The state of a normal run: every seam is its real part.
 pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf) -> Shared {
+    use std::time::Duration;
     let models = Arc::new(llm::Models::new(home.clone(), &data));
-    let fakes = lc_core::fake::Fakes::sample(40, 30_000);
-    let http: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", std::time::Duration::from_secs(60)));
-    let deps = Deps { models, cx: fakes.ctx(), room: fakes.room.clone(), hub: Arc::new(events::Hub::new()), http, voice: lore_voice::Voice::system(), isolated: false };
-    state_with(home, data, cache, web, deps)
+    let http: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", Duration::from_secs(60)));
+    // L-Paper's 潤飾 is a model call (two with a repair): its answers may take minutes
+    let to_paper: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", Duration::from_secs(240)));
+    let voice = lore_voice::Voice::system();
+    let hub = Arc::new(events::Hub::new());
+    let paper: Arc<dyn lc_core::Paper> = Arc::new(paper::LPaper::new(to_paper, Arc::new(|| lore_home::ports::live().get("pc").map(|p| format!("http://127.0.0.1:{p}")))));
+    let mouth = Arc::new(voice::VoiceMouth::new(voice.clone()));
+    lc_core::Mouth::set_on(mouth.as_ref(), voice::aloud_kept(&cache));
+    let cx = Ctx {
+        store: Arc::new(lc_core::store::FileStore::open(&data)),
+        emit: hub.clone(),
+        turns: Arc::new(|seats| Box::new(lc_core::turns::Machine::new(seats))),
+        speaker: Arc::new(roles::speaker::ModelSpeaker::new(models.clone())),
+        ghost: Arc::new(roles::ghost::CloudGhost::new(models.clone())),
+        search: Arc::new(roles::search::WebSearcher::new(models.clone())),
+        terms: Arc::new(roles::terms::BrainTerms::new(models.clone(), home.clone())),
+        cards: Arc::new(roles::cards::BrainCards::new(home.clone())),
+        scribe: Arc::new(roles::scribe::ModelScribe::new(models.clone())),
+        editor: Arc::new(roles::echo::Echo::new(paper.clone())),
+        stylist: Arc::new(roles::user::UserExpert::new(paper.clone())),
+        paper,
+        mouth,
+    };
+    let room = conductor::Conductor::new(cx.clone());
+    state_with(home, data, cache, web, Deps { models, cx, room, hub, http, voice, isolated: false })
 }
 
 /// [`state`] with the model side and the seams given.

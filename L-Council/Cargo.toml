@@ -18,6 +18,7 @@ lore-voice = { path = "../commons/crates/lore-voice" }
 lore-jobs = { path = "../commons/crates/lore-jobs" }
 lore-learn = { path = "../commons/crates/lore-learn" }
 lore-cards = { path = "../commons/crates/lore-cards" }
+kb-core = { path = "../commons/crates/kb-core" }
 lore-research = { path = "../commons/crates/lore-research" }
 lore-words = { path = "../commons/crates/lore-words" }
 serde = { version = "1", features = ["derive"] }

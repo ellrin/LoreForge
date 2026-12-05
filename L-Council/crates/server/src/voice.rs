@@ -113,7 +113,23 @@ pub async fn aloud_put(State(s): State<Shared>, Body(body): Body<Value>) -> Res<
         return Err(ApiError::bad("請給 on：true 或 false"));
     };
     s.cx.mouth.set_on(on);
+    // kept for the next start (a test state keeps nothing on disk)
+    if !s.isolated {
+        if let Err(e) = lore_jobs::write_atomic(&aloud_file(&s.cache), if on { b"on" } else { b"off" }) {
+            eprintln!("lc-server: 出聲 not kept: {e}");
+        }
+    }
     Ok(Json(json!({ "on": s.cx.mouth.on() })))
+}
+
+/// Where the 「出聲」 switch is kept between starts: this machine's choice, not the author's data.
+pub fn aloud_file(cache: &std::path::Path) -> std::path::PathBuf {
+    cache.join("aloud")
+}
+
+/// The switch as it was left (on when never set).
+pub fn aloud_kept(cache: &std::path::Path) -> bool {
+    std::fs::read_to_string(aloud_file(cache)).map(|t| t.trim() != "off").unwrap_or(true)
 }
 
 #[cfg(test)]

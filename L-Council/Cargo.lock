@@ -2107,6 +2107,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures-util",
  "http-body-util",
+ "kb-core",
  "lc-core",
  "lore-cards",
  "lore-engines",
