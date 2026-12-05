@@ -76,7 +76,7 @@ impl Llm {
             shared: self.local_rt.clone(),
             default_model: e.model,
             fallback_home: self.home.as_ref().and_then(|h| h.local_home()),
-            zh_tw: true,
+            zh_tw: lore_llm::zhtw::from_home(self.home.as_ref()),
             ..Default::default()
         });
         let r = Router::new(self.tasks.clone(), f).provider_for_with(task, &RouteOptions::default().with_priority(Priority::Background)).await.map_err(|e| e.to_string())?;

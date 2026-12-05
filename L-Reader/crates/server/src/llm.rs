@@ -142,7 +142,7 @@ impl Llm {
             default_model: e.model,
             fallback_home: self.shared.as_ref().and_then(|h| h.local_home()),
             vision_model: e.vision_model,
-            zh_tw: true,
+            zh_tw: lore_llm::zhtw::from_home(self.shared.as_ref()),
             ..Default::default()
         });
         f

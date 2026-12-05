@@ -291,7 +291,7 @@ impl Llm {
             default_model: e.model,
             fallback_home: crate::loreforge_home().local_home(),
             vision_model: e.vision_model,
-            zh_tw: true,
+            zh_tw: lore_llm::zhtw::from_home(Some(&crate::loreforge_home())),
             include_uncensored: true,
             ..Default::default()
         }
