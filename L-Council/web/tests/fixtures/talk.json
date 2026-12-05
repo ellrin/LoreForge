@@ -204,7 +204,7 @@
           "kind": "expert",
           "name": "微氣候",
           "speaks_first": true,
-          "traits": "從自己的領域看，先講最重要的一點。",
+          "traits": "從自己的領域回答，說出根據。",
           "voice": "",
           "voice_rate": 1.0,
           "web": false
@@ -223,7 +223,7 @@
           "kind": "expert",
           "name": "植物",
           "speaks_first": true,
-          "traits": "從自己的領域看，先講最重要的一點。",
+          "traits": "從自己的領域回答，說出根據。",
           "voice": "",
           "voice_rate": 1.0,
           "web": false
@@ -242,7 +242,7 @@
           "kind": "expert",
           "name": "設計",
           "speaks_first": true,
-          "traits": "從自己的領域看，先講最重要的一點。",
+          "traits": "從自己的領域回答，說出根據。",
           "voice": "",
           "voice_rate": 1.0,
           "web": false

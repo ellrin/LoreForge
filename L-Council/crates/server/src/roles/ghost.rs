@@ -728,7 +728,7 @@ mod tests {
             let ask = sent_once(&models);
             // the fingerprint also covers the sample text (`lc_core::sample`) and `prompt::render_said`: when it
             // fails, check which of the three changed before retaking the numbers from this request
-            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (3121, 14868061781324241722, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
+            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (3112, 6751857998028134300, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
         }
 
         /// What the 背後靈 is asked to write is notes, not a speech: a local model that is handed a ready speech

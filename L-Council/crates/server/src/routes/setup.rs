@@ -360,7 +360,7 @@ mod tests {
         for (id, toml) in [
             ("scribe", "name = \"書記\"\nkind = \"scribe\"\n"),
             ("search", "name = \"搜尋\"\nkind = \"search\"\nweb = true\n"),
-            ("expert", "name = \"專家\"\nkind = \"expert\"\ntraits = \"從自己的領域看，先講最重要的一點。\"\n"),
+            ("expert", "name = \"專家\"\nkind = \"expert\"\ntraits = \"從自己的領域回答，說出根據。\"\n"),
             ("user", "name = \"使用者\"\nkind = \"user\"\n"),
             ("echo", "name = \"echo\"\nkind = \"echo\"\nedits = true\n"),
         ] {
@@ -598,7 +598,7 @@ mod tests {
             seats,
             [("scribe", "書記", ""), ("search", "搜尋", ""), ("expert-1", "微氣候", "都市微氣候"), ("expert-2", "植物", "植物生理"), ("expert-3", "設計", "都市設計"), ("user", "使用者", ""), ("echo", "echo", "")]
         );
-        assert_eq!(m["seats"][2]["role"]["traits"], "從自己的領域看，先講最重要的一點。", "an expert seat is made from the expert role");
+        assert_eq!(m["seats"][2]["role"]["traits"], "從自己的領域回答，說出根據。", "an expert seat is made from the expert role");
 
         // the store has the same meeting
         let stored = kit.fakes.store.meeting(id).unwrap();
@@ -666,7 +666,7 @@ mod tests {
 
     /// The expert role file says this about the cloud (instead of nothing).
     fn expert_role_with(kit: &Kit, cloud: &str) {
-        std::fs::write(kit.shared.data.join("roles/expert/role.toml"), format!("name = \"專家\"\nkind = \"expert\"\ntraits = \"從自己的領域看，先講最重要的一點。\"\n\n[cloud]\n{cloud}")).unwrap();
+        std::fs::write(kit.shared.data.join("roles/expert/role.toml"), format!("name = \"專家\"\nkind = \"expert\"\ntraits = \"從自己的領域回答，說出根據。\"\n\n[cloud]\n{cloud}")).unwrap();
     }
 
     /// `(seat id, model, effort)` of every seat of a created meeting.

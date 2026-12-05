@@ -54,7 +54,7 @@ pub fn roles() -> Vec<Role> {
     vec![
         role("scribe", "書記", RoleKind::Scribe, "整理重點，不逐字記。發現前後矛盾才舉手，指出是哪兩句。"),
         role("search", "搜尋", RoleKind::Search, "不主動發言。被問到才上網查，並附上讀過的頁面。"),
-        role("expert", "專家", RoleKind::Expert, "從自己的領域看，先講最重要的一點。"),
+        role("expert", "專家", RoleKind::Expert, "從自己的領域回答，說出根據。"),
         role("user", "使用者", RoleKind::User, "熟悉作者的慣用說法，提出另一種寫法。"),
         role("echo", "echo", RoleKind::Echo, "作者說要改才動，同意後才寫進論文。"),
     ]
