@@ -116,6 +116,22 @@ mod tests {
 
     const DOC: &str = "street-trees";
 
+    /// The seat builds no prompt: it asks L-Paper for a rewrite. A meeting without a document has no
+    /// paragraph to rewrite, and the table (what a server reads every paper through) refuses before
+    /// L-Paper is asked, so no sentence of this seat can reach such a meeting.
+    #[tokio::test]
+    async fn a_meeting_without_a_document_has_no_other_way_to_write() {
+        let f = lc_core::fake::Fakes::new();
+        let cx = f.ctx();
+        let m = sample::talk();
+        cx.store.create(&m).unwrap();
+        let anchor = lc_core::table::talk_doc(&m).anchor(Topic::TALK_FILE, 0).expect("the 議題 has a line");
+        let table: Arc<dyn Paper> = Arc::new(lc_core::table::Table::new(cx.paper.clone(), cx.store.clone()));
+        let err = UserExpert::new(table).another(&m.id, &anchor, "user").await.unwrap_err();
+        assert!(matches!(&err, Error::Refused(why) if why == lc_core::table::NO_DOCUMENT), "{err}");
+        assert_eq!(*f.paper.writes.lock().unwrap(), 0);
+    }
+
     // ── step 1 ──────────────────────────────────────────
 
     #[tokio::test]

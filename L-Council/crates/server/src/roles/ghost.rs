@@ -98,6 +98,9 @@ const MARKED: &str = "【要寫資料的就是這一節】";
 /// The 背後靈's instructions for writing one 文案 for one expert. The same text for the same seat
 /// every time.
 fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
+    if !meeting.has_document() {
+        return brief_system_talk(seat);
+    }
     let title = if meeting.topic.title.is_empty() { &meeting.topic.doc } else { &meeting.topic.title };
     let mut s = format!("你是「{}」這位專家的背後靈，在背景替它寫它發言時看的資料。你只為這一位專家工作。\n", seat.role.name);
     if !seat.field.trim().is_empty() {
@@ -128,6 +131,39 @@ fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
     s
 }
 
+/// [`brief_system`] for a meeting without a document: nothing is edited, so the 文案 is for the
+/// 議題 (one part, [`lc_core::Topic::TALK_FILE`]) and the overall 文案 says what the author's files are.
+/// The 議題 and the files are in the request, not here, so these instructions are the same for the
+/// whole meeting.
+fn brief_system_talk(seat: &Seat) -> String {
+    let mut s = format!("你是「{}」這位專家的背後靈，在背景替它寫它發言時看的資料。你只為這一位專家工作。\n", seat.role.name);
+    if !seat.field.trim().is_empty() {
+        s.push_str(&format!("這位專家的領域：{}\n", seat.field.trim()));
+    }
+    if !seat.role.traits.trim().is_empty() {
+        s.push_str(&format!("這位專家的特點：{}\n", seat.role.traits.trim()));
+    }
+    s.push_str(&format!(
+        "這場會議沒有要編輯的文件：作者定了一個議題，也可能給了幾份檔案；大家討論議題，書記把結論記下來。\n\
+         \n\
+         你會讀到：議題、作者給的檔案（列出檔名；每一份的全文筆記在材料裡）、這位專家手上的全部材料與它們的來源、會議的全部記錄、這位專家現在的資料、這一次的問答、已經問過搜尋人員的問題。\n\
+         這位專家的本機小模型讀不到你讀的這些。它只讀你寫的資料與會議記錄，並立刻回答。所以你寫的資料就是它發言的根據，要寫到它能直接用。\n\
+         請為議題寫新版的資料（brief），讓這位專家能從自己的領域談這個議題：\n\
+         1. 這個議題從這個領域的觀點看什麼重要。\n\
+         2. 材料裡和議題有關的事實、數字與做法，每一項寫出來自哪一份檔案或哪個來源（檔名、作者、年份）。材料裡沒有的，一個字都不要加。\n\
+         3. 檔案之間說法或做法不一樣的地方：寫出是哪幾份，各怎麼說。\n\
+         4. 還沒有答案的是什麼，材料裡也沒有講到的是什麼。\n\
+         5. 這次會議已經談定的事（看記錄），不要再重複。\n\
+         6. 用短句，讓小模型直接拿來用。不要標題，不要超過幾項的條列。\n\
+         資料最多約 {BRIEF_TOKENS} 字。\n\
+         overall：作者給的每一份檔案寫一兩行，說它是什麼、裡面有什麼，讓專家知道桌上有哪些東西，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。作者沒有給檔案時，填 null。\n\
+         queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
+         brief 與 overall 用繁體中文寫，檔案是別的語言也一樣；檔案與材料裡的術語、專有名詞、符號照原文寫（檔案寫英文就留英文），不要翻譯。queries 用查得到資料的語言寫。\n\
+         回覆一個 JSON：{{\"brief\": 字串, \"overall\": 字串或 null, \"queries\": [字串]}}\n"
+    ));
+    s
+}
+
 fn brief_schema() -> serde_json::Value {
     json!({
         "type": "object",
@@ -150,9 +186,11 @@ struct BriefReply {
     queries: Option<Vec<String>>,
 }
 
-/// Where a material part came from, as the 背後靈 is told (the labels a seat's stream used).
-fn source_label(s: BufferSource) -> &'static str {
+/// Where a material part came from, as the 背後靈 is told (the labels a seat's stream used). In a
+/// meeting without a document a part of the paper is one of the 議題 (there is no paper).
+fn source_label(s: BufferSource, talk: bool) -> &'static str {
     match s {
+        BufferSource::Paper if talk => "議題",
         BufferSource::Paper => "論文",
         BufferSource::Prep => "會前閱讀",
         BufferSource::Ghost => "補充",
@@ -231,10 +269,10 @@ fn pictures_text(paper: &PaperDoc, attached: &[&str], refused: &[&str]) -> Strin
 /// The seat's material, every part with where it came from, at most [`LIBRARY_TOKENS`]: when it is
 /// more, the oldest 會前閱讀 parts are left out first (then the oldest of the rest), and `notes`
 /// says how many.
-fn library_text(library: &[BufferPart], notes: &mut Vec<String>) -> String {
+fn library_text(library: &[BufferPart], talk: bool, notes: &mut Vec<String>) -> String {
     let mut order: Vec<usize> = (0..library.len()).collect();
     order.sort_by_key(|&i| library[i].seq);
-    let rendered: Vec<String> = library.iter().map(|p| format!("〔材料・{}〕\n{}\n\n", source_label(p.source), p.text.trim())).collect();
+    let rendered: Vec<String> = library.iter().map(|p| format!("〔材料・{}〕\n{}\n\n", source_label(p.source, talk), p.text.trim())).collect();
     let tokens: Vec<usize> = rendered.iter().map(|r| estimate_tokens(r)).collect();
     let mut total: usize = tokens.iter().sum();
     let mut left = vec![false; library.len()];
@@ -325,11 +363,71 @@ fn fit_text(text: Option<&str>, max: usize, what: &str, notes: &mut Vec<String>)
     Some(cut_at_sentence(text, max).trim().to_string()).filter(|t| !t.is_empty())
 }
 
+/// What was said since the part's 文案 was written, and the questions already asked of the search
+/// person: the end of every request, the same for a paper and for a 議題.
+fn exchange_text(input: &BriefIn) -> String {
+    let mut s = String::from("〔這一次的問答〕\n");
+    if input.exchange.is_empty() {
+        s.push_str("（這份資料是事先寫的：作者還沒談到這裡，沒有新的發言。）\n");
+    }
+    for u in &input.exchange {
+        s.push_str(&prompt::render_said(u, &input.meeting));
+    }
+    s.push_str(&format!("\n{ASKED_HEAD}"));
+    if input.queries.is_empty() {
+        s.push_str("（還沒有）\n");
+    }
+    for q in &input.queries {
+        s.push_str(&format!("- {}（{}）\n", q.question.trim(), state_label(q.state)));
+    }
+    s
+}
+
+/// A file's kind as the 背後靈 reads it ([`lc_core::Content::kind`]).
+fn kind_label(kind: &str) -> &str {
+    match kind {
+        "pdf" => "PDF",
+        "text" => "文字檔",
+        "document" => "文件",
+        "slides" => "簡報",
+        other => other,
+    }
+}
+
+/// What a 背後靈 reads of a meeting without a document where a paper would be: the 議題 as the
+/// author wrote it (`section` = [`lc_core::Topic::TALK_FILE`]), then his files, each by title with
+/// its kind and pages and what could not be read of it; never the path. Their full-text notes are
+/// in the material.
+fn talk_text(section: &PaperSection, meeting: &Meeting) -> String {
+    let mut s = String::from("〔議題〕\n");
+    if section.paragraphs.is_empty() {
+        s.push_str("（作者還沒寫議題）\n");
+    }
+    for p in &section.paragraphs {
+        s.push_str(&format!("{}\n", p.trim()));
+    }
+    s.push_str("\n〔作者給的檔案〕\n");
+    if meeting.contents.is_empty() {
+        s.push_str("（沒有）\n");
+    }
+    for (n, c) in meeting.contents.iter().enumerate() {
+        let pages = if c.pages > 0 { format!("，{} 頁", c.pages) } else { String::new() };
+        let note = if c.note.trim().is_empty() { String::new() } else { format!("〔{}〕", c.note.trim()) };
+        s.push_str(&format!("{}. {}（{}{pages}）{note}\n", n + 1, c.title.trim(), kind_label(&c.kind)));
+    }
+    s.push('\n');
+    s
+}
+
 impl CloudGhost {
     /// The one request of a [`Ghost::brief`], and what it had to leave out or could not attach: the
     /// whole paper, the seat's material, the record, what the seat has, where the author is
-    /// looking, this exchange, the questions already asked; the pictures ride along.
+    /// looking, this exchange, the questions already asked; the pictures ride along. A meeting
+    /// without a document has [`CloudGhost::brief_ask_talk`] instead.
     fn brief_ask(input: &BriefIn, section: &PaperSection) -> (Ask, Vec<String>) {
+        if !input.meeting.has_document() {
+            return CloudGhost::brief_ask_talk(input, section);
+        }
         let mut notes = Vec::new();
         let mut ask = Ask::new(brief_system(&input.seat, &input.meeting), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
         let (mut attached, mut refused) = (Vec::new(), Vec::new());
@@ -343,7 +441,7 @@ impl CloudGhost {
         }
         let mut user = paper_text(&input.paper, &input.part, &attached, &refused);
         user.push_str(&pictures_text(&input.paper, &attached, &refused));
-        user.push_str(&library_text(&input.library, &mut notes));
+        user.push_str(&library_text(&input.library, false, &mut notes));
         user.push_str(&record_text(&input.meeting, &input.minutes, &input.log, &mut notes));
 
         let title = section.title.trim();
@@ -353,24 +451,34 @@ impl CloudGhost {
             let at = input.paper.section(&v.file).map(|s| s.title.trim().to_string()).unwrap_or_else(|| v.file.clone());
             user.push_str(&format!("〔作者現在看的地方〕\n{at} {}，當前段落是第 {} 段。\n\n", v.label(), v.current + 1));
         }
-        user.push_str("〔這一次的問答〕\n");
-        if input.exchange.is_empty() {
-            user.push_str("（這份資料是事先寫的：作者還沒談到這裡，沒有新的發言。）\n");
-        }
-        for u in &input.exchange {
-            user.push_str(&prompt::render_said(u, &input.meeting));
-        }
-        user.push_str(&format!("\n{ASKED_HEAD}"));
-        if input.queries.is_empty() {
-            user.push_str("（還沒有）\n");
-        }
-        for q in &input.queries {
-            user.push_str(&format!("- {}（{}）\n", q.question.trim(), state_label(q.state)));
-        }
+        user.push_str(&exchange_text(input));
         let overall = if input.overall.is_none() { "全篇的資料還沒有，這次也要寫（overall）。" } else { "全篇的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。" };
         user.push_str(&format!("\n〔現在〕請為「{title}」這一節寫新版的資料。{overall}\n"));
         ask.user = user;
         (ask, notes)
+    }
+
+    /// [`CloudGhost::brief_ask`] for a meeting without a document: the 議題 and the author's files
+    /// by title where a paper would be, then the same material, record, what the seat has, this
+    /// exchange and questions. No picture is attached (the 議題 has none).
+    fn brief_ask_talk(input: &BriefIn, section: &PaperSection) -> (Ask, Vec<String>) {
+        let mut notes = Vec::new();
+        let ask = Ask::new(brief_system(&input.seat, &input.meeting), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
+        let mut user = talk_text(section, &input.meeting);
+        user.push_str(&library_text(&input.library, true, &mut notes));
+        user.push_str(&record_text(&input.meeting, &input.minutes, &input.log, &mut notes));
+        let have = |b: &Option<lc_core::Brief>| b.as_ref().map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "（還沒有）".into());
+        user.push_str(&format!("\n〔這位專家現在的資料・全部內容〕\n{}\n\n〔這位專家現在的資料・議題〕\n{}\n\n", have(&input.overall), have(&input.brief)));
+        user.push_str(&exchange_text(input));
+        let overall = if input.meeting.contents.is_empty() {
+            "作者沒有給檔案，overall 填 null。"
+        } else if input.overall.is_none() {
+            "全部內容的資料還沒有，這次也要寫（overall）。"
+        } else {
+            "全部內容的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。"
+        };
+        user.push_str(&format!("\n〔現在〕請為議題寫新版的資料。{overall}\n"));
+        (Ask { user, ..ask }, notes)
     }
 
     /// A `brief` that wrote nothing: the link says why; the time and `asking` stay as they were.
@@ -384,8 +492,10 @@ impl CloudGhost {
 impl Ghost for CloudGhost {
     async fn brief(&self, input: BriefIn) -> BriefOut {
         // a part the paper no longer has is not worth a call; asking again cannot fix it either
+        let talk = !input.meeting.has_document();
         let Some(section) = input.paper.section(&input.part) else {
-            return CloudGhost::brief_failed(&input, input.before.link, format!("論文裡已經沒有 {} 這一節，不用再寫它的資料。", input.part));
+            let why = if talk { format!("這場會議只有議題一份資料，沒有 {} 這一份，不用再寫。", input.part) } else { format!("論文裡已經沒有 {} 這一節，不用再寫它的資料。", input.part) };
+            return CloudGhost::brief_failed(&input, input.before.link, why);
         };
         let (ask, mut notes) = CloudGhost::brief_ask(&input, section);
         let answered = tokio::time::timeout(self.give_up, self.models.json(task::GHOST, &ask)).await;
@@ -398,13 +508,14 @@ impl Ghost for CloudGhost {
         let Ok(reply) = serde_json::from_value::<BriefReply>(value) else {
             return CloudGhost::brief_failed(&input, Link::Off, "回覆不是約定的格式".into());
         };
-        let brief = fit_text(Some(&reply.brief), BRIEF_TOKENS, &format!("「{}」這一節", section.title.trim()), &mut notes);
-        let overall = fit_text(reply.overall.as_deref(), OVERALL_TOKENS, "全篇", &mut notes);
+        let (part_name, whole_name) = if talk { ("議題".to_string(), "全部內容") } else { (format!("「{}」這一節", section.title.trim()), "全篇") };
+        let brief = fit_text(Some(&reply.brief), BRIEF_TOKENS, &part_name, &mut notes);
+        let overall = fit_text(reply.overall.as_deref(), OVERALL_TOKENS, whole_name, &mut notes);
         let queries = brief_queries(&reply.queries.unwrap_or_default(), &input.queries);
         // the time moves only when something was written
         let grew = brief.is_some() || overall.is_some();
         let status = SeatStatus { seat: input.seat.id.clone(), link: Link::Ok, updated: if grew { Some(now()) } else { input.before.updated.clone() }, asking: !queries.is_empty() };
-        let why = brief.is_none().then(|| "這一次沒有寫出這一節的資料，先用原來的。".to_string());
+        let why = brief.is_none().then(|| if talk { "這一次沒有寫出議題的資料，先用原來的。" } else { "這一次沒有寫出這一節的資料，先用原來的。" }.to_string());
         BriefOut { status, brief, overall, queries, why, notes }
     }
 }
@@ -600,6 +711,147 @@ mod tests {
             assert_eq!(schema["required"], json!(["brief", "overall", "queries"]));
             assert_eq!(schema["properties"]["overall"]["type"], json!(["string", "null"]));
             assert!(ask.pictures.is_empty());
+        }
+
+        /// FNV-1a: a fixed fingerprint of a text (the standard library's hasher is not promised to stay).
+        fn fnv(text: &str) -> u64 {
+            text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+        }
+
+        /// The request of a meeting about a paper is the one it always was: any change to its words
+        /// or its order shows here (the pieces it holds are read one by one in the tests above).
+        #[tokio::test]
+        async fn a_paper_meeting_is_briefed_as_before() {
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            ghost.brief(brief_in()).await;
+            let ask = sent_once(&models);
+            // the fingerprint also covers the sample text (`lc_core::sample`) and `prompt::render_said`: when it
+            // fails, check which of the three changed before retaking the numbers from this request
+            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (2337, 7977035205830201111, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
+        }
+
+        /// The request of a seat in a meeting without a document: the sample 議題 as the one section of
+        /// its paper, ten files, a seat's material (the first part of it from the "paper", then notes
+        /// of the files), two utterances, what the seat has, an exchange.
+        fn talk_in() -> BriefIn {
+            let meeting = sample::talk();
+            let seat = meeting.seat(SEAT).unwrap().clone();
+            let mut library = sample::buffer(SEAT, 3_000);
+            library[1].text = format!("UNIQ-NOTE-OF-A-FILE {}", library[1].text);
+            BriefIn {
+                paper: lc_core::table::talk_doc(&meeting),
+                part: lc_core::Topic::TALK_FILE.into(),
+                view: Some(View { file: lc_core::Topic::TALK_FILE.into(), first: 0, last: 0, current: 0 }),
+                library,
+                pictures: vec![],
+                brief: Some(Brief { version: 2, ..Brief::new(lc_core::Topic::TALK_FILE, "UNIQ-CURRENT-BRIEF 議題要先看量法。", "s", 0) }),
+                overall: Some(Brief::new(Brief::OVERALL, "UNIQ-CURRENT-OVERALL 十份各講什麼。", "s", 0)),
+                minutes: Minutes { items: vec![lc_core::MinuteItem { at: String::new(), text: "UNIQ-MINUTE-ITEM 量法不同是主因。".into(), refs: vec![1002] }], contradictions: vec![], upto: 1002 },
+                log: vec![say(1001, "author", "UNIQ-FIRST-UTTERANCE 先從量法談起。"), say(1002, SEAT, "UNIQ-LAST-UTTERANCE 量法要先統一。")],
+                exchange: vec![say(1003, "author", "UNIQ-EXCHANGE-QUESTION 哪幾份量法不一樣？")],
+                queries: vec![],
+                before: SeatStatus { updated: Some("2026-12-05T08:00:00Z".into()), asking: true, ..SeatStatus::new(SEAT) },
+                meeting,
+                seat,
+            }
+        }
+
+        /// Words that would tell the model there is a paper on the table.
+        const PAPER_WORDS: [&str; 5] = ["論文", "整篇", "這一節", "當前段落", "畫面"];
+
+        #[tokio::test]
+        async fn a_meeting_without_a_document_is_briefed_on_its_topic_and_its_files() {
+            let mut input = talk_in();
+            input.queries = vec![query("UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量", QueryState::Done)];
+            let (meeting, seat, library) = (input.meeting.clone(), input.seat.clone(), input.library.clone());
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            ghost.brief(input).await;
+            let ask = sent_once(&models);
+            let (system, user) = (&ask.system, &ask.user);
+
+            // nothing speaks of a paper, a section of it or what is on a screen, and no picture rides along
+            for words in PAPER_WORDS {
+                assert!(!system.contains(words) && !user.contains(words), "the request says {words}");
+            }
+            assert!(ask.pictures.is_empty());
+
+            // the instructions: no document, for this one expert, what to write, the sizes
+            let (bt, ot) = (BRIEF_TOKENS.to_string(), OVERALL_TOKENS.to_string());
+            for want in ["沒有要編輯的文件", "議題", seat.role.name.as_str(), seat.field.as_str(), "背後靈", "搜尋人員", "一個字都不要加", "不一樣的地方", "每一份檔案寫一兩行", "brief", "overall", "queries", "已經談定", bt.as_str(), ot.as_str()] {
+                assert!(system.contains(want), "system lacks {want}");
+            }
+            // the 議題 in full, then every file by its whole title with its kind, pages and what could not be read
+            let topic = &user[at(user, "〔議題〕")..at(user, "〔作者給的檔案〕")];
+            assert!(topic.contains(&meeting.purpose), "{topic}");
+            let files = &user[at(user, "〔作者給的檔案〕")..at(user, "〔這位專家手上的材料〕")];
+            for (n, c) in meeting.contents.iter().enumerate() {
+                assert!(files.contains(&format!("{}. {}（", n + 1, c.title)), "{}", c.title);
+                assert!(!user.contains(&c.path), "a path is not sent");
+            }
+            assert!(files.contains("1. A city-wide assessment of street tree canopy cover") && files.contains("subtropical districts.pdf（PDF，24 頁）"), "{files}");
+            assert!(files.contains("颱風季倒樹統計與樹種別分析.pdf（PDF，9 頁）〔沒有文字（可能是掃描檔）〕"), "{files}");
+            assert!(files.contains("volunteer-survey-notes.md（文字檔）"), "{files}");
+
+            // the material, a part of the "paper" under the 議題; then the record, what the seat has, the exchange, the questions
+            let material = &user[at(user, "〔這位專家手上的材料〕")..at(user, "〔會議記錄・書記整理〕")];
+            assert!(material.starts_with("〔這位專家手上的材料〕\n〔材料・議題〕\n") && material.contains("〔材料・會前閱讀〕\nUNIQ-NOTE-OF-A-FILE"), "{material}");
+            for p in &library {
+                assert!(material.contains(p.text.trim()));
+            }
+            let record = &user[at(user, "〔會議記錄・書記整理〕")..at(user, "〔這位專家現在的資料・全部內容〕")];
+            assert!(record.contains("UNIQ-MINUTE-ITEM") && record.contains("UNIQ-FIRST-UTTERANCE") && record.contains("UNIQ-LAST-UTTERANCE"));
+            let now = &user[at(user, "〔這位專家現在的資料・全部內容〕")..at(user, "〔這一次的問答〕")];
+            assert!(now.contains("全部內容〕\nUNIQ-CURRENT-OVERALL") && now.contains("・議題〕\nUNIQ-CURRENT-BRIEF"), "{now}");
+            assert!(user[at(user, "〔這一次的問答〕")..at(user, ASKED_HEAD)].contains("UNIQ-EXCHANGE-QUESTION"));
+            assert!(user[at(user, ASKED_HEAD)..].contains("- UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量（已查到）"));
+            let heads = ["〔議題〕", "〔作者給的檔案〕", "〔這位專家手上的材料〕", "〔會議記錄・書記整理〕", "〔這位專家現在的資料・全部內容〕", "〔這位專家現在的資料・議題〕", "〔這一次的問答〕", ASKED_HEAD, "〔現在〕"];
+            let places: Vec<usize> = heads.iter().map(|h| at(user, h)).collect();
+            assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+            assert!(user.ends_with("〔現在〕請為議題寫新版的資料。全部內容的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。\n"), "{user}");
+
+            // the same answer shape and the seat's own model as with a paper
+            let schema = ask.schema.clone().expect("a JSON schema");
+            assert_eq!(schema["required"], json!(["brief", "overall", "queries"]));
+            assert_eq!(ask.cloud, Some(Cloud::default()));
+        }
+
+        #[tokio::test]
+        async fn a_meeting_without_a_document_and_without_files_asks_for_no_overall() {
+            let mut input = talk_in();
+            input.meeting.contents = vec![];
+            input.brief = None;
+            input.overall = None;
+            input.exchange = vec![];
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            ghost.brief(input).await;
+            let user = sent_once(&models).user;
+            assert!(user.contains("〔作者給的檔案〕\n（沒有）\n"), "{user}");
+            assert!(user.ends_with("〔現在〕請為議題寫新版的資料。作者沒有給檔案，overall 填 null。\n"), "{user}");
+            assert!(user.contains("事先寫的") && PAPER_WORDS.iter().all(|w| !user.contains(w)), "{user}");
+            // nothing written yet: said so for the whole and for the 議題, and the questions
+            assert_eq!(user.matches("（還沒有）").count(), 3);
+        }
+
+        #[tokio::test]
+        async fn a_meeting_without_a_document_reports_in_its_own_words() {
+            // a part that is not the 議題: no call, and no talk of a paper
+            let mut input = talk_in();
+            input.part = "intro.tex".into();
+            let (ghost, models) = ghost(&answer("好。", None, &[]));
+            let out = ghost.brief(input).await;
+            assert!(models.sent().is_empty());
+            let why = out.why.expect("a reason");
+            assert!(why.contains("intro.tex") && why.contains("議題") && !why.contains("論文"), "{why}");
+
+            // texts over their share are cut and named for what they are; an empty brief keeps what the seat has
+            let long = "樹冠覆蓋率和路面溫度有關。".repeat(900);
+            let (ghost, _) = self::ghost(&answer(&long, Some(&long), &[]));
+            let out = ghost.brief(talk_in()).await;
+            assert!(out.notes.iter().any(|n| n.starts_with("議題的資料超過")) && out.notes.iter().any(|n| n.starts_with("全部內容的資料超過")), "{:?}", out.notes);
+            assert!(out.notes.iter().all(|n| !n.contains("論文") && !n.contains("全篇") && !n.contains("這一節")), "{:?}", out.notes);
+            let (ghost, _) = self::ghost(&answer("  ", None, &[]));
+            let out = ghost.brief(talk_in()).await;
+            assert!(out.brief.is_none() && out.why.as_deref() == Some("這一次沒有寫出議題的資料，先用原來的。"), "{:?}", out.why);
         }
 
         #[tokio::test]

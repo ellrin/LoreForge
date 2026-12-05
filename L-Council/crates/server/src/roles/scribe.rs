@@ -44,6 +44,40 @@ const SYSTEM: &str = "你是會議的書記。作者和幾位專家正在討論�
 7. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
 只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號]}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
 
+/// What the scribe is told once in a meeting without a document, before the 議題 and the rules:
+/// nothing is edited there, what the meeting leaves is the record.
+const TALK_HEAD: &str = "你是會議的書記。作者和幾位專家正在討論作者定的議題，這場會議沒有要編輯的文件，會議留下來的就是你的記錄。你的工作是把新的發言整理成簡短、有用的記錄。\n";
+
+/// The rules of [`TALK_HEAD`]'s scribe. The record keeps what the meeting concluded, decided and
+/// left open apart from what was only said: a label opens each item, so the shape of the answer
+/// ([`ScribeOut`]) is the same as with a paper.
+const TALK_RULES: &str = "整理的規則：\n\
+1. 不逐字記錄。每一條記錄只有一句話，寫下被主張、被決定或還沒解決的事，不寫誰打了招呼，也不寫客套話。\n\
+2. 每一條記錄的開頭用一個標籤，分清楚它是哪一種：\n\
+「結論：」大家談出來的結果，或作者接受的看法；\n\
+「決定：」作者或大家決定要這樣做；\n\
+「待辦（誰）：」要做的事，括號裡寫誰來做；發言裡沒說是誰，就寫「待辦（沒說誰）：」，不要猜；\n\
+「未解：」提出了、還沒有答案的問題；\n\
+「想法：」一個值得留下、但還沒變成結論的點子或看法。\n\
+3. 只是附和、重複、閒聊，或只是確認上一句的話，不記。沒有值得記的，就不要寫。大約每三到六句發言記一條。\n\
+4. 每一條記錄的 refs 列出它整理的是哪幾句發言，用發言前面的編號（#後面的數字），而且只能用新的發言的編號。\n\
+5. 只有在兩句發言不可能同時為真的時候，才回報矛盾，用 a 和 b 寫出兩句發言的編號（至少一句是新的發言），note 用一句話說明矛盾在哪裡。\n\
+6. 只是看法不同、補充、或是前後說法有程度差別，都不算矛盾。有疑問就不要回報，沒有矛盾時 contradictions 就是空的。\n\
+7. 已經在記錄裡的項目不要重複寫。記錄裡的「未解」後來有了答案，就寫新的「結論：」或「決定：」，不要再寫一次未解。\n\
+8. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
+只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號]}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
+
+/// What the scribe is told once: with a paper on the table [`SYSTEM`], without one the 議題 and
+/// [`TALK_RULES`].
+fn system(meeting: &Meeting) -> String {
+    if meeting.has_document() {
+        return SYSTEM.to_string();
+    }
+    let purpose = meeting.purpose.trim();
+    let topic = if purpose.is_empty() { String::new() } else { format!("議題：{purpose}\n") };
+    format!("{TALK_HEAD}{topic}{TALK_RULES}")
+}
+
 /// The scribe of the meeting, on the task `lc-scribe`.
 pub struct ModelScribe {
     models: Arc<Models>,
@@ -87,6 +121,7 @@ fn line(meeting: &Meeting, u: &Utterance) -> String {
     let who = meeting.name_of(&u.seat);
     let label = match u.kind {
         UtteranceKind::Say => who,
+        UtteranceKind::Focus if !meeting.has_document() => "作者現在看的地方".to_string(),
         UtteranceKind::Focus => "現在討論的段落".to_string(),
         UtteranceKind::Ask => format!("{who} 問搜尋人員"),
         UtteranceKind::Answer => format!("{who} 查到"),
@@ -122,7 +157,7 @@ fn request(meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Mi
         user.push_str(&line(meeting, u));
         user.push_str("\n\n");
     }
-    Ask::new(SYSTEM, user.trim_end().to_string()).json(schema())
+    Ask::new(system(meeting), user.trim_end().to_string()).json(schema())
 }
 
 fn bad_answer() -> Error {
@@ -229,17 +264,28 @@ fn fits_one_request(old: &[MinuteItem]) -> usize {
     n
 }
 
-fn tidy_system() -> String {
+/// The first rule of a tidying. In a meeting without a document the record is what the meeting
+/// leaves, so what it concluded, decided and left open (the labels of [`TALK_RULES`]) stays.
+fn tidy_keep(talk: bool) -> &'static str {
+    if talk {
+        "每一行只有一句話，保留結論、決定、要做的事與誰來做、還沒有答案的問題、數字，以及是誰說的；行首的標籤（結論、決定、待辦、未解、想法）照留，一個未解的問題後來有了答案，只留有答案的那一條。"
+    } else {
+        "每一行只有一句話，保留被決定的事、數字，以及是誰說的。"
+    }
+}
+
+fn tidy_system(talk: bool) -> String {
     format!(
         "你是會議的書記。會議的記錄已經很長，你的工作是把下面較舊的記錄整理成更少、更短的幾行。\n\
 整理的規則：\n\
-1. 每一行只有一句話，保留被決定的事、數字，以及是誰說的。\n\
+1. {}\n\
 2. 只能用下面給的記錄，記錄裡沒有的事不要加。\n\
 3. 意思相近或重複的記錄併成一行，照時間先後排。\n\
 4. 所有的行加起來不超過 {} 個字（英文與數字，四個字元算一個字）。\n\
 5. 每一行的 from 列出它整理的是哪幾條記錄，用記錄前面方括號裡的編號，只能用給的編號。\n\
 6. 用繁體中文寫；記錄裡的術語、專有名詞照原樣寫，不要翻譯。\n\
 只回答 JSON：{{\"lines\": [{{\"text\": 字串, \"from\": [編號]}}]}}。",
+        tidy_keep(talk),
         tidy_budget()
     )
 }
@@ -268,7 +314,7 @@ fn tidy_request(meeting: &Meeting, old: &[MinuteItem]) -> Ask {
     for (n, it) in old.iter().enumerate() {
         user.push_str(&format!("[{}] {}\n", n + 1, it.text.trim().replace('\n', " ")));
     }
-    asked(meeting, Ask::new(tidy_system(), user.trim_end().to_string()).json(tidy_schema()))
+    asked(meeting, Ask::new(tidy_system(!meeting.has_document()), user.trim_end().to_string()).json(tidy_schema()))
 }
 
 fn not_tidied() -> Error {
@@ -785,5 +831,83 @@ mod tests {
         s.note(&m, &log, &new, &Minutes::default()).await.unwrap();
         s.tidy(&m, &minutes_of(12)).await.unwrap();
         assert_eq!(models.sent().iter().map(|(_, a)| a.cloud.clone()).collect::<Vec<_>>(), vec![None, None]);
+    }
+
+    // ── a meeting without a document ───────────────────
+
+    /// Words that would tell the model there is a paper on the table.
+    const PAPER_WORDS: [&str; 4] = ["論文", "段落", "一篇", "畫面"];
+
+    /// A few utterances of the sample meeting without a document (seq 1001 to 1005), the third a
+    /// move of the author's place.
+    fn talk_log(m: &Meeting) -> Vec<Utterance> {
+        let at = |seq: u64, seat: &str, kind: UtteranceKind, text: &str| Utterance { seq, at: format!("2026-12-06T09:{:02}:00Z", seq % 60), ..Utterance::new(seat, kind, text) };
+        vec![
+            at(1001, "author", UtteranceKind::Say, "先把十份的量測方法差在哪整理出來。"),
+            at(1002, "expert-1", UtteranceKind::Say, "樹冠覆蓋率有的用空照，有的用現場調查，要先分開。"),
+            at(1003, "author", UtteranceKind::Focus, "議題"),
+            at(1004, "author", UtteranceKind::Say, "好，下週前我先把空照那幾份列成一張表。"),
+            at(1005, "expert-2", UtteranceKind::Say, &format!("{}還沒有人回答：路面溫度是用哪一種感測器量的？", m.name_of("expert-2"))),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_meeting_without_a_document_notes_conclusions_decisions_and_open_questions() {
+        let m = sample::talk();
+        let log = talk_log(&m);
+        let new = log[1..].to_vec();
+        let (models, s) = scribe(r#"{"items":[{"text":"待辦（作者）：把空照那幾份列成一張表。","refs":[1004]}],"contradictions":[]}"#);
+        let out = s.note(&m, &log, &new, &Minutes::default()).await.unwrap();
+        // the shape of the answer is the one a paper has
+        assert_eq!(out.items.len(), 1);
+        assert_eq!((out.items[0].text.as_str(), out.items[0].refs.clone()), ("待辦（作者）：把空照那幾份列成一張表。", vec![1004]));
+
+        let sent = models.sent();
+        assert_eq!(sent.len(), 1);
+        let ask = &sent[0].1;
+        // the 議題 in full, and nothing speaks of a paper, of a paragraph or of a screen
+        assert!(ask.system.contains(&format!("議題：{}", m.purpose)), "{}", ask.system);
+        for words in PAPER_WORDS {
+            assert!(!ask.system.contains(words) && !ask.user.contains(words), "the request says {words}");
+        }
+        // what is kept apart: conclusions, decisions, things to do and who, open questions, ideas; still tidied
+        for want in ["結論：", "決定：", "待辦（誰）：", "沒說誰", "不要猜", "未解：", "想法：", "不逐字記錄", "不記", "矛盾", "refs"] {
+            assert!(ask.system.contains(want), "system lacks {want}");
+        }
+        let schema = ask.schema.as_ref().expect("a JSON schema");
+        assert_eq!(schema["required"], json!(["items", "contradictions"]));
+        assert_eq!(schema["properties"]["items"]["items"]["required"], json!(["text", "refs"]));
+        // the moved place is not a paragraph; the rest of the request is as with a paper
+        assert!(ask.user.contains("#1003【作者現在看的地方】議題"), "{}", ask.user);
+        assert!(ask.user.contains("#1005【") && ask.user.contains(NEW_MARK) && ask.user.contains("#1001【作者】"));
+
+        // a meeting with no 議題 written has no empty line for it; one about a paper keeps its words
+        let blank = Meeting { purpose: "  ".into(), ..m.clone() };
+        assert!(!system(&blank).contains("議題："));
+        let paper = sample::meeting();
+        assert_eq!(system(&paper), SYSTEM);
+    }
+
+    #[tokio::test]
+    async fn a_meeting_without_a_document_tidies_what_was_decided_and_left_open() {
+        let m = sample::talk();
+        let minutes = minutes_of(32);
+        let reply = lines(&[("結論：樹冠遮蔭是降溫的主因。", &[1, 2, 3, 4, 5, 6, 7, 8]), ("待辦（作者）：列出量測方法的差別。", &[9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])]);
+        let (models, s) = scribe(&reply);
+        let out = s.tidy(&m, &minutes).await.unwrap();
+        // folded as with a paper: the newest stay, every ref survives
+        assert_eq!((out.items.len(), out.items[0].text.as_str()), (2 + 9, "結論：樹冠遮蔭是降溫的主因。"));
+        assert_eq!(out.items[1].refs, (18..=47).collect::<Vec<u64>>());
+
+        let ask = &models.sent()[0].1;
+        for want in ["結論、決定、待辦、未解、想法", "還沒有答案的問題", "誰來做", "375"] {
+            assert!(ask.system.contains(want), "system lacks {want}");
+        }
+        assert!(PAPER_WORDS.iter().all(|w| !ask.system.contains(w) && !ask.user.contains(w)));
+        // a meeting about a paper keeps its own first rule
+        let (models, s) = scribe(&reply);
+        s.tidy(&sample::meeting(), &minutes).await.unwrap();
+        let system = &models.sent()[0].1.system;
+        assert!(system.contains("1. 每一行只有一句話，保留被決定的事、數字，以及是誰說的。\n") && !system.contains("未解"), "{system}");
     }
 }

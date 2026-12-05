@@ -191,6 +191,18 @@ mod tests {
         assert_eq!(models.sent()[0].1.user, "什麼是樹冠覆蓋率");
     }
 
+    /// The search person is given only a question and a line about the meeting, so its words are the
+    /// same with or without a document; this pins that they never speak of a paper.
+    #[tokio::test]
+    async fn a_meeting_without_a_document_asks_the_search_person_with_its_topic() {
+        let m = lc_core::sample::talk();
+        let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
+        s.answer(&Cloud::default(), "路面溫度的感測器有哪幾種", &m.purpose).await.unwrap();
+        let ask = &models.sent()[0].1;
+        assert!(ask.user.starts_with("路面溫度的感測器有哪幾種\n") && ask.user.contains(&format!("這場會議的主題：{}", m.purpose)), "{}", ask.user);
+        assert!(!ask.system.contains("論文") && !ask.user.contains("論文"));
+    }
+
     // ── step 2 ──
 
     #[tokio::test]

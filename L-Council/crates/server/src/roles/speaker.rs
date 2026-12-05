@@ -795,6 +795,42 @@ mod tests {
         assert!(sent.iter().all(|(_, system_text, _)| system_text == &system(&s.seat, &m)));
     }
 
+    // ── a meeting without a document ───────────────────
+
+    /// The speaker builds no words of its own: what a seat reads comes from `lc_core::prompt`. This
+    /// pins what actually reaches the model in a meeting without a document: its 議題 and the files'
+    /// 文案, never a paper, a section of it or the paragraphs on a screen.
+    #[tokio::test]
+    async fn a_meeting_without_a_document_speaks_from_its_topic_not_a_paper() {
+        let m = sample::talk();
+        let seat = m.seat("expert-1").unwrap().clone();
+        let doc = lc_core::table::talk_doc(&m);
+        let view = View { file: lc_core::Topic::TALK_FILE.into(), first: 0, last: 0, current: 0 };
+        let briefs = vec![brief(Brief::OVERALL, "十份內容各講什麼。"), brief(lc_core::Topic::TALK_FILE, "議題要先看量法。")];
+        let log = vec![Utterance { seq: 1001, ..Utterance::new(lc_core::AUTHOR, lc_core::UtteranceKind::Say, "先從量法談起。") }];
+        let (scene, notes) = Scene::of(Some(&doc), Some(&view), &briefs, &Minutes::default(), &log);
+        assert!(notes.is_empty(), "{notes:?}");
+        let s = Situation { meeting: m.clone(), seat, scene, line: Some(LINE.into()) };
+
+        let models = Arc::new(Models::scripted(&[(task::HAND, &["略過", LINE][..]), (task::SPEAK, &["第一句。第二句。第三句。"][..])]));
+        let speaker = ModelSpeaker::new(models.clone());
+        assert!(speaker.read(&s).await.unwrap());
+        assert_eq!(speaker.hand(&s).await.unwrap().as_deref(), None);
+        speaker.speak(&s, &|_| {}).await.unwrap();
+        let sent = requests(&models);
+        assert_eq!(sent.len(), 3, "the read ahead, the hand, the speech");
+        for (task_name, system_text, user) in &sent {
+            // the 議題 in full and the files, in the instructions; the 文案 in the scene
+            assert!(system_text.contains(&format!("議題：{}", m.purpose)) && system_text.contains("作者給的內容（10 份"), "{task_name}: {system_text}");
+            assert!(user.contains("〔你的資料・全部內容〕\n十份內容各講什麼。") && user.contains("〔你的資料・議題〕\n議題要先看量法。") && user.contains("【作者】先從量法談起。"), "{task_name}: {user}");
+            for words in ["論文", "全篇", "這一節", "畫面", "當前段落"] {
+                assert!(!system_text.contains(words) && !user.contains(words), "{task_name} says {words}");
+            }
+        }
+        // the language line at the end of an ask keeps the files' terms, not a paper's
+        assert!(sent[1].2.ends_with("資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n") && sent[2].2.ends_with("資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n"));
+    }
+
     // ── the speech ─────────────────────────────
 
     #[tokio::test]
