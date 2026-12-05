@@ -13,7 +13,7 @@
 //! Where it goes: L-Paper's `POST /api/notes` while it runs (its port in ports.json, else
 //! 7878; it counts as running when `GET /api/notes` answers), else the note file in
 //! `private/PaperComposer/notes/` ([`write_note_file`]); L-Brain's `POST /api/pending`
-//! while it runs, else kb-core's `pending::add` in the member's personal space ([`write_pending`]). Once the other
+//! while it runs, else kb-core's `pending::add` in the member's personal space (both in `lore_cards::pending`). Once the other
 //! app answered, its refusal is shown and nothing is written here (no second copy).
 //! The conversation itself is never written: a pending card keeps only a one-line topic.
 
@@ -29,6 +29,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use kb_core::{Clock, SystemClock};
+use lore_cards::pending;
 use lore_llm::{LlmRequest, Message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -638,33 +639,17 @@ struct CardsSave {
     topic: String,
 }
 
-/// The confirmed cards into `space`'s 待審 (kb-core `pending::add`: only `<space>/pending/` is
-/// written; L-Brain lists them under 待審 when it next opens). Returns the ids.
-pub fn write_pending(space: &Path, cards: &[CardDraft], topic: &str, now: kb_core::clock::Time) -> Result<Vec<String>, String> {
-    let space = lore_store::Space::open(space).map_err(|e| format!("打不開 L-Brain 的空間：{e}"))?;
-    let new: Vec<kb_core::pending::NewPending> = cards
-        .iter()
-        .map(|c| kb_core::pending::NewPending {
-            title: c.title.clone(),
-            kind: c.kind.clone(),
-            tags: c.tags.clone(),
-            summary: c.summary.clone(),
-            body: c.body.clone(),
-            links: c.links.iter().map(|l| kb_core::node::Link { to: l.to.clone(), rel: l.rel.clone(), extra: Default::default() }).collect(),
-            source: c.source.clone(),
-            from_conversation: (!topic.is_empty()).then(|| topic.to_string()),
-            ..Default::default()
-        })
-        .collect();
-    let added = kb_core::pending::add(&space, now, new).map_err(|e| format!("待審卡沒有寫好：{e}"))?;
-    Ok(added.into_iter().map(|c| c.id).collect())
-}
-
-/// The member's personal space (else the first), as L-Brain picks it for a write.
-fn personal_space(s: &Shared) -> Option<PathBuf> {
-    let (roots, member) = s.kb.locate(&s.home);
-    let personal = roots.iter().find(|r| lore_store::Space::open(r.as_path()).is_ok_and(|sp| sp.kind() == lore_store::SpaceKind::Personal && sp.is_member(&member)));
-    personal.or(roots.first()).cloned()
+/// A confirmed card as `lore_cards::pending` takes it (the preview's link titles stay behind).
+fn to_pending(c: &CardDraft) -> pending::PendingDraft {
+    pending::PendingDraft {
+        title: c.title.clone(),
+        kind: c.kind.clone(),
+        summary: c.summary.clone(),
+        body: c.body.clone(),
+        tags: c.tags.clone(),
+        links: c.links.iter().map(|l| pending::PendingLink { to: l.to.clone(), rel: l.rel.clone() }).collect(),
+        source: c.source.clone(),
+    }
 }
 
 async fn cards_save(State(s): State<Shared>, body: Option<Json<CardsSave>>) -> Response {
@@ -690,28 +675,25 @@ async fn cards_save(State(s): State<Shared>, body: Option<Json<CardsSave>>) -> R
     // what L-Brain shows as where a pending card came from
     let source = if topic.is_empty() { "LoreEcho".to_string() } else { format!("LoreEcho：{topic}") };
     let cards: Vec<CardDraft> = cards.into_iter().map(|c| CardDraft { source: source.clone(), ..c }).collect();
-    if let Some(url) = s.kb.server().await {
-        let send: Vec<Value> = cards.iter().map(|c| json!({ "title": c.title, "summary": c.summary, "body": c.body, "tags": c.tags, "links": c.links.iter().map(|l| json!({ "to": l.to, "rel": l.rel })).collect::<Vec<_>>(), "kind": c.kind, "source": c.source, "from_conversation": topic })).collect();
-        return match client().post(format!("{url}/api/pending")).json(&json!({ "cards": send })).send().await {
-            Ok(r) => {
-                let status = r.status();
-                let v: Value = r.json().await.unwrap_or(Value::Null);
-                if status.is_success() {
-                    Json(json!({ "via": "kb", "ids": v["ids"] })).into_response()
-                } else {
-                    bad(StatusCode::BAD_GATEWAY, format!("L-Brain 沒有收下：{}", v["error"].as_str().unwrap_or(status.as_str())))
-                }
+    // Where it goes is decided once, here: L-Brain's API while it runs, else a file in his personal
+    // space (this server's own lookup of L-Brain stays as it was). `lore_cards::pending` takes that one path.
+    let target = match s.kb.server().await {
+        Some(url) => pending::Target::Server(url),
+        None => {
+            let (roots, member) = s.kb.locate(&s.home);
+            match pending::personal_space(&roots, &member) {
+                Some(space) => pending::Target::File(space),
+                None => return bad(StatusCode::SERVICE_UNAVAILABLE, pending::PendingError::Down.to_string()),
             }
-            Err(e) => bad(StatusCode::BAD_GATEWAY, format!("L-Brain 沒有回應：{e}")),
-        };
-    }
-    let Some(space) = personal_space(&s) else { return bad(StatusCode::SERVICE_UNAVAILABLE, "找不到 L-Brain") };
-    let now = SystemClock.now();
-    let sp = space.clone();
-    match tokio::task::spawn_blocking(move || write_pending(&sp, &cards, &topic, now)).await {
-        Ok(Ok(ids)) => Json(json!({ "via": "file", "ids": ids, "space": space })).into_response(),
-        Ok(Err(e)) => bad(StatusCode::INTERNAL_SERVER_ERROR, e),
-        Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    let drafts: Vec<pending::PendingDraft> = cards.iter().map(to_pending).collect();
+    match pending::write(&target, &drafts, &topic, SystemClock.now()).await {
+        Ok(saved) => match saved.via {
+            pending::Via::Server => Json(json!({ "via": saved.via.as_str(), "ids": saved.ids })).into_response(),
+            pending::Via::File => Json(json!({ "via": saved.via.as_str(), "ids": saved.ids, "space": saved.space })).into_response(),
+        },
+        Err(e) => bad(StatusCode::from_u16(e.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), e.to_string()),
     }
 }
 

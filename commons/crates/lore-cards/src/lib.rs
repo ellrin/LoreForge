@@ -23,6 +23,7 @@ use std::time::Duration;
 use kb_core::{KbOptions, KnowledgeBase, NodeFields, Outcome, State};
 use serde_json::{Value, json};
 
+pub mod pending;
 pub mod search;
 #[cfg(feature = "web")]
 mod web;
