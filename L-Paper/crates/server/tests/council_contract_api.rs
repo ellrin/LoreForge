@@ -1,7 +1,10 @@
 //! L-Paper's routes as a contract another app depends on. L-Council (a meeting with agents about a
 //! paper) reads a paper, asks 潤飾 for a rewrite, and after the author agrees saves one paragraph with
 //! `PUT /api/papers/{name}/sections/{file}` (a `source` tag marks the tracked change as not typed
-//! here); 退回 goes through the review record. Own process (the workspace comes from the
+//! here); 退回 goes through the review record. To show a figure to its models it asks for the
+//! picture of one `\includegraphics` file with `GET /api/papers/{name}/figure?path=<file>&w=<px>`
+//! (the editor page's own route: a PDF figure comes back as a PNG, a picture at most `w` wide,
+//! 404 when there is no such file inside the paper). Own process (the workspace comes from the
 //! environment): one temp workspace, a synthetic paper per test, the model replaced by scripted
 //! replies (`PAPERCOMPOSER_LLM_MOCK`), nothing real read or written.
 
@@ -73,6 +76,20 @@ impl Api {
 
     async fn post(&self, path: &str, body: Value) -> (u16, Value) {
         self.json(self.http.post(format!("{}{path}", self.base)).json(&body)).await
+    }
+
+    /// A GET whose answer is a file: status, `content-type` and the bytes.
+    async fn file(&self, path: &str) -> (u16, Option<String>, Vec<u8>) {
+        let r = self.http.get(format!("{}{path}", self.base)).send().await.unwrap();
+        let code = r.status().as_u16();
+        let mime = r.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
+        (code, mime, r.bytes().await.unwrap().to_vec())
+    }
+
+    /// The request L-Council sends for a figure (its `LPaper::figure`): the file as one encoded value,
+    /// at most 1536 px wide.
+    async fn figure(&self, name: &str, file: &str) -> (u16, Option<String>, Vec<u8>) {
+        self.file(&format!("/api/papers/{name}/figure?path={}&w=1536", file.replace('/', "%2F"))).await
     }
 
     /// A synthetic paper with two sections: `results.tex` holds [OLD, OTHER] under a label.
@@ -437,4 +454,151 @@ async fn polish_answers_a_proposal_in_the_shared_shape() {
     assert!(w["error"].as_str().is_some_and(|e| !e.is_empty()), "{w}");
     // a paper that is not there
     assert_eq!(api.post("/api/polish", json!({ "doc": "lc-nothing", "text": OLD, "instruction": "shorter" })).await.0, 404);
+}
+
+// ── a figure of the paper as a picture ────────────────────────────────────────────────────────
+
+/// A solid-colour PNG of `w` x `h` pixels.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    pc_server::thumb::encode_png(&pc_server::thumb::Rgba { w, h, px: [30, 120, 80, 255].repeat((w * h) as usize) })
+}
+
+/// The width of a PNG, or a panic naming what came back instead.
+fn png_width(bytes: &[u8]) -> u32 {
+    pc_server::thumb::png_size(bytes).unwrap_or_else(|| panic!("not a PNG: {} bytes starting {:?}", bytes.len(), &bytes[..bytes.len().min(8)])).0
+}
+
+/// A one-page PDF (a 300 pt wide, `height` pt high page with a filled box) with its cross-reference
+/// table computed, so that any converter reads it, not only a forgiving one.
+fn pdf(height: u32) -> Vec<u8> {
+    let content = "0.2 0.5 0.3 rg 40 40 220 20 re f";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 {height}] /Contents 4 0 R /Resources << >> >>"),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut at = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        at.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for a in at {
+        out.extend(format!("{a:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
+    out
+}
+
+#[tokio::test]
+async fn a_figure_file_is_served_as_it_is() {
+    let api = start().await;
+    let dir = api.paper("lc-fig-asis", "Figure Paper");
+    std::fs::create_dir_all(dir.join("figures")).unwrap();
+    // a small picture of each kind a browser and a model take: its bytes and its media type come back unchanged
+    let kinds: [(&str, Vec<u8>, &str); 4] = [
+        ("trees.png", png(40, 30), "image/png"),
+        ("photo.jpg", [&[0xff, 0xd8, 0xff, 0xe0, 0, 16][..], &[7u8; 40]].concat(), "image/jpeg"),
+        ("anim.gif", [&b"GIF89a"[..], &[1u8; 40]].concat(), "image/gif"),
+        ("scan.webp", [&b"RIFF\x20\0\0\0WEBPVP8 "[..], &[3u8; 40]].concat(), "image/webp"),
+    ];
+    for (name, bytes, mime) in &kinds {
+        std::fs::write(dir.join("figures").join(name), bytes).unwrap();
+        let (code, got_mime, got) = api.figure("lc-fig-asis", &format!("figures/{name}")).await;
+        assert_eq!((code, got_mime.as_deref()), (200, Some(*mime)), "{name}");
+        assert_eq!(&got, bytes, "{name}: the bytes as they are");
+        // the page asks without a width (export and print): the same
+        let (code, got_mime, got) = api.file(&format!("/api/papers/lc-fig-asis/figure?path=figures%2F{name}")).await;
+        assert_eq!((code, got_mime.as_deref(), &got), (200, Some(*mime), bytes), "{name} without a width");
+    }
+    // a picture wider than asked is made no wider than that (a model reads at most about 1600 px), and the
+    // file itself is left alone; without a width it is as it is
+    let wide = png(2000, 8);
+    std::fs::write(dir.join("figures/wide.png"), &wide).unwrap();
+    let (code, mime, got) = api.figure("lc-fig-asis", "figures/wide.png").await;
+    assert_eq!((code, mime.as_deref(), png_width(&got)), (200, Some("image/png"), 1536));
+    assert_eq!(std::fs::read(dir.join("figures/wide.png")).unwrap(), wide);
+    assert_eq!(api.file("/api/papers/lc-fig-asis/figure?path=figures%2Fwide.png").await.2, wide);
+}
+
+#[tokio::test]
+async fn a_figure_named_without_extension_is_found() {
+    let api = start().await;
+    let dir = api.paper("lc-fig-bare", "Figure Paper");
+    std::fs::create_dir_all(dir.join("figures")).unwrap();
+    let trees = png(20, 10);
+    std::fs::write(dir.join("figures/trees.png"), &trees).unwrap();
+    std::fs::write(dir.join("figures/photo.jpg"), [0xff, 0xd8, 0xff, 0xe0, 0, 16, 7, 7]).unwrap();
+    // `\includegraphics{figures/trees}`: the file that has an extension LaTeX would take
+    let (code, mime, got) = api.figure("lc-fig-bare", "figures/trees").await;
+    assert_eq!((code, mime.as_deref(), got), (200, Some("image/png"), trees));
+    let (code, mime, _) = api.figure("lc-fig-bare", "figures/photo").await;
+    assert_eq!((code, mime.as_deref()), (200, Some("image/jpeg")));
+    // nothing of that name, with or without an extension, or no such paper: 404
+    for file in ["figures/none", "figures/none.png", "none"] {
+        assert_eq!(api.figure("lc-fig-bare", file).await.0, 404, "{file}");
+    }
+    assert_eq!(api.figure("lc-fig-nothing", "figures/trees").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_figure_outside_the_paper_is_refused() {
+    let api = start().await;
+    let dir = api.paper("lc-fig-out", "Figure Paper");
+    std::fs::create_dir_all(dir.join("figures")).unwrap();
+    std::fs::write(dir.join("figures/trees.png"), png(20, 10)).unwrap();
+    // a picture of another paper of the workspace: by a way up out of this paper, and by its absolute path
+    let other = api.paper("lc-fig-other", "Other Paper");
+    std::fs::create_dir_all(other.join("figures")).unwrap();
+    let secret = png(21, 11);
+    std::fs::write(other.join("figures/secret.png"), &secret).unwrap();
+    let absolute = other.join("figures/secret.png").display().to_string();
+    for file in ["../lc-fig-other/figures/secret.png", "figures/../../lc-fig-other/figures/secret.png", "../lc-fig-other/figures/secret", absolute.as_str(), "figures\\..\\..\\lc-fig-other\\figures\\secret.png"] {
+        let (code, _, got) = api.figure("lc-fig-out", file).await;
+        // this route answers 404 for a name that goes outside the paper (L-Council never sends one, and
+        // refuses it before asking); what matters is that the other paper's file does not come back
+        assert_eq!(code, 404, "{file}");
+        assert_ne!(got, secret, "{file}: a file outside the paper must not come back");
+    }
+    // what is inside still comes back, and the other paper's own picture is reached through its own name
+    assert_eq!(api.figure("lc-fig-out", "figures/trees.png").await.0, 200);
+    assert_eq!(api.figure("lc-fig-other", "figures/secret.png").await.2, secret);
+}
+
+#[tokio::test]
+async fn a_pdf_figure_becomes_a_picture() {
+    let api = start().await;
+    let dir = api.paper("lc-fig-pdf", "Figure Paper");
+    std::fs::create_dir_all(dir.join("figures")).unwrap();
+    std::fs::write(dir.join("figures/plot.pdf"), pdf(200)).unwrap();
+    // L-Paper's own plots are PDFs: the first page as a PNG (Ghostscript, or `sips` on a Mac). Where
+    // neither exists this route says 415 and the caller says so; it never hands a PDF out as a picture.
+    let can_convert = cfg!(target_os = "macos") || pc_server::texmeasure::tool("gs").is_some();
+    let (code, mime, got) = api.figure("lc-fig-pdf", "figures/plot.pdf").await;
+    if !can_convert {
+        assert_eq!(code, 415, "no tool turns a PDF into a picture here");
+        return;
+    }
+    assert_eq!((code, mime.as_deref()), (200, Some("image/png")), "{}", String::from_utf8_lossy(&got[..got.len().min(200)]));
+    assert!(png_width(&got) > 0 && png_width(&got) <= 1600, "a page at most 1600 px wide");
+    // named without the extension: the same picture; asked narrower: made that narrow
+    assert_eq!(api.figure("lc-fig-pdf", "figures/plot").await.2, got);
+    let (code, mime, narrow) = api.file("/api/papers/lc-fig-pdf/figure?path=figures%2Fplot.pdf&w=256").await;
+    assert_eq!((code, mime.as_deref(), png_width(&narrow)), (200, Some("image/png"), 256));
+    // the converted page is kept in the cache folder (here under the test's own home), not beside the paper
+    let cache = dirs::cache_dir().unwrap().join("PaperComposer/figures");
+    assert!(cache.starts_with(root().join("home")), "{}", cache.display());
+    assert!(std::fs::read_dir(&cache).unwrap().filter_map(Result::ok).any(|e| e.path().extension().is_some_and(|x| x == "png")), "{}", cache.display());
+    assert_eq!(std::fs::read_dir(dir.join("figures")).unwrap().count(), 1, "nothing written into the paper");
+    // a changed file is made again: the cache is keyed by the file and its time of change (whole seconds)
+    let file = dir.join("figures/plot.pdf");
+    let high = pc_server::thumb::png_size(&got).unwrap().1;
+    std::fs::write(&file, pdf(100)).unwrap();
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    let (code, _, again) = api.figure("lc-fig-pdf", "figures/plot.pdf").await;
+    assert_eq!(code, 200);
+    assert!(pc_server::thumb::png_size(&again).unwrap().1 < high, "the page is half as high now: the new file is converted, not the cached one");
 }
