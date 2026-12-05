@@ -371,7 +371,9 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
             cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second } });
             Ok(())
         }
-        Err(e @ Error::Conflict(_)) => {
+        // the paragraph changed under an open rewrite: it no longer fits. An undo that L-Paper
+        // refuses leaves the rewrite as it is (written), so it can be undone there.
+        Err(e @ Error::Conflict(_)) if d == Decision::Agree => {
             let stale = Proposal { state: ProposalState::Stale, ..p };
             cx.store.put_proposal(meeting, &stale)?;
             cx.emit.emit(meeting, Event::Proposal { proposal: stale });
@@ -952,6 +954,24 @@ mod tests {
         assert_eq!(stale, Proposal { state: ProposalState::Stale, ..p });
         assert_eq!(f.emit.events(M)[n..], [Event::Proposal { proposal: stale }]);
         assert_eq!((*f.paper.writes.lock().unwrap(), cx.store.log(M).unwrap().len()), (0, logged));
+    }
+
+    #[tokio::test]
+    async fn an_undo_that_does_not_fit_leaves_the_rewrite_written() {
+        let (f, cx) = sample_desk();
+        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
+        let applied = cx.store.proposals(M).unwrap().remove(0);
+        f.paper.edit_outside("intro.tex", 1, "寫入之後又在別處改過。");
+        let n = f.emit.kinds(M).len();
+
+        let e = decide(&cx, M, &p.id, Decision::Undo).await.unwrap_err();
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+        // still written, not marked as no longer fitting: nothing was sent, nothing changed
+        assert_eq!(cx.store.proposals(M).unwrap().remove(0), applied);
+        assert_eq!(f.emit.kinds(M).len(), n);
     }
 
     #[tokio::test]

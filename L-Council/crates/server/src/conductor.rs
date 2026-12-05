@@ -33,6 +33,10 @@ const GHOST_EXCHANGE: usize = 12;
 /// A turn machine that keeps answering with commands that feed it again is stopped after this
 /// many events in one go (a bug in it must not hang the server).
 const MAX_STEPS: usize = 200;
+/// A seat that has not said whether it raises its hand by now is passed over, so one slow seat
+/// (a model that hangs, a slow cloud fallback) does not hold the others back for good. Above the
+/// slowest first reading of four full seats that was measured (docs/l-council.md §8: 219 s).
+const HAND_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 /// What the author can do after a seat failed.
 const AGAIN: &str = "再點一次這一席，或先聽其他人";
 
@@ -209,14 +213,21 @@ struct Inner {
     meets: Mutex<HashMap<String, Arc<Meet>>>,
     /// Every spawned task, for [`Conductor::settled`].
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// [`HAND_WAIT`], shorter in a test.
+    hand_wait: std::time::Duration,
 }
 
 impl Conductor {
     pub fn new(cx: Ctx) -> Arc<Conductor> {
+        Conductor::waiting(cx, HAND_WAIT)
+    }
+
+    /// [`Conductor::new`] that waits this long for a seat's hand.
+    fn waiting(cx: Ctx, hand_wait: std::time::Duration) -> Arc<Conductor> {
         let spy = Arc::new(Spy { inner: cx.emit.clone(), last: Mutex::new(HashMap::new()) });
         let mut cx = cx;
         cx.emit = spy.clone();
-        Arc::new(Conductor { inner: Arc::new(Inner { cx, spy, meets: Mutex::new(HashMap::new()), tasks: Mutex::new(Vec::new()) }) })
+        Arc::new(Conductor { inner: Arc::new(Inner { cx, spy, meets: Mutex::new(HashMap::new()), tasks: Mutex::new(Vec::new()), hand_wait }) })
     }
 
     /// For tests: wait until all background work (speeches, hands, ghost updates, the scribe, and
@@ -294,10 +305,13 @@ impl Inner {
     fn view(&self, id: &str) -> Result<MeetingView> {
         let m = self.meet(id)?;
         let store = &self.cx.store;
+        // What was last sent is taken before the store is read: an utterance stored in between is
+        // then in the view and also sent again after `last_event` (the page keeps one of the two),
+        // never in neither.
+        let (last, last_event) = self.spy.snapshot(id);
         let meeting = store.meeting(id)?;
         let log = store.log(id)?;
         let proposals = store.proposals(id)?;
-        let (last, last_event) = self.spy.snapshot(id);
         let screen = last.screen.unwrap_or_else(|| Screen {
             main: Screen::main_of(&log, None),
             second: proposals.iter().find(|p| p.state == ProposalState::Open).map(|p| Shown::Proposal { id: p.id.clone() }),
@@ -369,6 +383,10 @@ impl Inner {
         let question = question.trim().to_string();
         if question.is_empty() {
             return Err(Error::Invalid("要問搜尋人員什麼？".into()));
+        }
+        // said here, to the one who asked: the work below reports only a search that failed
+        if m.search_seat().is_none() {
+            return Err(Error::Invalid("這場會議沒有搜尋人員，開會時請一位入座".into()));
         }
         let me = self.clone();
         self.spawn(async move {
@@ -455,7 +473,10 @@ impl Inner {
     }
 
     fn error(&self, m: &Meet, seat: &str, e: &Error) {
-        self.emit(&m.id, Event::Error { seat: Some(seat.to_string()), message: format!("{} 這次沒成功：{e}", m.meeting.name_of(seat)), action: AGAIN.into() });
+        // what was asked could not be done as asked: the message itself says what to do, and
+        // asking the same again would not help
+        let action = if matches!(e, Error::Invalid(_)) { String::new() } else { AGAIN.to_string() };
+        self.emit(&m.id, Event::Error { seat: Some(seat.to_string()), message: format!("{} 這次沒成功：{e}", m.meeting.name_of(seat)), action });
     }
 
     /// A seat could not speak: tell the author, and give the turn back through the machine.
@@ -499,18 +520,19 @@ impl Inner {
             if m.round.load(Ordering::SeqCst) != round {
                 return;
             }
-            let speaker = me.cx.speaker.clone();
+            let (speaker, wait) = (me.cx.speaker.clone(), me.hand_wait);
             let answers = join_all(asked.iter().map(|(seat, sit)| {
                 let speaker = speaker.clone();
-                async move { (seat, speaker.hand(sit).await) }
+                async move { (seat, tokio::time::timeout(wait, speaker.hand(sit)).await) }
             }))
             .await;
             let mut hands = Vec::new();
             for (seat, answer) in answers {
                 match answer {
-                    Ok(Some(line)) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
-                    Ok(_) => {}
-                    Err(e) => m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name)),
+                    Ok(Ok(Some(line))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name)),
+                    Err(_) => m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.hand_wait.as_secs())),
                 }
             }
             let mut g = m.gate.lock().await;
@@ -1313,6 +1335,47 @@ mod tests {
         assert_eq!(fed(&f), vec![TurnEvent::AuthorSaid { to: None }, TurnEvent::Failed { seat: "expert-1".into() }]);
         assert_eq!(f.store.log(M).unwrap().len(), 11, "no speech was stored");
         assert_eq!(*lock(&f.mouth.said), ["stop", "begin expert-1", "stop"]);
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_never_answers_does_not_hold_the_other_hands_back() {
+        /// expert-2 never says whether it raises its hand.
+        struct OneHangs;
+        #[async_trait]
+        impl Speaker for OneHangs {
+            async fn hand(&self, s: &Situation) -> Result<Option<String>> {
+                if s.seat.id == "expert-2" {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Some(format!("{} 有話說", s.seat.id)))
+            }
+            async fn speak(&self, _s: &Situation, _on: OnPiece<'_>) -> Result<String> {
+                Ok("說完了。".into())
+            }
+        }
+        let f = Fakes::sample(10, 3_000);
+        let mut cx = f.ctx();
+        cx.speaker = Arc::new(OneHangs);
+        let c = Conductor::waiting(cx, std::time::Duration::from_millis(40));
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into(), "expert-3".into()] }]);
+        c.say(M, "大家怎麼看？", None).await.unwrap();
+        c.settled().await;
+        let hands = fed(&f).into_iter().find_map(|e| if let TurnEvent::Hands { hands } = e { Some(hands) } else { None }).expect("the round came back");
+        assert_eq!(hands.iter().map(|h| h.seat.as_str()).collect::<Vec<_>>(), ["expert-1", "expert-3"]);
+        let w = warnings(&c).await;
+        assert!(w.iter().any(|x| x.contains(&f.store.meeting(M).unwrap().name_of("expert-2")) && x.contains("當作略過")), "{w:?}");
+    }
+
+    #[tokio::test]
+    async fn an_error_that_asking_again_cannot_fix_does_not_say_to_ask_again() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        let m = meet(&c);
+        c.inner.error(&m, "echo", &Error::Invalid("請說要怎麼改這一段".into()));
+        c.inner.error(&m, "expert-1", &Error::Unavailable("連不上".into()));
+        let e = errors(&f);
+        assert_eq!((e[0].1.contains("請說要怎麼改這一段"), e[0].2.as_str()), (true, ""));
+        assert_eq!(e[1].2, AGAIN);
     }
 
     #[tokio::test]
