@@ -129,6 +129,9 @@ pub struct Models {
     backend: Backend,
     /// With a scripted backend: every request sent, `(task, ask)`, in order.
     sent: Mutex<Vec<(String, Ask)>>,
+    /// The author's choice in the shared profile (`chinese = "taiwan"`): every answer is
+    /// rewritten in Traditional characters and Taiwan's words. Scripted models always are.
+    taiwan: bool,
 }
 
 /// The tasks of this app and lore-cards' card task (the search person drafts cards with it) over
@@ -240,6 +243,7 @@ impl Models {
             task_table(None).expect("built-in tasks")
         });
         let catalog = Catalog::bundled();
+        let taiwan = lore_llm::zhtw::from_home(home.as_ref());
         let real = Real {
             keys: SharedKeys::for_app(SERVICE, None),
             cli: Cli::default(),
@@ -249,7 +253,7 @@ impl Models {
             catalog,
             home,
         };
-        Models { tasks, backend: Backend::Real(Box::new(real)), sent: Mutex::new(Vec::new()) }
+        Models { tasks, backend: Backend::Real(Box::new(real)), sent: Mutex::new(Vec::new()), taiwan }
     }
 
     /// One [`lore_llm::MockProvider`] per task id with its queued replies (the last repeats
@@ -270,7 +274,7 @@ impl Models {
     /// search, a provider that fails or waits).
     pub fn with_providers(providers: Vec<(&str, Arc<dyn LlmProvider>)>) -> Models {
         let map = providers.into_iter().map(|(t, p)| (t.to_string(), p)).collect();
-        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map), sent: Mutex::new(Vec::new()) }
+        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map), sent: Mutex::new(Vec::new()), taiwan: true }
     }
 
     /// With a scripted backend: every request sent so far, `(task, ask)`, in order.
@@ -286,7 +290,12 @@ impl Models {
     /// One call of a model. Whatever comes back, from a local model or a cloud one, as text, as
     /// JSON or piece by piece, goes through [`taiwan`] before anything else sees it: Traditional
     /// characters and Taiwan's words, always (the author: 「輸出要絕對做簡體轉繁體，還有慣用字詞對照轉換」).
+    /// It is his own habit, so it is on where his shared profile says so, with his own words
+    /// (`private/shared/zhtw-words.txt`); the conversion runs on this machine.
     async fn run(&self, task_id: &str, ask: &Ask, call: Call<'_>) -> std::result::Result<Out, String> {
+        if !self.taiwan {
+            return self.run_raw(task_id, ask, call).await;
+        }
         let Call::Stream(on) = call else {
             return self.run_raw(task_id, ask, call).await.map(taiwan_out);
         };

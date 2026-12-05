@@ -46,6 +46,11 @@ LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture
   a role (背後靈, scribe, search person) is the seat's own, chosen when the meeting is set up, default
   Sonnet with high effort (`lc_core::Cloud`, sent with `Ask::cloud`): the author's explicit exception
   to "one model per purpose".
+- Every answer of a model, local or cloud, goes through `Models::run`, which rewrites it in
+  Traditional characters and Taiwan's words on this machine (`lore_llm::zhtw`; a speech clause by
+  clause) when the author's shared profile says `chinese = "taiwan"`. Never show or store a model's
+  text that did not come through it, and never convert piece by piece. The local provider's own
+  `zh_tw` stays off here, so a text is converted once.
 - Nothing is skipped silently: a broken line, a term that did not fit, a paper not found go to the
   meeting's warnings or the job's.
 - Screens are drawn by the main line only (docs/l-council.md §6.3); packages write no HTML, CSS or canvas.
