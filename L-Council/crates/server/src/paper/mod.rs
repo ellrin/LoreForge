@@ -1,7 +1,8 @@
 //! Package J1: L-Paper through its routes (docs/l-council.md §3): the list of papers, reading
 //! one, a rewrite by its 潤飾 (`POST /api/polish`), writing a paragraph (`PUT
 //! /api/papers/{name}/sections/{file}` with `base` and `source`), and 退回 through its review
-//! record. A refusal of L-Paper is shown; nothing is ever saved somewhere else instead.
+//! record. A refusal of L-Paper is shown; nothing is ever saved somewhere else instead. Package J3
+//! adds a figure's picture (`GET /api/papers/{name}/figure?path=&w=`, [`LPaper::figure`]).
 //!
 //! Frozen: the name [`LPaper`], [`LPaper::new`], and `impl lc_core::Paper for LPaper`.
 
@@ -14,7 +15,7 @@ use lc_core::text::norm;
 use lc_core::{Anchor, Error, PaperDoc, PaperSection, Preset, Proposal, ProposalState, Result, Rewrite, Topic};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use wire::{Wire, enc, refused, unreadable};
+use wire::{MAX_PICTURE, Wire, enc, picture_of, refused, unreadable};
 
 /// L-Paper's address while it runs (`http://127.0.0.1:<port>`), or `None`.
 pub type Base = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -28,6 +29,10 @@ const PRESET_MY_STYLE: &str = "voice";
 /// (L-Paper's 潤飾 reads at most 1500 characters of context).
 const CONTEXT_PARAGRAPHS: usize = 2;
 const CONTEXT_CHARS: usize = 350;
+/// How wide a figure is asked for, in pixels. L-Paper's figure route (`GET
+/// /api/papers/{name}/figure?path=&w=`) rounds a width up to a multiple of 128 and makes a PDF
+/// page or a wide picture no wider than that, so 1536 stays within the 1600 a cloud model reads.
+const PICTURE_WIDTH: u32 = 1536;
 
 pub struct LPaper {
     wire: Wire,
@@ -89,9 +94,14 @@ impl LPaper {
 
 #[async_trait]
 impl lc_core::Paper for LPaper {
-    async fn figure(&self, _doc: &str, file: &str) -> Result<lc_core::Picture> {
-        // a stand-in until the package that owns this file builds it
-        Err(Error::Unavailable(format!("還讀不到圖 {file}")))
+    async fn figure(&self, doc: &str, file: &str) -> Result<lc_core::Picture> {
+        let file = file.trim();
+        if !inside_paper(file) {
+            return Err(Error::Invalid(format!("圖的路徑不對：{file}")));
+        }
+        let path = format!("/api/papers/{}/figure?path={}&w={PICTURE_WIDTH}", enc(doc), enc(file));
+        let res = self.wire.get_file(&path, MAX_PICTURE).await?;
+        picture_of(res, file)
     }
     async fn list(&self) -> Result<Vec<Topic>> {
         let v = self.wire.get("/api/home/papers", None).await?;
@@ -189,6 +199,13 @@ impl lc_core::Paper for LPaper {
         }
         Ok(Proposal { state: ProposalState::Undone, ..p.clone() })
     }
+}
+
+/// A figure's name as `\includegraphics` writes it, relative to the paper folder: not empty, no
+/// absolute path, no `..`, no part that is empty or starts with `.` (so no hidden folder either).
+/// What is not is never sent.
+fn inside_paper(file: &str) -> bool {
+    !file.is_empty() && !file.starts_with('/') && !file.contains('\\') && file.split('/').all(|part| !part.is_empty() && !part.starts_with('.'))
 }
 
 /// L-Paper writes a section paragraph by paragraph: an empty text drops the paragraph and a blank

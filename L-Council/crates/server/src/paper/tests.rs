@@ -1,7 +1,8 @@
 //! Tests of J1 against `lore_research::MockHttp` playing L-Paper (synthetic paper from
 //! `lc_core::sample`). They check what is returned and what was sent: method, path and body.
 //! `MockHttp` answers by URL only, so a save goes out as `wire::SAVE_METHOD` and the mock cannot
-//! tell it from a PUT; the missing `Method::Put` is reported, not tested.
+//! tell it from a PUT; the missing `Method::Put` is reported, not tested. The last section (J3) is
+//! a figure's picture: what is sent to L-Paper's figure route and how its answers are read.
 
 use super::*;
 use lc_core::sample;
@@ -511,4 +512,126 @@ async fn only_an_applied_proposal_is_undone() {
         assert!(matches!(lp(&http).undo(DOC, &p).await, Err(Error::Invalid(_))), "{state:?}");
     }
     assert!(http.requests().is_empty());
+}
+
+// ── a figure as a picture (`GET /api/papers/{name}/figure?path=&w=`) ──────────────────────────
+
+use lc_core::fake::ONE_PIXEL;
+use lc_core::Picture;
+use wire::MAX_PICTURE;
+
+/// L-Paper's answer to a figure: the bytes and their `content-type`.
+fn file(bytes: &[u8], mime: &str) -> Response {
+    Response::ok(bytes.to_vec()).with_header("Content-Type", mime)
+}
+
+#[tokio::test]
+async fn a_figure_is_fetched_as_a_picture() {
+    // the figure route is listed before the paper route: the first pattern that fits answers
+    let http = Arc::new(MockHttp::new().on("/figure", file(ONE_PIXEL, "image/png")).on("/api/papers/", ok(json!({}))));
+    let pic = lp(&http).figure(DOC, "figures/trees.pdf").await.unwrap();
+    assert_eq!(pic, Picture { mime: "image/png".into(), bytes: ONE_PIXEL.to_vec() });
+    let sent = http.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].method, sent[0].body.as_ref()), (Method::Get, None));
+    // the name and the file are each one encoded value; 1536 px wide at most (a PDF page is turned into a PNG that wide)
+    assert_eq!(sent[0].url, format!("{BASE}/api/papers/{DOC}/figure?path=figures%2Ftrees.pdf&w=1536"));
+    assert_eq!(sent[0].max_body, Some(20 * 1024 * 1024), "L-Paper's answer is cut off at 20 MB");
+}
+
+#[tokio::test]
+async fn a_name_and_a_file_are_encoded_as_values() {
+    let http = Arc::new(MockHttp::new().on("/figure", file(ONE_PIXEL, "image/png")));
+    lp(&http).figure("論文 一/二", "figures/a b&c.png").await.unwrap();
+    assert_eq!(http.urls(), vec![format!("{BASE}/api/papers/%E8%AB%96%E6%96%87%20%E4%B8%80%2F%E4%BA%8C/figure?path=figures%2Fa%20b%26c.png&w=1536")]);
+}
+
+#[tokio::test]
+async fn a_media_type_is_its_own_or_what_the_bytes_say() {
+    let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 0];
+    let webp = *b"RIFF\x04\0\0\0WEBPVP8 ";
+    let cases: Vec<(Response, &str)> = vec![
+        (file(ONE_PIXEL, "image/png; charset=binary"), "image/png"),
+        (file(&jpeg, "IMAGE/JPEG"), "image/jpeg"),
+        (file(b"%PDF-1.4 x", "application/pdf"), "application/pdf"),
+        // no usable header: the first bytes decide
+        (Response::ok(ONE_PIXEL.to_vec()), "image/png"),
+        (file(&jpeg, "application/octet-stream"), "image/jpeg"),
+        (file(&webp, "text/plain"), "image/webp"),
+        (file(b"GIF89a....", "application/octet-stream"), "image/gif"),
+        (file(b"%PDF-1.7 x", ""), "application/pdf"),
+    ];
+    for (res, want) in cases {
+        let http = Arc::new(MockHttp::new().on("/figure", res));
+        assert_eq!(lp(&http).figure(DOC, "figures/x").await.unwrap().mime, want);
+    }
+    // neither a header nor bytes that say what it is, or nothing at all
+    for res in [Response::ok(b"<html></html>".to_vec()), file(b"", "image/png")] {
+        let http = Arc::new(MockHttp::new().on("/figure", res));
+        assert!(matches!(lp(&http).figure(DOC, "figures/x").await, Err(Error::Unavailable(m)) if m.contains("L-Paper")));
+    }
+}
+
+#[tokio::test]
+async fn a_missing_figure_is_not_found() {
+    let http = Arc::new(MockHttp::new().on("/figure", status(404, "no such figure")));
+    let e = lp(&http).figure(DOC, "figures/none.pdf").await.err();
+    assert!(matches!(&e, Some(Error::NotFound(m)) if m == "圖 figures/none.pdf"), "{e:?}");
+    assert_eq!(e.map(|e| e.to_string()), Some("找不到：圖 figures/none.pdf".to_string()));
+}
+
+#[tokio::test]
+async fn no_l_paper_no_figure() {
+    let http = Arc::new(MockHttp::new());
+    let off = LPaper::new(http.clone(), Arc::new(|| None));
+    assert!(matches!(off.figure(DOC, "figures/trees.pdf").await, Err(Error::Unavailable(m)) if m.contains("沒有開著")));
+    assert!(http.requests().is_empty(), "no address, nothing sent");
+    // an address that does not answer
+    let down = Arc::new(MockHttp::new().offline("/figure"));
+    assert!(matches!(lp(&down).figure(DOC, "figures/trees.pdf").await, Err(Error::Unavailable(m)) if m.contains("連不上")));
+}
+
+#[tokio::test]
+async fn a_figure_that_is_too_large_is_refused() {
+    // one byte past 20 MB is refused while it is read; the limit itself is still taken
+    let big = file(&vec![0u8; MAX_PICTURE as usize + 1], "image/png");
+    let http = Arc::new(MockHttp::new().on("/figure", big));
+    let e = lp(&http).figure(DOC, "figures/huge.png").await.err();
+    assert!(matches!(&e, Some(Error::Invalid(m)) if m == "這張圖太大"), "{e:?}");
+    let exact = file(&vec![0u8; MAX_PICTURE as usize], "image/png");
+    let http = Arc::new(MockHttp::new().on("/figure", exact));
+    assert_eq!(lp(&http).figure(DOC, "figures/huge.png").await.unwrap().bytes.len(), MAX_PICTURE as usize);
+}
+
+#[tokio::test]
+async fn a_name_outside_the_paper_is_never_sent() {
+    let http = Arc::new(MockHttp::new().on("/figure", file(ONE_PIXEL, "image/png")));
+    let l = lp(&http);
+    for name in ["", "  ", "/etc/trees.png", "../trees.png", "figures/../../trees.png", ".papercomposer/trees.png", "figures/.hidden/trees.png", "./figures/trees.png", "figures//trees.png", "figures\\trees.png", "figures/"] {
+        let e = l.figure(DOC, name).await.err();
+        assert!(matches!(&e, Some(Error::Invalid(m)) if m.starts_with("圖的路徑不對")), "{name:?}: {e:?}");
+    }
+    assert!(http.requests().is_empty());
+    // the name as the paper writes it, with its folders and without an extension, goes
+    l.figure(DOC, " figures/sub/trees ").await.unwrap();
+    assert_eq!(http.urls(), vec![format!("{BASE}/api/papers/{DOC}/figure?path=figures%2Fsub%2Ftrees&w=1536")]);
+}
+
+#[tokio::test]
+async fn what_l_paper_says_no_to_is_said_with_what_to_do() {
+    let say = |code, text: &str| {
+        let text = text.to_string();
+        async move {
+            let http = Arc::new(MockHttp::new().on("/figure", status(code, &text)));
+            lp(&http).figure(DOC, "figures/trees.pdf").await.err()
+        }
+    };
+    // 400: a name L-Paper does not take
+    assert!(matches!(say(400, "invalid paper name").await, Some(Error::Invalid(m)) if m.contains("figures/trees.pdf")));
+    // 415: a PDF or EPS it has no tool to turn into a picture; the way out is a PNG
+    let e = say(415, "cannot show this figure").await;
+    assert!(matches!(&e, Some(Error::Invalid(m)) if m.contains("PNG") && m.contains("figures/trees.pdf") && !m.contains("cannot")), "{e:?}");
+    // its model or a tool failing is L-Paper not answering; anything else is L-Paper saying no
+    assert!(matches!(say(502, r#"{"error":"轉檔逾時"}"#).await, Some(Error::Unavailable(m)) if m == "轉檔逾時"));
+    assert!(matches!(say(500, "disk full").await, Some(Error::Refused(m)) if m == "L-Paper 拒絕：disk full"));
 }

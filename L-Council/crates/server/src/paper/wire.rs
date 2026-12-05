@@ -2,13 +2,16 @@
 //! it answers when it says no. Nothing here knows about meetings; nothing here writes a file.
 
 use super::Base;
-use lc_core::{Error, Result};
+use lc_core::{Error, Picture, Result};
 use lore_research::{Http, Method, Request, Response};
 use serde_json::Value;
 use std::sync::Arc;
 
 /// The method of the section save (`PUT /api/papers/{name}/sections/{file}`).
 pub(super) const SAVE_METHOD: Method = Method::Put;
+
+/// A figure's file may be this big at most (20 MB); the answer is cut off and refused past it.
+pub(super) const MAX_PICTURE: u64 = 20 * 1024 * 1024;
 
 pub(super) struct Wire {
     http: Arc<dyn Http>,
@@ -30,7 +33,18 @@ impl Wire {
     }
 
     async fn send(&self, req: Request) -> Result<Response> {
-        self.http.send(req).await.map_err(|_| Error::Unavailable("連不上 L-Paper，請確認它還開著。".into()))
+        self.http.send(req).await.map_err(|_| no_contact())
+    }
+
+    /// A GET whose answer is a file (a figure), handed back whatever its status so that the caller
+    /// reads it. A body past `max` bytes is stopped while it is read: `Invalid("這張圖太大")`.
+    pub(super) async fn get_file(&self, path: &str, max: u64) -> Result<Response> {
+        let req = Request { max_body: Some(max), ..Request::get(self.url(path)?) };
+        match self.http.send(req).await {
+            Ok(res) => Ok(res),
+            Err(lore_research::Error::TooLarge { .. }) => Err(Error::Invalid("這張圖太大".into())),
+            Err(_) => Err(no_contact()),
+        }
     }
 
     /// A GET whose answer is JSON. `doc`: the paper it is about (a 404 says which one is missing).
@@ -55,6 +69,48 @@ impl Wire {
             max_body: None,
         };
         self.send(req).await
+    }
+}
+
+/// L-Paper did not answer at all.
+fn no_contact() -> Error {
+    Error::Unavailable("連不上 L-Paper，請確認它還開著。".into())
+}
+
+/// The answer to a figure's GET as a picture. 404 is a figure that is not there; 400 a name
+/// L-Paper does not take; 415 a PDF or EPS it has no tool to turn into a picture; anything else
+/// as [`failed`] says it. `file` is the name that was asked for.
+pub(super) fn picture_of(res: Response, file: &str) -> Result<Picture> {
+    match res.status {
+        200..=299 => {}
+        404 => return Err(Error::NotFound(format!("圖 {file}"))),
+        400 => return Err(Error::Invalid(format!("圖的路徑不對：{file}"))),
+        415 => return Err(Error::Invalid(format!("L-Paper 轉不出這張圖，請把 {file} 另存成 PNG。"))),
+        _ => return Err(failed(&res, None)),
+    }
+    let Some(mime) = media_type(&res) else { return Err(unreadable()) };
+    if res.body.is_empty() {
+        return Err(unreadable());
+    }
+    Ok(Picture { mime, bytes: res.body })
+}
+
+/// What the picture is: the `content-type` L-Paper gave (without its parameters), or, when it
+/// gave none that names a picture, what the first bytes say.
+fn media_type(res: &Response) -> Option<String> {
+    let said = res.header("content-type").map(|t| t.split(';').next().unwrap_or_default().trim().to_ascii_lowercase());
+    said.filter(|t| t.starts_with("image/") || t == "application/pdf").or_else(|| sniff(&res.body).map(str::to_string))
+}
+
+/// The media type of a file by its first bytes: the kinds a figure can be.
+fn sniff(b: &[u8]) -> Option<&'static str> {
+    match b {
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        [b'%', b'P', b'D', b'F', b'-', ..] => Some("application/pdf"),
+        _ => None,
     }
 }
 
