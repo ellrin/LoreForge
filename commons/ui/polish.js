@@ -278,7 +278,7 @@ window.LorePolish = (() => {
     c.hist = h("div", { class: "lp-hist" });
     c.input = h("textarea", { rows: "2", placeholder: "怎麼改？", "aria-label": "怎麼改" });
     c.input.addEventListener("keydown", (e) => {
-      if (e.isComposing) return;
+      if (window.LoreShell?.composing?.(e) || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
     });
     c.mic = ib("mic", "按住說話", null, "ico small lp-mic");

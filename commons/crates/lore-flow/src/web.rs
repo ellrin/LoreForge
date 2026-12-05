@@ -541,7 +541,46 @@ fn geometry(fig: &crate::Figure, g: &Graph) -> Value {
             json!({ "key": keys.get(r.edge), "from": e.from, "to": e.to, "from_site": r.from_site, "to_site": r.to_site, "points": r.points.iter().map(|p| at(*p)).collect::<Vec<_>>(), "runs": runs })
         })
         .collect();
-    json!({ "scale": fig.layout.scale, "nodes": nodes, "edges": edges })
+    let mut groups: Vec<Value> = Vec::new();
+    for r in &fig.layout.regions {
+        let members: Vec<String> = g
+            .regions
+            .iter()
+            .find(|rg| rg.id == r.id)
+            .map(|rg| rg.members.clone())
+            .unwrap_or_default();
+        if members.is_empty() {
+            continue;
+        }
+        let tr = r.title_rect.map(|t| json!([t.x - b.x, t.y - b.y, t.w, t.h]));
+        groups.push(json!({
+            "kind": "region",
+            "id": r.id,
+            "title": r.title,
+            "rect": [r.rect.x - b.x, r.rect.y - b.y, r.rect.w, r.rect.h],
+            "title_rect": tr,
+            "members": members,
+        }));
+    }
+    for p in &fig.layout.panels {
+        if p.bare {
+            continue;
+        }
+        let members: Vec<String> = g.nodes.iter().filter(|n| n.panel == p.id).map(|n| n.id.clone()).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let tr = p.title_rect.map(|t| json!([t.x - b.x, t.y - b.y, t.w, t.h]));
+        groups.push(json!({
+            "kind": "panel",
+            "id": p.id,
+            "title": p.title,
+            "rect": [p.rect.x - b.x, p.rect.y - b.y, p.rect.w, p.rect.h],
+            "title_rect": tr,
+            "members": members,
+        }));
+    }
+    json!({ "scale": fig.layout.scale, "nodes": nodes, "edges": edges, "groups": groups })
 }
 
 /// The figure drawn in every layout template that fits its block count; a timeline, in every
@@ -611,6 +650,9 @@ struct DiscussBody {
     mode: String,
     #[serde(default)]
     page: Option<PageSpec>,
+    /// Optional author note when redoing a discussion step.
+    #[serde(default)]
+    feedback: String,
 }
 
 /// Request body for `POST /flow/api/draft`.
@@ -626,6 +668,15 @@ pub struct DraftRequest {
     pub traits: crate::traits::Traits,
     #[serde(default)]
     pub width: Option<f64>,
+    /// Optional previous L1 DSL when redrawing an existing figure.
+    #[serde(default)]
+    pub previous_dsl: String,
+    /// Optional author critique describing what was wrong with the previous version and what to improve.
+    #[serde(default)]
+    pub critique: String,
+    /// Optional quality/geometry findings from the previous render.
+    #[serde(default)]
+    pub previous_issues: Vec<String>,
 }
 
 /// Request body for `POST /flow/api/command`.
@@ -730,7 +781,9 @@ pub fn catalogue_json(flow: &Flow) -> Value {
 /// bounded geometric loop-correction (`look::check`, up to 2 passes keeping only strictly better score).
 pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode, String)> {
     let desc = req.description.trim();
-    if desc.is_empty() {
+    let prev_dsl = req.previous_dsl.trim();
+    let critique = req.critique.trim();
+    if desc.is_empty() && prev_dsl.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "請提供圖的描述".into()));
     }
     let Some(llm) = flow.llm.clone() else {
@@ -739,14 +792,47 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
     let cat = flow.catalogue_arc();
     let notation = flow.notation_of(&req.doc);
     let k = flow.knowledge();
-    let examples = if req.traits == crate::traits::Traits::default() {
+    let effective_emphasis = if !req.traits.emphasis.trim().is_empty() {
+        req.traits.emphasis.trim().to_string()
+    } else {
+        crate::knowledge::infer_emphasis(&format!("{desc}\n{critique}"), prev_dsl).to_string()
+    };
+    let mut eff_traits = req.traits.clone();
+    if eff_traits.emphasis.trim().is_empty() && !effective_emphasis.is_empty() {
+        eff_traits.emphasis = effective_emphasis.clone();
+    }
+    let examples = if eff_traits == crate::traits::Traits::default() {
         flow.examples(&cat.library)
     } else {
-        flow.examples_like(&cat.library, &req.traits)
+        flow.examples_like(&cat.library, &eff_traits)
     };
     let page_fmt = req.page.as_ref().filter(|p| p.width_pt > 0.0).map(|p| crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1))));
-    let assets = crate::icons::gather_assets(desc, notation.as_ref(), &k, lore_icons::Look::Line);
-    let enriched_desc = format!("{desc}{}", crate::icons::assets_prompt_block(&assets));
+    let mut base_desc = String::new();
+    if !desc.is_empty() {
+        base_desc.push_str(desc);
+    }
+    if !prev_dsl.is_empty() {
+        if !base_desc.is_empty() {
+            base_desc.push_str("\n\n");
+        }
+        base_desc.push_str("## Previous version (redraw baseline)\nKeep all accurate stage labels, numbers, and flow logic from this version unless the author explicitly asks to change them, and upgrade the visual design using appropriate library modules, icons, grouping, and layout:\n```dsl\n");
+        base_desc.push_str(prev_dsl);
+        base_desc.push_str("\n```");
+        let issues: Vec<&str> = req.previous_issues.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).take(8).collect();
+        if !issues.is_empty() {
+            base_desc.push_str("\n\nDetected issues in the previous version to fix:\n- ");
+            base_desc.push_str(&issues.join("\n- "));
+        }
+    }
+    if !critique.is_empty() {
+        if !base_desc.is_empty() {
+            base_desc.push_str("\n\n");
+        }
+        base_desc.push_str("## Author's critique of the previous version (must address every point)\n");
+        base_desc.push_str(critique);
+    }
+    let assets = crate::icons::gather_assets(&base_desc, notation.as_ref(), &k, lore_icons::Look::Line);
+    let enriched_desc = format!("{base_desc}{}", crate::icons::assets_prompt_block(&assets));
     let prompt = crate::llm::FlowPrompt {
         description: &enriched_desc,
         image: None,
@@ -755,7 +841,7 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         examples: &examples,
         page: page_fmt,
     };
-    let (mut proposal, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
+    let (mut proposal, shown) = crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis)
         .await
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
 
@@ -1079,7 +1165,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
                 async move {
                     let Some(llm) = f.llm.clone() else { return bad(StatusCode::SERVICE_UNAVAILABLE, "這個 app 沒有接模型") };
                     let n = f.notation_of(&b.doc);
-                    match crate::discuss::turn(llm.as_ref(), &b.step, &b.source, &b.answers, n.as_ref(), &f.preferences()).await {
+                    match crate::discuss::turn_with_feedback(llm.as_ref(), &b.step, &b.source, &b.answers, n.as_ref(), &f.preferences(), &b.feedback).await {
                         Ok((mut v, engine)) => {
                             v["engine"] = json!(engine);
                             Json(v).into_response()
@@ -1343,6 +1429,7 @@ mod tests {
             page: Some(PageSpec { width_pt: 500.0, ratio: [16, 9], arrangement: String::new() }),
             traits: Default::default(),
             width: Some(800.0),
+            ..Default::default()
         };
         let v = rt().block_on(draft(&flow, &req)).unwrap();
         assert_eq!(v["provider"], "scripted");
@@ -1473,6 +1560,7 @@ mod tests {
             traits: Default::default(),
             mode: String::new(),
             page: None,
+            feedback: String::new(),
         };
         let v = rt().block_on(graph_answer(&flow, &body)).unwrap();
         assert!(v["dsl"].as_str().unwrap().contains("unet"));

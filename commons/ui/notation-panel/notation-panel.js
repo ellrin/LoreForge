@@ -847,6 +847,7 @@ notation-panel[data-narrow] .np-txt{max-width:none;display:inline}
           else this._renderRows();
         };
         input.onkeydown = (ev) => {
+          if (window.LoreShell?.composing?.(ev) || ev.isComposing || ev.keyCode === 229) return;
           if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
           if (ev.key === "Escape") { done = false; finish(false); }
         };

@@ -1055,10 +1055,28 @@ const PCSkeleton = (() => {
         cb.onchange = () => { const it = S.view.inventory.find((y) => y.id === x.id); if (it) it.keep = cb.checked; draw(); post("/inventory", { keep: keep(), add: [] }, "素材"); };
         const fd = x.label ? floatCardData(x.label) : null;
         const body = h("span", "sk-invbody");
-        const headLine = h("span", "sk-inv-head");
-        headLine.append(h("b", "", x.title));
-        if (x.label) headLine.append(h("span", "sk-ref", x.label));
-        body.append(headLine);
+        const topLine = h("span", "sk-inv-top");
+        topLine.append(h("b", "sk-inv-title", x.title));
+        const acts = h("span", "sk-inv-acts");
+        if (x.pending) acts.append(h("span", "sk-pend", "等資料"));
+        const toolKind = x.tool === "flow" || x.kind === "flow" ? "flow" : x.tool === "plot" ? "plot" : null;
+        if (toolKind && x.label && typeof PCDraft !== "undefined" && PCDraft.makeFloat) {
+          const b = h("button", "ghost small sk-fig-btn", toolKind === "flow" ? "畫流程圖" : "繪圖");
+          b.type = "button";
+          if (fd?.file) b.title = toolKind === "flow" ? "編輯流程圖" : "編輯圖表";
+          b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); triggerMakeFloat(x.label, toolKind, fd?.file || ""); };
+          acts.append(b);
+        }
+        if (acts.children.length) topLine.append(acts);
+        body.append(topLine);
+
+        if (x.label || x.evidence.length) {
+          const meta = h("span", "sk-inv-meta");
+          if (x.label) meta.append(h("span", "sk-ref", x.label));
+          x.evidence.forEach((e) => meta.append(h("span", "sk-src", e)));
+          body.append(meta);
+        }
+
         const cap = fd?.caption && fd.caption !== x.title ? fd.caption : "";
         if (x.note) body.append(h("span", "sk-invnote", x.note));
         else if (cap) body.append(h("span", "sk-invnote", cap));
@@ -1071,18 +1089,7 @@ const PCSkeleton = (() => {
           img.onerror = () => img.remove();
           body.append(img);
         }
-        const meta = h("span", "sk-chips");
-        if (x.pending) meta.append(h("span", "sk-pend", "等資料"));
-        x.evidence.forEach((e) => meta.append(h("span", "sk-src", e)));
-        const toolKind = x.tool === "flow" || x.kind === "flow" ? "flow" : x.tool === "plot" ? "plot" : null;
-        if (toolKind && x.label && typeof PCDraft !== "undefined" && PCDraft.makeFloat) {
-          const b = h("button", "ghost small sk-fig-btn", toolKind === "flow" ? "畫流程圖" : "繪圖");
-          b.type = "button";
-          if (fd?.file) b.title = toolKind === "flow" ? "編輯流程圖" : "編輯圖表";
-          b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); triggerMakeFloat(x.label, toolKind, fd?.file || ""); };
-          meta.append(b);
-        }
-        row.append(cb, body, meta);
+        row.append(cb, body);
         sec.append(row);
       }
       const addRow = h("div", "sk-invadd");

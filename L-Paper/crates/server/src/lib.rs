@@ -2696,17 +2696,22 @@ async fn get_paper(State(s): State<Shared>, AxPath(name): AxPath<String>) -> imp
             // the journal's house rules: word limits for the word count,
             // reference words and caption places for inserting, page limits
             let ws = s.loaded.read().await.workspace.clone();
-            let journal = m.journal.as_deref().zip(ws).and_then(|(j, ws)| pc_core::journal::load(&ws.join("publishers"), j));
+            let journal = m.journal.as_deref().zip(ws.as_deref()).and_then(|(j, ws)| pc_core::journal::load(&ws.join("publishers"), j));
             let ref_words = journal.as_ref().map(|j| j.effective_ref_words()).unwrap_or_default();
             let (word_limits, captions, limits) = journal.map(|j| (j.meta.word_limits, j.meta.captions, j.meta.limits)).unwrap_or_default();
+            let cache = export::cache_dir(&name);
+            let mut numbers = preview::numbers(&dir, &cache);
+            let mut bibliography = preview::bibliography(&dir, &cache);
+            let lib_bib = ws.as_deref().map(|w| w.join("refs/library.bib"));
+            preview::cite_preview_fallback(&dir, lib_bib.as_deref(), &mut numbers, &mut bibliography);
             Json(serde_json::json!({
             "sections": pc_core::open::sections(&dir),
             "macros": paper::paper_macros(&dir),
-            "numbers": preview::numbers(&dir, &export::cache_dir(&name)),
+            "numbers": numbers,
             "front": front,
             "back": back,
             "fields": pc_core::front::fields_in(&dir, &main),
-            "bibliography": preview::bibliography(&dir, &export::cache_dir(&name)),
+            "bibliography": bibliography,
             "meta": m,
             "word_limits": word_limits,
             "ref_words": ref_words,

@@ -10,7 +10,7 @@ use lore_llm::{Image, LlmError, LlmProvider, LlmRequest, Message, TaskTable, com
 use lore_notation::Notation;
 use serde_json::{Value, json};
 
-use crate::knowledge::{Example, Knowledge, ModuleNote, Picked, pick_examples, pick_modules};
+use crate::knowledge::{Example, Knowledge, ModuleNote, Picked, pick_examples, pick_examples_for, pick_modules};
 use crate::modules::Library;
 use crate::notation::{NotationReport, check_graph};
 use crate::spec::*;
@@ -362,11 +362,20 @@ fn relevant_library(p: &FlowPrompt, shown: &Shown) -> Library {
 
 /// The picks for a description, as owned copies.
 fn shown_for(description: &str, k: &Knowledge) -> Shown {
+    shown_for_emphasis(description, k, "")
+}
+
+fn shown_for_emphasis(description: &str, k: &Knowledge, emphasis: &str) -> Shown {
     let own = |p: Picked<&ModuleNote>| Picked { item: p.item.clone(), score: p.score, why: p.why };
     let own_e = |p: Picked<&Example>| Picked { item: p.item.clone(), score: p.score, why: p.why };
+    let examples = if emphasis.is_empty() {
+        pick_examples(description, k, MAX_MADE)
+    } else {
+        pick_examples_for(description, k, MAX_MADE, emphasis)
+    };
     Shown {
         modules: pick_modules(description, k, MAX_NOTES).into_iter().map(own).collect(),
-        examples: pick_examples(description, k, MAX_MADE).into_iter().map(own_e).collect(),
+        examples: examples.into_iter().map(own_e).collect(),
     }
 }
 
@@ -714,15 +723,35 @@ fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
         }
         None => s.push_str("\n## Notation table\n(empty: every variable goes into vars_new)\n"),
     }
+    s.push_str("\n## Visual variety (avoid plain-box monotony)\n");
+    s.push_str("- Do NOT draw every node as a plain `box`. Choose expressive block kinds that match each node's semantic role:\n");
+    s.push_str("  - Datasets / cohorts / radiographs / scans / inputs: prefer `image-stack`, `image`, or `icon` (using real `icon=<set:name>` from Gathered Assets or `tabler:`/`healthicons:`).\n");
+    s.push_str("  - Model training / fine-tuning / neural stages: prefer `encoder`, `nn`, `layer-bars`, `cuboid-seq`, a saved library module, or `box shape=round` with distinct `role=`.\n");
+    s.push_str("  - Validation / evaluation / calibration / metrics / results: prefer `chart` (`chart=bars|bells|scatter`) or `icon` + clear caption, or `box shape=round role=output`.\n");
+    s.push_str("  - When redrawing an older plain-box DSL, actively upgrade monotonous `box` nodes into appropriate icons, image-stacks, charts, or library modules while keeping labels and numbers accurate.\n");
+    s.push_str("\n## Layout symmetry & visual balance (avoid lopsided L-shapes and dead space)\n");
+    s.push_str("- Fill the canvas as a balanced rectangular composition: avoid putting one wide horizontal region on top-left, one lonely orphan node below it with huge empty space, and a tall skinny 1-column region on the far right.\n");
+    s.push_str("- When a workflow has an upper development/training chain (e.g. 3 stages in lane=0) and multiple evaluation/validation arms (e.g. 3–4 nodes), stack them as TWO BALANCED HORIZONTAL BANDS (top region: development stages across cols 0..2; bottom region: all evaluation/validation nodes side-by-side across cols 0..3) so top and bottom widths match cleanly with no dead white corner.\n");
+    s.push_str("- Keep visual weight consistent among sibling nodes inside the same region: do NOT mix two framed boxes with one frameless bare icon in the same evaluation group—give sibling nodes matching visual form (e.g., all rounded boxes or all icon/chart cards of comparable weight).\n");
     let mut n = 0;
     for ex in &shown.examples {
         n += 1;
-        s.push_str(&format!(
-            "\n## Example {n} (the author's own figure: {})\nDescription:\n{}\n\nFigure text (colours, pins and options are part of what it says):\n```\n{}\n```\n",
-            ex.item.title.trim(),
-            ex.item.description.trim(),
-            cut(&ex.item.dsl, MAX_TEXT_EXAMPLE).trim_end()
-        ));
+        let dsl_body = cut(&ex.item.dsl, MAX_TEXT_EXAMPLE);
+        let dsl_body = dsl_body.trim_end();
+        if dsl_body.is_empty() {
+            s.push_str(&format!(
+                "\n## Example {n} (the author's own reference figure: {})\nDescription & visual style notes:\n{}\n",
+                ex.item.title.trim(),
+                ex.item.description.trim(),
+            ));
+        } else {
+            s.push_str(&format!(
+                "\n## Example {n} (the author's own figure: {})\nDescription:\n{}\n\nFigure text (colours, pins and options are part of what it says):\n```\n{}\n```\n",
+                ex.item.title.trim(),
+                ex.item.description.trim(),
+                dsl_body,
+            ));
+        }
     }
     for (desc, g) in p.examples.iter().take(MAX_EXAMPLES.saturating_sub(shown.examples.len())) {
         n += 1;
@@ -807,7 +836,12 @@ fn library_section(lib: &Library, description: &str) -> String {
 
 /// The request of the text draft (a picture attached when there is one).
 pub fn text_request_with(p: &FlowPrompt, k: &Knowledge) -> (LlmRequest, Shown) {
-    let shown = shown_for(p.description, k);
+    text_request_for(p, k, "")
+}
+
+/// The request of the text draft with explicit figure emphasis (`"process"` | `"algorithm"` | `""`).
+pub fn text_request_for(p: &FlowPrompt, k: &Knowledge, emphasis: &str) -> (LlmRequest, Shown) {
+    let shown = shown_for_emphasis(p.description, k, emphasis);
     let rel_lib = relevant_library(p, &shown);
     let page = p.page.as_ref().map(|f| format!("\n\n{}", page_words(f))).unwrap_or_default();
     let user = format!("Description of the figure:\n\n{}{page}\n\nReturn the JSON object with the figure text.", p.description.trim());
@@ -1082,8 +1116,13 @@ fn better(new: &Checked, old: &Checked) -> bool {
 /// as [`propose_with`]); also returns what the model was shown from the author's knowledge. A
 /// text that does not parse, validate or draw is sent back once with the exact message.
 pub async fn propose_text_with(llm: &dyn Llm, p: &FlowPrompt<'_>, k: &Knowledge) -> Result<(TextProposal, Shown), String> {
+    propose_text_for(llm, p, k, "").await
+}
+
+/// As [`propose_text_with`], matching examples primarily by figure emphasis (`"process"` | `"algorithm"`).
+pub async fn propose_text_for(llm: &dyn Llm, p: &FlowPrompt<'_>, k: &Knowledge, emphasis: &str) -> Result<(TextProposal, Shown), String> {
     let task = task_for(p.image.is_some());
-    let (req, shown) = text_request_with(p, k);
+    let (req, shown) = text_request_for(p, k, emphasis);
     let (v, engine) = llm.complete_json(task, req.clone()).await?;
     let mut req = req;
     let (mut v, mut kept, mut retried) = match reply_checked(&v, p) {

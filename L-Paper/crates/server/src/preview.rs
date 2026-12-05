@@ -322,6 +322,85 @@ pub fn bibliography(paper: &Path, build: &Path) -> Vec<BibEntry> {
     vec![]
 }
 
+/// When a paper has not been compiled to PDF yet (no `.aux` / `.bbl`), resolve cited `\cite{...}`
+/// keys against the paper's own `.bib` files and the workspace `refs/library.bib` so the editor
+/// shows citation numbers (or author–year) and a preview `References` list immediately.
+pub fn cite_preview_fallback(paper: &Path, library_bib: Option<&Path>, numbers: &mut Numbers, bib_out: &mut Vec<BibEntry>) {
+    if !numbers.cites.is_empty() && !bib_out.is_empty() {
+        return;
+    }
+    let main = std::fs::read_to_string(pc_core::open::main_file(paper)).unwrap_or_default();
+    let mut all_tex = main.clone();
+    for sec in pc_core::open::sections(paper) {
+        for p in &sec.paragraphs {
+            all_tex.push('\n');
+            all_tex.push_str(p);
+        }
+    }
+    let cited = pc_core::bib::cited_keys(&all_tex);
+    if cited.is_empty() {
+        return;
+    }
+
+    let mut by_key: HashMap<String, pc_core::bib::Entry> = HashMap::new();
+    let mut load_bib = |path: &Path| {
+        if let Ok(src) = std::fs::read_to_string(path) {
+            for e in pc_core::bib::parse(&src).0 {
+                by_key.entry(e.key.clone()).or_insert(e);
+            }
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(paper) {
+        let mut bibs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "bib")).collect();
+        bibs.sort();
+        for b in bibs {
+            load_bib(&b);
+        }
+    }
+    if let Some(lib) = library_bib {
+        load_bib(lib);
+    }
+
+    let numeric = crate::word::out::numeric_citations(&main);
+    let fill_cites = numbers.cites.is_empty();
+    let fill_bib = bib_out.is_empty();
+    let mut n = 0usize;
+    for key in &cited {
+        let Some(e) = by_key.get(key) else { continue };
+        n += 1;
+        if fill_cites {
+            let (author, year) = if numeric {
+                (None, None)
+            } else {
+                let a = e.authors_short();
+                let y = e.year();
+                ((!a.is_empty()).then_some(a), (!y.is_empty()).then_some(y))
+            };
+            numbers.cites.insert(key.clone(), Cite { n: n.to_string(), author, year });
+        }
+        if fill_bib {
+            let authors = e.authors_short();
+            let title = e.title();
+            let venue = e.venue();
+            let year = e.year();
+            let mut parts = Vec::new();
+            if !authors.is_empty() {
+                parts.push(format!("{authors}."));
+            }
+            if !title.is_empty() {
+                parts.push(format!("{title}."));
+            }
+            match (venue.is_empty(), year.is_empty()) {
+                (false, false) => parts.push(format!("{venue} ({year}).")),
+                (false, true) => parts.push(format!("{venue}.")),
+                (true, false) => parts.push(format!("({year}).")),
+                (true, true) => {}
+            }
+            bib_out.push(BibEntry { key: key.clone(), label: None, text: parts.join(" ") });
+        }
+    }
+}
+
 const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "svg", "webp"];
 const CONVERT_EXT: &[&str] = &["pdf", "eps", "ps"];
 

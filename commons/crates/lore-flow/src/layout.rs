@@ -630,7 +630,118 @@ pub(crate) fn frame_regions(g: &Graph, rt: &RTree, rooms: &[Rect], theme: &Theme
         let at_out = if r.title_at.is_empty() { "top-left".to_string() } else { r.title_at.clone() };
         got[i] = Some((RegionBox { id: r.id.clone(), title: r.title.clone(), rect: f, title_rect, depth: rt.depth[i], line, tint: r.tint.clone(), round: r.round, title_at: at_out }, ext));
     }
-    rt.order.iter().filter_map(|&i| got[i].take().map(|(b, e)| (i, b, e))).collect()
+    let mut out: Vec<(usize, RegionBox, Rect)> = rt.order.iter().filter_map(|&i| got[i].take().map(|(b, e)| (i, b, e))).collect();
+    align_stacked_regions(g, rt, rooms, theme, k, &mut out);
+    out
+}
+
+/// When two or more top-level regions in the same panel stack vertically as full-width horizontal
+/// bands (no sibling region shares their vertical band and no outsider node lies inside the
+/// expanded span), align their left/right edges so upper and lower bands match symmetrically.
+fn align_stacked_regions(g: &Graph, rt: &RTree, rooms: &[Rect], theme: &Theme, k: f64, out: &mut [(usize, RegionBox, Rect)]) {
+    use std::collections::HashSet;
+    let y_overlaps = |a: &Rect, b: &Rect| a.y < b.bottom() - 1e-3 && b.y < a.bottom() - 1e-3;
+    // Collect top-level regions grouped by panel
+    let top_indices: Vec<usize> = (0..out.len()).filter(|&idx| out[idx].1.depth == 0).collect();
+    if top_indices.len() < 2 {
+        return;
+    }
+    let region_panel = |ri: usize| -> String {
+        let mut stack = vec![ri];
+        while let Some(cur) = stack.pop() {
+            for id in &g.regions[cur].members {
+                if let Some(ni) = g.node_index(id) {
+                    return g.nodes[ni].panel.clone();
+                }
+            }
+            for &c in &rt.kids[cur] {
+                stack.push(c);
+            }
+        }
+        String::new()
+    };
+    let mut panels: Vec<String> = Vec::new();
+    for &idx in &top_indices {
+        let p = region_panel(out[idx].0);
+        if !panels.contains(&p) {
+            panels.push(p);
+        }
+    }
+    for panel in panels {
+        let group: Vec<usize> = top_indices
+            .iter()
+            .copied()
+            .filter(|&idx| region_panel(out[idx].0) == panel)
+            .collect();
+        if group.len() < 2 {
+            continue;
+        }
+        // Keep only regions that do not share a vertical band with any other top-level region in the panel
+        let solo: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|&i| group.iter().all(|&j| i == j || !y_overlaps(&out[i].2, &out[j].2)))
+            .collect();
+        if solo.len() < 2 {
+            continue;
+        }
+        let min_x = solo.iter().map(|&idx| out[idx].1.rect.x).fold(f64::INFINITY, f64::min);
+        let max_r = solo.iter().map(|&idx| out[idx].1.rect.right()).fold(f64::NEG_INFINITY, f64::max);
+        if max_r <= min_x {
+            continue;
+        }
+        // Safety check: expanding each solo band to [min_x, max_r] must never swallow an outsider node
+        let mut all_safe = true;
+        for &idx in &solo {
+            let ri = out[idx].0;
+            let mut own_nodes: HashSet<usize> = HashSet::new();
+            let mut stack = vec![ri];
+            while let Some(cur) = stack.pop() {
+                for id in &g.regions[cur].members {
+                    if let Some(ni) = g.node_index(id) {
+                        own_nodes.insert(ni);
+                    }
+                }
+                for &c in &rt.kids[cur] {
+                    stack.push(c);
+                }
+            }
+            let cand = Rect::new(min_x, out[idx].1.rect.y, max_r - min_x, out[idx].1.rect.h);
+            for (ni, nr) in rooms.iter().enumerate() {
+                if !own_nodes.contains(&ni) && cand.overlaps(nr) {
+                    all_safe = false;
+                    break;
+                }
+            }
+            if !all_safe {
+                break;
+            }
+        }
+        if !all_safe {
+            continue;
+        }
+        for &idx in &solo {
+            let ri = out[idx].0;
+            let r = &g.regions[ri];
+            let f = Rect::new(min_x, out[idx].1.rect.y, max_r - min_x, out[idx].1.rect.h);
+            out[idx].1.rect = f;
+            let at = title_at(r);
+            let (p, band, th, tw) = (REG_PAD * k, title_band(r, theme) * k, title_line(theme) * k, title_w(r, theme) * k);
+            let (title_rect, ext) = if r.title.is_empty() {
+                (None, f)
+            } else {
+                match at {
+                    "top" => (Some(Rect::new(f.cx() - tw / 2.0, f.y + k, tw, th)), f),
+                    "above" => (Some(Rect::new(f.cx() - tw / 2.0, f.y - band + k, tw, th)), f.union(&Rect::new(f.cx() - tw / 2.0, f.y - band, tw, band))),
+                    "below" => (Some(Rect::new(f.cx() - tw / 2.0, f.bottom() + k, tw, th)), f.union(&Rect::new(f.cx() - tw / 2.0, f.bottom(), tw, band))),
+                    "left" => (Some(Rect::new(f.x + k, f.cy() - tw / 2.0, th, tw)), f),
+                    _ => (Some(Rect::new(f.x + p, f.y + k, tw, th)), f),
+                }
+            };
+            out[idx].1.title_rect = title_rect;
+            out[idx].2 = ext;
+        }
+    }
 }
 
 // ── alignment ──────────────────────────────────────────────────────────

@@ -313,6 +313,73 @@ fn rank<T>(mut v: Vec<(Picked<&T>, String)>, limit: usize) -> Vec<Picked<&T>> {
     v.into_iter().take(limit).map(|x| x.0).collect()
 }
 
+/// Estimate how much a figure stresses application/study `process` (`1.0`) vs `algorithm`
+/// structure (`0.0`). Returns `None` when neither signal appears.
+pub fn infer_process_ratio(text: &str, dsl: &str) -> Option<f32> {
+    const PROCESS_WORDS: &[&str] = &[
+        "workflow", "pipeline", "cohort", "patient", "clinical", "screening", "triage",
+        "pretraining", "pre-training", "fine-tuning", "finetuning", "calibration",
+        "validation", "external", "temporal", "stratum", "evaluation", "deployment",
+        "radiograph", "radiographs", "study", "retrospective", "prospective", "arm",
+        "benchmark", "baseline", "stage a", "stage b", "stage c",
+        "流程", "臨床", "研究", "驗證", "外部驗證", "篩檢", "微調", "校準", "預訓練", "評估", "收案", "應用",
+    ];
+    const ALGO_WORDS: &[&str] = &[
+        "architecture", "encoder", "decoder", "autoencoder", "unet", "u-net", "transformer",
+        "attention", "conv", "convolution", "resnet", "backbone", "bottleneck", "tensor",
+        "feature map", "embedding", "latent", "skip connection", "concat", "mlp", "layer",
+        "loss", "gradient", "backprop", "head", "module",
+        "架構", "演算法", "編碼器", "解碼器", "注意力", "捲積", "卷積", "特徵圖", "損失函數", "神經網路", "網路結構",
+    ];
+    const ALGO_KINDS: &[&str] = &["unet", "encoder", "decoder", "autoencoder", "nn", "feature-stack", "cuboid-seq", "layer-bars", "vector-bar", "matrix", "op", "loss"];
+
+    let lower = text.to_lowercase();
+    let mut proc_s = 0usize;
+    let mut algo_s = 0usize;
+    for w in PROCESS_WORDS {
+        if lower.contains(w) {
+            proc_s += 1;
+        }
+    }
+    for w in ALGO_WORDS {
+        if lower.contains(w) {
+            algo_s += 1;
+        }
+    }
+    if !dsl.is_empty() {
+        for line in dsl.lines() {
+            let t = line.trim();
+            if let Some((_, rest)) = t.split_once(':') {
+                let kind = rest.split_whitespace().next().unwrap_or("");
+                if ALGO_KINDS.contains(&kind) {
+                    algo_s += 2;
+                }
+            }
+        }
+    }
+    let sum = proc_s + algo_s;
+    if sum == 0 { None } else { Some(proc_s as f32 / sum as f32) }
+}
+
+/// Infer dominant emphasis (`"process"`, `"both"`, `"algorithm"`, or `""`).
+pub fn infer_emphasis(text: &str, dsl: &str) -> &'static str {
+    match infer_process_ratio(text, dsl) {
+        None => "",
+        Some(r) if r >= 0.65 => "process",
+        Some(r) if r <= 0.35 => "algorithm",
+        Some(_) => "both",
+    }
+}
+
+fn ratio_of_emphasis(emphasis: &str) -> Option<f32> {
+    match emphasis.trim().to_lowercase().as_str() {
+        "process" => Some(1.0),
+        "both" | "mixed" => Some(0.5),
+        "algorithm" => Some(0.0),
+        s => s.parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0)),
+    }
+}
+
 /// The made figures closest to the description, best first, at most `limit`: ranked by shared
 /// tags, variable kinds (inputs and outputs), and bilingual words. A figure that shares nothing
 /// is not picked. Deterministic.
@@ -322,9 +389,61 @@ pub fn pick_examples<'a>(description: &str, k: &'a Knowledge, limit: usize) -> V
         .examples
         .iter()
         .filter_map(|e| {
+            if e.tags.iter().any(|t| t.eq_ignore_ascii_case("timeline")) {
+                return None;
+            }
             let text = format!("{} {}", e.title, e.description);
             let (score, why) = score(description, &wanted, "", &e.inputs, &e.outputs, &e.tags, &text)?;
             Some((Picked { item: e, score, why }, e.id.clone()))
+        })
+        .collect();
+    rank(v, limit)
+}
+
+/// Pick the author's figures by continuous process↔algorithm spectrum (`1.0` = pure process,
+/// `0.5` = mixed/both, `0.0` = pure algorithm), supporting examples tagged with one or both tags.
+pub fn pick_examples_for<'a>(description: &str, k: &'a Knowledge, limit: usize, emphasis: &str) -> Vec<Picked<&'a Example>> {
+    let wanted_ratio = ratio_of_emphasis(emphasis).or_else(|| infer_process_ratio(description, ""));
+    let wanted = kinds_in(description);
+    let v = k
+        .examples
+        .iter()
+        .filter_map(|e| {
+            if e.tags.iter().any(|t| t.eq_ignore_ascii_case("timeline")) {
+                return None;
+            }
+            let text = format!("{} {}", e.title, e.description);
+            let has_proc = e.tags.iter().any(|t| t.eq_ignore_ascii_case("process"));
+            let has_algo = e.tags.iter().any(|t| t.eq_ignore_ascii_case("algorithm"));
+            let ex_ratio = match (has_proc, has_algo) {
+                (true, true) => Some(infer_process_ratio(&text, &e.dsl).map(|r| 0.3 + 0.4 * r).unwrap_or(0.5)),
+                (true, false) => Some(1.0),
+                (false, true) => Some(0.0),
+                (false, false) => infer_process_ratio(&text, &e.dsl),
+            };
+            let lex = score(description, &wanted, "", &e.inputs, &e.outputs, &e.tags, &text);
+            let mut total = lex.as_ref().map(|x| x.0).unwrap_or(0.0);
+            let mut why = lex.map(|x| x.1).unwrap_or_default();
+            if let (Some(wr), Some(er)) = (wanted_ratio, ex_ratio) {
+                let sim = 1.0 - (wr - er).abs();
+                if sim >= 0.25 {
+                    total += 6.0 * sim;
+                    let label = if er >= 0.7 {
+                        "應用流程"
+                    } else if er <= 0.3 {
+                        "演算法結構"
+                    } else {
+                        "流程＋結構混合"
+                    };
+                    let pct = (sim * 100.0).round() as u32;
+                    let tag = format!("{label}（相近 {pct}%）");
+                    why = if why.is_empty() { tag } else { format!("{tag}; {why}") };
+                }
+            }
+            if total <= 0.0 {
+                return None;
+            }
+            Some((Picked { item: e, score: total, why }, e.id.clone()))
         })
         .collect();
     rank(v, limit)

@@ -101,23 +101,40 @@ pub fn decisions_text(answers: &Value) -> String {
 
 /// The request of one step.
 pub fn request(step: &str, source: &str, answers: &Value, notation: Option<&Notation>, preferences: &str) -> Result<LlmRequest, String> {
+    request_with_feedback(step, source, answers, notation, preferences, "")
+}
+
+/// The request of one step, with optional author feedback when redoing this step.
+pub fn request_with_feedback(step: &str, source: &str, answers: &Value, notation: Option<&Notation>, preferences: &str, feedback: &str) -> Result<LlmRequest, String> {
     let goal = STEPS.iter().find(|s| s.0 == step).map(|s| s.2).ok_or_else(|| format!("沒有這一步：{step}"))?;
     let mut system = PROMPT.replace("{step_goal}", goal).replace("{notation}", &notation_text(notation));
     if !preferences.trim().is_empty() {
         system += &format!("\n\nThe author's own habits for figures (follow them):\n{}\n", preferences.trim());
     }
     let decided = decisions_text(answers);
+    let fb = feedback.trim();
+    let fb_block = if fb.is_empty() {
+        String::new()
+    } else {
+        format!("\nAuthor's note for redoing this step (follow this closely):\n{fb}\n")
+    };
     let user = format!(
-        "Starting material:\n{}\n\nDecided so far:\n{}\nStep now: {step}. Reply as JSON.",
+        "Starting material:\n{}\n\nDecided so far:\n{}{}\nStep now: {step}. Reply as JSON.",
         if source.trim().is_empty() { "(none given)" } else { source.trim() },
-        if decided.is_empty() { "(nothing yet)\n".to_string() } else { decided }
+        if decided.is_empty() { "(nothing yet)\n".to_string() } else { decided },
+        fb_block
     );
     Ok(LlmRequest::chat(system, vec![Message::user(user)]).json(schema(step)).max_tokens(3000))
 }
 
 /// One step's turn. The reply is normalised: `pick` inside the options, `options` ≤ 6.
 pub async fn turn(llm: &dyn Llm, step: &str, source: &str, answers: &Value, notation: Option<&Notation>, preferences: &str) -> Result<(Value, String), String> {
-    let req = request(step, source, answers, notation, preferences)?;
+    turn_with_feedback(llm, step, source, answers, notation, preferences, "").await
+}
+
+/// One step's turn with optional redo feedback.
+pub async fn turn_with_feedback(llm: &dyn Llm, step: &str, source: &str, answers: &Value, notation: Option<&Notation>, preferences: &str, feedback: &str) -> Result<(Value, String), String> {
+    let req = request_with_feedback(step, source, answers, notation, preferences, feedback)?;
     let (mut v, engine) = llm.complete_json(TASK, req).await?;
     if !v.is_object() {
         return Err("模型的回答不是 JSON 物件".into());

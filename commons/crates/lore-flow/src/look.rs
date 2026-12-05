@@ -291,10 +291,38 @@ pub fn check(objects: &[Object]) -> Report {
             _ => None,
         })
         .collect();
+    // Union bounding box of each block's visual sub-items (shapes, lines, text) so composite
+    // non-rectangular blocks (trapezoids, charts, icons) don't false-positive on loose_ends when
+    // an edge meets their visual silhouette within a small padding margin.
+    let mut block_boxes: std::collections::HashMap<&str, Rect> = std::collections::HashMap::new();
+    for (oname, o) in &items {
+        let Some(blk) = block_of(oname) else { continue };
+        let r = match o {
+            Item::Shape { rect, .. } => Some(*rect),
+            Item::Text(t) => Some(*t),
+            Item::Line(pts) if !pts.is_empty() => {
+                let mut x0 = f64::INFINITY;
+                let mut y0 = f64::INFINITY;
+                let mut x1 = f64::NEG_INFINITY;
+                let mut y1 = f64::NEG_INFINITY;
+                for &(x, y) in pts {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+                Some(Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)))
+            }
+            _ => None,
+        };
+        if let Some(rr) = r {
+            block_boxes.entry(blk).and_modify(|b| *b = b.union(&rr)).or_insert(rr);
+        }
+    }
     for &(li, from, to, pts) in &edges {
         let lname = &items[li].0;
-        for (which, p) in [("start", pts[0]), ("end", pts[pts.len() - 1])] {
-            let touches = items.iter().enumerate().any(|(oi, (oname, o))| {
+        for (which, end_blk, p) in [("start", from, pts[0]), ("end", to, pts[pts.len() - 1])] {
+            let touches_item = items.iter().enumerate().any(|(oi, (oname, o))| {
                 if oi == li || oname.starts_with(lname.as_str()) {
                     return false;
                 }
@@ -307,7 +335,8 @@ pub fn check(objects: &[Object]) -> Report {
                     Item::Spill(_) => false,
                 }
             });
-            if !touches {
+            let touches_end_box = block_boxes.get(end_blk).is_some_and(|r| near(r, p, 8.0));
+            if !touches_item && !touches_end_box {
                 rep.loose_ends.push(Hit { line: lname.clone(), other: which.to_string(), at: p });
             }
         }

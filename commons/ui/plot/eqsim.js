@@ -671,6 +671,7 @@
         menu.append(h("div", { class: "lp-sim-names" }, names.join("  ")), inp, msg);
         inp.onkeydown = (e) => {
           e.stopPropagation();
+          if (window.LoreShell?.composing?.(e) || e.isComposing || e.keyCode === 229) return;
           if (e.key === "Escape") return menu.remove();
           if (e.key !== "Enter") return;
           try { E.parse(inp.value, names); } catch (err) { msg.textContent = err.message; inp.setAttribute("aria-invalid", "true"); return; }

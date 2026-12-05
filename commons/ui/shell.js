@@ -169,7 +169,7 @@
       const away = (e) => { if (!box.contains(e.target)) done(null); };
       const key = (e) => {
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
-        else if (e.key === "Enter" && primary && !e.isComposing && document.activeElement?.tagName !== "BUTTON") { e.preventDefault(); primary.click(); }
+        else if (e.key === "Enter" && primary && !isImeEvent(e) && document.activeElement?.tagName !== "BUTTON") { e.preventDefault(); primary.click(); }
       };
       function done(v) {
         box.remove();
@@ -1076,7 +1076,23 @@
     document.head.appendChild(el);
   }
 
-  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys };
+  // Global IME guard for macOS WKWebView/Safari: compositionend fires just before keydown(Enter)
+  // when confirming a candidate, leaving e.isComposing === false. Stop that Enter in capture phase
+  // on text inputs so no handler anywhere mistakes candidate selection for submit.
+  let imeComposing = false;
+  let imeEndAt = 0;
+  document.addEventListener("compositionstart", () => { imeComposing = true; }, true);
+  document.addEventListener("compositionend", () => { imeComposing = false; imeEndAt = performance.now(); }, true);
+  const isImeEvent = (e) => Boolean(imeComposing || e.isComposing || e.keyCode === 229 || (performance.now() - imeEndAt) < 120);
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !isImeEvent(e)) return;
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) {
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
+  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys, composing: isImeEvent };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireTips); else wireTips();
 })();
 

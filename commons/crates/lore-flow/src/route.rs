@@ -1023,7 +1023,7 @@ fn turned(lay: &Layout, a: usize, b: usize, r: &Route, turns: &[f64]) -> Option<
             if (ni == a && si == 0) || (ni == b && si == last) {
                 continue;
             }
-            if segment_hits(w[0], w[1], &nd.reserve) {
+            if segment_hits(w[0], w[1], &nd.rect) {
                 return None;
             }
         }
