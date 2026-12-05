@@ -1,0 +1,23 @@
+/* 設定會議: the home screen. 01 開始 asks one thing at a time (the paper, what to discuss, who sits
+   down); 02 最近 lists the meetings held. Theme tokens only. */
+.home { overflow-y: auto; padding: 40px 56px 64px; background: var(--bg); }
+.home > .block { max-width: 720px; margin: 0 auto; padding: 18px 0; }
+.home .rows { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.home .row { display: flex; align-items: baseline; gap: 12px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); color: var(--text); }
+.home .row:hover, .home .row:focus-visible { border-color: var(--accent-text); }
+.home .row[aria-current="true"] { border-color: var(--accent-text); background: var(--accent-soft); }
+.home .row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.home .row .m { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+.home .row time { flex: none; font: 500 11px var(--mono); color: var(--faint); }
+.home .step { margin-top: 20px; display: flex; flex-direction: column; gap: 8px; }
+.home .step[hidden] { display: none; }
+.home .line { display: flex; gap: 8px; align-items: center; }
+.home .line input { height: 34px; min-width: 0; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); }
+.home .line input:focus { outline: none; border-color: var(--accent-text); }
+.home .line input.grow { flex: 1; }
+.home .line input.nm { flex: none; width: 6.5em; }
+.home .line .btn { height: 34px; flex: none; }
+.home .line.end { justify-content: flex-end; margin-top: 6px; }
+.home .say { font-size: 13px; color: var(--muted); }
+.home .say.err { color: var(--warn); }
+@media (max-width: 700px) { .home { padding: 20px 16px 40px; } }

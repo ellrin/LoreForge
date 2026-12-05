@@ -2,13 +2,29 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>L-Council</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/base.css">
-<link rel="stylesheet" href="/prefs.css">
-<script src="/prefs.js"></script>
+<link rel="stylesheet" href="room.css">
+<link rel="stylesheet" href="home.css">
 <script src="/theme.js"></script>
 </head>
 <body>
+<div class="app">
+  <header class="top" id="top"></header>
+  <main class="home" id="home" hidden></main>
+  <main class="stage" id="stage" hidden></main>
+</div>
+<script src="/icons.js"></script>
+<script src="/shell.js"></script>
+<script src="/choices.js"></script>
+<script src="state.js"></script>
+<script src="api.js"></script>
+<script src="room.js"></script>
+<script src="home.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

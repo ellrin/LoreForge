@@ -1,0 +1,90 @@
+/* The meeting room (docs/l-council.md §6): one round table, the seats on its far rim, the projection
+   above it, what is being said and the author's input in one box below. Every colour is a token of
+   the shared theme; the paper sheet alone keeps its own (--paper / --paper-ink). */
+html, body { height: 100%; overflow: hidden; }
+.app { display: grid; height: 100vh; grid-template-rows: var(--top-h) 1fr; }
+.stage { position: relative; overflow: hidden; background-color: var(--bg); background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 22px 22px; }
+.stage[hidden], .home[hidden] { display: none; }
+
+/* the scene: lines only */
+#scene { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#scene .faint { fill: none; stroke: var(--line); stroke-width: 1; }
+#scene .rim { fill: none; stroke: var(--accent-2); stroke-width: 1.5; opacity: .75; }
+#scene .rim2 { fill: none; stroke: var(--accent-2); stroke-width: 1; opacity: .3; }
+#scene .dash { fill: none; stroke: var(--accent-2); stroke-width: 1; opacity: .45; stroke-dasharray: 2 7; }
+#scene .tabletop { fill: color-mix(in srgb, var(--panel) 88%, var(--accent-2)); stroke: none; }
+#scene .core { fill: var(--accent-2); }
+:root[data-mode="light"] #scene .rim, :root[data-mode="light"] #scene .rim2, :root[data-mode="light"] #scene .dash { stroke: var(--accent-2-text); }
+
+/* a screen of the projection */
+.screen { position: absolute; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 94%, transparent); backdrop-filter: blur(14px); border: 1px solid var(--line-strong);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-2) 26%, transparent), 0 0 30px color-mix(in srgb, var(--accent-2) 16%, transparent); }
+:root[data-mode="light"] .screen { box-shadow: 0 10px 30px color-mix(in srgb, var(--text) 14%, transparent); }
+.screen[hidden] { display: none; }
+.screen > header { flex: none; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; font: 500 11px var(--mono); color: var(--muted); border-bottom: 1px solid var(--line); }
+.screen > header b { font-weight: 600; color: var(--accent-2-text); }
+.screen > header .grow { flex: 1; }
+.screen > header .ico { width: 24px; height: 24px; }
+.sheet { flex: 1; min-height: 0; margin: 10px; padding: 14px 18px; border-radius: 4px; overflow-y: auto; scrollbar-width: none; background: var(--paper); color: var(--paper-ink);
+  font: 400 15px/1.62 "Source Serif 4", "Noto Serif TC", Georgia, serif; white-space: pre-wrap; }
+.sheet::-webkit-scrollbar, .line::-webkit-scrollbar { display: none; }
+.sheet mark { background: var(--paper-soft); color: inherit; border-radius: 2px; }
+.sheet.plain { background: none; color: var(--text); font: 400 14px/1.7 var(--sans); padding: 6px 8px; }
+.sheet .src { display: block; margin-top: 10px; font: 500 11px/1.6 var(--mono); color: var(--muted); }
+.sheet .src a { color: var(--accent-text); }
+.screen > footer { flex: none; display: flex; gap: 8px; justify-content: flex-end; padding: 0 10px 10px; }
+.screen > footer[hidden] { display: none; }
+.screen > footer .why { flex: 1; align-self: center; font-size: 12px; color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* a seat: round frame, name, the three states */
+.seat { position: absolute; width: 0; height: 0; --d: 48px; --ring: var(--accent-2); color: var(--accent-2-text); }
+:root[data-mode="light"] .seat { --ring: var(--accent-2-text); }
+.seat .orb { position: absolute; left: calc(var(--d) / -2); top: calc(var(--d) / -2); width: var(--d); height: var(--d); padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer; color: inherit;
+  background: color-mix(in srgb, var(--panel) 90%, var(--ring)); box-shadow: 0 0 0 1.5px var(--ring), 0 0 14px color-mix(in srgb, var(--ring) 36%, transparent); }
+:root[data-mode="light"] .seat .orb { box-shadow: 0 0 0 1.5px var(--ring), 0 5px 14px color-mix(in srgb, var(--text) 18%, transparent); }
+.seat .orb:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 4px; }
+.seat .orb svg.i { width: 46%; height: 46%; stroke-width: 1.6; }
+.seat .orb img { position: absolute; inset: 2px; width: calc(100% - 4px); height: calc(100% - 4px); border-radius: 50%; object-fit: cover; object-position: 50% 12%; }
+.seat .under { position: absolute; top: calc(var(--d) / 2 + 6px); left: -100px; width: 200px; display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: none; }
+.seat .nm { font: 500 12px/1.2 var(--sans); color: var(--muted); white-space: nowrap; }
+.seat .nm, .seat .st { text-shadow: 0 0 3px var(--bg), 0 0 6px var(--bg), 0 0 9px var(--bg); }
+.seat .st { display: flex; align-items: center; gap: 5px; height: 14px; font: 500 10.5px/1 var(--mono); color: var(--faint); }
+.seat .st i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.seat .st i.slow { background: var(--warn); }
+.seat .st i.off { background: var(--err); }
+.seat .st svg.i { width: 12px; height: 12px; color: var(--accent-3-text); }
+.seat.speaking { --ring: var(--accent); color: var(--accent-text); }
+:root[data-mode="light"] .seat.speaking { --ring: var(--accent-text); }
+.seat.speaking .orb::before { content: ""; position: absolute; inset: -6px; border-radius: 50%; border: 1px dashed var(--ring); }
+.seat.speaking .nm { color: var(--text); font-weight: 700; }
+.seat.hand .orb::after { content: ""; position: absolute; right: -3px; top: -3px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent-3); box-shadow: 0 0 0 2px var(--bg); }
+.seat .hl { max-width: 190px; padding: 3px 8px; border-radius: 6px; font: 500 12px/1.4 var(--sans); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: auto; cursor: pointer;
+  background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid color-mix(in srgb, var(--accent-3) 55%, transparent); }
+
+/* what is being said, and where the author talks or types: L-Echo's dialogue box */
+.box { position: absolute; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; padding: 22px 14px 10px 16px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--line); }
+.nametag { position: absolute; top: -14px; left: 14px; height: 28px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: 7px;
+  background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 14px; letter-spacing: .04em; }
+.nametag:empty { display: none; }
+.line { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; font-size: 16px; line-height: 1.7; }
+.line.notice { color: var(--warn); font-size: 14px; }
+.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 30px), transparent); mask-image: linear-gradient(#000 calc(100% - 30px), transparent); }
+.box .input { flex: none; display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.box .input input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 0; border-radius: var(--r); background: none; color: var(--text); font: inherit; outline: none; }
+.box .input .ico.on { color: var(--accent-text); box-shadow: 0 0 0 1px var(--accent-text); }
+.say-on { position: absolute; top: -13px; right: 14px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
+.say-on[aria-pressed="false"] { color: var(--faint); }
+
+/* 會議記錄, 暫存區: a drawer on the right, opened from the top bar */
+.drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 92vw); display: flex; flex-direction: column; background: color-mix(in srgb, var(--panel) 96%, transparent); backdrop-filter: blur(14px); border-left: 1px solid var(--line-strong); z-index: 5; }
+.drawer[hidden] { display: none; }
+.drawer > header { flex: none; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); font-weight: 700; }
+.drawer > header .grow { flex: 1; }
+.drawer .list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; }
+.drawer .item { display: flex; gap: 10px; align-items: baseline; font-size: 14px; line-height: 1.6; }
+.drawer .item time, .drawer .item .tag { flex: none; font: 500 11px var(--mono); color: var(--faint); }
+.drawer .item .grow { flex: 1; min-width: 0; }
+.drawer .item.clash { color: var(--warn); }
+.drawer .empty { color: var(--faint); font-size: 13px; }
