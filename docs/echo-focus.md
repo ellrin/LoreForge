@@ -28,6 +28,17 @@ L-Echo 自己的視窗不回報，所以點 L-Echo 不會改變前景的 App。
 | L-Slide | 改這頁（把目前這一頁交給 L-Echo 的頁面修改）。 |
 | L-Paper、L-Brain、L-Shelf | 只回報自己在前景，還沒有專屬功能。 |
 
+## 從 L-Echo 打開其他 App
+
+跟 L-Echo 說「我想改一下論文」，它會問要不要開 L-Paper，說「好」或按「開啟」才會開。開起來之後那個 App 到前景，L-Echo 就照上面的方式跟著它。
+
+- 哪句話對應哪個 App 由程式判斷：講出 App 名稱，或那個 App 的動詞出現在它的東西前面（「改…論文」）。字詞表是 `L-Echo/crates/server/open.toml`，作者自己的說法加在 `private/LoreEcho/open.toml`（同格式，只加不蓋）。
+- 問句由模型用角色的口氣說，App 名稱和文件標題由程式檢查，少了就換成固定的「要開 L-Paper 嗎？」。沒有模型時也是這句。
+- 句子裡講到某篇論文（標題或檔名的字），直接開到那一篇，好幾篇就列出來選。論文清單向 L-Paper 要，L-Paper 沒開時先在背景叫起來。L-Chron 認專案名稱，直接開到那個專案，而且先照今天的進度回答再問。其他 App 開到它平常的開始畫面。
+- 正按著前景 App 的專屬功能時（L-Reader 的問問題），要講出 App 名稱才會問，這一輪不交給那個 App。
+- 已經在前景的 App 不再問，除非句子指到某一份文件。
+- 可以開的是 L-Paper、L-Slide、L-Reader、L-Brain、L-Shelf、L-Chron。不記錄開過什麼。
+
 ## 視窗不蓋住主要區
 
 頁面回報兩個螢幕上的矩形：`clear`（作者在讀或在改的主要區）和 `room`（L-Echo 可以待的側邊區）。App 用 `LoreShell.focus({ area })` 指定；沒指定時，視窗右邊一條（最多 360 點或三成寬）是 `room`。L-Echo 打開著、或正要打開時，如果會蓋到 `clear`，就移進 `room`、縮成它的寬度（不小於 300 點）。作者自己放在主要區以外的視窗不會被移動。
@@ -55,6 +66,8 @@ LoreShell.focus.now();
 ```
 
 ## 還沒做
+
+- 從 L-Echo 打開 App：L-Slide 的簡報、L-Reader 的論文還不能指名開到那一份。真的把 App 開起來還沒在真機上驗證。
 
 - L-Paper、L-Brain、L-Shelf 的專屬功能。
 - L-Reader 的翻譯方向（中→英、日文）：現在按「翻譯」是翻成繁體中文，其他方向要用打字說。

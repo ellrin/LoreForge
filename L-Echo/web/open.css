@@ -1,0 +1,7 @@
+/* 「開啟」 under the line when L-Echo asks whether to open another Lore app (open.js); theme tokens only. */
+.opens { display: flex; flex-wrap: wrap; gap: 6px; flex: none; margin-top: 6px; }
+.opens[hidden] { display: none; }
+.opens .btn { max-width: 100%; color: var(--accent-text); border-color: var(--accent-text); }
+/* a document's title is shown whole: two titles that begin alike must stay apart */
+.opens .btn { height: auto; min-height: 26px; padding: 3px 8px; white-space: normal; text-align: left; line-height: 1.35; }
+.opens .btn [data-icon] { flex: none; }

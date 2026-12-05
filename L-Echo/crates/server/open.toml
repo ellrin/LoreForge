@@ -1,0 +1,44 @@
+# Which sentence means "open that Lore app" (crates/server/src/open.rs).
+#
+# A sentence offers an app when it names the app, or when one of the app's `verbs` comes before one of its
+# `things` (「改一下論文」), or a thing begins with one (「讀論文」). The longest thing found decides (「讀論文」 before 「論文」).
+# Nothing opens from this table alone: L-Echo asks, the author confirms.
+#
+# `private/LoreEcho/open.toml` (same format, optional) adds the author's own words; it cannot
+# add an app or remove a word from here. Lowercase for Latin words.
+
+# Words that only look like a verb above (「開」心, 「改」天): taken out of the sentence before it is read.
+skip = ["開心", "開始", "開會", "公開", "離開", "展開", "改天", "參加", "加油", "更加", "修課"]
+
+# Words of a document's title that say nothing about which document it is.
+ignore = ["with", "from", "using", "based", "into", "over", "under", "that", "this", "their", "between", "through", "toward", "towards", "approach", "method", "methods", "study", "analysis", "novel"]
+
+[app.pc]
+names = ["l-paper", "lpaper"]
+verbs = ["打開", "開啟", "開", "改", "修", "寫", "編輯", "繼續", "open", "edit", "write", "revise", "continue"]
+things = ["論文", "稿子", "paper", "manuscript"]
+
+[app.sc]
+names = ["l-slide", "lslide"]
+verbs = ["打開", "開啟", "開", "改", "修", "做", "編輯", "繼續", "open", "edit", "make", "continue"]
+things = ["簡報", "投影片", "slides", "deck"]
+
+[app.lr]
+names = ["l-reader", "lreader"]
+verbs = ["打開", "開啟", "開", "讀", "open", "read"]
+things = ["讀論文", "pdf"]
+
+[app.kb]
+names = ["l-brain", "lbrain"]
+verbs = ["打開", "開啟", "開", "整理", "編輯", "open", "edit"]
+things = ["知識卡", "知識庫", "卡片"]
+
+[app.ls]
+names = ["l-shelf", "lshelf"]
+verbs = ["打開", "開啟", "開", "整理", "歸位", "open", "organize"]
+things = ["檔案"]
+
+[app.ch]
+names = ["l-chron", "lchron"]
+verbs = ["打開", "開啟", "開", "確認", "新增", "加", "改", "排", "open", "check", "add"]
+things = ["時程", "里程碑", "行程", "schedule"]

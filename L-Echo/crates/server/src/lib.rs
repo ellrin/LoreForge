@@ -27,6 +27,7 @@
 //! | POST/GET | /api/page, /api/page/{end,edit,edit/{id}/{revise,apply,undo,image/{which}}} | one or two pages of a deck from another app: kept in memory, the app's page-edit routes proxied ([`page`], `lore_shell::pageedit`) |
 //! | POST/GET | /api/focus, /api/focus/{events,act} | the Lore app in front and its functions ([`focus`], `lore_shell::focus`); a chat turn with `app` talks from that app's brief and hands the finished turn back |
 //! | POST/GET | /api/chron/{intent,quick,commit,today} | 記到 Chron / 加里程碑 written straight into L-Chron's files through lore-chron (no L-Chron needed, no inbox), the bell and today's numbers ([`chronctx`]) |
+//! | POST | /api/open | `{ app, url? }`: open another Lore app, after the author said yes to L-Echo's question ([`open`]; the question comes with a chat turn, SSE `open`) |
 //! | … | /api/voice… | listening and speaking ([`voice`]) |
 //! | GET/POST | /api/permissions, /request, /open | microphone, speech, Personal Voice (lore-shell; asked at the desktop app's first launch) |
 
@@ -43,6 +44,7 @@ pub mod focus;
 pub mod kbctx;
 pub mod know;
 pub mod llm;
+pub mod open;
 pub mod page;
 pub mod selection;
 pub mod shelfctx;
@@ -98,6 +100,8 @@ pub struct AppState {
     pub focus: focus::Focuser,
     /// L-Chron: 記到 Chron / 加里程碑, the bell and today's numbers ([`chronctx`]).
     pub chron: chronctx::Chron,
+    /// Opening the other Lore apps, and L-Paper's list of papers ([`open`]).
+    pub opening: open::Opening,
     /// L-Paper, for 整理成筆記 / 記下靈感 ([`actions`]).
     pub pc: actions::Pc,
     /// Listening and speaking (lore-voice; unavailable in tests unless a fake is given).
@@ -123,7 +127,7 @@ impl AppState {
                 None
             }
         };
-        Arc::new(AppState { home, dir, web, llm, hook, kb: kbctx::Kb::default(), shelf: std::sync::atomic::AtomicBool::new(false), find: find::Finder::default(), selection: selection::Selector::default(), page: page::Pager::default(), focus: focus::Focuser::default(), pc: actions::Pc::default(), chron: chronctx::Chron::default(), voice, write: Mutex::new(()) })
+        Arc::new(AppState { home, dir, web, llm, hook, kb: kbctx::Kb::default(), shelf: std::sync::atomic::AtomicBool::new(false), find: find::Finder::default(), selection: selection::Selector::default(), page: page::Pager::default(), focus: focus::Focuser::default(), pc: actions::Pc::default(), opening: open::Opening::default(), chron: chronctx::Chron::default(), voice, write: Mutex::new(()) })
     }
 
     /// The real engines (`private/LoreEcho/tasks.toml` may override the task's model) and the
@@ -135,6 +139,7 @@ impl AppState {
         s.kb.use_system();
         s.pc.use_system();
         s.chron.use_system();
+        s.opening.use_system();
         s.shelf.store(true, std::sync::atomic::Ordering::Relaxed);
         s
     }
@@ -204,7 +209,7 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, perms: lore_shell
         kit = kit.route(path, axum::routing::get(move || async move { ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *body) }));
     }
     let voice = voice::routes(&shared);
-    api::routes().merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(cors)
+    api::routes().merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(cors)
 }
 
 /// Bind 127.0.0.1:`config.port` (0 = any free port); the address, the state and the server.

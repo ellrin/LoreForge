@@ -387,6 +387,7 @@ function newChat() {
   S.msgs = [];
   S.line = null;
   window.LoreEchoKb?.clear();
+  window.LoreEchoOpen?.clear();
   window.LoreEchoActions?.close();               // a preview of this conversation goes with it
   window.LoreEchoSel?.end();                     // and the selection another app handed over
   window.LoreEchoPage?.end();                    // and the page(s) of a deck
@@ -431,6 +432,7 @@ async function send(engine) {
   S.chip.actual("");   // until this reply says which model answers, the prediction shows
   S.chip.busy(true);
   let reply = "", streamed = "";   // streamed: the deltas exactly (the spans of `say` count in it)
+  let asked = false;               // the reply asks whether to open another Lore app (open.js)
   let draft = false;               // the reply is a draft the app keeps only when he confirms (infront.js)
   // 文字跟著聲音: the line shows as the voice says it (voice.js), else as it streams
   const follow = window.LoreVoice?.follow?.(speak, setLine) ?? null;
@@ -438,7 +440,7 @@ async function send(engine) {
     const r = await fetch("/api/chat", {
       method: "POST", headers: { "content-type": "application/json" }, signal: ctrl.signal,
       // a function's button alone: its label is shown as what he said, the app writes the real sentence
-      body: JSON.stringify({ messages: S.turnApp?.blank ? [...S.msgs.slice(0, -1), { role: "user", text: "" }] : S.msgs, character: S.char?.id, engine: engine ?? (S.models.chat || undefined), kb: window.LoreEchoKb?.ask(), speak, selection: S.turnSel ?? undefined, app: S.turnApp ? { function: S.turnApp.function } : undefined }),
+      body: JSON.stringify({ messages: S.turnApp?.blank ? [...S.msgs.slice(0, -1), { role: "user", text: "" }] : S.msgs, character: S.char?.id, engine: engine ?? (S.models.chat || undefined), kb: window.LoreEchoKb?.ask(), open: window.LoreEchoOpen?.pending(), speak, selection: S.turnSel ?? undefined, app: S.turnApp ? { function: S.turnApp.function } : undefined }),
     });
     if (!r.ok || !(r.headers.get("content-type") || "").startsWith("text/event-stream")) {
       const data = await r.json().catch(() => ({}));
@@ -449,10 +451,11 @@ async function send(engine) {
       if (ctrl.signal.aborted) return;
       if (ev === "search" || ev === "cards") window.LoreEchoKb?.event(ev, data);   // kbcards.js
       else if (ev === "files") window.LoreEchoKb?.files(data);   // L-Shelf's files for this turn
+      else if (ev === "open") { asked = true; window.LoreEchoOpen?.event(data); }   // open.js: the reply asks whether to open another Lore app
       else if (ev === "start") { S.chip.actual(data.label); }
       else if (ev === "delta") { if (!reply) { clearTimeout(S.timers.wait); setState("speaking"); } reply += data.text; streamed += data.text; if (follow) follow.text(streamed); else setLine(reply, "pending"); }
       else if (ev === "say") follow?.say(data);
-      else if (ev === "done") { reply = data.text || reply; draft = !!data.draft; }
+      else if (ev === "done") { if (asked && data.text && data.text !== reply) streamed = data.text; reply = data.text || reply; draft = !!data.draft; }   // asked: the server may have put the question in fixed words
       else if (ev === "error") { follow?.all(); if (reply) keep(reply); failed(data.error); return; }
     }
     if (reply.trim()) { keep(reply, follow, streamed); if (draft) window.LoreEchoFocus?.draft(reply, S.turnApp?.function); }

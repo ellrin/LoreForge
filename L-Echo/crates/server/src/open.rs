@@ -1,0 +1,673 @@
+//! L-Echo as the way into the other Lore apps: 「我想改一下論文」 → L-Echo asks whether to open
+//! L-Paper, and opens it when the author says yes or presses the button.
+//!
+//! Code decides which app a sentence means ([`Table`], [`detect`]) and which of his documents it
+//! names ([`pick`]); the model only phrases the question, and the app's name and the document's
+//! title in it are checked by code ([`crate::chat::stream_as`]: a reply without the exact name is
+//! replaced by [`Offer::ask`]). With no model the fixed question is shown. Nothing opens before
+//! he confirms, and nothing is written anywhere.
+//!
+//! | where | what |
+//! |---|---|
+//! | `POST /api/chat` SSE `open` | an [`Offer`]: `{ app, name, url?, title?, choices: [{ title, url }], ask }` for the page's button(s) |
+//! | `POST /api/chat { open: { app, url? } }` | the offer still on the page; with 「好」 as the new message the app is opened: SSE `opened { app, name }`, `done` |
+//! | `POST /api/open { app, url? }` | the button → `{ ok, name }`; 400 an app or link that is not offered here; 500 `{ error }` it did not open |
+//!
+//! Words: `crates/server/open.toml` (neutral, compiled in) plus the author's own in
+//! `private/LoreEcho/open.toml`. His documents are read on this machine: L-Paper's list from its
+//! own server (started behind the other windows when it is closed), L-Chron's projects through
+//! `lore-chron`. A title found goes into the turn's prompt (papers may go to a cloud model, the
+//! author's rule for his files; project names too, as with today's numbers).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::Shared;
+
+/// The apps L-Echo opens (short names of ports.json). L-Echo itself and L-Deck are not among them.
+pub const APPS: [&str; 6] = ["pc", "sc", "lr", "kb", "ls", "ch"];
+/// The author's own words, in `private/LoreEcho/`.
+pub const FILE: &str = "open.toml";
+/// Most documents offered to choose from.
+pub const MAX_CHOICES: usize = 5;
+/// How long a closed L-Paper may take to come up behind the other windows before the question is
+/// asked without a title.
+pub const PAPERS_WAIT: Duration = Duration::from_secs(8);
+const DEFAULT: &str = include_str!("../open.toml");
+
+// ── the words ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Words {
+    /// What the app is called in a sentence (「l-paper」).
+    #[serde(default)]
+    pub names: Vec<String>,
+    #[serde(default)]
+    pub verbs: Vec<String>,
+    #[serde(default)]
+    pub things: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Table {
+    /// Words that only look like a verb (「開心」): taken out before the sentence is read.
+    #[serde(default)]
+    pub skip: Vec<String>,
+    /// Title words that say nothing about which document it is.
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    #[serde(default)]
+    pub app: BTreeMap<String, Words>,
+}
+
+fn tidy(list: &mut Vec<String>) {
+    let mut out: Vec<String> = Vec::new();
+    for w in list.drain(..) {
+        let w = w.trim().to_lowercase();
+        if !w.is_empty() && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    *list = out;
+}
+
+impl Table {
+    /// `text` in the format of `open.toml`: lowercased, apps outside [`APPS`] dropped.
+    pub fn parse(text: &str) -> Result<Table, String> {
+        let mut t: Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        t.app.retain(|id, _| APPS.contains(&id.as_str()));
+        tidy(&mut t.skip);
+        tidy(&mut t.ignore);
+        for w in t.app.values_mut() {
+            tidy(&mut w.names);
+            tidy(&mut w.verbs);
+            tidy(&mut w.things);
+        }
+        Ok(t)
+    }
+
+    /// The neutral table compiled in.
+    pub fn builtin() -> Table {
+        Table::parse(DEFAULT).expect("crates/server/open.toml")
+    }
+
+    /// `more`'s words added (nothing is removed).
+    pub fn add(&mut self, more: Table) {
+        self.skip.extend(more.skip);
+        self.ignore.extend(more.ignore);
+        for (id, w) in more.app {
+            let mine = self.app.entry(id).or_default();
+            mine.names.extend(w.names);
+            mine.verbs.extend(w.verbs);
+            mine.things.extend(w.things);
+        }
+        tidy(&mut self.skip);
+        tidy(&mut self.ignore);
+        for w in self.app.values_mut() {
+            tidy(&mut w.names);
+            tidy(&mut w.verbs);
+            tidy(&mut w.things);
+        }
+    }
+
+    /// The built-in table with `dir/open.toml` (the author's own words) added; a file that cannot be
+    /// read as the format is left out and said on stderr.
+    pub fn load(dir: Option<&Path>) -> Table {
+        let mut t = Table::builtin();
+        if let Some(text) = dir.and_then(|d| std::fs::read_to_string(d.join(FILE)).ok()) {
+            match Table::parse(&text) {
+                Ok(more) => t.add(more),
+                Err(e) => eprintln!("le-server: {FILE}: {e}"),
+            }
+        }
+        t
+    }
+
+    /// Every word of the table (none of them says which document a sentence means).
+    fn all(&self) -> Vec<&str> {
+        self.app.values().flat_map(|w| w.names.iter().chain(&w.verbs).chain(&w.things)).map(String::as_str).collect()
+    }
+}
+
+// ── reading a sentence ─────────────────────────────────────────────────────
+
+fn word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+}
+
+/// Where `needle` is in `hay` (byte offsets). A Latin word counts only as a whole word
+/// (「paper」 is not in 「newspaper」).
+fn places(hay: &str, needle: &str) -> Vec<usize> {
+    if needle.is_empty() {
+        return vec![];
+    }
+    let latin = needle.chars().all(|c| c.is_ascii());
+    hay.match_indices(needle)
+        .map(|(i, _)| i)
+        .filter(|&i| {
+            if !latin {
+                return true;
+            }
+            let before = hay[..i].chars().next_back().is_some_and(word_char);
+            let after = hay[i + needle.len()..].chars().next().is_some_and(word_char);
+            !(before && needle.starts_with(word_char)) && !(after && needle.ends_with(word_char))
+        })
+        .collect()
+}
+
+fn has(hay: &str, needle: &str) -> bool {
+    !places(hay, needle).is_empty()
+}
+
+/// The sentence as it is read: lowercase, the look-alike words taken out.
+fn clean(t: &Table, text: &str) -> String {
+    let mut s = text.to_lowercase();
+    for w in &t.skip {
+        s = s.replace(w.as_str(), " ");
+    }
+    s
+}
+
+/// The app a sentence means.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub app: String,
+    /// He said the app's name.
+    pub named: bool,
+}
+
+/// Which app `text` means: one he names, else (unless `named_only`: the sentence belongs to a
+/// function of the app in front) the app whose verb comes before one of its things, the longest
+/// thing first, then the earliest.
+pub fn detect(t: &Table, text: &str, named_only: bool) -> Option<Hit> {
+    let s = clean(t, text);
+    let named = t.app.iter().filter_map(|(id, w)| w.names.iter().flat_map(|n| places(&s, n)).min().map(|at| (at, id))).min();
+    if let Some((_, id)) = named {
+        return Some(Hit { app: id.clone(), named: true });
+    }
+    if named_only {
+        return None;
+    }
+    let mut best: Option<(usize, usize, &String)> = None; // (thing's length, where, app)
+    for (id, w) in &t.app {
+        for thing in &w.things {
+            let own = w.verbs.iter().any(|v| thing.starts_with(v.as_str()));
+            for at in places(&s, thing) {
+                if !own && !w.verbs.iter().any(|v| has(&s[..at], v)) {
+                    continue;
+                }
+                let len = thing.chars().count();
+                if best.is_none_or(|(l, a, _)| len > l || (len == l && at < a)) {
+                    best = Some((len, at, id));
+                }
+            }
+        }
+    }
+    best.map(|(_, _, id)| Hit { app: id.clone(), named: false })
+}
+
+/// 「好」 → `Some(true)`, 「不用」 → `Some(false)`, anything else `None` (a new sentence).
+pub fn answer(text: &str) -> Option<bool> {
+    let t = text.trim().trim_end_matches(['。', '.', '!', '！', '～', '~', ' ', '　']).to_lowercase();
+    const YES: [&str; 22] = ["好", "好的", "好啊", "好喔", "好呀", "嗯", "對", "對的", "可以", "確定", "要", "開", "開吧", "打開", "幫我開", "麻煩了", "ok", "okay", "yes", "yeah", "yep", "sure"];
+    const NO: [&str; 10] = ["不用", "不用了", "不要", "不", "先不要", "先不用", "等等", "等一下", "no", "nope"];
+    if YES.contains(&t.as_str()) {
+        Some(true)
+    } else if NO.contains(&t.as_str()) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// ── which document ─────────────────────────────────────────────────────────
+
+/// One of his documents an app can open directly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Doc {
+    /// Shown to him and given to the model.
+    pub title: String,
+    /// Its file or folder name (he may say that instead).
+    pub name: String,
+    /// The app's own link to it (`lore-pc://open?path=…`, `lore-ch://project/<id>`).
+    pub url: String,
+}
+
+fn cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF)
+}
+
+/// Long enough to be said on purpose: two characters with a CJK one, else three.
+fn sayable(s: &str) -> bool {
+    let n = s.chars().count();
+    if s.chars().any(cjk) { n >= 2 } else { n >= 3 }
+}
+
+/// The documents `text` names: its whole title or name, else the most of the title's own words
+/// (Latin words of four letters or more that are not in `ignore` or in the table; three CJK
+/// characters in a row). The best only, at most [`MAX_CHOICES`]; none when the sentence names none.
+pub fn pick(t: &Table, text: &str, docs: &[Doc]) -> Vec<Doc> {
+    let s = clean(t, text);
+    let table = t.all();
+    let common = |w: &str| t.ignore.iter().any(|x| x == w) || table.contains(&w);
+    let score = |d: &Doc| -> usize {
+        let (title, name) = (d.title.trim().to_lowercase(), d.name.trim().to_lowercase());
+        if [&title, &name].iter().any(|x| sayable(x) && !common(x) && has(&s, x)) {
+            return 1000;
+        }
+        let mut n = 0;
+        let mut words: Vec<&str> = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.chars().count() >= 4 && !common(w)).collect();
+        words.sort();
+        words.dedup();
+        n += words.iter().filter(|w| has(&s, w)).count();
+        let chars: Vec<char> = title.chars().collect();
+        let mut seen: Vec<String> = Vec::new();
+        for w in chars.windows(3).filter(|w| w.iter().all(|c| cjk(*c))) {
+            let w: String = w.iter().collect();
+            if !seen.contains(&w) && !table.iter().any(|x| w.contains(x)) && s.contains(&w) {
+                seen.push(w);
+            }
+        }
+        n + seen.len()
+    };
+    let scored: Vec<(usize, &Doc)> = docs.iter().map(|d| (score(d), d)).filter(|(n, _)| *n > 0).collect();
+    let Some(top) = scored.iter().map(|(n, _)| *n).max() else { return vec![] };
+    scored.into_iter().filter(|(n, _)| *n == top).map(|(_, d)| d.clone()).take(MAX_CHOICES).collect()
+}
+
+// ── the offer ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Choice {
+    pub title: String,
+    pub url: String,
+}
+
+/// What L-Echo asks to open (SSE `open`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Offer {
+    pub app: String,
+    /// The application's name, exactly (「L-Paper」).
+    pub name: String,
+    /// The one document found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Several found: he picks one.
+    pub choices: Vec<Choice>,
+    /// The question in fixed words (no model, or a reply that lost the name).
+    pub ask: String,
+}
+
+/// The offer for `app` with the documents the sentence named.
+pub fn offer(app: &str, found: Vec<Doc>) -> Offer {
+    let name = lore_home::ports::app_name(app).to_string();
+    let mut o = Offer { app: app.to_string(), ask: format!("要開 {name} 嗎？"), name, url: None, title: None, choices: vec![] };
+    match found.len() {
+        0 => {}
+        1 => {
+            o.ask = format!("要開 {} 的《{}》嗎？", o.name, found[0].title);
+            o.url = Some(found[0].url.clone());
+            o.title = Some(found[0].title.clone());
+        }
+        _ => {
+            o.ask = format!("要開 {} 的哪一個？", o.name);
+            o.choices = found.into_iter().map(|d| Choice { title: d.title, url: d.url }).collect();
+        }
+    }
+    o
+}
+
+impl Offer {
+    /// Does a reply say the app's name, and the one document's title, exactly?
+    pub fn said_in(&self, reply: &str) -> bool {
+        reply.contains(&self.name) && self.title.as_ref().is_none_or(|t| reply.contains(t.as_str()))
+    }
+
+    /// What the model is told (it phrases the question; the names stay as they are).
+    /// `progress`: the turn also carries today's L-Chron numbers, answered first.
+    pub fn note(&self, progress: bool) -> String {
+        let name = &self.name;
+        let first = if progress { "先照上面的狀況回答他，再" } else { "" };
+        let what = match (&self.title, self.choices.is_empty()) {
+            (Some(t), _) => format!("使用者這句話是想用「{name}」這個 App 處理《{t}》。{first}用你自己的口氣，一句話問他要不要現在打開《{t}》。標題原樣寫成《{t}》。"),
+            (None, false) => format!(
+                "使用者這句話是想用「{name}」這個 App，可能是這幾個之一：{}。{first}用你自己的口氣，一句話問他要開哪一個（畫面上會列出來讓他選，你不用列）。",
+                self.choices.iter().map(|c| format!("《{}》", c.title)).collect::<Vec<_>>().join("、")
+            ),
+            (None, true) => format!("使用者這句話是想用「{name}」這個 App。{first}用你自己的口氣，一句話問他要不要現在打開。如果他有說是哪一個而你不知道是哪一個，告訴他沒對到那一個，再問要不要先打開 {name}。"),
+        };
+        format!("{what}App 的名稱一定要原樣寫成「{name}」，不要翻譯或改寫。不要說你已經打開了，也不要教他怎麼打開。")
+    }
+}
+
+/// The offer the page still shows, sent back with the next message (`ChatBody::open`) or by the button.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Pending {
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Only the six apps, and only that app's own link.
+pub fn allowed(app: &str, url: Option<&str>) -> Result<(), String> {
+    if !APPS.contains(&app) {
+        return Err("這個 App 不能從這裡打開".into());
+    }
+    match url {
+        Some(u) if !u.starts_with(&format!("lore-{app}://")) || !lore_engines::link_allowed(u) => Err("這個連結不能從這裡打開".into()),
+        _ => Ok(()),
+    }
+}
+
+// ── the machine: opening an app, L-Paper's papers ──────────────────────────
+
+/// Open the application `name` (to the front), on `url` when there is one.
+pub type Launch = Arc<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
+/// L-Paper's documents.
+pub type Papers = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<Doc>> + Send>> + Send + Sync>;
+
+/// How apps are opened and L-Paper is asked: nothing until [`Opening::use_system`] (the real
+/// app) or [`Opening::with`] (tests: a recording fake, never a launch).
+#[derive(Default)]
+pub struct Opening {
+    launch: RwLock<Option<Launch>>,
+    papers: RwLock<Option<Papers>>,
+}
+
+impl Opening {
+    pub fn use_system(&self) {
+        self.with(Arc::new(os_launch), Arc::new(|| Box::pin(pc_papers())));
+    }
+
+    pub fn with(&self, launch: Launch, papers: Papers) {
+        *self.launch.write().unwrap_or_else(|e| e.into_inner()) = Some(launch);
+        *self.papers.write().unwrap_or_else(|e| e.into_inner()) = Some(papers);
+    }
+
+    async fn papers(&self) -> Vec<Doc> {
+        let f = self.papers.read().unwrap_or_else(|e| e.into_inner()).clone();
+        match f {
+            Some(f) => f().await,
+            None => vec![],
+        }
+    }
+}
+
+/// `open -a <name>` (a running app comes to the front), or the link through the OS opener.
+fn os_launch(name: &str, url: Option<&str>) -> Result<(), String> {
+    if let Some(u) = url {
+        return lore_engines::os_open(u);
+    }
+    if !cfg!(target_os = "macos") {
+        return Err(format!("這台機器上要自己打開 {name}"));
+    }
+    let ok = std::process::Command::new("open").args(["-a", name]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    if ok { Ok(()) } else { Err(format!("找不到 {name}，先安裝：scripts/install-apps.sh {name}")) }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().timeout(Duration::from_secs(4)).no_proxy().build().unwrap_or_default()
+}
+
+/// L-Paper's server: the running one, else started behind the other windows (its window stays
+/// hidden) and waited for up to [`PAPERS_WAIT`].
+async fn pc_server() -> Option<String> {
+    let live = || lore_home::ports::live().get("pc").map(|p| format!("http://127.0.0.1:{p}"));
+    if let Some(u) = live() {
+        return Some(u);
+    }
+    lore_engines::os_start("lore-pc://").ok()?;
+    let until = std::time::Instant::now() + PAPERS_WAIT;
+    while std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        if let Some(u) = live() {
+            return Some(u);
+        }
+    }
+    None
+}
+
+async fn pc_papers() -> Vec<Doc> {
+    let Some(base) = pc_server().await else { return vec![] };
+    let get = |path: &'static str| {
+        let url = format!("{base}{path}");
+        async move { client().get(url).send().await.ok()?.json::<Value>().await.ok() }
+    };
+    let root = get("/api/workspace").await.and_then(|v| v["root"].as_str().map(str::to_string));
+    let cards = get("/api/home/papers").await.unwrap_or_default();
+    papers_from(root.as_deref(), &cards)
+}
+
+/// L-Paper's start-screen list (`GET /api/home/papers`) as documents: a paper of the workspace
+/// (`root`) is `root/papers/<name>`, one opened elsewhere has its own `path`.
+pub fn papers_from(root: Option<&str>, cards: &Value) -> Vec<Doc> {
+    let mut out = vec![];
+    for c in cards.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let name = c["name"].as_str().unwrap_or_default().to_string();
+        let path = match (c["path"].as_str(), root) {
+            (Some(p), _) => p.to_string(),
+            (None, Some(r)) if !name.is_empty() => Path::new(r).join("papers").join(&name).display().to_string(),
+            _ => continue,
+        };
+        let Ok(url) = reqwest::Url::parse_with_params("lore-pc://open", [("path", path.as_str())]) else { continue };
+        let base = Path::new(&path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let title = c["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| if c["kind"].is_string() && !base.is_empty() { base.clone() } else { name.clone() });
+        out.push(Doc { title, name: if c["path"].is_string() && !base.is_empty() { base } else { name }, url: url.to_string() });
+    }
+    out
+}
+
+// ── a turn ─────────────────────────────────────────────────────────────────
+
+/// The offer for the author's new message, if it means an app. `named_only`: the message belongs
+/// to a function of the app in front, so only the app's name counts. The app already in front is
+/// offered only for a document the sentence names.
+pub async fn plan(s: &Shared, text: &str, named_only: bool) -> Option<Offer> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let table = Table::load(s.dir.as_deref());
+    let hit = detect(&table, text, named_only)?;
+    let docs = match hit.app.as_str() {
+        "pc" => s.opening.papers().await,
+        "ch" => crate::chronctx::projects(s).await.into_iter().map(|(id, name)| Doc { url: format!("lore-ch://project/{id}"), title: name.clone(), name }).collect(),
+        _ => vec![],
+    };
+    let found = pick(&table, text, &docs);
+    if found.is_empty() && s.focus.current().is_some_and(|r| r.app == hit.app) {
+        return None;
+    }
+    Some(offer(&hit.app, found))
+}
+
+/// Open `app` (on `url`): the application's name, or why it did not open.
+pub async fn go(s: &Shared, app: &str, url: Option<&str>) -> Result<String, String> {
+    allowed(app, url)?;
+    let name = lore_home::ports::app_name(app).to_string();
+    let Some(launch) = s.opening.launch.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Err(format!("這裡不能打開 {name}")) };
+    let (n, u) = (name.clone(), url.map(str::to_string));
+    tokio::task::spawn_blocking(move || launch(&n, u.as_deref())).await.map_err(|e| e.to_string())??;
+    Ok(name)
+}
+
+pub fn routes() -> Router<Shared> {
+    Router::new().route("/api/open", post(open_post))
+}
+
+async fn open_post(State(s): State<Shared>, body: Option<Json<Pending>>) -> Response {
+    let Some(Json(b)) = body else { return (StatusCode::BAD_REQUEST, Json(json!({ "error": "要送 { app, url? }" }))).into_response() };
+    if let Err(e) = allowed(&b.app, b.url.as_deref()) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response();
+    }
+    match go(&s, &b.app, b.url.as_deref()).await {
+        Ok(name) => Json(json!({ "ok": true, "name": name })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(text: &str) -> Option<String> {
+        detect(&Table::builtin(), text, false).map(|h| h.app)
+    }
+
+    #[test]
+    fn the_builtin_table_has_the_six_apps() {
+        let t = Table::builtin();
+        assert_eq!(t.app.keys().map(String::as_str).collect::<Vec<_>>(), ["ch", "kb", "lr", "ls", "pc", "sc"]);
+        assert!(t.app.values().all(|w| !w.names.is_empty() && !w.verbs.is_empty() && !w.things.is_empty()));
+    }
+
+    #[test]
+    fn a_verb_before_a_thing_means_the_app() {
+        assert_eq!(app("我想改一下論文").as_deref(), Some("pc"));
+        assert_eq!(app("我要確認一下日語的時程").as_deref(), Some("ch"));
+        assert_eq!(app("幫我新增一個跑步時程").as_deref(), Some("ch"));
+        assert_eq!(app("來做簡報吧").as_deref(), Some("sc"));
+        assert_eq!(app("I want to edit my paper").as_deref(), Some("pc"));
+        // the longest thing decides
+        assert_eq!(app("我想讀論文").as_deref(), Some("lr"));
+        assert_eq!(app("打開來讀論文").as_deref(), Some("lr"));
+    }
+
+    #[test]
+    fn talking_about_a_thing_is_not_asking_for_the_app() {
+        for s in ["這篇論文在講什麼", "論文寫得好嗎", "今天很開心，論文被接受了", "改天再聊論文", "newspaper 上有 edit 過的文章", "傅立葉轉換是什麼", "明天要參加簡報比賽", ""] {
+            assert_eq!(app(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn the_apps_name_always_counts() {
+        let t = Table::builtin();
+        assert_eq!(detect(&t, "L-Paper 怎麼匯出", false), Some(Hit { app: "pc".into(), named: true }));
+        assert_eq!(detect(&t, "開 l-chron", true), Some(Hit { app: "ch".into(), named: true }));
+        // a sentence for the app in front: words alone do not count
+        assert_eq!(detect(&t, "這篇論文改了什麼方法", true), None);
+        assert_eq!(detect(&t, "我想改一下論文", true), None);
+    }
+
+    #[test]
+    fn the_authors_words_are_added_and_apps_are_not() {
+        let mut t = Table::builtin();
+        t.add(Table::parse("skip = [\"開箱\"]\n[app.pc]\nthings = [\"Draft\"]\n[app.xx]\nnames = [\"other\"]\n").unwrap());
+        assert_eq!(detect(&t, "繼續寫 draft", false).map(|h| h.app).as_deref(), Some("pc"));
+        assert!(!t.app.contains_key("xx") && t.app["pc"].things.contains(&"論文".to_string()));
+        assert_eq!(detect(&t, "開箱論文", false), None);
+        assert!(Table::parse("app = 3").is_err());
+    }
+
+    #[test]
+    fn load_reads_the_private_file_and_survives_a_broken_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(Table::load(Some(tmp.path())), Table::builtin());
+        std::fs::write(tmp.path().join(FILE), "[app.sc]\nthings = [\"講稿\"]\n").unwrap();
+        assert_eq!(detect(&Table::load(Some(tmp.path())), "改講稿", false).map(|h| h.app).as_deref(), Some("sc"));
+        std::fs::write(tmp.path().join(FILE), "not toml [").unwrap();
+        assert_eq!(Table::load(Some(tmp.path())), Table::builtin());
+    }
+
+    #[test]
+    fn yes_and_no() {
+        for y in ["好", "好的。", "OK", "開吧！", " 嗯 "] {
+            assert_eq!(answer(y), Some(true), "{y}");
+        }
+        for n in ["不用", "先不要。", "no"] {
+            assert_eq!(answer(n), Some(false), "{n}");
+        }
+        for o in ["好奇怪", "開心", "我想改一下論文", ""] {
+            assert_eq!(answer(o), None, "{o}");
+        }
+    }
+
+    fn doc(title: &str, name: &str) -> Doc {
+        Doc { title: title.into(), name: name.into(), url: format!("lore-pc://open?path=%2Ftmp%2F{name}") }
+    }
+
+    #[test]
+    fn pick_finds_the_document_a_sentence_names() {
+        let t = Table::builtin();
+        let docs = [doc("Sparse Attention for Long Documents", "sparse-attn"), doc("A Study of Graph Pooling Methods", "graph-pool"), doc("以注意力機制做影像分割", "seg-zh")];
+        let titles = |s: &str| pick(&t, s, &docs).into_iter().map(|d| d.name).collect::<Vec<_>>();
+        assert_eq!(titles("我想改 graph pooling 那篇論文"), ["graph-pool"]);
+        assert_eq!(titles("改一下 sparse-attn"), ["sparse-attn"]);
+        assert_eq!(titles("改一下注意力機制那篇論文"), ["seg-zh"]);
+        // 「attention」 only in one title; 「study」 is ignored, 「paper」 is a table word
+        assert_eq!(titles("edit the attention paper"), ["sparse-attn"]);
+        assert_eq!(titles("edit the study paper"), Vec::<String>::new());
+        assert_eq!(titles("我想改一下論文"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pick_keeps_every_best_match_up_to_the_limit() {
+        let t = Table::builtin();
+        let docs: Vec<Doc> = (0..8).map(|i| doc(&format!("Transformer Variant {i}"), &format!("tv{i}"))).collect();
+        assert_eq!(pick(&t, "改 transformer 論文", &docs).len(), MAX_CHOICES);
+        // two words beat one
+        let docs = [doc("Transformer Pruning", "a"), doc("Transformer Distillation", "b")];
+        assert_eq!(pick(&t, "改 transformer pruning 論文", &docs).into_iter().map(|d| d.name).collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn offers_say_the_name_and_the_title_exactly() {
+        let none = offer("pc", vec![]);
+        assert_eq!((none.name.as_str(), none.ask.as_str(), none.url.as_deref()), ("L-Paper", "要開 L-Paper 嗎？", None));
+        assert!(none.note(false).contains("原樣寫成「L-Paper」") && none.note(false).contains("沒對到"));
+        let one = offer("pc", vec![doc("Graph Pooling", "gp")]);
+        assert_eq!(one.ask, "要開 L-Paper 的《Graph Pooling》嗎？");
+        assert_eq!((one.title.as_deref(), one.url.as_deref(), one.choices.len()), (Some("Graph Pooling"), Some("lore-pc://open?path=%2Ftmp%2Fgp"), 0));
+        assert!(one.note(false).contains("《Graph Pooling》"));
+        assert!(one.said_in("要開 L-Paper 的 Graph Pooling 嗎") && !one.said_in("要開 L-Paper 的那篇嗎") && !one.said_in("要開 Graph Pooling 嗎"));
+        assert!(none.said_in("開 L-Paper？") && !none.said_in("開 l-paper？"));
+        let many = offer("ch", vec![doc("a", "a"), doc("b", "b")]);
+        assert_eq!((many.ask.as_str(), many.url.as_deref(), many.choices.len()), ("要開 L-Chron 的哪一個？", None, 2));
+        assert!(many.note(true).contains("先照上面的狀況回答他") && many.note(true).contains("《a》、《b》"));
+        assert_eq!(serde_json::to_value(&none).unwrap(), json!({ "app": "pc", "name": "L-Paper", "choices": [], "ask": "要開 L-Paper 嗎？" }));
+    }
+
+    #[test]
+    fn only_the_six_apps_and_their_own_links() {
+        assert!(allowed("pc", None).is_ok() && allowed("ch", Some("lore-ch://project/p_a")).is_ok());
+        assert!(allowed("le", None).is_err() && allowed("deck", None).is_err() && allowed("", None).is_err());
+        assert!(allowed("pc", Some("lore-ch://project/p_a")).is_err());
+        assert!(allowed("pc", Some("https://example.com")).is_err());
+        assert!(allowed("pc", Some("lore-pc://open?path=a b")).is_err());
+    }
+
+    #[test]
+    fn papers_come_from_the_start_screen_list() {
+        let cards = json!([
+            { "name": "graph-pool", "title": "Graph Pooling", "modified": 3 },
+            { "name": "o1", "title": null, "path": "/tmp/else where/thesis" },
+            { "name": "d1", "kind": "docx", "path": "/tmp/notes/report.docx" },
+            { "name": "", "title": "no place" }
+        ]);
+        let docs = papers_from(Some("/tmp/ws"), &cards);
+        assert_eq!(docs.len(), 3);
+        assert_eq!(docs[0], Doc { title: "Graph Pooling".into(), name: "graph-pool".into(), url: "lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fgraph-pool".into() });
+        assert_eq!((docs[1].title.as_str(), docs[1].name.as_str()), ("o1", "thesis"));
+        assert!(docs[1].url.starts_with("lore-pc://open?path=") && !docs[1].url.contains(' '));
+        assert_eq!((docs[2].title.as_str(), docs[2].name.as_str()), ("report", "report"));
+        assert!(docs.iter().all(|d| allowed("pc", Some(&d.url)).is_ok()));
+        // no workspace: only the ones with their own path
+        assert_eq!(papers_from(None, &cards).len(), 2);
+        assert!(papers_from(Some("/tmp/ws"), &json!({})).is_empty());
+    }
+}

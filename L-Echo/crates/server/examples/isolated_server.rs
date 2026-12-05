@@ -3,6 +3,7 @@
 //! `--kb` adds the synthetic L-Brain space of the tests (copied into the folder, member
 //! `ellrin`, L-Brain not running); `--mock "<reply>"` answers every message with that reply (several `--mock`: in turn, the last one forever).
 //! `--shelf <url>` = the L-Shelf 搜尋檔案 asks.
+//! `--open`: 「我想改一下論文」 can be tried: a synthetic list of papers, and "opening" only prints the app's name (nothing is launched).
 //! `LOREECHO_VOICE=1`: with the system's voice (the Apple engines on macOS; it plays sound).
 //! `LOREECHO_VOICE=paced`: a silent voice that "speaks" 5 characters a second with word events
 //! (to look at 文字跟著聲音 without sound).
@@ -53,6 +54,22 @@ async fn main() {
     // `--shelf <url>`: 搜尋檔案 asks this L-Shelf (e.g. the running one, or a mock)
     if let Some(i) = flag("--shelf") {
         shared.find.pin_shelf(rest.get(i + 1).expect("--shelf <url>"));
+    }
+    if flag("--open").is_some() {
+        let papers = || -> Vec<le_server::open::Doc> {
+            ["Sparse Attention for Long Documents", "Graph Pooling Revisited: A Unified View of Hierarchical Readout Functions", "Graph Contrastive Pretraining with Hard Negatives", "Graph Transformers under Distribution Shift", "A Graph Benchmark for Molecular Property Prediction at Scale", "Graph Rewiring for Long-Range Dependencies", "以注意力機制做影像分割"]
+                .iter()
+                .enumerate()
+                .map(|(i, t)| le_server::open::Doc { title: t.to_string(), name: format!("paper-{i}"), url: format!("lore-pc://open?path=%2Ftmp%2Fws%2Fpapers%2Fpaper-{i}") })
+                .collect()
+        };
+        shared.opening.with(
+            std::sync::Arc::new(|name, url| {
+                println!("open {name} {}", url.unwrap_or(""));
+                Ok(())
+            }),
+            std::sync::Arc::new(move || Box::pin(async move { papers() })),
+        );
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("bind 127.0.0.1");
     println!("http://{}/  folder {}", listener.local_addr().unwrap(), root.display());

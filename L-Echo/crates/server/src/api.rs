@@ -280,7 +280,25 @@ async fn picture(found: Option<(std::path::PathBuf, &'static str)>) -> Response 
 
 async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) -> Response {
     let Some(Json(b)) = body else { return bad(StatusCode::BAD_REQUEST, "要送 { messages, character }") };
-    if let Some(app) = &b.app {
+    let last = b.messages.iter().rev().find(|t| t.role == "user").map(|t| t.text.trim().to_string()).unwrap_or_default();
+    // 朗讀回覆: the reply is spoken sentence by sentence as it streams (a new reply stops the old one)
+    let speaker_for = |c: &crate::characters::Character| {
+        (b.speak && s.voice.available()).then(|| {
+            s.voice.stop_speaking();
+            s.voice.speaker_from(crate::voice::template(c))
+        })
+    };
+    // 「好」 to the offer the page still shows: the app is opened, no model is asked
+    if let Some(p) = b.open.as_ref().filter(|_| crate::open::answer(&last) == Some(true)) {
+        return match crate::open::go(&s, &p.app, p.url.as_deref()).await {
+            Ok(name) => chat::fixed(vec![("opened", json!({ "app": p.app, "name": name }))], format!("{name} 開了。"), speaker_for(&s.character(b.character.as_deref()))).into_response(),
+            Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
+    // a sentence that means another Lore app: L-Echo asks whether to open it (a sentence for a
+    // function of the app in front only when it names the app; such a turn is not handed to that app)
+    let offer = crate::open::plan(&s, &last, b.app.is_some()).await;
+    if let (None, Some(app)) = (&offer, &b.app) {
         return app_chat(&s, &b, &app.function).await;
     }
     let messages = match chat::transcript(&b.messages) {
@@ -290,10 +308,15 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let character = s.character(b.character.as_deref());
     // the author's files (L-Shelf, while it runs): a turn that carries a file a cloud model may not
     // read (anything but papers and slides) is answered on this machine when a local model can
-    let last = b.messages.iter().rev().find(|t| t.role == "user").map(|t| t.text.clone()).unwrap_or_default();
-    let found = if s.shelf.load(std::sync::atomic::Ordering::Relaxed) { crate::shelfctx::lookup(&last).await } else { None };
+    let found = if offer.is_none() && s.shelf.load(std::sync::atomic::Ordering::Relaxed) { crate::shelfctx::lookup(&last).await } else { None };
     let mut route = match s.llm.route(llm::TASK_CHAT, b.engine.as_deref()).await {
         Ok(r) => r,
+        // no model: the question in fixed words, the button still works
+        Err(_) if offer.is_some() => {
+            let o = offer.expect("checked");
+            let ask = o.ask.clone();
+            return chat::fixed(vec![("open", json!(o))], ask, speaker_for(&character)).into_response();
+        }
         Err(payload) => return (StatusCode::SERVICE_UNAVAILABLE, Json(payload)).into_response(),
     };
     // only a model on this machine may get the names of files a cloud model may not read
@@ -304,13 +327,11 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     }
     // L-Chron's numbers for a question about progress / today / deadlines: project and milestone
     // names may go to a cloud model too (author, 2026-12-02)
-    let today = crate::chronctx::context_for(&s, &last).await;
-    let kb = crate::kbctx::Pre::new(&s, &b.messages, b.kb.clone());
-    // 朗讀回覆: the reply is spoken sentence by sentence as it streams (a new reply stops the old one)
-    let speaker = (b.speak && s.voice.available()).then(|| {
-        s.voice.stop_speaking();
-        s.voice.speaker_from(crate::voice::template(&character))
-    });
+    // (a turn that offers L-Chron answers from them first, whatever its words)
+    let today = if offer.as_ref().is_some_and(|o| o.app == "ch") { crate::chronctx::today_context(&s).await } else { crate::chronctx::context_for(&s, &last).await };
+    // an offer turn is about the app, not about his cards
+    let kb = offer.is_none().then(|| crate::kbctx::Pre::new(&s, &b.messages, b.kb.clone()));
+    let speaker = speaker_for(&character);
     let local = is_local(&route);
     let shelf = found.map(|f| crate::shelfctx::Pre::new(f, local));
     let messages = chat::with_selection(messages, b.selection.as_ref());
@@ -319,7 +340,11 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
         req.system.push_str("\n\n");
         req.system.push_str(&today);
     }
-    chat::stream(route, req, Some(kb), shelf, speaker, None).into_response()
+    if let Some(o) = &offer {
+        req.system.push_str("\n\n");
+        req.system.push_str(&o.note(!today.is_empty()));
+    }
+    chat::stream_as(route, req, kb, shelf, speaker, None, false, None, offer).into_response()
 }
 
 /// A turn for a function of the app in front: its brief replaces the page's transcript, the
@@ -373,5 +398,5 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
         }
     });
     // L-Echo's own knowledge-base step (cards in the prompt, 記住這個, 考我) is not part of an app's turn: the app's rules stand alone
-    chat::stream_as(route, req, None, None, speaker, Some(after), draft, mark).into_response()
+    chat::stream_as(route, req, None, None, speaker, Some(after), draft, mark, None).into_response()
 }

@@ -52,6 +52,11 @@ LOREECHO_LLM_URL=http://127.0.0.1:8080/v1 cargo run -p le-server   # a local Ope
   and only it gets the names; a cloud model is then only told that some were found.
 - L-Chron's today summary in a chat prompt may go to cloud models too (his decision). L-Chron is read through `lore-chron`:
   no L-Chron HTTP, no inbox, no nudge. Reminders are macOS Reminders' business, not L-Echo's.
+- Opening another Lore app (`crates/server/src/open.rs`, words in `crates/server/open.toml`, his own in
+  `private/LoreEcho/open.toml`): code decides the app and the document, the model only phrases the question,
+  and nothing opens before his 「好」 or the button. Only the six apps (not L-Echo, not L-Deck) and their own
+  links. A sentence for a function of the app in front offers only when it names the app. Tests use a
+  recording fake: never a real launch.
 - Voices are system voices only, no Qwen3-TTS.
 - The character pictures are shown as they are.
 - `apps/desktop/capabilities/default.json` lets the page call `startDragging` only. The icon

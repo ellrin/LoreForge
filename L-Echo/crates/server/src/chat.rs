@@ -15,6 +15,8 @@
 //! | `start` | `{ engine, label }` (label 「本機 Gemma 4 12B」／「Claude Sonnet」, the catalog's name) |
 //! | `delta` | `{ text }` the next piece |
 //! | `say` | `{ id, start, end, spoken }` (`speak: true`) a sentence queued to speak: utterance `id` of `/api/voice/events`, `start..end` of the reply so far in UTF-16 units, `spoken` = the UTF-16 length of what is said (word events count in it) |
+//! | `open` | an offer to open another Lore app ([`crate::open::Offer`]); the reply asks, the page shows the button |
+//! | `opened` | `{ app, name }` he said yes to the offer: the app was opened |
 //! | `done` | `{ engine, text }` the whole reply |
 //! | `error` | `{ error }` one line, the call failed after it started |
 //!
@@ -70,6 +72,9 @@ pub struct ChatBody {
     /// replaces the selection block, the brevity rule and the page's own transcript.
     #[serde(default)]
     pub app: Option<AppTurn>,
+    /// The offer to open an app that the page still shows ([`crate::open`]): 「好」 opens it.
+    #[serde(default)]
+    pub open: Option<crate::open::Pending>,
 }
 
 /// A turn for the app in front (`lore_shell::focus`).
@@ -255,7 +260,19 @@ fn event(name: &str, data: serde_json::Value) -> Event {
 /// when the page goes away (and queues nothing more to speak). `after` gets (engine label, whole reply)
 /// when the reply finished without error and is not blank.
 pub fn stream(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<After>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
-    stream_as(route, req, kb, shelf, speaker, after, false, None)
+    stream_as(route, req, kb, shelf, speaker, after, false, None, None)
+}
+
+/// A reply in fixed words (no model): `events` first, then the text as one piece, spoken when
+/// reading aloud.
+pub fn fixed(events: Vec<(&'static str, serde_json::Value)>, text: String, mut speaker: Option<lore_voice::Speaker>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let mut out: Vec<Event> = events.into_iter().map(|(name, data)| event(name, data)).collect();
+    out.push(event("delta", json!({ "text": text })));
+    if let Some(s) = speaker.as_mut() {
+        out.extend(s.push(&text).into_iter().chain(s.finish()).map(|x| event("say", json!(x))));
+    }
+    out.push(event("done", json!({ "engine": "", "text": text })));
+    Sse::new(futures_util::stream::iter(out.into_iter().map(Ok))).keep_alive(KeepAlive::default())
 }
 
 /// What happens to a finished reply: `(the model's label, the reply, it is a draft)`.
@@ -265,7 +282,9 @@ pub type After = Box<dyn FnOnce(String, String, bool) + Send>;
 /// draft the author confirms before it goes back to the app). `mark`: a reply that begins with
 /// this is a draft too (the app's brief told the model to begin so when the author wants
 /// something kept): the mark is taken off the text of `done` and of what `after` gets.
-pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<After>, draft: bool, mark: Option<String>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+/// `open`: the turn offers to open another app (SSE `open` first); a reply that does not say the
+/// app's name (and the one document's title) exactly, or a model that fails, becomes the offer's fixed question.
+pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbctx::Pre>, shelf: Option<crate::shelfctx::Pre>, speaker: Option<lore_voice::Speaker>, after: Option<After>, draft: bool, mark: Option<String>, open: Option<crate::open::Offer>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let engine = route.provider.id();
     let speaker = std::sync::Arc::new(std::sync::Mutex::new(speaker));
@@ -279,6 +298,9 @@ pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbct
             Some(sh) => sh.run(req, |name, data| { let _ = tx.send(event(name, data)); }).await,
             None => req,
         };
+        if let Some(o) = &open {
+            let _ = tx.send(event("open", json!(o)));
+        }
         let _ = tx.send(event("start", json!({ "engine": engine, "label": crate::llm::engine_label(&engine) })));
         let req = route.apply(req);
         let pieces = tx.clone();
@@ -311,6 +333,10 @@ pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbct
                         let marked = mark.as_deref().filter(|m| !m.is_empty()).and_then(|m| r.text.trim_start().strip_prefix(m)).map(|rest| rest.trim().to_string());
                         let is_draft = draft || marked.is_some();
                         let text = marked.unwrap_or_else(|| r.text.clone());
+                        let text = match &open {
+                            Some(o) if !o.said_in(&text) => o.ask.clone(),
+                            _ => text,
+                        };
                         if let Some(f) = after.filter(|_| !text.trim().is_empty()) {
                             f(crate::llm::engine_label(&engine), text.clone(), is_draft);
                         }
@@ -320,6 +346,7 @@ pub fn stream_as(route: lore_llm::Route, req: LlmRequest, kb: Option<crate::kbct
                         }
                         tx.send(event("done", done))
                     }
+                    Err(_) if open.is_some() => tx.send(event("done", json!({ "engine": engine, "text": open.as_ref().map(|o| o.ask.clone()).unwrap_or_default() }))),
                     Err(e) => {
                         let msg = format!("模型沒有回答：{e}");
                         tx.send(event("error", json!({ "error": msg.lines().next().unwrap_or("").trim() })))

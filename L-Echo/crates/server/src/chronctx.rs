@@ -294,6 +294,25 @@ pub async fn context_for(s: &Shared, text: &str) -> String {
     }
 }
 
+/// Today's note whatever the sentence says (a turn that offers to open L-Chron answers from it first).
+pub async fn today_context(s: &Shared) -> String {
+    match today_of(s).await {
+        Some(t) => today_note(&today_lines(&t)),
+        None => String::new(),
+    }
+}
+
+/// The projects that are not archived, `(id, name)`: read on this machine, for [`crate::open`].
+pub async fn projects(s: &Shared) -> Vec<(String, String)> {
+    let ctx = s.chron.ctx(&s.home);
+    tokio::task::spawn_blocking(move || {
+        let Ok((store, _)) = ctx.store() else { return vec![] };
+        store.projects().unwrap_or_default().into_iter().filter(|p| !p.archived).map(|p| (p.id.to_string(), p.name)).collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn today_get(State(s): State<Shared>) -> Response {
     match today_of(&s).await {
         Some(t) => Json(bell_json(&t)).into_response(),
