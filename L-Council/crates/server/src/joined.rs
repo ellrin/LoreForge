@@ -9,7 +9,7 @@ use crate::roles::{echo::Echo, ghost::CloudGhost, scribe::ModelScribe, search::W
 use lc_core::fake::Fakes;
 use lc_core::store::FileStore;
 use lc_core::turns::Machine;
-use lc_core::{BufferSource, Ctx, Decision, Emit, Event, ProposalState, QueryState, Room, Store, UtteranceKind, prompt, sample};
+use lc_core::{Ctx, Decision, Emit, Event, ProposalState, QueryState, Room, Store, UtteranceKind, View, sample};
 use lore_llm::{LlmProvider, MockProvider};
 use serde_json::json;
 use std::sync::Arc;
@@ -89,7 +89,7 @@ async fn walk() {
         (task::SUGGEST, mock(&[&experts.to_string()])),
         (task::HAND, mock(&["樣本只有三條街", "樹種沒有分開看", "夜間的資料呢"])),
         (task::SPEAK, mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"])),
-        (task::GHOST, mock(&[r#"{"append":["三條街的樣本不足以推到整個城市。"],"queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"append":[],"queries":[]}"#])),
+        (task::GHOST, mock(&[r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":"全篇談行道樹與午後氣溫，樣本偏少。","queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市；夜間沒有量。","overall":null,"queries":[]}"#])),
         (task::SEARCH, pages),
         (task::SCRIBE, mock(&[r#"{"items":[{"text":"樣本只有三條街，推論要保守。","refs":[]}],"contradictions":[]}"#, r#"{"items":[],"contradictions":[]}"#])),
     ]));
@@ -119,13 +119,13 @@ async fn walk() {
 }
 
 #[tokio::test]
-async fn a_meeting_runs_from_the_author_s_words_to_the_ghost_s_update_and_a_rewrite() {
+async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_rewrite() {
     let dir = tempfile::tempdir().expect("temp dir");
     let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。"}).to_string()]).with_sources(&["https://example.org/canopy"]));
     let models = Arc::new(Models::with_providers(vec![
         (task::HAND, mock(&["樣本只有三條街", "樣本只有三條街", "樣本只有三條街"])),
         (task::SPEAK, mock(&["這一段的推論太快。樣本只有三條街。夜間的資料也還沒有。"])),
-        (task::GHOST, mock(&[r#"{"append":["三條街的樣本不足以推到整個城市。"],"queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"append":[],"queries":[]}"#])),
+        (task::GHOST, mock(&[r#"{"brief":"這一節從本領域看：三條街的樣本不足以推到整個城市。","overall":"全篇：行道樹與午後氣溫。","queries":["樹冠覆蓋率怎麼量？"]}"#])),
         (task::SEARCH, pages),
         (task::SCRIBE, mock(&[r#"{"items":[{"text":"樣本只有三條街，推論要保守。","refs":[6]}],"contradictions":[]}"#])),
     ]));
@@ -136,46 +136,58 @@ async fn a_meeting_runs_from_the_author_s_words_to_the_ghost_s_update_and_a_rewr
     let m = sample::meeting();
     let id = m.id.as_str();
     store.create(&m).expect("the meeting");
-    for seat in ["expert-1", "expert-2", "expert-3"] {
-        store.append_part(id, seat, sample::part(BufferSource::Paper, "論文：行道樹對街道氣溫的影響。")).expect("the paper");
-    }
 
-    // the discussion starts at a paragraph, the author asks, the first hand speaks
-    room.focus(id, "intro.tex", 1).await.expect("focus");
+    let ghosts = || models.sent().into_iter().filter(|(t, _)| t == task::GHOST).count();
+    let notes = |seat: &str, file: &str| store.briefs(id, seat).expect("briefs").into_iter().filter(|b| b.key == file).map(|b| b.version).max().unwrap_or(0);
+    const GHOST_SEATS: [&str; 4] = ["expert-1", "expert-2", "expert-3", "user"];
+
+    // 滑到哪邊討論到哪邊: the author looks at the introduction, and every seat with a 背後靈 gets
+    // its 文案 for that section and the next one before anybody speaks; nothing is logged yet
+    room.look(id, View { file: "intro.tex".into(), first: 0, last: 3, current: 1 }).await.expect("look");
+    room.settled().await;
+    assert_eq!(ghosts(), 8, "four seats, the section in view and the next");
+    for seat in GHOST_SEATS {
+        assert_eq!((notes(seat, "intro.tex"), notes(seat, "method.tex"), notes(seat, "results.tex")), (1, 1, 0), "{seat}");
+    }
+    assert!(store.log(id).expect("log").is_empty());
+
+    // the author asks; where he is looking is logged once, then the first hand speaks
     room.say(id, "這一段的論點夠不夠？", None).await.expect("say");
     room.settled().await;
-
     let log = store.log(id).expect("log");
     assert_eq!(log.iter().map(|u| (u.seat.as_str(), u.kind)).collect::<Vec<_>>(), [("author", UtteranceKind::Focus), ("author", UtteranceKind::Say), ("expert-1", UtteranceKind::Say)]);
+    assert_eq!(log[0].text, "緒論 第 1–4 段");
     assert_eq!(log[2].text, "這一段的推論太快。樣本只有三條街。夜間的資料也還沒有。");
 
-    // only the seat that spoke learned: what its ghost added, then the answer to its question
-    let sources = |seat: &str| store.buffer(id, seat).expect("buffer").iter().map(|p| p.source).collect::<Vec<_>>();
-    assert_eq!(sources("expert-1"), [BufferSource::Paper, BufferSource::Ghost, BufferSource::Search]);
-    assert_eq!(sources("expert-2"), [BufferSource::Paper]);
+    // what the 背後靈 asked for is looked up by the search person, reaches each seat's material,
+    // and the 文案 of the section is written again from it; the seat that spoke got one more
+    // version, from the exchange
     let queries = store.queries(id).expect("queries");
-    assert_eq!(queries.iter().map(|q| (q.seat.as_str(), q.state, q.sources.len())).collect::<Vec<_>>(), [("expert-1", QueryState::Done, 1)]);
-
-    // one stream that only grew at its end: the seq of what expert-1 reads never goes back
-    let items = prompt::items(&store.buffer(id, "expert-1").expect("buffer"), &log);
-    let stream = prompt::stream(&items, &m);
-    assert!(stream.contains("論文：行道樹") && stream.contains("這一段的論點夠不夠") && stream.contains("三條街的樣本不足"));
-    let ghosts: Vec<String> = models.sent().into_iter().filter(|(t, _)| t == task::GHOST).map(|(_, a)| a.user).collect();
-    assert_eq!(ghosts.len(), 2, "one update after the speech, one after the answer came");
+    assert_eq!(queries.iter().map(|q| (q.seat.as_str(), q.state, q.sources.len())).collect::<Vec<_>>(), GHOST_SEATS.map(|s| (s, QueryState::Done, 1)));
+    for seat in GHOST_SEATS {
+        assert_eq!(store.buffer(id, seat).expect("buffer").iter().map(|p| p.source).collect::<Vec<_>>(), [lc_core::BufferSource::Search], "{seat}");
+        assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 3 } else { 2 }, "{seat}");
+        assert_eq!(notes(seat, "method.tex"), 1, "{seat}: the next section was not talked about");
+    }
+    assert_eq!(ghosts(), 8 + 1 + 4, "one after the speech, four after the answers came");
+    let latest = store.briefs(id, "expert-1").expect("briefs").into_iter().filter(|b| b.key == "intro.tex").max_by_key(|b| b.version).expect("a 文案");
+    assert_eq!(latest.upto, log[2].seq, "it read up to the speech");
 
     // the minutes, the hands still up, and the events in the order the page gets them
     let view = room.view(id).await.expect("view");
     assert_eq!(view.minutes.items.len(), 1);
     assert_eq!(view.hands.iter().map(|h| h.seat.as_str()).collect::<Vec<_>>(), ["expert-2", "expert-3"]);
     assert_eq!(view.turn, None);
+    assert_eq!(view.view, Some(View { file: "intro.tex".into(), first: 0, last: 3, current: 1 }));
     assert_eq!(view.last_event, hub.last(id));
     let k = kinds(&hub, id);
     let at = |name: &str| k.iter().position(|x| *x == name).unwrap_or_else(|| panic!("no {name} event in {k:?}"));
-    assert!(at("hand") < at("delta") && at("delta") < at("status") && k.contains(&"minute"), "{k:?}");
+    assert!(at("screen") < at("said") && at("hand") < at("delta") && k.contains(&"minute"), "{k:?}");
     assert!(!k.contains(&"error"), "{k:?}");
     assert!(view.warnings.is_empty(), "{:?}", view.warnings);
 
-    // the author asks echo for a rewrite of that paragraph, agrees, and the paper is written once
+    // the author asks echo for a rewrite of the current block, agrees, the paper is written
+    // once, and the section's 文案 is written again for every seat
     room.say(id, "把這一段寫得保守一點", Some("echo")).await.expect("say to echo");
     room.settled().await;
     let open = store.proposals(id).expect("proposals");
@@ -185,10 +197,16 @@ async fn a_meeting_runs_from_the_author_s_words_to_the_ghost_s_update_and_a_rewr
     room.settled().await;
     assert_eq!(*fakes.paper.writes.lock().unwrap(), 1);
     assert_eq!(store.proposals(id).expect("proposals")[0].state, ProposalState::Applied);
+    assert_eq!(ghosts(), 13 + 4);
+    for seat in GHOST_SEATS {
+        assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 4 } else { 3 }, "{seat}");
+    }
     assert!(!kinds(&hub, id).contains(&"error"), "{:?}", kinds(&hub, id));
+    assert!(room.view(id).await.expect("view").warnings.is_empty());
 
     // a second store on the same folder reads the same meeting back
     let again = FileStore::open(dir.path());
     assert_eq!(again.log(id).expect("log").len(), store.log(id).expect("log").len());
+    assert_eq!(again.briefs(id, "expert-1").expect("briefs").len(), store.briefs(id, "expert-1").expect("briefs").len());
     assert!(again.warnings(id).is_empty());
 }

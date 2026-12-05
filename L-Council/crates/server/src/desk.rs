@@ -2,23 +2,32 @@
 //! thing through the seams of [`lc_core::Ctx`], stores what it made and tells the pages
 //! (`cx.emit`). The conductor (`crate::conductor`) calls these; nothing here calls it.
 //!
-//! Frozen: the eight signatures below.
+//! The main projection is the paper where the author is looking (`Shown::Paper`, from the stored
+//! view). The desk never writes the author's place to the log on its own, except the one line a
+//! written or taken-back rewrite leaves (the paragraph now reads differently). The signatures are
+//! those of the first batch, less `focus` (the author scrolls now: `Room::look`), plus [`tidy`].
 
 use lc_core::buffer::part;
+use lc_core::record::{minutes_tokens, tidy_due};
 use lc_core::text::{anchor_hash, new_id, norm, now, sentences};
 use lc_core::{
-    AUTHOR, Anchor, BufferSource, Contradiction, Ctx, Decision, Error, Event, Hand, Meeting, Parked, ParkedAction, ParkedState, Proposal, ProposalState, Query, QueryState, Result, Rewrite,
-    RoleKind, Screen, SearchAnswer, Seat, SeatId, Shown, Utterance, UtteranceKind, park,
+    AUTHOR, Anchor, BufferSource, Contradiction, Ctx, Decision, Error, Event, Hand, Meeting, Minutes, PaperDoc, Parked, ParkedAction, ParkedState, Proposal, ProposalState, Query, QueryState, Result,
+    Rewrite, RoleKind, Screen, SearchAnswer, Seat, SeatId, Shown, Utterance, UtteranceKind, View, park,
 };
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 /// What the author sees when a search or a card comes back without a single page read: nothing
 /// is made up in its place.
 const NO_PAGE: &str = "沒有讀到任何頁面，查不出可靠的內容，請稍後再試一次";
 
+/// How long a read of the paper may take before the meeting goes on without it. L-Paper's own
+/// client waits four minutes; a meeting must not.
+pub(crate) const PAPER_WAIT: Duration = Duration::from_secs(30);
+
 /// Held for the short stretches that read a list of a meeting (minutes, the 暫存區), change it
 /// and write it back, so two calls at the same moment cannot lose each other's change. A seat's
-/// buffer grows and is folded under it too (here and in the conductor). Never held across an
+/// buffer and its 文案 grow under it too (here and in the conductor). Never held across an
 /// `await`.
 static DESK: Mutex<()> = Mutex::new(());
 
@@ -49,15 +58,55 @@ fn said(cx: &Ctx, meeting: &str, u: Utterance) -> Result<Utterance> {
     Ok(u)
 }
 
-/// A `Focus` utterance of the author: the discussion is on this paragraph now.
-fn focus_on(anchor: Anchor, text: &str) -> Utterance {
+/// A `Focus` utterance of the author: the discussion is on this paragraph now. `text` is the
+/// one-line place ([`place_line`]), `anchor` the paragraph.
+pub(crate) fn focus_on(anchor: Anchor, text: &str) -> Utterance {
     Utterance { about: Some(anchor), ..Utterance::new(AUTHOR, UtteranceKind::Focus, text) }
 }
 
-/// What the main projection shows now: the paragraph the discussion last moved to, read from the
-/// log alone (no round trip to L-Paper), so its title is the file name, not the section's.
-fn main_shown(log: &[Utterance]) -> Option<Shown> {
-    Screen::main_of(log, None)
+/// The line a `Focus` utterance carries: the section and the paragraphs in view
+/// (「方法 第 3–5 段」). The one form every writer of a `Focus` uses, so that the same place is
+/// not logged twice.
+pub(crate) fn place_line(title: &str, view: &View) -> String {
+    format!("{title} {}", view.label())
+}
+
+/// What to tell the author when L-Paper did not answer within `wait`.
+pub(crate) fn no_answer(wait: Duration) -> Error {
+    Error::Unavailable(format!("L-Paper {} 秒內沒有回答", wait.as_secs_f64()))
+}
+
+/// The paper as L-Paper gives it, or why not; never later than `wait` ([`PAPER_WAIT`]).
+pub(crate) async fn read_paper(cx: &Ctx, doc: &str, wait: Duration) -> Result<PaperDoc> {
+    match tokio::time::timeout(wait, cx.paper.read(doc)).await {
+        Ok(read) => read,
+        Err(_) => Err(no_answer(wait)),
+    }
+}
+
+/// What the main projection shows: the paper where the author is looking; before the author has
+/// looked anywhere, the paper from its beginning (`paper`; none when it could not be read).
+fn main_from(view: Option<View>, paper: Option<&PaperDoc>) -> Option<Shown> {
+    match (view, paper) {
+        (Some(view), _) => Some(Shown::Paper { view }),
+        (None, Some(p)) => Screen::paper_at(None, p),
+        (None, None) => None,
+    }
+}
+
+/// [`main_from`] for a screen the desk sends: the stored view when there is one; the paper is
+/// read only when there is none, and a paper that cannot be read leaves the projection empty
+/// rather than failing what the desk was doing.
+async fn main_shown(cx: &Ctx, meeting: &str) -> Option<Shown> {
+    let view = cx.store.view(meeting).ok().flatten();
+    if view.is_some() {
+        return main_from(view, None);
+    }
+    let paper = match cx.store.meeting(meeting) {
+        Ok(m) => read_paper(cx, &m.topic.doc, PAPER_WAIT).await.ok(),
+        Err(_) => None,
+    };
+    main_from(None, paper.as_ref())
 }
 
 /// The search person's answer; one without a page read is an error, never an answer.
@@ -192,7 +241,7 @@ pub async fn parked(cx: &Ctx, meeting: &str, term: &str, a: ParkedAction) -> Res
                 p.state = ParkedState::Drafted;
                 Ok(())
             })?;
-            let main = main_shown(&cx.store.log(meeting)?);
+            let main = main_shown(cx, meeting).await;
             cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Card { term: term.to_string() }) } });
         }
         ParkedAction::Save => {
@@ -239,7 +288,7 @@ pub async fn ask_search(cx: &Ctx, meeting: &str, question: &str) -> Result<()> {
             q.sources = a.sources.clone();
             cx.store.put_query(meeting, &q)?;
             said(cx, meeting, Utterance::new(search, UtteranceKind::Answer, a.text.as_str()))?;
-            let main = main_shown(&cx.store.log(meeting)?);
+            let main = main_shown(cx, meeting).await;
             cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Answer { text: a.text, sources: a.sources }) } });
             Ok(())
         }
@@ -321,8 +370,9 @@ pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
 
 // ── rewriting the paper ────────────────────────────────
 
-/// `seat` (echo or the user expert) proposes a rewrite of the paragraph under discussion; echo
-/// follows `instruction`. The proposal is stored and shown on the second screen.
+/// `seat` (echo or the user expert) proposes a rewrite of the paragraph under discussion (the
+/// current paragraph of the last place the author was logged at); echo follows `instruction`.
+/// The proposal is stored and shown on the second screen.
 pub async fn propose(cx: &Ctx, meeting: &str, seat: &str, instruction: &str) -> Result<()> {
     let m = cx.store.meeting(meeting)?;
     let log = cx.store.log(meeting)?;
@@ -331,7 +381,7 @@ pub async fn propose(cx: &Ctx, meeting: &str, seat: &str, instruction: &str) -> 
         .rev()
         .find(|u| u.kind == UtteranceKind::Focus)
         .and_then(|u| u.about.clone())
-        .ok_or_else(|| Error::Invalid("先選要改的那一段".into()))?;
+        .ok_or_else(|| Error::Invalid("先把論文捲到要改的那一段".into()))?;
     let who = m.seat(seat).ok_or_else(|| Error::NotFound(format!("座位 {seat}")))?;
     let proposals = cx.store.proposals(meeting)?;
     let doc = m.topic.doc.as_str();
@@ -348,7 +398,7 @@ pub async fn propose(cx: &Ctx, meeting: &str, seat: &str, instruction: &str) -> 
     };
     cx.store.put_proposal(meeting, &p)?;
     cx.emit.emit(meeting, Event::Proposal { proposal: p.clone() });
-    let main = main_shown(&log);
+    let main = main_shown(cx, meeting).await;
     cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Proposal { id: p.id }) } });
     Ok(())
 }
@@ -361,17 +411,24 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
         Ok(now) => {
             cx.store.put_proposal(meeting, &now)?;
             cx.emit.emit(meeting, Event::Proposal { proposal: now.clone() });
-            // the paragraph reads differently now: the discussion is on its new text
+            // the paragraph reads differently now: the discussion is on its new text, so its
+            // anchor (the next rewrite starts from it) is logged again, as the one-line place.
+            // The paper is read for the section's title only; a paper that cannot be read does
+            // not fail the decision (the file name stands in for the title).
             let moved = match d {
                 Decision::Agree => Some(now.after.as_str()),
                 Decision::Undo => Some(now.before.as_str()),
                 Decision::Reject => None,
             };
+            let view = cx.store.view(meeting).ok().flatten();
+            let paper = if moved.is_some() || view.is_none() { read_paper(cx, &m.topic.doc, PAPER_WAIT).await.ok() } else { None };
             if let Some(text) = moved {
                 let anchor = Anchor { file: now.anchor.file.clone(), index: now.anchor.index, hash: anchor_hash(text) };
-                said(cx, meeting, focus_on(anchor, text))?;
+                let title = paper.as_ref().and_then(|p| p.section(&anchor.file)).map(|s| s.title.clone()).unwrap_or_else(|| anchor.file.clone());
+                let at = View { file: anchor.file.clone(), first: anchor.index, last: anchor.index, current: anchor.index };
+                said(cx, meeting, focus_on(anchor, &place_line(&title, &at)))?;
             }
-            let main = main_shown(&cx.store.log(meeting)?);
+            let main = main_from(view, paper.as_ref());
             // a rewrite just written stays on the second screen: that is where 復原 is
             let second = (d == Decision::Agree).then(|| Shown::Proposal { id: now.id.clone() });
             cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second } });
@@ -389,20 +446,33 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
     }
 }
 
-// ── moving the discussion ──────────────────────────────
+// ── the minutes ────────────────────────────────────────
 
-/// The discussion moves to a paragraph: a `Focus` utterance in the log and the paragraph on the
-/// main projection.
-pub async fn focus(cx: &Ctx, meeting: &str, file: &str, index: usize) -> Result<()> {
+/// 整理: when the minutes have grown past what a seat reads of them ([`tidy_due`]), the scribe
+/// folds the older items into fewer and the pages are told (`minute` event). Returns whether the
+/// minutes were replaced. The newest items, the contradictions and `upto` are kept as they were
+/// whatever the scribe sent back; a result that is not shorter is an error and changes nothing.
+///
+/// Call it while the scribe is not reading ([`note`] writes the same file): the conductor holds
+/// its scribe lock for both. Minutes that changed while the scribe was thinking are left alone.
+pub async fn tidy(cx: &Ctx, meeting: &str) -> Result<bool> {
     let m = cx.store.meeting(meeting)?;
-    let paper = cx.paper.read(&m.topic.doc).await?;
-    let section = paper.section(file).ok_or_else(|| Error::NotFound(file.to_string()))?;
-    let text = section.paragraphs.get(index).ok_or_else(|| Error::NotFound(format!("{file} 第 {} 段", index + 1)))?;
-    let anchor = paper.anchor(file, index).ok_or_else(|| Error::NotFound(format!("{file} 第 {} 段", index + 1)))?;
-    said(cx, meeting, focus_on(anchor.clone(), text))?;
-    let main = Some(Shown::Paragraph { anchor, title: section.title.clone(), text: text.clone() });
-    cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: None } });
-    Ok(())
+    let minutes = cx.store.minutes(meeting)?;
+    if !tidy_due(&minutes) {
+        return Ok(false);
+    }
+    let tidied = cx.scribe.tidy(&m, &minutes).await?;
+    if minutes_tokens(&tidied) >= minutes_tokens(&minutes) {
+        return Err(Error::Unavailable("整理後沒有變短，記錄照舊".into()));
+    }
+    let _held = desk_lock();
+    if cx.store.minutes(meeting)? != minutes {
+        return Ok(false);
+    }
+    let next = Minutes { items: tidied.items, contradictions: minutes.contradictions, upto: minutes.upto };
+    cx.store.put_minutes(meeting, &next)?;
+    cx.emit.emit(meeting, Event::Minute { minutes: next });
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -459,32 +529,139 @@ mod tests {
         Parked { term: term.into(), context: format!("{term}要先定義。"), seq: 1002, state: ParkedState::Waiting, draft: None }
     }
 
-    // ── step 1: focus, note ──
+    /// A paper that cannot be reached.
+    struct Gone;
+
+    impl Gone {
+        fn why() -> Error {
+            Error::Unavailable("L-Paper 沒有開".into())
+        }
+    }
+
+    #[async_trait]
+    impl lc_core::Paper for Gone {
+        async fn list(&self) -> Result<Vec<lc_core::Topic>> {
+            Err(Gone::why())
+        }
+        async fn read(&self, _doc: &str) -> Result<PaperDoc> {
+            Err(Gone::why())
+        }
+        async fn propose(&self, _r: &Rewrite) -> Result<Proposal> {
+            Err(Gone::why())
+        }
+        async fn apply(&self, _doc: &str, _p: &Proposal) -> Result<Proposal> {
+            Err(Gone::why())
+        }
+        async fn undo(&self, _doc: &str, _p: &Proposal) -> Result<Proposal> {
+            Err(Gone::why())
+        }
+        async fn figure(&self, _doc: &str, _file: &str) -> Result<lc_core::Picture> {
+            Err(Gone::why())
+        }
+    }
+
+    // ── step 1: note, tidy ──
+
+    /// The author is at one block of the paper: the view as the page sent it, and the one-line
+    /// place the conductor logs when he next speaks (what [`place_line`] writes).
+    fn at(cx: &Ctx, file: &str, index: usize) -> View {
+        let paper = sample::paper();
+        let view = View { file: file.into(), first: index, last: index, current: index };
+        cx.store.put_view(M, &view).unwrap();
+        let title = paper.section(file).unwrap().title.clone();
+        cx.store.append_utterance(M, focus_on(paper.anchor(file, index).unwrap(), &place_line(&title, &view))).unwrap();
+        view
+    }
+
+    fn long_minutes(items: usize) -> Minutes {
+        Minutes {
+            items: (0..items).map(|i| lc_core::MinuteItem { at: format!("2026-12-05T09:{:02}:00Z", i % 60), text: "記".repeat(30), refs: vec![1001 + i as u64] }).collect(),
+            contradictions: vec![Contradiction { a: 1001, b: 1002, note: "前後不一".into() }],
+            upto: 1020,
+        }
+    }
+
+    /// A scribe that reads nothing and tidies as the closure says.
+    struct Tidying<F: Fn(&Minutes) -> Result<Minutes> + Send + Sync>(F);
+
+    #[async_trait]
+    impl<F: Fn(&Minutes) -> Result<Minutes> + Send + Sync> lc_core::Scribe for Tidying<F> {
+        async fn note(&self, _meeting: &Meeting, _log: &[Utterance], _new: &[Utterance], _minutes: &Minutes) -> Result<lc_core::ScribeOut> {
+            Ok(lc_core::ScribeOut::default())
+        }
+        async fn tidy(&self, _meeting: &Meeting, minutes: &Minutes) -> Result<Minutes> {
+            (self.0)(minutes)
+        }
+    }
 
     #[tokio::test]
-    async fn focus_logs_the_paragraph_and_shows_it() {
+    async fn long_minutes_are_tidied_and_short_ones_are_left() {
         let (f, cx) = sample_desk();
-        let before = cx.store.log(M).unwrap().len();
-        focus(&cx, M, "method.tex", 2).await.unwrap();
+        // short: nothing to do, the scribe is not asked, nothing is sent
+        assert!(!tidy(&cx, M).await.unwrap());
+        assert_eq!((*f.scribe.tidied.lock().unwrap(), f.emit.kinds(M).len()), (0, 0));
 
-        let paper = sample::paper();
-        let want = paper.sections[1].paragraphs[2].clone();
-        let anchor = paper.anchor("method.tex", 2).unwrap();
-        let log = cx.store.log(M).unwrap();
-        assert_eq!(log.len(), before + 1);
-        let u = log.last().unwrap();
-        assert_eq!((u.kind, u.seat.as_str(), u.text.as_str()), (UtteranceKind::Focus, AUTHOR, want.as_str()));
-        assert_eq!(u.about, Some(anchor.clone()));
-        assert_eq!(f.emit.kinds(M), ["said", "screen"]);
-        let events = f.emit.events(M);
-        assert_eq!(screen_of(&events[1]), &Screen { main: Some(Shown::Paragraph { anchor, title: "方法".into(), text: want }), second: None });
+        cx.store.put_minutes(M, &long_minutes(60)).unwrap();
+        assert!(tidy(&cx, M).await.unwrap());
+        let now = cx.store.minutes(M).unwrap();
+        // everything but the newest two is one line that keeps its sources
+        assert_eq!(now.items.len(), 3);
+        assert_eq!((now.items[0].text.as_str(), now.items[0].refs.len()), ("先前 58 條的整理。", 58));
+        assert_eq!((now.upto, now.contradictions.len()), (1020, 1));
+        assert_eq!(f.emit.events(M), [Event::Minute { minutes: now }]);
+        // short now: not due again, no second call
+        assert!(!tidy(&cx, M).await.unwrap());
+        assert_eq!(*f.scribe.tidied.lock().unwrap(), 1);
+    }
 
-        // a paragraph that is not there: an error, and nothing logged or sent
-        for (file, index) in [("nope.tex", 0), ("intro.tex", 6)] {
-            let e = focus(&cx, M, file, index).await.unwrap_err();
-            assert!(matches!(e, Error::NotFound(_)), "{e}");
-        }
-        assert_eq!((cx.store.log(M).unwrap().len(), f.emit.kinds(M).len()), (before + 1, 2));
+    #[tokio::test]
+    async fn the_scribe_cannot_change_what_it_was_not_asked_to() {
+        // whatever the scribe sends back, the contradictions and `upto` stay as they were
+        let (f, mut cx) = sample_desk();
+        cx.scribe = Arc::new(Tidying(|m: &Minutes| Ok(Minutes { items: m.items[..2].to_vec(), contradictions: vec![], upto: 5 })));
+        cx.store.put_minutes(M, &long_minutes(60)).unwrap();
+        assert!(tidy(&cx, M).await.unwrap());
+        let now = cx.store.minutes(M).unwrap();
+        assert_eq!((now.items.len(), now.upto, now.contradictions), (2, 1020, long_minutes(0).contradictions));
+        assert_eq!(f.emit.kinds(M), ["minute"]);
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_is_not_shorter_changes_nothing() {
+        let (f, mut cx) = sample_desk();
+        cx.scribe = Arc::new(Tidying(|m: &Minutes| Ok(m.clone())));
+        let long = long_minutes(60);
+        cx.store.put_minutes(M, &long).unwrap();
+        let e = tidy(&cx, M).await.unwrap_err();
+        assert!(matches!(e, Error::Unavailable(_)) && e.to_string() == "整理後沒有變短，記錄照舊", "{e}");
+        assert_eq!(cx.store.minutes(M).unwrap(), long);
+        assert!(f.emit.kinds(M).is_empty());
+        // a scribe that fails says why and changes nothing either
+        let (f, mut cx) = sample_desk();
+        cx.scribe = Arc::new(Tidying(|_: &Minutes| Err(Error::Unavailable("書記連不上".into()))));
+        cx.store.put_minutes(M, &long).unwrap();
+        assert!(matches!(tidy(&cx, M).await, Err(Error::Unavailable(m)) if m == "書記連不上"));
+        assert_eq!(cx.store.minutes(M).unwrap(), long);
+        assert!(f.emit.kinds(M).is_empty());
+    }
+
+    #[tokio::test]
+    async fn minutes_that_changed_while_the_scribe_tidied_are_left_alone() {
+        let (f, mut cx) = sample_desk();
+        let store: Arc<dyn Store> = f.store.clone();
+        // while the scribe thinks, another reading lands in the minutes
+        cx.scribe = Arc::new(Tidying(move |m: &Minutes| {
+            let mut later = m.clone();
+            later.items.push(lc_core::MinuteItem { at: "2026-12-05T10:00:00Z".into(), text: "新來的一條。".into(), refs: vec![1021] });
+            later.upto = 1021;
+            store.put_minutes(M, &later)?;
+            Ok(Minutes { items: m.items[..2].to_vec(), ..m.clone() })
+        }));
+        cx.store.put_minutes(M, &long_minutes(60)).unwrap();
+        assert!(!tidy(&cx, M).await.unwrap());
+        let now = cx.store.minutes(M).unwrap();
+        assert_eq!((now.items.len(), now.upto), (61, 1021), "what landed meanwhile is kept, nothing is folded over it");
+        assert!(f.emit.kinds(M).is_empty());
     }
 
     #[tokio::test]
@@ -614,7 +791,8 @@ mod tests {
         assert_eq!(f.emit.kinds(M), ["parked", "screen"]);
         let events = f.emit.events(M);
         assert_eq!(screen_of(&events[1]).second, Some(Shown::Card { term: "葉面積指數".into() }));
-        assert_eq!(screen_of(&events[1]).main, Screen::main_of(&cx.store.log(M).unwrap(), None));
+        // no view was sent yet: the projection is the paper from its beginning
+        assert_eq!(screen_of(&events[1]).main, Screen::paper_at(None, &sample::paper()));
 
         // save: a pending card, with the sentence it came from
         parked(&cx, M, "葉面積指數", ParkedAction::Save).await.unwrap();
@@ -688,8 +866,8 @@ mod tests {
         assert_eq!(f.emit.kinds(M), ["said", "said", "screen"]);
         let events = f.emit.events(M);
         let screen = screen_of(&events[2]);
-        // the main projection stays on the paragraph under discussion
-        assert_eq!(screen.main, Screen::main_of(&log, None));
+        // the main projection stays on the paper where the author looks (here: from its beginning)
+        assert_eq!(screen.main, Screen::paper_at(None, &sample::paper()));
         assert_eq!(screen.second, Some(Shown::Answer { text: answer.text.clone(), sources: q.sources.clone() }));
 
         // an empty question is not asked
@@ -824,13 +1002,13 @@ mod tests {
 
     #[tokio::test]
     async fn echo_needs_a_paragraph_and_shows_the_rewrite_on_the_second_screen() {
-        // nothing was focused yet
+        // the author has not been logged anywhere yet
         let (f, cx) = empty_desk();
         let e = propose(&cx, M, "echo", "短一點").await.unwrap_err();
-        assert!(matches!(e, Error::Invalid(_)) && e.to_string() == "先選要改的那一段", "{e}");
+        assert!(matches!(e, Error::Invalid(_)) && e.to_string() == "先把論文捲到要改的那一段", "{e}");
         assert!(cx.store.proposals(M).unwrap().is_empty() && f.emit.kinds(M).is_empty());
 
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        let view = at(&cx, "intro.tex", 1);
         let n = f.emit.kinds(M).len();
         propose(&cx, M, "echo", "短一點").await.unwrap();
 
@@ -845,7 +1023,8 @@ mod tests {
         let events = f.emit.events(M);
         assert_eq!(events[n], Event::Proposal { proposal: p.clone() });
         let screen = screen_of(&events[n + 1]);
-        assert_eq!(screen.main, Some(Shown::Paragraph { anchor: p.anchor.clone(), title: "intro.tex".into(), text: before }));
+        // the projection stays on the paper where he looks; the rewrite waits on the second screen
+        assert_eq!(screen.main, Some(Shown::Paper { view }));
         assert_eq!(screen.second, Some(Shown::Proposal { id: p.id.clone() }));
 
         // one rewrite at a time, whoever proposes it
@@ -857,7 +1036,7 @@ mod tests {
     #[tokio::test]
     async fn the_user_expert_proposes_another_way_and_other_seats_cannot() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 3).await.unwrap();
+        at(&cx, "intro.tex", 3);
         for seat in ["scribe", "search", "expert-1"] {
             assert!(matches!(propose(&cx, M, seat, "改").await, Err(Error::Invalid(_))), "{seat}");
         }
@@ -876,7 +1055,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_written_before_the_author_agrees() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        at(&cx, "intro.tex", 1);
         propose(&cx, M, "echo", "短一點").await.unwrap();
         let id = cx.store.proposals(M).unwrap()[0].id.clone();
         assert_eq!((*f.paper.writes.lock().unwrap(), f.paper.doc.lock().unwrap().clone()), (0, sample::paper()));
@@ -895,7 +1074,7 @@ mod tests {
     #[tokio::test]
     async fn agreeing_moves_the_discussion_to_the_new_text() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        let view = at(&cx, "intro.tex", 1);
         propose(&cx, M, "echo", "短一點").await.unwrap();
         let p = cx.store.proposals(M).unwrap().remove(0);
         let n = f.emit.kinds(M).len();
@@ -905,17 +1084,17 @@ mod tests {
         let now = cx.store.proposals(M).unwrap().remove(0);
         assert_eq!((now.state, now.change.is_some()), (ProposalState::Applied, true));
 
-        // the log moves to the paragraph as it reads now
+        // the log moves to the paragraph as it reads now: one line of place, with the new anchor
         let new_anchor = f.paper.doc.lock().unwrap().anchor("intro.tex", 1).unwrap();
         let log = cx.store.log(M).unwrap();
         let moved = log.last().unwrap();
-        assert_eq!((moved.kind, moved.seat.as_str(), moved.text.as_str()), (UtteranceKind::Focus, AUTHOR, p.after.as_str()));
+        assert_eq!((moved.kind, moved.seat.as_str(), moved.text.as_str()), (UtteranceKind::Focus, AUTHOR, "緒論 第 2 段"));
         assert_eq!(moved.about, Some(new_anchor.clone()));
         assert_ne!(new_anchor.hash, p.anchor.hash);
         assert_eq!(since(&f, n), ["proposal", "said", "screen"]);
         let screen = screen_of(&f.emit.events(M)[n + 2]).clone();
-        // the written rewrite stays on the second screen, where it can be undone
-        assert_eq!(screen, Screen { main: Some(Shown::Paragraph { anchor: new_anchor, title: "intro.tex".into(), text: p.after.clone() }), second: Some(Shown::Proposal { id: p.id.clone() }) });
+        // the projection stays where he looks; the written rewrite stays on the second screen, where it can be undone
+        assert_eq!(screen, Screen { main: Some(Shown::Paper { view }), second: Some(Shown::Proposal { id: p.id.clone() }) });
 
         // the next rewrite is of the new text
         propose(&cx, M, "echo", "再短一點").await.unwrap();
@@ -925,7 +1104,7 @@ mod tests {
     #[tokio::test]
     async fn undo_puts_the_paragraph_back() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        let view = at(&cx, "intro.tex", 1);
         propose(&cx, M, "echo", "短一點").await.unwrap();
         let p = cx.store.proposals(M).unwrap().remove(0);
         decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
@@ -936,19 +1115,48 @@ mod tests {
         assert_eq!(cx.store.proposals(M).unwrap()[0].state, ProposalState::Undone);
         let log = cx.store.log(M).unwrap();
         let moved = log.last().unwrap();
-        assert_eq!((moved.kind, moved.text.as_str()), (UtteranceKind::Focus, p.before.as_str()));
+        assert_eq!((moved.kind, moved.text.as_str()), (UtteranceKind::Focus, "緒論 第 2 段"));
         // an undone rewrite leaves the second screen
         assert_eq!(screen_of(f.emit.events(M).last().unwrap()).second, None);
         assert_eq!(moved.about, Some(p.anchor.clone()), "the old text has its old hash again");
         assert_eq!(since(&f, n), ["proposal", "said", "screen"]);
         let screen = screen_of(&f.emit.events(M)[n + 2]).clone();
-        assert_eq!(screen, Screen { main: Some(Shown::Paragraph { anchor: p.anchor.clone(), title: "intro.tex".into(), text: p.before.clone() }), second: None });
+        assert_eq!(screen, Screen { main: Some(Shown::Paper { view }), second: None });
+    }
+
+    #[tokio::test]
+    async fn a_decision_does_not_wait_on_a_paper_that_cannot_be_read() {
+        let (f, mut cx) = sample_desk();
+        at(&cx, "intro.tex", 1);
+        propose(&cx, M, "echo", "短一點").await.unwrap();
+        let p = cx.store.proposals(M).unwrap().remove(0);
+        // the paper is read for the section's title only: without it the file name stands in
+        cx.paper = Arc::new(Gone);
+        decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
+        assert_eq!(*f.paper.writes.lock().unwrap(), 1);
+        assert_eq!(cx.store.log(M).unwrap().last().map(|u| u.text.clone()).as_deref(), Some("intro.tex 第 2 段"));
+    }
+
+    #[tokio::test]
+    async fn the_main_projection_is_the_paper_where_the_author_looks() {
+        // a view was sent: it is what is shown, and the paper is not needed for it
+        let (f, mut cx) = sample_desk();
+        cx.paper = Arc::new(Gone);
+        let view = at(&cx, "results.tex", 2);
+        ask_search(&cx, M, "問題").await.unwrap();
+        assert_eq!(screen_of(f.emit.events(M).last().unwrap()).main, Some(Shown::Paper { view }));
+        // no view and a paper that cannot be read: an empty projection, and the search goes on
+        let (f, mut cx) = sample_desk();
+        cx.paper = Arc::new(Gone);
+        ask_search(&cx, M, "問題").await.unwrap();
+        assert_eq!(f.emit.kinds(M), ["said", "said", "screen"]);
+        assert_eq!(screen_of(f.emit.events(M).last().unwrap()).main, None);
     }
 
     #[tokio::test]
     async fn a_paragraph_changed_elsewhere_makes_the_proposal_stale() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        at(&cx, "intro.tex", 1);
         propose(&cx, M, "echo", "短一點").await.unwrap();
         let p = cx.store.proposals(M).unwrap().remove(0);
         f.paper.edit_outside("intro.tex", 1, "在別處改過的內容。");
@@ -965,7 +1173,7 @@ mod tests {
     #[tokio::test]
     async fn an_undo_that_does_not_fit_leaves_the_rewrite_written() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        at(&cx, "intro.tex", 1);
         propose(&cx, M, "echo", "短一點").await.unwrap();
         let p = cx.store.proposals(M).unwrap().remove(0);
         decide(&cx, M, &p.id, Decision::Agree).await.unwrap();
@@ -983,7 +1191,7 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_is_returned_and_nothing_is_stored() {
         let (f, cx) = sample_desk();
-        focus(&cx, M, "intro.tex", 1).await.unwrap();
+        at(&cx, "intro.tex", 1);
         propose(&cx, M, "echo", "短一點").await.unwrap();
         let p = cx.store.proposals(M).unwrap().remove(0);
         f.paper.refuse(true);

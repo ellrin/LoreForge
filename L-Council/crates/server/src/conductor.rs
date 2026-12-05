@@ -11,14 +11,20 @@
 //! tasks, and each feeds the machine again, through the gate, when it is done. A speech that was
 //! cut (`Stop`, or another seat starting) is marked dead under the gate, so a task that finishes
 //! late stores nothing and feeds nothing.
+//!
+//! The meeting follows where the author looks (docs/l-council.md §0d). The paper is kept per
+//! meeting ([`Meet::paper`]) and read again only when a rewrite was written or taken back or when
+//! a view names what the kept copy lacks. [`Room::look`] keeps the view and, in the background,
+//! has every seat's 背後靈 write the 文案 of the section in view and of the next one (the stock);
+//! a seat's request is a [`Scene`] built from the kept copy, never from L-Paper: the gate does not
+//! wait for L-Paper, so `say`, `pick` and `search` load the paper before they take it.
 
 use async_trait::async_trait;
 use futures_util::future::join_all;
-use lc_core::prompt;
+use lc_core::prompt::Scene;
 use lc_core::{
-    AUTHOR, BufferPart, BufferSource, Command, Ctx, Decision, Emit, Envelope, Error, Event, GhostIn, Hand, Link, Meeting, MeetingView, ParkedAction,
-    ProposalState, Query, QueryState, Result, RoleKind, Room, SEAT_ROOM, Screen, Seat, SeatId, SeatStatus, Shown, Situation, TurnEvent, Turns,
-    Utterance, UtteranceKind, buffer, text,
+    AUTHOR, Anchor, BlockKind, Brief, BriefIn, Command, Ctx, Decision, Emit, Envelope, Error, Event, Hand, Link, Meeting, MeetingView, PaperDoc, PaperSection, ParkedAction, Picture, Proposal, ProposalState, Query,
+    QueryState, Result, RoleKind, Room, Screen, Seat, SeatId, SeatStatus, Shown, Situation, TurnEvent, Turns, Utterance, UtteranceKind, View, text,
 };
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -30,6 +36,20 @@ use crate::desk;
 
 /// How many of the newest utterances a ghost is told about at most.
 const GHOST_EXCHANGE: usize = 12;
+/// A 文案 that a 背後靈 failed to write is not asked for again by the stock before this has
+/// passed (a failing cloud is not called at every stop of the scrolling); a speech asks anyway.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The waits of a conductor; a test makes them short.
+#[derive(Clone, Copy)]
+struct Waits {
+    /// [`HAND_WAIT`].
+    hand: std::time::Duration,
+    /// [`desk::PAPER_WAIT`]: how long L-Paper may take to read the paper or a figure.
+    paper: std::time::Duration,
+    /// [`RETRY_AFTER`].
+    retry: std::time::Duration,
+}
 /// A turn machine that keeps answering with commands that feed it again is stopped after this
 /// many events in one go (a bug in it must not hang the server).
 const MAX_STEPS: usize = 200;
@@ -39,6 +59,19 @@ const MAX_STEPS: usize = 200;
 const HAND_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 /// What the author can do after a seat failed.
 const AGAIN: &str = "再點一次這一席，或先聽其他人";
+/// Why a seat's 文案 cannot be written when the paper could not be read.
+const NO_PAPER: &str = "讀不到論文，沒有東西可以寫成資料";
+
+/// Why a 文案 is written.
+#[derive(Clone, Copy)]
+enum How {
+    /// After an exchange: always written, from what was said since the last version of this
+    /// section.
+    Exchange,
+    /// Ahead of the author: only when the seat has none for the section or the section changed,
+    /// from no exchange. `Some(n)`: only while the author's `n`th look is still the newest.
+    Stock(Option<u64>),
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -52,6 +85,23 @@ fn has_ghost(seat: &Seat) -> bool {
 /// What the author said last (a `Say`, not a question to the search person).
 fn last_author_say(log: &[Utterance]) -> String {
     log.iter().rev().find(|u| u.seat == AUTHOR && u.kind == UtteranceKind::Say).map(|u| u.text.clone()).unwrap_or_default()
+}
+
+/// When the newest of these 文案 was written.
+fn latest_at(briefs: &[Brief]) -> Option<String> {
+    briefs.iter().map(|b| b.at.clone()).max()
+}
+
+/// The second screen when nothing was sent for it: the rewrite that waits for the author.
+fn open_proposal(proposals: &[Proposal]) -> Option<Shown> {
+    proposals.iter().find(|p| p.state == ProposalState::Open).map(|p| Shown::Proposal { id: p.id.clone() })
+}
+
+/// Where the author is, as the log keeps it: the line for the `Focus` utterance and the current
+/// paragraph's anchor.
+struct Place {
+    line: String,
+    anchor: Anchor,
 }
 
 // ── what was last sent ─────────────────────────────────
@@ -146,13 +196,52 @@ struct Meet {
     gate: tokio::sync::Mutex<Gate>,
     /// Counts the rounds of hands; only the newest round counts.
     round: AtomicU64,
-    /// The last `seq` of the log each seat's 背後靈 has seen.
-    seen: Mutex<HashMap<SeatId, u64>>,
-    /// One update of one seat's 背後靈 at a time.
+    /// Counts the looks of the author; the stock is prepared for the newest one only.
+    looks: AtomicU64,
+    /// Held while a view is stored, counted and shown, so that the newest count is the last view
+    /// stored. Never across an `await`.
+    viewing: Mutex<()>,
+    /// The paper as it was last read ([`Meet::paper`]); a scene is built from this copy.
+    kept: Mutex<Option<Arc<PaperDoc>>>,
+    /// One read of the paper at a time, so that seats asking together make one read.
+    reading: tokio::sync::Mutex<()>,
+    /// One writing of one seat's 文案 at a time.
     ghosts: Mutex<HashMap<SeatId, Arc<tokio::sync::Mutex<()>>>>,
-    /// One reading of the scribe at a time.
+    /// The 文案 (seat, section) a 背後靈 failed to write, with the stamp it was asked for and when.
+    failed: Mutex<HashMap<(SeatId, String), (String, std::time::Instant)>>,
+    waits: Waits,
+    /// One reading of the scribe at a time (and its tidying).
     scribe: tokio::sync::Mutex<()>,
     warnings: Mutex<Vec<String>>,
+}
+
+/// What a caller needs of the kept paper.
+#[derive(Clone, Copy)]
+enum Need<'a> {
+    /// The kept copy; read only when there is none.
+    Kept,
+    /// A rewrite was written or taken back: read again.
+    Again,
+    /// A view that the kept copy may not have a section or a block of: read again when so.
+    Has(&'a View),
+}
+
+/// `paper` has the section `view` names and the last block it names.
+fn paper_has(paper: &PaperDoc, view: &View) -> bool {
+    paper.section(&view.file).is_some_and(|s| view.last < s.paragraphs.len())
+}
+
+/// `view` held to the `blocks` of its section: the clamps of [`Scene::of`].
+fn clamped(view: &View, blocks: usize) -> View {
+    let last = view.last.min(blocks.saturating_sub(1));
+    let current = view.current.min(last);
+    View { file: view.file.clone(), first: view.first.min(current), last, current }
+}
+
+/// The section after `file` that has a block: the one the author reaches next.
+fn next_section(paper: &PaperDoc, file: &str) -> Option<String> {
+    let at = paper.sections.iter().position(|s| s.file == file)?;
+    paper.sections[at + 1..].iter().find(|s| !s.paragraphs.is_empty()).map(|s| s.file.clone())
 }
 
 impl Meet {
@@ -169,12 +258,50 @@ impl Meet {
         lock(&self.ghosts).entry(seat.to_string()).or_default().clone()
     }
 
-    fn seen_by(&self, seat: &str) -> u64 {
-        lock(&self.seen).get(seat).copied().unwrap_or(0)
+    /// The paper as it was last read, if it was and could be.
+    fn kept(&self) -> Option<Arc<PaperDoc>> {
+        lock(&self.kept).clone()
     }
 
-    fn saw(&self, seat: &str, seq: u64) {
-        lock(&self.seen).insert(seat.to_string(), seq);
+    /// The paper of this meeting: read once, the first time it is needed, and again only when
+    /// `need` says so. A read that fails is one warning with L-Paper's own reason and the meeting
+    /// goes on without it: a copy that is known to be old ([`Need::Again`]) is dropped, a copy that
+    /// merely lacks what a view names is kept.
+    async fn paper(&self, cx: &Ctx, need: Need<'_>) -> Option<Arc<PaperDoc>> {
+        let _one = self.reading.lock().await;
+        let have = self.kept();
+        let read = match (&have, need) {
+            (None, _) | (Some(_), Need::Again) => true,
+            (Some(p), Need::Has(v)) => !paper_has(p, v),
+            (Some(_), Need::Kept) => false,
+        };
+        if !read {
+            return have;
+        }
+        match desk::read_paper(cx, &self.meeting.topic.doc, self.waits.paper).await {
+            Ok(p) => *lock(&self.kept) = Some(Arc::new(p)),
+            Err(e) => {
+                self.warn(format!("讀不到論文：{e}"));
+                if matches!(need, Need::Again) {
+                    *lock(&self.kept) = None;
+                }
+            }
+        }
+        self.kept()
+    }
+
+    /// A 背後靈 failed to write this seat's 文案 of `file` as the section reads (`stamp`) now.
+    fn gave_up(&self, seat: &str, file: &str, stamp: &str) {
+        lock(&self.failed).insert((seat.to_string(), file.to_string()), (stamp.to_string(), std::time::Instant::now()));
+    }
+
+    fn wrote(&self, seat: &str, file: &str) {
+        lock(&self.failed).remove(&(seat.to_string(), file.to_string()));
+    }
+
+    /// The stock does not ask again for what failed a moment ago and has not changed since.
+    fn cooling(&self, seat: &str, file: &str, stamp: &str) -> bool {
+        lock(&self.failed).get(&(seat.to_string(), file.to_string())).is_some_and(|(s, at)| s == stamp && at.elapsed() < self.waits.retry)
     }
 
     fn search_seat(&self) -> Option<SeatId> {
@@ -213,21 +340,26 @@ struct Inner {
     meets: Mutex<HashMap<String, Arc<Meet>>>,
     /// Every spawned task, for [`Conductor::settled`].
     tasks: Mutex<Vec<JoinHandle<()>>>,
-    /// [`HAND_WAIT`], shorter in a test.
-    hand_wait: std::time::Duration,
+    /// The waits, shorter in a test.
+    waits: Waits,
 }
 
 impl Conductor {
     pub fn new(cx: Ctx) -> Arc<Conductor> {
-        Conductor::waiting(cx, HAND_WAIT)
+        Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry: RETRY_AFTER })
     }
 
     /// [`Conductor::new`] that waits this long for a seat's hand.
+    #[cfg(test)]
     fn waiting(cx: Ctx, hand_wait: std::time::Duration) -> Arc<Conductor> {
+        Conductor::tuned(cx, Waits { hand: hand_wait, paper: desk::PAPER_WAIT, retry: RETRY_AFTER })
+    }
+
+    fn tuned(cx: Ctx, waits: Waits) -> Arc<Conductor> {
         let spy = Arc::new(Spy { inner: cx.emit.clone(), last: Mutex::new(HashMap::new()) });
         let mut cx = cx;
         cx.emit = spy.clone();
-        Arc::new(Conductor { inner: Arc::new(Inner { cx, spy, meets: Mutex::new(HashMap::new()), tasks: Mutex::new(Vec::new()), hand_wait }) })
+        Arc::new(Conductor { inner: Arc::new(Inner { cx, spy, meets: Mutex::new(HashMap::new()), tasks: Mutex::new(Vec::new()), waits }) })
     }
 
     /// For tests: wait until all background work (speeches, hands, ghost updates, the scribe, and
@@ -254,8 +386,9 @@ impl Inner {
         self.cx.emit.emit(id, event);
     }
 
-    /// The open meeting, made on first use from the store.
-    fn meet(&self, id: &str) -> Result<Arc<Meet>> {
+    /// The open meeting, made on first use from the store. The requests that were open before it
+    /// (會前閱讀 leaves some) are run once, in the background, now.
+    fn meet(self: &Arc<Self>, id: &str) -> Result<Arc<Meet>> {
         let mut g = lock(&self.meets);
         if let Some(m) = g.get(id) {
             return Ok(m.clone());
@@ -267,8 +400,13 @@ impl Inner {
             meeting,
             gate: tokio::sync::Mutex::new(Gate { turns, speech: None, round_task: None }),
             round: AtomicU64::new(0),
-            seen: Mutex::new(HashMap::new()),
+            looks: AtomicU64::new(0),
+            viewing: Mutex::new(()),
+            kept: Mutex::new(None),
+            reading: tokio::sync::Mutex::new(()),
             ghosts: Mutex::new(HashMap::new()),
+            failed: Mutex::new(HashMap::new()),
+            waits: self.waits,
             scribe: tokio::sync::Mutex::new(()),
             warnings: Mutex::new(Vec::new()),
         });
@@ -281,6 +419,13 @@ impl Inner {
             }
         }
         g.insert(id.to_string(), m.clone());
+        if self.cx.store.queries(id).unwrap_or_default().iter().any(|q| q.state == QueryState::Open && q.seat != AUTHOR) {
+            let (me, m) = (self.clone(), m.clone());
+            self.spawn(async move {
+                let round = desk::run_queries(&me.cx, &m.id).await;
+                me.after_queries(&m, round).await;
+            });
+        }
         Ok(m)
     }
 
@@ -295,26 +440,35 @@ impl Inner {
 
     // ── the view ───────────────────────────────────────
 
-    /// What a seat shows before anything was sent for it.
+    /// What a seat shows before anything was sent for it: `updated` is when its latest 文案 was
+    /// written.
     fn default_status(&self, id: &str, seat: &str) -> SeatStatus {
-        let updated = self.cx.store.buffer(id, seat).unwrap_or_default().into_iter().filter(|p| p.source != BufferSource::Paper).max_by_key(|p| p.seq).map(|p| p.at);
+        let updated = latest_at(&self.cx.store.briefs(id, seat).unwrap_or_default());
         let asking = self.cx.store.queries(id).unwrap_or_default().iter().any(|q| q.seat == seat && matches!(q.state, QueryState::Open | QueryState::Running));
         SeatStatus { seat: seat.to_string(), link: Link::Ok, updated, asking }
     }
 
-    fn view(&self, id: &str) -> Result<MeetingView> {
+    async fn view(self: &Arc<Self>, id: &str) -> Result<MeetingView> {
         let m = self.meet(id)?;
         let store = &self.cx.store;
         // What was last sent is taken before the store is read: an utterance stored in between is
         // then in the view and also sent again after `last_event` (the page keeps one of the two),
         // never in neither.
         let (last, last_event) = self.spy.snapshot(id);
+        // nothing was sent for the screen yet: it is the paper where the author is looking (the
+        // paper is read for it when there is no view to show)
+        let paper = if last.screen.is_none() && store.view(id)?.is_none() { m.paper(&self.cx, Need::Kept).await } else { None };
         let meeting = store.meeting(id)?;
         let log = store.log(id)?;
         let proposals = store.proposals(id)?;
+        let view = store.view(id)?;
         let screen = last.screen.unwrap_or_else(|| Screen {
-            main: Screen::main_of(&log, None),
-            second: proposals.iter().find(|p| p.state == ProposalState::Open).map(|p| Shown::Proposal { id: p.id.clone() }),
+            main: match (&view, paper.as_deref()) {
+                (Some(v), _) => Some(Shown::Paper { view: v.clone() }),
+                (None, Some(p)) => Screen::paper_at(None, p),
+                (None, None) => None,
+            },
+            second: open_proposal(&proposals),
         });
         let statuses = meeting.seats.iter().filter(|s| has_ghost(s)).map(|s| last.status.get(&s.id).cloned().unwrap_or_else(|| self.default_status(id, &s.id))).collect();
         let mut warnings = store.warnings(id);
@@ -327,7 +481,7 @@ impl Inner {
             parked: store.parked(id)?,
             proposals,
             minutes: store.minutes(id)?,
-            view: store.view(id)?,
+            view,
             last_event,
             warnings,
             log,
@@ -336,6 +490,32 @@ impl Inner {
     }
 
     // ── what the author does ───────────────────────────
+
+    /// Where the author is looking, as the one line the log keeps: the section and the paragraphs
+    /// in view, with the anchor of the current paragraph. Read from the kept paper (read first when
+    /// there is none); `None` when he has not looked anywhere or the paper cannot be had. Never
+    /// called with the gate held: a read of the paper waits for L-Paper.
+    async fn place(&self, m: &Meet) -> Option<Place> {
+        let view = self.cx.store.view(&m.id).ok().flatten()?;
+        let paper = m.paper(&self.cx, Need::Kept).await?;
+        let section = paper.section(&view.file)?;
+        let current = view.current.min(section.paragraphs.len().checked_sub(1)?);
+        Some(Place { line: desk::place_line(&section.title, &view), anchor: paper.anchor(&view.file, current)? })
+    }
+
+    /// Before the author's words are recorded: when he is not where the log last says he was (the
+    /// last `Focus`: its text and its anchor), one `Focus` line says where. Scrolling alone never
+    /// writes it. Under the gate, so that two callers cannot both write it.
+    fn log_place(&self, m: &Meet, place: Option<Place>) -> Result<()> {
+        let Some(place) = place else { return Ok(()) };
+        let log = self.cx.store.log(&m.id)?;
+        let there = log.iter().rev().find(|u| u.kind == UtteranceKind::Focus).is_some_and(|u| u.text == place.line && u.about.as_ref() == Some(&place.anchor));
+        if !there {
+            let u = self.cx.store.append_utterance(&m.id, desk::focus_on(place.anchor, &place.line))?;
+            self.emit(&m.id, Event::Said { utterance: u });
+        }
+        Ok(())
+    }
 
     async fn say(self: &Arc<Self>, id: &str, text: &str, to: Option<&str>) -> Result<()> {
         let m = self.meet(id)?;
@@ -349,7 +529,9 @@ impl Inner {
             return Err(Error::Invalid(format!("桌上沒有這一席：{to}")));
         }
         self.cx.mouth.stop();
+        let place = self.place(&m).await;
         let mut g = m.gate.lock().await;
+        self.log_place(&m, place)?;
         let u = self.record(&m, AUTHOR, text, to.map(String::from))?;
         self.spot(&m, u.seq);
         self.run(&m, &mut g, TurnEvent::AuthorSaid { to: to.map(String::from) });
@@ -361,7 +543,9 @@ impl Inner {
         if m.meeting.seat(seat).is_none() {
             return Err(Error::Invalid(format!("桌上沒有這一席：{seat}")));
         }
+        let place = self.place(&m).await;
         let mut g = m.gate.lock().await;
+        self.log_place(&m, place)?;
         self.run(&m, &mut g, TurnEvent::Picked { seat: seat.to_string() });
         Ok(())
     }
@@ -374,9 +558,42 @@ impl Inner {
         Ok(())
     }
 
-    async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()> {
-        self.meet(id)?;
-        desk::focus(&self.cx, id, file, index).await
+    /// Going away: the old 「選一段」 is a look at that one block.
+    async fn focus(self: &Arc<Self>, id: &str, file: &str, index: usize) -> Result<()> {
+        self.look(id, View { file: file.to_string(), first: index, last: index, current: index }).await
+    }
+
+    /// The author scrolled the projected paper to `v`: kept, shown to everyone, and nothing is
+    /// written to the log (the line that says where he was comes when he next speaks). Then the
+    /// stock: every seat's 背後靈 writes the 文案 of this section and of the next one, in the
+    /// background, unless the author has looked somewhere else by then.
+    async fn look(self: &Arc<Self>, id: &str, v: View) -> Result<()> {
+        if !v.valid() {
+            return Err(Error::Invalid("看到的範圍不對".into()));
+        }
+        let m = self.meet(id)?;
+        let paper = m.paper(&self.cx, Need::Has(&v)).await;
+        let v = match &paper {
+            Some(p) => clamped(&v, p.section(&v.file).ok_or_else(|| Error::Invalid("論文裡沒有這一節，請重新整理".into()))?.paragraphs.len()),
+            // no paper to check it against: shown as it came, and the paper's own warning says why
+            None => v,
+        };
+        let n = {
+            let _one = lock(&m.viewing);
+            self.cx.store.put_view(&m.id, &v)?;
+            let n = m.looks.fetch_add(1, Ordering::SeqCst) + 1;
+            // the second screen as it was; before anything was sent, the rewrite that waits
+            let second = match self.spy.snapshot(id).0.screen {
+                Some(s) => s.second,
+                None => open_proposal(&self.cx.store.proposals(id).unwrap_or_default()),
+            };
+            self.emit(id, Event::Screen { screen: Screen { main: Some(Shown::Paper { view: v.clone() }), second } });
+            n
+        };
+        if paper.is_some() {
+            self.stock(&m, &v, n);
+        }
+        Ok(())
     }
 
     async fn search(self: &Arc<Self>, id: &str, question: &str) -> Result<()> {
@@ -389,6 +606,11 @@ impl Inner {
         if m.search_seat().is_none() {
             return Err(Error::Invalid("這場會議沒有搜尋人員，開會時請一位入座".into()));
         }
+        let place = self.place(&m).await;
+        {
+            let _g = m.gate.lock().await;
+            self.log_place(&m, place)?;
+        }
         let me = self.clone();
         self.spawn(async move {
             // a failed search is told to the author by the desk itself (one error event, not two)
@@ -397,9 +619,18 @@ impl Inner {
         Ok(())
     }
 
-    async fn proposal(&self, id: &str, proposal: &str, d: Decision) -> Result<()> {
-        self.meet(id)?;
-        desk::decide(&self.cx, id, proposal, d).await
+    /// 同意／不要／退回. A rewrite written or taken back changes the paper: it is read again, and
+    /// the 文案 of that section is written again in the background (its stamp changed).
+    async fn proposal(self: &Arc<Self>, id: &str, proposal: &str, d: Decision) -> Result<()> {
+        let m = self.meet(id)?;
+        desk::decide(&self.cx, id, proposal, d).await?;
+        if matches!(d, Decision::Agree | Decision::Undo) {
+            m.paper(&self.cx, Need::Again).await;
+            if let Some(p) = self.cx.store.proposals(id).unwrap_or_default().into_iter().find(|p| p.id == proposal) {
+                self.write_ahead(&m, &p.anchor.file);
+            }
+        }
+        Ok(())
     }
 
     async fn parked(self: &Arc<Self>, id: &str, term: &str, a: ParkedAction) -> Result<()> {
@@ -486,10 +717,18 @@ impl Inner {
         queue.push_back(TurnEvent::Failed { seat: seat.to_string() });
     }
 
-    /// What a seat reads before it answers: its buffer and the meeting so far.
+    /// What a seat reads before it answers: its 文案, the blocks of the paper in view (from the
+    /// kept copy: nothing here waits for L-Paper), the record as the scribe tidied it and the
+    /// latest words. What did not fit is said in the meeting's warnings.
     fn situation(&self, m: &Meet, seat: &Seat, log: &[Utterance], line: Option<String>) -> Result<Situation> {
-        let parts = self.cx.store.buffer(&m.id, &seat.id)?;
-        Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), items: prompt::items(&parts, log), scene: Default::default(), line })
+        let store = &self.cx.store;
+        let (briefs, minutes, view) = (store.briefs(&m.id, &seat.id)?, store.minutes(&m.id)?, store.view(&m.id)?);
+        let paper = m.kept();
+        let (scene, notes) = Scene::of(paper.as_deref(), view.as_ref(), &briefs, &minutes, log);
+        for note in notes {
+            m.warn(note);
+        }
+        Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), items: Vec::new(), scene, line })
     }
 
     // ── hands ──────────────────────────────────────────
@@ -521,7 +760,7 @@ impl Inner {
             if m.round.load(Ordering::SeqCst) != round {
                 return;
             }
-            let (speaker, wait) = (me.cx.speaker.clone(), me.hand_wait);
+            let (speaker, wait) = (me.cx.speaker.clone(), me.waits.hand);
             let answers = join_all(asked.iter().map(|(seat, sit)| {
                 let speaker = speaker.clone();
                 async move { (seat, tokio::time::timeout(wait, speaker.hand(sit)).await) }
@@ -533,7 +772,7 @@ impl Inner {
                     Ok(Ok(Some(line))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) => m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name)),
-                    Err(_) => m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.hand_wait.as_secs())),
+                    Err(_) => m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.waits.hand.as_secs())),
                 }
             }
             let mut g = m.gate.lock().await;
@@ -678,8 +917,9 @@ impl Inner {
 
     // ── the 背後靈 ─────────────────────────────────────
 
-    /// This seat just spoke: its 背後靈 learns from the exchange, the search person answers what
-    /// was asked, and the seats that got answers learn once more.
+    /// This seat just spoke: its 背後靈 writes a new version of the 文案 of the section in view
+    /// from the exchange, the search person answers what was asked, and the seats that got
+    /// answers have their 文案 written once more.
     fn ghost(self: &Arc<Self>, m: &Arc<Meet>, seat_id: &str) {
         let Some(seat) = m.meeting.seat(seat_id).cloned() else {
             m.warn(format!("找不到座位 {seat_id}，沒有更新它的資料"));
@@ -691,15 +931,14 @@ impl Inner {
         let (me, m) = (self.clone(), m.clone());
         self.spawn(async move {
             me.update_seat(&m, &seat).await;
-            let grown = desk::run_queries(&me.cx, &m.id).await;
-            me.after_queries(&m, &seat, grown).await;
+            let round = desk::run_queries(&me.cx, &m.id).await;
+            me.after_queries(&m, round).await;
         });
     }
 
-    /// What follows the search person's round: the seats whose knowledge grew learn once more
-    /// (no new search round: their new questions wait for the next time), then `seat` is folded
-    /// if it is full and idle.
-    async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, round: Result<desk::Queried>) {
+    /// What follows the search person's round: the seats whose material grew have their 文案
+    /// written once more (no new search round: their new questions wait for the next time).
+    async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, round: Result<desk::Queried>) {
         match round {
             Ok(desk::Queried { grown, failed }) => {
                 let mut seats: Vec<Seat> = Vec::new();
@@ -711,7 +950,7 @@ impl Inner {
                 }
                 join_all(seats.iter().map(|s| self.update_seat(m, s))).await;
                 // a request that was not answered is said, and its seat no longer shows as asking
-                // (a seat that also got an answer was just updated: its status is already new)
+                // (a seat that also got an answer was just written for: its status is already new)
                 let mut told: Vec<&SeatId> = Vec::new();
                 for (id, question, why) in &failed {
                     m.warn(format!("{} 要的資料沒有查到：「{question}」（{why}）", m.meeting.name_of(id)));
@@ -725,39 +964,164 @@ impl Inner {
             }
             Err(e) => m.warn(format!("查詢請求沒有處理完：{e}")),
         }
-        // every seat reads the whole meeting, so each of them fills up as it goes on: the one
-        // that just spoke first, then the others
-        self.fold(m, seat, buffer::due, buffer::folded).await;
-        for other in m.meeting.seats.iter().filter(|s| has_ghost(s) && s.id != seat.id) {
-            self.fold(m, other, buffer::due, buffer::folded).await;
-        }
     }
 
-    async fn update_seat(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat) {
-        if let Err(e) = self.try_update_seat(m, seat).await {
+    /// The section the seats talk about now: the one in view; before the author has looked
+    /// anywhere, the first section that has a block.
+    async fn section_in_view(&self, m: &Meet) -> Option<String> {
+        if let Some(v) = self.cx.store.view(&m.id).ok().flatten() {
+            return Some(v.file);
+        }
+        m.paper(&self.cx, Need::Kept).await?.sections.iter().find(|s| !s.paragraphs.is_empty()).map(|s| s.file.clone())
+    }
+
+    /// A new version of the seat's 文案 of the section in view, from what was said since the last
+    /// one; what stops it is a warning with the seat's name.
+    async fn update_seat(&self, m: &Meet, seat: &Seat) {
+        let done = match self.section_in_view(m).await {
+            Some(file) => self.write_brief(m, seat, &file, How::Exchange).await,
+            None => Err(Error::Unavailable(NO_PAPER.into())),
+        };
+        if let Err(e) = done {
             m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
         }
     }
 
-    /// One update of one seat's 背後靈.
-    async fn try_update_seat(&self, m: &Meet, seat: &Seat) -> Result<()> {
+    /// The stock: for every seat with a 背後靈, at the same time, the 文案 of the section in
+    /// view and then of the next one, each only when it is missing or the section changed, and
+    /// only while `look` is still the newest view (a call already running is not cut).
+    fn stock(self: &Arc<Self>, m: &Arc<Meet>, view: &View, look: u64) {
+        for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned() {
+            let (me, m, file) = (self.clone(), m.clone(), view.file.clone());
+            self.spawn(async move {
+                for step in 0..2 {
+                    if m.looks.load(Ordering::SeqCst) != look {
+                        return;
+                    }
+                    let target = if step == 0 { Some(file.clone()) } else { m.kept().and_then(|p| next_section(&p, &file)) };
+                    let Some(target) = target else { return };
+                    if let Err(e) = me.write_brief(&m, &seat, &target, How::Stock(Some(look))).await {
+                        m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
+                    }
+                }
+            });
+        }
+    }
+
+    /// The 文案 of one section is written again for every seat with a 背後靈, in the background,
+    /// where its stamp says the section changed (a rewrite was written or taken back).
+    fn write_ahead(self: &Arc<Self>, m: &Arc<Meet>, file: &str) {
+        for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned() {
+            let (me, m, file) = (self.clone(), m.clone(), file.to_string());
+            self.spawn(async move {
+                if let Err(e) = me.write_brief(&m, &seat, &file, How::Stock(None)).await {
+                    m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
+                }
+            });
+        }
+    }
+
+    /// The figures of a section as pictures for the 背後靈 to look at, by the figure's file. One
+    /// that cannot be had is left out and said once, by name.
+    async fn pictures(&self, m: &Meet, section: &PaperSection) -> Vec<(String, Picture)> {
+        let mut out: Vec<(String, Picture)> = Vec::new();
+        for (i, block) in section.paragraphs.iter().enumerate() {
+            let b = text::block(block);
+            if b.kind != BlockKind::Figure {
+                continue;
+            }
+            let name = if b.label.is_empty() { format!("第 {} 段的圖", i + 1) } else { format!("圖 {}", b.label) };
+            let Some(file) = b.image else {
+                m.warn(format!("{}的{name}沒有圖檔，背後靈看不到", section.title));
+                continue;
+            };
+            if out.iter().any(|(f, _)| *f == file) {
+                continue;
+            }
+            let got = match tokio::time::timeout(m.waits.paper, self.cx.paper.figure(&m.meeting.topic.doc, &file)).await {
+                Ok(got) => got,
+                Err(_) => Err(desk::no_answer(m.waits.paper)),
+            };
+            match got {
+                Ok(p) => out.push((file, p)),
+                Err(e) => m.warn(format!("{}的{name}（{file}）讀不到，背後靈看不到：{e}", section.title)),
+            }
+        }
+        out
+    }
+
+    /// One new version of one seat's 文案 of one section, written by its 背後靈 from everything:
+    /// the whole paper as it reads now, the seat's material, the figures, the whole record and the
+    /// exchange (empty when written ahead). One at a time per seat; versions are only appended.
+    async fn write_brief(&self, m: &Meet, seat: &Seat, file: &str, how: How) -> Result<()> {
         let one_at_a_time = m.ghost_gate(&seat.id);
         let _only = one_at_a_time.lock().await;
+        let ahead = matches!(how, How::Stock(_));
+        // what follows is judged after the wait for the seat's turn, against the paper as it
+        // reads now: the author may have looked elsewhere, or another call may have written it
+        if let How::Stock(Some(look)) = how
+            && m.looks.load(Ordering::SeqCst) != look
+        {
+            return Ok(());
+        }
+        let Some(paper) = m.paper(&self.cx, Need::Kept).await else {
+            // written ahead: the paper's own warning already says why there is nothing to write
+            return if ahead { Ok(()) } else { Err(Error::Unavailable(NO_PAPER.into())) };
+        };
+        let section = paper.section(file).ok_or_else(|| Error::NotFound(format!("論文裡沒有 {file}")))?;
+        let stamp = text::part_stamp(section);
         let (id, store) = (&m.id, &self.cx.store);
-        let parts = store.buffer(id, &seat.id)?;
+        let briefs = store.briefs(id, &seat.id)?;
+        let mine = briefs.iter().find(|b| b.key == file).cloned();
+        if ahead && (mine.as_ref().is_some_and(|b| b.stamp == stamp) || m.cooling(&seat.id, file, &stamp)) {
+            return Ok(());
+        }
         let log = store.log(id)?;
-        let queries: Vec<Query> = store.queries(id)?.into_iter().filter(|q| q.seat == seat.id && q.state != QueryState::Failed).collect();
-        let seen = m.seen_by(&seat.id);
         let latest = log.iter().map(|u| u.seq).max().unwrap_or(0);
-        let mut exchange: Vec<Utterance> = log.iter().filter(|u| u.seq > seen).cloned().collect();
+        let mut exchange: Vec<Utterance> = if ahead {
+            Vec::new()
+        } else {
+            let upto = mine.as_ref().map_or(0, |b| b.upto);
+            log.iter().filter(|u| u.seq > upto).cloned().collect()
+        };
         if exchange.len() > GHOST_EXCHANGE {
             exchange.drain(..exchange.len() - GHOST_EXCHANGE);
         }
+        let queries: Vec<Query> = store.queries(id)?.into_iter().filter(|q| q.seat == seat.id && q.state != QueryState::Failed).collect();
         let before = self.spy.status(id, &seat.id).unwrap_or_else(|| self.default_status(id, &seat.id));
-        let out = self.cx.ghost.update(GhostIn { meeting: m.meeting.clone(), seat: seat.clone(), items: prompt::items(&parts, &log), exchange, queries: queries.clone(), before }).await;
-        for t in out.append.iter().filter(|t| !t.trim().is_empty()) {
+        let input = BriefIn {
+            meeting: m.meeting.clone(),
+            seat: seat.clone(),
+            paper: (*paper).clone(),
+            part: file.to_string(),
+            view: store.view(id)?.filter(|v| v.file == file),
+            library: store.buffer(id, &seat.id)?,
+            pictures: self.pictures(m, section).await,
+            brief: mine,
+            overall: briefs.iter().find(|b| b.key == Brief::OVERALL).cloned(),
+            minutes: store.minutes(id)?,
+            log,
+            exchange,
+            queries: queries.clone(),
+            before,
+        };
+        let out = self.cx.ghost.brief(input).await;
+        let stored = match out.brief.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => {
+                let _held = desk::desk_lock();
+                store.put_brief(id, &seat.id, Brief::new(file, t, stamp.clone(), latest))?;
+                true
+            }
+            None => false,
+        };
+        if let Some(t) = out.overall.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
             let _held = desk::desk_lock();
-            store.append_part(id, &seat.id, buffer::part(BufferSource::Ghost, t))?;
+            store.put_brief(id, &seat.id, Brief::new(Brief::OVERALL, t, text::paper_stamp(&paper), latest))?;
+        }
+        if stored {
+            m.wrote(&seat.id, file);
+        } else {
+            m.gave_up(&seat.id, file, &stamp);
         }
         let mut known: Vec<String> = queries.iter().map(|q| text::norm(&q.question)).collect();
         for question in &out.queries {
@@ -768,63 +1132,35 @@ impl Inner {
             known.push(key);
             store.put_query(id, &Query { id: text::new_id("q"), seat: seat.id.clone(), question: text::norm(question), state: QueryState::Open, answer: String::new(), sources: Vec::new(), at: text::now() })?;
         }
-        if out.status.link == Link::Ok {
-            m.saw(&seat.id, latest);
-        }
         if let Some(why) = &out.why {
             m.warn(format!("{} 的背後靈這次沒有更新：{why}", seat.role.name));
         }
-        self.emit(id, Event::Status { status: out.status });
+        for note in &out.notes {
+            m.warn(format!("{}：{note}", seat.role.name));
+        }
+        // 「知識上次更新」 is when the seat's latest 文案 was written
+        let mut status = out.status;
+        status.updated = latest_at(&store.briefs(id, &seat.id)?);
+        self.emit(id, Event::Status { status });
         Ok(())
-    }
-
-    /// 整理: when the seat is full and idle, its oldest foldable parts (everything but the paper)
-    /// become one summary. `due` and `folded` are [`buffer::due`] and [`buffer::folded`].
-    async fn fold(&self, m: &Arc<Meet>, seat: &Seat, due: fn(&[BufferPart], usize, usize) -> Option<usize>, folded: fn(&[BufferPart], usize, &str) -> Vec<BufferPart>) {
-        {
-            let g = m.gate.lock().await;
-            if g.turns.state().speaking.as_deref() == Some(seat.id.as_str()) || g.speech.as_ref().is_some_and(|s| s.seat == seat.id) {
-                return;
-            }
-        }
-        if let Err(e) = self.try_fold(m, seat, due, folded).await {
-            m.warn(format!("{} 的資料沒有整理成：{e}", seat.role.name));
-        }
-    }
-
-    async fn try_fold(&self, m: &Meet, seat: &Seat, due: fn(&[BufferPart], usize, usize) -> Option<usize>, folded: fn(&[BufferPart], usize, &str) -> Vec<BufferPart>) -> Result<()> {
-        let (id, store) = (&m.id, &self.cx.store);
-        let parts = store.buffer(id, &seat.id)?;
-        let log = store.log(id)?;
-        let tokens = prompt::stream_tokens(&prompt::items(&parts, &log), &m.meeting);
-        let Some(take) = due(&parts, tokens, SEAT_ROOM).filter(|n| *n > 0) else {
-            if tokens > SEAT_ROOM {
-                m.warn(format!("{} 要讀的內容超過本機模型一次能讀的長度，也沒有可以再整理的了；它的回答可能改由備用模型產生，會比較慢。", seat.role.name));
-            }
-            return Ok(());
-        };
-        let oldest: Vec<BufferPart> = parts.iter().filter(|p| p.source != BufferSource::Paper).take(take).cloned().collect();
-        let summary = self.cx.ghost.fold(&m.meeting, seat, &oldest).await?;
-        // Parts that arrived while the summary was written stay; if the old ones themselves
-        // changed, nothing is folded now (the next update tries again).
-        // read and written back under the lock every append takes: a part added at this moment
-        // is either in `fresh` or comes after the replacement, never lost
-        let _held = desk::desk_lock();
-        let fresh = store.buffer(id, &seat.id)?;
-        if fresh.len() < parts.len() || fresh[..parts.len()] != parts[..] {
-            return Ok(());
-        }
-        store.replace_buffer(id, &seat.id, &folded(&fresh, take, &summary))
     }
 
     // ── the scribe ─────────────────────────────────────
 
+    /// The scribe reads what is new; when its minutes have outgrown what a seat reads of them, it
+    /// tidies them right after, still as the one thing the scribe does at this moment.
     fn note(self: &Arc<Self>, m: &Arc<Meet>) {
         let (me, m) = (self.clone(), m.clone());
         self.spawn(async move {
             let reading = {
                 let _one_at_a_time = m.scribe.lock().await;
-                desk::note(&me.cx, &m.id).await
+                let reading = desk::note(&me.cx, &m.id).await;
+                if reading.is_ok()
+                    && let Err(e) = desk::tidy(&me.cx, &m.id).await
+                {
+                    m.warn(format!("書記沒有整理成：{e}"));
+                }
+                reading
             };
             me.after_note(&m, reading).await;
         });
@@ -846,7 +1182,7 @@ impl Inner {
 #[async_trait]
 impl Room for Conductor {
     async fn view(&self, id: &str) -> Result<MeetingView> {
-        self.inner.view(id)
+        self.inner.view(id).await
     }
     async fn say(&self, id: &str, text: &str, to: Option<&str>) -> Result<()> {
         self.inner.say(id, text, to).await
@@ -860,16 +1196,8 @@ impl Room for Conductor {
     async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()> {
         self.inner.focus(id, file, index).await
     }
-    async fn look(&self, id: &str, v: lc_core::View) -> Result<()> {
-        // a stand-in until the package that owns this file builds it: the view is kept and shown
-        if !v.valid() {
-            return Err(Error::Invalid("看到的範圍不對".into()));
-        }
-        let m = self.inner.meet(id)?;
-        self.inner.cx.store.put_view(&m.id, &v)?;
-        let second = self.inner.spy.snapshot(id).0.screen.and_then(|s| s.second);
-        self.inner.emit(id, Event::Screen { screen: Screen { main: Some(Shown::Paper { view: v }), second } });
-        Ok(())
+    async fn look(&self, id: &str, v: View) -> Result<()> {
+        self.inner.look(id, v).await
     }
     async fn search(&self, id: &str, question: &str) -> Result<()> {
         self.inner.search(id, question).await
@@ -885,8 +1213,8 @@ impl Room for Conductor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lc_core::fake::{Fakes, MemStore};
-    use lc_core::{Ghost, GhostOut, OnPiece, Speaker, Store, sample};
+    use lc_core::fake::{DeskPaper, Fakes, MemStore};
+    use lc_core::{BriefOut, BufferPart, BufferSource, Ghost, GhostIn, GhostOut, MinuteItem, Minutes, OnPiece, Paper, Rewrite, Speaker, Store, sample};
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicUsize;
 
@@ -1018,37 +1346,156 @@ mod tests {
         }
     }
 
-    /// A 背後靈 that answers what it was told to, and keeps every input.
+    /// A 背後靈 that writes what it was told to (else a line naming the seat and the section),
+    /// keeps every input, and can hold every call until it is let go ([`Recording::held`]).
     #[derive(Default)]
     struct Recording {
-        out: Mutex<VecDeque<GhostOut>>,
-        inputs: Mutex<Vec<GhostIn>>,
-        folded: Mutex<Vec<Vec<BufferPart>>>,
-        during_fold: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+        out: Mutex<BTreeMap<String, VecDeque<BriefOut>>>,
+        inputs: Mutex<Vec<BriefIn>>,
+        hold: Option<tokio::sync::Semaphore>,
+    }
+
+    impl Recording {
+        /// Every call waits until [`Recording::let_go`].
+        fn held() -> Recording {
+            Recording { hold: Some(tokio::sync::Semaphore::new(0)), ..Recording::default() }
+        }
+        fn let_go(&self) {
+            if let Some(h) = &self.hold {
+                h.add_permits(1_000);
+            }
+        }
+        /// This seat's next call writes this.
+        fn tell(&self, seat: &str, out: BriefOut) {
+            lock(&self.out).entry(seat.to_string()).or_default().push_back(out);
+        }
+        /// `(seat, section)` of every call so far, in the order they were made.
+        fn asked(&self) -> Vec<(String, String)> {
+            lock(&self.inputs).iter().map(|i| (i.seat.id.clone(), i.part.clone())).collect()
+        }
     }
 
     #[async_trait]
     impl Ghost for Recording {
         async fn update(&self, input: GhostIn) -> GhostOut {
-            let next = lock(&self.out).pop_front();
-            let out = next.unwrap_or(GhostOut { status: input.before.clone(), append: vec![], queries: vec![], why: None });
+            GhostOut { status: input.before, append: vec![], queries: vec![], why: None }
+        }
+        async fn fold(&self, _meeting: &Meeting, _seat: &Seat, _parts: &[BufferPart]) -> Result<String> {
+            Ok(String::new())
+        }
+        async fn brief(&self, input: BriefIn) -> BriefOut {
+            let told = lock(&self.out).get_mut(&input.seat.id).and_then(VecDeque::pop_front);
+            let out = told.unwrap_or_else(|| BriefOut {
+                status: SeatStatus { seat: input.seat.id.clone(), link: Link::Ok, updated: Some(text::now()), asking: false },
+                brief: Some(format!("{}寫的{}", input.seat.id, input.part)),
+                overall: None,
+                queries: vec![],
+                why: None,
+                notes: vec![],
+            });
             lock(&self.inputs).push(input);
-            out
-        }
-        async fn fold(&self, _meeting: &Meeting, _seat: &Seat, parts: &[BufferPart]) -> Result<String> {
-            lock(&self.folded).push(parts.to_vec());
-            if let Some(f) = lock(&self.during_fold).as_ref() {
-                f();
+            if let Some(h) = &self.hold
+                && let Ok(p) = h.acquire().await
+            {
+                p.forget();
             }
-            Ok("這幾段的整理".into())
-        }
-        async fn brief(&self, input: lc_core::BriefIn) -> lc_core::BriefOut {
-            lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: None, notes: vec![] }
+            out
         }
     }
 
     fn status(seat: &str, link: Link, updated: Option<&str>, asking: bool) -> SeatStatus {
         SeatStatus { seat: seat.into(), link, updated: updated.map(String::from), asking }
+    }
+
+    /// A paper that cannot be read: it fails with this reason, or (`None`) never answers.
+    struct Lost(Option<&'static str>);
+
+    impl Lost {
+        fn reason(&self) -> Error {
+            Error::Unavailable(self.0.unwrap_or("L-Paper 沒有回答").into())
+        }
+    }
+
+    #[async_trait]
+    impl Paper for Lost {
+        async fn list(&self) -> Result<Vec<lc_core::Topic>> {
+            Err(self.reason())
+        }
+        async fn read(&self, _doc: &str) -> Result<PaperDoc> {
+            if self.0.is_none() {
+                std::future::pending::<()>().await;
+            }
+            Err(self.reason())
+        }
+        async fn propose(&self, _r: &Rewrite) -> Result<Proposal> {
+            Err(self.reason())
+        }
+        async fn apply(&self, _doc: &str, _p: &Proposal) -> Result<Proposal> {
+            Err(self.reason())
+        }
+        async fn undo(&self, _doc: &str, _p: &Proposal) -> Result<Proposal> {
+            Err(self.reason())
+        }
+        async fn figure(&self, _doc: &str, _file: &str) -> Result<Picture> {
+            Err(self.reason())
+        }
+    }
+
+    /// The fake paper, except that no figure can be had.
+    struct NoFigures(Arc<DeskPaper>);
+
+    #[async_trait]
+    impl Paper for NoFigures {
+        async fn list(&self) -> Result<Vec<lc_core::Topic>> {
+            self.0.list().await
+        }
+        async fn read(&self, doc: &str) -> Result<PaperDoc> {
+            self.0.read(doc).await
+        }
+        async fn propose(&self, r: &Rewrite) -> Result<Proposal> {
+            self.0.propose(r).await
+        }
+        async fn apply(&self, doc: &str, p: &Proposal) -> Result<Proposal> {
+            self.0.apply(doc, p).await
+        }
+        async fn undo(&self, doc: &str, p: &Proposal) -> Result<Proposal> {
+            self.0.undo(doc, p).await
+        }
+        async fn figure(&self, _doc: &str, file: &str) -> Result<Picture> {
+            Err(Error::NotFound(format!("圖檔 {file}")))
+        }
+    }
+
+    /// A conductor over fakes with this paper.
+    fn with_paper(f: &Fakes, paper: Arc<dyn Paper>) -> Arc<Conductor> {
+        let mut cx = f.ctx();
+        cx.paper = paper;
+        Conductor::new(cx)
+    }
+
+    /// Where the author looks in these tests: the section 方法, paragraphs 2 to 4, the third one
+    /// the current one.
+    fn method_view() -> View {
+        View { file: "method.tex".into(), first: 1, last: 3, current: 2 }
+    }
+
+    /// The latest 文案 of a seat for a section (`""` = the whole paper).
+    fn brief_of(f: &Fakes, seat: &str, key: &str) -> Option<Brief> {
+        f.store.briefs(M, seat).unwrap().into_iter().find(|b| b.key == key)
+    }
+
+    /// `(seat, section)` of every call of the fake 背後靈 so far, sorted.
+    fn asked(f: &Fakes) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = lock(&f.ghost.briefs).iter().map(|i| (i.seat.id.clone(), i.part.clone())).collect();
+        all.sort();
+        all
+    }
+
+    /// Every seat with a 背後靈, each with these sections, sorted.
+    fn every_seat(files: &[&str]) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = ["expert-1", "expert-2", "expert-3", "user"].iter().flat_map(|s| files.iter().map(move |f| (s.to_string(), f.to_string()))).collect();
+        all.sort();
+        all
     }
 
     // ── step 1: state, view, the remembering emit ──────
@@ -1062,27 +1509,31 @@ mod tests {
         let log = sample::log(&m, 10);
         assert_eq!((v.meeting, v.log.clone()), (m, log.clone()));
         assert_eq!((v.turn, v.hands.len(), v.last_event), (None, 0, 0));
-        assert!(v.screen.main.is_some());
-        assert_eq!(v.screen, Screen { main: Screen::main_of(&log, None), second: None });
+        // nobody looked anywhere yet: the projection is the paper from its beginning
+        assert_eq!(v.screen, Screen { main: Some(Shown::Paper { view: View { file: "intro.tex".into(), first: 0, last: 0, current: 0 } }), second: None });
+        assert_eq!(v.view, None);
         assert!(v.warnings.is_empty() && v.parked.is_empty() && v.proposals.is_empty());
-        // an expert and a user expert each have a status, in table order
+        // an expert and a user expert each have a status, in table order; none has been written for
         assert_eq!(v.statuses.iter().map(|s| s.seat.as_str()).collect::<Vec<_>>(), ["expert-1", "expert-2", "expert-3", "user"]);
-        assert!(v.statuses.iter().all(|s| s.link == Link::Ok && !s.asking && s.updated.as_deref() == Some("2026-12-05T08:50:00Z")));
+        assert!(v.statuses.iter().all(|s| s.link == Link::Ok && !s.asking && s.updated.is_none()));
 
-        // `updated` is the newest part that is not the paper; a query makes the seat `asking`
-        let mut ghost_part = sample::part(BufferSource::Ghost, "補充");
-        ghost_part.at = "2026-12-05T09:40:00Z".into();
-        f.store.append_part(M, "expert-1", ghost_part).unwrap();
-        let mut paper_part = sample::part(BufferSource::Paper, "論文又讀了一次");
-        paper_part.at = "2026-12-05T10:00:00Z".into();
-        f.store.append_part(M, "expert-1", paper_part).unwrap();
+        // `updated` is when the seat's latest 文案 was written, whatever the section; a query makes
+        // the seat `asking`; the projection follows the view
+        let mut old = Brief::new("intro.tex", "緒論的資料", "s", 0);
+        old.at = "2026-12-05T09:40:00Z".into();
+        f.store.put_brief(M, "expert-1", old).unwrap();
+        let mut newer = Brief::new("method.tex", "方法的資料", "s", 0);
+        newer.at = "2026-12-05T10:00:00Z".into();
+        f.store.put_brief(M, "expert-1", newer).unwrap();
         f.store.put_proposal(M, &sample::proposal()).unwrap();
         let q = Query { id: "q1".into(), seat: "expert-2".into(), question: "蒸散量？".into(), state: QueryState::Running, answer: String::new(), sources: vec![], at: String::new() };
         f.store.put_query(M, &q).unwrap();
+        f.store.put_view(M, &method_view()).unwrap();
         let v = c.view(M).await.unwrap();
-        assert_eq!(v.statuses[0].updated.as_deref(), Some("2026-12-05T09:40:00Z"));
-        assert!(v.statuses[1].asking && !v.statuses[0].asking);
+        assert_eq!(v.statuses[0].updated.as_deref(), Some("2026-12-05T10:00:00Z"));
+        assert!(v.statuses[1].asking && !v.statuses[0].asking && v.statuses[1].updated.is_none());
         assert_eq!(v.screen.second, Some(Shown::Proposal { id: "p0sample".into() }));
+        assert_eq!((v.screen.main, v.view), (Some(Shown::Paper { view: method_view() }), Some(method_view())));
         assert_eq!(v.proposals.len(), 1);
     }
 
@@ -1111,7 +1562,7 @@ mod tests {
         let v = c.view(M).await.unwrap();
         assert_eq!(v.screen, screen);
         assert_eq!(v.statuses[1], slow);
-        assert_eq!(v.statuses[0], status("expert-1", Link::Ok, Some("2026-12-05T08:50:00Z"), false));
+        assert_eq!(v.statuses[0], status("expert-1", Link::Ok, None, false));
         assert_eq!(v.last_event, f.emit.last(M));
     }
 
@@ -1124,6 +1575,7 @@ mod tests {
         assert!(matches!(c.pick("nope", "expert-1").await, Err(Error::NotFound(_))));
         assert!(matches!(c.interrupt("nope").await, Err(Error::NotFound(_))));
         assert!(matches!(c.focus("nope", "intro.tex", 0).await, Err(Error::NotFound(_))));
+        assert!(matches!(c.look("nope", method_view()).await, Err(Error::NotFound(_))));
         assert!(matches!(c.search("nope", "q").await, Err(Error::NotFound(_))));
         assert!(matches!(c.proposal("nope", "p", Decision::Agree).await, Err(Error::NotFound(_))));
         assert!(matches!(c.parked("nope", "t", ParkedAction::Drop).await, Err(Error::NotFound(_))));
@@ -1277,10 +1729,8 @@ mod tests {
         spoken.extend(pieces.iter().map(|p| format!("push {p}")));
         spoken.push("finish".into());
         assert_eq!(*lock(&f.mouth.said), spoken);
-        // the seat was asked once, with its line, and read the author's words and its own buffer
+        // the seat was asked once, with its line (what it reads is checked in `a_seat_reads_its_scene`)
         assert_eq!(*lock(&f.speaker.calls), vec![("speak".to_string(), "expert-1".to_string(), Some("樹冠密度比樹種重要".to_string()))]);
-        let stream = lock(&f.speaker.streams)[0].clone();
-        assert!(stream.contains("【作者】樹蔭到底降幾度？") && stream.contains("〔資料・"), "{stream}");
     }
 
     #[tokio::test]
@@ -1429,87 +1879,774 @@ mod tests {
         assert_eq!((errors(&f).len(), f.store.log(M).unwrap().len()), (1, 10));
     }
 
-    // ── step 4: Ghost, queries, folding ────────────────
+    // ── looking: the view, the stock, what a seat reads ─
 
-    #[tokio::test]
-    async fn only_the_seat_that_spoke_is_updated() {
-        let f = Fakes::sample(10, 3_000);
-        let c = conductor(&f);
-        f.script(vec![speak("expert-1", None)]);
-        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
-        c.say(M, "樹蔭到底降幾度？", None).await.unwrap();
-        c.settled().await;
-        assert_eq!(*lock(&f.ghost.calls), ["expert-1"]);
-        let mine = f.store.buffer(M, "expert-1").unwrap();
-        let last = mine.last().unwrap();
-        assert_eq!(last.source, BufferSource::Ghost);
-        assert!(last.text.contains("微氣候") && last.text.contains("2 則"), "the exchange was the author's words and its own speech: {}", last.text);
-        assert_eq!(f.store.buffer(M, "expert-2").unwrap(), sample::buffer("expert-2", 3_000), "the others did not change");
-        let s = statuses(&f);
-        assert_eq!(s.len(), 1);
-        assert_eq!((s[0].seat.as_str(), s[0].link), ("expert-1", Link::Ok));
-        assert!(s[0].updated.is_some());
+    fn screen_event(view: &View, second: Option<Shown>) -> Event {
+        Event::Screen { screen: Screen { main: Some(Shown::Paper { view: view.clone() }), second } }
     }
 
     #[tokio::test]
-    async fn what_the_ghost_returns_is_appended_and_its_questions_stored_once() {
+    async fn looking_keeps_the_view_shows_it_and_writes_nothing_to_the_log() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        assert_eq!(f.store.view(M).unwrap(), Some(method_view()));
+        assert_eq!(f.emit.events(M)[0], screen_event(&method_view(), None));
+        c.settled().await;
+        assert_eq!(f.store.log(M).unwrap().len(), 10, "scrolling writes nothing to the log");
+        assert!(kinds(&f).iter().skip(1).all(|k| k == "status"), "{:?}", kinds(&f));
+        assert_eq!(c.view(M).await.unwrap().view, Some(method_view()));
+
+        // the second screen stays as it was
+        let answer = Shown::Answer { text: "查到的".into(), sources: vec![] };
+        c.inner.cx.emit.emit(M, Event::Screen { screen: Screen { main: None, second: Some(answer.clone()) } });
+        let next = View { file: "method.tex".into(), first: 4, last: 5, current: 5 };
+        c.look(M, next.clone()).await.unwrap();
+        assert_eq!(f.emit.events(M).last(), Some(&screen_event(&next, Some(answer))));
+        c.settled().await;
+
+        // before anything was sent, a rewrite that waits for the author stays on the second screen
+        let g = Fakes::sample(10, 3_000);
+        g.store.put_proposal(M, &sample::proposal()).unwrap();
+        let d = conductor(&g);
+        d.look(M, method_view()).await.unwrap();
+        assert_eq!(g.emit.events(M)[0], screen_event(&method_view(), Some(Shown::Proposal { id: "p0sample".into() })));
+        d.settled().await;
+    }
+
+    #[tokio::test]
+    async fn a_view_of_a_section_that_is_not_there_is_refused() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        let e = c.look(M, View { file: "nope.tex".into(), first: 0, last: 1, current: 0 }).await.unwrap_err();
+        assert!(matches!(&e, Error::Invalid(m) if m == "論文裡沒有這一節，請重新整理"), "{e:?}");
+        let e = c.look(M, View { file: "method.tex".into(), first: 3, last: 1, current: 2 }).await.unwrap_err();
+        assert!(matches!(&e, Error::Invalid(m) if m == "看到的範圍不對"), "{e:?}");
+        c.settled().await;
+        assert_eq!((f.store.view(M).unwrap(), f.emit.kinds(M).len(), lock(&f.ghost.briefs).len()), (None, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_view_past_the_end_is_clamped() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        // intro.tex has six blocks
+        c.look(M, View { file: "intro.tex".into(), first: 9, last: 12, current: 10 }).await.unwrap();
+        let at_end = View { file: "intro.tex".into(), first: 5, last: 5, current: 5 };
+        assert_eq!(f.store.view(M).unwrap(), Some(at_end.clone()));
+        assert_eq!(f.emit.events(M)[0], screen_event(&at_end, None));
+        c.look(M, View { file: "intro.tex".into(), first: 2, last: 12, current: 4 }).await.unwrap();
+        assert_eq!(f.store.view(M).unwrap(), Some(View { file: "intro.tex".into(), first: 2, last: 5, current: 4 }));
+        c.settled().await;
+    }
+
+    #[tokio::test]
+    async fn the_old_focus_is_a_look_at_one_block() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.focus(M, "method.tex", 2).await.unwrap();
+        let one = View { file: "method.tex".into(), first: 2, last: 2, current: 2 };
+        assert_eq!(f.store.view(M).unwrap(), Some(one.clone()));
+        assert_eq!(f.store.log(M).unwrap().len(), 10);
+        assert_eq!(f.emit.events(M)[0], screen_event(&one, None));
+        assert!(matches!(c.focus(M, "nope.tex", 0).await, Err(Error::Invalid(_))));
+        c.settled().await;
+    }
+
+    #[tokio::test]
+    async fn looking_prepares_the_notes_of_that_section_and_the_next_for_every_ghost_seat() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(asked(&f), every_seat(&["method.tex", "results.tex"]));
+        let paper = sample::paper();
+        for input in lock(&f.ghost.briefs).iter() {
+            // written ahead: nothing was said about it yet; the whole paper and the seat's whole material are read
+            assert!(input.exchange.is_empty() && input.brief.is_none(), "{} {}", input.seat.id, input.part);
+            assert_eq!(input.paper, paper);
+            assert_eq!(input.library, f.store.buffer(M, &input.seat.id).unwrap());
+            assert_eq!(input.log, f.store.log(M).unwrap());
+            // the view is told for the section in view only; the figure of 結果 is a picture
+            assert_eq!(input.view.is_some(), input.part == "method.tex");
+            assert_eq!(input.pictures.len(), usize::from(input.part == "results.tex"), "{}", input.part);
+        }
+        for seat in ["expert-1", "expert-2", "expert-3", "user"] {
+            for file in ["method.tex", "results.tex"] {
+                let b = brief_of(&f, seat, file).unwrap_or_else(|| panic!("{seat} {file}"));
+                assert_eq!((b.version, b.stamp.clone(), b.upto), (1, text::part_stamp(paper.section(file).unwrap()), 1010));
+            }
+            assert!(brief_of(&f, seat, "discussion.tex").is_none(), "only the next section is prepared");
+            // the seat shows when its latest 文案 was written
+            let last = statuses(&f).into_iter().rev().find(|s| s.seat == seat).unwrap();
+            assert_eq!(last.updated, latest_at(&f.store.briefs(M, seat).unwrap()));
+        }
+        assert_eq!(statuses(&f).len(), 8);
+    }
+
+    #[tokio::test]
+    async fn a_section_whose_notes_are_fresh_costs_no_call() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.ghost.briefs).len(), 8);
+        // the same place again, and a move within the section: nothing to write
+        c.look(M, method_view()).await.unwrap();
+        c.look(M, View { file: "method.tex".into(), first: 0, last: 1, current: 0 }).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.ghost.briefs).len(), 8);
+        // one section on: only what comes after is new
+        c.look(M, View { file: "results.tex".into(), first: 0, last: 0, current: 0 }).await.unwrap();
+        c.settled().await;
+        assert_eq!(asked(&f).iter().filter(|(_, p)| p == "discussion.tex").count(), 4);
+        assert_eq!(asked(&f).len(), 12);
+        for file in ["method.tex", "results.tex"] {
+            assert_eq!(brief_of(&f, "expert-1", file).unwrap().version, 1, "{file}");
+        }
+    }
+
+    #[tokio::test]
+    async fn notes_are_written_again_when_the_section_changed() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let before = brief_of(&f, "expert-1", "method.tex").unwrap();
+        // somebody edits the paper outside: the kept copy is used until something asks for a new one
+        f.paper.edit_outside("method.tex", 1, "在別處改過的一段。");
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.ghost.briefs).len(), 8);
+        // a view that names a block the kept copy does not have asks: the paper is read again
+        f.paper.doc.lock().unwrap().sections[1].paragraphs.push("後來加上的一段。".into());
+        let longer = View { file: "method.tex".into(), first: 1, last: 6, current: 2 };
+        c.look(M, longer.clone()).await.unwrap();
+        c.settled().await;
+        assert_eq!(f.store.view(M).unwrap(), Some(longer));
+        assert_eq!(asked(&f).len(), 12, "方法 again for every seat; 結果 is as it was");
+        let after = brief_of(&f, "expert-1", "method.tex").unwrap();
+        assert_eq!(after.version, 2);
+        assert_ne!(after.stamp, before.stamp);
+        assert_eq!(after.stamp, text::part_stamp(f.paper.doc.lock().unwrap().section("method.tex").unwrap()));
+        assert_eq!(brief_of(&f, "expert-1", "results.tex").unwrap().version, 1);
+        // what the 背後靈 read: the paper as it reads now, and the 文案 it replaces
+        let input = lock(&f.ghost.briefs).iter().rev().find(|i| i.seat.id == "expert-1" && i.part == "method.tex").cloned().unwrap();
+        assert_eq!(input.paper.section("method.tex").map(|s| s.paragraphs.len()), Some(7));
+        assert!(input.paper.section("method.tex").unwrap().paragraphs.contains(&"在別處改過的一段。".to_string()));
+        assert_eq!(input.brief, Some(before));
+    }
+
+    #[tokio::test]
+    async fn the_newest_view_decides_what_is_prepared_next() {
+        let discussion = || View { file: "discussion.tex".into(), first: 0, last: 1, current: 0 };
+        // two looks before anything runs: only the newest is prepared
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.look(M, discussion()).await.unwrap();
+        c.settled().await;
+        assert_eq!(asked(&f), every_seat(&["conclusion.tex", "discussion.tex"]));
+
+        // a call that already runs is not cut: it is stored, the call after it is not made
+        let g = Fakes::sample(10, 3_000);
+        let ghost = Arc::new(Recording::held());
+        let d = with_ghost(&g, ghost.clone());
+        d.look(M, method_view()).await.unwrap();
+        let_tasks_run().await;
+        assert_eq!(ghost.asked().len(), 4, "every seat is writing 方法 now");
+        d.look(M, discussion()).await.unwrap();
+        ghost.let_go();
+        d.settled().await;
+        let mut all = ghost.asked();
+        all.sort();
+        assert_eq!(all, every_seat(&["conclusion.tex", "discussion.tex", "method.tex"]));
+        assert!(brief_of(&g, "expert-1", "method.tex").is_some() && brief_of(&g, "expert-1", "results.tex").is_none());
+    }
+
+    /// A conductor whose failed 文案 are asked for again only after `retry`.
+    fn with_retry(f: &Fakes, retry: std::time::Duration) -> Arc<Conductor> {
+        Conductor::tuned(f.ctx(), Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry })
+    }
+
+    fn asked_of(f: &Fakes, seat: &str) -> usize {
+        asked(f).iter().filter(|(s, _)| s == seat).count()
+    }
+
+    #[tokio::test]
+    async fn a_failing_ghost_is_not_asked_again_at_every_look() {
+        let f = Fakes::sample(10, 3_000);
+        f.ghost.link("expert-1", Link::Off);
+        let c = with_retry(&f, std::time::Duration::from_secs(3_600));
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(asked_of(&f, "expert-1"), 2, "方法 and the next section, once each");
+        // no 文案 came of it: the seat says off and the reason is where the author can look, once
+        assert!(brief_of(&f, "expert-1", "method.tex").is_none());
+        assert_eq!(statuses(&f).iter().filter(|s| s.seat == "expert-1").map(|s| s.link).collect::<Vec<_>>(), [Link::Off, Link::Off]);
+        for _ in 0..3 {
+            c.look(M, method_view()).await.unwrap();
+        }
+        c.settled().await;
+        assert_eq!(asked_of(&f, "expert-1"), 2, "a cloud that just failed is not called at every stop of the scrolling");
+        assert_eq!(asked_of(&f, "expert-2"), 2, "the other seats wrote their 文案 and are not asked again either");
+        let w = warnings(&c).await;
+        assert_eq!(w.iter().filter(|x| x.contains("假的背後靈現在連不上")).count(), 1, "{w:?}");
+    }
+
+    #[tokio::test]
+    async fn a_section_that_failed_is_tried_again_after_a_while() {
+        let f = Fakes::sample(10, 3_000);
+        f.ghost.link("expert-1", Link::Off);
+        let c = with_retry(&f, std::time::Duration::from_millis(20));
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(asked_of(&f, "expert-1"), 2);
+        // later (the wait is only ever longer than the cooldown), and the cloud is back
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        f.ghost.link("expert-1", Link::Ok);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(asked_of(&f, "expert-1"), 4);
+        assert!(brief_of(&f, "expert-1", "method.tex").is_some() && brief_of(&f, "expert-1", "results.tex").is_some());
+    }
+
+    /// A speaker that keeps every situation it was given.
+    #[derive(Default)]
+    struct Seen {
+        sits: Mutex<Vec<Situation>>,
+    }
+
+    #[async_trait]
+    impl Speaker for Seen {
+        async fn hand(&self, s: &Situation) -> Result<Option<String>> {
+            lock(&self.sits).push(s.clone());
+            Ok(None)
+        }
+        async fn speak(&self, s: &Situation, _on: OnPiece<'_>) -> Result<String> {
+            lock(&self.sits).push(s.clone());
+            Ok("看過了。".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_seat_reads_its_scene() {
+        let f = Fakes::sample(10, 3_000);
+        let seen = Arc::new(Seen::default());
+        let c = with_speaker(&f, seen.clone());
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into()] }]);
+        c.say(M, "這一段的量測夠不夠？", None).await.unwrap();
+        c.settled().await;
+        let sits = lock(&seen.sits).clone();
+        assert_eq!(sits.len(), 1);
+        let (s, scene) = (&sits[0], &sits[0].scene);
+        assert!(s.items.is_empty() && s.line.is_none(), "nothing of the old stream");
+        // its own 文案 for the section in view and about the whole paper
+        assert!(scene.brief.as_ref().is_some_and(|b| b.key == "method.tex" && b.text.contains("方法")), "{:?}", scene.brief);
+        assert!(scene.overall.as_ref().is_some_and(|b| b.key == Brief::OVERALL));
+        // the blocks in view, the current one marked, and nothing else of the paper
+        assert_eq!((scene.section.as_str(), scene.view.clone()), ("方法", Some(method_view())));
+        assert_eq!(scene.visible.iter().map(|v| (v.index, v.current)).collect::<Vec<_>>(), [(1, false), (2, true), (3, false)]);
+        assert_eq!(scene.visible[1].text, sample::paper().sections[1].paragraphs[2]);
+        // the latest words: where he was, then his question
+        assert_eq!(scene.recent.last().map(|u| u.text.as_str()), Some("這一段的量測夠不夠？"));
+        assert!(scene.recent.iter().any(|u| u.kind == UtteranceKind::Focus && u.text == "方法 第 2–4 段"));
+    }
+
+    #[tokio::test]
+    async fn what_a_scene_left_out_is_a_warning() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        // a 文案 longer than its share is cut at a sentence, and said
+        f.store.put_brief(M, "expert-1", Brief::new("method.tex", &"這一節的一句話。".repeat(900), "s", 0)).unwrap();
+        f.store.put_view(M, &method_view()).unwrap();
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into()] }]);
+        c.say(M, "你好", None).await.unwrap();
+        c.settled().await;
+        let w = warnings(&c).await;
+        let cut: Vec<&String> = w.iter().filter(|x| x.contains("這一節的資料超過") && x.contains("只讀了前面")).collect();
+        assert_eq!(cut.len(), 1, "{w:?}");
+        // asked again: the same words are kept once
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into()] }]);
+        c.say(M, "再說一次", None).await.unwrap();
+        c.settled().await;
+        assert_eq!(warnings(&c).await.iter().filter(|x| x.contains("這一節的資料超過")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_the_paper_the_meeting_goes_on_and_says_so() {
+        let f = Fakes::sample(10, 3_000);
+        let seen = Arc::new(Seen::default());
+        let mut cx = f.ctx();
+        cx.paper = Arc::new(Lost(Some("L-Paper 沒有開")));
+        cx.speaker = seen.clone();
+        let c = Conductor::new(cx);
+        // a view is kept and shown as it came; nothing can be prepared without the paper
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(f.store.view(M).unwrap(), Some(method_view()));
+        assert!(lock(&f.ghost.briefs).is_empty());
+        // the seat has its 文案 and the record, no blocks
+        f.store.put_brief(M, "expert-1", Brief::new("method.tex", "方法的資料", "s", 0)).unwrap();
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into()] }]);
+        c.say(M, "你好", None).await.unwrap();
+        c.settled().await;
+        let sits = lock(&seen.sits).clone();
+        assert_eq!(sits.len(), 1);
+        let scene = &sits[0].scene;
+        assert!(scene.visible.is_empty() && scene.brief.as_ref().is_some_and(|b| b.text == "方法的資料") && !scene.recent.is_empty());
+        // no place can be named without the paper: nothing is logged for it; the reason is said once
+        assert!(f.store.log(M).unwrap().iter().all(|u| u.text != "方法 第 2–4 段"));
+        let v = c.view(M).await.unwrap();
+        assert_eq!(v.warnings.iter().filter(|w| w.contains("讀不到論文：L-Paper 沒有開")).count(), 1, "{:?}", v.warnings);
+        assert_eq!(v.screen.main, Some(Shown::Paper { view: method_view() }));
+    }
+
+    #[tokio::test]
+    async fn a_paper_that_never_answers_is_given_up_on() {
+        let f = Fakes::sample(10, 3_000);
+        let mut cx = f.ctx();
+        cx.paper = Arc::new(Lost(None));
+        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: std::time::Duration::from_millis(30), retry: RETRY_AFTER });
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let w = warnings(&c).await;
+        assert!(w.iter().any(|x| x.starts_with("讀不到論文：L-Paper") && x.contains("沒有回答")), "{w:?}");
+        assert_eq!(f.store.view(M).unwrap(), Some(method_view()));
+    }
+
+    // ── the author's place in the log ──────────────────
+
+    #[tokio::test]
+    async fn the_author_s_place_is_logged_once_when_he_speaks_after_moving() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        let paper = sample::paper();
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(f.store.log(M).unwrap().len(), 10, "scrolling alone writes nothing");
+        c.say(M, "第一句", None).await.unwrap();
+        c.say(M, "第二句", None).await.unwrap();
+        c.pick(M, "expert-2").await.unwrap();
+        c.settled().await;
+        let log = f.store.log(M).unwrap();
+        let tail: Vec<(&str, UtteranceKind, &str)> = log[10..].iter().map(|u| (u.seat.as_str(), u.kind, u.text.as_str())).collect();
+        assert_eq!(tail, [(AUTHOR, UtteranceKind::Focus, "方法 第 2–4 段"), (AUTHOR, UtteranceKind::Say, "第一句"), (AUTHOR, UtteranceKind::Say, "第二句")]);
+        assert_eq!(log[10].about, paper.anchor("method.tex", 2), "the anchor of the current block");
+        // the page is told in the same order
+        let said: Vec<UtteranceKind> = f.emit.events(M).into_iter().filter_map(|e| if let Event::Said { utterance } = e { Some(utterance.kind) } else { None }).collect();
+        assert_eq!(said, [UtteranceKind::Focus, UtteranceKind::Say, UtteranceKind::Say]);
+
+        // away and back before speaking: the same place, not logged again; elsewhere: logged again
+        let elsewhere = View { file: "method.tex".into(), first: 4, last: 4, current: 4 };
+        c.look(M, elsewhere.clone()).await.unwrap();
+        c.look(M, method_view()).await.unwrap();
+        c.say(M, "第三句", None).await.unwrap();
+        c.look(M, elsewhere).await.unwrap();
+        c.say(M, "第四句", None).await.unwrap();
+        c.settled().await;
+        let places: Vec<String> = f.store.log(M).unwrap().iter().skip(10).filter(|u| u.kind == UtteranceKind::Focus).map(|u| u.text.clone()).collect();
+        assert_eq!(places, ["方法 第 2–4 段", "方法 第 5 段"]);
+    }
+
+    #[tokio::test]
+    async fn a_question_to_the_search_person_logs_the_place_first() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.search(M, "樹冠覆蓋率怎麼量？").await.unwrap();
+        c.settled().await;
+        let log = f.store.log(M).unwrap();
+        let tail: Vec<(UtteranceKind, &str)> = log[10..].iter().map(|u| (u.kind, u.text.as_str())).collect();
+        assert_eq!(tail[..2], [(UtteranceKind::Focus, "方法 第 2–4 段"), (UtteranceKind::Ask, "樹冠覆蓋率怎麼量？")]);
+        // the projection stays on the paper where he looks
+        let screen = f.emit.events(M).into_iter().rev().find_map(|e| if let Event::Screen { screen } = e { Some(screen) } else { None }).unwrap();
+        assert_eq!(screen.main, Some(Shown::Paper { view: method_view() }));
+    }
+
+    #[tokio::test]
+    async fn echo_rewrites_the_current_block() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        f.script(vec![speak("echo", None)]);
+        f.script(vec![]);
+        c.say(M, "把這一段改短", Some("echo")).await.unwrap();
+        c.settled().await;
+        let proposals = f.store.proposals(M).unwrap();
+        assert_eq!(proposals.len(), 1);
+        let paper = sample::paper();
+        assert_eq!(Some(proposals[0].anchor.clone()), paper.anchor("method.tex", 2));
+        assert_eq!(proposals[0].before, paper.sections[1].paragraphs[2]);
+        // the projection stays on the paper where he looks; the rewrite waits on the second screen
+        let screen = f.emit.events(M).into_iter().rev().find_map(|e| if let Event::Screen { screen } = e { Some(screen) } else { None }).unwrap();
+        assert_eq!(screen, Screen { main: Some(Shown::Paper { view: method_view() }), second: Some(Shown::Proposal { id: proposals[0].id.clone() }) });
+    }
+
+    // ── after a speech: the exchange, the 文案, the search person ─
+
+    /// The author looks, asks, expert-1 answers, and the machine then has its 背後靈 learn.
+    async fn after_a_speech(f: &Fakes, c: &Conductor, view: &View) {
+        c.look(M, view.clone()).await.unwrap();
+        c.settled().await;
+        speech_then_ghost(f, c).await;
+    }
+
+    async fn speech_then_ghost(f: &Fakes, c: &Conductor) {
+        f.script(vec![speak("expert-1", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+        c.say(M, "樹冠密度有影響嗎？", None).await.unwrap();
+        c.settled().await;
+    }
+
+    fn results_view() -> View {
+        View { file: "results.tex".into(), first: 1, last: 3, current: 2 }
+    }
+
+    /// What the fake 背後靈 was asked of a seat's section, in order.
+    fn inputs_of(f: &Fakes, seat: &str, file: &str) -> Vec<BriefIn> {
+        lock(&f.ghost.briefs).iter().filter(|i| i.seat.id == seat && i.part == file).cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn after_a_speech_the_seat_s_notes_get_a_new_version_from_the_exchange() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        after_a_speech(&f, &c, &results_view()).await;
+        let log = f.store.log(M).unwrap();
+        assert_eq!(log.len(), 13, "ten, his place, his question, the speech");
+        let inputs = inputs_of(&f, "expert-1", "results.tex");
+        assert_eq!(inputs.len(), 2, "once ahead, once after the speech");
+        let (ahead, now) = (&inputs[0], &inputs[1]);
+        assert!(ahead.exchange.is_empty());
+        // 本次問答: what was said since the last version
+        assert_eq!(now.exchange, log[10..].to_vec());
+        // everything was read: the whole paper, the seat's material, the whole record, the figure
+        assert_eq!(now.paper, sample::paper());
+        assert_eq!(now.library, f.store.buffer(M, "expert-1").unwrap());
+        assert_eq!((&now.log, &now.minutes), (&log, &f.store.minutes(M).unwrap()));
+        assert_eq!(now.pictures.iter().map(|(file, p)| (file.as_str(), p.mime.as_str())).collect::<Vec<_>>(), [("figures/canopy-temperature.pdf", "image/png")]);
+        assert_eq!(now.view, Some(results_view()));
+        assert_eq!(now.brief.as_ref().map(|b| b.version), Some(1), "the 文案 it replaces");
+        let b = brief_of(&f, "expert-1", "results.tex").unwrap();
+        assert_eq!((b.version, b.upto, b.stamp.clone()), (2, log.last().unwrap().seq, text::part_stamp(sample::paper().section("results.tex").unwrap())));
+        let last = statuses(&f).into_iter().rev().find(|s| s.seat == "expert-1").unwrap();
+        assert_eq!(last.updated.as_deref(), Some(b.at.as_str()));
+    }
+
+    #[tokio::test]
+    async fn only_the_seat_that_spoke_is_written_for() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        after_a_speech(&f, &c, &results_view()).await;
+        let all = asked(&f);
+        assert_eq!(all.len(), 9, "eight ahead, one after the speech");
+        assert_eq!(all.iter().filter(|(s, _)| s == "expert-1").count(), 3);
+        for other in ["expert-2", "expert-3", "user"] {
+            assert_eq!(brief_of(&f, other, "results.tex").unwrap().version, 1, "{other}");
+        }
+        assert_eq!(f.store.buffer(M, "expert-2").unwrap(), sample::buffer("expert-2", 3_000), "the others' material did not change");
+    }
+
+    #[tokio::test]
+    async fn the_first_notes_after_a_speech_come_from_the_first_section_when_nobody_looked() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        speech_then_ghost(&f, &c).await;
+        assert_eq!(asked(&f), [("expert-1".to_string(), "intro.tex".to_string())]);
+        let input = inputs_of(&f, "expert-1", "intro.tex").remove(0);
+        assert_eq!((input.view.is_none(), input.brief.is_none(), input.exchange.len()), (true, true, 12), "all of the log, at most the last twelve");
+        assert_eq!(f.store.log(M).unwrap().len(), 12, "no view, no place to log");
+    }
+
+    #[tokio::test]
+    async fn an_answer_reaches_the_seat_s_material_and_its_notes_are_written_again() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, results_view()).await.unwrap();
+        c.settled().await;
+        f.ghost.ask("expert-1", "蒸散量怎麼量？");
+        speech_then_ghost(&f, &c).await;
+        // the search person was asked once, with the model of its seat
+        assert_eq!(*lock(&f.search.calls), ["蒸散量怎麼量？"]);
+        assert_eq!(*lock(&f.search.clouds), [lc_core::Cloud::default()]);
+        let material = f.store.buffer(M, "expert-1").unwrap();
+        assert_eq!(material.last().map(|p| (p.source, p.text.starts_with("蒸散量怎麼量？"))), Some((BufferSource::Search, true)));
+        assert_eq!(f.store.queries(M).unwrap().iter().map(|q| (q.seat.as_str(), q.state)).collect::<Vec<_>>(), [("expert-1", QueryState::Done)]);
+        // ahead, after the speech, after the answer: the last one reads the answer and has nothing new said
+        let inputs = inputs_of(&f, "expert-1", "results.tex");
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(inputs[2].library.last().map(|p| p.source), Some(BufferSource::Search));
+        assert!(inputs[2].exchange.is_empty() && inputs[2].queries.len() == 1 && inputs[2].queries[0].state == QueryState::Done);
+        assert_eq!(brief_of(&f, "expert-1", "results.tex").unwrap().version, 3);
+        // the seat showed that it was asking, then that it was not
+        let asking: Vec<bool> = statuses(&f).into_iter().filter(|s| s.seat == "expert-1").map(|s| s.asking).collect();
+        assert_eq!(asking[asking.len() - 2..], [true, false]);
+        assert_eq!(asked(&f).iter().filter(|(s, _)| s == "expert-2").count(), 2, "only ahead");
+    }
+
+    #[tokio::test]
+    async fn a_ghost_that_is_off_is_said_with_its_reason() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, results_view()).await.unwrap();
+        c.settled().await;
+        f.ghost.link("expert-1", Link::Off);
+        speech_then_ghost(&f, &c).await;
+        assert_eq!(brief_of(&f, "expert-1", "results.tex").unwrap().version, 1, "nothing new was stored");
+        let w = warnings(&c).await;
+        assert_eq!(w.iter().filter(|x| x.contains("微氣候 的背後靈這次沒有更新：假的背後靈現在連不上")).count(), 1, "{w:?}");
+        assert_eq!(statuses(&f).into_iter().rev().find(|s| s.seat == "expert-1").map(|s| s.link), Some(Link::Off));
+        // what it did not read is told again next time: the exchange only grows
+        f.script(vec![speak("expert-1", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+        c.say(M, "再問一次", None).await.unwrap();
+        c.settled().await;
+        let inputs = inputs_of(&f, "expert-1", "results.tex");
+        let (first, second) = (&inputs[1].exchange, &inputs[2].exchange);
+        assert!(second.len() > first.len() && second.starts_with(first), "{} then {}", first.len(), second.len());
+    }
+
+    #[tokio::test]
+    async fn what_the_ghost_left_out_is_a_warning() {
+        let f = Fakes::sample(10, 3_000);
+        let ghost = Arc::new(Recording::default());
+        let c = with_ghost(&f, ghost.clone());
+        ghost.tell(
+            "expert-1",
+            BriefOut {
+                status: SeatStatus::new("expert-1"),
+                brief: Some("寫成了".into()),
+                overall: Some("全篇也寫了".into()),
+                queries: vec![],
+                why: None,
+                notes: vec!["資料超過 120000，只讀了前面".into(), "圖 fig:canopy 的檔案模型看不到".into()],
+            },
+        );
+        c.look(M, results_view()).await.unwrap();
+        c.settled().await;
+        let w = warnings(&c).await;
+        assert!(w.contains(&"微氣候：資料超過 120000，只讀了前面".to_string()) && w.contains(&"微氣候：圖 fig:canopy 的檔案模型看不到".to_string()), "{w:?}");
+        // the 文案 about the whole paper is stored under its own key with the paper's stamp
+        let overall = brief_of(&f, "expert-1", Brief::OVERALL).unwrap();
+        assert_eq!((overall.text.as_str(), overall.stamp.clone()), ("全篇也寫了", text::paper_stamp(&sample::paper())));
+        assert_eq!(brief_of(&f, "expert-1", "results.tex").unwrap().text, "寫成了");
+    }
+
+    #[tokio::test]
+    async fn a_ghost_s_questions_are_stored_once_and_it_is_told_where_it_stood() {
         let f = Fakes::sample(30, 3_000);
         let ghost = Arc::new(Recording::default());
         let c = with_ghost(&f, ghost.clone());
         let m = meet(&c);
         let seat = m.meeting.seat("expert-2").cloned().unwrap();
         let first = status("expert-2", Link::Ok, Some("2026-12-05T10:00:00Z"), true);
-        lock(&ghost.out).push_back(GhostOut {
-            status: first.clone(),
-            append: vec!["第一段補充".into(), "  ".into(), "第二段補充".into()],
-            queries: vec!["蒸散量怎麼算？".into(), "蒸散量怎麼算？ ".into(), "葉面積指數的範圍？".into()],
-            why: None,
-        });
-        lock(&ghost.out).push_back(GhostOut { status: first.clone(), append: vec![], queries: vec!["蒸散量怎麼算？".into()], why: None });
-        let before = f.store.buffer(M, "expert-2").unwrap().len();
+        let writes = |queries: &[&str]| BriefOut { status: first.clone(), brief: Some("寫了".into()), overall: None, queries: queries.iter().map(|q| q.to_string()).collect(), why: None, notes: vec![] };
+        ghost.tell("expert-2", writes(&["蒸散量怎麼算？", "蒸散量怎麼算？ ", "葉面積指數的範圍？"]));
+        ghost.tell("expert-2", writes(&["蒸散量怎麼算？"]));
 
         c.inner.update_seat(&m, &seat).await;
-        let parts = f.store.buffer(M, "expert-2").unwrap();
-        assert_eq!(parts.len(), before + 2);
-        assert_eq!(parts[before..].iter().map(|p| (p.source, p.text.as_str())).collect::<Vec<_>>(), [(BufferSource::Ghost, "第一段補充"), (BufferSource::Ghost, "第二段補充")]);
         let qs = f.store.queries(M).unwrap();
         assert_eq!(qs.iter().map(|q| (q.seat.as_str(), q.question.as_str(), q.state)).collect::<Vec<_>>(), [("expert-2", "蒸散量怎麼算？", QueryState::Open), ("expert-2", "葉面積指數的範圍？", QueryState::Open)]);
         assert!(qs[0].id.starts_with('q') && qs[0].id != qs[1].id);
-        assert_eq!(statuses(&f), vec![first.clone()]);
+        // the seat shows when its 文案 was written (not what the ghost said), and that it is asking
+        let sent = statuses(&f);
+        assert_eq!((sent.len(), sent[0].seat.as_str(), sent[0].link, sent[0].asking), (1, "expert-2", Link::Ok, true));
+        assert_eq!(sent[0].updated, latest_at(&f.store.briefs(M, "expert-2").unwrap()));
 
         // the second time it asks the same question again, which is not stored again
         c.inner.update_seat(&m, &seat).await;
         assert_eq!(f.store.queries(M).unwrap().len(), 2);
-        assert_eq!(f.store.buffer(M, "expert-2").unwrap().len(), before + 2);
+        assert_eq!(brief_of(&f, "expert-2", "intro.tex").map(|b| b.version), Some(2), "the first section, as nobody looked anywhere");
 
         let inputs = lock(&ghost.inputs);
         let log = f.store.log(M).unwrap();
         assert_eq!(inputs[0].exchange, log[log.len() - 12..], "at most the last twelve");
-        assert!(inputs[0].exchange.len() == 12 && inputs[1].exchange.is_empty(), "what it saw is not told again");
-        assert_eq!(inputs[0].before, status("expert-2", Link::Ok, Some("2026-12-05T08:50:00Z"), false));
-        assert_eq!(inputs[1].before, first, "it is told how it stood after the last update");
+        assert!(inputs[1].exchange.is_empty(), "what it saw is not told again");
+        assert_eq!(inputs[0].before, status("expert-2", Link::Ok, None, false));
+        assert_eq!(inputs[1].before, sent[0], "it is told how it stood after the last update");
         assert!(inputs[0].queries.is_empty() && inputs[1].queries.len() == 2);
-        assert_eq!(inputs[0].items, prompt::items(&sample::buffer("expert-2", 3_000), &log));
     }
 
     #[tokio::test]
-    async fn a_failed_update_does_not_advance_what_the_ghost_has_seen() {
+    async fn a_figure_that_cannot_be_had_is_left_out_and_said_once_by_name() {
         let f = Fakes::sample(10, 3_000);
-        let ghost = Arc::new(Recording::default());
-        let c = with_ghost(&f, ghost.clone());
-        let m = meet(&c);
-        let seat = m.meeting.seat("user").cloned().unwrap();
-        lock(&ghost.out).push_back(GhostOut { status: status("user", Link::Off, None, false), append: vec![], queries: vec![], why: Some("回覆被截斷".into()) });
-        c.inner.update_seat(&m, &seat).await;
-        c.inner.update_seat(&m, &seat).await;
-        let inputs = lock(&ghost.inputs);
-        assert_eq!((inputs[0].exchange.len(), inputs[1].exchange.len()), (10, 10), "it still has to be told all of it");
-        assert_eq!(statuses(&f)[0].link, Link::Off);
-        assert_eq!(f.store.buffer(M, "user").unwrap(), sample::buffer("user", 3_000));
-        drop(inputs);
-        // why it failed is where the author can look, once
+        let c = with_paper(&f, Arc::new(NoFigures(f.paper.clone())));
+        c.look(M, results_view()).await.unwrap();
+        c.settled().await;
+        let inputs = inputs_of(&f, "expert-1", "results.tex");
+        assert!(inputs.len() == 1 && inputs[0].pictures.is_empty());
         let w = warnings(&c).await;
-        assert_eq!(w.iter().filter(|x| x.contains("回覆被截斷")).count(), 1, "{w:?}");
+        let said: Vec<&String> = w.iter().filter(|x| x.contains("圖 fig:canopy") && x.contains("figures/canopy-temperature.pdf") && x.contains("背後靈看不到")).collect();
+        assert_eq!(said.len(), 1, "four seats, one line: {w:?}");
+        assert!(brief_of(&f, "expert-1", "results.tex").is_some(), "the 文案 is written without it");
+    }
+
+    #[tokio::test]
+    async fn a_section_the_paper_does_not_have_is_said_and_nothing_is_written() {
+        // the section was not found in the paper: said with the seat's name, nothing is stored
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        f.store.put_view(M, &View { file: "gone.tex".into(), first: 0, last: 0, current: 0 }).unwrap();
+        speech_then_ghost(&f, &c).await;
+        let w = warnings(&c).await;
+        assert!(w.iter().any(|x| x.contains("微氣候 的背後靈沒有更新成：") && x.contains("gone.tex")), "{w:?}");
+        assert!(lock(&f.ghost.briefs).is_empty());
+    }
+
+    // ── after a rewrite was written or taken back ──────
+
+    #[tokio::test]
+    async fn a_written_rewrite_has_the_section_s_notes_written_again() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        let original = text::part_stamp(sample::paper().section("method.tex").unwrap());
+        let anchor = sample::paper().anchor("method.tex", 1).unwrap();
+        let p = f.paper.propose(&Rewrite { doc: "street-trees".into(), anchor, instruction: "短一點".into(), preset: lc_core::Preset::Plain, seat: "echo".into() }).await.unwrap();
+        f.store.put_proposal(M, &p).unwrap();
+        let calls = || lock(&f.ghost.briefs).len();
+        assert_eq!(calls(), 8);
+
+        // not agreed: nothing is written
+        c.proposal(M, &p.id, Decision::Reject).await.unwrap();
+        c.settled().await;
+        assert_eq!(calls(), 8);
+
+        // a second proposal, agreed: the section reads differently, so each seat's 文案 of it is written again
+        let again = Proposal { id: "p-again".into(), state: ProposalState::Open, ..p.clone() };
+        f.store.put_proposal(M, &again).unwrap();
+        c.proposal(M, "p-again", Decision::Agree).await.unwrap();
+        c.settled().await;
+        assert_eq!(calls(), 12);
+        let changed = text::part_stamp(f.paper.doc.lock().unwrap().section("method.tex").unwrap());
+        assert_ne!(changed, original);
+        for seat in ["expert-1", "expert-2", "expert-3", "user"] {
+            let b = brief_of(&f, seat, "method.tex").unwrap();
+            assert_eq!((b.version, b.stamp.clone()), (2, changed.clone()), "{seat}");
+            assert_eq!(brief_of(&f, seat, "results.tex").unwrap().version, 1, "only that section");
+        }
+        let last = inputs_of(&f, "expert-1", "method.tex").pop().unwrap();
+        assert!(last.exchange.is_empty() && last.paper.section("method.tex").unwrap().paragraphs[1].ends_with("（改寫）"));
+
+        // taken back: written again once more, with the section as it was
+        c.proposal(M, "p-again", Decision::Undo).await.unwrap();
+        c.settled().await;
+        assert_eq!(calls(), 16);
+        let b = brief_of(&f, "expert-1", "method.tex").unwrap();
+        assert_eq!((b.version, b.stamp), (3, original));
+    }
+
+    // ── the scribe tidies ──────────────────────────────
+
+    fn long_minutes(items: usize, upto: u64) -> Minutes {
+        Minutes {
+            items: (0..items).map(|i| MinuteItem { at: format!("2026-12-05T09:{:02}:00Z", i % 60), text: "記".repeat(30), refs: vec![1001 + i as u64] }).collect(),
+            contradictions: vec![lc_core::Contradiction { a: 1001, b: 1002, note: "前後不一".into() }],
+            upto,
+        }
+    }
+
+    fn minute_events(f: &Fakes) -> Vec<Minutes> {
+        f.emit.events(M).into_iter().filter_map(|e| if let Event::Minute { minutes } = e { Some(minutes) } else { None }).collect()
+    }
+
+    #[tokio::test]
+    async fn long_minutes_are_tidied_after_the_scribe_read() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        f.store.put_minutes(M, &long_minutes(60, 1010)).unwrap();
+        f.script(vec![Command::Note]);
+        c.say(M, "你好", None).await.unwrap();
+        c.settled().await;
+        assert_eq!((*lock(&f.scribe.calls), *lock(&f.scribe.tidied)), (1, 1));
+        let tidy = f.store.minutes(M).unwrap();
+        // the older items are one line that keeps their sources; the newest two and the rest stay
+        assert_eq!(tidy.items.len(), 3);
+        assert_eq!(tidy.items[0].text, "先前 59 條的整理。");
+        assert_eq!(tidy.items[0].refs.len(), 59);
+        assert_eq!(tidy.items[2].text, "談了 1 則。");
+        assert_eq!((tidy.upto, tidy.contradictions.len()), (1011, 1));
+        // the pages were told twice: what the scribe read, then the tidied minutes
+        let sent = minute_events(&f);
+        assert_eq!(sent.len(), 2);
+        assert_eq!((sent[0].items.len(), sent[1].clone()), (61, tidy));
+        // short minutes are not tidied
+        let g = Fakes::sample(10, 3_000);
+        let d = conductor(&g);
+        g.script(vec![Command::Note]);
+        d.say(M, "你好", None).await.unwrap();
+        d.settled().await;
+        assert_eq!((*lock(&g.scribe.calls), *lock(&g.scribe.tidied)), (1, 0));
+    }
+
+    /// A scribe that reads as the fake does and cannot tidy.
+    struct CannotTidy(Arc<lc_core::fake::ShortScribe>);
+
+    #[async_trait]
+    impl lc_core::Scribe for CannotTidy {
+        async fn note(&self, meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Minutes) -> Result<lc_core::ScribeOut> {
+            self.0.note(meeting, log, new, minutes).await
+        }
+        async fn tidy(&self, _meeting: &Meeting, _minutes: &Minutes) -> Result<Minutes> {
+            Err(Error::Unavailable("書記連不上".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_failed_is_said_and_changes_nothing() {
+        let f = Fakes::sample(10, 3_000);
+        let mut cx = f.ctx();
+        cx.scribe = Arc::new(CannotTidy(f.scribe.clone()));
+        let c = Conductor::new(cx);
+        f.store.put_minutes(M, &long_minutes(60, 1010)).unwrap();
+        f.script(vec![Command::Note]);
+        c.say(M, "你好", None).await.unwrap();
+        c.settled().await;
+        // the reading was stored; the minutes are as the reading left them
+        let kept = f.store.minutes(M).unwrap();
+        assert_eq!((kept.items.len(), kept.upto), (61, 1011));
+        assert_eq!(minute_events(&f).len(), 1);
+        let w = warnings(&c).await;
+        assert!(w.iter().any(|x| x.contains("書記沒有整理成：書記連不上")), "{w:?}");
+    }
+
+    // ── the first use of a meeting ─────────────────────
+
+    #[tokio::test]
+    async fn queries_left_open_before_the_meeting_are_run_when_it_opens() {
+        let f = Fakes::sample(10, 3_000);
+        let q = |id: &str, seat: &str, question: &str| Query { id: id.into(), seat: seat.into(), question: question.into(), state: QueryState::Open, answer: String::new(), sources: vec![], at: String::new() };
+        f.store.put_query(M, &q("q1", "expert-2", "蒸散量怎麼量？")).unwrap();
+        f.store.put_query(M, &q("q2", AUTHOR, "作者自己的問題")).unwrap();
+        let c = conductor(&f);
+        assert!(lock(&f.search.calls).is_empty(), "nothing before the first use");
+        c.view(M).await.unwrap();
+        c.settled().await;
+        assert_eq!(*lock(&f.search.calls), ["蒸散量怎麼量？"], "the seat's request, not the author's");
+        assert_eq!(f.store.buffer(M, "expert-2").unwrap().last().map(|p| p.source), Some(BufferSource::Search));
+        let states: Vec<(String, QueryState)> = f.store.queries(M).unwrap().into_iter().map(|q| (q.id, q.state)).collect();
+        assert_eq!(states, [("q1".to_string(), QueryState::Done), ("q2".to_string(), QueryState::Open)]);
+        // the seat that got its answer has its 文案 written, for the first section: nobody looked yet
+        assert_eq!(asked(&f), [("expert-2".to_string(), "intro.tex".to_string())]);
+        assert_eq!(inputs_of(&f, "expert-2", "intro.tex")[0].library.last().map(|p| p.source), Some(BufferSource::Search));
+        // once: another use of the meeting runs nothing
+        c.view(M).await.unwrap();
+        c.say(M, "你好", None).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.search.calls).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_meeting_with_nothing_open_runs_no_search_when_it_opens() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.view(M).await.unwrap();
+        c.settled().await;
+        assert!(lock(&f.search.calls).is_empty() && lock(&f.ghost.briefs).is_empty());
     }
 
     #[tokio::test]
@@ -1532,9 +2669,8 @@ mod tests {
         let f = Fakes::sample(10, 3_000);
         let c = conductor(&f);
         let m = meet(&c);
-        let seat = m.meeting.seat("expert-1").cloned().unwrap();
         let grown = vec!["expert-2".to_string(), "expert-2".to_string(), "user".into(), "echo".into(), AUTHOR.into(), "nobody".into()];
-        c.inner.after_queries(&m, &seat, Ok(desk::Queried { grown, failed: Vec::new() })).await;
+        c.inner.after_queries(&m, Ok(desk::Queried { grown, failed: Vec::new() })).await;
         let mut calls = lock(&f.ghost.calls).clone();
         calls.sort();
         assert_eq!(calls, ["expert-2", "user"], "each once, only seats with a buffer");
@@ -1542,7 +2678,7 @@ mod tests {
         // no further search round: nothing here calls the search person
         assert!(lock(&f.search.calls).is_empty());
 
-        c.inner.after_queries(&m, &seat, Err(Error::Unavailable("現在不能上網查".into()))).await;
+        c.inner.after_queries(&m, Err(Error::Unavailable("現在不能上網查".into()))).await;
         assert!(c.view(M).await.unwrap().warnings.iter().any(|w| w.contains("現在不能上網查")));
     }
 
@@ -1551,7 +2687,6 @@ mod tests {
         let f = Fakes::sample(10, 3_000);
         let c = conductor(&f);
         let m = meet(&c);
-        let seat = m.meeting.seat("expert-1").cloned().unwrap();
         // the seat was shown as asking; its only request has failed by now
         let asking = SeatStatus { asking: true, ..status("expert-3", Link::Slow, Some("2026-12-05T10:00:00Z"), true) };
         c.inner.cx.emit.emit(M, Event::Status { status: asking });
@@ -1560,7 +2695,7 @@ mod tests {
         }
         let n = statuses(&f).len();
         let failed = vec![("expert-3".to_string(), "樹冠覆蓋率怎麼量？".to_string(), "現在不能上網查".to_string()), ("expert-3".to_string(), "第二個問題".to_string(), "現在不能上網查".to_string())];
-        c.inner.after_queries(&m, &seat, Ok(desk::Queried { grown: Vec::new(), failed })).await;
+        c.inner.after_queries(&m, Ok(desk::Queried { grown: Vec::new(), failed })).await;
 
         let w = c.view(M).await.unwrap().warnings;
         assert!(w.iter().any(|x| x.contains("樹冠覆蓋率怎麼量？") && x.contains("現在不能上網查")) && w.iter().any(|x| x.contains("第二個問題")), "{w:?}");
@@ -1569,35 +2704,6 @@ mod tests {
         let last = sent.last().unwrap();
         assert_eq!((last.seat.as_str(), last.asking, last.link, last.updated.as_deref()), ("expert-3", false, Link::Slow, Some("2026-12-05T10:00:00Z")), "only the asking mark changes");
         assert!(lock(&f.ghost.calls).is_empty(), "no update for a seat that learned nothing");
-    }
-
-    #[tokio::test]
-    async fn every_seat_that_is_full_is_folded_and_one_that_cannot_be_is_said() {
-        // buffers as full as a seat can hold today: every seat with a buffer is due
-        let f = Fakes::sample(10, SEAT_ROOM);
-        let c = conductor(&f);
-        let m = meet(&c);
-        let seat = m.meeting.seat("expert-1").cloned().unwrap();
-        let tokens = |id: &str| f.store.buffer(M, id).unwrap().iter().map(|p| p.tokens).sum::<usize>();
-        let before: Vec<usize> = ["expert-1", "expert-2", "expert-3", "user"].iter().map(|id| tokens(id)).collect();
-        c.inner.after_queries(&m, &seat, Ok(desk::Queried::default())).await;
-        for (id, was) in ["expert-1", "expert-2", "expert-3", "user"].iter().zip(before) {
-            let b = f.store.buffer(M, id).unwrap();
-            assert!(tokens(id) < was && tokens(id) <= SEAT_ROOM * 8 / 10, "{id}: {was} → {}", tokens(id));
-            assert_eq!(b[0].source, BufferSource::Paper, "{id}: the paper stays first");
-            assert!(b.iter().any(|p| p.source == BufferSource::Summary), "{id}");
-        }
-        assert!(warnings(&c).await.is_empty());
-
-        // a seat whose paper alone is over the room has nothing to fold: that is said, once
-        let paper_only = vec![BufferPart { text: "樹".repeat(SEAT_ROOM + 1), tokens: SEAT_ROOM + 1, ..f.store.buffer(M, "expert-2").unwrap().remove(0) }];
-        f.store.replace_buffer(M, "expert-2", &paper_only).unwrap();
-        c.inner.after_queries(&m, &seat, Ok(desk::Queried::default())).await;
-        c.inner.after_queries(&m, &seat, Ok(desk::Queried::default())).await;
-        let w = warnings(&c).await;
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].contains(&m.meeting.name_of("expert-2")) && w[0].contains("超過"), "{w:?}");
-        assert_eq!(f.store.buffer(M, "expert-2").unwrap(), paper_only);
     }
 
     #[tokio::test]
@@ -1610,94 +2716,6 @@ mod tests {
         meet(&c);
         let state = |id: &str| f.store.queries(M).unwrap().into_iter().find(|x| x.id == id).unwrap().state;
         assert_eq!((state("q-seat"), state("q-author")), (QueryState::Open, QueryState::Failed));
-    }
-
-    fn due_two(_parts: &[BufferPart], _tokens: usize, _limit: usize) -> Option<usize> {
-        Some(2)
-    }
-
-    fn due_never(_parts: &[BufferPart], _tokens: usize, _limit: usize) -> Option<usize> {
-        None
-    }
-
-    /// A stand-in for `buffer::folded`: the `take` oldest parts that are not the paper become one
-    /// summary at the place of the last of them.
-    fn fold_two(parts: &[BufferPart], take: usize, summary: &str) -> Vec<BufferPart> {
-        let foldable: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| p.source != BufferSource::Paper).map(|(i, _)| i).take(take).collect();
-        let last = *foldable.last().unwrap();
-        parts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| match i {
-                i if i == last => Some(BufferPart { source: BufferSource::Summary, text: summary.to_string(), ..p.clone() }),
-                i if foldable.contains(&i) => None,
-                _ => Some(p.clone()),
-            })
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn a_full_idle_seat_is_folded_and_what_arrived_meanwhile_stays() {
-        let f = Fakes::sample(10, 8_000);
-        let ghost = Arc::new(Recording::default());
-        let c = with_ghost(&f, ghost.clone());
-        let m = meet(&c);
-        let seat = m.meeting.seat("expert-1").cloned().unwrap();
-        let old = f.store.buffer(M, "expert-1").unwrap();
-        // a part arrives while the summary is being written
-        let store = f.store.clone();
-        *lock(&ghost.during_fold) = Some(Box::new(move || {
-            store.append_part(M, "expert-1", sample::part(BufferSource::Search, "查到的新資料")).unwrap();
-        }));
-        c.inner.fold(&m, &seat, due_two, fold_two).await;
-        let given = lock(&ghost.folded).clone();
-        assert_eq!(given.len(), 1);
-        assert_eq!(given[0], old[1..3].to_vec(), "the two oldest parts that are not the paper");
-        let now = f.store.buffer(M, "expert-1").unwrap();
-        assert_eq!(now[0], old[0], "the paper stays first");
-        assert_eq!((now[1].source, now[1].text.as_str(), now[1].seq), (BufferSource::Summary, "這幾段的整理", old[2].seq));
-        assert_eq!(now[2..old.len() - 1], old[3..]);
-        assert_eq!(now.last().unwrap().text, "查到的新資料");
-        assert!(warnings(&c).await.is_empty());
-
-        // nothing to fold: nothing is asked of the model
-        c.inner.fold(&m, &seat, due_never, fold_two).await;
-        assert_eq!(lock(&ghost.folded).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_seat_that_is_speaking_is_not_folded() {
-        let f = Fakes::sample(10, 8_000);
-        let ghost = Arc::new(Recording::default());
-        let c = with_ghost(&f, ghost.clone());
-        let m = meet(&c);
-        let seat = m.meeting.seat("expert-1").cloned().unwrap();
-        m.gate.lock().await.speech = Some(Speech { seat: "expert-1".into(), live: Arc::new(AtomicBool::new(true)), abort: None });
-        c.inner.fold(&m, &seat, due_two, fold_two).await;
-        assert!(lock(&ghost.folded).is_empty());
-        assert_eq!(f.store.buffer(M, "expert-1").unwrap(), sample::buffer("expert-1", 8_000));
-        // another seat is idle and is folded
-        let other = m.meeting.seat("expert-2").cloned().unwrap();
-        c.inner.fold(&m, &other, due_two, fold_two).await;
-        assert_eq!(lock(&ghost.folded).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn nothing_is_folded_when_the_old_parts_changed_meanwhile() {
-        let f = Fakes::sample(10, 8_000);
-        let ghost = Arc::new(Recording::default());
-        let c = with_ghost(&f, ghost.clone());
-        let m = meet(&c);
-        let seat = m.meeting.seat("expert-1").cloned().unwrap();
-        let store = f.store.clone();
-        // somebody rewrites a part that was to be folded, and the buffer is longer than before
-        let mut rewritten = sample::buffer("expert-1", 8_000);
-        rewritten[1].text = "改過的一段".into();
-        rewritten.push(sample::part(BufferSource::Search, "後來的一段"));
-        let again = rewritten.clone();
-        *lock(&ghost.during_fold) = Some(Box::new(move || store.replace_buffer(M, "expert-1", &again).unwrap()));
-        c.inner.fold(&m, &seat, due_two, fold_two).await;
-        assert_eq!(f.store.buffer(M, "expert-1").unwrap(), rewritten, "what somebody else wrote is left alone");
     }
 
     // ── step 5: the other kinds and the remaining calls ─
@@ -1830,8 +2848,6 @@ mod tests {
             let direct = desk::decide(&f.ctx(), M, "no-such-proposal", d).await;
             assert_eq!(shown(&c.proposal(M, "no-such-proposal", d).await), shown(&direct));
         }
-        let direct = desk::focus(&f.ctx(), M, "no-such-file.tex", 0).await;
-        assert_eq!(shown(&c.focus(M, "no-such-file.tex", 0).await), shown(&direct));
         for a in [ParkedAction::Save, ParkedAction::Drop] {
             let direct = desk::parked(&f.ctx(), M, "沒有這個名詞", a).await;
             assert_eq!(shown(&c.parked(M, "沒有這個名詞", a).await), shown(&direct));
