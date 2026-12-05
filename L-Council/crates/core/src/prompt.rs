@@ -10,76 +10,8 @@
 //! author stays on one part, the 文案 and the blocks in view stay as they are and only the record
 //! at the end is new (a few thousand tokens at most, when the scribe has just tidied it).
 //! Moving to another part is one short read ([`crate::SCENE_TOKENS`] at most), by design.
-//!
-//! The functions over [`StreamItem`] are the old way (a seat held everything in one stream) and
-//! go away once the packages have moved to [`Scene`].
 
-use crate::types::{BlockKind, Brief, BufferPart, BufferSource, Meeting, MinuteItem, Minutes, PaperDoc, RoleKind, Seat, Utterance, UtteranceKind, View, BRIEF_TOKENS, OVERALL_TOKENS, VISIBLE_TOKENS};
-
-/// One thing in a seat's stream.
-#[derive(Debug, Clone, PartialEq)]
-pub enum StreamItem {
-    Part(BufferPart),
-    Said(Utterance),
-}
-
-impl StreamItem {
-    pub fn seq(&self) -> u64 {
-        match self {
-            StreamItem::Part(p) => p.seq,
-            StreamItem::Said(u) => u.seq,
-        }
-    }
-}
-
-/// The stream of a seat: its buffer parts and the meeting's utterances, by `seq`.
-pub fn items(parts: &[BufferPart], log: &[Utterance]) -> Vec<StreamItem> {
-    let mut out: Vec<StreamItem> = parts.iter().cloned().map(StreamItem::Part).chain(log.iter().cloned().map(StreamItem::Said)).collect();
-    out.sort_by_key(|i| i.seq());
-    out
-}
-
-fn source_label(s: BufferSource) -> &'static str {
-    match s {
-        BufferSource::Paper => "論文",
-        BufferSource::Prep => "會前閱讀",
-        BufferSource::Ghost => "補充",
-        BufferSource::Search => "查到的",
-        BufferSource::Summary => "先前的整理",
-    }
-}
-
-/// One item as text. Always ends with a blank line.
-pub fn render_item(item: &StreamItem, meeting: &Meeting) -> String {
-    match item {
-        StreamItem::Part(p) => format!("〔資料・{}〕\n{}\n\n", source_label(p.source), p.text.trim()),
-        StreamItem::Said(u) => {
-            let who = meeting.name_of(&u.seat);
-            match u.kind {
-                UtteranceKind::Say => match &u.to {
-                    Some(to) => format!("【{who} 對 {}】{}\n\n", meeting.name_of(to), u.text.trim()),
-                    None => format!("【{who}】{}\n\n", u.text.trim()),
-                },
-                UtteranceKind::Focus => match &u.about {
-                    Some(a) => format!("〔現在討論：{} 第 {} 段〕\n{}\n\n", a.file, a.index + 1, u.text.trim()),
-                    None => format!("〔現在討論〕\n{}\n\n", u.text.trim()),
-                },
-                UtteranceKind::Ask => format!("【{who} 問搜尋人員】{}\n\n", u.text.trim()),
-                UtteranceKind::Answer => format!("【{who} 查到】{}\n\n", u.text.trim()),
-            }
-        }
-    }
-}
-
-/// The whole stream as text: the items one after another, nothing between or around them.
-pub fn stream(items: &[StreamItem], meeting: &Meeting) -> String {
-    items.iter().map(|i| render_item(i, meeting)).collect()
-}
-
-/// Estimated tokens of a stream ([`crate::text::estimate_tokens`] of its text).
-pub fn stream_tokens(items: &[StreamItem], meeting: &Meeting) -> usize {
-    crate::text::estimate_tokens(&stream(items, meeting))
-}
+use crate::types::{BlockKind, Brief, Meeting, MinuteItem, Minutes, PaperDoc, RoleKind, Seat, Utterance, UtteranceKind, View, BRIEF_TOKENS, OVERALL_TOKENS, VISIBLE_TOKENS};
 
 // ── the scene ──────────────────────────────────────────
 
@@ -337,10 +269,6 @@ impl Context {
     }
 }
 
-pub fn context(seat: &Seat, meeting: &Meeting, items: &[StreamItem], ask: String) -> Context {
-    Context { system: system(seat, meeting), stream: stream(items, meeting), ask }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,32 +402,15 @@ mod tests {
     }
 
     #[test]
-    fn the_stream_only_grows_at_its_end() {
-        let m = sample::meeting();
-        let log = sample::log(&m, 12);
-        let parts = sample::buffer("expert-1", 2_000);
-        // turn n: the first 8 utterances; turn n+1: four more and a part that arrived meanwhile
-        let before = stream(&items(&parts, &log[..8]), &m);
-        let mut more = parts.clone();
-        let mut late = sample::part(BufferSource::Ghost, "後來補上的一段。");
-        late.seq = log[9].seq + 1_000_000;
-        more.push(late);
-        let after = stream(&items(&more, &log), &m);
-        assert!(after.starts_with(&before) && after.len() > before.len());
-        // and the system text does not move
-        let seat = m.seat("expert-1").unwrap();
-        assert_eq!(system(seat, &m), system(seat, &m));
-    }
-
-    #[test]
-    fn a_request_is_system_then_stream_then_ask() {
+    fn a_request_is_system_then_scene_then_ask() {
         let m = sample::meeting();
         let log = sample::log(&m, 4);
         let seat = m.seat("expert-1").unwrap();
-        let c = context(seat, &m, &items(&[], &log), speak_ask(Some("樹冠密度比樹種重要")));
+        let scene = Scene { recent: log, ..Scene::default() };
+        let c = scene_context(seat, &m, &scene, speak_ask(Some("樹冠密度比樹種重要")));
         assert!(c.system.contains(&seat.role.name) && c.system.contains("不能自己上網查"));
         assert!(c.user().starts_with(&c.stream) && c.user().ends_with(&c.ask));
         assert!(c.ask.contains("樹冠密度比樹種重要") && hand_ask().contains("略過"));
-        assert!(c.stream.contains("【作者】") && c.stream.contains("〔現在討論："));
+        assert!(c.stream.contains("【作者】") && c.stream.contains("〔作者看到：緒論 第 1–4 段〕"));
     }
 }

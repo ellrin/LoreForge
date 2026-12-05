@@ -14,7 +14,6 @@
 //   api.interrupt(id)                     POST …/interrupt
 //   api.paper(id)                         GET  …/paper             the whole paper, a list of blocks per section
 //   api.look(id, view)                    POST …/view              what the author sees: { file, first, last, current }
-//   api.focus(id, file, index)            POST …/focus
 //   api.search(id, question)              POST …/search
 //   api.decideProposal(id, pid, action)   POST …/proposals/{pid}   agree | reject | undo
 //   api.parked(id, term, action)          POST …/parked/{term}     draft | save | drop
@@ -79,7 +78,6 @@
       pick: (id, seat) => post(`${meeting(id)}/hands/${e(seat)}`),
       interrupt: (id) => post(`${meeting(id)}/interrupt`),
       paper: (id) => get(`${meeting(id)}/paper`),
-      focus: (id, file, index) => post(`${meeting(id)}/focus`, { file, index }),
       /** The author scrolled the projected paper: `{file, first, last, current}` (places in the section). */
       look: (id, v) => post(`${meeting(id)}/view`, { file: v.file, first: v.first, last: v.last, current: v.current }),
       search: (id, question) => post(`${meeting(id)}/search`, { question }),

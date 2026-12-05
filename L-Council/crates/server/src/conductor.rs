@@ -601,11 +601,6 @@ impl Inner {
         Ok(())
     }
 
-    /// Going away: the old 「選一段」 is a look at that one block.
-    async fn focus(self: &Arc<Self>, id: &str, file: &str, index: usize) -> Result<()> {
-        self.look(id, View { file: file.to_string(), first: index, last: index, current: index }).await
-    }
-
     /// The author scrolled the projected paper to `v`: kept, shown to everyone, and nothing is
     /// written to the log (the line that says where he was comes when he next speaks). Then the
     /// stock: every seat's 背後靈 writes the 文案 of this section and of the next one, in the
@@ -837,7 +832,7 @@ impl Inner {
         for note in notes {
             m.warn(note);
         }
-        Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), items: Vec::new(), scene, line })
+        Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), scene, line })
     }
 
     // ── hands ──────────────────────────────────────────
@@ -1373,9 +1368,6 @@ impl Room for Conductor {
     async fn interrupt(&self, id: &str) -> Result<()> {
         self.inner.interrupt(id).await
     }
-    async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()> {
-        self.inner.focus(id, file, index).await
-    }
     async fn look(&self, id: &str, v: View) -> Result<()> {
         self.inner.look(id, v).await
     }
@@ -1394,7 +1386,7 @@ impl Room for Conductor {
 mod tests {
     use super::*;
     use lc_core::fake::{DeskPaper, Fakes, MemStore};
-    use lc_core::{BriefOut, BufferPart, BufferSource, Ghost, GhostIn, GhostOut, MinuteItem, Minutes, OnPiece, Paper, Rewrite, Speaker, Store, sample};
+    use lc_core::{BriefOut, BufferSource, Ghost, MinuteItem, Minutes, OnPiece, Paper, Rewrite, Speaker, Store, sample};
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicUsize;
 
@@ -1557,12 +1549,6 @@ mod tests {
 
     #[async_trait]
     impl Ghost for Recording {
-        async fn update(&self, input: GhostIn) -> GhostOut {
-            GhostOut { status: input.before, append: vec![], queries: vec![], why: None }
-        }
-        async fn fold(&self, _meeting: &Meeting, _seat: &Seat, _parts: &[BufferPart]) -> Result<String> {
-            Ok(String::new())
-        }
         async fn brief(&self, input: BriefIn) -> BriefOut {
             let told = lock(&self.out).get_mut(&input.seat.id).and_then(VecDeque::pop_front);
             let out = told.unwrap_or_else(|| BriefOut {
@@ -1754,7 +1740,6 @@ mod tests {
         assert!(matches!(c.say("nope", "hi", None).await, Err(Error::NotFound(_))));
         assert!(matches!(c.pick("nope", "expert-1").await, Err(Error::NotFound(_))));
         assert!(matches!(c.interrupt("nope").await, Err(Error::NotFound(_))));
-        assert!(matches!(c.focus("nope", "intro.tex", 0).await, Err(Error::NotFound(_))));
         assert!(matches!(c.look("nope", method_view()).await, Err(Error::NotFound(_))));
         assert!(matches!(c.search("nope", "q").await, Err(Error::NotFound(_))));
         assert!(matches!(c.proposal("nope", "p", Decision::Agree).await, Err(Error::NotFound(_))));
@@ -2239,19 +2224,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_old_focus_is_a_look_at_one_block() {
-        let f = Fakes::sample(10, 3_000);
-        let c = conductor(&f);
-        c.focus(M, "method.tex", 2).await.unwrap();
-        let one = View { file: "method.tex".into(), first: 2, last: 2, current: 2 };
-        assert_eq!(f.store.view(M).unwrap(), Some(one.clone()));
-        assert_eq!(f.store.log(M).unwrap().len(), 10);
-        assert_eq!(f.emit.events(M)[0], screen_event(&one, None));
-        assert!(matches!(c.focus(M, "nope.tex", 0).await, Err(Error::Invalid(_))));
-        c.settled().await;
-    }
-
-    #[tokio::test]
     async fn looking_prepares_the_notes_of_that_section_and_the_next_for_every_ghost_seat() {
         let f = Fakes::sample(10, 3_000);
         let c = conductor(&f);
@@ -2440,7 +2412,7 @@ mod tests {
         let sits = lock(&seen.sits).clone();
         assert_eq!(sits.len(), 1);
         let (s, scene) = (&sits[0], &sits[0].scene);
-        assert!(s.items.is_empty() && s.line.is_none(), "nothing of the old stream");
+        assert!(s.line.is_none(), "a hand carries no line");
         // its own 文案 for the section in view and about the whole paper
         assert!(scene.brief.as_ref().is_some_and(|b| b.key == "method.tex" && b.text.contains("方法")), "{:?}", scene.brief);
         assert!(scene.overall.as_ref().is_some_and(|b| b.key == Brief::OVERALL));

@@ -58,7 +58,7 @@ impl Ask {
     pub fn new(system: impl Into<String>, user: impl Into<String>) -> Ask {
         Ask { system: system.into(), user: user.into(), schema: None, temperature: 0.2, cloud: None, pictures: Vec::new() }
     }
-    /// A seat's request: `system`, then the stream and the ask as the one user message, so that
+    /// A seat's request: `system`, then the scene and the ask as the one user message, so that
     /// the request of one turn is the beginning of the next ([`lc_core::prompt`]).
     pub fn of(c: &lc_core::prompt::Context) -> Ask {
         Ask::new(c.system.clone(), c.user()).temperature(0.5)
@@ -558,11 +558,11 @@ mod tests {
     }
 
     #[test]
-    fn a_seat_request_is_the_stream_then_the_ask() {
+    fn a_seat_request_is_the_scene_then_the_ask() {
         let m = lc_core::sample::meeting();
         let seat = m.seat("expert-1").unwrap();
-        let items = lc_core::prompt::items(&[], &lc_core::sample::log(&m, 3));
-        let c = lc_core::prompt::context(seat, &m, &items, lc_core::prompt::hand_ask());
+        let scene = lc_core::prompt::Scene { recent: lc_core::sample::log(&m, 3), ..Default::default() };
+        let c = lc_core::prompt::scene_context(seat, &m, &scene, lc_core::prompt::hand_ask());
         let a = Ask::of(&c);
         assert_eq!(a.system, c.system);
         assert!(a.user.starts_with(&c.stream) && a.user.ends_with(&c.ask) && a.schema.is_none());

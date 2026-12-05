@@ -61,7 +61,7 @@ test("every route of the plan has its call", async () => {
   const a = api(fetchFn, "");
   const given = {
     topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [x.topic, x.purpose, x.experts],
-    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], focus: [x.id, x.focus.file, x.focus.index], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
+    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job],
   };
@@ -110,11 +110,6 @@ test("the calls send what the routes take", async () => {
   await a.say(x.id, x.text, x.seat);
   assert.deepEqual(last().body, { text: x.text, to: x.seat });
 
-  await a.focus(x.id, x.focus.file, x.focus.index);
-  assert.equal(last().url, `${m}/focus`);
-  assert.deepEqual(last().body, { file: x.focus.file, index: x.focus.index });
-  await a.focus(x.id, x.focus.file, 0);
-  assert.equal(last().body.index, 0, "index 0 is a value");
   await a.search(x.id, x.question);
   assert.equal(last().url, `${m}/search`);
   assert.deepEqual(last().body, { question: x.question });

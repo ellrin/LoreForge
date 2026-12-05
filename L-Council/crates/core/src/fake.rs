@@ -2,7 +2,6 @@
 //! keeps what it was asked in memory so a test can look; none touches a file, a model or the
 //! network. [`Fakes`] holds one of each and makes a [`Ctx`] from them.
 
-use crate::prompt::StreamItem;
 use crate::traits::*;
 use crate::types::*;
 use crate::{Error, Result};
@@ -126,11 +125,6 @@ impl Store for MemStore {
     fn buffer(&self, id: &str, seat: &str) -> Result<Vec<BufferPart>> {
         self.with(id, |m| m.buffers.get(seat).cloned().unwrap_or_default())
     }
-    fn replace_buffer(&self, id: &str, seat: &str, parts: &[BufferPart]) -> Result<()> {
-        self.with(id, |m| {
-            m.buffers.insert(seat.to_string(), parts.to_vec());
-        })
-    }
     fn put_brief(&self, id: &str, seat: &str, mut b: Brief) -> Result<Brief> {
         self.with(id, |m| {
             let all = m.briefs.entry(seat.to_string()).or_default();
@@ -216,8 +210,6 @@ pub struct TalkingSpeaker {
     failing: Mutex<Vec<String>>,
     /// `("hand" | "speak", seat, the line given)`.
     pub calls: Mutex<Vec<(String, String, Option<String>)>>,
-    /// The request text of every call ([`crate::prompt::Context::user`] of the situation).
-    pub streams: Mutex<Vec<String>>,
 }
 
 impl TalkingSpeaker {
@@ -230,7 +222,6 @@ impl TalkingSpeaker {
     }
     fn seen(&self, kind: &str, s: &Situation) -> Result<()> {
         lock(&self.calls).push((kind.into(), s.seat.id.clone(), s.line.clone()));
-        lock(&self.streams).push(crate::prompt::stream(&s.items, &s.meeting));
         if lock(&self.failing).contains(&s.seat.id) {
             return Err(Error::Unavailable(format!("{} 現在不能發言", s.seat.role.name)));
         }
@@ -250,7 +241,7 @@ impl Speaker for TalkingSpeaker {
     }
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
         self.seen("speak", s)?;
-        let text = crate::sample::text(&format!("{}{}", s.seat.id, s.items.len() + s.scene.recent.len()), 4);
+        let text = crate::sample::text(&format!("{}{}", s.seat.id, s.scene.recent.len()), 4);
         for piece in crate::text::sentences(&text) {
             on(piece);
         }
@@ -260,23 +251,23 @@ impl Speaker for TalkingSpeaker {
 
 // ── Ghost ──────────────────────────────────────────────
 
-/// [`Ghost`]: appends one line about the exchange and asks the questions queued for the seat.
+/// [`Ghost`]: writes a 文案 that says what it was given and asks the questions queued for the seat.
 #[derive(Default)]
 pub struct QuietGhost {
     questions: Mutex<BTreeMap<String, VecDeque<String>>>,
     link: Mutex<BTreeMap<String, Link>>,
-    /// The seats updated, in order.
+    /// The seats asked for a 文案, in order.
     pub calls: Mutex<Vec<String>>,
     /// What every [`Ghost::brief`] call was given, in order.
     pub briefs: Mutex<Vec<BriefIn>>,
 }
 
 impl QuietGhost {
-    /// The seat's next update asks this.
+    /// The seat's next 文案 asks this.
     pub fn ask(&self, seat: &str, question: &str) {
         lock(&self.questions).entry(seat.into()).or_default().push_back(question.into());
     }
-    /// The seat's updates end like this from now on (`Slow`, `Off`: nothing is appended).
+    /// The seat's 文案 calls end like this from now on (`Slow`, `Off`: nothing is written).
     pub fn link(&self, seat: &str, link: Link) {
         lock(&self.link).insert(seat.into(), link);
     }
@@ -284,23 +275,6 @@ impl QuietGhost {
 
 #[async_trait]
 impl Ghost for QuietGhost {
-    async fn update(&self, input: GhostIn) -> GhostOut {
-        lock(&self.calls).push(input.seat.id.clone());
-        let link = lock(&self.link).get(&input.seat.id).copied().unwrap_or(Link::Ok);
-        if link != Link::Ok {
-            return GhostOut { status: SeatStatus { link, ..input.before }, append: vec![], queries: vec![], why: None };
-        }
-        let queries: Vec<String> = lock(&self.questions).get_mut(&input.seat.id).and_then(|q| q.pop_front()).into_iter().collect();
-        GhostOut {
-            status: SeatStatus { seat: input.seat.id.clone(), link, updated: Some(crate::text::now()), asking: !queries.is_empty() },
-            append: vec![format!("{} 補充：這次談了 {} 則。", input.seat.role.name, input.exchange.len())],
-            queries,
-            why: None,
-        }
-    }
-    async fn fold(&self, _meeting: &Meeting, _seat: &Seat, parts: &[BufferPart]) -> Result<String> {
-        Ok(format!("先前 {} 段資料的整理。", parts.len()))
-    }
     async fn brief(&self, input: BriefIn) -> BriefOut {
         lock(&self.calls).push(input.seat.id.clone());
         lock(&self.briefs).push(input.clone());
@@ -660,9 +634,6 @@ impl Room for RecordedRoom {
     async fn interrupt(&self, id: &str) -> Result<()> {
         self.seen(id, format!("interrupt {id}"))
     }
-    async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()> {
-        self.seen(id, format!("focus {id} {file} {index}"))
-    }
     async fn look(&self, id: &str, v: View) -> Result<()> {
         self.seen(id, format!("look {id} {} {} {} {}", v.file, v.first, v.last, v.current))
     }
@@ -755,12 +726,6 @@ impl Fakes {
     }
 }
 
-/// The stream a seat of the sample meeting reads right now (its buffer and the log).
-pub fn sample_items(store: &dyn Store, seat: &str) -> Vec<StreamItem> {
-    let id = crate::sample::meeting().id;
-    crate::prompt::items(&store.buffer(&id, seat).unwrap_or_default(), &store.log(&id).unwrap_or_default())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,7 +738,7 @@ mod tests {
         let seat = m.seat("expert-1").unwrap().clone();
         // a hand, then a speech in pieces
         f.speaker.line("expert-1", "樹冠密度比樹種重要");
-        let s = Situation { meeting: m.clone(), seat: seat.clone(), items: sample_items(&*cx.store, "expert-1"), scene: Default::default(), line: None };
+        let s = Situation { meeting: m.clone(), seat: seat.clone(), scene: Default::default(), line: None };
         assert_eq!(cx.speaker.hand(&s).await.unwrap().as_deref(), Some("樹冠密度比樹種重要"));
         let pieces = Mutex::new(Vec::new());
         let whole = cx.speaker.speak(&s, &|p| pieces.lock().unwrap().push(p.to_string())).await.unwrap();

@@ -86,23 +86,6 @@ pub async fn interrupt(State(s): State<Shared>, Path(id): Path<String>) -> Accep
     accepted()
 }
 
-#[derive(Deserialize)]
-pub struct Focus {
-    file: String,
-    index: usize,
-}
-
-/// `POST /api/meetings/{id}/focus` `{"file": "intro.tex", "index": 0}` → 202 `{}`.
-pub async fn focus(State(s): State<Shared>, Path(id): Path<String>, Body(b): Body<Focus>) -> Accepted {
-    meeting_id(&id)?;
-    let file = b.file.trim();
-    if file.is_empty() {
-        return Err(ApiError::bad("要指出是哪一段"));
-    }
-    s.room.focus(&id, file, b.index).await?;
-    accepted()
-}
-
 #[derive(Serialize)]
 pub struct Outline {
     title: String,
@@ -383,7 +366,6 @@ mod tests {
         let asks: Vec<(&str, String, Option<Value>)> = vec![
             ("POST", "/api/meetings/m0sample/hands/expert-2".into(), None),
             ("POST", "/api/meetings/m0sample/interrupt".into(), None),
-            ("POST", "/api/meetings/m0sample/focus".into(), Some(json!({ "file": "intro.tex", "index": 3 }))),
             ("POST", "/api/meetings/m0sample/search".into(), Some(json!({ "question": " 樹冠覆蓋率怎麼量？ " }))),
             ("POST", "/api/meetings/m0sample/proposals/p0sample".into(), Some(json!({ "action": "agree" }))),
             ("POST", "/api/meetings/m0sample/proposals/p0sample".into(), Some(json!({ "action": "reject" }))),
@@ -401,7 +383,6 @@ mod tests {
             [
                 "pick m0sample expert-2",
                 "interrupt m0sample",
-                "focus m0sample intro.tex 3",
                 "search m0sample 樹冠覆蓋率怎麼量？",
                 "proposal m0sample p0sample Agree",
                 "proposal m0sample p0sample Reject",
@@ -418,7 +399,6 @@ mod tests {
         let kit = Kit::new();
         let app = kit.app();
         let say = Some(json!({ "text": "hi" }));
-        let focus = Some(json!({ "file": "intro.tex", "index": 0 }));
         let search = Some(json!({ "question": "why?" }));
         let agree = Some(json!({ "action": "agree" }));
         let draft = Some(json!({ "action": "draft" }));
@@ -429,7 +409,6 @@ mod tests {
             ("POST", "/say", say.clone()),
             ("POST", "/hands/expert-1", None),
             ("POST", "/interrupt", None),
-            ("POST", "/focus", focus.clone()),
             ("POST", "/search", search.clone()),
             ("POST", "/proposals/p0sample", agree.clone()),
             ("POST", "/parked/term", draft.clone()),
@@ -460,10 +439,6 @@ mod tests {
             // empty or missing input
             ("/api/meetings/m0sample/search", json!({ "question": "  " })),
             ("/api/meetings/m0sample/search", json!({})),
-            ("/api/meetings/m0sample/focus", json!({ "file": "", "index": 0 })),
-            ("/api/meetings/m0sample/focus", json!({ "file": "intro.tex" })),
-            ("/api/meetings/m0sample/focus", json!({ "file": "intro.tex", "index": -1 })),
-            ("/api/meetings/m0sample/focus", json!({ "file": "intro.tex", "index": "0" })),
             // a term that is only a space
             ("/api/meetings/m0sample/parked/%20", json!({ "action": "drop" })),
         ] {
@@ -493,9 +468,6 @@ mod tests {
             Err((self.0)())
         }
         async fn interrupt(&self, _: &str) -> lc_core::Result<()> {
-            Err((self.0)())
-        }
-        async fn focus(&self, _: &str, _: &str, _: usize) -> lc_core::Result<()> {
             Err((self.0)())
         }
         async fn search(&self, _: &str, _: &str) -> lc_core::Result<()> {
@@ -530,7 +502,6 @@ mod tests {
                 ("POST", "/api/meetings/m0sample/say", Some(json!({ "text": "hi" }))),
                 ("POST", "/api/meetings/m0sample/hands/expert-1", None),
                 ("POST", "/api/meetings/m0sample/interrupt", None),
-                ("POST", "/api/meetings/m0sample/focus", Some(json!({ "file": "intro.tex", "index": 0 }))),
                 ("POST", "/api/meetings/m0sample/search", Some(json!({ "question": "why?" }))),
                 ("POST", "/api/meetings/m0sample/proposals/p0sample", Some(json!({ "action": "agree" }))),
                 ("POST", "/api/meetings/m0sample/parked/term", Some(json!({ "action": "save" }))),

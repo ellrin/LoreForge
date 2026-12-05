@@ -347,23 +347,6 @@ impl Store for FileStore {
         read_lines(&mut st, id, &dir, &file)
     }
 
-    fn replace_buffer(&self, id: &str, seat: &str, parts: &[BufferPart]) -> Result<()> {
-        let mut st = self.lock();
-        let file = Self::buffer_file(seat)?;
-        let dir = self.known(id)?;
-        // The counter is read from disk before the old buffer is gone, and never goes down.
-        let top = next_seq(&st, id, &dir)? - 1;
-        let mut text = String::new();
-        for p in parts {
-            text.push_str(&json_line(p)?);
-            text.push('\n');
-        }
-        lore_jobs::write_atomic(&dir.join(&file), text.as_bytes())?;
-        st.skipped(id, &file, Vec::new());
-        st.seq.insert(id.to_string(), parts.iter().map(|p| p.seq).fold(top, u64::max));
-        Ok(())
-    }
-
     fn put_brief(&self, id: &str, seat: &str, mut b: Brief) -> Result<Brief> {
         let mut st = self.lock();
         let file = Self::briefs_file(seat)?;
@@ -571,7 +554,6 @@ mod tests {
             assert_eq!(kind(&s.put_minutes(bad, &Minutes::default()).unwrap_err()), "Invalid", "minutes {bad:?}");
             assert_eq!(kind(&s.append_part("m1", bad, part("x")).unwrap_err()), "Invalid", "part seat {bad:?}");
             assert_eq!(kind(&s.buffer("m1", bad).unwrap_err()), "Invalid", "buffer seat {bad:?}");
-            assert_eq!(kind(&s.replace_buffer("m1", bad, &[]).unwrap_err()), "Invalid", "replace seat {bad:?}");
         }
         // nothing was written outside the meeting's own folder
         assert_eq!(files(t.path()), ["LoreCouncil"]);
@@ -650,30 +632,6 @@ mod tests {
     }
 
     // ── step 3 ─────────────────────────────────────────
-
-    #[test]
-    fn replacing_a_buffer_keeps_the_seq_of_its_parts() {
-        let (t, s) = fresh();
-        s.create(&meeting_at("m1", "2026-12-05T09:00:00Z")).unwrap();
-        let parts: Vec<BufferPart> = (0..4).map(|i| s.append_part("m1", "expert-1", part(&format!("段{i}"))).unwrap()).collect();
-        assert_eq!(parts.iter().map(|p| p.seq).collect::<Vec<_>>(), [1, 2, 3, 4]);
-        // 整理: the two oldest become one summary that keeps the seq of the newest of them
-        let summary = BufferPart { id: "sum1".into(), seq: 2, at: "2026-12-05T09:30:00Z".into(), source: BufferSource::Summary, text: "前兩段的整理".into(), tokens: 6 };
-        let kept = vec![summary, parts[2].clone(), parts[3].clone()];
-        s.replace_buffer("m1", "expert-1", &kept).unwrap();
-        assert_eq!(s.buffer("m1", "expert-1").unwrap(), kept);
-        // the next number is still above everything given out, in this store and in a new one
-        assert_eq!(s.append_utterance("m1", utterance("author", "x")).unwrap().seq, 5);
-        assert_eq!(FileStore::open(t.path().join("LoreCouncil")).append_part("m1", "expert-1", part("y")).unwrap().seq, 6);
-        // a replacement that holds nothing is an empty buffer; the file stays (no leftovers beside it)
-        s.replace_buffer("m1", "expert-2", &[]).unwrap();
-        assert!(s.buffer("m1", "expert-2").unwrap().is_empty());
-        assert_eq!(files(&t.path().join("LoreCouncil/meetings/m1/seats/expert-1")), ["buffer.jsonl"]);
-        // the buffer of a seat that has none yet can be written whole as well
-        s.replace_buffer("m1", "expert-3", &kept[..1]).unwrap();
-        assert_eq!(s.buffer("m1", "expert-3").unwrap(), kept[..1]);
-        assert_eq!(kind(&s.replace_buffer("m9", "expert-1", &[]).unwrap_err()), "NotFound");
-    }
 
     #[test]
     fn queries_keep_the_latest_state_per_id() {
@@ -895,16 +853,9 @@ mod tests {
         show(&mut out, "log unknown", s.log("m7"));
         show(&mut out, "buffer unknown", s.buffer("m7", "expert-1"));
 
-        // 整理, then the counter goes on
-        let old = s.buffer("m1", "expert-1").unwrap_or_default();
-        let folded = BufferPart { id: "sum".into(), seq: old[1].seq, at: at(8), source: BufferSource::Summary, text: "前兩段".into(), tokens: 3 };
-        show(&mut out, "replace", s.replace_buffer("m1", "expert-1", &[folded, old[2].clone()]));
-        show(&mut out, "buffer after replace", s.buffer("m1", "expert-1"));
+        // the counter goes on
         show(&mut out, "u3", s.append_utterance("m1", u("author", "第三句。", 9)));
-        show(&mut out, "replace with nothing", s.replace_buffer("m1", "expert-2", &[]));
-        show(&mut out, "buffer emptied", s.buffer("m1", "expert-2"));
         show(&mut out, "p4", s.append_part("m1", "expert-2", b("資料四", 10)));
-        show(&mut out, "replace unknown", s.replace_buffer("m7", "expert-1", &[]));
 
         // queries
         show(&mut out, "queries empty", s.queries("m1"));
@@ -945,7 +896,7 @@ mod tests {
     fn the_file_store_behaves_like_the_fake() {
         let (_t, file) = fresh();
         let (fake, real) = (run(&MemStore::new()), run(&file));
-        assert!(fake.len() > 60, "the sequence is long enough to mean something: {}", fake.len());
+        assert!(fake.len() > 50, "the sequence is long enough to mean something: {}", fake.len());
         for (i, (a, b)) in fake.iter().zip(&real).enumerate() {
             assert_eq!(a, b, "step {i} differs");
         }

@@ -417,8 +417,7 @@ mod tests {
     const METHOD_NOTES: &str = "方法這一節的資料：量測高度要統一。";
 
     /// Where the author looks in the sample paper: three blocks of the method section, the middle
-    /// one current. (Not the first section: the sample log moves its focus lines through it, and
-    /// a focus line carries a whole paragraph.)
+    /// one current. (Not the first section: the sample log's focus lines name it.)
     fn view() -> View {
         View { file: "method.tex".into(), first: 1, last: 3, current: 2 }
     }
@@ -443,11 +442,11 @@ mod tests {
         Scene::of(Some(&sample::paper()), Some(&view()), &briefs(), &minutes(&log), &log).0
     }
 
-    /// One expert of the sample meeting, with this scene (`items` stays empty: a seat does not read it).
+    /// One expert of the sample meeting, with this scene.
     fn situation_of(scene: Scene, line: Option<&str>) -> Situation {
         let m = sample::meeting();
         let seat = m.seat("expert-1").unwrap().clone();
-        Situation { meeting: m, items: Vec::new(), scene, seat, line: line.map(str::to_string) }
+        Situation { meeting: m, scene, seat, line: line.map(str::to_string) }
     }
 
     /// The situation of one expert in the sample meeting after twelve utterances.
@@ -633,11 +632,10 @@ mod tests {
         briefs.push(brief("results.tex", "結果這一節的資料：圖的樣本只有三條街。"));
         let (scene, notes) = Scene::of(Some(&paper), Some(&view()), &briefs, &minutes(&log), &log);
         assert!(notes.is_empty(), "{notes:?}");
-        // the old stream is given too, with the seat's buffer: it must not be read
+        // the seat has a buffer too: it must not be read
         let parts = sample::buffer("expert-1", 8_000);
-        let mut s = situation_of(scene.clone(), Some(LINE));
-        s.items = lc_core::prompt::items(&parts, &log);
-        assert!(parts.len() > 3 && s.items.len() > parts.len());
+        assert!(parts.len() > 3);
+        let s = situation_of(scene.clone(), Some(LINE));
 
         let models = models_with(&["略過"], &["第一句。第二句。第三句。"]);
         let speaker = ModelSpeaker::new(models.clone());
@@ -664,7 +662,6 @@ mod tests {
             assert!(!user.contains("結果這一節的資料"));
             assert!(!user.contains(&log[1].text) && !user.contains(&log[0].text), "an utterance the minutes cover");
             assert!(parts.iter().all(|p| !user.contains(&p.text)), "a part of the seat's buffer");
-            assert!(!user.contains("〔資料・"), "the old stream is not read");
             // and it is the scene and the ask, nothing between or after
             assert_eq!(user, &format!("{}{ask}", scene_text(&scene, &m)));
         }

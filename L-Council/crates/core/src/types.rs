@@ -203,7 +203,8 @@ pub struct Anchor {
 pub enum UtteranceKind {
     /// A speech (the author's message or a seat's 3–10 sentences).
     Say,
-    /// The discussion moved to a paragraph: `about` is the paragraph, `text` its source text.
+    /// The author looked somewhere else and then spoke: `about` is the paragraph then current,
+    /// `text` the place (「方法 第 3–5 段」).
     Focus,
     /// The author asked the search person directly.
     Ask,
@@ -631,8 +632,6 @@ pub struct Minutes {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Shown {
-    /// A paragraph of the paper.
-    Paragraph { anchor: Anchor, title: String, text: String },
     /// The paper, scrolled to where the author is looking.
     Paper { view: View },
     /// A rewrite waiting for 同意／不要 (by proposal id).
@@ -661,13 +660,6 @@ impl Screen {
         }
         let first = paper.sections.iter().find(|s| !s.paragraphs.is_empty())?;
         Some(Shown::Paper { view: View { file: first.file.clone(), first: 0, last: 0, current: 0 } })
-    }
-    /// Going away with `Shown::Paragraph` (the projection showed one picked paragraph).
-    pub fn main_of(log: &[Utterance], paper: Option<&PaperDoc>) -> Option<Shown> {
-        let u = log.iter().rev().find(|u| u.kind == UtteranceKind::Focus)?;
-        let anchor = u.about.clone()?;
-        let title = paper.and_then(|p| p.section(&anchor.file)).map(|s| s.title.clone()).unwrap_or_else(|| anchor.file.clone());
-        Some(Shown::Paragraph { anchor, title, text: u.text.clone() })
     }
 }
 

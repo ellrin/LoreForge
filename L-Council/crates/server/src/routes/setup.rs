@@ -781,9 +781,6 @@ mod tests {
         fn buffer(&self, id: &str, seat: &str) -> lc_core::Result<Vec<BufferPart>> {
             self.0.buffer(id, seat)
         }
-        fn replace_buffer(&self, id: &str, seat: &str, parts: &[BufferPart]) -> lc_core::Result<()> {
-            self.0.replace_buffer(id, seat, parts)
-        }
         fn put_query(&self, id: &str, q: &Query) -> lc_core::Result<()> {
             self.0.put_query(id, q)
         }

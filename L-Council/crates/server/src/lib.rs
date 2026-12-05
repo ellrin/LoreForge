@@ -54,7 +54,9 @@ pub struct AppState {
 pub type Shared = Arc<AppState>;
 
 /// What 會前閱讀 works with ([`prep::pipeline`]). A job's params are `{"meeting": "<id>"}`; what it
-/// reads ends up as buffer parts of the expert seats (the paper first, then `Prep` parts).
+/// reads ends up as `Prep` parts in the buffers of the expert seats (what each seat's 背後靈 reads
+/// besides the paper, which it is given whole), and its last stage has every 背後靈 write the seat's
+/// 文案 for each section.
 #[derive(Clone)]
 pub struct PrepDeps {
     pub models: Arc<llm::Models>,
@@ -168,7 +170,6 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, get, "/api/meetings/{id}/paper", meeting::paper);
     reg!(r, l, get, "/api/meetings/{id}/figure", meeting::figure);
     reg!(r, l, post, "/api/meetings/{id}/view", meeting::look);
-    reg!(r, l, post, "/api/meetings/{id}/focus", meeting::focus);
     reg!(r, l, post, "/api/meetings/{id}/search", meeting::search);
     reg!(r, l, post, "/api/meetings/{id}/proposals/{pid}", meeting::proposal);
     reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);

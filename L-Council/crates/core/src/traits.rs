@@ -2,7 +2,7 @@
 //! in [`crate::fake`]; a package is written and tested against these and the fakes, never against
 //! another package's unfinished code.
 
-use crate::prompt::{Scene, StreamItem};
+use crate::prompt::Scene;
 use crate::types::*;
 use crate::Result;
 use async_trait::async_trait;
@@ -22,8 +22,6 @@ pub trait Store: Send + Sync {
 
     fn append_part(&self, id: &str, seat: &str, part: BufferPart) -> Result<BufferPart>;
     fn buffer(&self, id: &str, seat: &str) -> Result<Vec<BufferPart>>;
-    /// Going away (a seat's material is no longer folded: a cloud model reads it).
-    fn replace_buffer(&self, id: &str, seat: &str, parts: &[BufferPart]) -> Result<()>;
 
     /// A new version of a seat's 文案 for `b.key`: a new line, never a rewrite. Assigns `version`
     /// (the key's last + 1, from 1) and fills an empty `at`.
@@ -65,8 +63,6 @@ pub trait Turns: Send {
 pub struct Situation {
     pub meeting: Meeting,
     pub seat: Seat,
-    /// Going away: the old way, everything a seat knew as one stream.
-    pub items: Vec<StreamItem>,
     /// What the seat reads ([`crate::prompt::Scene::of`]): its 文案, what is in view, the record.
     pub scene: Scene,
     /// For a speech: the line it raised its hand with.
@@ -90,31 +86,6 @@ pub trait Speaker: Send + Sync {
     async fn read(&self, _s: &Situation) -> Result<bool> {
         Ok(false)
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct GhostIn {
-    pub meeting: Meeting,
-    pub seat: Seat,
-    /// The seat's stream as it is now.
-    pub items: Vec<StreamItem>,
-    /// What was said since this seat's knowledge last grew (the question and its own answer).
-    pub exchange: Vec<Utterance>,
-    /// Queries of this seat that are open, running or done (so none is asked twice).
-    pub queries: Vec<Query>,
-    pub before: SeatStatus,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct GhostOut {
-    /// The seat's status after this update (`link`, `updated`; `asking` = it has new questions).
-    pub status: SeatStatus,
-    /// Texts to append to the seat's buffer, in order.
-    pub append: Vec<String>,
-    /// New questions for the search person.
-    pub queries: Vec<String>,
-    /// When nothing came of the update: why, for the meeting's warnings.
-    pub why: Option<String>,
 }
 
 /// What a seat's 背後靈 reads to write the seat's 文案 for one part of the paper: everything.
@@ -171,10 +142,6 @@ pub struct BriefOut {
 /// conversation is kept, every call stands alone.
 #[async_trait]
 pub trait Ghost: Send + Sync {
-    /// Going away: the old way (the 背後靈 read only what its seat read).
-    async fn update(&self, input: GhostIn) -> GhostOut;
-    /// Going away with it.
-    async fn fold(&self, meeting: &Meeting, seat: &Seat, parts: &[BufferPart]) -> Result<String>;
     /// Writes the seat's 文案 for one part. Never fails: too slow is `Link::Slow`, a failure is
     /// `Link::Off`, both with `brief: None` and a `why`.
     async fn brief(&self, input: BriefIn) -> BriefOut;
@@ -311,8 +278,6 @@ pub trait Room: Send + Sync {
     async fn pick(&self, id: &str, seat: &str) -> Result<()>;
     /// The author began to talk or type.
     async fn interrupt(&self, id: &str) -> Result<()>;
-    /// Going away: the discussion moves to one picked paragraph.
-    async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()>;
     /// The author scrolled the projected paper to here: 「滑到哪邊討論到哪邊」.
     async fn look(&self, id: &str, v: View) -> Result<()>;
     /// The author asks the search person directly.

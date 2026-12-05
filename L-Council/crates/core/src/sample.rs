@@ -108,7 +108,8 @@ pub fn paper() -> PaperDoc {
 }
 
 /// The first `n` utterances of the sample meeting (`seq` from 1001): the discussion opens on the
-/// first paragraph, then the author and the experts take turns; every ninth moves on a paragraph.
+/// first paragraph, then the author and the experts take turns; every ninth moves on a paragraph
+/// (a `Focus` line reads like a live one: the section and the paragraphs in view, 「緒論 第 1–4 段」).
 pub fn log(m: &Meeting, n: usize) -> Vec<Utterance> {
     let p = paper();
     let experts: Vec<&Seat> = m.seats.iter().filter(|s| s.role.kind == RoleKind::Expert).collect();
@@ -121,7 +122,8 @@ pub fn log(m: &Meeting, n: usize) -> Vec<Utterance> {
             let sec = &p.sections[(para / 6) % p.sections.len()];
             let idx = para % 6;
             para += 1;
-            Utterance { seq, seat: AUTHOR.into(), at, kind: UtteranceKind::Focus, text: sec.paragraphs[idx].clone(), to: None, about: p.anchor(&sec.file, idx) }
+            let seen = View { file: sec.file.clone(), first: idx, last: (idx + 3).min(sec.paragraphs.len() - 1), current: idx };
+            Utterance { seq, seat: AUTHOR.into(), at, kind: UtteranceKind::Focus, text: format!("{} {}", sec.title, seen.label()), to: None, about: p.anchor(&sec.file, idx) }
         } else if i % 3 == 1 {
             Utterance { seq, seat: AUTHOR.into(), at, kind: UtteranceKind::Say, text: text(&format!("author{i}"), 1 + i % 3), to: None, about: None }
         } else {
@@ -265,13 +267,15 @@ mod tests {
         assert!(b.windows(2).all(|w| w[0].seq < w[1].seq) && b.last().unwrap().seq < v.log[0].seq);
         // the proposal's anchor fits the sample paper
         assert_eq!(paper().paragraph(&v.proposals[0].anchor), Some(v.proposals[0].before.as_str()));
-        // the main projection is the paragraph the discussion last moved to
-        let last_focus = v.log.iter().rev().find(|u| u.kind == UtteranceKind::Focus).unwrap();
-        match Screen::main_of(&v.log, Some(&paper())) {
-            Some(Shown::Paragraph { anchor, title, text }) => assert_eq!((Some(anchor), title.as_str(), &text), (last_focus.about.clone(), "緒論", &last_focus.text)),
-            other => panic!("{other:?}"),
+        // a Focus line says the section and the paragraphs in view, as the live ones do, and names a paragraph
+        let p = paper();
+        let focus: Vec<&Utterance> = v.log.iter().filter(|u| u.kind == UtteranceKind::Focus).collect();
+        assert!(focus.len() >= 4 && focus[0].text == "緒論 第 1–4 段", "{:?}", focus.iter().map(|u| u.text.as_str()).collect::<Vec<_>>());
+        for u in focus {
+            let a = u.about.as_ref().expect("a paragraph");
+            let title = &p.section(&a.file).expect("a section of the paper").title;
+            assert!(p.paragraph(a).is_some() && u.text.starts_with(&format!("{title} 第 ")) && u.text.ends_with(" 段"), "{}", u.text);
         }
-        assert!(Screen::main_of(&[], None).is_none());
         // every seat's speech has 3 to 10 sentences
         for u in v.log.iter().filter(|u| u.seat != AUTHOR && u.kind == UtteranceKind::Say) {
             let n = crate::text::sentences(&u.text).len();

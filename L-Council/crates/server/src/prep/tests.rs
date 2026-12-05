@@ -463,7 +463,7 @@ async fn papers_go_into_l_reader_when_it_runs() {
 // ── step 4: notes ──────────────────────────────────────
 
 use async_trait::async_trait;
-use lc_core::{Brief, BriefIn, BriefOut, Ghost, GhostIn, GhostOut, Link, PaperSection, QueryState, SeatStatus};
+use lc_core::{Brief, BriefIn, BriefOut, Ghost, Link, PaperSection, QueryState, SeatStatus};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1029,12 +1029,6 @@ struct Scripted(Box<dyn Fn(&BriefIn) -> BriefOut + Send + Sync>);
 
 #[async_trait]
 impl Ghost for Scripted {
-    async fn update(&self, input: GhostIn) -> GhostOut {
-        GhostOut { status: input.before, append: vec![], queries: vec![], why: None }
-    }
-    async fn fold(&self, _: &lc_core::Meeting, _: &lc_core::Seat, _: &[lc_core::BufferPart]) -> lc_core::Result<String> {
-        Ok(String::new())
-    }
     async fn brief(&self, input: BriefIn) -> BriefOut {
         (self.0)(&input)
     }
@@ -1112,12 +1106,6 @@ struct Gauge {
 
 #[async_trait]
 impl Ghost for Gauge {
-    async fn update(&self, input: GhostIn) -> GhostOut {
-        GhostOut { status: input.before, append: vec![], queries: vec![], why: None }
-    }
-    async fn fold(&self, _: &lc_core::Meeting, _: &lc_core::Seat, _: &[lc_core::BufferPart]) -> lc_core::Result<String> {
-        Ok(String::new())
-    }
     async fn brief(&self, input: BriefIn) -> BriefOut {
         self.order.lock().unwrap().push((input.seat.id.clone(), input.part.clone()));
         let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1325,12 +1313,6 @@ struct OvertakenGhost {
 
 #[async_trait]
 impl Ghost for OvertakenGhost {
-    async fn update(&self, input: GhostIn) -> GhostOut {
-        self.inner.update(input).await
-    }
-    async fn fold(&self, meeting: &lc_core::Meeting, seat: &lc_core::Seat, parts: &[lc_core::BufferPart]) -> lc_core::Result<String> {
-        self.inner.fold(meeting, seat, parts).await
-    }
     async fn brief(&self, input: BriefIn) -> BriefOut {
         if input.seat.id == "expert-1" && input.part == "results.tex" {
             let doc = sample::paper();
