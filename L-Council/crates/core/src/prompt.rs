@@ -1,13 +1,20 @@
-//! What a seat reads before it writes (frozen in W0): the one place that turns a seat's buffer
-//! and the meeting so far into text.
+//! What a seat reads before it writes (owned by the main line): the one place that turns what a
+//! seat is given into text.
 //!
-//! The rule everything depends on: **the stream only grows at its end.** Buffer parts and
-//! utterances share one counter (`seq`), the stream is all of them in that order, and each item
-//! renders to a fixed piece of text. So the stream of turn n is the beginning of the stream of
-//! turn n+1, and a local model keeps what it has already read. Only 整理 (folding old parts into
-//! a summary) breaks this, on purpose, while the seat is idle.
+//! A seat's local model reads a [`Scene`]: its own 文案 about the whole paper, its 文案 for the
+//! part of the paper the author is looking at, the blocks in view, the record as the scribe
+//! tidied it, and the latest words. Nothing else: the paper as a whole, the literature and the
+//! long record are read by the seat's 背後靈 (a cloud model), which writes the 文案 from them.
+//!
+//! The order is fixed, slowest-changing first, so a local model keeps what it has read: while the
+//! author stays on one part, the 文案 and the blocks in view stay as they are and only the record
+//! at the end is new (a few thousand tokens at most, when the scribe has just tidied it).
+//! Moving to another part is one short read ([`crate::SCENE_TOKENS`] at most), by design.
+//!
+//! The functions over [`StreamItem`] are the old way (a seat held everything in one stream) and
+//! go away once the packages have moved to [`Scene`].
 
-use crate::types::{BufferPart, BufferSource, Meeting, RoleKind, Seat, Utterance, UtteranceKind};
+use crate::types::{BlockKind, Brief, BufferPart, BufferSource, Meeting, MinuteItem, Minutes, PaperDoc, RoleKind, Seat, Utterance, UtteranceKind, View, BRIEF_TOKENS, OVERALL_TOKENS, VISIBLE_TOKENS};
 
 /// One thing in a seat's stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +81,175 @@ pub fn stream_tokens(items: &[StreamItem], meeting: &Meeting) -> usize {
     crate::text::estimate_tokens(&stream(items, meeting))
 }
 
+// ── the scene ──────────────────────────────────────────
+
+/// One block of the paper in view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// 0-based place in its section.
+    pub index: usize,
+    pub text: String,
+    /// 當前段落.
+    pub current: bool,
+}
+
+/// Everything a seat reads before it answers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scene {
+    /// The seat's 文案 about the whole paper.
+    pub overall: Option<Brief>,
+    /// The seat's 文案 for the section in view.
+    pub brief: Option<Brief>,
+    /// Title of the section in view (empty = the author has not looked anywhere yet).
+    pub section: String,
+    pub view: Option<View>,
+    pub visible: Vec<Seen>,
+    /// The record: the scribe's items, then the latest utterances ([`crate::record::read`]).
+    pub minutes: Vec<MinuteItem>,
+    pub recent: Vec<Utterance>,
+}
+
+/// What did not go into a scene as it was; each is one line for the meeting's warnings.
+pub type Notes = Vec<String>;
+
+/// `text` cut at a sentence so that it takes at most `limit` estimated tokens.
+fn cut_to(text: &str, limit: usize) -> (String, bool) {
+    if crate::text::estimate_tokens(text) <= limit {
+        return (text.to_string(), false);
+    }
+    let mut out = String::new();
+    for s in crate::text::sentences(text) {
+        if crate::text::estimate_tokens(&out) + crate::text::estimate_tokens(s) + 1 > limit {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(s);
+    }
+    (out, true)
+}
+
+impl Scene {
+    /// The scene of one seat. `briefs` = the seat's 文案, the latest version of each key
+    /// ([`crate::Store::briefs`]); `paper` = the paper as it reads now (`None` = it could not be
+    /// read: the seat then has its 文案 and the record only).
+    ///
+    /// In view: the blocks `view.first..=view.last` of the section, the current one first and
+    /// then its neighbours on both sides until [`VISIBLE_TOKENS`] is full; the current block is
+    /// always there. A 文案 longer than its share is cut at a sentence. Both are said in the notes.
+    pub fn of(paper: Option<&PaperDoc>, view: Option<&View>, briefs: &[Brief], minutes: &Minutes, log: &[Utterance]) -> (Scene, Notes) {
+        let mut notes = Notes::new();
+        let read = crate::record::read(minutes, log);
+        if read.unread > 0 {
+            notes.push(format!("書記還沒記到的發言有 {} 則放不下，這次沒有讀到。", read.unread));
+        }
+        let fit = |b: &Brief, limit: usize, what: &str, notes: &mut Notes| {
+            let (text, cut) = cut_to(&b.text, limit);
+            if cut {
+                notes.push(format!("{what}的資料超過 {limit}，只讀了前面。"));
+            }
+            Brief { tokens: crate::text::estimate_tokens(&text), text, ..b.clone() }
+        };
+        let overall = briefs.iter().find(|b| b.key == Brief::OVERALL).map(|b| fit(b, OVERALL_TOKENS, "全篇", &mut notes));
+        let mut scene = Scene { overall, minutes: read.minutes, recent: read.recent, view: view.cloned(), ..Scene::default() };
+        let Some(v) = view else { return (scene, notes) };
+        scene.brief = briefs.iter().find(|b| b.key == v.file).map(|b| fit(b, BRIEF_TOKENS, "這一節", &mut notes));
+        let Some(sec) = paper.and_then(|p| p.section(&v.file)) else { return (scene, notes) };
+        scene.section = sec.title.clone();
+        let last = v.last.min(sec.paragraphs.len().saturating_sub(1));
+        let current = v.current.min(last);
+        let first = v.first.min(current);
+        let mut chosen: Vec<usize> = Vec::new();
+        let mut used = 0usize;
+        // the current block, then one further out on each side in turn
+        let order = std::iter::once(current).chain((1..=last - first).flat_map(|d| [current.checked_sub(d), current.checked_add(d)]).flatten().filter(|i| (first..=last).contains(i)));
+        for i in order {
+            let Some(text) = sec.paragraphs.get(i) else { continue };
+            let t = crate::text::estimate_tokens(&seen_text(text));
+            if chosen.is_empty() || used + t <= VISIBLE_TOKENS {
+                used += t;
+                chosen.push(i);
+            }
+        }
+        chosen.sort_unstable();
+        if !sec.paragraphs.is_empty() && chosen.len() < last - first + 1 {
+            notes.push(format!("畫面上有 {} 段，專家一次讀不完，只讀了當前段落附近的 {} 段。", last - first + 1, chosen.len()));
+        }
+        scene.visible = chosen.into_iter().map(|i| Seen { index: i, text: sec.paragraphs[i].clone(), current: i == current }).collect();
+        (scene, notes)
+    }
+}
+
+/// A block as a seat reads it: prose as it is; a figure as its label and caption (the seat's
+/// 文案 says what the picture shows); a table and an equation with their source.
+fn seen_text(text: &str) -> String {
+    let b = crate::text::block(text);
+    let label = if b.label.is_empty() { String::new() } else { format!(" {}", b.label) };
+    match b.kind {
+        BlockKind::Text => text.trim().to_string(),
+        BlockKind::Figure => format!("〔圖{label}〕{}", if b.caption.is_empty() { "（沒有圖說）" } else { &b.caption }),
+        BlockKind::Table => format!("〔表{label}〕{}\n{}", b.caption, text.trim()),
+        BlockKind::Equation => format!("〔式{label}〕\n{}", text.trim()),
+    }
+}
+
+/// One utterance of the record as text. Always ends with a blank line.
+pub fn render_said(u: &Utterance, meeting: &Meeting) -> String {
+    let who = meeting.name_of(&u.seat);
+    match u.kind {
+        UtteranceKind::Say => match &u.to {
+            Some(to) => format!("【{who} 對 {}】{}\n\n", meeting.name_of(to), u.text.trim()),
+            None => format!("【{who}】{}\n\n", u.text.trim()),
+        },
+        // where the author was looking when the next words were said (one line, never the text)
+        UtteranceKind::Focus => format!("〔作者看到：{}〕\n\n", u.text.trim().lines().next().unwrap_or("").trim()),
+        UtteranceKind::Ask => format!("【{who} 問搜尋人員】{}\n\n", u.text.trim()),
+        UtteranceKind::Answer => format!("【{who} 查到】{}\n\n", u.text.trim()),
+    }
+}
+
+/// The scene as text, slowest-changing first: the seat's 文案 (whole paper, then this section),
+/// what is in view, the tidied record, the latest words.
+pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
+    let mut s = String::new();
+    if let Some(b) = scene.overall.as_ref().filter(|b| !b.text.trim().is_empty()) {
+        s.push_str(&format!("〔你的資料・全篇〕\n{}\n\n", b.text.trim()));
+    }
+    if let Some(b) = scene.brief.as_ref().filter(|b| !b.text.trim().is_empty()) {
+        s.push_str(&format!("〔你的資料・{}〕\n{}\n\n", scene.section, b.text.trim()));
+    }
+    if let Some(v) = scene.view.as_ref().filter(|_| !scene.visible.is_empty()) {
+        s.push_str(&format!("〔畫面上：{} {}〕\n", scene.section, v.label()));
+        for seen in &scene.visible {
+            let mark = if seen.current { "・當前段落" } else { "" };
+            s.push_str(&format!("（第 {} 段{mark}）{}\n", seen.index + 1, seen_text(&seen.text)));
+        }
+        s.push('\n');
+    }
+    if !scene.minutes.is_empty() {
+        s.push_str("〔會議記錄・書記整理〕\n");
+        for i in &scene.minutes {
+            s.push_str(&format!("- {}\n", i.text.trim()));
+        }
+        s.push('\n');
+    }
+    for u in &scene.recent {
+        s.push_str(&render_said(u, meeting));
+    }
+    s
+}
+
+/// Estimated tokens of a scene's text.
+pub fn scene_tokens(scene: &Scene, meeting: &Meeting) -> usize {
+    crate::text::estimate_tokens(&scene_text(scene, meeting))
+}
+
+/// A seat's request from its scene: `system`, then the scene and the ask as the one user message.
+pub fn scene_context(seat: &Seat, meeting: &Meeting, scene: &Scene, ask: String) -> Context {
+    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask }
+}
+
 /// What a seat is told once, the same for the whole meeting.
 pub fn system(seat: &Seat, meeting: &Meeting) -> String {
     let others: Vec<String> = meeting.seats.iter().filter(|s| s.id != seat.id).map(|s| s.role.name.clone()).collect();
@@ -94,7 +270,7 @@ pub fn system(seat: &Seat, meeting: &Meeting) -> String {
         s.push_str(&format!("你的特點：{}\n", seat.role.traits.trim()));
     }
     s.push_str(&format!("同桌的還有：作者、{}。\n", others.join("、")));
-    s.push_str("規則：用繁體中文。只根據下面的資料與大家的發言；資料裡沒有的就直說不知道，不要編。你不能自己上網查。\n");
+    s.push_str("規則：用繁體中文。只根據下面的資料、畫面上的段落與大家的發言；資料裡沒有的就直說不知道、請搜尋人員查，不要編。你不能自己上網查。\n");
     s
 }
 
@@ -134,6 +310,100 @@ pub fn context(seat: &Seat, meeting: &Meeting, items: &[StreamItem], ask: String
 mod tests {
     use super::*;
     use crate::sample;
+
+    fn paper() -> PaperDoc {
+        let sec = |file: &str, title: &str, n: usize| crate::PaperSection { file: file.into(), title: title.into(), paragraphs: (0..n).map(|i| format!("{title}的第 {} 段，講樹冠與氣溫。", i + 1)).collect() };
+        PaperDoc { name: "street-trees".into(), title: "行道樹與街道氣溫".into(), sections: vec![sec("intro.tex", "前言", 6), sec("method.tex", "方法", 8)], stamp: String::new() }
+    }
+
+    fn brief(key: &str, text: &str) -> Brief {
+        Brief { version: 1, at: "2026-12-05T09:00:00Z".into(), ..Brief::new(key, text, "s", 0) }
+    }
+
+    #[test]
+    fn a_seat_reads_its_notes_what_is_in_view_and_the_tidied_record() {
+        let m = sample::meeting();
+        let log = sample::log(&m, 12);
+        let minutes = Minutes { items: vec![MinuteItem { at: String::new(), text: "樹冠密度比樹種重要。".into(), refs: vec![1] }], contradictions: vec![], upto: log[7].seq };
+        let briefs = vec![brief(Brief::OVERALL, "全篇的重點：樹蔭降溫。"), brief("method.tex", "方法這一節要注意量測高度。"), brief("intro.tex", "前言的資料。")];
+        let view = View { file: "method.tex".into(), first: 2, last: 4, current: 3 };
+        let (scene, notes) = Scene::of(Some(&paper()), Some(&view), &briefs, &minutes, &log);
+        assert!(notes.is_empty(), "{notes:?}");
+        let text = scene_text(&scene, &m);
+        // its own notes for this part, not another part's; the three blocks in view, the current one marked
+        assert!(text.contains("〔你的資料・全篇〕\n全篇的重點") && text.contains("〔你的資料・方法〕\n方法這一節") && !text.contains("前言的資料"));
+        assert!(text.contains("〔畫面上：方法 第 3–5 段〕") && text.contains("（第 4 段・當前段落）方法的第 4 段") && text.contains("（第 3 段）") && !text.contains("方法的第 6 段"));
+        // the record: the scribe's line, then only what the scribe has not read yet
+        assert!(text.contains("〔會議記錄・書記整理〕\n- 樹冠密度比樹種重要。"));
+        assert_eq!(scene.recent.iter().map(|u| u.seq).collect::<Vec<_>>(), log[8..].iter().map(|u| u.seq).collect::<Vec<_>>());
+        let order: Vec<usize> = ["・全篇〕", "・方法〕", "〔畫面上", "書記整理〕", "【"].iter().map(|k| text.find(k).unwrap()).collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        assert!(scene_tokens(&scene, &m) <= crate::SCENE_TOKENS);
+        let seat = m.seat("expert-1").unwrap();
+        let c = scene_context(seat, &m, &scene, hand_ask());
+        assert!(c.user().starts_with(&text) && c.user().ends_with(&hand_ask()));
+    }
+
+    #[test]
+    fn while_the_author_stays_only_the_end_of_a_request_changes() {
+        let m = sample::meeting();
+        let log = sample::log(&m, 12);
+        let briefs = vec![brief("method.tex", "方法這一節的資料。")];
+        let view = View { file: "method.tex".into(), first: 0, last: 2, current: 1 };
+        let before = scene_text(&Scene::of(Some(&paper()), Some(&view), &briefs, &Minutes::default(), &log[..3]).0, &m);
+        let after = scene_text(&Scene::of(Some(&paper()), Some(&view), &briefs, &Minutes::default(), &log[..5]).0, &m);
+        assert!(after.starts_with(&before) && after.len() > before.len());
+        // and when the scribe has tidied the record, everything before the record is still the same
+        let minutes = Minutes { items: vec![MinuteItem { at: String::new(), text: "記了一行。".into(), refs: vec![] }], contradictions: vec![], upto: log[3].seq };
+        let tidied = scene_text(&Scene::of(Some(&paper()), Some(&view), &briefs, &minutes, &log).0, &m);
+        let fixed = &before[..before.find("〔作者看到").unwrap()];
+        assert!(fixed.contains("〔畫面上") && tidied.starts_with(fixed));
+    }
+
+    #[test]
+    fn a_scene_never_outgrows_the_seat() {
+        let m = sample::meeting();
+        let log = sample::log(&m, 40);
+        let long = |file: &str, title: &str| crate::PaperSection { file: file.into(), title: title.into(), paragraphs: (0..30).map(|_| "樹".repeat(600)).collect() };
+        let p = PaperDoc { name: "n".into(), title: String::new(), sections: vec![long("a.tex", "甲")], stamp: String::new() };
+        let briefs = vec![brief(Brief::OVERALL, &"全篇的一句話。".repeat(400)), brief("a.tex", &"這一節的一句話。".repeat(900))];
+        let minutes = Minutes { items: (0..200).map(|_| MinuteItem { at: String::new(), text: "記".repeat(30), refs: vec![] }).collect(), contradictions: vec![], upto: 0 };
+        let view = View { file: "a.tex".into(), first: 0, last: 29, current: 12 };
+        let (scene, notes) = Scene::of(Some(&p), Some(&view), &briefs, &minutes, &log);
+        assert!(scene_tokens(&scene, &m) <= crate::SCENE_TOKENS + 200, "{}", scene_tokens(&scene, &m));
+        // the current block is read, with its neighbours; what was cut is said
+        let read: Vec<usize> = scene.visible.iter().map(|s| s.index).collect();
+        assert!(read.contains(&12) && read.len() == 4 && read.windows(2).all(|w| w[1] == w[0] + 1), "{read:?}");
+        assert!(notes.iter().any(|n| n.contains("畫面上有 30 段")) && notes.iter().any(|n| n.contains("全篇")) && notes.iter().any(|n| n.contains("這一節")), "{notes:?}");
+        assert!(crate::SCENE_TOKENS * 5 / 4 < crate::SEAT_ROOM);
+    }
+
+    #[test]
+    fn nothing_in_view_and_no_paper_still_make_a_scene() {
+        let m = sample::meeting();
+        let log = sample::log(&m, 4);
+        let (none, _) = Scene::of(Some(&paper()), None, &[], &Minutes::default(), &log);
+        let text = scene_text(&none, &m);
+        assert!(none.visible.is_empty() && none.section.is_empty() && !text.contains("〔畫面上") && !text.contains("你的資料") && text.contains("【作者】"));
+        let view = View { file: "method.tex".into(), first: 0, last: 1, current: 0 };
+        let (blind, _) = Scene::of(None, Some(&view), &[brief("method.tex", "只有資料。")], &Minutes::default(), &log);
+        assert!(blind.visible.is_empty() && blind.brief.is_some());
+        // a view past the end of a section reads its last block
+        let far = View { file: "intro.tex".into(), first: 9, last: 12, current: 10 };
+        let (end, _) = Scene::of(Some(&paper()), Some(&far), &[], &Minutes::default(), &log);
+        assert_eq!(end.visible.iter().map(|s| (s.index, s.current)).collect::<Vec<_>>(), vec![(5, true)]);
+    }
+
+    #[test]
+    fn a_figure_is_read_as_its_caption_and_a_table_with_its_source() {
+        let fig = "\\begin{figure}\n\\includegraphics{figures/trees.pdf}\n\\caption{樹冠密度與氣溫}\n\\label{fig:canopy}\n\\end{figure}";
+        assert_eq!(seen_text(fig), "〔圖 fig:canopy〕樹冠密度與氣溫");
+        let tab = "\\begin{table}\\caption{三條街}\\label{tab:s}\\begin{tabular}{ll}a&b\\end{tabular}\\end{table}";
+        assert!(seen_text(tab).starts_with("〔表 tab:s〕三條街\n\\begin{table}"));
+        let m = sample::meeting();
+        let focus = Utterance { about: None, ..Utterance::new("author", UtteranceKind::Focus, "方法 第 3–5 段") };
+        assert_eq!(render_said(&focus, &m), "〔作者看到：方法 第 3–5 段〕\n\n");
+    }
 
     #[test]
     fn the_stream_only_grows_at_its_end() {

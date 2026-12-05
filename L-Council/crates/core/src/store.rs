@@ -4,7 +4,8 @@
 //! (the trait says what every method does). Tests use temp dirs only.
 //!
 //! Under `<root>/meetings/<id>/`: `meeting.toml`, `log.jsonl`, `seats/<seat>/buffer.jsonl`,
-//! `queries.jsonl`, `minutes.json`, `parked.json`, `proposals.json`. Lines are only ever appended
+//! `seats/<seat>/briefs.jsonl`, `queries.jsonl`, `minutes.json`, `parked.json`, `proposals.json`,
+//! `view.json`. Lines are only ever appended
 //! (one write per line); whole files are written through a temporary file and a rename. A line that
 //! does not parse is skipped when reading and remembered for [`Store::warnings`]; it is never
 //! thrown away from the file.
@@ -25,6 +26,7 @@ const QUERIES: &str = "queries.jsonl";
 const MINUTES: &str = "minutes.json";
 const PARKED: &str = "parked.json";
 const PROPOSALS: &str = "proposals.json";
+const VIEW: &str = "view.json";
 
 /// [`crate::Store`] on disk. `root` is the folder that holds `meetings/` (it need not exist yet).
 pub struct FileStore {
@@ -87,6 +89,11 @@ impl FileStore {
             return Err(Error::Invalid(format!("座位的 id 不能用：{seat}（只能用小寫英文字母、數字和 -）")));
         }
         Ok(format!("seats/{seat}/buffer.jsonl"))
+    }
+
+    /// `seats/<seat>/briefs.jsonl` of a meeting folder, relative to it.
+    fn briefs_file(seat: &str) -> Result<String> {
+        Ok(Self::buffer_file(seat)?.replace("buffer.jsonl", "briefs.jsonl"))
     }
 }
 
@@ -354,6 +361,41 @@ impl Store for FileStore {
         lore_jobs::write_atomic(&dir.join(&file), text.as_bytes())?;
         st.skipped(id, &file, Vec::new());
         st.seq.insert(id.to_string(), parts.iter().map(|p| p.seq).fold(top, u64::max));
+        Ok(())
+    }
+
+    fn put_brief(&self, id: &str, seat: &str, mut b: Brief) -> Result<Brief> {
+        let mut st = self.lock();
+        let file = Self::briefs_file(seat)?;
+        let dir = self.known(id)?;
+        let all: Vec<Brief> = read_lines(&mut st, id, &dir, &file)?;
+        b.version = all.iter().filter(|x| x.key == b.key).map(|x| x.version).max().unwrap_or(0) + 1;
+        if b.at.is_empty() {
+            b.at = crate::text::now();
+        }
+        append_line(&dir.join(&file), &json_line(&b)?)?;
+        Ok(b)
+    }
+
+    fn briefs(&self, id: &str, seat: &str) -> Result<Vec<Brief>> {
+        let mut st = self.lock();
+        let file = Self::briefs_file(seat)?;
+        let dir = self.known(id)?;
+        let all: Vec<Brief> = read_lines(&mut st, id, &dir, &file)?;
+        Ok(crate::fake::latest_briefs(&all))
+    }
+
+    fn view(&self, id: &str) -> Result<Option<View>> {
+        let mut st = self.lock();
+        let dir = self.known(id)?;
+        read_json(&mut st, id, &dir, VIEW)
+    }
+
+    fn put_view(&self, id: &str, v: &View) -> Result<()> {
+        let mut st = self.lock();
+        let dir = self.known(id)?;
+        lore_jobs::write_json(&dir.join(VIEW), v)?;
+        st.skipped(id, VIEW, Vec::new());
         Ok(())
     }
 
@@ -759,6 +801,45 @@ mod tests {
         std::fs::write(t.path().join("LoreCouncil/meetings/m2/meeting.toml"), toml::to_string(&meeting_at("m2", "2026-12-05T10:00:00Z")).unwrap()).unwrap();
         assert_eq!(s.meetings().unwrap().len(), 2);
         assert!(s.warnings("m2").is_empty());
+    }
+
+    #[test]
+    fn a_seat_s_notes_keep_every_version_and_give_the_latest() {
+        fn run(s: &dyn Store) -> Vec<String> {
+            let mut out = Vec::new();
+            let b = |key: &str, text: &str| Brief { at: "2026-12-05T09:00:00Z".into(), ..Brief::new(key, text, "stamp", 7) };
+            out.push(format!("{:?}", s.briefs("m1", "expert-1").unwrap()));
+            for (seat, key, text) in [("expert-1", "method.tex", "方法一"), ("expert-1", Brief::OVERALL, "全篇一"), ("expert-2", "method.tex", "別席"), ("expert-1", "method.tex", "方法二")] {
+                let put = s.put_brief("m1", seat, b(key, text)).unwrap();
+                out.push(format!("{seat} {:?} v{} {} {}", put.key, put.version, put.text, put.tokens));
+            }
+            // the latest of each key, keys in the order they first appeared; the other seat's are its own
+            out.push(format!("{:?}", s.briefs("m1", "expert-1").unwrap().iter().map(|b| (b.key.clone(), b.version, b.text.clone(), b.stamp.clone(), b.upto)).collect::<Vec<_>>()));
+            out.push(format!("{:?}", s.briefs("m1", "expert-2").unwrap().iter().map(|b| (b.version, b.text.clone())).collect::<Vec<_>>()));
+            out.push(format!("{}", s.put_brief("m7", "expert-1", b("a.tex", "x")).is_err()));
+            out.push(format!("{:?}", s.view("m1").unwrap()));
+            s.put_view("m1", &View { file: "method.tex".into(), first: 2, last: 4, current: 3 }).unwrap();
+            s.put_view("m1", &View { file: "results.tex".into(), first: 0, last: 1, current: 0 }).unwrap();
+            out.push(format!("{:?}", s.view("m1").unwrap()));
+            out
+        }
+        let (t, s) = fresh();
+        s.create(&meeting_at("m1", "2026-12-05T08:00:00Z")).unwrap();
+        let on_disk = run(&s);
+        assert!(on_disk[4].contains("v2 方法二"), "{on_disk:?}");
+        assert!(on_disk[5].contains(r#"("method.tex", 2, "方法二", "stamp", 7), ("", 1, "全篇一", "stamp", 7)"#), "{on_disk:?}");
+        assert!(on_disk.last().unwrap().contains(r#"file: "results.tex""#));
+        // every version stays in the file, and a store opened again reads the same
+        let file = std::fs::read_to_string(t.path().join("LoreCouncil/meetings/m1/seats/expert-1/briefs.jsonl")).unwrap();
+        assert_eq!(file.lines().count(), 3);
+        let again = FileStore::open(t.path().join("LoreCouncil"));
+        assert_eq!(again.briefs("m1", "expert-1").unwrap().len(), 2);
+        assert_eq!(again.view("m1").unwrap().map(|v| v.file), Some("results.tex".into()));
+        assert_eq!(again.put_brief("m1", "expert-1", Brief::new("method.tex", "方法三", "s", 9)).unwrap().version, 3);
+        // the fake answers the same
+        let mem = crate::fake::MemStore::new();
+        mem.create(&meeting_at("m1", "2026-12-05T08:00:00Z")).unwrap();
+        assert_eq!(run(&mem), on_disk);
     }
 
     // ── step 5 ─────────────────────────────────────────

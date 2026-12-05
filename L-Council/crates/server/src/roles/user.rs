@@ -74,6 +74,9 @@ mod tests {
 
     #[async_trait]
     impl Paper for Recorder {
+        async fn figure(&self, doc: &str, file: &str) -> Result<lc_core::Picture> {
+            self.desk.figure(doc, file).await
+        }
         async fn list(&self) -> Result<Vec<Topic>> {
             self.desk.list().await
         }

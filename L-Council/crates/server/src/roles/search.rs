@@ -9,7 +9,7 @@
 
 use crate::llm::{task, Ask, Models};
 use async_trait::async_trait;
-use lc_core::{Error, Result, Search, SearchAnswer, Source};
+use lc_core::{Cloud, Error, Result, Search, SearchAnswer, Source};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -47,12 +47,12 @@ impl WebSearcher {
 
 #[async_trait]
 impl Search for WebSearcher {
-    async fn answer(&self, question: &str, about: &str) -> Result<SearchAnswer> {
+    async fn answer(&self, cloud: &Cloud, question: &str, about: &str) -> Result<SearchAnswer> {
         let question = question.trim();
         if question.is_empty() {
             return Err(Error::Invalid("問題是空的。請先寫下要查什麼".into()));
         }
-        let ask = Ask::new(SYSTEM, user_text(question, about)).json(schema());
+        let ask = Ask::new(SYSTEM, user_text(question, about)).json(schema()).cloud(cloud);
         let (value, found) = self.models.web_json(task::SEARCH, &ask).await.map_err(cannot_run)?;
         let text = value.get("answer").and_then(Value::as_str).unwrap_or("").trim().to_string();
         if text.is_empty() {
@@ -164,7 +164,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_comes_with_its_pages() {
         let (s, _, _) = searcher(&answer_json("  行道樹的根系多半在淺層。第二句。  "), &["https://example.org/trees", "https://example.net/roots"]);
-        let a = s.answer("行道樹的根系有多深", "街樹與人行道的關係").await.unwrap();
+        let a = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹與人行道的關係").await.unwrap();
         assert_eq!(a.text, "行道樹的根系多半在淺層。第二句。");
         assert_eq!(a.sources, vec![src("https://example.org/trees", "example.org"), src("https://example.net/roots", "example.net")]);
     }
@@ -172,7 +172,7 @@ mod tests {
     #[tokio::test]
     async fn the_question_and_the_topic_are_in_the_request() {
         let (s, models, mock) = searcher(&answer_json("好"), &["https://example.org/a"]);
-        s.answer("  行道樹的根系有多深  ", "街樹與人行道的關係").await.unwrap();
+        s.answer(&Cloud::default(), "  行道樹的根系有多深  ", "街樹與人行道的關係").await.unwrap();
         let sent = models.sent();
         assert_eq!(sent.len(), 1, "one call");
         let (t, ask) = &sent[0];
@@ -187,7 +187,7 @@ mod tests {
 
         // no topic: the question alone
         let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
-        s.answer("什麼是樹冠覆蓋率", "  ").await.unwrap();
+        s.answer(&Cloud::default(), "什麼是樹冠覆蓋率", "  ").await.unwrap();
         assert_eq!(models.sent()[0].1.user, "什麼是樹冠覆蓋率");
     }
 
@@ -197,12 +197,12 @@ mod tests {
     async fn an_answer_without_a_page_is_refused() {
         // the model answered, but the call read no page
         let (s, _, _) = searcher(&answer_json("憑記憶回答"), &[]);
-        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        let e = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap_err();
         assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有查到可以引用的網頁") && m.contains("再問一次")), "{e}");
 
         // pages that are not web addresses cannot be cited either
         let (s, _, _) = searcher(&answer_json("憑記憶回答"), &["file:///etc/hosts", "ftp://example.org/a", "javascript:alert(1)", ""]);
-        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        let e = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap_err();
         assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有查到可以引用的網頁")), "{e}");
     }
 
@@ -210,19 +210,19 @@ mod tests {
     async fn an_empty_answer_is_refused() {
         for reply in [answer_json(""), answer_json("   \n")] {
             let (s, _, _) = searcher(&reply, &["https://example.org/a"]);
-            let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+            let e = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap_err();
             assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有給出回答") && m.contains("再問一次")), "{reply}: {e}");
         }
         // an answer that is not text at all does not fit the schema: refused the same way
         let (s, _, _) = searcher(r#"{"answer":null}"#, &["https://example.org/a"]);
-        assert!(matches!(s.answer("行道樹的根系有多深", "街樹").await, Err(Error::Unavailable(_))));
+        assert!(matches!(s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await, Err(Error::Unavailable(_))));
     }
 
     #[tokio::test]
     async fn an_empty_question_makes_no_call() {
         for q in ["", "   ", "\n\t"] {
             let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
-            let e = s.answer(q, "街樹").await.unwrap_err();
+            let e = s.answer(&Cloud::default(), q, "街樹").await.unwrap_err();
             assert!(matches!(e, Error::Invalid(_)), "{q:?}");
             assert!(models.sent().is_empty(), "no call for {q:?}");
         }
@@ -237,7 +237,7 @@ mod tests {
         urls.extend(many.iter().map(String::as_str));
         urls.push("file:///a/b");
         let (s, _, _) = searcher(&answer_json("好"), &urls);
-        let a = s.answer("問題", "").await.unwrap();
+        let a = s.answer(&Cloud::default(), "問題", "").await.unwrap();
         let got: Vec<&str> = a.sources.iter().map(|x| x.url.as_str()).collect();
         assert_eq!(a.sources.len(), 8, "at most eight: {got:?}");
         assert_eq!(&got[..3], ["https://example.org/p1", "HTTP://Example.COM/up/a?x=1#top", "https://example.org/p2"]);
@@ -274,18 +274,18 @@ mod tests {
     async fn a_search_that_cannot_run_says_what_to_do() {
         // a machine without models
         let s = WebSearcher::new(Arc::new(Models::scripted(&[])));
-        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        let e = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap_err();
         assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有可用的模型") && m.contains("檢查網路") && m.contains("再問一次")), "{e}");
 
         // an engine that fails once it runs (a mock with no reply left)
         let broken: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![]));
         let s = WebSearcher::new(Arc::new(Models::with_providers(vec![(task::SEARCH, broken)])));
-        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        let e = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap_err();
         assert!(matches!(&e, Error::Unavailable(m) if m.contains("mock 沒有回覆") && m.contains("檢查網路") && m.contains("再問一次")), "{e}");
 
         // an engine that answers with something that is not the JSON asked for
         let (s, _, _) = searcher("這不是 JSON", &["https://example.org/a"]);
-        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        let e = s.answer(&Cloud::default(), "行道樹的根系有多深", "街樹").await.unwrap_err();
         assert!(matches!(&e, Error::Unavailable(m) if m.contains("再問一次")), "{e}");
     }
 }

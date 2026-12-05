@@ -26,6 +26,8 @@ struct Mem {
     minutes: Minutes,
     parked: Vec<Parked>,
     proposals: Vec<Proposal>,
+    briefs: BTreeMap<String, Vec<Brief>>,
+    view: Option<View>,
 }
 
 /// [`Store`] in memory.
@@ -58,6 +60,22 @@ impl MemStore {
     fn with<T>(&self, id: &str, f: impl FnOnce(&mut Mem) -> T) -> Result<T> {
         lock(&self.m).get_mut(id).map(f).ok_or_else(|| Error::NotFound(format!("會議 {id}")))
     }
+}
+
+/// The latest version of every key, in the order the keys first appeared ([`Store::briefs`]).
+pub fn latest_briefs(all: &[Brief]) -> Vec<Brief> {
+    let mut out: Vec<Brief> = Vec::new();
+    for b in all {
+        match out.iter_mut().find(|x| x.key == b.key) {
+            Some(x) => {
+                if b.version >= x.version {
+                    *x = b.clone();
+                }
+            }
+            None => out.push(b.clone()),
+        }
+    }
+    out
 }
 
 impl Store for MemStore {
@@ -112,6 +130,26 @@ impl Store for MemStore {
         self.with(id, |m| {
             m.buffers.insert(seat.to_string(), parts.to_vec());
         })
+    }
+    fn put_brief(&self, id: &str, seat: &str, mut b: Brief) -> Result<Brief> {
+        self.with(id, |m| {
+            let all = m.briefs.entry(seat.to_string()).or_default();
+            b.version = all.iter().filter(|x| x.key == b.key).map(|x| x.version).max().unwrap_or(0) + 1;
+            if b.at.is_empty() {
+                b.at = crate::text::now();
+            }
+            all.push(b.clone());
+            b
+        })
+    }
+    fn briefs(&self, id: &str, seat: &str) -> Result<Vec<Brief>> {
+        self.with(id, |m| latest_briefs(m.briefs.get(seat).map(Vec::as_slice).unwrap_or(&[])))
+    }
+    fn view(&self, id: &str) -> Result<Option<View>> {
+        self.with(id, |m| m.view.clone())
+    }
+    fn put_view(&self, id: &str, v: &View) -> Result<()> {
+        self.with(id, |m| m.view = Some(v.clone()))
     }
     fn put_query(&self, id: &str, q: &Query) -> Result<()> {
         self.with(id, |m| match m.queries.iter_mut().find(|x| x.id == q.id) {
@@ -208,7 +246,7 @@ impl Speaker for TalkingSpeaker {
     }
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
         self.seen("speak", s)?;
-        let text = crate::sample::text(&format!("{}{}", s.seat.id, s.items.len()), 4);
+        let text = crate::sample::text(&format!("{}{}", s.seat.id, s.items.len() + s.scene.recent.len()), 4);
         for piece in crate::text::sentences(&text) {
             on(piece);
         }
@@ -225,6 +263,8 @@ pub struct QuietGhost {
     link: Mutex<BTreeMap<String, Link>>,
     /// The seats updated, in order.
     pub calls: Mutex<Vec<String>>,
+    /// What every [`Ghost::brief`] call was given, in order.
+    pub briefs: Mutex<Vec<BriefIn>>,
 }
 
 impl QuietGhost {
@@ -257,6 +297,23 @@ impl Ghost for QuietGhost {
     async fn fold(&self, _meeting: &Meeting, _seat: &Seat, parts: &[BufferPart]) -> Result<String> {
         Ok(format!("先前 {} 段資料的整理。", parts.len()))
     }
+    async fn brief(&self, input: BriefIn) -> BriefOut {
+        lock(&self.calls).push(input.seat.id.clone());
+        lock(&self.briefs).push(input.clone());
+        let link = lock(&self.link).get(&input.seat.id).copied().unwrap_or(Link::Ok);
+        if link != Link::Ok {
+            return BriefOut { status: SeatStatus { link, ..input.before }, brief: None, overall: None, queries: vec![], why: Some("假的背後靈現在連不上".into()) };
+        }
+        let queries: Vec<String> = lock(&self.questions).get_mut(&input.seat.id).and_then(|q| q.pop_front()).into_iter().collect();
+        let title = input.paper.section(&input.part).map(|s| s.title.clone()).unwrap_or_else(|| input.part.clone());
+        BriefOut {
+            status: SeatStatus { seat: input.seat.id.clone(), link, updated: Some(crate::text::now()), asking: !queries.is_empty() },
+            brief: Some(format!("{} 對「{title}」的資料：讀了 {} 份材料、{} 則發言，這次談了 {} 則。", input.seat.role.name, input.library.len(), input.log.len(), input.exchange.len())),
+            overall: input.overall.is_none().then(|| format!("{} 對全篇的資料。", input.seat.role.name)),
+            queries,
+            why: None,
+        }
+    }
 }
 
 // ── Search, Terms, Cards ───────────────────────────────
@@ -266,6 +323,8 @@ impl Ghost for QuietGhost {
 pub struct WebSearch {
     failing: Mutex<bool>,
     pub calls: Mutex<Vec<String>>,
+    /// The model every call was asked to use, in order.
+    pub clouds: Mutex<Vec<Cloud>>,
 }
 
 impl WebSearch {
@@ -276,8 +335,9 @@ impl WebSearch {
 
 #[async_trait]
 impl Search for WebSearch {
-    async fn answer(&self, question: &str, _about: &str) -> Result<SearchAnswer> {
+    async fn answer(&self, cloud: &Cloud, question: &str, _about: &str) -> Result<SearchAnswer> {
         lock(&self.calls).push(question.to_string());
+        lock(&self.clouds).push(cloud.clone());
         if *lock(&self.failing) {
             return Err(Error::Unavailable("現在不能上網查".into()));
         }
@@ -330,6 +390,8 @@ impl Cards for SavedCards {
 pub struct ShortScribe {
     next: Mutex<VecDeque<Contradiction>>,
     pub calls: Mutex<usize>,
+    /// How often the minutes were tidied.
+    pub tidied: Mutex<usize>,
 }
 
 impl ShortScribe {
@@ -349,6 +411,18 @@ impl Scribe for ShortScribe {
             items: vec![MinuteItem { at: new[0].at.clone(), text: format!("談了 {} 則。", new.len()), refs: new.iter().map(|u| u.seq).collect() }],
             contradictions: lock(&self.next).pop_front().into_iter().collect(),
         })
+    }
+    async fn tidy(&self, _meeting: &Meeting, minutes: &Minutes) -> Result<Minutes> {
+        *lock(&self.tidied) += 1;
+        // everything but the newest two items becomes one line that keeps their refs
+        let keep = minutes.items.len().saturating_sub(2);
+        let (old, new) = minutes.items.split_at(keep);
+        let mut items = Vec::new();
+        if let Some(first) = old.first() {
+            items.push(MinuteItem { at: first.at.clone(), text: format!("先前 {} 條的整理。", old.len()), refs: old.iter().flat_map(|i| i.refs.clone()).collect() });
+        }
+        items.extend(new.iter().cloned());
+        Ok(Minutes { items, ..minutes.clone() })
     }
 }
 
@@ -440,7 +514,19 @@ impl Paper for DeskPaper {
         self.set(&p.anchor, &p.after, &p.before)?;
         Ok(Proposal { state: ProposalState::Undone, ..p.clone() })
     }
+    async fn figure(&self, _doc: &str, file: &str) -> Result<Picture> {
+        if file.contains("..") || !file.starts_with("figures/") {
+            return Err(Error::NotFound(format!("圖 {file}")));
+        }
+        Ok(Picture { mime: "image/png".into(), bytes: ONE_PIXEL.to_vec() })
+    }
 }
+
+/// A 1×1 PNG: what the fake paper gives for every figure.
+pub const ONE_PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x56, 0xc7, 0x2f, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 /// [`Editor`] over a [`Paper`]: one open proposal at a time, written only on 同意.
 pub struct OneAtATime(pub Arc<dyn Paper>);
@@ -572,6 +658,9 @@ impl Room for RecordedRoom {
     async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()> {
         self.seen(id, format!("focus {id} {file} {index}"))
     }
+    async fn look(&self, id: &str, v: View) -> Result<()> {
+        self.seen(id, format!("look {id} {} {} {} {}", v.file, v.first, v.last, v.current))
+    }
     async fn search(&self, id: &str, question: &str) -> Result<()> {
         self.seen(id, format!("search {id} {question}"))
     }
@@ -679,7 +768,7 @@ mod tests {
         let seat = m.seat("expert-1").unwrap().clone();
         // a hand, then a speech in pieces
         f.speaker.line("expert-1", "樹冠密度比樹種重要");
-        let s = Situation { meeting: m.clone(), seat: seat.clone(), items: sample_items(&*cx.store, "expert-1"), line: None };
+        let s = Situation { meeting: m.clone(), seat: seat.clone(), items: sample_items(&*cx.store, "expert-1"), scene: Default::default(), line: None };
         assert_eq!(cx.speaker.hand(&s).await.unwrap().as_deref(), Some("樹冠密度比樹種重要"));
         let pieces = Mutex::new(Vec::new());
         let whole = cx.speaker.speak(&s, &|p| pieces.lock().unwrap().push(p.to_string())).await.unwrap();

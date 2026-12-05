@@ -1,5 +1,5 @@
 //! Small text rules every package shares (frozen in W0): the paragraph hash, ids, the time
-//! format, the token estimate, sentences.
+//! format, the token estimate, sentences, what kind of block a paragraph is.
 
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +13,88 @@ pub fn norm(text: &str) -> String {
 pub fn anchor_hash(text: &str) -> String {
     let d = Sha256::digest(norm(text).as_bytes());
     hex::encode(&d[..8])
+}
+
+/// What a section read like when a 文案 was written for it ([`crate::Brief::stamp`]): the hash of
+/// its title and every block. A rewrite of one paragraph changes it.
+pub fn part_stamp(section: &crate::PaperSection) -> String {
+    let mut h = Sha256::new();
+    h.update(norm(&section.title).as_bytes());
+    for p in &section.paragraphs {
+        h.update([0u8]);
+        h.update(norm(p).as_bytes());
+    }
+    hex::encode(&h.finalize()[..8])
+}
+
+/// The same for the whole paper (the stamp of [`crate::Brief::OVERALL`]).
+pub fn paper_stamp(paper: &crate::PaperDoc) -> String {
+    let mut h = Sha256::new();
+    for s in &paper.sections {
+        h.update(part_stamp(s).as_bytes());
+    }
+    hex::encode(&h.finalize()[..8])
+}
+
+/// `{…}` right after `\name` (optional `[…]` skipped), honouring nested braces.
+fn argument<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name) {
+        let after = from + i + name.len();
+        from = after;
+        let rest = &text[after..];
+        // `\caption` must not match `\captionsetup`
+        if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let mut rest = rest.trim_start();
+        if rest.starts_with('[') {
+            let Some(close) = rest.find(']') else { continue };
+            rest = rest[close + 1..].trim_start();
+        }
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let mut depth = 0usize;
+        for (j, c) in rest.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(&rest[1..j]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// What a block of a section is. A figure or a table is a block that opens such an environment
+/// (`figure`, `figure*`, `table`, `table*`, `longtable`, `sidewaystable`…); an equation one that
+/// opens `equation`, `align`, `gather`, `multline` or `\[`; everything else is prose.
+pub fn block(text: &str) -> crate::Block {
+    use crate::BlockKind::*;
+    let t = text.trim_start();
+    let env = t.strip_prefix("\\begin{").and_then(|r| r.split('}').next()).map(|e| e.trim_end_matches('*')).unwrap_or("");
+    let kind = match env {
+        e if e.ends_with("figure") => Figure,
+        e if e.ends_with("table") || e == "tabular" || e == "tabularx" => Table,
+        "equation" | "align" | "gather" | "multline" | "eqnarray" => Equation,
+        _ if t.starts_with("\\[") || t.starts_with("$$") => Equation,
+        _ => Text,
+    };
+    if kind == Text {
+        return crate::Block { kind, caption: String::new(), label: String::new(), image: None };
+    }
+    crate::Block {
+        kind,
+        caption: argument(text, "\\caption").map(norm).unwrap_or_default(),
+        label: argument(text, "\\label").map(norm).unwrap_or_default(),
+        image: if kind == Figure { argument(text, "\\includegraphics").map(|f| f.trim().to_string()).filter(|f| !f.is_empty()) } else { None },
+    }
 }
 
 /// Now, RFC 3339 in UTC to the second (`2026-12-05T09:30:00Z`).
@@ -123,6 +205,31 @@ mod tests {
         assert_eq!(estimate_tokens("abcd"), 1);
         assert_eq!(estimate_tokens("abcde"), 2);
         assert_eq!(estimate_tokens("樹蔭降溫"), 4);
+    }
+
+    #[test]
+    fn a_block_is_prose_a_figure_a_table_or_an_equation() {
+        use crate::BlockKind::*;
+        assert_eq!(block("樹蔭讓街道降溫。").kind, Text);
+        let fig = block("\\begin{figure}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{figures/trees.pdf}\n\\caption{樹冠密度與 \\textbf{氣溫} 的關係}\n\\label{fig:canopy}\n\\end{figure}");
+        assert_eq!((fig.kind, fig.caption.as_str(), fig.label.as_str(), fig.image.as_deref()), (Figure, "樹冠密度與 \\textbf{氣溫} 的關係", "fig:canopy", Some("figures/trees.pdf")));
+        let tab = block("\\begin{table*}\n\\captionsetup{font=small}\n\\caption[短]{三條街的量測}\\label{tab:streets}\n\\begin{tabular}{ll}a&b\\end{tabular}\n\\end{table*}");
+        assert_eq!((tab.kind, tab.caption.as_str(), tab.label.as_str(), tab.image), (Table, "三條街的量測", "tab:streets", None));
+        assert_eq!(block("\\begin{equation}\nT = T_0 - k c\n\\label{eq:cool}\n\\end{equation}").label, "eq:cool");
+        assert_eq!(block("\\[ a = b \\]").kind, Equation);
+        // a figure without a caption or a file is still a figure
+        let bare = block("\\begin{figure}\\end{figure}");
+        assert_eq!((bare.kind, bare.caption.as_str(), bare.image), (Figure, "", None));
+    }
+
+    #[test]
+    fn a_stamp_changes_when_one_paragraph_does() {
+        let sec = |p: &str| crate::PaperSection { file: "a.tex".into(), title: "方法".into(), paragraphs: vec!["第一段。".into(), p.into()] };
+        assert_eq!(part_stamp(&sec("第二段。")), part_stamp(&sec(" 第二段。 ")));
+        assert_ne!(part_stamp(&sec("第二段。")), part_stamp(&sec("第二段改了。")));
+        let doc = |p: &str| crate::PaperDoc { name: "n".into(), title: String::new(), sections: vec![sec(p)], stamp: String::new() };
+        assert_ne!(paper_stamp(&doc("第二段。")), paper_stamp(&doc("第二段改了。")));
+        assert_eq!(part_stamp(&sec("x")).len(), 16);
     }
 
     #[test]

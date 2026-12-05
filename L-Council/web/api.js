@@ -79,6 +79,8 @@
       interrupt: (id) => post(`${meeting(id)}/interrupt`),
       paper: (id) => get(`${meeting(id)}/paper`),
       focus: (id, file, index) => post(`${meeting(id)}/focus`, { file, index }),
+      /** The author scrolled the projected paper: `{file, first, last, current}` (places in the section). */
+      look: (id, v) => post(`${meeting(id)}/view`, { file: v.file, first: v.first, last: v.last, current: v.current }),
       search: (id, question) => post(`${meeting(id)}/search`, { question }),
       decideProposal: (id, pid, action) => post(`${meeting(id)}/proposals/${e(pid)}`, { action }),
       parked: (id, term, action) => post(`${meeting(id)}/parked/${e(term)}`, { action }),

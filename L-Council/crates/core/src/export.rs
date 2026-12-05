@@ -202,6 +202,7 @@ mod tests {
             parked: vec![],
             proposals: vec![],
             minutes: Minutes::default(),
+            view: None,
             last_event: 0,
             warnings: vec![],
         }

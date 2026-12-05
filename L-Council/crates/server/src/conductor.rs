@@ -327,6 +327,7 @@ impl Inner {
             parked: store.parked(id)?,
             proposals,
             minutes: store.minutes(id)?,
+            view: store.view(id)?,
             last_event,
             warnings,
             log,
@@ -488,7 +489,7 @@ impl Inner {
     /// What a seat reads before it answers: its buffer and the meeting so far.
     fn situation(&self, m: &Meet, seat: &Seat, log: &[Utterance], line: Option<String>) -> Result<Situation> {
         let parts = self.cx.store.buffer(&m.id, &seat.id)?;
-        Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), items: prompt::items(&parts, log), line })
+        Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), items: prompt::items(&parts, log), scene: Default::default(), line })
     }
 
     // ── hands ──────────────────────────────────────────
@@ -859,6 +860,17 @@ impl Room for Conductor {
     async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()> {
         self.inner.focus(id, file, index).await
     }
+    async fn look(&self, id: &str, v: lc_core::View) -> Result<()> {
+        // a stand-in until the package that owns this file builds it: the view is kept and shown
+        if !v.valid() {
+            return Err(Error::Invalid("看到的範圍不對".into()));
+        }
+        let m = self.inner.meet(id)?;
+        self.inner.cx.store.put_view(&m.id, &v)?;
+        let second = self.inner.spy.snapshot(id).0.screen.and_then(|s| s.second);
+        self.inner.emit(id, Event::Screen { screen: Screen { main: Some(Shown::Paper { view: v }), second } });
+        Ok(())
+    }
     async fn search(&self, id: &str, question: &str) -> Result<()> {
         self.inner.search(id, question).await
     }
@@ -1029,6 +1041,9 @@ mod tests {
                 f();
             }
             Ok("這幾段的整理".into())
+        }
+        async fn brief(&self, input: lc_core::BriefIn) -> lc_core::BriefOut {
+            lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: None }
         }
     }
 

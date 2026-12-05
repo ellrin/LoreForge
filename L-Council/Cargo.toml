@@ -20,6 +20,7 @@ lore-learn = { path = "../commons/crates/lore-learn" }
 lore-cards = { path = "../commons/crates/lore-cards" }
 kb-core = { path = "../commons/crates/kb-core" }
 lore-research = { path = "../commons/crates/lore-research" }
+lore-catalog = { path = "../commons/crates/lore-catalog" }
 lore-words = { path = "../commons/crates/lore-words" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

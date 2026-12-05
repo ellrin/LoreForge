@@ -238,6 +238,9 @@ mod tests {
 
     #[async_trait]
     impl Paper for NoPaper {
+        async fn figure(&self, _: &str, _: &str) -> lc_core::Result<lc_core::Picture> {
+            Err(Error::Unavailable("連不上".into()))
+        }
         async fn list(&self) -> lc_core::Result<Vec<Topic>> {
             Err(Error::Unavailable("連不上".into()))
         }
@@ -513,6 +516,18 @@ mod tests {
     struct NoNewMeeting(Arc<lc_core::fake::MemStore>);
 
     impl Store for NoNewMeeting {
+        fn put_brief(&self, id: &str, seat: &str, b: lc_core::Brief) -> lc_core::Result<lc_core::Brief> {
+            self.0.put_brief(id, seat, b)
+        }
+        fn briefs(&self, id: &str, seat: &str) -> lc_core::Result<Vec<lc_core::Brief>> {
+            self.0.briefs(id, seat)
+        }
+        fn view(&self, id: &str) -> lc_core::Result<Option<lc_core::View>> {
+            self.0.view(id)
+        }
+        fn put_view(&self, id: &str, v: &lc_core::View) -> lc_core::Result<()> {
+            self.0.put_view(id, v)
+        }
         fn create(&self, _: &Meeting) -> lc_core::Result<()> {
             Err(Error::Conflict("存不進去".into()))
         }

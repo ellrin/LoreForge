@@ -1,13 +1,14 @@
 //! L-Council's meeting, without a model engine or a web server (docs/l-council.md).
 //!
-//! Frozen in W0 and owned by the main line: [`types`], [`text`], [`prompt`], [`traits`], [`fake`],
-//! [`sample`] and this file. One package each: [`store`] (B1), [`turns`] (B2), [`buffer`] (D2),
+//! Frozen in W0 and owned by the main line: [`types`], [`text`], [`prompt`], [`record`], [`traits`],
+//! [`fake`], [`sample`] and this file. One package each: [`store`] (B1), [`turns`] (B2), [`buffer`] (D2),
 //! [`roles`] (K), [`export`] (M).
 
 pub mod buffer;
 pub mod export;
 pub mod fake;
 pub mod prompt;
+pub mod record;
 pub mod roles;
 pub mod sample;
 pub mod store;

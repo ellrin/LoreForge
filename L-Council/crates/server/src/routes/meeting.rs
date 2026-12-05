@@ -105,6 +105,7 @@ pub async fn focus(State(s): State<Shared>, Path(id): Path<String>, Body(b): Bod
 
 #[derive(Serialize)]
 pub struct Outline {
+    title: String,
     sections: Vec<OutlineSection>,
 }
 
@@ -112,27 +113,72 @@ pub struct Outline {
 pub struct OutlineSection {
     file: String,
     title: String,
-    /// One line per paragraph, in the paper's order: its opening words.
-    paragraphs: Vec<String>,
+    /// The blocks of the section in the paper's order; the place in this list is the index a
+    /// view counts in.
+    blocks: Vec<OutlineBlock>,
 }
 
-/// How much of a paragraph the list shows.
-const OPENING: usize = 40;
-
-fn opening(text: &str) -> String {
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if words.chars().count() <= OPENING { words } else { words.chars().take(OPENING).chain(['…']).collect() }
+#[derive(Serialize)]
+pub struct OutlineBlock {
+    /// The block as it is written.
+    text: String,
+    #[serde(flatten)]
+    what: lc_core::Block,
+    /// Where the page gets a figure's picture (`GET …/figure?file=…`); only on a figure with a file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    picture: Option<String>,
 }
 
-/// `GET /api/meetings/{id}/paper` → `{"sections": [{"file", "title", "paragraphs": ["…"]}]}`: the
-/// meeting's paper as L-Paper has it now, each paragraph as its opening words. The author picks
-/// the paragraph to discuss from it (`POST …/focus` with the file and the position in the list).
+/// One URL query value: everything but letters, digits and `-_.~/` is `%XX`.
+fn query_value(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// `GET /api/meetings/{id}/paper` → `{"title", "sections": [{"file", "title", "blocks": [{"text",
+/// "kind": "text" | "figure" | "table" | "equation", "caption", "label", "image"?, "picture"?}]}]}`:
+/// the meeting's paper as L-Paper has it now, whole. The projection shows it and the author
+/// scrolls through it (`POST …/view`).
 pub async fn paper(State(s): State<Shared>, Path(id): Path<String>) -> Res<Json<Outline>> {
     meeting_id(&id)?;
     let m = s.cx.store.meeting(&id)?;
     let doc = s.cx.paper.read(&m.topic.doc).await?;
-    let sections = doc.sections.into_iter().map(|x| OutlineSection { paragraphs: x.paragraphs.iter().map(|p| opening(p)).collect(), file: x.file, title: x.title }).collect();
-    Ok(Json(Outline { sections }))
+    let block = |p: String| {
+        let what = text::block(&p);
+        let picture = what.image.as_ref().map(|f| format!("/api/meetings/{id}/figure?file={}", query_value(f)));
+        OutlineBlock { text: p, what, picture }
+    };
+    let sections = doc.sections.into_iter().map(|x| OutlineSection { blocks: x.paragraphs.into_iter().map(block).collect(), file: x.file, title: x.title }).collect();
+    Ok(Json(Outline { title: if doc.title.is_empty() { doc.name } else { doc.title }, sections }))
+}
+
+#[derive(Deserialize)]
+pub struct FigureAt {
+    #[serde(default)]
+    file: String,
+}
+
+/// `GET /api/meetings/{id}/figure?file=figures/x.pdf` → the figure's picture (its own media type).
+pub async fn figure(State(s): State<Shared>, Path(id): Path<String>, axum::extract::Query(q): axum::extract::Query<FigureAt>) -> Res<axum::response::Response> {
+    meeting_id(&id)?;
+    let file = q.file.trim();
+    if file.is_empty() || file.starts_with('/') || file.split('/').any(|part| part.is_empty() || part.starts_with('.')) {
+        return Err(ApiError::bad("圖的檔名不對"));
+    }
+    let m = s.cx.store.meeting(&id)?;
+    let pic = s.cx.paper.figure(&m.topic.doc, file).await?;
+    Ok(([(header::CONTENT_TYPE, pic.mime), (header::CACHE_CONTROL, "no-cache".to_string())], pic.bytes).into_response())
+}
+
+/// `POST /api/meetings/{id}/view` `{"file": "method.tex", "first": 2, "last": 4, "current": 3}` →
+/// 202 `{}`: the author scrolled the projected paper to these blocks (0-based places in the
+/// section, `first <= current <= last`). The page sends it when the scrolling has stopped.
+pub async fn look(State(s): State<Shared>, Path(id): Path<String>, Body(v): Body<lc_core::View>) -> Accepted {
+    meeting_id(&id)?;
+    if v.file.trim().is_empty() || !v.valid() {
+        return Err(ApiError::bad("看到的範圍不對"));
+    }
+    s.room.look(&id, v).await?;
+    accepted()
 }
 
 #[derive(Deserialize)]
@@ -240,30 +286,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_paper_is_listed_by_section_with_each_paragraph_s_opening_words() {
+    async fn the_paper_comes_whole_with_what_each_block_is() {
         let kit = Kit::new();
         let (status, body) = call(&kit.app(), "GET", "/api/meetings/m0sample/paper", None).await;
         assert_eq!(status, StatusCode::OK);
         let want = sample::paper();
+        assert_eq!(body["title"].as_str(), Some(want.title.as_str()));
         let sections = body["sections"].as_array().expect("sections");
         assert_eq!(sections.len(), want.sections.len());
         for (got, sec) in sections.iter().zip(&want.sections) {
             assert_eq!((got["file"].as_str(), got["title"].as_str()), (Some(sec.file.as_str()), Some(sec.title.as_str())));
-            let lines = got["paragraphs"].as_array().expect("paragraphs");
-            // one line per paragraph, in order: the position in the list is the index `focus` takes
-            assert_eq!(lines.len(), sec.paragraphs.len());
-            for (line, text) in lines.iter().zip(&sec.paragraphs) {
-                let line = line.as_str().expect("a line");
-                assert!(line.chars().count() <= OPENING + 1, "{line}");
-                assert!(text.starts_with(line.trim_end_matches('…')), "{line} is not how {text} opens");
-            }
+            let blocks = got["blocks"].as_array().expect("blocks");
+            // one per block, in order and whole: the place in the list is the index a view counts in
+            assert_eq!(blocks.iter().map(|b| b["text"].as_str().unwrap_or("")).collect::<Vec<_>>(), sec.paragraphs.iter().map(String::as_str).collect::<Vec<_>>());
         }
-        assert!(sections.iter().flat_map(|x| x["paragraphs"].as_array().expect("paragraphs")).any(|l| l.as_str().is_some_and(|l| l.ends_with('…'))), "a long paragraph is cut");
-        // a short paragraph is whole, breaks inside it are one space
-        assert_eq!(opening("  行道樹\n  降溫。 "), "行道樹 降溫。");
+        let results = sections.iter().find(|x| x["file"] == "results.tex").expect("results")["blocks"].as_array().expect("blocks");
+        assert_eq!((results[0]["kind"].as_str(), results[0].get("picture")), (Some("text"), None));
+        let fig = &results[2];
+        assert_eq!((fig["kind"].as_str(), fig["label"].as_str(), fig["image"].as_str()), (Some("figure"), Some("fig:canopy"), Some("figures/canopy-temperature.pdf")));
+        assert_eq!(fig["picture"].as_str(), Some("/api/meetings/m0sample/figure?file=figures/canopy-temperature.pdf"));
+        assert!(fig["caption"].as_str().is_some_and(|c| c.starts_with("樹冠覆蓋率")));
+        assert_eq!((results[4]["kind"].as_str(), results[4]["label"].as_str(), results[4].get("picture")), (Some("table"), Some("tab:streets"), None));
+        // the picture of a figure, as the paper gives it
+        let res = kit.app().oneshot(Request::get(fig["picture"].as_str().expect("url")).body(HttpBody::empty()).expect("request")).await.expect("response");
+        assert_eq!((res.status(), res.headers()["content-type"].to_str().ok()), (StatusCode::OK, Some("image/png")));
+        for bad in ["", "/etc/passwd", "figures/../x.png", "figures/.hidden"] {
+            assert_eq!(call(&kit.app(), "GET", &format!("/api/meetings/m0sample/figure?file={bad}"), None).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(query_value("figures/a b&c.png"), "figures/a%20b%26c.png");
         // no such meeting; an id that is no folder name
         assert_eq!(call(&kit.app(), "GET", "/api/meetings/nope/paper", None).await.0, StatusCode::NOT_FOUND);
         assert_eq!(call(&kit.app(), "GET", "/api/meetings/a%20b/paper", None).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn where_the_author_looks_goes_to_the_room() {
+        let kit = Kit::new();
+        let (status, _) = call(&kit.app(), "POST", "/api/meetings/m0sample/view", Some(json!({"file": "method.tex", "first": 2, "last": 4, "current": 3}))).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(calls(&kit), ["look m0sample method.tex 2 4 3"]);
+        for bad in [json!({"file": "", "first": 0, "last": 0, "current": 0}), json!({"file": "a.tex", "first": 3, "last": 2, "current": 3}), json!({"file": "a.tex", "first": 1, "last": 4, "current": 0})] {
+            assert_eq!(call(&kit.app(), "POST", "/api/meetings/m0sample/view", Some(bad)).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(calls(&kit).len(), 1);
     }
 
     #[tokio::test]
@@ -415,6 +480,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl lc_core::Room for Refusing {
+        async fn look(&self, _: &str, _: lc_core::View) -> lc_core::Result<()> {
+            Err((self.0)())
+        }
         async fn view(&self, _: &str) -> lc_core::Result<MeetingView> {
             Err((self.0)())
         }

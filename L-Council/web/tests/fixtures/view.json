@@ -326,6 +326,10 @@
         "field": "",
         "id": "scribe",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": false,
           "id": "scribe",
           "kind": "scribe",
@@ -341,6 +345,10 @@
         "field": "",
         "id": "search",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": false,
           "id": "search",
           "kind": "search",
@@ -356,6 +364,10 @@
         "field": "都市微氣候",
         "id": "expert-1",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": false,
           "id": "expert",
           "kind": "expert",
@@ -371,6 +383,10 @@
         "field": "植物生理",
         "id": "expert-2",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": false,
           "id": "expert",
           "kind": "expert",
@@ -386,6 +402,10 @@
         "field": "都市設計",
         "id": "expert-3",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": false,
           "id": "expert",
           "kind": "expert",
@@ -401,6 +421,10 @@
         "field": "",
         "id": "user",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": false,
           "id": "user",
           "kind": "user",
@@ -416,6 +440,10 @@
         "field": "",
         "id": "echo",
         "role": {
+          "cloud": {
+            "effort": "high",
+            "model": "sonnet"
+          },
           "edits": true,
           "id": "echo",
           "kind": "echo",
@@ -574,14 +602,13 @@
   ],
   "screen": {
     "main": {
-      "anchor": {
+      "kind": "paper",
+      "view": {
+        "current": 1,
         "file": "intro.tex",
-        "hash": "f8038c1439ccca91",
-        "index": 1
-      },
-      "kind": "paragraph",
-      "text": "街道的高寬比比預期更能解釋同一條街兩側的溫差，這在窄街更明顯。夜間的散熱比預期更能解釋整個街廓的降溫幅度，文獻裡的數字差距很大。夜間的散熱會影響同一條街兩側的溫差，這在窄街更明顯。鋪面的反照率明顯拉低量測結果的變異，但樣本只涵蓋三條街。午後的風向在夏季左右了整個街廓的降溫幅度，文獻裡的數字差距很大。",
-      "title": "緒論"
+        "first": 1,
+        "last": 2
+      }
     },
     "second": {
       "id": "p0sample",
@@ -615,5 +642,11 @@
     }
   ],
   "turn": "expert-1",
+  "view": {
+    "current": 1,
+    "file": "intro.tex",
+    "first": 1,
+    "last": 2
+  },
   "warnings": []
 }

@@ -138,7 +138,7 @@ mod tests {
     }
 
     fn role(id: &str, kind: RoleKind, name: &str) -> Role {
-        Role { id: id.into(), name: name.into(), kind, traits: String::new(), speaks_first: false, web: false, edits: false, voice: String::new(), voice_rate: 1.0, picture: None }
+        Role { id: id.into(), name: name.into(), kind, traits: String::new(), speaks_first: false, web: false, edits: false, voice: String::new(), voice_rate: 1.0, picture: None, cloud: crate::Cloud::default() }
     }
 
     #[test]

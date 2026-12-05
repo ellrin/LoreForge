@@ -375,7 +375,7 @@ mod tests {
     fn situation(store: &MemStore, line: Option<&str>) -> Situation {
         let m = sample::meeting();
         let seat = m.seat("expert-1").unwrap().clone();
-        Situation { meeting: m, items: sample_items(store, "expert-1"), seat, line: line.map(str::to_string) }
+        Situation { meeting: m, items: sample_items(store, "expert-1"), scene: Default::default(), seat, line: line.map(str::to_string) }
     }
 
     fn models_with(hand: &[&str], speak: &[&str]) -> Arc<Models> {

@@ -8,7 +8,7 @@
 //! once it runs is tried once more on the other kind of engine.
 
 use async_trait::async_trait;
-use lc_core::{Error, OnPiece, Result, Source};
+use lc_core::{Cloud, Error, OnPiece, Picture, Result, Source};
 use lore_llm::catalog::Catalog;
 use lore_llm::claude_code::{Cache, Cli};
 use lore_llm::router::{ApiAccess, LocalAccess, StandardFactory, SubscriptionAccess};
@@ -47,11 +47,16 @@ pub struct Ask {
     pub user: String,
     pub schema: Option<Value>,
     pub temperature: f32,
+    /// The cloud model of the role that asks (its seat's choice); `None` = the task's own.
+    pub cloud: Option<Cloud>,
+    /// Pictures for the model to look at (PNG, JPEG, WebP or GIF; anything else is not sent:
+    /// [`Ask::picture`] says so).
+    pub pictures: Vec<Picture>,
 }
 
 impl Ask {
     pub fn new(system: impl Into<String>, user: impl Into<String>) -> Ask {
-        Ask { system: system.into(), user: user.into(), schema: None, temperature: 0.2 }
+        Ask { system: system.into(), user: user.into(), schema: None, temperature: 0.2, cloud: None, pictures: Vec::new() }
     }
     /// A seat's request: `system`, then the stream and the ask as the one user message, so that
     /// the request of one turn is the beginning of the next ([`lc_core::prompt`]).
@@ -66,12 +71,39 @@ impl Ask {
         self.temperature = t;
         self
     }
+    /// Asked with this role's cloud model and effort (tried first; the task's own order after it).
+    pub fn cloud(mut self, c: &Cloud) -> Ask {
+        self.cloud = Some(c.clone());
+        self
+    }
+    /// A picture a model can look at. `false` (and nothing added) for a kind no engine takes,
+    /// such as a PDF: the caller says so in its warnings.
+    pub fn picture(&mut self, p: &Picture) -> bool {
+        let ok = matches!(p.mime.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/gif");
+        if ok {
+            self.pictures.push(p.clone());
+        }
+        ok
+    }
     fn request(&self) -> LlmRequest {
         let mut req = LlmRequest::prompt(self.system.clone(), self.user.clone()).temperature(self.temperature);
         if let Some(s) = &self.schema {
             req = req.json(s.clone());
         }
+        if let Some(c) = &self.cloud {
+            req = req.effort(c.effort.clone());
+        }
+        for p in &self.pictures {
+            req = req.image(lore_llm::Image::from_bytes(p.mime.clone(), &p.bytes));
+        }
         req
+    }
+    /// How the router is asked: the role's model first when there is one.
+    fn route(&self) -> RouteOptions {
+        match &self.cloud {
+            Some(c) if c.valid() => RouteOptions::prefer(c.model_ref()),
+            _ => RouteOptions::default(),
+        }
     }
 }
 
@@ -236,7 +268,7 @@ impl Models {
             }
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
-                let opts = RouteOptions::default();
+                let opts = ask.route();
                 let route = router.provider_for_with(task_id, &opts).await.map_err(|e| e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string())?;
                 let failed = match call_on(&*route.provider, &route.apply(req.clone()), &call, &began).await {
                     Ok(out) => return Ok(out),
@@ -311,6 +343,31 @@ mod tests {
             assert!(lc_core::SEAT_ROOM * 5 / 4 + answer + 500 <= context, "{id}: a seat of {} does not fit a request of {context}", lc_core::SEAT_ROOM);
         }
         assert!(lc_core::SEAT_ROOM <= lc_core::SEAT_TOKENS);
+        // what a seat reads is far below what one request can hold: there is room to spare when
+        // the estimate runs low
+        assert!(lc_core::SCENE_TOKENS * 2 <= lc_core::SEAT_ROOM);
+    }
+
+    #[test]
+    fn a_role_s_own_cloud_model_and_effort_go_into_its_request() {
+        let cloud = lc_core::Cloud { model: "opus".into(), effort: "medium".into() };
+        let ask = Ask::new("s", "u").cloud(&cloud);
+        assert_eq!(ask.request().effort.as_deref(), Some("medium"));
+        assert_eq!(ask.route().override_ref.as_deref(), Some("claude:opus"));
+        assert!(!ask.route().strict, "the task's own models are still tried after it");
+        // no choice: the task decides; a name that is no model name is not sent on
+        assert_eq!((Ask::new("s", "u").request().effort, Ask::new("s", "u").route().override_ref), (None, None));
+        let odd = lc_core::Cloud { model: "son net:x".into(), effort: "high".into() };
+        assert_eq!(Ask::new("s", "u").cloud(&odd).route().override_ref, None);
+        // the default is the author's: Sonnet, high
+        let d = lc_core::Cloud::default();
+        assert_eq!((d.model_ref().as_str(), d.effort.as_str(), d.valid()), ("claude:sonnet", "high", true));
+        // a picture a model can look at is sent; a PDF is not, and the caller is told
+        let mut ask = Ask::new("s", "u");
+        assert!(ask.picture(&lc_core::Picture { mime: "image/png".into(), bytes: vec![1, 2, 3] }));
+        assert!(!ask.picture(&lc_core::Picture { mime: "application/pdf".into(), bytes: vec![1] }));
+        assert_eq!(ask.pictures.len(), 1);
+        assert!(ask.request().has_images());
     }
 
     #[test]

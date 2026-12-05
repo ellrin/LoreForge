@@ -89,6 +89,10 @@ impl LPaper {
 
 #[async_trait]
 impl lc_core::Paper for LPaper {
+    async fn figure(&self, _doc: &str, file: &str) -> Result<lc_core::Picture> {
+        // a stand-in until the package that owns this file builds it
+        Err(Error::Unavailable(format!("還讀不到圖 {file}")))
+    }
     async fn list(&self) -> Result<Vec<Topic>> {
         let v = self.wire.get("/api/home/papers", None).await?;
         let cards = v.as_array().ok_or_else(unreadable)?;

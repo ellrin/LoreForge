@@ -18,6 +18,8 @@ lore-learn.workspace = true
 lore-cards.workspace = true
 kb-core.workspace = true
 lore-research.workspace = true
+# the whole text of a downloaded PDF (會前閱讀 reads the full text)
+lore-catalog.workspace = true
 lore-words.workspace = true
 async-trait.workspace = true
 serde.workspace = true

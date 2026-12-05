@@ -61,7 +61,7 @@ test("every route of the plan has its call", async () => {
   const a = api(fetchFn, "");
   const given = {
     topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [x.topic, x.purpose, x.experts],
-    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], focus: [x.id, x.focus.file, x.focus.index],
+    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], focus: [x.id, x.focus.file, x.focus.index], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job],
   };
@@ -81,9 +81,9 @@ test("every route of the plan has its call", async () => {
   const urls = [];
   events((u) => { urls.push(u); return new FakeSource(u); }, "", x.id, 0, () => {})();
   seen.push({ method: "GET", path: new URL(urls[0], "http://x").pathname });
-  // every route of the table is reached, except the two the page uses as an address (an <img src>
-  // and a download link), not as a call
-  const asAddress = ["/api/roles/{id}/picture", "/api/meetings/{id}/minutes.md"];
+  // every route of the table is reached, except the three the page uses as an address (two
+  // <img src> and a download link), not as a call
+  const asAddress = ["/api/roles/{id}/picture", "/api/meetings/{id}/minutes.md", "/api/meetings/{id}/figure"];
   for (const p of asAddress) assert.ok(routes.some((r) => r.path === p), `${p} is still a route`);
   for (const r of routes.filter((r) => !asAddress.includes(r.path))) {
     assert.ok(seen.some((s) => s.method === r.method && matcher(r).test(s.path)), `no call for ${r.method} ${r.path}`);

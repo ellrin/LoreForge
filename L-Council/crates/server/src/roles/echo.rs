@@ -102,6 +102,9 @@ mod tests {
 
     #[async_trait]
     impl Paper for Spy {
+        async fn figure(&self, doc: &str, file: &str) -> Result<lc_core::Picture> {
+            self.inner.figure(doc, file).await
+        }
         async fn list(&self) -> Result<Vec<Topic>> {
             self.note("list");
             self.inner.list().await

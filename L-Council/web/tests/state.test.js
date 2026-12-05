@@ -360,7 +360,9 @@ test("the second screen resolves its proposal", () => {
   const v = view();
   const s = LC.initial(v);
   const sc = LC.screens(s);
-  assert.equal(sc.main.kind, "paragraph");
+  // the main screen is the paper at the author's view
+  assert.equal(sc.main.kind, "paper");
+  assert.deepEqual(sc.main.view, v.view);
   assert.deepEqual({ ...sc.main }, v.screen.main);
   assert.equal(v.screen.second.kind, "proposal");
   assert.equal(sc.second.kind, "proposal");

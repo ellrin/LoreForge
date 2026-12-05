@@ -61,8 +61,10 @@ fn main_shown(log: &[Utterance]) -> Option<Shown> {
 }
 
 /// The search person's answer; one without a page read is an error, never an answer.
-async fn find(cx: &Ctx, question: &str, about: &str) -> Result<SearchAnswer> {
-    let a = cx.search.answer(question, about).await?;
+async fn find(cx: &Ctx, m: &Meeting, question: &str, about: &str) -> Result<SearchAnswer> {
+    // the search person's model in this meeting (a meeting without one cannot get here)
+    let cloud = seat_of(m, RoleKind::Search).map(|s| s.role.cloud.clone()).unwrap_or_default();
+    let a = cx.search.answer(&cloud, question, about).await?;
     if a.sources.is_empty() {
         return Err(Error::Unavailable(NO_PAGE.into()));
     }
@@ -230,7 +232,7 @@ pub async fn ask_search(cx: &Ctx, meeting: &str, question: &str) -> Result<()> {
     said(cx, meeting, Utterance::new(AUTHOR, UtteranceKind::Ask, question))?;
     let mut q = Query { id: new_id("q"), seat: AUTHOR.into(), question: question.into(), state: QueryState::Running, answer: String::new(), sources: Vec::new(), at: now() };
     cx.store.put_query(meeting, &q)?;
-    match find(cx, question, &about(&m)).await {
+    match find(cx, &m, question, &about(&m)).await {
         Ok(a) => {
             q.state = QueryState::Done;
             q.answer = a.text.clone();
@@ -292,7 +294,7 @@ pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
     let mut failed = Vec::new();
     while let Some(mut q) = claim(cx, meeting)? {
         // a request of a seat that is not at this table has nowhere to be answered to
-        let answer = if m.seat(&q.seat).is_some() { find(cx, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
+        let answer = if m.seat(&q.seat).is_some() { find(cx, &m, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
         match answer {
             Ok(a) => {
                 {
@@ -716,7 +718,7 @@ mod tests {
         struct NoPages;
         #[async_trait]
         impl Search for NoPages {
-            async fn answer(&self, _question: &str, _about: &str) -> Result<SearchAnswer> {
+            async fn answer(&self, _cloud: &lc_core::Cloud, _question: &str, _about: &str) -> Result<SearchAnswer> {
                 Ok(SearchAnswer { text: "憑空的答案".into(), sources: vec![] })
             }
         }
@@ -786,7 +788,7 @@ mod tests {
         struct BadOnes;
         #[async_trait]
         impl Search for BadOnes {
-            async fn answer(&self, question: &str, _about: &str) -> Result<SearchAnswer> {
+            async fn answer(&self, _cloud: &lc_core::Cloud, question: &str, _about: &str) -> Result<SearchAnswer> {
                 if question.contains("壞") {
                     return Err(Error::Unavailable("斷線了".into()));
                 }

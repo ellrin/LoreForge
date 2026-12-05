@@ -12,13 +12,33 @@ pub type SeatId = String;
 pub const AUTHOR: &str = "author";
 /// The 暫存區 holds at most this many terms per meeting.
 pub const PARKED_MAX: usize = 8;
-/// What one seat is meant to hold (its buffer and the meeting so far), in estimated tokens.
+/// The most 文案 one seat keeps in stock (every part of the paper together), in estimated tokens:
+/// the author's 「給到40000都可以」. The stock is what lets a seat answer while its cloud side is slow.
 pub const SEAT_TOKENS: usize = 40_000;
-/// What a seat's request can hold today, in estimated tokens. Lore's shared local model gives a
-/// request 32,000 (`lc-hand`, `lc-speak` in the server's tasks.toml); the answer, the instructions
-/// and the estimate running low for English and LaTeX (it assumes four characters a token, three
-/// is common) take the rest. Becomes [`SEAT_TOKENS`] with the shared local seats (package C1).
+/// The most one request of a seat's local model can hold, in estimated tokens. Lore's shared local
+/// model gives a request 32,000 (`lc-hand`, `lc-speak` in the server's tasks.toml); the answer, the
+/// instructions and the estimate running low for English and LaTeX (it assumes four characters a
+/// token, three is common) take the rest. A request is built to [`SCENE_TOKENS`], far below this.
 pub const SEAT_ROOM: usize = 24_000;
+/// What a seat reads before it answers ([`crate::prompt::Scene`]), in estimated tokens, at most:
+/// the sum of the five shares below. Small on purpose: the local model answers at once, and a
+/// move to another part of the paper costs one short read, not minutes.
+pub const SCENE_TOKENS: usize = OVERALL_TOKENS + BRIEF_TOKENS + VISIBLE_TOKENS + MINUTES_TOKENS + RECENT_TOKENS;
+/// A seat's 文案 about the whole paper.
+pub const OVERALL_TOKENS: usize = 600;
+/// A seat's 文案 for one part of the paper (a section).
+pub const BRIEF_TOKENS: usize = 1_500;
+/// The paragraphs, figures and tables the author is looking at.
+pub const VISIBLE_TOKENS: usize = 2_500;
+/// The record as the scribe tidied it.
+pub const MINUTES_TOKENS: usize = 1_500;
+/// The latest utterances, word for word.
+pub const RECENT_TOKENS: usize = 1_500;
+/// The utterances a seat always reads word for word, even when the minutes already cover them.
+pub const RECENT_KEEP: usize = 4;
+/// What a seat's 背後靈 may be given from its material (full-text notes, search answers), in
+/// estimated tokens, besides the paper and the record. A cloud model reads this, never the local one.
+pub const LIBRARY_TOKENS: usize = 120_000;
 /// A seat's speech is 3 to 10 sentences.
 pub const SENTENCES_MIN: usize = 3;
 pub const SENTENCES_MAX: usize = 10;
@@ -74,6 +94,46 @@ pub struct Role {
     /// in. `None` = the default icon of the kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
+    /// The cloud model of this role (an expert's 背後靈, the scribe, the search person). A seat's
+    /// copy is what the author chose when the meeting was set up.
+    #[serde(default)]
+    pub cloud: Cloud,
+}
+
+/// Which cloud model a role uses, and how hard it thinks. The author's default: Sonnet, high.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cloud {
+    /// A Claude alias or id of lore-llm's catalog (`haiku`, `sonnet`, `opus`…).
+    #[serde(default = "Cloud::default_model")]
+    pub model: String,
+    /// `low`, `medium` or `high`.
+    #[serde(default = "Cloud::default_effort")]
+    pub effort: String,
+}
+
+impl Cloud {
+    pub const EFFORTS: [&'static str; 3] = ["low", "medium", "high"];
+    fn default_model() -> String {
+        "sonnet".into()
+    }
+    fn default_effort() -> String {
+        "high".into()
+    }
+    /// The model as lore-llm names it (`claude:sonnet`).
+    pub fn model_ref(&self) -> String {
+        format!("claude:{}", self.model.trim())
+    }
+    /// A model name without spaces or `:` and one of the three efforts.
+    pub fn valid(&self) -> bool {
+        let m = self.model.trim();
+        !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) && Self::EFFORTS.contains(&self.effort.as_str())
+    }
+}
+
+impl Default for Cloud {
+    fn default() -> Cloud {
+        Cloud { model: Cloud::default_model(), effort: Cloud::default_effort() }
+    }
 }
 
 /// One seat of a meeting: a copy of the role as it was when the meeting was set up.
@@ -178,6 +238,30 @@ impl Utterance {
     }
 }
 
+/// What the author is looking at: the projected paper scrolled to these paragraphs of one section.
+/// 「滑到哪邊討論到哪邊」: this is what the seats talk about, and what their 文案 is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    /// Section file.
+    pub file: String,
+    /// The first and the last paragraph in view (0-based, both included, `first <= last`).
+    pub first: usize,
+    pub last: usize,
+    /// 當前段落: the one paragraph marked on the projection (`first <= current <= last`); what
+    /// echo rewrites.
+    pub current: usize,
+}
+
+impl View {
+    pub fn valid(&self) -> bool {
+        self.first <= self.current && self.current <= self.last
+    }
+    /// 「第 3 段」 or 「第 3–5 段」.
+    pub fn label(&self) -> String {
+        if self.first == self.last { format!("第 {} 段", self.first + 1) } else { format!("第 {}–{} 段", self.first + 1, self.last + 1) }
+    }
+}
+
 /// A raised hand: the seat and its one line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hand {
@@ -202,7 +286,10 @@ pub enum BufferSource {
     Summary,
 }
 
-/// `seats/<seat>/buffer.jsonl`, one per line; only ever appended to (整理 rewrites the file).
+/// A piece of a seat's material: the full-text notes of its literature and the search answers it
+/// asked for. Read by the seat's 背後靈 (a cloud model) only; the local model never gets it, it
+/// gets the [`Brief`] written from it.
+/// `seats/<seat>/buffer.jsonl`, one per line; only ever appended to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BufferPart {
     pub id: String,
@@ -216,6 +303,39 @@ pub struct BufferPart {
     /// [`crate::text::estimate_tokens`] of `text`.
     #[serde(default)]
     pub tokens: usize,
+}
+
+/// 文案: what a seat's 背後靈 wrote for the seat to speak from, about one part of the paper.
+/// `seats/<seat>/briefs.jsonl`, one version per line, only ever appended to; the last version of a
+/// key is the one the seat reads. The 背後靈 read everything to write it; the seat reads only this.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Brief {
+    /// The section file it is about; [`Brief::OVERALL`] = the whole paper.
+    pub key: String,
+    /// Counts up from 1 per key; the store assigns it.
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub at: String,
+    pub text: String,
+    /// [`crate::text::estimate_tokens`] of `text`.
+    #[serde(default)]
+    pub tokens: usize,
+    /// [`crate::text::part_stamp`] of the section (or of the whole paper) as it read when this
+    /// was written: a different stamp now = the paper changed, write it again.
+    #[serde(default)]
+    pub stamp: String,
+    /// The last utterance its writer had read (0 = written before anything was said).
+    #[serde(default)]
+    pub upto: u64,
+}
+
+impl Brief {
+    pub const OVERALL: &'static str = "";
+    /// A new one for the store to place (`version` 0, `at` empty: the store fills both).
+    pub fn new(key: impl Into<String>, text: &str, stamp: impl Into<String>, upto: u64) -> Brief {
+        Brief { key: key.into(), version: 0, at: String::new(), text: text.trim().to_string(), tokens: crate::text::estimate_tokens(text.trim()), stamp: stamp.into(), upto }
+    }
 }
 
 /// A page the search person read.
@@ -409,7 +529,41 @@ pub enum Decision {
 pub struct PaperSection {
     pub file: String,
     pub title: String,
+    /// The blocks of the section as L-Paper splits them: a paragraph of prose, or a figure, a
+    /// table or an equation environment ([`crate::text::block`] tells which).
     pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockKind {
+    Text,
+    Figure,
+    Table,
+    Equation,
+}
+
+/// What a block of a section is, read from its LaTeX ([`crate::text::block`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    pub kind: BlockKind,
+    /// `\caption{…}` of a figure or a table, as written.
+    #[serde(default)]
+    pub caption: String,
+    /// `\label{…}`.
+    #[serde(default)]
+    pub label: String,
+    /// The first `\includegraphics` file of a figure (`figures/trees.pdf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// A figure's file as a seat's 背後靈 is shown it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// `image/png`, `image/jpeg`, `application/pdf`…
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 /// The paper as L-Paper gives it (`GET /api/papers/{name}`), reduced to what a meeting uses.
@@ -479,6 +633,8 @@ pub struct Minutes {
 pub enum Shown {
     /// A paragraph of the paper.
     Paragraph { anchor: Anchor, title: String, text: String },
+    /// The paper, scrolled to where the author is looking.
+    Paper { view: View },
     /// A rewrite waiting for 同意／不要 (by proposal id).
     Proposal { id: String },
     /// A search answer with the pages read.
@@ -497,8 +653,16 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// What the main projection shows: the paragraph the discussion last moved to (the last
-    /// `Focus` of the log). The title is the section's when the paper is at hand, else the file.
+    /// The main projection of a meeting: the paper at the author's view; before the author has
+    /// looked anywhere, the paper from its beginning (`None` only when the paper has no paragraph).
+    pub fn paper_at(view: Option<&View>, paper: &PaperDoc) -> Option<Shown> {
+        if let Some(v) = view {
+            return Some(Shown::Paper { view: v.clone() });
+        }
+        let first = paper.sections.iter().find(|s| !s.paragraphs.is_empty())?;
+        Some(Shown::Paper { view: View { file: first.file.clone(), first: 0, last: 0, current: 0 } })
+    }
+    /// Going away with `Shown::Paragraph` (the projection showed one picked paragraph).
     pub fn main_of(log: &[Utterance], paper: Option<&PaperDoc>) -> Option<Shown> {
         let u = log.iter().rev().find(|u| u.kind == UtteranceKind::Focus)?;
         let anchor = u.about.clone()?;
@@ -555,6 +719,9 @@ pub struct MeetingView {
     pub parked: Vec<Parked>,
     pub proposals: Vec<Proposal>,
     pub minutes: Minutes,
+    /// Where the author is looking (`None` = nowhere yet).
+    #[serde(default)]
+    pub view: Option<View>,
     /// `seq` of the last event sent; the page asks for events after it.
     pub last_event: u64,
     /// Skipped lines and other things the author can look at (never shown on the main screen).

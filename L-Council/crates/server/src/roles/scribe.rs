@@ -165,6 +165,10 @@ impl Scribe for ModelScribe {
         let answer = self.models.json(task::SCRIBE, &request(meeting, log, new, minutes)).await?;
         clean(&answer, log, new, minutes)
     }
+    async fn tidy(&self, _meeting: &Meeting, _minutes: &Minutes) -> Result<Minutes> {
+        // a stand-in until the package that owns this file builds it
+        Err(lc_core::Error::Unavailable("書記還不會整理記錄".into()))
+    }
 }
 
 #[cfg(test)]

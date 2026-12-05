@@ -2,7 +2,7 @@
 //! in [`crate::fake`]; a package is written and tested against these and the fakes, never against
 //! another package's unfinished code.
 
-use crate::prompt::StreamItem;
+use crate::prompt::{Scene, StreamItem};
 use crate::types::*;
 use crate::Result;
 use async_trait::async_trait;
@@ -22,8 +22,18 @@ pub trait Store: Send + Sync {
 
     fn append_part(&self, id: &str, seat: &str, part: BufferPart) -> Result<BufferPart>;
     fn buffer(&self, id: &str, seat: &str) -> Result<Vec<BufferPart>>;
-    /// 整理 only: the whole buffer of a seat is written again (the parts keep their `seq`).
+    /// Going away (a seat's material is no longer folded: a cloud model reads it).
     fn replace_buffer(&self, id: &str, seat: &str, parts: &[BufferPart]) -> Result<()>;
+
+    /// A new version of a seat's 文案 for `b.key`: a new line, never a rewrite. Assigns `version`
+    /// (the key's last + 1, from 1) and fills an empty `at`.
+    fn put_brief(&self, id: &str, seat: &str, b: Brief) -> Result<Brief>;
+    /// The latest version of every key of a seat, in the order the keys first appeared.
+    fn briefs(&self, id: &str, seat: &str) -> Result<Vec<Brief>>;
+
+    /// Where the author is looking (`None` = nowhere yet).
+    fn view(&self, id: &str) -> Result<Option<View>>;
+    fn put_view(&self, id: &str, v: &View) -> Result<()>;
 
     /// A new query or a new state of one (same id): a new line.
     fn put_query(&self, id: &str, q: &Query) -> Result<()>;
@@ -55,8 +65,10 @@ pub trait Turns: Send {
 pub struct Situation {
     pub meeting: Meeting,
     pub seat: Seat,
-    /// The seat's stream ([`crate::prompt::items`]).
+    /// Going away: the old way, everything a seat knew as one stream.
     pub items: Vec<StreamItem>,
+    /// What the seat reads ([`crate::prompt::Scene::of`]): its 文案, what is in view, the record.
+    pub scene: Scene,
     /// For a speech: the line it raised its hand with.
     pub line: Option<String>,
 }
@@ -98,13 +110,63 @@ pub struct GhostOut {
     pub why: Option<String>,
 }
 
-/// A seat's 背後靈 (`lc-ghost`): no conversation is kept, every call stands alone.
+/// What a seat's 背後靈 reads to write the seat's 文案 for one part of the paper: everything.
+/// The author's 「雲端結合本次問答＋本次RAG文案來生新版RAG文案，同時依照情況請求文獻搜尋者查資料」.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BriefIn {
+    pub meeting: Meeting,
+    pub seat: Seat,
+    /// The whole paper as it reads now.
+    pub paper: PaperDoc,
+    /// The section to write for (its file).
+    pub part: String,
+    /// Where the author is looking, when it is in this part.
+    pub view: Option<View>,
+    /// The seat's material, all of it: the full-text notes of its literature, the search answers.
+    pub library: Vec<BufferPart>,
+    /// The files of the part's figures, by the figure's `image` path ([`crate::Block::image`]).
+    pub pictures: Vec<(String, Picture)>,
+    /// 本次RAG文案: what the seat has now for this part, and about the whole paper.
+    pub brief: Option<Brief>,
+    pub overall: Option<Brief>,
+    /// The whole record: the scribe's minutes and every utterance.
+    pub minutes: Minutes,
+    pub log: Vec<Utterance>,
+    /// 本次問答: what was said since this part's 文案 was written (empty = written ahead, before
+    /// the author got there).
+    pub exchange: Vec<Utterance>,
+    /// Queries of this seat that are open, running or done (so none is asked twice).
+    pub queries: Vec<Query>,
+    pub before: SeatStatus,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BriefOut {
+    /// The seat's status after this (`link`, `updated`; `asking` = it has new questions).
+    pub status: SeatStatus,
+    /// 新版RAG文案 for the part, at most [`crate::BRIEF_TOKENS`]; `None` = nothing came of it and
+    /// the seat keeps what it has.
+    pub brief: Option<String>,
+    /// A new 文案 about the whole paper, at most [`crate::OVERALL_TOKENS`], when there was none
+    /// or the exchange changed it.
+    pub overall: Option<String>,
+    /// New questions for the search person: what the material does not hold (查詢指標).
+    pub queries: Vec<String>,
+    /// When nothing came of it: why, for the meeting's warnings.
+    pub why: Option<String>,
+}
+
+/// A seat's 背後靈 (`lc-ghost`, the cloud model of the seat: [`Seat::role`]`.cloud`): no
+/// conversation is kept, every call stands alone.
 #[async_trait]
 pub trait Ghost: Send + Sync {
-    /// Never fails: too slow is `Link::Slow`, a failure is `Link::Off`, both with nothing to append.
+    /// Going away: the old way (the 背後靈 read only what its seat read).
     async fn update(&self, input: GhostIn) -> GhostOut;
-    /// 整理: these oldest parts as one shorter text.
+    /// Going away with it.
     async fn fold(&self, meeting: &Meeting, seat: &Seat, parts: &[BufferPart]) -> Result<String>;
+    /// Writes the seat's 文案 for one part. Never fails: too slow is `Link::Slow`, a failure is
+    /// `Link::Off`, both with `brief: None` and a `why`.
+    async fn brief(&self, input: BriefIn) -> BriefOut;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,8 +179,9 @@ pub struct SearchAnswer {
 /// The search person looking something up on the web (`lc-search`).
 #[async_trait]
 pub trait Search: Send + Sync {
-    /// `about` = what the meeting is about, in a line or two.
-    async fn answer(&self, question: &str, about: &str) -> Result<SearchAnswer>;
+    /// `cloud` = the search person's model in this meeting; `about` = what the meeting is about,
+    /// in a line or two.
+    async fn answer(&self, cloud: &Cloud, question: &str, about: &str) -> Result<SearchAnswer>;
 }
 
 /// The search person's other job: terms the author does not know yet.
@@ -149,6 +212,10 @@ pub struct ScribeOut {
 pub trait Scribe: Send + Sync {
     /// `new` = utterances the scribe has not read; `log` = all of them; returns what to add.
     async fn note(&self, meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Minutes) -> Result<ScribeOut>;
+    /// 整理: the minutes with their older items folded into fewer, so that the whole is at most
+    /// half of [`crate::MINUTES_TOKENS`]; the newest items, `contradictions` and `upto` stay as
+    /// they are, and a folded item keeps the `refs` of everything it stands for.
+    async fn tidy(&self, meeting: &Meeting, minutes: &Minutes) -> Result<Minutes>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +245,9 @@ pub trait Paper: Send + Sync {
     async fn apply(&self, doc: &str, p: &Proposal) -> Result<Proposal>;
     /// 退回 an `Applied` proposal through L-Paper's review record: state `Undone`.
     async fn undo(&self, doc: &str, p: &Proposal) -> Result<Proposal>;
+    /// A figure's file (`file` = [`Block::image`], `figures/trees.pdf`), as a picture a page can
+    /// show and a cloud model can look at.
+    async fn figure(&self, doc: &str, file: &str) -> Result<Picture>;
 }
 
 /// echo: one rewrite at a time, written only after the author agrees.
@@ -230,8 +300,10 @@ pub trait Room: Send + Sync {
     async fn pick(&self, id: &str, seat: &str) -> Result<()>;
     /// The author began to talk or type.
     async fn interrupt(&self, id: &str) -> Result<()>;
-    /// The discussion moves to this paragraph.
+    /// Going away: the discussion moves to one picked paragraph.
     async fn focus(&self, id: &str, file: &str, index: usize) -> Result<()>;
+    /// The author scrolled the projected paper to here: 「滑到哪邊討論到哪邊」.
+    async fn look(&self, id: &str, v: View) -> Result<()>;
     /// The author asks the search person directly.
     async fn search(&self, id: &str, question: &str) -> Result<()>;
     async fn proposal(&self, id: &str, proposal: &str, d: Decision) -> Result<()>;

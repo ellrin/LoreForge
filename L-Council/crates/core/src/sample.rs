@@ -45,6 +45,7 @@ fn role(id: &str, name: &str, kind: RoleKind, traits: &str) -> Role {
         voice: String::new(),
         voice_rate: 1.0,
         picture: None,
+        cloud: Cloud::default(),
     }
 }
 
@@ -92,7 +93,14 @@ pub fn paper() -> PaperDoc {
             .map(|(file, title)| PaperSection {
                 file: file.to_string(),
                 title: title.to_string(),
-                paragraphs: (0..6).map(|i| text(&format!("{file}{i}"), 4 + (i % 4))).collect(),
+                paragraphs: (0..6)
+                    .map(|i| match (*file, i) {
+                        // one figure and one table, as L-Paper writes them (a block each)
+                        ("results.tex", 2) => "\\begin{figure}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{figures/canopy-temperature.pdf}\n\\caption{樹冠覆蓋率與午後街道氣溫的關係，每一點是一個街段。}\n\\label{fig:canopy}\n\\end{figure}".to_string(),
+                        ("results.tex", 4) => "\\begin{table}[t]\n\\caption{三種街道的午後平均氣溫。}\n\\label{tab:streets}\n\\begin{tabular}{lrr}\n街道 & 樹冠覆蓋率 & 氣溫 \\\\\n窄街 & 62\\% & 30.1 \\\\\n大路 & 18\\% & 33.4 \\\\\n廣場 & 5\\% & 34.8\n\\end{tabular}\n\\end{table}".to_string(),
+                        _ => text(&format!("{file}{i}"), 4 + (i % 4)),
+                    })
+                    .collect(),
             })
             .collect(),
         stamp: "sample-stamp-1".into(),
@@ -189,6 +197,8 @@ pub fn view() -> MeetingView {
     }
     minutes.contradictions.push(Contradiction { a: log[5].seq, b: log[23].seq, note: "前面說樣本涵蓋五條街，後面說三條。".into() });
     minutes.upto = log.last().map(|u| u.seq).unwrap_or(0);
+    // the author is looking at the paragraph the rewrite is about and the one after it
+    let seen = View { file: pr.anchor.file.clone(), first: pr.anchor.index, last: (pr.anchor.index + 1).min(p.sections[0].paragraphs.len() - 1), current: pr.anchor.index };
     let status = |seat: &str, link: Link, updated: Option<&str>, asking: bool| SeatStatus { seat: seat.into(), link, updated: updated.map(String::from), asking };
     MeetingView {
         turn: Some("expert-1".into()),
@@ -200,7 +210,7 @@ pub fn view() -> MeetingView {
             status("user", Link::Ok, Some("2026-12-05T09:02:00Z"), false),
         ],
         screen: Screen {
-            main: Some(Shown::Paragraph { anchor: pr.anchor.clone(), title: p.sections[0].title.clone(), text: pr.before.clone() }),
+            main: Some(Shown::Paper { view: seen.clone() }),
             second: Some(Shown::Proposal { id: pr.id.clone() }),
         },
         parked: vec![
@@ -210,6 +220,7 @@ pub fn view() -> MeetingView {
         ],
         proposals: vec![pr],
         minutes,
+        view: Some(seen),
         last_event: 0,
         warnings: vec![],
         log,
