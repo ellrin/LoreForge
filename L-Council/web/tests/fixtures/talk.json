@@ -380,11 +380,6 @@
     }
   ],
   "turn": null,
-  "view": {
-    "current": 0,
-    "file": "topic",
-    "first": 0,
-    "last": 0
-  },
+  "view": null,
   "warnings": []
 }

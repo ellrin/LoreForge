@@ -330,11 +330,11 @@ pub fn talk_view() -> MeetingView {
             status("expert-3", Link::Ok, Some("2026-12-06T09:15:00Z"), false),
             status("user", Link::Ok, Some("2026-12-06T09:02:00Z"), false),
         ],
-        screen: Screen { main: Some(Shown::Paper { view: seen.clone() }), second: None },
+        screen: Screen { main: Some(Shown::Paper { view: seen }), second: None },
         parked: vec![Parked { term: "冠幅".into(), context: said[1].1.into(), seq: 2002, state: ParkedState::Waiting, draft: None }],
         proposals: vec![],
         minutes,
-        view: Some(seen),
+        view: None,   // no place is reported in a meeting without a document
         last_event: 0,
         warnings: vec![],
         log,
