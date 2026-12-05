@@ -11,6 +11,8 @@ cargo test -p lc-core <filter>     # types, seams, fakes, store, turns, buffer; 
 cargo test -p lc-server <filter>   # routes and the seats' model sides, scripted models; offline
 cargo run -p lc-server             # a free port, data ../private/LoreCouncil
 LC_WRITE_FIXTURES=1 cargo test -p lc-core fixtures   # rewrite web/tests/fixtures after a shape changed
+LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture
+                                   # the whole page on scripted models and a fake paper, to walk or take pictures
 ```
 
 ## Layout
@@ -36,6 +38,8 @@ LC_WRITE_FIXTURES=1 cargo test -p lc-core fixtures   # rewrite web/tests/fixture
 - Nothing is skipped silently: a broken line, a term that did not fit, a paper not found go to the
   meeting's warnings or the job's.
 - Screens are drawn by the main line only (docs/l-council.md §6.3); packages write no HTML, CSS or canvas.
+- A page picture or a walk never runs on `cargo run`: that server reaches real models, L-Paper and
+  L-Brain. Use `?mock` or the `joined::walk` server.
 - Tests never use real Claude, the `claude` CLI, llama-server, the network, another app or the
   real `private/`: `lc_core::fake`, `Models::scripted`, `lore_research::MockHttp`, temp dirs.
 - The sample meeting is generated text about street trees. Never put a real paper, name or path in

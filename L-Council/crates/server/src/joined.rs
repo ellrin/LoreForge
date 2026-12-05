@@ -38,6 +38,68 @@ fn kinds(hub: &Hub, id: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The real parts over `store` and `hub` on these models; the paper, the cards and the mouth are
+/// the fakes.
+fn parts(store: Arc<FileStore>, hub: Arc<Hub>, fakes: &Fakes, models: Arc<Models>) -> Ctx {
+    Ctx {
+        store,
+        emit: hub,
+        turns: Arc::new(|seats| Box::new(Machine::new(seats))),
+        speaker: Arc::new(ModelSpeaker::new(models.clone())),
+        ghost: Arc::new(CloudGhost::new(models.clone())),
+        search: Arc::new(WebSearcher::new(models.clone())),
+        terms: Arc::new(BrainTerms::new(models.clone(), None)),
+        cards: fakes.cards.clone(),
+        scribe: Arc::new(ModelScribe::new(models.clone())),
+        paper: fakes.paper.clone(),
+        editor: Arc::new(Echo::new(fakes.paper.clone())),
+        stylist: Arc::new(UserExpert::new(fakes.paper.clone())),
+        mouth: fakes.mouth.clone(),
+    }
+}
+
+/// Not a test: the whole server on the joined parts, for walking the page by hand or with a
+/// driver without a real model, a real paper, the network or `private/`. Scripted models (the last
+/// reply of a task repeats), the fake desk paper, a temp folder, no voice.
+/// `LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture`; it serves
+/// for `LC_WALK_SECONDS` (900).
+#[tokio::test]
+#[ignore = "serves the page until its time is up"]
+async fn walk() {
+    let port: u16 = std::env::var("LC_WALK_PORT").ok().and_then(|p| p.parse().ok()).expect("LC_WALK_PORT");
+    let seconds: u64 = std::env::var("LC_WALK_SECONDS").ok().and_then(|p| p.parse().ok()).unwrap_or(900);
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。"}).to_string()]).with_sources(&["https://example.org/canopy"]));
+    let experts = json!({"experts": [{"name": "微氣候", "field": "都市微氣候", "why": "氣溫的量測"}, {"name": "樹木", "field": "都市林業", "why": "樹種與樹冠"}, {"name": "統計", "field": "實驗設計與統計", "why": "樣本與推論"}]});
+    let models = Arc::new(Models::with_providers(vec![
+        (task::SUGGEST, mock(&[&experts.to_string()])),
+        (task::HAND, mock(&["樣本只有三條街", "樹種沒有分開看", "夜間的資料呢"])),
+        (task::SPEAK, mock(&["這一段的推論太快。樣本只有三條街，而且都在同一個行政區。夜間的資料也還沒有，白天的降溫不能直接推到整天。", "樹種應該分開看。闊葉與針葉的樹冠密度差很多，合在一起算會把差異抹平。"])),
+        (task::GHOST, mock(&[r#"{"append":["三條街的樣本不足以推到整個城市。"],"queries":["樹冠覆蓋率怎麼量？"]}"#, r#"{"append":[],"queries":[]}"#])),
+        (task::SEARCH, pages),
+        (task::SCRIBE, mock(&[r#"{"items":[{"text":"樣本只有三條街，推論要保守。","refs":[]}],"contradictions":[]}"#, r#"{"items":[],"contradictions":[]}"#])),
+    ]));
+    // the example roles, as a first run seeds them
+    let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../private-example/LoreCouncil/roles");
+    for role in std::fs::read_dir(&example).expect("the example roles").flatten() {
+        let to = dir.path().join("data/roles").join(role.file_name());
+        std::fs::create_dir_all(&to).expect("a role folder");
+        for file in std::fs::read_dir(role.path()).expect("a role").flatten() {
+            std::fs::copy(file.path(), to.join(file.file_name())).expect("a role file");
+        }
+    }
+    let hub = Arc::new(Hub::new());
+    let fakes = Fakes::new();
+    let store = Arc::new(FileStore::open(&dir.path().join("data")));
+    let cx = parts(store, hub.clone(), &fakes, models.clone());
+    let deps = crate::Deps { models, room: Conductor::new(cx.clone()), cx, hub, http: Arc::new(lore_research::MockHttp::new()), voice: lore_voice::Voice::unavailable("這裡沒有語音"), isolated: true };
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    let shared = crate::state_with(None, dir.path().join("data"), dir.path().join("cache"), web, deps);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("the port");
+    println!("walk: http://127.0.0.1:{port}/ for {seconds} s");
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(seconds), axum::serve(listener, crate::router(shared))).await;
+}
+
 #[tokio::test]
 async fn a_meeting_runs_from_the_author_s_words_to_the_ghost_s_update_and_a_rewrite() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -52,22 +114,7 @@ async fn a_meeting_runs_from_the_author_s_words_to_the_ghost_s_update_and_a_rewr
     let hub = Arc::new(Hub::new());
     let fakes = Fakes::new();
     let store = Arc::new(FileStore::open(dir.path()));
-    let cx = Ctx {
-        store: store.clone(),
-        emit: hub.clone(),
-        turns: Arc::new(|seats| Box::new(Machine::new(seats))),
-        speaker: Arc::new(ModelSpeaker::new(models.clone())),
-        ghost: Arc::new(CloudGhost::new(models.clone())),
-        search: Arc::new(WebSearcher::new(models.clone())),
-        terms: Arc::new(BrainTerms::new(models.clone(), None)),
-        cards: fakes.cards.clone(),
-        scribe: Arc::new(ModelScribe::new(models.clone())),
-        paper: fakes.paper.clone(),
-        editor: Arc::new(Echo::new(fakes.paper.clone())),
-        stylist: Arc::new(UserExpert::new(fakes.paper.clone())),
-        mouth: fakes.mouth.clone(),
-    };
-    let room = Conductor::new(cx);
+    let room = Conductor::new(parts(store.clone(), hub.clone(), &fakes, models.clone()));
     let m = sample::meeting();
     let id = m.id.as_str();
     store.create(&m).expect("the meeting");
