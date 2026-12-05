@@ -2,17 +2,290 @@
 //! pages read; an answer without a page is refused.
 //!
 //! Frozen: the name [`WebSearcher`], [`WebSearcher::new`], and `impl lc_core::Search for WebSearcher`.
+//!
+//! One call: the system text tells the model to search the web and answer only from the pages it
+//! read; the user text is the question, then what the meeting is about. The answer is refused
+//! (`Error::Unavailable`, never made up) when no web page can be cited or the text is empty.
 
-use crate::llm::Models;
+use crate::llm::{task, Ask, Models};
+use async_trait::async_trait;
+use lc_core::{Error, Result, Search, SearchAnswer, Source};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// Pages kept with an answer.
+const MAX_SOURCES: usize = 8;
+
+/// What the search person is told once.
+const SYSTEM: &str = "你是會議裡的搜尋人員，負責上網查資料，回答與會者提出的問題。\n\
+規則：\n\
+1. 一定要先上網搜尋，只根據你實際讀過的網頁回答，不憑記憶補充，也不猜測。\n\
+2. 用台灣繁體中文回答，三到八句話，專有名詞保留英文。\n\
+3. 讀到的網頁沒有回答這個問題時，直接說「查到的網頁沒有回答這個問題」，再說明查到了什麼、缺什麼，不要編造。\n\
+4. 回答的文字裡不要放網址，也不要列出連結；讀過的網頁由系統另外記錄。\n\
+5. 使用者訊息的第一段是要查的問題；若後面有「這場會議的主題」，只當作判斷該查什麼的背景。\n\
+只輸出一個 JSON 物件：{\"answer\": \"你的回答\"}。";
+
+/// What lore-llm says when a web call came back with no page read (`complete_json_web`).
+const NO_SEARCH_MARK: &str = "沒有上網查資料";
+
+/// The line shown when no web page can be cited.
+const NO_PAGE: &str = "沒有查到可以引用的網頁，這個回答不採用。請換個說法再問一次";
+/// The line shown when the search gave no text.
+const NO_ANSWER: &str = "搜尋沒有給出回答。請換個說法再問一次";
+
+/// The search person: looks a question up on the web and answers with the pages read.
 pub struct WebSearcher {
-    #[allow(dead_code)]
     models: Arc<Models>,
 }
 
 impl WebSearcher {
     pub fn new(models: Arc<Models>) -> WebSearcher {
         WebSearcher { models }
+    }
+}
+
+#[async_trait]
+impl Search for WebSearcher {
+    async fn answer(&self, question: &str, about: &str) -> Result<SearchAnswer> {
+        let question = question.trim();
+        if question.is_empty() {
+            return Err(Error::Invalid("問題是空的。請先寫下要查什麼".into()));
+        }
+        let ask = Ask::new(SYSTEM, user_text(question, about)).json(schema());
+        let (value, found) = self.models.web_json(task::SEARCH, &ask).await.map_err(cannot_run)?;
+        let text = value.get("answer").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            return Err(Error::Unavailable(NO_ANSWER.into()));
+        }
+        let sources = pages(found);
+        if sources.is_empty() {
+            return Err(Error::Unavailable(NO_PAGE.into()));
+        }
+        Ok(SearchAnswer { text, sources })
+    }
+}
+
+/// The question, then (when there is one) what the meeting is about.
+fn user_text(question: &str, about: &str) -> String {
+    let about = about.trim();
+    if about.is_empty() {
+        question.to_string()
+    } else {
+        format!("{question}\n\n這場會議的主題：{about}")
+    }
+}
+
+fn schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "answer": { "type": "string" } },
+        "required": ["answer"]
+    })
+}
+
+/// A call that did not run: the engine's own message is kept and the author is told what to do.
+/// A call that ran without reading a page is the "no page" case instead.
+fn cannot_run(e: Error) -> Error {
+    match e {
+        Error::Unavailable(m) if m.contains(NO_SEARCH_MARK) => Error::Unavailable(NO_PAGE.into()),
+        Error::Unavailable(m) => Error::Unavailable(format!("沒有搜尋成功：{}。請檢查網路，再問一次", m.trim().trim_end_matches(['。', '.']))),
+        other => other,
+    }
+}
+
+/// The pages to cite: web addresses only, each once (the first title that is not empty), at most
+/// [`MAX_SOURCES`]; a missing title becomes the address's host.
+fn pages(found: Vec<Source>) -> Vec<Source> {
+    let mut out: Vec<Source> = Vec::new();
+    for s in found {
+        let url = s.url.trim();
+        let Some(host) = host_of(url) else { continue };
+        let title = s.title.trim();
+        if let Some(same) = out.iter_mut().find(|x| x.url == url) {
+            if same.title == host && !title.is_empty() {
+                same.title = title.to_string();
+            }
+        } else if out.len() < MAX_SOURCES {
+            out.push(Source { url: url.to_string(), title: if title.is_empty() { host } else { title.to_string() } });
+        }
+    }
+    out
+}
+
+/// The host of an `http://` or `https://` address; `None` for any other address (or no host).
+fn host_of(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &url["https://".len()..]
+    } else if lower.starts_with("http://") {
+        &url["http://".len()..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().map(|h| format!("{h}]")).unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    };
+    if host.is_empty() || host.chars().any(char::is_whitespace) {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lore_llm::{LlmProvider, MockProvider};
+
+    fn answer_json(text: &str) -> String {
+        json!({ "answer": text }).to_string()
+    }
+
+    /// A searcher whose only task is a web search of one canned reply and these pages; the mock
+    /// is handed back too so the request it saw can be read.
+    fn searcher(reply: &str, pages: &[&str]) -> (WebSearcher, Arc<Models>, Arc<MockProvider>) {
+        let mock = Arc::new(MockProvider::new(vec![reply.to_string()]).with_sources(pages));
+        let p: Arc<dyn LlmProvider> = mock.clone();
+        let models = Arc::new(Models::with_providers(vec![(task::SEARCH, p)]));
+        (WebSearcher::new(models.clone()), models, mock)
+    }
+
+    fn src(url: &str, title: &str) -> Source {
+        Source { url: url.into(), title: title.into() }
+    }
+
+    // ── step 1 ──
+
+    #[tokio::test]
+    async fn an_answer_comes_with_its_pages() {
+        let (s, _, _) = searcher(&answer_json("  行道樹的根系多半在淺層。第二句。  "), &["https://example.org/trees", "https://example.net/roots"]);
+        let a = s.answer("行道樹的根系有多深", "街樹與人行道的關係").await.unwrap();
+        assert_eq!(a.text, "行道樹的根系多半在淺層。第二句。");
+        assert_eq!(a.sources, vec![src("https://example.org/trees", "example.org"), src("https://example.net/roots", "example.net")]);
+    }
+
+    #[tokio::test]
+    async fn the_question_and_the_topic_are_in_the_request() {
+        let (s, models, mock) = searcher(&answer_json("好"), &["https://example.org/a"]);
+        s.answer("  行道樹的根系有多深  ", "街樹與人行道的關係").await.unwrap();
+        let sent = models.sent();
+        assert_eq!(sent.len(), 1, "one call");
+        let (t, ask) = &sent[0];
+        assert_eq!(t, task::SEARCH);
+        assert!(ask.user.starts_with("行道樹的根系有多深\n"), "the question comes first, trimmed: {}", ask.user);
+        assert!(ask.user.contains("街樹與人行道的關係"));
+        assert!(ask.user.find("街樹").unwrap() > ask.user.find("根系").unwrap(), "then the topic");
+        assert!(ask.system.contains("上網搜尋") && ask.system.contains("繁體中文") && ask.system.contains("三到八句") && ask.system.contains("沒有回答這個問題"));
+        let schema = ask.schema.as_ref().expect("a JSON schema");
+        assert_eq!((schema["required"][0].as_str(), schema["properties"]["answer"]["type"].as_str()), (Some("answer"), Some("string")));
+        assert!(mock.seen.lock().unwrap().iter().all(|r| r.web_search), "the model is asked to search the web");
+
+        // no topic: the question alone
+        let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
+        s.answer("什麼是樹冠覆蓋率", "  ").await.unwrap();
+        assert_eq!(models.sent()[0].1.user, "什麼是樹冠覆蓋率");
+    }
+
+    // ── step 2 ──
+
+    #[tokio::test]
+    async fn an_answer_without_a_page_is_refused() {
+        // the model answered, but the call read no page
+        let (s, _, _) = searcher(&answer_json("憑記憶回答"), &[]);
+        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有查到可以引用的網頁") && m.contains("再問一次")), "{e}");
+
+        // pages that are not web addresses cannot be cited either
+        let (s, _, _) = searcher(&answer_json("憑記憶回答"), &["file:///etc/hosts", "ftp://example.org/a", "javascript:alert(1)", ""]);
+        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有查到可以引用的網頁")), "{e}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_refused() {
+        for reply in [answer_json(""), answer_json("   \n")] {
+            let (s, _, _) = searcher(&reply, &["https://example.org/a"]);
+            let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+            assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有給出回答") && m.contains("再問一次")), "{reply}: {e}");
+        }
+        // an answer that is not text at all does not fit the schema: refused the same way
+        let (s, _, _) = searcher(r#"{"answer":null}"#, &["https://example.org/a"]);
+        assert!(matches!(s.answer("行道樹的根系有多深", "街樹").await, Err(Error::Unavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn an_empty_question_makes_no_call() {
+        for q in ["", "   ", "\n\t"] {
+            let (s, models, _) = searcher(&answer_json("好"), &["https://example.org/a"]);
+            let e = s.answer(q, "街樹").await.unwrap_err();
+            assert!(matches!(e, Error::Invalid(_)), "{q:?}");
+            assert!(models.sent().is_empty(), "no call for {q:?}");
+        }
+    }
+
+    // ── step 3 ──
+
+    #[tokio::test]
+    async fn pages_are_listed_once_and_only_web_addresses() {
+        let many: Vec<String> = (1..=12).map(|i| format!("https://example.org/p{i}")).collect();
+        let mut urls: Vec<&str> = vec!["ftp://example.org/x", "https://example.org/p1", "HTTP://Example.COM/up/a?x=1#top"];
+        urls.extend(many.iter().map(String::as_str));
+        urls.push("file:///a/b");
+        let (s, _, _) = searcher(&answer_json("好"), &urls);
+        let a = s.answer("問題", "").await.unwrap();
+        let got: Vec<&str> = a.sources.iter().map(|x| x.url.as_str()).collect();
+        assert_eq!(a.sources.len(), 8, "at most eight: {got:?}");
+        assert_eq!(&got[..3], ["https://example.org/p1", "HTTP://Example.COM/up/a?x=1#top", "https://example.org/p2"]);
+        assert!(got.iter().all(|u| u.starts_with("http://") || u.starts_with("https://") || u.starts_with("HTTP://")));
+        assert_eq!(got.iter().filter(|u| **u == "https://example.org/p1").count(), 1, "once");
+        assert_eq!(a.sources[1].title, "Example.COM", "a missing title is the host");
+    }
+
+    #[test]
+    fn titles_and_hosts_are_kept_or_filled() {
+        let got = pages(vec![
+            src("https://example.org/a", ""),
+            src("https://example.org/a", "第一頁"),
+            src("https://example.org/b", " 第二頁 "),
+            src("https://example.org/b", "別的標題"),
+            src("http://user:pw@example.net:8080/c?q=1", ""),
+            src("https://[::1]:3000/d", ""),
+            src("https://", "沒有主機"),
+            src("  https://example.org/e  ", ""),
+        ]);
+        assert_eq!(
+            got,
+            vec![
+                src("https://example.org/a", "第一頁"),
+                src("https://example.org/b", "第二頁"),
+                src("http://user:pw@example.net:8080/c?q=1", "example.net"),
+                src("https://[::1]:3000/d", "[::1]"),
+                src("https://example.org/e", "example.org"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_search_that_cannot_run_says_what_to_do() {
+        // a machine without models
+        let s = WebSearcher::new(Arc::new(Models::scripted(&[])));
+        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        assert!(matches!(&e, Error::Unavailable(m) if m.contains("沒有可用的模型") && m.contains("檢查網路") && m.contains("再問一次")), "{e}");
+
+        // an engine that fails once it runs (a mock with no reply left)
+        let broken: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![]));
+        let s = WebSearcher::new(Arc::new(Models::with_providers(vec![(task::SEARCH, broken)])));
+        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        assert!(matches!(&e, Error::Unavailable(m) if m.contains("mock 沒有回覆") && m.contains("檢查網路") && m.contains("再問一次")), "{e}");
+
+        // an engine that answers with something that is not the JSON asked for
+        let (s, _, _) = searcher("這不是 JSON", &["https://example.org/a"]);
+        let e = s.answer("行道樹的根系有多深", "街樹").await.unwrap_err();
+        assert!(matches!(&e, Error::Unavailable(m) if m.contains("再問一次")), "{e}");
     }
 }
