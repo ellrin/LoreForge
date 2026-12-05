@@ -1,19 +1,21 @@
 # L-Council's LLM tasks (docs/l-council.md §5.4), layered over lore-llm's shared tasks.toml. A
 # user file `private/LoreCouncil/tasks.toml` in the same format can add an `[override]`.
 #
-# There is no model setting of this app: which engine a seat speaks with is the default below and
-# the author's choices in 設定 → 模型. A seat speaks from the local model so that it is fast; its
-# knowledge is kept up to date by a cloud model in the background.
+# The local model that speaks is the default below (設定 → 模型 can change it). The cloud model of a
+# role (an expert's 背後靈, the scribe, the search person) is chosen per seat when a meeting is set up,
+# default Sonnet with high effort (`lc_core::Cloud`); the cloud defaults below are for a seat without
+# a choice and for the jobs that belong to no seat.
 
 # One line (or a pass) from every expert after the author speaks, all at once.
-# `context` is what Lore's shared local model gives a request today; the shared seats (package C1)
-# raise it to the 40,000 a seat is meant to hold.
+# The meeting's local model is the 4B one (the author's choice; measured in docs/l-council.md §8:
+# Qwen 4B answers four seats in about 8 s in usable Traditional Chinese). A seat's request is small
+# (`lc_core::SCENE_TOKENS`): the part of the paper in view, its 文案 for that part, the tidied record.
 [task.lc-hand]
 purpose = "chat"
 label = "L-Council 舉手"
 class = "ask"
 needs = { context = 32000 }
-default = "local:current"
+default = "local:qwen3.5-4b-q8"
 fallback = "claude:selected"
 max_tokens = 80
 
@@ -23,20 +25,23 @@ purpose = "chat"
 label = "L-Council 發言"
 class = "ask"
 needs = { context = 32000 }
-default = "local:current"
+default = "local:qwen3.5-4b-q8"
 fallback = "claude:selected"
 max_tokens = 700
 
-# A seat's 背後靈: what to add to its knowledge, and what to ask the search person.
+# A seat's 背後靈: it reads everything (the whole paper, the full-text notes of its literature, the
+# whole record) and writes the 文案 its seat speaks from, and what to ask the search person.
+# Which cloud model: the seat's own choice, made when the meeting is set up (default Sonnet, high);
+# the default below is used only for a seat without one.
 [task.lc-ghost]
 purpose = "tidy"
 label = "L-Council 背後靈"
-agy = true
 class = "tidy"
-needs = { json = true, context = 60000 }
-default = "claude:selected"
-fallback = "local:current"
-# room for what one update may append (5 texts of about 1,500) and its questions
+needs = { json = true, context = 180000 }
+default = "claude:sonnet"
+fallback = "claude:selected"
+effort = "high"
+# room for one 文案 (about 1,500), the whole-paper one (about 600) and its questions
 max_tokens = 9000
 
 # The search person: a web search with the pages read, on the higher model. Claude only (the
@@ -45,8 +50,9 @@ max_tokens = 9000
 purpose = "web"
 label = "L-Council 搜尋人員"
 needs = { json = true, web = true }
-default = "claude:selected"
-fallback = "claude:sonnet"
+default = "claude:sonnet"
+fallback = "claude:selected"
+effort = "high"
 offline = false
 max_tokens = 3000
 
@@ -56,8 +62,9 @@ label = "L-Council 書記"
 agy = true
 class = "tidy"
 needs = { json = true, context = 24000 }
-default = "claude:selected"
+default = "claude:sonnet"
 fallback = "local:current"
+effort = "high"
 max_tokens = 2000
 
 # Who should sit at the table for this topic and purpose.
@@ -92,12 +99,13 @@ default = "claude:selected"
 fallback = "local:current"
 offline = false
 
+# The notes of one paper, written from its full text (a review paper is long: a cloud model only).
 [task.lc-prep-notes]
 purpose = "tidy"
 label = "L-Council 會前閱讀：筆記"
-agy = true
 class = "tidy"
-needs = { json = true, context = 60000 }
-default = "claude:selected"
-fallback = "local:current"
-max_tokens = 4000
+needs = { json = true, context = 180000 }
+default = "claude:sonnet"
+fallback = "claude:selected"
+effort = "high"
+max_tokens = 6000
