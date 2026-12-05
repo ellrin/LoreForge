@@ -46,7 +46,10 @@
     };
   }
 
-  const isSpeech = (u) => u && u.seat !== AUTHOR && (u.kind === "say" || u.kind === "answer");
+  // What the box shows as a speech. A search answer is one only when the author asked for it: the
+  // answer to a seat's own lookup (`to` = that seat) comes back as the seat's raised hand, and must
+  // not take the box from what he is reading.
+  const isSpeech = (u) => u && u.seat !== AUTHOR && (u.kind === "say" || (u.kind === "answer" && (!u.to || u.to === AUTHOR)));
 
   // A kind of event → what it needs to be readable, and the part of the state it returns.
   // A handler gets (state, envelope) and returns only the fields it changes.

@@ -268,6 +268,20 @@ test("with no speech in progress the last speech of the log is shown", () => {
   assert.equal(mid.complete, false);
 });
 
+test("the answer to a seat's own lookup does not take the box", () => {
+  const v = view();
+  const said = v.log.find((u) => u.seat !== "author" && u.kind === "say");
+  const answer = (to) => ({ seq: 9001, seat: "search", at: said.at, kind: "answer", text: "查到的答案。", ...(to ? { to } : {}) });
+  const base = { ...LC.initial(v), turn: null, log: [said] };
+  // the author asked: the answer is what the box shows
+  assert.equal(LC.speech({ ...base, log: [said, answer()] }).text, "查到的答案。");
+  assert.equal(LC.speech({ ...base, log: [said, answer("author")] }).text, "查到的答案。");
+  // a seat asked: the box keeps what he was reading; the seat's raised hand brings the answer
+  assert.equal(LC.speech({ ...base, log: [said, answer(said.seat)] }).text, said.text);
+  const s = LC.apply({ ...LC.initial(v), turn: null, speech: { seat: said.seat, text: said.text, complete: true } }, { seq: LC.initial(v).lastSeq + 1, type: "said", utterance: answer(said.seat) });
+  assert.equal(s.speech.text, said.text);
+});
+
 test("words follow the voice", () => {
   const text = ofType("said").utterance.text;
   assert.ok(text.length > 20);
