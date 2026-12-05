@@ -1,23 +1,37 @@
-//! Package F: 會前閱讀, a `lore-jobs` job (docs/l-council.md §1, §2 rows 7–8): search words per
-//! expert → find papers → rank → download → hand to L-Reader → notes → the first buffer of each
-//! expert seat (the paper under discussion first). Every stage can be resumed; what could not be
-//! found or downloaded is listed in the job, never dropped silently.
+//! Package F: 會前閱讀, a `lore-jobs` job (docs/l-council.md §0d, §1, §2 rows 7–8): search words
+//! per expert → find papers → rank → download → hand to L-Reader → notes from the full text →
+//! each expert's material → each seat's 文案 for every section, written ahead by its 背後靈.
+//! The cloud reads everything and writes; the seat's local model reads only the 文案 (the author's
+//! 「給雲端模型讀當然讀全文，只是他給地端的rag檔案要整理過」). Every stage can be resumed; what
+//! could not be found, downloaded, read or written is listed in the job, never dropped silently.
+//!
+//! The stages, in order: `queries` (search strings per expert), `find`, `rank`, `download`,
+//! `reader` (L-Reader's library), `notes` (one model call for each picked paper, from its PDF's
+//! full text through [`crate::PrepDeps::fulltext`], else from its abstract), `buffer` (for each
+//! expert seat one `Prep` part for each paper it picked: what its 背後靈 reads besides the paper
+//! itself), `briefs` (for each expert and the user expert, a 文案 for every section and one for
+//! the whole paper, by [`lc_core::Ghost::brief`]; a section already written from the paper as it
+//! reads now is not written again).
 //!
 //! Frozen: [`pipeline`]. The job's params are `{"meeting": "<id>"}`.
 //!
 //! Layout: `types.rs` (what each stage's checkpoint holds), `search.rs` (queries, find, rank),
-//! `fetch.rs` (download, reader), `read.rs` (notes, buffer). Each stage is a plain async fn over
-//! typed input and output; this file adapts them to the job, and shows the job's result.
+//! `fetch.rs` (download, reader), `read.rs` (notes, buffer), `briefs.rs` (briefs). Each stage is
+//! a plain async fn over typed input and output; this file adapts them to the job, and shows the
+//! job's result.
 //!
 //! What the page gets besides the stage list ([`Pipeline::decorate`], so it is in `GET
 //! /api/jobs/{id}` while the job runs and after it):
 //!
 //! ```text
-//! counts: {found, downloaded, missing}
-//! result: {missing: [{title, reason}], waiting: [{title, path}], offline, full_text,
+//! counts: {found, downloaded, missing, briefs}      briefs = 文案 written for sections
+//! result: {missing: [{title, reason}], waiting: [{title, path}], offline,
+//!          full_text (some notes come from a full text),
 //!          lines: [one Traditional Chinese line each]}
+//! stage `briefs` progress: {briefs: done, of: total}
 //! ```
 
+mod briefs;
 mod fetch;
 mod read;
 mod search;
@@ -44,6 +58,7 @@ pub const DOWNLOAD: &str = "download";
 pub const READER: &str = "reader";
 pub const NOTES: &str = "notes";
 pub const BUFFER: &str = "buffer";
+pub const BRIEFS: &str = "briefs";
 
 const STAGES: &[StageSpec] = &[
     StageSpec { id: QUERIES, label: "擬搜尋用語", model: true, wait: false },
@@ -52,7 +67,8 @@ const STAGES: &[StageSpec] = &[
     StageSpec { id: DOWNLOAD, label: "下載", model: false, wait: false },
     StageSpec { id: READER, label: "放進 L-Reader", model: false, wait: false },
     StageSpec { id: NOTES, label: "寫筆記", model: true, wait: false },
-    StageSpec { id: BUFFER, label: "放到專家手上", model: false, wait: false },
+    StageSpec { id: BUFFER, label: "交給背後靈", model: false, wait: false },
+    StageSpec { id: BRIEFS, label: "寫每一節的資料", model: true, wait: false },
 ];
 
 struct Prep {
@@ -134,8 +150,9 @@ impl Prep {
             RANK => output(&search::rank(&env, &meeting, &input::<FindOut>(cx, FIND)?, &progress).await?),
             DOWNLOAD => output(&fetch::download(&env, &input::<RankOut>(cx, RANK)?, &progress).await),
             READER => output(&fetch::reader(&env, &input::<DownloadOut>(cx, DOWNLOAD)?, &input::<RankOut>(cx, RANK)?, &progress).await),
-            NOTES => output(&read::notes(&env, &meeting, &input::<RankOut>(cx, RANK)?, &progress).await?),
+            NOTES => output(&read::notes(&env, &meeting, &input::<RankOut>(cx, RANK)?, &input::<DownloadOut>(cx, DOWNLOAD)?, &progress).await?),
             BUFFER => output(&read::buffer(&env, &meeting, &input::<RankOut>(cx, RANK)?, &input::<NotesOut>(cx, NOTES)?, &progress).await?),
+            BRIEFS => output(&briefs::briefs(&env, &meeting, &progress).await?),
             other => Err(StageError::new(500, format!("會前閱讀沒有這個階段：{other}"))),
         }
     }
@@ -168,6 +185,7 @@ fn result_of(job: &Job) -> (Value, Value) {
     let reader: Option<ReaderOut> = get(job, READER);
     let notes: Option<NotesOut> = get(job, NOTES);
     let buffer: Option<BufferOut> = get(job, BUFFER);
+    let briefs: Option<BriefsOut> = get(job, BRIEFS);
 
     let mut lines: Vec<String> = Vec::new();
     lines.extend(queries.iter().flat_map(|o| o.warnings.clone()));
@@ -175,19 +193,27 @@ fn result_of(job: &Job) -> (Value, Value) {
     lines.extend(rank.iter().flat_map(|o| o.warnings.clone()));
     if let Some(d) = &download {
         if !d.missing.is_empty() {
-            lines.push(format!("有 {} 篇沒有下載，專家只讀了它們的摘要。", d.missing.len()));
+            lines.push(format!("有 {} 篇沒有下載，只讀得到它們的摘要。", d.missing.len()));
         }
         lines.extend(d.warnings.clone());
     }
     lines.extend(reader.iter().flat_map(|o| o.warnings.clone()));
-    lines.extend(notes.iter().flat_map(|o| o.warnings.clone()));
+    if let Some(n) = &notes {
+        let full = n.from_full.len();
+        let abstract_only = n.notes.keys().filter(|k| !n.from_full.contains(k)).count();
+        if full + abstract_only > 0 {
+            lines.push(format!("{full} 篇依全文寫了筆記，{abstract_only} 篇只有摘要。"));
+        }
+        lines.extend(n.warnings.clone());
+    }
     lines.extend(buffer.iter().flat_map(|o| o.warnings.clone()));
+    lines.extend(briefs.iter().flat_map(|o| o.warnings.clone()));
     let offline = find.as_ref().is_some_and(|f| f.offline) || download.as_ref().is_some_and(|d| d.offline);
-    // no part of a paper reached any seat that was filled now: the experts read the paper alone
+    // no paper's notes reached any seat that was filled now: their 背後靈 read the paper alone
     if let Some(b) = &buffer {
         let filled: Vec<&SeatBuffer> = b.seats.iter().filter(|s| s.state == "filled").collect();
         if !filled.is_empty() && filled.iter().all(|s| s.parts == 0) {
-            lines.push(if offline { "沒有網路：專家只讀了論文本身。".into() } else { "沒有可讀的文獻：專家只讀了論文本身。".into() });
+            lines.push(if offline { "沒有網路：背後靈只讀了論文本身。".into() } else { "沒有可讀的文獻：背後靈只讀了論文本身。".into() });
         }
     }
 
@@ -195,12 +221,13 @@ fn result_of(job: &Job) -> (Value, Value) {
         "found": find.as_ref().map_or(0, |f| f.papers.len()),
         "downloaded": download.as_ref().map_or(0, |d| d.files.len()),
         "missing": download.as_ref().map_or(0, |d| d.missing.len()),
+        "briefs": briefs.as_ref().map_or(0, |b| b.seats.iter().map(|s| s.written).sum::<usize>()),
     });
     let result = json!({
         "missing": download.iter().flat_map(|d| d.missing.iter().map(|m| json!({ "title": m.title, "reason": m.reason }))).collect::<Vec<_>>(),
         "waiting": reader.iter().flat_map(|r| r.waiting.iter().map(|w| json!({ "title": w.title, "path": w.path }))).collect::<Vec<_>>(),
         "offline": offline,
-        "full_text": notes.as_ref().is_some_and(|n| n.full_text),
+        "full_text": notes.as_ref().is_some_and(|n| !n.from_full.is_empty()),
         "lines": lines,
     });
     (counts, result)

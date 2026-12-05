@@ -151,13 +151,16 @@ pub struct ReaderOut {
     pub warnings: Vec<String>,
 }
 
-/// Stage `notes`: `notes` maps a paper's key to the text an expert speaks from. `full_text` is
-/// always `false` for now: nothing in the dependencies reads the text of a PDF, so every note
-/// comes from the abstract.
+/// Stage `notes`: `notes` maps a paper's key to the text a seat's 背後靈 reads. `from_full` names
+/// the papers (by key) whose notes were written from the full text of the downloaded PDF; every
+/// other note comes from the abstract. `full_text` is `true` when `from_full` is not empty (the
+/// job's result shows it).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NotesOut {
     pub notes: BTreeMap<String, String>,
     pub full_text: bool,
+    #[serde(default)]
+    pub from_full: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -169,14 +172,14 @@ pub struct Left {
     pub reason: String,
 }
 
-/// What stage `buffer` did for one seat. `state`: `filled`, or `kept` (it already had the paper).
+/// What stage `buffer` did for one seat. `state`: `filled`, or `kept` (it already had its papers).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeatBuffer {
     pub seat: String,
     pub state: String,
-    /// `Prep` parts written.
+    /// `Prep` parts written: one for each paper handed to the seat's 背後靈.
     pub parts: usize,
-    /// Estimated tokens the seat holds from this stage (the paper and the parts).
+    /// Estimated tokens of those parts.
     pub tokens: usize,
     pub left_out: Vec<Left>,
 }
@@ -185,6 +188,24 @@ pub struct SeatBuffer {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BufferOut {
     pub seats: Vec<SeatBuffer>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// What stage `briefs` did for one seat: the sections it wrote a 文案 for in this run (`written`),
+/// found already written (`kept`) or could not write (`failed`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeatBriefs {
+    pub seat: String,
+    pub written: usize,
+    pub kept: usize,
+    pub failed: usize,
+}
+
+/// Stage `briefs`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BriefsOut {
+    pub seats: Vec<SeatBriefs>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
