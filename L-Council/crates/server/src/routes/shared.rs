@@ -86,3 +86,15 @@ pub async fn job(State(s): State<Shared>, Path(id): Path<String>, Q(q): Q<JobQ>)
     }
     Ok(Json(s.jobs.view(&job)))
 }
+
+/// `POST /api/jobs/{id}/resume`: 繼續 a reading that stopped or failed, from the first stage that
+/// is not done. A job that is running is left alone. Answers the job object.
+pub async fn job_resume(State(s): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    let missing = || ApiError::not_found(format!("找不到這個工作：{id}"));
+    if !lore_jobs::valid_id(&id) {
+        return Err(missing());
+    }
+    let job = s.jobs.get(&id).ok_or_else(missing)?;
+    s.jobs.start(&job);
+    Ok(Json(s.jobs.view(&job)))
+}

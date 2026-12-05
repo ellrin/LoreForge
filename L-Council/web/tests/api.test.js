@@ -63,7 +63,7 @@ test("every route of the plan has its call", async () => {
     topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [x.topic, x.purpose, x.experts],
     meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], focus: [x.id, x.focus.file, x.focus.index],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
-    aloud: [], setAloud: [false], job: [x.job],
+    aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job],
   };
   assert.deepEqual(Object.keys(a).sort(), Object.keys(given).sort(), "one method per route, no others");
   // every call is a route of the table

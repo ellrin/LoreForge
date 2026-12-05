@@ -18,6 +18,7 @@
 //   api.parked(id, term, action)          POST …/parked/{term}     draft | save | drop
 //   api.aloud() / api.setAloud(on)        GET / PUT /api/aloud
 //   api.job(id, { wait, after }?)         GET  /api/jobs/{id}
+//   api.resumeJob(id)                     POST /api/jobs/{id}/resume
 // Each call returns the parsed JSON (null for a 204). A request that is not ok throws an `Error`
 // whose `message` is the server's `error` text and whose `status` is the HTTP status (0 when the
 // server could not be reached at all).
@@ -89,6 +90,8 @@
         if (after != null) q.push(`after=${e(after)}`);
         return get(`/api/jobs/${e(id)}${q.length ? "?" + q.join("&") : ""}`);
       },
+      // 繼續 a reading that stopped or failed
+      resumeJob: (id) => post(`/api/jobs/${e(id)}/resume`),
     };
   }
 

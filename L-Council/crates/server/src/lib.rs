@@ -159,6 +159,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, put, "/api/aloud", crate::voice::aloud_put);
     // 會前閱讀's progress
     reg!(r, l, get, "/api/jobs/{id}", shared::job);
+    reg!(r, l, post, "/api/jobs/{id}/resume", shared::job_resume);
     (r, l)
 }
 

@@ -21,6 +21,8 @@
   let quiet = 0;           // the seq of the notice the meeting has moved past
   let link = "";           // a line about the connection, shown in the box while it lasts
   let open = "";           // the open drawer: "" | "minutes" | "parked"
+  let prep = "";           // 會前閱讀's stage, shown in the box while it runs
+  let prepLines = [];      // what the reading left out or could not do (the drawer's 警告)
   let drawn = false;
 
   const shell = LoreShell.mount({
@@ -93,7 +95,8 @@
       status: s.link ? { link: s.link, label: s.updated, asking: s.asking } : null,
     }));
     const sp = LC.speech(S), n = S.notice && S.notice.seq > quiet ? S.notice : null;
-    const speech = link ? { notice: link } : n ? { notice: [n.message, n.action].filter(Boolean).join("　") } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
+    const idle = !sp || (!sp.text && !sp.speaking);
+    const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
     const sc = LC.screens(S);
     return { seats, speech, main: shown(sc.main), second: shown(sc.second), aloud };
   }
@@ -125,7 +128,7 @@
       head.append(a);
       for (const it of S.minutes.items) { const row = el("div", "item"); row.append(el("time", "", hhmm(it.at)), el("span", "grow", it.text)); list.append(row); }
       for (const c of S.minutes.contradictions) { const row = el("div", "item clash"); row.append(el("span", "tag", "矛盾"), el("span", "grow", c.note)); list.append(row); }
-      for (const w of S.warnings) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
+      for (const w of [...S.warnings, ...prepLines]) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
       if (!list.children.length) list.append(el("div", "empty", "還沒有記錄"));
     } else {
       for (const p of S.parked) {
@@ -153,19 +156,47 @@
     shell.home(false); shell.setName(title());
     try { aloud = !!(await api.aloud()).on; } catch { aloud = null; }
     render();
+    if (S.meeting.prep) watchPrep(id, S.meeting.prep);
+    let broke = false;
     stop = LC.events(source, "", id, S.lastSeq, (env) => {
       const reload = env.type === "error" && !env.seq;   // the stream's own notice: the page and the meeting no longer match
       if (!reload) S = LC.apply(S, env);
       if (env.type === "delta" || env.type === "said" || (env.type === "turn" && env.seat)) quiet = S.lastSeq;
       if (reload || S.needsReload) return enter(id);
       later();
-    }, (state) => { link = state === "reconnecting" ? "連線中斷，正在重新連線…" : ""; later(); });
+    }, (state) => {
+      // back after a break: the server may have started again, so the meeting is read again
+      if (state === "open" && broke) return enter(id);
+      if (state === "reconnecting") broke = true;
+      link = state === "reconnecting" ? "連線中斷，正在重新連線…" : "";
+      later();
+    });
     window.LoreFocus?.now();
   }
 
   function leave() {
     if (stop) stop();
-    stop = null; S = null; open = ""; side.hidden = true;
+    stop = null; S = null; open = ""; side.hidden = true; prep = ""; prepLines = [];
+  }
+
+  // 會前閱讀 goes on while the meeting is open: its stage shows in the box while nobody speaks, a
+  // reading that stopped can be continued, and what it left out is listed in the drawer.
+  async function watchPrep(meeting, job) {
+    const here = () => S && S.meeting.id === meeting;
+    let after = null;
+    while (here()) {
+      let v;
+      try { v = await api.job(job, after == null ? {} : { wait: 25, after }); } catch { return; }
+      if (!here() || !v) return;
+      after = v.seq;
+      prepLines = (v.result && v.result.lines) || [];
+      const running = v.state === "running";
+      prep = running ? `會前閱讀 ${v.step}/${v.total}：${(v.stages || [])[v.step - 1]?.label || ""}` : "";
+      later();
+      if (running) continue;
+      if (v.state !== "done") LoreShell.toast(`會前閱讀沒有完成${v.error ? "：" + v.error : ""}`, { err: true, action: { label: "繼續", run: () => run(api.resumeJob(job).then(() => watchPrep(meeting, job))) } });
+      return;
+    }
   }
 
   function showHome() {
@@ -206,7 +237,7 @@
       view: () => view,
       say: ok, pick: ok, interrupt: ok, focus: ok, search: ok, decideProposal: ok, parked: ok,
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),
-      job: ok,
+      job: () => Promise.resolve({ state: "done", seq: 1, step: 7, total: 7, stages: [], result: { lines: [] } }), resumeJob: ok,
       // `?mock=play`: the sample's events, one a second
       source() {
         const src = { close() { clearInterval(src.t); }, addEventListener(type, f) { (src.on[type] ||= []).push(f); }, on: {} };
