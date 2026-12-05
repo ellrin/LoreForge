@@ -1,16 +1,19 @@
-//! Package D1: a seat that talks (`lc-hand`, `lc-speak`): one line or a pass, and a speech of 3 to 10
-//! sentences streamed piece by piece. The request is `llm::Ask::of(&lc_core::prompt::context(..))`,
-//! so what a seat has read stays the beginning of what it reads next.
+//! Package D1/S2: a seat that talks (`lc-hand`, `lc-speak`): one line or a pass, and a speech of 3 to 10
+//! sentences streamed piece by piece. The request is `llm::Ask::of(&lc_core::prompt::scene_context(..))`:
+//! the seat's scene (its 文案 for the whole paper and for the section in view, the blocks in view, the
+//! record as the scribe tidied it, the latest words) and the ask, nothing else. So while the author stays
+//! on one section only the end of a request changes.
 //!
 //! Frozen: the name [`ModelSpeaker`], [`ModelSpeaker::new`], and `impl lc_core::Speaker for ModelSpeaker`.
 //!
 //! Nothing is kept between calls. The request text is made in `lc_core::prompt` and only there; this
-//! file adds nothing to it and reorders nothing in it. What a seat says is cleaned on its way to the
+//! file adds nothing to it, cuts nothing from it and reorders nothing in it (`Scene::of` already made
+//! the scene the right size and said what it left out). What a seat says is cleaned on its way to the
 //! page: [`hand_line`] for the one line, [`Filter`] for the speech.
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
-use lc_core::prompt::{context, hand_ask, speak_ask};
+use lc_core::prompt::{hand_ask, scene_context, speak_ask};
 use lc_core::{Error, OnPiece, Result, SENTENCES_MAX, Situation, Speaker};
 use std::sync::{Arc, Mutex};
 
@@ -33,13 +36,13 @@ impl ModelSpeaker {
 #[async_trait]
 impl Speaker for ModelSpeaker {
     async fn hand(&self, s: &Situation) -> Result<Option<String>> {
-        let ask = Ask::of(&context(&s.seat, &s.meeting, &s.items, hand_ask()));
+        let ask = Ask::of(&scene_context(&s.seat, &s.meeting, &s.scene, hand_ask()));
         let answer = self.models.text(task::HAND, &ask).await?;
         Ok(hand_line(&answer))
     }
 
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
-        let ask = Ask::of(&context(&s.seat, &s.meeting, &s.items, speak_ask(s.line.as_deref())));
+        let ask = Ask::of(&scene_context(&s.seat, &s.meeting, &s.scene, speak_ask(s.line.as_deref())));
         let filter = Mutex::new(Filter::new());
         let relay = |piece: &str| {
             let out = lock(&filter).push(piece);
@@ -364,18 +367,52 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lc_core::fake::{MemStore, sample_items};
-    use lc_core::prompt::StreamItem;
-    use lc_core::{BufferSource, Store, UtteranceKind, sample};
+    use lc_core::prompt::{Scene, render_said, scene_text, scene_tokens, system};
+    use lc_core::text::estimate_tokens;
+    use lc_core::{Brief, MinuteItem, Minutes, PaperDoc, PaperSection, SCENE_TOKENS, SEAT_ROOM, Utterance, View, sample};
     use lore_llm::{Capabilities, LlmError, LlmProvider, LlmRequest, LlmResponse, StreamEvent};
 
     const LINE: &str = "樹冠密度比樹種重要";
+    const OVERALL_NOTES: &str = "全篇的資料：窄街的樹蔭降溫最明顯。";
+    const METHOD_NOTES: &str = "方法這一節的資料：量測高度要統一。";
 
-    /// The sample meeting at real size, and the situation of one expert in it.
-    fn situation(store: &MemStore, line: Option<&str>) -> Situation {
+    /// Where the author looks in the sample paper: three blocks of the method section, the middle
+    /// one current. (Not the first section: the sample log moves its focus lines through it, and
+    /// a focus line carries a whole paragraph.)
+    fn view() -> View {
+        View { file: "method.tex".into(), first: 1, last: 3, current: 2 }
+    }
+
+    fn brief(key: &str, text: &str) -> Brief {
+        Brief { version: 1, at: "2026-12-05T09:00:00Z".into(), ..Brief::new(key, text, "s", 0) }
+    }
+
+    /// The two 文案 of a seat: the whole paper and the section in view.
+    fn briefs() -> Vec<Brief> {
+        vec![brief(Brief::OVERALL, OVERALL_NOTES), brief("method.tex", METHOD_NOTES)]
+    }
+
+    /// What the scribe has tidied of `log`: one item, covering the first four utterances.
+    fn minutes(log: &[Utterance]) -> Minutes {
+        Minutes { items: vec![MinuteItem { at: "2026-12-05T09:05:00Z".into(), text: "書記記下：樹冠密度比樹種重要。".into(), refs: vec![log[0].seq] }], contradictions: vec![], upto: log[3].seq }
+    }
+
+    /// The scene of the sample meeting after `n` utterances, with the view, the two 文案 and the minutes above.
+    fn scene_after(n: usize) -> Scene {
+        let log = sample::log(&sample::meeting(), n);
+        Scene::of(Some(&sample::paper()), Some(&view()), &briefs(), &minutes(&log), &log).0
+    }
+
+    /// One expert of the sample meeting, with this scene (`items` stays empty: a seat does not read it).
+    fn situation_of(scene: Scene, line: Option<&str>) -> Situation {
         let m = sample::meeting();
         let seat = m.seat("expert-1").unwrap().clone();
-        Situation { meeting: m, items: sample_items(store, "expert-1"), scene: Default::default(), seat, line: line.map(str::to_string) }
+        Situation { meeting: m, items: Vec::new(), scene, seat, line: line.map(str::to_string) }
+    }
+
+    /// The situation of one expert in the sample meeting after twelve utterances.
+    fn situation(line: Option<&str>) -> Situation {
+        situation_of(scene_after(12), line)
     }
 
     fn models_with(hand: &[&str], speak: &[&str]) -> Arc<Models> {
@@ -429,7 +466,7 @@ mod tests {
         let models = Arc::new(Models::with_providers(vec![(task::SPEAK, Arc::new(provider) as Arc<dyn LlmProvider>)]));
         let speaker = ModelSpeaker::new(models);
         let given = Mutex::new(Vec::new());
-        let r = speaker.speak(&situation(&MemStore::with_sample(6, 1_500), None), &|p| given.lock().unwrap().push(p.to_string())).await;
+        let r = speaker.speak(&situation(None), &|p| given.lock().unwrap().push(p.to_string())).await;
         let given = given.into_inner().unwrap();
         (given, r)
     }
@@ -442,8 +479,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pass_is_none_and_a_line_is_one_short_line() {
-        let store = MemStore::with_sample(6, 1_500);
-        let s = situation(&store, None);
+        let s = situation(None);
         let cases: [(&str, Option<&str>); 23] = [
             ("略過", None),
             ("「略過」", None),
@@ -477,8 +513,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_long_line_is_cut_to_thirty_characters() {
-        let store = MemStore::with_sample(6, 1_500);
-        let s = situation(&store, None);
+        let s = situation(None);
         let long = "樹冠密度比樹種重要，而且窄街比寬街更明顯，這一點論文裡還沒有寫清楚。";
         assert!(long.chars().count() > 30);
         let at = |answer: &str| {
@@ -503,8 +538,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_model_that_cannot_run_is_unavailable() {
-        let store = MemStore::with_sample(6, 1_500);
-        let s = situation(&store, None);
+        let s = situation(None);
         let speaker = ModelSpeaker::new(Arc::new(Models::scripted(&[])));
         assert!(matches!(speaker.hand(&s).await, Err(Error::Unavailable(_))));
         let pieces = Mutex::new(Vec::<String>::new());
@@ -514,46 +548,138 @@ mod tests {
 
     // ── step 2: the requests ───────────────────────────
 
+    /// A paper of one long section, for the worst case: 30 blocks of 600 characters.
+    fn long_paper() -> PaperDoc {
+        let paragraphs = (0..30).map(|_| "樹".repeat(600)).collect();
+        PaperDoc { name: "n".into(), title: String::new(), sections: vec![PaperSection { file: "a.tex".into(), title: "甲".into(), paragraphs }], stamp: String::new() }
+    }
+
+    /// The `(task, system, user)` of every request sent so far.
+    fn requests(models: &Models) -> Vec<(String, String, String)> {
+        models.sent().into_iter().map(|(t, a)| (t, a.system, a.user)).collect()
+    }
+
     #[tokio::test]
-    async fn the_request_of_one_turn_is_the_beginning_of_the_next() {
-        let store = MemStore::with_sample(40, 8_000);
-        let id = sample::meeting().id;
+    async fn the_request_is_the_seat_s_scene() {
+        let m = sample::meeting();
+        let paper = sample::paper();
+        let log = sample::log(&m, 12);
+        let mut briefs = briefs();
+        briefs.push(brief("results.tex", "結果這一節的資料：圖的樣本只有三條街。"));
+        let (scene, notes) = Scene::of(Some(&paper), Some(&view()), &briefs, &minutes(&log), &log);
+        assert!(notes.is_empty(), "{notes:?}");
+        // the old stream is given too, with the seat's buffer: it must not be read
+        let parts = sample::buffer("expert-1", 8_000);
+        let mut s = situation_of(scene.clone(), Some(LINE));
+        s.items = lc_core::prompt::items(&parts, &log);
+        assert!(parts.len() > 3 && s.items.len() > parts.len());
+
         let models = models_with(&["略過"], &["第一句。第二句。第三句。"]);
         let speaker = ModelSpeaker::new(models.clone());
-        let first = situation(&store, Some(LINE));
-        assert!(first.items.len() > 40, "real size: buffer parts and utterances");
-        speaker.hand(&first).await.unwrap();
-        speaker.speak(&first, &|_| {}).await.unwrap();
-        // the meeting goes on: two more utterances, then one more buffer part at the end
-        store.append_utterance(&id, lc_core::Utterance::new("expert-2", UtteranceKind::Say, "補充一點，樹種也要看。")).unwrap();
-        store.append_utterance(&id, lc_core::Utterance::new("author", UtteranceKind::Say, "請再說明樹冠密度。")).unwrap();
-        store.append_part(&id, "expert-1", sample::part(BufferSource::Search, "查到的一段資料。")).unwrap();
-        let second = situation(&store, Some(LINE));
-        assert_eq!(second.items.len(), first.items.len() + 3);
-        assert!(matches!(second.items.last(), Some(StreamItem::Part(_))));
-        speaker.hand(&second).await.unwrap();
-        speaker.speak(&second, &|_| {}).await.unwrap();
+        speaker.hand(&s).await.unwrap();
+        speaker.speak(&s, &|_| {}).await.unwrap();
+        let sent = requests(&models);
+        assert_eq!(sent.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>(), [task::HAND, task::SPEAK]);
 
-        let sent = models.sent();
-        let tasks: Vec<&str> = sent.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(tasks, [task::HAND, task::SPEAK, task::HAND, task::SPEAK]);
-        let (hand1, speak1, hand2, speak2) = (&sent[0].1, &sent[1].1, &sent[2].1, &sent[3].1);
-        for (a, b, ask_a) in [(hand1, hand2, hand_ask()), (speak1, speak2, speak_ask(Some(LINE)))] {
-            assert_eq!(a.system, b.system, "what a seat is told once does not move");
-            let read = a.user.strip_suffix(&ask_a).expect("a request ends with its ask");
-            assert!(read.chars().count() > 5_000, "{}", read.chars().count());
-            assert!(b.user.starts_with(read), "what was read stays the beginning of what is read");
-            assert!(b.user.len() > a.user.len());
-            assert!(b.user.ends_with(&ask_a));
+        let method = &paper.section("method.tex").unwrap().paragraphs;
+        let others: Vec<&String> = paper.sections.iter().filter(|x| x.file != "method.tex" && x.file != "intro.tex").flat_map(|x| &x.paragraphs).collect();
+        assert!(others.len() >= 12);
+        for ((_, system_text, user), ask) in sent.iter().zip([hand_ask(), speak_ask(Some(LINE))]) {
+            assert_eq!(system_text, &system(&s.seat, &s.meeting));
+            // what it was given: its 文案 for the whole paper and for this section, the three blocks in
+            // view (the current one marked), a line of the scribe's minutes and the latest words
+            assert!(user.contains(OVERALL_NOTES) && user.contains(METHOD_NOTES), "{user}");
+            assert!(method[1..=3].iter().all(|b| user.contains(b.as_str())) && user.contains("（第 3 段・當前段落）"), "{user}");
+            assert!(user.contains("書記記下：樹冠密度比樹種重要。"));
+            assert!(user.contains(&log.last().unwrap().text) && user.contains(&render_said(log.last().unwrap(), &m)));
+            // what it was not: blocks out of view (in this section and in the others), the 文案 of another
+            // section, what the minutes already cover word for word, the seat's buffer
+            assert!([0, 4, 5].iter().all(|&i| !user.contains(method[i].as_str())), "a block out of view");
+            assert!(others.iter().all(|b| !user.contains(b.as_str())), "a block of another section");
+            assert!(!user.contains("結果這一節的資料"));
+            assert!(!user.contains(&log[1].text) && !user.contains(&log[0].text), "an utterance the minutes cover");
+            assert!(parts.iter().all(|p| !user.contains(&p.text)), "a part of the seat's buffer");
+            assert!(!user.contains("〔資料・"), "the old stream is not read");
+            // and it is the scene and the ask, nothing between or after
+            assert_eq!(user, &format!("{}{ask}", scene_text(&scene, &m)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_stays_far_below_what_the_local_model_can_hold() {
+        let m = sample::meeting();
+        // the worst a scene can be: 30 long blocks in view, 文案 over their share, 400 utterances
+        // the scribe has not read, 300 minute items
+        let log = sample::log(&m, 400);
+        let briefs = vec![brief(Brief::OVERALL, &"全篇的一句話。".repeat(400)), brief("a.tex", &"這一節的一句話。".repeat(900))];
+        let minutes = Minutes { items: (0..300).map(|_| MinuteItem { at: String::new(), text: "記".repeat(30), refs: vec![] }).collect(), contradictions: vec![], upto: 0 };
+        let view = View { file: "a.tex".into(), first: 0, last: 29, current: 12 };
+        let (scene, notes) = Scene::of(Some(&long_paper()), Some(&view), &briefs, &minutes, &log);
+        assert!(notes.iter().any(|n| n.contains("畫面上有 30 段")) && notes.iter().any(|n| n.contains("全篇")) && notes.iter().any(|n| n.contains("這一節")), "{notes:?}");
+        let raw: usize = log.iter().map(|u| estimate_tokens(&u.text)).sum::<usize>() + 30 * 600 + briefs.iter().map(|b| b.tokens).sum::<usize>();
+        let s = situation_of(scene, Some(LINE));
+
+        let models = models_with(&["略過"], &["第一句。第二句。第三句。"]);
+        let speaker = ModelSpeaker::new(models.clone());
+        speaker.hand(&s).await.unwrap();
+        speaker.speak(&s, &|_| {}).await.unwrap();
+        let bound = SCENE_TOKENS * 5 / 4 + 600;
+        assert!(bound < SEAT_ROOM, "the bound itself is far below what one request can hold");
+        let sent = requests(&models);
+        assert_eq!(sent.len(), 2);
+        for (t, system_text, user) in &sent {
+            let tokens = estimate_tokens(&format!("{system_text}{user}"));
+            assert!(tokens <= bound, "{t}: {tokens} > {bound}");
+            // it is the full scene, not an empty one, and a fraction of what the seat could have been given
+            assert!(tokens > SCENE_TOKENS / 2 && tokens * 3 < raw, "{t}: {tokens} of {raw}");
+            assert!(user.contains("（第 13 段・當前段落）"), "the current block is always read");
+        }
+        assert!(scene_tokens(&s.scene, &m) <= SCENE_TOKENS + 200);
+    }
+
+    #[tokio::test]
+    async fn while_the_author_stays_only_the_end_of_the_request_changes() {
+        let m = sample::meeting();
+        let log = sample::log(&m, 14);
+        let paper = sample::paper();
+        let (first, notes) = Scene::of(Some(&paper), Some(&view()), &briefs(), &minutes(&log), &log[..8]);
+        assert!(notes.is_empty(), "{notes:?}");
+        // the author stays on the section; two more utterances come
+        let (second, _) = Scene::of(Some(&paper), Some(&view()), &briefs(), &minutes(&log), &log[..10]);
+        // the scribe tidies the record meanwhile (a new line, up to the 8th utterance)
+        let tidied = Minutes { items: vec![MinuteItem { at: "2026-12-05T09:08:00Z".into(), text: "書記整理：前八則講樹冠與氣溫。".into(), refs: vec![log[0].seq] }], contradictions: vec![], upto: log[7].seq };
+        let (third, _) = Scene::of(Some(&paper), Some(&view()), &briefs(), &tidied, &log[..10]);
+        assert!(second.recent.len() > first.recent.len());
+
+        let models = models_with(&["略過"], &["第一句。第二句。第三句。"]);
+        let speaker = ModelSpeaker::new(models.clone());
+        for scene in [&first, &second, &third] {
+            let s = situation_of(scene.clone(), Some(LINE));
+            speaker.hand(&s).await.unwrap();
+            speaker.speak(&s, &|_| {}).await.unwrap();
+        }
+        let sent = requests(&models);
+        assert_eq!(sent.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>(), [task::HAND, task::SPEAK, task::HAND, task::SPEAK, task::HAND, task::SPEAK]);
+        for (turn, ask) in [(0, hand_ask()), (1, speak_ask(Some(LINE)))] {
+            let (a, b, c) = (&sent[turn], &sent[turn + 2], &sent[turn + 4]);
+            assert_eq!((&a.1, &c.1), (&b.1, &b.1), "what a seat is told once does not move");
+            // everything before the record is the same, and it is a real part of the request
+            let fixed = &a.2[..a.2.find("〔會議記錄").expect("the record starts with the minutes")];
+            assert!(fixed.contains(OVERALL_NOTES) && fixed.contains(METHOD_NOTES) && fixed.contains("〔畫面上") && fixed.chars().count() > 100);
+            assert!(b.2.starts_with(fixed) && c.2.starts_with(fixed));
+            // the record grows at its end: the second request begins with all the first one read
+            let read = a.2.strip_suffix(&ask).expect("a request ends with its ask");
+            assert!(b.2.starts_with(read) && b.2.len() > a.2.len() && b.2.ends_with(&ask));
+            // a record tidied by the scribe is different from the minutes on, nothing before them is
+            assert!(c.2.contains("書記整理：前八則") && !c.2.contains("書記記下：") && c.2.ends_with(&ask));
         }
     }
 
     #[tokio::test]
     async fn hand_and_speech_differ_only_in_their_last_lines() {
-        let store = MemStore::with_sample(40, 4_000);
         let models = models_with(&[LINE], &["第一句。第二句。第三句。"]);
         let speaker = ModelSpeaker::new(models.clone());
-        let s = situation(&store, Some(LINE));
+        let s = situation(Some(LINE));
         assert_eq!(speaker.hand(&s).await.unwrap().as_deref(), Some(LINE));
         speaker.speak(&s, &|_| {}).await.unwrap();
         let sent = models.sent();
@@ -562,14 +688,49 @@ mod tests {
         assert_eq!(hand.system, speak.system);
         assert_eq!((hand.temperature, hand.schema.is_none(), speak.schema.is_none()), (speak.temperature, true, true));
         let (a, b) = (hand.user.strip_suffix(&hand_ask()).unwrap(), speak.user.strip_suffix(&speak_ask(Some(LINE))).unwrap());
-        assert_eq!(a, b, "the stream is the same, only the ask differs");
+        assert_eq!(a, b, "the scene is the same, only the ask differs");
+        assert_eq!(a, scene_text(&s.scene, &s.meeting), "and what is read is the scene");
         assert!(hand_ask().lines().count() <= 2 && speak_ask(Some(LINE)).lines().count() <= 3 && speak_ask(Some(LINE)).contains(LINE));
         // a speech without a line asks without it
-        speaker.speak(&situation(&store, None), &|_| {}).await.unwrap();
+        speaker.speak(&situation(None), &|_| {}).await.unwrap();
         assert!(models.sent()[2].1.user.ends_with(&speak_ask(None)));
     }
 
-    // ── step 3: the speech ─────────────────────────────
+    // ── step 3: a seat with nothing in view ────────────
+
+    #[tokio::test]
+    async fn a_seat_with_nothing_in_view_and_no_notes_still_answers() {
+        let m = sample::meeting();
+        let log = sample::log(&m, 4);
+        // the author has looked nowhere yet and nothing was written for the seat: only the latest words
+        let (blind, _) = Scene::of(Some(&sample::paper()), None, &[], &Minutes::default(), &log);
+        assert!(blind.view.is_none() && blind.visible.is_empty() && blind.overall.is_none() && blind.brief.is_none() && !blind.recent.is_empty());
+        let models = models_with(&[LINE], &["第一句。第二句。第三句。"]);
+        let speaker = ModelSpeaker::new(models.clone());
+        let s = situation_of(blind.clone(), Some(LINE));
+        assert_eq!(speaker.hand(&s).await.unwrap().as_deref(), Some(LINE));
+        assert_eq!(speaker.speak(&s, &|_| {}).await.unwrap(), "第一句。第二句。第三句。");
+        let sent = requests(&models);
+        assert_eq!(sent.len(), 2);
+        let words: String = log.iter().map(|u| render_said(u, &m)).collect();
+        for ((_, system_text, user), ask) in sent.iter().zip([hand_ask(), speak_ask(Some(LINE))]) {
+            assert_eq!(system_text, &system(&s.seat, &m));
+            assert_eq!(user, &format!("{words}{ask}"), "the latest words, then the ask");
+            assert!(["你的資料", "〔畫面上", "〔會議記錄"].iter().all(|k| !user.contains(k)));
+        }
+
+        // not even a word said: the request is the system text and the ask
+        let models = models_with(&[LINE], &["第一句。第二句。第三句。"]);
+        let speaker = ModelSpeaker::new(models.clone());
+        let s = situation_of(Scene::default(), Some(LINE));
+        assert_eq!(speaker.hand(&s).await.unwrap().as_deref(), Some(LINE));
+        assert_eq!(speaker.speak(&s, &|_| {}).await.unwrap(), "第一句。第二句。第三句。");
+        let sent = requests(&models);
+        assert_eq!((sent[0].2.as_str(), sent[1].2.as_str()), (hand_ask().as_str(), speak_ask(Some(LINE)).as_str()));
+        assert!(sent.iter().all(|(_, system_text, _)| system_text == &system(&s.seat, &m)));
+    }
+
+    // ── the speech ─────────────────────────────
 
     #[tokio::test]
     async fn what_is_returned_is_what_was_streamed() {
