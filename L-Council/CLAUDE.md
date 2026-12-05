@@ -19,8 +19,8 @@ LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture
 
 - `crates/core` (`lc-core`): no model engine, no web server. `types.rs` (data shapes), `traits.rs`
   (the seams), `fake.rs` (a fake per seam), `sample.rs` (a generated meeting of real size),
-  `text.rs` + `prompt.rs` (the shared small rules: paragraph hash, ids, token estimate, what a seat
-  reads); then one file per package: `store.rs`, `turns.rs`, `buffer.rs`, `roles.rs`, `export.rs`.
+  `text.rs` + `prompt.rs` + `record.rs` (the shared small rules: paragraph hash, ids, token estimate,
+  what kind of block a paragraph is, what a seat reads of the paper and of the record); then one file per package: `store.rs`, `turns.rs`, `buffer.rs`, `roles.rs`, `export.rs`.
 - `crates/server` (`lc-server`): `lib.rs` (state, route table), `llm.rs` (`Models`, `Ask`),
   `testkit.rs` (the isolated state tests start from), `tasks.toml`; then one file per package:
   `routes/`, `events.rs`, `conductor.rs`, `desk.rs`, `roles/`, `paper/`, `prep/`, `voice.rs`.
@@ -28,13 +28,24 @@ LC_WALK_PORT=18932 cargo test -p lc-server joined::walk -- --ignored --nocapture
 
 ## Rules
 
-- A seat reads its buffer and the meeting so far as one stream that only grows at its end
-  (`lc_core::prompt`); nothing may reorder or rewrite it except 整理 while the seat is idle.
+- Cloud reads everything, local reads little. A seat's 背後靈 (cloud) gets the whole paper, the
+  full-text notes of its literature, the whole record and the figures, and writes the seat's 文案 for
+  each section (`Ghost::brief`). The seat's local model reads only a `prompt::Scene`: its 文案 for the
+  section in view, the blocks in view, the record as the scribe tidied it, the latest words; each has
+  a share of `SCENE_TOKENS` and what does not fit is said in the warnings. Never put the whole paper,
+  the literature or the raw log into a seat's request.
+- 滑到哪邊討論到哪邊: the projection is the paper, scrolled; the view (`POST …/view`) is what is
+  discussed. Scrolling writes nothing to the log; one line is logged when the author then speaks.
+- A scene's order is fixed, slowest-changing first (`prompt::scene_text`), so the local model keeps
+  what it read while the author stays on one section. Do not reorder it.
 - An expert never searches: what its buffer lacks becomes a query request for the search person.
   A search answer or a card draft without a page read is refused, never made up locally.
 - The paper is changed only through L-Paper's own routes, one paragraph at a time, after the author
   agrees; a refusal of L-Paper is shown and nothing is saved elsewhere instead.
-- No model setting of this app: engines come from `tasks.toml` and 設定 → 模型.
+- Models: the local one that speaks is the task default (the 4B one) and 設定 → 模型. The cloud model of
+  a role (背後靈, scribe, search person) is the seat's own, chosen when the meeting is set up, default
+  Sonnet with high effort (`lc_core::Cloud`, sent with `Ask::cloud`): the author's explicit exception
+  to "one model per purpose".
 - Nothing is skipped silently: a broken line, a term that did not fit, a paper not found go to the
   meeting's warnings or the job's.
 - Screens are drawn by the main line only (docs/l-council.md §6.3); packages write no HTML, CSS or canvas.
