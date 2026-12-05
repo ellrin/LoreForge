@@ -21,6 +21,9 @@ lore-research.workspace = true
 # the whole text of a downloaded PDF (會前閱讀 reads the full text)
 lore-catalog.workspace = true
 lore-words.workspace = true
+# a content's id is made from the file's bytes (contents.rs)
+sha2.workspace = true
+hex.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
