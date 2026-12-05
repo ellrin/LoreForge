@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// `lore-lc://` links that arrive (Finder, another Lore app) before the local server runs are
 /// queued here and opened once it does.
@@ -52,6 +52,47 @@ fn navigate(app: &AppHandle, addr: SocketAddr, page: &str) {
     }
 }
 
+/// The extensions the native 「檔案」 filter offers: what a meeting can read.
+fn dialog_extensions() -> &'static [&'static str] {
+    &lc_server::contents::EXTENSIONS
+}
+
+/// Answers a dialog request. Only `files` opens a dialog (`pick` gets the extensions to offer and
+/// returns what the author chose); any other kind picks nothing and opens nothing.
+fn answer_dialog(req: &lc_server::DialogReq, pick: impl FnOnce(&[&str]) -> Vec<PathBuf>) -> Vec<PathBuf> {
+    match req.kind.as_str() {
+        "files" => pick(dialog_extensions()),
+        _ => Vec::new(),
+    }
+}
+
+/// The native open dialog: several files at once, one filter. Blocks until the author chose;
+/// empty = cancelled.
+fn pick_files(app: &AppHandle, extensions: &[&str]) -> Vec<PathBuf> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog()
+        .file()
+        .add_filter("檔案", extensions)
+        .blocking_pick_files()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .collect()
+}
+
+/// The script that hands dropped files to the page: `window.LCDrop(["/path/a.pdf", …])`, run only
+/// if the page defines it (it does while the entrance's template is open). The paths go in as a
+/// JSON array, so quotes, backslashes and non-ASCII names are safe; folders are passed as they are
+/// (the server says what it cannot read).
+fn drop_call(paths: &[PathBuf]) -> String {
+    let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+    // JSON allows U+2028 and U+2029 inside a string, older script engines do not
+    let json = json.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    let f = lc_server::DROP_CALL;
+    format!("window.{f}&&window.{f}({json})")
+}
+
 /// `L-Council/` of this checkout (where `web/` lives when the app runs from the repository).
 fn repo_app_dir() -> PathBuf {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -86,6 +127,13 @@ fn main() {
             let cache = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("LoreCouncil");
             let shared = lc_server::state(Some(home), data, cache, web);
 
+            // The native dialog of 「加入檔案」 (the page has no Tauri IPC: it asks the local
+            // server, which calls this). Set before the window opens.
+            let dlg = app.handle().clone();
+            let _ = shared.dialog.set(std::sync::Arc::new(move |req: lc_server::DialogReq| {
+                answer_dialog(&req, |extensions| pick_files(&dlg, extensions))
+            }));
+
             // The server runs on its own runtime thread for the life of the app.
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -113,11 +161,22 @@ fn main() {
             let addr = rx.recv()??;
 
             let url = url::Url::parse(&format!("http://{addr}/"))?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Council")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(920.0, 620.0)
                 .build()?;
+            // Files dropped on the window go to the page, which has no Tauri IPC (the window's
+            // drag-drop handler is on by default, and it keeps the webview from opening the file).
+            let handle = app.handle().clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
+                    && !paths.is_empty()
+                    && let Some(w) = handle.get_webview_window("main")
+                {
+                    let _ = w.eval(drop_call(paths));
+                }
+            });
             // The first launch asks every permission the app needs (microphone, speech), once, in
             // the background; answered ones are never asked again (later: 設定 → 一般 → 權限).
             lore_shell::permissions::ask_at_launch();
@@ -130,6 +189,7 @@ fn main() {
             }
             Ok(())
         })
+        .plugin(tauri_plugin_dialog::init())
         .manage(Links::default())
         .build(tauri::generate_context!());
     let app = match built {
@@ -181,6 +241,58 @@ mod tests {
         assert_eq!(p("lore-lc://meeting/a/b"), "/");
         assert_eq!(p("lore-lc://other/m0sample"), "/");
         assert_eq!(p("lore-pc://meeting/m0sample"), "/");
+    }
+
+    #[test]
+    fn the_dialog_filter_lists_what_a_meeting_can_read() {
+        let got = dialog_extensions();
+        assert_eq!(got, lc_server::contents::EXTENSIONS);
+        for want in ["pdf", "txt", "md", "docx", "pptx"] {
+            assert!(got.contains(&want), "{want} missing");
+        }
+        // the dialog's filter takes bare, lower-case extensions, each once
+        for (i, e) in got.iter().enumerate() {
+            assert!(!e.is_empty() && !e.starts_with('.') && *e == e.to_lowercase(), "{e}");
+            assert!(!got[..i].contains(e), "{e} twice");
+        }
+        // a `files` request opens the dialog with exactly those
+        let mut offered: Vec<String> = Vec::new();
+        let chosen = answer_dialog(&lc_server::DialogReq { kind: "files".into() }, |ext| {
+            offered = ext.iter().map(|e| e.to_string()).collect();
+            vec![PathBuf::from("/tmp/ellrin/a.pdf"), PathBuf::from("/tmp/ellrin/b.md")]
+        });
+        assert_eq!(offered, got);
+        assert_eq!(chosen, [PathBuf::from("/tmp/ellrin/a.pdf"), PathBuf::from("/tmp/ellrin/b.md")]);
+        // cancelled = nothing
+        assert!(answer_dialog(&lc_server::DialogReq { kind: "files".into() }, |_| Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn another_kind_of_dialog_picks_nothing() {
+        for kind in ["folder", "pdf", "", "Files"] {
+            let got = answer_dialog(&lc_server::DialogReq { kind: kind.into() }, |_| panic!("`{kind}` must not open a dialog"));
+            assert!(got.is_empty(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_drop_script_calls_the_page_with_the_paths_as_json() {
+        let paths = vec![
+            PathBuf::from("/Users/ellrin/Docs/a \"quoted\" name.pdf"),
+            PathBuf::from("C:\\Users\\ellrin\\my file.pdf"),
+            PathBuf::from("/Users/ellrin/文件/行道樹 報告.md"),
+            PathBuf::from("/Users/ellrin/folder"),
+            PathBuf::from("/Users/ellrin/line\u{2028}sep.txt"),
+        ];
+        let script = drop_call(&paths);
+        let head = format!("window.{0}&&window.{0}(", lc_server::DROP_CALL);
+        assert!(script.starts_with(&head) && script.ends_with(')'), "{script}");
+        let arg = &script[head.len()..script.len() - 1];
+        // the page only runs it when it defines the function, and one script is one line
+        assert!(!script.contains('\n') && !script.contains('\u{2028}') && !script.contains('\u{2029}'));
+        let back: Vec<String> = serde_json::from_str(arg).unwrap();
+        let want: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(back, want);
     }
 
     #[test]

@@ -6,7 +6,9 @@ description = "L-Council desktop app"
 
 # Desktop shell: starts the local server in-process on a free 127.0.0.1 port and opens a native
 # window on it. Windows uses WebView2, macOS uses WKWebView. The page has no Tauri IPC (it asks the
-# local server), so there is no dialog plugin and no capabilities folder.
+# local server), so there is no capabilities folder: the native file dialog (tauri-plugin-dialog) is
+# called from Rust only, through the server's dialog hook, and dropped files reach the page by
+# `eval`.
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -22,10 +24,12 @@ lore-shell.workspace = true
 # Only for build.rs: DEP_LORE_VOICE_HELPER (the Swift helper to bundle).
 lore-voice.workspace = true
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 url = "2"
+# the drop script's argument (the dropped paths as a JSON array)
+serde_json.workspace = true
 
 [dev-dependencies]
-# the tests read the example roles and tauri.conf.json
+# the tests read the example roles
 toml.workspace = true
-serde_json.workspace = true
