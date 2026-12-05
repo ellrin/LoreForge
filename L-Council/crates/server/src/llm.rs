@@ -166,7 +166,8 @@ impl Real {
             default_model: e.model,
             fallback_home: self.home.as_ref().and_then(|h| h.local_home()),
             vision_model: e.vision_model,
-            zh_tw: true,
+            // `Models::run` converts every answer, local or cloud, once and in whole clauses
+            zh_tw: false,
             ..Default::default()
         });
         Factory(f)
@@ -185,6 +186,31 @@ enum Out {
     Text(String),
     Json(Value),
     Web(Value, Vec<Source>),
+}
+
+/// Chinese in Traditional characters and Taiwan's words (`lore_llm::zhtw`: 不够 → 不夠,
+/// 数据 → 資料, 網絡 → 網路, 信息 → 資訊); what is already Taiwan's writing, English, LaTeX and
+/// numbers stay.
+pub fn taiwan(text: &str) -> String {
+    lore_llm::zhtw::to_taiwan(text)
+}
+
+/// Every string of a JSON answer through [`taiwan`]; the keys stay as they are.
+fn taiwan_json(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(taiwan(&s)),
+        Value::Array(a) => Value::Array(a.into_iter().map(taiwan_json).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, taiwan_json(v))).collect()),
+        other => other,
+    }
+}
+
+fn taiwan_out(out: Out) -> Out {
+    match out {
+        Out::Text(t) => Out::Text(taiwan(&t)),
+        Out::Json(v) => Out::Json(taiwan_json(v)),
+        Out::Web(v, sources) => Out::Web(taiwan_json(v), sources),
+    }
 }
 
 async fn call_on(p: &dyn LlmProvider, req: &LlmRequest, call: &Call<'_>, began: &AtomicBool) -> std::result::Result<Out, LlmError> {
@@ -257,7 +283,30 @@ impl Models {
         SharedRuntime::shutdown_process();
     }
 
+    /// One call of a model. Whatever comes back, from a local model or a cloud one, as text, as
+    /// JSON or piece by piece, goes through [`taiwan`] before anything else sees it: Traditional
+    /// characters and Taiwan's words, always (the author: 「輸出要絕對做簡體轉繁體，還有慣用字詞對照轉換」).
     async fn run(&self, task_id: &str, ask: &Ask, call: Call<'_>) -> std::result::Result<Out, String> {
+        let Call::Stream(on) = call else {
+            return self.run_raw(task_id, ask, call).await.map(taiwan_out);
+        };
+        let clauses = Mutex::new(lore_llm::zhtw::Clauses::default());
+        let relay = |piece: &str| {
+            let out = clauses.lock().unwrap_or_else(|e| e.into_inner()).push(piece);
+            if !out.is_empty() {
+                on(&out);
+            }
+        };
+        let done = self.run_raw(task_id, ask, Call::Stream(&relay)).await;
+        // what was held back is said too, also when the call broke off midway
+        let (rest, all) = clauses.lock().unwrap_or_else(|e| e.into_inner()).finish();
+        if !rest.is_empty() {
+            on(&rest);
+        }
+        done.map(|out| if all.trim().is_empty() { taiwan_out(out) } else { Out::Text(all.trim().to_string()) })
+    }
+
+    async fn run_raw(&self, task_id: &str, ask: &Ask, call: Call<'_>) -> std::result::Result<Out, String> {
         let req = ask.request();
         let began = AtomicBool::new(false);
         match &self.backend {
@@ -410,6 +459,70 @@ mod tests {
         assert!(task_table(Some(&f)).unwrap().task.contains_key("lc-extra"));
         std::fs::write(&f, "[task.lc-extra\n").unwrap();
         assert!(task_table(Some(&f)).is_err());
+    }
+
+    /// The author: 「輸出要絕對做簡體轉繁體，還有慣用字詞對照轉換」. Every way an answer comes back.
+    #[tokio::test]
+    async fn every_answer_comes_back_in_traditional_characters_and_taiwan_s_words() {
+        let simplified = "我们用开源软件处理视频信息，代码放在服务器上。这个数据不够。";
+        let want = "我們用開源軟體處理影片資訊，程式碼放在伺服器上。這個資料不夠。";
+        // traditional characters with the mainland's words are changed too; English, LaTeX and numbers are not
+        let mixed = "生成對抗網絡降低對標註數據的依賴，見 Fig. 2 與 $\\alpha=0.1$ \\cite{he2016}，canopy cover 每增加 10\\% 降 0.4 °C。";
+        let mixed_want = "生成對抗網路降低對標註資料的依賴，見 Fig. 2 與 $\\alpha=0.1$ \\cite{he2016}，canopy cover 每增加 10\\% 降 0.4 °C。";
+        let json_reply = format!(r#"{{"brief":"{simplified}","queries":["{simplified}","canopy cover"],"数据":{{"note":"信息"}},"n":3}}"#);
+        let web: Arc<dyn LlmProvider> = Arc::new(lore_llm::MockProvider::new(vec![format!(r#"{{"answer":"{simplified}"}}"#)]).with_sources(&["https://example.org/a"]));
+        let any = json!({"type": "object"});
+        let m = Models::with_providers(vec![
+            (task::HAND, Arc::new(lore_llm::MockProvider::new(vec![simplified.into(), mixed.into()])) as Arc<dyn LlmProvider>),
+            (task::SPEAK, Arc::new(lore_llm::MockProvider::new(vec![simplified.into()]))),
+            (task::GHOST, Arc::new(lore_llm::MockProvider::new(vec![json_reply]))),
+            (task::SEARCH, web),
+        ]);
+        // text
+        assert_eq!(m.text(task::HAND, &Ask::new("s", "u")).await.unwrap(), want);
+        assert_eq!(m.text(task::HAND, &Ask::new("s", "u")).await.unwrap(), mixed_want);
+        // piece by piece: what was shown and what is returned are the same converted text
+        let shown = Mutex::new(String::new());
+        let whole = m.stream(task::SPEAK, &Ask::new("s", "u"), &|p| shown.lock().unwrap().push_str(p)).await.unwrap();
+        assert_eq!((whole.as_str(), shown.lock().unwrap().as_str()), (want, want));
+        // JSON: every string, at any depth; the keys and the numbers stay
+        let v = m.json(task::GHOST, &Ask::new("s", "u").json(any.clone())).await.unwrap();
+        assert_eq!(v, json!({"brief": want, "queries": [want, "canopy cover"], "数据": {"note": "資訊"}, "n": 3}));
+        // a web search
+        let (v, sources) = m.web_json(task::SEARCH, &Ask::new("s", "u").json(any)).await.unwrap();
+        assert_eq!((v["answer"].as_str(), sources.len()), (Some(want), 1));
+    }
+
+    /// A word may come in two pieces: it is converted as the whole word, never character by character.
+    #[test]
+    fn a_speech_is_converted_clause_by_clause_however_it_is_cut() {
+        let text = "这个数据的网络很好，我们用软件处理视频。Then canopy cover 的信息";
+        let want = "這個資料的網路很好，我們用軟體處理影片。Then canopy cover 的資訊";
+        let chars: Vec<char> = text.chars().collect();
+        for size in [1, 2, 3, 5, 100] {
+            let mut c = lore_llm::zhtw::Clauses::default();
+            let mut shown = String::new();
+            let mut steps = Vec::new();
+            for piece in chars.chunks(size) {
+                let out = c.push(&piece.iter().collect::<String>());
+                steps.push(out.clone());
+                shown.push_str(&out);
+            }
+            let (rest, all) = c.finish();
+            shown.push_str(&rest);
+            assert_eq!((shown.as_str(), all.as_str()), (want, want), "pieces of {size}");
+            if size == 1 {
+                // nothing of 「这个数据的网络很好，」 is shown before its comma came
+                assert!(steps[..9].iter().all(String::is_empty), "{steps:?}");
+                assert_eq!(steps[9], "這個資料的網路很好，");
+                assert_eq!(rest, "的資訊", "the end of the speech is said too");
+            }
+        }
+        // a clause with no mark at all is not held for ever
+        let mut c = lore_llm::zhtw::Clauses::default();
+        let long = "数".repeat(60);
+        let out: String = long.chars().map(|ch| c.push(&ch.to_string())).collect();
+        assert!(out.chars().count() >= 49, "{}", out.chars().count());
     }
 
     #[tokio::test]
