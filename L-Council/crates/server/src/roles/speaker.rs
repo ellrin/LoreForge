@@ -159,10 +159,12 @@ fn unwrap_once(s: &str) -> &str {
     inner
 }
 
-/// A line that says only 略過 or `pass`, with whatever punctuation, quotes or spaces around it.
+/// A line that says only 略過 or `pass`, with whatever punctuation, quotes or spaces around it
+/// (also in Simplified characters: where answers are not rewritten in Taiwan usage, a local model
+/// may write it so).
 fn is_pass(line: &str) -> bool {
     let core = line.trim_matches(|c: char| !c.is_alphanumeric());
-    core == "略過" || core.eq_ignore_ascii_case("pass")
+    core == "略過" || core == "略过" || core.eq_ignore_ascii_case("pass")
 }
 
 // ── list markers ───────────────────────────────────────
@@ -519,8 +521,9 @@ mod tests {
     #[tokio::test]
     async fn a_pass_is_none_and_a_line_is_one_short_line() {
         let s = situation(None);
-        let cases: [(&str, Option<&str>); 23] = [
+        let cases: [(&str, Option<&str>); 24] = [
             ("略過", None),
+            ("略过", None),
             ("「略過」", None),
             ("略過。", None),
             ("（略過）", None),

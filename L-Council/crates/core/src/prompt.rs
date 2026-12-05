@@ -76,6 +76,10 @@ impl Scene {
         if read.unread > 0 {
             notes.push(format!("書記還沒記到的發言有 {} 則放不下，這次沒有讀到。", read.unread));
         }
+        if read.minutes_left > 0 {
+            // only while the scribe's tidying has not caught up (or failed): said once, in the same words
+            notes.push("會議記錄太長，較舊的幾條這次沒有讀到；書記整理之後會再讀到。".to_string());
+        }
         let fit = |b: &Brief, limit: usize, what: &str, notes: &mut Notes| {
             let (text, cut) = cut_to(&b.text, limit);
             if cut {
@@ -276,6 +280,17 @@ mod tests {
 
     fn said(seat: &str, kind: UtteranceKind, text: &str) -> Utterance {
         Utterance { seq: 1, seat: seat.into(), at: String::new(), kind, text: text.into(), to: None, about: None }
+    }
+
+    #[test]
+    fn minutes_too_long_for_a_seat_are_said() {
+        let items: Vec<MinuteItem> = (0..300).map(|n| MinuteItem { at: String::new(), text: "記".repeat(40), refs: vec![n] }).collect();
+        let long = Minutes { items, contradictions: vec![], upto: 0 };
+        let (scene, notes) = Scene::of(None, None, &[], &long, &[]);
+        assert!(scene.minutes.len() < 300);
+        assert_eq!(notes.iter().filter(|n| n.contains("較舊的幾條這次沒有讀到")).count(), 1, "{notes:?}");
+        let (_, notes) = Scene::of(None, None, &[], &Minutes::default(), &[]);
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]

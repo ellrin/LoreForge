@@ -3058,7 +3058,7 @@ mod tests {
         c.settled().await;
         assert_eq!(lock(&f.search.calls).len(), 1);
         assert_eq!(f.store.queries(M).unwrap().iter().map(|q| q.state).collect::<Vec<_>>(), [QueryState::Failed]);
-        assert_eq!(statuses(&f).into_iter().filter(|s| s.seat == "expert-2").next_back().map(|s| s.asking), Some(false));
+        assert_eq!(statuses(&f).into_iter().rfind(|s| s.seat == "expert-2").map(|s| s.asking), Some(false));
     }
 
     #[tokio::test]
