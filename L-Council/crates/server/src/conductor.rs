@@ -205,6 +205,9 @@ struct Meet {
     kept: Mutex<Option<Arc<PaperDoc>>>,
     /// One read of the paper at a time, so that seats asking together make one read.
     reading: tokio::sync::Mutex<()>,
+    /// When the paper could last not be read: nothing that only wants the kept copy asks
+    /// L-Paper again for a while ([`Waits::retry`]), so the author's words do not each wait for it.
+    unread: Mutex<Option<std::time::Instant>>,
     /// One writing of one seat's 文案 at a time.
     ghosts: Mutex<HashMap<SeatId, Arc<tokio::sync::Mutex<()>>>>,
     /// The 文案 (seat, section) a 背後靈 failed to write, with the stamp it was asked for and when.
@@ -290,7 +293,7 @@ impl Meet {
 
     /// The paper of this meeting: read once, the first time it is needed, and again only when
     /// `need` says so. A read that fails is one warning with L-Paper's own reason and the meeting
-    /// goes on without it: a copy that is known to be old ([`Need::Again`]) is dropped, a copy that
+    /// goes on without it (the next try for the kept copy comes after [`Waits::retry`]): a copy that is known to be old ([`Need::Again`]) is dropped, a copy that
     /// merely lacks what a view names is kept.
     async fn paper(&self, cx: &Ctx, need: Need<'_>) -> Option<Arc<PaperDoc>> {
         let _one = self.reading.lock().await;
@@ -303,9 +306,17 @@ impl Meet {
         if !read {
             return have;
         }
+        // a read failed a moment ago and nothing says the paper changed: not asked again yet
+        if (matches!(need, Need::Kept) || (have.is_none() && !matches!(need, Need::Again))) && lock(&self.unread).is_some_and(|at| at.elapsed() < self.waits.retry) {
+            return have;
+        }
         match desk::read_paper(cx, &self.meeting.topic.doc, self.waits.paper).await {
-            Ok(p) => *lock(&self.kept) = Some(Arc::new(p)),
+            Ok(p) => {
+                *lock(&self.kept) = Some(Arc::new(p));
+                *lock(&self.unread) = None;
+            }
             Err(e) => {
+                *lock(&self.unread) = Some(std::time::Instant::now());
                 self.warn(format!("讀不到論文：{e}"));
                 if matches!(need, Need::Again) {
                     *lock(&self.kept) = None;
@@ -429,6 +440,7 @@ impl Inner {
             viewing: Mutex::new(()),
             kept: Mutex::new(None),
             reading: tokio::sync::Mutex::new(()),
+            unread: Mutex::new(None),
             ghosts: Mutex::new(HashMap::new()),
             failed: Mutex::new(HashMap::new()),
             waits: self.waits,
@@ -885,8 +897,13 @@ impl Inner {
     // ── speeches ───────────────────────────────────────
 
     fn speak(self: &Arc<Self>, m: &Arc<Meet>, g: &mut Gate, seat_id: &str, line: Option<String>, queue: &mut VecDeque<TurnEvent>) {
-        // One voice at a time: whatever was still going is cut.
+        // One voice at a time: whatever was still going is cut, and so is a round of hands that
+        // is still being asked (the author pointed at a seat instead of waiting for it): its
+        // answers would be dropped, and the seats asked would hold the local model meanwhile.
         g.cut();
+        if let Some(round) = g.round_task.take() {
+            round.abort();
+        }
         let Some(seat) = m.meeting.seat(seat_id).cloned() else {
             self.fail(m, seat_id, &Error::NotFound(format!("座位 {seat_id}")), queue);
             return;
@@ -898,7 +915,9 @@ impl Inner {
         let focused = log.iter().any(|u| u.kind == UtteranceKind::Focus);
         match seat.role.kind {
             RoleKind::Expert => self.model_speech(m, g, seat, &log, line, queue),
-            RoleKind::User if !focused => self.model_speech(m, g, seat, &log, line, queue),
+            // the user expert says what it raised its hand for; pointed at without a hand, with a
+            // paragraph under discussion, it shows another way to write that paragraph
+            RoleKind::User if !focused || line.is_some() => self.model_speech(m, g, seat, &log, line, queue),
             RoleKind::User => self.desk_speech(m, g, seat, Work::Propose(String::new())),
             RoleKind::Echo => self.desk_speech(m, g, seat, Work::Propose(last_author_say(&log))),
             RoleKind::Search => {
@@ -2445,6 +2464,117 @@ mod tests {
         assert_eq!(v.screen.main, Some(Shown::Paper { view: method_view() }));
     }
 
+    /// A paper that cannot be read, counting how often it was asked.
+    #[derive(Default)]
+    struct Closed(AtomicUsize);
+
+    #[async_trait]
+    impl Paper for Closed {
+        async fn list(&self) -> Result<Vec<lc_core::Topic>> {
+            Err(Lost(Some("L-Paper 沒有開")).reason())
+        }
+        async fn read(&self, _doc: &str) -> Result<PaperDoc> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(Lost(Some("L-Paper 沒有開")).reason())
+        }
+        async fn propose(&self, _r: &Rewrite) -> Result<Proposal> {
+            Err(Lost(Some("L-Paper 沒有開")).reason())
+        }
+        async fn apply(&self, _doc: &str, _p: &Proposal) -> Result<Proposal> {
+            Err(Lost(Some("L-Paper 沒有開")).reason())
+        }
+        async fn undo(&self, _doc: &str, _p: &Proposal) -> Result<Proposal> {
+            Err(Lost(Some("L-Paper 沒有開")).reason())
+        }
+        async fn figure(&self, _doc: &str, _file: &str) -> Result<Picture> {
+            Err(Lost(Some("L-Paper 沒有開")).reason())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paper_that_cannot_be_read_is_not_asked_again_at_every_word() {
+        let f = Fakes::sample(10, 3_000);
+        let closed = Arc::new(Closed::default());
+        let mut cx = f.ctx();
+        cx.paper = closed.clone();
+        let c = Conductor::new(cx.clone());
+        let said = |f: &Fakes| f.store.log(M).unwrap().iter().filter(|u| u.seat == AUTHOR && u.kind == UtteranceKind::Say).count();
+        let before = said(&f);
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(closed.0.load(Ordering::SeqCst), 1);
+        // the author speaks, points and scrolls: none of it waits for L-Paper again so soon
+        for words in ["第一句", "第二句"] {
+            f.script(vec![]);
+            c.say(M, words, None).await.unwrap();
+        }
+        f.script(vec![]);
+        c.pick(M, "expert-1").await.unwrap();
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(closed.0.load(Ordering::SeqCst), 1);
+        assert_eq!(said(&f), before + 2);
+
+        // after the wait it is asked once more
+        let closed = Arc::new(Closed::default());
+        cx.paper = closed.clone();
+        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry: std::time::Duration::ZERO });
+        c.look(M, method_view()).await.unwrap();
+        f.script(vec![]);
+        c.say(M, "第三句", None).await.unwrap();
+        c.settled().await;
+        assert!(closed.0.load(Ordering::SeqCst) >= 2);
+    }
+
+    /// A speaker whose hands never come: counts those asked and those cut.
+    #[derive(Default)]
+    struct NeverDecides {
+        asked: Arc<AtomicUsize>,
+        cut: Arc<AtomicUsize>,
+    }
+
+    struct Counted(Arc<AtomicUsize>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl Speaker for NeverDecides {
+        async fn hand(&self, _s: &Situation) -> Result<Option<String>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let _cut = Counted(self.cut.clone());
+            std::future::pending::<()>().await;
+            Ok(None)
+        }
+        async fn speak(&self, _s: &Situation, on: OnPiece<'_>) -> Result<String> {
+            on("樹蔭降溫。");
+            Ok("樹蔭降溫。".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn pointing_at_a_seat_cuts_the_round_of_hands_still_being_asked() {
+        let f = Fakes::sample(10, 3_000);
+        let never = Arc::new(NeverDecides::default());
+        let c = with_speaker(&f, never.clone());
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into(), "expert-3".into()] }]);
+        c.say(M, "這一段要不要改？", None).await.unwrap();
+        let_tasks_run().await;
+        assert_eq!((never.asked.load(Ordering::SeqCst), never.cut.load(Ordering::SeqCst)), (3, 0));
+        // he does not wait for them and points at one: the three requests stop, the seat speaks
+        f.script(vec![turn(Some("expert-2")), speak("expert-2", None)]);
+        f.script(vec![]);
+        c.pick(M, "expert-2").await.unwrap();
+        c.settled().await;
+        assert_eq!(never.cut.load(Ordering::SeqCst), 3);
+        assert_eq!(meet(&c).talking.load(Ordering::SeqCst), 0);
+        assert_eq!(f.store.log(M).unwrap().last().map(|u| (u.seat.clone(), u.text.clone())), Some(("expert-2".into(), "樹蔭降溫。".into())));
+        assert!(!fed(&f).iter().any(|e| matches!(e, TurnEvent::Hands { .. })));
+    }
+
     #[tokio::test]
     async fn a_paper_that_never_answers_is_given_up_on() {
         let f = Fakes::sample(10, 3_000);
@@ -2998,6 +3128,24 @@ mod tests {
         let log = f.store.log(M).unwrap();
         assert_eq!((log.len(), log[0].seat.as_str()), (1, "user"));
         assert_eq!(fed(&f).last(), Some(&said("user")));
+    }
+
+    #[tokio::test]
+    async fn the_user_expert_says_what_it_raised_its_hand_for() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        c.look(M, method_view()).await.unwrap();
+        f.script(vec![]);
+        c.say(M, "這一段的寫法？", None).await.unwrap();
+        c.settled().await;
+        // a paragraph is under discussion and its hand is taken: it speaks, no rewrite is made
+        f.script(vec![speak("user", Some("作者習慣先講結果"))]);
+        f.script(vec![]);
+        c.pick(M, "user").await.unwrap();
+        c.settled().await;
+        assert!(lock(&f.speaker.calls).iter().any(|c| c.0 == "speak"));
+        assert!(f.store.proposals(M).unwrap().is_empty());
+        assert_eq!(f.store.log(M).unwrap().last().map(|u| u.seat.clone()), Some("user".into()));
     }
 
     #[tokio::test]
