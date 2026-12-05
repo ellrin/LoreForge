@@ -1,0 +1,226 @@
+//! L-Council's local server (docs/l-council.md §5): the state, every route, the shared ones.
+//!
+//! Owned by the main line: this file, `api.rs`, `llm.rs`, `main.rs`, `routes/mod.rs`,
+//! `routes/shared.rs`, `roles/mod.rs`, `testkit.rs`, `tasks.toml`, both `Cargo.toml`. Every other
+//! file belongs to one package (its header says which). A package fills in its own file and never
+//! edits these: what it needs from here that is missing, it reports.
+
+pub mod api;
+pub mod conductor;
+pub mod desk;
+pub mod events;
+pub mod llm;
+pub mod paper;
+pub mod prep;
+pub mod roles;
+pub mod routes;
+pub mod testkit;
+pub mod voice;
+
+use axum::Router;
+use axum::http::header;
+use axum::routing::get;
+use lc_core::{Ctx, Room};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// This app's model tasks (`tasks.toml`).
+pub const TASKS: &str = include_str!("../tasks.toml");
+
+pub struct AppState {
+    pub home: Option<lore_home::Home>,
+    /// `private/LoreCouncil`.
+    pub data: PathBuf,
+    /// `~/Library/Application Support/LoreCouncil`: job checkpoints, nothing the author wrote.
+    pub cache: PathBuf,
+    pub web: PathBuf,
+    /// A test or a trial server: no ports.json, no keychain, no L-Echo, no real voice.
+    pub isolated: bool,
+    pub models: Arc<llm::Models>,
+    /// The seams, as the conductor and the desk use them.
+    pub cx: Ctx,
+    /// The meeting as the routes use it.
+    pub room: Arc<dyn Room>,
+    /// The pushed events of every meeting.
+    pub hub: Arc<events::Hub>,
+    /// 會前閱讀 (`cache/jobs`).
+    pub jobs: Arc<lore_jobs::Jobs>,
+    pub voice: lore_voice::Voice,
+}
+
+pub type Shared = Arc<AppState>;
+
+/// What 會前閱讀 works with ([`prep::pipeline`]). A job's params are `{"meeting": "<id>"}`; what it
+/// reads ends up as buffer parts of the expert seats (the paper first, then `Prep` parts).
+#[derive(Clone)]
+pub struct PrepDeps {
+    pub models: Arc<llm::Models>,
+    pub store: Arc<dyn lc_core::Store>,
+    pub paper: Arc<dyn lc_core::Paper>,
+    /// The web (paper search and download); tests give `lore_research::MockHttp`.
+    pub http: Arc<dyn lore_research::Http>,
+    /// L-Reader's address while it runs (`http://127.0.0.1:<port>`); `None` = not running, and
+    /// the downloaded papers stay listed as waiting.
+    pub reader: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    /// Where downloads go (`cache/prep`).
+    pub downloads: PathBuf,
+}
+
+/// What a state is built from besides the folders (tests give fakes).
+pub struct Deps {
+    pub models: Arc<llm::Models>,
+    pub cx: Ctx,
+    pub room: Arc<dyn Room>,
+    pub hub: Arc<events::Hub>,
+    pub http: Arc<dyn lore_research::Http>,
+    pub voice: lore_voice::Voice,
+    pub isolated: bool,
+}
+
+/// The state of a normal run.
+///
+/// W0: every seam is still a fake over the sample meeting (the page runs on mock data); each
+/// package's real part is wired in here when it lands.
+pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf) -> Shared {
+    let models = Arc::new(llm::Models::new(home.clone(), &data));
+    let fakes = lc_core::fake::Fakes::sample(40, 30_000);
+    let http: Arc<dyn lore_research::Http> = Arc::new(lore_research::ReqwestHttp::new("LoreForge-L-Council", std::time::Duration::from_secs(60)));
+    let deps = Deps { models, cx: fakes.ctx(), room: fakes.room.clone(), hub: Arc::new(events::Hub::new()), http, voice: lore_voice::Voice::system(), isolated: false };
+    state_with(home, data, cache, web, deps)
+}
+
+/// [`state`] with the model side and the seams given.
+pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: PathBuf, deps: Deps) -> Shared {
+    let Deps { models, cx, room, hub, http, voice, isolated } = deps;
+    let reader: Arc<dyn Fn() -> Option<String> + Send + Sync> =
+        if isolated { Arc::new(|| None) } else { Arc::new(|| lore_home::ports::live().get("lr").map(|p| format!("http://127.0.0.1:{p}"))) };
+    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), http, reader, downloads: cache.join("prep") });
+    let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
+    Arc::new(AppState { home, data, cache, web, isolated, models, cx, room, hub, jobs, voice })
+}
+
+type Listed = Vec<(&'static str, &'static str)>;
+
+macro_rules! reg {
+    ($r:ident, $l:ident, $m:ident, $p:literal, $h:expr) => {
+        $l.push((stringify!($m), $p));
+        $r = $r.route($p, axum::routing::$m($h));
+    };
+}
+
+/// The routes of docs/l-council.md §5.3 with the methods they answer (lower case), and the
+/// router over them. Each handler lives in the file of the package that owns it.
+pub fn api_routes() -> (Router<Shared>, Listed) {
+    use routes::*;
+    let mut r: Router<Shared> = Router::new();
+    let mut l: Listed = Vec::new();
+    // setting up a meeting (package K)
+    reg!(r, l, get, "/api/topics", setup::topics);
+    reg!(r, l, post, "/api/suggest", setup::suggest);
+    reg!(r, l, get, "/api/roles", setup::roles);
+    reg!(r, l, get, "/api/roles/{id}/picture", setup::picture);
+    reg!(r, l, post, "/api/meetings", setup::create);
+    // the meeting (package B3)
+    reg!(r, l, get, "/api/meetings", meeting::list);
+    reg!(r, l, get, "/api/meetings/{id}", meeting::view);
+    reg!(r, l, post, "/api/meetings/{id}/say", meeting::say);
+    reg!(r, l, post, "/api/meetings/{id}/hands/{seat}", meeting::pick);
+    reg!(r, l, post, "/api/meetings/{id}/interrupt", meeting::interrupt);
+    reg!(r, l, post, "/api/meetings/{id}/focus", meeting::focus);
+    reg!(r, l, post, "/api/meetings/{id}/search", meeting::search);
+    reg!(r, l, post, "/api/meetings/{id}/proposals/{pid}", meeting::proposal);
+    reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);
+    reg!(r, l, get, "/api/meetings/{id}/minutes.md", meeting::minutes_md);
+    reg!(r, l, get, "/api/meetings/{id}/events", crate::events::stream);
+    // the 「出聲」 switch (package V)
+    reg!(r, l, get, "/api/aloud", crate::voice::aloud_get);
+    reg!(r, l, put, "/api/aloud", crate::voice::aloud_put);
+    // 會前閱讀's progress
+    reg!(r, l, get, "/api/jobs/{id}", shared::job);
+    (r, l)
+}
+
+/// The shared shell (commons/ui icons.js, base.css, shell.js …) through lore-shell.
+fn shell_files(mut r: Router<Shared>) -> Router<Shared> {
+    for (path, mime, body) in lore_shell::FILES {
+        r = r.route(path, get(move || async move { ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *body) }));
+    }
+    r
+}
+
+/// Every route of this app and the shared ones; `web/` as the fallback.
+pub fn router(shared: Shared) -> Router {
+    // static files: always revalidate (no build step; a WebView keeps old copies otherwise)
+    let web = tower::ServiceBuilder::new()
+        .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache")))
+        .service(tower_http::services::ServeDir::new(&shared.web).append_index_html_on_directories(true));
+    let (api, _) = api_routes();
+    let mut focus = lore_shell::focus::Focus::new(llm::APP, "L-Council");
+    if shared.isolated {
+        focus = focus.with_echo(Arc::new(|| None));
+    }
+    let speak = lore_voice::SpeakRequest { language: "zh-TW".into(), ..Default::default() };
+    let theme = Router::new()
+        .route("/prefs.css", get(routes::shared::prefs_css))
+        .route("/prefs.js", get(routes::shared::prefs_js))
+        .route("/theme.css", get(routes::shared::theme_css))
+        .route("/theme.js", get(routes::shared::theme_js))
+        .route("/api/theme", get(routes::shared::theme_get).put(routes::shared::theme_put));
+    shell_files(api)
+        .merge(theme)
+        .merge(lore_engines::router(routes::shared::engines(&shared)))
+        .merge(lore_voice::web::router(shared.voice.clone(), Arc::new(speak)))
+        .merge(lore_shell::permissions::router(routes::shared::permissions(&shared)))
+        .merge(lore_shell::focus::router(focus))
+        .with_state(shared)
+        .fallback_service(web)
+}
+
+/// Bind 127.0.0.1:`port` (0 = free), register `lc` in ports.json, return the address and the
+/// serving future.
+pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(std::net::SocketAddr, impl std::future::Future<Output = std::io::Result<()>>)> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let addr = listener.local_addr()?;
+    if !shared.isolated {
+        lore_home::ports::register(llm::APP, addr.port());
+    }
+    let app = router(shared);
+    Ok((addr, async move { axum::serve(listener, app).await }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn every_route_of_the_plan_is_in_the_table_and_the_shared_ones_answer() {
+        let (_, listed) = api_routes();
+        for want in [
+            ("get", "/api/topics"),
+            ("post", "/api/suggest"),
+            ("post", "/api/meetings"),
+            ("get", "/api/meetings"),
+            ("get", "/api/meetings/{id}"),
+            ("post", "/api/meetings/{id}/say"),
+            ("post", "/api/meetings/{id}/hands/{seat}"),
+            ("post", "/api/meetings/{id}/search"),
+            ("post", "/api/meetings/{id}/proposals/{pid}"),
+            ("post", "/api/meetings/{id}/parked/{term}"),
+            ("get", "/api/meetings/{id}/events"),
+            ("get", "/api/meetings/{id}/minutes.md"),
+            ("get", "/api/jobs/{id}"),
+            ("get", "/api/roles/{id}/picture"),
+        ] {
+            assert!(listed.contains(&want), "missing {want:?}");
+        }
+        let t = testkit::Kit::new();
+        let app = router(t.shared.clone());
+        for (uri, status) in [("/theme.css", StatusCode::OK), ("/shell.js", StatusCode::OK), ("/api/engines", StatusCode::OK), ("/api/theme", StatusCode::OK), ("/api/jobs/nope", StatusCode::NOT_FOUND)] {
+            let res = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), status, "{uri}");
+        }
+    }
+}

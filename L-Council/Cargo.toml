@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/server"]
+# `cargo build` / `cargo test` in L-Council/ never need WebView libraries.
+default-members = ["crates/core", "crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+lc-core = { path = "crates/core" }
+lore-home = { path = "../commons/crates/lore-home" }
+lore-llm = { path = "../commons/crates/lore-llm" }
+lore-engines = { path = "../commons/crates/lore-engines" }
+lore-shell = { path = "../commons/crates/lore-shell" }
+lore-voice = { path = "../commons/crates/lore-voice" }
+lore-jobs = { path = "../commons/crates/lore-jobs" }
+lore-learn = { path = "../commons/crates/lore-learn" }
+lore-cards = { path = "../commons/crates/lore-cards" }
+lore-research = { path = "../commons/crates/lore-research" }
+lore-words = { path = "../commons/crates/lore-words" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+async-trait = "0.1"
+sha2 = "0.10"
+hex = "0.4"
+dirs = "6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "fs", "process"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = "0.3"
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tempfile = "3"
+http-body-util = "0.1"

@@ -1,0 +1,294 @@
+//! A made-up meeting of real size for tests and for the page on mock data: a paper of 30
+//! paragraphs, forty utterances, buffers of tens of thousands of tokens. Everything is generated
+//! from a few phrases about street trees, the same every time; nothing here is anybody's paper.
+
+use crate::types::*;
+
+const SUBJECTS: [&str; 10] = ["樹冠覆蓋率", "蒸散作用", "地表溫度", "行人的熱舒適", "街道的高寬比", "午後的風向", "葉面積指數", "鋪面的反照率", "夜間的散熱", "量測站的位置"];
+const VERBS: [&str; 5] = ["會影響", "明顯拉低", "在夏季左右了", "不一定改變", "比預期更能解釋"];
+const OBJECTS: [&str; 5] = ["午後兩點的氣溫", "人行道上的體感溫度", "同一條街兩側的溫差", "整個街廓的降溫幅度", "量測結果的變異"];
+const TAILS: [&str; 5] = ["，這在窄街更明顯。", "，但樣本只涵蓋三條街。", "，前提是土壤水分充足。", "，文獻裡的數字差距很大。", "，需要用夜間資料再確認。"];
+
+/// A small fixed-step generator: the same numbers for the same seed.
+struct Gen(u64);
+
+impl Gen {
+    fn new(seed: &str) -> Gen {
+        Gen(seed.bytes().fold(0x9E37_79B9_7F4A_7C15, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01B3)))
+    }
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % n
+    }
+    fn sentence(&mut self) -> String {
+        format!("{}{}{}{}", SUBJECTS[self.next(10)], VERBS[self.next(5)], OBJECTS[self.next(5)], TAILS[self.next(5)])
+    }
+    fn sentences(&mut self, n: usize) -> String {
+        (0..n).map(|_| self.sentence()).collect()
+    }
+}
+
+/// `n` sentences, the same for the same seed.
+pub fn text(seed: &str, n: usize) -> String {
+    Gen::new(seed).sentences(n)
+}
+
+fn role(id: &str, name: &str, kind: RoleKind, traits: &str) -> Role {
+    Role {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        traits: traits.into(),
+        speaks_first: kind == RoleKind::Expert,
+        web: kind == RoleKind::Search,
+        edits: kind == RoleKind::Echo,
+        voice: String::new(),
+        voice_rate: 1.0,
+        picture: None,
+    }
+}
+
+/// The five kinds of role, one each.
+pub fn roles() -> Vec<Role> {
+    vec![
+        role("scribe", "書記", RoleKind::Scribe, "整理重點，不逐字記。發現前後矛盾才舉手，指出是哪兩句。"),
+        role("search", "搜尋", RoleKind::Search, "不主動發言。被問到才上網查，並附上讀過的頁面。"),
+        role("expert", "專家", RoleKind::Expert, "從自己的領域看這篇論文，先講最重要的一點。"),
+        role("user", "使用者", RoleKind::User, "熟悉作者的慣用說法，提出另一種寫法。"),
+        role("echo", "echo", RoleKind::Echo, "作者說要改才動，同意後才寫進論文。"),
+    ]
+}
+
+/// Seven seats: scribe, search, three experts, the user expert, echo.
+pub fn meeting() -> Meeting {
+    let r = roles();
+    let seat = |id: &str, role: &Role, name: &str, field: &str| Seat { id: id.into(), role: Role { name: name.into(), ..role.clone() }, field: field.into() };
+    Meeting {
+        id: "m0sample".into(),
+        topic: Topic { app: "pc".into(), doc: "street-trees".into(), title: "行道樹對街道氣溫的影響".into() },
+        purpose: "投稿前把論點與用詞再檢查一次".into(),
+        seats: vec![
+            seat("scribe", &r[0], "書記", ""),
+            seat("search", &r[1], "搜尋", ""),
+            seat("expert-1", &r[2], "微氣候", "都市微氣候"),
+            seat("expert-2", &r[2], "植物", "植物生理"),
+            seat("expert-3", &r[2], "設計", "都市設計"),
+            seat("user", &r[3], "使用者", ""),
+            seat("echo", &r[4], "echo", ""),
+        ],
+        created: "2026-12-05T09:00:00Z".into(),
+        prep: None,
+    }
+}
+
+/// Five sections of six paragraphs, four to seven sentences each.
+pub fn paper() -> PaperDoc {
+    let sections = [("intro.tex", "緒論"), ("method.tex", "方法"), ("results.tex", "結果"), ("discussion.tex", "討論"), ("conclusion.tex", "結論")];
+    PaperDoc {
+        name: "street-trees".into(),
+        title: "行道樹對街道氣溫的影響".into(),
+        sections: sections
+            .iter()
+            .map(|(file, title)| PaperSection {
+                file: file.to_string(),
+                title: title.to_string(),
+                paragraphs: (0..6).map(|i| text(&format!("{file}{i}"), 4 + (i % 4))).collect(),
+            })
+            .collect(),
+        stamp: "sample-stamp-1".into(),
+    }
+}
+
+/// The first `n` utterances of the sample meeting (`seq` from 1001): the discussion opens on the
+/// first paragraph, then the author and the experts take turns; every ninth moves on a paragraph.
+pub fn log(m: &Meeting, n: usize) -> Vec<Utterance> {
+    let p = paper();
+    let experts: Vec<&Seat> = m.seats.iter().filter(|s| s.role.kind == RoleKind::Expert).collect();
+    let mut out = Vec::with_capacity(n);
+    let mut para = 0usize;
+    for i in 0..n {
+        let seq = 1001 + i as u64;
+        let at = format!("2026-12-05T09:{:02}:{:02}Z", 1 + i / 2, (i % 2) * 30);
+        let u = if i % 9 == 0 {
+            let sec = &p.sections[(para / 6) % p.sections.len()];
+            let idx = para % 6;
+            para += 1;
+            Utterance { seq, seat: AUTHOR.into(), at, kind: UtteranceKind::Focus, text: sec.paragraphs[idx].clone(), to: None, about: p.anchor(&sec.file, idx) }
+        } else if i % 3 == 1 {
+            Utterance { seq, seat: AUTHOR.into(), at, kind: UtteranceKind::Say, text: text(&format!("author{i}"), 1 + i % 3), to: None, about: None }
+        } else {
+            let s = experts[i % experts.len().max(1)];
+            Utterance { seq, seat: s.id.clone(), at, kind: UtteranceKind::Say, text: text(&format!("{}{i}", s.id), 3 + i % 6), to: None, about: None }
+        };
+        out.push(u);
+    }
+    out
+}
+
+/// A buffer part not yet placed (`seq` 0, `at` empty: the store fills them).
+pub fn part(source: BufferSource, text: &str) -> BufferPart {
+    BufferPart { id: crate::text::new_id("b"), seq: 0, at: String::new(), source, text: text.to_string(), tokens: crate::text::estimate_tokens(text) }
+}
+
+/// A seat's buffer of about `tokens` estimated tokens, in parts of about 1,500 (`seq` from 1,
+/// fixed ids): the paper first, then 會前閱讀.
+pub fn buffer(seat: &str, tokens: usize) -> Vec<BufferPart> {
+    let mut out: Vec<BufferPart> = Vec::new();
+    let mut total = 0;
+    while total < tokens {
+        let i = out.len();
+        let text = text(&format!("{seat}-buffer-{i}"), 62);
+        let t = crate::text::estimate_tokens(&text);
+        total += t;
+        out.push(BufferPart {
+            id: format!("b{seat}{i}").replace('-', ""),
+            seq: 1 + i as u64,
+            at: "2026-12-05T08:50:00Z".into(),
+            source: if i == 0 { BufferSource::Paper } else { BufferSource::Prep },
+            text,
+            tokens: t,
+        });
+    }
+    out
+}
+
+pub fn proposal() -> Proposal {
+    let p = paper();
+    let before = p.sections[0].paragraphs[1].clone();
+    Proposal {
+        id: "p0sample".into(),
+        seat: "echo".into(),
+        anchor: p.anchor("intro.tex", 1).expect("the sample paper has it"),
+        after: format!("{}{}", text("rewrite", 2), &before),
+        before,
+        ok: true,
+        problems: vec![],
+        state: ProposalState::Open,
+        change: None,
+    }
+}
+
+pub fn draft(term: &str) -> CardDraft {
+    CardDraft {
+        term: term.into(),
+        body: format!("**{term}**：{}\n\n來源：街道微氣候入門", text(term, 2)),
+        sources: vec![Source { url: "https://example.org/street-microclimate".into(), title: "街道微氣候入門".into() }],
+    }
+}
+
+/// The room in the middle of a meeting: forty utterances, an expert speaking, two hands raised,
+/// one seat waiting for data, a rewrite on the second screen, three parked terms.
+pub fn view() -> MeetingView {
+    let m = meeting();
+    let log = log(&m, 40);
+    let p = paper();
+    let pr = proposal();
+    let mut minutes = Minutes::default();
+    for (i, chunk) in log.chunks(8).enumerate() {
+        minutes.items.push(MinuteItem { at: chunk[0].at.clone(), text: text(&format!("minute{i}"), 1), refs: chunk.iter().map(|u| u.seq).collect() });
+    }
+    minutes.contradictions.push(Contradiction { a: log[5].seq, b: log[23].seq, note: "前面說樣本涵蓋五條街，後面說三條。".into() });
+    minutes.upto = log.last().map(|u| u.seq).unwrap_or(0);
+    let status = |seat: &str, link: Link, updated: Option<&str>, asking: bool| SeatStatus { seat: seat.into(), link, updated: updated.map(String::from), asking };
+    MeetingView {
+        turn: Some("expert-1".into()),
+        hands: vec![Hand { seat: "expert-2".into(), line: "蒸散量要看土壤水分，不只看樹種".into() }, Hand { seat: "expert-3".into(), line: "窄街的結果不能直接推到大路".into() }],
+        statuses: vec![
+            status("expert-1", Link::Ok, Some("2026-12-05T09:18:00Z"), false),
+            status("expert-2", Link::Slow, Some("2026-12-05T09:11:00Z"), true),
+            status("expert-3", Link::Off, None, false),
+            status("user", Link::Ok, Some("2026-12-05T09:02:00Z"), false),
+        ],
+        screen: Screen {
+            main: Some(Shown::Paragraph { anchor: pr.anchor.clone(), title: p.sections[0].title.clone(), text: pr.before.clone() }),
+            second: Some(Shown::Proposal { id: pr.id.clone() }),
+        },
+        parked: vec![
+            Parked { term: "葉面積指數".into(), context: log[2].text.clone(), seq: log[2].seq, state: ParkedState::Waiting, draft: None },
+            Parked { term: "反照率".into(), context: log[6].text.clone(), seq: log[6].seq, state: ParkedState::Drafted, draft: Some(draft("反照率")) },
+            Parked { term: "高寬比".into(), context: log[11].text.clone(), seq: log[11].seq, state: ParkedState::Saved, draft: Some(draft("高寬比")) },
+        ],
+        proposals: vec![pr],
+        minutes,
+        last_event: 0,
+        warnings: vec![],
+        log,
+        meeting: m,
+    }
+}
+
+/// One event of every kind, in envelopes numbered from 1 (the page's tests read these).
+pub fn events() -> Vec<Envelope> {
+    let v = view();
+    let said = Utterance { seq: 1041, seat: "expert-1".into(), at: "2026-12-05T09:21:30Z".into(), kind: UtteranceKind::Say, text: text("said", 4), to: None, about: None };
+    let all = vec![
+        Event::Turn { seat: Some("expert-1".into()) },
+        Event::Delta { seat: "expert-1".into(), text: "樹冠覆蓋率".into() },
+        Event::Said { utterance: said },
+        Event::Hand { hands: v.hands.clone() },
+        Event::Status { status: v.statuses[1].clone() },
+        Event::Screen { screen: v.screen.clone() },
+        Event::Parked { parked: v.parked.clone() },
+        Event::Proposal { proposal: Proposal { state: ProposalState::Applied, change: Some("c1".into()), ..v.proposals[0].clone() } },
+        Event::Minute { minutes: v.minutes.clone() },
+        Event::Error { seat: Some("expert-3".into()), message: "這一席的資料更新失敗".into(), action: "再問一次，或先聽其他人".into() },
+        Event::Turn { seat: None },
+    ];
+    all.into_iter().enumerate().map(|(i, event)| Envelope { seq: 1 + i as u64, at: "2026-12-05T09:21:30Z".into(), event }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sample_is_the_same_every_time_and_of_real_size() {
+        assert_eq!(view(), view());
+        let v = view();
+        assert_eq!(v.log.len(), 40);
+        assert_eq!(v.meeting.seats.len(), 7);
+        assert_eq!(paper().sections.iter().map(|s| s.paragraphs.len()).sum::<usize>(), 30);
+        let b = buffer("expert-1", 30_000);
+        let total: usize = b.iter().map(|p| p.tokens).sum();
+        assert!((30_000..32_000).contains(&total), "{total}");
+        assert!(b.windows(2).all(|w| w[0].seq < w[1].seq) && b.last().unwrap().seq < v.log[0].seq);
+        // the proposal's anchor fits the sample paper
+        assert_eq!(paper().paragraph(&v.proposals[0].anchor), Some(v.proposals[0].before.as_str()));
+        // every seat's speech has 3 to 10 sentences
+        for u in v.log.iter().filter(|u| u.seat != AUTHOR && u.kind == UtteranceKind::Say) {
+            let n = crate::text::sentences(&u.text).len();
+            assert!((SENTENCES_MIN..=SENTENCES_MAX).contains(&n), "{n}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_event_is_in_the_sample_and_survives_json() {
+        let ev = events();
+        let kinds: std::collections::BTreeSet<String> = ev.iter().map(|e| serde_json::to_value(e).unwrap()["type"].as_str().unwrap().to_string()).collect();
+        assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["delta", "error", "hand", "minute", "parked", "proposal", "said", "screen", "status", "turn"]);
+        for e in &ev {
+            let back: Envelope = serde_json::from_str(&serde_json::to_string(e).unwrap()).unwrap();
+            assert_eq!(&back, e);
+        }
+        let v = view();
+        assert_eq!(serde_json::from_value::<MeetingView>(serde_json::to_value(&v).unwrap()).unwrap(), v);
+        assert_eq!(toml::from_str::<Meeting>(&toml::to_string(&v.meeting).unwrap()).unwrap(), v.meeting);
+    }
+
+    /// The page's tests (`web/tests/`) read the same sample as JSON. `LC_WRITE_FIXTURES=1 cargo
+    /// test -p lc-core fixtures` writes the files again after a shape changed.
+    #[test]
+    fn the_fixtures_of_the_page_are_this_sample() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/tests/fixtures");
+        let files = [("view.json", serde_json::to_value(view()).unwrap()), ("events.json", serde_json::to_value(events()).unwrap()), ("paper.json", serde_json::to_value(paper()).unwrap())];
+        for (name, v) in files {
+            let path = dir.join(name);
+            if std::env::var_os("LC_WRITE_FIXTURES").is_some() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+            }
+            let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap();
+            assert_eq!(on_disk, v, "{name} is out of date: LC_WRITE_FIXTURES=1 cargo test -p lc-core fixtures");
+        }
+    }
+}

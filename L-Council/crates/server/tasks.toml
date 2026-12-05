@@ -1,0 +1,102 @@
+# L-Council's LLM tasks (docs/l-council.md §5.4), layered over lore-llm's shared tasks.toml. A
+# user file `private/LoreCouncil/tasks.toml` in the same format can add an `[override]`.
+#
+# There is no model setting of this app: which engine a seat speaks with is the default below and
+# the author's choices in 設定 → 模型. A seat speaks from the local model so that it is fast; its
+# knowledge is kept up to date by a cloud model in the background.
+
+# One line (or a pass) from every expert after the author speaks, all at once.
+# `context` is what Lore's shared local model gives a request today; the shared seats (package C1)
+# raise it to the 40,000 a seat is meant to hold.
+[task.lc-hand]
+purpose = "chat"
+label = "L-Council 舉手"
+class = "ask"
+needs = { context = 32000 }
+default = "local:current"
+fallback = "claude:selected"
+max_tokens = 80
+
+# A seat's speech, 3 to 10 sentences, streamed.
+[task.lc-speak]
+purpose = "chat"
+label = "L-Council 發言"
+class = "ask"
+needs = { context = 32000 }
+default = "local:current"
+fallback = "claude:selected"
+max_tokens = 700
+
+# A seat's 背後靈: what to add to its knowledge, and what to ask the search person.
+[task.lc-ghost]
+purpose = "tidy"
+label = "L-Council 背後靈"
+agy = true
+class = "tidy"
+needs = { json = true, context = 60000 }
+default = "claude:selected"
+fallback = "local:current"
+max_tokens = 3000
+
+# The search person: a web search with the pages read, on the higher model. Claude only (the
+# local and Antigravity models cannot search); an answer from a call that did not search is refused.
+[task.lc-search]
+purpose = "web"
+label = "L-Council 搜尋人員"
+needs = { json = true, web = true }
+default = "claude:selected"
+fallback = "claude:sonnet"
+offline = false
+max_tokens = 3000
+
+[task.lc-scribe]
+purpose = "tidy"
+label = "L-Council 書記"
+agy = true
+class = "tidy"
+needs = { json = true, context = 24000 }
+default = "claude:selected"
+fallback = "local:current"
+max_tokens = 2000
+
+# Who should sit at the table for this topic and purpose.
+[task.lc-suggest]
+purpose = "plan"
+label = "L-Council 建議與會者"
+agy = true
+class = "create"
+needs = { json = true, context = 16000 }
+default = "claude:selected"
+fallback = "local:current"
+max_tokens = 1500
+
+# 會前閱讀: search words per expert, ranking what was found, notes of each paper.
+[task.lc-prep-queries]
+purpose = "tidy"
+label = "L-Council 會前閱讀：關鍵字"
+agy = true
+class = "tidy"
+needs = { json = true }
+default = "claude:selected"
+fallback = "local:current"
+offline = false
+
+[task.lc-prep-rank]
+purpose = "tidy"
+label = "L-Council 會前閱讀：排序"
+agy = true
+class = "tidy"
+needs = { json = true }
+default = "claude:selected"
+fallback = "local:current"
+offline = false
+
+[task.lc-prep-notes]
+purpose = "tidy"
+label = "L-Council 會前閱讀：筆記"
+agy = true
+class = "tidy"
+needs = { json = true, context = 60000 }
+default = "claude:selected"
+fallback = "local:current"
+max_tokens = 4000

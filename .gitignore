@@ -13,3 +13,5 @@ target/
 /L-Paper/ui/vendor/docx-engine/
 # Shared target folder of the Word-mode agent worktrees
 /L-Paper/target-wt/
+# Shared target folder of L-Council's agent worktrees
+/L-Council/target-wt/

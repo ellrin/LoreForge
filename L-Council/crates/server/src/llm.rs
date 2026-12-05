@@ -1,0 +1,350 @@
+//! Model calls through lore-llm for the tasks of `tasks.toml` (docs/l-council.md §5.4). Owned by
+//! the main line; a package builds an [`Ask`] and sends it with one of the four calls of
+//! [`Models`]. Tests use [`Models::scripted`]: never a real engine.
+//!
+//! Wiring follows L-Chron: the task table is lore-llm's bundled tasks + this app's `tasks.toml` +
+//! the author's `private/LoreCouncil/tasks.toml`; the engine is the task's own order (Claude
+//! subscription or key, the shared local model, `agy` for tasks that allow it). A call that fails
+//! once it runs is tried once more on the other kind of engine.
+
+use async_trait::async_trait;
+use lc_core::{Error, OnPiece, Result, Source};
+use lore_llm::catalog::Catalog;
+use lore_llm::claude_code::{Cache, Cli};
+use lore_llm::router::{ApiAccess, LocalAccess, StandardFactory, SubscriptionAccess};
+use lore_llm::secrets::{Account, SharedKeys};
+use lore_llm::shared_runtime::SharedRuntime;
+use lore_llm::{LlmError, LlmProvider, LlmRequest, ModelRef, ProviderFactory, RouteOptions, Router, StreamEvent, TaskTable};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Keychain service of the data id `LoreCouncil`.
+pub const SERVICE: &str = "LoreCouncil";
+/// Short name in `ports.json` and the shared local-model registry.
+pub const APP: &str = "lc";
+
+/// The task ids of `tasks.toml`.
+pub mod task {
+    pub const HAND: &str = "lc-hand";
+    pub const SPEAK: &str = "lc-speak";
+    pub const GHOST: &str = "lc-ghost";
+    pub const SEARCH: &str = "lc-search";
+    pub const SCRIBE: &str = "lc-scribe";
+    pub const SUGGEST: &str = "lc-suggest";
+    pub const PREP_QUERIES: &str = "lc-prep-queries";
+    pub const PREP_RANK: &str = "lc-prep-rank";
+    pub const PREP_NOTES: &str = "lc-prep-notes";
+    pub const ALL: [&str; 9] = [HAND, SPEAK, GHOST, SEARCH, SCRIBE, SUGGEST, PREP_QUERIES, PREP_RANK, PREP_NOTES];
+}
+
+/// One request: what the model is told once, what it is asked, and (for JSON) the shape wanted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub system: String,
+    pub user: String,
+    pub schema: Option<Value>,
+    pub temperature: f32,
+}
+
+impl Ask {
+    pub fn new(system: impl Into<String>, user: impl Into<String>) -> Ask {
+        Ask { system: system.into(), user: user.into(), schema: None, temperature: 0.2 }
+    }
+    /// A seat's request: `system`, then the stream and the ask as the one user message, so that
+    /// the request of one turn is the beginning of the next ([`lc_core::prompt`]).
+    pub fn of(c: &lc_core::prompt::Context) -> Ask {
+        Ask::new(c.system.clone(), c.user()).temperature(0.5)
+    }
+    pub fn json(mut self, schema: Value) -> Ask {
+        self.schema = Some(schema);
+        self
+    }
+    pub fn temperature(mut self, t: f32) -> Ask {
+        self.temperature = t;
+        self
+    }
+    fn request(&self) -> LlmRequest {
+        let mut req = LlmRequest::prompt(self.system.clone(), self.user.clone()).temperature(self.temperature);
+        if let Some(s) = &self.schema {
+            req = req.json(s.clone());
+        }
+        req
+    }
+}
+
+enum Backend {
+    /// Real engines (keychain, `claude` CLI, shared local model).
+    Real(Box<Real>),
+    /// One canned provider per task id; any other task cannot run (tests).
+    Scripted(BTreeMap<String, Arc<dyn LlmProvider>>),
+}
+
+struct Real {
+    catalog: Catalog,
+    keys: SharedKeys,
+    cli: Cli,
+    cc: Arc<Cache>,
+    local_rt: Option<Arc<SharedRuntime>>,
+    home: Option<lore_home::Home>,
+    base_url: String,
+}
+
+pub struct Models {
+    tasks: TaskTable,
+    backend: Backend,
+    /// With a scripted backend: every request sent, `(task, ask)`, in order.
+    sent: Mutex<Vec<(String, Ask)>>,
+}
+
+/// The tasks of this app over lore-llm's shared ones, then the author's file.
+fn task_table(user_file: Option<&Path>) -> std::result::Result<TaskTable, String> {
+    let base = TaskTable::bundled().merge(TaskTable::parse(crate::TASKS)?);
+    TaskTable::load(base, user_file.filter(|p| p.is_file()))
+}
+
+/// A factory the router can own: the real one is rebuilt per call (keys and the shared model
+/// choice are re-read each time).
+struct Factory(StandardFactory);
+
+#[async_trait]
+impl ProviderFactory for Factory {
+    async fn make(&self, model: &ModelRef, task: &lore_llm::TaskSpec) -> std::result::Result<Arc<dyn LlmProvider>, String> {
+        self.0.make(model, task).await
+    }
+    async fn check(&self, model: &ModelRef, task: &lore_llm::TaskSpec) -> std::result::Result<(), String> {
+        self.0.check(model, task).await
+    }
+}
+
+impl Real {
+    fn factory(&self) -> Factory {
+        let mut f = StandardFactory::new(self.catalog.clone());
+        f.prefer_subscription = true;
+        f.selected_claude = Some(self.catalog.cloud.default.clone());
+        f.api = self.keys.get(None, &Account::Single).map(|(k, _)| ApiAccess { base_url: self.base_url.clone(), api_key: k, fallbacks: true });
+        f.subscription = Some(SubscriptionAccess { cli: self.cli.clone(), cache: self.cc.clone(), allow_web: true, temp_prefix: "lorecouncil-claude".into() });
+        let e = self.home.as_ref().and_then(|h| h.engine()).unwrap_or_default();
+        f.local = Some(LocalAccess {
+            external: None,
+            shared: self.local_rt.clone(),
+            default_model: e.model,
+            fallback_home: self.home.as_ref().and_then(|h| h.local_home()),
+            vision_model: e.vision_model,
+            zh_tw: true,
+            ..Default::default()
+        });
+        Factory(f)
+    }
+}
+
+/// What kind of call, and what came back.
+enum Call<'a> {
+    Text,
+    Json,
+    Web,
+    Stream(OnPiece<'a>),
+}
+
+enum Out {
+    Text(String),
+    Json(Value),
+    Web(Value, Vec<Source>),
+}
+
+async fn call_on(p: &dyn LlmProvider, req: &LlmRequest, call: &Call<'_>, began: &AtomicBool) -> std::result::Result<Out, LlmError> {
+    match call {
+        Call::Text => p.complete(req).await.map(|t| Out::Text(t.trim().to_string())),
+        Call::Json => lore_llm::complete_json(p, req).await.map(Out::Json),
+        Call::Web => lore_llm::complete_json_web(p, req).await.map(|(v, s)| Out::Web(v, s.into_iter().map(|x| Source { url: x.url, title: x.title }).collect())),
+        Call::Stream(on) => {
+            let each = |e: StreamEvent| {
+                if let StreamEvent::Text { text } = e
+                    && !text.is_empty()
+                {
+                    began.store(true, Ordering::Relaxed);
+                    on(&text);
+                }
+            };
+            p.stream(req, &each).await.map(|r| Out::Text(r.text.trim().to_string()))
+        }
+    }
+}
+
+impl Models {
+    /// Task table = lore-llm's bundled tasks + `tasks.toml` + `private/LoreCouncil/tasks.toml`.
+    pub fn new(home: Option<lore_home::Home>, data: &Path) -> Models {
+        let tasks = task_table(Some(&data.join("tasks.toml"))).unwrap_or_else(|e| {
+            eprintln!("lc-server: tasks.toml: {e} (using the built-in tasks)");
+            task_table(None).expect("built-in tasks")
+        });
+        let catalog = Catalog::bundled();
+        let real = Real {
+            keys: SharedKeys::for_app(SERVICE, None),
+            cli: Cli::default(),
+            cc: Arc::new(Cache::default()),
+            local_rt: SharedRuntime::process(APP),
+            base_url: std::env::var("LORECOUNCIL_CLAUDE_BASE_URL").unwrap_or_else(|_| lore_llm::claude_api::DEFAULT_BASE_URL.into()),
+            catalog,
+            home,
+        };
+        Models { tasks, backend: Backend::Real(Box::new(real)), sent: Mutex::new(Vec::new()) }
+    }
+
+    /// One [`lore_llm::MockProvider`] per task id with its queued replies (the last repeats
+    /// forever); every other task cannot run. `scripted(&[])` is a machine without models.
+    pub fn scripted(script: &[(&str, &[&str])]) -> Models {
+        Models::with_providers(
+            script
+                .iter()
+                .map(|(t, replies)| {
+                    let p: Arc<dyn LlmProvider> = Arc::new(lore_llm::MockProvider::new(replies.iter().map(|r| r.to_string()).collect()).named(format!("mock-{t}")));
+                    (*t, p)
+                })
+                .collect(),
+        )
+    }
+
+    /// [`Models::scripted`] with the providers given (a `MockProvider::with_sources` for a web
+    /// search, a provider that fails or waits).
+    pub fn with_providers(providers: Vec<(&str, Arc<dyn LlmProvider>)>) -> Models {
+        let map = providers.into_iter().map(|(t, p)| (t.to_string(), p)).collect();
+        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map), sent: Mutex::new(Vec::new()) }
+    }
+
+    /// With a scripted backend: every request sent so far, `(task, ask)`, in order.
+    pub fn sent(&self) -> Vec<(String, Ask)> {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// At quit: this app's hold on the shared local model goes.
+    pub fn quit() {
+        SharedRuntime::shutdown_process();
+    }
+
+    async fn run(&self, task_id: &str, ask: &Ask, call: Call<'_>) -> std::result::Result<Out, String> {
+        let req = ask.request();
+        let began = AtomicBool::new(false);
+        match &self.backend {
+            Backend::Scripted(map) => {
+                self.sent.lock().unwrap_or_else(|e| e.into_inner()).push((task_id.to_string(), ask.clone()));
+                let p = map.get(task_id).ok_or_else(|| format!("沒有可用的模型（{task_id}）"))?;
+                call_on(&**p, &req, &call, &began).await.map_err(|e| e.to_string())
+            }
+            Backend::Real(real) => {
+                let router = Router::new(self.tasks.clone(), real.factory());
+                let opts = RouteOptions::default();
+                let route = router.provider_for_with(task_id, &opts).await.map_err(|e| e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string())?;
+                let failed = match call_on(&*route.provider, &route.apply(req.clone()), &call, &began).await {
+                    Ok(out) => return Ok(out),
+                    Err(e) => e,
+                };
+                // the call itself failed: the other kind of engine, once; never after a speech
+                // has begun to reach the page (it would be said twice)
+                let one_kind = router.plan(task_id, &opts).is_none_or(|p| p.only.is_some());
+                if one_kind || began.load(Ordering::Relaxed) {
+                    return Err(failed.to_string());
+                }
+                let other = if route.model.needs_network() { "local:current" } else { "claude:selected" };
+                let Ok(second) = router.provider_for_with(task_id, &RouteOptions::prefer(other)).await else {
+                    return Err(failed.to_string());
+                };
+                if second.provider.id() == route.provider.id() {
+                    return Err(failed.to_string());
+                }
+                call_on(&*second.provider, &second.apply(req), &call, &began).await.map_err(|e| format!("{failed}；改用 {} 也失敗：{e}", second.provider.id()))
+            }
+        }
+    }
+
+    /// The answer as text.
+    pub async fn text(&self, task: &str, ask: &Ask) -> Result<String> {
+        match self.run(task, ask, Call::Text).await.map_err(Error::Unavailable)? {
+            Out::Text(t) => Ok(t),
+            _ => Err(Error::Unavailable("模型的回答不是文字".into())),
+        }
+    }
+
+    /// The answer as JSON of `ask.schema` (asked again once when it does not fit).
+    pub async fn json(&self, task: &str, ask: &Ask) -> Result<Value> {
+        match self.run(task, ask, Call::Json).await.map_err(Error::Unavailable)? {
+            Out::Json(v) => Ok(v),
+            _ => Err(Error::Unavailable("模型的回答不是 JSON".into())),
+        }
+    }
+
+    /// A web search: JSON of `ask.schema` and the pages read. The caller refuses an answer with
+    /// no page.
+    pub async fn web_json(&self, task: &str, ask: &Ask) -> Result<(Value, Vec<Source>)> {
+        match self.run(task, ask, Call::Web).await.map_err(Error::Unavailable)? {
+            Out::Web(v, s) => Ok((v, s)),
+            _ => Err(Error::Unavailable("模型的回答不是 JSON".into())),
+        }
+    }
+
+    /// The answer piece by piece (`on`), and whole at the end. An engine that cannot stream
+    /// hands it over in one piece.
+    pub async fn stream(&self, task: &str, ask: &Ask, on: OnPiece<'_>) -> Result<String> {
+        match self.run(task, ask, Call::Stream(on)).await.map_err(Error::Unavailable)? {
+            Out::Text(t) => Ok(t),
+            _ => Err(Error::Unavailable("模型的回答不是文字".into())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_task_table_has_every_task_of_this_app() {
+        let t = task_table(None).unwrap();
+        for id in task::ALL {
+            let spec = t.task.get(id).unwrap_or_else(|| panic!("missing task {id}"));
+            assert!(!spec.default.is_empty() && spec.label.is_some() && spec.purpose.is_some(), "{id}");
+        }
+        assert!(t.task[task::SEARCH].needs.web && t.task[task::SEARCH].offline == Some(false));
+        assert!(t.task[task::SPEAK].default.starts_with("local:") && t.task[task::GHOST].default.starts_with("claude:"));
+        // the author's file adds to the table; a broken one is an error, not a panic
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("tasks.toml");
+        std::fs::write(&f, "[task.lc-extra]\nlabel = \"x\"\ndefault = \"claude:selected\"\n").unwrap();
+        assert!(task_table(Some(&f)).unwrap().task.contains_key("lc-extra"));
+        std::fs::write(&f, "[task.lc-extra\n").unwrap();
+        assert!(task_table(Some(&f)).is_err());
+    }
+
+    #[tokio::test]
+    async fn scripted_models_answer_per_task_and_keep_what_was_sent() {
+        let web: Arc<dyn LlmProvider> = Arc::new(lore_llm::MockProvider::new(vec![r#"{"answer":"查到了"}"#.into()]).with_sources(&["https://example.org/a"]));
+        let m = Models::with_providers(vec![(task::SEARCH, web)]);
+        let schema = json!({"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]});
+        let (v, sources) = m.web_json(task::SEARCH, &Ask::new("s", "u").json(schema.clone())).await.unwrap();
+        assert_eq!((v["answer"].as_str(), sources.len()), (Some("查到了"), 1));
+
+        let m = Models::scripted(&[(task::SPEAK, &["第一句。第二句。第三句。"][..]), (task::GHOST, &[r#"{"answer":"好"}"#][..])]);
+        let pieces = Mutex::new(String::new());
+        let whole = m.stream(task::SPEAK, &Ask::new("你是專家", "請發言"), &|p| pieces.lock().unwrap().push_str(p)).await.unwrap();
+        assert_eq!(whole, "第一句。第二句。第三句。");
+        assert_eq!(*pieces.lock().unwrap(), whole);
+        assert_eq!(m.json(task::GHOST, &Ask::new("s", "u").json(schema)).await.unwrap()["answer"], "好");
+        assert!(m.text(task::HAND, &Ask::new("s", "u")).await.is_err(), "a task without a script cannot run");
+        let sent = m.sent();
+        assert_eq!(sent.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [task::SPEAK, task::GHOST, task::HAND]);
+        assert_eq!(sent[0].1.user, "請發言");
+    }
+
+    #[test]
+    fn a_seat_request_is_the_stream_then_the_ask() {
+        let m = lc_core::sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        let items = lc_core::prompt::items(&[], &lc_core::sample::log(&m, 3));
+        let c = lc_core::prompt::context(seat, &m, &items, lc_core::prompt::hand_ask());
+        let a = Ask::of(&c);
+        assert_eq!(a.system, c.system);
+        assert!(a.user.starts_with(&c.stream) && a.user.ends_with(&c.ask) && a.schema.is_none());
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "lc-core"
+version.workspace = true
+edition.workspace = true
+
+# The meeting itself: data shapes, the seams between modules (traits with fakes), files on disk,
+# turn taking, the seat buffers. No model engine and no web server in here.
+
+[dependencies]
+lore-jobs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+async-trait.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
