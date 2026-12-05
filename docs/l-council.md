@@ -182,6 +182,7 @@ prep/<job>/                     會前閱讀的工作（lore-jobs）
 | `GET …/{id}/events` | 伺服器推送（下表） |
 | `GET …/{id}/minutes.md` | 匯出會議記錄 |
 | `GET /api/jobs/{id}` | 會前閱讀的進度（長輪詢） |
+| `POST /api/jobs/{id}/resume` | 會前閱讀沒做完時，從停下的那一步接著做 |
 | `GET /api/roles`、`GET /api/roles/{id}/picture` | 角色與自訂的圖 |
 | `GET／PUT /api/aloud` | 「出聲」開關 |
 
