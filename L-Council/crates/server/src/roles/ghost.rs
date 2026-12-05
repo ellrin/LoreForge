@@ -237,7 +237,7 @@ impl Ghost for CloudGhost {
     }
     async fn brief(&self, input: lc_core::BriefIn) -> lc_core::BriefOut {
         // a stand-in until the package that owns this file builds it
-        lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: Some("背後靈還不會寫這一段的資料".into()) }
+        lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: Some("背後靈還不會寫這一段的資料".into()), notes: vec![] }
     }
 }
 

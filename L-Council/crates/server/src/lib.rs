@@ -69,6 +69,21 @@ pub struct PrepDeps {
     pub reader: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     /// Where downloads go (`cache/prep`).
     pub downloads: PathBuf,
+    /// The whole text of a downloaded PDF, page after page; `Err` = why there is none (too large,
+    /// unreadable, a scan without text). Blocking: call it off the async threads.
+    pub fulltext: Arc<dyn Fn(&std::path::Path) -> Result<String, String> + Send + Sync>,
+}
+
+/// [`PrepDeps::fulltext`] with the shared reader (poppler when it is installed, else lopdf).
+pub fn pdf_fulltext(path: &std::path::Path) -> Result<String, String> {
+    let size = std::fs::metadata(path).map_err(|e| format!("讀不到檔案（{e}）"))?.len();
+    let read = lore_catalog::fulltext::read(path, "pdf", size);
+    match read.note.as_deref() {
+        Some("too large") => Err("檔案太大".into()),
+        Some("no text") => Err("沒有文字（可能是掃描檔）".into()),
+        Some(_) => Err("讀不懂這個 PDF".into()),
+        None => Ok(read.parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n")),
+    }
 }
 
 /// What a state is built from besides the folders (tests give fakes).
@@ -118,7 +133,7 @@ pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, 
     let Deps { models, cx, room, hub, http, voice, isolated } = deps;
     let reader: Arc<dyn Fn() -> Option<String> + Send + Sync> =
         if isolated { Arc::new(|| None) } else { Arc::new(|| lore_home::ports::live().get("lr").map(|p| format!("http://127.0.0.1:{p}"))) };
-    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), ghost: cx.ghost.clone(), http, reader, downloads: cache.join("prep") });
+    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), ghost: cx.ghost.clone(), http, reader, downloads: cache.join("prep"), fulltext: Arc::new(pdf_fulltext) });
     let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
     Arc::new(AppState { home, data, cache, web, isolated, models, cx, room, hub, jobs, voice })
 }

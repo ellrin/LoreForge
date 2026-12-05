@@ -1043,7 +1043,7 @@ mod tests {
             Ok("這幾段的整理".into())
         }
         async fn brief(&self, input: lc_core::BriefIn) -> lc_core::BriefOut {
-            lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: None }
+            lc_core::BriefOut { status: input.before, brief: None, overall: None, queries: vec![], why: None, notes: vec![] }
         }
     }
 

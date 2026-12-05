@@ -154,6 +154,10 @@ pub struct BriefOut {
     pub queries: Vec<String>,
     /// When nothing came of it: why, for the meeting's warnings.
     pub why: Option<String>,
+    /// What was left out or could not be looked at while it was written (a figure whose file a
+    /// model cannot open, material beyond [`crate::LIBRARY_TOKENS`]): one line each, for the
+    /// meeting's warnings.
+    pub notes: Vec<String>,
 }
 
 /// A seat's 背後靈 (`lc-ghost`, the cloud model of the seat: [`Seat::role`]`.cloud`): no

@@ -302,7 +302,7 @@ impl Ghost for QuietGhost {
         lock(&self.briefs).push(input.clone());
         let link = lock(&self.link).get(&input.seat.id).copied().unwrap_or(Link::Ok);
         if link != Link::Ok {
-            return BriefOut { status: SeatStatus { link, ..input.before }, brief: None, overall: None, queries: vec![], why: Some("假的背後靈現在連不上".into()) };
+            return BriefOut { status: SeatStatus { link, ..input.before }, brief: None, overall: None, queries: vec![], why: Some("假的背後靈現在連不上".into()), notes: vec![] };
         }
         let queries: Vec<String> = lock(&self.questions).get_mut(&input.seat.id).and_then(|q| q.pop_front()).into_iter().collect();
         let title = input.paper.section(&input.part).map(|s| s.title.clone()).unwrap_or_else(|| input.part.clone());
@@ -312,6 +312,7 @@ impl Ghost for QuietGhost {
             overall: input.overall.is_none().then(|| format!("{} 對全篇的資料。", input.seat.role.name)),
             queries,
             why: None,
+            notes: vec![],
         }
     }
 }
