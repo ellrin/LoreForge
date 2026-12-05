@@ -8,11 +8,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// The method of the section save (`PUT /api/papers/{name}/sections/{file}`).
-///
-/// GAP: `lore_research::Method` has only `Get` and `Post`, so a PUT cannot be sent today. L-Paper
-/// answers a POST on that route with 405, and 405 is shown as a refusal: nothing is written. When
-/// `Method::Put` exists (and `ReqwestHttp::send` sends it), this is the one line to change.
-pub(super) const SAVE_METHOD: Method = Method::Post;
+pub(super) const SAVE_METHOD: Method = Method::Put;
 
 pub(super) struct Wire {
     http: Arc<dyn Http>,

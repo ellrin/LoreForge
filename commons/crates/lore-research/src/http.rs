@@ -13,6 +13,7 @@ use crate::Error;
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +97,7 @@ impl Http for ReqwestHttp {
         let mut b = match req.method {
             Method::Get => self.client.get(&req.url),
             Method::Post => self.client.post(&req.url),
+            Method::Put => self.client.put(&req.url),
         };
         for (k, v) in &req.headers {
             b = b.header(k, v);
