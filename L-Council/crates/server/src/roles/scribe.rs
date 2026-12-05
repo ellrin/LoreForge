@@ -10,6 +10,7 @@
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
+use lc_core::export::CLOSING_MARK;
 use lc_core::record::minutes_tokens;
 use lc_core::text::estimate_tokens;
 use lc_core::{Cloud, Contradiction, Error, Meeting, MinuteItem, Minutes, Result, RoleKind, SEAT_ROOM, Scribe, ScribeOut, Utterance, UtteranceKind, MINUTES_TOKENS};
@@ -50,22 +51,24 @@ const TALK_HEAD: &str = "你是會議的書記。作者和幾位專家正在討�
 
 /// The rules of [`TALK_HEAD`]'s scribe. The record keeps what the meeting concluded, decided and
 /// left open apart from what was only said: a label opens each item, so the shape of the answer
-/// ([`ScribeOut`]) is the same as with a paper.
+/// ([`ScribeOut`]) is the same as with a paper. Only the author decides; one idea is noted once;
+/// when the author asks to wrap up, the closing block restates everything (rule 8).
 const TALK_RULES: &str = "整理的規則：\n\
 1. 不逐字記錄。每一條記錄只有一句話，寫下被主張、被決定或還沒解決的事，不寫誰打了招呼，也不寫客套話。\n\
 2. 每一條記錄的開頭用一個標籤，分清楚它是哪一種：\n\
-「結論：」大家談出來的結果，或作者接受的看法；\n\
-「決定：」作者或大家決定要這樣做；\n\
-「待辦（誰）：」要做的事，括號裡寫誰來做；發言裡沒說是誰，就寫「待辦（沒說誰）：」，不要猜；\n\
+「結論：」討論裡確立、而且沒有人反對的事：某位專家的主張被作者接受或接著用，或兩位以上的專家說得一樣。需要的時候在句子裡寫是誰的看法；\n\
+「決定：」只有作者拍板才算，例如作者說「就這樣」「好，用 A」「那就…」。專家說的不是決定；作者自己提出的做法或問題（「我想…，你們覺得這樣夠嗎？」）也不是決定，在有答案之前記成「未解：」或「想法：」；\n\
+「待辦（誰）：」有人說了會去做、或必須先查清楚的事，括號裡寫誰來做；發言裡沒說是誰，就寫「待辦（沒說誰）：」，不要猜。還沒有答案的事實問題，如果有人說了要查，寫「待辦（搜尋人員）：」，沒有人說要查就寫「未解：」；\n\
 「未解：」提出了、還沒有答案的問題；\n\
 「想法：」一個值得留下、但還沒變成結論的點子或看法。\n\
-3. 只是附和、重複、閒聊，或只是確認上一句的話，不記。沒有值得記的，就不要寫。大約每三到六句發言記一條。\n\
+3. 一個點子只記一次。寫之前先看記錄裡已經有的項目：同一個點子已經記過，就不要再寫；專家重複自己說過的話，或另一位專家說的差不多，也不記，大家都同意的就改記成一條「結論：」。只是附和、重複、閒聊，或只是確認上一句的話，不記。沒有值得記的，就不要寫。大約每三到六句發言記一條。\n\
 4. 每一條記錄的 refs 列出它整理的是哪幾句發言，用發言前面的編號（#後面的數字），而且只能用新的發言的編號。\n\
 5. 只有在兩句發言不可能同時為真的時候，才回報矛盾，用 a 和 b 寫出兩句發言的編號（至少一句是新的發言），note 用一句話說明矛盾在哪裡。\n\
 6. 只是看法不同、補充、或是前後說法有程度差別，都不算矛盾。有疑問就不要回報，沒有矛盾時 contradictions 就是空的。\n\
 7. 已經在記錄裡的項目不要重複寫。記錄裡的「未解」後來有了答案，就寫新的「結論：」或「決定：」，不要再寫一次未解。\n\
-8. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
-只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號]}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
+8. 作者要求收尾的時候（請大家先停在這裡、把結論和待辦整理出來、做個總結，意思是這樣就算，不看有沒有某幾個字；只有作者的話算，專家說的不算），這一次不照第 3 和第 7 條，改寫收尾：把整場會議（記錄裡已有的項目加上新的發言）合併成一份乾淨的清單，每一條都加上 \"closing\": true，並照樣用標籤開頭。要列齊：每一個結論和決定（意思相同的併成一條，不重複）、每一個待辦和負責的人、每一個仍然沒有答案的未解；想法只列已被採用的。refs 這時可以空著。收尾的清單裡不要再放新的點子。\n\
+9. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
+只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號], \"closing\": 只有收尾時才有的 true}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
 
 /// What the scribe is told once: with a paper on the table [`SYSTEM`], without one the 議題 and
 /// [`TALK_RULES`].
@@ -89,9 +92,10 @@ impl ModelScribe {
     }
 }
 
-/// The shape of the answer the model is asked for.
-fn schema() -> Value {
-    json!({
+/// The shape of the answer the model is asked for. Without a document an item may also carry
+/// `closing` (the author asked to wrap up, rule 8 of [`TALK_RULES`]); it is not required.
+fn schema(talk: bool) -> Value {
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "items": {
@@ -112,7 +116,11 @@ fn schema() -> Value {
             }
         },
         "required": ["items", "contradictions"]
-    })
+    });
+    if talk {
+        schema["properties"]["items"]["items"]["properties"]["closing"] = json!({"type": "boolean"});
+    }
+    schema
 }
 
 /// One utterance as the model reads it: `#<seq>【<name>】<text>`. What is not a plain speech says so
@@ -157,7 +165,7 @@ fn request(meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Mi
         user.push_str(&line(meeting, u));
         user.push_str("\n\n");
     }
-    Ask::new(system(meeting), user.trim_end().to_string()).json(schema())
+    Ask::new(system(meeting), user.trim_end().to_string()).json(schema(!meeting.has_document()))
 }
 
 fn bad_answer() -> Error {
@@ -166,7 +174,9 @@ fn bad_answer() -> Error {
 
 /// What the model said, cleaned: only items with text, pointing at new utterances; only
 /// contradictions between two real utterances (one of them new) that the minutes do not hold yet.
-fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes) -> Result<ScribeOut> {
+/// Without a document (`talk`): an item the model marked `closing` opens with [`CLOSING_MARK`], and
+/// an item whose text is exactly one the minutes (or the same answer) already hold is dropped.
+fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes, talk: bool) -> Result<ScribeOut> {
     let items = answer["items"].as_array().ok_or_else(bad_answer)?;
     let found = answer["contradictions"].as_array().ok_or_else(bad_answer)?;
     let new_at: HashMap<u64, &str> = new.iter().map(|u| (u.seq, u.at.as_str())).collect();
@@ -178,6 +188,11 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         if text.is_empty() {
             continue;
         }
+        let closing = talk && it["closing"].as_bool() == Some(true);
+        let text = if closing && !text.starts_with(CLOSING_MARK) { format!("{CLOSING_MARK}{text}") } else { text.to_string() };
+        if talk && !closing && (minutes.items.iter().chain(&out.items).any(|i| i.text.trim() == text)) {
+            continue;
+        }
         let mut refs: Vec<u64> = it["refs"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|s| new_at.contains_key(s)).collect();
         refs.sort_unstable();
         refs.dedup();
@@ -187,7 +202,7 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
             refs.dedup();
         }
         let at = refs.first().and_then(|s| new_at.get(s)).copied().unwrap_or_default().to_string();
-        out.items.push(MinuteItem { at, text: text.to_string(), refs });
+        out.items.push(MinuteItem { at, text, refs });
     }
 
     let known = |a: u64, b: u64, list: &[Contradiction]| list.iter().any(|c| (c.a, c.b) == (a, b) || (c.a, c.b) == (b, a));
@@ -268,7 +283,7 @@ fn fits_one_request(old: &[MinuteItem]) -> usize {
 /// leaves, so what it concluded, decided and left open (the labels of [`TALK_RULES`]) stays.
 fn tidy_keep(talk: bool) -> &'static str {
     if talk {
-        "每一行只有一句話，保留結論、決定、要做的事與誰來做、還沒有答案的問題、數字，以及是誰說的；行首的標籤（結論、決定、待辦、未解、想法）照留，一個未解的問題後來有了答案，只留有答案的那一條。"
+        "每一行只有一句話，保留結論、決定、要做的事與誰來做、還沒有答案的問題、數字，以及是誰說的；行首的標籤（結論、決定、待辦、未解、想法）照留，一個未解的問題後來有了答案，只留有答案的那一條；開頭是「【整理】」的行照留，不要和別的行併在一起。"
     } else {
         "每一行只有一句話，保留被決定的事、數字，以及是誰說的。"
     }
@@ -318,7 +333,7 @@ fn tidy_request(meeting: &Meeting, old: &[MinuteItem]) -> Ask {
 }
 
 fn not_tidied() -> Error {
-    Error::Unavailable("書記沒有整理成，下一次再試".into())
+    Error::Unavailable("書記這次整理沒有成功，記錄保持原樣".into())
 }
 
 /// The lines of the answer as items standing for the older ones (`old` as numbered in the request).
@@ -364,13 +379,14 @@ impl Scribe for ModelScribe {
         }
         let ask = asked(meeting, request(meeting, log, new, minutes));
         let answer = self.models.json(task::SCRIBE, &ask).await?;
-        clean(&answer, log, new, minutes)
+        clean(&answer, log, new, minutes, !meeting.has_document())
     }
 
     /// The newest items stay (as many as fit in a quarter of what a seat reads of the minutes, at
     /// least three); the older ones go to the model in one call to be folded into fewer lines.
     /// Nothing is written: the caller stores what comes back. An answer that does not make the
-    /// minutes shorter changes nothing.
+    /// minutes shorter, or an answer that is empty or of the wrong shape, is an error
+    /// ("書記這次整理沒有成功，記錄保持原樣", the conductor warns with it) and changes nothing.
     async fn tidy(&self, meeting: &Meeting, minutes: &Minutes) -> Result<Minutes> {
         if minutes.items.len() < TIDY_FROM {
             return Ok(minutes.clone());
@@ -384,7 +400,8 @@ impl Scribe for ModelScribe {
         let mut items = fold(&minutes.items[..sent], &answer).ok_or_else(not_tidied)?;
         items.extend_from_slice(&minutes.items[sent..]);
         let tidied = Minutes { items, ..minutes.clone() };
-        if minutes_tokens(&tidied) >= minutes_tokens(minutes) {
+        // never a record with nothing in it where there were items (the caller stores what comes back)
+        if tidied.items.is_empty() || minutes_tokens(&tidied) >= minutes_tokens(minutes) {
             return Err(not_tidied());
         }
         Ok(tidied)
@@ -612,7 +629,7 @@ mod tests {
         json!({"lines": l.iter().map(|(t, f)| json!({"text": t, "from": f})).collect::<Vec<_>>()}).to_string()
     }
 
-    const NOT_TIDIED: &str = "書記沒有整理成，下一次再試";
+    const NOT_TIDIED: &str = "書記這次整理沒有成功，記錄保持原樣";
 
     fn is_not_tidied(e: &Error) -> bool {
         matches!(e, Error::Unavailable(t) if t == NOT_TIDIED)
@@ -909,5 +926,147 @@ mod tests {
         s.tidy(&sample::meeting(), &minutes).await.unwrap();
         let system = &models.sent()[0].1.system;
         assert!(system.contains("1. 每一行只有一句話，保留被決定的事、數字，以及是誰說的。\n") && !system.contains("未解"), "{system}");
+    }
+
+    #[tokio::test]
+    async fn a_tidy_that_returns_nothing_keeps_the_record_and_says_so() {
+        let m = sample::talk();
+        // a short record is given back as it is, without a call
+        let short = minutes_of(4);
+        let (models, s) = scribe(r#"{"lines":[]}"#);
+        assert_eq!(s.tidy(&m, &short).await.unwrap(), short);
+        assert!(models.sent().is_empty());
+        // a record with something to fold
+        for n in [12usize] {
+            let minutes = minutes_of(n);
+            let before = minutes.clone();
+            for reply in [r#"{"lines":[]}"#.to_string(), lines(&[("", &[1]), ("  ", &[2])])] {
+                let (models, s) = scribe(&reply);
+                let err = s.tidy(&m, &minutes).await.unwrap_err();
+                assert!(is_not_tidied(&err), "{n} items, {reply}: {err:?}");
+                assert_eq!(models.sent().len(), 1);
+            }
+            // the answer of the other branch, one without `lines`, one of the wrong shape: the model layer
+            // refuses it, still an error and no record
+            for reply in [r#"{"items":[],"contradictions":[]}"#, r#"{}"#, r#"{"lines":"沒有"}"#] {
+                let (_, s) = scribe(reply);
+                assert!(s.tidy(&m, &minutes).await.is_err(), "{reply}");
+            }
+            // a reply that is no JSON at all is the model's own error; either way no record comes back
+            let (_, s) = scribe("今天沒有什麼要整理的。");
+            assert!(s.tidy(&m, &minutes).await.is_err());
+            assert_eq!(minutes, before, "the record is as it was");
+        }
+        // what the conductor warns with: one line that says the record stays
+        assert_eq!(NOT_TIDIED, "書記這次整理沒有成功，記錄保持原樣");
+    }
+
+    // ── what the author asked of the minutes ───────────
+
+    #[tokio::test]
+    async fn the_authors_own_proposal_is_not_a_decision() {
+        let m = sample::talk();
+        let at = |seq: u64, seat: &str, text: &str| Utterance { seq, at: format!("2026-12-06T09:{:02}:00Z", seq % 60), ..Utterance::new(seat, UtteranceKind::Say, text) };
+        let log = vec![at(1001, "author", "評估我想把分割好不好，跟對健康判讀有沒有幫助分開看。你們覺得這樣夠嗎？"), at(1002, "expert-1", "夠，不過要另外留一個行政區當沒看過的測試。"), at(1003, "author", "好，就這樣。")];
+        let (models, s) = scribe(r#"{"items":[{"text":"未解：作者想把分割與健康判讀分開評估，專家還沒有答覆。","refs":[1001]},{"text":"決定：分開評估。","refs":[1003]}],"contradictions":[]}"#);
+        let out = s.note(&m, &log, &log, &Minutes::default()).await.unwrap();
+        assert_eq!(out.items.len(), 2, "the labels the model wrote are kept as they are");
+        let system = &models.sent()[0].1.system;
+        // only the author decides; his own proposal or question is not a decision, it is open (or an idea)
+        for want in ["只有作者拍板才算", "專家說的不是決定", "自己提出的做法或問題", "也不是決定", "在有答案之前記成「未解：」或「想法：」"] {
+            assert!(system.contains(want), "system lacks {want}: {system}");
+        }
+        // what a conclusion is: said by a seat, accepted or built on by the author, or two seats alike
+        for want in ["沒有人反對", "作者接受或接著用", "兩位以上的專家說得一樣", "是誰的看法"] {
+            assert!(system.contains(want), "system lacks {want}");
+        }
+        // things to do and who; a lookup that was promised
+        for want in ["待辦（沒說誰）", "待辦（搜尋人員）", "沒有人說要查就寫「未解：」"] {
+            assert!(system.contains(want), "system lacks {want}");
+        }
+        // the author's proposal is in what the model reads, named as the author's
+        assert!(models.sent()[0].1.user.contains("#1001【作者】評估我想把分割好不好"));
+        // a meeting about a paper is told none of it
+        assert!(!SYSTEM.contains("拍板"));
+    }
+
+    #[tokio::test]
+    async fn one_idea_is_noted_once() {
+        let m = sample::talk();
+        let log = talk_log(&m);
+        let new = log[1..].to_vec();
+        let minutes = Minutes { items: vec![MinuteItem { at: log[0].at.clone(), text: "想法：評估改用空間交叉驗證。".into(), refs: vec![1001] }], contradictions: vec![], upto: 1001 };
+        // the model repeats a line the record holds, and writes one line twice
+        let (models, s) = scribe(
+            r#"{"items":[
+            {"text":"想法：評估改用空間交叉驗證。","refs":[1002]},
+            {"text":"想法：留一個行政區當測試。","refs":[1002]},
+            {"text":"想法：留一個行政區當測試。","refs":[1004]},
+            {"text":"結論：空照與現場調查要分開。","refs":[1002]}
+        ],"contradictions":[]}"#,
+        );
+        let out = s.note(&m, &log, &new, &minutes).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["想法：留一個行政區當測試。", "結論：空照與現場調查要分開。"]);
+        // the model is told: the same idea once, a seat repeating itself or another seat saying the same adds nothing
+        let ask = &models.sent()[0].1;
+        for want in ["一個點子只記一次", "已經記過，就不要再寫", "專家重複自己說過的話", "另一位專家說的差不多", "改記成一條「結論：」"] {
+            assert!(ask.system.contains(want), "system lacks {want}");
+        }
+        // and shown what the record holds
+        assert!(ask.user.contains("- 想法：評估改用空間交叉驗證。"));
+    }
+
+    #[tokio::test]
+    async fn a_request_to_wrap_up_asks_for_conclusions_things_to_do_and_open_questions() {
+        let m = sample::talk();
+        let at = |seq: u64, seat: &str, text: &str| Utterance { seq, at: format!("2026-12-06T09:{:02}:00Z", seq % 60), ..Utterance::new(seat, UtteranceKind::Say, text) };
+        let log = vec![at(1001, "expert-1", "空照和現場調查要先分開。"), at(1002, "author", "先到這裡，把結論和待辦整理出來。"), at(1003, "expert-1", "好。")];
+        let new = log[1..].to_vec();
+        let minutes = Minutes {
+            items: vec![
+                MinuteItem { at: log[0].at.clone(), text: "結論：空照和現場調查要先分開。".into(), refs: vec![1001] },
+                MinuteItem { at: log[0].at.clone(), text: "未解：路面溫度用哪一種感測器量。".into(), refs: vec![1001] },
+            ],
+            contradictions: vec![],
+            upto: 1001,
+        };
+        let reply = r#"{"items":[
+            {"text":"結論：空照和現場調查要先分開。","refs":[],"closing":true},
+            {"text":"【整理】待辦（作者）：把空照那幾份列成一張表。","refs":[1002],"closing":true},
+            {"text":"未解：路面溫度用哪一種感測器量。","refs":[1003],"closing":true},
+            {"text":"想法：另一個點子。","refs":[1003]}
+        ],"contradictions":[]}"#;
+        let (models, s) = scribe(reply);
+        let out = s.note(&m, &log, &new, &minutes).await.unwrap();
+        // every closing item opens with the mark once; the label stays after it; an item the model did not mark is as it was
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["【整理】結論：空照和現場調查要先分開。", "【整理】待辦（作者）：把空照那幾份列成一張表。", "【整理】未解：路面溫度用哪一種感測器量。", "想法：另一個點子。"]);
+        // a closing item without refs points at the new utterances; it restates what the record holds and is kept
+        assert_eq!(out.items[0].refs, vec![1002, 1003]);
+
+        let ask = &models.sent()[0].1;
+        // the model judges from the sentence; the code holds no list of words
+        for want in ["作者要求收尾", "意思是這樣就算，不看有沒有某幾個字", "只有作者的話算", "\"closing\": true"] {
+            assert!(ask.system.contains(want), "system lacks {want}");
+        }
+        // what the closing must hold: every conclusion and decision once, every thing to do with its owner, every open question
+        for want in ["每一個結論和決定（意思相同的併成一條，不重複）", "每一個待辦和負責的人", "每一個仍然沒有答案的未解"] {
+            assert!(ask.system.contains(want), "system lacks {want}");
+        }
+        let schema = ask.schema.as_ref().expect("a JSON schema");
+        assert_eq!(schema["properties"]["items"]["items"]["properties"]["closing"]["type"], "boolean");
+        assert_eq!(schema["properties"]["items"]["items"]["required"], json!(["text", "refs"]), "closing is never required");
+        // the wrap-up request itself and the whole record are what the model reads
+        assert!(ask.user.contains("#1002【作者】先到這裡，把結論和待辦整理出來。") && ask.user.contains("- 結論：空照和現場調查要先分開。"));
+
+        // with a paper on the table there is no closing: the mark is not added and the schema has no such field
+        let paper = sample::meeting();
+        let (models, s) = scribe(r#"{"items":[{"text":"結論：不加。","refs":[1008],"closing":true}],"contradictions":[]}"#);
+        let plog = sample::log(&paper, 12);
+        let pnew = plog[6..].to_vec();
+        let out = s.note(&paper, &plog, &pnew, &Minutes::default()).await.unwrap();
+        assert_eq!(out.items[0].text, "結論：不加。");
+        assert!(models.sent()[0].1.schema.as_ref().unwrap()["properties"]["items"]["items"]["properties"].get("closing").is_none());
     }
 }

@@ -9,24 +9,51 @@
 //! a list item is one line, a quoted text keeps its lines inside the quote.
 
 use crate::types::*;
+use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
+
+/// What opens an item of the scribe's closing block (「【整理】結論：…」), written when the author
+/// asked to wrap up. In the minutes of a meeting without a document the last run of such items is
+/// what the meeting concluded, decided, left to do and left open ([`talk_markdown`]).
+pub const CLOSING_MARK: &str = "【整理】";
+
+/// The offset east of UTC that the author's clock has at a moment.
+pub type Zone<'a> = &'a dyn Fn(&DateTime<Utc>) -> FixedOffset;
+
+/// This machine's zone (daylight saving included, for the moment asked about).
+fn machine_zone(t: &DateTime<Utc>) -> FixedOffset {
+    Local.offset_from_utc_datetime(&t.naive_utc()).fix()
+}
+
+/// UTC, as the times are stored.
+fn utc_zone(_: &DateTime<Utc>) -> FixedOffset {
+    FixedOffset::east_opt(0).expect("zero is an offset")
+}
 
 /// A quoted utterance of a contradiction is cut to this many characters (then `…`).
 const QUOTE_CHARS: usize = 80;
 
 /// The minutes: the topic and purpose, who sat at the table, the scribe's items, the
-/// contradictions (which two utterances), the rewrites and what became of them.
+/// contradictions (which two utterances), the rewrites and what became of them. The times of a
+/// meeting without a document are in this machine's time zone; those of a meeting about a paper
+/// stay in UTC.
 pub fn markdown(view: &MeetingView) -> String {
+    markdown_in(view, &machine_zone)
+}
+
+/// [`markdown`] with the author's zone given (a test fixes it; the machine's zone is not theirs to know).
+pub fn markdown_in(view: &MeetingView, zone: Zone) -> String {
     let m = &view.meeting;
     let mut blocks: Vec<String> = Vec::new();
 
     let title = if m.topic.title.trim().is_empty() { &m.topic.doc } else { &m.topic.title };
     blocks.push(format!("# 會議記錄：{}", one_line(title)));
-    let when = stamp(&m.created, "%Y-%m-%d %H:%M");
+    let paper_zone: Zone = &utc_zone;
+    let when = stamp(&m.created, "%Y-%m-%d %H:%M", if m.has_document() { paper_zone } else { zone });
     if !when.is_empty() {
         blocks.push(plain(&when));
     }
     if !m.has_document() {
-        return talk_markdown(view, blocks);
+        return talk_markdown(view, blocks, zone);
     }
     let purpose = one_line(&m.purpose);
     if !purpose.is_empty() {
@@ -44,7 +71,7 @@ pub fn markdown(view: &MeetingView) -> String {
     section(&mut blocks, "與會者", seats.collect(), "\n");
 
     let items = view.minutes.items.iter().map(|i| {
-        let at = stamp(&i.at, "%H:%M");
+        let at = stamp(&i.at, "%H:%M", paper_zone);
         item(&if at.is_empty() { i.text.clone() } else { format!("{at} {}", i.text) })
     });
     section(&mut blocks, "記錄", items.collect(), "\n");
@@ -64,14 +91,53 @@ pub fn markdown(view: &MeetingView) -> String {
 }
 
 /// The minutes of a meeting without a document, after its title and date (`blocks`): the 議題 as
-/// the author wrote it, his files, who sat there, then what the scribe kept, grouped by what it
-/// is (the label that opens each item, [`Label`]). There is no 改寫 section: nothing was edited.
-fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>) -> String {
+/// the author wrote it, then what he keeps (結論, 決定, 待辦, 未解), then his files, who sat there,
+/// and the rest of the record (記錄), the contradictions and the terms parked. There is no 改寫
+/// section: nothing was edited. What the scribe kept is grouped by the label that opens each item
+/// ([`Label`]).
+///
+/// The closing block: when the author asked to wrap up, the scribe wrote items opening with
+/// [`CLOSING_MARK`]. The last run of such items (items that follow one another) is the closing; it
+/// restates the whole meeting up to then, so (1) the groups hold the closing items, then the
+/// labelled items written after it; (2) the labelled items written before it (結論, 決定, 待辦,
+/// 未解) and the earlier closings are not repeated anywhere; (3) every other item before it (想法 and
+/// what has no label) stays under 記錄. Without a closing nothing changes: every item is in its group.
+fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>, zone: Zone) -> String {
     let m = &view.meeting;
     let lines: Vec<&str> = m.purpose.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if !lines.is_empty() {
         blocks.push("## 議題".into());
         blocks.push(quote(&lines.join("\n"), ""));
+    }
+
+    // the items in the order they were written: where the last closing run is, and what each one is
+    let items = &view.minutes.items;
+    let closing = |i: &MinuteItem| i.text.trim_start().starts_with(CLOSING_MARK);
+    let run_end = items.iter().rposition(closing).map_or(0, |n| n + 1);
+    let run_start = items[..run_end].iter().rposition(|i| !closing(i)).map_or(0, |n| n + 1);
+    let has_closing = run_end > 0;
+
+    // each group in time order (the sort is stable: what has the same time keeps its place); the
+    // closing items come first in their group
+    let mut kept: Vec<(Label, &MinuteItem, String, bool)> = Vec::new();
+    for (n, i) in items.iter().enumerate() {
+        let in_run = has_closing && (run_start..run_end).contains(&n);
+        let text = if closing(i) { i.text.trim_start().trim_start_matches(CLOSING_MARK) } else { i.text.as_str() };
+        let (label, body) = Label::split(text);
+        if closing(i) && !in_run {
+            continue; // an earlier closing: the last one restates it
+        }
+        if has_closing && n < run_start && label != Label::Record {
+            continue; // written before the closing, which restates it
+        }
+        // an item with no label of its own (想法 too) is a plain record, whole
+        kept.push((label, i, body, in_run));
+    }
+    kept.sort_by_key(|(_, i, _, in_run)| (!*in_run, chrono::DateTime::parse_from_rfc3339(i.at.trim()).ok().map(|t| t.timestamp_millis())));
+    // 結論, 決定, 待辦, 未解: what he keeps
+    for label in Label::ALL.into_iter().filter(|l| *l != Label::Record) {
+        let list = kept.iter().filter(|(l, ..)| *l == label).map(|(_, i, text, _)| timed(i, text, zone));
+        section(&mut blocks, label.heading(), list.collect(), "\n");
     }
 
     let files = m.contents.iter().map(|c| {
@@ -92,24 +158,10 @@ fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>) -> String {
     });
     section(&mut blocks, "與會者", seats.collect(), "\n");
 
-    // each group in time order (the sort is stable: what has the same time keeps its place)
-    let mut kept: Vec<(Label, &MinuteItem, String)> = view
-        .minutes
-        .items
-        .iter()
-        .map(|i| {
-            let (label, text) = Label::split(&i.text);
-            (label, i, text)
-        })
-        .collect();
-    kept.sort_by_key(|(_, i, _)| chrono::DateTime::parse_from_rfc3339(i.at.trim()).ok().map(|t| t.timestamp_millis()));
-    for label in Label::ALL {
-        let items = kept.iter().filter(|(l, _, _)| *l == label).map(|(_, i, text)| {
-            let at = stamp(&i.at, "%H:%M");
-            item(&if at.is_empty() { text.clone() } else { format!("{at} {text}") })
-        });
-        section(&mut blocks, label.heading(), items.collect(), "\n");
-    }
+    // the rest, in time order
+    let mut rest: Vec<&(Label, &MinuteItem, String, bool)> = kept.iter().filter(|(l, ..)| *l == Label::Record).collect();
+    rest.sort_by_key(|(_, i, ..)| chrono::DateTime::parse_from_rfc3339(i.at.trim()).ok().map(|t| t.timestamp_millis()));
+    section(&mut blocks, Label::Record.heading(), rest.iter().map(|(_, i, text, _)| timed(i, text, zone)).collect(), "\n");
 
     let contradictions = view.minutes.contradictions.iter().map(|c| format!("{}\n\n{}\n\n{}", item(&c.note), said(view, c.a), said(view, c.b)));
     section(&mut blocks, "前後不一致", contradictions.collect(), "\n\n");
@@ -118,6 +170,12 @@ fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>) -> String {
     section(&mut blocks, "暫存的名詞", parked.collect(), "\n");
 
     blocks.join("\n\n") + "\n"
+}
+
+/// A list item of the minutes: its time in the author's zone, then its text.
+fn timed(i: &MinuteItem, text: &str, zone: Zone) -> String {
+    let at = stamp(&i.at, "%H:%M", zone);
+    item(&if at.is_empty() { text.to_string() } else { format!("{at} {text}") })
 }
 
 /// Which kind of item the scribe of a meeting without a document wrote: the label it opened the
@@ -238,11 +296,14 @@ fn cut(text: &str) -> String {
     format!("{}…", head.trim_end())
 }
 
-/// A time of an RFC 3339 stamp in the given format (UTC, as stored); a stamp that does not parse
-/// is shown as it is, never dropped; an empty one stays empty.
-fn stamp(at: &str, format: &str) -> String {
-    match chrono::DateTime::parse_from_rfc3339(at.trim()) {
-        Ok(t) => t.with_timezone(&chrono::Utc).format(format).to_string(),
+/// A time of an RFC 3339 stamp (stored in UTC) in the given format, in `zone`; a stamp that does
+/// not parse is shown as it is, never dropped; an empty one stays empty.
+fn stamp(at: &str, format: &str, zone: Zone) -> String {
+    match DateTime::parse_from_rfc3339(at.trim()) {
+        Ok(t) => {
+            let t = t.with_timezone(&Utc);
+            t.with_timezone(&zone(&t)).format(format).to_string()
+        }
         Err(_) => one_line(at),
     }
 }
@@ -594,6 +655,11 @@ mod tests {
         }
     }
 
+    /// A fixed zone: the author's clock is `hours` east of UTC.
+    fn east(hours: i32) -> impl Fn(&DateTime<Utc>) -> FixedOffset {
+        move |_| FixedOffset::east_opt(hours * 3600).expect("an offset")
+    }
+
     #[test]
     fn a_meeting_without_a_document_exports_to_exactly_this() {
         let mut v = bare(small_talk());
@@ -608,15 +674,35 @@ mod tests {
             minute("2026-12-06T09:11:00Z", "待辦：整理有溫度資料的街段。"),
             minute("2026-12-06T09:12:00Z", "結論：量法分三種。"),
         ];
+        // the author's clock is eight hours ahead of the stored UTC
         let expected = "\
 # 會議記錄：量樹冠和路面溫度的方法差在哪
 
-2026-12-06 09:00
+2026-12-06 17:00
 
 ## 議題
 
 > 量樹冠和路面溫度的方法差在哪
 > 想找我們自己資料做得出來的題目
+
+## 結論
+
+- 17:03 先看量法的差別。
+- 17:12 量法分三種。
+
+## 決定
+
+- 17:10 往修剪前後的方向做。
+
+## 待辦
+
+- 17:06 作者：確認修剪紀錄有沒有日期。
+- 17:07 問有沒有固定測站。
+- 17:11 整理有溫度資料的街段。
+
+## 未解
+
+- 17:08 固定測站夠不夠？
 
 ## 資料
 
@@ -628,37 +714,141 @@ mod tests {
 - 書記
 - 微氣候（都市微氣候）
 
+## 記錄
+
+- 17:05 想法：用修剪紀錄當對照。
+- 17:09 樹籍有三年的紀錄。
+";
+        assert_eq!(markdown_in(&v, &east(8)), expected);
+    }
+
+    #[test]
+    fn times_are_in_the_authors_time_zone() {
+        // the real case: 18:31 UTC is 02:31 the next morning by a clock eight hours ahead
+        let mut v = bare(small_talk());
+        v.meeting.created = "2026-12-05T18:25:00Z".into();
+        v.minutes.items = vec![minute("2026-12-05T18:31:00Z", "結論：先分開量。"), minute("2026-12-05T18:32:10Z", "想法：留一個區。")];
+        let text = markdown_in(&v, &east(8));
+        assert!(text.contains("\n\n2026-12-06 02:25\n"), "{text}");
+        assert!(text.contains("\n## 結論\n\n- 02:31 先分開量。\n"), "{text}");
+        assert!(text.contains("\n## 記錄\n\n- 02:32 想法：留一個區。\n"), "{text}");
+        // west of UTC the day goes back; a half hour is kept
+        let west = |_: &DateTime<Utc>| FixedOffset::west_opt(3 * 3600 + 1800).expect("an offset");
+        let text = markdown_in(&v, &west);
+        assert!(text.contains("\n\n2026-12-05 14:55\n") && text.contains("- 15:01 先分開量。"), "{text}");
+        // UTC is UTC
+        assert!(markdown_in(&v, &east(0)).contains("- 18:31 先分開量。"));
+        // the offset is asked for the moment of each time (summer time moves the clock)
+        let summer = |t: &DateTime<Utc>| FixedOffset::east_opt(if t.format("%m").to_string() == "07" { 7200 } else { 3600 }).expect("an offset");
+        v.minutes.items = vec![minute("2026-07-01T10:00:00Z", "結論：夏。"), minute("2026-12-01T20:00:00Z", "結論：冬。")];
+        let text = markdown_in(&v, &summer);
+        assert!(text.contains("- 12:00 夏。\n- 21:00 冬。"), "{text}");
+        // a time that does not parse is shown as it is, in any zone
+        v.meeting.created = "gestern".into();
+        v.minutes.items = vec![minute("kurz nach neun", "結論：還是記下來")];
+        let text = markdown_in(&v, &east(8));
+        assert!(text.contains("\n\ngestern\n") && text.contains("- kurz nach neun 還是記下來\n"), "{text}");
+        // a meeting about a paper keeps the times as they are stored, whatever the zone
+        let mut p = bare(small_meeting());
+        p.minutes.items = vec![minute("2026-12-05T09:01:30Z", "作者要先確認樣本涵蓋幾條街。")];
+        assert_eq!(markdown_in(&p, &east(8)), markdown_in(&p, &east(0)));
+        assert!(markdown_in(&p, &east(8)).contains("2026-12-05 09:00\n") && markdown_in(&p, &east(8)).contains("- 09:01 作者要先確認"));
+        // the machine's own zone is used by `markdown`: the same text as with that zone given
+        let local = |t: &DateTime<Utc>| Local.offset_from_utc_datetime(&t.naive_utc()).fix();
+        assert_eq!(markdown(&v), markdown_in(&v, &local));
+    }
+
+    #[test]
+    fn the_closing_items_lead_the_minutes() {
+        let mut v = bare(small_talk());
+        v.minutes.items = vec![
+            minute("2026-12-06T09:03:00Z", "結論：先看量法的差別。"),
+            minute("2026-12-06T09:04:00Z", "結論：量法分三種。"),
+            minute("2026-12-06T09:05:00Z", "想法：用修剪紀錄當對照。"),
+            minute("2026-12-06T09:06:00Z", "待辦（作者）：確認修剪紀錄有沒有日期。"),
+            minute("2026-12-06T09:07:00Z", "未解：固定測站夠不夠？"),
+            minute("2026-12-06T09:08:00Z", "決定：我先做有溫度資料的街段。"),
+            minute("2026-12-06T09:09:00Z", "樹籍有三年的紀錄。"),
+            // the wrap-up: one run of closing items
+            minute("2026-12-06T09:20:00Z", "【整理】結論：量法分三種，先看差別。"),
+            minute("2026-12-06T09:20:00Z", "【整理】決定：先做有溫度資料的街段。"),
+            minute("2026-12-06T09:20:00Z", "【整理】待辦（作者）：確認修剪紀錄有沒有日期。"),
+            minute("2026-12-06T09:20:00Z", "【整理】未解：固定測站夠不夠？"),
+            // said after it
+            minute("2026-12-06T09:25:00Z", "待辦（搜尋人員）：查固定測站的間距。"),
+            minute("2026-12-06T09:26:00Z", "想法：先試兩條街。"),
+        ];
+        let text = markdown_in(&v, &east(0));
+        let expected = "\
+# 會議記錄：量樹冠和路面溫度的方法差在哪
+
+2026-12-06 09:00
+
+## 議題
+
+> 量樹冠和路面溫度的方法差在哪
+> 想找我們自己資料做得出來的題目
+
 ## 結論
 
-- 09:03 先看量法的差別。
-- 09:12 量法分三種。
+- 09:20 量法分三種，先看差別。
 
 ## 決定
 
-- 09:10 往修剪前後的方向做。
+- 09:20 先做有溫度資料的街段。
 
 ## 待辦
 
-- 09:06 作者：確認修剪紀錄有沒有日期。
-- 09:07 問有沒有固定測站。
-- 09:11 整理有溫度資料的街段。
+- 09:20 作者：確認修剪紀錄有沒有日期。
+- 09:25 搜尋人員：查固定測站的間距。
 
 ## 未解
 
-- 09:08 固定測站夠不夠？
+- 09:20 固定測站夠不夠？
+
+## 資料
+
+- canopy-review.pdf（3 頁）
+- survey-notes.md：沒有文字（可能是掃描檔）
+
+## 與會者
+
+- 書記
+- 微氣候（都市微氣候）
 
 ## 記錄
 
 - 09:05 想法：用修剪紀錄當對照。
 - 09:09 樹籍有三年的紀錄。
+- 09:26 想法：先試兩條街。
 ";
-        assert_eq!(markdown(&v), expected);
+        assert_eq!(text, expected);
+        // the labelled items before the closing are not said twice; nothing else is lost
+        for gone in ["先看量法的差別。", "量法分三種。\n", "我先做有溫度資料的街段"] {
+            assert!(!text.contains(gone), "{gone}");
+        }
+        assert!(!text.contains(CLOSING_MARK));
+
+        // a second wrap-up replaces the first; the first is not shown beside it
+        v.minutes.items.push(minute("2026-12-06T09:40:00Z", "【整理】結論：量法分三種，先試兩條街。"));
+        v.minutes.items.push(minute("2026-12-06T09:40:00Z", "【整理】待辦（搜尋人員）：查固定測站的間距。"));
+        v.minutes.items.push(minute("2026-12-06T09:40:00Z", "【整理】未解：固定測站夠不夠？"));
+        let again = markdown_in(&v, &east(0));
+        assert!(again.contains("## 結論\n\n- 09:40 量法分三種，先試兩條街。\n\n"), "{again}");
+        assert!(!again.contains("先看差別") && !again.contains("## 決定"), "{again}");
+        assert!(again.contains("## 待辦\n\n- 09:40 搜尋人員：查固定測站的間距。\n"), "{again}");
+
+        // without a closing every item is in its group, as before
+        v.minutes.items.retain(|i| !i.text.starts_with(CLOSING_MARK));
+        let plain = markdown_in(&v, &east(0));
+        assert!(plain.contains("## 結論\n\n- 09:03 先看量法的差別。\n- 09:04 量法分三種。\n"), "{plain}");
+        assert!(plain.contains("## 決定\n\n- 09:08 我先做有溫度資料的街段。\n"), "{plain}");
     }
 
     #[test]
     fn the_minutes_of_the_sample_talk_group_its_conclusions_things_to_do_and_open_questions() {
         let v = sample::talk_view();
-        let text = markdown(&v);
+        let text = markdown_in(&v, &east(0));
         assert!(text.starts_with("# 會議記錄：這十份裡面，樹冠覆蓋率和路面溫度的關係大家量法都不一樣，我想找出"), "{text}");
         assert!(text.contains("\n## 議題\n\n> 這十份裡面"), "{text}");
         assert!(!text.contains("目的："));
@@ -679,7 +869,7 @@ mod tests {
         }
         assert!(text.contains("\n## 記錄\n\n- 09:04 十份的量法分三種"), "{text}");
         assert!(!text.contains("## 改寫"));
-        let at: Vec<usize> = ["## 議題", "## 資料", "## 與會者", "## 結論", "## 待辦", "## 未解", "## 記錄", "## 暫存的名詞"].iter().map(|h| text.find(h).unwrap_or_else(|| panic!("{h}"))).collect();
+        let at: Vec<usize> = ["## 議題", "## 結論", "## 待辦", "## 未解", "## 資料", "## 與會者", "## 記錄", "## 暫存的名詞"].iter().map(|h| text.find(h).unwrap_or_else(|| panic!("{h}"))).collect();
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
     }
 
@@ -689,7 +879,7 @@ mod tests {
         m.contents[0].title = "# 第一章\n## 偷來的標題".into();
         m.contents[1].title = "- 假的清單".into();
         m.purpose = "# 不是標題\n- 不是清單\n```\n程式".into();
-        let text = markdown(&bare(m));
+        let text = markdown_in(&bare(m), &east(0));
         assert!(text.contains("\n- \\# 第一章 ## 偷來的標題（3 頁）\n"), "{text}");
         assert!(text.contains("\n- \\- 假的清單：沒有文字（可能是掃描檔）\n"), "{text}");
         assert!(text.contains("\n> \\# 不是標題\n> \\- 不是清單\n> \\```\n> 程式\n"), "{text}");
