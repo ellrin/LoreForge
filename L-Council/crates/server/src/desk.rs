@@ -81,6 +81,13 @@ fn said(cx: &Ctx, meeting: &str, u: Utterance) -> Result<Utterance> {
     Ok(u)
 }
 
+/// The search person's answer, for whoever asked (`to`): the author (`AUTHOR`) or a seat. The
+/// page shows an answer in the speech box only when it is for the author, and the turn taking
+/// reads `to` only of the author's own words, so this never means "the author addressed a seat".
+fn answer_to(to: &str, search: impl Into<String>, text: &str) -> Utterance {
+    Utterance { to: Some(to.to_string()), ..Utterance::new(search, UtteranceKind::Answer, text) }
+}
+
 /// A `Focus` utterance of the author: the discussion is on this paragraph now. `text` is the
 /// one-line place ([`place_line`]), `anchor` the paragraph.
 pub(crate) fn focus_on(anchor: Anchor, text: &str) -> Utterance {
@@ -314,7 +321,7 @@ pub async fn ask_search(cx: &Ctx, meeting: &str, question: &str) -> Result<()> {
             q.answer = a.text.clone();
             q.sources = a.sources.clone();
             cx.store.put_query(meeting, &q)?;
-            said(cx, meeting, Utterance::new(search, UtteranceKind::Answer, a.text.as_str()))?;
+            said(cx, meeting, answer_to(AUTHOR, search, &a.text))?;
             let main = main_shown(cx, meeting).await;
             cx.emit.emit(meeting, Event::Screen { screen: Screen { main, second: Some(Shown::Answer { text: a.text, sources: a.sources }) } });
             Ok(())
@@ -328,15 +335,186 @@ pub async fn ask_search(cx: &Ctx, meeting: &str, question: &str) -> Result<()> {
     }
 }
 
-/// The next query of a seat that is open: it is `Running` from now on, so no other call takes it.
-fn claim(cx: &Ctx, meeting: &str) -> Result<Option<Query>> {
+// ── the budget of the deep lookups ──────────────────────
+
+/// At most this many deep lookups of one seat are open (waiting or running) at a time.
+pub(crate) const SEAT_OPEN: usize = 2;
+/// At most this many deep lookups of the whole meeting are open at a time.
+pub(crate) const MEETING_OPEN: usize = 4;
+/// Two questions are the same when this share of their character pairs is shared (Dice).
+const SAME_QUESTION: f64 = 0.75;
+/// How often a deep lookup looks whether a quick one or the author's own is still being answered.
+const PRIORITY_POLL: Duration = Duration::from_millis(20);
+
+/// A question reduced to what it asks: lower case, no space and no punctuation.
+fn flat_question(text: &str) -> Vec<char> {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// The rule for "the same question again": after [`flat_question`], the two are equal, or the
+/// share of their character pairs they have in common (Dice: twice the shared pairs over all
+/// pairs, repeats counted) is at least [`SAME_QUESTION`]. Pairs of characters work for Chinese, which
+/// has no spaces to cut words at: 「根系有多深」 and 「樹冠有多寬」 share one pair of eight (0.25).
+pub(crate) fn same_question(a: &str, b: &str) -> bool {
+    let (a, b) = (flat_question(a), flat_question(b));
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let pairs = |t: &[char]| -> Vec<(char, char)> { t.windows(2).map(|w| (w[0], w[1])).collect() };
+    let (pa, mut pb) = (pairs(&a), pairs(&b));
+    if pa.is_empty() || pb.is_empty() {
+        return false;
+    }
+    let total = pa.len() + pb.len();
+    let mut shared = 0;
+    for p in &pa {
+        if let Some(at) = pb.iter().position(|x| x == p) {
+            pb.swap_remove(at);
+            shared += 1;
+        }
+    }
+    (2 * shared) as f64 / total as f64 >= SAME_QUESTION
+}
+
+/// A deep lookup: one a 背後靈 asked for (`q`) or the deep tier's follow-up of a quick one (`f`).
+fn is_deep(q: &Query) -> bool {
+    q.seat != AUTHOR && !is_quick(q)
+}
+
+fn is_open(q: &Query) -> bool {
+    matches!(q.state, QueryState::Open | QueryState::Running)
+}
+
+/// What came of the questions a seat's 背後靈 asked for in one brief.
+#[derive(Debug, Default, PartialEq)]
+pub struct Offered {
+    /// Questions stored as open deep lookups.
+    pub queued: usize,
+    /// Questions already answered for the meeting: served from the stored answer, nothing searched.
+    pub served: usize,
+    /// Questions this seat asked before (open, running, failed, or answered for it): not asked again.
+    pub again: usize,
+    /// Questions left out because the seat or the meeting already has as many open as it may.
+    pub over: usize,
+    /// The one line for the meeting's warnings when something was left out for the budget.
+    pub warning: Option<String>,
+}
+
+/// The questions a seat's 背後靈 asks for, as the deep lookups it gets: each question that is the
+/// same as one the meeting has already answered is served from that answer (kept in the seat's
+/// material as a search answer would be, no search); one the seat has asked before (open, running
+/// or failed) or another seat has open is not asked again by this seat; the rest are stored as open
+/// until the seat has [`SEAT_OPEN`] and the meeting [`MEETING_OPEN`] deep lookups open: further
+/// ones are dropped, and the answer says how many in one line. Another seat's open one is not a
+/// reason to leave the question out (that seat's answer will be served to this one when it is
+/// done), but it counts against the meeting's budget.
+pub fn offer_queries(cx: &Ctx, meeting: &str, seat: &Seat, questions: &[String]) -> Result<Offered> {
     let _held = desk_lock();
-    let Some(mut q) = cx.store.queries(meeting)?.into_iter().find(|q| q.state == QueryState::Open && q.seat != AUTHOR) else {
+    let mut known = cx.store.queries(meeting)?;
+    let mut out = Offered::default();
+    for question in questions {
+        let question = norm(question);
+        if flat_question(&question).is_empty() {
+            continue;
+        }
+        let same = |q: &&Query| same_question(&q.question, &question);
+        // answered already, for this seat or another
+        if let Some(done) = known.iter().filter(|q| q.state == QueryState::Done && !q.answer.is_empty()).find(same).cloned() {
+            if done.seat == seat.id {
+                out.again += 1;
+                continue;
+            }
+            let a = SearchAnswer { text: done.answer.clone(), sources: done.sources.clone() };
+            cx.store.append_part(meeting, &seat.id, part(BufferSource::Search, &search_text(&question, &a)))?;
+            let q = Query { id: new_id("q"), seat: seat.id.clone(), question, state: QueryState::Done, answer: done.answer, sources: done.sources, at: now() };
+            cx.store.put_query(meeting, &q)?;
+            known.push(q);
+            out.served += 1;
+            continue;
+        }
+        // asked by this seat before: open, running, or failed (a question that could not be
+        // answered is not sent to the web again at every brief)
+        if known.iter().filter(|q| q.seat == seat.id).any(|q| same(&q)) {
+            out.again += 1;
+            continue;
+        }
+        let mine = known.iter().filter(|q| q.seat == seat.id && is_deep(q) && is_open(q)).count();
+        let all = known.iter().filter(|q| is_deep(q) && is_open(q)).count();
+        if mine >= SEAT_OPEN || all >= MEETING_OPEN {
+            out.over += 1;
+            continue;
+        }
+        let q = Query { id: new_id("q"), seat: seat.id.clone(), question, state: QueryState::Open, answer: String::new(), sources: Vec::new(), at: now() };
+        cx.store.put_query(meeting, &q)?;
+        known.push(q);
+        out.queued += 1;
+    }
+    if out.over > 0 {
+        let who = cx.store.meeting(meeting).map(|m| m.name_of(&seat.id)).unwrap_or_else(|_| seat.id.clone());
+        out.warning = Some(format!("{who} 的背後靈這次多要了 {} 題，先放下：每一席最多同時查 {SEAT_OPEN} 題、整場最多 {MEETING_OPEN} 題，查完空出位置後它會再問", out.over));
+    }
+    Ok(out)
+}
+
+/// The stored answer of `q` is kept in its seat's material, as a search answer is.
+pub(crate) fn keep_answer(cx: &Ctx, meeting: &str, q: &Query) -> Result<()> {
+    let a = SearchAnswer { text: q.answer.clone(), sources: q.sources.clone() };
+    let _held = desk_lock();
+    cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))?;
+    Ok(())
+}
+
+/// What the deep round takes next.
+enum Next {
+    /// A question to search for.
+    Search(Query),
+    /// A question of a seat that was answered for the meeting already: kept in the seat's
+    /// material from that answer (`Ok`), or it could not be kept (`Err` with why).
+    Served(Query, std::result::Result<(), String>),
+}
+
+fn has_open_deep(cx: &Ctx, meeting: &str) -> bool {
+    cx.store.queries(meeting).unwrap_or_default().iter().any(|q| q.state == QueryState::Open && q.seat != AUTHOR)
+}
+
+/// Another question of the meeting is being answered that goes before the deep ones: a seat's quick
+/// lookup or the author's own.
+fn priority_running(cx: &Ctx, meeting: &str) -> bool {
+    cx.store.queries(meeting).unwrap_or_default().iter().any(|q| q.state == QueryState::Running && (q.seat == AUTHOR || is_quick(q)))
+}
+
+/// The next query of a seat that is open: a follow-up of a quick lookup (`f`) before the
+/// 背後靈's own (`q`), each in the order they were stored. One the meeting has answered already is
+/// served from that answer. It is `Running` from now on, so no other call takes it.
+fn claim(cx: &Ctx, meeting: &str) -> Result<Option<Next>> {
+    let _held = desk_lock();
+    let all = cx.store.queries(meeting)?;
+    let open = |q: &&Query| q.state == QueryState::Open && q.seat != AUTHOR;
+    let Some(mut q) = all.iter().filter(open).find(|q| is_follow_up(q)).or_else(|| all.iter().find(open)).cloned() else {
         return Ok(None);
     };
+    if let Some(done) = all.iter().find(|d| d.state == QueryState::Done && !d.answer.is_empty() && d.id != q.id && same_question(&d.question, &q.question)) {
+        q.state = QueryState::Done;
+        q.answer = done.answer.clone();
+        q.sources = done.sources.clone();
+        let kept = if done.seat == q.seat {
+            Ok(())
+        } else {
+            let a = SearchAnswer { text: q.answer.clone(), sources: q.sources.clone() };
+            cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a))).map(|_| ()).map_err(|e| format!("答案存不進這一席的資料：{e}"))
+        };
+        if kept.is_err() {
+            q.state = QueryState::Failed;
+        }
+        cx.store.put_query(meeting, &q)?;
+        return Ok(Some(Next::Served(q, kept)));
+    }
     q.state = QueryState::Running;
     cx.store.put_query(meeting, &q)?;
-    Ok(Some(q))
+    Ok(Some(Next::Search(q)))
 }
 
 /// The text of a `Search` part: the question, the answer, then one line per page read.
@@ -374,7 +552,31 @@ pub async fn run_queries_within(cx: &Ctx, meeting: &str, within: Duration) -> Re
     let about = about(&m);
     let mut got: Vec<SeatId> = Vec::new();
     let mut failed = Vec::new();
-    while let Some(mut q) = claim(cx, meeting)? {
+    loop {
+        // deep lookups go one at a time and after what the author asked for and what a seat
+        // looks up while it speaks: while one of those is being answered, no deep one starts
+        // (they wait at most `within`; a quick one has its own, shorter deadline)
+        if has_open_deep(cx, meeting) {
+            let waited = std::time::Instant::now();
+            while priority_running(cx, meeting) && waited.elapsed() < within {
+                tokio::time::sleep(PRIORITY_POLL).await;
+            }
+        }
+        let mut q = match claim(cx, meeting)? {
+            None => break,
+            Some(Next::Served(q, kept)) => {
+                match kept {
+                    Ok(()) => {
+                        if q.seat != AUTHOR && !got.contains(&q.seat) && m.seat(&q.seat).is_some() {
+                            got.push(q.seat.clone());
+                        }
+                    }
+                    Err(why) => failed.push((q.seat.clone(), q.question.clone(), why)),
+                }
+                continue;
+            }
+            Some(Next::Search(q)) => q,
+        };
         // a request of a seat that is not at this table has nowhere to be answered to
         let answer = if m.seat(&q.seat).is_some() {
             match tokio::time::timeout(within, find(cx, &m, &q.question, &about)).await {
@@ -480,7 +682,7 @@ pub async fn quick_lookup(cx: &Ctx, meeting: &str, q: Query, within: Duration) -
             q.state = QueryState::Done;
             q.answer = a.text.clone();
             q.sources = a.sources.clone();
-            said(cx, meeting, Utterance::new(search, UtteranceKind::Answer, a.text.as_str()))?;
+            said(cx, meeting, answer_to(&q.seat, search, &a.text))?;
             let first = sentences(&a.text).first().map(|s| s.to_string()).unwrap_or_else(|| a.text.clone());
             Quick {
                 line: format!("查到了：{}", cut_chars(&first, REPORT_CHARS)),
@@ -637,6 +839,10 @@ pub async fn tidy(cx: &Ctx, meeting: &str) -> Result<bool> {
         return Ok(false);
     }
     let tidied = cx.scribe.tidy(&m, &minutes).await?;
+    // "shorter" is not "gone": a result with no item at all is not a tidy record
+    if tidied.items.is_empty() && !minutes.items.is_empty() {
+        return Err(Error::Unavailable("整理後的記錄是空的，記錄照舊".into()));
+    }
     if minutes_tokens(&tidied) >= minutes_tokens(&minutes) {
         return Err(Error::Unavailable("整理後沒有變短，記錄照舊".into()));
     }
@@ -1185,6 +1391,153 @@ mod tests {
         assert_eq!(cx.store.buffer(M, "expert-1").unwrap().len(), n, "a failed query gives its seat nothing");
         // a source without a title is just its address
         assert_eq!(cx.store.buffer(M, "expert-2").unwrap().last().unwrap().text, "好的問題\n答：好的問題\nhttps://example.org/a");
+    }
+
+    // ── the budget of the deep lookups ──
+
+    fn done_query(cx: &Ctx, id: &str, seat: &str, question: &str, answer: &str) {
+        let q = Query { id: id.into(), seat: seat.into(), question: question.into(), state: QueryState::Done, answer: answer.into(), sources: vec![Source { url: "https://example.org/old".into(), title: "舊頁面".into() }], at: String::new() };
+        cx.store.put_query(M, &q).unwrap();
+    }
+
+    fn seat(cx: &Ctx, id: &str) -> Seat {
+        cx.store.meeting(M).unwrap().seat(id).cloned().unwrap()
+    }
+
+    fn qs(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_same_question_is_told_by_its_character_pairs() {
+        // the rule: lower case, no space, no punctuation; then equal, or Dice over character pairs >= 0.75
+        assert!(same_question("行道樹的蒸散量怎麼量？", " 行道樹 的蒸散量 怎麼量 "));
+        assert!(same_question("行道樹的蒸散量怎麼量", "行道樹蒸散量怎麼量？"));
+        assert!(same_question("Canopy Cover, how to measure?", "canopy cover how to measure"));
+        assert!(!same_question("行道樹的根系有多深？", "行道樹的樹冠有多寬？"));
+        assert!(!same_question("根系有多深", "樹冠有多寬"));
+        assert!(!same_question("", "？？"), "nothing to compare is not the same");
+        assert!(!same_question("蒸散量", "樹種"));
+    }
+
+    #[tokio::test]
+    async fn a_question_already_asked_is_not_searched_again() {
+        struct Counting(std::sync::Mutex<Vec<String>>);
+        #[async_trait]
+        impl Search for Counting {
+            async fn answer(&self, _cloud: &lc_core::Cloud, question: &str, _about: &str) -> Result<SearchAnswer> {
+                self.0.lock().unwrap().push(question.to_string());
+                Ok(SearchAnswer { text: format!("新查到的：{question}"), sources: vec![Source { url: "https://example.org/new".into(), title: "新頁面".into() }] })
+            }
+        }
+        let (_f, mut cx) = sample_desk();
+        let counting = Arc::new(Counting(Default::default()));
+        cx.search = counting.clone();
+        done_query(&cx, "q1", "expert-1", "行道樹的蒸散量怎麼量？", "用液流計。第二句。");
+
+        // another seat's 背後靈 asks it again, spaced and punctuated differently: served from the answer
+        let n = cx.store.buffer(M, "expert-2").unwrap().len();
+        let offered = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[" 行道樹的蒸散量 怎麼量 ", "行道樹的根系有多深？"])).unwrap();
+        assert_eq!((offered.served, offered.queued, offered.again, offered.over), (1, 1, 0, 0));
+        let mine = cx.store.buffer(M, "expert-2").unwrap();
+        assert_eq!(mine.len(), n + 1, "the stored answer is in the seat's material");
+        assert_eq!(mine.last().unwrap().text, "行道樹的蒸散量 怎麼量\n用液流計。第二句。\n舊頁面 https://example.org/old");
+        // the same seat asking again, or the seat that already has it: nothing
+        let again = offer_queries(&cx, M, &seat(&cx, "expert-1"), &qs(&["行道樹的蒸散量怎麼量", "行道樹的根系有多深"])).unwrap();
+        assert_eq!((again.served, again.queued, again.again), (0, 1, 1), "a question another seat has open is still the seat's own to ask");
+
+        // an open one that the meeting has answered meanwhile is served when its turn comes
+        open_query(&cx, "q9", "expert-3", "行道樹的蒸散量怎麼量");
+        let round = run_queries(&cx, M).await.unwrap();
+        let searched = counting.0.lock().unwrap().clone();
+        assert!(searched.iter().all(|q| !q.contains("蒸散量")), "searched: {searched:?}");
+        assert!(round.grown.contains(&"expert-3".to_string()));
+        let q9 = cx.store.queries(M).unwrap().into_iter().find(|q| q.id == "q9").unwrap();
+        assert_eq!((q9.state, q9.answer.as_str()), (QueryState::Done, "用液流計。第二句。"));
+        assert!(cx.store.buffer(M, "expert-3").unwrap().last().unwrap().text.contains("用液流計"));
+    }
+
+    #[test]
+    fn a_seat_never_has_more_than_two_deep_lookups_open() {
+        let (_f, cx) = sample_desk();
+        let five: Vec<String> = (1..=5).map(|i| format!("完全不同的第{}號問題：{}", i, ["樹冠", "根系", "土壤", "蒸散", "光譜"][i - 1])).collect();
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five).unwrap();
+        assert_eq!((o.queued, o.over), (SEAT_OPEN, 3));
+        assert_eq!(cx.store.queries(M).unwrap().iter().filter(|q| q.seat == "expert-1" && q.state == QueryState::Open).count(), SEAT_OPEN);
+        // asked again at the next brief: nothing more gets in while those two are open
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five).unwrap();
+        assert_eq!(o.queued, 0);
+        // the meeting as a whole has at most four open
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["第一條溫度的問題 abc", "第二條光照的問題 xyz", "第三條土壤的問題 def"])).unwrap();
+        assert_eq!((o.queued, o.over), (2, 1));
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-3"), &qs(&["另外一個沒有關係的問題 qrs"])).unwrap();
+        assert_eq!((o.queued, o.over), (0, 1), "the meeting is full: {MEETING_OPEN}");
+        let open = cx.store.queries(M).unwrap().iter().filter(|q| q.state == QueryState::Open).count();
+        assert_eq!(open, MEETING_OPEN);
+    }
+
+    #[test]
+    fn dropped_questions_are_said_in_one_line_with_how_many_and_why() {
+        let (_f, cx) = sample_desk();
+        let five: Vec<String> = (1..=5).map(|i| format!("完全不同的第{}號問題：{}", i, ["樹冠", "根系", "土壤", "蒸散", "光譜"][i - 1])).collect();
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five).unwrap();
+        let w = o.warning.expect("something was left out");
+        assert!(w.contains("3 題") && w.contains(&format!("最多同時查 {SEAT_OPEN} 題")) && w.contains(&format!("整場最多 {MEETING_OPEN} 題")), "{w}");
+        // nothing left out, nothing to say
+        let (_f, cx) = sample_desk();
+        assert!(offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[..2]).unwrap().warning.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_quick_lookup_goes_before_the_deep_ones_here() {
+        // a question the author asked is being answered: no deep one starts before it is done
+        struct Gate(std::sync::Mutex<Vec<String>>);
+        #[async_trait]
+        impl Search for Gate {
+            async fn answer(&self, _cloud: &lc_core::Cloud, question: &str, _about: &str) -> Result<SearchAnswer> {
+                self.0.lock().unwrap().push(question.to_string());
+                Ok(SearchAnswer { text: "答".into(), sources: vec![Source { url: "https://example.org/a".into(), title: String::new() }] })
+            }
+        }
+        let (_f, mut cx) = sample_desk();
+        let gate = Arc::new(Gate(Default::default()));
+        cx.search = gate.clone();
+        // a quick lookup of expert-2 is running; a follow-up (f) and a 背後靈's (q) wait, the q stored first
+        let k = Query { id: "k1".into(), seat: "expert-2".into(), question: "快問".into(), state: QueryState::Running, answer: String::new(), sources: vec![], at: String::new() };
+        cx.store.put_query(M, &k).unwrap();
+        open_query(&cx, "q1", "expert-1", "背後靈要的問題甲");
+        open_query(&cx, "f1", "expert-2", "沒查完的後續問題乙");
+        let cx2 = cx.clone();
+        let deep = tokio::spawn(async move { run_queries(&cx2, M).await.unwrap() });
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(gate.0.lock().unwrap().is_empty(), "no deep one starts while a quick one is being answered");
+        cx.store.put_query(M, &Query { state: QueryState::Done, ..k }).unwrap();
+        deep.await.unwrap();
+        // then the follow-up first, one at a time
+        assert_eq!(*gate.0.lock().unwrap(), ["沒查完的後續問題乙", "背後靈要的問題甲"]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_tidy_never_replaces_a_record_that_had_items() {
+        struct EmptyTidy;
+        #[async_trait]
+        impl lc_core::Scribe for EmptyTidy {
+            async fn note(&self, _m: &Meeting, _log: &[Utterance], _new: &[Utterance], _minutes: &Minutes) -> Result<lc_core::ScribeOut> {
+                Ok(lc_core::ScribeOut::default())
+            }
+            async fn tidy(&self, _m: &Meeting, _minutes: &Minutes) -> Result<Minutes> {
+                Ok(Minutes { items: vec![], contradictions: vec![], upto: 0 })
+            }
+        }
+        let (_f, mut cx) = sample_desk();
+        cx.scribe = Arc::new(EmptyTidy);
+        let long = lc_core::Minutes { items: (0..80).map(|i| lc_core::MinuteItem { at: String::new(), text: format!("第 {i} 條：{}", "記".repeat(60)), refs: vec![] }).collect(), contradictions: vec![], upto: 1040 };
+        cx.store.put_minutes(M, &long).unwrap();
+        assert!(tidy_due(&long), "the record is long enough to be tidied");
+        // the scribe's tidy comes back with nothing in it
+        let e = tidy(&cx, M).await.unwrap_err();
+        assert!(e.to_string().contains("空的") && e.to_string().contains("照舊"), "{e}");
+        assert_eq!(cx.store.minutes(M).unwrap(), long, "the record is as it was");
     }
 
     #[tokio::test]

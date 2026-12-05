@@ -4,13 +4,40 @@
 //! Frozen: the name [`Machine`], [`Machine::new`], and `impl crate::Turns for Machine`.
 //!
 //! The rule: after the author speaks, every seat that may speak first (`role.speaks_first`) is
-//! asked for one line at once. When the lines are back the first one (table order) speaks in full;
-//! the next three show their line and wait until the author points at them. Pointing at any seat
+//! asked for one line at once. When the lines are back, one speaks in full ([`first_to_speak`]: the
+//! seat the author addressed, else the one that spoke least recently, ties in table order); the
+//! next three (table order) show their line and wait until the author points at them. Pointing at any seat
 //! makes that seat answer. One seat speaks at a time: a second `Speak` never follows a first without
 //! a `Stop`, or a `Said`/`Failed` event for the first, in between.
 
 use crate::types::{Command, Hand, Seat, SeatId, TurnEvent, TurnState};
 use crate::Turns;
+use std::collections::HashMap;
+
+/// How long the first word waits for the other seats' hands once one hand is up (the conductor
+/// asks every seat at once and stops waiting this long after the first line arrived; a seat that
+/// has not answered by then does not take part in this round). Four seconds: the local model answers
+/// the seats one after another (2 to 6 s apart in a real meeting, 2026-12-06), so a shorter wait
+/// would leave every round to whoever is asked first.
+pub const HAND_GRACE_MS: u64 = 4000;
+
+/// Which of the raised hands (in table order) speaks first: the seat the author addressed, if
+/// it raised a hand; else the one that spoke least recently (`spoke` counts speeches: a seat that
+/// never spoke has 0), the first of them in table order when several are equal. A report hand
+/// (a seat that looked something up) is never chosen here: only the author picks it. Returns the
+/// index into `raised`.
+pub fn first_to_speak(raised: &[Hand], addressed: Option<&str>, spoke: &HashMap<SeatId, u64>) -> usize {
+    if let Some(at) = addressed.and_then(|a| raised.iter().position(|h| h.seat == a)) {
+        return at;
+    }
+    let mut best = 0;
+    for (i, h) in raised.iter().enumerate() {
+        if spoke.get(&h.seat).copied().unwrap_or(0) < spoke.get(&raised[best].seat).copied().unwrap_or(0) {
+            best = i;
+        }
+    }
+    best
+}
 
 /// At most this many raised hands wait (the scribe's hand is shown in addition).
 const WAITING_MAX: usize = 3;
@@ -30,11 +57,16 @@ pub struct Machine {
     reports: Vec<Hand>,
     /// Lines were asked for and are not back yet.
     asking: bool,
+    /// When each seat last started to speak: a counter that goes up at every speech.
+    spoke: HashMap<SeatId, u64>,
+    clock: u64,
+    /// The seat the author spoke to last; forgotten when he speaks to the room again.
+    addressed: Option<SeatId>,
 }
 
 impl Machine {
     pub fn new(seats: &[Seat]) -> Machine {
-        Machine { seats: seats.to_vec(), speaking: None, scribe: None, waiting: Vec::new(), reports: Vec::new(), asking: false }
+        Machine { seats: seats.to_vec(), speaking: None, scribe: None, waiting: Vec::new(), reports: Vec::new(), asking: false, spoke: HashMap::new(), clock: 0, addressed: None }
     }
 
     fn known(&self, seat: &str) -> bool {
@@ -83,6 +115,8 @@ impl Machine {
     /// The seat speaks now. The caller has stopped any other speaker.
     fn start(&mut self, out: &mut Vec<Command>, seat: SeatId, line: Option<String>) {
         self.speaking = Some(seat.clone());
+        self.clock += 1;
+        self.spoke.insert(seat.clone(), self.clock);
         out.push(Command::Turn { seat: Some(seat.clone()) });
         out.push(Command::Speak { seat, line });
     }
@@ -91,6 +125,7 @@ impl Machine {
     fn author_said_to_all(&mut self) -> Vec<Command> {
         let mut out = Vec::new();
         let cut = self.speaking.is_some();
+        self.addressed = None;
         self.stop(&mut out);
         self.lower_hands(&mut out);
         // a seat that has its report up has something to say already: it is not asked again
@@ -116,6 +151,7 @@ impl Machine {
             return Vec::new();
         }
         let mut out = Vec::new();
+        self.addressed = Some(seat.clone());
         self.stop(&mut out);
         // asked directly, the seat reports in its answer: its hand goes down with the others
         let had_report = self.reports.iter().any(|h| h.seat == seat);
@@ -130,7 +166,7 @@ impl Machine {
         out
     }
 
-    /// The asked seats answered: the first line speaks, the next few wait.
+    /// The asked seats answered: one line speaks ([`first_to_speak`]), the next few wait.
     fn hands_back(&mut self, hands: Vec<Hand>) -> Vec<Command> {
         if !self.asking {
             return Vec::new();
@@ -151,7 +187,7 @@ impl Machine {
         }
         // Nobody speaks while lines are asked for; stopping here only guards the one-speaker rule.
         self.stop(&mut out);
-        let first = raised.remove(0);
+        let first = raised.remove(first_to_speak(&raised, self.addressed.as_deref(), &self.spoke));
         raised.truncate(WAITING_MAX);
         self.waiting = raised;
         self.start(&mut out, first.seat, Some(first.line));
@@ -337,6 +373,67 @@ mod tests {
         let mut m = Machine::new(&seats);
         assert_eq!(m.step(author(None)), vec![Command::Note, turn(None)]);
         assert!(!m.state().asking);
+    }
+
+    /// A round in which these seats raise a hand; the first to speak is the speaker, the speech is over.
+    fn round(m: &mut Machine, seats: &[&str]) -> String {
+        m.step(author(None));
+        let hands: Vec<Hand> = seats.iter().map(|s| hand(s, "我有話")).collect();
+        let cmds = m.step(TurnEvent::Hands { hands });
+        let first = cmds.iter().find_map(|c| if let Command::Speak { seat, .. } = c { Some(seat.clone()) } else { None }).expect("somebody speaks");
+        m.step(said(&first));
+        first
+    }
+
+    #[test]
+    fn the_seat_that_spoke_least_recently_speaks_first() {
+        let mut m = machine();
+        // nobody has spoken: the table order decides, as it always did
+        assert_eq!(round(&mut m, &["expert-1", "expert-2", "expert-3"]), "expert-1");
+        // the one that has not spoken yet comes next, then the next one, then the first again
+        assert_eq!(round(&mut m, &["expert-1", "expert-2", "expert-3"]), "expert-2");
+        assert_eq!(round(&mut m, &["expert-1", "expert-2", "expert-3"]), "expert-3");
+        assert_eq!(round(&mut m, &["expert-1", "expert-2", "expert-3"]), "expert-1");
+        // only the seats that raised a hand are compared: expert-2 spoke before expert-3 did
+        assert_eq!(round(&mut m, &["expert-2", "expert-3"]), "expert-2");
+        // the others still wait for the author, in table order
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: lines(&[("expert-1", "a"), ("expert-2", "b"), ("expert-3", "c")]) });
+        assert_eq!(cmds, vec![turn(Some("expert-3")), speak("expert-3", Some("c")), show(&[("expert-1", "a"), ("expert-2", "b")])]);
+        // a seat the author picked has spoken now: it is the most recent
+        m.step(said("expert-3"));
+        m.step(picked("expert-1"));
+        m.step(said("expert-1"));
+        assert_eq!(round(&mut m, &["expert-1", "expert-2", "expert-3"]), "expert-2");
+    }
+
+    #[test]
+    fn a_seat_the_author_addressed_speaks_first() {
+        let raised = lines(&[("expert-1", "a"), ("expert-2", "b"), ("expert-3", "c")]);
+        let spoke: HashMap<SeatId, u64> = [("expert-2".to_string(), 1), ("expert-3".to_string(), 2)].into();
+        assert_eq!(first_to_speak(&raised, None, &spoke), 0, "expert-1 never spoke");
+        assert_eq!(first_to_speak(&raised, Some("expert-3"), &spoke), 2, "the addressed seat goes before the one that rested longest");
+        assert_eq!(first_to_speak(&raised, Some("expert-9"), &spoke), 0, "an addressed seat that raised no hand changes nothing");
+        // in the machine: the seat the author spoke to last, when it is among the hands. The author
+        // speaking to one seat makes it answer alone and no hands are asked, and speaking to the room
+        // forgets who was addressed: no event sequence leads here today, the rule is for the one that will
+        let mut m = machine();
+        m.step(author(None));
+        m.addressed = Some("expert-3".into());
+        let cmds = m.step(TurnEvent::Hands { hands: raised });
+        assert_eq!(cmds[1], speak("expert-3", Some("c")));
+        m.step(said("expert-3"));
+        m.step(author(Some("expert-2")));
+        assert_eq!(m.addressed.as_deref(), Some("expert-2"));
+        m.step(author(None));
+        assert_eq!(m.addressed, None);
+        // a report hand is not chosen: only the author picks it
+        let mut m = machine();
+        m.step(TurnEvent::Raised { hand: hand("expert-1", "查到了：數字") });
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: lines(&[("expert-2", "b"), ("expert-3", "c")]) });
+        assert_eq!(cmds[1], speak("expert-2", Some("b")));
+        assert!(m.state().hands.iter().any(|h| h.seat == "expert-1"), "the report is still up");
     }
 
     #[test]

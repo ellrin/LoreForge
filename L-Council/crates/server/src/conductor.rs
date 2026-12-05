@@ -45,6 +45,8 @@ const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 struct Waits {
     /// [`HAND_WAIT`].
     hand: std::time::Duration,
+    /// [`HAND_GRACE`]: how long the other seats may take once the first hand is up.
+    hand_grace: std::time::Duration,
     /// [`desk::PAPER_WAIT`]: how long L-Paper may take to read the paper or a figure.
     paper: std::time::Duration,
     /// [`RETRY_AFTER`].
@@ -64,6 +66,11 @@ const MAX_STEPS: usize = 200;
 /// (a model that hangs, a slow cloud fallback) does not hold the others back for good. Above the
 /// slowest first reading of four full seats that was measured (docs/l-council.md §8: 219 s).
 const HAND_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
+/// Once one seat has raised a hand, the others have this long (`lc_core::turns::HAND_GRACE_MS`)
+/// to raise theirs: the first word does not wait for the slowest seat. A seat that has not
+/// answered by then is cut off (its call is dropped, which frees the local model) and named in the
+/// warnings. Setting it to [`HAND_WAIT`] brings back "wait for every seat".
+const HAND_GRACE: std::time::Duration = std::time::Duration::from_millis(lc_core::turns::HAND_GRACE_MS);
 /// What the author can do after a seat failed.
 const AGAIN: &str = "再點一次這一席，或先聽其他人";
 /// Why a seat's 文案 cannot be written when the paper could not be read.
@@ -420,19 +427,19 @@ struct Inner {
 
 impl Conductor {
     pub fn new(cx: Ctx) -> Arc<Conductor> {
-        Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
+        Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
     }
 
     /// [`Conductor::new`] with these deadlines for the two tiers of a lookup.
     #[cfg(test)]
     fn lookups(cx: Ctx, quick: std::time::Duration, deep: std::time::Duration) -> Arc<Conductor> {
-        Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick, deep })
+        Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick, deep })
     }
 
     /// [`Conductor::new`] that waits this long for a seat's hand.
     #[cfg(test)]
     fn waiting(cx: Ctx, hand_wait: std::time::Duration) -> Arc<Conductor> {
-        Conductor::tuned(cx, Waits { hand: hand_wait, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
+        Conductor::tuned(cx, Waits { hand: hand_wait, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
     }
 
     fn tuned(cx: Ctx, waits: Waits) -> Arc<Conductor> {
@@ -930,20 +937,54 @@ impl Inner {
             if m.round.load(Ordering::SeqCst) != round {
                 return;
             }
-            let (speaker, wait) = (me.cx.speaker.clone(), me.waits.hand);
-            let answers = join_all(asked.iter().map(|(seat, sit)| {
-                let speaker = speaker.clone();
-                async move { (seat, tokio::time::timeout(wait, speaker.hand(sit)).await) }
-            }))
-            .await;
-            let mut hands = Vec::new();
-            for (seat, answer) in answers {
-                match answer {
-                    Ok(Ok(Some(line))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name)),
-                    Err(_) => m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.waits.hand.as_secs())),
+            let (speaker, wait, grace) = (me.cx.speaker.clone(), me.waits.hand, me.waits.hand_grace);
+            // every seat is asked at once; the answers are taken as they come. Once a hand is up
+            // the others have `grace` more: what is still being thought by then is cut off
+            // (dropping the call frees the local model) and said below, never silently
+            let mut pending: futures_util::stream::FuturesUnordered<_> = asked
+                .iter()
+                .enumerate()
+                .map(|(i, (_, sit))| {
+                    let speaker = speaker.clone();
+                    async move { (i, tokio::time::timeout(wait, speaker.hand(sit)).await) }
+                })
+                .collect();
+            let mut answers: Vec<Option<std::result::Result<Result<Option<String>>, tokio::time::error::Elapsed>>> = (0..asked.len()).map(|_| None).collect();
+            let mut raised_at: Option<tokio::time::Instant> = None;
+            loop {
+                let cut = async {
+                    match raised_at {
+                        Some(at) => tokio::time::sleep_until(at + grace).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    next = futures_util::StreamExt::next(&mut pending) => match next {
+                        Some((i, answer)) => {
+                            if raised_at.is_none() && matches!(&answer, Ok(Ok(Some(line))) if !line.trim().is_empty()) {
+                                raised_at = Some(tokio::time::Instant::now());
+                            }
+                            answers[i] = Some(answer);
+                        }
+                        None => break,
+                    },
+                    _ = cut => break,
                 }
+            }
+            drop(pending);
+            let mut hands = Vec::new();
+            let mut late: Vec<String> = Vec::new();
+            for ((seat, _), answer) in asked.iter().zip(answers) {
+                match answer {
+                    Some(Ok(Ok(Some(line)))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
+                    Some(Ok(Ok(_))) => {}
+                    Some(Ok(Err(e))) => m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name)),
+                    Some(Err(_)) => m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.waits.hand.as_secs())),
+                    None => late.push(seat.role.name.clone()),
+                }
+            }
+            if !late.is_empty() {
+                m.warn(format!("{} 比第一隻手慢了超過 {} 毫秒才決定要不要舉手，這一輪先不等，沒有算進去", late.join("、"), grace.as_millis()));
             }
             let mut g = m.gate.lock().await;
             if m.round.load(Ordering::SeqCst) != round {
@@ -1497,19 +1538,15 @@ impl Inner {
             m.gave_up(&seat.id, file, &stamp);
         }
         {
-            // judged on the requests as they are stored now (會前閱讀 or another write may have
-            // stored the same question while the 背後靈 was writing), the failed ones included:
-            // a question the search person could not answer is not sent to the web again at
-            // every write (the warnings say which; the author can ask it himself)
-            let _held = desk::desk_lock();
-            let mut known: Vec<String> = store.queries(id)?.iter().filter(|q| q.seat == seat.id).map(|q| text::norm(&q.question).to_lowercase()).collect();
-            for question in &out.queries {
-                let key = text::norm(question).to_lowercase();
-                if key.is_empty() || known.contains(&key) {
-                    continue;
-                }
-                known.push(key);
-                store.put_query(id, &Query { id: text::new_id("q"), seat: seat.id.clone(), question: text::norm(question), state: QueryState::Open, answer: String::new(), sources: Vec::new(), at: text::now() })?;
+            // the budget of the deep lookups (`desk::offer_queries`): judged on the requests as
+            // they are stored now (會前閱讀 or another write may have stored the same question
+            // while the 背後靈 was writing), the failed ones included: a question the search
+            // person could not answer is not sent to the web again at every write (the warnings
+            // say which; the author can ask it himself); one answered already is served from the
+            // answer; what is over the seat's or the meeting's open ones is said, once, here
+            let offered = desk::offer_queries(&self.cx, id, seat, &out.queries)?;
+            if let Some(w) = offered.warning {
+                m.warn(w);
             }
         }
         if let Some(why) = &out.why {
@@ -1555,19 +1592,26 @@ impl Inner {
     /// is already looking up waits for the answer that is coming; one it looked up before is
     /// reported again from what was kept.
     fn start_lookup(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, question: String) {
-        let key = text::norm(&question).to_lowercase();
         let known = self.cx.store.queries(&m.id).unwrap_or_default();
-        let same = known.iter().rev().find(|q| q.seat == seat.id && desk::is_quick(q) && text::norm(&q.question).to_lowercase() == key);
-        match same.map(|q| (q.state, q.clone())) {
-            Some((QueryState::Open | QueryState::Running, _)) => return,
-            Some((QueryState::Done, q)) => {
-                let (me, m, seat) = (self.clone(), m.clone(), seat.clone());
-                self.spawn(async move {
-                    me.report_back(&m, &seat, desk::quick_from(&q)).await;
-                });
-                return;
+        // the seat is already looking this up: the answer that is coming is its report
+        if known.iter().any(|q| q.seat == seat.id && desk::is_quick(q) && matches!(q.state, QueryState::Open | QueryState::Running) && desk::same_question(&q.question, &question)) {
+            return;
+        }
+        // answered before, for this seat or another (a quick lookup, a deep one, the author's own
+        // question): reported from the stored answer, nothing is searched again
+        if let Some(done) = known.iter().rev().find(|q| q.state == QueryState::Done && !q.answer.is_empty() && desk::same_question(&q.question, &question)).cloned() {
+            let served = Query { question: question.clone(), ..done.clone() };
+            if done.seat != seat.id {
+                let mine = Query { id: text::new_id("k"), seat: seat.id.clone(), ..served.clone() };
+                if let Err(e) = desk::keep_answer(&self.cx, &m.id, &mine).and_then(|()| self.cx.store.put_query(&m.id, &mine)) {
+                    m.warn(format!("{} 要查的「{question}」有現成的答案，但存不進它的資料：{e}", seat.role.name));
+                }
             }
-            _ => {}
+            let (me, m, seat) = (self.clone(), m.clone(), seat.clone());
+            self.spawn(async move {
+                me.report_back(&m, &seat, desk::quick_from(&served)).await;
+            });
+            return;
         }
         let q = Query { id: text::new_id("k"), seat: seat.id.clone(), question, state: QueryState::Running, answer: String::new(), sources: Vec::new(), at: text::now() };
         if let Err(e) = self.cx.store.put_query(&m.id, &q) {
@@ -2098,6 +2142,72 @@ mod tests {
         assert_eq!(asked, ["expert-1", "expert-2", "expert-3"]);
         let expected = vec![Hand { seat: "expert-1".into(), line: "樹冠密度比樹種重要".into() }, Hand { seat: "expert-3".into(), line: "窄街的結果不能推到大路".into() }];
         assert_eq!(fed(&f), vec![TurnEvent::AuthorSaid { to: None }, TurnEvent::Hands { hands: expected }], "a seat that passed is not in the list");
+    }
+
+    /// Seats that raise a hand after the given milliseconds (never: `None`).
+    struct Slow(BTreeMap<String, Option<u64>>);
+
+    #[async_trait]
+    impl Speaker for Slow {
+        async fn hand(&self, s: &Situation) -> Result<Option<String>> {
+            match self.0.get(&s.seat.id).copied().flatten() {
+                Some(ms) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    Ok(Some(format!("{} 有話說", s.seat.id)))
+                }
+                None => {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Ok(None)
+                }
+            }
+        }
+        async fn speak(&self, _s: &Situation, _on: OnPiece<'_>) -> Result<String> {
+            Ok("說完了。".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_word_waits_at_most_the_grace_for_other_hands() {
+        use std::time::{Duration, Instant};
+        let slow = |plan: &[(&str, Option<u64>)]| Arc::new(Slow(plan.iter().map(|(s, ms)| (s.to_string(), *ms)).collect()));
+        let ask = |f: &Fakes, speaker: Arc<Slow>, grace_ms: u64| {
+            let mut cx = f.ctx();
+            cx.speaker = speaker;
+            Conductor::tuned(cx, Waits { hand: Duration::from_secs(30), hand_grace: Duration::from_millis(grace_ms), paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
+        };
+        let hands_of = |f: &Fakes| fed(f).into_iter().find_map(|e| if let TurnEvent::Hands { hands } = e { Some(hands) } else { None }).expect("the round came back");
+
+        // the first hand comes at once, the second within the grace, the third never: the round is
+        // over a grace after the first, with the two hands in table order, and the third is named
+        let f = Fakes::sample(10, 3_000);
+        let c = ask(&f, slow(&[("expert-1", Some(0)), ("expert-2", Some(80)), ("expert-3", None)]), 400);
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into(), "expert-3".into()] }]);
+        let t = Instant::now();
+        c.say(M, "大家怎麼看？", None).await.unwrap();
+        c.settled().await;
+        assert!(t.elapsed() < Duration::from_secs(5), "nothing waited for the hand that never came: {:?}", t.elapsed());
+        assert_eq!(hands_of(&f).iter().map(|h| h.seat.as_str()).collect::<Vec<_>>(), ["expert-1", "expert-2"]);
+        let late = f.store.meeting(M).unwrap().name_of("expert-3");
+        let w = warnings(&c).await;
+        assert!(w.iter().any(|x| x.contains(&late) && x.contains("400 毫秒") && x.contains("沒有算進去")), "{w:?}");
+
+        // a hand that comes after the grace is left out (and said): the first word does not wait for it
+        let f = Fakes::sample(10, 3_000);
+        let c = ask(&f, slow(&[("expert-1", Some(0)), ("expert-2", Some(5_000)), ("expert-3", Some(10))]), 100);
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into(), "expert-3".into()] }]);
+        let t = Instant::now();
+        c.say(M, "大家怎麼看？", None).await.unwrap();
+        c.settled().await;
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert_eq!(hands_of(&f).iter().map(|h| h.seat.as_str()).collect::<Vec<_>>(), ["expert-1", "expert-3"]);
+
+        // the grace as long as the hand wait is "wait for every seat" again
+        let f = Fakes::sample(10, 3_000);
+        let c = ask(&f, slow(&[("expert-1", Some(0)), ("expert-2", Some(300)), ("expert-3", Some(10))]), 30_000);
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into(), "expert-3".into()] }]);
+        c.say(M, "大家怎麼看？", None).await.unwrap();
+        c.settled().await;
+        assert_eq!(hands_of(&f).len(), 3);
     }
 
     #[tokio::test]
@@ -2641,7 +2751,7 @@ mod tests {
 
     /// A conductor whose failed 文案 are asked for again only after `retry`.
     fn with_retry(f: &Fakes, retry: std::time::Duration) -> Arc<Conductor> {
-        Conductor::tuned(f.ctx(), Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry, quick: desk::QUICK, deep: desk::DEEP })
+        Conductor::tuned(f.ctx(), Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry, quick: desk::QUICK, deep: desk::DEEP })
     }
 
     fn asked_of(f: &Fakes, seat: &str) -> usize {
@@ -2833,7 +2943,7 @@ mod tests {
         // after the wait it is asked once more
         let closed = Arc::new(Closed::default());
         cx.paper = closed.clone();
-        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: desk::PAPER_WAIT, retry: std::time::Duration::ZERO, quick: desk::QUICK, deep: desk::DEEP });
+        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: std::time::Duration::ZERO, quick: desk::QUICK, deep: desk::DEEP });
         c.look(M, method_view()).await.unwrap();
         f.script(vec![]);
         c.say(M, "第三句", None).await.unwrap();
@@ -2895,7 +3005,7 @@ mod tests {
         let f = Fakes::sample(10, 3_000);
         let mut cx = f.ctx();
         cx.paper = Arc::new(Lost(None));
-        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, paper: std::time::Duration::from_millis(30), retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP });
+        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: std::time::Duration::from_millis(30), retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP });
         c.look(M, method_view()).await.unwrap();
         c.settled().await;
         let w = warnings(&c).await;
@@ -3382,12 +3492,17 @@ mod tests {
         let c = with_ghost(&f, ghost.clone());
         c.look(M, method_view()).await.unwrap();
         c.settled().await;
-        // four seats wrote two sections each and asked eight questions: one round answers them,
-        // each seat is written for once more, and what those four writes ask waits for the next time
-        assert_eq!(lock(&f.search.calls).len(), 8);
-        assert_eq!(ghost.0.load(Ordering::SeqCst), 8 + 4);
+        // four seats wrote two sections each and asked eight questions; the meeting may have
+        // `MEETING_OPEN` of them open (this test pinned all eight before the budget): one round
+        // answers those, the seats that got an answer are written for once more, and what those
+        // writes ask waits for the next time
+        let searched = lock(&f.search.calls).len();
+        assert_eq!(searched, desk::MEETING_OPEN);
+        let grown = ghost.0.load(Ordering::SeqCst) - 8;
+        assert!((2..=4).contains(&grown), "each seat that got an answer is written once more: {grown}");
         let open = f.store.queries(M).unwrap().iter().filter(|q| q.state == QueryState::Open).count();
-        assert_eq!(open, 4);
+        assert!(open <= desk::MEETING_OPEN && open >= 1, "{open}");
+        assert!(warnings(&c).await.iter().any(|w| w.contains("多要了") && w.contains("先放下")), "what was over is said");
     }
 
     #[tokio::test]
@@ -4428,6 +4543,106 @@ mod tests {
             assert_eq!(q.state, QueryState::Failed);
             let w = warnings(&c).await;
             assert!(w.iter().any(|x| x.contains("還沒查完")), "{w:?}");
+        }
+
+        // ── the budget of the lookups, who an answer is for ──
+
+        fn asks(seat: &str, questions: &[&str]) -> BriefOut {
+            BriefOut {
+                status: SeatStatus::new(seat),
+                brief: Some("寫了".into()),
+                overall: None,
+                queries: questions.iter().map(|q| q.to_string()).collect(),
+                why: None,
+                notes: vec![],
+            }
+        }
+
+        #[tokio::test]
+        async fn dropped_questions_are_said_once_in_the_warnings() {
+            let f = Fakes::sample(10, 3_000);
+            let (speaker, search, ghost) = (Arc::new(Saying::default()), Gated::open(), Arc::new(Recording::default()));
+            // one brief of one seat asks five unlike things
+            ghost.tell("expert-1", asks("expert-1", &["樹冠覆蓋率怎麼算", "土壤含水量的感測器", "蒸散量的液流計", "街景影像的拍攝季節", "樹種辨識的準確度"]));
+            let c = room(&f, speaker, search.clone(), Some(ghost), 5_000, 5_000);
+            f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+            author_asks(&c, "先看哪一段？").await;
+            c.settled().await;
+            let w = warnings(&c).await;
+            let said: Vec<&String> = w.iter().filter(|x| x.contains("多要了")).collect();
+            assert_eq!(said.len(), 1, "{w:?}");
+            assert!(said[0].contains("3 題") && said[0].contains("每一席最多同時查 2 題"), "{}", said[0]);
+            // two were searched, the three others were not stored as anything
+            assert_eq!(search.calls().len(), desk::SEAT_OPEN);
+            assert_eq!(f.store.queries(M).unwrap().len(), desk::SEAT_OPEN);
+        }
+
+        #[tokio::test]
+        async fn a_quick_lookup_goes_before_the_deep_ones() {
+            let f = Fakes::sample(10, 3_000);
+            let (speaker, search, ghost) = (Arc::new(Saying::default()), Gated::held(), Arc::new(Recording::default()));
+            speaker.says("expert-1", MARKED);
+            ghost.tell("expert-2", asks("expert-2", &["蒸散量的液流計怎麼裝"]));
+            let c = room(&f, speaker, search.clone(), Some(ghost), 5_000, 5_000);
+            script_promise(&f);
+            author_asks(&c, "樹冠密度對降溫的影響有數字嗎？").await;
+            until("the quick lookup began", || !search.calls().is_empty()).await;
+            // the deep question of another seat is open, and waits: nothing but the quick one is asked
+            until("the deep question was stored", || f.store.queries(M).unwrap().iter().any(|q| q.seat == "expert-2")).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(search.calls(), [(ASK.to_string(), "low".to_string())]);
+            // the quick one is answered: then the deep one
+            search.hold.add_permits(1);
+            until("the deep question was asked", || search.calls().len() == 2).await;
+            assert_eq!(search.calls()[1].0, "蒸散量的液流計怎麼裝");
+            assert_ne!(search.calls()[1].1, "low");
+            search.let_go();
+            c.settled().await;
+        }
+
+        #[tokio::test]
+        async fn the_answer_to_a_seats_lookup_is_addressed_to_that_seat() {
+            let f = Fakes::sample(10, 3_000);
+            let (speaker, search) = (Arc::new(Saying::default()), Gated::open());
+            speaker.says("expert-1", MARKED);
+            let c = room(&f, speaker, search, None, 5_000, 5_000);
+            script_promise(&f);
+            author_asks(&c, "樹冠密度對降溫的影響有數字嗎？").await;
+            c.settled().await;
+            let answers: Vec<Utterance> = f.store.log(M).unwrap().into_iter().filter(|u| u.kind == UtteranceKind::Answer && u.seq > 1010).collect();
+            assert_eq!(answers.len(), 1);
+            assert_eq!((answers[0].seat.as_str(), answers[0].to.as_deref()), ("search", Some("expert-1")));
+        }
+
+        #[tokio::test]
+        async fn the_answer_to_the_authors_search_is_addressed_to_the_author() {
+            let f = Fakes::sample(10, 3_000);
+            let c = room(&f, Arc::new(Saying::default()), Gated::open(), None, 5_000, 5_000);
+            c.search(M, "樹冠覆蓋率怎麼算？").await.unwrap();
+            c.settled().await;
+            let answers: Vec<Utterance> = f.store.log(M).unwrap().into_iter().filter(|u| u.kind == UtteranceKind::Answer && u.seq > 1010).collect();
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0].to.as_deref(), Some(AUTHOR));
+        }
+
+        #[tokio::test]
+        async fn a_refused_search_is_said_in_the_warnings_with_its_question() {
+            use lore_llm::{LlmProvider, MockProvider};
+            // the real search person on a mock engine whose answer lists no page
+            let reply = serde_json::json!({ "answer": "憑記憶回答", "pages": [] }).to_string();
+            let mock: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![reply.clone(), reply]).with_sources(&[]));
+            let models = Arc::new(crate::llm::Models::with_providers(vec![(crate::llm::task::SEARCH, mock)]));
+            let f = Fakes::sample(10, 3_000);
+            f.ghost.ask("expert-1", "行道樹的蒸散量怎麼量？");
+            let mut cx = f.ctx();
+            cx.search = Arc::new(crate::roles::search::WebSearcher::new(models));
+            let c = Conductor::new(cx);
+            f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+            author_asks(&c, "蒸散量呢？").await;
+            c.settled().await;
+            let w = warnings(&c).await;
+            assert!(w.iter().any(|x| x.contains("行道樹的蒸散量怎麼量？") && x.contains("沒有附上它依據的網頁") && x.contains("不採用")), "{w:?}");
+            assert!(!f.store.buffer(M, "expert-1").unwrap().iter().any(|p| p.source == BufferSource::Search), "nothing was made up");
         }
     }
 }
