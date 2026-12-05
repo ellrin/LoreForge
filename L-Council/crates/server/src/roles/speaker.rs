@@ -1,5 +1,6 @@
-//! Package D1/S2: a seat that talks (`lc-hand`, `lc-speak`): one line or a pass, and a speech of 3 to 10
-//! sentences streamed piece by piece. The request is `llm::Ask::of(&lc_core::prompt::scene_context(..))`:
+//! Package D1/S2: a seat that talks (`lc-hand`, `lc-speak`): one line or a pass, and a speech of two to
+//! five sentences (one or two when the author wants it short, up to ten when he wants detail) that
+//! answers the author's last sentence, streamed piece by piece. The request is `llm::Ask::of(&lc_core::prompt::scene_context(..))`:
 //! the seat's scene (its 文案 for the whole paper and for the section in view, the blocks in view, the
 //! record as the scribe tidied it, the latest words) and the ask, nothing else. So while the author stays
 //! on one section only the end of a request changes.
@@ -13,8 +14,8 @@
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
-use lc_core::prompt::{LookupGuard, hand_ask, lookup_line, scene_context, speak_ask};
-use lc_core::{Error, OnPiece, Result, SENTENCES_MAX, Situation, Speaker};
+use lc_core::prompt::{Length, LookupGuard, Scene, author_latest, hand_context, lookup_line, speech_context};
+use lc_core::{Error, OnPiece, Result, Situation, Speaker, UtteranceKind};
 use std::sync::{Arc, Mutex};
 
 /// A raised hand is one short line: at most this many characters (a Latin letter, digit or sign
@@ -37,14 +38,14 @@ impl ModelSpeaker {
 #[async_trait]
 impl Speaker for ModelSpeaker {
     async fn hand(&self, s: &Situation) -> Result<Option<String>> {
-        let ask = Ask::of(&scene_context(&s.seat, &s.meeting, &s.scene, hand_ask()));
+        let ask = Ask::of(&hand_context(&s.seat, &s.meeting, &s.scene));
         let answer = self.models.text(task::HAND, &ask).await?;
-        Ok(hand_line(&answer))
+        Ok(hand_line(&answer, &s.scene))
     }
 
     /// The scene alone, without an ask: the beginning of the seat's next request, word for word.
     async fn read(&self, s: &Situation) -> Result<bool> {
-        let whole = scene_context(&s.seat, &s.meeting, &s.scene, String::new());
+        let whole = hand_context(&s.seat, &s.meeting, &s.scene);
         let ask = Ask::of(&lc_core::prompt::Context { ask: String::new(), ..whole });
         if ask.user.trim().is_empty() {
             return Ok(false);
@@ -53,8 +54,10 @@ impl Speaker for ModelSpeaker {
     }
 
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
-        let ask = Ask::of(&scene_context(&s.seat, &s.meeting, &s.scene, speak_ask(s.line.as_deref())));
-        let filter = Mutex::new(Filter::new());
+        let ask = Ask::of(&speech_context(&s.seat, &s.meeting, &s.scene, s.line.as_deref()));
+        // as long as the author asked for, never longer than a speech may be
+        let cap = author_latest(&s.scene.recent).map_or(Length::Normal, |u| Length::of(&u.text)).cap();
+        let filter = Mutex::new(Filter::capped(cap));
         // the marker of a lookup comes out of the pieces before anything else sees them
         let marks = Mutex::new(LookupGuard::new());
         let relay = |piece: &str| {
@@ -83,6 +86,9 @@ impl Speaker for ModelSpeaker {
         if !tail.is_empty() {
             on(&tail);
         }
+        // a marker that only copies the example of the instructions asks what the author asked, when the
+        // seat said it would look something up, and is dropped when it did not
+        let question = question.and_then(|q| real_question(&q, &s.scene, &text));
         match (text.is_empty(), question) {
             // the speech, then the marker for the conductor, which looks the question up
             (false, Some(q)) => Ok(format!("{text}\n{}", lookup_line(&q))),
@@ -100,33 +106,95 @@ fn lock(f: &Mutex<Filter>) -> std::sync::MutexGuard<'_, Filter> {
 
 // ── the one line of a raised hand ──────────────────────
 
-/// The line of a raised hand from the model's answer, or `None` = the seat passes.
-fn hand_line(answer: &str) -> Option<String> {
+/// The line of a raised hand from the model's answer, or `None` = the seat passes. A line is one
+/// claim of at most [`HAND_CHARS`] characters; the seat passes instead when it says nothing
+/// ([`is_filler`]), when what it says was said already (by the author just now, by a seat, or in the
+/// record: [`repeats`]), or when the line is too long to be cut at a clause.
+fn hand_line(answer: &str, scene: &Scene) -> Option<String> {
     let line = answer.lines().map(clean_line).find(|l| !l.is_empty())?;
-    if is_pass(&line) {
+    if is_pass(&line) || is_filler(&line) {
         return None;
     }
-    Some(cut_line(&line))
+    let line = cut_line(&line)?;
+    if repeats(&line, scene) {
+        return None;
+    }
+    Some(line)
 }
 
-/// `line` cut to [`HAND_CHARS`], never inside a Latin word or a number: a word that does not fit
-/// whole is left out (one single word longer than the line is cut where the line ends).
-fn cut_line(line: &str) -> String {
-    let (mut width, mut end, mut word) = (0usize, line.len(), 0usize);
-    let mut prev_word = false;
+/// Lines that raise a hand and say nothing.
+fn is_filler(line: &str) -> bool {
+    const FILLER: [&str; 9] = ["請繼續", "沒問題", "沒有要補充", "沒有補充", "沒有意見", "繼續討論", "沒有要說", "我沒有", "無需補充"];
+    line.chars().filter(|c| c.is_alphanumeric()).count() < 5 || FILLER.iter().any(|f| line.contains(f))
+}
+
+/// The character pairs of a text, without marks and spaces.
+fn pairs(text: &str) -> std::collections::HashSet<(char, char)> {
+    let cs: Vec<char> = text.chars().filter(|c| c.is_alphanumeric()).collect();
+    cs.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// At least this share of a line's character pairs found in what was said before: it says it again
+/// (in the author's sentence; in the gist of a seat's speech or a line of the record, which is what the
+/// seat reads of them: a long text holds the pairs of any short line, so a share this high is needed there).
+const REPEAT_SHARE: f64 = 0.6;
+const REPEAT_SHARE_IN_TEXTS: f64 = 0.75;
+
+/// Is the line (nearly) a restatement of the author's last sentence, of what a seat said lately, or
+/// of a line of the record?
+fn repeats(line: &str, scene: &Scene) -> bool {
+    let mine = pairs(line);
+    if mine.is_empty() {
+        return true;
+    }
+    let inside = |text: &str, share: f64| {
+        let theirs = pairs(text);
+        mine.iter().filter(|p| theirs.contains(p)).count() as f64 / mine.len() as f64 >= share
+    };
+    let author = author_latest(&scene.recent).is_some_and(|u| inside(&u.text, REPEAT_SHARE));
+    let seats = scene.recent.iter().filter(|u| u.kind == UtteranceKind::Say && u.seat != lc_core::AUTHOR).any(|u| inside(&lc_core::prompt::gist(&u.text), REPEAT_SHARE_IN_TEXTS));
+    author || seats || scene.minutes.iter().any(|i| inside(&i.text, REPEAT_SHARE_IN_TEXTS))
+}
+
+/// `line` cut to [`HAND_CHARS`] at the last clause mark that leaves at least eight characters (a Latin
+/// letter, digit or sign is half of one); `None` when it is too long and has no such mark: a line
+/// cut in the middle of a sentence says something else.
+fn cut_line(line: &str) -> Option<String> {
+    let width = |s: &str| s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>();
+    if width(line) <= HAND_CHARS * 2 {
+        return Some(line.trim_end_matches(['，', '、', '；', ',', ';', '：']).to_string());
+    }
+    let mut best: Option<usize> = None;
+    let mut w = 0usize;
     for (i, c) in line.char_indices() {
-        let in_word = c.is_ascii_alphanumeric();
-        if in_word && !prev_word {
-            word = i;
-        }
-        width += if c.is_ascii() { 1 } else { 2 };
-        if width > HAND_CHARS * 2 {
-            end = if in_word && prev_word && word > 0 { word } else { i };
+        if w > HAND_CHARS * 2 {
             break;
         }
-        prev_word = in_word;
+        if matches!(c, '，' | '；' | '：' | ',' | ';' | '。') && w >= 16 {
+            best = Some(i);
+        }
+        w += if c.is_ascii() { 1 } else { 2 };
     }
-    line[..end].trim_end().to_string()
+    best.map(|i| line[..i].trim().to_string()).filter(|l| !l.is_empty())
+}
+
+/// What the seat marked to look up, or `None` = there is nothing to look up. A marker that holds only the
+/// example of the instructions (or next to nothing) asks what the author asked when the speech says the
+/// seat will look something up; a seat that did not say so did not mean it, and the marker is dropped (it
+/// would start a paid web search).
+fn real_question(q: &str, scene: &Scene, speech: &str) -> Option<String> {
+    let said = q.chars().filter(|c| c.is_alphanumeric()).count();
+    let echo = ["完整的問題", "你要查的問題", "要查的事", "要查的問題"].iter().any(|p| q.contains(p)) && said < 14;
+    if said >= 6 && !echo {
+        return Some(q.to_string());
+    }
+    if !speech.contains("查一下") && !speech.contains("要查") && !speech.contains("查查") {
+        return None;
+    }
+    match author_latest(&scene.recent) {
+        Some(u) => Some(u.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()),
+        None => Some(q.to_string()),
+    }
 }
 
 /// One line of an answer without a list marker and without quotes or brackets around all of it.
@@ -280,11 +348,18 @@ struct Filter {
     /// The last character shown was `.`: it ends a sentence only if what follows is a space.
     dot_pending: bool,
     stopped: bool,
+    /// The most sentences it lets through.
+    cap: usize,
 }
 
 impl Filter {
+    #[cfg(test)]
     fn new() -> Filter {
-        Filter { out: String::new(), fed: false, last: None, ws: String::new(), ws_break: false, line_start: true, head: Vec::new(), ended: 0, closers_ok: false, dot_pending: false, stopped: false }
+        Filter::capped(lc_core::SENTENCES_MAX)
+    }
+
+    fn capped(cap: usize) -> Filter {
+        Filter { cap, out: String::new(), fed: false, last: None, ws: String::new(), ws_break: false, line_start: true, head: Vec::new(), ended: 0, closers_ok: false, dot_pending: false, stopped: false }
     }
 
     /// The next piece from the model; what may go to the page now (maybe nothing).
@@ -385,12 +460,12 @@ impl Filter {
             self.dot_pending = false;
             if !sep.is_empty() {
                 self.ended += 1;
-                if self.ended >= SENTENCES_MAX {
+                if self.ended >= self.cap {
                     self.stopped = true;
                     return;
                 }
             }
-        } else if self.ended >= SENTENCES_MAX && !(sep.is_empty() && self.closers_ok && is_closer(c)) {
+        } else if self.ended >= self.cap && !(sep.is_empty() && self.closers_ok && is_closer(c)) {
             self.stopped = true;
             return;
         }
@@ -411,22 +486,27 @@ impl Filter {
     }
 }
 
+/// The replay tool (`scripts/e2e/replay`): an ignored test that runs this seat on the real local model.
+#[cfg(test)]
+#[path = "../../../../scripts/e2e/replay/replay.rs"]
+mod replay;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lc_core::prompt::{Scene, render_said, scene_text, scene_tokens, system};
+    use lc_core::prompt::{Scene, render_seen, scene_text, scene_tokens, system};
     use lc_core::text::estimate_tokens;
-    use lc_core::{Brief, MinuteItem, Minutes, PaperDoc, PaperSection, SCENE_TOKENS, SEAT_ROOM, Utterance, View, sample};
+    use lc_core::{Brief, MinuteItem, Minutes, PaperDoc, PaperSection, SCENE_TOKENS, SEAT_ROOM, SENTENCES_MAX, Utterance, View, sample};
     use lore_llm::{Capabilities, LlmError, LlmProvider, LlmRequest, LlmResponse, StreamEvent};
 
     const LINE: &str = "樹冠密度比樹種重要";
     /// The asks as a seat gets them: the language of the answer is their last line (the sample's
     /// author speaks Chinese, and so does a meeting where nobody spoke yet).
-    fn hand_ask() -> String {
-        format!("{}{}", lc_core::prompt::hand_ask(), lc_core::prompt::tongue_line(&[]))
+    fn hand_ask(s: &Situation) -> String {
+        lc_core::prompt::hand_ask_for(&s.meeting, &s.seat, &s.scene.recent)
     }
-    fn speak_ask(line: Option<&str>) -> String {
-        format!("{}{}", lc_core::prompt::speak_ask(line), lc_core::prompt::tongue_line(&[]))
+    fn speak_ask(s: &Situation, line: Option<&str>) -> String {
+        lc_core::prompt::speech_ask(&s.meeting, &s.seat, &s.scene.recent, line)
     }
 
     const OVERALL_NOTES: &str = "全篇的資料：窄街的樹蔭降溫最明顯。";
@@ -463,6 +543,13 @@ mod tests {
         let m = sample::meeting();
         let seat = m.seat("expert-1").unwrap().clone();
         Situation { meeting: m, scene, seat, line: line.map(str::to_string) }
+    }
+
+    /// A seat that was asked a plain question and nothing else was said: what a hand line is checked against
+    /// is only that question (the sample's generated sentences share most of their words with any line).
+    fn quiet() -> Situation {
+        let scene = Scene { recent: vec![Utterance { seq: 1, ..Utterance::new(lc_core::AUTHOR, lc_core::UtteranceKind::Say, "請說說看。") }], ..Scene::default() };
+        situation_of(scene, None)
     }
 
     /// The situation of one expert in the sample meeting after twelve utterances.
@@ -517,11 +604,26 @@ mod tests {
     }
 
     /// A speech through a model that streams `pieces`: what the page was given piece by piece, and what came back.
+    /// The author asked for detail: a speech may be as long as it ever gets (ten sentences).
+    fn detailed() -> Situation {
+        asked("請詳細說一下。")
+    }
+
+    /// A seat that was asked `question` and nothing else was said.
+    fn asked(question: &str) -> Situation {
+        let scene = Scene { recent: vec![Utterance { seq: 1, ..Utterance::new(lc_core::AUTHOR, lc_core::UtteranceKind::Say, question) }], ..Scene::default() };
+        situation_of(scene, None)
+    }
+
     async fn say(provider: Pieces) -> (Vec<String>, Result<String>) {
+        say_in(provider, &detailed()).await
+    }
+
+    async fn say_in(provider: Pieces, s: &Situation) -> (Vec<String>, Result<String>) {
         let models = Arc::new(Models::with_providers(vec![(task::SPEAK, Arc::new(provider) as Arc<dyn LlmProvider>)]));
         let speaker = ModelSpeaker::new(models);
         let given = Mutex::new(Vec::new());
-        let r = speaker.speak(&situation(None), &|p| given.lock().unwrap().push(p.to_string())).await;
+        let r = speaker.speak(s, &|p| given.lock().unwrap().push(p.to_string())).await;
         let given = given.into_inner().unwrap();
         (given, r)
     }
@@ -534,7 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pass_is_none_and_a_line_is_one_short_line() {
-        let s = situation(None);
+        let s = quiet();
         let cases: [(&str, Option<&str>); 24] = [
             ("略過", None),
             ("略过", None),
@@ -568,33 +670,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_long_line_is_cut_to_thirty_characters() {
-        let s = situation(None);
+    async fn a_long_line_is_cut_at_a_clause_within_thirty_characters_or_the_seat_passes() {
+        let s = quiet();
         let long = "樹冠密度比樹種重要，而且窄街比寬街更明顯，這一點論文裡還沒有寫清楚。";
         assert!(long.chars().count() > 30);
         let at = |answer: &str| {
             let speaker = ModelSpeaker::new(models_with(&[answer], &[]));
             let s = s.clone();
-            async move { speaker.hand(&s).await.unwrap().unwrap() }
+            async move { speaker.hand(&s).await.unwrap() }
         };
-        let cut30 = at(long).await;
-        assert_eq!(cut30.chars().count(), 30);
-        assert!(long.starts_with(&cut30));
-        // the paper's English terms: half a character each, and never cut inside a word
-        let mixed = at("這一段的 sky view factor 和 height-to-width ratio 定義要先講，再談 transpiration 的影響才合理").await;
-        assert_eq!(mixed, "這一段的 sky view factor 和 height-to-width ratio 定義要先講");
-        assert_eq!(at("The canopy cover explains more of the cooling than the species of the tree does.").await, "The canopy cover explains more of the cooling than the");
-        let quoted = at(&format!("「{long}」")).await;
-        assert_eq!(quoted, cut30, "quotes come off before the cut");
-        // exactly 30 stays whole, 31 loses one; a Latin letter is half a character, and one word
-        // longer than the line is the only thing cut inside a word
-        let thirty: String = long.chars().take(30).collect();
-        assert_eq!(at(&thirty).await, thirty);
-        assert_eq!(at(&format!("{thirty}字")).await, thirty);
-        assert_eq!(at(&"a".repeat(60)).await, "a".repeat(60));
-        assert_eq!(at(&"a".repeat(70)).await, "a".repeat(60));
+        // cut where a clause ends, never in the middle of one: a line cut mid-sentence says something else
+        let cut = at(long).await.unwrap();
+        assert_eq!(cut, "樹冠密度比樹種重要，而且窄街比寬街更明顯");
+        assert!(cut.chars().count() <= 30 && long.starts_with(&cut));
+        assert_eq!(at(&format!("「{long}」")).await.unwrap(), cut, "quotes come off before the cut");
+        // the paper's English terms: half a character each
+        assert_eq!(at("這一段的 sky view factor 和 height-to-width ratio 定義要先講，再談 transpiration 的影響才合理").await.unwrap(), "這一段的 sky view factor 和 height-to-width ratio 定義要先講");
+        // too long and no clause mark to cut at: the seat passes (it says nothing it did not mean)
+        assert_eq!(at("The canopy cover explains more of the cooling than the species of the tree does.").await, None);
+        assert_eq!(at(&"樹冠比樹種重要".repeat(6)).await, None);
+        assert_eq!(at(&"a".repeat(70)).await, None);
+        // up to thirty stays whole: a Latin letter is half a character
+        let thirty: String = "樹冠密度比樹種重要而且窄街比寬街更明顯這一點論文裡還沒有寫清楚".chars().take(30).collect();
+        assert_eq!(at(&thirty).await.unwrap(), thirty);
+        assert_eq!(at(&"a".repeat(60)).await.unwrap(), "a".repeat(60));
         let mixed = "canopy 樹冠 density 密度 matters more than species";
-        assert_eq!(at(mixed).await, mixed);
+        assert_eq!(at(mixed).await.unwrap(), mixed);
+        // a line that ends on a comma loses it
+        assert_eq!(at("樹冠密度比樹種重要，").await.unwrap(), "樹冠密度比樹種重要");
     }
 
     #[tokio::test]
@@ -664,14 +767,14 @@ mod tests {
         let method = &paper.section("method.tex").unwrap().paragraphs;
         let others: Vec<&String> = paper.sections.iter().filter(|x| x.file != "method.tex" && x.file != "intro.tex").flat_map(|x| &x.paragraphs).collect();
         assert!(others.len() >= 12);
-        for ((_, system_text, user), ask) in sent.iter().zip([hand_ask(), speak_ask(Some(LINE))]) {
+        for ((_, system_text, user), ask) in sent.iter().zip([hand_ask(&s), speak_ask(&s, Some(LINE))]) {
             assert_eq!(system_text, &system(&s.seat, &s.meeting));
             // what it was given: its 文案 for the whole paper and for this section, the three blocks in
             // view (the current one marked), a line of the scribe's minutes and the latest words
             assert!(user.contains(OVERALL_NOTES) && user.contains(METHOD_NOTES), "{user}");
             assert!(method[1..=3].iter().all(|b| user.contains(b.as_str())) && user.contains("（第 3 段・當前段落）"), "{user}");
             assert!(user.contains("書記記下：樹冠密度比樹種重要。"));
-            assert!(user.contains(&log.last().unwrap().text) && user.contains(&render_said(log.last().unwrap(), &m)));
+            assert!(user.contains(&render_seen(log.last().unwrap(), &m)), "the latest words");
             // what it was not: blocks out of view (in this section and in the others), the 文案 of another
             // section, what the minutes already cover word for word, the seat's buffer
             assert!([0, 4, 5].iter().all(|&i| !user.contains(method[i].as_str())), "a block out of view");
@@ -739,7 +842,12 @@ mod tests {
         }
         let sent = requests(&models);
         assert_eq!(sent.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>(), [task::HAND, task::SPEAK, task::HAND, task::SPEAK, task::HAND, task::SPEAK]);
-        for (turn, ask) in [(0, hand_ask()), (1, speak_ask(Some(LINE)))] {
+        let scenes = [&first, &second, &third];
+        for turn in [0, 1] {
+            let ask_of = |i: usize| {
+                let s = situation_of(scenes[i].clone(), Some(LINE));
+                if turn == 0 { hand_ask(&s) } else { speak_ask(&s, Some(LINE)) }
+            };
             let (a, b, c) = (&sent[turn], &sent[turn + 2], &sent[turn + 4]);
             assert_eq!((&a.1, &c.1), (&b.1, &b.1), "what a seat is told once does not move");
             // everything before the record is the same, and it is a real part of the request
@@ -747,10 +855,10 @@ mod tests {
             assert!(fixed.contains(OVERALL_NOTES) && fixed.contains(METHOD_NOTES) && fixed.contains("〔畫面上") && fixed.chars().count() > 100);
             assert!(b.2.starts_with(fixed) && c.2.starts_with(fixed));
             // the record grows at its end: the second request begins with all the first one read
-            let read = a.2.strip_suffix(&ask).expect("a request ends with its ask");
-            assert!(b.2.starts_with(read) && b.2.len() > a.2.len() && b.2.ends_with(&ask));
+            let read = a.2.strip_suffix(&ask_of(0)).expect("a request ends with its ask");
+            assert!(b.2.starts_with(read) && b.2.len() > a.2.len() && b.2.ends_with(&ask_of(1)));
             // a record tidied by the scribe is different from the minutes on, nothing before them is
-            assert!(c.2.contains("書記整理：前八則") && !c.2.contains("書記記下：") && c.2.ends_with(&ask));
+            assert!(c.2.contains("書記整理：前八則") && !c.2.contains("書記記下：") && c.2.ends_with(&ask_of(2)));
         }
     }
 
@@ -758,7 +866,7 @@ mod tests {
     async fn hand_and_speech_differ_only_in_their_last_lines() {
         let models = models_with(&[LINE], &["第一句。第二句。第三句。"]);
         let speaker = ModelSpeaker::new(models.clone());
-        let s = situation(Some(LINE));
+        let s = Situation { line: Some(LINE.into()), ..quiet() };
         assert_eq!(speaker.hand(&s).await.unwrap().as_deref(), Some(LINE));
         speaker.speak(&s, &|_| {}).await.unwrap();
         let sent = models.sent();
@@ -766,13 +874,67 @@ mod tests {
         assert_eq!((sent[0].0.as_str(), sent[1].0.as_str()), (task::HAND, task::SPEAK));
         assert_eq!(hand.system, speak.system);
         assert_eq!((hand.temperature, hand.schema.is_none(), speak.schema.is_none()), (speak.temperature, true, true));
-        let (a, b) = (hand.user.strip_suffix(&hand_ask()).unwrap(), speak.user.strip_suffix(&speak_ask(Some(LINE))).unwrap());
+        let (a, b) = (hand.user.strip_suffix(&hand_ask(&s)).unwrap(), speak.user.strip_suffix(&speak_ask(&s, Some(LINE))).unwrap());
         assert_eq!(a, b, "the scene is the same, only the ask differs");
         assert_eq!(a, scene_text(&s.scene, &s.meeting), "and what is read is the scene");
-        assert!(hand_ask().lines().count() <= 3 && speak_ask(Some(LINE)).lines().count() <= 4 && speak_ask(Some(LINE)).contains(LINE));
+        assert!(hand_ask(&s).lines().count() <= 6 && speak_ask(&s, Some(LINE)).lines().count() <= 10 && speak_ask(&s, Some(LINE)).contains(LINE));
         // a speech without a line asks without it
-        speaker.speak(&situation(None), &|_| {}).await.unwrap();
-        assert!(models.sent()[2].1.user.ends_with(&speak_ask(None)));
+        speaker.speak(&quiet(), &|_| {}).await.unwrap();
+        assert!(models.sent()[2].1.user.ends_with(&speak_ask(&quiet(), None)));
+    }
+
+    #[tokio::test]
+    async fn a_seat_with_nothing_to_add_does_not_raise_its_hand() {
+        // 計畫 raised its hand with 「沒問題，請繼續討論。」 and the same line again and again in a real meeting
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap().clone();
+        let us = |seq: u64, who: &str, text: &str| Utterance { seq, ..Utterance::new(who, lc_core::UtteranceKind::Say, text) };
+        let before = "冬天逆光讓樹冠分割破碎，誤差會帶進覆蓋率與健康判讀，所以第三節要先定義失敗。後面還有很多話。";
+        let minutes = vec![MinuteItem { at: String::new(), text: "想法：評估要把分割和健康判讀分開看。".into(), refs: vec![1] }];
+        let scene = Scene { recent: vec![us(1, lc_core::AUTHOR, "那第二年呢？"), us(2, "expert-2", before)], minutes, ..Scene::default() };
+        let s = situation_of(scene, None);
+        let hand = |answer: &'static str| {
+            let speaker = ModelSpeaker::new(models_with(&[answer], &[]));
+            let s = s.clone();
+            async move { speaker.hand(&s).await.unwrap() }
+        };
+        // filler, a restatement of the question, what a seat just said, what the record says, and a pass: no hand
+        for answer in ["沒問題，請繼續討論。", "我沒有要補充的。", "請繼續。", "好", "那第二年呢？", "第二年呢", "冬天逆光讓樹冠分割破碎，誤差會帶進覆蓋率", "評估要把分割和健康判讀分開看", "略過"] {
+            assert_eq!(hand(answer).await, None, "{answer}");
+        }
+        // a line too long to be cut at a clause is not cut in the middle of one: no hand
+        assert_eq!(hand("第二年要先量化冬天落葉與逆光之下分割誤差有多大再看有沒有帶進健康判讀").await, None);
+        // one specific claim that differs from all of that raises it
+        assert_eq!(hand("第二年先估多季節影像的標記成本").await.as_deref(), Some("第二年先估多季節影像的標記成本"));
+        // the request says so too: what was said is not to be written again, the author's sentence last
+        let models = models_with(&["略過"], &[]);
+        ModelSpeaker::new(models.clone()).hand(&s).await.unwrap();
+        let sent = models.sent();
+        let ask = &sent[0].1.user;
+        assert!(ask.contains("只寫「略過」") && ask.contains("這些不要再寫") && ask.contains(&format!("{}剛說過「冬天逆光讓樹冠分割破碎", m.name_of("expert-2"))), "{ask}");
+        assert!(ask.trim_end().ends_with("〔作者的這句話〕「那第二年呢？」") && sent[0].1.system.contains(&seat.role.name), "{ask}");
+    }
+
+    /// A small model copies the example of the instructions (「完整的問題」 came back in a real meeting, and
+    /// the conductor would have looked that up): a marker with nothing real in it asks what the author asked.
+    #[tokio::test]
+    async fn a_lookup_marker_that_only_copies_the_example_asks_what_the_author_asked() {
+        let s = asked("這類計畫的研究方法一節，頁數上限是幾頁？");
+        let said = |text: &'static str| {
+            let speaker = ModelSpeaker::new(models_with(&[], &[text]));
+            let s = s.clone();
+            async move { speaker.speak(&s, &|_| {}).await.unwrap() }
+        };
+        for copied in ["〔要查：要查的問題〕", "〔要查：你要查的問題〕", "〔要查：完整的問題〕", "〔要查：頁數〕"] {
+            let out = said(Box::leak(format!("這個我要查一下。\n{copied}").into_boxed_str())).await;
+            assert_eq!(out, "這個我要查一下。\n〔要查：這類計畫的研究方法一節，頁數上限是幾頁？〕", "{copied}");
+        }
+        // the seat that copied the example without saying it would look something up did not mean it: no lookup
+        // (each one starts a paid web search)
+        assert_eq!(said("頁數上限要看申請須知。\n〔要查：要查的問題〕").await, "頁數上限要看申請須知。");
+        // a real question stays as the seat wrote it
+        let out = said("這個我要查一下。\n〔要查：國科會專題研究計畫的研究方法一節有沒有頁數限制〕").await;
+        assert_eq!(out, "這個我要查一下。\n〔要查：國科會專題研究計畫的研究方法一節有沒有頁數限制〕");
     }
 
     // ── step 3: a seat with nothing in view ────────────
@@ -791,11 +953,11 @@ mod tests {
         assert_eq!(speaker.speak(&s, &|_| {}).await.unwrap(), "第一句。第二句。第三句。");
         let sent = requests(&models);
         assert_eq!(sent.len(), 2);
-        let words: String = log.iter().map(|u| render_said(u, &m)).collect();
-        for ((_, system_text, user), ask) in sent.iter().zip([hand_ask(), speak_ask(Some(LINE))]) {
+        let words: String = log.iter().map(|u| render_seen(u, &m)).collect();
+        for ((_, system_text, user), ask) in sent.iter().zip([hand_ask(&s), speak_ask(&s, Some(LINE))]) {
             assert_eq!(system_text, &system(&s.seat, &m));
             assert_eq!(user, &format!("{words}{ask}"), "the latest words, then the ask");
-            assert!(["你的資料", "〔畫面上", "〔會議記錄"].iter().all(|k| !user.contains(k)));
+            assert!(["〔參考資料", "〔畫面上", "〔會議記錄"].iter().all(|k| !user.contains(k)));
         }
 
         // not even a word said: the request is the system text and the ask
@@ -805,7 +967,7 @@ mod tests {
         assert_eq!(speaker.hand(&s).await.unwrap().as_deref(), Some(LINE));
         assert_eq!(speaker.speak(&s, &|_| {}).await.unwrap(), "第一句。第二句。第三句。");
         let sent = requests(&models);
-        assert_eq!((sent[0].2.as_str(), sent[1].2.as_str()), (hand_ask().as_str(), speak_ask(Some(LINE)).as_str()));
+        assert_eq!((sent[0].2.as_str(), sent[1].2.as_str()), (hand_ask(&s).as_str(), speak_ask(&s, Some(LINE)).as_str()));
         assert!(sent.iter().all(|(_, system_text, _)| system_text == &system(&s.seat, &m)));
     }
 
@@ -836,13 +998,15 @@ mod tests {
         for (task_name, system_text, user) in &sent {
             // the 議題 in full and the files, in the instructions; the 文案 in the scene
             assert!(system_text.contains(&format!("議題：{}", m.purpose)) && system_text.contains("作者給的內容（10 份"), "{task_name}: {system_text}");
-            assert!(user.contains("〔你的資料・全部內容〕\n十份內容各講什麼。") && user.contains("〔你的資料・議題〕\n議題要先看量法。") && user.contains("【作者】先從量法談起。"), "{task_name}: {user}");
+            assert!(user.contains("〔參考資料，不要照念・全部內容〕\n十份內容各講什麼。") && user.contains("〔參考資料，不要照念・議題〕\n議題要先看量法。") && user.contains("【作者】先從量法談起。"), "{task_name}: {user}");
             for words in ["論文", "全篇", "這一節", "畫面", "當前段落"] {
                 assert!(!system_text.contains(words) && !user.contains(words), "{task_name} says {words}");
             }
         }
         // the language line at the end of an ask keeps the files' terms, not a paper's
-        assert!(sent[1].2.ends_with("資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n") && sent[2].2.ends_with("資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n"));
+        // (the ask ends with the author's sentence as the task; the language line comes right before it)
+        let tongue = "資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n";
+        assert!(sent[1].2.contains(tongue) && sent[2].2.contains(tongue) && sent[1].2.trim_end().lines().last().unwrap().starts_with("〔作者的這句話〕「先從量法談起。」"));
     }
 
     // ── the speech ─────────────────────────────
@@ -869,6 +1033,23 @@ mod tests {
 
     fn sentences_of(text: &str) -> usize {
         lc_core::text::sentences(text).len()
+    }
+
+    #[tokio::test]
+    async fn a_speech_is_as_long_as_the_author_asked_for_and_stops_there() {
+        let long = sample::text("a-long-speech", 14);
+        // the usual: six sentences; asked to be brief: three; asked for detail: ten
+        for (question, want) in [("那第二年呢？", 6), ("太長了，重點？", 3), ("請詳細說一下。", SENTENCES_MAX)] {
+            for n in [1, 7, 1_000] {
+                let (given, r) = say_in(Pieces::of(cut(&long, n)), &asked(question)).await;
+                let whole = r.unwrap();
+                assert_eq!(whole, lc_core::text::sentences(&long)[..want].concat(), "{question} in pieces of {n}");
+                assert_eq!(given.concat(), whole);
+            }
+        }
+        // a seat that has not been asked anything is a usual one
+        let (_, r) = say_in(Pieces::of(cut(&long, 5)), &situation_of(Scene::default(), None)).await;
+        assert_eq!(sentences_of(&r.unwrap()), 6);
     }
 
     #[tokio::test]

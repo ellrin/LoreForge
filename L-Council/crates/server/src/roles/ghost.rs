@@ -115,14 +115,15 @@ fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
     }
     s.push_str(&format!(
         "\n你會讀到：整篇論文（要寫資料的那一節有標出來）、這位專家手上的全部材料與它們的來源、會議的全部記錄、這位專家現在的資料、作者現在看的地方、這一次的問答、已經問過搜尋人員的問題；有圖時，圖會依序附在這份文字之前。\n\
-         這位專家的本機小模型讀不到你讀的這些。它只讀你寫的資料、畫面上的段落與會議記錄，並立刻回答。所以你寫的資料就是它發言的根據，要寫到它能直接用。\n\
-         請為標出來的那一節寫新版的資料（brief）：\n\
-         1. 這一節從這個領域的觀點看什麼重要，最重要的是作者現在看的那幾段。\n\
-         2. 材料裡支持或反對它的事實、數字與結論，每一項寫出材料標的來源（作者、年份）。材料與論文裡沒有的，一個字都不要加。\n\
-         3. 這一節裡有附上圖片的每一張圖：圖上畫的是什麼（座標軸、趨勢、離群的點），讓專家不看圖也能談它。\n\
-         4. 這次會議對這一節已經談定的事（看記錄），不要再重複。\n\
-         5. 用短句，讓小模型直接拿來用。不要標題，不要超過幾項的條列。\n\
-         資料最多約 {BRIEF_TOKENS} 字。\n\
+         這位專家的本機小模型讀不到你讀的這些。它只讀你寫的資料、畫面上的段落與會議記錄，並立刻回答作者剛問的那一句。你寫的是筆記，不是講稿：它翻筆記找答案，所以每一條要能單獨拿來用，不要寫成一段可以照念的發言。\n\
+         請為標出來的那一節寫新版的筆記（brief），依這個順序寫（太長的話後面會被剪掉）：\n\
+         1. 作者問過、還沒有人答的問題（看記錄）放最前面：每個一條「若被問到：問題 → 材料怎麼說（來源）」；材料沒有答案就寫「若被問到：問題 → 資料裡沒有」，並放進 queries。\n\
+         2. 這一節從這個領域的觀點看什麼重要，最重要的是作者現在看的那幾段：每條開頭標「判斷：」，和材料的事實分開寫。\n\
+         3. 材料裡和這一節有關的事實與數字：一行一個，用短句。不編號，不寫小節標題，不寫「先講…」「發言時…」這類教專家怎麼說話的話。每一條的開頭寫來源，格式「（作者年份，或檔名）」。材料與論文裡沒有的，一個字都不要加；不要自己編小節編號、章節名稱、條數、文獻，材料或論文本身有編號才可以寫。\n\
+         4. 這一節裡有附上圖片的每一張圖：圖上畫的是什麼（座標軸、趨勢、離群的點），讓專家不看圖也能談它。\n\
+         5. 這次會議對這一節已經談定的事（看記錄）合起來一行帶過，不要展開。\n\
+         6. 最後，材料裡出現的專門詞，一行一個：「詞：日常的話怎麼說」。\n\
+         筆記最多約 {BRIEF_TOKENS} 字，超過的部分會被剪掉；每一條寫短，不重複。\n\
          overall：用同樣的寫法寫整篇論文的資料，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。\n\
          queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
          brief 與 overall 用繁體中文寫，論文是別的語言也一樣；論文與材料裡的術語、專有名詞、符號照原文寫（論文寫英文就留英文），不要翻譯，專家才能對上畫面上的段落。queries 用查得到資料的語言寫。\n\
@@ -147,15 +148,15 @@ fn brief_system_talk(seat: &Seat) -> String {
         "這場會議沒有要編輯的文件：作者定了一個議題，也可能給了幾份檔案；大家討論議題，書記把結論記下來。\n\
          \n\
          你會讀到：議題、作者給的檔案（列出檔名；每一份的全文筆記在材料裡）、這位專家手上的全部材料與它們的來源、會議的全部記錄、這位專家現在的資料、這一次的問答、已經問過搜尋人員的問題。\n\
-         這位專家的本機小模型讀不到你讀的這些。它只讀你寫的資料與會議記錄，並立刻回答。所以你寫的資料就是它發言的根據，要寫到它能直接用。\n\
-         請為議題寫新版的資料（brief），讓這位專家能從自己的領域談這個議題：\n\
-         1. 這個議題從這個領域的觀點看什麼重要。\n\
-         2. 材料裡和議題有關的事實、數字與做法，每一項寫出來自哪一份檔案或哪個來源（檔名、作者、年份）。材料裡沒有的，一個字都不要加。\n\
-         3. 檔案之間說法或做法不一樣的地方：寫出是哪幾份，各怎麼說。\n\
-         4. 還沒有答案的是什麼，材料裡也沒有講到的是什麼。\n\
-         5. 這次會議已經談定的事（看記錄），不要再重複。\n\
-         6. 用短句，讓小模型直接拿來用。不要標題，不要超過幾項的條列。\n\
-         資料最多約 {BRIEF_TOKENS} 字。\n\
+         這位專家的本機小模型讀不到你讀的這些。它只讀你寫的資料與會議記錄，並立刻回答作者剛問的那一句。你寫的是筆記，不是講稿：它翻筆記找答案，所以每一條要能單獨拿來用，不要寫成一段可以照念的發言。\n\
+         請為議題寫新版的筆記（brief），讓這位專家能從自己的領域談這個議題，依這個順序寫（太長的話後面會被剪掉）：\n\
+         1. 作者問過、還沒有人答的問題（看記錄）放最前面：每個一條「若被問到：問題 → 材料怎麼說（來源）」；材料沒有答案就寫「若被問到：問題 → 資料裡沒有」，並放進 queries。\n\
+         2. 這個議題從這個領域的觀點看什麼重要：每條開頭標「判斷：」，和材料的事實分開寫。\n\
+         3. 材料裡和議題有關的事實、數字與做法：一行一個，用短句。不編號，不寫小節標題，不寫「先講…」「發言時…」這類教專家怎麼說話的話。每一條的開頭寫來源，格式「（檔名，或作者年份）」。材料裡沒有的，一個字都不要加；不要自己編小節編號、章節名稱、條數、文獻，材料本身有編號才可以寫。\n\
+         4. 檔案之間說法或做法不一樣的地方：一條寫出是哪幾份，各怎麼說。\n\
+         5. 這次會議已經談定的事（看記錄）合起來一行帶過，不要展開。\n\
+         6. 最後，材料裡出現的專門詞，一行一個：「詞：日常的話怎麼說」。\n\
+         筆記最多約 {BRIEF_TOKENS} 字，超過的部分會被剪掉；每一條寫短，不重複。\n\
          overall：作者給的每一份檔案寫一兩行，說它是什麼、裡面有什麼，讓專家知道桌上有哪些東西，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。作者沒有給檔案時，填 null。\n\
          queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
          brief 與 overall 用繁體中文寫，檔案是別的語言也一樣；檔案與材料裡的術語、專有名詞、符號照原文寫（檔案寫英文就留英文），不要翻譯。queries 用查得到資料的語言寫。\n\
@@ -727,7 +728,35 @@ mod tests {
             let ask = sent_once(&models);
             // the fingerprint also covers the sample text (`lc_core::sample`) and `prompt::render_said`: when it
             // fails, check which of the three changed before retaking the numbers from this request
-            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (2337, 7977035205830201111, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
+            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (3121, 14868061781324241722, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
+        }
+
+        /// What the 背後靈 is asked to write is notes, not a speech: a local model that is handed a ready speech
+        /// recites it in every round (measured in a real meeting), and a numbered outline of the 背後靈's own
+        /// ("the method has 7 sections") came back as the seat's "第 3 節" in the author's ears. So: one fact a
+        /// line, each with its source, the 背後靈's own opinion marked apart, the questions the record shows are
+        /// open as "若被問到" pairs, and no numbering of its own; both kinds of meeting.
+        #[tokio::test]
+        async fn the_brief_is_asked_as_notes_with_sources_not_as_a_speech() {
+            let (ghost_a, models_a) = ghost(&answer("好。", None, &[]));
+            ghost_a.brief(brief_in()).await;
+            let (ghost_b, models_b) = ghost(&answer("好。", None, &[]));
+            ghost_b.brief(talk_in()).await;
+            for (kind, ask) in [("paper", sent_once(&models_a)), ("talk", sent_once(&models_b))] {
+                let sys = &ask.system;
+                for want in ["是筆記，不是講稿", "一行一個，用短句", "每一條的開頭寫來源", "判斷：", "若被問到：問題 → 材料怎麼說（來源）", "資料裡沒有", "專門詞", "合起來一行帶過", "超過的部分會被剪掉", "放最前面", "不要自己編小節編號、章節名稱、條數、文獻"] {
+                    assert!(sys.contains(want), "{kind}: {want}\n{sys}");
+                }
+                // the old asks that made a ready speech
+                for gone in ["所以你寫的資料就是它發言的根據", "要寫到它能直接用", "不要超過幾項的條列"] {
+                    assert!(!sys.contains(gone), "{kind}: {gone}");
+                }
+                // the contract and the size are what they were
+                for want in ["\"brief\": 字串", "\"overall\": 字串或 null", "\"queries\": [字串]"] {
+                    assert!(sys.contains(want), "{kind}: {want}");
+                }
+                assert!(sys.contains(&format!("約 {BRIEF_TOKENS} 字")) && sys.contains(&format!("約 {OVERALL_TOKENS} 字")), "{kind}");
+            }
         }
 
         /// The request of a seat in a meeting without a document: the sample 議題 as the one section of

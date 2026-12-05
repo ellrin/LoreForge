@@ -132,6 +132,17 @@ pub struct Models {
     /// The author's choice in the shared profile (`chinese = "taiwan"`): every answer is
     /// rewritten in Traditional characters and Taiwan's words. Scripted models always are.
     taiwan: bool,
+    /// `LORECOUNCIL_TRACE=<dir>` (or [`Models::traced`]): every call is written there, one JSON file
+    /// each ([`write_trace`]). Off by default.
+    trace: Option<std::path::PathBuf>,
+}
+
+/// Which engine answered, as far as it is known (for the trace).
+#[derive(Debug, Clone, Default)]
+struct Used {
+    model: String,
+    local: Option<bool>,
+    effort: Option<String>,
 }
 
 /// The tasks of this app and lore-cards' card task (the search person drafts cards with it) over
@@ -235,6 +246,37 @@ async fn call_on(p: &dyn LlmProvider, req: &LlmRequest, call: &Call<'_>, began: 
     }
 }
 
+static TRACE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One call as the trace file holds it: `{task, engine, model, effort, system, user, answer, error,
+/// seconds}`. `answer` is what the caller got (after the conversion to Taiwan's words), text or JSON.
+/// A trace that cannot be written is dropped without a word: it never changes a call.
+fn write_trace(dir: &Path, task: &str, ask: &Ask, used: &Used, done: &std::result::Result<Out, String>, seconds: f64) {
+    let engine = match used.local {
+        Some(true) => "local",
+        Some(false) => "cloud",
+        None => "unknown",
+    };
+    let (answer, error) = match done {
+        Ok(Out::Text(t)) => (Value::String(t.clone()), Value::Null),
+        Ok(Out::Json(v)) => (v.clone(), Value::Null),
+        Ok(Out::Web(v, sources)) => (serde_json::json!({"answer": v, "sources": sources.iter().map(|s| serde_json::json!({"url": s.url, "title": s.title})).collect::<Vec<_>>()}), Value::Null),
+        Err(e) => (Value::Null, Value::String(e.clone())),
+    };
+    let doc = serde_json::json!({
+        "task": task, "engine": engine, "model": used.model, "effort": used.effort,
+        "system": ask.system, "user": ask.user, "schema": ask.schema, "temperature": ask.temperature,
+        "pictures": ask.pictures.len(), "answer": answer, "error": error, "seconds": (seconds * 100.0).round() / 100.0,
+    });
+    let n = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let _ = std::fs::create_dir_all(dir);
+    let name = format!("{at}-{n:04}-{}.json", task.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "_"));
+    if let Ok(text) = serde_json::to_string_pretty(&doc) {
+        let _ = std::fs::write(dir.join(name), text);
+    }
+}
+
 impl Models {
     /// Task table = lore-llm's bundled tasks + `tasks.toml` + `private/LoreCouncil/tasks.toml`.
     pub fn new(home: Option<lore_home::Home>, data: &Path) -> Models {
@@ -256,7 +298,15 @@ impl Models {
             catalog,
             home,
         };
-        Models { tasks, backend: Backend::Real(Box::new(real)), sent: Mutex::new(Vec::new()), taiwan }
+        let trace = std::env::var_os("LORECOUNCIL_TRACE").map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty());
+        Models { tasks, backend: Backend::Real(Box::new(real)), sent: Mutex::new(Vec::new()), taiwan, trace }
+    }
+
+    /// Every call from now on is written into `dir` ([`Models::run`]); what `LORECOUNCIL_TRACE`
+    /// does for the real models.
+    pub fn traced(mut self, dir: impl Into<std::path::PathBuf>) -> Models {
+        self.trace = Some(dir.into());
+        self
     }
 
     /// One [`lore_llm::MockProvider`] per task id with its queued replies (the last repeats
@@ -277,7 +327,7 @@ impl Models {
     /// search, a provider that fails or waits).
     pub fn with_providers(providers: Vec<(&str, Arc<dyn LlmProvider>)>) -> Models {
         let map = providers.into_iter().map(|(t, p)| (t.to_string(), p)).collect();
-        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map), sent: Mutex::new(Vec::new()), taiwan: true }
+        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map), sent: Mutex::new(Vec::new()), taiwan: true, trace: None }
     }
 
     /// With a scripted backend: every request sent so far, `(task, ask)`, in order.
@@ -296,11 +346,22 @@ impl Models {
     /// It is his own habit, so it is on where his shared profile says so, with his own words
     /// (`private/shared/zhtw-words.txt`); the conversion runs on this machine.
     async fn run(&self, task_id: &str, ask: &Ask, call: Call<'_>) -> std::result::Result<Out, String> {
+        let began = std::time::Instant::now();
+        let used = Mutex::new(Used::default());
+        let done = self.run_converted(task_id, ask, call, &used).await;
+        if let Some(dir) = &self.trace {
+            let used = used.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            write_trace(dir, task_id, ask, &used, &done, began.elapsed().as_secs_f64());
+        }
+        done
+    }
+
+    async fn run_converted(&self, task_id: &str, ask: &Ask, call: Call<'_>, used: &Mutex<Used>) -> std::result::Result<Out, String> {
         if !self.taiwan {
-            return self.run_raw(task_id, ask, call).await;
+            return self.run_raw(task_id, ask, call, used).await;
         }
         let Call::Stream(on) = call else {
-            return self.run_raw(task_id, ask, call).await.map(taiwan_out);
+            return self.run_raw(task_id, ask, call, used).await.map(taiwan_out);
         };
         let clauses = Mutex::new(lore_llm::zhtw::Clauses::default());
         let relay = |piece: &str| {
@@ -309,7 +370,7 @@ impl Models {
                 on(&out);
             }
         };
-        let done = self.run_raw(task_id, ask, Call::Stream(&relay)).await;
+        let done = self.run_raw(task_id, ask, Call::Stream(&relay), used).await;
         // what was held back is said too, also when the call broke off midway
         let (rest, all) = clauses.lock().unwrap_or_else(|e| e.into_inner()).finish();
         if !rest.is_empty() {
@@ -318,19 +379,21 @@ impl Models {
         done.map(|out| if all.trim().is_empty() { taiwan_out(out) } else { Out::Text(all.trim().to_string()) })
     }
 
-    async fn run_raw(&self, task_id: &str, ask: &Ask, call: Call<'_>) -> std::result::Result<Out, String> {
+    async fn run_raw(&self, task_id: &str, ask: &Ask, call: Call<'_>, used: &Mutex<Used>) -> std::result::Result<Out, String> {
         let req = ask.request();
         let began = AtomicBool::new(false);
         match &self.backend {
             Backend::Scripted(map) => {
                 self.sent.lock().unwrap_or_else(|e| e.into_inner()).push((task_id.to_string(), ask.clone()));
                 let p = map.get(task_id).ok_or_else(|| format!("沒有可用的模型（{task_id}）"))?;
+                *used.lock().unwrap_or_else(|e| e.into_inner()) = Used { model: p.id(), local: None, effort: ask.cloud.as_ref().map(|c| c.effort.clone()) };
                 call_on(&**p, &req, &call, &began).await.map_err(|e| e.to_string())
             }
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
                 let opts = ask.route();
                 let route = router.provider_for_with(task_id, &opts).await.map_err(|e| e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string())?;
+                *used.lock().unwrap_or_else(|e| e.into_inner()) = Used { model: route.provider.id(), local: Some(!route.model.needs_network()), effort: ask.cloud.as_ref().map(|c| c.effort.clone()).or_else(|| route.effort.clone()) };
                 let failed = match call_on(&*route.provider, &route.apply(req.clone()), &call, &began).await {
                     Ok(out) => return Ok(out),
                     Err(e) => e,
@@ -348,6 +411,7 @@ impl Models {
                 if second.provider.id() == route.provider.id() {
                     return Err(failed.to_string());
                 }
+                *used.lock().unwrap_or_else(|e| e.into_inner()) = Used { model: second.provider.id(), local: Some(!second.model.needs_network()), effort: ask.cloud.as_ref().map(|c| c.effort.clone()).or_else(|| second.effort.clone()) };
                 call_on(&*second.provider, &second.apply(req), &call, &began).await.map_err(|e| format!("{failed}；改用 {} 也失敗：{e}", second.provider.id()))
             }
         }
@@ -555,6 +619,33 @@ mod tests {
         let sent = m.sent();
         assert_eq!(sent.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), [task::SPEAK, task::GHOST, task::HAND]);
         assert_eq!(sent[0].1.user, "請發言");
+    }
+
+    #[tokio::test]
+    async fn a_trace_is_written_only_when_asked_for() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("trace");
+        let script: &[(&str, &[&str])] = &[(task::SPEAK, &["这个数据不够。"][..]), (task::GHOST, &[r#"{"brief":"信息"}"#][..])];
+        // nothing asked for: nothing written, not even the folder
+        let quiet = Models::scripted(script);
+        quiet.text(task::SPEAK, &Ask::new("s", "u")).await.unwrap();
+        assert!(!dir.exists());
+        // asked for: one file per call, text and JSON, the failure too; the answer is the converted one
+        let m = Models::scripted(script).traced(&dir);
+        m.text(task::SPEAK, &Ask::new("系統", "使用者")).await.unwrap();
+        m.json(task::GHOST, &Ask::new("s", "u").json(json!({"type": "object"})).cloud(&lc_core::Cloud { model: "opus".into(), effort: "medium".into() })).await.unwrap();
+        assert!(m.text(task::HAND, &Ask::new("s", "u")).await.is_err());
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        assert_eq!(files.len(), 3, "{files:?}");
+        let read = |i: usize| -> Value { serde_json::from_str(&std::fs::read_to_string(&files[i]).unwrap()).unwrap() };
+        let first = read(0);
+        assert_eq!((first["task"].as_str(), first["system"].as_str(), first["user"].as_str(), first["answer"].as_str()), (Some("lc-speak"), Some("系統"), Some("使用者"), Some("這個資料不夠。")));
+        assert!(first["seconds"].is_number() && first["model"].as_str().is_some_and(|m| m.contains("lc-speak")) && first["error"].is_null());
+        let second = read(1);
+        assert_eq!((second["task"].as_str(), second["effort"].as_str(), second["answer"]["brief"].as_str()), (Some("lc-ghost"), Some("medium"), Some("資訊")));
+        let failed = read(2);
+        assert!(failed["answer"].is_null() && failed["error"].as_str().is_some_and(|e| e.contains("lc-hand")));
     }
 
     #[test]

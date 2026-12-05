@@ -59,6 +59,9 @@ pub struct Arrived {
 const ARRIVED_TOKENS: usize = 500;
 const ARRIVED_PAGES: usize = 5;
 
+/// The heading of the seat's 文案 in its scene: background to check against, not a text to say.
+pub const REFERENCE: &str = "參考資料，不要照念";
+
 /// What did not go into a scene as it was; each is one line for the meeting's warnings.
 pub type Notes = Vec<String>;
 
@@ -163,6 +166,44 @@ pub fn render_said(u: &Utterance, meeting: &Meeting) -> String {
     }
 }
 
+/// How much of a seat's earlier speech its scene keeps: the first sentences, at most this many
+/// characters. A small model goes on in the manner of what it just read, so a speech of three
+/// hundred characters right before the ask is recited again; its gist says what was said, which is
+/// all that is needed not to say it twice. The author's words and the cloud's reading
+/// ([`render_said`]) stay whole.
+const GIST_CHARS: usize = 90;
+
+/// The first sentences of `text`, at most [`GIST_CHARS`] characters, cut at a sentence end.
+pub fn gist(text: &str) -> String {
+    let text = text.trim();
+    let mut out = String::new();
+    for s in crate::text::sentences(text) {
+        if !out.is_empty() && out.chars().count() + s.chars().count() > GIST_CHARS {
+            break;
+        }
+        out.push_str(s.trim());
+        if out.chars().count() >= GIST_CHARS / 2 {
+            break;
+        }
+    }
+    if out.chars().count() > GIST_CHARS {
+        out = out.chars().take(GIST_CHARS).collect();
+        out.push('…');
+    } else if out.chars().count() < text.chars().count() {
+        out.push_str("（後略）");
+    }
+    out
+}
+
+/// One utterance as the scene shows it: a seat's speech as its gist, everything else as [`render_said`].
+pub fn render_seen(u: &Utterance, meeting: &Meeting) -> String {
+    if u.kind == UtteranceKind::Say && u.seat != crate::AUTHOR {
+        let who = meeting.name_of(&u.seat);
+        return format!("【{who}】{}\n\n", gist(&u.text));
+    }
+    render_said(u, meeting)
+}
+
 /// The scene as text, slowest-changing first: the seat's 文案 (whole paper, then this section),
 /// what is in view, the tidied record, the latest words.
 pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
@@ -170,10 +211,10 @@ pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
     // a meeting without a document: the whole is what the author added, the part in view is the 議題
     let talk = !meeting.has_document();
     if let Some(b) = scene.overall.as_ref().filter(|b| !b.text.trim().is_empty()) {
-        s.push_str(&format!("〔你的資料・{}〕\n{}\n\n", if talk { "全部內容" } else { "全篇" }, b.text.trim()));
+        s.push_str(&format!("〔{REFERENCE}・{}〕\n{}\n\n", if talk { "全部內容" } else { "全篇" }, b.text.trim()));
     }
     if let Some(b) = scene.brief.as_ref().filter(|b| !b.text.trim().is_empty()) {
-        s.push_str(&format!("〔你的資料・{}〕\n{}\n\n", scene.section, b.text.trim()));
+        s.push_str(&format!("〔{REFERENCE}・{}〕\n{}\n\n", scene.section, b.text.trim()));
     }
     if talk {
         // the 議題 is short and already in the instructions: it is not repeated as paragraphs on a screen
@@ -193,7 +234,7 @@ pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
         s.push('\n');
     }
     for u in &scene.recent {
-        s.push_str(&render_said(u, meeting));
+        s.push_str(&render_seen(u, meeting));
     }
     // last: it changes at every report, so nothing before it is read again
     for a in &scene.arrived {
@@ -284,7 +325,7 @@ fn contents_line(meeting: &Meeting) -> String {
     if meeting.contents.len() > SHOWN {
         names.push(format!("另外 {} 份", meeting.contents.len() - SHOWN));
     }
-    format!("作者給的內容（{} 份，重點在你的資料裡）：{}\n", meeting.contents.len(), names.join("；"))
+    format!("作者給的內容（{} 份，重點在參考資料裡）：{}\n", meeting.contents.len(), names.join("；"))
 }
 
 /// What a seat is told once, the same for the whole meeting.
@@ -330,24 +371,196 @@ pub fn system(seat: &Seat, meeting: &Meeting) -> String {
     s
 }
 
-/// The last lines of a request for one line (舉手).
+/// The last lines of a request for one line (舉手), when the author has said nothing yet.
 pub fn hand_ask() -> String {
     "〔現在〕如果你有要講的重點，只寫一行（三十個字以內）；沒有就只寫「略過」。\n".to_string()
 }
 
-/// The last lines of a request for a speech; `line` = the line the seat raised its hand with.
+/// What the author said last (words to the room or to a seat), the one thing a seat answers.
+pub fn author_latest(recent: &[Utterance]) -> Option<&Utterance> {
+    recent.iter().rev().find(|u| u.seat == crate::AUTHOR && matches!(u.kind, UtteranceKind::Say | UtteranceKind::Ask) && !u.text.trim().is_empty())
+}
+
+/// A sentence of at most this many characters can be a request about the length of the answer.
+const SHORT_SENTENCE: usize = 20;
+
+/// How long the answer is: what the author asked for, else the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Length {
+    /// 「太長了」「重點」: one or two sentences.
+    Brief,
+    /// Two to five sentences.
+    Normal,
+    /// 「詳細一點」: as long as a speech may be.
+    Detail,
+}
+
+impl Length {
+    /// The most sentences a speech of this length lets through (the ask says fewer: a model that
+    /// is told five sometimes writes six).
+    pub fn cap(self) -> usize {
+        match self {
+            Length::Brief => 3,
+            Length::Normal => 6,
+            Length::Detail => crate::SENTENCES_MAX,
+        }
+    }
+    /// Only a short sentence asks for a length: 「審查會看的重點我都丟進來了」 in a long question is not
+    /// 「重點？」, and 「細節」 is one of the review items.
+    pub fn of(question: &str) -> Length {
+        let has = |ws: &[&str]| ws.iter().any(|w| question.contains(w));
+        if question.chars().count() > SHORT_SENTENCE {
+            return Length::Normal;
+        }
+        if has(&["太長", "重點", "簡短", "短一點", "簡單說", "一句話", "長話短說", "精簡"]) {
+            Length::Brief
+        } else if has(&["詳細", "細節", "展開", "多講", "多說", "完整說", "具體怎麼", "一步一步"]) {
+            Length::Detail
+        } else {
+            Length::Normal
+        }
+    }
+}
+
+/// What kind of sentence the author said, as far as it changes how a seat answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// 「不是這個意思，我是問…」
+    Correction,
+    /// 「X 是什麼」
+    Define,
+    /// 「為什麼」「根據是什麼」
+    Why,
+    Plain,
+}
+
+impl Kind {
+    pub fn of(question: &str) -> Kind {
+        let q = question.trim();
+        let has = |ws: &[&str]| ws.iter().any(|w| q.contains(w));
+        if ["不是這個", "不是這樣", "不是這意思", "我不是問", "我是問", "不對", "你誤會"].iter().any(|w| q.starts_with(w)) || has(&["不是這個意思", "我是問", "我不是問"]) {
+            Kind::Correction
+        } else if has(&["什麼是", "什麼意思", "是啥", "指什麼", "指的是什麼"]) || (has(&["是什麼"]) && q.chars().count() <= 24 && !has(&["為什麼", "根據是什麼", "依據是什麼", "問題", "覺得", "最"])) {
+            Kind::Define
+        } else if has(&["為什麼", "為何", "根據", "依據", "憑什麼", "怎麼知道", "哪裡看", "出處", "來源"]) {
+            Kind::Why
+        } else {
+            Kind::Plain
+        }
+    }
+}
+
+/// The first clause of a speech, to say what was just said in few words.
+fn first_clause(text: &str) -> String {
+    let t = text.trim();
+    let end = t.char_indices().find(|(i, c)| matches!(c, '。' | '！' | '？' | '\n' | '；') || (*i > 0 && *c == '，' && t[..*i].chars().count() >= 12)).map_or(t.len(), |(i, _)| i);
+    let c: String = t[..end].chars().take(30).collect();
+    c.trim().to_string()
+}
+
+/// What this seat and the other seats said last, each in a clause: 「你說過：…；影像說過：…」.
+fn said_before(meeting: &Meeting, seat: &str, recent: &[Utterance]) -> Option<String> {
+    let last = |mine: bool| recent.iter().rev().find(|u| u.kind == UtteranceKind::Say && u.seat != crate::AUTHOR && (u.seat == seat) == mine && !u.text.trim().is_empty());
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(u) = last(true) {
+        parts.push(format!("你剛說過「{}」", first_clause(&u.text)));
+    }
+    if let Some(u) = last(false) {
+        parts.push(format!("{}剛說過「{}」", meeting.name_of(&u.seat), first_clause(&u.text)));
+    }
+    if parts.is_empty() { None } else { Some(parts.join("，")) }
+}
+
+/// A seat's speech in answer to what the author said last: the lines that tell it how, then the
+/// author's own sentence as the last thing it reads — the task. `line` = the line it raised its
+/// hand with. Without an author sentence in `recent` (or when it reports a lookup) the older ask
+/// ([`speak_ask`]) is used.
+pub fn speech_ask(meeting: &Meeting, seat: &Seat, recent: &[Utterance], line: Option<&str>) -> String {
+    let line = line.map(str::trim).filter(|l| !l.is_empty());
+    let Some(q) = author_latest(recent).map(|u| u.text.trim()).filter(|_| !line.is_some_and(is_report)) else {
+        return format!("{}{}", speak_ask(line), tongue_line_of(meeting, recent));
+    };
+    let mut s = String::from("〔現在〕輪到你發言。\n");
+    s.push_str(match Kind::of(q) {
+        Kind::Correction => "作者在更正你：不要道歉，不要解釋剛才，直接回答他這次真正問的事。\n",
+        Kind::Define => "第一句用日常的話說這個詞是什麼意思，再用一句說它在這件事裡有什麼用。\n",
+        Kind::Why => "第一句說結論，再說根據：資料裡哪一份、哪一個數字或哪一段話；資料裡沒有，就說資料裡沒有。\n",
+        Kind::Plain => "第一句就把答案說出來；再用一句說根據是資料裡哪一份、哪一點。\n",
+    });
+    s.push_str(match Length::of(q) {
+        Length::Brief => "只用一到兩句話。不要條列。\n",
+        Length::Normal => "共兩到五句話。不要條列，不要標題。\n",
+        Length::Detail => "作者要細節：可以多講幾句，最多十句。不要條列，不要標題。\n",
+    });
+    s.push_str("只用參考資料裡有的；資料裡沒有的節號、數字、文獻不要用。\n");
+    if let Some(l) = line {
+        s.push_str(&format!("你剛才舉手想補充：{l}（回答完以後和答案有關，才補這一點）\n"));
+    }
+    if let Some(said) = said_before(meeting, &seat.id, recent) {
+        s.push_str(&format!("{said}：不要再說一次；補一個新的點、或不同意，或只說「我沒有要補充的」。\n"));
+    }
+    s.push_str(LOOKUP_ASK);
+    let tongue = tongue_line_of(meeting, recent);
+    if self::tongue(recent) == Tongue::Chinese {
+        s.push_str(tongue);
+    }
+    s.push_str(&format!("〔你要回答的就是作者的這句話〕「{q}」\n"));
+    if self::tongue(recent) == Tongue::AsAuthor {
+        s.push_str(tongue);
+    }
+    s
+}
+
+/// A seat's request for a speech: the scene, then [`speech_ask`].
+pub fn speech_context(seat: &Seat, meeting: &Meeting, scene: &Scene, line: Option<&str>) -> Context {
+    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: speech_ask(meeting, seat, &scene.recent, line) }
+}
+
+/// The request for one line (舉手): the author's sentence last, and what was just said so that it
+/// is not said again.
+pub fn hand_ask_for(meeting: &Meeting, seat: &Seat, recent: &[Utterance]) -> String {
+    let Some(q) = author_latest(recent).map(|u| u.text.trim()) else {
+        return format!("{}{}", hand_ask(), tongue_line_of(meeting, recent));
+    };
+    let asks = q.ends_with('？') || q.ends_with('?');
+    let mut s = String::from(if asks {
+        "〔現在〕作者在問你們問題。你能回答，就只寫一行（三十個字以內）：你的答案的要點，直接寫內容。真的答不出來，只寫「略過」。\n"
+    } else {
+        "〔現在〕作者剛說的話，你的資料裡有答案或可以補充嗎？有，只寫一行（三十個字以內）：你的答案或補充的一個具體主張，直接寫內容。沒有，只寫「略過」。\n"
+    });
+    if let Some(said) = said_before(meeting, &seat.id, recent) {
+        s.push_str(&format!("{said}：這些不要再寫。\n"));
+    }
+    let tongue = tongue_line_of(meeting, recent);
+    if self::tongue(recent) == Tongue::Chinese {
+        s.push_str(tongue);
+    }
+    s.push_str(&format!("〔作者的這句話〕「{q}」\n"));
+    if self::tongue(recent) == Tongue::AsAuthor {
+        s.push_str(tongue);
+    }
+    s
+}
+
+/// A seat's request for one line: the scene, then [`hand_ask_for`].
+pub fn hand_context(seat: &Seat, meeting: &Meeting, scene: &Scene) -> Context {
+    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: hand_ask_for(meeting, seat, &scene.recent) }
+}
+
+/// The last lines of a request for a speech without the author's sentence (nobody spoke yet) and
+/// for a report of a lookup; `line` = the line the seat raised its hand with.
 pub fn speak_ask(line: Option<&str>) -> String {
     match line.map(str::trim).filter(|l| !l.is_empty()) {
         // a seat that raised its hand to report what it looked up reports it, from 〔剛查到的〕
         Some(l) if is_report(l) => format!("〔現在〕輪到你發言。你剛才舉手說：{l}\n用〔剛查到的〕的內容回報，先講結論，3 到 6 句，不要條列，不要再說要查。\n"),
-        Some(l) => format!("〔現在〕輪到你發言。你剛才舉手說：{l}\n用 3 到 10 句講完，不要條列。\n{LOOKUP_ASK}"),
-        None => format!("〔現在〕輪到你發言。用 3 到 10 句講完，不要條列。\n{LOOKUP_ASK}"),
+        Some(l) => format!("〔現在〕輪到你發言。你剛才舉手說：{l}\n用 3 到 5 句講完，不要條列。\n{LOOKUP_ASK}"),
+        None => format!("〔現在〕輪到你發言。用 3 到 5 句講完，不要條列。\n{LOOKUP_ASK}"),
     }
 }
 
-/// What a seat is told about looking something up: two lines, at the end of a speech's ask. The
-/// marker line is taken out of the speech by [`LookupGuard`] and never shown or read aloud.
-pub const LOOKUP_ASK: &str = "資料裡沒有答案、要上網才查得到時：先說一句「這個我要查一下。」，最後另起一行寫〔要查：完整的問題〕（這一行不會被念出來）；資料裡有答案就不要寫這一行。\n";
+/// What a seat is told about looking something up: at the end of a speech's ask. The marker line
+/// is taken out of the speech by [`LookupGuard`] and never shown or read aloud.
+pub const LOOKUP_ASK: &str = "只有資料裡完全沒有答案、要上網才查得到時：先說「這個我要查一下。」，再另起一行寫〔要查：要查的問題〕（這一行不會被念出來）。\n";
 
 /// A hand line that reports a lookup (the seat raised it itself when the answer came, or at the
 /// deadline).
@@ -530,7 +743,7 @@ mod tests {
         let (scene, notes) = Scene::of(Some(&doc), Some(&view), &briefs, &Minutes::default(), &[said(crate::AUTHOR, UtteranceKind::Say, "先從量法談起")]);
         assert!(notes.is_empty(), "{notes:?}");
         let text = scene_text(&scene, &m);
-        assert!(text.starts_with("〔你的資料・全部內容〕\n十份內容各講什麼。\n\n〔你的資料・議題〕\n議題的重點。\n\n"), "{text}");
+        assert!(text.starts_with("〔參考資料，不要照念・全部內容〕\n十份內容各講什麼。\n\n〔參考資料，不要照念・議題〕\n議題的重點。\n\n"), "{text}");
         assert!(!text.contains("畫面上") && !text.contains("當前段落") && text.ends_with("【作者】先從量法談起\n\n"), "{text}");
         let c = scene_context(&seat, &m, &scene, hand_ask());
         assert!(c.ask.ends_with("資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n"), "{}", c.ask);
@@ -599,7 +812,7 @@ mod tests {
         assert!(notes.is_empty(), "{notes:?}");
         let text = scene_text(&scene, &m);
         // its own notes for this part, not another part's; the three blocks in view, the current one marked
-        assert!(text.contains("〔你的資料・全篇〕\n全篇的重點") && text.contains("〔你的資料・方法〕\n方法這一節") && !text.contains("前言的資料"));
+        assert!(text.contains("〔參考資料，不要照念・全篇〕\n全篇的重點") && text.contains("〔參考資料，不要照念・方法〕\n方法這一節") && !text.contains("前言的資料"));
         assert!(text.contains("〔畫面上：方法 第 3–5 段〕") && text.contains("（第 4 段・當前段落）方法的第 4 段") && text.contains("（第 3 段）") && !text.contains("方法的第 6 段"));
         // the record: the scribe's line, then only what the scribe has not read yet
         assert!(text.contains("〔會議記錄・書記整理〕\n- 樹冠密度比樹種重要。"));
@@ -686,6 +899,106 @@ mod tests {
         assert!(c.stream.contains("【作者】") && c.stream.contains("〔作者看到：緒論 第 1–4 段〕"));
     }
 
+    // ── answering the author's last sentence ──
+
+    fn author(seq: u64, text: &str) -> Utterance {
+        Utterance { seq, ..said(crate::AUTHOR, UtteranceKind::Say, text) }
+    }
+
+    fn seat_said(seq: u64, seat: &str, text: &str) -> Utterance {
+        Utterance { seq, ..said(seat, UtteranceKind::Say, text) }
+    }
+
+    #[test]
+    fn the_ask_ends_with_the_authors_latest_sentence_as_the_task() {
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        let log = vec![
+            author(1, "樹冠要怎麼量？"),
+            seat_said(2, "expert-1", "用空拍影像量。"),
+            author(3, "那第二年呢？"),
+            seat_said(4, "expert-2", "第二年補冬季。"),
+        ];
+        for line in [None, Some("樹冠密度比樹種重要")] {
+            let ask = speech_ask(&m, seat, &log, line);
+            // the task is the author's LATEST sentence (not the first, not a seat's), and it is the last line
+            assert_eq!(ask.trim_end().lines().last().unwrap(), "〔你要回答的就是作者的這句話〕「那第二年呢？」", "{ask}");
+            assert!(!ask.contains("樹冠要怎麼量"), "{ask}");
+            // before it: the language line (the request still ends with what the author said)
+            assert!(ask.contains(tongue_line_of(&m, &log)) && ask.starts_with("〔現在〕輪到你發言。\n"), "{ask}");
+            // the seat's own hand line is background to the answer, never the task
+            assert_eq!(line.is_some_and(|l| ask.contains(&format!("你剛才舉手想補充：{l}"))), line.is_some());
+        }
+        // the hand's ask ends with it too
+        let hand = hand_ask_for(&m, seat, &log);
+        assert_eq!(hand.trim_end().lines().last().unwrap(), "〔作者的這句話〕「那第二年呢？」", "{hand}");
+        // what the author asked decides how it is answered: a correction, a brief answer, a definition, a reason
+        let ask = |q: &str| speech_ask(&m, seat, &[author(1, q)], None);
+        assert!(ask("不是這個意思，我是問第一年要不要先只做分割。").contains("作者在更正你：不要道歉"));
+        assert!(ask("太長了，重點？").contains("只用一到兩句話"));
+        assert!(ask("你剛剛說的空間交叉驗證是什麼？").contains("用日常的話說這個詞是什麼意思"));
+        assert!(ask("為什麼？根據是什麼？").contains("再說根據：資料裡哪一份"));
+        assert!(ask("這一節最大的問題會是什麼？").contains("第一句就把答案說出來"), "an open question is not a definition");
+        assert!(ask("詳細說一下怎麼量").contains("最多十句") && ask("那第二年呢？").contains("共兩到五句話"));
+        // the cap of a speech follows: a brief one three, the usual six, a detailed one ten
+        assert_eq!([Length::of("重點？").cap(), Length::of("那第二年呢？").cap(), Length::of("細節呢？").cap()], [3, 6, crate::SENTENCES_MAX]);
+        // a long sentence that merely has 重點 or 細節 in it (the opening question of a real meeting) asks for no length
+        let opening = "我要把一個影像處理的案子寫成國科會的研究計畫，今天只想弄研究方法那一節。專案筆記跟審查會看的重點我都丟進來了，你們先看一下，覺得這一節最大的問題會是什麼？";
+        assert_eq!([Length::of(opening), Length::of("審查七項裡的細節與比較基準，我們這一節要怎麼分配篇幅，你覺得呢？")], [Length::Normal, Length::Normal]);
+        assert!(speech_ask(&m, seat, &[author(1, opening)], None).contains("共兩到五句話"));
+        // without a sentence of the author's (nobody spoke yet), or when it reports a lookup: as before
+        assert_eq!(speech_ask(&m, seat, &[], None), format!("{}{}", speak_ask(None), tongue_line_of(&m, &[])));
+        let report = speech_ask(&m, seat, &[author(1, "樹冠要怎麼量？")], Some("查到了：用植被指數"));
+        assert!(report.contains("用〔剛查到的〕的內容回報") && !report.contains("〔你要回答的"), "{report}");
+        // an author who writes in another language is answered in it: that line is the last one then
+        let en = speech_ask(&m, seat, &[author(1, "What is the biggest problem of this section?")], None);
+        assert!(en.trim_end().lines().last().unwrap().starts_with("作者剛才不是用中文說的"), "{en}");
+        assert!(en.contains("〔你要回答的就是作者的這句話〕「What is the biggest problem of this section?」"), "{en}");
+        // a question to the room is answered if it can be: the hand is asked for the answer, a statement for an addition
+        let asks = hand_ask_for(&m, seat, &[author(1, "那第二年呢？")]);
+        let says = hand_ask_for(&m, seat, &[author(1, "我想把評估分開看。")]);
+        assert!(asks.contains("作者在問你們問題") && !says.contains("作者在問你們問題") && says.contains("可以補充嗎"), "{asks}{says}");
+        // a long sentence is quoted whole: it is the task
+        let long = "我要把一個影像處理的案子寫成研究計畫，今天只想弄研究方法那一節，你們覺得這一節最大的問題會是什麼？".repeat(2);
+        assert!(speech_ask(&m, seat, &[author(1, &long)], None).contains(&format!("「{long}」")));
+    }
+
+    #[test]
+    fn a_seat_is_told_what_was_already_said_so_it_does_not_repeat() {
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        let other = m.seat("expert-2").unwrap();
+        let mine = "冬天逆光讓樹冠分割破碎，誤差會帶進覆蓋率與健康判讀，所以要先定義失敗。後面還有很多話。";
+        let theirs = "小節要對應研究目標，每節回答四件事，不要把技術流程列成清單。";
+        let log = vec![author(1, "最大的問題是什麼？"), seat_said(2, "expert-1", mine), seat_said(3, "expert-2", theirs), author(4, "那第二年呢？")];
+        let ask = speech_ask(&m, seat, &log, None);
+        // each seat's last speech in one clause, this seat as 「你」, and what to do instead of saying it again
+        assert!(ask.contains("你剛說過「冬天逆光讓樹冠分割破碎，誤差會帶進覆蓋率與健康判讀」"), "{ask}");
+        assert!(ask.contains(&format!("{}剛說過「小節要對應研究目標，每節回答四件事」", other.role.name)), "{ask}");
+        assert!(ask.contains("不要再說一次；補一個新的點、或不同意，或只說「我沒有要補充的」"), "{ask}");
+        // seen from the other seat the same two speeches swap places
+        let ask2 = speech_ask(&m, other, &log, None);
+        assert!(ask2.contains("你剛說過「小節要對應研究目標") && ask2.contains(&format!("{}剛說過「冬天逆光讓樹冠分割破碎", seat.role.name)), "{ask2}");
+        // the hand is told the same
+        assert!(hand_ask_for(&m, seat, &log).contains("你剛說過「冬天逆光讓樹冠分割破碎") && hand_ask_for(&m, seat, &log).contains("這些不要再寫"));
+        // nobody spoke yet: nothing to say about it
+        assert!(!speech_ask(&m, seat, &[author(1, "最大的問題是什麼？")], None).contains("剛說過"));
+        // and the scene shows an earlier speech as its gist, never whole: a small model goes on in the manner
+        // of what it read last, so a long speech right before the ask is recited again
+        let long = "樹冠分割在冬天逆光時不穩。".repeat(30);
+        let scene = Scene { recent: vec![author(1, "問題？"), seat_said(2, "expert-1", &long)], ..Scene::default() };
+        let text = scene_text(&scene, &m);
+        assert!(text.contains("【問題？") || text.contains("【作者】問題？"));
+        assert!(text.contains(&format!("【{}】樹冠分割在冬天逆光時不穩。", seat.role.name)) && text.contains("（後略）") && text.chars().count() < 200, "{text}");
+        // the author's words stay whole, and a short speech stays as it is
+        let q = "我要把一個影像處理的案子寫成研究計畫，".repeat(20);
+        let scene = Scene { recent: vec![author(1, &q), seat_said(2, "expert-2", "好。")], ..Scene::default() };
+        let text = scene_text(&scene, &m);
+        assert!(text.contains(&q) && text.contains("】好。\n\n") && !text.contains("後略"));
+        // the cloud reads the whole speech (render_said is what the 背後靈 reads)
+        assert!(render_said(&seat_said(2, "expert-1", &long), &m).contains(&long));
+    }
+
     // ── looking something up ──
 
     /// The guard over a speech given in pieces of `n` characters.
@@ -751,9 +1064,12 @@ mod tests {
 
     #[test]
     fn a_seat_is_told_how_to_look_something_up_at_the_end_of_its_ask() {
-        for ask in [speak_ask(None), speak_ask(Some("樹冠密度比樹種重要"))] {
-            assert!(ask.ends_with(LOOKUP_ASK) && ask.contains("〔要查：") && ask.contains("這個我要查一下。") && ask.lines().count() <= 4, "{ask}");
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        for ask in [speak_ask(None), speak_ask(Some("樹冠密度比樹種重要")), speech_ask(&m, seat, &[author(1, "樹冠要怎麼量？")], None), speech_ask(&m, seat, &[author(1, "樹冠要怎麼量？")], Some("樹冠密度比樹種重要"))] {
+            assert!(ask.contains(LOOKUP_ASK) && ask.contains("〔要查：") && ask.contains("這個我要查一下。") && ask.lines().count() <= 10, "{ask}");
         }
+        assert!(speak_ask(None).ends_with(LOOKUP_ASK) && speak_ask(Some("樹冠密度比樹種重要")).ends_with(LOOKUP_ASK));
         // a seat that reports what it looked up is not told to look things up again
         let report = speak_ask(Some("查到了：空拍影像用植被指數分出樹冠"));
         assert!(!report.contains("〔要查：") && report.contains("〔剛查到的〕") && report.lines().count() <= 4, "{report}");
