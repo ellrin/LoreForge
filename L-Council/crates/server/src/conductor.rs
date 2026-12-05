@@ -220,6 +220,8 @@ struct Meet {
     ahead: Mutex<HashMap<SeatId, AbortHandle>>,
     /// One reading of the scribe at a time (and its tidying).
     scribe: tokio::sync::Mutex<()>,
+    /// One round of the search person for the seats' requests at a time ([`Inner::answer`]).
+    answering: tokio::sync::Mutex<()>,
     /// One 同意／不要／退回 at a time: each is judged on what the one before it left.
     deciding: tokio::sync::Mutex<()>,
     /// One rewrite is made at a time: the second finds the first waiting for the author.
@@ -447,6 +449,7 @@ impl Inner {
             talking: Arc::new(AtomicUsize::new(0)),
             ahead: Mutex::new(HashMap::new()),
             scribe: tokio::sync::Mutex::new(()),
+            answering: tokio::sync::Mutex::new(()),
             deciding: tokio::sync::Mutex::new(()),
             proposing: tokio::sync::Mutex::new(()),
             warnings: Mutex::new(Vec::new()),
@@ -463,8 +466,7 @@ impl Inner {
         if self.cx.store.queries(id).unwrap_or_default().iter().any(|q| q.state == QueryState::Open && q.seat != AUTHOR) {
             let (me, m) = (self.clone(), m.clone());
             self.spawn(async move {
-                let round = desk::run_queries(&me.cx, &m.id).await;
-                me.after_queries(&m, round).await;
+                me.answer(&m).await;
             });
         }
         Ok(m)
@@ -1064,8 +1066,7 @@ impl Inner {
         let (me, m) = (self.clone(), m.clone());
         self.spawn(async move {
             me.update_seat(&m, &seat).await;
-            let round = desk::run_queries(&me.cx, &m.id).await;
-            me.after_queries(&m, round).await;
+            me.answer(&m).await;
             // the 文案 changed: the seats read again, unless one of them is being asked
             for seat in m.meeting.seats.iter().filter(|s| has_ghost(s)) {
                 me.read_ahead(&m, seat);
@@ -1073,9 +1074,22 @@ impl Inner {
         });
     }
 
+    /// The search person answers what the seats' 背後靈 asked for and has not been answered yet,
+    /// whoever stored it (a speech, the stock, a rewrite, 會前閱讀): one round at a time, so a
+    /// seat with several answers is written for once. Returns the seats whose 文案 was written
+    /// again. With nothing open it costs nothing.
+    async fn answer(self: &Arc<Self>, m: &Arc<Meet>) -> Vec<Seat> {
+        let _one = m.answering.lock().await;
+        if !self.cx.store.queries(&m.id).unwrap_or_default().iter().any(|q| q.state == QueryState::Open && q.seat != AUTHOR) {
+            return Vec::new();
+        }
+        let round = desk::run_queries(&self.cx, &m.id).await;
+        self.after_queries(m, round).await
+    }
+
     /// What follows the search person's round: the seats whose material grew have their 文案
     /// written once more (no new search round: their new questions wait for the next time).
-    async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, round: Result<desk::Queried>) {
+    async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, round: Result<desk::Queried>) -> Vec<Seat> {
         match round {
             Ok(desk::Queried { grown, failed }) => {
                 let mut seats: Vec<Seat> = Vec::new();
@@ -1098,8 +1112,12 @@ impl Inner {
                         self.emit(&m.id, Event::Status { status: SeatStatus { asking: now.asking, ..before } });
                     }
                 }
+                seats
             }
-            Err(e) => m.warn(format!("查詢請求沒有處理完：{e}")),
+            Err(e) => {
+                m.warn(format!("查詢請求沒有處理完：{e}"));
+                Vec::new()
+            }
         }
     }
 
@@ -1145,7 +1163,17 @@ impl Inner {
                         me.read_ahead(&m, &seat);
                     }
                 }
+                me.answer_ahead(&m).await;
             });
+        }
+    }
+
+    /// A 文案 written ahead may come with questions for the search person: they are answered now,
+    /// while the author reads, and not only after the next speech; a seat written for again reads
+    /// again.
+    async fn answer_ahead(self: &Arc<Self>, m: &Arc<Meet>) {
+        for seat in self.answer(m).await {
+            self.read_ahead(m, &seat);
         }
     }
 
@@ -1159,6 +1187,7 @@ impl Inner {
                     m.warn(format!("{} 的背後靈沒有更新成：{e}", seat.role.name));
                 }
                 me.read_ahead(&m, &seat);
+                me.answer_ahead(&m).await;
             });
         }
     }
@@ -1265,14 +1294,21 @@ impl Inner {
         } else {
             m.gave_up(&seat.id, file, &stamp);
         }
-        let mut known: Vec<String> = queries.iter().map(|q| text::norm(&q.question)).collect();
-        for question in &out.queries {
-            let key = text::norm(question);
-            if key.is_empty() || known.contains(&key) {
-                continue;
+        {
+            // judged on the requests as they are stored now (會前閱讀 or another write may have
+            // stored the same question while the 背後靈 was writing), the failed ones included:
+            // a question the search person could not answer is not sent to the web again at
+            // every write (the warnings say which; the author can ask it himself)
+            let _held = desk::desk_lock();
+            let mut known: Vec<String> = store.queries(id)?.iter().filter(|q| q.seat == seat.id).map(|q| text::norm(&q.question).to_lowercase()).collect();
+            for question in &out.queries {
+                let key = text::norm(question).to_lowercase();
+                if key.is_empty() || known.contains(&key) {
+                    continue;
+                }
+                known.push(key);
+                store.put_query(id, &Query { id: text::new_id("q"), seat: seat.id.clone(), question: text::norm(question), state: QueryState::Open, answer: String::new(), sources: Vec::new(), at: text::now() })?;
             }
-            known.push(key);
-            store.put_query(id, &Query { id: text::new_id("q"), seat: seat.id.clone(), question: text::norm(question), state: QueryState::Open, answer: String::new(), sources: Vec::new(), at: text::now() })?;
         }
         if let Some(why) = &out.why {
             m.warn(format!("{} 的背後靈這次沒有更新：{why}", seat.role.name));
@@ -1281,7 +1317,9 @@ impl Inner {
             m.warn(format!("{}：{note}", seat.role.name));
         }
         // 「知識上次更新」 is when the seat's latest 文案 was written
+        // 「要資料」 is whether a request of the seat still waits, an older one included
         let mut status = out.status;
+        status.asking = self.default_status(id, &seat.id).asking;
         status.updated = latest_at(&store.briefs(id, &seat.id)?);
         self.emit(id, Event::Status { status });
         Ok(())
@@ -3009,6 +3047,60 @@ mod tests {
         c.say(M, "你好", None).await.unwrap();
         c.settled().await;
         assert_eq!(lock(&f.search.calls).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn questions_that_come_with_notes_written_ahead_are_answered_while_the_author_reads() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        f.ghost.ask("expert-2", "蒸散量怎麼量？");
+        let logged = f.store.log(M).unwrap().len();
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        // nobody spoke: the search person answered, the answer is in the seat's material, and
+        // its 文案 of the section in view was written once more from it
+        assert_eq!(*lock(&f.search.calls), ["蒸散量怎麼量？"]);
+        assert_eq!(f.store.queries(M).unwrap().iter().map(|q| (q.seat.as_str(), q.state)).collect::<Vec<_>>(), [("expert-2", QueryState::Done)]);
+        assert_eq!(f.store.buffer(M, "expert-2").unwrap().last().map(|p| p.source), Some(BufferSource::Search));
+        assert_eq!(brief_of(&f, "expert-2", "method.tex").map(|b| b.version), Some(2));
+        assert_eq!(brief_of(&f, "expert-1", "method.tex").map(|b| b.version), Some(1), "only the seat that asked");
+        // the seat showed as asking while it waited, and no longer does
+        let mine: Vec<bool> = statuses(&f).into_iter().filter(|s| s.seat == "expert-2").map(|s| s.asking).collect();
+        assert_eq!((mine.first(), mine.last()), (Some(&true), Some(&false)), "{mine:?}");
+        assert_eq!(f.store.log(M).unwrap().len(), logged, "and nothing was logged");
+    }
+
+    #[tokio::test]
+    async fn a_question_the_search_person_could_not_answer_is_not_looked_up_at_every_write() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        f.search.fail(true);
+        f.ghost.ask("expert-2", "蒸散量怎麼量？");
+        c.look(M, method_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.search.calls).len(), 1);
+        assert!(warnings(&c).await.iter().any(|w| w.contains("要的資料沒有查到：「蒸散量怎麼量？」")));
+        // its 背後靈 asks the same again at the next section, differently spaced and cased
+        f.ghost.ask("expert-2", " 蒸散量怎麼量？ ");
+        c.look(M, results_view()).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.search.calls).len(), 1);
+        assert_eq!(f.store.queries(M).unwrap().iter().map(|q| q.state).collect::<Vec<_>>(), [QueryState::Failed]);
+        assert_eq!(statuses(&f).into_iter().filter(|s| s.seat == "expert-2").next_back().map(|s| s.asking), Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_seat_shows_as_asking_while_an_older_request_of_it_waits() {
+        let f = Fakes::sample(10, 3_000);
+        let ghost = Arc::new(Recording::default());
+        let c = with_ghost(&f, ghost.clone());
+        let m = meet(&c);
+        let seat = m.meeting.seat("expert-2").cloned().unwrap();
+        f.store.put_query(M, &Query { id: "q1".into(), seat: "expert-2".into(), question: "蒸散量怎麼量？".into(), state: QueryState::Running, answer: String::new(), sources: vec![], at: String::new() }).unwrap();
+        // this write asks nothing new, and its 背後靈 says it is not asking
+        ghost.tell("expert-2", BriefOut { status: status("expert-2", Link::Ok, None, false), brief: Some("寫了".into()), overall: None, queries: vec![], why: None, notes: vec![] });
+        c.inner.update_seat(&m, &seat).await;
+        assert_eq!(statuses(&f).last().map(|s| (s.seat.clone(), s.asking)), Some(("expert-2".into(), true)));
     }
 
     #[tokio::test]

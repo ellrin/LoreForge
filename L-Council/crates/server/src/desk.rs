@@ -346,16 +346,26 @@ pub async fn run_queries(cx: &Ctx, meeting: &str) -> Result<Queried> {
         let answer = if m.seat(&q.seat).is_some() { find(cx, &m, &q.question, &about).await } else { Err(Error::NotFound(format!("座位 {}", q.seat))) };
         match answer {
             Ok(a) => {
-                {
+                let kept = {
                     let _held = desk_lock();
-                    cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))?;
+                    cx.store.append_part(meeting, &q.seat, part(BufferSource::Search, &search_text(&q.question, &a)))
+                };
+                match kept {
+                    Ok(_) => {
+                        if !got.contains(&q.seat) {
+                            got.push(q.seat.clone());
+                        }
+                        q.state = QueryState::Done;
+                        q.answer = a.text;
+                        q.sources = a.sources;
+                    }
+                    // an answer that could not be kept is a request that failed, not one that is
+                    // being answered for ever
+                    Err(e) => {
+                        q.state = QueryState::Failed;
+                        failed.push((q.seat.clone(), q.question.clone(), format!("答案存不進這一席的資料：{e}")));
+                    }
                 }
-                if !got.contains(&q.seat) {
-                    got.push(q.seat.clone());
-                }
-                q.state = QueryState::Done;
-                q.answer = a.text;
-                q.sources = a.sources;
             }
             Err(e) => {
                 q.state = QueryState::Failed;

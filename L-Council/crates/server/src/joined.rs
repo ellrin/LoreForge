@@ -142,13 +142,18 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     const GHOST_SEATS: [&str; 4] = ["expert-1", "expert-2", "expert-3", "user"];
 
     // 滑到哪邊討論到哪邊: the author looks at the introduction, and every seat with a 背後靈 gets
-    // its 文案 for that section and the next one before anybody speaks; nothing is logged yet
+    // its 文案 for that section and the next one before anybody speaks. What the 背後靈 asked for
+    // while writing is looked up by the search person right then, reaches each seat's material,
+    // and the 文案 of the section in view is written again from it; nothing is logged yet
     room.look(id, View { file: "intro.tex".into(), first: 0, last: 3, current: 1 }).await.expect("look");
     room.settled().await;
-    assert_eq!(ghosts(), 8, "four seats, the section in view and the next");
+    assert_eq!(ghosts(), 8 + 4, "four seats, the section in view and the next; then four after the answers came");
     for seat in GHOST_SEATS {
-        assert_eq!((notes(seat, "intro.tex"), notes(seat, "method.tex"), notes(seat, "results.tex")), (1, 1, 0), "{seat}");
+        assert_eq!((notes(seat, "intro.tex"), notes(seat, "method.tex"), notes(seat, "results.tex")), (2, 1, 0), "{seat}");
+        assert_eq!(store.buffer(id, seat).expect("buffer").iter().map(|p| p.source).collect::<Vec<_>>(), [lc_core::BufferSource::Search], "{seat}");
     }
+    let queries = store.queries(id).expect("queries");
+    assert_eq!(queries.iter().map(|q| (q.seat.as_str(), q.state, q.sources.len())).collect::<Vec<_>>(), GHOST_SEATS.map(|s| (s, QueryState::Done, 1)));
     assert!(store.log(id).expect("log").is_empty());
 
     // the author asks; where he is looking is logged once, then the first hand speaks
@@ -159,17 +164,15 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     assert_eq!(log[0].text, "緒論 第 1–4 段");
     assert_eq!(log[2].text, "這一段的推論太快。樣本只有三條街。夜間的資料也還沒有。");
 
-    // what the 背後靈 asked for is looked up by the search person, reaches each seat's material,
-    // and the 文案 of the section is written again from it; the seat that spoke got one more
-    // version, from the exchange
-    let queries = store.queries(id).expect("queries");
-    assert_eq!(queries.iter().map(|q| (q.seat.as_str(), q.state, q.sources.len())).collect::<Vec<_>>(), GHOST_SEATS.map(|s| (s, QueryState::Done, 1)));
+    // the seat that spoke got one more version, from the exchange; the question its 背後靈 asks
+    // again is the one already answered, so nothing is looked up twice
+    assert_eq!(store.queries(id).expect("queries").len(), 4);
     for seat in GHOST_SEATS {
-        assert_eq!(store.buffer(id, seat).expect("buffer").iter().map(|p| p.source).collect::<Vec<_>>(), [lc_core::BufferSource::Search], "{seat}");
+        assert_eq!(store.buffer(id, seat).expect("buffer").len(), 1, "{seat}");
         assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 3 } else { 2 }, "{seat}");
         assert_eq!(notes(seat, "method.tex"), 1, "{seat}: the next section was not talked about");
     }
-    assert_eq!(ghosts(), 8 + 1 + 4, "one after the speech, four after the answers came");
+    assert_eq!(ghosts(), 12 + 1, "one after the speech");
     let latest = store.briefs(id, "expert-1").expect("briefs").into_iter().filter(|b| b.key == "intro.tex").max_by_key(|b| b.version).expect("a 文案");
     assert_eq!(latest.upto, log[2].seq, "it read up to the speech");
 
