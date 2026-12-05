@@ -244,13 +244,14 @@ impl Ghost for QuietGhost {
         lock(&self.calls).push(input.seat.id.clone());
         let link = lock(&self.link).get(&input.seat.id).copied().unwrap_or(Link::Ok);
         if link != Link::Ok {
-            return GhostOut { status: SeatStatus { link, ..input.before }, append: vec![], queries: vec![] };
+            return GhostOut { status: SeatStatus { link, ..input.before }, append: vec![], queries: vec![], why: None };
         }
         let queries: Vec<String> = lock(&self.questions).get_mut(&input.seat.id).and_then(|q| q.pop_front()).into_iter().collect();
         GhostOut {
             status: SeatStatus { seat: input.seat.id.clone(), link, updated: Some(crate::text::now()), asking: !queries.is_empty() },
             append: vec![format!("{} 補充：這次談了 {} 則。", input.seat.role.name, input.exchange.len())],
             queries,
+            why: None,
         }
     }
     async fn fold(&self, _meeting: &Meeting, _seat: &Seat, parts: &[BufferPart]) -> Result<String> {

@@ -94,6 +94,8 @@ pub struct GhostOut {
     pub append: Vec<String>,
     /// New questions for the search person.
     pub queries: Vec<String>,
+    /// When nothing came of the update: why, for the meeting's warnings.
+    pub why: Option<String>,
 }
 
 /// A seat's 背後靈 (`lc-ghost`): no conversation is kept, every call stands alone.

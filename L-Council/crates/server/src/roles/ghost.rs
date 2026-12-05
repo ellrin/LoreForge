@@ -72,8 +72,8 @@ impl CloudGhost {
     }
 
     /// An update that adds nothing and asks nothing: the link says why.
-    fn nothing(input: &GhostIn, link: Link) -> GhostOut {
-        GhostOut { status: status(input, link, false, false), append: vec![], queries: vec![] }
+    fn nothing(input: &GhostIn, link: Link, why: String) -> GhostOut {
+        GhostOut { status: status(input, link, false, false), append: vec![], queries: vec![], why: Some(why) }
     }
 }
 
@@ -204,17 +204,17 @@ impl Ghost for CloudGhost {
         let took = began.elapsed();
         let value = match answered {
             // not finished in time: the call is dropped, what it would have said is lost
-            Err(_) => return CloudGhost::nothing(&input, Link::Slow),
-            Ok(Err(_)) => return CloudGhost::nothing(&input, Link::Off),
+            Err(_) => return CloudGhost::nothing(&input, Link::Slow, format!("等了 {} 秒沒有回答", self.give_up.as_secs())),
+            Ok(Err(e)) => return CloudGhost::nothing(&input, Link::Off, e.to_string()),
             Ok(Ok(v)) => v,
         };
         let Ok(reply) = serde_json::from_value::<Reply>(value) else {
-            return CloudGhost::nothing(&input, Link::Off);
+            return CloudGhost::nothing(&input, Link::Off, "回覆不是約定的格式".into());
         };
         let append = tidy_append(&reply.append);
         let queries = tidy_queries(&reply.queries, &input.queries);
         let link = if took > self.slow { Link::Slow } else { Link::Ok };
-        GhostOut { status: status(&input, link, !append.is_empty(), !queries.is_empty()), append, queries }
+        GhostOut { status: status(&input, link, !append.is_empty(), !queries.is_empty()), append, queries, why: None }
     }
 
     async fn fold(&self, meeting: &Meeting, seat: &Seat, parts: &[BufferPart]) -> Result<String> {

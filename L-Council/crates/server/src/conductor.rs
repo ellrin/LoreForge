@@ -770,6 +770,9 @@ impl Inner {
         if out.status.link == Link::Ok {
             m.saw(&seat.id, latest);
         }
+        if let Some(why) = &out.why {
+            m.warn(format!("{} 的背後靈這次沒有更新：{why}", seat.role.name));
+        }
         self.emit(id, Event::Status { status: out.status });
         Ok(())
     }
@@ -1016,7 +1019,7 @@ mod tests {
     impl Ghost for Recording {
         async fn update(&self, input: GhostIn) -> GhostOut {
             let next = lock(&self.out).pop_front();
-            let out = next.unwrap_or(GhostOut { status: input.before.clone(), append: vec![], queries: vec![] });
+            let out = next.unwrap_or(GhostOut { status: input.before.clone(), append: vec![], queries: vec![], why: None });
             lock(&self.inputs).push(input);
             out
         }
@@ -1445,8 +1448,9 @@ mod tests {
             status: first.clone(),
             append: vec!["第一段補充".into(), "  ".into(), "第二段補充".into()],
             queries: vec!["蒸散量怎麼算？".into(), "蒸散量怎麼算？ ".into(), "葉面積指數的範圍？".into()],
+            why: None,
         });
-        lock(&ghost.out).push_back(GhostOut { status: first.clone(), append: vec![], queries: vec!["蒸散量怎麼算？".into()] });
+        lock(&ghost.out).push_back(GhostOut { status: first.clone(), append: vec![], queries: vec!["蒸散量怎麼算？".into()], why: None });
         let before = f.store.buffer(M, "expert-2").unwrap().len();
 
         c.inner.update_seat(&m, &seat).await;
@@ -1480,13 +1484,17 @@ mod tests {
         let c = with_ghost(&f, ghost.clone());
         let m = meet(&c);
         let seat = m.meeting.seat("user").cloned().unwrap();
-        lock(&ghost.out).push_back(GhostOut { status: status("user", Link::Off, None, false), append: vec![], queries: vec![] });
+        lock(&ghost.out).push_back(GhostOut { status: status("user", Link::Off, None, false), append: vec![], queries: vec![], why: Some("回覆被截斷".into()) });
         c.inner.update_seat(&m, &seat).await;
         c.inner.update_seat(&m, &seat).await;
         let inputs = lock(&ghost.inputs);
         assert_eq!((inputs[0].exchange.len(), inputs[1].exchange.len()), (10, 10), "it still has to be told all of it");
         assert_eq!(statuses(&f)[0].link, Link::Off);
         assert_eq!(f.store.buffer(M, "user").unwrap(), sample::buffer("user", 3_000));
+        drop(inputs);
+        // why it failed is where the author can look, once
+        let w = warnings(&c).await;
+        assert_eq!(w.iter().filter(|x| x.contains("回覆被截斷")).count(), 1, "{w:?}");
     }
 
     #[tokio::test]

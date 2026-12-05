@@ -36,7 +36,8 @@ class = "tidy"
 needs = { json = true, context = 60000 }
 default = "claude:selected"
 fallback = "local:current"
-max_tokens = 3000
+# room for what one update may append (5 texts of about 1,500) and its questions
+max_tokens = 9000
 
 # The search person: a web search with the pages read, on the higher model. Claude only (the
 # local and Antigravity models cannot search); an answer from a call that did not search is refused.
