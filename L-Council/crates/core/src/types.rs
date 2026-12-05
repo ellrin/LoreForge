@@ -146,13 +146,66 @@ pub struct Seat {
     pub field: String,
 }
 
-/// What the meeting is about. v1: `app` is `pc` (a paper of L-Paper) and `doc` its name.
+/// What lies in the middle of the table. `app` = `pc`: a paper of L-Paper, `doc` its name, the
+/// document the meeting edits. `app` = [`Topic::TALK`]: no document; `doc` is the meeting's own id
+/// and what is read through [`crate::Paper`] is the 議題 itself ([`crate::table`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Topic {
     pub app: String,
     pub doc: String,
     #[serde(default)]
     pub title: String,
+}
+
+impl Topic {
+    /// `app` of a meeting without a document: the meeting itself is the topic.
+    pub const TALK: &'static str = "lc";
+    /// The one section of a meeting without a document: the 議題 as the author wrote it. Also the
+    /// key of the seats' 文案 for it.
+    pub const TALK_FILE: &'static str = "topic";
+    /// A meeting without a document; `id` = the meeting's id, `purpose` = the 議題 (its first
+    /// line, cut to 40 characters, is the title).
+    pub fn talk(id: &str, purpose: &str) -> Topic {
+        let first = purpose.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let mut title: String = first.chars().take(40).collect();
+        if first.chars().count() > 40 {
+            title.push('…');
+        }
+        Topic { app: Topic::TALK.into(), doc: id.into(), title }
+    }
+    /// The meeting edits a document (a paper of L-Paper).
+    pub fn is_document(&self) -> bool {
+        self.app != Topic::TALK
+    }
+}
+
+/// 情境: what kind of meeting the author started. The same template behind each; it decides what
+/// the entrance opens with and is shown in the list of meetings.
+pub const SCENES: [(&str, &str); 4] = [("talk", "討論"), ("idea", "研究發想"), ("revise", "改論文"), ("plan", "寫計劃書")];
+
+/// A file the author added to a meeting (「加入檔案」). The file stays where it is: this is its
+/// place and what was read of it; its text is kept in the cache and read again when that is gone.
+/// A seat's 背後靈 reads notes written from its full text (會前閱讀); the author said a file he
+/// adds may be read by a cloud model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Content {
+    /// `c` and the first ten hex digits of the file's SHA-256: the same file is the same content.
+    pub id: String,
+    /// Where the file is, as the author picked it.
+    pub path: String,
+    /// The file's name, shown on its row.
+    pub title: String,
+    /// `pdf`, `text`, `document` or `slides` (lore-catalog's kinds).
+    pub kind: String,
+    /// Pages (slides, parts) read; 0 = the kind has none.
+    #[serde(default)]
+    pub pages: usize,
+    /// Characters of text read; 0 = nothing could be read, and `note` says why.
+    #[serde(default)]
+    pub chars: usize,
+    /// One short line when the text is missing or was cut (「沒有文字（可能是掃描檔）」).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// `meetings/<id>/meeting.toml`.
@@ -170,9 +223,29 @@ pub struct Meeting {
     /// The 會前閱讀 job of this meeting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prep: Option<String>,
+    /// 情境, an id of [`SCENES`]; empty in a meeting made before there were any = `revise`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scene: String,
+    /// The files the author added, in the order he added them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contents: Vec<Content>,
 }
 
 impl Meeting {
+    /// The meeting edits a document; `false` = it only talks, and what it leaves is the record.
+    pub fn has_document(&self) -> bool {
+        self.topic.is_document()
+    }
+    /// The 情境 as an id of [`SCENES`] (an old meeting: `revise`; an unknown id: `talk` or
+    /// `revise` by whether there is a document).
+    pub fn scene_id(&self) -> &'static str {
+        SCENES.iter().map(|(id, _)| *id).find(|id| *id == self.scene).unwrap_or(if self.has_document() { "revise" } else { "talk" })
+    }
+    /// The 情境 as the author reads it (「研究發想」).
+    pub fn scene_name(&self) -> &'static str {
+        let id = self.scene_id();
+        SCENES.iter().find(|(i, _)| *i == id).map(|(_, n)| *n).unwrap_or("討論")
+    }
     pub fn seat(&self, id: &str) -> Option<&Seat> {
         self.seats.iter().find(|s| s.id == id)
     }
@@ -729,6 +802,12 @@ pub struct MeetingLine {
     pub purpose: String,
     pub created: String,
     pub seats: usize,
+    /// [`Meeting::scene_id`].
+    #[serde(default)]
+    pub scene: String,
+    /// How many files the author added.
+    #[serde(default)]
+    pub contents: usize,
 }
 
 // ── turn taking ────────────────────────────────────────

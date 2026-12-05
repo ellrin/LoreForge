@@ -54,7 +54,7 @@ pub fn roles() -> Vec<Role> {
     vec![
         role("scribe", "書記", RoleKind::Scribe, "整理重點，不逐字記。發現前後矛盾才舉手，指出是哪兩句。"),
         role("search", "搜尋", RoleKind::Search, "不主動發言。被問到才上網查，並附上讀過的頁面。"),
-        role("expert", "專家", RoleKind::Expert, "從自己的領域看這篇論文，先講最重要的一點。"),
+        role("expert", "專家", RoleKind::Expert, "從自己的領域看，先講最重要的一點。"),
         role("user", "使用者", RoleKind::User, "熟悉作者的慣用說法，提出另一種寫法。"),
         role("echo", "echo", RoleKind::Echo, "作者說要改才動，同意後才寫進論文。"),
     ]
@@ -79,6 +79,53 @@ pub fn meeting() -> Meeting {
         ],
         created: "2026-12-05T09:00:00Z".into(),
         prep: None,
+        scene: String::new(),
+        contents: Vec::new(),
+    }
+}
+
+/// The files of the sample meeting without a document: ten, with long names, one without text.
+pub fn contents() -> Vec<Content> {
+    let names: [(&str, &str, usize, usize); 10] = [
+        ("A city-wide assessment of street tree canopy cover and its relationship to summer pavement surface temperature in subtropical districts.pdf", "pdf", 24, 61_200),
+        ("Review_urban_forest_inventory_methods_lidar_vs_field_survey_2019_final_v3_accepted_manuscript.pdf", "pdf", 41, 118_400),
+        ("Tree species diversity indices for municipal planting programmes.pdf", "pdf", 12, 30_900),
+        ("行道樹健康檢查作業手冊（第三版）含附錄一至附錄七與現場記錄表範例.pdf", "pdf", 88, 96_000),
+        ("Estimating_tree_height_from_airborne_point_clouds_error_sources.pdf", "pdf", 17, 44_100),
+        ("Pruning frequency, branch failure and reported incidents: a ten-year municipal record.pdf", "pdf", 19, 52_300),
+        ("Shade provision models for sidewalks - a comparison of three approaches.pdf", "pdf", 22, 58_800),
+        ("颱風季倒樹統計與樹種別分析.pdf", "pdf", 9, 0),
+        ("Root_space_soil_volume_and_canopy_growth_of_street_trees_meta_analysis.pdf", "pdf", 33, 90_500),
+        ("volunteer-survey-notes.md", "text", 0, 4_200),
+    ];
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, (title, kind, pages, chars))| Content {
+            id: format!("c{:010x}", (i as u64 + 1) * 0x9e37_79b9),
+            path: format!("/Users/ellrin/Documents/street-trees/{title}"),
+            title: title.to_string(),
+            kind: kind.to_string(),
+            pages: *pages,
+            chars: *chars,
+            note: if *chars == 0 { "沒有文字（可能是掃描檔）".into() } else { String::new() },
+        })
+        .collect()
+}
+
+/// The sample meeting without a document (研究發想): the 議題, ten files, no echo seat.
+pub fn talk() -> Meeting {
+    let m = meeting();
+    let purpose = "這十份裡面，樹冠覆蓋率和路面溫度的關係大家量法都不一樣，我想找出一個我們自己資料做得出來、別人還沒做過的題目，順便整理各篇的量測方法差在哪。";
+    Meeting {
+        id: "m0talk".into(),
+        topic: Topic::talk("m0talk", purpose),
+        purpose: purpose.into(),
+        seats: m.seats.into_iter().filter(|s| s.role.kind != RoleKind::Echo).collect(),
+        created: "2026-12-06T09:00:00Z".into(),
+        prep: None,
+        scene: "idea".into(),
+        contents: contents(),
     }
 }
 

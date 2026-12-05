@@ -60,7 +60,8 @@ test("every route of the plan has its call", async () => {
   const fetchFn = fakeFetch();
   const a = api(fetchFn, "");
   const given = {
-    topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [x.topic, x.purpose, x.experts],
+    topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [{ scene: "revise", topic: x.topic, purpose: x.purpose, experts: x.experts }],
+    pickFiles: [], addContents: [["/a/b.pdf"]], content: [x.id, "c0000000001"],
     meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job],
@@ -135,16 +136,30 @@ test("the calls send what the routes take", async () => {
   await a.suggest(x.topic, x.purpose);
   assert.equal(last().url, `${base}/api/suggest`);
   assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose });
-  await a.createMeeting(x.topic, x.purpose, x.experts);
+  const revise = { scene: "revise", topic: x.topic, purpose: x.purpose, experts: x.experts };
+  await a.createMeeting(revise);
   assert.equal(last().url, `${base}/api/meetings`);
   assert.equal(last().method, "POST");
-  assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose, experts: x.experts });
+  assert.deepEqual(last().body, revise);
   // the cloud model of the seats every meeting has goes along when one was chosen
   const clouds = { scribe: { model: "haiku", effort: "low" } };
-  await a.createMeeting(x.topic, x.purpose, x.experts, clouds);
-  assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose, experts: x.experts, clouds });
-  await a.createMeeting(x.topic, x.purpose, x.experts, {});
-  assert.deepEqual(last().body, { topic: x.topic, purpose: x.purpose, experts: x.experts });
+  await a.createMeeting({ ...revise, clouds });
+  assert.deepEqual(last().body, { ...revise, clouds });
+  await a.createMeeting({ ...revise, clouds: {}, contents: [] });
+  assert.deepEqual(last().body, revise);
+  // a meeting without a document: no topic is sent, the files go along
+  const files = [{ id: "c0000000001", path: "/a/b.pdf", title: "b.pdf", kind: "pdf", pages: 3, chars: 900 }];
+  await a.createMeeting({ scene: "idea", topic: null, purpose: x.purpose, contents: files, experts: x.experts });
+  assert.deepEqual(last().body, { scene: "idea", purpose: x.purpose, contents: files, experts: x.experts });
+  await a.suggest(null, x.purpose, files);
+  assert.deepEqual(last().body, { purpose: x.purpose, contents: files });
+  await a.addContents(["/a/b.pdf", "/c d/e.md"]);
+  assert.equal(last().url, `${base}/api/contents`);
+  assert.deepEqual(last().body, { paths: ["/a/b.pdf", "/c d/e.md"] });
+  await a.pickFiles();
+  assert.deepEqual([last().url, last().body], [`${base}/api/shell/dialog`, { kind: "files" }]);
+  await a.content(x.id, "c0000000001");
+  assert.deepEqual([last().url, last().method], [`${m}/contents/c0000000001`, "GET"]);
   for (const name of ["topics", "roles", "meetings", "aloud"]) {
     await a[name]();
     assert.equal(last().method, "GET", name);

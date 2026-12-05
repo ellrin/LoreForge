@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod conductor;
+pub mod contents;
 pub mod desk;
 pub mod events;
 pub mod llm;
@@ -49,7 +50,25 @@ pub struct AppState {
     /// 會前閱讀 (`cache/jobs`).
     pub jobs: Arc<lore_jobs::Jobs>,
     pub voice: lore_voice::Voice,
+    /// The native file dialog of the desktop shell (「加入檔案」); not set = a browser or a test,
+    /// and `POST /api/shell/dialog` answers 501. The shell sets it once, before the window opens.
+    pub dialog: std::sync::OnceLock<Dialog>,
 }
+
+/// What the page asks a native dialog for. `kind`: `files` = one or more files a meeting can read
+/// ([`contents::EXTENSIONS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogReq {
+    pub kind: String,
+}
+
+/// A native dialog: blocks until the author chose (empty = cancelled). Called off the async threads.
+pub type Dialog = Arc<dyn Fn(DialogReq) -> Vec<PathBuf> + Send + Sync>;
+
+/// What the desktop shell runs in the page when files are dropped on the window:
+/// `window.LCDrop(["/path/a.pdf", …])` (the page has no Tauri IPC). The page defines it while the
+/// entrance's template is open.
+pub const DROP_CALL: &str = "LCDrop";
 
 pub type Shared = Arc<AppState>;
 
@@ -74,6 +93,9 @@ pub struct PrepDeps {
     /// The whole text of a downloaded PDF, page after page; `Err` = why there is none (too large,
     /// unreadable, a scan without text). Blocking: call it off the async threads.
     pub fulltext: Arc<dyn Fn(&std::path::Path) -> Result<String, String> + Send + Sync>,
+    /// The whole text of a file the author added to the meeting ([`contents::text`]); `Err` = why
+    /// there is none, one line for the author. Blocking: call it off the async threads.
+    pub content_text: Arc<dyn Fn(&lc_core::Content) -> Result<String, String> + Send + Sync>,
 }
 
 /// [`PrepDeps::fulltext`] with the shared reader (poppler when it is installed, else lopdf).
@@ -116,8 +138,11 @@ pub fn state(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: 
     );
     let mouth = Arc::new(voice::VoiceMouth::new(voice.clone()));
     lc_core::Mouth::set_on(mouth.as_ref(), voice::aloud_kept(&cache));
+    // every meeting reads what lies on its table through one seam: L-Paper's paper, or its own 議題
+    let store: Arc<dyn lc_core::Store> = Arc::new(lc_core::store::FileStore::open(&data));
+    let paper: Arc<dyn lc_core::Paper> = Arc::new(lc_core::table::Table::new(paper, store.clone()));
     let cx = Ctx {
-        store: Arc::new(lc_core::store::FileStore::open(&data)),
+        store,
         emit: hub.clone(),
         turns: Arc::new(|seats| Box::new(lc_core::turns::Machine::new(seats))),
         speaker: Arc::new(roles::speaker::ModelSpeaker::new(models.clone())),
@@ -140,9 +165,9 @@ pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, 
     let Deps { models, cx, room, hub, http, voice, isolated } = deps;
     let reader: Arc<dyn Fn() -> Option<String> + Send + Sync> =
         if isolated { Arc::new(|| None) } else { Arc::new(|| lore_home::ports::live().get("lr").map(|p| format!("http://127.0.0.1:{p}"))) };
-    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), ghost: cx.ghost.clone(), http, reader, downloads: cache.join("prep"), fulltext: Arc::new(pdf_fulltext) });
+    let pipeline = prep::pipeline(PrepDeps { models: models.clone(), store: cx.store.clone(), paper: cx.paper.clone(), ghost: cx.ghost.clone(), http, reader, downloads: cache.join("prep"), fulltext: Arc::new(pdf_fulltext), content_text: { let cache = cache.clone(); Arc::new(move |c| contents::text(&cache, c)) } });
     let jobs = lore_jobs::Jobs::open(cache.join("jobs"), pipeline);
-    Arc::new(AppState { home, data, cache, web, isolated, models, cx, room, hub, jobs, voice })
+    Arc::new(AppState { home, data, cache, web, isolated, models, cx, room, hub, jobs, voice, dialog: std::sync::OnceLock::new() })
 }
 
 type Listed = Vec<(&'static str, &'static str)>;
@@ -166,6 +191,10 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, get, "/api/roles", setup::roles);
     reg!(r, l, get, "/api/roles/{id}/picture", setup::picture);
     reg!(r, l, post, "/api/meetings", setup::create);
+    // the files a meeting reads, and the native dialog that picks them (package N3)
+    reg!(r, l, post, "/api/contents", files::add);
+    reg!(r, l, post, "/api/shell/dialog", files::dialog);
+    reg!(r, l, get, "/api/meetings/{id}/contents/{cid}", files::text);
     // the meeting (package B3)
     reg!(r, l, get, "/api/meetings", meeting::list);
     reg!(r, l, get, "/api/meetings/{id}", meeting::view);

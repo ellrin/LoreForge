@@ -914,7 +914,8 @@ impl Inner {
             RoleKind::Expert => self.model_speech(m, g, seat, &log, line, queue),
             // the user expert says what it raised its hand for; pointed at without a hand, with a
             // paragraph under discussion, it shows another way to write that paragraph
-            RoleKind::User if !focused || line.is_some() => self.model_speech(m, g, seat, &log, line, queue),
+            // (a meeting without a document has no paragraph to rewrite: it always speaks)
+            RoleKind::User if !focused || line.is_some() || !m.meeting.has_document() => self.model_speech(m, g, seat, &log, line, queue),
             RoleKind::User => self.desk_speech(m, g, seat, Work::Propose(String::new())),
             RoleKind::Echo => self.desk_speech(m, g, seat, Work::Propose(last_author_say(&log))),
             RoleKind::Search => {

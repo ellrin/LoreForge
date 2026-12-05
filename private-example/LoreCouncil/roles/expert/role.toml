@@ -1,6 +1,6 @@
 name = "專家"
 kind = "expert"
-traits = "從自己的領域看這篇論文，先講最重要的一點。"
+traits = "從自己的領域看，先講最重要的一點。"
 speaks_first = true
 web = false
 edits = false

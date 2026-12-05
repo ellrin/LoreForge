@@ -88,7 +88,7 @@
     go.onclick = async () => {
       go.disabled = true; tell("");
       try {
-        const made = await api.createMeeting(topic, purpose.value.trim(), experts.map((x) => ({ name: x.name.trim(), field: x.field.trim(), cloud: x.cloud })), Object.fromEntries(fixed.map((x) => [x.id, x.cloud])));
+        const made = await api.createMeeting({ scene: "revise", topic, purpose: purpose.value.trim(), experts: experts.map((x) => ({ name: x.name.trim(), field: x.field.trim(), cloud: x.cloud })), clouds: Object.fromEntries(fixed.map((x) => [x.id, x.cloud])) });
         open(made.meeting.id);
       } catch (e) { tell(e.message, true); check(); }
     };

@@ -41,7 +41,7 @@ pub async fn list(State(s): State<Shared>) -> Res<Json<Meetings>> {
     // The store's order is its own business; "newest" is the time written in the meeting
     // (RFC 3339 in UTC sorts as text). The sort is stable: equal times keep the store's order.
     all.sort_by(|a, b| b.created.cmp(&a.created));
-    let meetings = all.into_iter().map(|m| MeetingLine { seats: m.seats.len(), id: m.id, topic: m.topic, purpose: m.purpose, created: m.created }).collect();
+    let meetings = all.into_iter().map(|m| MeetingLine { seats: m.seats.len(), scene: m.scene_id().to_string(), contents: m.contents.len(), id: m.id, topic: m.topic, purpose: m.purpose, created: m.created }).collect();
     Ok(Json(Meetings { meetings }))
 }
 
@@ -253,7 +253,9 @@ mod tests {
         let first: MeetingLine = serde_json::from_value(lines[1].clone()).expect("a MeetingLine");
         assert_eq!((first.id.as_str(), &first.topic, first.purpose.as_str(), first.created.as_str(), first.seats), (M, &want.topic, want.purpose.as_str(), want.created.as_str(), want.seats.len()));
         // nothing but the line's own fields
-        assert_eq!(lines[1].as_object().map(|o| o.len()), Some(5));
+        assert_eq!(lines[1].as_object().map(|o| o.len()), Some(7));
+        // a meeting made before there were situations is one that revises a paper, with no files
+        assert_eq!((first.scene.as_str(), first.contents), ("revise", 0));
         // no meeting at all is an empty list, not an error
         let (status, body) = call(&Kit::with(lc_core::fake::Fakes::new(), crate::llm::Models::scripted(&[])).app(), "GET", "/api/meetings", None).await;
         assert_eq!((status, body), (StatusCode::OK, json!({ "meetings": [] })));

@@ -4,9 +4,14 @@
 //
 //   const api = LC.api(fetch, base)       base: "" (same origin) or "http://127.0.0.1:1234"
 //   api.topics()                          GET  /api/topics
-//   api.suggest(topic, purpose)           POST /api/suggest
+//   api.suggest(topic, purpose, contents?)   POST /api/suggest     topic: a paper of L-Paper, or null (no document)
 //   api.roles()                           GET  /api/roles
-//   api.createMeeting(topic, purpose, experts, clouds?)   POST /api/meetings   experts: [{ name, field, cloud? }], clouds: { <seat id>: { model, effort } }
+//   api.pickFiles()                       POST /api/shell/dialog   the native dialog: { paths } (501 without the desktop)
+//   api.addContents(paths)                POST /api/contents       { contents: [Content] }, one per path
+//   api.content(id, cid)                  GET  …/contents/{cid}    { content, text }
+//   api.createMeeting({ scene, topic?, purpose, contents?, experts, clouds? })   POST /api/meetings
+//                                         experts: [{ name, field, cloud? }], clouds: { <seat id>: { model, effort } };
+//                                         no topic = a meeting without a document (its 議題 is `purpose`)
 //   api.meetings()                        GET  /api/meetings
 //   api.view(id)                          GET  /api/meetings/{id}
 //   api.say(id, text, to?)                POST …/say
@@ -68,9 +73,15 @@
     return {
       // setting up
       topics: () => get("/api/topics"),
-      suggest: (topic, purpose) => post("/api/suggest", { topic, purpose }),
+      suggest: (topic, purpose, contents) => post("/api/suggest", { ...(topic ? { topic } : {}), purpose, ...(contents && contents.length ? { contents } : {}) }),
       roles: () => get("/api/roles"),
-      createMeeting: (topic, purpose, experts, clouds) => post("/api/meetings", clouds && Object.keys(clouds).length ? { topic, purpose, experts, clouds } : { topic, purpose, experts }),
+      pickFiles: () => post("/api/shell/dialog", { kind: "files" }),
+      addContents: (paths) => post("/api/contents", { paths }),
+      content: (id, cid) => get(`${meeting(id)}/contents/${e(cid)}`),
+      createMeeting: ({ scene, topic, purpose, contents, experts, clouds }) => post("/api/meetings", {
+        scene, ...(topic ? { topic } : {}), purpose, ...(contents && contents.length ? { contents } : {}), experts,
+        ...(clouds && Object.keys(clouds).length ? { clouds } : {}),
+      }),
       // the meeting
       meetings: () => get("/api/meetings"),
       view: (id) => get(meeting(id)),

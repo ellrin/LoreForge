@@ -30,7 +30,7 @@ fn scripted(items: Vec<(&str, Vec<String>)>) -> Models {
 /// The prep of the sample meeting over these fakes.
 fn prep_over(fakes: &Fakes, models: Arc<Models>, http: Arc<MockHttp>, reader: Option<&str>, downloads: std::path::PathBuf) -> Prep {
     let base = reader.map(String::from);
-    let deps = PrepDeps { models, store: fakes.store.clone(), paper: fakes.paper.clone(), ghost: fakes.ghost.clone(), http, reader: Arc::new(move || base.clone()), downloads, fulltext: Arc::new(|_| Err("讀不懂這個 PDF".into())) };
+    let deps = PrepDeps { models, store: fakes.store.clone(), paper: fakes.paper.clone(), ghost: fakes.ghost.clone(), http, reader: Arc::new(move || base.clone()), downloads, fulltext: Arc::new(|_| Err("讀不懂這個 PDF".into())), content_text: Arc::new(|c| Err(format!("讀不到 {}", c.title))) };
     Prep { deps, cfg: test_cfg() }
 }
 

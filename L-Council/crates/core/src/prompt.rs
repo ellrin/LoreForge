@@ -149,13 +149,17 @@ pub fn render_said(u: &Utterance, meeting: &Meeting) -> String {
 /// what is in view, the tidied record, the latest words.
 pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
     let mut s = String::new();
+    // a meeting without a document: the whole is what the author added, the part in view is the 議題
+    let talk = !meeting.has_document();
     if let Some(b) = scene.overall.as_ref().filter(|b| !b.text.trim().is_empty()) {
-        s.push_str(&format!("〔你的資料・全篇〕\n{}\n\n", b.text.trim()));
+        s.push_str(&format!("〔你的資料・{}〕\n{}\n\n", if talk { "全部內容" } else { "全篇" }, b.text.trim()));
     }
     if let Some(b) = scene.brief.as_ref().filter(|b| !b.text.trim().is_empty()) {
         s.push_str(&format!("〔你的資料・{}〕\n{}\n\n", scene.section, b.text.trim()));
     }
-    if let Some(v) = scene.view.as_ref().filter(|_| !scene.visible.is_empty()) {
+    if talk {
+        // the 議題 is short and already in the instructions: it is not repeated as paragraphs on a screen
+    } else if let Some(v) = scene.view.as_ref().filter(|_| !scene.visible.is_empty()) {
         s.push_str(&format!("〔畫面上：{} {}〕\n", scene.section, v.label()));
         for seen in &scene.visible {
             let mark = if seen.current { "・當前段落" } else { "" };
@@ -185,7 +189,7 @@ pub fn scene_tokens(scene: &Scene, meeting: &Meeting) -> usize {
 /// The ask ends with the language to answer in ([`tongue_line`]): the last line a small model
 /// reads is the one it follows, and the paper on the screen may be in another language than the talk.
 pub fn scene_context(seat: &Seat, meeting: &Meeting, scene: &Scene, ask: String) -> Context {
-    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: format!("{ask}{}", tongue_line(&scene.recent)) }
+    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: format!("{ask}{}", tongue_line_of(meeting, &scene.recent)) }
 }
 
 /// The language a seat answers in: the one the author last spoke. The language of the paper does
@@ -221,6 +225,36 @@ pub fn tongue_line(recent: &[Utterance]) -> &'static str {
     }
 }
 
+/// [`tongue_line`] for this meeting: without a document there is no paper whose terms to keep,
+/// the terms of what the author added stay as they are written there.
+pub fn tongue_line_of(meeting: &Meeting, recent: &[Utterance]) -> &'static str {
+    if meeting.has_document() {
+        return tongue_line(recent);
+    }
+    match tongue(recent) {
+        Tongue::Chinese => "用繁體中文回答；資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n",
+        Tongue::AsAuthor => "作者剛才不是用中文說的：用作者剛才說話的語言回答；資料裡的術語、專有名詞照原文的寫法。\n",
+    }
+}
+
+/// The files the author added, as one line of a seat's instructions (at most twelve names, each
+/// cut to 60 characters; the rest is counted).
+fn contents_line(meeting: &Meeting) -> String {
+    const SHOWN: usize = 12;
+    let cut = |t: &str| {
+        let mut s: String = t.chars().take(60).collect();
+        if t.chars().count() > 60 {
+            s.push('…');
+        }
+        s
+    };
+    let mut names: Vec<String> = meeting.contents.iter().take(SHOWN).map(|c| cut(&c.title)).collect();
+    if meeting.contents.len() > SHOWN {
+        names.push(format!("另外 {} 份", meeting.contents.len() - SHOWN));
+    }
+    format!("作者給的內容（{} 份，重點在你的資料裡）：{}\n", meeting.contents.len(), names.join("；"))
+}
+
 /// What a seat is told once, the same for the whole meeting.
 pub fn system(seat: &Seat, meeting: &Meeting) -> String {
     let others: Vec<String> = meeting.seats.iter().filter(|s| s.id != seat.id).map(|s| s.role.name.clone()).collect();
@@ -232,15 +266,34 @@ pub fn system(seat: &Seat, meeting: &Meeting) -> String {
         RoleKind::Search => "你是搜尋人員。".to_string(),
         RoleKind::Echo => "你是 echo。".to_string(),
     };
-    let title = if meeting.topic.title.is_empty() { &meeting.topic.doc } else { &meeting.topic.title };
-    let mut s = format!("你是「{}」，正在一場圍著圓桌的會議裡。{part}\n議題：{title}\n", seat.role.name);
-    if !meeting.purpose.trim().is_empty() {
-        s.push_str(&format!("目的：{}\n", meeting.purpose.trim()));
+    let talk = !meeting.has_document();
+    let part = match seat.role.kind {
+        // nothing is being written here: the user expert speaks from what the author knows and how he says it
+        RoleKind::User if talk => "你最熟悉作者自己的說法與已經懂的知識，從作者的角度提出看法。".to_string(),
+        _ => part,
+    };
+    let mut s = format!("你是「{}」，正在一場圍著圓桌的會議裡。{part}\n", seat.role.name);
+    if talk {
+        // the 議題 is the author's own words, whole; there is no paper
+        s.push_str(&format!("議題：{}\n這場會議沒有要改的文件：大家討論議題，書記把結論記下來。\n", meeting.purpose.trim()));
+    } else {
+        let title = if meeting.topic.title.is_empty() { &meeting.topic.doc } else { &meeting.topic.title };
+        s.push_str(&format!("議題：{title}\n"));
+        if !meeting.purpose.trim().is_empty() {
+            s.push_str(&format!("目的：{}\n", meeting.purpose.trim()));
+        }
+    }
+    if !meeting.contents.is_empty() {
+        s.push_str(&contents_line(meeting));
     }
     if !seat.role.traits.trim().is_empty() {
         s.push_str(&format!("你的特點：{}\n", seat.role.traits.trim()));
     }
     s.push_str(&format!("同桌的還有：作者、{}。\n", others.join("、")));
+    if talk {
+        s.push_str("規則：跟著作者說話的語言回答，平常是繁體中文，資料是別的語言也一樣；資料裡的術語、專有名詞照原文的寫法，不要翻譯。只根據下面的資料與大家的發言；資料裡沒有的就直說不知道、請搜尋人員查，不要編。你不能自己上網查。\n");
+        return s;
+    }
     s.push_str("規則：跟著作者說話的語言回答，平常是繁體中文，論文是別的語言也一樣；論文裡的術語、專有名詞照論文的寫法，不要翻譯。只根據下面的資料、畫面上的段落與大家的發言；資料裡沒有的就直說不知道、請搜尋人員查，不要編。你不能自己上網查。\n");
     s
 }
@@ -277,9 +330,41 @@ impl Context {
 mod tests {
     use super::*;
     use crate::sample;
+    use crate::{Content, Topic};
 
     fn said(seat: &str, kind: UtteranceKind, text: &str) -> Utterance {
         Utterance { seq: 1, seat: seat.into(), at: String::new(), kind, text: text.into(), to: None, about: None }
+    }
+
+    #[test]
+    fn a_seat_of_a_meeting_without_a_document_is_told_the_topic_and_the_files_not_a_paper() {
+        let m = sample::talk();
+        let seat = m.seat("expert-1").unwrap().clone();
+        let sys = system(&seat, &m);
+        assert!(sys.contains(&format!("議題：{}", m.purpose)) && sys.contains("沒有要改的文件"), "{sys}");
+        assert!(sys.contains("作者給的內容（10 份") && sys.contains("volunteer-survey-notes.md"), "{sys}");
+        // a long name is cut, nothing speaks of a paper or of paragraphs on a screen
+        assert!(sys.contains("canopy cover and its r…；") && !sys.contains("論文") && !sys.contains("畫面上"), "{sys}");
+        // more than twelve files: the rest is counted
+        let many = Meeting { contents: (0..15).map(|i| Content { title: format!("f{i}.pdf"), ..m.contents[0].clone() }).collect(), ..m.clone() };
+        assert!(system(&seat, &many).contains("f11.pdf；另外 3 份") && !system(&seat, &many).contains("f12.pdf"));
+        // the user expert has nothing to rewrite here
+        assert!(system(m.seat("user").unwrap(), &m).contains("從作者的角度提出看法"));
+
+        // the scene: the 文案 about everything, the 文案 for the 議題, the record; the 議題 is not repeated
+        let doc = crate::table::talk_doc(&m);
+        let view = View { file: Topic::TALK_FILE.into(), first: 0, last: 0, current: 0 };
+        let briefs = vec![Brief::new(Brief::OVERALL, "十份內容各講什麼。", "s", 0), Brief::new(Topic::TALK_FILE, "議題的重點。", "s", 0)];
+        let (scene, notes) = Scene::of(Some(&doc), Some(&view), &briefs, &Minutes::default(), &[said(crate::AUTHOR, UtteranceKind::Say, "先從量法談起")]);
+        assert!(notes.is_empty(), "{notes:?}");
+        let text = scene_text(&scene, &m);
+        assert!(text.starts_with("〔你的資料・全部內容〕\n十份內容各講什麼。\n\n〔你的資料・議題〕\n議題的重點。\n\n"), "{text}");
+        assert!(!text.contains("畫面上") && !text.contains("當前段落") && text.ends_with("【作者】先從量法談起\n\n"), "{text}");
+        let c = scene_context(&seat, &m, &scene, hand_ask());
+        assert!(c.ask.ends_with("資料裡的術語、專有名詞照原文的寫法，不要翻譯。\n"), "{}", c.ask);
+        // a meeting about a paper reads as before
+        let p = sample::meeting();
+        assert!(system(p.seat("expert-1").unwrap(), &p).contains("論文是別的語言也一樣") && scene_context(p.seat("expert-1").unwrap(), &p, &scene, hand_ask()).ask.contains("照論文的寫法"));
     }
 
     #[test]

@@ -239,7 +239,7 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Jso
     // `Jobs::create` runs the job at once, but its first stage reads the meeting, which is not
     // stored yet: hold it until the meeting is there, then run it from the start.
     s.jobs.stop(&job).await;
-    let meeting = Meeting { id, topic: b.topic, purpose: b.purpose.trim().to_string(), seats, created: text::now(), prep: Some(job.id.clone()) };
+    let meeting = Meeting { id, topic: b.topic, purpose: b.purpose.trim().to_string(), seats, created: text::now(), prep: Some(job.id.clone()), scene: String::new(), contents: Vec::new() };
     if let Err(e) = s.cx.store.create(&meeting) {
         if let Err(why) = s.jobs.delete(&job) {
             eprintln!("lc-server: 會前閱讀 {} 沒有刪掉：{why}", job.id);
