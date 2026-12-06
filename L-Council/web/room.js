@@ -145,7 +145,7 @@
     }
 
     // ── a meeting without a document: its 議題 and the record so far ──
-    const LABEL = /^(結論|決定|待辦(?:（[^）]*）)?|未解|想法)：/;
+    const LABEL = /^(結論|決定|待辦(?:（[^）]*）)?|未解|未查證|想法)：/;
     const CLOSING = "【整理】";   // lc_core::export::CLOSING_MARK: the list the scribe writes when the author wraps up
     function fileMenu(show, r) {
       const menu = $("#main .secs");
