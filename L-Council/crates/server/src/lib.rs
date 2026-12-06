@@ -174,7 +174,7 @@ fn build(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: Path
         paper,
         mouth,
     };
-    let room = conductor::Conductor::new(cx.clone());
+    let room = conductor::Conductor::with_foreground(cx.clone(), models.foreground());
     state_with(home, data, cache, web, Deps { models, cx, room, hub, http, voice, isolated: alone })
 }
 

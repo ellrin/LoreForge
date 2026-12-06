@@ -62,11 +62,14 @@ pub struct Machine {
     clock: u64,
     /// The seat the author spoke to last; forgotten when he speaks to the room again.
     addressed: Option<SeatId>,
+    /// The seat the author cut off (`Interrupted`) and who has not spoken since: what he says next
+    /// is taken as a correction to it, so it answers first (see [`Machine::author_said_to_all`]).
+    cut: Option<SeatId>,
 }
 
 impl Machine {
     pub fn new(seats: &[Seat]) -> Machine {
-        Machine { seats: seats.to_vec(), speaking: None, scribe: None, waiting: Vec::new(), reports: Vec::new(), asking: false, spoke: HashMap::new(), clock: 0, addressed: None }
+        Machine { seats: seats.to_vec(), speaking: None, scribe: None, waiting: Vec::new(), reports: Vec::new(), asking: false, spoke: HashMap::new(), clock: 0, addressed: None, cut: None }
     }
 
     fn known(&self, seat: &str) -> bool {
@@ -115,6 +118,7 @@ impl Machine {
     /// The seat speaks now. The caller has stopped any other speaker.
     fn start(&mut self, out: &mut Vec<Command>, seat: SeatId, line: Option<String>) {
         self.speaking = Some(seat.clone());
+        self.cut = None;
         self.clock += 1;
         self.spoke.insert(seat.clone(), self.clock);
         out.push(Command::Turn { seat: Some(seat.clone()) });
@@ -125,8 +129,13 @@ impl Machine {
     fn author_said_to_all(&mut self) -> Vec<Command> {
         let mut out = Vec::new();
         let cut = self.speaking.is_some();
+        // the seat his words cut off (he spoke over it, or cut it with an interrupt just before) is
+        // the one he is correcting: it answers first when it raised a hand, as if he had named it
+        let cut_off = self.speaking.clone().or_else(|| self.cut.take());
+        self.cut = None;
         self.addressed = None;
         self.stop(&mut out);
+        self.addressed = cut_off.filter(|s| self.known(s));
         self.lower_hands(&mut out);
         // a seat that has its report up has something to say already: it is not asked again
         let asked: Vec<SeatId> = self.seats.iter().filter(|s| s.role.speaks_first && !self.reports.iter().any(|h| h.seat == s.id)).map(|s| s.id.clone()).collect();
@@ -262,7 +271,10 @@ impl Turns for Machine {
                 vec![Command::Turn { seat: None }]
             }
             TurnEvent::Interrupted => match self.speaking.take() {
-                Some(seat) => vec![Command::Stop { seat }, Command::Turn { seat: None }],
+                Some(seat) => {
+                    self.cut = Some(seat.clone());
+                    vec![Command::Stop { seat }, Command::Turn { seat: None }]
+                }
                 None => Vec::new(),
             },
             TurnEvent::ScribeHand { hand } => self.scribe_hand(hand),
@@ -407,6 +419,59 @@ mod tests {
         assert_eq!(round(&mut m, &["expert-1", "expert-2", "expert-3"]), "expert-2");
     }
 
+    /// expert-1 is speaking (it spoke first: nobody had spoken yet) and the others spoke less recently than it will have.
+    fn expert_1_speaks(m: &mut Machine) {
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: lines(&[("expert-1", "a")]) });
+        assert!(cmds.contains(&speak("expert-1", Some("a"))));
+    }
+
+    #[test]
+    fn the_seat_that_was_cut_off_answers_the_correction_first() {
+        let all = lines(&[("expert-1", "我來更正"), ("expert-2", "b"), ("expert-3", "c")]);
+        // he speaks over it: the same event stops it and asks for hands, and it answers first
+        // although the others spoke less recently
+        let mut m = machine();
+        expert_1_speaks(&mut m);
+        let cmds = m.step(author(None));
+        assert_eq!(cmds[0], stop("expert-1"));
+        let cmds = m.step(TurnEvent::Hands { hands: all.clone() });
+        assert!(cmds.contains(&speak("expert-1", Some("我來更正"))), "{cmds:?}");
+        // he cuts it first and speaks after: the same
+        let mut m = machine();
+        expert_1_speaks(&mut m);
+        assert_eq!(m.step(TurnEvent::Interrupted), vec![stop("expert-1"), turn(None)]);
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: all.clone() });
+        assert!(cmds.contains(&speak("expert-1", Some("我來更正"))), "{cmds:?}");
+        // only for that one sentence: the next one is back to the one that spoke least recently
+        m.step(said("expert-1"));
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: all.clone() });
+        assert!(cmds.contains(&speak("expert-2", Some("b"))), "{cmds:?}");
+        // a cut seat that did not raise a hand changes nothing: the rule is the old one
+        let mut m = machine();
+        expert_1_speaks(&mut m);
+        m.step(TurnEvent::Interrupted);
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: lines(&[("expert-2", "b"), ("expert-3", "c")]) });
+        assert!(cmds.contains(&speak("expert-2", Some("b"))), "{cmds:?}");
+    }
+
+    #[test]
+    fn a_cut_in_addressed_to_another_seat_goes_to_that_seat() {
+        let mut m = machine();
+        expert_1_speaks(&mut m);
+        m.step(TurnEvent::Interrupted);
+        let cmds = m.step(author(Some("expert-3")));
+        assert!(cmds.contains(&speak("expert-3", None)), "{cmds:?}");
+        // the cut is forgotten: when he then speaks to the room, expert-1 has no claim
+        m.step(said("expert-3"));
+        m.step(author(None));
+        let cmds = m.step(TurnEvent::Hands { hands: lines(&[("expert-1", "a"), ("expert-2", "b"), ("expert-3", "c")]) });
+        assert!(cmds.contains(&speak("expert-2", Some("b"))), "{cmds:?}");
+    }
+
     #[test]
     fn a_seat_the_author_addressed_speaks_first() {
         let raised = lines(&[("expert-1", "a"), ("expert-2", "b"), ("expert-3", "c")]);
@@ -425,6 +490,7 @@ mod tests {
         m.step(said("expert-3"));
         m.step(author(Some("expert-2")));
         assert_eq!(m.addressed.as_deref(), Some("expert-2"));
+        m.step(said("expert-2"));
         m.step(author(None));
         assert_eq!(m.addressed, None);
         // a report hand is not chosen: only the author picks it

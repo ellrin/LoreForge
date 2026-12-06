@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::task::{AbortHandle, JoinHandle};
 
-use crate::desk;
+use crate::{desk, llm};
 
 /// How many of the newest utterances a ghost is told about at most.
 const GHOST_EXCHANGE: usize = 12;
@@ -233,6 +233,9 @@ struct Meet {
     gate: tokio::sync::Mutex<Gate>,
     /// Counts the rounds of hands; only the newest round counts.
     round: AtomicU64,
+    /// The seat the author's words cut off (or that he cut with an interrupt just before): the one
+    /// he is correcting, which answers even when every seat passes ([`Inner::ask_hands`]).
+    cut_off: Mutex<Option<SeatId>>,
     /// Counts the looks of the author; the stock is prepared for the newest one only.
     looks: AtomicU64,
     /// Held while a view is stored, counted and shown, so that the newest count is the last view
@@ -253,6 +256,13 @@ struct Meet {
     /// The rounds of hands and the speeches of a model in progress: while there is one, no seat
     /// reads ahead.
     talking: Arc<AtomicUsize>,
+    /// The same count for the whole app (every meeting): a local run of the scribe waits for zero.
+    foreground: Arc<AtomicUsize>,
+    /// `Some(minutes)` from the moment the cloud was found refusing (and said once) until a cloud
+    /// call works again (and that is said once).
+    cloud_down: Mutex<Option<u64>>,
+    /// A task that tries the cloud again when the pause is over is waiting.
+    probe_armed: AtomicBool,
     /// The reading ahead in progress, by seat; a seat that is asked cuts all of it.
     ahead: Mutex<HashMap<SeatId, AbortHandle>>,
     /// One reading of the scribe at a time (and its tidying).
@@ -280,18 +290,21 @@ struct Briefing {
 }
 
 /// Held by a round of hands or a model's speech for as long as it runs, also when it is cut.
-struct Talking(Arc<AtomicUsize>);
+/// The count of the whole app is the one a local run of the scribe stands aside for ([`llm::Models::foreground`]).
+struct Talking(Arc<AtomicUsize>, Arc<AtomicUsize>);
 
 impl Talking {
     fn begin(m: &Meet) -> Talking {
         m.talking.fetch_add(1, Ordering::SeqCst);
-        Talking(m.talking.clone())
+        m.foreground.fetch_add(1, Ordering::SeqCst);
+        Talking(m.talking.clone(), m.foreground.clone())
     }
 }
 
 impl Drop for Talking {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+        self.1.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -446,6 +459,10 @@ struct Inner {
     tasks: Mutex<Vec<JoinHandle<()>>>,
     /// The waits, shorter in a test.
     waits: Waits,
+    /// Seats speaking or asked for a hand, in all meetings ([`Talking`]).
+    foreground: Arc<AtomicUsize>,
+    /// Tests: the cloud is tried again after this long instead of the pause the message names.
+    probe_after: Mutex<Option<std::time::Duration>>,
 }
 
 impl Conductor {
@@ -466,10 +483,20 @@ impl Conductor {
     }
 
     fn tuned(cx: Ctx, waits: Waits) -> Arc<Conductor> {
+        Conductor::tuned_with(cx, waits, Arc::new(AtomicUsize::new(0)))
+    }
+
+    fn tuned_with(cx: Ctx, waits: Waits, foreground: Arc<AtomicUsize>) -> Arc<Conductor> {
         let spy = Arc::new(Spy { inner: cx.emit.clone(), last: Mutex::new(HashMap::new()) });
         let mut cx = cx;
         cx.emit = spy.clone();
-        Arc::new(Conductor { inner: Arc::new(Inner { cx, spy, meets: Mutex::new(HashMap::new()), tasks: Mutex::new(Vec::new()), waits }) })
+        Arc::new(Conductor { inner: Arc::new(Inner { cx, spy, meets: Mutex::new(HashMap::new()), tasks: Mutex::new(Vec::new()), waits, foreground, probe_after: Mutex::new(None) }) })
+    }
+
+    /// [`Conductor::new`] that counts the speaking seats in `foreground` ([`llm::Models::foreground`]), so
+    /// that the scribe on the local model never takes the model from a speaking seat.
+    pub fn with_foreground(cx: Ctx, foreground: Arc<AtomicUsize>) -> Arc<Conductor> {
+        Conductor::tuned_with(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP }, foreground)
     }
 
     /// For tests: wait until all background work (speeches, hands, ghost updates, the scribe, and
@@ -510,6 +537,7 @@ impl Inner {
             meeting,
             gate: tokio::sync::Mutex::new(Gate { turns, speech: None, round_task: None }),
             round: AtomicU64::new(0),
+            cut_off: Mutex::new(None),
             looks: AtomicU64::new(0),
             viewing: Mutex::new(()),
             kept: Mutex::new(None),
@@ -519,6 +547,9 @@ impl Inner {
             failed: Mutex::new(HashMap::new()),
             waits: self.waits,
             talking: Arc::new(AtomicUsize::new(0)),
+            foreground: self.foreground.clone(),
+            cloud_down: Mutex::new(None),
+            probe_armed: AtomicBool::new(false),
             ahead: Mutex::new(HashMap::new()),
             scribe: tokio::sync::Mutex::new(()),
             answering: tokio::sync::Mutex::new(()),
@@ -654,6 +685,12 @@ impl Inner {
         let place = self.place(&m).await;
         let mut g = m.gate.lock().await;
         self.log_place(&m, place)?;
+        // spoken over a seat, or just after he cut one: it is the seat he corrects (unless he named another)
+        {
+            let speaking = g.speech.as_ref().map(|s| s.seat.clone());
+            let mut cut = lock(&m.cut_off);
+            *cut = if to.is_some() { None } else { speaking.or_else(|| cut.take()) };
+        }
         let u = self.record(&m, AUTHOR, text, to.map(String::from))?;
         self.spot(&m, u.seq);
         self.run(&m, &mut g, TurnEvent::AuthorSaid { to: to.map(String::from) });
@@ -668,6 +705,7 @@ impl Inner {
         let place = self.place(&m).await;
         let mut g = m.gate.lock().await;
         self.log_place(&m, place)?;
+        *lock(&m.cut_off) = None;
         self.run(&m, &mut g, TurnEvent::Picked { seat: seat.to_string() });
         Ok(())
     }
@@ -676,6 +714,9 @@ impl Inner {
         let m = self.meet(id)?;
         self.cx.mouth.stop();
         let mut g = m.gate.lock().await;
+        if let Some(s) = g.speech.as_ref() {
+            *lock(&m.cut_off) = Some(s.seat.clone());
+        }
         self.run(&m, &mut g, TurnEvent::Interrupted);
         Ok(())
     }
@@ -941,8 +982,10 @@ impl Inner {
             m.warn(format!("找不到座位 {id}，當作略過"));
         }
         let mut asked: Vec<(Seat, Situation)> = Vec::new();
-        // the seat that speaks without a hand when it was a question and every seat passes
+        // the seat that speaks without a hand when it was a question and every seat passes: the one
+        // the author just cut off (he is correcting it), else the one that spoke least recently
         let mut forced: Option<SeatId> = None;
+        let cut_off = lock(&m.cut_off).take().filter(|id| seats.contains(id));
         match self.cx.store.log(&m.id) {
             Ok(log) => {
                 for seat in m.meeting.seats.iter().filter(|s| seats.contains(&s.id)) {
@@ -952,7 +995,7 @@ impl Inner {
                     }
                 }
                 if asks_for_an_answer(&log) {
-                    forced = least_recent_expert(asked.iter().map(|(s, _)| s), &log);
+                    forced = cut_off.filter(|id| asked.iter().any(|(s, _)| &s.id == id)).or_else(|| least_recent_expert(asked.iter().map(|(s, _)| s), &log));
                 }
             }
             Err(e) => m.warn(format!("發言紀錄讀不到，這一輪舉手都當作略過：{e}")),
@@ -1323,6 +1366,7 @@ impl Inner {
                 }
             }
             first = false;
+            self.arm_probe(m);
             if !self.briefed(m, &seat.id) {
                 break;
             }
@@ -1354,7 +1398,14 @@ impl Inner {
     /// written once more (no new search round: their new questions wait for the next time).
     async fn after_queries(self: &Arc<Self>, m: &Arc<Meet>, round: Result<desk::Queried>) -> Vec<Seat> {
         match round {
-            Ok(desk::Queried { grown, failed }) => {
+            Ok(desk::Queried { grown, failed, paused }) => {
+                if let Some(why) = &paused {
+                    // the cloud is paused: the questions stay open and are asked after it (said once)
+                    self.cloud_refused(m, why);
+                    self.arm_probe(m);
+                } else if !grown.is_empty() {
+                    self.cloud_back(m);
+                }
                 let mut seats: Vec<Seat> = Vec::new();
                 for id in grown {
                     match m.meeting.seat(&id) {
@@ -1447,6 +1498,11 @@ impl Inner {
     /// while the author reads, and not only after the next speech; a seat written for again reads
     /// again.
     async fn answer_ahead(self: &Arc<Self>, m: &Arc<Meet>) {
+        // the cloud is paused and the probe that asks again is waiting (`arm_probe`): the questions
+        // stay open until then, and no round of its own asks the cloud meanwhile
+        if lock(&m.cloud_down).is_some() && m.probe_armed.load(Ordering::SeqCst) {
+            return;
+        }
         for seat in self.answer(m).await {
             self.read_ahead(m, &seat);
         }
@@ -1544,7 +1600,9 @@ impl Inner {
         if exchange.len() > GHOST_EXCHANGE {
             exchange.drain(..exchange.len() - GHOST_EXCHANGE);
         }
-        let queries: Vec<Query> = store.queries(id)?.into_iter().filter(|q| q.seat == seat.id && q.state != QueryState::Failed).collect();
+        // every question of the meeting, whoever asked it and in whatever state: the 背後靈 must not ask what
+        // the meeting has asked (its own are first, the answers of the others come with their words)
+        let queries: Vec<Query> = store.queries(id)?;
         let before = self.spy.status(id, &seat.id).unwrap_or_else(|| self.default_status(id, &seat.id));
         let input = BriefIn {
             meeting: m.meeting.clone(),
@@ -1575,9 +1633,13 @@ impl Inner {
             let _held = desk::desk_lock();
             store.put_brief(id, &seat.id, Brief::new(Brief::OVERALL, t, text::paper_stamp(&paper), latest))?;
         }
+        // a brief that was not written because the cloud is paused is owed, not given up: the stock
+        // asks again at the next chance, and one brief then covers everything said meanwhile
+        let paused = out.why.as_deref().is_some_and(|w| llm::paused_in(w).is_some());
         if stored {
             m.wrote(&seat.id, file);
-        } else {
+            self.cloud_back(m);
+        } else if !paused {
             m.gave_up(&seat.id, file, &stamp);
         }
         {
@@ -1592,7 +1654,9 @@ impl Inner {
                 m.warn(w);
             }
         }
-        if let Some(why) = &out.why {
+        if let Some(why) = &out.why
+            && !self.cloud_refused(m, why)
+        {
             m.warn(format!("{} 的背後靈這次沒有更新：{why}", seat.role.name));
         }
         for note in &out.notes {
@@ -1619,12 +1683,56 @@ impl Inner {
                 let reading = desk::note(&me.cx, &m.id).await;
                 if reading.is_ok()
                     && let Err(e) = desk::tidy(&me.cx, &m.id).await
+                    && !me.cloud_refused(&m, &e.to_string())
                 {
                     m.warn(format!("書記沒有整理成：{e}"));
                 }
                 reading
             };
             me.after_note(&m, reading).await;
+        });
+    }
+
+    // ── a refused cloud ────────────────────────────────
+
+    /// `why` is the error of a call that was not made (or was refused) because the cloud is paused
+    /// ([`llm::paused_in`]): then the meeting is told once, with the provider's own words, what
+    /// happens meanwhile and when it is tried again; the caller says nothing more of its own.
+    /// `false` = it was another error.
+    fn cloud_refused(&self, m: &Meet, why: &str) -> bool {
+        let Some(p) = llm::paused_in(why) else { return false };
+        let mut down = lock(&m.cloud_down);
+        if down.is_none() {
+            m.warn(format!("雲端模型現在不能用（{}）。背後靈和上網查資料先暫停，書記改用本機，會議可以繼續；約 {} 分鐘後會再試。", p.reason, p.minutes));
+        }
+        *down = Some(p.minutes);
+        true
+    }
+
+    /// A call of the cloud worked: when it was down, that is said once.
+    fn cloud_back(&self, m: &Meet) {
+        if lock(&m.cloud_down).take().is_some() {
+            m.warn("雲端模型恢復了。".to_string());
+        }
+    }
+
+    /// While the cloud is down, one task waits for the pause to end (nobody has to speak for the work
+    /// that is owed to go on) and then lets every seat's 背後靈 write once more (which covers what was
+    /// missed: one brief per seat) and the search person answer what waited. If the cloud still
+    /// refuses, the task is made again by the refusal.
+    fn arm_probe(self: &Arc<Self>, m: &Arc<Meet>) {
+        let Some(minutes) = *lock(&m.cloud_down) else { return };
+        if m.probe_armed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let wait = lock(&self.probe_after).unwrap_or(std::time::Duration::from_secs(minutes * 60));
+        let (me, m) = (self.clone(), m.clone());
+        // not a tracked task (`Conductor::settled` does not wait minutes for it)
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            m.probe_armed.store(false, Ordering::SeqCst);
+            me.brief_round(&m, None);
+            me.answer_ahead(&m).await;
         });
     }
 
@@ -1689,9 +1797,15 @@ impl Inner {
     /// speech, its hand goes up with the report (nobody is cut off), and it no longer shows as
     /// asking. What the deadline left unfinished goes on in the background; the record is read.
     async fn report_back(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, r: desk::Quick) {
-        if let Some(w) = &r.warning {
+        if let Some(w) = &r.warning
+            && !self.cloud_refused(m, w)
+        {
             m.warn(w.clone());
         }
+        if r.found {
+            self.cloud_back(m);
+        }
+        self.arm_probe(m);
         {
             let mut all = lock(&m.arrived);
             let mine = all.entry(seat.id.clone()).or_default();
@@ -1741,7 +1855,11 @@ impl Inner {
                 self.run(m, &mut g, TurnEvent::ScribeHand { hand });
             }
             Ok(None) => {}
-            Err(e) => m.warn(format!("書記沒有記成：{e}")),
+            Err(e) => {
+                if !self.cloud_refused(m, &e.to_string()) {
+                    m.warn(format!("書記沒有記成：{e}"));
+                }
+            }
         }
     }
 }
@@ -2330,6 +2448,50 @@ mod tests {
         assert_eq!(passes_after("頁數上限是多少", &["expert-1", "expert-2", "expert-1"]).await[1], blank("expert-2"));
         assert_eq!(passes_after("審查是不是看可行性", &["expert-2", "expert-1"]).await[1], blank("expert-2"));
         assert_eq!(passes_after("不是這個意思。我是問頁數。", &["expert-1"]).await[1], blank("expert-2"));
+    }
+
+    #[tokio::test]
+    async fn after_a_cut_in_every_seat_passing_the_cut_seat_still_answers() {
+        let asked = || Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into()] };
+        let blank = |seat: &str| TurnEvent::Hands { hands: vec![Hand { seat: seat.into(), line: String::new() }] };
+        for interrupt_first in [false, true] {
+            // expert-2 is speaking (nobody spoke before, so the old rule would pick expert-1)
+            let f = Fakes::sample(0, 3_000);
+            let holding = Arc::new(Holding::default());
+            let c = with_speaker(&f, holding.clone());
+            f.script(vec![turn(Some("expert-2")), speak("expert-2", None)]);
+            c.pick(M, "expert-2").await.unwrap();
+            holding.started.notified().await;
+            if interrupt_first {
+                f.script(vec![Command::Stop { seat: "expert-2".into() }, turn(None)]);
+                c.interrupt(M).await.unwrap();
+                f.script(vec![asked()]);
+            } else {
+                f.script(vec![Command::Stop { seat: "expert-2".into() }, asked()]);
+            }
+            c.say(M, "不是這個意思。我是問頁數上限。", None).await.unwrap();
+            c.settled().await;
+            let hands = fed(&f).into_iter().find_map(|e| if let TurnEvent::Hands { .. } = e { Some(e) } else { None });
+            assert_eq!(hands, Some(blank("expert-2")), "interrupt first: {interrupt_first}");
+            // the next question is back to the seat that spoke least recently
+            f.script(vec![asked()]);
+            c.say(M, "那第二年呢？", None).await.unwrap();
+            c.settled().await;
+            let all: Vec<TurnEvent> = fed(&f).into_iter().filter(|e| matches!(e, TurnEvent::Hands { .. })).collect();
+            assert_eq!(all.last(), Some(&blank("expert-1")), "interrupt first: {interrupt_first}");
+        }
+        // named seat wins: said to expert-1 after a cut of expert-2, nobody is asked at all
+        let f = Fakes::sample(0, 3_000);
+        let holding = Arc::new(Holding::default());
+        let c = with_speaker(&f, holding.clone());
+        f.script(vec![turn(Some("expert-2")), speak("expert-2", None)]);
+        c.pick(M, "expert-2").await.unwrap();
+        holding.started.notified().await;
+        f.script(vec![Command::Stop { seat: "expert-2".into() }, turn(None)]);
+        c.interrupt(M).await.unwrap();
+        c.say(M, "影像，頁數呢？", Some("expert-1")).await.unwrap();
+        c.settled().await;
+        assert!(lock(&meet(&c).cut_off).is_none());
     }
 
     #[tokio::test]
@@ -3343,18 +3505,20 @@ mod tests {
         let first = status("expert-2", Link::Ok, Some("2026-12-05T10:00:00Z"), true);
         let writes = |queries: &[&str]| BriefOut { status: first.clone(), brief: Some("寫了".into()), overall: None, queries: queries.iter().map(|q| q.to_string()).collect(), why: None, notes: vec![] };
         ghost.tell("expert-2", writes(&["蒸散量怎麼算？", "蒸散量怎麼算？ ", "葉面積指數的範圍？"]));
-        ghost.tell("expert-2", writes(&["蒸散量怎麼算？"]));
+        ghost.tell("expert-2", writes(&["蒸散量怎麼算？", "葉面積指數的範圍？"]));
 
         c.inner.update_seat(&m, &seat).await;
         let qs = f.store.queries(M).unwrap();
-        assert_eq!(qs.iter().map(|q| (q.seat.as_str(), q.question.as_str(), q.state)).collect::<Vec<_>>(), [("expert-2", "蒸散量怎麼算？", QueryState::Open), ("expert-2", "葉面積指數的範圍？", QueryState::Open)]);
-        assert!(qs[0].id.starts_with('q') && qs[0].id != qs[1].id);
+        // one new lookup per brief: the second question is left out (and said), not kept for later
+        assert_eq!(qs.iter().map(|q| (q.seat.as_str(), q.question.as_str(), q.state)).collect::<Vec<_>>(), [("expert-2", "蒸散量怎麼算？", QueryState::Open)]);
+        assert!(qs[0].id.starts_with('g'));
+        assert!(warnings(&c).await.iter().any(|w| w.contains("多要了 1 題")));
         // the seat shows when its 文案 was written (not what the ghost said), and that it is asking
         let sent = statuses(&f);
         assert_eq!((sent.len(), sent[0].seat.as_str(), sent[0].link, sent[0].asking), (1, "expert-2", Link::Ok, true));
         assert_eq!(sent[0].updated, latest_at(&f.store.briefs(M, "expert-2").unwrap()));
 
-        // the second time it asks the same question again, which is not stored again
+        // the second time it asks the first question again, which is not stored again, and the other
         c.inner.update_seat(&m, &seat).await;
         assert_eq!(f.store.queries(M).unwrap().len(), 2);
         assert_eq!(brief_of(&f, "expert-2", "intro.tex").map(|b| b.version), Some(2), "the first section, as nobody looked anywhere");
@@ -3365,7 +3529,7 @@ mod tests {
         assert!(inputs[1].exchange.is_empty(), "what it saw is not told again");
         assert_eq!(inputs[0].before, status("expert-2", Link::Ok, None, false));
         assert_eq!(inputs[1].before, sent[0], "it is told how it stood after the last update");
-        assert!(inputs[0].queries.is_empty() && inputs[1].queries.len() == 2);
+        assert!(inputs[0].queries.is_empty() && inputs[1].queries.len() == 1);
     }
 
     #[tokio::test]
@@ -3658,7 +3822,7 @@ mod tests {
         let c = conductor(&f);
         let m = meet(&c);
         let grown = vec!["expert-2".to_string(), "expert-2".to_string(), "user".into(), "echo".into(), AUTHOR.into(), "nobody".into()];
-        c.inner.after_queries(&m, Ok(desk::Queried { grown, failed: Vec::new() })).await;
+        c.inner.after_queries(&m, Ok(desk::Queried { grown, failed: Vec::new(), paused: None })).await;
         let mut calls = lock(&f.ghost.calls).clone();
         calls.sort();
         assert_eq!(calls, ["expert-2", "user"], "each once, only seats with a buffer");
@@ -3683,7 +3847,7 @@ mod tests {
         }
         let n = statuses(&f).len();
         let failed = vec![("expert-3".to_string(), "樹冠覆蓋率怎麼量？".to_string(), "現在不能上網查".to_string()), ("expert-3".to_string(), "第二個問題".to_string(), "現在不能上網查".to_string())];
-        c.inner.after_queries(&m, Ok(desk::Queried { grown: Vec::new(), failed })).await;
+        c.inner.after_queries(&m, Ok(desk::Queried { grown: Vec::new(), failed, paused: None })).await;
 
         let w = c.view(M).await.unwrap().warnings;
         assert!(w.iter().any(|x| x.contains("樹冠覆蓋率怎麼量？") && x.contains("現在不能上網查")) && w.iter().any(|x| x.contains("第二個問題")), "{w:?}");
@@ -4286,6 +4450,151 @@ mod tests {
             c.say(M, text, None).await.unwrap();
         }
 
+        // ── a refused cloud ──
+
+        const SPEND: &str = "You've hit your monthly spend limit";
+
+        /// A search person whose cloud refuses until it is let work again; every call is counted.
+        struct Refusing {
+            refuses: std::sync::atomic::AtomicBool,
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl Refusing {
+            fn new() -> Arc<Refusing> {
+                Arc::new(Refusing { refuses: std::sync::atomic::AtomicBool::new(true), calls: Mutex::new(Vec::new()) })
+            }
+            fn works_again(&self) {
+                self.refuses.store(false, Ordering::SeqCst);
+            }
+        }
+
+        #[async_trait]
+        impl Search for Refusing {
+            async fn answer(&self, _cloud: &lc_core::Cloud, question: &str, _about: &str) -> Result<SearchAnswer> {
+                lock(&self.calls).push(question.to_string());
+                if self.refuses.load(Ordering::SeqCst) {
+                    return Err(Error::Unavailable(crate::llm::paused_message(SPEND, Duration::from_secs(120))));
+                }
+                Ok(SearchAnswer { text: format!("查到的：{question}。這是第二句。"), sources: vec![Source { url: "https://example.org/found".into(), title: "查到的頁面".into() }] })
+            }
+        }
+
+        fn paused_brief(seat: &str) -> BriefOut {
+            BriefOut {
+                status: SeatStatus { seat: seat.into(), link: Link::Ok, updated: None, asking: false },
+                brief: None,
+                overall: None,
+                queries: vec![],
+                why: Some(crate::llm::paused_message(SPEND, Duration::from_secs(120))),
+                notes: vec![],
+            }
+        }
+
+        fn said_once(w: &[String], word: &str) -> usize {
+            w.iter().filter(|x| x.contains(word)).count()
+        }
+
+        #[tokio::test]
+        async fn a_refused_cloud_is_paused_and_said_once() {
+            let f = Fakes::sample(10, 3_000);
+            let (speaker, search) = (Arc::new(Saying::default()), Refusing::new());
+            speaker.says("expert-1", MARKED);
+            let c = room(&f, speaker.clone(), search.clone(), None, 5_000, 5_000);
+            script_promise(&f);
+            author_asks(&c, "樹冠密度對降溫的影響有數字嗎？").await;
+            c.settled().await;
+            // a second lookup of the same seat, another question: the refusal is not said again
+            speaker.says("expert-1", "這個也要查。\n〔要查：行道樹的葉面積指數〕");
+            script_promise(&f);
+            author_asks(&c, "葉面積指數呢？").await;
+            c.settled().await;
+            let w = warnings(&c).await;
+            assert_eq!(said_once(&w, "雲端模型現在不能用"), 1, "{w:?}");
+            assert!(w.iter().any(|x| x.contains(SPEND) && x.contains("書記改用本機") && x.contains("分鐘後會再試")), "{w:?}");
+            assert_eq!(w.iter().filter(|x| x.contains("沒查到") || x.contains("查不到") || x.contains("上網查失敗")).count(), 0, "no warning of its own per call: {w:?}");
+        }
+
+        #[tokio::test]
+        async fn a_promised_lookup_reports_at_once_when_the_cloud_is_paused() {
+            let f = Fakes::sample(10, 3_000);
+            let (speaker, search) = (Arc::new(Saying::default()), Refusing::new());
+            speaker.says("expert-1", MARKED);
+            let c = room(&f, speaker, search.clone(), None, 5_000, 5_000);
+            script_promise(&f);
+            author_asks(&c, "樹冠密度對降溫的影響有數字嗎？").await;
+            c.settled().await;
+            let hands = raised(&f);
+            assert_eq!(hands.len(), 1, "the seat reports back, not after the whole timeout: {hands:?}");
+            assert!(hands[0].line.starts_with("沒查到"), "{}", hands[0].line);
+            assert_eq!(lock(&search.calls).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn queued_lookups_wait_for_the_cloud_and_run_after() {
+            let f = Fakes::sample(10, 3_000);
+            let (search, ghost) = (Refusing::new(), Arc::new(Recording::default()));
+            let c = room(&f, Arc::new(Saying::default()), search.clone(), Some(ghost.clone()), 5_000, 5_000);
+            // the pause lasts longer than the checks below (the double keeps no time of its own)
+            *lock(&c.inner.probe_after) = Some(Duration::from_millis(400));
+            let asks = |seat: &str| BriefOut { queries: vec!["蒸散量怎麼算？".into()], ..paused_ok(seat) };
+            ghost.tell("expert-2", asks("expert-2"));
+            f.script(vec![Command::Ghost { seat: "expert-2".into() }]);
+            author_asks(&c, "蒸散量？").await;
+            c.settled().await;
+            until("the search person tried", || !lock(&search.calls).is_empty()).await;
+            c.settled().await;
+            let open = f.store.queries(M).unwrap();
+            assert_eq!(open.iter().map(|q| q.state).collect::<Vec<_>>(), [QueryState::Open], "a refused question waits, it is not failed: {open:?}");
+            let tries = lock(&search.calls).len();
+            assert_eq!(tries, 1, "nobody asks the cloud again while it is paused");
+            search.works_again();
+            until("the question was answered after the pause", || f.store.queries(M).unwrap().iter().any(|q| q.state == QueryState::Done)).await;
+            let w = warnings(&c).await;
+            assert_eq!(said_once(&w, "雲端模型現在不能用"), 1, "{w:?}");
+            assert_eq!(said_once(&w, "雲端模型恢復了"), 1, "{w:?}");
+        }
+
+        fn paused_ok(seat: &str) -> BriefOut {
+            BriefOut {
+                status: SeatStatus { seat: seat.into(), link: Link::Ok, updated: Some(text::now()), asking: false },
+                brief: Some("寫了".into()),
+                overall: None,
+                queries: vec![],
+                why: None,
+                notes: vec![],
+            }
+        }
+
+        #[tokio::test]
+        async fn one_brief_after_the_pause_covers_what_was_missed() {
+            let f = Fakes::sample(10, 3_000);
+            let ghost = Arc::new(Recording::default());
+            let c = with_ghost(&f, ghost.clone());
+            *lock(&c.inner.probe_after) = Some(Duration::from_millis(60));
+            for seat in ["expert-1", "expert-2", "expert-3", "user"] {
+                ghost.tell(seat, paused_brief(seat));
+            }
+            f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+            author_asks(&c, "第一個問題").await;
+            c.settled().await;
+            assert!(brief_of(&f, "expert-1", "intro.tex").is_none(), "no brief while the cloud is paused");
+            let w = warnings(&c).await;
+            assert_eq!(said_once(&w, "雲端模型現在不能用"), 1, "{w:?}");
+            assert_eq!(said_once(&w, "背後靈這次沒有更新"), 0, "the pause is not one more failure per seat: {w:?}");
+            let last_seq = f.store.log(M).unwrap().last().unwrap().seq;
+            until("the briefs after the pause", || brief_of(&f, "expert-1", "intro.tex").is_some()).await;
+            for seat in ["expert-1", "expert-2", "expert-3", "user"] {
+                until("every seat has its brief", || brief_of(&f, seat, "intro.tex").is_some()).await;
+                let b = brief_of(&f, seat, "intro.tex").unwrap();
+                assert_eq!(b.upto, last_seq, "{seat}: one brief covers what was said meanwhile");
+                assert_eq!(ghost.asked().iter().filter(|(s, _)| s == seat).count(), 2, "{seat}: the refused call and one after the pause");
+            }
+            until("said once that it is back", || f.store.warnings(M).len() + 1 > 0).await;
+            let w = warnings(&c).await;
+            assert_eq!(said_once(&w, "雲端模型恢復了"), 1, "{w:?}");
+        }
+
         // ── B1, B2: the scribe and every seat's 背後靈 ──
 
         #[tokio::test]
@@ -4657,10 +4966,10 @@ mod tests {
             let w = warnings(&c).await;
             let said: Vec<&String> = w.iter().filter(|x| x.contains("多要了")).collect();
             assert_eq!(said.len(), 1, "{w:?}");
-            assert!(said[0].contains("3 題") && said[0].contains("每一席最多同時查 2 題"), "{}", said[0]);
-            // two were searched, the three others were not stored as anything
-            assert_eq!(search.calls().len(), desk::SEAT_OPEN);
-            assert_eq!(f.store.queries(M).unwrap().len(), desk::SEAT_OPEN);
+            assert!(said[0].contains("4 題") && said[0].contains("每一席最多同時查 2 題") && said[0].contains("每次最多先查 1 題"), "{}", said[0]);
+            // one was searched (one new lookup per brief), the four others were not stored as anything
+            assert_eq!(search.calls().len(), desk::GHOST_PER_BRIEF);
+            assert_eq!(f.store.queries(M).unwrap().len(), desk::GHOST_PER_BRIEF);
         }
 
         #[tokio::test]

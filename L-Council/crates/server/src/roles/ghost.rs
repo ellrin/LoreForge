@@ -26,6 +26,8 @@ const QUERIES_MAX: usize = 3;
 /// tokens. The 背後靈 is a cloud model: this is far above what a seat's local model reads.
 const UTTERANCE_TOKENS: usize = 30_000;
 
+/// How much of another seat's answer is shown beside its question in the list of questions asked.
+const ASKED_ANSWER_CHARS: usize = 400;
 /// Where the questions already asked begin in the request.
 const ASKED_HEAD: &str = "〔已經問過搜尋人員的問題〕\n";
 
@@ -51,7 +53,7 @@ fn state_label(s: QueryState) -> &'static str {
         QueryState::Open => "還沒有答案",
         QueryState::Running => "正在查",
         QueryState::Done => "已查到",
-        QueryState::Failed => "沒查到，可以換個問法再問",
+        QueryState::Failed => "沒查到，不用再問同樣的",
     }
 }
 
@@ -384,7 +386,19 @@ fn exchange_text(input: &BriefIn) -> String {
         s.push_str("（還沒有）\n");
     }
     for q in &input.queries {
-        s.push_str(&format!("- {}（{}）\n", q.question.trim(), state_label(q.state)));
+        if q.seat == input.seat.id {
+            s.push_str(&format!("- {}（{}）\n", q.question.trim(), state_label(q.state)));
+            continue;
+        }
+        // asked by another seat or by the author: the same question is not asked again; what was
+        // found is here to use
+        let who = if q.seat == lc_core::AUTHOR { "作者問的".to_string() } else { format!("{}問的", input.meeting.name_of(&q.seat)) };
+        if q.state == QueryState::Done && !q.answer.trim().is_empty() {
+            let answer: String = q.answer.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(ASKED_ANSWER_CHARS).collect();
+            s.push_str(&format!("- {}（{who}，已查到，答案：{answer}）\n", q.question.trim()));
+        } else {
+            s.push_str(&format!("- {}（{who}，{}）\n", q.question.trim(), state_label(q.state)));
+        }
     }
     s
 }
@@ -517,7 +531,10 @@ impl Ghost for CloudGhost {
         let (part_name, whole_name) = if talk { ("議題".to_string(), "全部內容") } else { (format!("「{}」這一節", section.title.trim()), "全篇") };
         let brief = fit_text(Some(&reply.brief), BRIEF_TOKENS, &part_name, &mut notes);
         let overall = fit_text(reply.overall.as_deref(), OVERALL_TOKENS, whole_name, &mut notes);
-        let queries = brief_queries(&reply.queries.unwrap_or_default(), &input.queries);
+        // only its own questions are dropped here: one another seat or the author asked is judged at
+        // the offer (`desk::offer_queries`), which gives this seat the answer when there is one
+        let own: Vec<Query> = input.queries.iter().filter(|q| q.seat == input.seat.id).cloned().collect();
+        let queries = brief_queries(&reply.queries.unwrap_or_default(), &own);
         // the time moves only when something was written
         let grew = brief.is_some() || overall.is_some();
         let status = SeatStatus { seat: input.seat.id.clone(), link: Link::Ok, updated: if grew { Some(now()) } else { input.before.updated.clone() }, asking: !queries.is_empty() };
@@ -1016,6 +1033,33 @@ mod tests {
             input.queries = vec![query("ABC DEF", QueryState::Done)];
             let out = ghost.brief(input).await;
             assert!(out.queries.is_empty() && !out.status.asking);
+        }
+
+        /// The list of questions asked holds every question of the meeting: the seat's own, another
+        /// seat's and the author's, in every state, and an answer found for someone else comes with it.
+        #[tokio::test]
+        async fn the_list_of_questions_asked_is_the_whole_meetings() {
+            let (ghost, models) = ghost(&answer("好。", None, &["樹冠覆蓋率怎麼量？", "新的問題"]));
+            let mut input = brief_in();
+            let other = |id: &str, seat: &str, q: &str, state: QueryState, a: &str| Query { id: id.into(), seat: seat.into(), question: q.into(), state, answer: a.into(), sources: vec![], at: String::new() };
+            input.queries = vec![
+                other("g1", SEAT, "自己問的蒸散量", QueryState::Running, ""),
+                other("g2", "expert-2", "別席問的頁數規定", QueryState::Done, "上限三十頁。\n第二句。"),
+                other("g3", "expert-3", "別席問的失敗題", QueryState::Failed, ""),
+                other("q4", "author", "作者問的樹冠覆蓋率怎麼量？", QueryState::Done, "投影面積比。"),
+                other("g5", "expert-2", "別席還在查的光譜", QueryState::Open, ""),
+            ];
+            let out = ghost.brief(input).await;
+            let ask = sent_once(&models);
+            let asked = &ask.user[at(&ask.user, ASKED_HEAD)..];
+            assert!(asked.contains("- 自己問的蒸散量（正在查）"), "{asked}");
+            assert!(asked.contains("- 別席問的頁數規定（") && asked.contains("已查到，答案：上限三十頁。 第二句。"), "{asked}");
+            assert!(asked.contains("- 別席問的失敗題（") && asked.contains("沒查到，不用再問同樣的"), "{asked}");
+            assert!(asked.contains("- 作者問的樹冠覆蓋率怎麼量？（作者問的，已查到，答案：投影面積比。）"), "{asked}");
+            assert!(asked.contains("- 別席還在查的光譜（") && asked.contains("還沒有答案"), "{asked}");
+            // what it asks for is judged against its own questions here; the others' at the offer, which
+            // gives it the answer
+            assert_eq!(out.queries, vec!["樹冠覆蓋率怎麼量？", "新的問題"]);
         }
 
         // ── step 3: limits and pictures ─────────────────────

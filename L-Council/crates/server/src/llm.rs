@@ -18,8 +18,9 @@ use lore_llm::{LlmError, LlmProvider, LlmRequest, ModelRef, ProviderFactory, Rou
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Keychain service of the data id `LoreCouncil`.
 pub const SERVICE: &str = "LoreCouncil";
@@ -38,6 +39,61 @@ pub mod task {
     pub const PREP_RANK: &str = "lc-prep-rank";
     pub const PREP_NOTES: &str = "lc-prep-notes";
     pub const ALL: [&str; 9] = [HAND, SPEAK, GHOST, SEARCH, SCRIBE, SUGGEST, PREP_QUERIES, PREP_RANK, PREP_NOTES];
+}
+
+/// How long the cloud is left alone after it refused a call (and the first call after that is the
+/// probe); each refusal right after a pause doubles it, up to [`CLOUD_PAUSE_CAP_SECONDS`].
+pub const CLOUD_PAUSE_SECONDS: u64 = 120;
+pub const CLOUD_PAUSE_CAP_SECONDS: u64 = 900;
+/// What a cloud error that retrying at once cannot fix holds (case-folded): a spend limit, a quota,
+/// credit, a rate limit, an overloaded service, a login that is gone. A timeout or a reset
+/// connection (an unstable network) is not among them. (A bare "rate" would match "generate" and
+/// "accurate", so the rate words are spelled out.)
+const REFUSAL_WORDS: [&str; 14] = ["limit", "quota", "credit", "429", "rate limit", "rate_limit", "rate-limit", "ratelimit", "overloaded", "401", "403", "login", "log in", "not logged in"];
+/// A scribe call that failed (not refused) is tried on the cloud once more after this long, before
+/// the local model takes it.
+const SCRIBE_RETRY: Duration = Duration::from_secs(2);
+/// How often a local run of a background task looks whether a seat has begun to speak.
+const POLITE_POLL: Duration = Duration::from_millis(25);
+/// The words every message of a paused cloud begins with ([`paused_in`]).
+pub const PAUSED_MARK: &str = "雲端現在不能用";
+
+/// Whether the text of an error is a refusal that comes again at once if asked again ([`REFUSAL_WORDS`]).
+pub fn is_refusal(message: &str) -> bool {
+    let low = message.to_lowercase();
+    REFUSAL_WORDS.iter().any(|w| low.contains(w))
+}
+
+/// What a message of a paused cloud says: the provider's own words and the minutes until the next try.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paused {
+    pub reason: String,
+    pub minutes: u64,
+}
+
+/// The typed error of a call that was not made because the cloud is paused (the error type of the
+/// app has no variant for it: it is an `Unavailable` with this shape, read back by [`paused_in`]).
+pub fn paused_message(reason: &str, wait: Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60).max(1);
+    format!("{PAUSED_MARK}（{}）。約 {minutes} 分鐘後會再試。", reason.trim())
+}
+
+/// `Some` when `message` is [`paused_message`]'s.
+pub fn paused_in(message: &str) -> Option<Paused> {
+    let rest = message.trim().strip_prefix(PAUSED_MARK)?.strip_prefix('（')?;
+    let (reason, tail) = rest.rsplit_once("）。約 ")?;
+    let minutes = tail.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()?;
+    Some(Paused { reason: reason.to_string(), minutes })
+}
+
+/// [`paused_in`] of an error.
+pub fn paused_of(e: &Error) -> Option<Paused> {
+    paused_in(&e.to_string())
+}
+
+/// The tasks whose engine is the cloud by default: a refusal of the cloud pauses them all.
+fn cloud_task(task: &str) -> bool {
+    !matches!(task, task::HAND | task::SPEAK)
 }
 
 /// One request: what the model is told once, what it is asked, and (for JSON) the shape wanted.
@@ -135,6 +191,31 @@ pub struct Models {
     /// `LORECOUNCIL_TRACE=<dir>` (or [`Models::traced`]): every call is written there, one JSON file
     /// each ([`write_trace`]). Off by default.
     trace: Option<std::path::PathBuf>,
+    /// The cloud, left alone for a while after it refused ([`Models::open_pause`]).
+    pause: Mutex<PauseState>,
+    pause_base: Duration,
+    pause_cap: Duration,
+    /// Seats speaking or being asked for their hand, counted by the conductor: a local run of a
+    /// background task (the scribe on the local model) waits for zero and stands aside when it rises.
+    foreground: Arc<AtomicUsize>,
+    scribe_retry: Duration,
+    /// Scripted: the local model of a task, for when the cloud is paused or has failed.
+    local: BTreeMap<String, Arc<dyn LlmProvider>>,
+}
+
+#[derive(Default)]
+struct PauseState {
+    until: Option<Instant>,
+    /// Refusals in a row without a call that worked: the pause doubles with each.
+    streak: u32,
+    reason: String,
+}
+
+/// A call that failed: the text of the error, and the message of the paused cloud when the cloud
+/// refused it (that is what the caller gets, not the provider's own words).
+struct Failed {
+    text: String,
+    refused: Option<String>,
 }
 
 /// Which engine answered, as far as it is known (for the trace).
@@ -278,6 +359,96 @@ fn write_trace(dir: &Path, task: &str, ask: &Ask, used: &Used, done: &std::resul
 }
 
 impl Models {
+    fn build(tasks: TaskTable, backend: Backend, taiwan: bool, trace: Option<std::path::PathBuf>) -> Models {
+        Models {
+            tasks,
+            backend,
+            sent: Mutex::new(Vec::new()),
+            taiwan,
+            trace,
+            pause: Mutex::new(PauseState::default()),
+            pause_base: Duration::from_secs(CLOUD_PAUSE_SECONDS),
+            pause_cap: Duration::from_secs(CLOUD_PAUSE_CAP_SECONDS),
+            foreground: Arc::new(AtomicUsize::new(0)),
+            scribe_retry: SCRIBE_RETRY,
+            local: BTreeMap::new(),
+        }
+    }
+
+    /// The count of seats that speak or are asked for a hand, which the conductor keeps.
+    pub fn foreground(&self) -> Arc<AtomicUsize> {
+        self.foreground.clone()
+    }
+
+    /// Tests: the pause and the wait before the scribe's second try are this long.
+    pub fn with_waits(mut self, pause: Duration, cap: Duration, scribe_retry: Duration) -> Models {
+        self.pause_base = pause;
+        self.pause_cap = cap;
+        self.scribe_retry = scribe_retry;
+        self
+    }
+
+    /// Scripted: `provider` is the local model of `task` (what a paused or failing cloud falls back to).
+    pub fn with_local(mut self, task: &str, provider: Arc<dyn LlmProvider>) -> Models {
+        self.local.insert(task.to_string(), provider);
+        self
+    }
+
+    /// How long the cloud is paused still, and why.
+    pub fn paused(&self) -> Option<(Duration, String)> {
+        let st = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+        let left = st.until?.checked_duration_since(Instant::now())?;
+        Some((left, st.reason.clone()))
+    }
+
+    /// The cloud refused a call: it is left alone for [`CLOUD_PAUSE_SECONDS`] (doubled for each
+    /// refusal right after a pause, at most [`CLOUD_PAUSE_CAP_SECONDS`]). Returns the message of the
+    /// call that was refused.
+    fn open_pause(&self, reason: &str) -> String {
+        let mut st = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = self.pause_base.saturating_mul(1u32 << st.streak.min(10)).min(self.pause_cap);
+        st.streak += 1;
+        st.until = Some(Instant::now() + wait);
+        st.reason = reason.to_string();
+        paused_message(reason, wait)
+    }
+
+    /// A cloud call worked: no pause, and the next refusal starts at the shortest one again.
+    fn cloud_worked(&self) {
+        let mut st = self.pause.lock().unwrap_or_else(|e| e.into_inner());
+        st.until = None;
+        st.streak = 0;
+    }
+
+    /// `Some(message)` while the cloud is paused.
+    fn pause_message(&self) -> Option<String> {
+        let (left, reason) = self.paused()?;
+        Some(paused_message(&reason, left))
+    }
+
+    /// A call of the local model for a background task: it starts when no seat is speaking, and when a
+    /// seat begins to speak meanwhile the call is dropped (the model is free for the seat) and made
+    /// again once the seat is done. Anything else is called at once.
+    async fn call_politely(&self, task_id: &str, p: &dyn LlmProvider, req: &LlmRequest, call: &Call<'_>, began: &AtomicBool) -> std::result::Result<Out, LlmError> {
+        if !cloud_task(task_id) {
+            return call_on(p, req, call, began).await;
+        }
+        loop {
+            while self.foreground.load(Ordering::SeqCst) > 0 {
+                tokio::time::sleep(POLITE_POLL).await;
+            }
+            let aside = async {
+                while self.foreground.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(POLITE_POLL).await;
+                }
+            };
+            tokio::select! {
+                done = call_on(p, req, call, began) => return done,
+                _ = aside => {}
+            }
+        }
+    }
+
     /// Task table = lore-llm's bundled tasks + `tasks.toml` + `private/LoreCouncil/tasks.toml`.
     pub fn new(home: Option<lore_home::Home>, data: &Path) -> Models {
         let tasks = task_table(Some(&data.join("tasks.toml"))).unwrap_or_else(|e| {
@@ -299,7 +470,7 @@ impl Models {
             home,
         };
         let trace = std::env::var_os("LORECOUNCIL_TRACE").map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty());
-        Models { tasks, backend: Backend::Real(Box::new(real)), sent: Mutex::new(Vec::new()), taiwan, trace }
+        Models::build(tasks, Backend::Real(Box::new(real)), taiwan, trace)
     }
 
     /// Every call from now on is written into `dir` ([`Models::run`]); what `LORECOUNCIL_TRACE`
@@ -327,7 +498,10 @@ impl Models {
     /// search, a provider that fails or waits).
     pub fn with_providers(providers: Vec<(&str, Arc<dyn LlmProvider>)>) -> Models {
         let map = providers.into_iter().map(|(t, p)| (t.to_string(), p)).collect();
-        Models { tasks: task_table(None).expect("built-in tasks"), backend: Backend::Scripted(map), sent: Mutex::new(Vec::new()), taiwan: true, trace: None }
+        // scripted models do not wait two seconds before the scribe's second try (tests ask for it with `with_waits`)
+        let mut models = Models::build(task_table(None).expect("built-in tasks"), Backend::Scripted(map), true, None);
+        models.scribe_retry = Duration::ZERO;
+        models
     }
 
     /// With a scripted backend: every request sent so far, `(task, ask)`, in order.
@@ -379,40 +553,125 @@ impl Models {
         done.map(|out| if all.trim().is_empty() { taiwan_out(out) } else { Out::Text(all.trim().to_string()) })
     }
 
+    /// The first engine of a call. A cloud call the cloud refused opens the pause; a scribe call
+    /// that failed in another way is made once more after [`SCRIBE_RETRY`] (the network may have
+    /// blinked); a local call of a background task stands aside for a speaking seat.
+    async fn try_engine(&self, task_id: &str, p: &dyn LlmProvider, req: &LlmRequest, cloud: bool, call: &Call<'_>, began: &AtomicBool) -> std::result::Result<Out, Failed> {
+        let first = if cloud { call_on(p, req, call, began).await } else { self.call_politely(task_id, p, req, call, began).await };
+        let err = match first {
+            Ok(out) => {
+                if cloud {
+                    self.cloud_worked();
+                }
+                return Ok(out);
+            }
+            Err(e) => e,
+        };
+        let text = err.to_string();
+        if cloud && is_refusal(&text) {
+            return Err(Failed { refused: Some(self.open_pause(&text)), text });
+        }
+        if cloud && task_id == task::SCRIBE && !began.load(Ordering::Relaxed) {
+            tokio::time::sleep(self.scribe_retry).await;
+            return match call_on(p, req, call, began).await {
+                Ok(out) => {
+                    self.cloud_worked();
+                    Ok(out)
+                }
+                Err(e) => {
+                    let text = e.to_string();
+                    Err(Failed { refused: is_refusal(&text).then(|| self.open_pause(&text)), text })
+                }
+            };
+        }
+        Err(Failed { text, refused: None })
+    }
+
     async fn run_raw(&self, task_id: &str, ask: &Ask, call: Call<'_>, used: &Mutex<Used>) -> std::result::Result<Out, String> {
         let req = ask.request();
         let began = AtomicBool::new(false);
+        let set_used = |u: Used| *used.lock().unwrap_or_else(|e| e.into_inner()) = u;
         match &self.backend {
             Backend::Scripted(map) => {
                 self.sent.lock().unwrap_or_else(|e| e.into_inner()).push((task_id.to_string(), ask.clone()));
+                let local = self.local.get(task_id);
+                let effort = ask.cloud.as_ref().map(|c| c.effort.clone());
+                // the cloud is paused: no call is made; a task with a local model runs there
+                if cloud_task(task_id)
+                    && let Some(msg) = self.pause_message()
+                {
+                    let Some(l) = local else { return Err(msg) };
+                    set_used(Used { model: l.id(), local: Some(true), effort });
+                    return self.call_politely(task_id, &**l, &req, &call, &began).await.map_err(|e| e.to_string());
+                }
                 let p = map.get(task_id).ok_or_else(|| format!("沒有可用的模型（{task_id}）"))?;
-                *used.lock().unwrap_or_else(|e| e.into_inner()) = Used { model: p.id(), local: None, effort: ask.cloud.as_ref().map(|c| c.effort.clone()) };
-                call_on(&**p, &req, &call, &began).await.map_err(|e| e.to_string())
+                set_used(Used { model: p.id(), local: None, effort: effort.clone() });
+                let failed = match self.try_engine(task_id, &**p, &req, cloud_task(task_id), &call, &began).await {
+                    Ok(out) => return Ok(out),
+                    Err(f) => f,
+                };
+                let Some(l) = local.filter(|_| !began.load(Ordering::Relaxed)) else { return Err(failed.refused.unwrap_or(failed.text)) };
+                set_used(Used { model: l.id(), local: Some(true), effort });
+                match self.call_politely(task_id, &**l, &req, &call, &began).await {
+                    Ok(out) => Ok(out),
+                    Err(e) => Err(failed.refused.unwrap_or_else(|| format!("{}；改用 {} 也失敗：{e}", failed.text, l.id()))),
+                }
             }
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
                 let opts = ask.route();
+                // the cloud is paused: no call is made to it; a task that may run on the local model
+                // does, the others say why they were not asked
+                if cloud_task(task_id)
+                    && let Some(msg) = self.pause_message()
+                {
+                    return match router.provider_for_with(task_id, &RouteOptions::prefer("local:current")).await {
+                        Ok(r) if !r.model.needs_network() => {
+                            set_used(Used { model: r.provider.id(), local: Some(true), effort: r.effort.clone() });
+                            self.call_politely(task_id, &*r.provider, &r.apply(req), &call, &began).await.map_err(|e| e.to_string())
+                        }
+                        _ => Err(msg),
+                    };
+                }
                 let route = router.provider_for_with(task_id, &opts).await.map_err(|e| e.payload(false)["error"].as_str().unwrap_or("模型不能用").to_string())?;
-                *used.lock().unwrap_or_else(|e| e.into_inner()) = Used { model: route.provider.id(), local: Some(!route.model.needs_network()), effort: ask.cloud.as_ref().map(|c| c.effort.clone()).or_else(|| route.effort.clone()) };
-                let failed = match call_on(&*route.provider, &route.apply(req.clone()), &call, &began).await {
+                let cloud = route.model.needs_network();
+                set_used(Used { model: route.provider.id(), local: Some(!cloud), effort: ask.cloud.as_ref().map(|c| c.effort.clone()).or_else(|| route.effort.clone()) });
+                let failed = match self.try_engine(task_id, &*route.provider, &route.apply(req.clone()), cloud && cloud_task(task_id), &call, &began).await {
                     Ok(out) => return Ok(out),
-                    Err(e) => e,
+                    Err(f) => f,
                 };
+                let fail = |f: Failed| f.refused.unwrap_or(f.text);
                 // the call itself failed: the other kind of engine, once; never after a speech
                 // has begun to reach the page (it would be said twice)
                 let one_kind = router.plan(task_id, &opts).is_none_or(|p| p.only.is_some());
                 if one_kind || began.load(Ordering::Relaxed) {
-                    return Err(failed.to_string());
+                    return Err(fail(failed));
                 }
-                let other = if route.model.needs_network() { "local:current" } else { "claude:selected" };
+                let other = if cloud { "local:current" } else { "claude:selected" };
                 let Ok(second) = router.provider_for_with(task_id, &RouteOptions::prefer(other)).await else {
-                    return Err(failed.to_string());
+                    return Err(fail(failed));
                 };
                 if second.provider.id() == route.provider.id() {
-                    return Err(failed.to_string());
+                    return Err(fail(failed));
                 }
-                *used.lock().unwrap_or_else(|e| e.into_inner()) = Used { model: second.provider.id(), local: Some(!second.model.needs_network()), effort: ask.cloud.as_ref().map(|c| c.effort.clone()).or_else(|| second.effort.clone()) };
-                call_on(&*second.provider, &second.apply(req), &call, &began).await.map_err(|e| format!("{failed}；改用 {} 也失敗：{e}", second.provider.id()))
+                let local = !second.model.needs_network();
+                set_used(Used { model: second.provider.id(), local: Some(local), effort: ask.cloud.as_ref().map(|c| c.effort.clone()).or_else(|| second.effort.clone()) });
+                let second_req = second.apply(req);
+                let done = if local { self.call_politely(task_id, &*second.provider, &second_req, &call, &began).await } else { call_on(&*second.provider, &second_req, &call, &began).await };
+                match done {
+                    Ok(out) => {
+                        if !local {
+                            self.cloud_worked();
+                        }
+                        Ok(out)
+                    }
+                    Err(e) => {
+                        if !local && is_refusal(&e.to_string()) {
+                            return Err(self.open_pause(&e.to_string()));
+                        }
+                        Err(failed.refused.unwrap_or_else(|| format!("{}；改用 {} 也失敗：{e}", failed.text, second.provider.id())))
+                    }
+                }
             }
         }
     }
@@ -657,5 +916,217 @@ mod tests {
         let a = Ask::of(&c);
         assert_eq!(a.system, c.system);
         assert!(a.user.starts_with(&c.stream) && a.user.ends_with(&c.ask) && a.schema.is_none());
+    }
+
+    // ── a refused cloud is left alone, a local run stands aside for a speech ──
+
+    use async_trait::async_trait;
+    use lore_llm::{Capabilities, LlmResponse};
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize as Count;
+
+    enum Reply {
+        Text(&'static str),
+        Refused,
+        Network,
+    }
+
+    /// A provider that answers from a list (the last one repeats), counts what it was asked and what it finished.
+    struct Probe {
+        name: &'static str,
+        script: Mutex<VecDeque<Reply>>,
+        started: Count,
+        finished: Count,
+        delay: Duration,
+    }
+
+    impl Probe {
+        fn new(name: &'static str, script: Vec<Reply>, delay: Duration) -> Arc<Probe> {
+            Arc::new(Probe { name, script: Mutex::new(script.into()), started: Count::new(0), finished: Count::new(0), delay })
+        }
+        fn started(&self) -> usize {
+            self.started.load(Ordering::SeqCst)
+        }
+        fn finished(&self) -> usize {
+            self.finished.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl LlmProvider for Probe {
+        fn id(&self) -> String {
+            self.name.into()
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities { json: true, vision: false, web: false, streaming: false, context: 100_000, needs_network: false }
+        }
+        async fn send(&self, _req: &LlmRequest) -> std::result::Result<LlmResponse, LlmError> {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            let next = {
+                let mut q = self.script.lock().unwrap();
+                if q.len() > 1 { q.pop_front() } else { q.front().map(|r| match r { Reply::Text(t) => Reply::Text(t), Reply::Refused => Reply::Refused, Reply::Network => Reply::Network }) }
+            };
+            self.finished.fetch_add(1, Ordering::SeqCst);
+            match next {
+                Some(Reply::Text(t)) => Ok(LlmResponse { text: t.into(), provider: self.id(), sources: vec![], usage: None }),
+                Some(Reply::Refused) => Err(LlmError::Api("claude".into(), 429, "You've hit your monthly spend limit".into())),
+                _ => Err(LlmError::Network(self.id(), "connection reset".into())),
+            }
+        }
+    }
+
+    fn ask() -> Ask {
+        Ask::new("系統", "問題")
+    }
+
+    fn quick(cloud: Arc<Probe>, task_id: &str) -> Models {
+        Models::with_providers(vec![(task_id, cloud as Arc<dyn LlmProvider>)]).with_waits(Duration::from_millis(80), Duration::from_millis(320), Duration::from_millis(5))
+    }
+
+    #[test]
+    fn what_a_refusal_is() {
+        for yes in ["You've hit your monthly spend limit", "HTTP 429 Too Many Requests", "rate limit reached", "Credit balance is too low", "quota exceeded", "API overloaded", "401 unauthorized", "403", "Not logged in · Please run /login"] {
+            assert!(is_refusal(yes), "{yes}");
+        }
+        for no in ["無法連線到 claude：timed out", "connection reset by peer", "回覆無法解析", "we generate an accurate answer"] {
+            assert!(!is_refusal(no), "{no}");
+        }
+        let msg = paused_message("You've hit your monthly spend limit", Duration::from_secs(120));
+        assert_eq!(paused_in(&msg), Some(Paused { reason: "You've hit your monthly spend limit".into(), minutes: 2 }));
+        assert_eq!(paused_in("無法連線"), None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_cloud_is_paused_and_said_once() {
+        let cloud = Probe::new("cloud", vec![Reply::Refused], Duration::ZERO);
+        let models = quick(cloud.clone(), task::GHOST);
+        let first = models.text(task::GHOST, &ask()).await.unwrap_err().to_string();
+        let p = paused_in(&first).expect("the refusal is the typed error");
+        assert!(p.reason.contains("spend limit"));
+        // every call after it returns at once, without a request
+        for _ in 0..5 {
+            let e = models.text(task::GHOST, &ask()).await.unwrap_err().to_string();
+            assert_eq!(paused_in(&e).map(|p| p.reason), Some(p.reason.clone()));
+        }
+        assert_eq!(cloud.started(), 1, "one request in all");
+        assert!(models.paused().is_some());
+        // a task that runs on the local model is not touched
+        let local = Probe::new("local", vec![Reply::Text("好。")], Duration::ZERO);
+        let models = Models::with_providers(vec![(task::GHOST, Probe::new("cloud", vec![Reply::Refused], Duration::ZERO) as Arc<dyn LlmProvider>), (task::SPEAK, local.clone() as Arc<dyn LlmProvider>)]);
+        models.text(task::GHOST, &ask()).await.unwrap_err();
+        assert_eq!(models.text(task::SPEAK, &ask()).await.unwrap(), "好。");
+    }
+
+    #[tokio::test]
+    async fn a_timeout_does_not_pause_the_cloud() {
+        let cloud = Probe::new("cloud", vec![Reply::Network, Reply::Network, Reply::Text("好。")], Duration::ZERO);
+        let models = quick(cloud.clone(), task::GHOST);
+        for _ in 0..2 {
+            let e = models.text(task::GHOST, &ask()).await.unwrap_err().to_string();
+            assert!(paused_in(&e).is_none() && e.contains("connection reset"), "{e}");
+            assert!(models.paused().is_none());
+        }
+        assert_eq!(models.text(task::GHOST, &ask()).await.unwrap(), "好。");
+        assert_eq!(cloud.started(), 3, "every call was made");
+    }
+
+    #[tokio::test]
+    async fn the_pause_ends_with_a_probe_and_says_so() {
+        let cloud = Probe::new("cloud", vec![Reply::Refused, Reply::Refused, Reply::Text("好。")], Duration::ZERO);
+        let models = quick(cloud.clone(), task::GHOST);
+        models.text(task::GHOST, &ask()).await.unwrap_err();
+        let (first_wait, _) = models.paused().unwrap();
+        assert!(first_wait <= Duration::from_millis(80));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(models.paused().is_none(), "the pause is over: the next call is the probe");
+        // the probe is refused again: the pause is twice as long
+        let e = models.text(task::GHOST, &ask()).await.unwrap_err().to_string();
+        assert!(paused_in(&e).is_some() && cloud.started() == 2);
+        let (second_wait, _) = models.paused().unwrap();
+        assert!(second_wait > Duration::from_millis(80) && second_wait <= Duration::from_millis(160), "{second_wait:?}");
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        // the probe works: no pause, and the next refusal starts at the short one again
+        assert_eq!(models.text(task::GHOST, &ask()).await.unwrap(), "好。");
+        assert!(models.paused().is_none() && cloud.started() == 3);
+    }
+
+    #[tokio::test]
+    async fn the_scribe_retries_the_cloud_once_before_going_local() {
+        let cloud = Probe::new("cloud", vec![Reply::Network, Reply::Text("雲端好。")], Duration::ZERO);
+        let local = Probe::new("local", vec![Reply::Text("本機好。")], Duration::ZERO);
+        let models = quick(cloud.clone(), task::SCRIBE).with_local(task::SCRIBE, local.clone());
+        assert_eq!(models.text(task::SCRIBE, &ask()).await.unwrap(), "雲端好。");
+        assert_eq!((cloud.started(), local.started()), (2, 0), "the second try was the cloud's");
+        // twice in a row: the local model takes it, and the cloud is not paused (a network failure)
+        let cloud = Probe::new("cloud", vec![Reply::Network], Duration::ZERO);
+        let local = Probe::new("local", vec![Reply::Text("本機好。")], Duration::ZERO);
+        let models = quick(cloud.clone(), task::SCRIBE).with_local(task::SCRIBE, local.clone());
+        let began = Instant::now();
+        assert_eq!(models.text(task::SCRIBE, &ask()).await.unwrap(), "本機好。");
+        assert_eq!((cloud.started(), local.started()), (2, 1));
+        assert!(models.paused().is_none() && began.elapsed() >= Duration::from_millis(5));
+        // another task is not tried twice
+        let cloud = Probe::new("cloud", vec![Reply::Network], Duration::ZERO);
+        let models = quick(cloud.clone(), task::GHOST);
+        models.text(task::GHOST, &ask()).await.unwrap_err();
+        assert_eq!(cloud.started(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_closing_request_is_served_locally_when_the_cloud_is_paused() {
+        use lc_core::{Scribe, Utterance, UtteranceKind, Minutes, sample};
+        let cloud = Probe::new("cloud", vec![Reply::Refused], Duration::ZERO);
+        let closing = r#"{"items":[{"text":"結論：空照和現場調查要先分開。","refs":[],"closing":true},{"text":"待辦（作者）：把空照列成一張表。","refs":[1002],"closing":true}],"contradictions":[]}"#;
+        let local = Probe::new("local", vec![Reply::Text(closing)], Duration::ZERO);
+        let models = Arc::new(
+            Models::with_providers(vec![(task::SCRIBE, cloud.clone() as Arc<dyn LlmProvider>)])
+                .with_waits(Duration::from_secs(30), Duration::from_secs(60), Duration::from_millis(5))
+                .with_local(task::SCRIBE, local.clone()),
+        );
+        let scribe = crate::roles::scribe::ModelScribe::new(models.clone());
+        let at = |seq: u64, seat: &str, text: &str| Utterance { seq, at: format!("2026-12-06T09:{:02}:00Z", seq % 60), ..Utterance::new(seat, UtteranceKind::Say, text) };
+        let log = vec![at(1001, "expert-1", "空照和現場調查要先分開。"), at(1002, "author", "先到這裡，把結論和待辦整理出來。")];
+        let out = scribe.note(&sample::talk(), &log, &log[1..], &Minutes::default()).await.unwrap();
+        assert_eq!(out.items.len(), 2);
+        assert!(out.items.iter().all(|i| i.text.starts_with(lc_core::export::CLOSING_MARK)), "the closing is the local model's, marked as one: {:?}", out.items);
+        assert_eq!((cloud.started(), local.started()), (1, 1), "the refused cloud is asked once; the local model wrote it");
+        assert!(models.paused().is_some(), "the cloud stays paused");
+        // the next request goes straight to the local model: the paused cloud is not asked
+        scribe.note(&sample::talk(), &log, &log[1..], &Minutes::default()).await.unwrap();
+        assert_eq!((cloud.started(), local.started()), (1, 2));
+    }
+
+    #[tokio::test]
+    async fn a_local_scribe_run_waits_for_the_speech_to_end() {
+        let cloud = Probe::new("cloud", vec![Reply::Refused], Duration::ZERO);
+        let local = Probe::new("local", vec![Reply::Text("本機好。")], Duration::ZERO);
+        let models = Arc::new(quick(cloud, task::SCRIBE).with_local(task::SCRIBE, local.clone()));
+        let speaking = models.foreground();
+        speaking.fetch_add(1, Ordering::SeqCst);
+        let run = { let m = models.clone(); tokio::spawn(async move { m.text(task::SCRIBE, &ask()).await }) };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(local.started(), 0, "a seat is speaking: the local model is left to it");
+        speaking.fetch_sub(1, Ordering::SeqCst);
+        assert_eq!(run.await.unwrap().unwrap(), "本機好。");
+        assert_eq!(local.started(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_speech_cancels_a_local_scribe_run_and_it_is_done_again() {
+        let cloud = Probe::new("cloud", vec![Reply::Refused], Duration::ZERO);
+        let local = Probe::new("local", vec![Reply::Text("本機好。")], Duration::from_millis(250));
+        let models = Arc::new(quick(cloud, task::SCRIBE).with_local(task::SCRIBE, local.clone()));
+        let speaking = models.foreground();
+        let run = { let m = models.clone(); tokio::spawn(async move { m.text(task::SCRIBE, &ask()).await }) };
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!((local.started(), local.finished()), (1, 0), "the run is under way");
+        // a seat begins to speak: the run is dropped at once
+        speaking.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!((local.started(), local.finished()), (1, 0), "dropped, never finished, not started again while the seat speaks");
+        speaking.fetch_sub(1, Ordering::SeqCst);
+        assert_eq!(run.await.unwrap().unwrap(), "本機好。");
+        assert_eq!((local.started(), local.finished()), (2, 1), "done again once the seat was done");
     }
 }
