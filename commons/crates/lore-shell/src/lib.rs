@@ -222,11 +222,11 @@ mod tests {
         assert!(missing.is_empty(), "icons not in commons/ui/icons.js: {missing:?}");
     }
 
-    /// base.css uses theme.css tokens (and its own four) only, no new colours.
+    /// base.css uses theme.css tokens (and its own layout vars) only, no new colours.
     #[test]
     fn base_css_uses_theme_tokens() {
         let theme = include_str!("../../../ui/theme.css");
-        let defined: BTreeSet<String> = after(theme, "--").into_iter().chain(["sans", "mono", "r", "top-h"].map(String::from)).collect();
+        let defined: BTreeSet<String> = after(theme, "--").into_iter().chain(["sans", "mono", "r", "top-h", "toast-bottom"].map(String::from)).collect();
         let mut used = BTreeSet::new();
         let mut at = 0;
         while let Some(i) = BASE_CSS[at..].find("var(--") {

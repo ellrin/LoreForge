@@ -223,6 +223,8 @@ const PCFrame = (() => {
         }
         return { doc: "", title: "" };
       },
+      area: () => ({ clear: document.querySelector("#pageArea"), room: document.querySelector("aside.right") }),
+      acts: { polish: () => PCWrite.sendSelection() },
     });
     // 做成簡報 (commons/ui/makedeck.js): L-Slide reads the paper's folder
     LoreMakeDeck.mount({
@@ -240,6 +242,24 @@ const PCFrame = (() => {
     LorePolish.mount({
       doc: () => (typeof state === "undefined" ? null : state.paper?.name),
       engine: () => (typeof polishEngineArg === "function" ? polishEngineArg() : chosenEngine()) ?? undefined,
+      engineLabel: () => {
+        if (typeof state === "undefined") return "";
+        const ref = typeof composeModelArg === "function" ? composeModelArg() : "";
+        if (ref && window.LoreShell?.refShort) {
+          const lbl = LoreShell.refShort(ref, LoreShell.engines?.data);
+          if (lbl) return lbl;
+        }
+        if (typeof chosenEngine !== "function") return "";
+        const e = state.engines, pick = chosenEngine();
+        if (!e || !pick) return "";
+        if (pick === "local") {
+          const run = e.local?.models?.find((x) => x.id === e.local?.running);
+          return e.local?.status?.name || run?.name || "本機";
+        }
+        return typeof modelName === "function" ? `Claude ${VIA[pick]} · ${modelName(e.model)}` : (e.model || "Claude");
+      },
+      bounds: () => document.querySelector("#pageArea")?.getBoundingClientRect(),
+      onEcho: () => PCWrite.sendSelection(),
       onLike: (after, anchor) => PCWrite.collect(anchor, after),
     });
     decorateTopBar(shell.el);

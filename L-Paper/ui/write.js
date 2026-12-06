@@ -412,6 +412,7 @@ const PCWrite = (() => {
     const { text, prefix, suffix, context, scope } = anc;
     LorePolish.open({
       anchor, text, prefix, suffix, context, scope, preset,
+      onEcho: window.LoreSelection ? () => sendSelection(null, anc) : undefined,
       apply: async (after) => applyRewrite(anc, after),
     });
   }
@@ -419,10 +420,11 @@ const PCWrite = (() => {
   // ── the selection through L-Echo (commons/ui/selection.js): its rewrites land on the anchor sent ──
   let sentAnchor = null;
   let menuCapture = null;   // the right-click menu's capture while 交給 L-Echo gathers
+  let echoAnchor = null;    // a pre-resolved selection anchor (e.g. from 潤飾's 交給 L-Echo)
   function selectionPayload() {
     if (!state.paper) return null;
-    const anc = selectionAnchor(menuCapture);
-    if (!anc || anc.cross || !anc.text.trim()) return null;
+    const anc = echoAnchor ?? selectionAnchor(menuCapture);
+    if (!anc || anc.cross || !anc.text.trim() || anc.paper !== state.paper.name) return null;
     sentAnchor = anc;   // the newest selection with text is the one that is (or was just) sent
     const { text, prefix, suffix, context, scope } = anc;
     return { doc: state.paper.name, source: state.paper.title || state.paper.name, text, prefix, suffix, context: context.slice(0, 2500), scope, keep: [] };
@@ -466,12 +468,17 @@ const PCWrite = (() => {
     window.LoreSelection ? LoreSelection.quiet(back) : back();   // an undo is not a selection to hand over
   }
 
-  /** 交給 L-Echo (the right-click menu): the selection that 潤飾 would take, L-Echo brought up. */
-  function sendSelection(d) {
+  /** 交給 L-Echo (the right-click menu, or 潤飾浮層): the selection that 潤飾 would take, L-Echo brought up. */
+  function sendSelection(d, anc) {
+    if (!window.LoreSelection) return null;
     menuCapture = d ?? null;
-    const sent = LoreSelection.send();   // gathers synchronously
-    menuCapture = null;
-    return sent;
+    echoAnchor = anc ?? null;
+    try {
+      return LoreSelection.send();   // gathers synchronously
+    } finally {
+      menuCapture = null;
+      echoAnchor = null;
+    }
   }
 
   /** 用字 / 我的風格 on the whole paragraph being edited (writing stages 2 and 3). */

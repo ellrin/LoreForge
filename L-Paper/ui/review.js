@@ -629,10 +629,11 @@ const PCReview = (() => {
     sw.hidden = !state.paper;
     sw.replaceChildren();
     const n = count();
-    [["write", "寫作"], ["review", "審閱"]].forEach(([m, label]) => {
+    [["write", "寫作"], ["review", "修訂"]].forEach(([m, label]) => {
       const b = el("button", "", label);
       b.setAttribute("aria-pressed", String(mode === m));
       if (m === "review") {
+        b.title = "追蹤修訂與註解";
         if (data?.tracking) { const d = el("span", "rv-dot"); d.title = "追蹤修訂"; b.prepend(d); }
         if (n) b.append(el("span", "rv-count", String(n)));
       }
@@ -640,16 +641,17 @@ const PCReview = (() => {
       sw.append(b);
     });
   }
-  /** Hook for renderStatus (app.js): 「審閱 N」 in writing mode. */
+  /** Hook for renderStatus (app.js): 「修訂 N」 in writing mode. */
   function status(barEl) {
     const n = count();
     if (reviewing() || !n || !state.paper) return;
-    const b = el("button", "sync rv-status", `審閱 ${n}`);
+    const b = el("button", "sync rv-status", `修訂 ${n}`);
     b.onclick = () => setMode("review");
     barEl.append(b);
   }
 
   function setMode(m) {
+    window.LorePolish?.close?.();
     mode = m;
     store.set("pc.reviewMode", m);
     after();
@@ -801,7 +803,18 @@ const PCReview = (() => {
     });
     box.append(tabs);
     const shown = visibleItems();
-    if (!shown.length) box.append(el("p", "rv-empty", "沒有待處理的項目"));
+    if (!shown.length) {
+      const boxEmpty = el("div", "rv-empty");
+      if (!data?.tracking) {
+        boxEmpty.append(el("p", "", "尚未開啟追蹤修訂。開啟後每次存檔會自動記錄修改，也可選取文字點「＋ 註解」留下備註。"));
+        const onBtn = el("button", "btn small", "開啟追蹤修訂");
+        onBtn.onclick = () => setTracking(true);
+        boxEmpty.append(onBtn);
+      } else {
+        boxEmpty.append(el("p", "", "已開啟追蹤修訂，編輯並存檔後修改紀錄會顯示在這裡。"));
+      }
+      box.append(boxEmpty);
+    }
     shown.forEach((x) => {
       const card = x.kind === "change" ? changeCard(x) : commentCard(x);
       card.classList.toggle("cur", x.key === cur);
@@ -862,11 +875,11 @@ const PCReview = (() => {
     bar = el("div", "writebar capsule reviewbar");
     bar.id = "reviewbar";
     bar.setAttribute("role", "toolbar");
-    bar.setAttribute("aria-label", "審閱工具");
+    bar.setAttribute("aria-label", "修訂工具");
     bar.hidden = true;
     $("#writebar").after(bar);
-    // the review list: the shell's numbered block (01 審閱 N ±)
-    panel = LoreShell.block({ n: "01", title: "審閱", key: "pc.review" });
+    // the review list: the shell's numbered block (01 修訂 N ±)
+    panel = LoreShell.block({ n: "01", title: "修訂", key: "pc.review" });
     panel.classList.add("rv-panel");
     panel.hidden = true;
     $("aside.right").append(panel);
