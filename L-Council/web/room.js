@@ -99,6 +99,7 @@
         svg("line", { x1: m, y1: y, x2: W - m, y2: y }, "rim2");
         seats.forEach((s, k) => seatNode(s, m + 26 + (seats.length > 1 ? (k * (w - 52)) / (seats.length - 1) : 0), y, 38, false));
         place(box, { x: m, y: y + 74, w, h: H - y - 74 - m });
+        toastAbove(y - 19);   // above the row of seats: their names touch the box
         return;
       }
       const cx = W / 2, cy = 0.685 * H, rx = 0.47 * W, ry = 0.165 * H, top = 0.04 * H, sh = 0.4 * H, x0 = cx - 0.345 * W, w = 0.69 * W, gap = 16;
@@ -117,6 +118,11 @@
         seatNode(s, cx + rx * Math.cos(a), cy + ry * Math.sin(a) - d * 0.5, d, true);
       });
       place(box, { x: x0, y: 0.745 * H, w, h: 0.215 * H });
+      toastAbove(0.745 * H);
+    }
+    // The shared messages (base.css `.toast-stack`) end above `y` of the stage: never on the line the author types in.
+    function toastAbove(y) {
+      document.documentElement.style.setProperty("--toast-bottom", `${Math.round(window.innerHeight - stage.getBoundingClientRect().top - y + 8)}px`);
     }
 
     function fillScreen(node, s) {

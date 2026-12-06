@@ -285,6 +285,7 @@
   function showHome() {
     leave();
     stage.hidden = true; homeEl.hidden = false;
+    document.documentElement.style.removeProperty("--toast-bottom");   // the room put the shared messages above its box
     shell.home(true); shell.setName("");
     home.show();
     window.LoreFocus?.now();
