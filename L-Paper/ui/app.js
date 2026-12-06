@@ -23,7 +23,7 @@ const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls)
 const pad = (n) => String(n).padStart(2, "0");
 // Choices worth keeping across devices also go to the workspace's
 // config.toml (through /api/settings), which syncs with the rest of it.
-const SYNCED = ["dim", "zoom", "engine", "claudeVia", "navOpen", "paper", "tableStyle", "tplKind", "template", "newTemplate"];
+const SYNCED = ["dim", "zoom", "engine", "composeModel", "claudeVia", "navOpen", "paper", "tableStyle", "tplKind", "template", "newTemplate"];
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) {
@@ -97,6 +97,7 @@ function routeFail(s) {
 function offerEngine({ error, alternative: alt }) {
   LoreShell.toast(error, { err: true, action: { label: alt.label, run: () => {
     store.set("pc.engine", alt.engine === "local" ? "local" : "claude");
+    store.set("pc.composeModel", alt.engine === "local" ? "local:current" : "claude:selected");
     renderEngineSwitch();
     renderStatus();
     LoreShell.toast(`已${alt.label}，再試一次`);
@@ -760,7 +761,7 @@ function renderNav() {
     const li = el("li", "sec front");
     const head = el("button");
     head.append(el("span", "caret", ""), el("span", "", "標題與摘要"));
-    head.onclick = () => PCLazy.jump(document.getElementById("front"), { block: "start", behavior: "smooth" });
+    head.onclick = () => PCLazy.jump(document.getElementById("front"), { block: "start", behavior: "smooth", highlight: true });
     li.append(head);
     nav.append(li);
   }
@@ -813,7 +814,7 @@ function navSection(si) {
     li.dataset.open = String(now);
     setNavOpen({ [sec.file]: now });
     if (now) { fill(); PCLazy.watch($("#nav"), ol.querySelectorAll("button")); }
-    PCLazy.jump(document.getElementById(`sec-${si}`), { block: "start", behavior: "smooth" });
+    PCLazy.jump(document.getElementById(`sec-${si}`), { block: "start", behavior: "smooth", highlight: true });
   };
   li.append(head, ol);
   PCSections.decorate(li, si); // ⋯ menu, drag to reorder (editor.js)
@@ -837,7 +838,7 @@ function navLeaf(si, pi) {
   if (kind) { t.textContent = kind; b.dataset.kind = "1"; } // updateNavNumbers rewrites it
   else t.append(PCTex.render(PCTex.stripComments(text).trim().split("\n")[0]));
   b.append(el("span", `status ${rep ? rep.status ?? "" : ""}`), el("span", "i", pad(pi + 1)), t);
-  b.onclick = () => { const s = +b.dataset.s, p = +b.dataset.p; select(s, p); PCLazy.jump(paraEl(s, p)); };
+  b.onclick = () => { const s = +b.dataset.s, p = +b.dataset.p; select(s, p); PCLazy.jump(paraEl(s, p), { block: "center", behavior: "smooth", highlight: true }); };
   window.PCFind?.badge(b); // find.js: count of matches
   window.PCReview?.badge(b); // review.js: open review items
   const item = el("li");
@@ -872,7 +873,7 @@ function navHeading(si, node) {
     if (now) { fill(); PCLazy.watch($("#nav"), ol.querySelectorAll("button")); }
     const s = +b.dataset.s, p = +b.dataset.p;
     select(s, p);
-    PCLazy.jump(paraEl(s, p), { block: "start", behavior: "smooth" });
+    PCLazy.jump(paraEl(s, p), { block: "start", behavior: "smooth", highlight: true });
   };
   li.append(b, ol);
   return li;
@@ -1259,7 +1260,7 @@ async function softCheck(again) {
 
 function syncCompose() {
   const sel = $("#cSection");
-  if (!sel.options.length) ROLES.forEach((r) => sel.append(new Option(r, r)));
+  if (!sel.options.length) ROLES.forEach((r) => sel.append(new Option(r === "Any" ? "自動" : r, r)));
   const sec = curSection();
   if (sec) sel.value = roleOf(sec.title);
 }
@@ -1283,18 +1284,118 @@ function claudeVia() {
 }
 const claudeReady = () => !!state.engines?.[claudeVia()]?.configured;
 
-/** The engine sent to the server: "local", "subscription", "api" or null. */
-function chosenEngine() {
+/** Unified model display name aligned with commons/ui/shell.js. */
+function formatModelRef(ref, d = window.LoreShell?.engines?.data) {
+  if (!ref) return "";
+  const i = ref.indexOf(":");
+  if (i < 0) return ref;
+  const kind = ref.slice(0, i), id = ref.slice(i + 1);
+  if (kind === "agy") {
+    return window.LoreShell?.refShort?.(ref, d)
+      ?? ((d?.google?.models ?? []).find((m) => m.id === id)?.label ?? id);
+  }
+  if (kind.startsWith("claude")) {
+    const models = d?.claude?.models ?? [];
+    const targetId = id === "selected" ? (d?.claude?.model || state.engines?.model || "") : id;
+    const hit = models.find((m) => m.id === targetId || m.alias === targetId);
+    const lbl = hit?.label ?? (targetId ? modelName(targetId) : "Claude");
+    return lbl.startsWith("Claude") ? lbl : `Claude ${lbl}`.trim();
+  }
+  if (kind === "local") {
+    if (id === "current") {
+      const name = d?.local?.label ?? d?.local?.model
+        ?? state.engines?.local?.models?.find((x) => x.id === state.engines?.local?.running)?.name
+        ?? "";
+      return name ? `本機 ${name}` : "本機模型";
+    }
+    const hit = (d?.local?.models ?? []).find((m) => m.id === id);
+    return `本機 ${hit?.label ?? id}`.trim();
+  }
+  return ref;
+}
+
+function refReady(ref, d = window.LoreShell?.engines?.data) {
+  if (!ref) return false;
+  if (ref.startsWith("local:")) {
+    if (d) {
+      if (!d.local?.state || d.local.state === "missing") return false;
+      const id = ref.slice(6);
+      return id === "current" || d.local.model === id || (d.local.models ?? []).some((m) => m.id === id);
+    }
+    return !!state.engines?.local?.configured || !!state.engines?.local?.models?.length;
+  }
+  if (ref.startsWith("claude")) {
+    return d ? d.claude?.state === "ready" : claudeReady();
+  }
+  if (ref.startsWith("agy:")) {
+    const id = ref.slice(4);
+    return !!d?.google?.available && (d.google.models ?? []).some((m) => m.id === id);
+  }
+  return false;
+}
+
+/** Resolve the effective model ref for「寫作」(pc-compose-paragraph) from global 設定 → 模型. */
+function effectiveWriteRef(d = window.LoreShell?.engines?.data) {
+  if (d) {
+    const t = (d.tasks ?? []).find((x) => x.id === "pc-compose-paragraph");
+    const ov = d.overrides?.["pc-compose-paragraph"];
+    if (ov && ov.includes(":")) return ov;
+    const pm = (d.purposes ?? []).find((x) => x.id === (t?.purpose ?? "write"));
+    if (pm?.model && pm.model.includes(":") && (t?.agy !== false || !pm.model.startsWith("agy:"))) return pm.model;
+    const cands = [t?.default, t?.fallback].filter(Boolean);
+    const live = cands.find((c) => refReady(c, d));
+    if (live) return live;
+    if (d.claude?.state === "ready") return `claude:${d.claude.model || "sonnet"}`;
+    if (d.local?.state && d.local.state !== "missing") return `local:${d.local.model || "current"}`;
+    const agy = d.google?.available ? (d.google.models ?? []).find((m) => !/^claude/i.test(m.id)) : null;
+    if (agy) return `agy:${agy.id}`;
+    return t?.default ?? "";
+  }
   const e = state.engines;
-  if (!e) return null;
-  const want = store.get("pc.engine", null);
-  if (want === "local" && e.local.configured) return "local";
-  if (want === "claude" && claudeReady()) return claudeVia();
-  return e.local.configured ? "local" : claudeReady() ? claudeVia() : null;
+  if (e?.local?.configured) return "local:current";
+  if (claudeReady()) return `claude:${e?.model || "sonnet"}`;
+  return "";
+}
+
+/** Single source of truth for the writing model (status bar + 01 寫作). */
+function activeWriteInfo() {
+  const d = window.LoreShell?.engines?.data ?? null;
+  const globalRef = effectiveWriteRef(d);
+  const globalLabel = globalRef ? formatModelRef(globalRef, d) : "尚未設定";
+  const saved = store.get("pc.composeModel", "");
+  const overrideRef = typeof saved === "string" && saved.includes(":") ? saved : "";
+  const activeRef = overrideRef || globalRef;
+  const ready = activeRef ? refReady(activeRef, d) : false;
+  const label = activeRef ? formatModelRef(activeRef, d) : "連接引擎";
+  return { d, globalRef, globalLabel, overrideRef, activeRef, ready, label };
+}
+
+function composeModelArg() {
+  const { overrideRef } = activeWriteInfo();
+  return overrideRef || null;
+}
+
+function polishEngineArg() {
+  return composeModelArg() || chosenEngine() || undefined;
+}
+
+/** The engine sent to legacy Option<EngineChoice> endpoints: "local", "subscription", "api" or null. */
+function chosenEngine() {
+  const { activeRef, d } = activeWriteInfo();
+  const localOk = d ? (d.local?.state && d.local.state !== "missing") : !!state.engines?.local?.configured;
+  if (activeRef.startsWith("local:") && localOk) return "local";
+  if (activeRef.startsWith("claude") && claudeReady()) return claudeVia();
+  if (claudeReady()) return claudeVia();
+  if (localOk) return "local";
+  return null;
 }
 
 async function loadEngines(fresh = false) {
-  try { state.engines = await api(`/api/engines/status${fresh ? "?fresh=1" : ""}`); } catch { state.engines = null; }
+  const [stRes] = await Promise.allSettled([
+    api(`/api/engines/status${fresh ? "?fresh=1" : ""}`),
+    window.LoreShell?.engines?.get?.(fresh),
+  ]);
+  state.engines = stRes.status === "fulfilled" ? stRes.value : null;
   renderEngineSwitch();
   renderStatus();
   markSettings();
@@ -1349,95 +1450,110 @@ async function pollAgyReconnect() {
   if (d) syncAgyReconnecting(d);
   else if (state.agyReconnecting) agyPollTimer = setTimeout(pollAgyReconnect, 10000);
 }
-document.addEventListener("lore-engines", (e) => syncAgyReconnecting(e.detail));
+document.addEventListener("lore-engines", (e) => {
+  syncAgyReconnecting(e.detail);
+  renderEngineSwitch();
+  renderStatus();
+  markSettings();
+});
 
 /** claude-sonnet-5-5 → Sonnet 5.5 */
 const modelName = (id) => {
-  const [, family = id, ...ver] = String(id).split("-");
-  return `${family[0].toUpperCase()}${family.slice(1)} ${ver.join(".")}`.trim();
+  const parts = String(id).split("-");
+  const family = parts[0] === "claude" ? (parts[1] ?? id) : parts[0];
+  const ver = parts[0] === "claude" ? parts.slice(2) : parts.slice(1);
+  return `${family ? family[0].toUpperCase() + family.slice(1) : ""} ${ver.join(".")}`.trim();
 };
 
-/** Local menu: the downloaded models; picking one starts it in place of the running one. */
-function toggleLocalMenu(btn) {
-  const loc = state.engines.local;
-  LoreShell.menu(btn, [
-    { head: "本機模型" },
-    ...loc.models.map((x) => ({
-      label: `${x.name} ${x.variant.replace(/^abliterated /, "")}${x.uncensored ? " · Uncensored" : ""}`,
-      title: x.summary,
-      current: x.id === loc.running,
-      run: async () => {
-        store.set("pc.engine", "local");
-        if (x.id !== loc.running) {
-          LoreShell.toast(`啟動 ${x.name}…`, { ms: 120000 });
-          try { await api("/api/models/start", { id: x.id }); LoreShell.toast(`已改用 ${x.name} ${x.variant}`); }
-          catch (err) { LoreShell.toast(err.message, { err: true, ms: 8000 }); }
-        }
-        loadEngines();
-      },
-    })),
-    "-",
-    { label: "下載或管理模型…", run: () => Setup.model("local") },
-  ]);
-}
-
-/** Claude menu: the model, and how Claude connects. */
-function toggleModelMenu(btn) {
-  const e = state.engines;
-  LoreShell.menu(btn, [
-    { head: "模型" },
-    ...e.models.map((id) => ({
-      label: modelName(id),
-      current: id === e.model,
-      run: async () => {
-        try { await api("/api/settings/claude", { model: id }); LoreShell.toast(`已改用 ${modelName(id)}`); }
-        catch (err) { LoreShell.toast(err.message, { err: true, ms: 6000 }); }
-        loadEngines();
-      },
-    })),
-    "-",
-    { head: "連線方式" },
-    ...[["subscription", "登入帳號（訂閱）"], ["api", "API key"]].map(([via, label]) => {
-      const ready = !!e[via]?.configured;
-      return {
-        label: ready ? label : `${label}・未設定`,
-        current: via === claudeVia() && ready,
-        run: () => {
-          if (!ready) { Setup.model("claude", via); return; }
-          store.set("pc.claudeVia", via);
-          store.set("pc.engine", "claude");
-          LoreShell.toast(`Claude 改用${label}`);
-          renderEngineSwitch();
-          renderStatus();
-        },
-      };
-    }),
-  ]);
-}
-
 function renderEngineSwitch() {
-  const pick = chosenEngine();
-  const e = state.engines;
-  $('#cEngine [data-v="claude"] .lbl').textContent = claudeReady() ? `Claude ${modelName(e.model)}` : "Claude";
-  const run = e?.local.models?.find((x) => x.id === e.local.running);
-  $('#cEngine [data-v="local"] .lbl').textContent = run ? run.name : "本機";
-  document.querySelectorAll("#cEngine button").forEach((b) => {
-    const v = b.dataset.v;
-    // Local counts as available once a model is downloaded: the menu starts it.
-    const ready = v === "local" ? !!e?.local.configured || !!e?.local.models?.length : claudeReady();
-    b.classList.toggle("off", !ready);
-    b.setAttribute("aria-pressed", String(v === "local" ? pick === "local" : pick != null && pick !== "local"));
-    b.title = ready ? "" : v === "local" ? "尚未部署本機模型，點此設定" : "尚未連接 Claude，點此設定";
-    // Unavailable: take the user to where it gets set up.
-    b.onclick = () => {
-      if (!ready) { Setup.open(v === "local" ? "model" : "claude"); return; }
-      store.set("pc.engine", v);
-      renderEngineSwitch();
-      renderStatus();
-      // Both offer their models; Claude also its connection.
-      if (v === "claude") toggleModelMenu(b); else toggleLocalMenu(b);
-    };
-  });
+  const sel = $("#cEngine");
+  if (!sel) return;
+  const { d, globalLabel, overrideRef } = activeWriteInfo();
+  sel.replaceChildren();
+  const defOpt = document.createElement("option");
+  defOpt.value = "";
+  defOpt.textContent = `跟隨設定（${globalLabel}）`;
+  sel.append(defOpt);
+
+  const localModels = d?.local?.state && d.local.state !== "missing" ? (d.local.models ?? []) : [];
+  if (localModels.length) {
+    const grp = document.createElement("optgroup");
+    grp.label = "本機";
+    for (const m of localModels) {
+      const o = document.createElement("option");
+      o.value = `local:${m.id}`;
+      o.textContent = `本機 ${m.label ?? m.id}`;
+      grp.append(o);
+    }
+    sel.append(grp);
+  } else if ((d?.local?.state && d.local.state !== "missing") || state.engines?.local?.configured) {
+    const grp = document.createElement("optgroup");
+    grp.label = "本機";
+    const o = document.createElement("option");
+    o.value = "local:current";
+    o.textContent = formatModelRef("local:current", d);
+    grp.append(o);
+    sel.append(grp);
+  }
+
+  const claudeModels = d?.claude?.state === "ready"
+    ? (d.claude.models?.length ? d.claude.models : [{ id: "sonnet", label: "Sonnet" }])
+    : (!d && claudeReady() ? (state.engines?.models ?? []).map((id) => ({ id, label: modelName(id) })) : []);
+  if (claudeModels.length) {
+    const grp = document.createElement("optgroup");
+    grp.label = "Claude";
+    for (const m of claudeModels) {
+      const o = document.createElement("option");
+      o.value = `claude:${m.id}`;
+      const lbl = m.label ?? modelName(m.id);
+      o.textContent = lbl.startsWith("Claude") ? lbl : `Claude ${lbl}`;
+      grp.append(o);
+    }
+    sel.append(grp);
+  }
+
+  const agyModels = (d?.google?.available ? d.google.models ?? [] : []).filter((m) => !/^claude/i.test(m.id));
+  if (agyModels.length) {
+    const grp = document.createElement("optgroup");
+    grp.label = "Antigravity";
+    for (const m of agyModels) {
+      const o = document.createElement("option");
+      o.value = `agy:${m.id}`;
+      o.textContent = formatModelRef(o.value, d);
+      grp.append(o);
+    }
+    sel.append(grp);
+  }
+
+  const manageOpt = document.createElement("option");
+  manageOpt.value = "__settings__";
+  manageOpt.textContent = "管理模型設定…";
+  sel.append(manageOpt);
+
+  let chosen = overrideRef;
+  if (chosen && ![...sel.options].some((o) => o.value === chosen)) {
+    if (d) {
+      chosen = "";
+      store.set("pc.composeModel", "");
+    } else {
+      const keep = document.createElement("option");
+      keep.value = chosen;
+      keep.textContent = formatModelRef(chosen, d);
+      sel.insertBefore(keep, manageOpt);
+    }
+  }
+  sel.value = chosen;
+  sel.title = chosen ? `已覆寫寫作模型：${formatModelRef(chosen, d)}` : `跟隨「設定 → 模型」：${globalLabel}`;
+  sel.onchange = () => {
+    if (sel.value === "__settings__") {
+      sel.value = store.get("pc.composeModel", "") || "";
+      LoreShell.settings("model");
+      return;
+    }
+    store.set("pc.composeModel", sel.value || "");
+    renderEngineSwitch();
+    renderStatus();
+  };
 }
 
 function slotted(template) {
@@ -1461,7 +1577,7 @@ async function compose() {
     min_words: Number($("#cMin").value) || 120,
     max_words: Number($("#cMax").value) || 180,
     language: seg("cLang"),
-    engine: chosenEngine(),
+    engine: composeModelArg(),
     // Neighbours, so the paragraph links into its place in the text.
     before: list[state.cur.p] ?? null,
     after: list[state.cur.p + 1] ?? null,
@@ -1562,14 +1678,14 @@ function renderStatus() {
   if (state.paper) bar.lastChild.append(" · ", PCWords.button()); else PCWords.close();
   window.PCReview?.status(bar); // 「審閱 N」 in writing mode
   if (state.paper) bar.append(pendingChip()); // 「待補 N」: a click goes to the next mark
-  const e = state.engines, pick = chosenEngine();
-  const eng = el("button", "sync"); const dot = el("span", "dot");
-  const [ok, name] = pick === "local" ? [e.local.status.connected, e.local.status.name]
-    : pick ? [true, `Claude ${VIA[pick]} · ${modelName(e.model)}`] : [false, "連接引擎"];
-  dot.style.background = ok ? "var(--ok)" : "var(--faint)";
-  eng.append(dot, name);
-  eng.title = "寫作引擎（右側可切換）";
-  eng.onclick = () => Setup.model(pick && pick !== "local" ? "claude" : "local");
+  const info = activeWriteInfo();
+  const eng = el("button", "sync model-pill");
+  eng.type = "button";
+  const dot = el("span", "dot");
+  dot.style.background = info.ready ? "var(--ok)" : "var(--faint)";
+  eng.append(dot, el("span", "lbl", info.label), el("span", "caret", "▾"));
+  eng.title = "目前寫作模型 · 點擊開啟「設定 → 模型」";
+  eng.onclick = () => LoreShell.settings("model");
   bar.append(eng);
   if (state.agyReconnecting) {
     const rc = el("span", "agy-reconnecting", "");
@@ -1584,12 +1700,21 @@ function renderStatus() {
 // The gear carries a dot while the app still needs setting up: no workspace
 // of the user's own, or no model to write with.
 function markSettings() {
-  const need = !state.profile || state.profile.demo || !state.engines || !(state.engines.local.status.connected || state.engines.subscription.configured || state.engines.api.configured);
+  const d = window.LoreShell?.engines?.data;
+  const hasModel = !!(
+    state.engines?.local?.status?.connected
+    || state.engines?.subscription?.configured
+    || state.engines?.api?.configured
+    || (d?.local?.state && d.local.state !== "missing")
+    || d?.claude?.state === "ready"
+    || d?.google?.available
+  );
+  const need = !state.profile || state.profile.demo || !hasModel;
   const gear = $("#actSettings");
   if (!gear) return;
   gear.classList.toggle("attn", !!need);
   gear.setAttribute("aria-label", "設定 ⌘,");
-  gear.title = state.profile?.demo ? "還沒連接你的工作區" : need ? "還沒連接模型" : "";
+  gear.title = state.profile?.demo ? "還沒連接你的工作區" : need ? "還沒連接模型" : "設定 ⌘,";
 }
 
 // ── Git sync ───────────────────────────────────────────
@@ -1947,9 +2072,9 @@ async function openDb() {
     lib.onclick = () => showTable("@refs");
     tabs.append(lib);
     const ds = $("#dbSection");
-    ROLES.forEach((r) => ds.append(new Option(r, r)));
+    ROLES.forEach((r) => ds.append(new Option(r === "Any" ? "自動" : r, r)));
     const dc = $("#dcSection");
-    ROLES.forEach((r) => dc.append(new Option(r, r)));
+    ROLES.forEach((r) => dc.append(new Option(r === "Any" ? "自動" : r, r)));
   }
   await Promise.all(TABLES.map(async ([name]) => {
     if (!state.db.dirty.has(name)) {
@@ -2192,8 +2317,52 @@ function renderProposals(p) {
   out.append(add);
 }
 
+/** P1-6: Click a \ref in body prose (e.g. Fig. 1 / Table 1) to jump to its target and flash it. */
+function jumpToLabel(key) {
+  if (!key || !state.paper) return;
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const labRe = new RegExp(`\\\\label\\s*\\{\\s*${escaped}\\s*\\}`);
+  if (labRe.test(state.paper.front ?? "")) {
+    PCLazy.jump(document.getElementById("front"), { block: "start", behavior: "smooth", highlight: true });
+    return;
+  }
+  const secs = sections();
+  for (let si = 0; si < secs.length; si++) {
+    const sec = secs[si];
+    if (labRe.test(sec.tail ?? "")) {
+      PCLazy.jump(document.getElementById(`sec-${si}`), { block: "start", behavior: "smooth", highlight: true });
+      return;
+    }
+    for (let pi = 0; pi < sec.paragraphs.length; pi++) {
+      if (labRe.test(sec.paragraphs[pi])) {
+        const p = paraEl(si, pi);
+        if (!p) return;
+        select(si, pi);
+        PCLazy.jump(p, { block: "center", behavior: "smooth", highlight: true });
+        return;
+      }
+    }
+  }
+  const node = [...document.querySelectorAll("#paper .pc-num[data-key], #paper .pc-lab[data-key]")].find((n) => n.dataset.key === key);
+  if (node) {
+    const p = node.closest("#paper > .para");
+    if (p) select(+p.dataset.s, +p.dataset.p);
+    PCLazy.jump(p ?? node, { block: "center", behavior: "smooth", highlight: true });
+  }
+}
+
 // ── Wiring ─────────────────────────────────────────────
 function wire() {
+  $("#paper").addEventListener("click", (e) => {
+    const ref = e.target.closest?.(".ref:not(.missing)");
+    if (!ref || ref.closest("textarea")) return;
+    const sel = window.getSelection?.();
+    if (sel && !sel.isCollapsed) return;
+    const key = ref.dataset.refKey || ref.title;
+    if (!key) return;
+    e.stopPropagation();
+    jumpToLabel(key);
+  });
   PCGap.wire(); // ＋ between paragraphs (editor.js)
   document.querySelectorAll(".block .toggle").forEach((t) => {
     t.onclick = () => {

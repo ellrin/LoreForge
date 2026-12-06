@@ -329,6 +329,34 @@
     }
     return s;
   }
+  const APP_NAMES = {
+    pc: "L-Paper",
+    sc: "L-Slide",
+    lr: "L-Reader",
+    kb: "L-Brain",
+    le: "L-Echo",
+    ls: "L-Shelf",
+    lc: "L-Council",
+    ch: "L-Chron",
+  };
+  /** Display name for an internal app shortcode (never alters underlying protocol keys). */
+  function appName(code) {
+    const s = String(code ?? "").trim();
+    if (!s) return "其他 Lore App";
+    if (APP_NAMES[s]) return APP_NAMES[s];
+    if (/^L-[A-Z]/.test(s) || s === "另一個 App") return s;
+    return "其他 Lore App";
+  }
+  /** Rewrite shortcodes embedded in local-runtime status strings (`ls 正在用`, `等待 ls 用完模型`) for display. */
+  function formatLocalStatus(text) {
+    if (!text) return "";
+    let out = String(text);
+    out = out.replace(/(^|·\s*)([^\s·]+)\s+正在用/g, (_, pre, list) =>
+      `${pre}${list.split("、").map(appName).join("、")} 正在用`
+    );
+    out = out.replace(/^等待\s+(.+?)\s+用完模型$/, (_, who) => `等待 ${appName(who)} 用完模型`);
+    return out;
+  }
   /** The shared model is loading, switching or kept by another app (local.status words). */
   const localBusy = (L) => /^(載入|切換|等待)/.test(L?.status ?? "") || L?.state === "starting";
   const vision = (ok, why) => h("span", { class: ok ? "yes" : "no", title: ok ? "看圖" : why || "看圖" }, `看圖 ${ok ? "✓" : "✗"}`);
@@ -374,7 +402,7 @@
     const lv = h("span", { class: "v mono" }, L.label ?? L.model ?? "—");
     const lsel = L.models?.length > 1 ? h("select", { class: "set-input", "aria-label": "本機模型" }, ...L.models.map((m) => h("option", { value: m.id, selected: m.id === L.model }, m.label ?? m.id))) : null;
     if (lsel) lsel.onchange = () => engines.put({ local: { model: lsel.value } }).then(() => buildModels(el)).catch((e) => toast(e.message, { err: true }));
-    const statusChip = h("span", { class: "chip" + (L.state === "ready" ? " ok" : "") + (localBusy(L) ? " busy" : ""), "aria-live": "polite" }, L.status || (STATE[L.state] ?? "—"));
+    const statusChip = h("span", { class: "chip" + (L.state === "ready" ? " ok" : "") + (localBusy(L) ? " busy" : ""), "aria-live": "polite" }, formatLocalStatus(L.status) || (STATE[L.state] ?? "—"));
     conn.append(row("本機", lsel ?? lv, statusChip, vision(!!L.vision),
       S.opts?.modelSetup ? h("button", { type: "button", class: "btn small", onclick: () => S.opts.modelSetup("local") }, L.state === "ready" ? "切換…" : "下載…") : null));
     if (L.idle_minutes != null) {
@@ -385,7 +413,7 @@
         idle.value = n;
         engines.put({ local: { idle_minutes: n } }).catch((e) => { idle.value = L.idle_minutes; toast(e.message, { err: true }); });
       };
-      const rel = L.can_release || L.release_blocked ? h("button", { type: "button", class: "btn small", disabled: !!L.release_blocked || (L.state !== "ready" && L.state !== "starting"), title: L.release_blocked || null }, "釋放") : null;
+      const rel = L.can_release || L.release_blocked ? h("button", { type: "button", class: "btn small", disabled: !!L.release_blocked || (L.state !== "ready" && L.state !== "starting"), title: L.release_blocked ? formatLocalStatus(L.release_blocked) : null }, "釋放") : null;
       if (rel) rel.onclick = () => engines.put({ local: { release: true } }).then(() => buildModels(el)).catch((e) => toast(e.message, { err: true }));
       conn.append(row("閒置釋放", idle, h("span", { class: "v" }, "分"), rel));
     }
@@ -452,10 +480,11 @@
       b.classList.toggle("set", value !== "auto");
       b.append(ROUTE_LABEL[value] ?? value);
       const L = engines.data?.local;
-      const wait = working && value !== "cloud" && (!live || !next || next.kind === "local" || /本機/.test(actual)) && localBusy(L) && L.status;
+      const stText = formatLocalStatus(L?.status);
+      const wait = working && value !== "cloud" && (!live || !next || next.kind === "local" || /本機/.test(actual)) && localBusy(L) && stText;
       // while waiting the status replaces the model name (the chip is narrow)
       if (used && !(wait && live)) b.append(h("span", { class: "used" }, `· ${used}`));
-      if (wait) b.append(h("span", { class: "wait" }, `· ${L.status}`));
+      if (wait) b.append(h("span", { class: "wait" }, `· ${stText}`));
       b.title = wait || "";
     };
     // b.busy(true) while the feature's request runs: shows the shared model's status
@@ -565,10 +594,11 @@
       const d = engines.data, v = value(), L = d?.local;
       const next = v || !task() ? null : nextEngine(task(), d);
       const local = v.startsWith("local:") || (!v && (next?.kind === "local" || /本機/.test(actual)));
-      const wait = working && local && localBusy(L) && L.status;
+      const stText = formatLocalStatus(L?.status);
+      const wait = working && local && localBusy(L) && stText;
       const text = h("span", { class: "txt" });
       const bare = (name) => name.replace(/^(本機|Claude)\s+/, "");   // the chip is narrow: the model's own name
-      if (wait) { waited = true; text.append(h("span", { class: "wait" }, L.status)); }
+      if (wait) { waited = true; text.append(h("span", { class: "wait" }, stText)); }
       else if (waited && L?.state === "ready") text.append(h("span", { class: "ok" }, `已載入 ${v ? refLabel(v, d) : L.label ?? ""}`.trim()));
       else if (v) {
         const name = refLabel(v, d);
@@ -1092,7 +1122,7 @@
     }
   }, true);
 
-  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys, composing: isImeEvent };
+  window.LoreShell = { mount, place, focus, toast, ask, form, menu, closeMenu, settings, engineChip, modelMenu, engines, permissions, block, shortcuts, parseKeys, composing: isImeEvent, appLabel: appName, formatLocalStatus, refLabel, refShort };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireTips); else wireTips();
 })();
 

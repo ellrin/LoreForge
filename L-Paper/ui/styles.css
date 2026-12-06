@@ -136,8 +136,9 @@ select, input[type="search"] {
 .cond { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-bottom: 8px; }
 .cond label { display: grid; gap: 3px; min-width: 0; }
 .cond label.wide { grid-column: span 1; }
-.cond label > span:first-child { font: 500 10.5px var(--mono); color: var(--faint); }
+.right .cond label > span:first-child { font: 500 12px var(--sans); color: var(--muted); }
 .cond select { padding: 5px 6px; }
+#cEngine { font: 500 12px var(--sans); text-overflow: ellipsis; }
 .range { display: flex; align-items: center; gap: 4px; }
 .range i { color: var(--faint); font-style: normal; }
 .range input {
@@ -293,6 +294,8 @@ select, input[type="search"] {
 .paper .katex { font-size: 1.05em; }
 .para.display { cursor: text; }
 .paper .cite, .paper .ref { color: #2f5d9e; }
+.paper .ref:not(.missing) { cursor: pointer; text-decoration: underline transparent; text-underline-offset: 2px; transition: text-decoration-color .12s; }
+.paper .ref:not(.missing):hover { text-decoration-color: currentColor; }
 .draft .cite, .draft .ref { color: var(--accent-text); }
 .ref.missing { color: var(--err) !important; }
 .paper .ref.missing, .paper .cite.missing { color: var(--paper-err) !important; }
@@ -304,6 +307,16 @@ select, input[type="search"] {
 }
 .statusbar .sync:hover:not(:disabled) { color: var(--text); }
 .statusbar .sync:disabled { cursor: default; }
+.statusbar .model-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border: 1px solid var(--line-strong); border-radius: 999px;
+  background: var(--surface); color: var(--muted); font: 500 11.5px var(--mono);
+  max-width: 240px; white-space: nowrap; transition: border-color .12s, background .12s, color .12s;
+}
+.statusbar .model-pill .dot { margin-right: 0; flex: none; }
+.statusbar .model-pill .lbl { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.statusbar .model-pill .caret { font-size: 10px; opacity: .75; flex: none; }
+.statusbar .model-pill:hover { color: var(--text); border-color: var(--accent-text); background: var(--surface-hover); }
 
 /* ── Windows: base.css .dialog; L-Paper's are a little taller ── */
 .dialog:not(.lore-settings) { min-height: min(460px, calc(100vh - 48px)); }
@@ -369,14 +382,13 @@ table.plan .src { color: var(--faint); font-size: 11px; }
 .menu .new-row input::placeholder { color: var(--faint); }
 .menu .sep { height: 1px; margin: 4px 6px; background: var(--line); }
 .cond label.span2 { grid-column: 1 / -1; }
-#cEngine button { display: flex; align-items: center; justify-content: center; gap: 4px; }
-#cEngine button[data-v="local"] { flex: 0 0 34%; }
-#cEngine svg.i { width: 13px; height: 13px; opacity: .6; }
-/* check panel */
-.chk-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; font: 500 11px var(--mono); color: var(--faint); }
+/* check panel (scoped to L-Paper right sidebar) */
+.right .block-head .n { font-size: 12px; }
+.right .chk-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; font: 500 12px var(--sans); color: var(--muted); }
 .chk-head .acc { color: var(--accent-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .findings li .m { display: inline; }
-.findings .where { font: 500 10.5px var(--mono); color: var(--accent-text); margin-left: 6px; }
+.right .findings .rid { font: 500 12px var(--mono); color: var(--muted); margin-left: 6px; }
+.right .findings .where { font: 500 12px var(--mono); color: var(--accent-text); margin-left: 6px; }
 .findings .why { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
 .findings li.go { cursor: pointer; border-radius: 4px; }
 .findings li.go:hover { background: var(--surface); }
@@ -625,9 +637,37 @@ table.plan .src { color: var(--faint); font-size: 11px; }
 #actSettings { position: relative; }
 #actSettings.attn::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 
-/* ── Writing toolbar: a rounded capsule floating over the page while it
-   scrolls (L-Slide's tool bar); the review toolbar takes the same spot ── */
+/* ── Writing toolbar: sticky canvas shield + rounded capsule floating over the page ── */
+.writebar-dock {
+  position: sticky; top: 0; z-index: 5;
+  margin: 0 -32px 10px; padding: 10px 32px 6px;
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  display: flex; flex-direction: column; align-items: center;
+}
+.writebar-dock .writebar.capsule { position: static; margin: 0 auto; max-width: 100%; }
 .writebar.capsule { position: sticky; top: 10px; z-index: 5; max-width: 100%; margin: 10px auto 14px; }
+/* top bar secondary accent button for 討論草稿 */
+.top .pc-draft-btn {
+  height: 30px; padding: 0 10px; border: 1px solid var(--accent-text);
+  background: transparent; color: var(--accent-text); font: 600 12.5px var(--sans); gap: 5px;
+}
+.top .pc-draft-btn:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); }
+.top .pc-draft-btn svg.i { width: 15px; height: 15px; }
+/* jump positioning & flash highlight */
+#paper > *, #paper .tex-figure, #paper .tex-table, #paper h2 { scroll-margin-top: 76px; }
+@keyframes pc-jump-flash {
+  0%, 25% {
+    box-shadow: 0 0 0 2px var(--accent-text), 0 0 0 5px var(--accent-soft);
+    background-color: var(--accent-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent, 0 0 0 0 transparent;
+    background-color: transparent;
+  }
+}
+.pc-jump-flash { animation: pc-jump-flash 1.2s ease-out; border-radius: 4px; }
 .writebar .grp { display: flex; align-items: center; gap: 2px; padding: 0 4px; flex: none; }
 .writebar .grp + .grp { border-left: 1px solid var(--line); }
 .writebar .ico { width: 32px; height: 32px; }
@@ -1147,6 +1187,7 @@ textarea.np-input { resize: vertical; line-height: 1.55; }
 .open-item:disabled { opacity: .4; cursor: default; }
 .open-item svg.i { width: 18px; height: 18px; flex: none; color: var(--muted); }
 .open-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.open-sub { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .open-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; font: 11.5px var(--mono); color: var(--faint); }
 
 /* the cards of 開啟: preview, where to unpack / convert */
@@ -1520,6 +1561,7 @@ textarea.np-input { resize: vertical; line-height: 1.55; }
 @media (max-width: 1100px) {
   .seg.modes button { padding: 4px 8px; }
   .page-area { padding: 0 16px; }
+  .writebar-dock { margin: 0 -16px 10px; padding: 10px 16px 6px; }
 }
 /* the 編輯 button on a figure a tool made (figedit.js) */
 .fig-edit { position: fixed; z-index: 30; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: 0 2px 8px #0003; }
@@ -1696,6 +1738,7 @@ textarea.np-input { resize: vertical; line-height: 1.55; }
 }
 @media (max-width: 600px) {
   .page-area { padding: 0 8px; }
+  .writebar-dock { margin: 0 -8px 10px; padding: 10px 8px 6px; }
   .paper { padding: 28px 20px; }
   .para.rv-para, .rv-ghost { padding-right: 30px; }
   .rv-mks { right: 2px; }

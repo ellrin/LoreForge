@@ -114,15 +114,58 @@ const PCLazy = (() => {
     seen(drawn);
   }
 
-  /** Scroll to el (scrollIntoView options) with it and its surroundings drawn. */
+  function topClearance(sc) {
+    const dock = sc.querySelector(".writebar-dock") || document.querySelector("#writebar, #reviewbar");
+    const barH = dock && dock.offsetParent !== null ? dock.getBoundingClientRect().height : 0;
+    return Math.max(24, Math.ceil(barH + 16));
+  }
+
+  function targetScrollTop(sc, el, block) {
+    const sr = sc.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    const pad = topClearance(sc);
+    const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+    let desiredOffset = pad;
+    if (block !== "start") {
+      const vis = Math.max(80, sr.height - pad - 24);
+      desiredOffset = er.height >= vis ? pad : pad + (vis - er.height) / 2;
+    }
+    return Math.max(0, Math.min(maxTop, sc.scrollTop + (er.top - sr.top) - desiredOffset));
+  }
+
+  function highlight(el) {
+    if (!el) return;
+    const target = el.closest?.(".tex-figure, .tex-table, .para, h2, header.tex-front") ?? el;
+    target.classList.remove("pc-jump-flash");
+    void target.offsetWidth;
+    target.classList.add("pc-jump-flash");
+    clearTimeout(target._pcFlashTimer);
+    target._pcFlashTimer = setTimeout(() => target.classList.remove("pc-jump-flash"), 1300);
+  }
+
+  /** Scroll to el using live getBoundingClientRect() relative to its scroll container,
+   *  reserving floating toolbar height + 16px buffer, with it and its surroundings drawn. */
   function jump(el, opts = { block: "center", behavior: "smooth" }) {
     if (!el) return;
     reveal(el);
     const v = [...views.values()].find((x) => x.container.contains(el));
-    if (!v || opts.behavior !== "smooth") { el.scrollIntoView(opts); return; }
-    // nothing is drawn while the smooth scroll runs; afterwards, watch again
-    paused = true;
+    if (!v) {
+      el.scrollIntoView(opts);
+      if (opts.highlight) highlight(el);
+      return;
+    }
     const sc = v.scroller;
+    const pad = topClearance(sc);
+    el.style.scrollMarginTop = `${pad}px`;
+    const behavior = opts.behavior ?? "smooth";
+    const block = opts.block ?? "center";
+    if (behavior !== "smooth") {
+      sc.scrollTo({ top: targetScrollTop(sc, el, block), behavior: "auto" });
+      if (opts.highlight) highlight(el);
+      return;
+    }
+    // nothing is drawn while the smooth scroll runs; afterwards, verify landing and watch again
+    paused = true;
     const id = ++jumps;
     let timer = null;
     const done = () => {
@@ -130,6 +173,14 @@ const PCLazy = (() => {
       clearTimeout(timer);
       if (id !== jumps) return; // a later jump took over
       jumps++;
+      if (el.isConnected) {
+        const sr = sc.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
+        const curPad = topClearance(sc);
+        if (er.top < sr.top + curPad - 6 || er.top > sr.bottom - 36) {
+          sc.scrollTo({ top: targetScrollTop(sc, el, block), behavior: "auto" });
+        }
+      }
       paused = false;
       views.forEach((x) => watch(x.container));
     };
@@ -137,7 +188,8 @@ const PCLazy = (() => {
     sc.addEventListener("scroll", wait, { passive: true });
     wait();
     setTimeout(done, 2500); // in any case
-    el.scrollIntoView(opts);
+    sc.scrollTo({ top: targetScrollTop(sc, el, block), behavior: "smooth" });
+    if (opts.highlight) highlight(el);
   }
 
   /** Draw everything under container now (printing, selecting all). */
@@ -160,7 +212,7 @@ const PCLazy = (() => {
   }
 
   return {
-    attach, watch, reveal, revealView, jump, drawAll,
+    attach, watch, reveal, revealView, jump, highlight, drawAll,
     firstVisible: (container) => { const v = views.get(container); return v ? firstVisible(v) : null; },
     hold: (container, fn) => { const v = views.get(container); if (v) hold(v, fn); else fn(); },
   };

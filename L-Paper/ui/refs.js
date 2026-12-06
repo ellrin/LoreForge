@@ -17,9 +17,12 @@ const PCRefs = (() => {
   }
   const tagLabel = (id) => tags.find((t) => t.id === id)?.label ?? id;
 
+  const cleanText = (s) => (window.PCTex?.cleanBibMarkup ? PCTex.cleanBibMarkup(s) : String(s ?? ""));
+  const richText = (s) => (window.PCTex?.bibFragment ? PCTex.bibFragment(s) : String(s ?? ""));
+
   function matches(r, f) {
     const q = f.q.trim().toLowerCase();
-    const hay = `${r.key} ${r.title} ${r.authors} ${r.year} ${r.venue} ${r.one_liner}`.toLowerCase();
+    const hay = `${r.key} ${cleanText(r.title)} ${r.authors} ${r.year} ${cleanText(r.venue)} ${cleanText(r.one_liner)}`.toLowerCase();
     return (!q || q.split(/\s+/).every((w) => hay.includes(w))) && [...f.tags].every((t) => r.tags.includes(t));
   }
 
@@ -200,8 +203,10 @@ const PCRefs = (() => {
         li.append(el("span", "mark", MARK[it.state] ?? ""));
         const body = el("div", "b-body");
         const w = it.work;
-        body.append(el("b", "", w?.title || it.guess.title || it.guess.doi || it.guess.arxiv));
-        body.append(el("span", "meta", [w?.authors || it.guess.authors, w?.year || it.guess.year, w?.venue || it.guess.venue].filter(Boolean).join(" · ")));
+        const titleEl = el("b");
+        titleEl.append(richText(w?.title || it.guess.title || it.guess.doi || it.guess.arxiv));
+        body.append(titleEl);
+        body.append(el("span", "meta", [w?.authors || it.guess.authors, w?.year || it.guess.year, cleanText(w?.venue || it.guess.venue)].filter(Boolean).join(" · ")));
         if (it.msg) body.append(el("span", "note", it.msg));
         if (it.tags?.length) { const t = el("div", "b-tags"); it.tags.forEach((x) => t.append(el("span", "tchip on", tagLabel(x)))); body.append(t); }
         if (it.guess.note) body.append(el("span", "b-note", it.guess.note));
@@ -330,7 +335,9 @@ const PCRefs = (() => {
       return c;
     }
     const t = el("div", "ref-title");
-    t.append(el("b", "", q.title), el("span", "meta", [q.authors, q.year, q.venue].filter(Boolean).join(" · ")));
+    const bTitle = el("b");
+    bTitle.append(richText(q.title));
+    t.append(bTitle, el("span", "meta", [q.authors, q.year, cleanText(q.venue)].filter(Boolean).join(" · ")));
     c.append(t);
     if (q.title_mismatch) c.append(el("p", "note bad", "標題和 PDF 內容對不上：確認 DOI"), doiFix("重新查詢"));
     if (q.preprint_only) c.append(el("p", "note warn", "只有預印本"));
@@ -380,7 +387,9 @@ const PCRefs = (() => {
     const pdf = iconButton("pdf", r.pdf_found ? "開啟 PDF" : "本機找不到這篇的 PDF", () => openPdf(r));
     pdf.classList.toggle("off", !r.pdf_found);
     const title = el("div", "ref-title");
-    title.append(el("b", "", r.title || r.key), el("span", "meta", [r.authors, r.year, r.venue].filter(Boolean).join(" · ")));
+    const bTitle = el("b");
+    bTitle.append(richText(r.title || r.key));
+    title.append(bTitle, el("span", "meta", [r.authors, r.year, cleanText(r.venue)].filter(Boolean).join(" · ")));
     head.append(pdf, title, el("code", "key", r.key));
     const one = el("div", "one-liner", r.one_liner);
     one.contentEditable = "plaintext-only";
@@ -538,7 +547,9 @@ const PCRefs = (() => {
           const b = el("button", "cite-row");
           b.setAttribute("aria-pressed", String(chosen.has(r.key)));
           const main = el("span", "c-main");
-          main.append(el("b", "", r.one_liner || r.title || r.key), el("span", "meta", [r.authors, r.year, r.venue].filter(Boolean).join(" · ")));
+          const bTitle = el("b");
+          bTitle.append(richText(r.one_liner || r.title || r.key));
+          main.append(bTitle, el("span", "meta", [r.authors, r.year, cleanText(r.venue)].filter(Boolean).join(" · ")));
           const side = el("span", "c-side");
           r.tags.slice(0, 3).forEach((t) => side.append(el("span", "tchip on", tagLabel(t))));
           if (r.pdf_found) side.append(icon("pdf"));
@@ -637,9 +648,10 @@ const PCRefs = (() => {
         function hit(c) {
           const row = el("div", "hit-row");
           const main = el("span", "c-main");
-          const t = el("b", "link", c.title);
+          const t = el("b", "link");
+          t.append(richText(c.title));
           t.onclick = () => api("/api/open-link", { doi: c.doi }).catch((e) => LoreShell.toast(e.message, { err: true }));
-          main.append(t, el("span", "meta", [c.authors, c.year, c.venue, `cited ${c.cited_by}`].filter(Boolean).join(" · ")));
+          main.append(t, el("span", "meta", [c.authors, c.year, cleanText(c.venue), `cited ${c.cited_by}`].filter(Boolean).join(" · ")));
           if (c.reason) main.append(el("span", "why", c.reason));
           const side = el("span", "c-side");
           if (c.oa_url) side.append(iconButton("pdf", "開啟免費 PDF", () => api("/api/open-link", { url: c.oa_url }).catch((e) => LoreShell.toast(e.message, { err: true }))));
@@ -695,10 +707,11 @@ const PCRefs = (() => {
       li.append(el("span", "n", `[${num}]`));
       const main = el("div", "body");
       if (r) {
-        const t = el("div", "title", r.title || key);
-        const meta = [r.authors, r.year, r.venue].filter(Boolean).join(" · ");
+        const t = el("div", "title");
+        t.append(richText(r.title || key));
+        const meta = [r.authors, r.year, cleanText(r.venue)].filter(Boolean).join(" · ");
         main.append(t, el("div", "meta", refs.includes(r) ? meta : `${meta}　（論文的 .bib）`));
-        if (r.one_liner) main.append(el("div", "one", r.one_liner));
+        if (r.one_liner) main.append(el("div", "one", cleanText(r.one_liner)));
       } else {
         main.append(el("div", "title", key), el("div", "meta", "找不到書目"));
       }

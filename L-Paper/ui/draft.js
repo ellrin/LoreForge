@@ -108,12 +108,16 @@ const PCDraft = (() => {
   const modelBody = (step) => { const m = stepModel(step); return m ? { model: m } : {}; };
   function formatEngineRef(ref, d) {
     if (!ref) return "";
+    if (typeof formatModelRef === "function") return formatModelRef(ref, d);
     const i = ref.indexOf(":");
     if (i < 0) return ref;
     const kind = ref.slice(0, i), id = ref.slice(i + 1);
-    if (kind === "agy") return (d?.google?.models ?? []).find((m) => m.id === id)?.label ?? id;
-    if (kind.startsWith("claude")) return (d?.claude?.models ?? []).find((m) => m.id === id)?.label ?? (id === "selected" ? "Claude" : id);
-    if (kind === "local") return d?.local?.label ? `本機 ${d.local.label}` : "本機";
+    if (kind === "agy") return window.LoreShell?.refShort?.(ref, d) ?? ((d?.google?.models ?? []).find((m) => m.id === id)?.label ?? id);
+    if (kind.startsWith("claude")) {
+      const lbl = (d?.claude?.models ?? []).find((m) => m.id === id)?.label ?? (id === "selected" ? "Claude" : id);
+      return lbl.startsWith("Claude") ? lbl : `Claude ${lbl}`;
+    }
+    if (kind === "local") return d?.local?.label ? `本機 ${d.local.label}` : "本機模型";
     return ref;
   }
   function activeModelStep() {
@@ -178,7 +182,7 @@ const PCDraft = (() => {
       for (const m of agyModels) {
         const o = document.createElement("option");
         o.value = `agy:${m.id}`;
-        o.textContent = m.label ?? m.id;
+        o.textContent = formatEngineRef(o.value, data);
         grp.append(o);
       }
       sel.append(grp);

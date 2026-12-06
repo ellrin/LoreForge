@@ -239,11 +239,57 @@ const PCFrame = (() => {
     // 潤飾 (commons/ui/polish.js): the paper by name; 👍 opens 收藏句型 on the rewrite
     LorePolish.mount({
       doc: () => (typeof state === "undefined" ? null : state.paper?.name),
-      engine: () => chosenEngine() ?? undefined,
+      engine: () => (typeof polishEngineArg === "function" ? polishEngineArg() : chosenEngine()) ?? undefined,
       onLike: (after, anchor) => PCWrite.collect(anchor, after),
     });
+    decorateTopBar(shell.el);
     wireDrawers();
     return shell;
+  }
+
+  /** P0-2: 討論草稿 as icon + short label, clear tooltips on icon-only buttons, and visual group separators. */
+  function decorateTopBar(top) {
+    if (!top) return;
+    const draftBtn = top.querySelector("#actDraft");
+    if (draftBtn && !draftBtn.querySelector(".lbl")) {
+      draftBtn.classList.remove("ico");
+      draftBtn.classList.add("btn", "pc-draft-btn");
+      draftBtn.title = "討論草稿";
+      draftBtn.append(el("span", "lbl", "討論草稿"));
+    }
+    const primary = top.querySelector(".slot-primary");
+    const aiAnchor = primary?.querySelector("#actDeck") ?? draftBtn;
+    if (primary && aiAnchor && !primary.querySelector(".pc-top-sep")) {
+      const sep = el("span", "vsep pc-top-sep");
+      sep.setAttribute("aria-hidden", "true");
+      aiAnchor.before(sep);
+    }
+    const right = top.querySelector(".slot-right");
+    const settingsBtn = right?.querySelector("#actSettings");
+    if (right && settingsBtn && !right.querySelector(".pc-right-sep")) {
+      const sep = el("span", "vsep pc-right-sep");
+      sep.setAttribute("aria-hidden", "true");
+      settingsBtn.before(sep);
+    }
+    const tips = {
+      actRefs: "本篇文獻",
+      actDb: "資料庫",
+      actTpl: "模板",
+      actNotes: "筆記",
+      actDeck: "做成簡報",
+      actNotation: "符號對照表",
+      actExport: "匯出",
+      actSettings: "設定 ⌘,",
+    };
+    const applyTips = () => {
+      top.querySelectorAll("button.ico").forEach((b) => {
+        const tip = tips[b.id] || b.getAttribute("aria-label");
+        if (tip && !b.title) b.title = tip;
+      });
+    };
+    applyTips();
+    // LoreMakeDeck mounts asynchronously when checking availability: keep tooltips synced
+    new MutationObserver(applyTips).observe(top, { childList: true, subtree: true });
   }
 
   // drawers: Esc or a click on the page closes them, picking a heading closes the navigator

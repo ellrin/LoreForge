@@ -495,7 +495,14 @@ const PCWrite = (() => {
     ],
     [
       ["tableStyle", "表格", (b) => PCTable.insertNew(b)],
-      ["image", "圖", () => { const t = "\\begin{figure}[t]\n  \\centering\n  \\includegraphics[width=\\linewidth]{}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}"; block(t, t.indexOf("]{}") + 2); }],
+      ["image", "圖", (b) => {
+        if (!state.paper || !curSection()) return LoreShell.toast("先開啟一篇論文");
+        const items = [{ icon: "image", label: "插入圖片檔…", run: () => PCContext.insertFigure(b, "upload") }];
+        if (window.PCFlow) items.push({ icon: "graph", label: "新建流程圖…", run: () => PCContext.insertFigure(b, "flow") });
+        if (window.PCPlot) items.push({ icon: "chart", label: "新建數據圖…", run: () => PCContext.insertFigure(b, "plot") });
+        items.push("-", { icon: "code", label: "插入空白圖表框", run: () => { const t = "\\begin{figure}[t]\n  \\centering\n  \\includegraphics[width=\\linewidth]{}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}"; block(t, t.indexOf("]{}") + 2); } });
+        LoreShell.menu(b, items);
+      }],
       ["list", "項目清單", () => { const t = "\\begin{itemize}\n  \\item \n\\end{itemize}"; block(t, t.indexOf("\\item ") + 6); }],
       ["listOrdered", "編號清單（例如列出 contributions）", () => { const t = "\\begin{enumerate}\n  \\item \n  \\item \n\\end{enumerate}"; block(t, t.indexOf("\\item ") + 6); }],
     ],
