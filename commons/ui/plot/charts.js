@@ -245,7 +245,7 @@
 
   // ── dumbbell / paired (B5): two values per category, joined ─────────────
   CHARTS.dumbbell = {
-    label: "啞鈴（成對）", group: "bar",
+    label: "啞鈴（成對）", short: "啞鈴圖", group: "bar",
     prepare(p, tbl, st) {
       let cats = col(tbl, p.x).map((v) => String(v ?? ""));
       const ser = seriesOf(p).slice(0, 2).map((s, i) => ({ s, i, st: seriesStyle(st, s, i, "line", p), ys: ncol(tbl, s.y), label: labelOf(s) }));
@@ -666,7 +666,7 @@
     },
   };
   CHARTS.ecdf = {
-    label: "累積分布（ECDF）", group: "dist",
+    label: "累積分布（ECDF）", short: "累積分布", group: "dist",
     prepare(p, tbl, st) {
       const ser = seriesOf(p).map((s, i) => ({ s, i, st: seriesStyle(st, s, i, "line", p), vals: ncol(tbl, s.y).filter(isNum).sort((a, b) => a - b), label: labelOf(s) }));
       return {
@@ -690,7 +690,7 @@
 
   // ── heatmap: confusion matrix, correlation (triangle, diverging), results table, attention, ablation grid ──
   CHARTS.heatmap = {
-    label: "熱圖／混淆矩陣", group: "heat",
+    label: "熱圖／混淆矩陣", short: "熱圖／矩陣", group: "heat",
     prepare(p, tbl, st, ctx) {
       const o = p.opts ?? {};
       const rowsName = tbl.columns[0];
@@ -944,7 +944,7 @@
 
   // ── pie / donut ─────────────────────────────────────────────────────────
   CHARTS.pie = {
-    label: "圓餅／甜甜圈", group: "part",
+    label: "圓餅／甜甜圈", short: "圓餅／環圖", group: "part",
     polar: true,
     prepare(p, tbl, st) {
       const o = p.opts ?? {};

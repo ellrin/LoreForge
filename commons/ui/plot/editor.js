@@ -151,7 +151,8 @@
     const api = opts.api === undefined ? (location.protocol.startsWith("http") && !/\/commons\/ui\//.test(location.pathname) ? "/plot/api" : null) : opts.api;
     const isEq = () => S.spec?.panels?.[S.pi]?.type === "equation";
     const eqMode = () => (!S.spec ? opts.kind === "equation" || opts.spec?.kind === "equation" : isEq());
-    const S = { view: opts.view ?? "live", dim: "2d", spec: null, pi: 0, hist: [], fut: [], zoom: "fit", styleList: [], defStyle: "clean", last: null, open: { data: true, type: true }, leftTab: "data", rightTab: "panel" };
+    const S = { view: opts.view ?? "live", dim: "2d", spec: null, pi: 0, hist: [], fut: [], zoom: "fit", styleList: [], defStyle: "clean", last: null, open: { data: true, type: true }, noteOpen: new Map(), leftTab: "data", rightTab: "panel" };
+    const openNoteSet = (pi = S.pi) => { let s = S.noteOpen.get(pi); if (!s) { s = new Set(); S.noteOpen.set(pi, s); } return s; };
     const dlg = h("dialog", { class: "lp-editor", "aria-label": "繪圖" });
     document.body.append(dlg);
 
@@ -275,10 +276,11 @@
     }
 
     // ── render ──
+    const hasPageW = isNum(opts.pageWidth) && opts.pageWidth > 0;
     let tok = 0, timer = null;
     function refresh(rebuild = true) {
       // a new figure for a document: the document's own width (opts.pageWidth, mm) until the author picks another
-      if (S.spec && !S.spec.size && opts.pageWidth && !opts.spec && !isEq()) S.spec.size = pageSize();
+      if (S.spec && !S.spec.size && hasPageW && !opts.spec && !isEq()) S.spec.size = pageSize();
       undoB.disabled = !S.hist.length;
       redoB.disabled = !S.fut.length;
       if (S.spec) styleSel.value = S.spec.style ?? S.defStyle;
@@ -288,10 +290,11 @@
     }
     const style = () => LP.styleFor(S.spec?.style ?? S.defStyle, S.styleList, S.spec?.set);
     /** The widest a figure gets: the document's width when the host gives it, else the style's widest. */
-    const fullW = (st) => opts.pageWidth ?? st.size.widths?.at(-1) ?? 175;
+    const fullW = (st) => (hasPageW ? opts.pageWidth : undefined) ?? st.size.widths?.at(-1) ?? 175;
     function pageSize() {
       const st = style();
-      return { w: opts.pageWidth, h: Math.min(st.size.max_h ?? 170, Math.round((st.size.h * opts.pageWidth) / st.size.w)) };
+      const pw = hasPageW ? opts.pageWidth : st.size.w;
+      return { w: pw, h: Math.min(st.size.max_h ?? 170, Math.round((st.size.h * pw) / (st.size.w || 1))) };
     }
     let live = null;
     function liveOff() {
@@ -396,6 +399,7 @@
       const key = PART_BLOCK[kind];
       if (!key) return;
       const wantTab = BLOCK_TAB[key];
+      if (kind === "note" && b != null) openNoteSet(S.pi).add(+b);
       if (wantTab && !eqMode() && S.rightTab !== wantTab) {
         S.rightTab = wantTab;
         buildRight();
@@ -405,6 +409,7 @@
       if (kind === "note") target = right.querySelector(`[data-note="${b}"]`) ?? target;
       const blk = target?.closest(".block");
       blk?.setOpen?.(true);
+      target?.setNoteOpen?.(true);
       target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       target?.classList.add("lp-flash");
       setTimeout(() => target?.classList.remove("lp-flash"), 900);
@@ -454,10 +459,13 @@
           fileIn);
         pbody.append(actRow);
         for (const [id, t] of tables) {
+          const inUse = p && p.data === id;
           const head = h("div", { class: "lp-thead" },
             h("span", { class: "lp-tname", title: t.name || id }, t.name || id),
             h("span", { class: "lp-dim" }, `${t.rows?.length ?? 0}×${t.columns?.length ?? 0}`),
-            p && p.data !== id ? h("button", { type: "button", class: "ghost lp-use", onclick: () => change((sp) => { sp.panels[S.pi].data = id; }, "structure") }, "用在這格") : null,
+            h("span", { class: "lp-grow" }),
+            inUse ? h("span", { class: "lp-inuse" }, "使用中") : (p ? h("button", { type: "button", class: "ghost lp-use", onclick: () => change((sp) => { sp.panels[S.pi].data = id; }, "structure") }, "用在這格") : null),
+            iconBtn("fit", "展開表格", () => expandTableDialog(id, t), "ico tiny"),
             iconBtn("trash", "刪除這份資料", () => {
               if (S.spec.panels.some((q) => q.data === id)) return toast("還有格在用這份資料");
               change((sp) => { delete sp.data[id]; }, "structure");
@@ -468,7 +476,7 @@
         const bType = block(null, "種類", "type");
         const grid = h("div", { class: "lp-types" });
         for (const t of LP.TYPES.filter((x) => x.group !== "equation")) {
-          const b = h("button", { type: "button", "aria-pressed": String(p?.type === t.id), title: t.label }, h("span", { class: "lp-tico" }, ic(TYPE_ICON[t.id] ?? "chart")), h("span", { class: "lp-tlbl" }, t.label));
+          const b = h("button", { type: "button", "aria-pressed": String(p?.type === t.id), "data-type": t.id, title: t.label }, h("span", { class: "lp-tico" }, ic(TYPE_ICON[t.id] ?? "chart")), h("span", { class: "lp-tlbl" }, t.short ?? t.label));
           b.onclick = () => setType(t.id);
           grid.append(b);
         }
@@ -481,8 +489,8 @@
         const fg = h("div", { class: "lp-fmts" });
         fl.forEach((f, k) => {
           const why = ranked.find((r) => r.code === f.code)?.why ?? [];
-          const b = h("button", { type: "button", "aria-pressed": String(p.format === f.code || (f.code.startsWith("C") && S.spec.format === f.code)), title: [f.note, why.join("、")].filter(Boolean).join("　") },
-            h("b", {}, f.code), h("span", {}, f.label), k === 0 && !f.code.startsWith("C") ? h("i", {}, "建議") : null);
+          const b = h("button", { type: "button", "data-code": f.code, "aria-pressed": String(p.format === f.code || (f.code.startsWith("C") && S.spec.format === f.code)), title: [f.note, why.join("、")].filter(Boolean).join("　") },
+            h("span", {}, f.label), k === 0 && !f.code.startsWith("C") ? h("i", {}, "建議") : null);
           b.onclick = () => change((sp) => replaceAll(sp, LP.applyFormat(sp, S.pi, f.code, style())), "structure");
           fg.append(b);
         });
@@ -492,16 +500,18 @@
       if (typeof window.paintIcons === "function") window.paintIcons(left);
       pbody.scrollTop = keep;
     }
-    function dataGrid(id, t) {
+    function dataGrid(id, t, o = {}) {
       const wrap = h("div", { class: "lp-grid" });
       const tbl = h("table", {});
-      const max = 200;
+      const max = o.full ? t.rows.length : 200;
       const tr0 = h("tr", {});
-      t.columns.forEach((c, ci) => {
-        const th = h("th", { contenteditable: "plaintext-only", spellcheck: "false" }, c);
+      t.columns.forEach((c) => {
+        const th = h("th", { contenteditable: "plaintext-only", spellcheck: "false", title: c }, c);
         th.onblur = () => {
           const v = th.textContent.trim();
           if (!v || v === c) return;
+          th.title = v;
+          o.onEdit?.();
           change((sp) => renameColumn(sp, id, c, v), "structure");
         };
         tr0.append(th);
@@ -511,10 +521,13 @@
       t.rows.slice(0, max).forEach((r, ri) => {
         const tr = h("tr", {});
         t.columns.forEach((_, ci) => {
-          const td = h("td", { contenteditable: "plaintext-only", spellcheck: "false" }, r[ci] == null ? "" : String(r[ci]));
+          const val = r[ci] == null ? "" : String(r[ci]);
+          const td = h("td", { contenteditable: "plaintext-only", spellcheck: "false", title: val || undefined }, val);
           td.onblur = () => {
             const v = cell(td.textContent);
             if (v === r[ci]) return;
+            td.title = v == null ? "" : String(v);
+            o.onEdit?.();
             change((sp) => { sp.data[id].rows[ri][ci] = v; }, "data");
           };
           td.onkeydown = (e) => {
@@ -529,6 +542,26 @@
       wrap.append(tbl);
       if (t.rows.length > max) wrap.append(h("div", { class: "lp-dim" }, `只顯示前 ${max} 列`));
       return wrap;
+    }
+    function expandTableDialog(id, t) {
+      let edited = false;
+      const p = panel();
+      const inUse = p && p.data === id;
+      const closeTbl = () => { d.remove(); if (edited) buildLeft(); };
+      const d = h("dialog", { class: "lp-tabledlg", "aria-label": t.name || id });
+      const head = h("div", { class: "lp-tabledlg-head" },
+        h("h2", { title: t.name || id }, t.name || id),
+        h("span", { class: "lp-dim" }, `${t.rows?.length ?? 0} × ${t.columns?.length ?? 0}`),
+        inUse ? h("span", { class: "lp-inuse" }, "使用中") : null,
+        h("span", { class: "lp-grow" }),
+        iconBtn("x", "關閉", closeTbl, "ico"));
+      const box = h("div", { class: "lp-tabledlg-box" }, head, dataGrid(id, t, { full: true, onEdit: () => { edited = true; } }));
+      d.append(box);
+      d.addEventListener("cancel", (e) => { e.preventDefault(); closeTbl(); });
+      d.addEventListener("click", (e) => { if (e.target === d) closeTbl(); });
+      dlg.append(d);
+      d.showModal();
+      if (typeof window.paintIcons === "function") window.paintIcons(d);
     }
     function renameColumn(sp, id, from, to) {
       const t = sp.data[id];
@@ -726,11 +759,27 @@
       if (show("layout") && !(p.type === "equation" && S.view === "live")) {
         const bL = block(null, "版面", "layout");
         const widths = st.size.widths ?? [];
-        const maxH = st.size.max_h ?? 170;
-        const targets = [...(opts.pageWidth ? [["本文", opts.pageWidth, null]] : []), ["單欄", widths[0], null], ["1.5 欄", widths[1], null], ["雙欄", widths.at(-1), null], ["整頁", fullW(st), maxH]].filter((t) => isNum(t[1]));
+        const maxH = isNum(st.size.max_h) ? st.size.max_h : 170;
+        const rawTargets = [
+          ...(hasPageW ? [["本文", opts.pageWidth, null]] : []),
+          ["單欄", widths[0], null],
+          widths.length >= 3 ? ["1.5 欄", widths[1], null] : null,
+          ["雙欄", widths.at(-1), null],
+          ["整頁", fullW(st), maxH],
+        ].filter((t) => t && isNum(t[1]));
+        const targets = [];
+        for (const t of rawTargets) {
+          const dup = targets.some((u) => Math.abs(u[1] - t[1]) < 0.1 && (u[2] == null) === (t[2] == null) && (u[2] == null || Math.abs(u[2] - t[2]) < 0.1));
+          if (!dup) targets.push(t);
+        }
+        const curW = sp.size?.w ?? st.size.w;
+        const curH = sp.size?.h ?? st.size.h;
         const sizeRow = h("div", { class: "lp-row" }, ...targets.map(([name, w, hh]) => {
-          const on = Math.abs((sp.size?.w ?? st.size.w) - w) < 0.05 && (hh == null || Math.abs((sp.size?.h ?? 0) - hh) < 0.05);
-          const b = h("button", { type: "button", class: "ghost lp-chipbtn", "aria-pressed": String(on) }, `${name} ${Math.round(w * 10) / 10}`);
+          const on = Math.abs(curW - w) < 0.05 && (hh == null
+            ? !targets.some((u) => u[2] != null && Math.abs(u[1] - w) < 0.05 && Math.abs(curH - u[2]) < 0.05)
+            : Math.abs(curH - hh) < 0.05);
+          const lbl = hh != null ? `${name} ${round(w)}×${round(hh)}` : `${name} ${round(w)}`;
+          const b = h("button", { type: "button", class: "ghost lp-chipbtn", "aria-pressed": String(on) }, lbl);
           b.onclick = () => change((s2) => { s2.size = { w, h: hh ?? s2.size?.h ?? st.size.h }; }, "structure");
           return b;
         }));
@@ -998,27 +1047,20 @@
       return b;
     }
 
+    const NOTE_KIND = { text: "文字", arrow: "箭頭", bracket: "顯著性", hline: "水平線", vline: "垂直線", point: "操作點" };
+    function noteSummary(n) {
+      const kind = NOTE_KIND[n.type] ?? "文字";
+      let detail = "";
+      if (n.type === "vline") detail = [n.x != null ? `x=${n.x}` : "", n.text].filter(Boolean).join(" ");
+      else if (n.type === "hline") detail = [n.y != null ? `y=${n.y}` : "", n.text].filter(Boolean).join(" ");
+      else if (n.type === "point" || n.type === "arrow") detail = [`(${n.x ?? 0}, ${n.y ?? 0})`, n.text].filter(Boolean).join(" ");
+      else if (n.type === "bracket") detail = [`${n.x ?? 0}–${n.x2 ?? 1}`, n.text].filter(Boolean).join(" ");
+      else detail = n.text || `(${n.x ?? 0}, ${n.y ?? 0})`;
+      return detail ? `${kind} · ${detail}` : kind;
+    }
     function notesBlock(p) {
       const b = block("07", "註記", "notes", p.notes?.length ? String(p.notes.length) : "");
-      (p.notes ?? []).forEach((n, k) => {
-        const box = h("div", { class: "lp-ser", "data-note": String(k) });
-        box.append(h("div", { class: "lp-gh" }, { text: "文字", arrow: "箭頭", bracket: "顯著性", hline: "水平線", vline: "垂直線", point: "操作點" }[n.type] ?? "文字", h("span", { class: "lp-grow" }),
-          iconBtn("trash", "刪除註記", () => change(() => p.notes.splice(k, 1), "structure"), "ico tiny")));
-        box.append(row("文字", text(() => n.text, (v) => (n.text = v), n.type === "bracket" ? "*、**、n.s.、$p<0.01$" : "可寫 $…$")));
-        const nb = (key, label) => row(label, number(() => n[key], (v) => (n[key] = v ?? undefined), { step: "any" }));
-        if (n.type === "hline") box.append(nb("y", "y"));
-        else if (n.type === "vline") box.append(nb("x", "x"));
-        else if (n.type === "bracket") {
-          box.append(row("從", number(() => n.x, (v) => (n.x = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s, (v) => (n.s = v ?? undefined), { step: 1, ph: "系列" })),
-            row("到", number(() => n.x2, (v) => (n.x2 = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s2, (v) => (n.s2 = v ?? undefined), { step: 1, ph: "系列" })), nb("y", "高度"));
-        } else {
-          box.append(row("位置", number(() => n.x, (v) => (n.x = v ?? 0)), number(() => n.y, (v) => (n.y = v ?? 0))));
-          if (n.type === "arrow") box.append(row("箭尾", number(() => n.x2, (v) => (n.x2 = v ?? undefined)), number(() => n.y2, (v) => (n.y2 = v ?? undefined))));
-          box.append(row("座標", seg(() => n.coords ?? "data", (v) => (n.coords = v === "data" ? undefined : v), [["data", "資料"], ["axes", "比例 0–1"]])));
-        }
-        b.body.append(box);
-      });
-      const add = h("button", { type: "button", class: "ghost" }, ic("plus"), "加註記");
+      const add = h("button", { type: "button", class: "ghost lp-notes-add" }, ic("plus"), "加註記");
       add.onclick = () => menu(add, [
         { label: "文字", run: () => addNote({ type: "text", text: "text", x: 0.5, y: 0.9, coords: "axes" }) },
         { label: "箭頭", run: () => addNote({ type: "arrow", text: "", x: 0.5, y: 0.5, x2: 0.7, y2: 0.7, coords: "axes" }) },
@@ -1027,8 +1069,67 @@
         { label: "操作點", run: () => addNote({ type: "point", x: 0.5, y: 0.5, text: "operating point" }) },
         { label: "垂直線", run: () => addNote({ type: "vline", x: 0.5, text: "" }) },
       ]);
-      const addNote = (n) => change(() => { p.notes ??= []; p.notes.push(n); S.open.notes = true; }, "structure");
+      const addNote = (n) => change(() => { p.notes ??= []; p.notes.push(n); S.open.notes = true; openNoteSet(S.pi).add(p.notes.length - 1); }, "structure");
       b.body.append(add);
+
+      const accordion = (p.notes?.length ?? 0) > 4;
+      const openSet = openNoteSet(S.pi);
+      const deleteNote = (k) => {
+        const next = new Set();
+        for (const idx of openSet) {
+          if (idx < k) next.add(idx);
+          else if (idx > k) next.add(idx - 1);
+        }
+        S.noteOpen.set(S.pi, next);
+        change(() => p.notes.splice(k, 1), "structure");
+      };
+
+      (p.notes ?? []).forEach((n, k) => {
+        const fields = [row("文字", text(() => n.text, (v) => (n.text = v), n.type === "bracket" ? "*、**、n.s.、$p<0.01$" : "可寫 $…$"))];
+        const nb = (key, label) => row(label, number(() => n[key], (v) => (n[key] = v ?? undefined), { step: "any" }));
+        if (n.type === "hline") fields.push(nb("y", "y"));
+        else if (n.type === "vline") fields.push(nb("x", "x"));
+        else if (n.type === "bracket") {
+          fields.push(row("從", number(() => n.x, (v) => (n.x = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s, (v) => (n.s = v ?? undefined), { step: 1, ph: "系列" })),
+            row("到", number(() => n.x2, (v) => (n.x2 = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s2, (v) => (n.s2 = v ?? undefined), { step: 1, ph: "系列" })), nb("y", "高度"));
+        } else {
+          fields.push(row("位置", number(() => n.x, (v) => (n.x = v ?? 0)), number(() => n.y, (v) => (n.y = v ?? 0))));
+          if (n.type === "arrow") fields.push(row("箭尾", number(() => n.x2, (v) => (n.x2 = v ?? undefined)), number(() => n.y2, (v) => (n.y2 = v ?? undefined))));
+          fields.push(row("座標", seg(() => n.coords ?? "data", (v) => (n.coords = v === "data" ? undefined : v), [["data", "資料"], ["axes", "比例 0–1"]])));
+        }
+
+        if (!accordion) {
+          const box = h("div", { class: "lp-ser", "data-note": String(k) });
+          box.append(h("div", { class: "lp-gh" }, NOTE_KIND[n.type] ?? "文字", h("span", { class: "lp-grow" }),
+            iconBtn("trash", "刪除註記", () => deleteNote(k), "ico tiny")), ...fields);
+          b.body.append(box);
+          return;
+        }
+
+        let isOpen = openSet.has(k);
+        const box = h("div", { class: "lp-ser lp-note-acc", "data-note": String(k), "data-open": String(isOpen) });
+        const sum = h("span", { class: "lp-note-sum" }, noteSummary(n));
+        const toggle = h("button", { type: "button", class: "lp-note-toggle", "aria-expanded": String(isOpen), title: noteSummary(n) }, ic("chevron"), sum);
+        const del = iconBtn("trash", "刪除註記", (e) => { e.stopPropagation(); deleteNote(k); }, "ico tiny");
+        const bodyDiv = h("div", { class: "lp-note-body", hidden: !isOpen }, ...fields);
+        const setOpen = (v) => {
+          isOpen = !!v;
+          box.dataset.open = String(isOpen);
+          toggle.setAttribute("aria-expanded", String(isOpen));
+          bodyDiv.hidden = !isOpen;
+          if (isOpen) openSet.add(k);
+          else openSet.delete(k);
+        };
+        toggle.onclick = () => setOpen(!isOpen);
+        bodyDiv.addEventListener("input", () => {
+          const s = noteSummary(n);
+          sum.textContent = s;
+          toggle.title = s;
+        });
+        box.setNoteOpen = setOpen;
+        box.append(h("div", { class: "lp-note-head" }, toggle, del), bodyDiv);
+        b.body.append(box);
+      });
       return b;
     }
 
@@ -1081,16 +1182,76 @@
       if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${KEYS[k] ?? k} ${x && typeof x === "object" ? "…" : x}`).join("，");
       return String(v);
     };
+    function visionUnsupportedReason(d) {
+      if (!d) return null;
+      const ov = d.overrides?.["plot-assist-vision"] || d.overrides?.["plot-assist"] || "";
+      if (ov.startsWith("claude:")) {
+        if (d.claude && d.claude.vision === false) return d.claude.via === "subscription" ? "Claude 訂閱模式不支援看圖，已取消附圖" : "目前模型不支援看圖，已取消附圖";
+        const m = d.claude?.models?.find((x) => x.id === ov.slice(7));
+        return m && m.vision === false ? "目前模型不支援看圖，已取消附圖" : null;
+      }
+      if (ov.startsWith("local:")) {
+        const id = ov.slice(6);
+        const m = d.local?.models?.find((x) => x.id === id);
+        return (m ? m.vision === false : d.local && d.local.vision === false) ? "目前本機模型不支援看圖，已取消附圖" : null;
+      }
+      if (ov.startsWith("agy:")) {
+        const m = d.google?.models?.find((x) => x.id === ov.slice(4));
+        return m && m.vision === false ? "目前模型不支援看圖，已取消附圖" : null;
+      }
+      if (ov === "cloud") return d.claude && d.claude.vision === false ? (d.claude.via === "subscription" ? "Claude 訂閱模式不支援看圖，已取消附圖" : "目前雲端模型不支援看圖，已取消附圖") : null;
+      if (ov === "local") {
+        const hasLocalVision = !!d.local?.vision || (d.local?.models ?? []).some((m) => m.vision);
+        return d.local && !hasLocalVision ? "目前本機模型不支援看圖，已取消附圖" : null;
+      }
+      if (d.claude && d.local) {
+        const claudeOk = d.claude.state === "ready" && d.claude.vision !== false;
+        const localOk = (!!d.local.vision || (d.local.models ?? []).some((m) => m.vision)) && d.local.state !== "missing";
+        if (!claudeOk && !localOk) return "目前可用模型均不支援看圖，已取消附圖";
+      }
+      return null;
+    }
     function buildAssist() {
       assist.textContent = "";
       const ta = h("textarea", { class: "set-input lp-ask", rows: 3, placeholder: "例：把 0.8–1.0 拉長、圖例擋到曲線、拉寬一點" });
       const look = h("input", { type: "checkbox" });
-      const go = h("button", { type: "button", class: "primary small" }, "照這句改");
+      look.checked = true;
+      let userToggledLook = false;
+      look.onchange = () => { userToggledLook = true; };
+      const go = h("button", { type: "button", class: "ghost lp-assist-go" }, "照這句改");
       const alts = h("button", { type: "button", class: "ghost" }, ic("layout"), "幾種畫法");
+      const visionHint = h("p", { class: "lp-assist-hint", hidden: true });
       const out = h("div", { class: "lp-assist-out" });
+      const QUICK_ASK = ["拉寬避免標籤重疊", "調整圖例位置", "強化主組對比"];
+      const quick = h("div", { class: "lp-row lp-assist-chips" }, ...QUICK_ASK.map((q) => {
+        const b = h("button", { type: "button", class: "ghost lp-chipbtn" }, q);
+        b.onclick = () => { ta.value = q; ta.focus(); };
+        return b;
+      }));
+      const syncQuick = () => { quick.hidden = !api || out.children.length > 0; };
+      const syncVision = () => {
+        const reason = visionUnsupportedReason(window.LoreShell?.engines?.data);
+        if (reason) {
+          look.checked = false;
+          visionHint.textContent = reason;
+          visionHint.hidden = false;
+        } else {
+          visionHint.hidden = true;
+          visionHint.textContent = "";
+          if (!userToggledLook) look.checked = true;
+        }
+      };
+      const onEng = () => {
+        if (!assist.isConnected) { document.removeEventListener("lore-engines", onEng); return; }
+        syncVision();
+      };
+      document.addEventListener("lore-engines", onEng);
+
       assist.append(h("div", { class: "lp-gh" }, ic("spark"), "助手", h("span", { class: "lp-grow" }), iconBtn("x", "關閉助手", () => toggleAssist(false), "ico tiny")),
-        ta, h("div", { class: "lp-row" }, go, alts, h("label", { class: "lp-check" }, look, "附上目前的圖")), out);
+        ta, quick, h("div", { class: "lp-row" }, go, alts, h("label", { class: "lp-check" }, look, "附上目前的圖")), visionHint, out);
       if (!api) { out.append(h("p", { class: "lp-dim" }, "示範頁沒有模型")); go.disabled = alts.disabled = true; }
+      syncQuick();
+      syncVision();
       const busy = (on, b) => { go.disabled = alts.disabled = on; modelChip?.busy?.(on); b.dataset.label ??= b.lastChild.textContent; b.lastChild.textContent = on ? "想一下…" : b.dataset.label; };
       const call = async (body) => {
         const r = await fetch(`${api}/assist`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -1114,7 +1275,8 @@
           change((sp) => replaceAll(sp, j.spec), "structure");
           head(j);
           const ul = h("ul", { class: "lp-changes" }, ...j.changes.map((c) => h("li", {}, h("b", {}, human(c.path)), h("span", {}, ` ${shown(c.before)} → ${shown(c.after)}`), c.why ? h("i", {}, c.why) : null)));
-          out.append(ul, h("button", { type: "button", class: "ghost", onclick: () => { undo(); out.textContent = ""; } }, ic("undo"), "復原這次"));
+          out.append(ul, h("button", { type: "button", class: "ghost", onclick: () => { undo(); out.textContent = ""; syncQuick(); } }, ic("undo"), "復原這次"));
+          syncQuick();
         } catch (e) { toast(e.message, { err: true, ms: 7000 }); }
         busy(false, go);
       };
@@ -1136,6 +1298,7 @@
             grid.append(card);
             LP.render(a.spec, { styles: S.styleList, macros: opts.macros }).then((r) => { pic.innerHTML = r.svg; }).catch((e) => { pic.textContent = e.message; });
           }
+          syncQuick();
         } catch (e) { toast(e.message, { err: true, ms: 7000 }); }
         busy(false, alts);
       };
