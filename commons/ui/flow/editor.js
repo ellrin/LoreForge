@@ -370,6 +370,7 @@
       modQuery: "", modFilter: "common", modLimit: 60, modAction: "auto",
       modsOpen: false,
       rightTab: "style", // "style" | "modules" | "dsl" (or "timeline" | "tl-styles" in timeline mode)
+      styleOpen: "layout", // "layout" | "colour" | "lines" | "legend" | null
       layoutsOpen: false,
       emphasis: "", // "" (auto) | "process" (應用流程) | "algorithm" (演算法結構)
       critiqueTags: new Set(),
@@ -464,11 +465,23 @@
     const hint = h("span", { class: "lf-hint" });
     const status = h("footer", { class: "statusbar lf-status" }, info, ptBadge, qBadge, hint, h("span", { class: "grow" }));
 
-    const assist = h("aside", { class: "lf-assist", "aria-label": "助手", hidden: true });
-    const right = h("aside", { class: "lf-right", "aria-label": "版面與顏色" });
-    const body = h("div", { class: "lf-body" }, left, h("div", { class: "lf-mid" }, stageWrap, cmdWrap, qPanel, status), assist, right);
+    const tabSlot = h("div", { class: "lf-rtab-slot" });
+    const rpanel = h("div", { class: "lf-rpanel" });
+    const assist = h("div", { class: "lf-assist", role: "region", "aria-label": "助手", hidden: true });
+    const right = h("aside", { class: "lf-right", "aria-label": "版面與顏色" }, tabSlot, rpanel, assist);
+    const body = h("div", { class: "lf-body" }, left, h("div", { class: "lf-mid" }, stageWrap, cmdWrap, qPanel, status), right);
     dlg.append(top, body);
     dlg.showModal();
+    const focusApi = window.LoreShell?.focus;
+    const prevFocus = typeof focusApi?.get === "function" ? focusApi.get() : null;
+    if (focusApi) {
+      const baseFocus = prevFocus && typeof prevFocus === "object" ? prevFocus : {};
+      focusApi({
+        ...baseFocus,
+        area: () => ({ clear: stageWrap, room: right }),
+      });
+      focusApi.now?.();
+    }
     if (typeof window.paintIcons === "function") window.paintIcons(dlg);
     katex(base).then(() => { if (S.cat) buildLeft(); });
 
@@ -539,6 +552,10 @@
       dlg.remove();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("keyup", onKeyUp, true);
+      if (focusApi) {
+        focusApi(prevFocus);
+        focusApi.now?.();
+      }
       resolve(val);
     };
     cancelB.onclick = async () => {
@@ -583,13 +600,16 @@
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("keyup", onKeyUp, true);
 
-    aiB.onclick = () => {
-      S.assist = !S.assist;
+    function setAssist(on) {
+      S.assist = Boolean(on);
       aiB.setAttribute("aria-pressed", String(S.assist));
+      rpanel.hidden = S.assist;
       assist.hidden = !S.assist;
-      body.classList.toggle("lf-with-assist", S.assist);
-      if (S.assist) buildAssist();
-    };
+      if (S.assist && !assist.childElementCount) buildAssist();
+      buildRight();
+      if (S.assist) assist.querySelector("textarea")?.focus();
+    }
+    aiB.onclick = () => setAssist(!S.assist);
 
     try { S.cat = await (await fetch(`${api}/catalogue`)).json(); }
     catch (e) { toast("讀不到流程圖設定：" + e.message, { err: true }); S.cat = { steps: [], layouts: [], themes: [], modules: [], timelines: [], palette: [], lines: [] }; }
@@ -1744,16 +1764,17 @@
     }
 
     function buildRight() {
-      const prevBody = right.querySelector(".lf-rbody");
-      const keep = prevBody ? prevBody.scrollTop : right.scrollTop;
+      const prevBody = rpanel.querySelector(".lf-rbody");
+      const keep = prevBody ? prevBody.scrollTop : rpanel.scrollTop;
       const act = document.activeElement;
-      if (act === codeEl || act === modSearchEl) return;
-      if (right.contains(act) && act.matches("input[type=text], input[type=number], input:not([type]), textarea")) {
+      if (act && (act === codeEl || act === modSearchEl)) return;
+      if (rpanel.contains(act) && act.matches("input[type=text], input[type=number], input:not([type]), textarea")) {
         act.addEventListener("blur", () => setTimeout(buildRight), { once: true });
         return;
       }
       clearObservers();
-      right.innerHTML = "";
+      tabSlot.innerHTML = "";
+      rpanel.innerHTML = "";
       codeEl = null;
       modSearchEl = null;
       modListEl = null;
@@ -1771,10 +1792,14 @@
           const btn = h("button", {
             type: "button",
             role: "tab",
-            "aria-selected": String(S.rightTab === id),
+            "aria-selected": String(!S.assist && S.rightTab === id),
             onclick: () => {
-              if (S.rightTab === id) return;
+              if (!S.assist && S.rightTab === id) return;
               S.rightTab = id;
+              if (S.assist) {
+                setAssist(false);
+                return;
+              }
               buildRight();
             },
           }, label, count ? h("span", { class: "lf-tcnt" }, count) : null);
@@ -1783,7 +1808,8 @@
       );
 
       const rbody = h("div", { class: `lf-rbody${S.rightTab === "modules" || S.rightTab === "dsl" ? " lf-rbody-flex" : ""}` });
-      right.append(tabBar, rbody);
+      tabSlot.append(tabBar);
+      rpanel.append(rbody);
 
       if (isTl) {
         if (S.rightTab === "tl-styles") buildTimelineStylesTab(rbody);
@@ -1875,7 +1901,7 @@
       container.append(codeEl);
     }
 
-    // ── Style tab (外觀): 尺寸與版面 · 主題與配色 · 線條 · 圖例 ──
+    // ── Style tab (外觀): 尺寸與版面 · 主題與配色 · 線條 · 圖例（互斥單開手風琴） ──
     function buildStyleTab(container) {
       if (!S.info || S.info.error) {
         const msg = S.info?.error
@@ -1887,10 +1913,47 @@
         container.append(msg);
         return;
       }
-      container.append(layoutSection(), colourSection());
-      const ls = linesSection();
+      if (S.styleOpen === "lines" && !(S.info.lines ?? []).length) S.styleOpen = "layout";
+      const accSections = [];
+      const setStyleOpen = (id) => {
+        S.styleOpen = S.styleOpen === id ? null : id;
+        for (const sec of accSections) {
+          const on = S.styleOpen === sec.dataset.secId;
+          sec.dataset.open = String(on);
+          const tog = sec.querySelector(".lf-sec-toggle");
+          if (tog) tog.setAttribute("aria-expanded", String(on));
+          const ind = sec.querySelector(".lf-sec-ind");
+          if (ind) ind.textContent = on ? "▾" : "▸";
+        }
+      };
+      const makeAcc = (id, card) => {
+        if (!card) return null;
+        const open = S.styleOpen === id;
+        card.dataset.secId = id;
+        card.dataset.open = String(open);
+        const head = card.querySelector(".lf-sec-head");
+        const h3 = head?.querySelector("h3");
+        if (head && h3) {
+          const ind = h("span", { class: "lf-sec-ind", "aria-hidden": "true" }, open ? "▾" : "▸");
+          const tog = h("button", {
+            type: "button",
+            class: "lf-sec-toggle",
+            "aria-expanded": String(open),
+            onclick: () => setStyleOpen(id),
+          }, ind, h3);
+          head.prepend(tog);
+          head.onclick = (e) => {
+            if (e.target.closest("button, input, select, a, label, .lf-seg")) return;
+            setStyleOpen(id);
+          };
+        }
+        accSections.push(card);
+        return card;
+      };
+      container.append(makeAcc("layout", layoutSection()), makeAcc("colour", colourSection()));
+      const ls = makeAcc("lines", linesSection());
       if (ls) container.append(ls);
-      container.append(legendSection());
+      container.append(makeAcc("legend", legendSection()));
     }
 
     function layoutSection() {
@@ -2045,13 +2108,16 @@
       const types = S.spec.types ?? [];
       const pal = S.cat?.palette ?? [];
       const addType = h("button", { type: "button", class: "btn small lf-inline-btn" }, ic("plus"), "種類");
-      addType.onclick = () => change((sp) => {
-        sp.types ??= [];
-        let n = sp.types.length + 1;
-        while (sp.types.some((t) => t.id === `t${n}`)) n++;
-        const [, fill, line] = pal[(sp.types.length) % Math.max(1, pal.length)] ?? ["", "EDEDED", "595959"];
-        sp.types.push({ id: `t${n}`, label: "", fill, line });
-      });
+      addType.onclick = () => {
+        S.styleOpen = "colour";
+        change((sp) => {
+          sp.types ??= [];
+          let n = sp.types.length + 1;
+          while (sp.types.some((t) => t.id === `t${n}`)) n++;
+          const [, fill, line] = pal[(sp.types.length) % Math.max(1, pal.length)] ?? ["", "EDEDED", "595959"];
+          sp.types.push({ id: `t${n}`, label: "", fill, line });
+        });
+      };
 
       if (types.length) {
         kids.push(h("div", { class: "lf-sub-row" }, h("span", {}, "方塊種類"), addType));
@@ -2129,11 +2195,14 @@
       const lg = S.spec.legend ?? {};
       const show = lg.show || (lg.rows?.length ? "on" : "auto");
       const seg = (vals, cur, set) => h("span", { class: "lf-seg" }, ...vals.map(([v, t]) => { const x = h("button", { type: "button", "aria-pressed": String(cur === v) }, t); x.onclick = () => set(v); return x; }));
-      const modeSeg = seg([["auto", "自動"], ["on", "自選"], ["off", "不放"]], show, (v) => change((sp) => {
-        sp.legend ??= {};
-        sp.legend.show = v;
-        if (v === "on" && !(sp.legend.rows ?? []).length) sp.legend.rows = clone(S.info.suggestions ?? []);
-      }));
+      const modeSeg = seg([["auto", "自動"], ["on", "自選"], ["off", "不放"]], show, (v) => {
+        if (v === "on") S.styleOpen = "legend";
+        change((sp) => {
+          sp.legend ??= {};
+          sp.legend.show = v;
+          if (v === "on" && !(sp.legend.rows ?? []).length) sp.legend.rows = clone(S.info.suggestions ?? []);
+        });
+      });
 
       const kids = [];
       if (show === "on") {

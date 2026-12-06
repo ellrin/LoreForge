@@ -1150,6 +1150,7 @@
   // (commons/ui/focus.js does it; opts given before it has loaded are kept)
   let focusOpts = null;
   const focus = (o) => { focusOpts = o; window.LoreFocus?.set(o); };
+  focus.get = () => focusOpts;
   focus.now = () => window.LoreFocus?.now();
   function startFocus(app) {
     const go = () => { if (focusOpts) window.LoreFocus.set(focusOpts); window.LoreFocus.start(app); };

@@ -204,7 +204,7 @@ const PCFrame = (() => {
     shell.slots.lead.append($("#modeSwitch"));
     // the paper menu's forms (開啟 LaTeX…, 另存新檔…) hang under the picker
     picker().id = "actFile";
-    window.LoreFocus?.set?.({
+    (window.LoreShell?.focus ?? window.LoreFocus?.set)?.({
       doc: () => {
         if (window.PCNotes?.isOpen?.()) {
           const n = window.PCNotes.current?.();
@@ -244,6 +244,10 @@ const PCFrame = (() => {
       engine: () => (typeof polishEngineArg === "function" ? polishEngineArg() : chosenEngine()) ?? undefined,
       engineLabel: () => {
         if (typeof state === "undefined") return "";
+        if (typeof activeWriteInfo === "function") {
+          const info = activeWriteInfo();
+          if (info?.activeRef && info.label) return info.label;
+        }
         const ref = typeof composeModelArg === "function" ? composeModelArg() : "";
         if (ref && window.LoreShell?.refShort) {
           const lbl = LoreShell.refShort(ref, LoreShell.engines?.data);
@@ -324,11 +328,27 @@ const PCFrame = (() => {
     document.querySelector("aside.left").addEventListener("click", (e) => {
       if (narrow.matches && e.target.closest(".outline button[data-s][data-p]")) shell.drawer("left", false);
     });
-    // a folded block: a click anywhere on its head (not its ? help) opens it
-    document.querySelector("aside.right").addEventListener("click", (e) => {
+    // a folded block: a click anywhere on its head (not its ? help) opens it;
+    // expanding one right-panel .block collapses any other open .block (excluding .rv-panel)
+    const right = document.querySelector("aside.right");
+    if (right) right.addEventListener("click", (e) => {
       const head = e.target.closest(".block[data-open='false'] > .block-head");
-      if (!head || e.target.closest(".help, .toggle")) return;
-      head.querySelector(".toggle")?.click();
+      if (head && !e.target.closest(".help, .toggle")) {
+        head.querySelector(".toggle")?.click();
+        return;
+      }
+      const opened = e.target.closest("aside.right > .block:not(.rv-panel)");
+      if (!opened || opened.dataset.open !== "true") return;
+      if (!e.target.closest(".block-head") || e.target.closest(".help")) return;
+      for (const other of right.querySelectorAll(":scope > .block:not(.rv-panel)")) {
+        if (other === opened || other.dataset.open !== "true") continue;
+        if (typeof other.setOpen === "function") other.setOpen(false);
+        else {
+          other.dataset.open = "false";
+          const tog = other.querySelector(":scope > .block-head > .toggle");
+          if (tog) tog.textContent = "+";
+        }
+      }
     });
   }
 
