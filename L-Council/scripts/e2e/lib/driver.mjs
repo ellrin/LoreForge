@@ -71,7 +71,8 @@ export class Driver {
   async run() {
     try {
       await this.setup();
-      if (this.sc.prep.wait) await this.prep();
+      if (this.args.meeting) this.log("會議是接著上次的：不做會前閱讀");
+      else if (this.sc.prep.wait) await this.prep();
       else this.anomaly("prep.wait 是 false：沒有等會前閱讀");
       if (this.persona) await this.personaTurns();
       else await this.steps();
@@ -90,6 +91,14 @@ export class Driver {
     const { api, sc } = this;
     const m = sc.meeting;
     let topic = null;
+    if (this.args.meeting) {
+      // continue a meeting that exists: no contents, no create, no 會前閱讀 (events are followed from now on)
+      this.meeting = { id: String(this.args.meeting) };
+      this.jobId = null;
+      const view = (await api.get(`/api/meetings/${this.id}`).catch((e) => { throw new Stop(`找不到會議 ${this.id}（GET /api/meetings/${this.id}）：${e.message}`); })).body;
+      this.log(`接著開會 ${this.id}（上次到事件 ${view.last_event}）`);
+      return this.attach(view);
+    }
     if (m.topic === "first") {
       const r = await api.get("/api/topics").catch((e) => { throw new Stop(`GET /api/topics 失敗：${e.message}`); });
       topic = r.body.topics?.[0];
@@ -107,6 +116,11 @@ export class Driver {
     this.jobId = created.body.job || this.meeting.prep || null;
     this.log(`會議 ${this.id}，會前閱讀 ${this.jobId || "（沒有）"}`);
     const view = (await api.get(`/api/meetings/${this.id}`)).body;
+    this.attach(view);
+  }
+
+  /** The room and the event stream of a meeting that exists, from its view on. */
+  attach(view) {
     this.meeting = view.meeting;
     this.view0 = view;
     this.room = new Room({ sinkPath: this.file("events.jsonl"), origin: this.startedMs, seats: view.meeting.seats, statuses: view.statuses, turn: view.turn, hands: view.hands });

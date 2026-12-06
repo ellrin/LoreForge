@@ -7,6 +7,7 @@
 //   --author-cmd "<cmd>"      the author model: prompt on stdin, JSON on stdout (default: claude -p --model sonnet)
 //   --check-chars N           persona: check for a cut every N characters of a speech (120)
 //   --author-timeout-s N      persona: one author-model call may take this long (180)
+//   --meeting <id>            continue a meeting that exists (no create, no 會前閱讀); script and persona
 //   --data <dir>              the server's data folder (LORECOUNCIL_DATA): also read queries.jsonl
 //   --dry-run                 print every request that would be made; send nothing
 //
@@ -20,7 +21,7 @@ import { Stop, parseArgs } from "./lib/util.mjs";
 
 const USAGE = `usage: node run.mjs --base http://127.0.0.1:PORT --scenario scenarios/<name>.json --out <dir>
        [--author script|persona] [--author-cmd "<cmd>"] [--check-chars 120] [--author-timeout-s 180]
-       [--data <server data dir>] [--dry-run]`;
+       [--meeting <id>] [--data <server data dir>] [--dry-run]`;
 
 async function main() {
   const args = parseArgs(process.argv.slice(2), ["dryRun", "help"]);
@@ -39,7 +40,7 @@ async function main() {
   for (const w of scenario.warnings) console.error(`warning: ${scenario.name}: ${w}`);
   if (args.dryRun) {
     console.log(`# dry run: nothing is sent. scenario ${scenario.name} · author ${args.author}`);
-    for (const l of plan(scenario, args.base, { persona: args.author === "persona", authorCmd: args.authorCmd })) console.log(l);
+    for (const l of plan(scenario, args.base, { persona: args.author === "persona", authorCmd: args.authorCmd, meeting: args.meeting || null })) console.log(l);
     return 0;
   }
   const driver = new Driver({ scenario, args, out: resolve(args.out) });

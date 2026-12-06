@@ -83,22 +83,26 @@ export function createBody(sc, topic, contents) {
  * Every request a run of `sc` would make, in order, as text lines. Ids that only the server knows
  * are shown as `<…>`. Nothing is sent.
  */
-export function plan(sc, base, { persona = false, authorCmd = "" } = {}) {
+export function plan(sc, base, { persona = false, authorCmd = "", meeting = null } = {}) {
   const o = String(base).replace(/\/+$/, "");
   const line = (method, path, body) => `${method} ${o}${path}${body === undefined ? "" : " " + JSON.stringify(body)}`;
   const out = [];
   const m = sc.meeting;
   let topic = null;
-  if (m.topic === "first") { out.push(line("GET", "/api/topics"), "  # the first paper of the answer becomes `topic`"); topic = { app: "<app>", doc: "<doc>", title: "<title>" }; }
-  else if (m.topic) topic = m.topic;
-  let contents = null;
-  if (m.files.length) {
-    out.push(line("POST", "/api/contents", { paths: m.files }));
-    contents = ["<one Content per file: the `contents` of that answer>"];
+  if (meeting) {
+    out.push(`# --meeting ${meeting}: the meeting exists; nothing is created and there is no 會前閱讀`, line("GET", `/api/meetings/${meeting}`), `GET ${o}/api/meetings/${meeting}/events?after=<last_event>   # kept open, read with fetch, reopened from the last seq`);
+  } else {
+    if (m.topic === "first") { out.push(line("GET", "/api/topics"), "  # the first paper of the answer becomes `topic`"); topic = { app: "<app>", doc: "<doc>", title: "<title>" }; }
+    else if (m.topic) topic = m.topic;
+    let contents = null;
+    if (m.files.length) {
+      out.push(line("POST", "/api/contents", { paths: m.files }));
+      contents = ["<one Content per file: the `contents` of that answer>"];
+    }
+    out.push(line("POST", "/api/meetings", createBody(sc, topic, contents)));
+    out.push(line("GET", "/api/meetings/<meeting>"), `GET ${o}/api/meetings/<meeting>/events?after=<last_event>   # kept open, read with fetch, reopened from the last seq`);
+    if (sc.prep.wait) out.push(line("GET", "/api/jobs/<job>"), line("GET", "/api/jobs/<job>?wait=25&after=<seq>") + "   # repeated until the job is not running", line("POST", "/api/jobs/<job>/resume") + "   # only if a stage failed, once");
   }
-  out.push(line("POST", "/api/meetings", createBody(sc, topic, contents)));
-  out.push(line("GET", "/api/meetings/<meeting>"), `GET ${o}/api/meetings/<meeting>/events?after=<last_event>   # kept open, read with fetch, reopened from the last seq`);
-  if (sc.prep.wait) out.push(line("GET", "/api/jobs/<job>"), line("GET", "/api/jobs/<job>?wait=25&after=<seq>") + "   # repeated until the job is not running", line("POST", "/api/jobs/<job>/resume") + "   # only if a stage failed, once");
   if (persona) {
     const p = sc.persona;
     out.push(`# persona mode: after each settled round the author model (\`${authorCmd}\`) is asked for the next move; at most ${p.max_turns} turns, ${p.searches} searches`);
@@ -115,6 +119,6 @@ export function plan(sc, base, { persona = false, authorCmd = "" } = {}) {
       else out.push(`  # wait ${s.pause_s} s (the 背後靈 work in the background)`);
     });
   }
-  out.push("# at the end: wait until no seat is asking and nothing changed for the quiet time", line("GET", "/api/meetings/<meeting>"), line("GET", "/api/meetings/<meeting>/minutes.md"), line("GET", "/api/jobs/<job>"));
+  out.push("# at the end: wait until no seat is asking and nothing changed for the quiet time", line("GET", "/api/meetings/<meeting>"), line("GET", "/api/meetings/<meeting>/minutes.md"), ...(meeting ? [] : [line("GET", "/api/jobs/<job>")]));
   return out;
 }

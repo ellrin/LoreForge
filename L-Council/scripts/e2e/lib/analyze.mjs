@@ -5,8 +5,8 @@
 import { countChars, countSentences, median, worst, round } from "./util.mjs";
 
 const AUTHOR = "author";
-/** `lc-core` `SENTENCES_MIN` / `SENTENCES_MAX`: a seat should say this many sentences. */
-export const SENTENCES = [3, 10];
+/** `lc-core` `SENTENCES_MIN` / `SENTENCES_MAX`: a seat says 2 to 5 sentences by default (`prompt::Length`: 1 to 2 when asked for the point, up to 10 when asked for detail); the checked range is the one the server lets through for a normal or short answer. */
+export const SENTENCES = [1, 6];
 /** A search answer's pages arrive in a `screen` event right after it; this long is waited for. */
 const ANSWER_SCREEN_MS = 5000;
 

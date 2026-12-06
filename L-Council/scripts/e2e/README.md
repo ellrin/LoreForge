@@ -44,6 +44,11 @@ node run.mjs --base http://127.0.0.1:18950 --scenario scenarios/nstc-method.json
   --data /path/to/scratch/lc-data
 ```
 
+- `--meeting <id>` continues a meeting that exists (script and persona modes): nothing is created, no files
+  are sent, there is no 會前閱讀; the driver reads the meeting and follows its events from now on. Times
+  and numbers count from this run only, and a persona's author model sees only what happened in this run
+  (the earlier talk is not given to it). Use it to go on after restarting the server, for example behind
+  the flaky proxy; the same `--data` keeps `queries.jsonl` readable.
 - `--dry-run` prints every request the run would make and sends nothing (`--base` may be left out).
 - `--data` is the server's data folder. With it the driver also reads `meetings/<id>/queries.jsonl`
   (the seats' query requests are in no route or event, see below).
@@ -130,7 +135,7 @@ node run.mjs --base … --scenario scenarios/walk-persona.json --out … --autho
 What the numbers mean: *time to first word* = `say` posted until the first `delta` of the first speaker;
 *hands back* = the first `turn` event after the say (the server sends the raised hands once, when every
 asked seat has answered); a speech's length is counted in characters and sentences (split on 。！？!? and
-newlines; a seat should say 3 to 10); a seat's 背後靈 time = from the end of its speech to the next
+newlines; a seat says 2 to 5 by default, 1 to 2 when asked for the point, up to 10 when asked for detail; the report flags speeches outside 1 to 6); a seat's 背後靈 time = from the end of its speech to the next
 status event whose `updated` changed.
 
 ### Known gaps in what the API shows

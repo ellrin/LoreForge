@@ -170,6 +170,29 @@ test("a script run: no-document create, picks, a direct turn, a search, and the 
   } finally { await mock.close(); }
 });
 
+test("--meeting continues a meeting that exists: no create, no contents, no 會前閱讀", async () => {
+  const mock = await startMock({ cps: 2000, speechChars: 80 });
+  try {
+    const first = await drive(mock, { steps: [{ say: "第一句" }] });
+    assert.equal(first.code, 0, first.driver.stopped);
+    const id = first.m.meta.meeting;
+    const creates = mock.seen.requests.filter((x) => x.startsWith("POST /api/meetings") && !x.includes("/", 20)).length;
+    const before = mock.seen.requests.length;
+    const second = await drive(mock, { steps: [{ say: "接著說" }, { pick: "hands" }] }, { meeting: id });
+    assert.equal(second.code, 0, second.driver.stopped);
+    assert.equal(second.m.meta.meeting, id);
+    const after = mock.seen.requests.slice(before);
+    assert.ok(!after.some((x) => x === "POST /api/meetings" || x.startsWith("POST /api/contents") || x.includes("/api/jobs/")), after.join("\n"));
+    assert.equal(mock.seen.requests.filter((x) => x === "POST /api/meetings").length, creates || 1);
+    assert.ok(after.some((x) => x === `POST /api/meetings/${id}/say`));
+    assert.ok(second.m.totals.speeches >= 2, "the new speeches only");
+    // the dry run says so too
+    const lines = plan(loadScenario(scenarioFile({ steps: [{ say: "x" }] }).file), "http://127.0.0.1:1", { meeting: id });
+    assert.ok(!lines.some((l) => l.includes("POST http://127.0.0.1:1/api/meetings ") || l.includes("/api/contents") || l.includes("/api/jobs")), lines.join("\n"));
+    assert.ok(lines.some((l) => l.includes(`GET http://127.0.0.1:1/api/meetings/${id}`)));
+  } finally { await mock.close(); }
+});
+
 test("the stream is opened again from the last seq after a break", async () => {
   const mock = await startMock({ cps: 2000, speechChars: 80, dropStreamAfter: 4 });
   try {
