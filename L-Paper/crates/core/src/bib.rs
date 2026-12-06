@@ -56,9 +56,245 @@ impl Entry {
     }
 }
 
-/// Strip TeX braces and collapse spaces, for display.
+fn super_char(c: char) -> Option<char> {
+    Some(match c {
+        '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
+        '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', '9' => '⁹',
+        '+' => '⁺', '-' => '⁻', '=' => '⁼', '(' => '⁽', ')' => '⁾',
+        'n' => 'ⁿ', 'i' => 'ⁱ',
+        _ => return None,
+    })
+}
+
+fn sub_char(c: char) -> Option<char> {
+    Some(match c {
+        '0' => '₀', '1' => '₁', '2' => '₂', '3' => '₃', '4' => '₄',
+        '5' => '₅', '6' => '₆', '7' => '₇', '8' => '₈', '9' => '₉',
+        '+' => '₊', '-' => '₋', '=' => '₌', '(' => '₍', ')' => '₎',
+        'a' => 'ₐ', 'e' => 'ₑ', 'h' => 'ₕ', 'i' => 'ᵢ', 'j' => 'ⱼ',
+        'k' => 'ₖ', 'l' => 'ₗ', 'm' => 'ₘ', 'n' => 'ₙ', 'o' => 'ₒ',
+        'p' => 'ₚ', 'r' => 'ᵣ', 's' => 'ₛ', 't' => 'ₜ', 'u' => 'ᵤ',
+        'v' => 'ᵥ', 'x' => 'ₓ',
+        _ => return None,
+    })
+}
+
+fn format_script(text: &str, sup: bool) -> String {
+    let t = text.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let mapped: Option<String> = t.chars().map(|c| if sup { super_char(c) } else { sub_char(c) }).collect();
+    if let Some(m) = mapped {
+        m
+    } else if t.chars().count() == 1 {
+        format!("{}{t}", if sup { '^' } else { '_' })
+    } else {
+        format!("{}({t})", if sup { '^' } else { '_' })
+    }
+}
+
+/// Find the end of an XML/HTML tag starting at `<`, if it looks like `<tag...>` or `</tag>`.
+fn tag_end(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if !s.starts_with('<') {
+        return None;
+    }
+    let after = if b.get(1) == Some(&b'/') { 2 } else { 1 };
+    if !b.get(after).is_some_and(u8::is_ascii_alphabetic) {
+        return None;
+    }
+    let close = s[after..].find('>')?;
+    if s[after..after + close].contains('<') {
+        return None;
+    }
+    Some(after + close + 1)
+}
+
+fn tag_name(tag: &str) -> (&str, bool) {
+    let inner = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/').trim();
+    let closing = inner.starts_with('/');
+    let name = inner.trim_start_matches('/').split_whitespace().next().unwrap_or("");
+    (name, closing)
+}
+
+/// Extract top-level XML children of an `<mml:msup>` / `<mml:msub>` body.
+fn xml_children(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = body;
+    while !rest.is_empty() {
+        if let Some(end) = tag_end(rest) {
+            let tag = &rest[..end];
+            let (name, closing) = tag_name(tag);
+            if closing || tag.ends_with("/>") {
+                rest = &rest[end..];
+                continue;
+            }
+            let close_pat = format!("</{name}>");
+            let mut pos = end;
+            let mut depth = 1usize;
+            let mut found = None;
+            while pos < rest.len() {
+                if let Some(te) = tag_end(&rest[pos..]) {
+                    let sub = &rest[pos..pos + te];
+                    let (sn, sc) = tag_name(sub);
+                    if sn == name && !sub.ends_with("/>") {
+                        if sc {
+                            depth -= 1;
+                            if depth == 0 {
+                                found = Some((pos, pos + te));
+                                break;
+                            }
+                        } else {
+                            depth += 1;
+                        }
+                    }
+                    pos += te;
+                } else {
+                    let next = rest[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    pos += next;
+                }
+            }
+            if let Some((inner_end, full_end)) = found {
+                out.push(clean_xml_only(&rest[end..inner_end]));
+                rest = &rest[full_end..];
+            } else {
+                rest = &rest[end..];
+            }
+            let _ = close_pat;
+        } else {
+            let next_tag = rest.find('<').unwrap_or(rest.len());
+            let chunk = rest[..next_tag].trim();
+            if !chunk.is_empty() {
+                out.push(chunk.to_string());
+            }
+            rest = &rest[next_tag..];
+        }
+    }
+    out
+}
+
+fn clean_xml_only(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        if let Some(end) = tag_end(rest) {
+            let tag = &rest[..end];
+            let (name, closing) = tag_name(tag);
+            let local = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+            let is_script = matches!(local.as_str(), "msup" | "msub" | "sup" | "sub");
+            if !closing && !tag.ends_with("/>") && is_script {
+                let is_sup = matches!(local.as_str(), "msup" | "sup");
+                let mut pos = end;
+                let mut depth = 1usize;
+                let mut inner_end = None;
+                let mut full_end = end;
+                while pos < rest.len() {
+                    if let Some(te) = tag_end(&rest[pos..]) {
+                        let sub = &rest[pos..pos + te];
+                        let (sn, sc) = tag_name(sub);
+                        if sn.eq_ignore_ascii_case(name) && !sub.ends_with("/>") {
+                            if sc {
+                                depth -= 1;
+                                if depth == 0 {
+                                    inner_end = Some(pos);
+                                    full_end = pos + te;
+                                    break;
+                                }
+                            } else {
+                                depth += 1;
+                            }
+                        }
+                        pos += te;
+                    } else {
+                        pos += rest[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+                    }
+                }
+                if let Some(ie) = inner_end {
+                    let body = &rest[end..ie];
+                    if local.starts_with('m') {
+                        let kids = xml_children(body);
+                        if let Some((base, rest_kids)) = kids.split_first() {
+                            out.push_str(base);
+                            let script = rest_kids.join("");
+                            out.push_str(&format_script(&script, is_sup));
+                        } else {
+                            out.push_str(&clean_xml_only(body));
+                        }
+                    } else {
+                        out.push_str(&format_script(&clean_xml_only(body), is_sup));
+                    }
+                    rest = &rest[full_end..];
+                    continue;
+                }
+            }
+            // Strip any remaining open/close/self-closing XML/MathML/JATS tag.
+            rest = &rest[end..];
+        } else {
+            let next = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
+            out.push_str(&rest[..next]);
+            rest = &rest[next..];
+        }
+    }
+    out
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&i| i <= 12) {
+            let ent = &after[..semi];
+            let decoded: Option<String> = match ent {
+                "amp" => Some("&".into()),
+                "lt" => Some("<".into()),
+                "gt" => Some(">".into()),
+                "quot" => Some("\"".into()),
+                "apos" => Some("'".into()),
+                "nbsp" => Some(" ".into()),
+                "ndash" => Some("–".into()),
+                "mdash" => Some("—".into()),
+                "lsquo" => Some("‘".into()),
+                "rsquo" => Some("’".into()),
+                "ldquo" => Some("“".into()),
+                "rdquo" => Some("”".into()),
+                "times" => Some("×".into()),
+                "plusmn" => Some("±".into()),
+                "minus" => Some("−".into()),
+                "alpha" => Some("α".into()),
+                "beta" => Some("β".into()),
+                "gamma" => Some("γ".into()),
+                "delta" => Some("δ".into()),
+                "mu" => Some("μ".into()),
+                "sigma" => Some("σ".into()),
+                _ => if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(|c| c.to_string())
+                } else if let Some(dec) = ent.strip_prefix('#') {
+                    dec.parse::<u32>().ok().and_then(char::from_u32).map(|c| c.to_string())
+                } else {
+                    None
+                },
+            };
+            if let Some(d) = decoded {
+                out.push_str(&d);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Strip MathML/JATS XML tags, decode HTML entities, strip TeX braces and collapse spaces, for display.
 pub fn clean(s: &str) -> String {
-    s.replace(['{', '}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
+    let no_xml = clean_xml_only(s);
+    let decoded = decode_entities(&no_xml);
+    decoded.replace(['{', '}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ── parsing ────────────────────────────────────────────
@@ -403,6 +639,16 @@ mod tests {
     #[test]
     fn publisher_html_entities_become_latex() {
         assert_eq!(tex_entities("journal = {Biomedical Materials &amp; Devices}, title = {A &lt;b&gt;}"), "journal = {Biomedical Materials \\& Devices}, title = {A <b>}");
+    }
+
+    #[test]
+    fn clean_strips_mathml_jats_and_decodes_entities() {
+        assert_eq!(
+            clean(r#"<mml:math xmlns:mml="http://www.w3.org/1998/Math/MathML"><mml:msup><mml:mi>R</mml:mi><mml:mn>2</mml:mn></mml:msup></mml:math> and <mml:math><mml:msub><mml:mi>T</mml:mi><mml:mn>1</mml:mn></mml:msub></mml:math> &amp; <jats:italic>in vivo</jats:italic> &#x2013; study"#),
+            "R² and T₁ & in vivo – study"
+        );
+        assert_eq!(clean("Broken 2</mml:msup></mml:math> tag"), "Broken 2 tag");
+        assert_eq!(clean("p &lt; 0.05 in {Biomedical} R<sup>2</sup>"), "p < 0.05 in Biomedical R²");
     }
 
     use super::*;

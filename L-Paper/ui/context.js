@@ -278,6 +278,7 @@ const PCContext = (() => {
 
   /** The paragraph's text now, if it is still the one clicked. */
   function fresh(at) {
+    if (at.emptySection) return sections()[at.si]?.paragraphs.length === 0 ? "" : null;
     const t = sections()[at.si]?.paragraphs[at.pi];
     if (t == null || (at.sig != null && stripped(t) !== at.sig)) { LoreShell.toast("段落已變更，請再點一次"); return null; }
     return t;
@@ -343,10 +344,15 @@ const PCContext = (() => {
 
   /** Put `now` in place of the clicked paragraph (and `block` after it), checked and saved. */
   async function commit(at, was, now, block) {
-    if (!(await vet([was], block ? [now, block] : [now], at))) return false;
+    const texts = at.emptySection ? (block ? [block] : []) : (block ? [now, block] : [now]);
+    if (texts.length && !(await vet(at.emptySection ? [] : [was], texts, at))) return false;
     const sec = sections()[at.si];
-    sec.paragraphs[at.pi] = now;
-    if (block != null) sec.paragraphs.splice(at.pi + 1, 0, block);
+    if (at.emptySection) {
+      if (block != null) sec.paragraphs.push(block);
+    } else {
+      sec.paragraphs[at.pi] = now;
+      if (block != null) sec.paragraphs.splice(at.pi + 1, 0, block);
+    }
     try { await saveSection(at.si); } catch (e) { LoreShell.toast(`儲存失敗：${e.message}`, { err: true, ms: 6000 }); return false; }
     return true;
   }
@@ -448,8 +454,8 @@ const PCContext = (() => {
     keepMarker();
   }
 
-  function figure(at) {
-    const p = PCWrite.popover(marker, (p) => {
+  function figure(at, anchor) {
+    const p = PCWrite.popover(anchor ?? marker, (p) => {
       p.classList.add("ctx-fig");
       const file = el("input");
       file.type = "file";
@@ -761,6 +767,36 @@ const PCContext = (() => {
     show(e.clientX, e.clientY, d, at);
   });
 
-  return { atoms, locate, sourceRange, vet, isOpen: () => !!menu };
+  function toolbarAt() {
+    const ta = document.querySelector("#paper > .para > textarea");
+    if (ta) {
+      const p = ta.parentElement;
+      return { si: +p.dataset.s, pi: +p.dataset.p, nonWs: nonWsBefore(ta.value, ta.selectionStart), fromTa: true, sig: null };
+    }
+    const si = state.cur.s;
+    const sec = sections()[si];
+    if (!sec || !sec.paragraphs.length) return { si, pi: 0, nonWs: null, emptySection: true, sig: null };
+    const pi = Math.max(0, Math.min(state.cur.p, sec.paragraphs.length - 1));
+    const src = sec.paragraphs[pi] ?? "";
+    const p = paraEl(si, pi);
+    const prose = p && !p.matches(".head, .display, .tbl, .comment-only");
+    let nonWs = null;
+    if (prose) {
+      const m = src.match(/[.!?]\s*$/);
+      nonWs = nonWsBefore(src, m ? src.length - m[0].length : src.trimEnd().length);
+    }
+    return { si, pi, nonWs, sig: stripped(src) };
+  }
+
+  function insertFigure(anchor, kind) {
+    if (!state.paper || !curSection()) return LoreShell.toast("先開啟一篇論文");
+    const at = toolbarAt();
+    if (kind === "flow") return flowFigure(at);
+    if (kind === "plot") return plotFigure(at);
+    if (kind === "equation") return plotFigure(at, "equation");
+    return figure(at, anchor);
+  }
+
+  return { atoms, locate, sourceRange, vet, insertFigure, isOpen: () => !!menu };
 })();
 window.PCContext = PCContext;

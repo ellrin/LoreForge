@@ -460,6 +460,7 @@ window.PCTex = (() => {
     const n = el("span", "ref");
     n.title = key;
     n.dataset.cmd = cmd; // updateRefs rewrites it when numbers move
+    n.dataset.refKey = key;
     const [t, missing] = refText(cmd, key);
     n.textContent = t;
     if (missing) n.classList.add("missing");
@@ -1012,6 +1013,119 @@ window.PCTex = (() => {
     return box;
   }
 
+  const BIB_ENTITIES = {
+    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+    ndash: "–", mdash: "—", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+    times: "×", plusmn: "±", minus: "−", alpha: "α", beta: "β", gamma: "γ",
+    delta: "δ", mu: "μ", sigma: "σ",
+  };
+  const SUP_MAP = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹", "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", n: "ⁿ", i: "ⁱ" };
+  const SUB_MAP = { 0: "₀", 1: "₁", 2: "₂", 3: "₃", 4: "₄", 5: "₅", 6: "₆", 7: "₇", 8: "₈", 9: "₉", "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎", a: "ₐ", e: "ₑ", h: "ₕ", i: "ᵢ", j: "ⱼ", k: "ₖ", l: "ₗ", m: "ₘ", n: "ₙ", o: "ₒ", p: "ₚ", r: "ᵣ", s: "ₛ", t: "ₜ", u: "ᵤ", v: "ᵥ", x: "ₓ" };
+  function decodeBibEntities(s) {
+    return String(s ?? "").replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, ent) => {
+      if (ent in BIB_ENTITIES) return BIB_ENTITIES[ent];
+      if (ent[0] === "#") {
+        const cp = ent[1] === "x" || ent[1] === "X" ? parseInt(ent.slice(2), 16) : parseInt(ent.slice(1), 10);
+        if (Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff) return String.fromCodePoint(cp);
+      }
+      return m;
+    });
+  }
+  const XML_TAG_SRC = "<\\/?([a-zA-Z][a-zA-Z0-9:_-]*)(?:\\s[^<>]*)?\\/?>";
+  function matchCloseTag(s, from, tagName) {
+    const re = new RegExp(XML_TAG_SRC, "g");
+    re.lastIndex = from;
+    let depth = 1;
+    for (let m; (m = re.exec(s));) {
+      const full = m[0], name = m[1];
+      if (name.toLowerCase() !== tagName.toLowerCase() || full.endsWith("/>")) continue;
+      if (full.startsWith("</")) {
+        depth--;
+        if (depth === 0) return [m.index, re.lastIndex];
+      } else {
+        depth++;
+      }
+    }
+    return null;
+  }
+  function xmlChildren(body) {
+    const out = [], re = new RegExp(XML_TAG_SRC, "g");
+    let pos = 0;
+    while (pos < body.length) {
+      re.lastIndex = pos;
+      const m = re.exec(body);
+      if (!m) { const txt = body.slice(pos).trim(); if (txt) out.push(txt); break; }
+      if (m.index > pos) { const txt = body.slice(pos, m.index).trim(); if (txt) out.push(txt); }
+      const full = m[0], name = m[1], after = re.lastIndex;
+      if (full.startsWith("</") || full.endsWith("/>")) { pos = after; continue; }
+      const end = matchCloseTag(body, after, name);
+      if (end) { out.push(body.slice(after, end[0])); pos = end[1]; }
+      else pos = after;
+    }
+    return out;
+  }
+  function parseBibNodes(s) {
+    const nodes = [], re = new RegExp(XML_TAG_SRC, "g");
+    let pos = 0;
+    while (pos < s.length) {
+      re.lastIndex = pos;
+      const m = re.exec(s);
+      if (!m) { nodes.push(decodeBibEntities(s.slice(pos))); break; }
+      if (m.index > pos) nodes.push(decodeBibEntities(s.slice(pos, m.index)));
+      const full = m[0], name = m[1], local = name.split(":").pop().toLowerCase();
+      const afterOpen = re.lastIndex;
+      if (!full.startsWith("</") && !full.endsWith("/>") && (local === "msup" || local === "msub" || local === "sup" || local === "sub")) {
+        const end = matchCloseTag(s, afterOpen, name);
+        if (end) {
+          const body = s.slice(afterOpen, end[0]);
+          const tag = local === "msup" || local === "sup" ? "sup" : "sub";
+          if (local.startsWith("m")) {
+            const kids = xmlChildren(body);
+            if (kids.length >= 2) {
+              nodes.push(...parseBibNodes(kids[0]), { tag, kids: parseBibNodes(kids.slice(1).join("")) });
+            } else {
+              nodes.push(...parseBibNodes(body));
+            }
+          } else {
+            nodes.push({ tag, kids: parseBibNodes(body) });
+          }
+          pos = end[1];
+          continue;
+        }
+      }
+      pos = afterOpen;
+    }
+    return nodes;
+  }
+  function bibNodesText(nodes) {
+    let out = "";
+    for (const n of nodes) {
+      if (typeof n === "string") { out += n; continue; }
+      const t = bibNodesText(n.kids).trim();
+      if (!t) continue;
+      const map = n.tag === "sup" ? SUP_MAP : SUB_MAP;
+      const mapped = [...t].every((c) => c in map) ? [...t].map((c) => map[c]).join("") : null;
+      out += mapped ?? (t.length === 1 ? `${n.tag === "sup" ? "^" : "_"}${t}` : `${n.tag === "sup" ? "^" : "_"}(${t})`);
+    }
+    return out;
+  }
+  function cleanBibMarkup(s) {
+    return bibNodesText(parseBibNodes(String(s ?? ""))).replace(/\s+/g, " ").trim();
+  }
+  function appendBibNodes(parent, nodes) {
+    for (const n of nodes) {
+      if (typeof n === "string") { parent.append(document.createTextNode(n)); continue; }
+      const subEl = document.createElement(n.tag);
+      appendBibNodes(subEl, n.kids);
+      if (subEl.textContent.trim()) parent.append(subEl);
+    }
+  }
+  function bibFragment(s) {
+    const frag = document.createDocumentFragment();
+    appendBibNodes(frag, parseBibNodes(String(s ?? "").replace(/\s+/g, " ").trim()));
+    return frag;
+  }
+
   /** The reference list, numbered the way the paper cites. */
   function bibliographyNode(entries) {
     const box = el("section", "tex-bib");
@@ -1023,7 +1137,9 @@ window.PCTex = (() => {
       const authorYear = c?.author;
       li.append(el("span", "bib-n", authorYear ? "" : `[${c?.n ?? x + 1}]`));
       const body = el("span", "bib-text");
-      body.append(render(e.text.replace(/\\newblock\s*/g, " ")));
+      const raw = e.text.replace(/\\newblock\s*/g, " ");
+      const cleaned = /<\/?[a-zA-Z][a-zA-Z0-9:_-]*|&[a-zA-Z#0-9]+;/.test(raw) ? cleanBibMarkup(raw) : raw;
+      body.append(render(cleaned));
       li.append(body);
       li.title = e.key;
       ol.append(li);
@@ -1052,7 +1168,7 @@ window.PCTex = (() => {
   function headingNumber(p) { const l = p.match(/\\label\{([^}]*)\}/); return l ? labels[l[1]] : null; }
 
   return {
-    setMacros, setNumbers, setFigureBase, setFigureSizes, number, resetCounters, renumber, updateRefs, lazily, hydrate, hasPending, fullImages, frontNode, bibliographyNode, render, isDisplay, heading, headingNumber, needsWhole, stripComments, tabularNode,
+    setMacros, setNumbers, setFigureBase, setFigureSizes, number, resetCounters, renumber, updateRefs, lazily, hydrate, hasPending, fullImages, frontNode, bibliographyNode, cleanBibMarkup, bibFragment, render, isDisplay, heading, headingNumber, needsWhole, stripComments, tabularNode,
     numberEquations: (paragraphs) => number([{ paragraphs }]),
     citeNumber: (key) => cites[key]?.n ?? null,
     refSnippet, refWord,

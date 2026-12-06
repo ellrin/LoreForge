@@ -3,6 +3,7 @@
 
 /* ── Hide LaTeX-only chrome in TXT mode ─────────────────────────────────────── */
 .app.txt-mode #paper,
+.app.txt-mode .writebar-dock,
 .app.txt-mode #writebar,
 .app.txt-mode #keyValue,
 .app.txt-mode #reviewbar,

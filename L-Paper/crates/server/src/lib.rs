@@ -863,7 +863,7 @@ struct ComposeBody {
     #[serde(flatten)]
     req: ComposeRequest,
     #[serde(default)]
-    engine: Option<EngineChoice>,
+    engine: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -879,7 +879,10 @@ struct ComposeReply {
 }
 
 async fn compose_paragraph(State(s): State<Shared>, Json(body): Json<ComposeBody>) -> impl IntoResponse {
-    let (mut req, choice) = (body.req, body.engine);
+    let mut req = body.req;
+    let raw_engine = body.engine.as_deref().map(str::trim).filter(|e| !e.is_empty() && *e != "auto");
+    let model_ref = raw_engine.filter(|m| m.contains(':'));
+    let choice = if model_ref.is_some() { None } else { EngineChoice::parse(raw_engine) };
     // no paper behind this page: the points and a count of the asks decide which wording of a
     // sentence goes out, so his own template is not the first every time and asking again turns it
     if req.turn == 0 {
@@ -907,7 +910,7 @@ async fn compose_paragraph(State(s): State<Shared>, Json(body): Json<ComposeBody
     if points.is_empty() {
         return (StatusCode::BAD_REQUEST, "no points given").into_response();
     }
-    if !has_writing_engine(&s, choice).await {
+    if !has_writing_engine_for(&s, choice, model_ref).await {
         return Json(ComposeReply {
             references: refs,
             draft: None,
@@ -922,7 +925,14 @@ async fn compose_paragraph(State(s): State<Shared>, Json(body): Json<ComposeBody
     let mut feedback: Option<String> = None;
     let mut last_err = None;
     for _ in 0..2 {
-        let reply = match writing_complete(&s, "pc-compose-paragraph", choice, &prompt, feedback.as_deref(), Some(compose::reply_schema())).await {
+        let res = if let Some(m) = model_ref {
+            s.llm.complete_on("pc-compose-paragraph", m, &prompt, feedback.as_deref(), Some(compose::reply_schema())).await
+        } else if choice.is_some() {
+            writing_complete(&s, "pc-compose-paragraph", choice, &prompt, feedback.as_deref(), Some(compose::reply_schema())).await
+        } else {
+            s.llm.complete("pc-compose-paragraph", None, &prompt, feedback.as_deref(), Some(compose::reply_schema())).await
+        };
+        let reply = match res {
             Ok(r) => r,
             Err(e) => {
                 last_err = Some(e);

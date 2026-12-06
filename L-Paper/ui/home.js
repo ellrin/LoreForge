@@ -322,6 +322,19 @@ const PCHome = (() => {
     return item;
   }
 
+  const PLACEHOLDER_TITLE = /^(article\s+title|paper\s+title|title|untitled(?:\s+document)?|your\s+title(?:\s+here)?|new\s+paper|新論文|論文標題)$/i;
+  const isPlaceholderTitle = (t) => {
+    const s = String(t ?? "").trim();
+    return !s || PLACEHOLDER_TITLE.test(s);
+  };
+  function recentTitleParts(p) {
+    const shortName = baseName(p.path) || p.name;
+    const rawTitle = String(p.title ?? "").trim();
+    if (p.kind === "docx") return { main: shortName, sub: rawTitle && rawTitle !== shortName ? rawTitle : "" };
+    if (isPlaceholderTitle(rawTitle)) return { main: shortName, sub: rawTitle && rawTitle !== shortName ? rawTitle : "" };
+    return { main: rawTitle, sub: shortName && shortName !== rawTitle ? shortName : "" };
+  }
+
   function recentList(items) {
     const box = el("div", "open-recent");
     const ul = el("ul");
@@ -334,13 +347,14 @@ const PCHome = (() => {
       const docx = p.kind === "docx";
       const txt = p.kind === "txt";
       const ic = p.kind === "book" ? "modeBook" : docx ? "openWord" : txt ? "openTxt" : p.path ? "openLatex" : "modePaper";
-      const label = txt ? (p.title || baseName(p.path) || p.name) : docx ? (baseName(p.path) || p.name) : (p.title || p.name);
+      const { main, sub } = recentTitleParts(p);
       const whereText = p.vault?.l1
         ? [p.vault.l1, p.vault.l2, p.vault.l3].filter(Boolean).join(" › ")
         : p.vault?.in_drafts
           ? "草稿"
           : (p.path ? baseName(p.path.replace(/[\\/][^\\/]*[\\/]?$/, "")) : "");
-      b.append(icon(ic), el("span", "open-name", label));
+      b.append(icon(ic), el("span", "open-name", main));
+      if (sub) b.append(el("span", "open-sub", sub));
       const meta = el("span", "open-meta");
       if (whereText) meta.append(el("span", "open-where", whereText));
       if (p.vault?.tags?.length) {
@@ -368,7 +382,7 @@ const PCHome = (() => {
       img.onerror = () => img.replaceWith(fauxPage(p));
       art.append(img);
     } else art.append(fauxPage(p));
-    const c = card(art, p.title || p.name, () => openPaper(p.name));
+    const c = card(art, recentTitleParts(p).main, () => openPaper(p.name));
     c.dataset.paper = p.name;
     c.oncontextmenu = (e) => paperContext(e, p);
     if (p.path) {

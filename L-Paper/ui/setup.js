@@ -130,7 +130,7 @@ const Setup = (() => {
     if (!body || !body.querySelector(":scope > .set-empty")) return;
     const e = state.engines;
     const local = e?.local.status.connected ? e.local.status.name : e?.local.models?.length ? "已下載" : "未安裝";
-    const claude = claudeReady() ? `${VIA[claudeVia()]} · ${modelName(e.model)}` : "未連線";
+    const claude = claudeReady() ? (typeof formatModelRef === "function" ? formatModelRef("claude:selected") : `Claude ${modelName(e.model)}`) : "未連線";
     const sec = el("div", "set-sec pc-model");
     sec.append(el("div", "set-label", "連線"),
       row("本機", el("span", "v mono", local), btn("設定…", () => model("local"))),
