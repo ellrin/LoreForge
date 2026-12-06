@@ -493,8 +493,8 @@ pub fn speech_ask(meeting: &Meeting, seat: &Seat, recent: &[Utterance], line: Op
         Length::Detail => "作者要細節：可以多講幾句，最多十句。不要條列，不要標題。\n",
     });
     s.push_str("只用參考資料裡有的；資料裡沒有的節號、數字、文獻不要用。\n");
-    // a meeting is a discussion: a seat gives its view; it does not question the author back
-    s.push_str(NO_ASKING_BACK);
+    // a meeting is a discussion: a seat gives its view; one question only when his meaning is open
+    s.push_str(VIEWS_NOT_QUESTIONS);
     if let Some(l) = line {
         s.push_str(&format!("你剛才舉手想補充：{l}（回答完以後和答案有關，才補這一點）\n"));
     }
@@ -513,9 +513,10 @@ pub fn speech_ask(meeting: &Meeting, seat: &Seat, recent: &[Utterance], line: Op
     s
 }
 
-/// The author wants the seats' views, not questions: a seat that is unsure says how it read the
-/// sentence and answers that reading.
-pub const NO_ASKING_BACK: &str = "說你自己的看法。不要反問作者，不要請他確認或補充；他的話有兩種讀法時，先用半句說你當作哪一種，再回答。\n";
+/// The author asks and the seats give their views: no stream of questions back at him. Guessing his
+/// meaning wrong is as bad, so the one question a seat may ask is which of two readings he meant,
+/// naming both, and only when an answer to the wrong one would be wasted.
+pub const VIEWS_NOT_QUESTIONS: &str = "說你自己的看法，不要為了確認而反問作者。只有他的話真的有兩種讀法、答錯就白講的時候，才只問一句，並把兩種讀法都說出來：「你是問甲，還是乙？」\n";
 
 /// A seat's request for a speech: the scene, then [`speech_ask`].
 pub fn speech_context(seat: &Seat, meeting: &Meeting, scene: &Scene, line: Option<&str>) -> Context {
@@ -945,7 +946,7 @@ mod tests {
         assert!(ask("你剛剛說的空間交叉驗證是什麼？").contains("用日常的話說這個詞是什麼意思"));
         assert!(ask("為什麼？根據是什麼？").contains("再說根據：資料裡哪一份"));
         assert!(ask("這一節最大的問題會是什麼？").contains("第一句就把答案說出來"), "an open question is not a definition");
-        assert!(ask("這一節最大的問題會是什麼？").contains(NO_ASKING_BACK), "a seat gives its view and does not question the author back");
+        assert!(ask("這一節最大的問題會是什麼？").contains(VIEWS_NOT_QUESTIONS), "a seat gives its view; it asks only which of two readings he meant");
         assert!(ask("詳細說一下怎麼量").contains("最多十句") && ask("那第二年呢？").contains("共兩到五句話"));
         // the cap of a speech follows: a brief one three, the usual six, a detailed one ten
         assert_eq!([Length::of("重點？").cap(), Length::of("那第二年呢？").cap(), Length::of("細節呢？").cap()], [3, 6, crate::SENTENCES_MAX]);
