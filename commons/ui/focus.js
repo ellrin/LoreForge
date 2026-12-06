@@ -81,6 +81,10 @@ window.LoreFocus = (() => {
     } catch { source = null; }
   }
 
+  function get() {
+    return { ...opts };
+  }
+
   function set(o) {
     opts = o && typeof o === "object" ? o : {};
     openActs();
@@ -113,5 +117,5 @@ window.LoreFocus = (() => {
     if (front()) report();
   }
 
-  return { start, set, now };
+  return { start, set, get, now };
 })();

@@ -60,8 +60,9 @@
   const screen = (c, pts) => pts.map((q) => [c.sx(q[0]), c.sy(q[1])]);
 
   function errBars(pts, ys, err, c, st, color, horiz) {
-    const cap = (st.bars.cap ?? 2) / 2;
-    const w = st.bars.err_width ?? 0.6;
+    const rawCap = st.bars.cap ?? 2;
+    const cap = rawCap <= 0 ? 0 : Math.max(rawCap, 3.6) / 2;
+    const w = st.bars.err_width === 0 ? 0 : Math.max(st.bars.err_width ?? 0.6, 1.15);
     let d = "";
     pts.forEach((q, k) => {
       const e = err?.[k];
@@ -78,7 +79,19 @@
         if (cap > 0) d += `M${r2(q[0] - cap)} ${r2(a)}L${r2(q[0] + cap)} ${r2(a)}M${r2(q[0] - cap)} ${r2(b)}L${r2(q[0] + cap)} ${r2(b)}`;
       }
     });
-    return d ? `<path d="${d}" stroke="${color}" stroke-width="${r2(w)}" fill="none"/>` : "";
+    return d ? `<path d="${d}" stroke="${color}" stroke-width="${r2(w)}" stroke-linecap="round" fill="none"/>` : "";
+  }
+  function zebraBands(c, cats) {
+    if (!cats?.length || c.inset) return;
+    const [x0, x1] = [Math.min(...c.sx.range), Math.max(...c.sx.range)];
+    const step = Math.abs(c.sy.step);
+    const w = x1 - x0;
+    if (!(w > 0 && step > 0)) return;
+    const g = [];
+    for (let k = 0; k < cats.length; k += 2) {
+      g.push(`<rect x="${r2(x0)}" y="${r2(c.sy(k) - step / 2)}" width="${r2(w)}" height="${r2(step)}" fill="#000000" fill-opacity="0.032"/>`);
+    }
+    if (g.length) c.out.push(`<g data-part="zebra">${g.join("")}</g>`);
   }
   /** Exponential moving average (0 = none, 0.9 = strong). */
   const ema = (ys, a) => { let m = null; return ys.map((y) => (isNum(y) ? (m = m == null ? y : a * m + (1 - a) * y) : NaN)); };
@@ -187,6 +200,7 @@
         },
         barTop(k, si) { const r = ser[si]; return r ? (r.ys[k] ?? 0) + (r.err?.[k] ?? 0) : tops[k]; },
         draw(c) {
+          if (horiz) zebraBands(c, cats);
           const band = horiz ? c.sy : c.sx, val = horiz ? c.sx : c.sy;
           const gw = groupW(band.step), bw = barW(band.step), gap = Math.abs(band.step) * (st.bars.gap ?? 0);
           // one series whose categories include "ours" (opts.emphasis): that category in the emphasis colour, the rest muted
@@ -248,29 +262,34 @@
     label: "啞鈴（成對）", short: "啞鈴圖", group: "bar",
     prepare(p, tbl, st) {
       let cats = col(tbl, p.x).map((v) => String(v ?? ""));
-      const ser = seriesOf(p).slice(0, 2).map((s, i) => ({ s, i, st: seriesStyle(st, s, i, "line", p), ys: ncol(tbl, s.y), label: labelOf(s) }));
+      const ser = seriesOf(p).slice(0, 2).map((s, i) => ({ s, i, st: seriesStyle(st, s, i, "line", p), ys: ncol(tbl, s.y), err: errOf(tbl, s), label: labelOf(s) }));
       // sorted by the second value (the "after" of each pair), as bars sort by theirs
       if ((p.opts?.sort === "asc" || p.opts?.sort === "desc") && ser.length) {
         const key = ser[ser.length - 1].ys;
         const v = (k) => (isNum(key[k]) ? key[k] : -Infinity);
         const order = cats.map((_, k) => k).sort((a, b) => (p.opts.sort === "desc" ? v(b) - v(a) : v(a) - v(b)));
         cats = order.map((k) => cats[k]);
-        for (const r of ser) r.ys = order.map((k) => r.ys[k]);
+        for (const r of ser) { r.ys = order.map((k) => r.ys[k]); if (r.err) r.err = order.map((k) => r.err[k]); }
       }
       return {
-        x: { kind: "linear", values: ser.flatMap((r) => r.ys) },
+        x: { kind: "linear", values: ser.flatMap((r) => r.ys.flatMap((v, k) => (isNum(v) && isNum(r.err?.[k]) ? [v - r.err[k], v + r.err[k]] : [v]))) },
         y: { kind: "band", cats, reverse: true },
         legend: ser.map((r) => ({ label: r.label, kind: "marker", ...r.st, marker: "o", color: r.st.color, part: `series:${r.i}` })),
         points: ser.flatMap((r) => r.ys.map((v, k) => [v, k])),
         legendPos: "above",
         draw(c) {
+          zebraBands(c, cats);
           const g = [];
           cats.forEach((_, k) => {
             const [a, b] = [ser[0]?.ys[k], ser[1]?.ys[k]];
-            if (isNum(a) && isNum(b)) g.push(`<path d="M${r2(c.sx(a))} ${r2(c.sy(k))}L${r2(c.sx(b))} ${r2(c.sy(k))}" stroke="#a6a6a6" stroke-width="${r2(st.lines.width * 1.4)}"/>`);
+            if (isNum(a) && isNum(b)) g.push(`<path d="M${r2(c.sx(a))} ${r2(c.sy(k))}L${r2(c.sx(b))} ${r2(c.sy(k))}" stroke="#9a9a9a" stroke-width="${r2(Math.max(1.15, st.lines.width * 1.3))}" stroke-linecap="round"/>`);
           });
           c.out.push(`<g data-part="links">${g.join("")}</g>`);
-          for (const r of ser) c.out.push(`<g data-part="series:${r.i}">${r.ys.map((v, k) => (isNum(v) ? markerPath("o", c.sx(v), c.sy(k), r.st.msize * 1.25, r.st.color, { stroke: 0.4, edge: "#fff" }) : "")).join("")}</g>`);
+          for (const r of ser) {
+            const eb = r.err ? errBars(r.ys.map((v, k) => [c.sx(v), c.sy(k)]), r.ys, r.err, c, st, r.st.color, true) : "";
+            const pts = r.ys.map((v, k) => (isNum(v) ? markerPath("o", c.sx(v), c.sy(k), Math.max(4.4, r.st.msize * 1.35), r.st.color, { stroke: 0.55, edge: "#fff" }) : "")).join("");
+            c.out.push(`<g data-part="series:${r.i}">${eb}${pts}</g>`);
+          }
         },
       };
     },
@@ -516,9 +535,10 @@
           legendPos: hue ? "above" : undefined,
           points: dist.flatMap((d, i) => d.vals.map((v) => (horiz ? [v, d.pos ?? i] : [d.pos ?? i, v]))),
           draw(c) {
+            if (horiz) zebraBands(c, cats);
             const bandS = horiz ? c.sy : c.sx, valS = horiz ? c.sx : c.sy;
             const P = (b, v) => (horiz ? [valS(v), b] : [b, valS(v)]);
-            const lw = r2(st.axes.line * 1.2), ink = st.colors.axis;
+            const lw = r2(Math.max(0.8, st.axes.line * 1.3)), wLw = r2(Math.max(1.15, st.axes.line * 1.9)), ink = st.colors.axis;
             const seg = (b0, v0, b1, v1) => { const [a, b] = [P(b0, v0), P(b1, v1)]; return `M${r2(a[0])} ${r2(a[1])}L${r2(b[0])} ${r2(b[1])}`; };
             const rect = (b0, b1, v0, v1) => { const a = P(b0, v0), b = P(b1, v1); return { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(b[0] - a[0]), h: Math.abs(b[1] - a[1]) }; };
             if (o.paired && dist.length > 1) {
@@ -558,25 +578,33 @@
                 const w = rain ? bw * 0.18 : bw;
                 const cx = cb + (rain ? step * 0.04 : 0);
                 const r = rect(cx - w / 2, cx + w / 2, q1, q3);
-                g.push(`<path d="${seg(cx, lo, cx, q1)}${seg(cx, q3, cx, hi)}${rain ? "" : seg(cx - w / 4, lo, cx + w / 4, lo) + seg(cx - w / 4, hi, cx + w / 4, hi)}" stroke="${ink}" stroke-width="${lw}" fill="none"/>`);
+                g.push(`<path d="${seg(cx, lo, cx, q1)}${seg(cx, q3, cx, hi)}${rain ? "" : seg(cx - w / 3, lo, cx + w / 3, lo) + seg(cx - w / 3, hi, cx + w / 3, hi)}" stroke="${ink}" stroke-width="${wLw}" stroke-linecap="round" fill="none"/>`);
                 g.push(`<rect x="${r2(r.x)}" y="${r2(r.y)}" width="${r2(r.w)}" height="${r2(r.h)}" fill="${rain ? "#ffffff" : sst.fill}" fill-opacity="${rain ? 1 : st.box?.alpha ?? 0.6}" stroke="${ink}" stroke-width="${lw}"/>`);
-                g.push(`<path d="${seg(cx - w / 2, q2, cx + w / 2, q2)}" stroke="${ink}" stroke-width="${r2(lw * 1.4)}"/>`);
+                g.push(`<path d="${seg(cx - w / 2, q2, cx + w / 2, q2)}" stroke="${ink}" stroke-width="${r2(Math.max(1.5, wLw * 1.35))}"/>`);
                 if (!showPts) for (const v of sorted) if (v < lo || v > hi) { const q = P(cx, v); g.push(markerPath("o", q[0], q[1], 2.4, ink, { hollow: true, stroke: 0.5 })); }
               } else {
-                const iw = Math.max(1.5, bw * 0.08);
+                const iw = Math.max(2.2, bw * 0.09);
                 const r = rect(cb - iw / 2, cb + iw / 2, q1, q3);
                 g.push(`<rect x="${r2(r.x)}" y="${r2(r.y)}" width="${r2(r.w)}" height="${r2(r.h)}" fill="${ink}"/>`);
-                g.push(`<path d="${seg(cb, lo, cb, hi)}" stroke="${ink}" stroke-width="${r2(st.axes.line * 0.8)}"/>`);
+                g.push(`<path d="${seg(cb, lo, cb, hi)}" stroke="${ink}" stroke-width="${wLw}" stroke-linecap="round"/>`);
                 const q = P(cb, q2);
-                g.push(`<circle cx="${r2(q[0])}" cy="${r2(q[1])}" r="${r2(Math.max(1, iw * 0.45))}" fill="#fff"/>`);
+                g.push(`<circle cx="${r2(q[0])}" cy="${r2(q[1])}" r="${r2(Math.max(1.4, iw * 0.52))}" fill="#ffffff" stroke="${ink}" stroke-width="0.45"/>`);
               }
-              if (o.mean) { const q = P(cb, mean(sorted)); g.push(markerPath("^", q[0], q[1], 3.2, "#ffffff", { edge: ink, stroke: 0.6 })); }
               if (showPts) {
                 let seed = 7 + d.i * 131;
                 const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
                 const centre = rain ? cb + step * 0.22 : cb;
                 const spread = rain ? bw * 0.25 : bw * 0.55;
-                for (const v of sorted) { const q = P(centre + (rnd() - 0.5) * spread, v); g.push(markerPath("o", q[0], q[1], 1.8, darker(sst.fill, 0.45), { stroke: 0 }).replace("/>", ` fill-opacity="0.7"/>`)); }
+                const ptColor = mix(sst.fill, "#ffffff", 0.22);
+                for (const v of sorted) {
+                  const q = P(centre + (rnd() - 0.5) * spread, v);
+                  g.push(markerPath("o", q[0], q[1], 2.2, ptColor, { stroke: 0.45, edge: "#ffffff" }).replace(`fill="${ptColor}"`, `fill="${ptColor}" fill-opacity="0.78"`));
+                }
+              }
+              if (o.mean) {
+                const q = P(cb, mean(sorted));
+                const meanFill = d.s.ours ? (st.colors.emphasis || darker(sst.fill, 0.45)) : darker(sst.fill, 0.45);
+                g.push(markerPath("^", q[0], q[1], 4.4, meanFill, { edge: "#ffffff", stroke: 0.65 }));
               }
               c.out.push(`<g data-part="series:${d.i}">${g.join("")}</g>`);
             }
@@ -877,7 +905,7 @@
 
   // ── Bland–Altman, Kaplan–Meier ──────────────────────────────────────────
   CHARTS.bland = {
-    label: "Bland–Altman", group: "scatter",
+    label: "Bland–Altman", short: "B-A 檢定圖", group: "scatter",
     prepare(p, tbl, st) {
       const s = seriesOf(p)[0] ?? {};
       const a = ncol(tbl, s.y), b = ncol(tbl, s.y2);
