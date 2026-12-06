@@ -76,6 +76,27 @@ pub struct Walk {
     pub cached_files: u64,
     /// The scan's start time (RFC 3339): first_seen / last_seen of everything.
     pub now: String,
+    /// Folders opened so far, and when a progress line was last written (see [`note`]).
+    pub dirs: u64,
+    last_note: Option<std::time::Instant>,
+}
+
+/// Seconds between the progress lines of a long walk.
+const NOTE_SECS: u64 = 60;
+
+/// One timestamped line to stderr (the off-hours job's log has none of its own): where a scan is,
+/// so a scan that stands still can be told from one that is slow. Counts only, never a path.
+pub(crate) fn note(msg: &str) {
+    eprintln!("lore-catalog {}: {msg}", chrono::Local::now().format("%H:%M:%S"));
+}
+
+impl Walk {
+    fn progress(&mut self) {
+        if self.last_note.is_none_or(|t| t.elapsed().as_secs() >= NOTE_SECS) {
+            self.last_note = Some(std::time::Instant::now());
+            note(&format!("walk: {} folders, {} files, hashed {} ({} MB), cached {}", self.dirs, self.files.len(), self.hashed_files, self.hashed_bytes >> 20, self.cached_files));
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -91,11 +112,15 @@ pub fn scan(cfg: &ScanConfig) -> Result<ScanOutcome, CatalogError> {
     let started = chrono::Utc::now();
     let now = started.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut roots = Vec::new();
-    for r in &cfg.roots {
+    for (i, r) in cfg.roots.iter().enumerate() {
+        // The first read of a folder macOS guards (Documents, Desktop, Downloads) can wait for a
+        // consent answer: the time between these two lines shows it.
+        note(&format!("root {} of {}: opening", i + 1, cfg.roots.len()));
         let c = r.canonicalize().map_err(|e| CatalogError::Root { path: r.clone(), source: e })?;
         std::fs::read_dir(&c).map_err(|e| CatalogError::Root { path: r.clone(), source: e })?;
         roots.push(c);
     }
+    note(&format!("roots open ({})", roots.len()));
     let catalog = Catalog::open(&cfg.catalog_dir, &cfg.guard)?;
     // Never write the catalog into a scanned folder (or scan the catalog).
     for r in &roots {
@@ -104,10 +129,12 @@ pub fn scan(cfg: &ScanConfig) -> Result<ScanOutcome, CatalogError> {
         }
     }
     let mut cache = HashCache::load(&cfg.cache_dir);
+    note(&format!("hash cache: {} entries", cache.entries.len()));
     let mut w = Walk { now: now.clone(), ..Walk::default() };
     for r in &roots {
         walk_dir(r, r, None, &mut cache, &mut w);
     }
+    note(&format!("walk done: {} files, hashed {} ({} MB), from cache {}, skipped {}", w.files.len(), w.hashed_files, w.hashed_bytes >> 20, w.cached_files, w.skipped.len()));
 
     // Records: one per content.
     let mut by_sha: BTreeMap<&str, Vec<&Seen>> = BTreeMap::new();
@@ -141,6 +168,7 @@ pub fn scan(cfg: &ScanConfig) -> Result<ScanOutcome, CatalogError> {
     cache.prune(&roots, &seen_paths);
     std::fs::create_dir_all(&cfg.cache_dir).map_err(|e| CatalogError::io(&cfg.cache_dir, e))?;
     cache.save()?;
+    note("records and cache saved");
 
     let rep = report::build(&roots, &w, started, chrono::Utc::now());
     let (md, json) = report::write(&catalog.reports_dir(), &rep)?;
@@ -177,6 +205,8 @@ fn walk_dir(dir: &Path, root: &Path, top: Option<&str>, cache: &mut HashCache, w
     let mut entries: Vec<(String, PathBuf, Option<std::fs::Metadata>)> =
         rd.filter_map(|e| e.ok()).map(|e| (e.file_name().to_string_lossy().to_string(), e.path(), std::fs::symlink_metadata(e.path()).ok())).collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
+    w.dirs += 1;
+    w.progress();
 
     if dir != root {
         let names: Vec<(String, bool)> = entries.iter().map(|(n, _, m)| (n.clone(), m.as_ref().is_some_and(|m| m.is_dir()))).collect();
@@ -295,6 +325,8 @@ fn file(path: &Path, name: &str, md: &std::fs::Metadata, cache: &mut HashCache, 
             };
             let e = CacheEntry { key, sha256, sniffed, doc_times };
             cache.put(path, e.clone());
+            cache.checkpoint(key.size);
+            w.progress();
             e
         }
     };

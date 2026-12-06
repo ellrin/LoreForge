@@ -46,7 +46,7 @@ lore-catalog = { path = "../commons/crates/lore-catalog" }
 | One record per unit | `<catalog>/projects/`, `packages/`, `datasets/` `<id>.json` |
 | The author's edits (tags, …), versioned | `<catalog>/edits/<id>.json` — `record_edit(id, field, value)` writes it and commits it alone (`<field>: <id>`) |
 | Reports | `<catalog>/reports/<YYYY-MM-DD>-scan[-n].{md,json}` |
-| Hash cache (wipeable) | `<cache>/LoreForge/shelf/hash-cache.json`, keyed by path, valid while (size, mtime ns, inode) match; also keeps sniffed kind and document dates |
+| Hash cache (wipeable) | `<cache>/LoreForge/shelf/hash-cache.json`, keyed by path, valid while (size, mtime ns, inode) match; also keeps sniffed kind and document dates; written again every 256 MB newly read or 60 s during a scan (`HashCache::checkpoint`), so a scan that is cut off keeps what it hashed |
 
 Catalog default: `$LORESHELF_HOME`, else `<data dir>/LoreForge/LoreShelf`
 (`~/Library/Application Support/…` on macOS).
@@ -101,6 +101,10 @@ times::{fs_times, xattr_info, parse_where_froms, parse_quarantine, parse_last_us
 hash::{sha256_file, HashCache, FileKey}
 report::{build, markdown, write, human}
 ```
+
+A scan writes timestamped progress lines to stderr (`lore-catalog HH:MM:SS: …`: root opened, cache entries loaded, one line a minute
+during the walk, totals; counts only, never a path), so a scan that stands still can be told from a slow one; the off-hours job's log
+has none of its own.
 
 `CatalogError`: `Guard` (location refused / git), `Root` (a scan root cannot be read — e.g. macOS
 privacy settings), `Io`.

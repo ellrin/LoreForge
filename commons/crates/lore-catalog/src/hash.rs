@@ -17,6 +17,11 @@ use std::path::{Path, PathBuf};
 pub const CACHE_FILE: &str = "hash-cache.json";
 /// Bytes kept from the start of a file for kind sniffing.
 pub const HEAD_LEN: usize = 16;
+/// A scan writes the cache out again (a checkpoint) once it has read this many new bytes, or…
+pub const CHECKPOINT_BYTES: u64 = 256 << 20;
+/// …this many seconds have passed since the last write, so a scan that is cut off (the end of the
+/// off-hours window, a kill) keeps what it has hashed and the next run does not start over.
+pub const CHECKPOINT_SECS: u64 = 60;
 
 /// sha256 (lower-case hex) of a file, read in 1 MiB blocks, and its first bytes.
 pub fn sha256_file(path: &Path) -> std::io::Result<(String, Vec<u8>)> {
@@ -84,14 +89,40 @@ pub struct CacheEntry {
 pub struct HashCache {
     pub file: Option<PathBuf>,
     pub entries: BTreeMap<String, CacheEntry>,
+    /// Bytes read since the cache was last written (or loaded).
+    unsaved: u64,
+    last_save: Option<std::time::Instant>,
 }
 
 impl HashCache {
     /// Load `<dir>/hash-cache.json`; a missing or unreadable cache is empty.
     pub fn load(dir: &Path) -> HashCache {
         let file = dir.join(CACHE_FILE);
-        let entries = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        HashCache { file: Some(file), entries }
+        let entries = match std::fs::read(&file) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                crate::scan::note(&format!("hash cache unreadable ({e}), starting empty"));
+                BTreeMap::new()
+            }),
+            Err(_) => BTreeMap::new(),
+        };
+        HashCache { file: Some(file), entries, unsaved: 0, last_save: Some(std::time::Instant::now()) }
+    }
+
+    /// Count `bytes` newly read and write the cache out when [`CHECKPOINT_BYTES`] or
+    /// [`CHECKPOINT_SECS`] says so. Returns whether it wrote. A failed checkpoint is not an error
+    /// (the scan's final save reports it).
+    pub fn checkpoint(&mut self, bytes: u64) -> bool {
+        self.unsaved = self.unsaved.saturating_add(bytes.max(1));
+        let due = self.unsaved >= CHECKPOINT_BYTES || self.last_save.is_some_and(|t| t.elapsed().as_secs() >= CHECKPOINT_SECS);
+        if !due || self.file.is_none() {
+            return false;
+        }
+        let ok = self.save().is_ok();
+        if ok {
+            self.unsaved = 0;
+            self.last_save = Some(std::time::Instant::now());
+        }
+        ok
     }
 
     pub fn get(&self, path: &Path, key: FileKey) -> Option<&CacheEntry> {

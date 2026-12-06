@@ -255,6 +255,27 @@ fn rescan_uses_the_cache_and_merges_records() {
 }
 
 #[test]
+fn hash_cache_checkpoint_keeps_what_a_cut_off_scan_hashed() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("cache/shelf");
+    let entry = |n: u64| hash::CacheEntry { key: hash::FileKey { size: n, mtime_ns: 1, inode: n }, sha256: format!("{n:064x}"), sniffed: None, doc_times: vec![] };
+    let mut c = hash::HashCache::load(&dir);
+    c.put(Path::new("/a"), entry(1));
+    assert!(!c.checkpoint(1), "a few bytes read are not worth a write");
+    assert!(!dir.join(hash::CACHE_FILE).exists());
+    c.put(Path::new("/b"), entry(2));
+    assert!(c.checkpoint(hash::CHECKPOINT_BYTES), "enough new bytes: written, folder created");
+    // the scan is cut off here: a fresh load (the next run) has both files
+    let next = hash::HashCache::load(&dir);
+    assert_eq!(next.entries.len(), 2);
+    assert!(next.get(Path::new("/b"), hash::FileKey { size: 2, mtime_ns: 1, inode: 2 }).is_some());
+    // the counter starts again after a write
+    c.put(Path::new("/c"), entry(3));
+    assert!(!c.checkpoint(1));
+    assert_eq!(hash::HashCache::load(&dir).entries.len(), 2);
+}
+
+#[test]
 fn guard_refuses_remote_icloud_and_the_repo() {
     let t = tempfile::tempdir().unwrap();
     let base = t.path().canonicalize().unwrap();
