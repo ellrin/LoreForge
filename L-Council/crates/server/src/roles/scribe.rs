@@ -229,6 +229,10 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
     // the new utterances that hold numbers nobody checked (the desk marked them for this reading)
     let unverified: HashSet<u64> = new.iter().filter(|u| u.text.contains(UNVERIFIED_MARK)).map(|u| u.seq).collect();
     let mut out = ScribeOut::default();
+    // The closing's conclusions are checked against the author's own sentences only when the model cites them at
+    // all: a reply whose items cite no sentence of his did not follow the rule, and turning every conclusion into an
+    // idea would leave him a closing with none. Then the labels stay and one warning says so.
+    let cites_author = items.iter().any(|it| it["refs"].as_array().into_iter().flatten().filter_map(Value::as_u64).any(|r| accepted_by_author(log, r)));
     for it in items {
         let text = it["text"].as_str().map(str::trim).unwrap_or_default();
         if text.is_empty() {
@@ -247,7 +251,7 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         refs.dedup();
         // a conclusion or a decision of the closing needs the author: one of its refs is a sentence of his that is no
         // question and no wrap-up request. What no such sentence supports is the experts' idea, not a conclusion
-        let text = if closing && !refs.iter().any(|r| accepted_by_author(log, *r)) { as_idea(&text) } else { text };
+        let text = if closing && cites_author && !refs.iter().any(|r| accepted_by_author(log, *r)) { as_idea(&text) } else { text };
         // what rests only on a statement with unchecked numbers is never a conclusion or a decision
         let text = if !closing && !refs.is_empty() && refs.iter().all(|r| unverified.contains(r)) { unchecked(&text) } else { text };
         if refs.is_empty() {
@@ -1288,6 +1292,27 @@ mod tests {
         for want in ["同一件事只出現一次", "不要同時放在待辦和未解", "查過但沒有查到的事只放「未解：」", "寫出查過什麼、缺什麼", "結論只列作者接受了或自己說的", "作者只是問的事不是結論"] {
             assert!(rules.contains(want), "rules lack {want}");
         }
+    }
+
+    /// A closing whose items cite none of the author's sentences did not follow the citing rule: its labels stay (a
+    /// closing with every conclusion turned into an idea would be worse than one that may hold an expert's claim).
+    #[tokio::test]
+    async fn a_closing_that_cites_none_of_the_authors_sentences_keeps_its_labels() {
+        let m = sample::talk();
+        let log = vec![
+            said(1001, "author", "頁數我先記著。"),
+            said(1002, "expert-1", "兩千張標註不算異常。"),
+            said(1003, "author", "好，先到這裡，把結論和待辦整理出來。"),
+        ];
+        let reply = r#"{"items":[
+            {"text":"結論：研究方法沒有單獨的頁數上限。","refs":[]},
+            {"text":"結論：約兩千張標註不算異常。","refs":[1002]},
+            {"text":"待辦（作者）：確認頁數。","refs":[]}
+        ],"contradictions":[]}"#;
+        let (_, s) = scribe(reply);
+        let out = s.note(&m, &log, &log[2..], &Minutes::default()).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["【整理】結論：研究方法沒有單獨的頁數上限。", "【整理】結論：約兩千張標註不算異常。", "【整理】待辦（作者）：確認頁數。"]);
     }
 
     /// The real closing of 2026-12-06 had five conclusions of which one was the author's. Now a 結論 or 決定 of the closing

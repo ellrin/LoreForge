@@ -177,7 +177,22 @@ fn brief_system_talk(seat: &Seat) -> String {
 /// its notes now, this exchange, the questions asked, new search answers, the paper marked at the section) is in the
 /// request's `user`.
 fn stable_system(seat: &Seat, meeting: &Meeting, library: &Library) -> String {
-    format!("{}\n{}", brief_system(seat, meeting), library.stable.trim_end())
+    if stable_fits(library) { format!("{}\n{}", brief_system(seat, meeting), library.stable.trim_end()) } else { brief_system(seat, meeting) }
+}
+
+/// The largest stable material sent as the request's `system`. The Claude CLI takes `system` as one
+/// command-line argument, and the arguments of a process have a limit (about 1 MB on macOS, with the
+/// environment); material above this goes to the start of `user` (the standard input) instead, so a
+/// meeting with many long files still gets its briefs. A real two-expert meeting measured about 100 KB.
+const STABLE_SYSTEM_MAX_BYTES: usize = 300_000;
+
+fn stable_fits(library: &Library) -> bool {
+    library.stable.len() <= STABLE_SYSTEM_MAX_BYTES
+}
+
+/// What goes in front of `user` when the stable material is too large for `system`.
+fn stable_in_user(library: &Library) -> String {
+    if stable_fits(library) { String::new() } else { format!("{}\n\n", library.stable.trim_end()) }
 }
 
 fn brief_schema() -> serde_json::Value {
@@ -503,7 +518,7 @@ impl CloudGhost {
         user.push_str(&exchange_text(input));
         let overall = if input.overall.is_none() { "全篇的資料還沒有，這次也要寫（overall）。" } else { "全篇的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。" };
         user.push_str(&format!("\n〔現在〕請為「{title}」這一節寫新版的資料。{overall}\n"));
-        ask.user = user;
+        ask.user = format!("{}{user}", stable_in_user(&library));
         (ask, notes)
     }
 
@@ -528,7 +543,7 @@ impl CloudGhost {
             "全部內容的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。"
         };
         user.push_str(&format!("\n〔現在〕請為議題寫新版的資料。{overall}\n"));
-        (Ask { user, ..ask }, notes)
+        (Ask { user: format!("{}{user}", stable_in_user(&library)), ..ask }, notes)
     }
 
     /// A `brief` that wrote nothing: the link says why; the time and `asking` stay as they were.
@@ -804,6 +819,25 @@ mod tests {
         /// Two briefs of one seat, the second after more was said, a search answer came and the author looked elsewhere:
         /// the instructions and the seat's material are the same bytes in both (a prompt cache reads a prefix that is
         /// the same, and nothing that changes comes before it); what changes is in `user`.
+        /// The CLI takes `system` as one command-line argument: material too large for that goes to the start of
+        /// `user` (the standard input), whole, and `system` keeps the instructions.
+        #[tokio::test]
+        async fn material_too_large_for_the_command_line_goes_to_the_user_text() {
+            for talk in [false, true] {
+                let mut input = if talk { talk_in() } else { brief_in() };
+                // above the byte limit of the argument, under the token limit of a seat's material (`LIBRARY_TOKENS`)
+                let big = format!("UNIQ-BIG-START {} UNIQ-BIG-END", "樹冠與路面溫度。".repeat(STABLE_SYSTEM_MAX_BYTES / 24 + 500));
+                input.library.push(BufferPart { seq: 98, ..sample::part(BufferSource::Prep, &big) });
+                let (ghost, models) = ghost2(&[&answer("好。", None, &[])]);
+                ghost.brief(input).await;
+                let ask = &models.sent()[0].1;
+                assert!(ask.system.len() < 20_000 && ask.system.contains("你只為這一位專家工作"), "talk={talk}: system is the instructions only ({} bytes)", ask.system.len());
+                assert!(!ask.system.contains("UNIQ-BIG-START"));
+                let (start, end) = (ask.user.find("UNIQ-BIG-START").expect("the material is in user"), ask.user.find("UNIQ-BIG-END").expect("whole"));
+                assert!(start < end && ask.user.starts_with("〔這位專家手上的材料〕"), "talk={talk}: the material comes first in user: {}", ask.user.chars().take(40).collect::<String>());
+            }
+        }
+
         #[tokio::test]
         async fn two_briefs_of_one_seat_share_their_whole_system_text() {
             for talk in [false, true] {
