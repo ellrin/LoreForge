@@ -69,7 +69,7 @@
         const st = el("span", "st");
         st.append(el("i", s.status.link === "ok" ? "" : s.status.link));
         if (s.status.label) st.append(el("span", "", s.status.label));
-        if (s.status.asking) st.append(icon("search"));
+        if (s.status.asking) st.append(icon(s.kind === "scribe" ? "pen" : "search"));   // looking something up; the scribe: writing the closing list
         st.title = { ok: "連線正常", slow: "更新變慢", off: "更新失敗" }[s.status.link] || "";
         under.append(st);
       }
