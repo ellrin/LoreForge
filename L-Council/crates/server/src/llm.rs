@@ -269,6 +269,22 @@ impl Real {
     }
 }
 
+/// The words lore-llm shows for the shared local model when this app has to wait for it (another app
+/// holds it, a model is being loaded or swapped): `LocalStatus::text`, e.g. 「切換模型中 · 49 秒」 or
+/// 「等待 L-Shelf 用完模型」. `None` when the model is loaded and free (the call is only slow), when no shared
+/// runtime was started in this process (tests, a cloud-only setup) or when the registry cannot be read.
+/// `Models::run` cannot see this wait itself: it is inside the provider (`SharedRuntime::acquire`), so the
+/// conductor asks here when a local call has produced nothing for a few seconds.
+pub async fn local_wait_text() -> Option<String> {
+    use lore_llm::shared_runtime::LocalStatus;
+    let rt = SharedRuntime::current_process()?;
+    let status = rt.snapshot().await.status;
+    match status {
+        LocalStatus::Loading { .. } | LocalStatus::Switching { .. } | LocalStatus::Waiting { .. } => Some(status.text(&Catalog::bundled())),
+        LocalStatus::Off | LocalStatus::Loaded { .. } => None,
+    }
+}
+
 /// What kind of call, and what came back.
 enum Call<'a> {
     Text,

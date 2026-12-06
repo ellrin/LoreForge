@@ -42,6 +42,13 @@ pub struct Scene {
     /// What the seat went to look up and the search person brought back, until the seat has
     /// reported it. Read last, after the latest words ([`scene_text`]).
     pub arrived: Vec<Arrived>,
+    /// The two things said just before the author's latest sentence, whole, taken from the log (the
+    /// scribe may have noted them already, and then `recent` no longer holds them): what a short
+    /// sentence of his refers to ([`speech_ask_with`]).
+    pub before: Vec<Utterance>,
+    /// What the seats said after the author's latest sentence, from the log: a seat that speaks
+    /// next is told what was just said.
+    pub answered: Vec<Utterance>,
 }
 
 /// A looked-up answer that has just arrived for a seat: what it asked, the search person's
@@ -109,7 +116,8 @@ impl Scene {
             Brief { tokens: crate::text::estimate_tokens(&text), text, ..b.clone() }
         };
         let overall = briefs.iter().find(|b| b.key == Brief::OVERALL).map(|b| fit(b, OVERALL_TOKENS, "全篇", &mut notes));
-        let mut scene = Scene { overall, minutes: read.minutes, recent: read.recent, view: view.cloned(), ..Scene::default() };
+        let (before, answered) = around_author(log);
+        let mut scene = Scene { overall, minutes: read.minutes, recent: read.recent, view: view.cloned(), before, answered, ..Scene::default() };
         let Some(v) = view else { return (scene, notes) };
         scene.brief = briefs.iter().find(|b| b.key == v.file).map(|b| fit(b, BRIEF_TOKENS, "這一節", &mut notes));
         let Some(sec) = paper.and_then(|p| p.section(&v.file)) else { return (scene, notes) };
@@ -459,32 +467,119 @@ fn first_clause(text: &str) -> String {
 }
 
 /// What this seat and the other seats said last, each in a clause: 「你說過：…；影像說過：…」.
-fn said_before(meeting: &Meeting, seat: &str, recent: &[Utterance]) -> Option<String> {
+fn said_before(meeting: &Meeting, seat: &str, recent: &[Utterance], with_others: bool) -> Option<String> {
     let last = |mine: bool| recent.iter().rev().find(|u| u.kind == UtteranceKind::Say && u.seat != crate::AUTHOR && (u.seat == seat) == mine && !u.text.trim().is_empty());
     let mut parts: Vec<String> = Vec::new();
     if let Some(u) = last(true) {
         parts.push(format!("你剛說過「{}」", first_clause(&u.text)));
     }
-    if let Some(u) = last(false) {
+    if let Some(u) = last(false).filter(|_| with_others) {
         parts.push(format!("{}剛說過「{}」", meeting.name_of(&u.seat), first_clause(&u.text)));
     }
     if parts.is_empty() { None } else { Some(parts.join("，")) }
 }
 
+/// What the seats said after the author's latest sentence (`answered`) and the two things said
+/// just before it (`before`), whole, from a log or from what a seat reads of it.
+pub fn around_author(log: &[Utterance]) -> (Vec<Utterance>, Vec<Utterance>) {
+    let asked = |u: &Utterance| u.seat == crate::AUTHOR && matches!(u.kind, UtteranceKind::Say | UtteranceKind::Ask) && !u.text.trim().is_empty();
+    let Some(at) = log.iter().rposition(asked) else { return (Vec::new(), Vec::new()) };
+    let said = |u: &&Utterance| u.kind == UtteranceKind::Say && !u.text.trim().is_empty();
+    let mut before: Vec<Utterance> = log[..at].iter().filter(said).rev().take(2).cloned().collect();
+    before.reverse();
+    let answered = log[at + 1..].iter().filter(said).filter(|u| u.seat != crate::AUTHOR).cloned().collect();
+    (before, answered)
+}
+
+/// Words a short follow-up starts with (it leans on what was said before) ...
+const FOLLOW_STARTS: [&str; 6] = ["那", "還有", "所以", "然後", "另外", "接著"];
+/// ... and ends with (a question that only asks yes or no to what was said before).
+const FOLLOW_ENDS: [&str; 7] = ["嗎", "呢", "吧", "對不對", "行不行", "好不好", "可不可以"];
+/// A short sentence is at most this many characters.
+const TERSE_CHARS: usize = 12;
+/// After a leading 那 (not 這 or 它: 「這一段要不要改？」 points at the screen, not at what was said), the longest run of words (the characters between punctuation and the
+/// function characters of [`PHRASE_CUT`]) is at most this many characters: nothing there names a thing (a run of four, like 「一節最大」, may).
+const TERSE_PHRASE: usize = 3;
+const PHRASE_CUT: &str = "的了嗎呢吧要會能可是有在跟和與及或就都也還再又才怎麼什麼";
+
+/// A terse sentence: the author asks, in few words, something that only makes sense with what was
+/// said before (「分兩階段可以嗎？」 = training in two stages, or the project in two years; 「那第二年呢？」).
+/// It asks (a ？ or a closing 嗎／呢), it is a plain question (no correction, no definition, no
+/// 「為什麼」, no request for a length, no wrap-up), and either it is at most [`TERSE_CHARS`] characters
+/// and leans on the sentence before (it starts with a word of [`FOLLOW_STARTS`] or ends with one
+/// of [`FOLLOW_ENDS`]), or it starts with 那 and has no run of more than [`TERSE_PHRASE`]
+/// characters that could name a thing. A clear short question (「樹蔭到底降幾度？」) is not terse.
+pub fn is_terse(q: &str) -> bool {
+    let q = q.trim();
+    let core = q.trim_end_matches(['？', '?', '。', '！', '!', ' ']);
+    if core.is_empty() || !(q.contains('？') || q.contains('?') || core.ends_with('嗎') || core.ends_with('呢')) {
+        return false;
+    }
+    if Kind::of(q) != Kind::Plain || Length::of(q) != Length::Normal || is_wrap_up(q) {
+        return false;
+    }
+    let n = core.chars().count();
+    let leans = FOLLOW_STARTS.iter().any(|w| core.starts_with(w)) || FOLLOW_ENDS.iter().any(|w| core.ends_with(w));
+    if n <= TERSE_CHARS && leans {
+        return true;
+    }
+    let rest = core.strip_prefix('那');
+    rest.is_some_and(|rest| n <= 20 && rest.split(|c: char| !c.is_alphanumeric() || PHRASE_CUT.contains(c)).map(|run| run.chars().count()).max().unwrap_or(0) <= TERSE_PHRASE)
+}
+
+/// The first instruction of the ask of a terse sentence.
+pub const TERSE_ASK: &str = "作者這句話很短。第一句先說你把它當成什麼：『如果你是問＿＿，』然後回答。照前面的討論還是有兩種讀法、答錯會白講，就只說一句：『你是問＿＿，還是＿＿？』，不要回答。\n";
+
+/// Words that ask to close: 「好，先到這裡，把結論和待辦整理出來」. The one place that decides it
+/// ([`is_wrap_up`]): the conductor asks no seat for a hand then, and the scribe is told it is a wrap-up.
+const WRAP_UP_WORDS: [&str; 8] = ["收尾", "總結", "先到這裡", "先到這邊", "先停在這", "今天就到這", "做個結論", "做結論"];
+/// A request to write down what the meeting came to: one of these with one of [`WRAP_UP_KEEP`].
+const WRAP_UP_WRITE: [&str; 3] = ["整理", "列出", "寫出"];
+const WRAP_UP_KEEP: [&str; 4] = ["結論", "待辦", "會議記錄", "會議紀錄"];
+
+/// The author asks to wrap up: a short statement (not a question) that asks to close
+/// (收尾, 總結, 先到這裡 …) or to write down the conclusions and to-dos (整理／列出 with 結論／待辦／會議記錄).
+pub fn is_wrap_up(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 60 || t.ends_with('？') || t.ends_with('?') || t.ends_with('嗎') {
+        return false;
+    }
+    WRAP_UP_WORDS.iter().any(|w| t.contains(w)) || (WRAP_UP_WRITE.iter().any(|w| t.contains(w)) && WRAP_UP_KEEP.iter().any(|w| t.contains(w)))
+}
+
 /// A seat's speech in answer to what the author said last: the lines that tell it how, then the
 /// author's own sentence as the last thing it reads — the task. `line` = the line it raised its
 /// hand with. Without an author sentence in `recent` (or when it reports a lookup) the older ask
-/// ([`speak_ask`]) is used.
+/// ([`speak_ask`]) is used. What was said before and after his sentence is taken from `recent`
+/// ([`speech_ask_with`] takes it from the log).
 pub fn speech_ask(meeting: &Meeting, seat: &Seat, recent: &[Utterance], line: Option<&str>) -> String {
+    let (before, answered) = around_author(recent);
+    speech_ask_with(meeting, seat, recent, &before, &answered, line)
+}
+
+/// [`speech_ask`] with `before` (the two things said before the author's sentence) and `answered`
+/// (what the seats said after it) given.
+///
+/// - A terse sentence ([`is_terse`]): the first instruction is [`TERSE_ASK`] (what the seat takes it
+///   for, or which of two readings), and `before` stands whole right above the sentence.
+/// - A seat that speaks after another seat already answered the sentence is told what was just said,
+///   as an early line.
+pub fn speech_ask_with(meeting: &Meeting, seat: &Seat, recent: &[Utterance], before: &[Utterance], answered: &[Utterance], line: Option<&str>) -> String {
     let line = line.map(str::trim).filter(|l| !l.is_empty());
     let Some(q) = author_latest(recent).map(|u| u.text.trim()).filter(|_| !line.is_some_and(is_report)) else {
         return format!("{}{}", speak_ask(line), tongue_line_of(meeting, recent));
     };
+    let kind = Kind::of(q);
+    let terse = kind == Kind::Plain && is_terse(q);
     let mut s = String::from("〔現在〕輪到你發言。\n");
-    s.push_str(match Kind::of(q) {
+    if terse {
+        s.push_str(TERSE_ASK);
+    }
+    s.push_str(match kind {
         Kind::Correction => "作者在更正你：不要道歉，不要解釋剛才，直接回答他這次真正問的事。\n",
         Kind::Define => "第一句用日常的話說這個詞是什麼意思，再用一句說它在這件事裡有什麼用。\n",
         Kind::Why => "第一句說結論，再說根據：資料裡哪一份、哪一個數字或哪一段話；資料裡沒有，就說資料裡沒有。\n",
+        Kind::Plain if terse => "",
         Kind::Plain => "第一句就把答案說出來；再用一句說根據是資料裡哪一份、哪一點。\n",
     });
     s.push_str(match Length::of(q) {
@@ -498,13 +593,24 @@ pub fn speech_ask(meeting: &Meeting, seat: &Seat, recent: &[Utterance], line: Op
     if let Some(l) = line {
         s.push_str(&format!("你剛才舉手想補充：{l}（回答完以後和答案有關，才補這一點）\n"));
     }
-    if let Some(said) = said_before(meeting, &seat.id, recent) {
+    // what a seat said after his sentence is not said again: the latest of the others, in its gist
+    let first = answered.iter().rev().find(|u| u.seat != seat.id);
+    if let Some(u) = first {
+        s.push_str(&format!("{} 剛說了：『{}』。不要重複他；只說不同的、補充的或不同意的，沒有就說『我沒有要補充的』。\n", meeting.name_of(&u.seat), gist(&u.text)));
+    }
+    if let Some(said) = said_before(meeting, &seat.id, recent, first.is_none()) {
         s.push_str(&format!("{said}：不要再說一次；補一個新的點、或不同意，或只說「我沒有要補充的」。\n"));
     }
     s.push_str(LOOKUP_ASK);
     let tongue = tongue_line_of(meeting, recent);
     if self::tongue(recent) == Tongue::Chinese {
         s.push_str(tongue);
+    }
+    if terse && !before.is_empty() {
+        s.push_str("〔前面剛說的〕\n");
+        for u in before {
+            s.push_str(&render_said(u, meeting));
+        }
     }
     s.push_str(&format!("〔你要回答的就是作者的這句話〕「{q}」\n"));
     if self::tongue(recent) == Tongue::AsAuthor {
@@ -520,22 +626,54 @@ pub const VIEWS_NOT_QUESTIONS: &str = "說你自己的看法，不要為了確�
 
 /// A seat's request for a speech: the scene, then [`speech_ask`].
 pub fn speech_context(seat: &Seat, meeting: &Meeting, scene: &Scene, line: Option<&str>) -> Context {
-    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: speech_ask(meeting, seat, &scene.recent, line) }
+    let (before, answered) = if scene.before.is_empty() && scene.answered.is_empty() { around_author(&scene.recent) } else { (scene.before.clone(), scene.answered.clone()) };
+    Context { system: system(seat, meeting), stream: scene_text(scene, meeting), ask: speech_ask_with(meeting, seat, &scene.recent, &before, &answered, line) }
 }
 
+/// What a question that looks factual (a number, a limit, a date, whether something exists, a rule of
+/// an outside organisation) has in it: any digit, or one of these words. The hand step puts the
+/// choice 「要查」 first for such a question ([`hand_ask_for`]); any other question has it last.
+pub const FACT_WORDS: [&str; 11] = ["幾", "多少", "多大", "多長", "多久", "上限", "期限", "哪一年", "有沒有", "是否有", "規定"];
+
+/// The question looks like one whose answer is a fact ([`FACT_WORDS`], or a digit in it).
+pub fn looks_factual(q: &str) -> bool {
+    q.chars().any(|c| c.is_ascii_digit()) || FACT_WORDS.iter().any(|w| q.contains(w) && !(*w == "幾" && q.contains("幾乎")))
+}
+
+/// What a seat writes as its hand to say it must look the answer up: this, then the whole question.
+pub const LOOKUP_HAND: &str = "要查：";
+
+/// The question of a hand line that is a lookup (「要查：<問題>」, also with an ASCII colon); `Some("")`
+/// when the seat wrote the words and no question.
+pub fn lookup_hand(line: &str) -> Option<String> {
+    let l = line.trim();
+    let rest = l.strip_prefix("要查：").or_else(|| l.strip_prefix("要查:"))?;
+    Some(rest.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(QUESTION_MAX).collect())
+}
+
+/// The third form of a hand, said in the ask: for a fact that is not in the seat's 參考資料.
+const LOOKUP_HAND_RULE: &str = "答案是一個事實（數字、上限、日期、有沒有某個東西、外部機構的規定），而你的參考資料裡沒有寫：只寫「要查：<完整的問題>」，不要憑印象答。";
+
 /// The request for one line (舉手): the author's sentence last, and what was just said so that it
-/// is not said again.
+/// is not said again. For a question there is a third way besides the one line and 「略過」: 「要查：<問題>」
+/// (the answer is a fact the seat's 參考資料 does not hold); for a question that looks factual
+/// ([`looks_factual`]) that choice is the first thing the seat reads.
 pub fn hand_ask_for(meeting: &Meeting, seat: &Seat, recent: &[Utterance]) -> String {
     let Some(q) = author_latest(recent).map(|u| u.text.trim()) else {
         return format!("{}{}", hand_ask(), tongue_line_of(meeting, recent));
     };
     let asks = q.ends_with('？') || q.ends_with('?');
-    let mut s = String::from(if asks {
-        "〔現在〕作者在問你們問題。你能回答，就只寫一行（三十個字以內）：你的答案的要點，直接寫內容。真的答不出來，只寫「略過」。\n"
+    let mut s = String::new();
+    if asks && looks_factual(q) {
+        s.push_str(&format!("〔現在〕作者在問你們問題，答案像是一個事實。先看你的參考資料。\n{LOOKUP_HAND_RULE}\n資料裡有答案，就只寫一行（三十個字以內）：答案的要點，直接寫內容。都不行，只寫「略過」。\n"));
+    } else if asks {
+        s.push_str("〔現在〕作者在問你們問題。你能回答，就只寫一行（三十個字以內）：你的答案的要點，直接寫內容。真的答不出來，只寫「略過」。\n");
+        s.push_str(LOOKUP_HAND_RULE);
+        s.push('\n');
     } else {
-        "〔現在〕作者剛說的話，你的資料裡有答案或可以補充嗎？有，只寫一行（三十個字以內）：你的答案或補充的一個具體主張，直接寫內容。沒有，只寫「略過」。\n"
-    });
-    if let Some(said) = said_before(meeting, &seat.id, recent) {
+        s.push_str("〔現在〕作者剛說的話，你的資料裡有答案或可以補充嗎？有，只寫一行（三十個字以內）：你的答案或補充的一個具體主張，直接寫內容。沒有，只寫「略過」。\n");
+    }
+    if let Some(said) = said_before(meeting, &seat.id, recent, true) {
         s.push_str(&format!("{said}：這些不要再寫。\n"));
     }
     let tongue = tongue_line_of(meeting, recent);
@@ -702,6 +840,173 @@ impl LookupGuard {
         }
     }
 }
+
+// ── numbers a seat has no source for ───────────────────
+
+/// A number in a speech that its seat has nothing for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unsupported {
+    /// The number as it was said, with its unit (「30 頁」, 「三年」, 「45%」).
+    pub said: String,
+    /// The same with a few characters of what stands around it, for the warning.
+    pub context: String,
+}
+
+/// What follows a Chinese numeral for it to count as a number to check (and a digit string, to be
+/// checked at any length): years, pages, pictures, amounts, trees, factors, length, area, time, percent.
+const NUMBER_UNITS: [&str; 16] = ["年", "頁", "張", "萬", "億", "棵", "筆", "倍", "公尺", "公里", "公頃", "天", "週", "個月", "%", "％"];
+/// Digit strings shorter than this, without a unit or a decimal point, are not checked: 「第 3 段」, 「2 種」.
+const CHECK_DIGITS: usize = 2;
+
+fn plain_digit(c: char) -> Option<char> {
+    match c {
+        '0'..='9' => Some(c),
+        '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
+        _ => None,
+    }
+}
+
+/// The value of a simple Chinese numeral (一 二 兩 三 … 九 〇 零, 十 百 千: 「三十」, 「一百二十」,
+/// 「十二」, 「兩千」); `None` for anything else.
+fn chinese_value(t: &[char]) -> Option<f64> {
+    let digit = |c: char| match c {
+        '〇' | '零' => Some(0.0),
+        '一' => Some(1.0),
+        '二' | '兩' => Some(2.0),
+        '三' => Some(3.0),
+        '四' => Some(4.0),
+        '五' => Some(5.0),
+        '六' => Some(6.0),
+        '七' => Some(7.0),
+        '八' => Some(8.0),
+        '九' => Some(9.0),
+        _ => None,
+    };
+    let (mut total, mut current, mut seen) = (0.0, None::<f64>, false);
+    for &c in t {
+        if let Some(d) = digit(c) {
+            current = Some(d);
+            seen = true;
+        } else if let Some(mult) = match c {
+            '十' => Some(10.0),
+            '百' => Some(100.0),
+            '千' => Some(1000.0),
+            _ => None,
+        } {
+            total += current.take().unwrap_or(1.0) * mult;
+            seen = true;
+        } else {
+            return None;
+        }
+    }
+    seen.then_some(total + current.unwrap_or(0.0))
+}
+
+fn is_numeral_char(c: char) -> bool {
+    "〇零一二兩三四五六七八九十百千".contains(c)
+}
+
+/// One number found in a text: its value (「3,365,485」 = 3365485; 「12 萬」 = 120000), where it stands
+/// (character range, the unit included), and whether it is worth checking in a speech.
+struct Found {
+    value: f64,
+    from: usize,
+    to: usize,
+    checked: bool,
+}
+
+/// The unit that starts at `at` (after at most one space).
+fn unit_after(cs: &[char], at: usize) -> Option<(&'static str, usize)> {
+    let start = if cs.get(at) == Some(&' ') { at + 1 } else { at };
+    NUMBER_UNITS.iter().find(|u| cs.get(start..start + u.chars().count()).is_some_and(|x| x.iter().copied().eq(u.chars()))).map(|u| (*u, start + u.chars().count()))
+}
+
+fn scaled(value: f64, unit: &str) -> f64 {
+    match unit {
+        "萬" => value * 1e4,
+        "億" => value * 1e8,
+        _ => value,
+    }
+}
+
+/// The numbers of a text: digit strings (commas between digits and full-width digits normalised, a
+/// decimal point kept, a following 萬／億 multiplied in) and simple Chinese numerals. `checked` =
+/// a digit string of [`CHECK_DIGITS`] or more, or with a decimal point or a unit; a Chinese numeral
+/// only with a unit of [`NUMBER_UNITS`] directly after it.
+fn numbers_in(text: &str) -> Vec<Found> {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < cs.len() {
+        if plain_digit(cs[i]).is_some() {
+            let from = i;
+            let (mut digits, mut decimal) = (String::new(), false);
+            while i < cs.len() {
+                if let Some(d) = plain_digit(cs[i]) {
+                    digits.push(d);
+                    i += 1;
+                } else if cs[i] == ',' && cs.get(i + 1..i + 4).is_some_and(|g| g.iter().all(|c| plain_digit(*c).is_some())) {
+                    i += 1; // 3,365,485
+                } else if cs[i] == '.' && !decimal && cs.get(i + 1).and_then(|c| plain_digit(*c)).is_some() {
+                    digits.push('.');
+                    decimal = true;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let Ok(value) = digits.parse::<f64>() else { continue };
+            let (value, to, unit) = match unit_after(&cs, i) {
+                Some((u, end)) => (scaled(value, u), end, true),
+                None => (value, i, false),
+            };
+            let checked = digits.chars().filter(|c| *c != '.').count() >= CHECK_DIGITS || decimal || unit;
+            out.push(Found { value, from, to, checked });
+        } else if is_numeral_char(cs[i]) {
+            let from = i;
+            while i < cs.len() && is_numeral_char(cs[i]) {
+                i += 1;
+            }
+            let (Some(value), Some((u, end))) = (chinese_value(&cs[from..i]), unit_after(&cs, i).filter(|_| cs.get(i) != Some(&' '))) else { continue };
+            out.push(Found { value: scaled(value, u), from, to: end, checked: true });
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The numbers of `speech` (digit strings with their unit, years, percentages, Chinese numerals
+/// directly followed by 年／頁／張／萬／億／% …) that stand in none of `support` (the seat's scene text, what
+/// the author said, what was looked up). A number is found in the support when the same value stands
+/// there in any form: 「3,365,485」 = 「3365485」, 「三十頁」 = 「30 頁」, 「12 萬」 = 「120,000」; a number in
+/// 萬 or 億 also when one in the support is within 2% of it.
+///
+/// Not covered (so not flagged): fractions and ratios in words (「三分之一」), numbers in English words,
+/// a rounding that is not to the 萬 or 億 (「約一千萬張」 for 12,235,152 is more than 2% off and is flagged; 
+/// so is 「三百萬」 for 3,365,485), a Chinese numeral with a unit that is not in [`NUMBER_UNITS`]
+/// (「三個」, 「兩階段」), a single digit without a unit.
+pub fn unsupported_numbers(speech: &str, support: &[&str]) -> Vec<Unsupported> {
+    let known: Vec<f64> = support.iter().flat_map(|t| numbers_in(t)).map(|f| f.value).collect();
+    let cs: Vec<char> = speech.chars().collect();
+    let mut out: Vec<Unsupported> = Vec::new();
+    for f in numbers_in(speech).into_iter().filter(|f| f.checked) {
+        let rounded = f.value >= 1e4 && f.value % 1e4 == 0.0;
+        if known.iter().any(|v| *v == f.value || (rounded && ((v - f.value).abs() / f.value) <= 0.02)) {
+            continue;
+        }
+        let said: String = cs[f.from..f.to.min(cs.len())].iter().collect::<String>().trim().to_string();
+        let context: String = cs[f.from.saturating_sub(4)..(f.to + 2).min(cs.len())].iter().collect::<String>().replace('\n', " ").trim().to_string();
+        if !out.iter().any(|u| u.said == said) {
+            out.push(Unsupported { said, context });
+        }
+    }
+    out
+}
+
+/// The mark that tells the scribe a statement holds numbers nobody checked (the conductor adds it to
+/// the utterance in what the scribe reads; the stored utterance is never changed).
+pub const UNVERIFIED_MARK: &str = "〔未查證的數字：";
 
 /// A seat's request in three pieces. A model gets `system`, then `stream` + `ask` as the one
 /// user message ([`Context::user`]); `stream` is the part that stays the same from turn to turn.
@@ -930,7 +1235,8 @@ mod tests {
             let ask = speech_ask(&m, seat, &log, line);
             // the task is the author's LATEST sentence (not the first, not a seat's), and it is the last line
             assert_eq!(ask.trim_end().lines().last().unwrap(), "〔你要回答的就是作者的這句話〕「那第二年呢？」", "{ask}");
-            assert!(!ask.contains("樹冠要怎麼量"), "{ask}");
+            // (a terse sentence like this one shows the two things said before it, whole, right above it)
+            assert!(!ask.split("〔前面剛說的〕").next().unwrap().contains("樹冠要怎麼量") && ask.contains("〔前面剛說的〕\n【作者】樹冠要怎麼量？"), "{ask}");
             // before it: the language line (the request still ends with what the author said)
             assert!(ask.contains(tongue_line_of(&m, &log)) && ask.starts_with("〔現在〕輪到你發言。\n"), "{ask}");
             // the seat's own hand line is background to the answer, never the task
@@ -1101,5 +1407,157 @@ mod tests {
         let none = Arrived { text: "查到的網頁沒有回答這個問題".into(), sources: vec![], found: false, ..found };
         let text = scene_text(&Scene { arrived: vec![none], ..Scene::default() }, &m);
         assert!(text.starts_with("〔剛查的結果〕") && text.contains("沒有查到：查到的網頁沒有回答這個問題") && !text.contains("來源"), "{text}");
+    }
+
+    // ── a terse sentence, a lookup hand, numbers, a wrap-up ──
+
+    #[test]
+    fn a_terse_sentence_is_asked_with_its_reading_first() {
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        // the real cases of the 2026-12-06 meeting, and what is not terse
+        for q in ["分兩階段可以嗎？", "那第二年呢？", "那評估呢？", "這樣可以嗎", "還有嗎？", "那評估要怎麼寫？", "它的授權呢？"] {
+            assert!(is_terse(q), "{q}");
+        }
+        for q in [
+            "樹蔭到底降幾度？",
+            "這一段要不要改？",
+            "樹冠要怎麼量？",
+            "太長了，重點？",
+            "不是這個意思，我是問第一年要不要先只做分割。",
+            "為什麼？根據是什麼？",
+            "好，先到這裡，把結論和待辦整理出來。",
+            "那空間交叉驗證和隨機切分比起來，哪一個比較容易被審查委員接受？",
+            "我想把評估分開看。",
+            "好",
+        ] {
+            assert!(!is_terse(q), "{q}");
+        }
+        let log = vec![
+            author(1, "評估那一節要放哪幾個指標？"),
+            seat_said(2, "expert-1", "放分割 IoU、健康分類準確率，以及空間交叉驗證。"),
+            seat_said(3, "expert-2", "我建議把專案分成兩年做，第一年先做資料與分割，第二年做健康判讀與季節變化，這樣審查會比較好對應。"),
+            author(4, "分兩階段可以嗎？"),
+        ];
+        let (before, answered) = around_author(&log);
+        assert_eq!((before.iter().map(|u| u.seq).collect::<Vec<_>>(), answered.len()), (vec![2, 3], 0));
+        let ask = speech_ask_with(&m, seat, &log, &before, &answered, None);
+        let lines: Vec<&str> = ask.lines().collect();
+        // the first instruction line is the reading line; the answer-first line of a plain question is gone
+        assert_eq!((lines[0], lines[1]), ("〔現在〕輪到你發言。", TERSE_ASK.trim_end()), "{ask}");
+        assert!(!ask.contains("第一句就把答案說出來") && ask.contains("你是問＿＿，還是＿＿？"), "{ask}");
+        // right above his sentence: the two things said before it, whole (not their gists)
+        let above = ask.find("〔前面剛說的〕").unwrap();
+        let task = ask.find("〔你要回答的就是作者的這句話〕「分兩階段可以嗎？」").unwrap();
+        assert!(above < task && ask[above..task].contains("放分割 IoU、健康分類準確率，以及空間交叉驗證。") && ask[above..task].contains("這樣審查會比較好對應。"), "{ask}");
+        assert_eq!(ask.trim_end().lines().last().unwrap(), "〔你要回答的就是作者的這句話〕「分兩階段可以嗎？」");
+        // the scene carries the two from the log, also when the scribe has already read them (the scene's `recent` no longer has them)
+        let scene = Scene { recent: log[3..].to_vec(), before: before.clone(), answered: answered.clone(), ..Scene::default() };
+        let c = speech_context(seat, &m, &scene, None);
+        assert!(c.ask.contains("這樣審查會比較好對應。") && c.ask.starts_with("〔現在〕輪到你發言。\n作者這句話很短。"), "{}", c.ask);
+        // a terse sentence that is not a plain one keeps the instruction of its kind
+        assert!(!speech_ask(&m, seat, &[author(1, "不對，我是問那第二年呢？")], None).contains("作者這句話很短"));
+    }
+
+    #[test]
+    fn a_normal_question_is_asked_as_before() {
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        let q = "樹蔭到底降幾度？";
+        let ask = speech_ask(&m, seat, &[author(1, q)], None);
+        let want = format!("〔現在〕輪到你發言。\n第一句就把答案說出來；再用一句說根據是資料裡哪一份、哪一點。\n共兩到五句話。不要條列，不要標題。\n只用參考資料裡有的；資料裡沒有的節號、數字、文獻不要用。\n{VIEWS_NOT_QUESTIONS}{LOOKUP_ASK}用繁體中文回答；論文裡的術語、專有名詞照論文的寫法，不要翻譯。\n〔你要回答的就是作者的這句話〕「{q}」\n");
+        assert_eq!(ask, want);
+        // with a hand line and an earlier speech of its own: the same lines as before, nothing of the terse kind
+        let log = vec![author(1, "最大的問題是什麼？"), seat_said(2, "expert-1", "冬天逆光讓樹冠分割破碎。"), author(3, q)];
+        let ask = speech_ask(&m, seat, &log, Some("樹冠密度比樹種重要"));
+        assert!(ask.contains("你剛才舉手想補充：樹冠密度比樹種重要") && ask.contains("你剛說過「冬天逆光讓樹冠分割破碎」") && !ask.contains("作者這句話很短") && !ask.contains("〔前面剛說的〕"), "{ask}");
+    }
+
+    #[test]
+    fn the_second_seat_is_shown_what_the_first_just_said() {
+        let m = sample::meeting();
+        let (one, two) = (m.seat("expert-1").unwrap(), m.seat("expert-2").unwrap());
+        let long = "先交代街景影像來源、標註來源與授權，再講數量與品質。".repeat(6);
+        let log = vec![author(1, "資料那一小節第一段要先講什麼？"), seat_said(2, "expert-1", &long)];
+        let (before, answered) = around_author(&log);
+        let ask = speech_ask_with(&m, two, &log, &before, &answered, None);
+        let one_name = m.name_of("expert-1");
+        let said = format!("{one_name} 剛說了：『{}』。不要重複他；只說不同的、補充的或不同意的，沒有就說『我沒有要補充的』。", gist(&long));
+        assert!(ask.contains(&said) && gist(&long).chars().count() <= 91, "{ask}");
+        // an early line: before the lookup rule and the language line, after the lines about how to answer
+        assert!(ask.find(&said).unwrap() < ask.find(LOOKUP_ASK).unwrap() && ask.find("共兩到五句話").unwrap() < ask.find(&said).unwrap(), "{ask}");
+        // the seat that spoke is not told about itself, and a seat is told nothing when nobody answered
+        assert!(!speech_ask_with(&m, one, &log, &before, &answered, None).contains("剛說了：『"));
+        assert!(!speech_ask(&m, two, &[author(1, "資料那一小節第一段要先講什麼？")], None).contains("剛說了：『"));
+        // the scene takes it from the log: the scribe may have noted the speech already
+        let scene = Scene { recent: vec![log[0].clone()], answered, ..Scene::default() };
+        assert!(speech_context(two, &m, &scene, None).ask.contains(&said));
+    }
+
+    #[test]
+    fn a_factual_question_can_be_answered_with_a_lookup_hand() {
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        for q in ["國科會專題計畫的執行期限最長可以幾年？", "Cityscapes 以外，有沒有專門標行道樹的公開街景資料集？多大？", "這個資料集有 3 萬張嗎？"] {
+            assert!(looks_factual(q), "{q}");
+            let ask = hand_ask_for(&m, seat, &[author(1, q)]);
+            // the choice is the first thing it reads, with the sort of answer that needs it
+            let first: Vec<&str> = ask.lines().take(3).collect();
+            assert!(first[0].starts_with("〔現在〕") && first[1].contains("要查：<完整的問題>") && first[1].contains("參考資料裡沒有寫") && first[1].contains("不要憑印象答"), "{ask}");
+            assert!(ask.contains("略過") && ask.trim_end().lines().last().unwrap() == format!("〔作者的這句話〕「{q}」"), "{ask}");
+        }
+        // any other question: as before, with the choice after it; a statement has none
+        let plain = hand_ask_for(&m, seat, &[author(1, "這一節最大的問題會是什麼？")]);
+        assert!(plain.starts_with("〔現在〕作者在問你們問題。你能回答，就只寫一行") && plain.contains("要查：<完整的問題>"), "{plain}");
+        assert!(plain.find("略過").unwrap() < plain.find("要查：").unwrap());
+        assert!(!hand_ask_for(&m, seat, &[author(1, "我想把評估分開看。")]).contains("要查"));
+        assert!(!looks_factual("這一節最大的問題會是什麼？") && !looks_factual("結果幾乎沒有差別嗎？"));
+        // the line it writes
+        assert_eq!(lookup_hand("要查：國科會專題計畫最長幾年"), Some("國科會專題計畫最長幾年".to_string()));
+        assert_eq!(lookup_hand(" 要查: 甲  乙 "), Some("甲 乙".to_string()));
+        assert_eq!((lookup_hand("要查："), lookup_hand("三年"), lookup_hand("略過")), (Some(String::new()), None, None));
+    }
+
+    #[test]
+    fn a_wrap_up_is_told_in_one_place() {
+        for q in ["好，先到這裡，把結論和待辦整理出來。", "我們收尾吧", "做個總結", "把會議記錄整理一下", "先停在這裡，列出待辦"] {
+            assert!(is_wrap_up(q), "{q}");
+        }
+        for q in ["結論可以怎麼寫？", "待辦要整理成表嗎？", "評估那一節要放哪幾個指標？", "這一節的結論是什麼？", "整理一下前面的方法"] {
+            assert!(!is_wrap_up(q), "{q}");
+        }
+    }
+
+    fn unsupported(speech: &str, support: &[&str]) -> Vec<String> {
+        unsupported_numbers(speech, support).into_iter().map(|u| u.said).collect()
+    }
+
+    #[test]
+    fn a_number_that_is_not_in_the_seats_scene_is_flagged() {
+        let scene = ["參考資料：專案約四萬張街景影像，兩千張有標記，總共三年。"];
+        // the two numbers of the real meeting that had no source, and a year, a percent, a decimal
+        assert_eq!(unsupported("最長可以三年，一年期至多 30 頁、多年期至多 45 頁。", &["專案要做兩年。"]), ["三年", "一年", "30 頁", "45 頁"]);
+        assert_eq!(unsupported("審查在 2024 年改版，通過率約 45%，門檻 0.75。", &scene), ["2024 年", "45%", "0.75"]);
+        // the context is a few characters around it
+        let u = unsupported_numbers("最長可以三年，因為方法一節要自己分配篇幅。", &[]);
+        assert_eq!((u[0].said.as_str(), u[0].context.as_str()), ("三年", "最長可以三年，因"));
+        // a number said twice is one entry
+        assert_eq!(unsupported("30 頁，也就是 30 頁。", &[]), ["30 頁"]);
+        // 萬: a rounding more than 2% off is not the same
+        let streets = ["StreetTree 有 12,235,152 張影像與 3,365,485 棵樹。"];
+        assert_eq!(unsupported("大約三百萬張。", &streets), ["三百萬"]);
+        assert!(unsupported("大約三百三十六萬棵，一千二百二十三萬張。", &streets).is_empty(), "rounded to the 萬");
+        assert_eq!(unsupported("大約 300 萬張。", &["3,365,485 棵"]), ["300 萬"]);
+    }
+
+    #[test]
+    fn a_number_from_the_references_or_from_the_author_is_not_flagged() {
+        let support = ["全篇：StreetTree 有 12,235,152 張街景影像，涵蓋 3,365,485 棵行道樹；WHU-STree 約兩萬實例。專案約四萬張影像，兩千張有標記。Lu 2023 的回顧。", "【作者】我要寫三年的計畫，一年期 30 頁。"];
+        // the same value in another form: commas, full-width digits, a Chinese numeral, 萬, a year
+        for speech in ["約 12235152 張影像。", "3,365,485 棵行道樹。", "資料有４萬張，標記 2000 張。", "兩千張有標記。", "WHU-STree 約 2 萬實例。", "Lu 2023 說過。", "計畫是三年，一年期 30 頁。", "約 336 萬棵樹。", "第 3 段、2 種、八個人"] {
+            assert_eq!(unsupported(speech, &support), Vec::<String>::new(), "{speech}");
+        }
+        // what the author said counts too, and nothing is flagged when there is no number at all
+        assert!(unsupported("你說三年，那就先照三年。", &["【作者】三年"]).is_empty() && unsupported("可以分兩階段，先做分割。", &[]).is_empty());
     }
 }

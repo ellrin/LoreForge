@@ -14,7 +14,7 @@
 
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
-use lc_core::prompt::{Length, LookupGuard, Scene, author_latest, hand_context, lookup_line, speech_context};
+use lc_core::prompt::{LOOKUP_HAND, Length, LookupGuard, Scene, author_latest, hand_context, lookup_hand, lookup_line, speech_context};
 use lc_core::{Error, OnPiece, Result, Situation, Speaker, UtteranceKind};
 use std::sync::{Arc, Mutex};
 
@@ -112,6 +112,11 @@ fn lock(f: &Mutex<Filter>) -> std::sync::MutexGuard<'_, Filter> {
 /// record: [`repeats`]), or when the line is too long to be cut at a clause.
 fn hand_line(answer: &str, scene: &Scene) -> Option<String> {
     let line = answer.lines().map(clean_line).find(|l| !l.is_empty())?;
+    // 「要查：<問題>」 is not a claim: it is the promise to look the answer up, and it restates the author's
+    // question on purpose, so none of the checks below (length, filler, repeating) apply to it
+    if let Some(q) = lookup_hand(&line) {
+        return lookup_hand_line(&q, scene);
+    }
     if is_pass(&line) || is_filler(&line) {
         return None;
     }
@@ -120,6 +125,19 @@ fn hand_line(answer: &str, scene: &Scene) -> Option<String> {
         return None;
     }
     Some(line)
+}
+
+/// The hand of a seat that has to look the answer up: only for a question of the author's (the ask
+/// offers it for nothing else); a question that says nothing (a seat that wrote 「要查：」 and no more) is the
+/// author's own sentence.
+fn lookup_hand_line(question: &str, scene: &Scene) -> Option<String> {
+    let latest = author_latest(&scene.recent)?.text.trim();
+    if !(latest.ends_with('？') || latest.ends_with('?')) {
+        return None;
+    }
+    let said = question.chars().filter(|c| c.is_alphanumeric()).count();
+    let question = if said >= 6 { question.to_string() } else { latest.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect() };
+    Some(format!("{LOOKUP_HAND}{question}"))
 }
 
 /// Lines that raise a hand and say nothing.
@@ -1156,5 +1174,38 @@ mod tests {
             s.push_str(&f.finish());
             assert_eq!((s.as_str(), f.out.as_str()), (whole.as_str(), whole.as_str()), "pieces of {n}");
         }
+    }
+
+    fn asked_scene(text: &str) -> Scene {
+        Scene { recent: vec![Utterance { seq: 1, ..Utterance::new(lc_core::AUTHOR, lc_core::UtteranceKind::Say, text) }], ..Scene::default() }
+    }
+
+    #[test]
+    fn a_lookup_hand_is_kept_whole_and_not_taken_for_a_repeat() {
+        let ask = "國科會專題計畫的執行期限最長可以幾年？";
+        let scene = asked_scene(ask);
+        // the question restates the author's on purpose: the repeat check does not apply to it
+        assert_eq!(hand_line("要查：國科會專題計畫的執行期限最長可以幾年", &scene).as_deref(), Some("要查：國科會專題計畫的執行期限最長可以幾年"));
+        assert_eq!(hand_line("要查：國科會專題計畫的執行期限最長可以幾年？\n（其他）", &scene).as_deref(), Some("要查：國科會專題計畫的執行期限最長可以幾年？"));
+        assert_eq!(hand_line("  「要查：國科會專題計畫的執行期限最長可以幾年」", &scene).as_deref(), Some("要查：國科會專題計畫的執行期限最長可以幾年"));
+        // a question much longer than a hand line is not cut
+        let long = "要查：".to_string() + &"國科會專題計畫的執行期限".repeat(8);
+        assert_eq!(hand_line(&long, &scene).as_deref(), Some(long.as_str()));
+        // a seat that wrote only the word asks the author's own sentence
+        assert_eq!(hand_line("要查：", &scene).as_deref(), Some(format!("要查：{ask}").as_str()));
+        assert_eq!(hand_line("要查：年", &scene).as_deref(), Some(format!("要查：{ask}").as_str()));
+    }
+
+    #[test]
+    fn a_lookup_hand_is_only_for_a_question_of_the_author() {
+        let line = "要查：國科會專題計畫的執行期限最長可以幾年";
+        // a statement: nothing to look up, the seat passes
+        assert_eq!(hand_line(line, &asked_scene("我想把計畫分成兩階段。")), None);
+        // nothing said yet by the author
+        assert_eq!(hand_line(line, &Scene::default()), None);
+        // an ordinary claim is still a claim
+        assert_eq!(hand_line(LINE, &quiet().scene).as_deref(), Some(LINE));
+        // and a pass is still a pass
+        assert_eq!(hand_line("無", &asked_scene("最長幾年？")), None);
     }
 }

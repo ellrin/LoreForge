@@ -389,15 +389,15 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     assert_eq!(log[0].text, "緒論 第 1–4 段");
     assert_eq!(log[2].text, "這一段的推論太快。樣本只有三條街。夜間的資料也還沒有。");
 
-    // every seat got one more version, from the exchange (the seat that spoke first); the
-    // question their 背後靈 ask again is the one already answered, so nothing is looked up twice
+    // the seat that spoke got one more version, from the exchange; the others are owed it (one brief
+    // covers what they are owed when they speak, when three are owed or when the meeting is quiet)
     assert_eq!(store.queries(id).expect("queries").len(), 4);
     for seat in GHOST_SEATS {
         assert_eq!(store.buffer(id, seat).expect("buffer").len(), 1, "{seat}");
-        assert_eq!(notes(seat, "intro.tex"), 3, "{seat}");
+        assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 3 } else { 2 }, "{seat}");
         assert_eq!(notes(seat, "method.tex"), 1, "{seat}: the next section was not talked about");
     }
-    assert_eq!(ghosts(), 12 + 4, "four after the speech, one for each seat");
+    assert_eq!(ghosts(), 12 + 1, "one after the speech: the seat that spoke");
     let latest = store.briefs(id, "expert-1").expect("briefs").into_iter().filter(|b| b.key == "intro.tex").max_by_key(|b| b.version).expect("a 文案");
     assert_eq!(latest.upto, log[2].seq, "it read up to the speech");
 
@@ -425,10 +425,10 @@ async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_
     room.settled().await;
     assert_eq!(*fakes.paper.writes.lock().unwrap(), 1);
     assert_eq!(store.proposals(id).expect("proposals")[0].state, ProposalState::Applied);
-    // four after echo's exchange, four after the rewrite was written
-    assert_eq!(ghosts(), 16 + 4 + 4);
+    // echo has no 背後靈: its exchange briefs nobody (the others are owed it); four after the rewrite was written
+    assert_eq!(ghosts(), 13 + 4);
     for seat in GHOST_SEATS {
-        assert_eq!(notes(seat, "intro.tex"), 5, "{seat}");
+        assert_eq!(notes(seat, "intro.tex"), if seat == "expert-1" { 4 } else { 3 }, "{seat}");
     }
     assert!(!kinds(&hub, id).contains(&"error"), "{:?}", kinds(&hub, id));
     assert!(room.view(id).await.expect("view").warnings.is_empty());

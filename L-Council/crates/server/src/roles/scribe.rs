@@ -11,6 +11,7 @@
 use crate::llm::{Ask, Models, task};
 use async_trait::async_trait;
 use lc_core::export::CLOSING_MARK;
+use lc_core::prompt::{UNVERIFIED_MARK, is_wrap_up};
 use lc_core::record::minutes_tokens;
 use lc_core::text::estimate_tokens;
 use lc_core::{Cloud, Contradiction, Error, Meeting, MinuteItem, Minutes, Result, RoleKind, SEAT_ROOM, Scribe, ScribeOut, Utterance, UtteranceKind, MINUTES_TOKENS};
@@ -20,6 +21,9 @@ use std::sync::Arc;
 
 /// How many of the earlier utterances the model is shown (the last ones) when the log is long.
 const EARLIER: usize = 60;
+
+/// The first line of a request that follows the author's wrap-up.
+const WRAP_UP_LINE: &str = "〔作者要求收尾〕這一次照規則 8 寫收尾的清單，每一條都加上 closing: true。\n\n";
 
 /// The line between what the model has already been told and what is new to it.
 const NEW_MARK: &str = "=== 以下是新的發言，只整理這些 ===";
@@ -43,6 +47,7 @@ const SYSTEM: &str = "你是會議的書記。作者和幾位專家正在討論�
 5. 只是看法不同、補充、或是前後說法有程度差別，都不算矛盾。有疑問就不要回報，沒有矛盾時 contradictions 就是空的。\n\
 6. 已經在記錄裡的項目不要重複寫。\n\
 7. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
+8. 發言後面如果有「〔未查證的數字：…〕」，表示那句話裡的這些數字不在那位專家的資料裡，也沒有人查證過：從那句話記下來的主張，開頭用「未查證：」，不要當成已經確定的事寫。\n\
 只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號]}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
 
 /// What the scribe is told once in a meeting without a document, before the 議題 and the rules:
@@ -56,7 +61,7 @@ const TALK_HEAD: &str = "你是會議的書記。作者和幾位專家正在討�
 const TALK_RULES: &str = "整理的規則：\n\
 1. 不逐字記錄。每一條記錄只有一句話，寫下被主張、被決定或還沒解決的事，不寫誰打了招呼，也不寫客套話。\n\
 2. 每一條記錄的開頭用一個標籤，分清楚它是哪一種：\n\
-「結論：」討論裡確立、而且沒有人反對的事：某位專家的主張被作者接受或接著用，或兩位以上的專家說得一樣。需要的時候在句子裡寫是誰的看法；\n\
+「結論：」只記作者接受了或自己說出口的事：作者說好、接著用某位專家的主張，或他自己下了判斷。需要的時候在句子裡寫是誰的看法。專家說得一樣、但作者沒有表示的，不是結論，記成「想法：」；作者只是問的事（例如他問「分兩階段可以嗎？」）也不是結論，在有答案之前記成「未解：」；\n\
 「決定：」只有作者拍板才算，例如作者說「就這樣」「好，用 A」「那就…」。專家說的不是決定；作者自己提出的做法或問題（「我想…，你們覺得這樣夠嗎？」）也不是決定，在有答案之前記成「未解：」或「想法：」；\n\
 「待辦（誰）：」有人說了會去做、或必須先查清楚的事，括號裡寫誰來做；發言裡沒說是誰，就寫「待辦（沒說誰）：」，不要猜。還沒有答案的事實問題，如果有人說了要查，寫「待辦（搜尋人員）：」，沒有人說要查就寫「未解：」；\n\
 「未解：」提出了、還沒有答案的問題；\n\
@@ -66,8 +71,9 @@ const TALK_RULES: &str = "整理的規則：\n\
 5. 只有在兩句發言不可能同時為真的時候，才回報矛盾，用 a 和 b 寫出兩句發言的編號（至少一句是新的發言），note 用一句話說明矛盾在哪裡。\n\
 6. 只是看法不同、補充、或是前後說法有程度差別，都不算矛盾。有疑問就不要回報，沒有矛盾時 contradictions 就是空的。\n\
 7. 已經在記錄裡的項目不要重複寫。記錄裡的「未解」後來有了答案，就寫新的「結論：」或「決定：」，不要再寫一次未解。\n\
-8. 作者要求收尾的時候（請大家先停在這裡、把結論和待辦整理出來、做個總結，意思是這樣就算，不看有沒有某幾個字；只有作者的話算，專家說的不算），這一次不照第 3 和第 7 條，改寫收尾：把整場會議（記錄裡已有的項目加上新的發言）合併成一份乾淨的清單，每一條都加上 \"closing\": true，並照樣用標籤開頭。要列齊：每一個結論和決定（意思相同的併成一條，不重複）、每一個待辦和負責的人、每一個仍然沒有答案的未解；想法只列已被採用的。refs 這時可以空著。收尾的清單裡不要再放新的點子。\n\
+8. 作者要求收尾的時候（請大家先停在這裡、把結論和待辦整理出來、做個總結，意思是這樣就算，不看有沒有某幾個字；只有作者的話算，專家說的不算），這一次不照第 3 和第 7 條，改寫收尾：把整場會議（記錄裡已有的項目加上新的發言）合併成一份乾淨的清單，每一條都加上 \"closing\": true，並照樣用標籤開頭。要列齊：每一個結論和決定（意思相同的併成一條，不重複）、每一個待辦和負責的人、每一個仍然沒有答案的未解；想法只列已被採用的。refs 這時可以空著。收尾的清單裡不要再放新的點子。請求裡標了「〔作者要求收尾〕」，就一定是這一種；沒有標，也照上面的意思自己判斷。收尾的清單：結論只列作者接受了或自己說的；作者只是問的事不是結論。同一件事只出現一次：不要同時放在待辦和未解；查過但沒有查到的事只放「未解：」，並寫出查過什麼、缺什麼；沒有人說要查的事實問題也只放「未解：」。\n\
 9. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
+10. 發言後面如果有「〔未查證的數字：…〕」，表示那句話裡的這些數字不在那位專家的資料裡，也沒有人查證過：從那句話記下來的主張，開頭一律用「未查證：」，不要寫成結論、決定或待辦。收尾的清單裡，這類主張只列在「未解：」底下，並寫明「未查證」。\n\
 只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號], \"closing\": 只有收尾時才有的 true}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
 
 /// What the scribe is told once: with a paper on the table [`SYSTEM`], without one the 議題 and
@@ -145,7 +151,12 @@ fn request(meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Mi
     let earlier: Vec<&Utterance> = log.iter().filter(|u| u.seq < first_new && !new_seqs.contains(&u.seq)).collect();
     let earlier = &earlier[earlier.len().saturating_sub(EARLIER)..];
 
-    let mut user = String::from("〔記錄裡已經有的項目〕\n");
+    let mut user = String::new();
+    // the one place that decides it (`prompt::is_wrap_up`): the scribe is told, it does not judge it again
+    if !meeting.has_document() && new.iter().rev().find(|u| u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say).is_some_and(|u| is_wrap_up(&u.text)) {
+        user.push_str(WRAP_UP_LINE);
+    }
+    user.push_str("〔記錄裡已經有的項目〕\n");
     if minutes.items.is_empty() {
         user.push_str("（還沒有）\n");
     }
@@ -182,13 +193,22 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
     let new_at: HashMap<u64, &str> = new.iter().map(|u| (u.seq, u.at.as_str())).collect();
     let in_log: HashSet<u64> = log.iter().map(|u| u.seq).collect();
 
+    // a wrap-up restates the whole meeting, every item of it: when the author asked for one (the same
+    // test the conductor used), or the model marked any item as closing, every labelled item (結論, 決定,
+    // 待辦, 未解) is, so that the closing is one run however many the model forgot to mark (the export
+    // keeps the last run only; an 想法 or an item without a label may stay as it is)
+    let wrapped = new.iter().rev().find(|u| u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say).is_some_and(|u| is_wrap_up(&u.text));
+    let closes = talk && (wrapped || items.iter().any(|it| it["closing"].as_bool() == Some(true)));
+    // the new utterances that hold numbers nobody checked (the desk marked them for this reading)
+    let unverified: HashSet<u64> = new.iter().filter(|u| u.text.contains(UNVERIFIED_MARK)).map(|u| u.seq).collect();
     let mut out = ScribeOut::default();
     for it in items {
         let text = it["text"].as_str().map(str::trim).unwrap_or_default();
         if text.is_empty() {
             continue;
         }
-        let closing = talk && it["closing"].as_bool() == Some(true);
+        let labelled = ["結論", "決定", "待辦", "未解"].iter().any(|l| text.trim_start_matches(CLOSING_MARK).starts_with(l));
+        let closing = talk && (it["closing"].as_bool() == Some(true) || (closes && labelled));
         let text = if closing && !text.starts_with(CLOSING_MARK) { format!("{CLOSING_MARK}{text}") } else { text.to_string() };
         if talk && !closing && (minutes.items.iter().chain(&out.items).any(|i| i.text.trim() == text)) {
             continue;
@@ -196,6 +216,8 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         let mut refs: Vec<u64> = it["refs"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|s| new_at.contains_key(s)).collect();
         refs.sort_unstable();
         refs.dedup();
+        // what rests only on a statement with unchecked numbers is never a conclusion or a decision
+        let text = if !closing && !refs.is_empty() && refs.iter().all(|r| unverified.contains(r)) { unchecked(&text) } else { text };
         if refs.is_empty() {
             refs = new.iter().map(|u| u.seq).collect();
             refs.sort_unstable();
@@ -222,6 +244,22 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         out.contradictions.push(Contradiction { a, b, note: note.to_string() });
     }
     Ok(out)
+}
+
+/// The text of an item that rests on unchecked numbers: 「結論：」 and 「決定：」 become 「未查證：」, an item
+/// with no label gets 「未查證：」 in front of it; 「未解：」, 「待辦」 and 「想法：」 stay as they are (none of
+/// them says it is settled).
+fn unchecked(text: &str) -> String {
+    const UNCHECKED: &str = "未查證：";
+    if text.starts_with(UNCHECKED) || ["未解：", "未解:", "待辦", "想法：", "想法:"].iter().any(|l| text.starts_with(l)) {
+        return text.to_string();
+    }
+    for label in ["結論：", "結論:", "決定：", "決定:"] {
+        if let Some(rest) = text.strip_prefix(label) {
+            return format!("{UNCHECKED}{}", rest.trim_start());
+        }
+    }
+    format!("{UNCHECKED}{text}")
 }
 
 // ── tidying the minutes ────────────────────────────────
@@ -976,8 +1014,8 @@ mod tests {
         for want in ["只有作者拍板才算", "專家說的不是決定", "自己提出的做法或問題", "也不是決定", "在有答案之前記成「未解：」或「想法：」"] {
             assert!(system.contains(want), "system lacks {want}: {system}");
         }
-        // what a conclusion is: said by a seat, accepted or built on by the author, or two seats alike
-        for want in ["沒有人反對", "作者接受或接著用", "兩位以上的專家說得一樣", "是誰的看法"] {
+        // what a conclusion is: only what the author accepted or said himself; a question of his is not one
+        for want in ["作者接受了或自己說出口", "作者說好、接著用", "作者只是問的事", "分兩階段可以嗎", "是誰的看法"] {
             assert!(system.contains(want), "system lacks {want}");
         }
         // things to do and who; a lookup that was promised
@@ -1068,5 +1106,91 @@ mod tests {
         let out = s.note(&paper, &plog, &pnew, &Minutes::default()).await.unwrap();
         assert_eq!(out.items[0].text, "結論：不加。");
         assert!(models.sent()[0].1.schema.as_ref().unwrap()["properties"]["items"]["items"]["properties"].get("closing").is_none());
+    }
+
+    fn said(seq: u64, seat: &str, text: &str) -> Utterance {
+        Utterance { seq, at: format!("2026-12-06T09:{:02}:00Z", seq % 60), ..Utterance::new(seat, UtteranceKind::Say, text) }
+    }
+
+    #[tokio::test]
+    async fn the_scribe_is_told_which_claims_are_unverified() {
+        let m = sample::talk();
+        let marked = format!("一年期至多 30 頁。 {UNVERIFIED_MARK}30 頁〕");
+        let log = vec![said(1001, "author", "方法一節要幾頁？"), said(1002, "expert-1", &marked)];
+        let (models, s) = scribe(r#"{"items":[],"contradictions":[]}"#);
+        s.note(&m, &log, &log, &Minutes::default()).await.unwrap();
+        let ask = &models.sent()[0].1;
+        // the rules say what the mark means and what never to do with such a line; the utterance is shown with it
+        for want in ["〔未查證的數字：…〕", "開頭一律用「未查證：」", "不要寫成結論、決定或待辦", "只列在「未解：」底下"] {
+            assert!(ask.system.contains(want), "system lacks {want}");
+        }
+        assert!(ask.user.contains(&format!("#1002【")) && ask.user.contains(&marked), "{}", ask.user);
+        // a meeting about a paper is told what to do with the mark too (rule 8 of its own rules)
+        assert!(SYSTEM.contains("〔未查證的數字：…〕") && SYSTEM.contains("未查證："));
+    }
+
+    #[tokio::test]
+    async fn an_unverified_claim_is_never_a_conclusion() {
+        let m = sample::talk();
+        let marked = format!("一年期至多 30 頁。 {UNVERIFIED_MARK}30 頁〕");
+        let log = vec![said(1001, "author", "好。"), said(1002, "expert-1", &marked), said(1003, "expert-2", "樹冠比樹種重要。")];
+        let reply = r#"{"items":[
+            {"text":"結論：一年期至多 30 頁。","refs":[1002]},
+            {"text":"決定：一年期用 30 頁。","refs":[1002]},
+            {"text":"一年期至多 30 頁。","refs":[1002]},
+            {"text":"未解：一年期的頁數上限。","refs":[1002]},
+            {"text":"待辦（搜尋人員）：查頁數上限。","refs":[1002]},
+            {"text":"結論：頁數與樹冠都要看。","refs":[1002,1003]},
+            {"text":"結論：樹冠比樹種重要。","refs":[1003]}
+        ],"contradictions":[]}"#;
+        let (_m, s) = scribe(reply);
+        let out = s.note(&m, &log, &log[1..], &Minutes::default()).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "未查證：一年期至多 30 頁。",
+                "未查證：一年期用 30 頁。",
+                "未查證：一年期至多 30 頁。",
+                "未解：一年期的頁數上限。",
+                "待辦（搜尋人員）：查頁數上限。",
+                // one line that also rests on a checked sentence is the model's to word
+                "結論：頁數與樹冠都要看。",
+                "結論：樹冠比樹種重要。",
+            ]
+        );
+        // one that is already worded as unchecked is not changed again
+        assert_eq!(unchecked("未查證：甲。"), "未查證：甲。");
+    }
+
+    #[tokio::test]
+    async fn a_wrap_up_sentence_is_flagged_in_the_request_and_every_labelled_item_closes() {
+        let m = sample::talk();
+        let log = vec![said(1001, "expert-1", "空照和現場調查要先分開。"), said(1002, "author", "好，先到這裡，把結論和待辦整理出來。")];
+        // the model marked nothing: the sentence is a wrap-up all the same, so the list is one run
+        let reply = r#"{"items":[
+            {"text":"結論：空照和現場調查要分開。","refs":[1001]},
+            {"text":"想法：另一個點子。","refs":[1001]},
+            {"text":"待辦（作者）：列表。","refs":[1002]},
+            {"text":"未解：感測器。","refs":[1001]}
+        ],"contradictions":[]}"#;
+        let (models, s) = scribe(reply);
+        let out = s.note(&m, &log, &log, &Minutes::default()).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["【整理】結論：空照和現場調查要分開。", "想法：另一個點子。", "【整理】待辦（作者）：列表。", "【整理】未解：感測器。"]);
+        assert!(models.sent()[0].1.user.starts_with(WRAP_UP_LINE), "{}", models.sent()[0].1.user);
+        // an ordinary sentence is asked as before, and a paper meeting never gets the line
+        let (models, s) = scribe(r#"{"items":[],"contradictions":[]}"#);
+        let plain = vec![said(1001, "author", "樹冠怎麼量？")];
+        s.note(&m, &plain, &plain, &Minutes::default()).await.unwrap();
+        assert!(models.sent()[0].1.user.starts_with("〔記錄裡已經有的項目〕"));
+    }
+
+    #[test]
+    fn the_closing_rules_say_one_matter_once_and_what_is_a_conclusion() {
+        let rules = TALK_RULES;
+        for want in ["同一件事只出現一次", "不要同時放在待辦和未解", "查過但沒有查到的事只放「未解：」", "寫出查過什麼、缺什麼", "結論只列作者接受了或自己說的", "作者只是問的事不是結論"] {
+            assert!(rules.contains(want), "rules lack {want}");
+        }
     }
 }

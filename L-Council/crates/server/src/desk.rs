@@ -8,14 +8,14 @@
 //! those of the first batch, less `focus` (the author scrolls now: `Room::look`), plus [`tidy`].
 
 use lc_core::buffer::part;
-use lc_core::prompt::Arrived;
+use lc_core::prompt::{Arrived, UNVERIFIED_MARK};
 use lc_core::record::{minutes_tokens, tidy_due};
 use lc_core::text::{anchor_hash, new_id, norm, now, sentences};
 use lc_core::{
     AUTHOR, Anchor, BufferSource, Contradiction, Ctx, Decision, Error, Event, Hand, Meeting, Minutes, PaperDoc, Parked, ParkedAction, ParkedState, Proposal, ProposalState, Query, QueryState, Result,
     Rewrite, RoleKind, Screen, SearchAnswer, Seat, SeatId, Shown, Utterance, UtteranceKind, View, park,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -201,6 +201,13 @@ fn change_parked<T>(cx: &Ctx, meeting: &str, f: impl FnOnce(&mut Vec<Parked>) ->
 /// The scribe reads what is new in the log: the minutes grow (`minute` event). Returns the
 /// scribe's hand when it found a contradiction (the line names the two utterances).
 pub async fn note(cx: &Ctx, meeting: &str) -> Result<Option<Hand>> {
+    note_with(cx, meeting, &HashMap::new()).await
+}
+
+/// [`note`] where some utterances (by `seq`) hold numbers nobody checked: the scribe reads each of them
+/// with the mark [`UNVERIFIED_MARK`] and the numbers after it (the stored utterance is not changed), and
+/// is told in its rules what to do with such a line.
+pub async fn note_with(cx: &Ctx, meeting: &str, unverified: &HashMap<u64, Vec<String>>) -> Result<Option<Hand>> {
     let m = cx.store.meeting(meeting)?;
     let Some(scribe) = seat_of(&m, RoleKind::Scribe).map(|s| s.id.clone()) else {
         return Ok(None);
@@ -211,7 +218,14 @@ pub async fn note(cx: &Ctx, meeting: &str) -> Result<Option<Hand>> {
     let Some(last) = new.last().map(|u| u.seq) else {
         return Ok(None);
     };
-    let out = cx.scribe.note(&m, &log, &new, &minutes).await?;
+    let marked: Vec<Utterance> = new
+        .iter()
+        .map(|u| match unverified.get(&u.seq) {
+            Some(numbers) if !numbers.is_empty() => Utterance { text: format!("{} {UNVERIFIED_MARK}{}〕", u.text.trim_end(), numbers.join("、")), ..u.clone() },
+            _ => u.clone(),
+        })
+        .collect();
+    let out = cx.scribe.note(&m, &log, &marked, &minutes).await?;
 
     let _held = desk_lock();
     // the minutes as they are now: another call may have written while the scribe was thinking
@@ -433,6 +447,12 @@ const SIMILAR_SHARED: usize = 7;
 /// ... and this share of the smaller question's units (overlap coefficient).
 const SIMILAR_OVERLAP: f64 = 0.35;
 
+/// [`similar_question`]: the smaller question has at least this many units ...
+const SIMILAR_CONTAINED_MIN: usize = 2;
+/// ... and at least this share of them stand in the other: a question that is asked again inside a longer one
+/// (「StreetTree 授權」 in 「StreetTree、Auto Arborist、WHU-STree 授權」).
+const SIMILAR_CONTAINED: f64 = 0.8;
+
 /// Pair Dice of two flattened questions (see [`same_question`]).
 fn pair_dice(a: &[char], b: &[char]) -> f64 {
     let pairs = |t: &[char]| -> Vec<(char, char)> { t.windows(2).map(|w| (w[0], w[1])).collect() };
@@ -475,6 +495,9 @@ pub(crate) fn similar_question(a: &str, b: &str) -> bool {
     let (ua, ub) = (question_units(a), question_units(b));
     let shared = ua.intersection(&ub).count();
     let smaller = ua.len().min(ub.len());
+    if smaller >= SIMILAR_CONTAINED_MIN && shared as f64 / smaller as f64 >= SIMILAR_CONTAINED {
+        return true;
+    }
     smaller > 0 && shared >= SIMILAR_SHARED && shared as f64 / smaller as f64 >= SIMILAR_OVERLAP
 }
 
@@ -793,7 +816,8 @@ pub struct Quick {
     pub line: String,
     /// What the seat reads when it is picked.
     pub arrived: Arrived,
-    /// Pages were read: the answer is in the seat's material and in the record.
+    /// Pages were read: the answer is in the seat's material and in the record (also when the search
+    /// person says they did not answer the question: that is in the record too; the line says which).
     pub found: bool,
     /// The deadline came first: the deep tier goes on with the question.
     pub follow_up: bool,
@@ -806,6 +830,26 @@ fn cut_chars(text: &str, max: usize) -> String {
     let flat = norm(text);
     let head: String = flat.chars().take(max).collect();
     if flat.chars().count() > max { format!("{head}…") } else { head }
+}
+
+/// What the search person is told to say when the pages it read do not answer the question
+/// (`roles/search.rs`, rule 3: 「查到的網頁沒有回答這個問題」); said in its first sentence.
+const NOT_ANSWERED: &str = "網頁沒有回答這個問題";
+
+/// The search person's text says the pages did not answer the question (its first sentence only: a long
+/// answer may find one part and say another is missing).
+pub(crate) fn not_answered(text: &str) -> bool {
+    let first = sentences(text).first().copied().unwrap_or(text);
+    first.contains(NOT_ANSWERED) || first.contains("沒有回答這個問題")
+}
+
+/// The seat's hand line for an answer: 「查到了：…」 only when the answer was found; else 「沒查到：<question>」.
+fn answer_line(question: &str, text: &str) -> String {
+    if not_answered(text) {
+        return format!("沒查到：{}", cut_chars(question, REPORT_CHARS));
+    }
+    let first = sentences(text).first().map(|s| s.to_string()).unwrap_or_else(|| text.to_string());
+    format!("查到了：{}", cut_chars(&first, REPORT_CHARS))
 }
 
 /// The seat of request `q` (stored as running) looks it up for the seat: the question goes into
@@ -834,10 +878,11 @@ pub async fn quick_lookup(cx: &Ctx, meeting: &str, q: Query, within: Duration) -
             q.answer = a.text.clone();
             q.sources = a.sources.clone();
             said(cx, meeting, answer_to(&q.seat, search, &a.text))?;
-            let first = sentences(&a.text).first().map(|s| s.to_string()).unwrap_or_else(|| a.text.clone());
+            // the pages were read and kept; whether they answered is what the label says
+            let answered = !not_answered(&a.text);
             Quick {
-                line: format!("查到了：{}", cut_chars(&first, REPORT_CHARS)),
-                arrived: Arrived { question: q.question.clone(), text: a.text.clone(), sources: a.sources.iter().map(|s| (s.title.clone(), s.url.clone())).collect(), found: true },
+                line: answer_line(&q.question, &a.text),
+                arrived: Arrived { question: q.question.clone(), text: a.text.clone(), sources: a.sources.iter().map(|s| (s.title.clone(), s.url.clone())).collect(), found: answered },
                 found: true,
                 follow_up: false,
                 warning: kept.err().map(|e| format!("{who} 查到的「{ask}」存不進它的資料：{e}")),
@@ -883,10 +928,9 @@ pub async fn quick_lookup(cx: &Ctx, meeting: &str, q: Query, within: Duration) -
 
 /// The same report from a lookup that was already done (the seat asked the same question again).
 pub fn quick_from(q: &Query) -> Quick {
-    let first = sentences(&q.answer).first().map(|s| s.to_string()).unwrap_or_else(|| q.answer.clone());
     Quick {
-        line: format!("查到了：{}", cut_chars(&first, REPORT_CHARS)),
-        arrived: Arrived { question: q.question.clone(), text: q.answer.clone(), sources: q.sources.iter().map(|s| (s.title.clone(), s.url.clone())).collect(), found: true },
+        line: answer_line(&q.question, &q.answer),
+        arrived: Arrived { question: q.question.clone(), text: q.answer.clone(), sources: q.sources.iter().map(|s| (s.title.clone(), s.url.clone())).collect(), found: !not_answered(&q.answer) },
         found: true,
         follow_up: false,
         warning: None,
@@ -1586,8 +1630,19 @@ mod tests {
     const COVERAGE: &str = "台灣各縣市 Google Street View 與 Mapillary 街景影像的涵蓋範圍與拍攝年份為何？";
     const GREEN_VIEW: &str = "以街景影像估算行道樹樹冠覆蓋率或綠視率（Green View Index）的常見定義與計算方式，有哪些已發表的研究和評估指標？";
 
+    /// A question and the same one with more data sets listed (the real run asked both).
+    const SHORT_DATA: &str = "StreetTree 授權";
+    const LONG_DATA: &str = "StreetTree、Auto Arborist、WHU-STree 授權";
+
     #[test]
     fn a_paraphrase_of_a_question_already_in_the_meeting_is_not_searched_again() {
+        // a question whose units are in the other (80% of the smaller) is the same, in both directions
+        assert!(similar_question(SHORT_DATA, LONG_DATA) && similar_question(LONG_DATA, SHORT_DATA));
+        let (_f, cx) = sample_desk();
+        let q = Query { id: "g1".into(), seat: "expert-1".into(), question: LONG_DATA.into(), state: QueryState::Running, answer: String::new(), sources: vec![], at: String::new() };
+        cx.store.put_query(M, &q).unwrap();
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[SHORT_DATA])).unwrap();
+        assert_eq!((o.queued, o.echoed), (0, 1), "the shorter one waits for the longer one's answer");
         for group in [&PAGES[..], &TERMS[..]] {
             for (i, first) in group.iter().enumerate() {
                 for (j, second) in group.iter().enumerate().filter(|(j, _)| *j != i) {
@@ -1634,6 +1689,10 @@ mod tests {
             }
         }
         assert!(!similar_question(COVERAGE, GREEN_VIEW));
+        // a short question contained in a long one is the same one only when most of its units are in the long one
+        for other in ["Mapillary 影像授權", "Mapillary、Auto Arborist 授權"] {
+            assert!(!similar_question(SHORT_DATA, other) && !similar_question(other, SHORT_DATA), "{other}");
+        }
         let (_f, cx) = sample_desk();
         assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-1"), &qs(&[TERMS[0]])).unwrap().queued, 1);
         assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[COVERAGE])).unwrap().queued, 1);
@@ -1818,6 +1877,70 @@ mod tests {
         // nothing left out, nothing to say
         let (_f, cx) = sample_desk();
         assert!(offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[..1]).unwrap().warning.is_none());
+    }
+
+    fn asked(q: &str) -> Query {
+        Query { id: "k1".into(), seat: "expert-1".into(), question: q.into(), state: QueryState::Running, answer: String::new(), sources: vec![], at: String::new() }
+    }
+
+    struct Says(&'static str);
+    #[async_trait]
+    impl Search for Says {
+        async fn answer(&self, _cloud: &lc_core::Cloud, _question: &str, _about: &str) -> Result<SearchAnswer> {
+            Ok(SearchAnswer { text: self.0.into(), sources: vec![Source { url: "https://example.org/a".into(), title: "頁".into() }] })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_found_nothing_reports_as_not_found() {
+        let question = "國科會專題計畫的執行期限最長可以幾年";
+        // the search person says the pages did not answer: 沒查到, and the hand is not 查到了
+        let (_f, mut cx) = sample_desk();
+        cx.search = Arc::new(Says("查到的網頁沒有回答這個問題。其他的是別的條文。"));
+        let q = asked(question);
+        cx.store.put_query(M, &q).unwrap();
+        let out = quick_lookup(&cx, M, q.clone(), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(out.line, format!("沒查到：{question}"));
+        assert!(!out.arrived.found, "the seat is told it was not found");
+        // the same report again from the stored record
+        let stored = cx.store.queries(M).unwrap().into_iter().find(|x| x.id == "k1").unwrap();
+        let again = quick_from(&stored);
+        assert_eq!((again.line.as_str(), again.arrived.found), (out.line.as_str(), false));
+        // an answer that was found is 查到了; a long answer that found one part and misses another stays 查到了
+        for text in ["上限是三年。第二句。", "上限是三年。但網頁沒有回答這個問題的另一半。"] {
+            let (_f, mut cx) = sample_desk();
+            cx.search = Arc::new(Says(text));
+            let q = asked(question);
+            cx.store.put_query(M, &q).unwrap();
+            let out = quick_lookup(&cx, M, q, Duration::from_secs(5)).await.unwrap();
+            assert_eq!(out.line, "查到了：上限是三年。", "{text}");
+            assert!(out.arrived.found);
+        }
+        assert!(not_answered("查到的網頁沒有回答這個問題。") && !not_answered("上限是三年。網頁沒有回答這個問題。"));
+    }
+
+    #[tokio::test]
+    async fn the_scribe_reads_a_marked_copy_and_the_stored_utterance_is_not_changed() {
+        struct Reading(std::sync::Mutex<Vec<String>>);
+        #[async_trait]
+        impl lc_core::Scribe for Reading {
+            async fn note(&self, _m: &Meeting, _log: &[Utterance], new: &[Utterance], _minutes: &Minutes) -> Result<lc_core::ScribeOut> {
+                self.0.lock().unwrap().extend(new.iter().map(|u| u.text.clone()));
+                Ok(lc_core::ScribeOut::default())
+            }
+            async fn tidy(&self, _m: &Meeting, minutes: &Minutes) -> Result<Minutes> {
+                Ok(minutes.clone())
+            }
+        }
+        let (_f, mut cx) = empty_desk();
+        let reading = Arc::new(Reading(Default::default()));
+        cx.scribe = reading.clone();
+        let a = talk(&cx, "expert-1", "一年期至多 30 頁。");
+        let b = talk(&cx, "expert-2", "我同意。");
+        note_with(&cx, M, &HashMap::from([(a.seq, vec!["30 頁".to_string()])])).await.unwrap();
+        let read = reading.0.lock().unwrap().clone();
+        assert_eq!(read, [format!("一年期至多 30 頁。 {UNVERIFIED_MARK}30 頁〕"), "我同意。".to_string()], "{b:?}");
+        assert!(cx.store.log(M).unwrap().iter().all(|u| !u.text.contains(UNVERIFIED_MARK)));
     }
 
     #[tokio::test]

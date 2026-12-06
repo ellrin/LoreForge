@@ -114,7 +114,11 @@ fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>, zone: Zone) -> Str
     let items = &view.minutes.items;
     let closing = |i: &MinuteItem| i.text.trim_start().starts_with(CLOSING_MARK);
     let run_end = items.iter().rposition(closing).map_or(0, |n| n + 1);
-    let run_start = items[..run_end].iter().rposition(|i| !closing(i)).map_or(0, |n| n + 1);
+    // an item the scribe left unmarked inside the closing that has no label of its own (an 想法, a plain
+    // line) does not end the run: it is a plain record wherever it stands, and ending the run there would
+    // drop every marked item before it as "an earlier closing"
+    let plain = |i: &MinuteItem| Label::split(i.text.trim_start().trim_start_matches(CLOSING_MARK)).0 == Label::Record;
+    let run_start = items[..run_end].iter().rposition(|i| !closing(i) && !plain(i)).map_or(0, |n| n + 1);
     let has_closing = run_end > 0;
 
     // each group in time order (the sort is stable: what has the same time keeps its place); the
@@ -843,6 +847,35 @@ mod tests {
         let plain = markdown_in(&v, &east(0));
         assert!(plain.contains("## 結論\n\n- 09:03 先看量法的差別。\n- 09:04 量法分三種。\n"), "{plain}");
         assert!(plain.contains("## 決定\n\n- 09:08 我先做有溫度資料的街段。\n"), "{plain}");
+    }
+
+    #[test]
+    fn a_closing_with_an_unmarked_line_inside_it_is_still_the_whole_closing() {
+        // the shape of the unstable-network run: the wrap-up wrote its items with the mark, an 想法 in the middle
+        // came without it, and the scribe wrote more after it
+        let mut v = bare(small_talk());
+        v.minutes.items = vec![
+            minute("2026-12-06T09:03:00Z", "結論：先看量法的差別。"),
+            minute("2026-12-06T09:04:00Z", "未解：固定測站夠不夠？"),
+            minute("2026-12-06T09:20:00Z", "【整理】結論：量法分三種，先看差別。"),
+            minute("2026-12-06T09:20:00Z", "想法：用修剪紀錄當對照。"),
+            minute("2026-12-06T09:20:00Z", "【整理】待辦（作者）：確認修剪紀錄有沒有日期。"),
+            minute("2026-12-06T09:20:00Z", "【整理】未解：固定測站夠不夠？"),
+            minute("2026-12-06T09:25:00Z", "待辦（搜尋人員）：查固定測站的間距。"),
+        ];
+        let text = markdown_in(&v, &east(0));
+        // all three marked items are shown (the mark itself is not), the idea is a plain record, the later line is kept,
+        // and what was written before the closing is not said twice
+        assert!(text.contains("## 結論\n\n- 09:20 量法分三種，先看差別。\n"), "{text}");
+        assert!(text.contains("## 待辦\n\n- 09:20 作者：確認修剪紀錄有沒有日期。\n- 09:25 搜尋人員：查固定測站的間距。\n"), "{text}");
+        assert!(text.contains("## 未解\n\n- 09:20 固定測站夠不夠？\n\n"), "{text}");
+        assert!(text.contains("## 記錄\n\n- 09:20 想法：用修剪紀錄當對照。\n"), "{text}");
+        assert!(!text.contains(CLOSING_MARK) && !text.contains("先看量法的差別。") && !text.contains("09:04"), "{text}");
+        // an unmarked LABELLED line between marked ones does end the run (the scribe's own code marks every labelled
+        // item of a closing, so this is only an old record): what is before it is the earlier closing, as it always was
+        v.minutes.items[3] = minute("2026-12-06T09:20:00Z", "結論：另一條。");
+        let broken = markdown_in(&v, &east(0));
+        assert!(broken.contains("- 09:20 作者：確認修剪紀錄有沒有日期。") && !broken.contains("量法分三種"), "{broken}");
     }
 
     #[test]

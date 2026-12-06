@@ -21,7 +21,7 @@
 
 use async_trait::async_trait;
 use futures_util::future::join_all;
-use lc_core::prompt::{Arrived, LookupGuard, Scene, split_lookup};
+use lc_core::prompt::{Arrived, LookupGuard, Scene, is_terse, is_wrap_up, looks_factual, lookup_hand, lookup_line, scene_text, split_lookup, unsupported_numbers};
 use lc_core::{
     AUTHOR, Anchor, BlockKind, Brief, BriefIn, Command, Ctx, Decision, Emit, Envelope, Error, Event, Hand, Link, Meeting, MeetingView, PaperDoc, PaperSection, ParkedAction, Picture, Proposal, ProposalState, Query,
     QueryState, Result, RoleKind, Room, Screen, Seat, SeatId, SeatStatus, Shown, Situation, Store, Topic, TurnEvent, Turns, Utterance, UtteranceKind, View, text,
@@ -40,9 +40,29 @@ const GHOST_EXCHANGE: usize = 12;
 /// passed (a failing cloud is not called at every stop of the scrolling); a speech asks anyway.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// An exchange (one sentence of the author with the speeches that answered it) is owed to a seat's
+/// 背後靈 until the seat speaks or this many exchanges are owed: then one brief covers all of them.
+pub(crate) const GHOST_CATCH_UP_EXCHANGES: usize = 3;
+/// A meeting that has been quiet (no author sentence, nobody speaking, no hands being asked) this long
+/// briefs every seat that is owed at least one exchange.
+pub(crate) const GHOST_QUIET_SECONDS: u64 = 90;
+/// A local call of a seat (its hand, or its speech up to the first piece) that has waited this long for the
+/// shared local model is shown to the meeting once.
+pub(crate) const LOCAL_WAIT_NOTICE_SECONDS: u64 = 5;
+/// A warning about numbers nobody checked names at most this many of them.
+const UNCHECKED_SHOWN: usize = 3;
+/// The claim sent to the search person is the sentence that holds the number, cut to this many characters.
+const CLAIM_CHARS: usize = 120;
+/// What the meeting says when the shared local model is slow and lore-llm cannot say why.
+const LOCAL_WAIT_FALLBACK: &str = "本機模型正在換手，稍等";
+
 /// The waits of a conductor; a test makes them short.
 #[derive(Clone, Copy)]
 struct Waits {
+    /// [`GHOST_QUIET_SECONDS`].
+    quiet: std::time::Duration,
+    /// [`LOCAL_WAIT_NOTICE_SECONDS`].
+    local_notice: std::time::Duration,
     /// [`HAND_WAIT`].
     hand: std::time::Duration,
     /// [`HAND_GRACE`]: how long the other seats may take once the first hand is up.
@@ -55,6 +75,21 @@ struct Waits {
     quick: std::time::Duration,
     /// [`desk::DEEP_SECONDS`]: the deep tier.
     deep: std::time::Duration,
+}
+
+impl Waits {
+    fn standard() -> Waits {
+        Waits {
+            quiet: std::time::Duration::from_secs(GHOST_QUIET_SECONDS),
+            local_notice: std::time::Duration::from_secs(LOCAL_WAIT_NOTICE_SECONDS),
+            hand: HAND_WAIT,
+            hand_grace: HAND_GRACE,
+            paper: desk::PAPER_WAIT,
+            retry: RETRY_AFTER,
+            quick: desk::QUICK,
+            deep: desk::DEEP,
+        }
+    }
 }
 
 /// What a seat says when its answer is a lookup and it said nothing else.
@@ -113,6 +148,15 @@ fn asks_for_an_answer(log: &[Utterance]) -> bool {
     const WORDS: [&str; 17] = ["嗎", "呢", "多少", "怎麼", "怎樣", "為什麼", "為何", "是不是", "要不要", "能不能", "可不可以", "有沒有", "會不會", "哪", "什麼", "誰", "還是"];
     let last = text.split(['。', '！', '!', '\n']).map(str::trim).rfind(|s| !s.is_empty()).unwrap_or("");
     WORDS.iter().any(|w| last.contains(w)) || (last.contains('幾') && !last.contains("幾乎"))
+}
+
+/// The author's latest sentence is a question that asks for a fact, put to this seat alone, and nobody
+/// has answered it yet (the seat is being asked by name, so it gets no round of hands).
+fn addressed_fact(log: &[Utterance], seat: &Seat) -> bool {
+    let Some(at) = log.iter().rposition(|u| u.seat == AUTHOR && u.kind == UtteranceKind::Say && !u.text.trim().is_empty()) else { return false };
+    let u = &log[at];
+    let q = u.text.trim();
+    u.to.as_deref() == Some(seat.id.as_str()) && (q.ends_with('？') || q.ends_with('?')) && looks_factual(q) && !log[at + 1..].iter().any(|x| x.kind == UtteranceKind::Say)
 }
 
 /// The seat that speaks anyway when the author asked and every seat passed: the expert among the
@@ -278,6 +322,49 @@ struct Meet {
     briefing: Mutex<HashMap<SeatId, Briefing>>,
     /// What each seat looked up and has not reported yet, until it speaks.
     arrived: Mutex<HashMap<SeatId, Vec<Arrived>>>,
+    /// Which exchanges each seat's 背後靈 is owed ([`Exchanges`]).
+    exchanges: Mutex<Exchanges>,
+    /// Counts what makes the meeting not quiet (an author sentence, a pick, an exchange that ended);
+    /// the timer of [`GHOST_QUIET_SECONDS`] acts only when it still holds the number it was armed with.
+    activity: AtomicU64,
+    /// The author asked to wrap up and has not said anything else since: nothing is briefed.
+    wrapping: AtomicBool,
+    /// The seat whose last turn was only 「這個我要查一下。」: that is no speech for the 背後靈.
+    canned: Mutex<Option<SeatId>>,
+    /// The utterances (by `seq`) that hold numbers nobody checked, with the numbers: the scribe reads them marked.
+    unverified: Mutex<HashMap<u64, Vec<String>>>,
+}
+
+/// The book of exchanges, defined in this one place: an exchange is one sentence of the author together
+/// with the speeches that answered it (none, when every seat passed). It is counted when it is over (a
+/// speech was said, or the round ended with nobody speaking). A seat's 背後靈 is briefed at once after the
+/// seat's own speech; for the exchanges of the others it is owed, and one brief covers all it is owed.
+#[derive(Default)]
+struct Exchanges {
+    /// Author sentences (wrap-ups do not count).
+    opened: usize,
+    /// Exchanges that are over.
+    closed: usize,
+    /// The newest exchange is over (a second speech of it does not count again).
+    over: bool,
+    /// How many exchanges each seat's 背後靈 has been briefed through.
+    covered: HashMap<SeatId, usize>,
+}
+
+impl Exchanges {
+    fn open(&mut self) {
+        self.opened += 1;
+        self.over = false;
+    }
+    fn close(&mut self) {
+        if !self.over && self.opened > self.closed {
+            self.closed += 1;
+            self.over = true;
+        }
+    }
+    fn owed(&self, seat: &str) -> usize {
+        self.closed.saturating_sub(self.covered.get(seat).copied().unwrap_or(0))
+    }
 }
 
 /// Where the 文案 of one seat stands: a brief is being written (`running`), for the record as far
@@ -467,19 +554,27 @@ struct Inner {
 
 impl Conductor {
     pub fn new(cx: Ctx) -> Arc<Conductor> {
-        Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
+        Conductor::tuned(cx, Waits::standard())
     }
 
     /// [`Conductor::new`] with these deadlines for the two tiers of a lookup.
     #[cfg(test)]
     fn lookups(cx: Ctx, quick: std::time::Duration, deep: std::time::Duration) -> Arc<Conductor> {
-        Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick, deep })
+        Conductor::tuned(cx, Waits { quick, deep, ..Waits::standard() })
     }
 
     /// [`Conductor::new`] that waits this long for a seat's hand.
     #[cfg(test)]
     fn waiting(cx: Ctx, hand_wait: std::time::Duration) -> Arc<Conductor> {
-        Conductor::tuned(cx, Waits { hand: hand_wait, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
+        Conductor::tuned(cx, Waits { hand: hand_wait, ..Waits::standard() })
+    }
+
+    /// [`Conductor::new`] with its waits changed by `f`.
+    #[cfg(test)]
+    fn with_waits(cx: Ctx, f: impl FnOnce(&mut Waits)) -> Arc<Conductor> {
+        let mut waits = Waits::standard();
+        f(&mut waits);
+        Conductor::tuned(cx, waits)
     }
 
     fn tuned(cx: Ctx, waits: Waits) -> Arc<Conductor> {
@@ -496,7 +591,7 @@ impl Conductor {
     /// [`Conductor::new`] that counts the speaking seats in `foreground` ([`llm::Models::foreground`]), so
     /// that the scribe on the local model never takes the model from a speaking seat.
     pub fn with_foreground(cx: Ctx, foreground: Arc<AtomicUsize>) -> Arc<Conductor> {
-        Conductor::tuned_with(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP }, foreground)
+        Conductor::tuned_with(cx, Waits::standard(), foreground)
     }
 
     /// For tests: wait until all background work (speeches, hands, ghost updates, the scribe, and
@@ -558,6 +653,11 @@ impl Inner {
             warnings: Mutex::new(Vec::new()),
             briefing: Mutex::new(HashMap::new()),
             arrived: Mutex::new(HashMap::new()),
+            exchanges: Mutex::new(Exchanges::default()),
+            activity: AtomicU64::new(0),
+            wrapping: AtomicBool::new(false),
+            canned: Mutex::new(None),
+            unverified: Mutex::new(HashMap::new()),
         });
         // A request that was being answered when the app closed would wait forever: a seat's
         // request is open again, the author's own question has to be asked again.
@@ -693,6 +793,15 @@ impl Inner {
         }
         let u = self.record(&m, AUTHOR, text, to.map(String::from))?;
         self.spot(&m, u.seq);
+        // a wrap-up goes to the scribe alone (`prompt::is_wrap_up` is the one place that decides it): it is
+        // said to the room whoever it was said to, nobody is asked for a hand, nothing is briefed
+        let wrap = is_wrap_up(text);
+        m.wrapping.store(wrap, Ordering::SeqCst);
+        m.activity.fetch_add(1, Ordering::SeqCst);
+        if !wrap {
+            lock(&m.exchanges).open();
+        }
+        let to = if wrap { None } else { to };
         self.run(&m, &mut g, TurnEvent::AuthorSaid { to: to.map(String::from) });
         Ok(())
     }
@@ -706,6 +815,7 @@ impl Inner {
         let mut g = m.gate.lock().await;
         self.log_place(&m, place)?;
         *lock(&m.cut_off) = None;
+        m.activity.fetch_add(1, Ordering::SeqCst);
         self.run(&m, &mut g, TurnEvent::Picked { seat: seat.to_string() });
         Ok(())
     }
@@ -909,8 +1019,8 @@ impl Inner {
             Command::Ghost { seat } => self.exchange_over(m, &seat),
             Command::Note => {
                 self.note(m);
-                // an exchange nobody answered is dialogue too (no `Ghost` came with it)
-                self.brief_round(m, None);
+                // an exchange nobody answered is dialogue too (no `Ghost` came with it): every seat is owed it
+                self.after_exchange(m, None);
             }
         }
     }
@@ -986,16 +1096,34 @@ impl Inner {
         // the author just cut off (he is correcting it), else the one that spoke least recently
         let mut forced: Option<SeatId> = None;
         let cut_off = lock(&m.cut_off).take().filter(|id| seats.contains(id));
+        // how recently each seat spoke (0 = never), to choose among seats that want to look something up
+        let mut rank: HashMap<SeatId, usize> = HashMap::new();
         match self.cx.store.log(&m.id) {
             Ok(log) => {
-                for seat in m.meeting.seats.iter().filter(|s| seats.contains(&s.id)) {
+                let latest = lc_core::prompt::author_latest(&log).map(|u| u.text.trim().to_string()).unwrap_or_default();
+                // who is asked: nobody at a wrap-up (the scribe's list is the answer); for a terse sentence only the
+                // seat he was correcting or else the seat that spoke last (the one he follows up), so that two seats
+                // cannot guess its meaning differently; everyone otherwise
+                let ask_seats: Vec<SeatId> = if is_wrap_up(&latest) {
+                    Vec::new()
+                } else if lc_core::prompt::Kind::of(&latest) == lc_core::prompt::Kind::Plain && is_terse(&latest) {
+                    let last = log.iter().rev().find(|u| u.kind == UtteranceKind::Say && u.seat != AUTHOR && seats.contains(&u.seat)).map(|u| u.seat.clone());
+                    match cut_off.clone().or(last) {
+                        Some(one) => vec![one],
+                        None => seats.to_vec(),
+                    }
+                } else {
+                    seats.to_vec()
+                };
+                for seat in m.meeting.seats.iter().filter(|s| ask_seats.contains(&s.id)) {
+                    rank.insert(seat.id.clone(), log.iter().rposition(|u| u.seat == seat.id && u.kind == UtteranceKind::Say).map_or(0, |i| i + 1));
                     match self.situation(m, seat, &log, None) {
                         Ok(sit) => asked.push((seat.clone(), sit)),
                         Err(e) => m.warn(format!("{} 的資料讀不到，這次當作略過：{e}", seat.role.name)),
                     }
                 }
-                if asks_for_an_answer(&log) {
-                    forced = cut_off.filter(|id| asked.iter().any(|(s, _)| &s.id == id)).or_else(|| least_recent_expert(asked.iter().map(|(s, _)| s), &log));
+                if !ask_seats.is_empty() && asks_for_an_answer(&log) {
+                    forced = cut_off.clone().filter(|id| asked.iter().any(|(s, _)| &s.id == id)).or_else(|| least_recent_expert(asked.iter().map(|(s, _)| s), &log));
                 }
             }
             Err(e) => m.warn(format!("發言紀錄讀不到，這一輪舉手都當作略過：{e}")),
@@ -1023,6 +1151,12 @@ impl Inner {
             let mut answers: Vec<Option<std::result::Result<Result<Option<String>>, tokio::time::error::Elapsed>>> = (0..asked.len()).map(|_| None).collect();
             let mut raised_at: Option<tokio::time::Instant> = None;
             let mut passes_only = true;
+            // the round as a whole is timed, not each seat: on a healthy model the seats answer one after another
+            // (2 to 6 s apart), only the first answer says whether the model is being waited for
+            let notice = tokio::time::sleep(me.waits.local_notice);
+            tokio::pin!(notice);
+            let ids: Vec<SeatId> = asked.iter().map(|(s, _)| s.id.clone()).collect();
+            let (mut noticed, mut before): (bool, Option<Vec<SeatStatus>>) = (false, None);
             loop {
                 let cut = async {
                     match raised_at {
@@ -1031,8 +1165,18 @@ impl Inner {
                     }
                 };
                 tokio::select! {
+                    _ = &mut notice, if !noticed => {
+                        noticed = true;
+                        if answers.iter().all(Option::is_none) {
+                            before = Some(me.show_wait(&m, &ids).await);
+                        }
+                    }
                     next = futures_util::StreamExt::next(&mut pending) => match next {
                         Some((i, answer)) => {
+                            noticed = true;
+                            if let Some(b) = before.take() {
+                                me.clear_wait(&m, b);
+                            }
                             if raised_at.is_none() && matches!(&answer, Ok(Ok(Some(line))) if !line.trim().is_empty()) {
                                 raised_at = Some(tokio::time::Instant::now());
                             }
@@ -1044,10 +1188,16 @@ impl Inner {
                 }
             }
             drop(pending);
+            if let Some(b) = before.take() {
+                me.clear_wait(&m, b);
+            }
             let mut hands = Vec::new();
             let mut late: Vec<String> = Vec::new();
+            // seats that answered 「要查：<問題>」: the answer is a fact their 參考資料 lacks, so they promise to look it up
+            let mut lookups: Vec<(Seat, String)> = Vec::new();
             for ((seat, _), answer) in asked.iter().zip(answers) {
                 match answer {
+                    Some(Ok(Ok(Some(line)))) if lookup_hand(&line).is_some() => lookups.push((seat.clone(), lookup_hand(&line).unwrap_or_default())),
                     Some(Ok(Ok(Some(line)))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
                     Some(Ok(Ok(_))) => {}
                     Some(Ok(Err(e))) => {
@@ -1066,9 +1216,15 @@ impl Inner {
             }
             // a question that every seat passed on is still answered: the expert that spoke least
             // recently speaks, with no line of its own (it answers briefly or says it must look it up)
-            if let (true, true, Some(seat)) = (hands.is_empty(), passes_only, forced) {
+            if let (true, true, true, Some(seat)) = (hands.is_empty(), passes_only, lookups.is_empty(), forced) {
                 hands.push(Hand { seat, line: String::new() });
             }
+            // one lookup for one sentence, by one seat: the one he cut off, else the one that spoke least recently
+            // (ties in table order); the others who wanted the same thing wait for its report like everyone else
+            let promised: Option<(Seat, String)> = lookups
+                .iter()
+                .min_by_key(|(seat, _)| (cut_off.as_deref() != Some(seat.id.as_str()), rank.get(&seat.id).copied().unwrap_or(0)))
+                .cloned();
             if !late.is_empty() {
                 m.warn(format!("{} 比第一隻手慢了超過 {} 毫秒才決定要不要舉手，這一輪先不等，沒有算進去", late.join("、"), grace.as_millis()));
             }
@@ -1077,8 +1233,22 @@ impl Inner {
                 return;
             }
             g.round_task = None;
+            if let Some((seat, question)) = promised {
+                me.promise(&m, &seat, &question);
+            }
             me.run(&m, &mut g, TurnEvent::Hands { hands });
         }));
+    }
+
+    /// A seat that has no answer in its 參考資料 says so and looks it up: it is its turn for as long as one
+    /// sentence takes (no model is asked), spoken and stored like a speech, and the quick lookup starts
+    /// ([`Inner::start_lookup`]). It is no speech for its 背後靈 ([`Inner::exchange_over`]).
+    fn promise(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, question: &str) {
+        self.cx.mouth.begin(seat);
+        self.emit(&m.id, Event::Turn { seat: Some(seat.id.clone()) });
+        let _ = self.speech_done(m, seat, Ok(lookup_line(question)), None);
+        // the round goes on with the other hands (or with none): the machine never saw this turn
+        lock(&m.canned).take();
     }
 
     // ── speeches ───────────────────────────────────────
@@ -1124,6 +1294,7 @@ impl Inner {
     /// pages and the mouth as they come, and the whole is stored once, when it is done.
     fn model_speech(self: &Arc<Self>, m: &Arc<Meet>, g: &mut Gate, seat: Seat, log: &[Utterance], line: Option<String>, queue: &mut VecDeque<TurnEvent>) {
         self.cx.mouth.begin(&seat);
+        let precheck = line.is_none() && addressed_fact(log, &seat);
         let sit = match self.situation(m, &seat, log, line) {
             Ok(s) => s,
             Err(e) => {
@@ -1134,13 +1305,34 @@ impl Inner {
         let talking = Talking::begin(m);
         self.stop_reading(m);
         let live = Arc::new(AtomicBool::new(true));
+        // a question put to this seat alone that asks for a fact (a number, a limit, a date, whether something
+        // exists): it is asked first whether the answer is in its 參考資料, because a seat that is pointed at gets
+        // no round of hands, and a seat that states a fact it does not have is the worst thing it can do
         let (me, m2, live2, seat2) = (self.clone(), m.clone(), live.clone(), seat.clone());
         let abort = self.spawn(async move {
             let _talking = talking;
+            if precheck {
+                let began = AtomicBool::new(false);
+                let hand = me.watched(&m2, &[seat2.id.clone()], &began, me.cx.speaker.hand(&sit)).await;
+                if let Ok(Some(l)) = &hand
+                    && let Some(q) = lookup_hand(l)
+                {
+                    let mut g = m2.gate.lock().await;
+                    if !live2.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    g.speech = None;
+                    let ev = me.speech_done(&m2, &seat2, Ok(lookup_line(&q)), None);
+                    me.run(&m2, &mut g, ev);
+                    return;
+                }
+            }
             // whatever the speaker is, the marker of a lookup never reaches the page or the voice
             let marks = Mutex::new(LookupGuard::new());
+            let began = AtomicBool::new(false);
             let show = |piece: &str| {
                 if !piece.is_empty() && live2.load(Ordering::SeqCst) {
+                    began.store(true, Ordering::SeqCst);
                     me.emit(&m2.id, Event::Delta { seat: seat2.id.clone(), text: piece.to_string() });
                     me.cx.mouth.push(piece);
                 }
@@ -1149,7 +1341,7 @@ impl Inner {
                 let kept = lock(&marks).push(piece);
                 show(&kept);
             };
-            let said = me.cx.speaker.speak(&sit, &on).await;
+            let said = me.watched(&m2, &[seat2.id.clone()], &began, me.cx.speaker.speak(&sit, &on)).await;
             let rest = lock(&marks).finish();
             show(&rest);
             let mut g = m2.gate.lock().await;
@@ -1157,14 +1349,18 @@ impl Inner {
                 return;
             }
             g.speech = None;
-            let ev = me.speech_done(&m2, &seat2, said);
+            let ev = me.speech_done(&m2, &seat2, said, Some(&sit.scene));
             me.run(&m2, &mut g, ev);
         });
         g.speech = Some(Speech { seat: seat.id, live, abort: Some(abort) });
     }
 
     /// The speech is over: store it and tell the pages, or tell the author what went wrong.
-    fn speech_done(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, said: Result<String>) -> TurnEvent {
+    ///
+    /// `scene` = what the seat read: the numbers of a speech that stand nowhere in it ([`Inner::unchecked`]) are
+    /// said in the meeting's warnings. A speech that only promised to look something up is no speech for the
+    /// seat's 背後靈 (the exchange is over for it as if nobody had spoken).
+    fn speech_done(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, said: Result<String>, scene: Option<&Scene>) -> TurnEvent {
         let stored = said
             .map(|t| split_lookup(&t))
             .and_then(|l| if l.speech.is_empty() && l.question.is_none() { Err(Error::Unavailable("沒有講出任何話".into())) } else { Ok(l) })
@@ -1183,6 +1379,11 @@ impl Inner {
         match stored {
             Ok((u, l)) => {
                 self.spot(m, u.seq);
+                if l.speech.is_empty() {
+                    *lock(&m.canned) = Some(seat.id.clone());
+                } else if let Some(scene) = scene {
+                    self.unchecked(m, seat, &u, scene, l.question.is_some());
+                }
                 // what it looked up before is reported now, in this speech
                 lock(&m.arrived).remove(&seat.id);
                 match l.question {
@@ -1197,6 +1398,98 @@ impl Inner {
                 self.error(m, &seat.id, &e);
                 TurnEvent::Failed { seat: seat.id.clone() }
             }
+        }
+    }
+
+    /// A speech is already said; numbers in it that its seat has no source for (not in its 參考資料, its record,
+    /// the latest words, what it just looked up, nor in anything the author said: [`unsupported_numbers`]) are
+    /// not left alone. (i) One warning says which; (ii) the scribe reads that utterance marked, so what it notes
+    /// from it is 「未查證」, never a conclusion; (iii) unless the seat is looking something up already, one
+    /// lookup of the claim is offered through the 背後靈's budget ([`desk::offer_queries`]).
+    fn unchecked(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat, u: &Utterance, scene: &Scene, looking_up: bool) {
+        let author: String = self.cx.store.log(&m.id).unwrap_or_default().iter().filter(|x| x.seat == AUTHOR).map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n");
+        let known = scene_text(scene, &m.meeting);
+        let bad = unsupported_numbers(&u.text, &[&known, &author]);
+        let Some(first) = bad.first() else { return };
+        let shown: Vec<String> = bad.iter().take(UNCHECKED_SHOWN).map(|b| format!("「{}」", b.context)).collect();
+        let more = if bad.len() > UNCHECKED_SHOWN { format!("等 {} 處", bad.len()) } else { String::new() };
+        m.warn(format!("{} 說的{}{more}不在它的資料裡，還沒查證", seat.role.name, shown.join("、")));
+        lock(&m.unverified).insert(u.seq, bad.iter().map(|b| b.said.clone()).collect());
+        if looking_up {
+            return;
+        }
+        let sentence = lc_core::text::sentences(&u.text).into_iter().find(|s| s.contains(&first.said)).unwrap_or(u.text.as_str());
+        let claim: String = sentence.chars().take(CLAIM_CHARS).collect();
+        match desk::offer_queries(&self.cx, &m.id, seat, &[format!("查證這個說法有沒有根據：「{claim}」")]) {
+            Ok(offered) => {
+                if let Some(w) = offered.warning {
+                    m.warn(w);
+                }
+                if offered.queued > 0 {
+                    let (me, m2) = (self.clone(), m.clone());
+                    self.spawn(async move {
+                        me.answer_ahead(&m2).await;
+                    });
+                }
+            }
+            Err(e) => m.warn(format!("{} 說的「{}」沒辦法排進查證：{e}", seat.role.name, first.context)),
+        }
+    }
+
+    /// Runs `call`, a local call of these seats (their hand, or their speech up to its first piece: `began`
+    /// says when it has produced something). When it has waited [`Waits::local_notice`] with nothing, the
+    /// meeting is told once ([`Inner::show_wait`]) and told no more when the call starts or ends.
+    async fn watched<T>(&self, m: &Meet, seats: &[SeatId], began: &AtomicBool, call: impl Future<Output = T>) -> T {
+        tokio::pin!(call);
+        let notice = tokio::time::sleep(self.waits.local_notice);
+        tokio::pin!(notice);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(20));
+        let (mut noticed, mut before): (bool, Option<Vec<SeatStatus>>) = (false, None);
+        let out = loop {
+            tokio::select! {
+                out = &mut call => break out,
+                _ = &mut notice, if !noticed => {
+                    noticed = true;
+                    if !began.load(Ordering::SeqCst) {
+                        before = Some(self.show_wait(m, seats).await);
+                    }
+                }
+                _ = tick.tick(), if before.is_some() => {
+                    if began.load(Ordering::SeqCst)
+                        && let Some(b) = before.take()
+                    {
+                        self.clear_wait(m, b);
+                    }
+                }
+            }
+        };
+        if let Some(b) = before {
+            self.clear_wait(m, b);
+        }
+        out
+    }
+
+    /// The meeting says the local model is being waited for: one warning (the words of lore-llm when it can say why,
+    /// else [`LOCAL_WAIT_FALLBACK`]), and the seats' link shows 「慢」 until the call starts. Returns what the
+    /// statuses were, to put back ([`Inner::clear_wait`]). (There is no status text: [`SeatStatus`] has none.)
+    async fn show_wait(&self, m: &Meet, seats: &[SeatId]) -> Vec<SeatStatus> {
+        let words = llm::local_wait_text().await.unwrap_or_else(|| LOCAL_WAIT_FALLBACK.to_string());
+        let names: Vec<String> = seats.iter().map(|s| m.meeting.name_of(s)).collect();
+        m.warn(format!("{}：{words}", names.join("、")));
+        let mut before = Vec::new();
+        for id in seats.iter().filter(|id| m.meeting.seat(id).is_some_and(has_ghost)) {
+            let now = self.spy.status(&m.id, id).unwrap_or_else(|| self.default_status(&m.id, id));
+            self.emit(&m.id, Event::Status { status: SeatStatus { link: Link::Slow, ..now.clone() } });
+            before.push(now);
+        }
+        before
+    }
+
+    /// The call started: the seats' links are what they were.
+    fn clear_wait(&self, m: &Meet, before: Vec<SeatStatus>) {
+        for was in before {
+            let now = self.spy.status(&m.id, &was.seat).unwrap_or_else(|| was.clone());
+            self.emit(&m.id, Event::Status { status: SeatStatus { link: was.link, ..now } });
         }
     }
 
@@ -1262,23 +1555,91 @@ impl Inner {
 
     // ── the 背後靈 ─────────────────────────────────────
 
-    /// An exchange is over (`seat` spoke, or nobody did): every expert's 背後靈 writes a new 文案
-    /// of the section in view, the seat that spoke first. A seat's brief is never written twice at
-    /// once; what comes meanwhile is covered by one more.
+    /// A seat spoke and its exchange is over: the seat's 背後靈 writes a new 文案 now. The canned
+    /// 「這個我要查一下。」 is no speech: it counts as an exchange nobody spoke in.
     fn exchange_over(self: &Arc<Self>, m: &Arc<Meet>, seat_id: &str) {
         if m.meeting.seat(seat_id).is_none() {
             m.warn(format!("找不到座位 {seat_id}，沒有更新它的資料"));
         }
-        self.brief_round(m, Some(seat_id));
+        let canned = lock(&m.canned).take().is_some_and(|c| c == seat_id);
+        self.after_exchange(m, if canned { None } else { Some(seat_id) });
+    }
+
+    /// An exchange is over (`speaker` spoke in it, `None` = nobody did). Only the speaker's 背後靈 is briefed
+    /// now; every other seat is owed the exchange ([`Exchanges`]) and is briefed when it is owed
+    /// [`GHOST_CATCH_UP_EXCHANGES`], or when the meeting has been quiet for [`GHOST_QUIET_SECONDS`]
+    /// ([`Inner::arm_quiet`]), or when it speaks itself. One brief covers all that a seat is owed (a brief
+    /// reads everything said since the last one). At a wrap-up nothing is briefed: the meeting is ending.
+    fn after_exchange(self: &Arc<Self>, m: &Arc<Meet>, speaker: Option<&str>) {
+        if m.wrapping.load(Ordering::SeqCst) {
+            return;
+        }
+        let due: Vec<Seat> = {
+            let mut ex = lock(&m.exchanges);
+            ex.close();
+            let closed = ex.closed;
+            let mut seats: Vec<&Seat> = m.meeting.seats.iter().filter(|s| has_ghost(s)).collect();
+            if let Some(at) = speaker.and_then(|f| seats.iter().position(|s| s.id == f)) {
+                let first = seats.remove(at);
+                seats.insert(0, first);
+            }
+            let mut due = Vec::new();
+            for seat in seats {
+                if speaker == Some(seat.id.as_str()) || ex.owed(&seat.id) >= GHOST_CATCH_UP_EXCHANGES {
+                    ex.covered.insert(seat.id.clone(), closed);
+                    due.push(seat.clone());
+                }
+            }
+            due
+        };
+        for seat in due {
+            self.brief_seat(m, &seat, false, true);
+        }
+        self.arm_quiet(m);
+    }
+
+    /// A timer for the meeting going quiet: when [`Waits::quiet`] passes with nothing happening (no author
+    /// sentence, no pick, no exchange that ended since it was armed, nobody speaking or being asked), every
+    /// seat that is owed at least one exchange is briefed. Not a tracked task (`Conductor::settled` does not
+    /// wait for it), and nothing is kept when the meeting is closed: what is owed is dropped.
+    fn arm_quiet(self: &Arc<Self>, m: &Arc<Meet>) {
+        let at = m.activity.fetch_add(1, Ordering::SeqCst) + 1;
+        let (me, m, wait) = (self.clone(), m.clone(), self.waits.quiet);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if m.activity.load(Ordering::SeqCst) != at || m.talking.load(Ordering::SeqCst) > 0 || m.wrapping.load(Ordering::SeqCst) {
+                return;
+            }
+            let due: Vec<Seat> = {
+                let mut ex = lock(&m.exchanges);
+                let closed = ex.closed;
+                let owed: Vec<Seat> = m.meeting.seats.iter().filter(|s| has_ghost(s) && ex.owed(&s.id) >= 1).cloned().collect();
+                for s in &owed {
+                    ex.covered.insert(s.id.clone(), closed);
+                }
+                owed
+            };
+            for seat in due {
+                me.brief_seat(&m, &seat, false, true);
+            }
+        });
     }
 
     /// The 背後靈 of every seat that has one writes its 文案 now (`first` goes first); each seat
-    /// at most one at a time ([`Inner::brief_seat`]).
+    /// at most one at a time ([`Inner::brief_seat`]). Used for a lookup that arrived and for the cloud
+    /// coming back: it owes nothing afterwards.
     fn brief_round(self: &Arc<Self>, m: &Arc<Meet>, first: Option<&str>) {
         let mut seats: Vec<Seat> = m.meeting.seats.iter().filter(|s| has_ghost(s)).cloned().collect();
         if let Some(at) = first.and_then(|f| seats.iter().position(|s| s.id == f)) {
             let speaker = seats.remove(at);
             seats.insert(0, speaker);
+        }
+        {
+            let mut ex = lock(&m.exchanges);
+            let closed = ex.closed;
+            for s in &seats {
+                ex.covered.insert(s.id.clone(), closed);
+            }
         }
         for seat in seats {
             self.brief_seat(m, &seat, false, true);
@@ -1680,7 +2041,8 @@ impl Inner {
         self.spawn(async move {
             let reading = {
                 let _one_at_a_time = m.scribe.lock().await;
-                let reading = desk::note(&me.cx, &m.id).await;
+                let unverified = lock(&m.unverified).clone();
+                let reading = desk::note_with(&me.cx, &m.id, &unverified).await;
                 if reading.is_ok()
                     && let Err(e) = desk::tidy(&me.cx, &m.id).await
                     && !me.cloud_refused(&m, &e.to_string())
@@ -2334,7 +2696,7 @@ mod tests {
         let ask = |f: &Fakes, speaker: Arc<Slow>, grace_ms: u64| {
             let mut cx = f.ctx();
             cx.speaker = speaker;
-            Conductor::tuned(cx, Waits { hand: Duration::from_secs(30), hand_grace: Duration::from_millis(grace_ms), paper: desk::PAPER_WAIT, retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP })
+            Conductor::tuned(cx, Waits { hand: Duration::from_secs(30), hand_grace: Duration::from_millis(grace_ms), ..Waits::standard() })
         };
         let hands_of = |f: &Fakes| fed(f).into_iter().find_map(|e| if let TurnEvent::Hands { hands } = e { Some(hands) } else { None }).expect("the round came back");
 
@@ -2999,7 +3361,7 @@ mod tests {
 
     /// A conductor whose failed 文案 are asked for again only after `retry`.
     fn with_retry(f: &Fakes, retry: std::time::Duration) -> Arc<Conductor> {
-        Conductor::tuned(f.ctx(), Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry, quick: desk::QUICK, deep: desk::DEEP })
+        Conductor::tuned(f.ctx(), Waits { retry, ..Waits::standard() })
     }
 
     fn asked_of(f: &Fakes, seat: &str) -> usize {
@@ -3191,7 +3553,7 @@ mod tests {
         // after the wait it is asked once more
         let closed = Arc::new(Closed::default());
         cx.paper = closed.clone();
-        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: desk::PAPER_WAIT, retry: std::time::Duration::ZERO, quick: desk::QUICK, deep: desk::DEEP });
+        let c = Conductor::tuned(cx, Waits { retry: std::time::Duration::ZERO, ..Waits::standard() });
         c.look(M, method_view()).await.unwrap();
         f.script(vec![]);
         c.say(M, "第三句", None).await.unwrap();
@@ -3253,7 +3615,7 @@ mod tests {
         let f = Fakes::sample(10, 3_000);
         let mut cx = f.ctx();
         cx.paper = Arc::new(Lost(None));
-        let c = Conductor::tuned(cx, Waits { hand: HAND_WAIT, hand_grace: HAND_GRACE, paper: std::time::Duration::from_millis(30), retry: RETRY_AFTER, quick: desk::QUICK, deep: desk::DEEP });
+        let c = Conductor::tuned(cx, Waits { paper: std::time::Duration::from_millis(30), ..Waits::standard() });
         c.look(M, method_view()).await.unwrap();
         c.settled().await;
         let w = warnings(&c).await;
@@ -3381,33 +3743,156 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_expert_is_briefed_after_an_exchange_the_speaker_first() {
+    async fn only_the_seat_that_spoke_is_briefed_at_once() {
         let f = Fakes::sample(10, 3_000);
         let c = conductor(&f);
         c.look(M, results_view()).await.unwrap();
         c.settled().await;
         let ahead = lock(&f.ghost.calls).len();
         assert_eq!(ahead, 8, "ahead: the section in view and the next, for each of the four");
-        // expert-2 spoke: it is written for first, then the others, each once, each on the exchange
+        // expert-2 spoke: it is written for, once, on the exchange; the others are owed it and nothing starts
         f.script(vec![speak("expert-2", None)]);
         f.script(vec![Command::Ghost { seat: "expert-2".into() }]);
         c.say(M, "樹冠密度有影響嗎？", None).await.unwrap();
         c.settled().await;
         let after: Vec<String> = lock(&f.ghost.calls)[ahead..].to_vec();
-        assert_eq!(after, ["expert-2", "expert-1", "expert-3", "user"], "the speaker first, then the table's order");
+        assert_eq!(after, ["expert-2"]);
         let log = f.store.log(M).unwrap();
-        for seat in ["expert-1", "expert-2", "expert-3", "user"] {
-            let b = brief_of(&f, seat, "results.tex").unwrap();
-            assert_eq!((b.version, b.upto), (2, log.last().unwrap().seq), "{seat}");
-            let input = inputs_of(&f, seat, "results.tex").pop().unwrap();
-            assert!(input.exchange.iter().any(|u| u.text == "樹冠密度有影響嗎？"), "{seat} read what the author asked");
+        let b = brief_of(&f, "expert-2", "results.tex").unwrap();
+        assert_eq!((b.version, b.upto), (2, log.last().unwrap().seq));
+        assert!(inputs_of(&f, "expert-2", "results.tex").pop().unwrap().exchange.iter().any(|u| u.text == "樹冠密度有影響嗎？"));
+        for seat in ["expert-1", "expert-3", "user"] {
+            assert_eq!(brief_of(&f, seat, "results.tex").unwrap().version, 1, "{seat} is owed the exchange, not briefed");
         }
         assert_eq!(f.store.buffer(M, "expert-1").unwrap(), sample::buffer("expert-1", 3_000), "no material was changed by it");
-        // an exchange nobody answered is one too
+        // an exchange nobody answered is owed to everyone, and starts nothing
         f.script(vec![Command::Note]);
         c.say(M, "還有嗎？", None).await.unwrap();
         c.settled().await;
-        assert_eq!(lock(&f.ghost.calls).len(), ahead + 8);
+        assert_eq!(lock(&f.ghost.calls).len(), ahead + 1);
+    }
+
+    #[tokio::test]
+    async fn a_seat_owed_three_exchanges_is_briefed_once_for_all_three() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        for (n, text) in ["第一個問題", "第二個問題", "第三個問題"].into_iter().enumerate() {
+            f.script(vec![speak("expert-1", None)]);
+            f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+            c.say(M, text, None).await.unwrap();
+            c.settled().await;
+            let others = lock(&f.ghost.calls).iter().filter(|s| *s != "expert-1").count();
+            // expert-1 is briefed after each; the others only at the third
+            assert_eq!(others, if n < 2 { 0 } else { 3 }, "after exchange {}", n + 1);
+        }
+        let calls = lock(&f.ghost.calls).clone();
+        assert_eq!(calls.iter().filter(|s| *s == "expert-1").count(), 3);
+        for seat in ["expert-2", "expert-3", "user"] {
+            assert_eq!(calls.iter().filter(|s| *s == seat).count(), 1, "{seat}: one brief");
+            let input = lock(&f.ghost.briefs).iter().find(|i| i.seat.id == seat).cloned().unwrap();
+            for text in ["第一個問題", "第二個問題", "第三個問題"] {
+                assert!(input.exchange.iter().any(|u| u.text == text), "{seat} read {text}");
+            }
+        }
+        // a fourth exchange owes them one again, not three
+        f.script(vec![speak("expert-1", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+        c.say(M, "第四個問題", None).await.unwrap();
+        c.settled().await;
+        assert_eq!(lock(&f.ghost.calls).iter().filter(|s| *s == "expert-2").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn owed_seats_catch_up_when_the_meeting_is_quiet() {
+        let f = Fakes::sample(10, 3_000);
+        let c = Conductor::with_waits(f.ctx(), |w| w.quiet = std::time::Duration::from_millis(120));
+        f.script(vec![speak("expert-1", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+        c.say(M, "第一個問題", None).await.unwrap();
+        c.settled().await;
+        assert_eq!(*lock(&f.ghost.calls), ["expert-1"]);
+        // the author speaks again before it is quiet: the timer of the first exchange does nothing
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        f.script(vec![Command::Note]);
+        c.say(M, "還有嗎？", None).await.unwrap();
+        c.settled().await;
+        tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+        assert_eq!(*lock(&f.ghost.calls), ["expert-1"], "not quiet yet: the second exchange re-armed it");
+        // then it is quiet: every seat that is owed something is briefed once, the others are not (expert-1 owes none... it is owed the second)
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        c.settled().await;
+        let mut calls = lock(&f.ghost.calls).clone();
+        calls.sort();
+        assert_eq!(calls, ["expert-1", "expert-1", "expert-2", "expert-3", "user"]);
+        // and nothing is owed any more: a later quiet moment briefs nobody
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        c.settled().await;
+        assert_eq!(lock(&f.ghost.calls).len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_speaks_gets_everything_it_was_owed_in_one_brief() {
+        let f = Fakes::sample(10, 3_000);
+        let c = conductor(&f);
+        for text in ["第一個問題", "第二個問題"] {
+            f.script(vec![speak("expert-1", None)]);
+            f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
+            c.say(M, text, None).await.unwrap();
+            c.settled().await;
+        }
+        assert!(lock(&f.ghost.calls).iter().all(|s| s == "expert-1"), "expert-2 is owed two exchanges and has not been briefed");
+        // now expert-2 speaks in the third: it is briefed at once, with all three exchanges in that one brief
+        f.script(vec![speak("expert-2", None)]);
+        f.script(vec![Command::Ghost { seat: "expert-2".into() }]);
+        c.say(M, "第三個問題", None).await.unwrap();
+        c.settled().await;
+        let mine: Vec<BriefIn> = lock(&f.ghost.briefs).iter().filter(|i| i.seat.id == "expert-2").cloned().collect();
+        assert_eq!(mine.len(), 1);
+        for text in ["第一個問題", "第二個問題", "第三個問題"] {
+            assert!(mine[0].exchange.iter().any(|u| u.text == text), "{text}");
+        }
+        // expert-3 is owed three now: one brief
+        assert_eq!(lock(&f.ghost.calls).iter().filter(|s| *s == "expert-3").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_briefed_at_a_wrap_up() {
+        let f = Fakes::sample(10, 3_000);
+        let mut cx = f.ctx();
+        cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+        let c = Conductor::with_waits(cx, |w| w.quiet = std::time::Duration::from_millis(60));
+        // an exchange owes the others something, then the author wraps up
+        c.say(M, "我想把評估分開看。", None).await.unwrap();
+        c.settled().await;
+        c.say(M, "好，先到這裡，把結論和待辦整理出來。", None).await.unwrap();
+        c.settled().await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        c.settled().await;
+        assert!(lock(&f.ghost.calls).is_empty(), "the meeting is ending: no brief at the wrap-up and none owed after it: {:?}", lock(&f.ghost.calls));
+    }
+
+    /// Six sentences of the author, answered by the three experts in turn; the ghost calls made.
+    async fn ghost_calls_of_six_sentences() -> Vec<String> {
+        let mut meeting = sample::meeting();
+        meeting.seats.retain(|s| s.id != "user");
+        let f = Fakes::new();
+        f.store.create(&meeting).unwrap();
+        let c = conductor(&f);
+        for (n, seat) in ["expert-1", "expert-2", "expert-3", "expert-1", "expert-2", "expert-3"].into_iter().enumerate() {
+            f.script(vec![speak(seat, None)]);
+            f.script(vec![Command::Ghost { seat: seat.into() }]);
+            c.say(M, &format!("第 {} 個問題，樹冠密度有影響嗎？", n + 1), None).await.unwrap();
+            c.settled().await;
+        }
+        lock(&f.ghost.calls).clone()
+    }
+
+    #[tokio::test]
+    async fn a_six_sentence_meeting_costs_this_many_ghost_calls() {
+        // before P4b every seat was briefed after every exchange: 6 sentences x 3 seats = 18 calls
+        let calls = ghost_calls_of_six_sentences().await;
+        eprintln!("GHOST CALLS: {} {calls:?}", calls.len());
+        assert_eq!(calls.len(), 6, "one brief per speech; nobody is owed three exchanges when the three experts take turns: {calls:?}");
     }
 
     #[tokio::test]
@@ -3415,7 +3900,7 @@ mod tests {
         let f = Fakes::sample(10, 3_000);
         let c = conductor(&f);
         speech_then_ghost(&f, &c).await;
-        assert_eq!(asked(&f), every_seat(&["intro.tex"]), "every seat is written for, once");
+        assert_eq!(asked(&f), [("expert-1".to_string(), "intro.tex".to_string())], "the seat that spoke is written for, once; the others are owed the exchange");
         let input = inputs_of(&f, "expert-1", "intro.tex").remove(0);
         assert_eq!((input.view.is_none(), input.brief.is_none(), input.exchange.len()), (true, true, 12), "all of the log, at most the last twelve");
         assert_eq!(f.store.log(M).unwrap().len(), 12, "no view, no place to log");
@@ -3444,7 +3929,7 @@ mod tests {
         // the seat showed that it was asking, then that it was not
         let asking: Vec<bool> = statuses(&f).into_iter().filter(|s| s.seat == "expert-1").map(|s| s.asking).collect();
         assert_eq!(asking[asking.len() - 2..], [true, false]);
-        assert_eq!(asked(&f).iter().filter(|(s, _)| s == "expert-2").count(), 3, "twice ahead, once after the exchange");
+        assert_eq!(asked(&f).iter().filter(|(s, _)| s == "expert-2").count(), 2, "twice ahead, nothing after the exchange (it is owed it)");
     }
 
     #[tokio::test]
@@ -3805,11 +4290,9 @@ mod tests {
         f.script(all);
         c.say(M, "你好", None).await.unwrap();
         c.settled().await;
-        // the exchange is over whoever spoke: the four experts are written for once; a seat that
-        // has no 背後靈 is not
-        let mut calls = lock(&f.ghost.calls).clone();
-        calls.sort();
-        assert_eq!(calls, ["expert-1", "expert-2", "expert-3", "user"]);
+        // the exchange is over whoever spoke; a seat that has no 背後靈 is not briefed, and nobody else is
+        // briefed at once (they are owed the exchange)
+        assert!(lock(&f.ghost.calls).is_empty());
         assert!(statuses(&f).iter().all(|s| ["expert-1", "expert-2", "expert-3", "user"].contains(&s.seat.as_str())));
         assert!(f.store.buffer(M, "echo").unwrap().is_empty() && f.store.buffer(M, "scribe").unwrap().is_empty());
         let w = warnings(&c).await;
@@ -4294,11 +4777,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_meeting_without_a_document_briefs_every_ghost_on_the_topic() {
+    async fn a_meeting_without_a_document_briefs_the_speaker_on_the_topic() {
         let (f, c) = talk_room();
         talk_exchange(&f, &c).await;
         let briefs = lock(&f.ghost.briefs).clone();
-        assert_eq!(briefs.len(), 4, "every expert is written for after the exchange");
+        assert_eq!(briefs.len(), 1, "the speaker is written for after the exchange; the others are owed it");
         assert_eq!(briefs[0].seat.id, "expert-1", "the speaker first");
         for input in &briefs {
             assert_eq!(input.part, "topic", "{}", input.seat.id);
@@ -4622,27 +5105,29 @@ mod tests {
             let c = with_ghost(&f, ghost.clone());
             f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
             author_asks(&c, "第一個問題").await;
-            until("four briefs started", || ghost.asked().len() == 4).await;
-            // two more exchanges while the four briefs are being written
+            until("the speaker's brief started", || ghost.asked().len() == 1).await;
+            assert_eq!(ghost.asked().len(), 1, "after one exchange only the seat that spoke");
+            // two more exchanges of the same seat while its brief is being written
             for text in ["第二個問題", "第三個問題"] {
-                f.script(vec![Command::Ghost { seat: "expert-2".into() }]);
+                f.script(vec![Command::Ghost { seat: "expert-1".into() }]);
                 author_asks(&c, text).await;
             }
             tokio::task::yield_now().await;
-            assert_eq!(ghost.asked().len(), 4, "a seat whose brief is being written is not written for again at once");
+            assert_eq!(ghost.asked().len(), 4, "expert-1, whose brief is being written, is not written for again at once; the other three are owed three exchanges and are written for once");
             ghost.let_go();
             c.settled().await;
-            let all = ghost.asked();
-            assert_eq!(all.len(), 8, "one more per seat, however many exchanges came meanwhile: {all:?}");
             let last_seq = f.store.log(M).unwrap().last().unwrap().seq;
-            for seat in ["expert-1", "expert-2", "expert-3", "user"] {
-                let b = brief_of(&f, seat, "intro.tex").unwrap();
-                assert_eq!((b.version, b.upto), (2, last_seq), "{seat}: the second brief covers all three exchanges");
-                let second = lock(&ghost.inputs).iter().filter(|i| i.seat.id == seat).nth(1).cloned().unwrap();
-                for text in ["第二個問題", "第三個問題"] {
-                    assert!(second.exchange.iter().any(|u| u.text == text), "{seat} read {text}");
-                }
+            let mine: Vec<(String, String)> = ghost.asked().into_iter().filter(|(s, _)| s == "expert-1").collect();
+            assert_eq!(mine.len(), 2, "one more, however many exchanges came meanwhile: {mine:?}");
+            let b = brief_of(&f, "expert-1", "intro.tex").unwrap();
+            assert_eq!((b.version, b.upto), (2, last_seq), "the second brief covers all three exchanges");
+            let second = lock(&ghost.inputs).iter().filter(|i| i.seat.id == "expert-1").nth(1).cloned().unwrap();
+            for text in ["第二個問題", "第三個問題"] {
+                assert!(second.exchange.iter().any(|u| u.text == text), "read {text}");
             }
+            // the others were owed three exchanges at the third: one brief each, which covers all of them
+            let others: Vec<String> = ghost.asked().into_iter().map(|(s, _)| s).filter(|s| s != "expert-1").collect();
+            assert_eq!(others, ["expert-2", "expert-3", "user"]);
         }
 
         // ── B4: the promise and the marker ──
@@ -4977,13 +5462,14 @@ mod tests {
             let f = Fakes::sample(10, 3_000);
             let (speaker, search, ghost) = (Arc::new(Saying::default()), Gated::held(), Arc::new(Recording::default()));
             speaker.says("expert-1", MARKED);
-            ghost.tell("expert-2", asks("expert-2", &["蒸散量的液流計怎麼裝"]));
+            // (the seat that spoke is the one whose 背後靈 is briefed at once)
+            ghost.tell("expert-1", asks("expert-1", &["蒸散量的液流計怎麼裝"]));
             let c = room(&f, speaker, search.clone(), Some(ghost), 5_000, 5_000);
             script_promise(&f);
             author_asks(&c, "樹冠密度對降溫的影響有數字嗎？").await;
             until("the quick lookup began", || !search.calls().is_empty()).await;
-            // the deep question of another seat is open, and waits: nothing but the quick one is asked
-            until("the deep question was stored", || f.store.queries(M).unwrap().iter().any(|q| q.seat == "expert-2")).await;
+            // the deep question of the 背後靈 is open, and waits: nothing but the quick one is asked
+            until("the deep question was stored", || f.store.queries(M).unwrap().iter().any(|q| q.id.starts_with('g'))).await;
             tokio::time::sleep(Duration::from_millis(150)).await;
             assert_eq!(search.calls(), [(ASK.to_string(), "low".to_string())]);
             // the quick one is answered: then the deep one
@@ -5038,6 +5524,360 @@ mod tests {
             let w = warnings(&c).await;
             assert!(w.iter().any(|x| x.contains("行道樹的蒸散量怎麼量？") && x.contains("沒有附上它依據的網頁") && x.contains("不採用")), "{w:?}");
             assert!(!f.store.buffer(M, "expert-1").unwrap().iter().any(|p| p.source == BufferSource::Search), "nothing was made up");
+        }
+    }
+
+    // ── what the real-model test of 2026-12-06 showed: lookups promised in the hand, terse sentences, wrap-up ──
+
+    mod fixes {
+        use super::*;
+        use lc_core::{Scribe, ScribeOut, Search, SearchAnswer, Source};
+        use std::time::Duration;
+
+        /// A speaker with a hand line (or a pass) and a speech for each seat, an optional delay before each answer
+        /// and before the first piece of a speech; keeps every call.
+        #[derive(Default)]
+        struct Seats {
+            hands: Mutex<BTreeMap<String, Option<String>>>,
+            speeches: Mutex<BTreeMap<String, String>>,
+            hand_delay: Mutex<Duration>,
+            speech_delay: Mutex<Duration>,
+            hand_calls: Mutex<Vec<String>>,
+            speak_calls: Mutex<Vec<String>>,
+            asks: Mutex<Vec<(String, String)>>,
+        }
+
+        impl Seats {
+            fn hand(&self, seat: &str, line: Option<&str>) {
+                lock(&self.hands).insert(seat.into(), line.map(String::from));
+            }
+            fn says(&self, seat: &str, text: &str) {
+                lock(&self.speeches).insert(seat.into(), text.into());
+            }
+            fn hands_asked(&self) -> Vec<String> {
+                let mut v = lock(&self.hand_calls).clone();
+                v.sort();
+                v
+            }
+            fn spoke(&self) -> Vec<String> {
+                lock(&self.speak_calls).clone()
+            }
+        }
+
+        #[async_trait]
+        impl Speaker for Seats {
+            async fn hand(&self, s: &Situation) -> Result<Option<String>> {
+                lock(&self.hand_calls).push(s.seat.id.clone());
+                let d = *lock(&self.hand_delay);
+                if !d.is_zero() {
+                    tokio::time::sleep(d).await;
+                }
+                Ok(lock(&self.hands).get(&s.seat.id).cloned().flatten())
+            }
+            async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
+                lock(&self.speak_calls).push(s.seat.id.clone());
+                lock(&self.asks).push((s.seat.id.clone(), lc_core::prompt::speech_context(&s.seat, &s.meeting, &s.scene, s.line.as_deref()).ask));
+                let d = *lock(&self.speech_delay);
+                if !d.is_zero() {
+                    tokio::time::sleep(d).await;
+                }
+                let text = lock(&self.speeches).get(&s.seat.id).cloned().unwrap_or_else(|| "樹冠密度比樹種更重要。".to_string());
+                on(&text);
+                Ok(text)
+            }
+        }
+
+        /// A search person that answers with this text and keeps every question as `(question, effort)`.
+        struct Answering {
+            text: String,
+            calls: Mutex<Vec<(String, String)>>,
+        }
+
+        impl Answering {
+            fn new(text: &str) -> Arc<Answering> {
+                Arc::new(Answering { text: text.into(), calls: Mutex::new(Vec::new()) })
+            }
+            fn calls(&self) -> Vec<(String, String)> {
+                lock(&self.calls).clone()
+            }
+        }
+
+        #[async_trait]
+        impl Search for Answering {
+            async fn answer(&self, cloud: &lc_core::Cloud, question: &str, _about: &str) -> Result<SearchAnswer> {
+                lock(&self.calls).push((question.to_string(), cloud.effort.clone()));
+                Ok(SearchAnswer { text: self.text.clone(), sources: vec![Source { url: "https://example.org/p".into(), title: "頁面".into() }] })
+            }
+        }
+
+        /// A scribe that keeps what it was given to read.
+        #[derive(Default)]
+        struct Reading {
+            new: Mutex<Vec<Vec<Utterance>>>,
+        }
+
+        #[async_trait]
+        impl Scribe for Reading {
+            async fn note(&self, _m: &Meeting, _log: &[Utterance], new: &[Utterance], _minutes: &Minutes) -> Result<ScribeOut> {
+                lock(&self.new).push(new.to_vec());
+                Ok(ScribeOut::default())
+            }
+            async fn tidy(&self, _m: &Meeting, minutes: &Minutes) -> Result<Minutes> {
+                Ok(minutes.clone())
+            }
+        }
+
+        /// The real turn machine, these doubles, and these waits (nothing else is changed).
+        fn room(f: &Fakes, speaker: Arc<Seats>, search: Arc<dyn Search>, waits: impl FnOnce(&mut Waits)) -> Arc<Conductor> {
+            let mut cx = f.ctx();
+            cx.speaker = speaker;
+            cx.search = search;
+            cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+            Conductor::with_waits(cx, waits)
+        }
+
+        async fn until(what: &str, cond: impl Fn() -> bool) {
+            for _ in 0..600 {
+                if cond() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("never came: {what}");
+        }
+
+        const FACT: &str = "國科會專題計畫的執行期限最長可以幾年？";
+
+        fn said_by(f: &Fakes, seat: &str) -> Vec<String> {
+            f.store.log(M).unwrap().into_iter().filter(|u| u.seat == seat && u.kind == UtteranceKind::Say).map(|u| u.text).collect()
+        }
+
+        #[tokio::test]
+        async fn a_lookup_hand_makes_the_seat_say_it_will_look_it_up_and_starts_the_lookup() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("上限是三年。第二句。"));
+            seats.hand("expert-2", Some("要查：國科會專題計畫的執行期限最長可以幾年"));
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            let before = said_by(&f, "expert-2").len();
+            c.say(M, FACT, None).await.unwrap();
+            until("the lookup began", || !search.calls().is_empty()).await;
+            c.settled().await;
+            // the seat's turn is the promise, said and stored like a speech; no speech model was asked for it
+            let said = said_by(&f, "expert-2");
+            assert_eq!(said.len(), before + 1);
+            assert_eq!(said.last().unwrap(), "這個我要查一下。");
+            assert!(seats.spoke().is_empty(), "no speech call: {:?}", seats.spoke());
+            assert_eq!(deltas_of(&f, "expert-2"), ["這個我要查一下。"]);
+            // the quick lookup started at once, at low effort, with the whole question, and it is reported by hand
+            assert_eq!(search.calls(), [("國科會專題計畫的執行期限最長可以幾年".to_string(), "low".to_string())]);
+            let hands: Vec<Hand> = f.emit.events(M).into_iter().filter_map(|e| if let Event::Hand { hands } = e { Some(hands) } else { None }).flatten().collect();
+            assert!(hands.iter().all(|h| !h.line.starts_with("要查")), "the raw hand never goes out: {hands:?}");
+            assert!(hands.iter().any(|h| h.seat == "expert-2" && h.line.starts_with("查到了：")), "{hands:?}");
+            assert!(errors(&f).is_empty(), "{:?}", errors(&f));
+            // the page's turn goes back to the author
+            assert_eq!(c.view(M).await.unwrap().turn, None);
+        }
+
+        fn deltas_of(f: &Fakes, seat: &str) -> Vec<String> {
+            f.emit.events(M).into_iter().filter_map(|e| if let Event::Delta { seat: s, text } = e { (s == seat).then_some(text) } else { None }).collect()
+        }
+
+        #[tokio::test]
+        async fn two_lookup_hands_for_one_sentence_start_one_lookup() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("上限是三年。"));
+            seats.hand("expert-1", Some("要查：國科會專題計畫的執行期限最長可以幾年"));
+            seats.hand("expert-2", Some("要查：專題計畫最長幾年"));
+            seats.hand("expert-3", Some("我的資料裡有，三年"));
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            let log_before = f.store.log(M).unwrap();
+            // the one that spoke least recently of the two
+            let last = |id: &str| log_before.iter().rposition(|u| u.seat == id && u.kind == UtteranceKind::Say).map_or(0, |i| i + 1);
+            let want = if last("expert-1") <= last("expert-2") { "expert-1" } else { "expert-2" };
+            c.say(M, FACT, None).await.unwrap();
+            c.settled().await;
+            assert_eq!(search.calls().len(), 1, "one lookup: {:?}", search.calls());
+            let promises: Vec<String> = f.store.log(M).unwrap().into_iter().filter(|u| u.text == "這個我要查一下。").map(|u| u.seat).collect();
+            assert_eq!(promises, [want], "one seat promises");
+            let queries = f.store.queries(M).unwrap();
+            assert_eq!(queries.iter().filter(|q| q.id.starts_with('k')).map(|q| q.seat.as_str()).collect::<Vec<_>>(), [want]);
+            // the seat with a normal hand is not dropped: its hand was the only one, so it speaks (as before)
+            assert_eq!(seats.spoke(), ["expert-3"]);
+        }
+
+        #[tokio::test]
+        async fn a_question_to_one_seat_that_asks_for_a_fact_is_checked_first() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("上限是三年。"));
+            seats.hand("expert-1", Some("要查：國科會專題計畫的執行期限最長可以幾年"));
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, FACT, Some("expert-1")).await.unwrap();
+            c.settled().await;
+            // the seat he named is asked for its hand alone, and says it will look it up instead of stating a fact
+            assert_eq!(seats.hands_asked(), ["expert-1"]);
+            assert!(seats.spoke().is_empty());
+            assert_eq!(said_by(&f, "expert-1").last().unwrap(), "這個我要查一下。");
+            assert_eq!(search.calls().len(), 1);
+            // when the answer is in its 參考資料 it passes and speaks as always (one more call, nothing else changes)
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            let c = room(&f, seats.clone(), Answering::new("x。"), |_| {});
+            c.say(M, FACT, Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert_eq!((seats.hands_asked(), seats.spoke()), (vec!["expert-1".to_string()], vec!["expert-1".to_string()]));
+            // a question that asks for no fact goes straight to the speech
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            let c = room(&f, seats.clone(), Answering::new("x。"), |_| {});
+            c.say(M, "這一段的論點夠不夠？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert_eq!((seats.hands_asked(), seats.spoke()), (Vec::<String>::new(), vec!["expert-1".to_string()]));
+        }
+
+        #[tokio::test]
+        async fn a_terse_follow_up_goes_to_the_seat_that_just_spoke() {
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            let c = room(&f, seats.clone(), Answering::new("x。"), |_| {});
+            let last = f.store.log(M).unwrap().into_iter().rev().find(|u| u.kind == UtteranceKind::Say && u.seat.starts_with("expert")).map(|u| u.seat).unwrap();
+            // a terse sentence: only the seat he follows up is asked; it passes, so the forced answer is its
+            c.say(M, "那第二年呢？", None).await.unwrap();
+            c.settled().await;
+            assert_eq!(seats.hands_asked(), [last.clone()], "the others are not asked at all");
+            assert_eq!(seats.spoke(), [last.clone()], "it passed, and a question is answered: it speaks");
+            let ask = lock(&seats.asks)[0].1.clone();
+            assert!(ask.starts_with("〔現在〕輪到你發言。\n作者這句話很短。第一句先說你把它當成什麼") && ask.contains("〔前面剛說的〕"), "{ask}");
+            // he cut a seat off with the sentence: that seat is the one asked
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            let c = room(&f, seats.clone(), Answering::new("x。"), |_| {});
+            c.say(M, "那評估呢？", None).await.unwrap();
+            c.settled().await;
+            assert_eq!(seats.hands_asked().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_normal_question_asks_every_expert_as_before() {
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            let c = room(&f, seats.clone(), Answering::new("x。"), |_| {});
+            c.say(M, "樹蔭到底降幾度？", None).await.unwrap();
+            c.settled().await;
+            assert_eq!(seats.hands_asked(), ["expert-1", "expert-2", "expert-3"]);
+        }
+
+        #[tokio::test]
+        async fn a_wrap_up_request_goes_to_the_scribe_and_no_seat_speaks() {
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            let c = room(&f, seats.clone(), Answering::new("x。"), |_| {});
+            let calls = *lock(&f.scribe.calls);
+            c.say(M, "好，先到這裡，把結論和待辦整理出來。", None).await.unwrap();
+            c.settled().await;
+            assert!(seats.hands_asked().is_empty() && seats.spoke().is_empty(), "nobody is asked and nobody speaks");
+            assert_eq!(*lock(&f.scribe.calls), calls + 1, "the scribe read it");
+            let v = c.view(M).await.unwrap();
+            assert!(v.turn.is_none() && v.hands.is_empty());
+            assert!(errors(&f).is_empty());
+            // said to a seat, it is still a wrap-up
+            c.say(M, "先到這裡，把結論和待辦整理出來。", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert!(seats.hands_asked().is_empty() && seats.spoke().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_number_that_is_not_in_the_seats_scene_is_flagged() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search, scribe) = (Arc::new(Seats::default()), Answering::new("沒有找到條文。"), Arc::new(Reading::default()));
+            seats.hand("expert-1", Some("一年期至多三十頁"));
+            seats.says("expert-1", "最長可以三年，一年期至多 30 頁、多年期至多 45 頁。");
+            let mut cx = f.ctx();
+            cx.speaker = seats.clone();
+            cx.search = search.clone();
+            cx.scribe = scribe.clone();
+            cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+            let c = Conductor::new(cx);
+            c.say(M, "這個計畫的方法一節要分配幾頁？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            // (i) one warning, with the number and a few characters around it
+            let w = warnings(&c).await;
+            let says: Vec<&String> = w.iter().filter(|x| x.contains("不在它的資料裡，還沒查證")).collect();
+            assert_eq!(says.len(), 1, "{w:?}");
+            assert!(says[0].contains("說的「") && says[0].contains("30 頁") && says[0].contains("45 頁"), "{says:?}");
+            // (ii) the scribe read that utterance with the mark and the numbers; the stored one is as it was said
+            let read: Vec<String> = lock(&scribe.new).iter().flatten().map(|u| u.text.clone()).collect();
+            assert!(read.iter().any(|t| t.contains("最長可以三年") && t.contains(lc_core::prompt::UNVERIFIED_MARK) && t.contains("30 頁")), "{read:?}");
+            assert!(said_by(&f, "expert-1").iter().all(|t| !t.contains("未查證")));
+            // (iii) one lookup of the claim, through the 背後靈's budget (a request with a `g` id), and it was run
+            let queries = f.store.queries(M).unwrap();
+            let claims: Vec<&Query> = queries.iter().filter(|q| q.id.starts_with('g')).collect();
+            assert_eq!(claims.len(), 1, "{queries:?}");
+            assert!(claims[0].question.starts_with("查證這個說法有沒有根據：「") && claims[0].question.contains("30 頁"), "{}", claims[0].question);
+            assert_eq!(claims[0].seat, "expert-1");
+        }
+
+        #[tokio::test]
+        async fn a_number_from_the_references_or_from_the_author_is_not_flagged() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("x。"));
+            // 30 頁 is the author's own number; 2024 年 is in the paper the seat reads
+            seats.says("expert-1", "照你說的 30 頁，先分成兩節；沒有別的數字。");
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, "方法一節上限 30 頁，要怎麼分配？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert!(warnings(&c).await.iter().all(|x| !x.contains("還沒查證")), "{:?}", warnings(&c).await);
+            assert!(f.store.queries(M).unwrap().iter().all(|q| !q.id.starts_with('g')) && search.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_long_wait_for_the_local_model_is_shown_once_and_cleared() {
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            *lock(&seats.speech_delay) = Duration::from_millis(220);
+            let c = room(&f, seats.clone(), Answering::new("x。"), |w| w.local_notice = Duration::from_millis(60));
+            // a speech whose first piece comes late: the meeting says so once, and the seat's link is back when it starts
+            c.say(M, "這一段的論點夠不夠？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            let w = warnings(&c).await;
+            let notes: Vec<&String> = w.iter().filter(|x| x.contains(LOCAL_WAIT_FALLBACK)).collect();
+            assert_eq!(notes.len(), 1, "{w:?}");
+            assert!(notes[0].starts_with(&m_name("expert-1")), "it says whose call: {notes:?}");
+            let links: Vec<Link> = statuses(&f).into_iter().filter(|s| s.seat == "expert-1").map(|s| s.link).collect();
+            assert_eq!(links.iter().filter(|l| **l == Link::Slow).count(), 1, "{links:?}");
+            assert_eq!(links.last(), Some(&Link::Ok), "cleared: {links:?}");
+            // a call that is not slow shows nothing
+            let f2 = Fakes::sample(10, 3_000);
+            let seats2 = Arc::new(Seats::default());
+            let c2 = room(&f2, seats2, Answering::new("x。"), |w| w.local_notice = Duration::from_millis(60));
+            c2.say(M, "這一段的論點夠不夠？", Some("expert-1")).await.unwrap();
+            c2.settled().await;
+            assert!(warnings(&c2).await.iter().all(|x| !x.contains(LOCAL_WAIT_FALLBACK)));
+            assert!(statuses(&f2).iter().all(|s| s.link == Link::Ok));
+        }
+
+        fn m_name(seat: &str) -> String {
+            sample::meeting().name_of(seat)
+        }
+
+        #[tokio::test]
+        async fn a_round_of_hands_is_timed_as_a_whole_not_per_seat() {
+            let f = Fakes::sample(10, 3_000);
+            let seats = Arc::new(Seats::default());
+            // every hand takes longer than the notice: the first answer is the one that matters
+            *lock(&seats.hand_delay) = Duration::from_millis(220);
+            let c = room(&f, seats.clone(), Answering::new("x。"), |w| w.local_notice = Duration::from_millis(60));
+            c.say(M, "樹蔭到底降幾度？", None).await.unwrap();
+            until("the round was timed", || warnings_now(&c).iter().any(|x| x.contains(LOCAL_WAIT_FALLBACK))).await;
+            c.settled().await;
+            let w = warnings(&c).await;
+            assert_eq!(w.iter().filter(|x| x.contains(LOCAL_WAIT_FALLBACK)).count(), 1, "{w:?}");
+            let slow: Vec<String> = statuses(&f).into_iter().filter(|s| s.link == Link::Slow).map(|s| s.seat).collect();
+            assert_eq!(slow.len(), 3, "every seat with a status that was asked shows it: {slow:?}");
+            assert!(statuses(&f).into_iter().rev().take(3).all(|s| s.link == Link::Ok), "cleared when the first answer came");
+        }
+
+        fn warnings_now(c: &Conductor) -> Vec<String> {
+            lock(&meet(c).warnings).clone()
         }
     }
 }
