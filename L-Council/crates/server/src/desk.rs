@@ -363,8 +363,6 @@ pub(crate) const GHOST_PER_BRIEF: usize = 1;
 /// and the lookups a seat promised aloud do not count). They are the requests stored by
 /// [`offer_queries`], which have an id starting with `g`.
 pub(crate) const GHOST_LOOKUPS_MAX: usize = 6;
-/// Two questions are the same when this share of their character pairs is shared (Dice).
-const SAME_QUESTION: f64 = 0.75;
 /// How often a deep lookup looks whether a quick one or the author's own is still being answered.
 const PRIORITY_POLL: Duration = Duration::from_millis(20);
 
@@ -373,32 +371,13 @@ fn flat_question(text: &str) -> Vec<char> {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
 }
 
-/// The rule for "the same question again": after [`flat_question`], the two are equal, or the
-/// share of their character pairs they have in common (Dice: twice the shared pairs over all
-/// pairs, repeats counted) is at least [`SAME_QUESTION`]. Pairs of characters work for Chinese, which
-/// has no spaces to cut words at: 「根系有多深」 and 「樹冠有多寬」 share one pair of eight (0.25).
+/// The rule for "the same question again", for every lookup: after [`flat_question`] the two are equal, letter for
+/// letter. Nothing looser: whether a question that looks like an earlier one must be looked up is the 背後靈's
+/// decision (the author's design; it reads the questions already asked), not this code's. A rule on shared
+/// characters cannot tell 「甲市行道樹有幾棵」 from 「乙市行道樹有幾棵」 and served the second from the first's answer.
 pub(crate) fn same_question(a: &str, b: &str) -> bool {
     let (a, b) = (flat_question(a), flat_question(b));
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    let pairs = |t: &[char]| -> Vec<(char, char)> { t.windows(2).map(|w| (w[0], w[1])).collect() };
-    let (pa, mut pb) = (pairs(&a), pairs(&b));
-    if pa.is_empty() || pb.is_empty() {
-        return false;
-    }
-    let total = pa.len() + pb.len();
-    let mut shared = 0;
-    for p in &pa {
-        if let Some(at) = pb.iter().position(|x| x == p) {
-            pb.swap_remove(at);
-            shared += 1;
-        }
-    }
-    (2 * shared) as f64 / total as f64 >= SAME_QUESTION
+    !a.is_empty() && a == b
 }
 
 /// The units a question is made of for [`similar_question`]: ASCII words of three letters or
@@ -441,6 +420,8 @@ fn question_units(text: &str) -> HashSet<String> {
 /// A question this long (characters, after [`flat_question`]) can be the same as another by what
 /// the two share; a short one only by [`same_question`].
 const SIMILAR_MIN_LEN: usize = 12;
+/// [`similar_question`]: two texts of any length with this pair Dice say the same thing.
+const SAME_TEXT: f64 = 0.75;
 /// [`similar_question`]: the pair Dice that makes two long questions the same.
 const SIMILAR_DICE: f64 = 0.5;
 /// [`similar_question`]: at least this many units shared ...
@@ -472,8 +453,9 @@ fn pair_dice(a: &[char], b: &[char]) -> f64 {
     (2 * shared) as f64 / total as f64
 }
 
-/// The looser rule for a 背後靈's question against everything the meeting has asked ("the same
-/// thing in other words"): [`same_question`], or, for two questions of at least [`SIMILAR_MIN_LEN`]
+/// Two texts say the same thing in other words. Only the scribe's closing list uses it (one matter once, for items
+/// that cite the same sentences); no lookup is decided by it ([`same_question`] says why). The rule:
+/// [`same_question`], a pair Dice of [`SAME_TEXT`], or, for two texts of at least [`SIMILAR_MIN_LEN`]
 /// characters, a pair Dice of [`SIMILAR_DICE`], or at least [`SIMILAR_SHARED`] shared units
 /// ([`question_units`]) making up [`SIMILAR_OVERLAP`] of the smaller question's. Tuned on four
 /// paraphrases of one question about a funding call's page limit and three of one about a
@@ -487,6 +469,9 @@ pub(crate) fn similar_question(a: &str, b: &str) -> bool {
         return true;
     }
     let (fa, fb) = (flat_question(a), flat_question(b));
+    if !fa.is_empty() && !fb.is_empty() && pair_dice(&fa, &fb) >= SAME_TEXT {
+        return true;
+    }
     if fa.len() < SIMILAR_MIN_LEN || fb.len() < SIMILAR_MIN_LEN {
         return false;
     }
@@ -527,7 +512,7 @@ pub struct Offered {
     /// Questions this seat asked before (open, running, failed, or answered for it), or that failed for
     /// another seat: not asked again.
     pub again: usize,
-    /// Questions another seat or the author has open (in other words): not searched twice; this
+    /// Questions another seat or the author has open (the same words): not searched twice; this
     /// seat gets the answer when it is there.
     pub echoed: usize,
     /// Questions left out because the seat or the meeting already has as many open as it may.
@@ -537,7 +522,7 @@ pub struct Offered {
 }
 
 /// The questions a seat's 背後靈 asks for, as the deep lookups it gets. Each question is compared
-/// with every question of the meeting, whoever asked it and in whatever state ([`similar_question`]),
+/// with every question of the meeting, whoever asked it and in whatever state ([`same_question`]: the same words),
 /// and the other offers of this call: one the meeting has answered already is served from that
 /// answer (kept in the seat's material as a search answer would be, no search); one asked before
 /// and not answered (open, running, failed; this seat's or another's) is not asked again: the
@@ -556,7 +541,7 @@ pub fn offer_queries(cx: &Ctx, meeting: &str, seat: &Seat, questions: &[String])
         if flat_question(&question).is_empty() {
             continue;
         }
-        let twins: Vec<Query> = known.iter().filter(|q| similar_question(&q.question, &question)).cloned().collect();
+        let twins: Vec<Query> = known.iter().filter(|q| same_question(&q.question, &question)).cloned().collect();
         // this seat has asked it (in any words) before: open, running, failed or answered for it
         // (a question that could not be answered is not sent to the web again at every brief)
         if twins.iter().any(|q| q.seat == seat.id) {
@@ -653,7 +638,7 @@ fn claim(cx: &Ctx, meeting: &str) -> Result<Option<Next>> {
     let Some(mut q) = all.iter().filter(open).find(|q| is_follow_up(q)).or_else(|| all.iter().find(open)).cloned() else {
         return Ok(None);
     };
-    if let Some(done) = all.iter().find(|d| d.state == QueryState::Done && !d.answer.is_empty() && d.id != q.id && similar_question(&d.question, &q.question)) {
+    if let Some(done) = all.iter().find(|d| d.state == QueryState::Done && !d.answer.is_empty() && d.id != q.id && same_question(&d.question, &q.question)) {
         q.state = QueryState::Done;
         q.answer = done.answer.clone();
         q.sources = done.sources.clone();
@@ -1650,46 +1635,56 @@ mod tests {
     const SHORT_DATA: &str = "StreetTree 授權";
     const LONG_DATA: &str = "StreetTree、Auto Arborist、WHU-STree 授權";
 
+    /// The looser rule (the same thing in other words) is the scribe's, for its closing list: these pairs are what it
+    /// was tuned on.
     #[test]
-    fn a_paraphrase_of_a_question_already_in_the_meeting_is_not_searched_again() {
+    fn the_same_thing_in_other_words_is_told_for_the_closing_list() {
         // a question whose units are in the other (80% of the smaller) is the same, in both directions
         assert!(similar_question(SHORT_DATA, LONG_DATA) && similar_question(LONG_DATA, SHORT_DATA));
-        let (_f, cx) = sample_desk();
-        let q = Query { id: "g1".into(), seat: "expert-1".into(), question: LONG_DATA.into(), state: QueryState::Running, answer: String::new(), sources: vec![], at: String::new() };
-        cx.store.put_query(M, &q).unwrap();
-        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[SHORT_DATA])).unwrap();
-        assert_eq!((o.queued, o.echoed), (0, 1), "the shorter one waits for the longer one's answer");
         for group in [&PAGES[..], &TERMS[..]] {
             for (i, first) in group.iter().enumerate() {
                 for (j, second) in group.iter().enumerate().filter(|(j, _)| *j != i) {
                     assert!(similar_question(first, second), "{i} / {j}");
-                    // asked by another seat or the author and still waiting or running: not searched
-                    // again, this seat waits for that answer; failed: dropped
-                    for (state, asker) in [(QueryState::Open, "expert-1"), (QueryState::Running, "expert-1"), (QueryState::Failed, "expert-1"), (QueryState::Running, AUTHOR)] {
-                        let (_f, cx) = sample_desk();
-                        let q = Query { id: "g1".into(), seat: asker.into(), question: first.to_string(), state, answer: String::new(), sources: vec![], at: String::new() };
-                        cx.store.put_query(M, &q).unwrap();
-                        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[second])).unwrap();
-                        let want = if state == QueryState::Failed { (0, 1, 0, 0, 0) } else { (0, 0, 1, 0, 0) };
-                        assert_eq!((o.queued, o.again, o.echoed, o.served, o.over), want, "{i} / {j} {state:?} {asker}");
-                        assert!(o.warning.is_none(), "a dropped duplicate is not a warning");
-                        assert_eq!(cx.store.queries(M).unwrap().len(), if state == QueryState::Failed { 1 } else { 2 });
-                        assert!(cx.store.queries(M).unwrap().iter().filter(|q| is_ghost_lookup(q)).count() <= 1, "an echo is no lookup");
-                    }
-                    // answered by another seat or by the author: the answer goes into this seat's material
-                    for asker in ["expert-1", AUTHOR] {
-                        let (_f, cx) = sample_desk();
-                        done_query(&cx, "q1", asker, first, "答案的第一句。");
-                        let before = cx.store.buffer(M, "expert-2").unwrap().len();
-                        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[second])).unwrap();
-                        assert_eq!((o.queued, o.again, o.served), (0, 0, 1), "{i} / {j} answered by {asker}");
-                        assert_eq!(cx.store.buffer(M, "expert-2").unwrap().len(), before + 1);
-                        // and the seat that asked is not served its own answer
-                        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[second])).unwrap();
-                        assert_eq!((o.queued, o.again, o.served), (0, 1, 0));
-                    }
                 }
             }
+        }
+        // and it cannot tell one city from another: the reason no lookup is decided by it
+        assert!(similar_question("甲市公開的行道樹清冊大概有幾棵樹？", "乙市公開的行道樹清冊大概有幾棵樹？"));
+    }
+
+    /// For a lookup only the same words are the same question. A 背後靈 reads what the meeting has asked and decides
+    /// what must be looked up (the author's design): a question of its own words is a lookup of its own, whatever
+    /// became of the one that looks like it. Before, a rule on shared characters dropped it or served it from the
+    /// other's answer, and 「乙市有幾棵」 got the answer about 甲市.
+    #[test]
+    fn a_question_in_other_words_is_a_lookup_of_its_own() {
+        const CITY_A: &str = "甲市公開的行道樹清冊大概有幾棵樹？";
+        const CITY_B: &str = "乙市公開的行道樹清冊大概有幾棵樹？";
+        for (first, second) in [(PAGES[0], PAGES[1]), (TERMS[0], TERMS[2]), (LONG_DATA, SHORT_DATA), (CITY_A, CITY_B)] {
+            assert!(!same_question(first, second), "{first} / {second}");
+            // asked by another seat or the author, in whatever state: this one is still looked up
+            for (state, asker) in [(QueryState::Open, "expert-1"), (QueryState::Running, "expert-1"), (QueryState::Failed, "expert-1"), (QueryState::Running, AUTHOR)] {
+                let (_f, cx) = sample_desk();
+                let q = Query { id: "g1".into(), seat: asker.into(), question: first.to_string(), state, answer: String::new(), sources: vec![], at: String::new() };
+                cx.store.put_query(M, &q).unwrap();
+                let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[second])).unwrap();
+                assert_eq!((o.queued, o.again, o.echoed, o.served, o.over), (1, 0, 0, 0, 0), "{first} / {second} {state:?} {asker}");
+                assert_eq!(cx.store.queries(M).unwrap().len(), 2);
+            }
+            // answered for another seat or the author: that answer is not this question's
+            for asker in ["expert-1", AUTHOR] {
+                let (_f, cx) = sample_desk();
+                done_query(&cx, "q1", asker, first, "答案的第一句。");
+                let before = cx.store.buffer(M, "expert-2").unwrap().len();
+                let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[second])).unwrap();
+                assert_eq!((o.queued, o.again, o.served), (1, 0, 0), "{first} / {second} answered by {asker}");
+                assert_eq!(cx.store.buffer(M, "expert-2").unwrap().len(), before, "nothing of the other answer is in this seat's material");
+            }
+            // the same words again (spaces and punctuation aside) are the same question: served, not searched
+            let (_f, cx) = sample_desk();
+            done_query(&cx, "q1", "expert-1", first, "答案的第一句。");
+            let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&[&format!(" {first} ！")])).unwrap();
+            assert_eq!((o.queued, o.served), (0, 1), "{first}");
         }
     }
 
@@ -1731,8 +1726,10 @@ mod tests {
         let (_f, mut cx) = sample_desk();
         let counting = Arc::new(Counting(Default::default()));
         cx.search = counting.clone();
-        // three seats' 背後靈 finish one after another and each asks its own wording
-        let offered: Vec<Offered> = ["expert-1", "expert-2", "expert-3"].iter().zip(&PAGES).map(|(id, q)| offer_queries(&cx, M, &seat(&cx, id), &qs(&[q])).unwrap()).collect();
+        // three seats' 背後靈 finish one after another and each asks the same question (the same words; spaces and
+        // punctuation may differ)
+        let asked = [PAGES[0].to_string(), format!(" {} ", PAGES[0]), PAGES[0].replace('？', "")];
+        let offered: Vec<Offered> = ["expert-1", "expert-2", "expert-3"].iter().zip(&asked).map(|(id, q)| offer_queries(&cx, M, &seat(&cx, id), &qs(&[q])).unwrap()).collect();
         assert_eq!(offered.iter().map(|o| (o.queued, o.echoed, o.again)).collect::<Vec<_>>(), [(1, 0, 0), (0, 1, 0), (0, 1, 0)]);
         let round = run_queries(&cx, M).await.unwrap();
         assert_eq!(counting.0.lock().unwrap().len(), 1, "one search for three seats");
@@ -1746,7 +1743,7 @@ mod tests {
         }
         // asked again once the answer is there: this seat has it, nothing more
         let n = cx.store.buffer(M, "expert-3").unwrap().len();
-        let o = offer_queries(&cx, M, &seat(&cx, "expert-3"), &qs(&[PAGES[3]])).unwrap();
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-3"), &qs(&[PAGES[0]])).unwrap();
         assert_eq!((o.served, o.queued, o.again), (0, 0, 1));
         assert_eq!(cx.store.buffer(M, "expert-3").unwrap().len(), n);
         // an echo whose twin failed is not searched on its own
@@ -1757,7 +1754,7 @@ mod tests {
         let mut failed = cx.store.queries(M).unwrap().remove(0);
         failed.state = QueryState::Failed;
         cx.store.put_query(M, &failed).unwrap();
-        open_query(&cx, "e1", "expert-2", PAGES[1]);
+        open_query(&cx, "e1", "expert-2", PAGES[0]);
         let round = run_queries(&cx, M).await.unwrap();
         assert!(counting.0.lock().unwrap().is_empty() && round.failed.len() == 1, "{:?}", round.failed);
     }
@@ -1807,10 +1804,11 @@ mod tests {
     }
 
     #[test]
-    fn the_same_question_is_told_by_its_character_pairs() {
-        // the rule: lower case, no space, no punctuation; then equal, or Dice over character pairs >= 0.75
+    fn the_same_question_is_the_same_words() {
+        // the rule: lower case, no space, no punctuation; then equal, letter for letter
         assert!(same_question("行道樹的蒸散量怎麼量？", " 行道樹 的蒸散量 怎麼量 "));
-        assert!(same_question("行道樹的蒸散量怎麼量", "行道樹蒸散量怎麼量？"));
+        assert!(!same_question("行道樹的蒸散量怎麼量", "行道樹蒸散量怎麼量？"), "one character less is other words");
+        assert!(!same_question("甲市行道樹每年修剪幾次？", "乙市行道樹每年修剪幾次？"), "one city is not another");
         assert!(same_question("Canopy Cover, how to measure?", "canopy cover how to measure"));
         assert!(!same_question("行道樹的根系有多深？", "行道樹的樹冠有多寬？"));
         assert!(!same_question("根系有多深", "樹冠有多寬"));

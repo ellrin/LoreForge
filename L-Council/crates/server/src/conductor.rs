@@ -1462,15 +1462,17 @@ impl Inner {
     /// A speech on a question said that the seat's material has no answer (or that the search person must look) and
     /// marked nothing: the quick lookup starts now with the author's sentence, and the seat is as if it had promised
     /// (asking, its hand comes with the report). The words already spoken stay. Not for a sentence that is no question,
-    /// nor when a lookup about it was asked already (open, running or done), nor when there is no search person.
+    /// nor when a seat already started a lookup for this sentence, nor when there is no search person.
     fn lookup_for_lacking_speech(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat) {
         let Ok(log) = self.cx.store.log(&m.id) else { return };
-        let Some(sentence) = lc_core::prompt::author_latest(&log).map(|u| u.text.trim().to_string()).filter(|t| lc_core::prompt::asks(t)) else { return };
+        let Some(asked) = lc_core::prompt::author_latest(&log).filter(|u| lc_core::prompt::asks(u.text.trim())) else { return };
+        let sentence = asked.text.trim().to_string();
         if m.search_seat().is_none() {
             return;
         }
-        // one lookup per matter: any request about this sentence (running or finished) is the answer to it
-        if self.cx.store.queries(&m.id).unwrap_or_default().iter().any(|q| desk::similar_question(&q.question, &sentence)) {
+        // one lookup of this kind per sentence of the author: a seat's lookup that started since he said it is the
+        // answer to it, whatever words that seat gave it (no comparison of the two questions: `desk::same_question`)
+        if self.cx.store.queries(&m.id).unwrap_or_default().iter().any(|q| desk::is_quick(q) && q.at >= asked.at) {
             return;
         }
         let question: String = sentence.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
