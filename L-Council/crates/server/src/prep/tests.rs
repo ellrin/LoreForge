@@ -1954,7 +1954,8 @@ async fn ghost_request(r: &Rig, m: &Meeting, seat: &str) -> (String, Vec<String>
     let out = ghost.brief(input).await;
     assert!(out.brief.is_some(), "{:?}", out.why);
     let ask = models.sent().into_iter().find(|(t, _)| t == task::GHOST).expect("the 背後靈 asked").1;
-    (ask.user, out.notes)
+    // the seat's material is the stable part of the request (`system`), what changes is in `user`
+    (format!("{}\n{}", ask.system, ask.user), out.notes)
 }
 
 #[tokio::test]

@@ -90,6 +90,37 @@ pub fn markdown_in(view: &MeetingView, zone: Zone) -> String {
     blocks.join("\n\n") + "\n"
 }
 
+/// The item opens with [`CLOSING_MARK`]: it is part of the scribe's closing.
+pub fn is_closing(i: &MinuteItem) -> bool {
+    i.text.trim_start().starts_with(CLOSING_MARK)
+}
+
+/// Where the last closing run of `items` is: `(start, end)`, end exclusive; `(0, 0)` when there is none. An item
+/// the scribe left unmarked inside the closing that has no label of its own (an 想法, a plain line) does not end the
+/// run: it is a plain record wherever it stands, and ending the run there would drop every marked item before it as
+/// "an earlier closing".
+pub fn closing_run(items: &[MinuteItem]) -> (usize, usize) {
+    let end = items.iter().rposition(is_closing).map_or(0, |n| n + 1);
+    let plain = |i: &MinuteItem| Label::split(i.text.trim_start().trim_start_matches(CLOSING_MARK)).0 == Label::Record;
+    let start = items[..end].iter().rposition(|i| !is_closing(i) && !plain(i)).map_or(0, |n| n + 1);
+    (start, end)
+}
+
+/// Where the closing at the very end of `items` begins (the last closing run, when nothing follows it); `items.len()`
+/// when the minutes do not end with a closing (an unmarked 想法 after its last item is still the closing). What follows the index is the author's wrap-up list: the tidying of old
+/// minutes never reads, folds or drops it ([`crate::export`]'s doc: it restates the whole meeting).
+pub fn closing_tail(items: &[MinuteItem]) -> usize {
+    let (start, end) = closing_run(items);
+    // an 想法 or a plain line the scribe left unmarked at the end of the closing belongs to it
+    let plain = |i: &MinuteItem| Label::split(i.text.trim_start()).0 == Label::Record;
+    // the run starts at its first marked item: the plain lines before it are old minutes
+    let first = items[start..end].iter().position(is_closing).map(|n| start + n);
+    match first {
+        Some(first) if items[end..].iter().all(plain) => first,
+        _ => items.len(),
+    }
+}
+
 /// The minutes of a meeting without a document, after its title and date (`blocks`): the 議題 as
 /// the author wrote it, then what he keeps (結論, 決定, 待辦, 未解), then his files, who sat there,
 /// and the rest of the record (記錄), the contradictions and the terms parked. There is no 改寫
@@ -112,13 +143,8 @@ fn talk_markdown(view: &MeetingView, mut blocks: Vec<String>, zone: Zone) -> Str
 
     // the items in the order they were written: where the last closing run is, and what each one is
     let items = &view.minutes.items;
-    let closing = |i: &MinuteItem| i.text.trim_start().starts_with(CLOSING_MARK);
-    let run_end = items.iter().rposition(closing).map_or(0, |n| n + 1);
-    // an item the scribe left unmarked inside the closing that has no label of its own (an 想法, a plain
-    // line) does not end the run: it is a plain record wherever it stands, and ending the run there would
-    // drop every marked item before it as "an earlier closing"
-    let plain = |i: &MinuteItem| Label::split(i.text.trim_start().trim_start_matches(CLOSING_MARK)).0 == Label::Record;
-    let run_start = items[..run_end].iter().rposition(|i| !closing(i) && !plain(i)).map_or(0, |n| n + 1);
+    let closing = |i: &MinuteItem| is_closing(i);
+    let (run_start, run_end) = closing_run(items);
     let has_closing = run_end > 0;
 
     // each group in time order (the sort is stable: what has the same time keeps its place); the
@@ -876,6 +902,22 @@ mod tests {
         v.minutes.items[3] = minute("2026-12-06T09:20:00Z", "結論：另一條。");
         let broken = markdown_in(&v, &east(0));
         assert!(broken.contains("- 09:20 作者：確認修剪紀錄有沒有日期。") && !broken.contains("量法分三種"), "{broken}");
+    }
+
+    #[test]
+    fn the_closing_at_the_end_is_found_for_the_tidying() {
+        let items = |texts: &[&str]| texts.iter().map(|t| minute("2026-12-06T09:00:00Z", t)).collect::<Vec<_>>();
+        // old minutes, then the closing run (an unmarked 想法 inside it and at its end belong to it)
+        let a = items(&["結論：甲。", "舊的一行沒有標籤。", "【整理】結論：乙。", "想法：丙。", "【整理】未解：丁。", "想法：戊。"]);
+        assert_eq!(closing_tail(&a), 2, "the plain line before the first marked item is old minutes");
+        // something labelled after it: the closing is no longer the end
+        let b = items(&["【整理】結論：乙。", "待辦（作者）：後來說的。"]);
+        assert_eq!(closing_tail(&b), 2);
+        // no closing
+        assert_eq!(closing_tail(&items(&["結論：甲。", "想法：乙。"])), 2);
+        assert_eq!(closing_tail(&[]), 0);
+        // the whole minutes are a closing
+        assert_eq!(closing_tail(&items(&["【整理】結論：乙。", "【整理】未解：丁。"])), 0);
     }
 
     #[test]

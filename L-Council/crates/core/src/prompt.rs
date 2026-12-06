@@ -527,8 +527,33 @@ pub fn is_terse(q: &str) -> bool {
     rest.is_some_and(|rest| n <= 20 && rest.split(|c: char| !c.is_alphanumeric() || PHRASE_CUT.contains(c)).map(|run| run.chars().count()).max().unwrap_or(0) <= TERSE_PHRASE)
 }
 
-/// The first instruction of the ask of a terse sentence.
-pub const TERSE_ASK: &str = "作者這句話很短。第一句先說你把它當成什麼：『如果你是問＿＿，』然後回答。照前面的討論還是有兩種讀法、答錯會白講，就只說一句：『你是問＿＿，還是＿＿？』，不要回答。\n";
+/// The first instruction of the ask of a terse sentence. A seat never only asks back at a terse sentence (the author
+/// dislikes being questioned as much as being misread): it says how it read him, then answers, in a few sentences.
+pub const TERSE_ASK: &str = "作者這句話很短。第一句先說你把它當成什麼：『如果你是問＿＿，』然後直接回答，一到三句。不要把問題丟回給作者，也不要只問一句；有兩種讀法時，挑最可能的那一種回答，另一種用半句帶過。\n";
+
+/// What a seat is told when its speech only asked a question back at a terse sentence: the same ask once more,
+/// with this line added (the conductor does it once, `Inner::model_speech`).
+pub const NO_ASK_BACK: &str = "不要反問，直接照你認為最可能的意思回答。";
+
+/// `line` (the seat's own hand line, if any) with [`NO_ASK_BACK`] added: the `line` of the situation of a second
+/// try ([`speech_ask_with`] takes the added line out again and says it as an instruction).
+pub fn with_no_ask_back(line: Option<&str>) -> String {
+    match line.map(str::trim).filter(|l| !l.is_empty()) {
+        Some(l) => format!("{l}\n{NO_ASK_BACK}"),
+        None => NO_ASK_BACK.to_string(),
+    }
+}
+
+/// The text has a sentence that states something: one that ends with 。 or ！ (a text of questions only has none).
+pub fn has_statement(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '。' | '！' | '!'))
+}
+
+/// A speech that only asks: it ends with a question mark and has no statement sentence ([`has_statement`]).
+pub fn only_asks(text: &str) -> bool {
+    let t = text.trim();
+    (t.ends_with('？') || t.ends_with('?')) && !has_statement(t)
+}
 
 /// Words that ask to close: 「好，先到這裡，把結論和待辦整理出來」. The one place that decides it
 /// ([`is_wrap_up`]): the conductor asks no seat for a hand then, and the scribe is told it is a wrap-up.
@@ -565,7 +590,8 @@ pub fn speech_ask(meeting: &Meeting, seat: &Seat, recent: &[Utterance], line: Op
 /// - A seat that speaks after another seat already answered the sentence is told what was just said,
 ///   as an early line.
 pub fn speech_ask_with(meeting: &Meeting, seat: &Seat, recent: &[Utterance], before: &[Utterance], answered: &[Utterance], line: Option<&str>) -> String {
-    let line = line.map(str::trim).filter(|l| !l.is_empty());
+    let again = line.is_some_and(|l| l.trim_end().ends_with(NO_ASK_BACK));
+    let line = line.map(|l| l.trim_end().trim_end_matches(NO_ASK_BACK)).map(str::trim).filter(|l| !l.is_empty());
     let Some(q) = author_latest(recent).map(|u| u.text.trim()).filter(|_| !line.is_some_and(is_report)) else {
         return format!("{}{}", speak_ask(line), tongue_line_of(meeting, recent));
     };
@@ -584,12 +610,19 @@ pub fn speech_ask_with(meeting: &Meeting, seat: &Seat, recent: &[Utterance], bef
     });
     s.push_str(match Length::of(q) {
         Length::Brief => "只用一到兩句話。不要條列。\n",
+        Length::Normal if terse => "共一到三句話。不要條列，不要標題。\n",
         Length::Normal => "共兩到五句話。不要條列，不要標題。\n",
         Length::Detail => "作者要細節：可以多講幾句，最多十句。不要條列，不要標題。\n",
     });
     s.push_str("只用參考資料裡有的；資料裡沒有的節號、數字、文獻不要用。\n");
-    // a meeting is a discussion: a seat gives its view; one question only when his meaning is open
-    s.push_str(VIEWS_NOT_QUESTIONS);
+    // a meeting is a discussion: a seat gives its view; one question only when his meaning is open. A terse sentence
+    // is never only asked back (TERSE_ASK), and a second try after a bare question says so again
+    if again {
+        s.push_str(NO_ASK_BACK);
+        s.push('\n');
+    } else if !terse {
+        s.push_str(VIEWS_NOT_QUESTIONS);
+    }
     if let Some(l) = line {
         s.push_str(&format!("你剛才舉手想補充：{l}（回答完以後和答案有關，才補這一點）\n"));
     }
@@ -649,6 +682,122 @@ pub fn lookup_hand(line: &str) -> Option<String> {
     let l = line.trim();
     let rest = l.strip_prefix("要查：").or_else(|| l.strip_prefix("要查:"))?;
     Some(rest.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(QUESTION_MAX).collect())
+}
+
+/// What a seat says when its material has no answer or when something must be looked up (the lines the
+/// 4B model wrote instead of 「要查：…」 in the real runs: 「資料裡沒有。」, 「資料裡沒有台北市公開行道樹清冊的總樹數，請搜尋人員查。」,
+/// 「資料裡沒有答案，請搜尋人員查。」, 「目前沒有足夠依據回答…」). One list; [`says_it_lacks`] is the one test of it.
+/// A phrase that is negated just before (「不要查」, 「不需要查」, 「不用查」) is not a match.
+pub const LACKS: [&str; 24] = [
+    "資料裡沒有",
+    "資料裡面沒有",
+    "資料中沒有",
+    "資料內沒有",
+    "參考資料沒有",
+    "沒有答案",
+    "沒有這個答案",
+    "沒有相關答案",
+    "沒有這個資料",
+    "沒有相關資料",
+    "沒有資料",
+    "沒有這個數字",
+    "沒有相關數字",
+    "沒有數字",
+    "沒有足夠依據",
+    "沒有足夠的依據",
+    "查不到",
+    "需要查",
+    "要查",
+    "要搜尋人員",
+    "請搜尋人員",
+    "需要搜尋人員",
+    "請搜尋",
+    "找不到答案",
+];
+
+/// A seat that has not got the answer says so in these words, or says it is not sure and must look it up
+/// (「我不確定，要查一下」: 不確定 and 查 both).
+fn lack_spans(text: &str) -> Vec<(usize, usize)> {
+    const NEGATED: [char; 3] = ['不', '別', '免'];
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for p in LACKS {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(p) {
+            let at = from + at;
+            let end = at + p.len();
+            let mut before = text[..at].chars().rev();
+            let (c1, c2) = (before.next(), before.next());
+            let negated = (p.starts_with('要') || p.starts_with('需')) && (c1.is_some_and(|c| NEGATED.contains(&c)) || (c1 == Some('需') && c2.is_some_and(|c| NEGATED.contains(&c))));
+            if !negated && !spans.iter().any(|(a, b)| at >= *a && end <= *b) {
+                spans.push((at, end));
+            }
+            from = end;
+        }
+    }
+    if spans.is_empty()
+        && let (Some(a), Some(b)) = (text.find("不確定"), text.find('查'))
+        && b > a
+    {
+        spans.push((a, a + "不確定".len()));
+    }
+    spans.sort_unstable();
+    spans
+}
+
+/// The text says the seat's material has no answer, or that it must be looked up ([`LACKS`]).
+pub fn says_it_lacks(text: &str) -> bool {
+    !lack_spans(text).is_empty()
+}
+
+/// How many characters of `text` are not the lacking phrases and not punctuation or space: what is left to be
+/// an answer of its own.
+pub fn lacks_rest(text: &str) -> usize {
+    let spans = lack_spans(text);
+    let mut rest = String::new();
+    let mut at = 0;
+    for (a, b) in spans {
+        if a >= at {
+            rest.push_str(&text[at..a]);
+            at = b;
+        } else if b > at {
+            at = b;
+        }
+    }
+    rest.push_str(&text[at..]);
+    rest.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// A line that says it lacks the answer and has more than this many characters besides the phrase is an answer
+/// as well: the seat speaks (and a lookup is still started if its speech says it lacks something).
+pub const LACK_ANSWER_CHARS: usize = 25;
+
+/// A question text after 「要查：」 shorter than this is not a question (the author's own sentence is looked up).
+const TRIVIAL_QUESTION: usize = 4;
+
+/// The author's sentence is a question: a ？ in it, a correction, or one of the usual question words in its last
+/// sentence (嗎 呢 幾 多少 怎麼 為什麼 是不是 …).
+pub fn asks(text: &str) -> bool {
+    let text = text.trim();
+    if Kind::of(text) == Kind::Correction || text.contains('？') || text.contains('?') {
+        return true;
+    }
+    const WORDS: [&str; 17] = ["嗎", "呢", "多少", "怎麼", "怎樣", "為什麼", "為何", "是不是", "要不要", "能不能", "可不可以", "有沒有", "會不會", "哪", "什麼", "誰", "還是"];
+    let last = text.split(['。', '！', '!', '\n']).map(str::trim).rfind(|s| !s.is_empty()).unwrap_or("");
+    WORDS.iter().any(|w| last.contains(w)) || (last.contains('幾') && !last.contains("幾乎"))
+}
+
+/// What a seat's hand line asks to look up, for the author's `sentence`. (i) 「要查：<問題>」: the question after it,
+/// or, when that is no question (nothing or fewer than a few characters) and the sentence asks, the sentence.
+/// (ii) A line that says it lacks the answer ([`says_it_lacks`]) with no answer of its own (at most
+/// [`LACK_ANSWER_CHARS`] characters besides the phrase), when the sentence is a question: the sentence. The model's
+/// format is not relied on: what it wrote decides. `None` = an ordinary hand.
+pub fn lookup_of_hand(line: &str, sentence: &str) -> Option<String> {
+    let sentence = sentence.trim();
+    let own = || sentence.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(QUESTION_MAX).collect::<String>();
+    if let Some(q) = lookup_hand(line) {
+        return Some(if q.chars().count() < TRIVIAL_QUESTION && asks(sentence) && !sentence.is_empty() { own() } else { q });
+    }
+    (!sentence.is_empty() && asks(sentence) && says_it_lacks(line) && lacks_rest(line) <= LACK_ANSWER_CHARS).then(own)
 }
 
 /// The third form of a hand, said in the ask: for a fact that is not in the seat's 參考資料.
@@ -1253,7 +1402,7 @@ mod tests {
         assert!(ask("為什麼？根據是什麼？").contains("再說根據：資料裡哪一份"));
         assert!(ask("這一節最大的問題會是什麼？").contains("第一句就把答案說出來"), "an open question is not a definition");
         assert!(ask("這一節最大的問題會是什麼？").contains(VIEWS_NOT_QUESTIONS), "a seat gives its view; it asks only which of two readings he meant");
-        assert!(ask("詳細說一下怎麼量").contains("最多十句") && ask("那第二年呢？").contains("共兩到五句話"));
+        assert!(ask("詳細說一下怎麼量").contains("最多十句") && ask("那第二年呢？").contains("共一到三句話"));
         // the cap of a speech follows: a brief one three, the usual six, a detailed one ten
         assert_eq!([Length::of("重點？").cap(), Length::of("那第二年呢？").cap(), Length::of("細節呢？").cap()], [3, 6, crate::SENTENCES_MAX]);
         // a long sentence that merely has 重點 or 細節 in it (the opening question of a real meeting) asks for no length
@@ -1445,7 +1594,8 @@ mod tests {
         let lines: Vec<&str> = ask.lines().collect();
         // the first instruction line is the reading line; the answer-first line of a plain question is gone
         assert_eq!((lines[0], lines[1]), ("〔現在〕輪到你發言。", TERSE_ASK.trim_end()), "{ask}");
-        assert!(!ask.contains("第一句就把答案說出來") && ask.contains("你是問＿＿，還是＿＿？"), "{ask}");
+        assert!(!ask.contains("第一句就把答案說出來") && !ask.contains("你是問＿＿，還是＿＿？"), "a terse sentence is never only asked back: {ask}");
+        assert!(ask.contains("如果你是問＿＿，") && ask.contains("共一到三句話") && !ask.contains(VIEWS_NOT_QUESTIONS), "{ask}");
         // right above his sentence: the two things said before it, whole (not their gists)
         let above = ask.find("〔前面剛說的〕").unwrap();
         let task = ask.find("〔你要回答的就是作者的這句話〕「分兩階段可以嗎？」").unwrap();
@@ -1559,5 +1709,130 @@ mod tests {
         }
         // what the author said counts too, and nothing is flagged when there is no number at all
         assert!(unsupported("你說三年，那就先照三年。", &["【作者】三年"]).is_empty() && unsupported("可以分兩階段，先做分割。", &[]).is_empty());
+    }
+
+    /// Every hand and speech answer of the real runs (the traces of 2026-12-06) that said the seat's material has
+    /// no answer or that someone must look: true; every other hand and speech line of those runs: false.
+    #[test]
+    fn a_table_of_the_real_lines_says_which_lack_the_answer() {
+        let lacks = [
+            // trace4: the hand step and the speech after 「台北市公開的行道樹清冊大概有幾棵樹？」
+            "資料裡沒有。",
+            "資料裡沒有台北市公開行道樹清冊的總樹數，請搜尋人員查。",
+            // trace4: the hand step after the number question
+            "資料裡沒有答案，請搜尋人員查。",
+            // trace4: the speech that did mark it (the marker is taken out before the test: this is its words)
+            "目前沒有足夠依據回答需要補多少張標註才夠，因為 project-notes.md 只提到約兩千張標記且未列出分割指標或健康判讀的準確率門檻。",
+            // other words of the same kind
+            "我不確定，要查一下。",
+            "這個數字需要查。",
+            "查不到這個數字。",
+            "資料中沒有這個數字。",
+            "請搜尋人員確認。",
+            "目前沒有相關資料。",
+        ];
+        for l in lacks {
+            assert!(says_it_lacks(l), "{l}");
+        }
+        let has = [
+            "略過",
+            "資料量不足與評估指標缺失是最大問題。",
+            "小樣本與季節變化是最大風險，需誠實寫成缺口與備案。",
+            "最大問題是街景季節不全與冬季落葉，導致健康判讀準確率僅三成且無法跨季節驗證。",
+            "建議放：樹冠分割指標、健康分類準確率、空間交叉驗證結果。",
+            "第三年聚焦跨城市推廣與部署效能驗證。",
+            "建議將健康判讀與季節、無標記影像合併，避免年度對不上。",
+            "第一年做分割、第二年做健康判讀，這樣分可以嗎？",
+            "缺乏季節變異與無標記影像，導致覆蓋率與健康評估不穩。",
+            "資料僅三個街區，跨城泛化風險大，季節變異不足影響評估。",
+            "評估分層報：分割 IoU、健康分類、覆蓋率誤差與端到端。",
+            "先交代資料來源、規模、標記方式與授權條款。",
+            "資料小節需補充：街景影像授權、標註來源與品質，目前授權未確認。",
+            "但搜尋剛查到的幾個資料集尚未查證授權條款，計畫書中需要寫明。",
+            "notes 未寫演算法與比較基準，計畫書中尚未包含此策略。",
+            "這一點不需要查，資料裡寫得很清楚。",
+            "不要查了，先照資料寫。",
+        ];
+        for l in has {
+            assert!(!says_it_lacks(l), "{l}");
+        }
+        // the one line of the runs that states the lack in other words (「目前沒有專門標行道樹的公開街景資料集」) had the marker
+        // with it, which is the path that was always there
+        assert_eq!(split_lookup("目前沒有專門標行道樹的公開街景資料集。\n〔要查：專門標行道樹的公開街景資料集名稱與大小〕").question.as_deref(), Some("專門標行道樹的公開街景資料集名稱與大小"));
+    }
+
+    #[test]
+    fn a_hand_that_says_the_material_has_no_answer_is_a_lookup() {
+        let fact = "台北市公開的行道樹清冊大概有幾棵樹？";
+        // the author's sentence is the question, with or without the prefix
+        for line in ["資料裡沒有。", "資料裡沒有台北市公開行道樹清冊的總樹數，請搜尋人員查。", "資料裡沒有答案，請搜尋人員查。", "要查"] {
+            assert_eq!(lookup_of_hand(line, fact).as_deref(), Some(fact), "{line}");
+        }
+        // a question after 「要查：」 wins when it is one
+        assert_eq!(lookup_of_hand("要查：台北市行道樹清冊的總樹數", fact).as_deref(), Some("台北市行道樹清冊的總樹數"));
+        // and when it is trivial the sentence is used
+        assert_eq!(lookup_of_hand("要查：", fact).as_deref(), Some(fact));
+        assert_eq!(lookup_of_hand("要查：樹", fact).as_deref(), Some(fact));
+        // a line that says it lacks the answer and gives one of its own (more than 25 characters besides) is a hand
+        let both = "資料裡沒有清冊的總樹數，但專案的標記資料約兩千張，來自三個街區，健康判讀準確率約八成";
+        assert!(says_it_lacks(both) && lacks_rest(both) > LACK_ANSWER_CHARS);
+        assert_eq!(lookup_of_hand(both, fact), None);
+        // an ordinary hand
+        assert_eq!(lookup_of_hand("第三年聚焦跨城市推廣與部署效能驗證。", fact), None);
+        assert_eq!(lookup_of_hand("略過", fact), None);
+        // the phrase is cut out of what is counted
+        assert_eq!(lacks_rest("資料裡沒有。"), 0);
+        assert!(lacks_rest("資料裡沒有台北市公開行道樹清冊的總樹數，請搜尋人員查。") <= LACK_ANSWER_CHARS);
+    }
+
+    #[test]
+    fn a_lacking_phrase_on_a_statement_starts_nothing() {
+        // not a question: nothing is looked up for a line of this kind (the marker path stays as it was)
+        for s in ["我想把評估分開看。", "好，先到這裡。", "第二年做健康判讀。"] {
+            assert_eq!(lookup_of_hand("資料裡沒有，請搜尋人員查。", s), None, "{s}");
+        }
+        assert_eq!(lookup_of_hand("資料裡沒有。", ""), None);
+        // the prefix path is as it was for a statement: the seat's own words
+        assert_eq!(lookup_of_hand("要查：台北市行道樹清冊的總樹數", "我想把評估分開看。").as_deref(), Some("台北市行道樹清冊的總樹數"));
+        assert_eq!(lookup_of_hand("要查：", "我想把評估分開看。").as_deref(), Some(""));
+        assert!(asks("台北市公開的行道樹清冊大概有幾棵樹？") && asks("那第三年呢？") && asks("評估要分開嗎") && !asks("我想把評估分開看。"));
+    }
+
+    #[test]
+    fn a_terse_sentence_is_answered_with_its_reading_never_only_a_question() {
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        let log = vec![author(1, "評估那一節要放哪幾個指標？"), seat_said(2, "expert-1", "放分割 IoU、健康分類準確率。"), author(3, "那第三年呢？")];
+        let ask = speech_ask(&m, seat, &log, None);
+        assert!(is_terse("那第三年呢？"));
+        // the reading first, then the answer, a few sentences; the permission to ask back is gone
+        assert!(ask.contains("如果你是問＿＿，") && ask.contains("然後直接回答，一到三句") && ask.contains("不要把問題丟回給作者"), "{ask}");
+        assert!(!ask.contains(VIEWS_NOT_QUESTIONS) && !ask.contains("還是＿＿？") && !ask.contains("共兩到五句話"), "{ask}");
+        // a sentence that is not terse keeps the general rule
+        let plain = speech_ask(&m, seat, &[author(1, "樹蔭到底降幾度？")], None);
+        assert!(plain.contains(VIEWS_NOT_QUESTIONS) && !plain.contains(TERSE_ASK), "{plain}");
+    }
+
+    #[test]
+    fn a_speech_that_only_asks_back_is_asked_once_more() {
+        // what a speech that only asks is (the real one: two readings that are the same thing)
+        assert!(only_asks("你是問第三年要怎麼規劃，還是問第三年要聚焦什麼？"));
+        assert!(only_asks("你是問甲，還是乙?"));
+        assert!(!only_asks("如果你是問第三年的規劃，第三年聚焦跨城市推廣。你是問別的嗎？"));
+        assert!(!only_asks("第三年聚焦跨城市推廣。"));
+        assert!(!only_asks("你是問甲，還是乙？前者是時間軸上的剩餘部分，後者是內容上的重點分配。"));
+        // the second ask carries the line, once, as an instruction (and the seat's own hand line stays)
+        let m = sample::meeting();
+        let seat = m.seat("expert-1").unwrap();
+        let log = vec![author(1, "評估那一節要放哪幾個指標？"), seat_said(2, "expert-1", "放分割 IoU。"), author(3, "那第三年呢？")];
+        let line = with_no_ask_back(Some("第三年聚焦跨城市推廣"));
+        let again = speech_ask(&m, seat, &log, Some(&line));
+        assert_eq!(again.matches(NO_ASK_BACK).count(), 1, "{again}");
+        assert!(again.contains("你剛才舉手想補充：第三年聚焦跨城市推廣（") && !again.contains(&format!("你剛才舉手想補充：第三年聚焦跨城市推廣\n{NO_ASK_BACK}")), "{again}");
+        let only = speech_ask(&m, seat, &log, Some(&with_no_ask_back(None)));
+        assert_eq!(only.matches(NO_ASK_BACK).count(), 1, "{only}");
+        assert!(!only.contains("你剛才舉手想補充"), "{only}");
+        // the first ask has none
+        assert!(!speech_ask(&m, seat, &log, None).contains(NO_ASK_BACK));
     }
 }

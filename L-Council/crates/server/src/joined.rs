@@ -223,7 +223,7 @@ struct Served {
 /// `search_ms`. An author sentence with 「查」 makes the seat that answers promise a lookup
 /// ([`Promising`]).
 fn served(dir: &std::path::Path, hand_ms: u64, search_ms: u64) -> Served {
-    let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。", "pages": [{"title": "樹冠覆蓋率", "url": "https://example.org/canopy"}]}).to_string()]).with_sources(&["https://example.org/canopy"]));
+    let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。", "answered": true, "pages": [{"title": "樹冠覆蓋率", "url": "https://example.org/canopy"}]}).to_string()]).with_sources(&["https://example.org/canopy"]));
     let experts = json!({"experts": [{"name": "微氣候", "field": "都市微氣候", "why": "氣溫的量測"}, {"name": "樹木", "field": "都市林業", "why": "樹種與樹冠"}, {"name": "統計", "field": "實驗設計與統計", "why": "樣本與推論"}]});
     let talk_experts = json!({"experts": [{"name": "量測", "field": "遙測與量測方法", "why": "十份的量法不同"}, {"name": "樹籍", "field": "行道樹管理與修剪", "why": "修剪紀錄與樹籍"}]});
     let talk_brief = r#"{"brief":"議題從本領域看：十份的量法分三種，修剪前後的對照還沒有人做；要確認紀錄的日期。","overall":"十份是行道樹與路面溫度的筆記，量法不同。","queries":["修剪對遮蔭的影響怎麼量？"]}"#;
@@ -265,7 +265,7 @@ fn served(dir: &std::path::Path, hand_ms: u64, search_ms: u64) -> Served {
                 keyed(
                     "修剪前後的樹冠對照",
                     pages,
-                    Arc::new(MockProvider::new(vec![json!({"answer": "修剪前後的樹冠對照在幾篇研究裡做過。做法是用空拍影像比較同一街段修剪前後的樹冠，再對上路面溫度。", "pages": [{"title": "修剪前後的樹冠", "url": "https://example.org/pruning"}]}).to_string()]).with_sources(&["https://example.org/pruning"])),
+                    Arc::new(MockProvider::new(vec![json!({"answer": "修剪前後的樹冠對照在幾篇研究裡做過。做法是用空拍影像比較同一街段修剪前後的樹冠，再對上路面溫度。", "answered": true, "pages": [{"title": "修剪前後的樹冠", "url": "https://example.org/pruning"}]}).to_string()]).with_sources(&["https://example.org/pruning"])),
                 ),
                 search_ms,
             )),
@@ -346,7 +346,7 @@ fn the_walk_has_ten_files_and_one_of_them_has_no_text() {
 #[tokio::test]
 async fn a_meeting_runs_from_where_the_author_looks_to_a_seat_s_new_notes_and_a_rewrite() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。", "pages": [{"title": "樹冠覆蓋率", "url": "https://example.org/canopy"}]}).to_string()]).with_sources(&["https://example.org/canopy"]));
+    let pages: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![json!({"answer": "樹冠覆蓋率是樹冠投影面積除以街道面積。", "answered": true, "pages": [{"title": "樹冠覆蓋率", "url": "https://example.org/canopy"}]}).to_string()]).with_sources(&["https://example.org/canopy"]));
     let models = Arc::new(Models::with_providers(vec![
         (task::HAND, mock(&["樣本只有三條街", "樣本只有三條街", "樣本只有三條街"])),
         (task::SPEAK, mock(&["這一段的推論太快。樣本只有三條街。夜間的資料也還沒有。"])),

@@ -172,6 +172,14 @@ fn brief_system_talk(seat: &Seat) -> String {
     s
 }
 
+/// The request's `system`: the instructions, then the seat's whole stable material, the same bytes for the same seat from
+/// one brief to the next while its material is not added to ([`Library::stable`]). Everything that changes (the record,
+/// its notes now, this exchange, the questions asked, new search answers, the paper marked at the section) is in the
+/// request's `user`.
+fn stable_system(seat: &Seat, meeting: &Meeting, library: &Library) -> String {
+    format!("{}\n{}", brief_system(seat, meeting), library.stable.trim_end())
+}
+
 fn brief_schema() -> serde_json::Value {
     json!({
         "type": "object",
@@ -274,10 +282,21 @@ fn pictures_text(paper: &PaperDoc, attached: &[&str], refused: &[&str]) -> Strin
     s
 }
 
+/// The seat's material in the two places a request keeps it ([`library_text`]).
+struct Library {
+    /// What does not change during a meeting: the 會前閱讀 parts and the like, in the order they were written. It is
+    /// part of the request's `system`, after the instructions, so that two requests of one seat start with the same
+    /// bytes (the cloud's prompt cache can only read a prefix that is byte for byte the same).
+    stable: String,
+    /// What came in during the meeting (a search answer), after the stable parts in time order: it goes to the request's
+    /// `user`, where the record and the exchange are, because it grows.
+    fresh: String,
+}
+
 /// The seat's material, every part with where it came from, at most [`LIBRARY_TOKENS`]: when it is
 /// more, the oldest 會前閱讀 parts are left out first (then the oldest of the rest), and `notes`
-/// says how many.
-fn library_text(library: &[BufferPart], talk: bool, notes: &mut Vec<String>) -> String {
+/// says how many. The parts a search answer made ([`BufferSource::Search`]) are `fresh`, the others `stable`.
+fn library_text(library: &[BufferPart], talk: bool, notes: &mut Vec<String>) -> Library {
     let mut order: Vec<usize> = (0..library.len()).collect();
     order.sort_by_key(|&i| library[i].seq);
     let rendered: Vec<String> = library.iter().map(|p| format!("〔材料・{}〕\n{}\n\n", source_label(p.source, talk), p.text.trim())).collect();
@@ -295,14 +314,23 @@ fn library_text(library: &[BufferPart], talk: bool, notes: &mut Vec<String>) -> 
     if dropped > 0 {
         notes.push(format!("這位專家的材料超過 {LIBRARY_TOKENS}，最舊的 {dropped} 份沒有讀到（先丟會前閱讀的）。"));
     }
-    let mut s = String::from("〔這位專家手上的材料〕\n");
-    if library.len() == dropped {
-        s.push_str("（沒有）\n\n");
+    let left = &left;
+    let kept = |fresh: bool| order.iter().copied().filter(move |&i| !left[i] && (library[i].source == BufferSource::Search) == fresh);
+    let mut stable = String::from("〔這位專家手上的材料〕\n");
+    if kept(false).next().is_none() {
+        stable.push_str("（沒有）\n\n");
     }
-    for i in order.into_iter().filter(|&i| !left[i]) {
-        s.push_str(&rendered[i]);
+    for i in kept(false) {
+        stable.push_str(&rendered[i]);
     }
-    s
+    let mut fresh = String::new();
+    if kept(true).next().is_some() {
+        fresh.push_str("〔這位專家手上的材料・這場會議裡查到的〕\n");
+        for i in kept(true) {
+            fresh.push_str(&rendered[i]);
+        }
+    }
+    Library { stable, fresh }
 }
 
 /// The record: the scribe's minutes (all items), then the utterances, at most [`UTTERANCE_TOKENS`],
@@ -449,7 +477,8 @@ impl CloudGhost {
             return CloudGhost::brief_ask_talk(input, section);
         }
         let mut notes = Vec::new();
-        let mut ask = Ask::new(brief_system(&input.seat, &input.meeting), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
+        let library = library_text(&input.library, false, &mut notes);
+        let mut ask = Ask::new(stable_system(&input.seat, &input.meeting, &library), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
         let (mut attached, mut refused) = (Vec::new(), Vec::new());
         for (file, picture) in &input.pictures {
             if ask.picture(picture) {
@@ -461,7 +490,7 @@ impl CloudGhost {
         }
         let mut user = paper_text(&input.paper, &input.part, &attached, &refused);
         user.push_str(&pictures_text(&input.paper, &attached, &refused));
-        user.push_str(&library_text(&input.library, false, &mut notes));
+        user.push_str(&library.fresh);
         user.push_str(&record_text(&input.meeting, &input.minutes, &input.log, &mut notes));
 
         let title = section.title.trim();
@@ -483,9 +512,10 @@ impl CloudGhost {
     /// exchange and questions. No picture is attached (the 議題 has none).
     fn brief_ask_talk(input: &BriefIn, section: &PaperSection) -> (Ask, Vec<String>) {
         let mut notes = Vec::new();
-        let ask = Ask::new(brief_system(&input.seat, &input.meeting), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
+        let library = library_text(&input.library, true, &mut notes);
+        let ask = Ask::new(stable_system(&input.seat, &input.meeting, &library), String::new()).json(brief_schema()).cloud(&input.seat.role.cloud);
         let mut user = talk_text(section, &input.meeting);
-        user.push_str(&library_text(&input.library, true, &mut notes));
+        user.push_str(&library.fresh);
         user.push_str(&record_text(&input.meeting, &input.minutes, &input.log, &mut notes));
         let have = |b: &Option<lc_core::Brief>| b.as_ref().map(|b| b.text.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| "（還沒有）".into());
         user.push_str(&format!("\n〔這位專家現在的資料・全部內容〕\n{}\n\n〔這位專家現在的資料・議題〕\n{}\n\n", have(&input.overall), have(&input.brief)));
@@ -647,6 +677,12 @@ mod tests {
             json!({"brief": brief, "overall": overall, "queries": queries}).to_string()
         }
 
+        /// A ghost over several scripted answers.
+        fn ghost2(answers: &[&str]) -> (CloudGhost, Arc<Models>) {
+            let models = scripted(answers);
+            (CloudGhost::new(models.clone()), models)
+        }
+
         /// A ghost over one scripted answer, and the models to look at what was sent.
         fn ghost(answer: &str) -> (CloudGhost, Arc<Models>) {
             let models = scripted(&[answer]);
@@ -692,12 +728,14 @@ mod tests {
             let marked = user.lines().find(|l| l.contains(MARKED)).unwrap();
             assert!(marked.starts_with("〔第 2 節：方法（method.tex）〕"), "{marked}");
 
-            // the material, every part with where it came from, in the order of the request
-            let material = &user[at(user, "〔這位專家手上的材料〕")..at(user, "〔會議記錄・書記整理〕")];
-            let library = material;
+            // the material, every part with where it came from: what does not change is in the instructions (`system`), a
+            // search answer (it came during the meeting) with the record
+            let material = material(&ask);
             for (marker, label) in [("UNIQ-PAPER-PART", "論文"), ("UNIQ-PREP-PART", "會前閱讀"), ("UNIQ-SEARCH-ANSWER", "查到的")] {
-                assert!(library.contains(&format!("〔材料・{label}〕\n{marker}")), "{marker} is not under its label");
+                assert!(material.contains(&format!("〔材料・{label}〕\n{marker}")), "{marker} is not under its label");
             }
+            assert!(ask.system.contains("UNIQ-PAPER-PART") && ask.system.contains("UNIQ-PREP-PART") && !ask.system.contains("UNIQ-SEARCH-ANSWER"));
+            assert!(user.contains("UNIQ-SEARCH-ANSWER") && !user.contains("UNIQ-PREP-PART"));
             for p in &parts {
                 assert!(material.contains(p.text.trim()), "a part of the material is missing: {}", p.text.chars().take(20).collect::<String>());
             }
@@ -719,7 +757,7 @@ mod tests {
             }
             assert!(user[at(user, ASKED_HEAD)..].contains("- UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量（已查到）"));
             // the order is the order of the brief
-            let heads = ["〔整篇論文〕", "〔這位專家手上的材料〕", "〔會議記錄・書記整理〕", "〔這位專家現在的資料・全篇〕", "〔作者現在看的地方〕", "〔這一次的問答〕", ASKED_HEAD, "〔現在〕"];
+            let heads = ["〔整篇論文〕", FRESH_HEAD, "〔會議記錄・書記整理〕", "〔這位專家現在的資料・全篇〕", "〔作者現在看的地方〕", "〔這一次的問答〕", ASKED_HEAD, "〔現在〕"];
             let places: Vec<usize> = heads.iter().map(|h| at(user, h)).collect();
             assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
             assert!(user.ends_with("這一節寫新版的資料。全篇的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。\n"));
@@ -750,7 +788,96 @@ mod tests {
             let ask = sent_once(&models);
             // the fingerprint also covers the sample text (`lc_core::sample`) and `prompt::render_said`: when it
             // fails, check which of the three changed before retaking the numbers from this request
-            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (3310, 2704400172088089615, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
+            // the request is the one it was, with the seat's material that does not change in the instructions (`system`) and what
+            // changes in `user` (the search answer under its own heading): before, the same words were
+            // (3310, 2704400172088089615, 32650, 10390977670192911575) in bytes
+            let instructions = brief_system(&brief_in().seat, &brief_in().meeting).chars().count();
+            eprintln!("SIZES (chars) of the sample meeting: system {} (instructions {instructions}, stable material {}), user {}", ask.system.chars().count(), ask.system.chars().count() - instructions, ask.user.chars().count());
+            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (14408, 11249806673729262734, 21612, 7963252525633096982), "the request of a meeting about a paper changed");
+        }
+
+        /// A request's whole text, to look for a block in either part.
+        fn whole(ask: &Ask) -> String {
+            format!("{}\n{}", ask.system, ask.user)
+        }
+
+        /// Two briefs of one seat, the second after more was said, a search answer came and the author looked elsewhere:
+        /// the instructions and the seat's material are the same bytes in both (a prompt cache reads a prefix that is
+        /// the same, and nothing that changes comes before it); what changes is in `user`.
+        #[tokio::test]
+        async fn two_briefs_of_one_seat_share_their_whole_system_text() {
+            for talk in [false, true] {
+                let first = if talk { talk_in() } else { brief_in() };
+                let mut second = first.clone();
+                second.exchange = vec![say(1030, "author", "UNIQ-SECOND-QUESTION 那量測高度呢？")];
+                second.log.push(say(1030, "author", "UNIQ-SECOND-QUESTION 那量測高度呢？"));
+                second.minutes.items.push(lc_core::MinuteItem { at: String::new(), text: "UNIQ-SECOND-MINUTE 新的一條。".into(), refs: vec![1030] });
+                second.brief = Some(Brief { version: 3, ..Brief::new(&second.part, "UNIQ-SECOND-BRIEF 新的筆記。", "s", 0) });
+                second.queries = vec![query("UNIQ-SECOND-ASKED 新問過的問題", QueryState::Open)];
+                // a search answer that arrived in the meantime: not in the stable block
+                second.library.push(BufferPart { source: BufferSource::Search, seq: 99, ..sample::part(BufferSource::Search, "UNIQ-ARRIVED-ANSWER 剛查到的答案。") });
+                let (ghost, models) = ghost2(&[&answer("好。", None, &[]), &answer("好。", None, &[])]);
+                ghost.brief(first.clone()).await;
+                ghost.brief(second.clone()).await;
+                let sent = models.sent();
+                assert_eq!(sent.len(), 2);
+                let (a, b) = (&sent[0].1, &sent[1].1);
+                assert_eq!(a.system, b.system, "talk={talk}: the whole system text is the same, byte for byte");
+                assert_ne!(a.user, b.user);
+                // it holds the instructions and every part of the material that was there before the meeting went on
+                assert!(a.system.contains("你只為這一位專家工作") && a.system.contains("〔這位專家手上的材料〕"), "{}", a.system);
+                for p in first.library.iter().filter(|p| p.source != BufferSource::Search) {
+                    assert!(a.system.contains(p.text.trim()), "talk={talk}: a part of the material is not in the system text");
+                }
+                // what changes is in `user`, and a search answer is there (and not before the record), never in `system`
+                for changing in ["UNIQ-SECOND-QUESTION", "UNIQ-SECOND-MINUTE", "UNIQ-SECOND-BRIEF", "UNIQ-SECOND-ASKED", "UNIQ-ARRIVED-ANSWER", "UNIQ-EXCHANGE-QUESTION", "UNIQ-LAST-UTTERANCE"] {
+                    assert!(!a.system.contains(changing) && !b.system.contains(changing), "{changing} is in the system text");
+                }
+                for changing in ["UNIQ-SECOND-QUESTION", "UNIQ-SECOND-MINUTE", "UNIQ-SECOND-BRIEF", "UNIQ-SECOND-ASKED", "UNIQ-ARRIVED-ANSWER"] {
+                    assert!(b.user.contains(changing) && !a.user.contains(changing), "{changing}");
+                }
+                assert!(b.user.find("UNIQ-ARRIVED-ANSWER").unwrap() < b.user.find("〔會議記錄・書記整理〕").unwrap());
+            }
+        }
+
+        /// Nothing is added or removed, only moved: every block the request had before (the paper, the figures' list, each part of the
+        /// material under its label, the record, what the seat has, where the author looks, the exchange, the questions asked, the
+        /// last line, and the instructions) is in the request now, in `system` or in `user`.
+        #[tokio::test]
+        async fn nothing_the_ghost_read_before_is_missing() {
+            for talk in [false, true] {
+                let mut input = if talk { talk_in() } else { brief_in() };
+                input.queries = vec![query("UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量", QueryState::Done)];
+                let (ghost, models) = ghost(&answer("好。", None, &[]));
+                ghost.brief(input.clone()).await;
+                let all = whole(&sent_once(&models));
+                let mut blocks: Vec<String> = Vec::new();
+                blocks.push(brief_system(&input.seat, &input.meeting));
+                if talk {
+                    let section = input.paper.section(&input.part).unwrap();
+                    blocks.push(talk_text(section, &input.meeting));
+                } else {
+                    blocks.push(paper_text(&input.paper, &input.part, &[], &[]));
+                }
+                let mut notes = Vec::new();
+                for p in &input.library {
+                    blocks.push(format!("〔材料・{}〕\n{}\n\n", source_label(p.source, talk), p.text.trim()));
+                }
+                blocks.push(record_text(&input.meeting, &input.minutes, &input.log, &mut notes));
+                blocks.push(exchange_text(&input));
+                for b in [&input.overall, &input.brief] {
+                    blocks.push(b.as_ref().unwrap().text.trim().to_string());
+                }
+                if !talk {
+                    let v = input.view.as_ref().unwrap();
+                    blocks.push(format!("當前段落是第 {} 段。", v.current + 1));
+                }
+                for (n, b) in blocks.iter().enumerate() {
+                    assert!(all.contains(b.trim_end()), "talk={talk}: block {n} is missing from the request: {}", b.chars().take(60).collect::<String>());
+                }
+                assert!(all.ends_with("否則 overall 填 null。\n"), "{all}");
+                assert!(notes.is_empty());
+            }
         }
 
         /// What the 背後靈 is asked to write is notes, not a speech: a local model that is handed a ready speech
@@ -834,7 +961,7 @@ mod tests {
             // the 議題 in full, then every file by its whole title with its kind, pages and what could not be read
             let topic = &user[at(user, "〔議題〕")..at(user, "〔作者給的檔案〕")];
             assert!(topic.contains(&meeting.purpose), "{topic}");
-            let files = &user[at(user, "〔作者給的檔案〕")..at(user, "〔這位專家手上的材料〕")];
+            let files = &user[at(user, "〔作者給的檔案〕")..at(user, "〔會議記錄・書記整理〕")];
             for (n, c) in meeting.contents.iter().enumerate() {
                 assert!(files.contains(&format!("{}. {}（", n + 1, c.title)), "{}", c.title);
                 assert!(!user.contains(&c.path), "a path is not sent");
@@ -844,8 +971,9 @@ mod tests {
             assert!(files.contains("volunteer-survey-notes.md（文字檔）"), "{files}");
 
             // the material, a part of the "paper" under the 議題; then the record, what the seat has, the exchange, the questions
-            let material = &user[at(user, "〔這位專家手上的材料〕")..at(user, "〔會議記錄・書記整理〕")];
+            let material = material(&ask);
             assert!(material.starts_with("〔這位專家手上的材料〕\n〔材料・議題〕\n") && material.contains("〔材料・會前閱讀〕\nUNIQ-NOTE-OF-A-FILE"), "{material}");
+            assert!(system.contains("〔這位專家手上的材料〕\n〔材料・議題〕\n") && system.contains("UNIQ-NOTE-OF-A-FILE"), "the seat's material is in the instructions");
             for p in &library {
                 assert!(material.contains(p.text.trim()));
             }
@@ -855,7 +983,7 @@ mod tests {
             assert!(now.contains("全部內容〕\nUNIQ-CURRENT-OVERALL") && now.contains("・議題〕\nUNIQ-CURRENT-BRIEF"), "{now}");
             assert!(user[at(user, "〔這一次的問答〕")..at(user, ASKED_HEAD)].contains("UNIQ-EXCHANGE-QUESTION"));
             assert!(user[at(user, ASKED_HEAD)..].contains("- UNIQ-ASKED-QUESTION 行道樹的蒸散量怎麼量（已查到）"));
-            let heads = ["〔議題〕", "〔作者給的檔案〕", "〔這位專家手上的材料〕", "〔會議記錄・書記整理〕", "〔這位專家現在的資料・全部內容〕", "〔這位專家現在的資料・議題〕", "〔這一次的問答〕", ASKED_HEAD, "〔現在〕"];
+            let heads = ["〔議題〕", "〔作者給的檔案〕", "〔會議記錄・書記整理〕", "〔這位專家現在的資料・全部內容〕", "〔這位專家現在的資料・議題〕", "〔這一次的問答〕", ASKED_HEAD, "〔現在〕"];
             let places: Vec<usize> = heads.iter().map(|h| at(user, h)).collect();
             assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
             assert!(user.ends_with("〔現在〕請為議題寫新版的資料。全部內容的資料已經有了；只有這一次的問答改變了它才重寫，否則 overall 填 null。\n"), "{user}");
@@ -1064,9 +1192,15 @@ mod tests {
 
         // ── step 3: limits and pictures ─────────────────────
 
-        /// The material part of a request.
-        fn material(user: &str) -> &str {
-            &user[at(user, "〔這位專家手上的材料〕")..at(user, "〔會議記錄・書記整理〕")]
+        /// The heading of the material that came in during the meeting (in the request's `user`).
+        const FRESH_HEAD: &str = "〔這位專家手上的材料・這場會議裡查到的〕";
+
+        /// The material part of a request: the seat's stable material (the end of `system`), then what came during the meeting
+        /// (in `user`, before the record).
+        fn material(ask: &Ask) -> String {
+            let stable = &ask.system[at(&ask.system, "〔這位專家手上的材料〕")..];
+            let fresh = ask.user.find(FRESH_HEAD).map(|f| &ask.user[f..at(&ask.user, "〔會議記錄・書記整理〕")]).unwrap_or("");
+            format!("{stable}\n{fresh}")
         }
 
         fn big_part(source: BufferSource, seq: u64, marker: &str, tokens: usize) -> BufferPart {
@@ -1083,8 +1217,8 @@ mod tests {
             input.library = library;
             let (ghost, models) = ghost(&answer("好。", None, &[]));
             let out = ghost.brief(input).await;
-            let user = sent_once(&models).user;
-            let read = material(&user);
+            let ask = sent_once(&models);
+            let read = &material(&ask);
             // the oldest 會前閱讀 parts went first, as many as it took; everything else stayed
             let left: Vec<usize> = (1..=6).filter(|n| !read.contains(&format!("PREP-{n} "))).collect();
             assert_eq!(left, vec![1, 2, 3], "the three oldest");
@@ -1102,16 +1236,17 @@ mod tests {
             input.library = vec![big_part(BufferSource::Search, 1, "OLD-SEARCH", 70_000), big_part(BufferSource::Search, 2, "NEW-SEARCH", 70_000)];
             let (ghost, models) = self::ghost(&answer("好。", None, &[]));
             let out = ghost.brief(input).await;
-            let user = sent_once(&models).user;
-            assert!(!material(&user).contains("OLD-SEARCH") && material(&user).contains("NEW-SEARCH"));
+            let ask = sent_once(&models);
+            assert!(!material(&ask).contains("OLD-SEARCH") && material(&ask).contains("NEW-SEARCH"));
             assert_eq!(out.notes.len(), 1);
 
             // within the limit: all of it, in order, and nothing said
             let (ghost, models) = self::ghost(&answer("好。", None, &[]));
             let out = ghost.brief(brief_in()).await;
-            let user = sent_once(&models).user;
+            let ask = sent_once(&models);
+            let read = material(&ask);
             assert!(out.notes.is_empty(), "{:?}", out.notes);
-            assert!(at(material(&user), "UNIQ-PAPER-PART") < at(material(&user), "UNIQ-PREP-PART") && at(material(&user), "UNIQ-PREP-PART") < at(material(&user), "UNIQ-SEARCH-ANSWER"));
+            assert!(at(&read, "UNIQ-PAPER-PART") < at(&read, "UNIQ-PREP-PART") && at(&read, "UNIQ-PREP-PART") < at(&read, "UNIQ-SEARCH-ANSWER"));
         }
 
         #[tokio::test]
@@ -1193,7 +1328,7 @@ mod tests {
             let out = ghost.brief(input).await;
             let ask = sent_once(&models);
             assert_eq!(ask.pictures, vec![png(1), png(2)]);
-            let list = &ask.user[at(&ask.user, "〔附上的圖")..at(&ask.user, "〔這位專家手上的材料〕")];
+            let list = &ask.user[at(&ask.user, "〔附上的圖")..at(&ask.user, FRESH_HEAD)];
             assert!(at(list, "圖 1：figures/second.png") < at(list, "圖 2：figures/canopy-temperature.pdf"), "{list}");
             assert!(out.notes.is_empty());
 

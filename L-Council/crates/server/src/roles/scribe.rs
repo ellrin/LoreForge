@@ -71,7 +71,7 @@ const TALK_RULES: &str = "整理的規則：\n\
 5. 只有在兩句發言不可能同時為真的時候，才回報矛盾，用 a 和 b 寫出兩句發言的編號（至少一句是新的發言），note 用一句話說明矛盾在哪裡。\n\
 6. 只是看法不同、補充、或是前後說法有程度差別，都不算矛盾。有疑問就不要回報，沒有矛盾時 contradictions 就是空的。\n\
 7. 已經在記錄裡的項目不要重複寫。記錄裡的「未解」後來有了答案，就寫新的「結論：」或「決定：」，不要再寫一次未解。\n\
-8. 作者要求收尾的時候（請大家先停在這裡、把結論和待辦整理出來、做個總結，意思是這樣就算，不看有沒有某幾個字；只有作者的話算，專家說的不算），這一次不照第 3 和第 7 條，改寫收尾：把整場會議（記錄裡已有的項目加上新的發言）合併成一份乾淨的清單，每一條都加上 \"closing\": true，並照樣用標籤開頭。要列齊：每一個結論和決定（意思相同的併成一條，不重複）、每一個待辦和負責的人、每一個仍然沒有答案的未解；想法只列已被採用的。refs 這時可以空著。收尾的清單裡不要再放新的點子。請求裡標了「〔作者要求收尾〕」，就一定是這一種；沒有標，也照上面的意思自己判斷。收尾的清單：結論只列作者接受了或自己說的；作者只是問的事不是結論。同一件事只出現一次：不要同時放在待辦和未解；查過但沒有查到的事只放「未解：」，並寫出查過什麼、缺什麼；沒有人說要查的事實問題也只放「未解：」。\n\
+8. 作者要求收尾的時候（請大家先停在這裡、把結論和待辦整理出來、做個總結，意思是這樣就算，不看有沒有某幾個字；只有作者的話算，專家說的不算），這一次不照第 3 和第 7 條，改寫收尾：把整場會議（記錄裡已有的項目加上新的發言）合併成一份乾淨的清單，每一條都加上 \"closing\": true，並照樣用標籤開頭。要列齊：每一個結論和決定（意思相同的併成一條，不重複）、每一個待辦和負責的人、每一個仍然沒有答案的未解；想法只列已被採用的。收尾的清單裡不要再放新的點子。收尾時 refs 改列〔作者說過的話〕裡的編號（那裡的編號都可以用）：「結論：」和「決定：」的 refs 一定要有作者接受它或自己說出它的那一句（不是問句）的編號；找不到這樣的一句，它就不是結論或決定，寫成「想法：」或「未解：」。請求裡標了「〔作者要求收尾〕」，就一定是這一種；沒有標，也照上面的意思自己判斷。收尾的清單：結論只列作者接受了或自己說的；作者只是問的事不是結論。同一件事只出現一次，不能一條是結論、另一條又是未解；兩種都像時只留「未解：」；不要同時放在待辦和未解；查過但沒有查到的事只放「未解：」，並寫出查過什麼、缺什麼；沒有人說要查的事實問題也只放「未解：」。\n\
 9. 用繁體中文寫，發言是別的語言也一樣；發言裡的術語、專有名詞照原樣寫，不要翻譯。\n\
 10. 發言後面如果有「〔未查證的數字：…〕」，表示那句話裡的這些數字不在那位專家的資料裡，也沒有人查證過：從那句話記下來的主張，開頭一律用「未查證：」，不要寫成結論、決定或待辦。收尾的清單裡，這類主張只列在「未解：」底下，並寫明「未查證」。\n\
 只回答 JSON：{\"items\": [{\"text\": 字串, \"refs\": [編號], \"closing\": 只有收尾時才有的 true}], \"contradictions\": [{\"a\": 編號, \"b\": 編號, \"note\": 字串}]}。";
@@ -143,6 +143,30 @@ fn line(meeting: &Meeting, u: &Utterance) -> String {
     format!("#{}【{}】{}", u.seq, label, u.text.trim())
 }
 
+/// The author's latest sentence among `new` asks to wrap up.
+fn wrap_up_in(new: &[Utterance]) -> bool {
+    new.iter().rev().find(|u| u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say).is_some_and(|u| is_wrap_up(&u.text))
+}
+
+/// Characters of one of the author's sentences in the block of what he said.
+const SAID_CHARS: usize = 60;
+
+/// The block 〔作者說過的話〕 of a closing request: every sentence the author said in the meeting, short, with its number;
+/// a question is marked (a question is never what he accepted). A conclusion or a decision of the closing may only
+/// rest on a sentence of this block ([`clean`] checks the numbers the model cites).
+fn authors_words(log: &[Utterance]) -> String {
+    let mut s = String::from("〔作者說過的話〕結論、決定只能來自這一段裡作者同意或自己說的事，其他寫成「想法：」或「未解：」；每一條結論、決定的 refs 列它依據的那一句的編號\n");
+    for u in log.iter().filter(|u| u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say && !u.text.trim().is_empty()) {
+        let text: String = u.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut: String = text.chars().take(SAID_CHARS).collect();
+        let more = if text.chars().count() > SAID_CHARS { "…" } else { "" };
+        let mark = if lc_core::prompt::asks(&u.text) { "（問句）" } else { "" };
+        s.push_str(&format!("#{} {cut}{more}{mark}\n", u.seq));
+    }
+    s.push('\n');
+    s
+}
+
 /// The request: the items already noted, the earlier utterances (the last [`EARLIER`]), a clear
 /// mark, then the new ones.
 fn request(meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Minutes) -> Ask {
@@ -153,8 +177,11 @@ fn request(meeting: &Meeting, log: &[Utterance], new: &[Utterance], minutes: &Mi
 
     let mut user = String::new();
     // the one place that decides it (`prompt::is_wrap_up`): the scribe is told, it does not judge it again
-    if !meeting.has_document() && new.iter().rev().find(|u| u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say).is_some_and(|u| is_wrap_up(&u.text)) {
+    if !meeting.has_document() && wrap_up_in(new) {
         user.push_str(WRAP_UP_LINE);
+    }
+    if !meeting.has_document() && wrap_up_in(new) {
+        user.push_str(&authors_words(log));
     }
     user.push_str("〔記錄裡已經有的項目〕\n");
     if minutes.items.is_empty() {
@@ -213,9 +240,14 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         if talk && !closing && (minutes.items.iter().chain(&out.items).any(|i| i.text.trim() == text)) {
             continue;
         }
-        let mut refs: Vec<u64> = it["refs"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|s| new_at.contains_key(s)).collect();
+        // the closing restates the whole meeting: it may cite any utterance of it (the author's own words, above all);
+        // every other item cites the new utterances only
+        let mut refs: Vec<u64> = it["refs"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|s| if closing { in_log.contains(s) } else { new_at.contains_key(s) }).collect();
         refs.sort_unstable();
         refs.dedup();
+        // a conclusion or a decision of the closing needs the author: one of its refs is a sentence of his that is no
+        // question and no wrap-up request. What no such sentence supports is the experts' idea, not a conclusion
+        let text = if closing && !refs.iter().any(|r| accepted_by_author(log, *r)) { as_idea(&text) } else { text };
         // what rests only on a statement with unchecked numbers is never a conclusion or a decision
         let text = if !closing && !refs.is_empty() && refs.iter().all(|r| unverified.contains(r)) { unchecked(&text) } else { text };
         if refs.is_empty() {
@@ -223,8 +255,11 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
             refs.sort_unstable();
             refs.dedup();
         }
-        let at = refs.first().and_then(|s| new_at.get(s)).copied().unwrap_or_default().to_string();
+        let at = refs.first().and_then(|s| new_at.get(s).copied().or_else(|| log.iter().find(|u| u.seq == *s).map(|u| u.at.as_str()))).unwrap_or_default().to_string();
         out.items.push(MinuteItem { at, text, refs });
+    }
+    if closes {
+        out.items = one_matter_once(std::mem::take(&mut out.items));
     }
 
     let known = |a: u64, b: u64, list: &[Contradiction]| list.iter().any(|c| (c.a, c.b) == (a, b) || (c.a, c.b) == (b, a));
@@ -244,6 +279,64 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
         out.contradictions.push(Contradiction { a, b, note: note.to_string() });
     }
     Ok(out)
+}
+
+/// Utterance `seq` is one the author said that can make a conclusion or a decision: his own sentence, no question, no
+/// request to wrap up.
+fn accepted_by_author(log: &[Utterance], seq: u64) -> bool {
+    log.iter().any(|u| u.seq == seq && u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say && !lc_core::prompt::asks(&u.text) && !is_wrap_up(&u.text))
+}
+
+/// An item of the closing that is labelled 結論 or 決定 becomes 「想法：」 (it keeps the closing mark and its words).
+fn as_idea(text: &str) -> String {
+    let body = text.trim_start_matches(CLOSING_MARK);
+    for label in ["結論：", "結論:", "決定：", "決定:"] {
+        if let Some(rest) = body.strip_prefix(label) {
+            return format!("{CLOSING_MARK}想法：{}", rest.trim_start());
+        }
+    }
+    text.to_string()
+}
+
+/// The words of a closing item after its label, and how much the label settles: 未解 over 待辦 over 決定 over 結論 (an
+/// item without a label of these counts 0).
+fn closing_body(text: &str) -> (&str, u8) {
+    let body = text.trim_start_matches(CLOSING_MARK).trim_start();
+    for (label, rank) in [("未解", 4u8), ("待辦", 3), ("決定", 2), ("結論", 1)] {
+        if let Some(rest) = body.strip_prefix(label) {
+            // 「待辦（誰）：」: after the first colon
+            if let Some(at) = rest.find(['：', ':']) {
+                return (rest[at..].trim_start_matches(['：', ':']).trim(), rank);
+            }
+        }
+    }
+    (body, 0)
+}
+
+/// One matter once: a closing item whose words (after its label) are the same matter as an earlier closing item
+/// ([`crate::desk::similar_question`]) is dropped; when the two are labelled differently the one that settles less is
+/// kept (未解 over 待辦 over 決定 over 結論), in the place of the earlier one.
+fn one_matter_once(items: Vec<MinuteItem>) -> Vec<MinuteItem> {
+    let mut kept: Vec<MinuteItem> = Vec::new();
+    for it in items {
+        if !it.text.starts_with(CLOSING_MARK) {
+            kept.push(it);
+            continue;
+        }
+        let (body, rank) = closing_body(&it.text);
+        let same = kept.iter().position(|k| {
+            k.text.starts_with(CLOSING_MARK) && {
+                let (other, r) = closing_body(&k.text);
+                r > 0 && rank > 0 && crate::desk::similar_question(other, body)
+            }
+        });
+        match same {
+            Some(at) if rank > closing_body(&kept[at].text).1 => kept[at] = it,
+            Some(_) => {}
+            None => kept.push(it),
+        }
+    }
+    kept
 }
 
 /// The text of an item that rests on unchecked numbers: 「結論：」 and 「決定：」 become 「未查證：」, an item
@@ -1059,18 +1152,18 @@ mod tests {
     async fn a_request_to_wrap_up_asks_for_conclusions_things_to_do_and_open_questions() {
         let m = sample::talk();
         let at = |seq: u64, seat: &str, text: &str| Utterance { seq, at: format!("2026-12-06T09:{:02}:00Z", seq % 60), ..Utterance::new(seat, UtteranceKind::Say, text) };
-        let log = vec![at(1001, "expert-1", "空照和現場調查要先分開。"), at(1002, "author", "先到這裡，把結論和待辦整理出來。"), at(1003, "expert-1", "好。")];
-        let new = log[1..].to_vec();
+        let log = vec![at(1000, "author", "好，空照和現場調查就先分開。"), at(1001, "expert-1", "空照和現場調查要先分開。"), at(1002, "author", "先到這裡，把結論和待辦整理出來。"), at(1003, "expert-1", "好。")];
+        let new = log[2..].to_vec();
         let minutes = Minutes {
             items: vec![
-                MinuteItem { at: log[0].at.clone(), text: "結論：空照和現場調查要先分開。".into(), refs: vec![1001] },
-                MinuteItem { at: log[0].at.clone(), text: "未解：路面溫度用哪一種感測器量。".into(), refs: vec![1001] },
+                MinuteItem { at: log[1].at.clone(), text: "結論：空照和現場調查要先分開。".into(), refs: vec![1001] },
+                MinuteItem { at: log[1].at.clone(), text: "未解：路面溫度用哪一種感測器量。".into(), refs: vec![1001] },
             ],
             contradictions: vec![],
             upto: 1001,
         };
         let reply = r#"{"items":[
-            {"text":"結論：空照和現場調查要先分開。","refs":[],"closing":true},
+            {"text":"結論：空照和現場調查要先分開。","refs":[1000],"closing":true},
             {"text":"【整理】待辦（作者）：把空照那幾份列成一張表。","refs":[1002],"closing":true},
             {"text":"未解：路面溫度用哪一種感測器量。","refs":[1003],"closing":true},
             {"text":"想法：另一個點子。","refs":[1003]}
@@ -1080,8 +1173,11 @@ mod tests {
         // every closing item opens with the mark once; the label stays after it; an item the model did not mark is as it was
         let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(texts, ["【整理】結論：空照和現場調查要先分開。", "【整理】待辦（作者）：把空照那幾份列成一張表。", "【整理】未解：路面溫度用哪一種感測器量。", "想法：另一個點子。"]);
-        // a closing item without refs points at the new utterances; it restates what the record holds and is kept
-        assert_eq!(out.items[0].refs, vec![1002, 1003]);
+        // a closing item may cite any sentence of the meeting (here the author's own, which is what makes it a conclusion)
+        assert_eq!(out.items[0].refs, vec![1000]);
+        // the request carries what the author said, short, each with its number, to cite from
+        let user = &models.sent()[0].1.user;
+        assert!(user.contains("〔作者說過的話〕") && user.contains("#1000 好，空照和現場調查就先分開。") && user.contains("#1002 先到這裡"), "{user}");
 
         let ask = &models.sent()[0].1;
         // the model judges from the sentence; the code holds no list of words
@@ -1166,10 +1262,10 @@ mod tests {
     #[tokio::test]
     async fn a_wrap_up_sentence_is_flagged_in_the_request_and_every_labelled_item_closes() {
         let m = sample::talk();
-        let log = vec![said(1001, "expert-1", "空照和現場調查要先分開。"), said(1002, "author", "好，先到這裡，把結論和待辦整理出來。")];
+        let log = vec![said(1000, "author", "好，那就分開。"), said(1001, "expert-1", "空照和現場調查要先分開。"), said(1002, "author", "好，先到這裡，把結論和待辦整理出來。")];
         // the model marked nothing: the sentence is a wrap-up all the same, so the list is one run
         let reply = r#"{"items":[
-            {"text":"結論：空照和現場調查要分開。","refs":[1001]},
+            {"text":"結論：空照和現場調查要分開。","refs":[1000]},
             {"text":"想法：另一個點子。","refs":[1001]},
             {"text":"待辦（作者）：列表。","refs":[1002]},
             {"text":"未解：感測器。","refs":[1001]}
@@ -1192,5 +1288,101 @@ mod tests {
         for want in ["同一件事只出現一次", "不要同時放在待辦和未解", "查過但沒有查到的事只放「未解：」", "寫出查過什麼、缺什麼", "結論只列作者接受了或自己說的", "作者只是問的事不是結論"] {
             assert!(rules.contains(want), "rules lack {want}");
         }
+    }
+
+    /// The real closing of 2026-12-06 had five conclusions of which one was the author's. Now a 結論 or 決定 of the closing
+    /// needs a ref that is a sentence of the author's own (not a question, not the wrap-up request); the rest become 想法.
+    #[tokio::test]
+    async fn a_conclusion_nobody_but_experts_said_is_not_a_conclusion() {
+        let m = sample::talk();
+        let log = vec![
+            said(1001, "author", "頁數我先記著。"),
+            said(1002, "expert-1", "兩千張標註不算異常，可以用預訓練編碼器微調。"),
+            said(1003, "author", "分兩階段可以嗎？"),
+            said(1004, "expert-2", "可以，分兩階段。"),
+            said(1005, "author", "配分沒查到就算了。"),
+            said(1006, "author", "好，先到這裡，把結論和待辦整理出來。"),
+        ];
+        let reply = r#"{"items":[
+            {"text":"結論：研究方法沒有單獨的頁數上限。","refs":[1001]},
+            {"text":"結論：約兩千張標註不算異常，用預訓練編碼器微調。","refs":[1002]},
+            {"text":"結論：研究方法分兩階段。","refs":[1003,1004]},
+            {"text":"決定：審查配分不再查。","refs":[1005,1006]},
+            {"text":"決定：只靠請求收尾的那句話。","refs":[1006]},
+            {"text":"結論：沒有任何依據。","refs":[]},
+            {"text":"待辦（作者）：確認頁數。","refs":[]},
+            {"text":"未解：兩千張還要補多少張。","refs":[1002]}
+        ],"contradictions":[]}"#;
+        let (_, s) = scribe(reply);
+        let out = s.note(&m, &log, &log[5..], &Minutes::default()).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                // the author said it (a sentence of his, no question): stays
+                "【整理】結論：研究方法沒有單獨的頁數上限。",
+                // only an expert said it
+                "【整理】想法：約兩千張標註不算異常，用預訓練編碼器微調。",
+                // the author only asked, an expert answered
+                "【整理】想法：研究方法分兩階段。",
+                // his own sentence among the refs
+                "【整理】決定：審查配分不再查。",
+                // the request to wrap up is not what he decided
+                "【整理】想法：只靠請求收尾的那句話。",
+                "【整理】想法：沒有任何依據。",
+                "【整理】待辦（作者）：確認頁數。",
+                "【整理】未解：兩千張還要補多少張。",
+            ]
+        );
+        // the closing's refs are the ones the model cited, none is invented for a conclusion
+        assert_eq!(out.items[0].refs, vec![1001]);
+        // the rule is in the rules, and the block of the author's words marks the questions
+        let (models, s) = scribe(r#"{"items":[],"contradictions":[]}"#);
+        s.note(&m, &log, &log[5..], &Minutes::default()).await.unwrap();
+        let ask = &models.sent()[0].1;
+        assert!(ask.system.contains("「結論：」和「決定：」的 refs 一定要有作者接受它或自己說出它的那一句"), "{}", ask.system);
+        let block = &ask.user[ask.user.find("〔作者說過的話〕").unwrap()..ask.user.find("〔記錄裡已經有的項目〕").unwrap()];
+        assert!(block.contains("#1003 分兩階段可以嗎？（問句）") && block.contains("#1001 頁數我先記著。\n") && !block.contains("#1002") && !block.contains("#1004"), "only the author's sentences: {block}");
+        assert!(ask.user.contains("結論、決定只能來自這一段裡作者同意或自己說的事，其他寫成「想法：」或「未解：」"));
+        // an ordinary reading has no such block and no relabelling
+        let (models, s) = scribe(r#"{"items":[{"text":"結論：專家說的。","refs":[1002]}],"contradictions":[]}"#);
+        let out = s.note(&m, &log, &log[1..2], &Minutes::default()).await.unwrap();
+        assert_eq!(out.items[0].text, "結論：專家說的。");
+        assert!(!models.sent()[0].1.user.contains("〔作者說過的話〕"));
+    }
+
+    /// One matter once: of two closing items about the same thing the one that settles less is kept (未解 over 待辦 over 結論).
+    #[tokio::test]
+    async fn a_matter_is_in_the_closing_once() {
+        let m = sample::talk();
+        let log = vec![said(1001, "author", "好，兩千張的標註就先這樣。"), said(1002, "author", "好，先到這裡，把結論和待辦整理出來。")];
+        let reply = r#"{"items":[
+            {"text":"結論：兩千張標註不算異常，用預訓練編碼器微調。","refs":[1001]},
+            {"text":"未解：兩千張標註不算異常，還要補多少張沒有答案。","refs":[1001]},
+            {"text":"待辦（搜尋人員）：查台北市公開行道樹清冊的總樹數與格式。","refs":[]},
+            {"text":"未解：台北市公開行道樹清冊的總樹數與格式沒有查到。","refs":[]},
+            {"text":"結論：台北市公開行道樹清冊的總樹數與格式還沒有查到，先不寫。","refs":[1001]},
+            {"text":"結論：資料小節第一段先交代來源與授權。","refs":[1001]},
+            {"text":"想法：用修剪紀錄當對照。","refs":[]}
+        ],"contradictions":[]}"#;
+        let (_, s) = scribe(reply);
+        let out = s.note(&m, &log, &log, &Minutes::default()).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                // the first was a conclusion, the second is the same matter as an open question: the open one stays, in its place
+                "【整理】未解：兩千張標註不算異常，還要補多少張沒有答案。",
+                // a thing to do and an open question about the same matter: the open one
+                "【整理】未解：台北市公開行道樹清冊的總樹數與格式沒有查到。",
+                "【整理】結論：資料小節第一段先交代來源與授權。",
+                // an 想法 the model did not mark is as it was
+                "想法：用修剪紀錄當對照。",
+            ]
+        );
+        // only the closing is judged: the items of an ordinary reading are left to the model
+        let (_, s) = scribe(r#"{"items":[{"text":"想法：兩千張標註不算異常，用預訓練編碼器微調。","refs":[1001]},{"text":"想法：兩千張標註不算異常，用預訓練編碼器微調嗎。","refs":[1001]}],"contradictions":[]}"#);
+        let out = s.note(&m, &log, &log[..1], &Minutes::default()).await.unwrap();
+        assert_eq!(out.items.len(), 2);
     }
 }

@@ -8,6 +8,7 @@
 //! those of the first batch, less `focus` (the author scrolls now: `Room::look`), plus [`tidy`].
 
 use lc_core::buffer::part;
+use lc_core::export::closing_tail;
 use lc_core::prompt::{Arrived, UNVERIFIED_MARK};
 use lc_core::record::{minutes_tokens, tidy_due};
 use lc_core::text::{anchor_hash, new_id, norm, now, sentences};
@@ -832,15 +833,19 @@ fn cut_chars(text: &str, max: usize) -> String {
     if flat.chars().count() > max { format!("{head}…") } else { head }
 }
 
-/// What the search person is told to say when the pages it read do not answer the question
-/// (`roles/search.rs`, rule 3: 「查到的網頁沒有回答這個問題」); said in its first sentence.
-const NOT_ANSWERED: &str = "網頁沒有回答這個問題";
-
-/// The search person's text says the pages did not answer the question (its first sentence only: a long
-/// answer may find one part and say another is missing).
+/// The search person's text says the pages did not answer the question, in its first sentence only (a long answer may
+/// find one part and say another is missing). The search person's own verdict (`answered: false`) is put there by
+/// `roles/search.rs`; this is also the test for an answer stored before it had one: 「沒有回答這個問題」,
+/// 「沒有直接回答…」, 「沒有明確回答…」, 「沒有完整回答…」, 「沒有正面回答…」.
 pub(crate) fn not_answered(text: &str) -> bool {
     let first = sentences(text).first().copied().unwrap_or(text);
-    first.contains(NOT_ANSWERED) || first.contains("沒有回答這個問題")
+    ["回答", "回應"].iter().any(|w| {
+        first.match_indices("沒有").any(|(at, no)| {
+            let rest = &first[at + no.len()..];
+            let rest = ["直接", "明確", "完整", "正面", "充分"].iter().find_map(|a| rest.strip_prefix(a)).unwrap_or(rest);
+            rest.starts_with(w)
+        })
+    })
 }
 
 /// The seat's hand line for an answer: 「查到了：…」 only when the answer was found; else 「沒查到：<question>」.
@@ -1034,7 +1039,8 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
 
 /// 整理: when the minutes have grown past what a seat reads of them ([`tidy_due`]), the scribe
 /// folds the older items into fewer and the pages are told (`minute` event). Returns whether the
-/// minutes were replaced. The newest items, the contradictions and `upto` are kept as they were
+/// minutes were replaced. The closing list at the end (the wrap-up's 【整理】 items, [`closing_tail`]) is never given to the scribe and never
+/// changes. The newest items, the contradictions and `upto` are kept as they were
 /// whatever the scribe sent back; a result that is not shorter is an error and changes nothing.
 ///
 /// Call it while the scribe is not reading ([`note`] writes the same file): the conductor holds
@@ -1045,19 +1051,29 @@ pub async fn tidy(cx: &Ctx, meeting: &str) -> Result<bool> {
     if !tidy_due(&minutes) {
         return Ok(false);
     }
-    let tidied = cx.scribe.tidy(&m, &minutes).await?;
+    // the closing list at the end (the wrap-up's 【整理】 items) is never given to the model and never changes: it was
+    // written from the whole meeting, and a model that folds it loses it (the real run's minutes had none left)
+    let at = closing_tail(&minutes.items);
+    let (old, closing) = minutes.items.split_at(at);
+    if old.is_empty() {
+        return Ok(false);
+    }
+    let head = Minutes { items: old.to_vec(), contradictions: minutes.contradictions.clone(), upto: minutes.upto };
+    let tidied = cx.scribe.tidy(&m, &head).await?;
     // "shorter" is not "gone": a result with no item at all is not a tidy record
-    if tidied.items.is_empty() && !minutes.items.is_empty() {
+    if tidied.items.is_empty() {
         return Err(Error::Unavailable("整理後的記錄是空的，記錄照舊".into()));
     }
-    if minutes_tokens(&tidied) >= minutes_tokens(&minutes) {
+    if minutes_tokens(&tidied) >= minutes_tokens(&head) {
         return Err(Error::Unavailable("整理後沒有變短，記錄照舊".into()));
     }
     let _held = desk_lock();
     if cx.store.minutes(meeting)? != minutes {
         return Ok(false);
     }
-    let next = Minutes { items: tidied.items, contradictions: minutes.contradictions, upto: minutes.upto };
+    let mut items = tidied.items;
+    items.extend_from_slice(closing);
+    let next = Minutes { items, contradictions: minutes.contradictions, upto: minutes.upto };
     cx.store.put_minutes(meeting, &next)?;
     cx.emit.emit(meeting, Event::Minute { minutes: next });
     Ok(true)
@@ -1917,6 +1933,62 @@ mod tests {
             assert!(out.arrived.found);
         }
         assert!(not_answered("查到的網頁沒有回答這個問題。") && !not_answered("上限是三年。網頁沒有回答這個問題。"));
+        // the words of the real run (「沒有直接回答」) and its kin, in the first sentence only
+        for text in ["查到的網頁沒有直接回答這個問題。只有空拍的摘要。", "網頁沒有明確回答樹的總數。", "網頁沒有完整回答，只有一部分。", "查到的網頁沒有正面回答。"] {
+            assert!(not_answered(text), "{text}");
+            assert!(answer_line("問題", text).starts_with("沒查到："), "{text}");
+        }
+        assert!(!not_answered("清冊記載約二十萬棵。"));
+        assert!(!not_answered("清冊記載約二十萬棵。網頁沒有直接回答年份。"), "only the first sentence counts");
+    }
+
+    /// The closing list at the end of the minutes (the wrap-up's 【整理】 items) is never given to the model and never changes;
+    /// the old items before it are tidied as always.
+    #[tokio::test]
+    async fn a_tidy_never_touches_the_closing_list() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen2 = seen.clone();
+        let (_f, mut cx) = sample_desk();
+        // a scribe that folds everything it gets into one line: what it is not given it cannot lose
+        cx.scribe = Arc::new(Tidying(move |m: &Minutes| {
+            seen2.lock().unwrap().extend(m.items.iter().map(|i| i.text.clone()));
+            Ok(Minutes { items: vec![lc_core::MinuteItem { at: "2026-12-05T09:00:00Z".into(), text: "舊記錄的整理。".into(), refs: vec![1001] }], ..m.clone() })
+        }));
+        let closing: Vec<lc_core::MinuteItem> = ["【整理】結論：研究方法沒有單獨的頁數上限。", "【整理】待辦（作者）：確認頁數。", "【整理】未解：兩千張還要補多少張。", "想法：用修剪紀錄當對照。"]
+            .iter()
+            .map(|t| lc_core::MinuteItem { at: "2026-12-06T09:20:00Z".into(), text: t.to_string(), refs: vec![1005] })
+            .collect();
+        let mut minutes = long_minutes(60);
+        minutes.items.extend(closing.clone());
+        cx.store.put_minutes(M, &minutes).unwrap();
+        assert!(tidy(&cx, M).await.unwrap());
+        let now = cx.store.minutes(M).unwrap();
+        // the old ones were folded, the closing list is as it was, whole and in its place
+        assert_eq!(now.items.len(), 1 + closing.len());
+        assert_eq!(&now.items[1..], &closing[..]);
+        assert!(seen.lock().unwrap().iter().all(|t| !t.contains("【整理】") && !t.contains("用修剪紀錄")), "{:?}", seen.lock().unwrap().iter().filter(|t| t.contains("整理")).collect::<Vec<_>>());
+        assert_eq!(seen.lock().unwrap().len(), 60);
+
+        // nothing but the closing is long enough to be due: nothing is asked, nothing changes
+        let (_f, mut cx) = sample_desk();
+        let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = called.clone();
+        cx.scribe = Arc::new(Tidying(move |m: &Minutes| {
+            c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(m.clone())
+        }));
+        let only = Minutes { items: (0..60).map(|i| lc_core::MinuteItem { at: String::new(), text: format!("【整理】結論：{}", "記".repeat(30 + i % 3)), refs: vec![] }).collect(), contradictions: vec![], upto: 1020 };
+        cx.store.put_minutes(M, &only).unwrap();
+        assert!(!tidy(&cx, M).await.unwrap());
+        assert_eq!((called.load(std::sync::atomic::Ordering::SeqCst), cx.store.minutes(M).unwrap()), (0, only));
+
+        // once the meeting went on (an item after the closing that has a label) it is an old closing and is tidied like the rest
+        let (_f, cx) = sample_desk();
+        let mut later = long_minutes(60);
+        later.items.extend(closing[..3].to_vec());
+        later.items.push(lc_core::MinuteItem { at: "2026-12-06T09:30:00Z".into(), text: "待辦（作者）：後來才說的。".into(), refs: vec![1006] });
+        cx.store.put_minutes(M, &later).unwrap();
+        assert!(tidy(&cx, M).await.unwrap(), "an earlier closing is old minutes");
     }
 
     #[tokio::test]

@@ -20,6 +20,11 @@
 //!   (the hand line, then a speech that carries it, as when the author points at a raised hand).
 //! - `repeat`: how many times to run it (a small model answers differently each time).
 //!
+//! What the conductor's code would decide from what the model wrote is part of the result (`decision`): for a hand line whether it is
+//! a lookup (`prompt::lookup_of_hand`, with the case's `say` as the author's sentence); for a speech whether it says its material lacks
+//! the answer (a lookup would start, `prompt::says_it_lacks`), and for a terse sentence whether it only asks back (the seat is asked
+//! once more with the line 「不要反問…」: that second speech is `speech_again`, as `Inner::model_speech` does it).
+//!
 //! Results: `<out>/results.json` and `<out>/results.md` (request, hand line, speech, seconds), and the
 //! trace of every call in `<out>/trace/`.
 
@@ -123,16 +128,45 @@ async fn replay_a_seat() {
                 Some(Ok(None)) => Value::String("（略過）".into()),
                 Some(Err(e)) => Value::String(format!("（錯誤：{e}）")),
             };
+            let say = text_of(case, "say").unwrap_or_default();
+            let mut decision: Vec<String> = Vec::new();
+            if let Some(Ok(Some(l))) = &hand {
+                decision.push(match lc_core::prompt::lookup_of_hand(l, &say) {
+                    Some(q) => format!("手：查（問「{q}」）"),
+                    None => "手：一般的手".into(),
+                });
+            }
             let (mut speech, mut speech_s) = (Value::Null, 0.0);
+            let mut again = Value::Null;
             if what != "hand" && (what == "speak" || line.is_some()) {
                 sit.line = line.clone();
                 let t = std::time::Instant::now();
                 let said = speaker.speak(&sit, &|_| {}).await;
                 speech_s = t.elapsed().as_secs_f64();
-                speech = match said {
-                    Ok(s) => Value::String(s),
+                speech = match &said {
+                    Ok(s) => Value::String(s.clone()),
                     Err(e) => Value::String(format!("（錯誤：{e}）")),
                 };
+                if let Ok(s) = &said {
+                    let words = lc_core::prompt::split_lookup(s).speech;
+                    let terse = lc_core::prompt::Kind::of(&say) == lc_core::prompt::Kind::Plain && lc_core::prompt::is_terse(&say);
+                    let asks = lc_core::prompt::asks(&say);
+                    decision.push(format!(
+                        "發言：{}；{}",
+                        if lc_core::prompt::split_lookup(s).question.is_some() { "有〔要查〕標記，查" } else if asks && lc_core::prompt::says_it_lacks(&words) { "沒有標記但說資料裡沒有，程式開始查" } else { "不查" },
+                        if terse && lc_core::prompt::only_asks(&words) { "短句只反問，再問一次" } else if terse { "短句，先說讀法再回答" } else { "不是短句" }
+                    ));
+                    if terse && lc_core::prompt::only_asks(&words) {
+                        let mut second = sit.clone();
+                        second.line = Some(lc_core::prompt::with_no_ask_back(sit.line.as_deref()));
+                        let t = std::time::Instant::now();
+                        let r = speaker.speak(&second, &|_| {}).await;
+                        again = Value::String(match r {
+                            Ok(s) => format!("（{:.1} 秒）{s}", t.elapsed().as_secs_f64()),
+                            Err(e) => format!("（錯誤：{e}）"),
+                        });
+                    }
+                }
             }
             let request = Ask::of(&speech_context(&sit.seat, &sit.meeting, &sit.scene, sit.line.as_deref())).user;
             md.push_str(&format!("## {id} #{run}　{}\n\n作者：{}\n\n", sit.seat.role.name, case["say"].as_str().unwrap_or("")));
@@ -142,11 +176,17 @@ async fn replay_a_seat() {
             if let Some(s) = speech.as_str() {
                 md.push_str(&format!("發言（{speech_s:.1} 秒，{} 字）：\n\n{s}\n\n", s.chars().count()));
             }
+            if let Some(s) = again.as_str() {
+                md.push_str(&format!("再問一次的發言：\n\n{s}\n\n"));
+            }
+            if !decision.is_empty() {
+                md.push_str(&format!("程式的判斷：{}\n\n", decision.join("｜")));
+            }
             md.push_str(&format!("<details><summary>request（{} 字）</summary>\n\n```\n{request}\n```\n\n</details>\n\n", request.chars().count()));
-            results.push(serde_json::json!({"id": id, "run": run, "seat": sit.seat.id, "say": case["say"], "hand": hand_text, "hand_seconds": hand_s, "speech": speech, "speech_seconds": speech_s, "request": request}));
+            results.push(serde_json::json!({"id": id, "run": run, "seat": sit.seat.id, "say": case["say"], "hand": hand_text, "hand_seconds": hand_s, "speech": speech, "speech_seconds": speech_s, "speech_again": again, "decision": decision, "request": request}));
             std::fs::write(out.join("results.json"), serde_json::to_string_pretty(&results).unwrap()).unwrap();
             std::fs::write(out.join("results.md"), &md).unwrap();
-            eprintln!("replay {id} #{run}: hand {} · speech {speech_s:.1}s · {}", hand_text.as_str().unwrap_or("-"), speech.as_str().unwrap_or("-").chars().take(60).collect::<String>());
+            eprintln!("replay {id} #{run}: hand {} · speech {speech_s:.1}s · {} · {}", hand_text.as_str().unwrap_or("-"), speech.as_str().unwrap_or("-").chars().take(60).collect::<String>(), decision.join("｜"));
         }
     }
     Models::quit();

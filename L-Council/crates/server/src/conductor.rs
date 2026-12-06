@@ -21,7 +21,7 @@
 
 use async_trait::async_trait;
 use futures_util::future::join_all;
-use lc_core::prompt::{Arrived, LookupGuard, Scene, is_terse, is_wrap_up, looks_factual, lookup_hand, lookup_line, scene_text, split_lookup, unsupported_numbers};
+use lc_core::prompt::{Arrived, LookupGuard, Scene, is_report, is_terse, is_wrap_up, looks_factual, lookup_line, lookup_of_hand, says_it_lacks, scene_text, split_lookup, unsupported_numbers};
 use lc_core::{
     AUTHOR, Anchor, BlockKind, Brief, BriefIn, Command, Ctx, Decision, Emit, Envelope, Error, Event, Hand, Link, Meeting, MeetingView, PaperDoc, PaperSection, ParkedAction, Picture, Proposal, ProposalState, Query,
     QueryState, Result, RoleKind, Room, Screen, Seat, SeatId, SeatStatus, Shown, Situation, Store, Topic, TurnEvent, Turns, Utterance, UtteranceKind, View, text,
@@ -140,14 +140,7 @@ fn last_author_say(log: &[Utterance]) -> String {
 /// usual question words in its last sentence: 嗎 呢 幾 多少 怎麼 為什麼 是不是 …) or a correction (「不是這個意思，我是問…」, `prompt::Kind::Correction`). `prompt` has no question
 /// check of its own (its `Kind` is about how to answer), so this is the simplest reliable one.
 fn asks_for_an_answer(log: &[Utterance]) -> bool {
-    let Some(u) = lc_core::prompt::author_latest(log) else { return false };
-    let text = u.text.trim();
-    if lc_core::prompt::Kind::of(text) == lc_core::prompt::Kind::Correction || text.contains('？') || text.contains('?') {
-        return true;
-    }
-    const WORDS: [&str; 17] = ["嗎", "呢", "多少", "怎麼", "怎樣", "為什麼", "為何", "是不是", "要不要", "能不能", "可不可以", "有沒有", "會不會", "哪", "什麼", "誰", "還是"];
-    let last = text.split(['。', '！', '!', '\n']).map(str::trim).rfind(|s| !s.is_empty()).unwrap_or("");
-    WORDS.iter().any(|w| last.contains(w)) || (last.contains('幾') && !last.contains("幾乎"))
+    lc_core::prompt::author_latest(log).is_some_and(|u| lc_core::prompt::asks(&u.text))
 }
 
 /// The author's latest sentence is a question that asks for a fact, put to this seat alone, and nobody
@@ -327,8 +320,14 @@ struct Meet {
     /// Counts what makes the meeting not quiet (an author sentence, a pick, an exchange that ended);
     /// the timer of [`GHOST_QUIET_SECONDS`] acts only when it still holds the number it was armed with.
     activity: AtomicU64,
-    /// The author asked to wrap up and has not said anything else since: nothing is briefed.
+    /// The author asked to wrap up and has not said anything else since: after it the conductor does only the scribe's
+    /// closing (no tidy of old minutes before or after it, no 背後靈 brief, no new 背後靈 lookup); lookups that are
+    /// running finish and are recorded.
     wrapping: AtomicBool,
+    /// Woken when the author asks to wrap up: a tidy of old minutes that is running is dropped (it would delay the closing).
+    wrap_cut: tokio::sync::Notify,
+    /// The scribe is writing the closing list now: the scribe's seat shows as `asking` (statuses, `status` events).
+    closing: AtomicBool,
     /// The seat whose last turn was only 「這個我要查一下。」: that is no speech for the 背後靈.
     canned: Mutex<Option<SeatId>>,
     /// The utterances (by `seq`) that hold numbers nobody checked, with the numbers: the scribe reads them marked.
@@ -656,6 +655,8 @@ impl Inner {
             exchanges: Mutex::new(Exchanges::default()),
             activity: AtomicU64::new(0),
             wrapping: AtomicBool::new(false),
+            wrap_cut: tokio::sync::Notify::new(),
+            closing: AtomicBool::new(false),
             canned: Mutex::new(None),
             unverified: Mutex::new(HashMap::new()),
         });
@@ -719,7 +720,13 @@ impl Inner {
             },
             second: open_proposal(&proposals),
         });
-        let statuses = meeting.seats.iter().filter(|s| has_ghost(s)).map(|s| last.status.get(&s.id).cloned().unwrap_or_else(|| self.default_status(id, &s.id))).collect();
+        let mut statuses: Vec<SeatStatus> = meeting.seats.iter().filter(|s| has_ghost(s)).map(|s| last.status.get(&s.id).cloned().unwrap_or_else(|| self.default_status(id, &s.id))).collect();
+        // while the scribe writes the closing list its seat is `asking` (the only time it has a status)
+        if m.closing.load(Ordering::SeqCst)
+            && let Some(scribe) = meeting.seats.iter().find(|s| s.role.kind == RoleKind::Scribe)
+        {
+            statuses.push(SeatStatus { seat: scribe.id.clone(), link: Link::Ok, updated: None, asking: true });
+        }
         let mut warnings = store.warnings(id);
         warnings.extend(lock(&m.warnings).iter().cloned());
         Ok(MeetingView {
@@ -798,7 +805,16 @@ impl Inner {
         let wrap = is_wrap_up(text);
         m.wrapping.store(wrap, Ordering::SeqCst);
         m.activity.fetch_add(1, Ordering::SeqCst);
-        if !wrap {
+        if wrap {
+            // the closing is the only thing that follows: a tidy of old minutes that runs is dropped, and what the
+            // 背後靈 are owed is dropped (the quiet-time catch-up checks `wrapping` too)
+            m.wrap_cut.notify_waiters();
+            let mut ex = lock(&m.exchanges);
+            let closed = ex.closed;
+            for s in m.meeting.seats.iter().filter(|s| has_ghost(s)) {
+                ex.covered.insert(s.id.clone(), closed);
+            }
+        } else {
             lock(&m.exchanges).open();
         }
         let to = if wrap { None } else { to };
@@ -1098,9 +1114,12 @@ impl Inner {
         let cut_off = lock(&m.cut_off).take().filter(|id| seats.contains(id));
         // how recently each seat spoke (0 = never), to choose among seats that want to look something up
         let mut rank: HashMap<SeatId, usize> = HashMap::new();
+        // the author's sentence: a hand that says the seat lacks the answer looks THIS up
+        let mut sentence = String::new();
         match self.cx.store.log(&m.id) {
             Ok(log) => {
                 let latest = lc_core::prompt::author_latest(&log).map(|u| u.text.trim().to_string()).unwrap_or_default();
+                sentence = latest.clone();
                 // who is asked: nobody at a wrap-up (the scribe's list is the answer); for a terse sentence only the
                 // seat he was correcting or else the seat that spoke last (the one he follows up), so that two seats
                 // cannot guess its meaning differently; everyone otherwise
@@ -1197,7 +1216,7 @@ impl Inner {
             let mut lookups: Vec<(Seat, String)> = Vec::new();
             for ((seat, _), answer) in asked.iter().zip(answers) {
                 match answer {
-                    Some(Ok(Ok(Some(line)))) if lookup_hand(&line).is_some() => lookups.push((seat.clone(), lookup_hand(&line).unwrap_or_default())),
+                    Some(Ok(Ok(Some(line)))) if lookup_of_hand(&line, &sentence).is_some() => lookups.push((seat.clone(), lookup_of_hand(&line, &sentence).unwrap_or_default())),
                     Some(Ok(Ok(Some(line)))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
                     Some(Ok(Ok(_))) => {}
                     Some(Ok(Err(e))) => {
@@ -1295,6 +1314,9 @@ impl Inner {
     fn model_speech(self: &Arc<Self>, m: &Arc<Meet>, g: &mut Gate, seat: Seat, log: &[Utterance], line: Option<String>, queue: &mut VecDeque<TurnEvent>) {
         self.cx.mouth.begin(&seat);
         let precheck = line.is_none() && addressed_fact(log, &seat);
+        let sentence = lc_core::prompt::author_latest(log).map(|u| u.text.trim().to_string()).unwrap_or_default();
+        // a terse sentence (and not the report of a lookup): the seat never only asks back
+        let terse = lc_core::prompt::Kind::of(&sentence) == lc_core::prompt::Kind::Plain && is_terse(&sentence) && !line.as_deref().is_some_and(is_report);
         let sit = match self.situation(m, &seat, log, line) {
             Ok(s) => s,
             Err(e) => {
@@ -1315,7 +1337,7 @@ impl Inner {
                 let began = AtomicBool::new(false);
                 let hand = me.watched(&m2, &[seat2.id.clone()], &began, me.cx.speaker.hand(&sit)).await;
                 if let Ok(Some(l)) = &hand
-                    && let Some(q) = lookup_hand(l)
+                    && let Some(q) = lookup_of_hand(l, &sentence)
                 {
                     let mut g = m2.gate.lock().await;
                     if !live2.load(Ordering::SeqCst) {
@@ -1337,13 +1359,46 @@ impl Inner {
                     me.cx.mouth.push(piece);
                 }
             };
-            let on = |piece: &str| {
-                let kept = lock(&marks).push(piece);
-                show(&kept);
+            // a speech on a terse sentence is held back until it has a sentence that states something (a bare question
+            // back at the author is not shown: see below); every other speech streams as it comes
+            let held: Mutex<Option<String>> = Mutex::new(terse.then(String::new));
+            let route = |kept: &str| {
+                let mut h = lock(&held);
+                match h.as_mut() {
+                    Some(text) => {
+                        text.push_str(kept);
+                        if lc_core::prompt::has_statement(text) {
+                            let all = std::mem::take(text);
+                            *h = None;
+                            drop(h);
+                            show(&all);
+                        }
+                    }
+                    None => {
+                        drop(h);
+                        show(kept);
+                    }
+                }
             };
-            let said = me.watched(&m2, &[seat2.id.clone()], &began, me.cx.speaker.speak(&sit, &on)).await;
+            let on = |piece: &str| route(&lock(&marks).push(piece));
+            let mut said = me.watched(&m2, &[seat2.id.clone()], &began, me.cx.speaker.speak(&sit, &on)).await;
             let rest = lock(&marks).finish();
-            show(&rest);
+            route(&rest);
+            // the speech ended while it was still held: nothing was shown. A bare question (it ends with ？ and states
+            // nothing) is asked for once more, with the line that says not to ask back; the question is never shown. Any
+            // other speech is shown now, whole.
+            let still_held = lock(&held).take();
+            if let Some(text) = still_held {
+                let bare = matches!(&said, Ok(t) if lc_core::prompt::only_asks(&split_lookup(t).speech));
+                if bare && live2.load(Ordering::SeqCst) {
+                    let again = Situation { line: Some(lc_core::prompt::with_no_ask_back(sit.line.as_deref())), ..sit.clone() };
+                    said = me.watched(&m2, &[seat2.id.clone()], &began, me.cx.speaker.speak(&again, &|piece: &str| show(&lock(&marks).push(piece)))).await;
+                    let rest = lock(&marks).finish();
+                    show(&rest);
+                } else {
+                    show(&text);
+                }
+            }
             let mut g = m2.gate.lock().await;
             if !live2.load(Ordering::SeqCst) {
                 return;
@@ -1385,10 +1440,13 @@ impl Inner {
                     self.unchecked(m, seat, &u, scene, l.question.is_some());
                 }
                 // what it looked up before is reported now, in this speech
-                lock(&m.arrived).remove(&seat.id);
+                let reported = lock(&m.arrived).remove(&seat.id).is_some_and(|a| !a.is_empty());
                 match l.question {
                     Some(q) => self.start_lookup(m, seat, q),
                     None if l.malformed => m.warn(format!("{} 說要查資料，但沒有寫清楚要查什麼，這次沒有查", seat.role.name)),
+                    // it says its material has no answer or that the search person must look: what it wrote decides, not
+                    // whether it wrote the marker. A report of a lookup never starts another one.
+                    None if !reported && says_it_lacks(&l.speech) => self.lookup_for_lacking_speech(m, seat),
                     None => {}
                 }
                 TurnEvent::Said { seat: seat.id.clone() }
@@ -1399,6 +1457,24 @@ impl Inner {
                 TurnEvent::Failed { seat: seat.id.clone() }
             }
         }
+    }
+
+    /// A speech on a question said that the seat's material has no answer (or that the search person must look) and
+    /// marked nothing: the quick lookup starts now with the author's sentence, and the seat is as if it had promised
+    /// (asking, its hand comes with the report). The words already spoken stay. Not for a sentence that is no question,
+    /// nor when a lookup about it was asked already (open, running or done), nor when there is no search person.
+    fn lookup_for_lacking_speech(self: &Arc<Self>, m: &Arc<Meet>, seat: &Seat) {
+        let Ok(log) = self.cx.store.log(&m.id) else { return };
+        let Some(sentence) = lc_core::prompt::author_latest(&log).map(|u| u.text.trim().to_string()).filter(|t| lc_core::prompt::asks(t)) else { return };
+        if m.search_seat().is_none() {
+            return;
+        }
+        // one lookup per matter: any request about this sentence (running or finished) is the answer to it
+        if self.cx.store.queries(&m.id).unwrap_or_default().iter().any(|q| desk::similar_question(&q.question, &sentence)) {
+            return;
+        }
+        let question: String = sentence.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+        self.start_lookup(m, seat, question);
     }
 
     /// A speech is already said; numbers in it that its seat has no source for (not in its 參考資料, its record,
@@ -1415,7 +1491,7 @@ impl Inner {
         let more = if bad.len() > UNCHECKED_SHOWN { format!("等 {} 處", bad.len()) } else { String::new() };
         m.warn(format!("{} 說的{}{more}不在它的資料裡，還沒查證", seat.role.name, shown.join("、")));
         lock(&m.unverified).insert(u.seq, bad.iter().map(|b| b.said.clone()).collect());
-        if looking_up {
+        if looking_up || m.wrapping.load(Ordering::SeqCst) {
             return;
         }
         let sentence = lc_core::text::sentences(&u.text).into_iter().find(|s| s.contains(&first.said)).unwrap_or(u.text.as_str());
@@ -1859,6 +1935,10 @@ impl Inner {
     /// while the author reads, and not only after the next speech; a seat written for again reads
     /// again.
     async fn answer_ahead(self: &Arc<Self>, m: &Arc<Meet>) {
+        // a wrap-up: the 背後靈 asks nothing new (what already runs finishes and is recorded)
+        if m.wrapping.load(Ordering::SeqCst) {
+            return;
+        }
         // the cloud is paused and the probe that asks again is waiting (`arm_probe`): the questions
         // stay open until then, and no round of its own asks the cloud meanwhile
         if lock(&m.cloud_down).is_some() && m.probe_armed.load(Ordering::SeqCst) {
@@ -1924,6 +2004,11 @@ impl Inner {
     async fn write_brief(&self, m: &Meet, seat: &Seat, file: &str, how: How) -> Result<()> {
         let one_at_a_time = m.ghost_gate(&seat.id);
         let _only = one_at_a_time.lock().await;
+        // after the author asked to wrap up no 背後靈 is asked (a brief that is already being written finishes and is
+        // kept; one that waited for its turn, and every later one, is not made) until he speaks again
+        if m.wrapping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let ahead = matches!(how, How::Stock(_));
         // what follows is judged after the wait for the seat's turn, against the paper as it
         // reads now: the author may have looked elsewhere, or another call may have written it
@@ -2042,17 +2127,57 @@ impl Inner {
             let reading = {
                 let _one_at_a_time = m.scribe.lock().await;
                 let unverified = lock(&m.unverified).clone();
+                // a reading that includes the author's wrap-up writes the closing: the scribe's seat shows it
+                let closing = me.closing_due(&m);
+                if closing {
+                    me.show_closing(&m, true);
+                }
                 let reading = desk::note_with(&me.cx, &m.id, &unverified).await;
-                if reading.is_ok()
-                    && let Err(e) = desk::tidy(&me.cx, &m.id).await
-                    && !me.cloud_refused(&m, &e.to_string())
-                {
-                    m.warn(format!("書記沒有整理成：{e}"));
+                if closing {
+                    me.show_closing(&m, false);
+                }
+                // old minutes are tidied after a reading, but never once the author asked to wrap up (until he speaks
+                // again): the closing is written first and nothing follows it; one that was running is dropped
+                if reading.is_ok() && !m.wrapping.load(Ordering::SeqCst) {
+                    let cut = m.wrap_cut.notified();
+                    tokio::pin!(cut);
+                    cut.as_mut().enable();
+                    if !m.wrapping.load(Ordering::SeqCst) {
+                        tokio::select! {
+                            _ = &mut cut => {}
+                            tidied = desk::tidy(&me.cx, &m.id) => {
+                                if let Err(e) = tidied
+                                    && !me.cloud_refused(&m, &e.to_string())
+                                {
+                                    m.warn(format!("書記沒有整理成：{e}"));
+                                }
+                            }
+                        }
+                    }
                 }
                 reading
             };
             me.after_note(&m, reading).await;
         });
+    }
+
+    /// The scribe has not read a wrap-up of the author yet (a meeting without a document): its next reading writes the
+    /// closing list.
+    fn closing_due(&self, m: &Meet) -> bool {
+        if m.meeting.has_document() || !m.wrapping.load(Ordering::SeqCst) {
+            return false;
+        }
+        let upto = self.cx.store.minutes(&m.id).map(|x| x.upto).unwrap_or(0);
+        self.cx.store.log(&m.id).unwrap_or_default().iter().any(|u| u.seq > upto && u.seat == AUTHOR && u.kind == UtteranceKind::Say && is_wrap_up(&u.text))
+    }
+
+    /// The scribe's seat shows as `asking` while the closing is written (and in the meeting's `statuses` when a page
+    /// connects meanwhile), so that a client can wait for the list: it has no status of its own otherwise.
+    fn show_closing(&self, m: &Meet, on: bool) {
+        m.closing.store(on, Ordering::SeqCst);
+        if let Some(scribe) = m.meeting.seats.iter().find(|s| s.role.kind == RoleKind::Scribe) {
+            self.emit(&m.id, Event::Status { status: SeatStatus { seat: scribe.id.clone(), link: Link::Ok, updated: None, asking: on } });
+        }
     }
 
     // ── a refused cloud ────────────────────────────────
@@ -5510,7 +5635,7 @@ mod tests {
         async fn a_refused_search_is_said_in_the_warnings_with_its_question() {
             use lore_llm::{LlmProvider, MockProvider};
             // the real search person on a mock engine whose answer lists no page
-            let reply = serde_json::json!({ "answer": "憑記憶回答", "pages": [] }).to_string();
+            let reply = serde_json::json!({ "answer": "憑記憶回答", "answered": true, "pages": [] }).to_string();
             let mock: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![reply.clone(), reply]).with_sources(&[]));
             let models = Arc::new(crate::llm::Models::with_providers(vec![(crate::llm::task::SEARCH, mock)]));
             let f = Fakes::sample(10, 3_000);
@@ -5874,6 +5999,308 @@ mod tests {
             let slow: Vec<String> = statuses(&f).into_iter().filter(|s| s.link == Link::Slow).map(|s| s.seat).collect();
             assert_eq!(slow.len(), 3, "every seat with a status that was asked shows it: {slow:?}");
             assert!(statuses(&f).into_iter().rev().take(3).all(|s| s.link == Link::Ok), "cleared when the first answer came");
+        }
+
+        const TREES: &str = "台北市公開的行道樹清冊大概有幾棵樹？";
+
+        /// Hands that answered in free text, not in the format (the real 4B model's 「資料裡沒有答案，請搜尋人員查。」): what the line says
+        /// decides, so the lookup starts with the author's sentence all the same.
+        #[tokio::test]
+        async fn a_hand_that_says_the_material_has_no_answer_is_a_lookup() {
+            for line in ["資料裡沒有。", "資料裡沒有答案，請搜尋人員查。", "要查"] {
+                let f = Fakes::sample(10, 3_000);
+                let (seats, search) = (Arc::new(Seats::default()), Answering::new("清冊記載約二十萬棵。來源是市府。"));
+                seats.hand("expert-2", Some(line));
+                let c = room(&f, seats.clone(), search.clone(), |_| {});
+                c.say(M, TREES, None).await.unwrap();
+                until("the lookup began", || !search.calls().is_empty()).await;
+                c.settled().await;
+                assert_eq!(said_by(&f, "expert-2").last().map(String::as_str), Some("這個我要查一下。"), "{line}");
+                assert!(seats.spoke().is_empty(), "no speech call: {:?}", seats.spoke());
+                assert_eq!(search.calls(), [(TREES.to_string(), "low".to_string())], "{line}: the author's sentence is the question");
+                let hands: Vec<Hand> = f.emit.events(M).into_iter().filter_map(|e| if let Event::Hand { hands } = e { Some(hands) } else { None }).flatten().collect();
+                assert!(hands.iter().any(|h| h.seat == "expert-2" && h.line.starts_with("查到了：")), "{hands:?}");
+            }
+            // the same on a seat pointed at (it is asked for its hand first)
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("清冊記載約二十萬棵。"));
+            seats.hand("expert-1", Some("資料裡沒有台北市公開行道樹清冊的總樹數，請搜尋人員查。"));
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, TREES, Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert!(seats.spoke().is_empty());
+            assert_eq!(search.calls().len(), 1);
+            // a line with an answer of its own (more than 25 characters besides the phrase) is an ordinary hand
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("x。"));
+            seats.hand("expert-2", Some("資料裡沒有清冊的總樹數，但專案的標記資料約兩千張，來自三個街區，健康判讀準確率約八成"));
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, TREES, None).await.unwrap();
+            c.settled().await;
+            assert_eq!(seats.spoke(), ["expert-2"]);
+            assert!(search.calls().is_empty(), "{:?}", search.calls());
+        }
+
+        /// The speech says 「請搜尋人員查」 and marks nothing (the real run: the author waited 70 s for a hand that never came):
+        /// the lookup starts from the words, the seat is asking, its hand comes with the report; what it said stays.
+        #[tokio::test]
+        async fn a_speech_that_says_ask_the_search_person_starts_the_lookup() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("清冊記載約二十萬棵。來源是市府。"));
+            seats.hand("expert-2", Some("先交代清冊的來源"));
+            let said = "資料裡沒有台北市公開行道樹清冊的總樹數，請搜尋人員查。";
+            seats.says("expert-2", said);
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, TREES, None).await.unwrap();
+            until("the lookup began", || !search.calls().is_empty()).await;
+            c.settled().await;
+            assert_eq!(said_by(&f, "expert-2").last().map(String::as_str), Some(said), "the words already spoken stay");
+            assert_eq!(search.calls(), [(TREES.to_string(), "low".to_string())]);
+            let hands: Vec<Hand> = f.emit.events(M).into_iter().filter_map(|e| if let Event::Hand { hands } = e { Some(hands) } else { None }).flatten().collect();
+            assert!(hands.iter().any(|h| h.seat == "expert-2" && h.line.starts_with("查到了：")), "{hands:?}");
+            // asking was on while it looked
+            assert!(statuses(&f).iter().any(|s| s.seat == "expert-2" && s.asking), "{:?}", statuses(&f));
+            // the report that follows (the seat is picked) never starts another lookup, whatever it says
+            seats.says("expert-2", "查到的網頁查不到街景的數字，請搜尋人員再查。");
+            c.pick(M, "expert-2").await.unwrap();
+            c.settled().await;
+            assert_eq!(search.calls().len(), 1, "{:?}", search.calls());
+            // nor does a lookup open for the same sentence get a second one
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("x。"));
+            seats.hand("expert-1", Some("要查：台北市公開行道樹清冊的總樹數"));
+            seats.hand("expert-2", Some("先交代清冊的來源"));
+            seats.says("expert-2", said);
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, TREES, None).await.unwrap();
+            c.settled().await;
+            assert_eq!(search.calls().len(), 1, "{:?}", search.calls());
+        }
+
+        /// A lacking phrase where nobody asked starts nothing: a statement of the author, a speech on one.
+        #[tokio::test]
+        async fn a_lacking_phrase_on_a_statement_starts_nothing() {
+            let f = Fakes::sample(10, 3_000);
+            let (seats, search) = (Arc::new(Seats::default()), Answering::new("x。"));
+            seats.hand("expert-2", Some("資料裡沒有，請搜尋人員查。"));
+            seats.says("expert-2", "資料裡沒有這一點，要查才知道。");
+            let c = room(&f, seats.clone(), search.clone(), |_| {});
+            c.say(M, "我想把評估分開看。", None).await.unwrap();
+            c.settled().await;
+            assert!(search.calls().is_empty(), "{:?}", search.calls());
+            assert!(f.store.queries(M).unwrap().iter().all(|q| !q.id.starts_with('k')));
+            // the hand is an ordinary one: the seat spoke, as it always did, and said what it said
+            assert_eq!(said_by(&f, "expert-2").last().map(String::as_str), Some("資料裡沒有這一點，要查才知道。"));
+        }
+
+        /// A scribe that notes one item per reading, counts, and whose tidy can hang.
+        #[derive(Default)]
+        struct Counting {
+            notes: std::sync::atomic::AtomicUsize,
+            tidies: std::sync::atomic::AtomicUsize,
+            hang: AtomicBool,
+        }
+
+        #[async_trait]
+        impl Scribe for Counting {
+            async fn note(&self, _m: &Meeting, _log: &[Utterance], new: &[Utterance], _minutes: &Minutes) -> Result<ScribeOut> {
+                self.notes.fetch_add(1, Ordering::SeqCst);
+                Ok(ScribeOut { items: vec![lc_core::MinuteItem { at: new[0].at.clone(), text: format!("【整理】結論：第 {} 次。", self.notes.load(Ordering::SeqCst)), refs: vec![new[0].seq] }], contradictions: vec![] })
+            }
+            async fn tidy(&self, _m: &Meeting, minutes: &Minutes) -> Result<Minutes> {
+                self.tidies.fetch_add(1, Ordering::SeqCst);
+                if self.hang.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                Ok(minutes.clone())
+            }
+        }
+
+        fn long_minutes() -> Minutes {
+            Minutes { items: (0..60).map(|i| lc_core::MinuteItem { at: format!("2026-12-05T09:{:02}:00Z", i % 60), text: "記".repeat(30), refs: vec![1001 + i as u64] }).collect(), contradictions: vec![], upto: 1000 }
+        }
+
+        /// After the author says to wrap up only the closing is written: no tidy of old minutes before it (one that runs is dropped) or after
+        /// it, no 背後靈 brief at all, none owed; a lookup that was running finishes and is recorded. When he speaks again, it is all as before.
+        #[tokio::test]
+        async fn nothing_is_tidied_or_briefed_after_a_wrap_up() {
+            let f = Fakes::sample(10, 3_000);
+            f.store.put_minutes(M, &long_minutes()).unwrap();
+            let (scribe, seats, search) = (Arc::new(Counting::default()), Arc::new(Seats::default()), Answering::new("清冊記載約二十萬棵。"));
+            let mut cx = f.ctx();
+            cx.speaker = seats.clone();
+            cx.search = search.clone();
+            cx.scribe = scribe.clone();
+            cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+            let c = Conductor::with_waits(cx, |w| w.quiet = Duration::from_millis(60));
+            // an ordinary exchange: the minutes are due, so they are tidied (this one hangs)
+            scribe.hang.store(true, Ordering::SeqCst);
+            c.say(M, "我想把評估分開看。", None).await.unwrap();
+            until("the tidy began", || scribe.tidies.load(Ordering::SeqCst) == 1).await;
+            let notes = scribe.notes.load(Ordering::SeqCst);
+            let briefs = lock(&f.ghost.calls).len();
+            // the wrap-up: the hanging tidy is dropped, the closing is read at once, and nothing else is done
+            c.say(M, "好，先到這裡，把結論和待辦整理出來。", None).await.unwrap();
+            until("the closing was read", || scribe.notes.load(Ordering::SeqCst) > notes).await;
+            c.settled().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            c.settled().await;
+            assert_eq!(scribe.tidies.load(Ordering::SeqCst), 1, "no tidy before or after the closing");
+            assert_eq!(lock(&f.ghost.calls).len(), briefs, "no brief after the wrap-up, none owed: {:?}", lock(&f.ghost.calls));
+            // the author speaks again: the meeting is ordinary again (tidied, and briefed)
+            scribe.hang.store(false, Ordering::SeqCst);
+            c.say(M, "還有一件事，評估要分開嗎？", None).await.unwrap();
+            c.settled().await;
+            assert!(scribe.tidies.load(Ordering::SeqCst) >= 2, "tidied again once he spoke again");
+        }
+
+        /// A lookup that was running when the author wrapped up finishes, is recorded and raises its hand; it starts no brief.
+        #[tokio::test]
+        async fn a_lookup_running_at_a_wrap_up_is_recorded_and_briefs_nothing() {
+            /// A search person that takes a moment.
+            struct Slow(Arc<Answering>);
+            #[async_trait]
+            impl Search for Slow {
+                async fn answer(&self, cloud: &lc_core::Cloud, question: &str, about: &str) -> Result<SearchAnswer> {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    self.0.answer(cloud, question, about).await
+                }
+            }
+            let f = Fakes::sample(10, 3_000);
+            let (seats, inner) = (Arc::new(Seats::default()), Answering::new("清冊記載約二十萬棵。來源是市府。"));
+            seats.hand("expert-2", Some("資料裡沒有答案，請搜尋人員查。"));
+            let mut cx = f.ctx();
+            cx.speaker = seats.clone();
+            cx.search = Arc::new(Slow(inner.clone()));
+            cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+            let c = Conductor::new(cx);
+            c.say(M, TREES, None).await.unwrap();
+            until("the lookup is running", || f.store.queries(M).unwrap().iter().any(|q| q.id.starts_with('k') && q.state == QueryState::Running)).await;
+            c.say(M, "好，先到這裡，把結論和待辦整理出來。", None).await.unwrap();
+            c.settled().await;
+            assert_eq!(inner.calls().len(), 1);
+            assert!(f.store.queries(M).unwrap().iter().any(|q| q.id.starts_with('k') && q.state == QueryState::Done), "recorded");
+            assert!(f.store.log(M).unwrap().iter().any(|u| u.kind == UtteranceKind::Answer), "the answer is in the record");
+            assert!(lock(&f.ghost.calls).is_empty(), "{:?}", lock(&f.ghost.calls));
+        }
+
+        /// The scribe has no status of its own, except while it writes the closing list: then its seat is `asking` (a `status` event, and in
+        /// the meeting's `statuses` for a page that connects meanwhile), so that a client can wait for the list.
+        #[tokio::test]
+        async fn the_scribe_shows_while_it_writes_the_closing_list() {
+            struct Held(tokio::sync::Semaphore);
+            #[async_trait]
+            impl Scribe for Held {
+                async fn note(&self, _m: &Meeting, _log: &[Utterance], new: &[Utterance], _minutes: &Minutes) -> Result<ScribeOut> {
+                    let _ = self.0.acquire().await.map(|p| p.forget());
+                    Ok(ScribeOut { items: vec![lc_core::MinuteItem { at: new[0].at.clone(), text: "【整理】結論：好。".into(), refs: vec![new[0].seq] }], contradictions: vec![] })
+                }
+                async fn tidy(&self, _m: &Meeting, minutes: &Minutes) -> Result<Minutes> {
+                    Ok(minutes.clone())
+                }
+            }
+            let f = Fakes::new();
+            f.store.create(&sample::talk()).unwrap();
+            let held = Arc::new(Held(tokio::sync::Semaphore::new(0)));
+            let mut cx = lc_core::table::seated(f.ctx());
+            cx.scribe = held.clone();
+            cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+            let c = Conductor::new(cx);
+            let scribe_seat = c.inner.meet(T).unwrap().meeting.seats.iter().find(|s| s.role.kind == RoleKind::Scribe).unwrap().id.clone();
+            let asking = |f: &Fakes| -> Vec<bool> { f.emit.events(T).into_iter().filter_map(|e| if let Event::Status { status } = e { (status.seat == scribe_seat).then_some(status.asking) } else { None }).collect() };
+            c.say(T, "好，先到這裡，把結論和待辦整理出來。", None).await.unwrap();
+            until("the closing is being written", || asking(&f) == [true]).await;
+            // a page that connects now sees it
+            let v = c.view(T).await.unwrap();
+            assert!(v.statuses.iter().any(|s| s.seat == scribe_seat && s.asking), "{:?}", v.statuses);
+            held.0.add_permits(10);
+            c.settled().await;
+            assert_eq!(asking(&f), [true, false]);
+            assert!(c.view(T).await.unwrap().statuses.iter().all(|s| s.seat != scribe_seat));
+            assert!(f.store.minutes(T).unwrap().items.iter().any(|i| i.text.starts_with("【整理】")));
+        }
+
+        /// A speaker that says these speeches in turn, piece by piece, and keeps the line of every call.
+        struct Turns2 {
+            speeches: Mutex<VecDeque<Vec<String>>>,
+            lines: Mutex<Vec<Option<String>>>,
+        }
+
+        impl Turns2 {
+            fn new(speeches: &[&[&str]]) -> Arc<Turns2> {
+                Arc::new(Turns2 { speeches: Mutex::new(speeches.iter().map(|s| s.iter().map(|p| p.to_string()).collect()).collect()), lines: Mutex::new(Vec::new()) })
+            }
+        }
+
+        #[async_trait]
+        impl Speaker for Turns2 {
+            async fn hand(&self, _s: &Situation) -> Result<Option<String>> {
+                Ok(None)
+            }
+            async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String> {
+                lock(&self.lines).push(s.line.clone());
+                let pieces = lock(&self.speeches).pop_front().unwrap_or_else(|| vec!["沒有了。".into()]);
+                for p in &pieces {
+                    on(p);
+                }
+                Ok(pieces.concat())
+            }
+        }
+
+        fn with_machine(f: &Fakes, speaker: Arc<dyn Speaker>) -> Arc<Conductor> {
+            let mut cx = f.ctx();
+            cx.speaker = speaker;
+            cx.turns = Arc::new(|seats: &[Seat]| Box::new(lc_core::turns::Machine::new(seats)) as Box<dyn Turns>);
+            Conductor::new(cx)
+        }
+
+        /// 「那第三年呢？」 was answered with 「你是問怎麼規劃，還是問聚焦什麼？」 (two readings that are one): for a terse sentence a
+        /// speech that only asks is not shown, the seat is asked once more with the line that says not to ask back, and its answer is the
+        /// utterance. Anything with a statement in it streams as it comes.
+        #[tokio::test]
+        async fn a_terse_sentence_is_answered_with_its_reading_never_only_a_question() {
+            let f = Fakes::sample(10, 3_000);
+            let seats = Turns2::new(&[&["你是問第三年要怎麼規劃，", "還是問第三年要聚焦什麼？"], &["如果你是問第三年，", "第三年聚焦跨城市推廣。", "也要驗證部署效能。"]]);
+            let c = with_machine(&f, seats.clone());
+            f.store.append_utterance(M, Utterance::new("expert-1", UtteranceKind::Say, "第二年做健康判讀。")).unwrap();
+            c.say(M, "那第三年呢？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            let heard = lock(&seats.lines).clone();
+            assert_eq!(heard.len(), 2, "asked once more: {heard:?}");
+            assert!(heard[0].is_none() && heard[1].as_deref().is_some_and(|l| l.ends_with(lc_core::prompt::NO_ASK_BACK)), "{heard:?}");
+            let said = said_by(&f, "expert-1");
+            assert_eq!(said.last().unwrap(), "如果你是問第三年，第三年聚焦跨城市推廣。也要驗證部署效能。");
+            assert!(deltas(&f).concat().contains("如果你是問第三年，") && !deltas(&f).concat().contains("還是問"), "the bare question was never shown: {:?}", deltas(&f));
+            // a speech that has its reading and an answer streams from its first sentence, and is not asked again
+            let f = Fakes::sample(10, 3_000);
+            let seats = Turns2::new(&[&["如果你是問第三年，", "第三年聚焦跨城市推廣。", "也要驗證部署效能。"]]);
+            let c = with_machine(&f, seats.clone());
+            c.say(M, "那第三年呢？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert_eq!(lock(&seats.lines).len(), 1);
+            assert_eq!(deltas(&f).concat(), "如果你是問第三年，第三年聚焦跨城市推廣。也要驗證部署效能。");
+        }
+
+        /// A speech on a sentence that is not terse is shown as it is, a question or not, and is never asked again.
+        #[tokio::test]
+        async fn a_speech_that_only_asks_back_is_asked_once_more() {
+            // terse: asked once more; the second answer that still only asks stands (nothing is asked a third time)
+            let f = Fakes::sample(10, 3_000);
+            let seats = Turns2::new(&[&["你是問甲，還是乙？"], &["那你是問第三年的哪一件事？"]]);
+            let c = with_machine(&f, seats.clone());
+            c.say(M, "那第三年呢？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert_eq!(lock(&seats.lines).len(), 2, "once more, not again");
+            assert_eq!(said_by(&f, "expert-1").last().unwrap(), "那你是問第三年的哪一件事？");
+            assert_eq!(deltas(&f), ["那你是問第三年的哪一件事？"]);
+            // not terse: the speech is the speech
+            let f = Fakes::sample(10, 3_000);
+            let seats = Turns2::new(&[&["你是問樹冠的哪一種量法，還是樹種？"]]);
+            let c = with_machine(&f, seats.clone());
+            c.say(M, "樹蔭到底降幾度，要怎麼量比較準？", Some("expert-1")).await.unwrap();
+            c.settled().await;
+            assert_eq!(lock(&seats.lines).len(), 1);
+            assert_eq!(deltas(&f), ["你是問樹冠的哪一種量法，還是樹種？"]);
         }
 
         fn warnings_now(c: &Conductor) -> Vec<String> {
