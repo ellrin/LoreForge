@@ -13,7 +13,7 @@ export const LIMIT_DEFAULTS = {
   settle_max_s: 300,         // ... but never wait longer than this
 };
 
-const STEP_KEYS = ["say", "pick", "search", "pause_s"];
+const STEP_KEYS = ["say", "pick", "search", "pause_s", "wait_hand_s"];
 
 export function loadScenario(path) {
   const file = resolve(path);
@@ -45,7 +45,7 @@ export function loadScenario(path) {
   if (scenario.limits.search_timeout_s == null) scenario.limits.search_timeout_s = scenario.limits.turn_timeout_s;
   scenario.steps.forEach((s, i) => {
     const keys = STEP_KEYS.filter((k) => k in s);
-    if (keys.length !== 1) throw new Stop(`情境檔 ${path}：第 ${i + 1} 步要有 say、pick、search、pause_s 其中一個（有 ${keys.length} 個）`);
+    if (keys.length !== 1) throw new Stop(`情境檔 ${path}：第 ${i + 1} 步要有 say、pick、search、pause_s、wait_hand_s 其中一個（有 ${keys.length} 個）`);
   });
   // A say with `to` asks nobody for a hand and lowers the hands that were up (`turns.rs`
   // `author_said_to`): a `pick: "hands"` after it has nothing to point at.
@@ -116,6 +116,7 @@ export function plan(sc, base, { persona = false, authorCmd = "", meeting = null
         out.push(line("POST", "/api/meetings/<meeting>/say", s.to ? { text: s.say, to: s.to } : { text: s.say }), s.until === "first_word" ? "  # wait for the first word of the first speaker" : "  # wait until the round has settled (turn back with the author)");
       } else if ("search" in s) out.push(line("POST", "/api/meetings/<meeting>/search", { question: s.search }), "  # wait for the search person's answer");
       else if ("pick" in s) out.push(s.pick === "hands" ? line("POST", "/api/meetings/<meeting>/hands/<each raised hand still shown, one after another>", {}) : line("POST", `/api/meetings/<meeting>/hands/${encodeURIComponent(s.pick)}`, {}));
+      else if ("wait_hand_s" in s) out.push(`  # wait up to ${s.wait_hand_s} s for a raised hand that reports a lookup`);
       else out.push(`  # wait ${s.pause_s} s (the 背後靈 work in the background)`);
     });
   }

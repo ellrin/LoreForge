@@ -344,6 +344,12 @@ export class Driver {
       this.stepNo = i + 1;
       if ("say" in s) await this.say(s.say, { to: s.to ?? null, until: s.until ?? "round", interrupt: !!s.interrupt });
       else if ("search" in s) await this.search(s.search);
+      else if ("wait_hand_s" in s) {
+        // wait (at most this long) until a raised hand reports a lookup: 查到了 / 沒查到 / 還沒查完
+        this.log(`等查資料的手（最多 ${s.wait_hand_s} 秒）`);
+        const ok = await this.room.until(() => this.room.hands.some((h) => /查到了|沒查到|還沒查完/.test(h.line ?? "")), s.wait_hand_s * 1000);
+        if (!ok) this.anomaly(`第 ${i + 1} 步：${s.wait_hand_s} 秒內沒有查資料的手舉起來`);
+      }
       else if ("pause_s" in s) { this.log(`等 ${s.pause_s} 秒`); await sleep(s.pause_s * 1000); }
       else if (s.pick === "hands") {
         const seats = this.room.hands.map((h) => h.seat);
