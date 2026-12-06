@@ -343,7 +343,9 @@ pub fn read_answer(v: &Value, batch: &[&Ask], cloud: bool) -> BTreeMap<String, G
         let personal = x["personal"].as_bool().unwrap_or(false) || a.forced_personal || (!cloud && target.starts_with("Personal/"));
         let valid_target = TARGETS.contains(&target.as_str()) && !(target.starts_with("Research/") && topic.is_empty());
         if !valid_target {
-            if !cloud && (personal || !labels.is_empty()) {
+            // A local answer is always kept, even an empty one: it is the local review, and a file the
+            // model could not place must not be asked again every run.
+            if !cloud {
                 out.insert(
                     a.id.clone(),
                     Guess {
@@ -437,8 +439,15 @@ pub async fn run_until(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmP
                     }
                     ask.retain(|a| !got.contains_key(&a.id));
                     for (id, mut ng) in got {
-                        if g.guesses.get(&id).is_some_and(|prev| prev.personal) {
+                        let prev = g.guesses.get(&id);
+                        if prev.is_some_and(|p| p.personal) {
                             ng.personal = true;
+                        }
+                        // An earlier cloud answer keeps its target, topic, labels and `by`; the local
+                        // review adds only its verdict. A local "personal" verdict takes the entry over
+                        // as before (a personal file is never filed by a cloud answer).
+                        if let Some(p) = prev.filter(|p| p.by == "cloud" && !ng.personal) {
+                            ng = Guess { personal: false, reviewed_local: true, ..p.clone() };
                         }
                         g.guesses.insert(id, ng);
                     }
@@ -985,6 +994,47 @@ mod tests {
         assert!(o.stopped && o.answered == 0 && l.sent.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn a_file_the_local_model_could_not_place_is_not_asked_again() {
+        let t = tempfile::tempdir().unwrap();
+        let l = Mock::new("local", Arc::new(Mutex::new(Vec::new())));
+        // the mock answers "School/Misc" (off the list) with no labels for a name with "odd"
+        let asks = vec![ask("b", "odd.docx", false)];
+        let (asked, answered) = run(t.path(), &asks, None, &l, |_, _| {}).await.unwrap();
+        assert_eq!((asked, answered), (1, 1));
+        let g = Guesses::load(t.path());
+        let b = &g.guesses["b"];
+        assert_eq!((b.target.as_str(), b.by.as_str(), b.personal, b.reviewed_local), ("", "local", false, true));
+        assert!(b.labels.is_empty());
+        let (asked, _) = run(t.path(), &asks, None, &l, |_, _| {}).await.unwrap();
+        assert_eq!(asked, 0);
+        assert_eq!(l.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_local_review_keeps_the_cloud_answer_and_adds_its_verdict() {
+        let t = tempfile::tempdir().unwrap();
+        let l = Mock::new("local", Arc::new(Mutex::new(Vec::new())));
+        let cloud = Guess { target: "Research/Papers".into(), topic: "Fuzzy_Systems".into(), labels: vec!["fuzzy".into()], by: "cloud".into(), personal: false, reviewed_local: false };
+        let mut g = Guesses::default();
+        g.guesses.insert("p_old".into(), cloud.clone());
+        g.guesses.insert("medical_doi".into(), Guess { labels: vec!["x".into()], ..cloud.clone() });
+        g.save(t.path()).unwrap();
+        let asks = vec![ask("p_old", "ellrin_trauma_cxr.pdf", false), ask("medical_doi", "daidai_medical_doi.pdf", false)];
+        let (asked, answered) = run(t.path(), &asks, None, &l, |_, _| {}).await.unwrap();
+        assert_eq!((asked, answered), (2, 2));
+        let g = Guesses::load(t.path());
+        // the local model said Research/Papers/Trauma for p_old: the cloud answer stays, only the verdict is added
+        assert_eq!(g.guesses["p_old"], Guess { reviewed_local: true, ..cloud });
+        // a local "personal" verdict takes the entry over: never filed by the cloud answer, blocks cloud for good
+        let m = &g.guesses["medical_doi"];
+        assert!(m.personal && m.reviewed_local);
+        assert_eq!((m.by.as_str(), m.target.as_str()), ("local", ""));
+        // not asked again
+        let (asked, _) = run(t.path(), &asks, None, &l, |_, _| {}).await.unwrap();
+        assert_eq!(asked, 0);
+    }
+
     /// Never answers.
     struct Silent;
 
@@ -1020,7 +1070,7 @@ mod tests {
         let (c, l) = (Mock::new("cloud", order.clone()), Mock::new("local", order.clone()));
         let asks = vec![ask("p1", "ellrin_fuzzy_draft.pdf", true), ask("a", "travel form daidai.docx", false), ask("b", "odd.docx", false)];
         let (asked, answered) = run(t.path(), &asks, Some(&c), &l, |_, _| {}).await.unwrap();
-        assert_eq!((asked, answered), (3, 2));
+        assert_eq!((asked, answered), (3, 3));
         let sent = c.sent.lock().unwrap().join("\n");
         assert!(sent.contains("text of p1") && !sent.contains("ellrin") && !sent.contains("daidai") && !sent.contains(".pdf"), "{sent}");
         assert!(l.sent.lock().unwrap().join("\n").contains("travel form daidai.docx"));
@@ -1038,10 +1088,10 @@ mod tests {
         );
         assert_eq!(g.guesses["a"].target, "School/Travel");
         assert!(g.guesses["a"].reviewed_local);
-        assert!(!g.guesses.contains_key("b"), "a place off the list with no labels/personal is dropped");
-        // asked again only for what has no answer
+        assert_eq!((g.guesses["b"].target.as_str(), g.guesses["b"].by.as_str(), g.guesses["b"].reviewed_local), ("", "local", true), "a place off the list is kept as reviewed");
+        // asked again only for what has no answer: nothing
         let (asked, _) = run(t.path(), &asks, Some(&c), &l, |_, _| {}).await.unwrap();
-        assert_eq!(asked, 1);
+        assert_eq!(asked, 0);
     }
 
     #[tokio::test]
