@@ -151,7 +151,7 @@
     const api = opts.api === undefined ? (location.protocol.startsWith("http") && !/\/commons\/ui\//.test(location.pathname) ? "/plot/api" : null) : opts.api;
     const isEq = () => S.spec?.panels?.[S.pi]?.type === "equation";
     const eqMode = () => (!S.spec ? opts.kind === "equation" || opts.spec?.kind === "equation" : isEq());
-    const S = { view: opts.view ?? "live", dim: "2d", spec: null, pi: 0, hist: [], fut: [], zoom: "fit", styleList: [], defStyle: "clean", last: null, open: { data: true, type: true }, noteOpen: new Map(), leftTab: "data", rightTab: "panel" };
+    const S = { view: opts.view ?? "live", dim: "2d", spec: null, pi: 0, hist: [], fut: [], zoom: "fit", styleList: [], defStyle: "clean", last: null, open: { data: true, type: true }, acc: { chart: "type", panel: "panel", layout: "layout" }, assistOpen: false, noteOpen: new Map(), leftTab: "data", rightTab: "panel" };
     const openNoteSet = (pi = S.pi) => { let s = S.noteOpen.get(pi); if (!s) { s = new Set(); S.noteOpen.set(pi, s); } return s; };
     const dlg = h("dialog", { class: "lp-editor", "aria-label": "繪圖" });
     document.body.append(dlg);
@@ -199,11 +199,31 @@
     const dimSeg = h("div", { class: "seg lp-viewseg", hidden: true });
     const marbleB = h("button", { type: "button", class: "ghost lp-marbles", hidden: true }, ic("play"), "滾珠");
     const status = h("footer", { class: "statusbar lp-status" }, info, warn, h("span", { class: "grow" }), dimSeg, marbleB, viewSeg, zoomSel);
-    const assist = h("aside", { class: "lp-assist", "aria-label": "助手", hidden: true });
-    const body = h("div", { class: "lp-body" }, left, h("div", { class: "lp-mid" }, stage, status), assist, right);
+    const assist = h("div", { class: "lp-assist", "aria-label": "助手", hidden: true });
+    right.append(assist);
+    const body = h("div", { class: "lp-body" }, left, h("div", { class: "lp-mid" }, stage, status), right);
     dlg.append(top, body);
     dlg.showModal();
     if (typeof window.paintIcons === "function") window.paintIcons(dlg);
+
+    // L-Echo foreground area reporting: canvas = clear, right sidebar = room
+    const focusNow = () => {
+      try {
+        if (window.LoreShell?.focus?.now) window.LoreShell.focus.now();
+        else window.LoreFocus?.now?.();
+      } catch {}
+    };
+    const prevFocus = (() => {
+      try {
+        if (typeof window.LoreFocus?.get === "function" && typeof window.LoreFocus?.set === "function") {
+          const prev = window.LoreFocus.get();
+          window.LoreFocus.set({ ...prev, area: () => ({ clear: stage, room: right }) });
+          focusNow();
+          return prev;
+        }
+      } catch {}
+      return null;
+    })();
 
     let closed = false;
     const close = (val) => {
@@ -212,6 +232,12 @@
       dlg.close();
       dlg.remove();
       document.removeEventListener("keydown", onKey, true);
+      if (prevFocus !== null) {
+        try {
+          window.LoreFocus?.set?.(prevFocus);
+          focusNow();
+        } catch {}
+      }
       resolve(val);
     };
     cancelB.onclick = async () => {
@@ -400,9 +426,13 @@
       if (!key) return;
       const wantTab = BLOCK_TAB[key];
       if (kind === "note" && b != null) openNoteSet(S.pi).add(+b);
-      if (wantTab && !eqMode() && S.rightTab !== wantTab) {
-        S.rightTab = wantTab;
-        buildRight();
+      if (S.assistOpen) toggleAssist(false);
+      if (wantTab && !eqMode()) {
+        S.acc[wantTab] = key;
+        if (S.rightTab !== wantTab) {
+          S.rightTab = wantTab;
+          buildRight();
+        }
       }
       let target = right.querySelector(`[data-block="${key}"]`);
       if ((kind === "series" || kind === "group") && right.querySelector(`[data-series="${kind === "group" ? b ?? a : b ?? a}"]`)) target = right.querySelector(`[data-series="${b ?? a}"]`) ?? target;
@@ -464,10 +494,10 @@
             h("span", { class: "lp-tname", title: t.name || id }, t.name || id),
             h("span", { class: "lp-dim" }, `${t.rows?.length ?? 0}×${t.columns?.length ?? 0}`),
             h("span", { class: "lp-grow" }),
-            inUse ? h("span", { class: "lp-inuse" }, "使用中") : (p ? h("button", { type: "button", class: "ghost lp-use", onclick: () => change((sp) => { sp.panels[S.pi].data = id; }, "structure") }, "用在這格") : null),
+            inUse ? h("span", { class: "lp-inuse" }, "使用中") : (p ? h("button", { type: "button", class: "ghost lp-use", onclick: () => change((sp) => { sp.panels[S.pi].data = id; }, "structure") }, "用在這張子圖") : null),
             iconBtn("fit", "展開表格", () => expandTableDialog(id, t), "ico tiny"),
             iconBtn("trash", "刪除這份資料", () => {
-              if (S.spec.panels.some((q) => q.data === id)) return toast("還有格在用這份資料");
+              if (S.spec.panels.some((q) => q.data === id)) return toast("還有子圖在用這份資料");
               change((sp) => { delete sp.data[id]; }, "structure");
             }, "ico tiny"));
           pbody.append(h("section", { class: "lp-tcard" }, head, dataGrid(id, t)));
@@ -496,6 +526,7 @@
         });
         bFmt.body.append(fg);
         pbody.append(bFmt);
+        accordionize(pbody, "chart");
       }
       if (typeof window.paintIcons === "function") window.paintIcons(left);
       pbody.scrollTop = keep;
@@ -671,16 +702,52 @@
     // ── right: properties ──
     const panel = () => S.spec?.panels?.[S.pi];
     function block(_n, title, key, count) {
-      const b = window.LoreShell?.block ? window.LoreShell.block({ n: null, title, count, key: `plot.${key}`, open: S.open[key] ?? true }) : fallbackBlock(null, title);
+      const b = window.LoreShell?.block ? window.LoreShell.block({ n: null, title, count, open: S.open[key] ?? true }) : fallbackBlock(null, title);
+      b.classList.add("lp-sec");
       b.dataset.block = key;
       return b;
     }
     function fallbackBlock(n, title) {
-      const b = h("section", { class: "block", "data-open": "true" }, h("div", { class: "block-head" }, n ? h("span", { class: "n" }, n) : null, h("h3", {}, title)));
+      const toggle = h("button", { type: "button", class: "toggle", "aria-label": "收起", "aria-expanded": "true" }, "−");
+      const b = h("section", { class: "block", "data-open": "true" }, h("div", { class: "block-head" }, n ? h("span", { class: "n" }, n) : null, h("h3", {}, title), toggle));
       b.body = h("div", { class: "block-body" });
       b.append(b.body);
-      b.setOpen = () => {};
+      b.setOpen = (on) => {
+        const want = !!on;
+        b.dataset.open = String(want);
+        toggle.textContent = want ? "−" : "+";
+        toggle.setAttribute("aria-expanded", String(want));
+        toggle.setAttribute("aria-label", want ? "收起" : "展開");
+      };
+      toggle.onclick = () => b.setOpen(b.dataset.open !== "true");
+      b.querySelector("h3").onclick = () => b.setOpen(b.dataset.open !== "true");
       return b;
+    }
+    function accordionize(container, tabKey) {
+      const secs = [...container.querySelectorAll(":scope > .lp-sec")];
+      if (!secs.length) return;
+      let cur = S.acc[tabKey];
+      if (cur === undefined || (cur !== "" && !secs.some((b) => b.dataset.block === cur))) {
+        cur = secs[0].dataset.block;
+        S.acc[tabKey] = cur;
+      }
+      for (const b of secs) {
+        const orig = b.setOpen;
+        b._origSetOpen = orig;
+        b.setOpen = (on) => {
+          const want = !!on;
+          if (want) {
+            S.acc[tabKey] = b.dataset.block;
+            for (const other of secs) {
+              if (other !== b && other.dataset.open === "true") other._origSetOpen(false);
+            }
+          } else if (S.acc[tabKey] === b.dataset.block) {
+            S.acc[tabKey] = "";
+          }
+          orig(want);
+        };
+        orig(b.dataset.block === cur);
+      }
     }
     const row = (label, ...ctl) => h("label", { class: "lp-f" }, h("span", { class: "k" }, label), ...ctl);
     function text(get, set, ph, co) {
@@ -730,10 +797,15 @@
       const prevBody = right.querySelector(".lp-pbody");
       const keepScroll = prevBody ? prevBody.scrollTop : right.scrollTop;
       for (const b of right.querySelectorAll(".block")) S.open[b.dataset.block] = b.dataset.open === "true";
-      right.textContent = "";
+      for (const ch of [...right.children]) if (ch !== assist) ch.remove();
+      if (assist.parentNode !== right) right.append(assist);
+      const put = (el) => right.insertBefore(el, assist);
       if (!S.spec) {
         right.classList.remove("lp-tabbed");
-        right.append(h("p", { class: "lp-dim lp-pad" }, "先放資料"));
+        const msg = h("p", { class: "lp-dim lp-pad" }, "先放資料");
+        msg.hidden = S.assistOpen;
+        assist.hidden = !S.assistOpen;
+        put(msg);
         return;
       }
       const sp = S.spec, p = panel();
@@ -746,11 +818,20 @@
       }
 
       const mount = isEqPanel ? right : h("div", { class: "lp-pbody" });
+      const addMount = (...els) => { for (const el of els) if (el) isEqPanel ? put(el) : mount.append(el); };
       if (!isEqPanel) {
         const pCount = sp.panels.length > 1 ? `${S.pi + 1}/${sp.panels.length}` : "";
-        const tabs = [["panel", "這格", pCount], ["layout", "版面"], ["more", "進階"]];
+        const tabs = [["panel", "子圖", pCount], ["layout", "版面"], ["more", "進階"]];
         if (!tabs.some(([id]) => id === S.rightTab)) S.rightTab = "panel";
-        right.append(makeTabs(tabs, S.rightTab, (id) => { S.rightTab = id; buildRight(); }), mount);
+        const tabsEl = makeTabs(tabs, S.assistOpen ? null : S.rightTab, (id) => {
+          S.rightTab = id;
+          if (S.assistOpen) toggleAssist(false);
+          else buildRight();
+        });
+        mount.hidden = S.assistOpen;
+        assist.hidden = !S.assistOpen;
+        put(tabsEl);
+        put(mount);
       }
 
       const show = (tab) => isEqPanel || S.rightTab === tab;
@@ -785,10 +866,10 @@
         }));
         bL.body.append(sizeRow,
           row("寬 × 高", number(() => sp.size?.w ?? st.size.w, (v) => { sp.size = { w: v ?? st.size.w, h: sp.size?.h ?? st.size.h }; }, { step: 1 }), h("span", { class: "lp-x" }, "×"), number(() => sp.size?.h ?? st.size.h, (v) => { sp.size = { w: sp.size?.w ?? st.size.w, h: v ?? st.size.h }; }, { step: 1 }), h("span", { class: "lp-x" }, "mm")),
-          row("格", number(() => sp.grid?.cols ?? 1, (v) => { sp.grid = { ...(sp.grid ?? {}), cols: Math.max(1, Math.round(v ?? 1)) }; }, { step: 1, min: 1 }), h("span", { class: "lp-x" }, "欄 ×"),
+          row("子圖", number(() => sp.grid?.cols ?? 1, (v) => { sp.grid = { ...(sp.grid ?? {}), cols: Math.max(1, Math.round(v ?? 1)) }; }, { step: 1, min: 1 }), h("span", { class: "lp-x" }, "欄 ×"),
             number(() => sp.grid?.rows ?? 1, (v) => { sp.grid = { ...(sp.grid ?? {}), rows: Math.max(1, Math.round(v ?? 1)) }; }, { step: 1, min: 1 }), h("span", { class: "lp-x" }, "列")),
           row("間距 mm", number(() => sp.grid?.gap ?? 5, (v) => { sp.grid = { ...(sp.grid ?? {}), gap: v ?? 5 }; }, { step: 0.5 })),
-          row("格標", seg(() => sp.grid?.labels ?? (sp.panels.length > 1 ? "a" : "none"), (v) => { sp.grid = { ...(sp.grid ?? {}), labels: v }; }, [["none", "無"], ["a", "a"], ["A", "A"], ["(a)", "(a)"]])));
+          row("子圖標", seg(() => sp.grid?.labels ?? (sp.panels.length > 1 ? "a" : "none"), (v) => { sp.grid = { ...(sp.grid ?? {}), labels: v }; }, [["none", "無"], ["a", "a"], ["A", "A"], ["(a)", "(a)"]])));
         if (sp.panels.length > 1) {
           bL.body.append(
             row("共用圖例", seg(() => sp.grid?.legend ?? "none", (v) => { sp.grid = { ...(sp.grid ?? {}), legend: v === "none" ? undefined : v }; }, [["none", "各自"], ["top", "上"], ["right", "右"], ["bottom", "下"]])),
@@ -800,13 +881,13 @@
         const mergeB = h("button", { type: "button", class: "ghost" }, ic("plus"), "併入其他圖…");
         mergeB.onclick = () => pickFigure(mergeB);
         bL.body.append(mergeB);
-        mount.append(bL);
+        addMount(bL);
       }
 
-      if (isEqPanel && LP.eqEditor) mount.append(...LP.eqEditor.right(K));
+      if (isEqPanel && LP.eqEditor) addMount(...LP.eqEditor.right(K));
       else if (show("panel")) {
-        // 格
-        const bP = block(null, "格", "panel", sp.panels.length > 1 ? `${S.pi + 1}/${sp.panels.length}` : "");
+        // 子圖
+        const bP = block(null, "子圖", "panel", sp.panels.length > 1 ? `${S.pi + 1}/${sp.panels.length}` : "");
         let dragFrom = null;
         const tabs = h("div", { class: "lp-row lp-ptabs" }, ...sp.panels.map((q, k) => {
           const b = h("button", { type: "button", class: "ghost lp-chipbtn", draggable: "true", "aria-pressed": String(k === S.pi), title: `${LP.CHARTS[q.type]?.label ?? q.type}（拖曳排順序）` }, `${String.fromCharCode(97 + k)} ${LP.CHARTS[q.type]?.label ?? q.type}`);
@@ -826,13 +907,13 @@
           if (n > cols * rows) s2.grid = { ...(s2.grid ?? {}), cols: cols <= rows ? cols + 1 : cols, rows: cols <= rows ? rows : rows + 1, labels: s2.grid?.labels && s2.grid.labels !== "none" ? s2.grid.labels : "a" };
           if ((s2.size?.w ?? st.size.w) < fullW(st)) s2.size = { w: fullW(st), h: s2.size?.h ?? st.size.h };
         };
-        const addB = iconBtn("plus", "加一格", () => menu(addB, [
-          { label: "複製這一格", run: () => change((s2) => { const cp = clone(s2.panels[S.pi]); cp.title = ""; s2.panels.splice(S.pi + 1, 0, cp); growGrid(s2); S.pi += 1; }, "structure") },
+        const addB = iconBtn("plus", "加一張子圖", () => menu(addB, [
+          { label: "複製這張子圖", run: () => change((s2) => { const cp = clone(s2.panels[S.pi]); cp.title = ""; s2.panels.splice(S.pi + 1, 0, cp); growGrid(s2); S.pi += 1; }, "structure") },
           { sep: true },
           ...LP.TYPES.filter((x) => x.group !== "equation").map((t) => ({ label: t.label, run: () => change((s2) => { const tb = s2.data[s2.panels[S.pi].data] ?? Object.values(s2.data)[0]; const np = LP.starterPanel(t.id, tb); np.data = s2.panels[S.pi].data; s2.panels.splice(S.pi + 1, 0, np); growGrid(s2); S.pi += 1; }, "structure") })),
         ]), "ico small");
         tabs.append(addB);
-        if (sp.panels.length > 1) tabs.append(iconBtn("trash", "刪除這格", () => change((s2) => { s2.panels.splice(S.pi, 1); S.pi = Math.max(0, S.pi - 1); }, "structure"), "ico small"));
+        if (sp.panels.length > 1) tabs.append(iconBtn("trash", "刪除這張子圖", () => change((s2) => { s2.panels.splice(S.pi, 1); S.pi = Math.max(0, S.pi - 1); }, "structure"), "ico small"));
         bP.body.append(tabs, row("標題", text(() => p.title, (v) => (p.title = v), "可寫 $…$")));
         if ((sp.grid?.cols ?? 1) > 1 || (sp.grid?.rows ?? 1) > 1) bP.body.append(row("佔", number(() => p.span ?? 1, (v) => (p.span = v && v > 1 ? Math.round(v) : undefined), { step: 1, min: 1 }), h("span", { class: "lp-x" }, "欄 ×"), number(() => p.rowspan ?? 1, (v) => (p.rowspan = v && v > 1 ? Math.round(v) : undefined), { step: 1, min: 1 }), h("span", { class: "lp-x" }, "列")));
         bP.body.append(row("資料", select(() => p.data, (v) => (p.data = v), Object.entries(sp.data).map(([id, t]) => [id, t.name || id]), { structure: true })));
@@ -846,10 +927,10 @@
           contour: [["x", "x 欄"], ["y", "y 欄"], ["z", "z 欄"]], surface: [["x", "x 欄"], ["y", "y 欄"], ["z", "z 欄"]], scatter3d: [["x", "x 欄"], ["y", "y 欄"], ["z", "z 欄"], ["group", "分組欄"]],
         }[p.type] ?? [];
         for (const [k, label] of colsFor) bP.body.append(row(label, colSel(p, () => p[k], (v) => { p[k] = v; })));
-        mount.append(bP);
+        addMount(bP);
 
-        // 系列
-        if (!["heatmap", "km", "contour", "surface", "scatter3d"].includes(p.type)) mount.append(seriesBlock(p, st));
+        // 要畫的數據
+        if (!["heatmap", "km", "contour", "surface", "scatter3d"].includes(p.type)) addMount(seriesBlock(p, st));
       }
 
       // 軸
@@ -876,7 +957,7 @@
           if (k === "xaxis") g.append(row("字旋轉", select(() => String(ax.rotate ?? 0), (v) => (ax.rotate = +v || undefined), [["0", "0°"], ["30", "30°"], ["45", "45°"], ["90", "90°"]])));
           bA.body.append(g);
         }
-        mount.append(bA);
+        addMount(bA);
       }
 
       // 圖例
@@ -889,13 +970,13 @@
           row("欄數", number(() => lg.cols, (v) => (lg.cols = v ? Math.max(1, Math.round(v)) : undefined), { step: 1, min: 1 })),
           row("字級 pt", number(() => lg.size, (v) => (lg.size = v ?? undefined), { step: 0.5 })),
           row("標題", text(() => lg.title, (v) => (lg.title = v || undefined))));
-        mount.append(bG);
+        addMount(bG);
       }
 
       if (!isEqPanel && show("more")) {
         const ob = optsBlock(p);
-        if (ob) mount.append(ob);
-        mount.append(notesBlock(p));
+        if (ob) addMount(ob);
+        addMount(notesBlock(p));
         if (["line", "roc", "pr", "scatter", "km"].includes(p.type)) {
           const bI = block(null, "放大小圖", "inset");
           const on = !!p.inset;
@@ -905,26 +986,32 @@
             bI.body.append(row("x 範圍", r4("x", 0), h("span", { class: "lp-x" }, "到"), r4("x", 1)), row("y 範圍", r4("y", 0), h("span", { class: "lp-x" }, "到"), r4("y", 1)),
               row("位置", r4("at", 0), r4("at", 1)), row("大小", r4("at", 2), r4("at", 3)));
           }
-          mount.append(bI);
+          addMount(bI);
         }
       }
 
       if (show("layout")) {
-        mount.append(styleBlock(st));
+        addMount(styleBlock(st));
         if (opts.target === "paper") {
           const bC = block(null, "圖說", "caption");
           const ta = h("textarea", { class: "set-input lp-cap", rows: 3, placeholder: "插入論文時的 \\caption" }, sp.caption ?? "");
           ta.oninput = () => change(() => (sp.caption = ta.value), "edit", ta);
           bC.body.append(ta);
-          mount.append(bC);
+          addMount(bC);
         }
+      }
+      if (!isEqPanel) {
+        accordionize(mount, S.rightTab);
+      } else {
+        for (const ch of right.children) if (ch !== assist) ch.hidden = S.assistOpen;
+        assist.hidden = !S.assistOpen;
       }
       if (typeof window.paintIcons === "function") window.paintIcons(right);
       mount.scrollTop = keepScroll;
     }
 
     function seriesBlock(p, st) {
-      const b = block("03", p.type === "scatter" ? "群組" : "系列", "series", p.type === "scatter" ? "" : String(p.series?.length ?? 0));
+      const b = block("03", p.type === "scatter" ? "群組" : "要畫的數據", "series", p.type === "scatter" ? "" : String(p.series?.length ?? 0));
       const cols = columnsOf(p);
       const t = S.spec.data[p.data] ?? Object.values(S.spec.data)[0];
       if (p.type === "scatter") {
@@ -947,10 +1034,10 @@
         const sst = { color: s.color };
         const auto = ((p.type === "line" || p.type === "roc" || p.type === "pr" || p.type === "radar") && st.colors.lines?.length ? st.colors.lines : st.colors.palette)[i % (st.colors.palette?.length || 1)];
         const box = h("div", { class: "lp-ser", "data-series": String(i) });
-        const head = h("div", { class: "lp-gh" }, h("span", { class: "lp-swatch", style: `background:${s.color || auto}` }), s.label || s.y || s.score || `系列 ${i + 1}`, h("span", { class: "lp-grow" }),
+        const head = h("div", { class: "lp-gh" }, h("span", { class: "lp-swatch", style: `background:${s.color || auto}` }), s.label || s.y || s.score || `數據 ${i + 1}`, h("span", { class: "lp-grow" }),
           i > 0 ? iconBtn("up", "往前", () => change(() => { const a = p.series; [a[i - 1], a[i]] = [a[i], a[i - 1]]; }, "structure"), "ico tiny") : null,
           iconBtn(s.hidden ? "eyeOff" : "eye", s.hidden ? "顯示" : "隱藏", () => change(() => (s.hidden = s.hidden ? undefined : true), "structure"), "ico tiny"),
-          iconBtn("trash", "刪除系列", () => change(() => p.series.splice(i, 1), "structure"), "ico tiny"));
+          iconBtn("trash", "刪除這組數據", () => change(() => p.series.splice(i, 1), "structure"), "ico tiny"));
         box.append(head);
         const fields = {
           roc: [["score", "分數欄"], ["truth", "真值欄（1／0）"], ["x", "或：x 欄"], ["y", "y 欄"]], pr: [["score", "分數欄"], ["truth", "真值欄（1／0）"], ["x", "或：x 欄"], ["y", "y 欄"]],
@@ -970,7 +1057,7 @@
       if (!["bland"].includes(p.type) || !(p.series?.length)) {
         const used = new Set((p.series ?? []).map((s) => s.y ?? s.score));
         const free = cols.filter((c, k) => k > 0 && !used.has(c));
-        const add = h("button", { type: "button", class: "ghost" }, ic("plus"), "加系列");
+        const add = h("button", { type: "button", class: "ghost" }, ic("plus"), "加一組數據");
         add.onclick = () => change(() => {
           p.series ??= [];
           const c = free[0] ?? cols[1] ?? cols[0];
@@ -1069,7 +1156,7 @@
         { label: "操作點", run: () => addNote({ type: "point", x: 0.5, y: 0.5, text: "operating point" }) },
         { label: "垂直線", run: () => addNote({ type: "vline", x: 0.5, text: "" }) },
       ]);
-      const addNote = (n) => change(() => { p.notes ??= []; p.notes.push(n); S.open.notes = true; openNoteSet(S.pi).add(p.notes.length - 1); }, "structure");
+      const addNote = (n) => change(() => { p.notes ??= []; p.notes.push(n); S.open.notes = true; S.acc.more = "notes"; openNoteSet(S.pi).add(p.notes.length - 1); }, "structure");
       b.body.append(add);
 
       const accordion = (p.notes?.length ?? 0) > 4;
@@ -1090,8 +1177,8 @@
         if (n.type === "hline") fields.push(nb("y", "y"));
         else if (n.type === "vline") fields.push(nb("x", "x"));
         else if (n.type === "bracket") {
-          fields.push(row("從", number(() => n.x, (v) => (n.x = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s, (v) => (n.s = v ?? undefined), { step: 1, ph: "系列" })),
-            row("到", number(() => n.x2, (v) => (n.x2 = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s2, (v) => (n.s2 = v ?? undefined), { step: 1, ph: "系列" })), nb("y", "高度"));
+          fields.push(row("從", number(() => n.x, (v) => (n.x = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s, (v) => (n.s = v ?? undefined), { step: 1, ph: "第幾組" })),
+            row("到", number(() => n.x2, (v) => (n.x2 = v ?? 0), { step: 1, ph: "類別" }), number(() => n.s2, (v) => (n.s2 = v ?? undefined), { step: 1, ph: "第幾組" })), nb("y", "高度"));
         } else {
           fields.push(row("位置", number(() => n.x, (v) => (n.x = v ?? 0)), number(() => n.y, (v) => (n.y = v ?? 0))));
           if (n.type === "arrow") fields.push(row("箭尾", number(() => n.x2, (v) => (n.x2 = v ?? undefined)), number(() => n.y2, (v) => (n.y2 = v ?? undefined))));
@@ -1154,7 +1241,7 @@
       b.body.append(
         h("div", { class: "lp-dim lp-fontname" }, (st.font.family ?? [])[0] ?? ""),
         row("字級 pt", number(get("font.size"), (v) => { for (const k of ["font.size", "font.label", "font.title"]) set(k)(v); }, { step: 0.5 }), h("span", { class: "lp-x" }, "刻度"), number(get("font.tick"), set("font.tick"), { step: 0.5 })),
-        row("圖例 pt", number(get("legend.size"), set("legend.size"), { step: 0.5 }), h("span", { class: "lp-x" }, "格標"), number(get("font.panel"), set("font.panel"), { step: 0.5 })),
+        row("圖例 pt", number(get("legend.size"), set("legend.size"), { step: 0.5 }), h("span", { class: "lp-x" }, "子圖標"), number(get("font.panel"), set("font.panel"), { step: 0.5 })),
         row("線寬 pt", number(get("lines.width"), set("lines.width"), { step: 0.1 }), h("span", { class: "lp-x" }, "軸"), number(get("axes.line"), set("axes.line"), { step: 0.1 })),
         row("點 pt", number(get("lines.marker"), set("lines.marker"), { step: 0.5 }), h("span", { class: "lp-x" }, "散佈"), number(get("scatter.size"), set("scatter.size"), { step: 0.5 })),
         gridRow,
@@ -1173,8 +1260,8 @@
     }
 
     // ── the figure assistant (plot-assist): spec values only, never code ──
-    const KEYS = { panels: "格", xaxis: "x 軸", yaxis: "y 軸", legend: "圖例", opts: "選項", size: "大小", w: "寬", h: "高", grid: "版面", set: "樣式", series: "系列", scale: "尺度", segments: "分段", pos: "位置", min: "最小", max: "最大", label: "標籤", title: "標題", inset: "小圖", notes: "註記", format: "格式", type: "種類", style: "樣式預設", cols: "欄", rows: "列" };
-    const human = (path) => path.split("/").filter(Boolean).map((k, i, a) => (a[i - 1] === "panels" && /^\d+$/.test(k) ? String.fromCharCode(97 + +k) : KEYS[k] ?? k)).filter((k) => k !== "格" || true).join(" · ");
+    const KEYS = { panels: "子圖", xaxis: "x 軸", yaxis: "y 軸", legend: "圖例", opts: "選項", size: "大小", w: "寬", h: "高", grid: "版面", set: "樣式", series: "要畫的數據", scale: "尺度", segments: "分段", pos: "位置", min: "最小", max: "最大", label: "標籤", title: "標題", inset: "小圖", notes: "註記", format: "格式", type: "種類", style: "樣式預設", cols: "欄", rows: "列" };
+    const human = (path) => path.split("/").filter(Boolean).map((k, i, a) => (a[i - 1] === "panels" && /^\d+$/.test(k) ? String.fromCharCode(97 + +k) : KEYS[k] ?? k)).join(" · ");
     // a change's value for the list: a series list by its names, an object as its keys, never raw JSON
     const shown = (v) => {
       if (v == null || v === "") return "—";
@@ -1304,14 +1391,12 @@
       };
       if (typeof window.paintIcons === "function") window.paintIcons(assist);
     }
-    function toggleAssist(on = assist.hidden) {
-      assist.hidden = !on;
-      body.classList.toggle("lp-with-assist", on);
-      aiB.setAttribute("aria-pressed", String(on));
-      if (on && !assist.firstChild) buildAssist();
-      if (on) assist.querySelector("textarea")?.focus();
-      clearTimeout(timer);
-      timer = setTimeout(draw, 80);
+    function toggleAssist(on = !S.assistOpen) {
+      S.assistOpen = !!on;
+      aiB.setAttribute("aria-pressed", String(S.assistOpen));
+      if (S.assistOpen && !assist.firstChild) buildAssist();
+      buildRight();
+      if (S.assistOpen) assist.querySelector("textarea")?.focus();
     }
     aiB.onclick = () => toggleAssist();
 
