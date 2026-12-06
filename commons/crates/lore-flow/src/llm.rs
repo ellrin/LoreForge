@@ -723,16 +723,19 @@ fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
         }
         None => s.push_str("\n## Notation table\n(empty: every variable goes into vars_new)\n"),
     }
-    s.push_str("\n## Visual variety (avoid plain-box monotony)\n");
-    s.push_str("- Do NOT draw every node as a plain `box`. Choose expressive block kinds that match each node's semantic role:\n");
-    s.push_str("  - Datasets / cohorts / radiographs / scans / inputs: prefer `image-stack`, `image`, or `icon` (using real `icon=<set:name>` from Gathered Assets or `tabler:`/`healthicons:`).\n");
-    s.push_str("  - Model training / fine-tuning / neural stages: prefer `encoder`, `nn`, `layer-bars`, `cuboid-seq`, a saved library module, or `box shape=round` with distinct `role=`.\n");
-    s.push_str("  - Validation / evaluation / calibration / metrics / results: prefer `chart` (`chart=bars|bells|scatter`) or `icon` + clear caption, or `box shape=round role=output`.\n");
-    s.push_str("  - When redrawing an older plain-box DSL, actively upgrade monotonous `box` nodes into appropriate icons, image-stacks, charts, or library modules while keeping labels and numbers accurate.\n");
+    s.push_str("\n## Visual variety (grid cells hold visual blocks, NEVER all plain boxes)\n");
+    s.push_str("- The author's grid (`col`/`lane`) is a spatial anchor for EXPRESSIVE VISUAL BLOCKS—rich worked examples use ZERO plain `box` nodes. Do NOT lazily fill every cell with plain `box`!\n");
+    s.push_str("- Choose the semantic visual block kind for each node:\n");
+    s.push_str("  - Datasets / cohorts / radiographs / scans / image inputs: use `image-stack` (`n=3 look=photo`) or `image` (`look=photo|heatmap`), or `icon` (`icon=<set:name>` from Gathered Assets).\n");
+    s.push_str("  - Model training / fine-tuning / neural architectures: use `encoder-decoder-cuboids`, `layer-bars`, `encoder`, `cuboid-seq`, `unet`, `feature-stack`, or a saved library module.\n");
+    s.push_str("  - Frozen / locked models or locked temporal test sets: use `frozen-model` (`style=snowflake`) or `icon` with a lock/shield/hospital icon.\n");
+    s.push_str("  - Validation / evaluation / calibration / metrics / results: use `chart` (`chart=bars|bells|scatter`), `point-map`, or `icon` + clear caption.\n");
+    s.push_str("  - Reserve plain `box` ONLY for purely textual/governance steps that have no visual representation; at least half of the nodes in a medical/ML workflow figure should be non-`box` visual blocks.\n");
+    s.push_str("  - When redrawing an older plain-box DSL, NEVER blindly copy its `box` kinds—actively replace monotonous `box` nodes with `image-stack`, `encoder-decoder-cuboids`, `frozen-model`, `layer-bars`, `chart`, `icon`, or saved library modules while preserving every accurate stage name and number.\n");
     s.push_str("\n## Layout symmetry & visual balance (avoid lopsided L-shapes and dead space)\n");
     s.push_str("- Fill the canvas as a balanced rectangular composition: avoid putting one wide horizontal region on top-left, one lonely orphan node below it with huge empty space, and a tall skinny 1-column region on the far right.\n");
     s.push_str("- When a workflow has an upper development/training chain (e.g. 3 stages in lane=0) and multiple evaluation/validation arms (e.g. 3–4 nodes), stack them as TWO BALANCED HORIZONTAL BANDS (top region: development stages across cols 0..2; bottom region: all evaluation/validation nodes side-by-side across cols 0..3) so top and bottom widths match cleanly with no dead white corner.\n");
-    s.push_str("- Keep visual weight consistent among sibling nodes inside the same region: do NOT mix two framed boxes with one frameless bare icon in the same evaluation group—give sibling nodes matching visual form (e.g., all rounded boxes or all icon/chart cards of comparable weight).\n");
+    s.push_str("- Keep visual weight consistent among sibling nodes inside the same region by giving them matching EXPRESSIVE visual forms (e.g., all `image-stack`/`chart`/`icon` cards of comparable weight)—NEVER downgrade sibling nodes back into plain `box` rectangles.\n");
     let mut n = 0;
     for ex in &shown.examples {
         n += 1;

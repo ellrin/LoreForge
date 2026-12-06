@@ -446,7 +446,43 @@ pub fn pick_examples_for<'a>(description: &str, k: &'a Knowledge, limit: usize, 
             Some((Picked { item: e, score: total, why }, e.id.clone()))
         })
         .collect();
-    rank(v, limit)
+    let mut picked = rank(v, limit);
+    // Ensure the model always sees at least one rich, non-plain-box DSL example (using
+    // image-stack, encoder-decoder-cuboids, frozen-model, layer-bars, etc.) when available,
+    // so process-heavy prompts do not starve the model of concrete visual block vocabulary.
+    let is_rich_dsl = |e: &Example| -> bool {
+        let d = e.dsl.trim();
+        !d.is_empty()
+            && ["image-stack", "encoder-decoder-cuboids", "frozen-model", "layer-bars", "feature-stack", "point-map", "chart", "icon "]
+                .iter()
+                .any(|kw| d.contains(kw))
+    };
+    if limit >= 2 && !picked.iter().any(|p| is_rich_dsl(p.item)) {
+        if let Some(best_rich) = k
+            .examples
+            .iter()
+            .filter(|e| !e.tags.iter().any(|t| t.eq_ignore_ascii_case("timeline")) && is_rich_dsl(e))
+            .max_by(|a, b| {
+                let sa = score(description, &wanted, "", &a.inputs, &a.outputs, &a.tags, &format!("{} {}", a.title, a.description))
+                    .map(|x| x.0)
+                    .unwrap_or(0.0);
+                let sb = score(description, &wanted, "", &b.inputs, &b.outputs, &b.tags, &format!("{} {}", b.title, b.description))
+                    .map(|x| x.0)
+                    .unwrap_or(0.0);
+                sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.id.cmp(&a.id))
+            })
+        {
+            if picked.len() >= limit {
+                picked.pop();
+            }
+            picked.push(Picked {
+                item: best_rich,
+                score: 1.0,
+                why: "視覺積木範例（示範非純 box 畫法）".into(),
+            });
+        }
+    }
+    picked
 }
 
 /// The modules worth a line of their own in the prompt, best first, at most `limit`: modules with

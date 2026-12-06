@@ -820,7 +820,20 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         if !base_desc.is_empty() {
             base_desc.push_str("\n\n");
         }
-        base_desc.push_str("## Previous version (redraw baseline)\nKeep all accurate stage labels, numbers, and flow logic from this version unless the author explicitly asks to change them, and upgrade the visual design using appropriate library modules, icons, grouping, and layout:\n```dsl\n");
+        let prev_box_count = prev_dsl.lines().filter(|l| l.contains(": box ")).count();
+        let prev_node_count = prev_dsl.lines().filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#') && !t.starts_with("fig ") && !t.starts_with("panel ")
+                && !t.starts_with("region ") && !t.starts_with("arrange ") && t != "end"
+                && !t.contains("->") && t.contains(':')
+        }).count();
+        let mostly_boxes = prev_node_count > 0 && prev_box_count * 10 >= prev_node_count * 6;
+        let wants_richer = critique.contains("圖示") || critique.contains("單調") || critique.contains("icon") || critique.contains("視覺");
+        if mostly_boxes || wants_richer {
+            base_desc.push_str("## Previous version (content reference ONLY — DO NOT copy its plain `box` kinds!)\nThe previous draft lazily drew nodes as plain `box` rectangles. Keep all accurate stage names, numbers, captions, and flow connections, but MANDATORILY replace plain `box` nodes with expressive semantic blocks (`image-stack`, `image`, `encoder-decoder-cuboids`, `frozen-model`, `layer-bars`, `chart`, `icon`, or saved library modules):\n```dsl\n");
+        } else {
+            base_desc.push_str("## Previous version (redraw baseline)\nKeep all accurate stage labels, numbers, and flow logic from this version unless the author explicitly asks to change them, and upgrade the visual design using appropriate library modules, icons, grouping, and layout:\n```dsl\n");
+        }
         base_desc.push_str(prev_dsl);
         base_desc.push_str("\n```");
         let issues: Vec<&str> = req.previous_issues.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).take(8).collect();

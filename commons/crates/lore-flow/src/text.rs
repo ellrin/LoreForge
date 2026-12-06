@@ -404,8 +404,12 @@ pub fn width(s: &str, size: f64) -> f64 {
 }
 
 /// Lines of a label: a real line break or LaTeX's `\\` starts a new line.
+/// Accidental double breaks (e.g. `\\\\` from over-escaped JSON/DSL) are collapsed so labels do not
+/// sprout phantom blank gaps between title and subtitle lines.
 pub fn lines(s: &str) -> Vec<String> {
-    s.replace("\\\\", "\n").split('\n').map(|l| l.trim().to_string()).collect()
+    let raw: Vec<String> = s.replace("\\\\", "\n").split('\n').map(|l| l.trim().to_string()).collect();
+    let non_empty: Vec<String> = raw.iter().filter(|l| !l.is_empty()).cloned().collect();
+    if non_empty.is_empty() { raw } else { non_empty }
 }
 
 /// Width of the widest line and the number of lines.
