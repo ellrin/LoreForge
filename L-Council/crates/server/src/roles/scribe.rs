@@ -285,11 +285,28 @@ fn clean(answer: &Value, log: &[Utterance], new: &[Utterance], minutes: &Minutes
     Ok(out)
 }
 
-/// Utterance `seq` is one the author said that can make a conclusion or a decision: his own sentence, no question, no
-/// request to wrap up.
+/// Utterance `seq` is one the author said that can make a conclusion or a decision: his own sentence, not only a
+/// question ([`only_asks`]), no request to wrap up.
 fn accepted_by_author(log: &[Utterance], seq: u64) -> bool {
-    log.iter().any(|u| u.seq == seq && u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say && !lc_core::prompt::asks(&u.text) && !is_wrap_up(&u.text))
+    log.iter().any(|u| u.seq == seq && u.seat == lc_core::AUTHOR && u.kind == UtteranceKind::Say && !only_asks(&u.text) && !is_wrap_up(&u.text))
 }
+
+/// The author's words hold nothing but questions. 「好，頁數我先記著，配分沒查到就算了。換資料：兩千張要怎麼寫？」 settles
+/// two things before it asks: the real closing of 2026-12-07 cited it for a decision and a conclusion, and the test
+/// of the whole utterance (`prompt::asks`: any ？ in it) turned both into ideas. A correction stays a question.
+fn only_asks(text: &str) -> bool {
+    use lc_core::prompt::{Kind, asks};
+    if Kind::of(text) == Kind::Correction {
+        return true;
+    }
+    // each sentence with the mark that ends it; a part too short to settle anything (「好。」) does not count
+    let mut parts: Vec<&str> = text.split_inclusive(['。', '！', '!', '？', '?', '\n']).map(str::trim).collect();
+    parts.retain(|p| p.chars().filter(|c| c.is_alphanumeric()).count() >= SETTLES_CHARS);
+    parts.is_empty() || parts.iter().all(|p| asks(p))
+}
+
+/// A sentence of the author's with fewer letters than this settles nothing by itself.
+const SETTLES_CHARS: usize = 4;
 
 /// An item of the closing that is labelled 結論 or 決定 becomes 「想法：」 (it keeps the closing mark and its words).
 fn as_idea(text: &str) -> String {
@@ -319,7 +336,9 @@ fn closing_body(text: &str) -> (&str, u8) {
 
 /// One matter once: a closing item whose words (after its label) are the same matter as an earlier closing item
 /// ([`crate::desk::similar_question`]) is dropped; when the two are labelled differently the one that settles less is
-/// kept (未解 over 待辦 over 決定 over 結論), in the place of the earlier one.
+/// kept (未解 over 待辦 over 決定 over 結論), in the place of the earlier one. Two items that cite different sentences
+/// are two matters however alike their words are: the real closing of 2026-12-07 lost its to-do about one city's
+/// tree count to the open question about another city's. A duplicate may stay; an item is never dropped for it.
 fn one_matter_once(items: Vec<MinuteItem>) -> Vec<MinuteItem> {
     let mut kept: Vec<MinuteItem> = Vec::new();
     for it in items {
@@ -331,7 +350,7 @@ fn one_matter_once(items: Vec<MinuteItem>) -> Vec<MinuteItem> {
         let same = kept.iter().position(|k| {
             k.text.starts_with(CLOSING_MARK) && {
                 let (other, r) = closing_body(&k.text);
-                r > 0 && rank > 0 && crate::desk::similar_question(other, body)
+                r > 0 && rank > 0 && k.refs.iter().any(|r| it.refs.contains(r)) && crate::desk::similar_question(other, body)
             }
         });
         match same {
@@ -1313,6 +1332,41 @@ mod tests {
         let out = s.note(&m, &log, &log[2..], &Minutes::default()).await.unwrap();
         let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(texts, ["【整理】結論：研究方法沒有單獨的頁數上限。", "【整理】結論：約兩千張標註不算異常。", "【整理】待辦（作者）：確認頁數。"]);
+    }
+
+    /// The author's sentence that settles something and then asks about something else still accepts what it settles;
+    /// two items alike in words that cite different sentences are both kept (the real closing of 2026-12-07).
+    #[tokio::test]
+    async fn a_sentence_that_settles_and_then_asks_still_accepts_and_two_cities_are_two_matters() {
+        let m = sample::talk();
+        let log = vec![
+            said(1001, "author", "好，頁數我先記著，配分沒查到就算了。換資料：有標記的影像只有兩千張，方法裡要怎麼寫才站得住？"),
+            said(1002, "author", "甲市公開的行道樹清冊大概有幾棵樹？"),
+            said(1003, "author", "乙市公開的行道樹資料大概有幾棵樹？"),
+            said(1004, "author", "方法一節就定四小節，就這樣寫。"),
+            said(1005, "author", "好，先到這裡，把結論和待辦整理出來。"),
+        ];
+        let reply = r#"{"items":[
+            {"text":"決定：審查配分百分比沒查到，作者決定不再查。","refs":[1001],"closing":true},
+            {"text":"決定：方法一節定為四小節。","refs":[1004],"closing":true},
+            {"text":"結論：甲市的樹很多。","refs":[1002],"closing":true},
+            {"text":"待辦（搜尋人員）：查甲市公開行道樹清冊的棵數，目前還沒有結果。","refs":[1002],"closing":true},
+            {"text":"未解：乙市公開行道樹的總棵數沒有答案，缺公開行道樹清冊或年度統計的棵數。","refs":[1003],"closing":true}
+        ],"contradictions":[]}"#;
+        let (_, s) = scribe(reply);
+        let out = s.note(&m, &log, &log[4..], &Minutes::default()).await.unwrap();
+        let texts: Vec<&str> = out.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "【整理】決定：審查配分百分比沒查到，作者決定不再查。",
+                "【整理】決定：方法一節定為四小節。",
+                "【整理】想法：甲市的樹很多。",
+                "【整理】待辦（搜尋人員）：查甲市公開行道樹清冊的棵數，目前還沒有結果。",
+                "【整理】未解：乙市公開行道樹的總棵數沒有答案，缺公開行道樹清冊或年度統計的棵數。",
+            ]
+        );
+        assert!(only_asks("不是這個意思。我是問審查委員會先看哪一個指標，不是問全部。") && only_asks("好。那第三年呢？") && !only_asks("頁數我先記著。"));
     }
 
     /// The real closing of 2026-12-06 had five conclusions of which one was the author's. Now a 結論 or 決定 of the closing
