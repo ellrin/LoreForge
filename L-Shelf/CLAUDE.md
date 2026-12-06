@@ -15,7 +15,7 @@ cargo run -p loreshelf  # desktop window (Tauri); not in default-members
 ../scripts/install-apps.sh L-Shelf  # build the .app, install to /Applications, Dock
 cd ../commons && cargo test -p lore-catalog -p lore-gitsync
 LORESHELF_HOME=/tmp/shelf LOREFORGE_CACHE=/tmp/cache cargo run -p loreshelf-cli -- scan <dir>   # throwaway catalog
-../scripts/install-shelf-schedule.sh  # launchd job running `auto` with `--local-only` (default Sundays 03:00)
+../scripts/install-shelf-schedule.sh  # launchd job running `auto` with `--local-only` (default Sundays 03:00; `--hours HH:MM-HH:MM`, default 03:00-06:00)
 cd apps/desktop && sips -s format png -Z 1024 icons/logo.svg --out icons/logo.png && cargo tauri icon icons/logo.png -o icons
 #   new icon; keep only the files tauri.conf.json lists (+ icon.png, logo.*)
 cargo run --release -p loreshelf-cli -- <command>  # no argument prints the usage; the commands:
@@ -41,7 +41,9 @@ cargo run --release -p loreshelf-cli -- <command>  # no argument prints the usag
 # move <source> --model [--dry]: the rows the model placed, only after he looked at the --dry list
 # undo: move the last batch back
 # labels: search labels for every document, project and dataset
-# auto: off-hours scan, extract, labels, Finder tags, plan; moves rows only with `--auto-move` or `auto_move` on
+# auto: off-hours scan, extract, labels, Finder tags, plan; moves rows only with `--auto-move` or `auto_move` on;
+#   only 03:00–06:00 local (`--hours HH:MM-HH:MM`, no way to switch off): outside it does nothing, at its end it stops
+#   (no step starts, the scan, extract and model requests are cut off; answered batches stay saved)
 ```
 
 ## Layout

@@ -8,6 +8,7 @@
 #   --weekly <0-6> <HH:MM>   每週執行（0=週日 … 6=週六；預設：0 03:00）
 #   --daily <HH:MM>          每日執行（24 小時制，例如 03:30）
 #   --idle-mins <N>          至少閒置 N 分鐘才執行（預設：20；0 表示不檢查）
+#   --hours <HH:MM-HH:MM>    只在這段本地時間內做事，時間一到就停（預設：03:00-06:00；可跨午夜，如 23:00-05:00）
 #   --skip-build             略過 release 編譯，直接寫入並載入排程
 #   --uninstall              卸載並移除 LaunchAgent plist
 #   --status                 查看 launchctl 狀態與最近紀錄
@@ -27,11 +28,12 @@ WEEKDAY="0"
 HOUR="3"
 MINUTE="0"
 IDLE_MINS="20"
+HOURS="03:00-06:00"
 SKIP_BUILD=0
 ACTION="install"
 
 usage() {
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 parse_time() {
@@ -48,6 +50,28 @@ parse_time() {
   fi
   HOUR="$h"
   MINUTE="$m"
+}
+
+# 把 HH:MM-HH:MM 檢查後寫進 HOURS（補零）與 HOURS_START／HOURS_END（從午夜起算的分鐘）。
+parse_hours() {
+  local raw="$1"
+  if [[ ! "$raw" =~ ^([0-9]{1,2}):([0-9]{2})-([0-9]{1,2}):([0-9]{2})$ ]]; then
+    echo "時段格式錯誤（請用 HH:MM-HH:MM，24 小時制，例如 03:00-06:00）：$raw" >&2
+    exit 2
+  fi
+  local h1=$((10#${BASH_REMATCH[1]})) m1=$((10#${BASH_REMATCH[2]}))
+  local h2=$((10#${BASH_REMATCH[3]})) m2=$((10#${BASH_REMATCH[4]}))
+  if (( h1 > 23 || m1 > 59 || h2 > 23 || m2 > 59 )); then
+    echo "時段超出範圍（00:00–23:59）：$raw" >&2
+    exit 2
+  fi
+  HOURS_START=$((h1 * 60 + m1))
+  HOURS_END=$((h2 * 60 + m2))
+  if (( HOURS_START == HOURS_END )); then
+    echo "時段的開始和結束不能相同：$raw" >&2
+    exit 2
+  fi
+  HOURS="$(printf '%02d:%02d-%02d:%02d' "$h1" "$m1" "$h2" "$m2")"
 }
 
 xml_escape() {
@@ -108,6 +132,14 @@ while [[ $# -gt 0 ]]; do
       IDLE_MINS="$2"
       shift 2
       ;;
+    --hours)
+      if [[ $# -lt 2 ]]; then
+        echo "--hours 需要一個參數：<HH:MM-HH:MM>" >&2
+        exit 2
+      fi
+      parse_hours "$2"
+      shift 2
+      ;;
     --skip-build)
       SKIP_BUILD=1
       shift
@@ -165,6 +197,19 @@ if [[ "$ACTION" == "status" ]]; then
   exit 0
 fi
 
+# 排程的開始時間必須在做事的時段內（時段外 auto 什麼都不做）
+parse_hours "$HOURS"
+START_MIN=$((10#$HOUR * 60 + 10#$MINUTE))
+if (( HOURS_START < HOURS_END )); then
+  (( START_MIN >= HOURS_START && START_MIN < HOURS_END )) && IN_HOURS=1 || IN_HOURS=0
+else
+  (( START_MIN >= HOURS_START || START_MIN < HOURS_END )) && IN_HOURS=1 || IN_HOURS=0
+fi
+if [[ "$IN_HOURS" -ne 1 ]]; then
+  echo "排程時間 $(printf '%02d:%02d' "$HOUR" "$MINUTE") 不在做事的時段 ${HOURS} 內；請改排程時間或加 --hours" >&2
+  exit 2
+fi
+
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "正在編譯 loreshelf-cli（release）..."
   cargo build --release --manifest-path "$REPO_DIR/L-Shelf/Cargo.toml" -p loreshelf-cli
@@ -210,6 +255,8 @@ cat > "$PLIST" <<EOF
     <string>${IDLE_MINS}</string>
     <string>--local-only</string>
     <string>--notify</string>
+    <string>--hours</string>
+    <string>${HOURS}</string>
   </array>
   <key>WorkingDirectory</key>
   <string>${REPO_XML}</string>
@@ -241,6 +288,7 @@ cat <<EOF
 
 ✔ 已安裝並載入 L-Shelf 離峰自動整理排程
   排程時間：${SCHEDULE_DESC}（僅插電、閒置滿 ${IDLE_MINS} 分鐘、純本機模型）
+  做事時段：${HOURS}（時間一到就停；時段外不做）
   設定檔：  ${PLIST}
   執行檔：  ${BIN}
 
@@ -255,8 +303,8 @@ cat <<EOF
    或前往「系統設定 → 電池 → 選項」，開啟「使用電源轉接器時，顯示器關閉時防止自動進入睡眠」。
 
 3. 手動測試與紀錄位置：
-   手動立即試跑（不檢查閒置）：
-     "${BIN}" auto --local-only --notify
+   手動立即試跑（不檢查閒置；${HOURS} 以外不做事）：
+     "${BIN}" auto --local-only --notify --hours ${HOURS}
    透過 launchd 立即觸發：
      launchctl kickstart -k "gui/${UID_NUM}/${LABEL}"
    查看排程狀態與紀錄：

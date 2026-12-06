@@ -27,11 +27,12 @@
 
 use lore_catalog::report::human;
 use lore_catalog::{Catalog, Guard, ScanConfig, store};
+use shelf_server::filing_ai::{AUTO_HOURS, Window, local_secs_of_day};
 use shelf_server::kbtags::Vocabulary;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "用法：\n  loreshelf-cli scan <資料夾>...   只讀掃描，寫入本機目錄與報告\n  loreshelf-cli report            最新報告的位置\n  loreshelf-cli extract           讀取檔案全文到快取（只補還沒讀的）\n  loreshelf-cli terms             整理候選詞（知識庫還沒有的詞）\n  loreshelf-cli mastered <資料夾>...  這些資料夾的檔案我全懂（裡面的術語會做成已懂的卡）\n  loreshelf-cli known-cards [--write]  把上面那些資料夾的術語做成已懂的知識卡（不加 --write 只算數量）\n  loreshelf-cli study-cards [--write]  正在學的領域（private/shared/learning.json）的詞做成不熟的卡（L-Deck 會跳）\n  loreshelf-cli card-content      用 Claude Haiku 幫已懂的卡寫摘要與說明（基本詞不做卡）\n  loreshelf-cli known-cards --refill [--write]  先前只有原文引句的卡補上摘要與說明，基本詞移到垃圾桶（L-Brain 要開著）\n  loreshelf-cli card-titles       用 Claude Haiku 確認全懂資料夾的術語並給卡片標題（只送論文與簡報裡的詞和句子）\n  loreshelf-cli classify [數量] [--cloud]   本機模型分類候選詞（每批存檔，可中斷續跑；跑完把一般詞寫進忽略清單；--cloud 用 Claude Haiku，只問論文與簡報裡的詞）\n  loreshelf-cli plan [來源資料夾 [頁]]   歸位計畫：每個檔案／資料夾該去新資料夾樹的哪裡（只產生計畫，不搬）\n  loreshelf-cli move <來源資料夾> [--dry]   把規則確定的列搬過去（只改名搬移，不複製不刪除；記在日誌裡）\n  loreshelf-cli undo              復原上一批搬移\n  loreshelf-cli guess [來源資料夾]   規則放不了的檔案問模型（論文只送內容給 Claude，其他只用本機模型）\n  loreshelf-cli labels [--count]  每個檔案 3–5 個英文標籤（同上兩條路；--count 只算數量）\n  loreshelf-cli auto [--local-only] [--ac-only] [--idle-mins 分] [--auto-move] [--notify]  離峰自動整理：掃描、補讀全文、本機優先標記、同步 Finder 標籤、更新歸位計畫（開啟 auto_move 或 --auto-move 時自動搬移高信心安全項目，每次皆可 undo）\n  loreshelf-cli move <來源資料夾> --model [--dry]   搬模型放的列（先 --dry 看過）\n  loreshelf-cli ignore-words [--write]  一般詞與名稱寫進共用的「這不是術語」清單（不加 --write 只算數量）\n  loreshelf-cli kb-tags [--write] [--sample 數量] [--ids 卡片id,…] [--vocab tags.json]  知識卡的領域與標籤（只從詞彙表選；本機詞做的卡只給本機模型；不加 --write 只列出）";
+const USAGE: &str = "用法：\n  loreshelf-cli scan <資料夾>...   只讀掃描，寫入本機目錄與報告\n  loreshelf-cli report            最新報告的位置\n  loreshelf-cli extract           讀取檔案全文到快取（只補還沒讀的）\n  loreshelf-cli terms             整理候選詞（知識庫還沒有的詞）\n  loreshelf-cli mastered <資料夾>...  這些資料夾的檔案我全懂（裡面的術語會做成已懂的卡）\n  loreshelf-cli known-cards [--write]  把上面那些資料夾的術語做成已懂的知識卡（不加 --write 只算數量）\n  loreshelf-cli study-cards [--write]  正在學的領域（private/shared/learning.json）的詞做成不熟的卡（L-Deck 會跳）\n  loreshelf-cli card-content      用 Claude Haiku 幫已懂的卡寫摘要與說明（基本詞不做卡）\n  loreshelf-cli known-cards --refill [--write]  先前只有原文引句的卡補上摘要與說明，基本詞移到垃圾桶（L-Brain 要開著）\n  loreshelf-cli card-titles       用 Claude Haiku 確認全懂資料夾的術語並給卡片標題（只送論文與簡報裡的詞和句子）\n  loreshelf-cli classify [數量] [--cloud]   本機模型分類候選詞（每批存檔，可中斷續跑；跑完把一般詞寫進忽略清單；--cloud 用 Claude Haiku，只問論文與簡報裡的詞）\n  loreshelf-cli plan [來源資料夾 [頁]]   歸位計畫：每個檔案／資料夾該去新資料夾樹的哪裡（只產生計畫，不搬）\n  loreshelf-cli move <來源資料夾> [--dry]   把規則確定的列搬過去（只改名搬移，不複製不刪除；記在日誌裡）\n  loreshelf-cli undo              復原上一批搬移\n  loreshelf-cli guess [來源資料夾]   規則放不了的檔案問模型（論文只送內容給 Claude，其他只用本機模型）\n  loreshelf-cli labels [--count]  每個檔案 3–5 個英文標籤（同上兩條路；--count 只算數量）\n  loreshelf-cli auto [--local-only] [--ac-only] [--idle-mins 分] [--auto-move] [--notify] [--hours HH:MM-HH:MM]  離峰自動整理（只在 03:00–06:00 做，--hours 可改時段，時間一到就停）：掃描、補讀全文、本機優先標記、同步 Finder 標籤、更新歸位計畫（開啟 auto_move 或 --auto-move 時自動搬移高信心安全項目，每次皆可 undo）\n  loreshelf-cli move <來源資料夾> --model [--dry]   搬模型放的列（先 --dry 看過）\n  loreshelf-cli ignore-words [--write]  一般詞與名稱寫進共用的「這不是術語」清單（不加 --write 只算數量）\n  loreshelf-cli kb-tags [--write] [--sample 數量] [--ids 卡片id,…] [--vocab tags.json]  知識卡的領域與標籤（只從詞彙表選；本機詞做的卡只給本機模型；不加 --write 只列出）";
 
 /// RAII guard: releases this process's hold on the shared local model (`llama-server`) on exit,
 /// even when a command returns an error.
@@ -47,7 +48,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(out) => {
-            println!("{out}");
+            if !out.is_empty() {
+                println!("{out}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -157,27 +160,7 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         Some("auto") => {
             let cache_dir = store::default_cache_dir().ok_or("找不到快取位置（請設定 LOREFORGE_CACHE）")?;
-            let (mut local_only, mut ac_only, mut auto_move, mut notify, mut idle_mins) = (false, false, false, false, 0u64);
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--local-only" => local_only = true,
-                    "--ac-only" => ac_only = true,
-                    "--auto-move" => auto_move = true,
-                    "--notify" => notify = true,
-                    "--idle-mins" => {
-                        i += 1;
-                        let v = args.get(i).ok_or_else(|| USAGE.to_string())?;
-                        idle_mins = v.parse::<u64>().map_err(|_| USAGE.to_string())?;
-                    }
-                    s if s.starts_with("--idle-mins=") => {
-                        idle_mins = s["--idle-mins=".len()..].parse::<u64>().map_err(|_| USAGE.to_string())?;
-                    }
-                    _ => return Err(USAGE.into()),
-                }
-                i += 1;
-            }
-            auto(&catalog_dir, &cache_dir, local_only, ac_only, idle_mins, auto_move, notify)
+            auto(&catalog_dir, &cache_dir, &parse_auto_args(&args[1..])?)
         }
         Some("undo") => {
             let (restored, left) = shelf_server::filing::undo_batch(&catalog_dir.join(shelf_server::filing::JOURNAL))?;
@@ -732,33 +715,42 @@ fn labels(catalog_dir: &std::path::Path, cache_dir: &std::path::Path, count_only
 /// Papers and decks to Claude (their text only), the rest to the local model.
 fn ask_models(catalog_dir: &std::path::Path, asks: &[shelf_server::filing_ai::Ask]) -> Result<(usize, usize), String> {
     let _llm_guard = LlmGuard;
-    ask_models_mode(catalog_dir, asks, false)
+    let o = ask_models_mode(catalog_dir, asks, false, &|| None)?;
+    Ok((o.asked, o.answered))
 }
 
 /// Like [`ask_models`], with `local_only = true` forcing every item onto the local model (`cloud = None`).
-fn ask_models_mode(catalog_dir: &std::path::Path, asks: &[shelf_server::filing_ai::Ask], local_only: bool) -> Result<(usize, usize), String> {
-    use shelf_server::filing_ai;
+/// `left`: how long the models may still be used. Getting a model, and every request, is cut off
+/// when it runs out, and the runtime is dropped without waiting for what a cut-off call left behind.
+fn ask_models_mode(catalog_dir: &std::path::Path, asks: &[shelf_server::filing_ai::Ask], local_only: bool, left: shelf_server::filing_ai::TimeLeft<'_>) -> Result<shelf_server::filing_ai::Outcome, String> {
+    use shelf_server::filing_ai::{self, Outcome, within};
     let _llm_guard = LlmGuard;
     let home = lore_home::Home::discover(&std::env::current_dir().unwrap_or_default());
     let llm = shelf_server::llm::Llm::new(home);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let n_cloud = if local_only { 0 } else { asks.iter().filter(|a| a.cloud).count() };
     eprintln!("要問 {}：Claude（只送內容）{n_cloud}、本機 {}", asks.len(), asks.len() - n_cloud);
-    rt.block_on(async {
+    let out = rt.block_on(async {
+        let time_up = || Outcome { asked: asks.len(), total: asks.len(), stopped: true, ..Outcome::default() };
         let cloud = if local_only || n_cloud == 0 {
             None
         } else {
-            match llm.provider(shelf_server::llm::TASK_FILING_PAPERS).await {
-                Ok(p) => Some(p),
-                Err(e) => {
+            match within(left, llm.provider(shelf_server::llm::TASK_FILING_PAPERS)).await {
+                None => return Ok(time_up()),
+                Some(Ok(p)) => Some(p),
+                Some(Err(e)) => {
                     eprintln!("Claude 不能用（{e}），論文也交給本機模型");
                     None
                 }
             }
         };
-        let local = llm.provider(shelf_server::llm::TASK_FILING_FILES).await?;
-        filing_ai::run(catalog_dir, asks, cloud.as_deref(), &*local, |d, t| eprintln!("{d} / {t}")).await
-    })
+        let Some(local) = within(left, llm.provider(shelf_server::llm::TASK_FILING_FILES)).await else { return Ok(time_up()) };
+        let local = local?;
+        filing_ai::run_until(catalog_dir, asks, cloud.as_deref(), &*local, |d, t| eprintln!("{d} / {t}"), left).await
+    });
+    // a cut-off model request may still be waiting for its turn on a worker thread: do not wait for it
+    rt.shutdown_background();
+    out
 }
 
 /// True iff `pmset -g batt` output shows AC power.
@@ -816,31 +808,89 @@ fn notify_macos(auto_moved: usize, pending: usize) {
 #[cfg(not(target_os = "macos"))]
 fn notify_macos(_auto_moved: usize, _pending: usize) {}
 
-/// Off-hours automated pipeline: optional AC power & idle guards, scan, fulltext extraction,
-/// local-first AI tagging, Finder tag sync, filing plan refresh, optional high-confidence
-/// auto-move (journaled for 1-click undo + catalog path sync), last-auto stamp, and optional
-/// macOS notification. Always releases local-model RAM on exit.
-fn auto(
-    catalog_dir: &std::path::Path,
-    cache_dir: &std::path::Path,
+/// The options of `auto`; the hours default to [`AUTO_HOURS`] (there is no way to turn them off).
+fn parse_auto_args(args: &[String]) -> Result<AutoOpts<'static>, String> {
+    let mut o = AutoOpts { local_only: false, ac_only: false, idle_mins: 0, auto_move: false, notify: false, window: AUTO_HOURS, clock: &local_secs_of_day };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--local-only" => o.local_only = true,
+            "--ac-only" => o.ac_only = true,
+            "--auto-move" => o.auto_move = true,
+            "--notify" => o.notify = true,
+            "--idle-mins" => {
+                i += 1;
+                o.idle_mins = args.get(i).ok_or_else(|| USAGE.to_string())?.parse::<u64>().map_err(|_| USAGE.to_string())?;
+            }
+            s if s.starts_with("--idle-mins=") => {
+                o.idle_mins = s["--idle-mins=".len()..].parse::<u64>().map_err(|_| USAGE.to_string())?;
+            }
+            "--hours" => {
+                i += 1;
+                o.window = Window::parse(args.get(i).ok_or_else(|| USAGE.to_string())?)?;
+            }
+            s if s.starts_with("--hours=") => o.window = Window::parse(&s["--hours=".len()..])?,
+            _ => return Err(USAGE.into()),
+        }
+        i += 1;
+    }
+    Ok(o)
+}
+
+/// What `auto` is told: the options of the command line, the hours it may run in and the clock
+/// (seconds since local midnight; tests give their own).
+struct AutoOpts<'a> {
     local_only: bool,
     ac_only: bool,
     idle_mins: u64,
-    auto_move_flag: bool,
+    auto_move: bool,
     notify: bool,
-) -> Result<String, String> {
+    window: Window,
+    clock: &'a dyn Fn() -> u32,
+}
+
+/// `f` on a thread of its own, unless `left` runs out first: then `None`, and the thread is left
+/// behind (the process ends soon after). For the commons steps that have no way to be stopped.
+fn within_thread<T: Send + 'static>(left: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(left) {
+        Ok(v) => Some(v),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("離峰整理的一個步驟異常中止"),
+    }
+}
+
+/// Off-hours automated pipeline, only inside `o.window` (default 03:00–06:00, local time): optional
+/// AC power & idle guards, scan, fulltext extraction, local-first AI tagging, Finder tag sync,
+/// filing plan refresh, optional high-confidence auto-move (journaled for 1-click undo + catalog
+/// path sync), last-auto stamp, and optional macOS notification. Outside the window it does
+/// nothing. At the end of the window it stops: no step starts after it, the scan, the extraction
+/// and every model request are cut off at it, what is finished stays saved. Always releases
+/// local-model RAM on exit.
+fn auto(catalog_dir: &std::path::Path, cache_dir: &std::path::Path, o: &AutoOpts<'_>) -> Result<String, String> {
     use shelf_server::filing::{self, Settings};
-    if ac_only {
+    use std::time::Duration;
+    let clock = o.clock;
+    // time left in the window; None = it is over (or never began)
+    let left = || o.window.left(clock());
+    if left().is_none() {
+        eprintln!("現在不在可以執行的時段（{}），不做", o.window.label());
+        return Ok(String::new());
+    }
+    if o.ac_only {
         if let Ok(out) = std::process::Command::new("pmset").args(["-g", "batt"]).output() {
             if out.status.success() && !parse_ac_power(&String::from_utf8_lossy(&out.stdout)) {
                 return Ok("未插電，略過本次離峰整理".into());
             }
         }
     }
-    if idle_mins > 0 {
+    if o.idle_mins > 0 {
         if let Ok(out) = std::process::Command::new("ioreg").args(["-c", "IOHIDSystem"]).output() {
-            if out.status.success() && parse_idle_secs(&String::from_utf8_lossy(&out.stdout)).is_some_and(|s| s < idle_mins.saturating_mul(60)) {
-                return Ok(format!("使用中（閒置不足 {idle_mins} 分鐘），略過本次離峰整理"));
+            if out.status.success() && parse_idle_secs(&String::from_utf8_lossy(&out.stdout)).is_some_and(|s| s < o.idle_mins.saturating_mul(60)) {
+                return Ok(format!("使用中（閒置不足 {} 分鐘），略過本次離峰整理", o.idle_mins));
             }
         }
     }
@@ -855,24 +905,44 @@ fn auto(
             s
         }
     };
+    let moving = (o.auto_move || settings.auto_move) && !settings.root.as_os_str().is_empty();
+    // the steps: scan, extraction, models, [Finder tags], plan, [moves]
+    let steps_total = 4 + usize::from(settings.sync_finder_tags) + usize::from(moving);
+    let mut steps_done = 0usize;
+    // set when a step was cut off or not started: what it says of the model step
+    let mut model_part: Option<(usize, usize)> = None;
+    // The end of the run: the one line to stderr, and what the command prints.
+    let stop = |steps_done: usize, model_part: Option<(usize, usize)>, said: String| -> Result<String, String> {
+        let part = model_part.map(|(d, t)| format!("（模型標記 {d} / {t} 個檔）")).unwrap_or_default();
+        eprintln!("{} 到了，先停；做完 {steps_done} / {steps_total}{part}，下次接著做", o.window.end_label());
+        Ok(format!("離峰整理沒做完：{said}"))
+    };
+
     let roots: Vec<PathBuf> = settings.sources.iter().filter(|p| p.is_dir()).cloned().collect();
-    let scanned = if !roots.is_empty() {
-        let out = lore_catalog::scan(&ScanConfig {
-            roots,
-            catalog_dir: catalog_dir.to_path_buf(),
-            cache_dir: cache_dir.to_path_buf(),
-            guard: Guard::default(),
-        })
-        .map_err(|e| e.to_string())?;
-        out.report.files
-    } else {
-        0
-    };
-    let filled = if catalog_dir.join("files").is_dir() {
-        lore_catalog::fulltext::fill(catalog_dir, cache_dir, |_, _| {}).map_err(|e| e.to_string())?
-    } else {
-        lore_catalog::fulltext::Filled::default()
-    };
+    let mut scanned = 0u64;
+    if !roots.is_empty() {
+        let Some(l) = left() else { return stop(steps_done, model_part, "掃描還沒開始".into()) };
+        let (cat, cache) = (catalog_dir.to_path_buf(), cache_dir.to_path_buf());
+        let r = within_thread(l, move || {
+            lore_catalog::scan(&ScanConfig { roots, catalog_dir: cat, cache_dir: cache, guard: Guard::default() }).map(|out| out.report.files).map_err(|e| e.to_string())
+        });
+        match r {
+            Some(r) => scanned = r?,
+            None => return stop(steps_done, model_part, "掃描時間到了，沒掃完（下次重掃）".into()),
+        }
+    }
+    steps_done += 1;
+    let mut filled = lore_catalog::fulltext::Filled::default();
+    if catalog_dir.join("files").is_dir() {
+        let Some(l) = left() else { return stop(steps_done, model_part, "補讀全文還沒開始".into()) };
+        let (cat, cache) = (catalog_dir.to_path_buf(), cache_dir.to_path_buf());
+        // each file's text is saved as soon as it is read
+        match within_thread(l, move || lore_catalog::fulltext::fill(&cat, &cache, |_, _| {}).map_err(|e| e.to_string())) {
+            Some(r) => filled = r?,
+            None => return stop(steps_done, model_part, "補讀全文時間到了（讀完的已存，下次接著讀）".into()),
+        }
+    }
+    steps_done += 1;
     let extract_dir = lore_catalog::extract::Extract::dir(cache_dir);
     let idx = shelf_server::index::Index::load(catalog_dir, &extract_dir);
     let ft_dir = lore_catalog::fulltext::FullText::dir(cache_dir);
@@ -884,17 +954,33 @@ fn auto(
         .filter(|e| matches!(e.item.kind.as_str(), "pdf" | "document" | "slides" | "text" | "latex" | "spreadsheet" | "code" | "project" | "dataset" | "ebook" | "image"))
         .filter_map(|e| ask_of(e, &ft_dir, Some(&settings)))
         .collect();
-    let (asked, answered) = if asks.is_empty() {
-        (0, 0)
-    } else {
-        ask_models_mode(catalog_dir, &asks, local_only)?
-    };
+    let (mut asked, mut answered) = (0, 0);
+    if !asks.is_empty() {
+        if left().is_none() {
+            return stop(steps_done, Some((0, asks.len())), "模型標記還沒開始".into());
+        }
+        // the models get what is left of the window, asked again before each batch
+        let time_left = || Some(left().unwrap_or(Duration::ZERO));
+        let m = ask_models_mode(catalog_dir, &asks, o.local_only, &time_left)?;
+        (asked, answered) = (m.asked, m.answered);
+        if m.stopped {
+            model_part = Some((m.done, m.total));
+            return stop(steps_done, model_part, format!("模型標記做了 {answered}/{asked}（答完的已存，下次接著問）"));
+        }
+    }
+    steps_done += 1;
     let mut idx = shelf_server::index::Index::load(catalog_dir, &extract_dir);
-    let synced = if settings.sync_finder_tags {
-        shelf_server::filing_ai::sync_tags_to_disk(&idx.entries, catalog_dir, &settings)
-    } else {
-        0
-    };
+    let mut synced = 0;
+    if settings.sync_finder_tags {
+        if left().is_none() {
+            return stop(steps_done, model_part, "Finder 標籤還沒開始".into());
+        }
+        synced = shelf_server::filing_ai::sync_tags_to_disk(&idx.entries, catalog_dir, &settings);
+        steps_done += 1;
+    }
+    if left().is_none() {
+        return stop(steps_done, model_part, "歸位計畫還沒更新".into());
+    }
     for e in &mut idx.entries {
         e.paths.retain(|p| std::fs::symlink_metadata(p).is_ok());
     }
@@ -917,8 +1003,13 @@ fn auto(
             r.flags.push("personal".into());
         }
     }
+    steps_done += 1;
     let mut auto_moved = 0usize;
-    if (auto_move_flag || settings.auto_move) && !settings.root.as_os_str().is_empty() {
+    // A batch of moves is never started after the end of the window. Once started, `filing::apply`
+    // runs on this thread to its last row (no clock, no timeout, nothing cuts it), journaling each
+    // rename, so a started batch is always finished, and then the catalog and the plan follow.
+    let moves_allowed = moving && left().is_some();
+    if moves_allowed {
         let safe_rows: Vec<filing::Row> = p.rows.iter().filter(|r| filing::auto_movable(r)).cloned().collect();
         if !safe_rows.is_empty() {
             let (batch, _skipped) = filing::apply(&safe_rows, &settings.root, &catalog_dir.join(filing::JOURNAL), &now);
@@ -929,10 +1020,15 @@ fn auto(
                 p.rows.retain(|r| !moved_from.contains(r.from.as_str()));
             }
         }
+        steps_done += 1;
     }
     filing::save_plan(catalog_dir, &p)?;
+    if moving && !moves_allowed {
+        // the plan is saved; the moves wait for the next run
+        return stop(steps_done, model_part, "歸位計畫已更新，自動歸位留給下次".into());
+    }
     filing::write_last_auto(catalog_dir, &now)?;
-    if notify && (auto_moved > 0 || !p.rows.is_empty()) {
+    if o.notify && (auto_moved > 0 || !p.rows.is_empty()) {
         notify_macos(auto_moved, p.rows.len());
     }
     Ok(format!(
@@ -1412,7 +1508,7 @@ mod tests {
         std::fs::create_dir_all(&catalog).unwrap();
         settings.save(&catalog).unwrap();
 
-        let msg = auto(&catalog, &cache, true, false, 0, false, false).unwrap();
+        let msg = auto(&catalog, &cache, &opts(&|| hm(4, 0))).unwrap();
         assert!(msg.contains("自動歸位 1 筆"), "{msg}");
 
         let moved_dest = root.join("Software/Installers/ellrin_tool.dmg");
@@ -1438,5 +1534,93 @@ mod tests {
         assert!(installer.exists() && !moved_dest.exists());
         let rec_back = lore_catalog::record::FileRecord::load(&catalog.join("files"), &installer_id).unwrap();
         assert_eq!(rec_back.seen_at[0].path, installer.display().to_string());
+    }
+
+    fn hm(h: u32, m: u32) -> u32 {
+        h * 3600 + m * 60
+    }
+
+    fn opts<'a>(clock: &'a dyn Fn() -> u32) -> AutoOpts<'a> {
+        AutoOpts { local_only: true, ac_only: false, idle_mins: 0, auto_move: false, notify: false, window: AUTO_HOURS, clock }
+    }
+
+    /// Synthetic Downloads with one installer (safe to move), `auto_move` on, no models needed.
+    fn moving_fixture(base: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
+        let (downloads, root, catalog, cache) = (base.join("Downloads"), base.join("Shelf"), base.join("catalog"), base.join("cache"));
+        std::fs::create_dir_all(&downloads).unwrap();
+        let installer = downloads.join("daidai_tool.dmg");
+        std::fs::write(&installer, b"dmg-bytes").unwrap();
+        std::fs::create_dir_all(&catalog).unwrap();
+        let settings = shelf_server::filing::Settings { root, sources: vec![downloads], sync_finder_tags: false, auto_move: true, ..Default::default() };
+        settings.save(&catalog).unwrap();
+        (catalog, cache, installer)
+    }
+
+    #[test]
+    fn auto_does_nothing_outside_its_hours() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let (catalog, cache, installer) = moving_fixture(&base);
+        for now in [hm(10, 0), hm(2, 59), hm(6, 0)] {
+            let calls = std::cell::Cell::new(0);
+            let clock = || {
+                calls.set(calls.get() + 1);
+                now
+            };
+            assert_eq!(auto(&catalog, &cache, &opts(&clock)), Ok(String::new()), "{now}");
+            assert_eq!(calls.get(), 1, "only the clock was looked at");
+        }
+        assert!(installer.exists(), "nothing moved");
+        assert!(!cache.exists(), "nothing scanned or read");
+        assert!(!catalog.join("files").exists() && !catalog.join(shelf_server::filing::PLAN).exists() && !shelf_server::filing::has_undo(&catalog));
+        // the line it prints names the real window
+        assert_eq!(Window::parse("23:00-05:00").unwrap().label(), "23:00–05:00");
+    }
+
+    #[test]
+    fn auto_stops_before_the_moves_when_the_window_ends() {
+        // a clock that is inside the window for the first `ok` looks, and past its end after
+        let run_with = |ok: usize| {
+            let t = tempfile::tempdir().unwrap();
+            let base = t.path().canonicalize().unwrap();
+            let (catalog, cache, installer) = moving_fixture(&base);
+            let calls = std::cell::Cell::new(0usize);
+            let clock = || {
+                calls.set(calls.get() + 1);
+                if calls.get() <= ok { hm(5, 59) } else { hm(6, 0) }
+            };
+            let out = auto(&catalog, &cache, &opts(&clock)).unwrap();
+            (out, calls.get(), installer.exists(), catalog.join(shelf_server::filing::PLAN).exists(), catalog.join("files").is_dir())
+        };
+        // the whole run: how many times the clock is looked at, the last look being the one before the moves
+        let (out, looks, still_there, ..) = run_with(usize::MAX);
+        assert!(out.contains("離峰整理完成") && out.contains("自動歸位 1 筆") && !still_there, "{out}");
+        // the window ends just before that last look: the plan is saved, nothing moves
+        let (out, _, still_there, plan_saved, _) = run_with(looks - 1);
+        assert!(out.contains("沒做完") && still_there && plan_saved, "{out}");
+        // ends before the scan: nothing at all
+        let (out, _, still_there, plan_saved, scanned) = run_with(1);
+        assert!(out.contains("沒做完") && still_there && !plan_saved && !scanned, "{out}");
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_stopped_is_left_behind_at_the_end_of_the_window() {
+        assert_eq!(within_thread(std::time::Duration::from_secs(5), || 7), Some(7));
+        let t0 = std::time::Instant::now();
+        assert_eq!(within_thread(std::time::Duration::from_millis(50), || std::thread::sleep(std::time::Duration::from_secs(3))), None);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_hours_option_defaults_to_three_to_six_and_cannot_be_turned_off() {
+        let a = |v: &[&str]| parse_auto_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(a(&["--local-only", "--ac-only", "--idle-mins", "20", "--notify"]).unwrap().window, AUTO_HOURS);
+        assert_eq!(a(&[]).unwrap().window.label(), "03:00–06:00");
+        assert_eq!(a(&["--hours", "23:00-05:00"]).unwrap().window.label(), "23:00–05:00");
+        assert_eq!(a(&["--hours=01:30-04:00"]).unwrap().window.label(), "01:30–04:00");
+        for bad in [&["--hours"][..], &["--hours", "always"], &["--hours", "03:00-03:00"], &["--hours", "any"], &["--hours="]] {
+            assert!(a(bad).is_err(), "{bad:?}");
+        }
+        assert!(a(&["--idle-mins", "x"]).is_err() && a(&["--nope"]).is_err());
     }
 }

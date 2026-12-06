@@ -18,13 +18,113 @@ use lore_llm::{LlmProvider, LlmRequest, Message, complete_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const FILE: &str = "filing-ai.json";
 const PAPER_BATCH: usize = 10;
 const FILE_BATCH: usize = 8;
 const PAPER_TEXT: usize = 1200;
 const FILE_TEXT: usize = 600;
+
+/// The hours of the local day in which the off-hours job (`loreshelf-cli auto`) may run: from
+/// `start` (in) to `end` (out), in seconds since local midnight. A window may cross midnight
+/// (`23:00-05:00`). There is no "any time" value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    start: u32,
+    end: u32,
+}
+
+/// The author's word (2026-12-06): the off-hours job runs only from 03:00 to 06:00.
+pub const AUTO_HOURS: Window = Window { start: 3 * 3600, end: 6 * 3600 };
+
+const DAY: u32 = 24 * 3600;
+
+impl Window {
+    /// `HH:MM-HH:MM` (24 hours); an empty window (same start and end) is refused.
+    pub fn parse(s: &str) -> Result<Window, String> {
+        let bad = || format!("時段要寫成 HH:MM-HH:MM（例如 03:00-06:00）：{s}");
+        let (a, b) = s.trim().split_once(['-', '–']).ok_or_else(bad)?;
+        let time = |t: &str| -> Option<u32> {
+            let (h, m) = t.trim().split_once(':')?;
+            if h.is_empty() || h.len() > 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+            (h < 24 && m < 60).then_some(h * 3600 + m * 60)
+        };
+        let (start, end) = (time(a).ok_or_else(bad)?, time(b).ok_or_else(bad)?);
+        if start == end {
+            return Err(bad());
+        }
+        Ok(Window { start, end })
+    }
+
+    /// Is the local time `t` (seconds since midnight) inside the window? The start is in, the end is out.
+    pub fn contains(&self, t: u32) -> bool {
+        if self.start < self.end { (self.start..self.end).contains(&t) } else { t >= self.start || t < self.end }
+    }
+
+    /// How long until the window ends, from `t` inside it; `None` when `t` is outside.
+    pub fn left(&self, t: u32) -> Option<Duration> {
+        if !self.contains(t) {
+            return None;
+        }
+        let secs = if self.end > t { self.end - t } else { DAY - t + self.end };
+        Some(Duration::from_secs(u64::from(secs)))
+    }
+
+    /// `03:00–06:00`
+    pub fn label(&self) -> String {
+        format!("{}–{}", clock_label(self.start), self.end_label())
+    }
+
+    /// `06:00`
+    pub fn end_label(&self) -> String {
+        clock_label(self.end)
+    }
+}
+
+fn clock_label(secs: u32) -> String {
+    format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// Seconds since local midnight, now.
+pub fn local_secs_of_day() -> u32 {
+    use chrono::Timelike;
+    chrono::Local::now().time().num_seconds_from_midnight()
+}
+
+/// How long a job may still run: `None` = no limit; `Some(ZERO)` = the time is up.
+pub type TimeLeft<'a> = &'a dyn Fn() -> Option<Duration>;
+
+fn time_is_up(left: TimeLeft<'_>) -> bool {
+    left().is_some_and(|d| d.is_zero())
+}
+
+/// `f`, unless the time left runs out first: then `None` and `f` is dropped (its answer is lost).
+pub async fn within<T>(left: TimeLeft<'_>, f: impl Future<Output = T>) -> Option<T> {
+    match left() {
+        None => Some(f.await),
+        Some(d) if d.is_zero() => None,
+        Some(d) => tokio::time::timeout(d, f).await.ok(),
+    }
+}
+
+/// What a [`run_until`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// Unique files asked / answered.
+    pub asked: usize,
+    pub answered: usize,
+    /// Files whose batch is finished (answered or not) of `total`.
+    pub done: usize,
+    pub total: usize,
+    /// The time ran out before every batch was asked.
+    pub stopped: bool,
+}
 
 /// The places a local answer may name (a research one also names a topic).
 pub const TARGETS: [&str; 25] = [
@@ -286,10 +386,20 @@ fn known_topics(g: &Guesses) -> Vec<String> {
 /// 2. Only if `cloud` is `Some`, papers/decks (`a.cloud && !a.forced_personal`) that local cleared
 ///    (`reviewed_local && !personal && by != "cloud"`) are refined by `cloud` (text only).
 /// Returns (unique asked, unique answered).
-pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvider>, local: &dyn LlmProvider, mut progress: impl FnMut(usize, usize)) -> Result<(usize, usize), String> {
+pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvider>, local: &dyn LlmProvider, progress: impl FnMut(usize, usize)) -> Result<(usize, usize), String> {
+    let o = run_until(catalog_dir, asks, cloud, local, progress, &|| None).await?;
+    Ok((o.asked, o.answered))
+}
+
+/// [`run`] with a time limit (`left`): no batch is started once the time is up, and a request
+/// still running at that moment is dropped with its answers (nothing is sent to a model after
+/// the limit). Every batch is saved to `<catalog>/filing-ai.json` as soon as it is through, also
+/// on the way out at the limit, so the next run asks only what has no answer yet.
+pub async fn run_until(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvider>, local: &dyn LlmProvider, mut progress: impl FnMut(usize, usize), left: TimeLeft<'_>) -> Result<Outcome, String> {
     let mut g = Guesses::load(catalog_dir);
     let mut asked_ids: HashSet<String> = HashSet::new();
     let mut answered_ids: HashSet<String> = HashSet::new();
+    let mut stopped = false;
 
     // Stage 1: Local privacy gate + initial classification & bilingual labels
     let local_todo: Vec<&Ask> = asks
@@ -300,9 +410,14 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
         asked_ids.insert(a.id.clone());
     }
     let s1_total = local_todo.len();
+    let mut total = s1_total;
     let mut done = 0usize;
     let mut failed = 0usize;
     for chunk in local_todo.chunks(FILE_BATCH) {
+        if time_is_up(left) {
+            stopped = true;
+            break;
+        }
         let mut ask: Vec<&Ask> = chunk.to_vec();
         for _ in 0..2 {
             if ask.is_empty() {
@@ -310,7 +425,11 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
             }
             let topics = known_topics(&g);
             let req = file_request(&ask, &topics);
-            match complete_json(local, &req).await {
+            let Some(res) = within(left, complete_json(local, &req)).await else {
+                stopped = true;
+                break;
+            };
+            match res {
                 Ok(v) => {
                     let got = read_answer(&v, &ask, false);
                     for id in got.keys() {
@@ -335,12 +454,15 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
             }
         }
         g.save(catalog_dir)?;
+        if stopped {
+            break;
+        }
         done += chunk.len();
         progress(done, s1_total);
     }
 
     // Stage 2: Optional cloud refinement — strictly after local clearance (`reviewed_local && !personal`)
-    if let Some(cp) = cloud {
+    if let Some(cp) = cloud.filter(|_| !stopped) {
         let cloud_todo: Vec<&Ask> = asks
             .iter()
             .filter(|a| {
@@ -355,8 +477,13 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
             asked_ids.insert(a.id.clone());
         }
         let grand_total = s1_total + cloud_todo.len();
+        total = grand_total;
         let mut cloud_failed = 0usize;
         for chunk in cloud_todo.chunks(PAPER_BATCH) {
+            if time_is_up(left) {
+                stopped = true;
+                break;
+            }
             let mut ask: Vec<&Ask> = chunk.to_vec();
             for _ in 0..2 {
                 if ask.is_empty() {
@@ -364,7 +491,11 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
                 }
                 let topics = known_topics(&g);
                 let req = paper_request(&ask, &topics);
-                match complete_json(cp, &req).await {
+                let Some(res) = within(left, complete_json(cp, &req)).await else {
+                    stopped = true;
+                    break;
+                };
+                match res {
                     Ok(v) => {
                         let got = read_answer(&v, &ask, true);
                         for (id, cg) in got {
@@ -413,11 +544,14 @@ pub async fn run(catalog_dir: &Path, asks: &[Ask], cloud: Option<&dyn LlmProvide
                 }
             }
             g.save(catalog_dir)?;
+            if stopped {
+                break;
+            }
             done += chunk.len();
             progress(done, grand_total);
         }
     }
-    Ok((asked_ids.len(), answered_ids.len()))
+    Ok(Outcome { asked: asked_ids.len(), answered: answered_ids.len(), done, total, stopped })
 }
 
 /// Words that say nothing about what a file is about (its format, "a document", a bare year).
@@ -763,6 +897,120 @@ mod tests {
 
     fn ask(id: &str, name: &str, cloud: bool) -> Ask {
         Ask { id: id.into(), name: name.into(), text: format!("text of {id}"), cloud, forced_personal: false }
+    }
+
+    fn hm(h: u32, m: u32) -> u32 {
+        h * 3600 + m * 60
+    }
+
+    #[test]
+    fn the_window_is_parsed() {
+        assert_eq!(Window::parse("03:00-06:00").unwrap(), Window { start: hm(3, 0), end: hm(6, 0) });
+        assert_eq!(Window::parse(" 3:30–06:15 ").unwrap(), Window { start: hm(3, 30), end: hm(6, 15) });
+        let across = Window::parse("23:00-05:00").unwrap();
+        assert_eq!((across.start, across.end), (hm(23, 0), hm(5, 0)));
+        assert_eq!(across.label(), "23:00–05:00");
+        for bad in ["", "03:00", "3-6", "03:00-", "-06:00", "24:00-06:00", "03:60-06:00", "03:00-06:0", "aa:00-06:00", "03:00-03:00", "03:00-06:00-07:00", "003:00-06:00"] {
+            assert!(Window::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_default_window_is_three_to_six() {
+        assert_eq!(AUTO_HOURS, Window::parse("03:00-06:00").unwrap());
+        assert_eq!((AUTO_HOURS.label(), AUTO_HOURS.end_label()), ("03:00–06:00".to_string(), "06:00".to_string()));
+    }
+
+    #[test]
+    fn a_time_is_inside_or_outside_the_window() {
+        let w = AUTO_HOURS;
+        assert!(w.contains(hm(3, 0)) && w.contains(hm(5, 59)) && w.contains(hm(5, 59) + 59));
+        assert!(!w.contains(hm(6, 0)) && !w.contains(hm(2, 59)) && !w.contains(hm(10, 0)) && !w.contains(0));
+        let across = Window::parse("23:00-05:00").unwrap();
+        assert!(across.contains(hm(23, 0)) && across.contains(0) && across.contains(hm(4, 59)));
+        assert!(!across.contains(hm(5, 0)) && !across.contains(hm(22, 59)) && !across.contains(hm(12, 0)));
+    }
+
+    #[test]
+    fn the_end_of_the_window_from_a_time_inside_it() {
+        let w = AUTO_HOURS;
+        assert_eq!(w.left(hm(3, 0)), Some(Duration::from_secs(3 * 3600)));
+        assert_eq!(w.left(hm(5, 59) + 30), Some(Duration::from_secs(30)));
+        assert_eq!(w.left(hm(6, 0)), None);
+        assert_eq!(w.left(hm(2, 59)), None);
+        let across = Window::parse("23:00-05:00").unwrap();
+        assert_eq!(across.left(hm(23, 30)), Some(Duration::from_secs(5 * 3600 + 1800)));
+        assert_eq!(across.left(hm(1, 0)), Some(Duration::from_secs(4 * 3600)));
+        assert_eq!(across.left(0), Some(Duration::from_secs(5 * 3600)));
+        assert_eq!(across.left(hm(5, 0)), None);
+    }
+
+    /// Time left for a job: plenty while `ok()`, none after.
+    fn plenty_until(ok: impl Fn() -> bool) -> impl Fn() -> Option<Duration> {
+        move || Some(if ok() { Duration::from_secs(3600) } else { Duration::ZERO })
+    }
+
+    #[tokio::test]
+    async fn the_model_step_stops_at_the_end_of_the_window_and_keeps_what_it_answered() {
+        let t = tempfile::tempdir().unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let l = Mock::new("local", order);
+        let asks: Vec<Ask> = (0..3 * FILE_BATCH).map(|i| ask(&format!("f{i:02}"), &format!("doc{i}.docx"), false)).collect();
+        // the window ends after the second batch was asked
+        let left = plenty_until(|| l.sent.lock().unwrap().len() < 2);
+        let mut seen = Vec::new();
+        let o = run_until(t.path(), &asks, None, &l, |d, n| seen.push((d, n)), &left).await.unwrap();
+        assert_eq!(l.sent.lock().unwrap().len(), 2, "the third batch is never asked");
+        assert!(o.stopped);
+        assert_eq!((o.asked, o.answered, o.done, o.total), (24, 16, 16, 24));
+        assert_eq!(seen, vec![(8, 24), (16, 24)]);
+        // saved on disk, not only in memory
+        let g = Guesses::load(t.path());
+        assert_eq!(g.guesses.len(), 16);
+        assert!(g.guesses["f00"].reviewed_local && g.guesses["f15"].reviewed_local && !g.guesses.contains_key("f16"));
+        // a second run (no limit) asks only the rest
+        let o2 = run_until(t.path(), &asks, None, &l, |_, _| {}, &|| None).await.unwrap();
+        assert!(!o2.stopped);
+        assert_eq!((o2.asked, o2.answered, o2.done, o2.total), (8, 8, 8, 8));
+        assert_eq!(l.sent.lock().unwrap().len(), 3);
+        assert_eq!(Guesses::load(t.path()).guesses.len(), 24);
+    }
+
+    #[tokio::test]
+    async fn no_batch_is_asked_when_the_time_is_already_up() {
+        let t = tempfile::tempdir().unwrap();
+        let l = Mock::new("local", Arc::new(Mutex::new(Vec::new())));
+        let asks = vec![ask("a", "a.docx", false)];
+        let o = run_until(t.path(), &asks, None, &l, |_, _| {}, &|| Some(Duration::ZERO)).await.unwrap();
+        assert!(o.stopped && o.answered == 0 && l.sent.lock().unwrap().is_empty());
+    }
+
+    /// Never answers.
+    struct Silent;
+
+    #[async_trait::async_trait]
+    impl LlmProvider for Silent {
+        fn id(&self) -> String {
+            "silent".into()
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities { json: true, vision: false, web: false, streaming: false, context: 100_000, needs_network: false }
+        }
+        async fn send(&self, _req: &LlmRequest) -> Result<LlmResponse, lore_llm::LlmError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_batch_still_running_at_the_deadline_is_abandoned() {
+        let t = tempfile::tempdir().unwrap();
+        let asks = vec![ask("a", "a.docx", false), ask("b", "b.docx", false)];
+        let t0 = std::time::Instant::now();
+        let o = run_until(t.path(), &asks, None, &Silent, |_, _| {}, &|| Some(Duration::from_millis(50))).await.unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        assert!(o.stopped);
+        assert_eq!((o.answered, o.done), (0, 0));
+        assert!(Guesses::load(t.path()).guesses.is_empty(), "nothing the dropped batch said is kept");
     }
 
     #[tokio::test]
