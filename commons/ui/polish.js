@@ -8,6 +8,9 @@
 //     doc: () => state.paper?.name,          // the document id the server knows
 //     language: () => "en",                  // listening and the model's language (optional)
 //     engine: () => chosenEngine(),          // the app's engine choice (optional)
+//     engineLabel: () => "...",              // model name shown in the header (string or fn; optional)
+//     bounds: () => el.getBoundingClientRect(), // placement bounds (DOMRect fn or Element; optional)
+//     onEcho: () => {},                      // floating mode only: 交給 L-Echo button in header (optional)
 //     onLike: (after, anchor) => {},         // after 👍 (L-Paper: 收藏句型 on the rewrite)
 //   });
 // The app's presets (GET /api/polish/presets, e.g. L-Paper's 用字 and 我的風格) show as
@@ -88,6 +91,7 @@ window.LorePolish = (() => {
 .lp-card { position: fixed; z-index: 70; width: 440px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent-text); border-radius: var(--r); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 10px 12px 12px; display: grid; gap: 8px; font-size: 13px; }
 .lp-head { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .lp-head svg.i { color: var(--accent-text); width: 16px; height: 16px; }
+.lp-head .lp-model { font-size: 12px; font-weight: 500; line-height: 1.3; color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-head .lp-grow { flex: 1; }
 .lp-text { white-space: pre-wrap; line-height: 1.55; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
 .lp-ins { background: var(--accent-soft); color: var(--accent-text); text-decoration: none; border-radius: 2px; }
@@ -125,13 +129,30 @@ window.LorePolish = (() => {
     return han * 3 > text.replace(/\s/g, "").length ? "zh-TW" : "en-US";
   };
 
+  function getBounds() {
+    const vp = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const raw = cur?.o?.bounds ?? defaults.bounds;
+    if (!raw) return vp;
+    let b = null;
+    try { b = typeof raw === "function" ? raw() : raw?.getBoundingClientRect ? raw.getBoundingClientRect() : raw; } catch { b = null; }
+    if (!b || !(b.right > b.left && b.bottom > b.top)) return vp;
+    const left = Math.max(0, b.left), top = Math.max(0, b.top);
+    const right = Math.min(innerWidth, b.right), bottom = Math.min(innerHeight, b.bottom);
+    return right > left && bottom > top ? { left, top, right, bottom } : vp;
+  }
+
   function place(anchor) {
     if (!card) return;
     const r = anchor?.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor ?? { left: innerWidth / 2, right: innerWidth / 2, top: 80, bottom: 80 };
+    const b = getBounds();
+    const pad = 8;
     const w = card.offsetWidth, ht = card.offsetHeight;
-    const below = r.bottom + 8 + ht < innerHeight - 8;
-    card.style.top = `${Math.max(8, below ? r.bottom + 8 : Math.max(8, r.top - 8 - ht))}px`;
-    card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+    const minLeft = b.left + pad, maxLeft = Math.max(minLeft, b.right - w - pad);
+    const minTop = b.top + pad, maxTop = Math.max(minTop, b.bottom - ht - pad);
+    const below = r.bottom + pad + ht <= b.bottom - pad;
+    const rawTop = below ? r.bottom + pad : r.top - pad - ht;
+    card.style.top = `${Math.max(minTop, Math.min(rawTop, maxTop))}px`;
+    card.style.left = `${Math.max(minLeft, Math.min(r.left, maxLeft))}px`;
   }
 
   function close() {
@@ -293,8 +314,17 @@ window.LorePolish = (() => {
       c.likeBtn,
       h("button", { type: "button", class: "btn small", onclick: () => c.input.focus() }, "再改"),
       c.applyBtn);
+    const rawModel = o.engineLabel ?? defaults.engineLabel;
+    const modelText = String((typeof rawModel === "function" ? rawModel() : rawModel) ?? "").trim();
+    const modelChip = modelText ? h("span", { class: "lp-model", title: modelText }, modelText) : null;
+    const echoFn = !into ? (o.onEcho ?? defaults.onEcho) : null;
+    const echoBtn = typeof echoFn === "function" ? h("button", {
+      type: "button",
+      class: "btn small lp-echo",
+      onclick: () => { try { echoFn(); } finally { close(); } },
+    }, "交給 L-Echo") : null;
     card = h("div", { class: into ? "lp-card inline" : "lp-card", role: "dialog", "aria-label": "潤飾" },
-      h("div", { class: "lp-head" }, icon("polish"), h("span", {}, "潤飾"), h("span", { class: "lp-grow" }), ib("x", "關閉 Esc", close)),
+      h("div", { class: "lp-head" }, icon("polish"), h("span", {}, "潤飾"), modelChip, h("span", { class: "lp-grow" }), echoBtn, ib("x", "關閉 Esc", close)),
       c.view, c.problems, c.hist, c.presetBox,
       h("div", { class: "lp-ask" }, c.input, c.mic, c.send),
       c.busy, c.foot);

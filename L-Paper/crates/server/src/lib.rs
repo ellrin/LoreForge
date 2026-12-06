@@ -17,6 +17,7 @@ mod docs; // Word 模式: a .docx edited where it is (docs/word-mode.md)
 pub mod texts; // TXT 模式: plain-text files (.txt / .md)
 pub mod vault; // Lore 專屬本機文件庫與智慧自動歸檔 (lore-vault)
 mod draft;
+mod echofocus;
 pub mod floats; // figures and tables, one path for the editor and 寫書
 pub mod book; // 寫書: the job that writes a book from a paper (docs/book.md)
 mod books; // 寫書: books.toml and 新書
@@ -4063,7 +4064,7 @@ pub fn router(paths: Paths) -> Router {
         .merge(lore_shell::selection::router(lore_shell::selection::Selections::new("pc")))
         // L-Echo follows the app in front (lore_shell::focus); tests and the isolated example never look for it
         .merge(lore_shell::focus::router({
-            let f = lore_shell::focus::Focus::new("pc", "L-Paper");
+            let f = lore_shell::focus::Focus::new("pc", "L-Paper").with_host(Arc::new(echofocus::PaperHost));
             if cfg!(test) || engines_isolated() { f.with_echo(std::sync::Arc::new(|| None)) } else { f }
         }))
         // 加入知識庫 for selected words: L-Brain's API while it runs, else its folder
