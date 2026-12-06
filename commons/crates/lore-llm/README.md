@@ -135,6 +135,8 @@ The flags that are guesses (not run on the real CLI): `agy::VISION_EXTRA_ARGS`, 
 - Priority: `RouteOptions.priority`, else the task's `priority`, else the class default
   (`ask` interactive, `create` / `tidy` background). A caller with someone waiting on screen
   passes `Priority::Interactive`.
+  A background caller gives way to an interactive wanter of another model, and a background
+  wanter never takes the model from an app that used it within `hold` (module doc).
 - Registry `<cache>/LoreForge/local-model.json` (format in the module doc), log
   `<cache>/LoreForge/llama-server.log`. Every app runs `watch_idle` (lore-engines `.shared(rt)`
   does) and `SharedRuntime::shutdown_process()` at quit.

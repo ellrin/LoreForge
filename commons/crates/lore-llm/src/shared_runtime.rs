@@ -29,6 +29,13 @@
 //!   the last [`Timing::hold`]. Interactive callers go before background ones, first come
 //!   first served within a level; a background caller waiting [`Timing::promote_after`]
 //!   counts as interactive (the order of the retired broker's `sched.rs`, without focus).
+//!   Two rules keep background work from overriding a person. A background caller of the
+//!   loaded model gives way while another process waits for a different model at interactive
+//!   level (promoted counts): it waits in `wanting` instead of taking the server, so the
+//!   requests running drain and the model can change (back-to-back background requests would
+//!   otherwise never leave that gap). And a background wanter, promoted or not, does not
+//!   change the model while another process's interactive lease was used in the last
+//!   [`Timing::hold`]. A request already running is never cut off.
 //! - **Pruning** on every locked read: leases and wanters whose pid is gone are dropped; the
 //!   server stays only while its pid runs `llama-server` with the recorded start time and
 //!   `/health` answers (or it is still loading). Nothing is ever signalled without that
@@ -731,8 +738,14 @@ impl SharedRuntime {
         let res = self.locked(true, |reg| -> Result<Step, String> {
             let n = now();
             let blocked = !reg.tools.is_empty(); // an image tool runs: the model yields
+            // A background caller gives way to a person waiting for another model: it does not
+            // take the loaded server (back-to-back background requests would never leave the gap
+            // the model change needs), it waits in `wanting` below; the requests it already runs
+            // finish. `line` holds only wanters of a model other than the loaded one.
+            let gives_way = priority == Priority::Background
+                && reg.line(n, t).iter().any(|w| w.pid != self.pid && reg.effective(w, n, t) == Priority::Interactive);
             match reg.server.as_ref() {
-                Some(s) if !blocked && s.model == m.id && !s.loading => {
+                Some(s) if !blocked && !gives_way && s.model == m.id && !s.loading => {
                     let (url, vision) = (s.url.clone(), s.vision);
                     reg.wanting.retain(|w| !(w.pid == self.pid && w.model == m.id));
                     let l = self.lease_mut(reg, priority);
@@ -773,6 +786,14 @@ impl SharedRuntime {
                         return Ok(Step::Wait);
                     }
                     if first.2 == Priority::Background && reg.leases.iter().any(|l| l.pid != self.pid && n.saturating_sub(l.last_used) < secs(t.hold)) {
+                        return Ok(Step::Wait);
+                    }
+                    // a background wanter, promoted or not, does not take the model from an app
+                    // in use (an interactive lease used within `hold`)
+                    let own_background = reg.wanting.iter().any(|w| w.pid == self.pid && w.model == m.id && w.priority == Priority::Background);
+                    if own_background
+                        && reg.leases.iter().any(|l| l.pid != self.pid && l.priority == Priority::Interactive && n.saturating_sub(l.last_used) < secs(t.hold))
+                    {
                         return Ok(Step::Wait);
                     }
                     if slots_busy(&s.url, t) {
@@ -1293,5 +1314,295 @@ mod tests {
         assert!(rt.snapshot_blocking().registry.tools.is_empty());
         assert!(rt.begin_tool_blocking("upscale", &|| false).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── a background caller gives way (R1) and does not take the model back from an app in use (R2) ──
+
+    /// A temp registry folder with a fake llama-server (a copy of `lore-llm-testkit` named
+    /// `llama-server`), model folder and sleeper processes standing for other apps' pids.
+    struct Fix {
+        dir: tempfile::TempDir,
+        layout: Layout,
+        sleepers: Vec<std::process::Child>,
+    }
+
+    const MA: &str = "qwen3.5-4b-q8";
+    const MB: &str = "qwen3.5-9b-q8";
+
+    impl Fix {
+        fn new() -> Fix {
+            // the testkit sits next to the test binary's `deps` folder (cargo builds it for
+            // the integration tests of this package, so `cargo test -p lore-llm` has it)
+            let exe = std::env::current_exe().unwrap();
+            let kit = exe.parent().unwrap().parent().unwrap().join("lore-llm-testkit");
+            assert!(kit.exists(), "{} missing: run `cargo test -p lore-llm shared_runtime` (not --lib) so the testkit is built", kit.display());
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("models");
+            let bin = home.join("runtimes/llama.cpp/llama-server");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::copy(&kit, &bin).unwrap(); // a copy: `ps` must say llama-server
+            let cat = Catalog::bundled();
+            for id in [MA, MB] {
+                let m = cat.get(id).unwrap();
+                let w = home.join("gguf").join(&m.repo).join(&m.file_suffix);
+                std::fs::create_dir_all(w.parent().unwrap()).unwrap();
+                std::fs::write(w, "load_ms=50\n").unwrap();
+            }
+            Fix { layout: Layout::shared(&home), dir, sleepers: Vec::new() }
+        }
+
+        fn timing(&self) -> Timing {
+            Timing {
+                min_residency: Duration::ZERO,
+                hold: Duration::from_secs(120),
+                promote_after: Duration::from_secs(120),
+                idle_tick: Duration::from_secs(3600),
+                start_wait: Duration::from_secs(20),
+                stop_grace: Duration::from_millis(500),
+                poll_min: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                probe_timeout: Duration::from_millis(800),
+            }
+        }
+
+        /// A runtime that acts as another live process (the pid of a sleeper).
+        fn app(&mut self, app: &str, timing: Timing) -> Arc<SharedRuntime> {
+            let child = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+            let pid = child.id();
+            self.sleepers.push(child);
+            Arc::new(SharedRuntime { app: app.into(), pid, dir: self.dir.path().join("cache"), timing, watching: AtomicBool::new(false), idle: std::sync::Mutex::new(None) })
+        }
+
+        fn model(id: &str) -> Model {
+            Catalog::bundled().get(id).unwrap().clone()
+        }
+
+        /// A running fake llama-server for `id`, registered as loaded long ago.
+        fn server(&self, id: &str) -> Server {
+            let m = Fix::model(id);
+            let bin = self.layout.find_runtime().unwrap();
+            let weights = self.layout.find_model(&m).unwrap();
+            let t = self.timing();
+            // a port found free can be taken by a parallel test before the server binds it: retry
+            for _ in 0..5 {
+                let port = free_port().unwrap();
+                let mut child = std::process::Command::new(&bin)
+                    .args(["--port", &port.to_string(), "-m", weights.to_str().unwrap(), "--alias", id])
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let pid = child.id();
+                let url = format!("http://127.0.0.1:{port}/v1");
+                let started = Instant::now();
+                while health(&url, &t) != Some(true) && started.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if health(&url, &t) != Some(true) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    continue;
+                }
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                let started_at = ps_info(pid).unwrap().0;
+                return Server { model: id.into(), url, pid, started_by: Who { app: "x".into(), pid: 1 }, since: now() - 1000, started_at, vision: false, loading: false, from: None };
+            }
+            panic!("the fake server does not answer");
+        }
+
+        fn write(&self, reg: &Registry) {
+            let cache = self.dir.path().join("cache");
+            std::fs::create_dir_all(&cache).unwrap();
+            std::fs::write(cache.join(REGISTRY), serde_json::to_vec(reg).unwrap()).unwrap();
+        }
+
+        fn read(&self) -> Registry {
+            serde_json::from_str(&std::fs::read_to_string(self.dir.path().join("cache").join(REGISTRY)).unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for Fix {
+        fn drop(&mut self) {
+            // never leave a fake server or a sleeper behind
+            let pid = std::fs::read_to_string(self.dir.path().join("cache").join(REGISTRY))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Registry>(&t).ok())
+                .and_then(|r| r.server.map(|s| s.pid));
+            if let Some(pid) = pid {
+                // SAFETY: the pid is the fake server this test started.
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            }
+            for c in &mut self.sleepers {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    fn lease(rt: &SharedRuntime, p: Priority, last_used: u64) -> Lease {
+        Lease { app: rt.app.clone(), pid: rt.pid, since: last_used, last_used, priority: p, active: 0 }
+    }
+
+    fn wants(rt: &SharedRuntime, model: &str, p: Priority, since: u64) -> Want {
+        Want { app: rt.app.clone(), pid: rt.pid, model: model.into(), priority: p, since }
+    }
+
+    /// Server loaded with A; `bg` (background, just used it, nothing running) and `ia`
+    /// (another process) wanting B at `p` since `since`.
+    fn bg_holds_a_and_ia_wants_b(f: &mut Fix, p: Priority, since: u64) -> (Arc<SharedRuntime>, Arc<SharedRuntime>) {
+        let bg = f.app("bg", f.timing());
+        let ia = f.app("ia", f.timing());
+        let reg = Registry {
+            server: Some(f.server(MA)),
+            leases: vec![lease(&bg, Priority::Background, now())],
+            wanting: vec![wants(&ia, MB, p, since)],
+            ..Default::default()
+        };
+        f.write(&reg);
+        (bg, ia)
+    }
+
+    #[test]
+    fn a_background_caller_gives_way_to_an_interactive_wanter_of_another_model() {
+        let mut f = Fix::new();
+        let (bg, ia) = bg_holds_a_and_ia_wants_b(&mut f, Priority::Interactive, now());
+        let a = Fix::model(MA);
+        assert!(matches!(bg.step(None, &a, Priority::Background), Ok(Step::Wait)), "the background caller does not take the server");
+        let reg = f.read();
+        assert!(reg.wanting.iter().any(|w| w.pid == bg.pid && w.model == MA), "it waits in `wanting` for its model");
+        assert_eq!(reg.leases.iter().find(|l| l.pid == bg.pid).unwrap().active, 0, "no request was started");
+        // the interactive app changes the model (min_residency is zero)
+        let b = Fix::model(MB);
+        assert!(matches!(ia.step(Some(&f.layout), &b, Priority::Interactive), Ok(Step::Started { .. })));
+        let reg = f.read();
+        let s = reg.server.unwrap();
+        assert_eq!((s.model.as_str(), s.loading, s.from.as_deref()), (MB, true, Some(MA)));
+    }
+
+    #[test]
+    fn an_interactive_caller_of_the_loaded_model_is_not_held_back() {
+        let mut f = Fix::new();
+        let (_bg, _ia) = bg_holds_a_and_ia_wants_b(&mut f, Priority::Interactive, now());
+        let third = f.app("third", f.timing());
+        assert!(matches!(third.step(None, &Fix::model(MA), Priority::Interactive), Ok(Step::Ready { .. })));
+        assert_eq!(f.read().leases.iter().find(|l| l.pid == third.pid).unwrap().active, 1);
+    }
+
+    #[test]
+    fn a_background_caller_keeps_the_model_while_only_background_wants_another() {
+        let mut f = Fix::new();
+        let (bg, _ia) = bg_holds_a_and_ia_wants_b(&mut f, Priority::Background, now());
+        assert!(matches!(bg.step(None, &Fix::model(MA), Priority::Background), Ok(Step::Ready { .. })), "not promoted yet");
+        let reg = f.read();
+        assert_eq!(reg.leases.iter().find(|l| l.pid == bg.pid).unwrap().active, 1);
+        assert!(!reg.wanting.iter().any(|w| w.pid == bg.pid), "it never waited");
+    }
+
+    #[test]
+    fn a_background_caller_gives_way_once_that_wanter_is_promoted() {
+        let mut f = Fix::new();
+        let (bg, _ia) = bg_holds_a_and_ia_wants_b(&mut f, Priority::Background, now() - 200); // promote_after 120 s
+        assert!(matches!(bg.step(None, &Fix::model(MA), Priority::Background), Ok(Step::Wait)));
+        assert!(f.read().wanting.iter().any(|w| w.pid == bg.pid && w.model == MA));
+    }
+
+    /// The waiter of the loaded model leaves `wanting` when the way is free again.
+    #[test]
+    fn a_background_caller_that_gave_way_is_served_when_the_wanter_is_gone() {
+        let mut f = Fix::new();
+        let (bg, ia) = bg_holds_a_and_ia_wants_b(&mut f, Priority::Interactive, now());
+        let a = Fix::model(MA);
+        assert!(matches!(bg.step(None, &a, Priority::Background), Ok(Step::Wait)));
+        let mut reg = f.read();
+        reg.wanting.retain(|w| w.pid != ia.pid); // it gave up
+        f.write(&reg);
+        assert!(matches!(bg.step(None, &a, Priority::Background), Ok(Step::Ready { .. })));
+        assert!(f.read().wanting.is_empty(), "the waiting entry is removed on taking the server");
+    }
+
+    /// Server loaded with A, `ia` an interactive app that used it `ago` seconds ago; `bg`
+    /// wants B in the background since `since`.
+    fn promoted_wanter_and_app_in_use(f: &mut Fix, ago: u64) -> (Arc<SharedRuntime>, Arc<SharedRuntime>) {
+        let (bg, ia) = (f.app("bg", f.timing()), f.app("ia", f.timing()));
+        let reg = Registry {
+            server: Some(f.server(MA)),
+            leases: vec![lease(&ia, Priority::Interactive, now() - ago)],
+            wanting: vec![wants(&bg, MB, Priority::Background, now() - 200)], // promoted (120 s)
+            ..Default::default()
+        };
+        f.write(&reg);
+        (bg, ia)
+    }
+
+    #[test]
+    fn a_promoted_background_wanter_does_not_take_the_model_from_an_app_in_use() {
+        let mut f = Fix::new();
+        let (bg, _ia) = promoted_wanter_and_app_in_use(&mut f, 5);
+        assert!(matches!(bg.step(Some(&f.layout), &Fix::model(MB), Priority::Background), Ok(Step::Wait)));
+        assert_eq!(f.read().server.as_ref().unwrap().model, MA, "the model stays");
+    }
+
+    #[test]
+    fn a_promoted_background_wanter_takes_the_model_once_that_app_has_been_quiet_for_hold() {
+        let mut f = Fix::new();
+        let (bg, _ia) = promoted_wanter_and_app_in_use(&mut f, 130); // hold 120 s
+        assert!(matches!(bg.step(Some(&f.layout), &Fix::model(MB), Priority::Background), Ok(Step::Started { .. })));
+        assert_eq!(f.read().server.unwrap().model, MB);
+    }
+
+    /// The real scenario: background requests back to back (always one running) on A, an
+    /// interactive app wants B. Without the rule the model never changes: with a request
+    /// always running, `active` is never 0.
+    /// Checked to fail without it: with `gives_way` forced to `false` in `step`, this test
+    /// fails on its 5 s bound (the interactive acquire never returns).
+    #[test]
+    fn back_to_back_background_requests_cannot_starve_an_interactive_wanter() {
+        use std::sync::mpsc;
+        let mut f = Fix::new();
+        // a short residency, not zero: a server another app just started has no lease until it
+        // answers, and the residency is what keeps a third app from replacing it in that gap
+        let timing = Timing { min_residency: Duration::from_millis(400), hold: Duration::ZERO, ..f.timing() };
+        let bg = f.app("bg", timing.clone());
+        let ia = f.app("ia", timing);
+        let (a, b) = (Fix::model(MA), Fix::model(MB));
+        let first = bg.acquire_blocking(Some(&f.layout), &a, Priority::Background).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        struct Stop(Arc<AtomicBool>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _stop = Stop(stop.clone());
+        // two overlapping loops: one request is always running
+        let loops: Vec<_> = (0..2)
+            .map(|i| {
+                let (rt, layout, a, stop) = (bg.clone(), f.layout.clone(), a.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(20 * i));
+                    while !stop.load(Ordering::SeqCst) {
+                        let Ok(tk) = rt.acquire_blocking(Some(&layout), &a, Priority::Background) else { return };
+                        std::thread::sleep(Duration::from_millis(40));
+                        drop(tk);
+                    }
+                })
+            })
+            .collect();
+        drop(first);
+        std::thread::sleep(Duration::from_millis(150)); // the loops run
+        let (tx, rx) = mpsc::channel();
+        let (ia2, layout, b2) = (ia.clone(), f.layout.clone(), b.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(ia2.acquire_blocking(Some(&layout), &b2, Priority::Interactive).map(|t| (t.model.clone(), t)));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(5)).expect("the interactive wanter is served within 5 s");
+        let (model, ticket) = got.unwrap();
+        assert_eq!(model, MB);
+        stop.store(true, Ordering::SeqCst);
+        drop(ticket); // the background loops get their model back and end
+        for l in loops {
+            l.join().unwrap();
+        }
     }
 }
