@@ -443,6 +443,7 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
             json!({ "id": k.as_str(), "label": k.label(), "color": e.color, "dash": e.dash, "width": e.width, "meaning": spec.lines.get(k.as_str()).map(|l| l.meaning.clone()).unwrap_or_default() })
         })
         .collect();
+    let pb = crate::figure::print_bounds(fig, spec.frame.map(|_| spec.frame_rect()));
     json!({
         "linear": linear(g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
@@ -451,6 +452,7 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
         "suggestions": spec.legend_suggestions(g),
         "problems": spec.problems(g),
         "size": [fig.layout.bounds.w, fig.layout.bounds.h],
+        "print_size": [pb.w, pb.h],
         "geom": geometry(fig, g2),
     })
 }
@@ -464,7 +466,8 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         return match render(spec, &cat, None, &NoMath, spec.frame_rect(), 2) {
             Ok((fig, _)) => {
                 let style = crate::timeline::style::pick(&cat.timelines, &t.style);
-                json!({ "svg": preview_svg(&fig, width), "timeline": true, "style": style.id, "cannot": style.cannot, "warnings": fig.built.warnings, "size": [fig.layout.bounds.w, fig.layout.bounds.h] })
+                let pb = crate::figure::print_bounds(&fig, spec.frame.map(|_| spec.frame_rect()));
+                json!({ "svg": preview_svg(&fig, width), "timeline": true, "style": style.id, "cannot": style.cannot, "warnings": fig.built.warnings, "size": [fig.layout.bounds.w, fig.layout.bounds.h], "print_size": [pb.w, pb.h] })
             }
             Err(e) => json!({ "error": e, "timeline": true }),
         };
@@ -487,6 +490,7 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
             json!({ "id": k.as_str(), "label": k.label(), "color": e.color, "dash": e.dash, "width": e.width, "meaning": spec.lines.get(k.as_str()).map(|l| l.meaning.clone()).unwrap_or_default() })
         })
         .collect();
+    let pb = crate::figure::print_bounds(&fig, spec.frame.map(|_| spec.frame_rect()));
     json!({
         "svg": preview_svg(&fig, width),
         "linear": linear(&g),
@@ -497,6 +501,7 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         "problems": spec.problems(&g),
         "warnings": fig.built.warnings,
         "size": [fig.layout.bounds.w, fig.layout.bounds.h],
+        "print_size": [pb.w, pb.h],
         "geom": geometry(&fig, &g2),
         "quality": quality_report(&fig, &g2, spec.page.as_ref()),
     })
@@ -1578,5 +1583,27 @@ mod tests {
         assert!(vt["dsl"].as_str().unwrap().contains("col=0 lane=0"));
         assert_eq!(vt["engine"], "scripted");
         assert!(vt["quality"]["issues"].is_u64());
+    }
+
+    #[test]
+    fn preview_print_size_matches_svg_mm_and_steps_localized() {
+        let flow = Flow::bare();
+        let spec = FlowSpec {
+            lore_flow: 1,
+            dsl: "fig demo\na: box \"Hello\\\\World\"\nb: loss \"$\\mathcal L_{seg}$\"\na -> b\n".into(),
+            frame: Some([372.0, 300.0]),
+            ..Default::default()
+        };
+        let v = preview(&flow, &spec, "", 1200.0);
+        let ps = v["print_size"].as_array().expect("print_size array");
+        let sz = v["size"].as_array().expect("size array");
+        assert!(ps[0].as_f64().unwrap() >= 372.0);
+        assert!((ps[1].as_f64().unwrap() - (sz[1].as_f64().unwrap() + 12.0)).abs() < 1e-6);
+        assert!(v["svg"].as_str().unwrap().contains("data-node-id=\"a\""));
+        assert!(v["svg"].as_str().unwrap().contains("data-node-id=\"b\""));
+
+        let cat = catalogue_json(&flow);
+        let blocks_step = cat["steps"].as_array().unwrap().iter().find(|s| s["id"] == "blocks").unwrap();
+        assert_eq!(blocks_step["title"], "幾個區塊");
     }
 }

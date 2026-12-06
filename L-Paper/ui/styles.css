@@ -1522,7 +1522,31 @@ textarea.np-input { resize: vertical; line-height: 1.55; }
   .page-area { padding: 0 16px; }
 }
 /* the 編輯 button on a figure a tool made (figedit.js) */
-.fig-edit { position: fixed; z-index: 30; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: 0 2px 8px #0003; }
+.fig-edit {
+  position: fixed;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 45%, var(--line-strong));
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text);
+  font: 600 12.5px/1 var(--sans);
+  white-space: nowrap;
+  box-shadow: 0 4px 16px #0004, inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent);
+  transition: background .12s, border-color .12s, color .12s;
+}
+.fig-edit:hover {
+  background: color-mix(in srgb, var(--panel) 95%, var(--accent-soft));
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+.fig-edit svg.i { width: 14px; height: 14px; color: var(--accent-text); }
 .paper .tex-figure.fig-picked img { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 /* ── 待補 and 預想選項 in the draft window ─────────── */

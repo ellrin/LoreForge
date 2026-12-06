@@ -336,6 +336,16 @@ fn preset_path(prst: &str, sp: &SpObj, x: f64, y: f64, w: f64, h: f64) -> (Strin
     }
 }
 
+/// Top-level node id for a `flow:{fig}/{node}` object (excluding panels, regions, edges, legends, and child parts).
+fn flow_node_id(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("flow:")?;
+    let (_, after) = rest.split_once('/')?;
+    if after.is_empty() || after.contains('/') || after.contains(':') {
+        return None;
+    }
+    Some(after)
+}
+
 fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
     if o.hidden {
         return;
@@ -346,9 +356,15 @@ fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
     if f.rot != 0.0 && !matches!(o.kind, Kind::Connector(_)) {
         tf.push_str(&format!(" transform=\"rotate({} {} {})\"", n(f.rot), n(x + w / 2.0), n(y + h / 2.0)));
     }
+    let node_id = flow_node_id(&o.name);
+    let node_attr = node_id.map(|id| format!(" data-node-id=\"{}\"", esc(id))).unwrap_or_default();
     match &o.kind {
         Kind::Text(sp) | Kind::Shape(sp) => {
-            out.push_str(&format!("<g{tf}>"));
+            if !node_attr.is_empty() && !tf.is_empty() {
+                out.push_str(&format!("<g{node_attr}><g{tf}>"));
+            } else {
+                out.push_str(&format!("<g{node_attr}{tf}>"));
+            }
             if !(sp.fill.is_none() && sp.line.is_none()) {
                 let paint = format!("{} {}", fill_attr(&sp.fill, st), stroke_attr(&sp.line));
                 match sp.geom.prst.as_str() {
@@ -396,7 +412,11 @@ fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
             if let Some(tb) = &sp.text {
                 text_svg(out, tb, x, y, w, h, xf.sx.min(xf.sy));
             }
-            out.push_str("</g>");
+            if !node_attr.is_empty() && !tf.is_empty() {
+                out.push_str("</g></g>");
+            } else {
+                out.push_str("</g>");
+            }
         }
         Kind::Connector(c) => {
             if let Some(s) = &c.line {
@@ -408,13 +428,24 @@ fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
             let sx = if g.ch.w == 0 { 1.0 } else { f.w as f64 / g.ch.w as f64 };
             let sy = if g.ch.h == 0 { 1.0 } else { f.h as f64 / g.ch.h as f64 };
             let inner = Xf { sx: xf.sx * sx, sy: xf.sy * sy, ox: x - g.ch.x as f64 / EMU_PT * xf.sx * sx, oy: y - g.ch.y as f64 / EMU_PT * xf.sy * sy };
-            out.push_str(&format!("<g{tf}>"));
+            if !node_attr.is_empty() && !tf.is_empty() {
+                out.push_str(&format!("<g{node_attr}><g{tf}>"));
+            } else {
+                out.push_str(&format!("<g{node_attr}{tf}>"));
+            }
             for ch in &g.children {
                 draw(out, ch, &inner, st);
             }
-            out.push_str("</g>");
+            if !node_attr.is_empty() && !tf.is_empty() {
+                out.push_str("</g></g>");
+            } else {
+                out.push_str("</g>");
+            }
         }
         Kind::Picture(p) => {
+            if !node_attr.is_empty() {
+                out.push_str(&format!("<g{node_attr}>"));
+            }
             let bytes = p.asset.strip_prefix("file:").and_then(|f| (st.pictures)(f).map(|b| (f.to_string(), b)));
             match bytes {
                 Some((name, b)) => {
@@ -445,6 +476,9 @@ fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
                 }
                 None => out.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"#DDDDDD\" stroke=\"#999999\"/>", n(x), n(y), n(w), n(h))),
             }
+            if !node_attr.is_empty() {
+                out.push_str("</g>");
+            }
         }
         _ => {}
     }
@@ -472,4 +506,49 @@ pub fn svg_with(objects: &[Object], w: f64, h: f64, zoom: f64, pictures: &dyn Fn
         st.defs,
         body
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lore_canvas::Geom;
+
+    #[test]
+    fn flow_node_id_matches_only_top_level_nodes() {
+        assert_eq!(flow_node_id("flow:demo/enc1"), Some("enc1"));
+        assert_eq!(flow_node_id("flow:demo/panel:p1"), None);
+        assert_eq!(flow_node_id("flow:demo/region:r1/title"), None);
+        assert_eq!(flow_node_id("flow:demo/edge:a-b"), None);
+        assert_eq!(flow_node_id("flow:demo/enc1/body"), None);
+        assert_eq!(flow_node_id("other"), None);
+    }
+
+    #[test]
+    fn preview_svg_tags_node_groups_with_data_node_id() {
+        let mut node = Object {
+            id: 1,
+            name: "flow:demo/n1".into(),
+            frame: Frame::new(0, 0, 127_000, 63_500),
+            hidden: false,
+            ph: None,
+            slot: None,
+            kind: Kind::Shape(SpObj {
+                geom: Geom::preset("rect"),
+                fill: Paint::solid("FFFFFF"),
+                line: Some(Stroke::new("000000", 1.0)),
+                text: None,
+                equation: false,
+            }),
+            src: None,
+        };
+        let panel = Object {
+            id: 2,
+            name: "flow:demo/panel:p1".into(),
+            ..node.clone()
+        };
+        node.frame.x = 12_700;
+        let out = svg(&[panel, node], 100.0, 60.0, 1.0);
+        assert!(out.contains("data-node-id=\"n1\""), "{out}");
+        assert!(!out.contains("panel:p1"), "{out}");
+    }
 }

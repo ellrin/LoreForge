@@ -561,6 +561,52 @@
     const value = () => o.value?.() || "";
     const task = () => (typeof o.task === "function" ? o.task() : o.task) || null;
     let actual = "", working = false, waited = false, timer = 0, okTimer = 0;
+    const matchNameToRef = (name, d) => {
+      if (!name || !d) return null;
+      const s = String(name).trim();
+      if (!s) return null;
+      if (/^(claude|local|agy):/.test(s)) return s;
+      for (const m of d.claude?.models ?? []) {
+        const lbl = m.label ?? m.id;
+        if (s === m.id || s === lbl || s === `Claude ${lbl}`) return `claude:${m.id}`;
+      }
+      for (const m of d.google?.models ?? []) {
+        const ref = `agy:${m.id}`;
+        if (s === m.id || s === m.label || s === refShort(ref, d)) return ref;
+      }
+      for (const m of d.local?.models ?? []) {
+        const lbl = m.label ?? m.id;
+        if (s === m.id || s === lbl || s === `本機 ${lbl}`) return `local:${m.id}`;
+      }
+      if (s === "Claude" && d.claude?.model) return `claude:${d.claude.model}`;
+      if (s === "本機" && d.local?.model) return `local:${d.local.model}`;
+      return null;
+    };
+    const autoPickedRef = (d) => {
+      if (!d) return null;
+      if (actual) {
+        const hit = matchNameToRef(actual, d);
+        if (hit) return hit;
+      }
+      const tid = task();
+      if (!tid) return null;
+      const t = (d.tasks ?? []).find((x) => x.id === tid);
+      const pm = t?.purpose ? (d.purposes ?? []).find((x) => x.id === t.purpose) : null;
+      if (pm?.model && pm.model.includes(":") && (t.agy || !pm.model.startsWith("agy:"))) return pm.model;
+      const next = nextEngine(tid, d);
+      if (next?.kind === "claude") {
+        if (t?.default?.startsWith("claude:") && (d.claude?.models ?? []).some((m) => `claude:${m.id}` === t.default)) return t.default;
+        if (d.claude?.model) return `claude:${d.claude.model}`;
+      }
+      if (next?.kind === "local") {
+        if (t?.default?.startsWith("local:") && (d.local?.models ?? []).some((m) => `local:${m.id}` === t.default)) return t.default;
+        if (d.local?.model) return `local:${d.local.model}`;
+      }
+      if (t?.default?.startsWith("agy:") && t.agy && o.google?.() && d.google?.available && (d.google.models ?? []).some((m) => `agy:${m.id}` === t.default)) {
+        return t.default;
+      }
+      return null;
+    };
     const paint = () => {
       const d = engines.data, v = value(), L = d?.local;
       const next = v || !task() ? null : nextEngine(task(), d);
@@ -628,9 +674,16 @@
     };
     function draw(m, d, fresh) {
       const v = value(), free = !!o.unrestricted?.();
+      const autoRef = !v ? autoPickedRef(d) : null;
       const mark = () => h("span", { class: "new" }, "新");
       const seg = (label, items, inside = true) => h("div", { class: "seg", role: "group", "aria-label": label },
-        items.map(([ref, text, on, title]) => h("button", { type: "button", role: "menuitemradio", class: fresh.has(ref) ? "fresh" : null, "aria-checked": String(on ?? ref === v), "aria-pressed": String(on ?? ref === v), title: title ?? null, "aria-label": title ?? null, onclick: () => pick(ref) }, text, inside && fresh.has(ref) ? mark() : null)));
+        items.map(([ref, text, on, title, autoHit]) => {
+          const picked = Boolean(on ?? ref === v);
+          const isAuto = !v && !picked && (autoHit ?? (autoRef === ref));
+          const cls = [fresh.has(ref) ? "fresh" : "", isAuto ? "is-auto-picked" : ""].filter(Boolean).join(" ") || null;
+          const tip = isAuto ? "目前自動選用" : (title ?? null);
+          return h("button", { type: "button", role: "menuitemradio", class: cls, "aria-checked": String(picked), "aria-pressed": String(picked), title: tip, "aria-label": title ?? null, onclick: () => pick(ref) }, text, inside && fresh.has(ref) ? mark() : null);
+        }));
       // a named row carries ONE mark, on its name (never one per button); when only some of its
       // models are new, those buttons are in the mark's colour
       const mrow = (cls, fam, items) => {
@@ -673,7 +726,10 @@
           paintIcons(m);
         };
         m.append(h("div", { class: "menu-head" }, "本機", sw));
-        for (const [fam, sizes] of fams) m.append(mrow("mrow", fam, [...sizes].map(([size, g]) => [`local:${variantOf(g, free, d.local?.model)}`, size, [...g.plain, ...g.free].some((id) => `local:${id}` === v)])));
+        for (const [fam, sizes] of fams) m.append(mrow("mrow", fam, [...sizes].map(([size, g]) => {
+          const ids = [...g.plain, ...g.free];
+          return [`local:${variantOf(g, free, d.local?.model)}`, size, ids.some((id) => `local:${id}` === v), undefined, Boolean(autoRef && ids.some((id) => `local:${id}` === autoRef))];
+        })));
       }
     }
     b.onclick = async () => {
