@@ -528,7 +528,7 @@
   // helpers the chart files use
   LorePlot._ = { r2, esc, isNum, num, clamp, clone, col, ncol, table, markerPath, dashArray, polyline, cmap, luminance, darker, hex, toHex, fmtNum, linearTicks, niceStep, quantile, mean, sd, kde, hull, ellipse, trapz, rocFrom, prFrom, kaplanMeier, colorsOf, contScale, bandScale, linScale, ROOT_STYLE, PT };
   const CHARTS = (LorePlot.CHARTS = LorePlot.CHARTS ?? {});
-  Object.defineProperty(LorePlot, "TYPES", { get: () => Object.entries(CHARTS).map(([id, c]) => ({ id, label: c.label, group: c.group ?? "" })) });
+  Object.defineProperty(LorePlot, "TYPES", { get: () => Object.entries(CHARTS).map(([id, c]) => ({ id, label: c.label, short: c.short ?? c.label, group: c.group ?? "" })) });
 
   // ── axes, legend, notes ────────────────────────────────────────────────
   function axisTicks(ax, scale, conf, count) {

@@ -21,7 +21,7 @@
   }
 
   CHARTS.contour = {
-    label: "等高線（3D 資料）", group: "3d",
+    label: "等高線（3D 資料）", short: "等高線", group: "3d",
     prepare(p, tbl, st) {
       const g = grid(tbl, p);
       const o = p.opts ?? {};
@@ -109,7 +109,7 @@
   const norm = (v, lo, hi) => (hi > lo ? ((v - lo) / (hi - lo)) * 2 - 1 : 0);
 
   CHARTS.surface = {
-    label: "曲面（3D 資料）", group: "3d",
+    label: "曲面（3D 資料）", short: "3D 曲面", group: "3d",
     polar: true,
     prepare(p, tbl, st) {
       const g = grid(tbl, p);
