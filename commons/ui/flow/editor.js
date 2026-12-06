@@ -18,6 +18,7 @@
   const LF = (window.LoreFlow = window.LoreFlow || {});
   const clone = (o) => (o == null ? o : JSON.parse(JSON.stringify(o)));
   const MM_PT = 72 / 25.4;
+  const ptToMm1 = (pt) => Math.round((pt / MM_PT) * 10) / 10;
 
   function h(tag, attrs, ...kids) {
     const e = document.createElement(tag);
@@ -41,7 +42,7 @@
   }
   // Safe Enter handler that ignores IME candidate confirmation (including macOS WKWebView/Safari
   // where compositionend fires immediately before keydown(Enter)).
-  function onEnter(el, fn) {
+  function onEnter(el, fn, { shiftNewline = false } = {}) {
     let composing = false;
     let lastCompEnd = 0;
     el.addEventListener("compositionstart", () => { composing = true; });
@@ -51,6 +52,7 @@
     });
     el.addEventListener("keydown", (e) => {
       if (e.key !== "Enter") return;
+      if (shiftNewline && e.shiftKey) return;
       if (composing || e.isComposing || e.keyCode === 229 || (performance.now() - lastCompEnd) < 120) return;
       e.preventDefault();
       fn(e);
@@ -101,7 +103,7 @@
 
   const DASHES = [["solid", "實線"], ["dash", "虛線"], ["sysDash", "短虛線"], ["sysDot", "點線"], ["lgDash", "長虛線"], ["dashDot", "虛點線"]];
   const DASH_SVG = { solid: "", dash: "4 3", sysDash: "3 1", sysDot: "1 1", lgDash: "8 3", dashDot: "4 3 1 3", lgDashDot: "8 3 1 3" };
-  const LINE_NAMES = { data: "資料流", side: "支線", supervision: "監督", feedback: "回饋", "loss-out": "損失輸出", compare: "比較", optional: "可選", shared: "共享權重", skip: "跳接", concat: "串接", down: "降採樣", up: "升採樣", cross: "跨 block", stage: "階段", repeat: "重複", zoom: "放大" };
+  const LINE_NAMES = { data: "資料流", side: "支線", supervision: "監督", feedback: "回饋", "loss-out": "損失輸出", compare: "比較", optional: "可選", shared: "共享權重", skip: "跳接", concat: "串接", down: "降採樣", up: "升採樣", cross: "跨區塊", stage: "階段", repeat: "重複", zoom: "放大" };
   const RATIOS = [[null, "自動"], [[16, 9], "16:9"], [[3, 2], "3:2"], [[5, 6], "5:6"]];
   const CRITIQUE_TAGS = [
     ["缺少圖示", "為適合的階段補上清楚且貼切的圖示（icon）"],
@@ -112,9 +114,56 @@
     ["保留數據", "完整保留現有所有樣本數、數值與專有名詞"],
   ];
 
+  // Localized Chinese names, one-line descriptions, and 24x24 currentColor line SVGs for builtin modules
+  const BUILTIN_MOD_INFO = {
+    box: { name: "標準方塊", desc: "含文字標籤的步驟或模組方塊", svg: '<rect x="3" y="6" width="18" height="12" rx="2"/><line x1="7" y1="12" x2="17" y2="12"/>' },
+    op: { name: "運算節點", desc: "加減、乘積、串接等圓形運算子", svg: '<circle cx="12" cy="12" r="8"/><line x1="12" y1="8.5" x2="12" y2="15.5"/><line x1="8.5" y1="12" x2="15.5" y2="12"/>' },
+    loss: { name: "損失函數", desc: "標示目標函數或評估指標（如 L_seg）", svg: '<rect x="3" y="6" width="18" height="12" rx="6"/><path d="M9 15l2-6h1l2 6M9.8 13h4.4"/>' },
+    label: { name: "純文字標籤", desc: "無外框的輸出類別或註解文字", svg: '<path d="M5 7h14M12 7v10M8.5 17h7"/>' },
+    image: { name: "單張影像", desc: "展示輸入影像、遮罩或熱度圖", svg: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-7 7"/>' },
+    chart: { name: "統計圖表", desc: "長條圖、分布曲線或散點縮圖", svg: '<path d="M4 19h16"/><rect x="6" y="11" width="3" height="8"/><rect x="10.5" y="7" width="3" height="12"/><rect x="15" y="13" width="3" height="6"/>' },
+    icon: { name: "圖示元件", desc: "從內建圖示庫挑選的簡潔圖示", svg: '<path d="M12 3l2.4 4.9 5.4.8-3.9 3.8.9 5.4L12 15.3 7.2 17.9l.9-5.4L4.2 8.7l5.4-.8z"/>' },
+    "image-stack": { name: "多張影像疊", desc: "多張堆疊錯位排列的影像序列", svg: '<rect x="3" y="7" width="13" height="12" rx="1.5"/><path d="M7 5h12a1.5 1.5 0 0 1 1.5 1.5V17"/>' },
+    "feature-stack": { name: "特徵圖堆疊", desc: "捲積特徵圖與多通道張量堆疊", svg: '<rect x="4" y="8" width="10" height="12" rx="1"/><path d="M8 6h9v11M12 4h8v11"/>' },
+    "vector-bar": { name: "向量長條", desc: "一維向量或嵌入表示的格狀長條", svg: '<rect x="3" y="9" width="18" height="6" rx="1"/><line x1="7.5" y1="9" x2="7.5" y2="15"/><line x1="12" y1="9" x2="12" y2="15"/><line x1="16.5" y1="9" x2="16.5" y2="15"/>' },
+    matrix: { name: "矩陣網格", desc: "二維矩陣或注意力權重方格", svg: '<rect x="4" y="4" width="16" height="16" rx="1.5"/><line x1="4" y1="9.3" x2="20" y2="9.3"/><line x1="4" y1="14.7" x2="20" y2="14.7"/><line x1="9.3" y1="4" x2="9.3" y2="20"/><line x1="14.7" y1="4" x2="14.7" y2="20"/>' },
+    "layer-bars": { name: "直立層條", desc: "逐層排列的直立神經網路層條", svg: '<rect x="4" y="5" width="3" height="14" rx=".8"/><rect x="10.5" y="7" width="3" height="10" rx=".8"/><rect x="17" y="9" width="3" height="6" rx=".8"/>' },
+    "cuboid-seq": { name: "3D 立體序列", desc: "具深度的立體長方體網路模組", svg: '<path d="M4 9l4-3h12l-4 3z"/><rect x="4" y="9" width="12" height="10"/><path d="M16 9v10l4-3V6"/>' },
+    unet: { name: "U-Net 架構", desc: "含跳躍連線的對稱編解碼網路", svg: '<path d="M4 6v10h4v2h8v-2h4V6"/><path d="M7 9h10" stroke-dasharray="2 2"/>' },
+    encoder: { name: "編碼器", desc: "沿流程逐步壓縮維度的編碼模組", svg: '<polygon points="4,5 20,9 20,15 4,19"/>' },
+    decoder: { name: "解碼器", desc: "沿流程逐步還原維度的解碼模組", svg: '<polygon points="4,9 20,5 20,19 4,15"/>' },
+    autoencoder: { name: "自編碼器", desc: "包含瓶頸層的完整編解碼結構", svg: '<polygon points="3,6 10,10 10,14 3,18"/><polygon points="21,6 14,10 14,14 21,18"/><line x1="10" y1="12" x2="14" y2="12"/>' },
+    nn: { name: "小型網路", desc: "節點連線組成的輕量神經網路", svg: '<circle cx="5" cy="7" r="1.8"/><circle cx="5" cy="17" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="8" r="1.8"/><circle cx="19" cy="16" r="1.8"/><path d="M6.7 8l3.6 3M6.7 16l3.6-3M13.7 11l3.6-2M13.7 13l3.6 2"/>' },
+    brace: { name: "大括號群組", desc: "將多個項目歸納標註的括號", svg: '<path d="M15 4c-2 0-3 1-3 3v3c0 1.2-.8 2-2 2 1.2 0 2 .8 2 2v3c0 2 1 3 3 3"/>' },
+  };
+  const DEFAULT_MOD_SVG = '<rect x="4" y="6" width="16" height="12" rx="2"/><circle cx="9" cy="12" r="1.2"/><circle cx="15" cy="12" r="1.2"/>';
+  function modIconSvg(kind) {
+    const inner = BUILTIN_MOD_INFO[kind]?.svg ?? DEFAULT_MOD_SVG;
+    const span = h("span", { class: "lf-mod-ico", "aria-hidden": "true" });
+    span.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
+    return span;
+  }
+  function cleanModuleDesc(raw) {
+    let s = String(raw ?? "").trim();
+    if (!s) return "";
+    s = s.replace(/\s*\((?:params|style|styles)\s*:[^)]*\)/gi, "");
+    s = s.replace(/\$([^$]+)\$/g, (_, inner) =>
+      inner
+        .replace(/\\mathcal\s*\{?([A-Za-z])\}?/g, "$1")
+        .replace(/\\boldsymbol\s*\{([^}]+)\}/g, "$1")
+        .replace(/\\([A-Za-z]+)/g, "$1")
+        .replace(/[{}]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+    );
+    return s.replace(/\s{2,}/g, " ").replace(/[;,:：；]\s*$/, "").trim();
+  }
+
   // ── DSL surgical helpers for inline node editing & module drawer ──
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const escQ = (s) => String(s ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const escQ = (s) => String(s ?? "").replace(/"/g, '\\"');
+  const labelToEdit = (s) => String(s ?? "").replace(/\\\\/g, "\n");
+  const editToLabel = (s) => String(s ?? "").replace(/\r?\n/g, "\\\\");
   function nodeLineRe(id) {
     return new RegExp(`^(\\s*)(${escRe(id)}):(\\s+)(\\S+)(.*)$`);
   }
@@ -318,7 +367,7 @@
       zoom: null, // null = fit, number = explicit scale
       picked: null, // selected edge key
       selectedNode: null, // selected block node id
-      modQuery: "", modFilter: "all", modLimit: 60, modAction: "auto",
+      modQuery: "", modFilter: "common", modLimit: 60, modAction: "auto",
       modsOpen: false,
       rightTab: "style", // "style" | "modules" | "dsl" (or "timeline" | "tl-styles" in timeline mode)
       layoutsOpen: false,
@@ -327,6 +376,17 @@
       critiqueText: "",
     };
     const hasFigure = () => Boolean(S.spec.timeline || (S.spec.dsl ?? "").trim());
+    function figureDims(r) {
+      const fallbackW = S.spec.page?.width_pt || S.spec.frame?.[0] || 496;
+      const fallbackH = S.spec.page?.ratio
+        ? (fallbackW * S.spec.page.ratio[1]) / Math.max(1, S.spec.page.ratio[0])
+        : (S.spec.frame?.[1] || 300);
+      const printPt = r?.print_size ?? (r?.size ? [Math.max(S.spec.frame?.[0] || 0, r.size[0] + 12), r.size[1] + 12] : [fallbackW, fallbackH]);
+      const wMm = ptToMm1(printPt[0]);
+      const hMm = ptToMm1(printPt[1]);
+      const netMm = r?.size ? [ptToMm1(r.size[0]), ptToMm1(r.size[1])] : null;
+      return { wMm, hMm, netMm, printPt };
+    }
     const disc = () => (S.spec.discussion ??= { source: opts.source ?? "", answers: {} });
     disc();
     if (!S.spec.discussion.source && opts.source) S.spec.discussion.source = opts.source;
@@ -380,7 +440,11 @@
       placeholder: "一句話調整版面：例如「把 loss 貼在 encoder 下方」「把 A 和 B 對齊同一列」",
       "aria-label": "一句話調整版面 ⌘K",
     });
-    const cmdBtn = h("button", { type: "button", class: "btn small primary" }, "套用");
+    const cmdBtn = h("button", { type: "button", class: "btn small lf-cmd-btn" }, "套用");
+    const syncCmdBtnHighlight = () => {
+      cmdBtn.classList.toggle("has-text", Boolean(cmdInput.value.trim()) && !cmdBtn.disabled);
+    };
+    cmdInput.addEventListener("input", syncCmdBtnHighlight);
     const cmdFb = h("div", { class: "lf-cmdfb", hidden: true });
     const cmdWrap = h("div", { class: "lf-cmdwrap" },
       cmdFb,
@@ -391,6 +455,7 @@
     );
 
     // Expandable quality & warnings panel + status bar
+    let basePillEl = null;
     const qPanel = h("div", { class: "lf-qpanel", hidden: true });
     const info = h("span", { class: "lf-info" });
     const ptBadge = h("span", { class: "lf-badge", hidden: true });
@@ -530,7 +595,10 @@
     catch (e) { toast("讀不到流程圖設定：" + e.message, { err: true }); S.cat = { steps: [], layouts: [], themes: [], modules: [], timelines: [], palette: [], lines: [] }; }
     aiB.disabled = !S.cat.llm;
 
-    const STEPS = [...(S.cat.steps ?? []), { id: "list", title: "線性列表" }];
+    const STEPS = [...(S.cat.steps ?? []).map((s) => ({
+      ...s,
+      title: s.id === "blocks" ? "幾個區塊" : String(s.title ?? "").replace(/\bblock\b/gi, "區塊"),
+    })), { id: "list", title: "線性列表" }];
     const begun = Object.keys(S.spec.discussion?.answers ?? {}).length > 0;
     S.leftMode = (!hasFigure() && begun) ? "discuss" : "quick";
     S.step = hasFigure() ? null : begun ? (STEPS.find((s) => !answered(s.id))?.id ?? "list") : "start";
@@ -591,6 +659,7 @@
       cmdInput.disabled = !S.cat?.llm || Boolean(S.busy.cmd);
       cmdBtn.disabled = disabled;
       cmdBtn.textContent = S.busy.cmd ? "套用中…" : "套用";
+      syncCmdBtnHighlight();
       if (S.spec.timeline) cmdInput.placeholder = "時間軸模式請使用右側時間軸面板編輯";
       else if (!S.cat?.llm) cmdInput.placeholder = "尚未連接模型（無法使用一句話調整）";
       else cmdInput.placeholder = "一句話調整版面：例如「把 loss 貼在 encoder 下方」「把 A 和 B 對齊同一列」";
@@ -717,6 +786,12 @@
       }
 
       const items = collectQualityItems(r);
+      const syncBasePill = () => {
+        if (!basePillEl || !basePillEl.isConnected) return;
+        const cnt = items.filter((it) => it.kind !== "info").length;
+        basePillEl.setAttribute("aria-expanded", String(S.qOpen));
+        basePillEl.textContent = `已帶入現版 · ${cnt} 提示 ${S.qOpen ? "▴" : "▾"}`;
+      };
       if (!r) {
         qBadge.hidden = true;
         qPanel.hidden = true;
@@ -727,18 +802,21 @@
       if (!items.length) {
         qBadge.className = "lf-badge ok";
         qBadge.textContent = "品質通過";
+        qBadge.title = "";
         qBadge.setAttribute("aria-expanded", "false");
         S.qOpen = false;
         qPanel.hidden = true;
         return;
       }
-      qBadge.className = `lf-badge ${hasErr ? "err" : "warn"}`;
-      qBadge.textContent = `${hasErr ? "✕" : "⚠"} ${items.length} 個提示`;
+      qBadge.className = `lf-badge ${hasErr ? "err" : "warn"}${S.qOpen ? " open" : ""}`;
+      qBadge.textContent = `${hasErr ? "✕" : "⚠"} ${items.length} 個提示 ${S.qOpen ? "▴" : "▾"}`;
+      qBadge.title = "點擊展開或收合品質提示";
       qBadge.setAttribute("aria-expanded", String(S.qOpen));
+      syncBasePill();
       qPanel.hidden = !S.qOpen;
       if (S.qOpen) {
         qPanel.innerHTML = "";
-        const closeB = h("button", { type: "button", class: "ghost", style: "margin-left:auto;height:22px;padding:0 6px;font-size:11.5px" }, "收合");
+        const closeB = h("button", { type: "button", class: "ghost", style: "margin-left:auto;height:24px;padding:0 8px;font-size:12px" }, "收合");
         closeB.onclick = () => { S.qOpen = false; renderQualityBar(); };
         qPanel.append(
           h("div", { class: "lf-qpanel-head" }, `品質與警告（${items.length}）`, closeB),
@@ -772,11 +850,16 @@
       if (r?.svg) {
         sheet.innerHTML = r.svg;
         fitSvg();
+        const dims = figureDims(r);
+        const dimText = `${dims.wMm} × ${dims.hMm} mm`;
+        info.title = dims.netMm
+          ? `最終輸出印刷尺寸 ${dimText}（淨內容尺寸 ${dims.netMm[0]} × ${dims.netMm[1]} mm）`
+          : `最終輸出印刷尺寸 ${dimText}`;
         if (r.timeline) {
-          info.textContent = r.size ? `${Math.round(r.size[0] * 0.3528)} × ${Math.round(r.size[1] * 0.3528)} mm · ${(S.spec.timeline?.points ?? []).length} 個點 · ${r.style ?? ""}` : "時間軸";
+          info.textContent = `${dimText} · ${(S.spec.timeline?.points ?? []).length} 個點 · ${r.style ?? ""}`;
           hint.textContent = "在右側編輯時間點或切換時間軸樣式";
         } else {
-          info.textContent = r.size ? `${Math.round(r.size[0] * 0.3528)} × ${Math.round(r.size[1] * 0.3528)} mm · ${(r.blocks ?? []).length} 個 block` : "";
+          info.textContent = `${dimText} · ${(r.blocks ?? []).length} 個區塊`;
         }
       }
       renderQualityBar();
@@ -797,6 +880,7 @@
           h("small", {}, "也可以在右側積木庫點選元件直接開始，或切換至「引導討論」逐步設計"),
         ));
         info.textContent = "";
+        info.title = "";
         hint.textContent = "";
         renderQualityBar();
         updateNodeBar();
@@ -828,12 +912,25 @@
       nodeBar.hidden = false;
       nodeBar.innerHTML = "";
 
-      const lblIn = h("input", { type: "text", class: "set-input", value: node.label ?? "", "aria-label": "方塊文字", placeholder: "標籤文字" });
-      const commitLabel = () => {
-        if (lblIn.value === (node.label ?? "")) return;
-        change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, id, lblIn.value); });
+      const lblIn = h("textarea", {
+        class: "set-input lf-nodelbl",
+        rows: "1",
+        value: labelToEdit(node.label ?? ""),
+        "aria-label": "方塊文字（Enter 送出，Shift+Enter 換行）",
+        placeholder: "標籤文字（Shift+Enter 換行）",
+        title: "Enter 送出 · Shift+Enter 換行",
+      });
+      const autoGrow = () => {
+        lblIn.style.height = "auto";
+        lblIn.style.height = `${Math.min(64, Math.max(28, lblIn.scrollHeight))}px`;
       };
-      onEnter(lblIn, () => { commitLabel(); lblIn.blur(); });
+      const commitLabel = () => {
+        const next = editToLabel(lblIn.value);
+        if (next === (node.label ?? "")) return;
+        change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, id, next); });
+      };
+      onEnter(lblIn, () => { commitLabel(); lblIn.blur(); }, { shiftNewline: true });
+      lblIn.oninput = autoGrow;
       lblIn.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
           e.stopPropagation();
@@ -852,7 +949,10 @@
       const addGroup = (label, list) => {
         if (!list.length) return;
         const og = h("optgroup", { label });
-        for (const m of list) og.append(h("option", { value: m.kind, selected: m.kind === node.module }, m.kind));
+        for (const m of list) {
+          const loc = BUILTIN_MOD_INFO[m.kind];
+          og.append(h("option", { value: m.kind, selected: m.kind === node.module }, loc ? `${loc.name} (${m.kind})` : m.kind));
+        }
         modSel.append(og);
       };
       if (!mods.some((m) => m.kind === node.module)) modSel.append(h("option", { value: node.module, selected: true }, node.module));
@@ -887,7 +987,8 @@
       };
 
       const closeX = iconBtn("x", "取消選取", () => { S.selectedNode = null; renderHands(); updateNodeBar(); refreshModDrawerHint(); }, "ico tiny");
-      nodeBar.append(h("span", { class: "lf-nid", title: `節點 id：${id}` }, id), lblIn, modSel, resetBtn, delBtn, closeX);
+      nodeBar.append(...[h("span", { class: "lf-nid", title: `節點 id：${id}` }, id), lblIn, modSel, resetBtn, delBtn, closeX].filter(Boolean));
+      requestAnimationFrame(autoGrow);
     }
 
     // ── hands on the figure (100% client-side overlay; zero preview roundtrip on selection!) ──
@@ -996,8 +1097,17 @@
       }
 
       // Blocks: click selects inline inspector, drag moves, dblclick resets position
+      const nodeBBoxes = new Map();
+      for (const el of svg.querySelectorAll("[data-node-id]")) {
+        const nid = el.getAttribute("data-node-id");
+        if (!nid || typeof el.getBBox !== "function") continue;
+        try {
+          const bb = el.getBBox();
+          if (bb && bb.width > 0 && bb.height > 0) nodeBBoxes.set(nid, [bb.x, bb.y, bb.width, bb.height]);
+        } catch {}
+      }
       for (const n of geom.nodes) {
-        const [x, y, w, hh] = n.rect;
+        const [x, y, w, hh] = nodeBBoxes.get(n.id) ?? n.rect;
         const moved = !!S.spec.place?.[n.id];
         const sel = S.selectedNode === n.id;
         const box = sv("rect", { x, y, width: w, height: hh, class: `lf-block${moved ? " moved" : ""}${sel ? " selected" : ""}` });
@@ -1155,9 +1265,9 @@
     }
     function summary(id) {
       const a = S.spec.discussion?.answers?.[id];
-      if (id === "list") return (S.spec.dsl ?? "").trim() ? `${(S.info?.blocks ?? []).length || ""} block` : "";
+      if (id === "list") return (S.spec.dsl ?? "").trim() ? `${(S.info?.blocks ?? []).length || ""} 區塊` : "";
       if (id === "start") return a || S.spec.discussion?.source || "";
-      if (Array.isArray(a)) return id === "vars" ? a.map((x) => x.latex ? `$${x.latex}$` : x.id).join(" ") : `${a.length} 個 block`;
+      if (Array.isArray(a)) return id === "vars" ? a.map((x) => x.latex ? `$${x.latex}$` : x.id).join(" ") : `${a.length} 個區塊`;
       return a ?? "";
     }
     function setAnswer(id, v, coalesce) {
@@ -1262,10 +1372,28 @@
       wrap.append(descCard);
 
       if (redrawing) {
-        const issueCount = collectQualityItems(S.info).filter((it) => it.kind !== "info").length;
-        const basePill = h("span", { class: "lf-base-pill", title: "重畫時會自動帶入目前這張圖的結構與數據" },
-          issueCount ? `已帶入現版 · ${issueCount} 提示` : "已帶入現版",
-        );
+        const issueItems = collectQualityItems(S.info).filter((it) => it.kind !== "info");
+        const issueCount = issueItems.length;
+        let basePill;
+        if (issueCount > 0) {
+          const previewTip = issueCount === 1
+            ? `提示：${issueItems[0].text}（點擊展開明細）`
+            : `點擊展開 ${issueCount} 個品質提示：\n${issueItems.slice(0, 3).map((it) => `• ${it.text}`).join("\n")}`;
+          basePill = h("button", {
+            type: "button",
+            class: "lf-base-pill is-clickable",
+            "aria-expanded": String(S.qOpen),
+            title: previewTip,
+            onclick: () => {
+              S.qOpen = !S.qOpen;
+              renderQualityBar();
+            },
+          }, `已帶入現版 · ${issueCount} 提示 ${S.qOpen ? "▴" : "▾"}`);
+          basePillEl = basePill;
+        } else {
+          basePill = h("span", { class: "lf-base-pill", title: "重畫時會自動帶入目前這張圖的結構與數據" }, "已帶入現版");
+          basePillEl = null;
+        }
         const tagGrid = h("div", { class: "lf-crit-grid" },
           ...CRITIQUE_TAGS.map(([label, detail]) => {
             const btn = h("button", {
@@ -1295,6 +1423,8 @@
           tagGrid,
           critTa,
         ));
+      } else {
+        basePillEl = null;
       }
 
       const ctaLabel = S.busy.draft
@@ -1302,7 +1432,7 @@
         : (redrawing ? "依現版重新產生" : "產生初稿");
       const draftBtn = h("button", {
         type: "button",
-        class: "primary lf-quick-cta",
+        class: "btn lf-accent-btn lf-quick-cta",
         disabled: !S.cat?.llm || Boolean(S.busy.draft),
         onclick: runQuickDraft,
       }, ic("spark"), ctaLabel);
@@ -1368,8 +1498,8 @@
     }
     function nav(i) {
       const prev = i > 0 ? h("button", { type: "button", class: "btn small", onclick: () => { S.step = STEPS[i - 1].id; buildLeft(); } }, "上一步") : null;
-      const next = i < STEPS.length - 1 ? h("button", { type: "button", class: "btn small", onclick: () => { S.step = STEPS[i + 1].id; buildLeft(); if (S.cat.llm && !S.replies[S.step] && S.step !== "list") ask(S.step); } }, "下一步") : null;
-      return h("div", { class: "lf-row" }, prev, h("span", { class: "lf-grow" }), next);
+      const next = i < STEPS.length - 1 ? h("button", { type: "button", class: "btn small lf-accent-btn lf-next-btn", onclick: () => { S.step = STEPS[i + 1].id; buildLeft(); if (S.cat.llm && !S.replies[S.step] && S.step !== "list") ask(S.step); } }, "下一步") : null;
+      return h("div", { class: "lf-row lf-nav-row" }, prev, h("span", { class: "lf-grow" }), next);
     }
     async function ask(step, feedback = "") {
       S.busy[step] = true;
@@ -1427,7 +1557,7 @@
       document.addEventListener("keydown", onEsc, true);
 
       const noteIn = st.id !== "list"
-        ? h("input", { type: "text", class: "set-input", placeholder: "這步想怎麼調整（選填，例如：拆成 4 個 block）", "aria-label": "重來調整方向" })
+        ? h("input", { type: "text", class: "set-input", placeholder: "這步想怎麼調整（選填，例如：拆成 4 個區塊）", "aria-label": "重來調整方向" })
         : null;
 
       const confirmRedo = () => {
@@ -1486,7 +1616,7 @@
     function reply(step) {
       const r = S.replies[step];
       const out = [];
-      if (S.busy[step]) out.push(h("p", { class: "lf-wait" }, "想一下"));
+      if (S.busy[step]) out.push(h("p", { class: "lf-busy-note" }, "模型思考中… 可先調整右側外觀或拖移畫布方塊"));
       if (r?.say) out.push(h("p", { class: "lf-say" }, r.say));
       if (r?.question) out.push(h("p", { class: "lf-q" }, r.question));
       return out;
@@ -1530,7 +1660,7 @@
       }
       const { dropped } = redoStepImpact(i);
       const redoBtn = dropped.length
-        ? h("button", { type: "button", class: "btn small lf-redo-btn", disabled: Boolean(S.busy[st.id]), onclick: () => openRedoStepDialog(i) }, "從這步重來")
+        ? h("button", { type: "button", class: "ghost lf-redo-btn", disabled: Boolean(S.busy[st.id]), onclick: () => openRedoStepDialog(i) }, "從這步重來")
         : null;
       const actRow = h("div", { class: "lf-row" }, st.id !== "list" ? askBtn(st.id) : null, b.pick ?? null, redoBtn ? h("span", { class: "lf-grow" }) : null, redoBtn);
       if (actRow.children.length) b.append(actRow);
@@ -1563,11 +1693,11 @@
       const put = (i, k, v) => setAnswer("io", rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)), `io-${i}-${k}`);
       rows.forEach((r, i) => {
         const field = (k, label) => { const x = h("input", { class: "set-input", value: r[k] ?? "", "aria-label": label }); x.oninput = () => put(i, k, x.value); return h("div", { class: "lf-f" }, h("span", { class: "k" }, label), x); };
-        const bname = h("input", { class: "set-input lf-bname", value: r.block ?? "", "aria-label": "block" });
+        const bname = h("input", { class: "set-input lf-bname", value: r.block ?? "", "aria-label": "區塊名稱" });
         bname.oninput = () => put(i, "block", bname.value);
         wrap.append(h("div", { class: "lf-type" }, bname, field("input", "輸入"), field("output", "輸出"), field("what", "是什麼")));
       });
-      const add = h("button", { type: "button", class: "btn small", onclick: () => setAnswer("io", [...rows, { block: `block ${rows.length + 1}`, input: "", output: "", what: "" }]) }, ic("plus"), "block");
+      const add = h("button", { type: "button", class: "btn small", onclick: () => setAnswer("io", [...rows, { block: `區塊 ${rows.length + 1}`, input: "", output: "", what: "" }]) }, ic("plus"), "區塊");
       wrap.append(h("div", { class: "lf-row" }, add));
       return wrap;
     }
@@ -1585,8 +1715,8 @@
     function listStep() {
       const wrap = h("div", { class: "lf-opts" });
       const gen = h("button", { type: "button", class: "btn small", disabled: !S.cat?.llm || S.busy.list, onclick: runListGen }, ic("spark"), (S.spec.dsl ?? "").trim() ? "重新產生" : "產生列表");
-      if (S.busy.list) wrap.append(h("p", { class: "lf-wait" }, "畫列表"));
-      listEl = h("pre", { class: "lf-linear", "aria-label": "每個 block 一行" });
+      if (S.busy.list) wrap.append(h("p", { class: "lf-busy-note" }, "模型思考中… 可先調整右側外觀或拖移畫布方塊"));
+      listEl = h("pre", { class: "lf-linear", "aria-label": "每個區塊一行" });
       fillList();
       wrap.append(listEl, h("div", { class: "lf-row" }, gen));
       return wrap;
@@ -1769,12 +1899,7 @@
         ? h("span", { class: `lf-badge ${ptGrade(pt)}`, title: "最小印刷字級" }, `${pt.toFixed(1)} pt`)
         : null;
 
-      const curPt = S.spec.page?.width_pt || S.spec.frame[0];
-      const curHPt = S.spec.page?.ratio
-        ? (curPt * S.spec.page.ratio[1]) / Math.max(1, S.spec.page.ratio[0])
-        : (S.info?.height_pt || S.spec.frame[1]);
-      const wNow = Math.round((curPt / MM_PT) * 10) / 10;
-      const hNow = Math.round((curHPt / MM_PT) * 10) / 10;
+      const { wMm: wNow, hMm: hNow, netMm } = figureDims(S.info);
       const setSize = (wMm, hMm, keepRatio) => {
         if (!(wMm >= 20) || !(hMm >= 20)) return;
         change((sp) => {
@@ -1805,7 +1930,10 @@
       const hIn = h("input", { class: "set-input lf-w", type: "number", step: "1", min: "20", value: String(hNow), "aria-label": "高度 mm" });
       wIn.onchange = () => setSize(+wIn.value, +hIn.value || hNow, Boolean(S.spec.page?.ratio && RATIOS.some(([v]) => v && v[0] === S.spec.page.ratio[0] && v[1] === S.spec.page.ratio[1])));
       hIn.onchange = () => setSize(+wIn.value || wNow, +hIn.value, false);
-      const wRow = h("div", { class: "lf-f" }, h("span", { class: "k" }, "寬 × 高"), wIn, h("span", { class: "lf-unit" }, "×"), hIn, h("span", { class: "lf-unit" }, "mm"));
+      const wRowTitle = netMm
+        ? `最終輸出印刷尺寸（淨內容尺寸 ${netMm[0]} × ${netMm[1]} mm）`
+        : "最終輸出印刷尺寸";
+      const wRow = h("div", { class: "lf-f", title: wRowTitle }, h("span", { class: "k" }, "寬 × 高"), wIn, h("span", { class: "lf-unit" }, "×"), hIn, h("span", { class: "lf-unit" }, "mm"));
 
       const curRatio = S.spec.page?.ratio ?? null;
       const rSeg = h("span", { class: "lf-seg lf-seg-fill" }, ...RATIOS.map(([val, label]) => {
@@ -2027,18 +2155,19 @@
     // ── Modules tab (積木庫) ──
     function refreshModDrawerHint() {
       if (!modHintEl) return;
+      modHintEl.hidden = false;
+      modHintEl.innerHTML = "";
       if (S.selectedNode && S.modAction !== "insert") {
-        modHintEl.hidden = false;
-        modHintEl.innerHTML = "";
-        const swapOff = h("button", { type: "button", class: "ghost", style: "height:22px;padding:0 6px;font-size:11.5px", onclick: () => { S.modAction = "insert"; refreshModDrawerHint(); } }, "改為插入");
-        modHintEl.append(h("span", {}, `已選「${S.selectedNode}」：點積木直接替換`), swapOff);
+        modHintEl.className = "lf-mod-hint is-replace";
+        const swapOff = h("button", { type: "button", class: "ghost lf-mod-swap", onclick: () => { S.modAction = "insert"; refreshModDrawerHint(); } }, "改為新增");
+        modHintEl.append(h("span", {}, `已選「${S.selectedNode}」，點積木直接替換`), swapOff);
       } else if (S.selectedNode && S.modAction === "insert") {
-        modHintEl.hidden = false;
-        modHintEl.innerHTML = "";
-        const swapOn = h("button", { type: "button", class: "ghost", style: "height:22px;padding:0 6px;font-size:11.5px", onclick: () => { S.modAction = "auto"; refreshModDrawerHint(); } }, "改為替換");
-        modHintEl.append(h("span", {}, "點擊將插入新方塊"), swapOn);
+        modHintEl.className = "lf-mod-hint";
+        const swapOn = h("button", { type: "button", class: "ghost lf-mod-swap", onclick: () => { S.modAction = "auto"; refreshModDrawerHint(); } }, "改為替換");
+        modHintEl.append(h("span", {}, "點積木新增到畫布"), swapOn);
       } else {
-        modHintEl.hidden = true;
+        modHintEl.className = "lf-mod-hint";
+        modHintEl.append(h("span", {}, "點積木新增到畫布"));
       }
     }
 
@@ -2051,8 +2180,11 @@
         if (S.modFilter === "module" && m.level !== "module") return false;
         if (S.modFilter === "component" && m.level !== "component") return false;
         if (!q) return true;
+        const loc = BUILTIN_MOD_INFO[m.kind];
         return (
           (m.kind ?? "").toLowerCase().includes(q)
+          || (loc?.name ?? "").toLowerCase().includes(q)
+          || (loc?.desc ?? "").toLowerCase().includes(q)
           || (m.description ?? "").toLowerCase().includes(q)
           || (m.tags ?? []).some((t) => String(t).toLowerCase().includes(q))
         );
@@ -2064,13 +2196,20 @@
       }
       const lvlName = (l) => (l === "builtin" ? "常用" : l === "component" ? "元件" : "模組");
       for (const m of filtered.slice(0, S.modLimit)) {
-        const card = h("button", { type: "button", class: "lf-mod-card" },
-          h("div", { class: "lf-mod-top" },
-            h("span", { class: "lf-mod-kind" }, m.kind),
-            h("span", { class: "lf-mod-lvl" }, lvlName(m.level)),
+        const loc = BUILTIN_MOD_INFO[m.kind];
+        const title = loc ? loc.name : m.kind;
+        const desc = loc ? loc.desc : cleanModuleDesc(m.description);
+        const fullTip = m.description ? `${m.kind} — ${m.description}` : m.kind;
+        const card = h("button", { type: "button", class: "lf-mod-card", title: fullTip },
+          modIconSvg(m.kind),
+          h("div", { class: "lf-mod-body" },
+            h("div", { class: "lf-mod-top" },
+              h("span", { class: "lf-mod-kind" }, title, loc ? h("span", { class: "lf-mod-slug" }, m.kind) : null),
+              h("span", { class: "lf-mod-lvl" }, lvlName(m.level)),
+            ),
+            desc ? h("div", { class: "lf-mod-desc" }, desc) : null,
+            m.tags?.length ? h("div", { class: "lf-mod-tags" }, ...m.tags.slice(0, 4).map((t) => h("span", {}, t))) : null,
           ),
-          m.description ? h("div", { class: "lf-mod-desc" }, m.description) : null,
-          m.tags?.length ? h("div", { class: "lf-mod-tags" }, ...m.tags.slice(0, 4).map((t) => h("span", {}, t))) : null,
         );
         card.onclick = () => {
           if (S.selectedNode && S.modAction !== "insert") {
@@ -2079,7 +2218,7 @@
           } else {
             let newId = null;
             change((sp) => {
-              const res = dslInsertNode(sp.dsl, m.kind, m.kind);
+              const res = dslInsertNode(sp.dsl, m.kind, loc?.name || m.kind);
               sp.dsl = res.dsl;
               newId = res.id;
             });
@@ -2097,13 +2236,13 @@
 
     function buildModulesTab(container) {
       const top = h("div", { class: "lf-mod-head" });
-      modHintEl = h("div", { class: "lf-mod-hint", hidden: true });
+      modHintEl = h("div", { class: "lf-mod-hint" });
       refreshModDrawerHint();
 
       modSearchEl = h("input", { type: "search", class: "set-input", value: S.modQuery, placeholder: "搜尋積木：名稱、說明、標籤…", "aria-label": "搜尋積木" });
       modSearchEl.oninput = () => { S.modQuery = modSearchEl.value; S.modLimit = 60; renderModList(); };
 
-      const filters = [["all", "全部"], ["common", "常用"], ["module", "模組"], ["component", "元件"]];
+      const filters = [["common", "常用"], ["all", "全部"], ["module", "模組"], ["component", "元件"]];
       const fRow = h("div", { class: "lf-chips" });
       const fBtns = [];
       for (const [id, label] of filters) {
@@ -2117,7 +2256,7 @@
         fBtns.push([id, btn]);
         fRow.append(btn);
       }
-      top.append(modHintEl, modSearchEl, fRow);
+      top.append(modSearchEl, fRow, modHintEl);
 
       modListEl = h("div", { class: "lf-mod-list" });
       renderModList();
@@ -2127,9 +2266,9 @@
     // ── 助手 ──
     function buildAssist() {
       assist.innerHTML = "";
-      const ta = h("textarea", { class: "set-input lf-ta", rows: 3, placeholder: "例：block 2 改成直的、legend 放下面", "aria-label": "要怎麼改" });
+      const ta = h("textarea", { class: "set-input lf-ta", rows: 3, placeholder: "例：區塊 2 改成直的、圖例放下面", "aria-label": "要怎麼改" });
       const out = h("div", { class: "lf-alts" });
-      const go = h("button", { type: "button", class: "btn small primary" }, "照這句改");
+      const go = h("button", { type: "button", class: "btn small lf-accent-btn" }, "照這句改");
       const alts = h("button", { type: "button", class: "btn small" }, "幾種版面");
       const busy = (on) => { go.disabled = alts.disabled = on; if (on) { out.innerHTML = ""; out.append(h("p", { class: "lf-wait" }, "想一下")); } };
       go.onclick = async () => {

@@ -20,7 +20,11 @@
   function place() {
     if (!btn || !cur?.isConnected) return hide();
     const r = cur.getBoundingClientRect();
-    Object.assign(btn.style, { left: `${Math.min(r.right - 34, innerWidth - 40)}px`, top: `${Math.max(r.top + 6, 52)}px` });
+    const bw = btn.offsetWidth || 108;
+    const bh = btn.offsetHeight || 28;
+    const left = Math.max(8, Math.min(r.right - bw - 8, innerWidth - bw - 8));
+    const top = Math.max(52, Math.min(r.top + 8, innerHeight - bh - 8));
+    Object.assign(btn.style, { left: `${left}px`, top: `${top}px` });
   }
   async function pick(img) {
     const path = pathOf(img);
@@ -30,12 +34,16 @@
     hide();
     cur = img;
     img.closest(".tex-figure")?.classList.add("fig-picked");
+    const label = tool === "flow" ? "編輯流程圖" : "編輯圖表";
     btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "ico small fig-edit";
-    btn.setAttribute("aria-label", tool === "flow" ? "編輯流程圖" : "編輯圖表");
-    btn.title = btn.getAttribute("aria-label");
+    btn.className = "fig-edit";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
     btn.append(window.icon ? window.icon(tool === "flow" ? "graph" : "chart") : "✎");
+    const lbl = document.createElement("span");
+    lbl.textContent = label;
+    btn.append(lbl);
     btn.onclick = async (e) => {
       e.stopPropagation();
       const p = path;

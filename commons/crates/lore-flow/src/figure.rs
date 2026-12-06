@@ -675,14 +675,11 @@ pub fn preview_svg(fig: &Figure, width_px: f64) -> String {
     crate::preview::svg(&objs, b.w, b.h, zoom)
 }
 
-/// The figure as an SVG file of its print size (`width`/`height` in mm, 1 pt = 25.4/72 mm): a
-/// paper figure (lore-plot's PDF export reads the mm size). With the `frame` it was drawn in
-/// (a paper's column width), the file is that wide, so `\includegraphics[width=\linewidth]`
-/// prints it at the designed size; only the empty space above and below is cropped (that
-/// changes no scale). Without one, it is cropped to the drawing.
-pub fn svg_mm(fig: &Figure, frame: Option<Rect>) -> String {
+/// Print-size bounding box (pt) used by [`svg_mm`]: the frame's width (never narrower than the
+/// drawing), and the drawing's height with its 6 pt margin.
+pub fn print_bounds(fig: &Figure, frame: Option<Rect>) -> Rect {
     let c = fig.layout.bounds.inflate(6.0);
-    let b = match frame {
+    match frame {
         // the frame's width (never narrower than the drawing), the drawing's height
         Some(f) if f.w > 10.0 => {
             let x0 = f.x.min(c.x);
@@ -690,7 +687,16 @@ pub fn svg_mm(fig: &Figure, frame: Option<Rect>) -> String {
             Rect::new(x0, c.y, x1 - x0, c.h)
         }
         _ => c,
-    };
+    }
+}
+
+/// The figure as an SVG file of its print size (`width`/`height` in mm, 1 pt = 25.4/72 mm): a
+/// paper figure (lore-plot's PDF export reads the mm size). With the `frame` it was drawn in
+/// (a paper's column width), the file is that wide, so `\includegraphics[width=\linewidth]`
+/// prints it at the designed size; only the empty space above and below is cropped (that
+/// changes no scale). Without one, it is cropped to the drawing.
+pub fn svg_mm(fig: &Figure, frame: Option<Rect>) -> String {
+    let b = print_bounds(fig, frame);
     let svg = {
         let mut objs = fig.objects().to_vec();
         let dx = crate::modules::emu(-b.x);
