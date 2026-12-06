@@ -101,6 +101,29 @@ fn last_author_say(log: &[Utterance]) -> String {
     log.iter().rev().find(|u| u.seat == AUTHOR && u.kind == UtteranceKind::Say).map(|u| u.text.clone()).unwrap_or_default()
 }
 
+/// Whether what the author said last asks for an answer: a question (a ？ or ? in it, or one of the
+/// usual question words in its last sentence: 嗎 呢 幾 多少 怎麼 為什麼 是不是 …) or a correction (「不是這個意思，我是問…」, `prompt::Kind::Correction`). `prompt` has no question
+/// check of its own (its `Kind` is about how to answer), so this is the simplest reliable one.
+fn asks_for_an_answer(log: &[Utterance]) -> bool {
+    let Some(u) = lc_core::prompt::author_latest(log) else { return false };
+    let text = u.text.trim();
+    if lc_core::prompt::Kind::of(text) == lc_core::prompt::Kind::Correction || text.contains('？') || text.contains('?') {
+        return true;
+    }
+    const WORDS: [&str; 17] = ["嗎", "呢", "多少", "怎麼", "怎樣", "為什麼", "為何", "是不是", "要不要", "能不能", "可不可以", "有沒有", "會不會", "哪", "什麼", "誰", "還是"];
+    let last = text.split(['。', '！', '!', '\n']).map(str::trim).rfind(|s| !s.is_empty()).unwrap_or("");
+    WORDS.iter().any(|w| last.contains(w)) || (last.contains('幾') && !last.contains("幾乎"))
+}
+
+/// The seat that speaks anyway when the author asked and every seat passed: the expert among the
+/// asked seats that spoke least recently (never spoke: first; ties in table order).
+fn least_recent_expert<'a>(seats: impl Iterator<Item = &'a Seat>, log: &[Utterance]) -> Option<SeatId> {
+    seats
+        .filter(|s| s.role.kind == RoleKind::Expert)
+        .min_by_key(|s| log.iter().rposition(|u| u.seat == s.id && u.kind == UtteranceKind::Say).map_or(0, |i| i + 1))
+        .map(|s| s.id.clone())
+}
+
 /// When the newest of these 文案 was written.
 fn latest_at(briefs: &[Brief]) -> Option<String> {
     briefs.iter().map(|b| b.at.clone()).max()
@@ -835,7 +858,7 @@ impl Inner {
             Command::Turn { seat } => self.emit(&m.id, Event::Turn { seat }),
             Command::Hands { hands } => self.emit(&m.id, Event::Hand { hands }),
             Command::AskHands { seats } => self.ask_hands(m, g, &seats),
-            Command::Speak { seat, line } => self.speak(m, g, &seat, line, queue),
+            Command::Speak { seat, line } => self.speak(m, g, &seat, line.filter(|l| !l.trim().is_empty()), queue),
             Command::Stop { seat } => {
                 if g.speech.as_ref().is_some_and(|s| s.seat == seat) {
                     g.cut();
@@ -918,6 +941,8 @@ impl Inner {
             m.warn(format!("找不到座位 {id}，當作略過"));
         }
         let mut asked: Vec<(Seat, Situation)> = Vec::new();
+        // the seat that speaks without a hand when it was a question and every seat passes
+        let mut forced: Option<SeatId> = None;
         match self.cx.store.log(&m.id) {
             Ok(log) => {
                 for seat in m.meeting.seats.iter().filter(|s| seats.contains(&s.id)) {
@@ -925,6 +950,9 @@ impl Inner {
                         Ok(sit) => asked.push((seat.clone(), sit)),
                         Err(e) => m.warn(format!("{} 的資料讀不到，這次當作略過：{e}", seat.role.name)),
                     }
+                }
+                if asks_for_an_answer(&log) {
+                    forced = least_recent_expert(asked.iter().map(|(s, _)| s), &log);
                 }
             }
             Err(e) => m.warn(format!("發言紀錄讀不到，這一輪舉手都當作略過：{e}")),
@@ -951,6 +979,7 @@ impl Inner {
                 .collect();
             let mut answers: Vec<Option<std::result::Result<Result<Option<String>>, tokio::time::error::Elapsed>>> = (0..asked.len()).map(|_| None).collect();
             let mut raised_at: Option<tokio::time::Instant> = None;
+            let mut passes_only = true;
             loop {
                 let cut = async {
                     match raised_at {
@@ -978,10 +1007,24 @@ impl Inner {
                 match answer {
                     Some(Ok(Ok(Some(line)))) if !line.trim().is_empty() => hands.push(Hand { seat: seat.id.clone(), line: line.trim().to_string() }),
                     Some(Ok(Ok(_))) => {}
-                    Some(Ok(Err(e))) => m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name)),
-                    Some(Err(_)) => m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.waits.hand.as_secs())),
-                    None => late.push(seat.role.name.clone()),
+                    Some(Ok(Err(e))) => {
+                        passes_only = false;
+                        m.warn(format!("{} 這次沒辦法舉手，當作略過：{e}", seat.role.name));
+                    }
+                    Some(Err(_)) => {
+                        passes_only = false;
+                        m.warn(format!("{} 想了超過 {} 秒還沒決定要不要舉手，這次當作略過", seat.role.name, me.waits.hand.as_secs()));
+                    }
+                    None => {
+                        passes_only = false;
+                        late.push(seat.role.name.clone());
+                    }
                 }
+            }
+            // a question that every seat passed on is still answered: the expert that spoke least
+            // recently speaks, with no line of its own (it answers briefly or says it must look it up)
+            if let (true, true, Some(seat)) = (hands.is_empty(), passes_only, forced) {
+                hands.push(Hand { seat, line: String::new() });
             }
             if !late.is_empty() {
                 m.warn(format!("{} 比第一隻手慢了超過 {} 毫秒才決定要不要舉手，這一輪先不等，沒有算進去", late.join("、"), grace.as_millis()));
@@ -2260,6 +2303,49 @@ mod tests {
         assert!(w.iter().any(|x| x.contains("植物") && x.contains("連不上")), "{w:?}");
         assert!(w.iter().any(|x| x.contains("nobody")), "{w:?}");
         assert!(errors(&f).is_empty(), "a pass is not an error on the main screen");
+    }
+
+    /// The author said `text` to the room; the two seats asked pass; what was fed back to the machine.
+    async fn passes_after(text: &str, earlier: &[&str]) -> Vec<TurnEvent> {
+        let f = Fakes::sample(0, 3_000);
+        for who in earlier {
+            f.store.append_utterance(M, Utterance::new(*who, UtteranceKind::Say, "先前說過的話。")).unwrap();
+        }
+        let hands = Arc::new(HandSpeaker::default());
+        hands.plan("expert-1", 1, None, false);
+        hands.plan("expert-2", 1, None, false);
+        let c = with_speaker(&f, hands);
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into(), "expert-2".into()] }]);
+        c.say(M, text, None).await.unwrap();
+        c.settled().await;
+        fed(&f)
+    }
+
+    #[tokio::test]
+    async fn when_every_seat_passes_on_a_question_one_expert_still_answers() {
+        // nobody spoke yet: the first expert in table order
+        let blank = |seat: &str| TurnEvent::Hands { hands: vec![Hand { seat: seat.into(), line: String::new() }] };
+        assert_eq!(passes_after("這類計畫的方法一節頁數上限是幾頁？", &[]).await[1], blank("expert-1"));
+        // the one that spoke least recently, also for a question without a question mark and for a correction
+        assert_eq!(passes_after("頁數上限是多少", &["expert-1", "expert-2", "expert-1"]).await[1], blank("expert-2"));
+        assert_eq!(passes_after("審查是不是看可行性", &["expert-2", "expert-1"]).await[1], blank("expert-2"));
+        assert_eq!(passes_after("不是這個意思。我是問頁數。", &["expert-1"]).await[1], blank("expert-2"));
+    }
+
+    #[tokio::test]
+    async fn a_statement_nobody_adds_to_stays_quiet() {
+        for text in ["我先把專案的背景講完，樹冠分割做在三個街區上。", "好，那就先這樣。", "這幾乎是對的。"] {
+            assert_eq!(passes_after(text, &[]).await[1], TurnEvent::Hands { hands: vec![] }, "{text}");
+        }
+        // a seat that failed instead of passing does not get a speech made up for it
+        let f = Fakes::sample(0, 3_000);
+        let hands = Arc::new(HandSpeaker::default());
+        hands.plan("expert-1", 1, Some("x"), true);
+        let c = with_speaker(&f, hands);
+        f.script(vec![Command::AskHands { seats: vec!["expert-1".into()] }]);
+        c.say(M, "幾頁？", None).await.unwrap();
+        c.settled().await;
+        assert_eq!(fed(&f)[1], TurnEvent::Hands { hands: vec![] });
     }
 
     // ── step 3: Speak for an expert, Stop ──────────────

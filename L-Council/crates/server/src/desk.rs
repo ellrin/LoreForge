@@ -707,7 +707,7 @@ pub async fn quick_lookup(cx: &Ctx, meeting: &str, q: Query, within: Duration) -
             q.state = QueryState::Failed;
             Quick {
                 line: format!("還沒查完：{ask}"),
-                arrived: Arrived { question: q.question.clone(), text: format!("{secs} 秒內還沒查完，目前沒有查到可以引用的網頁。搜尋人員在背景繼續查，查到會放進你的資料。"), sources: Vec::new(), found: false },
+                arrived: Arrived { question: q.question.clone(), text: format!("{secs} 秒內還沒查完，目前沒有查到可以引用的網頁。搜尋人員在背景繼續查，查到會放進你的參考資料。"), sources: Vec::new(), found: false },
                 found: false,
                 follow_up: true,
                 warning: Some(format!("{who} 要查的「{ask}」{secs} 秒內沒有查完，先回報，背景繼續查")),

@@ -19,7 +19,7 @@ default = "local:qwen3.5-4b-q8"
 fallback = "claude:selected"
 max_tokens = 80
 
-# A seat's speech, 3 to 10 sentences, streamed.
+# A seat's speech, 2 to 5 sentences by default (up to 10 when the author asks for detail), streamed.
 [task.lc-speak]
 purpose = "chat"
 label = "L-Council 發言"

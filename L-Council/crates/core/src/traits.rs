@@ -77,7 +77,7 @@ pub type OnPiece<'a> = &'a (dyn Fn(&str) + Send + Sync);
 pub trait Speaker: Send + Sync {
     /// One line the seat wants to say, or `None` = it passes.
     async fn hand(&self, s: &Situation) -> Result<Option<String>>;
-    /// The speech, 3 to 10 sentences; `on` gets it piece by piece. Returns the whole text.
+    /// The speech, 2 to 5 sentences (1 to 2 when the author asks for the point, up to 10 when he asks for detail); `on` gets it piece by piece. Returns the whole text.
     async fn speak(&self, s: &Situation, on: OnPiece<'_>) -> Result<String>;
     /// Reads the seat's scene ahead and says nothing, so that the seat's next `hand` or `speak`
     /// reads only what was said since (a local model keeps what it read; a new section is

@@ -95,6 +95,11 @@ fn cut_at_sentence(text: &str, max: usize) -> String {
 /// Marks the section to write for, in the paper as the 背後靈 reads it.
 const MARKED: &str = "【要寫資料的就是這一節】";
 
+/// What the 背後靈 is asked to write: about 80% of [`BRIEF_TOKENS`]. A notes text came out about a
+/// quarter over the size it was given (1658 to 2302 estimated tokens for 1500, 2026-12-06), so the
+/// cut removed the last lines; with a margin the whole text fits.
+const BRIEF_TARGET: usize = BRIEF_TOKENS * 4 / 5;
+
 /// The 背後靈's instructions for writing one 文案 for one expert. The same text for the same seat
 /// every time.
 fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
@@ -123,7 +128,7 @@ fn brief_system(seat: &Seat, meeting: &Meeting) -> String {
          4. 這一節裡有附上圖片的每一張圖：圖上畫的是什麼（座標軸、趨勢、離群的點），讓專家不看圖也能談它。\n\
          5. 這次會議對這一節已經談定的事（看記錄）合起來一行帶過，不要展開。\n\
          6. 最後，材料裡出現的專門詞，一行一個：「詞：日常的話怎麼說」。\n\
-         筆記最多約 {BRIEF_TOKENS} 字，超過的部分會被剪掉；每一條寫短，不重複。\n\
+         筆記請寫到約 {BRIEF_TARGET} 字就停（上限約 {BRIEF_TOKENS} 字，超過的部分會被剪掉，所以不要貼著上限寫）；每一條寫短，不重複。每一組寫完再寫下一組，最不重要的是最後一組（專門詞）：寧可少列幾個，也不要讓前面的被剪掉。\n\
          overall：用同樣的寫法寫整篇論文的資料，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。\n\
          queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
          brief 與 overall 用繁體中文寫，論文是別的語言也一樣；論文與材料裡的術語、專有名詞、符號照原文寫（論文寫英文就留英文），不要翻譯，專家才能對上畫面上的段落。queries 用查得到資料的語言寫。\n\
@@ -156,7 +161,7 @@ fn brief_system_talk(seat: &Seat) -> String {
          4. 檔案之間說法或做法不一樣的地方：一條寫出是哪幾份，各怎麼說。\n\
          5. 這次會議已經談定的事（看記錄）合起來一行帶過，不要展開。\n\
          6. 最後，材料裡出現的專門詞，一行一個：「詞：日常的話怎麼說」。\n\
-         筆記最多約 {BRIEF_TOKENS} 字，超過的部分會被剪掉；每一條寫短，不重複。\n\
+         筆記請寫到約 {BRIEF_TARGET} 字就停（上限約 {BRIEF_TOKENS} 字，超過的部分會被剪掉，所以不要貼著上限寫）；每一條寫短，不重複。每一組寫完再寫下一組，最不重要的是最後一組（專門詞）：寧可少列幾個，也不要讓前面的被剪掉。\n\
          overall：作者給的每一份檔案寫一兩行，說它是什麼、裡面有什麼，讓專家知道桌上有哪些東西，最多約 {OVERALL_TOKENS} 字；只有現在還沒有、或這一次的問答改變了它的時候才寫，否則填 null。作者沒有給檔案時，填 null。\n\
          queries：這場討論需要、但材料裡沒有的內容，寫成搜尋人員查得到的問題，最多 {QUERIES_MAX} 個。問題要有具體的名詞、對象與範圍；已經問過的不要再問；沒有就是空的。這位專家不能自己上網查，你也不能編。\n\
          brief 與 overall 用繁體中文寫，檔案是別的語言也一樣；檔案與材料裡的術語、專有名詞、符號照原文寫（檔案寫英文就留英文），不要翻譯。queries 用查得到資料的語言寫。\n\
@@ -728,7 +733,7 @@ mod tests {
             let ask = sent_once(&models);
             // the fingerprint also covers the sample text (`lc_core::sample`) and `prompt::render_said`: when it
             // fails, check which of the three changed before retaking the numbers from this request
-            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (3112, 6751857998028134300, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
+            assert_eq!((ask.system.len(), fnv(&ask.system), ask.user.len(), fnv(&ask.user)), (3310, 2704400172088089615, 32650, 10390977670192911575), "the request of a meeting about a paper changed");
         }
 
         /// What the 背後靈 is asked to write is notes, not a speech: a local model that is handed a ready speech
