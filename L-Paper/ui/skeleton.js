@@ -12,7 +12,7 @@
 // composition survives), positions animate, and what just grew plays its highlight once.
 //   PCSkeleton.open(paper)              the dialog (made on first use)
 //   PCSkeleton.mount(root, { call })    into any element (the demo page); call(path, body) → View
-const PCSkeleton = (() => {
+const PCSkeleton = window.PCSkeleton = (() => {
   const h = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   const ico = (name, label, fn, cls = "ico small") => {
     const b = h("button", cls);

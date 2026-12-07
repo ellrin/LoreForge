@@ -543,7 +543,7 @@ const PCWrite = (() => {
       if (e.key === "i") { e.preventDefault(); wrap("\\emph{", "}"); }
     });
     // while 骨架, 筆記, a Word or TXT file is open its editor answers; else the paper's paragraph
-    const skeletonOpen = () => !!window.PCSkeleton?.isOpen?.();
+    const skeletonOpen = () => typeof PCSkeleton !== "undefined" && !!PCSkeleton.isOpen?.();
     const notesOpen = () => !!window.PCNotes?.isOpen?.();
     const wordOpen = () => !!window.PCDocxView?.isOpen();
     const txtOpen = () => !!window.PCTxtView?.isOpen();
