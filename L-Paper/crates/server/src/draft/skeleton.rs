@@ -923,11 +923,11 @@ async fn gather_ref_evidence(ws: &Path, ref_info: &pc_core::draft::material::Ref
 
     // Tier 3: Online abstract (OpenAlex / Semantic Scholar) when full text was not found locally
     if !has_full_text && !ref_info.doi.is_empty() {
-        let oa = crate::refimport::openalex(&ref_info.doi).await;
+        let oa = tokio::time::timeout(std::time::Duration::from_secs(6), crate::refimport::openalex(&ref_info.doi)).await.unwrap_or_default();
         let abs = if !oa.abstract_text.trim().is_empty() {
             oa.abstract_text
         } else {
-            crate::refimport::semantic_scholar_abstract(&ref_info.doi).await
+            tokio::time::timeout(std::time::Duration::from_secs(6), crate::refimport::semantic_scholar_abstract(&ref_info.doi)).await.unwrap_or_default()
         };
         if !abs.trim().is_empty() {
             sources.push("線上摘要（無本機 PDF）".into());

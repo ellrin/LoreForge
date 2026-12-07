@@ -245,14 +245,7 @@ const PCSkeleton = (() => {
     }, "btn small");
     askSuggest.disabled = working();
 
-    const askCustom = btn("問 AI", () => {
-      bar.remove();
-      sel.removeAllRanges();
-      S.drafts[`note:${paraId}`] = `針對「${snippet}」：`;
-      openNote(paraId);
-    }, "ghost small");
-
-    bar.append(askSuggest, askCustom);
+    bar.append(askSuggest);
 
     if (citeCandidates.length) {
       const verifyBtn = btn(
@@ -274,6 +267,15 @@ const PCSkeleton = (() => {
       );
       verifyBtn.disabled = working();
       bar.append(verifyBtn);
+    }
+
+    if (window.LoreSelection) {
+      const echoBtn = btn("交給 Echo", () => {
+        if (typeof PCWrite !== "undefined" && PCWrite.sendSelection) PCWrite.sendSelection();
+        else LoreSelection.send();
+        bar.remove();
+      }, "ghost small");
+      bar.append(echoBtn);
     }
 
     (S.root.closest("dialog") ?? document.body).append(bar);
@@ -1193,6 +1195,9 @@ const PCSkeleton = (() => {
       d.append(vbar);
     }
     for (const m of t.messages) d.append(h("p", `sk-msg ${m.who}`, m.text));
+    if (t.status === "answered") {
+      d.append(h("p", "sk-msg sk-busy", t.kind === "verify" ? "核查中，正在檢索文獻與比對原文…" : "整理中…"));
+    }
     if (t.verify?.quotes?.length) {
       const ql = h("div", "sk-vquotes");
       for (const q of t.verify.quotes) {
@@ -1870,5 +1875,73 @@ const PCSkeleton = (() => {
   /** Stop looking for changes (the page is put away; mount starts again). */
   const stop = () => { clearTimeout(S.poll); clearInterval(S.clock); S.ac?.abort(); S.ac = null; S.ro?.disconnect(); closePopovers(); };
 
-  return { open, mount, stop, state: () => S, redraw: draw };
+  // ── L-Echo selection bridge (LoreSelection.watch in write.js) ──
+  const isOpen = () => !!(S.root?.isConnected && S.root.offsetParent !== null && S.view?.exists && S.tab === "skeleton");
+
+  function gather() {
+    if (!isOpen()) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (text.length < 2) return null;
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer;
+    const el = anc.nodeType === 1 ? anc : anc.parentElement;
+    if (!el || !S.root.contains(el) || el.closest("textarea, input, .sk-thread, .sk-refpop, .sk-citepick, .sk-selbar")) return null;
+    const paraEl = el.closest(".sk-para");
+    const paraId = paraEl?.dataset?.id;
+    const found = paraId ? find(paraId) : null;
+    const p = found?.para;
+    if (!p) return null;
+    const field = el.closest(".sk-text") ? "text" : el.closest(".sk-say") ? "say" : (p.text ? "text" : "say");
+    const full = p[field] || "";
+    const pos = full.indexOf(text);
+    const prefix = pos >= 0 ? full.slice(Math.max(0, pos - 120), pos) : "";
+    const suffix = pos >= 0 ? full.slice(pos + text.length, pos + text.length + 120) : "";
+
+    // Include cited papers' bibliographic info in context so L-Echo knows what [1], [2]... refer to
+    const idx = buildCiteIndex();
+    const citeKeys = [];
+    for (const k of p.cites ?? []) if (k && !citeKeys.includes(k)) citeKeys.push(k);
+    for (const k of extractCiteKeys(p.text)) if (k && !citeKeys.includes(k)) citeKeys.push(k);
+    let refCtx = "";
+    if (citeKeys.length) {
+      refCtx = "\n\n引用文獻對照：\n" + citeKeys.map((k) => {
+        const r = S.refs.get(k);
+        const num = idx.numOf.get(k);
+        const tag = num != null ? `[${num}]` : `[${k}]`;
+        if (!r) return `${tag} ${k}（文獻庫未建檔）`;
+        const meta = [r.authors, r.year, cleanBib(r.venue)].filter(Boolean).join(", ");
+        const note = S.purposes[k] || cleanBib(r.one_liner || "");
+        return `${tag} ${k} (${meta}) — ${cleanBib(r.title)}${note ? `；重點：${note}` : ""}`;
+      }).join("\n");
+    }
+    const secName = SEC_ZH[found.section?.role] ?? found.section?.title ?? "";
+    const context = (`段落大意：${p.say}\n${p.text ? `正文：${p.text}` : ""}${refCtx}`).slice(0, 2500);
+    S.echoSel = { paraId, field, rawText: text };
+    return {
+      doc: paperId(),
+      source: secName ? `骨架 · ${secName}` : "骨架",
+      text,
+      prefix,
+      suffix,
+      context,
+      scope: found.section?.title ?? "",
+      keep: [],
+    };
+  }
+
+  function apply(after) {
+    const es = S.echoSel;
+    if (!es) return "沒有選取的文字";
+    const p = find(es.paraId)?.para;
+    if (!p) return "段落已不存在";
+    const cur = p[es.field] || "";
+    if (!cur.includes(es.rawText)) return "原文已變動，請重新選取";
+    const updated = cur.replace(es.rawText, after);
+    op({ op: "edit", id: es.paraId, fields: { [es.field]: updated } });
+    return true;
+  }
+
+  return { open, mount, stop, isOpen, gather, apply, state: () => S, redraw: draw };
 })();

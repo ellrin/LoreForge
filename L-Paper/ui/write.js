@@ -542,13 +542,14 @@ const PCWrite = (() => {
       if (e.key === "b") { e.preventDefault(); wrap("\\textbf{", "}"); }
       if (e.key === "i") { e.preventDefault(); wrap("\\emph{", "}"); }
     });
-    // while 筆記, a Word or TXT file is open its editor answers; else the paper's paragraph
+    // while 骨架, 筆記, a Word or TXT file is open its editor answers; else the paper's paragraph
+    const skeletonOpen = () => !!window.PCSkeleton?.isOpen?.();
     const notesOpen = () => !!window.PCNotes?.isOpen?.();
     const wordOpen = () => !!window.PCDocxView?.isOpen();
     const txtOpen = () => !!window.PCTxtView?.isOpen();
     window.LoreSelection?.watch({
-      gather: () => (notesOpen() ? PCNotes.gather() : wordOpen() ? PCDocxView.gather() : txtOpen() ? PCTxtView.gather() : selectionPayload()),
-      apply: (after, item) => (notesOpen() ? PCNotes.apply(after, item) : wordOpen() ? PCDocxView.apply(after, item) : txtOpen() ? PCTxtView.apply(after, item) : applyFromEcho(after, item)),
+      gather: () => (skeletonOpen() ? PCSkeleton.gather() : notesOpen() ? PCNotes.gather() : wordOpen() ? PCDocxView.gather() : txtOpen() ? PCTxtView.gather() : selectionPayload()),
+      apply: (after, item) => (skeletonOpen() ? PCSkeleton.apply(after, item) : notesOpen() ? PCNotes.apply(after, item) : wordOpen() ? PCDocxView.apply(after, item) : txtOpen() ? PCTxtView.apply(after, item) : applyFromEcho(after, item)),
     });
     document.addEventListener("keydown", undoEcho);   // after find.js / table.js / 骨架: theirs go first
   }

@@ -228,8 +228,8 @@ agy = true
 label = "引文核查"
 class = "create"
 needs = { json = true }
-default = "claude:sonnet"
-fallback = "agy:gemini-4-hydrogen-medium"
+default = "agy:gemini-4-hydrogen-medium"
+fallback = "claude:sonnet"
 
 [task.pc-draft-claims]
 agy = true
