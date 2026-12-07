@@ -270,9 +270,15 @@ const PCSkeleton = (() => {
     }
 
     if (window.LoreSelection) {
+      const snap = gatherFrom(paraEl, paraId, p, text, el);
       const echoBtn = btn("交給 Echo", () => {
-        if (typeof PCWrite !== "undefined" && PCWrite.sendSelection) PCWrite.sendSelection();
-        else LoreSelection.send();
+        S.echoPending = snap;
+        try {
+          if (typeof PCWrite !== "undefined" && PCWrite.sendSelection) PCWrite.sendSelection();
+          else LoreSelection.send();
+        } finally {
+          S.echoPending = null;
+        }
         bar.remove();
       }, "ghost small");
       bar.append(echoBtn);
@@ -1876,24 +1882,12 @@ const PCSkeleton = (() => {
   const stop = () => { clearTimeout(S.poll); clearInterval(S.clock); S.ac?.abort(); S.ac = null; S.ro?.disconnect(); closePopovers(); };
 
   // ── L-Echo selection bridge (LoreSelection.watch in write.js) ──
-  const isOpen = () => !!(S.root?.isConnected && S.root.offsetParent !== null && S.view?.exists && S.tab === "skeleton");
+  const isOpen = () => !!(S.root?.isConnected && S.root.getBoundingClientRect().width > 0 && S.view?.exists && S.tab === "skeleton");
 
-  function gather() {
-    if (!isOpen()) return null;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-    const text = sel.toString().replace(/\s+/g, " ").trim();
-    if (text.length < 2) return null;
-    const range = sel.getRangeAt(0);
-    const anc = range.commonAncestorContainer;
-    const el = anc.nodeType === 1 ? anc : anc.parentElement;
-    if (!el || !S.root.contains(el) || el.closest("textarea, input, .sk-thread, .sk-refpop, .sk-citepick, .sk-selbar")) return null;
-    const paraEl = el.closest(".sk-para");
-    const paraId = paraEl?.dataset?.id;
-    const found = paraId ? find(paraId) : null;
-    const p = found?.para;
-    if (!p) return null;
-    const field = el.closest(".sk-text") ? "text" : el.closest(".sk-say") ? "say" : (p.text ? "text" : "say");
+  function gatherFrom(paraEl, paraId, p, text, el) {
+    const found = find(paraId);
+    if (!found?.para) return null;
+    const field = el?.closest?.(".sk-text") ? "text" : el?.closest?.(".sk-say") ? "say" : (p.text ? "text" : "say");
     const full = p[field] || "";
     const pos = full.indexOf(text);
     const prefix = pos >= 0 ? full.slice(Math.max(0, pos - 120), pos) : "";
@@ -1929,6 +1923,24 @@ const PCSkeleton = (() => {
       scope: found.section?.title ?? "",
       keep: [],
     };
+  }
+
+  function gather() {
+    if (S.echoPending) return S.echoPending;
+    if (!isOpen()) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (text.length < 2) return null;
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer;
+    const el = anc.nodeType === 1 ? anc : anc.parentElement;
+    if (!el || !S.root.contains(el) || el.closest("textarea, input, .sk-thread, .sk-refpop, .sk-citepick, .sk-selbar")) return null;
+    const paraEl = el.closest(".sk-para");
+    const paraId = paraEl?.dataset?.id;
+    const p = paraId ? find(paraId)?.para : null;
+    if (!p) return null;
+    return gatherFrom(paraEl, paraId, p, text, el);
   }
 
   function apply(after) {
