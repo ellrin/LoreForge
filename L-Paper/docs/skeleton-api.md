@@ -62,18 +62,19 @@ Field names are snake_case. Ids are stable for the life of the skeleton and neve
 
 // Thread — one entry in the margin, anchored to a paragraph or a block
 { "id": "q7", "anchor": "p9",
-  "kind": "conflict|choice|missing|note|edit|refine",
+  "kind": "conflict|choice|missing|note|edit|refine|verify",
   "status": "open|answered|skipped|done",       // answered = sent, being folded in; done = folded in
   "question": "…",
   "options": [ { "id": "o1", "text": "…" } ],
   "messages": [ { "who": "ai|me", "text": "…" } ],
   "conclusion": "…",                            // one line once done
-  "changes": [ Change ] }                       // edit / refine threads
+  "changes": [ Change ],                        // edit / refine / verify threads
+  "verify": { "ref_key": "chen2020chest", "verdict": "supported|partial|unsupported|insufficient", "source_label": "…", "quotes": [ { "text": "…", "page": 4 } ] } } // verify threads only (omitted otherwise)
 
 // Change
-{ "id": "c1", "target": "p9", "field": "say|link_prev|link_next|purpose|text|points",
+{ "id": "c1", "target": "p9", "field": "say|link_prev|link_next|purpose|text|points|cites",
   "before": "…", "after": "…", "why": "…",
-  "state": "proposed|applied|reverted|rejected" }   // edit: applied (revertible); refine: proposed
+  "state": "proposed|applied|reverted|rejected" }   // edit: applied (revertible); refine/verify: proposed
 ```
 
 A block's state is the lowest state of its paragraphs (the page works it out), and so is the number of
@@ -92,7 +93,8 @@ paragraph's open threads are dropped; its finished ones move to its block.
 | POST | `/ops` | `{ "ops": [ Op ] }` | edits, applied in order under the lock; never calls a model |
 | POST | `/save` | `{}` | 暫存: repair what was touched and its neighbours (background, `job.kind = "save"`); makes `edit` threads |
 | POST | `/answer` | `{ "thread", "text", "picked": ["o1"], "skip": false }` | answers at once with `next` moved on; the fold-in runs in the background (`para.busy = "fill"`) |
-| POST | `/note` | `{ "anchor", "text" }` | the author says something about a paragraph or block unasked: a `note` thread, folded in like an answer |
+| POST | `/note` | `{ "anchor", "text" }` | the author says something about a paragraph or block unasked: a `note` thread (or routed to `verify` when asking to check a citation) |
+| POST | `/verify` | `{ "anchor", "ref_key", "claim" }` | verify whether `ref_key` supports the paragraph/claim using local PDF, L-Reader notes, online abstract, and library notes (`para.busy = "verify"`) |
 | POST | `/write` | `{ "id" }` | a paragraph id: (re)write that paragraph. A block, a section or `"all"`: write only the paragraphs whose `text` is empty; text that is there is never replaced (background, `para.busy = "write"`) |
 | POST | `/refine` | `{ "para", "preset": "wording|style|check" }` | a `refine` thread with proposed changes |
 | POST | `/change` | `{ "thread", "change", "accept": true }` | take or drop one change (`edit`: false = revert) |
@@ -106,7 +108,7 @@ paragraph's open threads are dropped; its finished ones move to its block.
 { "op": "add_block", "section": "s3", "at": 1, "title": "", "of": null }
 { "op": "remove",    "id": "p9" }                                            // a paragraph, or a block with its paragraphs
 { "op": "move",      "id": "p9", "to": "b5", "at": 0, "reason": "" }         // a paragraph into a block; a block into a section
-{ "op": "edit",      "id": "p9", "fields": { "say": "…" } }                  // para: say kind text points; block: title purpose of
+{ "op": "edit",      "id": "p9", "fields": { "say": "…" } }                  // para: say kind text points cites; block: title purpose of
 { "op": "reason",    "id": "p9", "reason": "…" }
 { "op": "done",      "id": "p9", "done": true }                              // 細修 finished (state text ⇄ done)
 { "op": "undo" }

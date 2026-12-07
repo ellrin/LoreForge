@@ -217,11 +217,35 @@ pub struct Change {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct VerifyQuote {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct VerifyInfo {
+    /// BibTeX key being verified (or "" when not found in the library).
+    #[serde(default)]
+    pub ref_key: String,
+    /// `supported | partial | unsupported | insufficient`.
+    #[serde(default)]
+    pub verdict: String,
+    /// Human-readable description of what evidence level was checked.
+    #[serde(default)]
+    pub source_label: String,
+    /// Supporting or contrasting verbatim quotes found in the paper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<VerifyQuote>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Thread {
     pub id: String,
     /// A paragraph or a block.
     pub anchor: String,
-    /// `conflict|choice|missing|note|edit|refine`.
+    /// `conflict|choice|missing|note|edit|refine|verify`.
     pub kind: String,
     /// `open|answered|skipped|done`.
     pub status: String,
@@ -235,6 +259,8 @@ pub struct Thread {
     pub conclusion: String,
     #[serde(default)]
     pub changes: Vec<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifyInfo>,
 }
 
 /// One thing the paper could present (素材清單).
@@ -762,6 +788,9 @@ impl Skeleton {
                     "points" => {
                         points_of(&v)?;
                     }
+                    "cites" => {
+                        cites_of(&v)?;
+                    }
                     _ => return Err(format!("段落不能改 {k}")),
                 }
                 names.push(k.clone());
@@ -777,6 +806,7 @@ impl Skeleton {
                     "kind" => p.kind = v.as_str().unwrap_or("").trim().to_string(),
                     "text" => p.text = v.as_str().unwrap_or("").to_string(),
                     "points" => p.points = points_of(&v).unwrap_or_default(),
+                    "cites" => p.cites = cites_of(&v).unwrap_or_default(),
                     _ => {}
                 }
             }
@@ -855,6 +885,7 @@ impl Skeleton {
                             "kind" => p.kind = old.kind.clone(),
                             "text" => p.text = old.text.clone(),
                             "points" => p.points = old.points.clone(),
+                            "cites" => p.cites = old.cites.clone(),
                             "reason" => p.reason = old.reason.clone(),
                             "touched" => p.touched = old.touched,
                             "state" => p.state = old.state,
@@ -973,10 +1004,12 @@ impl Skeleton {
             if let Some(x) = t.changes.iter_mut().find(|x| x.id == change) {
                 x.state = new_state.into();
             }
-            if t.kind == "refine" && t.changes.iter().all(|x| x.state != "proposed") {
+            if (t.kind == "refine" || t.kind == "verify") && t.changes.iter().all(|x| x.state != "proposed") {
                 t.status = "done".into();
-                let taken = t.changes.iter().filter(|x| x.state == "applied").count();
-                t.conclusion = format!("採用 {taken}，不採用 {}", t.changes.len() - taken);
+                if t.kind == "refine" {
+                    let taken = t.changes.iter().filter(|x| x.state == "applied").count();
+                    t.conclusion = format!("採用 {taken}，不採用 {}", t.changes.len() - taken);
+                }
             }
         }
         self.rev += 1;
@@ -1031,6 +1064,14 @@ impl Skeleton {
                 p.points = texts.into_iter().map(|text| Point { text, from: None }).collect();
                 p.settle_state();
             }
+            "cites" => {
+                let cur = serde_json::to_string(&p.cites).unwrap_or_default();
+                if cur != from {
+                    return Err("引用已經改過，不能套用".into());
+                }
+                let keys: Vec<String> = serde_json::from_str(to).unwrap_or_default();
+                p.cites = keys;
+            }
             _ => return Err(format!("不能改 {field}")),
         }
         Ok(())
@@ -1042,6 +1083,7 @@ impl Skeleton {
             "edit" => "e",
             "refine" => "r",
             "note" => "n",
+            "verify" => "v",
             _ => "q",
         };
         t.id = self.new_id(prefix);
@@ -1063,6 +1105,19 @@ fn points_of(v: &serde_json::Value) -> Result<Vec<Point>, String> {
         }
     }
     out.retain(|p| !p.text.trim().is_empty());
+    Ok(out)
+}
+
+/// `cites` from the page: `["key1", "key2"]` (trimmed, deduplicated).
+fn cites_of(v: &serde_json::Value) -> Result<Vec<String>, String> {
+    let arr = v.as_array().ok_or("cites 要是陣列")?;
+    let mut out = vec![];
+    for x in arr {
+        let s = x.as_str().ok_or("cites 的每一項要是文字")?.trim();
+        if !s.is_empty() && !out.iter().any(|k| k == s) {
+            out.push(s.to_string());
+        }
+    }
     Ok(out)
 }
 

@@ -31,13 +31,19 @@ pub struct Float {
 pub struct RefInfo {
     pub key: String,
     #[serde(default)]
+    pub authors: String,
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub year: String,
     #[serde(default)]
+    pub venue: String,
+    #[serde(default)]
     pub doi: String,
     #[serde(default)]
     pub one_liner: String,
+    #[serde(default)]
+    pub summary: String,
     /// Tag labels (not ids), as the author sees them.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -160,10 +166,13 @@ pub fn refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
             let n = notes.get(&key);
             let doi = n.map(|n| n.doi.clone()).filter(|d| !d.is_empty()).or_else(|| e.and_then(|e| e.get("doi")).map(str::to_string)).unwrap_or_default();
             RefInfo {
+                authors: e.map(|e| e.authors_short()).unwrap_or_default(),
                 title: e.map(|e| e.title()).unwrap_or_default(),
                 year: e.and_then(|e| e.get("year")).unwrap_or("").to_string(),
+                venue: e.map(|e| e.venue()).unwrap_or_default(),
                 doi,
                 one_liner: n.map(|n| n.one_liner.clone()).unwrap_or_default(),
+                summary: n.map(|n| n.summary.clone()).unwrap_or_default(),
                 tags: n.map(|n| n.tags.iter().map(|t| labels.get(t).cloned().unwrap_or_else(|| t.clone())).collect()).unwrap_or_default(),
                 purpose: purposes.get(&key).cloned().unwrap_or_default(),
                 cited: cited.contains(&key),
@@ -171,6 +180,140 @@ pub fn refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
             }
         })
         .collect()
+}
+
+/// Every reference in the workspace library (`refs/library.bib`) merged with this paper's
+/// `citations.csv` purposes and cited flags (plus any cited/purpose keys missing from the bib).
+pub fn workspace_refs(workspace: &Path, paper: &Path) -> Vec<RefInfo> {
+    let purposes = bib::read_citations(&crate::paper::citations_file(paper));
+    let tex: String = crate::open::source_files(paper)
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cited = bib::cited_keys(&tex);
+    let parsed = bib::parse(&std::fs::read_to_string(workspace.join("refs/library.bib")).unwrap_or_default()).0;
+    let entries: BTreeMap<String, bib::Entry> = parsed.iter().cloned().map(|e| (e.key.clone(), e)).collect();
+    let notes: BTreeMap<String, bib::Note> = bib::read_notes(&workspace.join("refs/notes.csv")).into_iter().map(|n| (n.key.clone(), n)).collect();
+    let labels: BTreeMap<String, String> = bib::read_tags(&workspace.join("profile/tags.csv")).into_iter().map(|t| (t.id, t.label)).collect();
+    let mut keys: Vec<String> = parsed.into_iter().map(|e| e.key).collect();
+    for k in purposes.keys().chain(cited.iter()) {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    keys.into_iter()
+        .map(|key| {
+            let e = entries.get(&key);
+            let n = notes.get(&key);
+            let doi = n.map(|n| n.doi.clone()).filter(|d| !d.is_empty()).or_else(|| e.and_then(|e| e.get("doi")).map(str::to_string)).unwrap_or_default();
+            RefInfo {
+                authors: e.map(|e| e.authors_short()).unwrap_or_default(),
+                title: e.map(|e| e.title()).unwrap_or_default(),
+                year: e.and_then(|e| e.get("year")).unwrap_or("").to_string(),
+                venue: e.map(|e| e.venue()).unwrap_or_default(),
+                doi,
+                one_liner: n.map(|n| n.one_liner.clone()).unwrap_or_default(),
+                summary: n.map(|n| n.summary.clone()).unwrap_or_default(),
+                tags: n.map(|n| n.tags.iter().map(|t| labels.get(t).cloned().unwrap_or_else(|| t.clone())).collect()).unwrap_or_default(),
+                purpose: purposes.get(&key).cloned().unwrap_or_default(),
+                cited: cited.contains(&key),
+                key,
+            }
+        })
+        .collect()
+}
+
+/// Fuzzy-match natural-language citation mentions (e.g. "Chen 2020 Chest", "chen2020chest")
+/// against a list of `RefInfo`. Returns up to `limit` best matches with positive scores.
+pub fn match_refs<'a>(query: &str, all: &'a [RefInfo], limit: usize) -> Vec<&'a RefInfo> {
+    let q_low = query.to_lowercase();
+    let tokens: Vec<String> = q_low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2 && !matches!(*w, "et" | "al" | "the" | "and" | "for" | "with" | "from" | "that" | "this" | "paper" | "study"))
+        .map(str::to_string)
+        .collect();
+    if tokens.is_empty() {
+        return vec![];
+    }
+    let mut scored: Vec<(usize, &'a RefInfo)> = all
+        .iter()
+        .filter_map(|r| {
+            let key_low = r.key.to_lowercase();
+            // Exact key mention in query is a strong hit
+            if !key_low.is_empty() && q_low.contains(&key_low) {
+                return Some((100, r));
+            }
+            let authors_low = r.authors.to_lowercase();
+            let venue_low = r.venue.to_lowercase();
+            let title_low = r.title.to_lowercase();
+            let year_low = r.year.to_lowercase();
+            let mut score = 0usize;
+            let mut author_hit = false;
+            let mut year_hit = false;
+            let mut venue_or_title_hit = false;
+            for t in &tokens {
+                if !year_low.is_empty() && t == &year_low {
+                    score += 3;
+                    year_hit = true;
+                }
+                if !authors_low.is_empty() && authors_low.split(|c: char| !c.is_alphanumeric()).any(|w| w.len() >= 2 && w == t) {
+                    score += 5;
+                    author_hit = true;
+                }
+                if !venue_low.is_empty() && venue_low.split(|c: char| !c.is_alphanumeric()).any(|w| w.len() >= 3 && w == t) {
+                    score += 3;
+                    venue_or_title_hit = true;
+                }
+                if !title_low.is_empty() && t.len() >= 4 && title_low.split(|c: char| !c.is_alphanumeric()).any(|w| w == t) {
+                    score += 2;
+                    venue_or_title_hit = true;
+                }
+            }
+            // Require either author+year, author+venue/title, or a strong multi-word title/venue match
+            let ok = (author_hit && (year_hit || venue_or_title_hit)) || score >= 7;
+            ok.then_some((score, r))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.key.cmp(&b.1.key)));
+    scored.into_iter().take(limit).map(|(_, r)| r).collect()
+}
+
+/// Format references for skeleton fill / discussion prompts: detailed entries for `primary`
+/// (paragraph cites + fuzzy-matched refs) and a compact index for `others`.
+pub fn format_refs_for_prompt(primary: &[&RefInfo], others: &[&RefInfo]) -> String {
+    let mut s = String::new();
+    if !primary.is_empty() {
+        s += "\n## Relevant references (detailed)\n";
+        for r in primary {
+            let by = [r.authors.as_str(), r.year.as_str(), r.venue.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+            s += &format!("- {} ({}) — {}\n", r.key, if by.is_empty() { "?" } else { &by }, if r.title.is_empty() { "?" } else { &r.title });
+            if !r.purpose.is_empty() {
+                s += &format!("  Paper purpose: {}\n", r.purpose);
+            }
+            if !r.one_liner.is_empty() {
+                s += &format!("  One-liner: {}\n", r.one_liner);
+            }
+            if !r.summary.is_empty() {
+                let sum: String = r.summary.chars().take(600).collect();
+                s += &format!("  Summary: {sum}\n");
+            }
+        }
+    }
+    if !others.is_empty() {
+        s += "\n## Other references in this paper\n";
+        for r in others.iter().take(40) {
+            let by = [r.authors.as_str(), r.year.as_str(), r.venue.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+            s += &format!(
+                "- {} ({}) — {}{}\n",
+                r.key,
+                if by.is_empty() { "?" } else { &by },
+                if r.title.is_empty() { "?" } else { &r.title },
+                if r.one_liner.is_empty() { String::new() } else { format!("; {}", r.one_liner) }
+            );
+        }
+    }
+    s
 }
 
 pub fn load(workspace: &Path, paper: &Path) -> Material {
@@ -194,13 +337,14 @@ pub fn describe(m: &Material) -> String {
         }
     }
     if !m.refs.is_empty() {
-        s += "\n## The paper's references (key — title, year; tags; the author's note on what it is for)\n";
+        s += "\n## The paper's references (key — authors, year, venue; title; tags; the author's note on what it is for)\n";
         for r in &m.refs {
+            let meta = [r.authors.as_str(), r.year.as_str(), r.venue.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
             s += &format!(
-                "- {} — {} ({}); tags: {}; {}{}\n",
+                "- {} ({}) — {}; tags: {}; {}{}\n",
                 r.key,
+                if meta.is_empty() { "?" } else { &meta },
                 if r.title.is_empty() { "?" } else { r.title.as_str() },
-                r.year,
                 if r.tags.is_empty() { "-".into() } else { r.tags.join(", ") },
                 if r.purpose.is_empty() { "no note" } else { r.purpose.as_str() },
                 if r.one_liner.is_empty() { String::new() } else { format!("; gist: {}", r.one_liner) }

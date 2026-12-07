@@ -222,6 +222,15 @@ needs = { json = true }
 default = "agy:gemini-4-hydrogen-low"
 fallback = "claude:haiku"
 
+[task.pc-draft-verify]
+purpose = "check"
+agy = true
+label = "引文核查"
+class = "create"
+needs = { json = true }
+default = "claude:sonnet"
+fallback = "agy:gemini-4-hydrogen-medium"
+
 [task.pc-draft-claims]
 agy = true
 label = "主張登記"

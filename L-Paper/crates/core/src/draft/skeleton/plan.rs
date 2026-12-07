@@ -23,6 +23,7 @@ pub const STALE_TEXT: &str = "有新的回答還沒寫進文字";
 pub const TASK: &str = "pc-draft-skeleton";
 pub const REPAIR_TASK: &str = "pc-draft-skeleton-repair";
 pub const FILL_TASK: &str = "pc-draft-fill";
+pub const VERIFY_TASK: &str = "pc-draft-verify";
 /// Questions kept from a plan, most important first.
 pub const MAX_QUESTIONS: usize = 15;
 pub const QUESTION_KINDS: &[&str] = &["conflict", "choice", "missing"];
@@ -476,7 +477,7 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
             continue;
         }
         let opts: Vec<String> = q.options.into_iter().map(|o| scrub(&o, &ids)).filter(|o| !o.is_empty()).take(3).collect();
-        questions.push(Thread { id: String::new(), anchor, kind, status: "open".into(), question: text.clone(), options: options(opts), messages: vec![Msg { who: "ai".into(), text }], conclusion: String::new(), changes: vec![] });
+        questions.push(Thread { id: String::new(), anchor, kind, status: "open".into(), question: text.clone(), options: options(opts), messages: vec![Msg { who: "ai".into(), text }], conclusion: String::new(), changes: vec![], verify: None });
         if questions.len() == MAX_QUESTIONS {
             break;
         }
@@ -679,7 +680,7 @@ pub fn apply_repair(sk: &mut Skeleton, r: RepairReply, paras: &[String], blocks:
             c.id = format!("c{}", k + 1);
         }
         let conclusion = changes.iter().map(|c| c.why.clone()).find(|w| !w.is_empty()).unwrap_or_else(|| "暫存時補上銜接".into());
-        sk.add_thread(Thread { id: String::new(), anchor: target, kind: "edit".into(), status: "done".into(), question: String::new(), options: vec![], messages: vec![], conclusion, changes });
+        sk.add_thread(Thread { id: String::new(), anchor: target, kind: "edit".into(), status: "done".into(), question: String::new(), options: vec![], messages: vec![], conclusion, changes, verify: None });
     }
     // what was in the scope is repaired; the rest keeps its marks
     for id in paras {
@@ -704,24 +705,44 @@ pub fn fill_schema() -> Value {
     json_object(&[
         ("points", strings()),
         ("conclusion", json_string()),
+        ("reply", json_string()),
+        ("add_cites", strings()),
+        ("suggested_say", json_string()),
+        ("suggested_text", json_string()),
+        ("why", json_string()),
         ("gap", json!({ "type": "boolean" })),
         ("follow_up", json!({ "anyOf": [follow, { "type": "null" }] })),
         ("writing_notes", json_array(note)),
     ])
 }
 
-/// One answer (or an unasked remark) on a paragraph.
+/// One answer (or an unasked remark) on a paragraph, without reference context.
 pub fn fill_prompt(key_value: &str, sk: &Skeleton, t: &Thread, record: &str) -> Prompt {
+    fill_prompt_with_refs(key_value, sk, t, record, "")
+}
+
+/// One answer (or an unasked remark) on a paragraph, with reference library context.
+pub fn fill_prompt_with_refs(key_value: &str, sk: &Skeleton, t: &Thread, record: &str, refs_ctx: &str) -> Prompt {
     let system = format!(
         "The author answered a question about one paragraph of their paper's skeleton (or said something about it unasked). \
 Fold the answer into the paragraph.\n\
 `points` = the paragraph's points that come from THIS answer: short lines in the author's sense, numbers exactly as given, \
-nothing the answer does not say (the paragraph's other points stay as they are; do not repeat them). `conclusion` = the \
-answer in one short line for the margin. If the answer means no, not yet, or it did not happen, record exactly that as the \
-point and the conclusion. `gap` = true only when the answer itself opened something the paragraph now needs and does not \
-have (a new claim without its reason or number); then `follow_up` = one question (kind missing or choice, 2–3 options, \
-addressed to 「你」, no ids, not a rewording of this question; one complete sentence that asks one thing and ends with a \
-question mark, never a noun phrase), else null. Never a follow-up after no / not yet. \
+nothing the answer does not say (the paragraph's other points stay as they are; do not repeat them). If the author is ONLY \
+asking a question (e.g. asking what a cited paper is about or clarifying a reference), leave `points` as [] and answer \
+their question concisely in `reply` using ONLY the references and record given below (never invent bibliographic facts).\n\
+`reply` = a concise direct reply to the author when they asked a question, asked for suggestions on a highlighted passage, \
+or mentioned a reference that needs confirmation (else \"\").\n\
+`suggested_say` / `suggested_text` = ONLY when the author explicitly asked for wording/revision suggestions on this paragraph \
+(e.g. highlighting a sentence and asking for advice): provide the revised `say` (when no prose exists or `say` should change) \
+or revised full paragraph prose `suggested_text` (when prose exists), plus a one-line `why`, and leave `points` as [] so their \
+question is not added as a bullet point; otherwise set both to \"\" and `why` to \"\".\n\
+`add_cites` = BibTeX keys from the references listed below that the author's remark explicitly wants to cite in this \
+paragraph and are not yet in its cites (ONLY keys listed below; usually []).\n\
+`conclusion` = the answer or reply in one short line for the margin. If the answer means no, not yet, or it did not happen, \
+record exactly that as the point and the conclusion. `gap` = true only when the answer itself opened something the paragraph \
+now needs and does not have (a new claim without its reason or number); then `follow_up` = one question (kind missing or \
+choice, 2–3 options, addressed to 「你」, no ids, not a rewording of this question; one complete sentence that asks one thing \
+and ends with a question mark, never a noun phrase), else null. Never a follow-up after no / not yet or after a pure question. \
 `writing_notes` = only when the answer says how to WRITE something or what to avoid, in the author's words, `scope` = \
 paragraph, section or paper, `banned` = words they forbid; usually [].\n{TW} {PLAIN} Reply with JSON only."
     );
@@ -729,11 +750,17 @@ paragraph, section or paper, `banned` = words they forbid; usually [].\n{TW} {PL
     let mut user = format!("Key value of the paper: {}\n", key_value.trim());
     if let (Some(p), Some(b)) = (anchor, anchor.and_then(|p| sk.block_of(&p.id))) {
         user += &format!("Block \"{}\": {}\nParagraph: {}\n", b.title, b.purpose, p.say);
+        if !p.cites.is_empty() {
+            user += &format!("Paragraph citations: {}\n", p.cites.join(", "));
+        }
         if !p.points.is_empty() {
             user += "Its points so far:\n";
             for x in &p.points {
                 user += &format!("- {}\n", x.text);
             }
+        }
+        if !p.text.trim().is_empty() {
+            user += &format!("Its prose so far:\n{}\n", p.text.trim());
         }
     }
     if !t.question.is_empty() {
@@ -741,6 +768,9 @@ paragraph, section or paper, `banned` = words they forbid; usually [].\n{TW} {PL
     }
     for m in t.messages.iter().filter(|m| m.who == "me") {
         user += &format!("The author: {}\n", m.text);
+    }
+    if !refs_ctx.trim().is_empty() {
+        user += refs_ctx;
     }
     if !record.trim().is_empty() {
         user += "\n## The record (to check numbers against)\n";
@@ -765,6 +795,16 @@ pub struct FillReply {
     #[serde(default)]
     pub conclusion: String,
     #[serde(default)]
+    pub reply: String,
+    #[serde(default)]
+    pub add_cites: Vec<String>,
+    #[serde(default)]
+    pub suggested_say: String,
+    #[serde(default)]
+    pub suggested_text: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
     pub gap: bool,
     #[serde(default)]
     pub follow_up: Option<FollowUp>,
@@ -788,6 +828,12 @@ pub fn is_negative(answer: &str) -> bool {
 /// replaced, others stay. A follow-up only when the answer opened a real gap, never after a "no",
 /// never a follow-up of a follow-up; it comes after the question shown now. Returns the follow-up's id.
 pub fn apply_fill(sk: &mut Skeleton, thread: &str, r: FillReply, ids: &BTreeSet<String>) -> Option<String> {
+    apply_fill_with_cites(sk, thread, r, ids, &BTreeSet::new())
+}
+
+/// Same as [`apply_fill`], also appending verified keys from `r.add_cites` (checked against `known_cites`)
+/// and recording any direct AI `r.reply` message on the thread.
+pub fn apply_fill_with_cites(sk: &mut Skeleton, thread: &str, r: FillReply, ids: &BTreeSet<String>, known_cites: &BTreeSet<String>) -> Option<String> {
     let t = sk.thread(thread)?.clone();
     let answer: String = t.messages.iter().filter(|m| m.who == "me").map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
     let negative = is_negative(&answer);
@@ -800,14 +846,51 @@ pub fn apply_fill(sk: &mut Skeleton, thread: &str, r: FillReply, ids: &BTreeSet<
     };
     sk.orphaned.retain(|o| o != thread);
     let mut points: Vec<String> = r.points.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-    let conclusion = if r.conclusion.trim().is_empty() { answer.lines().next().unwrap_or("").trim().to_string() } else { r.conclusion.trim().to_string() };
-    if points.is_empty() && negative {
+    let reply_text = r.reply.trim().to_string();
+    let conclusion = if !r.conclusion.trim().is_empty() {
+        r.conclusion.trim().to_string()
+    } else if !reply_text.is_empty() {
+        reply_text.lines().next().unwrap_or("").trim().to_string()
+    } else {
+        answer.lines().next().unwrap_or("").trim().to_string()
+    };
+    if points.is_empty() && negative && reply_text.is_empty() {
         points.push(conclusion.clone());
     }
+    let mut proposed_changes: Vec<Change> = vec![];
     if let Some(p) = target.as_deref().and_then(|id| sk.para_mut(id)) {
         p.points.retain(|x| x.from.as_deref() != Some(thread));
         let grew = !points.is_empty();
         p.points.extend(points.into_iter().map(|text| Point { text, from: Some(thread.to_string()) }));
+        for k in r.add_cites {
+            let k = k.trim().to_string();
+            if known_cites.contains(&k) && !p.cites.contains(&k) {
+                p.cites.push(k);
+            }
+        }
+        let why = if r.why.trim().is_empty() { "依反白建議修改".to_string() } else { r.why.trim().to_string() };
+        if !r.suggested_say.trim().is_empty() && r.suggested_say.trim() != p.say.trim() {
+            proposed_changes.push(Change {
+                id: format!("c{}", proposed_changes.len() + 1),
+                target: p.id.clone(),
+                field: "say".into(),
+                before: p.say.clone(),
+                after: r.suggested_say.trim().to_string(),
+                why: why.clone(),
+                state: "proposed".into(),
+            });
+        }
+        if !r.suggested_text.trim().is_empty() && !p.text.trim().is_empty() && r.suggested_text.trim() != p.text.trim() {
+            proposed_changes.push(Change {
+                id: format!("c{}", proposed_changes.len() + 1),
+                target: p.id.clone(),
+                field: "text".into(),
+                before: p.text.clone(),
+                after: r.suggested_text.trim().to_string(),
+                why,
+                state: "proposed".into(),
+            });
+        }
         // the text was written before this answer: say so on the paragraph until it is written again
         if grew && !p.text.trim().is_empty() && !p.problems.iter().any(|x| x == STALE_TEXT) {
             p.problems.push(STALE_TEXT.into());
@@ -818,6 +901,12 @@ pub fn apply_fill(sk: &mut Skeleton, thread: &str, r: FillReply, ids: &BTreeSet<
         p.settle_state();
     }
     if let Some(x) = sk.thread_mut(thread) {
+        if !reply_text.is_empty() {
+            x.messages.push(Msg { who: "ai".into(), text: reply_text });
+        }
+        if !proposed_changes.is_empty() {
+            x.changes = proposed_changes;
+        }
         x.status = "done".into();
         x.conclusion = conclusion;
     }
@@ -828,7 +917,7 @@ pub fn apply_fill(sk: &mut Skeleton, thread: &str, r: FillReply, ids: &BTreeSet<
         return None;
     }
     let opts: Vec<String> = follow.options.iter().map(|o| scrub(o, ids)).filter(|o| !o.is_empty()).take(3).collect();
-    let new = Thread { id: String::new(), anchor: target.unwrap_or_default(), kind, status: "open".into(), question: text.clone(), options: options(opts), messages: vec![Msg { who: "ai".into(), text }], conclusion: String::new(), changes: vec![] };
+    let new = Thread { id: String::new(), anchor: target.unwrap_or_default(), kind, status: "open".into(), question: text.clone(), options: options(opts), messages: vec![Msg { who: "ai".into(), text }], conclusion: String::new(), changes: vec![], verify: None };
     let id = sk.add_thread(new);
     // asked soon: after the question the page shows now (the first open one after the thread it
     // follows), never in its place
@@ -844,6 +933,215 @@ pub fn apply_fill(sk: &mut Skeleton, thread: &str, r: FillReply, ids: &BTreeSet<
 
 fn f_kind(f: &FollowUp) -> &str {
     f.kind.trim()
+}
+
+// ── 引文核查: verify whether a cited paper supports a claim ──
+
+/// Detect whether an author's unasked note on a paragraph is asking to verify a citation
+/// ("這篇有沒有提到…", "查一下這篇…", "這樣寫適不適合…", "是哪一篇…").
+/// Returns `Some(target_ref_key)` (possibly `""` when no key matched yet) to route to verify.
+pub fn detect_verify_intent(text: &str, matched_keys: &[String], para_cites: &[String]) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let low = t.to_lowercase();
+    let ask_cues = [
+        "有沒有提到", "有没有提到", "有沒有講", "有没有讲", "有沒有寫", "有没有写",
+        "有沒有做", "有没有做", "有沒有說", "有没有说", "真的有", "是否有",
+        "是哪一篇", "哪一篇", "幫我查", "帮我查", "幫我看", "帮我看", "查一下",
+        "核查", "核對", "核对", "驗證", "验证", "確認這篇", "确认这篇",
+        "適不適合", "适不适合", "合不合適", "合不合适", "這樣寫", "这样写",
+        "支持這句", "支持这句", "支持這個", "支持这个", "支不支持",
+        "does this paper", "did they", "verify", "check if", "which paper", "support this",
+    ];
+    let ref_cues = [
+        "這篇", "这篇", "那篇", "論文", "论文", "文獻", "文献", "引用", "引文", "cite", "paper", "study", "reference",
+    ];
+    let has_ask = ask_cues.iter().any(|c| low.contains(c));
+    let has_ref_mention = !matched_keys.is_empty() || ref_cues.iter().any(|c| low.contains(c));
+    if !(has_ask && has_ref_mention) {
+        return None;
+    }
+    if let Some(k) = matched_keys.first() {
+        return Some(k.clone());
+    }
+    if para_cites.len() == 1 {
+        return Some(para_cites[0].clone());
+    }
+    if let Some(k) = para_cites.first() {
+        return Some(k.clone());
+    }
+    Some(String::new())
+}
+
+pub fn verify_schema() -> Value {
+    let quote = json_object(&[("text", json_string()), ("page", json!({ "anyOf": [{ "type": "integer" }, { "type": "null" }] }))]);
+    json_object(&[
+        ("verdict", json_string()),
+        ("summary", json_string()),
+        ("conclusion", json_string()),
+        ("quotes", json_array(quote)),
+        ("suggested_say", json_string()),
+        ("suggested_text", json_string()),
+        ("remove_cite", json!({ "type": "boolean" })),
+        ("why", json_string()),
+    ])
+}
+
+pub struct VerifyPromptInput<'a> {
+    pub para_say: &'a str,
+    pub para_points: &'a [String],
+    pub para_text: &'a str,
+    pub claim: &'a str,
+    pub ref_bib: &'a str,
+    pub source_label: &'a str,
+    pub evidence: &'a str,
+    pub has_full_text: bool,
+}
+
+pub fn verify_prompt(i: &VerifyPromptInput) -> Prompt {
+    let system = format!(
+        "You are a rigorous academic citation verifier. The author wants to check whether a specific cited paper \
+actually supports a claim or sentence in their paper's skeleton, and whether their wording is appropriate.\n\
+STRICT GROUNDING RULES:\n\
+1. Base your judgment ONLY on the paper evidence provided below. NEVER rely on outside memory to claim the paper says something not present in the provided text.\n\
+2. `verdict` MUST be one of:\n\
+   - \"supported\": the provided evidence clearly states/supports the claim.\n\
+   - \"partial\": the paper touches on a related point, but the author's wording overstates, narrows, or slightly shifts what the paper actually says.\n\
+   - \"unsupported\": the full text was checked and does not support (or contradicts) the claim.\n\
+   - \"insufficient\": only an abstract/summary was available (not full text) and it does not mention this specific detail, so you CANNOT confirm whether the body text mentions it.\n\
+3. `summary`: 2 to 4 clear, direct sentences answering the author's question first: what this paper actually says on this point, and whether the author's current wording/citation is appropriate.\n\
+4. `conclusion`: one concise line (<= 30 Chinese characters) for the collapsed margin card.\n\
+5. `quotes`: 0 to 3 short verbatim English/original excerpts from the provided evidence that directly bear on the claim, with integer `page` when a page number (`[p.N]`) is present in the evidence, else null.\n\
+6. If the wording should be adjusted, set `suggested_say` (a revised one-line `say` for the skeleton, only when the paragraph has no prose yet or its `say` itself is wrong; else \"\") or `suggested_text` (a revised replacement for the full paragraph prose, ONLY when `para_text` is non-empty and needs change; else \"\"). Set `remove_cite` = true ONLY when `verdict` is \"unsupported\" and the citation should be removed from this paragraph. Give a one-line `why` when proposing any change.\n\
+{TW} {PLAIN} Reply with JSON only."
+    );
+    let mut user = format!("## Target reference\n{}\n\n## Evidence level checked\n{} (full_text={})\n", i.ref_bib.trim(), i.source_label.trim(), i.has_full_text);
+    user += &format!("\n## Paragraph in skeleton\nSay: {}\n", i.para_say.trim());
+    if !i.para_points.is_empty() {
+        user += "Points:\n";
+        for pt in i.para_points {
+            user += &format!("- {pt}\n");
+        }
+    }
+    if !i.para_text.trim().is_empty() {
+        user += &format!("Prose:\n{}\n", i.para_text.trim());
+    }
+    if !i.claim.trim().is_empty() {
+        user += &format!("\n## Author's question / claim to verify\n{}\n", i.claim.trim());
+    }
+    user += "\n## Retrieved evidence from the paper\n";
+    if i.evidence.trim().is_empty() {
+        user += "(No text available for this reference.)\n";
+    } else {
+        user += i.evidence.trim();
+        user += "\n";
+    }
+    Prompt { system, user }
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+pub struct VerifyReply {
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub conclusion: String,
+    #[serde(default)]
+    pub quotes: Vec<VerifyQuote>,
+    #[serde(default)]
+    pub suggested_say: String,
+    #[serde(default)]
+    pub suggested_text: String,
+    #[serde(default)]
+    pub remove_cite: bool,
+    #[serde(default)]
+    pub why: String,
+}
+
+pub fn parse_verify(reply: &str) -> Result<VerifyReply, String> {
+    json_in(reply)
+}
+
+/// Apply a citation verification result onto thread `thread_id`.
+pub fn apply_verify(sk: &mut Skeleton, thread_id: &str, ref_key: &str, source_label: &str, r: VerifyReply) {
+    let verdict = match r.verdict.trim().to_lowercase().as_str() {
+        "supported" | "partial" | "unsupported" | "insufficient" => r.verdict.trim().to_lowercase(),
+        _ => "insufficient".to_string(),
+    };
+    let anchor = sk.thread(thread_id).map(|t| t.anchor.clone()).unwrap_or_default();
+    let para_snap = sk.para(&anchor).cloned();
+    let mut changes: Vec<Change> = vec![];
+    if let Some(p) = &para_snap {
+        let why = if r.why.trim().is_empty() { "依引文核查結果調整".to_string() } else { r.why.trim().to_string() };
+        if !r.suggested_say.trim().is_empty() && r.suggested_say.trim() != p.say.trim() {
+            changes.push(Change {
+                id: format!("c{}", changes.len() + 1),
+                target: p.id.clone(),
+                field: "say".into(),
+                before: p.say.clone(),
+                after: r.suggested_say.trim().to_string(),
+                why: why.clone(),
+                state: "proposed".into(),
+            });
+        }
+        if !r.suggested_text.trim().is_empty() && !p.text.trim().is_empty() && r.suggested_text.trim() != p.text.trim() {
+            changes.push(Change {
+                id: format!("c{}", changes.len() + 1),
+                target: p.id.clone(),
+                field: "text".into(),
+                before: p.text.clone(),
+                after: r.suggested_text.trim().to_string(),
+                why: why.clone(),
+                state: "proposed".into(),
+            });
+        }
+        if r.remove_cite && !ref_key.is_empty() && p.cites.iter().any(|k| k == ref_key) {
+            let after_cites: Vec<String> = p.cites.iter().filter(|k| k.as_str() != ref_key).cloned().collect();
+            changes.push(Change {
+                id: format!("c{}", changes.len() + 1),
+                target: p.id.clone(),
+                field: "cites".into(),
+                before: serde_json::to_string(&p.cites).unwrap_or_default(),
+                after: serde_json::to_string(&after_cites).unwrap_or_default(),
+                why: format!("移除不支持此論點的引用 {ref_key}"),
+                state: "proposed".into(),
+            });
+        }
+    }
+    if let Some(p) = sk.para_mut(&anchor) {
+        if p.busy.as_deref() == Some("verify") || p.busy.as_deref() == Some("fill") {
+            p.busy = None;
+        }
+    }
+    let quotes: Vec<VerifyQuote> = r.quotes.into_iter().filter(|q| !q.text.trim().is_empty()).take(3).collect();
+    let verdict_zh = match verdict.as_str() {
+        "supported" => "支持",
+        "partial" => "部分支持",
+        "unsupported" => "未提及／不支持",
+        _ => "資料不足",
+    };
+    let conclusion = if !r.conclusion.trim().is_empty() {
+        r.conclusion.trim().to_string()
+    } else {
+        format!("{verdict_zh}（{source_label}）")
+    };
+    if let Some(t) = sk.thread_mut(thread_id) {
+        if !r.summary.trim().is_empty() {
+            t.messages.push(Msg { who: "ai".into(), text: r.summary.trim().to_string() });
+        }
+        t.verify = Some(VerifyInfo {
+            ref_key: ref_key.to_string(),
+            verdict,
+            source_label: source_label.to_string(),
+            quotes,
+        });
+        t.changes = changes;
+        t.conclusion = conclusion;
+        t.status = "done".into();
+    }
 }
 
 // ── 文字: one paragraph at a time ─────────────────────────

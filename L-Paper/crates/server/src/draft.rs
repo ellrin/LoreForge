@@ -2124,8 +2124,11 @@ async fn discuss_open(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
     let fresh = dz::open(&mut sess, &b.group, &about, &text).messages.is_empty();
     tri!(save(&c.draft_dir, &sess));
     if fresh {
-        // while the author types the first question: the record goes into the prompt cache
-        let record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+        // while the author types the first question: the record + references go into the prompt cache
+        let mut record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+        let refs = pc_core::draft::material::refs(&c.ws, &c.dir);
+        let ref_ptrs: Vec<&pc_core::draft::material::RefInfo> = refs.iter().collect();
+        record += &pc_core::draft::material::format_refs_for_prompt(&[], &ref_ptrs);
         let warm = dz::warm_prompt(&c.key_value, &record);
         let s2 = s.clone();
         tokio::spawn(async move {
@@ -2157,7 +2160,13 @@ async fn discuss_say(State(s): State<Shared>, AxPath((name, id)): AxPath<(String
         }
         let d = d.clone();
         tri!(save(&c.draft_dir, &sess));
-        let record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+        let mut record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
+        let all_refs = pc_core::draft::material::workspace_refs(&c.ws, &c.dir);
+        let paper_refs = pc_core::draft::material::refs(&c.ws, &c.dir);
+        let matched = pc_core::draft::material::match_refs(&d.messages.last().map(|m| m.text.as_str()).unwrap_or(""), &all_refs, 5);
+        let matched_keys: std::collections::BTreeSet<&str> = matched.iter().map(|r| r.key.as_str()).collect();
+        let others: Vec<&pc_core::draft::material::RefInfo> = paper_refs.iter().filter(|r| !matched_keys.contains(r.key.as_str())).collect();
+        record += &pc_core::draft::material::format_refs_for_prompt(&matched, &others);
         dz::prompt(&c.key_value, &sess, &record, &ds::read_turns_in(&c.draft_dir), &d)
     };
     let (reply, _) = tri!(engine::discuss(&engines(&s), &prompt).await.map_err(|e| bad(&e)));
@@ -3412,6 +3421,7 @@ pub(crate) fn audit_finding_to_skeleton_thread(sess: &mut Session, f: &ds::Findi
         messages: vec![pc_core::draft::skeleton::Msg { who: "ai".into(), text: q }],
         conclusion: String::new(),
         changes: vec![],
+        verify: None,
     });
     k.rev += 1;
     Some(tid)

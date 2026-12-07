@@ -47,7 +47,7 @@ pub fn group_threads(sess: &Session, turns: &[Turn]) -> Vec<(String, Thread)> {
         let messages: Vec<Msg> = mine.iter().map(|t| Msg { who: if t.who == Who::Me { "me".into() } else { "ai".into() }, text: t.text.trim().to_string() }).collect();
         let question = mine.iter().find(|t| t.who == Who::Ai).map(|t| t.text.trim().to_string()).unwrap_or_else(|| g.title.clone());
         let conclusion = [&g.summary.conclusion, &g.summary.explain].into_iter().map(|s| s.trim()).find(|s| !s.is_empty()).unwrap_or("").to_string();
-        out.push((g.id.clone(), Thread { id: String::new(), anchor: String::new(), kind: "note".into(), status: "done".into(), question, options: vec![], messages, conclusion, changes: vec![] }));
+        out.push((g.id.clone(), Thread { id: String::new(), anchor: String::new(), kind: "note".into(), status: "done".into(), question, options: vec![], messages, conclusion, changes: vec![], verify: None }));
     }
     out
 }

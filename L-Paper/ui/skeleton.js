@@ -46,8 +46,9 @@ const PCSkeleton = (() => {
   const STATES = ["outline", "points", "text", "done"];
   const KINDS = [["table", "表"], ["figure", "圖"], ["flow", "流程圖"], ["equation", "公式"], ["algorithm", "偽代碼"], ["finding", "發現"]];
   const TARGET_OF = { table: "table", figure: "figure", flow: "figure", equation: "equation" };
-  const THREAD_ZH = { conflict: "不一致", choice: "取捨", missing: "要補", audit: "審稿", note: "你說", edit: "修補", refine: "細修" };
-  const BUSY_ZH = { fill: "整理中", write: "寫作中", refine: "細修中", repair: "修補中" };
+  const THREAD_ZH = { conflict: "不一致", choice: "取捨", missing: "要補", audit: "審稿", note: "你說", edit: "修補", refine: "細修", verify: "核查" };
+  const BUSY_ZH = { fill: "整理中", write: "寫作中", refine: "細修中", repair: "修補中", verify: "核查中" };
+  const VERDICT_ZH = { supported: "支持", partial: "部分支持", unsupported: "未提及／不支持", insufficient: "資料不足" };
   const PRESETS = [["wording", "用字"], ["style", "我的風格"], ["check", "檢查"]];
   const SEC_ZH = { introduction: "前言", related: "相關研究", methods: "方法", results: "結果", discussion: "討論", conclusion: "結論" };
   const ASKED = ["conflict", "choice", "missing", "audit"];
@@ -59,7 +60,7 @@ const PCSkeleton = (() => {
 
   const fresh = () => ({
     root: null, call: null, view: null, err: null,
-    tab: "skeleton",            // inventory | skeleton | style
+    tab: "skeleton",            // inventory | skeleton | refs | style
     hints: true,                // the hint layer (roles, links, jumps)
     active: null,               // the thread the author opened (else view.next)
     openThreads: new Set(),     // finished threads shown in full, open jump notes, open RAG details
@@ -73,6 +74,13 @@ const PCSkeleton = (() => {
     inflight: 0, chain: Promise.resolve(), seq: 0, tmp: 0, poll: null, drag: null, style: null, inline: false,
     pendingCommit: null, redrawing: false, ro: null, jobSince: null, clock: null,
     cancelled: false, ac: null, pregenTriggeredForPlan: false, figTick: 0,
+    refs: new Map(),            // key → ref object from /api/refs
+    refsList: [],               // all workspace refs
+    purposes: {},               // key → paper citation purpose
+    refsTick: 0,
+    citeMode: "numbered",       // "numbered" ([1]) | "author-year" ((Chen et al., 2020))
+    refFilter: { q: "", mode: "all" }, // all | used | unused | missing
+    highlightRef: null,         // key to highlight in 文獻 tab
   });
   let S = fresh();
 
@@ -86,6 +94,323 @@ const PCSkeleton = (() => {
     if (!id || !file) return "";
     return `/api/papers/${encodeURIComponent(id)}/figure?path=${encodeURIComponent(file)}&w=512${v ? `&v=${v}` : ""}`;
   };
+
+  // ── references & paper-format citation numbering ───────
+  async function loadRefs() {
+    if (typeof api !== "function") return;
+    try {
+      const id = paperId();
+      const [lib, cit] = await Promise.all([
+        api("/api/refs").catch(() => null),
+        id ? api(`/api/papers/${encodeURIComponent(id)}/citations`).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (lib?.refs) {
+        S.refsList = lib.refs;
+        S.refs = new Map(lib.refs.map((r) => [r.key, r]));
+      }
+      if (cit?.purposes) S.purposes = cit.purposes;
+      S.refsTick++;
+      draw();
+    } catch { /* demo page without /api/refs */ }
+  }
+
+  const cleanBib = (s) => (window.PCTex?.cleanBibMarkup ? PCTex.cleanBibMarkup(s) : String(s ?? ""));
+
+  /** Extract cite keys appearing in LaTeX prose (`\cite{a,b}`). */
+  function extractCiteKeys(text) {
+    const out = [];
+    const re = /\\cite[tp]?\{([^}]*)\}/g;
+    for (let m; (m = re.exec(text || "")); ) {
+      for (const k of m[1].split(",").map((x) => x.trim()).filter(Boolean)) out.push(k);
+    }
+    return out;
+  }
+
+  /** Build paper-order citation numbering and per-key paragraph occurrences across the skeleton. */
+  function buildCiteIndex(v = S.view) {
+    const numOf = new Map();     // key → 1-based paper number
+    const order = [];            // keys in appearance order
+    const usedIn = new Map();    // key → [{ id, n }]
+    let pn = 0;
+    for (const p of paras(v)) {
+      pn++;
+      const keys = [];
+      for (const k of p.cites ?? []) if (k && !keys.includes(k)) keys.push(k);
+      for (const k of extractCiteKeys(p.text)) if (k && !keys.includes(k)) keys.push(k);
+      for (const k of keys) {
+        if (!numOf.has(k)) {
+          order.push(k);
+          numOf.set(k, order.length);
+        }
+        if (!usedIn.has(k)) usedIn.set(k, []);
+        usedIn.get(k).push({ id: p.id, n: pn });
+      }
+    }
+    const missing = order.filter((k) => S.refs.size > 0 && !S.refs.has(k));
+    return { numOf, order, usedIn, missing };
+  }
+
+  function formatCiteText(key, idx, cmd = "cite") {
+    const r = S.refs.get(key);
+    const n = idx.numOf.get(key);
+    if (S.citeMode === "author-year") {
+      if (r && (r.authors || r.year)) {
+        const ay = [r.authors, r.year].filter(Boolean).join(cmd === "citet" ? " (" : ", ");
+        return cmd === "citet" ? `${ay}${r.year ? ")" : ""}` : `(${ay})`;
+      }
+      return `(${key})`;
+    }
+    return n != null ? `[${n}]` : `[${key}]`;
+  }
+
+  function citeTooltip(key, idx) {
+    const r = S.refs.get(key);
+    const n = idx.numOf.get(key);
+    const prefix = n != null ? `[${n}] ` : "";
+    if (!r) return `${prefix}${key}（文獻庫找不到此篇）`;
+    const meta = [r.authors, r.year, cleanBib(r.venue)].filter(Boolean).join(" · ");
+    const title = cleanBib(r.title);
+    return `${prefix}${meta}${title ? ` — ${title}` : ""}  [${key}]`;
+  }
+
+  async function openRefPdf(key) {
+    if (typeof api !== "function") return;
+    try { await api(`/api/refs/${encodeURIComponent(key)}/open`, {}); }
+    catch (e) { toast(e.message, { err: true, ms: 4000 }); }
+  }
+
+  function triggerVerify(anchor, refKey, claim = "") {
+    if (working()) { toast("目前有工作在進行，請稍候"); return; }
+    const p = find(anchor)?.para;
+    if (p) p.busy = "verify";
+    S.tab = "skeleton";
+    draw();
+    post("/verify", { anchor, ref_key: refKey, claim }, "引文核查").then((v) => {
+      const vt = (v?.threads ?? []).slice().reverse().find((t) => t.kind === "verify" && t.anchor === anchor);
+      if (vt) { S.openThreads.add(vt.id); draw(); reveal(vt.id); }
+    });
+  }
+
+  function closePopovers() {
+    document.querySelectorAll(".sk-refpop, .sk-citepick, .sk-selbar").forEach((n) => n.remove());
+  }
+
+  function showSelectionBar() {
+    document.querySelectorAll(".sk-selbar").forEach((n) => n.remove());
+    if (!S.root || S.tab !== "skeleton" || S.editing || S.drag) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (text.length < 2) return;
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer;
+    const el = anc.nodeType === 1 ? anc : anc.parentElement;
+    if (!el || !S.root.contains(el) || el.closest("textarea, input, .sk-thread, .sk-refpop, .sk-citepick, .sk-selbar")) return;
+    const paraEl = el.closest(".sk-para");
+    if (!paraEl) return;
+    const paraId = paraEl.dataset.id;
+    const p = find(paraId)?.para;
+    if (!paraId || !p || paraId.startsWith("tmp")) return;
+
+    // Detect citations inside the highlighted range first, else fall back to all citations on this paragraph
+    const inSel = [];
+    for (const node of paraEl.querySelectorAll("[data-cite-key]")) {
+      try {
+        if (range.intersectsNode(node) && !inSel.includes(node.dataset.citeKey)) inSel.push(node.dataset.citeKey);
+      } catch { /* ignore */ }
+    }
+    const paraCites = [];
+    for (const k of p.cites ?? []) if (k && !paraCites.includes(k)) paraCites.push(k);
+    for (const k of extractCiteKeys(p.text)) if (k && !paraCites.includes(k)) paraCites.push(k);
+    const citeCandidates = inSel.length ? inSel : paraCites;
+    const idx = buildCiteIndex();
+
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return;
+
+    const bar = h("div", "sk-selbar");
+    bar.onmousedown = (e) => e.preventDefault(); // keep browser selection visible while clicking
+
+    const snippet = text.length > 160 ? `${text.slice(0, 160)}…` : text;
+    const askSuggest = btn("給建議", () => {
+      bar.remove();
+      sel.removeAllRanges();
+      if (working()) { toast("目前有工作在進行，請稍候"); return; }
+      p.busy = "fill";
+      draw();
+      post("/note", { anchor: paraId, text: `針對這段文字「${snippet}」：請給修改建議，並確認表達是否精準。` }, "給建議").then((v) => {
+        const nt = (v?.threads ?? []).slice().reverse().find((t) => t.anchor === paraId && (t.kind === "note" || t.kind === "verify"));
+        if (nt) { S.openThreads.add(nt.id); draw(); reveal(nt.id); }
+      });
+    }, "btn small");
+    askSuggest.disabled = working();
+
+    const askCustom = btn("問 AI", () => {
+      bar.remove();
+      sel.removeAllRanges();
+      S.drafts[`note:${paraId}`] = `針對「${snippet}」：`;
+      openNote(paraId);
+    }, "ghost small");
+
+    bar.append(askSuggest, askCustom);
+
+    if (citeCandidates.length) {
+      const verifyBtn = btn(
+        inSel.length === 1 ? `核查 ${formatCiteText(inSel[0], idx)}` : "核查引文",
+        (e) => {
+          if (citeCandidates.length === 1) {
+            bar.remove();
+            sel.removeAllRanges();
+            triggerVerify(paraId, citeCandidates[0], text);
+          } else {
+            menu(e.currentTarget, citeCandidates.map((k) => {
+              const r = S.refs.get(k);
+              const lbl = `${formatCiteText(k, idx)} ${r ? `${r.authors || k}${r.year ? ` (${r.year})` : ""}` : k}`;
+              return [lbl, () => { bar.remove(); sel.removeAllRanges(); triggerVerify(paraId, k, text); }];
+            }));
+          }
+        },
+        "ghost small sk-sel-verify",
+      );
+      verifyBtn.disabled = working();
+      bar.append(verifyBtn);
+    }
+
+    (S.root.closest("dialog") ?? document.body).append(bar);
+    const bw = bar.offsetWidth || 220;
+    const bh = bar.offsetHeight || 34;
+    const left = Math.max(8, Math.min(rect.left + rect.width / 2 - bw / 2, innerWidth - bw - 8));
+    const top = rect.top - bh - 8 > 8 ? rect.top - bh - 8 : rect.bottom + 8;
+    bar.style.left = `${left}px`;
+    bar.style.top = `${top}px`;
+  }
+
+  function placePopover(pop, at) {
+    (S.root?.closest("dialog") ?? document.body).append(pop);
+    const r = at.getBoundingClientRect();
+    const pw = pop.offsetWidth || 360;
+    const ph = pop.offsetHeight || 220;
+    const left = Math.max(8, Math.min(r.left, innerWidth - pw - 12));
+    const top = r.bottom + ph + 12 < innerHeight ? r.bottom + 6 : Math.max(8, r.top - ph - 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    setTimeout(() => addEventListener("pointerdown", function off(e) {
+      if (!pop.contains(e.target) && !at.contains(e.target)) { pop.remove(); removeEventListener("pointerdown", off, true); }
+    }, true));
+  }
+
+  function openRefPopover(at, key, paraId, idx) {
+    closePopovers();
+    const r = S.refs.get(key);
+    const n = idx.numOf.get(key);
+    const purpose = S.purposes[key] || "";
+    const pop = h("div", "sk-refpop");
+    const top = h("div", "sk-refpop-head");
+    if (n != null) top.append(h("span", "sk-refpop-num", `[${n}]`));
+    top.append(h("span", "sk-refpop-key mono", key));
+    if (!r && S.refs.size > 0) top.append(h("span", "sk-refpop-miss", "未建檔"));
+    top.append(h("span", "sk-grow"), ico("x", "關閉", () => pop.remove(), "ico tiny"));
+    pop.append(top);
+    if (r) {
+      const bibLine = h("p", "sk-refpop-bib");
+      if (r.authors) bibLine.append(h("b", "", r.authors), r.year ? ` (${r.year}). ` : ". ");
+      if (r.title) bibLine.append(cleanBib(r.title), ". ");
+      if (r.venue) bibLine.append(h("em", "", cleanBib(r.venue)), ".");
+      pop.append(bibLine);
+      if (purpose) pop.append(h("p", "sk-refpop-note", `本篇用途：${purpose}`));
+      if (r.one_liner) pop.append(h("p", "sk-refpop-note", cleanBib(r.one_liner)));
+      else if (r.summary) pop.append(h("p", "sk-refpop-note", cleanBib(r.summary).slice(0, 220)));
+    } else {
+      pop.append(h("p", "sk-refpop-note", "文獻庫（library.bib）中找不到這筆 key，可能是拼錯或尚未匯入。"));
+    }
+    const acts = h("div", "sk-refpop-acts");
+    if (paraId) {
+      acts.append(btn("核查是否支持本段", () => { pop.remove(); triggerVerify(paraId, key); }, "btn small"));
+    }
+    if (r?.pdf_found) {
+      acts.append(btn("開 PDF", () => { pop.remove(); openRefPdf(key); }, "ghost small"));
+    }
+    if (r?.doi) {
+      const a = h("a", "ghost small sk-refpop-link", "DOI");
+      a.href = r.doi.startsWith("http") ? r.doi : `https://doi.org/${r.doi}`;
+      a.target = "_blank";
+      a.rel = "noopener";
+      acts.append(a);
+    }
+    acts.append(btn("文獻表", () => { pop.remove(); S.highlightRef = key; S.tab = "refs"; draw(); }, "ghost small"));
+    if (paraId) {
+      const p = find(paraId)?.para;
+      if (p && (p.cites ?? []).includes(key)) {
+        acts.append(btn("移除", () => {
+          pop.remove();
+          op({ op: "edit", id: paraId, fields: { cites: p.cites.filter((x) => x !== key) } });
+        }, "ghost small sk-danger"));
+      }
+    }
+    pop.append(acts);
+    placePopover(pop, at);
+  }
+
+  function openCitePicker(at, paraId) {
+    closePopovers();
+    const p = find(paraId)?.para;
+    if (!p) return;
+    const pop = h("div", "sk-citepick");
+    const inp = h("input", "sk-input");
+    inp.type = "search";
+    inp.placeholder = "搜尋作者、年份、期刊、標題或 key…";
+    const list = h("div", "sk-citepick-list");
+    const renderList = () => {
+      list.replaceChildren();
+      const q = inp.value.trim().toLowerCase();
+      const cur = new Set(find(paraId)?.para?.cites ?? []);
+      const ranked = [...S.refsList].sort((a, b) => {
+        const ap = S.purposes[a.key] ? 0 : 1;
+        const bp = S.purposes[b.key] ? 0 : 1;
+        return ap - bp || (b.year || "").localeCompare(a.year || "");
+      });
+      const shown = ranked.filter((r) => {
+        if (!q) return true;
+        const hay = `${r.key} ${r.authors} ${r.year} ${cleanBib(r.venue)} ${cleanBib(r.title)} ${cleanBib(r.one_liner)} ${S.purposes[r.key] || ""}`.toLowerCase();
+        return q.split(/\s+/).every((w) => hay.includes(w));
+      }).slice(0, 40);
+      if (!shown.length) { list.append(h("p", "sk-citepick-empty", S.refsList.length ? "沒有符合的文獻" : "文獻庫是空的")); return; }
+      for (const r of shown) {
+        const on = cur.has(r.key);
+        const row = h("button", `sk-citepick-row${on ? " on" : ""}`);
+        row.type = "button";
+        const head = h("div", "sk-citepick-top");
+        head.append(h("span", "sk-citepick-auth", `${r.authors || r.key}${r.year ? ` (${r.year})` : ""}`));
+        if (r.venue) head.append(h("span", "sk-citepick-venue", cleanBib(r.venue)));
+        if (on) head.append(h("span", "sk-citepick-on", "已引用"));
+        row.append(head, h("div", "sk-citepick-title", cleanBib(r.title) || r.key));
+        row.onclick = (e) => {
+          e.stopPropagation();
+          const now = find(paraId)?.para?.cites ?? [];
+          const next = on ? now.filter((k) => k !== r.key) : [...now, r.key];
+          op({ op: "edit", id: paraId, fields: { cites: next } });
+          renderList();
+        };
+        list.append(row);
+      }
+    };
+    inp.oninput = renderList;
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Escape") pop.remove(); };
+    pop.append(inp, list);
+    renderList();
+    placePopover(pop, at);
+    inp.focus();
+  }
+
+  function citeChipNode(key, idx, paraId, cmd = "cite") {
+    const missing = S.refs.size > 0 && !S.refs.has(key);
+    const b = h("button", `sk-cite${missing ? " sk-cite-miss" : ""}`, formatCiteText(key, idx, cmd));
+    b.type = "button";
+    b.dataset.citeKey = key;
+    b.title = citeTooltip(key, idx);
+    b.onclick = (e) => { e.stopPropagation(); openRefPopover(b, key, paraId, idx); };
+    return b;
+  }
   function floatCardData(label) {
     const inv = (S.view?.inventory ?? []).find((x) => x.label === label);
     const info = typeof PCDraft !== "undefined" && PCDraft.floatInfo ? PCDraft.floatInfo(label) : null;
@@ -441,8 +766,8 @@ const PCSkeleton = (() => {
   }
 
   // ── text ─────────────────────────────────────────────
-  /** LaTeX prose as it reads: refs and cites as marks, math through KaTeX when it is loaded. */
-  function prose(src) {
+  /** LaTeX prose as it reads: refs and cites in paper format (clickable), math through KaTeX. */
+  function prose(src, paraId, idx) {
     const out = document.createDocumentFragment();
     const re = /\$([^$]+)\$|\\(ref|cite[tp]?|eqref)\{([^}]*)\}|\\pending\{([^}]*)\}\{([^}]*)\}|\\(?:emph|textit|textbf)\{([^}]*)\}|\\([%&#_$])|~/g;
     let at = 0;
@@ -453,7 +778,18 @@ const PCSkeleton = (() => {
         const s = h("span", "sk-math");
         if (window.katex) { try { katex.render(m[1], s, { throwOnError: false }); } catch { s.textContent = m[1]; } } else s.textContent = m[1];
         out.append(s);
-      } else if (m[2]) out.append(h("span", m[2] === "ref" || m[2] === "eqref" ? "sk-ref" : "sk-cite", m[3]));
+      } else if (m[2]) {
+        if (m[2] === "ref" || m[2] === "eqref") out.append(h("span", "sk-ref", m[3]));
+        else {
+          const keys = m[3].split(",").map((x) => x.trim()).filter(Boolean);
+          const grp = h("span", "sk-citegrp");
+          keys.forEach((k, i) => {
+            if (i > 0) grp.append(" ");
+            grp.append(citeChipNode(k, idx, paraId, m[2]));
+          });
+          out.append(grp);
+        }
+      }
       else if (m[4] != null) { const s = h("span", "sk-pend", m[5]); s.title = m[4]; out.append(s); }
       else if (m[6] != null) out.append(h("em", "", m[6]));
       else if (m[7]) out.append(m[7]);
@@ -500,7 +836,7 @@ const PCSkeleton = (() => {
     return d;
   };
 
-  function paraNode(p, n) {
+  function paraNode(p, n, idx) {
     const ts = threadsAt(p.id);
     const act = nextThread();
     const anchored = ts.some((t) => t.id === act) || S.noteAt === p.id;
@@ -509,7 +845,8 @@ const PCSkeleton = (() => {
     const busy = working();
     const reasonLine = !!p.reason || (p.touched && S.moved.has(p.id)) || isEditing(p.id, "reason");
     const floatSigs = (p.floats ?? []).map((lbl) => floatCardData(lbl));
-    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, ragOpen, busy, reasonLine, floatSigs, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
+    const citeNums = (p.cites ?? []).map((k) => [k, idx.numOf.get(k) ?? null, S.refs.has(k)]);
+    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, ragOpen, busy, reasonLine, floatSigs, citeNums, S.citeMode, S.refsTick, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
     const id = p.id;
     li.dataset.id = id;
     li.dataset.s = p.state;
@@ -580,7 +917,7 @@ const PCSkeleton = (() => {
       if (isEditing(id, "text")) li.append(field(id, "text", p.text, "sk-text", "", true));
       else {
         const t = h("div", "sk-text");
-        t.append(prose(p.text));
+        t.append(prose(p.text, id, idx));
         if (S.grew.delete(`tx:${id}`)) t.classList.add("sk-grew");
         t.ondblclick = (e) => { e.stopPropagation(); S.editing = { id, field: "text" }; draw(); };
         li.append(t);
@@ -627,8 +964,18 @@ const PCSkeleton = (() => {
       for (const lbl of p.floats) fl.append(floatCardNode(lbl));
       li.append(fl);
     }
-    const chips = [...p.cites.map((x) => ["sk-cite", x]), ...p.pending.map((x) => ["sk-pend", x])];
-    if (chips.length && !hasText) { const c = h("div", "sk-chips"); chips.forEach(([cls, x]) => c.append(h("span", cls, x))); li.append(c); }
+    if (!hasText) {
+      const c = h("div", "sk-chips");
+      for (const k of p.cites ?? []) c.append(citeChipNode(k, idx, id));
+      for (const x of p.pending ?? []) c.append(h("span", "sk-pend", x));
+      if (!id.startsWith("tmp") && S.refsList.length > 0) {
+        const addCite = h("button", "sk-cite-add", "＋引用");
+        addCite.type = "button";
+        addCite.onclick = (e) => { e.stopPropagation(); openCitePicker(addCite, id); };
+        c.append(addCite);
+      }
+      if (c.children.length) li.append(c);
+    }
     // a paragraph the author added or moved: one optional line of why, read at the next 暫存
     if (reasonLine) li.append(field(id, "reason", p.reason, "sk-reason", "理由（可空）"));
     if (S.inline) { for (const t of ts) li.append(threadNode(t)); if (S.noteAt === id) li.append(noteNode(id)); }
@@ -652,7 +999,7 @@ const PCSkeleton = (() => {
     return g;
   };
 
-  function blockNode(b, count) {
+  function blockNode(b, count, idx) {
     const id = b.id;
     const level = levelOf(b);
     const folded = S.folded.has(id);
@@ -703,13 +1050,13 @@ const PCSkeleton = (() => {
     const list = group(h("div", "sk-paras"), "paras");
     list.dataset.block = id;
     list.append(gap(`g:${id}:0`, () => add("para", { block: id, at: 0 })));
-    b.paras.forEach((p, i) => { list.append(paraNode(p, count.n++), gap(`g:${id}:${i + 1}`, () => add("para", { block: id, at: i + 1 }))); });
+    b.paras.forEach((p, i) => { list.append(paraNode(p, count.n++, idx), gap(`g:${id}:${i + 1}`, () => add("para", { block: id, at: i + 1 }))); });
     box.append(list);
     if (S.inline) { for (const t of threadsAt(id)) box.append(threadNode(t)); if (S.noteAt === id) box.append(noteNode(id)); }
     return box;
   }
 
-  function canvas() {
+  function canvas(idx) {
     const c = group(h("div", "sk-canvas"), "canvas");
     const count = { n: 1 };
     for (const s of S.view.sections) {
@@ -718,7 +1065,7 @@ const PCSkeleton = (() => {
       sec.append(leaf(h("h3", "sk-stitle", SEC_ZH[s.role] ?? s.title), "title", s.title));
       const list = group(h("div", "sk-blocks"), "blocks");
       list.dataset.section = s.id;
-      s.blocks.forEach((b) => list.append(blockNode(b, count)));
+      s.blocks.forEach((b) => list.append(blockNode(b, count, idx)));
       const more = leaf(btn("＋ 框", () => add("block", { section: s.id, at: find(s.id).section.blocks.length }), "ghost sk-addblock"), "add", s.id);
       sec.append(list, more);
       c.append(sec);
@@ -730,11 +1077,23 @@ const PCSkeleton = (() => {
   const toggle = (set, k) => (set.has(k) ? set.delete(k) : set.add(k));
   const mic = (ta) => LoreChoices.mic(ta);
 
+  function formatChangeVal(c, val) {
+    if (c.field === "cites") {
+      try {
+        const arr = JSON.parse(val || "[]");
+        if (Array.isArray(arr)) return arr.length ? arr.join(", ") : "（無引用）";
+      } catch { /* fallback */ }
+    }
+    return val;
+  }
+
   function changeNode(t, c) {
     const d = h("div", "sk-change");
     d.dataset.s = c.state;
-    if (c.before) d.append(h("del", "", c.before));
-    d.append(h("ins", "", c.after));
+    const bef = formatChangeVal(c, c.before);
+    const aft = formatChangeVal(c, c.after);
+    if (bef) d.append(h("del", "", bef));
+    d.append(h("ins", "", aft));
     if (c.why) d.append(h("p", "sk-why", c.why));
     const acts = h("div", "sk-acts");
     const send = (accept) => post("/change", { thread: t.id, change: c.id, accept });
@@ -768,8 +1127,8 @@ const PCSkeleton = (() => {
     const id = t.id;
     const act = nextThread() === id;
     const openQ = isOpenQ(t);
-    const full = act || S.openThreads.has(id) || (t.kind === "refine" && t.changes.some((c) => c.state === "proposed"));
-    const d = leaf(h("div", "sk-thread"), `t:${id}`, [t, act, full]);
+    const full = act || S.openThreads.has(id) || ((t.kind === "refine" || t.kind === "verify" || t.kind === "note") && t.changes.some((c) => c.state === "proposed"));
+    const d = leaf(h("div", "sk-thread"), `t:${id}`, [t, act, full, S.refsTick, S.citeMode]);
     d.dataset.thread = id;
     d.dataset.anchor = t.anchor;
     d.dataset.kind = t.kind;
@@ -780,7 +1139,7 @@ const PCSkeleton = (() => {
       // one line: what it is and where it stands
       const line = h("button", "sk-line");
       line.type = "button";
-      const txt = t.status === "answered" ? "整理中" : t.status === "skipped" ? "略過" : t.conclusion || t.question || t.changes[0]?.why || "";
+      const txt = t.status === "answered" ? (t.kind === "verify" ? "核查中…" : "整理中") : t.status === "skipped" ? "略過" : t.conclusion || t.question || t.changes[0]?.why || "";
       line.append(tag, h("span", "sk-ltext", txt));
       line.onclick = () => { if (isOpenQ(thread(id))) S.active = id; else toggle(S.openThreads, id); draw(); reveal(id); };
       d.append(line);
@@ -821,7 +1180,35 @@ const PCSkeleton = (() => {
       d.append(opts, ta, row);
       return d;
     }
+    if (t.verify) {
+      const v = t.verify;
+      const vbar = h("div", "sk-vmeta");
+      const vbadge = h("span", `sk-verdict sk-v-${v.verdict || "insufficient"}`, VERDICT_ZH[v.verdict] ?? v.verdict);
+      vbar.append(vbadge);
+      if (v.ref_key) {
+        const idx = buildCiteIndex();
+        vbar.append(citeChipNode(v.ref_key, idx, t.anchor));
+      }
+      if (v.source_label) vbar.append(h("span", "sk-vsrc", v.source_label));
+      d.append(vbar);
+    }
     for (const m of t.messages) d.append(h("p", `sk-msg ${m.who}`, m.text));
+    if (t.verify?.quotes?.length) {
+      const ql = h("div", "sk-vquotes");
+      for (const q of t.verify.quotes) {
+        const bq = h("blockquote", "sk-vquote");
+        if (q.page != null) {
+          const pg = h("button", "sk-vpage", `p.${q.page}`);
+          pg.type = "button";
+          pg.title = "開啟本機 PDF";
+          pg.onclick = (e) => { e.stopPropagation(); if (t.verify.ref_key) openRefPdf(t.verify.ref_key); };
+          bq.append(pg, " ");
+        }
+        bq.append(document.createTextNode(q.text));
+        ql.append(bq);
+      }
+      d.append(ql);
+    }
     if (t.conclusion) d.append(h("p", "sk-concl", t.conclusion));
     for (const c of t.changes) d.append(changeNode(t, c));
     return d;
@@ -842,7 +1229,7 @@ const PCSkeleton = (() => {
     const ta = h("textarea", "sk-answer");
     ta.rows = 2;
     ta.dataset.k = key;
-    ta.placeholder = "想補充或想改的";
+    ta.placeholder = "想補充、想改的，或問 AI 某篇引用有沒有提到某件事";
     ta.value = S.drafts[key] ?? "";
     ta.oninput = () => { S.drafts[key] = ta.value; };
     const close = () => { S.noteAt = null; delete S.drafts[key]; draw(); };
@@ -1004,10 +1391,12 @@ const PCSkeleton = (() => {
   }
 
   // ── left: sections and progress ──────────────────────
-  function nav() {
+  function nav(idx) {
     const all = paras();
     const left = S.view.threads.filter(isOpenQ).length;
-    const n = leaf(h("nav", "sk-nav"), "nav", [S.view.sections.map((s) => [s.id, s.title, s.blocks.flatMap((b) => b.paras.map((p) => p.state))]), left]);
+    const refCount = idx.order.length;
+    const missCount = idx.missing.length;
+    const n = leaf(h("nav", "sk-nav"), "nav", [S.view.sections.map((s) => [s.id, s.title, s.blocks.flatMap((b) => b.paras.map((p) => p.state))]), left, refCount, missCount]);
     for (const s of S.view.sections) {
       const b = h("button", "sk-navsec");
       b.type = "button";
@@ -1022,8 +1411,142 @@ const PCSkeleton = (() => {
     const cell = (v, label) => { const c = h("span"); c.append(h("b", "", String(v)), label); return c; };
     sum.append(cell(all.length, "段"), cell(all.filter((p) => p.text).length, "有文字"), cell(all.filter((p) => p.state === "done").length, "完成"));
     if (left) sum.append(cell(left, "題"));
+    const refBtn = h("button", `sk-sum-ref${missCount ? " warn" : ""}`);
+    refBtn.type = "button";
+    refBtn.append(h("b", "", String(refCount)), missCount ? `文獻（${missCount} 缺）` : "篇文獻");
+    refBtn.onclick = () => { S.tab = "refs"; draw(); };
+    sum.append(refBtn);
     n.append(sum);
     return n;
+  }
+
+  // ── 文獻總表（比照論文 References 格式）─────────────────
+  function refsView(idx) {
+    const allKeys = [...idx.order];
+    for (const k of Object.keys(S.purposes)) if (!allKeys.includes(k)) allKeys.push(k);
+    const f = S.refFilter;
+    const q = f.q.trim().toLowerCase();
+    const items = allKeys.map((key) => {
+      const r = S.refs.get(key) || null;
+      const n = idx.numOf.get(key) ?? null;
+      const uses = idx.usedIn.get(key) ?? [];
+      const purpose = S.purposes[key] || "";
+      const missing = S.refs.size > 0 && !r;
+      return { key, r, n, uses, purpose, missing };
+    });
+    const shown = items.filter((it) => {
+      if (f.mode === "used" && !it.uses.length) return false;
+      if (f.mode === "unused" && it.uses.length) return false;
+      if (f.mode === "missing" && !it.missing) return false;
+      if (!q) return true;
+      const hay = `${it.key} ${it.r?.authors || ""} ${it.r?.year || ""} ${cleanBib(it.r?.venue || "")} ${cleanBib(it.r?.title || "")} ${cleanBib(it.r?.one_liner || "")} ${it.purpose}`.toLowerCase();
+      return q.split(/\s+/).every((w) => hay.includes(w));
+    });
+
+    const wrap = h("div", "sk-refs");
+    const bar = h("div", "sk-refs-bar");
+    const search = h("input", "sk-input sk-refs-search");
+    search.type = "search";
+    search.dataset.k = "refs:search";
+    search.placeholder = "搜尋作者、年份、期刊、標題、key…";
+    search.value = f.q;
+    search.oninput = () => { S.refFilter.q = search.value; draw(); };
+
+    const filters = h("div", "seg");
+    const counts = {
+      all: items.length,
+      used: items.filter((x) => x.uses.length).length,
+      unused: items.filter((x) => !x.uses.length).length,
+      missing: items.filter((x) => x.missing).length,
+    };
+    for (const [id, label] of [
+      ["all", `全部 ${counts.all}`],
+      ["used", `骨架已引用 ${counts.used}`],
+      ["unused", `本篇未排入 ${counts.unused}`],
+      ...(counts.missing ? [["missing", `未建檔 ${counts.missing}`]] : []),
+    ]) {
+      const b = btn(label, () => { S.refFilter.mode = id; draw(); }, "");
+      b.setAttribute("aria-pressed", String(f.mode === id));
+      filters.append(b);
+    }
+
+    const fmtSeg = h("div", "seg");
+    for (const [m, label] of [["numbered", "[1] 數字制"], ["author-year", "作者年份"]]) {
+      const b = btn(label, () => { S.citeMode = m; draw(); }, "");
+      b.setAttribute("aria-pressed", String(S.citeMode === m));
+      fmtSeg.append(b);
+    }
+    bar.append(search, filters, h("span", "sk-grow"), fmtSeg);
+    wrap.append(bar);
+
+    const list = h("div", "sk-refs-list");
+    if (!shown.length) {
+      list.append(h("p", "sk-wait", items.length ? "沒有符合條件的文獻" : "這份骨架目前還沒有引用任何文獻"));
+    }
+    for (const it of shown) {
+      const row = h("article", `sk-refrow${it.missing ? " miss" : ""}${S.highlightRef === it.key ? " hi" : ""}`);
+      const numCol = h("div", "sk-ref-num");
+      if (it.missing) numCol.append(h("span", "sk-ref-badge miss", "!"));
+      else if (it.n != null) numCol.append(h("span", "sk-ref-badge", S.citeMode === "numbered" ? `[${it.n}]` : String(it.n)));
+      else numCol.append(h("span", "sk-ref-badge unused", "—"));
+
+      const body = h("div", "sk-ref-body");
+      const bibLine = h("div", "sk-ref-bib");
+      if (it.r) {
+        if (it.r.authors) bibLine.append(h("span", "sk-ref-auth", it.r.authors), it.r.year ? ` (${it.r.year}). ` : ". ");
+        if (it.r.title) bibLine.append(h("span", "sk-ref-title", cleanBib(it.r.title)), ". ");
+        if (it.r.venue) bibLine.append(h("em", "sk-ref-venue", cleanBib(it.r.venue)), ".");
+      } else {
+        bibLine.append(h("span", "sk-ref-title", it.key), " — 文獻庫（library.bib）找不到此筆資料");
+      }
+      bibLine.append(" ", h("span", "sk-ref-key mono", it.key));
+      body.append(bibLine);
+
+      if (it.purpose) body.append(h("div", "sk-ref-note", `本篇用途：${it.purpose}`));
+      if (it.r?.one_liner) body.append(h("div", "sk-ref-note", cleanBib(it.r.one_liner)));
+
+      if (it.uses.length) {
+        const uses = h("div", "sk-ref-uses");
+        uses.append(h("span", "sk-ref-ulbl", "引用於"));
+        for (const u of it.uses) {
+          const jump = h("button", "sk-ref-para", `¶${u.n}`);
+          jump.type = "button";
+          jump.title = find(u.id)?.para?.say || `跳到第 ${u.n} 段`;
+          jump.onclick = () => {
+            S.highlightRef = null;
+            S.tab = "skeleton";
+            draw();
+            const a = S.root.querySelector(`.sk-canvas [data-id="${u.id}"]`);
+            a?.scrollIntoView({ block: "center", behavior: calm() ? "auto" : "smooth" });
+            a?.focus();
+          };
+          uses.append(jump);
+        }
+        body.append(uses);
+      }
+
+      const acts = h("div", "sk-ref-acts");
+      if (it.uses.length) {
+        const vBtn = btn("核查", (e) => {
+          if (it.uses.length === 1) triggerVerify(it.uses[0].id, it.key);
+          else menu(e.currentTarget, it.uses.map((u) => [`核查 ¶${u.n}：${(find(u.id)?.para?.say || "").slice(0, 22)}`, () => triggerVerify(u.id, it.key)]));
+        }, "btn small");
+        vBtn.disabled = working();
+        acts.append(vBtn);
+      }
+      if (it.r?.pdf_found) acts.append(btn("開 PDF", () => openRefPdf(it.key), "ghost small"));
+      if (it.r?.doi) {
+        const a = h("a", "ghost small sk-refpop-link", "DOI");
+        a.href = it.r.doi.startsWith("http") ? it.r.doi : `https://doi.org/${it.r.doi}`;
+        a.target = "_blank";
+        a.rel = "noopener";
+        acts.append(a);
+      }
+      row.append(numCol, body, acts);
+      list.append(row);
+    }
+    wrap.append(list);
+    return wrap;
   }
 
   // ── 素材 ─────────────────────────────────────────────
@@ -1172,8 +1695,8 @@ const PCSkeleton = (() => {
     const staleCount = allParas.filter(isStaleOrFailed).length;
     const bar = leaf(h("div", "sk-head"), "head", [S.tab, v.exists, v.job, v.dirty, v.can_undo, S.hints, written, busy, S.cancelled, staleCount, v.sections.map((s) => [s.id, s.title])]);
     const tabs = h("div", "seg");
-    for (const [id, label] of [["inventory", "素材"], ["skeleton", "骨架"], ["style", "風格"]]) {
-      const b = btn(label, () => { S.tab = id; if (id === "style") S.style = null; draw(); }, "");
+    for (const [id, label] of [["inventory", "素材"], ["skeleton", "骨架"], ["refs", "文獻"], ["style", "風格"]]) {
+      const b = btn(label, () => { S.tab = id; if (id === "style") S.style = null; if (id === "refs") S.highlightRef = null; draw(); }, "");
       b.setAttribute("aria-pressed", S.tab === id);
       b.disabled = id !== "inventory" && !v.exists;
       tabs.append(b);
@@ -1247,16 +1770,18 @@ const PCSkeleton = (() => {
     const top = h("div");
     if (!v) { top.append(leaf(h("p", "sk-wait", S.err ?? "…"), "wait", S.err ?? "")); return top; }
     top.append(head());
+    const idx = buildCiteIndex(v);
     const body = group(h("div", "sk-body"), `body:${v.exists ? S.tab : "inventory"}`);
     if (S.tab === "inventory" || !v.exists) body.append(inventory());
+    else if (S.tab === "refs") body.append(refsView(idx));
     else if (S.tab === "style") body.append(styleView());
     else {
       const scroll = group(h("div", "sk-scroll"), "scroll");
       const page = group(h("div", "sk-page"), "page");
-      page.append(canvas());
+      page.append(canvas(idx));
       if (!S.inline) page.append(margin());
       scroll.append(page);
-      body.append(nav(), scroll);
+      body.append(nav(idx), scroll);
       body.classList.add("sk-three");
     }
     top.append(body);
@@ -1311,9 +1836,13 @@ const PCSkeleton = (() => {
         if (opt) { e.preventDefault(); answer(t.id, "", [opt.id]); }
       }
     };
+    root.onmouseup = () => setTimeout(showSelectionBar, 10);
+    root.onkeyup = (e) => { if (e.shiftKey && e.key.startsWith("Arrow")) setTimeout(showSelectionBar, 10); else if (e.key === "Escape") closePopovers(); };
+    root.onmousedown = (e) => { if (!e.target.closest?.(".sk-selbar")) document.querySelectorAll(".sk-selbar").forEach((n) => n.remove()); };
     S.ro = new ResizeObserver(() => { if ((root.clientWidth < 900) !== S.inline) draw(); else place(); });
     S.ro.observe(root);
     draw();
+    loadRefs();
     return S.call("").then((v) => setView(v, true), (e) => { S.err = e.message; draw(); });
   }
 
@@ -1339,7 +1868,7 @@ const PCSkeleton = (() => {
   }
 
   /** Stop looking for changes (the page is put away; mount starts again). */
-  const stop = () => { clearTimeout(S.poll); clearInterval(S.clock); S.ac?.abort(); S.ac = null; S.ro?.disconnect(); };
+  const stop = () => { clearTimeout(S.poll); clearInterval(S.clock); S.ac?.abort(); S.ac = null; S.ro?.disconnect(); closePopovers(); };
 
   return { open, mount, stop, state: () => S, redraw: draw };
 })();

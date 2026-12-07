@@ -270,5 +270,5 @@ pub fn refine_thread(para: &str, mut changes: Vec<Change>, note: &str) -> Thread
         c.target = para.to_string();
     }
     let status = if changes.is_empty() { "done" } else { "open" };
-    Thread { id: String::new(), anchor: para.into(), kind: "refine".into(), status: status.into(), question: String::new(), options: vec![], messages: vec![], conclusion: note.into(), changes }
+    Thread { id: String::new(), anchor: para.into(), kind: "refine".into(), status: status.into(), question: String::new(), options: vec![], messages: vec![], conclusion: note.into(), changes, verify: None }
 }

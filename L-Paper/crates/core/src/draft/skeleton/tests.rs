@@ -534,7 +534,7 @@ fn answered(sk: &mut Skeleton, anchor: &str, answer: &str) -> String {
 }
 
 fn fill(points: &[&str], conclusion: &str, follow: Option<&str>) -> plan::FillReply {
-    plan::FillReply { points: points.iter().map(|x| x.to_string()).collect(), conclusion: conclusion.into(), gap: follow.is_some(), follow_up: follow.map(|q| plan::FollowUp { kind: "missing".into(), question: q.into(), options: vec!["a".into(), "b".into()] }), writing_notes: vec![] }
+    plan::FillReply { points: points.iter().map(|x| x.to_string()).collect(), conclusion: conclusion.into(), reply: String::new(), add_cites: vec![], suggested_say: String::new(), suggested_text: String::new(), why: String::new(), gap: follow.is_some(), follow_up: follow.map(|q| plan::FollowUp { kind: "missing".into(), question: q.into(), options: vec!["a".into(), "b".into()] }), writing_notes: vec![] }
 }
 
 #[test]
@@ -782,4 +782,55 @@ fn doc_profile_switches_skeleton_planner_prompt_between_paper_and_book_chapter()
     assert!(chap_p.user.contains("Earlier chapters already covered"));
     assert!(chap_p.user.contains("Motivate notation and signal model."));
     assert!(chap_p.user.contains("Lay out this chapter's sections and paragraphs now."));
+}
+
+#[test]
+fn citation_edit_undo_match_and_verify_flow() {
+    use crate::draft::material::{match_refs, RefInfo};
+
+    // 1. Edit cites & undo
+    let mut sk = small();
+    let mut fields = serde_json::Map::new();
+    fields.insert("cites".into(), serde_json::json!(["chen2020chest", "lee2021", "chen2020chest"]));
+    sk.apply(Op::Edit { id: "p1".into(), fields }).unwrap();
+    assert_eq!(sk.para("p1").unwrap().cites, vec!["chen2020chest", "lee2021"]);
+    sk.apply(Op::Undo).unwrap();
+    assert!(sk.para("p1").unwrap().cites.is_empty());
+
+    // 2. Natural-language fuzzy match ("Chen 2020 Chest")
+    let refs = vec![
+        RefInfo { key: "chen2020chest".into(), authors: "Chen et al.".into(), year: "2020".into(), venue: "Chest".into(), title: "Supine posture and diagnostic error in lung ultrasound".into(), ..Default::default() },
+        RefInfo { key: "smith2019".into(), authors: "Smith et al.".into(), year: "2019".into(), venue: "Radiology".into(), title: "Deep learning for chest X-ray".into(), ..Default::default() },
+    ];
+    let hit = match_refs("我引用了 Chen 2020 Chest，請問它有沒有提到躺姿誤診率？", &refs, 3);
+    assert_eq!(hit.len(), 1);
+    assert_eq!(hit[0].key, "chen2020chest");
+
+    // 3. Intent routing for citation verification
+    let matched_keys: Vec<String> = hit.iter().map(|r| r.key.clone()).collect();
+    assert_eq!(plan::detect_verify_intent("這篇 Chen 2020 Chest 有沒有提到躺姿誤診率？我這樣寫適不適合？", &matched_keys, &[]), Some("chen2020chest".into()));
+    assert_eq!(plan::detect_verify_intent("這裡補充一下樣本數是 120 例", &[], &["chen2020chest".into()]), None);
+
+    // 4. Verify thread + proposed cites/say changes + decide
+    sk.para_mut("p1").unwrap().cites = vec!["chen2020chest".into(), "smith2019".into()];
+    let tid = sk.add_thread(Thread { anchor: "p1".into(), kind: "verify".into(), status: "answered".into(), messages: vec![Msg { who: "me".into(), text: "核查".into() }], ..Default::default() });
+    assert!(tid.starts_with('v'));
+    let vr = plan::VerifyReply {
+        verdict: "unsupported".into(),
+        summary: "本機 PDF 第 4 頁僅討論坐姿，未提及躺姿誤診率。".into(),
+        conclusion: "未提及躺姿誤診率".into(),
+        quotes: vec![VerifyQuote { text: "All patients were scanned upright.".into(), page: Some(4) }],
+        suggested_say: "坐姿掃描的比較".into(),
+        suggested_text: String::new(),
+        remove_cite: true,
+        why: "原文未支持躺姿誤診說法".into(),
+    };
+    plan::apply_verify(&mut sk, &tid, "chen2020chest", "本機 PDF（第 4 頁）", vr);
+    let t = sk.thread(&tid).unwrap();
+    assert_eq!(t.verify.as_ref().unwrap().verdict, "unsupported");
+    assert_eq!(t.changes.len(), 2);
+    sk.decide(&tid, "c1", true).unwrap();
+    sk.decide(&tid, "c2", true).unwrap();
+    assert_eq!(sk.para("p1").unwrap().say, "坐姿掃描的比較");
+    assert_eq!(sk.para("p1").unwrap().cites, vec!["smith2019"]);
 }

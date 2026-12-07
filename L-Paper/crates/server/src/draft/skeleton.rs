@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/skeleton/convert", post(post_convert))
         .route("/api/papers/{name}/draft/skeleton/answer", post(post_answer))
         .route("/api/papers/{name}/draft/skeleton/note", post(post_note))
+        .route("/api/papers/{name}/draft/skeleton/verify", post(post_verify))
         .route("/api/papers/{name}/draft/skeleton/write", post(post_write))
         .route("/api/papers/{name}/draft/skeleton/pregen", post(post_pregen))
         .route("/api/papers/{name}/draft/skeleton/cancel", post(super::cancel_draft))
@@ -78,7 +79,11 @@ fn settle(dir: &Path, k: &mut Skeleton) -> Vec<String> {
             p.busy = None;
         }
     }
-    k.threads.iter().filter(|t| t.status == "answered" && !is_live(dir, &format!("fill:{}", t.id))).map(|t| t.id.clone()).collect()
+    k.threads
+        .iter()
+        .filter(|t| t.status == "answered" && t.kind != "verify" && !is_live(dir, &format!("fill:{}", t.id)))
+        .map(|t| t.id.clone())
+        .collect()
 }
 
 // ── load, change, save ───────────────────────────────────
@@ -536,7 +541,38 @@ fn spawn_fill_with(s: &Shared, c: &Ctx, thread: String, model: Option<String>) {
         let target = fill_target(&k, &t.anchor);
         let _para = target.as_ref().and_then(|p| hold(&c2.draft_dir, &format!("para:{p}")));
         let record = pc_core::draft::fallback::cut(&ds::records_text_in(&c2.draft_dir, &sess.records, usize::MAX), 64_000);
-        let prompt = skp::fill_prompt(&c2.key_value, &k, &t, &record);
+        let all_refs = pc_core::draft::material::workspace_refs(&c2.ws, &c2.dir);
+        let paper_refs = pc_core::draft::material::refs(&c2.ws, &c2.dir);
+        let author_text: String = t.messages.iter().filter(|m| m.who == "me").map(|m| m.text.as_str()).collect::<Vec<_>>().join(" ");
+        let mut primary_keys: Vec<String> = vec![];
+        if let Some(pid) = &target {
+            if let Some(p) = k.para(pid) {
+                for ck in &p.cites {
+                    if !primary_keys.contains(ck) {
+                        primary_keys.push(ck.clone());
+                    }
+                }
+            }
+            if let Some(b) = k.block_of(pid) {
+                for bp in &b.paras {
+                    for ck in &bp.cites {
+                        if !primary_keys.contains(ck) {
+                            primary_keys.push(ck.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for m in pc_core::draft::material::match_refs(&author_text, &all_refs, 5) {
+            if !primary_keys.contains(&m.key) {
+                primary_keys.push(m.key.clone());
+            }
+        }
+        let primary: Vec<&pc_core::draft::material::RefInfo> = primary_keys.iter().filter_map(|k| all_refs.iter().find(|r| &r.key == k)).collect();
+        let others: Vec<&pc_core::draft::material::RefInfo> = paper_refs.iter().filter(|r| !primary_keys.contains(&r.key)).collect();
+        let refs_ctx = pc_core::draft::material::format_refs_for_prompt(&primary, &others);
+        let known_cites: BTreeSet<String> = all_refs.iter().map(|r| r.key.clone()).collect();
+        let prompt = skp::fill_prompt_with_refs(&c2.key_value, &k, &t, &record, &refs_ctx);
         let eng = engines(&s2);
         let r = tokio::select! {
             _ = super::wait_cancel(&mut cancel) => {
@@ -575,7 +611,7 @@ fn spawn_fill_with(s: &Shared, c: &Ctx, thread: String, model: Option<String>) {
             let notes = std::mem::take(&mut reply.writing_notes);
             let at = k.thread(&thread).filter(|t| !k.orphaned.contains(&t.id)).and_then(|t| fill_target(k, &t.anchor));
             // the paragraph where it is now (its busy mark cleared); removed meanwhile: dropped
-            skp::apply_fill(k, &thread, reply, &ids);
+            skp::apply_fill_with_cites(k, &thread, reply, &ids, &known_cites);
             // how to write, said in the answer: 寫法筆記 on that paragraph
             if let Some(pid) = at {
                 let section = k.section_of(&pid).map(|s| sk::old_section(s).to_string()).unwrap_or_default();
@@ -655,12 +691,78 @@ struct NoteBody {
 }
 
 /// Something the author says about a paragraph or a block unasked: a `note` thread, folded in
-/// like an answer.
+/// like an answer — or routed to citation verification (`verify`) when asking whether a cited
+/// paper supports a claim.
 async fn post_note(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<NoteBody>) -> Resp {
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
-    if b.text.trim().is_empty() {
+    let text = b.text.trim().to_string();
+    if text.is_empty() {
         return bad("說說看");
     }
+    let all_refs = pc_core::draft::material::workspace_refs(&c.ws, &c.dir);
+    let matched_keys: Vec<String> = pc_core::draft::material::match_refs(&text, &all_refs, 3).into_iter().map(|r| r.key.clone()).collect();
+    let (sess, route) = tri!(
+        with_sk(&c.draft_dir, |sess| {
+            let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
+            clear_failed(k);
+            if !k.has(&b.anchor) {
+                return Err("沒有這一段或這個框".into());
+            }
+            let target = fill_target(k, &b.anchor);
+            let para_cites: Vec<String> = target.as_deref().and_then(|pid| k.para(pid)).map(|p| p.cites.clone()).unwrap_or_default();
+            if let Some(ref_key) = skp::detect_verify_intent(&text, &matched_keys, &para_cites) {
+                let id = k.add_thread(sk::Thread {
+                    anchor: b.anchor.clone(),
+                    kind: "verify".into(),
+                    status: "answered".into(),
+                    messages: vec![sk::Msg { who: "me".into(), text: text.clone() }],
+                    ..Default::default()
+                });
+                if let Some(p) = target.and_then(|p| k.para_mut(&p)) {
+                    p.busy = Some("verify".into());
+                }
+                return Ok((id, Some(ref_key)));
+            }
+            let id = k.add_thread(sk::Thread { anchor: b.anchor.clone(), kind: "note".into(), status: "answered".into(), messages: vec![sk::Msg { who: "me".into(), text: text.clone() }], ..Default::default() });
+            if let Some(p) = target.and_then(|p| k.para_mut(&p)) {
+                p.busy = Some("fill".into());
+            }
+            Ok((id, None))
+        })
+        .await
+    );
+    match route {
+        (id, Some(ref_key)) => spawn_verify(&s, &c, id, ref_key, text, None),
+        (id, None) => spawn_fill(&s, &c, id),
+    }
+    reply(&c, &sess)
+}
+
+// ── 引文核查 (Citation Claim Verification) ───────────────
+
+#[derive(Deserialize, Default)]
+struct VerifyBody {
+    anchor: String,
+    #[serde(default)]
+    ref_key: String,
+    #[serde(default)]
+    claim: String,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+async fn post_verify(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuery(q): AxQuery<ChapterQuery>, Json(b): Json<VerifyBody>) -> Resp {
+    let mref = tri!(super::model_ref(b.model.as_deref()));
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    let ref_key = b.ref_key.trim().to_string();
+    let claim = b.claim.trim().to_string();
+    let user_msg = if !claim.is_empty() {
+        claim.clone()
+    } else if !ref_key.is_empty() {
+        format!("核查引用 {ref_key} 是否支持本段論點")
+    } else {
+        "核查本段引用是否支持論點".into()
+    };
     let (sess, id) = tri!(
         with_sk(&c.draft_dir, |sess| {
             let k = sess.skeleton.as_mut().filter(|k| k.exists()).ok_or("還沒有骨架")?;
@@ -669,16 +771,291 @@ async fn post_note(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
                 return Err("沒有這一段或這個框".into());
             }
             let target = fill_target(k, &b.anchor);
-            let id = k.add_thread(sk::Thread { anchor: b.anchor.clone(), kind: "note".into(), status: "answered".into(), messages: vec![sk::Msg { who: "me".into(), text: b.text.trim().to_string() }], ..Default::default() });
+            let id = k.add_thread(sk::Thread {
+                anchor: b.anchor.clone(),
+                kind: "verify".into(),
+                status: "answered".into(),
+                messages: vec![sk::Msg { who: "me".into(), text: user_msg.clone() }],
+                ..Default::default()
+            });
             if let Some(p) = target.and_then(|p| k.para_mut(&p)) {
-                p.busy = Some("fill".into());
+                p.busy = Some("verify".into());
             }
             Ok(id)
         })
         .await
     );
-    spawn_fill(&s, &c, id);
+    spawn_verify(&s, &c, id, ref_key, user_msg, mref);
     reply(&c, &sess)
+}
+
+struct RefEvidence {
+    bib_header: String,
+    source_label: String,
+    evidence: String,
+    has_full_text: bool,
+}
+
+fn find_reader_match(rdir: &Path, ref_info: &pc_core::draft::material::RefInfo) -> Option<crate::reader::ReaderPaper> {
+    let want_doi = crate::reader::norm_doi(&ref_info.doi);
+    let want_title: String = pc_core::bib::clean(&ref_info.title).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let papers = crate::reader::list_papers(rdir);
+    if !want_doi.is_empty() {
+        if let Some(p) = papers.iter().find(|p| !p.doi.is_empty() && p.doi == want_doi) {
+            return Some(p.clone());
+        }
+    }
+    if want_title.len() >= 12 {
+        if let Some(p) = papers.iter().find(|p| {
+            let t: String = pc_core::bib::clean(&p.title).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+            !t.is_empty() && t == want_title
+        }) {
+            return Some(p.clone());
+        }
+    }
+    None
+}
+
+fn extract_relevant_pdf_pages(pdf_path: &Path, query: &str) -> Option<(Vec<u32>, String)> {
+    let bytes = std::fs::read(pdf_path).ok()?;
+    let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes).ok()?;
+    if pages.is_empty() {
+        return None;
+    }
+    let q_words: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3 && !matches!(*w, "the" | "and" | "for" | "with" | "from" | "that" | "this" | "are" | "was" | "were" | "have" | "has"))
+        .map(str::to_string)
+        .collect();
+    let mut scored: Vec<(usize, usize, String)> = pages
+        .into_iter()
+        .enumerate()
+        .map(|(idx, text)| {
+            let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let low = clean.to_lowercase();
+            let mut score = 0usize;
+            for w in &q_words {
+                if low.contains(w) {
+                    score += 1;
+                }
+            }
+            // Boost abstract/results/discussion pages slightly when query has few ASCII words (e.g. Chinese claim)
+            if idx == 0 {
+                score += 1;
+            }
+            (score, idx + 1, clean)
+        })
+        .filter(|(_, _, t)| !t.is_empty())
+        .collect();
+    if scored.is_empty() {
+        return None;
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut picked: Vec<(usize, String)> = scored.into_iter().take(5).map(|(_, p, t)| (p, t)).collect();
+    picked.sort_by_key(|(p, _)| *p);
+    let mut out = String::new();
+    let mut page_nums = Vec::new();
+    for (p, t) in picked {
+        let chunk: String = t.chars().take(3600).collect();
+        if out.len() + chunk.len() > 18_000 {
+            break;
+        }
+        page_nums.push(p as u32);
+        out.push_str(&format!("[p.{p}]\n{chunk}\n\n"));
+    }
+    (!page_nums.is_empty()).then_some((page_nums, out))
+}
+
+async fn gather_ref_evidence(ws: &Path, ref_info: &pc_core::draft::material::RefInfo, query: &str) -> RefEvidence {
+    let by = [ref_info.authors.as_str(), ref_info.year.as_str(), ref_info.venue.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+    let bib_header = format!(
+        "{} — {} ({}){}",
+        ref_info.key,
+        if ref_info.title.is_empty() { "?" } else { &ref_info.title },
+        if by.is_empty() { "?" } else { &by },
+        if ref_info.doi.is_empty() { String::new() } else { format!(" | DOI: {}", ref_info.doi) }
+    );
+    let mut parts: Vec<String> = vec![];
+    let mut sources: Vec<String> = vec![];
+    let mut has_full_text = false;
+
+    // Tier 1: Local PDF (configured pdf_dir via notes.csv) or L-Reader's stored PDF
+    let (_entries, notes) = crate::load_library(ws);
+    let note = notes.iter().find(|n| n.key == ref_info.key).cloned().unwrap_or_else(|| pc_core::bib::Note { key: ref_info.key.clone(), doi: ref_info.doi.clone(), ..Default::default() });
+    let mut pdf_path = crate::pdf_dir().and_then(|d| pc_core::bib::find_pdf(&d, &note));
+
+    // Tier 2: L-Reader annotations / quotes (+ fallback PDF inside L-Reader folder)
+    let mut reader_notes_text = String::new();
+    if let Some(rdir) = crate::reader::reader_dir() {
+        if let Some(rp) = find_reader_match(&rdir, ref_info) {
+            if pdf_path.is_none() {
+                let p_folder = rdir.join("papers").join(&rp.sha);
+                if let Ok(rd) = std::fs::read_dir(&p_folder) {
+                    pdf_path = rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")));
+                }
+            }
+            let mats = crate::reader::material(&rdir, &rp.sha);
+            if !mats.is_empty() {
+                for m in mats.iter().take(25) {
+                    let pg = if m.page > 0 { format!("[p.{}] ", m.page) } else { String::new() };
+                    let note_s = if m.note.is_empty() { String::new() } else { format!(" (Note: {})", m.note) };
+                    reader_notes_text.push_str(&format!("- {pg}{}{note_s}\n", m.text));
+                }
+            }
+        }
+    }
+
+    if let Some(path) = pdf_path {
+        let q_owned = query.to_string();
+        if let Ok(Some((pages, text))) = tokio::task::spawn_blocking(move || extract_relevant_pdf_pages(&path, &q_owned)).await {
+            has_full_text = true;
+            let p_str = pages.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("、");
+            sources.push(format!("本機 PDF（第 {p_str} 頁）"));
+            parts.push(format!("### Full-text excerpts from local PDF\n{text}"));
+        }
+    }
+
+    if !reader_notes_text.is_empty() {
+        sources.push("L-Reader 閱讀筆記".into());
+        parts.push(format!("### L-Reader highlights and quotes\n{reader_notes_text}"));
+    }
+
+    // Tier 3: Online abstract (OpenAlex / Semantic Scholar) when full text was not found locally
+    if !has_full_text && !ref_info.doi.is_empty() {
+        let oa = crate::refimport::openalex(&ref_info.doi).await;
+        let abs = if !oa.abstract_text.trim().is_empty() {
+            oa.abstract_text
+        } else {
+            crate::refimport::semantic_scholar_abstract(&ref_info.doi).await
+        };
+        if !abs.trim().is_empty() {
+            sources.push("線上摘要（無本機 PDF）".into());
+            parts.push(format!("### Online Abstract\n{}", abs.trim()));
+        }
+    }
+
+    // Tier 4: Library notes
+    let mut lib_note = String::new();
+    if !ref_info.purpose.is_empty() {
+        lib_note.push_str(&format!("Paper citation purpose: {}\n", ref_info.purpose));
+    }
+    if !ref_info.one_liner.is_empty() {
+        lib_note.push_str(&format!("One-liner: {}\n", ref_info.one_liner));
+    }
+    if !ref_info.summary.is_empty() {
+        lib_note.push_str(&format!("Summary: {}\n", ref_info.summary));
+    }
+    if !lib_note.is_empty() {
+        if sources.is_empty() {
+            sources.push("文獻庫筆記（無本機 PDF）".into());
+        }
+        parts.push(format!("### Reference library notes\n{lib_note}"));
+    }
+
+    let source_label = if sources.is_empty() {
+        "僅有書目（無本機 PDF 與摘要）".into()
+    } else {
+        sources.join("＋")
+    };
+    RefEvidence { bib_header, source_label, evidence: parts.join("\n"), has_full_text }
+}
+
+fn spawn_verify(s: &Shared, c: &Ctx, thread: String, ref_key: String, claim: String, model: Option<String>) {
+    let Some(held) = hold(&c.draft_dir, &format!("verify:{thread}")) else { return };
+    let (s2, c2) = (s.clone(), own(c));
+    let mut cancel = super::cancel_rx(s, &c.draft_dir);
+    tokio::spawn(async move {
+        let _held = held;
+        let Ok(sess) = load(&c2.draft_dir) else { return };
+        let Some(k) = sess.skeleton.clone() else { return };
+        let Some(t) = k.thread(&thread).cloned() else { return };
+        let target = fill_target(&k, &t.anchor);
+        let _para = target.as_ref().and_then(|p| hold(&c2.draft_dir, &format!("para:{p}")));
+        let para = target.as_deref().and_then(|pid| k.para(pid)).cloned().unwrap_or_default();
+
+        let all_refs = pc_core::draft::material::workspace_refs(&c2.ws, &c2.dir);
+        let found = if !ref_key.is_empty() {
+            all_refs.iter().find(|r| r.key == ref_key).cloned()
+        } else {
+            pc_core::draft::material::match_refs(&claim, &all_refs, 1).into_iter().next().cloned()
+        };
+
+        let Some(ref_info) = found else {
+            let reply = skp::VerifyReply {
+                verdict: "insufficient".into(),
+                summary: format!(
+                    "在目前工作區的文獻庫（library.bib）裡找不到「{}」，因此無法查證內容。請先到上方「文獻」分頁或文獻庫確認 key，或匯入該篇文獻後再核查。",
+                    if ref_key.is_empty() { "你提到的論文" } else { &ref_key }
+                ),
+                conclusion: "文獻庫中找不到此篇文獻".into(),
+                ..Default::default()
+            };
+            let _ = with_sk(&c2.draft_dir, |sess| {
+                if let Some(k) = sess.skeleton.as_mut() {
+                    skp::apply_verify(k, &thread, &ref_key, "文獻庫無此篇", reply);
+                }
+                Ok(())
+            })
+            .await;
+            return;
+        };
+
+        let search_query = format!("{} {} {}", claim, para.say, para.points.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "));
+        let ev = gather_ref_evidence(&c2.ws, &ref_info, &search_query).await;
+        let pts: Vec<String> = para.points.iter().map(|p| p.text.clone()).collect();
+        let prompt = skp::verify_prompt(&skp::VerifyPromptInput {
+            para_say: &para.say,
+            para_points: &pts,
+            para_text: &para.text,
+            claim: &claim,
+            ref_bib: &ev.bib_header,
+            source_label: &ev.source_label,
+            evidence: &ev.evidence,
+            has_full_text: ev.has_full_text,
+        });
+        let eng = engines(&s2);
+        let r = tokio::select! {
+            _ = super::wait_cancel(&mut cancel) => {
+                let _ = with_sk(&c2.draft_dir, |sess| {
+                    if let Some(k) = sess.skeleton.as_mut() {
+                        if let Some(pid) = &target && let Some(p) = k.para_mut(pid) && p.busy.as_deref() == Some("verify") {
+                            p.busy = None;
+                        }
+                        if let Some(th) = k.thread_mut(&thread) && th.status == "answered" {
+                            th.status = "done".into();
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+                return;
+            }
+            res = engine::structured(&eng, skp::VERIFY_TASK, &prompt, skp::verify_schema(), model.as_deref(), skp::parse_verify) => res,
+        };
+        let reply = match r {
+            Ok((v, _)) => v,
+            Err(e) => {
+                eprintln!("引文核查 {thread}: {e}");
+                skp::VerifyReply {
+                    verdict: "insufficient".into(),
+                    summary: format!("引文核查失敗：{e}"),
+                    conclusion: "核查失敗".into(),
+                    ..Default::default()
+                }
+            }
+        };
+        let _ = with_sk(&c2.draft_dir, |sess| {
+            if let Some(k) = sess.skeleton.as_mut() {
+                if k.thread(&thread).is_none_or(|t| t.status != "answered") {
+                    return Ok(());
+                }
+                skp::apply_verify(k, &thread, &ref_info.key, &ev.source_label, reply);
+            }
+            Ok(())
+        })
+        .await;
+    });
 }
 
 // ── 文字 ─────────────────────────────────────────────────
