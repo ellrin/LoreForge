@@ -207,6 +207,43 @@ fn is_float(p: &str) -> bool {
     ["\\begin{table", "\\begin{figure", "\\begin{algorithm", "\\begin{sidewaystable", "\\begin{sidewaysfigure"].iter().any(|k| t.starts_with(k))
 }
 
+/// Extract the first `\label{...}` inside a float block.
+fn float_label(tex: &str) -> Option<&str> {
+    let i = tex.find("\\label{")?;
+    let rest = &tex[i + 7..];
+    let end = rest.find('}')?;
+    let lbl = rest[..end].trim();
+    (!lbl.is_empty()).then_some(lbl)
+}
+
+/// Place each float immediately after the first prose paragraph in `paras` that cites its `\label{...}`
+/// (preserving order when multiple floats are first cited in the same paragraph). Floats with no
+/// matching reference in this section are appended at the end.
+pub(crate) fn interleave_floats_near_first_ref(paras: Vec<String>, floats: Vec<String>) -> Vec<String> {
+    if floats.is_empty() {
+        return paras;
+    }
+    let mut after: Vec<Vec<String>> = vec![Vec::new(); paras.len()];
+    let mut trailing: Vec<String> = Vec::new();
+    for fl in floats {
+        let target_idx = float_label(&fl).and_then(|lbl| {
+            let needle = format!("{{{lbl}}}");
+            paras.iter().position(|p| !is_float(p) && p.contains(&needle))
+        });
+        match target_idx {
+            Some(idx) => after[idx].push(fl),
+            None => trailing.push(fl),
+        }
+    }
+    let mut out = Vec::with_capacity(paras.len() + trailing.len());
+    for (i, p) in paras.into_iter().enumerate() {
+        out.push(p);
+        out.extend(after[i].drain(..));
+    }
+    out.extend(trailing);
+    out
+}
+
 /// Does a section have text of its own (not only `\subsection{…}` headings)?
 pub(crate) fn has_prose(s: &paper::Section) -> bool {
     s.paragraphs.iter().any(|p| {
@@ -376,9 +413,9 @@ pub(crate) fn place_with_profile(
                 }
             }
         }
-        target.paragraphs = paras;
-        target.paragraphs.extend(floats);
-        target.paragraphs.extend(stand_ins);
+        let mut all_floats = floats;
+        all_floats.extend(stand_ins);
+        target.paragraphs = interleave_floats_near_first_ref(paras, all_floats);
         pc_core::open::write_section(dir, &target)?;
         done.sections.push((d.section.clone(), pc_core::text::strip_latex(&target.title)));
     }
