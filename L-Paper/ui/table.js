@@ -166,6 +166,35 @@ const PCTable = (() => {
     });
   }
 
+  // Prevent WKWebView/Chrome from breaking a line right after `(`/`[` or before `)`/`]` around inline KaTeX spans.
+  function glueMathDelims(root) {
+    if (!root?.querySelectorAll) return root;
+    root.querySelectorAll(".katex").forEach((k) => {
+      const parent = k.parentNode;
+      if (!parent) return;
+      const prev = k.previousSibling;
+      const next = k.nextSibling;
+      const prevMatch = prev && prev.nodeType === 3 ? prev.textContent.match(/([(\[]+)$/) : null;
+      const nextMatch = next && next.nodeType === 3 ? next.textContent.match(/^([)\],.;:]+)/) : null;
+      if (!prevMatch && !nextMatch) return;
+      const wrap = document.createElement("span");
+      wrap.style.whiteSpace = "nowrap";
+      parent.insertBefore(wrap, k);
+      if (prevMatch) {
+        const delim = prevMatch[1];
+        prev.textContent = prev.textContent.slice(0, -delim.length);
+        wrap.append(document.createTextNode(delim));
+      }
+      wrap.append(k);
+      if (nextMatch) {
+        const delim = nextMatch[1];
+        next.textContent = next.textContent.slice(delim.length);
+        wrap.append(document.createTextNode(delim));
+      }
+    });
+    return root;
+  }
+
   // ── drawing ──
   function draw(box) {
     const { p, t } = box;
@@ -180,11 +209,20 @@ const PCTable = (() => {
       const b = el("b", "", "Table");
       if (t.label) { const lab = el("span", "pc-lab", n ?? ""); lab.dataset.key = t.label; b.append(lab); }
       b.append(". ");
-      c.append(b, PCTex.render(t.caption ?? ""));
+      c.append(b, glueMathDelims(PCTex.render(t.caption ?? "")));
       return c;
     };
     if (!t.caption_below) { const c = cap(); if (c) fig.append(c); }
     const table = el("table");
+    const colsepPt = (() => {
+      const m = String(t.colsep ?? "").match(/^([0-9.]+)pt$/);
+      return m ? parseFloat(m[1]) : 5.0;
+    })();
+    const padPx = (c) => {
+      const l = (c === 0 && t.trim_left) ? 0 : Math.max(2, Math.round(colsepPt * 1.1));
+      const r = (c === (t.cols?.length ?? 1) - 1 && t.trim_right) ? 0 : Math.max(2, Math.round(colsepPt * 1.1));
+      return [l, r];
+    };
     const colWidths = (t.cols ?? []).map((spec) => {
       const s = String(spec ?? "");
       const mRel = s.match(/(?:>\{[^}]*\})?[pmb]\{([0-9.]+)\\(?:linewidth|textwidth|columnwidth)\}$/);
@@ -201,10 +239,16 @@ const PCTable = (() => {
       if (allPt) {
         const knownSum = colWidths.reduce((s, w) => s + (w ? w.val : 0), 0);
         const avg = knownSum / Math.max(1, colWidths.filter((w) => w != null).length);
-        const total = colWidths.reduce((s, w) => s + (w ? w.val : avg), 0) || 1;
-        colWidths.forEach((w) => {
+        // Match LaTeX geometry 1:1: each column's box width = p{w} + left/right \tabcolsep.
+        const boxWidths = colWidths.map((w, i) => {
+          const leftSep = (i === 0 && t.trim_left) ? 0 : colsepPt;
+          const rightSep = (i === colWidths.length - 1 && t.trim_right) ? 0 : colsepPt;
+          return (w ? w.val : avg) + leftSep + rightSep;
+        });
+        const total = boxWidths.reduce((s, x) => s + x, 0) || 1;
+        boxWidths.forEach((bw) => {
           const col = el("col");
-          col.style.width = `${(((w ? w.val : avg) / total) * 100).toFixed(1)}%`;
+          col.style.width = `${((bw / total) * 100).toFixed(2)}%`;
           cg.append(col);
         });
       } else {
@@ -215,7 +259,7 @@ const PCTable = (() => {
         colWidths.forEach((w) => {
           const col = el("col");
           const frac = w != null ? w.val / total : (rem / unknownCount) / total;
-          col.style.width = `${(frac * 100).toFixed(1)}%`;
+          col.style.width = `${(frac * 100).toFixed(2)}%`;
           cg.append(col);
         });
       }
@@ -236,15 +280,19 @@ const PCTable = (() => {
         const align = rawSpec.includes("\\raggedleft") ? "r" : rawSpec.includes("\\centering") ? "c" : rawSpec.includes("\\raggedright") ? "l" : rawSpec.replace(/[@{}|]/g, "")[0];
         td.style.textAlign = align === "c" ? "center" : align === "r" ? "right" : "left";
         td.style.whiteSpace = "normal";
-        td.style.overflowWrap = "break-word";
+        td.style.overflowWrap = "normal";
         td.style.wordBreak = "normal";
         td.style.verticalAlign = "top";
+        td.style.boxSizing = "border-box";
+        const [pl, pr] = padPx(c);
+        td.style.paddingLeft = `${pl}px`;
+        td.style.paddingRight = `${pr}px`;
         const rowGap = t.gaps?.[r];
         if (rowGap) {
           const gm = String(rowGap).match(/^([0-9.]+)pt$/);
           if (gm) td.style.paddingBottom = `${Math.round(parseFloat(gm[1]) * 1.4 + 4)}px`;
         }
-        td.append(PCTex.render(cell.text));
+        td.append(glueMathDelims(PCTex.render(cell.text)));
         // rules: above this row, and below the last row
         const lineStyle = (rules, col) => {
           let w = 0;
