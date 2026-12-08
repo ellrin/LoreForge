@@ -219,7 +219,12 @@ impl Agy {
         if self.vision {
             a.extend(VISION_EXTRA_ARGS.iter().map(|x| x.to_string()));
         }
-        if let Some(e) = req.effort.as_ref().or(self.effort.as_ref()) {
+        // AGY model IDs like `gemini-4-neon-low` / `gemini-4-hydrogen-medium` already encode
+        // their effort level; passing `--effort` alongside them causes `agy` to reject the call.
+        let model_has_effort = ["-low", "-medium", "-high", "-xhigh", "-max"].iter().any(|s| self.model.ends_with(s));
+        if !model_has_effort
+            && let Some(e) = req.effort.as_ref().or(self.effort.as_ref())
+        {
             a.extend(["--effort".into(), e.clone()]);
         }
         if let Some(schema) = &req.json_schema {
