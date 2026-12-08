@@ -322,6 +322,150 @@ pub async fn share(State(s): State<Shared>, Path(id): Path<String>, Body(b): Bod
     Ok(Json(json!({ "ok": true })))
 }
 
+#[derive(Serialize)]
+pub struct RefItem {
+    pub key: String,
+    pub title: String,
+    pub url: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pmid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arxiv: Option<String>,
+    pub asked_by: String,
+    pub question: String,
+    pub summary: String,
+}
+
+fn ref_host(url: &str) -> String {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    rest.split('/').next().unwrap_or("").to_string()
+}
+
+fn extract_pmid(url: &str) -> Option<String> {
+    let low = url.to_ascii_lowercase();
+    let i = low.find("pubmed.ncbi.nlm.nih.gov/")?;
+    let rest = &url[i + "pubmed.ncbi.nlm.nih.gov/".len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+fn extract_doi(url: &str) -> Option<String> {
+    let low = url.to_ascii_lowercase();
+    let i = low.find("doi.org/")?;
+    let rest = url[i + "doi.org/".len()..].trim_matches('/');
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+fn extract_arxiv(url: &str) -> Option<String> {
+    let low = url.to_ascii_lowercase();
+    let i = low.find("arxiv.org/")?;
+    let rest = &url[i + "arxiv.org/".len()..];
+    let id = rest.strip_prefix("abs/").or_else(|| rest.strip_prefix("pdf/"))?.trim_end_matches(".pdf").trim_matches('/');
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+fn collect_references(s: &Shared, id: &str) -> Res<Vec<RefItem>> {
+    let meeting = s.cx.store.meeting(id)?;
+    let queries = s.cx.store.queries(id)?;
+    let mut out: Vec<RefItem> = Vec::new();
+    for q in queries {
+        let asked_by = if q.seat == lc_core::AUTHOR { "作者".to_string() } else { meeting.name_of(&q.seat) };
+        let summary: String = q.answer.trim().chars().take(160).collect();
+        for src in q.sources {
+            let url = src.url.trim().to_string();
+            if url.is_empty() || out.iter().any(|x| x.url == url) {
+                continue;
+            }
+            let raw_title = src.title.trim();
+            let (source, title) = if let Some(rest) = raw_title.strip_prefix('[')
+                && let Some((tag, t)) = rest.split_once(']')
+            {
+                (tag.trim().to_string(), t.trim().to_string())
+            } else {
+                let host = ref_host(&url);
+                let tag = if host.contains("pubmed") {
+                    "PubMed".into()
+                } else if host.contains("arxiv") {
+                    "arXiv".into()
+                } else if host.contains("doi.org") {
+                    "DOI".into()
+                } else {
+                    host
+                };
+                (tag, if raw_title.is_empty() { url.clone() } else { raw_title.to_string() })
+            };
+            let key = format!("ref{}", out.len() + 1);
+            out.push(RefItem {
+                key,
+                title,
+                doi: extract_doi(&url),
+                pmid: extract_pmid(&url),
+                arxiv: extract_arxiv(&url),
+                url,
+                source,
+                asked_by: asked_by.clone(),
+                question: q.question.clone(),
+                summary: summary.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn bib_escape(s: &str) -> String {
+    s.replace('{', "\\{").replace('}', "\\}").replace('\n', " ")
+}
+
+fn to_bibtex(items: &[RefItem]) -> String {
+    let mut out = String::new();
+    for it in items {
+        let kind = if it.doi.is_some() || it.pmid.is_some() { "article" } else { "misc" };
+        let key = it
+            .pmid
+            .as_ref()
+            .map(|p| format!("pmid{p}"))
+            .or_else(|| it.arxiv.as_ref().map(|a| format!("arxiv{}", a.replace(['.', '/'], "_"))))
+            .unwrap_or_else(|| it.key.clone());
+        out.push_str(&format!("@{kind}{{{key},\n"));
+        out.push_str(&format!("  title = {{{}}},\n", bib_escape(&it.title)));
+        out.push_str(&format!("  url = {{{}}},\n", it.url));
+        if let Some(d) = &it.doi {
+            out.push_str(&format!("  doi = {{{d}}},\n"));
+        }
+        if let Some(p) = &it.pmid {
+            out.push_str(&format!("  pmid = {{{p}}},\n"));
+        }
+        if let Some(a) = &it.arxiv {
+            out.push_str(&format!("  eprint = {{{a}}},\n  archivePrefix = {{arXiv}},\n"));
+        }
+        if !it.summary.is_empty() {
+            out.push_str(&format!("  note = {{{}}},\n", bib_escape(&it.summary)));
+        }
+        out.push_str("}\n\n");
+    }
+    out
+}
+
+/// `GET /api/meetings/{id}/references` → `{"references": [RefItem], "bibtex": "…"}`:
+/// deduplicated papers/sources gathered during this meeting, ready for Zotero import.
+pub async fn references(State(s): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    meeting_id(&id)?;
+    let refs = collect_references(&s, &id)?;
+    let bibtex = to_bibtex(&refs);
+    Ok(Json(json!({ "references": refs, "bibtex": bibtex })))
+}
+
+/// `GET /api/meetings/{id}/references.bib` → Zotero-ready BibTeX download.
+pub async fn references_bib(State(s): State<Shared>, Path(id): Path<String>) -> Res<impl IntoResponse> {
+    meeting_id(&id)?;
+    let refs = collect_references(&s, &id)?;
+    let bib = to_bibtex(&refs);
+    Ok(([(header::CONTENT_TYPE, "application/x-bibtex; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"references-{id}.bib\""))], bib))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

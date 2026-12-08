@@ -25,7 +25,7 @@
   const NAME = { talk: "討論", idea: "研究發想", project: "專案", revise: "改論文", plan: "寫計劃書" };
   const DOCS = [["none", "不編輯"], ["have", "選現有的"]];
   const EFFORT = [["low", "低"], ["medium", "中"], ["high", "高"]];
-  const DEFAULT = { model: "sonnet", effort: "high" };
+  const DEFAULT = { model: "agy:gemini-4-hydrogen-medium", effort: "medium" };
   const OPENING = "正在打開 L-Paper…";
 
   function block(n, title) {

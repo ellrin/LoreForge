@@ -746,6 +746,21 @@ html, body { height: 100%; overflow: hidden; }
 }
 .share-modal footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
+.drawer .ref-card {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--hair);
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}
+.drawer .ref-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.drawer .ref-who { font: 12px/1 var(--sans); color: var(--faint); }
+.drawer .ref-title { font: 500 13.5px/1.45 var(--sans); color: var(--accent-text, var(--accent)); text-decoration: none; word-break: break-word; }
+.drawer .ref-title:hover { text-decoration: underline; }
+.drawer .ref-ids { font: 11.5px/1.3 var(--mono); color: var(--faint); word-break: break-all; }
+.drawer .ref-sum { font: 12.5px/1.5 var(--sans); color: var(--muted); }
+
 @media (prefers-reduced-motion: reduce) {
   .seat.speaking .orb, .seat.speaking .orb::before, .seat.focused .orb::before, .screen::before, .seat .st i.slow, .seat.hand .key { animation: none; }
 }

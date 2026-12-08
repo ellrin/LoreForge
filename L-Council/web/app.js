@@ -20,8 +20,9 @@
   let aloud = null;        // the 「出聲」 switch; null = this machine has no voice
   let quiet = 0;           // the seq of the notice the meeting has moved past
   let link = "";           // a line about the connection, shown in the box while it lasts
-  let open = "";           // the open drawer: "" | "minutes" | "parked" | "models"
+  let open = "";           // the open drawer: "" | "minutes" | "parked" | "models" | "refs"
   let engineModels = null; // cached { claude: [], all: [] } from LoreShell.engines.get()
+  let refsData = null;     // cached { references: [], bibtex: "" } for the current meeting
   let reading = null;      // a file of the meeting he opened on the second screen: { title, text }
   let paper = null;        // the paper on the projection: null while it is read, { key, sections } or { error }
   let goto = null;         // where the projection goes once: { n, file, index, tell }
@@ -38,6 +39,7 @@
     app: "lc", brand: "L/COUNCIL", host: "#top",
     home: () => go(null),
     primary: [
+      { id: "refs", icon: "book", label: "文獻", run: () => drawer("refs") },
       { id: "models", icon: "spark", label: "模型", run: () => drawer("models") },
       { id: "parked", icon: "tag", label: "暫存區", run: () => drawer("parked") },
     ],
@@ -238,6 +240,10 @@
     open = open === which ? "" : which;
     side.hidden = !open;
     if (open === "minutes") readWarnings();
+    if (open === "refs") {
+      refsData = null;
+      api.references(S.meeting.id).then((d) => { refsData = d; if (open === "refs") fillDrawer(); }).catch(fail);
+    }
     if (open) fillDrawer();
   }
 
@@ -281,11 +287,13 @@
 
   const MODEL_EFFORT = [["low", "簡短"], ["medium", "中等"], ["high", "深思"]];
 
+  const refsUrl = (id) => `/api/meetings/${encodeURIComponent(id)}/references.bib`;
+
   function fillDrawer() {
     const head = el("header"), list = el("div", "list");
     const was = side.dataset.kind === open ? side.querySelector(".list")?.scrollTop || 0 : 0;   // a refill keeps the place
     side.dataset.kind = open;
-    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區", models: "席位模型" }[open]), el("span", "grow"));
+    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區", models: "席位模型", refs: "文獻庫" }[open]), el("span", "grow"));
     if (open === "minutes") {
       const tidy = el("button", "btn", "整理");
       tidy.type = "button";
@@ -306,12 +314,45 @@
       }
       for (const w of [...S.warnings, ...prepLines]) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
       if (!list.children.length) list.append(el("div", "empty", "還沒有記錄"));
+    } else if (open === "refs") {
+      const bibA = el("a", "btn", "匯出 Zotero (.bib)");
+      bibA.href = refsUrl(S.meeting.id);
+      bibA.download = "";
+      bibA.title = "下載 BibTeX，直接匯入 Zotero";
+      const copyBtn = el("button", "btn", "複製 BibTeX");
+      copyBtn.type = "button";
+      copyBtn.onclick = () => {
+        const bib = refsData?.bibtex || "";
+        if (!bib.trim()) { LoreShell.toast("目前還沒有可匯出的文獻"); return; }
+        navigator.clipboard?.writeText(bib).then(() => LoreShell.toast("已複製 BibTeX（可在 Zotero 用「從剪貼簿匯入」）"), () => LoreShell.toast("複製失敗", { err: true }));
+      };
+      head.append(copyBtn, bibA);
+      if (!refsData) {
+        list.append(el("div", "empty", "正在整理文獻…"));
+      } else if (!(refsData.references || []).length) {
+        list.append(el("div", "empty", "這場會議還沒有查到文獻。按 W 請搜尋人員查資料，找到的論文都會自動整理在這裡。"));
+      } else {
+        for (const r of refsData.references) {
+          const card = el("div", "ref-card");
+          const top = el("div", "ref-top");
+          const link = el("a", "ref-title", r.title);
+          link.href = r.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+          top.append(el("span", "tag", r.source || "來源"), el("span", "ref-who", r.asked_by || ""));
+          card.append(top, link);
+          if (r.doi || r.pmid || r.arxiv) {
+            const ids = [r.pmid ? `PMID:${r.pmid}` : "", r.doi ? `DOI:${r.doi}` : "", r.arxiv ? `arXiv:${r.arxiv}` : ""].filter(Boolean).join(" · ");
+            card.append(el("div", "ref-ids", ids));
+          }
+          if (r.summary) card.append(el("div", "ref-sum", r.summary));
+          list.append(card);
+        }
+      }
     } else if (open === "models") {
       if (!engineModels) loadEngineModels();
       const pools = engineModels || { claude: [], all: [] };
       const cloudSeats = (S.meeting?.seats || []).filter((s) => ["expert", "user", "scribe", "search"].includes(s.role?.kind));
       for (const s of cloudSeats) {
-        const cur = s.role.cloud || { model: "sonnet", effort: "high" };
+        const cur = s.role.cloud || { model: "agy:gemini-4-hydrogen-medium", effort: "medium" };
         const pool = pools.all;
         const opts = pool.some((x) => x.id === cur.model) ? pool : [{ id: cur.model, label: cur.model }, ...pool];
         const row = el("div", "model-row");
@@ -521,7 +562,7 @@
       scanFolder: (path) => talk.then((v) => ({ root: path, name: path.split("/").filter(Boolean).pop() || "project", total: v.meeting.contents.length, truncated: false, contents: v.meeting.contents })),
       addContents: (paths) => talk.then((v) => ({ contents: paths.map((p) => v.meeting.contents.find((c) => c.path === p) || { id: "c" + p.length, path: p, title: p.split("/").pop(), kind: "pdf", pages: 0, chars: 0, note: "讀不到文字" }) })),
       content: (id, cid) => talk.then((v) => { const c = v.meeting.contents.find((x) => x.id === cid) || v.meeting.contents[0]; return { content: c, text: Array.from({ length: 30 }, (_, i) => `（${c.title}，第 ${i + 1} 段）行道樹的樹冠覆蓋率與午後路面溫度的關係，量測在十二個街段進行，每個街段沿人行道每十公尺一個點。`).join("\n\n") }; }),
-      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok, setSeatCloud: ok, share: ok,
+      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok, setSeatCloud: ok, share: ok, references: () => Promise.resolve({ references: [], bibtex: "" }),
       echoChat: (b) => {
         const last = (b?.messages || []).slice(-1)[0]?.text || "";
         if (/時間軸|時程|chron/i.test(last)) return Promise.resolve({ reply: "好的，我幫你整理這段重點並開啟 L-Chron 建立時程，要現在打開 L-Chron 嗎？", open: { app: "L-Chron", ask: "要現在打開 L-Chron 嗎？" } });

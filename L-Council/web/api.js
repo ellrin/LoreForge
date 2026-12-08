@@ -104,6 +104,7 @@
       parked: (id, term, action) => post(`${meeting(id)}/parked/${e(term)}`, { action }),
       setSeatCloud: (id, seat, cloud) => call("PUT", `${meeting(id)}/seats/${e(seat)}/cloud`, cloud),
       share: (id, body) => post(`${meeting(id)}/share`, body),
+      references: (id) => get(`${meeting(id)}/references`),
       // the 「出聲」 switch
       aloud: () => get("/api/aloud"),
       setAloud: (on) => call("PUT", "/api/aloud", { on: !!on }),

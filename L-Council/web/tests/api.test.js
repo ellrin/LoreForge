@@ -66,6 +66,7 @@ test("every route of the plan has its call", async () => {
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
     setSeatCloud: [x.id, x.seat, { model: "agy:gemini-2.5-pro", effort: "high" }],
     share: [x.id, { title: "Echo 整理", text: "重點", confirm: true }],
+    references: [x.id],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job], echoChat: [{ messages: [{ role: "user", text: "hi" }] }],
   };
   assert.deepEqual(Object.keys(a).sort(), Object.keys(given).sort(), "one method per route, no others");
@@ -86,7 +87,7 @@ test("every route of the plan has its call", async () => {
   seen.push({ method: "GET", path: new URL(urls[0], "http://x").pathname });
   // every route of the table is reached, except the three the page uses as an address (two
   // <img src> and a download link), not as a call
-  const asAddress = ["/api/roles/{id}/picture", "/api/meetings/{id}/minutes.md", "/api/meetings/{id}/figure"];
+  const asAddress = ["/api/roles/{id}/picture", "/api/meetings/{id}/minutes.md", "/api/meetings/{id}/references.bib", "/api/meetings/{id}/figure"];
   for (const p of asAddress) assert.ok(routes.some((r) => r.path === p), `${p} is still a route`);
   for (const r of routes.filter((r) => !asAddress.includes(r.path))) {
     assert.ok(seen.some((s) => s.method === r.method && matcher(r).test(s.path)), `no call for ${r.method} ${r.path}`);

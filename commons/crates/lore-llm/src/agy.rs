@@ -187,7 +187,7 @@ impl Agy {
             model: model.into(),
             effort: None,
             timeout: Duration::from_secs(600),
-            context: 128_000,
+            context: 1_000_000,
             temp_prefix: "lore-llm-agy".into(),
             vision: false,
             web: false,
@@ -357,7 +357,8 @@ impl LlmProvider for Agy {
                 }
                 let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.timeout).await?;
                 let (text, usage) = parse_output_with(&stdout, &stderr, ok, strict)?;
-                Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
+                let sources = if self.web && req.web_search { extract_web_sources(&text) } else { vec![] };
+                Ok(LlmResponse { text, provider: self.id(), sources, usage })
             }
         })
         .await
@@ -366,6 +367,40 @@ impl LlmProvider for Agy {
     async fn generate_image(&self, req: &ImageRequest) -> Result<ImageResult, LlmError> {
         self.generate_image_impl(req).await
     }
+}
+
+/// Extract `WebSource` entries from an AGY web-search reply (JSON `pages` / `sources` array,
+/// or fallback `https://` URLs in text) so `complete_json_web` receives verified sources.
+fn extract_web_sources(text: &str) -> Vec<crate::types::WebSource> {
+    let mut out: Vec<crate::types::WebSource> = Vec::new();
+    fn push(out: &mut Vec<crate::types::WebSource>, url: &str, title: &str) {
+        let u = url.trim().trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | '.' | '"' | '\''));
+        if (u.starts_with("https://") || u.starts_with("http://")) && !out.iter().any(|x| x.url == u) {
+            out.push(crate::types::WebSource { url: u.to_string(), title: title.trim().to_string() });
+        }
+    }
+    if let Some(v) = crate::json::extract_json(text) {
+        for key in ["pages", "sources"] {
+            if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+                for item in arr {
+                    if let Some(u) = item.as_str() {
+                        push(&mut out, u, "");
+                    } else if let Some(u) = item.get("url").and_then(|x| x.as_str()) {
+                        let t = item.get("title").and_then(|x| x.as_str()).unwrap_or("");
+                        push(&mut out, u, t);
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for tok in text.split_whitespace() {
+            if let Some(i) = tok.find("https://").or_else(|| tok.find("http://")) {
+                push(&mut out, &tok[i..], "");
+            }
+        }
+    }
+    out
 }
 
 /// The `--output-format json` result.

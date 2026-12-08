@@ -13,25 +13,27 @@
 [task.lc-hand]
 purpose = "chat"
 label = "L-Council 舉手"
+agy = true
 class = "ask"
 needs = { context = 32000 }
 default = "local:qwen3.5-4b-q8"
-fallback = "claude:selected"
+fallback = "agy:gemini-4-hydrogen-medium"
 max_tokens = 80
 
 # A seat's speech, 2 to 5 sentences by default (up to 10 when the author asks for detail), streamed.
 [task.lc-speak]
 purpose = "chat"
 label = "L-Council 發言"
+agy = true
 class = "ask"
 needs = { context = 32000 }
 default = "local:qwen3.5-4b-q8"
-fallback = "claude:selected"
+fallback = "agy:gemini-4-hydrogen-medium"
 max_tokens = 700
 
 # A seat's 背後靈: it reads everything (the whole paper, the full-text notes of its literature, the
 # whole record) and writes the 文案 its seat speaks from, and what to ask the search person.
-# Which cloud model: the seat's own choice, made when the meeting is set up (default Sonnet, high);
+# Which cloud model: the seat's own choice, made when the meeting is set up (default Hydrogen Medium);
 # the default below is used only for a seat without one.
 [task.lc-ghost]
 purpose = "tidy"
@@ -39,22 +41,21 @@ label = "L-Council 背後靈"
 agy = true
 class = "tidy"
 needs = { json = true, context = 180000 }
-default = "claude:sonnet"
-fallback = "claude:selected"
-effort = "high"
+default = "agy:gemini-4-hydrogen-medium"
+fallback = "agy:selected"
+effort = "medium"
 # room for one 文案 (about 1,500), the whole-paper one (about 600) and its questions
 max_tokens = 9000
 
-# The search person: a web search with the pages read, on the higher model. Claude only (the
-# local and Antigravity models cannot search); an answer from a call that did not search is refused.
+# The search person: academic APIs (PubMed / OpenAlex / arXiv) + web search.
 [task.lc-search]
 purpose = "web"
 label = "L-Council 搜尋人員"
 agy = true
 needs = { json = true, web = true }
-default = "claude:sonnet"
-fallback = "claude:selected"
-effort = "high"
+default = "agy:gemini-4-hydrogen-medium"
+fallback = "agy:selected"
+effort = "medium"
 offline = false
 max_tokens = 3000
 
@@ -64,9 +65,9 @@ label = "L-Council 書記"
 agy = true
 class = "tidy"
 needs = { json = true, context = 24000 }
-default = "claude:sonnet"
+default = "agy:gemini-4-hydrogen-medium"
 fallback = "local:current"
-effort = "high"
+effort = "medium"
 max_tokens = 2000
 
 # Who should sit at the table for this topic and purpose (or after reading a project folder).
@@ -76,8 +77,9 @@ label = "L-Council 建議與會者"
 agy = true
 class = "create"
 needs = { json = true, context = 48000 }
-default = "claude:selected"
+default = "agy:gemini-4-hydrogen-medium"
 fallback = "local:current"
+effort = "medium"
 max_tokens = 2000
 
 # 會前閱讀: search words per expert, ranking what was found, notes of each paper.
@@ -87,8 +89,9 @@ label = "L-Council 會前閱讀：關鍵字"
 agy = true
 class = "tidy"
 needs = { json = true }
-default = "claude:selected"
+default = "agy:gemini-4-hydrogen-medium"
 fallback = "local:current"
+effort = "medium"
 offline = false
 
 [task.lc-prep-rank]
@@ -97,8 +100,9 @@ label = "L-Council 會前閱讀：排序"
 agy = true
 class = "tidy"
 needs = { json = true }
-default = "claude:selected"
+default = "agy:gemini-4-hydrogen-medium"
 fallback = "local:current"
+effort = "medium"
 offline = false
 
 # The notes of one paper, written from its full text (a review paper is long: a cloud model only).
@@ -108,7 +112,7 @@ label = "L-Council 會前閱讀：筆記"
 agy = true
 class = "tidy"
 needs = { json = true, context = 180000 }
-default = "claude:sonnet"
-fallback = "claude:selected"
-effort = "high"
+default = "agy:gemini-4-hydrogen-medium"
+fallback = "agy:selected"
+effort = "medium"
 max_tokens = 6000

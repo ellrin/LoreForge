@@ -229,6 +229,8 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);
     reg!(r, l, put, "/api/meetings/{id}/seats/{seat}/cloud", meeting::seat_cloud);
     reg!(r, l, post, "/api/meetings/{id}/share", meeting::share);
+    reg!(r, l, get, "/api/meetings/{id}/references", meeting::references);
+    reg!(r, l, get, "/api/meetings/{id}/references.bib", meeting::references_bib);
     reg!(r, l, get, "/api/meetings/{id}/minutes.md", meeting::minutes_md);
     reg!(r, l, get, "/api/meetings/{id}/events", crate::events::stream);
     // the 「出聲」 switch (package V)

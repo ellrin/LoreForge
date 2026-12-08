@@ -154,9 +154,11 @@ impl Ask {
         }
         req
     }
-    /// How the router is asked: the role's model first when there is one.
+    /// How the router is asked: when the author explicitly picked an `agy:` model, use `only` so
+    /// it never silently falls back to Claude; otherwise prefer the seat's model.
     fn route(&self) -> RouteOptions {
         match &self.cloud {
+            Some(c) if c.valid() && c.is_agy() => RouteOptions::only(c.model_ref()),
             Some(c) if c.valid() => RouteOptions::prefer(c.model_ref()),
             _ => RouteOptions::default(),
         }
@@ -784,9 +786,9 @@ mod tests {
         assert_eq!((Ask::new("s", "u").request().effort, Ask::new("s", "u").route().override_ref), (None, None));
         let odd = lc_core::Cloud { model: "son net:x".into(), effort: "high".into() };
         assert_eq!(Ask::new("s", "u").cloud(&odd).route().override_ref, None);
-        // the default is the author's: Sonnet, high
+        // the default is the author's: AGY Gemini 4 Hydrogen (Medium), medium effort
         let d = lc_core::Cloud::default();
-        assert_eq!((d.model_ref().as_str(), d.effort.as_str(), d.valid()), ("claude:sonnet", "high", true));
+        assert_eq!((d.model_ref().as_str(), d.effort.as_str(), d.valid()), ("agy:gemini-4-hydrogen-medium", "medium", true));
         // a picture a model can look at is sent; a PDF is not, and the caller is told
         let mut ask = Ask::new("s", "u");
         assert!(ask.picture(&lc_core::Picture { mime: "image/png".into(), bytes: vec![1, 2, 3] }));
@@ -803,7 +805,7 @@ mod tests {
             assert!(!spec.default.is_empty() && spec.label.is_some() && spec.purpose.is_some(), "{id}");
         }
         assert!(t.task[task::SEARCH].needs.web && t.task[task::SEARCH].offline == Some(false));
-        assert!(t.task[task::SPEAK].default.starts_with("local:") && t.task[task::GHOST].default.starts_with("claude:"));
+        assert!(t.task[task::SPEAK].default.starts_with("local:") && t.task[task::GHOST].default.starts_with("agy:"));
         // the author's file adds to the table; a broken one is an error, not a panic
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("tasks.toml");

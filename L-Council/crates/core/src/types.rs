@@ -114,10 +114,10 @@ pub struct Cloud {
 impl Cloud {
     pub const EFFORTS: [&'static str; 3] = ["low", "medium", "high"];
     fn default_model() -> String {
-        "sonnet".into()
+        "agy:gemini-4-hydrogen-medium".into()
     }
     fn default_effort() -> String {
-        "high".into()
+        "medium".into()
     }
     /// The model as lore-llm names it (`claude:sonnet`, or `agy:gemini-2.5-pro` when prefixed).
     pub fn model_ref(&self) -> String {
