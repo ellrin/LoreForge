@@ -157,11 +157,6 @@ fn parse_queries(v: &Value, field: &str) -> (Vec<Phrase>, Vec<String>) {
 /// paper; one without a document is told the 議題 and the titles of the author's files.
 pub async fn queries(env: &Env<'_>, meeting_id: &str, progress: Progress<'_>) -> Result<QueriesOut, StageError> {
     let meeting = load_meeting(env, meeting_id)?;
-    // A project folder meeting reads the project's own files directly (notes -> buffer -> briefs)
-    // without searching external academic databases.
-    if meeting.scene == "project" && !meeting.contents.is_empty() {
-        return Ok(QueriesOut::default());
-    }
     let (system, context) = if meeting.has_document() {
         let paper = load_paper(env, &meeting).await?;
         (QUERIES_SYSTEM, paper_context(&meeting, &paper))
@@ -171,8 +166,18 @@ pub async fn queries(env: &Env<'_>, meeting_id: &str, progress: Progress<'_>) ->
     let mut out = QueriesOut::default();
     let mut chars = 0u64;
     for seat in experts(&meeting) {
+        // Pure non-academic practical seats (`apis = ["web"]` only) skip academic pre-search.
+        if !seat.search.apis.is_empty() && seat.search.apis.iter().all(|a| a == "web") {
+            continue;
+        }
         let field = field_of(seat);
-        let user = format!("{context}\nThe expert's field: {field}\n");
+        let mut user = format!("{context}\nThe expert's field: {field}\n");
+        if !seat.search.venues.is_empty() {
+            user.push_str(&format!("Preferred venues/journals: {}\n", seat.search.venues.join(", ")));
+        }
+        if !seat.search.anchors.is_empty() {
+            user.push_str(&format!("Domain anchor keywords: {}\n", seat.search.anchors.join(", ")));
+        }
         let ask = Ask::new(system, user).json(queries_schema());
         let v = env.deps.models.json(task::PREP_QUERIES, &ask).await.map_err(|e| model_error(&format!("「{field}」專家的搜尋用語"), &e))?;
         chars += v.to_string().chars().count() as u64;

@@ -62,9 +62,10 @@ test("every route of the plan has its call", async () => {
   const given = {
     topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [{ scene: "revise", topic: x.topic, purpose: x.purpose, experts: x.experts }],
     pickFiles: [], pickFolder: [], scanFolder: ["/tmp/ellrin/repo"], addContents: [["/a/b.pdf"]], content: [x.id, "c0000000001"],
-    meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
+    meetings: [], view: [x.id], deleteMeeting: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
     setSeatCloud: [x.id, x.seat, { model: "agy:gemini-2.5-pro", effort: "high" }],
+    setSeatPicture: [x.id, x.seat, "data:image/png;base64,iVBORw0KGgo="],
     share: [x.id, { title: "Echo 整理", text: "重點", confirm: true }],
     references: [x.id],
     aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job], echoChat: [{ messages: [{ role: "user", text: "hi" }] }],
@@ -87,7 +88,7 @@ test("every route of the plan has its call", async () => {
   seen.push({ method: "GET", path: new URL(urls[0], "http://x").pathname });
   // every route of the table is reached, except the three the page uses as an address (two
   // <img src> and a download link), not as a call
-  const asAddress = ["/api/roles/{id}/picture", "/api/meetings/{id}/minutes.md", "/api/meetings/{id}/references.bib", "/api/meetings/{id}/figure"];
+  const asAddress = ["/api/roles/{id}/picture", "/api/meetings/{id}/seats/{seat}/picture", "/api/meetings/{id}/minutes.md", "/api/meetings/{id}/references.bib", "/api/meetings/{id}/figure"];
   for (const p of asAddress) assert.ok(routes.some((r) => r.path === p), `${p} is still a route`);
   for (const r of routes.filter((r) => !asAddress.includes(r.path))) {
     assert.ok(seen.some((s) => s.method === r.method && matcher(r).test(s.path)), `no call for ${r.method} ${r.path}`);

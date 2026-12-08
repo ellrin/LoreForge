@@ -17,6 +17,10 @@ pub trait Store: Send + Sync {
     fn update_meeting(&self, _m: &Meeting) -> Result<()> {
         Err(crate::Error::Invalid("不支援更新會議".into()))
     }
+    /// Permanently deletes a meeting and all its stored files.
+    fn delete_meeting(&self, _id: &str) -> Result<()> {
+        Err(crate::Error::Invalid("不支援刪除會議".into()))
+    }
     /// Newest first.
     fn meetings(&self) -> Result<Vec<Meeting>>;
     fn meeting(&self, id: &str) -> Result<Meeting>;
@@ -310,6 +314,10 @@ pub trait Room: Send + Sync {
     /// Share a file or Echo summary into an ongoing meeting: appends optional `Content` to the
     /// meeting, injects the material into every ghost seat's RAG buffer, and triggers brief refresh.
     async fn share(&self, _id: &str, _title: &str, _text: &str, _content: Option<Content>) -> Result<()> {
+        Ok(())
+    }
+    /// Permanently delete a meeting (stops any active tasks in memory and deletes its folder).
+    async fn delete(&self, _id: &str) -> Result<()> {
         Ok(())
     }
 }

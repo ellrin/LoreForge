@@ -218,6 +218,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     // the meeting (package B3)
     reg!(r, l, get, "/api/meetings", meeting::list);
     reg!(r, l, get, "/api/meetings/{id}", meeting::view);
+    reg!(r, l, delete, "/api/meetings/{id}", meeting::remove);
     reg!(r, l, post, "/api/meetings/{id}/say", meeting::say);
     reg!(r, l, post, "/api/meetings/{id}/hands/{seat}", meeting::pick);
     reg!(r, l, post, "/api/meetings/{id}/interrupt", meeting::interrupt);
@@ -228,6 +229,8 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings/{id}/proposals/{pid}", meeting::proposal);
     reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);
     reg!(r, l, put, "/api/meetings/{id}/seats/{seat}/cloud", meeting::seat_cloud);
+    reg!(r, l, get, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_get);
+    reg!(r, l, post, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_put);
     reg!(r, l, post, "/api/meetings/{id}/share", meeting::share);
     reg!(r, l, get, "/api/meetings/{id}/references", meeting::references);
     reg!(r, l, get, "/api/meetings/{id}/references.bib", meeting::references_bib);

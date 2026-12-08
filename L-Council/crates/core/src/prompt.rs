@@ -36,6 +36,9 @@ pub struct Scene {
     pub section: String,
     pub view: Option<View>,
     pub visible: Vec<Seen>,
+    /// Dynamically retrieved verbatim RAG passages from this seat's knowledge base (`buffer.jsonl`)
+    /// matching the author's latest question (< 5 ms local BM25, fresh literature prioritized).
+    pub retrieved: Vec<String>,
     /// The record: the scribe's items, then the latest utterances ([`crate::record::read`]).
     pub minutes: Vec<MinuteItem>,
     pub recent: Vec<Utterance>,
@@ -231,6 +234,13 @@ pub fn scene_text(scene: &Scene, meeting: &Meeting) -> String {
         for seen in &scene.visible {
             let mark = if seen.current { "・當前段落" } else { "" };
             s.push_str(&format!("（第 {} 段{mark}）{}\n", seen.index + 1, seen_text(&seen.text)));
+        }
+        s.push('\n');
+    }
+    if !scene.retrieved.is_empty() {
+        s.push_str("〔與本題最相關的專屬文獻檢索結果（請優先依據這裡的具體文獻與數據回答；標註舊稿參考者僅供對照）〕\n");
+        for chunk in &scene.retrieved {
+            s.push_str(&format!("- {}\n", chunk.trim()));
         }
         s.push('\n');
     }

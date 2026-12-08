@@ -275,6 +275,15 @@ impl Store for FileStore {
         Ok(())
     }
 
+    fn delete_meeting(&self, id: &str) -> Result<()> {
+        let mut st = self.lock();
+        let dir = self.known(id)?;
+        std::fs::remove_dir_all(&dir)?;
+        st.seq.remove(id);
+        st.skipped.remove(id);
+        Ok(())
+    }
+
     fn meetings(&self) -> Result<Vec<Meeting>> {
         let mut st = self.lock();
         let base = self.root.join("meetings");

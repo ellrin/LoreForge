@@ -10,6 +10,8 @@
   const MOCK = params.has("mock");
   const api = MOCK ? mockApi() : LC.api(fetch.bind(window), "");
   const pictureUrl = (role) => `/api/roles/${encodeURIComponent(role)}/picture`;
+  const seatPictureUrl = (mid, sid) => `/api/meetings/${encodeURIComponent(mid)}/seats/${encodeURIComponent(sid)}/picture?v=${avatarVer[sid] || 0}`;
+  const avatarVer = {};
   const minutesUrl = (id) => `/api/meetings/${encodeURIComponent(id)}/minutes.md`;
   const source = MOCK ? api.source : (url) => new EventSource(url);
   const fail = (e) => LoreShell.toast(e.message || String(e), { err: true });
@@ -202,13 +204,13 @@
       const role = roles.get(s.id);
       return {
         id: s.id, name: s.name, kind: s.kind, speaking: s.speaking,
-        picture: role.picture || (!MOCK && role.kind === "echo") ? pictureUrl(role.id) : null,
+        picture: !MOCK ? seatPictureUrl(S.meeting.id, s.id) : (role.picture ? pictureUrl(role.id) : null),
         hand: s.line == null ? null : s.line || "舉手",
         status: s.link ? { link: s.link, label: s.updated, asking: s.asking } : null,
       };
     });
     if (!seats.some((s) => s.kind === "echo")) {
-      seats.push({ id: "echo", name: "echo", kind: "echo", speaking: false, picture: !MOCK ? pictureUrl("echo") : null, hand: null, status: null });
+      seats.push({ id: "echo", name: "echo", kind: "echo", speaking: false, picture: !MOCK ? seatPictureUrl(S.meeting.id, "echo") : null, hand: null, status: null });
     }
     const sp = LC.speech(S), n = S.notice && S.notice.seq > quiet ? S.notice : null;
     const idle = !sp || (!sp.text && !sp.speaking);
@@ -358,7 +360,29 @@
         const row = el("div", "model-row");
         const top = el("div", "model-head");
         const roleTag = s.role.kind === "expert" ? "背後靈" : s.role.kind === "user" ? "背後靈" : s.role.kind === "search" ? "搜尋" : "書記";
-        top.append(el("span", "model-name", s.role.name), el("span", "tag", roleTag));
+        const avatarBtn = el("button", "avatar-pick-btn", "換頭像");
+        avatarBtn.type = "button";
+        avatarBtn.onclick = () => {
+          const inp = document.createElement("input");
+          inp.type = "file";
+          inp.accept = "image/png,image/jpeg,image/webp";
+          inp.onchange = () => {
+            const file = inp.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              const dataUrl = String(reader.result || "");
+              api.setSeatPicture(S.meeting.id, s.id, dataUrl).then(() => {
+                avatarVer[s.id] = (avatarVer[s.id] || 0) + 1;
+                LoreShell.toast(`已更新「${s.role.name}」的頭像`);
+                render();
+              }).catch(fail);
+            };
+            reader.readAsDataURL(file);
+          };
+          inp.click();
+        };
+        top.append(el("span", "model-name", s.role.name), el("span", "grow"), avatarBtn, el("span", "tag", roleTag));
         const ctrls = el("div", "model-ctrls");
         const mSel = el("select", "pick"), eSel = el("select", "pick");
         mSel.setAttribute("aria-label", `${s.role.name}的模型`);
@@ -556,13 +580,14 @@
       createMeeting: (m) => (m.topic ? view : talk).then((v) => ({ meeting: v.meeting, job: "" })),
       meetings: () => Promise.all([view, talk]).then(([a, b]) => ({ meetings: [line(b), line(a), ...older(a, b)] })),
       view: (id) => of(id),
+      deleteMeeting: ok,
       // the native dialog answers with the sample's ten files; a file added twice is one file
       pickFiles: () => talk.then((v) => ({ paths: v.meeting.contents.map((c) => c.path) })),
       pickFolder: () => Promise.resolve({ paths: ["/tmp/ellrin/street-trees-repo"] }),
       scanFolder: (path) => talk.then((v) => ({ root: path, name: path.split("/").filter(Boolean).pop() || "project", total: v.meeting.contents.length, truncated: false, contents: v.meeting.contents })),
       addContents: (paths) => talk.then((v) => ({ contents: paths.map((p) => v.meeting.contents.find((c) => c.path === p) || { id: "c" + p.length, path: p, title: p.split("/").pop(), kind: "pdf", pages: 0, chars: 0, note: "讀不到文字" }) })),
       content: (id, cid) => talk.then((v) => { const c = v.meeting.contents.find((x) => x.id === cid) || v.meeting.contents[0]; return { content: c, text: Array.from({ length: 30 }, (_, i) => `（${c.title}，第 ${i + 1} 段）行道樹的樹冠覆蓋率與午後路面溫度的關係，量測在十二個街段進行，每個街段沿人行道每十公尺一個點。`).join("\n\n") }; }),
-      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok, setSeatCloud: ok, share: ok, references: () => Promise.resolve({ references: [], bibtex: "" }),
+      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok, setSeatCloud: ok, setSeatPicture: ok, share: ok, references: () => Promise.resolve({ references: [], bibtex: "" }),
       echoChat: (b) => {
         const last = (b?.messages || []).slice(-1)[0]?.text || "";
         if (/時間軸|時程|chron/i.test(last)) return Promise.resolve({ reply: "好的，我幫你整理這段重點並開啟 L-Chron 建立時程，要現在打開 L-Chron 嗎？", open: { app: "L-Chron", ask: "要現在打開 L-Chron 嗎？" } });

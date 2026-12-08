@@ -466,6 +466,112 @@ pub async fn references_bib(State(s): State<Shared>, Path(id): Path<String>) -> 
     Ok(([(header::CONTENT_TYPE, "application/x-bibtex; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"references-{id}.bib\""))], bib))
 }
 
+/// `DELETE /api/meetings/{id}` → 200 `{"ok": true}`: permanently deletes a meeting.
+pub async fn remove(State(s): State<Shared>, Path(id): Path<String>) -> Res<Json<Value>> {
+    meeting_id(&id)?;
+    s.room.delete(&id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct SeatPictureIn {
+    data_url: String,
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, ApiError> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err(ApiError::bad("圖片資料格式不正確。")),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn seat_avatar_dir(s: &Shared, id: &str, seat: &str) -> std::path::PathBuf {
+    s.data.join("meetings").join(id).join("seats").join(seat)
+}
+
+fn find_seat_avatar(s: &Shared, id: &str, seat: &str) -> Option<(std::path::PathBuf, &'static str)> {
+    let dir = seat_avatar_dir(s, id, seat);
+    for (ext, mime) in [("png", "image/png"), ("webp", "image/webp"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg")] {
+        let p = dir.join(format!("avatar.{ext}"));
+        if p.is_file() {
+            return Some((p, mime));
+        }
+    }
+    None
+}
+
+/// `GET /api/meetings/{id}/seats/{seat}/picture` → custom per-seat avatar image, falling back to
+/// the role's default picture (or L-Echo's avatar for `echo`).
+pub async fn seat_picture_get(State(s): State<Shared>, Path((id, seat)): Path<(String, String)>) -> Res<axum::response::Response> {
+    meeting_id(&id)?;
+    seat_id(&seat)?;
+    if let Some((path, mime)) = find_seat_avatar(&s, &id, &seat) {
+        let bytes = tokio::fs::read(&path).await.map_err(|e| ApiError::internal(format!("讀不到頭像：{e}")))?;
+        return Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], bytes).into_response());
+    }
+    let role_id = s
+        .cx
+        .store
+        .meeting(&id)
+        .ok()
+        .and_then(|m| m.seat(&seat).map(|x| x.role.id.clone()))
+        .unwrap_or_else(|| seat.clone());
+    crate::routes::setup::picture(State(s), Path(role_id)).await
+}
+
+/// `POST /api/meetings/{id}/seats/{seat}/picture` `{"data_url": "data:image/png;base64,…"}` → 200 `{"ok": true}`:
+/// saves a custom avatar image for one seat (max 5 MB, PNG / JPEG / WebP).
+pub async fn seat_picture_put(State(s): State<Shared>, Path((id, seat)): Path<(String, String)>, Body(b): Body<SeatPictureIn>) -> Res<Json<Value>> {
+    meeting_id(&id)?;
+    seat_id(&seat)?;
+    let _ = s.cx.store.meeting(&id)?;
+    let Some((meta, payload)) = b.data_url.trim().split_once(',') else {
+        return Err(ApiError::bad("請上傳 PNG、JPG 或 WebP 圖片。"));
+    };
+    let ext = if meta.starts_with("data:image/png") {
+        "png"
+    } else if meta.starts_with("data:image/jpeg") || meta.starts_with("data:image/jpg") {
+        "jpg"
+    } else if meta.starts_with("data:image/webp") {
+        "webp"
+    } else {
+        return Err(ApiError::bad("目前僅支援 PNG、JPG 或 WebP 圖片。"));
+    };
+    let bytes = decode_base64(payload)?;
+    if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
+        return Err(ApiError::bad("圖片大小需小於 5 MB。"));
+    }
+    let dir = seat_avatar_dir(&s, &id, &seat);
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError::internal(format!("建立頭像資料夾失敗：{e}")))?;
+    for old in ["png", "jpg", "jpeg", "webp"] {
+        let p = dir.join(format!("avatar.{old}"));
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    lore_jobs::write_atomic(&dir.join(format!("avatar.{ext}")), &bytes).map_err(|e| ApiError::internal(format!("寫入頭像失敗：{e}")))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

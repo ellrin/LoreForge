@@ -319,3 +319,10 @@ button.open-item:hover, button.open-item:focus-visible, .open-item[aria-current=
   /* a warning stays (nothing is skipped silently); the rest gives its room to the name */
   .open-where:not(.warn) { display: none; }
 }
+
+/* 討論列表刪除按鈕 */
+.open-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+.open-row .open-item { flex: 1; min-width: 0; }
+.open-row .open-del { flex: none; opacity: .45; transition: opacity .15s, color .15s; }
+.open-row:hover .open-del, .open-row .open-del:focus-visible { opacity: 1; }
+.open-row .open-del:hover { color: var(--warn); }

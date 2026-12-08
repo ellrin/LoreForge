@@ -8,6 +8,7 @@ pub mod buffer;
 pub mod export;
 pub mod fake;
 pub mod prompt;
+pub mod rag;
 pub mod record;
 pub mod roles;
 pub mod sample;

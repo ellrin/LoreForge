@@ -94,6 +94,14 @@ impl Store for MemStore {
     fn update_meeting(&self, m: &Meeting) -> Result<()> {
         self.with(&m.id, |slot| slot.meeting = Some(m.clone()))
     }
+    fn delete_meeting(&self, id: &str) -> Result<()> {
+        let mut g = lock(&self.m);
+        if g.remove(id).is_none() {
+            return Err(Error::NotFound(format!("會議 {id}")));
+        }
+        lock(&self.order).retain(|x| x != id);
+        Ok(())
+    }
     fn meetings(&self) -> Result<Vec<Meeting>> {
         let g = lock(&self.m);
         Ok(lock(&self.order).iter().rev().filter_map(|id| g.get(id).and_then(|m| m.meeting.clone())).collect())

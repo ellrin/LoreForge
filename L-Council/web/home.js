@@ -66,15 +66,32 @@
         recent.setCount(all.length ? String(all.length) : "");
         for (const m of all) {
           const paper = m.topic.app !== "lc";
+          const wrap = el("div", "open-row");
           const b = el("button", "open-item"); b.type = "button";
+          const label = firstLine(m.purpose) || m.topic.title || m.topic.doc;
           // a meeting about a paper is known by what was to be discussed, else by its paper
-          b.append(el("span", "open-name", firstLine(m.purpose) || m.topic.title || m.topic.doc));
+          b.append(el("span", "open-name", label));
           const scene = NAME[m.scene] || (paper ? NAME.revise : NAME.talk);
           b.append(el("span", "open-where", [scene, paper ? m.topic.title || m.topic.doc : "", m.contents ? `${m.contents} 份` : ""].filter(Boolean).join(" · ")));
           b.append(el("time", "", day(m.created)));
           b.onclick = () => open(m.id);
-          row(rows, b);
+          const del = icoBtn("x", "刪除這場討論", (ev) => {
+            ev.stopPropagation();
+            if (!window.confirm(`確定要永久刪除「${label}」嗎？此動作無法復原。`)) return;
+            del.disabled = true;
+            api.deleteMeeting(m.id).then(() => {
+              window.LoreShell?.toast?.("已刪除討論");
+              level1();
+            }).catch((e) => {
+              del.disabled = false;
+              window.LoreShell?.toast?.(e?.message || "刪除失敗", { err: true });
+            });
+          });
+          del.classList.add("open-del");
+          wrap.append(b, del);
+          row(rows, wrap);
         }
+        window.paintIcons?.(rows);
       }).catch(() => { recent.hidden = true; });
     }
 

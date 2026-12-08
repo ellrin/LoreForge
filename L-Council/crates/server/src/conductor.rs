@@ -1133,6 +1133,12 @@ impl Inner {
             m.warn(note);
         }
         let mut scene = scene;
+        if let Some(q) = lc_core::prompt::author_latest(log).map(|u| u.text.trim()).filter(|t| !t.is_empty())
+            && let Ok(buf) = store.buffer(&m.id, &seat.id)
+            && !buf.is_empty()
+        {
+            scene.retrieved = lc_core::rag::retrieve(&buf, q, &seat.search.anchors, lc_core::rag::RAG_TOKENS);
+        }
         scene.arrived = lock(&m.arrived).get(&seat.id).cloned().unwrap_or_default();
         Ok(Situation { meeting: m.meeting.clone(), seat: seat.clone(), scene, line })
     }
@@ -2446,21 +2452,23 @@ impl Inner {
             }
         }
         let heading = title.trim();
-        let body = if heading.is_empty() { text.to_string() } else { format!("【作者分享：{heading}】\n{text}") };
-        let tokens = text::estimate_tokens(&body);
+        let header = if heading.is_empty() { String::new() } else { format!("【作者分享：{heading}】") };
+        let chunks = lc_core::rag::chunk_text(&header, text, lc_core::rag::CHUNK_CHARS);
         let ghost_seats: Vec<Seat> = meeting.seats.iter().filter(|s| has_ghost(s)).cloned().collect();
         {
             let _held = desk::desk_lock();
             for s in &ghost_seats {
-                let part = lc_core::BufferPart {
-                    id: text::new_id("p"),
-                    seq: 0,
-                    at: String::new(),
-                    source: lc_core::BufferSource::Ghost,
-                    text: body.clone(),
-                    tokens,
-                };
-                self.cx.store.append_part(id, &s.id, part)?;
+                for chunk in &chunks {
+                    let part = lc_core::BufferPart {
+                        id: text::new_id("p"),
+                        seq: 0,
+                        at: String::new(),
+                        source: lc_core::BufferSource::Ghost,
+                        text: chunk.clone(),
+                        tokens: text::estimate_tokens(chunk),
+                    };
+                    self.cx.store.append_part(id, &s.id, part)?;
+                }
             }
         }
         if let Some(m) = lock(&self.meets).get(id).cloned() {
@@ -2470,6 +2478,23 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// Permanently delete a meeting: stops any active speech/round in memory, drops it from the
+    /// open table, and removes its persisted folder from the store.
+    async fn delete(self: &Arc<Self>, id: &str) -> Result<()> {
+        let removed = lock(&self.meets).remove(id);
+        if let Some(m) = removed {
+            let mut g = m.gate.lock().await;
+            g.cut();
+            if let Some(a) = g.round_task.take() {
+                a.abort();
+            }
+            for (_, a) in lock(&m.ahead).drain() {
+                a.abort();
+            }
+        }
+        self.cx.store.delete_meeting(id)
     }
 }
 
@@ -2504,6 +2529,9 @@ impl Room for Conductor {
     }
     async fn share(&self, id: &str, title: &str, text: &str, content: Option<lc_core::Content>) -> Result<()> {
         self.inner.share(id, title, text, content).await
+    }
+    async fn delete(&self, id: &str) -> Result<()> {
+        self.inner.delete(id).await
     }
 }
 

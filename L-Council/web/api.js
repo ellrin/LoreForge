@@ -93,6 +93,7 @@
       // the meeting
       meetings: () => get("/api/meetings"),
       view: (id) => get(meeting(id)),
+      deleteMeeting: (id) => call("DELETE", meeting(id)),
       say: (id, text, to) => post(`${meeting(id)}/say`, to ? { text, to } : { text }),
       pick: (id, seat) => post(`${meeting(id)}/hands/${e(seat)}`),
       interrupt: (id) => post(`${meeting(id)}/interrupt`),
@@ -103,6 +104,7 @@
       decideProposal: (id, pid, action) => post(`${meeting(id)}/proposals/${e(pid)}`, { action }),
       parked: (id, term, action) => post(`${meeting(id)}/parked/${e(term)}`, { action }),
       setSeatCloud: (id, seat, cloud) => call("PUT", `${meeting(id)}/seats/${e(seat)}/cloud`, cloud),
+      setSeatPicture: (id, seat, data_url) => post(`${meeting(id)}/seats/${e(seat)}/picture`, { data_url }),
       share: (id, body) => post(`${meeting(id)}/share`, body),
       references: (id) => get(`${meeting(id)}/references`),
       // the 「出聲」 switch
