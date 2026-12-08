@@ -187,7 +187,7 @@ suspected, what surprised them, what they planned next. Keep it close to their w
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
 5. `tables`: the results tables a paper would need, built from the record: usually one main comparison and one per \
-ablation. `columns` = header (in concise academic English), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels/status/notes strictly in concise academic English (never Chinese characters in table cells, headers, or captions, because tables compile directly with English pdflatex), \
+ablation. `columns` = header (in concise academic English), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels/status/notes strictly in concise academic English (never Chinese characters and never unexplained internal script slugs like `ptx_adj`, `a2_in22k`, `E2`, `E4`, or `A3` — use readable scientific names), \
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
 6. `conflicts`: every number that differs between the record and the paper's existing tables (Traditional Chinese, \

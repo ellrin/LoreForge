@@ -74,6 +74,17 @@ default = "local:current"
 fallback = "claude:selected"
 offline = true
 
+[task.pc-table-fix]
+purpose = "write"
+agy = true
+label = "表格一鍵修正與一致性檢查"
+class = "tidy"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 4500
+offline = false
+
 [task.pc-ref-queries]
 agy = true
 label = "文獻搜尋關鍵字"

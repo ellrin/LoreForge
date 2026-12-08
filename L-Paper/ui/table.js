@@ -186,23 +186,39 @@ const PCTable = (() => {
     if (!t.caption_below) { const c = cap(); if (c) fig.append(c); }
     const table = el("table");
     const colWidths = (t.cols ?? []).map((spec) => {
-      const m = String(spec ?? "").match(/(?:>\{[^}]*\})?[pmb]\{([0-9.]+)\\(?:linewidth|textwidth|columnwidth)\}$/);
-      return m ? parseFloat(m[1]) : null;
+      const s = String(spec ?? "");
+      const mRel = s.match(/(?:>\{[^}]*\})?[pmb]\{([0-9.]+)\\(?:linewidth|textwidth|columnwidth)\}$/);
+      if (mRel) return { val: parseFloat(mRel[1]), unit: "rel" };
+      const mPt = s.match(/(?:>\{[^}]*\})?[pmb]\{([0-9.]+)pt\}$/);
+      if (mPt) return { val: parseFloat(mPt[1]), unit: "pt" };
+      return null;
     });
     if (colWidths.length && colWidths.some((w) => w != null)) {
       table.style.width = "100%";
       table.style.tableLayout = "fixed";
       const cg = el("colgroup");
-      const knownSum = colWidths.reduce((s, w) => s + (w ?? 0), 0);
-      const unknownCount = colWidths.filter((w) => w == null).length;
-      const rem = Math.max(0.1, 1 - knownSum);
-      const total = knownSum + (unknownCount > 0 ? rem : 0);
-      colWidths.forEach((w) => {
-        const col = el("col");
-        const frac = w != null ? w / total : (rem / unknownCount) / total;
-        col.style.width = `${(frac * 100).toFixed(1)}%`;
-        cg.append(col);
-      });
+      const allPt = colWidths.every((w) => w == null || w.unit === "pt");
+      if (allPt) {
+        const knownSum = colWidths.reduce((s, w) => s + (w ? w.val : 0), 0);
+        const avg = knownSum / Math.max(1, colWidths.filter((w) => w != null).length);
+        const total = colWidths.reduce((s, w) => s + (w ? w.val : avg), 0) || 1;
+        colWidths.forEach((w) => {
+          const col = el("col");
+          col.style.width = `${(((w ? w.val : avg) / total) * 100).toFixed(1)}%`;
+          cg.append(col);
+        });
+      } else {
+        const knownSum = colWidths.reduce((s, w) => s + (w ? w.val : 0), 0);
+        const unknownCount = colWidths.filter((w) => w == null).length;
+        const rem = Math.max(0.1, 1 - knownSum);
+        const total = knownSum + (unknownCount > 0 ? rem : 0);
+        colWidths.forEach((w) => {
+          const col = el("col");
+          const frac = w != null ? w.val / total : (rem / unknownCount) / total;
+          col.style.width = `${(frac * 100).toFixed(1)}%`;
+          cg.append(col);
+        });
+      }
       table.append(cg);
     } else if ((t.cols?.length ?? 0) >= 4) {
       table.style.width = "100%";
@@ -220,6 +236,12 @@ const PCTable = (() => {
         const align = rawSpec.includes("\\raggedleft") ? "r" : rawSpec.includes("\\centering") ? "c" : rawSpec.includes("\\raggedright") ? "l" : rawSpec.replace(/[@{}|]/g, "")[0];
         td.style.textAlign = align === "c" ? "center" : align === "r" ? "right" : "left";
         td.style.overflowWrap = "break-word";
+        td.style.verticalAlign = "top";
+        const rowGap = t.gaps?.[r];
+        if (rowGap) {
+          const gm = String(rowGap).match(/^([0-9.]+)pt$/);
+          if (gm) td.style.paddingBottom = `${Math.round(parseFloat(gm[1]) * 1.4 + 4)}px`;
+        }
         td.append(PCTex.render(cell.text));
         // rules: above this row, and below the last row
         const lineStyle = (rules, col) => {
@@ -259,7 +281,7 @@ const PCTable = (() => {
       .map((l) => PCTex.stripComments(l).trim())
       .filter((l) => l && !/^\\(begin|end)\{(center|flushleft|flushright|small|footnotesize|scriptsize|adjustbox|threeparttable|minipage|tablenotes)\}(\[[^\]]*\])?$/.test(l))
       .filter((l) => !/^(\\(vspace\*?|hspace\*?|bigskip|medskip|smallskip|centering|small|footnotesize|scriptsize|tiny|normalsize|setlength|renewcommand|resizebox|scalebox|captionsetup|label|emergencystretch|tolerance)\b[^a-zA-Z]?[^]*|[{}]|\}\s*%?)$/.test(l) || /\\(footnote|tnote|item)/.test(l))
-      .map((l) => l.replace(/^\\(footnotesize|scriptsize|small)\s*/, "").replace(/^\\item\s*/, ""));
+      .map((l) => l.replace(/^\\(footnotesize|scriptsize|small)\s*/, "").replace(/^\\item\[([^\]]+)\]\s*/, "$1 ").replace(/^\\item\s*/, ""));
     if (notes.length) {
       const n = el("div", "tex-notes");
       n.append(PCTex.render(notes.join("\n")));
@@ -602,8 +624,240 @@ const PCTable = (() => {
     else rules.push({ kind: booktabs(t) ? "cmidrule" : "cline", from, to, trim: booktabs(t) ? "lr" : null });
   }
 
+  function ensureFixStyles() {
+    if (document.getElementById("pc-tablefix-style")) return;
+    const st = document.createElement("style");
+    st.id = "pc-tablefix-style";
+    st.textContent = `
+      .tbl-fix-btn {
+        font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 6px;
+        border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 45%, transparent);
+        background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
+        color: var(--text, inherit); cursor: pointer; white-space: nowrap;
+      }
+      .tbl-fix-btn:hover { background: color-mix(in srgb, var(--accent, #3b82f6) 24%, transparent); }
+      .tbl-fix-btn:disabled { opacity: 0.55; cursor: wait; }
+      #tableFixPop {
+        position: fixed; z-index: 1200; right: 24px; top: 68px; width: min(560px, calc(100vw - 48px));
+        max-height: calc(100vh - 108px); display: flex; flex-direction: column;
+        background: color-mix(in srgb, var(--surface, #161b26) 94%, transparent);
+        backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+        border: 1px solid var(--border, rgba(255,255,255,0.12));
+        border-top: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 55%, rgba(255,255,255,0.2));
+        border-radius: 12px; box-shadow: 0 20px 50px rgba(0,0,0,0.4); color: var(--text, #e5e7eb);
+        font-size: 13px; line-height: 1.5;
+      }
+      #tableFixPop .tf-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: 12px 16px; border-bottom: 1px solid var(--border, rgba(255,255,255,0.08));
+      }
+      #tableFixPop .tf-title { font-weight: 600; font-size: 14px; }
+      #tableFixPop .tf-hud {
+        font-size: 12px; color: var(--muted, #9ca3af); padding-left: 8px;
+        border-left: 2px solid var(--accent, #3b82f6);
+      }
+      #tableFixPop .tf-body { padding: 12px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+      #tableFixPop .tf-sec {
+        border: 1px solid var(--border, rgba(255,255,255,0.08)); border-radius: 8px; padding: 10px 12px;
+        background: color-mix(in srgb, var(--surface-2, #1f2636) 55%, transparent);
+      }
+      #tableFixPop .tf-sec h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+      #tableFixPop .tf-item { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-top: 1px dashed var(--border, rgba(255,255,255,0.07)); }
+      #tableFixPop .tf-item:first-of-type { border-top: none; }
+      #tableFixPop .tf-pill {
+        font-size: 11px; padding: 1px 6px; border-radius: 4px; font-weight: 600; flex-shrink: 0;
+        background: color-mix(in srgb, var(--accent, #3b82f6) 18%, transparent);
+      }
+      #tableFixPop .tf-pill.warn { background: rgba(245,158,11,0.22); color: #f59e0b; }
+      #tableFixPop .tf-pill.ok { background: rgba(16,185,129,0.2); color: #10b981; }
+      #tableFixPop .tf-foot {
+        display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px;
+        border-top: 1px solid var(--border, rgba(255,255,255,0.08));
+      }
+      #tableFixPop .tf-btn {
+        font-size: 12.5px; padding: 6px 12px; border-radius: 7px; cursor: pointer;
+        border: 1px solid var(--border, rgba(255,255,255,0.14)); background: transparent; color: inherit;
+      }
+      #tableFixPop .tf-btn.primary {
+        background: var(--accent, #3b82f6); color: #fff; border-color: transparent; font-weight: 600;
+      }
+    `;
+    document.head.append(st);
+  }
+
+  async function runOneClickFix(box, btn) {
+    if (!state.paper) return LoreShell.toast("先開啟一篇論文");
+    ensureFixStyles();
+    const origLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "分析與修正中…";
+    try {
+      const resp = await api(`/api/papers/${encodeURIComponent(state.paper.name)}/table-fix`, {
+        table: box.t,
+        section_index: box.si,
+        paragraph_index: box.pi,
+      });
+      openFixReview(box, resp);
+    } catch (e) {
+      LoreShell.toast(`一鍵修正失敗：${e.message}`, { err: true, ms: 6000 });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+
+  function openFixReview(box, resp) {
+    document.querySelector("#tableFixPop")?.remove();
+    const pop = el("div");
+    pop.id = "tableFixPop";
+    pop.onclick = (e) => e.stopPropagation();
+
+    const envLabel = ENV_NAME[resp.layout_after.env.startsWith("sideways") ? "sidewaystable" : resp.layout_after.env] ?? resp.layout_after.env;
+    const head = el("div", "tf-head");
+    const titleWrap = el("div");
+    titleWrap.append(
+      el("div", "tf-title", "表格一鍵修正預覽"),
+      el("div", "tf-hud", `${resp.layout_after.font_pt}pt · ${envLabel} · ${Math.round(resp.layout_after.used_pt)}/${Math.round(resp.layout_after.avail_pt)}pt · 最多 ${resp.layout_after.max_cell_lines} 行`),
+    );
+    const closeBtn = el("button", "tf-btn", "關閉");
+    closeBtn.onclick = () => pop.remove();
+    head.append(titleWrap, closeBtn);
+
+    const body = el("div", "tf-body");
+    const sumSec = el("div", "tf-sec");
+    sumSec.append(el("h4", "", "排版與精簡摘要"), el("div", "", resp.summary));
+    if (resp.term_changes?.length) {
+      resp.term_changes.forEach((tc) => {
+        const row = el("div", "tf-item");
+        row.append(el("span", "tf-pill", "用語"), el("div", "", `${tc.from} → ${tc.to}${tc.reason ? `（${tc.reason}）` : ""}`));
+        sumSec.append(row);
+      });
+    }
+    body.append(sumSec);
+
+    // 1. Citing paragraph consistency fixes
+    const paraChecks = [];
+    const paraSec = el("div", "tf-sec");
+    paraSec.append(el("h4", "", `引用段落一致性（${resp.paragraph_fixes?.length ?? 0} 處）`));
+    if (!resp.paragraph_fixes?.length) {
+      paraSec.append(el("div", "", "引用此表的段落用語一致，無需修改。"));
+    } else {
+      resp.paragraph_fixes.forEach((pf, idx) => {
+        const row = el("label", "tf-item");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = true;
+        paraChecks.push({ cb, pf });
+        const txt = el("div");
+        txt.append(
+          el("div", "", `${pf.section_title} · 第 ${pf.paragraph_index + 1} 段${pf.reason ? ` — ${pf.reason}` : ""}`),
+        );
+        row.append(cb, txt);
+        paraSec.append(row);
+      });
+    }
+    body.append(paraSec);
+
+    // 2. Notation / variable / abbreviation sync
+    const notChecks = [];
+    const notSec = el("div", "tf-sec");
+    const actionableNot = (resp.notation_sync ?? []).filter((x) => x.status !== "consistent");
+    notSec.append(el("h4", "", `變數與縮寫對照表同步（${actionableNot.length} 項）`));
+    if (!actionableNot.length) {
+      notSec.append(el("div", "", "表格內的變數與縮寫已與對照表一致。"));
+    } else {
+      actionableNot.forEach((item) => {
+        const row = el("label", "tf-item");
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = true;
+        notChecks.push({ cb, item });
+        const pill = el("span", `tf-pill ${item.status === "mismatch" ? "warn" : ""}`, item.status === "mismatch" ? "不一致" : "新增");
+        const label = item.kind === "abbrev"
+          ? `${item.short ?? ""} = ${item.long ?? ""}`
+          : `${item.latex ?? ""}${item.meaning ? ` — ${item.meaning}` : ""}`;
+        row.append(cb, pill, el("div", "", `${label}${item.note ? `（${item.note}）` : ""}`));
+        notSec.append(row);
+      });
+    }
+    body.append(notSec);
+
+    // 3. Equation symbol checks
+    const eqSec = el("div", "tf-sec");
+    eqSec.append(el("h4", "", `方程式符號一致性檢查（${resp.equation_checks?.length ?? 0} 項）`));
+    if (!resp.equation_checks?.length) {
+      eqSec.append(el("div", "", "未偵測到表格與方程式之間的符號衝突。"));
+    } else {
+      resp.equation_checks.forEach((eq) => {
+        const row = el("div", "tf-item");
+        const isWarn = eq.status !== "consistent";
+        const pill = el("span", `tf-pill ${isWarn ? "warn" : "ok"}`, isWarn ? "需注意" : "一致");
+        row.append(
+          pill,
+          el("div", "", `${eq.equation_label || "方程式"} · ${eq.symbol}: 表「${eq.table_form}」 vs 式「${eq.equation_form}」${eq.suggestion ? ` — ${eq.suggestion}` : ""}`),
+        );
+        eqSec.append(row);
+      });
+    }
+    body.append(eqSec);
+
+    if (resp.notation_issues?.length) {
+      const issSec = el("div", "tf-sec");
+      issSec.append(el("h4", "", `對照表規則檢查（${resp.notation_issues.length} 項）`));
+      resp.notation_issues.slice(0, 6).forEach((msg) => {
+        const row = el("div", "tf-item");
+        row.append(el("span", "tf-pill warn", "規則"), el("div", "", msg));
+        issSec.append(row);
+      });
+      body.append(issSec);
+    }
+
+    const foot = el("div", "tf-foot");
+    const cancel = el("button", "tf-btn", "取消");
+    cancel.onclick = () => pop.remove();
+    const applyBtn = el("button", "tf-btn primary", "套用全部修正");
+    applyBtn.onclick = async () => {
+      applyBtn.disabled = true;
+      applyBtn.textContent = "套用中…";
+      try {
+        const chosenParas = paraChecks.filter((x) => x.cb.checked).map((x) => x.pf);
+        const chosenNot = notChecks.filter((x) => x.cb.checked).map((x) => x.item);
+        const res = await api(`/api/papers/${encodeURIComponent(state.paper.name)}/table-fix/apply`, {
+          section_index: box.si,
+          paragraph_index: box.pi,
+          table: resp.table,
+          paragraph_fixes: chosenParas,
+          notation_sync: chosenNot,
+        });
+        box.history.push(JSON.stringify(box.t));
+        box.t = clone(resp.table);
+        cache.set(res.text, { table: clone(resp.table) });
+        if (Array.isArray(res.sections)) {
+          state.paper.sections = res.sections;
+          const touched = new Set([box.si, ...chosenParas.map((p) => p.section_index)]);
+          touched.forEach((si) => { if (typeof refreshSection === "function") refreshSection(si); });
+        } else {
+          sections()[box.si].paragraphs[box.pi] = res.text;
+          draw(box);
+        }
+        await needPackages(resp.packages);
+        refreshGit();
+        pop.remove();
+        LoreShell.toast(`已套用表格修正（同步 ${res.applied_paragraphs} 個引用段落、${res.synced_notation} 筆對照表）`, { ms: 5000 });
+      } catch (e) {
+        LoreShell.toast(`套用失敗：${e.message}`, { err: true, ms: 6000 });
+        applyBtn.disabled = false;
+        applyBtn.textContent = "套用全部修正";
+      }
+    };
+    foot.append(cancel, applyBtn);
+    pop.append(head, body, foot);
+    document.body.append(pop);
+  }
+
   // ── toolbar ──
   function toolbar(box) {
+    ensureFixStyles();
     const bar = el("div", "tbl-bar");
     bar.onclick = (e) => e.stopPropagation();
     bar.onmousedown = (e) => e.preventDefault(); // keep cell focus and selection
@@ -639,6 +893,12 @@ const PCTable = (() => {
     bar.prepend(styleWrap);
     const fitSlot = el("span", "grp fit-slot");
     bar.append(fitSlot);
+    const fixWrap = el("span", "grp");
+    const fixBtn = el("button", "tbl-fix-btn", "一鍵修正");
+    fixBtn.title = "依期刊排版規則精簡表格、長說明轉註腳，並同步檢查引用段落與變數／方程式一致性";
+    fixBtn.onclick = () => runOneClickFix(box, fixBtn);
+    fixWrap.append(fixBtn);
+    bar.append(fixWrap);
     const tail = el("span", "grp end");
     tail.append(
       iconButton("undo", "復原 Ctrl+Z", () => undo(box)),
@@ -649,7 +909,7 @@ const PCTable = (() => {
   }
 
   // Click elsewhere ends table editing; keys act on the active table.
-  document.addEventListener("click", (e) => { if (active && !e.target.closest(".tbl, .hint, .tip, #styleGallery")) deactivate(); });
+  document.addEventListener("click", (e) => { if (active && !e.target.closest(".tbl, .hint, .tip, #styleGallery, #tableFixPop")) deactivate(); });
   document.addEventListener("keydown", (e) => {
     if (!active || e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(active); }

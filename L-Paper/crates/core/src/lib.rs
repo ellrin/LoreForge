@@ -23,6 +23,7 @@ pub mod open;
 pub mod paper;
 pub mod patterns; // guide sentence structures (style/patterns.toml), never the author's voice
 pub mod table;
+pub mod table_layout;
 pub mod profile;
 pub mod retrieve;
 pub mod review;

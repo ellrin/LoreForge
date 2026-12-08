@@ -43,6 +43,7 @@ mod reader;
 pub mod models;
 pub mod refimport;
 pub mod settings;
+pub mod tablefix;
 pub mod texfonts;
 pub mod texmeasure;
 pub mod guard;
@@ -654,12 +655,18 @@ async fn table_fit(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
     let dir = match paper_dir(&s, &name).await { Ok(d) => d, Err(r) => return r };
     let style = b.table.style.as_deref().and_then(find_style).or_else(|| find_style("booktabs")).expect("booktabs style");
     let base_env = if b.table.style.is_some() { style.look.env.clone() } else { "table".into() };
+    let main_tex = std::fs::read_to_string(pc_core::open::main_file(&dir)).unwrap_or_default();
+    let geom = pc_core::table_layout::DocGeometry::from_main_tex(&main_tex);
     match texmeasure::measure(&dir, &b.table).await {
         Ok(m) => {
             let advice = pc_core::textable::advise(&b.table, &style.limits, &base_env, &m);
-            Json(serde_json::json!({ "advice": advice, "measured": m })).into_response()
+            let layout = pc_core::table_layout::analyze(&b.table, &geom, Some(&m));
+            Json(serde_json::json!({ "advice": advice, "measured": m, "layout": layout })).into_response()
         }
-        Err(e) => Json(serde_json::json!({ "error": e })).into_response(),
+        Err(e) => {
+            let layout = pc_core::table_layout::analyze(&b.table, &geom, None);
+            Json(serde_json::json!({ "error": e, "layout": layout })).into_response()
+        }
     }
 }
 
@@ -4077,6 +4084,7 @@ pub fn router(paths: Paths) -> Router {
         .merge(texts::routes())
         .merge(vault::routes())
         .merge(remove::routes())
+        .merge(tablefix::routes())
         // 搜尋檔案 through L-Echo (lore_shell::findfile): a chosen file → a 實驗紀錄 record
         .merge(lore_shell::findfile::router(finds(&state)))
         // selected text through L-Echo (lore_shell::selection): its rewrites come back to the page

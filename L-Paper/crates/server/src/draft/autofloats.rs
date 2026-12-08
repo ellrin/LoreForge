@@ -321,75 +321,10 @@ fn visible_len(cell: &str) -> usize {
     pc_core::text::strip_latex(cell).chars().count()
 }
 
-fn configure_columns(table: &mut pc_core::textable::TexTable) {
-    let ncols = table.cols.len();
-    if ncols == 0 {
-        return;
-    }
-    let mut max_lens = vec![0usize; ncols];
-    let mut numeric_col = vec![false; ncols];
-    for c in 0..ncols {
-        let mut n_non_empty = 0usize;
-        let mut n_numeric = 0usize;
-        for (r, row) in table.rows.iter().enumerate() {
-            let txt = row.get(c).map(|x| x.text.as_str()).unwrap_or("");
-            max_lens[c] = max_lens[c].max(visible_len(txt));
-            if r > 0 && !txt.trim().is_empty() {
-                n_non_empty += 1;
-                if is_numeric_cell(txt) {
-                    n_numeric += 1;
-                }
-            }
-        }
-        numeric_col[c] = c > 0 && n_non_empty > 0 && n_numeric * 2 >= n_non_empty;
-    }
-
-    let total_chars: usize = max_lens.iter().sum();
-    // On narrow journal classes like `sn-jnl` (\textwidth ~ 372pt, 9pt table font), any multi-column
-    // table exceeding ~50 visible characters across columns risks overflowing the right margin unless
-    // column widths are explicitly bounded with `>{\raggedright/\raggedleft\arraybackslash}p{...}`.
-    if ncols >= 3 && total_chars > 50 {
-        let inter_col_reserve = 0.025 * ((ncols - 1) as f64);
-        let budget = (0.94 - inter_col_reserve).clamp(0.76, 0.91);
-        let weights: Vec<f64> = (0..ncols)
-            .map(|c| {
-                let len = max_lens[c].clamp(8, 34) as f64;
-                if numeric_col[c] {
-                    // Numeric columns still need enough width for multi-word headers to wrap cleanly
-                    len.clamp(10.0, 22.0)
-                } else {
-                    len
-                }
-            })
-            .collect();
-        let w_sum: f64 = weights.iter().sum::<f64>().max(1.0);
-        let raw_fracs: Vec<f64> = weights
-            .iter()
-            .map(|w| (budget * (w / w_sum)).clamp(0.11, 0.34))
-            .collect();
-        let f_sum: f64 = raw_fracs.iter().sum::<f64>().max(0.01);
-        let scale = if f_sum > budget { budget / f_sum } else { 1.0 };
-        let size_tok = if ncols >= 6 || total_chars >= 110 { "\\scriptsize" } else { "\\footnotesize" };
-        for c in 0..ncols {
-            let frac = raw_fracs[c] * scale;
-            if numeric_col[c] {
-                table.cols[c] = format!(">{{{size_tok}\\raggedleft\\arraybackslash}}p{{{frac:.2}\\linewidth}}");
-            } else {
-                table.cols[c] = format!(">{{{size_tok}\\raggedright\\arraybackslash}}p{{{frac:.2}\\linewidth}}");
-            }
-        }
-        return;
-    }
-
-    for c in 0..ncols {
-        if c == 0 {
-            table.cols[c] = "l".into();
-        } else if numeric_col[c] {
-            table.cols[c] = "r".into();
-        } else {
-            table.cols[c] = "l".into();
-        }
-    }
+fn configure_columns(table: &mut pc_core::textable::TexTable, dir: &Path) {
+    let main_tex = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
+    let geom = pc_core::table_layout::DocGeometry::from_main_tex(&main_tex);
+    pc_core::table_layout::apply_layout(table, &geom, None);
 }
 
 fn wrap_wide_tabular(rendered: String, ncols: usize, total_chars: usize) -> String {
@@ -483,7 +418,7 @@ pub(crate) fn render_planned_table(
         table.caption_below = false;
         table.placement = Some("t".into());
     }
-    configure_columns(&mut table);
+    configure_columns(&mut table, dir);
 
     // Protect "999" pending cells and reference-only/excluded rows (e.g. "not external validation")
     // so bold_best_metric_cells never highlights a placeholder or excluded comparator.
@@ -1543,7 +1478,7 @@ mod tests {
         assert!(tex.is_ascii(), "must be pure ASCII for pdflatex:\n{tex}");
         assert!(tex.contains("\\toprule") && tex.contains("\\midrule") && tex.contains("\\botrule"), "{tex}");
         assert!(!tex.contains("\\resizebox"), "never resizebox on sn-jnl:\n{tex}");
-        assert!(tex.contains("{\\scriptsize\\setlength{\\tabcolsep}{2.5pt}"), "wide 6-col table wrapped:\n{tex}");
+        assert!(tex.contains("\\setlength{\\tabcolsep}{3pt}"), "wide 6-col table compact tabcolsep:\n{tex}");
         assert!(tex.find("\\caption{").unwrap() < tex.find("\\begin{tabular").unwrap(), "caption above tabular:\n{tex}");
         assert!(tex.contains("\\label{tab:dev-perf}"), "{tex}");
         assert!(!tex.contains("[12]"), "dangling numeric ref stripped:\n{tex}");
