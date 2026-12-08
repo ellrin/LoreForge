@@ -9,7 +9,9 @@
 //! otherwise ([`engine`]); the engine that ran is kept in the session and
 //! shown next to the step.
 
+pub(crate) mod autofloats;
 pub(crate) mod engine;
+pub(crate) mod frontmatter;
 mod topaper;
 
 use super::*;
@@ -71,6 +73,8 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/template", put(put_template))
         .route("/api/papers/{name}/draft/floats", post(add_floats))
         .route("/api/papers/{name}/draft/tables/{id}/insert", post(insert_table))
+        .route("/api/papers/{name}/draft/frontmatter", post(run_frontmatter))
+        .route("/api/papers/{name}/draft/materialize-floats", post(autofloats::materialize_floats_route))
         .route("/api/papers/{name}/draft/revisions", post(new_revision))
         .route("/api/papers/{name}/draft/notation/register", post(register_symbols))
         .route("/api/papers/{name}/draft/revisions/{id}/plan", post(plan_revision))
@@ -2535,6 +2539,7 @@ struct ComposeEnv {
     style: String,
     mat: Material,
     facts: String,
+    #[allow(dead_code)]
     known_values: String,
     /// The other sections' text: context for the notation checks.
     pub other_drafts: Vec<String>,
@@ -2847,13 +2852,8 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 let again = said_before(&d, &published, &env.other_drafts, earlier);
                 // ≤, −, ⁺… as LaTeX before the checks, so pdflatex never stops on them
                 let text = lore_notation::unicode::prose_to_latex(&d.sentences.iter().map(|x| x.text.trim()).collect::<Vec<_>>().join(" "));
-                // dependency marks only for the results this paragraph states or depends on
-                // not in the abstract and conclusion: a conclusion there quoting a known number still rests on the result
-                let known = if matches!(section, "Abstract" | "Conclusion") { "" } else { env.known_values.as_str() };
-                // a pending result the outline names must be marked: checked before the pruning
-                let unmarked = pd::missing_marks(sess, &p.pending, &text);
-                let text = pd::prune_deps(sess, &p.pending, &text, known);
-                let over = pd::overmarked(&text);
+                // 999 pending convention: never leave orange \pending / \pendingdep marks in newly drafted prose.
+                let text = pd::strip_marks_to_999(&text);
                 // Apply safe deterministic fixes BEFORE counting remaining violations.
                 let (text, still_guard) = env.guard.finish(&text);
                 // The registry's checks run on EVERY attempt (never accept dropped/invented macros).
@@ -2869,7 +2869,6 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 problems.extend(nc.shown.iter().map(|m| format!("對照表：{m}")));
                 problems.extend(missing_floats.iter().map(|lbl| format!("未引用圖表：{lbl}")));
                 problems.extend(again.iter().map(|(w, published)| if *published { format!("和你發表過的句子重複：「{w}」") } else { format!("和這篇前面的句子重複：「{w}」") }));
-                problems.extend(unmarked.iter().map(|id| format!("待補 {id} 沒有標記")));
                 // the record's ids (E1, T2…) are the discussion's, never the paper's
                 // only ids the record really has (a vertebra "T12" or a slice "P1" in a paper is prose)
                 let known_rec = ca::known_ids(sess);
@@ -2881,7 +2880,6 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 if too_long {
                     problems.push(format!("摘要 {n_words} 字，超過 {max_words}"));
                 }
-                problems.extend(over.iter().map(|(id, n)| format!("待補 {id} 標了 {n} 句依賴句")));
                 // his own words from the interview: a word he banned is a hard failure
                 let banned = pc_core::draft::notes::banned_in(&pc_core::draft::notes::for_paragraph(sess, section, p), &text);
                 problems.extend(banned.iter().map(|w| format!("用了訪談裡說不要的「{w}」")));
@@ -2897,9 +2895,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                     let cmd = if lbl.starts_with("eq:") { format!("\\eqref{{{lbl}}}") } else { format!("\\ref{{{lbl}}}") };
                     format!("this paragraph presents {lbl} but does not reference it: include {cmd} in the prose")
                 }));
-                why.extend(unmarked.iter().map(|id| format!("pending result {id} is not marked: use \\pending{{{id}}}{{…}} for its number and end every sentence that depends on it with \\pendingdep{{{id}}}")));
                 why.extend(leaked.iter().map(|id| format!("the text names the record's id {id}: the reader never saw the record; describe the experiment or table in words (or \\ref the table)")));
-                why.extend(over.iter().map(|(id, n)| format!("{n} sentences end in \\pendingdep{{{id}}}: keep it only on the sentences that state {id}'s value or conclude from it, at most {}; a sentence with only known numbers is not dependent", pd::MAX_DEPS)));
                 why.extend(again.iter().map(|(w, published)| {
                     let whose = if *published { "a sentence the author already published" } else { "an earlier sentence of this paper" };
                     format!("the words \"{w}\" repeat {whose}: say it another way, with another verb and another order of parts")
@@ -2930,7 +2926,6 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 let severe_length = length.is_some() && n_words > max_words + 45;
                 let retry_triggers = nc.blocking.len()
                     + missing_floats.len()
-                    + unmarked.len()
                     + leaked.len()
                     + banned.len()
                     + again.iter().filter(|(_, published)| *published).count()
@@ -3769,8 +3764,12 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
         kind: "table".into(),
         caption: t.caption.clone(),
         section: b.section.unwrap_or_else(|| "Results".into()),
-        // the record's −0.039 and ≤ as LaTeX: the table compiles with pdflatex
-        data: pd::table_tsv(&t, &sess.pending).lines().map(lore_notation::unicode::prose_to_latex).collect::<Vec<_>>().join("\n"),
+        // the record's −0.039 and ≤ as LaTeX: the table compiles with pdflatex.
+        // Preserve legacy \pendingcell marks only if the paper already uses \pending* macros; otherwise use 999.
+        data: {
+            let tsv = if !pd::blockers(&c.dir).is_empty() { pd::table_tsv(&t, &sess.pending) } else { pd::table_tsv_999(&t, &sess.pending) };
+            tsv.lines().map(lore_notation::unicode::prose_to_latex).collect::<Vec<_>>().join("\n")
+        },
         file: String::new(),
         style: None,
         label: matched_label,
@@ -3787,6 +3786,30 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
     }
     tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
+}
+
+#[derive(Deserialize, Default)]
+struct FrontMatterBody {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Generate and apply JIIM-compliant title, running short title, keywords, and declarations to `main.tex`.
+async fn run_frontmatter(State(s): State<Shared>, AxPath(name): AxPath<String>, body: Option<Json<FrontMatterBody>>) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(model_ref(b.model.as_deref()));
+    let c = tri!(ctx(&s, &name).await);
+    let sess = {
+        let _g = LOCK.lock().await;
+        tri!(load(&c.draft_dir))
+    };
+    let venue = topaper::venue_of(&c);
+    match frontmatter::generate_and_apply(&s, &c, &sess, &venue, mref.as_deref(), b.force).await {
+        Ok(plan) => Json(plan).into_response(),
+        Err(e) => bad(&e),
+    }
 }
 
 // ── 待補 ────────────────────────────────────────────────
@@ -4089,9 +4112,9 @@ mod tests {
         assert_eq!(t.task["pc-draft-plan"].fallback.as_deref(), Some("claude:sonnet"));
         assert_eq!(t.task["pc-draft-figures"].default, "agy:gemini-4-hydrogen-medium");
         assert_eq!(t.task["pc-draft-figures"].fallback.as_deref(), Some("claude:sonnet"));
-        assert_eq!(t.task["pc-draft-candidates"].default, "claude:opus", "預想選項 think on Opus, before the interview");
+        assert_eq!(t.task["pc-draft-candidates"].default, "agy:gemini-4-neon-medium", "預想選項 via tier:deep");
         for id in ["pc-draft-claims", "pc-draft-review", "pc-draft-outline"] {
-            assert_eq!(t.task[id].default, "claude:sonnet", "{id}");
+            assert_eq!(t.task[id].default, "agy:gemini-4-hydrogen-medium", "{id}");
         }
     }
 

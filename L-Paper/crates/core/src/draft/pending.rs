@@ -24,6 +24,9 @@ pub const GROUP_ID: &str = "wp";
 pub const GROUP_TITLE: &str = "待補項目";
 /// The role of the items in [`GROUP_ID`].
 pub const ROLE: &str = "pending";
+/// Numeric placeholder written directly in prose, abstracts, tables, and declarations
+/// for pending / unblinded / awaiting-physician values (JIIM submission-ready mode).
+pub const PLACEHOLDER_NUM: &str = "999";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -203,6 +206,99 @@ pub fn table_tsv(t: &ResultTable, items: &[PendingItem]) -> String {
         lines.push(cells.join("\t"));
     }
     lines.join("\n")
+}
+
+fn is_pending_cell_value(s: &str) -> bool {
+    let t = s.trim();
+    matches!(t, "?" | "？" | "待補") || t.eq_ignore_ascii_case("tbd") || t.eq_ignore_ascii_case("pending")
+}
+
+/// The table as the table importer reads it, outputting `999` for any pending hole cell
+/// (`?`, `TBD`, `pending`, or covered by a waiting [`PendingItem`]) instead of `\pendingcell`.
+pub fn table_tsv_999(t: &ResultTable, pending: &[PendingItem]) -> String {
+    let mut lines = vec![t.columns.join("\t")];
+    for (r, row) in t.rows.iter().enumerate() {
+        let cells: Vec<String> = (0..t.columns.len().max(row.len()))
+            .map(|c| {
+                if cell_item(t, pending, r, c).is_some() {
+                    return PLACEHOLDER_NUM.to_string();
+                }
+                let raw = row.get(c).map(String::as_str).unwrap_or("");
+                if is_pending_cell_value(raw) {
+                    PLACEHOLDER_NUM.to_string()
+                } else {
+                    strip_marks_to_999(raw)
+                }
+            })
+            .collect();
+        lines.push(cells.join("\t"));
+    }
+    lines.join("\n")
+}
+
+/// Cleanly convert legacy `\pending*` draft marks into `999`-mode submission-safe LaTeX:
+/// - `\pending{id}{what}` → `999`
+/// - `\pendingcell{id}{val}` → `999`
+/// - `\pendingpara{id}{frame}` → `frame` (recursively stripped; `999` if empty)
+/// - `\pendingdep{id}` → removed, collapsing stray spaces before punctuation or between words.
+/// Handles nested braces cleanly via [`lore_notation::pending::marks`] and leaves `%` comments intact.
+pub fn strip_marks_to_999(text: &str) -> String {
+    let found = marks::marks(text);
+    if found.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for m in found {
+        if m.start < at {
+            continue;
+        }
+        let head = &text[at..m.start];
+        match m.kind {
+            MarkKind::Number | MarkKind::Cell => {
+                out.push_str(head);
+                out.push_str(PLACEHOLDER_NUM);
+                at = m.end;
+            }
+            MarkKind::Para => {
+                out.push_str(head);
+                let frame = m.arg.trim();
+                if frame.is_empty() {
+                    out.push_str(PLACEHOLDER_NUM);
+                } else {
+                    out.push_str(&strip_marks_to_999(frame));
+                }
+                at = m.end;
+            }
+            MarkKind::Dep => {
+                let had_space_before = head.ends_with([' ', '\t']) || (head.is_empty() && out.ends_with([' ', '\t']));
+                out.push_str(head);
+                let trimmed_len = out.trim_end_matches([' ', '\t']).len();
+                out.truncate(trimmed_len);
+                let mut next_at = m.end;
+                let rest = &text[next_at..];
+                let ws_len = rest.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
+                let after_ws = &rest[ws_len..];
+                let next_char = after_ws.chars().next();
+                let is_punct_or_end = next_char.is_none_or(|c| matches!(c, '.' | ',' | ';' | ':' | '?' | '!' | ')' | ']' | '}' | '\n' | '\r'));
+                if is_punct_or_end {
+                    // Drop stray horizontal spaces between the removed \pendingdep and punctuation/newline.
+                    next_at += ws_len;
+                } else if ws_len > 0 {
+                    // Collapse multiple spaces after \pendingdep into a single space.
+                    if !out.is_empty() && !out.ends_with(['\n', '\r', '(', '[', '{']) {
+                        out.push(' ');
+                    }
+                    next_at += ws_len;
+                } else if had_space_before && !out.is_empty() && !out.ends_with(['\n', '\r', '(', '[', '{']) {
+                    out.push(' ');
+                }
+                at = next_at;
+            }
+        }
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// After the record is read again: experiments get new ids; follow them by title.
@@ -697,7 +793,7 @@ pub fn missing_marks(sess: &Session, wanted: &[String], text: &str) -> Vec<Strin
     wanted.iter().filter(|w| sess.pending.iter().any(|p| &p.id == *w && p.status == PendingStatus::Waiting) && !have.contains(*w)).cloned().collect()
 }
 
-/// The drafting rules for pending results (paragraph prompts, outline).
+/// The drafting rules for pending results (paragraph prompts, outline) — legacy `\pending*` mark mode.
 pub fn draft_rules(sess: &Session, only: &[String]) -> String {
     let waiting: Vec<&PendingItem> = sess.pending.iter().filter(|i| i.status == PendingStatus::Waiting && (only.is_empty() || only.contains(&i.id))).collect();
     if waiting.is_empty() {
@@ -715,6 +811,33 @@ about the same table or experiment;\n\
 figure or table (\\ref{…}) it holds}.\n\
 Use only these ids:\n"
         .to_string();
+    for i in waiting {
+        s += &item_line(i);
+    }
+    s
+}
+
+/// The drafting rules for pending / unblinded / awaiting-physician values in `999` mode.
+/// Writes `999` directly as the numeric placeholder without any `\pending*` LaTeX boxes.
+pub fn prompt_rules_999(sess: &Session, ids: &[String]) -> String {
+    let waiting: Vec<&PendingItem> = sess
+        .pending
+        .iter()
+        .filter(|i| i.status == PendingStatus::Waiting && (ids.is_empty() || ids.contains(&i.id)))
+        .collect();
+    if waiting.is_empty() {
+        return String::new();
+    }
+    let mut s = format!(
+        "Pending / unblinded / awaiting-physician values (listed below):\n\
+- Write `{PLACEHOLDER_NUM}` directly as the numeric placeholder wherever a pending value appears in prose, \
+abstracts, or tables (e.g., \"AUROC of {PLACEHOLDER_NUM}\", \"p = {PLACEHOLDER_NUM}\", \"n = {PLACEHOLDER_NUM}\").\n\
+- NEVER emit \\pending{{...}}, \\pendingcell{{...}}, \\pendingpara{{...}}, \\pendingdep{{...}}, `?`, `TBD`, \
+or bracketed editorial notes such as `[Author to confirm: ...]`.\n\
+- Write in formal, publication-ready academic prose; clearly state what metric or clinical evaluation is \
+awaiting unblinding or physician confirmation without breaking academic tone.\n\
+Pending items for this paragraph:\n"
+    );
     for i in waiting {
         s += &item_line(i);
     }
@@ -1289,5 +1412,53 @@ mod tests {
         assert!(release_tex(&p).unwrap());
         assert!(!std::fs::read_to_string(p.join("main.tex")).unwrap().contains("\\input{pending}"));
         let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn strip_marks_to_999_handles_all_marks_nested_braces_and_spacing() {
+        assert_eq!(PLACEHOLDER_NUM, "999");
+        let s = "External Dice reached \\pending{P1}{external {\\itshape Dice} (Site B)}, improving over baseline \\pendingdep{P1}. % \\pending{P9}{kept comment}\n\
+Ours & \\pendingcell{P2}{Ours / External} \\\\\n\
+\\pendingpara{P3}{Compare Site A and Site B in Table~\\ref{tab:site} with AUC \\pending{P4}{Site B AUC}.}\n\
+\\pendingpara{P5}{  }";
+        let out = strip_marks_to_999(s);
+        assert!(out.contains("External Dice reached 999, improving over baseline. % \\pending{P9}{kept comment}"), "{out}");
+        assert!(out.contains("Ours & 999 \\\\"), "{out}");
+        assert!(out.contains("Compare Site A and Site B in Table~\\ref{tab:site} with AUC 999."), "{out}");
+        assert!(out.ends_with("\n999"), "{out}");
+        // Collapses double spaces and space before punctuation around \pendingdep
+        assert_eq!(strip_marks_to_999("Result held\\pendingdep{P1} . Next\\pendingdep{P2}  sentence."), "Result held. Next sentence.");
+        assert_eq!(strip_marks_to_999("Result held \\pendingdep{P1} , and stayed."), "Result held, and stayed.");
+    }
+
+    #[test]
+    fn table_tsv_999_and_prompt_rules_999_avoid_pending_macros() {
+        let t = ResultTable {
+            id: "R1".into(),
+            caption: "External".into(),
+            columns: vec!["Method".into(), "Internal".into(), "External".into(), "p-value".into()],
+            rows: vec![
+                vec!["Base".into(), "0.69".into(), "?".into(), "TBD".into()],
+                vec!["Ours".into(), "0.72".into(), "pending".into(), "\\pendingcell{P2}{p}".into()],
+            ],
+            ..Default::default()
+        };
+        let items = vec![PendingItem {
+            id: "P1".into(),
+            what: "External AUC".into(),
+            table: Some("R1".into()),
+            cells: vec![Hole { row: Some(0), col: Some(2) }],
+            ..Default::default()
+        }];
+        let tsv = table_tsv_999(&t, &items);
+        assert_eq!(tsv, "Method\tInternal\tExternal\tp-value\nBase\t0.69\t999\t999\nOurs\t0.72\t999\t999");
+
+        let mut sess = Session::default();
+        sess.pending = items;
+        let rules = prompt_rules_999(&sess, &["P1".into()]);
+        assert!(rules.contains("`999`"), "{rules}");
+        assert!(rules.contains("NEVER emit \\pending"), "{rules}");
+        assert!(rules.contains("- P1 External AUC"), "{rules}");
+        assert!(prompt_rules_999(&sess, &["P9".into()]).is_empty());
     }
 }

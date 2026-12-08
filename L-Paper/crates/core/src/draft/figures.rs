@@ -329,21 +329,82 @@ pub fn paragraph_block(sess: &Session, labels: &[String]) -> String {
     )
 }
 
+fn normalize_ascii_punct(s: &str) -> String {
+    s.replace('–', "--")
+        .replace('—', "---")
+        .replace(['\u{201C}', '\u{201D}'], "\"")
+        .replace(['\u{2018}', '\u{2019}'], "'")
+        .replace('\u{2026}', "...")
+        .replace('\u{00A0}', " ")
+}
+
+fn clean_english_caption(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let converted = lore_notation::unicode::prose_to_latex(&normalize_ascii_punct(trimmed));
+    let out = converted.trim();
+    if !out.is_empty() && out.is_ascii() {
+        Some(out.to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_caption(caption: &str, title: &str, label: &str) -> String {
+    if let Some(c) = clean_english_caption(caption) {
+        return c;
+    }
+    if let Some(t) = clean_english_caption(title) {
+        if t.split_whitespace().count() > 2 {
+            return t;
+        }
+    }
+    let from_label = label.split_once(':').map(|(_, n)| n).unwrap_or(label).replace('-', " ");
+    clean_english_caption(&from_label).unwrap_or_else(|| "Planned float".into())
+}
+
+/// Look up `label` in `sess.figures` (`FigurePlan`) first and return its full English `caption`
+/// if non-empty ASCII; otherwise prefer `fallback_title` if ASCII and longer than 2 words, else
+/// fall back to the label slug. Never emits raw CJK text into pdflatex captions.
+pub fn best_caption(sess: &Session, label: &str, fallback_title: &str) -> String {
+    if let Some(it) = sess.figures.as_ref().and_then(|p| p.items.iter().find(|i| i.label == label)) {
+        if let Some(c) = clean_english_caption(&it.caption) {
+            return c;
+        }
+        if let Some(t) = clean_english_caption(&it.title) {
+            if t.split_whitespace().count() > 2 {
+                return t;
+            }
+        }
+    }
+    resolve_caption("", fallback_title, label)
+}
+
 /// Stand-in floats for the labels the paper does not have yet: the notation check resolves the
 /// drafts' `\ref`s, and 放進論文 puts them in until the real figure or table replaces them.
 /// English only (the author's options and title may be Chinese: pdflatex would stop on them).
+///
+/// Tables ALWAYS include a single-column `\begin{tabular}{p{0.92\linewidth}} \toprule ... \bottomrule \end{tabular}`
+/// below `\caption{...}\label{...}` so classes like `sn-jnl.cls` (which wrap `table` in
+/// `threeparttable`) always flush `\caption` and `\label` (never producing `Table ??`) and so the
+/// table editor parses them cleanly instead of falling back to raw code.
 pub fn placeholder(it: &PlannedFloat) -> String {
     let env = if it.kind == "table" { "table" } else { "figure" };
-    let ascii = |t: &str| t.is_ascii() && !t.trim().is_empty();
-    let from_label = it.label.split_once(':').map(|(_, n)| n).unwrap_or(&it.label).replace('-', " ");
-    let raw_cap = if ascii(&it.caption) { it.caption.trim() } else { from_label.trim() };
-    let caption = lore_notation::unicode::prose_to_latex(raw_cap);
-    let boxed = format!("\\fbox{{\\parbox{{0.9\\linewidth}}{{\\centering\\vspace{{2em}}Planned {env} {}\\vspace{{2em}}}}}}", it.id);
+    let caption = resolve_caption(&it.caption, &it.title, &it.label);
+    let raw_id = if it.id.trim().is_empty() { it.label.as_str() } else { it.id.trim() };
+    let id = raw_id.replace('_', "\\_");
     let cap = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
-    // a table's caption above it, a figure's below
+    // a table's caption above its tabular, a figure's below its frame
     if env == "table" {
-        format!("\\begin{{table}}[t]\n{cap}\n\\centering\n{boxed}\n\\end{{table}}")
+        format!(
+            "\\begin{{table}}[t]\n\\centering\n{cap}\n\\begin{{tabular}}{{p{{0.92\\linewidth}}}}\n\\toprule\n\\textit{{Table placeholder (\\texttt{{{id}}}): awaiting structured data or unblinded results}} \\\\\n\\bottomrule\n\\end{{tabular}}\n\\end{{table}}"
+        )
     } else {
+        let boxed = format!(
+            "\\fbox{{\\parbox{{0.92\\linewidth}}{{\\centering\\vspace{{3em}}\\textit{{Figure placeholder (\\texttt{{{id}}}): awaiting final image or unblinded data}}\\vspace{{3em}}}}}}"
+        );
         format!("\\begin{{figure}}[t]\n\\centering\n{boxed}\n{cap}\n\\end{{figure}}")
     }
 }
@@ -363,10 +424,29 @@ pub struct StandIn {
 
 fn stand_in_of(p: &str) -> Option<(String, String, String, String)> {
     let t = p.trim_start();
-    let kind = if t.starts_with("\\begin{figure}") { "figure" } else if t.starts_with("\\begin{table}") { "table" } else { return None };
-    let marker = format!("Planned {kind} ");
-    let at = p.find(&marker)? + marker.len();
-    let id: String = p[at..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    let kind = if t.starts_with("\\begin{figure}") || t.starts_with("\\begin{figure*}") {
+        "figure"
+    } else if t.starts_with("\\begin{table}") || t.starts_with("\\begin{table*}") {
+        "table"
+    } else {
+        return None;
+    };
+    let legacy_marker = format!("Planned {kind} ");
+    let cap_kind = if kind == "table" { "Table" } else { "Figure" };
+    let new_tt_marker = format!("{cap_kind} placeholder (\\texttt{{");
+    let new_plain_marker = format!("{cap_kind} placeholder (");
+    let id = if let Some(pos) = p.find(&legacy_marker) {
+        let at = pos + legacy_marker.len();
+        p[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>()
+    } else if let Some(pos) = p.find(&new_tt_marker) {
+        let at = pos + new_tt_marker.len();
+        p[at..].chars().take_while(|c| *c != '}' && *c != ')').collect::<String>().replace("\\_", "_")
+    } else if let Some(pos) = p.find(&new_plain_marker) {
+        let at = pos + new_plain_marker.len();
+        p[at..].chars().take_while(|c| *c != ')').collect::<String>()
+    } else {
+        return None;
+    };
     let arg = |cmd: &str| -> Option<String> {
         let i = p.find(cmd)? + cmd.len();
         let mut depth = 1usize;
@@ -471,12 +551,88 @@ mod tests {
         assert!(ph.is_ascii(), "never the Chinese options or title (pdflatex): {ph}");
         let added = PlannedFloat { id: "F9".into(), kind: "figure".into(), label: "fig:grad-cam".into(), title: "我自己的 Grad-CAM".into(), own: "四張並排".into(), ..Default::default() };
         let ph = placeholder(&added);
-        assert!(ph.is_ascii() && ph.contains("\\caption{grad cam}") && ph.contains("Planned figure F9"), "{ph}");
+        assert!(ph.is_ascii() && ph.contains("\\caption{grad cam}") && ph.contains("Figure placeholder (\\texttt{F9})"), "{ph}");
         let mut it = p.items[1].clone();
         it.chosen = Some(1);
         assert_eq!(it.rendering(), "ROC 曲線");
         it.own = "我自己畫".into();
         assert_eq!(it.rendering(), "我自己畫");
+    }
+
+    #[test]
+    fn table_placeholder_has_tabular_and_parses_in_textable() {
+        let tab = PlannedFloat {
+            id: "T1".into(),
+            kind: "table".into(),
+            label: "tab:main".into(),
+            title: "主比較表".into(),
+            caption: "Comparison of baseline and proposed models (± SD, 2020–2024).".into(),
+            ..Default::default()
+        };
+        let ph = placeholder(&tab);
+        assert!(ph.is_ascii(), "must be pure ASCII for pdflatex: {ph}");
+        assert!(ph.contains("\\begin{tabular}{p{0.92\\linewidth}}"), "{ph}");
+        assert!(ph.contains("\\toprule") && ph.contains("\\bottomrule"), "{ph}");
+        assert!(!ph.contains("\\fbox"), "table placeholder must never use bare fbox: {ph}");
+        assert!(ph.find("\\caption{").unwrap() < ph.find("\\begin{tabular}").unwrap(), "caption above tabular for sn-jnl threeparttable: {ph}");
+        assert!(ph.find("\\label{tab:main}").unwrap() < ph.find("\\begin{tabular}").unwrap(), "label above tabular: {ph}");
+        let parsed = crate::textable::parse(&ph).expect("table placeholder must parse in textable editor");
+        assert_eq!(parsed.label.as_deref(), Some("tab:main"));
+        assert!(!parsed.caption_below);
+    }
+
+    #[test]
+    fn best_caption_prefers_figure_plan_and_rejects_short_or_cjk_titles() {
+        let mut s = Session::default();
+        s.figures = Some(FigurePlan {
+            items: vec![
+                PlannedFloat {
+                    id: "F1".into(),
+                    kind: "figure".into(),
+                    label: "fig:workflow".into(),
+                    title: "研究流程圖".into(),
+                    caption: "End-to-end study workflow from cohort curation to external validation.".into(),
+                    ..Default::default()
+                },
+                PlannedFloat {
+                    id: "F4".into(),
+                    kind: "figure".into(),
+                    label: "fig:dev-comparison".into(),
+                    title: "開發集比較".into(),
+                    caption: "Development-set AUROC comparison across five candidate backbones.".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            best_caption(&s, "fig:workflow", "workflow"),
+            "End-to-end study workflow from cohort curation to external validation."
+        );
+        assert_eq!(
+            best_caption(&s, "fig:dev-comparison", "dev comparison"),
+            "Development-set AUROC comparison across five candidate backbones."
+        );
+        // Not in FigurePlan: English title > 2 words is kept; terse <= 2-word or CJK title falls back to label
+        assert_eq!(
+            best_caption(&s, "fig:extra", "Calibration curve across external hospitals"),
+            "Calibration curve across external hospitals"
+        );
+        assert_eq!(best_caption(&s, "fig:test-set", "test"), "test set");
+        assert_eq!(best_caption(&s, "fig:test-set", "測試集結果比較分析"), "test set");
+    }
+
+    #[test]
+    fn stand_in_recognizes_both_legacy_and_new_placeholders() {
+        let legacy_fig = "\\begin{figure}[t]\n\\centering\n\\fbox{\\parbox{0.9\\linewidth}{\\centering\\vspace{2em}Planned figure F2\\vspace{2em}}}\n\\caption{Legacy fig.}\n\\label{fig:legacy}\n\\end{figure}";
+        let legacy_tab = "\\begin{table}[t]\n\\caption{Legacy tab.}\n\\label{tab:legacy}\n\\centering\n\\fbox{\\parbox{0.9\\linewidth}{\\centering\\vspace{2em}Planned table T3\\vspace{2em}}}\n\\end{table}";
+        assert_eq!(stand_in_of(legacy_fig), Some(("fig:legacy".into(), "F2".into(), "figure".into(), "Legacy fig.".into())));
+        assert_eq!(stand_in_of(legacy_tab), Some(("tab:legacy".into(), "T3".into(), "table".into(), "Legacy tab.".into())));
+
+        let new_fig = placeholder(&PlannedFloat { id: "F5".into(), kind: "figure".into(), label: "fig:cam".into(), caption: "Grad-CAM examples.".into(), ..Default::default() });
+        let new_tab = placeholder(&PlannedFloat { id: "T2".into(), kind: "table".into(), label: "tab:abl".into(), caption: "Ablation study.".into(), ..Default::default() });
+        assert_eq!(stand_in_of(&new_fig), Some(("fig:cam".into(), "F5".into(), "figure".into(), "Grad-CAM examples.".into())));
+        assert_eq!(stand_in_of(&new_tab), Some(("tab:abl".into(), "T2".into(), "table".into(), "Ablation study.".into())));
     }
 
     #[test]
@@ -493,8 +649,8 @@ mod tests {
         let block = "\\begin{figure}[t]\n\\centering\n\\includegraphics[width=\\linewidth]{figures/auc.pdf}\n\\caption{AUROC per finding.}\n\\label{fig:auc}\n\\end{figure}";
         assert_eq!(replace_stand_in(&d, "fig:auc", block).unwrap(), "results.tex");
         let r = std::fs::read_to_string(d.join("sections/results.tex")).unwrap();
-        assert!(r.contains("figures/auc.pdf") && !r.contains("Planned figure F2") && r.matches("\\label{fig:auc}").count() == 1, "{r}");
-        assert!(r.find("figures/auc.pdf").unwrap() < r.find("Planned table T1").unwrap() && r.contains("After."), "in place, the rest kept: {r}");
+        assert!(r.contains("figures/auc.pdf") && !r.contains("Figure placeholder") && r.matches("\\label{fig:auc}").count() == 1, "{r}");
+        assert!(r.find("figures/auc.pdf").unwrap() < r.find("Table placeholder").unwrap() && r.contains("After."), "in place, the rest kept: {r}");
         assert_eq!(stand_ins(&d).len(), 1);
         assert!(replace_stand_in(&d, "fig:auc", block).is_err(), "no stand-in left for it");
         let _ = std::fs::remove_dir_all(&d);

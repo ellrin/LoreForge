@@ -187,8 +187,8 @@ suspected, what surprised them, what they planned next. Keep it close to their w
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
 5. `tables`: the results tables a paper would need, built from the record: usually one main comparison and one per \
-ablation. `columns` = header, `rows` = data rows with numbers copied exactly (keep ± spreads and p-values), \
-`caption` in English, `note` (Traditional Chinese) = what the table is meant to show, `from` = experiment ids. Do \
+ablation. `columns` = header (in concise academic English), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels/status/notes strictly in concise academic English (never Chinese characters in table cells, headers, or captions, because tables compile directly with English pdflatex), \
+`caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
 6. `conflicts`: every number that differs between the record and the paper's existing tables (Traditional Chinese, \
 one item per conflict, naming both values). Empty when none.\n\
@@ -943,15 +943,21 @@ The key value is the paper's direction, not a phrase to repeat: serve it through
 state it (or its wording) only where the points themselves state it.\n",
         para.kind, para.plan, para.zh
     );
-    // pending marks only for the results this paragraph states or concludes from (the outline names them)
+    // pending items in 999 mode: write 999 directly instead of \pending* boxes
     if !para.pending.is_empty() {
-        let rules = super::pending::draft_rules(s, &para.pending);
+        let rules = super::pending::prompt_rules_999(s, &para.pending);
         if !rules.is_empty() {
             x += &format!("This paragraph reports or depends on pending results: {}.\n", para.pending.join(", "));
             x += &rules;
         }
     } else {
         x += &super::pending::not_here(s);
+    }
+    if section.eq_ignore_ascii_case("Abstract") {
+        x += "Abstract discipline: Write a single unstructured paragraph strictly within the journal's word limit (150–250 words for JIIM), with no headings, no citations, no equations, and no figure/table references. \
+Spell out every abbreviation on first use (for example, \"pelvic radiograph (PXR)\" or \"area under the receiver operating characteristic curve (AUROC)\"). \
+Write 999 directly for any pending or awaiting-review numeric metric (never emit \\pending marks or bracketed notes). \
+Do NOT copy-paste or literally translate the paper's key_value thesis statement verbatim at the end of the abstract; instead, end with a concise clinical or methodological conclusion grounded in the actual results.\n";
     }
     let full: Vec<&Claim> = s.claims.iter().filter(|c| c.home == section && para.sources.iter().any(|src| src == &c.id)).collect();
     let back: Vec<&Claim> = s.claims.iter().filter(|c| c.home != section && para.sources.iter().any(|src| src == &c.id)).collect();
@@ -1300,9 +1306,9 @@ mod tests {
         assert!(outline_schema()["properties"]["sections"]["items"]["properties"]["paras"]["items"]["required"].as_array().unwrap().contains(&serde_json::json!("pending")));
         let o = parse_outline(r#"{"sections":[{"section":"Results","subsection":null,"paras":[{"kind":"k","plan":"p","zh":"外部驗證","en":["external"],"sources":[],"cites":[],"pending":["P1"]}]}]}"#).unwrap();
         assert_eq!(o[0].paras[0].pending, ["P1"]);
-        // drafting: the marks, the expected direction, no hedging
+        // drafting: 999 mode (no \pending* marks emitted)
         let x = compose_extra(&o[0].paras[0], &s, "Results", "", &[], &[], "");
-        assert!(x.contains("depends on pending results: P1") && x.contains("\\pending{ID}{") && x.contains("\\pendingdep{ID}") && x.contains("\\pendingpara{ID}") && x.contains("no hedging"));
+        assert!(x.contains("depends on pending results: P1") && x.contains("`999`") && x.contains("NEVER emit \\pending"));
         assert!(x.contains("- P1 external Dice"));
         // the reviewer pass leaves marks alone
         assert!(audit_prompt("kv", &s, &l, "", "").system.contains(AUDIT_RULE));
@@ -1310,6 +1316,17 @@ mod tests {
         let plain = Session::default();
         assert!(!compose_extra(&o[0].paras[0], &plain, "Results", "", &[], &[], "").contains("pending"));
         assert!(!context("kv", &plain, "").contains("Pending"));
+    }
+
+    #[test]
+    fn compose_extra_enforces_abstract_guardrails() {
+        let s = Session::default();
+        let p = OutlinePara { id: "abs".into(), kind: "Abstract".into(), plan: "bg → aim → methods → results → conclusion".into(), zh: "摘要".into(), ..Default::default() };
+        let x = compose_extra(&p, &s, "Abstract", "", &[], &[], "");
+        assert!(x.contains("150–250 words"), "{x}");
+        assert!(x.contains("Spell out every abbreviation on first use"), "{x}");
+        assert!(x.contains("Do NOT copy-paste or literally translate the paper's key_value"), "{x}");
+        assert!(x.contains("Write 999 directly"), "{x}");
     }
 
     #[test]

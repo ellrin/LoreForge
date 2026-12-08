@@ -7,8 +7,8 @@ label = "自動產生圖表"
 class = "create"
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 4000
 
@@ -18,8 +18,8 @@ label = "圖表助手"
 class = "tidy"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 6000
 
@@ -41,7 +41,7 @@ label = "方程式動起來"
 class = "create"
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 4000

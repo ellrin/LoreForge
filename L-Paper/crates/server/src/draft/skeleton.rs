@@ -1487,6 +1487,12 @@ struct PlaceBody {
     /// (headless CLI/eval); defaults to false so UI clicks finish in <1s while Abstract drafts in background.
     #[serde(default)]
     sync_abstract: bool,
+    /// When true, also generate & apply formal title, running title, keywords, and declarations to main.tex.
+    #[serde(default)]
+    frontmatter: bool,
+    /// When true, also materialize planned flow/plot figures and tables headlessly.
+    #[serde(default)]
+    materialize_floats: bool,
 }
 
 /// 放進論文 from the skeleton: one section (the paper's section of its role) or every one with
@@ -1559,6 +1565,12 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
         return bad("沒有放進任何章節");
     }
     drop(_g);
+    if only.is_none() && b.frontmatter {
+        let _ = super::frontmatter::generate_and_apply(&s, &c, &source, &venue, None, false).await;
+    }
+    if only.is_none() && b.materialize_floats {
+        let _ = super::autofloats::materialize_figures(&s, &c, &source).await;
+    }
     if spawn_bg_abstract {
         let s_bg = s.clone();
         let dir_bg = c.dir.clone();

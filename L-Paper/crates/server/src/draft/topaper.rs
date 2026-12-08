@@ -153,9 +153,20 @@ fn after_for(dir: &Path, section: &str) -> Option<String> {
     ds::SECTIONS[..at].iter().rev().find_map(|s| paper_section(dir, s)).map(|s| s.file)
 }
 
-/// The journal's title for a section the paper does not have yet ("Materials and Methods").
+/// The journal's title for a section ("Materials and Methods", "Results", "Conclusions").
+/// Prefers `[submission].required_sections` when it names a matching role, then the venue profile.
 fn venue_title(v: &Venue, section: &str) -> String {
     let role = vp::canonical_role(section);
+    if let Some(req) = v
+        .sub
+        .as_ref()
+        .and_then(|s| s.required_sections.iter().find(|r| vp::canonical_role(r) == role))
+    {
+        let safe = vp::tex_safe_title(req);
+        if !safe.is_empty() {
+            return safe;
+        }
+    }
     v.profile
         .as_ref()
         .and_then(|p| p.sections.iter().find(|s| s.role == role))
@@ -163,6 +174,14 @@ fn venue_title(v: &Venue, section: &str) -> String {
         .map(|t| vp::tex_safe_title(&t.text))
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| section.to_string())
+}
+
+/// Generic template placeholder section titles that should be upgraded to the journal's required title.
+fn is_generic_section_title(title: &str) -> bool {
+    matches!(
+        pc_core::text::strip_latex(title).trim().to_ascii_lowercase().as_str(),
+        "introduction" | "method" | "methods" | "result" | "results" | "discussion" | "conclusion" | "conclusions"
+    )
 }
 
 /// Write the abstract into the title block: `\abstract{…}` / `\begin{abstract}`, or the file a
@@ -259,7 +278,7 @@ pub(crate) fn place_with_profile(
     };
     for d in sess.drafts.iter().filter(|d| only.is_none_or(|o| o == d.section)) {
         if d.section == "Abstract" {
-            let text = d.paras.iter().map(|p| p.text.trim()).collect::<Vec<_>>().join("\n\n");
+            let text = pd::strip_marks_to_999(&d.paras.iter().map(|p| p.text.trim()).collect::<Vec<_>>().join("\n\n"));
             let main = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
             let old = pc_core::front::fields(&main).into_iter().find(|f| f.field == "abstract").map(|f| f.value).unwrap_or_default();
             if !old.trim().is_empty() && !old.contains("\\input") {
@@ -272,7 +291,15 @@ pub(crate) fn place_with_profile(
         }
         let paras = section_paragraphs(sess, d);
         let mut target = match paper_section(dir, &d.section) {
-            Some(s) => s,
+            Some(mut s) => {
+                // Upgrade generic template headings (e.g. "Method" / "Result" / "Conclusion") to the
+                // journal's required heading (e.g. "Materials and Methods" / "Results" / "Conclusions").
+                let desired = venue_title(ws_venue, &d.section);
+                if is_generic_section_title(&s.title) && !desired.is_empty() && desired != pc_core::text::strip_latex(&s.title).trim() {
+                    s.title = desired;
+                }
+                s
+            }
             None => {
                 let title = venue_title(ws_venue, &d.section);
                 let id = paper::add_section(dir, &title, after_for(dir, &d.section).as_deref())?;
@@ -287,15 +314,23 @@ pub(crate) fn place_with_profile(
         // the drafted text refers to them with \ref
         let floats: Vec<String> = target.paragraphs.iter().filter(|p| is_float(p) && !paras.contains(p)).cloned().collect();
         // 圖表規劃 + 骨架素材清單: a planned figure, flowchart, or table this section is the first to
-        // \ref (or a kept flowchart belonging to Methods) and the paper does not have yet gets a
-        // stand-in with its label (the real figure/table replaces it cleanly).
+        // \ref (or a kept flowchart belonging to Methods) and the paper does not have yet gets
+        // materialized (real booktabs table when matching structured ResultTable exists, else a
+        // tabular-wrapped / clean figure stand-in with full English caption).
+        let journal = meta::read_meta(dir).journal;
         let have = pc_core::open::source_files(dir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n") + &floats.join("\n");
         let mut stand_ins: Vec<String> = vec![];
         let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for it in sess.figures.iter().flat_map(|p| p.kept()) {
             let lab = format!("\\label{{{}}}", it.label);
             if !have.contains(&lab) && seen_labels.insert(it.label.clone()) && paras.iter().any(|p| p.contains(&format!("{{{}}}", it.label))) {
-                stand_ins.push(pc_core::draft::figures::placeholder(it));
+                if it.kind == "table"
+                    && let Some(tbl) = super::autofloats::render_planned_table(dir, journal.as_deref(), sess, &it.label, &it.caption, &it.evidence)
+                {
+                    stand_ins.push(tbl);
+                } else {
+                    stand_ins.push(pc_core::draft::figures::placeholder(it));
+                }
             }
         }
         if let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) {
@@ -322,14 +357,22 @@ pub(crate) fn place_with_profile(
                         placed_result_plot = true;
                     }
                     let kind = if inv.kind == "table" { "table" } else { "figure" };
-                    let pf = pc_core::draft::figures::PlannedFloat {
-                        id: inv.id.clone(),
-                        kind: kind.into(),
-                        label: inv.label.clone(),
-                        title: inv.title.clone(),
-                        ..Default::default()
-                    };
-                    stand_ins.push(pc_core::draft::figures::placeholder(&pf));
+                    let cap = pc_core::draft::figures::best_caption(sess, &inv.label, &inv.title);
+                    if kind == "table"
+                        && let Some(tbl) = super::autofloats::render_planned_table(dir, journal.as_deref(), sess, &inv.label, &cap, &inv.evidence)
+                    {
+                        stand_ins.push(tbl);
+                    } else {
+                        let pf = pc_core::draft::figures::PlannedFloat {
+                            id: inv.id.clone(),
+                            kind: kind.into(),
+                            label: inv.label.clone(),
+                            title: inv.title.clone(),
+                            caption: cap,
+                            ..Default::default()
+                        };
+                        stand_ins.push(pc_core::draft::figures::placeholder(&pf));
+                    }
                 }
             }
         }
@@ -338,6 +381,14 @@ pub(crate) fn place_with_profile(
         target.paragraphs.extend(stand_ins);
         pc_core::open::write_section(dir, &target)?;
         done.sections.push((d.section.clone(), pc_core::text::strip_latex(&target.title)));
+    }
+    let _ = super::autofloats::upgrade_existing_captions(dir, sess);
+    let main_path = pc_core::open::main_file(dir);
+    if let Ok(main_now) = std::fs::read_to_string(&main_path) {
+        let cleaned = pc_core::front::clean_unused_bib(dir, &main_now);
+        if cleaned != main_now {
+            let _ = paper::write_atomic(&main_path, &cleaned);
+        }
     }
     Ok(done)
 }

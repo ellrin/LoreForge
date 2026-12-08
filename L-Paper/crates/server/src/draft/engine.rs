@@ -625,8 +625,8 @@ mod tests {
         let s = planned();
         let items: Vec<&Item> = s.items.iter().collect();
         let (checked, used) = candidates(&e, "kv", &s, &lens(), &items, "run log", "").await.unwrap();
-        assert_eq!(e.calls()[0].0, "claude:opus", "the default is Opus");
-        assert_eq!(used.label, "Opus");
+        assert_eq!(e.calls()[0].0, "agy:gemini-4-neon-medium", "the default is tier:deep (AGY Neon)");
+        assert_eq!(used.label, "gemini-4-neon-medium");
         assert_eq!(e.tasks.lock().unwrap().as_slice(), ["pc-draft-candidates"], "one batched call");
         assert_eq!(checked[0].kept.len(), 2, "0.80 is not in the record");
     }
@@ -671,16 +671,16 @@ mod tests {
         let t = crate::llm::Llm::task_table(None).unwrap();
         assert_eq!(t.task["pc-draft-turn"].default, "agy:gemini-4-hydrogen-low");
         assert_eq!(t.task["pc-draft-turn"].fallback.as_deref(), Some("claude:haiku"));
-        assert_eq!(t.task["pc-draft-candidates"].default, "claude:opus");
+        assert_eq!(t.task["pc-draft-candidates"].default, "agy:gemini-4-neon-medium");
     }
 
     #[tokio::test]
     async fn claude_runs_first_when_it_is_there() {
         let e = NoClaude { claude: true, ..NoClaude::new(&[r#"{"chain":[],"suggestions":[]}"#]) };
         let (_, used) = review(&e, "kv", &Session::default(), &lens()).await.unwrap();
-        assert_eq!(used, EngineUsed { label: "Sonnet".into(), note: String::new() });
+        assert_eq!(used, EngineUsed { label: "gemini-4-hydrogen-medium".into(), note: String::new() });
         let calls = e.calls();
-        assert_eq!(calls[0].0, "claude:sonnet");
+        assert_eq!(calls[0].0, "agy:gemini-4-hydrogen-medium");
         assert!(!calls[0].1.system.contains("Every field must be present"), "Claude gets the prompt as it is");
     }
 

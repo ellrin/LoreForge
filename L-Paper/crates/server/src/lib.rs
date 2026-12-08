@@ -2453,6 +2453,9 @@ struct ExportBody {
     /// 投稿版: refused while 待補 marks remain. The LaTeX package is always one.
     #[serde(default, rename = "final")]
     submission: bool,
+    /// Continuous line numbers in the compiled PDF (`\usepackage{lineno}\linenumbers`).
+    #[serde(default)]
+    line_numbers: bool,
 }
 
 /// A submission export with 待補 marks left: every mark as an error that jumps to its paragraph.
@@ -2489,14 +2492,14 @@ async fn export_paper(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
     let prebuilt = dir.join("main.bbl").is_file() && !bib_files(&main).iter().any(|f| dir.join(f).is_file());
     let bib = export::bib_tool(&main).filter(|_| !prebuilt).and_then(|_| write_paper_bib(&ws, &dir).ok());
     let res = match b.kind.as_str() {
-        "pdf" if b.submission && anonymous_journal(&ws_root(&s).await, &dir) => match export::build_pdf(&dir, &name, prebuilt).await {
-            Ok(r) if r.ok => blind_too(&s, &dir, &name, prebuilt, r).await,
+        "pdf" if b.submission && anonymous_journal(&ws_root(&s).await, &dir) => match export::build_pdf_opts(&dir, &name, prebuilt, b.line_numbers).await {
+            Ok(r) if r.ok => blind_too(&s, &dir, &name, prebuilt, b.line_numbers, r).await,
             other => other,
         },
-        "pdf" => export::build_pdf(&dir, &name, prebuilt).await,
+        "pdf" => export::build_pdf_opts(&dir, &name, prebuilt, b.line_numbers).await,
         "docx" => export::build_docx(&dir, &name, bib.as_ref().map(|b| b.files.as_slice()).unwrap_or_default()).await,
         // compile first: the package must build, and carries the fresh .bbl
-        "latex" => match export::build_pdf(&dir, &name, prebuilt).await {
+        "latex" => match export::build_pdf_opts(&dir, &name, prebuilt, b.line_numbers).await {
             Ok(mut r) if r.ok => match export::build_latex_zip(&dir, &name) {
                 Ok(f) => {
                     r.file = Some(f);
@@ -2515,10 +2518,12 @@ async fn export_paper(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
             if submission {
                 r.warnings.extend(submission_warnings(&dir, &name));
             }
-            // Cited but nowhere to be found: report them as undefined citations.
-            for k in bib.map(|b| b.missing).unwrap_or_default() {
-                if !r.undefined_cites.contains(&k) {
-                    r.undefined_cites.push(k);
+            // Cited but nowhere to be found: report them as undefined citations (once the build itself didn't halt on an error).
+            if r.errors.is_empty() {
+                for k in bib.map(|b| b.missing).unwrap_or_default() {
+                    if !r.undefined_cites.contains(&k) {
+                        r.undefined_cites.push(k);
+                    }
                 }
             }
             Json(r).into_response()
@@ -2606,17 +2611,9 @@ fn anonymous_journal(ws: &Option<PathBuf>, dir: &Path) -> bool {
 
 /// 投稿版 of a double-blind journal: the blinded PDF too, and its text checked for the authors'
 /// names, e-mails and institutions (a leak is an error, so it never goes out by accident).
-async fn blind_too(s: &Shared, dir: &Path, name: &str, prebuilt: bool, mut full: export::Report) -> Result<export::Report, String> {
-    let blind = export::build_blind_pdf(dir, name, prebuilt).await?;
-    if !blind.ok {
-        full.ok = false;
-        full.errors.push(export::Problem { message: "盲審版編譯失敗".into(), ..Default::default() });
-        full.errors.extend(blind.errors);
-        return Ok(full);
-    }
-    full.blind_file = blind.file.clone();
-    full.seconds = ((full.seconds + blind.seconds) * 10.0).round() / 10.0;
+async fn blind_too(s: &Shared, dir: &Path, name: &str, prebuilt: bool, line_numbers: bool, mut full: export::Report) -> Result<export::Report, String> {
     let mut who: Vec<String> = Vec::new();
+    let mut orgs: Vec<String> = Vec::new();
     if let Ok(Some((people, affils))) = resolve_people(s, &meta::read_meta(dir).authors).await {
         for p in &people {
             who.push(format!("{} {}", p.given.trim(), p.family.trim()));
@@ -2626,8 +2623,20 @@ async fn blind_too(s: &Shared, dir: &Path, name: &str, prebuilt: bool, mut full:
         for a in &affils {
             who.push(a.organization.clone());
             who.push(a.department.clone());
+            if !a.organization.trim().is_empty() {
+                orgs.push(a.organization.clone());
+            }
         }
     }
+    let blind = export::build_blind_pdf_with_orgs(dir, name, prebuilt, line_numbers, &orgs).await?;
+    if !blind.ok {
+        full.ok = false;
+        full.errors.push(export::Problem { message: "盲審版編譯失敗".into(), ..Default::default() });
+        full.errors.extend(blind.errors);
+        return Ok(full);
+    }
+    full.blind_file = blind.file.clone();
+    full.seconds = ((full.seconds + blind.seconds) * 10.0).round() / 10.0;
     if who.iter().all(|w| w.trim().is_empty()) {
         full.warnings.push("這篇沒有選作者（paper.toml）：盲審版沒有姓名可以比對，請自己看一次".into());
     }

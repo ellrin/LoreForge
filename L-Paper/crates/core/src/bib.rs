@@ -38,7 +38,7 @@ impl Entry {
     }
     /// "Smith et al." style short author list.
     pub fn authors_short(&self) -> String {
-        let a = self.get("author").unwrap_or("");
+        let a = clean_authors(self.get("author").unwrap_or(""));
         let names: Vec<&str> = a.split(" and ").map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
         let last = |n: &str| -> String {
             let n = clean(n);
@@ -118,52 +118,62 @@ fn tag_name(tag: &str) -> (&str, bool) {
     (name, closing)
 }
 
-/// Extract top-level XML children of an `<mml:msup>` / `<mml:msub>` body.
-fn xml_children(body: &str) -> Vec<String> {
+fn find_matching_close(s: &str, name: &str, start: usize) -> Option<(usize, usize)> {
+    let mut pos = start;
+    let mut depth = 1usize;
+    while pos < s.len() {
+        if let Some(te) = tag_end(&s[pos..]) {
+            let sub = &s[pos..pos + te];
+            let (sn, sc) = tag_name(sub);
+            if sn.eq_ignore_ascii_case(name) && !sub.ends_with("/>") {
+                if sc {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((pos, pos + te));
+                    }
+                } else {
+                    depth += 1;
+                }
+            }
+            pos += te;
+        } else {
+            pos += s[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+        }
+    }
+    None
+}
+
+/// Extract top-level XML children of an `<mml:msup>` / `<mml:msub>` / `<mml:msubsup>` body.
+fn xml_children(body: &str, tex: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = body;
     while !rest.is_empty() {
         if let Some(end) = tag_end(rest) {
             let tag = &rest[..end];
             let (name, closing) = tag_name(tag);
-            if closing || tag.ends_with("/>") {
+            if closing {
                 rest = &rest[end..];
                 continue;
             }
-            let close_pat = format!("</{name}>");
-            let mut pos = end;
-            let mut depth = 1usize;
-            let mut found = None;
-            while pos < rest.len() {
-                if let Some(te) = tag_end(&rest[pos..]) {
-                    let sub = &rest[pos..pos + te];
-                    let (sn, sc) = tag_name(sub);
-                    if sn == name && !sub.ends_with("/>") {
-                        if sc {
-                            depth -= 1;
-                            if depth == 0 {
-                                found = Some((pos, pos + te));
-                                break;
-                            }
-                        } else {
-                            depth += 1;
-                        }
-                    }
-                    pos += te;
-                } else {
-                    let next = rest[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-                    pos += next;
-                }
+            if tag.ends_with("/>") {
+                // Self-closing element such as `<mml:mrow/>` represents an empty child (e.g. empty base of `<mml:msup>`).
+                out.push(String::new());
+                rest = &rest[end..];
+                continue;
             }
-            if let Some((inner_end, full_end)) = found {
-                out.push(clean_xml_only(&rest[end..inner_end]));
+            if let Some((inner_end, full_end)) = find_matching_close(rest, name, end) {
+                let inner = if tex {
+                    clean_xml_tex(&rest[end..inner_end])
+                } else {
+                    clean_xml_only(&rest[end..inner_end])
+                };
+                out.push(inner.trim().to_string());
                 rest = &rest[full_end..];
             } else {
                 rest = &rest[end..];
             }
-            let _ = close_pat;
         } else {
-            let next_tag = rest.find('<').unwrap_or(rest.len());
+            let next_tag = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
             let chunk = rest[..next_tag].trim();
             if !chunk.is_empty() {
                 out.push(chunk.to_string());
@@ -185,36 +195,16 @@ fn clean_xml_only(s: &str) -> String {
             let is_script = matches!(local.as_str(), "msup" | "msub" | "sup" | "sub");
             if !closing && !tag.ends_with("/>") && is_script {
                 let is_sup = matches!(local.as_str(), "msup" | "sup");
-                let mut pos = end;
-                let mut depth = 1usize;
-                let mut inner_end = None;
-                let mut full_end = end;
-                while pos < rest.len() {
-                    if let Some(te) = tag_end(&rest[pos..]) {
-                        let sub = &rest[pos..pos + te];
-                        let (sn, sc) = tag_name(sub);
-                        if sn.eq_ignore_ascii_case(name) && !sub.ends_with("/>") {
-                            if sc {
-                                depth -= 1;
-                                if depth == 0 {
-                                    inner_end = Some(pos);
-                                    full_end = pos + te;
-                                    break;
-                                }
-                            } else {
-                                depth += 1;
-                            }
-                        }
-                        pos += te;
-                    } else {
-                        pos += rest[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
-                    }
-                }
-                if let Some(ie) = inner_end {
+                if let Some((ie, full_end)) = find_matching_close(rest, name, end) {
                     let body = &rest[end..ie];
                     if local.starts_with('m') {
-                        let kids = xml_children(body);
+                        let kids = xml_children(body, false);
                         if let Some((base, rest_kids)) = kids.split_first() {
+                            if base.is_empty() {
+                                while out.ends_with(char::is_whitespace) {
+                                    out.pop();
+                                }
+                            }
                             out.push_str(base);
                             let script = rest_kids.join("");
                             out.push_str(&format_script(&script, is_sup));
@@ -237,6 +227,292 @@ fn clean_xml_only(s: &str) -> String {
         }
     }
     out
+}
+
+/// Convert MathML / JATS / HTML inline tags into pure pdflatex-safe LaTeX.
+fn clean_xml_tex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        if let Some(end) = tag_end(rest) {
+            let tag = &rest[..end];
+            let (name, closing) = tag_name(tag);
+            let local = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+            if !closing && !tag.ends_with("/>") {
+                if local == "math" {
+                    if let Some((ie, fe)) = find_matching_close(rest, name, end) {
+                        let inner = clean_xml_tex(&rest[end..ie]);
+                        let inner = inner.trim();
+                        if !inner.is_empty() {
+                            if inner.starts_with("$^{") || inner.starts_with("$_{") {
+                                while out.ends_with(char::is_whitespace) {
+                                    out.pop();
+                                }
+                            }
+                            out.push_str(inner);
+                        }
+                        rest = &rest[fe..];
+                        let trimmed = rest.trim_start();
+                        if trimmed.len() < rest.len() && trimmed.starts_with([':', ',', ';', '.', ')']) {
+                            rest = trimmed;
+                        }
+                        continue;
+                    }
+                } else if matches!(local.as_str(), "msup" | "msub" | "msubsup" | "sup" | "sub") {
+                    if let Some((ie, fe)) = find_matching_close(rest, name, end) {
+                        let body = &rest[end..ie];
+                        if local == "msubsup" {
+                            let kids = xml_children(body, true);
+                            if kids.len() >= 3 {
+                                let (base, sub, sup) = (kids[0].trim(), kids[1].trim(), kids[2].trim());
+                                if base.is_empty() && (!sub.is_empty() || !sup.is_empty()) {
+                                    while out.ends_with(char::is_whitespace) {
+                                        out.pop();
+                                    }
+                                }
+                                out.push_str(base);
+                                if !sub.is_empty() || !sup.is_empty() {
+                                    out.push_str(&format!("$_{{{sub}}}^{{{sup}}}$"));
+                                }
+                            } else {
+                                out.push_str(&clean_xml_tex(body));
+                            }
+                        } else if local == "msup" || local == "msub" {
+                            let op = if local == "msup" { '^' } else { '_' };
+                            let kids = xml_children(body, true);
+                            if let Some((base, rest_kids)) = kids.split_first() {
+                                let base = base.trim();
+                                let script = rest_kids.join("");
+                                let script = script.trim();
+                                if base.is_empty() && !script.is_empty() {
+                                    while out.ends_with(char::is_whitespace) {
+                                        out.pop();
+                                    }
+                                }
+                                out.push_str(base);
+                                if !script.is_empty() {
+                                    out.push_str(&format!("${op}{{{script}}}$"));
+                                }
+                            } else {
+                                out.push_str(&clean_xml_tex(body));
+                            }
+                        } else {
+                            let op = if local == "sup" { '^' } else { '_' };
+                            let inner = clean_xml_tex(body);
+                            let script = inner.trim();
+                            if !script.is_empty() {
+                                while out.ends_with(char::is_whitespace) {
+                                    out.pop();
+                                }
+                                out.push_str(&format!("${op}{{{script}}}$"));
+                            }
+                        }
+                        rest = &rest[fe..];
+                        continue;
+                    }
+                } else if let Some(cmd) = match local.as_str() {
+                    "italic" | "i" | "em" => Some("textit"),
+                    "bold" | "b" | "strong" => Some("textbf"),
+                    "scp" | "sc" => Some("textsc"),
+                    "monospace" | "code" | "tt" => Some("texttt"),
+                    _ => None,
+                } {
+                    if let Some((ie, fe)) = find_matching_close(rest, name, end) {
+                        let inner = clean_xml_tex(&rest[end..ie]);
+                        if !inner.trim().is_empty() {
+                            out.push_str(&format!("\\{cmd}{{{inner}}}"));
+                        }
+                        rest = &rest[fe..];
+                        continue;
+                    }
+                }
+            }
+            // Strip any remaining open/close/self-closing XML/MathML/JATS tag without dropping inner text.
+            rest = &rest[end..];
+        } else {
+            let next = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
+            out.push_str(&rest[..next]);
+            rest = &rest[next..];
+        }
+    }
+    out
+}
+
+/// Convert Unicode punctuation/symbols (and optionally bare `&`) into pdflatex-safe LaTeX.
+fn unicode_to_tex(s: &str, escape_amp: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_math = false;
+    let mut escaped = false;
+    for c in s.chars() {
+        if escaped {
+            out.push(c);
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            out.push(c);
+            escaped = true;
+            continue;
+        }
+        if c == '$' {
+            in_math = !in_math;
+            out.push(c);
+            continue;
+        }
+        match c {
+            '&' if escape_amp => out.push_str("\\&"),
+            '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2009}' | '\u{202F}' => out.push(' '),
+            '\u{200B}' | '\u{FEFF}' => {}
+            '\u{2013}' => out.push_str("--"),
+            '\u{2014}' => out.push_str("---"),
+            '\u{2018}' | '\u{2019}' => out.push('\''),
+            '\u{201C}' | '\u{201D}' => out.push('"'),
+            '\u{2212}' => out.push('-'),
+            '\u{00D7}' => out.push_str(if in_math { "\\times " } else { "$\\times$" }),
+            '\u{00B1}' => out.push_str(if in_math { "\\pm " } else { "$\\pm$" }),
+            '\u{207A}' => out.push_str(if in_math { "^{+}" } else { "$^{+}$" }),
+            '\u{207B}' => out.push_str(if in_math { "^{-}" } else { "$^{-}$" }),
+            '\u{00B2}' => out.push_str(if in_math { "^{2}" } else { "$^{2}$" }),
+            '\u{00B3}' => out.push_str(if in_math { "^{3}" } else { "$^{3}$" }),
+            'α' => out.push_str(if in_math { "\\alpha " } else { "$\\alpha$" }),
+            'β' => out.push_str(if in_math { "\\beta " } else { "$\\beta$" }),
+            'γ' => out.push_str(if in_math { "\\gamma " } else { "$\\gamma$" }),
+            'δ' => out.push_str(if in_math { "\\delta " } else { "$\\delta$" }),
+            'μ' => out.push_str(if in_math { "\\mu " } else { "$\\mu$" }),
+            'σ' => out.push_str(if in_math { "\\sigma " } else { "$\\sigma$" }),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Clean a BibTeX `author` / `editor` field: normalize whitespace and quotes,
+/// split cleanly around top-level `and` separators (stripping stray leading,
+/// trailing, or consecutive `and` tokens), and rejoin with `" and "`.
+pub fn clean_authors(raw: &str) -> String {
+    let normalized: String = raw
+        .chars()
+        .map(|c| match c {
+            '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2009}' | '\u{202F}' => ' ',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201C}' | '\u{201D}' => '"',
+            _ => c,
+        })
+        .filter(|&c| !matches!(c, '\u{200B}' | '\u{FEFF}'))
+        .collect();
+    let mut segments: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let mut depth = 0usize;
+    for tok in normalized.split_whitespace() {
+        if depth == 0 && tok.eq_ignore_ascii_case("and") {
+            if !current.is_empty() {
+                segments.push(current.join(" "));
+                current.clear();
+            }
+            continue;
+        }
+        for c in tok.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        current.push(tok);
+    }
+    if !current.is_empty() {
+        segments.push(current.join(" "));
+    }
+    let cleaned: Vec<String> = segments
+        .into_iter()
+        .map(|mut seg| {
+            loop {
+                let trimmed = seg.trim();
+                if trimmed.len() >= 4 && trimmed.is_char_boundary(4) && trimmed[..4].eq_ignore_ascii_case("and ") {
+                    seg = trimmed[4..].trim_start().to_string();
+                } else {
+                    seg = trimmed.to_string();
+                    break;
+                }
+            }
+            seg
+        })
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("and"))
+        .collect();
+    // Expand unspaced 2-3 all-caps initials after a comma (e.g. "Woodring, JH" -> "Woodring, J. H.")
+    // so Vancouver BibTeX styles keep every initial instead of truncating "JH" to "J".
+    let normalized: Vec<String> = cleaned
+        .into_iter()
+        .map(|name| {
+            if let Some((last, first)) = name.split_once(',') {
+                let f = first.trim();
+                if (2..=3).contains(&f.len()) && f.chars().all(|c| c.is_ascii_uppercase()) {
+                    let spaced: Vec<String> = f.chars().map(|c| format!("{c}.")).collect();
+                    return format!("{}, {}", last.trim(), spaced.join(" "));
+                }
+            }
+            name
+        })
+        .collect();
+    normalized.join(" and ")
+}
+
+/// Sanitize a single BibTeX field value into pdflatex-safe LaTeX (or clean author list).
+pub fn clean_tex_field(field: &str, raw: &str) -> String {
+    match field.to_ascii_lowercase().as_str() {
+        "author" | "editor" => {
+            let decoded = decode_entities(raw);
+            let tex = unicode_to_tex(&decoded, true);
+            clean_authors(&tex)
+        }
+        "title" | "booktitle" | "journal" | "publisher" | "abstract" | "series" | "note" | "organization" | "institution" | "school" | "collection" | "pages" | "month" => {
+            let xml = clean_xml_tex(raw);
+            let decoded = decode_entities(&xml);
+            let tex = unicode_to_tex(&decoded, true);
+            tex.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        _ => raw
+            .replace(['\u{00A0}', '\u{2002}', '\u{2003}', '\u{2009}', '\u{202F}'], " ")
+            .replace(['\u{200B}', '\u{FEFF}'], "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Sanitize every field of a BibTeX entry in place while preserving its citation key.
+pub fn sanitize_entry(e: &mut Entry) {
+    let keys: Vec<String> = e.fields.keys().cloned().collect();
+    for k in keys {
+        if let Some(val) = e.fields.get(&k).cloned() {
+            let cleaned = clean_tex_field(&k, &val);
+            e.fields.insert(k, cleaned);
+        }
+    }
+    // Springer Nature `sn-vancouver-num.bst` drops the year and emits a stray colon + empty-author
+    // warning on `@misc` arXiv preprints lacking a journal/howpublished field. Promote arXiv
+    // `@misc` entries to `@article` with a clean `journal = {arXiv preprint ...}` so year & DOI
+    // render cleanly in Vancouver style with zero BibTeX warnings.
+    if e.kind.eq_ignore_ascii_case("misc") && !e.fields.contains_key("journal") {
+        let is_arxiv = e.fields.get("publisher").is_some_and(|p| p.eq_ignore_ascii_case("arxiv"))
+            || e.fields.get("url").is_some_and(|u| u.to_ascii_lowercase().contains("arxiv.org"))
+            || e.fields.get("doi").is_some_and(|d| d.to_ascii_lowercase().contains("arxiv."));
+        if is_arxiv {
+            let arxiv_id = e
+                .fields
+                .get("url")
+                .and_then(|u| u.split("/abs/").nth(1))
+                .or_else(|| e.fields.get("doi").and_then(|d| d.split_once("ARXIV.").or_else(|| d.split_once("arXiv.")).map(|(_, id)| id)))
+                .map(|s| s.trim_end_matches('/').trim())
+                .filter(|s| !s.is_empty());
+            let j = match arxiv_id {
+                Some(id) => format!("arXiv preprint arXiv:{id}"),
+                None => "arXiv preprint".to_string(),
+            };
+            e.kind = "article".into();
+            e.fields.insert("journal".into(), j);
+        }
+    }
 }
 
 fn decode_entities(s: &str) -> String {
@@ -290,11 +566,50 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+/// Unwrap simple LaTeX inline formatting (`\textit{...}`, `$^{...}$`, `\&`) for plain-text display.
+fn unwrap_simple_tex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("$^{").or_else(|| rest.strip_prefix("$_{")) {
+            let is_sup = rest.starts_with("$^{");
+            if let Some(end) = after.find("}$") {
+                out.push_str(&format_script(&after[..end], is_sup));
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("\\&") {
+            out.push('&');
+            rest = after;
+            continue;
+        }
+        let mut matched_cmd = false;
+        for cmd in ["\\textit{", "\\textbf{", "\\textsc{", "\\texttt{", "\\emph{"] {
+            if let Some(after) = rest.strip_prefix(cmd) {
+                // Only strip the command prefix; trailing braces are removed below.
+                out.push('{');
+                rest = after;
+                matched_cmd = true;
+                break;
+            }
+        }
+        if matched_cmd {
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// Strip MathML/JATS XML tags, decode HTML entities, strip TeX braces and collapse spaces, for display.
 pub fn clean(s: &str) -> String {
     let no_xml = clean_xml_only(s);
     let decoded = decode_entities(&no_xml);
-    decoded.replace(['{', '}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
+    let unwrapped = unwrap_simple_tex(&decoded);
+    unwrapped.replace(['{', '}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // ── parsing ────────────────────────────────────────────
@@ -604,7 +919,11 @@ pub fn paper_bib(library: &[Entry], cited: &[String]) -> (String, Vec<String>) {
     let mut missing = Vec::new();
     for k in cited {
         match library.iter().find(|e| &e.key == k) {
-            Some(e) => chosen.push(e.clone()),
+            Some(e) => {
+                let mut e = e.clone();
+                sanitize_entry(&mut e);
+                chosen.push(e);
+            }
             None => missing.push(k.clone()),
         }
     }
@@ -696,6 +1015,79 @@ mod tests {
         let (bib, missing) = paper_bib(&lib, &["he2016resnet".into(), "nope".into(), "ronneberger2015unet".into()]);
         assert!(bib.find("he2016resnet").unwrap() < bib.find("ronneberger2015unet").unwrap());
         assert_eq!(missing, vec!["nope"]);
+    }
+
+    #[test]
+    fn clean_tex_field_sanitizes_mathml_jats_and_unicode() {
+        let dirty_ark = "Ark <mml:math xmlns:mml=\u{201C}http://www.w3.org/1998/Math/MathML\u{201D} altimg=\u{201C}si1.svg\u{201D}> <mml:msup> <mml:mrow/> <mml:mo>+</mml:mo> </mml:msup> </mml:math> : Foundation model";
+        let cleaned = clean_tex_field("title", dirty_ark);
+        assert_eq!(cleaned, "Ark$^{+}$: Foundation model");
+        assert!(!cleaned.contains("<mml:"));
+        assert!(!cleaned.contains("xmlns"));
+        assert!(!cleaned.contains('\u{201C}') && !cleaned.contains('\u{201D}'));
+
+        assert_eq!(
+            clean_tex_field("title", r#"<mml:math><mml:msup><mml:mi>X</mml:mi><mml:mo>+</mml:mo></mml:msup></mml:math> and H<sub>2</sub>O and R<sup>2</sup>"#),
+            "X$^{+}$ and H$_{2}$O and R$^{2}$"
+        );
+        assert_eq!(
+            clean_tex_field("title", "<jats:italic>In vivo</jats:italic> &amp; <b>bold</b> &#x2013; \u{201C}quoted\u{201D}\u{00A0}&#8212; study"),
+            "\\textit{In vivo} \\& \\textbf{bold} -- \"quoted\" --- study"
+        );
+        // Idempotent on already-clean LaTeX
+        assert_eq!(clean_tex_field("title", &cleaned), cleaned);
+        // UI display clean() still works cleanly on sanitized LaTeX
+        assert_eq!(clean(&cleaned), "Ark⁺: Foundation model");
+    }
+
+    #[test]
+    fn clean_authors_strips_stray_and_tokens() {
+        assert_eq!(
+            clean_authors("and Van Calster, Ben and McLernon, David J."),
+            "Van Calster, Ben and McLernon, David J."
+        );
+        assert_eq!(
+            clean_authors(" and Ancker, Jessica S. and and Smith, Jane and "),
+            "Ancker, Jessica S. and Smith, Jane"
+        );
+        assert_eq!(
+            clean_authors("AND Anderson, Thomas AND AND Andrews, Mary AND"),
+            "Anderson, Thomas and Andrews, Mary"
+        );
+        assert_eq!(
+            clean_authors("{Society for Research and Development} and Smith, Jane"),
+            "{Society for Research and Development} and Smith, Jane"
+        );
+
+        let (entries, _) = parse("@article{andvancalster2019calibration, author = {and Van Calster, Ben and McLernon, David J. and van Smeden, Maarten}, title = {Calibration}, year = {2019}}");
+        assert_eq!(entries[0].authors_short(), "Van Calster et al.");
+    }
+
+    #[test]
+    fn paper_bib_sanitizes_dirty_entries_and_preserves_keys() {
+        let dirty_lib = r#"
+@article{ma2026ark,
+  author = {Ma, DongAo and Pang, Jiaxuan},
+  title = {Ark <mml:math xmlns:mml="http://www.w3.org/1998/Math/MathML" altimg="si1.svg"> <mml:msup> <mml:mrow/> <mml:mo>+</mml:mo> </mml:msup> </mml:math> : Foundation model for “clinical” imaging},
+  journal = {Nature Medicine},
+  year = {2026}
+}
+@article{andvancalster2019calibration,
+  author = {and Van Calster, Ben and McLernon, David J.},
+  title = {Calibration: the Achilles heel},
+  year = {2019}
+}
+"#;
+        let (lib, errors) = parse(dirty_lib);
+        assert!(errors.is_empty(), "{errors:?}");
+        let (exported, missing) = paper_bib(&lib, &["ma2026ark".into(), "andvancalster2019calibration".into()]);
+        assert!(missing.is_empty());
+        assert!(exported.contains("@article{ma2026ark,"), "preserve cite key");
+        assert!(exported.contains("@article{andvancalster2019calibration,"), "preserve existing cite key");
+        assert!(exported.contains("title = {Ark$^{+}$: Foundation model for \"clinical\" imaging},"), "{exported}");
+        assert!(exported.contains("author = {Van Calster, Ben and McLernon, David J.},"), "{exported}");
+        assert!(!exported.contains("<mml:"), "{exported}");
+        assert!(!exported.contains("author = {and "), "{exported}");
     }
 
     #[test]

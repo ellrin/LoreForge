@@ -510,11 +510,64 @@ window.PCTex = (() => {
       imgs.append(box);
     }
     if (/\\begin\{(tikzpicture|axis)\}/.test(body)) imgs.append(el("div", "img missing tikz", "TikZ"));
-    // tables inside a figure (rare) and subfigure captions are kept as text
+    // Stand-in placeholder boxes (\fbox{\parbox...}) or rare tabulars inside a figure
+    if (!imgs.childElementCount) {
+      const tab = tabularNode(body);
+      if (tab) imgs.append(tab);
+      else {
+        const ph = extractPlaceholderBox(body);
+        if (ph) imgs.append(placeholderNode(ph));
+      }
+    }
     fig.append(imgs);
     const cap = captionOf(body);
     if (cap) fig.append(captionNode(env, cap, body));
     return fig;
+  }
+
+  /** Extract readable placeholder text from a stand-in `\fbox{\parbox{...}{...}}` or `\framebox`. */
+  function extractPlaceholderBox(body) {
+    const clean = (s) => s
+      .replace(/\\(centering|raggedright|raggedleft|noindent)\b/g, "")
+      .replace(/\\(vspace|hspace)\*?\s*\{[^}]*\}/g, "")
+      .trim();
+    const unwrapParbox = (s) => {
+      const pi = s.indexOf("\\parbox");
+      if (pi < 0) return s;
+      let j = pi + "\\parbox".length;
+      for (let k = 0; k < 3; k++) { const o = optional(s, j); if (o) j = o[1]; else break; }
+      const w = required(s, j);
+      if (!w) return s;
+      const content = required(s, w[1]);
+      return content ? content[0] : s;
+    };
+    const fi = body.search(/\\(fbox|framebox)\b/);
+    if (fi >= 0) {
+      let j = fi + (body.slice(fi).startsWith("\\framebox") ? 9 : 5);
+      for (let k = 0; k < 2; k++) { const o = optional(body, j); if (o) j = o[1]; else break; }
+      const g = required(body, j);
+      if (g) {
+        const inner = clean(unwrapParbox(g[0]));
+        if (inner) return inner;
+      }
+    }
+    if (body.includes("\\parbox")) {
+      const inner = clean(unwrapParbox(body));
+      if (inner) return inner;
+    }
+    return null;
+  }
+
+  function placeholderNode(text, extraClass = "") {
+    const ph = el("div", `img missing fig-placeholder${extraClass ? ` ${extraClass}` : ""}`);
+    ph.style.minHeight = "110px";
+    ph.style.padding = "22px 18px";
+    ph.style.fontFamily = "var(--serif, Georgia, serif)";
+    ph.style.fontSize = "13px";
+    ph.style.lineHeight = "1.45";
+    ph.style.textAlign = "center";
+    ph.append(render(text));
+    return ph;
   }
 
   function captionOf(body) {
@@ -606,10 +659,15 @@ window.PCTex = (() => {
   function tableNode(env, body) {
     const box = el("div", "tex-table" + (env.endsWith("*") ? " wide" : ""));
     const cap = captionOf(body);
-    const captionFirst = cap && body.indexOf("\\caption") < body.search(/\\begin\{tabular/);
+    const tabIdx = body.search(/\\begin\{tabular/);
+    const captionFirst = cap && (tabIdx < 0 || body.indexOf("\\caption") < tabIdx);
     if (cap && captionFirst) box.append(captionNode(env, cap, body));
     const tab = tabularNode(body);
     if (tab) box.append(tab);
+    else {
+      const ph = extractPlaceholderBox(body);
+      if (ph) box.append(placeholderNode(ph, "tbl-placeholder"));
+    }
     const notes = body.match(/\\begin\{tablenotes\}([\s\S]*?)\\end\{tablenotes\}/);
     if (notes) box.append(listNode("itemize", notes[1], "notes"));
     if (cap && !captionFirst) box.append(captionNode(env, cap, body));

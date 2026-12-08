@@ -72,7 +72,8 @@ pub enum ModelRef {
 
 impl ModelRef {
     pub fn parse(s: &str) -> Result<ModelRef, String> {
-        let (kind, name) = s.trim().split_once(':').ok_or_else(|| format!("模型設定「{s}」少了種類（例如 claude:sonnet、local:qwen3.5-9b-q8）"))?;
+        let resolved = crate::model_tiers::resolve(s)?;
+        let (kind, name) = resolved.trim().split_once(':').ok_or_else(|| format!("模型設定「{s}」少了種類（例如 claude:sonnet、local:qwen3.5-9b-q8）"))?;
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err(format!("模型設定「{s}」少了模型名稱"));
@@ -184,7 +185,8 @@ impl TaskSpec {
     /// May this named model answer the step at all? An Antigravity model needs the task's
     /// leave (`agy = true`).
     pub fn takes(&self, model_ref: &str) -> bool {
-        let agy = model_ref.trim_start().starts_with("agy:");
+        let resolved = crate::model_tiers::resolve(model_ref).unwrap_or_else(|_| model_ref.trim().to_string());
+        let agy = resolved.trim_start().starts_with("agy:");
         !agy || self.agy
     }
 }
@@ -197,8 +199,18 @@ impl TaskTable {
 
     pub fn parse(s: &str) -> Result<TaskTable, String> {
         let mut t: TaskTable = toml::from_str(s).map_err(|e| format!("tasks.toml：{e}"))?;
-        for spec in t.task.values_mut() {
+        for (id, spec) in &mut t.task {
             spec.agy |= spec.image; // a picture task is an Antigravity task
+            spec.default = crate::model_tiers::resolve(&spec.default)
+                .map_err(|e| format!("[task.{id}] default：{e}"))?;
+            if let Some(fb) = spec.fallback.as_mut() {
+                *fb = crate::model_tiers::resolve(fb)
+                    .map_err(|e| format!("[task.{id}] fallback：{e}"))?;
+            }
+        }
+        for (id, r) in &mut t.overrides {
+            *r = crate::model_tiers::resolve(r)
+                .map_err(|e| format!("[override] {id}：{e}"))?;
         }
         t.check()?;
         Ok(t)
@@ -458,9 +470,17 @@ pub struct Plan {
     pub mode: RouteMode,
 }
 
-/// `claude:selected` → the shared Claude model, `claude:` → the shared way in.
+/// Resolve a `tier:<name>` alias if known, otherwise pass the trimmed ref through
+/// (unknown tiers are kept intact so `ModelRef::parse` reports the exact error).
+fn resolve_ref(r: &str) -> String {
+    crate::model_tiers::resolve(r).unwrap_or_else(|_| r.trim().to_string())
+}
+
+/// `tier:<name>` → concrete model ref, `claude:selected` → the shared Claude model,
+/// `claude:` → the shared way in.
 fn rewrite(r: &str, s: &EngineSettings) -> String {
-    match ModelRef::parse(r) {
+    let r = resolve_ref(r);
+    match ModelRef::parse(&r) {
         Ok(ModelRef::Claude { model, via }) => {
             let model = match &s.claude_model {
                 Some(m) if model == CLAUDE_SELECTED => m.clone(),
@@ -474,9 +494,9 @@ fn rewrite(r: &str, s: &EngineSettings) -> String {
         }
         Ok(ModelRef::Agy(m)) if m == AGY_SELECTED => match &s.google_model {
             Some(g) => ModelRef::Agy(g.clone()).to_string(),
-            None => r.to_string(),
+            None => r,
         },
-        _ => r.to_string(),
+        _ => r,
     }
 }
 
@@ -496,7 +516,7 @@ fn push(out: &mut Vec<String>, r: String) {
 ///   `local:current` when it names no model of that kind. `auto` orders them by the
 ///   class ([`TaskClass::auto_order`]); `cloud` / `local` keep only that kind.
 pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOptions, settings: Option<&EngineSettings>) -> Plan {
-    let rw = |r: &str| settings.map_or_else(|| r.to_string(), |s| rewrite(r, s));
+    let rw = |r: &str| settings.map_or_else(|| resolve_ref(r), |s| rewrite(r, s));
     // every ref the task could use, for the alternative
     let mut pool: Vec<String> = Vec::new();
     for r in [saved.clone(), Some(spec.default.clone()), spec.fallback.clone(), Some(format!("claude:{CLAUDE_SELECTED}")), Some(format!("local:{LOCAL_CURRENT}"))]
@@ -626,10 +646,11 @@ impl<F: ProviderFactory> Router<F> {
         let mut o = self.overrides.write().unwrap_or_else(|e| e.into_inner());
         match model {
             Some(m) => {
-                if matches!(ModelRef::parse(m)?, ModelRef::Agy(_)) && !self.tasks[task].agy {
+                let resolved = crate::model_tiers::resolve(m)?;
+                if matches!(ModelRef::parse(&resolved)?, ModelRef::Agy(_)) && !self.tasks[task].agy {
                     return Err("這個任務不能使用 Google 模型".into());
                 }
-                o.insert(task.into(), m.into());
+                o.insert(task.into(), resolved);
             }
             None => {
                 o.remove(task);
@@ -1548,5 +1569,57 @@ max_tokens = 9000
         std::fs::write(data.join("llama.cpp/llama-server"), "").unwrap();
         let e = f.make(&ModelRef::parse("local:qwen3.5-9b-q8").unwrap(), &spec(Needs::default())).await.err().unwrap();
         assert!(e.contains("hf download") && e.contains(&data.join("models").join(&m.repo).display().to_string()), "{e}");
+    }
+
+    #[tokio::test]
+    async fn tier_refs_resolve_in_task_table_and_enforce_agy_opt_in() {
+        // Default, fallback, and overrides all resolve to concrete refs.
+        let t = TaskTable::parse(
+            r#"
+[task.write]
+agy = true
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+
+[task.plain]
+default = "tier:fallback-fast"
+
+[override]
+write = "tier:strong"
+"#,
+        )
+        .unwrap();
+        assert_eq!(t.task["write"].default, "agy:gemini-4-hydrogen-medium");
+        assert_eq!(t.task["write"].fallback.as_deref(), Some("claude:sonnet"));
+        assert_eq!(t.task["plain"].default, "claude:haiku");
+        assert_eq!(t.overrides["write"], "agy:gemini-4-hydrogen-high");
+
+        // A tier that resolves to agy:* is refused when agy = false.
+        let err = TaskTable::parse("[task.no_agy]\ndefault = \"tier:balanced\"\n").unwrap_err();
+        assert!(err.contains("Google 模型"), "{err}");
+
+        // Unknown tier is rejected cleanly.
+        let err = TaskTable::parse("[task.bad]\nagy = true\ndefault = \"tier:nonexistent\"\n").unwrap_err();
+        assert!(err.contains("不認得的模型分級"), "{err}");
+
+        // ModelRef::parse and TaskSpec::takes understand tier:* directly.
+        assert_eq!(ModelRef::parse("tier:deep").unwrap(), ModelRef::Agy("gemini-4-neon-medium".into()));
+        assert!(t.task["write"].takes("tier:balanced"));
+        assert!(!t.task["plain"].takes("tier:balanced"));
+        assert!(t.task["plain"].takes("tier:fallback-balanced"));
+
+        // Per-call RouteOptions::only("tier:...") and Router::set_override resolve and enforce agy.
+        let f = MockFactory::default()
+            .with("agy:gemini-4-hydrogen-low", mock("agy-fast", caps(false, false, true, 128_000)))
+            .with("claude:haiku", mock("haiku", caps(true, true, true, 200_000)));
+        let r = Router::new(t, f).with_settings(EngineSettings::default());
+        assert_eq!(r.provider_for_with("write", &RouteOptions::only("tier:fast")).await.unwrap().provider.id(), "agy-fast");
+        assert!(matches!(
+            r.provider_for_with("plain", &RouteOptions::only("tier:fast")).await,
+            Err(RouteError::AgyNotAllowed { .. })
+        ));
+        assert!(r.set_override("plain", Some("tier:fast")).is_err());
+        r.set_override("write", Some("tier:fast")).unwrap();
+        assert_eq!(r.override_for("write").as_deref(), Some("agy:gemini-4-hydrogen-low"));
     }
 }

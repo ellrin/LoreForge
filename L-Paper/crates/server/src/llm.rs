@@ -467,7 +467,8 @@ mod tests {
         let spec = t.task.get("pc-draft-discuss").unwrap();
         let s = lore_llm::shared::EngineSettings::default();
         let p = lore_llm::router::plan("pc-draft-discuss", spec, None, &Default::default(), Some(&s));
-        assert_eq!(p.candidates, vec!["claude:sonnet".to_string()]);
+        assert!(p.candidates.iter().all(|c| !c.starts_with("local:")), "cloud-only: {:?}", p.candidates);
+        assert_eq!(p.candidates.first().map(String::as_str), Some("agy:gemini-4-hydrogen-medium"));
     }
     use std::path::PathBuf;
     use lore_llm::{OpenAiCompat, OpenAiCompatConfig};
@@ -488,13 +489,11 @@ mod tests {
         for id in ["pc-compose-paragraph", "pc-soft-check", "pc-decompose", "pc-outline", "pc-caption", "pc-thesis-check", "pc-ref-queries", "pc-ref-rank", "pc-ref-notes", "pc-cite-extract", "pc-engine-test", "pc-book-plan", "pc-book-suggest", "pc-book-chapter"] {
             assert!(t.task.contains_key(id), "{id}");
         }
-        // Claude first, then the local model.
-        for id in ["pc-outline", "pc-ref-queries", "pc-ref-rank", "pc-cite-extract", "pc-book-plan", "pc-book-suggest", "pc-book-chapter"] {
-            assert_eq!(t.task[id].default, "claude:selected");
-            assert_eq!(t.task[id].fallback.as_deref(), Some("local:current"));
+        // Cloud tasks default to AGY via lore-llm model_tiers (tier:balanced), falling back to Claude.
+        for id in ["pc-outline", "pc-ref-queries", "pc-ref-rank", "pc-cite-extract", "pc-book-plan", "pc-book-suggest", "pc-book-chapter", "pc-compose-paragraph"] {
+            assert_eq!(t.task[id].default, "agy:gemini-4-hydrogen-medium", "{id}");
+            assert_eq!(t.task[id].fallback.as_deref(), Some("claude:sonnet"), "{id}");
         }
-        assert_eq!(t.task["pc-compose-paragraph"].default, "claude:sonnet");
-        assert_eq!(t.task["pc-compose-paragraph"].fallback.as_deref(), Some("agy:gemini-4-hydrogen-medium"));
     }
 
     #[tokio::test]
@@ -518,8 +517,8 @@ mod tests {
         // Asking for the API without a key does not fall back to local.
         let e = l.route("pc-compose-paragraph", Some(EngineChoice::Api)).await.unwrap_err();
         assert!(e.contains("API key"), "{e}");
-        // Claude first: with no Claude set up, the task order's local fallback runs.
-        assert_eq!(l.route("pc-outline", None).await.unwrap().provider.id(), "llama-server:local");
+        // Local-first task with external server routes directly to local.
+        assert_eq!(l.route("pc-decompose", None).await.unwrap().provider.id(), "llama-server:local");
     }
 
     #[tokio::test]
@@ -533,7 +532,8 @@ mod tests {
             .with("local:current", mock("mock:current"))
             .with("local:qwen3.5-9b-q8", mock("mock:qwen"))
             .with("claude:haiku", mock("mock:haiku"))
-            .with("agy:m-1", mock("mock:google"));
+            .with("agy:m-1", mock("mock:google"))
+            .with("agy:gemini-4-hydrogen-medium", mock("mock:agy-med"));
         let l = llm(None);
         let polish = lore_polish::TASK;
         assert!(Llm::task_table(None).unwrap().task[polish].agy, "the polish task may name agy: models");

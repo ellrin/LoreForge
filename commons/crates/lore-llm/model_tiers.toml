@@ -1,0 +1,17 @@
+# 語意模型分級（Model Tiers）
+# 模型演進極快，各 App 的 tasks.toml 填語意分級（例如 `tier:balanced`、`tier:deep`），
+# 實際對應的模型集中在這個檔案管理；換新模型只需改這裡（或用本機覆寫檔）。
+#
+# 執行期覆寫順序（由高至低）：
+#   1. 環境變數 `LORE_MODEL_TIERS` 指定的 TOML 檔案路徑（若存在）
+#   2. `<config_dir>/LoreForge/model_tiers.toml`（macOS: ~/Library/Application Support/LoreForge/model_tiers.toml）
+#   3. 本檔案內建預設值
+
+[tiers]
+fast = "agy:gemini-4-hydrogen-low"
+balanced = "agy:gemini-4-hydrogen-medium"
+strong = "agy:gemini-4-hydrogen-high"
+deep = "agy:gemini-4-neon-medium"
+fallback-fast = "claude:haiku"
+fallback-balanced = "claude:sonnet"
+fallback-strong = "claude:opus"

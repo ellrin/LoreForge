@@ -8,8 +8,8 @@ label = "分析流程圖資料流"
 class = "create"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 8000
 
@@ -30,8 +30,8 @@ label = "流程圖討論"
 class = "create"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 3000
 
@@ -41,8 +41,8 @@ label = "流程圖助手"
 class = "tidy"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 6000
 
@@ -53,8 +53,8 @@ label = "整理時間軸"
 class = "create"
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 3000
 
@@ -74,8 +74,8 @@ label = "判斷圖的種類"
 class = "create"
 agy = true
 needs = { json = true, context = 8000 }
-default = "claude:sonnet"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 300
 
@@ -96,8 +96,8 @@ label = "流程圖：一句話調整"
 class = "tidy"
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:haiku"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 offline = true
 max_tokens = 1500
 
@@ -108,7 +108,7 @@ label = "流程圖：挑圖示"
 class = "tidy"
 agy = true
 needs = { json = true, context = 8000 }
-default = "claude:haiku"
-fallback = "local:gemma-4-12b-q8"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 offline = true
 max_tokens = 1500

@@ -94,6 +94,19 @@ pub fn title_matches(title: &str, head: &str) -> bool {
     hits * 10 >= words.len() * 7
 }
 
+/// Parse a BibTeX payload (e.g. from Crossref) and sanitize every entry's fields
+/// (MathML/JATS XML → pdflatex-safe LaTeX, clean author lists, decode entities).
+pub fn sanitize_bibtex(raw: &str) -> String {
+    let (mut entries, _) = bib::parse(raw);
+    if entries.is_empty() {
+        return raw.to_string();
+    }
+    for e in &mut entries {
+        bib::sanitize_entry(e);
+    }
+    bib::write(&entries)
+}
+
 /// Crossref's BibTeX for a DOI.
 pub async fn crossref_bibtex(doi: &str) -> Result<String, String> {
     let url = format!("{}/{}", base("PAPERCOMPOSER_DOI_BASE", "https://doi.org"), doi);
@@ -110,7 +123,7 @@ pub async fn crossref_bibtex(doi: &str) -> Result<String, String> {
     if !text.trim_start().starts_with('@') {
         return Err("doi.org 沒有回傳 BibTeX".into());
     }
-    Ok(text)
+    Ok(sanitize_bibtex(&text))
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -418,7 +431,8 @@ pub fn apply_ranking(reply: &str, cands: &[Candidate]) -> Option<Vec<Candidate>>
 pub fn make_key(e: &Entry, taken: &[String]) -> String {
     const SKIP: &[&str] = &["a", "an", "the", "on", "of", "for", "in", "to", "and", "with", "towards", "toward", "via"];
     let ascii = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
-    let author = e.get("author").unwrap_or("").split(" and ").next().unwrap_or("").to_string();
+    let authors = bib::clean_authors(e.get("author").unwrap_or(""));
+    let author = authors.split(" and ").next().unwrap_or("");
     let surname = match author.split_once(',') {
         Some((last, _)) => last.to_string(),
         None => author.split_whitespace().last().unwrap_or("").to_string(),
@@ -569,6 +583,28 @@ mod tests {
         assert_eq!(make_key(&e[0], &["ronneberger2015unet".into()]), "ronneberger2015uneta");
         let (e, _) = bib::parse("@article{Y, author={Kaiming He}, title={On the Deep Residual Learning}, year={2016}}");
         assert_eq!(make_key(&e[0], &[]), "he2016deep");
+        let (e, _) = bib::parse("@article{Z, author={ and Ancker, Jessica S. and Edwards, Adrian}, title={Effects of Communicating Uncertainty}, year={2017}}");
+        assert_eq!(make_key(&e[0], &[]), "ancker2017effects");
+        let (e, _) = bib::parse("@article{W, author={and Van Calster, Ben and McLernon, David J.}, title={Calibration: the Achilles heel}, year={2019}}");
+        assert_eq!(make_key(&e[0], &[]), "vancalster2019calibration");
+    }
+
+    #[test]
+    fn sanitizes_crossref_bibtex_on_import() {
+        let raw = r#"@article{Ma_2026,
+            author = { and Ma, DongAo and and Pang, Jiaxuan},
+            title = {Ark <mml:math xmlns:mml="http://www.w3.org/1998/Math/MathML" altimg="si1.svg"> <mml:msup> <mml:mrow/> <mml:mo>+</mml:mo> </mml:msup> </mml:math> : Foundation model},
+            journal = {Nature Medicine &amp; AI},
+            year = {2026}
+        }"#;
+        let cleaned = sanitize_bibtex(raw);
+        let (entries, errors) = bib::parse(&cleaned);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].get("author"), Some("Ma, DongAo and Pang, Jiaxuan"));
+        assert_eq!(entries[0].get("title"), Some("Ark$^{+}$: Foundation model"));
+        assert_eq!(entries[0].get("journal"), Some("Nature Medicine \\& AI"));
+        assert_eq!(make_key(&entries[0], &[]), "ma2026ark");
     }
 
     #[test]

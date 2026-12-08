@@ -88,10 +88,22 @@ fn between<'a>(s: &'a str, open: &str, close: char) -> Option<&'a str> {
     Some(&s[i..i + j])
 }
 
-fn hint_for(msg: &str) -> Option<String> {
-    if let Some(f) = between(msg, "File `", '\'').filter(|f| f.ends_with(".sty") || f.ends_with(".cls")) {
-        let pkg = f.trim_end_matches(".sty").trim_end_matches(".cls");
-        return Some(format!("缺少 {f}：sudo tlmgr install {pkg}"));
+fn hint_for(msg: &str, context: Option<&str>) -> Option<String> {
+    if let Some(f) = between(msg, "File `", '\'') {
+        if f.is_empty() {
+            if context.is_some_and(|c| c.contains("\\includegraphics")) {
+                return Some("圖片檔名是空的：請填入圖檔路徑，或刪除此空白圖表框".into());
+            }
+            return Some("引用的檔名是空的：請補上檔案路徑，或移除該指令".into());
+        }
+        if f.ends_with(".sty") || f.ends_with(".cls") {
+            let pkg = f.trim_end_matches(".sty").trim_end_matches(".cls");
+            return Some(format!("缺少 {f}：sudo tlmgr install {pkg}"));
+        }
+        if context.is_some_and(|c| c.contains("\\includegraphics")) {
+            return Some(format!("找不到圖檔「{f}」：請確認檔案在論文資料夾中，或更正檔名"));
+        }
+        return Some(format!("找不到檔案「{f}」：請確認檔案存在且路徑正確"));
     }
     // "Font OT1/phv/m/n/24=phvr7t at 24.0pt not loadable: Metric (TFM) file not found."
     if msg.contains("not loadable") && msg.contains("TFM") {
@@ -123,6 +135,15 @@ fn hint_for(msg: &str) -> Option<String> {
     }
     if msg.contains("Misplaced alignment tab character &") {
         return Some("表格外的 & 要寫成 \\&".into());
+    }
+    if msg.contains("Extra }, or forgotten $") || msg.contains("Missing } inserted") || msg.contains("Too many }'s") {
+        return Some("大括號 { } 沒有成對，或數學式 $ 沒有閉合".into());
+    }
+    if msg.contains("Runaway argument") {
+        return Some("參數沒有閉合（通常是少了右大括號 }）".into());
+    }
+    if msg.contains("Environment ") && msg.contains(" undefined") {
+        return Some("找不到這個環境：名稱可能拼錯，或少載入對應套件".into());
     }
     None
 }
@@ -177,7 +198,7 @@ pub fn parse_log(log: &str) -> LogInfo {
         let line_no = ln.or_else(|| {
             lines[i + 1..].iter().take(12).find(|l| l.starts_with("l.")).and_then(|l| l[2..].split(' ').next()?.parse().ok())
         });
-        let hint = hint_for(&msg);
+        let hint = hint_for(&msg, context.as_deref());
         info.errors.push(Problem { file, line: line_no, message: msg, context, hint, para: None });
     }
     // "Emergency stop" only repeats that an earlier error halted the run.
@@ -277,19 +298,175 @@ fn locate(paper: &Path, errors: &mut [Problem]) {
     }
 }
 
+/// Inject `\usepackage{lineno}` and `\linenumbers` into a temporary copy of `main.tex`
+/// so compiled PDFs carry continuous line numbers without modifying the author's source.
+pub fn inject_line_numbers(tex: &str) -> String {
+    let code: String = tex.lines().map(|l| l.split('%').next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+    let has_pkg = code.contains("{lineno}") || code.contains(",lineno") || code.contains("lineno,");
+    let has_cmd = code.contains("\\linenumbers") || code.contains("\\pagewiselinenumbers") || code.contains("\\modulolinenumbers");
+    if has_pkg && has_cmd {
+        return tex.to_string();
+    }
+    let Some(pos) = tex.find("\\begin{document}") else {
+        return tex.to_string();
+    };
+    let mut out = String::with_capacity(tex.len() + 48);
+    out.push_str(&tex[..pos]);
+    if !has_pkg {
+        out.push_str("\\usepackage{lineno}\n");
+    }
+    out.push_str("\\begin{document}\n");
+    if !has_cmd {
+        out.push_str("\\linenumbers\n");
+    }
+    out.push_str(&tex[pos + "\\begin{document}".len()..].trim_start_matches(['\r', '\n']));
+    out
+}
+
 /// Compile `main.tex` to `export/<name>.pdf`: engine, bibliography, then
 /// engine again until cross-references settle (at most four runs).
 pub async fn build_pdf(paper: &Path, name: &str, prebuilt_bbl: bool) -> Result<Report, String> {
-    build_pdf_as(paper, name, prebuilt_bbl, false).await
+    build_pdf_as(paper, name, prebuilt_bbl, false, false, &[]).await
+}
+
+/// Compile `main.tex` to `export/<name>.pdf` with optional continuous line numbers (`lineno`).
+pub async fn build_pdf_opts(paper: &Path, name: &str, prebuilt_bbl: bool, line_numbers: bool) -> Result<Report, String> {
+    build_pdf_as(paper, name, prebuilt_bbl, false, line_numbers, &[]).await
 }
 
 /// The blinded version for a double-blind journal: `export/<name>-blind.pdf`, built from
 /// [`pc_core::front::blind_main`] (the paper's own files are not touched).
 pub async fn build_blind_pdf(paper: &Path, name: &str, prebuilt_bbl: bool) -> Result<Report, String> {
-    build_pdf_as(paper, name, prebuilt_bbl, true).await
+    build_pdf_as(paper, name, prebuilt_bbl, true, false, &[]).await
 }
 
-async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool) -> Result<Report, String> {
+/// Blinded PDF with optional continuous line numbers (`lineno`).
+pub async fn build_blind_pdf_opts(paper: &Path, name: &str, prebuilt_bbl: bool, line_numbers: bool) -> Result<Report, String> {
+    build_pdf_as(paper, name, prebuilt_bbl, true, line_numbers, &[]).await
+}
+
+/// Blinded PDF that also masks the authors' institution names (and detected acronyms such as
+/// `CGMH` defined after `Chang Gung Memorial Hospital (CGMH)`) inside the temporary build copy of
+/// `main.tex` and `sections/*.tex` without touching the paper's real source files.
+pub async fn build_blind_pdf_with_orgs(paper: &Path, name: &str, prebuilt_bbl: bool, line_numbers: bool, orgs: &[String]) -> Result<Report, String> {
+    build_pdf_as(paper, name, prebuilt_bbl, true, line_numbers, orgs).await
+}
+
+/// Derive longest-first `(pattern, replacement)` pairs to anonymize institutional names and their
+/// parenthetical acronyms in double-blind prose/tables without touching LaTeX keys.
+pub fn blind_org_patterns(all_tex: &str, orgs: &[String]) -> Vec<(String, String)> {
+    let mut fulls: Vec<String> = Vec::new();
+    let mut acronyms: Vec<String> = Vec::new();
+    for raw in orgs {
+        let org = raw.trim();
+        if org.len() < 5 {
+            continue;
+        }
+        fulls.push(org.to_string());
+        let words: Vec<&str> = org.split_whitespace().collect();
+        // Strip trailing campus/city word (e.g. "Chang Gung Memorial Hospital Linkou" -> "Chang Gung Memorial Hospital")
+        if words.len() >= 4 {
+            fulls.push(words[..words.len() - 1].join(" "));
+        }
+        // Short distinctive prefix (e.g. "Chang Gung") when org has Hospital/University/Institute
+        if words.len() >= 3
+            && org.to_ascii_lowercase().contains("hospital")
+            && !matches!(words[0].to_ascii_lowercase().as_str(), "national" | "general" | "university" | "the")
+        {
+            fulls.push(words[..2].join(" "));
+        }
+    }
+    fulls.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    fulls.dedup();
+    // Detect parenthetical acronyms right after any org name, e.g. "Chang Gung Memorial Hospital (CGMH)"
+    for org in &fulls {
+        let needle = format!("{org} (");
+        let mut rest = all_tex;
+        while let Some(i) = rest.find(&needle) {
+            let after = &rest[i + needle.len()..];
+            if let Some(end) = after.find(')') {
+                let acr = after[..end].trim();
+                if (2..=8).contains(&acr.len())
+                    && acr.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                    && !acronyms.iter().any(|x| x == acr)
+                {
+                    acronyms.push(acr.to_string());
+                }
+            }
+            rest = after;
+        }
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for org in &fulls {
+        for acr in &acronyms {
+            pairs.push((format!("{org} ({acr})"), "[Institution]".into()));
+        }
+        pairs.push((org.clone(), "[Institution]".into()));
+    }
+    for acr in &acronyms {
+        pairs.push((acr.clone(), "[Inst.]".into()));
+    }
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    pairs.dedup_by(|a, b| a.0 == b.0);
+    pairs
+}
+
+/// Anonymize `text` using `patterns`, skipping LaTeX command names and `\cite`/`\label`/`\ref`/
+/// `\includegraphics`/`\input`/`\bibliography` arguments so compilation never breaks.
+fn mask_orgs_in_tex(text: &str, patterns: &[(String, String)]) -> String {
+    if patterns.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' {
+            let start = i;
+            i += 1;
+            while i < b.len() && b[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let cmd = &text[start..i];
+            if matches!(cmd, "\\cite" | "\\citep" | "\\citet" | "\\label" | "\\ref" | "\\eqref" | "\\Cref" | "\\cref" | "\\includegraphics" | "\\input" | "\\include" | "\\bibliography" | "\\bibliographystyle") {
+                if i < b.len() && b[i] == b'[' {
+                    if let Some(e) = text[i..].find(']') {
+                        i += e + 1;
+                    }
+                }
+                if i < b.len() && b[i] == b'{' {
+                    if let Some(end) = group_close(text, i) {
+                        i = end + 1;
+                    }
+                }
+            }
+            out.push_str(&text[start..i]);
+            continue;
+        }
+        let rest = &text[i..];
+        let mut matched = false;
+        for (pat, rep) in patterns {
+            if rest.starts_with(pat.as_str()) {
+                let prev_word = i > 0 && b[i - 1].is_ascii_alphanumeric();
+                let next_word = b.get(i + pat.len()).is_some_and(u8::is_ascii_alphanumeric);
+                if !prev_word && !next_word {
+                    out.push_str(rep);
+                    i += pat.len();
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool, line_numbers: bool, blind_orgs: &[String]) -> Result<Report, String> {
     let start = Instant::now();
     let main_path = pc_core::open::main_file(paper);
     let main = std::fs::read_to_string(&main_path).map_err(|_| "論文沒有主檔".to_string())?;
@@ -331,16 +508,57 @@ async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool)
     let sep = if cfg!(windows) { ";" } else { ":" };
     // a paper opened as it is keeps its own main file name; the job is "main" either way
     let mut main_arg = fonts.as_ref().and_then(|f| f.prep.main.clone()).unwrap_or_else(|| main_path.strip_prefix(paper).map(Path::to_path_buf).unwrap_or_else(|_| PathBuf::from("main.tex")));
-    if blind {
-        // the blinded main file lives in the build folder; \input paths still resolve from the paper
+    let mut blind_texinputs = false;
+    if blind || line_numbers {
+        // the rewritten main file lives in the build folder; \input paths resolve from `out` first when anonymized
         let from = if main_arg.is_absolute() { main_arg.clone() } else { paper.join(&main_arg) };
-        let text = std::fs::read_to_string(&from).map_err(|e| e.to_string())?;
-        let blind_path = out.join("main-blind.tex");
-        std::fs::write(&blind_path, pc_core::front::blind_main(&text)).map_err(|e| e.to_string())?;
-        main_arg = blind_path;
+        let mut text = std::fs::read_to_string(&from).map_err(|e| e.to_string())?;
+        if blind {
+            text = pc_core::front::blind_main(&text);
+            if !blind_orgs.is_empty() {
+                let mut all_tex = text.clone();
+                for sf in pc_core::open::source_files(paper) {
+                    if let Ok(t) = std::fs::read_to_string(&sf) {
+                        all_tex.push('\n');
+                        all_tex.push_str(&t);
+                    }
+                }
+                let patterns = blind_org_patterns(&all_tex, blind_orgs);
+                if !patterns.is_empty() {
+                    text = mask_orgs_in_tex(&text, &patterns);
+                    let sec_src = paper.join("sections");
+                    if sec_src.is_dir() {
+                        let sec_dst = out.join("sections");
+                        let _ = std::fs::create_dir_all(&sec_dst);
+                        if let Ok(rd) = std::fs::read_dir(&sec_src) {
+                            for ent in rd.flatten() {
+                                let p = ent.path();
+                                if p.extension().is_some_and(|e| e == "tex") {
+                                    if let Ok(st) = std::fs::read_to_string(&p) {
+                                        let masked = mask_orgs_in_tex(&st, &patterns);
+                                        let _ = std::fs::write(sec_dst.join(ent.file_name()), masked);
+                                    }
+                                }
+                            }
+                        }
+                        blind_texinputs = true;
+                    }
+                }
+            }
+        }
+        if line_numbers {
+            text = inject_line_numbers(&text);
+        }
+        let rewritten = out.join(if blind { "main-blind.tex" } else { "main-lineno.tex" });
+        std::fs::write(&rewritten, text).map_err(|e| e.to_string())?;
+        main_arg = rewritten;
     }
     let latex = |out: &Path| {
         let mut c = crate::proc::cmd(&tex);
+        let mut tex_paths: Vec<String> = Vec::new();
+        if blind_texinputs {
+            tex_paths.push(out.display().to_string());
+        }
         if let Some(f) = &fonts {
             if let Some(dir) = &f.private_dir {
                 // trailing separator: then the usual font path
@@ -348,8 +566,11 @@ async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool)
             }
             if let Some(copies) = &f.prep.copies {
                 // the rewritten copies first, then the paper folder and TeX's own path
-                c.env("TEXINPUTS", format!("{}{sep}", copies.display()));
+                tex_paths.push(copies.display().to_string());
             }
+        }
+        if !tex_paths.is_empty() {
+            c.env("TEXINPUTS", format!("{}{sep}", tex_paths.join(sep)));
         }
         c.current_dir(paper)
             .env("max_print_line", "100000")
@@ -364,6 +585,7 @@ async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool)
         c
     };
     let mut info = LogInfo::default();
+    let mut halted_pass0 = false;
     for pass in 0..4 {
         let o = run(&mut latex(&out), 120).await?;
         let log = std::fs::read_to_string(out.join("main.log")).unwrap_or_default();
@@ -372,6 +594,7 @@ async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool)
             if info.errors.is_empty() {
                 info.errors.push(Problem { message: format!("{engine} 失敗（結束碼 {:?}）", o.status.code()), ..Default::default() });
             }
+            halted_pass0 = pass == 0;
             break;
         }
         if pass == 0 {
@@ -387,8 +610,12 @@ async fn build_pdf_as(paper: &Path, name: &str, prebuilt_bbl: bool, blind: bool)
     report.seconds = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     report.pages = info.pages;
     report.overfull = info.overfull;
-    report.undefined_cites = info.undefined_cites;
-    report.undefined_refs = info.undefined_refs;
+    // Pass 0 runs before BibTeX and cross-reference resolution, so an early halt
+    // leaves every \cite and \ref unresolved; hiding those avoids drowning the real error.
+    if !halted_pass0 {
+        report.undefined_cites = info.undefined_cites;
+        report.undefined_refs = info.undefined_refs;
+    }
     report.errors = info.errors;
     // errors in a rewritten copy point at the author's file (same lines)
     if let Some(copies) = fonts.as_ref().and_then(|f| f.prep.copies.as_ref()) {
@@ -882,7 +1109,7 @@ pub fn open(path: &Path, reveal: bool) -> Result<(), String> {
 mod tests {
     #[test]
     fn a_unicode_character_says_what_to_type() {
-        assert_eq!(super::hint_for("LaTeX Error: Unicode character ≤ (U+2264)").as_deref(), Some("pdflatex 不認得「≤」：改成 \\ensuremath{\\leq}"));
+        assert_eq!(super::hint_for("LaTeX Error: Unicode character ≤ (U+2264)", None).as_deref(), Some("pdflatex 不認得「≤」：改成 \\ensuremath{\\leq}"));
     }
 
     use super::*;
@@ -977,6 +1204,18 @@ Output written on /tmp/b/main.pdf (5 pages, 12345 bytes).
         let bare = parse_log("! Emergency stop.\n<*> main.tex\n");
         assert_eq!(bare.errors[0].message, "Emergency stop.");
         assert_eq!(bare.errors[0].file, None);
+        let empty_img = parse_log("./sections/03-results.tex:160: LaTeX Error: File `' not found.\nl.160 \\includegraphics[width=\\linewidth]{}\n");
+        assert!(empty_img.errors[0].hint.as_deref().unwrap().contains("圖片檔名是空的"));
+        let missing_img = parse_log("./sections/03-results.tex:42: LaTeX Error: File `figures/foo.png' not found.\nl.42 \\includegraphics[width=\\linewidth]{figures/foo.png}\n");
+        assert!(missing_img.errors[0].hint.as_deref().unwrap().contains("找不到圖檔「figures/foo.png」"));
+    }
+
+    #[test]
+    fn injects_line_numbers_cleanly() {
+        let src = "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n";
+        let out = inject_line_numbers(src);
+        assert!(out.contains("\\usepackage{lineno}\n\\begin{document}\n\\linenumbers\nHello."));
+        assert_eq!(inject_line_numbers(&out), out, "idempotent when already present");
     }
 
     #[test]

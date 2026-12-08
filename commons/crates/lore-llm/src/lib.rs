@@ -17,7 +17,8 @@
 //! - [`shared`]: the engine choices all apps share (task classes, routes, the Claude
 //!   connection) and the one-click alternative after a fixed route fails.
 //! - [`router`]: task routing from `tasks.toml` (needs → model, fallback,
-//!   offline), with per-task user overrides.
+//!   offline), with per-task user overrides; [`model_tiers`]: semantic model
+//!   tier aliases (`tier:fast`, `tier:balanced`, `tier:strong`, `tier:deep`, …).
 //! - [`json`]: extract / validate / retry structured replies.
 //! - [`secrets`]: API keys in the OS keychain (the `lore-secrets` crate, re-exported).
 //! - [`zhtw`] (feature `zhtw`): Taiwan usage for local-model replies.
@@ -36,6 +37,7 @@ pub mod image;
 pub mod json;
 pub mod local;
 pub mod mock;
+pub mod model_tiers;
 pub mod openai;
 pub mod provider;
 pub mod router;

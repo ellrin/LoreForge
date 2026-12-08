@@ -471,17 +471,38 @@ pub async fn verify(g: &Guess) -> Result<Verdict, String> {
     Ok(if v.status == "ambiguous" { v } else { p })
 }
 
+/// Split a free-text author list around `,`, `;`, and standalone `and` / `&` tokens
+/// so `"Smith J, and Jones K"` or `"and Van Calster B"` never leaves a leading `"and "`.
+fn split_text_authors(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for chunk in raw.split([',', ';']) {
+        let mut current: Vec<&str> = Vec::new();
+        for tok in chunk.split_whitespace() {
+            if tok.eq_ignore_ascii_case("and") || tok == "&" {
+                if !current.is_empty() {
+                    out.push(current.join(" "));
+                    current.clear();
+                }
+                continue;
+            }
+            current.push(tok);
+        }
+        if !current.is_empty() {
+            out.push(current.join(" "));
+        }
+    }
+    out
+}
+
 /// The user's own bibliographic data as a work, for a paper no database
 /// has (e.g. Holm 1979 in Scand J Stat: no DOI, not in PubMed).
 pub fn from_text(g: &Guess) -> Work {
-    let names: Vec<String> = g
-        .authors
-        .split([',', ';'])
-        .map(str::trim)
+    let names: Vec<String> = split_text_authors(&g.authors)
+        .into_iter()
         .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("et al.") && !n.eq_ignore_ascii_case("et al"))
         .map(|n| match n.rsplit_once(' ') {
             Some((f, ini)) if ini.chars().all(|c| c.is_ascii_uppercase()) => format!("{f}, {}", ini.chars().map(|c| format!("{c}.")).collect::<Vec<_>>().join(" ")),
-            _ => n.to_string(),
+            _ => n,
         })
         .collect();
     let families: Vec<String> = names.iter().map(|n| n.split(',').next().unwrap_or("").to_string()).collect();
@@ -509,7 +530,7 @@ pub fn entry_fields(w: &Work) -> std::collections::BTreeMap<String, String> {
         }
     };
     put("title", &w.title);
-    put("author", &w.names.join(" and "));
+    put("author", &pc_core::bib::clean_authors(&w.names.join(" and ")));
     put("journal", &w.venue);
     put("year", &w.year);
     put("volume", &w.volume);
@@ -599,5 +620,18 @@ mod tests {
         let f = entry_fields(&holm);
         assert_eq!((f["author"].as_str(), f["pages"].as_str()), ("Holm, S.", "65--70"));
         assert!(f["note"].contains("entered by the author"));
+    }
+
+    #[test]
+    fn from_text_cleans_leading_and_consecutive_and_in_authors() {
+        let w1 = from_text(&Guess { title: "Study".into(), authors: "Smith J, and Jones K".into(), year: "2020".into(), ..Default::default() });
+        assert_eq!(w1.names, vec!["Smith, J.", "Jones, K."]);
+        assert_eq!(w1.authors, "Smith & Jones");
+        assert_eq!(entry_fields(&w1)["author"], "Smith, J. and Jones, K.");
+
+        let w2 = from_text(&Guess { title: "Calibration".into(), authors: "and Van Calster B, McLernon DJ, and van Smeden M".into(), year: "2019".into(), ..Default::default() });
+        assert_eq!(w2.names, vec!["Van Calster, B.", "McLernon, D. J.", "van Smeden, M."]);
+        assert_eq!(w2.authors, "Van Calster et al.");
+        assert_eq!(entry_fields(&w2)["author"], "Van Calster, B. and McLernon, D. J. and van Smeden, M.");
     }
 }

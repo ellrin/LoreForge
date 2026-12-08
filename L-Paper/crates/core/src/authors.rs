@@ -463,8 +463,12 @@ pub fn write(style: Style, people: &[Person], affils: &[Affiliation]) -> String 
                     o += &format!("\\equalcont{{{EQUAL}}}\n");
                 }
             }
-            // the corresponding author's first affiliation carries the star
-            let star = people.iter().find(|p| p.corresponding).map(|p| p.affils[0]);
+            // every corresponding author's primary affiliation carries the star
+            let stars: std::collections::BTreeSet<usize> = people
+                .iter()
+                .filter(|p| p.corresponding)
+                .filter_map(|p| p.affils.first().copied())
+                .collect();
             for (i, a) in affils.iter().enumerate() {
                 let mut parts = Vec::new();
                 if !a.department.trim().is_empty() {
@@ -479,7 +483,7 @@ pub fn write(style: Style, people: &[Person], affils: &[Affiliation]) -> String 
                 if !addr.is_empty() {
                     parts.push(format!("\\orgaddress{{{}}}", addr.join(", ")));
                 }
-                o += &format!("\\affil{}[{}]{{{}}}\n", if star == Some(i + 1) { "*" } else { "" }, i + 1, parts.join(", "));
+                o += &format!("\\affil{}[{}]{{{}}}\n", if stars.contains(&(i + 1)) { "*" } else { "" }, i + 1, parts.join(", "));
             }
         }
         Style::Elsevier | Style::Cas => {
