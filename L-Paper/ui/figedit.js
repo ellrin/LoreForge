@@ -45,23 +45,28 @@
     Object.assign(bar.style, { left: `${left}px`, top: `${top}px` });
   }
 
-  function sanitizeFilename(origPath, uploadedName) {
+  function sanitizeFilename(origPath, uploadedName, label) {
     const extMatch = String(uploadedName || "").match(/\.(png|jpe?g|pdf|eps)$/i);
     const ext = (extMatch ? extMatch[1] : "png").toLowerCase().replace("jpeg", "jpg");
-    // Preserve existing stem when available so figures/ stays tidy.
+    // Preserve existing stem (or \label{fig:...} slug for placeholders) so figures/ stays tidy.
     const existing = String(origPath || "").replace(/^figures\//, "").replace(/\.[^.\/]+$/, "");
-    const rawStem = existing || String(uploadedName || "figure").replace(/\.[^.]+$/, "");
+    const fromLabel = String(label || "").replace(/^[a-z]+:/i, "");
+    const rawStem = existing || fromLabel || String(uploadedName || "figure").replace(/\.[^.]+$/, "");
     const stem = rawStem.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "figure";
     return `${stem}.${ext}`;
   }
 
-  async function replaceImage(img) {
+  async function replaceImage(targetEl) {
     if (!state.paper) return;
-    const paraEl = img.closest(".para[data-s][data-p]");
+    const paraEl = targetEl.closest(".para[data-s][data-p]");
     if (!paraEl) return LoreShell.toast("找不到對應的圖片段落", { err: true });
     const si = Number(paraEl.dataset.s);
     const pi = Number(paraEl.dataset.p);
+    const img = targetEl.tagName === "IMG" ? targetEl : targetEl.querySelector("img");
     const origPath = rawPathOf(img);
+    const sec0 = sections()[si];
+    const oldTex0 = sec0?.paragraphs?.[pi] ?? "";
+    const labelMatch = oldTex0.match(/\\label\{([^}]+)\}/);
 
     const input = document.createElement("input");
     input.type = "file";
@@ -69,7 +74,7 @@
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return;
-      const fname = sanitizeFilename(origPath, f.name);
+      const fname = sanitizeFilename(origPath, f.name, labelMatch?.[1]);
       try {
         const up = await fetch(`${base()}/figures?file=${encodeURIComponent(fname)}`, {
           method: "POST",
@@ -81,12 +86,21 @@
         const sec = sections()[si];
         if (!sec || typeof sec.paragraphs?.[pi] !== "string") throw new Error("無法讀取該章節段落");
         const oldTex = sec.paragraphs[pi];
-        const re = /(\\includegraphics\*?(?:\[[^\]]*\])?\{)([^}]*)(\})/;
-        if (!re.test(oldTex)) throw new Error("此段落不含 \\includegraphics");
-        const nextTex = oldTex.replace(re, `$1${newPath}$3`);
+        const incRe = /(\\includegraphics\*?(?:\[[^\]]*\])?\{)([^}]*)(\})/;
+        let nextTex;
+        if (incRe.test(oldTex)) {
+          nextTex = oldTex.replace(incRe, `$1${newPath}$3`);
+        } else if (/\\fbox\{|\\framebox\{/.test(oldTex)) {
+          // Replace placeholder box line with real \includegraphics while preserving \caption & \label.
+          nextTex = oldTex.replace(/^[^\n]*\\(?:fbox|framebox)\{[^\n]*$/m, `\\includegraphics[width=\\linewidth]{${newPath}}`);
+        } else if (/\\caption\{/.test(oldTex)) {
+          nextTex = oldTex.replace(/\\caption\{/, `\\includegraphics[width=\\linewidth]{${newPath}}\n\\caption{`);
+        } else {
+          throw new Error("此段落不含 \\includegraphics 或圖片佔位框");
+        }
         sec.paragraphs[pi] = nextTex;
         await saveSection(si);
-        known.delete(origPath);
+        if (origPath) known.delete(origPath);
         known.delete(newPath);
         if (typeof refreshSection === "function") refreshSection(si);
         reload(newPath, newPath);
@@ -100,12 +114,14 @@
     input.click();
   }
 
-  async function pick(img) {
+  async function pick(targetEl) {
+    const figEl = targetEl.closest(".tex-figure") || targetEl;
+    const img = targetEl.tagName === "IMG" ? targetEl : figEl.querySelector("img");
     const specPath = specPathOf(img);
     const tool = await toolOf(specPath);
     hide();
-    cur = img;
-    img.closest(".tex-figure")?.classList.add("fig-picked");
+    cur = img || figEl;
+    figEl.classList.add("fig-picked");
 
     bar = document.createElement("div");
     Object.assign(bar.style, {
@@ -131,7 +147,7 @@
       return b;
     };
 
-    bar.append(mkBtn("置換圖片…", "image", () => replaceImage(img)));
+    bar.append(mkBtn(img ? "置換圖片…" : "上傳圖片…", "image", () => replaceImage(figEl)));
     if (tool && specPath) {
       const label = tool === "flow" ? "編輯流程圖" : "編輯圖表";
       bar.append(mkBtn(label, tool === "flow" ? "graph" : "chart", async () => {
@@ -147,8 +163,8 @@
 
   document.addEventListener("click", (e) => {
     if (bar?.contains(e.target)) return;
-    const img = e.target.closest?.("#paper .tex-figure img");
-    if (img) pick(img); else hide();
+    const fig = e.target.closest?.("#paper .tex-figure");
+    if (fig) pick(e.target.closest?.("#paper .tex-figure img") || fig); else hide();
   }, true);
   addEventListener("scroll", place, true);
   addEventListener("resize", place);
