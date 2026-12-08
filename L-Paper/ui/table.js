@@ -185,6 +185,28 @@ const PCTable = (() => {
     };
     if (!t.caption_below) { const c = cap(); if (c) fig.append(c); }
     const table = el("table");
+    const colWidths = (t.cols ?? []).map((spec) => {
+      const m = String(spec ?? "").match(/(?:>\{[^}]*\})?[pmb]\{([0-9.]+)\\(?:linewidth|textwidth|columnwidth)\}$/);
+      return m ? parseFloat(m[1]) : null;
+    });
+    if (colWidths.length && colWidths.some((w) => w != null)) {
+      table.style.width = "100%";
+      table.style.tableLayout = "fixed";
+      const cg = el("colgroup");
+      const knownSum = colWidths.reduce((s, w) => s + (w ?? 0), 0);
+      const unknownCount = colWidths.filter((w) => w == null).length;
+      const rem = Math.max(0.1, 1 - knownSum);
+      const total = knownSum + (unknownCount > 0 ? rem : 0);
+      colWidths.forEach((w) => {
+        const col = el("col");
+        const frac = w != null ? w / total : (rem / unknownCount) / total;
+        col.style.width = `${(frac * 100).toFixed(1)}%`;
+        cg.append(col);
+      });
+      table.append(cg);
+    } else if ((t.cols?.length ?? 0) >= 4) {
+      table.style.width = "100%";
+    }
     const nrows = t.rows.length;
     t.rows.forEach((row, r) => {
       const tr = el("tr");
@@ -194,8 +216,10 @@ const PCTable = (() => {
         if (cell.colspan > 1) td.colSpan = cell.colspan;
         if (cell.rowspan > 1) td.rowSpan = cell.rowspan;
         td.dataset.r = r; td.dataset.c = c;
-        const align = (cell.align ?? t.cols[c] ?? "l").replace(/[@{}|]/g, "")[0];
+        const rawSpec = String(cell.align ?? t.cols[c] ?? "l");
+        const align = rawSpec.includes("\\raggedleft") ? "r" : rawSpec.includes("\\centering") ? "c" : rawSpec.includes("\\raggedright") ? "l" : rawSpec.replace(/[@{}|]/g, "")[0];
         td.style.textAlign = align === "c" ? "center" : align === "r" ? "right" : "left";
+        td.style.overflowWrap = "break-word";
         td.append(PCTex.render(cell.text));
         // rules: above this row, and below the last row
         const lineStyle = (rules, col) => {
@@ -229,10 +253,13 @@ const PCTable = (() => {
       fitWidth(wrap, table);
     } else fig.append(table);
     if (t.caption_below) { const c = cap(); if (c) fig.append(c); }
-    // Lines around the tabular: layout commands vanish, notes are shown.
-    const notes = [...t.before, ...t.after].map((l) => PCTex.stripComments(l).trim())
-      .filter((l) => l && !/^\\(begin|end)\{(center|flushleft|flushright|small|footnotesize|scriptsize|adjustbox|threeparttable|minipage)\}/.test(l))
-      .filter((l) => !/^(\\(vspace\*?|hspace\*?|bigskip|medskip|smallskip|centering|small|footnotesize|scriptsize|tiny|normalsize|setlength|renewcommand|resizebox|scalebox|captionsetup|label)\b[^a-zA-Z]?[^]*|[{}]|\}\s*%?)$/.test(l) || /\\(footnote|tnote|item)/.test(l));
+    // Lines around the tabular: layout commands vanish, notes are shown cleanly.
+    const notes = [...t.before, ...t.after]
+      .flatMap((l) => String(l).split("\n"))
+      .map((l) => PCTex.stripComments(l).trim())
+      .filter((l) => l && !/^\\(begin|end)\{(center|flushleft|flushright|small|footnotesize|scriptsize|adjustbox|threeparttable|minipage|tablenotes)\}(\[[^\]]*\])?$/.test(l))
+      .filter((l) => !/^(\\(vspace\*?|hspace\*?|bigskip|medskip|smallskip|centering|small|footnotesize|scriptsize|tiny|normalsize|setlength|renewcommand|resizebox|scalebox|captionsetup|label|emergencystretch|tolerance)\b[^a-zA-Z]?[^]*|[{}]|\}\s*%?)$/.test(l) || /\\(footnote|tnote|item)/.test(l))
+      .map((l) => l.replace(/^\\(footnotesize|scriptsize|small)\s*/, "").replace(/^\\item\s*/, ""));
     if (notes.length) {
       const n = el("div", "tex-notes");
       n.append(PCTex.render(notes.join("\n")));

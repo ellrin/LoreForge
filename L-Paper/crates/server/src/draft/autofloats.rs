@@ -369,9 +369,14 @@ fn configure_columns(table: &mut pc_core::textable::TexTable) {
             .collect();
         let f_sum: f64 = raw_fracs.iter().sum::<f64>().max(0.01);
         let scale = if f_sum > budget { budget / f_sum } else { 1.0 };
+        let size_tok = if ncols >= 6 || total_chars >= 110 { "\\scriptsize" } else { "\\footnotesize" };
         for c in 0..ncols {
             let frac = raw_fracs[c] * scale;
-            table.cols[c] = format!("p{{{frac:.2}\\linewidth}}");
+            if numeric_col[c] {
+                table.cols[c] = format!(">{{{size_tok}\\raggedleft\\arraybackslash}}p{{{frac:.2}\\linewidth}}");
+            } else {
+                table.cols[c] = format!(">{{{size_tok}\\raggedright\\arraybackslash}}p{{{frac:.2}\\linewidth}}");
+            }
         }
         return;
     }
@@ -404,7 +409,7 @@ fn wrap_wide_tabular(rendered: String, ncols: usize, total_chars: usize) -> Stri
             ("\\footnotesize", "3.5pt")
         };
         return format!(
-            "{}{{{size_cmd}\\setlength{{\\tabcolsep}}{{{pad}}}\\emergencystretch=1.5em\n{}\n}}{}",
+            "{}{{{size_cmd}\\setlength{{\\tabcolsep}}{{{pad}}}\n{}\n}}{}",
             &rendered[..start],
             &rendered[start..end],
             &rendered[end..]
@@ -507,10 +512,11 @@ pub(crate) fn render_planned_table(
         }
     }
 
-    // Append English-only note (skip CJK-only notes so pdflatex never fails).
+    // Append concise left-aligned English note (skip CJK-only notes so pdflatex never fails).
     let mut note_parts: Vec<String> = Vec::new();
     if let Some(en_note) = clean_english_latex(&rt.note) {
-        note_parts.push(en_note);
+        let cleaned_note = en_note.replace("marked with ?", "marked with 999");
+        note_parts.push(cleaned_note);
     }
     if has_pending_999 && !note_parts.iter().any(|n| n.contains("999")) {
         note_parts.push("Values marked 999 denote pending unblinded results.".into());
@@ -518,7 +524,7 @@ pub(crate) fn render_planned_table(
     if !note_parts.is_empty() {
         let note_text = note_parts.join(" ");
         if style_id == "springer-nature" {
-            table.after.push(format!("\\footnotetext{{{note_text}}}"));
+            table.after.push(format!("\\begin{{tablenotes}}[flushleft]\n\\footnotesize\\item {note_text}\n\\end{{tablenotes}}"));
         } else {
             table.after.push(format!("\\smallskip\\footnotesize\\textit{{Note:}} {note_text}"));
         }
@@ -1545,7 +1551,7 @@ mod tests {
         assert!(tex.contains("\\textbf{0.912}"), "best AUROC bolded:\n{tex}");
         assert!(tex.contains(" & 999 \\\\"), "pending cells rendered as 999:\n{tex}");
         assert!(!tex.contains("\\textbf{999}"), "999 placeholder must never be bolded:\n{tex}");
-        assert!(tex.contains("\\footnotetext{"), "English note preserved as footnotetext:\n{tex}");
+        assert!(tex.contains("\\begin{tablenotes}"), "English note preserved as left-aligned tablenotes:\n{tex}");
         assert!(pc_core::textable::parse(&tex).is_ok(), "table.js editor must parse it cleanly:\n{tex}");
 
         let _ = std::fs::remove_dir_all(&d);

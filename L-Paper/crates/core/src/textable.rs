@@ -309,7 +309,49 @@ fn parse_spec(spec: &str, t: &mut TexTable) -> Result<(), String> {
                 first = false;
                 t.trim_right = false;
             }
-            '>' | '<' => return Err(">{...} column decorations are edited as code".into()),
+            '>' => {
+                // Allow clean alignment/size decorators on paragraph columns (e.g.
+                // `>{\footnotesize\raggedright\arraybackslash}p{0.22\linewidth}`), while still
+                // falling back to code for arbitrary decorations like `>{\bfseries}l`.
+                let (dec, r) = group(&rest[1..]).ok_or("bad >{} in column spec")?;
+                let r_trim = r.trim_start();
+                let next_col = r_trim.chars().next();
+                let allowed_tokens = |s: &str| -> bool {
+                    let mut rem = s.trim();
+                    if rem.is_empty() {
+                        return false;
+                    }
+                    const SAFE: &[&str] = &[
+                        "\\raggedright",
+                        "\\raggedleft",
+                        "\\centering",
+                        "\\arraybackslash",
+                        "\\footnotesize",
+                        "\\scriptsize",
+                        "\\small",
+                    ];
+                    while !rem.is_empty() {
+                        if let Some(tok) = SAFE.iter().find(|t| rem.starts_with(**t)) {
+                            rem = rem[tok.len()..].trim_start();
+                        } else {
+                            return false;
+                        }
+                    }
+                    true
+                };
+                if matches!(next_col, Some('p' | 'm' | 'b')) && allowed_tokens(dec) {
+                    let c2 = next_col.unwrap();
+                    let (g, r2) = group(&r_trim[1..]).ok_or("bad p{} in column spec")?;
+                    cols.push(format!(">{{{dec}}}{c2}{{{g}}}"));
+                    vlines.push(false);
+                    rest = r2;
+                    first = false;
+                    t.trim_right = false;
+                } else {
+                    return Err(">{...} column decorations are edited as code".into());
+                }
+            }
+            '<' => return Err("<{...} column decorations are edited as code".into()),
             _ => return Err(format!("unknown column type '{c}'")),
         }
     }

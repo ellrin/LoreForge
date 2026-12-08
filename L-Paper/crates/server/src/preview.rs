@@ -383,12 +383,16 @@ pub fn cite_preview_fallback(paper: &Path, library_bib: Option<&Path>, numbers: 
             let title = e.title();
             let venue = e.venue();
             let year = e.year();
+            let dot = |s: &str| {
+                let t = s.trim();
+                if t.ends_with(['.', '?', '!']) { t.to_string() } else { format!("{t}.") }
+            };
             let mut parts = Vec::new();
             if !authors.is_empty() {
-                parts.push(format!("{authors}."));
+                parts.push(dot(&authors));
             }
             if !title.is_empty() {
-                parts.push(format!("{title}."));
+                parts.push(dot(&title));
             }
             match (venue.is_empty(), year.is_empty()) {
                 (false, false) => parts.push(format!("{venue} ({year}).")),

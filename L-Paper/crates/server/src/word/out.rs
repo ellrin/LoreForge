@@ -980,6 +980,21 @@ pub fn numeric_citations(main: &str) -> bool {
         return true;
     }
     let arg = |cmd: &str| lower.find(cmd).and_then(|i| lower[i + cmd.len()..].split('}').next().map(|s| s.trim().to_string()));
+    if let Some(i) = lower.find("\\documentclass[") {
+        if let Some(end) = lower[i..].find(']') {
+            let opts = &lower[i + "\\documentclass[".len()..i + end];
+            if opts.split(',').map(str::trim).any(|o| {
+                o.ends_with("-num") || matches!(o, "sn-nature" | "sn-aps" | "sn-vancouver-num" | "sn-mathphys-num" | "numbers")
+            }) {
+                return true;
+            }
+            if opts.split(',').map(str::trim).any(|o| {
+                o.ends_with("-ay") || matches!(o, "sn-apa" | "sn-chicago" | "sn-basic" | "authoryear")
+            }) {
+                return false;
+            }
+        }
+    }
     if let Some(style) = arg("\\bibliographystyle{") {
         const AUTHOR_YEAR: &[&str] = &["apalike", "plainnat", "abbrvnat", "unsrtnat", "agsm", "harvard", "chicago", "apa", "harv", "spbasic", "authordate", "named", "jfm", "ecta", "aer"];
         if style.contains("num") || style.contains("ieee") || style.contains("unsrt") && !style.contains("nat") {
