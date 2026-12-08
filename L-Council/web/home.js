@@ -19,9 +19,10 @@
   const SCENES = [
     { id: "talk", icon: "chat", label: "討論", desc: "議題 · 會議記錄", doc: "none", focus: "topic" },
     { id: "idea", icon: "spark", label: "研究發想", desc: "幾份 PDF · 腦力激盪", doc: "none", focus: "files" },
+    { id: "project", icon: "folder", label: "專案", desc: "資料夾 · 會議記錄", doc: "none", focus: "folder" },
     { id: "revise", icon: "pen", label: "改論文", desc: "L-Paper 的論文 · 逐段", doc: "have", focus: "doc" },
   ];
-  const NAME = { talk: "討論", idea: "研究發想", revise: "改論文", plan: "寫計劃書" };
+  const NAME = { talk: "討論", idea: "研究發想", project: "專案", revise: "改論文", plan: "寫計劃書" };
   const DOCS = [["none", "不編輯"], ["have", "選現有的"]];
   const EFFORT = [["low", "低"], ["medium", "中"], ["high", "高"]];
   const DEFAULT = { model: "sonnet", effort: "high" };
@@ -39,7 +40,7 @@
 
   function mount(root, api, { open }) {
     let fixed = [];      // the seats every meeting has that ask a cloud model: [{ id, name, cloud }]
-    let models = [];     // the Claude models of 設定 → 模型: [{ id, label }]
+    let models = [];     // Claude + AGY models of 設定 → 模型: [{ id, label }]
     let redraw = null;   // draws the experts again once the roles or the models arrived
 
     // ── level 1 ────────────────────────────────────────────────
@@ -84,32 +85,68 @@
       head.append(icoBtn("back", "返回", level1), el("h2", "", scene.label));
       head.firstChild.classList.remove("small");
 
+      const isProject = scene.id === "project";
       let files = [];            // Content, as the server read them
+      let projectDir = null;     // { root, name, total, truncated } when isProject
       let doc = scene.doc;       // "none" | "have"
       let topic = null;          // the paper chosen under 選現有的
       let experts = [];
       let adding = 0;
 
-      // 01 內容
-      const b1 = block("01", "內容"), rows = list(true), add = el("button", "btn"), under = el("div", "line");
-      add.type = "button"; add.append(ic("plus"), el("span", "", "加入檔案"));
-      under.append(add); b1.body.append(rows, under);
+      // 01 內容 / 專案資料夾
+      const b1 = block("01", isProject ? "專案資料夾" : "內容"), rows = list(true), under = el("div", "line");
+      const add = el("button", "btn" + (isProject ? " primary" : ""));
+      add.type = "button";
+      add.append(ic(isProject ? "folder" : "plus"), el("span", "", isProject ? "選擇資料夾" : "加入檔案"));
+      const folderBar = el("div", "folder-bar"); folderBar.hidden = true;
+      const folderNote = el("div", "say"); folderNote.hidden = true;
+      const folderInputLine = el("div", "line"); folderInputLine.hidden = true;
+      const folderPathInput = el("input", "grow"); folderPathInput.placeholder = "貼上專案資料夾路徑（例如 /path/to/repo）"; folderPathInput.setAttribute("aria-label", "專案資料夾路徑");
+      const folderLoadBtn = el("button", "btn", "讀取"); folderLoadBtn.type = "button";
+      folderInputLine.append(folderPathInput, folderLoadBtn);
+      under.append(add);
+      if (isProject) {
+        const addExtra = el("button", "btn"); addExtra.type = "button";
+        addExtra.append(ic("plus"), el("span", "", "補加檔案"));
+        addExtra.onclick = () => api.pickFiles().then((r) => addPaths(r.paths)).catch((e) => tell(e.message, true));
+        under.append(addExtra);
+        b1.body.append(folderBar, folderNote, rows, under, folderInputLine);
+      } else {
+        b1.body.append(rows, under);
+      }
       const more = () => rows.classList.toggle("more", rows.scrollHeight - rows.scrollTop > rows.clientHeight + 4);
       rows.onscroll = more;
       function drawFiles() {
         rows.replaceChildren();
         rows.hidden = !files.length;
+        if (isProject) {
+          folderBar.hidden = !projectDir;
+          if (projectDir) {
+            folderBar.replaceChildren(
+              ic("folder"),
+              el("span", "folder-name", projectDir.name),
+              el("span", "folder-path", projectDir.root),
+            );
+            add.classList.toggle("primary", false);
+          }
+          const note = projectDir
+            ? (projectDir.truncated ? `共找到 ${projectDir.total} 份文件，已取前 ${files.length} 份。` : files.length ? "" : "這個資料夾裡沒有找到可讀的文件。")
+            : "";
+          folderNote.textContent = note;
+          folderNote.classList.toggle("err", !!projectDir && !files.length);
+          folderNote.hidden = !note;
+        }
         for (const f of files) {
           const line = el("div", "open-item");
           line.title = f.path;
           line.append(ic(f.kind === "pdf" ? "pdf" : "file"), el("span", "open-name", f.title));
-          const where = el("span", "open-where", f.chars ? (f.pages ? `${f.pages} 頁` : "") : f.note || "讀不到文字");
+          const where = el("span", "open-where", f.chars ? (f.pages ? `${f.pages} 頁` : `${Math.max(1, Math.round(f.chars / 1000))}k 字`) : f.note || "讀不到文字");
           if (!f.chars) where.classList.add("warn");
           line.append(where);
           row(rows, line, icoBtn("x", "拿掉", () => { files = files.filter((x) => x.id !== f.id); drawFiles(); }));
         }
         b1.setCount(files.length ? String(files.length) : "");
-        window.paintIcons?.(rows);
+        window.paintIcons?.(b1);
         more(); check();
       }
       async function addPaths(paths) {
@@ -122,12 +159,40 @@
         if (!--adding) add.disabled = false;
         drawFiles();
       }
-      add.onclick = () => api.pickFiles().then((r) => addPaths(r.paths)).catch((e) => tell(e.message, true));
-      // the desktop shell hands over files dropped on the window
-      window.LCDrop = (paths) => { addPaths(paths); };
+      async function loadProjectFolder(path) {
+        if (!path || !path.trim()) return;
+        adding++; add.disabled = true; folderLoadBtn.disabled = true; tell("");
+        try {
+          const res = await api.scanFolder(path.trim());
+          projectDir = { root: res.root, name: res.name, total: res.total || 0, truncated: !!res.truncated };
+          files = res.contents || [];
+          folderInputLine.hidden = true;
+        } catch (e) {
+          tell(e.message, true);
+        }
+        if (!--adding) { add.disabled = false; folderLoadBtn.disabled = false; }
+        drawFiles();
+        if (isProject && files.length) await suggestExperts();
+      }
+      if (isProject) {
+        add.onclick = () => api.pickFolder().then((r) => {
+          if (r.paths && r.paths.length) loadProjectFolder(r.paths[0]);
+        }).catch((e) => {
+          if (e.status === 501) { folderInputLine.hidden = false; folderPathInput.focus(); }
+          else tell(e.message, true);
+        });
+        folderLoadBtn.onclick = () => loadProjectFolder(folderPathInput.value);
+        folderPathInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); loadProjectFolder(folderPathInput.value); } });
+        window.LCDrop = (paths) => { if (paths && paths.length) loadProjectFolder(paths[0]); };
+      } else {
+        add.onclick = () => api.pickFiles().then((r) => addPaths(r.paths)).catch((e) => tell(e.message, true));
+        // the desktop shell hands over files dropped on the window
+        window.LCDrop = (paths) => { addPaths(paths); };
+      }
 
       // 02 文件
       const b2 = block("02", "文件"), seg = el("div", "seg"), papers = list(), wait = el("div", "say");
+      if (isProject) b2.hidden = true;
       papers.classList.add("under"); wait.hidden = true;
       b2.body.append(seg, wait, papers);
       for (const [v, label] of DOCS) {
@@ -172,9 +237,9 @@
         });
       }
 
-      // 03 議題
-      const b3 = block("03", "議題"), line = el("div", "line multi"), field = el("textarea"), find = el("button", "btn primary", "找專家"), say = el("div", "say");
-      field.rows = 1; field.placeholder = "這次要討論什麼"; field.setAttribute("aria-label", "這次要討論什麼");
+      // 03 議題 (02 in project mode since 02 文件 is hidden)
+      const b3 = block(isProject ? "02" : "03", isProject ? "議題與 KOL" : "議題"), line = el("div", "line multi"), field = el("textarea"), find = el("button", "btn" + (isProject ? "" : " primary"), isProject ? "產生 KOL" : "找專家"), say = el("div", "say");
+      field.rows = 1; field.placeholder = isProject ? "選資料夾後會自動整理專案重點，或自訂討論方向" : "這次要討論什麼"; field.setAttribute("aria-label", field.placeholder);
       find.type = "button"; say.hidden = true;
       const grow = () => { field.style.height = "auto"; field.style.height = Math.min(field.scrollHeight + 2, 128) + "px"; };
       field.addEventListener("input", () => { grow(); check(); });
@@ -219,32 +284,47 @@
         check();
       }
       redraw = () => { if (!who.hidden) drawExperts(); };
-      // what the template needs before experts can be looked for: a paper, or a topic in words
-      const ready = () => (doc === "have" ? !!topic : !!field.value.trim());
+      // what the template needs before experts can be looked for: a paper, a topic, or project files
+      const ready = () => (doc === "have" ? !!topic : isProject ? (files.length > 0 || !!field.value.trim()) : !!field.value.trim());
       function check() {
         find.disabled = !ready() || adding > 0;
         plus.hidden = experts.length >= 4;
         const named = experts.filter((x) => x.name.trim()).length;
-        go.disabled = !ready() || adding > 0 || experts.length < 2 || experts.length > 4 || named !== experts.length;
+        const hasPurpose = !!field.value.trim() || (isProject && !!projectDir);
+        go.disabled = !ready() || !hasPurpose || adding > 0 || experts.length < 2 || experts.length > 4 || named !== experts.length;
       }
       plus.onclick = () => { experts.push({ name: "", field: "", cloud: { ...(experts[0]?.cloud || DEFAULT) } }); drawExperts(); seats.children[experts.length - 1]?.querySelector("input")?.focus(); };
       const chosen = () => (doc === "have" ? topic : null);
 
-      find.onclick = async () => {
+      async function suggestExperts() {
         if (!ready()) return;
-        find.disabled = true; tell("");
-        try { experts = ((await api.suggest(chosen(), field.value.trim(), files)).experts || []).map((x) => ({ name: x.name || "", field: x.field || "", why: x.why || "", cloud: { ...DEFAULT, ...x.cloud } })); }
-        catch (e) { tell(e.message, true); if (experts.length < 2) experts = [{ name: "", field: "", cloud: { ...DEFAULT } }, { name: "", field: "", cloud: { ...DEFAULT } }]; }
+        find.disabled = true;
+        tell(isProject ? "正在讀專案文件並產生 KOL…" : "");
+        try {
+          const opts = isProject ? { readContents: true, project: projectDir?.name || "" } : undefined;
+          const res = await api.suggest(chosen(), field.value.trim(), files, opts);
+          if (isProject && res.summary && !field.value.trim()) {
+            field.value = res.summary;
+            grow();
+          }
+          experts = (res.experts || []).map((x) => ({ name: x.name || "", field: x.field || "", why: x.why || "", cloud: { ...DEFAULT, ...x.cloud }, ...(x.search ? { search: x.search } : {}) }));
+          tell("");
+        } catch (e) {
+          tell(e.message, true);
+          if (experts.length < 2) experts = [{ name: "", field: "", cloud: { ...DEFAULT } }, { name: "", field: "", cloud: { ...DEFAULT } }];
+        }
         who.hidden = false; drawExperts();
         find.classList.remove("primary");   // 開會 is the one main action now
         who.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      };
+      }
+      find.onclick = suggestExperts;
       go.onclick = async () => {
         go.disabled = true; tell("");
         try {
+          const purposeText = field.value.trim() || (projectDir ? `${projectDir.name} 專案討論` : "");
           const made = await api.createMeeting({
-            scene: scene.id, topic: chosen(), purpose: field.value.trim(), contents: files,
-            experts: experts.map((x) => ({ name: x.name.trim(), field: x.field.trim(), cloud: x.cloud })),
+            scene: scene.id, topic: chosen(), purpose: purposeText, contents: files,
+            experts: experts.map((x) => ({ name: x.name.trim(), field: x.field.trim(), cloud: x.cloud, ...(x.search ? { search: x.search } : {}) })),
             clouds: Object.fromEntries(fixed.map((x) => [x.id, x.cloud])),
           });
           delete window.LCDrop;
@@ -256,7 +336,7 @@
       root.replaceChildren(inner);
       window.paintIcons?.(root);
       drawFiles(); drawDoc(); grow();
-      (scene.focus === "files" ? add : scene.focus === "topic" ? field : head.firstChild).focus();
+      (scene.focus === "files" || scene.focus === "folder" ? add : scene.focus === "topic" ? field : head.firstChild).focus();
     }
 
     function show() {
@@ -268,7 +348,12 @@
         fixed = (r.roles || []).filter((x) => x.kind === "scribe" || x.kind === "search").map((x) => ({ id: x.id, name: x.name, cloud: { ...DEFAULT, ...x.cloud } }));
         redraw?.();
       }).catch(() => {});
-      Promise.resolve(window.LoreShell?.engines?.get()).then((d) => { models = (d?.claude?.models || []).map((x) => ({ id: x.id, label: x.label })); redraw?.(); }).catch(() => {});
+      Promise.resolve(window.LoreShell?.engines?.get()).then((d) => {
+        const claudeModels = (d?.claude?.models || []).map((x) => ({ id: x.id, label: x.label || x.id }));
+        const agyModels = (d?.google?.models || []).map((x) => ({ id: `agy:${x.id}`, label: `AGY · ${x.label || x.id}` }));
+        models = [...claudeModels, ...agyModels];
+        redraw?.();
+      }).catch(() => {});
     }
 
     return { show };

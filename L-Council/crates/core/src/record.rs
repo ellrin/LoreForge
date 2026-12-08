@@ -34,10 +34,10 @@ pub fn minutes_tokens(m: &Minutes) -> usize {
     m.items.iter().map(item_tokens).sum()
 }
 
-/// The minutes have grown past what a seat reads of them: the scribe folds the older items into
-/// fewer ([`crate::Scribe::tidy`]). Asked for a little early, so that nothing is ever left out.
+/// The model's rolling minutes have reached 80% of [`MINUTES_TOKENS`]: the scribe folds and
+/// compresses them down to 20% ([`crate::Scribe::tidy`]), repeating whenever they climb back to 80%.
 pub fn tidy_due(m: &Minutes) -> bool {
-    minutes_tokens(m) > MINUTES_TOKENS * 4 / 5
+    minutes_tokens(m) >= MINUTES_TOKENS * 4 / 5
 }
 
 /// What a seat reads of the meeting.

@@ -36,6 +36,7 @@ max_tokens = 700
 [task.lc-ghost]
 purpose = "tidy"
 label = "L-Council 背後靈"
+agy = true
 class = "tidy"
 needs = { json = true, context = 180000 }
 default = "claude:sonnet"
@@ -49,6 +50,7 @@ max_tokens = 9000
 [task.lc-search]
 purpose = "web"
 label = "L-Council 搜尋人員"
+agy = true
 needs = { json = true, web = true }
 default = "claude:sonnet"
 fallback = "claude:selected"
@@ -67,16 +69,16 @@ fallback = "local:current"
 effort = "high"
 max_tokens = 2000
 
-# Who should sit at the table for this topic and purpose.
+# Who should sit at the table for this topic and purpose (or after reading a project folder).
 [task.lc-suggest]
 purpose = "plan"
 label = "L-Council 建議與會者"
 agy = true
 class = "create"
-needs = { json = true, context = 16000 }
+needs = { json = true, context = 48000 }
 default = "claude:selected"
 fallback = "local:current"
-max_tokens = 1500
+max_tokens = 2000
 
 # 會前閱讀: search words per expert, ranking what was found, notes of each paper.
 [task.lc-prep-queries]
@@ -103,6 +105,7 @@ offline = false
 [task.lc-prep-notes]
 purpose = "tidy"
 label = "L-Council 會前閱讀：筆記"
+agy = true
 class = "tidy"
 needs = { json = true, context = 180000 }
 default = "claude:sonnet"

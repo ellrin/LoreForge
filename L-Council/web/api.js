@@ -73,9 +73,17 @@
     return {
       // setting up
       topics: () => get("/api/topics"),
-      suggest: (topic, purpose, contents) => post("/api/suggest", { ...(topic ? { topic } : {}), purpose, ...(contents && contents.length ? { contents } : {}) }),
+      suggest: (topic, purpose, contents, opts) => post("/api/suggest", {
+        ...(topic ? { topic } : {}),
+        purpose,
+        ...(contents && contents.length ? { contents } : {}),
+        ...(opts?.readContents ? { read_contents: true } : {}),
+        ...(opts?.project ? { project: opts.project } : {}),
+      }),
       roles: () => get("/api/roles"),
       pickFiles: () => post("/api/shell/dialog", { kind: "files" }),
+      pickFolder: () => post("/api/shell/dialog", { kind: "folder" }),
+      scanFolder: (path) => post("/api/folder", { path }),
       addContents: (paths) => post("/api/contents", { paths }),
       content: (id, cid) => get(`${meeting(id)}/contents/${e(cid)}`),
       createMeeting: ({ scene, topic, purpose, contents, experts, clouds }) => post("/api/meetings", {
@@ -94,6 +102,8 @@
       search: (id, question) => post(`${meeting(id)}/search`, { question }),
       decideProposal: (id, pid, action) => post(`${meeting(id)}/proposals/${e(pid)}`, { action }),
       parked: (id, term, action) => post(`${meeting(id)}/parked/${e(term)}`, { action }),
+      setSeatCloud: (id, seat, cloud) => call("PUT", `${meeting(id)}/seats/${e(seat)}/cloud`, cloud),
+      share: (id, body) => post(`${meeting(id)}/share`, body),
       // the 「出聲」 switch
       aloud: () => get("/api/aloud"),
       setAloud: (on) => call("PUT", "/api/aloud", { on: !!on }),
@@ -106,6 +116,8 @@
       },
       // 繼續 a reading that stopped or failed
       resumeJob: (id) => post(`/api/jobs/${e(id)}/resume`),
+      // inline Echo companion popover
+      echoChat: (body) => post("/api/echo/chat", body),
     };
   }
 

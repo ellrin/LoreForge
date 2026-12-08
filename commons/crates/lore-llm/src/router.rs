@@ -182,11 +182,10 @@ impl TaskSpec {
     }
 
     /// May this named model answer the step at all? An Antigravity model needs the task's
-    /// leave (`agy = true`), cannot search the web, and reads images only through that same
-    /// leave.
+    /// leave (`agy = true`).
     pub fn takes(&self, model_ref: &str) -> bool {
         let agy = model_ref.trim_start().starts_with("agy:");
-        !agy || (self.agy && !self.needs.web)
+        !agy || self.agy
     }
 }
 
@@ -987,6 +986,7 @@ impl StandardFactory {
         let mut p = Agy::new(model);
         p.bin = self.agy_bin.clone();
         p.vision = task.needs.vision;
+        p.web = task.needs.web;
         if p.bin.is_none() && crate::agy::binary().is_none() || p.bin.as_ref().is_some_and(|b| !b.is_file()) {
             return Err("找不到 Antigravity CLI（agy）".into());
         }

@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use lc_core::{Decision, MeetingLine, MeetingView, ParkedAction, text};
+use lc_core::{Cloud, Decision, MeetingLine, MeetingView, ParkedAction, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -217,6 +217,109 @@ pub async fn minutes_md(State(s): State<Shared>, Path(id): Path<String>) -> Res<
     let md = lc_core::export::markdown(&view);
     // `id` is a valid folder name: nothing in it needs quoting.
     Ok(([(header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"minutes-{id}.md\""))], md))
+}
+
+/// `PUT /api/meetings/{id}/seats/{seat}/cloud` `{"model": "…", "effort": "…"}` → 200 `{}`:
+/// switch a seat's cloud model mid-meeting.
+pub async fn seat_cloud(State(s): State<Shared>, Path((id, seat)): Path<(String, String)>, Body(cloud): Body<Cloud>) -> Res<Json<Value>> {
+    meeting_id(&id)?;
+    seat_id(&seat)?;
+    s.room.set_seat_cloud(&id, &seat, cloud).await?;
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+pub struct ShareIn {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// Local sensitive-content heuristics run before any user-selected file or note is sent to cloud
+/// seats. Never blocks permanently: returns warnings for the author's explicit confirmation dialog.
+fn security_warnings(kind: &str, filename: Option<&str>, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(name) = filename
+        && lore_catalog::category::secret_name(kind, name)
+    {
+        out.push(format!("檔名「{name}」符合敏感檔案規則（可能是證件、金鑰或機密文件）。"));
+    }
+    let has_tw_id = text.as_bytes().windows(10).any(|w| {
+        w[0].is_ascii_uppercase()
+            && matches!(w[1], b'1' | b'2' | b'8' | b'9')
+            && w[2..].iter().all(|b| b.is_ascii_digit())
+    });
+    if has_tw_id {
+        out.push("內容偵測到疑似身分證字號或居留證號格式。".into());
+    }
+    if text.contains("-----BEGIN ") || text.contains("sk-ant-") || text.contains("AIza") {
+        out.push("內容偵測到疑似私鑰或 API 金鑰片段。".into());
+    }
+    out
+}
+
+/// `POST /api/meetings/{id}/share` `{"path"?: "…", "title"?: "…", "text"?: "…", "confirm"?: bool}`
+/// → when `confirm: false` (for files, or text with security warnings), returns a local preview
+/// and warnings without touching the meeting or cloud seats:
+///   `{"needs_confirm": true, "title", "preview", "chars", "pages", "warnings", "content"?}`
+/// → when `confirm: true`, shares the material into `meeting.contents` (if a file) and every
+///   ghost seat's RAG buffer, triggering an immediate brief refresh:
+///   `{"ok": true, "content"?}`
+pub async fn share(State(s): State<Shared>, Path(id): Path<String>, Body(b): Body<ShareIn>) -> Res<Json<Value>> {
+    meeting_id(&id)?;
+    if let Some(path_str) = b.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let path_owned = path_str.to_string();
+        let cache = s.cache.clone();
+        let (content, full_text) = tokio::task::spawn_blocking(move || {
+            let p = std::path::Path::new(&path_owned);
+            let c = crate::contents::add(&cache, p);
+            let t = crate::contents::text(&cache, &c);
+            (c, t)
+        })
+        .await
+        .map_err(|e| ApiError::internal(format!("讀檔出了問題：{e}")))?;
+        let full_text = full_text.map_err(ApiError::bad)?;
+        let fname = std::path::Path::new(path_str).file_name().and_then(|n| n.to_str());
+        let warnings = security_warnings(&content.kind, fname, &full_text);
+        if !b.confirm {
+            let preview: String = full_text.trim().chars().take(280).collect();
+            return Ok(Json(json!({
+                "needs_confirm": true,
+                "title": content.title,
+                "preview": preview,
+                "chars": content.chars,
+                "pages": content.pages,
+                "warnings": warnings,
+                "content": content,
+            })));
+        }
+        s.room.share(&id, &content.title, &full_text, Some(content.clone())).await?;
+        return Ok(Json(json!({ "ok": true, "content": content })));
+    }
+    let text = b.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::bad("沒有可以分享的內容。"));
+    }
+    let title = if b.title.trim().is_empty() { "Echo 分享".to_string() } else { b.title.trim().to_string() };
+    let warnings = security_warnings("", None, text);
+    if !b.confirm && !warnings.is_empty() {
+        let preview: String = text.chars().take(280).collect();
+        return Ok(Json(json!({
+            "needs_confirm": true,
+            "title": title,
+            "preview": preview,
+            "chars": text.chars().count(),
+            "pages": 0,
+            "warnings": warnings,
+        })));
+    }
+    s.room.share(&id, &title, text, None).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[cfg(test)]

@@ -115,10 +115,27 @@ fn first_at(t: &Term, text: &str) -> usize {
     Matcher::new(t.forms.iter().cloned().chain(t.short.clone())).find(text).first().map(|r| r.0).unwrap_or(usize::MAX)
 }
 
+/// Filter out non-term measurement/dimension/file-code tokens like `10MM8MM`, `15MM`, `2DX`, `CM03`.
+fn is_noise_token(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    // Short uppercase prefix + digits (e.g. CM03, FIG2, V12)
+    let bytes = t.as_bytes();
+    if bytes.len() <= 6 && bytes.iter().any(|b| b.is_ascii_digit()) && bytes.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        return true;
+    }
+    false
+}
+
 /// The terms of `text` the author does not know yet, each once, in order of appearance.
 fn unknown_terms(text: &str, names: &[KbName], filters: &Filters) -> Vec<String> {
     let found = lore_learn::find_terms(&[(String::new(), text.to_string())], names, filters);
-    let mut terms: Vec<(usize, &Term)> = found.terms.iter().filter(|t| t.state == Familiar::Unknown && !t.understood && !is_citation(&t.text)).map(|t| (first_at(t, text), t)).collect();
+    let mut terms: Vec<(usize, &Term)> = found.terms.iter().filter(|t| t.state == Familiar::Unknown && !t.understood && !is_citation(&t.text) && !is_noise_token(&t.text)).map(|t| (first_at(t, text), t)).collect();
     terms.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.text.cmp(&b.1.text)));
     let mut seen = HashSet::new();
     terms.into_iter().filter(|(_, t)| seen.insert(phrase_key(&t.text))).map(|(_, t)| t.text.clone()).collect()

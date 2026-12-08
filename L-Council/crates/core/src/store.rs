@@ -24,6 +24,7 @@ const MEETING: &str = "meeting.toml";
 const LOG: &str = "log.jsonl";
 const QUERIES: &str = "queries.jsonl";
 const MINUTES: &str = "minutes.json";
+const MODEL_MINUTES: &str = "model_minutes.json";
 const PARKED: &str = "parked.json";
 const PROPOSALS: &str = "proposals.json";
 const VIEW: &str = "view.json";
@@ -266,6 +267,14 @@ impl Store for FileStore {
         Ok(())
     }
 
+    fn update_meeting(&self, m: &Meeting) -> Result<()> {
+        let _st = self.lock();
+        let dir = self.known(&m.id)?;
+        let text = toml::to_string(m).map_err(|e| Error::Invalid(format!("這場會議存不成檔：{e}")))?;
+        lore_jobs::write_atomic(&dir.join(MEETING), text.as_bytes())?;
+        Ok(())
+    }
+
     fn meetings(&self) -> Result<Vec<Meeting>> {
         let mut st = self.lock();
         let base = self.root.join("meetings");
@@ -413,6 +422,24 @@ impl Store for FileStore {
         let dir = self.known(id)?;
         lore_jobs::write_json(&dir.join(MINUTES), m)?;
         st.skipped(id, MINUTES, Vec::new());
+        Ok(())
+    }
+
+    fn model_minutes(&self, id: &str) -> Result<Minutes> {
+        let mut st = self.lock();
+        let dir = self.known(id)?;
+        if dir.join(MODEL_MINUTES).exists() {
+            read_json(&mut st, id, &dir, MODEL_MINUTES)
+        } else {
+            read_json(&mut st, id, &dir, MINUTES)
+        }
+    }
+
+    fn put_model_minutes(&self, id: &str, m: &Minutes) -> Result<()> {
+        let mut st = self.lock();
+        let dir = self.known(id)?;
+        lore_jobs::write_json(&dir.join(MODEL_MINUTES), m)?;
+        st.skipped(id, MODEL_MINUTES, Vec::new());
         Ok(())
     }
 

@@ -13,6 +13,10 @@ use std::sync::Arc;
 /// meeting for utterances and buffer parts, starting at 1) and fill an empty `at`.
 pub trait Store: Send + Sync {
     fn create(&self, m: &Meeting) -> Result<()>;
+    /// Overwrites an existing meeting's `meeting.toml` (e.g. changing a seat's cloud model mid-meeting).
+    fn update_meeting(&self, _m: &Meeting) -> Result<()> {
+        Err(crate::Error::Invalid("不支援更新會議".into()))
+    }
     /// Newest first.
     fn meetings(&self) -> Result<Vec<Meeting>>;
     fn meeting(&self, id: &str) -> Result<Meeting>;
@@ -40,6 +44,15 @@ pub trait Store: Send + Sync {
 
     fn minutes(&self, id: &str) -> Result<Minutes>;
     fn put_minutes(&self, id: &str, m: &Minutes) -> Result<()>;
+    /// The rolling compressed minutes fed to the local speaking models (`model_minutes.json`),
+    /// kept separate from [`Store::minutes`] so the author's full record is never folded or shrunk.
+    /// Falls back to [`Store::minutes`] when no separate compressed copy exists yet.
+    fn model_minutes(&self, id: &str) -> Result<Minutes> {
+        self.minutes(id)
+    }
+    fn put_model_minutes(&self, id: &str, m: &Minutes) -> Result<()> {
+        self.put_minutes(id, m)
+    }
     fn parked(&self, id: &str) -> Result<Vec<Parked>>;
     fn put_parked(&self, id: &str, p: &[Parked]) -> Result<()>;
     /// In the order they were first put.
@@ -160,6 +173,12 @@ pub trait Search: Send + Sync {
     /// `cloud` = the search person's model in this meeting; `about` = what the meeting is about,
     /// in a line or two.
     async fn answer(&self, cloud: &Cloud, question: &str, about: &str) -> Result<SearchAnswer>;
+
+    /// Like [`Search::answer`], with the requesting seat's dynamic [`SearchProfile`] (APIs,
+    /// venues, English anchors). Defaults to [`Search::answer`] for fakes/tests.
+    async fn answer_with(&self, cloud: &Cloud, question: &str, about: &str, _profile: Option<&SearchProfile>) -> Result<SearchAnswer> {
+        self.answer(cloud, question, about).await
+    }
 }
 
 /// The search person's other job: terms the author does not know yet.
@@ -284,6 +303,15 @@ pub trait Room: Send + Sync {
     async fn search(&self, id: &str, question: &str) -> Result<()>;
     async fn proposal(&self, id: &str, proposal: &str, d: Decision) -> Result<()>;
     async fn parked(&self, id: &str, term: &str, a: ParkedAction) -> Result<()>;
+    /// Change one seat's cloud model mid-meeting (takes effect on the next ghost/scribe/search call).
+    async fn set_seat_cloud(&self, _id: &str, _seat: &str, _cloud: Cloud) -> Result<()> {
+        Ok(())
+    }
+    /// Share a file or Echo summary into an ongoing meeting: appends optional `Content` to the
+    /// meeting, injects the material into every ghost seat's RAG buffer, and triggers brief refresh.
+    async fn share(&self, _id: &str, _title: &str, _text: &str, _content: Option<Content>) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Everything the conductor and the desk work with. `turns` makes a fresh machine for a meeting.

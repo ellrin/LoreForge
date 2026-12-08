@@ -10,6 +10,7 @@ pub mod conductor;
 pub mod contents;
 pub mod desk;
 pub mod events;
+pub mod focus;
 pub mod llm;
 pub mod paper;
 pub mod prep;
@@ -164,7 +165,7 @@ fn build(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, web: Path
         turns: Arc::new(|seats| Box::new(lc_core::turns::Machine::new(seats))),
         speaker: Arc::new(roles::speaker::ModelSpeaker::new(models.clone())),
         ghost: Arc::new(roles::ghost::CloudGhost::new(models.clone())),
-        search: Arc::new(roles::search::WebSearcher::new(models.clone())),
+        search: Arc::new(roles::search::WebSearcher::with_http(models.clone(), http.clone())),
         terms: Arc::new(roles::terms::BrainTerms::new(models.clone(), home.clone())),
         // alone: no home, so a card can never be saved into L-Brain
         cards: Arc::new(roles::cards::BrainCards::new(if alone { None } else { home.clone() })),
@@ -211,6 +212,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings", setup::create);
     // the files a meeting reads, and the native dialog that picks them (package N3)
     reg!(r, l, post, "/api/contents", files::add);
+    reg!(r, l, post, "/api/folder", files::scan_folder);
     reg!(r, l, post, "/api/shell/dialog", files::dialog);
     reg!(r, l, get, "/api/meetings/{id}/contents/{cid}", files::text);
     // the meeting (package B3)
@@ -225,6 +227,8 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings/{id}/search", meeting::search);
     reg!(r, l, post, "/api/meetings/{id}/proposals/{pid}", meeting::proposal);
     reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);
+    reg!(r, l, put, "/api/meetings/{id}/seats/{seat}/cloud", meeting::seat_cloud);
+    reg!(r, l, post, "/api/meetings/{id}/share", meeting::share);
     reg!(r, l, get, "/api/meetings/{id}/minutes.md", meeting::minutes_md);
     reg!(r, l, get, "/api/meetings/{id}/events", crate::events::stream);
     // the 「出聲」 switch (package V)
@@ -233,6 +237,8 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     // 會前閱讀's progress
     reg!(r, l, get, "/api/jobs/{id}", shared::job);
     reg!(r, l, post, "/api/jobs/{id}/resume", shared::job_resume);
+    // inline Echo companion popover
+    reg!(r, l, post, "/api/echo/chat", shared::echo_chat);
     (r, l)
 }
 
@@ -251,7 +257,8 @@ pub fn router(shared: Shared) -> Router {
         .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache")))
         .service(tower_http::services::ServeDir::new(&shared.web).append_index_html_on_directories(true));
     let (api, _) = api_routes();
-    let mut focus = lore_shell::focus::Focus::new(llm::APP, "L-Council");
+    let mut focus = lore_shell::focus::Focus::new(llm::APP, "L-Council")
+        .with_host(focus::host(shared.cx.store.clone(), shared.room.clone()));
     if shared.isolated {
         focus = focus.with_echo(Arc::new(|| None));
     }

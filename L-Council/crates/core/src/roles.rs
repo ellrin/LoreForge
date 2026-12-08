@@ -122,10 +122,10 @@ pub fn seats(roles: &[Role], experts: &[(String, String)]) -> Vec<Seat> {
         if kind == RoleKind::Expert {
             let Some(model) = roles.iter().find(|r| r.kind == RoleKind::Expert) else { continue };
             for (i, (name, field)) in experts.iter().enumerate() {
-                out.push(Seat { id: format!("expert-{}", i + 1), role: Role { name: name.clone(), ..model.clone() }, field: field.clone() });
+                out.push(Seat { id: format!("expert-{}", i + 1), role: Role { name: name.clone(), ..model.clone() }, field: field.clone(), search: crate::SearchProfile::default() });
             }
         } else {
-            out.extend(roles.iter().filter(|r| r.kind == kind).map(|r| Seat { id: r.id.clone(), role: r.clone(), field: String::new() }));
+            out.extend(roles.iter().filter(|r| r.kind == kind).map(|r| Seat { id: r.id.clone(), role: r.clone(), field: String::new(), search: crate::SearchProfile::default() }));
         }
     }
     out
@@ -289,7 +289,7 @@ mod tests {
         put(d.path(), "bad-effort", "name = \"一\"\nkind = \"expert\"\n\n[cloud]\neffort = \"extreme\"\n", &[]);
         put(d.path(), "upper-effort", "name = \"二\"\nkind = \"expert\"\n\n[cloud]\neffort = \"High\"\n", &[]);
         put(d.path(), "spaced-model", "name = \"三\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"my model\"\n", &[]);
-        put(d.path(), "colon-model", "name = \"四\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"claude:opus\"\n", &[]);
+        put(d.path(), "colon-model", "name = \"四\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"other:opus\"\n", &[]);
         put(d.path(), "empty-model", "name = \"五\"\nkind = \"expert\"\n\n[cloud]\nmodel = \"  \"\n", &[]);
         put(d.path(), "wrong-type", "name = \"六\"\nkind = \"expert\"\n\n[cloud]\nmodel = 3\n", &[]);
         let (roles, warnings) = load(d.path());

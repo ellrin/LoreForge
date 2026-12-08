@@ -26,7 +26,7 @@ const MISSING: &str = "檔案不在這個位置了";
 fn kind_of(ext: &str) -> Option<&'static str> {
     match ext {
         "pdf" => Some("pdf"),
-        "txt" | "md" | "markdown" | "tex" | "bib" => Some("text"),
+        "txt" | "md" | "markdown" | "tex" | "bib" | "rst" | "adoc" | "org" | "toml" | "yaml" | "yml" | "json" => Some("text"),
         "docx" | "docm" => Some("document"),
         "pptx" | "pptm" => Some("slides"),
         _ => None,
@@ -89,7 +89,7 @@ fn read(cache: &Path, path: &Path) -> (Content, Option<String>) {
     // a kind that cannot be read, or a folder: listed, and not opened
     let Some(kind) = kind.filter(|_| meta.is_file()) else { return without_text(id_of_path(path), "", "這種檔案讀不了") };
     // a name that says it holds a password or a key is never read (the shared rule of lore-catalog)
-    if !fulltext::readable(kind, &title) {
+    if lore_catalog::category::secret_name(kind, &title) {
         return without_text(id_of_path(path), kind, "檔名像是密碼或金鑰，不讀");
     }
     if meta.len() > fulltext::MAX_BYTES {
@@ -143,6 +143,116 @@ pub fn text(cache: &Path, c: &Content) -> Result<String, String> {
         (again, None) if again.note == MISSING => Err(format!("〈{}〉不在原來的位置了，請重新加入這個檔案。", c.title)),
         (again, None) => Err(format!("〈{}〉：{}，請換一個檔案。", c.title, again.note)),
     }
+}
+
+/// The result of scanning a project folder for readable documents.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ScanResult {
+    pub root: String,
+    pub name: String,
+    pub contents: Vec<Content>,
+    /// Total readable document files found in the folder before the `max` cap.
+    pub total: usize,
+    /// True when the folder had more than `max` readable files.
+    pub truncated: bool,
+}
+
+const SKIP_DIRS: [&str; 13] = [
+    "node_modules", "target", "dist", "build", "out", "__pycache__",
+    "venv", "vendor", "Pods", "DerivedData", "coverage", "third_party", "tmp",
+];
+
+const SKIP_FILES: [&str; 9] = [
+    "package-lock.json", "cargo.lock", "yarn.lock", "pnpm-lock.yaml",
+    "uv.lock", "poetry.lock", "composer.lock", "gemfile.lock", "flake.lock",
+];
+
+const DOC_DIRS: [&str; 6] = ["docs", "doc", "rfcs", "adr", "spec", "wiki"];
+
+const ROOT_PRIORITY: [&str; 12] = [
+    "readme", "claude", "architecture", "design", "spec", "overview",
+    "contributing", "changelog", "cargo.toml", "package.json", "pyproject.toml", "go.mod",
+];
+
+fn file_priority(rel: &str, ext: &str, depth: usize) -> u8 {
+    let low = rel.to_ascii_lowercase();
+    let name = low.rsplit('/').next().unwrap_or(&low);
+    if depth == 0 && ROOT_PRIORITY.iter().any(|p| name == *p || name.starts_with(&format!("{p}."))) {
+        return 0;
+    }
+    if let Some(first) = low.split('/').next()
+        && depth >= 1
+        && DOC_DIRS.contains(&first)
+    {
+        return 1;
+    }
+    if matches!(ext, "md" | "markdown" | "pdf" | "docx" | "docm" | "pptx" | "pptm" | "txt" | "tex" | "rst" | "adoc" | "org") {
+        return 2;
+    }
+    3
+}
+
+fn walk_project(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(u8, usize, String, PathBuf)>) {
+    if depth > 6 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if ft.is_dir() {
+            if name.starts_with('.') || SKIP_DIRS.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            walk_project(root, &path, depth + 1, out);
+            continue;
+        }
+        if !ft.is_file() || name.starts_with('.') {
+            continue;
+        }
+        let low_name = name.to_ascii_lowercase();
+        if SKIP_FILES.contains(&low_name.as_str()) || low_name.contains(".min.") {
+            continue;
+        }
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let Some(kind) = kind_of(&ext) else { continue };
+        if lore_catalog::category::secret_name(kind, &name) {
+            continue;
+        }
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let prio = file_priority(&rel, &ext, depth);
+        out.push((prio, depth, rel, path));
+    }
+}
+
+/// Scans a project folder (e.g. a cloned git repo) for readable documents, prioritizes README /
+/// docs / manifests, reads up to `max` files into the cache, and keeps each file's relative path
+/// as its `title`. Blocks: call off the async threads.
+pub fn scan_folder(cache: &Path, root: &Path, max: usize) -> Result<ScanResult, String> {
+    let meta = std::fs::metadata(root).map_err(|_| "找不到這個資料夾，請重新選擇。".to_string())?;
+    if !meta.is_dir() {
+        return Err("請選擇一個資料夾，不是單一檔案。".into());
+    }
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let name = canon.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "專案".into());
+    let mut found: Vec<(u8, usize, String, PathBuf)> = Vec::new();
+    walk_project(&canon, &canon, 0, &mut found);
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let total = found.len();
+    let truncated = total > max;
+    let mut contents: Vec<Content> = Vec::with_capacity(total.min(max));
+    for (_, _, rel, path) in found.into_iter().take(max) {
+        let mut c = add(cache, &path);
+        c.title = rel;
+        if !contents.iter().any(|x| x.id == c.id) {
+            contents.push(c);
+        }
+    }
+    Ok(ScanResult { root: canon.to_string_lossy().into_owned(), name, contents, total, truncated })
 }
 
 #[cfg(test)]
@@ -327,5 +437,34 @@ mod tests {
         // a content that has no path at all
         let nowhere = Content { path: String::new(), title: "x.txt".into(), ..c };
         assert!(text(&cache, &nowhere).unwrap_err().contains("重新加入"));
+    }
+
+    #[test]
+    fn scan_folder_reads_project_docs_and_skips_noise_and_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("demo-repo");
+        let cache = dir.path().join("cache");
+        put(&proj, "README.md", b"# Demo Repo\nA street-tree sensor mesh.");
+        put(&proj, "docs/arch.md", b"Architecture overview for the sensor mesh.");
+        put(&proj, "Cargo.toml", b"[package]\nname = \"demo-repo\"\n");
+        put(&proj, "src/notes.txt", b"Field notes on deployment.");
+        // noise & secrets that must be skipped
+        put(&proj, ".git/config", b"[core]\nrepositoryformatversion = 0\n");
+        put(&proj, "node_modules/pkg/README.md", b"dependency readme");
+        put(&proj, "target/debug/out.txt", b"build output");
+        put(&proj, "package-lock.json", b"{}");
+        put(&proj, "passwords.txt", b"super secret");
+
+        let res = scan_folder(&cache, &proj, 40).unwrap();
+        assert_eq!(res.name, "demo-repo");
+        assert_eq!(res.total, 4);
+        assert!(!res.truncated);
+        let titles: Vec<&str> = res.contents.iter().map(|c| c.title.as_str()).collect();
+        // Root README & Cargo.toml first, then docs/, then src/
+        assert!(titles[0] == "Cargo.toml" || titles[0] == "README.md", "{titles:?}");
+        assert!(titles.contains(&"README.md") && titles.contains(&"docs/arch.md") && titles.contains(&"src/notes.txt"), "{titles:?}");
+        assert!(!titles.iter().any(|t| t.contains(".git") || t.contains("node_modules") || t.contains("target") || t.contains("package-lock") || t.contains("passwords")), "{titles:?}");
+        // non-directory is rejected
+        assert!(scan_folder(&cache, &proj.join("README.md"), 40).is_err());
     }
 }

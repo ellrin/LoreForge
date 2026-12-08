@@ -636,9 +636,10 @@ impl Models {
             Backend::Real(real) => {
                 let router = Router::new(self.tasks.clone(), real.factory());
                 let opts = ask.route();
-                // the cloud is paused: no call is made to it; a task that may run on the local model
-                // does, the others say why they were not asked
+                let is_agy = ask.cloud.as_ref().is_some_and(|c| c.is_agy());
+                // the cloud (Claude) is paused: still allow seats explicitly switched to `agy:...`
                 if cloud_task(task_id)
+                    && !is_agy
                     && let Some(msg) = self.pause_message()
                 {
                     return match router.provider_for_with(task_id, &RouteOptions::prefer("local:current")).await {

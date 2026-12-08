@@ -141,15 +141,35 @@ async fn main_shown(cx: &Ctx, meeting: &str) -> Option<Shown> {
     main_from(None, paper.as_ref())
 }
 
-/// The search person's answer; one without a page read is an error, never an answer. `cloud`
-/// is the search person's model of this meeting unless the quick tier gives its own.
-async fn find(cx: &Ctx, m: &Meeting, question: &str, about: &str) -> Result<SearchAnswer> {
-    let cloud = seat_of(m, RoleKind::Search).map(|s| s.role.cloud.clone()).unwrap_or_default();
-    find_with(cx, &cloud, question, about).await
+/// Resolve the dynamic [`lc_core::SearchProfile`] for a query: the requesting seat's own
+/// profile when it has one, else the merged profiles of the meeting's experts.
+fn profile_for(m: &Meeting, seat_id: Option<&str>) -> Option<lc_core::SearchProfile> {
+    if let Some(sid) = seat_id
+        && let Some(s) = m.seat(sid)
+        && !s.search.is_empty()
+    {
+        return Some(s.search.clone());
+    }
+    let mut merged = lc_core::SearchProfile::default();
+    for s in m.seats.iter().filter(|s| s.role.kind == RoleKind::Expert) {
+        merged.apis.extend(s.search.apis.iter().cloned());
+        merged.venues.extend(s.search.venues.iter().cloned());
+        merged.anchors.extend(s.search.anchors.iter().cloned());
+    }
+    let cleaned = merged.clean();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
-async fn find_with(cx: &Ctx, cloud: &lc_core::Cloud, question: &str, about: &str) -> Result<SearchAnswer> {
-    let a = cx.search.answer(cloud, question, about).await?;
+/// The search person's answer; one without a page read is an error, never an answer. `cloud`
+/// is the search person's model of this meeting unless the quick tier gives its own.
+async fn find(cx: &Ctx, m: &Meeting, question: &str, about: &str, seat_id: Option<&str>) -> Result<SearchAnswer> {
+    let cloud = seat_of(m, RoleKind::Search).map(|s| s.role.cloud.clone()).unwrap_or_default();
+    let profile = profile_for(m, seat_id);
+    find_with(cx, &cloud, question, about, profile.as_ref()).await
+}
+
+async fn find_with(cx: &Ctx, cloud: &lc_core::Cloud, question: &str, about: &str, profile: Option<&lc_core::SearchProfile>) -> Result<SearchAnswer> {
+    let a = cx.search.answer_with(cloud, question, about, profile).await?;
     if a.sources.is_empty() {
         return Err(Error::Unavailable(NO_PAGE.into()));
     }
@@ -215,6 +235,7 @@ pub async fn note_with(cx: &Ctx, meeting: &str, unverified: &HashMap<u64, Vec<St
     };
     let log = cx.store.log(meeting)?;
     let minutes = cx.store.minutes(meeting)?;
+    let model_minutes = cx.store.model_minutes(meeting)?;
     let new: Vec<Utterance> = log.iter().filter(|u| matches!(u.kind, UtteranceKind::Say | UtteranceKind::Answer) && u.seq > minutes.upto).cloned().collect();
     let Some(last) = new.last().map(|u| u.seq) else {
         return Ok(None);
@@ -226,12 +247,16 @@ pub async fn note_with(cx: &Ctx, meeting: &str, unverified: &HashMap<u64, Vec<St
             _ => u.clone(),
         })
         .collect();
-    let out = cx.scribe.note(&m, &log, &marked, &minutes).await?;
+    // Feed the rolling-compressed `model_minutes` (20%-80% of budget) so the scribe never stalls
+    // or overflows context on 1-2 hour meetings, while still appending new items to full `minutes`.
+    let out = cx.scribe.note(&m, &log, &marked, &model_minutes).await?;
 
     let _held = desk_lock();
     // the minutes as they are now: another call may have written while the scribe was thinking
     let mut minutes = cx.store.minutes(meeting)?;
-    minutes.items.extend(out.items);
+    let mut model_minutes = cx.store.model_minutes(meeting)?;
+    minutes.items.extend(out.items.iter().cloned());
+    model_minutes.items.extend(out.items);
     let mut raised = None;
     for c in out.contradictions {
         let real = |seq: u64| log.iter().any(|u| u.seq == seq);
@@ -242,10 +267,13 @@ pub async fn note_with(cx: &Ctx, meeting: &str, unverified: &HashMap<u64, Vec<St
         if raised.is_none() {
             raised = Some(Hand { seat: scribe.clone(), line: hand_line(&m, &log, &c) });
         }
-        minutes.contradictions.push(c);
+        minutes.contradictions.push(c.clone());
+        model_minutes.contradictions.push(c);
     }
     minutes.upto = minutes.upto.max(last);
+    model_minutes.upto = model_minutes.upto.max(last);
     cx.store.put_minutes(meeting, &minutes)?;
+    cx.store.put_model_minutes(meeting, &model_minutes)?;
     cx.emit.emit(meeting, Event::Minute { minutes });
     Ok(raised)
 }
@@ -331,7 +359,7 @@ pub async fn ask_search(cx: &Ctx, meeting: &str, question: &str) -> Result<()> {
     said(cx, meeting, Utterance::new(AUTHOR, UtteranceKind::Ask, question))?;
     let mut q = Query { id: new_id("q"), seat: AUTHOR.into(), question: question.into(), state: QueryState::Running, answer: String::new(), sources: Vec::new(), at: now() };
     cx.store.put_query(meeting, &q)?;
-    match find(cx, &m, question, &about(&m)).await {
+    match find(cx, &m, question, &about(&m), None).await {
         Ok(a) => {
             q.state = QueryState::Done;
             q.answer = a.text.clone();
@@ -362,7 +390,7 @@ pub(crate) const GHOST_PER_BRIEF: usize = 1;
 /// At most this many lookups started by the 背後靈 in the meeting, in all (the author's own questions
 /// and the lookups a seat promised aloud do not count). They are the requests stored by
 /// [`offer_queries`], which have an id starting with `g`.
-pub(crate) const GHOST_LOOKUPS_MAX: usize = 6;
+pub(crate) const GHOST_LOOKUPS_MAX: usize = 15;
 /// How often a deep lookup looks whether a quick one or the author's own is still being answered.
 const PRIORITY_POLL: Duration = Duration::from_millis(20);
 
@@ -731,7 +759,7 @@ pub async fn run_queries_within(cx: &Ctx, meeting: &str, within: Duration) -> Re
         };
         // a request of a seat that is not at this table has nowhere to be answered to
         let answer = if m.seat(&q.seat).is_some() {
-            match tokio::time::timeout(within, find(cx, &m, &q.question, &about)).await {
+            match tokio::time::timeout(within, find(cx, &m, &q.question, &about, Some(&q.seat))).await {
                 Ok(found) => found,
                 Err(_) => Err(Error::Unavailable(format!("查了 {} 秒還沒查完，先放下", within.as_secs().max(1)))),
             }
@@ -856,7 +884,8 @@ pub async fn quick_lookup(cx: &Ctx, meeting: &str, q: Query, within: Duration) -
     cloud.effort = QUICK_EFFORT.into();
     let about = about(&m);
     let mut q = q;
-    let got = tokio::time::timeout(within, find_with(cx, &cloud, &q.question, &about)).await;
+    let profile = profile_for(&m, Some(&q.seat));
+    let got = tokio::time::timeout(within, find_with(cx, &cloud, &q.question, &about, profile.as_ref())).await;
     let ask = cut_chars(&q.question, REPORT_CHARS);
     let out = match got {
         Ok(Ok(a)) => {
@@ -1022,22 +1051,17 @@ pub async fn decide(cx: &Ctx, meeting: &str, proposal: &str, d: Decision) -> Res
 
 // ── the minutes ────────────────────────────────────────
 
-/// 整理: when the minutes have grown past what a seat reads of them ([`tidy_due`]), the scribe
-/// folds the older items into fewer and the pages are told (`minute` event). Returns whether the
-/// minutes were replaced. The closing list at the end (the wrap-up's 【整理】 items, [`closing_tail`]) is never given to the scribe and never
-/// changes. The newest items, the contradictions and `upto` are kept as they were
-/// whatever the scribe sent back; a result that is not shorter is an error and changes nothing.
-///
-/// Call it while the scribe is not reading ([`note`] writes the same file): the conductor holds
-/// its scribe lock for both. Minutes that changed while the scribe was thinking are left alone.
+/// 整理 (model rolling compression): when the model's rolling minutes reach 80% of
+/// [`lc_core::MINUTES_TOKENS`] ([`tidy_due`]), the scribe folds the older items down to 20% and
+/// stores them ONLY in `model_minutes.json`. The author's full record (`minutes.json`, shown in
+/// the UI and exported to `minutes.md`) is NEVER shrunk or overwritten.
 pub async fn tidy(cx: &Ctx, meeting: &str) -> Result<bool> {
     let m = cx.store.meeting(meeting)?;
-    let minutes = cx.store.minutes(meeting)?;
+    let minutes = cx.store.model_minutes(meeting)?;
     if !tidy_due(&minutes) {
         return Ok(false);
     }
-    // the closing list at the end (the wrap-up's 【整理】 items) is never given to the model and never changes: it was
-    // written from the whole meeting, and a model that folds it loses it (the real run's minutes had none left)
+    // the closing list at the end (the wrap-up's 【整理】 items) is never given to the model and never changes
     let at = closing_tail(&minutes.items);
     let (old, closing) = minutes.items.split_at(at);
     if old.is_empty() {
@@ -1053,14 +1077,13 @@ pub async fn tidy(cx: &Ctx, meeting: &str) -> Result<bool> {
         return Err(Error::Unavailable("整理後沒有變短，記錄照舊".into()));
     }
     let _held = desk_lock();
-    if cx.store.minutes(meeting)? != minutes {
+    if cx.store.model_minutes(meeting)? != minutes {
         return Ok(false);
     }
     let mut items = tidied.items;
     items.extend_from_slice(closing);
     let next = Minutes { items, contradictions: minutes.contradictions, upto: minutes.upto };
-    cx.store.put_minutes(meeting, &next)?;
-    cx.emit.emit(meeting, Event::Minute { minutes: next });
+    cx.store.put_model_minutes(meeting, &next)?;
     Ok(true)
 }
 
@@ -1192,12 +1215,13 @@ mod tests {
 
         cx.store.put_minutes(M, &long_minutes(60)).unwrap();
         assert!(tidy(&cx, M).await.unwrap());
-        let now = cx.store.minutes(M).unwrap();
+        let now = cx.store.model_minutes(M).unwrap();
         // everything but the newest two is one line that keeps its sources
         assert_eq!(now.items.len(), 3);
         assert_eq!((now.items[0].text.as_str(), now.items[0].refs.len()), ("先前 58 條的整理。", 58));
         assert_eq!((now.upto, now.contradictions.len()), (1020, 1));
-        assert_eq!(f.emit.events(M), [Event::Minute { minutes: now }]);
+        // the author's full record stays completely intact and is never shrunk
+        assert_eq!(cx.store.minutes(M).unwrap().items.len(), 60);
         // short now: not due again, no second call
         assert!(!tidy(&cx, M).await.unwrap());
         assert_eq!(*f.scribe.tidied.lock().unwrap(), 1);
@@ -1210,9 +1234,10 @@ mod tests {
         cx.scribe = Arc::new(Tidying(|m: &Minutes| Ok(Minutes { items: m.items[..2].to_vec(), contradictions: vec![], upto: 5 })));
         cx.store.put_minutes(M, &long_minutes(60)).unwrap();
         assert!(tidy(&cx, M).await.unwrap());
-        let now = cx.store.minutes(M).unwrap();
+        let now = cx.store.model_minutes(M).unwrap();
         assert_eq!((now.items.len(), now.upto, now.contradictions), (2, 1020, long_minutes(0).contradictions));
-        assert_eq!(f.emit.kinds(M), ["minute"]);
+        assert_eq!(cx.store.minutes(M).unwrap().items.len(), 60);
+        assert_eq!(f.emit.kinds(M).len(), 0);
     }
 
     #[tokio::test]
@@ -1762,11 +1787,11 @@ mod tests {
     #[test]
     fn ghost_lookups_stop_at_the_meeting_budget() {
         let (_f, cx) = sample_desk();
-        let topics = ["樹冠覆蓋率怎麼從街景量", "根系深度與路面破壞的關係", "土壤含水量感測器怎麼選", "蒸散量用液流計怎麼校正", "光譜植生指數的季節變化", "行道樹修剪頻率與遮蔭", "落葉季節的影像分割誤差", "夜間街燈對樹木生長的影響"];
         let mut queued = 0;
         let mut last = Offered::default();
-        for (i, topic) in topics.iter().enumerate() {
-            last = offer_queries(&cx, M, &seat(&cx, ["expert-1", "expert-2", "expert-3"][i % 3]), &qs(&[topic])).unwrap();
+        for i in 0..GHOST_LOOKUPS_MAX + 2 {
+            let topic = format!("行道樹研究第{i}題：{}", ["樹冠覆蓋率", "根系深度", "土壤含水量", "蒸散量校正", "植生指數", "修剪頻率", "影像分割", "街燈影響"][i % 8]);
+            last = offer_queries(&cx, M, &seat(&cx, ["expert-1", "expert-2", "expert-3"][i % 3]), &qs(&[&topic])).unwrap();
             queued += last.queued;
             // answered at once, so that only the budget of the meeting can stop the next one
             for mut q in cx.store.queries(M).unwrap() {
@@ -1780,10 +1805,10 @@ mod tests {
                 assert_eq!(queued, GHOST_LOOKUPS_MAX);
             }
         }
-        assert_eq!(queued, GHOST_LOOKUPS_MAX, "the seventh and eighth were dropped");
+        assert_eq!(queued, GHOST_LOOKUPS_MAX, "queries past the meeting budget were dropped");
         assert_eq!(last.over, 1);
         let w = last.warning.expect("one warning says it");
-        assert!(w.contains("整場最多 6 題") && w.contains("搜尋人員"), "{w}");
+        assert!(w.contains(&format!("整場最多 {GHOST_LOOKUPS_MAX} 題")) && w.contains("搜尋人員"), "{w}");
         // dropped, not queued for later
         assert!(cx.store.queries(M).unwrap().iter().all(|q| q.state != QueryState::Open));
     }
@@ -1863,18 +1888,18 @@ mod tests {
         let (_f, cx) = sample_desk();
         let five = five_questions();
         let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five).unwrap();
-        assert_eq!((o.queued, o.over), (GHOST_PER_BRIEF, 4), "one new lookup per brief");
-        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[1..]).unwrap();
-        assert_eq!((o.queued, o.over), (1, 3));
+        assert_eq!((o.queued, o.over), (GHOST_PER_BRIEF, five.len() - GHOST_PER_BRIEF), "GHOST_PER_BRIEF new lookups per brief");
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[GHOST_PER_BRIEF..]).unwrap();
+        assert_eq!((o.queued, o.over), (SEAT_OPEN - GHOST_PER_BRIEF, five.len() - SEAT_OPEN));
         assert_eq!(cx.store.queries(M).unwrap().iter().filter(|q| q.seat == "expert-1" && q.state == QueryState::Open).count(), SEAT_OPEN);
-        // asked again at the next brief: nothing more gets in while those two are open
-        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[2..]).unwrap();
+        // asked again at the next brief: nothing more gets in while SEAT_OPEN are open
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[SEAT_OPEN..]).unwrap();
         assert_eq!(o.queued, 0);
-        // the meeting as a whole has at most four open
-        assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["溫度與午後氣溫的關係 abc"])).unwrap().queued, 1);
-        assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["光照對遮蔭效果的影響 xyz"])).unwrap().queued, 1);
-        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["土壤水分的量測方式 def"])).unwrap();
-        assert_eq!((o.queued, o.over), (0, 1), "this seat has two open");
+        // the meeting as a whole has at most MEETING_OPEN open
+        assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["溫度與午後氣溫的關係 abc", "光照對遮蔭效果的影響 xyz"])).unwrap().queued, 2);
+        assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["土壤水分的量測方式 def"])).unwrap().queued, 1);
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["第四題超過單席上限 ghi"])).unwrap();
+        assert_eq!((o.queued, o.over), (0, 1), "this seat has SEAT_OPEN open");
         let o = offer_queries(&cx, M, &seat(&cx, "expert-3"), &qs(&["另外一個沒有關係的問題 qrs"])).unwrap();
         assert_eq!((o.queued, o.over), (0, 1), "the meeting is full: {MEETING_OPEN}");
         let open = cx.store.queries(M).unwrap().iter().filter(|q| q.state == QueryState::Open).count();
@@ -1887,7 +1912,8 @@ mod tests {
         let five = five_questions();
         let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five).unwrap();
         let w = o.warning.expect("something was left out");
-        assert!(w.contains("4 題") && w.contains(&format!("最多同時查 {SEAT_OPEN} 題")) && w.contains(&format!("整場最多 {MEETING_OPEN} 題")), "{w}");
+        let dropped = five.len() - GHOST_PER_BRIEF;
+        assert!(w.contains(&format!("{dropped} 題")) && w.contains(&format!("最多同時查 {SEAT_OPEN} 題")) && w.contains(&format!("整場最多 {MEETING_OPEN} 題")), "{w}");
         // nothing left out, nothing to say
         let (_f, cx) = sample_desk();
         assert!(offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[..1]).unwrap().warning.is_none());
@@ -1960,10 +1986,11 @@ mod tests {
         minutes.items.extend(closing.clone());
         cx.store.put_minutes(M, &minutes).unwrap();
         assert!(tidy(&cx, M).await.unwrap());
-        let now = cx.store.minutes(M).unwrap();
-        // the old ones were folded, the closing list is as it was, whole and in its place
+        let now = cx.store.model_minutes(M).unwrap();
+        // the old ones were folded in model_minutes, the closing list is as it was, and full minutes stay intact
         assert_eq!(now.items.len(), 1 + closing.len());
         assert_eq!(&now.items[1..], &closing[..]);
+        assert_eq!(cx.store.minutes(M).unwrap().items.len(), 60 + closing.len());
         assert!(seen.lock().unwrap().iter().all(|t| !t.contains("【整理】") && !t.contains("用修剪紀錄")), "{:?}", seen.lock().unwrap().iter().filter(|t| t.contains("整理")).collect::<Vec<_>>());
         assert_eq!(seen.lock().unwrap().len(), 60);
 

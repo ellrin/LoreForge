@@ -38,33 +38,59 @@ pub struct SuggestIn {
     topic: Option<Topic>,
     #[serde(default)]
     purpose: String,
-    /// The files the author added: only their titles are told to the model.
+    /// The files the author added.
     #[serde(default)]
     contents: Vec<Content>,
+    /// When true, read the actual text of `contents` (e.g. a scanned project folder) so the model
+    /// generates project-specific KOLs and a concise project summary.
+    #[serde(default)]
+    read_contents: bool,
+    /// Optional project folder name when `read_contents` is true.
+    #[serde(default)]
+    project: String,
 }
 
 /// The titles of the files told to the model when there is no paper.
 const SUGGEST_TITLES: usize = 20;
+/// Total characters of project file excerpts sent to `lc-suggest` when reading a project folder.
+const PROJECT_DIGEST_CHARS: usize = 28_000;
+/// Maximum characters taken from a single project file for `lc-suggest`.
+const PROJECT_FILE_CHARS: usize = 6_000;
 
-/// What the model is asked for: `{experts: [{name, field, why}]}`.
-fn suggest_schema() -> Value {
+/// What the model is asked for: `{summary?, experts: [{name, field, why}]}`.
+fn suggest_schema(with_summary: bool) -> Value {
+    let mut props = serde_json::Map::new();
+    if with_summary {
+        props.insert("summary".into(), json!({"type": "string"}));
+    }
+    props.insert(
+        "experts".into(),
+        json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "field": {"type": "string"},
+                    "why": {"type": "string"},
+                    "search": {
+                        "type": "object",
+                        "properties": {
+                            "apis": {"type": "array", "items": {"type": "string"}},
+                            "venues": {"type": "array", "items": {"type": "string"}},
+                            "anchors": {"type": "array", "items": {"type": "string"}}
+                        }
+                    }
+                },
+                "required": ["name", "field"]
+            }
+        }),
+    );
+    let required = if with_summary { json!(["summary", "experts"]) } else { json!(["experts"]) };
     json!({
         "type": "object",
-        "properties": {
-            "experts": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "field": {"type": "string"},
-                        "why": {"type": "string"}
-                    },
-                    "required": ["name", "field"]
-                }
-            }
-        },
-        "required": ["experts"]
+        "properties": props,
+        "required": required
     })
 }
 
@@ -74,7 +100,11 @@ const SUGGEST_SYSTEM: &str = "你是論文討論會的召集人。依論文的�
 - name：這位專家的簡稱，最多 4 個字（例如「微氣候」）。\n\
 - field：這位專家的領域，一個短語。\n\
 - why：一句話，說明這個目的為什麼需要這個領域。\n\
-- 全部用繁體中文，只回 JSON。";
+- search：為這位專家配好他的資料來源設定（{apis, venues, anchors}）：\n\
+  - apis：從 [\"pubmed\", \"openalex\", \"arxiv\", \"web\"] 挑 1 到 2 個最適合該領域的免費官方來源（醫學／生科／復健選 pubmed+openalex；資訊／AI／數理／統計選 arxiv+openalex；其他學術系所選 openalex；平面設計／實務創作／在地法規選 web）。\n\
+  - venues：3 到 6 個該領域的頂會、核心期刊或權威實務網站（例如 CVPR、NeurIPS、Spine、JASA、AIGA、EQUATOR）。\n\
+  - anchors：3 到 5 個該領域常用的英文核心檢索詞。\n\
+- 全部用繁體中文（search 裡的英文名稱與關鍵字留英文），只回 JSON。";
 
 /// The prompt of a meeting without a paper: the 議題 and the titles of the files the author gave.
 /// Its rules are [`SUGGEST_SYSTEM`]'s (a test keeps them equal).
@@ -84,7 +114,65 @@ const SUGGEST_TALK_SYSTEM: &str = "你是討論會的召集人。依議題與作
 - name：這位專家的簡稱，最多 4 個字（例如「微氣候」）。\n\
 - field：這位專家的領域，一個短語。\n\
 - why：一句話，說明這個目的為什麼需要這個領域。\n\
-- 全部用繁體中文，只回 JSON。";
+- search：為這位專家配好他的資料來源設定（{apis, venues, anchors}）：\n\
+  - apis：從 [\"pubmed\", \"openalex\", \"arxiv\", \"web\"] 挑 1 到 2 個最適合該領域的免費官方來源（醫學／生科／復健選 pubmed+openalex；資訊／AI／數理／統計選 arxiv+openalex；其他學術系所選 openalex；平面設計／實務創作／在地法規選 web）。\n\
+  - venues：3 到 6 個該領域的頂會、核心期刊或權威實務網站（例如 CVPR、NeurIPS、Spine、JASA、AIGA、EQUATOR）。\n\
+  - anchors：3 到 5 個該領域常用的英文核心檢索詞。\n\
+- 全部用繁體中文（search 裡的英文名稱與關鍵字留英文），只回 JSON。";
+
+/// The prompt of a project folder meeting: the model reads the project's documents and generates
+/// 2 to 4 tailored KOLs plus a concise Traditional Chinese summary/topic for the meeting.
+const SUGGEST_PROJECT_SYSTEM: &str = "你是專案技術與策略討論會的召集人。你剛讀完一個專案資料夾裡的文件，請依專案實際內容，先用一到兩句話總結這個專案與本次會議可聚焦的議題，再建議 2 到 4 位最適合這個專案的關鍵意見領袖（KOL／領域專家）來開會。\n\
+規則：\n\
+- summary：一到兩句繁體中文，精簡說明這個專案的核心目標與值得討論的重點（若作者已寫討論方向，可融入其中）。\n\
+- 每位 KOL 的領域與視角彼此不同、互補，不要重複，要緊扣這個專案的文件內容。\n\
+- name：這位專家的簡稱，最多 4 個字（例如「系統架構」、「安全稽核」、「產品體驗」）。\n\
+- field：這位專家的專業領域與在這個專案中的切入角度，一個短語。\n\
+- why：一句話，說明這個專案為什麼需要這位專家。\n\
+- search：為這位專家配好他的資料來源設定（{apis, venues, anchors}）：\n\
+  - apis：從 [\"pubmed\", \"openalex\", \"arxiv\", \"web\"] 挑 1 到 2 個最適合該領域的免費官方來源（醫學／生科／復健選 pubmed+openalex；資訊／AI／數理／統計選 arxiv+openalex；其他學術系所選 openalex；平面設計／實務創作／在地法規選 web）。\n\
+  - venues：3 到 6 個該領域的頂會、核心期刊或權威實務網站。\n\
+  - anchors：3 到 5 個該領域常用的英文核心檢索詞。\n\
+- 全部用繁體中文（search 裡的英文名稱與關鍵字留英文），只回 JSON。";
+
+/// Builds the user prompt for `suggest` when reading a project folder's cached file texts.
+fn project_ask(cache: &std::path::Path, project: &str, purpose: &str, contents: &[Content]) -> String {
+    let mut out = String::new();
+    if !project.trim().is_empty() {
+        out.push_str(&format!("專案名稱：{}\n", project.trim()));
+    }
+    if !purpose.is_empty() {
+        out.push_str(&format!("作者指定的討論方向：{purpose}\n"));
+    }
+    let titles: Vec<&str> = contents.iter().map(|c| c.title.trim()).filter(|t| !t.is_empty()).collect();
+    if !titles.is_empty() {
+        out.push_str("專案文件清單：\n");
+        for t in &titles {
+            out.push_str(&format!("- {t}\n"));
+        }
+    }
+    out.push_str("\n專案文件內容摘錄：\n");
+    let mut used = 0usize;
+    for c in contents {
+        if used >= PROJECT_DIGEST_CHARS {
+            break;
+        }
+        let Ok(raw) = crate::contents::text(cache, c) else { continue };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let room = (PROJECT_DIGEST_CHARS - used).min(PROJECT_FILE_CHARS);
+        let excerpt: String = trimmed.chars().take(room).collect();
+        let cut = trimmed.chars().count() > room;
+        used += excerpt.chars().count();
+        out.push_str(&format!("\n### {}\n{}\n", c.title, excerpt));
+        if cut {
+            out.push_str("…（後續略）\n");
+        }
+    }
+    out
+}
 
 /// The model's answer as the experts of the reply: entries without a name or a field are dropped,
 /// a name is cut to its first [`NAME_MAX`] characters, a field already there is dropped, and at
@@ -104,7 +192,12 @@ fn clean_experts(answer: &Value) -> Vec<Value> {
         }
         seen.push(key);
         let name: String = name.chars().take(NAME_MAX).collect();
-        out.push(json!({ "name": name, "field": field, "why": why }));
+        let search = serde_json::from_value::<lc_core::SearchProfile>(e["search"].clone()).unwrap_or_default().clean();
+        let mut item = json!({ "name": name, "field": field, "why": why });
+        if !search.is_empty() {
+            item["search"] = serde_json::to_value(&search).unwrap_or(Value::Null);
+        }
+        out.push(item);
         if out.len() == *EXPERTS.end() {
             break;
         }
@@ -144,24 +237,38 @@ fn talk_ask(purpose: &str, contents: &[Content]) -> String {
 /// `contents` is not used. Without one, the 議題 (`purpose`) is required (400) and the model
 /// reads it and the titles of the files.
 pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestIn>) -> Res<Json<Value>> {
-    let purpose = b.purpose.trim();
+    let purpose = b.purpose.trim().to_string();
+    let with_summary = b.read_contents && paper_of(b.topic.clone()).is_none();
     let ask = match paper_of(b.topic) {
         Some(topic) => {
             if topic.doc.trim().is_empty() {
                 return Err(ApiError::bad("請先選一篇論文。"));
             }
             let title = if topic.title.trim().is_empty() { topic.doc.trim() } else { topic.title.trim() };
-            let purpose = if purpose.is_empty() { "（作者沒有寫）" } else { purpose };
-            Ask::new(SUGGEST_SYSTEM, format!("論文：{title}\n目的：{purpose}"))
+            let purpose_str = if purpose.is_empty() { "（作者沒有寫）" } else { purpose.as_str() };
+            Ask::new(SUGGEST_SYSTEM, format!("論文：{title}\n目的：{purpose_str}"))
+        }
+        None if b.read_contents => {
+            if b.contents.is_empty() && purpose.is_empty() {
+                return Err(ApiError::bad("請先選擇專案資料夾，或先寫議題。"));
+            }
+            let cache = s.cache.clone();
+            let project = b.project.clone();
+            let purpose_clone = purpose.clone();
+            let contents = b.contents.clone();
+            let prompt = tokio::task::spawn_blocking(move || project_ask(&cache, &project, &purpose_clone, &contents))
+                .await
+                .map_err(|e| ApiError::internal(format!("讀專案文件出了問題：{e}")))?;
+            Ask::new(SUGGEST_PROJECT_SYSTEM, prompt)
         }
         None => {
             if purpose.is_empty() {
                 return Err(ApiError::bad("請先寫議題。"));
             }
-            Ask::new(SUGGEST_TALK_SYSTEM, talk_ask(purpose, &b.contents))
+            Ask::new(SUGGEST_TALK_SYSTEM, talk_ask(&purpose, &b.contents))
         }
     }
-    .json(suggest_schema());
+    .json(suggest_schema(with_summary));
     let answer = s.models.json(llm::task::SUGGEST, &ask).await.map_err(|e| ApiError::unavailable(format!("現在沒有可用的模型，請自己挑選專家。（{e}）")))?;
     let mut experts = clean_experts(&answer);
     if experts.len() < *EXPERTS.start() {
@@ -171,7 +278,12 @@ pub async fn suggest(State(s): State<Shared>, Body(b): Body<SuggestIn>) -> Res<J
     for e in &mut experts {
         e["cloud"] = cloud.clone();
     }
-    Ok(Json(json!({ "experts": experts })))
+    let summary = answer["summary"].as_str().map(str::trim).unwrap_or("");
+    if !summary.is_empty() {
+        Ok(Json(json!({ "experts": experts, "summary": summary })))
+    } else {
+        Ok(Json(json!({ "experts": experts })))
+    }
 }
 
 /// The cloud model of the expert role (the one `roles::seats` makes every expert seat from), or
@@ -197,10 +309,33 @@ fn mime_of(path: &std::path::Path) -> &'static str {
     }
 }
 
-/// `GET /api/roles/{id}/picture` → the role's own picture as it is; 404 when it has none (the
-/// page then draws the default icon of the kind).
+/// Fallback avatar for the `echo` seat: read L-Echo's active character portrait (`avatar/idle.*`)
+/// from `private/LoreEcho/characters/echo/avatar/` when the user has not placed a custom picture
+/// in `LoreCouncil/roles/echo/`. Never touched in isolated tests.
+fn echo_character_avatar(s: &Shared) -> Option<std::path::PathBuf> {
+    if s.isolated {
+        return None;
+    }
+    let echo_dir = s.home.as_ref()?.app_dir("LoreEcho")?;
+    let avatar_dir = echo_dir.join("characters/echo/avatar");
+    for stem in ["idle", "happy", "speaking", "listening"] {
+        for ext in ["png", "webp", "jpg", "jpeg"] {
+            let p = avatar_dir.join(format!("{stem}.{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// `GET /api/roles/{id}/picture` → the role's own picture as it is; for `echo` falls back to
+/// L-Echo's character avatar (`LoreEcho/characters/echo/avatar/idle.*`); 404 when it has none
+/// (the page then draws the default icon of the kind).
 pub async fn picture(State(s): State<Shared>, Path(id): Path<String>) -> Res<Response> {
-    let path = roles::picture(&s.data.join("roles"), &id).ok_or_else(|| ApiError::not_found(format!("角色 {id} 沒有自訂的圖")))?;
+    let path = roles::picture(&s.data.join("roles"), &id)
+        .or_else(|| (id == "echo").then(|| echo_character_avatar(&s)).flatten())
+        .ok_or_else(|| ApiError::not_found(format!("角色 {id} 沒有自訂的圖")))?;
     let bytes = tokio::fs::read(&path).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => ApiError::not_found(format!("角色 {id} 沒有自訂的圖")),
         _ => ApiError::internal(format!("讀不到角色 {id} 的圖：{e}")),
@@ -217,6 +352,9 @@ pub struct ExpertIn {
     /// `cloud` leaves the expert role's own.
     #[serde(default)]
     cloud: Option<Cloud>,
+    /// Optional dynamic search profile (APIs, venues, English anchors) generated by `suggest`.
+    #[serde(default)]
+    search: lc_core::SearchProfile,
 }
 
 #[derive(Deserialize)]
@@ -318,11 +456,31 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Jso
         seats.retain(|x| x.role.kind != RoleKind::Echo);
     }
     choose_clouds(&mut seats, &b.experts, &b.clouds)?;
+    for (i, e) in b.experts.iter().enumerate() {
+        let cleaned = e.search.clone().clean();
+        if !cleaned.is_empty()
+            && let Some(seat) = seats.iter_mut().find(|s| s.id == format!("expert-{}", i + 1))
+        {
+            seat.search = cleaned;
+        }
+    }
 
     // reading the files is the slow part (a large PDF takes seconds): after everything that can refuse
     let paths: Vec<String> = b.contents.iter().map(|c| c.path.clone()).collect();
     let cache = s.cache.clone();
-    let contents = tokio::task::spawn_blocking(move || files::read_paths(&cache, &paths)).await.map_err(|e| ApiError::internal(format!("讀檔出了問題：{e}")))??;
+    let mut contents = tokio::task::spawn_blocking(move || files::read_paths(&cache, &paths)).await.map_err(|e| ApiError::internal(format!("讀檔出了問題：{e}")))??;
+    // Disambiguate duplicate basenames (e.g. multiple README.md in subfolders) using parent folder name.
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for c in &contents {
+        *counts.entry(c.title.clone()).or_insert(0) += 1;
+    }
+    for c in &mut contents {
+        if counts.get(&c.title).copied().unwrap_or(0) > 1
+            && let Some(parent) = std::path::Path::new(&c.path).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+        {
+            c.title = format!("{parent}/{}", c.title);
+        }
+    }
 
     let id = text::new_id("m");
     let purpose = b.purpose.trim().to_string();
@@ -785,7 +943,7 @@ mod tests {
             ("an expert's effort", "熱傳", with_expert(json!({"model": "opus", "effort": "extreme"}))),
             ("an expert's effort in capitals", "熱傳", with_expert(json!({"effort": "High"}))),
             ("an expert's model with a space", "熱傳", with_expert(json!({"model": "my model"}))),
-            ("an expert's model with a colon", "熱傳", with_expert(json!({"model": "claude:opus"}))),
+            ("an expert's model with a colon", "熱傳", with_expert(json!({"model": "other:opus"}))),
             ("an expert's empty model", "熱傳", with_expert(json!({"model": "  "}))),
             ("the scribe's model", "書記", with_seat("scribe", json!({"model": "a/b", "effort": "low"}))),
             ("the search person's effort", "搜尋", with_seat("search", json!({"effort": ""}))),

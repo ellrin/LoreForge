@@ -254,9 +254,10 @@ fn result_of(job: &Job) -> (Value, Value) {
     // meeting without a document, the 議題) and the author's files only. In a meeting about a
     // paper the files are not counted here: there it is said only when nothing at all was handed over.
     if let Some(b) = &buffer {
+        let skipped_search = b.no_document && b.files > 0 && queries.as_ref().is_some_and(|q| q.seats.is_empty());
         let filled: Vec<&SeatBuffer> = b.seats.iter().filter(|s| s.state == "filled").collect();
         let bare = |s: &&SeatBuffer| if b.no_document { s.parts == s.given } else { s.parts == 0 };
-        if !filled.is_empty() && filled.iter().all(bare) {
+        if !skipped_search && !filled.is_empty() && filled.iter().all(bare) {
             let read = match (b.no_document, b.files > 0) {
                 (false, _) => "論文本身",
                 (true, true) => "議題與你給的檔案",

@@ -25,9 +25,9 @@ pub const SEAT_ROOM: usize = 24_000;
 /// move to another part of the paper costs one short read, not minutes.
 pub const SCENE_TOKENS: usize = OVERALL_TOKENS + BRIEF_TOKENS + VISIBLE_TOKENS + MINUTES_TOKENS + RECENT_TOKENS;
 /// A seat's 文案 about the whole paper.
-pub const OVERALL_TOKENS: usize = 600;
+pub const OVERALL_TOKENS: usize = 800;
 /// A seat's 文案 for one part of the paper (a section).
-pub const BRIEF_TOKENS: usize = 1_500;
+pub const BRIEF_TOKENS: usize = 2_000;
 /// The paragraphs, figures and tables the author is looking at.
 pub const VISIBLE_TOKENS: usize = 2_500;
 /// The record as the scribe tidied it.
@@ -119,20 +119,83 @@ impl Cloud {
     fn default_effort() -> String {
         "high".into()
     }
-    /// The model as lore-llm names it (`claude:sonnet`).
+    /// The model as lore-llm names it (`claude:sonnet`, or `agy:gemini-2.5-pro` when prefixed).
     pub fn model_ref(&self) -> String {
-        format!("claude:{}", self.model.trim())
+        let m = self.model.trim();
+        if m.starts_with("claude:") || m.starts_with("agy:") {
+            m.to_string()
+        } else {
+            format!("claude:{m}")
+        }
     }
-    /// A model name without spaces or `:` and one of the three efforts.
+    /// True when this choice routes through Antigravity (`agy:<id>`).
+    pub fn is_agy(&self) -> bool {
+        self.model.trim().starts_with("agy:")
+    }
+    /// A model name (bare Claude alias/id, or `claude:<id>` / `agy:<id>`) and one of the three efforts.
     pub fn valid(&self) -> bool {
         let m = self.model.trim();
-        !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) && Self::EFFORTS.contains(&self.effort.as_str())
+        let name = if let Some(rest) = m.strip_prefix("claude:").or_else(|| m.strip_prefix("agy:")) {
+            rest
+        } else if m.contains(':') {
+            return false;
+        } else {
+            m
+        };
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) && Self::EFFORTS.contains(&self.effort.as_str())
     }
 }
 
 impl Default for Cloud {
     fn default() -> Cloud {
         Cloud { model: Cloud::default_model(), effort: Cloud::default_effort() }
+    }
+}
+
+/// Dynamic per-expert search configuration generated at meeting setup (`lc-suggest`) and stored
+/// in `meeting.toml`. Tells the search engine which free official APIs (`pubmed`, `openalex`,
+/// `arxiv`, `web`), domain top venues/sites, and English anchor keywords belong to this seat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchProfile {
+    /// Allowed values: `"pubmed"`, `"openalex"`, `"arxiv"`, `"web"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apis: Vec<String>,
+    /// 3–6 domain top journals, conferences, or authoritative sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub venues: Vec<String>,
+    /// 3–5 English domain anchor terms for translating Chinese queries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<String>,
+}
+
+impl SearchProfile {
+    pub fn is_empty(&self) -> bool {
+        self.apis.is_empty() && self.venues.is_empty() && self.anchors.is_empty()
+    }
+
+    /// Normalize and clamp to safe bounds and known API names.
+    pub fn clean(self) -> Self {
+        let mut apis: Vec<String> = Vec::new();
+        for a in self.apis {
+            let low = a.trim().to_ascii_lowercase();
+            if matches!(low.as_str(), "pubmed" | "openalex" | "arxiv" | "web") && !apis.contains(&low) {
+                apis.push(low);
+            }
+        }
+        let clean_list = |xs: Vec<String>, cap: usize| -> Vec<String> {
+            let mut out = Vec::new();
+            for x in xs {
+                let t = x.trim().to_string();
+                if !t.is_empty() && !out.iter().any(|y: &String| y.eq_ignore_ascii_case(&t)) {
+                    out.push(t);
+                    if out.len() == cap {
+                        break;
+                    }
+                }
+            }
+            out
+        };
+        Self { apis, venues: clean_list(self.venues, 8), anchors: clean_list(self.anchors, 6) }
     }
 }
 
@@ -144,6 +207,9 @@ pub struct Seat {
     /// An expert's field for this meeting (「熱傳」, 「統計」…); empty for the others.
     #[serde(default)]
     pub field: String,
+    /// Dynamic search sources, top venues, and English anchors for this seat (persisted in `meeting.toml`).
+    #[serde(default, skip_serializing_if = "SearchProfile::is_empty")]
+    pub search: SearchProfile,
 }
 
 /// What lies in the middle of the table. `app` = `pc`: a paper of L-Paper, `doc` its name, the
@@ -181,7 +247,7 @@ impl Topic {
 
 /// 情境: what kind of meeting the author started. The same template behind each; it decides what
 /// the entrance opens with and is shown in the list of meetings.
-pub const SCENES: [(&str, &str); 4] = [("talk", "討論"), ("idea", "研究發想"), ("revise", "改論文"), ("plan", "寫計劃書")];
+pub const SCENES: [(&str, &str); 5] = [("talk", "討論"), ("idea", "研究發想"), ("project", "專案"), ("revise", "改論文"), ("plan", "寫計劃書")];
 
 /// A file the author added to a meeting (「加入檔案」). The file stays where it is: this is its
 /// place and what was read of it; its text is kept in the cache and read again when that is gone.

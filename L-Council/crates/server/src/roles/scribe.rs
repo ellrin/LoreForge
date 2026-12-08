@@ -380,9 +380,15 @@ fn unchecked(text: &str) -> String {
 
 // ── tidying the minutes ────────────────────────────────
 
-/// What a tidying may fold into: all the lines together take at most this many estimated tokens.
+/// What a tidying may fold the older items into: together with [`tail_budget`], the compressed
+/// model minutes land at 20% of [`MINUTES_TOKENS`].
 fn tidy_budget() -> usize {
-    MINUTES_TOKENS / 4
+    MINUTES_TOKENS / 5 - tail_budget()
+}
+
+/// Token budget reserved for keeping the newest items verbatim during a 80% → 20% compression.
+fn tail_budget() -> usize {
+    MINUTES_TOKENS / 15
 }
 
 /// What one item takes in the minutes, counted as `record.rs` counts it.
@@ -403,13 +409,13 @@ fn asked(meeting: &Meeting, ask: Ask) -> Ask {
     }
 }
 
-/// How many of the newest items stay as they are: as many as fit in [`tidy_budget`], at least
+/// How many of the newest items stay as they are: as many as fit in [`tail_budget`], at least
 /// [`KEEP_AT_LEAST`].
 fn newest_kept(items: &[MinuteItem]) -> usize {
     let (mut used, mut kept) = (0usize, 0usize);
     for i in items.iter().rev() {
         let t = item_tokens(i);
-        if kept >= KEEP_AT_LEAST && used + t > tidy_budget() {
+        if kept >= KEEP_AT_LEAST && used + t > tail_budget() {
             break;
         }
         used += t;
@@ -800,24 +806,24 @@ mod tests {
         let reply = lines(&[
             ("樹冠遮蔭是降溫的主因，作者同意。", &[1, 2, 3, 4, 5, 6, 7, 8]),
             ("設計談了樹種與間距。", &[9, 10, 11, 12, 13, 14, 15, 16]),
-            ("後來確認量測站的位置。", &[17, 18, 19, 20, 21, 22, 23]),
+            ("後來確認量測站的位置。", &[17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]),
         ]);
         let (models, s) = scribe(&reply);
         let out = s.tidy(&m, &minutes).await.unwrap();
 
-        assert_eq!(out.items.len(), 3 + 9);
-        assert_eq!(&out.items[3..], &minutes.items[23..], "the newest nine stay as they are");
+        assert_eq!(out.items.len(), 3 + 3);
+        assert_eq!(&out.items[3..], &minutes.items[29..], "the newest three stay as they are");
         assert_eq!(out.items[0].text, "樹冠遮蔭是降溫的主因，作者同意。");
         // a folded line has the refs of the items it names, and the earliest time of them
         assert_eq!(out.items[0].refs, (2..=17).collect::<Vec<u64>>());
         assert_eq!(out.items[0].at, minutes.items[0].at);
         assert_eq!(out.items[1].refs, (18..=33).collect::<Vec<u64>>());
         assert_eq!(out.items[1].at, minutes.items[8].at);
-        assert_eq!(out.items[2].refs, (34..=47).collect::<Vec<u64>>());
+        assert_eq!(out.items[2].refs, (34..=59).collect::<Vec<u64>>());
         assert_eq!(out.items[2].at, minutes.items[16].at);
         // the contradictions and what the scribe has read stay
         assert_eq!((out.contradictions.clone(), out.upto), (minutes.contradictions.clone(), 77));
-        assert!(minutes_tokens(&out) < minutes_tokens(&minutes) && minutes_tokens(&out) <= MINUTES_TOKENS / 2, "{}", minutes_tokens(&out));
+        assert!(minutes_tokens(&out) < minutes_tokens(&minutes) && minutes_tokens(&out) <= MINUTES_TOKENS / 5, "{}", minutes_tokens(&out));
         assert!(!lc_core::record::tidy_due(&out));
 
         // one call; the request has the older items, numbered, and none of the newest
@@ -825,12 +831,12 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, task::SCRIBE);
         let ask = &sent[0].1;
-        assert!(ask.system.contains("書記") && ask.system.contains("375") && ask.system.contains("from"));
+        assert!(ask.system.contains("書記") && ask.system.contains(&tidy_budget().to_string()) && ask.system.contains("from"));
         let schema = ask.schema.as_ref().expect("a JSON schema");
         assert_eq!(schema["properties"]["lines"]["items"]["properties"]["from"]["items"]["type"], "integer");
-        assert!(ask.user.contains(&format!("[1] {}", text_of(1))) && ask.user.contains(&format!("[23] {}", text_of(23))));
-        assert!(!ask.user.contains(&text_of(24)) && !ask.user.contains(&text_of(32)));
-        assert_eq!(ask.user.lines().filter(|l| l.starts_with('[')).count(), 23);
+        assert!(ask.user.contains(&format!("[1] {}", text_of(1))) && ask.user.contains(&format!("[29] {}", text_of(29))));
+        assert!(!ask.user.contains(&text_of(30)) && !ask.user.contains(&text_of(32)));
+        assert_eq!(ask.user.lines().filter(|l| l.starts_with('[')).count(), 29);
         // an item's number is never mistaken for an utterance (`#<seq>`), and its refs are not sent
         assert!(!ask.user.contains('#') && !ask.user.contains("1001"));
         assert!(!ask.user.contains(&minutes.items[0].at));
@@ -860,17 +866,11 @@ mod tests {
         for minutes in [Minutes::default(), minutes_of(1), minutes_of(3), three] {
             assert_eq!(s.tidy(&m, &minutes).await.unwrap(), minutes);
         }
-        // four items that all fit in a quarter of what a seat reads: nothing is older than what stays
-        let small = minutes_of(4);
-        assert_eq!(s.tidy(&m, &small).await.unwrap(), small);
-        let nine = minutes_of(9);
-        assert_eq!(s.tidy(&m, &nine).await.unwrap(), nine);
-        assert!(models.sent().is_empty(), "nothing to fold, no model call");
-        // ten items: the tenth does not fit in a quarter, so the oldest is folded
-        let ten = minutes_of(10);
-        let out = s.tidy(&m, &ten).await.unwrap();
-        assert_eq!((out.items.len(), models.sent().len()), (1 + 9, 1));
-        assert_eq!(out.items[0].refs, ten.items[0].refs);
+        // four items: three stay (exceeding tail_budget), so the oldest one is folded
+        let four = minutes_of(4);
+        let out = s.tidy(&m, &four).await.unwrap();
+        assert_eq!((out.items.len(), models.sent().len()), (1 + 3, 1));
+        assert_eq!(out.items[0].refs, four.items[0].refs);
     }
 
     // ── step 2 ─────────────────────────────────────────
@@ -878,7 +878,7 @@ mod tests {
     #[tokio::test]
     async fn every_ref_survives_tidying() {
         let m = sample::meeting();
-        let mut minutes = minutes_of(15); // nine stay, items 1 to 6 are folded
+        let mut minutes = minutes_of(9); // three stay, items 1 to 6 are folded
         minutes.items[1].refs = vec![3, 4]; // item 2 shares the ref 3 with item 1 [2, 3]
         minutes.items[2].at = String::new(); // item 3 has no time
         let old_refs: HashSet<u64> = minutes.items[..6].iter().flat_map(|i| i.refs.clone()).collect();
@@ -889,7 +889,7 @@ mod tests {
         let (_, s) = scribe(&reply);
         let out = s.tidy(&m, &minutes).await.unwrap();
 
-        assert_eq!(out.items.len(), 2 + 9, "the empty line is dropped");
+        assert_eq!(out.items.len(), 2 + 3, "the empty line is dropped");
         assert_eq!(out.items[0].text, "一二合併。");
         // items 3, 4 and 6 went to the first line; refs in item order, none twice
         assert_eq!(out.items[0].refs, vec![2, 3, 4, 6, 7, 8, 9, 12, 13]);
@@ -903,14 +903,14 @@ mod tests {
         let reply = lines(&[("全部整理成一句。", &[1, 2, 3, 4, 5, 6]), ("沒有編號的一句。", &[77])]);
         let (_, s) = scribe(&reply);
         let out = s.tidy(&m, &minutes).await.unwrap();
-        assert_eq!(out.items.len(), 2 + 9);
+        assert_eq!(out.items.len(), 2 + 3);
         assert_eq!(out.items[0].refs, vec![2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
         assert_eq!((out.items[1].refs.clone(), out.items[1].at.clone()), (vec![], minutes.items[0].at.clone()));
 
         // one line that names nothing at all stands for all of them
         let (_, s) = scribe(&lines(&[("什麼都沒有指。", &[])]));
         let out = s.tidy(&m, &minutes).await.unwrap();
-        assert_eq!(out.items.len(), 1 + 9);
+        assert_eq!(out.items.len(), 1 + 3);
         assert_eq!(out.items[0].refs, vec![2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
         assert_eq!(out.items[0].at, minutes.items[0].at);
     }
@@ -920,7 +920,7 @@ mod tests {
     #[tokio::test]
     async fn a_tidy_that_is_not_shorter_changes_nothing() {
         let m = sample::meeting();
-        let minutes = minutes_of(12); // 480 tokens; nine stay; items 1 to 3 (120 tokens) are folded
+        let minutes = minutes_of(6); // 240 tokens; three stay; items 1 to 3 (120 tokens) are folded
         let before = minutes.clone();
 
         // longer than what it replaces, and exactly as long: neither is a tidying
@@ -1066,12 +1066,13 @@ mod tests {
         let reply = lines(&[("結論：樹冠遮蔭是降溫的主因。", &[1, 2, 3, 4, 5, 6, 7, 8]), ("待辦（作者）：列出量測方法的差別。", &[9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])]);
         let (models, s) = scribe(&reply);
         let out = s.tidy(&m, &minutes).await.unwrap();
-        // folded as with a paper: the newest stay, every ref survives
-        assert_eq!((out.items.len(), out.items[0].text.as_str()), (2 + 9, "結論：樹冠遮蔭是降溫的主因。"));
+        // folded as with a paper: the newest three stay, every ref survives
+        assert_eq!((out.items.len(), out.items[0].text.as_str()), (2 + 3, "結論：樹冠遮蔭是降溫的主因。"));
         assert_eq!(out.items[1].refs, (18..=47).collect::<Vec<u64>>());
 
         let ask = &models.sent()[0].1;
-        for want in ["結論、決定、待辦、未解、想法", "還沒有答案的問題", "誰來做", "375"] {
+        let budget = tidy_budget().to_string();
+        for want in ["結論、決定、待辦、未解、想法", "還沒有答案的問題", "誰來做", budget.as_str()] {
             assert!(ask.system.contains(want), "system lacks {want}");
         }
         assert!(PAPER_WORDS.iter().all(|w| !ask.system.contains(w) && !ask.user.contains(w)));
@@ -1085,8 +1086,8 @@ mod tests {
     #[tokio::test]
     async fn a_tidy_that_returns_nothing_keeps_the_record_and_says_so() {
         let m = sample::talk();
-        // a short record is given back as it is, without a call
-        let short = minutes_of(4);
+        // a short record (< TIDY_FROM) is given back as it is, without a call
+        let short = minutes_of(3);
         let (models, s) = scribe(r#"{"lines":[]}"#);
         assert_eq!(s.tidy(&m, &short).await.unwrap(), short);
         assert!(models.sent().is_empty());

@@ -20,7 +20,8 @@
   let aloud = null;        // the 「出聲」 switch; null = this machine has no voice
   let quiet = 0;           // the seq of the notice the meeting has moved past
   let link = "";           // a line about the connection, shown in the box while it lasts
-  let open = "";           // the open drawer: "" | "minutes" | "parked"
+  let open = "";           // the open drawer: "" | "minutes" | "parked" | "models"
+  let engineModels = null; // cached { claude: [], all: [] } from LoreShell.engines.get()
   let reading = null;      // a file of the meeting he opened on the second screen: { title, text }
   let paper = null;        // the paper on the projection: null while it is read, { key, sections } or { error }
   let goto = null;         // where the projection goes once: { n, file, index, tell }
@@ -37,15 +38,25 @@
     app: "lc", brand: "L/COUNCIL", host: "#top",
     home: () => go(null),
     primary: [
-      { id: "minutes", icon: "notebook", label: "會議記錄", run: () => drawer("minutes") },
+      { id: "models", icon: "spark", label: "模型", run: () => drawer("models") },
       { id: "parked", icon: "tag", label: "暫存區", run: () => drawer("parked") },
     ],
   });
 
   const stage = $("#stage"), homeEl = $("#home");
   const room = Room.mount(stage, {
-    pick: (seat) => run(api.pick(S.meeting.id, seat)),
+    pick: (seat) => {
+      const s = S.meeting.seats.find((x) => x.id === seat);
+      const hand = (S.hands || []).some((h) => h.seat === seat);
+      if (s?.role.kind === "scribe" && !hand) { drawer("minutes"); return; }
+      if (s?.role.kind === "echo" && !hand && put) { put = ""; reading = null; render(); return; }
+      run(api.pick(S.meeting.id, seat));
+    },
     say: (text) => run(api.say(S.meeting.id, text)),
+    search: (q) => run(api.search(S.meeting.id, q)),
+    echoChat: (body) => api.echoChat({ ...body, ...(S ? { meeting_id: S.meeting.id } : {}) }),
+    shareFile: () => shareFileFlow(),
+    shareText: (t, text) => shareTextFlow(t, text),
     // the voice may still be reading a speech whose turn is over, so 出聲 alone is a reason to stop
     typing: () => { if (S && (S.turn || aloud)) run(api.interrupt(S.meeting.id)); },
     aloud: (on) => run(api.setAloud(on).then((r) => { aloud = !!(r && r.on); render(); })),
@@ -58,7 +69,84 @@
   if (window.LoreFocus) LoreFocus.set({
     doc: () => (S ? { doc: S.meeting.id, title: title(), state: "" } : {}),
     area: () => (S ? room.areas() : null),
+    acts: { "add-file": () => shareFileFlow() },
   });
+
+  // ── Echo / file share with local security confirmation ─────────
+  function confirmShareModal(info) {
+    return new Promise((resolve) => {
+      const backdrop = el("div", "share-backdrop");
+      const card = el("section", "share-modal");
+      card.setAttribute("role", "dialog");
+      card.setAttribute("aria-modal", "true");
+      const head = el("header");
+      head.append(el("b", "", "確認分享給雲端席位"), el("span", "grow"));
+      const meta = el("div", "share-meta", `${info.title || "未命名"}${info.pages ? ` · ${info.pages} 頁` : ""}${info.chars ? ` · 約 ${info.chars} 字` : ""}`);
+      const warnBox = el("div", "share-warns");
+      const warns = info.warnings || [];
+      if (warns.length) {
+        for (const w of warns) warnBox.append(el("div", "share-warn", w));
+      } else {
+        warnBox.append(el("div", "share-ok", "本機預檢未發現常見敏感檔名、身分證或金鑰特徵。"));
+      }
+      const prev = el("pre", "share-preview", info.preview || "");
+      const foot = el("footer");
+      const cancel = el("button", "btn", "取消（不上雲）");
+      cancel.type = "button";
+      const ok = el("button", "btn primary", warns.length ? "我已確認，仍要分享" : "確認分享給全場");
+      ok.type = "button";
+      const done = (v) => { backdrop.remove(); resolve(v); };
+      cancel.onclick = () => done(false);
+      ok.onclick = () => done(true);
+      backdrop.onclick = (e) => { if (e.target === backdrop) done(false); };
+      foot.append(cancel, ok);
+      card.append(head, meta, warnBox, prev, foot);
+      backdrop.append(card);
+      stage.append(backdrop);
+      ok.focus();
+    });
+  }
+
+  async function shareFileFlow() {
+    if (!S) return;
+    const id = S.meeting.id;
+    let picked;
+    try { picked = await api.pickFiles(); } catch (e) { fail(e); return; }
+    const paths = picked?.paths || [];
+    if (!paths.length) return;
+    let added = 0;
+    for (const path of paths) {
+      let pre;
+      try { pre = await api.share(id, { path, confirm: false }); } catch (e) { fail(e); continue; }
+      const agreed = await confirmShareModal(pre);
+      if (!agreed) continue;
+      try {
+        const res = await api.share(id, { path, confirm: true });
+        if (res?.content && S && S.meeting.id === id && !S.meeting.contents.some((x) => x.id === res.content.id)) {
+          S.meeting.contents.push(res.content);
+        }
+        added++;
+      } catch (e) { fail(e); }
+    }
+    if (added > 0) {
+      LoreShell.toast(`已分享 ${added} 份檔案給全場席位，背後靈正在吸收…`);
+      render();
+    }
+  }
+
+  async function shareTextFlow(shareTitle, text) {
+    if (!S || !String(text || "").trim()) return;
+    const id = S.meeting.id;
+    try {
+      const res = await api.share(id, { title: shareTitle, text, confirm: false });
+      if (res?.needs_confirm) {
+        const agreed = await confirmShareModal(res);
+        if (!agreed) return;
+        await api.share(id, { title: shareTitle, text, confirm: true });
+      }
+      LoreShell.toast("已分享給全場席位，背後靈正在吸收…");
+    } catch (e) { fail(e); }
+  }
 
   // ── what the room draws ─────────────────────────────────────────
   const title = () => (S ? S.meeting.topic.title || S.meeting.topic.doc : "");
@@ -108,12 +196,18 @@
 
   function roomView() {
     const roles = new Map(S.meeting.seats.map((s) => [s.id, s.role]));
-    const seats = LC.seats(S, Date.now()).map((s) => ({
-      id: s.id, name: s.name, kind: s.kind, speaking: s.speaking,
-      picture: roles.get(s.id).picture ? pictureUrl(roles.get(s.id).id) : null,
-      hand: s.line == null ? null : s.line || "舉手",
-      status: s.link ? { link: s.link, label: s.updated, asking: s.asking } : null,
-    }));
+    const seats = LC.seats(S, Date.now()).map((s) => {
+      const role = roles.get(s.id);
+      return {
+        id: s.id, name: s.name, kind: s.kind, speaking: s.speaking,
+        picture: role.picture || (!MOCK && role.kind === "echo") ? pictureUrl(role.id) : null,
+        hand: s.line == null ? null : s.line || "舉手",
+        status: s.link ? { link: s.link, label: s.updated, asking: s.asking } : null,
+      };
+    });
+    if (!seats.some((s) => s.kind === "echo")) {
+      seats.push({ id: "echo", name: "echo", kind: "echo", speaking: false, picture: !MOCK ? pictureUrl("echo") : null, hand: null, status: null });
+    }
     const sp = LC.speech(S), n = S.notice && S.notice.seq > quiet ? S.notice : null;
     const idle = !sp || (!sp.text && !sp.speaking);
     const speech = link ? { notice: link } : n ?  { notice: [n.message, n.action].filter(Boolean).join("　") } : asked ? { notice: "…" } : prep && idle ? { notice: prep } : sp ? { name: sp.name, text: sp.text } : { name: "", text: "" };
@@ -170,15 +264,38 @@
         goto = v ? { n: reads, file: v.file, index: v.current, tell: false } : { n: reads, file: sec.file, index: 0, tell: true };
       }
       render();
+    window.LoreFocus?.now?.();
     });
   }
+
+  function loadEngineModels() {
+    if (engineModels) return Promise.resolve(engineModels);
+    return Promise.resolve(window.LoreShell?.engines?.get()).then((d) => {
+      const claude = (d?.claude?.models || []).map((x) => ({ id: x.id, label: x.label || x.id }));
+      const agy = (d?.google?.models || []).map((x) => ({ id: `agy:${x.id}`, label: `AGY · ${x.label || x.id}` }));
+      engineModels = { claude, all: [...claude, ...agy] };
+      if (open === "models") fillDrawer();
+      return engineModels;
+    }).catch(() => ({ claude: [], all: [] }));
+  }
+
+  const MODEL_EFFORT = [["low", "簡短"], ["medium", "中等"], ["high", "深思"]];
 
   function fillDrawer() {
     const head = el("header"), list = el("div", "list");
     const was = side.dataset.kind === open ? side.querySelector(".list")?.scrollTop || 0 : 0;   // a refill keeps the place
     side.dataset.kind = open;
-    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區" }[open]), el("span", "grow"));
+    head.append(el("span", "", { minutes: "會議記錄", parked: "暫存區", models: "席位模型" }[open]), el("span", "grow"));
     if (open === "minutes") {
+      const tidy = el("button", "btn", "整理");
+      tidy.type = "button";
+      tidy.title = "請書記整理結論、決定與待辦";
+      tidy.onclick = () => {
+        tidy.disabled = true;
+        LoreShell.toast("已請書記整理結論與待辦…");
+        run(api.say(S.meeting.id, "先到這裡，把結論和待辦整理出來。")).finally(() => { tidy.disabled = false; });
+      };
+      head.append(tidy);
       const a = el("a", "ico small"); a.href = minutesUrl(S.meeting.id); a.download = ""; a.dataset.icon = "download"; a.title = "下載"; a.setAttribute("aria-label", "下載");
       head.append(a);
       for (const it of S.minutes.items) { const row = el("div", "item"); row.append(el("time", "", hhmm(it.at)), el("span", "grow", it.text)); list.append(row); }
@@ -189,6 +306,42 @@
       }
       for (const w of [...S.warnings, ...prepLines]) { const row = el("div", "item"); row.append(el("span", "tag", "警告"), el("span", "grow", w)); list.append(row); }
       if (!list.children.length) list.append(el("div", "empty", "還沒有記錄"));
+    } else if (open === "models") {
+      if (!engineModels) loadEngineModels();
+      const pools = engineModels || { claude: [], all: [] };
+      const cloudSeats = (S.meeting?.seats || []).filter((s) => ["expert", "user", "scribe", "search"].includes(s.role?.kind));
+      for (const s of cloudSeats) {
+        const cur = s.role.cloud || { model: "sonnet", effort: "high" };
+        const pool = pools.all;
+        const opts = pool.some((x) => x.id === cur.model) ? pool : [{ id: cur.model, label: cur.model }, ...pool];
+        const row = el("div", "model-row");
+        const top = el("div", "model-head");
+        const roleTag = s.role.kind === "expert" ? "背後靈" : s.role.kind === "user" ? "背後靈" : s.role.kind === "search" ? "搜尋" : "書記";
+        top.append(el("span", "model-name", s.role.name), el("span", "tag", roleTag));
+        const ctrls = el("div", "model-ctrls");
+        const mSel = el("select", "pick"), eSel = el("select", "pick");
+        mSel.setAttribute("aria-label", `${s.role.name}的模型`);
+        eSel.setAttribute("aria-label", `${s.role.name}的思考程度`);
+        for (const x of opts) { const o = el("option", "", x.label || x.id); o.value = x.id; o.selected = x.id === cur.model; mSel.append(o); }
+        for (const [v, label] of MODEL_EFFORT) { const o = el("option", "", label); o.value = v; o.selected = v === (cur.effort || "high"); eSel.append(o); }
+        const save = () => {
+          const next = { model: mSel.value, effort: eSel.value };
+          mSel.disabled = true; eSel.disabled = true;
+          api.setSeatCloud(S.meeting.id, s.id, next).then(() => {
+            s.role.cloud = next;
+            LoreShell.toast(`已切換「${s.role.name}」的模型`);
+          }).catch((e) => {
+            mSel.value = cur.model; eSel.value = cur.effort || "high";
+            fail(e);
+          }).finally(() => { mSel.disabled = false; eSel.disabled = false; });
+        };
+        mSel.onchange = save;
+        eSel.onchange = save;
+        ctrls.append(mSel, eSel);
+        row.append(top, ctrls);
+        list.append(row);
+      }
+      if (!list.children.length) list.append(el("div", "empty", "沒有可切換模型的席位"));
     } else {
       for (const p of S.parked) {
         const row = el("div", "item");
@@ -216,6 +369,7 @@
     shell.home(false); shell.setName(title());
     try { aloud = !!(await api.aloud()).on; } catch { aloud = null; }
     render();
+    window.LoreFocus?.now?.();
     // a meeting without a document has no place to report: the 議題 is in view, whole
     if (!talk()) readPaper();
     if (S.meeting.prep) watchPrep(id, S.meeting.prep);
@@ -353,16 +507,27 @@
     });
     return {
       topics: () => view.then((v) => ({ topics: [v.meeting.topic, { app: "pc", doc: "bus-shelters", title: "候車亭遮蔭與等車時間的感受" }, { app: "pc", doc: "school-routes", title: "通學步道的寬度與行人流量" }] })),
-      suggest: () => Promise.resolve({ experts: [["微氣候", "都市微氣候"], ["樹木", "都市林業"], ["統計", "實驗設計與統計"]].map(([name, field]) => ({ name, field, why: "", cloud: { model: "sonnet", effort: "high" } })) }),
+      suggest: (_t, _p, _c, opts) => Promise.resolve({
+        ...(opts?.readContents ? { summary: `針對 ${opts.project || "本專案"} 的架構設計、核心文件與協作風險進行跨領域評估。` } : {}),
+        experts: [["系統架構", "分散式系統與架構設計"], ["產品體驗", "使用者體驗與互動流程"], ["安全稽核", "資安與可靠性工程"]].map(([name, field]) => ({ name, field, why: "", cloud: { model: "sonnet", effort: "high" } })),
+      }),
       roles: () => Promise.resolve({ roles: [["scribe", "書記"], ["search", "搜尋人員"]].map(([id, name]) => ({ id, kind: id, name, cloud: { model: "sonnet", effort: "high" } })), warnings: [] }),
       createMeeting: (m) => (m.topic ? view : talk).then((v) => ({ meeting: v.meeting, job: "" })),
       meetings: () => Promise.all([view, talk]).then(([a, b]) => ({ meetings: [line(b), line(a), ...older(a, b)] })),
       view: (id) => of(id),
       // the native dialog answers with the sample's ten files; a file added twice is one file
       pickFiles: () => talk.then((v) => ({ paths: v.meeting.contents.map((c) => c.path) })),
+      pickFolder: () => Promise.resolve({ paths: ["/tmp/ellrin/street-trees-repo"] }),
+      scanFolder: (path) => talk.then((v) => ({ root: path, name: path.split("/").filter(Boolean).pop() || "project", total: v.meeting.contents.length, truncated: false, contents: v.meeting.contents })),
       addContents: (paths) => talk.then((v) => ({ contents: paths.map((p) => v.meeting.contents.find((c) => c.path === p) || { id: "c" + p.length, path: p, title: p.split("/").pop(), kind: "pdf", pages: 0, chars: 0, note: "讀不到文字" }) })),
       content: (id, cid) => talk.then((v) => { const c = v.meeting.contents.find((x) => x.id === cid) || v.meeting.contents[0]; return { content: c, text: Array.from({ length: 30 }, (_, i) => `（${c.title}，第 ${i + 1} 段）行道樹的樹冠覆蓋率與午後路面溫度的關係，量測在十二個街段進行，每個街段沿人行道每十公尺一個點。`).join("\n\n") }; }),
-      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok,
+      say: ok, pick: ok, interrupt: ok, look: (id, v) => { looks.push(v); return ok(); }, search: ok, decideProposal: ok, parked: ok, setSeatCloud: ok, share: ok,
+      echoChat: (b) => {
+        const last = (b?.messages || []).slice(-1)[0]?.text || "";
+        if (/時間軸|時程|chron/i.test(last)) return Promise.resolve({ reply: "好的，我幫你整理這段重點並開啟 L-Chron 建立時程，要現在打開 L-Chron 嗎？", open: { app: "L-Chron", ask: "要現在打開 L-Chron 嗎？" } });
+        if (/知識庫|卡|brain/i.test(last)) return Promise.resolve({ reply: "收到！我會上網查證後幫你起草這張知識卡，確認後再存入 L-Brain。" });
+        return Promise.resolve({ reply: `收到「${last.slice(0, 28)}」——可以直接叫我存知識庫、查／開 L-Chron 時程，或幫你找檔案。` });
+      },
       paper: () => Promise.resolve(mockPaper()),
       aloud: () => Promise.resolve({ on: true }), setAloud: (on) => Promise.resolve({ on }),
       job: () => Promise.resolve({ state: "done", seq: 1, step: 8, total: 8, stages: [], result: { lines: [] } }), resumeJob: ok,

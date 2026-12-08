@@ -40,8 +40,8 @@ const GHOST_EXCHANGE: usize = 12;
 /// passed (a failing cloud is not called at every stop of the scrolling); a speech asks anyway.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// An exchange (one sentence of the author with the speeches that answered it) is owed to a seat's
-/// 背後靈 until the seat speaks or this many exchanges are owed: then one brief covers all of them.
+/// Balanced 背後靈 catch-up: the seat that just spoke updates immediately; other seats batch-update
+/// after 3 exchanges (or 90 s of quiet) to keep cloud token burn ~3x lower while staying current.
 pub(crate) const GHOST_CATCH_UP_EXCHANGES: usize = 3;
 /// A meeting that has been quiet (no author sentence, nobody speaking, no hands being asked) this long
 /// briefs every seat that is owed at least one exchange.
@@ -141,6 +141,28 @@ fn last_author_say(log: &[Utterance]) -> String {
 /// check of its own (its `Kind` is about how to answer), so this is the simplest reliable one.
 fn asks_for_an_answer(log: &[Utterance]) -> bool {
     lc_core::prompt::author_latest(log).is_some_and(|u| lc_core::prompt::asks(&u.text))
+}
+
+/// If the author did not pass an explicit `to` seat, detect when the sentence clearly addresses
+/// exactly one seat by its name (at least 2 characters, so single-character placeholders never misfire).
+fn addressed_seat<'a>(text: &str, seats: &'a [Seat]) -> Option<&'a str> {
+    let mut matched: Option<&'a str> = None;
+    for s in seats {
+        if !matches!(s.role.kind, RoleKind::Expert | RoleKind::User | RoleKind::Search | RoleKind::Echo) {
+            continue;
+        }
+        let name = s.role.name.trim();
+        if name.chars().count() < 2 {
+            continue;
+        }
+        if text.contains(name) {
+            if matched.is_some() {
+                return None; // multiple seats named: let the room handle it
+            }
+            matched = Some(s.id.as_str());
+        }
+    }
+    matched
 }
 
 /// The author's latest sentence is a question that asks for a fact, put to this seat alone, and nobody
@@ -267,6 +289,8 @@ struct Meet {
     id: String,
     /// The seats as they were when the meeting was first used here.
     meeting: Meeting,
+    /// Mid-meeting overrides of a seat's cloud model (persisted in `meeting.toml`).
+    seat_clouds: Mutex<HashMap<SeatId, lc_core::Cloud>>,
     gate: tokio::sync::Mutex<Gate>,
     /// Counts the rounds of hands; only the newest round counts.
     round: AtomicU64,
@@ -424,6 +448,21 @@ fn next_section(paper: &PaperDoc, file: &str) -> Option<String> {
 }
 
 impl Meet {
+    fn seat_cloud(&self, seat: &str) -> Option<lc_core::Cloud> {
+        lock(&self.seat_clouds).get(seat).cloned()
+    }
+
+    fn current_meeting(&self) -> Meeting {
+        let mut meeting = self.meeting.clone();
+        let overrides = lock(&self.seat_clouds);
+        for s in &mut meeting.seats {
+            if let Some(c) = overrides.get(&s.id) {
+                s.role.cloud = c.clone();
+            }
+        }
+        meeting
+    }
+
     /// Something the author can look at; the same words are kept once.
     fn warn(&self, w: impl Into<String>) {
         let w = w.into();
@@ -629,6 +668,7 @@ impl Inner {
         let m = Arc::new(Meet {
             id: id.to_string(),
             meeting,
+            seat_clouds: Mutex::new(HashMap::new()),
             gate: tokio::sync::Mutex::new(Gate { turns, speech: None, round_task: None }),
             round: AtomicU64::new(0),
             cut_off: Mutex::new(None),
@@ -788,6 +828,8 @@ impl Inner {
         {
             return Err(Error::Invalid(format!("桌上沒有這一席：{to}")));
         }
+        let inferred = if to.is_none() { addressed_seat(text, &m.meeting.seats).map(String::from) } else { None };
+        let to = to.or(inferred.as_deref());
         self.cx.mouth.stop();
         let place = self.place(&m).await;
         let mut g = m.gate.lock().await;
@@ -1085,7 +1127,7 @@ impl Inner {
     fn situation(&self, m: &Meet, seat: &Seat, log: &[Utterance], line: Option<String>) -> Result<Situation> {
         let store = &self.cx.store;
         let paper = m.kept();
-        let (briefs, minutes, view) = (store.briefs(&m.id, &seat.id)?, store.minutes(&m.id)?, m.in_view(store, paper.as_deref())?);
+        let (briefs, minutes, view) = (store.briefs(&m.id, &seat.id)?, store.model_minutes(&m.id)?, m.in_view(store, paper.as_deref())?);
         let (scene, notes) = Scene::of(paper.as_deref(), view.as_ref(), &briefs, &minutes, log);
         for note in notes {
             m.warn(note);
@@ -2052,9 +2094,13 @@ impl Inner {
         // the meeting has asked (its own are first, the answers of the others come with their words)
         let queries: Vec<Query> = store.queries(id)?;
         let before = self.spy.status(id, &seat.id).unwrap_or_else(|| self.default_status(id, &seat.id));
+        let mut seat_in = seat.clone();
+        if let Some(c) = m.seat_cloud(&seat.id) {
+            seat_in.role.cloud = c;
+        }
         let input = BriefIn {
-            meeting: m.meeting.clone(),
-            seat: seat.clone(),
+            meeting: m.current_meeting(),
+            seat: seat_in,
             paper: (*paper).clone(),
             part: file.to_string(),
             view: m.in_view(store, Some(&paper))?.filter(|v| v.file == file),
@@ -2062,7 +2108,7 @@ impl Inner {
             pictures: self.pictures(m, section).await,
             brief: mine,
             overall: briefs.iter().find(|b| b.key == Brief::OVERALL).cloned(),
-            minutes: store.minutes(id)?,
+            minutes: store.model_minutes(id)?,
             log,
             exchange,
             queries: queries.clone(),
@@ -2351,6 +2397,80 @@ impl Inner {
             }
         }
     }
+
+    /// Change a seat's cloud model mid-meeting. Persists to `meeting.toml`, updates the live
+    /// meeting override map, clears any prior failure cooldown for that seat, and triggers a fresh
+    /// brief if the seat has a 背後靈.
+    async fn set_seat_cloud(self: &Arc<Self>, id: &str, seat_id: &str, cloud: lc_core::Cloud) -> Result<()> {
+        let cloud = lc_core::Cloud { model: cloud.model.trim().to_string(), effort: cloud.effort.trim().to_string() };
+        if !cloud.valid() {
+            return Err(Error::Invalid(format!("雲端模型寫錯了：{}", lc_core::roles::CLOUD_ALLOWED)));
+        }
+        let mut meeting = self.cx.store.meeting(id)?;
+        let Some(seat) = meeting.seats.iter_mut().find(|s| s.id == seat_id) else {
+            return Err(Error::NotFound(format!("座位 {seat_id}")));
+        };
+        seat.role.cloud = cloud.clone();
+        let updated_seat = seat.clone();
+        self.cx.store.update_meeting(&meeting)?;
+        if let Some(m) = lock(&self.meets).get(id).cloned() {
+            lock(&m.seat_clouds).insert(seat_id.to_string(), cloud);
+            lock(&m.failed).retain(|(s, _), _| s != seat_id);
+            if has_ghost(&updated_seat) {
+                self.brief_seat(&m, &updated_seat, true, true);
+            } else if updated_seat.role.kind == RoleKind::Scribe {
+                self.note(&m);
+            }
+        }
+        Ok(())
+    }
+
+    /// Share a user-confirmed file or Echo summary into an ongoing meeting:
+    /// 1) Optionally records `content` in `meeting.contents` (persisted in `meeting.toml`).
+    /// 2) Appends the text to every ghost seat's RAG buffer (`BufferSource::Ghost`).
+    /// 3) Clears failure cooldowns and triggers a fresh brief for every ghost seat so KOLs can
+    ///    immediately discuss the shared material.
+    async fn share(self: &Arc<Self>, id: &str, title: &str, text: &str, content: Option<lc_core::Content>) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Invalid("沒有可以分享的內容。".into()));
+        }
+        let mut meeting = self.cx.store.meeting(id)?;
+        if let Some(c) = content {
+            if !meeting.contents.iter().any(|x| x.id == c.id) {
+                if meeting.contents.len() >= crate::routes::files::MAX {
+                    return Err(Error::Invalid(crate::routes::files::TOO_MANY.into()));
+                }
+                meeting.contents.push(c);
+                self.cx.store.update_meeting(&meeting)?;
+            }
+        }
+        let heading = title.trim();
+        let body = if heading.is_empty() { text.to_string() } else { format!("【作者分享：{heading}】\n{text}") };
+        let tokens = text::estimate_tokens(&body);
+        let ghost_seats: Vec<Seat> = meeting.seats.iter().filter(|s| has_ghost(s)).cloned().collect();
+        {
+            let _held = desk::desk_lock();
+            for s in &ghost_seats {
+                let part = lc_core::BufferPart {
+                    id: text::new_id("p"),
+                    seq: 0,
+                    at: String::new(),
+                    source: lc_core::BufferSource::Ghost,
+                    text: body.clone(),
+                    tokens,
+                };
+                self.cx.store.append_part(id, &s.id, part)?;
+            }
+        }
+        if let Some(m) = lock(&self.meets).get(id).cloned() {
+            lock(&m.failed).clear();
+            for s in &ghost_seats {
+                self.brief_seat(&m, s, true, false);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -2378,6 +2498,12 @@ impl Room for Conductor {
     }
     async fn parked(&self, id: &str, term: &str, a: ParkedAction) -> Result<()> {
         self.inner.parked(id, term, a).await
+    }
+    async fn set_seat_cloud(&self, id: &str, seat: &str, cloud: lc_core::Cloud) -> Result<()> {
+        self.inner.set_seat_cloud(id, seat, cloud).await
+    }
+    async fn share(&self, id: &str, title: &str, text: &str, content: Option<lc_core::Content>) -> Result<()> {
+        self.inner.share(id, title, text, content).await
     }
 }
 
@@ -4237,17 +4363,19 @@ mod tests {
         c.say(M, "你好", None).await.unwrap();
         c.settled().await;
         assert_eq!((*lock(&f.scribe.calls), *lock(&f.scribe.tidied)), (1, 1));
-        let tidy = f.store.minutes(M).unwrap();
-        // the older items are one line that keeps their sources; the newest two and the rest stay
+        let tidy = f.store.model_minutes(M).unwrap();
+        // the older items are one line that keeps their sources in model_minutes; full minutes stay intact
         assert_eq!(tidy.items.len(), 3);
         assert_eq!(tidy.items[0].text, "先前 59 條的整理。");
         assert_eq!(tidy.items[0].refs.len(), 59);
         assert_eq!(tidy.items[2].text, "談了 1 則。");
         assert_eq!((tidy.upto, tidy.contradictions.len()), (1011, 1));
-        // the pages were told twice: what the scribe read, then the tidied minutes
+        // the author's full minutes kept every item and only the note event was emitted
+        let full = f.store.minutes(M).unwrap();
+        assert_eq!(full.items.len(), 61);
         let sent = minute_events(&f);
-        assert_eq!(sent.len(), 2);
-        assert_eq!((sent[0].items.len(), sent[1].clone()), (61, tidy));
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].items.len(), 61);
         // short minutes are not tidied
         let g = Fakes::sample(10, 3_000);
         let d = conductor(&g);

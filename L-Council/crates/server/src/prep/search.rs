@@ -157,6 +157,11 @@ fn parse_queries(v: &Value, field: &str) -> (Vec<Phrase>, Vec<String>) {
 /// paper; one without a document is told the 議題 and the titles of the author's files.
 pub async fn queries(env: &Env<'_>, meeting_id: &str, progress: Progress<'_>) -> Result<QueriesOut, StageError> {
     let meeting = load_meeting(env, meeting_id)?;
+    // A project folder meeting reads the project's own files directly (notes -> buffer -> briefs)
+    // without searching external academic databases.
+    if meeting.scene == "project" && !meeting.contents.is_empty() {
+        return Ok(QueriesOut::default());
+    }
     let (system, context) = if meeting.has_document() {
         let paper = load_paper(env, &meeting).await?;
         (QUERIES_SYSTEM, paper_context(&meeting, &paper))

@@ -23,6 +23,7 @@ struct Mem {
     buffers: BTreeMap<String, Vec<BufferPart>>,
     queries: Vec<Query>,
     minutes: Minutes,
+    model_minutes: Option<Minutes>,
     parked: Vec<Parked>,
     proposals: Vec<Proposal>,
     briefs: BTreeMap<String, Vec<Brief>>,
@@ -89,6 +90,9 @@ impl Store for MemStore {
         g.insert(m.id.clone(), Mem { meeting: Some(m.clone()), ..Default::default() });
         lock(&self.order).push(m.id.clone());
         Ok(())
+    }
+    fn update_meeting(&self, m: &Meeting) -> Result<()> {
+        self.with(&m.id, |slot| slot.meeting = Some(m.clone()))
     }
     fn meetings(&self) -> Result<Vec<Meeting>> {
         let g = lock(&self.m);
@@ -159,6 +163,12 @@ impl Store for MemStore {
     }
     fn put_minutes(&self, id: &str, v: &Minutes) -> Result<()> {
         self.with(id, |m| m.minutes = v.clone())
+    }
+    fn model_minutes(&self, id: &str) -> Result<Minutes> {
+        self.with(id, |m| m.model_minutes.clone().unwrap_or_else(|| m.minutes.clone()))
+    }
+    fn put_model_minutes(&self, id: &str, v: &Minutes) -> Result<()> {
+        self.with(id, |m| m.model_minutes = Some(v.clone()))
     }
     fn parked(&self, id: &str) -> Result<Vec<Parked>> {
         self.with(id, |m| m.parked.clone())

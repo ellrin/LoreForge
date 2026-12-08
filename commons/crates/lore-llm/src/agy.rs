@@ -121,6 +121,9 @@ pub struct Agy {
     pub temp_prefix: String,
     /// May read images (still `--mode plan`); set by the router for a task with `needs.vision`.
     pub vision: bool,
+    /// May search the web (`--mode auto --sandbox` inside the empty temp folder); set by the
+    /// router for a task with `agy = true` and `needs.web = true`.
+    pub web: bool,
     /// Timeout of a picture call (default [`image::DEFAULT_TIMEOUT`]).
     pub image_timeout: Duration,
     /// Biggest picture taken (default [`image::MAX_IMAGE_BYTES`]).
@@ -187,6 +190,7 @@ impl Agy {
             context: 128_000,
             temp_prefix: "lore-llm-agy".into(),
             vision: false,
+            web: false,
             image_timeout: image::DEFAULT_TIMEOUT,
             max_image_bytes: image::MAX_IMAGE_BYTES,
             retry_delays: vec![Duration::from_secs(2), Duration::from_secs(5)],
@@ -207,7 +211,11 @@ impl Agy {
         if !imgs.is_empty() {
             prompt = format!("{}\n\n{prompt}", image_note(&imgs));
         }
-        let mut a = self.base_args(prompt, "plan");
+        let mode = if self.web && req.web_search { "auto" } else { "plan" };
+        let mut a = self.base_args(prompt, mode);
+        if self.web && req.web_search {
+            a.push("--sandbox".into());
+        }
         if self.vision {
             a.extend(VISION_EXTRA_ARGS.iter().map(|x| x.to_string()));
         }
@@ -326,7 +334,7 @@ impl LlmProvider for Agy {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { json: true, vision: self.vision, web: false, streaming: false, context: self.context, needs_network: true }
+        Capabilities { json: true, vision: self.vision, web: self.web, streaming: false, context: self.context, needs_network: true }
     }
 
     async fn send(&self, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
@@ -337,6 +345,7 @@ impl LlmProvider for Agy {
             return Err(LlmError::Unsupported(NAME.into(), "這麼長的文字".into()));
         }
         let imgs = if self.vision { request_images(req) } else { vec![] };
+        let strict = !(self.web && req.web_search);
         self.with_retry(|| {
             let bin = bin.clone();
             let args = args.clone();
@@ -347,7 +356,7 @@ impl LlmProvider for Agy {
                     write_images(&scratch.0, imgs)?;
                 }
                 let (stdout, stderr, ok) = self.run(&bin, &scratch.0, args, self.timeout).await?;
-                let (text, usage) = parse_output(&stdout, &stderr, ok)?;
+                let (text, usage) = parse_output_with(&stdout, &stderr, ok, strict)?;
                 Ok(LlmResponse { text, provider: self.id(), sources: vec![], usage })
             }
         })
@@ -853,19 +862,24 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn agy_web_still_refused() {
-        use crate::router::{RouteError, RouteOptions, Router, TaskTable};
+    async fn agy_web_requires_opt_in_and_uses_sandboxed_auto_mode() {
+        use crate::router::{RouteOptions, Router, TaskTable};
         let d = tempfile::tempdir().unwrap();
         let t = TaskTable::parse("[task.net]\ndefault = \"claude:sonnet\"\nagy = true\nneeds = { vision = true, web = true }\n").unwrap();
         let r = Router::new(t, factory(d.path(), &["m-1"])).with_settings(crate::shared::EngineSettings::default());
-        assert!(!r.task("net").unwrap().takes("agy:m-1"), "a task that searches the web is not opened to agy");
-        let e = r.provider_for_with("net", &RouteOptions::only("agy:m-1")).await.unwrap_err();
-        assert!(matches!(&e, RouteError::Unavailable { skipped, .. } if skipped[0].reason.contains("網路搜尋")), "{e:?}");
+        assert!(r.task("net").unwrap().takes("agy:m-1"), "a web task with agy = true accepts agy");
+        let chosen = r.provider_for_with("net", &RouteOptions::only("agy:m-1")).await.unwrap();
+        assert!(chosen.provider.capabilities().web);
+        // default Agy::new still refuses web_search until enabled
         let mut p = Agy::new("m");
         p.vision = true;
         p.bin = Some(fake::write(d.path()));
         assert!(matches!(p.send(&LlmRequest::prompt("s", "u").web(true)).await, Err(LlmError::Unsupported(..))));
         assert!(!p.capabilities().web);
+        // when web is enabled, args switch to --mode auto --sandbox
+        p.web = true;
+        let args = p.args(&LlmRequest::prompt("s", "u").web(true));
+        assert!(args.windows(2).any(|w| w == ["--mode", "auto"]) && args.iter().any(|x| x == "--sandbox"), "{args:?}");
     }
 
     #[cfg(unix)]

@@ -63,7 +63,7 @@ pub fn roles() -> Vec<Role> {
 /// Seven seats: scribe, search, three experts, the user expert, echo.
 pub fn meeting() -> Meeting {
     let r = roles();
-    let seat = |id: &str, role: &Role, name: &str, field: &str| Seat { id: id.into(), role: Role { name: name.into(), ..role.clone() }, field: field.into() };
+    let seat = |id: &str, role: &Role, name: &str, field: &str| Seat { id: id.into(), role: Role { name: name.into(), ..role.clone() }, field: field.into(), search: SearchProfile::default() };
     Meeting {
         id: "m0sample".into(),
         topic: Topic { app: "pc".into(), doc: "street-trees".into(), title: "行道樹對街道氣溫的影響".into() },

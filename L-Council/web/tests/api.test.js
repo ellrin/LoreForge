@@ -61,10 +61,12 @@ test("every route of the plan has its call", async () => {
   const a = api(fetchFn, "");
   const given = {
     topics: [], suggest: [x.topic, x.purpose], roles: [], createMeeting: [{ scene: "revise", topic: x.topic, purpose: x.purpose, experts: x.experts }],
-    pickFiles: [], addContents: [["/a/b.pdf"]], content: [x.id, "c0000000001"],
+    pickFiles: [], pickFolder: [], scanFolder: ["/tmp/ellrin/repo"], addContents: [["/a/b.pdf"]], content: [x.id, "c0000000001"],
     meetings: [], view: [x.id], say: [x.id, x.text], pick: [x.id, x.seat], interrupt: [x.id], paper: [x.id], look: [x.id, { file: x.focus.file, first: 0, last: 2, current: 1 }],
     search: [x.id, x.question], decideProposal: [x.id, x.pid, "agree"], parked: [x.id, x.term, "draft"],
-    aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job],
+    setSeatCloud: [x.id, x.seat, { model: "agy:gemini-2.5-pro", effort: "high" }],
+    share: [x.id, { title: "Echo 整理", text: "重點", confirm: true }],
+    aloud: [], setAloud: [false], job: [x.job], resumeJob: [x.job], echoChat: [{ messages: [{ role: "user", text: "hi" }] }],
   };
   assert.deepEqual(Object.keys(a).sort(), Object.keys(given).sort(), "one method per route, no others");
   // every call is a route of the table

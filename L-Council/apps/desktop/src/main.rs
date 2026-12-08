@@ -57,11 +57,12 @@ fn dialog_extensions() -> &'static [&'static str] {
     &lc_server::contents::EXTENSIONS
 }
 
-/// Answers a dialog request. Only `files` opens a dialog (`pick` gets the extensions to offer and
-/// returns what the author chose); any other kind picks nothing and opens nothing.
-fn answer_dialog(req: &lc_server::DialogReq, pick: impl FnOnce(&[&str]) -> Vec<PathBuf>) -> Vec<PathBuf> {
+/// Answers a dialog request. `files` opens the multi-file dialog with the readable extensions;
+/// `folder` opens the folder picker; any other kind picks nothing and opens nothing.
+fn answer_dialog(req: &lc_server::DialogReq, pick_files_fn: impl FnOnce(&[&str]) -> Vec<PathBuf>, pick_folder_fn: impl FnOnce() -> Option<PathBuf>) -> Vec<PathBuf> {
     match req.kind.as_str() {
-        "files" => pick(dialog_extensions()),
+        "files" => pick_files_fn(dialog_extensions()),
+        "folder" => pick_folder_fn().into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -78,6 +79,12 @@ fn pick_files(app: &AppHandle, extensions: &[&str]) -> Vec<PathBuf> {
         .into_iter()
         .filter_map(|p| p.into_path().ok())
         .collect()
+}
+
+/// The native folder dialog: one project folder. Blocks until the author chose; None = cancelled.
+fn pick_folder(app: &AppHandle) -> Option<PathBuf> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok())
 }
 
 /// The script that hands dropped files to the page: `window.LCDrop(["/path/a.pdf", …])`, run only
@@ -131,7 +138,7 @@ fn main() {
             // server, which calls this). Set before the window opens.
             let dlg = app.handle().clone();
             let _ = shared.dialog.set(std::sync::Arc::new(move |req: lc_server::DialogReq| {
-                answer_dialog(&req, |extensions| pick_files(&dlg, extensions))
+                answer_dialog(&req, |extensions| pick_files(&dlg, extensions), || pick_folder(&dlg))
             }));
 
             // The server runs on its own runtime thread for the life of the app.
@@ -257,20 +264,31 @@ mod tests {
         }
         // a `files` request opens the dialog with exactly those
         let mut offered: Vec<String> = Vec::new();
-        let chosen = answer_dialog(&lc_server::DialogReq { kind: "files".into() }, |ext| {
-            offered = ext.iter().map(|e| e.to_string()).collect();
-            vec![PathBuf::from("/tmp/ellrin/a.pdf"), PathBuf::from("/tmp/ellrin/b.md")]
-        });
+        let chosen = answer_dialog(
+            &lc_server::DialogReq { kind: "files".into() },
+            |ext| {
+                offered = ext.iter().map(|e| e.to_string()).collect();
+                vec![PathBuf::from("/tmp/ellrin/a.pdf"), PathBuf::from("/tmp/ellrin/b.md")]
+            },
+            || panic!("must not open folder dialog"),
+        );
         assert_eq!(offered, got);
         assert_eq!(chosen, [PathBuf::from("/tmp/ellrin/a.pdf"), PathBuf::from("/tmp/ellrin/b.md")]);
         // cancelled = nothing
-        assert!(answer_dialog(&lc_server::DialogReq { kind: "files".into() }, |_| Vec::new()).is_empty());
+        assert!(answer_dialog(&lc_server::DialogReq { kind: "files".into() }, |_| Vec::new(), || panic!("must not open folder dialog")).is_empty());
+        // a `folder` request opens the folder picker
+        let folder = answer_dialog(
+            &lc_server::DialogReq { kind: "folder".into() },
+            |_| panic!("must not open files dialog"),
+            || Some(PathBuf::from("/tmp/ellrin/project")),
+        );
+        assert_eq!(folder, [PathBuf::from("/tmp/ellrin/project")]);
     }
 
     #[test]
     fn another_kind_of_dialog_picks_nothing() {
-        for kind in ["folder", "pdf", "", "Files"] {
-            let got = answer_dialog(&lc_server::DialogReq { kind: kind.into() }, |_| panic!("`{kind}` must not open a dialog"));
+        for kind in ["pdf", "", "Files", "Folder"] {
+            let got = answer_dialog(&lc_server::DialogReq { kind: kind.into() }, |_| panic!("`{kind}` must not open a dialog"), || panic!("`{kind}` must not open a dialog"));
             assert!(got.is_empty(), "{kind}");
         }
     }

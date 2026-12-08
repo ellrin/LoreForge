@@ -35,6 +35,12 @@ pub struct AddIn {
     pub paths: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct FolderIn {
+    #[serde(default)]
+    pub path: String,
+}
+
 /// Reads each file ([`contents::add`]) and lists it once: of two paths with the same bytes (the
 /// same id), the first stays. At most [`MAX`] paths, else the 400 to answer with. Blocks: call it
 /// off the async threads.
@@ -52,19 +58,34 @@ pub fn read_paths(cache: &std::path::Path, paths: &[String]) -> Result<Vec<Conte
     Ok(out)
 }
 
-/// `POST /api/shell/dialog` `{"kind": "files"}` → `{"paths": […]}`. The dialog is the desktop
-/// shell's ([`crate::AppState::dialog`]) and blocks until the author chose.
+/// `POST /api/shell/dialog` `{"kind": "files" | "folder"}` → `{"paths": […]}`. The dialog is the
+/// desktop shell's ([`crate::AppState::dialog`]) and blocks until the author chose.
 pub async fn dialog(State(s): State<Shared>, Body(b): Body<DialogIn>) -> Res<Json<Value>> {
     let Some(ask) = s.dialog.get().cloned() else {
         return Err(ApiError { status: StatusCode::NOT_IMPLEMENTED, body: json!({ "error": "這個視窗不能選檔案。" }) });
     };
     let kind = if b.kind.trim().is_empty() { "files" } else { b.kind.trim() };
-    if kind != "files" {
+    if !matches!(kind, "files" | "folder") {
         return Err(ApiError::bad("沒有這種選取視窗。"));
     }
-    let chosen = tokio::task::spawn_blocking(move || ask(DialogReq { kind: "files".into() })).await.map_err(|e| ApiError::internal(format!("選檔視窗出了問題：{e}")))?;
+    let kind_owned = kind.to_string();
+    let chosen = tokio::task::spawn_blocking(move || ask(DialogReq { kind: kind_owned })).await.map_err(|e| ApiError::internal(format!("選檔視窗出了問題：{e}")))?;
     let paths: Vec<String> = chosen.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     Ok(Json(json!({ "paths": paths })))
+}
+
+/// `POST /api/folder` `{"path": "/path/to/project"}` → `{"root", "name", "contents", "total", "truncated"}`.
+pub async fn scan_folder(State(s): State<Shared>, Body(b): Body<FolderIn>) -> Res<Json<Value>> {
+    let path = b.path.trim().to_string();
+    if path.is_empty() {
+        return Err(ApiError::bad("請先選擇專案資料夾。"));
+    }
+    let cache = s.cache.clone();
+    let scan = tokio::task::spawn_blocking(move || contents::scan_folder(&cache, std::path::Path::new(&path), MAX))
+        .await
+        .map_err(|e| ApiError::internal(format!("掃描資料夾出了問題：{e}")))?
+        .map_err(ApiError::bad)?;
+    Ok(Json(serde_json::to_value(scan).unwrap_or(Value::Null)))
 }
 
 /// `POST /api/contents` `{"paths": […]}` → `{"contents": [Content]}`.
@@ -132,11 +153,12 @@ mod tests {
         assert_eq!(body["paths"], json!(strings(&[&a, &b])));
         assert_eq!(*asked.lock().unwrap(), [DialogReq { kind: "files".into() }]);
 
-        // no kind is files; another kind is not asked for
+        // no kind is files; folder is accepted; another kind is not asked for
         assert_eq!(call(&kit.app(), "POST", "/api/shell/dialog", Some(json!({}))).await.0, StatusCode::OK);
-        let (status, body) = call(&kit.app(), "POST", "/api/shell/dialog", Some(json!({"kind": "folder"}))).await;
+        assert_eq!(call(&kit.app(), "POST", "/api/shell/dialog", Some(json!({"kind": "folder"}))).await.0, StatusCode::OK);
+        let (status, body) = call(&kit.app(), "POST", "/api/shell/dialog", Some(json!({"kind": "other"}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(asked.lock().unwrap().len(), 2, "the dialog was not opened for a kind it does not know");
+        assert_eq!(asked.lock().unwrap().len(), 3, "the dialog was not opened for a kind it does not know");
 
         // cancelled: no paths
         let none = Kit::with(Fakes::new(), Models::scripted(&[]));
@@ -229,5 +251,24 @@ mod tests {
         let (status, body) = call(&kit.app(), "GET", &uri(&content.id), None).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"], "〈shade.txt〉不在原來的位置了，請重新加入這個檔案。");
+    }
+
+    #[tokio::test]
+    async fn scan_folder_route_returns_project_contents() {
+        let kit = kit();
+        let proj = kit.dir.path().join("my-project");
+        std::fs::create_dir_all(proj.join("docs")).unwrap();
+        std::fs::write(proj.join("README.md"), "# My Project\nDistributed tree canopy logger.").unwrap();
+        std::fs::write(proj.join("docs/design.md"), "Sensor protocol and sync design.").unwrap();
+
+        let (status, body) = call(&kit.app(), "POST", "/api/folder", Some(json!({"path": proj.to_string_lossy()}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "my-project");
+        assert_eq!(body["total"], 2);
+        let titles: Vec<&str> = body["contents"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["README.md", "docs/design.md"]);
+
+        let (status, _) = call(&kit.app(), "POST", "/api/folder", Some(json!({"path": ""}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }
