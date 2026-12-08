@@ -180,6 +180,16 @@ pub fn numbers(paper: &Path, build: &Path) -> Numbers {
             }
         }
     }
+    // Numeric citation classes (e.g. `sn-vancouver-num`, `IEEEtran`) still write author/year metadata
+    // into `.aux`/`.bbl` via natbib; clear them so the editor renders `[1]` inline and in References
+    // identically to the compiled PDF.
+    let main = std::fs::read_to_string(pc_core::open::main_file(paper)).unwrap_or_default();
+    if crate::word::out::numeric_citations(&main) {
+        for c in n.cites.values_mut() {
+            c.author = None;
+            c.year = None;
+        }
+    }
     n
 }
 

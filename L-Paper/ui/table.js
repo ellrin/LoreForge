@@ -166,7 +166,9 @@ const PCTable = (() => {
     });
   }
 
-  // Prevent WKWebView/Chrome from breaking a line right after `(`/`[` or before `)`/`]` around inline KaTeX spans.
+  // Prevent WKWebView/Chrome from breaking a line right after `(`/`[` or before `)`/`]` around
+  // inline KaTeX spans, and keep short parenthetical modifiers like `(post hoc)` or `(first 200/802)`
+  // intact so they wrap cleanly before `(` instead of splitting mid-parenthesis.
   function glueMathDelims(root) {
     if (!root?.querySelectorAll) return root;
     root.querySelectorAll(".katex").forEach((k) => {
@@ -191,6 +193,29 @@ const PCTable = (() => {
         next.textContent = next.textContent.slice(delim.length);
         wrap.append(document.createTextNode(delim));
       }
+    });
+    // Wrap short plain-text parentheticals (<= 16 chars, e.g. `(post hoc)`, `(first 200/802)`) in nowrap.
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) {
+      if (!cur.parentElement?.closest(".katex")) textNodes.push(cur);
+    }
+    textNodes.forEach((tn) => {
+      const txt = tn.textContent;
+      if (!/\([^()]{2,16}\)/.test(txt)) return;
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      txt.replace(/\([^()]{2,16}\)/g, (m, off) => {
+        if (off > last) frag.append(document.createTextNode(txt.slice(last, off)));
+        const sp = document.createElement("span");
+        sp.style.whiteSpace = "nowrap";
+        sp.textContent = m;
+        frag.append(sp);
+        last = off + m.length;
+      });
+      if (last < txt.length) frag.append(document.createTextNode(txt.slice(last)));
+      tn.parentNode?.replaceChild(frag, tn);
     });
     return root;
   }
