@@ -1,10 +1,14 @@
-// The 編輯 button on a figure the plotting or flow-chart tool made (docs/plot.md §8, docs/flow-figures.md §6):
-// click a figure in the paper → a small button at its corner when its spec (.plot.json / .flow.json) is next
-// to it; the button opens that tool's editor. A double-click on a figure is not special.
+// Figure floating toolbar on click:
+// - Always offers 「置換圖片…」 to quickly upload a local PNG/JPG/PDF/EPS and swap
+//   the \includegraphics target in-place while preserving \caption and \label.
+// - Also shows 「編輯流程圖」 / 「編輯圖表」 when a .flow.json / .plot.json spec
+//   lives next to the figure (docs/plot.md §8, docs/flow-figures.md §6).
 (() => {
   const base = () => `/api/papers/${encodeURIComponent(state.paper.name)}`;
   const known = new Map(); // path → "plot" | "flow" | null
+
   async function toolOf(path) {
+    if (!path) return null;
     if (known.has(path)) return known.get(path);
     let tool = null;
     for (const t of ["plot", "flow"]) {
@@ -14,58 +18,148 @@
     known.set(path, tool);
     return tool;
   }
-  const pathOf = (img) => (img?._path ? (/\.pdf$/i.test(img._path) ? img._path : /\.(png|jpe?g|eps|svg)$/i.test(img._path) ? null : `${img._path}.pdf`) : null);
-  let btn = null, cur = null;
-  function hide() { btn?.remove(); btn = null; document.querySelectorAll("#paper .tex-figure.fig-picked").forEach((f) => f.classList.remove("fig-picked")); cur = null; }
+
+  const rawPathOf = (img) => img?._path || "";
+  const specPathOf = (img) => {
+    const p = rawPathOf(img);
+    if (!p) return null;
+    return /\.pdf$/i.test(p) ? p : /\.(png|jpe?g|eps|svg)$/i.test(p) ? null : `${p}.pdf`;
+  };
+
+  let bar = null, cur = null;
+
+  function hide() {
+    bar?.remove();
+    bar = null;
+    document.querySelectorAll("#paper .tex-figure.fig-picked").forEach((f) => f.classList.remove("fig-picked"));
+    cur = null;
+  }
+
   function place() {
-    if (!btn || !cur?.isConnected) return hide();
+    if (!bar || !cur?.isConnected) return hide();
     const r = cur.getBoundingClientRect();
-    const bw = btn.offsetWidth || 108;
-    const bh = btn.offsetHeight || 28;
+    const bw = bar.offsetWidth || 180;
+    const bh = bar.offsetHeight || 30;
     const left = Math.max(8, Math.min(r.right - bw - 8, innerWidth - bw - 8));
     const top = Math.max(52, Math.min(r.top + 8, innerHeight - bh - 8));
-    Object.assign(btn.style, { left: `${left}px`, top: `${top}px` });
+    Object.assign(bar.style, { left: `${left}px`, top: `${top}px` });
   }
+
+  function sanitizeFilename(origPath, uploadedName) {
+    const extMatch = String(uploadedName || "").match(/\.(png|jpe?g|pdf|eps)$/i);
+    const ext = (extMatch ? extMatch[1] : "png").toLowerCase().replace("jpeg", "jpg");
+    // Preserve existing stem when available so figures/ stays tidy.
+    const existing = String(origPath || "").replace(/^figures\//, "").replace(/\.[^.\/]+$/, "");
+    const rawStem = existing || String(uploadedName || "figure").replace(/\.[^.]+$/, "");
+    const stem = rawStem.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "figure";
+    return `${stem}.${ext}`;
+  }
+
+  async function replaceImage(img) {
+    if (!state.paper) return;
+    const paraEl = img.closest(".para[data-s][data-p]");
+    if (!paraEl) return LoreShell.toast("找不到對應的圖片段落", { err: true });
+    const si = Number(paraEl.dataset.s);
+    const pi = Number(paraEl.dataset.p);
+    const origPath = rawPathOf(img);
+
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".png,.jpg,.jpeg,.pdf,.eps,image/png,image/jpeg,application/pdf";
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      const fname = sanitizeFilename(origPath, f.name);
+      try {
+        const up = await fetch(`${base()}/figures?file=${encodeURIComponent(fname)}`, {
+          method: "POST",
+          body: f,
+        });
+        if (!up.ok) throw new Error(await up.text());
+        const res = await up.json();
+        const newPath = res.path || `figures/${fname}`;
+        const sec = sections()[si];
+        if (!sec || typeof sec.paragraphs?.[pi] !== "string") throw new Error("無法讀取該章節段落");
+        const oldTex = sec.paragraphs[pi];
+        const re = /(\\includegraphics\*?(?:\[[^\]]*\])?\{)([^}]*)(\})/;
+        if (!re.test(oldTex)) throw new Error("此段落不含 \\includegraphics");
+        const nextTex = oldTex.replace(re, `$1${newPath}$3`);
+        sec.paragraphs[pi] = nextTex;
+        await saveSection(si);
+        known.delete(origPath);
+        known.delete(newPath);
+        if (typeof refreshSection === "function") refreshSection(si);
+        reload(newPath, newPath);
+        if (typeof refreshGit === "function") refreshGit();
+        hide();
+        LoreShell.toast(`已置換圖片：${newPath}`, { ms: 4000 });
+      } catch (e) {
+        LoreShell.toast(`置換圖片失敗：${e.message}`, { err: true, ms: 6000 });
+      }
+    };
+    input.click();
+  }
+
   async function pick(img) {
-    const path = pathOf(img);
-    if (!path) return hide();
-    const tool = await toolOf(path);
-    if (!tool) return hide();
+    const specPath = specPathOf(img);
+    const tool = await toolOf(specPath);
     hide();
     cur = img;
     img.closest(".tex-figure")?.classList.add("fig-picked");
-    const label = tool === "flow" ? "編輯流程圖" : "編輯圖表";
-    btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "fig-edit";
-    btn.setAttribute("aria-label", label);
-    btn.title = label;
-    btn.append(window.icon ? window.icon(tool === "flow" ? "graph" : "chart") : "✎");
-    const lbl = document.createElement("span");
-    lbl.textContent = label;
-    btn.append(lbl);
-    btn.onclick = async (e) => {
-      e.stopPropagation();
-      const p = path;
-      hide();
-      if (tool === "flow") await window.PCFlow?.reedit(p); else await window.PCPlot?.reedit(p);
+
+    bar = document.createElement("div");
+    Object.assign(bar.style, {
+      position: "fixed",
+      zIndex: "60",
+      display: "flex",
+      gap: "6px",
+      alignItems: "center",
+    });
+
+    const mkBtn = (label, iconName, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "fig-edit";
+      b.style.position = "static";
+      b.setAttribute("aria-label", label);
+      b.title = label;
+      b.append(window.icon ? window.icon(iconName) : "✎");
+      const lbl = document.createElement("span");
+      lbl.textContent = label;
+      b.append(lbl);
+      b.onclick = (e) => { e.stopPropagation(); onClick(); };
+      return b;
     };
-    document.body.append(btn);
+
+    bar.append(mkBtn("置換圖片…", "image", () => replaceImage(img)));
+    if (tool && specPath) {
+      const label = tool === "flow" ? "編輯流程圖" : "編輯圖表";
+      bar.append(mkBtn(label, tool === "flow" ? "graph" : "chart", async () => {
+        const p = specPath;
+        hide();
+        if (tool === "flow") await window.PCFlow?.reedit(p); else await window.PCPlot?.reedit(p);
+      }));
+    }
+
+    document.body.append(bar);
     place();
   }
+
   document.addEventListener("click", (e) => {
-    if (btn?.contains(e.target)) return;
+    if (bar?.contains(e.target)) return;
     const img = e.target.closest?.("#paper .tex-figure img");
     if (img) pick(img); else hide();
   }, true);
   addEventListener("scroll", place, true);
   addEventListener("resize", place);
+
   /** A figure file was rewritten: reload its pictures (and forget what we knew about it). */
   function reload(path, file) {
     known.delete(path);
     known.delete(file);
+    const stem = String(path || "").replace(/\.pdf$/i, "");
     for (const img of document.querySelectorAll("#paper .tex-figure img")) {
-      if (img._path !== path && img._path !== path.replace(/\.pdf$/, "")) continue;
+      if (img._path !== path && img._path !== stem) continue;
       if (file !== path) continue;
       const u = new URL(img.src, location.href);
       u.searchParams.set("v", Date.now());
