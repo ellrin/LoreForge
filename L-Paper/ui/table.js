@@ -235,7 +235,9 @@ const PCTable = (() => {
         const rawSpec = String(cell.align ?? t.cols[c] ?? "l");
         const align = rawSpec.includes("\\raggedleft") ? "r" : rawSpec.includes("\\centering") ? "c" : rawSpec.includes("\\raggedright") ? "l" : rawSpec.replace(/[@{}|]/g, "")[0];
         td.style.textAlign = align === "c" ? "center" : align === "r" ? "right" : "left";
+        td.style.whiteSpace = "normal";
         td.style.overflowWrap = "break-word";
+        td.style.wordBreak = "normal";
         td.style.verticalAlign = "top";
         const rowGap = t.gaps?.[r];
         if (rowGap) {
@@ -284,7 +286,10 @@ const PCTable = (() => {
       .map((l) => l.replace(/^\\(footnotesize|scriptsize|small)\s*/, "").replace(/^\\item\[([^\]]+)\]\s*/, "$1 ").replace(/^\\item\s*/, ""));
     if (notes.length) {
       const n = el("div", "tex-notes");
-      n.append(PCTex.render(notes.join("\n")));
+      notes.forEach((line, idx) => {
+        if (idx > 0) n.append(document.createElement("br"));
+        n.append(PCTex.render(line));
+      });
       if (n.textContent.trim()) fig.append(n);
     }
     p.append(fig);
@@ -377,6 +382,15 @@ const PCTable = (() => {
     if (!slot) return;
     slot.innerHTML = "";
     if (r.error) {
+      if (r.layout) {
+        const L = r.layout;
+        const envName = ENV_NAME[L.env.startsWith("sideways") ? "sidewaystable" : L.env] ?? L.env;
+        const pct = Math.round((L.used_pt / Math.max(1, L.avail_pt)) * 100);
+        const chip = el("span", `fit ${L.needs_compression ? "tight" : "ok"}`, `${L.font_pt}pt · ${pct}%`);
+        chip.title = `${envName} ${Math.round(L.used_pt)}/${Math.round(L.avail_pt)}pt（${L.font_pt}pt，最多 ${L.max_cell_lines} 行）` + (L.advice?.length ? `\n${L.advice.join("\n")}` : "");
+        slot.append(chip);
+        return;
+      }
       const chip = el("span", "fit", "—");
       chip.title = r.error;
       slot.append(chip);

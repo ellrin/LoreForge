@@ -369,11 +369,19 @@ fn budget_columns(
     // Compute natural desired width per column (pt), capping runaway prose columns so they wrap
     // rather than starving short numeric columns.
     let mut header_lens = vec![4usize; ncols];
+    let mut header_max_word = vec![4usize; ncols];
     let mut data_max_lens = vec![4usize; ncols];
     let mut p90_lens = vec![4usize; ncols];
+    let max_word = |s: &str| -> usize {
+        s.split(|c: char| c.is_whitespace() || c == '/' || c == '-')
+            .map(visible_len)
+            .max()
+            .unwrap_or(4)
+    };
     for c in 0..ncols {
         if let Some(first) = rows.first().and_then(|r| r.get(c)) {
             header_lens[c] = visible_len(first).max(4);
+            header_max_word[c] = max_word(first).max(4);
         }
         let mut lens: Vec<usize> = rows
             .iter()
@@ -392,17 +400,19 @@ fn budget_columns(
     let mut desired = vec![0.0f64; ncols];
     let mut min_w = vec![0.0f64; ncols];
     for c in 0..ncols {
+        // Bold headers are ~10% wider than body glyphs; ensure no single header word overflows.
+        let word_floor = (header_max_word[c] as f64 * cpt * 1.12 + 5.0).clamp(36.0, 92.0);
         if col_numeric[c] {
-            let need_chars = data_max_lens[c].max((header_lens[c] + 1) / 2).max(5);
-            desired[c] = (need_chars as f64 * cpt + 4.0).clamp(36.0, 96.0);
-            min_w[c] = (data_max_lens[c].max(4) as f64 * cpt + 2.0).clamp(32.0, 80.0);
+            let need_chars = data_max_lens[c].max((header_lens[c] + 1) / 2).max(header_max_word[c]).max(5);
+            desired[c] = (need_chars as f64 * cpt * 1.10 + 6.0).max(word_floor).clamp(40.0, 100.0);
+            min_w[c] = (data_max_lens[c].max(4) as f64 * cpt + 4.0).max(word_floor).clamp(36.0, 92.0);
         } else {
             // Aim for <= 2 lines for typical text cells.
             let target_chars = ((p90_lens[c] as f64 / 2.0).ceil() as usize)
                 .max((header_lens[c] as f64 / 2.0).ceil() as usize)
                 .clamp(10, 34);
-            desired[c] = (target_chars as f64 * cpt + 6.0).clamp(48.0, 180.0);
-            min_w[c] = 44.0;
+            desired[c] = (target_chars as f64 * cpt + 6.0).max(word_floor).clamp(48.0, 180.0);
+            min_w[c] = word_floor.max(44.0);
         }
     }
 
