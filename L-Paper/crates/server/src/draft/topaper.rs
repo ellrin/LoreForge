@@ -14,26 +14,37 @@ pub(crate) struct Venue {
     /// `[word_limits] abstract`, `[limits] keywords_min / keywords` of the template.
     pub abstract_max: Option<usize>,
     pub keywords: (Option<usize>, Option<usize>),
+    /// Task-matched exemplar blueprints from `<workspace>/venues/<tpl>/blueprints/`.
+    pub blueprints: String,
 }
 
 pub(crate) fn venue_of(c: &Ctx) -> Venue {
-    let Some(tpl) = meta::read_meta(&c.dir).journal else { return Venue::default() };
+    let m = meta::read_meta(&c.dir);
+    let Some(tpl) = m.journal else { return Venue::default() };
     let Some(j) = pc_core::journal::load(&c.ws.join("publishers"), &tpl) else { return Venue::default() };
     let sub = Submission::from_table(j.meta.submission.as_ref());
     let abstract_max = sub.as_ref().and_then(|s| s.abstract_words).map(|w| w as usize).or(j.meta.word_limits.abstract_);
     let kmin = sub.as_ref().and_then(|s| s.keywords_min).map(|w| w as usize).or(j.meta.limits.keywords_min.map(|x| x as usize));
     let kmax = sub.as_ref().and_then(|s| s.keywords_max).map(|w| w as usize).or(j.meta.limits.keywords.map(|x| x as usize));
-    Venue { profile: vp::current(&c.ws, &tpl, j.meta.venue.as_ref()), sub, abstract_max, keywords: (kmin, kmax) }
+    let bp_pack = pc_core::venue_blueprints::load(&c.ws, &tpl);
+    let query = format!("{} {}", m.key_value, c.dir.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+    let blueprints = pc_core::venue_blueprints::prompt_block(&bp_pack, &query);
+    Venue { profile: vp::current(&c.ws, &tpl, j.meta.venue.as_ref()), sub, abstract_max, keywords: (kmin, kmax), blueprints }
 }
 
 impl Venue {
     /// For the outline prompt (`pc-draft-outline`).
     pub fn outline(&self) -> String {
-        match (&self.profile, &self.sub) {
+        let mut s = match (&self.profile, &self.sub) {
             (Some(p), sub) => format!("\n\n{}", vp::outline_block(p, sub.as_ref())),
             (None, Some(s)) => format!("\n\n{}", vp::submission_lines(s)),
             _ => String::new(),
+        };
+        if !self.blueprints.is_empty() {
+            s.push('\n');
+            s.push_str(&self.blueprints);
         }
+        s
     }
     /// For one section's paragraphs (`pc-compose-paragraph` in step 7).
     pub fn section(&self, title: &str) -> String {

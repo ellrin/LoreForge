@@ -85,6 +85,48 @@ fallback = "tier:fallback-balanced"
 max_tokens = 4500
 offline = false
 
+[task.pc-venue-blueprint]
+agy = true
+label = "期刊範例藍圖抽取"
+class = "tidy"
+needs = { json = true }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+max_tokens = 4000
+offline = false
+
+[task.pc-todo-generate]
+purpose = "plan"
+agy = true
+label = "實驗補足待辦清單"
+class = "create"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 4000
+offline = false
+
+[task.pc-todo-fill]
+purpose = "write"
+agy = true
+label = "待辦數據回填（追蹤修訂）"
+class = "tidy"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 4500
+offline = false
+
+[task.pc-term-normalize]
+agy = true
+label = "實驗慣用語正規化"
+class = "tidy"
+needs = { json = true }
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+max_tokens = 3000
+offline = false
+
 [task.pc-ref-queries]
 agy = true
 label = "文獻搜尋關鍵字"

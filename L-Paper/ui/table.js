@@ -1012,3 +1012,10 @@ const PCTable = (() => {
 
   return { isTable, mount, insertNew, ops: { insertRow, deleteRows, insertCol, deleteCols, merge, split, toggleRule } };
 })();
+
+// Load the Track-Changes-linked Experiment Todo module alongside the table editor.
+if (!window.PCTodos && typeof document !== "undefined") {
+  const _s = document.createElement("script");
+  _s.src = "todos.js";
+  document.head.append(_s);
+}

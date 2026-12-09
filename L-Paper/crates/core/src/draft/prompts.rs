@@ -186,8 +186,7 @@ summaries. Empty if the record shows no order.\n\
 suspected, what surprised them, what they planned next. Keep it close to their words (translate to Traditional \
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
-5. `tables`: the results tables a paper would need, built from the record: usually one main comparison and one per \
-ablation. `columns` = header (in concise academic English), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels/status/notes strictly in concise academic English (never Chinese characters and never unexplained internal script slugs like `ptx_adj`, `a2_in22k`, `E2`, `E4`, or `A3` — use readable scientific names), \
+5. `tables`: the results tables a paper would need, built from the record: include a Cohort/Dataset Characteristics table when cohort splits or sample counts are recorded, plus multi-metric benchmark/ablation tables (use real published metrics such as AUROC, AUPRC, Sens., Spec., F1, Acc., or per-pathology breakdown; NEVER invent verbose headers like `Sensitivity @ Spec 0.90` — thresholds belong once in Methods). `columns` = concise academic English header (<= 16 chars preferred), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon in imaging ML papers (use concise pure-methodology names like `Proxy DINOv3`, `ImageNet DINOv3`, `Proxy IN22k`, `ImageNet IN22k`, `Ark+`, `RAD-DINO`, `CheXzero (ZS)`), and NEVER unexplained internal script slugs like `ptx_adj`, `a2_in22k`, `fb_in22k`, `E2`, `E4`, or `A3`. \
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
 6. `conflicts`: every number that differs between the record and the paper's existing tables (Traditional Chinese, \
@@ -781,7 +780,9 @@ not in the paper's reference list.\n\
 expected direction; `pending` = the ids whose value a paragraph states or draws a conclusion from, else []. A \
 paragraph that only uses known values (other cells of the same table, other experiments) has none.\n\
 12. Planned figures and tables (listed below when there are any): `floats` = the labels a paragraph presents or \
-points to; every one is presented once, where its result is read (a workflow figure in Methods), else [].";
+points to; every one is presented once, where its result is read (a workflow figure in Methods), else [].\n\
+13. Introduction opening: open Paragraph 1 with a concrete clinical setting and quantified clinical burden / miss rates from the cited literature (preserving exact percentages and cohort denominators from the reference notes), followed by systematic-review evidence and the logical transition to automated modeling — NEVER open with a bland generic textbook sentence.\n\
+14. Terminology hygiene: NEVER use clinical-trial `arm (i)/(ii)/(iii)` labels or internal script slugs (`ptx_adj`, `a2_in22k`, `E2`, `A3`) in English outlines, prose, or float captions; always use concise pure-methodology names (e.g., `Proxy DINOv3`, `ImageNet DINOv3`, `Medical foundation models`, `Zero-shot VLM`).";
 
 pub fn outline_prompt(key_value: &str, s: &Session, lens: &Lens, style: &str, only: Option<(&str, &str)>, material: &str) -> Prompt {
     let ask = match only {

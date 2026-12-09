@@ -885,8 +885,9 @@ fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_p
         }
     }
 
-    // 3. Synthesize a compact table from matching experiments if still empty and NOT waiting on unblinded data.
-    if map.is_empty() && it.pending.is_empty() {
+    // 3. Synthesize a compact table from matching experiments if still empty (even if some cells are
+    // pending, draw all concrete recorded values so quantitative figures never degrade to empty boxes).
+    if map.is_empty() {
         let mut exp_rows: Vec<Vec<Value>> = Vec::new();
         for e in &sess.experiments {
             if !it.evidence.is_empty() && !it.evidence.iter().any(|x| x.eq_ignore_ascii_case(&e.id)) {
@@ -1125,7 +1126,7 @@ async fn generate_plot_pdf(
             format!("{caption} (preferred rendering: {})", it.rendering())
         };
         format!(
-            "{base}. Format AUROC or metric bar value labels to 3 decimal places (e.g. 0.911, 0.890, 0.620) so distinct arms do not collapse. Use institution-neutral axis labels (e.g. Internal Dev, Internal FT, Pre-FT) rather than hospital names or acronyms."
+            "{base}. Use a clean publication-grade multi-color palette distinguishing model families / training regimes (e.g., medical foundation models, proxy-pretrained, ImageNet-pretrained, zero-shot), format AUROC or metric value labels to 3 decimal places (e.g. 0.911, 0.890, 0.620), and use concise pure-methodology axis labels (never clinical-trial 'arm (i)' labels and never hospital names or acronyms)."
         )
     };
 
