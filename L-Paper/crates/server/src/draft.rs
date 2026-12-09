@@ -61,6 +61,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{name}/draft/review", post(run_review).put(put_review))
         .route("/api/papers/{name}/draft/outline", post(run_outline).put(put_outline))
         .route("/api/papers/{name}/draft/compose", post(run_compose))
+        .route("/api/papers/{name}/draft/compose-all", post(run_compose_all))
         .route("/api/papers/{name}/draft/insert", post(insert_drafts))
         .route("/api/papers/{name}/draft/audit", post(run_audit).put(put_audit))
         .route("/api/papers/{name}/draft/audit/apply", post(audit_apply))
@@ -207,6 +208,7 @@ pub(crate) struct ChapterQuery {
     chapter: Option<String>,
 }
 
+#[derive(Clone)]
 struct Ctx {
     /// Paper or book root folder (`main.tex`, `paper.toml`, `notation.json`, `book/outline.json`, `chapters/`).
     dir: PathBuf,
@@ -2830,17 +2832,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     let mut err = String::new();
     const MAX_ATTEMPTS: usize = 2;
     for _attempt in 0..MAX_ATTEMPTS {
-        let reply = if let Some(m) = env.model.as_deref() {
-            engine::raw(&engines(s), "pc-compose-paragraph", Some(m), &prompt, Some(&feedback), compose::reply_schema())
-                .await
-                .map(|(r, _)| r)?
-        } else if env.engine.is_some() {
-            writing_complete(s, "pc-compose-paragraph", env.engine, &prompt, Some(&feedback), Some(compose::reply_schema())).await?
-        } else {
-            engine::raw(&engines(s), "pc-compose-paragraph", None, &prompt, Some(&feedback), compose::reply_schema())
-                .await
-                .map(|(r, _)| r)?
-        };
+        let reply = compose_call_with_retry(s, env, &prompt, &feedback).await?;
         match compose::parse_draft(&reply) {
             Ok(mut d) => {
                 let l = s.loaded.read().await;
@@ -2953,6 +2945,287 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     }
 }
 
+fn is_transient_llm_error(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    [
+        "empty conversation id",
+        "failed to start conversation",
+        "timed out",
+        "timeout",
+        "connection",
+        "reset by peer",
+        "broken pipe",
+        "unexpected eof",
+        "temporarily unavailable",
+        "502",
+        "503",
+        "504",
+        "429",
+        "rate limit",
+        "overloaded",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+async fn compose_call_with_retry(
+    s: &Shared,
+    env: &ComposeEnv,
+    prompt: &compose::Prompt,
+    feedback: &str,
+) -> Result<String, String> {
+    const MAX_NET_RETRIES: usize = 3;
+    let mut last_err = String::new();
+    for retry in 0..MAX_NET_RETRIES {
+        let res = if let Some(m) = env.model.as_deref() {
+            engine::raw(&engines(s), "pc-compose-paragraph", Some(m), prompt, Some(feedback), compose::reply_schema())
+                .await
+                .map(|(r, _)| r)
+        } else if env.engine.is_some() {
+            writing_complete(s, "pc-compose-paragraph", env.engine, prompt, Some(feedback), Some(compose::reply_schema())).await
+        } else {
+            engine::raw(&engines(s), "pc-compose-paragraph", None, prompt, Some(feedback), compose::reply_schema())
+                .await
+                .map(|(r, _)| r)
+        };
+        match res {
+            Ok(reply) => return Ok(reply),
+            Err(e) => {
+                if retry + 1 < MAX_NET_RETRIES && is_transient_llm_error(&e) {
+                    let delay_secs = [2u64, 5, 10][retry.min(2)];
+                    tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+                    last_err = e;
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Checkpoint partial or complete drafted paragraphs for one section into `session.json` so a
+/// transient disconnect never loses already-completed paragraphs.
+async fn checkpoint_draft_section(
+    draft_dir: &Path,
+    section: &str,
+    out: &[ds::DraftPara],
+    new_symbols: &[String],
+    engine: &str,
+) -> Result<(), String> {
+    let _g = LOCK.lock().await;
+    let mut sess = load(draft_dir).map_err(|_| "讀取草稿失敗".to_string())?;
+    sess.drafts.retain(|d| d.section != section);
+    let mut syms = new_symbols.to_vec();
+    syms.sort();
+    syms.dedup();
+    sess.drafts.push(ds::DraftSection {
+        section: section.to_string(),
+        paras: out.to_vec(),
+        new_symbols: syms,
+        engine: engine.to_string(),
+        placed: false,
+    });
+    sess.drafts.sort_by_key(|d| ds::SECTIONS.iter().position(|x| *x == d.section));
+    if sess.phase < Phase::Draft {
+        sess.phase = Phase::Draft;
+    }
+    save(draft_dir, &sess).map_err(|_| "儲存草稿失敗".to_string())
+}
+
+async fn compose_section_resilient(
+    s: &Shared,
+    c: &Ctx,
+    section: &str,
+    engine_choice: Option<EngineChoice>,
+    mref: Option<String>,
+    resume: bool,
+) -> Result<usize, String> {
+    let sess = reading(load(&c.draft_dir).map_err(|_| "讀取草稿失敗".to_string())?);
+    let is_abstract = section == "Abstract";
+    let paras: Vec<ds::OutlinePara> = if is_abstract {
+        if sess.claims.is_empty() && sess.outline.is_empty() {
+            return Err("先在骨架排出段落".into());
+        }
+        vec![topaper::abstract_para(&sess, &c.key_value)]
+    } else {
+        sess.outline.iter().filter(|o| o.section == section).flat_map(|o| o.paras.clone()).collect()
+    };
+    if paras.is_empty() {
+        return Err(format!("{section} 在骨架裡還沒有段落"));
+    }
+    let env = compose_env(s, c, &sess, section, engine_choice, mref.clone()).await;
+    let engine_lbl = if let Some(m) = mref.as_deref() {
+        pc_core::draft::fallback::engine_label(m)
+    } else {
+        match resolve_engine(s, engine_choice).await {
+            Some(EngineChoice::Local) => "本機".to_string(),
+            Some(_) => pc_core::draft::fallback::engine_label(&format!("claude:{}", s.llm.model())),
+            None => String::new(),
+        }
+    };
+
+    // Resume support: keep already-drafted paragraphs whose ids match the current outline.
+    let existing: std::collections::HashMap<String, ds::DraftPara> = if resume {
+        sess.drafts
+            .iter()
+            .find(|d| d.section == section)
+            .map(|d| d.paras.iter().map(|p| (p.para.clone(), p.clone())).collect())
+            .unwrap_or_default()
+    } else {
+        std::collections::HashMap::new()
+    };
+
+    let mut new_symbols: Vec<String> = vec![];
+    let mut out: Vec<ds::DraftPara> = vec![];
+    forget_removed(&c.ws, &c.dir, section, &paras.iter().map(|p| p.id.as_str()).collect::<Vec<_>>());
+    let mut cancel = cancel_rx(s, &c.draft_dir);
+
+    for (k, p) in paras.iter().enumerate() {
+        if let Some(prev) = existing.get(&p.id) {
+            if !prev.text.trim().is_empty() {
+                out.push(prev.clone());
+                continue;
+            }
+        }
+        let earlier: Vec<String> = out.iter().map(|d| d.text.clone()).collect();
+        let res = tokio::select! {
+            _ = wait_cancel(&mut cancel) => return Err("已取消".into()),
+            res = compose_one(s, c, &sess, &env, p, k, paras.len(), &earlier, "") => res,
+        };
+        match res {
+            Ok((d, syms)) => {
+                new_symbols.extend(syms);
+                out.push(d);
+                // Persist per-paragraph checkpoint immediately so disconnects never lose completed work.
+                checkpoint_draft_section(&c.draft_dir, section, &out, &new_symbols, &engine_lbl).await?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    checkpoint_draft_section(&c.draft_dir, section, &out, &new_symbols, &engine_lbl).await?;
+    Ok(out.len())
+}
+
+#[derive(Deserialize, Default)]
+struct ComposeAllBody {
+    /// Sections to compose; defaults to all outlined body sections + Abstract.
+    #[serde(default)]
+    sections: Vec<String>,
+    /// Bounded parallel section workers (default 3, clamped 1..=5).
+    #[serde(default)]
+    concurrency: Option<usize>,
+    /// Resume from already-checkpointed paragraphs (default true).
+    #[serde(default = "default_true")]
+    resume: bool,
+    #[serde(default)]
+    engine: Option<EngineChoice>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Section-parallel resilient prose composer:
+/// - Keeps outline/skeleton single-threaded and logically unified.
+/// - Composes body sections (`Introduction`, `Methods`, `Results`, `Discussion`, `Conclusion`)
+///   in parallel with bounded concurrency (keeping sequential `&earlier` paragraph flow INSIDE each section),
+///   with per-paragraph transient retry and immediate checkpoint persistence.
+/// - Composes `Abstract` AFTER body sections finish so it summarizes the real drafted manuscript.
+/// - Runs one unified cross-manuscript `lore-notation` consistency check across all drafted sections.
+async fn run_compose_all(
+    State(s): State<Shared>,
+    AxPath(name): AxPath<String>,
+    AxQuery(q): AxQuery<ChapterQuery>,
+    body: Option<Json<ComposeAllBody>>,
+) -> Resp {
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let mref = tri!(model_ref(b.model.as_deref()));
+    let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
+    if !has_writing_engine_for(&s, b.engine, mref.as_deref()).await {
+        return bad("沒有可用的寫作引擎");
+    }
+    if s.loaded.read().await.profile.is_none() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
+    }
+    let sess = reading(tri!(load(&c.draft_dir)));
+    let requested: Vec<String> = if b.sections.is_empty() {
+        let mut secs: Vec<String> = ds::SECTIONS
+            .iter()
+            .filter(|sec| sess.outline.iter().any(|o| o.section == **sec && !o.paras.is_empty()))
+            .map(|x| (*x).to_string())
+            .collect();
+        secs.push("Abstract".into());
+        secs
+    } else {
+        b.sections.clone()
+    };
+
+    let want_abstract = requested.iter().any(|x| x == "Abstract");
+    let body_sections: Vec<String> = requested.into_iter().filter(|x| x != "Abstract").collect();
+    let concurrency = b.concurrency.unwrap_or(3).clamp(1, 5);
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
+
+    // Phase A: parallel body sections (sequential paragraphs inside each section).
+    let mut handles = Vec::new();
+    for sec in body_sections {
+        let permit = sem.clone().acquire_owned().await.expect("semaphore");
+        let s_cl = s.clone();
+        let c_cl = c.clone();
+        let m_cl = mref.clone();
+        let eng = b.engine;
+        let resume = b.resume;
+        handles.push(tokio::spawn(async move {
+            let _permit = permit;
+            let res = compose_section_resilient(&s_cl, &c_cl, &sec, eng, m_cl, resume).await;
+            (sec, res)
+        }));
+    }
+
+    let mut sections_done = Vec::new();
+    let mut failed = Vec::new();
+    for h in handles {
+        match h.await {
+            Ok((sec, Ok(n))) => sections_done.push(serde_json::json!({ "section": sec, "paragraphs": n })),
+            Ok((sec, Err(e))) => failed.push(serde_json::json!({ "section": sec, "error": e })),
+            Err(e) => failed.push(serde_json::json!({ "section": "unknown", "error": e.to_string() })),
+        }
+    }
+
+    // Phase B: Abstract after body sections converge.
+    if want_abstract && failed.is_empty() {
+        match compose_section_resilient(&s, &c, "Abstract", b.engine, mref.clone(), b.resume).await {
+            Ok(n) => sections_done.push(serde_json::json!({ "section": "Abstract", "paragraphs": n })),
+            Err(e) => failed.push(serde_json::json!({ "section": "Abstract", "error": e })),
+        }
+    }
+
+    // Phase C: Unified cross-manuscript notation / variable / equation / ref consistency sweep.
+    let final_sess = tri!(load(&c.draft_dir));
+    let not = crate::notation::load(&c.ws, &c.dir);
+    let opt = crate::notation::options(&c.ws, &c.dir);
+    let all_draft_text: String = final_sess
+        .drafts
+        .iter()
+        .flat_map(|d| d.paras.iter().map(|p| p.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let checked = crate::notation::check(&c.dir, &not, &opt, &[], &all_draft_text);
+    let mut cross_section_issues = checked.blocking;
+    cross_section_issues.extend(checked.shown);
+
+    Json(serde_json::json!({
+        "ok": failed.is_empty(),
+        "concurrency": concurrency,
+        "sections_done": sections_done,
+        "failed": failed,
+        "cross_section_issues": cross_section_issues,
+    }))
+    .into_response()
+}
+
 /// Draft one section paragraph by paragraph through the phrase bank (the
 /// same tone lock as 寫作), with the outline's unit plan, the claim register
 /// and the author's style notes as extra instructions.
@@ -2964,64 +3237,16 @@ async fn run_compose(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQu
     if !ds::SECTIONS.contains(&b.section.as_str()) && !is_abstract {
         return bad("未知的章節");
     }
-    // 骨架: the skeleton read in the shapes this step takes
-    let sess = reading(tri!(load(&c.draft_dir)));
-    let paras: Vec<ds::OutlinePara> = if is_abstract {
-        if sess.claims.is_empty() && sess.outline.is_empty() {
-            return bad("先在骨架排出段落");
-        }
-        vec![topaper::abstract_para(&sess, &c.key_value)]
-    } else {
-        sess.outline.iter().filter(|o| o.section == b.section).flat_map(|o| o.paras.clone()).collect()
-    };
-    if paras.is_empty() {
-        return bad("這個章節在骨架裡還沒有段落");
-    }
     if !has_writing_engine_for(&s, b.engine, mref.as_deref()).await {
         return bad("沒有可用的寫作引擎");
     }
     if s.loaded.read().await.profile.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "profile not loaded").into_response();
     }
-    let env = compose_env(&s, &c, &sess, &b.section, b.engine, mref.clone()).await;
-    let mut new_symbols: Vec<String> = vec![];
-    let mut out: Vec<ds::DraftPara> = vec![];
-    forget_removed(&c.ws, &c.dir, &b.section, &paras.iter().map(|p| p.id.as_str()).collect::<Vec<_>>());
-    let mut cancel = cancel_rx(&s, &c.draft_dir);
-    for (k, p) in paras.iter().enumerate() {
-        let earlier: Vec<String> = out.iter().map(|d| d.text.clone()).collect();
-        let res = tokio::select! {
-            _ = wait_cancel(&mut cancel) => return bad("已取消"),
-            res = compose_one(&s, &c, &sess, &env, p, k, paras.len(), &earlier, "") => res,
-        };
-        match res {
-            Ok((d, syms)) => {
-                new_symbols.extend(syms);
-                out.push(d);
-            }
-            Err(e) => return bad(&e),
-        }
+    if let Err(e) = compose_section_resilient(&s, &c, &b.section, b.engine, mref, false).await {
+        return bad(&e);
     }
-    let _g = LOCK.lock().await;
-    let mut sess = tri!(load(&c.draft_dir));
-    sess.drafts.retain(|d| d.section != b.section);
-    new_symbols.sort();
-    new_symbols.dedup();
-    let engine = if let Some(m) = mref.as_deref() {
-        pc_core::draft::fallback::engine_label(m)
-    } else {
-        match resolve_engine(&s, b.engine).await {
-            Some(EngineChoice::Local) => "本機".to_string(),
-            Some(_) => pc_core::draft::fallback::engine_label(&format!("claude:{}", s.llm.model())),
-            None => String::new(),
-        }
-    };
-    sess.drafts.push(ds::DraftSection { section: b.section.clone(), paras: out, new_symbols, engine, placed: false });
-    sess.drafts.sort_by_key(|d| ds::SECTIONS.iter().position(|x| *x == d.section));
-    if sess.phase < Phase::Draft {
-        sess.phase = Phase::Draft;
-    }
-    tri!(save(&c.draft_dir, &sess));
+    let sess = tri!(load(&c.draft_dir));
     tri!(view(&c, &sess))
 }
 
