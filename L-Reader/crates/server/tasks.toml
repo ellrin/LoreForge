@@ -19,7 +19,7 @@
 label = "翻譯"
 class = "tidy"
 agy = true
-default = "claude:selected"
+default = "tier:balanced"
 fallback = "local:current"
 offline = true
 
@@ -28,7 +28,7 @@ label = "名詞分類"
 class = "tidy"
 agy = true
 needs = { context = 16000 }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:current"
 max_tokens = 8000
 
@@ -37,7 +37,7 @@ label = "段落分析"
 class = "tidy"
 agy = true
 needs = { context = 8000 }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:current"
 max_tokens = 1500
 
@@ -46,7 +46,7 @@ label = "筆記濃縮"
 class = "tidy"
 agy = true
 needs = { context = 8000 }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:current"
 max_tokens = 1500
 
@@ -55,7 +55,7 @@ label = "整理整篇方程式"
 class = "create"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
+default = "tier:balanced"
 fallback = "local:current"
 offline = true
 max_tokens = 8000

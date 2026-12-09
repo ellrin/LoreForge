@@ -96,7 +96,12 @@ fn clean_english_latex(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let converted = lore_notation::unicode::prose_to_latex(&normalize_ascii_punct(trimmed));
+    let dejargon = trimmed
+        .replace("nine model arms", "nine candidate models")
+        .replace("Nine model arms", "Nine candidate models")
+        .replace("model arms", "candidate models")
+        .replace("Model arms", "Candidate models");
+    let converted = lore_notation::unicode::prose_to_latex(&normalize_ascii_punct(&dejargon));
     let out = converted.trim();
     if !out.is_empty() && out.is_ascii() {
         Some(out.to_string())
@@ -912,7 +917,89 @@ fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_p
         }
     }
 
-    map
+    // Split heterogeneous summary tables into homogeneous unit/scale buckets so a single bar chart
+    // never mixes unitless ratios/AUROCs (<= 2.5), percentages (2.5..=100), and raw counts (> 100),
+    // and never forces unrelated metrics onto the same y-axis across multi-panel plots.
+    let mut split_map: BTreeMap<String, lore_plot::Table> = BTreeMap::new();
+    for (k, pt) in map {
+        let is_metric_kv = pt.columns.len() <= 3
+            && pt.columns.first().is_some_and(|c| {
+                let l = c.to_ascii_lowercase();
+                l.contains("metric") || l.contains("analysis") || l.contains("item")
+            })
+            && pt.rows.len() >= 4;
+        if !is_metric_kv {
+            split_map.insert(k, pt);
+            continue;
+        }
+        let mut pct_rows = Vec::new();
+        let mut count_rows = Vec::new();
+        let mut small_rows = Vec::new();
+        for row in &pt.rows {
+            let label = row.first().and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            let val = row.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+            if val.abs() > 100.0 || label.contains("per 100") || label.contains("count") {
+                count_rows.push(row.clone());
+            } else if val.abs() > 2.5 || label.contains('%') || label.contains("rate") || label.contains("evidence") || label.contains("proportion") {
+                pct_rows.push(row.clone());
+            } else {
+                small_rows.push(row.clone());
+            }
+        }
+        let non_empty_buckets = [!pct_rows.is_empty(), !count_rows.is_empty(), !small_rows.is_empty()]
+            .into_iter()
+            .filter(|b| *b)
+            .count();
+        if non_empty_buckets <= 1 {
+            split_map.insert(k, pt);
+            continue;
+        }
+        // Keep only buckets whose rows overlap the figure's label/caption topic when possible.
+        let fig_tokens = tokenize(&format!("{} {} {}", it.label, it.caption, it.supports));
+        let relevance = |rows: &[Vec<Value>]| -> usize {
+            rows.iter()
+                .map(|r| {
+                    let lbl = r.first().and_then(Value::as_str).unwrap_or("");
+                    tokenize(lbl).intersection(&fig_tokens).count()
+                })
+                .sum()
+        };
+        let mut buckets: Vec<(&str, &str, Vec<Vec<Value>>, usize)> = vec![
+            ("pct", "Proportions & Rates (%)", pct_rows, 0),
+            ("count", "Alert Counts (per 100 CXRs)", count_rows, 0),
+            ("metric", "Ratios & AUROC Gaps", small_rows, 0),
+        ];
+        for b in &mut buckets {
+            b.3 = relevance(&b.2);
+        }
+        let any_rel = buckets.iter().any(|b| !b.2.is_empty() && b.3 > 0);
+        for (suffix, title, rows, rel) in buckets {
+            if rows.is_empty() {
+                continue;
+            }
+            if any_rel && rel == 0 && rows.len() < 2 {
+                continue;
+            }
+            // For figures specifically about epoch selection / stratification, exclude unrelated alert/validity % buckets
+            let fig_low = format!("{} {}", it.label, it.caption).to_ascii_lowercase();
+            if (fig_low.contains("epoch") || fig_low.contains("stratification"))
+                && suffix != "metric"
+                && rel == 0
+            {
+                continue;
+            }
+            split_map.insert(
+                format!("{k}_{suffix}"),
+                lore_plot::Table {
+                    name: format!("{}: {title}", pt.name),
+                    columns: pt.columns.clone(),
+                    rows,
+                },
+            );
+        }
+    }
+
+    split_map
 }
 
 // ── Section placement & inspection helpers ──────────────────────────────────
@@ -1060,8 +1147,10 @@ async fn generate_flow_pdf(
         description: desc,
         doc: paper_name,
         page: Some(lore_flow::figure::PageSpec {
-            width_pt: 460.0,
-            ratio: [16, 9],
+            // Match single-column journal textwidth (~372pt in JIIM/Springer) with a compact 2:1
+            // aspect ratio so text stays legible after LaTeX scaling without excess vertical sky.
+            width_pt: 372.0,
+            ratio: [2, 1],
             arrangement: String::new(),
         }),
         ..Default::default()
@@ -1126,7 +1215,7 @@ async fn generate_plot_pdf(
             format!("{caption} (preferred rendering: {})", it.rendering())
         };
         format!(
-            "{base}. Use a clean publication-grade multi-color palette distinguishing model families / training regimes (e.g., medical foundation models, proxy-pretrained, ImageNet-pretrained, zero-shot), format AUROC or metric value labels to 3 decimal places (e.g. 0.911, 0.890, 0.620), and use concise pure-methodology axis labels (never clinical-trial 'arm (i)' labels and never hospital names or acronyms)."
+            "{base}. Align visual styling with published JIIM/Springer radiology figures and Lore palettes: use a cohesive colorblind-safe multi-color palette (`tol-muted` / `okabe-ito`) distinguishing model families or training regimes (medical foundation models, proxy-pretrained, ImageNet-pretrained, zero-shot), clean white background with subtle horizontal gridlines, crisp 3-decimal value labels (e.g. 0.911, 0.890, 0.620), and concise pure-methodology axis labels (never clinical-trial 'arm (i)' labels and never hospital names or acronyms). CRITICAL: If there are multiple panels, each panel MUST plot a distinct data table ID (never plot the exact same table in multiple panels); if only one data table is provided, output a single clean panel."
         )
     };
 
@@ -1139,7 +1228,37 @@ async fn generate_plot_pdf(
         examples: &examples,
     };
 
-    let (spec, _engine) = lore_plot::propose::propose(&AutoPlotLlm(s.clone()), &ask).await?;
+    let (mut spec, _engine) = lore_plot::propose::propose(&AutoPlotLlm(s.clone()), &ask).await?;
+    // Ensure a cohesive colorblind-safe publication palette (aligned with JIIM / Lore aesthetics)
+    // when the style doesn't already specify an explicit palette override.
+    if spec.set.get("colors.palette").is_none() {
+        spec.set.insert(
+            "colors.palette".into(),
+            serde_json::json!(["#332288", "#44AA99", "#0072B2", "#E69F00", "#CC6677", "#88CCEE", "#117733", "#882255"]),
+        );
+    }
+    // Deduplicate panels that accidentally reference the exact same table & x/y columns, and
+    // enable distinct category palette coloring on single-series model comparison bar charts.
+    if spec.panels.len() > 1 {
+        let mut seen_sigs: BTreeSet<(String, String, String)> = BTreeSet::new();
+        spec.panels.retain(|p| {
+            let d_key = p.data.clone().unwrap_or_default();
+            let x_key = p.x.clone().unwrap_or_default();
+            let y_key = p.series.first().and_then(|s| s.y.clone()).or_else(|| p.y.clone()).unwrap_or_default();
+            seen_sigs.insert((d_key, x_key, y_key))
+        });
+        if spec.panels.len() == 1 {
+            spec.rest.insert("grid".into(), serde_json::json!({ "cols": 1, "rows": 1, "gap": 14.0, "labels": "none" }));
+        }
+    }
+    for p in &mut spec.panels {
+        if p.kind == "bar" && p.series.len() <= 1 {
+            let opts = p.rest.entry("opts").or_insert_with(|| serde_json::json!({}));
+            if let Some(m) = opts.as_object_mut() {
+                m.entry("multicolor").or_insert(Value::Bool(true));
+            }
+        }
+    }
 
     let figs = dir.join("figures");
     let stem_save = stem.to_string();
@@ -1183,7 +1302,7 @@ async fn translate_cjk_tables(s: &crate::Shared, sess: &Session) -> Session {
         return out;
     }
     let prompt = pc_core::compose::Prompt {
-        system: "Translate each short Traditional Chinese scientific table cell or note into concise publication-grade English for a medical imaging journal table. Preserve all numbers, model names, arm labels, and symbols verbatim. Reply with JSON only: {\"translations\": [{\"src\": \"...\", \"en\": \"...\"}]}.".into(),
+        system: "Translate each short Traditional Chinese scientific table cell or note into concise publication-grade English for a medical imaging journal table. Preserve all numbers, model names, and symbols verbatim, and replace any clinical-trial 'arm (i)' jargon with concise pure-methodology names. Reply with JSON only: {\"translations\": [{\"src\": \"...\", \"en\": \"...\"}]}.".into(),
         user: serde_json::to_string_pretty(&strings).unwrap_or_default(),
     };
     let schema = serde_json::json!({

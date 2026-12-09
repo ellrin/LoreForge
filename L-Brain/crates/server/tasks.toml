@@ -26,6 +26,6 @@ label = "收件：句子變句型"
 class = "tidy"
 agy = true
 needs = { json = true }
-default = "claude:selected"
+default = "tier:fast"
 fallback = "local:current"
 offline = true

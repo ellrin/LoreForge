@@ -403,11 +403,56 @@ pub fn width(s: &str, size: f64) -> f64 {
     w
 }
 
-/// Lines of a label: a real line break or LaTeX's `\\` starts a new line.
-/// Accidental double breaks (e.g. `\\\\` from over-escaped JSON/DSL) are collapsed so labels do not
-/// sprout phantom blank gaps between title and subtitle lines.
+/// Lines of a label: a real line break or LaTeX's `\\` (outside `$...$` math) starts a new line.
+/// Never splits inside `$...$` math spans (so double-escaped `\\%` or `\\to` inside math stays
+/// intact as `\%` / `\to` instead of shattering into unclosed `$` fragments).
 pub fn lines(s: &str) -> Vec<String> {
-    let raw: Vec<String> = s.replace("\\\\", "\n").split('\n').map(|l| l.trim().to_string()).collect();
+    let mut normalized = String::with_capacity(s.len());
+    let cs: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mut in_math = false;
+    while i < cs.len() {
+        let c = cs[i];
+        if c == '\\' && i + 1 < cs.len() && cs[i + 1] == '$' {
+            normalized.push('\\');
+            normalized.push('$');
+            i += 2;
+            continue;
+        }
+        if c == '$' {
+            in_math = !in_math;
+            normalized.push('$');
+            i += 1;
+            continue;
+        }
+        if c == '\\' && i + 1 < cs.len() && cs[i + 1] == '\\' {
+            if in_math {
+                // Inside math, `\\` before `%`, `_`, `&`, `#`, or a TeX command letter is an
+                // over-escaped single backslash (`\\%` → `\%`, `\\to` → `\to`), never a line break.
+                let next = cs.get(i + 2).copied();
+                if next.is_some_and(|ch| ch.is_ascii_alphabetic() || "%_&#{}".contains(ch)) {
+                    normalized.push('\\');
+                } else {
+                    normalized.push(' ');
+                }
+                i += 2;
+                continue;
+            }
+            // Outside math, treat `\\` as a line break (unless followed immediately by `%` etc.).
+            let next = cs.get(i + 2).copied();
+            if next.is_some_and(|ch| "%_&#".contains(ch)) {
+                normalized.push(next.unwrap());
+                i += 3;
+                continue;
+            }
+            normalized.push('\n');
+            i += 2;
+            continue;
+        }
+        normalized.push(c);
+        i += 1;
+    }
+    let raw: Vec<String> = normalized.split('\n').map(|l| l.trim().to_string()).collect();
     let non_empty: Vec<String> = raw.iter().filter(|l| !l.is_empty()).cloned().collect();
     if non_empty.is_empty() { raw } else { non_empty }
 }

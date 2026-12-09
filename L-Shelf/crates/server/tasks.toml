@@ -22,7 +22,8 @@ label = "卡片標題"
 class = "tidy"
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:haiku"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 max_tokens = 8000
 
 # 歸位 (author, 2026-11-13): a paper or slide deck the rules cannot place goes to cloud with
@@ -32,7 +33,8 @@ label = "歸位：論文主題"
 class = "tidy"
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:haiku"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 max_tokens = 4000
 
 [task.shelf-filing-files]

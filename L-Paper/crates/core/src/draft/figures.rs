@@ -278,7 +278,12 @@ pub fn reconcile(sess: &mut Session) {
 /// The kept items for the outline and the drafts.
 pub fn outline_block(sess: &Session) -> String {
     let Some(plan) = &sess.figures else { return String::new() };
-    let kept: Vec<&PlannedFloat> = plan.kept().collect();
+    let mut kept: Vec<&PlannedFloat> = plan.kept().collect();
+    if kept.is_empty() {
+        // When items have not been explicitly kept/dropped yet, still pass non-dropped planned labels
+        // so outline paragraphs never invent mismatched `\ref{tab:...}` / `\ref{fig:...}` labels.
+        kept = plan.items.iter().filter(|it| it.status != Status::Removed).collect();
+    }
     if kept.is_empty() {
         return String::new();
     }

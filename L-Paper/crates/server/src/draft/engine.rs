@@ -528,11 +528,15 @@ mod tests {
             fn candidates(&self, task: &str, _picked: Option<&str>) -> Vec<String> {
                 let t = crate::llm::Llm::task_table(None).unwrap();
                 let t = &t.task[task];
-                [Some(t.default.clone()), t.fallback.clone()].into_iter().flatten().collect()
+                [Some(t.default.clone()), t.fallback.clone()]
+                    .into_iter()
+                    .flatten()
+                    .map(|r| lore_llm::model_tiers::resolve(&r).unwrap_or(r))
+                    .collect()
             }
             async fn complete(&self, _task: &str, model_ref: &str, _prompt: &Prompt, _extra: Option<&str>, _schema: Value) -> Result<String, String> {
                 match model_ref {
-                    "claude:opus" => Err("API Error: Opus 5.5's safeguards flagged this message".into()),
+                    "claude:opus" | "agy:gemini-4-hydrogen-high" | "agy:gemini-4-neon-medium" => Err("API Error: safeguards flagged this message".into()),
                     "claude:sonnet" => Ok("{\"ok\":true}".into()),
                     m => Err(format!("{m} must not run")),
                 }
@@ -564,7 +568,8 @@ mod tests {
         let t = crate::llm::Llm::task_table(None).unwrap();
         let settings = lore_llm::shared::EngineSettings::default();
         for id in ["pc-draft-candidates", "pc-draft-record", "pc-draft-plan", "pc-draft-turn", "pc-draft-claims", "pc-draft-review", "pc-draft-outline", "pc-draft-audit", "pc-draft-revise"] {
-            assert!(t.task[id].default.starts_with("claude:") || t.task[id].default.starts_with("agy:"), "{id}: cloud first");
+            let def = lore_llm::model_tiers::resolve(&t.task[id].default).unwrap();
+            assert!(def.starts_with("claude:") || def.starts_with("agy:"), "{id}: cloud first (got {def})");
             let cands = lore_llm::router::plan(id, &t.task[id], None, &Default::default(), Some(&settings)).candidates;
             assert_eq!(cands.last().map(String::as_str), Some("local:current"), "{id}: {cands:?}");
             assert_ne!(t.task[id].offline, Some(false), "{id} runs offline on the local model");
@@ -669,9 +674,10 @@ mod tests {
         assert_eq!(used.label, "gemini-4-hydrogen-low", "the interview stays on its fast model");
         assert!(e.tasks.lock().unwrap().iter().all(|t| t == "pc-draft-turn"));
         let t = crate::llm::Llm::task_table(None).unwrap();
-        assert_eq!(t.task["pc-draft-turn"].default, "agy:gemini-4-hydrogen-low");
-        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref(), Some("claude:haiku"));
-        assert_eq!(t.task["pc-draft-candidates"].default, "agy:gemini-4-neon-medium");
+        let res = |r: &str| lore_llm::model_tiers::resolve(r).unwrap();
+        assert_eq!(res(&t.task["pc-draft-turn"].default), "agy:gemini-4-hydrogen-low");
+        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref().map(res).as_deref(), Some("claude:haiku"));
+        assert_eq!(res(&t.task["pc-draft-candidates"].default), "agy:gemini-4-neon-medium");
     }
 
     #[tokio::test]

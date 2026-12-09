@@ -5,7 +5,7 @@
 label = "語句潤飾"
 class = "create"
 needs = { json = true }
-default = "claude:selected"
+default = "tier:balanced"
 fallback = "local:current"
 offline = true
 # the only task that may name `agy:<model>` (Google through the Antigravity CLI), by request or override only

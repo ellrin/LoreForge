@@ -182,6 +182,11 @@ impl TaskSpec {
         }
     }
 
+    /// Semantic tier id when `default` is `tier:<name>` (e.g. `fast`, `balanced`, `strong`, `deep`).
+    pub fn tier_id(&self) -> Option<&str> {
+        self.default.trim().strip_prefix(crate::model_tiers::PREFIX).map(str::trim).filter(|s| !s.is_empty())
+    }
+
     /// May this named model answer the step at all? An Antigravity model needs the task's
     /// leave (`agy = true`).
     pub fn takes(&self, model_ref: &str) -> bool {
@@ -201,15 +206,17 @@ impl TaskTable {
         let mut t: TaskTable = toml::from_str(s).map_err(|e| format!("tasks.toml：{e}"))?;
         for (id, spec) in &mut t.task {
             spec.agy |= spec.image; // a picture task is an Antigravity task
-            spec.default = crate::model_tiers::resolve(&spec.default)
+            // Validate tier aliases now without erasing `tier:<name>` so runtime `[tiers]`
+            // edits in `private/shared/engine.toml` take effect immediately on the next call.
+            crate::model_tiers::resolve(&spec.default)
                 .map_err(|e| format!("[task.{id}] default：{e}"))?;
-            if let Some(fb) = spec.fallback.as_mut() {
-                *fb = crate::model_tiers::resolve(fb)
+            if let Some(fb) = spec.fallback.as_deref() {
+                crate::model_tiers::resolve(fb)
                     .map_err(|e| format!("[task.{id}] fallback：{e}"))?;
             }
         }
-        for (id, r) in &mut t.overrides {
-            *r = crate::model_tiers::resolve(r)
+        for (id, r) in &t.overrides {
+            crate::model_tiers::resolve(r)
                 .map_err(|e| format!("[override] {id}：{e}"))?;
         }
         t.check()?;
@@ -221,14 +228,16 @@ impl TaskTable {
         for (id, t) in &self.task {
             for (what, r) in [("default", Some(&t.default)), ("fallback", t.fallback.as_ref())] {
                 let Some(r) = r else { continue };
-                let m = ModelRef::parse(r).map_err(|e| format!("[task.{id}] {what}：{e}"))?;
+                let resolved = crate::model_tiers::resolve(r).map_err(|e| format!("[task.{id}] {what}：{e}"))?;
+                let m = ModelRef::parse(&resolved).map_err(|e| format!("[task.{id}] {what}：{e}"))?;
                 if matches!(m, ModelRef::Agy(_)) && !t.agy {
                     return Err(format!("[task.{id}] {what}：這個任務不能使用 Google 模型"));
                 }
             }
         }
         for (id, r) in &self.overrides {
-            ModelRef::parse(r).map_err(|e| format!("[override] {id}：{e}"))?;
+            let resolved = crate::model_tiers::resolve(r).map_err(|e| format!("[override] {id}：{e}"))?;
+            ModelRef::parse(&resolved).map_err(|e| format!("[override] {id}：{e}"))?;
         }
         Ok(())
     }
@@ -470,16 +479,23 @@ pub struct Plan {
     pub mode: RouteMode,
 }
 
-/// Resolve a `tier:<name>` alias if known, otherwise pass the trimmed ref through
-/// (unknown tiers are kept intact so `ModelRef::parse` reports the exact error).
-fn resolve_ref(r: &str) -> String {
-    crate::model_tiers::resolve(r).unwrap_or_else(|_| r.trim().to_string())
+/// Resolve a `tier:<name>` alias against shared `engine.toml [tiers]` first, then
+/// `model_tiers.toml` / bundled defaults; otherwise pass the trimmed ref through.
+fn resolve_ref(r: &str, s: Option<&EngineSettings>, spec: Option<&TaskSpec>) -> String {
+    let trimmed = r.trim();
+    if let Some(name) = trimmed.strip_prefix(crate::model_tiers::PREFIX) {
+        let name = name.trim();
+        if let Some(m) = s.and_then(|st| st.tiers.get(name)).filter(|m| spec.is_none_or(|sp| sp.takes(m))) {
+            return m.trim().to_string();
+        }
+    }
+    crate::model_tiers::resolve(trimmed).unwrap_or_else(|_| trimmed.to_string())
 }
 
-/// `tier:<name>` → concrete model ref, `claude:selected` → the shared Claude model,
-/// `claude:` → the shared way in.
-fn rewrite(r: &str, s: &EngineSettings) -> String {
-    let r = resolve_ref(r);
+/// `tier:<name>` → concrete model ref (preferring shared `[tiers]`), `claude:selected` → the
+/// shared Claude model, `claude:` → the shared way in.
+fn rewrite(r: &str, s: &EngineSettings, spec: Option<&TaskSpec>) -> String {
+    let r = resolve_ref(r, Some(s), spec);
     match ModelRef::parse(&r) {
         Ok(ModelRef::Claude { model, via }) => {
             let model = match &s.claude_model {
@@ -516,7 +532,7 @@ fn push(out: &mut Vec<String>, r: String) {
 ///   `local:current` when it names no model of that kind. `auto` orders them by the
 ///   class ([`TaskClass::auto_order`]); `cloud` / `local` keep only that kind.
 pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOptions, settings: Option<&EngineSettings>) -> Plan {
-    let rw = |r: &str| settings.map_or_else(|| resolve_ref(r), |s| rewrite(r, s));
+    let rw = |r: &str| settings.map_or_else(|| resolve_ref(r, None, Some(spec)), |s| rewrite(r, s, Some(spec)));
     // every ref the task could use, for the alternative
     let mut pool: Vec<String> = Vec::new();
     for r in [saved.clone(), Some(spec.default.clone()), spec.fallback.clone(), Some(format!("claude:{CLAUDE_SELECTED}")), Some(format!("local:{LOCAL_CURRENT}"))]
@@ -537,16 +553,6 @@ pub fn plan(task: &str, spec: &TaskSpec, saved: Option<String>, opts: &RouteOpti
     // choice above still wins for its one call)
     if opts.override_ref.is_none()
         && let Some(r) = settings.and_then(|s| s.models.get(task))
-    {
-        let r = rw(r);
-        let k = EngineKind::of(&r);
-        return Plan { candidates: vec![r], only: Some(k), by_route: true, others: vec![], mode: RouteMode::Auto };
-    }
-    // the model named for the step's purpose (規劃設計 = …, in every app), when it can answer this
-    // step; a step it cannot answer (an Antigravity model for one that was not opened to it)
-    // keeps its own order
-    if opts.override_ref.is_none()
-        && let Some(r) = settings.and_then(|s| s.purposes.get(spec.purpose_id())).filter(|r| spec.takes(r))
     {
         let r = rw(r);
         let k = EngineKind::of(&r);
@@ -1260,7 +1266,8 @@ max_tokens = 9000
                 match ModelRef::parse(r).unwrap() {
                     ModelRef::Local(m) => assert!(cat.resolve_local(&m, |_| false).is_some(), "{id}: {r}"),
                     ModelRef::Claude { model, .. } => assert!(cat.cloud_model(&model).is_some(), "{id}: {r}"),
-                    ModelRef::Mock(_) | ModelRef::Agy(_) => panic!("no mocks or agy in the sample"),
+                    ModelRef::Agy(m) => assert!(!m.trim().is_empty() && spec.agy, "{id}: {r}"),
+                    ModelRef::Mock(_) => panic!("no mocks in the sample"),
                 }
             }
         }
@@ -1362,7 +1369,7 @@ max_tokens = 9000
         });
         let r = Router::new(TaskTable::bundled(), f);
         assert_eq!(r.provider_for("sc-crop-modules").await.unwrap().provider.id(), "claude:claude-opus-5-5");
-        assert_eq!(r.provider_for("kb-summarize-card").await.unwrap().provider.id(), "claude:claude-haiku-5-5");
+        assert_eq!(r.provider_for("kb-summarize-card").await.unwrap().provider.id(), "agy:gemini-4-hydrogen-low");
         r.set_online(false);
         let route = r.provider_for("sc-slide-content").await.unwrap();
         assert_eq!(route.provider.id(), "llama-server:gemma-4-12b-q8");
@@ -1386,22 +1393,21 @@ max_tokens = 9000
         // one call may still name its own
         assert_eq!(plan("w", spec, None, &RouteOptions::only("claude:haiku"), Some(&s)).candidates, vec!["claude:haiku".to_string()]);
         // another task is untouched
-        assert_eq!(plan("other", spec, None, &RouteOptions::default(), Some(&s)).candidates.first().map(String::as_str), Some("claude:opus"));        // a purpose's model covers every step of that purpose, the task's own named model wins,
-        // and an Antigravity model is skipped for a step that was not opened to it
-        let t2 = TaskTable::parse("[task.a]\ndefault = \"claude:opus\"\npurpose = \"plan\"\nagy = true\n[task.b]\ndefault = \"claude:sonnet\"\npurpose = \"plan\"\n[task.c]\ndefault = \"claude:haiku\"\nclass = \"ask\"\n[task.v]\ndefault = \"claude:opus\"\npurpose = \"plan\"\nneeds = { vision = true }\n").unwrap();
-        assert_eq!((t2.task["a"].purpose_id(), t2.task["c"].purpose_id(), t2.task["v"].purpose_id()), ("plan", "chat", "see"));
+        assert_eq!(plan("other", spec, None, &RouteOptions::default(), Some(&s)).candidates.first().map(String::as_str), Some("claude:opus"));
+        // shared `[tiers]` resolves `tier:<name>` live on every call; per-task `[overrides]` wins;
+        // legacy `[purpose]` no longer hijacks tier routing.
+        let t2 = TaskTable::parse("[task.a]\ndefault = \"tier:balanced\"\nagy = true\n[task.b]\ndefault = \"tier:deep\"\nagy = true\n[task.c]\ndefault = \"claude:haiku\"\nclass = \"ask\"\n").unwrap();
+        assert_eq!((t2.task["a"].tier_id(), t2.task["b"].tier_id(), t2.task["c"].tier_id()), (Some("balanced"), Some("deep"), None));
         let mut s2 = EngineSettings::default();
-        s2.purposes.insert("plan".into(), "claude:fable".into());
-        for id in ["a", "b"] {
-            assert_eq!(plan(id, &t2.task[id], None, &RouteOptions::default(), Some(&s2)).candidates, vec!["claude:fable".to_string()], "{id}");
-        }
-        assert!(!plan("c", &t2.task["c"], None, &RouteOptions::default(), Some(&s2)).candidates.contains(&"claude:fable".to_string()), "another purpose is untouched");
-        assert_eq!(plan("v", &t2.task["v"], None, &RouteOptions::default(), Some(&s2)).candidates.first().map(String::as_str), Some("claude:opus"), "a step that sees is its own purpose");
-        s2.purposes.insert("plan".into(), "agy:m-1".into());
-        assert_eq!(plan("a", &t2.task["a"], None, &RouteOptions::default(), Some(&s2)).candidates, vec!["agy:m-1".to_string()]);
-        assert_eq!(plan("b", &t2.task["b"], None, &RouteOptions::default(), Some(&s2)).candidates.first().map(String::as_str), Some("claude:sonnet"), "not opened to Antigravity: its own order");
+        s2.purposes.insert("write".into(), "claude:fable".into());
+        assert_ne!(plan("a", &t2.task["a"], None, &RouteOptions::default(), Some(&s2)).candidates.first().map(String::as_str), Some("claude:fable"), "legacy purpose does not hijack tier routing");
+        s2.tiers.insert("balanced".into(), "agy:custom-balanced".into());
+        s2.tiers.insert("deep".into(), "claude:opus".into());
+        assert_eq!(plan("a", &t2.task["a"], None, &RouteOptions::default(), Some(&s2)).candidates.first().map(String::as_str), Some("agy:custom-balanced"));
+        assert_eq!(plan("b", &t2.task["b"], None, &RouteOptions::default(), Some(&s2)).candidates.first().map(String::as_str), Some("claude:opus"));
+        assert_eq!(plan("c", &t2.task["c"], None, &RouteOptions::default(), Some(&s2)).candidates.first().map(String::as_str), Some("claude:haiku"), "non-tier task untouched");
         s2.models.insert("a".into(), "claude:haiku".into());
-        assert_eq!(plan("a", &t2.task["a"], None, &RouteOptions::default(), Some(&s2)).candidates, vec!["claude:haiku".to_string()], "the step's own model wins");
+        assert_eq!(plan("a", &t2.task["a"], None, &RouteOptions::default(), Some(&s2)).candidates, vec!["claude:haiku".to_string()], "the step's own override wins over [tiers]");
     }
 
     #[tokio::test]
@@ -1589,10 +1595,20 @@ write = "tier:strong"
 "#,
         )
         .unwrap();
-        assert_eq!(t.task["write"].default, "agy:gemini-4-hydrogen-medium");
-        assert_eq!(t.task["write"].fallback.as_deref(), Some("claude:sonnet"));
-        assert_eq!(t.task["plain"].default, "claude:haiku");
-        assert_eq!(t.overrides["write"], "agy:gemini-4-hydrogen-high");
+        // Tier refs stay symbolic in TaskTable so live `[tiers]` updates in engine.toml take
+        // effect on every subsequent call, while `plan()` resolves them against active tiers.
+        assert_eq!(t.task["write"].default, "tier:balanced");
+        assert_eq!(t.task["write"].fallback.as_deref(), Some("tier:fallback-balanced"));
+        assert_eq!(t.task["plain"].default, "tier:fallback-fast");
+        assert_eq!(t.overrides["write"], "tier:strong");
+        assert_eq!(
+            plan("write", &t.task["write"], None, &RouteOptions::default(), Some(&EngineSettings::default())).candidates,
+            vec!["agy:gemini-4-hydrogen-medium".to_string(), "claude:sonnet".to_string()]
+        );
+        assert_eq!(
+            plan("plain", &t.task["plain"], None, &RouteOptions::default(), Some(&EngineSettings::default())).candidates,
+            vec!["claude:haiku".to_string()]
+        );
 
         // A tier that resolves to agy:* is refused when agy = false.
         let err = TaskTable::parse("[task.no_agy]\ndefault = \"tier:balanced\"\n").unwrap_err();

@@ -1110,17 +1110,38 @@ fn make_grid(g: &Graph, lay: &Layout, fixed: &[[End; 2]], extra_x: &[f64], extra
         if only.is_some_and(|o| o != pi) {
             continue;
         }
-        // gaps between this panel and its neighbours, and a channel inside each border
+        // gaps between this panel and its neighbours: offer 3 parallel bus lanes (0.28 / 0.50 / 0.72)
+        // when the gap is wide enough so multiple cross-panel arrows separate cleanly without overlapping.
         for q in lay.panels[pi + 1..].iter().filter(|_| only.is_none()) {
             if q.rect.x >= p.rect.right() - 1e-6 {
+                let g = q.rect.x - p.rect.right();
                 lx.push(((p.rect.right() + q.rect.x) / 2.0, GAP, true));
+                if g >= 10.0 {
+                    lx.push((p.rect.right() + g * 0.28, GAP + 0.05, true));
+                    lx.push((p.rect.right() + g * 0.72, GAP + 0.05, true));
+                }
             } else if p.rect.x >= q.rect.right() - 1e-6 {
+                let g = p.rect.x - q.rect.right();
                 lx.push(((q.rect.right() + p.rect.x) / 2.0, GAP, true));
+                if g >= 10.0 {
+                    lx.push((q.rect.right() + g * 0.28, GAP + 0.05, true));
+                    lx.push((q.rect.right() + g * 0.72, GAP + 0.05, true));
+                }
             }
             if q.rect.y >= p.rect.bottom() - 1e-6 {
+                let g = q.rect.y - p.rect.bottom();
                 ly.push(((p.rect.bottom() + q.rect.y) / 2.0, GAP, true));
+                if g >= 10.0 {
+                    ly.push((p.rect.bottom() + g * 0.28, GAP + 0.05, true));
+                    ly.push((p.rect.bottom() + g * 0.72, GAP + 0.05, true));
+                }
             } else if p.rect.y >= q.rect.bottom() - 1e-6 {
+                let g = p.rect.y - q.rect.bottom();
                 ly.push(((q.rect.bottom() + p.rect.y) / 2.0, GAP, true));
+                if g >= 10.0 {
+                    ly.push((q.rect.bottom() + g * 0.28, GAP + 0.05, true));
+                    ly.push((q.rect.bottom() + g * 0.72, GAP + 0.05, true));
+                }
             }
         }
         if !p.bare {

@@ -178,8 +178,11 @@
       }
       // horizontal bars: the first category on top
       const n = ser.length || 1;
-      const tops = cats.map((_, k) => (stacked ? ser.reduce((a, r) => a + (isNum(r.ys[k]) ? r.ys[k] : 0), 0) : Math.max(...ser.map((r) => (r.ys[k] ?? 0) + (r.err?.[k] ?? 0)))));
-      const vals = stacked ? tops.concat(0) : ser.flatMap((r) => r.ys.map((y, k) => y + (r.err?.[k] ?? 0)).concat(r.ys.map((y, k) => y - (r.err?.[k] ?? 0))));
+      const errAt = (r, k) => (isNum(r.err?.[k]) ? r.err[k] : 0);
+      const tops = cats.map((_, k) => (stacked ? ser.reduce((a, r) => a + (isNum(r.ys[k]) ? r.ys[k] : 0), 0) : Math.max(...ser.map((r) => (isNum(r.ys[k]) ? r.ys[k] + errAt(r, k) : -Infinity)))));
+      const vals = stacked
+        ? tops.concat(0)
+        : ser.flatMap((r) => r.ys.flatMap((y, k) => (isNum(y) ? [y + errAt(r, k), y - errAt(r, k)] : [])));
       const zero = !(isNum((horiz ? p.xaxis : p.yaxis)?.min));
       const catAx = { kind: "band", cats, reverse: horiz }, valAx = { kind: "linear", values: vals, zero: zero && !p.opts?.zoom, fixed: percent ? [0, 100] : undefined };
       const groupW = (step) => Math.abs(step) * st.bars.width;
@@ -198,7 +201,7 @@
           const g = Math.abs(band.step) * (st.bars.gap ?? 0);
           return band(k) - groupW(band.step) / 2 + si * (barW(band.step) + g) + barW(band.step) / 2;
         },
-        barTop(k, si) { const r = ser[si]; return r ? (r.ys[k] ?? 0) + (r.err?.[k] ?? 0) : tops[k]; },
+        barTop(k, si) { const r = ser[si]; return r ? (isNum(r.ys[k]) ? r.ys[k] + (isNum(r.err?.[k]) ? r.err[k] : 0) : 0) : tops[k]; },
         draw(c) {
           if (horiz) zebraBands(c, cats);
           const band = horiz ? c.sy : c.sx, val = horiz ? c.sx : c.sy;
@@ -210,6 +213,8 @@
             if (ser.length !== 1 || ser[0].s.color) return base;
             const single = st.colors.single || pal[0];
             if (emph.length) return emph.includes(cats[k]) ? st.colors.emphasis || pal[0] : mix(single, "#ffffff", 0.25);
+            // optional multi-color per category (when requested for single-series comparison bars)
+            if (p.opts?.multicolor) return pal[k % pal.length];
             // optional light → dark ramp by value
             if (p.opts?.ramp) { const v = ser[0].ys, lo = Math.min(...v.filter(isNum)), hi = Math.max(...v.filter(isNum)); return mix(single, "#ffffff", 0.6 * (1 - (v[k] - lo) / (hi - lo || 1))); }
             return base;
@@ -246,7 +251,7 @@
                 if (!isNum(y) || !isNum(q[0])) return;
                 const t = c.T(fmtNum(y, p.opts.fmt ?? (percent ? ".0f" : ""), c.valStep) + (percent && !p.opts.fmt ? "%" : ""), f);
                 if (stacked) { g.push(t.place(horiz ? q[0] - 1.5 : q[0], horiz ? q[1] : q[1] + t.asc + 1, { anchor: horiz ? "end" : "middle", valign: horiz ? "middle" : "baseline" })); return; }
-                const lift = (r.err?.[k] ? Math.abs(val(y + r.err[k]) - val(y)) : 0) + 1.5;
+                const lift = (isNum(r.err?.[k]) ? Math.abs(val(y + r.err[k]) - val(y)) : 0) + 1.5;
                 g.push(horiz ? t.place(q[0] + lift, q[1], { valign: "middle" }) : t.place(q[0], q[1] - lift - t.desc, { anchor: "middle" }));
               });
             }

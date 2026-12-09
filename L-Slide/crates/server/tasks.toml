@@ -12,8 +12,8 @@ label = "論文做成簡報"
 # text and JSON only: the start panel may name an Antigravity model for it
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:opus"
-fallback = "claude:sonnet"
+default = "tier:deep"
+fallback = "tier:fallback-strong"
 offline = true
 max_tokens = 12000
 
@@ -34,8 +34,8 @@ label = "大綱建議"
 # text and JSON only: the start panel may name an Antigravity model for it
 agy = true
 needs = { json = true, context = 16000 }
-default = "claude:opus"
-fallback = "claude:sonnet"
+default = "tier:strong"
+fallback = "tier:fallback-strong"
 offline = true
 max_tokens = 2000
 
@@ -49,8 +49,8 @@ label = "大綱預想選項"
 # text and JSON only: the start panel may name an Antigravity model for it
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:opus"
-fallback = "claude:sonnet"
+default = "tier:deep"
+fallback = "tier:fallback-strong"
 offline = true
 max_tokens = 16000
 
@@ -108,7 +108,7 @@ label = "排版用字：用詞一致"
 class = "tidy"
 agy = true
 needs = { json = true }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:qwen3.5-9b-q8"
 offline = true
 max_tokens = 2000

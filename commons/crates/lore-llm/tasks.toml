@@ -46,7 +46,7 @@ label = "整理成知識卡"
 class = "tidy"
 agy = true
 needs = { json = true }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:qwen3.5-9b-q8"
 offline = true
 
@@ -55,7 +55,7 @@ label = "術語抽取"
 class = "tidy"
 agy = true
 needs = { json = true }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:qwen3.5-9b-q8"
 offline = true
 
@@ -66,7 +66,7 @@ label = "逐頁生成投影片內容"
 class = "create"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
+default = "tier:balanced"
 fallback = "local:gemma-4-12b-q8"
 offline = true
 
@@ -93,7 +93,7 @@ label = "撰寫段落"
 class = "create"
 agy = true
 needs = { json = true, context = 32000 }
-default = "claude:sonnet"
+default = "tier:balanced"
 fallback = "local:gemma-4-12b-q8"
 offline = true
 
@@ -115,7 +115,7 @@ label = "產生課程"
 class = "create"
 agy = true
 needs = { json = true }
-default = "claude:sonnet"
+default = "tier:balanced"
 fallback = "local:gemma-4-12b-q8"
 offline = true
 
@@ -124,7 +124,7 @@ label = "對話即時回覆"
 class = "ask"
 agy = true
 needs = { json = true }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:gemma-4-12b-q8"
 effort = "low"
 offline = true
@@ -136,6 +136,6 @@ label = "自動標籤與歸檔"
 class = "tidy"
 agy = true
 needs = { json = true }
-default = "claude:haiku"
+default = "tier:fast"
 fallback = "local:qwen3.5-9b-q8"
 offline = true

@@ -429,30 +429,35 @@
       const rf = refreshButton(() => { if (el.isConnected && el.dataset.tab === "model") buildModels(el).then(() => paintIcons(el)); }, "ico small");
       conn.append(row("Antigravity", h("span", { class: "v" }, n ? `${n} 個模型` : "—"), G.checked ? h("span", { class: "chip" }, ago(G.checked)) : null, rf));
     }
-    // 用途: what a step is for, the same six in every Lore app. One model per purpose covers every
-    // step of it everywhere (規劃設計 = … writes L-Paper's skeleton and L-Slide's outline alike);
-    // 自動 = each step's own order. No cloud / local switch any more: a purpose just names its model.
-    const route = h("div", { class: "set-sec set-purposes" }, h("div", { class: "set-label" }, "用途"));
-    for (const p of d.purposes ?? []) {
-      const chip = modelMenu({ label: p.label, value: () => (engines.data?.purposes ?? []).find((x) => x.id === p.id)?.model || "", google: () => !!p.agy, kinds: () => (p.agy ? ["claude", "agy", "local"] : ["claude", "local"]),
-        onChange: async (ref) => { await engines.put({ purposes: { [p.id]: ref || "auto" } }); chip.paint?.(); } });
-      route.append(row(p.label, chip));
+    const short = (r) => {
+      const m = /^(claude(?:-api|-code)?|local|agy):(.+)$/.exec(r ?? "");
+      if (!m) return r ?? "";
+      const id = m[2];
+      const hit = m[1].startsWith("claude") ? (d.claude?.models ?? []).find((x) => x.id === id || x.alias === id)
+        : m[1] === "local" ? (d.local?.models ?? []).find((x) => x.id === id)
+        : (d.google?.models ?? []).find((x) => x.id === id);
+      return hit?.label ?? (id === "selected" ? "Claude" : id === "current" ? "本機" : id);
+    };
+    // 模型分級: shared semantic tiers (`fast`, `balanced`, `strong`, `deep`) synced across every Lore app
+    // via `private/shared/engine.toml [tiers]`. 自動 = bundled model_tiers.toml default.
+    const tierSec = h("div", { class: "set-sec set-tiers" }, h("div", { class: "set-label" }, "模型分級（全 App 同步）"));
+    for (const tr of d.tiers ?? []) {
+      const chip = modelMenu({ label: tr.label, value: () => (engines.data?.tiers ?? []).find((x) => x.id === tr.id)?.model || "", google: () => true, kinds: () => ["claude", "agy", "local"],
+        onChange: async (ref) => { await engines.put({ tiers: { [tr.id]: ref || "auto" } }); chip.paint?.(); if (el.isConnected && el.dataset.tab === "model") buildModels(el).then(() => paintIcons(el)); } });
+      const defHint = tr.model ? `預設：${short(tr.default)}` : `目前預設：${short(tr.default)}`;
+      tierSec.append(row(tr.label, chip, h("span", { class: "v no", title: "未覆寫時採用的內建預設模型" }, defHint)));
     }
-    el.append(conn, route);
-    // 各步驟: each task of this app with its own model. 自動 = the task's own order (shown beside it);
-    // a named model answers that step or the error is shown. A step that looks at pictures or
-    // searches the web is not offered the text-only Antigravity models.
+    el.append(conn, tierSec);
+    // 各步驟: each task of this app with its own optional override. 自動 = follows its tier (or task default).
     const T = (d.tasks ?? []).filter((t) => t.default);
     if (T.length && typeof modelMenu === "function") {
-      // folded: the purposes above are the normal way; a single step is the exception
-      const steps = h("details", { class: "set-sec set-steps" }, h("summary", { class: "set-label" }, "各步驟"));
-      const short = (r) => { const m = /^(claude(?:-api|-code)?|local|agy):(.+)$/.exec(r ?? ""); if (!m) return ""; const id = m[2]; const hit = m[1].startsWith("claude") ? (d.claude?.models ?? []).find((x) => x.id === id || x.alias === id) : m[1] === "local" ? (d.local?.models ?? []).find((x) => x.id === id) : (d.google?.models ?? []).find((x) => x.id === id); return hit?.label ?? (id === "selected" ? "Claude" : id === "current" ? "本機" : id); };
+      const steps = h("details", { class: "set-sec set-steps" }, h("summary", { class: "set-label" }, "各步驟單獨覆寫"));
       for (const t of T) {
         const cur = () => { const v = engines.data?.overrides?.[t.id]; return v && /:/.test(v) ? v : ""; };
         const chip = modelMenu({ label: t.label, value: cur, google: () => !!t.agy, kinds: () => (t.agy ? ["claude", "agy", "local"] : ["claude", "local"]),
           onChange: async (ref) => { await engines.put({ overrides: { [t.id]: ref || "auto" } }); chip.paint?.(); } });
-        const pm = (d.purposes ?? []).find((x) => x.id === t.purpose);
-        const follows = pm?.model && (t.agy || !pm.model.startsWith("agy:")) ? `${pm.label}：${short(pm.model)}` : [t.default, t.fallback].filter(Boolean).map(short).filter(Boolean).join(" → ");
+        const tr = t.tier ? (d.tiers ?? []).find((x) => x.id === t.tier) : null;
+        const follows = tr ? `${tr.label.split("（")[0]}：${short(tr.effective)}` : [t.resolved_default || t.default, t.resolved_fallback || t.fallback].filter(Boolean).map(short).filter(Boolean).join(" → ");
         steps.append(row(t.label, chip, h("span", { class: "v no", title: "自動時用的模型" }, follows)));
       }
       el.append(steps);
@@ -620,19 +625,18 @@
       const tid = task();
       if (!tid) return null;
       const t = (d.tasks ?? []).find((x) => x.id === tid);
-      const pm = t?.purpose ? (d.purposes ?? []).find((x) => x.id === t.purpose) : null;
-      if (pm?.model && pm.model.includes(":") && (t.agy || !pm.model.startsWith("agy:"))) return pm.model;
+      const eff = t?.resolved_default || t?.default || "";
+      if (eff.startsWith("agy:") && t?.agy && o.google?.() && d.google?.available && (d.google.models ?? []).some((m) => `agy:${m.id}` === eff)) {
+        return eff;
+      }
       const next = nextEngine(tid, d);
       if (next?.kind === "claude") {
-        if (t?.default?.startsWith("claude:") && (d.claude?.models ?? []).some((m) => `claude:${m.id}` === t.default)) return t.default;
+        if (eff.startsWith("claude:") && (d.claude?.models ?? []).some((m) => `claude:${m.id}` === eff)) return eff;
         if (d.claude?.model) return `claude:${d.claude.model}`;
       }
       if (next?.kind === "local") {
-        if (t?.default?.startsWith("local:") && (d.local?.models ?? []).some((m) => `local:${m.id}` === t.default)) return t.default;
+        if (eff.startsWith("local:") && (d.local?.models ?? []).some((m) => `local:${m.id}` === eff)) return eff;
         if (d.local?.model) return `local:${d.local.model}`;
-      }
-      if (t?.default?.startsWith("agy:") && t.agy && o.google?.() && d.google?.available && (d.google.models ?? []).some((m) => `agy:${m.id}` === t.default)) {
-        return t.default;
       }
       return null;
     };

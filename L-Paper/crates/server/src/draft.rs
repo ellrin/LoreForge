@@ -3275,6 +3275,15 @@ async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, Ax
         s
     };
     let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
+    if c.scope.chapter_id().is_none() {
+        // Keep pc-refs.bib synchronized with every newly inserted \cite{...} key from the library
+        // so compiling (in L-Paper or externally) never produces `[?]` for known library references.
+        if let Ok(bib_out) = crate::write_paper_bib(&c.ws, &c.dir) {
+            if !bib_out.missing.is_empty() {
+                eprintln!("L-Paper: draft/insert: missing bib keys not in library: {:?}", bib_out.missing);
+            }
+        }
+    }
     for d in sess.drafts.iter_mut().filter(|d| placed.sections.iter().any(|(x, _)| *x == d.section)) {
         d.placed = true;
     }
@@ -4325,21 +4334,22 @@ mod tests {
     #[test]
     fn draft_tasks_route_as_intended() {
         let t = Llm::task_table(None).unwrap();
-        assert_eq!(t.task["pc-draft-turn"].default, "agy:gemini-4-hydrogen-low");
-        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref(), Some("claude:haiku"));
-        assert_eq!(t.task["pc-draft-audit"].default, "agy:gemini-4-neon-medium");
-        assert_eq!(t.task["pc-draft-audit"].fallback.as_deref(), Some("claude:opus"));
-        assert_eq!(t.task["pc-draft-record"].default, "agy:gemini-4-neon-medium");
-        assert_eq!(t.task["pc-draft-record"].fallback.as_deref(), Some("claude:opus"));
-        assert_eq!(t.task["pc-draft-revise"].default, "agy:gemini-4-hydrogen-high");
-        assert_eq!(t.task["pc-draft-revise"].fallback.as_deref(), Some("claude:sonnet"));
-        assert_eq!(t.task["pc-draft-plan"].default, "agy:gemini-4-hydrogen-medium");
-        assert_eq!(t.task["pc-draft-plan"].fallback.as_deref(), Some("claude:sonnet"));
-        assert_eq!(t.task["pc-draft-figures"].default, "agy:gemini-4-hydrogen-medium");
-        assert_eq!(t.task["pc-draft-figures"].fallback.as_deref(), Some("claude:sonnet"));
-        assert_eq!(t.task["pc-draft-candidates"].default, "agy:gemini-4-neon-medium", "預想選項 via tier:deep");
+        let res = |r: &str| lore_llm::model_tiers::resolve(r).unwrap();
+        assert_eq!(res(&t.task["pc-draft-turn"].default), "agy:gemini-4-hydrogen-low");
+        assert_eq!(t.task["pc-draft-turn"].fallback.as_deref().map(res).as_deref(), Some("claude:haiku"));
+        assert_eq!(res(&t.task["pc-draft-audit"].default), "agy:gemini-4-neon-medium");
+        assert_eq!(t.task["pc-draft-audit"].fallback.as_deref().map(res).as_deref(), Some("claude:opus"));
+        assert_eq!(res(&t.task["pc-draft-record"].default), "agy:gemini-4-neon-medium");
+        assert_eq!(t.task["pc-draft-record"].fallback.as_deref().map(res).as_deref(), Some("claude:opus"));
+        assert_eq!(res(&t.task["pc-draft-revise"].default), "agy:gemini-4-hydrogen-high");
+        assert_eq!(t.task["pc-draft-revise"].fallback.as_deref().map(res).as_deref(), Some("claude:sonnet"));
+        assert_eq!(res(&t.task["pc-draft-plan"].default), "agy:gemini-4-hydrogen-medium");
+        assert_eq!(t.task["pc-draft-plan"].fallback.as_deref().map(res).as_deref(), Some("claude:sonnet"));
+        assert_eq!(res(&t.task["pc-draft-figures"].default), "agy:gemini-4-hydrogen-medium");
+        assert_eq!(t.task["pc-draft-figures"].fallback.as_deref().map(res).as_deref(), Some("claude:sonnet"));
+        assert_eq!(res(&t.task["pc-draft-candidates"].default), "agy:gemini-4-neon-medium", "預想選項 via tier:deep");
         for id in ["pc-draft-claims", "pc-draft-review", "pc-draft-outline"] {
-            assert_eq!(t.task[id].default, "agy:gemini-4-hydrogen-medium", "{id}");
+            assert_eq!(res(&t.task[id].default), "agy:gemini-4-hydrogen-medium", "{id}");
         }
     }
 

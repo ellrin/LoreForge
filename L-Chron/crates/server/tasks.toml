@@ -10,7 +10,7 @@ label = "L-Chron 建立：出題"
 agy = true
 class = "create"
 needs = { json = true, context = 8000 }
-default = "claude:selected"
+default = "tier:balanced"
 fallback = "local:current"
 max_tokens = 1500
 
@@ -19,7 +19,7 @@ label = "L-Chron 建立：專案草稿"
 agy = true
 class = "create"
 needs = { json = true, context = 16000 }
-default = "claude:selected"
+default = "tier:balanced"
 fallback = "local:current"
 max_tokens = 6000
 
@@ -28,7 +28,8 @@ label = "L-Chron 版面"
 agy = true
 class = "create"
 needs = { json = true, context = 24000 }
-default = "claude:selected"
+default = "tier:strong"
+fallback = "tier:fallback-balanced"
 max_tokens = 8000
 
 # The hero picture (docs/l-chron.md §8.2): only the Google model draws (lore_llm::image).
@@ -60,8 +61,8 @@ label = "L-Chron 一句話記錄"
 agy = true
 class = "tidy"
 needs = { json = true, context = 8000 }
-default = "agy:selected"
-fallback = "claude:selected"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 offline = true
 max_tokens = 1200
 
@@ -70,8 +71,8 @@ label = "L-Chron 摘要"
 agy = true
 class = "tidy"
 needs = { context = 16000 }
-default = "agy:selected"
-fallback = "claude:selected"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 offline = true
 max_tokens = 1500
 
@@ -80,8 +81,8 @@ label = "L-Chron 動態摘要"
 agy = true
 class = "tidy"
 needs = { json = true, context = 32000 }
-default = "agy:selected"
-fallback = "claude:selected"
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
 offline = true
 max_tokens = 3000
 
@@ -90,6 +91,6 @@ label = "L-Chron 網頁擷取規則"
 agy = true
 class = "tidy"
 needs = { json = true, context = 24000 }
-default = "agy:selected"
-fallback = "claude:selected"
+default = "tier:fast"
+fallback = "tier:fallback-fast"
 max_tokens = 800

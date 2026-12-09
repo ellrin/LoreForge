@@ -631,6 +631,20 @@ impl Engines {
             .iter()
             .map(|c| json!({ "id": c.id(), "label": c.label(), "route": s.route(*c).id(), "auto": c.auto_order().map(|k| if k == shared::EngineKind::Claude { "claude" } else { "local" }) }))
             .collect();
+        let bundled_tiers = lore_llm::model_tiers::all();
+        let resolve_for = |r: &str| -> String {
+            let trimmed = r.trim();
+            if let Some(name) = trimmed.strip_prefix(lore_llm::model_tiers::PREFIX) {
+                let name = name.trim();
+                if let Some(m) = s.tiers.get(name) {
+                    return m.clone();
+                }
+                if let Some(m) = bundled_tiers.get(name) {
+                    return m.clone();
+                }
+            }
+            trimmed.to_string()
+        };
         let tasks: Vec<Value> = self
             .tasks
             .task
@@ -640,7 +654,10 @@ impl Engines {
                 json!({
                     "id": id, "label": t.label.clone().unwrap_or_else(|| id.clone()), "class": t.class.map(TaskClass::id),
                     // what the 模型 tab needs to offer a model per step: its own order, and whether a text-only model may answer
-                    "default": t.default, "fallback": t.fallback, "agy": t.agy && !t.needs.web, "vision": t.needs.vision,
+                    "default": t.default, "resolved_default": resolve_for(&t.default),
+                    "fallback": t.fallback, "resolved_fallback": t.fallback.as_deref().map(&resolve_for),
+                    "agy": t.agy && !t.needs.web, "vision": t.needs.vision,
+                    "tier": t.tier_id(),
                     "purpose": t.purpose_id(),
                     "last": last.as_ref().map(|l| l.0.clone()),
                     "last_label": last.as_ref().and_then(|l| self.catalog.engine_name(&l.0)),
@@ -650,6 +667,22 @@ impl Engines {
             .collect();
         let overrides: serde_json::Map<String, Value> =
             self.tasks.task.keys().map(|id| (id.clone(), Value::from(s.models.get(id).cloned().unwrap_or_else(|| s.overrides.get(id).map_or("auto", |m| m.id()).to_string())))).collect();
+        let tiers: Vec<Value> = shared::TIERS
+            .iter()
+            .map(|(id, label)| {
+                let default_ref = bundled_tiers.get(*id).cloned().unwrap_or_default();
+                let override_ref = s.tiers.get(*id).cloned().unwrap_or_default();
+                let effective = if override_ref.is_empty() { default_ref.clone() } else { override_ref.clone() };
+                json!({
+                    "id": id,
+                    "label": label,
+                    "model": override_ref,
+                    "default": default_ref,
+                    "effective": effective,
+                    "steps": self.tasks.task.values().filter(|t| t.tier_id() == Some(*id)).count(),
+                })
+            })
+            .collect();
         json!({
             "local": self.local().await,
             "claude": self.claude(&s).await,
@@ -657,8 +690,8 @@ impl Engines {
             "classes": classes,
             "tasks": tasks,
             "overrides": overrides,
-            // 用途: the same six in every Lore app; `model` = the one model its steps use ("" = each
-            // step's own order), `agy` = whether a text-only Antigravity model may be named for it
+            "tiers": tiers,
+            // deprecated (kept empty-compatible for legacy callers; routing uses tiers + overrides)
             "purposes": shared::PURPOSES.iter().map(|(id, label)| json!({
                 "id": id, "label": label, "model": s.purposes.get(*id).cloned().unwrap_or_default(), "agy": *id != "web",
                 "steps": self.tasks.task.values().filter(|t| t.purpose_id() == *id).count(),
@@ -747,7 +780,25 @@ impl Engines {
                 routes.push((class.clone(), mode));
             }
         }
-        // purposes: a model for every step of that purpose, or "auto" / "" to clear it
+        // tiers: shared semantic model tiers (`fast`, `balanced`, `strong`, `deep`, …) synced across all apps
+        let mut tiers = Vec::new();
+        if let Some(o) = obj.get("tiers").filter(|v| !v.is_null()) {
+            for (id, model) in o.as_object().ok_or("tiers 要是物件")? {
+                if !shared::ALL_TIER_KEYS.contains(&id.as_str()) {
+                    return Err(format!("沒有這個模型分級「{id}」"));
+                }
+                let model = if model.is_null() { String::new() } else { str_of(model, "模型")? };
+                let model = model.trim().to_string();
+                if model.is_empty() || model == "auto" {
+                    tiers.push((id.clone(), None));
+                } else if !shared::is_model_ref(&model) {
+                    return Err(format!("不認得的模型「{model}」"));
+                } else {
+                    tiers.push((id.clone(), Some(model)));
+                }
+            }
+        }
+        // purposes (deprecated — kept for legacy API callers)
         let mut purposes = Vec::new();
         if let Some(o) = obj.get("purposes").filter(|v| !v.is_null()) {
             for (id, model) in o.as_object().ok_or("purposes 要是物件")? {
@@ -808,6 +859,9 @@ impl Engines {
         for (t, m) in overrides {
             self.home.set_override(&t, Some(&m)).map_err(io)?;
         }
+        for (k, m) in tiers {
+            self.home.set_tier(&k, m.as_deref()).map_err(io)?;
+        }
         for (p, m) in purposes {
             self.home.set_purpose(&p, m.as_deref()).map_err(io)?;
         }
@@ -859,7 +913,10 @@ pub fn set_idle_minutes(home: &Home, minutes: u64) -> std::io::Result<()> {
 /// `private/shared/engine.toml` as lore-llm's routing settings.
 pub fn settings_of(home: &Home) -> EngineSettings {
     let s = home.engine_settings();
-    EngineSettings::from_strings(s.claude.via.as_deref(), s.claude.model.as_deref(), &s.route, &s.overrides).with_purposes(&s.purpose).with_google_model(s.google.model.as_deref())
+    EngineSettings::from_strings(s.claude.via.as_deref(), s.claude.model.as_deref(), &s.route, &s.overrides)
+        .with_tiers(&s.tiers)
+        .with_purposes(&s.purpose)
+        .with_google_model(s.google.model.as_deref())
 }
 
 /// Make every lore-llm router of this process follow `home`'s shared file.

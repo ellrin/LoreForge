@@ -44,9 +44,10 @@ pub const VIAS: [&str; 2] = ["subscription", "api"];
 pub const CLASSES: [&str; 3] = ["create", "tidy", "ask"];
 /// Routes of a class or a task: `auto` (the class order), `cloud` (Claude only), `local` (local only).
 pub const ROUTES: [&str; 3] = ["auto", "cloud", "local"];
-/// What a step is for (`[purpose]` keys), the same in every Lore app: 規劃設計, 寫作, 對話理解, 整理,
-/// 看圖, 上網查. A purpose may name one model for all its steps.
+/// What a step is for (`[purpose]` keys, deprecated — kept only so old engine.toml files parse cleanly).
 pub const PURPOSES: [&str; 6] = ["plan", "write", "chat", "tidy", "see", "web"];
+/// Shared semantic model tiers (`[tiers]` keys), synced across every Lore app.
+pub const TIERS: [&str; 7] = ["fast", "balanced", "strong", "deep", "fallback-fast", "fallback-balanced", "fallback-strong"];
 
 /// A named model, `kind:name` (lore-llm knows which kinds exist).
 pub fn named_model(v: &str) -> bool {
@@ -92,8 +93,10 @@ pub struct EngineSettings {
     pub route: BTreeMap<String, String>,
     /// Task id → route, or a named model (`auto` is never kept: it means "follow the class").
     pub overrides: BTreeMap<String, String>,
-    /// Purpose → the model all its steps use (absent = each step's own order).
+    /// Purpose → deprecated; kept only for backward-compatible parsing.
     pub purpose: BTreeMap<String, String>,
+    /// Semantic tier (`fast`, `balanced`, `strong`, `deep`, …) → concrete model ref, synced across all Lore apps.
+    pub tiers: BTreeMap<String, String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -105,6 +108,7 @@ struct EngineFile {
     route: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
     purpose: BTreeMap<String, String>,
+    tiers: BTreeMap<String, String>,
 }
 
 fn clean(v: Option<String>) -> Option<String> {
@@ -164,6 +168,7 @@ impl Home {
             route: routes(f.route, "route", Some(&CLASSES)),
             overrides,
             purpose: f.purpose.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| PURPOSES.contains(&k.as_str()) && named_model(v)).collect(),
+            tiers: f.tiers.into_iter().map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).filter(|(k, v)| TIERS.contains(&k.as_str()) && named_model(v)).collect(),
         }
     }
 
@@ -269,12 +274,20 @@ impl Home {
         self.edit_engine_file(|t| set_in(t, "route", class, Some(route)))
     }
 
-    /// `[purpose] <purpose> = <model>`; `None` removes the line (each step's own order again).
+    /// `[purpose] <purpose> = <model>`; `None` removes the line (deprecated).
     pub fn set_purpose(&self, purpose: &str, model: Option<&str>) -> std::io::Result<()> {
         if !PURPOSES.contains(&purpose) || model.is_some_and(|m| !named_model(m)) {
             return Err(std::io::Error::other(format!("unknown purpose or model: {purpose} = {model:?}")));
         }
         self.edit_engine_file(|t| set_in(t, "purpose", purpose, model))
+    }
+
+    /// `[tiers] <tier> = <model>`; `None` removes the line (back to bundled `model_tiers.toml` default).
+    pub fn set_tier(&self, tier: &str, model: Option<&str>) -> std::io::Result<()> {
+        if !TIERS.contains(&tier) || model.is_some_and(|m| !named_model(m)) {
+            return Err(std::io::Error::other(format!("unknown tier or model: {tier} = {model:?}")));
+        }
+        self.edit_engine_file(|t| set_in(t, "tiers", tier, model))
     }
 
     /// `[overrides] <task> = <route>`; `auto` or `None` removes the task's line (back to its class).
@@ -325,6 +338,14 @@ mod tests {
         assert!(h.set_purpose("nonsense", Some("claude:opus")).is_err() && h.set_purpose("plan", Some("cloud")).is_err());
         h.set_purpose("plan", None).unwrap();
         assert!(h.engine_settings().purpose.is_empty());
+        h.set_tier("balanced", Some("agy:gemini-4-hydrogen-medium")).unwrap();
+        h.set_tier("deep", Some("agy:gemini-4-neon-medium")).unwrap();
+        let s2 = h.engine_settings();
+        assert_eq!(s2.tiers.get("balanced").map(String::as_str), Some("agy:gemini-4-hydrogen-medium"));
+        assert_eq!(s2.tiers.get("deep").map(String::as_str), Some("agy:gemini-4-neon-medium"));
+        assert!(h.set_tier("bogus", Some("claude:opus")).is_err() && h.set_tier("fast", Some("cloud")).is_err());
+        h.set_tier("balanced", None).unwrap();
+        assert!(h.engine_settings().tiers.get("balanced").is_none());
     }
 
     #[test]
