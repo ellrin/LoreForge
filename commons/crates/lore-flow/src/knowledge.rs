@@ -448,12 +448,12 @@ pub fn pick_examples_for<'a>(description: &str, k: &'a Knowledge, limit: usize, 
         .collect();
     let mut picked = rank(v, limit);
     // Ensure the model always sees at least one rich, non-plain-box DSL example (using
-    // image-stack, encoder-decoder-cuboids, frozen-model, layer-bars, etc.) when available,
+    // image-stack, encoder-stage, layer-bars, chart, icon, etc.) when available,
     // so process-heavy prompts do not starve the model of concrete visual block vocabulary.
     let is_rich_dsl = |e: &Example| -> bool {
         let d = e.dsl.trim();
         !d.is_empty()
-            && ["image-stack", "encoder-decoder-cuboids", "frozen-model", "layer-bars", "feature-stack", "point-map", "chart", "icon "]
+            && ["image-stack", "encoder-stage", "cuboid-seq", "layer-bars", "feature-stack", "point-map", "chart", "icon "]
                 .iter()
                 .any(|kw| d.contains(kw))
     };

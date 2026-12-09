@@ -1016,6 +1016,31 @@ fn is_valid_pdf(path: &Path) -> bool {
     bytes.len() > 256 && bytes.starts_with(b"%PDF")
 }
 
+fn included_graphic_exists(dir: &Path, block: &str) -> bool {
+    let Some(idx) = block.find("\\includegraphics") else {
+        return true; // tables or non-graphic blocks have no external file requirement
+    };
+    let rest = &block[idx..];
+    let Some(open) = rest.find('{') else { return false };
+    let after = &rest[open + 1..];
+    let Some(close) = after.find('}') else { return false };
+    let rel = after[..close].trim();
+    if rel.is_empty() {
+        return false;
+    }
+    let p = dir.join(rel);
+    if p.is_file() && p.metadata().is_ok_and(|m| m.len() > 256) {
+        return true;
+    }
+    for ext in ["pdf", "png", "jpg", "jpeg", "eps"] {
+        let cand = dir.join(format!("{rel}.{ext}"));
+        if cand.is_file() && cand.metadata().is_ok_and(|m| m.len() > 256) {
+            return true;
+        }
+    }
+    false
+}
+
 fn paper_has_real_float(dir: &Path, label: &str) -> bool {
     let needle = format!("\\label{{{label}}}");
     let standin_labels: BTreeSet<String> = dfig::stand_ins(dir).into_iter().map(|s| s.label).collect();
@@ -1024,7 +1049,7 @@ fn paper_has_real_float(dir: &Path, label: &str) -> bool {
     }
     pc_core::open::sections(dir)
         .iter()
-        .any(|s| s.paragraphs.iter().any(|p| p.contains(&needle)))
+        .any(|s| s.paragraphs.iter().any(|p| p.contains(&needle) && included_graphic_exists(dir, p)))
 }
 
 fn paper_references_label(dir: &Path, label: &str) -> bool {
@@ -1037,6 +1062,15 @@ fn paper_references_label(dir: &Path, label: &str) -> bool {
 fn place_or_replace_float(dir: &Path, label: &str, block: &str) -> Result<String, String> {
     if let Ok(file) = dfig::replace_stand_in(dir, label, block) {
         return Ok(file);
+    }
+    // Replace an existing float block carrying `\label{label}` (e.g. after regenerating a deleted figure).
+    let label_needle = format!("\\label{{{label}}}");
+    for mut sec in pc_core::open::sections(dir) {
+        if let Some(pi) = sec.paragraphs.iter().position(|p| p.contains(&label_needle) && is_float_block(p)) {
+            sec.paragraphs[pi] = block.trim().to_string();
+            pc_core::open::write_section(dir, &sec)?;
+            return Ok(sec.file);
+        }
     }
     // Insert right after the first paragraph that references `{label}` (e.g. `\ref{label}`).
     let needle = format!("{{{label}}}");

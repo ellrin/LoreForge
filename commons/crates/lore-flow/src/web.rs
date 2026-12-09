@@ -830,7 +830,7 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         let mostly_boxes = prev_node_count > 0 && prev_box_count * 10 >= prev_node_count * 6;
         let wants_richer = critique.contains("圖示") || critique.contains("單調") || critique.contains("icon") || critique.contains("視覺");
         if mostly_boxes || wants_richer {
-            base_desc.push_str("## Previous version (content reference ONLY — DO NOT copy its plain `box` kinds!)\nThe previous draft lazily drew nodes as plain `box` rectangles. Keep all accurate stage names, numbers, captions, and flow connections, but MANDATORILY replace plain `box` nodes with expressive semantic blocks (`image-stack`, `image`, `encoder-decoder-cuboids`, `frozen-model`, `layer-bars`, `chart`, `icon`, or saved library modules):\n```dsl\n");
+            base_desc.push_str("## Previous version (content reference ONLY — DO NOT copy its plain `box` kinds!)\nThe previous draft lazily drew nodes as plain `box` rectangles. Keep all accurate stage names, numbers, captions, and flow connections, but MANDATORILY replace plain `box` nodes with expressive, architecture-accurate semantic blocks (`image-stack`, `image`, `encoder-stage`, `cuboid-seq`, `layer-bars`, `chart`, `icon`, or saved library modules matching the study's true architecture):\n```dsl\n");
         } else {
             base_desc.push_str("## Previous version (redraw baseline)\nKeep all accurate stage labels, numbers, and flow logic from this version unless the author explicitly asks to change them, and upgrade the visual design using appropriate library modules, icons, grouping, and layout:\n```dsl\n");
         }

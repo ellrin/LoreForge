@@ -708,8 +708,12 @@ The program warns when you give more words than the block has. Maths $...$ works
 
 fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
     let mut s = String::from(LANGUAGE_GUIDE);
+    let allow_decoder = description_mentions_decoder(p.description);
     s.push_str("\n## Kinds of blocks (kind: what it draws)\n");
     for (kind, d) in MODULES.iter() {
+        if !allow_decoder && matches!(*kind, "unet" | "decoder") {
+            continue;
+        }
         s.push_str(&format!("  - {kind}: {d}\n"));
     }
     s.push_str(&library_section(lib, p.description));
@@ -729,7 +733,7 @@ fn text_system(p: &FlowPrompt, lib: &Library, shown: &Shown) -> String {
     s.push_str("  - Datasets / cohorts / radiographs / scans / image inputs: use `image-stack` (`n=3 look=photo`) or `image` (`look=photo|heatmap`), or `icon` (`icon=<set:name>` from Gathered Assets).\n");
     s.push_str("  - Model training / fine-tuning / neural architectures:\n");
     s.push_str("    * Match the ACTUAL architecture in the paper! ONLY use `unet` or `encoder-decoder-cuboids` (hourglass encoder-decoder) when the paper genuinely has a decoder (e.g., segmentation, reconstruction, generative U-Net). For pure classification / feature-extraction backbones (ViT, ConvNeXt, ResNet, DINO, Ark+, RAD-DINO), use encoder-only blocks (`encoder`, `layer-bars`, or `cuboid-seq`) — NEVER draw a U-Net decoder when there is no decoder!\n");
-    s.push_str("    * STRICT SINGLE-STYLE CONSISTENCY: every neural-network / model node in the SAME figure MUST use ONE consistent visual module family (e.g., all `encoder` or all `layer-bars` or all `cuboid-seq`). NEVER mix an MLP node-mesh (`trapezoid-network`) in one stage with a 3D cuboid stack (`badged-network`) in another stage and a U-Net hourglass (`frozen-model`) in a third!\n");
+    s.push_str("    * STRICT SINGLE-STYLE CONSISTENCY: every neural-network / model node in the SAME figure MUST use ONE consistent visual module family (e.g., all `encoder-stage`/`cuboid-seq`, all `layer-bars`, or all `trapezoid-network`). NEVER mix a flat MLP node-mesh (`trapezoid-network`) in one stage with a 3D cuboid stack in another stage!\n");
     s.push_str("  - Datasets / locked temporal test sets / cohorts: ALWAYS use `image-stack` (`n=3 look=photo`) or `icon` (e.g., `tabler:lock` / `tabler:shield-lock` / `tabler:database`). NEVER use `frozen-model` (which draws a neural network) for a test dataset or cohort!\n");
     s.push_str("  - Validation / evaluation / calibration / metrics / results: use `chart` (`chart=bars|bells|scatter`, keeping bar labels short <=6 chars so they never collide), `point-map`, or `icon` + clear caption.\n");
     s.push_str("  - Reserve plain `box` ONLY for purely textual/governance steps that have no visual representation; at least half of the nodes in a medical/ML workflow figure should be non-`box` visual blocks.\n");
@@ -792,6 +796,7 @@ fn library_section(lib: &Library, description: &str) -> String {
         score += crate::knowledge::tokenize(&hay).into_iter().filter(|w| q_toks.contains(w)).count();
         score
     };
+    let allow_decoder = description_mentions_decoder(description);
     // (is a module, relevance score, kind, style, description and what follows it)
     let mut rows: Vec<(bool, usize, String, String, String)> = Vec::new();
     for (kind, styles) in &lib.templates {
@@ -799,6 +804,11 @@ fn library_section(lib: &Library, description: &str) -> String {
             continue;
         }
         for (style, t) in styles {
+            // Data-driven architecture gate: hide encoder-decoder / hourglass / U-Net templates
+            // before the LLM ever sees them unless the description genuinely involves a decoder.
+            if !allow_decoder && is_encoder_decoder_template(kind, t) {
+                continue;
+            }
             let mut d = if t.description.trim().is_empty() { "a saved drawing".to_string() } else { cut(t.description.trim(), 110) };
             if !t.replaces.is_empty() {
                 d.push_str(&format!(" (use instead of the built-in `{}`)", t.replaces.join("`, `")));
@@ -998,14 +1008,171 @@ pub fn block_advice(g: &Graph, lib: &Library) -> Vec<String> {
 
 /// As [`block_advice`], with the description the figure is drawn from: an entry of `texts=`
 /// that drops a word of the block's own slot which the description itself uses is named too.
+/// Tags that mark an encoder-decoder / U-Net / hourglass module template.
+const ENCODER_DECODER_TAGS: &[&str] = &[
+    "encoder-decoder",
+    "encoder+decoder",
+    "unet",
+    "u-net",
+    "segmentation",
+    "diffusion",
+    "reconstruction",
+    "autoencoder",
+    "denoising",
+    "image-to-image",
+    "super-resolution",
+    "inpainting",
+];
+
+/// Whether the figure description actually describes an encoder-decoder / U-Net / segmentation /
+/// diffusion / reconstruction architecture (vs. an encoder-only classifier or workflow).
+pub fn description_mentions_decoder(desc: &str) -> bool {
+    let low = desc.to_lowercase();
+    const CUES: &[&str] = &[
+        "encoder-decoder",
+        "encoder+decoder",
+        "decoder",
+        "u-net",
+        "unet",
+        "segmentation",
+        "diffusion",
+        "reconstruct",
+        "autoencoder",
+        "denoising",
+        "super-resolution",
+        "image-to-image",
+        "inpainting",
+        "synthesis",
+        "pixel-wise",
+        "voxel",
+        "分割",
+        "重建",
+        "擴散",
+        "解碼器",
+        "去噪",
+    ];
+    CUES.iter().any(|cue| low.contains(cue))
+}
+
+/// Whether a saved `ModuleTemplate` draws an encoder-decoder / U-Net / hourglass shape (detected
+/// from its kind, explicit `tags`, `made_of` components, or description).
+pub fn is_encoder_decoder_template(kind: &str, t: &crate::modules::ModuleTemplate) -> bool {
+    let k = kind.to_lowercase();
+    if k == "unet"
+        || k.starts_with("unet-")
+        || k.contains("encoder-decoder")
+        || k.contains("decoder")
+        || k.contains("hourglass")
+    {
+        return true;
+    }
+    if t.tags.iter().any(|tag| ENCODER_DECODER_TAGS.iter().any(|ed| tag.eq_ignore_ascii_case(ed))) {
+        return true;
+    }
+    if t.made_of.iter().any(|m| {
+        let ml = m.to_lowercase();
+        ml.contains("hourglass") || ml.contains("decoder") || ml.contains("unet")
+    }) {
+        return true;
+    }
+    let dl = t.description.to_lowercase();
+    dl.contains("encoder-decoder") || dl.contains("encoder and a decoder") || dl.contains("hourglass") || dl.contains("u-net")
+}
+
+/// Whether a node's `(module, style)` draws an encoder-decoder / hourglass shape.
+pub fn is_encoder_decoder_node(kind: &str, style: &str, lib: &Library) -> bool {
+    let k = kind.to_lowercase();
+    if matches!(k.as_str(), "unet" | "decoder") || k.starts_with("unet-") || k.contains("encoder-decoder") || k.contains("decoder") {
+        return true;
+    }
+    lib.get(kind, style).is_some_and(|t| is_encoder_decoder_template(kind, t))
+}
+
+/// Visual style family for neural-network modules so one figure never mixes incompatible network
+/// icon styles (e.g., flat MLP node-mesh vs. 3-D cuboid stack vs. flat 2-D layer bars).
+fn network_visual_family(kind: &str, style: &str, lib: &Library) -> Option<&'static str> {
+    let k = kind.to_lowercase();
+    match k.as_str() {
+        "trapezoid-network" | "trapezoid" => Some("trapezoid-mesh"),
+        "layer-bars" | "layer-bar" | "layer-stack" => Some("layer-bars"),
+        "encoder" | "decoder" | "unet" => Some("flat-trapezoid"),
+        "cuboid-seq"
+        | "cuboid-network"
+        | "badged-network"
+        | "frozen-model"
+        | "encoder-stage"
+        | "stage-encoder"
+        | "encoder-decoder-cuboids"
+        | "encoder-decoder-ladder"
+        | "encoder-bottleneck-decoder"
+        | "unet-ladder"
+        | "repeated-encoder"
+        | "frame-encoder-stage"
+        | "text-encoder-stage"
+        | "snippet-encoder-stage"
+        | "encode-to-latent" => Some("solid-cuboid"),
+        _ => {
+            let t = lib.get(kind, style)?;
+            let hay = format!("{} {} {}", k, t.description.to_lowercase(), t.tags.join(" ").to_lowercase());
+            if hay.contains("network") || hay.contains("encoder") || hay.contains("decoder") || hay.contains("backbone") {
+                Some(if t.look() == "solid" { "solid-cuboid" } else { "flat-trapezoid" })
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Whether a node's label/id clearly names a dataset, cohort, or locked test split rather than a model.
+fn looks_like_dataset_node(n: &crate::spec::Node) -> bool {
+    let text = format!("{} {}", n.id, n.label).to_lowercase();
+    let has_data_word = ["dataset", "cohort", "test set", "locked test", "2018 test", "val set", "train set", "trauma train", "registry", "split"]
+        .iter()
+        .any(|w| text.contains(w));
+    let has_model_word = ["model", "encoder", "backbone", "classifier", "fine-tuning", "finetuning", "network", "net", "pretrained"]
+        .iter()
+        .any(|w| text.contains(w));
+    has_data_word && !has_model_word
+}
+
 pub fn block_advice_for(g: &Graph, lib: &Library, description: &str) -> Vec<String> {
     let said = description.to_lowercase();
+    let allow_decoder = description_mentions_decoder(description);
     let mut out = Vec::new();
+    let mut net_families: Vec<(String, String, &'static str)> = Vec::new();
+
     for n in &g.nodes {
+        let style = crate::modules::style_name(n, &crate::Theme::classic_bw());
+
+        // 1. Architecture gate: forbid encoder-decoder / hourglass / U-Net modules when the paper
+        //    has no decoder (e.g., pure classification / representation transfer).
+        if !allow_decoder && is_encoder_decoder_node(&n.module, &style, lib) {
+            out.push(format!(
+                "block {} uses `{}` which draws an encoder-decoder / U-Net hourglass, but this description has NO decoder/segmentation/diffusion architecture: replace it with an encoder-only block (`encoder-stage`, `cuboid-seq`, `layer-stack`, or `trapezoid-network`)",
+                n.id, n.module
+            ));
+        }
+
+        // 2. Semantic gate: dataset / locked test-set nodes must never use a neural-network module.
+        if let Some(fam) = network_visual_family(&n.module, &style, lib) {
+            if looks_like_dataset_node(n) {
+                out.push(format!(
+                    "block {} (\"{}\") is a dataset/cohort/test split, NOT a neural network: replace `{}` with `image-stack` or a lock/database `icon`",
+                    n.id, n.label, n.module
+                ));
+            } else {
+                net_families.push((n.id.clone(), n.module.clone(), fam));
+            }
+        }
+
         let saved = lib.templates.get(&n.module).is_some_and(|_| !MODULES.iter().any(|(m, _)| *m == n.module));
         if !saved {
             // a built-in kind a saved block replaces
-            let hit = lib.templates.iter().flat_map(|(k, styles)| styles.iter().map(move |(st, t)| (k, st, t))).find(|(_, _, t)| t.stands_in_for(n));
+            let hit = lib
+                .templates
+                .iter()
+                .flat_map(|(k, styles)| styles.iter().map(move |(st, t)| (k, st, t)))
+                .find(|(k, _, t)| (allow_decoder || !is_encoder_decoder_template(k, t)) && t.stands_in_for(n));
             if let Some((k, st, t)) = hit {
                 let style = if st.as_str() == crate::modules::DEFAULT_STYLE { String::new() } else { format!(" style={st}") };
                 out.push(format!("block {} uses the built-in {}; the library's `{k}{style}` draws it ({}): use that block", n.id, n.module, cut(t.description.trim(), 90)));
@@ -1013,7 +1180,6 @@ pub fn block_advice_for(g: &Graph, lib: &Library, description: &str) -> Vec<Stri
             continue;
         }
         // a label that repeats the block's own words
-        let style = crate::modules::style_name(n, &crate::Theme::classic_bw());
         if let Some(t) = lib.get(&n.module, &style) {
             // a neighbour that draws again what the block already draws
             for e in g.edges.iter().filter(|e| e.from == n.id || e.to == n.id) {
@@ -1041,6 +1207,23 @@ pub fn block_advice_for(g: &Graph, lib: &Library, description: &str) -> Vec<Stri
             }
         }
     }
+
+    // 3. Single-style consistency gate: all neural-network nodes in ONE figure must share ONE visual
+    //    style family (never mix flat MLP-mesh trapezoid-network with 3-D solid cuboid stacks).
+    let distinct_fams: Vec<&'static str> = {
+        let mut f: Vec<&'static str> = net_families.iter().map(|(_, _, fam)| *fam).collect();
+        f.sort_unstable();
+        f.dedup();
+        f
+    };
+    if distinct_fams.len() >= 2 {
+        let detail: Vec<String> = net_families.iter().map(|(id, m, fam)| format!("{id} (`{m}`, {fam})")).collect();
+        out.push(format!(
+            "neural-network nodes mix inconsistent visual styles in the same figure: {} — unify ALL neural-network blocks in this figure to ONE visual family (e.g., all `cuboid-seq`/`encoder-stage` or all `trapezoid-network`)",
+            detail.join(", ")
+        ));
+    }
+
     out
 }
 
@@ -1628,5 +1811,34 @@ mod tests {
         let llm = script(vec![text_reply(dsl)]);
         let (t, _) = rt().block_on(propose_text_with(&llm, &p, &Knowledge::default())).unwrap();
         assert!(!t.retried);
+    }
+
+    #[test]
+    fn encoder_decoder_gate_and_style_consistency_guards_work() {
+        let mut l = Library::default();
+        l.add_json(r#"{ "kind": "badged-network", "style": "learnable", "description": "hourglass", "tags": ["encoder-decoder", "unet", "segmentation", "diffusion"], "made_of": ["cuboid-network/hourglass"], "w": 87, "h": 58, "objects": [] }"#).unwrap();
+        l.add_json(r#"{ "kind": "trapezoid-network", "style": "narrowing", "description": "flat encoder trapezoid", "w": 76, "h": 60, "objects": [] }"#).unwrap();
+        l.add_json(r#"{ "kind": "encoder-stage", "style": "slab", "description": "solid encoder slab", "w": 86, "h": 70, "objects": [] }"#).unwrap();
+
+        // Pre-LLM filter hides encoder-decoder blocks for pure classification prompts, keeps them for segmentation/diffusion.
+        let (cls_req, _) = text_request_with(&prompt(&l, "CXR trauma classification pipeline with DINOv3 encoder fine-tuning and locked 2018 test set.", &[]), &Knowledge::default());
+        assert!(!cls_req.system.contains("  - badged-network"), "hourglass must be hidden from saved library list for classification");
+        assert!(!cls_req.system.contains("  - unet:"), "built-in unet must be hidden for classification");
+        assert!(cls_req.system.contains("encoder-stage"), "encoder-only module stays available");
+
+        let (seg_req, _) = text_request_with(&prompt(&l, "3D lung segmentation U-Net with skip connections and diffusion prior.", &[]), &Knowledge::default());
+        assert!(seg_req.system.contains("badged-network"), "hourglass is offered when segmentation/U-Net/diffusion is present");
+
+        // Post-draft deterministic guards catch (1) unauthorized U-Net, (2) dataset-as-model, (3) mixed network styles.
+        let kinds = l.kinds();
+        let g = crate::dsl::parse_with(
+            "fig bad\nenc: trapezoid-network \"Proxy Encoder\" style=narrowing\nft: encoder-stage \"Fine-Tuning\" style=slab\ntest: badged-network \"Locked 2018 Test\" style=learnable\nenc -> ft -> test\n",
+            &kinds,
+        )
+        .unwrap();
+        let advice = block_advice_for(&g, &l, "Thoracic trauma CXR classification study");
+        assert!(advice.iter().any(|a| a.contains("encoder-decoder / U-Net hourglass")), "{advice:?}");
+        assert!(advice.iter().any(|a| a.contains("dataset/cohort/test split")), "{advice:?}");
+        assert!(advice.iter().any(|a| a.contains("mix inconsistent visual styles")), "{advice:?}");
     }
 }
