@@ -128,7 +128,15 @@ fn main() {
             let _ = pc_server::opened::DIALOG.set(std::sync::Arc::new(move |req: pc_server::opened::DialogReq| {
                 use tauri_plugin_dialog::DialogExt;
                 let mut d = dlg.dialog().file();
-                if let Some(start) = req.start.as_ref().filter(|s| s.is_dir()) {
+                let default_start = std::env::var_os("HOME").map(std::path::PathBuf::from).and_then(|home| {
+                    let candidates = [
+                        home.join("Documents/Lore/論文"),
+                        home.join("Documents/Lore"),
+                        home.join("Documents"),
+                    ];
+                    candidates.into_iter().find(|p| p.is_dir())
+                });
+                if let Some(start) = req.start.as_ref().filter(|s| s.is_dir()).or(default_start.as_ref()) {
                     d = d.set_directory(start);
                 }
                 let picked: Vec<tauri_plugin_dialog::FilePath> = match req.kind.as_str() {
