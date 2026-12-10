@@ -642,8 +642,11 @@ async fn terms_normalize(
         system: "You are an academic journal copyeditor normalizing internal lab-notebook jargon into concise, standard journal terminology for medical imaging AI (JIIM / Radiology).\n\
 Identify non-standard terms such as:\n\
 - Clinical-trial jargon misplaced in ML papers (`arm (i)`, `arm (ii)`, `arm (iii)`, `frozen arm (i)`, `baseline 5`) -> concise pure-methodology names (e.g., `Proxy DINOv3`, `ImageNet DINOv3`, `Proxy IN22k`, `ImageNet IN22k`, `Medical foundation models`, `Zero-shot VLM`, `Pre-FT proxy`, `CheXpert classifier`).\n\
+- Lab-notebook random-seed jargon in Results/tables (`three random seeds`, `across three seeds`, `3-seed`, `three-seed`, `seed stability`) -> formal academic phrasing (`three independent runs`, `across three independent runs`, `3-run`, `multi-run`, `run-to-run stability`).\n\
 - Internal script/experiment slugs (`ptx_adj`, `a2_in22k`, `fb_in22k`, `a2_dinov3`, `E2`, `E4`, `A3`) -> concise reader-facing descriptions.\n\
 - Informal shorthand (`winner's curse`, `TR stratum`) -> standard formal academic phrasing when appropriate.\n\
+STRICT EXCLUSIONS:\n\
+- NEVER map or replace numeric placeholders like `999` (keep `999` untouched — it is the system's official unblinded-result placeholder) or any purely numeric string.\n\
 Keep replacements CONCISE (prefer <= 20 chars for model names so tables stay clean). Return ONLY JSON:\n\
 {\"mappings\": [{\"from\": \"exact term in text\", \"to\": \"concise journal term\", \"reason\": \"繁體中文簡短說明\"}]}".into(),
         user: corpus.chars().take(18_000).collect(),
@@ -689,9 +692,7 @@ Keep replacements CONCISE (prefer <= 20 chars for model names so tables stay cle
             for (pi, p) in sec.paragraphs.iter_mut().enumerate() {
                 let mut next = p.clone();
                 for m in &parsed.mappings {
-                    if !m.from.trim().is_empty() && m.from != m.to {
-                        next = next.replace(&m.from, &m.to);
-                    }
+                    next = safe_term_replace(&next, &m.from, &m.to);
                 }
                 if next != *p {
                     rev.changes.push(Change {
@@ -834,4 +835,61 @@ async fn blueprints_ingest_pdfs(
         "patterns": final_pack.patterns,
     }))
     .into_response()
+}
+
+/// Boundary-safe terminology replacement that NEVER replaces purely numeric tokens (such as the
+/// official pending marker `999` or years/sample counts) and never corrupts larger identifiers or
+/// comma-formatted numbers like `17,999` or `2,999`.
+fn safe_term_replace(text: &str, from: &str, to: &str) -> String {
+    let needle = from.trim();
+    if needle.len() < 2 || needle == to {
+        return text.to_string();
+    }
+    // Never replace purely numeric or punctuation-only tokens (e.g. "999", "2018", "3").
+    if needle.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | '+' | '-' | '%')) {
+        return text.to_string();
+    }
+    let starts_word = needle.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let ends_word = needle.chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(needle) {
+        let before = &rest[..pos];
+        let after = &rest[pos + needle.len()..];
+        let prev_char = before.chars().next_back();
+        let next_char = after.chars().next();
+        let left_ok = !starts_word
+            || prev_char.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let right_ok = !ends_word
+            || next_char.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        out.push_str(before);
+        if left_ok && right_ok {
+            out.push_str(to);
+        } else {
+            out.push_str(needle);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_term_replace;
+
+    #[test]
+    fn safe_term_replace_preserves_999_and_comma_numbers_and_respects_boundaries() {
+        let s = "VinDr-CXR (17,999 total, 2,999 test); Locked test = 999; arm (i) across 3-seed runs and harm (i).";
+        // Purely numeric mapping like 999 -> Pending is blocked completely
+        assert_eq!(safe_term_replace(s, "999", "Pending"), s);
+        // Word-boundary check prevents "arm (i)" from matching "harm (i)"
+        let r1 = safe_term_replace(s, "arm (i)", "Proxy IN22k");
+        assert!(r1.contains("Proxy IN22k across"), "{r1}");
+        assert!(r1.contains("and harm (i)."), "{r1}");
+        // Seed jargon normalizes cleanly
+        let r2 = safe_term_replace(&r1, "3-seed", "3-run");
+        assert!(r2.contains("across 3-run runs"), "{r2}");
+        assert!(r2.contains("17,999 total, 2,999 test"), "{r2}");
+    }
 }

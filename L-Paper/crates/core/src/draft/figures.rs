@@ -175,6 +175,9 @@ Grad-CAM heatmaps, attention overlays, failure cases, or representative imaging 
 comparison grid (`tool: \"image\"`) explicitly specifying both the rows (representative cases, e.g., Pneumothorax, \
 Hemothorax, Failure case) and the columns (e.g., Original CXR, Ground Truth / CT, Baseline / Proxy, Fine-tuned Model \
 Grad-CAM) in the caption/options so the multi-panel scaffold is immediately drop-in ready.\n\
+- NO RAW SEED JARGON: Never frame a figure title, label, or caption around internal lab-notebook \"seed\" trials \
+(e.g., avoid `fig:three-seed-stability` or raw per-seed values). Frame multi-run experiments using formal academic \
+terminology (e.g., `fig:run-stability` or paired differences across independent runs with aggregated Mean and 95% CI).\n\
 Reply with JSON only."
     );
     let mut user = context.to_string();

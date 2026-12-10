@@ -274,13 +274,76 @@ fn sanitize_cjk_fallback(s: &str) -> String {
     }
 }
 
+/// Returns `true` when a column represents raw internal per-seed trial values (e.g. `Seed Deltas`,
+/// `Seed 1`, `Seed 2`, `Per-Seed Δ`, or a `Seed` column holding slash/comma-separated raw run
+/// numbers like `+0.005 / -0.023 / +0.043`) that belong in a lab notebook rather than a journal
+/// results table.
+fn is_internal_seed_column(header: &str, values: &[&str]) -> bool {
+    let h = header.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return false;
+    }
+    let explicit_per_seed_header = h.contains("seed delta")
+        || h.contains("seed deltas")
+        || h.contains("per-seed")
+        || h.contains("per seed")
+        || h.contains("individual seed")
+        || h.contains("raw seed")
+        || h == "seed"
+        || h == "seeds"
+        || (h.starts_with("seed") && h[4..].trim().chars().all(|c| c.is_ascii_digit() || c == '#'));
+    if explicit_per_seed_header {
+        return true;
+    }
+    // Also catch any column mentioning "seed" whose cells are raw multi-run slash arrays.
+    if h.contains("seed") && !h.contains("mean") && !h.contains("ci") && !h.contains("sd") {
+        let multi_slash = values
+            .iter()
+            .filter(|v| v.matches('/').count() >= 2 && v.chars().any(|c| c.is_ascii_digit()))
+            .count();
+        if multi_slash > 0 && multi_slash * 2 >= values.len().max(1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Normalize lab-notebook `"seed"` phrasing in table headers/cells into formal academic wording
+/// (e.g. `"3-seed mean"` -> `"Mean (3 runs)"`, `"Three-seed"` -> `"Multi-run"`).
+fn clean_seed_jargon(s: &str) -> String {
+    let mut out = s.to_string();
+    for (pat, rep) in [
+        ("3-seed mean", "Mean (3 runs)"),
+        ("3-Seed Mean", "Mean (3 runs)"),
+        ("three-seed mean", "Mean (3 runs)"),
+        ("Three-seed mean", "Mean (3 runs)"),
+        ("Three-Seed Mean", "Mean (3 runs)"),
+        ("3-seed", "3-run"),
+        ("3-Seed", "3-Run"),
+        ("three-seed", "multi-run"),
+        ("Three-seed", "Multi-run"),
+        ("Three-Seed", "Multi-Run"),
+        ("across three random seeds", "across three independent runs"),
+        ("across three seeds", "across three independent runs"),
+        ("random seeds", "independent runs"),
+        ("Random seeds", "Independent runs"),
+        ("Seed stability", "Run-to-run stability"),
+        ("seed stability", "run-to-run stability"),
+    ] {
+        if out.contains(pat) {
+            out = out.replace(pat, rep);
+        }
+    }
+    out
+}
+
 /// Convert a [`ResultTable`] to TSV, substituting `999` for any pending/missing cell (`?`, `TBD`,
-/// `pending`, `\pending...`, or covered by a waiting [`PendingItem`] `Hole`) and ensuring ASCII
-/// English cells safe for `pdflatex`.
+/// `pending`, `\pending...`, or covered by a waiting [`PendingItem`] `Hole`), dropping raw
+/// lab-notebook per-seed columns, and ensuring ASCII English cells safe for `pdflatex`.
 pub(crate) fn table_to_tsv_999(t: &ResultTable, pending: &[PendingItem]) -> String {
     // Replace bare `|` with ` / ` because OT1-encoded pdflatex renders raw `|` as an em-dash.
     let clean_field = |s: &str| {
-        sanitize_cjk_fallback(&normalize_ascii_punct(s))
+        clean_seed_jargon(&sanitize_cjk_fallback(&normalize_ascii_punct(s)))
             .replace('|', " / ")
             .replace(['\t', '\r', '\n'], " ")
             .split_whitespace()
@@ -288,13 +351,23 @@ pub(crate) fn table_to_tsv_999(t: &ResultTable, pending: &[PendingItem]) -> Stri
             .join(" ")
     };
     let ncols = t.columns.len().max(t.rows.iter().map(Vec::len).max().unwrap_or(0));
-    let header: Vec<String> = (0..ncols)
-        .map(|c| clean_field(t.columns.get(c).map(String::as_str).unwrap_or("")))
+    let keep_cols: Vec<usize> = (0..ncols)
+        .filter(|&c| {
+            let hdr = t.columns.get(c).map(String::as_str).unwrap_or("");
+            let vals: Vec<&str> = t.rows.iter().map(|r| r.get(c).map(String::as_str).unwrap_or("")).collect();
+            !is_internal_seed_column(hdr, &vals)
+        })
+        .collect();
+    let active_cols: Vec<usize> = if keep_cols.len() >= 2 { keep_cols } else { (0..ncols).collect() };
+    let header: Vec<String> = active_cols
+        .iter()
+        .map(|&c| clean_field(t.columns.get(c).map(String::as_str).unwrap_or("")))
         .collect();
     let mut lines = vec![header.join("\t")];
     for (r, row) in t.rows.iter().enumerate() {
-        let cells: Vec<String> = (0..ncols)
-            .map(|c| {
+        let cells: Vec<String> = active_cols
+            .iter()
+            .map(|&c| {
                 if pd::cell_item(t, pending, r, c).is_some() {
                     return "999".to_string();
                 }
@@ -409,7 +482,7 @@ pub(crate) fn render_planned_table(
     // Prefer the richer English caption between the FigurePlan/caller caption and rt.caption.
     let plan_cap = clean_english_latex(caption);
     let rt_cap = clean_english_latex(&rt.caption);
-    let chosen_caption = match (plan_cap, rt_cap) {
+    let chosen_caption = clean_seed_jargon(&match (plan_cap, rt_cap) {
         (Some(p), Some(r)) => {
             if p.split_whitespace().count() >= r.split_whitespace().count() {
                 p
@@ -420,7 +493,7 @@ pub(crate) fn render_planned_table(
         (Some(p), None) => p,
         (None, Some(r)) => r,
         (None, None) => dfig::best_caption(sess, label, &rt.caption),
-    };
+    });
 
     let mut table = pc_core::textable::from_grid(&grid, &chosen_caption, label, &style);
     if style_id == "springer-nature" {
@@ -820,7 +893,14 @@ fn result_table_to_plot_table(t: &ResultTable, pending: &[PendingItem]) -> Optio
     }
 
     let numeric_cols: Vec<usize> = (0..ncols)
-        .filter(|&c| c != label_col && col_numeric_counts[c] > 0)
+        .filter(|&c| {
+            if c == label_col || col_numeric_counts[c] == 0 {
+                return false;
+            }
+            let hdr = t.columns.get(c).map(String::as_str).unwrap_or("");
+            let vals: Vec<&str> = t.rows.iter().map(|r| r.get(c).map(String::as_str).unwrap_or("")).collect();
+            !is_internal_seed_column(hdr, &vals)
+        })
         .collect();
     if numeric_cols.is_empty() {
         return None;
@@ -2045,9 +2125,9 @@ fn materialize_qualitative_grid(
     std::fs::create_dir_all(&fig_dir).map_err(|e| e.to_string())?;
 
     let cell_width = match cols.len() {
-        2 => "0.39",
-        3 => "0.26",
-        _ => "0.195",
+        2 => "0.385",
+        3 => "0.255",
+        _ => "0.19",
     };
 
     let mut files = Vec::with_capacity(rows.len() * cols.len());
@@ -2094,7 +2174,7 @@ fn materialize_qualitative_grid(
         }
     }
 
-    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{0.14\\linewidth}} {}@{{}}", "c".repeat(cols.len()));
+    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{0.15\\linewidth}} {}@{{}}", "c".repeat(cols.len()));
     let cap_block = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
     let tabular = format!(
         "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"
@@ -2668,8 +2748,8 @@ mod tests {
         assert!(block.contains("\\label{fig:gradcam-grid}") && block.contains("\\caption{"), "{block}");
         assert!(block.contains("(a) Original CXR") && block.contains("(d) Fine-tuned Grad-CAM"), "{block}");
         assert!(block.contains("Pneumothorax") && block.contains("Hemothorax") && block.contains("Failure Case"), "{block}");
-        assert!(block.contains("\\includegraphics[width=0.22\\textwidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
-        assert!(block.contains("\\includegraphics[width=0.22\\textwidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=0.19\\linewidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=0.19\\linewidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
         assert!(!block.contains("\\fbox"), "must not use bare fbox: {block}");
 
         // Every generated panel is a valid PDF 1.4 with xref & MediaBox
@@ -2698,5 +2778,32 @@ mod tests {
         assert!(included_graphic_exists(&d, &block));
 
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn table_to_tsv_999_drops_raw_per_seed_columns_and_normalizes_seed_jargon() {
+        let rt = ResultTable {
+            id: "R3".into(),
+            caption: "Paired AUROC differences across independent runs".into(),
+            columns: vec![
+                "Endpoint".into(),
+                "Seed Deltas".into(),
+                "3-seed mean Delta".into(),
+                "95% CI".into(),
+            ],
+            rows: vec![
+                vec!["Co-primary".into(), "+0.005 / -0.023 / +0.043".into(), "+0.008".into(), "[-0.067, +0.083]".into()],
+                vec!["Rib fracture".into(), "-0.040 / -0.081 / -0.053".into(), "-0.058".into(), "[-0.109, -0.007]".into()],
+            ],
+            ..Default::default()
+        };
+        let tsv = table_to_tsv_999(&rt, &[]);
+        assert!(!tsv.contains("Seed Deltas"), "raw Seed Deltas column must be dropped:\n{tsv}");
+        assert!(!tsv.contains("+0.005"), "raw per-seed values must be dropped:\n{tsv}");
+        assert!(!tsv.to_ascii_lowercase().contains("seed"), "seed jargon must be normalized:\n{tsv}");
+        assert!(tsv.contains("Mean (3 runs) Delta") && tsv.contains("+0.008") && tsv.contains("[-0.067, +0.083]"), "{tsv}");
+
+        let pt = result_table_to_plot_table(&rt, &[]).expect("plot table built");
+        assert!(!pt.columns.iter().any(|c| c.to_ascii_lowercase().contains("seed deltas")), "{:?}", pt.columns);
     }
 }

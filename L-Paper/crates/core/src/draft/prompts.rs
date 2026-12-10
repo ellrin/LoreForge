@@ -186,7 +186,9 @@ summaries. Empty if the record shows no order.\n\
 suspected, what surprised them, what they planned next. Keep it close to their words (translate to Traditional \
 Chinese if needed); `about` = experiment ids or T-steps. These are evidence of the author's stance and will be \
 offered back to them as options; never invent a thought the record does not contain.\n\
-5. `tables`: the results tables a paper would need, built from the record: include a Cohort/Dataset Characteristics table when cohort splits or sample counts are recorded, plus multi-metric benchmark/ablation tables (use real published metrics such as AUROC, AUPRC, Sens., Spec., F1, Acc., or per-pathology breakdown; NEVER invent verbose headers like `Sensitivity @ Spec 0.90` — thresholds belong once in Methods). `columns` = concise academic English header (<= 16 chars preferred), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon in imaging ML papers (use concise pure-methodology names like `Proxy DINOv3`, `ImageNet DINOv3`, `Proxy IN22k`, `ImageNet IN22k`, `Ark+`, `RAD-DINO`, `CheXzero (ZS)`), and NEVER unexplained internal script slugs like `ptx_adj`, `a2_in22k`, `fb_in22k`, `E2`, `E4`, or `A3`. \
+5. `tables`: the results tables a paper would need, built from the record: include a Cohort/Dataset Characteristics table when cohort splits or sample counts are recorded, plus multi-metric benchmark/ablation tables (use real published metrics such as AUROC, AUPRC, Sens., Spec., F1, Acc., or per-pathology breakdown; NEVER invent verbose headers like `Sensitivity @ Spec 0.90` — thresholds belong once in Methods). \
+NEVER include raw per-seed trial columns or lab-notebook seed arrays (`Seed`, `Seed 1/2/3`, `Seed Deltas`, `Seed Δ`, `+0.005 / -0.023 / +0.043`) or `3-seed` / `random seed` jargon in paper tables: report ONLY aggregated summary statistics (`Mean ± SD` or `Mean Δ [95% CI]`) and state the number of independent runs once in Methods or the table footnote. \
+`columns` = concise academic English header (<= 16 chars preferred), `rows` = data rows with numbers copied exactly (keep ± spreads and p-values) and ALL text cells/labels strictly in concise academic English — NEVER Chinese characters, NEVER clinical-trial `arm (i)/(ii)/(iii)` jargon in imaging ML papers (use concise pure-methodology names like `Proxy DINOv3`, `ImageNet DINOv3`, `Proxy IN22k`, `ImageNet IN22k`, `Ark+`, `RAD-DINO`, `CheXzero (ZS)`), and NEVER unexplained internal script slugs like `ptx_adj`, `a2_in22k`, `fb_in22k`, `E2`, `E4`, or `A3`. \
 `caption` in English, `note` in English = brief table footnote, `from` = experiment ids. Do \
 not propose a table the paper already has (listed below), unless the record adds rows to it — then say so in `note`.\n\
 6. `conflicts`: every number that differs between the record and the paper's existing tables (Traditional Chinese, \
@@ -941,7 +943,11 @@ otherwise write the sentence without a pattern. A bracketed note for the author 
 a fact found neither in the points nor in the record below; never ask for a count, dataset, split, setting or \
 number the record gives — use it.\n\
 The key value is the paper's direction, not a phrase to repeat: serve it through the content of the points, and \
-state it (or its wording) only where the points themselves state it.\n",
+state it (or its wording) only where the points themselves state it.\n\
+Journal reporting discipline: NEVER expose raw per-seed trial arrays (`+0.005, -0.023, +0.043`) or lab-notebook \
+\"random seed\" / \"3-seed\" jargon in Results prose or tables — state the number of repeated independent runs once \
+in Methods (e.g., \"three independent training runs\") and report only aggregated summary statistics (`Mean ± SD` or \
+`Mean [95% CI]`) in Results.\n",
         para.kind, para.plan, para.zh
     );
     // pending items in 999 mode: write 999 directly instead of \pending* boxes
