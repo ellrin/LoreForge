@@ -44,6 +44,7 @@ pub mod models;
 pub mod refimport;
 pub mod settings;
 pub mod tablefix;
+pub mod revision;
 pub mod todos;
 pub mod texfonts;
 pub mod texmeasure;
@@ -4160,6 +4161,7 @@ pub fn router(paths: Paths) -> Router {
         .merge(remove::routes())
         .merge(tablefix::routes())
         .merge(todos::routes())
+        .merge(revision::routes())
         // 搜尋檔案 through L-Echo (lore_shell::findfile): a chosen file → a 實驗紀錄 record
         .merge(lore_shell::findfile::router(finds(&state)))
         // selected text through L-Echo (lore_shell::selection): its rewrites come back to the page
