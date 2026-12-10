@@ -733,6 +733,172 @@ const PCContext = (() => {
     return { t: Date.now(), text, range: text ? s.getRangeAt(0).cloneRange() : null };
   }
 
+  function copyLatex(str) {
+    if (!str) return LoreShell.toast("找不到對應的 LaTeX 原始碼");
+    const done = () => LoreShell.toast("已複製 LaTeX");
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(str).then(done, () => LoreShell.toast("無法使用剪貼簿"));
+      return;
+    }
+    const t = document.createElement("textarea");
+    t.value = str;
+    t.style.position = "fixed";
+    t.style.left = "-9999px";
+    document.body.append(t);
+    t.select();
+    try { document.execCommand("copy"); done(); } catch { LoreShell.toast("無法使用剪貼簿"); }
+    t.remove();
+  }
+
+  function jumpToCitingParagraph(label, figSi, figPi) {
+    if (!label) return LoreShell.toast("此圖沒有 \\label");
+    const esc = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`\\\\(?:ref|eqref|autoref|cref|Cref|pageref|vref|subref)\\s*\\{[^}]*\\b${esc}\\b[^}]*\\}`);
+    const secs = sections();
+    for (let si = 0; si < secs.length; si++) {
+      const paras = secs[si]?.paragraphs ?? [];
+      for (let pi = 0; pi < paras.length; pi++) {
+        if (si === figSi && pi === figPi) continue;
+        if (re.test(paras[pi])) {
+          const target = paraEl(si, pi);
+          select(si, pi);
+          if (target) PCLazy.jump(target, { block: "center", behavior: "smooth", highlight: true });
+          return;
+        }
+      }
+    }
+    LoreShell.toast(`尚未找到參照 ${label} 的段落`);
+  }
+
+  function jumpToCitation(keysStr) {
+    const firstKey = String(keysStr || "").split(",")[0]?.trim();
+    if (firstKey) {
+      const li = [...document.querySelectorAll("#paper .tex-bib li")].find((n) => n.title === firstKey);
+      if (li) {
+        PCLazy.jump(li, { block: "center", behavior: "smooth", highlight: true });
+        return;
+      }
+    }
+    if (typeof openWindow === "function") openWindow("dlgPaperRefs");
+    else LoreShell.toast(firstKey ? `找不到文獻項目：${firstKey}` : "尚未載入文獻清單");
+  }
+
+  async function showFigureMenu(e, fig, si, pi) {
+    hide(false);
+    const img = e.target.closest?.("img") || fig.querySelector("img");
+    const specPath = window.PCFigures?.specPathOf?.(img) ?? null;
+    const tool = specPath ? await window.PCFigures?.toolOf?.(specPath) : null;
+    const src = sections()[si]?.paragraphs[pi] ?? "";
+    const label = src.match(/\\label\s*\{([^}]+)\}/)?.[1]?.trim() ?? "";
+
+    const items = [];
+    if (tool && specPath) {
+      items.push({
+        icon: tool === "flow" ? "graph" : "chart",
+        label: tool === "flow" ? "編輯流程圖" : "編輯圖表",
+        run: () => {
+          window.PCFigures?.hide?.();
+          if (tool === "flow") window.PCFlow?.reedit(specPath);
+          else window.PCPlot?.reedit(specPath);
+        },
+      });
+    }
+    items.push({
+      icon: "image",
+      label: img ? "置換圖片…" : "上傳圖片…",
+      run: () => window.PCFigures?.replaceImage?.(fig),
+    });
+    items.push("-");
+    items.push({
+      icon: "ref",
+      label: "跳到參照此圖的段落",
+      disabled: !label,
+      title: label ? `尋找參照 ${label} 的段落` : "此圖沒有 \\label",
+      run: () => jumpToCitingParagraph(label, si, pi),
+    });
+    LoreShell.menu({ x: e.clientX, y: e.clientY }, items);
+  }
+
+  function showAtomMenu(e, hit, p, si, pi, src) {
+    hide(false);
+    const drawn = drawnAtoms(p);
+    const idx = drawn.findIndex((x) => x.node === hit || x.node.contains(hit));
+    const atom = idx >= 0 ? sourceAtom(src, drawn, idx) : null;
+    const rawLatex = atom ? src.slice(atom.a, atom.b) : "";
+    const items = [];
+
+    if (hit.matches(".cite")) {
+      items.push({
+        icon: "quote",
+        label: "跳至文獻",
+        run: () => jumpToCitation(hit.title),
+      });
+      items.push({
+        icon: "copy",
+        label: "複製 LaTeX",
+        disabled: !rawLatex,
+        run: () => copyLatex(rawLatex),
+      });
+      if (typeof PCNotation !== "undefined") {
+        items.push("-", {
+          icon: "book",
+          label: "檢查符號對照表",
+          run: () => PCNotation.open(),
+        });
+      }
+    } else if (hit.matches(".ref")) {
+      const refKey = hit.dataset.refKey || hit.title || "";
+      items.push({
+        icon: "ref",
+        label: "跳至目標",
+        disabled: !refKey,
+        run: () => (typeof jumpToLabel === "function" ? jumpToLabel(refKey) : LoreShell.toast(`找不到目標：${refKey}`)),
+      });
+      items.push({
+        icon: "copy",
+        label: "複製 LaTeX",
+        disabled: !rawLatex,
+        run: () => copyLatex(rawLatex),
+      });
+      if (typeof PCNotation !== "undefined") {
+        items.push("-", {
+          icon: "book",
+          label: "檢查符號對照表",
+          run: () => PCNotation.open(refKey),
+        });
+      }
+    } else if (hit.matches(".math")) {
+      if (atom) {
+        items.push({
+          icon: "pen",
+          label: "編輯此公式",
+          run: () => {
+            edit(p, si, pi);
+            const ta = p.querySelector(":scope > textarea");
+            if (ta) { ta.focus(); ta.setSelectionRange(atom.a, atom.b); }
+          },
+        });
+      }
+      items.push({
+        icon: "copy",
+        label: "複製 LaTeX",
+        disabled: !rawLatex,
+        run: () => copyLatex(rawLatex),
+      });
+      if (typeof PCNotation !== "undefined") {
+        const cleaned = rawLatex.replace(/^\$\$?|\$\$?$/g, "").replace(/^\\\[|\\\]$|^\\\(|\\\)$/g, "").trim();
+        items.push("-", {
+          icon: "book",
+          label: "檢查符號對照表",
+          run: () => PCNotation.open(cleaned.length <= 40 ? cleaned : ""),
+        });
+      }
+    }
+    if (!items.length) return false;
+    LoreShell.menu({ x: e.clientX, y: e.clientY }, items);
+    return true;
+  }
+
   document.addEventListener("contextmenu", (e) => {
     if (e.altKey || e.shiftKey || !state.paper) return; // the system menu
     const ta = e.target.closest?.("#paper > .para > textarea");
@@ -742,6 +908,24 @@ const PCContext = (() => {
     const d = down && Date.now() - down.t < 2000 ? down : capture(e.target);
     down = null;
     const si = +p.dataset.s, pi = +p.dataset.p;
+
+    if (!ta) {
+      // Context-aware menu for figures
+      const fig = e.target.closest?.("#paper .tex-figure");
+      if (fig) {
+        if (state.cur.s !== si || state.cur.p !== pi) select(si, pi);
+        showFigureMenu(e, fig, si, pi);
+        return;
+      }
+      // Context-aware menu for .cite / .ref / .math when no prose passage is selected
+      const atomHit = !d.text.trim() ? e.target.closest?.(".cite, .ref, .math") : null;
+      if (atomHit && p.contains(atomHit)) {
+        const src = sections()[si]?.paragraphs[pi] ?? "";
+        if (state.cur.s !== si || state.cur.p !== pi) select(si, pi);
+        if (showAtomMenu(e, atomHit, p, si, pi, src)) return;
+      }
+    }
+
     let at;
     if (ta) {
       // keep a real selection; a word WebKit selected on the click becomes a caret after it

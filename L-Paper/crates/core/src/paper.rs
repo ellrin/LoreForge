@@ -307,12 +307,21 @@ fn insert_block(main: &str, lay: &Layout, text: &str, after: Option<&str>) -> St
         (Some(a), _) => (line_end(main, a.slot.end), indent(a.range.start)),
         (None, Some(first)) => (line_start(main, first.slot.start), indent(first.range.start)),
         (None, None) => {
-            let body = main.find("\\begin{document}").unwrap_or(0);
-            let end = ["\\bibliography{", "\\printbibliography", "\\appendix", "\\end{document}"]
-                .iter()
-                .filter_map(|m| main[body..].find(m).map(|i| body + i))
-                .min()
-                .unwrap_or(main.len());
+            let masked = crate::front::masked(main);
+            let body = masked.find("\\begin{document}").unwrap_or(0);
+            let end = [
+                "\\backmatter",
+                "\\bmhead",
+                "\\section*{Declarations}",
+                "\\bibliography{",
+                "\\printbibliography",
+                "\\appendix",
+                "\\end{document}",
+            ]
+            .iter()
+            .filter_map(|m| masked[body..].find(m).map(|i| body + i))
+            .min()
+            .unwrap_or(main.len());
             (line_start(main, end), String::new())
         }
     };
@@ -1143,6 +1152,33 @@ pub fn journal_back_matter(main: &str, template: &Path) -> String {
     }
     // the sample's appendices go too (an empty appendices environment stays harmless, but showcase text does not)
     text
+}
+
+/// Safely replace the backmatter/declarations region in `main.tex` (empty `new_back` deletes it
+/// cleanly while preserving sections, `\bibliography`, and `\end{document}`; also removes any
+/// misplaced `\backmatter` block that sat before `\input{sections/...}` in legacy papers).
+pub fn update_back(paper: &Path, new_back: &str) -> Result<(), String> {
+    let path = crate::open::main_file(paper);
+    let main = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let updated = crate::front::update_back_str(&main, new_back)?;
+    if updated != main {
+        write_atomic(&path, &updated).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Move any misplaced `\backmatter` / `\bmhead` / `\section*{Declarations}` block that sits before
+/// the first `\input{sections/...}` to after the last section input (before `\bibliography` /
+/// `\end{document}`). Returns `Ok(true)` if `main.tex` was updated.
+pub fn normalize_backmatter_order(paper: &Path) -> Result<bool, String> {
+    let path = crate::open::main_file(paper);
+    let main = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let updated = crate::front::normalize_backmatter_order_str(&main);
+    if updated != main {
+        write_atomic(&path, &updated).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// What an outline puts in the title block rather than in a section.
@@ -2684,6 +2720,48 @@ The loss is\n\\begin{equation}\nL = a. b = c.\n\\end{equation}\nwhere $a$ is sma
         let own = main.replace("[Funding.]", "No funding was received.");
         assert_eq!(journal_back_matter(&own, &tpl), own);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn insert_block_places_sections_before_backmatter_and_declarations() {
+        let dir = std::env::temp_dir().join(format!("pc-bm-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sections")).unwrap();
+        let initial = "\\documentclass[sn-vancouver-num]{sn-jnl}\n\\begin{document}\n\\title{T}\n\\maketitle\n\n\\backmatter\n\n\\bmhead{Acknowledgements}\n[Acknowledgements.]\n\n\\section*{Declarations}\n\n\\bmhead{Funding}\n[Funding.]\n\n\\bibliography{refs}\n\\end{document}\n";
+        std::fs::write(dir.join("main.tex"), initial).unwrap();
+
+        let f = add_section(&dir, "Introduction", None).unwrap();
+        assert_eq!(f, "introduction.tex");
+        let main = main_of(&dir);
+        let sec_pos = main.find("\\input{sections/introduction}").unwrap();
+        let bm_pos = main.find("\\backmatter").unwrap();
+        let decl_pos = main.find("\\section*{Declarations}").unwrap();
+        let bib_pos = main.find("\\bibliography{refs}").unwrap();
+        assert!(sec_pos < bm_pos && bm_pos < decl_pos && decl_pos < bib_pos, "section must come BEFORE \\backmatter:\n{main}");
+
+        // Also test when only \bmhead or \section*{Declarations} is present without \backmatter
+        let dir2 = std::env::temp_dir().join(format!("pc-bm-order2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(dir2.join("sections")).unwrap();
+        std::fs::write(
+            dir2.join("main.tex"),
+            "\\documentclass{sn-jnl}\n\\begin{document}\n\\title{T}\n\\maketitle\n\\section*{Declarations}\n\\bmhead{Funding}\nNone.\n\\bibliography{refs}\n\\end{document}\n",
+        )
+        .unwrap();
+        add_section(&dir2, "Methods", None).unwrap();
+        let main2 = main_of(&dir2);
+        assert!(main2.find("\\input{sections/methods}").unwrap() < main2.find("\\section*{Declarations}").unwrap(), "{main2}");
+
+        // update_back and normalize_backmatter_order work on disk
+        update_back(&dir, "\\backmatter\n\n\\bmhead{Funding}\nGrant 99.").unwrap();
+        let main_upd = main_of(&dir);
+        assert!(main_upd.contains("Grant 99.") && main_upd.contains("\\input{sections/introduction}") && main_upd.contains("\\bibliography{refs}"), "{main_upd}");
+        update_back(&dir, "").unwrap();
+        let main_del = main_of(&dir);
+        assert!(!main_del.contains("\\backmatter") && main_del.contains("\\input{sections/introduction}") && main_del.contains("\\bibliography{refs}"), "{main_del}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }
 

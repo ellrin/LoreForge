@@ -16,7 +16,7 @@ use crate::theme::shade;
 /// `p<i>-stem`, `p<i>-time`, `p<i>-title`, `p<i>-body`, `p<i>-card`, `p<i>-icon` …), so
 /// [`crate::build::is_flow_object`] finds them when the figure is edited again.
 pub fn objects(spec: &TimelineSpec, style: &Style, plan: &Plan, fonts: &crate::theme::Font, first_id: u32) -> Built {
-    let mut d = Drawer { spec, style, plan, fonts, out: Built { objects: vec![], node_ids: Default::default(), next_id: first_id, pictures: vec![], warnings: vec![] } };
+    let mut d = Drawer { spec, style, plan, fonts, out: Built { objects: vec![], node_ids: Default::default(), next_id: first_id, pictures: vec![], warnings: vec![], edge_labels: Default::default() } };
     d.axis();
     d.legend();
     for (i, pg) in plan.points.iter().enumerate() {

@@ -47,6 +47,12 @@ cargo run -p sc-server                     # http://127.0.0.1:7880
 
 Detailed guide (繁體中文): [`docs/guide.zh-TW.md`](docs/guide.zh-TW.md) · known gaps: [`CLAUDE.md`](CLAUDE.md)
 
+## Acknowledgments
+
+Selected interactive slide, connector, and diagram editing UX patterns in L-Slide are inspired by and adapted from:
+
+- **[DeckCraft](https://github.com/storytold/deckcraft)** — Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors (`MIT OR Apache-2.0`, used under the MIT License): canvas drag ergonomics, thin-connector hit-testing, context-preserving right-click menus, smart step-and-repeat `⌘D` / `Alt+Drag` duplication, `Tab` object cycling, smart alignment snap guides, and inline flow/chart editing flows.
+
 ## Development notes
 
 Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.

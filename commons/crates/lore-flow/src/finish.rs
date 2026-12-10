@@ -27,10 +27,28 @@ pub enum Look {
 /// Every finish word, for parsers and the LLM's list.
 pub const WORDS: [&str; 12] = ["solid", "outline", "gradient", "flat", "translucent", "opaque", "typed", "mono", "round", "square", "thin", "bold"];
 
+/// Parse a node's `dash=` parameter into a canonical PPTX/SVG dash token (`"solid"`, `"dash"`,
+/// `"sysDash"`, `"sysDot"`, `"lgDash"`, `"dashDot"`, `"lgDashDot"`, or `"none"` to omit stroke).
+pub fn parse_dash(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "solid" => Some("solid"),
+        "dashed" | "dash" => Some("dash"),
+        "dotted" | "dot" | "sysDot" | "sysdot" => Some("sysDot"),
+        "sysDash" | "sysdash" => Some("sysDash"),
+        "lgDash" | "lgdash" => Some("lgDash"),
+        "dashDot" | "dashdot" => Some("dashDot"),
+        "lgDashDot" | "lgdashdot" => Some("lgDashDot"),
+        "none" => Some("none"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finish {
     pub look: Look,
     pub alpha: f64,
+    /// Optional border dash override (`"solid"` | `"dash"` | `"sysDash"` | `"sysDot"` | `"lgDash"` | `"dashDot"` | `"lgDashDot"` | `"none"`).
+    pub dash: Option<&'static str>,
     /// Colour parts by layer type / role (and name the colours in the legend).
     pub typed: bool,
     /// Corner radius of rectangular parts, a fraction of the short side.
@@ -85,6 +103,7 @@ impl Finish {
         let mut f = Finish {
             look: Look::Solid,
             alpha: 1.0,
+            dash: None,
             typed: false,
             radius: theme.node.radius,
             corner: None,
@@ -125,6 +144,12 @@ impl Finish {
         if let Some(v) = n.num("line_w") {
             f.lw = v;
         }
+        if let Some(a) = n.num("alpha") {
+            f.alpha = a.clamp(0.05, 1.0);
+        }
+        if let Some(d) = n.str("dash").and_then(parse_dash) {
+            f.dash = Some(d);
+        }
         if let Some(v) = n.num("radius") {
             f.radius = v;
         } else if let Some(c) = &theme.corners {
@@ -163,7 +188,17 @@ impl Finish {
 
     /// Fill and outline of a part painted in `col`, at scale `k`.
     pub fn part(&self, col: &str, k: f64) -> (Paint, Option<Stroke>) {
-        let stroke = |c: &str, w: f64| if c == "none" || w <= 0.0 { None } else { Some(Stroke::new(c, w * k)) };
+        let stroke = |c: &str, w: f64| {
+            if c == "none" || w <= 0.0 || self.dash == Some("none") {
+                None
+            } else {
+                let mut s = Stroke::new(c, w * k);
+                if let Some(d) = self.dash {
+                    s.dash = d.into();
+                }
+                Some(s)
+            }
+        };
         match self.look {
             Look::Solid => (solid(col, self.alpha), stroke(&self.line, self.lw)),
             Look::Flat => (solid(col, self.alpha), None),
@@ -177,15 +212,76 @@ impl Finish {
 
     /// A face of a 3-D block: `t` = how much lighter (> 0) or darker (< 0) than the front.
     pub fn face(&self, col: &str, t: f64, k: f64) -> (Paint, Option<Stroke>) {
+        let face_stroke = || {
+            if self.line == "none" || self.lw <= 0.0 || self.dash == Some("none") {
+                None
+            } else {
+                let mut s = Stroke::new(&self.line, self.lw * 0.6 * k);
+                if let Some(d) = self.dash {
+                    s.dash = d.into();
+                }
+                Some(s)
+            }
+        };
         match self.look {
             Look::Outline => self.part(col, k),
-            Look::Gradient if t != 0.0 => (solid(&shade(col, t), self.alpha), Some(Stroke::new(&self.line, self.lw * 0.6 * k))),
+            Look::Gradient if t != 0.0 => (solid(&shade(col, t), self.alpha), face_stroke()),
             Look::Flat => (solid(&shade(col, t), self.alpha), None),
-            _ => (solid(&shade(col, t), self.alpha), if self.line == "none" { None } else { Some(Stroke::new(&self.line, self.lw * 0.6 * k)) }),
+            _ => (solid(&shade(col, t), self.alpha), face_stroke()),
         }
     }
 }
 
 fn solid(col: &str, alpha: f64) -> Paint {
     if col == "none" || col.is_empty() { Paint::None } else { Paint::Solid { color: col.to_uppercase(), alpha } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn node_dash_and_alpha_apply_to_box_and_clamp() {
+        let theme = Theme::classic_bw();
+        let mut n = Node { id: "b".into(), module: "box".into(), label: "Box".into(), ..Default::default() };
+        n.params.insert("dash".into(), json!("dashed"));
+        n.params.insert("alpha".into(), json!(0.45));
+        let f = Finish::of(&n, &theme);
+        assert_eq!(f.dash, Some("dash"));
+        assert!((f.alpha - 0.45).abs() < 1e-9);
+        let (fill, st) = f.part(&f.fill, 1.0);
+        match fill {
+            Paint::Solid { alpha, .. } => assert!((alpha - 0.45).abs() < 1e-9),
+            other => panic!("expected solid fill, got {other:?}"),
+        }
+        assert_eq!(st.unwrap().dash, "dash");
+
+        // dotted alias -> sysDot
+        n.params.insert("dash".into(), json!("dotted"));
+        n.params.insert("alpha".into(), json!(0.01)); // clamps to 0.05
+        let f2 = Finish::of(&n, &theme);
+        assert_eq!(f2.dash, Some("sysDot"));
+        assert!((f2.alpha - 0.05).abs() < 1e-9);
+        assert_eq!(f2.part(&f2.fill, 1.0).1.unwrap().dash, "sysDot");
+
+        // none omits stroke
+        n.params.insert("dash".into(), json!("none"));
+        n.params.insert("alpha".into(), json!(3.0)); // clamps to 1.0
+        let f3 = Finish::of(&n, &theme);
+        assert_eq!(f3.dash, Some("none"));
+        assert!((f3.alpha - 1.0).abs() < 1e-9);
+        assert!(f3.part(&f3.fill, 1.0).1.is_none());
+        assert!(f3.face(&f3.fill, 0.2, 1.0).1.is_none());
+
+        // alpha overrides translucent finish word
+        n.params.insert("finish".into(), json!("translucent"));
+        n.params.insert("alpha".into(), json!(0.9));
+        let f4 = Finish::of(&n, &theme);
+        assert!((f4.alpha - 0.9).abs() < 1e-9);
+
+        // PARAMS accepts dash & alpha without unknown_param warnings
+        assert!(crate::modules::known_param("dash"));
+        assert!(crate::modules::known_param("alpha"));
+    }
 }

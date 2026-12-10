@@ -16,6 +16,11 @@ pub const KINDS: [&str; 6] = ["bell", "bells", "membership", "bars", "scatter", 
 /// needs only these numbers.
 pub const SERIES: [&str; 6] = ["0072B2", "E69F00", "009E73", "D55E00", "CC79A7", "56B4E9"];
 
+/// Publication-grade colour-blind-safe palette used by modern embedded charts ([`objects_with`]).
+pub const MODERN_SERIES: [&str; 7] = [
+    "3B5BDB", "2B8A8E", "E67700", "C2255C", "2F9E44", "5F3DC4", "0C8599",
+];
+
 const EMU: f64 = 12700.0;
 const SAMPLES: usize = 48;
 const LABEL_H: f64 = 8.0;
@@ -433,6 +438,409 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
     out
 }
 
+fn text_width_units(s: &str) -> f64 {
+    s.chars().map(|ch| if ch.is_ascii() { 0.58 } else { 1.05 }).sum::<f64>().max(1.0)
+}
+
+fn format_val(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn rounded_bar_shape(x: f64, y: f64, bw: f64, bh: f64, color: &str, scale: f64) -> Object {
+    let r = (bw * 0.22).min(bh * 0.35).min(3.0 * scale);
+    let sp = if r >= 0.35 && bw > 1.0 && bh > 1.0 {
+        let rx = (r / bw).clamp(0.0, 0.48);
+        let ry = (r / bh).clamp(0.0, 0.48);
+        let d = format!(
+            "M 0 1 L 0 {} Q 0 0 {} 0 L {} 0 Q 1 0 1 {} L 1 1 Z",
+            num4(ry),
+            num4(rx),
+            num4(1.0 - rx),
+            num4(ry)
+        );
+        custom(d, Paint::solid(color), None)
+    } else {
+        SpObj { geom: Geom::preset("rect"), fill: Paint::solid(color), line: None, text: None, equation: false }
+    };
+    blank(Frame::new(emu(x), emu(y), emu(bw), emu(bh)), Kind::Shape(sp))
+}
+
+impl Ctx<'_> {
+    fn curve_w(&mut self, pts: Pts, color: &str, width_pt: f64) {
+        self.path(&[(pts, false)], Paint::None, Some(round(Stroke::new(color, width_pt))));
+    }
+
+    fn shade_alpha(&mut self, curve: &Pts, base: f64, color: &str, alpha: f64) {
+        let (Some(first), Some(last)) = (curve.first().copied(), curve.last().copied()) else { return };
+        let mut pts = curve.clone();
+        pts.push((last.0, base));
+        pts.push((first.0, base));
+        self.path(&[(pts, true)], Paint::Solid { color: color.to_uppercase(), alpha }, None);
+    }
+
+    fn gridlines(&mut self, a: &Area, scale: f64) {
+        let lw = (0.45 * scale).max(0.3);
+        let st = Stroke::new("E2E8F0", lw);
+        for frac in [0.25, 0.50, 0.75] {
+            let y = a.y1 - frac * TOP * a.h();
+            if y > a.y0 + 0.5 && y < a.y1 - 0.5 {
+                self.path(&[(vec![(a.x0, y), (a.x1, y)], false)], Paint::None, Some(st.clone()));
+            }
+        }
+    }
+
+    fn baseline(&mut self, a: &Area, scale: f64) {
+        let lw = (0.65 * scale).max(0.45);
+        let st = round(Stroke::new(self.ink, lw));
+        self.path(&[(vec![(a.x0, a.y1), (a.x1, a.y1)], false)], Paint::None, Some(st));
+    }
+
+    fn axes_w(&mut self, a: &Area, scale: f64) {
+        let lw = (0.65 * scale).max(0.45);
+        let st = round(Stroke::new(self.ink, lw));
+        self.path(&[(vec![(a.x0, a.y0), (a.x0, a.y1), (a.x1, a.y1)], false)], Paint::None, Some(st));
+    }
+
+    fn label_sized(&mut self, text: &str, x: f64, cw: f64, y: f64, size: f64, color: &str) {
+        let cw = cw.min(self.w).max(1.0);
+        let x = x.clamp(0.0, (self.w - cw).max(0.0));
+        let y = y.clamp(0.0, (self.h - 1.0).max(0.0));
+        let lh = (size * 1.35).min((self.h - y).max(0.5));
+        let look = Look { size, color: color.to_uppercase(), ..Look::default() };
+        let mut para = Para::new(vec![Run::text(text, "body", look)]);
+        para.align = "ctr".into();
+        let tb = TextBody { insets: [0; 4], anchor: "t".into(), wrap: false, paras: vec![para], ..TextBody::default() };
+        let frame = Frame::new(emu(x), emu(y), emu(cw), emu(lh));
+        let sp = SpObj { geom: Geom::preset("rect"), fill: Paint::None, line: None, text: Some(tb), equation: false };
+        self.out.push(blank(frame, Kind::Text(sp)));
+    }
+
+    fn labels_adaptive(&mut self, names: &[String], a: &Area, n: usize, scale: f64, fs: f64) {
+        if names.is_empty() || n == 0 {
+            return;
+        }
+        let cw = a.w() / n as f64;
+        let y = a.y1 + (2.0 * scale).min((self.h - a.y1).max(0.0) * 0.25);
+        for (i, t) in names.iter().take(n).enumerate() {
+            self.label_sized(t, a.x0 + i as f64 * cw, cw, y, fs, self.ink);
+        }
+    }
+}
+
+/// Modern publication-grade embedded chart shapes in a `w` × `h` box (pt, origin top-left),
+/// scaled by `scale` and coloured with `palette` (or [`MODERN_SERIES`] when `None`).
+pub fn objects_with(
+    params: &BTreeMap<String, Value>,
+    w: f64,
+    h: f64,
+    ink: &str,
+    scale: f64,
+    palette: Option<&[&str]>,
+) -> Vec<Object> {
+    let kind = get_str(params, "chart").unwrap_or_default().to_lowercase();
+    if !KINDS.contains(&kind.as_str()) || w < 8.0 || h < 8.0 {
+        return Vec::new();
+    }
+    let s = scale.max(0.25);
+    let ink = ink.trim_start_matches('#').to_uppercase();
+    let pal: Vec<String> = match palette {
+        Some(p) if !p.is_empty() => p.iter().map(|c| c.trim_start_matches('#').to_uppercase()).collect(),
+        _ => MODERN_SERIES.iter().map(|c| (*c).to_string()).collect(),
+    };
+    let col = |i: usize| -> &str { pal[i % pal.len()].as_str() };
+    let n_of = |lo: usize, hi: usize, d: usize| (get_num(params, "n", d as f64).round().max(lo as f64) as usize).min(hi);
+
+    // Pre-parse bars values so cell count drives adaptive label sizing.
+    let bar_vals: Vec<f64> = if kind == "bars" {
+        let mut vals: Vec<f64> = get_list(params, "values")
+            .iter()
+            .filter_map(|v| match v {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            })
+            .map(|v| v.max(0.0))
+            .take(12)
+            .collect();
+        if vals.is_empty() {
+            vals = vec![0.5, 0.8, 0.6, 0.9, 0.4];
+        }
+        vals
+    } else {
+        Vec::new()
+    };
+
+    let cell_n = match kind.as_str() {
+        "bars" => bar_vals.len().max(1),
+        "bells" => n_of(2, 5, 2),
+        "membership" => n_of(2, 5, 3),
+        "scatter" => n_of(1, 4, 3),
+        _ => 1,
+    };
+
+    let names = get_texts(params, "labels");
+    let pad_x = (4.0 * s).min(w * 0.08);
+    let pad_top = (3.5 * s).min(h * 0.08);
+    let pad_bot = (2.5 * s).min(h * 0.06);
+    let plot_w = (w - 2.0 * pad_x).max(6.0);
+    let cw_est = plot_w / cell_n as f64;
+    let label_fs = if names.is_empty() {
+        0.0
+    } else {
+        let max_u = names.iter().take(cell_n).map(|t| text_width_units(t)).fold(1.0, f64::max);
+        let fit = (cw_est * 0.92) / max_u;
+        (6.6 * s).min(fit).clamp(3.8 * s.min(1.0), 8.5 * s)
+    };
+    let label_h = if names.is_empty() { 0.0 } else { (label_fs * 1.35 + 2.5 * s).min(h * 0.30) };
+
+    let show_values = kind == "bars" && get_flag(params, "show_values", false);
+    let val_fs = if show_values {
+        let max_u = bar_vals.iter().map(|v| text_width_units(&format_val(*v))).fold(1.0, f64::max);
+        (5.4 * s).min((cw_est * 0.92) / max_u).clamp(3.6 * s.min(1.0), 6.8 * s)
+    } else {
+        0.0
+    };
+    let val_headroom = if show_values { (val_fs * 1.35 + 1.5 * s).min(h * 0.20) } else { 0.0 };
+
+    let a = Area {
+        x0: pad_x,
+        x1: (w - pad_x).max(pad_x + 4.0),
+        y0: (pad_top + val_headroom).min(h * 0.45),
+        y1: (h - pad_bot - label_h).max((pad_top + val_headroom).min(h * 0.45) + 4.0).min(h - 1.0),
+    };
+    let mut c = Ctx { w, h, ink: &ink, out: Vec::new() };
+    let axes = get_flag(params, "axes", true);
+    let curve_lw = (1.35 * s).max(0.9);
+
+    match kind.as_str() {
+        "bell" => {
+            let (mu, sigma) = (get_num(params, "mu", 0.0), get_num(params, "sigma", 1.0).abs().max(1e-9));
+            let (lo, hi) = (mu - 3.5 * sigma, mu + 3.5 * sigma);
+            let curve = sample(|u| gauss(lo + u * (hi - lo), mu, sigma), &a);
+            if axes {
+                c.gridlines(&a, s);
+            }
+            if get_flag(params, "fill", true) {
+                c.shade_alpha(&curve, a.y1, col(0), 0.14);
+            }
+            if axes {
+                c.axes_w(&a, s);
+            }
+            c.curve_w(curve, col(0), curve_lw);
+            c.labels_adaptive(&names, &a, 1, s, label_fs);
+        }
+        "bells" => {
+            let n = n_of(2, 5, 2);
+            let d = 0.6 / n as f64;
+            let sigma = d / 2.355;
+            let mid = |i: usize| 0.5 + (i as f64 - (n as f64 - 1.0) / 2.0) * d;
+            let curves: Vec<Pts> = (0..n).map(|i| sample(|u| gauss(u, mid(i), sigma), &a)).collect();
+            if axes {
+                c.gridlines(&a, s);
+            }
+            if get_flag(params, "fill", true) {
+                for (i, cv) in curves.iter().enumerate() {
+                    c.shade_alpha(cv, a.y1, col(i), 0.14);
+                }
+            }
+            if axes {
+                c.axes_w(&a, s);
+            }
+            for (i, cv) in curves.into_iter().enumerate() {
+                c.curve_w(cv, col(i), curve_lw);
+            }
+            c.labels_adaptive(&names, &a, n, s, label_fs);
+        }
+        "membership" => {
+            let n = n_of(2, 5, 3);
+            let step = 1.0 / (n as f64 - 1.0);
+            let k = 8.0 / step;
+            let sigma = (step / 2.0) / 1.1774;
+            let mut curves: Vec<Pts> = vec![sample(|u| sigmoid(-k * (u - step / 2.0)), &a)];
+            for i in 1..n - 1 {
+                curves.push(sample(|u| gauss(u, i as f64 * step, sigma), &a));
+            }
+            curves.push(sample(|u| sigmoid(k * (u - (1.0 - step / 2.0))), &a));
+            if axes {
+                c.gridlines(&a, s);
+            }
+            if get_flag(params, "fill", true) {
+                for (i, cv) in curves.iter().enumerate() {
+                    c.shade_alpha(cv, a.y1, col(i), 0.14);
+                }
+            }
+            if axes {
+                c.axes_w(&a, s);
+            }
+            for (i, cv) in curves.into_iter().enumerate() {
+                c.curve_w(cv, col(i), curve_lw);
+            }
+            c.labels_adaptive(&names, &a, n, s, label_fs);
+        }
+        "bars" => {
+            let top = bar_vals.iter().copied().fold(1e-9, f64::max).max(1.0);
+            let color_mode = get_str(params, "colors");
+            let bar_col = |i: usize| -> String {
+                match color_mode.as_deref() {
+                    Some(m) if m.eq_ignore_ascii_case("single") => col(0).to_string(),
+                    Some(m) if m.eq_ignore_ascii_case("each") => col(i).to_string(),
+                    Some(m) => {
+                        let h = m.trim_start_matches('#');
+                        if h.len() == 6 && h.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                            h.to_uppercase()
+                        } else {
+                            col(i).to_string()
+                        }
+                    }
+                    None => col(i).to_string(),
+                }
+            };
+            if axes {
+                c.gridlines(&a, s);
+            }
+            let cw = a.w() / bar_vals.len() as f64;
+            for (i, v) in bar_vals.iter().enumerate() {
+                let bh = (v / top * TOP * a.h()).min(a.h());
+                if bh < 1e-6 {
+                    continue;
+                }
+                let bw = (cw * 0.58).max(1.2).min(cw * 0.85);
+                let x = a.x0 + i as f64 * cw + (cw - bw) / 2.0;
+                let y = a.y1 - bh;
+                let fill_hex = bar_col(i);
+                c.out.push(rounded_bar_shape(x, y, bw, bh, &fill_hex, s));
+                if show_values {
+                    let vy = (y - val_fs * 1.35 - 1.0 * s).max(0.5);
+                    c.label_sized(&format_val(*v), a.x0 + i as f64 * cw, cw, vy, val_fs, &ink);
+                }
+            }
+            if axes {
+                c.baseline(&a, s);
+            }
+            c.labels_adaptive(&names, &a, bar_vals.len(), s, label_fs);
+        }
+        "scatter" => {
+            let n = n_of(1, 4, 3);
+            let centres = [(0.3, 0.68), (0.72, 0.62), (0.45, 0.25), (0.8, 0.25)];
+            let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+            let mut rnd = move || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((seed >> 33) as f64 + 1.0) / ((1u64 << 31) as f64 + 1.0)
+            };
+            let sigma = 0.075;
+            let r = (1.45 * s).clamp(1.0, 2.8);
+            let mut clusters: Vec<Pts> = Vec::new();
+            for i in 0..n {
+                let (cx, cy) = if n == 1 { (0.5, 0.5) } else { centres[i] };
+                let mut pts = Vec::new();
+                for _ in 0..12 {
+                    let (u1, u2) = (rnd(), rnd());
+                    let m = (-2.0 * u1.ln()).sqrt() * sigma;
+                    let ang = std::f64::consts::TAU * u2;
+                    let (x, y) = a.at((cx + m * ang.cos()).clamp(0.02, 0.98), (cy + m * ang.sin()).clamp(0.02, 0.98));
+                    pts.push((x.clamp(a.x0 + r, a.x1 - r), y.clamp(a.y0 + r, a.y1 - r)));
+                }
+                clusters.push(pts);
+            }
+            if axes {
+                c.gridlines(&a, s);
+                c.axes_w(&a, s);
+            }
+            for (i, pts) in clusters.iter().enumerate() {
+                let k = 0.5523 * r;
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for &(x, y) in pts {
+                    x0 = x0.min(x - r);
+                    y0 = y0.min(y - r);
+                    x1 = x1.max(x + r);
+                    y1 = y1.max(y + r);
+                }
+                let (ew, eh) = ((x1 - x0).max(1e-3), (y1 - y0).max(1e-3));
+                let u = |x: f64| num4(((x - x0) / ew).clamp(0.0, 1.0));
+                let v = |y: f64| num4(((y - y0) / eh).clamp(0.0, 1.0));
+                let mut d = String::new();
+                for &(x, y) in pts {
+                    if !d.is_empty() {
+                        d.push(' ');
+                    }
+                    d.push_str(&format!(
+                        "M {} {} C {} {} {} {} {} {} C {} {} {} {} {} {} C {} {} {} {} {} {} C {} {} {} {} {} {} Z",
+                        u(x + r), v(y),
+                        u(x + r), v(y + k), u(x + k), v(y + r), u(x), v(y + r),
+                        u(x - k), v(y + r), u(x - r), v(y + k), u(x - r), v(y),
+                        u(x - r), v(y - k), u(x - k), v(y - r), u(x), v(y - r),
+                        u(x + k), v(y - r), u(x + r), v(y - k), u(x + r), v(y)
+                    ));
+                }
+                c.out.push(blank(Frame::new(emu(x0), emu(y0), emu(ew), emu(eh)), Kind::Shape(custom(d, Paint::solid(col(i)), None))));
+            }
+            if get_flag(params, "ellipse", false) {
+                for (i, pts) in clusters.iter().enumerate() {
+                    let m = pts.len() as f64;
+                    let (mx, my) = (pts.iter().map(|p| p.0).sum::<f64>() / m, pts.iter().map(|p| p.1).sum::<f64>() / m);
+                    let sx = (pts.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>() / m).sqrt();
+                    let sy = (pts.iter().map(|p| (p.1 - my).powi(2)).sum::<f64>() / m).sqrt();
+                    let (rx, ry) = ((2.0 * sx).max(3.0), (2.0 * sy).max(3.0));
+                    let (x0, y0) = ((mx - rx).max(a.x0), (my - ry).max(a.y0));
+                    let (x1, y1) = ((mx + rx).min(a.x1), (my + ry).min(a.y1));
+                    let mut st = Stroke::new(col(i), (0.9 * s).max(0.6));
+                    st.dash = "sysDash".into();
+                    let sp = SpObj { geom: Geom::preset("ellipse"), fill: Paint::None, line: Some(st), text: None, equation: false };
+                    c.out.push(blank(Frame::new(emu(x0), emu(y0), emu(x1 - x0), emu(y1 - y0)), Kind::Shape(sp)));
+                }
+            }
+            c.labels_adaptive(&names, &a, n, s, label_fs);
+        }
+        _ => {
+            const G: usize = 6;
+            let z = |i: f64, j: f64| {
+                let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
+                sigmoid(6.0 * (0.62 - (u * u + v * v).sqrt()))
+            };
+            let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
+            let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
+            let cols: Vec<Pts> = (0..G).map(|i| (0..G).map(|j| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
+            let mut axl: Vec<Pts> = Vec::new();
+            if axes {
+                let o = (-0.6, G as f64 - 0.4);
+                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0 + 2.0, o.1, 0.0)]);
+                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1 - 2.0, 0.0)]);
+                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1, 1.0)]);
+            }
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for &(x, y) in rows.iter().chain(cols.iter()).chain(axl.iter()).flatten() {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+            let sc = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
+            let (ox, oy) = (a.x0 + (a.w() - (x1 - x0) * sc) / 2.0, a.y0 + (a.h() - (y1 - y0) * sc) / 2.0);
+            let map = |p: &Pts| -> Pts { p.iter().map(|&(x, y)| (ox + (x - x0) * sc, oy + (y - y0) * sc)).collect() };
+            let line = round(Stroke::new(col(0), (0.8 * s).max(0.55)));
+            for (r, cl) in rows.iter().zip(cols.iter()) {
+                c.path(&[(map(r), false)], Paint::None, Some(line.clone()));
+                c.path(&[(map(cl), false)], Paint::None, Some(line.clone()));
+            }
+            for l in &axl {
+                let st = round(Stroke::new(c.ink, (0.65 * s).max(0.45)));
+                c.path(&[(map(l), false)], Paint::None, Some(st));
+            }
+            c.labels_adaptive(&names, &a, 1, s, label_fs);
+        }
+    }
+    let mut out = c.out;
+    for (i, o) in out.iter_mut().enumerate() {
+        o.name = if i == 0 { "chart".into() } else { format!("chart-{}", i + 1) };
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,6 +1041,98 @@ mod tests {
         for (i, o) in os.iter().enumerate().skip(1) {
             assert_eq!(o.name, format!("chart-{}", i + 1));
             assert_eq!(o.id, 0);
+        }
+    }
+
+    #[test]
+    fn objects_with_modern_bars_use_palette_gridlines_rounded_bars_and_values() {
+        let params = p(&[
+            ("chart", json!("bars")),
+            ("values", json!([0.4, 0.85, 0.62])),
+            ("labels", json!(["Base", "Ours", "Abl"])),
+            ("show_values", json!(true)),
+        ]);
+        let os = objects_with(&params, 120.0, 72.0, "1E293B", 1.0, None);
+        // 3 faint gridlines in #E2E8F0
+        let grids = os.iter().filter(|o| sp(o).line.as_ref().is_some_and(|l| l.color == "E2E8F0")).count();
+        assert_eq!(grids, 3);
+        // 3 solid-filled bars with distinct MODERN_SERIES colors
+        let bar_cols: Vec<String> = os
+            .iter()
+            .filter_map(|o| match &o.kind {
+                Kind::Shape(s) => match &s.fill {
+                    Paint::Solid { color, alpha } if *alpha >= 0.99 => Some(color.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bar_cols, vec!["3B5BDB", "2B8A8E", "E67700"]);
+        // Rounded top corners (custom Q path)
+        let rounded = os.iter().filter(|o| sp(o).geom.path.as_deref().is_some_and(|d| d.contains(" Q "))).count();
+        assert_eq!(rounded, 3);
+        // 3 value labels + 3 x-axis labels
+        let texts: Vec<String> = os
+            .iter()
+            .filter_map(|o| match &o.kind {
+                Kind::Text(s) => Some(s.text.as_ref().unwrap().plain_text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["0.4", "0.85", "0.62", "Base", "Ours", "Abl"]);
+
+        // Single-color override works
+        let single_p = p(&[("chart", json!("bars")), ("values", json!([1, 2, 3])), ("colors", json!("single"))]);
+        let single_os = objects_with(&single_p, 100.0, 60.0, "1E293B", 1.0, None);
+        let uniq: std::collections::BTreeSet<String> = single_os
+            .iter()
+            .filter_map(|o| match &o.kind {
+                Kind::Shape(s) => match &s.fill {
+                    Paint::Solid { color, alpha } if *alpha >= 0.99 => Some(color.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(uniq.len(), 1);
+        assert!(uniq.contains("3B5BDB"));
+    }
+
+    #[test]
+    fn objects_with_curves_have_soft_fill_and_stay_in_box() {
+        for kind in ["bell", "bells", "membership"] {
+            let params = p(&[("chart", json!(kind)), ("n", json!(3))]);
+            let os = objects_with(&params, 110.0, 68.0, "1E293B", 1.0, None);
+            let soft: Vec<&Object> = os
+                .iter()
+                .filter(|o| matches!(&o.kind, Kind::Shape(s) if matches!(s.fill, Paint::Solid { alpha, .. } if (alpha - 0.14).abs() < 1e-6)))
+                .collect();
+            let want = if kind == "bell" { 1 } else { 3 };
+            assert_eq!(soft.len(), want, "{kind} should have {want} soft fills");
+        }
+        // Every kind stays strictly within its box across scales and sizes
+        for (w, h, sc) in [(84.0, 56.0, 1.0), (48.0, 36.0, 0.7), (180.0, 110.0, 1.4)] {
+            for k in KINDS {
+                let params = p(&[
+                    ("chart", json!(k)),
+                    ("n", json!(4)),
+                    ("show_values", json!(true)),
+                    ("ellipse", json!(true)),
+                    ("labels", json!(["alpha", "beta", "gamma", "delta"])),
+                ]);
+                let os = objects_with(&params, w, h, "1E293B", sc, None);
+                assert!(!os.is_empty(), "{k}");
+                let (we, he) = (emu(w), emu(h));
+                for o in &os {
+                    let f = &o.frame;
+                    assert!(f.x >= 0 && f.y >= 0 && f.x + f.w <= we + 2 && f.y + f.h <= he + 2, "{k} {} {:?} vs ({we},{he})", o.name, f);
+                    if let Some(d) = sp(o).geom.path.as_ref() {
+                        for t in d.split_whitespace().filter_map(|t| t.parse::<f64>().ok()) {
+                            assert!((-1e-6..=1.0 + 1e-6).contains(&t), "{k} coordinate {t}");
+                        }
+                    }
+                }
+            }
         }
     }
 }

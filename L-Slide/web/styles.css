@@ -71,10 +71,11 @@ button.chip { cursor: pointer; }
 ::highlight(find-all) { background-color: #ffd23f77; color: inherit; }
 ::highlight(find-cur) { background-color: #ff9f1c; color: #000; }
 .print-frame { position: fixed; left: -10000px; top: 0; width: 1600px; height: 900px; border: 0; visibility: hidden; }
-.viewport { overflow: auto; position: relative; min-height: 0; }
-.paper-wrap { position: relative; margin: 24px auto; }
+.viewport { overflow: auto; position: relative; min-height: 0; user-select: none; -webkit-user-select: none; }
+.paper-wrap { position: relative; margin: 24px auto; user-select: none; -webkit-user-select: none; }
 .paper { position: absolute; left: 0; top: 0; transform-origin: 0 0; box-shadow: 0 10px 40px #0005; }
-.overlay { position: absolute; inset: 0; pointer-events: none; }
+.overlay { position: absolute; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
+body.dragging, body.dragging * { user-select: none !important; -webkit-user-select: none !important; }
 .notes { margin: 0 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
 .notes summary { cursor: pointer; padding: 5px 10px; font: 500 11px var(--mono); color: var(--faint); list-style: none; }
 .notes summary::-webkit-details-marker { display: none; }
@@ -84,11 +85,15 @@ button.chip { cursor: pointer; }
 .statusbar .zoom:hover { color: var(--text); }
 
 /* ── Slide rendering (render.js) ─────── */
-.slide { position: relative; overflow: hidden; background: #fff; color: #000; user-select: none; }
+.slide { position: relative; overflow: hidden; background: #fff; color: #000; user-select: none; -webkit-user-select: none; }
 .slide .backdrop, .slide .objects { position: absolute; inset: 0; }
 .slide .backdrop { pointer-events: none; }
 .obj { position: absolute; transform-origin: center; }
 .obj > svg.geom { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; transform-origin: center; }
+.obj.t-connector { pointer-events: none; overflow: visible; min-width: 1px; min-height: 1px; }
+.obj.t-connector > svg.geom { pointer-events: visibleStroke; overflow: visible; }
+.slide .backdrop .obj.t-connector > svg.geom, .slide .backdrop .obj.t-connector path,
+.thumb .slide .hit-stroke, .deck-card .slide .hit-stroke, .rthumb .slide .hit-stroke, .base-opt .slide .hit-stroke { pointer-events: none; }
 .obj.is-hidden { display: none; }
 .editor-canvas .obj.is-hidden { display: block; opacity: .25; outline: 1px dashed var(--warn); }
 .tx { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: visible; white-space: pre-wrap; word-break: normal; overflow-wrap: break-word; line-break: auto; }
@@ -109,6 +114,7 @@ button.chip { cursor: pointer; }
 /* a group's box is empty space: only its leaf children take clicks (they select the group) */
 .objects .obj.t-group, .objects .grp { pointer-events: none; }
 .objects .grp .obj:not(.t-group) { pointer-events: auto; }
+.objects .grp .obj.t-connector { pointer-events: none; }
 .tbl { border-collapse: collapse; table-layout: fixed; height: 100%; }
 .tbl td { padding: 0; vertical-align: top; position: relative; }
 .obj.locked { background: repeating-linear-gradient(45deg, #0000, #0000 6px, #8882 6px, #8882 12px); outline: 1px dashed #888; }
@@ -123,6 +129,7 @@ button.chip { cursor: pointer; }
 .sel-box { position: absolute; border: 1px solid var(--sel); pointer-events: none; transform-origin: center; }
 .sel-box.group-child { border-style: dashed; }
 .handle { position: absolute; width: 9px; height: 9px; background: #fff; border: 1px solid var(--sel); border-radius: 2px; pointer-events: auto; transform: translate(-50%, -50%); }
+.overlay .handle { touch-action: none; }
 .handle.rot { border-radius: 50%; background: var(--sel); cursor: grab; }
 .handle.end { border-radius: 50%; background: #fff; width: 11px; height: 11px; }
 .handle.end.attached { background: var(--ok); }
@@ -391,8 +398,10 @@ dialog .actions { flex-wrap: wrap; }
 .pol.undone .msg { color: var(--muted); text-decoration: line-through; }
 .pol.manual .msg { color: var(--muted); }
 .pol .st { font-size: 11px; color: var(--muted); }
-/* 編輯 on a figure a tool made (圖表, 流程圖): beside the selection's top-right corner */
-.overlay .fig-edit { position: absolute; pointer-events: auto; background: var(--panel); border: 1px solid var(--line-strong); box-shadow: 0 2px 8px #0003; }
+/* 編輯 on a figure a tool made (圖表, 流程圖): L-Shelf glass + accent pill aligned inside the top-right corner */
+.overlay .fig-edit { position: absolute; z-index: 4; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: color-mix(in srgb, var(--panel) 84%, transparent); backdrop-filter: blur(12px) saturate(140%); -webkit-backdrop-filter: blur(12px) saturate(140%); border: 1px solid color-mix(in srgb, var(--accent-text) 45%, var(--line-strong)); border-top-color: color-mix(in srgb, #fff 35%, var(--accent-text)); color: var(--accent-text); font: 600 12.5px/1 var(--sans); white-space: nowrap; box-shadow: 0 4px 14px #0004, inset 0 1px 0 color-mix(in srgb, #fff 18%, transparent); transition: background .15s, color .15s, border-color .15s, transform .15s; }
+.overlay .fig-edit svg.i { width: 14px; height: 14px; color: currentColor; flex: none; }
+.overlay .fig-edit:hover { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); transform: translateY(-1px); }
 
 /* 選頁 (presenter, G): every slide at a glance. Dark like the rest of the console (glanced at in dark
    rooms); only the current slide takes the theme's accent. The thumbnails are documents. */

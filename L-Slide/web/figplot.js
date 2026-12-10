@@ -66,6 +66,7 @@
       },
     });
     if (!made) return;
+    known.set(assetKey(made.asset), true);
     const f = frameFor(made.mm);
     await insertObj({ ...baseObj("picture", f, made.name), asset: made.asset, crop: { l: 0, t: 0, r: 0, b: 0 }, alpha: 1, clip: "rect" }, "插入圖表");
   }
@@ -84,6 +85,7 @@
       save: async ({ spec, svg, frames, gifFrames }) => { try { made = await render(spec, svg, frames, gifFrames); return true; } catch (e) { return e.message; } },
     });
     if (!made) return true;
+    known.set(assetKey(made.asset), true);
     // the same picture, a new image; the height follows the figure's new aspect (width kept)
     const ratio = made.mm ? made.mm[1] / made.mm[0] : o.frame.h / o.frame.w;
     const h = Math.round(o.frame.w * ratio);
@@ -97,19 +99,34 @@
     document.getElementById("insPlot")?.addEventListener("click", () => create());
     document.getElementById("insLiveEq")?.addEventListener("click", () => create("equation"));
   });
-  // the selected figure's 編輯 button (app.js renderOverlay): pictures whose PNG carries a spec
-  const known = new Map(); // asset → true | false (null while asking)
+  // the selected figure's 編輯 button (app.js renderOverlay) & side panel: pictures whose PNG carries a spec
+  const known = new Map(); // `${deck}\0${asset}` → true | false (null while asking)
+  const assetKey = (asset) => `${S.name ?? ""}\0${asset}`;
+  function isPlot(o) {
+    if (!o || o.type !== "picture" || !o.asset || !S.name) return false;
+    const k = assetKey(o.asset);
+    if (known.has(k)) return known.get(k) === true;
+    known.set(k, null);
+    const deck = S.name;
+    fetch(`${deckApi("/plot")}?asset=${encodeURIComponent(o.asset)}`)
+      .then((r) => {
+        known.set(k, r.ok);
+        if (r.ok && S.name === deck) { renderOverlay(); renderSide(); }
+      })
+      .catch(() => known.set(k, false));
+    return false;
+  }
+  function warm(sl) {
+    if (!sl || !S.name) return;
+    const walk = (list) => list?.forEach((o) => {
+      if (o.type === "picture" && o.asset) isPlot(o);
+      else if (o.type === "group") walk(o.children);
+    });
+    walk(sl.objects);
+  }
   (window.SC_FIGURE_TOOLS ??= []).push({
-    match: (o) => {
-      if (o.type !== "picture" || !o.asset) return null;
-      if (!known.has(o.asset)) {
-        known.set(o.asset, null);
-        fetch(`${deckApi("/plot")}?asset=${encodeURIComponent(o.asset)}`).then((r) => { known.set(o.asset, r.ok); if (r.ok) renderOverlay(); }).catch(() => known.set(o.asset, false));
-        return null;
-      }
-      return known.get(o.asset) ? { label: "編輯圖表", icon: "chart" } : null;
-    },
+    match: (o) => (isPlot(o) ? { label: "編輯圖表", icon: "chart" } : null),
     open: (o) => reedit(o),
   });
-  window.SCPlot = { create, reedit, load }; // load: the plot scripts (present.js 互動 uses eqsim.js)
+  window.SCPlot = { create, reedit, load, isPlot, warm }; // load: the plot scripts (present.js 互動 uses eqsim.js)
 })();

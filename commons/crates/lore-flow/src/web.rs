@@ -28,10 +28,10 @@ use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
 use axum::Json;
-use axum::extract::Path;
+use axum::extract::{Path, Query};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use lore_llm::{LlmRequest, Message};
 use lore_notation::Notation;
 use serde::Deserialize;
@@ -447,7 +447,7 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
     json!({
         "linear": linear(g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
-        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel })).collect::<Vec<_>>(),
+        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "params": n.params })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(g),
         "problems": spec.problems(g),
@@ -477,9 +477,16 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         Err(e) => return json!({ "error": e }),
     };
     let notation = flow.notation_of(doc);
+    let notation_findings: Vec<crate::notation::Finding> = notation
+        .as_ref()
+        .map(|not| {
+            let mut g_check = g.clone();
+            crate::notation::check_graph(&mut g_check, not).findings
+        })
+        .unwrap_or_default();
     let (fig, g2) = match render(spec, &cat, notation.as_ref(), &NoMath, spec.frame_rect(), 2) {
         Ok(x) => x,
-        Err(e) => return json!({ "error": e, "linear": linear(&g) }),
+        Err(e) => return json!({ "error": e, "linear": linear(&g), "notation_findings": notation_findings }),
     };
     let (_, theme, _) = spec.prepare(&cat, spec.frame_rect()).unwrap_or_else(|_| (g.clone(), cat.theme(&spec.theme), Default::default()));
     let lines: Vec<Value> = g
@@ -495,11 +502,12 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         "svg": preview_svg(&fig, width),
         "linear": linear(&g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
-        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel })).collect::<Vec<_>>(),
+        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "params": n.params })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(&g),
         "problems": spec.problems(&g),
         "warnings": fig.built.warnings,
+        "notation_findings": notation_findings,
         "size": [fig.layout.bounds.w, fig.layout.bounds.h],
         "print_size": [pb.w, pb.h],
         "geom": geometry(&fig, &g2),
@@ -526,7 +534,7 @@ fn geometry(fig: &crate::Figure, g: &Graph) -> Value {
                     at(site_point(pl, side, slot))
                 })
                 .collect();
-            json!({ "id": n.id, "rect": [pl.rect.x - b.x, pl.rect.y - b.y, pl.rect.w, pl.rect.h], "sites": if pl.ellipse { json!([]) } else { json!(sites) } })
+            json!({ "id": n.id, "rect": [pl.rect.x - b.x, pl.rect.y - b.y, pl.rect.w, pl.rect.h], "sites": if pl.ellipse { json!([]) } else { json!(sites) }, "params": n.params })
         })
         .collect();
     let keys = edge_keys(g);
@@ -543,7 +551,30 @@ fn geometry(fig: &crate::Figure, g: &Graph) -> Value {
                 .iter()
                 .map(|u| json!({ "index": u.index, "axis": if u.vertical { "x" } else { "y" }, "value": u.value, "a": at(u.a), "b": at(u.b) }))
                 .collect();
-            json!({ "key": keys.get(r.edge), "from": e.from, "to": e.to, "from_site": r.from_site, "to_site": r.to_site, "points": r.points.iter().map(|p| at(*p)).collect::<Vec<_>>(), "runs": runs })
+            let (curve_pts, _) = crate::route::resolve_curve(g, &fig.layout, r);
+            let curve = curve_pts.map(|c| c.into_iter().map(&at).collect::<Vec<_>>());
+            let key = keys.get(r.edge);
+            let label_rect = key
+                .and_then(|k| fig.layout.edge_labels.get(k))
+                .map(|lr| json!([lr[0] - b.x, lr[1] - b.y, lr[2], lr[3]]));
+            json!({
+                "key": key,
+                "from": e.from,
+                "to": e.to,
+                "kind": e.kind.as_str(),
+                "label": e.label,
+                "color": e.color,
+                "shade": e.shade,
+                "dash": e.dash,
+                "width": e.width,
+                "from_site": r.from_site,
+                "to_site": r.to_site,
+                "points": r.points.iter().map(|p| at(*p)).collect::<Vec<_>>(),
+                "curved": e.curve,
+                "curve": curve,
+                "runs": runs,
+                "label_rect": label_rect,
+            })
         })
         .collect();
     let mut groups: Vec<Value> = Vec::new();
@@ -562,6 +593,8 @@ fn geometry(fig: &crate::Figure, g: &Graph) -> Value {
             "kind": "region",
             "id": r.id,
             "title": r.title,
+            "tint": r.tint,
+            "line": r.line,
             "rect": [r.rect.x - b.x, r.rect.y - b.y, r.rect.w, r.rect.h],
             "title_rect": tr,
             "members": members,
@@ -575,11 +608,14 @@ fn geometry(fig: &crate::Figure, g: &Graph) -> Value {
         if members.is_empty() {
             continue;
         }
+        let spec_panel = g.panels.iter().find(|q| q.id == p.id);
         let tr = p.title_rect.map(|t| json!([t.x - b.x, t.y - b.y, t.w, t.h]));
         groups.push(json!({
             "kind": "panel",
             "id": p.id,
             "title": p.title,
+            "tint": spec_panel.map(|q| q.tint.as_str()).unwrap_or(""),
+            "line": spec_panel.map(|q| q.line.as_str()).unwrap_or(""),
             "rect": [p.rect.x - b.x, p.rect.y - b.y, p.rect.w, p.rect.h],
             "title_rect": tr,
             "members": members,
@@ -721,8 +757,18 @@ fn modules_summary(cat: &Catalogue) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for (kind, desc) in crate::spec::MODULES {
         let mut tags: Vec<String> = Vec::new();
+        let mut style_names: Vec<String> = crate::modules::generator_styles(kind)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        if kind == "chart" && style_names.is_empty() {
+            style_names.extend(crate::chart::KINDS.iter().map(|s| s.to_string()));
+        }
         if let Some(styles) = cat.library.templates.get(kind) {
-            for t in styles.values() {
+            for (sname, t) in styles {
+                if !style_names.contains(sname) {
+                    style_names.push(sname.clone());
+                }
                 for tag in &t.tags {
                     if !tag.trim().is_empty() && !tags.contains(tag) {
                         tags.push(tag.clone());
@@ -735,6 +781,7 @@ fn modules_summary(cat: &Catalogue) -> Vec<Value> {
             "level": "builtin",
             "description": desc,
             "tags": tags,
+            "styles": style_names,
             "builtin": true,
         }));
     }
@@ -743,6 +790,7 @@ fn modules_summary(cat: &Catalogue) -> Vec<Value> {
         let primary = styles.get(crate::modules::DEFAULT_STYLE).or_else(|| styles.values().next());
         let level = primary.map(|t| if t.level.trim().is_empty() { "module" } else { t.level.trim() }).unwrap_or("module");
         let description = cat.library.description(&kind);
+        let style_names: Vec<String> = cat.library.styles(&kind);
         let mut tags: Vec<String> = Vec::new();
         for t in styles.values() {
             for tag in &t.tags {
@@ -756,6 +804,7 @@ fn modules_summary(cat: &Catalogue) -> Vec<Value> {
             "level": level,
             "description": description,
             "tags": tags,
+            "styles": style_names,
             "builtin": false,
         }));
     }
@@ -848,6 +897,15 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         }
         base_desc.push_str("## Author's critique of the previous version (must address every point)\n");
         base_desc.push_str(critique);
+    }
+    let prefs = flow.preferences();
+    let prefs = prefs.trim();
+    if !prefs.is_empty() {
+        if !base_desc.is_empty() {
+            base_desc.push_str("\n\n");
+        }
+        base_desc.push_str("## Author's private flowchart preferences\n");
+        base_desc.push_str(prefs);
     }
     let assets = crate::icons::gather_assets(&base_desc, notation.as_ref(), &k, lore_icons::Look::Line);
     let enriched_desc = format!("{base_desc}{}", crate::icons::assets_prompt_block(&assets));
@@ -1007,6 +1065,7 @@ pub async fn apply_command(flow: &Flow, req: &CommandRequest) -> Result<Value, (
 
     if !said.done.is_empty() {
         spec.dsl = crate::dsl::to_dsl(&said.graph);
+        crate::command::sync_spec_ends(&mut spec, &said.graph, &said.commands);
     }
 
     let clashes: Vec<Value> = said
@@ -1126,12 +1185,727 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
     }
 }
 
+const CURATED_ICONS: &[&str] = &[
+    // Academic, ML & data workflow (Tabler)
+    "tabler:database",
+    "tabler:cpu",
+    "tabler:brain",
+    "tabler:server",
+    "tabler:file-text",
+    "tabler:photo",
+    "tabler:chart-bar",
+    "tabler:chart-line",
+    "tabler:lock",
+    "tabler:shield-check",
+    "tabler:adjustments",
+    "tabler:filter",
+    "tabler:layers-subtract",
+    "tabler:git-branch",
+    "tabler:arrows-split",
+    "tabler:check",
+    "tabler:alert-triangle",
+    "tabler:flame",
+    "tabler:snowflake",
+    "tabler:eye",
+    "tabler:search",
+    "tabler:stethoscope",
+    "tabler:heart-rate-monitor",
+    "tabler:lungs",
+    "tabler:microscope",
+    "tabler:hospital",
+    "tabler:user",
+    "tabler:users",
+    "tabler:cloud",
+    "tabler:settings",
+    "tabler:code",
+    "tabler:table",
+    "tabler:list-check",
+    "tabler:clock",
+    "tabler:target",
+    "tabler:sparkles",
+    "tabler:flask",
+    "tabler:pencil",
+    "tabler:network",
+    "tabler:chart-dots",
+    "tabler:binary",
+    "tabler:robot",
+    "tabler:dna",
+    "tabler:activity",
+    // Medical & clinical (HealthIcons)
+    "healthicons:xray",
+    "healthicons:xray-outline",
+    "healthicons:hospital-outline",
+    "healthicons:doctor-outline",
+    "healthicons:lungs-outline",
+    "healthicons:clinical-fe-outline",
+    "healthicons:medical-records-outline",
+    "healthicons:radiology-outline",
+    "healthicons:microscope-outline",
+    "healthicons:heart-outline",
+    "healthicons:stethoscope-outline",
+    "healthicons:outpatient-outline",
+];
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct IconsQuery {
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub set: Option<String>,
+    #[serde(default)]
+    pub look: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+fn parse_icon_look(look: Option<&str>) -> Option<lore_icons::Look> {
+    match look.map(str::trim).unwrap_or("") {
+        "line" | "outline" => Some(lore_icons::Look::Line),
+        "filled" | "solid" => Some(lore_icons::Look::Filled),
+        _ => None,
+    }
+}
+
+fn icon_look_str(look: lore_icons::Look) -> &'static str {
+    match look {
+        lore_icons::Look::Line => "line",
+        lore_icons::Look::Filled => "filled",
+    }
+}
+
+/// JSON payload for `GET /flow/api/icons`.
+pub fn icons_json(q: Option<&str>, set: Option<&str>, look: Option<&str>, limit: Option<usize>) -> Value {
+    let limit = limit.unwrap_or(48).clamp(1, 120);
+    let set_filter = set
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let look_filter = parse_icon_look(look);
+    let raw_q = q.map(str::trim).unwrap_or("");
+
+    let mut hits: Vec<lore_icons::Hit> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if raw_q.is_empty() {
+        for &cid in CURATED_ICONS {
+            if hits.len() >= limit {
+                break;
+            }
+            // If user explicitly asked for filled look, try converting a line curated id to its filled counterpart
+            let candidate_id: String = if look_filter == Some(lore_icons::Look::Filled) {
+                if let Some(rest) = cid.strip_prefix("tabler:") {
+                    if rest.ends_with("-filled") {
+                        cid.to_string()
+                    } else {
+                        let filled = format!("tabler:{rest}-filled");
+                        if lore_icons::exists(&filled) { filled } else { cid.to_string() }
+                    }
+                } else if let Some(rest) = cid.strip_prefix("healthicons:") {
+                    if let Some(base) = rest.strip_suffix("-outline") {
+                        let filled = format!("healthicons:{base}");
+                        if lore_icons::exists(&filled) { filled } else { cid.to_string() }
+                    } else {
+                        cid.to_string()
+                    }
+                } else {
+                    cid.to_string()
+                }
+            } else {
+                cid.to_string()
+            };
+
+            if !lore_icons::exists(&candidate_id) {
+                continue;
+            }
+            let Some(hit) = lore_icons::lookup(&candidate_id) else {
+                continue;
+            };
+            if set_filter.is_some_and(|sf| sf != hit.set) {
+                continue;
+            }
+            if look_filter.is_some_and(|lf| lf != hit.look) {
+                continue;
+            }
+            if seen.insert(hit.id.clone()) {
+                hits.push(hit);
+            }
+        }
+    } else {
+        // Direct `<set>:<name>` lookup first
+        if raw_q.contains(':')
+            && let Some(hit) = lore_icons::lookup(raw_q)
+            && set_filter.is_none_or(|sf| sf == hit.set)
+            && look_filter.is_none_or(|lf| lf == hit.look)
+            && seen.insert(hit.id.clone())
+        {
+            hits.push(hit);
+        }
+
+        // Translate CJK keywords via crate::icons::CJK_ICON_MAP
+        let mut sub_queries: Vec<String> = Vec::new();
+        for (zh, en) in crate::icons::CJK_ICON_MAP {
+            if raw_q.contains(zh) && !sub_queries.iter().any(|s| s == en) {
+                sub_queries.push((*en).to_string());
+            }
+        }
+        // Keep ASCII query portion if present
+        let ascii: String = raw_q
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == ' ' { c } else { ' ' })
+            .collect();
+        let ascii_trimmed = ascii.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !ascii_trimmed.is_empty() && !sub_queries.iter().any(|s| s.eq_ignore_ascii_case(&ascii_trimmed)) {
+            sub_queries.insert(0, ascii_trimmed);
+        }
+        if sub_queries.is_empty() {
+            sub_queries.push(raw_q.to_string());
+        }
+
+        for sq in &sub_queries {
+            if hits.len() >= limit {
+                break;
+            }
+            for h in lore_icons::search_filtered(sq, set_filter, look_filter, limit) {
+                if seen.insert(h.id.clone()) {
+                    hits.push(h);
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let icons: Vec<Value> = hits
+        .into_iter()
+        .filter_map(|h| {
+            let svg = lore_icons::svg(&h.id)?;
+            Some(json!({
+                "id": h.id,
+                "set": h.set,
+                "title": h.title,
+                "look": icon_look_str(h.look),
+                "svg": svg,
+            }))
+        })
+        .collect();
+    let total = icons.len();
+    json!({ "icons": icons, "total": total })
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ModulePreviewQuery {
+    pub kind: String,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub width: Option<f64>,
+}
+
+/// Fast no-LLM SVG thumbnail for a single module (`GET /flow/api/module-preview`).
+pub fn module_preview_svg(
+    flow: &Flow,
+    kind: &str,
+    style: Option<&str>,
+    theme_id: Option<&str>,
+    width: Option<f64>,
+) -> Result<String, (StatusCode, String)> {
+    let kind = kind.trim();
+    if !crate::spec::valid_id(kind) {
+        return Err((StatusCode::BAD_REQUEST, format!("無效的模組種類：{kind:?}")));
+    }
+    let cat = flow.catalogue_arc();
+    let is_builtin = crate::spec::MODULES.iter().any(|(m, _)| *m == kind);
+    let is_library = cat.library.templates.contains_key(kind);
+    if !is_builtin && !is_library {
+        return Err((StatusCode::NOT_FOUND, format!("找不到模組種類：{kind}")));
+    }
+    let style = style.map(str::trim).unwrap_or("");
+    let mut node = crate::spec::Node {
+        id: "m".into(),
+        module: kind.to_string(),
+        label: match kind {
+            "op" => "+".into(),
+            "loss" => "$\\mathcal{L}$".into(),
+            "brace" => String::new(),
+            _ => "Preview".into(),
+        },
+        ..Default::default()
+    };
+    if kind == "icon" {
+        node.params.insert("icon".into(), json!("tabler:cpu"));
+    }
+    if kind == "chart" {
+        let chart_kind = if !style.is_empty() && crate::chart::KINDS.contains(&style) {
+            style
+        } else {
+            "bars"
+        };
+        node.params.insert("chart".into(), json!(chart_kind));
+    } else if !style.is_empty() {
+        node.style = style.to_string();
+    }
+    let g = Graph {
+        fig: "preview".into(),
+        nodes: vec![node],
+        ..Default::default()
+    };
+    let theme = cat.theme(theme_id.unwrap_or(""));
+    let d = crate::Drawing {
+        theme,
+        library: cat.library.clone(),
+        notation: None,
+        math: &NoMath,
+        options: crate::layout::LayoutOptions {
+            frame: crate::layout::Rect::new(0.0, 0.0, 160.0, 100.0),
+            ..Default::default()
+        },
+        first_id: 2,
+        pictures: None,
+    };
+    let fig = crate::draw(&g, &d).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+    let w = width.unwrap_or(160.0).clamp(40.0, 600.0);
+    Ok(preview_svg(&fig, w))
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct CreateModuleRequest {
+    pub kind: String,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub shape: Option<String>,
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub layers: Vec<String>,
+    #[serde(default)]
+    pub objects: Option<Value>,
+    #[serde(default)]
+    pub w: Option<f64>,
+    #[serde(default)]
+    pub h: Option<f64>,
+}
+
+fn sanitize_module_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            out.push(ch);
+            prev_dash = false;
+        } else if (ch == '-' || ch == '_' || ch == ' ') && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn module_color_token(raw: Option<&str>, fallback: &str) -> String {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_string();
+    };
+    if s.starts_with("role:") || s.starts_with("theme:") || s.starts_with("layer:") {
+        return s.to_string();
+    }
+    let hex = s.trim_start_matches('#');
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return hex.to_uppercase();
+    }
+    fallback.to_string()
+}
+
+fn build_module_objects(req: &CreateModuleRequest) -> (f64, f64, Value) {
+    let emu = crate::modules::emu;
+    let fill_col = module_color_token(req.fill.as_deref(), "role:fill");
+    let line_col = module_color_token(req.line.as_deref(), "role:line");
+    let shape_raw = req.shape.as_deref().map(str::trim).unwrap_or("roundRect");
+    let (prst, adj): (&str, Option<f64>) = match shape_raw {
+        "rect" | "rectangle" => ("rect", None),
+        "pill" => ("roundRect", Some(50_000.0)),
+        "round" | "roundRect" | "rounded" => ("roundRect", Some(16_000.0)),
+        "trapezoid" => ("trapezoid", None),
+        "parallelogram" => ("parallelogram", None),
+        "hexagon" => ("hexagon", None),
+        "ellipse" | "oval" => ("ellipse", None),
+        "can" | "cylinder" => ("can", None),
+        _ => ("roundRect", Some(16_000.0)),
+    };
+
+    let has_icon = req
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|id| !id.is_empty() && lore_icons::icon(id).is_some());
+    let has_layers = !req.layers.is_empty();
+    let w = req.w.filter(|v| *v >= 20.0 && *v <= 400.0).unwrap_or(if has_layers { 96.0 } else { 84.0 });
+    let h = req.h.filter(|v| *v >= 16.0 && *v <= 300.0).unwrap_or(if has_layers { 56.0 } else { 44.0 });
+
+    let mut geom = json!({ "prst": prst });
+    if let Some(a) = adj {
+        geom["adj"] = json!({ "adj": a });
+    }
+    let text_slot = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("{{label}}");
+
+    let mut objs: Vec<Value> = Vec::new();
+
+    if has_layers {
+        // Outer container frame + inner layer bars
+        objs.push(json!({
+            "id": 0,
+            "name": "body",
+            "type": "shape",
+            "frame": { "x": 0, "y": 0, "w": emu(w), "h": emu(h) },
+            "geom": geom,
+            "fill": { "kind": "solid", "color": fill_col },
+            "line": { "color": line_col, "width_pt": 1.0 }
+        }));
+        let n_layers = req.layers.len().min(8);
+        let pad_x = 6.0;
+        let top_h = 14.0;
+        let pad_y = 5.0;
+        let gap = 3.0;
+        let avail_w = (w - 2.0 * pad_x - gap * (n_layers.saturating_sub(1) as f64)).max(10.0);
+        let bar_w = avail_w / (n_layers as f64);
+        let bar_h = (h - top_h - pad_y - 3.0).max(12.0);
+        // Header label inside top strip
+        objs.push(json!({
+            "id": 0,
+            "name": "title",
+            "type": "text",
+            "frame": { "x": emu(4.0), "y": emu(2.0), "w": emu(w - 8.0), "h": emu(top_h) },
+            "geom": { "prst": "rect" },
+            "fill": { "kind": "none" },
+            "text": {
+                "insets": [0, 0, 0, 0],
+                "anchor": "ctr",
+                "wrap": true,
+                "paras": [{
+                    "align": "ctr",
+                    "runs": [{
+                        "kind": "text",
+                        "text": text_slot,
+                        "look": { "font": "Arial", "size": 9.0, "bold": true, "color": "role:text" }
+                    }]
+                }]
+            }
+        }));
+        for (i, layer) in req.layers.iter().take(n_layers).enumerate() {
+            let bx = pad_x + i as f64 * (bar_w + gap);
+            objs.push(json!({
+                "id": 0,
+                "name": format!("layer-{i}"),
+                "type": "shape",
+                "frame": { "x": emu(bx), "y": emu(top_h + 2.0), "w": emu(bar_w), "h": emu(bar_h) },
+                "geom": { "prst": "roundRect", "adj": { "adj": 12000.0 } },
+                "fill": { "kind": "solid", "color": "theme:paper" },
+                "line": { "color": line_col, "width_pt": 0.75 },
+                "text": {
+                    "insets": [12700, 12700, 12700, 12700],
+                    "anchor": "ctr",
+                    "wrap": true,
+                    "paras": [{
+                        "align": "ctr",
+                        "runs": [{
+                            "kind": "text",
+                            "text": layer,
+                            "look": { "font": "Arial", "size": 7.5, "color": "role:text" }
+                        }]
+                    }]
+                }
+            }));
+        }
+    } else {
+        let left_inset = if has_icon { emu(24.0) } else { emu(6.0) };
+        objs.push(json!({
+            "id": 0,
+            "name": "body",
+            "type": "shape",
+            "frame": { "x": 0, "y": 0, "w": emu(w), "h": emu(h) },
+            "geom": geom,
+            "fill": { "kind": "solid", "color": fill_col },
+            "line": { "color": line_col, "width_pt": 1.0 },
+            "text": {
+                "insets": [left_inset, emu(3.0), emu(6.0), emu(3.0)],
+                "anchor": "ctr",
+                "wrap": true,
+                "paras": [{
+                    "align": "ctr",
+                    "runs": [{
+                        "kind": "text",
+                        "text": text_slot,
+                        "look": { "font": "Arial", "size": 10.0, "color": "role:text" }
+                    }]
+                }]
+            }
+        }));
+    }
+
+    if let Some(icon_id) = req.icon.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Some(ic) = lore_icons::icon(icon_id)
+    {
+        let side = 16.0f64.min(h * 0.55);
+        let ix = 6.0;
+        let iy = if has_layers { 2.0 } else { (h - side) / 2.0 };
+        let icon_frame = lore_canvas::Frame::new(emu(ix), emu(iy), emu(side), emu(side));
+        let icon_objs = lore_icons::objects(&ic, icon_frame, "000000", 0, "icon");
+        for mut io in icon_objs {
+            io.id = 0;
+            if let Ok(mut iv) = serde_json::to_value(&io) {
+                replace_placeholder_hex(&mut iv, &line_col);
+                objs.push(iv);
+            }
+        }
+    }
+
+    if let Some(badge) = req.badge.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ic) = lore_icons::icon(badge) {
+            let side = 12.0;
+            let bx = (w - side - 2.0).max(0.0);
+            let badge_frame = lore_canvas::Frame::new(emu(bx), emu(2.0), emu(side), emu(side));
+            let badge_objs = lore_icons::objects(&ic, badge_frame, "000000", 0, "badge");
+            for mut bo in badge_objs {
+                bo.id = 0;
+                if let Ok(mut bv) = serde_json::to_value(&bo) {
+                    replace_placeholder_hex(&mut bv, &line_col);
+                    objs.push(bv);
+                }
+            }
+        } else {
+            let bw = (badge.chars().count() as f64 * 5.2 + 8.0).clamp(18.0, w * 0.55);
+            let bh = 12.0;
+            let bx = (w - bw - 2.0).max(0.0);
+            objs.push(json!({
+                "id": 0,
+                "name": "badge",
+                "type": "shape",
+                "frame": { "x": emu(bx), "y": emu(2.0), "w": emu(bw), "h": emu(bh) },
+                "geom": { "prst": "roundRect", "adj": { "adj": 50000.0 } },
+                "fill": { "kind": "solid", "color": line_col },
+                "line": { "color": line_col, "width_pt": 0.5 },
+                "text": {
+                    "insets": [12700, 0, 12700, 0],
+                    "anchor": "ctr",
+                    "wrap": false,
+                    "paras": [{
+                        "align": "ctr",
+                        "runs": [{
+                            "kind": "text",
+                            "text": badge,
+                            "look": { "font": "Arial", "size": 7.0, "bold": true, "color": "theme:paper" }
+                        }]
+                    }]
+                }
+            }));
+        }
+    }
+
+    (w, h, Value::Array(objs))
+}
+
+fn replace_placeholder_hex(v: &mut Value, target: &str) {
+    match v {
+        Value::Object(m) => {
+            if m.get("color").and_then(Value::as_str) == Some("000000") {
+                m.insert("color".into(), Value::String(target.to_string()));
+            }
+            for x in m.values_mut() {
+                replace_placeholder_hex(x, target);
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                replace_placeholder_hex(x, target);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn writable_modules_dir(flow: &Flow) -> Option<PathBuf> {
+    flow.private_dir()
+        .or_else(|| flow.extra_dirs.first().cloned())
+        .or_else(|| flow.app_dir.clone())
+        .map(|d| d.join("modules"))
+}
+
+fn clear_catalogue_cache(flow: &Flow) {
+    if let Ok(mut guard) = flow.cat_cache.write() {
+        *guard = None;
+    }
+}
+
+/// Create or update a custom module template (`POST /flow/api/modules`).
+pub fn create_module(flow: &Flow, req: &CreateModuleRequest) -> Result<Value, (StatusCode, String)> {
+    let kind = sanitize_module_slug(&req.kind);
+    if kind.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "模組 kind 不可為空（僅允許小寫英數與 -）".into()));
+    }
+    if crate::spec::MODULES.iter().any(|(m, _)| *m == kind) {
+        return Err((StatusCode::BAD_REQUEST, format!("不可覆蓋內建模組：{kind}")));
+    }
+    let style_raw = req.style.as_deref().unwrap_or(crate::modules::DEFAULT_STYLE);
+    let style = {
+        let s = sanitize_module_slug(style_raw);
+        if s.is_empty() { crate::modules::DEFAULT_STYLE.to_string() } else { s }
+    };
+    let Some(mods_dir) = writable_modules_dir(flow) else {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "沒有可寫入的模組目錄".into()));
+    };
+
+    let (w, h, objects) = if let Some(objs) = &req.objects {
+        if !objs.is_array() {
+            return Err((StatusCode::BAD_REQUEST, "objects 必須是陣列".into()));
+        }
+        // Compute natural size from objects' frames when w/h are not explicitly given
+        let mut max_x = 0i64;
+        let mut max_y = 0i64;
+        if let Some(arr) = objs.as_array() {
+            for o in arr {
+                if let Some(fr) = o.get("frame") {
+                    let x = fr.get("x").and_then(Value::as_i64).unwrap_or(0);
+                    let y = fr.get("y").and_then(Value::as_i64).unwrap_or(0);
+                    let fw = fr.get("w").and_then(Value::as_i64).unwrap_or(0);
+                    let fh = fr.get("h").and_then(Value::as_i64).unwrap_or(0);
+                    max_x = max_x.max(x + fw);
+                    max_y = max_y.max(y + fh);
+                }
+            }
+        }
+        let calc_w = if max_x > 0 { max_x as f64 / crate::modules::EMU_PT } else { 84.0 };
+        let calc_h = if max_y > 0 { max_y as f64 / crate::modules::EMU_PT } else { 44.0 };
+        (
+            req.w.filter(|v| *v > 0.0).unwrap_or(calc_w),
+            req.h.filter(|v| *v > 0.0).unwrap_or(calc_h),
+            objs.clone(),
+        )
+    } else {
+        build_module_objects(req)
+    };
+
+    let template = crate::modules::ModuleTemplate {
+        kind: kind.clone(),
+        style: style.clone(),
+        description: req.description.clone().unwrap_or_default(),
+        level: "module".into(),
+        tags: req.tags.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+        w,
+        h,
+        objects,
+        ..Default::default()
+    };
+
+    // Validate through Library::add before persisting
+    let mut check_lib = crate::modules::Library::default();
+    check_lib
+        .add(template.clone())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let folder = mods_dir.join(&kind);
+    std::fs::create_dir_all(&folder).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", folder.display())))?;
+    let path = folder.join(format!("{style}.json"));
+    let text = serde_json::to_string_pretty(&template).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))? + "\n";
+    lore_notation::write_atomic(&path, &text).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", path.display())))?;
+
+    clear_catalogue_cache(flow);
+
+    Ok(json!({
+        "ok": true,
+        "kind": kind,
+        "style": style,
+        "path": path.to_string_lossy(),
+    }))
+}
+
+fn is_safe_path_segment(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains("..")
+        && !s.contains('/')
+        && !s.contains('\\')
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Delete a custom module template (`DELETE /flow/api/modules/{kind}/{style}`).
+pub fn delete_module(flow: &Flow, kind: &str, style: &str) -> Result<Value, (StatusCode, String)> {
+    if !is_safe_path_segment(kind) || !is_safe_path_segment(style) {
+        return Err((StatusCode::BAD_REQUEST, "無效的模組名稱或樣式".into()));
+    }
+    if crate::spec::MODULES.iter().any(|(m, _)| *m == kind) {
+        return Err((StatusCode::BAD_REQUEST, format!("不可刪除內建模組：{kind}")));
+    }
+    let Some(mods_dir) = writable_modules_dir(flow) else {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "沒有可寫入的模組目錄".into()));
+    };
+    let folder = mods_dir.join(kind);
+    let path = folder.join(format!("{style}.json"));
+    if !path.is_file() {
+        return Err((StatusCode::NOT_FOUND, format!("找不到模組檔案：{kind}/{style}")));
+    }
+    std::fs::remove_file(&path).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", path.display())))?;
+    let _ = std::fs::remove_dir(&folder); // remove folder only if now empty
+    clear_catalogue_cache(flow);
+    Ok(json!({ "ok": true }))
+}
+
+/// Rich JSON payload for `POST /flow/api/notation` (all entries: symbols, operators, equations, abbrevs, terms, etc.).
+pub fn notation_json(flow: &Flow, doc: &str) -> Value {
+    let entries: Vec<Value> = flow
+        .notation_of(doc)
+        .map(|n| {
+            n.entries
+                .iter()
+                .map(|e| {
+                    json!({
+                        "id": e.id,
+                        "kind": e.kind().as_str(),
+                        "latex": e.latex,
+                        "macro_name": e.macro_name,
+                        "meaning": e.meaning.clone().or_else(|| e.meaning_en.clone()).unwrap_or_default(),
+                        "meaning_en": e.meaning_en,
+                        "label": e.label,
+                        "unit": e.unit,
+                        "shape": e.shape,
+                        "domain": e.domain,
+                        "defined_at": e.defined_at,
+                        "uses": e.uses,
+                        "tags": e.tags,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "entries": entries })
+}
+
 /// `/flow/` (the editor and its files) and `/flow/api/*`.
 pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
     let f = Arc::new(flow);
-    let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10) = (
+    let (f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13) = (
         f.clone(), f.clone(), f.clone(), f.clone(), f.clone(),
         f.clone(), f.clone(), f.clone(), f.clone(), f.clone(),
+        f.clone(), f.clone(), f.clone(),
     );
     axum::Router::new()
         .route("/flow", get(|| async { axum::response::Redirect::permanent("/flow/") }))
@@ -1139,13 +1913,61 @@ pub fn router<S: Clone + Send + Sync + 'static>(flow: Flow) -> axum::Router<S> {
         .route("/flow/{*path}", get(|Path(path): Path<String>| async move { file(&path) }))
         .route("/flow/api/catalogue", get(move || { let f = f1.clone(); async move { Json(catalogue_json(&f)) } }))
         .route(
+            "/flow/api/icons",
+            get(|Query(q): Query<IconsQuery>| async move {
+                Json(icons_json(q.q.as_deref(), q.set.as_deref(), q.look.as_deref(), q.limit))
+            }),
+        )
+        .route(
+            "/flow/api/module-preview",
+            get(move |Query(q): Query<ModulePreviewQuery>| {
+                let f = f11.clone();
+                async move {
+                    match tokio::task::spawn_blocking(move || {
+                        module_preview_svg(&f, &q.kind, q.style.as_deref(), q.theme.as_deref(), q.width)
+                    })
+                    .await
+                    {
+                        Ok(Ok(svg)) => (
+                            [(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "public, max-age=60")],
+                            svg,
+                        )
+                            .into_response(),
+                        Ok(Err((code, msg))) => bad(code, msg),
+                        Err(e) => bad(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/flow/api/modules",
+            post(move |Json(req): Json<CreateModuleRequest>| {
+                let f = f12.clone();
+                async move {
+                    match create_module(&f, &req) {
+                        Ok(v) => Json(v).into_response(),
+                        Err((code, msg)) => bad(code, msg),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/flow/api/modules/{kind}/{style}",
+            delete(move |Path((kind, style)): Path<(String, String)>| {
+                let f = f13.clone();
+                async move {
+                    match delete_module(&f, &kind, &style) {
+                        Ok(v) => Json(v).into_response(),
+                        Err((code, msg)) => bad(code, msg),
+                    }
+                }
+            }),
+        )
+        .route(
             "/flow/api/notation",
             post(move |Json(b): Json<DocBody>| {
                 let f = f2.clone();
-                async move {
-                    let entries: Vec<Value> = f.notation_of(&b.doc).map(|n| n.entries.iter().filter(|e| e.latex.is_some()).map(|e| json!({ "id": e.id, "latex": e.latex, "meaning": e.meaning.clone().or(e.meaning_en.clone()).unwrap_or_default() })).collect()).unwrap_or_default();
-                    Json(json!({ "entries": entries }))
-                }
+                async move { Json(notation_json(&f, &b.doc)) }
             }),
         )
         .route(
@@ -1618,5 +2440,345 @@ mod tests {
         let cat = catalogue_json(&flow);
         let blocks_step = cat["steps"].as_array().unwrap().iter().find(|s| s["id"] == "blocks").unwrap();
         assert_eq!(blocks_step["title"], "幾個區塊");
+    }
+
+    #[test]
+    fn preview_geometry_exposes_node_params_and_edge_curve_metadata() {
+        let flow = Flow::bare();
+        let dsl = "fig geom_meta\npanel p \"Results\"\n  a: box \"Model\" col=0 lane=0\n  b: box \"Eval\" col=1 lane=0\n  c: chart \"Metrics\" chart=bars values=[0.7,0.9,0.8] labels=[A,B,C] colors=each axes=true fill=true col=2 lane=0\n  a -> b : data \"feat\"\n  b -> c\n  a -> c : skip \"residual\" curve from=top to=top\nend\n";
+        let spec = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() };
+        let v = preview(&flow, &spec, "", 800.0);
+
+        // Node params present on both preview.nodes and preview.geom.nodes
+        let chart_node = v["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "c").unwrap();
+        assert_eq!(chart_node["params"]["chart"], "bars");
+        assert_eq!(chart_node["params"]["colors"], "each");
+        assert_eq!(chart_node["params"]["axes"], true);
+        assert_eq!(chart_node["params"]["fill"], true);
+        let geom_chart = v["geom"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "c").unwrap();
+        assert_eq!(geom_chart["params"]["chart"], "bars");
+        assert_eq!(geom_chart["params"]["labels"], json!(["A", "B", "C"]));
+
+        // Edges expose kind, label, curved, and 4-point shifted curve when active
+        let edges = v["geom"]["edges"].as_array().unwrap();
+        let e_ab = edges.iter().find(|e| e["from"] == "a" && e["to"] == "b").unwrap();
+        assert_eq!(e_ab["kind"], "data");
+        assert_eq!(e_ab["label"], "feat");
+        assert_eq!(e_ab["curved"], false);
+        assert!(e_ab["curve"].is_null());
+
+        let e_ac = edges.iter().find(|e| e["from"] == "a" && e["to"] == "c").unwrap();
+        assert_eq!(e_ac["kind"], "skip");
+        assert_eq!(e_ac["label"], "residual");
+        assert_eq!(e_ac["curved"], true);
+        let curve = e_ac["curve"].as_array().expect("4 Bézier control points");
+        assert_eq!(curve.len(), 4);
+        assert_eq!(curve[0].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn command_endpoint_supports_line_curve_and_delete_edge_clearing_ends() {
+        let dsl = "fig cmd_edge\npanel a \"Flow\"\n  x: box \"A\" col=0 lane=0\n  y: box \"B\" col=1 lane=0\n  z: box \"C\" col=2 lane=0\n  x -> y -> z\n  x -> z : skip\nend\n";
+        let mut spec = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() };
+        spec.ends.insert("x>z".into(), crate::figure::EdgeEnds { from: Some(0), to: Some(0), turns: vec![], label_offset: None });
+        spec.ends.insert("x>y".into(), crate::figure::EdgeEnds { from: Some(3), to: Some(1), turns: vec![], label_offset: None });
+
+        // 1. Toggle curve on x -> z
+        let llm_curve = ScriptedLlm::new(vec![json!({
+            "commands": [{ "do": "line-curve", "from": "x", "to": "z", "curve": true }],
+            "unclear": ""
+        })]);
+        let flow = Flow::bare().with_llm(llm_curve);
+        let res = rt()
+            .block_on(apply_command(
+                &flow,
+                &CommandRequest {
+                    spec: spec.to_value(),
+                    instruction: "把 x 到 z 的線改成曲線".into(),
+                    doc: String::new(),
+                    width: Some(600.0),
+                },
+            ))
+            .unwrap();
+        assert_eq!(res["applied"].as_array().unwrap().len(), 1);
+        assert!(res["spec"]["dsl"].as_str().unwrap().contains("curve"));
+
+        // 2. Delete x -> z and verify spec.ends["x>z"] is cleared while "x>y" remains
+        let llm_del = ScriptedLlm::new(vec![json!({
+            "commands": [{ "do": "delete-edge", "from": "x", "to": "z" }],
+            "unclear": ""
+        })]);
+        let flow2 = Flow::bare().with_llm(llm_del);
+        let res2 = rt()
+            .block_on(apply_command(
+                &flow2,
+                &CommandRequest {
+                    spec: res["spec"].clone(),
+                    instruction: "刪掉 x 到 z 的箭頭".into(),
+                    doc: String::new(),
+                    width: Some(600.0),
+                },
+            ))
+            .unwrap();
+        assert_eq!(res2["applied"].as_array().unwrap().len(), 1);
+        let ends = res2["spec"]["ends"].as_object().unwrap();
+        assert!(!ends.contains_key("x>z"));
+        assert!(ends.contains_key("x>y"));
+    }
+
+    #[test]
+    fn edge_shade_dash_and_movable_label_offset_work_end_to_end() {
+        let dsl = "fig styled\n\
+            panel p \"Stage 1\" tint=blue dashed\n\
+              a: box \"A\" dash=dashed alpha=0.6 col=0 lane=0\n\
+              b: box \"B\" dash=none col=1 lane=0\n\
+              a -> b \"flow\" color=2F6DB0 shade=light dash=sysDot width=2\n\
+            end\n\
+            region r \"Core\" tint=green dotted\n\
+              a b\n\
+            end\n";
+        let g = crate::dsl::parse(dsl).unwrap();
+        assert_eq!(g.edges[0].shade.as_deref(), Some("light"));
+        assert_eq!(g.edges[0].dash.as_deref(), Some("sysDot"));
+        let round = crate::dsl::to_dsl(&g);
+        assert!(round.contains("shade=light"));
+        assert!(round.contains("dash=sysDot"));
+        assert_eq!(crate::dsl::parse(&round).unwrap(), g);
+
+        // Render with light, medium, dark shades and verify blended colors differ properly
+        let render_edge_color_and_dash = |shade: &str, dash: &str| {
+            let s = format!("fig c\na: box \"A\"\nb: box \"B\"\na -> b color=2F6DB0 shade={shade} dash={dash}\n");
+            let gr = crate::dsl::parse(&s).unwrap();
+            let fig = crate::draw(&gr, &crate::Drawing::default()).unwrap();
+            let edge_obj = fig.objects().iter().find(|o| o.name.contains("edge:a-b")).unwrap();
+            match &edge_obj.kind {
+                lore_canvas::Kind::Connector(c) => {
+                    let l = c.line.as_ref().unwrap();
+                    (l.color.clone(), l.dash.clone())
+                }
+                lore_canvas::Kind::Shape(sp) => {
+                    let l = sp.line.as_ref().unwrap();
+                    (l.color.clone(), l.dash.clone())
+                }
+                _ => panic!("expected connector/shape"),
+            }
+        };
+        let (col_med, dash_dashed) = render_edge_color_and_dash("medium", "dashed");
+        let (col_light, dash_dotted) = render_edge_color_and_dash("light", "dotted");
+        let (col_dark, _) = render_edge_color_and_dash("dark", "lgDash");
+        assert_eq!(col_med, "2F6DB0");
+        assert_eq!(dash_dashed, "dash");
+        assert_eq!(dash_dotted, "sysDot");
+        assert_ne!(col_light, col_med);
+        assert_ne!(col_dark, col_med);
+        // Light shade is brighter than medium, dark shade is darker than medium
+        let lum = |h: &str| (0..3).map(|i| u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap() as u32).sum::<u32>();
+        assert!(lum(&col_light) > lum(&col_med), "light={col_light} med={col_med}");
+        assert!(lum(&col_dark) < lum(&col_med), "dark={col_dark} med={col_med}");
+
+        // Preview geometry exposes edge color/shade/dash/width, label_rect, and group tint/line
+        let flow = Flow::bare();
+        let spec_base = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() };
+        let v1 = preview(&flow, &spec_base, "", 600.0);
+        let svg1 = v1["svg"].as_str().unwrap();
+        assert!(svg1.contains("fill-opacity=\"0.6\""), "node alpha=0.6 should render in SVG");
+        assert!(svg1.contains("stroke-dasharray"), "dash should render in SVG");
+        let e1 = &v1["geom"]["edges"][0];
+        assert_eq!(e1["color"], "2F6DB0");
+        assert_eq!(e1["shade"], "light");
+        assert_eq!(e1["dash"], "sysDot");
+        assert_eq!(e1["width"], 2.0);
+        let lr1 = e1["label_rect"].as_array().expect("label_rect emitted for labeled edge");
+        assert_eq!(lr1.len(), 4);
+
+        let groups = v1["geom"]["groups"].as_array().unwrap();
+        let panel_g = groups.iter().find(|g| g["kind"] == "panel" && g["id"] == "p").unwrap();
+        assert_eq!(panel_g["tint"], "blue");
+        assert_eq!(panel_g["line"], "dashed");
+        let region_g = groups.iter().find(|g| g["kind"] == "region" && g["id"] == "r").unwrap();
+        assert_eq!(region_g["tint"], "green");
+        assert_eq!(region_g["line"], "dotted");
+
+        // Moving label via ends["a>b"].label_offset shifts label_rect by (dx * scale, dy * scale)
+        let mut spec_moved = spec_base.clone();
+        spec_moved.ends.insert(
+            "a>b".into(),
+            crate::figure::EdgeEnds {
+                from: None,
+                to: None,
+                turns: vec![],
+                label_offset: Some([18.0, -12.0]),
+            },
+        );
+        let (fig_base, _) = render(&spec_base, &flow.catalogue_arc(), None, &NoMath, spec_base.frame_rect(), 2).unwrap();
+        let (fig_moved, _) = render(&spec_moved, &flow.catalogue_arc(), None, &NoMath, spec_moved.frame_rect(), 2).unwrap();
+        let b_rect = fig_base.layout.edge_labels.get("a>b").unwrap();
+        let m_rect = fig_moved.layout.edge_labels.get("a>b").unwrap();
+        let k = fig_base.layout.scale;
+        assert!(((m_rect[0] - b_rect[0]) - 18.0 * k).abs() < 1e-4, "dx mismatch: {b_rect:?} vs {m_rect:?}");
+        assert!(((m_rect[1] - b_rect[1]) - (-12.0 * k)).abs() < 1e-4, "dy mismatch: {b_rect:?} vs {m_rect:?}");
+    }
+
+    #[test]
+    fn icons_endpoint_returns_curated_filtered_and_cjk_search_results() {
+        let curated = icons_json(None, None, None, None);
+        let list = curated["icons"].as_array().unwrap();
+        assert!(list.len() >= 40, "expected >= 40 curated icons, got {}", list.len());
+        assert_eq!(curated["total"].as_u64().unwrap() as usize, list.len());
+        for item in list {
+            let id = item["id"].as_str().unwrap();
+            assert!(lore_icons::exists(id), "curated icon must exist: {id}");
+            assert!(item["svg"].as_str().unwrap().contains("<svg"));
+        }
+
+        // Filter by set=healthicons
+        let hi = icons_json(None, Some("healthicons"), Some("line"), Some(20));
+        let hi_list = hi["icons"].as_array().unwrap();
+        assert!(!hi_list.is_empty());
+        assert!(hi_list.iter().all(|x| x["set"] == "healthicons" && x["look"] == "line"));
+
+        // CJK search ("醫師" -> doctor, "資料庫" -> database)
+        let zh_doc = icons_json(Some("醫師"), None, Some("line"), Some(10));
+        let zh_list = zh_doc["icons"].as_array().unwrap();
+        assert!(!zh_list.is_empty(), "CJK '醫師' should match doctor icons");
+        assert!(zh_list.iter().any(|x| x["title"].as_str().unwrap().contains("doctor")));
+
+        let zh_db = icons_json(Some("資料庫"), Some("tabler"), None, Some(10));
+        assert!(zh_db["icons"].as_array().unwrap().iter().any(|x| x["id"] == "tabler:database"));
+    }
+
+    #[test]
+    fn custom_module_create_preview_catalogue_styles_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let flow = Flow::bare().with_dir(dir.path().to_path_buf());
+
+        // Builtins include styles in catalogue
+        let cat0 = catalogue_json(&flow);
+        let mods0 = cat0["modules"].as_array().unwrap();
+        let enc = mods0.iter().find(|m| m["kind"] == "encoder").unwrap();
+        let enc_styles = enc["styles"].as_array().unwrap();
+        assert!(enc_styles.iter().any(|s| s == "trapezoid") && enc_styles.iter().any(|s| s == "cubes"));
+        let ch = mods0.iter().find(|m| m["kind"] == "chart").unwrap();
+        assert!(ch["styles"].as_array().unwrap().iter().any(|s| s == "bell"));
+
+        // Module preview renders SVG for builtin + style
+        let enc_svg = module_preview_svg(&flow, "encoder", Some("cubes"), None, Some(160.0)).unwrap();
+        assert!(enc_svg.contains("<svg"));
+        let chart_svg = module_preview_svg(&flow, "chart", Some("bell"), None, Some(160.0)).unwrap();
+        assert!(chart_svg.contains("<svg"));
+
+        // Create rejects builtin collision
+        let bad_builtin = create_module(
+            &flow,
+            &CreateModuleRequest {
+                kind: "box".into(),
+                ..Default::default()
+            },
+        );
+        assert!(bad_builtin.is_err());
+
+        // Create custom module with icon + badge + layers
+        let created = create_module(
+            &flow,
+            &CreateModuleRequest {
+                kind: "My Custom Block".into(),
+                style: Some("Frozen".into()),
+                description: Some("A custom frozen block".into()),
+                tags: vec!["custom".into(), "ml".into()],
+                shape: Some("roundRect".into()),
+                fill: Some("#D6E6F7".into()),
+                line: Some("#2F6DB0".into()),
+                icon: Some("tabler:brain".into()),
+                badge: Some("frozen".into()),
+                label: Some("{{label}}".into()),
+                layers: vec!["Conv".into(), "BN".into(), "ReLU".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(created["ok"], true);
+        assert_eq!(created["kind"], "my-custom-block");
+        assert_eq!(created["style"], "frozen");
+        assert!(std::path::Path::new(created["path"].as_str().unwrap()).is_file());
+
+        // Cache was cleared, so catalogue & preview see it immediately
+        let cat1 = catalogue_json(&flow);
+        let custom = cat1["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["kind"] == "my-custom-block")
+            .expect("custom module appears in catalogue");
+        assert_eq!(custom["styles"], json!(["frozen"]));
+        assert_eq!(custom["builtin"], false);
+
+        let custom_svg = module_preview_svg(&flow, "my-custom-block", Some("frozen"), None, Some(160.0)).unwrap();
+        assert!(custom_svg.contains("<svg"));
+
+        // Delete refuses path traversal and builtins
+        assert!(delete_module(&flow, "../evil", "default").is_err());
+        assert!(delete_module(&flow, "box", "default").is_err());
+
+        // Delete removes custom module and clears cache
+        let del = delete_module(&flow, "my-custom-block", "frozen").unwrap();
+        assert_eq!(del["ok"], true);
+        let cat2 = catalogue_json(&flow);
+        assert!(cat2["modules"].as_array().unwrap().iter().all(|m| m["kind"] != "my-custom-block"));
+    }
+
+    #[test]
+    fn rich_notation_endpoint_and_preview_notation_findings() {
+        let mut reg = Notation::default();
+        let mut sym = lore_notation::Entry::new("img", lore_notation::Kind::Symbol);
+        sym.latex = Some("\\boldsymbol{x}".into());
+        sym.macro_name = Some("imgx".into());
+        sym.meaning = Some("輸入影像".into());
+        sym.meaning_en = Some("input image".into());
+        sym.shape = Some("H \\times W".into());
+        sym.domain = Some("\\mathbb{R}".into());
+        sym.unit = Some("HU".into());
+        sym.defined_at = Some("sec:method".into());
+        sym.tags = vec!["input".into()];
+        reg.upsert(sym);
+
+        let mut abbr = lore_notation::Entry::new("cxr", lore_notation::Kind::Abbrev);
+        abbr.meaning = Some("胸部 X 光".into());
+        abbr.short = Some("CXR".into());
+        abbr.long = Some("chest radiograph".into());
+        reg.upsert(abbr);
+
+        let reg_clone = reg.clone();
+        let flow = Flow::bare().with_notation(Arc::new(move |_| Some(reg_clone.clone())));
+
+        let nj = notation_json(&flow, "paper1");
+        let entries = nj["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "must include non-latex entries like abbrev too");
+        let e_sym = entries.iter().find(|e| e["id"] == "img").unwrap();
+        assert_eq!(e_sym["kind"], "symbol");
+        assert_eq!(e_sym["latex"], "\\boldsymbol{x}");
+        assert_eq!(e_sym["macro_name"], "imgx");
+        assert_eq!(e_sym["meaning"], "輸入影像");
+        assert_eq!(e_sym["meaning_en"], "input image");
+        assert_eq!(e_sym["shape"], "H \\times W");
+        assert_eq!(e_sym["domain"], "\\mathbb{R}");
+        assert_eq!(e_sym["unit"], "HU");
+        assert_eq!(e_sym["defined_at"], "sec:method");
+        assert_eq!(e_sym["tags"], json!(["input"]));
+
+        let e_abbr = entries.iter().find(|e| e["id"] == "cxr").unwrap();
+        assert_eq!(e_abbr["kind"], "abbrev");
+        assert!(e_abbr["latex"].is_null());
+
+        // Preview includes live notation_findings
+        let spec = FlowSpec {
+            lore_flow: 1,
+            dsl: "fig n\na: box \"Input $\\boldsymbol{x}$\"\nb: box \"Net $\\theta_{enc}$ ($n = 3,423$)\"\na -> b\n".into(),
+            ..Default::default()
+        };
+        let pv = preview(&flow, &spec, "paper1", 600.0);
+        let findings = pv["notation_findings"].as_array().unwrap();
+        assert!(findings.iter().any(|f| f["code"] == "use_registered" && f["node"] == "a"));
+        assert!(findings.iter().any(|f| f["code"] == "unregistered_symbol" && f["node"] == "b" && f["severity"] == "info" && f["suggestion"] == "\\theta_{enc}"));
+        assert!(!findings.iter().any(|f| f["suggestion"] == "n = 3,423"));
     }
 }

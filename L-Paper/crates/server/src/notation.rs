@@ -15,7 +15,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use lore_notation::{check_document, CheckOptions, Document, Entry, Ignored, Issue, Kind, Notation, Origin, RefWords};
+use lore_notation::{check_document, CheckOptions, Document, Entry, Ignored, Issue, Kind, Loc, Notation, Origin, RefWords, Report, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -359,6 +359,139 @@ fn glob_and_doc(workspace: &Path, paper: &Path) -> (Notation, Notation) {
     (load_global(workspace), Notation::load(&pc_core::paper::app_dir(paper).join("notation.json")).unwrap_or_default())
 }
 
+fn dsl_node_line(dsl: &str, node: Option<&str>) -> (u32, String) {
+    if let Some(id) = node {
+        for (idx, line) in dsl.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix(id)
+                && rest.starts_with(':')
+            {
+                return ((idx + 1) as u32, trimmed.chars().take(120).collect());
+            }
+        }
+        return (1, format!("node {id}"));
+    }
+    (1, String::new())
+}
+
+fn flow_finding_subject(f: &lore_flow::notation::Finding) -> Option<String> {
+    if let Some(start) = f.message.find('$')
+        && let Some(rel_end) = f.message[start + 1..].find('$')
+    {
+        let inner = f.message[start + 1..start + 1 + rel_end].trim();
+        if !inner.is_empty() {
+            return Some(inner.to_string());
+        }
+    }
+    if let Some(at) = f.message.find('@') {
+        let id: String = f.message[at + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "_-.:".contains(*c))
+            .collect();
+        let id = id.trim_end_matches(|c| ".:-".contains(c));
+        if !id.is_empty() {
+            return Some(format!("@{id}"));
+        }
+    }
+    f.node.clone()
+}
+
+fn flow_finding_meta(code: &str) -> Option<(Severity, &'static str)> {
+    match code {
+        "finish_word" | "unknown_param" => None,
+        "unknown_ref" => Some((Severity::Error, "symbol")),
+        "hardcoded_reference" => Some((Severity::Error, "ref")),
+        "registry_invalid" => Some((Severity::Error, "registry")),
+        "use_registered"
+        | "unregistered_symbol"
+        | "symbol_multiple_meanings"
+        | "meaning_multiple_symbols" => Some((Severity::Warning, "symbol")),
+        "loss_style" | "spelling_variants" => Some((Severity::Warning, "style")),
+        _ => Some((Severity::Warning, "symbol")),
+    }
+}
+
+/// Scan `figures/*.flow.json` (non-recursive) and attach flow-figure notation findings to `report`.
+pub fn append_flow_figure_issues(paper: &Path, eff: &Notation, report: &mut Report) {
+    let figs_dir = paper.join("figures");
+    let Ok(rd) = std::fs::read_dir(&figs_dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".flow.json"))
+        })
+        .collect();
+    paths.sort();
+
+    let mut next_ord = 1_000_000_000usize;
+    for path in paths {
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Ok(spec) = lore_flow::figure::FlowSpec::from_value(val) else {
+            continue;
+        };
+        if spec.dsl.trim().is_empty() {
+            continue;
+        }
+        let Ok(mut g) = lore_flow::dsl::parse(&spec.dsl) else {
+            continue;
+        };
+        let rel_file = format!("figures/{file_name}");
+        if !report.files.contains(&rel_file) {
+            report.files.push(rel_file.clone());
+        }
+        let flow_rep = lore_flow::notation::check_graph(&mut g, eff);
+        for f in flow_rep.findings {
+            let Some((severity, category)) = flow_finding_meta(&f.code) else {
+                continue;
+            };
+            let (line, snippet) = dsl_node_line(&spec.dsl, f.node.as_deref());
+            let message = match f.node.as_deref() {
+                Some(node) if !node.is_empty() => format!("[{node}] {}", f.message),
+                _ => f.message.clone(),
+            };
+            let issue = Issue {
+                code: f.code.clone(),
+                category: category.to_string(),
+                severity,
+                message,
+                subject: flow_finding_subject(&f),
+                subjects: Vec::new(),
+                entry: None,
+                locations: vec![Loc {
+                    file: rel_file.clone(),
+                    line,
+                    col: 1,
+                    para: 0,
+                    sentence: 1,
+                    para_sentence: 1,
+                    context: "流程圖".into(),
+                    ord: next_ord,
+                    snippet,
+                }],
+                related: Vec::new(),
+                details: Vec::new(),
+            };
+            next_ord += 1;
+            *report.summary.entry(issue.code.clone()).or_insert(0) += 1;
+            report.issues.push(issue);
+        }
+    }
+}
+
 /// What the panel shows: merged rows (each with `origin`), the check report on
 /// the whole paper, the commands the paper defines, and the migration note.
 pub fn view(workspace: &Path, paper: &Path, glob: &Notation, doc: &Notation) -> Value {
@@ -377,7 +510,9 @@ pub fn view(workspace: &Path, paper: &Path, glob: &Notation, doc: &Notation) -> 
     let (report, macros) = match Document::load(paper) {
         Ok(d) => {
             let macros: Vec<String> = lore_notation::scan::document_macros(&d.text).keys().cloned().collect();
-            (serde_json::to_value(check_document(d, &eff, &options(workspace, paper))).unwrap_or(Value::Null), macros)
+            let mut rep = check_document(d, &eff, &options(workspace, paper));
+            append_flow_figure_issues(paper, &eff, &mut rep);
+            (serde_json::to_value(&rep).unwrap_or(Value::Null), macros)
         }
         Err(_) => (Value::Null, vec![]),
     };
@@ -611,6 +746,51 @@ which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-s
         assert!(g1.entries.is_empty());
         assert_eq!(std::fs::read_to_string(p.join("notation.json")).unwrap(), before);
         assert!(view["report"].is_object(), "the paper is checked as a whole");
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    #[test]
+    fn paper_wide_view_includes_flow_figure_notation_issues_and_ignores_broken_files() {
+        let p = paper();
+        let figs = p.join("figures");
+        std::fs::create_dir_all(&figs).unwrap();
+        // Valid flow figure with unknown_ref, use_registered (\boldsymbol{w}), and hardcoded_reference (Table 1)
+        std::fs::write(
+            figs.join("arch.flow.json"),
+            serde_json::to_string_pretty(&json!({
+                "lore_flow": 1,
+                "dsl": "fig arch\na: box \"$\\boldsymbol{w}$ and @ghost\"\nb: box \"Compare with Table 1\"\na -> b\n"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Broken JSON and non-flow JSON should be skipped gracefully
+        std::fs::write(figs.join("broken.flow.json"), "{ not valid json").unwrap();
+        std::fs::write(figs.join("other.plot.json"), r#"{"ignored":true}"#).unwrap();
+
+        let g = Notation::default();
+        let d = Notation::load(&p.join("notation.json")).unwrap();
+        let v = view(&p, &p, &g, &d);
+        let issues = v["report"]["issues"].as_array().expect("issues array");
+        let fig_issues: Vec<&Value> = issues
+            .iter()
+            .filter(|i| {
+                i["locations"]
+                    .as_array()
+                    .is_some_and(|ls| ls.iter().any(|l| l["file"] == "figures/arch.flow.json"))
+            })
+            .collect();
+        let codes: Vec<&str> = fig_issues.iter().filter_map(|i| i["code"].as_str()).collect();
+        assert!(codes.contains(&"unknown_ref"), "expected unknown_ref in {codes:?}");
+        assert!(codes.contains(&"use_registered"), "expected use_registered in {codes:?}");
+        assert!(codes.contains(&"hardcoded_reference"), "expected hardcoded_reference in {codes:?}");
+        assert!(
+            v["report"]["files"]
+                .as_array()
+                .is_some_and(|fs| fs.iter().any(|f| f == "figures/arch.flow.json")),
+            "figures/arch.flow.json should be in report.files"
+        );
+        assert!(v["report"]["summary"]["unknown_ref"].as_u64().unwrap_or(0) >= 1);
         let _ = std::fs::remove_dir_all(&p);
     }
 }

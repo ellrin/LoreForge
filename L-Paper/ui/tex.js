@@ -485,43 +485,444 @@ window.PCTex = (() => {
     root.querySelectorAll("img").forEach((img) => { if (img._path) { img.classList.remove("pending"); img.src = figureUrl(img._path); } });
   }
 
+  const BLIND_FLAGS = /^(blindmode|blind|anonymous|anonymize|doubleblind)$/i;
+
+  /** Evaluate TeX conditionals (\ifdefined\blindmode ... \else ... \fi, \iftrue, \iffalse, etc.)
+   *  in unblinded author view so blinded-review fallback text never leaks into preview. */
+  function resolveConditionals(input) {
+    if (!input || !input.includes("\\if")) return input;
+    const resolvePlain = (s) => {
+      if (!s.includes("\\if")) return s;
+      let out = "", i = 0;
+      while (i < s.length) {
+        const nextIf = s.indexOf("\\if", i);
+        if (nextIf < 0) { out += s.slice(i); break; }
+        // Ignore escaped \\if
+        let bs = 0;
+        for (let b = nextIf - 1; b >= 0 && s[b] === "\\"; b--) bs++;
+        if (bs % 2 === 1) { out += s.slice(i, nextIf + 3); i = nextIf + 3; continue; }
+        const m = s.slice(nextIf).match(/^\\(ifdefined|iftrue|iffalse|ifblind|ifanonymous)(?![a-zA-Z@])/);
+        if (!m) { out += s.slice(i, nextIf + 3); i = nextIf + 3; continue; }
+        out += s.slice(i, nextIf);
+        const kind = m[1];
+        let bodyStart = nextIf + m[0].length;
+        let cond = false;
+        if (kind === "ifdefined") {
+          while (s[bodyStart] === " " || s[bodyStart] === "\t") bodyStart++;
+          const tm = s.slice(bodyStart).match(/^\\([a-zA-Z@]+)/);
+          if (!tm) { out += m[0]; i = nextIf + m[0].length; continue; }
+          const flag = tm[1];
+          bodyStart += tm[0].length;
+          cond = !BLIND_FLAGS.test(flag) && (`\\${flag}` in macros);
+        } else if (kind === "iftrue") {
+          cond = true;
+        } else {
+          // iffalse, ifblind, ifanonymous -> always false in author view
+          cond = false;
+        }
+        // Scan forward for matching \else and \fi respecting nested \if...\fi
+        let depth = 0, j = bodyStart, elseStart = -1, elseEnd = -1, fiStart = -1, fiEnd = -1;
+        while (j < s.length) {
+          if (s[j] === "\\") {
+            const cm = s.slice(j).match(/^\\([a-zA-Z@]+)/);
+            if (cm) {
+              const w = cm[1];
+              if (w === "fi") {
+                if (depth === 0) { fiStart = j; fiEnd = j + cm[0].length; break; }
+                depth--;
+              } else if (w === "else" && depth === 0 && elseStart < 0) {
+                elseStart = j;
+                elseEnd = j + cm[0].length;
+              } else if (/^if[a-zA-Z@]+$/.test(w) && w !== "iff") {
+                depth++;
+              }
+              j += cm[0].length;
+              continue;
+            }
+            j += 2;
+            continue;
+          }
+          j++;
+        }
+        if (fiStart < 0) {
+          // Unclosed conditional: keep remainder cleanly without infinite loop
+          out += s.slice(bodyStart);
+          i = s.length;
+          break;
+        }
+        const trueBranch = (elseStart >= 0 ? s.slice(bodyStart, elseStart) : s.slice(bodyStart, fiStart)).replace(/^[ \t]+/, "");
+        const falseBranch = (elseStart >= 0 ? s.slice(elseEnd, fiStart) : "").replace(/^[ \t]+/, "");
+        out += resolvePlain(cond ? trueBranch : falseBranch);
+        i = fiEnd;
+      }
+      return out;
+    };
+    let out = "", last = 0;
+    for (const m of input.matchAll(VERBATIM_RE)) {
+      out += resolvePlain(input.slice(last, m.index)) + m[0];
+      last = m.index + m[0].length;
+    }
+    return out + resolvePlain(input.slice(last));
+  }
+
+  /** Plain text summary of a short LaTeX label (for panel labels & alt text). */
+  function plainLabel(tex) {
+    return resolveConditionals(stripComments(String(tex ?? "")))
+      .replace(/\\(?:textbf|textit|emph|small|footnotesize|scriptsize|tiny|centering|bfseries|itshape|rmfamily|sffamily|noindent|quad|qquad|hfill)\b/g, " ")
+      .replace(/\\(?:vspace|hspace|rotatebox|parbox|raisebox)\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?/g, " ")
+      .replace(/\\\\/g, " ")
+      .replace(/[{}~]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  /** Build a single panel image slot with exact panelIdx, src, label, and dashed placeholder fallback. */
+  function createPanelSlot({ path = "", panelIdx = 0, label = "", widthPct = null, subcaption = null, placeholderText = "" }) {
+    const cleanPath = String(path || "").trim();
+    const slotLabel = String(label || cleanPath || `Panel ${panelIdx + 1}`).trim();
+    const slot = el("div", "img tex-panel-slot");
+    slot.dataset.panelIdx = String(panelIdx);
+    slot.dataset.src = cleanPath;
+    slot.dataset.panelLabel = slotLabel;
+    if (widthPct != null) slot.style.width = `${widthPct}%`;
+
+    const appendSubcap = () => {
+      if (!subcaption) return;
+      const capEl = el("div", "tex-subcap");
+      capEl.append(subcaption);
+      slot.append(capEl);
+    };
+
+    const showPlaceholder = () => {
+      slot.classList.add("missing", "is-placeholder");
+      slot.replaceChildren();
+      const card = el("div", "panel-ph-card");
+      card.append(el("div", "panel-ph-label", placeholderText || slotLabel));
+      if (cleanPath && slotLabel !== cleanPath) card.append(el("div", "panel-ph-src", cleanPath));
+      card.append(el("div", "panel-ph-hint", "點此置換圖片"));
+      slot.append(card);
+      appendSubcap();
+    };
+
+    if (!cleanPath) {
+      showPlaceholder();
+      return slot;
+    }
+
+    const img = el("img");
+    img.alt = slotLabel;
+    img._path = cleanPath;
+    const size = figSizes[cleanPath];
+    if (size) { img.width = Math.max(1, Math.round(size[0])); img.height = Math.max(1, Math.round(size[1])); }
+    else img.style.aspectRatio = "4 / 3";
+    img.onload = () => { img.style.aspectRatio = ""; if (!figSizes[cleanPath]) figSizes[cleanPath] = [img.naturalWidth, img.naturalHeight]; };
+    img.onerror = showPlaceholder;
+    img.classList.add("pending");
+    if (!lazy) queueMicrotask(() => loadImage(img, !img.isConnected));
+    slot.append(img);
+    appendSubcap();
+    return slot;
+  }
+
+  /** Parse width fraction from e.g. `0.32\textwidth`, `width=0.48\linewidth`, etc. */
+  function widthFractionOf(str) {
+    const m = String(str || "").match(/([\d.]+)\s*\\(?:textwidth|linewidth|columnwidth|hsize)/);
+    if (!m) return null;
+    const f = parseFloat(m[1]);
+    return Number.isFinite(f) && f > 0 && f <= 1.05 ? f : null;
+  }
+
+  /** Render a tabular containing \includegraphics as a crisp multi-panel comparison grid table. */
+  function tabularFigureGrid(clean, counter) {
+    const begin = clean.match(/\\begin\{(tabular\*?|tabularx|tabulary)\}/);
+    if (!begin) return null;
+    let j = clean.indexOf(begin[0]) + begin[0].length;
+    if (begin[1] !== "tabular") { const w = required(clean, j); if (w) j = w[1]; }
+    const pos = optional(clean, j); if (pos) j = pos[1];
+    const spec = required(clean, j); if (spec) j = spec[1];
+    const [tabBody] = envBody(clean, j, begin[1]);
+
+    const splitTopRows = (s) => {
+      const out = [];
+      let cur = "", depth = 0, i = 0;
+      while (i < s.length) {
+        const ch = s[i];
+        if (ch === "\\" && i + 1 < s.length) {
+          if (depth === 0 && s[i + 1] === "\\") {
+            let k = i + 2;
+            if (s[k] === "[") { const cl = s.indexOf("]", k + 1); if (cl >= 0) k = cl + 1; }
+            out.push(cur); cur = ""; i = k; continue;
+          }
+          if (depth === 0 && s.startsWith("\\tabularnewline", i) && !/[A-Za-z]/.test(s[i + 15] || "")) {
+            out.push(cur); cur = ""; i += 15; continue;
+          }
+          cur += s.slice(i, i + 2); i += 2; continue;
+        }
+        if (ch === "{") depth++;
+        else if (ch === "}" && depth > 0) depth--;
+        cur += ch; i++;
+      }
+      if (cur.trim()) out.push(cur);
+      return out;
+    };
+    const rawRows = splitTopRows(tabBody);
+    const ruleRe = /^\s*(\\(hline|toprule|midrule|bottomrule|botrule|colrule|specialrule\s*\{[^}]*\}\s*\{[^}]*\}\s*\{[^}]*\}|cline\s*\{[^}]*\}|cmidrule\s*(\([^)]*\))?\s*\{[^}]*\}|hhline\s*\{[^}]*\}|addlinespace(?:\[[^\]]*\])?|rule\s*\{[^}]*\}\s*\{[^}]*\})\s*)+/;
+    const parsedRows = [];
+    for (const r of rawRows) {
+      let text = r.replace(ruleRe, "").trim();
+      if (!text) continue;
+      const cells = splitCells(text).map((rawCell) => {
+        let c = rawCell.trim(), span = 1, rowspan = 1;
+        const mc = c.match(/^\\multicolumn\s*\{(\d+)\}\s*\{[^}]*\}\s*/);
+        if (mc) { span = Math.max(1, +mc[1]); const g = required(c, mc[0].length); c = g ? g[0].trim() : ""; }
+        const mr = c.match(/^\\multirow\s*(\[[^\]]*\])?\s*\{(\d+)\}\s*(\[[^\]]*\])?\s*\{[^}]*\}\s*(\[[^\]]*\])?\s*/);
+        if (mr) { rowspan = Math.max(1, +mr[2]); const g = required(c, mr[0].length); c = g ? g[0].trim() : ""; }
+        const inc = c.match(/\\includegraphics\*?\s*(\[[^\]]*\])?\s*\{([^}]*)\}/);
+        const ph = !inc && /\\(?:fbox|framebox)\b/.test(c) ? extractPlaceholderBox(c) : null;
+        return { raw: c, span, rowspan, inc, ph };
+      });
+      const hasVisual = cells.some((c) => c.inc || c.ph);
+      parsedRows.push({ cells, hasVisual });
+    }
+    if (!parsedRows.some((r) => r.hasVisual)) return null;
+
+    // Collect column header texts from any non-visual row for descriptive cell labels
+    const colHeaders = [];
+    for (const r of parsedRows) {
+      if (r.hasVisual) continue;
+      let col = 0;
+      for (const c of r.cells) {
+        const lbl = plainLabel(c.raw);
+        if (lbl && !colHeaders[col]) colHeaders[col] = lbl;
+        col += c.span;
+      }
+    }
+
+    const wrap = el("div", "tex-figgrid-wrap");
+    const table = el("table", "tex-figgrid-table");
+    for (const r of parsedRows) {
+      const tr = el("tr", r.hasVisual ? "fg-img-row" : "fg-head-row");
+      // Row label (first text-only cell in a visual row)
+      const rowLabel = r.hasVisual
+        ? plainLabel(r.cells.find((c) => !c.inc && !c.ph && plainLabel(c.raw))?.raw ?? "")
+        : "";
+      let col = 0;
+      for (const c of r.cells) {
+        if (c.inc) {
+          const td = el("td", "fg-img-cell");
+          if (c.span > 1) td.colSpan = c.span;
+          if (c.rowspan > 1) td.rowSpan = c.rowspan;
+          const path = c.inc[2].trim();
+          const colLbl = colHeaders[col] || "";
+          const label = [rowLabel, colLbl].filter(Boolean).join(" · ") || path;
+          // Any caption/text left in cell after stripping \includegraphics
+          const rest = c.raw.replace(/\\includegraphics\*?\s*(?:\[[^\]]*\])?\s*\{[^}]*\}/, "").trim();
+          const subFrag = rest && plainLabel(rest) ? render(rest) : null;
+          td.append(createPanelSlot({ path, panelIdx: counter.idx++, label, subcaption: subFrag }));
+          tr.append(td);
+        } else if (c.ph) {
+          const td = el("td", "fg-img-cell");
+          if (c.span > 1) td.colSpan = c.span;
+          if (c.rowspan > 1) td.rowSpan = c.rowspan;
+          const colLbl = colHeaders[col] || "";
+          const label = [rowLabel, colLbl].filter(Boolean).join(" · ") || plainLabel(c.ph) || "待補圖片";
+          const slot = createPanelSlot({ path: "", panelIdx: -1, label, placeholderText: plainLabel(c.ph) || label });
+          slot.dataset.placeholderCell = "1";
+          td.append(slot);
+          tr.append(td);
+        } else if (!r.hasVisual) {
+          const th = el("th", "fg-col-head");
+          if (c.span > 1) th.colSpan = c.span;
+          if (c.rowspan > 1) th.rowSpan = c.rowspan;
+          if (c.raw) th.append(render(c.raw));
+          tr.append(th);
+        } else {
+          const th = el("th", "fg-row-head");
+          if (c.span > 1) th.colSpan = c.span;
+          if (c.rowspan > 1) th.rowSpan = c.rowspan;
+          if (c.raw) th.append(render(c.raw));
+          tr.append(th);
+        }
+        col += c.span;
+      }
+      table.append(tr);
+    }
+    wrap.append(table);
+    return wrap;
+  }
+
+  /** Render \begin{subfigure} / \subcaptionbox / \subfloat multi-panel grids respecting width fractions. */
+  function subfigureGrid(clean, counter) {
+    const panels = [];
+    let i = 0;
+    while (i < clean.length) {
+      const rest = clean.slice(i);
+      if (rest.startsWith("\\begin{subfigure}")) {
+        let j = i + "\\begin{subfigure}".length;
+        const pos = optional(clean, j); if (pos) j = pos[1];
+        const wArg = required(clean, j);
+        const frac = wArg ? widthFractionOf(wArg[0]) : null;
+        if (wArg) j = wArg[1];
+        const [subBody, end] = envBody(clean, j, "subfigure");
+        const inc = subBody.match(/\\includegraphics\*?\s*(\[[^\]]*\])?\s*\{([^}]*)\}/);
+        const subCap = captionOf(subBody, false);
+        const ph = !inc && /\\(?:fbox|framebox)\b/.test(subBody) ? extractPlaceholderBox(subBody) : null;
+        if (inc || ph) {
+          panels.push({ path: inc ? inc[2].trim() : "", frac: frac ?? widthFractionOf(inc?.[1]), cap: subCap, ph });
+        }
+        i = end;
+        continue;
+      }
+      const scb = rest.match(/^\\subcaptionbox\*?(?![a-zA-Z])/);
+      if (scb) {
+        let j = i + scb[0].length;
+        const capArg = required(clean, j);
+        if (capArg) {
+          j = capArg[1];
+          const wOpt = optional(clean, j);
+          if (wOpt) j = wOpt[1];
+          const pOpt = optional(clean, j);
+          if (pOpt) j = pOpt[1];
+          const bodyArg = required(clean, j);
+          if (bodyArg) {
+            const subBody = bodyArg[0];
+            const inc = subBody.match(/\\includegraphics\*?\s*(\[[^\]]*\])?\s*\{([^}]*)\}/);
+            const ph = !inc && /\\(?:fbox|framebox)\b/.test(subBody) ? extractPlaceholderBox(subBody) : null;
+            const frac = widthFractionOf(wOpt?.[0]) ?? widthFractionOf(inc?.[1]);
+            if (inc || ph) {
+              panels.push({ path: inc ? inc[2].trim() : "", frac, cap: capArg[0], ph });
+            }
+            i = bodyArg[1];
+            continue;
+          }
+        }
+      }
+      const sf = rest.match(/^\\subfloat(?![a-zA-Z])/);
+      if (sf) {
+        let j = i + sf[0].length;
+        const capOpt = optional(clean, j);
+        if (capOpt) j = capOpt[1];
+        const bodyArg = required(clean, j);
+        if (bodyArg) {
+          const subBody = bodyArg[0];
+          const inc = subBody.match(/\\includegraphics\*?\s*(\[[^\]]*\])?\s*\{([^}]*)\}/);
+          const ph = !inc && /\\(?:fbox|framebox)\b/.test(subBody) ? extractPlaceholderBox(subBody) : null;
+          if (inc || ph) {
+            panels.push({ path: inc ? inc[2].trim() : "", frac: widthFractionOf(inc?.[1]), cap: capOpt?.[0] ?? null, ph });
+          }
+          i = bodyArg[1];
+          continue;
+        }
+      }
+      i++;
+    }
+    if (!panels.length) return null;
+
+    // Determine columns from width fraction (0.48 -> 2, 0.32 -> 3, 0.24 -> 4)
+    const fracs = panels.map((p) => p.frac).filter((f) => f != null);
+    let cols = Math.min(panels.length, 2);
+    if (fracs.length) {
+      const avg = fracs.reduce((a, b) => a + b, 0) / fracs.length;
+      cols = Math.max(1, Math.min(4, Math.floor(1.02 / avg)));
+      cols = Math.min(cols, panels.length);
+    }
+
+    const grid = el("div", "imgs tex-figgrid");
+    grid.style.setProperty("--fig-cols", String(cols));
+    grid.dataset.cols = String(cols);
+
+    panels.forEach((p, idx) => {
+      const letter = `(${String.fromCharCode(97 + (idx % 26))})`;
+      const capFrag = document.createDocumentFragment();
+      const plainCap = plainLabel(p.cap ?? "");
+      if (p.cap != null) {
+        if (!/^\([a-z]\)/i.test(plainCap)) capFrag.append(el("b", "subcap-id", `${letter} `));
+        capFrag.append(render(p.cap));
+      } else {
+        capFrag.append(el("b", "subcap-id", letter));
+      }
+      const label = plainCap ? (/^\([a-z]\)/i.test(plainCap) ? plainCap : `${letter} ${plainCap}`) : `${letter} ${p.path || "Panel"}`;
+      const slot = createPanelSlot({
+        path: p.path,
+        panelIdx: p.path ? counter.idx++ : -1,
+        label,
+        subcaption: capFrag,
+        placeholderText: p.ph ? plainLabel(p.ph) : label,
+      });
+      if (!p.path) slot.dataset.placeholderCell = "1";
+      grid.append(slot);
+    });
+    return grid;
+  }
+
   function figureNode(env, body) {
     const fig = el("figure", "tex-figure" + (env.endsWith("*") ? " wide" : ""));
-    const imgs = el("div", "imgs");
-    for (const m of body.matchAll(/\\includegraphics\s*(\[[^\]]*\])?\s*\{([^}]*)\}/g)) {
-      const w = m[1]?.match(/width\s*=\s*([\d.]*)\s*\\(textwidth|columnwidth|linewidth)/);
-      const box = el("div", "img");
-      const img = el("img");
-      const path = m[2].trim();
-      img.alt = m[2];
-      img._path = path;
-      // keep the figure's shape before the image arrives: its size from the
-      // server, else 3:2 until it loads
-      const size = figSizes[path];
-      if (size) { img.width = Math.max(1, Math.round(size[0])); img.height = Math.max(1, Math.round(size[1])); }
-      else img.style.aspectRatio = "3 / 2";
-      img.onload = () => { img.style.aspectRatio = ""; if (!figSizes[path]) figSizes[path] = [img.naturalWidth, img.naturalHeight]; };
-      img.onerror = () => { box.classList.add("missing"); box.textContent = m[2]; };
-      img.classList.add("pending");
-      // drawn at once: sized once it is on the page (a microtask later)
-      if (!lazy) queueMicrotask(() => loadImage(img, !img.isConnected));
-      if (w) box.style.width = `${Math.min(100, Math.round(parseFloat(w[1] || "1") * (w[2] === "textwidth" && !env.endsWith("*") ? 100 : 100)))}%`;
-      box.append(img);
-      imgs.append(box);
+    const clean = resolveConditionals(stripComments(body));
+    const counter = { idx: 0 };
+
+    // 1. Tabular comparison grid containing \includegraphics
+    if (/\\begin\{(tabular\*?|tabularx|tabulary)\}/.test(clean) && /\\includegraphics/.test(clean)) {
+      const tabGrid = tabularFigureGrid(clean, counter);
+      if (tabGrid) {
+        fig.classList.add("is-multipanel");
+        fig.dataset.panelCount = String(counter.idx);
+        fig.append(tabGrid);
+        const cap = captionOf(clean);
+        if (cap) fig.append(captionNode(env, cap, clean));
+        return fig;
+      }
     }
-    if (/\\begin\{(tikzpicture|axis)\}/.test(body)) imgs.append(el("div", "img missing tikz", "TikZ"));
+
+    // 2. Subfigure / \subcaptionbox / \subfloat multi-panel grid
+    if (/\\begin\{subfigure\}|\\subcaptionbox\b|\\subfloat\b/.test(clean)) {
+      const subGrid = subfigureGrid(clean, counter);
+      if (subGrid) {
+        if (counter.idx > 1 || subGrid.childElementCount > 1) fig.classList.add("is-multipanel");
+        fig.dataset.panelCount = String(counter.idx);
+        fig.append(subGrid);
+        const cap = captionOf(clean);
+        if (cap) fig.append(captionNode(env, cap, clean));
+        return fig;
+      }
+    }
+
+    // 3. Standard single or side-by-side \includegraphics
+    const imgs = el("div", "imgs");
+    const incMatches = [...clean.matchAll(/\\includegraphics\*?\s*(\[[^\]]*\])?\s*\{([^}]*)\}/g)];
+    if (incMatches.length > 1) {
+      const fracs = incMatches.map((m) => widthFractionOf(m[1])).filter((f) => f != null);
+      if (fracs.length) {
+        const avg = fracs.reduce((a, b) => a + b, 0) / fracs.length;
+        const cols = Math.min(incMatches.length, Math.max(1, Math.min(4, Math.floor(1.02 / avg))));
+        if (cols > 1) {
+          imgs.classList.add("tex-figgrid");
+          imgs.style.setProperty("--fig-cols", String(cols));
+          imgs.dataset.cols = String(cols);
+        }
+      }
+    }
+    for (const m of incMatches) {
+      const path = m[2].trim();
+      const frac = widthFractionOf(m[1]);
+      const widthPct = !imgs.classList.contains("tex-figgrid") && frac != null ? Math.min(100, Math.round(frac * 100)) : null;
+      imgs.append(createPanelSlot({ path, panelIdx: counter.idx++, label: path, widthPct }));
+    }
+    if (counter.idx > 1) fig.classList.add("is-multipanel");
+    fig.dataset.panelCount = String(counter.idx);
+
+    if (/\\begin\{(tikzpicture|axis)\}/.test(clean)) imgs.append(el("div", "img missing tikz", "TikZ"));
     // Stand-in placeholder boxes (\fbox{\parbox...}) or rare tabulars inside a figure
     if (!imgs.childElementCount) {
-      const tab = tabularNode(body);
+      const tab = tabularNode(clean);
       if (tab) imgs.append(tab);
       else {
-        const ph = extractPlaceholderBox(body);
+        const ph = extractPlaceholderBox(clean);
         if (ph) imgs.append(placeholderNode(ph));
       }
     }
     fig.append(imgs);
-    const cap = captionOf(body);
-    if (cap) fig.append(captionNode(env, cap, body));
+    const cap = captionOf(clean);
+    if (cap) fig.append(captionNode(env, cap, clean));
     return fig;
   }
 
@@ -570,18 +971,31 @@ window.PCTex = (() => {
     return ph;
   }
 
-  function captionOf(body) {
-    // the last \caption at this level: subfigure captions come first
+  function captionOf(body, skipSubfigures = true) {
+    // Strip subfigure environments when searching for the figure's own main \caption
+    let src = body;
+    if (skipSubfigures && src.includes("\\begin{subfigure}")) {
+      let cleaned = "", idx = 0;
+      while (idx < src.length) {
+        const pos = src.indexOf("\\begin{subfigure}", idx);
+        if (pos < 0) { cleaned += src.slice(idx); break; }
+        cleaned += src.slice(idx, pos);
+        const [, end] = envBody(src, pos + "\\begin{subfigure}".length, "subfigure");
+        idx = end;
+      }
+      src = cleaned;
+    }
+    // the last \caption at this level
     let at = -1, i = 0;
-    while ((i = body.indexOf("\\caption", i)) >= 0) {
-      if (!/^\\caption(of|setup|width)/.test(body.slice(i))) at = i;
+    while ((i = src.indexOf("\\caption", i)) >= 0) {
+      if (!/^\\caption(of|setup|width)/.test(src.slice(i))) at = i;
       i += 8;
     }
     if (at < 0) return null;
     let j = at + "\\caption".length;
-    const opt = optional(body, j);
+    const opt = optional(src, j);
     if (opt) j = opt[1];
-    const arg = required(body, j);
+    const arg = required(src, j);
     return arg ? arg[0] : null;
   }
 
@@ -768,7 +1182,7 @@ window.PCTex = (() => {
 
   /** Render a LaTeX prose string into a DocumentFragment. */
   function render(input) {
-    const text = stripComments(input);
+    const text = resolveConditionals(stripComments(input));
     const frag = document.createDocumentFragment();
     let buf = "";
     const flush = () => {
@@ -845,9 +1259,10 @@ window.PCTex = (() => {
             const nargs = Math.max(0, ...[...def.matchAll(/#(\d)/g)].map((x) => +x[1]));
             let body = def, k = j;
             for (let a = 1; a <= nargs; a++) { const g = required(text, k); if (!g) break; body = body.split(`#${a}`).join(g[0]); k = g[1]; }
+            body = resolveConditionals(body);
             // a macro of math only renders as math
-            if (/^\s*\\(math|bold|operatorname|mathrm|mathcal|mathbb|boldsymbol|bm|hat|tilde|bar|vec|left|frac|sum|prod)/.test(body) || /[_^]/.test(body)) add(katexNode(body, false));
-            else frag.append(render(body));
+            if (/^\s*\\(math|bold|operatorname|mathrm|mathcal|mathbb|boldsymbol|bm|hat|tilde|bar|vec|left|frac|sum|prod)/.test(body) || (!/[a-zA-Z]{2,}\s+[a-zA-Z]{2,}/.test(body) && /[_^]/.test(body))) add(katexNode(body, false));
+            else add(render(body));
             i = k;
             if (text[i] === " " && nargs === 0 && /[a-zA-Z]/.test(text[i + 1] ?? "")) buf += " ";
             continue;
@@ -916,6 +1331,29 @@ window.PCTex = (() => {
       const n = el("sup", "pending-dep", a[0].trim());
       n.dataset.pending = a[0].trim();
       return { node: n, next: a[1] };
+    }
+    // \blinded{full}{blinded}: author view renders ONLY the full text (never leaks blinded text)
+    if (cmd === "blinded" && !(`\\${cmd}` in macros)) {
+      const full = arg(); if (!full) return null;
+      const blinded = required(text, full[1]);
+      return { node: wrapIn("span", "tex-blinded", full[0]), next: blinded ? blinded[1] : full[1] };
+    }
+    // etoolbox \ifdef{\cmd}{true}{false} and \ifundef{name}{true}{false}
+    if (cmd === "ifdef" || cmd === "ifundef") {
+      const sym = arg(); if (!sym) return null;
+      const tBr = required(text, sym[1]); if (!tBr) return null;
+      const fBr = required(text, tBr[1]); if (!fBr) return null;
+      const flag = sym[0].trim().replace(/^\\/, "");
+      const defined = !BLIND_FLAGS.test(flag) && (`\\${flag}` in macros);
+      const chosen = cmd === "ifdef" ? (defined ? tBr[0] : fBr[0]) : (defined ? fBr[0] : tBr[0]);
+      return { node: wrapIn("span", "", chosen), next: fBr[1] };
+    }
+    if (cmd === "bmhead") {
+      let k = j; const o = optional(text, k); if (o) k = o[1];
+      const g = required(text, k); if (!g) return null;
+      const h = el("h4", "tex-bmhead");
+      h.append(render(g[0]));
+      return { node: h, next: g[1] };
     }
     if (cmd === "abstract" || cmd === "keywords") {
       const g = arg(); if (!g) return null;
@@ -1021,12 +1459,83 @@ window.PCTex = (() => {
     return { items, rest: out + t.slice(i) };
   }
 
+  /** Split a LaTeX region (backmatter or leftover frontmatter) into top-level editable blocks
+   *  with exact character offsets `[start, end]`, keeping environments and braces intact. */
+  function splitTexBlocks(src) {
+    const blocks = [];
+    let braceDepth = 0, envDepth = 0;
+    let start = 0, i = 0;
+    const push = (a, b) => {
+      const raw = src.slice(a, b);
+      const lead = raw.length - raw.trimStart().length;
+      const trail = raw.length - raw.trimEnd().length;
+      const trimmed = raw.trim();
+      if (trimmed) blocks.push({ raw: trimmed, start: a + lead, end: b - trail });
+    };
+    while (i < src.length) {
+      const c = src[i];
+      if (c === "%" && (i === 0 || src[i - 1] !== "\\")) {
+        const nl = src.indexOf("\n", i);
+        i = nl < 0 ? src.length : nl + 1;
+        continue;
+      }
+      if (c === "\\") {
+        if (braceDepth === 0 && envDepth === 0 && i > start) {
+          const headM = src.slice(i).match(/^\\(bmhead|section\*?|subsection\*?)(?![a-zA-Z@])/);
+          if (headM && src.slice(start, i).trim()) {
+            push(start, i);
+            start = i;
+          }
+        }
+        if (src.startsWith("\\begin{", i)) { envDepth++; i += 7; continue; }
+        if (src.startsWith("\\end{", i)) { envDepth = Math.max(0, envDepth - 1); i += 5; continue; }
+        i += 2;
+        continue;
+      }
+      if (c === "{") { braceDepth++; i++; continue; }
+      if (c === "}") { braceDepth = Math.max(0, braceDepth - 1); i++; continue; }
+      if (c === "\n" && braceDepth === 0 && envDepth === 0) {
+        const blank = src.slice(i).match(/^\n(?:[ \t]*\n)+/);
+        if (blank) {
+          push(start, i);
+          i += blank[0].length;
+          start = i;
+          continue;
+        }
+      }
+      i++;
+    }
+    if (start < src.length) push(start, src.length);
+    return blocks;
+  }
+
+  /** Render backmatter into `<div class="tex-back">` with each visible block wrapped in
+   *  `.tex-back-block` so every block can be edited or deleted cleanly. */
+  function backNode(src) {
+    const box = el("div", "tex-back");
+    const chunks = splitTexBlocks(String(src ?? ""));
+    chunks.forEach((chunk, idx) => {
+      const frag = render(chunk.raw);
+      const wrap = el("div", "tex-back-block");
+      wrap.append(frag);
+      if (!wrap.textContent.trim() && !wrap.querySelector("img, table, pre, .math")) return;
+      wrap.dataset.zone = "back";
+      wrap.dataset.blockIdx = String(idx);
+      wrap.dataset.raw = chunk.raw;
+      wrap.dataset.start = String(chunk.start);
+      wrap.dataset.end = String(chunk.end);
+      box.append(wrap);
+    });
+    return box;
+  }
+
   /** Title block and everything else before the first section. */
   // Mark an element as the editable field `field` number `index` of main.tex.
   const mark = (n, field, index) => { n.dataset.field = field; n.dataset.index = index; return n; };
 
   /** Title block and everything else before the first section. Elements
-   *  holding a field of main.tex carry data-field/data-index for editing. */
+   *  holding a field of main.tex carry data-field/data-index for editing;
+   *  any extra leftover un-fielded blocks carry .tex-back-block for edit/delete. */
   function frontNode(src) {
     let t = stripComments(src);
     const box = el("header", "tex-front");
@@ -1064,7 +1573,36 @@ window.PCTex = (() => {
     }
     const emails = extract(t, "email"); t = emails.rest;
     if (emails.items.length) box.append(el("div", "affil", emails.items.map((x) => x.arg).join(", ")));
-    box.append(render(t));
+
+    // Render remaining frontmatter block-by-block so abstract/keywords stay field-editable
+    // while any leftover un-fielded blocks become editable & deletable .tex-back-block items.
+    const restChunks = splitTexBlocks(t);
+    for (const chunk of restChunks) {
+      const holder = el("div");
+      holder.append(render(chunk.raw));
+      if (!holder.textContent.trim() && !holder.querySelector("img, table, pre, .math")) continue;
+      const hasFieldBlock = !!holder.querySelector(".tex-abstract, .tex-keywords");
+      if (hasFieldBlock) {
+        for (const child of [...holder.childNodes]) {
+          const isField = child.nodeType === 1 && (child.classList.contains("tex-abstract") || child.classList.contains("tex-keywords"));
+          if (isField) {
+            box.append(child);
+          } else if (child.textContent.trim() || (child.nodeType === 1 && child.querySelector("img, table, pre, .math"))) {
+            const extra = el("div", "tex-back-block tex-front-extra");
+            extra.dataset.zone = "front";
+            extra.dataset.raw = chunk.raw;
+            extra.append(child);
+            box.append(extra);
+          }
+        }
+      } else {
+        const extra = el("div", "tex-back-block tex-front-extra");
+        extra.dataset.zone = "front";
+        extra.dataset.raw = chunk.raw;
+        while (holder.firstChild) extra.append(holder.firstChild);
+        box.append(extra);
+      }
+    }
     box.querySelectorAll(".tex-abstract").forEach((n, i) => mark(n, "abstract", i));
     box.querySelectorAll(".tex-keywords").forEach((n, i) => mark(n, "keywords", i));
     if (!box.querySelector(".tex-abstract")) box.append(mark(el("div", "tex-abstract empty", "雙擊新增摘要"), "abstract", 0));
@@ -1226,7 +1764,7 @@ window.PCTex = (() => {
   function headingNumber(p) { const l = p.match(/\\label\{([^}]*)\}/); return l ? labels[l[1]] : null; }
 
   return {
-    setMacros, setNumbers, setFigureBase, setFigureSizes, number, resetCounters, renumber, updateRefs, lazily, hydrate, hasPending, fullImages, frontNode, bibliographyNode, cleanBibMarkup, bibFragment, render, isDisplay, heading, headingNumber, needsWhole, stripComments, tabularNode,
+    setMacros, setNumbers, setFigureBase, setFigureSizes, number, resetCounters, renumber, updateRefs, lazily, hydrate, hasPending, fullImages, frontNode, backNode, bibliographyNode, cleanBibMarkup, bibFragment, render, resolveConditionals, isDisplay, heading, headingNumber, needsWhole, stripComments, tabularNode,
     numberEquations: (paragraphs) => number([{ paragraphs }]),
     citeNumber: (key) => cites[key]?.n ?? null,
     refSnippet, refWord,

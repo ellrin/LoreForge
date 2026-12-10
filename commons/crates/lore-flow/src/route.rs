@@ -705,6 +705,208 @@ pub fn curve_path(r: &Route) -> Option<Vec<(f64, f64)>> {
     Some(vec![p0, (p0.0 + n0.0 * len, p0.1 + n0.1 * len), (p3.0 + n3.0 * len, p3.1 + n3.1 * len), p3])
 }
 
+/// Evaluate a cubic Bézier curve `c = [p0, c1, c2, p3]` at `t ∈ [0, 1]`.
+pub fn bezier_point(c: &[(f64, f64)], t: f64) -> (f64, f64) {
+    let u = 1.0 - t;
+    let (b0, b1, b2, b3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+    (
+        b0 * c[0].0 + b1 * c[1].0 + b2 * c[2].0 + b3 * c[3].0,
+        b0 * c[0].1 + b1 * c[1].1 + b2 * c[2].1 + b3 * c[3].1,
+    )
+}
+
+fn max_handle_in_container(p: (f64, f64), n: (f64, f64), c: &Rect, inset: f64) -> f64 {
+    let avail = if n.0 > 0.5 {
+        (c.right() - inset) - p.0
+    } else if n.0 < -0.5 {
+        p.0 - (c.x + inset)
+    } else if n.1 > 0.5 {
+        (c.bottom() - inset) - p.1
+    } else {
+        p.1 - (c.y + inset)
+    };
+    avail.max(0.0)
+}
+
+/// Trim an enclosing container rect to exclude an interior `title_rect` (top, bottom, or left).
+fn container_without_title(r: Rect, title: Option<Rect>) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (r.x, r.y, r.right(), r.bottom());
+    if let Some(t) = title
+        && r.overlaps(&t)
+    {
+        if t.w >= t.h {
+            if t.cy() < r.cy() {
+                y0 = y0.max(t.bottom());
+            } else {
+                y1 = y1.min(t.y);
+            }
+        } else if t.cx() < r.cx() {
+            x0 = x0.max(t.right());
+        } else {
+            x1 = x1.min(t.x);
+        }
+    }
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+fn point_in_rect(p: (f64, f64), r: &Rect, eps: f64) -> bool {
+    p.0 >= r.x - eps && p.0 <= r.right() + eps && p.1 >= r.y - eps && p.1 <= r.bottom() + eps
+}
+
+/// The innermost shared enclosing region or panel rect for a route's two endpoints (excluding
+/// interior title bands). `None` for cross-panel routes or bare panels without a shared region.
+pub fn curve_container(g: &Graph, lay: &Layout, r: &Route) -> Option<Rect> {
+    if r.points.len() < 2 {
+        return None;
+    }
+    let e = g.edges.get(r.edge)?;
+    let (a, b) = (g.node_index(&e.from)?, g.node_index(&e.to)?);
+    let (na, nb) = (&lay.nodes[a], &lay.nodes[b]);
+    let (p0, p3) = (r.points[0], *r.points.last().unwrap());
+    // Innermost shared framed or tinted region first.
+    for rb in lay.regions.iter().rev() {
+        if rb.line == "none" && rb.tint.is_empty() {
+            continue;
+        }
+        if rb.rect.contains(&na.rect) && rb.rect.contains(&nb.rect) {
+            let inner = container_without_title(rb.rect, rb.title_rect);
+            if inner.w > 0.0 && inner.h > 0.0 && point_in_rect(p0, &inner, 1.0) && point_in_rect(p3, &inner, 1.0) {
+                return Some(inner);
+            }
+            if point_in_rect(p0, &rb.rect, 1.0) && point_in_rect(p3, &rb.rect, 1.0) {
+                return Some(rb.rect);
+            }
+        }
+    }
+    // Otherwise shared non-bare panel.
+    if na.panel == nb.panel
+        && let Some(p) = lay.panels.get(na.panel)
+        && !p.bare
+    {
+        let inner = container_without_title(p.rect, p.title_rect);
+        if inner.w > 0.0 && inner.h > 0.0 && point_in_rect(p0, &inner, 1.0) && point_in_rect(p3, &inner, 1.0) {
+            return Some(inner);
+        }
+        return Some(p.rect);
+    }
+    None
+}
+
+/// Bounded cubic Bézier control points `[p0, c1, c2, p3]` for a curved route, keeping same-side
+/// arcs sized from the orthogonal rail, orthogonal bends monotonic, opposite spans capped, and
+/// control points clamped strictly inside `container` (inset by `3 * scale`).
+pub fn curve_path_bounded(r: &Route, container: Option<Rect>, scale: f64) -> Option<Vec<(f64, f64)>> {
+    if !r.curve || r.forced || r.points.len() < 2 {
+        return None;
+    }
+    let s = scale.max(1e-3);
+    let (p0, p3) = (r.points[0], *r.points.last().unwrap());
+    let (n0, n3) = (r.from_side.normal(), r.to_side.normal());
+    let (mut len0, mut len3) = if r.from_side == r.to_side {
+        // Same-side exit & entry (e.g. Top -> Top skip, Bottom -> Bottom feedback):
+        // derive handle length from the orthogonal route's already-safe excursion `h_rail`.
+        let rail_proj = r
+            .points
+            .iter()
+            .map(|p| p.0 * n0.0 + p.1 * n0.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let ex0 = (rail_proj - (p0.0 * n0.0 + p0.1 * n0.1)).max(0.0);
+        let ex3 = (rail_proj - (p3.0 * n3.0 + p3.1 * n3.1)).max(0.0);
+        (
+            (ex0 / 0.75).clamp(10.0 * s, 34.0 * s),
+            (ex3 / 0.75).clamp(10.0 * s, 34.0 * s),
+        )
+    } else if r.from_side.opposite() == r.to_side {
+        // Opposite sides (e.g. Right -> Left, Top -> Bottom): cap handle length.
+        let dist = ((p3.0 - p0.0).powi(2) + (p3.1 - p0.1).powi(2)).sqrt();
+        let len = (0.4 * dist).min(56.0 * s).max(12.0 * s);
+        (len, len)
+    } else {
+        // Orthogonal sides (e.g. Right -> Top, Bottom -> Left): per-axis handles stay monotonic.
+        let axis_dist_0 = if n0.0.abs() > 0.5 { (p3.0 - p0.0).abs() } else { (p3.1 - p0.1).abs() };
+        let axis_dist_3 = if n3.0.abs() > 0.5 { (p3.0 - p0.0).abs() } else { (p3.1 - p0.1).abs() };
+        (
+            (0.55 * axis_dist_0).clamp(10.0 * s, 48.0 * s),
+            (0.55 * axis_dist_3).clamp(10.0 * s, 48.0 * s),
+        )
+    };
+    if let Some(box_r) = container {
+        let inset = 3.0 * s;
+        len0 = len0.min(max_handle_in_container(p0, n0, &box_r, inset));
+        len3 = len3.min(max_handle_in_container(p3, n3, &box_r, inset));
+    }
+    Some(vec![
+        p0,
+        (p0.0 + n0.0 * len0, p0.1 + n0.1 * len0),
+        (p3.0 + n3.0 * len3, p3.1 + n3.1 * len3),
+        p3,
+    ])
+}
+
+/// Does every sampled point along the cubic Bézier `c` stay inside `container`?
+pub fn curve_inside(c: &[(f64, f64)], container: &Rect) -> bool {
+    if c.len() != 4 {
+        return false;
+    }
+    for i in 0..=48 {
+        let p = bezier_point(c, i as f64 / 48.0);
+        if !point_in_rect(p, container, 1e-3) {
+            return false;
+        }
+    }
+    true
+}
+
+fn shrink_curve(c: &[(f64, f64)], factor: f64) -> Vec<(f64, f64)> {
+    let (p0, c1, c2, p3) = (c[0], c[1], c[2], c[3]);
+    vec![
+        p0,
+        (p0.0 + (c1.0 - p0.0) * factor, p0.1 + (c1.1 - p0.1) * factor),
+        (p3.0 + (c2.0 - p3.0) * factor, p3.1 + (c2.1 - p3.1) * factor),
+        p3,
+    ]
+}
+
+/// Resolve the rendered cubic Bézier for a curved route against its enclosing panel/region and
+/// all block/title obstacles. If the initial bounded curve escapes its container or hits an
+/// obstacle, shrinks handles by 0.6× once; if still colliding, falls back to `None` (orthogonal
+/// route `r.points`) with a human-readable warning.
+pub fn resolve_curve(g: &Graph, lay: &Layout, r: &Route) -> (Option<Vec<(f64, f64)>>, Option<String>) {
+    let container = curve_container(g, lay, r);
+    let Some(c0) = curve_path_bounded(r, container, lay.scale).filter(|c| c.len() == 4) else {
+        return (None, None);
+    };
+    let e = &g.edges[r.edge];
+    let (Some(a), Some(b)) = (g.node_index(&e.from), g.node_index(&e.to)) else {
+        return (Some(c0), None);
+    };
+    let mut rooms: Vec<Rect> = lay.nodes.iter().map(|n| n.rect.union(&n.reserve)).collect();
+    rooms.extend(lay.regions.iter().filter(|rg| !rg.title.is_empty()).filter_map(|rg| rg.title_rect));
+    rooms.extend(lay.panels.iter().filter_map(|p| p.title_rect));
+
+    let check = |c: &[(f64, f64)]| -> (bool, Option<usize>) {
+        let escaped = container.is_some_and(|box_r| !curve_inside(c, &box_r));
+        let hit = curve_clear(c, &rooms, &[a, b]);
+        (escaped, hit)
+    };
+    let (escaped0, hit0) = check(&c0);
+    if !escaped0 && hit0.is_none() {
+        return (Some(c0), None);
+    }
+    let c1 = shrink_curve(&c0, 0.6);
+    let (escaped1, hit1) = check(&c1);
+    if !escaped1 && hit1.is_none() {
+        return (Some(c1), None);
+    }
+    let warn = if let Some(hit) = hit1.or(hit0) {
+        let what = g.nodes.get(hit).map(|n| n.id.clone()).unwrap_or_else(|| "標題".into());
+        format!("{} → {}: 曲線會穿過 {what}，改走直角", e.from, e.to)
+    } else {
+        format!("{} → {}: 曲線會超出外框，改走直角", e.from, e.to)
+    };
+    (None, Some(warn))
+}
+
 /// Does the curve with control points `c` (a cubic Bezier, sampled at 24 points) stay out of the
 /// rooms of the blocks? Returns the index of the first room (not one of `skip`) it passes through.
 pub fn curve_clear(c: &[(f64, f64)], rooms: &[Rect], skip: &[usize]) -> Option<usize> {
@@ -713,10 +915,7 @@ pub fn curve_clear(c: &[(f64, f64)], rooms: &[Rect], skip: &[usize]) -> Option<u
     }
     // fine enough steps that a line of words (about 10 pt high) is not stepped over
     for i in 1..96 {
-        let t = i as f64 / 96.0;
-        let u = 1.0 - t;
-        let (b0, b1, b2, b3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-        let p = (b0 * c[0].0 + b1 * c[1].0 + b2 * c[2].0 + b3 * c[3].0, b0 * c[0].1 + b1 * c[1].1 + b2 * c[2].1 + b3 * c[3].1);
+        let p = bezier_point(c, i as f64 / 96.0);
         for (ri, r) in rooms.iter().enumerate() {
             if !skip.contains(&ri) && p.0 > r.x + 1e-6 && p.0 < r.right() - 1e-6 && p.1 > r.y + 1e-6 && p.1 < r.bottom() - 1e-6 {
                 return Some(ri);
@@ -1658,7 +1857,7 @@ mod tests {
     }
 
     fn ends(from: Option<u8>, to: Option<u8>, turns: &[f64]) -> EdgeEnds {
-        EdgeEnds { from, to, turns: turns.to_vec() }
+        EdgeEnds { from, to, turns: turns.to_vec(), label_offset: None }
     }
 
     const CHAIN: &str = "fig m\na: box \"A\"\nb: box \"B\"\nc: box \"C\"\na -> b -> c\n";
@@ -2332,5 +2531,65 @@ mod tests {
             assert!(f.routes[i].points.len() == p.len() && f.routes[i].points.iter().zip(p).all(|(a, b)| near(*a, *b)), "{i}: {:?}", f.routes[i].points);
         }
         assert!(f.routes.iter().all(|r| !r.branch && !r.curve));
+    }
+
+    #[test]
+    fn long_top_to_top_curved_skip_stays_inside_panel_and_bounds() {
+        let src = "fig skip_panel\npanel p \"a. Training Pipeline\"\n  a: box \"Input\" col=0 lane=0\n  b: box \"Backbone\" col=1 lane=0\n  c: box \"Adapter\" col=2 lane=0\n  d: box \"Decoder\" col=3 lane=0\n  e: box \"Output\" col=4 lane=0\n  a -> b -> c -> d -> e\n  a -> e : skip curve from=top to=top\nend\n";
+        let g = dsl::parse(src).unwrap();
+        let f = crate::draw(&g, &Drawing::default()).unwrap();
+        let r = edge(&g, &f, "a", "e");
+        assert!(r.curve);
+        assert_eq!((r.from_side, r.to_side), (Side::Top, Side::Top));
+        let (c, warn) = resolve_curve(&g, &f.layout, &r);
+        let c = c.expect("skip curve should stay curved inside panel");
+        assert!(warn.is_none(), "{warn:?}");
+        let panel = &f.layout.panels[0];
+        let min_y = panel.title_rect.map(|t| t.bottom()).unwrap_or(panel.rect.y);
+        for i in 0..=48 {
+            let p = bezier_point(&c, i as f64 / 48.0);
+            assert!(
+                p.0 >= panel.rect.x - 1e-3 && p.0 <= panel.rect.right() + 1e-3 && p.1 >= min_y - 1e-3 && p.1 <= panel.rect.bottom() + 1e-3,
+                "curve point {p:?} escaped panel {:?} (title bottom {min_y})",
+                panel.rect
+            );
+            assert!(
+                p.0 >= f.layout.bounds.x - 1e-3 && p.0 <= f.layout.bounds.right() + 1e-3 && p.1 >= f.layout.bounds.y - 1e-3 && p.1 <= f.layout.bounds.bottom() + 1e-3,
+                "curve point {p:?} escaped layout.bounds {:?}",
+                f.layout.bounds
+            );
+        }
+        // Rendered canvas object must be a custom Bézier shape.
+        let o = f.objects().iter().find(|o| o.name == "flow:skip_panel/edge:a-e").unwrap();
+        assert!(matches!(&o.kind, Kind::Shape(sp) if sp.geom.prst == "custom" && sp.geom.path.as_deref().is_some_and(|p| p.contains(" C "))));
+    }
+
+    #[test]
+    fn curve_path_bounded_handles_same_orthogonal_and_opposite_sides() {
+        // Orthogonal sides (Right -> Top): monotonic inside (p0, p3) bounding box
+        let mut ortho = synthetic(&[(100.0, 50.0), (220.0, 50.0), (220.0, 140.0)], Side::Right, Side::Top, false);
+        ortho.curve = true;
+        let c = curve_path_bounded(&ortho, None, 1.0).unwrap();
+        // axis_dist_0 = 120 -> 0.55*120 = 66 clamped to 48; axis_dist_3 = 90 -> 0.55*90 = 49.5 clamped to 48
+        assert!((c[1].0 - 148.0).abs() < 1e-6 && (c[1].1 - 50.0).abs() < 1e-6);
+        assert!((c[2].0 - 220.0).abs() < 1e-6 && (c[2].1 - 92.0).abs() < 1e-6);
+        for i in 0..=24 {
+            let p = bezier_point(&c, i as f64 / 24.0);
+            assert!(p.0 >= 100.0 - 1e-6 && p.0 <= 220.0 + 1e-6 && p.1 >= 50.0 - 1e-6 && p.1 <= 140.0 + 1e-6, "overshoot at {p:?}");
+        }
+
+        // Opposite sides (Right -> Left) over long distance: capped at 56 * scale
+        let mut opp = synthetic(&[(0.0, 100.0), (400.0, 100.0)], Side::Right, Side::Left, false);
+        opp.curve = true;
+        let c = curve_path_bounded(&opp, None, 1.0).unwrap();
+        assert!((c[1].0 - 56.0).abs() < 1e-6 && (c[2].0 - 344.0).abs() < 1e-6);
+
+        // Same-side (Top -> Top) clamped inside container (inset by 3 * scale)
+        let mut same = synthetic(&[(50.0, 80.0), (50.0, 50.0), (450.0, 50.0), (450.0, 80.0)], Side::Top, Side::Top, false);
+        same.curve = true;
+        let container = Rect::new(20.0, 60.0, 460.0, 100.0);
+        let c = curve_path_bounded(&same, Some(container), 1.0).unwrap();
+        assert!(c[1].1 >= container.y + 3.0 - 1e-6 && c[2].1 >= container.y + 3.0 - 1e-6, "{c:?}");
+        assert!(curve_inside(&c, &container));
     }
 }

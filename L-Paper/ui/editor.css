@@ -72,3 +72,909 @@
 }
 @keyframes pc-wait { 50% { opacity: .25; } }
 button.waiting { font-variant-numeric: tabular-nums; }
+
+/* ── 1. Figure & Chart 1-Click Hover HUD (figedit.js) ─────────────────── */
+#paper .tex-figure {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 6px;
+  margin-left: -6px;
+  margin-right: -6px;
+  transition: box-shadow .16s ease, background .16s ease;
+}
+#paper .tex-figure:hover {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent-text) 48%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 24%, transparent);
+}
+#paper .tex-figure.fig-picked {
+  box-shadow: 0 0 0 2px var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 32%, transparent);
+}
+.fig-hud-bar {
+  position: fixed;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid color-mix(in srgb, var(--accent-text) 35%, var(--line-strong));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .28), inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent);
+}
+.fig-hud-bar .fig-edit {
+  position: static;
+  height: 30px;
+  padding: 0 12px;
+  font: 600 12.5px/1 var(--sans);
+  border-radius: 999px;
+  box-shadow: none;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text);
+  cursor: pointer;
+}
+.fig-hud-bar .fig-edit:hover {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--surface-hover) 94%, transparent);
+}
+.fig-hud-bar .fig-edit.fig-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 24%, transparent);
+}
+.fig-hud-bar .fig-edit.fig-primary:hover {
+  filter: brightness(1.06);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+.fig-hud-bar .fig-edit.fig-primary svg.i {
+  color: var(--accent-ink);
+}
+
+/* ── 2. Floating Selection Mini-Toolbar (write.js) ────────────────────── */
+#pcMiniBar {
+  position: fixed;
+  z-index: 65;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line-strong);
+  border-top-color: color-mix(in srgb, var(--accent-text) 42%, var(--line-strong));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .32), inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
+  animation: pc-pop-in .11s ease-out;
+}
+@keyframes pc-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+#pcMiniBar button {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: 500 13px/1 var(--sans);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background .1s, color .1s;
+}
+#pcMiniBar button:hover {
+  background: var(--surface-hover);
+  color: var(--accent-text);
+}
+#pcMiniBar button.mb-b { font-weight: 700; font-family: var(--serif); }
+#pcMiniBar button.mb-i { font-style: italic; font-family: var(--serif); }
+#pcMiniBar button.mb-m { font-family: var(--mono); font-size: 12.5px; }
+#pcMiniBar button.mb-accent {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+#pcMiniBar button.mb-accent:hover {
+  background: var(--accent-soft);
+}
+#pcMiniBar .mb-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--line-strong);
+}
+
+/* ── 3. Slash Quick-Insert Menu & ⌘K Command Palette (write.js) ───────── */
+#pcSlashMenu {
+  position: fixed;
+  z-index: 70;
+  width: 268px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--line-strong);
+  border-top-color: color-mix(in srgb, var(--accent-text) 45%, var(--line-strong));
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .36), inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#pcSlashMenu .sl-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 500 13px/1.3 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+#pcSlashMenu .sl-item svg.i {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--muted);
+}
+#pcSlashMenu .sl-item .sl-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pcSlashMenu .sl-item .sl-hint { font: 500 12px var(--mono); color: var(--faint); }
+#pcSlashMenu .sl-item.on,
+#pcSlashMenu .sl-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+#pcSlashMenu .sl-item.on svg.i,
+#pcSlashMenu .sl-item:hover svg.i { color: var(--accent-text); }
+#pcSlashMenu .sl-empty {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: center;
+}
+
+#pcCmdBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, .34);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: min(14vh, 110px);
+}
+#pcCmdPalette {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(68vh, 520px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 95%, transparent);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--line-strong);
+  border-top-color: color-mix(in srgb, var(--accent-text) 55%, var(--line-strong));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .44), inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent);
+  animation: pc-pop-in .12s ease-out;
+}
+#pcCmdPalette .cmd-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+#pcCmdPalette .cmd-head svg.i { width: 16px; height: 16px; color: var(--accent-text); flex: none; }
+#pcCmdPalette .cmd-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: 500 14.5px/1.4 var(--sans);
+}
+#pcCmdPalette .cmd-input::placeholder { color: var(--faint); }
+#pcCmdPalette .cmd-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+#pcCmdPalette .cmd-group {
+  padding: 7px 10px 3px;
+  font: 600 12px/1.2 var(--sans);
+  color: var(--muted);
+  border-left: 2px solid var(--accent-text);
+  margin: 4px 6px 2px;
+}
+#pcCmdPalette .cmd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 500 13.5px/1.3 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+#pcCmdPalette .cmd-item svg.i { width: 15px; height: 15px; flex: none; color: var(--muted); }
+#pcCmdPalette .cmd-item .cmd-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pcCmdPalette .cmd-item kbd {
+  font: 500 12px var(--mono);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+#pcCmdPalette .cmd-item.on,
+#pcCmdPalette .cmd-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+#pcCmdPalette .cmd-item.on svg.i,
+#pcCmdPalette .cmd-item:hover svg.i { color: var(--accent-text); }
+
+/* ── 4. Focus Mode (write.js) ─────────────────────────────────────────── */
+body.pc-focus-mode .app {
+  grid-template: "page" 1fr / 1fr;
+}
+body.pc-focus-mode .app > .top,
+body.pc-focus-mode .app > .left,
+body.pc-focus-mode .app > .right {
+  display: none !important;
+}
+body.pc-focus-mode #pageArea {
+  padding-top: 20px;
+  padding-bottom: 72px;
+}
+body.pc-focus-mode #paper {
+  margin-left: auto;
+  margin-right: auto;
+}
+#pcFocusExit {
+  position: fixed;
+  top: 14px;
+  right: 18px;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid color-mix(in srgb, var(--accent-text) 40%, var(--line-strong));
+  color: var(--text);
+  font: 600 12.5px/1 var(--sans);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .24), inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent);
+  cursor: pointer;
+  transition: border-color .14s, color .14s, background .14s;
+}
+#pcFocusExit:hover {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--panel) 96%, var(--accent-soft));
+}
+
+/* ── 5. Table Hover + Insert Pills & Row/Col Strips (table.js) ────────── */
+.tbl-ins-line {
+  position: fixed;
+  z-index: 48;
+  pointer-events: none;
+  background: var(--accent);
+  opacity: .82;
+  border-radius: 2px;
+}
+.tbl-ins-pill {
+  position: fixed;
+  z-index: 52;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--panel) 85%, transparent);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: 700 14px/1 var(--sans);
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .28);
+  transform: translate(-50%, -50%);
+  transition: transform .1s ease, filter .1s ease;
+}
+.tbl-ins-pill:hover {
+  transform: translate(-50%, -50%) scale(1.12);
+  filter: brightness(1.06);
+}
+.tbl-strip {
+  position: fixed;
+  z-index: 46;
+  border: 0;
+  padding: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  cursor: pointer;
+  transition: background .12s ease;
+}
+.tbl-strip:hover {
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+}
+
+/* ── 6. Review Hover Sync & Inline Comment Edit (review.js) ───────────── */
+.paper mark.rv-cm {
+  transition: background .12s ease, box-shadow .12s ease;
+}
+.paper mark.rv-cm.rv-hover {
+  background: #ffd54ab8;
+  box-shadow: 0 0 0 2px #e0a80055;
+}
+.rv-mk {
+  transition: transform .12s ease, box-shadow .12s ease, background .12s ease;
+}
+.rv-mk.rv-hover {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 2px var(--accent-text);
+}
+.rv-item.rv-hover {
+  border-color: var(--accent-text);
+  background: color-mix(in srgb, var(--surface-hover) 80%, transparent);
+}
+.rv-txt.rv-cm-editable {
+  cursor: text;
+  border-radius: 5px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  transition: background .12s ease;
+}
+.rv-txt.rv-cm-editable:hover {
+  background: color-mix(in srgb, var(--surface-hover) 70%, transparent);
+}
+.rv-edit-ta {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 54px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--accent-text);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 13px/1.5 var(--sans);
+  resize: vertical;
+  outline: none;
+}
+
+/* ── 7. Selection Word Count Pill Accent (wordcount.js) ───────────────── */
+.wc-btn .wc-sel {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* ── 8. Status Bar Experiment Todo Pill (todos.js) ────────────────────── */
+.statusbar .todo-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--text);
+  font: 600 12px/1.3 var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .14s, background .14s, color .14s;
+}
+.statusbar .todo-pill:hover {
+  border-color: var(--accent-text);
+  background: color-mix(in srgb, var(--surface-hover) 92%, transparent);
+}
+.statusbar .todo-pill.has-open {
+  border-color: color-mix(in srgb, var(--accent-text) 65%, var(--line-strong));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
+}
+.statusbar .todo-pill .cnt {
+  padding: 0 6px;
+  border-radius: 999px;
+  font: 600 12px/1.3 var(--mono);
+  background: color-mix(in srgb, var(--line-strong) 45%, transparent);
+  color: var(--muted);
+}
+.statusbar .todo-pill.has-open .cnt {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.statusbar .todo-pill .cnt-999 {
+  padding: 0 6px;
+  border-radius: 999px;
+  font: 600 12px/1.3 var(--mono);
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+}
+
+/* ── 9. Backmatter Headings (\bmhead) & Editable/Deletable Blocks ─────── */
+.paper .tex-bmhead {
+  margin: 14px 0 4px;
+  font: 600 1.04em/1.35 var(--serif);
+  color: inherit;
+  text-align: left;
+}
+.paper .tex-back {
+  margin-top: 22px;
+  padding-top: 10px;
+  border-top: 1px solid var(--paper-line, rgba(0, 0, 0, .1));
+}
+.paper .tex-back-block {
+  position: relative;
+  margin: 6px -8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  text-align: left;
+  transition: background .14s ease, box-shadow .14s ease;
+}
+.paper .tex-back-block:hover {
+  background: color-mix(in srgb, var(--accent-soft) 24%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent-text) 65%, transparent);
+}
+.paper .tex-back-block.editing {
+  background: color-mix(in srgb, var(--accent-soft) 18%, transparent);
+  box-shadow: 0 0 0 1.5px var(--accent-text);
+}
+.paper .tex-back-block .back-block-hud {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--line-strong);
+  border-top-color: color-mix(in srgb, var(--accent-text) 45%, var(--line-strong));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .24);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease;
+}
+.paper .tex-back-block:hover .back-block-hud,
+.paper .tex-back-block:focus-within .back-block-hud {
+  opacity: 1;
+  pointer-events: auto;
+}
+.paper .tex-back-block .bb-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: 600 12px/1 var(--sans);
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.paper .tex-back-block .bb-btn:hover {
+  background: var(--surface-hover);
+  color: var(--accent-text);
+}
+.paper .tex-back-block .bb-btn.danger:hover {
+  background: color-mix(in srgb, var(--err) 18%, transparent);
+  color: var(--err);
+}
+.paper .tex-back-block textarea.back-edit {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--accent-text);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font: 400 13px/1.5 var(--mono);
+  color: var(--text);
+  background: var(--surface);
+  resize: vertical;
+  outline: none;
+}
+.paper .tex-back-block .back-edit-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ── 10. Multi-Panel Comparison Grids & Panel Slots (tex.js + figedit.js) ─ */
+.paper .tex-figure .imgs.tex-figgrid {
+  display: grid;
+  grid-template-columns: repeat(var(--fig-cols, 2), minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+  width: 100%;
+}
+.paper .tex-figure .imgs.tex-figgrid .tex-panel-slot {
+  width: 100% !important;
+  min-width: 0;
+}
+.paper .tex-figure .tex-figgrid-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.paper .tex-figure .tex-figgrid-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 6px;
+  table-layout: fixed;
+  margin: 0 auto;
+}
+.paper .tex-figure .tex-figgrid-table th.fg-col-head {
+  font: 600 12.5px/1.3 var(--sans);
+  text-align: center;
+  padding: 4px 4px 6px;
+  color: inherit;
+  border: 0;
+  vertical-align: bottom;
+}
+.paper .tex-figure .tex-figgrid-table th.fg-row-head {
+  font: 600 12px/1.35 var(--sans);
+  text-align: left;
+  padding: 4px 6px;
+  width: 15%;
+  color: inherit;
+  border: 0;
+  vertical-align: middle;
+  word-break: break-word;
+}
+.paper .tex-figure .tex-figgrid-table td.fg-img-cell {
+  padding: 0;
+  border: 0;
+  vertical-align: top;
+}
+.paper .tex-figure .tex-figgrid-table td.fg-img-cell .tex-panel-slot {
+  width: 100% !important;
+  max-width: 100%;
+}
+.paper .tex-panel-slot {
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+  transition: box-shadow .14s ease, background .14s ease;
+}
+.paper .tex-figure.is-multipanel .tex-panel-slot:hover,
+.paper .tex-panel-slot.panel-active {
+  box-shadow: 0 0 0 2px var(--accent-text);
+}
+.paper .tex-panel-slot.panel-drop-over,
+.paper .tex-figure.panel-drop-over {
+  box-shadow: 0 0 0 2.5px var(--accent) !important;
+  background: color-mix(in srgb, var(--accent-soft) 42%, transparent) !important;
+}
+.paper .tex-panel-slot .tex-subcap {
+  margin-top: 5px;
+  font: 400 12px/1.35 var(--serif);
+  text-align: center;
+  color: inherit;
+}
+.paper .tex-panel-slot.is-placeholder {
+  background: transparent;
+  padding: 0;
+}
+.paper .panel-ph-card {
+  min-height: 108px;
+  padding: 14px 10px;
+  border: 1.5px dashed color-mix(in srgb, var(--paper-line-strong, #888) 70%, var(--accent-text));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent-soft) 14%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.paper .panel-ph-card:hover {
+  border-color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 28%, transparent);
+}
+.paper .panel-ph-label {
+  font: 600 12.5px/1.35 var(--sans);
+  color: inherit;
+  word-break: break-word;
+}
+.paper .panel-ph-src {
+  font: 400 12px/1.3 var(--mono);
+  opacity: .68;
+  word-break: break-all;
+}
+.paper .panel-ph-hint {
+  margin-top: 2px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font: 600 12px/1.3 var(--sans);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+
+/* ── 11. Interactive Multi-Panel Grid Editor Modal (figedit.js) ───────── */
+dialog.pc-grid-dlg {
+  width: min(980px, calc(100vw - 32px));
+  max-width: 980px;
+  max-height: calc(100vh - 36px);
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  border-top: 1px solid color-mix(in srgb, var(--accent-text) 55%, var(--line-strong));
+  background: color-mix(in srgb, var(--panel) 96%, transparent);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  color: var(--text);
+  box-shadow: 0 26px 70px rgba(0, 0, 0, .46);
+  overflow: hidden;
+}
+dialog.pc-grid-dlg::backdrop {
+  background: rgba(0, 0, 0, .42);
+  backdrop-filter: blur(4px);
+}
+.pc-grid-inner {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 38px);
+}
+.pc-grid-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.pc-grid-head h2 {
+  margin: 0;
+  font: 600 16px/1.3 var(--sans);
+}
+.pc-grid-sub {
+  margin-top: 3px;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent);
+  font: 400 12.5px/1.35 var(--sans);
+  color: var(--muted);
+}
+.pc-grid-head .close {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: 500 18px/1 var(--sans);
+  cursor: pointer;
+}
+.pc-grid-head .close:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+.pc-grid-ctrl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.pc-grid-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 13px/1.2 var(--sans);
+  color: var(--text);
+  cursor: pointer;
+}
+.pc-grid-matrix-wrap {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 18px;
+}
+.pc-grid-matrix {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 10px;
+}
+.pc-grid-matrix th.gm-corner {
+  width: 148px;
+  text-align: left;
+  font: 600 12.5px/1.3 var(--sans);
+  color: var(--muted);
+  padding: 0 4px;
+}
+.pc-grid-matrix th.gm-col-th,
+.pc-grid-matrix th.gm-row-th {
+  vertical-align: middle;
+  font-weight: 500;
+}
+.gm-hdr-edit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.gm-hdr-edit input {
+  flex: 1;
+  min-width: 90px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 500 12.5px/1.3 var(--sans);
+  outline: none;
+}
+.gm-hdr-edit input:focus {
+  border-color: var(--accent-text);
+}
+.gm-row-idx {
+  font: 600 12.5px var(--mono);
+  color: var(--muted);
+  padding: 0 6px;
+}
+.gm-del {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: 600 14px/1 var(--sans);
+  cursor: pointer;
+}
+.gm-del:hover:not(:disabled) {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 50%, transparent);
+  background: color-mix(in srgb, var(--err) 14%, transparent);
+}
+.gm-del:disabled {
+  opacity: .35;
+  cursor: default;
+}
+.gm-cell-box {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 150px;
+  transition: border-color .14s ease, background .14s ease;
+}
+.gm-cell-box:hover,
+.gm-cell-box.drop-on {
+  border-color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 28%, var(--surface));
+}
+.gm-thumb {
+  height: 112px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+  border: 1px dashed var(--line-strong);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.gm-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.gm-thumb-empty {
+  padding: 8px;
+  font: 500 12px/1.35 var(--sans);
+  color: var(--muted);
+  text-align: center;
+}
+.gm-cell-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gm-cell-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/1.2 var(--mono);
+  color: var(--muted);
+}
+.gm-swap {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 50%, var(--line-strong));
+  background: color-mix(in srgb, var(--accent-soft) 40%, transparent);
+  color: var(--accent-text);
+  font: 600 12px/1.2 var(--sans);
+  cursor: pointer;
+}
+.gm-swap:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
+}
+.pc-grid-meta {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+}
+.gm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.gm-field span {
+  font: 600 12px/1.2 var(--sans);
+  color: var(--muted);
+}
+.gm-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 400 13px/1.35 var(--sans);
+  outline: none;
+}
+.gm-field input:focus {
+  border-color: var(--accent-text);
+}
+.pc-grid-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 680px) {
+  .pc-grid-meta {
+    grid-template-columns: 1fr;
+  }
+}

@@ -58,6 +58,7 @@ function findGo(i) {
   if (S.cur !== h.uid) gotoSlide(h.uid);
   else if (S.editing || S.editingCell) exitEdit();
   S.sel = [h.id];
+  if (typeof setFocus === "function") setFocus("canvas");
   renderOverlay();
   renderSide();
   findCount();

@@ -416,6 +416,8 @@ pub struct Saved {
     pub registered: Vec<String>,
     /// A first caption from the panel titles, for the figure block (the author rewrites it).
     pub caption: String,
+    /// Notation consistency findings checked against the paper's notation registry.
+    pub notation_findings: Vec<lore_flow::notation::Finding>,
 }
 
 /// "(a) Datasets, (b) Label check." from the panels' titles (`a. Datasets`): a first caption the author rewrites.
@@ -445,11 +447,25 @@ pub fn draft_caption(g: &lore_flow::spec::Graph) -> String {
 
 /// Write `figures/<stem>.pdf` and `<stem>.flow.json`, register the new variables.
 pub fn save_figure(paper: &Path, stem: &str, replace: Option<&str>, spec: &FlowSpec, svg: &str) -> Result<Saved, String> {
-    let g = spec.graph(&catalogue().library)?;
+    save_figure_with_notation(paper, stem, replace, spec, svg, None)
+}
+
+/// Write `figures/<stem>.pdf` and `<stem>.flow.json`, register the new variables, and run
+/// notation consistency checks against `notation` when available.
+pub fn save_figure_with_notation(
+    paper: &Path,
+    stem: &str,
+    replace: Option<&str>,
+    spec: &FlowSpec,
+    svg: &str,
+    notation: Option<&lore_notation::Notation>,
+) -> Result<Saved, String> {
+    let mut g = spec.graph(&catalogue().library)?;
     let p = spec.problems(&g);
     if !p.is_empty() {
         return Err(p.join("；"));
     }
+    let caption = draft_caption(&g);
     let figs = paper.join("figures");
     // re-edit: the same file when it lives in figures/ and this tool made it (else a new one)
     let (want, replace) = match replace.and_then(|r| figure_path(paper, r)) {
@@ -462,7 +478,10 @@ pub fn save_figure(paper: &Path, stem: &str, replace: Option<&str>, spec: &FlowS
     let json = serde_json::to_string_pretty(&spec.to_value()).map_err(|e| e.to_string())?;
     write_atomic(&figs.join(format!("{stem}.flow.json")), json.as_bytes()).map_err(|e| e.to_string())?;
     let registered = register_vars(paper, spec)?;
-    Ok(Saved { file: format!("figures/{stem}.pdf"), stem, registered, caption: draft_caption(&g) })
+    let notation_findings = notation
+        .map(|not| lore_flow::notation::check_graph(&mut g, not).findings)
+        .unwrap_or_default();
+    Ok(Saved { file: format!("figures/{stem}.pdf"), stem, registered, caption, notation_findings })
 }
 
 #[derive(Deserialize)]
@@ -484,7 +503,11 @@ async fn save(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Js
     if lore_plot::export::size_mm(&b.svg).is_none() {
         return bad("圖沒有 mm 大小（要用 LoreFlow.paperSvg）");
     }
-    let res = tokio::task::spawn_blocking(move || save_figure(&dir, &b.stem, b.replace.as_deref(), &spec, &b.svg)).await;
+    let notation = match paper_notation(&s, &name) {
+        Some(n) => Some(n),
+        None => s.loaded.read().await.workspace.clone().map(|ws| crate::notation::load(&ws, &dir)),
+    };
+    let res = tokio::task::spawn_blocking(move || save_figure_with_notation(&dir, &b.stem, b.replace.as_deref(), &spec, &b.svg, notation.as_ref())).await;
     match res {
         Ok(Ok(saved)) => Json(saved).into_response(),
         Ok(Err(e)) => (StatusCode::UNPROCESSABLE_ENTITY, e).into_response(),
@@ -624,5 +647,34 @@ mod tests {
         let k2 = flow.knowledge();
         let f44 = k2.examples.iter().find(|e| e.id == "sc.flowrefs:f44").unwrap();
         assert_eq!(f44.description, "Use for dual-stage models.");
+    }
+
+    #[test]
+    fn save_figure_surfaces_notation_findings_when_notation_is_provided() {
+        use_pdf_maker(Arc::new(|_svg| Ok(b"%PDF-1.4 test".to_vec())));
+        let dir = tempfile::tempdir().unwrap();
+        let not = lore_notation::Notation::from_json(
+            r#"{"version":1,"entries":[{"id":"w","kind":"symbol","latex":"\\boldsymbol{w}","meaning_en":"weight"}]}"#,
+        )
+        .unwrap();
+        let spec = FlowSpec {
+            lore_flow: 1,
+            dsl: "fig demo\na: box \"$\\boldsymbol{w}$ and @missing\"\nb: box \"See Table 1\"\na -> b\n".into(),
+            ..Default::default()
+        };
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm"></svg>"#;
+        let saved = save_figure_with_notation(dir.path(), "demo", None, &spec, svg, Some(&not)).unwrap();
+        assert_eq!(saved.file, "figures/demo.pdf");
+        let codes: Vec<&str> = saved.notation_findings.iter().map(|f| f.code.as_str()).collect();
+        assert!(codes.contains(&"unknown_ref"), "expected unknown_ref in {codes:?}");
+        assert!(codes.contains(&"use_registered"), "expected use_registered in {codes:?}");
+        assert!(codes.contains(&"hardcoded_reference"), "expected hardcoded_reference in {codes:?}");
+        // Backwards-compatible serialization includes existing fields + notation_findings
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["file"], "figures/demo.pdf");
+        assert_eq!(json["stem"], "demo");
+        assert!(json["registered"].is_array());
+        assert!(json["caption"].is_string());
+        assert!(json["notation_findings"].as_array().is_some_and(|a| a.len() >= 3));
     }
 }

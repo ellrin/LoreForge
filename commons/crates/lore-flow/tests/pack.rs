@@ -581,7 +581,7 @@ fn a_line_never_runs_back_along_a_line_of_its_own_block() {
     let place = |r: layout::Rect| layout::Placed { rect: r, reserve: r, port_y: r.cy(), art: r, words: Default::default(), panel: 0, layer: 0, lane: 0, single: false, ellipse: false, ends: Default::default(), origin: (0.0, 0.0) };
     let rects = [layout::Rect::new(0.0, 0.0, 40.0, 20.0), layout::Rect::new(100.0, 0.0, 40.0, 20.0), layout::Rect::new(60.0, 80.0, 30.0, 20.0)];
     let bounds = layout::Rect::new(-10.0, -10.0, 170.0, 130.0);
-    let lay = layout::Layout { nodes: rects.iter().map(|r| place(*r)).collect(), panels: vec![layout::PanelBox { id: "_".into(), title: String::new(), rect: bounds, title_rect: None, bare: true, down: false }], regions: Vec::new(), legend: Vec::new(), swatches: Vec::new(), bounds, scale: 1.0 };
+    let lay = layout::Layout { nodes: rects.iter().map(|r| place(*r)).collect(), panels: vec![layout::PanelBox { id: "_".into(), title: String::new(), rect: bounds, title_rect: None, bare: true, down: false }], regions: Vec::new(), legend: Vec::new(), swatches: Vec::new(), edge_labels: Default::default(), bounds, scale: 1.0 };
     let rs = lines::lines(&g, &lay);
     // leaving F on the left would be the shorter bend, but back along E → F
     let r = &rs[1];

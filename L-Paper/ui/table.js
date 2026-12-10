@@ -14,6 +14,7 @@ const PCTable = (() => {
   let styles = null; // built-in table styles
   let focusNext = null; // { si, pi }: activate this table once mounted
   const fits = new Map(); // table JSON → measurement result
+  const tableBoxMap = new WeakMap(); // <table> element → box
 
   const isTable = (text) => TABLE_RE.test(text);
   const RESIZED_RE = /\\resizebox\*?\s*\{\s*\\(textwidth|linewidth|columnwidth|hsize)|\\begin\{adjustbox\}\s*\{[^}]*\bwidth\s*=/;
@@ -333,13 +334,16 @@ const PCTable = (() => {
         if (t.vlines?.[c]) td.style.borderLeft = "0.7px solid currentColor";
         if (t.vlines?.[c + cell.colspan]) td.style.borderRight = "0.7px solid currentColor";
         if (inSel(box, r, c)) td.classList.add("sel");
-        td.onmousedown = (e) => startSelect(box, r, c, e);
+        td.onmousedown = (e) => { if (e.button === 0) startSelect(box, r, c, e); };
         td.onmouseenter = (e) => { if (e.buttons === 1 && box.dragging) extendSelect(box, r, c); };
         td.ondblclick = (e) => { e.stopPropagation(); editCell(box, td, r, c); };
+        td.oncontextmenu = (e) => cellContextMenu(box, td, r, c, e);
         tr.append(td);
       });
       table.append(tr);
     });
+    box.table = table;
+    tableBoxMap.set(table, box);
     // \resizebox{\textwidth}{!}{…} / adjustbox width=…: LaTeX scales the table
     // to the text width, so the preview does too instead of running off the page.
     if (t.before.some((l) => RESIZED_RE.test(PCTex.stripComments(l)))) {
@@ -995,8 +999,305 @@ const PCTable = (() => {
     return bar;
   }
 
+  // ── hover + insert pills, split-line indicator & whole-row/col strips ──
+  let insLine = null, insPill = null, rowStrip = null, colStrip = null;
+  let hoverTable = null, hoverHideTimer = 0;
+
+  function cancelHoverHide() {
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = 0;
+  }
+
+  function hideHoverChrome() {
+    cancelHoverHide();
+    insLine?.remove(); insLine = null;
+    insPill?.remove(); insPill = null;
+    rowStrip?.remove(); rowStrip = null;
+    colStrip?.remove(); colStrip = null;
+    hoverTable = null;
+  }
+
+  function scheduleHoverHide() {
+    cancelHoverHide();
+    hoverHideTimer = setTimeout(hideHoverChrome, 140);
+  }
+
+  function rowMetrics(table) {
+    const trs = [...table.querySelectorAll(":scope > tbody > tr, :scope > tr")];
+    return trs.map((tr) => tr.getBoundingClientRect());
+  }
+
+  function colMetrics(table, ncols) {
+    const cols = Array.from({ length: ncols }, () => ({ left: Infinity, right: -Infinity }));
+    table.querySelectorAll("td[data-c], th[data-c]").forEach((cell) => {
+      const c = +cell.dataset.c;
+      const span = cell.colSpan || 1;
+      const r = cell.getBoundingClientRect();
+      if (!r.width) return;
+      if (span === 1 && cols[c]) {
+        cols[c].left = Math.min(cols[c].left, r.left);
+        cols[c].right = Math.max(cols[c].right, r.right);
+      }
+    });
+    // Fallback for columns only covered by colspans
+    const tr = table.getBoundingClientRect();
+    const w = tr.width / Math.max(1, ncols);
+    cols.forEach((col, c) => {
+      if (!Number.isFinite(col.left) || !Number.isFinite(col.right)) {
+        col.left = tr.left + c * w;
+        col.right = tr.left + (c + 1) * w;
+      }
+    });
+    return cols;
+  }
+
+  function showInsertIndicator(box, axis, index, pos, tableRect) {
+    insLine?.remove();
+    insPill?.remove();
+    insLine = el("div", "tbl-ins-line");
+    insPill = el("button", "tbl-ins-pill", "+");
+    insPill.type = "button";
+    insPill.title = axis === "row" ? "在此處插入一列" : "在此處插入一欄";
+    insPill.setAttribute("aria-label", insPill.title);
+    if (axis === "row") {
+      Object.assign(insLine.style, {
+        left: `${tableRect.left}px`, top: `${pos - 1}px`,
+        width: `${tableRect.width}px`, height: "2px",
+      });
+      Object.assign(insPill.style, {
+        left: `${Math.max(14, tableRect.left - 14)}px`, top: `${pos}px`,
+      });
+    } else {
+      Object.assign(insLine.style, {
+        left: `${pos - 1}px`, top: `${tableRect.top}px`,
+        width: "2px", height: `${tableRect.height}px`,
+      });
+      Object.assign(insPill.style, {
+        left: `${pos}px`, top: `${Math.max(58, tableRect.top - 14)}px`,
+      });
+    }
+    insPill.onmouseenter = cancelHoverHide;
+    insPill.onmouseleave = scheduleHoverHide;
+    insPill.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); };
+    insPill.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hideHoverChrome();
+      activate(box);
+      if (axis === "row") {
+        box.sel = { r0: index, c0: 0, r1: index, c1: Math.max(0, box.t.cols.length - 1) };
+        change(box, (t) => insertRow(t, index));
+      } else {
+        box.sel = { r0: 0, c0: index, r1: Math.max(0, box.t.rows.length - 1), c1: index };
+        change(box, (t) => insertCol(t, index));
+      }
+    };
+    document.body.append(insLine, insPill);
+  }
+
+  function showStrips(box, tableRect, rowRect, rowIdx, colRect, colIdx) {
+    rowStrip?.remove(); rowStrip = null;
+    colStrip?.remove(); colStrip = null;
+    if (rowRect && rowIdx >= 0) {
+      rowStrip = el("button", "tbl-strip");
+      rowStrip.type = "button";
+      rowStrip.title = `選取第 ${rowIdx + 1} 列`;
+      rowStrip.setAttribute("aria-label", rowStrip.title);
+      Object.assign(rowStrip.style, {
+        left: `${Math.max(4, tableRect.left - 12)}px`,
+        top: `${rowRect.top + 2}px`,
+        width: "7px",
+        height: `${Math.max(10, rowRect.height - 4)}px`,
+      });
+      rowStrip.onmouseenter = cancelHoverHide;
+      rowStrip.onmouseleave = scheduleHoverHide;
+      rowStrip.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); };
+      rowStrip.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activate(box);
+        box.sel = { r0: rowIdx, c0: 0, r1: rowIdx, c1: Math.max(0, box.t.cols.length - 1) };
+        paintSel(box);
+      };
+      document.body.append(rowStrip);
+    }
+    if (colRect && colIdx >= 0) {
+      colStrip = el("button", "tbl-strip");
+      colStrip.type = "button";
+      colStrip.title = `選取第 ${colIdx + 1} 欄`;
+      colStrip.setAttribute("aria-label", colStrip.title);
+      Object.assign(colStrip.style, {
+        left: `${colRect.left + 2}px`,
+        top: `${Math.max(52, tableRect.top - 12)}px`,
+        width: `${Math.max(10, colRect.right - colRect.left - 4)}px`,
+        height: "7px",
+      });
+      colStrip.onmouseenter = cancelHoverHide;
+      colStrip.onmouseleave = scheduleHoverHide;
+      colStrip.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); };
+      colStrip.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activate(box);
+        box.sel = { r0: 0, c0: colIdx, r1: Math.max(0, box.t.rows.length - 1), c1: colIdx };
+        paintSel(box);
+      };
+      document.body.append(colStrip);
+    }
+  }
+
+  function updateTableHover(e) {
+    if (e.buttons || document.querySelector("dialog[open], .menu:not([hidden]), #styleGallery, #tableFixPop")) {
+      if (hoverTable) hideHoverChrome();
+      return;
+    }
+    if (insPill?.contains(e.target) || rowStrip?.contains(e.target) || colStrip?.contains(e.target)) {
+      cancelHoverHide();
+      return;
+    }
+    const para = e.target.closest?.(".para.tbl");
+    let table = para?.querySelector("table") ?? null;
+    if (!table && hoverTable?.isConnected) {
+      const hr = hoverTable.getBoundingClientRect();
+      if (e.clientX >= hr.left - 34 && e.clientX <= hr.right + 12 && e.clientY >= hr.top - 32 && e.clientY <= hr.bottom + 12) {
+        table = hoverTable;
+      }
+    }
+    if (!table) {
+      if (hoverTable) scheduleHoverHide();
+      return;
+    }
+    const box = tableBoxMap.get(table);
+    if (!box || table.querySelector("td.editing")) { hideHoverChrome(); return; }
+
+    cancelHoverHide();
+    hoverTable = table;
+    const tr = table.getBoundingClientRect();
+    const x = e.clientX, y = e.clientY;
+    const rows = rowMetrics(table);
+    const cols = colMetrics(table, box.t.cols.length);
+
+    // Find hovered row & column indices
+    const rIdx = rows.findIndex((r) => y >= r.top && y <= r.bottom);
+    const cIdx = cols.findIndex((c) => x >= c.left && x <= c.right);
+
+    // Check left border gap between rows for + row insert pill
+    const nearLeft = x >= tr.left - 30 && x <= tr.left + 16 && y >= tr.top - 12 && y <= tr.bottom + 12;
+    const nearTop = y >= tr.top - 28 && y <= tr.top + 16 && x >= tr.left - 12 && x <= tr.right + 12;
+
+    let inserted = false;
+    if (nearLeft && rows.length) {
+      const bounds = [rows[0].top, ...rows.map((r) => r.bottom)];
+      let bestK = -1, bestD = 11;
+      bounds.forEach((by, k) => {
+        const d = Math.abs(y - by);
+        if (d < bestD) { bestD = d; bestK = k; }
+      });
+      if (bestK >= 0) {
+        showInsertIndicator(box, "row", bestK, bounds[bestK], tr);
+        inserted = true;
+      }
+    }
+    if (!inserted && nearTop && cols.length) {
+      const bounds = [cols[0].left, ...cols.map((c) => c.right)];
+      let bestK = -1, bestD = 11;
+      bounds.forEach((bx, k) => {
+        const d = Math.abs(x - bx);
+        if (d < bestD) { bestD = d; bestK = k; }
+      });
+      if (bestK >= 0) {
+        showInsertIndicator(box, "col", bestK, bounds[bestK], tr);
+        inserted = true;
+      }
+    }
+    if (!inserted) {
+      insLine?.remove(); insLine = null;
+      insPill?.remove(); insPill = null;
+    }
+
+    showStrips(
+      box, tr,
+      rIdx >= 0 ? rows[rIdx] : null, rIdx,
+      cIdx >= 0 ? cols[cIdx] : null, cIdx,
+    );
+  }
+
+  document.addEventListener("mousemove", updateTableHover, { passive: true });
+  addEventListener("scroll", hideHoverChrome, true);
+  addEventListener("resize", hideHoverChrome);
+
+  // ── cell right-click context menu ──
+  function cellContextMenu(box, td, r, c, e) {
+    if (e.altKey || e.shiftKey) return; // keep system menu option
+    e.preventDefault();
+    e.stopPropagation();
+    hideHoverChrome();
+    activate(box);
+    if (!inSel(box, r, c)) {
+      const cell = box.t.rows[r][c];
+      box.sel = { r0: r, c0: c, r1: r + cell.rowspan - 1, c1: c + cell.colspan - 1 };
+      paintSel(box);
+    }
+    const s = () => rect(box.sel);
+    const curSel = s();
+    const origCell = box.t.rows[curSel.r0]?.[curSel.c0];
+    const singleMerged = !!origCell && (origCell.colspan > 1 || origCell.rowspan > 1)
+      && curSel.r1 === curSel.r0 + origCell.rowspan - 1
+      && curSel.c1 === curSel.c0 + origCell.colspan - 1;
+    const multiCell = curSel.r1 > curSel.r0 || curSel.c1 > curSel.c0;
+
+    LoreShell.menu({ x: e.clientX, y: e.clientY }, [
+      { icon: "pen", label: "編輯儲存格", run: () => editCell(box, td, r, c) },
+      "-",
+      { icon: "rowAbove", label: "上方插入列", run: () => change(box, (t) => insertRow(t, s().r0)) },
+      { icon: "rowBelow", label: "下方插入列", run: () => change(box, (t) => insertRow(t, s().r1 + 1)) },
+      { icon: "colLeft", label: "左側插入欄", run: () => change(box, (t) => insertCol(t, s().c0)) },
+      { icon: "colRight", label: "右側插入欄", run: () => change(box, (t) => insertCol(t, s().c1 + 1)) },
+      "-",
+      {
+        icon: singleMerged ? "split" : "merge",
+        label: "合併／分割儲存格",
+        run: () => change(box, (t) => (singleMerged || !multiCell ? split(t, s()) : merge(t, s()))),
+      },
+      { icon: "lineBelow", label: "切換水平線", run: () => { const x = s(); change(box, (t) => toggleRule(t, x.r1 + 1, x.c0, x.c1)); } },
+      { icon: "spark", label: "一鍵修正排版", run: () => runOneClickFix(box, box.p.querySelector(".tbl-fix-btn") || document.createElement("button")) },
+      "-",
+      {
+        icon: "rowDelete",
+        label: "刪除選取列",
+        run: () => {
+          const x = s();
+          change(box, (t) => deleteRows(t, x.r0, x.r1));
+          box.sel = { r0: Math.max(0, x.r0 - 1), c0: x.c0, r1: Math.max(0, x.r0 - 1), c1: x.c0 };
+        },
+      },
+      {
+        icon: "colDelete",
+        label: "刪除選取欄",
+        run: () => {
+          const x = s();
+          change(box, (t) => deleteCols(t, x.c0, x.c1));
+          box.sel = { r0: x.r0, c0: Math.max(0, x.c0 - 1), r1: x.r0, c1: Math.max(0, x.c0 - 1) };
+        },
+      },
+    ]);
+  }
+
+  function runFixActive() {
+    if (active) {
+      return runOneClickFix(active, active.p.querySelector(".tbl-fix-btn") || document.createElement("button"));
+    }
+    const firstTable = document.querySelector("#paper .para.tbl table");
+    const box = firstTable ? tableBoxMap.get(firstTable) : null;
+    if (box) {
+      activate(box);
+      return runOneClickFix(box, box.p.querySelector(".tbl-fix-btn") || document.createElement("button"));
+    }
+    LoreShell.toast("請先點選一個表格再執行一鍵修正");
+  }
+
   // Click elsewhere ends table editing; keys act on the active table.
-  document.addEventListener("click", (e) => { if (active && !e.target.closest(".tbl, .hint, .tip, #styleGallery, #tableFixPop")) deactivate(); });
+  document.addEventListener("click", (e) => { if (active && !e.target.closest(".tbl, .hint, .tip, .menu, .tbl-ins-pill, .tbl-strip, #styleGallery, #tableFixPop")) deactivate(); });
   document.addEventListener("keydown", (e) => {
     if (!active || e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(active); }
@@ -1010,7 +1311,7 @@ const PCTable = (() => {
     }
   });
 
-  return { isTable, mount, insertNew, ops: { insertRow, deleteRows, insertCol, deleteCols, merge, split, toggleRule } };
+  return { isTable, mount, insertNew, runFixActive, ops: { insertRow, deleteRows, insertCol, deleteCols, merge, split, toggleRule } };
 })();
 
 // Load the Track-Changes-linked Experiment Todo module alongside the table editor.

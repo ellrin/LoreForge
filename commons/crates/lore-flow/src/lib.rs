@@ -235,13 +235,31 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
     let pad = 4.0 * layout.scale;
     let b = layout.bounds;
     let (mut x0, mut y0, mut x1, mut y1) = (b.x, b.y, b.right(), b.bottom());
-    for p in routes.iter().flat_map(|r| r.points.iter()) {
-        x0 = x0.min(p.0 - pad);
-        y0 = y0.min(p.1 - pad);
-        x1 = x1.max(p.0 + pad);
-        y1 = y1.max(p.1 + pad);
+    for r in &routes {
+        for p in &r.points {
+            x0 = x0.min(p.0 - pad);
+            y0 = y0.min(p.1 - pad);
+            x1 = x1.max(p.0 + pad);
+            y1 = y1.max(p.1 + pad);
+        }
+        if let Some(c) = route::resolve_curve(g, &layout, r).0 {
+            for i in 0..=24 {
+                let p = route::bezier_point(&c, i as f64 / 24.0);
+                x0 = x0.min(p.0 - pad);
+                y0 = y0.min(p.1 - pad);
+                x1 = x1.max(p.0 + pad);
+                y1 = y1.max(p.1 + pad);
+            }
+        }
     }
     layout.bounds = Rect::new(x0, y0, x1 - x0, y1 - y0);
     let built = build::build_with(g, &d.theme, &vars, &d.library, d.math, &layout, &routes, d.first_id, &size);
+    layout.edge_labels = built.edge_labels.clone();
+    // Ensure manually offset edge labels are not clipped by figure bounds
+    for (ek, lr) in &layout.edge_labels {
+        if d.options.ends.get(ek).and_then(|e| e.label_offset).is_some() {
+            layout.bounds = layout.bounds.union(&Rect::new(lr[0], lr[1], lr[2], lr[3]));
+        }
+    }
     Ok(Figure { layout, routes, built })
 }

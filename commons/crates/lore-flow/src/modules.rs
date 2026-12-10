@@ -1049,7 +1049,7 @@ fn gen_icon(n: &Node, cx: &Ctx) -> Core {
 fn gen_chart(n: &Node, cx: &Ctx) -> Core {
     let ink = hex_param(n, "line").unwrap_or_else(|| cx.theme.colors.ink.clone());
     let (w, h) = (cx.s(n.num("w").unwrap_or(84.0)), cx.s(n.num("h").unwrap_or(56.0)));
-    let mut objs = crate::chart::objects(&n.params, w, h, &ink);
+    let mut objs = crate::chart::objects_with(&n.params, w, h, &ink, cx.k, None);
     if objs.is_empty() {
         let mut st = Stroke::new(&ink, 0.75 * cx.k);
         st.dash = "sysDash".into();
@@ -1144,7 +1144,7 @@ fn gen_feature_stack(n: &Node, cx: &Ctx) -> Core {
         f.line = cx.theme.colors.ink.clone();
     }
     f.lw = n.num("line_w").unwrap_or(0.5);
-    f.alpha = n.num("alpha").unwrap_or(if f.alpha < 1.0 { f.alpha } else { 0.85 });
+    f.alpha = n.num("alpha").map(|a| a.clamp(0.05, 1.0)).unwrap_or(if f.alpha < 1.0 { f.alpha } else { 0.85 });
     let total = off * (count - 1) as f64;
     let mut objs = Vec::new();
     let named = style_name(n, cx.theme);
@@ -1425,7 +1425,7 @@ fn gen_cuboid_seq(n: &Node, cx: &Ctx) -> Core {
     f.line = hex_param(n, "line").unwrap_or_else(|| cx.theme.colors.ink.clone());
     f.lw = n.num("line_w").unwrap_or(0.5) / 0.6;
     if let Some(a) = n.num("alpha") {
-        f.alpha = a;
+        f.alpha = a.clamp(0.05, 1.0);
     }
     let gap = cx.s(n.num("gap").unwrap_or(7.0));
     let labels = n.list("labels");
@@ -1855,6 +1855,35 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
     for o in objs.iter_mut() {
         fill_label(o, 1.0, &label, cx, &mut drawn);
     }
+    let node_dash = n.str("dash").and_then(crate::finish::parse_dash);
+    let node_alpha = n.num("alpha").map(|a| a.clamp(0.05, 1.0));
+    if node_dash.is_some() || node_alpha.is_some() {
+        fn apply_finish(o: &mut Object, dash: Option<&str>, alpha: Option<f64>) {
+            match &mut o.kind {
+                Kind::Shape(sp) => {
+                    if let Some(a) = alpha {
+                        match &mut sp.fill {
+                            Paint::Solid { alpha: pa, .. } => *pa = a,
+                            Paint::Gradient { stops, .. } => stops.iter_mut().for_each(|s| s.alpha = a),
+                            _ => {}
+                        }
+                    }
+                    if let Some(d) = dash {
+                        if d == "none" {
+                            sp.line = None;
+                        } else if let Some(st) = &mut sp.line {
+                            st.dash = d.into();
+                        }
+                    }
+                }
+                Kind::Group(g) => g.children.iter_mut().for_each(|c| apply_finish(c, dash, alpha)),
+                _ => {}
+            }
+        }
+        for o in objs.iter_mut() {
+            apply_finish(o, node_dash, node_alpha);
+        }
+    }
     // where lines connect: what the drawing really draws, when the box keeps room beside it (words
     // under a picture, empty margin); a drawing with its own port keeps the port the author set
     let art = if t.port.is_some() {
@@ -2220,11 +2249,11 @@ fn own_colours(n: &mut Node, theme: &Theme) -> Own {
 /// A new parameter read anywhere belongs here, else it is reported as unknown.
 pub const PARAMS: &[&str] = &[
     // size, colour, finish (every kind)
-    "w", "h", "size", "grow", "fill", "line", "text", "line_w", "radius", "finish", "alpha", "bold", "small",
+    "w", "h", "size", "grow", "fill", "line", "text", "line_w", "radius", "finish", "dash", "alpha", "bold", "small",
     // layout
     "col", "lane",
     // box, op, loss, image, icon, chart
-    "shape", "vertical", "look", "src", "srcs", "icon", "chart", "axes", "mu", "sigma", "values", "ellipse",
+    "shape", "vertical", "look", "src", "srcs", "icon", "chart", "axes", "mu", "sigma", "values", "ellipse", "show_values",
     // stacks, bars, grids
     "n", "offset", "cell", "dir", "rows", "cols", "highlight",
     // networks

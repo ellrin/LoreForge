@@ -506,6 +506,7 @@ function renderCanvas() {
   if (S.editing) mountEditor();
   if (S.editingCell) mountCellEditor();
   renderGuides();
+  window.SCPlot?.warm?.(sl);
   renderOverlay();
   if (typeof paintFind === "function") paintFind(); // ⌘F highlights (find.js)
 }
@@ -513,19 +514,20 @@ function renderCanvas() {
 /** Screen box (in the overlay's px) of a frame. */
 const sx = (emu) => (emu / EMU) * S.zoom;
 
-function renderOverlay(guides = []) {
+function renderOverlay(guides = [], overrideObjs = null) {
   const ov = $("#overlay");
   ov.textContent = "";
   const sl = slide();
   if (!sl) return;
-  const objs = selObjs().filter((o) => sl.objects.includes(o));
+  const objs = overrideObjs ?? selObjs().filter((o) => sl.objects.includes(o));
+  if (!overrideObjs && objs.length && S.focus !== "canvas") setFocus("canvas");
   for (const o of objs) {
     const f = o.frame;
     const b = document.createElement("div");
     b.className = "sel-box";
     Object.assign(b.style, { left: `${sx(f.x)}px`, top: `${sx(f.y)}px`, width: `${sx(f.w)}px`, height: `${sx(f.h)}px`, transform: f.rot ? `rotate(${f.rot}deg)` : "" });
     ov.append(b);
-    if (objs.length === 1 && !S.editing) {
+    if (objs.length === 1 && !S.editing && !overrideObjs) {
       if (o.type === "connector") {
         const [a, c] = connPoints(f);
         const at = [o.start, o.end];
@@ -553,19 +555,23 @@ function renderOverlay(guides = []) {
         }
         const [rx, ry] = rotPt(f, f.x + f.w / 2, f.y - (22 / S.zoom) * EMU);
         handle(ov, "rot", sx(rx), sx(ry)).dataset.rotate = "1";
-        // a figure a tool made (圖表, 流程圖): a small 編輯 button at its corner opens that tool
+        // a figure a tool made (圖表, 流程圖): L-Shelf glass pill inside the top-right corner
         for (const a of window.SC_FIGURE_TOOLS ?? []) {
           const t = a.match(o);
           if (!t) continue;
           const [bx, by] = rotPt(f, f.x + f.w, f.y);
           const b = document.createElement("button");
           b.type = "button";
-          b.className = "ico small fig-edit";
+          b.className = "fig-edit";
           b.setAttribute("aria-label", t.label);
           b.title = t.label;
-          b.append(icon(t.icon));
-          Object.assign(b.style, { left: `${sx(bx) + 8}px`, top: `${sx(by) - 4}px` });
+          b.append(icon(t.icon), document.createTextNode(t.label));
+          const slideW = sx(S.deck.size.w), slideH = sx(S.deck.size.h);
+          const pillRight = Math.min(slideW - 8, Math.max(116, sx(bx) - 8));
+          const top = Math.max(8, Math.min(slideH - 38, sx(by) + 8));
+          Object.assign(b.style, { right: `${Math.max(8, slideW - pillRight)}px`, top: `${top}px` });
           b.addEventListener("pointerdown", (e) => e.stopPropagation());
+          b.addEventListener("dblclick", (e) => e.stopPropagation());
           b.onclick = (e) => { e.stopPropagation(); a.open(o); };
           ov.append(b);
           break;
@@ -959,10 +965,12 @@ function onPointerDown(ev) {
   renderOverlay();
   renderSide();
   ev.preventDefault();
-  drag = { kind: "move", p0: p, starts: selObjs().filter((o) => slide().objects.includes(o)).map((o) => ({ o, f: { ...o.frame } })), moved: false };
+  drag = { kind: "move", p0: p, altDup: !!ev.altKey, duped: false, starts: selObjs().filter((o) => slide().objects.includes(o)).map((o) => ({ o, f: { ...o.frame } })), moved: false };
   capture(ev);
 }
 function startMarquee(ev, p) {
+  ev.preventDefault();
+  window.getSelection?.()?.removeAllRanges();
   if (!ev.shiftKey) S.sel = [];
   drag = { kind: "marquee", p0: p, p, add: ev.shiftKey ? [...S.sel] : [], live: true };
   renderOverlay();
@@ -970,6 +978,8 @@ function startMarquee(ev, p) {
   capture(ev);
 }
 function capture(ev) {
+  document.body.classList.add("dragging");
+  window.getSelection?.()?.removeAllRanges();
   try { $("#viewport").setPointerCapture(ev.pointerId); } catch {}
 }
 /** After a server refresh during a drag: point the drag at the new objects, keep the live frames. */
@@ -1022,23 +1032,47 @@ function onPointerMove(ev) {
     let dx = p[0] - drag.p0[0], dy = p[1] - drag.p0[1];
     if (!drag.moved && Math.hypot(dx, dy) < (3 / S.zoom) * EMU) return;
     drag.moved = true;
+    // Alt+Drag in-place duplicate: only triggers once past the deadzone
+    if (drag.altDup && !drag.duped) {
+      drag.duped = true;
+      const copies = cloneWithRemap(drag.starts.map((s) => s.o), maxId(), 0, 0);
+      const layer = $("#paper .objects");
+      const ctx = ctxFor(slide());
+      drag.cloneObjs = copies;
+      drag.cloneEls = [];
+      drag.cloneStarts = copies.map((o, i) => {
+        const el = SC.renderObject(o, ctx);
+        layer?.append(el);
+        drag.cloneEls.push(el);
+        return { o, f: { ...drag.starts[i].f }, el };
+      });
+    }
     if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
     const b = bbox(drag.starts.map((s) => s.f));
     const guides = [];
-    if (!noSnap) {
-      const L = snapLines(new Set(drag.starts.map((s) => s.o.id)));
+    const skipSnap = drag.duped ? !S.snap : noSnap;
+    if (!skipSnap) {
+      const L = snapLines(drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id)));
       const sxv = snap1([b.x + dx, b.x + dx + b.w / 2, b.x + dx + b.w], L.xs, tol);
       const syv = snap1([b.y + dy, b.y + dy + b.h / 2, b.y + dy + b.h], L.ys, tol);
       if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); } else if (S.grid) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
       if (syv) { dy += syv.d; guides.push({ h: syv.line }); } else if (S.grid) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
     }
-    for (const s of drag.starts) {
-      s.o.frame = { ...s.f, x: Math.round(s.f.x + dx), y: Math.round(s.f.y + dy) };
-      const e = objEl(s.o.id);
-      if (e) { e.style.left = `${SC.px(s.o.frame.x)}px`; e.style.top = `${SC.px(s.o.frame.y)}px`; }
+    if (drag.duped) {
+      for (const s of drag.cloneStarts) {
+        s.o.frame = { ...s.f, x: Math.round(s.f.x + dx), y: Math.round(s.f.y + dy) };
+        if (s.el) { s.el.style.left = `${SC.px(s.o.frame.x)}px`; s.el.style.top = `${SC.px(s.o.frame.y)}px`; }
+      }
+      renderOverlay(guides, drag.cloneObjs);
+    } else {
+      for (const s of drag.starts) {
+        s.o.frame = { ...s.f, x: Math.round(s.f.x + dx), y: Math.round(s.f.y + dy) };
+        const e = objEl(s.o.id);
+        if (e) { e.style.left = `${SC.px(s.o.frame.x)}px`; e.style.top = `${SC.px(s.o.frame.y)}px`; }
+      }
+      liveConnectors(drag);
+      renderOverlay(guides);
     }
-    liveConnectors(drag);
-    renderOverlay(guides);
   } else if (drag.kind === "marquee") {
     if (!drag.live) {
       if (Math.hypot(p[0] - drag.p0[0], p[1] - drag.p0[1]) < (3 / S.zoom) * EMU) return;
@@ -1183,11 +1217,29 @@ function cropTo(d, p) {
 }
 
 async function onPointerUp(ev) {
+  document.body.classList.remove("dragging");
   if (!drag) return;
   const d = drag;
   drag = null;
   clearTimeout(d.connTimer);
   $$(".site").forEach((s) => s.remove());
+  if (d.kind === "move" && d.duped) {
+    d.cloneEls?.forEach((el) => el.remove());
+    if (ev?.type === "pointercancel" || !d.moved) { renderOverlay(); return; }
+    const ops = d.cloneObjs.map((o) => ({ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o }));
+    const ok = await commit(ops, "拖曳再製");
+    if (ok === true) {
+      const ids = d.cloneObjs.map((o) => o.id);
+      S.sel = ids;
+      setFocus("canvas");
+      const origBox = bbox(d.starts.map((s) => s.f));
+      const newBox = bbox(d.cloneObjs.map((o) => o.frame));
+      dupChain = { uid: S.cur, ids: [...ids], basePos: [origBox.x, origBox.y], lastPos: [newBox.x, newBox.y], dx: newBox.x - origBox.x, dy: newBox.y - origBox.y };
+      renderOverlay();
+      renderSide();
+    }
+    return;
+  }
   if (d.kind === "move" && d.moved) {
     await commit(d.starts.map((s) => setObj(s.o.id, "/frame", s.o.frame)), "移動");
   } else if (d.kind === "resize" && d.o.lock_aspect && !d.o.frame.rot) {
@@ -1222,6 +1274,7 @@ function defaultLine() { return { color: inkColor(), width_pt: 1, dash: "solid",
 async function insertObj(o, label) {
   await commit([{ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o }], label);
   S.sel = [o.id];
+  setFocus("canvas");
   renderOverlay();
   renderSide();
 }
@@ -1846,10 +1899,22 @@ function onDblClick(ev) {
     pick.click();
     return;
   }
+  // Flow diagrams and plot charts open their own editors directly on double-click
+  // (before diving into inner group text or image crop mode).
+  const topObj = slotEl ? findObj(+slotEl.dataset.id) : null;
+  if (topObj?.type === "group" && topObj.data?.lore_flow) {
+    window.SCFlow?.reedit(topObj);
+    return;
+  }
+  if (topObj?.type === "picture" && window.SCPlot?.isPlot?.(topObj)) {
+    window.SCPlot.reedit(topObj);
+    return;
+  }
   const td = target.closest(".obj.t-table td");
   if (td && !S.editing) {
     const id = +td.closest(".obj.t-table").dataset.id;
     S.sel = [id];
+    setFocus("canvas");
     S.editingCell = { id, r: +td.dataset.r, c: +td.dataset.c };
     renderCanvas();
     return;
@@ -1866,15 +1931,55 @@ function onDblClick(ev) {
   }
   // crop: top-level pictures only (group children cannot be resized on their own yet)
   const pe = target.closest(".obj.t-picture");
-  if (pe && slide().objects.some((o) => o.id === +pe.dataset.id)) { S.crop = +pe.dataset.id; S.sel = [S.crop]; renderOverlay(); renderSide(); }
+  if (pe && slide().objects.some((o) => o.id === +pe.dataset.id)) { S.crop = +pe.dataset.id; S.sel = [S.crop]; setFocus("canvas"); renderOverlay(); renderSide(); }
 }
 
 // ── Clipboard, keyboard ───────────────────────────────────────────────────
-function freshIds(objs, start) {
+let dupChain = null; // DeckCraft step-and-repeat: { uid, ids, basePos, lastPos, dx, dy }
+function freshIdsWithMap(objs, start) {
   let n = start;
-  const map = (o) => { o.id = ++n; if (o.type === "group") o.children.forEach(map); };
+  const idMap = new Map();
+  const map = (o) => {
+    const oldId = o.id;
+    o.id = ++n;
+    idMap.set(oldId, o.id);
+    if (o.type === "group") o.children.forEach(map);
+  };
   objs.forEach(map);
+  return { objs, idMap };
+}
+function freshIds(objs, start) {
+  return freshIdsWithMap(objs, start).objs;
+}
+/** Clone objects with fresh IDs, offset frames by (dx, dy), and remap internal connector gluing. */
+function cloneWithRemap(srcObjs, startId, dx = 0, dy = 0) {
+  const { objs, idMap } = freshIdsWithMap(clone(srcObjs), startId);
+  for (const o of objs) {
+    o.frame.x = Math.round(o.frame.x + dx);
+    o.frame.y = Math.round(o.frame.y + dy);
+    if (o.type === "connector") {
+      if (o.start) {
+        if (idMap.has(o.start.id)) o.start = { ...o.start, id: idMap.get(o.start.id) };
+        else delete o.start;
+      }
+      if (o.end) {
+        if (idMap.has(o.end.id)) o.end = { ...o.end, id: idMap.get(o.end.id) };
+        else delete o.end;
+      }
+    }
+  }
   return objs;
+}
+function reverseConnector(o) {
+  if (!o || o.type !== "connector") return;
+  const [a, b] = connPoints(o.frame);
+  const ops = [
+    setObj(o.id, "/frame", { ...connFrame(b, a), rot: 0 }),
+    setObj(o.id, "/start", o.end ?? null),
+    setObj(o.id, "/end", o.start ?? null),
+  ];
+  if (o.adj?.adj1 != null) ops.push(setObj(o.id, "/adj", { ...o.adj, adj1: 100000 - o.adj.adj1 }));
+  return commit(ops, "反轉箭頭方向");
 }
 function copySel() {
   const objs = selObjs();
@@ -1884,19 +1989,39 @@ function copySel() {
   toast(`已複製 ${objs.length} 個物件`);
 }
 async function paste(offset = true) {
-  if (!S.clip) return;
-  const objs = freshIds(clone(S.clip.objs), maxId());
-  const d = offset && S.clip.from === S.cur ? IN / 10 : 0;
-  for (const o of objs) { o.frame.x += d; o.frame.y += d; delete o.start; delete o.end; }
-  await commit(objs.map((o) => ({ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o })), "貼上");
-  S.sel = objs.map((o) => o.id);
-  renderOverlay(); renderSide();
+  if (!S.clip?.objs?.length) return;
+  const d = offset && S.clip.from === S.cur ? Math.round(IN / 10) : 0;
+  const objs = cloneWithRemap(S.clip.objs, maxId(), d, d);
+  const ok = await commit(objs.map((o) => ({ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o })), "貼上");
+  if (ok === true) {
+    S.sel = objs.map((o) => o.id);
+    setFocus("canvas");
+    dupChain = null;
+    renderOverlay(); renderSide();
+  }
 }
 async function duplicate() {
+  await flushNudge();
   const objs = selObjs();
   if (!objs.length) return;
-  S.clip = { objs: clone(objs), from: S.cur };
-  await paste(true);
+  const curBox = bbox(objs.map((o) => o.frame));
+  const def = Math.round(IN / 10);
+  let dx = def, dy = def;
+  const sameIds = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  if (dupChain && dupChain.uid === S.cur && sameIds(dupChain.ids, S.sel)) {
+    const movedSince = curBox.x !== dupChain.lastPos[0] || curBox.y !== dupChain.lastPos[1];
+    dx = movedSince ? Math.round(curBox.x - dupChain.basePos[0]) : dupChain.dx;
+    dy = movedSince ? Math.round(curBox.y - dupChain.basePos[1]) : dupChain.dy;
+  }
+  const copies = cloneWithRemap(objs, maxId(), dx, dy);
+  const ok = await commit(copies.map((o) => ({ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o })), "再製");
+  if (ok === true) {
+    const newIds = copies.map((o) => o.id);
+    S.sel = newIds;
+    setFocus("canvas");
+    dupChain = { uid: S.cur, ids: [...newIds], basePos: [curBox.x, curBox.y], lastPos: [curBox.x + dx, curBox.y + dy], dx, dy };
+    renderOverlay(); renderSide();
+  }
 }
 async function deleteSel() {
   if (!S.sel.length) return;
@@ -2015,14 +2140,35 @@ function onKey(ev) {
   const mod = ev.metaKey || ev.ctrlKey;
   const k = ev.key;
   if (mod && k === "Enter") { ev.preventDefault(); startShow(!ev.shiftKey); return; }
-  if (S.focus === "slides" && slideKey(ev, mod, k)) return;
+  if (S.focus === "slides" && !S.sel.length && slideKey(ev, mod, k)) return;
+  if (k === "Tab" && !mod && !ev.altKey && S.deck && !document.body.classList.contains("at-home")) {
+    const onCanvas = S.focus !== "slides" && (t === document.body || $("#viewport").contains(t) || S.sel.length > 0);
+    if (onCanvas) {
+      const all = slide()?.objects ?? [];
+      const list = all.filter((o) => !o.hidden);
+      const pool = list.length ? list : all;
+      if (pool.length) {
+        ev.preventDefault();
+        if (t && t !== document.body && typeof t.blur === "function") t.blur();
+        const dir = ev.shiftKey ? -1 : 1;
+        const curIdx = S.sel.length === 1 ? pool.findIndex((o) => o.id === S.sel[0]) : -1;
+        const nextIdx = curIdx < 0 ? (dir > 0 ? 0 : pool.length - 1) : (curIdx + dir + pool.length) % pool.length;
+        S.sel = [pool[nextIdx].id];
+        S.crop = null;
+        setFocus("canvas");
+        renderOverlay();
+        renderSide();
+        return;
+      }
+    }
+  }
   if (mod && k.toLowerCase() === "z") { ev.preventDefault(); ev.shiftKey ? redo() : undo(); return; }
   if (mod && k.toLowerCase() === "y") { ev.preventDefault(); redo(); return; }
   if (mod && k === "c") { ev.preventDefault(); copySel(); return; }
   if (mod && k === "x") { ev.preventDefault(); copySel(); deleteSel(); return; }
   if (mod && k === "v") { ev.preventDefault(); paste(); return; }
   if (mod && k === "d") { ev.preventDefault(); duplicate(); return; }
-  if (mod && k === "a") { ev.preventDefault(); S.sel = slide().objects.map((o) => o.id); renderOverlay(); renderSide(); return; }
+  if (mod && k === "a") { ev.preventDefault(); S.sel = slide().objects.map((o) => o.id); setFocus("canvas"); renderOverlay(); renderSide(); return; }
   if (mod && ["b", "i", "u"].includes(k.toLowerCase())) { ev.preventDefault(); if (textTargets().length) formatKey(k.toLowerCase()); return; }
   if (mod && k.toLowerCase() === "g") { ev.preventDefault(); ev.shiftKey ? ungroup() : group(); return; }
   if (mod && (k === "]" || k === "}")) { ev.preventDefault(); zorder(ev.shiftKey ? "front" : "forward"); return; }
@@ -2090,6 +2236,7 @@ function gotoSlide(uid) {
   S.sel = [];
   S.picks = [];
   S.crop = null;
+  dupChain = null;
   const u = new URL(location.href);
   u.searchParams.set("s", uid);
   history.replaceState(null, "", u);
@@ -2107,23 +2254,28 @@ function nextUid() {
   S.deck.next_uid = n + 1;
   return `s${n}`;
 }
-async function dupSlide() {
-  const sl = slide();
+async function dupSlide(uid) {
+  const id = typeof uid === "string" ? uid : S.cur;
+  const sl = S.deck.slides.find((s) => s.uid === id);
+  if (!sl) return;
   const copy = clone(sl);
   copy.uid = nextUid();
   const i = S.deck.slides.indexOf(sl);
   await commit([{ op: "insert_slide", index: i + 1, slide: copy }], "複製投影片");
   gotoSlide(copy.uid);
 }
-async function delSlide() {
+async function delSlide(uid) {
   if (S.deck.slides.length <= 1) return toast("至少要留一頁", true);
-  const i = S.deck.slides.findIndex((s) => s.uid === S.cur);
-  const uid = S.cur;
-  S.cur = S.deck.slides[i + 1]?.uid ?? S.deck.slides[i - 1].uid;
-  await commit([{ op: "delete_slide", slide: uid }], "刪除投影片");
+  const id = typeof uid === "string" ? uid : S.cur;
+  const i = S.deck.slides.findIndex((s) => s.uid === id);
+  if (i < 0) return;
+  if (id === S.cur) S.cur = S.deck.slides[i + 1]?.uid ?? S.deck.slides[i - 1].uid;
+  await commit([{ op: "delete_slide", slide: id }], "刪除投影片");
 }
-async function hideSlide() {
-  const sl = slide();
+async function hideSlide(uid) {
+  const id = typeof uid === "string" ? uid : S.cur;
+  const sl = S.deck.slides.find((s) => s.uid === id);
+  if (!sl) return;
   await commit([{ op: "set_slide", slide: sl.uid, path: "/hidden", value: !sl.hidden }], sl.hidden ? "顯示投影片" : "隱藏投影片");
 }
 
@@ -2141,8 +2293,18 @@ function wireSorter() {
     const t = e.target.closest(".thumb");
     if (!t) return;
     e.preventDefault();
+    const uid = t.dataset.uid;
+    const sl = S.deck.slides.find((s) => s.uid === uid);
+    if (!sl) return;
+    setFocus("slides");
     const set = [S.cur, ...S.picks].filter((u) => S.deck.slides.some((s) => s.uid === u));
-    LoreShell.menu({ x: e.clientX, y: e.clientY }, [handItem(set.includes(t.dataset.uid) ? set : [t.dataset.uid])]);
+    LoreShell.menu({ x: e.clientX, y: e.clientY }, [
+      { icon: "dup", label: "再製投影片", kbd: "⌘D", run: () => dupSlide(uid) },
+      { icon: sl.hidden ? "eye" : "eyeOff", label: sl.hidden ? "顯示投影片" : "隱藏投影片", run: () => hideSlide(uid) },
+      { icon: "trash", label: "刪除投影片", kbd: "⌫", disabled: S.deck.slides.length <= 1, run: () => delSlide(uid) },
+      "-",
+      handItem(set.includes(uid) ? set : [uid]),
+    ]);
   });
   let dragUid = null;
   box.addEventListener("dragstart", (e) => { dragUid = e.target.closest(".thumb")?.dataset.uid; e.dataTransfer.effectAllowed = "move"; });
@@ -2228,6 +2390,7 @@ async function openDeck(name, { polish = false } = {}) {
   S.arr = null;
   loadArrangements().then(() => { renderSide(); renderGuides(); }).catch(() => {});
   S.sel = [];
+  dupChain = null;
   shell.setName(name);
   shell.home(false);
   shell.editing(true);
@@ -2548,6 +2711,7 @@ function wireNotation() {
     $("#dlgNotation").close();
     gotoSlide(at[0]);
     S.sel = [at[1]];
+    setFocus("canvas");
     renderOverlay();
     renderSide();
   });
@@ -2615,6 +2779,7 @@ function mountShell() {
       { label: "上移一層", keys: "⌘]" }, { label: "下移一層", keys: "⌘[" }, { label: "移到最上層", keys: "⇧⌘]" }, { label: "移到最下層", keys: "⇧⌘[" },
       { label: "微移", keys: "← ↑ ↓ →" }, { label: "刪除", keys: "⌫" }, { label: "取消選取", keys: "Esc" },
       { label: "上一張／下一張", keys: "↑ ↓" }, { label: "編輯文字", keys: "↵" },
+      { label: "切換物件", keys: "Tab" }, { label: "拖曳再製", keys: "⌥拖曳" },
     ],
   });
   // fonts this machine lacks: a chip beside the name (shown by showFonts), the list in a popover
@@ -2640,12 +2805,72 @@ function wire() {
   vp.addEventListener("pointerup", onPointerUp);
   vp.addEventListener("pointercancel", onPointerUp);
   vp.addEventListener("dblclick", onDblClick);
-  // right-click with no object selected: this slide to L-Echo
+  // Full canvas right-click menu (DeckCraft context_click semantics)
   vp.addEventListener("contextmenu", (e) => {
-    if (S.sel.length || S.editing || S.editingCell || !slide() || e.altKey || e.shiftKey) return;
+    if (S.editing || S.editingCell || !slide() || e.altKey || e.shiftKey) return;
     e.preventDefault();
-    LoreShell.menu({ x: e.clientX, y: e.clientY }, [handItem([S.cur])]);
+    setFocus("canvas");
+    const oel = topObjEl(e.target);
+    if (oel) {
+      const id = +oel.dataset.id;
+      if (!S.sel.includes(id)) {
+        S.sel = [id];
+        if (S.crop && S.crop !== id) S.crop = null;
+        renderOverlay();
+        renderSide();
+      }
+      const objs = selObjs();
+      const one = objs.length === 1 ? objs[0] : null;
+      const top = [];
+      if (one?.type === "group" && one.data?.lore_flow) {
+        top.push({ icon: "graph", label: "編輯流程圖", run: () => window.SCFlow?.reedit(one) });
+      } else if (one?.type === "picture" && window.SCPlot?.isPlot?.(one)) {
+        top.push({ icon: "chart", label: "編輯圖表", run: () => window.SCPlot.reedit(one) });
+      }
+      if (one?.equation) {
+        top.push({ icon: "sigma", label: "編輯方程式", run: () => openEquation(one) });
+      } else if (one && one.text) {
+        top.push({ icon: "pen", label: "編輯文字", kbd: "↵", run: () => enterEdit(one.id) });
+      }
+      if (one?.type === "picture") {
+        top.push({ icon: "crop", label: S.crop === one.id ? "完成裁切" : "裁切圖片", run: () => { S.crop = S.crop === one.id ? null : one.id; renderOverlay(); renderSide(); } });
+      }
+      if (one?.type === "connector") {
+        top.push({ icon: "replace", label: "反轉箭頭方向", run: () => reverseConnector(one) });
+        if (one.start || one.end) {
+          top.push({ icon: "link", label: "解除端點黏著", run: () => commit([setObj(one.id, "/start", null), setObj(one.id, "/end", null)], "解除黏著") });
+        }
+      }
+      const items = [
+        ...top,
+        ...(top.length ? ["-"] : []),
+        { icon: "copy", label: "複製", kbd: "⌘C", run: copySel },
+        { icon: "x", label: "剪下", kbd: "⌘X", run: () => { copySel(); deleteSel(); } },
+        { icon: "dup", label: "再製", kbd: "⌘D", run: duplicate },
+        { icon: "trash", label: "刪除", kbd: "⌫", run: deleteSel },
+        "-",
+        { icon: "up", label: "上移一層", kbd: "⌘]", run: () => zorder("forward") },
+        { icon: "chevron", label: "下移一層", kbd: "⌘[", run: () => zorder("backward") },
+        ...(objs.length >= 2 ? [{ icon: "group", label: "群組", kbd: "⌘G", run: group }] : []),
+        ...(one?.type === "group" ? [{ icon: "ungroup", label: "取消群組", kbd: "⇧⌘G", run: ungroup }] : []),
+      ];
+      LoreShell.menu({ x: e.clientX, y: e.clientY }, items);
+      return;
+    }
+    if (S.sel.length || S.crop) {
+      S.sel = [];
+      S.crop = null;
+      renderOverlay();
+      renderSide();
+    }
+    LoreShell.menu({ x: e.clientX, y: e.clientY }, [
+      { icon: "copy", label: "貼上", kbd: "⌘V", disabled: !S.clip?.objs?.length, run: () => paste() },
+      { icon: "layers", label: "全選", kbd: "⌘A", disabled: !slide().objects.length, run: () => { S.sel = slide().objects.map((o) => o.id); setFocus("canvas"); renderOverlay(); renderSide(); } },
+      "-",
+      handItem([S.cur]),
+    ]);
   });
+  addEventListener("blur", () => document.body.classList.remove("dragging"));
   document.addEventListener("keydown", onKey);
   addEventListener("resize", () => { if (S.deck) { renderCanvas(); } });
   $$("[data-tool]").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));

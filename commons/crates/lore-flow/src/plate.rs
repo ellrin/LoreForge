@@ -1574,7 +1574,7 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
         }
     };
     let bounds = Rect::new(0.0, 0.0, p.plate.0 as f64 * CELL, p.plate.1 as f64 * CELL);
-    Layout { nodes, panels, regions, legend: Vec::new(), swatches: Vec::new(), bounds, scale: 1.0 }
+    Layout { nodes, panels, regions, legend: Vec::new(), swatches: Vec::new(), edge_labels: Default::default(), bounds, scale: 1.0 }
 }
 
 /// A cell rectangle in the layout's coordinates (points at the layout's scale).

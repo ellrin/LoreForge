@@ -39,6 +39,10 @@ pub struct MaterializeReport {
     pub tables_built: Vec<String>,
     pub figures_built: Vec<String>,
     pub placeholders_kept: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_duplicates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -625,7 +629,8 @@ pub(crate) fn upgrade_existing_captions(dir: &Path, sess: &Session) -> Vec<Strin
 
 /// Parse a numeric value from common scientific table cell formats:
 /// `"0.892"`, `"85.2%"`, `"0.85 ± 0.03"`, `"0.892 (0.850–0.931)"`, `"0.890 [0.875, 0.904]"`,
-/// `"+0.005 / -0.023 / +0.043; +0.008 [-0.067, +0.083]"`.
+/// bare numeric intervals `"1–1"`, `"2–4"`, `"4-7"`, `"0.78–0.85"`, `"[2, 4]"`,
+/// and `"+0.005 / -0.023 / +0.043; +0.008 [-0.067, +0.083]"`.
 /// Returns `(value, optional_sd_or_half_ci)`.
 fn parse_metric_cell(raw: &str) -> Option<(f64, Option<f64>)> {
     let t = raw.trim().trim_matches('$').trim();
@@ -641,7 +646,6 @@ fn parse_metric_cell(raw: &str) -> Option<(f64, Option<f64>)> {
             }
         }
     }
-    let norm = t.replace(['−', '–', '—'], "-").replace(',', " , ");
     let norm_compact = t.replace(['−', '–', '—'], "-");
 
     // Pattern 1: "val ± sd" or "val +/- sd"
@@ -662,9 +666,48 @@ fn parse_metric_cell(raw: &str) -> Option<(f64, Option<f64>)> {
         }
     }
 
-    // Pattern 3: plain number (optionally with trailing `%` or footnote marker)
-    let _ = norm;
+    // Pattern 3: bare numeric interval such as "1–1", "2–4", "4-7", "0.78–0.85", "[2, 4]", "(0.78-0.85)"
+    if let Some((lo, hi)) = parse_bare_interval(&norm_compact) {
+        let mid = (lo + hi) / 2.0;
+        let half = (hi - lo) / 2.0;
+        return Some((mid, Some(half)));
+    }
+
+    // Pattern 4: plain number (optionally with trailing `%` or footnote marker)
     parse_simple_num(&norm_compact.replace(',', "")).map(|v| (v, None))
+}
+
+/// Parse a bare numeric interval (`"1-1"`, `"2-4"`, `"4-7"`, `"0.78-0.85"`, `"[2, 4]"`, `"(0.78-0.85)"`)
+/// into `(lo, hi)` where `lo <= hi`.
+fn parse_bare_interval(norm_compact: &str) -> Option<(f64, f64)> {
+    let mut s = norm_compact.trim();
+    for (open, close) in [('[', ']'), ('(', ')')] {
+        if let Some(inner) = s.strip_prefix(open).and_then(|r| r.strip_suffix(close)) {
+            if !inner.contains(open) && !inner.contains(close) {
+                s = inner.trim();
+                break;
+            }
+        }
+    }
+    let pair = s
+        .split_once(',')
+        .or_else(|| s.split_once(" to "))
+        .or_else(|| {
+            let start = usize::from(s.starts_with(['+', '-']));
+            s[start..].find('-').map(|k| (&s[..start + k], &s[start + k + 1..]))
+        });
+    let (lo_s, hi_s) = pair?;
+    let lo_s = lo_s.trim();
+    let hi_s = hi_s.trim();
+    if lo_s.is_empty() || hi_s.is_empty() {
+        return None;
+    }
+    let lo = parse_simple_num(&lo_s.replace(',', ""))?;
+    let hi = parse_simple_num(&hi_s.replace(',', ""))?;
+    if hi < lo {
+        return None;
+    }
+    Some((lo, hi))
 }
 
 /// Only return a symmetric half-width when `[lo, hi]` is genuinely symmetric around `val`
@@ -796,26 +839,66 @@ fn result_table_to_plot_table(t: &ResultTable, pending: &[PendingItem]) -> Optio
         }
     }
 
-    // Avoid mixing incompatible units on a single y-axis (e.g. ΔAUROC rows and Ratio rows in the
-    // same table): if a "Metric" column exists and mixes Ratio with Δ/AUROC, keep the Δ/AUROC rows.
-    let metric_col = t.columns.iter().position(|c| c.to_ascii_lowercase().contains("metric"));
-    let has_delta_rows = metric_col.is_some_and(|mc| {
-        t.rows.iter().any(|row| {
-            let m = row.get(mc).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-            m.contains('δ') || m.contains("delta") || m.contains("auroc") || m.contains("diff") || row.get(mc).is_some_and(|s| s.contains('Δ'))
-        })
+    // Avoid mixing incompatible units on a single y-axis (e.g. %, ratio, log2, ΔAUROC, per-100
+    // counts in a heterogeneous summary table): classify each row by unit family and keep only the
+    // dominant coherent unit family when a Metric/Analysis column mixes families.
+    let metric_col = t.columns.iter().position(|c| {
+        let lc = c.to_ascii_lowercase();
+        lc.contains("metric") || lc.contains("measure") || lc.contains("endpoint")
     });
+    let row_unit_family = |r: usize| -> &'static str {
+        let m = metric_col
+            .and_then(|mc| t.rows[r].get(mc))
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let val_raw = numeric_cols
+            .first()
+            .and_then(|&c| t.rows[r].get(c))
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if m.contains("log2") || m.contains("log_") || m.contains("log ") {
+            "log2"
+        } else if m.contains("ratio") || m.contains("odds") || m.contains("fold") {
+            "ratio"
+        } else if val_raw.contains('%') || m.contains('%') || m.contains("rate") || m.contains("proportion") || m.contains("evidence") || m.contains("occult") {
+            "pct"
+        } else if m.contains("per 100") || m.contains("per 1,000") || m.contains("alerts/") {
+            "count"
+        } else if m.contains("auroc") || m.contains("auc") || m.contains("froc") || m.contains("delta") || m.contains("diff") || m.contains('δ') || metric_col.and_then(|mc| t.rows[r].get(mc)).is_some_and(|s| s.contains('Δ')) {
+            "auroc"
+        } else {
+            "other"
+        }
+    };
+    let dominant_family: Option<&'static str> = if metric_col.is_some() {
+        let mut counts: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+        for r in 0..t.rows.len() {
+            if numeric_cols.iter().any(|&c| parsed_rows[r][c].is_some()) {
+                *counts.entry(row_unit_family(r)).or_insert(0) += 1;
+            }
+        }
+        if counts.len() > 1 {
+            counts
+                .into_iter()
+                .max_by_key(|&(fam, cnt)| (cnt, usize::from(fam == "auroc" || fam == "pct")))
+                .filter(|&(_, cnt)| cnt >= 2)
+                .map(|(fam, _)| fam)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let mut out_rows: Vec<Vec<Value>> = Vec::new();
     for (r, row) in t.rows.iter().enumerate() {
         if numeric_cols.iter().all(|&c| parsed_rows[r][c].is_none()) {
             continue; // skip rows with zero real numeric values (e.g. unblinded rows)
         }
-        if has_delta_rows
-            && let Some(mc) = metric_col
-            && row.get(mc).is_some_and(|s| s.to_ascii_lowercase().contains("ratio"))
+        if let Some(fam) = dominant_family
+            && row_unit_family(r) != fam
         {
-            continue; // never squash ΔAUROC bars by mixing a positive Ratio row onto the same linear axis
+            continue; // never mix incompatible unit families (ratio, log2, %, ΔAUROC) on one y-axis
         }
         let mut out_row = Vec::with_capacity(columns.len());
         let label_txt = row.get(label_col).map(|s| s.trim()).unwrap_or("");
@@ -1016,15 +1099,42 @@ fn is_valid_pdf(path: &Path) -> bool {
     bytes.len() > 256 && bytes.starts_with(b"%PDF")
 }
 
-fn included_graphic_exists(dir: &Path, block: &str) -> bool {
-    let Some(idx) = block.find("\\includegraphics") else {
-        return true; // tables or non-graphic blocks have no external file requirement
-    };
-    let rest = &block[idx..];
-    let Some(open) = rest.find('{') else { return false };
-    let after = &rest[open + 1..];
-    let Some(close) = after.find('}') else { return false };
-    let rel = after[..close].trim();
+fn included_graphic_paths(block: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in block.lines() {
+        let code = line.split('%').next().unwrap_or("");
+        let mut at = 0;
+        while let Some(rel_idx) = code[at..].find("\\includegraphics") {
+            let start = at + rel_idx + "\\includegraphics".len();
+            let rest = &code[start..];
+            let bytes = rest.as_bytes();
+            let mut j = 0;
+            while j < bytes.len() && (bytes[j] == b'*' || bytes[j].is_ascii_whitespace()) {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'[') {
+                if let Some(close_br) = rest[j + 1..].find(']') {
+                    j += close_br + 2;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                }
+            }
+            if bytes.get(j) == Some(&b'{') {
+                if let Some((a, b)) = brace_arg_span(rest, j) {
+                    paths.push(rest[a..b].trim().to_string());
+                    at = start + b + 1;
+                    continue;
+                }
+            }
+            paths.push(String::new());
+            at = start;
+        }
+    }
+    paths
+}
+
+fn graphic_file_exists(dir: &Path, rel: &str) -> bool {
     if rel.is_empty() {
         return false;
     }
@@ -1039,6 +1149,14 @@ fn included_graphic_exists(dir: &Path, block: &str) -> bool {
         }
     }
     false
+}
+
+fn included_graphic_exists(dir: &Path, block: &str) -> bool {
+    let paths = included_graphic_paths(block);
+    if paths.is_empty() {
+        return true; // tables or non-graphic blocks have no external file requirement
+    }
+    paths.iter().all(|rel| graphic_file_exists(dir, rel))
 }
 
 fn paper_has_real_float(dir: &Path, label: &str) -> bool {
@@ -1153,7 +1271,12 @@ async fn generate_flow_pdf(
         .await
         .unwrap_or_default();
 
-    let mut desc = format!("Figure caption: {caption}\n");
+    let kv = pc_core::meta::read_meta(dir).key_value;
+    let mut desc = String::new();
+    if !kv.trim().is_empty() {
+        desc += &format!("Paper core key value (the central thesis this figure must highlight): {}\n", kv.trim());
+    }
+    desc += &format!("Figure caption: {caption}\n");
     if !it.rendering().is_empty() {
         desc += &format!("Requested visual layout: {}\n", it.rendering());
     }
@@ -1403,6 +1526,562 @@ fn replace_existing_float(dir: &Path, label: &str, block: &str) -> Result<String
     place_or_replace_float(dir, label, block)
 }
 
+// ── Table-vs-chart deduplication ────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct MaterializedTableSig {
+    id: String,
+    caption_tokens: BTreeSet<String>,
+    plot_table: lore_plot::Table,
+}
+
+fn norm_row_label(v: Option<&Value>) -> String {
+    v.and_then(Value::as_str)
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn quantize_f64(v: Option<&Value>) -> Option<i64> {
+    v.and_then(Value::as_f64)
+        .filter(|x| x.is_finite())
+        .map(|x| (x * 10_000.0).round() as i64)
+}
+
+/// Canonical per-column signature of a plot table: `(has_nonzero_sd, sorted [(row_label, val, sd)])`.
+fn plot_table_numeric_columns(pt: &lore_plot::Table) -> Vec<(bool, Vec<(String, Option<i64>, Option<i64>)>)> {
+    let mut cols = Vec::new();
+    let mut c = 1usize;
+    while c < pt.columns.len() {
+        if pt.columns[c].ends_with("_sd") {
+            c += 1;
+            continue;
+        }
+        let sd_col = (c + 1 < pt.columns.len() && pt.columns[c + 1] == format!("{}_sd", pt.columns[c])).then_some(c + 1);
+        let mut entries: Vec<(String, Option<i64>, Option<i64>)> = Vec::with_capacity(pt.rows.len());
+        let mut has_nonzero_sd = false;
+        for row in &pt.rows {
+            let lbl = norm_row_label(row.first());
+            let val = quantize_f64(row.get(c));
+            let sd = sd_col.and_then(|sc| quantize_f64(row.get(sc)));
+            if sd.is_some_and(|s| s > 0) {
+                has_nonzero_sd = true;
+            }
+            entries.push((lbl, val, sd));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        cols.push((has_nonzero_sd, entries));
+        c += if sd_col.is_some() { 2 } else { 1 };
+    }
+    cols
+}
+
+fn row_label_multiset(pt: &lore_plot::Table) -> Vec<String> {
+    let mut labels: Vec<String> = pt.rows.iter().map(|r| norm_row_label(r.first())).collect();
+    labels.sort();
+    labels
+}
+
+/// True when `cand` is a pure numeric duplicate of an already-materialized LaTeX table (identical
+/// row labels and every numeric column—plus any non-zero interval/SD column—is identically present
+/// in `sig`, adding no new metric, breakdown, or interval information).
+fn is_plot_table_duplicate(cand_key: &str, cand: &lore_plot::Table, materialized: &[MaterializedTableSig]) -> bool {
+    if cand.rows.len() < 2 {
+        return false;
+    }
+    let cand_labels = row_label_multiset(cand);
+    let cand_cols = plot_table_numeric_columns(cand);
+    if cand_cols.is_empty() {
+        return false;
+    }
+    let cand_id_low = cand_key.split('_').next().unwrap_or(cand_key).to_ascii_lowercase();
+    let cand_cap_tokens = tokenize(&cand.name);
+
+    for sig in materialized {
+        let sig_labels = row_label_multiset(&sig.plot_table);
+        if sig_labels != cand_labels {
+            continue;
+        }
+        let sig_cols = plot_table_numeric_columns(&sig.plot_table);
+        let all_cols_covered = cand_cols.iter().all(|(cand_has_sd, cand_entries)| {
+            sig_cols.iter().any(|(_sig_has_sd, sig_entries)| {
+                if sig_entries.len() != cand_entries.len() {
+                    return false;
+                }
+                cand_entries.iter().zip(sig_entries).all(|((l1, v1, sd1), (l2, v2, sd2))| {
+                    l1 == l2 && v1 == v2 && (!*cand_has_sd || sd1 == sd2)
+                })
+            })
+        });
+        if all_cols_covered {
+            let same_id = !sig.id.is_empty() && sig.id == cand_id_low;
+            let cap_overlap = !sig.caption_tokens.is_disjoint(&cand_cap_tokens);
+            // Same row labels + identical numeric values (exact 1-to-1 clone) is always redundant
+            if same_id || cap_overlap || cand_cols.len() == 1 || cand_cols.len() <= sig_cols.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Filter out candidate plot tables that purely duplicate already-materialized LaTeX tables.
+/// If all initial plot tables were duplicates, searches `sess.tables` for other non-duplicate
+/// `ResultTable`s connected to `it` before returning an empty map.
+fn filter_non_duplicate_plot_tables(
+    sess: &Session,
+    it: &PlannedFloat,
+    raw_tables: BTreeMap<String, lore_plot::Table>,
+    materialized: &[MaterializedTableSig],
+) -> BTreeMap<String, lore_plot::Table> {
+    if materialized.is_empty() || raw_tables.is_empty() {
+        return raw_tables;
+    }
+    let mut kept: BTreeMap<String, lore_plot::Table> = raw_tables
+        .into_iter()
+        .filter(|(k, pt)| !is_plot_table_duplicate(k, pt, materialized))
+        .collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+
+    // Try other non-duplicate ResultTables referenced by evidence, `from`, or caption overlap.
+    let fig_tokens = tokenize(&format!("{} {} {}", it.label, it.caption, it.supports));
+    for t in &sess.tables {
+        let key = if t.id.is_empty() { format!("alt_{}", kept.len() + 1) } else { t.id.clone() };
+        let direct_ev = !t.id.is_empty() && it.evidence.iter().any(|e| e.trim().eq_ignore_ascii_case(&t.id));
+        let via_from = !it.evidence.is_empty()
+            && t.from.iter().any(|f| it.evidence.iter().any(|e| e.trim().eq_ignore_ascii_case(f)));
+        let cap_ov = tokenize(&t.caption).intersection(&fig_tokens).count() >= 2;
+        if !(direct_ev || via_from || cap_ov) {
+            continue;
+        }
+        if let Some(pt) = result_table_to_plot_table(t, &sess.pending) {
+            if !is_plot_table_duplicate(&key, &pt, materialized) {
+                kept.insert(key, pt);
+            }
+        }
+    }
+    kept
+}
+
+/// Remove an existing stand-in placeholder float for `label` from `sections/*.tex`.
+fn remove_stand_in_float(dir: &Path, label: &str) -> bool {
+    let standins: BTreeSet<String> = dfig::stand_ins(dir).into_iter().map(|s| s.label).collect();
+    if !standins.contains(label) {
+        return false;
+    }
+    let needle = format!("\\label{{{label}}}");
+    for mut sec in pc_core::open::sections(dir) {
+        if let Some(idx) = sec
+            .paragraphs
+            .iter()
+            .position(|p| is_float_block(p) && p.contains(&needle) && (p.contains("placeholder") || p.contains("Planned figure")))
+        {
+            sec.paragraphs.remove(idx);
+            let _ = pc_core::open::write_section(dir, &sec);
+            return true;
+        }
+    }
+    false
+}
+
+// ── Formulaic Multi-Panel Qualitative Comparison Grid Scaffolding ───────────
+
+fn sanitize_ascii_label(raw: &str, max_len: usize) -> String {
+    let clean = sanitize_cjk_fallback(&normalize_ascii_punct(raw));
+    let ascii: String = clean
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = ascii.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '-' | '|')).trim();
+    if trimmed.len() <= max_len {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(max_len).collect::<String>().trim_end().to_string()
+    }
+}
+
+fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
+    let low = text.to_ascii_lowercase();
+    for key in keys {
+        if let Some(pos) = low.find(key) {
+            let after = &text[pos + key.len()..];
+            // Stop at sentence/clause delimiter or another section keyword.
+            let end = after
+                .find(['\n', ';', '.'])
+                .into_iter()
+                .chain(["columns:", "cols:", "rows:", "cases:"].iter().filter_map(|k| after.to_ascii_lowercase().find(k)))
+                .min()
+                .unwrap_or(after.len());
+            let chunk = &after[..end];
+            let items: Vec<String> = chunk
+                .split(|c| matches!(c, ',' | '、' | '|'))
+                .map(|part| {
+                    let p = part.trim();
+                    // Strip leading "(a) " / "a) " so numbering is normalized uniformly.
+                    let p = if p.starts_with('(') && p.as_bytes().get(2) == Some(&b')') {
+                        p[3..].trim()
+                    } else {
+                        p
+                    };
+                    sanitize_ascii_label(p, 26)
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            if items.len() >= 2 {
+                return items.into_iter().take(4).collect();
+            }
+        }
+    }
+    vec![]
+}
+
+fn parse_grid_dims(text: &str) -> (Option<usize>, Option<usize>) {
+    let low = text.to_ascii_lowercase().replace('×', "x");
+    let bytes = low.as_bytes();
+    for i in 1..bytes.len().saturating_sub(1) {
+        if bytes[i] == b'x' && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() {
+            let r = (bytes[i - 1] - b'0') as usize;
+            let c = (bytes[i + 1] - b'0') as usize;
+            if (2..=4).contains(&r) && (2..=4).contains(&c) {
+                return (Some(r), Some(c));
+            }
+        }
+    }
+    let rows = (2..=4).find(|n| low.contains(&format!("{n} row")) || low.contains(&format!("{n} case")));
+    let cols = (2..=4).find(|n| low.contains(&format!("{n} col")) || low.contains(&format!("{n} panel")));
+    (rows, cols)
+}
+
+/// Parse desired `(rows, cols)` labels for a qualitative multi-panel comparison grid from the
+/// figure plan's caption, rendering instructions, options, and purpose.
+fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec<String>) {
+    let mut combined = String::new();
+    for part in [it.rendering(), caption, it.supports.as_str(), it.title.as_str()] {
+        if !part.trim().is_empty() {
+            combined.push_str(part);
+            combined.push('\n');
+        }
+    }
+    for opt in &it.options {
+        combined.push_str(opt);
+        combined.push('\n');
+    }
+    let low = combined.to_ascii_lowercase();
+    let (dim_r, dim_c) = parse_grid_dims(&combined);
+
+    // 1. Columns
+    let mut cols = extract_labeled_list(&combined, &["columns:", "cols:", "column:"]);
+    if cols.is_empty() {
+        let orig = if low.contains("cxr") || low.contains("chest") {
+            "Original CXR"
+        } else if low.contains("pelvic") || low.contains("radiograph") || low.contains("x-ray") {
+            "Original Radiograph"
+        } else if low.contains("mri") {
+            "Original MRI"
+        } else if low.contains("ultrasound") {
+            "Original Ultrasound"
+        } else if low.contains("pathology") || low.contains("histolog") || low.contains("wsi") {
+            "Original Slide"
+        } else if low.contains("ct") && !low.contains("ground truth / ct") && !low.contains("reference ct") {
+            "Original CT"
+        } else {
+            "Original Image"
+        };
+        let gt = if low.contains("ct") && (low.contains("cxr") || low.contains("chest") || low.contains("radiograph")) {
+            "Ground Truth / CT"
+        } else if low.contains("mask") || low.contains("segmentation") {
+            "Ground Truth Mask"
+        } else {
+            "Reference / GT"
+        };
+        let base = if low.contains("proxy") {
+            "Baseline / Proxy"
+        } else if low.contains("zero-shot") || low.contains("zeroshot") {
+            "Zero-Shot Baseline"
+        } else {
+            "Baseline / Proxy"
+        };
+        let prop = if low.contains("grad-cam") || low.contains("gradcam") {
+            "Proposed Grad-CAM"
+        } else if low.contains("attention") {
+            "Proposed Attention"
+        } else if low.contains("saliency") {
+            "Proposed Saliency"
+        } else if low.contains("heatmap") || low.contains("overlay") {
+            "Proposed Heatmap"
+        } else if low.contains("segmentation") || low.contains("mask") {
+            "Proposed Mask"
+        } else {
+            "Proposed / Grad-CAM"
+        };
+        let target_cols = dim_c.unwrap_or(4).clamp(2, 4);
+        cols = match target_cols {
+            2 => vec![orig.into(), prop.into()],
+            3 => vec![orig.into(), base.into(), prop.into()],
+            _ => vec![orig.into(), gt.into(), base.into(), prop.into()],
+        };
+    }
+    cols.truncate(4);
+    let cols: Vec<String> = cols
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let letter = (b'a' + i as u8) as char;
+            format!("({letter}) {c}")
+        })
+        .collect();
+
+    // 2. Rows
+    let mut rows = extract_labeled_list(&combined, &["rows:", "cases:", "row:"]);
+    if rows.is_empty() {
+        const CASE_CUES: &[(&str, &str)] = &[
+            ("pneumothorax", "Pneumothorax"),
+            ("hemothorax", "Hemothorax"),
+            ("pleural effusion", "Pleural Effusion"),
+            ("effusion", "Effusion"),
+            ("consolidation", "Consolidation"),
+            ("cardiomegaly", "Cardiomegaly"),
+            ("hip fracture", "Hip Fracture"),
+            ("fracture", "Fracture"),
+            ("nodule", "Pulmonary Nodule"),
+            ("atelectasis", "Atelectasis"),
+            ("edema", "Pulmonary Edema"),
+            ("pneumonia", "Pneumonia"),
+            ("true positive", "True Positive"),
+            ("false positive", "False Positive"),
+            ("false negative", "False Negative"),
+            ("failure case", "Failure Case"),
+            ("failure", "Failure Case"),
+            ("challenging", "Challenging Case"),
+            ("normal", "Normal Control"),
+        ];
+        let mut matched: Vec<(usize, &str)> = Vec::new();
+        for (needle, label) in CASE_CUES {
+            if let Some(pos) = low.find(needle) {
+                if !matched.iter().any(|(_, l)| *l == *label || l.contains(label) || label.contains(*l)) {
+                    matched.push((pos, label));
+                }
+            }
+        }
+        matched.sort_by_key(|(pos, _)| *pos);
+        if matched.len() >= 2 {
+            let max_r = dim_r.unwrap_or(3).clamp(2, 4);
+            rows = matched.into_iter().take(max_r).map(|(_, l)| l.to_string()).collect();
+        } else {
+            let n = dim_r.unwrap_or(3).clamp(2, 4);
+            rows = (1..=n).map(|i| format!("Case {i}")).collect();
+        }
+    }
+    rows.truncate(4);
+    (rows, cols)
+}
+
+fn pdf_escape_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if !c.is_ascii() || c.is_control() {
+            continue;
+        }
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Generate a minimal, 100% valid PDF 1.4 single-page vector placeholder panel (`180x180` pt)
+/// with a light-slate dashed frame, subtle crosshair & concentric reticle/heatmap motif, and
+/// centered labels ready for immediate LaTeX compilation and 1-click image swap.
+fn build_placeholder_panel_pdf(row_label: &str, col_label: &str, accent_heatmap: bool) -> Vec<u8> {
+    use std::fmt::Write as _;
+
+    let w = 180.0_f64;
+    let h = 180.0_f64;
+    let cx = 90.0_f64;
+    let cy = 104.0_f64;
+    let circle_ops = |r: f64, op: &str| -> String {
+        let k = r * 0.552_284_75;
+        format!(
+            "{:.2} {:.2} m {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} c {op}\n",
+            cx + r, cy,
+            cx + r, cy + k, cx + k, cy + r, cx, cy + r,
+            cx - k, cy + r, cx - r, cy + k, cx - r, cy,
+            cx - r, cy - k, cx - k, cy - r, cx, cy - r,
+            cx + k, cy - r, cx + r, cy - k, cx + r, cy,
+        )
+    };
+
+    let mut stream = String::with_capacity(1024);
+    // Light-slate background card
+    let _ = writeln!(stream, "0.965 0.973 0.984 rg 0 0 {w:.0} {h:.0} re f");
+    // Dashed outer frame
+    let _ = writeln!(stream, "0.70 0.76 0.84 RG 1.2 w [5 4] 0 d 6 6 168 168 re S");
+    // Reset dash for subtle crosshair + HUD corner ticks
+    let _ = writeln!(stream, "[] 0 d 0.85 0.89 0.94 RG 0.6 w");
+    let _ = writeln!(stream, "24 {cy:.1} m 156 {cy:.1} l S {cx:.1} 52 m {cx:.1} 156 l S");
+    // Corner ticks
+    let _ = writeln!(stream, "0.58 0.66 0.76 RG 1.0 w 14 166 m 14 158 l S 14 166 m 22 166 l S 166 166 m 158 166 l S 166 166 m 166 158 l S");
+    // Concentric reticle / heatmap motif
+    if accent_heatmap {
+        let _ = writeln!(stream, "0.96 0.87 0.83 rg");
+        stream.push_str(&circle_ops(34.0, "f"));
+        let _ = writeln!(stream, "0.93 0.76 0.68 rg");
+        stream.push_str(&circle_ops(21.0, "f"));
+        let _ = writeln!(stream, "0.86 0.56 0.46 RG 0.8 w");
+        stream.push_str(&circle_ops(10.0, "S"));
+    } else {
+        let _ = writeln!(stream, "0.90 0.93 0.97 rg");
+        stream.push_str(&circle_ops(30.0, "f"));
+        let _ = writeln!(stream, "0.74 0.80 0.88 RG 0.8 w");
+        stream.push_str(&circle_ops(17.0, "S"));
+    }
+
+    let line1 = pdf_escape_ascii(&sanitize_ascii_label(row_label, 24));
+    let line2 = pdf_escape_ascii(&sanitize_ascii_label(col_label, 26));
+    let line3 = "Click to Replace";
+
+    let x_for = |txt: &str, pt: f64| -> f64 { ((w - (txt.len() as f64 * pt * 0.52)) / 2.0).clamp(10.0, w - 16.0) };
+    let _ = writeln!(
+        stream,
+        "BT /F1 9.5 Tf 0.20 0.26 0.34 rg {:.2} 44 Td ({line1}) Tj ET",
+        x_for(&line1, 9.5)
+    );
+    let _ = writeln!(
+        stream,
+        "BT /F2 8.2 Tf 0.33 0.40 0.50 rg {:.2} 30 Td ({line2}) Tj ET",
+        x_for(&line2, 8.2)
+    );
+    let _ = writeln!(
+        stream,
+        "BT /F2 7.2 Tf 0.52 0.58 0.66 rg {:.2} 16 Td ({line3}) Tj ET",
+        x_for(line3, 7.2)
+    );
+
+    let mut pdf: Vec<u8> = Vec::with_capacity(stream.len() + 768);
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    let mut offsets: Vec<usize> = Vec::with_capacity(6);
+    let push_obj = |buf: &mut Vec<u8>, offs: &mut Vec<usize>, id: usize, body: &str| {
+        offs.push(buf.len());
+        buf.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+
+    push_obj(&mut pdf, &mut offsets, 1, "<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj(&mut pdf, &mut offsets, 2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 180] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>",
+    );
+    push_obj(&mut pdf, &mut offsets, 4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
+    push_obj(&mut pdf, &mut offsets, 5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        6,
+        &format!("<< /Length {} >>\nstream\n{}endstream", stream.len(), stream),
+    );
+
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes());
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            7
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+/// Generate crisp per-cell vector placeholder PDFs (`figures/<stem>_r{r}c{c}.pdf`) and a
+/// publication-ready multi-panel `\begin{figure*}[t]` LaTeX comparison grid.
+fn materialize_qualitative_grid(
+    dir: &Path,
+    it: &PlannedFloat,
+    caption: &str,
+    stem: &str,
+    cap_above: bool,
+) -> Result<(String, Vec<String>), String> {
+    let (rows, cols) = parse_qualitative_grid(it, caption);
+    let fig_dir = dir.join("figures");
+    std::fs::create_dir_all(&fig_dir).map_err(|e| e.to_string())?;
+
+    let cell_width = match cols.len() {
+        2 => "0.42",
+        3 => "0.29",
+        _ => "0.22",
+    };
+
+    let mut files = Vec::with_capacity(rows.len() * cols.len());
+    let mut table_rows = String::new();
+
+    // Header row
+    table_rows.push(' ');
+    for col in &cols {
+        let tex_col = pc_core::meta::tex_text(col);
+        table_rows.push_str(&format!(" & \\footnotesize\\textbf{{{tex_col}}}"));
+    }
+    table_rows.push_str(" \\\\[2pt]\n");
+
+    for (ri, row_lbl) in rows.iter().enumerate() {
+        let r = ri + 1;
+        let tex_row = pc_core::meta::tex_text(row_lbl);
+        table_rows.push_str(&format!("\\rotatebox[origin=c]{{90}}{{\\footnotesize\\textbf{{{tex_row}}}}}"));
+        for (ci, col_lbl) in cols.iter().enumerate() {
+            let c = ci + 1;
+            let rel = format!("figures/{stem}_r{r}c{c}.pdf");
+            let abs = dir.join(&rel);
+            if !is_valid_pdf(&abs) {
+                let low_col = col_lbl.to_ascii_lowercase();
+                let heatmap = low_col.contains("grad-cam")
+                    || low_col.contains("gradcam")
+                    || low_col.contains("heatmap")
+                    || low_col.contains("attention")
+                    || low_col.contains("saliency")
+                    || low_col.contains("proposed");
+                let bytes = build_placeholder_panel_pdf(row_lbl, col_lbl, heatmap);
+                std::fs::write(&abs, bytes).map_err(|e| e.to_string())?;
+            }
+            files.push(rel.clone());
+            table_rows.push_str(&format!(
+                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}\\textwidth]{{{rel}}}}}"
+            ));
+        }
+        if r < rows.len() {
+            table_rows.push_str(" \\\\[4pt]\n");
+        } else {
+            table_rows.push_str(" \\\\\n");
+        }
+    }
+
+    let col_spec = format!("@{{}}c {}@{{}}", "c".repeat(cols.len()));
+    let cap_block = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
+    let tabular = format!(
+        "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"
+    );
+    let block = if cap_above {
+        format!("\\begin{{figure*}}[t]\n\\centering\n{cap_block}\n{tabular}\n\\end{{figure*}}")
+    } else {
+        format!("\\begin{{figure*}}[t]\n\\centering\n{tabular}\n{cap_block}\n\\end{{figure*}}")
+    };
+    Ok((block, files))
+}
+
 /// Materialize planned tables and figures for a paper given its directory and optional workspace.
 pub(crate) async fn materialize_figures_in(
     s: &crate::Shared,
@@ -1428,9 +2107,29 @@ pub(crate) async fn materialize_figures_in(
 
     let journal = pc_core::meta::read_meta(dir).journal;
     let cap_above = figure_caption_above(ws, dir);
-    let items = collect_planned_floats(sess);
+    let all_items = collect_planned_floats(sess);
+    // Process tables BEFORE figures so materialized table signatures are known when checking
+    // candidate plot figures for 1-to-1 numeric duplication.
+    let (table_items, figure_items): (Vec<PlannedFloat>, Vec<PlannedFloat>) = all_items
+        .into_iter()
+        .partition(|it| it.kind == "table" || it.tool == "table");
 
-    for it in items {
+    let mut materialized_tables: Vec<MaterializedTableSig> = Vec::new();
+    let mut record_materialized_table = |rt: &ResultTable| {
+        if let Some(pt) = result_table_to_plot_table(rt, &sess.pending) {
+            let id_low = rt.id.to_ascii_lowercase();
+            if !materialized_tables.iter().any(|s| !id_low.is_empty() && s.id == id_low) {
+                materialized_tables.push(MaterializedTableSig {
+                    id: id_low,
+                    caption_tokens: tokenize(&rt.caption),
+                    plot_table: pt,
+                });
+            }
+        }
+    };
+
+    // ── Pass 1: Tables (also refresh existing tables if their source ResultTable was translated from CJK) ──
+    for it in table_items {
         let standin_exists = dfig::stand_ins(dir).iter().any(|si| si.label == it.label);
         let real_exists = paper_has_real_float(dir, &it.label);
         let referenced = paper_references_label(dir, &it.label);
@@ -1439,38 +2138,49 @@ pub(crate) async fn materialize_figures_in(
         let mut enriched = it.clone();
         enriched.caption = rich_caption.clone();
 
-        // ── Tables (also refresh existing tables if their source ResultTable was translated from CJK) ──
-        if it.kind == "table" || it.tool == "table" {
-            let matched_rt_had_cjk = match_result_table(sess, &it.label, &rich_caption, &it.evidence)
-                .is_some_and(|rt| cjk_table_ids.contains(&rt.id));
-            let needs_cjk_refresh = real_exists
-                && (matched_rt_had_cjk
-                    || pc_core::open::sections(dir).iter().any(|sec| {
-                        sec.paragraphs.iter().any(|p| p.contains(&format!("\\label{{{}}}", it.label)) && has_cjk(p))
-                    }));
-            if real_exists && !needs_cjk_refresh {
-                continue;
-            }
-            if !standin_exists && !referenced && !needs_cjk_refresh {
-                continue;
-            }
-            if let Some(table_tex) = render_planned_table(dir, journal.as_deref(), sess, &it.label, &rich_caption, &it.evidence) {
-                let res = if needs_cjk_refresh {
-                    replace_existing_float(dir, &it.label, &table_tex)
-                } else {
-                    place_or_replace_float(dir, &it.label, &table_tex)
-                };
-                match res {
-                    Ok(_) => report.tables_built.push(it.label.clone()),
-                    Err(e) => report.errors.push(format!("{}: {e}", it.label)),
-                }
-            } else if !real_exists {
-                let ph = dfig::placeholder(&enriched);
-                let _ = place_or_replace_float(dir, &it.label, &ph);
-                report.placeholders_kept.push(it.label.clone());
+        let matched_rt = match_result_table(sess, &it.label, &rich_caption, &it.evidence);
+        let matched_rt_had_cjk = matched_rt.is_some_and(|rt| cjk_table_ids.contains(&rt.id));
+        let needs_cjk_refresh = real_exists
+            && (matched_rt_had_cjk
+                || pc_core::open::sections(dir).iter().any(|sec| {
+                    sec.paragraphs.iter().any(|p| p.contains(&format!("\\label{{{}}}", it.label)) && has_cjk(p))
+                }));
+        if real_exists && !needs_cjk_refresh {
+            if let Some(rt) = matched_rt {
+                record_materialized_table(rt);
             }
             continue;
         }
+        if !standin_exists && !referenced && !needs_cjk_refresh {
+            continue;
+        }
+        if let Some(table_tex) = render_planned_table(dir, journal.as_deref(), sess, &it.label, &rich_caption, &it.evidence) {
+            let res = if needs_cjk_refresh {
+                replace_existing_float(dir, &it.label, &table_tex)
+            } else {
+                place_or_replace_float(dir, &it.label, &table_tex)
+            };
+            match res {
+                Ok(_) => {
+                    report.tables_built.push(it.label.clone());
+                    if let Some(rt) = matched_rt {
+                        record_materialized_table(rt);
+                    }
+                }
+                Err(e) => report.errors.push(format!("{}: {e}", it.label)),
+            }
+        } else if !real_exists {
+            let ph = dfig::placeholder(&enriched);
+            let _ = place_or_replace_float(dir, &it.label, &ph);
+            report.placeholders_kept.push(it.label.clone());
+        }
+    }
+
+    // ── Pass 2: Figures ──
+    for it in figure_items {
+        let standin_exists = dfig::stand_ins(dir).iter().any(|si| si.label == it.label);
+        let real_exists = paper_has_real_float(dir, &it.label);
+        let referenced = paper_references_label(dir, &it.label);
 
         if real_exists {
             continue;
@@ -1479,16 +2189,32 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
 
-        // ── Case 1: Author real images (Grad-CAM, example scans, photos) ──
-        if it.tool == "image" {
-            let ph = dfig::placeholder(&enriched);
-            let _ = place_or_replace_float(dir, &it.label, &ph);
-            report.placeholders_kept.push(it.label.clone());
-            continue;
-        }
+        let rich_caption = dfig::best_caption(sess, &it.label, &it.title);
+        let mut enriched = it.clone();
+        enriched.caption = rich_caption.clone();
 
         let slug_src = it.label.split_once(':').map(|(_, n)| n).unwrap_or(&it.label);
         let stem = lore_plot::figure::stem_of(slug_src);
+
+        // ── Case 1: Author real images (Grad-CAM, example scans, qualitative grids) ──
+        if it.tool == "image" {
+            match materialize_qualitative_grid(dir, &enriched, &rich_caption, &stem, cap_above) {
+                Ok((block, _files)) => {
+                    let _ = pc_core::paper::ensure_packages(dir, &["graphicx".to_string()]);
+                    match place_or_replace_float(dir, &it.label, &block) {
+                        Ok(_) => report.figures_built.push(it.label.clone()),
+                        Err(e) => report.errors.push(format!("{}: {e}", it.label)),
+                    }
+                }
+                Err(e) => {
+                    report.errors.push(format!("{} (image grid): {e}", it.label));
+                    let ph = dfig::placeholder(&enriched);
+                    let _ = place_or_replace_float(dir, &it.label, &ph);
+                    report.placeholders_kept.push(it.label.clone());
+                }
+            }
+            continue;
+        }
 
         // ── Case 2: Flowcharts / architecture diagrams (lore-flow) ──
         if it.tool == "flow" {
@@ -1512,12 +2238,25 @@ pub(crate) async fn materialize_figures_in(
         }
 
         // ── Case 3: Data plots (lore-plot) ──
-        let plot_tables = plot_tables_for(sess, &enriched);
-        if plot_tables.is_empty() {
+        let raw_plot_tables = plot_tables_for(sess, &enriched);
+        if raw_plot_tables.is_empty() {
             // Unblinded-only or no numeric data yet: never fabricate data!
             let ph = dfig::placeholder(&enriched);
             let _ = place_or_replace_float(dir, &it.label, &ph);
             report.placeholders_kept.push(it.label.clone());
+            continue;
+        }
+
+        let plot_tables = filter_non_duplicate_plot_tables(sess, &enriched, raw_plot_tables, &materialized_tables);
+        if plot_tables.is_empty() {
+            let msg = format!(
+                "Skipping redundant plot {} — its data duplicates an already-materialized table with no additional metric/breakdown/interval.",
+                it.label
+            );
+            eprintln!("[autofloats] warning: {msg}");
+            report.warnings.push(msg);
+            report.skipped_duplicates.push(it.label.clone());
+            let _ = remove_stand_in_float(dir, &it.label);
             continue;
         }
 
@@ -1772,5 +2511,167 @@ mod tests {
         assert!((pt.rows[0][1].as_f64().unwrap() - 0.84).abs() < 1e-6);
         assert!((pt.rows[0][2].as_f64().unwrap() - 0.03).abs() < 1e-6);
         assert!((pt.rows[1][3].as_f64().unwrap() - 86.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_metric_cell_parses_bare_intervals_and_preserves_rank_ci_columns() {
+        let (v1, e1) = parse_metric_cell("1–1").expect("1–1");
+        assert!((v1 - 1.0).abs() < 1e-6 && (e1.unwrap() - 0.0).abs() < 1e-6);
+
+        let (v2, e2) = parse_metric_cell("2–4").expect("2–4");
+        assert!((v2 - 3.0).abs() < 1e-6 && (e2.unwrap() - 1.0).abs() < 1e-6);
+
+        let (v3, e3) = parse_metric_cell("4-7").expect("4-7");
+        assert!((v3 - 5.5).abs() < 1e-6 && (e3.unwrap() - 1.5).abs() < 1e-6);
+
+        let (v4, e4) = parse_metric_cell("0.78–0.85").expect("0.78–0.85");
+        assert!((v4 - 0.815).abs() < 1e-6 && (e4.unwrap() - 0.035).abs() < 1e-6);
+
+        // Non-numeric hyphenated strings remain None
+        assert!(parse_metric_cell("ResNet-50").is_none());
+
+        // Table with Rank 95% CI bare ranges preserves the column instead of dropping it
+        let rt = ResultTable {
+            id: "R3".into(),
+            caption: "Bootstrap model rankings".into(),
+            columns: vec!["Model".into(), "AUROC".into(), "Rank 95% CI".into()],
+            rows: vec![
+                vec!["Proposed".into(), "0.912".into(), "1–1".into()],
+                vec!["Proxy".into(), "0.875".into(), "2–4".into()],
+                vec!["Baseline".into(), "0.840".into(), "4-7".into()],
+            ],
+            ..Default::default()
+        };
+        let pt = result_table_to_plot_table(&rt, &[]).expect("rank CI table extracted");
+        assert_eq!(pt.columns, vec!["Model", "AUROC", "Rank 95% CI", "Rank 95% CI_sd"]);
+        assert!((pt.rows[1][2].as_f64().unwrap() - 3.0).abs() < 1e-6);
+        assert!((pt.rows[1][3].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn table_vs_chart_deduplication_skips_exact_clones_and_keeps_complementary_tables() {
+        let r2 = ResultTable {
+            id: "R2".into(),
+            caption: "Model AUROC comparison".into(),
+            columns: vec!["Model".into(), "AUROC".into()],
+            rows: vec![
+                vec!["Baseline".into(), "0.840".into()],
+                vec!["Proxy".into(), "0.875".into()],
+                vec!["Proposed".into(), "0.912".into()],
+            ],
+            ..Default::default()
+        };
+        let r3 = ResultTable {
+            id: "R3".into(),
+            caption: "Per-finding AUROC breakdown".into(),
+            columns: vec!["Finding".into(), "Baseline".into(), "Proposed".into()],
+            rows: vec![
+                vec!["Pneumothorax".into(), "0.810".into(), "0.920".into()],
+                vec!["Hemothorax".into(), "0.790".into(), "0.895".into()],
+            ],
+            ..Default::default()
+        };
+        let r2_with_ci = ResultTable {
+            id: "R2_ci".into(),
+            caption: "Model AUROC with 95% CI".into(),
+            columns: vec!["Model".into(), "AUROC".into()],
+            rows: vec![
+                vec!["Baseline".into(), "0.840 (0.810–0.870)".into()],
+                vec!["Proxy".into(), "0.875 (0.850–0.900)".into()],
+                vec!["Proposed".into(), "0.912 (0.890–0.934)".into()],
+            ],
+            ..Default::default()
+        };
+
+        let sig = MaterializedTableSig {
+            id: "r2".into(),
+            caption_tokens: tokenize(&r2.caption),
+            plot_table: result_table_to_plot_table(&r2, &[]).unwrap(),
+        };
+
+        // 1. Exact 1-to-1 clone of R2 is detected as duplicate
+        let mut sess = Session::default();
+        sess.tables = vec![r2.clone()];
+        let dup_fig = PlannedFloat {
+            id: "F2".into(),
+            kind: "figure".into(),
+            label: "fig:auroc-bar".into(),
+            caption: "Bar chart of model AUROCs.".into(),
+            evidence: vec!["R2".into()],
+            tool: "plot".into(),
+            ..Default::default()
+        };
+        let raw = plot_tables_for(&sess, &dup_fig);
+        assert_eq!(raw.len(), 1);
+        let filtered = filter_non_duplicate_plot_tables(&sess, &dup_fig, raw, &[sig.clone()]);
+        assert!(filtered.is_empty(), "exact 1-to-1 numeric duplicate must be skipped: {filtered:?}");
+
+        // 2. When figure also has a complementary table R3, R2 is dropped and R3 is kept
+        sess.tables = vec![r2.clone(), r3.clone()];
+        let multi_fig = PlannedFloat {
+            evidence: vec!["R2".into(), "R3".into()],
+            ..dup_fig.clone()
+        };
+        let raw_multi = plot_tables_for(&sess, &multi_fig);
+        let filtered_multi = filter_non_duplicate_plot_tables(&sess, &multi_fig, raw_multi, &[sig.clone()]);
+        assert_eq!(filtered_multi.keys().collect::<Vec<_>>(), vec!["R3"]);
+
+        // 3. A table adding an interval/CI column that the rendered table lacked is NOT a duplicate
+        let pt_ci = result_table_to_plot_table(&r2_with_ci, &[]).unwrap();
+        assert!(!is_plot_table_duplicate("R2_ci", &pt_ci, &[sig]));
+    }
+
+    #[test]
+    fn qualitative_grid_generates_valid_pdfs_latex_and_checks_all_panels() {
+        let d = tmp_paper("qual-grid");
+        let it = PlannedFloat {
+            id: "F5".into(),
+            kind: "figure".into(),
+            label: "fig:gradcam-grid".into(),
+            title: "定性熱圖比較".into(),
+            caption: "Qualitative Grad-CAM comparison across Pneumothorax, Hemothorax, and Failure cases on chest radiographs.".into(),
+            tool: "image".into(),
+            options: vec![
+                "Rows: Pneumothorax, Hemothorax, Failure Case; Columns: Original CXR, Ground Truth / CT, Baseline / Proxy, Fine-tuned Grad-CAM".into(),
+            ],
+            ..Default::default()
+        };
+
+        let (block, files) = materialize_qualitative_grid(&d, &it, &it.caption, "gradcam-grid", false).unwrap();
+        assert_eq!(files.len(), 12, "3x4 grid produces 12 panel PDFs");
+        assert!(block.starts_with("\\begin{figure*}[t]") && block.contains("\\begin{tabular}"), "{block}");
+        assert!(block.contains("\\label{fig:gradcam-grid}") && block.contains("\\caption{"), "{block}");
+        assert!(block.contains("(a) Original CXR") && block.contains("(d) Fine-tuned Grad-CAM"), "{block}");
+        assert!(block.contains("Pneumothorax") && block.contains("Hemothorax") && block.contains("Failure Case"), "{block}");
+        assert!(block.contains("\\includegraphics[width=0.22\\textwidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=0.22\\textwidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
+        assert!(!block.contains("\\fbox"), "must not use bare fbox: {block}");
+
+        // Every generated panel is a valid PDF 1.4 with xref & MediaBox
+        for rel in &files {
+            let p = d.join(rel);
+            assert!(is_valid_pdf(&p), "valid PDF required: {rel}");
+            let bytes = std::fs::read(&p).unwrap();
+            let txt = String::from_utf8_lossy(&bytes);
+            assert!(txt.starts_with("%PDF-1.4") && txt.contains("/MediaBox [0 0 180 180]") && txt.contains("xref") && txt.contains("%%EOF"), "{rel}");
+        }
+
+        // included_graphic_exists checks ALL \includegraphics paths (not just the first!)
+        assert!(included_graphic_exists(&d, &block), "all 12 panels exist");
+        let last_panel = d.join("figures/gradcam-grid_r3c4.pdf");
+        std::fs::remove_file(&last_panel).unwrap();
+        assert!(!included_graphic_exists(&d, &block), "removing the 12th panel must make included_graphic_exists return false");
+
+        // Re-running regenerates only the missing panel and preserves any user-swapped panel
+        let first_panel = d.join("figures/gradcam-grid_r1c1.pdf");
+        let custom_pdf = format!("%PDF-1.4\n% USER CUSTOM IMAGE\n{}\n%%EOF\n", "x".repeat(400));
+        std::fs::write(&first_panel, &custom_pdf).unwrap();
+        let (_, files2) = materialize_qualitative_grid(&d, &it, &it.caption, "gradcam-grid", false).unwrap();
+        assert_eq!(files2.len(), 12);
+        assert!(is_valid_pdf(&last_panel), "missing panel regenerated");
+        assert_eq!(std::fs::read_to_string(&first_panel).unwrap(), custom_pdf, "user-swapped panel must not be overwritten");
+        assert!(included_graphic_exists(&d, &block));
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

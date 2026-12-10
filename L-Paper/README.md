@@ -50,6 +50,13 @@ Without a workspace it opens demo data. The first-run setup (gear) connects your
 
 Detailed guide, templates, Git sync and API (繁體中文): [`docs/guide.zh-TW.md`](docs/guide.zh-TW.md)
 
+## Acknowledgments
+
+Selected manuscript, table, figure, and flow-diagram editor UX patterns in L-Paper are inspired by and adapted from:
+
+- **[WordCraft](https://github.com/storytold/wordcraft)** — Copyright (c) 2026 ArtCraft Team and the WordCraft contributors (`MIT OR Apache-2.0`, used under the MIT License): floating selection formatting bar, `/` quick-insert & `⌘K` command palette, table hover `+` row/column pills and cell context menu, context-aware figure/citation right-click menus, revision hover tooltips, selection word count, and Focus Mode.
+- **[DeckCraft](https://github.com/storytold/deckcraft)** — Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors (`MIT OR Apache-2.0`, used under the MIT License): flow-diagram canvas drag/selection ergonomics, connector selection/deletion & curve handling, smart alignment snap guides, and spreadsheet-style embedded chart data editing.
+
 ## Development notes
 
 Developed by ellrin with Claude (Anthropic); the code is written in claude.ai and Claude Code.

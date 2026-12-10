@@ -61,6 +61,7 @@ const state = {
   soft: {},           // soft-check results by section + paragraph text
   db: { name: "phrases.csv", tables: {}, dirty: new Set(), issues: {}, page: 1 },
 };
+window.state = state;
 
 /** `extra.signal`: an AbortSignal (PCWait, editor.js) that stops the request. */
 async function api(path, body, method, extra = {}) {
@@ -191,6 +192,7 @@ async function openPaper(name, { keepHome = false } = {}) {
   refreshPaperVaultChip();
   PCBookOutline.load(state.paper?.name);
   window.PCReview?.load(); // review.js: tracked changes and comments
+  window.PCTodos?.refresh?.(); // todos.js: experiment todo drawer & status pill
   window.PCDocxSwitch?.render(); // LaTeX｜Word (docx/view.js)
   if (opened) {
     loadFigureSizes(opened);
@@ -371,6 +373,7 @@ function refreshSection(si) {
   renderSide();
   renderStatus();
   updatePendingChip();
+  window.PCLineNumbers?.schedule?.();
 }
 
 // The Key value check under the bar, after a change (advice only; a rewrite clicked is saved).
@@ -665,26 +668,43 @@ const PCBookOutline = (() => {
 window.PCBookOutline = PCBookOutline;
 
 // ── 待補 on the page ──────────────────────────────────
-// How many pending results the paper marks (\pending…{P1}); a click goes to
-// the next paragraph with a mark (the abstract counts but is not a paragraph).
+// Counts both \pending…{P1} marks AND literal 999 placeholder numbers;
+// clicking opens PCTodos when experiment todos are open, else jumps to the next mark.
 const PENDING_RE = /\\pending(?:cell|para|dep)?\s*\{\s*([A-Za-z][\w-]*)\s*\}/g;
+const PLACEHOLDER_999_RE = /(?<![\d.])999(?:\.9+)?(?![\d])/g;
 function pendingPlaces() {
   const ids = new Set(), at = [];
-  [...(state.paper?.front ?? "").matchAll(PENDING_RE)].forEach((m) => ids.add(m[1]));
+  let n999 = 0;
+  const frontClean = PCTex.stripComments(state.paper?.front ?? "");
+  [...frontClean.matchAll(PENDING_RE)].forEach((m) => ids.add(m[1]));
+  const front999 = [...frontClean.matchAll(PLACEHOLDER_999_RE)];
+  n999 += front999.length;
   sections().forEach((sec, si) => sec.paragraphs.forEach((t, pi) => {
-    const found = [...PCTex.stripComments(t).matchAll(PENDING_RE)].map((m) => m[1]);
+    const clean = PCTex.stripComments(t);
+    const found = [...clean.matchAll(PENDING_RE)].map((m) => m[1]);
+    const found999 = [...clean.matchAll(PLACEHOLDER_999_RE)];
     found.forEach((id) => ids.add(id));
-    if (found.length) at.push([si, pi, [...new Set(found)]]);
+    n999 += found999.length;
+    if (found.length || found999.length) at.push([si, pi, [...new Set(found)], found999.length]);
   }));
-  return { ids: [...ids].sort(), at };
+  const sortedIds = [...ids].sort();
+  return { ids: sortedIds, n999, total: sortedIds.length + n999, at, frontHas: front999.length > 0 };
 }
 function pendingChip() {
   const b = el("button", "pend");
   b.id = "pendChip";
   updatePendingChip(b);
   b.onclick = () => {
-    const { at } = pendingPlaces();
-    if (!at.length) return;
+    if (window.PCTodos?.openCount?.() > 0) {
+      window.PCTodos.open();
+      return;
+    }
+    const { at, frontHas } = pendingPlaces();
+    if (!at.length) {
+      if (frontHas) PCLazy.jump(document.getElementById("front"), { block: "start", behavior: "smooth", highlight: true });
+      else if (window.PCTodos) window.PCTodos.open();
+      return;
+    }
     const k = (state.pendingAt = ((state.pendingAt ?? -1) + 1) % at.length);
     const [si, pi] = at[k];
     select(si, pi);
@@ -697,11 +717,15 @@ function pendingChip() {
 }
 function updatePendingChip(b = $("#pendChip")) {
   if (!b) return;
-  const { ids, at } = pendingPlaces();
-  b.hidden = !ids.length;
-  b.textContent = `待補 ${ids.length}`;
-  b.title = `${ids.join("、")}（${at.length} 段）`;
+  const { ids, n999, total, at } = pendingPlaces();
+  b.hidden = !total;
+  b.textContent = `待補 ${total}`;
+  const parts = [];
+  if (ids.length) parts.push(`標記 ${ids.join("、")}`);
+  if (n999) parts.push(`999 佔位 ${n999} 處`);
+  b.title = `${parts.join(" · ")}（${at.length} 段）${window.PCTodos?.openCount?.() > 0 ? " · 點擊開啟實驗待辦清單" : ""}`;
 }
+window.updatePendingChip = updatePendingChip;
 
 // ── Navigator ──────────────────────────────────────────
 // Each section file, and inside it a tree of its heading paragraphs
@@ -969,6 +993,7 @@ function renderPaper() {
       const front = PCTex.frontNode(state.paper.front);
       front.id = "front";
       front.querySelectorAll("[data-field]").forEach((n) => (n.ondblclick = (e) => { e.stopPropagation(); editField(n); }));
+      front.querySelectorAll(".tex-back-block").forEach(wireBackBlock);
       page.append(front);
     }
     sections().forEach((sec, si) => {
@@ -982,12 +1007,19 @@ function renderPaper() {
       if (!sec.paragraphs.length) page.append(addParaNode(si));
     });
     const back = state.paper.back.trim();
-    if (back) { const d = el("div", "tex-back"); d.append(PCTex.render(back)); if (d.textContent.trim()) page.append(d); }
+    if (back) {
+      const d = PCTex.backNode(state.paper.back);
+      if (d.childElementCount) {
+        d.querySelectorAll(".tex-back-block").forEach(wireBackBlock);
+        page.append(d);
+      }
+    }
     if (state.paper.bibliography.length) page.append(PCTex.bibliographyNode(state.paper.bibliography));
   });
   paper.replaceChildren(page);
   PCLazy.watch(paper);
   markCurrent();
+  window.PCLineNumbers?.schedule?.();
 }
 
 /** What a paragraph's drawing depends on: its text and, for prose, its check marks. */
@@ -1096,7 +1128,7 @@ function edit(p, si, pi) {
   const was = sections()[si].paragraphs[pi] ?? "";
   ta.value = was;
   ta._was = was; // the status chip shows 未儲存 once it differs
-  const fit = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+  const fit = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; window.PCLineNumbers?.schedule?.(); };
   ta.oninput = () => { fit(); PCFrame.status(); };
   // Esc: put the text back as it was, nothing saved (a new paragraph goes away).
   // ⌘↵ / Ctrl+↵ or a click elsewhere saves. A blank line starts a new paragraph.
@@ -1144,7 +1176,7 @@ function editField(n) {
   const ta = document.createElement("textarea");
   ta.className = "field-edit";
   ta.value = cur;
-  const fit = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+  const fit = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; window.PCLineNumbers?.schedule?.(); };
   ta.oninput = fit;
   // Esc: back as it was, nothing saved; ⌘↵ / Ctrl+↵ or a click elsewhere saves.
   ta.onkeydown = (e) => {
@@ -1167,6 +1199,129 @@ function editField(n) {
   n.ondblclick = null;
   fit();
   ta.focus();
+}
+
+// ── Editable & Deletable Backmatter / Extra Front Blocks (.tex-back-block) ──
+function spliceBackBlock(node, replacement) {
+  const full = state.paper?.back ?? "";
+  const start = Number(node.dataset.start);
+  const end = Number(node.dataset.end);
+  if (Number.isFinite(start) && Number.isFinite(end) && end >= start && end <= full.length) {
+    return (full.slice(0, start) + replacement + full.slice(end)).replace(/\n{3,}/g, "\n\n").trim();
+  }
+  const raw = node.dataset.raw ?? "";
+  if (raw && full.includes(raw)) {
+    return full.replace(raw, replacement).replace(/\n{3,}/g, "\n\n").trim();
+  }
+  return replacement ? `${full}\n\n${replacement}`.trim() : full;
+}
+
+async function deleteBackBlock(node) {
+  if (!state.paper) return;
+  const name = state.paper.name;
+  const zone = node.dataset.zone || "back";
+  const raw = node.dataset.raw ?? "";
+  try {
+    const prevBack = state.paper.back ?? "";
+    let r = await api(`/api/papers/${encodeURIComponent(name)}/back`, { remove: raw }, "PUT");
+    // Fallback for back blocks if exact substring removal didn't match whitespace
+    if (zone === "back" && r && typeof r.back === "string" && r.back === prevBack) {
+      const nextBack = spliceBackBlock(node, "");
+      r = await api(`/api/papers/${encodeURIComponent(name)}/back`, { tex: nextBack }, "PUT");
+    }
+    LoreShell.toast("已刪除區塊");
+    await openPaper(name, { keepHome: true });
+    refreshGit();
+  } catch (e) {
+    LoreShell.toast(`刪除失敗：${e.message}`, { err: true, ms: 6000 });
+  }
+}
+
+function editBackBlock(node) {
+  if (!state.paper || node.classList.contains("editing")) return;
+  const name = state.paper.name;
+  const zone = node.dataset.zone || "back";
+  const origRaw = node.dataset.raw ?? "";
+  node.classList.add("editing");
+  node.querySelector(".back-block-hud")?.remove();
+
+  const ta = document.createElement("textarea");
+  ta.className = "back-edit";
+  ta.value = origRaw;
+  const fit = () => { ta.style.height = "auto"; ta.style.height = `${Math.max(64, ta.scrollHeight)}px`; window.PCLineNumbers?.schedule?.(); };
+  ta.oninput = fit;
+
+  const acts = el("div", "back-edit-acts");
+  const saveBtn = el("button", "primary small", "儲存");
+  saveBtn.type = "button";
+  const cancelBtn = el("button", "ghost small", "取消");
+  cancelBtn.type = "button";
+  acts.append(cancelBtn, saveBtn);
+
+  let settled = false;
+  const cancel = () => {
+    if (settled) return;
+    settled = true;
+    render();
+  };
+  const save = async () => {
+    if (settled) return;
+    settled = true;
+    const nextRaw = ta.value.trim();
+    if (nextRaw === origRaw.trim()) { render(); return; }
+    try {
+      if (!nextRaw) {
+        await deleteBackBlock(node);
+        return;
+      }
+      const payload = zone === "back"
+        ? { tex: spliceBackBlock(node, nextRaw) }
+        : { remove: origRaw, replace: nextRaw };
+      await api(`/api/papers/${encodeURIComponent(name)}/back`, payload, "PUT");
+      LoreShell.toast("已更新區塊");
+      await openPaper(name, { keepHome: true });
+      refreshGit();
+    } catch (e) {
+      LoreShell.toast(`儲存失敗：${e.message}`, { err: true, ms: 6000 });
+      render();
+    }
+  };
+
+  cancelBtn.onmousedown = (e) => e.preventDefault();
+  saveBtn.onmousedown = (e) => e.preventDefault();
+  cancelBtn.onclick = (e) => { e.stopPropagation(); cancel(); };
+  saveBtn.onclick = (e) => { e.stopPropagation(); save(); };
+  ta.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancel(); }
+    else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
+  };
+
+  node.replaceChildren(ta, acts);
+  node.ondblclick = null;
+  fit();
+  ta.focus();
+}
+
+function wireBackBlock(node) {
+  if (!node || node._backWired) return;
+  node._backWired = true;
+  const hud = el("div", "back-block-hud");
+  const editBtn = el("button", "bb-btn", "編輯");
+  editBtn.type = "button";
+  editBtn.onmousedown = (e) => e.stopPropagation();
+  editBtn.onclick = (e) => { e.stopPropagation(); editBackBlock(node); };
+  const delBtn = el("button", "bb-btn danger", "刪除");
+  delBtn.type = "button";
+  delBtn.onmousedown = (e) => e.stopPropagation();
+  delBtn.onclick = (e) => { e.stopPropagation(); deleteBackBlock(node); };
+  hud.append(editBtn, delBtn);
+  node.append(hud);
+  node.ondblclick = (e) => {
+    if (e.target.closest(".back-block-hud, textarea, button")) return;
+    e.stopPropagation();
+    editBackBlock(node);
+  };
 }
 
 // ── Right panel ────────────────────────────────────────
@@ -1677,7 +1832,8 @@ function renderStatus() {
   bar.append(el("span", "accent", sec ? `${pad(state.cur.s + 1)} / ${sec.title}` : "—"), el("span", "", `${paras} 段`));
   if (state.paper) bar.lastChild.append(" · ", PCWords.button()); else PCWords.close();
   window.PCReview?.status(bar); // 「審閱 N」 in writing mode
-  if (state.paper) bar.append(pendingChip()); // 「待補 N」: a click goes to the next mark
+  if (state.paper) bar.append(pendingChip()); // 「待補 N」: \pending + 999 placeholders
+  if (state.paper) window.PCTodos?.status?.(bar); // 「實驗待辦 N」 HUD pill
   const info = activeWriteInfo();
   const eng = el("button", "sync model-pill");
   eng.type = "button";
@@ -1693,6 +1849,7 @@ function renderStatus() {
     rc.append(el("span", "dot"), "agy 重新連線中…");
     bar.append(rc);
   }
+  if (state.paper && window.PCLineNumbers) bar.append(PCLineNumbers.control());
   bar.append(PCZoom.control());
   PCFrame.status();
 }
@@ -2395,6 +2552,7 @@ function wire() {
   });
 
   PCZoom.init();
+  window.PCLineNumbers?.init?.();
   PCNew.wire();
   wireWindows();
 
@@ -2440,6 +2598,7 @@ async function boot() {
   $("#navOpenAll").onclick = () => setAllNav(true);
   $("#navCloseAll").onclick = () => setAllNav(false);
   PCWrite.build();
+  window.PCFigures?.mountToolbarButton?.();
   paintIcons();
   applyTheme();
   PCHome.wire(); // before wire(): Esc on the start screen sees the menu still open
@@ -2453,6 +2612,7 @@ async function boot() {
   await store.load();
   applyTheme();
   PCZoom.restore();
+  window.PCLineNumbers?.restore?.();
   await refreshGit();
   try {
     state.profile = await api("/api/profile");

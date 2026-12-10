@@ -38,11 +38,15 @@ pub struct VarDecision {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Finding {
     /// unknown_ref | use_registered | loss_style | hardcoded_reference | finish_word |
-    /// unknown_param | a lore-notation code
+    /// unknown_param | unregistered_symbol | a lore-notation code
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
@@ -135,6 +139,101 @@ fn typed_reference(s: &str) -> Option<String> {
     None
 }
 
+fn is_numeric_rhs(s: &str) -> bool {
+    let mut t = s.trim().to_string();
+    // Strip common LaTeX wrappers like \text{...}, \mathrm{...}, \%, \times, \pm, \cdot
+    for cmd in ["\\text", "\\mathrm", "\\operatorname", "\\times", "\\pm", "\\cdot", "\\%", "\\,", "\\;", "\\!"] {
+        t = t.replace(cmd, " ");
+    }
+    let has_digit = t.chars().any(|c| c.is_ascii_digit());
+    if !has_digit {
+        return false;
+    }
+    // After removing digits, punctuation, spaces, and short unit tokens, nothing symbolic should remain
+    let rest: String = t
+        .chars()
+        .map(|c| if c.is_ascii_digit() || ".,%+-*/()[]{}^_ ".contains(c) { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    words.iter().all(|w| {
+        matches!(
+            *w,
+            "mm" | "cm" | "m" | "km" | "um" | "nm" | "ms" | "s" | "min" | "h" | "hr" | "hrs"
+                | "d" | "day" | "days" | "mo" | "yr" | "yrs" | "y" | "Hz" | "kHz" | "MHz"
+                | "px" | "pt" | "kg" | "g" | "mg" | "ml" | "mL" | "L" | "k" | "K" | "M" | "B"
+                | "GB" | "MB" | "KB" | "fps" | "e" | "E"
+        )
+    })
+}
+
+fn split_comparison(s: &str) -> Option<(&str, &str)> {
+    const OPS: [&str; 12] = [
+        "\\leq", "\\geq", "\\le", "\\ge", "\\approx", "\\neq", "\\simeq", "\\sim", "<=", ">=", "=", "<",
+    ];
+    for op in OPS {
+        if let Some((l, r)) = s.split_once(op) {
+            // Avoid matching `\le` inside `\left`
+            if op == "\\le" && r.starts_with("ft") {
+                continue;
+            }
+            return Some((l.trim(), r.trim()));
+        }
+    }
+    if let Some((l, r)) = s.split_once('>') {
+        return Some((l.trim(), r.trim()));
+    }
+    None
+}
+
+/// Whether a raw `$...$` math span contains an unregistered mathematical symbol worth flagging
+/// (filtering out pure numbers, percentages, dimensions, simple numeric comparisons like
+/// `n = 3,423`, `67.8%`, `age \ge 65`, `100`, `2018`, or symbols already registered/conventional).
+fn is_unregistered_math_symbol(raw: &str, effective: &Notation) -> bool {
+    let m = raw.trim();
+    if m.is_empty() {
+        return false;
+    }
+    if effective.find_latex(m).is_some()
+        || effective.is_conventional(m)
+        || effective.is_conventional(&lore_notation::math::canonical(m))
+    {
+        return false;
+    }
+    // Purely numeric / percentage / dimension (e.g. `100`, `2018`, `67.8%`, `256 \times 256`)
+    if is_numeric_rhs(m) {
+        return false;
+    }
+    // Simple numeric comparison / sample-size assignment (e.g. `n = 3,423`, `age \ge 65`, `p < 0.05`)
+    if let Some((lhs, rhs)) = split_comparison(m)
+        && is_numeric_rhs(rhs)
+        && !lhs.contains('\\')
+        && !lhs.contains('^')
+        && lhs.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ')
+    {
+        return false;
+    }
+    // Plain multi-letter English word without any LaTeX command or sub/superscript (e.g. `age`, `AUC`, `ReLU`)
+    if !m.contains('\\')
+        && !m.contains('_')
+        && !m.contains('^')
+        && m.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '-')
+        && m.split_whitespace().all(|w| w.len() >= 2)
+    {
+        return false;
+    }
+    let toks = lore_notation::math::tokenize(m, 0);
+    let atoms = lore_notation::math::parse(&toks, &lore_notation::math::Options { index_letters: &[] });
+    let syms = lore_notation::math::all_syms(&atoms);
+    if syms.is_empty() {
+        return false;
+    }
+    // Only flag if at least one extracted symbol is neither registered nor conventional
+    syms.iter().any(|sym| {
+        let key = sym.key();
+        effective.find_latex(&key).is_none() && !effective.is_conventional(&key)
+    })
+}
+
 /// Reconcile `vars_new` with the registry (rewriting the graph where an id
 /// moves) and check the figure's text. `notation` = the registry in force
 /// (global merged with the document's).
@@ -180,49 +279,57 @@ pub fn check_graph(g: &mut Graph, notation: &Notation) -> NotationReport {
     // 2. references and conventions
     let mut vars = Vars::from_notation(notation);
     vars.add_new(&g.vars_new);
-    let mut add = |code: &str, message: String, node: Option<&str>| {
-        let f = Finding { code: code.into(), message, node: node.map(str::to_string) };
+    let mut effective = notation.clone();
+    register_new(&mut effective, &g.vars_new);
+    let mut add = |code: &str, message: String, node: Option<&str>, severity: Option<&str>, suggestion: Option<String>| {
+        let f = Finding {
+            code: code.into(),
+            message,
+            node: node.map(str::to_string),
+            severity: severity.map(str::to_string),
+            suggestion,
+        };
         if !rep.findings.contains(&f) {
             rep.findings.push(f);
         }
     };
     for n in &g.nodes {
         if !n.var.is_empty() && !vars.ids.contains_key(&n.var) {
-            add("unknown_ref", format!("variable {:?} is neither in the notation table nor in vars_new", n.var), Some(&n.id));
+            add("unknown_ref", format!("variable {:?} is neither in the notation table nor in vars_new", n.var), Some(&n.id), Some("warning"), None);
         }
         if let Some(w) = n.str("finish")
             && let Err(e) = crate::finish::Finish::of(&Node::default(), &crate::theme::Theme::classic_bw()).apply(w)
         {
-            add("finish_word", e, Some(&n.id));
+            add("finish_word", e, Some(&n.id), Some("warning"), None);
         }
         // a parameter no kind reads (a misspelling, a word from another tool) changes nothing
         for k in n.params.keys().filter(|k| !crate::modules::known_param(k)) {
-            add("unknown_param", format!("{}: no kind of block reads the parameter {k:?}", n.id), Some(&n.id));
+            add("unknown_param", format!("{}: no kind of block reads the parameter {k:?}", n.id), Some(&n.id), Some("warning"), None);
         }
         if n.module == "loss" {
             let math = text::math_of(&vars.resolve(&n.label));
             if !math.is_empty() && !math.iter().any(|m| m.contains("\\mathcal")) {
-                add("loss_style", format!("loss {:?} is not written as \\mathcal L", n.label), Some(&n.id));
+                add("loss_style", format!("loss {:?} is not written as \\mathcal L", n.label), Some(&n.id), Some("warning"), None);
             }
         }
     }
     for (node, s) in texts(g) {
         for id in vars.unknown_refs(s) {
-            add("unknown_ref", format!("@{id} is neither in the notation table nor in vars_new"), node);
+            add("unknown_ref", format!("@{id} is neither in the notation table nor in vars_new"), node, Some("warning"), None);
         }
         if let Some(t) = typed_reference(&text::plain(s)) {
-            add("hardcoded_reference", format!("{t:?} is typed by hand; refer through the notation table (\\ref) instead"), node);
+            add("hardcoded_reference", format!("{t:?} is typed by hand; refer through the notation table (\\ref) instead"), node, Some("warning"), None);
         }
         for m in text::math_of(s) {
             if let Some(e) = notation.find_latex(&m) {
-                add("use_registered", format!("${m}$ is registered as {:?}; write @{}", e.id, e.id), node);
+                add("use_registered", format!("${m}$ is registered as {:?}; write @{}", e.id, e.id), node, Some("warning"), Some(format!("@{}", e.id)));
+            } else if is_unregistered_math_symbol(&m, &effective) {
+                add("unregistered_symbol", format!("${m}$ is not registered in the notation table"), node, Some("info"), Some(m.clone()));
             }
         }
     }
 
     // 3. the registry's own checks on the text of the figure
-    let mut effective = notation.clone();
-    register_new(&mut effective, &g.vars_new);
     let mut doc = String::new();
     for (_, s) in texts(g) {
         doc.push_str(&vars.resolve(s).replace('\n', " "));
@@ -232,7 +339,7 @@ pub fn check_graph(g: &mut Graph, notation: &Notation) -> NotationReport {
     // (typed references are reported above, with the node they are on)
     for i in &report.issues {
         if matches!(i.code.as_str(), "symbol_multiple_meanings" | "meaning_multiple_symbols" | "registry_invalid" | "spelling_variants") {
-            add(&i.code, i.message.clone(), None);
+            add(&i.code, i.message.clone(), None, Some("warning"), None);
         }
     }
     rep
@@ -256,4 +363,42 @@ pub fn register_new(doc_notation: &mut Notation, vars: &[VarNew]) -> Vec<String>
         added.push(v.id.clone());
     }
     added
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_graph_flags_unregistered_math_symbols_and_skips_numeric_or_conventional() {
+        let mut reg = Notation::default();
+        let mut x = Entry::new("img", Kind::Symbol);
+        x.latex = Some("\\boldsymbol{x}".into());
+        x.meaning = Some("input image".into());
+        reg.upsert(x);
+        reg.conventional.push("\\Delta".into());
+
+        let mut g = crate::dsl::parse(
+            "fig m\n\
+             a: box \"Input $\\boldsymbol{x}$\"\n\
+             b: box \"Encoder $\\theta_{seg}$\"\n\
+             c: box \"Cohort $n = 3,423$ ($67.8\\%$), $age \\ge 65$, $100$, $2018$\"\n\
+             d: box \"Diff $\\Delta$ and $\\alpha_0$\"\n\
+             a -> b -> c -> d\n\
+             var alpha0 = \"\\alpha_0\" \"initial rate\"\n",
+        )
+        .unwrap();
+
+        let rep = check_graph(&mut g, &reg);
+        // $\boldsymbol{x}$ is registered -> use_registered
+        assert_eq!(rep.by_code("use_registered").len(), 1);
+        assert_eq!(rep.by_code("use_registered")[0].node.as_deref(), Some("a"));
+
+        // $\theta_{seg}$ is unregistered -> unregistered_symbol with info severity & suggestion
+        let unreg = rep.by_code("unregistered_symbol");
+        assert_eq!(unreg.len(), 1, "unexpected unregistered findings: {unreg:?}");
+        assert_eq!(unreg[0].node.as_deref(), Some("b"));
+        assert_eq!(unreg[0].severity.as_deref(), Some("info"));
+        assert_eq!(unreg[0].suggestion.as_deref(), Some("\\theta_{seg}"));
+    }
 }

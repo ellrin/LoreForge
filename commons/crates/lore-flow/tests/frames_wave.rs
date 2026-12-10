@@ -20,7 +20,7 @@ fn placed(r: Rect, panel: usize) -> Placed {
 }
 
 fn lay(panels: Vec<PanelBox>, regions: Vec<RegionBox>, nodes: Vec<Placed>) -> Layout {
-    Layout { nodes, panels, regions, legend: Vec::new(), swatches: Vec::new(), bounds: Rect::new(0.0, 0.0, 400.0, 300.0), scale: 1.0 }
+    Layout { nodes, panels, regions, legend: Vec::new(), swatches: Vec::new(), edge_labels: Default::default(), bounds: Rect::new(0.0, 0.0, 400.0, 300.0), scale: 1.0 }
 }
 
 fn graph(ids: &[&str], regions: Vec<Region>) -> Graph {

@@ -629,7 +629,7 @@ mod page_tests {
                 Placed { rect, reserve: rect, port_y: 0.0, art: rect, words: Default::default(), panel: 0, layer: 0, lane: 0, single: false, ellipse: false, ends: Default::default(), origin: (0.0, 0.0) }
             })
             .collect();
-        Layout { nodes, panels: Vec::new(), regions: Vec::new(), legend: Vec::new(), swatches: Vec::new(), bounds: Rect::new(0.0, 0.0, w, h), scale: 1.0 }
+        Layout { nodes, panels: Vec::new(), regions: Vec::new(), legend: Vec::new(), swatches: Vec::new(), edge_labels: Default::default(), bounds: Rect::new(0.0, 0.0, w, h), scale: 1.0 }
     }
 
     #[test]

@@ -165,7 +165,17 @@ to draw it, short and concrete (\"AUROC bars with 95% CI per finding\" vs \"ROC 
 繁體中文; `pending` = pending ids it waits for; `existing` = the label of a table or figure already in the paper \
 when the item is that one (keep it), else \"\".\n\
 Figure 1 follows the journal's habit when it fits the study. Do not plan a figure the record cannot fill, except \
-a workflow diagram of the method. Reply with JSON only."
+a workflow diagram of the method.\n\
+- NO REDUNDANCY: Never plan both a `table` and a `plot` figure that present the exact same primary dataset and metric \
+(for example, if `R2` is already planned as a Table of model AUROCs, do NOT also plan a bar chart plotting those exact \
+same AUROCs). Instead, either present a genuinely complementary angle (such as per-class breakdown, subgroup analysis, \
+ablation delta, calibration curve, or confidence/rank interval comparison), OR plan a qualitative multi-panel comparison figure.\n\
+- QUALITATIVE COMPARISON GRIDS: When the study record or venue blueprint calls for qualitative visualization (e.g., \
+Grad-CAM heatmaps, attention overlays, failure cases, or representative imaging examples), plan a structured multi-panel \
+comparison grid (`tool: \"image\"`) explicitly specifying both the rows (representative cases, e.g., Pneumothorax, \
+Hemothorax, Failure case) and the columns (e.g., Original CXR, Ground Truth / CT, Baseline / Proxy, Fine-tuned Model \
+Grad-CAM) in the caption/options so the multi-panel scaffold is immediately drop-in ready.\n\
+Reply with JSON only."
     );
     let mut user = context.to_string();
     if !venue.trim().is_empty() {
@@ -665,6 +675,7 @@ mod tests {
     fn the_prompt_carries_the_journal_and_the_targets() {
         let p = prompt("CONTEXT", "Figure 1 is usually: study workflow", Some(([4, 7], [2, 4])));
         assert!(p.system.contains("Aim for 4–7 figures and 2–4 tables") && p.user.contains("Figure 1 is usually") && p.user.starts_with("CONTEXT"));
+        assert!(p.system.contains("NO REDUNDANCY") && p.system.contains("QUALITATIVE COMPARISON GRIDS"));
         assert_eq!(schema()["type"], "object");
     }
 }

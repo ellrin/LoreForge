@@ -115,6 +115,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arrive: Option<Way>,
     },
+    /// Delete the line from one block to another.
+    #[serde(alias = "delete_edge")]
+    DeleteEdge { from: String, to: String },
+    /// Toggle whether the line from one block to another is drawn as a smooth curve (`true`)
+    /// or orthogonal runs (`false`).
+    #[serde(alias = "line_curve")]
+    LineCurve { from: String, to: String, curve: bool },
     /// A (a brace, a dimension mark) gathers the things from one object to another: it lies
     /// along them, as long as they are together, on the side of the block it points at, and
     /// takes no cell.
@@ -447,6 +454,33 @@ pub fn apply(g: &Graph, c: &Command) -> Result<(Graph, Vec<String>), Clash> {
             }
             Ok((g2, said))
         }
+        Command::DeleteEdge { from, to } => {
+            find(g, from)?;
+            find(g, to)?;
+            let Some(idx) = g.edges.iter().position(|e| &e.from == from && &e.to == to) else {
+                let who: Vec<String> = g.edges.iter().filter(|e| &e.from == from || &e.to == from || &e.from == to || &e.to == to).map(|e| format!("{} → {}", e.from, e.to)).collect();
+                return Err(clash(format!("沒有從 {from} 到 {to} 的線；和它們有關的線：{}", if who.is_empty() { "無".to_string() } else { who.join("、") }), who));
+            };
+            let del_key = crate::route::edge_keys(g)[idx].clone();
+            g2.edges.remove(idx);
+            for e in &mut g2.edges {
+                if e.off == del_key {
+                    e.off.clear();
+                }
+            }
+            Ok((g2, vec![format!("{from} → {to}：已刪除連線")]))
+        }
+        Command::LineCurve { from, to, curve } => {
+            find(g, from)?;
+            find(g, to)?;
+            let Some(idx) = g.edges.iter().position(|e| &e.from == from && &e.to == to) else {
+                let who: Vec<String> = g.edges.iter().filter(|e| &e.from == from || &e.to == from || &e.from == to || &e.to == to).map(|e| format!("{} → {}", e.from, e.to)).collect();
+                return Err(clash(format!("沒有從 {from} 到 {to} 的線；和它們有關的線：{}", if who.is_empty() { "無".to_string() } else { who.join("、") }), who));
+            };
+            g2.edges[idx].curve = *curve;
+            let said = if *curve { format!("{from} → {to}：改為曲線") } else { format!("{from} → {to}：改回直角折線") };
+            Ok((g2, vec![said]))
+        }
         Command::Brace { a, from, to, toward } => {
             let (i, j, k) = (find(g, a)?, find(g, from)?, find(g, to)?);
             same_panel(g, &[i, j, k])?;
@@ -530,4 +564,71 @@ pub fn apply_all(g: &Graph, cs: &[Command]) -> (Graph, Vec<String>, Vec<Clash>) 
         }
     }
     (g, said, not)
+}
+
+/// Remove `FlowSpec::ends` entries belonging to deleted edges (or keys that no longer exist in `g`).
+pub fn sync_spec_ends(spec: &mut crate::figure::FlowSpec, g: &Graph, cs: &[Command]) {
+    for c in cs {
+        if let Command::DeleteEdge { from, to } = c {
+            spec.ends.remove(&crate::figure::edge_key(from, to, 1));
+        }
+    }
+    let valid: std::collections::BTreeSet<String> = crate::route::edge_keys(g).into_iter().collect();
+    spec.ends.retain(|k, _| valid.contains(k));
+}
+
+/// Apply one command directly to a [`crate::figure::FlowSpec`]: parses its DSL, applies the
+/// command to the graph, writes back DSL, and clears stale `ends` entries for deleted edges.
+pub fn apply_spec(spec: &crate::figure::FlowSpec, c: &Command, extra_kinds: &[String]) -> Result<(crate::figure::FlowSpec, Vec<String>), Clash> {
+    let g = crate::dsl::parse_with(&spec.dsl, extra_kinds).map_err(|e| clash(format!("圖的文字解析失敗：{e}"), Vec::new()))?;
+    let (g2, said) = apply(&g, c)?;
+    let mut out = spec.clone();
+    out.dsl = crate::dsl::to_dsl(&g2);
+    sync_spec_ends(&mut out, &g2, std::slice::from_ref(c));
+    Ok((out, said))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::figure::{EdgeEnds, FlowSpec};
+
+    #[test]
+    fn delete_edge_and_line_curve_update_graph_and_spec() {
+        let dsl = "fig t\na: box \"A\" col=0 lane=0\nb: box \"B\" col=1 lane=0\nc: box \"C\" col=2 lane=0\na -> b -> c\na -> c : skip\n";
+        let g = crate::dsl::parse(dsl).unwrap();
+
+        // Toggle curve on and off
+        let (g_curved, said) = apply(&g, &Command::LineCurve { from: "a".into(), to: "c".into(), curve: true }).unwrap();
+        assert!(g_curved.edges.iter().find(|e| e.from == "a" && e.to == "c").unwrap().curve);
+        assert!(said[0].contains("曲線"));
+        let (g_straight, said2) = apply(&g_curved, &Command::LineCurve { from: "a".into(), to: "c".into(), curve: false }).unwrap();
+        assert!(!g_straight.edges.iter().find(|e| e.from == "a" && e.to == "c").unwrap().curve);
+        assert!(said2[0].contains("直角"));
+
+        // DeleteEdge via apply_spec clears `ends` for the deleted edge while keeping surviving edges
+        let mut spec = FlowSpec { lore_flow: 1, dsl: dsl.into(), ..Default::default() };
+        spec.ends.insert("a>c".into(), EdgeEnds { from: Some(0), to: Some(0), turns: vec![10.0], label_offset: None });
+        spec.ends.insert("a>b".into(), EdgeEnds { from: Some(3), to: Some(1), turns: vec![], label_offset: None });
+        let (spec2, del_said) = apply_spec(&spec, &Command::DeleteEdge { from: "a".into(), to: "c".into() }, &[]).unwrap();
+        assert!(del_said[0].contains("已刪除"));
+        assert!(!spec2.ends.contains_key("a>c"));
+        assert!(spec2.ends.contains_key("a>b"));
+        let g_after = crate::dsl::parse(&spec2.dsl).unwrap();
+        assert!(!g_after.edges.iter().any(|e| e.from == "a" && e.to == "c"));
+
+        // Missing edge returns a Clash
+        assert!(apply(&g_after, &Command::DeleteEdge { from: "a".into(), to: "c".into() }).is_err());
+        assert!(apply(&g_after, &Command::LineCurve { from: "a".into(), to: "c".into(), curve: true }).is_err());
+    }
+
+    #[test]
+    fn command_deserializes_kebab_and_snake_aliases() {
+        let d1: Command = serde_json::from_value(json!({ "do": "delete-edge", "from": "a", "to": "b" })).unwrap();
+        let d2: Command = serde_json::from_value(json!({ "do": "delete_edge", "from": "a", "to": "b" })).unwrap();
+        assert_eq!(d1, d2);
+        let c1: Command = serde_json::from_value(json!({ "do": "line-curve", "from": "a", "to": "b", "curve": true })).unwrap();
+        let c2: Command = serde_json::from_value(json!({ "do": "line_curve", "from": "a", "to": "b", "curve": true })).unwrap();
+        assert_eq!(c1, c2);
+    }
 }

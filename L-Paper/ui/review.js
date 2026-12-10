@@ -34,6 +34,15 @@ const PCReview = (() => {
   let bar, panel, observer, queued = false;
   let wordRefs = [];          // [{ key, title, checked }] from a Word reference list
   let refsBusy = false;
+  const editedCommentText = new Map(); // "${paper}\0${id}" → edited text fallback
+
+  function applyLocalTextEdits() {
+    if (!data?.comments || !paper) return;
+    data.comments.forEach((c) => {
+      const k = `${paper}\0${c.id}`;
+      if (editedCommentText.has(k)) c.text = editedCommentText.get(k);
+    });
+  }
 
   const base = () => `/api/papers/${encodeURIComponent(state.paper.name)}`;
   const reviewing = () => mode === "review" && !!state.paper;
@@ -44,7 +53,7 @@ const PCReview = (() => {
   async function load() {
     if (!state.paper) { data = null; paper = null; after(); return; }
     const name = state.paper.name;
-    try { data = await api(`${base()}/review`); paper = name; }
+    try { data = await api(`${base()}/review`); paper = name; applyLocalTextEdits(); }
     catch { data = null; paper = null; }
     // references read from a Word list: checked on Crossref only when asked
     try { wordRefs = (await api(`${base()}/word-refs`)).refs ?? []; } catch { wordRefs = []; }
@@ -212,8 +221,15 @@ const PCReview = (() => {
   /** Can this paragraph be drawn piece by piece? */
   const inline = (t) => t != null && !PCTex.needsWhole(t) && !PCTex.heading(t) && !PCTex.isDisplay(t) && !PCTable.isTable(t);
 
-  function runNode(r) {
+  function changeTip(action, c) {
+    if (!c) return action;
+    return [action, c.author || "", when(c)].filter(Boolean).join(" · ");
+  }
+
+  function runNode(r, c) {
     const n = el(r.t === "del" ? "del" : r.t === "ins" ? "ins" : "span", r.t === "eq" ? "" : `rv-${r.t}`);
+    if (r.t === "ins") n.title = changeTip("新增", c);
+    else if (r.t === "del") n.title = changeTip("刪除", c);
     n.append(PCTex.render(r.text));
     return n;
   }
@@ -225,12 +241,12 @@ const PCReview = (() => {
     return f;
   }
   /** before → after on the page: word marks when safe, else old struck over new. */
-  function diffNode(before, after) {
+  function diffNode(before, after, c) {
     const f = document.createDocumentFragment();
     const runs = inline(before) && inline(after) ? diff(before, after) : null;
-    if (runs) { runs.forEach((r) => f.append(runNode(r))); return f; }
-    const old = el("div", "rv-old"); old.append(drawText(before));
-    const now = el("div", "rv-new"); now.append(drawText(after));
+    if (runs) { runs.forEach((r) => f.append(runNode(r, c))); return f; }
+    const old = el("div", "rv-old"); old.title = changeTip("原文", c); old.append(drawText(before));
+    const now = el("div", "rv-new"); now.title = changeTip("修改後", c); now.append(drawText(after));
     f.append(old, now);
     return f;
   }
@@ -239,7 +255,9 @@ const PCReview = (() => {
     const box = el("div", "rv-txt");
     const clip = (t, n = 160) => (t.length > n ? `${t.slice(0, n)}…` : t);
     if (c.before == null || c.after == null) {
-      const n = el(c.before == null ? "ins" : "del", c.before == null ? "rv-ins" : "rv-del");
+      const isIns = c.before == null;
+      const n = el(isIns ? "ins" : "del", isIns ? "rv-ins" : "rv-del");
+      n.title = changeTip(isIns ? "新增" : "刪除", c);
       const t = c.before ?? c.after;
       if (inline(t)) n.append(PCTex.render(clip(t))); else n.textContent = clip(norm(t), 120);
       box.append(n);
@@ -248,20 +266,22 @@ const PCReview = (() => {
     const runs = inline(c.before) && inline(c.after) ? diff(c.before, c.after) : null;
     if (!runs) {
       const d = el("del", "rv-del", clip(norm(c.before), 90)), i = el("ins", "rv-ins", clip(norm(c.after), 90));
+      d.title = changeTip("刪除", c);
+      i.title = changeTip("新增", c);
       box.append(d, " ", i);
       return box;
     }
     const WORDS = 4;
     runs.forEach((r, k) => {
-      if (r.t !== "eq") { box.append(runNode(r)); return; }
+      if (r.t !== "eq") { box.append(runNode(r, c)); return; }
       const t = tokens(r.text);
       const first = k === 0, last = k === runs.length - 1;
-      if (t.length <= WORDS * 4 + 1 && !first && !last) { box.append(runNode(r)); return; }
+      if (t.length <= WORDS * 4 + 1 && !first && !last) { box.append(runNode(r, c)); return; }
       const head = first ? "" : t.slice(0, WORDS * 2).join("");
       const tail = last ? "" : t.slice(-WORDS * 2).join("");
-      if (head) box.append(runNode({ t: "eq", text: head }));
+      if (head) box.append(runNode({ t: "eq", text: head }, c));
       if (head || tail) box.append(el("span", "rv-gap", "…"));
-      if (tail) box.append(runNode({ t: "eq", text: tail }));
+      if (tail) box.append(runNode({ t: "eq", text: tail }, c));
     });
     return box;
   }
@@ -315,6 +335,7 @@ const PCReview = (() => {
       if (e0 - s0 < mid.data.length) mid.splitText(e0 - s0);
       const m = el("mark", cls);
       m.dataset.key = key;
+      m.dataset.rvKey = key;
       mid.replaceWith(m);
       m.append(mid);
     }
@@ -457,8 +478,19 @@ const PCReview = (() => {
   }
 
   async function editComment(id, body) {
-    try { data = await api(`${base()}/review/comments/${encodeURIComponent(id)}`, body, "PUT"); after(); }
-    catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
+    try {
+      data = await api(`${base()}/review/comments/${encodeURIComponent(id)}`, body, "PUT");
+      if (typeof body.text === "string" && paper) {
+        const updated = data?.comments?.find((x) => x.id === id);
+        if (updated && updated.text !== body.text) {
+          editedCommentText.set(`${paper}\0${id}`, body.text);
+        } else {
+          editedCommentText.delete(`${paper}\0${id}`);
+        }
+      }
+      applyLocalTextEdits();
+      after();
+    } catch (e) { LoreShell.toast(e.message, { err: true, ms: 6000 }); }
   }
 
   async function setTracking(on) {
@@ -532,7 +564,7 @@ const PCReview = (() => {
   function marker(n, x, num) {
     const m = el("span", `rv-mk ${x.kind === "comment" ? "cm" : "chg"}`, String(num));
     m.dataset.rvKey = x.key;
-    m.title = x.c.author;
+    m.title = changeTip(x.kind === "comment" ? "註解" : "修訂", x.c);
     m.onclick = (e) => { e.stopPropagation(); go(x.key, false); };
     n.append(m);
   }
@@ -557,14 +589,20 @@ const PCReview = (() => {
     if (c && !n.classList.contains("tbl")) {
       if (before == null) {
         const ins = el(inline(text) ? "ins" : "div", "rv-ins");
+        ins.title = changeTip("新增", c);
         ins.append(drawText(text));
         n.replaceChildren(ins);
-      } else n.replaceChildren(diffNode(before, text));
+      } else n.replaceChildren(diffNode(before, text, c));
     } else if (c) n.classList.add("rv-tbl-chg");
     comments.forEach((x) => {
       const at = anchorIn(text, x.c);
       const shown = at && shownRange(text, at.a, at.b);
-      if (shown) markText(n, shown.re, shown.k, "rv-cm", x.key);
+      if (shown) {
+        markText(n, shown.re, shown.k, "rv-cm", x.key);
+        n.querySelectorAll(`mark.rv-cm[data-rv-key="${CSS.escape(x.key)}"]`).forEach((mk) => {
+          mk.title = `${changeTip("註解", x.c)}：${x.c.text}`;
+        });
+      }
     });
     // numbered markers in the right margin, one per item
     const col = el("span", "rv-mks");
@@ -578,7 +616,7 @@ const PCReview = (() => {
       const g = el(view === "original" ? "p" : "div", `rv-ghost${view === "original" ? " rv-was" : ""}`);
       g.dataset.rvKey = x.key;
       const body = view === "original" ? g : el("del", "rv-del");
-      if (body !== g) g.append(body);
+      if (body !== g) { body.title = changeTip("刪除", x.c); g.append(body); }
       body.append(drawText(x.c.before ?? ""));
       if (view !== "original") {
         const col = el("span", "rv-mks");
@@ -759,7 +797,44 @@ const PCReview = (() => {
       if (c.exact) n.append(el("span", "rv-quote", `「${norm(c.exact).slice(0, 40)}」`));
       card.append(n);
     }
-    card.append(el("div", "rv-txt", c.text));
+    const txt = el("div", "rv-txt rv-cm-editable", c.text);
+    txt.title = "雙擊編輯註解";
+    txt.ondblclick = (e) => {
+      e.stopPropagation();
+      if (txt.querySelector("textarea")) return;
+      const ta = el("textarea", "rv-edit-ta");
+      ta.value = c.text;
+      ta.rows = Math.max(2, Math.min(6, c.text.split("\n").length + 1));
+      let finished = false;
+      const restore = () => {
+        if (finished) return;
+        finished = true;
+        txt.replaceChildren(document.createTextNode(c.text));
+      };
+      const commit = async () => {
+        if (finished) return;
+        finished = true;
+        const next = ta.value.trim();
+        if (!next || next === c.text) {
+          txt.replaceChildren(document.createTextNode(c.text));
+          return;
+        }
+        c.text = next;
+        txt.replaceChildren(document.createTextNode(next));
+        await editComment(c.id, { text: next });
+      };
+      ta.onclick = (ev) => ev.stopPropagation();
+      ta.onkeydown = (ev) => {
+        ev.stopPropagation();
+        if (ev.key === "Escape") { ev.preventDefault(); restore(); }
+        else if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); commit(); }
+      };
+      ta.onblur = () => commit();
+      txt.replaceChildren(ta);
+      ta.focus();
+      ta.select();
+    };
+    card.append(txt);
     c.replies.forEach((r) => {
       const d = el("div", "rv-reply");
       d.append(el("b", "", `${r.author}：`), r.text);
@@ -817,6 +892,7 @@ const PCReview = (() => {
     }
     shown.forEach((x) => {
       const card = x.kind === "change" ? changeCard(x) : commentCard(x);
+      card.dataset.rvKey = x.key;
       card.classList.toggle("cur", x.key === cur);
       card.onclick = () => go(x.key);
       box.append(card);
@@ -887,6 +963,27 @@ const PCReview = (() => {
     observer.observe($("#paper"), { childList: true });
     // the navigator is rebuilt (renderNav / renderNavSection): count again
     new MutationObserver(() => { if (reviewing()) schedule(); }).observe($("#nav"), { childList: true });
+    // Subtle hover highlight sync between .rv-cm spans, margin .rv-mk pills, and panel .rv-item cards
+    let hoveredKey = null;
+    const setHoverKey = (key) => {
+      if (hoveredKey === key) return;
+      hoveredKey = key;
+      document.querySelectorAll(".rv-hover").forEach((el) => el.classList.remove("rv-hover"));
+      if (!key) return;
+      const escKey = CSS.escape(key);
+      document.querySelectorAll(`#paper mark.rv-cm[data-rv-key="${escKey}"], #paper .rv-mk[data-rv-key="${escKey}"], .rv-panel .rv-item[data-rv-key="${escKey}"]`)
+        .forEach((el) => el.classList.add("rv-hover"));
+    };
+    const wireHoverSync = (root) => {
+      if (!root) return;
+      root.addEventListener("mouseover", (e) => {
+        const hit = e.target.closest?.("mark.rv-cm[data-rv-key], .rv-mk[data-rv-key], .rv-item[data-rv-key]");
+        setHoverKey(hit ? hit.dataset.rvKey : null);
+      });
+      root.addEventListener("mouseleave", () => setHoverKey(null));
+    };
+    wireHoverSync($("#paper"));
+    wireHoverSync(panel);
     renderSwitch();
   }
 

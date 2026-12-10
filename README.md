@@ -380,6 +380,15 @@ The interface language of the apps is Traditional Chinese.
 
 MIT, see [`LICENSE`](LICENSE).
 
+## Acknowledgments
+
+Selected interactive canvas, diagram, slide, and manuscript editing UX patterns in LoreForge (`lore-flow`, `L-Slide`, and `L-Paper`) are inspired by and adapted from:
+
+- **[DeckCraft](https://github.com/storytold/deckcraft)** — Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors, dual-licensed under `MIT OR Apache-2.0` (used under the MIT License). Informed our canvas selection, glued connector routing & deletion, smart alignment guides, step-and-repeat duplication, right-click context menus, and spreadsheet-style chart editing UX.
+- **[WordCraft](https://github.com/storytold/wordcraft)** — Copyright (c) 2026 ArtCraft Team and the WordCraft contributors, dual-licensed under `MIT OR Apache-2.0` (used under the MIT License). Informed our floating selection toolbar, quick-insert command palette, hover table `+` row/column controls, context-aware right-click menus, revision tooltips, selection word counts, and distraction-free Focus Mode.
+
+*(No brand marks, wordmarks, or proprietary trademarks from either project are used.)*
+
 ## Development notes
 
 This project is developed together with Claude (Anthropic); the code is written in claude.ai and Claude Code.

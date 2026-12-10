@@ -120,6 +120,85 @@ pub fn search(query: &str, look: Option<Look>, limit: usize) -> Vec<Hit> {
         .collect()
 }
 
+/// Look up metadata for a single `<set>:<name>` icon id, returning `None` if it does not exist.
+pub fn lookup(id: &str) -> Option<Hit> {
+    let (set_id, name) = id.split_once(':')?;
+    let set = sets::all().iter().find(|s| s.id == set_id)?;
+    set.get(name)?;
+    let (title, look) = if set.id == "tabler" {
+        match name.strip_suffix("-filled") {
+            Some(t) => (t, Look::Filled),
+            None => (name, Look::Line),
+        }
+    } else {
+        match name.strip_suffix("-outline") {
+            Some(t) => (t, Look::Line),
+            None => (name, Look::Filled),
+        }
+    };
+    Some(Hit {
+        id: format!("{}:{name}", set.id),
+        set: set.id,
+        title: title.to_string(),
+        look,
+    })
+}
+
+/// Interactive icon search with optional set filter (`"tabler"` / `"healthicons"`) and `look`.
+/// Whole-word token matches are ranked first (identical to [`search`]); if fewer than `limit`
+/// hits are found, prefix-token matches are appended so partial typing in an icon picker works.
+pub fn search_filtered(query: &str, set_filter: Option<&str>, look: Option<Look>, limit: usize) -> Vec<Hit> {
+    let words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect();
+    if words.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let set_filter = set_filter.map(str::trim).filter(|s| !s.is_empty());
+    let qn: Vec<String> = words.iter().map(|w| sets::norm(w)).collect();
+    let joined = words.join("-");
+    let off = words.iter().any(|w| w == "off");
+    let mut exact_found: Vec<((bool, usize, usize), &'static str, &sets::Entry)> = Vec::new();
+    let mut prefix_found: Vec<((usize, usize), &'static str, &sets::Entry)> = Vec::new();
+    for (si, set) in sets::all().iter().enumerate() {
+        if set_filter.is_some_and(|sf| sf != set.id) {
+            continue;
+        }
+        for e in &set.entries {
+            if look.is_some_and(|l| l != e.look) || (e.has_off && !off) {
+                continue;
+            }
+            if qn.iter().all(|w| e.tokens.contains(w)) {
+                let exact = e.title == joined || e.name == joined;
+                exact_found.push(((!exact, e.tokens.len(), si), set.id, e));
+            } else if words.iter().all(|w| w.len() >= 2)
+                && qn.iter().all(|w| e.tokens.iter().any(|t| t.starts_with(w.as_str())))
+            {
+                prefix_found.push(((e.tokens.len(), si), set.id, e));
+            }
+        }
+    }
+    exact_found.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out: Vec<Hit> = exact_found
+        .into_iter()
+        .take(limit)
+        .map(|(_, set, e)| Hit { id: format!("{set}:{}", e.name), set, title: e.title.clone(), look: e.look })
+        .collect();
+    if out.len() < limit && !prefix_found.is_empty() {
+        prefix_found.sort_by(|a, b| a.0.cmp(&b.0));
+        let rem = limit - out.len();
+        out.extend(
+            prefix_found
+                .into_iter()
+                .take(rem)
+                .map(|(_, set, e)| Hit { id: format!("{set}:{}", e.name), set, title: e.title.clone(), look: e.look }),
+        );
+    }
+    out
+}
+
 /// The icon as a page shows it: one `<svg viewBox=…>` drawn in `currentColor`, the set's own
 /// drawing untouched. `None` when there is no such icon.
 pub fn svg(id: &str) -> Option<String> {
@@ -306,5 +385,23 @@ mod tests {
         let o = objects(&ic2, frame(100, 100), "000000", 40, "pic");
         assert_eq!(o.iter().map(|x| x.id).collect::<Vec<_>>(), (40..40 + o.len() as u32).collect::<Vec<_>>());
         assert!(o.len() >= 2 && o.iter().all(|x| x.name == "pic"));
+    }
+
+    #[test]
+    fn lookup_and_search_filtered_respect_set_look_and_prefix() {
+        let h = lookup("tabler:database").unwrap();
+        assert_eq!((h.set, h.title.as_str(), h.look), ("tabler", "database", Look::Line));
+        let h2 = lookup("healthicons:doctor-outline").unwrap();
+        assert_eq!((h2.set, h2.title.as_str(), h2.look), ("healthicons", "doctor", Look::Line));
+        let h3 = lookup("healthicons:doctor").unwrap();
+        assert_eq!((h3.set, h3.title.as_str(), h3.look), ("healthicons", "doctor", Look::Filled));
+        assert!(lookup("tabler:does-not-exist").is_none());
+
+        let hi_only = search_filtered("doctor", Some("healthicons"), Some(Look::Line), 10);
+        assert!(!hi_only.is_empty());
+        assert!(hi_only.iter().all(|x| x.set == "healthicons" && x.look == Look::Line));
+
+        let prefix = search_filtered("datab", Some("tabler"), Some(Look::Line), 10);
+        assert!(prefix.iter().any(|x| x.id == "tabler:database"), "{prefix:?}");
     }
 }

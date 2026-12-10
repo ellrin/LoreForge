@@ -916,6 +916,459 @@ pub fn clean_unused_bib(dir: &Path, main: &str) -> String {
     out
 }
 
+// ── Backmatter & front-extra editing / normalization ────────────────────────
+
+fn line_start_at(s: &str, at: usize) -> usize {
+    s[..at.min(s.len())].rfind('\n').map_or(0, |i| i + 1)
+}
+
+fn line_end_at(s: &str, at: usize) -> usize {
+    let at = at.min(s.len());
+    s[at..].find('\n').map_or(s.len(), |i| at + i + 1)
+}
+
+/// Top-level section `\input{sections/...}` / `\include{...}` spans in the document body
+/// (excluding `\abstract{\input{...}}` which is inside braces, i.e., `depth_at > 0`).
+fn body_section_inputs(m: &str) -> Vec<Range<usize>> {
+    let Some(doc_idx) = m.find("\\begin{document}") else {
+        return vec![];
+    };
+    let body = doc_idx + "\\begin{document}".len();
+    let end = m.rfind("\\end{document}").unwrap_or(m.len());
+    let mut out = Vec::new();
+    for cmd in ["\\input{sections/", "\\include{"] {
+        let mut at = body;
+        while at < end
+            && let Some(rel) = m[at..end].find(cmd)
+        {
+            let start = at + rel;
+            let brace = start + if cmd.starts_with("\\input") { "\\input".len() } else { "\\include".len() };
+            if depth_at(m, start) == 0 {
+                if let Some(ge) = group_end(m, brace) {
+                    out.push(start..ge);
+                    at = ge;
+                    continue;
+                }
+            }
+            at = start + cmd.len();
+        }
+    }
+    out.sort_by_key(|r| r.start);
+    out
+}
+
+/// Earliest bibliography / end-of-document marker at or after `from` in masked TeX `m`.
+/// When `include_bib` is `true`, stops at `\bibliography`, `\bibliographystyle`,
+/// `\printbibliography`, `\begin{thebibliography}`, or `\end{document}`.
+/// When `include_bib` is `false`, stops only at `\end{document}`.
+fn back_region_end(main: &str, m: &str, from: usize, stop_at_bib: bool) -> usize {
+    let markers: &[&str] = if stop_at_bib {
+        &[
+            "\\bibliographystyle",
+            "\\bibliography",
+            "\\printbibliography",
+            "\\begin{thebibliography}",
+            "\\end{document}",
+        ]
+    } else {
+        &["\\end{document}"]
+    };
+    let b = m.as_bytes();
+    let mut best = m.len();
+    for pat in markers {
+        let mut at = from;
+        while at < best
+            && let Some(i) = m[at..best].find(pat)
+        {
+            let pos = at + i;
+            let after = pos + pat.len();
+            let boundary_ok = pat.ends_with('}') || !b.get(after).is_some_and(u8::is_ascii_alphabetic);
+            if boundary_ok {
+                best = pos;
+                break;
+            }
+            at = after;
+        }
+    }
+    // Preserve leading comment lines immediately before `\bibliography` / `\end{document}`.
+    let mut pos = line_start_at(main, best);
+    while pos > from {
+        let prev_end = pos - 1; // points to `\n`
+        let prev_start = line_start_at(main, prev_end);
+        let prev_line = main[prev_start..prev_end].trim();
+        if prev_line.starts_with('%') {
+            pos = prev_start;
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
+/// End byte of the title-block fields/commands (including `\maketitle`, `\abstract`, `\keywords`,
+/// `\begin{abstract}...\end{abstract}`, `\begin{IEEEkeywords}...\end{IEEEkeywords}`, etc.)
+/// inside the document body up to `limit`.
+fn front_fields_end(main: &str, m: &str, body: usize, limit: usize) -> usize {
+    let mut max_end = line_end_at(main, body);
+    const FRONT_CMDS: &[&str] = &[
+        "\\title",
+        "\\author",
+        "\\affil",
+        "\\address",
+        "\\institute",
+        "\\email",
+        "\\equalcont",
+        "\\IEEEauthorblockN",
+        "\\IEEEauthorblockA",
+        "\\orcid",
+        "\\corref",
+        "\\ead",
+        "\\fntext",
+        "\\cortext",
+        "\\thanks",
+        "\\abstract",
+        "\\keywords",
+        "\\date",
+        "\\pacs",
+    ];
+    for cmd in FRONT_CMDS {
+        for r in whole_commands(m, cmd, limit) {
+            if r.start >= body {
+                max_end = max_end.max(line_end_at(main, r.end));
+            }
+        }
+    }
+    for env in ["abstract", "keywords", "IEEEkeywords", "frontmatter"] {
+        let close = format!("\\end{{{env}}}");
+        for r in env_ranges(m, env, limit) {
+            if r.start >= body {
+                let end = (r.end + close.len()).min(limit);
+                max_end = max_end.max(line_end_at(main, end));
+            }
+        }
+    }
+    for bare in ["\\maketitle", "\\IEEEdisplaynontitleabstractindextext", "\\IEEEpeerreviewmaketitle"] {
+        let mut at = body;
+        while at < limit
+            && let Some(i) = m[at..limit].find(bare)
+        {
+            let pos = at + i;
+            let end = pos + bare.len();
+            if !m.as_bytes().get(end).is_some_and(u8::is_ascii_alphabetic) {
+                max_end = max_end.max(line_end_at(main, end));
+            }
+            at = end;
+        }
+    }
+    // If a `\fi` immediately closes a `\ifdefined\blindmode` author block, keep it with front fields.
+    while max_end < limit {
+        let nl = line_end_at(main, max_end);
+        let t = m[max_end..nl].trim();
+        if t.is_empty() || t == "\\fi" {
+            if t == "\\fi" {
+                max_end = nl;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    max_end.min(limit)
+}
+
+/// Span of a misplaced `\backmatter` / `\bmhead` / `\section*{Declarations}` block that sits in
+/// the document body BEFORE the first `\input{sections/...}` (legacy bug when `insert_block`
+/// appended sections after `\backmatter`).
+fn misplaced_backmatter_span(main: &str, m: &str) -> Option<Range<usize>> {
+    let inputs = body_section_inputs(m);
+    let first_sec = inputs.first()?;
+    let body = m.find("\\begin{document}").map(|i| i + "\\begin{document}".len())?;
+    let limit = line_start_at(main, first_sec.start);
+    if limit <= body {
+        return None;
+    }
+    const BACK_START: &[&str] = &["\\backmatter", "\\bmhead", "\\section*{Declarations}"];
+    let b = m.as_bytes();
+    let mut earliest: Option<usize> = None;
+    for pat in BACK_START {
+        let mut at = body;
+        while at < limit
+            && let Some(i) = m[at..limit].find(pat)
+        {
+            let pos = at + i;
+            let after = pos + pat.len();
+            let ok = pat.ends_with('}') || !b.get(after).is_some_and(u8::is_ascii_alphabetic);
+            if ok && depth_at(m, pos) == 0 {
+                earliest = Some(earliest.map_or(pos, |e| e.min(pos)));
+                break;
+            }
+            at = after;
+        }
+    }
+    let start = line_start_at(main, earliest?);
+    Some(start..limit)
+}
+
+/// Raw editable backmatter TeX in `main.tex`: everything between the last `\input{sections/...}`
+/// (or the title block if no sections exist) and `\bibliography` / `\printbibliography` /
+/// `\end{document}`. Does not include `\bibliography{...}` or `\end{document}`.
+pub fn back_tex(main: &str) -> String {
+    let m = masked(main);
+    let Some(doc) = m.find("\\begin{document}") else {
+        return String::new();
+    };
+    let body = doc + "\\begin{document}".len();
+    let inputs = body_section_inputs(&m);
+    let start = if let Some(last) = inputs.last() {
+        line_end_at(main, last.end)
+    } else {
+        let doc_end = m.rfind("\\end{document}").unwrap_or(m.len());
+        front_fields_end(main, &m, body, doc_end)
+    };
+    let end = back_region_end(main, &m, start, true);
+    if end <= start {
+        return String::new();
+    }
+    main[start..end].trim().to_string()
+}
+
+/// Any extra non-field TeX in the document body after the title block (`\title`, `\author`,
+/// `\abstract`, `\keywords`, `\maketitle`, etc.) and before the first section input.
+pub fn front_extra(main: &str) -> String {
+    let m = masked(main);
+    let Some(doc) = m.find("\\begin{document}") else {
+        return String::new();
+    };
+    let body = doc + "\\begin{document}".len();
+    let inputs = body_section_inputs(&m);
+    let Some(first) = inputs.first() else {
+        return String::new();
+    };
+    let limit = line_start_at(main, first.start);
+    if limit <= body {
+        return String::new();
+    }
+    let start = front_fields_end(main, &m, body, limit);
+    if limit <= start {
+        return String::new();
+    }
+    let slice = &main[start..limit];
+    // Ignore pure comment / blank lines so clean templates report empty front_extra.
+    let has_code = m[start..limit].lines().any(|l| !l.trim().is_empty());
+    if !has_code {
+        return String::new();
+    }
+    slice.trim().to_string()
+}
+
+/// If a legacy `main.tex` has `\backmatter` / `\bmhead` / `\section*{Declarations}` BEFORE the
+/// first `\input{sections/...}`, move that block cleanly to AFTER the last `\input{sections/...}`
+/// (before `\bibliography` / `\printbibliography` / `\end{document}`).
+pub fn normalize_backmatter_order_str(main: &str) -> String {
+    let m = masked(main);
+    let Some(misplaced) = misplaced_backmatter_span(main, &m) else {
+        return main.to_string();
+    };
+    let chunk = main[misplaced.clone()].trim().to_string();
+    if chunk.is_empty() {
+        return main.to_string();
+    }
+    // Remove misplaced block from before the first section.
+    let mut out = main.to_string();
+    out.replace_range(misplaced, "");
+    // Re-locate insertion point after the last section input (and before bibliography).
+    let m2 = masked(&out);
+    let inputs = body_section_inputs(&m2);
+    let Some(last) = inputs.last() else {
+        return main.to_string();
+    };
+    let after_secs = line_end_at(&out, last.end);
+    let region_end = back_region_end(&out, &m2, after_secs, true);
+    let existing = out[after_secs..region_end].trim();
+    let combined = if existing.is_empty() {
+        chunk
+    } else if existing.contains("\\backmatter") && chunk.starts_with("\\backmatter") {
+        let rest = chunk.trim_start_matches("\\backmatter").trim();
+        if rest.is_empty() { existing.to_string() } else { format!("{existing}\n\n{rest}") }
+    } else {
+        format!("{chunk}\n\n{existing}")
+    };
+    let rep = format!("\n{combined}\n\n");
+    out.replace_range(after_secs..region_end, &rep);
+    out
+}
+
+/// Replace the backmatter region in `main.tex` (everything between the last section `\input` and
+/// `\bibliography` / `\printbibliography` / `\end{document}`).
+/// - Empty `new_back` cleanly deletes the backmatter/declarations block (and any misplaced
+///   `\backmatter` before the sections) while preserving `\bibliography{...}` and `\end{document}`.
+/// - Non-empty `new_back` updates the backmatter region (and removes any misplaced `\backmatter`
+///   before the sections).
+pub fn update_back_str(main: &str, new_back: &str) -> Result<String, String> {
+    let trimmed = new_back.trim();
+    if !trimmed.is_empty() {
+        if !balanced(trimmed) {
+            return Err("大括號 { } 沒有成對".into());
+        }
+        if trimmed.contains("\\end{") && !trimmed.contains("\\begin{") {
+            return Err("內容不能有多出來的 \\end{…}".into());
+        }
+    }
+    // First remove any misplaced \backmatter / Declarations block sitting before the first section.
+    let mut out = main.to_string();
+    let m0 = masked(&out);
+    if let Some(misplaced) = misplaced_backmatter_span(&out, &m0) {
+        out.replace_range(misplaced, "");
+    }
+
+    let m = masked(&out);
+    let doc = m.find("\\begin{document}").ok_or("main.tex 沒有 \\begin{document}")?;
+    let body = doc + "\\begin{document}".len();
+    let inputs = body_section_inputs(&m);
+    let start = if let Some(last) = inputs.last() {
+        line_end_at(&out, last.end)
+    } else {
+        let doc_end = m.rfind("\\end{document}").unwrap_or(m.len());
+        front_fields_end(&out, &m, body, doc_end)
+    };
+    let new_m = masked(trimmed);
+    let includes_bib = new_m.contains("\\bibliography")
+        || new_m.contains("\\printbibliography")
+        || new_m.contains("\\begin{thebibliography}");
+    let end = back_region_end(&out, &m, start, !includes_bib);
+    if end < start {
+        return Err("無法定位 main.tex 的結尾區塊".into());
+    }
+    let replacement = if trimmed.is_empty() {
+        String::new()
+    } else {
+        let lead = if start > 0 && out[..start].ends_with("\n\n") { "" } else { "\n" };
+        format!("{lead}{trimmed}\n\n")
+    };
+    out.replace_range(start..end, &replacement);
+    Ok(out)
+}
+
+/// Find `needle` inside `haystack` (exact match first, then trimmed-line tolerant match),
+/// returning the byte range in `haystack`.
+fn find_snippet_range(haystack: &str, needle: &str) -> Option<Range<usize>> {
+    let n = needle.trim();
+    if n.is_empty() {
+        return None;
+    }
+    if let Some(pos) = haystack.find(needle) {
+        return Some(pos..pos + needle.len());
+    }
+    if let Some(pos) = haystack.find(n) {
+        return Some(pos..pos + n.len());
+    }
+    // Line-by-line trimmed match (tolerates CRLF / trailing spaces).
+    let n_lines: Vec<&str> = n.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if n_lines.is_empty() {
+        return None;
+    }
+    let mut h_lines: Vec<(usize, usize, &str)> = Vec::new();
+    let mut off = 0;
+    for raw_line in haystack.split_inclusive('\n') {
+        let end = off + raw_line.len();
+        let t = raw_line.trim();
+        if !t.is_empty() {
+            h_lines.push((off, end, t));
+        }
+        off = end;
+    }
+    if h_lines.len() < n_lines.len() {
+        return None;
+    }
+    for w in h_lines.windows(n_lines.len()) {
+        if w.iter().zip(&n_lines).all(|((_, _, hl), nl)| hl == nl) {
+            return Some(w[0].0..w[w.len() - 1].1);
+        }
+    }
+    None
+}
+
+/// Edit or delete a specific TeX snippet inside the editable `front_extra` or `back` regions of
+/// `main.tex`. Never modifies preamble, `\begin{document}`, `\end{document}`, section `\input`
+/// lines, or `\bibliography` commands.
+pub fn edit_main_snippet(main: &str, remove: &str, replace: Option<&str>) -> Result<String, String> {
+    let rem = remove.trim();
+    if rem.is_empty() {
+        return Err("要刪除或取代的內容不能空白".into());
+    }
+    let rep = replace.map(str::trim).unwrap_or("");
+    if !rep.is_empty() {
+        if !balanced(rep) {
+            return Err("大括號 { } 沒有成對".into());
+        }
+        if rep.contains("\\end{") && !rep.contains("\\begin{") {
+            return Err("內容不能有多出來的 \\end{…}".into());
+        }
+    }
+    // Never allow deleting structural document/section/bibliography commands via snippet edit.
+    let rem_m = masked(rem);
+    for forbidden in ["\\begin{document}", "\\end{document}", "\\input{sections/", "\\bibliography{", "\\printbibliography"] {
+        if rem_m.contains(forbidden) {
+            return Err(format!("無法透過片段編輯移除 {forbidden}"));
+        }
+    }
+
+    let m = masked(main);
+    let doc = m.find("\\begin{document}").ok_or("main.tex 沒有 \\begin{document}")?;
+    let body = doc + "\\begin{document}".len();
+    let inputs = body_section_inputs(&m);
+
+    // Build candidate editable regions: backmatter region first, then front-extra region.
+    let mut regions: Vec<Range<usize>> = Vec::new();
+    let back_start = if let Some(last) = inputs.last() {
+        line_end_at(main, last.end)
+    } else {
+        let doc_end = m.rfind("\\end{document}").unwrap_or(m.len());
+        front_fields_end(main, &m, body, doc_end)
+    };
+    let back_end = back_region_end(main, &m, back_start, true);
+    if back_end > back_start {
+        regions.push(back_start..back_end);
+    }
+    if let Some(first) = inputs.first() {
+        let limit = line_start_at(main, first.start);
+        let fe_start = front_fields_end(main, &m, body, limit);
+        if limit > fe_start {
+            regions.push(fe_start..limit);
+        }
+    }
+
+    for reg in regions {
+        let slice = &main[reg.clone()];
+        if let Some(rel) = find_snippet_range(slice, remove) {
+            let abs_start = reg.start + rel.start;
+            let abs_end = reg.start + rel.end;
+            let mut out = main.to_string();
+            if rep.is_empty() {
+                // Expand to full lines if nothing else sits on the start/end lines.
+                let ls = line_start_at(&out, abs_start);
+                let le = line_end_at(&out, abs_end);
+                let cut = if out[ls..abs_start].trim().is_empty() && out[abs_end..le].trim().is_empty() {
+                    // Also collapse a single extra blank line right after the deleted block.
+                    let mut end = le;
+                    if end < out.len() && out[end..].starts_with('\n') {
+                        end += 1;
+                    }
+                    ls..end
+                } else {
+                    abs_start..abs_end
+                };
+                out.replace_range(cut, "");
+            } else {
+                out.replace_range(abs_start..abs_end, rep);
+            }
+            return Ok(out);
+        }
+    }
+    Err("main.tex 的前後附錄區找不到指定內容".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,6 +1534,44 @@ mod tests {
         std::fs::write(dir.join("sn-bibliography.bib"), "").unwrap();
         assert_eq!(clean_unused_bib(&dir, tex), tex, "keep when file exists");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn back_tex_front_extra_update_and_normalize_handle_misplaced_backmatter() {
+        let legacy = "\\documentclass{sn-jnl}\n\\begin{document}\n\\title{T}\n\\abstract{Abs.}\n\\keywords{k1, k2}\n\\maketitle\n\n\\backmatter\n\n\\bmhead{Acknowledgements}\n[Acknowledgements.]\n\n\\section*{Declarations}\n\n\\bmhead{Funding}\n[Funding.]\n\n\\input{sections/01-intro}\n\\input{sections/02-methods}\n%% bib comment\n\\bibliography{refs}\n\\end{document}\n";
+
+        // Legacy paper exposes misplaced backmatter in front_extra
+        let fe = front_extra(legacy);
+        assert!(fe.contains("\\backmatter") && fe.contains("\\bmhead{Funding}"), "{fe}");
+
+        // Normalizing moves misplaced \backmatter cleanly after the last \input{sections/...} and before \bibliography
+        let norm = normalize_backmatter_order_str(legacy);
+        assert!(front_extra(&norm).is_empty(), "front_extra cleared after normalize: {}", front_extra(&norm));
+        let last_sec = norm.rfind("\\input{sections/02-methods}").unwrap();
+        let bm = norm.find("\\backmatter").unwrap();
+        let bib = norm.find("\\bibliography{refs}").unwrap();
+        assert!(last_sec < bm && bm < bib, "backmatter must sit between last section and bibliography:\n{norm}");
+        assert!(norm.contains("%% bib comment\n\\bibliography{refs}"), "comment before bib kept:\n{norm}");
+        assert!(back_tex(&norm).contains("\\bmhead{Funding}") && !back_tex(&norm).contains("\\bibliography"));
+
+        // update_back_str with empty string deletes both misplaced and trailing backmatter while preserving sections & bib
+        let deleted = update_back_str(legacy, "").unwrap();
+        assert!(!deleted.contains("\\backmatter") && !deleted.contains("\\bmhead{Funding}"), "{deleted}");
+        assert!(deleted.contains("\\input{sections/01-intro}") && deleted.contains("\\bibliography{refs}"), "{deleted}");
+
+        // update_back_str with new content replaces cleanly after sections
+        let replaced = update_back_str(legacy, "\\backmatter\n\n\\bmhead{Funding}\nGrant 42.").unwrap();
+        assert!(replaced.rfind("\\input{sections/02-methods}").unwrap() < replaced.find("\\backmatter").unwrap());
+        assert!(replaced.find("Grant 42.").unwrap() < replaced.find("\\bibliography{refs}").unwrap());
+        assert!(!replaced.contains("[Funding.]"), "{replaced}");
+
+        // edit_main_snippet can delete or edit a single paragraph in either front_extra or backmatter
+        let snipped = edit_main_snippet(&norm, "\\bmhead{Funding}\n[Funding.]", None).unwrap();
+        assert!(!snipped.contains("\\bmhead{Funding}") && snipped.contains("\\bmhead{Acknowledgements}"), "{snipped}");
+        let edited = edit_main_snippet(legacy, "\\bmhead{Funding}\n[Funding.]", Some("\\bmhead{Funding}\nNo funding.")).unwrap();
+        assert!(edited.contains("\\bmhead{Funding}\nNo funding.") && !edited.contains("[Funding.]"), "{edited}");
+        // Refuses deleting structural commands
+        assert!(edit_main_snippet(&norm, "\\bibliography{refs}", None).is_err());
     }
 }
 

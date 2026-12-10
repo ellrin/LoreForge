@@ -2738,6 +2738,8 @@ async fn get_paper(State(s): State<Shared>, AxPath(name): AxPath<String>) -> imp
             "numbers": numbers,
             "front": front,
             "back": back,
+            "back_tex": pc_core::front::back_tex(&main),
+            "front_extra": pc_core::front::front_extra(&main),
             "fields": pc_core::front::fields_in(&dir, &main),
             "bibliography": bibliography,
             "meta": m,
@@ -3008,7 +3010,72 @@ async fn put_front(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
     let (front, back) = preview::front_back_in(&out, pc_core::open::is_custom(&dir));
-    Json(serde_json::json!({ "front": front, "back": back, "fields": pc_core::front::fields_in(&dir, &out) })).into_response()
+    Json(serde_json::json!({
+        "front": front,
+        "back": back,
+        "back_tex": pc_core::front::back_tex(&out),
+        "front_extra": pc_core::front::front_extra(&out),
+        "fields": pc_core::front::fields_in(&dir, &out),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct BackEdit {
+    /// Full replacement for the backmatter/declarations region (`""` deletes it cleanly).
+    #[serde(default)]
+    tex: Option<String>,
+    /// Specific TeX snippet/paragraph to remove (or replace) inside front-extra or backmatter.
+    #[serde(default)]
+    remove: Option<String>,
+    /// Optional replacement text for `remove`.
+    #[serde(default)]
+    replace: Option<String>,
+    /// Move any misplaced `\backmatter` before sections to after the last section input.
+    #[serde(default)]
+    normalize: bool,
+}
+
+/// Edit or delete the backmatter/declarations block, or remove/edit a specific snippet inside
+/// front-extra or backmatter in `main.tex`.
+async fn put_back(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Json<BackEdit>) -> impl IntoResponse {
+    let dir = match paper_dir(&s, &name).await { Ok(d) => d, Err(r) => return r };
+    let path = pc_core::open::main_file(&dir);
+    let main = match std::fs::read_to_string(&path) { Ok(m) => m, Err(e) => return bad(&e.to_string()) };
+    let out = if let Some(rem) = b.remove.as_deref().filter(|r| !r.trim().is_empty()) {
+        match pc_core::front::edit_main_snippet(&main, rem, b.replace.as_deref()) {
+            Ok(o) => o,
+            Err(e) => return bad(&e),
+        }
+    } else if let Some(tex) = b.tex.as_deref() {
+        match pc_core::front::update_back_str(&main, tex) {
+            Ok(o) => o,
+            Err(e) => return bad(&e),
+        }
+    } else if b.normalize {
+        pc_core::front::normalize_backmatter_order_str(&main)
+    } else {
+        return bad("missing tex or remove");
+    };
+    if out != main {
+        if let Err(e) = paper::write_atomic(&path, &out) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+    let (front, back) = preview::front_back_in(&out, pc_core::open::is_custom(&dir));
+    Json(serde_json::json!({
+        "front": front,
+        "back": back,
+        "back_tex": pc_core::front::back_tex(&out),
+        "front_extra": pc_core::front::front_extra(&out),
+        "fields": pc_core::front::fields_in(&dir, &out),
+    }))
+    .into_response()
+}
+
+/// Delete the backmatter/declarations region cleanly (preserving sections and bibliography).
+async fn delete_back(State(s): State<Shared>, AxPath(name): AxPath<String>) -> impl IntoResponse {
+    put_back(State(s), AxPath(name), Json(BackEdit { tex: Some(String::new()), ..Default::default() })).await
 }
 
 #[derive(Deserialize)]
@@ -3404,6 +3471,8 @@ async fn add_review_comment(State(s): State<Shared>, AxPath(name): AxPath<String
 #[derive(Deserialize)]
 struct CommentEdit {
     #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
     reply: Option<String>,
     #[serde(default)]
     resolved: Option<bool>,
@@ -3414,6 +3483,9 @@ async fn edit_review_comment(State(s): State<Shared>, AxPath((name, id)): AxPath
     let _g = REVIEW_LOCK.lock().await;
     let mut r = pc_core::review::load(&dir);
     let Some(c) = r.comments.iter_mut().find(|c| c.id == id) else { return bad("沒有這則註解") };
+    if let Some(body) = b.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        c.text = body.into();
+    }
     if let Some(text) = b.reply.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         c.replies.push(pc_core::review::Reply { id: pc_core::review::new_id("r"), author: review_author(), at: pc_core::review::now(), text: text.into(), extra: Default::default() });
     }
@@ -3992,6 +4064,7 @@ pub fn router(paths: Paths) -> Router {
         .route("/api/papers/{name}/stand-ins", get(floats::stand_ins_route))
         .route("/api/papers/{name}/figures", post(put_figure).layer(axum::extract::DefaultBodyLimit::max(50 * 1024 * 1024)))
         .route("/api/papers/{name}/front", put(put_front))
+        .route("/api/papers/{name}/back", put(put_back).delete(delete_back))
         .route("/api/papers/{name}/meta", put(put_meta))
         .route("/api/people", get(people).post(add_person))
         .route("/api/wizard/outline", post(wizard_outline))

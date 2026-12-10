@@ -1377,7 +1377,7 @@ fn pack_with(g: &Graph, f: &Format, m: &Measure, arrangement: &str, air: &Air, b
             })
             .collect()
     };
-    let lay = Layout { nodes, panels, regions, legend: Vec::new(), swatches: Vec::new(), bounds: Rect::new(0.0, 0.0, pw, ph), scale: 1.0 };
+    let lay = Layout { nodes, panels, regions, legend: Vec::new(), swatches: Vec::new(), edge_labels: Default::default(), bounds: Rect::new(0.0, 0.0, pw, ph), scale: 1.0 };
     let cover = tight.iter().map(|r| r.w * r.h).sum::<f64>() / (pw * ph);
     Some((Packed { layout: lay, graph, text_pt: cx.fs * f.width_pt / pw, cover, areas: out_areas, slack: (1.0 - ft.used.0 / pw, 1.0 - ft.used.1 / ph), notes, crowded, small: false, unmet }, want))
 }

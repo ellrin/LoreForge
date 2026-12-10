@@ -89,20 +89,81 @@
     katexLoading = new Promise((ok) => { const s = h("script", { src: `${base}/katex/katex.min.js` }); s.onload = ok; s.onerror = ok; document.head.append(s); });
     return katexLoading;
   }
-  function tex(s) {
+  function tex(s, macros = {}) {
     const span = h("span");
     String(s ?? "").split(/(\$[^$]+\$)/).forEach((part) => {
       if (/^\$[^$]+\$$/.test(part) && window.katex) {
         const m = h("span");
-        try { window.katex.render(part.slice(1, -1), m, { throwOnError: false }); } catch { m.textContent = part; }
+        try { window.katex.render(part.slice(1, -1), m, { throwOnError: false, macros }); } catch { m.textContent = part; }
         span.append(m);
       } else span.append(part);
     });
     return span;
   }
+  function renderKatexExpr(latex, macros = {}) {
+    const m = h("span", { class: "lf-katex" });
+    const raw = String(latex ?? "").replace(/^\$|\$$/g, "");
+    if (window.katex && raw) {
+      try { window.katex.render(raw, m, { throwOnError: false, macros }); return m; } catch {}
+    }
+    m.textContent = raw ? `$${raw}$` : "";
+    return m;
+  }
 
   const DASHES = [["solid", "實線"], ["dash", "虛線"], ["sysDash", "短虛線"], ["sysDot", "點線"], ["lgDash", "長虛線"], ["dashDot", "虛點線"]];
-  const DASH_SVG = { solid: "", dash: "4 3", sysDash: "3 1", sysDot: "1 1", lgDash: "8 3", dashDot: "4 3 1 3", lgDashDot: "8 3 1 3" };
+  const DASH_SVG = { solid: "", dash: "4 3", sysDash: "3 1", sysDot: "1 1", lgDash: "8 3", dashDot: "4 3 1 3", lgDashDot: "8 3 1 3", dashed: "4 3", dotted: "1.5 2", none: "" };
+  const THEME_SWATCHES = [
+    { id: "none",   label: "無", fill: null,      line: "#94a3b8" },
+    { id: "white",  label: "白", fill: "#ffffff", line: "#cbd5e1" },
+    { id: "blue",   label: "藍", fill: "#dbeafe", line: "#2563eb" },
+    { id: "teal",   label: "青", fill: "#ccfbf1", line: "#0d9488" },
+    { id: "green",  label: "綠", fill: "#dcfce7", line: "#16a34a" },
+    { id: "orange", label: "橘", fill: "#ffedd5", line: "#ea580c" },
+    { id: "red",    label: "紅", fill: "#fee2e2", line: "#dc2626" },
+    { id: "purple", label: "紫", fill: "#f3e8ff", line: "#7c3aed" },
+    { id: "pink",   label: "粉", fill: "#fce7f3", line: "#db2777" },
+    { id: "yellow", label: "黃", fill: "#fef9c3", line: "#ca8a04" },
+    { id: "brown",  label: "棕", fill: "#efebe9", line: "#795548" },
+    { id: "grey",   label: "灰", fill: "#f1f5f9", line: "#64748b" },
+  ];
+  const TEXT_SWATCHES = [
+    { id: "",       label: "預設", hex: "#1e293b" },
+    { id: "000000", label: "黑",   hex: "#000000" },
+    { id: "FFFFFF", label: "白",   hex: "#ffffff" },
+    { id: "blue",   label: "藍",   hex: "#1d4ed8" },
+    { id: "teal",   label: "青",   hex: "#0f766e" },
+    { id: "green",  label: "綠",   hex: "#15803d" },
+    { id: "orange", label: "橘",   hex: "#c2410c" },
+    { id: "red",    label: "紅",   hex: "#b91c1c" },
+    { id: "purple", label: "紫",   hex: "#6d28d9" },
+    { id: "grey",   label: "灰",   hex: "#475569" },
+  ];
+  const NODE_DASHES = [["solid", "實線"], ["dashed", "虛線"], ["dotted", "點線"], ["none", "無框"]];
+  const NODE_LINE_WS = [["0.6", "細"], ["1.0", "標"], ["1.8", "粗"]];
+  const NODE_SHAPES = [["rect", "方框"], ["round", "圓角"], ["pill", "膠囊"], ["trapezoid", "梯形"], ["ellipse", "橢圓"], ["can", "圓柱"]];
+  const EDGE_SHADES = [["light", "淺"], ["medium", "中"], ["dark", "深"]];
+  const EDGE_DASHES_QUICK = [["solid", "實線"], ["dash", "虛線"], ["sysDash", "短虛線"], ["sysDot", "點線"], ["dashDot", "虛點線"]];
+  const EDGE_WIDTHS = [["0.7", "細"], ["1.2", "標"], ["2.0", "粗"], ["3.0", "特粗"]];
+  const CREATOR_SHAPES = [
+    ["rect", "方框"], ["round", "圓角"], ["pill", "膠囊"], ["trapezoid", "梯形"],
+    ["hexagon", "六邊形"], ["cylinder", "圓柱"], ["encoder", "編碼器"], ["decoder", "解碼器"], ["layers", "多層堆疊"],
+  ];
+  const CREATOR_BADGES = [["", "無"], ["snowflake", "❄ 凍結"], ["flame", "🔥 可訓練"], ["lock", "🔒 鎖定"]];
+  function resolveSwatchCss(val, role = "fill") {
+    const v = String(val ?? "").trim();
+    if (!v || v === "none") return null;
+    if (/^#?[0-9a-fA-F]{6}$/.test(v)) return v.startsWith("#") ? v : `#${v}`;
+    const sw = THEME_SWATCHES.find((s) => s.id === v.toLowerCase());
+    if (sw) return role === "line" ? sw.line : (sw.fill || sw.line);
+    return null;
+  }
+  function colorInputHex(val, fallback = "#2563eb", role = "fill") {
+    const css = resolveSwatchCss(val, role);
+    return css && /^#[0-9a-fA-F]{6}$/.test(css) ? css.toLowerCase() : fallback;
+  }
+  function hexToDsl(val) {
+    return String(val ?? "").replace(/^#/, "").toUpperCase();
+  }
   const LINE_NAMES = { data: "資料流", side: "支線", supervision: "監督", feedback: "回饋", "loss-out": "損失輸出", compare: "比較", optional: "可選", shared: "共享權重", skip: "跳接", concat: "串接", down: "降採樣", up: "升採樣", cross: "跨區塊", stage: "階段", repeat: "重複", zoom: "放大" };
   const RATIOS = [[null, "自動"], [[16, 9], "16:9"], [[3, 2], "3:2"], [[5, 6], "5:6"]];
   const CRITIQUE_TAGS = [
@@ -159,13 +220,409 @@
     return s.replace(/\s{2,}/g, " ").replace(/[;,:：；]\s*$/, "").trim();
   }
 
-  // ── DSL surgical helpers for inline node editing & module drawer ──
+  // ── DSL surgical helpers for inline node/edge/chart editing & module drawer ──
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const escQ = (s) => String(s ?? "").replace(/"/g, '\\"');
   const labelToEdit = (s) => String(s ?? "").replace(/\\\\/g, "\n");
   const editToLabel = (s) => String(s ?? "").replace(/\r?\n/g, "\\\\");
   function nodeLineRe(id) {
     return new RegExp(`^(\\s*)(${escRe(id)}):(\\s+)(\\S+)(.*)$`);
+  }
+  function tokenizeDslLine(raw) {
+    const line = String(raw ?? "");
+    const indent = /^(\s*)/.exec(line)[1];
+    let i = indent.length;
+    const tokens = [];
+    let comment = "";
+    while (i < line.length) {
+      const ch = line[i];
+      if (/\s/.test(ch)) { i++; continue; }
+      if (ch === "#") { comment = line.slice(i); break; }
+      if (ch === '"') {
+        const start = i++;
+        let text = "";
+        while (i < line.length) {
+          if (line[i] === "\\" && line[i + 1] === '"') { text += '"'; i += 2; }
+          else if (line[i] === '"') { i++; break; }
+          else { text += line[i++]; }
+        }
+        tokens.push({ type: "quoted", raw: line.slice(start, i), text });
+      } else {
+        const start = i;
+        let depth = 0, inQ = false;
+        while (i < line.length) {
+          const c = line[i];
+          if (inQ) {
+            if (c === "\\" && line[i + 1] === '"') { i += 2; continue; }
+            if (c === '"') inQ = false;
+            i++;
+            continue;
+          }
+          if (c === "[") depth++;
+          else if (c === "]" && depth > 0) depth--;
+          else if (c === '"') {
+            if (depth > 0 || (i > start && line[i - 1] === "=")) { inQ = true; i++; continue; }
+            break;
+          } else if (depth === 0 && (/\s/.test(c) || c === "#")) {
+            break;
+          }
+          i++;
+        }
+        const word = line.slice(start, i);
+        tokens.push({ type: "word", raw: word, text: word });
+      }
+    }
+    return { indent, tokens, comment };
+  }
+  function parseEdgeLine(raw) {
+    const { indent, tokens, comment } = tokenizeDslLine(raw);
+    if (!tokens.length) return null;
+    if (tokens[0].type === "word" && /^(panel|region|var|fig|align|arrange|template|legend)$/.test(tokens[0].raw)) return null;
+    if (!tokens.some((t) => t.type === "word" && t.raw === "->")) return null;
+    const chain = [];
+    const rest = [];
+    let expectNode = true, inRest = false;
+    for (const t of tokens) {
+      if (!inRest && t.type === "word" && t.raw === "->") {
+        expectNode = true;
+      } else if (!inRest && expectNode && t.type === "word") {
+        const ci = t.raw.indexOf(":");
+        if (ci >= 0) {
+          const lhs = t.raw.slice(0, ci);
+          const rhs = t.raw.slice(ci);
+          if (lhs) chain.push(lhs);
+          rest.push({ type: "word", raw: rhs, text: rhs });
+          expectNode = false;
+          inRest = true;
+        } else {
+          chain.push(t.raw);
+          expectNode = false;
+        }
+      } else {
+        inRest = true;
+        rest.push(t);
+      }
+    }
+    if (chain.length < 2) return null;
+    return { indent, chain, rest, comment };
+  }
+  function edgePairsOf(chain, counts) {
+    const pairs = [];
+    for (let i = 0; i + 1 < chain.length; i++) {
+      const rawFrom = chain[i];
+      const rawTo = chain[i + 1];
+      const from = rawFrom.includes(">") ? rawFrom.split(">")[0] : rawFrom;
+      const to = rawTo;
+      const base = `${from}>${to}`;
+      const nth = (counts.get(base) || 0) + 1;
+      counts.set(base, nth);
+      const key = nth <= 1 ? base : `${base}#${nth}`;
+      pairs.push({ idx: i, rawFrom, rawTo, from, to, base, nth, key });
+    }
+    return pairs;
+  }
+  function formatEdgeLine(indent, chain, restTokens, comment = "") {
+    const restStr = restTokens.length ? ` ${restTokens.map((t) => t.raw).join(" ")}` : "";
+    const comStr = comment ? ` ${comment}` : "";
+    return `${indent}${chain.join(" -> ")}${restStr}${comStr}`;
+  }
+  function dslDeleteEdge(dsl, edgeKey) {
+    const counts = new Map();
+    const out = [];
+    for (const line of String(dsl ?? "").split("\n")) {
+      const parsed = parseEdgeLine(line);
+      if (!parsed) { out.push(line); continue; }
+      const pairs = edgePairsOf(parsed.chain, counts);
+      const hit = pairs.find((p) => p.key === edgeKey);
+      if (!hit) { out.push(line); continue; }
+      const left = parsed.chain.slice(0, hit.idx + 1);
+      const right = parsed.chain.slice(hit.idx + 1);
+      let usedComment = false;
+      if (left.length >= 2) {
+        out.push(formatEdgeLine(parsed.indent, left, parsed.rest, parsed.comment));
+        usedComment = true;
+      }
+      if (right.length >= 2) {
+        out.push(formatEdgeLine(parsed.indent, right, parsed.rest, usedComment ? "" : parsed.comment));
+      }
+    }
+    return out.join("\n");
+  }
+  function dslGetEdgeAttrs(dsl, edgeKey) {
+    const counts = new Map();
+    for (const line of String(dsl ?? "").split("\n")) {
+      const parsed = parseEdgeLine(line);
+      if (!parsed) continue;
+      const pairs = edgePairsOf(parsed.chain, counts);
+      if (!pairs.some((p) => p.key === edgeKey)) continue;
+      const attrs = { color: "", shade: "", dash: "", width: "", label: "", curve: false };
+      for (const t of parsed.rest) {
+        if (t.type === "quoted") {
+          if (!attrs.label) attrs.label = t.text;
+        } else if (t.type === "word") {
+          if (t.raw === "curve") attrs.curve = true;
+          else if (t.raw.startsWith("color=")) attrs.color = String(parseDslValue(t.raw.slice(6)));
+          else if (t.raw.startsWith("shade=")) attrs.shade = String(parseDslValue(t.raw.slice(6)));
+          else if (t.raw.startsWith("dash=")) attrs.dash = String(parseDslValue(t.raw.slice(5)));
+          else if (t.raw.startsWith("width=")) attrs.width = String(parseDslValue(t.raw.slice(6)));
+        }
+      }
+      return attrs;
+    }
+    return { color: "", shade: "", dash: "", width: "", label: "", curve: false };
+  }
+  function dslSetEdgeAttr(dsl, edgeKey, key, val) {
+    const counts = new Map();
+    const out = [];
+    for (const line of String(dsl ?? "").split("\n")) {
+      const parsed = parseEdgeLine(line);
+      if (!parsed) { out.push(line); continue; }
+      const pairs = edgePairsOf(parsed.chain, counts);
+      const hit = pairs.find((p) => p.key === edgeKey);
+      if (!hit) { out.push(line); continue; }
+      let nextRest = [...parsed.rest];
+      if (key === "curve") {
+        nextRest = nextRest.filter((t) => !(t.type === "word" && t.raw === "curve"));
+        if (val) nextRest.push({ type: "word", raw: "curve", text: "curve" });
+      } else if (key === "label") {
+        const clean = String(val ?? "");
+        const qi = nextRest.findIndex((t) => t.type === "quoted");
+        if (!clean) {
+          if (qi >= 0) nextRest.splice(qi, 1);
+        } else {
+          const tok = { type: "quoted", raw: `"${escQ(clean)}"`, text: clean };
+          if (qi >= 0) nextRest[qi] = tok;
+          else nextRest.push(tok);
+        }
+      } else {
+        const remove = val === null || val === undefined || val === "";
+        const formatted = remove ? "" : `${key}=${formatDslParamValue(val)}`;
+        let replaced = false;
+        const rebuilt = [];
+        for (const t of nextRest) {
+          if (t.type === "word" && t.raw.startsWith(`${key}=`)) {
+            replaced = true;
+            if (!remove) rebuilt.push({ type: "word", raw: formatted, text: formatted });
+          } else {
+            rebuilt.push(t);
+          }
+        }
+        if (!replaced && !remove) rebuilt.push({ type: "word", raw: formatted, text: formatted });
+        nextRest = rebuilt;
+      }
+      if (parsed.chain.length === 2) {
+        out.push(formatEdgeLine(parsed.indent, parsed.chain, nextRest, parsed.comment));
+      } else {
+        const left = parsed.chain.slice(0, hit.idx + 1);
+        const right = parsed.chain.slice(hit.idx + 1);
+        if (left.length >= 2) out.push(formatEdgeLine(parsed.indent, left, parsed.rest));
+        out.push(formatEdgeLine(parsed.indent, [parsed.chain[hit.idx], parsed.chain[hit.idx + 1]], nextRest, parsed.comment));
+        if (right.length >= 2) out.push(formatEdgeLine(parsed.indent, right, parsed.rest));
+      }
+    }
+    return out.join("\n");
+  }
+  function dslIsEdgeCurved(dsl, edgeKey) {
+    return dslGetEdgeAttrs(dsl, edgeKey).curve;
+  }
+  function dslSetEdgeCurve(dsl, edgeKey, curved) {
+    return dslSetEdgeAttr(dsl, edgeKey, "curve", Boolean(curved));
+  }
+  function dslReverseEdge(dsl, edgeKey) {
+    const counts = new Map();
+    const out = [];
+    for (const line of String(dsl ?? "").split("\n")) {
+      const parsed = parseEdgeLine(line);
+      if (!parsed) { out.push(line); continue; }
+      const pairs = edgePairsOf(parsed.chain, counts);
+      const hit = pairs.find((p) => p.key === edgeKey);
+      if (!hit) { out.push(line); continue; }
+      const revRest = parsed.rest.map((t) => {
+        if (t.type !== "word") return t;
+        if (t.raw.startsWith("from=")) return { ...t, raw: "to=" + t.raw.slice(5), text: "to=" + t.raw.slice(5) };
+        if (t.raw.startsWith("to=")) return { ...t, raw: "from=" + t.raw.slice(3), text: "from=" + t.raw.slice(3) };
+        return t;
+      });
+      if (parsed.chain.length === 2) {
+        out.push(formatEdgeLine(parsed.indent, [hit.to, hit.from], revRest, parsed.comment));
+      } else {
+        const left = parsed.chain.slice(0, hit.idx + 1);
+        const right = parsed.chain.slice(hit.idx + 1);
+        if (left.length >= 2) out.push(formatEdgeLine(parsed.indent, left, parsed.rest));
+        out.push(formatEdgeLine(parsed.indent, [hit.to, hit.from], revRest, parsed.comment));
+        if (right.length >= 2) out.push(formatEdgeLine(parsed.indent, right, parsed.rest));
+      }
+    }
+    return out.join("\n");
+  }
+  function dslInsertEdge(dsl, from, to, kind = "data") {
+    const text = String(dsl ?? "");
+    const lines = text.split("\n");
+    const stack = [];
+    const nodePanel = new Map();
+    const panelEnd = new Map();
+    let curPanel = "";
+    for (let i = 0; i < lines.length; i++) {
+      const { indent, tokens } = tokenizeDslLine(lines[i]);
+      if (!tokens.length) continue;
+      const head = tokens[0].type === "word" ? tokens[0].raw : "";
+      if (head === "panel") {
+        const pid = tokens[1]?.text || "";
+        stack.push({ kind: "panel", id: pid, indent });
+        curPanel = pid;
+      } else if (head === "region") {
+        stack.push({ kind: "region", id: tokens[1]?.text || "", indent });
+      } else if (head === "end") {
+        const popped = stack.pop();
+        if (popped?.kind === "panel") {
+          panelEnd.set(popped.id, { lineIdx: i, indent: popped.indent });
+          const outer = [...stack].reverse().find((s) => s.kind === "panel");
+          curPanel = outer ? outer.id : "";
+        }
+      } else if (head.endsWith(":") && head.length > 1) {
+        nodePanel.set(head.slice(0, -1), curPanel);
+      }
+    }
+    const pFrom = nodePanel.get(from) ?? "";
+    const pTo = nodePanel.get(to) ?? "";
+    if (pFrom && pFrom === pTo && panelEnd.has(pFrom)) {
+      const { lineIdx, indent } = panelEnd.get(pFrom);
+      lines.splice(lineIdx, 0, `${indent}  ${from} -> ${to} : ${kind || "data"}`);
+      return lines.join("\n");
+    }
+    const cross = Boolean((pFrom || pTo) && pFrom !== pTo);
+    const effKind = cross && kind === "data" ? "cross" : (kind || "data");
+    const edgeLine = `${from} -> ${to} : ${effKind}`;
+    const clean = text.endsWith("\n") ? text : (text ? `${text}\n` : "");
+    return `${clean}${edgeLine}\n`;
+  }
+  function dslDuplicateNode(dsl, nodeId) {
+    const text = String(dsl ?? "");
+    const lines = text.split("\n");
+    const re = nodeLineRe(nodeId);
+    const idx = lines.findIndex((l) => re.test(l));
+    if (idx < 0) return { dsl: text, id: null };
+    const used = new Set();
+    for (const m of text.matchAll(/^\s*([A-Za-z_][\w-]*):/gm)) used.add(m[1]);
+    const base = nodeId.replace(/_\d+$/, "") || nodeId;
+    let newId = `${base}_2`;
+    for (let k = 2; used.has(newId); k++) newId = `${base}_${k}`;
+    const m = re.exec(lines[idx]);
+    const [, indent, , sp, mod, rest] = m;
+    lines.splice(idx + 1, 0, `${indent}${newId}:${sp}${mod}${rest}`);
+    return { dsl: lines.join("\n"), id: newId };
+  }
+  function parseDslValue(rawVal) {
+    if (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) {
+      return rawVal.slice(1, -1).replace(/\\"/g, '"');
+    }
+    if (rawVal === "true") return true;
+    if (rawVal === "false") return false;
+    if (rawVal.startsWith("[") && rawVal.endsWith("]")) {
+      try {
+        const parsed = JSON.parse(rawVal);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+      const inner = rawVal.slice(1, -1).trim();
+      if (!inner) return [];
+      return inner.split(",").map((part) => parseDslValue(part.trim()));
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(rawVal) && rawVal.length !== 6) {
+      const num = Number(rawVal);
+      if (Number.isFinite(num)) return num;
+    }
+    return rawVal;
+  }
+  function dslGetNodeParams(dsl, nodeId) {
+    const re = nodeLineRe(nodeId);
+    const params = {};
+    for (const line of String(dsl ?? "").split("\n")) {
+      const m = re.exec(line);
+      if (!m) continue;
+      const { tokens } = tokenizeDslLine(m[5]);
+      for (const t of tokens) {
+        if (t.type !== "word") continue;
+        const eq = t.raw.indexOf("=");
+        if (eq > 0) {
+          const k = t.raw.slice(0, eq);
+          const v = t.raw.slice(eq + 1);
+          params[k] = parseDslValue(v);
+        } else {
+          params[t.raw] = true;
+        }
+      }
+      break;
+    }
+    return params;
+  }
+  function formatDslParamValue(value) {
+    if (Array.isArray(value)) {
+      if (value.every((v) => typeof v === "number" && Number.isFinite(v))) {
+        return `[${value.join(",")}]`;
+      }
+      return `[${value.map((v) => `"${escQ(String(v ?? ""))}"`).join(",")}]`;
+    }
+    if (typeof value === "boolean") return value ? "true" : "false";
+    if (typeof value === "number") return String(value);
+    const s = String(value);
+    return /[\s"#]/.test(s) ? `"${escQ(s)}"` : s;
+  }
+  function dslSetNodeParam(dsl, nodeId, key, value) {
+    const re = nodeLineRe(nodeId);
+    const remove = value === null || value === undefined || value === "";
+    const formatted = remove ? "" : `${key}=${formatDslParamValue(value)}`;
+    return String(dsl ?? "").split("\n").map((line) => {
+      const m = re.exec(line);
+      if (!m) return line;
+      const [, indent, nid, sp, mod, rest] = m;
+      const { tokens, comment } = tokenizeDslLine(rest);
+      let found = false;
+      const next = [];
+      for (const t of tokens) {
+        const isMatch = t.type === "word" && (t.raw === key || t.raw.startsWith(`${key}=`));
+        if (isMatch) {
+          found = true;
+          if (!remove) next.push({ type: "word", raw: formatted, text: formatted });
+        } else {
+          next.push(t);
+        }
+      }
+      if (!found && !remove) next.push({ type: "word", raw: formatted, text: formatted });
+      const restStr = next.length ? ` ${next.map((t) => t.raw).join(" ")}` : "";
+      const comStr = comment ? ` ${comment}` : "";
+      return `${indent}${nid}:${sp}${mod}${restStr}${comStr}`;
+    }).join("\n");
+  }
+  function dslSetNodeFlag(dsl, nodeId, flag, enabled) {
+    const re = nodeLineRe(nodeId);
+    return String(dsl ?? "").split("\n").map((line) => {
+      const m = re.exec(line);
+      if (!m) return line;
+      const [, indent, nid, sp, mod, rest] = m;
+      const { tokens, comment } = tokenizeDslLine(rest);
+      const next = tokens.filter((t) => !(t.type === "word" && (t.raw === flag || t.raw.startsWith(`${flag}=`))));
+      if (enabled) next.push({ type: "word", raw: flag, text: flag });
+      const restStr = next.length ? ` ${next.map((t) => t.raw).join(" ")}` : "";
+      const comStr = comment ? ` ${comment}` : "";
+      return `${indent}${nid}:${sp}${mod}${restStr}${comStr}`;
+    }).join("\n");
+  }
+  function dslClearNodeStyle(dsl, nodeId) {
+    const keys = ["fill", "line", "text", "dash", "line_w", "radius", "shape", "alpha", "bold", "small"];
+    let d = String(dsl ?? "");
+    for (const k of keys) d = dslSetNodeParam(d, nodeId, k, null);
+    return d;
+  }
+  function dslGetNodeLabel(dsl, id) {
+    const re = nodeLineRe(id);
+    for (const line of String(dsl ?? "").split("\n")) {
+      const m = re.exec(line);
+      if (!m) continue;
+      const { tokens } = tokenizeDslLine(m[5]);
+      const q = tokens.find((t) => t.type === "quoted");
+      return q ? q.text : "";
+    }
+    return "";
   }
   function dslSetNodeLabel(dsl, id, label) {
     const re = nodeLineRe(id);
@@ -179,6 +636,152 @@
       if (lm) return `${indent}${nid}:${sp}${mod}${lm[1]}${quoted}${lm[3]}`;
       return `${indent}${nid}:${sp}${mod} ${quoted}${rest}`;
     }).join("\n");
+  }
+  function panelLineRe(panelId) {
+    return new RegExp(`^(\\s*)(panel|region)(\\s+)(${escRe(panelId)})(\\s+.*)?$`);
+  }
+  function dslGetPanelAttrs(dsl, panelId) {
+    const re = panelLineRe(panelId);
+    for (const line of String(dsl ?? "").split("\n")) {
+      const m = re.exec(line);
+      if (!m) continue;
+      const { tokens } = tokenizeDslLine(m[5] || "");
+      const out = { kind: m[2], title: "", tint: "", line: "", round: false };
+      for (const t of tokens) {
+        if (t.type === "quoted") { if (!out.title) out.title = t.text; }
+        else if (t.type === "word") {
+          if (["solid", "dashed", "dotted", "none"].includes(t.raw)) out.line = t.raw;
+          else if (t.raw === "round") out.round = true;
+          else if (t.raw.startsWith("tint=")) out.tint = String(parseDslValue(t.raw.slice(5)));
+          else if (t.raw.startsWith("line=")) out.line = String(parseDslValue(t.raw.slice(5)));
+        }
+      }
+      return out;
+    }
+    return { kind: "panel", title: "", tint: "", line: "", round: false };
+  }
+  function dslSetPanelTitle(dsl, panelId, title) {
+    const re = panelLineRe(panelId);
+    const clean = String(title ?? "");
+    return String(dsl ?? "").split("\n").map((line) => {
+      const m = re.exec(line);
+      if (!m) return line;
+      const [, indent, kw, sp, pid, rest = ""] = m;
+      const { tokens, comment } = tokenizeDslLine(rest);
+      const qi = tokens.findIndex((t) => t.type === "quoted");
+      if (!clean) {
+        if (qi >= 0) tokens.splice(qi, 1);
+      } else {
+        const tok = { type: "quoted", raw: `"${escQ(clean)}"`, text: clean };
+        if (qi >= 0) tokens[qi] = tok;
+        else tokens.unshift(tok);
+      }
+      const restStr = tokens.length ? ` ${tokens.map((t) => t.raw).join(" ")}` : "";
+      const comStr = comment ? ` ${comment}` : "";
+      return `${indent}${kw}${sp}${pid}${restStr}${comStr}`;
+    }).join("\n");
+  }
+  function dslSetPanelAttr(dsl, panelId, key, val) {
+    const re = panelLineRe(panelId);
+    return String(dsl ?? "").split("\n").map((line) => {
+      const m = re.exec(line);
+      if (!m) return line;
+      const [, indent, kw, sp, pid, rest = ""] = m;
+      const { tokens, comment } = tokenizeDslLine(rest);
+      let next = [...tokens];
+      if (key === "line" || key === "border") {
+        next = next.filter((t) => !(t.type === "word" && (["solid", "dashed", "dotted", "none"].includes(t.raw) || t.raw.startsWith("line="))));
+        if (val) next.push({ type: "word", raw: String(val), text: String(val) });
+      } else if (key === "round") {
+        next = next.filter((t) => !(t.type === "word" && t.raw === "round"));
+        if (val) next.push({ type: "word", raw: "round", text: "round" });
+      } else if (key === "tint") {
+        const remove = val === null || val === undefined || val === "" || val === "none";
+        const formatted = remove ? "" : `tint=${formatDslParamValue(val)}`;
+        let found = false;
+        const rebuilt = [];
+        for (const t of next) {
+          if (t.type === "word" && t.raw.startsWith("tint=")) {
+            found = true;
+            if (!remove) rebuilt.push({ type: "word", raw: formatted, text: formatted });
+          } else rebuilt.push(t);
+        }
+        if (!found && !remove) rebuilt.push({ type: "word", raw: formatted, text: formatted });
+        next = rebuilt;
+      } else {
+        const remove = val === null || val === undefined || val === "";
+        const formatted = remove ? "" : `${key}=${formatDslParamValue(val)}`;
+        let found = false;
+        const rebuilt = [];
+        for (const t of next) {
+          if (t.type === "word" && (t.raw === key || t.raw.startsWith(`${key}=`))) {
+            found = true;
+            if (!remove) rebuilt.push({ type: "word", raw: formatted, text: formatted });
+          } else rebuilt.push(t);
+        }
+        if (!found && !remove) rebuilt.push({ type: "word", raw: formatted, text: formatted });
+        next = rebuilt;
+      }
+      const restStr = next.length ? ` ${next.map((t) => t.raw).join(" ")}` : "";
+      const comStr = comment ? ` ${comment}` : "";
+      return `${indent}${kw}${sp}${pid}${restStr}${comStr}`;
+    }).join("\n");
+  }
+  function dslInsertPanel(dsl, { title = "階段名稱", tint = "blue", line = "solid", round = true, wrapNodeId = null } = {}) {
+    const text = String(dsl ?? "");
+    const usedPanels = new Set();
+    for (const m of text.matchAll(/^\s*(?:panel|region)\s+([A-Za-z_][\w-]*)/gm)) usedPanels.add(m[1]);
+    let panelId = "p1";
+    for (let k = 1; usedPanels.has(panelId); k++) panelId = `p${k}`;
+    const usedNodes = new Set();
+    for (const m of text.matchAll(/^\s*([A-Za-z_][\w-]*):/gm)) usedNodes.add(m[1]);
+    let starterId = "step1";
+    for (let k = 1; usedNodes.has(starterId); k++) starterId = `step${k}`;
+
+    const attrs = [`panel ${panelId}`, `"${escQ(title)}"`];
+    if (tint && tint !== "none") attrs.push(`tint=${formatDslParamValue(tint)}`);
+    if (line) attrs.push(line);
+    if (round) attrs.push("round");
+    const header = attrs.join(" ");
+
+    if (!text.trim()) {
+      return {
+        dsl: `fig flow\n${header}\n  ${starterId}: box "步驟 1"\nend\n`,
+        panelId,
+        nodeId: starterId,
+      };
+    }
+
+    if (wrapNodeId) {
+      const lines = text.split("\n");
+      const re = nodeLineRe(wrapNodeId);
+      let depth = 0;
+      let targetIdx = -1;
+      let inPanel = false;
+      for (let i = 0; i < lines.length; i++) {
+        const { tokens } = tokenizeDslLine(lines[i]);
+        const head = tokens[0]?.type === "word" ? tokens[0].raw : "";
+        if (head === "panel" || head === "region") depth++;
+        else if (head === "end" && depth > 0) depth--;
+        if (re.test(lines[i])) {
+          targetIdx = i;
+          inPanel = depth > 0;
+          break;
+        }
+      }
+      if (targetIdx >= 0 && !inPanel) {
+        const origLine = lines[targetIdx].trim();
+        lines.splice(targetIdx, 1, header, `  ${origLine}`, "end");
+        return { dsl: lines.join("\n"), panelId, nodeId: wrapNodeId };
+      }
+    }
+
+    const clean = text.endsWith("\n") ? text : `${text}\n`;
+    return {
+      dsl: `${clean}${header}\n  ${starterId}: box "步驟 1"\nend\n`,
+      panelId,
+      nodeId: starterId,
+    };
   }
   function dslSetNodeModule(dsl, id, newMod) {
     const re = nodeLineRe(id);
@@ -196,7 +799,6 @@
     const out = [];
     for (const line of String(dsl ?? "").split("\n")) {
       if (re.test(line)) continue;
-      const trimmed = line.trim();
       // Align lines: remove id; drop if < 2 ids left
       const am = /^(\s*align\s+(?:row|col)\s+)(.+)$/.exec(line);
       if (am) {
@@ -204,24 +806,16 @@
         if (ids.length >= 2) out.push(`${am[1]}${ids.join(" ")}`);
         continue;
       }
-      // Edge lines (arrow outside quotes)
-      const hasArrow = trimmed.split('"').filter((_, i) => i % 2 === 0).some((p) => p.includes("->"));
-      if (hasArrow && !/^\s*(panel|region|var)\b/.test(line)) {
-        const indent = /^(\s*)/.exec(line)[1];
-        // Split chain from optional `: kind ...` suffix (outside quotes)
-        let colonIdx = -1, inQ = false;
-        for (let i = 0; i < trimmed.length; i++) {
-          if (trimmed[i] === '"' && trimmed[i - 1] !== "\\") inQ = !inQ;
-          else if (!inQ && trimmed[i] === ":") { colonIdx = i; break; }
-        }
-        const lhs = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
-        const rhs = colonIdx >= 0 ? ` ${trimmed.slice(colonIdx).trim()}` : "";
-        const nodes = lhs.split(/\s*->\s*/).map((s) => s.trim()).filter(Boolean);
-        if (nodes.includes(id)) {
-          // Keep remaining unbroken adjacent pairs
+      // Edge lines
+      const parsed = parseEdgeLine(line);
+      if (parsed) {
+        const hasId = parsed.chain.some((x) => x === id || (x.includes(">") && x.split(">")[0] === id));
+        if (hasId) {
           const pairs = [];
-          for (let i = 0; i + 1 < nodes.length; i++) {
-            if (nodes[i] !== id && nodes[i + 1] !== id) pairs.push(`${indent}${nodes[i]} -> ${nodes[i + 1]}${rhs}`);
+          for (let i = 0; i + 1 < parsed.chain.length; i++) {
+            const a = parsed.chain[i], b = parsed.chain[i + 1];
+            const aBase = a.includes(">") ? a.split(">")[0] : a;
+            if (aBase !== id && b !== id) pairs.push(formatEdgeLine(parsed.indent, [a, b], parsed.rest));
           }
           out.push(...pairs);
           continue;
@@ -231,28 +825,55 @@
     }
     return out.join("\n");
   }
-  function dslInsertNode(dsl, kind, label) {
+  function dslInsertNode(dsl, kind, label, opts = {}) {
     const text = String(dsl ?? "");
     const used = new Set();
     for (const m of text.matchAll(/^\s*([A-Za-z_][\w-]*):/gm)) used.add(m[1]);
-    const base = kind.replace(/[^A-Za-z0-9_]/g, "_").replace(/^[^A-Za-z_]+/, "") || "n";
+    const base = (opts.idBase || kind).replace(/[^A-Za-z0-9_]/g, "_").replace(/^[^A-Za-z_]+/, "") || "n";
     let id = base;
     for (let k = 2; used.has(id); k++) id = `${base}${k}`;
-    const snippet = `${id}: ${kind} "${escQ(label || kind)}"`;
-    if (!text.trim()) return { dsl: `fig flow\n  ${snippet}\n`, id };
+    const extra = opts.extra ? ` ${String(opts.extra).trim()}` : "";
+    const snippet = `${id}: ${kind} "${escQ(label ?? kind)}"${extra}`;
+    if (!text.trim()) {
+      const body = opts.bootstrapPanel
+        ? `fig flow\npanel main "流程" tint=blue solid round\n  ${snippet}\nend\n`
+        : `fig flow\n  ${snippet}\n`;
+      return { dsl: body, id };
+    }
     const lines = text.split("\n");
-    // Insert inside last open panel before its closing `end`, else append at end
-    let lastEnd = -1;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].trim() === "end") { lastEnd = i; break; }
+    let inserted = false;
+    if (opts.afterNodeId) {
+      const re = nodeLineRe(opts.afterNodeId);
+      const idx = lines.findIndex((l) => re.test(l));
+      if (idx >= 0) {
+        const indent = /^(\s*)/.exec(lines[idx])[1];
+        lines.splice(idx + 1, 0, `${indent}${snippet}`);
+        inserted = true;
+      }
     }
-    if (lastEnd > 0) {
-      lines.splice(lastEnd, 0, `  ${snippet}`);
-      return { dsl: lines.join("\n"), id };
+    if (!inserted) {
+      let lastEnd = -1;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i].trim() === "end") { lastEnd = i; break; }
+      }
+      if (lastEnd > 0) {
+        lines.splice(lastEnd, 0, `  ${snippet}`);
+        inserted = true;
+      }
     }
-    const clean = text.endsWith("\n") ? text : `${text}\n`;
-    return { dsl: `${clean}${snippet}\n`, id };
+    let nextDsl = inserted ? lines.join("\n") : `${text.endsWith("\n") ? text : `${text}\n`}${snippet}\n`;
+    if (opts.connectFrom) {
+      nextDsl = dslInsertEdge(nextDsl, opts.connectFrom, id, opts.edgeKind || "data");
+    }
+    return { dsl: nextDsl, id };
   }
+
+  LF._dsl = {
+    dslSetNodeParam, dslSetNodeFlag, dslClearNodeStyle, dslGetNodeParams, dslGetNodeLabel,
+    dslSetNodeLabel, dslSetNodeModule, dslDeleteNode, dslDuplicateNode, dslInsertNode,
+    dslGetEdgeAttrs, dslSetEdgeAttr, dslIsEdgeCurved, dslSetEdgeCurve, dslReverseEdge, dslDeleteEdge, dslInsertEdge,
+    dslGetPanelAttrs, dslSetPanelTitle, dslSetPanelAttr, dslInsertPanel,
+  };
 
   /** Turn an existing L1 DSL into a clean human-readable starting description for re-drafting. */
   function describeDsl(dsl) {
@@ -367,7 +988,12 @@
       zoom: null, // null = fit, number = explicit scale
       picked: null, // selected edge key
       selectedNode: null, // selected block node id
-      modQuery: "", modFilter: "common", modLimit: 60, modAction: "auto",
+      selectedGroup: null, // selected panel/region id
+      connectMode: false, // 2-click connect mode (shortcut C)
+      connectFrom: null, // first node clicked in connect mode
+      notationEntries: null, // cached paper notation entries
+      modQuery: "", modFilter: "all", modLimit: 60, modAction: "auto",
+      modStyles: {}, // chosen style per module kind in drawer
       modsOpen: false,
       rightTab: "style", // "style" | "modules" | "dsl" (or "timeline" | "tl-styles" in timeline mode)
       styleOpen: "layout", // "layout" | "colour" | "lines" | "legend" | null
@@ -376,6 +1002,7 @@
       critiqueTags: new Set(),
       critiqueText: "",
     };
+    const renderTex = (s) => tex(s, opts.macros ?? {});
     const hasFigure = () => Boolean(S.spec.timeline || (S.spec.dsl ?? "").trim());
     function figureDims(r) {
       const fallbackW = S.spec.page?.width_pt || S.spec.frame?.[0] || 496;
@@ -428,12 +1055,17 @@
 
     const left = h("aside", { class: "lf-left", "aria-label": "起草與步驟" });
     const stageWrap = h("div", { class: "lf-stage-wrap" });
+    const drawBar = h("div", { class: "lf-drawbar", role: "toolbar", "aria-label": "畫布建立工具列" });
+    const connBanner = h("div", { class: "lf-conn-banner", hidden: true });
     const stage = h("main", { class: "lf-stage" });
     const sheet = h("div", { class: "lf-sheet" });
     stage.append(sheet);
     const nodeBar = h("div", { class: "lf-nodebar", hidden: true });
+    nodeBar.addEventListener("pointerdown", (e) => e.stopPropagation());
+    nodeBar.addEventListener("mousedown", (e) => e.stopPropagation());
+    nodeBar.addEventListener("click", (e) => e.stopPropagation());
     const zoomBar = h("div", { class: "lf-zoombar", role: "toolbar", "aria-label": "縮放" });
-    stageWrap.append(nodeBar, stage, zoomBar);
+    stageWrap.append(drawBar, connBanner, nodeBar, stage, zoomBar);
 
     // ⌘K one-sentence command bar
     const cmdInput = h("input", {
@@ -518,12 +1150,24 @@
       }
     }, { passive: false });
 
+    // Prevent accidental full-canvas text selection on mousedown
+    const clearSelection = () => { try { window.getSelection?.()?.removeAllRanges(); } catch {} };
+    stage.addEventListener("mousedown", (e) => {
+      if (e.target.closest?.("input, textarea, select, button, [contenteditable]")) return;
+      if (document.activeElement?.matches?.("input, textarea, select, [contenteditable]")) {
+        document.activeElement.blur();
+      }
+      e.preventDefault();
+      clearSelection();
+    });
+
     // Pan by middle-click, Space+drag, or dragging empty stage area
     let spaceHeld = false;
     stage.addEventListener("pointerdown", (e) => {
       const onBg = e.target === stage || e.target === sheet;
       if (!(e.button === 1 || (e.button === 0 && (spaceHeld || onBg)))) return;
       e.preventDefault();
+      clearSelection();
       stage.classList.add("lf-panning");
       const sx = e.clientX, sy = e.clientY, sl = stage.scrollLeft, st = stage.scrollTop;
       const move = (m) => { stage.scrollLeft = sl - (m.clientX - sx); stage.scrollTop = st - (m.clientY - sy); };
@@ -542,10 +1186,73 @@
     const activeObservers = [];
     function clearObservers() { while (activeObservers.length) activeObservers.pop().disconnect(); }
 
+    let chartPopEl = null;
+    let stylePopEl = null;
+    let iconPopEl = null;
+    let notPopEl = null;
+    let modCreateBgEl = null;
+    let ctxMenuCleanup = null;
+    function wirePopoverGuard(el, onEscape) {
+      el.addEventListener("pointerdown", (e) => e.stopPropagation());
+      el.addEventListener("mousedown", (e) => e.stopPropagation());
+      el.addEventListener("click", (e) => e.stopPropagation());
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          e.stopPropagation();
+          onEscape?.();
+        } else {
+          e.stopPropagation();
+        }
+      });
+    }
+    function closeChartPopover() {
+      if (!chartPopEl) return;
+      chartPopEl.remove();
+      chartPopEl = null;
+    }
+    function closeStylePopover() {
+      if (!stylePopEl) return;
+      stylePopEl.remove();
+      stylePopEl = null;
+      updateNodeBar();
+    }
+    function closeIconPopover() {
+      if (!iconPopEl) return;
+      iconPopEl.remove();
+      iconPopEl = null;
+      renderDrawBar();
+    }
+    function closeNotationPopover() {
+      if (!notPopEl) return;
+      notPopEl.remove();
+      notPopEl = null;
+      renderDrawBar();
+    }
+    function closeModuleCreator() {
+      if (!modCreateBgEl) return;
+      modCreateBgEl.remove();
+      modCreateBgEl = null;
+    }
+    function closeAllPopovers(except = "") {
+      if (except !== "chart") closeChartPopover();
+      if (except !== "style") closeStylePopover();
+      if (except !== "icon") closeIconPopover();
+      if (except !== "notation") closeNotationPopover();
+    }
+    function closeCtxMenu() {
+      if (!ctxMenuCleanup) return;
+      ctxMenuCleanup();
+      ctxMenuCleanup = null;
+    }
+
     let closed = false;
     const close = (val) => {
       if (closed) return;
       closed = true;
+      closeAllPopovers();
+      closeModuleCreator();
+      closeCtxMenu();
       stageRO.disconnect();
       clearObservers();
       dlg.close();
@@ -579,21 +1286,95 @@
     const onKey = (e) => {
       if (!dlg.open) return;
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.code === "Space" && !e.target.matches?.("input, textarea, select, [contenteditable]")) spaceHeld = true;
+      const inField = e.target.matches?.("input, textarea, select, [contenteditable]");
+      if (e.code === "Space" && !inField) spaceHeld = true;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         cmdInput.focus();
         cmdInput.select();
         return;
       }
-      if (e.key === "Escape" && document.activeElement === cmdInput) {
-        e.preventDefault();
-        e.stopPropagation();
-        cmdInput.blur();
-        return;
+      if (e.key === "Escape") {
+        if (document.activeElement === cmdInput) {
+          e.preventDefault();
+          e.stopPropagation();
+          cmdInput.blur();
+          return;
+        }
+        if (ctxMenuCleanup) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeCtxMenu();
+          return;
+        }
+        if (iconPopEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeIconPopover();
+          return;
+        }
+        if (modCreateBgEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeModuleCreator();
+          return;
+        }
+        if (chartPopEl || stylePopEl || notPopEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeAllPopovers();
+          return;
+        }
+        if (S.connectMode) {
+          e.preventDefault();
+          e.stopPropagation();
+          setConnectMode(false);
+          return;
+        }
+        if (!inField && (S.picked || S.selectedNode || S.selectedGroup)) {
+          e.preventDefault();
+          e.stopPropagation();
+          S.picked = null;
+          S.selectedNode = null;
+          S.selectedGroup = null;
+          renderHands();
+          updateNodeBar();
+          refreshModDrawerHint();
+          return;
+        }
       }
-      const inField = e.target.matches?.("input, textarea, select, [contenteditable]");
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !inField) { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+      if (!inField) {
+        const mod = e.metaKey || e.ctrlKey;
+        const low = e.key.toLowerCase();
+        if (!mod && !e.altKey && low === "c" && !S.spec.timeline && hasFigure()) {
+          e.preventDefault();
+          setConnectMode(!S.connectMode);
+          return;
+        }
+        if (mod && low === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+        if (mod && low === "y") { e.preventDefault(); redo(); return; }
+        if (mod && low === "d" && S.selectedNode && !S.spec.timeline) {
+          e.preventDefault();
+          duplicateNode(S.selectedNode);
+          return;
+        }
+        if ((e.key === "Delete" || e.key === "Backspace") && !S.spec.timeline) {
+          if (S.picked) { e.preventDefault(); deleteEdge(S.picked); return; }
+          if (S.selectedNode) { e.preventDefault(); deleteNode(S.selectedNode); return; }
+        }
+        if (!mod && S.selectedNode && !S.spec.timeline && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+          e.preventDefault();
+          const step = e.altKey ? 2 : 8;
+          const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          const nid = S.selectedNode;
+          change((sp) => {
+            const was = sp.place?.[nid] ?? [0, 0];
+            sp.place = { ...(sp.place ?? {}), [nid]: [Math.round((was[0] + dx) * 10) / 10, Math.round((was[1] + dy) * 10) / 10] };
+          }, `nudge-${nid}`);
+          return;
+        }
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && opts.save && document.activeElement !== cmdInput) { e.preventDefault(); doneB.click(); }
     };
     const onKeyUp = (e) => { if (e.code === "Space") spaceHeld = false; };
@@ -614,6 +1395,26 @@
     try { S.cat = await (await fetch(`${api}/catalogue`)).json(); }
     catch (e) { toast("讀不到流程圖設定：" + e.message, { err: true }); S.cat = { steps: [], layouts: [], themes: [], modules: [], timelines: [], palette: [], lines: [] }; }
     aiB.disabled = !S.cat.llm;
+
+    async function loadNotation(force = false) {
+      if (S.notationEntries && !force) return S.notationEntries;
+      try {
+        const r = await post(api, "/notation", { doc: opts.doc ?? "" });
+        S.notationEntries = r.entries ?? [];
+      } catch {
+        S.notationEntries = S.notationEntries ?? [];
+      }
+      return S.notationEntries;
+    }
+    if (opts.doc) loadNotation();
+
+    async function reloadCatalogue() {
+      try {
+        S.cat = await (await fetch(`${api}/catalogue`)).json();
+        buildRight();
+        updateNodeBar();
+      } catch {}
+    }
 
     const STEPS = [...(S.cat.steps ?? []).map((s) => ({
       ...s,
@@ -651,6 +1452,8 @@
       typing = null;
       S.picked = null;
       S.selectedNode = null;
+      S.selectedGroup = null;
+      closeAllPopovers();
       refresh(true);
     }
     function redo() {
@@ -661,6 +1464,8 @@
       typing = null;
       S.picked = null;
       S.selectedNode = null;
+      S.selectedGroup = null;
+      closeAllPopovers();
       refresh(true);
     }
 
@@ -739,7 +1544,14 @@
     function normalizePreview(r) {
       if (!r) return null;
       if (r.info && typeof r.info === "object") {
-        return { ...r.info, svg: r.svg, warnings: r.warnings ?? [], quality: r.quality ?? null, error: r.error ?? null };
+        return {
+          ...r.info,
+          svg: r.svg,
+          warnings: r.warnings ?? [],
+          quality: r.quality ?? null,
+          error: r.error ?? null,
+          notation_findings: r.notation_findings ?? r.info.notation_findings ?? [],
+        };
       }
       return r;
     }
@@ -861,11 +1673,25 @@
       if (S.info?.geom) renderHands();
     }
 
+    let pendingFocusNodeId = null;
+    let pendingOpenChartNodeId = null;
+
     function applyPreview(r) {
       S.info = r;
-      // Clear selectedNode / picked if no longer present in new geometry
-      if (S.selectedNode && !(r?.nodes ?? []).some((n) => n.id === S.selectedNode)) S.selectedNode = null;
-      if (S.picked && !(r?.geom?.edges ?? []).some((e) => e.key === S.picked)) S.picked = null;
+      // Clear selectedNode / picked / selectedGroup if no longer present in new geometry
+      if (S.selectedNode && !(r?.nodes ?? []).some((n) => n.id === S.selectedNode)) {
+        S.selectedNode = null;
+        closeChartPopover();
+        closeStylePopover();
+      }
+      if (S.picked && !(r?.geom?.edges ?? []).some((e) => e.key === S.picked)) {
+        S.picked = null;
+        closeStylePopover();
+      }
+      if (S.selectedGroup && !(r?.geom?.groups ?? []).some((g) => g.id === S.selectedGroup)) {
+        S.selectedGroup = null;
+        closeStylePopover();
+      }
 
       if (r?.svg) {
         sheet.innerHTML = r.svg;
@@ -882,11 +1708,25 @@
           info.textContent = `${dimText} · ${(r.blocks ?? []).length} 個區塊`;
         }
       }
+      renderDrawBar();
       renderQualityBar();
       updateNodeBar();
       buildRight();
       buildList();
       syncCmdBar();
+
+      if (pendingFocusNodeId && S.selectedNode === pendingFocusNodeId) {
+        pendingFocusNodeId = null;
+        requestAnimationFrame(() => {
+          const ta = nodeBar.querySelector(".lf-nodelbl");
+          if (ta) { ta.focus(); ta.select(); }
+        });
+      }
+      if (pendingOpenChartNodeId && S.selectedNode === pendingOpenChartNodeId) {
+        const cid = pendingOpenChartNodeId;
+        pendingOpenChartNodeId = null;
+        openChartPopover(cid);
+      }
     }
 
     async function draw() {
@@ -894,14 +1734,23 @@
         S.info = null;
         S.picked = null;
         S.selectedNode = null;
+        S.selectedGroup = null;
+        setConnectMode(false, true);
+        closeAllPopovers();
         sheet.innerHTML = "";
+        const startBoxBtn = h("button", { type: "button", class: "btn lf-accent-btn lf-empty-cta", onclick: () => quickInsertBox() }, ic("plus"), "從空白畫布開始畫（新增第一個方塊）");
+        const startPanelBtn = h("button", { type: "button", class: "btn small", onclick: () => quickInsertPanel() }, ic("group"), "新增群組框");
+        const openModsBtn = h("button", { type: "button", class: "btn small", onclick: () => openModulesDrawer() }, ic("puzzle"), "瀏覽模組庫");
         sheet.append(h("div", { class: "lf-empty" },
-          "在左側輸入論文方法或描述，按「一鍵自動出初稿」",
-          h("small", {}, "也可以在右側積木庫點選元件直接開始，或切換至「引導討論」逐步設計"),
+          h("div", { class: "lf-empty-title" }, "開始建立流程圖"),
+          h("p", { class: "lf-empty-sub" }, "可以直接從空白畫布拖拉繪製，或在左側貼上論文方法一鍵出初稿"),
+          startBoxBtn,
+          h("div", { class: "lf-empty-row" }, startPanelBtn, openModsBtn),
         ));
         info.textContent = "";
         info.title = "";
         hint.textContent = "";
+        renderDrawBar();
         renderQualityBar();
         updateNodeBar();
         buildRight();
@@ -913,6 +1762,7 @@
       try { r = await post(api, "/preview", { spec: S.spec, doc: opts.doc ?? "", width: 1200 }); }
       catch (e) {
         S.info = { error: e.message };
+        renderDrawBar();
         renderQualityBar();
         return;
       }
@@ -920,18 +1770,1650 @@
       applyPreview(r);
     }
 
-    // ── inline block inspector (click-to-select block on canvas) ──
-    function updateNodeBar() {
-      const id = S.selectedNode;
-      const node = id ? (S.info?.nodes ?? []).find((n) => n.id === id) : null;
-      if (!node || S.spec.timeline) {
-        nodeBar.hidden = true;
-        nodeBar.innerHTML = "";
+    // ── shared node & edge actions + context menu ──
+    function openContextMenu(ev, items) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeCtxMenu();
+      const pt = { x: ev.clientX, y: ev.clientY };
+      if (typeof window.LoreShell?.menu === "function") {
+        window.LoreShell.menu(pt, items);
         return;
       }
+      const m = h("div", { class: "lf-ctxmenu", role: "menu" });
+      for (const it of items) {
+        if (it === "-") { m.append(h("div", { class: "lf-ctx-sep", role: "separator" })); continue; }
+        const btn = h("button", { type: "button", role: "menuitem", disabled: Boolean(it.disabled) });
+        if (it.icon) btn.append(ic(it.icon));
+        btn.append(h("span", { class: "lbl" }, it.label));
+        if (it.kbd) btn.append(h("kbd", {}, it.kbd));
+        btn.onclick = () => { closeCtxMenu(); it.run?.(); };
+        m.append(btn);
+      }
+      dlg.append(m);
+      const w = m.offsetWidth || 190, hh = m.offsetHeight || 160;
+      m.style.left = `${Math.max(8, Math.min(pt.x, window.innerWidth - w - 8))}px`;
+      m.style.top = `${Math.max(8, Math.min(pt.y, window.innerHeight - hh - 8))}px`;
+      const away = (e) => { if (!m.contains(e.target)) closeCtxMenu(); };
+      setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
+      ctxMenuCleanup = () => {
+        m.remove();
+        document.removeEventListener("pointerdown", away, true);
+      };
+    }
+
+    function deleteNode(id) {
+      if (!id) return;
+      closeChartPopover();
+      if (S.selectedNode === id) S.selectedNode = null;
+      change((sp) => {
+        sp.dsl = dslDeleteNode(sp.dsl, id);
+        if (sp.place) { delete sp.place[id]; if (!Object.keys(sp.place).length) delete sp.place; }
+        if (sp.nodes) { delete sp.nodes[id]; if (!Object.keys(sp.nodes).length) delete sp.nodes; }
+        if (sp.ends) {
+          for (const k of Object.keys(sp.ends)) {
+            const base = k.split("#")[0];
+            const [a, b] = base.split(">");
+            if (a === id || b === id) delete sp.ends[k];
+          }
+          if (!Object.keys(sp.ends).length) delete sp.ends;
+        }
+      });
+    }
+
+    function duplicateNode(id) {
+      if (!id) return;
+      let newId = null;
+      change((sp) => {
+        const res = dslDuplicateNode(sp.dsl, id);
+        if (!res.id) return;
+        sp.dsl = res.dsl;
+        newId = res.id;
+        if (sp.place?.[id]) {
+          sp.place = { ...sp.place, [newId]: [Math.round((sp.place[id][0] + 18) * 10) / 10, Math.round((sp.place[id][1] + 18) * 10) / 10] };
+        }
+        if (sp.nodes?.[id]) {
+          sp.nodes = { ...sp.nodes, [newId]: sp.nodes[id] };
+        }
+      });
+      if (newId) {
+        S.selectedNode = newId;
+        S.picked = null;
+      }
+    }
+
+    function resetNodePos(id) {
+      if (!id || !S.spec.place?.[id]) return;
+      change((sp) => {
+        if (sp.place) {
+          delete sp.place[id];
+          if (!Object.keys(sp.place).length) delete sp.place;
+        }
+      });
+    }
+
+    function pruneEndsForDeletedEdge(sp, edgeKey) {
+      if (!sp.ends) return;
+      const [base, nthStr] = edgeKey.split("#");
+      const targetNth = nthStr ? Number(nthStr) : 1;
+      delete sp.ends[edgeKey];
+      const nextEnds = {};
+      for (const [k, v] of Object.entries(sp.ends)) {
+        const [kb, kn] = k.split("#");
+        const n = kn ? Number(kn) : 1;
+        if (kb === base && n > targetNth) {
+          const shifted = n - 1 <= 1 ? base : `${base}#${n - 1}`;
+          nextEnds[shifted] = v;
+        } else {
+          nextEnds[k] = v;
+        }
+      }
+      if (Object.keys(nextEnds).length) sp.ends = nextEnds;
+      else delete sp.ends;
+    }
+
+    function deleteEdge(edgeKey) {
+      if (!edgeKey) return;
+      if (S.picked === edgeKey) S.picked = null;
+      change((sp) => {
+        sp.dsl = dslDeleteEdge(sp.dsl, edgeKey);
+        pruneEndsForDeletedEdge(sp, edgeKey);
+      });
+    }
+
+    function isEdgeCurved(edgeKey) {
+      const ge = (S.info?.geom?.edges ?? []).find((x) => x.key === edgeKey);
+      if (Array.isArray(ge?.curve) && ge.curve.length >= 2) return true;
+      return dslIsEdgeCurved(S.spec.dsl, edgeKey);
+    }
+
+    function toggleEdgeCurve(edgeKey) {
+      if (!edgeKey) return;
+      const nextCurved = !isEdgeCurved(edgeKey);
+      change((sp) => { sp.dsl = dslSetEdgeCurve(sp.dsl, edgeKey, nextCurved); });
+    }
+
+    function reverseEdge(edgeKey) {
+      if (!edgeKey) return;
+      const [base] = edgeKey.split("#");
+      const [from, to] = base.split(">");
+      if (!from || !to) return;
+      // Count existing `to>from` edges before reversal to predict the reversed edge key
+      let revCount = 0;
+      const revBase = `${to}>${from}`;
+      for (const ge of S.info?.geom?.edges ?? []) {
+        if (ge.key && ge.key.split("#")[0] === revBase) revCount++;
+      }
+      const nextKey = revCount === 0 ? revBase : `${revBase}#${revCount + 1}`;
+      S.picked = nextKey;
+      change((sp) => {
+        const oldEnds = sp.ends?.[edgeKey] ? clone(sp.ends[edgeKey]) : null;
+        sp.dsl = dslReverseEdge(sp.dsl, edgeKey);
+        pruneEndsForDeletedEdge(sp, edgeKey);
+        if (oldEnds && (oldEnds.from != null || oldEnds.to != null)) {
+          const swapped = {};
+          if (oldEnds.to != null) swapped.from = oldEnds.to;
+          if (oldEnds.from != null) swapped.to = oldEnds.from;
+          sp.ends = { ...(sp.ends ?? {}), [nextKey]: swapped };
+        }
+      });
+    }
+
+    function resetEdgeEnds(edgeKey) {
+      if (!edgeKey || !S.spec.ends?.[edgeKey]) return;
+      change((sp) => {
+        if (sp.ends) {
+          delete sp.ends[edgeKey];
+          if (!Object.keys(sp.ends).length) delete sp.ends;
+        }
+      });
+    }
+
+    // ── statistical chart node visual editor (DeckCraft chart_data popover) ──
+    const CHART_TYPES = [
+      ["bars", "長條圖"],
+      ["bells", "多組分布"],
+      ["bell", "單一分布"],
+      ["membership", "隸屬函數"],
+      ["scatter", "散佈圖"],
+    ];
+
+    function openChartPopover(nodeId) {
+      closeAllPopovers("chart");
+      if (!nodeId || S.spec.timeline) return;
+      const params = dslGetNodeParams(S.spec.dsl, nodeId);
+      const rawChart = String(params.chart ?? "bars").toLowerCase();
+      let chartType = CHART_TYPES.some(([k]) => k === rawChart) ? rawChart : "bars";
+      const rawLabels = Array.isArray(params.labels) ? params.labels.map((x) => String(x)) : [];
+      const rawValues = Array.isArray(params.values)
+        ? params.values.map((v) => Number(v)).filter((v) => Number.isFinite(v))
+        : [];
+      let rows = [];
+      if (rawValues.length || rawLabels.length) {
+        const count = Math.max(rawValues.length, rawLabels.length);
+        for (let i = 0; i < count; i++) {
+          rows.push({
+            label: rawLabels[i] ?? String.fromCharCode(65 + (i % 26)),
+            value: rawValues[i] ?? 0.5,
+          });
+        }
+      } else {
+        rows = [
+          { label: "A", value: 0.5 },
+          { label: "B", value: 0.8 },
+          { label: "C", value: 0.6 },
+          { label: "D", value: 0.9 },
+          { label: "E", value: 0.4 },
+        ];
+      }
+      let seriesN = Number.isFinite(Number(params.n)) ? Math.max(1, Math.min(5, Math.round(Number(params.n)))) : (chartType === "bells" ? 2 : 3);
+      let multiColor = String(params.colors ?? "").toLowerCase() === "each";
+      let showValues = params.show_values === true || String(params.show_values ?? "").toLowerCase() === "true";
+      let showAxes = params.axes === undefined ? true : !(params.axes === false || String(params.axes).toLowerCase() === "false");
+      let fillCurve = params.fill === true || String(params.fill ?? "").toLowerCase() === "true";
+
+      const pop = h("div", { class: "lf-chartpop", role: "dialog", "aria-label": "編輯圖表數據" });
+      wirePopoverGuard(pop, closeChartPopover);
+
+      const applyChart = () => {
+        change((sp) => {
+          let d = sp.dsl;
+          d = dslSetNodeParam(d, nodeId, "chart", chartType);
+          d = dslSetNodeParam(d, nodeId, "axes", showAxes ? true : false);
+          if (chartType === "bars") {
+            const cleanRows = rows.filter((r) => String(r.label).trim() !== "" || Number.isFinite(Number(r.value)));
+            const useRows = cleanRows.length ? cleanRows : [{ label: "A", value: 0.5 }];
+            const labels = useRows.map((r) => String(r.label ?? "").trim());
+            const values = useRows.map((r) => {
+              const n = Number(r.value);
+              return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) / 1000 : 0;
+            });
+            d = dslSetNodeParam(d, nodeId, "labels", labels.some(Boolean) ? labels : null);
+            d = dslSetNodeParam(d, nodeId, "values", values);
+            d = dslSetNodeParam(d, nodeId, "colors", multiColor ? "each" : null);
+            d = dslSetNodeParam(d, nodeId, "show_values", showValues ? true : null);
+            d = dslSetNodeParam(d, nodeId, "fill", null);
+            d = dslSetNodeParam(d, nodeId, "n", null);
+          } else if (chartType === "bell") {
+            const lbl = rows[0]?.label?.trim();
+            d = dslSetNodeParam(d, nodeId, "labels", lbl ? [lbl] : null);
+            d = dslSetNodeParam(d, nodeId, "fill", fillCurve ? true : null);
+            d = dslSetNodeParam(d, nodeId, "values", null);
+            d = dslSetNodeParam(d, nodeId, "colors", null);
+            d = dslSetNodeParam(d, nodeId, "show_values", null);
+            d = dslSetNodeParam(d, nodeId, "n", null);
+          } else {
+            const maxN = chartType === "scatter" ? 4 : 5;
+            const minN = chartType === "scatter" ? 1 : 2;
+            const nClamped = Math.max(minN, Math.min(maxN, seriesN));
+            const labels = rows.slice(0, nClamped).map((r) => String(r.label ?? "").trim());
+            d = dslSetNodeParam(d, nodeId, "n", nClamped);
+            d = dslSetNodeParam(d, nodeId, "labels", labels.some(Boolean) ? labels : null);
+            d = dslSetNodeParam(d, nodeId, "values", null);
+            d = dslSetNodeParam(d, nodeId, "colors", null);
+            d = dslSetNodeParam(d, nodeId, "show_values", null);
+            d = dslSetNodeParam(d, nodeId, "fill", null);
+          }
+          sp.dsl = d;
+        });
+      };
+
+      const renderPop = () => {
+        pop.innerHTML = "";
+        const closeX = iconBtn("x", "關閉", () => closeChartPopover(), "ico tiny");
+        pop.append(h("div", { class: "lf-chartpop-head" },
+          ic("chart"),
+          h("h4", {}, "統計圖表數據"),
+          h("span", { class: "lf-nid" }, nodeId),
+          closeX,
+        ));
+
+        // Chart type switcher
+        const typeRow = h("div", { class: "lf-chart-types", role: "group", "aria-label": "圖表類型" },
+          ...CHART_TYPES.map(([k, lbl]) => {
+            const b = h("button", { type: "button", "aria-pressed": String(chartType === k) }, lbl);
+            b.onclick = () => {
+              chartType = k;
+              if (chartType === "bells" && seriesN < 2) seriesN = 2;
+              if (chartType === "membership" && seriesN < 2) seriesN = 3;
+              if (chartType === "scatter" && seriesN > 4) seriesN = 3;
+              renderPop();
+              applyChart();
+            };
+            return b;
+          }),
+        );
+        pop.append(h("div", { class: "lf-chartpop-sec" }, h("div", { class: "lf-chartpop-lbl" }, "圖表類型"), typeRow));
+
+        // Data table section
+        const dataSec = h("div", { class: "lf-chartpop-sec" });
+        if (chartType === "bars") {
+          const addRowBtn = h("button", { type: "button", class: "btn small", onclick: () => {
+            if (rows.length >= 12) { toast("長條圖最多 12 個項目"); return; }
+            rows.push({ label: `項目 ${rows.length + 1}`, value: 0.5 });
+            renderPop();
+          } }, ic("plus"), "新增項目");
+          dataSec.append(h("div", { class: "lf-chartpop-lbl" }, h("span", {}, `資料項目（${rows.length}）`), addRowBtn));
+          const grid = h("div", { class: "lf-chart-grid" },
+            h("div", { class: "lf-chart-grid-head" }, h("span", {}, "標籤"), h("span", {}, "數值"), h("span", {})),
+          );
+          rows.forEach((row, idx) => {
+            const lIn = h("input", { type: "text", class: "set-input", value: row.label ?? "", placeholder: `項目 ${idx + 1}`, "aria-label": "項目標籤" });
+            lIn.oninput = () => { row.label = lIn.value; };
+            onEnter(lIn, () => applyChart());
+            const vIn = h("input", { type: "number", class: "set-input", step: "any", min: "0", value: String(row.value ?? 0), "aria-label": "項目數值" });
+            vIn.oninput = () => { row.value = vIn.value; };
+            onEnter(vIn, () => applyChart());
+            const del = h("button", { type: "button", class: "lf-del-row", title: "刪除此列", "aria-label": "刪除此列" }, "×");
+            del.onclick = () => {
+              if (rows.length <= 1) return;
+              rows.splice(idx, 1);
+              renderPop();
+              applyChart();
+            };
+            grid.append(h("div", { class: "lf-chart-row" }, lIn, vIn, del));
+          });
+          dataSec.append(grid);
+        } else if (chartType === "bell") {
+          dataSec.append(h("div", { class: "lf-chartpop-lbl" }, "X 軸標籤"));
+          if (!rows.length) rows.push({ label: "", value: 0.5 });
+          const lIn = h("input", { type: "text", class: "set-input", value: rows[0].label ?? "", placeholder: "例如：score / μ", "aria-label": "X 軸標籤" });
+          lIn.oninput = () => { rows[0].label = lIn.value; };
+          onEnter(lIn, () => applyChart());
+          dataSec.append(lIn);
+        } else {
+          const minN = chartType === "scatter" ? 1 : 2;
+          const maxN = chartType === "scatter" ? 4 : 5;
+          seriesN = Math.max(minN, Math.min(maxN, seriesN));
+          while (rows.length < seriesN) rows.push({ label: `組 ${rows.length + 1}`, value: 0.5 });
+          const nSeg = h("span", { class: "lf-seg" },
+            ...Array.from({ length: maxN - minN + 1 }, (_, i) => minN + i).map((val) => {
+              const b = h("button", { type: "button", "aria-pressed": String(seriesN === val) }, `${val} 組`);
+              b.onclick = () => { seriesN = val; renderPop(); applyChart(); };
+              return b;
+            }),
+          );
+          dataSec.append(h("div", { class: "lf-chartpop-lbl" }, h("span", {}, "組別數量與標籤"), nSeg));
+          const grid = h("div", { class: "lf-chart-grid" });
+          for (let i = 0; i < seriesN; i++) {
+            const row = rows[i];
+            const lIn = h("input", { type: "text", class: "set-input", value: row.label ?? "", placeholder: `組別 ${i + 1} 標籤`, "aria-label": `組別 ${i + 1} 標籤` });
+            lIn.oninput = () => { row.label = lIn.value; };
+            onEnter(lIn, () => applyChart());
+            const clearB = h("button", { type: "button", class: "lf-del-row", title: "清空標籤" }, "×");
+            clearB.onclick = () => { row.label = ""; lIn.value = ""; applyChart(); };
+            grid.append(h("div", { class: "lf-chart-row labels-only" }, lIn, clearB));
+          }
+          dataSec.append(grid);
+        }
+        pop.append(dataSec);
+
+        // Display options (show only relevant controls per chart type)
+        const optsBox = h("div", { class: "lf-chart-opts" });
+        if (chartType === "bars") {
+          const colSeg = h("span", { class: "lf-seg", role: "group", "aria-label": "長條配色" },
+            h("button", { type: "button", "aria-pressed": String(multiColor), onclick: () => { multiColor = true; renderPop(); applyChart(); } }, "多色"),
+            h("button", { type: "button", "aria-pressed": String(!multiColor), onclick: () => { multiColor = false; renderPop(); applyChart(); } }, "單色"),
+          );
+          optsBox.append(colSeg);
+          const svChk = h("input", { type: "checkbox", checked: showValues });
+          svChk.onchange = () => { showValues = svChk.checked; applyChart(); };
+          optsBox.append(h("label", { class: "lf-chart-chk" }, svChk, "顯示數值"));
+        }
+        if (chartType === "bell") {
+          const flChk = h("input", { type: "checkbox", checked: fillCurve });
+          flChk.onchange = () => { fillCurve = flChk.checked; applyChart(); };
+          optsBox.append(h("label", { class: "lf-chart-chk" }, flChk, "填滿面積"));
+        }
+        const axChk = h("input", { type: "checkbox", checked: showAxes });
+        axChk.onchange = () => { showAxes = axChk.checked; applyChart(); };
+        optsBox.append(h("label", { class: "lf-chart-chk" }, axChk, "座標軸"));
+        pop.append(optsBox);
+
+        // Footer actions
+        const closeBtn = h("button", { type: "button", class: "btn small", onclick: () => closeChartPopover() }, "關閉");
+        const applyBtn = h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => applyChart() }, "套用更新");
+        pop.append(h("div", { class: "lf-chartpop-acts" }, closeBtn, applyBtn));
+      };
+
+      renderPop();
+      stageWrap.append(pop);
+      chartPopEl = pop;
+    }
+
+    // ── Canvas Creation Toolbar (DeckCraft style, draw-from-scratch) ──
+    function setConnectMode(on, silent = false) {
+      S.connectMode = Boolean(on) && !S.spec.timeline;
+      if (!S.connectMode) S.connectFrom = null;
+      stage.classList.toggle("lf-connect-mode", S.connectMode);
+      if (!silent) {
+        renderDrawBar();
+        renderHands();
+      }
+    }
+
+    function openModulesDrawer() {
+      S.rightTab = "modules";
+      if (S.assist) setAssist(false);
+      else buildRight();
+      requestAnimationFrame(() => modSearchEl?.focus());
+    }
+
+    function quickInsertBox() {
+      const fromId = S.selectedNode;
+      let newId = null;
+      change((sp) => {
+        const res = dslInsertNode(sp.dsl, "box", fromId ? "下一步" : "步驟 1", {
+          afterNodeId: fromId,
+          connectFrom: fromId,
+          bootstrapPanel: false,
+        });
+        sp.dsl = res.dsl;
+        newId = res.id;
+      });
+      if (newId) {
+        S.selectedNode = newId;
+        S.picked = null;
+        S.selectedGroup = null;
+        pendingFocusNodeId = newId;
+        closeAllPopovers();
+      }
+    }
+
+    function quickInsertLabel() {
+      const afterId = S.selectedNode;
+      let newId = null;
+      change((sp) => {
+        const res = dslInsertNode(sp.dsl, "label", "註解文字", {
+          idBase: "txt",
+          afterNodeId: afterId,
+        });
+        sp.dsl = res.dsl;
+        newId = res.id;
+      });
+      if (newId) {
+        S.selectedNode = newId;
+        S.picked = null;
+        S.selectedGroup = null;
+        pendingFocusNodeId = newId;
+        closeAllPopovers();
+      }
+    }
+
+    function quickInsertChart() {
+      const fromId = S.selectedNode;
+      let newId = null;
+      change((sp) => {
+        const res = dslInsertNode(sp.dsl, "chart", "指標比較", {
+          idBase: "chart",
+          extra: 'chart=bars values=[0.72,0.85,0.79] labels=["A","B","C"] colors=each',
+          afterNodeId: fromId,
+          connectFrom: fromId,
+        });
+        sp.dsl = res.dsl;
+        newId = res.id;
+      });
+      if (newId) {
+        S.selectedNode = newId;
+        S.picked = null;
+        S.selectedGroup = null;
+        pendingOpenChartNodeId = newId;
+        closeAllPopovers();
+      }
+    }
+
+    function quickInsertPanel(wrapId = S.selectedNode) {
+      let panelId = null;
+      change((sp) => {
+        const res = dslInsertPanel(sp.dsl, {
+          title: "階段名稱",
+          tint: "blue",
+          line: "solid",
+          round: true,
+          wrapNodeId: wrapId || null,
+        });
+        sp.dsl = res.dsl;
+        panelId = res.panelId;
+      });
+      if (panelId) {
+        S.selectedGroup = panelId;
+        S.selectedNode = null;
+        S.picked = null;
+        closeAllPopovers();
+      }
+    }
+
+    function renderDrawBar() {
+      if (S.spec.timeline) {
+        drawBar.hidden = true;
+        connBanner.hidden = true;
+        return;
+      }
+      drawBar.hidden = false;
+      drawBar.innerHTML = "";
+      const findingsCount = (S.info?.notation_findings ?? []).length;
+      const selNode = S.selectedNode ? (S.info?.nodes ?? []).find((n) => n.id === S.selectedNode) : null;
+
+      const mkBtn = (iconName, text, title, onClick, { pressed = false, badge = 0 } = {}) => {
+        const b = h("button", {
+          type: "button",
+          class: "lf-db-btn",
+          title,
+          "aria-pressed": pressed ? "true" : null,
+          onclick: onClick,
+        }, ic(iconName), h("span", {}, text));
+        if (badge > 0) b.append(h("span", { class: "lf-db-badge", title: `${badge} 個符號一致性提示` }, String(badge)));
+        return b;
+      };
+
+      drawBar.append(
+        mkBtn("square", "+ 方塊", "新增方塊（已選取方塊時會自動連線）", () => quickInsertBox()),
+        mkBtn("text", "+ 文字", "新增無外框浮動文字", () => quickInsertLabel()),
+        mkBtn("star", "+ 圖示", "從圖示庫挑選圖示（已選圖示節點時會直接更換）", () => {
+          if (iconPopEl) closeIconPopover();
+          else if (selNode?.module === "icon") openIconPicker({ mode: "swap", nodeId: selNode.id });
+          else openIconPicker({ mode: "insert" });
+        }, { pressed: Boolean(iconPopEl) }),
+        mkBtn("chart", "+ 統計圖", "新增統計圖表並開啟數據編輯", () => quickInsertChart()),
+        mkBtn("puzzle", "+ 模組", "開啟右側模組庫與自訂模組", () => openModulesDrawer(), { pressed: !S.assist && S.rightTab === "modules" }),
+        mkBtn("group", "+ 群組框", "新增群組框（或包住目前選取的方塊）", () => quickInsertPanel()),
+        h("span", { class: "lf-db-sep" }),
+        mkBtn("conn", "連線", "兩點連線模式 (快捷鍵 C)", () => setConnectMode(!S.connectMode), { pressed: S.connectMode }),
+        mkBtn("sigma", "變數 / 公式", "插入論文變數、方程式或檢查一致性", () => {
+          if (notPopEl) closeNotationPopover();
+          else openNotationPopover(null, findingsCount > 0 && !S.selectedNode && !S.picked ? "check" : "symbols");
+        }, { pressed: Boolean(notPopEl), badge: findingsCount }),
+      );
+
+      // Connect mode status banner
+      if (S.connectMode) {
+        connBanner.hidden = false;
+        connBanner.innerHTML = "";
+        const msg = S.connectFrom
+          ? `已選起點「${S.connectFrom}」→ 點選目標方塊完成連線（Esc 結束）`
+          : "連線模式：點選起點方塊…（Esc 結束）";
+        connBanner.append(
+          ic("conn"),
+          h("span", {}, msg),
+          h("button", { type: "button", class: "btn small", onclick: () => setConnectMode(false) }, "結束"),
+        );
+      } else {
+        connBanner.hidden = true;
+      }
+    }
+
+    // ── Shared Swatch Row Builder ──
+    function buildSwatchRow(swatches, curVal, role, onPick, { allowCustom = true, allowDefault = false } = {}) {
+      const curLow = String(curVal ?? "").trim().toLowerCase();
+      const row = h("div", { class: "lf-sw-row" });
+      if (allowDefault) {
+        const defB = h("button", {
+          type: "button",
+          class: "lf-sw-chip lf-sw-def",
+          title: "使用預設色",
+          "aria-pressed": String(!curLow),
+          onclick: () => onPick(""),
+        }, "預設");
+        row.append(defB);
+      }
+      for (const sw of swatches) {
+        const isNone = sw.id === "none";
+        const bg = role === "line" ? sw.line : (sw.fill ?? sw.hex ?? null);
+        const active = curLow === sw.id.toLowerCase();
+        const b = h("button", {
+          type: "button",
+          class: `lf-sw-dot${isNone ? " is-none" : ""}`,
+          title: sw.label,
+          "aria-label": sw.label,
+          "aria-pressed": String(active),
+          style: isNone ? "" : `background:${bg};border-color:${sw.line || sw.border || "#94a3b8"}`,
+          onclick: () => onPick(sw.id),
+        });
+        row.append(b);
+      }
+      if (allowCustom) {
+        const isCustom = Boolean(curLow && /^#?[0-9a-f]{6}$/i.test(curLow) && !swatches.some((s) => s.id.toLowerCase() === curLow));
+        const colIn = h("input", {
+          type: "color",
+          class: "lf-color-in",
+          value: colorInputHex(curVal, role === "line" ? "#2563eb" : "#dbeafe", role),
+          title: "自訂色碼",
+          "aria-label": "自訂色碼",
+        });
+        colIn.oninput = () => onPick(hexToDsl(colIn.value));
+        const wrap = h("label", { class: `lf-sw-custom${isCustom ? " active" : ""}`, title: "自訂色碼" }, colIn, h("span", {}, "#"));
+        row.append(wrap);
+      }
+      return row;
+    }
+
+    // ── Node Appearance Style Popover (.lf-stylepop) ──
+    function openNodeStylePopover(nodeId) {
+      closeAllPopovers("style");
+      const node = (S.info?.nodes ?? []).find((n) => n.id === nodeId);
+      if (!node || S.spec.timeline) return;
+      const pop = h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "方塊外觀樣式" });
+      wirePopoverGuard(pop, closeStylePopover);
+
+      const render = () => {
+        pop.innerHTML = "";
+        const params = dslGetNodeParams(S.spec.dsl, nodeId);
+        const modInfo = (S.cat?.modules ?? []).find((m) => m.kind === node.module);
+        const styles = modInfo?.styles ?? [];
+        const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
+        pop.append(h("div", { class: "lf-pop-head" },
+          ic("palette"),
+          h("h4", {}, "外觀樣式"),
+          h("span", { class: "lf-nid" }, nodeId),
+          closeX,
+        ));
+
+        const setP = (k, v) => {
+          change((sp) => { sp.dsl = dslSetNodeParam(sp.dsl, nodeId, k, v); });
+          render();
+        };
+        const setFlag = (flag, on) => {
+          change((sp) => { sp.dsl = dslSetNodeFlag(sp.dsl, nodeId, flag, on); });
+          render();
+        };
+
+        pop.append(
+          h("div", { class: "lf-pop-sec" },
+            h("div", { class: "lf-pop-lbl" }, "填色"),
+            buildSwatchRow(THEME_SWATCHES, params.fill ?? "", "fill", (v) => setP("fill", v || null), { allowDefault: true }),
+          ),
+          h("div", { class: "lf-pop-sec" },
+            h("div", { class: "lf-pop-lbl" }, "外框色"),
+            buildSwatchRow(THEME_SWATCHES, params.line ?? "", "line", (v) => setP("line", v || null), { allowDefault: true }),
+          ),
+        );
+
+        const curDash = String(params.dash ?? "solid");
+        const dashSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_DASHES.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(curDash === v), onclick: () => setP("dash", v === "solid" ? null : v) }, lbl),
+        ));
+        const curLw = String(params.line_w ?? "1.0");
+        const lwSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_LINE_WS.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(Math.abs(Number(curLw) - Number(v)) < 0.05), onclick: () => setP("line_w", v === "1.0" ? null : Number(v)) }, `${lbl} ${v}`),
+        ));
+        pop.append(
+          h("div", { class: "lf-pop-grid2" },
+            h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "外框線型"), dashSeg),
+            h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "外框粗細"), lwSeg),
+          ),
+        );
+
+        if (node.module === "box") {
+          const curShape = String(params.shape ?? "round");
+          const shRow = h("div", { class: "lf-chips" }, ...NODE_SHAPES.map(([v, lbl]) =>
+            h("button", { type: "button", class: "lf-chipbtn", "aria-pressed": String(curShape === v), onclick: () => setP("shape", v) }, lbl),
+          ));
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "方塊形狀"), shRow));
+        }
+
+        // Typography & opacity
+        const isBold = Boolean(params.bold);
+        const isSmall = Boolean(params.small);
+        const alphaVal = Number.isFinite(Number(params.alpha)) ? Math.max(0.2, Math.min(1, Number(params.alpha))) : 1;
+        const alphaLbl = h("span", { class: "lf-alpha-val" }, `${Math.round(alphaVal * 100)}%`);
+        const alphaIn = h("input", { type: "range", min: "0.2", max: "1.0", step: "0.05", value: String(alphaVal), class: "lf-range", "aria-label": "不透明度" });
+        alphaIn.oninput = () => { alphaLbl.textContent = `${Math.round(Number(alphaIn.value) * 100)}%`; };
+        alphaIn.onchange = () => {
+          const v = Math.round(Number(alphaIn.value) * 100) / 100;
+          setP("alpha", v >= 0.99 ? null : v);
+        };
+        const typoRow = h("div", { class: "lf-pop-inline" },
+          h("button", { type: "button", class: "btn small", "aria-pressed": String(isBold), onclick: () => setFlag("bold", !isBold) }, ic("bold"), "粗體"),
+          h("button", { type: "button", class: "btn small", "aria-pressed": String(isSmall), onclick: () => setFlag("small", !isSmall) }, "小字"),
+          h("span", { class: "lf-pop-lbl", style: "margin-left:auto" }, "不透明度"),
+          alphaIn,
+          alphaLbl,
+        );
+        const textSwatches = buildSwatchRow(TEXT_SWATCHES.filter((s) => s.id), params.text ?? "", "text", (v) => setP("text", v || null), { allowDefault: true });
+        pop.append(
+          h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "文字與透明度"), typoRow, textSwatches),
+        );
+
+        if (styles.length > 1) {
+          const curStyle = String(params.style ?? styles[0] ?? "");
+          const stSel = h("select", { class: "set-input", "aria-label": "模組風格" },
+            ...styles.map((st) => h("option", { value: st, selected: curStyle === st }, st)),
+          );
+          stSel.onchange = () => setP("style", stSel.value || null);
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "樣式風格"), stSel));
+        }
+
+        const saveModBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          onclick: () => {
+            closeStylePopover();
+            openModuleCreator({
+              kind: `${node.module}-custom`,
+              shape: String(params.shape || (["encoder", "decoder"].includes(node.module) ? node.module : "round")),
+              fill: String(params.fill || "blue"),
+              line: String(params.line || "blue"),
+              icon: String(params.icon || ""),
+              label: node.label || "{{label}}",
+            });
+          },
+        }, ic("plus"), "存為自訂模組…");
+        const clearBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          onclick: () => { change((sp) => { sp.dsl = dslClearNodeStyle(sp.dsl, nodeId); }); render(); },
+        }, "重設外觀");
+        const doneBtn = h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成");
+        pop.append(h("div", { class: "lf-pop-acts" }, saveModBtn, h("span", { class: "lf-grow" }), clearBtn, doneBtn));
+      };
+
+      render();
+      stageWrap.append(pop);
+      stylePopEl = pop;
+    }
+
+    // ── Edge Style Popover (.lf-stylepop) ──
+    function openEdgeStylePopover(edgeKey) {
+      closeAllPopovers("style");
+      const edge = (S.info?.geom?.edges ?? []).find((e) => e.key === edgeKey);
+      if (!edge || S.spec.timeline) return;
+      const pop = h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "線條外觀樣式" });
+      wirePopoverGuard(pop, closeStylePopover);
+
+      const render = () => {
+        pop.innerHTML = "";
+        const attrs = dslGetEdgeAttrs(S.spec.dsl, edgeKey);
+        const curColor = attrs.color || "";
+        const curShade = attrs.shade || edge.shade || "medium";
+        const curDash = attrs.dash || edge.dash || "solid";
+        const curWidth = String(attrs.width || edge.width || "1.2");
+
+        const setE = (k, v) => {
+          change((sp) => { sp.dsl = dslSetEdgeAttr(sp.dsl, edgeKey, k, v); });
+          render();
+        };
+
+        const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
+        pop.append(h("div", { class: "lf-pop-head" },
+          ic("conn"),
+          h("h4", {}, "線條樣式"),
+          h("span", { class: "lf-nid" }, `${edge.from} → ${edge.to}`),
+          closeX,
+        ));
+
+        pop.append(
+          h("div", { class: "lf-pop-sec" },
+            h("div", { class: "lf-pop-lbl" }, "顏色"),
+            buildSwatchRow(THEME_SWATCHES.filter((s) => s.id !== "none" && s.id !== "white"), curColor, "line", (v) => setE("color", v || null), { allowDefault: true }),
+          ),
+        );
+
+        const shadeSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...EDGE_SHADES.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(curShade === v), onclick: () => setE("shade", v === "medium" && !attrs.shade ? null : v) }, lbl),
+        ));
+        const dashSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...EDGE_DASHES_QUICK.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(curDash === v), onclick: () => setE("dash", v) }, lbl),
+        ));
+        const widthSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...EDGE_WIDTHS.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(Math.abs(Number(curWidth) - Number(v)) < 0.08), onclick: () => setE("width", Number(v)) }, `${lbl} ${v}`),
+        ));
+
+        pop.append(
+          h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "深淺"), shadeSeg),
+          h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "線型"), dashSeg),
+          h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "粗細"), widthSeg),
+          h("div", { class: "lf-pop-acts" },
+            h("button", {
+              type: "button",
+              class: "btn small",
+              onclick: () => {
+                change((sp) => {
+                  let d = sp.dsl;
+                  for (const k of ["color", "shade", "dash", "width"]) d = dslSetEdgeAttr(d, edgeKey, k, null);
+                  sp.dsl = d;
+                });
+                render();
+              },
+            }, "重設樣式"),
+            h("span", { class: "lf-grow" }),
+            h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成"),
+          ),
+        );
+      };
+
+      render();
+      stageWrap.append(pop);
+      stylePopEl = pop;
+    }
+
+    // ── Group Tint Popover ──
+    function openGroupTintPopover(panelId) {
+      closeAllPopovers("style");
+      const pop = h("div", { class: "lf-stylepop lf-stylepop-sm", role: "dialog", "aria-label": "群組底色" });
+      wirePopoverGuard(pop, closeStylePopover);
+      const render = () => {
+        pop.innerHTML = "";
+        const attrs = dslGetPanelAttrs(S.spec.dsl, panelId);
+        const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
+        pop.append(
+          h("div", { class: "lf-pop-head" }, ic("palette"), h("h4", {}, "群組底色"), h("span", { class: "lf-nid" }, panelId), closeX),
+          h("div", { class: "lf-pop-sec" },
+            buildSwatchRow(THEME_SWATCHES, attrs.tint || "none", "fill", (v) => {
+              change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, panelId, "tint", v === "none" ? "" : v); });
+              render();
+            }),
+          ),
+        );
+      };
+      render();
+      stageWrap.append(pop);
+      stylePopEl = pop;
+    }
+
+    // ── Searchable Icon Picker Popover (7,000+ Tabler & HealthIcons) ──
+    function openIconPicker({ mode = "insert", nodeId = null, onPick = null } = {}) {
+      if (!onPick) closeAllPopovers("icon");
+      else closeIconPopover();
+      let q = "";
+      let iconSet = "all";
+      let iconLook = "all";
+      let fetchTok = 0;
+      let debounceT = null;
+
+      const pop = h("div", { class: `lf-iconpop${onPick ? " is-modal-child" : ""}`, role: "dialog", "aria-label": "選擇圖示" });
+      wirePopoverGuard(pop, closeIconPopover);
+
+      const totalPill = h("span", { class: "lf-meta-pill" }, "");
+      const closeX = iconBtn("x", "關閉", () => closeIconPopover(), "ico tiny");
+      const titleText = onPick ? "挑選模組圖示" : mode === "swap" ? `更換圖示（${nodeId}）` : "插入圖示";
+      const head = h("div", { class: "lf-pop-head" }, ic("star"), h("h4", {}, titleText), totalPill, closeX);
+
+      const searchIn = h("input", {
+        type: "search",
+        class: "set-input",
+        placeholder: "搜尋圖示（中/英文，如 肺、醫院、鎖、大腦、brain、cpu）",
+        "aria-label": "搜尋圖示",
+      });
+
+      const mkPills = (list, getCur, setCur) => {
+        const seg = h("span", { class: "lf-seg" });
+        const btns = list.map(([v, lbl]) => {
+          const b = h("button", { type: "button", "aria-pressed": String(getCur() === v) }, lbl);
+          b.onclick = () => {
+            setCur(v);
+            for (const x of btns) x.setAttribute("aria-pressed", String(x === b));
+            loadIcons();
+          };
+          return b;
+        });
+        seg.append(...btns);
+        return seg;
+      };
+      const filterRow = h("div", { class: "lf-icon-filters" },
+        mkPills([["all", "全部"], ["tabler", "Tabler"], ["healthicons", "醫學"]], () => iconSet, (v) => { iconSet = v; }),
+        mkPills([["all", "全部"], ["line", "線條"], ["filled", "實心"]], () => iconLook, (v) => { iconLook = v; }),
+      );
+
+      const grid = h("div", { class: "lf-icon-grid" });
+
+      async function loadIcons() {
+        const my = ++fetchTok;
+        grid.innerHTML = "";
+        grid.append(h("div", { class: "lf-icon-empty" }, "載入圖示中…"));
+        try {
+          const params = new URLSearchParams({ q: q.trim(), set: iconSet, look: iconLook, limit: "48" });
+          const r = await fetch(`${api}/icons?${params}`);
+          if (!r.ok) throw new Error(`${r.status}`);
+          const data = await r.json();
+          if (my !== fetchTok) return;
+          const items = data.icons ?? [];
+          totalPill.textContent = data.total != null ? `${data.total} 個` : `${items.length} 個`;
+          grid.innerHTML = "";
+          if (!items.length) {
+            grid.append(h("div", { class: "lf-icon-empty" }, "找不到符合的圖示，試試其他關鍵字"));
+            return;
+          }
+          for (const it of items) {
+            const cell = h("button", {
+              type: "button",
+              class: "lf-icon-cell",
+              title: `${it.title || it.id}\n${it.id}`,
+            });
+            const pic = h("span", { class: "lf-icon-svg", "aria-hidden": "true" });
+            pic.innerHTML = it.svg || "";
+            const cap = h("span", { class: "lf-icon-cap" }, it.title || it.id.split(":").pop());
+            cell.append(pic, cap);
+            cell.onclick = () => {
+              if (onPick) {
+                onPick(it);
+                closeIconPopover();
+                return;
+              }
+              if (mode === "swap" && nodeId) {
+                change((sp) => { sp.dsl = dslSetNodeParam(sp.dsl, nodeId, "icon", it.id); });
+                closeIconPopover();
+              } else {
+                const fromId = S.selectedNode;
+                let newId = null;
+                change((sp) => {
+                  const res = dslInsertNode(sp.dsl, "icon", it.title || it.id.split(":").pop() || "圖示", {
+                    idBase: "ico",
+                    extra: `icon=${it.id}`,
+                    afterNodeId: fromId,
+                    connectFrom: fromId,
+                  });
+                  sp.dsl = res.dsl;
+                  newId = res.id;
+                });
+                if (newId) {
+                  S.selectedNode = newId;
+                  S.picked = null;
+                  S.selectedGroup = null;
+                }
+                closeIconPopover();
+              }
+            };
+            grid.append(cell);
+          }
+        } catch (e) {
+          if (my !== fetchTok) return;
+          grid.innerHTML = "";
+          grid.append(h("div", { class: "lf-icon-empty lf-err" }, `圖示載入失敗：${e.message}`));
+        }
+      }
+
+      searchIn.oninput = () => {
+        q = searchIn.value;
+        clearTimeout(debounceT);
+        debounceT = setTimeout(loadIcons, 180);
+      };
+
+      pop.append(head, searchIn, filterRow, grid);
+      (onPick ? dlg : stageWrap).append(pop);
+      iconPopEl = pop;
+      renderDrawBar();
+      loadIcons();
+      requestAnimationFrame(() => searchIn.focus());
+    }
+
+    // ── Custom Module Creator Modal (自己增加模塊) ──
+    function openModuleCreator(prefill = null) {
+      closeAllPopovers();
+      closeModuleCreator();
+
+      const state = {
+        kind: (prefill?.kind || "").toLowerCase().replace(/[^a-z0-9-]/g, "-") || "my-module",
+        style: prefill?.style || "default",
+        description: prefill?.description || "",
+        tags: Array.isArray(prefill?.tags) ? prefill.tags.join(", ") : (prefill?.tags || "custom"),
+        shape: prefill?.shape || "round",
+        fill: prefill?.fill || "blue",
+        line: prefill?.line || "blue",
+        icon: prefill?.icon || "",
+        iconSvg: "",
+        badge: prefill?.badge || "",
+        label: prefill?.label || "{{label}}",
+        layers: Number(prefill?.layers) || 3,
+        insertAfter: !prefill,
+        saving: false,
+      };
+
+      const bg = h("div", { class: "lf-modal-bg", role: "dialog", "aria-modal": "true", "aria-label": "新增自訂模組" });
+      bg.addEventListener("click", (e) => { if (e.target === bg) closeModuleCreator(); });
+      const modal = h("div", { class: "lf-modal lf-modcreate" });
+      wirePopoverGuard(modal, closeModuleCreator);
+
+      const previewBox = h("div", { class: "lf-mc-preview" });
+      function renderPreview() {
+        const fillCss = resolveSwatchCss(state.fill, "fill") || "#dbeafe";
+        const lineCss = resolveSwatchCss(state.line, "line") || "#2563eb";
+        const dispLabel = (state.label || "{{label}}").replace(/\{\{label\}\}/g, state.kind || "模組");
+        let shapeSvg = "";
+        switch (state.shape) {
+          case "rect":
+            shapeSvg = `<rect x="26" y="18" width="168" height="64" rx="2" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "pill":
+            shapeSvg = `<rect x="26" y="18" width="168" height="64" rx="32" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "trapezoid":
+            shapeSvg = `<polygon points="40,18 180,18 196,82 24,82" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "hexagon":
+            shapeSvg = `<polygon points="44,18 176,18 196,50 176,82 44,82 24,50" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "cylinder":
+            shapeSvg = `<path d="M36,28 A74,10 0 1,0 184,28 L184,74 A74,10 0 1,1 36,74 Z" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/><ellipse cx="110" cy="28" rx="74" ry="10" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "encoder":
+            shapeSvg = `<polygon points="28,14 192,28 192,72 28,86" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "decoder":
+            shapeSvg = `<polygon points="28,28 192,14 192,86 28,72" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+            break;
+          case "layers": {
+            const n = Math.max(2, Math.min(5, state.layers || 3));
+            const parts = [];
+            for (let i = n - 1; i >= 0; i--) {
+              const ox = 22 + i * 7, oy = 26 - i * 4;
+              parts.push(`<rect x="${ox}" y="${oy}" width="152" height="58" rx="6" fill="${fillCss}" stroke="${lineCss}" stroke-width="1.8"/>`);
+            }
+            shapeSvg = parts.join("");
+            break;
+          }
+          default:
+            shapeSvg = `<rect x="26" y="18" width="168" height="64" rx="10" fill="${fillCss}" stroke="${lineCss}" stroke-width="2"/>`;
+        }
+        const badgeGlyph = state.badge === "snowflake" ? "❄" : state.badge === "flame" ? "🔥" : state.badge === "lock" ? "🔒" : "";
+        const badgeSvg = badgeGlyph
+          ? `<circle cx="188" cy="22" r="11" fill="#fff" stroke="${lineCss}" stroke-width="1.5"/><text x="188" y="26" text-anchor="middle" font-size="11">${badgeGlyph}</text>`
+          : "";
+        const iconHint = state.icon
+          ? `<text x="110" y="38" text-anchor="middle" font-size="10" fill="${lineCss}" opacity="0.85">[${state.icon.split(":").pop()}]</text>`
+          : "";
+        const textY = state.icon ? 58 : 54;
+        const safeLabel = dispLabel.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]));
+        previewBox.innerHTML = `<svg viewBox="0 0 220 100" width="220" height="100">${shapeSvg}${iconHint}<text x="110" y="${textY}" text-anchor="middle" font-size="13" font-weight="600" fill="#1e293b">${safeLabel}</text>${badgeSvg}</svg>`;
+      }
+
+      const renderForm = () => {
+        modal.innerHTML = "";
+        const closeX = iconBtn("x", "關閉", () => closeModuleCreator(), "ico tiny");
+        modal.append(h("div", { class: "lf-modal-head" },
+          h("h3", {}, "新增自訂模組"),
+          h("span", { class: "lf-modal-sub" }, "儲存後可重複使用"),
+          closeX,
+        ));
+
+        const kindIn = h("input", { type: "text", class: "set-input", value: state.kind, placeholder: "例如：my-decoder（小寫英文與連字號）" });
+        kindIn.oninput = () => { state.kind = kindIn.value.toLowerCase().replace(/[^a-z0-9-_]/g, "-"); renderPreview(); };
+        const styleIn = h("input", { type: "text", class: "set-input", value: state.style, placeholder: "default" });
+        styleIn.oninput = () => { state.style = styleIn.value.trim() || "default"; };
+        const descIn = h("input", { type: "text", class: "set-input", value: state.description, placeholder: "簡短說明此模組用途" });
+        descIn.oninput = () => { state.description = descIn.value; };
+        const tagsIn = h("input", { type: "text", class: "set-input", value: state.tags, placeholder: "decoder, attention, custom" });
+        tagsIn.oninput = () => { state.tags = tagsIn.value; };
+        const lblIn = h("input", { type: "text", class: "set-input", value: state.label, placeholder: "{{label}}" });
+        lblIn.oninput = () => { state.label = lblIn.value; renderPreview(); };
+
+        const shapeSel = h("select", { class: "set-input", "aria-label": "基礎形狀" },
+          ...CREATOR_SHAPES.map(([v, lbl]) => h("option", { value: v, selected: state.shape === v }, lbl)),
+        );
+        shapeSel.onchange = () => { state.shape = shapeSel.value; renderForm(); };
+
+        const layersRow = state.shape === "layers"
+          ? h("div", { class: "lf-f" },
+              h("span", { class: "k" }, "層數"),
+              h("span", { class: "lf-seg" }, ...[2, 3, 4, 5].map((n) =>
+                h("button", { type: "button", "aria-pressed": String(state.layers === n), onclick: () => { state.layers = n; renderForm(); } }, `${n} 層`),
+              )),
+            )
+          : null;
+
+        const iconRow = h("div", { class: "lf-f" },
+          h("span", { class: "k" }, "圖示"),
+          h("button", {
+            type: "button",
+            class: "btn small",
+            onclick: () => openIconPicker({
+              mode: "pick",
+              onPick: (it) => { state.icon = it.id; state.iconSvg = it.svg || ""; renderForm(); },
+            }),
+          }, ic("star"), state.icon ? state.icon : "選擇圖示（選填）"),
+          state.icon ? h("button", { type: "button", class: "ico tiny", title: "移除圖示", onclick: () => { state.icon = ""; renderForm(); } }, ic("x")) : null,
+        );
+
+        const badgeSeg = h("span", { class: "lf-seg lf-seg-fill" }, ...CREATOR_BADGES.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(state.badge === v), onclick: () => { state.badge = v; renderForm(); } }, lbl),
+        ));
+
+        const insChk = h("input", { type: "checkbox", checked: state.insertAfter });
+        insChk.onchange = () => { state.insertAfter = insChk.checked; };
+
+        const saveBtn = h("button", {
+          type: "button",
+          class: "btn lf-accent-btn",
+          disabled: state.saving,
+          onclick: async () => {
+            const slug = state.kind.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+            if (!slug) { toast("請輸入英文模組代號（例如 my-decoder）", { err: true }); kindIn.focus(); return; }
+            const styleSlug = (state.style.trim() || "default").toLowerCase().replace(/[^a-z0-9-_]+/g, "-");
+            const tags = state.tags.split(/[,，\s]+/).map((t) => t.trim()).filter(Boolean);
+            state.saving = true;
+            renderForm();
+            try {
+              const payload = {
+                kind: slug,
+                style: styleSlug,
+                description: state.description.trim() || slug,
+                tags,
+                shape: state.shape,
+                fill: state.fill,
+                line: state.line,
+                icon: state.icon || undefined,
+                badge: state.badge || undefined,
+                label: state.label.trim() || "{{label}}",
+                layers: state.shape === "layers" ? state.layers : undefined,
+              };
+              const res = await post(api, "/modules", payload);
+              await reloadCatalogue();
+              S.rightTab = "modules";
+              S.modFilter = "custom";
+              buildRight();
+              if (state.insertAfter) {
+                let newId = null;
+                change((sp) => {
+                  const ins = dslInsertNode(sp.dsl, res.kind || slug, state.description.trim() || slug, {
+                    extra: styleSlug !== "default" ? `style=${styleSlug}` : "",
+                    afterNodeId: S.selectedNode,
+                  });
+                  sp.dsl = ins.dsl;
+                  newId = ins.id;
+                });
+                if (newId) S.selectedNode = newId;
+              }
+              closeModuleCreator();
+              toast(`已儲存自訂模組「${res.kind || slug}」`);
+            } catch (e) {
+              state.saving = false;
+              renderForm();
+              toast(`儲存失敗：${e.message}`, { err: true });
+            }
+          },
+        }, state.saving ? "儲存中…" : "儲存到我的模組庫");
+
+        modal.append(
+          previewBox,
+          h("div", { class: "lf-mc-grid2" },
+            h("div", { class: "lf-modal-field" }, h("label", {}, "模組代號 (kind)"), kindIn),
+            h("div", { class: "lf-modal-field" }, h("label", {}, "風格名 (style)"), styleIn),
+          ),
+          h("div", { class: "lf-mc-grid2" },
+            h("div", { class: "lf-modal-field" }, h("label", {}, "說明"), descIn),
+            h("div", { class: "lf-modal-field" }, h("label", {}, "標籤（逗號分隔）"), tagsIn),
+          ),
+          h("div", { class: "lf-mc-grid2" },
+            h("div", { class: "lf-modal-field" }, h("label", {}, "基礎形狀"), shapeSel),
+            h("div", { class: "lf-modal-field" }, h("label", {}, "預設標籤"), lblIn),
+          ),
+          layersRow,
+          h("div", { class: "lf-pop-sec" },
+            h("div", { class: "lf-pop-lbl" }, "填色"),
+            buildSwatchRow(THEME_SWATCHES, state.fill, "fill", (v) => { state.fill = v; renderForm(); }),
+          ),
+          h("div", { class: "lf-pop-sec" },
+            h("div", { class: "lf-pop-lbl" }, "外框色"),
+            buildSwatchRow(THEME_SWATCHES, state.line, "line", (v) => { state.line = v; renderForm(); }),
+          ),
+          iconRow,
+          h("div", { class: "lf-f" }, h("span", { class: "k" }, "徽章"), badgeSeg),
+          h("div", { class: "lf-modal-acts" },
+            h("label", { class: "lf-chart-chk", style: "margin-right:auto" }, insChk, "建立後插入畫布"),
+            h("button", { type: "button", class: "btn small", onclick: () => closeModuleCreator() }, "取消"),
+            saveBtn,
+          ),
+        );
+        renderPreview();
+      };
+
+      renderForm();
+      bg.append(modal);
+      dlg.append(bg);
+      modCreateBgEl = bg;
+    }
+
+    // ── Paper Symbol & Equation Popover (.lf-notpop) ──
+    function openNotationPopover(target = null, initialTab = "symbols") {
+      closeAllPopovers("notation");
+      const effTarget = target ?? (S.selectedNode ? { kind: "node", id: S.selectedNode } : S.picked ? { kind: "edge", key: S.picked } : null);
+      let tab = initialTab;
+      let query = "";
+      let regIdx = -1;
+
+      const pop = h("div", { class: "lf-notpop", role: "dialog", "aria-label": "論文變數與公式" });
+      wirePopoverGuard(pop, closeNotationPopover);
+
+      const appendToTarget = (snippet) => {
+        if (effTarget?.kind === "node") {
+          const cur = dslGetNodeLabel(S.spec.dsl, effTarget.id);
+          const next = cur ? `${cur} ${snippet}` : snippet;
+          change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, effTarget.id, next); });
+          toast(`已插入 ${snippet} 至「${effTarget.id}」`);
+        } else if (effTarget?.kind === "edge") {
+          const cur = dslGetEdgeAttrs(S.spec.dsl, effTarget.key).label;
+          const next = cur ? `${cur} ${snippet}` : snippet;
+          change((sp) => { sp.dsl = dslSetEdgeAttr(sp.dsl, effTarget.key, "label", next); });
+          toast(`已插入 ${snippet} 至箭頭標籤`);
+        } else {
+          toast("請先點選一個方塊或箭頭");
+        }
+      };
+
+      const render = () => {
+        pop.innerHTML = "";
+        const entries = S.notationEntries ?? [];
+        const findings = S.info?.notation_findings ?? [];
+        const symbols = entries.filter((e) => !e.kind || e.kind === "symbol" || e.kind === "operator");
+        const equations = entries.filter((e) => e.kind === "equation");
+        const closeX = iconBtn("x", "關閉", () => closeNotationPopover(), "ico tiny");
+
+        const targetPill = effTarget
+          ? h("span", { class: "lf-nid" }, effTarget.kind === "node" ? effTarget.id : effTarget.key)
+          : null;
+        pop.append(h("div", { class: "lf-pop-head" }, ic("sigma"), h("h4", {}, "論文變數與公式"), targetPill, closeX));
+
+        const tabBar = h("div", { class: "lf-not-tabs", role: "tablist" },
+          ...[
+            ["symbols", `變數符號 (${symbols.length})`],
+            ["equations", `方程式 (${equations.length})`],
+            ["check", "一致性檢查", findings.length],
+          ].map(([id, lbl, badge]) => {
+            const b = h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; regIdx = -1; render(); } }, lbl);
+            if (badge > 0) b.append(h("span", { class: "lf-db-badge" }, String(badge)));
+            return b;
+          }),
+        );
+        pop.append(tabBar);
+
+        const body = h("div", { class: "lf-not-body" });
+
+        if (tab === "symbols" || tab === "equations") {
+          const sIn = h("input", {
+            type: "search",
+            class: "set-input",
+            value: query,
+            placeholder: tab === "symbols" ? "搜尋符號、中文意義、@id…" : "搜尋方程式、標籤、意義…",
+            "aria-label": "搜尋符號或公式",
+          });
+          sIn.oninput = () => { query = sIn.value; renderList(); };
+          const listEl = h("div", { class: "lf-not-list" });
+          const renderList = () => {
+            listEl.innerHTML = "";
+            const q = query.trim().toLowerCase();
+            const src = tab === "symbols" ? symbols : equations;
+            const matched = src.filter((e) => !q
+              || (e.id || "").toLowerCase().includes(q)
+              || (e.latex || "").toLowerCase().includes(q)
+              || (e.meaning || "").toLowerCase().includes(q)
+              || (e.meaning_en || "").toLowerCase().includes(q)
+              || (e.label || "").toLowerCase().includes(q)
+              || (e.tags || []).some((t) => String(t).toLowerCase().includes(q)));
+            if (!matched.length) {
+              listEl.append(h("div", { class: "lf-icon-empty" }, src.length ? "找不到符合項目" : (tab === "symbols" ? "目前論文尚無已登錄的變數符號" : "目前論文尚無已登錄的方程式")));
+              return;
+            }
+            for (const e of matched) {
+              const row = h("div", { class: "lf-not-item" });
+              if (tab === "symbols") {
+                const meta = [e.unit, e.shape].filter(Boolean).join(" · ");
+                row.append(
+                  h("div", { class: "lf-not-main" },
+                    h("div", { class: "lf-not-top" },
+                      renderKatexExpr(e.latex || e.id, opts.macros ?? {}),
+                      h("span", { class: "lf-not-id" }, `@${e.id}`),
+                      meta ? h("span", { class: "lf-meta-pill" }, meta) : null,
+                    ),
+                    e.meaning ? h("div", { class: "lf-not-desc" }, e.meaning) : null,
+                  ),
+                  h("div", { class: "lf-not-acts" },
+                    effTarget ? h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => appendToTarget(`@${e.id}`) }, "插入標籤") : null,
+                    h("button", {
+                      type: "button",
+                      class: "btn small",
+                      onclick: () => {
+                        let newId = null;
+                        change((sp) => {
+                          const ins = dslInsertNode(sp.dsl, "box", `@${e.id}`, {
+                            idBase: e.id.replace(/[^A-Za-z0-9_]/g, "_") || "var",
+                            extra: `var=${e.id}`,
+                            afterNodeId: S.selectedNode,
+                          });
+                          sp.dsl = ins.dsl;
+                          newId = ins.id;
+                        });
+                        if (newId) S.selectedNode = newId;
+                        closeNotationPopover();
+                      },
+                    }, "新增方塊"),
+                  ),
+                );
+              } else {
+                const eqNum = opts.labels?.[e.label] ?? opts.labels?.[e.id] ?? "?";
+                const eqBadge = `Eq. (${eqNum})`;
+                const uses = Array.isArray(e.uses) && e.uses.length
+                  ? h("div", { class: "lf-mod-tags" }, ...e.uses.slice(0, 6).map((u) => h("span", {}, `@${u}`)))
+                  : null;
+                row.append(
+                  h("div", { class: "lf-not-main" },
+                    h("div", { class: "lf-not-top" },
+                      h("span", { class: "lf-nid" }, eqBadge),
+                      e.label ? h("span", { class: "lf-not-id" }, e.label) : null,
+                    ),
+                    h("div", { class: "lf-not-eq" }, renderKatexExpr(e.latex || "", opts.macros ?? {})),
+                    e.meaning ? h("div", { class: "lf-not-desc" }, e.meaning) : null,
+                    uses,
+                  ),
+                  h("div", { class: "lf-not-acts" },
+                    h("button", {
+                      type: "button",
+                      class: "btn small lf-accent-btn",
+                      onclick: () => {
+                        const isLoss = /\\mathcal\s*\{?L\}?|\bL_/.test(e.latex || "");
+                        const mod = isLoss ? "loss" : "box";
+                        let newId = null;
+                        change((sp) => {
+                          const ins = dslInsertNode(sp.dsl, mod, `$${e.latex || e.id}$`, {
+                            idBase: isLoss ? "loss" : "eq",
+                            extra: `caption="${escQ(eqBadge)}"`,
+                            afterNodeId: S.selectedNode,
+                          });
+                          sp.dsl = ins.dsl;
+                          newId = ins.id;
+                        });
+                        if (newId) S.selectedNode = newId;
+                        closeNotationPopover();
+                      },
+                    }, "插入公式方塊"),
+                    effTarget ? h("button", { type: "button", class: "btn small", onclick: () => appendToTarget(eqNum !== "?" ? eqBadge : `$${e.latex}$`) }, "插入引用") : null,
+                  ),
+                );
+              }
+              listEl.append(row);
+            }
+          };
+          renderList();
+          body.append(sIn, listEl);
+        } else {
+          // Tab 3: Consistency check
+          if (!findings.length) {
+            body.append(h("div", { class: "lf-icon-empty" }, "所有圖中符號與論文變數表完全一致"));
+          } else {
+            const listEl = h("div", { class: "lf-not-list" });
+            findings.forEach((f, idx) => {
+              const sev = f.severity === "error" || f.severity === "err" ? "err" : "warn";
+              const item = h("div", { class: `lf-not-finding ${sev}` });
+              const headRow = h("div", { class: "lf-not-top" },
+                h("span", { class: `lf-qtag ${sev}` }, f.code || "檢查"),
+                f.node ? h("button", {
+                  type: "button",
+                  class: "lf-nid lf-nid-btn",
+                  title: "在畫布上選取此方塊",
+                  onclick: () => {
+                    S.selectedNode = f.node;
+                    S.picked = null;
+                    S.selectedGroup = null;
+                    renderHands();
+                    updateNodeBar();
+                  },
+                }, f.node) : null,
+              );
+              const msgEl = h("div", { class: "lf-not-desc" }, f.message);
+              const actRow = h("div", { class: "lf-not-acts" });
+
+              if (f.code === "use_registered" && f.node) {
+                const sugId = (String(f.suggestion || "").match(/@([A-Za-z_][\w-.:]*)/) || String(f.message || "").match(/@([A-Za-z_][\w-.:]*)/))?.[1];
+                const rawLatex = String(f.message || "").match(/\$([^$]+)\$/)?.[1];
+                if (sugId) {
+                  actRow.append(h("button", {
+                    type: "button",
+                    class: "btn small lf-accent-btn",
+                    onclick: () => {
+                      const cur = dslGetNodeLabel(S.spec.dsl, f.node);
+                      let next = cur;
+                      if (rawLatex && cur.includes(`$${rawLatex}$`)) {
+                        next = cur.replace(`$${rawLatex}$`, `@${sugId}`);
+                      } else {
+                        next = cur.replace(/\$[^$]+\$/, `@${sugId}`);
+                      }
+                      if (next !== cur) {
+                        change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
+                        toast(`已套用 @${sugId}`);
+                      }
+                    },
+                  }, `套用 @${sugId}`));
+                }
+              }
+
+              if (f.code === "unregistered_symbol" && typeof opts.registerNotation === "function") {
+                const rawLatex = String(f.message || "").match(/\$([^$]+)\$/)?.[1] || String(f.suggestion || "").replace(/^\$|\$$/g, "");
+                actRow.append(h("button", {
+                  type: "button",
+                  class: "btn small lf-accent-btn",
+                  onclick: () => { regIdx = regIdx === idx ? -1 : idx; render(); },
+                }, "加入論文變數表"));
+                if (regIdx === idx) {
+                  const defaultId = (rawLatex || "sym").replace(/\\/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase() || "sym";
+                  const idIn = h("input", { type: "text", class: "set-input", value: defaultId, placeholder: "變數 id（英文）" });
+                  const meanIn = h("input", { type: "text", class: "set-input", placeholder: "輸入簡短中文意義…" });
+                  const okB = h("button", {
+                    type: "button",
+                    class: "btn small lf-accent-btn",
+                    onclick: async () => {
+                      const id = idIn.value.trim();
+                      if (!id) { toast("請輸入變數 id", { err: true }); return; }
+                      okB.disabled = true;
+                      try {
+                        const res = await opts.registerNotation({ id, kind: "symbol", latex: rawLatex, meaning: meanIn.value.trim() });
+                        const finalId = res?.id || id;
+                        if (f.node && rawLatex) {
+                          const cur = dslGetNodeLabel(S.spec.dsl, f.node);
+                          if (cur.includes(`$${rawLatex}$`)) {
+                            change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, cur.replace(`$${rawLatex}$`, `@${finalId}`)); });
+                          }
+                        }
+                        await loadNotation(true);
+                        regIdx = -1;
+                        draw();
+                        render();
+                        toast(`已登錄 @${finalId} 至論文變數表`);
+                      } catch (e) {
+                        okB.disabled = false;
+                        toast(`登錄失敗：${e.message}`, { err: true });
+                      }
+                    },
+                  }, "儲存");
+                  item.append(headRow, msgEl, actRow, h("div", { class: "lf-not-regform" }, idIn, meanIn, okB));
+                  listEl.append(item);
+                  return;
+                }
+              }
+
+              item.append(headRow, msgEl, actRow.childElementCount ? actRow : null);
+              listEl.append(item);
+            });
+            body.append(listEl);
+          }
+        }
+        pop.append(body);
+
+        if (typeof opts.openNotation === "function") {
+          pop.append(h("div", { class: "lf-pop-acts" },
+            h("button", {
+              type: "button",
+              class: "btn small",
+              onclick: () => { closeNotationPopover(); opts.openNotation(); },
+            }, ic("external"), "開啟論文完整符號表 ↗"),
+          ));
+        }
+      };
+
+      stageWrap.append(pop);
+      notPopEl = pop;
+      renderDrawBar();
+      render();
+      if (!S.notationEntries) {
+        loadNotation(true).then(() => { if (notPopEl === pop) render(); });
+      }
+    }
+
+    // ── floating block / edge / group inspector bar ──
+    function updateNodeBar() {
+      if (S.spec.timeline) {
+        nodeBar.hidden = true;
+        nodeBar.innerHTML = "";
+        closeAllPopovers();
+        return;
+      }
+
+      // 0) Floating Group Inspector Bar when a panel/region is selected
+      if (S.selectedGroup) {
+        const g = (S.info?.geom?.groups ?? []).find((x) => x.id === S.selectedGroup);
+        if (!g) {
+          nodeBar.hidden = true;
+          nodeBar.innerHTML = "";
+          return;
+        }
+        closeChartPopover();
+        nodeBar.hidden = false;
+        nodeBar.innerHTML = "";
+        const attrs = dslGetPanelAttrs(S.spec.dsl, g.id);
+        const titleIn = h("input", {
+          type: "text",
+          class: "set-input lf-grpttl",
+          value: attrs.title || g.title || "",
+          placeholder: "群組標題…",
+          "aria-label": "群組標題",
+        });
+        const commitTitle = () => {
+          const next = titleIn.value.trim();
+          if (next === (attrs.title || "")) return;
+          change((sp) => { sp.dsl = dslSetPanelTitle(sp.dsl, g.id, next); });
+        };
+        onEnter(titleIn, () => { commitTitle(); titleIn.blur(); });
+        titleIn.onblur = commitTitle;
+
+        const tintCss = resolveSwatchCss(attrs.tint || g.tint, "fill");
+        const tintBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          title: "群組底色 (tint)",
+          onclick: () => {
+            if (stylePopEl) closeStylePopover();
+            else openGroupTintPopover(g.id);
+          },
+        }, h("span", { class: "lf-dot-ind", style: tintCss ? `background:${tintCss}` : "" }), "底色");
+
+        const curLine = attrs.line || g.line || "solid";
+        const lineSeg = h("span", { class: "lf-seg" }, ...NODE_DASHES.map(([v, lbl]) =>
+          h("button", {
+            type: "button",
+            "aria-pressed": String(curLine === v),
+            onclick: () => change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, g.id, "line", v); }),
+          }, lbl),
+        ));
+
+        const roundBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          "aria-pressed": String(Boolean(attrs.round)),
+          title: "圓角外框",
+          onclick: () => change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, g.id, "round", !attrs.round); }),
+        }, "圓角");
+
+        const hasMoved = (g.members ?? []).some((mid) => Boolean(S.spec.place?.[mid]));
+        const resetBtn = hasMoved
+          ? h("button", {
+              type: "button",
+              class: "btn small",
+              title: "重設群組內所有方塊的手動位置",
+              onclick: () => change((sp) => {
+                if (!sp.place) return;
+                for (const mid of g.members ?? []) delete sp.place[mid];
+                if (!Object.keys(sp.place).length) delete sp.place;
+              }),
+            }, "歸位")
+          : null;
+
+        const closeX = iconBtn("x", "取消選取", () => {
+          S.selectedGroup = null;
+          closeStylePopover();
+          renderHands();
+          updateNodeBar();
+        }, "ico tiny");
+
+        nodeBar.append(...[
+          h("span", { class: "lf-nid", title: `群組：${g.id}` }, g.id),
+          titleIn,
+          tintBtn,
+          lineSeg,
+          roundBtn,
+          resetBtn,
+          closeX,
+        ].filter(Boolean));
+        return;
+      }
+
+      // 1) Floating Edge Inspector Bar when an arrow is selected
+      if (S.picked) {
+        const edge = (S.info?.geom?.edges ?? []).find((e) => e.key === S.picked);
+        if (!edge) {
+          nodeBar.hidden = true;
+          nodeBar.innerHTML = "";
+          return;
+        }
+        closeChartPopover();
+        nodeBar.hidden = false;
+        nodeBar.innerHTML = "";
+
+        const attrs = dslGetEdgeAttrs(S.spec.dsl, edge.key);
+        const curLabel = attrs.label || edge.label || "";
+        const lblIn = h("input", {
+          type: "text",
+          class: "set-input lf-edgelbl",
+          value: curLabel,
+          placeholder: "箭頭文字（支援 $...$ / @id）",
+          "aria-label": "箭頭文字",
+        });
+        const commitEdgeLabel = () => {
+          const next = lblIn.value.trim();
+          if (next === (attrs.label || "")) return;
+          change((sp) => { sp.dsl = dslSetEdgeAttr(sp.dsl, edge.key, "label", next); });
+        };
+        onEnter(lblIn, () => { commitEdgeLabel(); lblIn.blur(); });
+        lblIn.onblur = commitEdgeLabel;
+
+        const symBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          title: "插入論文變數或公式至箭頭文字",
+          onclick: () => openNotationPopover({ kind: "edge", key: edge.key }),
+        }, ic("sigma"));
+
+        const curved = isEdgeCurved(edge.key);
+        const curveBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          "aria-pressed": String(curved),
+          title: curved ? "切換為直角折線" : "切換為平滑曲線",
+          onclick: () => toggleEdgeCurve(edge.key),
+        }, ic(curved ? "curve" : "line"), curved ? "曲線" : "直線");
+
+        const edgeColCss = resolveSwatchCss(attrs.color || edge.color, "line") || "#475569";
+        const edgeDashSvg = DASH_SVG[attrs.dash || edge.dash || "solid"] ?? "";
+        const dashPreview = h("span", { class: "lf-edge-prev", "aria-hidden": "true" });
+        dashPreview.innerHTML = `<svg viewBox="0 0 20 8" width="20" height="8"><line x1="1" y1="4" x2="19" y2="4" stroke="${edgeColCss}" stroke-width="2" stroke-dasharray="${edgeDashSvg}"/></svg>`;
+        const styleBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          "aria-pressed": String(Boolean(stylePopEl)),
+          title: "線條顏色、深淺、線型與粗細",
+          onclick: () => {
+            if (stylePopEl) closeStylePopover();
+            else openEdgeStylePopover(edge.key);
+          },
+        }, dashPreview, "線條樣式");
+
+        const revBtn = h("button", {
+          type: "button",
+          class: "btn small",
+          title: "反轉箭頭方向",
+          onclick: () => reverseEdge(edge.key),
+        }, "反轉");
+        const hasManual = Boolean(S.spec.ends?.[edge.key]);
+        const resetBtn = hasManual
+          ? h("button", {
+              type: "button",
+              class: "btn small",
+              title: "重設手動接點、轉彎與文字位移",
+              onclick: () => resetEdgeEnds(edge.key),
+            }, "歸位")
+          : null;
+        const delBtn = h("button", {
+          type: "button",
+          class: "btn small danger",
+          title: "刪除此箭頭 (⌫)",
+          onclick: () => deleteEdge(edge.key),
+        }, "刪除");
+        const closeX = iconBtn("x", "取消選取", () => { S.picked = null; closeStylePopover(); renderHands(); updateNodeBar(); refreshModDrawerHint(); }, "ico tiny");
+        nodeBar.append(...[
+          h("span", { class: "lf-nid", title: `箭頭：${edge.key}` }, `${edge.from} → ${edge.to}`),
+          lblIn,
+          symBtn,
+          curveBtn,
+          styleBtn,
+          revBtn,
+          resetBtn,
+          h("span", { class: "lf-bar-sep" }),
+          delBtn,
+          closeX,
+        ].filter(Boolean));
+        return;
+      }
+
+      // 2) Floating Node Inspector Bar when a block is selected
+      const id = S.selectedNode;
+      const node = id ? (S.info?.nodes ?? []).find((n) => n.id === id) : null;
+      if (!node) {
+        nodeBar.hidden = true;
+        nodeBar.innerHTML = "";
+        closeChartPopover();
+        return;
+      }
+      if (chartPopEl && node.module !== "chart") closeChartPopover();
       nodeBar.hidden = false;
       nodeBar.innerHTML = "";
 
+      const params = dslGetNodeParams(S.spec.dsl, id);
       const lblIn = h("textarea", {
         class: "set-input lf-nodelbl",
         rows: "1",
@@ -955,6 +3437,7 @@
         if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
           e.stopPropagation();
           S.selectedNode = null;
+          closeAllPopovers();
           renderHands();
           updateNodeBar();
           refreshModDrawerHint();
@@ -980,34 +3463,76 @@
       addGroup("自訂積木", customs);
       modSel.onchange = () => {
         if (modSel.value && modSel.value !== node.module) {
+          if (modSel.value !== "chart") closeChartPopover();
           change((sp) => { sp.dsl = dslSetNodeModule(sp.dsl, id, modSel.value); });
         }
       };
 
-      const resetBtn = S.spec.place?.[id]
-        ? h("button", { type: "button", class: "btn small", title: "放回自動排版位置", onclick: () => change((sp) => { if (sp.place) { delete sp.place[id]; if (!Object.keys(sp.place).length) delete sp.place; } }) }, "歸位")
+      const fillInd = resolveSwatchCss(params.fill, "fill");
+      const lineInd = resolveSwatchCss(params.line, "line");
+      const styleBtn = h("button", {
+        type: "button",
+        class: "btn small",
+        "aria-pressed": String(Boolean(stylePopEl)),
+        title: "填色、外框、形狀、字體與透明度",
+        onclick: () => {
+          if (stylePopEl) closeStylePopover();
+          else openNodeStylePopover(id);
+        },
+      },
+        fillInd || lineInd
+          ? h("span", { class: "lf-dot-ind", style: `background:${fillInd || "transparent"};border-color:${lineInd || "currentColor"}` })
+          : ic("palette"),
+        "外觀樣式",
+      );
+
+      const iconSwapBtn = node.module === "icon"
+        ? h("button", {
+            type: "button",
+            class: "btn small lf-accent-btn",
+            title: "更換圖示",
+            onclick: () => openIconPicker({ mode: "swap", nodeId: id }),
+          }, ic("star"), "圖示")
         : null;
 
-      const delBtn = h("button", { type: "button", class: "btn small danger", title: "刪除此方塊與連線" }, "刪除");
-      delBtn.onclick = () => {
-        S.selectedNode = null;
-        change((sp) => {
-          sp.dsl = dslDeleteNode(sp.dsl, id);
-          if (sp.place) { delete sp.place[id]; if (!Object.keys(sp.place).length) delete sp.place; }
-          if (sp.nodes) { delete sp.nodes[id]; if (!Object.keys(sp.nodes).length) delete sp.nodes; }
-          if (sp.ends) {
-            for (const k of Object.keys(sp.ends)) {
-              const base = k.split("#")[0];
-              const [a, b] = base.split(">");
-              if (a === id || b === id) delete sp.ends[k];
-            }
-            if (!Object.keys(sp.ends).length) delete sp.ends;
-          }
-        });
-      };
+      const chartBtn = node.module === "chart"
+        ? h("button", {
+            type: "button",
+            class: "btn small lf-accent-btn",
+            title: "開啟統計圖表數據編輯器",
+            onclick: () => {
+              if (chartPopEl) closeChartPopover();
+              else openChartPopover(id);
+            },
+          }, ic("chart"), "圖表數據")
+        : null;
 
-      const closeX = iconBtn("x", "取消選取", () => { S.selectedNode = null; renderHands(); updateNodeBar(); refreshModDrawerHint(); }, "ico tiny");
-      nodeBar.append(...[h("span", { class: "lf-nid", title: `節點 id：${id}` }, id), lblIn, modSel, resetBtn, delBtn, closeX].filter(Boolean));
+      const symBtn = h("button", {
+        type: "button",
+        class: "btn small",
+        title: "插入論文變數或公式",
+        onclick: () => openNotationPopover({ kind: "node", id }),
+      }, ic("sigma"), "變數");
+
+      const resetBtn = S.spec.place?.[id]
+        ? h("button", { type: "button", class: "btn small", title: "放回自動排版位置", onclick: () => resetNodePos(id) }, "歸位")
+        : null;
+
+      const delBtn = h("button", { type: "button", class: "btn small danger", title: "刪除此方塊與連線 (⌫)", onclick: () => deleteNode(id) }, "刪除");
+
+      const closeX = iconBtn("x", "取消選取", () => { S.selectedNode = null; closeAllPopovers(); renderHands(); updateNodeBar(); refreshModDrawerHint(); }, "ico tiny");
+      nodeBar.append(...[
+        h("span", { class: "lf-nid", title: `節點 id：${id}` }, id),
+        lblIn,
+        modSel,
+        styleBtn,
+        iconSwapBtn,
+        chartBtn,
+        symBtn,
+        resetBtn,
+        delBtn,
+        closeX,
+      ].filter(Boolean));
       requestAnimationFrame(autoGrow);
     }
 
@@ -1023,17 +3548,99 @@
 
       const vb = svg.viewBox.baseVal;
       const unit = () => vb.width / Math.max(1, svg.getBoundingClientRect().width);
+      const clientToSvg = (cx, cy) => {
+        const rc = svg.getBoundingClientRect();
+        return [
+          vb.x + ((cx - rc.left) / Math.max(1, rc.width)) * vb.width,
+          vb.y + ((cy - rc.top) / Math.max(1, rc.height)) * vb.height,
+        ];
+      };
       const layer = sv("g", { class: "lf-hands" });
       svg.append(layer);
       const nodeOf = (id) => geom.nodes.find((n) => n.id === id);
+
+      // Compute rendered node bounding boxes once (shared by hitboxes, snap guides & port drops)
+      const nodeBBoxes = new Map();
+      for (const el of svg.querySelectorAll("[data-node-id]")) {
+        const nid = el.getAttribute("data-node-id");
+        if (!nid || typeof el.getBBox !== "function") continue;
+        try {
+          const bb = el.getBBox();
+          if (bb && bb.width > 0 && bb.height > 0) nodeBBoxes.set(nid, [bb.x, bb.y, bb.width, bb.height]);
+        } catch {}
+      }
+      const rectOf = (n) => nodeBBoxes.get(n.id) ?? n.rect;
+
+      // Smart alignment snap helper (DeckCraft snap_edges pattern)
+      const guideLayer = sv("g", { class: "lf-guides" });
+      function clearGuides() { guideLayer.innerHTML = ""; }
+      function computeSnap(dragRect, excludeIds, tol, bypass) {
+        clearGuides();
+        if (bypass) return [0, 0];
+        const [dx0, dy0, dw, dh] = dragRect;
+        const dragXs = [dx0, dx0 + dw / 2, dx0 + dw];
+        const dragYs = [dy0, dy0 + dh / 2, dy0 + dh];
+        const sibs = geom.nodes.filter((m) => !excludeIds.has(m.id)).map((m) => rectOf(m));
+        let bestDx = 0, bestXDist = tol + 1e-6, snapXVal = null;
+        let bestDy = 0, bestYDist = tol + 1e-6, snapYVal = null;
+        for (const [sx, sy, sw, sh] of sibs) {
+          const sXs = [sx, sx + sw / 2, sx + sw];
+          const sYs = [sy, sy + sh / 2, sy + sh];
+          for (const a of dragXs) {
+            for (const b of sXs) {
+              const dist = Math.abs(b - a);
+              if (dist < bestXDist) { bestXDist = dist; bestDx = b - a; snapXVal = b; }
+            }
+          }
+          for (const a of dragYs) {
+            for (const b of sYs) {
+              const dist = Math.abs(b - a);
+              if (dist < bestYDist) { bestYDist = dist; bestDy = b - a; snapYVal = b; }
+            }
+          }
+        }
+        const pad = 10 * Math.max(0.7, unit());
+        const fx0 = dx0 + bestDx, fy0 = dy0 + bestDy;
+        if (snapXVal !== null) {
+          let yMin = fy0, yMax = fy0 + dh;
+          for (const [sx, sy, sw, sh] of sibs) {
+            if ([sx, sx + sw / 2, sx + sw].some((v) => Math.abs(v - snapXVal) < 0.6)) {
+              yMin = Math.min(yMin, sy);
+              yMax = Math.max(yMax, sy + sh);
+            }
+          }
+          guideLayer.append(sv("line", { x1: snapXVal, y1: yMin - pad, x2: snapXVal, y2: yMax + pad, class: "lf-guide" }));
+        }
+        if (snapYVal !== null) {
+          let xMin = fx0, xMax = fx0 + dw;
+          for (const [sx, sy, sw, sh] of sibs) {
+            if ([sy, sy + sh / 2, sy + sh].some((v) => Math.abs(v - snapYVal) < 0.6)) {
+              xMin = Math.min(xMin, sx);
+              xMax = Math.max(xMax, sx + sw);
+            }
+          }
+          guideLayer.append(sv("line", { x1: xMin - pad, y1: snapYVal, x2: xMax + pad, y2: snapYVal, class: "lf-guide" }));
+        }
+        if (guideLayer.childElementCount && !guideLayer.isConnected) layer.append(guideLayer);
+        return [snapXVal !== null ? bestDx : 0, snapYVal !== null ? bestDy : 0];
+      }
 
       // Background click clears selection client-side (bind once per svg instance)
       if (!svg._lfBgBound) {
         svg._lfBgBound = true;
         svg.addEventListener("click", () => {
-          if (S.picked || S.selectedNode) {
+          closeCtxMenu();
+          closeAllPopovers();
+          if (S.connectMode && S.connectFrom) {
+            S.connectFrom = null;
+            renderDrawBar();
+            renderHands();
+            return;
+          }
+          if (S.picked || S.selectedNode || S.selectedGroup) {
             S.picked = null;
             S.selectedNode = null;
+            S.selectedGroup = null;
             renderHands();
             updateNodeBar();
             refreshModDrawerHint();
@@ -1041,15 +3648,33 @@
         });
       }
 
-      // Lines: click selects connection points client-side (NO server roundtrip!)
+      // Lines: cubic Bezier curve hitbox when e.curve is present, polyline fallback otherwise
+      function edgePathD(e) {
+        if (Array.isArray(e.curve) && e.curve.length === 4) {
+          const [p0, p1, p2, p3] = e.curve;
+          return `M${p0[0]} ${p0[1]} C${p1[0]} ${p1[1]}, ${p2[0]} ${p2[1]}, ${p3[0]} ${p3[1]}`;
+        }
+        if (Array.isArray(e.curve) && e.curve.length >= 2) {
+          return e.curve.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ");
+        }
+        if (e.points?.length) {
+          return e.points.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ");
+        }
+        return "";
+      }
+
       for (const e of geom.edges) {
-        if (!e.key || !e.points?.length) continue;
-        const d = e.points.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ");
-        const hit = sv("path", { d, class: `lf-line${S.picked === e.key ? " on" : ""}` });
+        const d = e.key ? edgePathD(e) : "";
+        if (!d) continue;
+        const on = S.picked === e.key;
+        const hit = sv("path", { d, class: `lf-line${on ? " on" : ""}` });
         hit.addEventListener("click", (ev) => {
           ev.stopPropagation();
+          closeCtxMenu();
+          closeAllPopovers();
           S.picked = S.picked === e.key ? null : e.key;
           S.selectedNode = null;
+          S.selectedGroup = null;
           renderHands();
           updateNodeBar();
           refreshModDrawerHint();
@@ -1057,42 +3682,172 @@
         hit.addEventListener("dblclick", (ev) => {
           ev.stopPropagation();
           S.picked = null;
-          change((sp) => { if (sp.ends) { delete sp.ends[e.key]; if (!Object.keys(sp.ends).length) delete sp.ends; } });
+          resetEdgeEnds(e.key);
+        });
+        hit.addEventListener("contextmenu", (ev) => {
+          S.picked = e.key;
+          S.selectedNode = null;
+          S.selectedGroup = null;
+          closeAllPopovers();
+          renderHands();
+          updateNodeBar();
+          refreshModDrawerHint();
+          const curved = isEdgeCurved(e.key);
+          const hasLabelOff = Array.isArray(S.spec.ends?.[e.key]?.label_offset);
+          openContextMenu(ev, [
+            { icon: "pen", label: "編輯箭頭文字", run: () => { const inp = nodeBar.querySelector(".lf-edgelbl"); inp?.focus(); inp?.select(); } },
+            { icon: "palette", label: "線條樣式…", run: () => openEdgeStylePopover(e.key) },
+            { icon: curved ? "line" : "curve", label: curved ? "切換為直線" : "切換為曲線", run: () => toggleEdgeCurve(e.key) },
+            { icon: "refresh", label: "反轉方向", run: () => reverseEdge(e.key) },
+            ...(hasLabelOff ? [{ icon: "target", label: "重設文字位置", run: () => change((sp) => {
+              if (!sp.ends?.[e.key]) return;
+              delete sp.ends[e.key].label_offset;
+              if (!Object.keys(sp.ends[e.key]).length) delete sp.ends[e.key];
+              if (!Object.keys(sp.ends).length) delete sp.ends;
+            }) }] : []),
+            { icon: "target", label: "歸位", disabled: !S.spec.ends?.[e.key], run: () => resetEdgeEnds(e.key) },
+            "-",
+            { icon: "trash", label: "刪除箭頭", kbd: "⌫", run: () => deleteEdge(e.key) },
+          ]);
         });
         layer.append(hit);
+        if (on) layer.append(sv("path", { d, class: "lf-line-hi" }));
       }
 
-      // Groups (region / panel frames): drag top title/border bar to move all member blocks together
+      // Draggable edge labels (when geom.edges[].label_rect is provided)
+      for (const e of geom.edges) {
+        if (!e.key || !Array.isArray(e.label_rect) || e.label_rect.length < 4) continue;
+        const [lx, ly, lw, lh] = e.label_rect;
+        if (!(lw > 0 && lh > 0)) continue;
+        const pad = 2.5 * Math.max(0.7, unit());
+        const lblRect = sv("rect", {
+          x: lx - pad,
+          y: ly - pad,
+          width: lw + pad * 2,
+          height: lh + pad * 2,
+          rx: 3,
+          class: `lf-edge-lbl-handle${S.picked === e.key ? " selected" : ""}`,
+        });
+        lblRect.append(sv("title", {}, "拖曳移動線段文字（連按兩下歸位）"));
+        lblRect.addEventListener("click", (ev) => ev.stopPropagation());
+        lblRect.addEventListener("pointerdown", (ev) => {
+          if (ev.button !== 0 || spaceHeld) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          clearSelection();
+          try { lblRect.setPointerCapture(ev.pointerId); } catch {}
+          const start = [ev.clientX, ev.clientY], k = unit();
+          const ghost = sv("rect", { x: lx, y: ly, width: lw, height: lh, rx: 3, class: "lf-ghost" });
+          let rawD = [0, 0];
+          const move = (m) => {
+            rawD = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k];
+            if (Math.hypot(...rawD) <= 2 * k) return;
+            if (!ghost.isConnected) layer.append(ghost);
+            ghost.setAttribute("x", lx + rawD[0]);
+            ghost.setAttribute("y", ly + rawD[1]);
+          };
+          const up = () => {
+            lblRect.removeEventListener("pointermove", move);
+            lblRect.removeEventListener("pointerup", up);
+            lblRect.removeEventListener("pointercancel", up);
+            ghost.remove();
+            if (Math.hypot(...rawD) <= 2 * k) {
+              S.picked = e.key;
+              S.selectedNode = null;
+              S.selectedGroup = null;
+              closeAllPopovers();
+              renderHands();
+              updateNodeBar();
+              requestAnimationFrame(() => {
+                const inp = nodeBar.querySelector(".lf-edgelbl");
+                inp?.focus();
+                inp?.select();
+              });
+              return;
+            }
+            const sc = geom.scale || 1;
+            const dx = Math.round((rawD[0] / sc) * 10) / 10;
+            const dy = Math.round((rawD[1] / sc) * 10) / 10;
+            change((sp) => {
+              const prev = sp.ends?.[e.key] ?? {};
+              const was = Array.isArray(prev.label_offset) ? prev.label_offset : [0, 0];
+              sp.ends = {
+                ...(sp.ends ?? {}),
+                [e.key]: {
+                  ...prev,
+                  label_offset: [Math.round((was[0] + dx) * 10) / 10, Math.round((was[1] + dy) * 10) / 10],
+                },
+              };
+            });
+          };
+          lblRect.addEventListener("pointermove", move);
+          lblRect.addEventListener("pointerup", up);
+          lblRect.addEventListener("pointercancel", up);
+        });
+        lblRect.addEventListener("dblclick", (ev) => {
+          ev.stopPropagation();
+          change((sp) => {
+            if (!sp.ends?.[e.key]) return;
+            delete sp.ends[e.key].label_offset;
+            if (!Object.keys(sp.ends[e.key]).length) delete sp.ends[e.key];
+            if (!Object.keys(sp.ends).length) delete sp.ends;
+          });
+        });
+        layer.append(lblRect);
+      }
+
+      // Groups (region / panel frames): click top bar to edit style/title, drag to move all member blocks
       for (const g of geom.groups ?? []) {
         const [gx, gy, gw, gh] = g.rect;
+        const gSel = S.selectedGroup === g.id;
+        if (gSel) {
+          layer.append(sv("rect", { x: gx, y: gy, width: gw, height: gh, rx: 4, class: "lf-group-outline" }));
+        }
         const barH = Math.max(18 * Math.max(0.7, unit()), g.title_rect ? g.title_rect[3] + 8 : 22);
         const hy = g.title_rect ? Math.min(gy, g.title_rect[1] - 2) : gy;
-        const handle = sv("rect", { x: gx, y: hy, width: gw, height: Math.min(barH, gh), class: "lf-group-handle" });
-        handle.append(sv("title", {}, `拖曳移動整組「${g.title || g.id}」（連按兩下歸位）`));
+        const handle = sv("rect", { x: gx, y: hy, width: gw, height: Math.min(barH, gh), class: `lf-group-handle${gSel ? " selected" : ""}` });
+        handle.append(sv("title", {}, `點擊編輯群組「${g.title || g.id}」，拖曳移動整組（連按兩下歸位）`));
         handle.addEventListener("click", (ev) => ev.stopPropagation());
         handle.addEventListener("pointerdown", (ev) => {
           if (ev.button !== 0 || spaceHeld) return;
           ev.preventDefault();
           ev.stopPropagation();
+          clearSelection();
           try { handle.setPointerCapture(ev.pointerId); } catch {}
           const start = [ev.clientX, ev.clientY], k = unit();
+          const snapTol = 5 * Math.max(0.7, k);
+          const exclude = new Set(g.members ?? []);
           const ghost = sv("rect", { x: gx, y: gy, width: gw, height: gh, class: "lf-ghost" });
-          let d = [0, 0];
+          let rawD = [0, 0], snappedD = [0, 0];
           const move = (m) => {
-            d = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k];
-            if (!ghost.isConnected && Math.hypot(...d) > 2 * k) layer.append(ghost);
-            ghost.setAttribute("x", gx + d[0]);
-            ghost.setAttribute("y", gy + d[1]);
+            rawD = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k];
+            if (Math.hypot(...rawD) <= 2 * k) return;
+            if (!ghost.isConnected) layer.append(ghost);
+            const [sdx, sdy] = computeSnap([gx + rawD[0], gy + rawD[1], gw, gh], exclude, snapTol, m.metaKey);
+            snappedD = [rawD[0] + sdx, rawD[1] + sdy];
+            ghost.setAttribute("x", gx + snappedD[0]);
+            ghost.setAttribute("y", gy + snappedD[1]);
           };
           const up = () => {
             handle.removeEventListener("pointermove", move);
             handle.removeEventListener("pointerup", up);
             handle.removeEventListener("pointercancel", up);
             ghost.remove();
-            if (Math.hypot(...d) <= 2 * k) return;
+            clearGuides();
+            guideLayer.remove();
+            if (Math.hypot(...rawD) <= 2 * k) {
+              closeAllPopovers();
+              S.selectedGroup = S.selectedGroup === g.id ? null : g.id;
+              S.selectedNode = null;
+              S.picked = null;
+              renderHands();
+              updateNodeBar();
+              refreshModDrawerHint();
+              return;
+            }
             const sc = geom.scale || 1;
-            const dx = Math.round((d[0] / sc) * 10) / 10;
-            const dy = Math.round((d[1] / sc) * 10) / 10;
+            const dx = Math.round((snappedD[0] / sc) * 10) / 10;
+            const dy = Math.round((snappedD[1] / sc) * 10) / 10;
             change((sp) => {
               sp.place = { ...(sp.place ?? {}) };
               for (const mid of g.members ?? []) {
@@ -1116,45 +3871,70 @@
         layer.append(handle);
       }
 
-      // Blocks: click selects inline inspector, drag moves, dblclick resets position
-      const nodeBBoxes = new Map();
-      for (const el of svg.querySelectorAll("[data-node-id]")) {
-        const nid = el.getAttribute("data-node-id");
-        if (!nid || typeof el.getBBox !== "function") continue;
-        try {
-          const bb = el.getBBox();
-          if (bb && bb.width > 0 && bb.height > 0) nodeBBoxes.set(nid, [bb.x, bb.y, bb.width, bb.height]);
-        } catch {}
-      }
+      // Blocks + visual port-to-port connection handles
+      const blockEls = new Map();
+      const portR = 4.6 * Math.max(0.7, unit());
+      const plusHalf = portR * 0.48;
       for (const n of geom.nodes) {
-        const [x, y, w, hh] = nodeBBoxes.get(n.id) ?? n.rect;
+        const [x, y, w, hh] = rectOf(n);
         const moved = !!S.spec.place?.[n.id];
         const sel = S.selectedNode === n.id;
-        const box = sv("rect", { x, y, width: w, height: hh, class: `lf-block${moved ? " moved" : ""}${sel ? " selected" : ""}` });
+        const isConnSrc = S.connectMode && S.connectFrom === n.id;
+        const nodeG = sv("g", { class: `lf-node-g${sel ? " selected" : ""}`, "data-nid": n.id });
+        const box = sv("rect", { x, y, width: w, height: hh, class: `lf-block${moved ? " moved" : ""}${sel ? " selected" : ""}${isConnSrc ? " lf-conn-src" : ""}` });
+        blockEls.set(n.id, box);
         box.addEventListener("click", (ev) => ev.stopPropagation());
         box.addEventListener("pointerdown", (ev) => {
           if (ev.button !== 0 || spaceHeld) return;
           ev.preventDefault();
           ev.stopPropagation();
+          clearSelection();
+          if (S.connectMode) {
+            if (!S.connectFrom) {
+              S.connectFrom = n.id;
+              renderDrawBar();
+              renderHands();
+            } else if (S.connectFrom === n.id) {
+              S.connectFrom = null;
+              renderDrawBar();
+              renderHands();
+            } else {
+              const fromId = S.connectFrom;
+              S.connectFrom = null;
+              change((sp) => { sp.dsl = dslInsertEdge(sp.dsl, fromId, n.id); });
+              renderDrawBar();
+            }
+            return;
+          }
           try { box.setPointerCapture(ev.pointerId); } catch {}
           const start = [ev.clientX, ev.clientY], k = unit();
+          const snapTol = 5 * Math.max(0.7, k);
+          const exclude = new Set([n.id]);
           const ghost = sv("rect", { x, y, width: w, height: hh, class: "lf-ghost" });
-          let d = [0, 0];
+          let rawD = [0, 0], snappedD = [0, 0];
           const move = (m) => {
-            d = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k];
-            if (!ghost.isConnected && Math.hypot(...d) > 2 * k) layer.append(ghost);
-            ghost.setAttribute("x", x + d[0]);
-            ghost.setAttribute("y", y + d[1]);
+            rawD = [(m.clientX - start[0]) * k, (m.clientY - start[1]) * k];
+            if (Math.hypot(...rawD) <= 2 * k) return;
+            if (!ghost.isConnected) layer.append(ghost);
+            const [sdx, sdy] = computeSnap([x + rawD[0], y + rawD[1], w, hh], exclude, snapTol, m.metaKey);
+            snappedD = [rawD[0] + sdx, rawD[1] + sdy];
+            ghost.setAttribute("x", x + snappedD[0]);
+            ghost.setAttribute("y", y + snappedD[1]);
           };
           const up = () => {
             box.removeEventListener("pointermove", move);
             box.removeEventListener("pointerup", up);
             box.removeEventListener("pointercancel", up);
             ghost.remove();
-            if (Math.hypot(...d) <= 2 * k) {
+            clearGuides();
+            guideLayer.remove();
+            if (Math.hypot(...rawD) <= 2 * k) {
               // Pure click: toggle inline block selection (zero server roundtrip!)
-              S.selectedNode = S.selectedNode === n.id ? null : n.id;
+              const nextSel = S.selectedNode === n.id ? null : n.id;
+              if (nextSel !== S.selectedNode) closeAllPopovers();
+              S.selectedNode = nextSel;
               S.picked = null;
+              S.selectedGroup = null;
               renderHands();
               updateNodeBar();
               refreshModDrawerHint();
@@ -1163,7 +3943,7 @@
             const sc = geom.scale || 1;
             change((sp) => {
               const was = sp.place?.[n.id] ?? [0, 0];
-              sp.place = { ...(sp.place ?? {}), [n.id]: [Math.round((was[0] + d[0] / sc) * 10) / 10, Math.round((was[1] + d[1] / sc) * 10) / 10] };
+              sp.place = { ...(sp.place ?? {}), [n.id]: [Math.round((was[0] + snappedD[0] / sc) * 10) / 10, Math.round((was[1] + snappedD[1] / sc) * 10) / 10] };
             });
           };
           box.addEventListener("pointermove", move);
@@ -1172,9 +3952,140 @@
         });
         box.addEventListener("dblclick", (ev) => {
           ev.stopPropagation();
-          change((sp) => { if (sp.place) { delete sp.place[n.id]; if (!Object.keys(sp.place).length) delete sp.place; } });
+          if (S.connectMode) return;
+          const nodeInfo = (S.info?.nodes ?? []).find((x) => x.id === n.id);
+          S.selectedNode = n.id;
+          S.picked = null;
+          S.selectedGroup = null;
+          renderHands();
+          updateNodeBar();
+          refreshModDrawerHint();
+          if (nodeInfo?.module === "chart") {
+            openChartPopover(n.id);
+          } else if (nodeInfo?.module === "icon") {
+            openIconPicker({ mode: "swap", nodeId: n.id });
+          } else {
+            requestAnimationFrame(() => {
+              const ta = nodeBar.querySelector(".lf-nodelbl");
+              if (ta) { ta.focus(); ta.select(); }
+            });
+          }
         });
-        layer.append(box);
+        box.addEventListener("contextmenu", (ev) => {
+          if (S.selectedNode !== n.id) closeAllPopovers();
+          S.selectedNode = n.id;
+          S.picked = null;
+          S.selectedGroup = null;
+          renderHands();
+          updateNodeBar();
+          refreshModDrawerHint();
+          const nodeInfo = (S.info?.nodes ?? []).find((x) => x.id === n.id);
+          const items = [
+            { icon: "pen", label: "編輯標籤", run: () => { const ta = nodeBar.querySelector(".lf-nodelbl"); ta?.focus(); ta?.select(); } },
+            { icon: "palette", label: "外觀樣式…", run: () => openNodeStylePopover(n.id) },
+            ...(nodeInfo?.module === "icon" ? [{ icon: "star", label: "更換圖示…", run: () => openIconPicker({ mode: "swap", nodeId: n.id }) }] : []),
+            ...(nodeInfo?.module === "chart" ? [{ icon: "chart", label: "編輯圖表…", run: () => openChartPopover(n.id) }] : []),
+            { icon: "sigma", label: "插入變數 / 公式…", run: () => openNotationPopover({ kind: "node", id: n.id }) },
+            { icon: "group", label: "包成群組框", run: () => quickInsertPanel(n.id) },
+            { icon: "dup", label: "複製節點", kbd: "⌘D", run: () => duplicateNode(n.id) },
+            { icon: "refresh", label: "歸位", disabled: !S.spec.place?.[n.id], run: () => resetNodePos(n.id) },
+            "-",
+            { icon: "trash", label: "刪除節點", kbd: "⌫", run: () => deleteNode(n.id) },
+          ];
+          openContextMenu(ev, items);
+        });
+        nodeG.append(box);
+
+        // 4 side port handles for visual drag-to-connect
+        const ports = [
+          [x + w / 2, y],
+          [x + w, y + hh / 2],
+          [x + w / 2, y + hh],
+          [x, y + hh / 2],
+        ];
+        for (const [px, py] of ports) {
+          const port = sv("g", { class: "lf-port" });
+          port.append(
+            sv("title", {}, "拖曳連線到其他方塊"),
+            sv("circle", { cx: px, cy: py, r: portR, class: "lf-port-bg" }),
+            sv("path", {
+              d: `M${px - plusHalf} ${py} H${px + plusHalf} M${px} ${py - plusHalf} V${py + plusHalf}`,
+              class: "lf-port-plus",
+            }),
+          );
+          port.addEventListener("click", (ev) => ev.stopPropagation());
+          port.addEventListener("pointerdown", (ev) => {
+            if (ev.button !== 0 || spaceHeld) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            clearSelection();
+            try { port.setPointerCapture(ev.pointerId); } catch {}
+            layer.classList.add("lf-connecting");
+            const preview = sv("path", { d: `M${px} ${py} L${px} ${py}`, class: "lf-conn-preview" });
+            const tipDot = sv("circle", { cx: px, cy: py, r: portR * 0.65, class: "lf-conn-dot" });
+            layer.append(preview, tipDot);
+            let targetId = null;
+            const hitPad = 6 * Math.max(0.7, unit());
+            const setHighlight = (nextId) => {
+              if (targetId === nextId) return;
+              if (targetId) blockEls.get(targetId)?.classList.remove("lf-drop-target");
+              targetId = nextId;
+              if (targetId) blockEls.get(targetId)?.classList.add("lf-drop-target");
+            };
+            const nearestPortOf = (nid, mx, my) => {
+              const targetNode = nodeOf(nid);
+              if (!targetNode) return [mx, my];
+              const [tx, ty, tw, th] = rectOf(targetNode);
+              const cands = [
+                [tx + tw / 2, ty],
+                [tx + tw, ty + th / 2],
+                [tx + tw / 2, ty + th],
+                [tx, ty + th / 2],
+              ];
+              let best = cands[0], bestD = Infinity;
+              for (const c of cands) {
+                const d2 = Math.hypot(c[0] - mx, c[1] - my);
+                if (d2 < bestD) { bestD = d2; best = c; }
+              }
+              return best;
+            };
+            const move = (m) => {
+              const [mx, my] = clientToSvg(m.clientX, m.clientY);
+              let hitId = null;
+              for (const other of geom.nodes) {
+                if (other.id === n.id) continue;
+                const [ox, oy, ow, oh] = rectOf(other);
+                if (mx >= ox - hitPad && mx <= ox + ow + hitPad && my >= oy - hitPad && my <= oy + oh + hitPad) {
+                  hitId = other.id;
+                  break;
+                }
+              }
+              setHighlight(hitId);
+              const [ex, ey] = hitId ? nearestPortOf(hitId, px, py) : [mx, my];
+              preview.setAttribute("d", `M${px} ${py} L${ex} ${ey}`);
+              tipDot.setAttribute("cx", ex);
+              tipDot.setAttribute("cy", ey);
+            };
+            const up = () => {
+              port.removeEventListener("pointermove", move);
+              port.removeEventListener("pointerup", up);
+              port.removeEventListener("pointercancel", up);
+              const dstId = targetId;
+              setHighlight(null);
+              preview.remove();
+              tipDot.remove();
+              layer.classList.remove("lf-connecting");
+              if (dstId && dstId !== n.id) {
+                change((sp) => { sp.dsl = dslInsertEdge(sp.dsl, n.id, dstId); });
+              }
+            };
+            port.addEventListener("pointermove", move);
+            port.addEventListener("pointerup", up);
+            port.addEventListener("pointercancel", up);
+          });
+          nodeG.append(port);
+        }
+        layer.append(nodeG);
       }
 
       // Picked line: 16 connection points of its two blocks
@@ -1205,6 +4116,7 @@
           bar.addEventListener("pointerdown", (ev) => {
             if (ev.button !== 0) return;
             ev.preventDefault(); ev.stopPropagation();
+            clearSelection();
             try { bar.setPointerCapture(ev.pointerId); } catch {}
             const start = vert ? ev.clientX : ev.clientY, k = unit();
             const ghost = sv("path", { class: "lf-turn-ghost" });
@@ -1234,12 +4146,20 @@
         }
       }
 
-      if (S.picked) {
-        hint.textContent = e?.runs?.length ? "點接點改位置 · 拖短桿移轉彎 · 連按兩下線歸位" : "點接點改位置 · 連按兩下線歸位";
+      if (S.connectMode) {
+        hint.textContent = S.connectFrom
+          ? `連線模式：已選起點「${S.connectFrom}」，點選目標方塊完成連線（Esc 結束）`
+          : "連線模式：點選起點方塊…（Esc 結束）";
+      } else if (S.selectedGroup) {
+        hint.textContent = "在上方工具列修改群組標題、底色與邊框 · 拖曳標題列移動整組";
+      } else if (S.picked) {
+        hint.textContent = e?.runs?.length
+          ? "點接點改位置 · 拖短桿移轉彎 · 拖線段文字調位移 · ⌫ 刪除箭頭"
+          : "點接點改位置 · 拖線段文字調位移 · ⌫ 刪除箭頭";
       } else if (S.selectedNode) {
-        hint.textContent = "已選取方塊：上方列改標籤或換積木，右側積木庫可直接替換";
+        hint.textContent = "連按兩下編輯 · 拖曳邊緣 + 連線 · 方向鍵微調（⌥ 2pt）· ⌘D 複製 · ⌫ 刪除";
       } else {
-        hint.textContent = "點方塊編輯 · 拖方塊移動 · 點線選接點 · ⌘K 一句話調整";
+        hint.textContent = "點方塊或群組編輯 · 拖方塊對齊移動 · 按 C 進入連線模式 · ⌘K 一句話調整";
       }
     }
 
@@ -1506,7 +4426,7 @@
           const cur = S.step === st.id;
           const li = h("li", { class: `lf-step${cur ? " cur" : ""}${answered(st.id) ? " done" : ""}` });
           const v = summary(st.id);
-          const head = h("button", { type: "button", class: "lf-sh", "aria-expanded": String(cur) }, h("span", { class: "n" }, String(i + 1)), h("span", { class: "t" }, st.title), h("span", { class: "v" }, cur ? "" : tex(String(v).replace(/\s+/g, " "))));
+          const head = h("button", { type: "button", class: "lf-sh", "aria-expanded": String(cur) }, h("span", { class: "n" }, String(i + 1)), h("span", { class: "t" }, st.title), h("span", { class: "v" }, cur ? "" : renderTex(String(v).replace(/\s+/g, " "))));
           head.onclick = () => { S.step = cur ? null : st.id; buildLeft(); };
           li.append(head);
           if (cur) li.append(stepBody(st, i));
@@ -1687,7 +4607,6 @@
       b.append(nav(i));
       return b;
     }
-    let notation = null;
     function varsPicker() {
       const wrap = h("div", { class: "lf-opts" });
       const chosen = () => S.spec.discussion?.answers?.vars ?? [];
@@ -1696,14 +4615,14 @@
       const row = (x) => {
         const cb = h("input", { type: "checkbox", checked: has(x.id) });
         cb.onchange = () => toggle({ id: x.id, latex: x.latex, meaning: x.meaning ?? "", registered: x.registered !== false }, cb.checked);
-        return h("label", { class: "lf-sym" }, cb, h("span", { class: "m" }, tex(`$${x.latex}$`)), h("span", { class: "d" }, x.meaning ?? ""), x.registered === false ? h("span", { class: "lf-new" }, "新") : null);
+        return h("label", { class: "lf-sym" }, cb, h("span", { class: "m" }, renderTex(`$${x.latex}$`)), h("span", { class: "d" }, x.meaning ?? ""), x.registered === false ? h("span", { class: "lf-new" }, "新") : null);
       };
       const seen = new Set();
       for (const x of [...(S.replies.vars?.options ?? []), ...chosen()]) { if (seen.has(x.id)) continue; seen.add(x.id); wrap.append(row(x)); }
       const sel = h("select", { class: "set-input", "aria-label": "從對照表加" }, h("option", { value: "" }, "從對照表加…"));
-      const fill = () => (notation ?? []).filter((e) => !seen.has(e.id)).forEach((e) => sel.append(h("option", { value: e.id }, `${e.id} — ${e.meaning || e.latex}`)));
-      if (notation) fill(); else post(api, "/notation", { doc: opts.doc ?? "" }).then((r) => { notation = r.entries ?? []; fill(); }).catch(() => {});
-      sel.onchange = () => { const e = (notation ?? []).find((x) => x.id === sel.value); if (e) toggle({ id: e.id, latex: e.latex, meaning: e.meaning, registered: true }, true); };
+      const fill = () => (S.notationEntries ?? []).filter((e) => !seen.has(e.id)).forEach((e) => sel.append(h("option", { value: e.id }, `${e.id} — ${e.meaning || e.latex}`)));
+      if (S.notationEntries) fill(); else loadNotation().then(() => fill()).catch(() => {});
+      sel.onchange = () => { const e = (S.notationEntries ?? []).find((x) => x.id === sel.value); if (e) toggle({ id: e.id, latex: e.latex, meaning: e.meaning, registered: true }, true); };
       wrap.append(sel);
       return wrap;
     }
@@ -1801,6 +4720,7 @@
                 return;
               }
               buildRight();
+              renderDrawBar();
             },
           }, label, count ? h("span", { class: "lf-tcnt" }, count) : null);
           return btn;
@@ -2221,23 +5141,55 @@
       return secCard("圖例", modeSeg, ...kids);
     }
 
-    // ── Modules tab (積木庫) ──
+    // ── Modules tab (增強積木與模組庫 + 自訂模組) ──
+    const NETWORK_MODS = new Set(["encoder", "decoder", "autoencoder", "unet", "nn", "cuboid-seq", "feature-stack", "layer-bars", "badged-network"]);
+    const CHART_MODS = new Set(["chart", "matrix", "vector-bar"]);
+    const BASIC_MODS = new Set(["box", "op", "loss", "label", "icon", "image", "image-stack", "brace"]);
+
+    function moduleCategory(m) {
+      if (!m.builtin) return "custom";
+      if (NETWORK_MODS.has(m.kind)) return "network";
+      if (CHART_MODS.has(m.kind)) return "chart";
+      if (BASIC_MODS.has(m.kind)) return "basic";
+      const hay = `${m.kind} ${m.description || ""} ${(m.tags || []).join(" ")}`.toLowerCase();
+      if (/(encoder|decoder|unet|neural|network|layer|conv|transformer|attention|cnn|mlp|resnet|vit)/.test(hay)) return "network";
+      if (/(chart|plot|bar|matrix|vector|table|histogram|graph|scatter|bell)/.test(hay)) return "chart";
+      return "basic";
+    }
+
     function refreshModDrawerHint() {
       if (!modHintEl) return;
       modHintEl.hidden = false;
       modHintEl.innerHTML = "";
       if (S.selectedNode && S.modAction !== "insert") {
         modHintEl.className = "lf-mod-hint is-replace";
-        const swapOff = h("button", { type: "button", class: "ghost lf-mod-swap", onclick: () => { S.modAction = "insert"; refreshModDrawerHint(); } }, "改為新增");
-        modHintEl.append(h("span", {}, `已選「${S.selectedNode}」，點積木直接替換`), swapOff);
+        const swapOff = h("button", { type: "button", class: "ghost lf-mod-swap", onclick: () => { S.modAction = "insert"; refreshModDrawerHint(); renderModList(); } }, "改為新增");
+        modHintEl.append(h("span", {}, `已選「${S.selectedNode}」，點卡片直接替換或點按鈕插入`), swapOff);
       } else if (S.selectedNode && S.modAction === "insert") {
         modHintEl.className = "lf-mod-hint";
-        const swapOn = h("button", { type: "button", class: "ghost lf-mod-swap", onclick: () => { S.modAction = "auto"; refreshModDrawerHint(); } }, "改為替換");
-        modHintEl.append(h("span", {}, "點積木新增到畫布"), swapOn);
+        const swapOn = h("button", { type: "button", class: "ghost lf-mod-swap", onclick: () => { S.modAction = "auto"; refreshModDrawerHint(); renderModList(); } }, "改為替換");
+        modHintEl.append(h("span", {}, "點模組卡片新增到畫布"), swapOn);
       } else {
         modHintEl.className = "lf-mod-hint";
-        modHintEl.append(h("span", {}, "點積木新增到畫布"));
+        modHintEl.append(h("span", {}, "點模組卡片即可插入畫布"));
       }
+    }
+
+    function modThumbEl(m, activeStyle) {
+      const wantImg = !m.builtin || (Array.isArray(m.styles) && m.styles.length > 0);
+      if (!wantImg) return modIconSvg(m.kind);
+      const wrap = h("span", { class: "lf-mod-ico lf-mod-prev-wrap", "aria-hidden": "true" });
+      const qs = new URLSearchParams({ kind: m.kind });
+      if (activeStyle) qs.set("style", activeStyle);
+      const img = h("img", {
+        class: "lf-mod-prev",
+        src: `${api}/module-preview?${qs}`,
+        loading: "lazy",
+        alt: "",
+      });
+      img.onerror = () => { wrap.replaceWith(modIconSvg(m.kind)); };
+      wrap.append(img);
+      return wrap;
     }
 
     function renderModList() {
@@ -2245,9 +5197,10 @@
       const all = S.cat?.modules ?? [];
       const q = S.modQuery.trim().toLowerCase();
       const filtered = all.filter((m) => {
-        if (S.modFilter === "common" && !m.builtin) return false;
-        if (S.modFilter === "module" && m.level !== "module") return false;
-        if (S.modFilter === "component" && m.level !== "component") return false;
+        if (S.modFilter === "custom" && m.builtin) return false;
+        if (S.modFilter === "network" && moduleCategory(m) !== "network" && !(m.tags || []).some((t) => /net|enc|dec|layer|conv|attn/i.test(String(t)))) return false;
+        if (S.modFilter === "basic" && moduleCategory(m) !== "basic") return false;
+        if (S.modFilter === "chart" && moduleCategory(m) !== "chart") return false;
         if (!q) return true;
         const loc = BUILTIN_MOD_INFO[m.kind];
         return (
@@ -2256,44 +5209,124 @@
           || (loc?.desc ?? "").toLowerCase().includes(q)
           || (m.description ?? "").toLowerCase().includes(q)
           || (m.tags ?? []).some((t) => String(t).toLowerCase().includes(q))
+          || (m.styles ?? []).some((st) => String(st).toLowerCase().includes(q))
         );
       });
       modListEl.innerHTML = "";
       if (!filtered.length) {
-        modListEl.append(h("p", { class: "lf-meta-pill" }, "找不到符合的積木"));
+        const emptyKids = [h("p", { class: "lf-meta-pill" }, S.modFilter === "custom" ? "尚未建立自訂模組" : "找不到符合的模組")];
+        if (S.modFilter === "custom") {
+          emptyKids.push(h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => openModuleCreator() }, ic("plus"), "建立第一個自訂模組"));
+        }
+        modListEl.append(h("div", { class: "lf-rempty" }, ...emptyKids));
         return;
       }
-      const lvlName = (l) => (l === "builtin" ? "常用" : l === "component" ? "元件" : "模組");
+
+      const insertMod = (m, chosenStyle, loc) => {
+        let newId = null;
+        const extraStyle = chosenStyle && chosenStyle !== "default" ? `style=${chosenStyle}` : "";
+        change((sp) => {
+          const res = dslInsertNode(sp.dsl, m.kind, loc?.name || m.kind, {
+            extra: extraStyle,
+            afterNodeId: S.selectedNode,
+          });
+          sp.dsl = res.dsl;
+          newId = res.id;
+        });
+        if (newId) {
+          S.selectedNode = newId;
+          S.picked = null;
+          S.selectedGroup = null;
+        }
+      };
+
+      const replaceMod = (m, chosenStyle) => {
+        if (!S.selectedNode) return;
+        const targetId = S.selectedNode;
+        change((sp) => {
+          let d = dslSetNodeModule(sp.dsl, targetId, m.kind);
+          if (chosenStyle && chosenStyle !== "default") d = dslSetNodeParam(d, targetId, "style", chosenStyle);
+          sp.dsl = d;
+        });
+      };
+
       for (const m of filtered.slice(0, S.modLimit)) {
         const loc = BUILTIN_MOD_INFO[m.kind];
         const title = loc ? loc.name : m.kind;
         const desc = loc ? loc.desc : cleanModuleDesc(m.description);
+        const styles = Array.isArray(m.styles) ? m.styles : [];
+        const activeStyle = S.modStyles[m.kind] && styles.includes(S.modStyles[m.kind]) ? S.modStyles[m.kind] : (styles[0] ?? "");
         const fullTip = m.description ? `${m.kind} — ${m.description}` : m.kind;
-        const card = h("button", { type: "button", class: "lf-mod-card", title: fullTip },
-          modIconSvg(m.kind),
+
+        const delBtn = !m.builtin
+          ? h("button", {
+              type: "button",
+              class: "lf-mod-del",
+              title: `刪除自訂模組「${m.kind}」`,
+              "aria-label": `刪除自訂模組 ${m.kind}`,
+              onclick: async (ev) => {
+                ev.stopPropagation();
+                const stName = activeStyle || "default";
+                const ok = window.LoreShell?.ask
+                  ? (await window.LoreShell.ask(ev.currentTarget, [`刪除自訂模組「${m.kind} (${stName})」？`], [{ label: "刪除", value: true }, { label: "取消", value: null, primary: true }])) === true
+                  : confirm(`刪除自訂模組「${m.kind} (${stName})」？`);
+                if (!ok) return;
+                try {
+                  const r = await fetch(`${api}/modules/${encodeURIComponent(m.kind)}/${encodeURIComponent(stName)}`, { method: "DELETE" });
+                  if (!r.ok) throw new Error(`${r.status}`);
+                  await reloadCatalogue();
+                  toast(`已刪除自訂模組「${m.kind}」`);
+                } catch (err) {
+                  toast(`刪除失敗：${err.message}`, { err: true });
+                }
+              },
+            }, "×")
+          : null;
+
+        const styleChips = styles.length > 1
+          ? h("div", { class: "lf-mod-styles" }, ...styles.map((st) => {
+              const sb = h("button", {
+                type: "button",
+                class: "lf-mod-stchip",
+                "aria-pressed": String(activeStyle === st),
+                onclick: (ev) => {
+                  ev.stopPropagation();
+                  S.modStyles[m.kind] = st;
+                  renderModList();
+                },
+              }, st);
+              return sb;
+            }))
+          : null;
+
+        const dualActs = S.selectedNode
+          ? h("div", { class: "lf-mod-acts" },
+              h("button", { type: "button", class: "btn small", onclick: (ev) => { ev.stopPropagation(); insertMod(m, activeStyle, loc); } }, "插入"),
+              h("button", { type: "button", class: "btn small lf-accent-btn", onclick: (ev) => { ev.stopPropagation(); replaceMod(m, activeStyle); } }, "替換"),
+            )
+          : null;
+
+        const badgeLbl = !m.builtin ? "我的" : (m.level === "builtin" ? "內建" : m.level === "component" ? "元件" : "模組");
+        const card = h("div", { class: "lf-mod-card", role: "button", tabindex: "0", title: fullTip },
+          modThumbEl(m, activeStyle),
           h("div", { class: "lf-mod-body" },
             h("div", { class: "lf-mod-top" },
               h("span", { class: "lf-mod-kind" }, title, loc ? h("span", { class: "lf-mod-slug" }, m.kind) : null),
-              h("span", { class: "lf-mod-lvl" }, lvlName(m.level)),
+              h("span", { class: `lf-mod-lvl${!m.builtin ? " is-mine" : ""}` }, badgeLbl),
+              delBtn,
             ),
             desc ? h("div", { class: "lf-mod-desc" }, desc) : null,
-            m.tags?.length ? h("div", { class: "lf-mod-tags" }, ...m.tags.slice(0, 4).map((t) => h("span", {}, t))) : null,
+            styleChips,
+            m.tags?.length && !styleChips ? h("div", { class: "lf-mod-tags" }, ...m.tags.slice(0, 4).map((t) => h("span", {}, t))) : null,
+            dualActs,
           ),
         );
-        card.onclick = () => {
-          if (S.selectedNode && S.modAction !== "insert") {
-            const targetId = S.selectedNode;
-            change((sp) => { sp.dsl = dslSetNodeModule(sp.dsl, targetId, m.kind); });
-          } else {
-            let newId = null;
-            change((sp) => {
-              const res = dslInsertNode(sp.dsl, m.kind, loc?.name || m.kind);
-              sp.dsl = res.dsl;
-              newId = res.id;
-            });
-            if (newId) S.selectedNode = newId;
-          }
+        const onCardActivate = () => {
+          if (S.selectedNode && S.modAction !== "insert") replaceMod(m, activeStyle);
+          else insertMod(m, activeStyle, loc);
         };
+        card.onclick = onCardActivate;
+        card.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onCardActivate(); } };
         modListEl.append(card);
       }
       if (filtered.length > S.modLimit) {
@@ -2305,13 +5338,19 @@
 
     function buildModulesTab(container) {
       const top = h("div", { class: "lf-mod-head" });
+      const newModBtn = h("button", {
+        type: "button",
+        class: "btn small lf-accent-btn lf-newmod-btn",
+        onclick: () => openModuleCreator(),
+      }, ic("plus"), "新增自訂模組");
+
       modHintEl = h("div", { class: "lf-mod-hint" });
       refreshModDrawerHint();
 
-      modSearchEl = h("input", { type: "search", class: "set-input", value: S.modQuery, placeholder: "搜尋積木：名稱、說明、標籤…", "aria-label": "搜尋積木" });
+      modSearchEl = h("input", { type: "search", class: "set-input", value: S.modQuery, placeholder: "搜尋模組，例如 decoder, unet, 網路…", "aria-label": "搜尋模組" });
       modSearchEl.oninput = () => { S.modQuery = modSearchEl.value; S.modLimit = 60; renderModList(); };
 
-      const filters = [["common", "常用"], ["all", "全部"], ["module", "模組"], ["component", "元件"]];
+      const filters = [["all", "全部"], ["network", "網路架構"], ["basic", "基礎元件"], ["chart", "資料圖表"], ["custom", "我的模組"]];
       const fRow = h("div", { class: "lf-chips" });
       const fBtns = [];
       for (const [id, label] of filters) {
@@ -2325,7 +5364,7 @@
         fBtns.push([id, btn]);
         fRow.append(btn);
       }
-      top.append(modSearchEl, fRow, modHintEl);
+      top.append(newModBtn, modSearchEl, fRow, modHintEl);
 
       modListEl = h("div", { class: "lf-mod-list" });
       renderModList();
@@ -2374,6 +5413,7 @@
       assist.append(ta, h("div", { class: "lf-row" }, go, alts), out);
     }
 
+    renderDrawBar();
     refresh(true);
   }
 })();

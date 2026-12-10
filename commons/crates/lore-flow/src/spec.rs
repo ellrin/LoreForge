@@ -315,6 +315,12 @@ pub struct Edge {
     /// The side of its second block the line enters (`to=`); empty = the router picks.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub to_side: String,
+    /// Per-edge colour shade: `light` | `medium` | `dark`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<String>,
+    /// Per-edge dash style: `solid` | `dash` | `sysDash` | `sysDot` | `lgDash` | `dashDot`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
 }
 
 /// The words a line's `from=` / `to=` may name.

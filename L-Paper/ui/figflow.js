@@ -24,11 +24,104 @@
     loading.catch(() => (loading = null));
     return loading;
   }
-  async function macros() {
-    try { const r = await fetch(`${base()}/plot/macros`); return r.ok ? await r.json() : {}; } catch { return {}; }
+  let macroCache = { paper: null, value: null, promise: null };
+  function invalidateMacros() {
+    macroCache.value = null;
+  }
+  async function loadMacros(force = false) {
+    const paper = state.paper?.name ?? "";
+    if (!paper) return {};
+    if (!force && macroCache.paper === paper) {
+      if (macroCache.value) return macroCache.value;
+      if (macroCache.promise) return macroCache.promise;
+    }
+    const p = (async () => {
+      try {
+        const r = await fetch(`${base()}/plot/macros`);
+        const data = r.ok ? await r.json() : {};
+        const map = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+        if (macroCache.paper === paper) macroCache.value = map;
+        return map;
+      } catch {
+        return {};
+      } finally {
+        if (macroCache.paper === paper && macroCache.promise === p) macroCache.promise = null;
+      }
+    })();
+    macroCache = { paper, value: null, promise: p };
+    return p;
+  }
+  function canonLatex(latex) {
+    if (!latex) return "";
+    let s = String(latex).trim().replace(/^\$+|\$+$/g, "").replace(/\s+/g, "");
+    s = s.replace(/\\(bm|mathbf|mathbold|pmb)\{/g, "\\boldsymbol{").replace(/\\(bm|mathbf)([a-zA-Z])/g, "\\boldsymbol{$2}");
+    s = s.replace(/\\widetilde/g, "\\tilde").replace(/\\widehat/g, "\\hat").replace(/\\overline/g, "\\bar");
+    s = s.replace(/\\(tilde|hat|bar|vec|dot)(\\[a-zA-Z]+|[a-zA-Z])/g, "\\$1{$2}");
+    s = s.replace(/([_^])(\\[a-zA-Z]+|[a-zA-Z0-9])/g, "$1{$2}");
+    return s;
+  }
+  function openNotation(target) {
+    invalidateMacros();
+    const arg = target && typeof Event !== "undefined" && target instanceof Event ? undefined : target;
+    return window.PCNotation?.open?.(arg);
+  }
+  async function registerNotation({ id, kind, latex, meaning, meaning_en, label } = {}) {
+    if (!state.paper?.name) throw new Error("尚未開啟論文");
+    const url = `${base()}/notation`;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    const data = await r.json();
+    const notation = data?.notation ?? { version: 1, entries: [], conventional: [], ignored: [] };
+    if (!Array.isArray(notation.entries)) notation.entries = [];
+    const cleanLatex = String(latex ?? "").trim().replace(/^\$+|\$+$/g, "").trim();
+    const cleanCanon = canonLatex(cleanLatex);
+    let entryId = String(id ?? "").trim();
+    const existing = notation.entries.find((e) =>
+      (entryId && e.id === entryId) ||
+      (cleanCanon && e.latex && canonLatex(e.latex) === cleanCanon)
+    );
+    if (existing) return { ok: true, id: existing.id };
+    if (!entryId) {
+      const slug = cleanCanon.replace(/\\/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "").toLowerCase() || (kind || "sym");
+      entryId = slug;
+      let k = 2;
+      while (notation.entries.some((e) => e.id === entryId)) entryId = `${slug}_${k++}`;
+    }
+    const entry = {
+      id: entryId,
+      kind: kind || "symbol",
+      latex: cleanLatex,
+      meaning: meaning || "",
+      meaning_en: meaning_en || "",
+      tags: ["flow-draft"],
+      origin: "document",
+    };
+    if (label && String(label).trim()) entry.label = String(label).trim();
+    notation.entries.push(entry);
+    const put = await fetch(url, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(notation),
+    });
+    if (!put.ok) throw new Error((await put.text()) || put.statusText);
+    invalidateMacros();
+    return { ok: true, id: entryId };
   }
   async function source() {
     try { const r = await fetch(`${base()}/flow/source`); return r.ok ? (await r.json()).text ?? "" : ""; } catch { return ""; }
+  }
+  async function sourceWithTimeout(ms = 800) {
+    let timer = null;
+    try {
+      return await Promise.race([
+        source(),
+        new Promise((ok) => { timer = setTimeout(() => ok(""), ms); }),
+      ]);
+    } catch {
+      return "";
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
   /** Build starting material text for an L-Reader paper (metadata + highlights/quotes/notes + symbols). */
   async function loadReaderPaper(p) {
@@ -84,10 +177,11 @@
     return out;
   }
   async function save(spec, replace) {
-    const svg = await LoreFlow.paperSvg({ spec, api: "/flow/api", doc: state.paper.name, macros: await macros() });
+    const svg = await LoreFlow.paperSvg({ spec, api: "/flow/api", doc: state.paper.name, macros: await loadMacros() });
     const stem = (spec.dsl ?? "").match(/^fig\s+(\S+)/m)?.[1] ?? (spec.timeline ? "timeline" : "flow");
     const r = await fetch(`${base()}/flow`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stem, replace, spec, svg }) });
     if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    invalidateMacros();
     return r.json();
   }
   // the frame (pt, 1/72 in) of a new figure: the paper's column width as its class sets it (PCPage,
@@ -96,10 +190,25 @@
   const frame = (mm) => { const w = Math.round((mm ?? 175) * MM_PT * 10) / 10; return [w, Math.round((w * 300) / 496)]; };
 
   async function create() {
+    const sourceP = sourceWithTimeout(800);
+    const macrosP = loadMacros(true);
+    const widthP = Promise.resolve(window.PCPage?.width?.()).catch(() => null);
     try { await load(); } catch (e) { LoreShell.toast(e.message, { err: true }); return null; }
+    const [pageWidth, paperMacros, paperSource] = await Promise.all([widthP, macrosP, sourceP]);
     let out = null;
     await LoreFlow.edit({
-      target: "paper", title: "新流程圖", api: "/flow/api", doc: state.paper.name, frame: frame(await window.PCPage?.width()), pageWidth: await window.PCPage?.width(), source: await source(), sources,
+      target: "paper",
+      title: "新流程圖",
+      api: "/flow/api",
+      doc: state.paper.name,
+      frame: frame(pageWidth),
+      pageWidth,
+      source: paperSource || "",
+      sources,
+      labels: window.PCTex?.labels ?? {},
+      macros: paperMacros,
+      openNotation,
+      registerNotation,
       save: async ({ spec }) => {
         try {
           const r = await save(spec, null);
@@ -116,9 +225,22 @@
     const r = await fetch(`${base()}/flow?file=${encodeURIComponent(path)}`).catch(() => null);
     if (!r?.ok) return false;
     const { spec } = await r.json();
+    const macrosP = loadMacros(true);
+    const widthP = Promise.resolve(window.PCPage?.width?.()).catch(() => null);
     try { await load(); } catch (e) { LoreShell.toast(e.message, { err: true }); return true; }
+    const [pageWidth, paperMacros] = await Promise.all([widthP, macrosP]);
     await LoreFlow.edit({
-      spec, target: "paper", title: path.split("/").pop(), api: "/flow/api", doc: state.paper.name, sources, pageWidth: await window.PCPage?.width(),
+      spec,
+      target: "paper",
+      title: path.split("/").pop(),
+      api: "/flow/api",
+      doc: state.paper.name,
+      sources,
+      pageWidth,
+      labels: window.PCTex?.labels ?? {},
+      macros: paperMacros,
+      openNotation,
+      registerNotation,
       save: async ({ spec }) => {
         try {
           const saved = await save(spec, path);

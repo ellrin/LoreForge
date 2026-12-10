@@ -221,7 +221,8 @@ fn clean_xml_only(s: &str) -> String {
             // Strip any remaining open/close/self-closing XML/MathML/JATS tag.
             rest = &rest[end..];
         } else {
-            let next = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
+            let step = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            let next = rest[step..].find('<').map(|i| i + step).unwrap_or(rest.len());
             out.push_str(&rest[..next]);
             rest = &rest[next..];
         }
@@ -330,7 +331,8 @@ fn clean_xml_tex(s: &str) -> String {
             // Strip any remaining open/close/self-closing XML/MathML/JATS tag without dropping inner text.
             rest = &rest[end..];
         } else {
-            let next = rest[1..].find('<').map(|i| i + 1).unwrap_or(rest.len());
+            let step = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            let next = rest[step..].find('<').map(|i| i + step).unwrap_or(rest.len());
             out.push_str(&rest[..next]);
             rest = &rest[next..];
         }

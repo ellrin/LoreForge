@@ -252,6 +252,8 @@ pub struct Layout {
     /// The colour legend over the figure: every layer type a module coloured,
     /// when there are two or more.
     pub swatches: Vec<SwatchItem>,
+    /// Placed edge label rects (`edge_key` → `[x, y, w, h]` in layout pt).
+    pub edge_labels: BTreeMap<String, [f64; 4]>,
     /// Bounding box of the whole figure.
     pub bounds: Rect,
     /// Scale applied to the natural size.
@@ -1695,7 +1697,7 @@ fn layout_fixed(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, opt: &Layo
         s.at = s.at.map(ox, oy, k);
         s.text = s.text.map(ox, oy, k);
     }
-    Layout { nodes, panels, regions, legend, swatches, bounds: bounds.map(ox, oy, k), scale: k }
+    Layout { nodes, panels, regions, legend, swatches, edge_labels: BTreeMap::new(), bounds: bounds.map(ox, oy, k), scale: k }
 }
 
 #[cfg(test)]

@@ -345,6 +345,23 @@ function geomSvg(o, sp, w, h, flip) {
     if (m2) path.setAttribute("marker-end", m2);
   }
   s.append(path);
+  if (o.type === "connector") {
+    const hitAttrs = {
+      class: "hit-stroke",
+      d: path.getAttribute("d"),
+      stroke: "transparent",
+      "stroke-width": Math.max(14, sp.line ? ptpx(sp.line.width_pt) + 10 : 14),
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      fill: "none",
+      "pointer-events": "stroke",
+    };
+    if (prst === "custom" && sp.geom.path) {
+      hitAttrs.transform = path.getAttribute("transform");
+      hitAttrs["vector-effect"] = "non-scaling-stroke";
+    }
+    s.append(svg("path", hitAttrs));
+  }
   if (!KNOWN_GEOMS.has(prst)) s.dataset.unknown = prst;
   return s;
 }
@@ -402,6 +419,9 @@ function renderObject(o, ctx) {
       break;
     }
     case "connector": {
+      e.style.overflow = "visible";
+      if (w < 1) e.style.minWidth = "1px";
+      if (h < 1) e.style.minHeight = "1px";
       const sp = { geom: { prst: o.geom, adj: o.adj ?? {} }, fill: { kind: "none" }, line: o.line };
       e.append(geomSvg(o, sp, w, h, flipCss(f)));
       break;

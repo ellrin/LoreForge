@@ -29,6 +29,8 @@ pub struct Built {
     /// the graph): the app copies them into the deck before inserting.
     pub pictures: Vec<String>,
     pub warnings: Vec<String>,
+    /// Placed edge label rects (`edge_key` → `[x, y, w, h]` in layout pt).
+    pub edge_labels: BTreeMap<String, [f64; 4]>,
 }
 
 /// Object name of a node.
@@ -500,6 +502,14 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
     let small = cx.small(&theme.colors.ink);
     let mut labels = Vec::new();
     let mut label_rects: Vec<Rect> = Vec::new();
+    let mut edge_labels: BTreeMap<String, [f64; 4]> = BTreeMap::new();
+    let edge_keys = crate::route::edge_keys(g);
+    let mut all_ends: BTreeMap<String, crate::figure::EdgeEnds> = BTreeMap::new();
+    for n in &lay.nodes {
+        for (ek, ev) in &n.ends {
+            all_ends.insert(ek.clone(), ev.clone());
+        }
+    }
     // lines that cross are told apart: the one behind (a side line under a flow line, else the
     // later of the two) is drawn first and lighter, so the crossing reads as depth
     let behind = lines_behind(g, routes);
@@ -518,6 +528,21 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
             }
         }
         let mut st = stroke_coloured(theme, e.kind, k, own.as_deref(), e.width);
+        if let Some(d) = e.dash.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            st.dash = match d {
+                "dashed" => "dash",
+                "dotted" | "dot" => "sysDot",
+                other => other,
+            }
+            .to_string();
+        }
+        if let Some(sh) = e.shade.as_deref().map(str::trim) {
+            match sh {
+                "light" => st.color = lighter(&st.color, &theme.colors.paper, 0.52),
+                "dark" => st.color = lighter(&st.color, &theme.colors.ink, 0.38),
+                _ => {}
+            }
+        }
         if behind[ri] {
             st.color = lighter(&st.color, &theme.colors.paper, BEHIND);
         }
@@ -539,17 +564,9 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
         warnings.extend(r.warnings.iter().cloned());
         // one smooth curve: a free shape from end to end (it keeps its arrowheads; a curve
         // cannot be a connector, so it is not glued to its blocks)
-        let mut curve_pts = crate::route::curve_path(r).filter(|c| c.len() == 4);
-        if let Some(c) = &curve_pts {
-            // blocks, then titles (words a curve may not cross either)
-            let mut rooms: Vec<Rect> = lay.nodes.iter().map(|n| n.rect.union(&n.reserve)).collect();
-            rooms.extend(lay.regions.iter().filter(|g| !g.title.is_empty()).filter_map(|g| g.title_rect));
-            rooms.extend(lay.panels.iter().filter_map(|p| p.title_rect));
-            if let Some(hit) = crate::route::curve_clear(c, &rooms, &[a, b]) {
-                let what = g.nodes.get(hit).map(|n| n.id.clone()).unwrap_or_else(|| "標題".into());
-                warnings.push(format!("{} → {}: 曲線會穿過 {what}，改走直角", e.from, e.to));
-                curve_pts = None;
-            }
+        let (curve_pts, curve_warn) = crate::route::resolve_curve(g, lay, r);
+        if let Some(w) = curve_warn {
+            warnings.push(w);
         }
         let curved = curve_pts.map(|c| {
             let (x0, x1) = c.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.0), m.1.max(p.0)));
@@ -638,7 +655,14 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
                     && !lay.regions.iter().any(|g| g.title_rect.is_some_and(|t| t.overlaps(c)))
                     && !on_line(c)
             };
-            let pick = cands.iter().find(|c| clear(c)).or(cands.first()).copied().unwrap_or(Rect::new(0.0, 0.0, w, h));
+            let mut pick = cands.iter().find(|c| clear(c)).or(cands.first()).copied().unwrap_or(Rect::new(0.0, 0.0, w, h));
+            if let Some(key) = edge_keys.get(r.edge) {
+                if let Some([dx, dy]) = all_ends.get(key).and_then(|end| end.label_offset) {
+                    pick.x += dx * k;
+                    pick.y += dy * k;
+                }
+                edge_labels.insert(key.clone(), [pick.x, pick.y, pick.w, pick.h]);
+            }
             label_rects.push(pick);
             o.frame.x = emu(pick.x);
             o.frame.y = emu(pick.y);
@@ -784,7 +808,7 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
         }
     }
     objects.iter().for_each(|o| collect(o, &mut pictures));
-    Built { objects, node_ids, next_id: id, pictures, warnings }
+    Built { objects, node_ids, next_id: id, pictures, warnings, edge_labels }
 }
 
 /// The batch that puts a figure on a slide: one `InsertObj` per object, on top

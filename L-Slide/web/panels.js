@@ -256,7 +256,9 @@ function connectorSection(o) {
 
 function pictureSection(o) {
   const addMask = () => commit([setObj(o.id, "/masks", [...(o.masks ?? []), { x: 0.35, y: 0.35, w: 0.3, h: 0.3 }])], "白色遮罩");
+  const isPlot = !!window.SCPlot?.isPlot?.(o);
   return sec("圖片",
+    isPlot ? row(h("button", { class: "btn small primary", onclick: () => window.SCPlot.reedit(o) }, h("span", { "data-icon": "chart" }), "編輯圖表")) : null,
     row(h("label", {}, "不透明度", alphaSelect(o.alpha ?? 1, (a) => commit([setObj(o.id, "/alpha", a)], "圖片透明度")))),
     row(h("button", { class: "btn small", "aria-pressed": S.crop === o.id, onclick: () => { S.crop = S.crop === o.id ? null : o.id; renderOverlay(); renderSide(); } }, h("span", { "data-icon": "crop" }), S.crop === o.id ? "完成裁切" : "裁切"),
       h("button", { class: "btn small", onclick: () => { const c = o.crop, f = o.frame; const W = f.w / (1 - c.l - c.r), H = f.h / (1 - c.t - c.b); commit([setObj(o.id, "/crop", { l: 0, t: 0, r: 0, b: 0 }), setObj(o.id, "/frame", { ...f, x: Math.round(f.x - c.l * W), y: Math.round(f.y - c.t * H), w: Math.round(W), h: Math.round(H) })], "重設裁切"); } }, "重設裁切")),

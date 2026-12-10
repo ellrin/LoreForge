@@ -165,12 +165,44 @@ const PCWords = (() => {
   const kinds = (x) => (x.w && x.c ? `英文 ${num(x.w)} 字 · 中文 ${num(x.c)} 字` : "");
 
   // ── status bar button and popover ──
-  let btn = null, pop = null;
+  let btn = null, pop = null, lastSummary = null, selRaf = 0;
+
+  function selectedWordCount() {
+    if (!state.paper) return null;
+    const paperEl = $("#paper");
+    if (!paperEl) return null;
+    const activeEl = document.activeElement;
+    if (activeEl?.matches?.(".para textarea") && paperEl.contains(activeEl)) {
+      if (activeEl.selectionEnd <= activeEl.selectionStart) return null;
+      const raw = activeEl.value.slice(activeEl.selectionStart, activeEl.selectionEnd);
+      if (!raw.trim()) return null;
+      const c = prose(raw);
+      return n(c) > 0 ? c : null;
+    }
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || !sel.anchorNode || !paperEl.contains(sel.anchorNode)) return null;
+    const raw = String(sel);
+    if (!raw.trim()) return null;
+    const c = prose(raw);
+    return n(c) > 0 ? c : null;
+  }
 
   function label(b, s) {
-    const cur = s.ps.find((p) => p.si === state.cur.s);
+    lastSummary = s;
+    const selCount = selectedWordCount();
     b.innerHTML = "";
     const over = limits().total != null && n(s.total) > limits().total;
+    if (selCount) {
+      b.append(
+        el("span", "wc-sel", `選取 ${fmt(selCount)}`),
+        " / ",
+        el("span", over ? "wc-over" : "", `總計 ${fmt(s.total)} 字`),
+        el("span", "wc-caret", " ▴"),
+      );
+      b.title = [kinds(selCount) ? `選取：${kinds(selCount)}` : "", kinds(s.total) ? `全文：${kinds(s.total)}` : ""].filter(Boolean).join("\n");
+      return;
+    }
+    const cur = s.ps.find((p) => p.si === state.cur.s);
     b.append(
       cur ? `本節 ${fmt(cur.n)} 字 · ` : "",
       el("span", over ? "wc-over" : "", `全文 ${fmt(s.total)} 字`),
@@ -178,6 +210,27 @@ const PCWords = (() => {
     );
     b.title = kinds(s.total);
   }
+
+  function refreshSelectionLabel() {
+    if (!btn?.isConnected || !state.paper) return;
+    label(btn, lastSummary ?? summary());
+  }
+
+  function scheduleSelUpdate() {
+    cancelAnimationFrame(selRaf);
+    selRaf = requestAnimationFrame(refreshSelectionLabel);
+  }
+
+  document.addEventListener("selectionchange", scheduleSelUpdate);
+  document.addEventListener("select", (e) => {
+    if (e.target.matches?.(".para textarea")) scheduleSelUpdate();
+  }, true);
+  document.addEventListener("mouseup", (e) => {
+    if (e.target.matches?.(".para textarea")) scheduleSelUpdate();
+  }, true);
+  document.addEventListener("keyup", (e) => {
+    if (e.target.matches?.(".para textarea")) scheduleSelUpdate();
+  }, true);
 
   /** The words part of the status bar: a button opening the popover. */
   function button() {
