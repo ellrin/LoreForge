@@ -140,14 +140,35 @@ pub fn parse_bibitems(src: &str, n: &mut Numbers) {
         let Some((key, _)) = group(rest) else { continue };
         i += 1;
         let mut c = Cite { n: i.to_string(), ..Default::default() };
-        // natbib: "Smith et~al.(2020)Smith, Jones, and Lee"
-        if let Some(o) = opt.map(plain) {
-            match (o.find('('), o.find(')')) {
-                (Some(a), Some(b)) if a < b => {
-                    c.author = Some(o[..a].trim().to_string());
-                    c.year = Some(o[a + 1..b].trim().to_string());
+        if let Some(raw_opt) = opt {
+            // Springer / natbib `.bst` (e.g. `sn-vancouver-num.bst`) emits
+            // `\protect\citeauthoryear{Brar et~al.}{2010}`: parse author/year explicitly
+            // so `c.n` stays the sequential citation number (`1, 2, ...`).
+            if let Some(pos) = raw_opt.find("\\citeauthoryear") {
+                let after = &raw_opt[pos + "\\citeauthoryear".len()..];
+                if let Some((a, rest_a)) = group(after) {
+                    let a_clean = plain(a);
+                    if !a_clean.is_empty() {
+                        c.author = Some(a_clean);
+                    }
+                    if let Some((y, _)) = group(rest_a) {
+                        let y_clean = plain(y);
+                        if !y_clean.is_empty() {
+                            c.year = Some(y_clean);
+                        }
+                    }
                 }
-                _ => c.n = o,
+            } else {
+                // natbib: "Smith et~al.(2020)Smith, Jones, and Lee"
+                let o = plain(raw_opt);
+                match (o.find('('), o.find(')')) {
+                    (Some(a), Some(b)) if a < b => {
+                        c.author = Some(o[..a].trim().to_string());
+                        c.year = Some(o[a + 1..b].trim().to_string());
+                    }
+                    _ if !o.is_empty() => c.n = o,
+                    _ => {}
+                }
             }
         }
         n.cites.entry(key.trim().to_string()).or_insert(c);
@@ -170,6 +191,14 @@ pub fn numbers(paper: &Path, build: &Path) -> Numbers {
         }
     }
     n.compiled = !n.labels.is_empty() || !n.cites.is_empty();
+    if !n.compiled {
+        // Also check `.aux` beside `main.tex` when the paper was compiled in place.
+        let local_aux = pc_core::open::main_file(paper).with_extension("aux");
+        if let Ok(t) = std::fs::read_to_string(&local_aux) {
+            parse_aux(&t, &mut n);
+            n.compiled = !n.labels.is_empty() || !n.cites.is_empty();
+        }
+    }
     if n.cites.is_empty() {
         for src in own_sources(paper, build) {
             if let Ok(t) = std::fs::read_to_string(src) {
@@ -185,9 +214,12 @@ pub fn numbers(paper: &Path, build: &Path) -> Numbers {
     // identically to the compiled PDF.
     let main = std::fs::read_to_string(pc_core::open::main_file(paper)).unwrap_or_default();
     if crate::word::out::numeric_citations(&main) {
-        for c in n.cites.values_mut() {
+        for (idx, c) in n.cites.values_mut().enumerate() {
             c.author = None;
             c.year = None;
+            if c.n.is_empty() || !c.n.chars().all(|ch| ch.is_ascii_digit()) {
+                c.n = (idx + 1).to_string();
+            }
         }
     }
     n
@@ -555,12 +587,15 @@ mod tests {
 
     #[test]
     fn numbers_bibitems_in_order() {
-        let bbl = "\\begin{thebibliography}{10}\n\\bibitem{a} A.\n\\bibitem[{Smith et~al.(2020)Smith, Jones}]{b} B.\n\\bibitem[7]{c} C.\n";
+        let bbl = "\\begin{thebibliography}{10}\n\\bibitem{a} A.\n\\bibitem[{Smith et~al.(2020)Smith, Jones}]{b} B.\n\\bibitem[\\protect\\citeauthoryear{Brar et~al.}{2010}]{d} D.\n\\bibitem[7]{c} C.\n";
         let mut n = Numbers::default();
         parse_bibitems(bbl, &mut n);
         assert_eq!(n.cites["a"].n, "1");
         assert_eq!(n.cites["b"].author.as_deref(), Some("Smith et al."));
         assert_eq!(n.cites["b"].year.as_deref(), Some("2020"));
+        assert_eq!(n.cites["d"].n, "3");
+        assert_eq!(n.cites["d"].author.as_deref(), Some("Brar et al."));
+        assert_eq!(n.cites["d"].year.as_deref(), Some("2010"));
         assert_eq!(n.cites["c"].n, "7");
     }
 
