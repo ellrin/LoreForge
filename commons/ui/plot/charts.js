@@ -8,7 +8,7 @@
 (() => {
   "use strict";
   const LP = window.LorePlot;
-  const { r2, isNum, num, clamp, col, ncol, markerPath, dashArray, polyline, cmap, luminance, darker, hex, toHex, fmtNum, linearTicks, quantile, mean, sd, kde, hull, ellipse, trapz, rocFrom, prFrom, kaplanMeier } = LP._;
+  const { r2, esc, isNum, num, clamp, col, ncol, markerPath, dashArray, polyline, cmap, luminance, darker, hex, toHex, fmtNum, linearTicks, quantile, mean, sd, kde, hull, ellipse, trapz, rocFrom, prFrom, kaplanMeier } = LP._;
   const CHARTS = LP.CHARTS;
 
   // ── series colours: palette order; "ours" in the emphasis colour, the rest muted; highlight ──
@@ -209,8 +209,13 @@
           // one series whose categories include "ours" (opts.emphasis): that category in the emphasis colour, the rest muted
           const emph = Array.isArray(p.opts?.emphasis) ? p.opts.emphasis.map(String) : [];
           const pal = st.colors.palette;
+          const barColors = p.opts?.bar_colors && typeof p.opts.bar_colors === "object" ? p.opts.bar_colors : null;
+          const colorList = Array.isArray(p.opts?.colors) ? p.opts.colors : null;
           const catFill = (k, base) => {
-            if (ser.length !== 1 || ser[0].s.color) return base;
+            if (ser.length !== 1) return base;
+            if (barColors && barColors[cats[k]]) return barColors[cats[k]];
+            if (colorList && colorList[k]) return colorList[k];
+            if (ser[0].s.color) return base;
             const single = st.colors.single || pal[0];
             if (emph.length) return emph.includes(cats[k]) ? st.colors.emphasis || pal[0] : mix(single, "#ffffff", 0.25);
             // optional multi-color per category (when requested for single-series comparison bars)
@@ -235,7 +240,8 @@
               const alpha = r.st.alpha ?? st.bars.alpha;
               const op = alpha < 1 ? ` fill-opacity="${alpha}"` : "";
               const rect = horiz ? { x: Math.min(a, b), y: c0, w: Math.abs(b - a), h: bw } : { x: c0, y: Math.min(a, b), w: bw, h: Math.abs(b - a) };
-              g.push(`<rect x="${r2(rect.x)}" y="${r2(rect.y)}" width="${r2(rect.w)}" height="${r2(rect.h)}" fill="${catFill(k, r.st.fill)}"${op}${edge}/>`);
+              const catAttr = ser.length === 1 ? ` data-part="bar-cat" data-cat="${esc(cats[k])}" data-cat-idx="${k}"` : "";
+              g.push(`<rect${catAttr} x="${r2(rect.x)}" y="${r2(rect.y)}" width="${r2(rect.w)}" height="${r2(rect.h)}" fill="${catFill(k, r.st.fill)}"${op}${edge}/>`);
               c.shapes?.rects.push(rect);
               centers.push(horiz ? [b, c0 + bw / 2] : [c0 + bw / 2, b]);
             });
@@ -251,8 +257,16 @@
                 if (!isNum(y) || !isNum(q[0])) return;
                 const t = c.T(fmtNum(y, p.opts.fmt ?? (percent ? ".0f" : ""), c.valStep) + (percent && !p.opts.fmt ? "%" : ""), f);
                 if (stacked) { g.push(t.place(horiz ? q[0] - 1.5 : q[0], horiz ? q[1] : q[1] + t.asc + 1, { anchor: horiz ? "end" : "middle", valign: horiz ? "middle" : "baseline" })); return; }
-                const lift = (isNum(r.err?.[k]) ? Math.abs(val(y + r.err[k]) - val(y)) : 0) + 1.5;
-                g.push(horiz ? t.place(q[0] + lift, q[1], { valign: "middle" }) : t.place(q[0], q[1] - lift - t.desc, { anchor: "middle" }));
+                const lift = (isNum(r.err?.[k]) ? Math.abs(val(y + (y < 0 ? -r.err[k] : r.err[k])) - val(y)) : 0) + 1.5;
+                if (horiz) {
+                  g.push(y < 0
+                    ? t.place(q[0] - lift, q[1], { anchor: "end", valign: "middle" })
+                    : t.place(q[0] + lift, q[1], { valign: "middle" }));
+                } else {
+                  g.push(y < 0
+                    ? t.place(q[0], q[1] + lift + t.asc, { anchor: "middle" })
+                    : t.place(q[0], q[1] - lift - t.desc, { anchor: "middle" }));
+                }
               });
             }
             c.out.push(`<g data-part="series:${r.i}">${g.join("")}</g>`);
@@ -532,11 +546,16 @@
         const hueSeries = hue ? dist.hues.map((h) => (p.series ?? []).find((q) => q.group === h) ?? { group: h }) : null;
         const valAx = { kind: "linear", values: dist.flatMap((d) => d.vals) }, catAx = { kind: "band", cats, reverse: horiz };
         const showPts = o.points ?? (o.raincloud || dist.every((d) => d.vals.length < (o.points_below ?? 100)));
+        const barColors = o.bar_colors && typeof o.bar_colors === "object" ? o.bar_colors : null;
         return {
           x: horiz ? valAx : catAx,
           y: horiz ? catAx : valAx,
           horizontal: horiz,
-          legend: hue ? dist.hues.map((h, k) => ({ label: hueSeries[k].label || h, kind: "patch", color: seriesStyle(st, hueSeries[k], k, "bar", { series: hueSeries }).fill, part: `series:${k}` })) : [],
+          legend: hue ? dist.hues.map((h, k) => {
+            const lbl = hueSeries[k].label || h;
+            const fill = barColors?.[lbl] ?? barColors?.[h] ?? seriesStyle(st, hueSeries[k], k, "bar", { series: hueSeries }).fill;
+            return { label: lbl, kind: "patch", color: fill, part: `series:${k}` };
+          }) : [],
           legendPos: hue ? "above" : undefined,
           points: dist.flatMap((d, i) => d.vals.map((v) => (horiz ? [v, d.pos ?? i] : [d.pos ?? i, v]))),
           draw(c) {
@@ -556,7 +575,10 @@
               c.out.push(`<path d="${lines.join("")}" stroke="#9a9a9a" stroke-width="0.4" stroke-opacity="0.6" fill="none" data-part="pairs"/>`);
             }
             for (const d of dist) {
-              const sst = o.mono ? { fill: d.s.color ?? st.colors.palette[0] } : seriesStyle(st, d.s, d.i, "bar", { series: hue ? hueSeries : dist.map((q) => q.s) });
+              const baseSt = o.mono ? { fill: d.s.color ?? st.colors.palette[0] } : seriesStyle(st, d.s, d.i, "bar", { series: hue ? hueSeries : dist.map((q) => q.s) });
+              const grpLabel = hue ? (d.s.label || d.hue) : (d.s.label || d.name);
+              const customFill = barColors?.[grpLabel] ?? barColors?.[hue ? d.hue : d.name];
+              const sst = customFill ? { ...baseSt, fill: customFill } : baseSt;
               const sorted = [...d.vals].sort((a, b) => a - b);
               if (!sorted.length) continue;
               const q1 = quantile(sorted, 0.25), q2 = quantile(sorted, 0.5), q3 = quantile(sorted, 0.75);
@@ -992,7 +1014,13 @@
       }
       const labels = o.labels ?? (slices.length <= (o.direct_max ?? 6) ? "direct" : "legend");
       const pal = st.colors.palette;
-      slices.forEach((q, i) => { const ser = (p.series ?? []).find((x) => x.group === q.label); q.color = ser?.color ?? (q.other ? "#c4c4c4" : pal[i % pal.length]); q.i = i; });
+      const barColors = o.bar_colors && typeof o.bar_colors === "object" ? o.bar_colors : null;
+      const colorList = Array.isArray(o.colors) ? o.colors : null;
+      slices.forEach((q, i) => {
+        const ser = (p.series ?? []).find((x) => x.group === q.label);
+        q.color = barColors?.[q.label] ?? ser?.color ?? colorList?.[i] ?? (q.other ? "#c4c4c4" : pal[i % pal.length]);
+        q.i = i;
+      });
       const pct = (q) => `${((100 * q.v) / total).toFixed(o.digits ?? 0)}%`;
       return {
         polar: true,
@@ -1032,7 +1060,7 @@
                 parts.push(c.T(`${q.label} ${pct(q)}`, f).place(x1 + (Math.cos(am) >= 0 ? 1 : -1), y1, { anchor: Math.cos(am) >= 0 ? "start" : "end", valign: "middle" }));
               }
             }
-            g.push(`<g data-part="slice:${q.i}">${parts.join("")}</g>`);
+            g.push(`<g data-part="slice:${q.i}" data-cat="${esc(q.label)}" data-cat-idx="${q.i}">${parts.join("")}</g>`);
             a0 = a1;
           }
           if (hole && o.total !== false) {

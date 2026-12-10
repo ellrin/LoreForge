@@ -138,12 +138,25 @@
     return { styles: await Promise.all(ids.map(async (i) => (await fetch(`${base}${i}.json`)).json())), default: "clean" };
   }
 
-  const PART_BLOCK = { series: "series", group: "series", xaxis: "axes", yaxis: "axes", legend: "legend", title: "panel", panellabel: "layout", note: "notes", colorbar: "opts", cells: "opts", inset: "inset", grid: "style", axes: "axes", figure: "layout" };
+  const PART_BLOCK = { series: "series", group: "series", "bar-cat": "series", slice: "series", xaxis: "axes", yaxis: "axes", legend: "legend", title: "panel", panellabel: "layout", note: "notes", colorbar: "opts", cells: "opts", inset: "inset", grid: "style", axes: "axes", figure: "layout" };
   const BLOCK_TAB = { panel: "panel", series: "panel", axes: "panel", layout: "layout", legend: "layout", style: "layout", caption: "layout", opts: "more", notes: "more", inset: "more" };
   const MARKERS = [["o", "●"], ["s", "■"], ["^", "▲"], ["v", "▼"], ["D", "◆"], ["x", "✕"], ["+", "+"], ["none", "無"]];
   const DASHES = [["solid", "實線"], ["dash", "虛線"], ["dot", "點線"], ["dashdot", "點虛線"]];
   const LEG_POS = [["best", "自動"], ["upper right", "右上"], ["upper left", "左上"], ["lower right", "右下"], ["lower left", "左下"], ["upper center", "上中"], ["lower center", "下中"], ["center right", "右中"], ["outside right", "圖外右側"], ["below", "圖下方"], ["above", "圖上方"], ["direct", "線尾直接標"]];
   const TYPE_ICON = { heatmap: "grid", contour: "layers", surface: "layers", scatter3d: "layers", pie: "target", radar: "target" };
+  const CAT_PALETTES = [
+    { name: "學術經典", colors: ["#332288", "#44AA99", "#0072B2", "#E69F00", "#CC6677", "#88CCEE", "#117733"] },
+    { name: "冷藍＋警示紅", colors: ["#1E40AF", "#0F766E", "#0284C7", "#64748B", "#DC2626"] },
+    { name: "Okabe-Ito", colors: ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442"] },
+    { name: "高對比暖冷", colors: ["#DC2626", "#2563EB", "#D97706", "#0F766E", "#64748B"] },
+  ];
+  function normHex(c, fallback = "#0072b2") {
+    if (typeof c !== "string") return fallback;
+    const t = c.trim();
+    if (/^#[0-9a-f]{6}$/i.test(t)) return t;
+    if (/^#[0-9a-f]{3}$/i.test(t)) return `#${t[1]}${t[1]}${t[2]}${t[2]}${t[3]}${t[3]}`;
+    return fallback;
+  }
   /** Replace the spec's contents with `next` (so change() records one undo step). */
   const replaceAll = (sp, next) => { for (const k of Object.keys(sp)) delete sp[k]; Object.assign(sp, next); };
 
@@ -435,7 +448,14 @@
         }
       }
       let target = right.querySelector(`[data-block="${key}"]`);
-      if ((kind === "series" || kind === "group") && right.querySelector(`[data-series="${kind === "group" ? b ?? a : b ?? a}"]`)) target = right.querySelector(`[data-series="${b ?? a}"]`) ?? target;
+      if (kind === "bar-cat" || kind === "slice") {
+        const catIdx = partEl.dataset.catIdx ?? a;
+        const catName = partEl.dataset.cat;
+        const rows = [...right.querySelectorAll(".lp-catcol-row")];
+        const match = (catName != null ? rows.find((el) => el.dataset.cat === catName) : null)
+          ?? (catIdx != null ? right.querySelector(`.lp-catcol-row[data-cat-idx="${catIdx}"]`) : null);
+        if (match) target = match;
+      } else if ((kind === "series" || kind === "group") && right.querySelector(`[data-series="${kind === "group" ? b ?? a : b ?? a}"]`)) target = right.querySelector(`[data-series="${b ?? a}"]`) ?? target;
       if (kind === "note") target = right.querySelector(`[data-note="${b}"]`) ?? target;
       const blk = target?.closest(".block");
       blk?.setOpen?.(true);
@@ -532,9 +552,11 @@
       pbody.scrollTop = keep;
     }
     function dataGrid(id, t, o = {}) {
+      const box = h("div", { class: "lp-gridbox" });
       const wrap = h("div", { class: "lp-grid" });
       const tbl = h("table", {});
       const max = o.full ? t.rows.length : 200;
+      const canDel = t.rows.length > 1;
       const tr0 = h("tr", {});
       t.columns.forEach((c) => {
         const th = h("th", { contenteditable: "plaintext-only", spellcheck: "false", title: c }, c);
@@ -544,9 +566,11 @@
           th.title = v;
           o.onEdit?.();
           change((sp) => renameColumn(sp, id, c, v), "structure");
+          o.onStruct?.();
         };
         tr0.append(th);
       });
+      if (canDel) tr0.append(h("th", { class: "lp-delcol", "aria-label": "操作" }));
       tbl.append(h("thead", {}, tr0));
       const tb = h("tbody", {});
       t.rows.slice(0, max).forEach((r, ri) => {
@@ -567,12 +591,50 @@
           };
           tr.append(td);
         });
+        if (canDel) {
+          const delB = h("button", {
+            type: "button",
+            class: "lp-rowdel",
+            "aria-label": "刪除這一列",
+            title: "刪除這一列",
+            onclick: () => {
+              o.onEdit?.();
+              change((sp) => {
+                if ((sp.data[id]?.rows?.length ?? 0) <= 1) return;
+                sp.data[id].rows.splice(ri, 1);
+              }, "structure");
+              o.onStruct?.();
+            },
+          }, "×");
+          tr.append(h("td", { class: "lp-delcol" }, delB));
+        }
         tb.append(tr);
       });
       tbl.append(tb);
       wrap.append(tbl);
       if (t.rows.length > max) wrap.append(h("div", { class: "lp-dim" }, `只顯示前 ${max} 列`));
-      return wrap;
+      const addRowB = h("button", {
+        type: "button",
+        class: "ghost lp-addrow",
+        onclick: () => {
+          o.onEdit?.();
+          change((sp) => {
+            const dt = sp.data[id];
+            if (!dt) return;
+            const n = dt.rows.length + 1;
+            const next = dt.columns.map((_, ci) => {
+              const vals = dt.rows.map((row) => row[ci]).filter((v) => v != null && v !== "");
+              const allNum = vals.length > 0 && vals.every((v) => isNum(v));
+              if (allNum) return 0;
+              return ci === 0 ? `項目 ${n}` : "";
+            });
+            dt.rows.push(next);
+          }, "structure");
+          o.onStruct?.();
+        },
+      }, "+ 新增一列");
+      box.append(wrap, addRowB);
+      return box;
     }
     function expandTableDialog(id, t) {
       let edited = false;
@@ -580,13 +642,24 @@
       const inUse = p && p.data === id;
       const closeTbl = () => { d.remove(); if (edited) buildLeft(); };
       const d = h("dialog", { class: "lp-tabledlg", "aria-label": t.name || id });
+      const dim = h("span", { class: "lp-dim" }, `${t.rows?.length ?? 0} × ${t.columns?.length ?? 0}`);
       const head = h("div", { class: "lp-tabledlg-head" },
         h("h2", { title: t.name || id }, t.name || id),
-        h("span", { class: "lp-dim" }, `${t.rows?.length ?? 0} × ${t.columns?.length ?? 0}`),
+        dim,
         inUse ? h("span", { class: "lp-inuse" }, "使用中") : null,
         h("span", { class: "lp-grow" }),
         iconBtn("x", "關閉", closeTbl, "ico"));
-      const box = h("div", { class: "lp-tabledlg-box" }, head, dataGrid(id, t, { full: true, onEdit: () => { edited = true; } }));
+      const box = h("div", { class: "lp-tabledlg-box" }, head);
+      let gridEl = null;
+      const mountGrid = () => {
+        const cur = S.spec?.data?.[id] ?? t;
+        dim.textContent = `${cur.rows?.length ?? 0} × ${cur.columns?.length ?? 0}`;
+        const next = dataGrid(id, cur, { full: true, onEdit: () => { edited = true; }, onStruct: mountGrid });
+        if (gridEl) gridEl.replaceWith(next);
+        else box.append(next);
+        gridEl = next;
+      };
+      mountGrid();
       d.append(box);
       d.addEventListener("cancel", (e) => { e.preventDefault(); closeTbl(); });
       d.addEventListener("click", (e) => { if (e.target === d) closeTbl(); });
@@ -1010,6 +1083,123 @@
       mount.scrollTop = keepScroll;
     }
 
+    function panelCategories(p, t) {
+      if (!t) return [];
+      const xi = t.columns.indexOf(p.x);
+      if (p.type === "pie") {
+        const s = (p.series ?? []).find((q) => !q.hidden) ?? p.series?.[0];
+        const yi = s ? t.columns.indexOf(s.y) : -1;
+        let slices = (t.rows ?? []).map((r) => ({
+          label: xi >= 0 ? String(r[xi] ?? "") : "",
+          v: yi >= 0 ? LP._.num(r[yi]) : NaN,
+        })).filter((q) => isNum(q.v) && q.v > 0);
+        if (p.opts?.sort !== false) slices.sort((a, b) => b.v - a.v);
+        if (isNum(p.opts?.other) && p.opts.other > 0) {
+          const total = slices.reduce((a, q) => a + q.v, 0) || 1;
+          const small = slices.filter((q) => q.v / total < p.opts.other);
+          if (small.length > 1) {
+            slices = [...slices.filter((q) => q.v / total >= p.opts.other), { label: p.opts.other_label ?? "Other", v: small.reduce((a, q) => a + q.v, 0) }];
+          }
+        }
+        return slices.map((q) => q.label);
+      }
+      if (p.type === "box" || p.type === "violin") {
+        if (p.hue) {
+          const hi = t.columns.indexOf(p.hue);
+          return hi >= 0 ? [...new Set((t.rows ?? []).map((r) => String(r[hi] ?? "")))] : [];
+        }
+        if (p.group) {
+          const gi = t.columns.indexOf(p.group);
+          return gi >= 0 ? [...new Set((t.rows ?? []).map((r) => String(r[gi] ?? "")))] : [];
+        }
+        return (p.series ?? []).filter((s) => !s.hidden).map((s) => s.label || s.y || "");
+      }
+      let cats = xi >= 0 ? (t.rows ?? []).map((r) => String(r[xi] ?? "")) : [];
+      if (p.type === "bar" && (p.opts?.sort === "desc" || p.opts?.sort === "asc")) {
+        const ser = (p.series ?? []).filter((s) => !s.hidden);
+        const yCols = ser.map((s) => LP._.ncol(t, s.y));
+        const key = cats.map((_, k) => yCols.reduce((a, ys) => a + (isNum(ys[k]) ? ys[k] : 0), 0));
+        const order = cats.map((_, k) => k).sort((a, b) => (p.opts.sort === "desc" ? key[b] - key[a] : key[a] - key[b]));
+        cats = order.map((k) => cats[k]);
+      }
+      return cats;
+    }
+
+    function catColorsSection(p, t, st, s) {
+      const cats = panelCategories(p, t);
+      const pal = st.colors.palette?.length ? st.colors.palette : LP._.ROOT_STYLE.colors.palette;
+      const hasBarColors = !!(p.opts?.bar_colors && Object.keys(p.opts.bar_colors).length);
+      const hasColorList = Array.isArray(p.opts?.colors) && p.opts.colors.length > 0;
+      const sec = h("div", { class: "lp-catcols" });
+      const resetAllBtn = h("button", {
+        type: "button",
+        class: "ghost lp-catcols-reset",
+        hidden: !(hasBarColors || hasColorList),
+        onclick: () => change(() => {
+          if (p.opts) {
+            delete p.opts.bar_colors;
+            delete p.opts.colors;
+          }
+          if (s) delete s.color;
+        }, "structure"),
+      }, "重設配色");
+      sec.append(h("div", { class: "lp-catcols-head" }, h("span", {}, "各項目顏色"), h("span", { class: "lp-grow" }), resetAllBtn));
+      const palRow = h("div", { class: "lp-catpals" }, ...CAT_PALETTES.map((preset) => {
+        const dots = h("span", { class: "lp-paldots" }, ...preset.colors.slice(0, 5).map((hexCol) => h("span", { class: "lp-paldot", style: `background:${hexCol}` })));
+        const chip = h("button", { type: "button", class: "lp-palchip", title: `套用「${preset.name}」色盤` }, dots, h("span", {}, preset.name));
+        chip.onclick = () => change(() => {
+          p.opts ??= {};
+          const map = {};
+          cats.forEach((cat, k) => { map[cat] = preset.colors[k % preset.colors.length]; });
+          p.opts.bar_colors = map;
+          delete p.opts.colors;
+          if (p.type === "bar" && (p.series?.length ?? 0) === 1) {
+            p.opts.multicolor = true;
+            delete p.opts.ramp;
+          }
+          if (s) delete s.color;
+        }, "structure");
+        return chip;
+      }));
+      sec.append(palRow);
+      if (!cats.length) {
+        sec.append(h("p", { class: "lp-dim" }, "目前沒有可配色的項目"));
+        return sec;
+      }
+      const list = h("div", { class: "lp-catcol-list" });
+      cats.forEach((cat, k) => {
+        const ov = p.opts?.bar_colors && Object.prototype.hasOwnProperty.call(p.opts.bar_colors, cat) ? p.opts.bar_colors[cat] : null;
+        const eff = normHex(ov || p.opts?.colors?.[k] || pal[k % pal.length] || "#0072B2");
+        const crow = h("div", { class: "lp-catcol-row", "data-cat-idx": String(k), "data-cat": cat });
+        const ci = h("input", { type: "color", class: "lp-color", value: eff, "aria-label": `${cat || `項目 ${k + 1}`} 顏色` });
+        const lbl = h("span", { class: "lp-catcol-lbl", title: cat }, cat || `（項目 ${k + 1}）`);
+        const rm = iconBtn("x", "恢復預設顏色", () => change(() => {
+          if (p.opts?.bar_colors) {
+            delete p.opts.bar_colors[cat];
+            if (!Object.keys(p.opts.bar_colors).length) delete p.opts.bar_colors;
+          }
+        }, "structure"), "ico tiny lp-catcol-rm");
+        rm.hidden = !ov;
+        ci.oninput = () => {
+          rm.hidden = false;
+          resetAllBtn.hidden = false;
+          change(() => {
+            p.opts ??= {};
+            p.opts.bar_colors = { ...(p.opts.bar_colors ?? {}), [cat]: ci.value };
+            if (p.type === "bar" && (p.series?.length ?? 0) === 1) {
+              p.opts.multicolor = true;
+              delete p.opts.ramp;
+            }
+            if (s) delete s.color;
+          }, "edit", ci);
+        };
+        crow.append(ci, lbl, rm);
+        list.append(crow);
+      });
+      sec.append(list);
+      return sec;
+    }
+
     function seriesBlock(p, st) {
       const b = block("03", p.type === "scatter" ? "群組" : "要畫的數據", "series", p.type === "scatter" ? "" : String(p.series?.length ?? 0));
       const cols = columnsOf(p);
@@ -1030,11 +1220,21 @@
         });
         return b;
       }
+      const isSingleBar = p.type === "bar" && (p.series?.length ?? 0) === 1;
+      const hasBarColors = !!(p.opts?.bar_colors && Object.keys(p.opts.bar_colors).length);
+      const hasColorList = Array.isArray(p.opts?.colors) && p.opts.colors.length > 0;
+      const barMode = p.opts?.ramp ? "ramp" : (p.opts?.multicolor || hasBarColors || hasColorList) ? "multicolor" : "single";
+      let renderedCatCols = false;
       (p.series ?? []).forEach((s, i) => {
-        const sst = { color: s.color };
-        const auto = ((p.type === "line" || p.type === "roc" || p.type === "pr" || p.type === "radar") && st.colors.lines?.length ? st.colors.lines : st.colors.palette)[i % (st.colors.palette?.length || 1)];
+        const pal = st.colors.palette?.length ? st.colors.palette : LP._.ROOT_STYLE.colors.palette;
+        const baseAuto = ((p.type === "line" || p.type === "roc" || p.type === "pr" || p.type === "radar") && st.colors.lines?.length ? st.colors.lines : pal)[i % pal.length];
+        const auto = isSingleBar && !s.ours && st.colors.single ? st.colors.single : baseAuto;
+        const showCatCols = (isSingleBar && barMode === "multicolor") || p.type === "pie" || (i === 0 && hasBarColors);
+        const swatchStyle = showCatCols
+          ? `background:linear-gradient(135deg,${pal[0]} 0 33%,${pal[1] ?? pal[0]} 33% 66%,${pal[2] ?? pal[0]} 66% 100%)`
+          : `background:${s.color || auto}`;
         const box = h("div", { class: "lp-ser", "data-series": String(i) });
-        const head = h("div", { class: "lp-gh" }, h("span", { class: "lp-swatch", style: `background:${s.color || auto}` }), s.label || s.y || s.score || `數據 ${i + 1}`, h("span", { class: "lp-grow" }),
+        const head = h("div", { class: "lp-gh" }, h("span", { class: "lp-swatch", style: swatchStyle }), s.label || s.y || s.score || `數據 ${i + 1}`, h("span", { class: "lp-grow" }),
           i > 0 ? iconBtn("up", "往前", () => change(() => { const a = p.series; [a[i - 1], a[i]] = [a[i], a[i - 1]]; }, "structure"), "ico tiny") : null,
           iconBtn(s.hidden ? "eyeOff" : "eye", s.hidden ? "顯示" : "隱藏", () => change(() => (s.hidden = s.hidden ? undefined : true), "structure"), "ico tiny"),
           iconBtn("trash", "刪除這組數據", () => change(() => p.series.splice(i, 1), "structure"), "ico tiny"));
@@ -1047,13 +1247,42 @@
         for (const [k, label] of fields) box.append(row(label, colSel(p, () => s[k], (v) => (s[k] = v ?? undefined))));
         box.append(row("名稱", text(() => s.label, (v) => (s.label = v), "可寫 $…$")));
         box.append(h("div", { class: "lp-row" }, check(() => s.ours, (v) => (s.ours = v || undefined), "我們的（強調色）"), p.type === "radar" ? check(() => s.ref, (v) => (s.ref = v || undefined), "參考（灰虛線）") : null));
-        box.append(row("顏色", color(() => s.color, (v) => (s.color = v || undefined), auto)));
+        if (isSingleBar) {
+          box.append(row("配色模式", seg(() => barMode, (v) => {
+            p.opts ??= {};
+            if (v === "single") {
+              delete p.opts.multicolor;
+              delete p.opts.ramp;
+              delete p.opts.bar_colors;
+              delete p.opts.colors;
+            } else if (v === "multicolor") {
+              p.opts.multicolor = true;
+              delete p.opts.ramp;
+              delete s.color;
+            } else if (v === "ramp") {
+              p.opts.ramp = true;
+              delete p.opts.multicolor;
+              delete p.opts.bar_colors;
+              delete p.opts.colors;
+              delete s.color;
+            }
+          }, [["single", "單色"], ["multicolor", "多色"], ["ramp", "漸層"]])));
+        }
+        if (showCatCols) {
+          box.append(catColorsSection(p, t, st, s));
+          renderedCatCols = true;
+        } else if (!(isSingleBar && barMode === "ramp")) {
+          box.append(row("顏色", color(() => s.color, (v) => (s.color = v || undefined), auto)));
+        }
         if (["line", "roc", "pr", "radar", "km"].includes(p.type)) {
           box.append(row("線", select(() => s.dash, (v) => (s.dash = v ?? undefined), [[null, "樣式"], ...DASHES]), number(() => s.width, (v) => (s.width = v ?? undefined), { step: 0.1, ph: "粗細" })));
           if (p.type !== "roc" && p.type !== "pr") box.append(row("點", select(() => s.marker, (v) => (s.marker = v ?? undefined), [[null, "樣式"], ...MARKERS]), number(() => s.msize, (v) => (s.msize = v ?? undefined), { step: 0.5, ph: "大小" })));
         }
         b.body.append(box);
       });
+      if (!renderedCatCols && (p.type === "pie" || hasBarColors)) {
+        b.body.append(h("div", { class: "lp-ser" }, catColorsSection(p, t, st, null)));
+      }
       if (!["bland"].includes(p.type) || !(p.series?.length)) {
         const used = new Set((p.series ?? []).map((s) => s.y ?? s.score));
         const free = cols.filter((c, k) => k > 0 && !used.has(c));
@@ -1260,7 +1489,7 @@
     }
 
     // ── the figure assistant (plot-assist): spec values only, never code ──
-    const KEYS = { panels: "子圖", xaxis: "x 軸", yaxis: "y 軸", legend: "圖例", opts: "選項", size: "大小", w: "寬", h: "高", grid: "版面", set: "樣式", series: "要畫的數據", scale: "尺度", segments: "分段", pos: "位置", min: "最小", max: "最大", label: "標籤", title: "標題", inset: "小圖", notes: "註記", format: "格式", type: "種類", style: "樣式預設", cols: "欄", rows: "列" };
+    const KEYS = { panels: "子圖", xaxis: "x 軸", yaxis: "y 軸", legend: "圖例", opts: "選項", size: "大小", w: "寬", h: "高", grid: "版面", set: "樣式", series: "要畫的數據", scale: "尺度", segments: "分段", pos: "位置", min: "最小", max: "最大", label: "標籤", title: "標題", inset: "小圖", notes: "註記", format: "格式", type: "種類", style: "樣式預設", cols: "欄", rows: "列", bar_colors: "各項目顏色", multicolor: "多色", ramp: "漸層" };
     const human = (path) => path.split("/").filter(Boolean).map((k, i, a) => (a[i - 1] === "panels" && /^\d+$/.test(k) ? String.fromCharCode(97 + +k) : KEYS[k] ?? k)).join(" · ");
     // a change's value for the list: a series list by its names, an object as its keys, never raw JSON
     const shown = (v) => {

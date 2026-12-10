@@ -1699,12 +1699,41 @@ fn sanitize_ascii_label(raw: &str, max_len: usize) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let trimmed = ascii.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '-' | '|')).trim();
+    let trimmed = ascii.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '-' | '|' | '/')).trim();
     if trimmed.len() <= max_len {
-        trimmed.to_string()
-    } else {
-        trimmed.chars().take(max_len).collect::<String>().trim_end().to_string()
+        return trimmed.to_string();
     }
+    // Truncate cleanly at a word boundary without leaving dangling '(' or '/'.
+    let mut cut: String = trimmed.chars().take(max_len).collect();
+    if let Some(sp) = cut.rfind(' ')
+        && sp >= max_len / 2
+    {
+        cut.truncate(sp);
+    }
+    let cut = cut.trim_end_matches(|c: char| matches!(c, ' ' | '(' | '/' | '-' | ',' | ';' | ':'));
+    if cut.contains('(') && !cut.contains(')') {
+        cut.split('(').next().unwrap_or(cut).trim().to_string()
+    } else {
+        cut.to_string()
+    }
+}
+
+fn strip_list_prefix(s: &str) -> &str {
+    let mut p = s.trim();
+    for conj in ["and ", "And ", "or ", "Or "] {
+        if let Some(rest) = p.strip_prefix(conj) {
+            p = rest.trim();
+            break;
+        }
+    }
+    if p.starts_with('(') && p.as_bytes().get(2) == Some(&b')') {
+        p = p[3..].trim();
+    } else if p.as_bytes().get(1).is_some_and(|b| *b == b')' || *b == b'.')
+        && p.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric())
+    {
+        p = p[2..].trim();
+    }
+    p
 }
 
 fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
@@ -1723,14 +1752,8 @@ fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
             let items: Vec<String> = chunk
                 .split(|c| matches!(c, ',' | '、' | '|'))
                 .map(|part| {
-                    let p = part.trim();
-                    // Strip leading "(a) " / "a) " so numbering is normalized uniformly.
-                    let p = if p.starts_with('(') && p.as_bytes().get(2) == Some(&b')') {
-                        p[3..].trim()
-                    } else {
-                        p
-                    };
-                    sanitize_ascii_label(p, 26)
+                    let p = strip_list_prefix(part);
+                    sanitize_ascii_label(p, 24)
                 })
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -2022,26 +2045,28 @@ fn materialize_qualitative_grid(
     std::fs::create_dir_all(&fig_dir).map_err(|e| e.to_string())?;
 
     let cell_width = match cols.len() {
-        2 => "0.42",
-        3 => "0.29",
-        _ => "0.22",
+        2 => "0.39",
+        3 => "0.26",
+        _ => "0.195",
     };
 
     let mut files = Vec::with_capacity(rows.len() * cols.len());
     let mut table_rows = String::new();
 
-    // Header row
+    // Header row (parbox-wrapped so multi-word titles never overflow \linewidth)
     table_rows.push(' ');
     for col in &cols {
         let tex_col = pc_core::meta::tex_text(col);
-        table_rows.push_str(&format!(" & \\footnotesize\\textbf{{{tex_col}}}"));
+        table_rows.push_str(&format!(
+            " & \\parbox[b]{{{cell_width}\\linewidth}}{{\\centering\\scriptsize\\textbf{{{tex_col}}}}}"
+        ));
     }
-    table_rows.push_str(" \\\\[2pt]\n");
+    table_rows.push_str(" \\\\[3pt]\n");
 
     for (ri, row_lbl) in rows.iter().enumerate() {
         let r = ri + 1;
         let tex_row = pc_core::meta::tex_text(row_lbl);
-        table_rows.push_str(&format!("\\rotatebox[origin=c]{{90}}{{\\footnotesize\\textbf{{{tex_row}}}}}"));
+        table_rows.push_str(&format!("\\scriptsize\\textbf{{{tex_row}}}"));
         for (ci, col_lbl) in cols.iter().enumerate() {
             let c = ci + 1;
             let rel = format!("figures/{stem}_r{r}c{c}.pdf");
@@ -2059,7 +2084,7 @@ fn materialize_qualitative_grid(
             }
             files.push(rel.clone());
             table_rows.push_str(&format!(
-                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}\\textwidth]{{{rel}}}}}"
+                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}\\linewidth]{{{rel}}}}}"
             ));
         }
         if r < rows.len() {
@@ -2069,7 +2094,7 @@ fn materialize_qualitative_grid(
         }
     }
 
-    let col_spec = format!("@{{}}c {}@{{}}", "c".repeat(cols.len()));
+    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{0.14\\linewidth}} {}@{{}}", "c".repeat(cols.len()));
     let cap_block = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
     let tabular = format!(
         "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"

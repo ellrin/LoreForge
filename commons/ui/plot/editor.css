@@ -94,6 +94,20 @@
 .lp-color { width: 34px; height: 24px; padding: 0; border: 1px solid var(--line-strong); border-radius: 4px; background: none; cursor: pointer; }
 .lp-pal { gap: 4px; }
 .lp-pal .lp-color { width: 26px; }
+.lp-catcols { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.lp-catcols-head { display: flex; align-items: center; gap: 6px; font: 600 12.5px var(--sans); color: var(--text); }
+.lp-catcols-reset { height: 24px; padding: 0 8px; font-size: 12px; color: var(--muted); }
+.lp-catpals { display: flex; flex-wrap: wrap; gap: 5px; }
+.lp-palchip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); color: var(--muted); font-size: 12px; cursor: pointer; }
+.lp-palchip:hover { color: var(--text); background: var(--surface-hover); border-color: var(--accent-text); }
+.lp-paldots { display: inline-flex; align-items: center; gap: 2px; }
+.lp-paldot { width: 8px; height: 8px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px #0002; }
+.lp-catcol-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; padding: 2px; }
+.lp-catcol-row { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: var(--r); border: 1px solid transparent; transition: background .12s, box-shadow .3s; }
+.lp-catcol-row:hover { background: var(--surface-hover); }
+.lp-catcol-row .lp-color { width: 30px; height: 22px; flex: none; }
+.lp-catcol-lbl { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-catcol-rm[hidden], .lp-catcols-reset[hidden] { display: none; }
 .lp-chipbtn { border: 1px solid var(--line-strong); height: 26px; font-size: 12px; }
 .lp-chipbtn[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); border-color: var(--accent-text); }
 .lp-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
@@ -119,11 +133,20 @@
 .lp-pad { padding: 8px 0; }
 .lp-use { height: 24px; font-size: 12px; padding: 0 8px; }
 .lp-inuse { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font: 600 12px/1.25 var(--sans); white-space: nowrap; flex: none; }
+.lp-gridbox { display: flex; flex-direction: column; min-height: 0; }
 .lp-grid { max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); margin-top: 8px; background: var(--panel); }
 .lp-grid table { border-collapse: collapse; font: 11.5px var(--mono); }
 .lp-grid th, .lp-grid td { border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); padding: 2px 6px; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
 .lp-grid th { position: sticky; top: 0; background: var(--panel); color: var(--accent-text); font-weight: 600; }
 .lp-grid td:focus, .lp-grid th:focus { outline: 1.5px solid var(--accent-text); outline-offset: -1.5px; background: var(--surface); }
+.lp-grid th.lp-delcol, .lp-grid td.lp-delcol { width: 24px; min-width: 24px; max-width: 24px; padding: 0 2px; text-align: center; border-right: 0; }
+.lp-rowdel { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font: 600 14px/1 var(--sans); cursor: pointer; opacity: 0; transition: opacity .12s, background .12s, color .12s; }
+.lp-grid tr:hover .lp-rowdel, .lp-rowdel:focus-visible { opacity: 1; }
+.lp-rowdel:hover { background: color-mix(in srgb, var(--err) 15%, transparent); color: var(--err); }
+.lp-addrow { margin-top: 6px; align-self: flex-start; height: 26px; padding: 0 10px; font-size: 12px; color: var(--muted); }
+.lp-addrow:hover { color: var(--text); }
+.lp-tabledlg .lp-gridbox { flex: 1; }
+.lp-tabledlg .lp-addrow { margin: 8px 12px 10px; }
 .lp-tabledlg { width: min(1040px, calc(100vw - 48px)); height: min(82vh, 760px); max-width: none; max-height: none; padding: 0; border: 1px solid var(--line-strong); border-radius: 12px; background: color-mix(in srgb, var(--panel) 88%, transparent); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); box-shadow: 0 24px 64px #0008, inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent); color: var(--text); }
 .lp-tabledlg::backdrop { background: color-mix(in srgb, #000 50%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 .lp-tabledlg[open] { display: flex; flex-direction: column; overflow: hidden; }

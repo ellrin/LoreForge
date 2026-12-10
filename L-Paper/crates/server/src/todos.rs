@@ -202,6 +202,7 @@ STRICT RULES:\n\
    - `optional_exp`: Optional extra training/control run that reinforces a weak claim; author can choose to skip & soften the claim.\n\
 4. Each item MUST specify `targets`: 1-to-many exact anchors (`file`, `paragraph_index`, optional `table_label` / `figure_label`, short `exact` snippet such as `999` or claim phrase).\n\
 5. Output Traditional Chinese (`繁體中文`) for `title`, `needed_spec`, and `claim_impact` (keeping technical metric/model terms in English).\n\
+6. CRITICAL: Respond with raw JSON text ONLY. Do NOT call any tools, shell commands, or file readers — all manuscript context is already provided in the prompt below.\n\
 Return ONLY a single JSON object:\n\
 {\"items\": [{\"title\": \"...\", \"category\": \"compute|visual|unblind|optional_exp\", \"needed_spec\": \"...\", \"claim_impact\": \"...\", \"targets\": [{\"file\": \"sections/04-result.tex\", \"paragraph_index\": 3, \"table_label\": \"tab:...\", \"figure_label\": null, \"exact\": \"999\"}]}]}".to_string();
 
