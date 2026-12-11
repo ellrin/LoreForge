@@ -196,7 +196,8 @@ Rules:\n\
    - `missing_999`: what data/figures are still missing (to be temporarily filled with `999`).\n\
    - `spec`: exact target table/figure/paragraph and expected columns/format.\n\
 4. Set `needs_999 = true` whenever the task requires numeric results or figures not yet provided in the brief.\n\
-5. Never invent numbers. Do NOT invoke any tools or shell commands; return ONLY a single valid JSON object matching the schema.".into(),
+5. Never invent numbers. Do NOT invoke any tools or shell commands; return ONLY a single valid JSON object:\n\
+{\"items\": [{\"id\": \"R1\", \"action\": \"edit_paragraph|edit_table|add_table|edit_figure|add_figure\", \"title\": \"...\", \"why_key_value\": \"...\", \"current_state\": \"...\", \"missing_999\": \"...\", \"target_section\": \"...\", \"target_label\": \"tab:...\", \"target_paragraph_index\": 0, \"spec\": \"...\", \"needs_999\": true}]}".into(),
         user: format!(
             "Paper Key Value: {}\n\n## Current Paper Inventory\n{}\n\n## User Revision Brief / Review Letter\n{}",
             if m.key_value.trim().is_empty() { "(not set)" } else { m.key_value.trim() },
@@ -233,7 +234,7 @@ Rules:\n\
     });
 
     let choice = llm::EngineChoice::parse(req.engine.as_deref());
-    let raw = match s.llm.complete("pc-revision-plan", choice, &prompt, None, Some(schema)).await {
+    let raw = match s.llm.complete("pc-revision-plan", choice, &prompt, None, None).await {
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
@@ -288,7 +289,8 @@ Mandatory Rules:\n\
 3. **Figures (`edit_figure` / `add_figure`)**: Emit a complete `\\begin{figure}[t]...\\end{figure}` block with an updated `\\caption{...}` and `\\label{fig:...}` (keep existing `\\includegraphics` path if editing an existing figure, or use `figures/<slug>.pdf` if adding a new figure).\n\
 4. **Prose (`edit_paragraph`)**: Preserve all existing `\\cite{...}` and `\\ref{...}` commands unless the task explicitly changes them; write concise academic English.\n\
 5. For `insert_after`, `paragraph_index` is the existing paragraph index after which the new block should be inserted.\n\
-6. Do NOT invoke any tools or shell commands; return ONLY a single valid JSON object matching the schema.".into(),
+6. Do NOT invoke any tools or shell commands; return ONLY a single valid JSON object:\n\
+{\"proposals\": [{\"item_id\": \"R1\", \"op\": \"replace_paragraph|insert_after\", \"section_index\": 0, \"paragraph_index\": 0, \"after\": \"full LaTeX text\", \"reason\": \"繁體中文說明\", \"target_label\": \"tab:...\"}]}".into(),
         user: format!(
             "Paper Key Value: {}\n\n## Selected Revision Tasks (JSON)\n{}\n\n## Current Paper Content\n{}",
             if m.key_value.trim().is_empty() { "(not set)" } else { m.key_value.trim() },
@@ -321,7 +323,7 @@ Mandatory Rules:\n\
     });
 
     let choice = llm::EngineChoice::parse(req.engine.as_deref());
-    let raw = match s.llm.complete("pc-revision-propose", choice, &prompt, None, Some(schema)).await {
+    let raw = match s.llm.complete("pc-revision-propose", choice, &prompt, None, None).await {
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };

@@ -127,6 +127,28 @@ fallback = "tier:fallback-fast"
 max_tokens = 3000
 offline = false
 
+[task.pc-revision-plan]
+purpose = "plan"
+agy = true
+label = "修稿精靈：拆解任務"
+class = "create"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 4500
+offline = false
+
+[task.pc-revision-propose]
+purpose = "write"
+agy = true
+label = "修稿精靈：產生修正建議"
+class = "create"
+needs = { json = true }
+default = "tier:balanced"
+fallback = "tier:fallback-balanced"
+max_tokens = 8000
+offline = false
+
 [task.pc-ref-queries]
 agy = true
 label = "文獻搜尋關鍵字"
