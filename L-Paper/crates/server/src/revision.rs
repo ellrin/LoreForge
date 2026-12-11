@@ -161,7 +161,8 @@ fn build_paper_inventory(sections: &[pc_core::paper::Section]) -> String {
             let lbl = extract_label(trimmed)
                 .map(|l| format!(" [\\label{{{l}}}]"))
                 .unwrap_or_default();
-            let snippet: String = trimmed.replace('\n', " ").chars().take(240).collect();
+            let limit = if kind == "PARA" { 90 } else { 180 };
+            let snippet: String = trimmed.replace('\n', " ").chars().take(limit).collect();
             out.push_str(&format!("- [s={si}, p={pi}] {kind}{lbl}: {snippet}\n"));
         }
     }
@@ -201,37 +202,10 @@ Rules:\n\
         user: format!(
             "Paper Key Value: {}\n\n## Current Paper Inventory\n{}\n\n## User Revision Brief / Review Letter\n{}",
             if m.key_value.trim().is_empty() { "(not set)" } else { m.key_value.trim() },
-            inventory.chars().take(16_000).collect::<String>(),
-            req.text.chars().take(14_000).collect::<String>(),
+            inventory.chars().take(6_500).collect::<String>(),
+            req.text.chars().take(8_000).collect::<String>(),
         ),
     };
-
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "items": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "action": { "type": "string", "enum": ["edit_paragraph", "edit_table", "add_table", "edit_figure", "add_figure"] },
-                        "title": { "type": "string" },
-                        "why_key_value": { "type": "string" },
-                        "current_state": { "type": "string" },
-                        "missing_999": { "type": "string" },
-                        "target_section": { "type": "string" },
-                        "target_label": { "type": "string" },
-                        "target_paragraph_index": { "type": ["integer", "null"] },
-                        "spec": { "type": "string" },
-                        "needs_999": { "type": "boolean" }
-                    },
-                    "required": ["id", "action", "title", "why_key_value", "current_state", "missing_999", "target_section", "target_label", "spec", "needs_999"]
-                }
-            }
-        },
-        "required": ["items"]
-    });
 
     let choice = llm::EngineChoice::parse(req.engine.as_deref());
     let raw = match s.llm.complete("pc-revision-plan", choice, &prompt, None, None).await {
@@ -298,29 +272,6 @@ Mandatory Rules:\n\
             paper_ctx.chars().take(22_000).collect::<String>(),
         ),
     };
-
-    let schema = json!({
-        "type": "object",
-        "properties": {
-            "proposals": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "item_id": { "type": "string" },
-                        "op": { "type": "string", "enum": ["replace_paragraph", "insert_after"] },
-                        "section_index": { "type": "integer" },
-                        "paragraph_index": { "type": "integer" },
-                        "after": { "type": "string" },
-                        "reason": { "type": "string" },
-                        "target_label": { "type": "string" }
-                    },
-                    "required": ["item_id", "op", "section_index", "paragraph_index", "after", "reason"]
-                }
-            }
-        },
-        "required": ["proposals"]
-    });
 
     let choice = llm::EngineChoice::parse(req.engine.as_deref());
     let raw = match s.llm.complete("pc-revision-propose", choice, &prompt, None, None).await {

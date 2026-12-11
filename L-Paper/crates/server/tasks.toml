@@ -133,9 +133,9 @@ agy = true
 label = "修稿精靈：拆解任務"
 class = "create"
 needs = { json = true }
-default = "tier:balanced"
-fallback = "tier:fallback-balanced"
-max_tokens = 4500
+default = "tier:fast"
+fallback = "tier:fallback-fast"
+max_tokens = 3000
 offline = false
 
 [task.pc-revision-propose]

@@ -10,7 +10,7 @@ use std::path::Path;
 pub const META_FILE: &str = "paper.toml";
 /// Limits: Chinese counts characters, English counts words.
 pub const KEY_VALUE_MAX_CJK: usize = 50;
-pub const KEY_VALUE_MAX_WORDS: usize = 30;
+pub const KEY_VALUE_MAX_WORDS: usize = 45;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct PaperMeta {
@@ -151,12 +151,12 @@ mod tests {
     #[test]
     fn key_value_counts_chinese_characters_and_english_words() {
         assert_eq!(key_value_length("提升髖部骨折判讀的可解釋性"), (13, 50));
-        assert_eq!(key_value_length("Improve the explainability of fracture detection"), (6, 30));
+        assert_eq!(key_value_length("Improve the explainability of fracture detection"), (6, 45));
         assert_eq!(key_value_length("提升 AI 模型在 PXR 的效能"), (10, 50));
         assert!(check_key_value("  ").is_err());
         assert!(check_key_value(&"字".repeat(51)).is_err());
         assert_eq!(check_key_value(&"字".repeat(50)).unwrap().chars().count(), 50);
-        assert!(check_key_value(&"word ".repeat(31)).is_err());
+        assert!(check_key_value(&"word ".repeat(46)).is_err());
         assert_eq!(check_key_value("  a   b ").unwrap(), "a b");
     }
 
