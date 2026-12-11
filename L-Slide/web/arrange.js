@@ -181,13 +181,20 @@ function isEmptySlot(o) {
 }
 
 // ── Applying ──────────────────────────────────────────────────────────────
-/** New slide (Enter, ＋): the deck default for content pages, laid out right away. */
-async function addArrangedSlide(kind = "content") {
+/** New slide (Enter, ＋): explicit recipeId ("" = blank), or inherits this page's / deck's default. */
+async function addArrangedSlide(kind = "content", recipeId = null) {
   await loadArrangements();
-  // the new page takes this page's recipe (the cover's own design is not repeated)
-  const here = slide();
-  const fromHere = here && here !== S.deck.slides[0] ? here.arrangement : null;
-  const r = recipeById(fromHere) ?? recipeById(S.deck.defaults?.[kind]);
+  let r = null;
+  if (recipeId === "") {
+    r = null;
+  } else if (typeof recipeId === "string") {
+    r = recipeById(recipeId) ?? null;
+  } else {
+    // the new page takes this page's recipe (the cover's own design is not repeated)
+    const here = slide();
+    const fromHere = here && here !== S.deck.slides[0] ? here.arrangement : null;
+    r = recipeById(fromHere) ?? recipeById(S.deck.defaults?.[kind]);
+  }
   let objects = r ? recipeObjects(r) : [];
   // a recipe brings its own title: the layout's title placeholder is not wanted twice
   try {

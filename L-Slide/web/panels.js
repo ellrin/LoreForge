@@ -794,36 +794,196 @@ function openEquation(o) {
   });
 }
 
+/** Add-slide picker popover: pick a layout/structure instead of starting from blank. */
+async function openAddSlideMenu(anchor) {
+  const existing = $(".add-slide-pop");
+  if (existing) { existing.remove(); return; }
+  await loadArrangements().catch(() => {});
+  const sl = slide();
+  let filter = "academic";
+  let query = "";
+
+  const pop = h("div", { class: "add-slide-pop", role: "dialog", "aria-label": "新增投影片" });
+  const close = () => {
+    pop.remove();
+    document.removeEventListener("pointerdown", onOut, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onOut = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) close(); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+
+  const quickRow = h("div", { class: "asp-quick" },
+    h("button", { type: "button", class: "btn small primary", onclick: () => { close(); addArrangedSlide("content"); } }, "沿用目前版型"),
+    h("button", { type: "button", class: "btn small", onclick: () => { close(); addArrangedSlide("content", ""); } }, "空白頁"));
+
+  const seg = h("div", { class: "seg filters" });
+  const search = h("input", { type: "search", class: "arr-search", placeholder: "搜尋版型（二分、三分、黃金比例…）" });
+  const gridWrap = h("div", { class: "asp-grid" });
+
+  const draw = () => {
+    seg.textContent = "";
+    for (const [k, v] of Object.entries(FILTERS)) {
+      seg.append(h("button", { type: "button", "aria-pressed": String(filter === k), onclick: () => { filter = k; draw(); } }, v));
+    }
+    const q = query.trim().toLowerCase();
+    const list = (S.arr?.recipes ?? []).filter((r) => {
+      if (filter !== "all" && (filter === "academic") !== isAcademic(r)) return false;
+      if (!q) return true;
+      return `${r.name ?? ""} ${r.description ?? ""} ${r.id ?? ""}`.toLowerCase().includes(q);
+    });
+    gridWrap.textContent = "";
+    if (!list.length) { gridWrap.append(h("div", { class: "empty" }, "找不到符合的版型")); return; }
+    gridWrap.append(h("div", { class: "recipes" }, list.map((r) =>
+      h("button", { type: "button", class: "recipe", title: r.description || r.name, onclick: () => { close(); addArrangedSlide("content", r.id); } },
+        thumbFrame(r, sl?.layout),
+        h("span", {}, r.name.replace(/^[^｜]*｜/, ""))))));
+  };
+  search.oninput = (e) => { query = e.target.value; draw(); };
+  draw();
+
+  pop.append(quickRow, seg, search, gridWrap);
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  const pw = Math.min(340, innerWidth - 16);
+  pop.style.width = `${pw}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pw - 8))}px`;
+  pop.style.top = `${Math.min(r.bottom + 6, innerHeight - 360)}px`;
+  setTimeout(() => {
+    document.addEventListener("pointerdown", onOut, true);
+    document.addEventListener("keydown", onKey, true);
+    search.focus();
+  }, 0);
+}
+
+async function insertLoreIcon(ic) {
+  const color = `#${inkColor()}`;
+  const svg = String(ic.svg || "").replace(/currentColor/g, color);
+  if (!svg) return;
+  try {
+    const bytes = new TextEncoder().encode(svg);
+    const r = await api(`${deckApi("/assets")}?ext=svg`, { body: bytes, raw: true });
+    const side = Math.round(0.75 * IN);
+    const [x, y] = freeSpot(Math.round((S.deck.size.w - side) / 2), Math.round((S.deck.size.h - side) / 2), side, side);
+    await insertObj({ ...baseObj("picture", { x, y, w: side, h: side }, ic.title || ic.id), asset: r.asset, crop: { l: 0, t: 0, r: 0, b: 0 }, alpha: 1, clip: "rect" }, `插入圖示 ${ic.title || ic.id}`);
+  } catch (e) { toast(e.message, true); }
+}
+
 function openComponentMenu(anchor) {
+  const existing = $(".comp-pop");
+  if (existing) { existing.remove(); return; }
   $(".menu")?.remove();
   const comps = Object.entries(S.style?.components ?? {}).filter(([k]) => k !== "gradient-bar");
-  const m = h("div", { class: "menu" });
-  const r = anchor.getBoundingClientRect();
-  m.style.left = `${r.left}px`;
-  m.style.top = `${r.bottom + 4}px`;
-  let n = 1 + slide().objects.filter((o) => o.geom?.prst === "ellipse" && o.frame.w < 400000).length;
-  for (const [k] of comps) {
-    m.append(h("button", { onclick: async () => {
-      m.remove();
+  const arrows = Object.entries(S.style?.arrows ?? {});
+  let tab = "comp";
+  let look = "line";
+  let iconQ = "";
+  let iconTimer = null;
+
+  const pop = h("div", { class: "comp-pop", role: "dialog", "aria-label": "元件與圖示" });
+  const close = () => {
+    pop.remove();
+    document.removeEventListener("pointerdown", onOut, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const onOut = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) close(); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+
+  const tabs = h("div", { class: "seg comp-tabs" });
+  const body = h("div", { class: "comp-body" });
+
+  const renderCompTab = () => {
+    body.textContent = "";
+    let n = 1 + slide().objects.filter((o) => o.geom?.prst === "ellipse" && o.frame.w < 400000).length;
+    if (comps.length) {
+      body.append(h("div", { class: "comp-hd" }, "風格元件"));
+      const list = h("div", { class: "comp-list" });
+      for (const [k] of comps) {
+        list.append(h("button", { type: "button", class: "comp-item", onclick: async () => {
+          close();
+          try {
+            const [x, y] = freeSpot(Math.round(S.deck.size.w / 2 - IN / 2), Math.round(S.deck.size.h / 2 - IN / 3), IN, Math.round(0.67 * IN));
+            const o = await api(deckApi("/component"), { body: { name: k, slide: S.cur, x, y, n: k === "numbered-circle" ? n : 1 } });
+            await insertObj(o, `插入${zh("components", k)}`);
+          } catch (e) { toast(e.message, true); }
+        } }, zh("components", k)));
+      }
+      body.append(list);
+    }
+    if (arrows.length) {
+      body.append(h("div", { class: "comp-hd" }, "風格箭頭"));
+      const list = h("div", { class: "comp-list" });
+      for (const [k] of arrows) {
+        list.append(h("button", { type: "button", class: "comp-item", onclick: async () => {
+          close();
+          const a = S.style.arrows[k];
+          const [x, y] = freeSpot(Math.round(S.deck.size.w / 2 - IN), Math.round(S.deck.size.h / 2), 2 * IN, Math.round(0.2 * IN));
+          await insertObj({ ...baseObj("connector", connFrame([x, y], [x + 2 * IN, y]), zh("arrows", k)), geom: a.connector, line: { color: a.color.toUpperCase(), width_pt: a.width_pt, dash: a.dash, head: a.head || "none", tail: a.tail } }, "插入箭頭");
+        } }, zh("arrows", k)));
+      }
+      body.append(list);
+    }
+    body.append(h("div", { class: "comp-hd" }, "流程與時序圖"));
+    body.append(h("div", { class: "comp-list" },
+      h("button", { type: "button", class: "comp-item", onclick: () => { close(); window.SCFlow?.create?.(); } }, "開啟流程／時序圖編輯器…")));
+    if (!comps.length && !arrows.length) body.append(h("div", { class: "empty" }, "這份簡報的風格包沒有元件。"));
+  };
+
+  const renderIconTab = () => {
+    body.textContent = "";
+    const search = h("input", { type: "search", class: "arr-search", placeholder: "搜尋圖示（中英文皆可，如 醫院、server、arrow…）", value: iconQ });
+    const lookSeg = h("div", { class: "seg filters" },
+      h("button", { type: "button", "aria-pressed": String(look === "line"), onclick: () => { look = "line"; loadIcons(); } }, "線條"),
+      h("button", { type: "button", "aria-pressed": String(look === "filled"), onclick: () => { look = "filled"; loadIcons(); } }, "實心"));
+    const grid = h("div", { class: "icon-grid" }, h("div", { class: "empty" }, "載入中…"));
+
+    const loadIcons = async () => {
+      lookSeg.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-pressed", String((i === 0 ? "line" : "filled") === look)));
       try {
-        // each new component lands next to the previous one instead of on top of it
-        const [x, y] = freeSpot(Math.round(S.deck.size.w / 2 - IN / 2), Math.round(S.deck.size.h / 2 - IN / 3), IN, Math.round(0.67 * IN));
-        const o = await api(deckApi("/component"), { body: { name: k, slide: S.cur, x, y, n: k === "numbered-circle" ? n : 1 } });
-        await insertObj(o, `插入${zh("components", k)}`);
-      } catch (e) { toast(e.message, true); }
-    } }, zh("components", k), h("span", { class: "muted mono", style: "margin-left:auto;font-size:11px" }, k)));
-  }
-  for (const [k] of Object.entries(S.style?.arrows ?? {})) {
-    m.append(h("button", { onclick: async () => {
-      m.remove();
-      const a = S.style.arrows[k];
-      const [x, y] = freeSpot(Math.round(S.deck.size.w / 2 - IN), Math.round(S.deck.size.h / 2), 2 * IN, Math.round(0.2 * IN));
-      await insertObj({ ...baseObj("connector", connFrame([x, y], [x + 2 * IN, y]), zh("arrows", k)), geom: a.connector, line: { color: a.color.toUpperCase(), width_pt: a.width_pt, dash: a.dash, head: a.head || "none", tail: a.tail } }, "插入箭頭");
-    } }, zh("arrows", k), h("span", { class: "muted mono", style: "margin-left:auto;font-size:11px" }, k)));
-  }
-  if (!comps.length) m.append(h("div", { class: "info", style: "padding:8px" }, "這份簡報的風格包沒有元件。"));
-  document.body.append(m);
-  setTimeout(() => document.addEventListener("pointerdown", (e) => { if (!m.contains(e.target)) m.remove(); }, { once: true }), 0);
+        const qs = new URLSearchParams({ q: iconQ.trim(), look, limit: "48" });
+        const res = await fetch(`/flow/api/icons?${qs}`).then((r) => r.json());
+        grid.textContent = "";
+        const items = res?.icons ?? [];
+        if (!items.length) { grid.append(h("div", { class: "empty" }, "找不到符合的圖示")); return; }
+        for (const ic of items) {
+          const btn = h("button", { type: "button", class: "icon-cell", title: `${ic.title} (${ic.id})`, onclick: () => { close(); insertLoreIcon(ic); } });
+          btn.innerHTML = ic.svg;
+          grid.append(btn);
+        }
+      } catch {
+        grid.textContent = "";
+        grid.append(h("div", { class: "empty" }, "無法載入圖示庫"));
+      }
+    };
+    search.oninput = (e) => {
+      iconQ = e.target.value;
+      clearTimeout(iconTimer);
+      iconTimer = setTimeout(loadIcons, 140);
+    };
+    body.append(search, lookSeg, grid);
+    loadIcons();
+    setTimeout(() => search.focus(), 0);
+  };
+
+  const drawTabs = () => {
+    tabs.textContent = "";
+    tabs.append(
+      h("button", { type: "button", "aria-pressed": String(tab === "comp"), onclick: () => { tab = "comp"; drawTabs(); renderCompTab(); } }, "風格元件"),
+      h("button", { type: "button", "aria-pressed": String(tab === "icons"), onclick: () => { tab = "icons"; drawTabs(); renderIconTab(); } }, "向量圖示"));
+  };
+  drawTabs();
+  renderCompTab();
+
+  pop.append(tabs, body);
+  document.body.append(pop);
+  const r = anchor.getBoundingClientRect();
+  const pw = Math.min(312, innerWidth - 16);
+  pop.style.width = `${pw}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pw - 8))}px`;
+  pop.style.top = `${Math.min(r.bottom + 6, innerHeight - 360)}px`;
+  setTimeout(() => {
+    document.addEventListener("pointerdown", onOut, true);
+    document.addEventListener("keydown", onKey, true);
+  }, 0);
 }
 
 /** Progressive reveal, docked in the side panel (the slide stays clickable). */

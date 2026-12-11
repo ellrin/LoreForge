@@ -555,6 +555,32 @@ function renderOverlay(guides = [], overrideObjs = null) {
         }
         const [rx, ry] = rotPt(f, f.x + f.w / 2, f.y - (22 / S.zoom) * EMU);
         handle(ov, "rot", sx(rx), sx(ry)).dataset.rotate = "1";
+        // Quick-add flow handles: one click extends a connected next box in that direction
+        if ((o.type === "shape" || o.type === "text") && !o.equation && !isEmptySlot(o)) {
+          const pad = (22 / S.zoom) * EMU;
+          const dirs = [
+            ["e", f.x + f.w + pad, f.y + f.h / 2, "向右延伸節點"],
+            ["s", f.x + f.w / 2, f.y + f.h + pad, "向下延伸節點"],
+            ["w", f.x - pad, f.y + f.h / 2, "向左延伸節點"],
+            ["n", f.x + f.w / 2, f.y - pad - (16 / S.zoom) * EMU, "向上延伸節點"],
+          ];
+          for (const [dir, ux, uy, label] of dirs) {
+            const [ax, ay] = rotPt(f, ux, uy);
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "flow-add";
+            b.dataset.dir = dir;
+            b.title = label;
+            b.setAttribute("aria-label", label);
+            b.textContent = "+";
+            b.style.left = `${sx(ax)}px`;
+            b.style.top = `${sx(ay)}px`;
+            b.addEventListener("pointerdown", (e) => e.stopPropagation());
+            b.addEventListener("dblclick", (e) => e.stopPropagation());
+            b.onclick = (e) => { e.stopPropagation(); quickBranch(o, dir); };
+            ov.append(b);
+          }
+        }
         // a figure a tool made (圖表, 流程圖): L-Shelf glass pill inside the top-right corner
         for (const a of window.SC_FIGURE_TOOLS ?? []) {
           const t = a.match(o);
@@ -1022,6 +1048,10 @@ function liveConnectors(d) {
 
 function onPointerMove(ev) {
   if (!drag) {
+    if (S.tool === "polygon" && poly?.length && slide() && $("#paperWrap").contains(ev.target)) {
+      drawPolyDraft(toEmu(ev));
+      return;
+    }
     if (S.tool.startsWith("conn") && slide() && $("#paperWrap").contains(ev.target)) showSites(nearestSite(toEmu(ev), null, true));
     return;
   }
@@ -1311,23 +1341,145 @@ async function finishDraw(d) {
   await insertObj(o, `插入${names[tool] ?? "圖形"}`);
 }
 
+async function quickBranch(o, dir) {
+  if (!S.deck || !o) return;
+  const f = o.frame;
+  const gap = Math.round(0.65 * IN);
+  const sz = S.deck.size;
+  const pad = Math.round(0.2 * IN);
+  let x = f.x, y = f.y;
+  if (dir === "e") x = f.x + f.w + gap;
+  else if (dir === "w") x = f.x - f.w - gap;
+  else if (dir === "s") y = f.y + f.h + gap;
+  else if (dir === "n") y = f.y - f.h - gap;
+  x = Math.max(pad, Math.min(sz.w - f.w - pad, Math.round(x)));
+  y = Math.max(pad, Math.min(sz.h - f.h - pad, Math.round(y)));
+
+  const boxId = maxId() + 1;
+  const connId = boxId + 1;
+  const refRun = o.text?.paras?.flatMap((p) => p.runs).find((r) => r.kind === "text");
+  const tag = refRun?.tag || defaultTag();
+  const align = o.text?.paras?.[0]?.align || "ctr";
+  const nextBox = {
+    id: boxId,
+    name: o.name || "節點",
+    type: o.type === "text" ? "text" : "shape",
+    frame: { x, y, w: f.w, h: f.h, rot: 0 },
+    geom: o.geom ? clone(o.geom) : { prst: "roundRect" },
+    fill: o.fill ? clone(o.fill) : defaultFill(),
+    line: o.line ? clone(o.line) : defaultLine(),
+    text: {
+      insets: o.text?.insets ? [...o.text.insets] : [91440, 45720, 91440, 45720],
+      anchor: o.text?.anchor || "ctr",
+      wrap: true,
+      autofit: "none",
+      paras: [{ ...newPara([], tag), align }],
+    },
+  };
+
+  const cFrom = [f.x + f.w / 2, f.y + f.h / 2];
+  const cTo = [x + f.w / 2, y + f.h / 2];
+  const sA = closestSite(o, cTo);
+  const sB = closestSite(nextBox, cFrom);
+  const arrow = S.style?.arrows?.default;
+  const conn = {
+    id: connId,
+    name: "連接線",
+    type: "connector",
+    frame: connFrame(sA.p, sB.p),
+    geom: "straightConnector1",
+    line: {
+      color: (arrow?.color ?? inkColor()).toUpperCase(),
+      width_pt: arrow?.width_pt ?? 1.5,
+      dash: arrow?.dash ?? "solid",
+      head: "none",
+      tail: arrow?.tail ?? "triangle",
+    },
+    start: { id: o.id, site: sA.site },
+    end: { id: boxId, site: sB.site },
+  };
+
+  await commit([
+    { op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: nextBox },
+    { op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: conn },
+  ], "延伸節點");
+  S.sel = [boxId];
+  setFocus("canvas");
+  renderOverlay();
+  renderSide();
+  enterEdit(boxId);
+}
+
 let poly = null, polyT = 0;
+function updateToolHint() {
+  let bar = $("#toolHint");
+  if (S.tool !== "polygon") { bar?.remove(); return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "toolHint";
+    bar.className = "tool-hint";
+    $("#viewport")?.append(bar);
+  }
+  const n = poly?.length ?? 0;
+  bar.textContent = "";
+  const msg = document.createElement("span");
+  if (n === 0) msg.textContent = "多邊形：點擊畫布加入頂點 · Esc 取消";
+  else if (n < 3) msg.textContent = `多邊形：已加 ${n} 點（至少 3 點）· 繼續點擊 · Esc 取消`;
+  else msg.textContent = `多邊形：已加 ${n} 點 · 點起點、雙擊或按 Enter 完成`;
+  bar.append(msg);
+  if (n >= 3) {
+    const done = document.createElement("button");
+    done.type = "button";
+    done.className = "btn small primary";
+    done.textContent = "完成";
+    done.onclick = () => finishPolygon();
+    bar.append(done);
+  }
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn small";
+  cancel.textContent = "取消";
+  cancel.onclick = () => { poly = null; setTool("select"); renderOverlay(); };
+  bar.append(cancel);
+}
+
+function drawPolyDraft(cursor = null) {
+  renderOverlay();
+  if (!poly?.length) return;
+  const tol = (10 / S.zoom) * EMU;
+  const nearStart = cursor && poly.length >= 3 && Math.hypot(cursor[0] - poly[0][0], cursor[1] - poly[0][1]) < tol;
+  const ptsStr = poly.map(([x, y]) => `${sx(x)},${sx(y)}`).join(" ");
+  const last = poly[poly.length - 1];
+  const prevLine = cursor
+    ? `<line x1="${sx(last[0])}" y1="${sx(last[1])}" x2="${sx(nearStart ? poly[0][0] : cursor[0])}" y2="${sx(nearStart ? poly[0][1] : cursor[1])}" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="5 4"/>`
+    : "";
+  const dots = poly.map(([x, y], i) => {
+    const hot = i === 0 && nearStart;
+    return `<circle cx="${sx(x)}" cy="${sx(y)}" r="${hot ? 6 : 4}" fill="${i === 0 ? "#22c55e" : "#fff"}" stroke="#3b82f6" stroke-width="2"/>`;
+  }).join("");
+  const d = document.createElement("div");
+  d.className = "draft";
+  d.style.border = "0";
+  d.innerHTML = `<svg style="position:absolute;overflow:visible;left:0;top:0"><polyline points="${ptsStr}" fill="none" stroke="#3b82f6" stroke-width="2"/>${prevLine}${dots}</svg>`;
+  $("#overlay").append(d);
+}
+
 function polygonClick(p, ev) {
   if (!poly) poly = [];
+  // clicking near the first vertex when >=3 points closes the polygon immediately
+  const tol = (10 / S.zoom) * EMU;
+  if (poly.length >= 3 && Math.hypot(p[0] - poly[0][0], p[1] - poly[0][1]) < tol) {
+    finishPolygon();
+    return;
+  }
   // the second click of a double-click (same spot, quickly) ends the shape: it is not a new point
   const last = poly[poly.length - 1], now = performance.now();
   const again = last && now - polyT < 500 && Math.hypot(p[0] - last[0], p[1] - last[1]) < (5 / S.zoom) * EMU;
   polyT = now;
   if (again) { if (poly.length >= 3) finishPolygon(); return; }
   poly.push(p);
-  renderOverlay();
-  const r = bbox(poly.map(([x, y]) => ({ x, y, w: 0, h: 0 })));
-  const d = document.createElement("div");
-  d.className = "draft";
-  d.style.border = "0";
-  d.innerHTML = `<svg style="position:absolute;overflow:visible;left:0;top:0"><polyline points="${poly.map(([x, y]) => `${sx(x)},${sx(y)}`).join(" ")}" fill="none" stroke="#3b82f6" stroke-width="2"/></svg>`;
-  $("#overlay").append(d);
-  void r;
+  drawPolyDraft();
+  updateToolHint();
 }
 async function finishPolygon() {
   const pts = poly;
@@ -1388,6 +1540,7 @@ function setTool(t) {
   syncToolGroupButton($("#toolShape"), SHAPE_TOOLS, t, "shape");
   syncToolGroupButton($("#toolLine"), LINE_TOOLS, t, "line");
   $("#paperWrap").style.cursor = t === "select" ? "" : "crosshair";
+  updateToolHint();
 }
 
 // ── Text editing (contenteditable; IME only while editing) ─────────────────
@@ -2934,7 +3087,7 @@ function wire() {
   watchFile();
   wireNotation();
   wireHome();
-  $("#slideAdd").onclick = addSlide;
+  $("#slideAdd").onclick = (e) => openAddSlideMenu(e.currentTarget);
   $("#slideDup").onclick = dupSlide;
   $("#slideDel").onclick = delSlide;
   $("#slideHide").onclick = hideSlide;

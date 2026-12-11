@@ -463,3 +463,33 @@ dialog .actions { flex-wrap: wrap; }
 .presenter.live .pv-side { display: none; }
 .presenter.live .pv-main { padding-right: 16px; }
 .presenter.live .pv-stage { aspect-ratio: auto; height: 100%; }
+
+/* ── Quick-add flow handles (+ on 4 sides of selected shape) ── */
+.overlay .flow-add { position: absolute; z-index: 4; pointer-events: auto; width: 20px; height: 20px; padding: 0; border-radius: 50%; transform: translate(-50%, -50%);
+  display: grid; place-items: center; font: 700 14px/1 var(--sans); color: var(--accent-text);
+  background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid color-mix(in srgb, var(--accent-text) 45%, var(--line-strong));
+  opacity: .42; transition: opacity .15s, transform .15s, background .15s, color .15s; box-shadow: 0 2px 6px #0003; }
+.overlay .flow-add:hover, .overlay .flow-add:focus-visible { opacity: 1; background: var(--accent); color: var(--accent-ink); border-color: var(--accent); transform: translate(-50%, -50%) scale(1.15); }
+
+/* ── Polygon / drawing live HUD hint ── */
+.tool-hint { position: sticky; top: 10px; z-index: 12; width: max-content; max-width: calc(100% - 24px); margin: 10px auto -44px; padding: 6px 12px;
+  display: flex; align-items: center; gap: 8px; border-radius: 999px; font: 500 13px var(--sans); color: var(--text);
+  background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--line-strong); border-top-color: color-mix(in srgb, #fff 28%, var(--line-strong)); box-shadow: 0 8px 24px #0004; }
+
+/* ── Add-slide layout picker & component/icon popovers ── */
+.add-slide-pop, .comp-pop { position: fixed; z-index: 80; display: flex; flex-direction: column; gap: 8px; padding: 12px; max-height: min(72vh, 520px);
+  border-radius: 10px; background: color-mix(in srgb, var(--panel) 90%, transparent); backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid var(--line-strong); border-top-color: color-mix(in srgb, #fff 28%, var(--line-strong)); box-shadow: 0 12px 32px #0005; }
+.asp-quick { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.asp-grid { overflow-y: auto; min-height: 0; padding-right: 2px; }
+.comp-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+.comp-body { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
+.comp-hd { font: 600 12px var(--sans); color: var(--muted); margin-top: 2px; }
+.comp-list { display: flex; flex-direction: column; gap: 3px; }
+.comp-item { width: 100%; text-align: left; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--text); font: 500 13px var(--sans); }
+.comp-item:hover { background: var(--surface-hover); border-color: var(--accent-text); }
+.icon-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; overflow-y: auto; max-height: 260px; padding-right: 2px; }
+.icon-cell { aspect-ratio: 1; display: grid; place-items: center; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
+.icon-cell:hover { background: var(--accent-soft); border-color: var(--accent-text); color: var(--accent-text); }
+.icon-cell svg { width: 22px; height: 22px; display: block; }
