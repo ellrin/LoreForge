@@ -1340,11 +1340,53 @@ async function finishPolygon() {
   await insertObj(o, "插入多邊形");
 }
 
+const SHAPE_TOOLS = [
+  { id: "rect", icon: "square", label: "矩形", kbd: "R" },
+  { id: "roundRect", icon: "rounded", label: "圓角矩形" },
+  { id: "ellipse", icon: "circle", label: "橢圓", kbd: "O" },
+  { id: "triangle", icon: "triangle", label: "三角形" },
+  { id: "trapezoid", icon: "trapezoid", label: "梯形" },
+  { id: "polygon", icon: "polygon", label: "多邊形" },
+];
+const LINE_TOOLS = [
+  { id: "arrow", icon: "arrow", label: "箭頭", kbd: "L" },
+  { id: "line", icon: "line", label: "直線" },
+  { id: "conn-straight", icon: "conn", label: "連接線" },
+  { id: "conn-elbow", icon: "elbow", label: "肘形連接線" },
+  { id: "conn-curved", icon: "curve", label: "曲線連接線" },
+];
+const LAST_GROUP_TOOL = { shape: "rect", line: "arrow" };
+
+function syncToolGroupButton(btn, items, activeTool, groupKey) {
+  if (!btn) return;
+  const hit = items.find((x) => x.id === activeTool);
+  if (hit) LAST_GROUP_TOOL[groupKey] = hit.id;
+  const shown = hit ?? items.find((x) => x.id === LAST_GROUP_TOOL[groupKey]) ?? items[0];
+  btn.setAttribute("aria-pressed", hit ? "true" : "false");
+  btn.dataset.icon = shown.icon;
+  btn.innerHTML = "";
+  btn.append(icon(shown.icon));
+  btn.setAttribute("aria-label", `${shown.label}${shown.kbd ? ` ${shown.kbd}` : ""}（點擊選擇）`);
+}
+
+function openToolGroupMenu(groupKey, anchor) {
+  const items = groupKey === "shape" ? SHAPE_TOOLS : LINE_TOOLS;
+  LoreShell.menu(anchor, items.map((it) => ({
+    icon: it.icon,
+    label: it.label,
+    kbd: it.kbd,
+    current: S.tool === it.id,
+    run: () => setTool(it.id),
+  })));
+}
+
 function setTool(t) {
   S.tool = t;
   if (t !== "polygon") poly = null;
   $$(".site").forEach((s) => s.remove());
   $$("[data-tool]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.tool === t ? "true" : "false"));
+  syncToolGroupButton($("#toolShape"), SHAPE_TOOLS, t, "shape");
+  syncToolGroupButton($("#toolLine"), LINE_TOOLS, t, "line");
   $("#paperWrap").style.cursor = t === "select" ? "" : "crosshair";
 }
 
@@ -2191,6 +2233,9 @@ function onKey(ev) {
   }
   if (!mod && k === "v") setTool("select");
   if (!mod && k === "t") setTool("text");
+  if (!mod && k === "r") setTool("rect");
+  if (!mod && k === "o") setTool("ellipse");
+  if (!mod && k === "l") setTool("arrow");
 }
 
 // ── Slides ────────────────────────────────────────────────────────────────
@@ -2874,6 +2919,8 @@ function wire() {
   document.addEventListener("keydown", onKey);
   addEventListener("resize", () => { if (S.deck) { renderCanvas(); } });
   $$("[data-tool]").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+  $("#toolShape")?.addEventListener("click", (e) => openToolGroupMenu("shape", e.currentTarget));
+  $("#toolLine")?.addEventListener("click", (e) => openToolGroupMenu("line", e.currentTarget));
   mountShell();
   $("#actZoomIn").onclick = () => zoomAt(S.zoom * 1.25);
   $("#actZoomOut").onclick = () => zoomAt(S.zoom / 1.25);

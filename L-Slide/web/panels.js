@@ -15,17 +15,73 @@ const h = (tag, attrs = {}, ...kids) => {
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(k));
   return e;
 };
+const secOpen = (() => { try { return JSON.parse(localStorage.getItem("sc.secOpen") ?? "{}"); } catch { return {}; } })();
 const sec = (title, ...kids) => h("div", { class: "sec" }, title ? h("h4", {}, title) : null, ...kids);
+function secCard(id, title, ...kids) {
+  const open = secOpen[id] ?? true;
+  const body = h("div", { class: "sec-body" }, ...kids);
+  const chev = h("span", { class: "sec-chev", "aria-hidden": "true" }, open ? "▾" : "▸");
+  const head = h("button", { type: "button", class: "sec-head", "aria-expanded": String(open), onclick: () => {
+    const next = !(secOpen[id] ?? true);
+    secOpen[id] = next;
+    try { localStorage.setItem("sc.secOpen", JSON.stringify(secOpen)); } catch {}
+    card.dataset.open = String(next);
+    head.setAttribute("aria-expanded", String(next));
+    chev.textContent = next ? "▾" : "▸";
+  } }, h("span", {}, title), chev);
+  const card = h("div", { class: "sec-card", "data-sec": id, "data-open": String(open) }, head, body);
+  return card;
+}
 const row = (...kids) => h("div", { class: "row" }, ...kids);
 const ib = (icon, label, onclick, pressed) => { const b = iconButton(icon, label, onclick); if (pressed !== undefined) b.setAttribute("aria-pressed", pressed ? "true" : "false"); return b; };
 
 function swatches(cur, onpick, { none = true } = {}) {
   const box = h("div", { class: "swatches" });
-  if (none) box.append(h("button", { class: "sw none", title: "無", "aria-pressed": cur == null ? "true" : "false", onclick: () => onpick(null) }));
+  if (none) box.append(h("button", { type: "button", class: "sw none", title: "無", "aria-pressed": cur == null ? "true" : "false", onclick: () => onpick(null) }));
   for (const { hex, name } of paletteHex()) {
-    box.append(h("button", { class: "sw", title: `${name} #${hex}`, style: `background:#${hex}`, "aria-pressed": cur === hex ? "true" : "false", onclick: () => onpick(hex) }));
+    box.append(h("button", { type: "button", class: "sw", title: `${name} #${hex}`, style: `background:#${hex}`, "aria-pressed": cur === hex ? "true" : "false", onclick: () => onpick(hex) }));
   }
   return box;
+}
+
+function colorName(hex) {
+  if (!hex) return "無";
+  const hit = paletteHex().find((p) => p.hex.toUpperCase() === hex.toUpperCase());
+  return hit?.name || `#${hex}`;
+}
+
+/** Compact color trigger + floating glassmorphic swatch popover (replaces 30+ inline swatches). */
+function colorPicker(cur, onpick, { none = true, ariaLabel = "色彩" } = {}) {
+  const chip = h("span", { class: cur ? "sw" : "sw none", style: cur ? `background:#${cur}` : "" });
+  const btn = h("button", { type: "button", class: "sw-trigger", "aria-label": ariaLabel, "aria-haspopup": "dialog", onclick: (e) => {
+    e.stopPropagation();
+    const existing = $(".sw-pop");
+    const same = existing && existing._anchor === btn;
+    existing?.remove();
+    if (same) return;
+    const pop = h("div", { class: "sw-pop", role: "dialog", "aria-label": ariaLabel },
+      swatches(cur, (hex) => { pop.remove(); onpick(hex); }, { none }));
+    pop._anchor = btn;
+    document.body.append(pop);
+    const r = btn.getBoundingClientRect();
+    const pw = pop.offsetWidth || 248, ph = pop.offsetHeight || 120;
+    const top = r.bottom + 6 + ph > innerHeight - 8 && r.top - ph - 6 > 8 ? r.top - ph - 6 : Math.min(r.bottom + 6, innerHeight - ph - 8);
+    const left = Math.max(8, Math.min(r.left, innerWidth - pw - 8));
+    pop.style.top = `${top}px`;
+    pop.style.left = `${left}px`;
+    const close = (ev) => {
+      if (ev.type === "keydown" && ev.key !== "Escape") return;
+      if (ev.type === "pointerdown" && (pop.contains(ev.target) || btn.contains(ev.target))) return;
+      pop.remove();
+      document.removeEventListener("pointerdown", close, true);
+      document.removeEventListener("keydown", close, true);
+    };
+    setTimeout(() => {
+      document.addEventListener("pointerdown", close, true);
+      document.addEventListener("keydown", close, true);
+    }, 0);
+  } }, chip, h("span", { class: "sw-label" }, colorName(cur)));
+  return btn;
 }
 // Display names for style-pack keys: the pack's own `label`/`name` when it has
 // one, else this map, else the key. The key stays visible as secondary text.
@@ -119,17 +175,17 @@ function textSection() {
     t.tags.length > 1 ? h("option", { value: "*", selected: true }, "（多個標籤）") : null,
     t.tags.includes("") ? h("option", { value: "", selected: t.tags.length === 1 }, "（未標籤：匯入的格式）") : null,
     tags.map(([k, v]) => h("option", { value: k, selected: curTag === k }, `${zh("tags", k)} ${v.size}pt${v.bold ? " 粗體" : ""} · ${k}`)));
-  const ems = h("div", { class: "row" });
+  const ems = h("div", { class: "row em-grid" });
   for (const [k, e] of Object.entries(S.style?.emphasis ?? {})) {
     const on = t.ems.length === 1 && t.ems[0] === k;
-    ems.append(h("button", { class: "em", "aria-pressed": on ? "true" : "false", title: `${k}${e.meaning ? `：${e.meaning}` : ""}${k === "strong" ? "（⌘B）" : ""}`, onclick: () => applyEm(k, !on) }, h("i", { style: `background:#${e.color ?? "000"}` }), zh("emphasis", k), h("small", {}, k)));
+    ems.append(h("button", { type: "button", class: "em", "aria-pressed": on ? "true" : "false", title: `${k}${e.meaning ? `：${e.meaning}` : ""}${k === "strong" ? "（⌘B）" : ""}`, onclick: () => applyEm(k, !on) }, h("i", { style: `background:#${e.color ?? "000"}` }), zh("emphasis", k)));
   }
-  ems.append(h("button", { class: "em", onclick: () => applyEm(null, false) }, "清除"));
+  if (t.ems.some(Boolean)) ems.append(h("button", { type: "button", class: "em em-clear", onclick: () => applyEm(null, false) }, "清除"));
   const tagDef = S.style?.tags?.[curTag];
   const sizeCtl = tagDef?.size_range ? row(h("label", {}, "字級", h("input", { type: "number", step: 0.5, min: tagDef.size_range[0], max: tagDef.size_range[1], value: t.runs[0]?.look.size ?? tagDef.size, onchange: (e) => applySize(Math.min(tagDef.size_range[1], Math.max(tagDef.size_range[0], +e.target.value))) })), h("span", { class: "info" }, `${tagDef.size_range[0]}–${tagDef.size_range[1]}pt`)) : null;
   const p0 = t.paras[0] ?? {};
   const alignSeg = h("div", { class: "seg" }, [["l", "tL", "靠左"], ["ctr", "tC", "置中"], ["r", "tR", "靠右"], ["just", "tJ", "左右對齊"]].map(([v, ic, lab]) => {
-    const b = h("button", { "aria-pressed": p0.align === v ? "true" : "false", "aria-label": lab, title: lab, onclick: () => applyPara("對齊", (p) => (p.align = v)) });
+    const b = h("button", { type: "button", "aria-pressed": p0.align === v ? "true" : "false", "aria-label": lab, title: lab, onclick: () => applyPara("對齊", (p) => (p.align = v)) });
     b.append(icon(ic));
     return b;
   }));
@@ -139,22 +195,22 @@ function textSection() {
     setLevel(p, p.level ?? 0);
   });
   const bullets = h("div", { class: "seg" },
-    h("button", { "aria-pressed": buKind === "none" ? "true" : "false", onclick: () => setBullet("none") }, "無"),
-    h("button", { "aria-pressed": buKind === "char" ? "true" : "false", onclick: () => setBullet("char") }, "• 項目"),
-    h("button", { "aria-pressed": buKind === "num" && p0.bullet.scheme === "arabicPeriod" ? "true" : "false", onclick: () => setBullet("num", "arabicPeriod") }, "1."),
-    h("button", { "aria-pressed": buKind === "num" && p0.bullet.scheme === "alphaLcPeriod" ? "true" : "false", onclick: () => setBullet("num", "alphaLcPeriod") }, "a."));
-  const lvl = row(ib("outdent", "減少階層", () => applyPara("階層", (p) => setLevel(p, 0))), ib("indent", "增加階層（第 2 層）", () => applyPara("階層", (p) => setLevel(p, 1))), h("span", { class: "info" }, `階層 ${(p0.level ?? 0) + 1}`));
+    h("button", { type: "button", "aria-pressed": buKind === "none" ? "true" : "false", onclick: () => setBullet("none") }, "無"),
+    h("button", { type: "button", "aria-pressed": buKind === "char" ? "true" : "false", onclick: () => setBullet("char") }, "• 項目"),
+    h("button", { type: "button", "aria-pressed": buKind === "num" && p0.bullet.scheme === "arabicPeriod" ? "true" : "false", onclick: () => setBullet("num", "arabicPeriod") }, "1."),
+    h("button", { type: "button", "aria-pressed": buKind === "num" && p0.bullet.scheme === "alphaLcPeriod" ? "true" : "false", onclick: () => setBullet("num", "alphaLcPeriod") }, "a."));
+  const lvl = row(bullets, ib("outdent", "減少階層", () => applyPara("階層", (p) => setLevel(p, 0))), ib("indent", "增加階層（第 2 層）", () => applyPara("階層", (p) => setLevel(p, 1))));
   const ls = h("select", { onchange: (e) => applyPara("行距", (p) => { p.line = +e.target.value; delete p.line_pt; }) },
     [0.9, 1, 1.15, 1.2, 1.5, 2].map((v) => h("option", { value: v, selected: Math.abs((p0.line ?? 1) - v) < 0.001 }, `${v} 倍`)));
   const before = h("input", { type: "number", step: 1, min: 0, value: p0.before_pt ?? 0, title: "段前 pt", onchange: (e) => applyPara("段距", (p) => (p.before_pt = +e.target.value || undefined)) });
   const tb0 = t.tbs[0];
-  const anchor = h("div", { class: "seg" }, [["t", "上"], ["ctr", "中"], ["b", "下"]].map(([v, l]) => h("button", { "aria-pressed": tb0?.anchor === v ? "true" : "false", onclick: () => setBodyProp("anchor", v) }, l)));
-  return sec("文字",
+  const anchor = h("div", { class: "seg" }, [["t", "上"], ["ctr", "中"], ["b", "下"]].map(([v, l]) => h("button", { type: "button", "aria-pressed": tb0?.anchor === v ? "true" : "false", onclick: () => setBodyProp("anchor", v) }, l)));
+  return secCard("text", "文字",
     row(h("label", {}, "標籤", sel)),
     sizeCtl,
-    h("div", { class: "info" }, "強調"), ems,
+    ems,
     row(alignSeg, anchor),
-    row(bullets), lvl,
+    lvl,
     row(h("label", {}, "行距", ls), h("label", {}, "段前", before)),
     t.tags.includes("") ? h("div", { class: "warn-box" }, "部分文字沒有對應的標籤（保留匯入格式）。選一個標籤即可統一。") : null);
 }
@@ -168,13 +224,27 @@ async function setBodyProp(k, v) {
 function arrangeSection(objs) {
   const one = objs.length === 1 ? objs[0] : null;
   const box = h("div", { class: "grid4" });
+  let rotRow = null;
   if (one) {
     const f = one.frame;
     // handlers read the object at event time: the field may outlive one panel refresh (it keeps focus)
     const live = () => findObj(one.id)?.frame ?? f;
-    const num = (label, key, scale = CM, digits = 2) => h("label", {}, label, h("input", { type: "number", step: 0.01, "data-k": `frame-${key}`, value: (f[key] / scale).toFixed(digits), onchange: (e) => commit([setObj(one.id, "/frame", { ...live(), [key]: Math.round(+e.target.value * scale) })], "位置") }));
+    const locked = () => !!(S.lockAspect || one.lock_aspect);
+    const num = (label, key, scale = CM, digits = 2) => h("label", {}, label, h("input", { type: "number", step: 0.01, "data-k": `frame-${key}`, value: (f[key] / scale).toFixed(digits), onchange: (e) => {
+      const cur = live();
+      const val = Math.round(+e.target.value * scale);
+      const next = { ...cur, [key]: val };
+      if (locked() && (key === "w" || key === "h") && cur.w > 0 && cur.h > 0 && val > 0) {
+        if (key === "w") next.h = Math.max(1, Math.round(val * (cur.h / cur.w)));
+        else next.w = Math.max(1, Math.round(val * (cur.w / cur.h)));
+      }
+      commit([setObj(one.id, "/frame", next)], key === "w" || key === "h" ? "尺寸" : "位置");
+    } }));
     box.append(num("X cm", "x"), num("Y cm", "y"), num("寬 cm", "w"), num("高 cm", "h"));
-    box.append(h("label", {}, "旋轉°", h("input", { type: "number", step: 1, "data-k": "frame-rot", value: Math.round(f.rot ?? 0), onchange: (e) => commit([setObj(one.id, "/frame", { ...live(), rot: ((+e.target.value % 360) + 360) % 360 })], "旋轉") })));
+    rotRow = row(
+      h("label", {}, "旋轉°", h("input", { type: "number", step: 1, "data-k": "frame-rot", value: Math.round(f.rot ?? 0), onchange: (e) => commit([setObj(one.id, "/frame", { ...live(), rot: ((+e.target.value % 360) + 360) % 360 })], "旋轉") })),
+      h("button", { type: "button", class: "btn small", title: "順時針旋轉 90°", onclick: () => { const cur = live(); commit([setObj(one.id, "/frame", { ...cur, rot: ((Math.round(cur.rot ?? 0) + 90) % 360 + 360) % 360 })], "旋轉"); } }, "↻ 90°"),
+      h("button", { type: "button", class: `btn small${locked() ? " on" : ""}`, "aria-pressed": String(locked()), title: "調整寬高時維持等比例", onclick: () => { S.lockAspect = !S.lockAspect; renderSide(); } }, "鎖定比例"));
   }
   const alignTo = (how) => {
     const fs = objs.map((o) => o.frame);
@@ -199,19 +269,20 @@ function arrangeSection(objs) {
     const ops = sorted.map((o) => { const f = { ...o.frame }; if (hz) { f.x = Math.round(pos); pos += f.w + gap; } else { f.y = Math.round(pos); pos += f.h + gap; } return setObj(o.id, "/frame", f); });
     commit(ops, "均分");
   };
-  return sec("排列",
-    one ? box : h("div", { class: "info" }, `已選 ${objs.length} 個物件`),
+  return secCard("arrange", "排列與尺寸",
+    one ? box : null,
+    rotRow,
     row(ib("alignL", "靠左對齊", () => alignTo("left")), ib("alignC", "水平置中", () => alignTo("center")), ib("alignR", "靠右對齊", () => alignTo("right")),
       ib("alignT", "靠上對齊", () => alignTo("top")), ib("alignM", "垂直置中", () => alignTo("middle")), ib("alignB", "靠下對齊", () => alignTo("bottom")),
       ib("distH", "水平均分", () => distribute("h")), ib("distV", "垂直均分", () => distribute("v"))),
     row(ib("front", "移到最上層 (⇧⌘])", () => zorder("front")), ib("sendBack", "移到最下層 (⇧⌘[)", () => zorder("back")),
-      h("button", { class: "btn small", onclick: () => zorder("forward") }, "上移一層"), h("button", { class: "btn small", onclick: () => zorder("backward") }, "下移一層")),
+      h("button", { type: "button", class: "btn small", onclick: () => zorder("forward") }, "上移一層"), h("button", { type: "button", class: "btn small", onclick: () => zorder("backward") }, "下移一層")),
     row(ib("group", "群組 (⌘G)", group), ib("ungroup", "取消群組 (⇧⌘G)", ungroup), ib("dup", "複製 (⌘D)", duplicate), ib("trash", "刪除", deleteSel),
       one ? h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!one.hidden, onchange: (e) => commit([setObj(one.id, "/hidden", e.target.checked)], "隱藏物件") }), "隱藏") : null),
-    row(!one || one.type === "group" ? h("button", { class: `btn small${one?.lock_aspect ? " on" : ""}`, "aria-pressed": String(!!one?.lock_aspect), title: "鎖定比例，字和線一起縮放", onclick: groupAsPicture }, h("span", { "data-icon": "image" }), "一張圖") : null,
-      one ? h("button", { class: "btn small", onclick: (e) => LoreShell.menu(e.currentTarget, [["png", "PNG"], ["svg", "SVG"], ["pdf", "PDF"]].map(([f, l]) => ({ label: l, run: () => saveObjectImage(f) }))) }, h("span", { "data-icon": "download" }), "另存圖片") : null,
-      objs.length ? h("button", { class: "btn small", onclick: saveToBrain }, h("span", { "data-icon": "download" }), "存進 L-Brain…") : null,
-      one?.type === "group" && one.data?.lore_flow ? h("button", { class: "btn small", onclick: () => window.SCFlow?.reedit(one) }, h("span", { "data-icon": "graph" }), "編輯流程圖") : null));
+    row(!one || one.type === "group" ? h("button", { type: "button", class: `btn small${one?.lock_aspect ? " on" : ""}`, "aria-pressed": String(!!one?.lock_aspect), title: "鎖定比例，字和線一起縮放", onclick: groupAsPicture }, h("span", { "data-icon": "image" }), "一張圖") : null,
+      one ? h("button", { type: "button", class: "btn small", onclick: (e) => LoreShell.menu(e.currentTarget, [["png", "PNG"], ["svg", "SVG"], ["pdf", "PDF"]].map(([f, l]) => ({ label: l, run: () => saveObjectImage(f) }))) }, h("span", { "data-icon": "download" }), "另存圖片") : null,
+      objs.length ? h("button", { type: "button", class: "btn small", onclick: saveToBrain }, h("span", { "data-icon": "download" }), "存進 L-Brain…") : null,
+      one?.type === "group" && one.data?.lore_flow ? h("button", { type: "button", class: "btn small", onclick: () => window.SCFlow?.reedit(one) }, h("span", { "data-icon": "graph" }), "編輯流程圖") : null));
 }
 
 function fillLineSection(o) {
@@ -220,14 +291,18 @@ function fillLineSection(o) {
   const line = o.line;
   const geoms = [["rect", "矩形"], ["roundRect", "圓角矩形"], ["ellipse", "橢圓"], ["triangle", "三角形"], ["trapezoid", "梯形"], ["parallelogram", "平行四邊形"], ["diamond", "菱形"], ["homePlate", "五邊形箭頭"], ["chevron", "V 形箭頭"], ["rightArrow", "右箭號"]];
   const g = o.geom?.prst;
-  return sec("填色與外框",
+  return secCard("style", "填色與外框",
     o.type === "shape" || o.type === "text" ? row(h("label", {}, "形狀", h("select", { onchange: (e) => commit([setObj(o.id, "/geom", { prst: e.target.value })], "變更形狀") },
       [...geoms, ...(geoms.some(([k]) => k === g) ? [] : [[g, g === "custom" ? "自由形狀" : g]])].map(([k, l]) => h("option", { value: k, selected: k === g }, l))))) : null,
-    h("div", { class: "info" }, fill.kind === "gradient" ? "填色：漸層（保留原樣）" : "填色"),
-    swatches(fillHex, (hex) => commit([setObj(o.id, "/fill", hex ? { kind: "solid", color: hex, alpha: fill.alpha ?? 1 } : { kind: "none" })], "填色")),
-    fill.kind === "solid" ? row(h("label", {}, "不透明度", alphaSelect(fill.alpha ?? 1, (a) => commit([setObj(o.id, "/fill", { ...fill, alpha: a })], "透明度")))) : null,
-    h("div", { class: "info" }, "外框"),
-    swatches(line?.color ?? null, (hex) => commit([setObj(o.id, "/line", hex ? { ...(line ?? { width_pt: 1, dash: "solid", head: "none", tail: "none" }), color: hex } : null)], "外框")),
+    row(
+      h("span", { class: "fld-lbl" }, "填色"),
+      fill.kind === "gradient"
+        ? h("span", { class: "info" }, "漸層（保留原樣）")
+        : colorPicker(fillHex, (hex) => commit([setObj(o.id, "/fill", hex ? { kind: "solid", color: hex, alpha: fill.alpha ?? 1 } : { kind: "none" })], "填色"), { ariaLabel: "填色" }),
+      fill.kind === "solid" ? alphaSelect(fill.alpha ?? 1, (a) => commit([setObj(o.id, "/fill", { ...fill, alpha: a })], "透明度")) : null),
+    row(
+      h("span", { class: "fld-lbl" }, "外框"),
+      colorPicker(line?.color ?? null, (hex) => commit([setObj(o.id, "/line", hex ? { ...(line ?? { width_pt: 1, dash: "solid", head: "none", tail: "none" }), color: hex } : null)], "外框"), { ariaLabel: "外框" })),
     line ? strokeControls(o, line, "/line") : null);
 }
 
@@ -244,29 +319,28 @@ function connectorSection(o) {
   const ends = [["none", "無"], ["triangle", "三角"], ["stealth", "尖箭"], ["arrow", "開放"], ["oval", "圓"], ["diamond", "菱形"]];
   const set = (patch, label) => commit([setObj(o.id, "/line", { ...line, ...patch })], label);
   const presets = Object.entries(S.style?.arrows ?? {});
-  return sec("線條／連接線",
-    row(h("div", { class: "seg" }, [["straightConnector1", "直線"], ["bentConnector3", "肘形"], ["curvedConnector3", "曲線"]].map(([v, l]) => h("button", { "aria-pressed": o.geom === v ? "true" : "false", onclick: () => commit([setObj(o.id, "/geom", v)], "連接線種類") }, l)))),
-    presets.length ? row(h("label", {}, "箭頭樣式", h("select", { onchange: (e) => { const a = S.style.arrows[e.target.value]; if (a) commit([setObj(o.id, "/line", { color: a.color.toUpperCase(), width_pt: a.width_pt, dash: a.dash, head: a.head || "none", tail: a.tail, alpha: line.alpha ?? 1 }), setObj(o.id, "/geom", a.connector)], "箭頭樣式"); } }, h("option", { value: "" }, "—"), presets.map(([k]) => h("option", { value: k }, `${zh("arrows", k)} · ${k}`))))) : null,
+  return secCard("connector", "線條／連接線",
+    row(h("div", { class: "seg" }, [["straightConnector1", "直線"], ["bentConnector3", "肘形"], ["curvedConnector3", "曲線"]].map(([v, l]) => h("button", { type: "button", "aria-pressed": o.geom === v ? "true" : "false", onclick: () => commit([setObj(o.id, "/geom", v)], "連接線種類") }, l)))),
+    presets.length ? row(h("label", {}, "樣式", h("select", { onchange: (e) => { const a = S.style.arrows[e.target.value]; if (a) commit([setObj(o.id, "/line", { color: a.color.toUpperCase(), width_pt: a.width_pt, dash: a.dash, head: a.head || "none", tail: a.tail, alpha: line.alpha ?? 1 }), setObj(o.id, "/geom", a.connector)], "箭頭樣式"); } }, h("option", { value: "" }, "—"), presets.map(([k]) => h("option", { value: k }, `${zh("arrows", k)} · ${k}`))))) : null,
     row(h("label", {}, "起點", h("select", { onchange: (e) => set({ head: e.target.value }, "箭頭") }, ends.map(([v, l]) => h("option", { value: v, selected: v === line.head }, l)))),
       h("label", {}, "終點", h("select", { onchange: (e) => set({ tail: e.target.value }, "箭頭") }, ends.map(([v, l]) => h("option", { value: v, selected: v === line.tail }, l))))),
-    swatches(line.color, (hex) => hex && set({ color: hex }, "線條顏色"), { none: false }),
+    row(h("span", { class: "fld-lbl" }, "色彩"), colorPicker(line.color, (hex) => hex && set({ color: hex }, "線條顏色"), { none: false, ariaLabel: "線條顏色" })),
     strokeControls(o, line, "/line"),
-    o.start || o.end ? row(h("span", { class: "info" }, `黏著：${o.start ? `起點→#${o.start.id}` : ""} ${o.end ? `終點→#${o.end.id}` : ""}`), h("button", { class: "btn small", onclick: () => commit([setObj(o.id, "/start", null), setObj(o.id, "/end", null)], "解除黏著") }, "解除")) : null);
+    o.start || o.end ? row(h("span", { class: "info" }, `黏著：${o.start ? `起點→#${o.start.id}` : ""} ${o.end ? `終點→#${o.end.id}` : ""}`), h("button", { type: "button", class: "btn small", onclick: () => commit([setObj(o.id, "/start", null), setObj(o.id, "/end", null)], "解除黏著") }, "解除")) : null);
 }
 
 function pictureSection(o) {
   const addMask = () => commit([setObj(o.id, "/masks", [...(o.masks ?? []), { x: 0.35, y: 0.35, w: 0.3, h: 0.3 }])], "白色遮罩");
   const isPlot = !!window.SCPlot?.isPlot?.(o);
-  return sec("圖片",
-    isPlot ? row(h("button", { class: "btn small primary", onclick: () => window.SCPlot.reedit(o) }, h("span", { "data-icon": "chart" }), "編輯圖表")) : null,
+  return secCard("picture", "圖片",
+    isPlot ? row(h("button", { type: "button", class: "btn small primary", onclick: () => window.SCPlot.reedit(o) }, h("span", { "data-icon": "chart" }), "編輯圖表")) : null,
     row(h("label", {}, "不透明度", alphaSelect(o.alpha ?? 1, (a) => commit([setObj(o.id, "/alpha", a)], "圖片透明度")))),
-    row(h("button", { class: "btn small", "aria-pressed": S.crop === o.id, onclick: () => { S.crop = S.crop === o.id ? null : o.id; renderOverlay(); renderSide(); } }, h("span", { "data-icon": "crop" }), S.crop === o.id ? "完成裁切" : "裁切"),
-      h("button", { class: "btn small", onclick: () => { const c = o.crop, f = o.frame; const W = f.w / (1 - c.l - c.r), H = f.h / (1 - c.t - c.b); commit([setObj(o.id, "/crop", { l: 0, t: 0, r: 0, b: 0 }), setObj(o.id, "/frame", { ...f, x: Math.round(f.x - c.l * W), y: Math.round(f.y - c.t * H), w: Math.round(W), h: Math.round(H) })], "重設裁切"); } }, "重設裁切")),
-    h("div", { class: "info" }, `裁切 左 ${(o.crop.l * 100).toFixed(1)}% 上 ${(o.crop.t * 100).toFixed(1)}% 右 ${(o.crop.r * 100).toFixed(1)}% 下 ${(o.crop.b * 100).toFixed(1)}%`),
-    row(h("button", { class: "btn small", onclick: addMask }, "加白色遮罩"), (o.masks ?? []).length ? h("button", { class: "btn small", onclick: () => commit([setObj(o.id, "/masks", [])], "移除遮罩") }, `移除遮罩（${o.masks.length}）`) : null),
+    row(h("button", { type: "button", class: "btn small", "aria-pressed": S.crop === o.id, onclick: () => { S.crop = S.crop === o.id ? null : o.id; renderOverlay(); renderSide(); } }, h("span", { "data-icon": "crop" }), S.crop === o.id ? "完成裁切" : "裁切"),
+      h("button", { type: "button", class: "btn small", onclick: () => { const c = o.crop, f = o.frame; const W = f.w / (1 - c.l - c.r), H = f.h / (1 - c.t - c.b); commit([setObj(o.id, "/crop", { l: 0, t: 0, r: 0, b: 0 }), setObj(o.id, "/frame", { ...f, x: Math.round(f.x - c.l * W), y: Math.round(f.y - c.t * H), w: Math.round(W), h: Math.round(H) })], "重設裁切"); } }, "重設裁切")),
+    (o.crop.l || o.crop.t || o.crop.r || o.crop.b) ? h("div", { class: "info" }, `裁切 左 ${(o.crop.l * 100).toFixed(1)}% 上 ${(o.crop.t * 100).toFixed(1)}% 右 ${(o.crop.r * 100).toFixed(1)}% 下 ${(o.crop.b * 100).toFixed(1)}%`) : null,
+    row(h("button", { type: "button", class: "btn small", onclick: addMask }, "加白色遮罩"), (o.masks ?? []).length ? h("button", { type: "button", class: "btn small", onclick: () => commit([setObj(o.id, "/masks", [])], "移除遮罩") }, `移除遮罩（${o.masks.length}）`) : null),
     (o.masks ?? []).map((m, i) => row(h("span", { class: "info" }, `遮罩 ${i + 1}`), ...["x", "y", "w", "h"].map((k) => h("input", { type: "number", step: 0.01, min: 0, max: 1, value: m[k].toFixed(2), style: "width:54px", onchange: (e) => { const ms = clone(o.masks); ms[i][k] = +e.target.value; commit([setObj(o.id, "/masks", ms)], "遮罩"); } })))),
-    h("div", { class: "info" }, "外框"),
-    swatches(o.line?.color ?? null, (hex) => commit([setObj(o.id, "/line", hex ? { ...(o.line ?? { width_pt: 2.25, dash: "solid", head: "none", tail: "none" }), color: hex } : null)], "圖片外框")),
+    row(h("span", { class: "fld-lbl" }, "外框"), colorPicker(o.line?.color ?? null, (hex) => commit([setObj(o.id, "/line", hex ? { ...(o.line ?? { width_pt: 2.25, dash: "solid", head: "none", tail: "none" }), color: hex } : null)], "圖片外框"), { ariaLabel: "圖片外框" })),
     (o.effects ?? []).length ? h("div", { class: "info" }, `保留的影像效果：${o.effects.join("、")}`) : null);
 }
 
@@ -276,13 +350,12 @@ function tableSection(o) {
   const emptyCell = (src) => ({ text: { insets: [91440, 45720, 91440, 45720], anchor: "t", wrap: true, autofit: "none", paras: [newPara([], "table")] }, borders: [null, null, null, null], ...(src ? { src } : {}) });
   const t = clone(o);
   const save = (label) => commit([setObj(o.id, "", { ...o, cols: t.cols, rows: t.rows, frame: { ...o.frame, w: t.cols.reduce((a, b) => a + b, 0), h: t.rows.reduce((a, b) => a + b.h, 0) } })], label);
-  return sec("表格",
-    row(h("button", { class: "btn small", onclick: () => { const base = t.rows[r]; t.rows.splice(r + 1, 0, { h: base.h, src: base.src, cells: base.cells.map((x) => emptyCell(x.src)) }); save("插入列"); } }, "下方插入列"),
-      h("button", { class: "btn small", onclick: () => { if (t.rows.length > 1) { t.rows.splice(r, 1); save("刪除列"); } } }, "刪除列")),
-    row(h("button", { class: "btn small", onclick: () => { t.cols.splice(c + 1, 0, t.cols[c]); t.rows.forEach((row) => row.cells.splice(c + 1, 0, emptyCell(row.cells[c]?.src))); save("插入欄"); } }, "右方插入欄"),
-      h("button", { class: "btn small", onclick: () => { if (t.cols.length > 1) { t.cols.splice(c, 1); t.rows.forEach((row) => row.cells.splice(c, 1)); save("刪除欄"); } } }, "刪除欄")),
-    h("div", { class: "info" }, ec ? `儲存格 (${r + 1}, ${c + 1})` : ""),
-    ec ? swatches(o.rows[r].cells[c].fill ?? null, (hex) => commit([setObj(o.id, `/rows/${r}/cells/${c}/fill`, hex)], "儲存格底色")) : null);
+  return secCard("table", "表格",
+    row(h("button", { type: "button", class: "btn small", onclick: () => { const base = t.rows[r]; t.rows.splice(r + 1, 0, { h: base.h, src: base.src, cells: base.cells.map((x) => emptyCell(x.src)) }); save("插入列"); } }, "下方插入列"),
+      h("button", { type: "button", class: "btn small", onclick: () => { if (t.rows.length > 1) { t.rows.splice(r, 1); save("刪除列"); } } }, "刪除列")),
+    row(h("button", { type: "button", class: "btn small", onclick: () => { t.cols.splice(c + 1, 0, t.cols[c]); t.rows.forEach((row) => row.cells.splice(c + 1, 0, emptyCell(row.cells[c]?.src))); save("插入欄"); } }, "右方插入欄"),
+      h("button", { type: "button", class: "btn small", onclick: () => { if (t.cols.length > 1) { t.cols.splice(c, 1); t.rows.forEach((row) => row.cells.splice(c, 1)); save("刪除欄"); } } }, "刪除欄")),
+    ec ? row(h("span", { class: "fld-lbl" }, `格 (${r + 1},${c + 1})`), colorPicker(o.rows[r].cells[c].fill ?? null, (hex) => commit([setObj(o.id, `/rows/${r}/cells/${c}/fill`, hex)], "儲存格底色"), { ariaLabel: "儲存格底色" })) : null);
 }
 
 function slidePane() {
@@ -382,78 +455,143 @@ function arrangePane() {
   const guides = h("label", { class: "row check" }, h("input", { type: "checkbox", checked: GUIDES.on, onchange: (e) => toggleGuides(e.target.checked) }), "輔助線");
 
   const chips = h("div", { class: "seg filters" }, Object.entries(FILTERS).map(([k, v]) =>
-    h("button", { "aria-pressed": String(ARR.filter === k), onclick: () => { ARR.filter = k; renderSide(); } }, v)));
+    h("button", { type: "button", "aria-pressed": String(ARR.filter === k), onclick: () => { ARR.filter = k; renderSide(); } }, v)));
 
-  const list = S.arr.recipes.filter((r) => ARR.filter === "all" || (ARR.filter === "academic") === isAcademic(r));
-  const current = sl.arrangement;
-  const gallery = h("div", { class: "recipes" }, list.map((r) =>
-    h("button", { class: "recipe", "aria-pressed": String(current === r.id), title: r.description || r.name,
-      onclick: () => applyArrangement(r.id) },
-      thumbFrame(r, sl.layout),
-      h("span", {}, r.name.replace(/^[^｜]*｜/, "")))));
+  const galleryWrap = h("div", { class: "recipes-wrap" });
+  const drawGallery = () => {
+    const q = (ARR.query ?? "").trim().toLowerCase();
+    const list = S.arr.recipes.filter((r) => {
+      if (ARR.filter !== "all" && (ARR.filter === "academic") !== isAcademic(r)) return false;
+      if (!q) return true;
+      return `${r.name ?? ""} ${r.description ?? ""} ${r.id ?? ""}`.toLowerCase().includes(q);
+    });
+    const current = sl.arrangement;
+    galleryWrap.textContent = "";
+    if (!list.length) {
+      galleryWrap.append(h("div", { class: "empty" }, "找不到符合的版型"));
+      return;
+    }
+    galleryWrap.append(h("div", { class: "recipes" }, list.map((r) =>
+      h("button", { type: "button", class: "recipe", "aria-pressed": String(current === r.id), title: r.description || r.name,
+        onclick: () => applyArrangement(r.id) },
+        thumbFrame(r, sl.layout),
+        h("span", {}, r.name.replace(/^[^｜]*｜/, ""))))));
+  };
+  const search = h("input", {
+    type: "search",
+    class: "arr-search",
+    placeholder: "篩選版型…",
+    value: ARR.query ?? "",
+    oninput: (e) => { ARR.query = e.target.value; drawGallery(); },
+  });
+  drawGallery();
 
-  return [guides, chips, gallery];
+  return [guides, chips, search, galleryWrap];
 }
 
-// ── Side panel: numbered blocks (L-Paper); explanations only behind "?" ──
-const BLOCKS = [
+// ── Contextual side panel: pinned task blocks + 4 focused tabs (auto-switches on selection) ──
+const OVERLAY_BLOCKS = [
   { id: "polish", title: "排版用字", when: () => POLISH.open && POLISH.name === S.name, kids: () => polishPane(),
     key: () => [POLISH.ver, POLISH.busy ? 1 : 0, S.deck?.slides.map((s) => s.uid).join(",")].join("|"),
     help: "產生簡報後自動做的排版與用字修正。每一項可以單獨復原；用詞一致是建議，按套用才會改。都會進復原紀錄（⌘Z）。" },
   { id: "reveal", title: "漸進揭露", when: () => !!S.reveal, kids: () => revealPane(),
     help: "這一頁複製成數頁，每頁強調一組物件，其餘依底版的規則變淡（圖片透明、文字灰、線條淡）。在投影片上選物件（Shift 多選）後加入步驟，至少兩步。議程加粗：清單的每個第一層項目產生一頁，當前項目加粗。" },
-  { id: "arr", n: "00", title: "版型", kids: () => arrangePane(),
+];
+const SIDE_TABS = [
+  { id: "fmt", title: "格式", kids: () => formatKids(),
+    help: "文字只能套用標籤，顏色只從色票挑；字級只能在標籤允許的範圍內調整。連接線：把端點拖到圖形的連接點就會黏著；肘形線中間的黃點可以調整中段位置。" },
+  { id: "arr", title: "版型", kids: () => arrangePane(),
     key: () => [S.cur, slide()?.arrangement, slide()?.layout, ARR.filter, !!S.arr, GUIDES.on].join("|"),
     help: "點縮圖就套用到這一頁；按 Enter 或＋新增的頁沿用目前這頁的版型。輔助線是這個版型的構圖線，只在編輯時顯示。圖片位置點兩下或把圖拖進去就能放圖；沒填的位置放映與匯出時不會出現。" },
-  { id: "fmt", n: "01", title: "格式", kids: () => formatKids(),
-    help: "文字只能套用標籤，顏色只從色票挑；字級只能在標籤允許的範圍內調整。連接線：把端點拖到圖形的連接點就會黏著；肘形線中間的黃點可以調整中段位置。" },
-  { id: "page", n: "02", title: "頁面", kids: () => slidePane(),
+  { id: "page", title: "頁面", kids: () => slidePane(),
     help: "版面配置來自底版。隱藏的頁是備用頁，匯出時保留、放映時略過。" },
-  { id: "anim", n: "03", title: "動畫", kids: () => animPane(),
+  { id: "anim", title: "動畫", kids: () => animPane(),
     help: "選物件後加入進場動畫，依清單順序播放。通常用漸進揭露代替動畫。" },
 ];
-const blockOpen = (() => { try { return JSON.parse(localStorage.getItem("sc.blocks") ?? "{}"); } catch { return {}; } })();
-function isOpen(b) { return b.id === "reveal" || b.id === "polish" || (blockOpen[b.id] ?? b.id !== "anim"); }
+
+const SIDE = { tab: "arr", slideTab: "arr", lastSelKey: "" };
+
+/** Pure tab-switching rule: selecting an object auto-focuses "fmt"; clearing selection returns to the last slide tab. */
+function nextSideTab(prevTab, prevSlideTab, prevSelKey, curSelKey, hasSelection) {
+  if (curSelKey === prevSelKey) return prevTab;
+  if (hasSelection) return "fmt";
+  return prevTab === "fmt" ? (prevSlideTab || "arr") : prevTab;
+}
+
+function setSideTab(id) {
+  SIDE.tab = id;
+  if (id !== "fmt") SIDE.slideTab = id;
+  renderSide();
+}
 
 function renderSide() {
   const box = $("#blocks");
   if (!S.deck) { box.textContent = ""; box.dataset.ids = ""; return; }
   if (S.reveal && S.reveal.uid !== S.cur) S.reveal = null;
-  const want = BLOCKS.filter((b) => !b.when || b.when());
-  const ids = want.map((b) => b.id).join(",");
-  if (box.dataset.ids !== ids) {
-    box.dataset.ids = ids;
+
+  const hasSel = S.sel.length > 0 || !!S.editing;
+  const selKey = `${S.cur}|${S.sel.join(",")}|${S.editing ?? ""}`;
+  const prevTab = SIDE.tab;
+  SIDE.tab = nextSideTab(SIDE.tab, SIDE.slideTab, SIDE.lastSelKey, selKey, hasSel);
+  SIDE.lastSelKey = selKey;
+  if (SIDE.tab !== prevTab && $("#side")) $("#side").scrollTop = 0;
+
+  const overlays = OVERLAY_BLOCKS.filter((b) => !b.when || b.when());
+  const active = SIDE_TABS.find((t) => t.id === SIDE.tab) ?? SIDE_TABS[1];
+  const structKey = [overlays.map((b) => b.id).join(","), active.id].join("::");
+
+  if (box.dataset.ids !== structKey) {
+    box.dataset.ids = structKey;
     box.textContent = "";
-    for (const b of want) box.append(blockShell(b));
+    for (const b of overlays) box.append(blockShell(b));
+    const tabs = h("div", { class: "side-tabs", role: "tablist", "aria-label": "檢視器" },
+      SIDE_TABS.map((t) => h("button", {
+        type: "button",
+        role: "tab",
+        class: "side-tab",
+        "data-tab": t.id,
+        "aria-selected": String(t.id === active.id),
+        onclick: () => setSideTab(t.id),
+      }, t.title, t.id === "fmt" ? h("span", { class: "tab-badge", hidden: true }) : null)));
+    const head = h("div", { class: "side-active-head" }, h("h3", {}, active.title), helpButton(active.help));
+    const body = h("section", { class: "side-body", "data-id": active.id }, head, h("div", { class: "pane" }));
+    box.append(tabs, body);
     paintIcons(box);
   }
-  for (const b of want) {
+
+  // Update selection count badge on 格式 tab
+  const badge = box.querySelector('.side-tab[data-tab="fmt"] .tab-badge');
+  if (badge) {
+    const n = S.sel.length || (S.editing ? 1 : 0);
+    badge.hidden = !n;
+    badge.textContent = n ? String(n) : "";
+  }
+
+  for (const b of overlays) {
     const el = box.querySelector(`.block[data-id="${b.id}"]`);
-    el.dataset.open = isOpen(b) ? "true" : "false";
-    if (!isOpen(b)) continue;
+    if (!el) continue;
+    el.dataset.open = "true";
     const pane = el.querySelector(".pane");
-    // a block with its own key (00 版型) is left alone while that key holds
     if (b.key) { const k = b.key(); if (pane.dataset.key === k) continue; fillPane(pane, b.kids(), k); continue; }
     fillPane(pane, b.kids(), [b.id, S.cur, S.sel.join(","), S.editing, S.crop, S.reveal ? "r" : ""].join("|"));
   }
+
+  const pane = box.querySelector(`.side-body[data-id="${active.id}"] > .pane`);
+  if (pane) {
+    if (active.key) {
+      const k = active.key();
+      if (pane.dataset.key !== k) fillPane(pane, active.kids(), k);
+    } else {
+      fillPane(pane, active.kids(), [active.id, S.cur, S.sel.join(","), S.editing, S.crop, S.lockAspect ? 1 : 0].join("|"));
+    }
+  }
 }
 function blockShell(b) {
-  const head = h("div", { class: "block-head" }, b.n ? h("span", { class: "n" }, b.n) : null, h("h3", {}, b.title), helpButton(b.help));
-  if (b.id === "reveal" || b.id === "polish") {
-    const close = ib("x", "關閉", () => { if (b.id === "polish") POLISH.open = false; else S.reveal = null; renderSide(); });
-    close.classList.add("small");
-    close.style.marginLeft = "auto";
-    head.append(close);
-  } else {
-    const toggle = h("button", { class: "toggle", "aria-label": "收合" }, isOpen(b) ? "−" : "+");
-    toggle.onclick = () => {
-      blockOpen[b.id] = !isOpen(b);
-      try { localStorage.setItem("sc.blocks", JSON.stringify(blockOpen)); } catch {}
-      toggle.textContent = blockOpen[b.id] ? "−" : "+";
-      renderSide();
-    };
-    head.append(toggle);
-  }
+  const head = h("div", { class: "block-head" }, h("h3", {}, b.title), helpButton(b.help));
+  const close = ib("x", "關閉", () => { if (b.id === "polish") POLISH.open = false; else S.reveal = null; renderSide(); });
+  close.classList.add("small");
+  close.style.marginLeft = "auto";
+  head.append(close);
   return h("section", { class: "block", "data-id": b.id }, head, h("div", { class: "block-body" }, h("div", { class: "pane" })));
 }
 /** The "?" next to a block title: the only place with explanatory text. */
@@ -493,19 +631,32 @@ function fillPane(pane, kids, key) {
   if (!pane.childElementCount) pane.append(h("div", { class: "empty" }, "—"));
   paintIcons(pane);
 }
+function objKindLabel(o) {
+  if (!o) return "";
+  if (o.equation) return "方程式";
+  if (o.type === "shape") return { rect: "矩形", roundRect: "圓角矩形", ellipse: "橢圓", triangle: "三角形", trapezoid: "梯形", custom: "多邊形" }[o.geom?.prst] ?? "圖形";
+  return { text: "文字方塊", picture: "圖片", connector: "線條", table: "表格", group: "群組", locked: "鎖定物件" }[o.type] ?? "物件";
+}
+
 function formatKids() {
   const kids = [];
   const objs = selObjs();
   const one = objs.length === 1 ? objs[0] : null;
   const editingObj = S.editing ? findObj(S.editing) : null;
+  if (!objs.length && !editingObj) {
+    return [h("div", { class: "empty fmt-empty" }, "點選畫布上的物件以調整格式")];
+  }
+  const target = one ?? editingObj;
+  const title = target ? `${objKindLabel(target)} · ${objLabel(target)}` : `已選 ${objs.length} 個物件`;
+  kids.push(h("div", { class: "sel-summary" }, h("span", { class: "sel-summary-title", title }, title)));
   if (editingObj || textTargets().length) kids.push(textSection());
   if (one) {
     if (one.type === "shape" || one.type === "text") kids.push(fillLineSection(one));
     if (one.type === "connector") kids.push(connectorSection(one));
     if (one.type === "picture") kids.push(pictureSection(one));
     if (one.type === "table") kids.push(tableSection(one));
-    if (one.type === "locked") kids.push(sec("鎖定物件", h("div", { class: "info" }, one.kind)));
-    if (one.equation) kids.push(sec("方程式", row(h("button", { class: "btn small", onclick: () => openEquation(one) }, h("span", { "data-icon": "sigma" }), "LaTeX"))));
+    if (one.type === "locked") kids.push(secCard("locked", "鎖定物件", h("div", { class: "info" }, one.kind)));
+    if (one.equation) kids.push(secCard("eq", "方程式", row(h("button", { type: "button", class: "btn small", onclick: () => openEquation(one) }, h("span", { "data-icon": "sigma" }), "編輯 LaTeX"))));
   }
   if (objs.length) kids.push(arrangeSection(objs));
   return kids;

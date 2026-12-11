@@ -38,18 +38,8 @@
       <button class="ico" data-tool="select" data-icon="cursor" aria-label="選取 V" aria-pressed="true"></button>
       <button class="ico" data-tool="text" data-icon="text" aria-label="文字方塊 T"></button>
       <span class="vsep"></span>
-      <button class="ico" data-tool="rect" data-icon="square" aria-label="矩形"></button>
-      <button class="ico" data-tool="roundRect" data-icon="rounded" aria-label="圓角矩形"></button>
-      <button class="ico" data-tool="ellipse" data-icon="circle" aria-label="橢圓"></button>
-      <button class="ico" data-tool="triangle" data-icon="triangle" aria-label="三角形"></button>
-      <button class="ico" data-tool="trapezoid" data-icon="trapezoid" aria-label="梯形"></button>
-      <button class="ico" data-tool="polygon" data-icon="polygon" aria-label="多邊形"></button>
-      <span class="vsep"></span>
-      <button class="ico" data-tool="line" data-icon="line" aria-label="直線"></button>
-      <button class="ico" data-tool="arrow" data-icon="arrow" aria-label="箭頭"></button>
-      <button class="ico" data-tool="conn-straight" data-icon="conn" aria-label="連接線"></button>
-      <button class="ico" data-tool="conn-elbow" data-icon="elbow" aria-label="肘形連接線"></button>
-      <button class="ico" data-tool="conn-curved" data-icon="curve" aria-label="曲線連接線"></button>
+      <button class="ico tool-group" id="toolShape" data-tool-group="shape" data-icon="square" aria-label="形狀 R（再點展開）" aria-haspopup="menu" aria-pressed="false"></button>
+      <button class="ico tool-group" id="toolLine" data-tool-group="line" data-icon="arrow" aria-label="線條／連接線 L（再點展開）" aria-haspopup="menu" aria-pressed="false"></button>
       <span class="vsep"></span>
       <button class="ico" id="insImage" data-icon="image" aria-label="圖片"></button>
       <button class="ico" id="insPlot" data-icon="chart" aria-label="圖表"></button>
@@ -57,8 +47,9 @@
       <button class="ico" id="insFlow" data-icon="graph" aria-label="流程圖"></button>
       <button class="ico" id="insTable" data-icon="table" aria-label="表格"></button>
       <button class="ico" id="insEq" data-icon="sigma" aria-label="方程式"></button>
-      <button class="ico" id="insPolish" data-icon="polish" aria-label="潤飾：在文字框裡選取一段"></button>
       <button class="ico" id="insComp" data-icon="puzzle" aria-label="元件"></button>
+      <span class="vsep"></span>
+      <button class="ico" id="insPolish" data-icon="polish" aria-label="潤飾：在文字框裡選取一段"></button>
       <span class="vsep"></span>
       <button class="ico" id="actGrid" data-icon="grid" aria-label="格線"></button>
       <button class="ico" id="actSnap" data-icon="magnet" aria-label="吸附 ⌥" aria-pressed="true"></button>
