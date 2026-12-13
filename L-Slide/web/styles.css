@@ -493,3 +493,48 @@ dialog .actions { flex-wrap: wrap; }
 .icon-cell { aspect-ratio: 1; display: grid; place-items: center; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
 .icon-cell:hover { background: var(--accent-soft); border-color: var(--accent-text); color: var(--accent-text); }
 .icon-cell svg { width: 22px; height: 22px; display: block; }
+
+/* ── Format Painter actions inside .sel-summary (#9) ── */
+.sel-summary { justify-content: space-between; }
+.sel-summary-acts { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.sel-fp { padding: 3px 8px; font: 600 12px/1.2 var(--sans); }
+.sel-fp.armed { border-color: var(--accent-text); color: var(--accent-text); background: var(--accent-soft); }
+
+/* ── Slash quick-insert palette (#6) ── */
+.slash-pop { position: fixed; top: min(16vh, 120px); left: 50%; transform: translateX(-50%); z-index: 90;
+  width: min(380px, calc(100vw - 24px)); max-height: min(62vh, 420px); display: flex; flex-direction: column;
+  border-radius: 12px; overflow: hidden;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(18px) saturate(145%); -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--line-strong); border-top-color: color-mix(in srgb, #fff 30%, var(--line-strong)); box-shadow: 0 18px 44px #0006; }
+.slash-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.slash-prefix { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); font: 700 13px/1 var(--mono); flex: none; }
+.slash-input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: 500 14px var(--sans); outline: none; }
+.slash-input::placeholder { color: var(--muted); }
+.slash-list { display: flex; flex-direction: column; gap: 2px; padding: 6px; overflow-y: auto; }
+.slash-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text); font: 500 13.5px var(--sans); text-align: left; }
+.slash-item svg.i { width: 15px; height: 15px; color: var(--muted); flex: none; }
+.slash-item.active, .slash-item:hover { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent-text) 35%, transparent); color: var(--accent-text); }
+.slash-item.active svg.i, .slash-item:hover svg.i { color: var(--accent-text); }
+
+/* ── Floating connector quick-toggle bar (#7) ── */
+.overlay .conn-bar { position: absolute; z-index: 6; pointer-events: auto; transform: translate(-50%, -100%);
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px 5px; border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 90%, transparent); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--line-strong); border-top-color: color-mix(in srgb, #fff 30%, var(--line-strong)); box-shadow: 0 6px 20px #0004; }
+.overlay .conn-bar button { padding: 4px 8px; border: 0; border-radius: 999px; background: transparent; color: var(--text); font: 500 12.5px/1 var(--sans); white-space: nowrap; }
+.overlay .conn-bar button:hover { background: var(--surface-hover); }
+.overlay .conn-bar button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.overlay .conn-sep { width: 1px; height: 14px; background: var(--line-strong); margin: 0 3px; flex: none; }
+
+/* ── Smart spacing measurement guides (#8) ── */
+.overlay .spacing-guide { position: absolute; pointer-events: none; z-index: 5; }
+.overlay .spacing-guide.h { height: 1px; background: #e11d74; }
+.overlay .spacing-guide.h::before, .overlay .spacing-guide.h::after { content: ""; position: absolute; top: -4px; width: 1px; height: 9px; background: #e11d74; }
+.overlay .spacing-guide.h::before { left: 0; }
+.overlay .spacing-guide.h::after { right: 0; }
+.overlay .spacing-guide.v { width: 1px; background: #e11d74; }
+.overlay .spacing-guide.v::before, .overlay .spacing-guide.v::after { content: ""; position: absolute; left: -4px; height: 1px; width: 9px; background: #e11d74; }
+.overlay .spacing-guide.v::before { top: 0; }
+.overlay .spacing-guide.v::after { bottom: 0; }
+.overlay .spacing-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  padding: 1px 5px; border-radius: 4px; background: #e11d74; color: #fff; font: 600 11px/1.25 var(--mono); white-space: nowrap; box-shadow: 0 2px 6px #0004; }

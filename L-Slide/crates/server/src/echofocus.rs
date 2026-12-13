@@ -6,7 +6,7 @@
 use lore_shell::focus::{Brief, BriefRequest, Function, Fut, Host, Kind, Needs, TurnDone};
 use serde_json::Value;
 
-/// L-Slide as a [`Host`]: one mode function, no talk functions.
+/// L-Slide as a [`Host`]: mode functions (改這頁, 寫講者備註, 拆成卡片), no talk functions.
 pub struct SlideHost;
 
 impl Host for SlideHost {
@@ -15,7 +15,11 @@ impl Host for SlideHost {
         if doc.is_empty() || slide.is_empty() {
             return Vec::new();
         }
-        vec![Function { id: "page".into(), label: "改這頁".into(), icon: "pen".into(), kind: Kind::Mode, needs: Needs::Doc, typed: false }]
+        vec![
+            Function { id: "page".into(), label: "改這頁".into(), icon: "pen".into(), kind: Kind::Mode, needs: Needs::Doc, typed: false },
+            Function { id: "notes".into(), label: "寫講者備註".into(), icon: "file".into(), kind: Kind::Mode, needs: Needs::Doc, typed: false },
+            Function { id: "cards".into(), label: "拆成卡片".into(), icon: "layers".into(), kind: Kind::Mode, needs: Needs::Doc, typed: false },
+        ]
     }
 
     fn brief(&self, req: BriefRequest) -> Fut<Brief> {
@@ -38,8 +42,10 @@ mod tests {
     fn page_function_only_with_a_deck_and_a_slide() {
         let h = SlideHost;
         let f = h.functions("talk", &json!({"slide": "s1", "n": 1}));
-        assert_eq!(f.len(), 1);
-        assert_eq!((f[0].id.as_str(), f[0].label.as_str(), f[0].kind, f[0].needs), ("page", "改這頁", Kind::Mode, Needs::Doc));
+        assert_eq!(f.len(), 3);
+        assert_eq!((f[0].id.as_str(), f[0].label.as_str(), f[0].icon.as_str(), f[0].kind, f[0].needs, f[0].typed), ("page", "改這頁", "pen", Kind::Mode, Needs::Doc, false));
+        assert_eq!((f[1].id.as_str(), f[1].label.as_str(), f[1].icon.as_str(), f[1].kind, f[1].needs, f[1].typed), ("notes", "寫講者備註", "file", Kind::Mode, Needs::Doc, false));
+        assert_eq!((f[2].id.as_str(), f[2].label.as_str(), f[2].icon.as_str(), f[2].kind, f[2].needs, f[2].typed), ("cards", "拆成卡片", "layers", Kind::Mode, Needs::Doc, false));
         assert!(h.functions("", &json!({"slide": "s1"})).is_empty());
         assert!(h.functions("talk", &json!({"slide": ""})).is_empty());
         assert!(h.functions("talk", &json!({})).is_empty());

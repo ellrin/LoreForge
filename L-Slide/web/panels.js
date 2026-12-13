@@ -648,7 +648,27 @@ function formatKids() {
   }
   const target = one ?? editingObj;
   const title = target ? `${objKindLabel(target)} · ${objLabel(target)}` : `已選 ${objs.length} 個物件`;
-  kids.push(h("div", { class: "sel-summary" }, h("span", { class: "sel-summary-title", title }, title)));
+  const canCopyStyle = one && one.type !== "locked" && one.type !== "group" && one.type !== "table";
+  const styleBtns = [];
+  if (canCopyStyle) {
+    styleBtns.push(h("button", {
+      type: "button",
+      class: `btn tiny sel-fp${S.copiedStyle ? " armed" : ""}`,
+      title: "複製外觀 ⌥⌘C",
+      onclick: () => copyStyle(one),
+    }, "複製外觀"));
+  }
+  if (S.copiedStyle && objs.length) {
+    styleBtns.push(h("button", {
+      type: "button",
+      class: "btn tiny primary sel-fp",
+      title: "套用外觀 ⌥⌘V",
+      onclick: () => applyCopiedStyle(objs),
+    }, "套用外觀"));
+  }
+  kids.push(h("div", { class: "sel-summary" },
+    h("span", { class: "sel-summary-title", title }, title),
+    styleBtns.length ? h("span", { class: "sel-summary-acts" }, ...styleBtns) : null));
   if (editingObj || textTargets().length) kids.push(textSection());
   if (one) {
     if (one.type === "shape" || one.type === "text") kids.push(fillLineSection(one));
@@ -868,13 +888,13 @@ async function insertLoreIcon(ic) {
   } catch (e) { toast(e.message, true); }
 }
 
-function openComponentMenu(anchor) {
+function openComponentMenu(anchor, initialTab = "comp") {
   const existing = $(".comp-pop");
   if (existing) { existing.remove(); return; }
   $(".menu")?.remove();
   const comps = Object.entries(S.style?.components ?? {}).filter(([k]) => k !== "gradient-bar");
   const arrows = Object.entries(S.style?.arrows ?? {});
-  let tab = "comp";
+  let tab = initialTab === "icons" ? "icons" : "comp";
   let look = "line";
   let iconQ = "";
   let iconTimer = null;
@@ -924,6 +944,9 @@ function openComponentMenu(anchor) {
     }
     body.append(h("div", { class: "comp-hd" }, "流程與時序圖"));
     body.append(h("div", { class: "comp-list" },
+      h("button", { type: "button", class: "comp-item", onclick: () => { close(); insertTimelinePreset("steps", 4); } }, "橫向步驟條（4 步）"),
+      h("button", { type: "button", class: "comp-item", onclick: () => { close(); insertTimelinePreset("cards", 4); } }, "卡片時間軸（4 節點）"),
+      h("button", { type: "button", class: "comp-item", onclick: () => { close(); insertTimelinePreset("ring", 4); } }, "交替時間軸（4 節點）"),
       h("button", { type: "button", class: "comp-item", onclick: () => { close(); window.SCFlow?.create?.(); } }, "開啟流程／時序圖編輯器…")));
     if (!comps.length && !arrows.length) body.append(h("div", { class: "empty" }, "這份簡報的風格包沒有元件。"));
   };
@@ -971,7 +994,8 @@ function openComponentMenu(anchor) {
       h("button", { type: "button", "aria-pressed": String(tab === "icons"), onclick: () => { tab = "icons"; drawTabs(); renderIconTab(); } }, "向量圖示"));
   };
   drawTabs();
-  renderCompTab();
+  if (tab === "icons") renderIconTab();
+  else renderCompTab();
 
   pop.append(tabs, body);
   document.body.append(pop);

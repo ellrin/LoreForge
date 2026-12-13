@@ -13,7 +13,7 @@ const S = {
   info: null, name: null, deck: null, style: null, backdrops: [], status: {},
   cur: null, sel: [], zoom: 1, fit: true, snap: true, grid: false, tool: "select",
   editing: null, editingCell: null, crop: null, latex: new Map(), latexWant: new Set(),
-  thumbs: new WeakMap(), picks: [], clip: null, composing: false, textSel: null,
+  thumbs: new WeakMap(), picks: [], clip: null, copiedStyle: null, composing: false, textSel: null,
 };
 
 // ── Server ────────────────────────────────────────────────────────────────
@@ -543,6 +543,40 @@ function renderOverlay(guides = [], overrideObjs = null) {
           h.dataset.adj = "adj1";
           h.style.cursor = Math.abs(f.rot % 180) === 90 ? "ns-resize" : "ew-resize";
         }
+        // Floating 1-click connector geometry & arrow toggle bar (#7)
+        const midPt = /^(bent|curved)Connector3$/.test(o.geom) ? connMid(o) : [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2];
+        const bar = document.createElement("div");
+        bar.className = "conn-bar";
+        bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+        bar.addEventListener("dblclick", (e) => e.stopPropagation());
+        const line = o.line ?? { color: inkColor(), width_pt: 1.5, dash: "solid", head: "none", tail: "triangle" };
+        const defTail = (line.tail && line.tail !== "none") ? line.tail : (S.style?.arrows?.default?.tail ?? "triangle");
+        const defHead = (line.head && line.head !== "none") ? line.head : defTail;
+        const hasH = !!(line.head && line.head !== "none");
+        const hasT = !!(line.tail && line.tail !== "none");
+        const addBtn = (label, pressed, onClick) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = label;
+          btn.setAttribute("aria-pressed", String(pressed));
+          btn.onclick = (e) => { e.stopPropagation(); onClick(); };
+          bar.append(btn);
+        };
+        for (const [gVal, gLbl] of [["straightConnector1", "直線"], ["bentConnector3", "肘形"], ["curvedConnector3", "曲線"]]) {
+          addBtn(gLbl, o.geom === gVal, () => commit([setObj(o.id, "/geom", gVal)], "連接線種類"));
+        }
+        const sep = document.createElement("span");
+        sep.className = "conn-sep";
+        bar.append(sep);
+        addBtn("無", !hasH && !hasT, () => commit([setObj(o.id, "/line", { ...line, head: "none", tail: "none" })], "箭頭"));
+        addBtn("單向 →", !hasH && hasT, () => commit([setObj(o.id, "/line", { ...line, head: "none", tail: defTail })], "箭頭"));
+        addBtn("雙向 ↔", hasH && hasT, () => commit([setObj(o.id, "/line", { ...line, head: defHead, tail: defTail })], "箭頭"));
+        const slideW = sx(S.deck.size.w), slideH = sx(S.deck.size.h);
+        const cx = Math.max(130, Math.min(slideW - 130, sx(midPt[0])));
+        const cy = Math.max(40, Math.min(slideH - 12, sx(midPt[1]) - 18));
+        bar.style.left = `${cx}px`;
+        bar.style.top = `${cy}px`;
+        ov.append(bar);
       } else if (S.crop === o.id) {
         for (const [k, x, y] of cropHandles(o)) { const h = handle(ov, "crop", x, y); h.dataset.crop = k; }
       } else {
@@ -613,6 +647,25 @@ function renderOverlay(guides = [], overrideObjs = null) {
     ov.append(d);
   }
   for (const g of guides) {
+    if (g.spacing) {
+      const d = document.createElement("div");
+      d.className = `spacing-guide ${g.axis}`;
+      if (g.axis === "h") {
+        const left = sx(Math.min(g.x1, g.x2));
+        const width = Math.max(1, sx(Math.abs(g.x2 - g.x1)));
+        Object.assign(d.style, { left: `${left}px`, top: `${sx(g.y1)}px`, width: `${width}px` });
+      } else {
+        const top = sx(Math.min(g.y1, g.y2));
+        const height = Math.max(1, sx(Math.abs(g.y2 - g.y1)));
+        Object.assign(d.style, { left: `${sx(g.x1)}px`, top: `${top}px`, height: `${height}px` });
+      }
+      const badge = document.createElement("span");
+      badge.className = "spacing-badge";
+      badge.textContent = `${g.cm} cm`;
+      d.append(badge);
+      ov.append(d);
+      continue;
+    }
     const d = document.createElement("div");
     d.className = `guide ${g.v ? "v" : "h"}`;
     if (g.v) d.style.left = `${sx(g.v)}px`; else d.style.top = `${sx(g.h)}px`;
@@ -1082,11 +1135,25 @@ function onPointerMove(ev) {
     const guides = [];
     const skipSnap = drag.duped ? !S.snap : noSnap;
     if (!skipSnap) {
-      const L = snapLines(drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id)));
+      const skipIds = drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id));
+      const L = snapLines(skipIds);
       const sxv = snap1([b.x + dx, b.x + dx + b.w / 2, b.x + dx + b.w], L.xs, tol);
       const syv = snap1([b.y + dy, b.y + dy + b.h / 2, b.y + dy + b.h], L.ys, tol);
-      if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); } else if (S.grid) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
-      if (syv) { dy += syv.d; guides.push({ h: syv.line }); } else if (S.grid) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
+      if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); }
+      if (syv) { dy += syv.d; guides.push({ h: syv.line }); }
+      const movingCount = drag.duped ? drag.cloneStarts.length : drag.starts.length;
+      if (movingCount === 1 && typeof computeSpacingGuides === "function" && (!sxv || !syv)) {
+        const others = slide().objects
+          .filter((o) => !skipIds.has(o.id) && !o.hidden && o.type !== "connector")
+          .map((o) => o.frame);
+        const candFrame = { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h };
+        const sp = computeSpacingGuides(candFrame, others, tol, { snapX: !sxv, snapY: !syv });
+        if (sp.dx) dx += sp.dx;
+        if (sp.dy) dy += sp.dy;
+        if (sp.guides.length) guides.push(...sp.guides);
+      }
+      if (!sxv && S.grid && !guides.some((g) => g.spacing && g.axis === "h")) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
+      if (!syv && S.grid && !guides.some((g) => g.spacing && g.axis === "v")) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
     }
     if (drag.duped) {
       for (const s of drag.cloneStarts) {
@@ -1413,27 +1480,33 @@ async function quickBranch(o, dir) {
 let poly = null, polyT = 0;
 function updateToolHint() {
   let bar = $("#toolHint");
-  if (S.tool !== "polygon") { bar?.remove(); return; }
+  const isConn = S.tool === "line" || S.tool === "arrow" || S.tool.startsWith("conn-");
+  if (S.tool !== "polygon" && !isConn) { bar?.remove(); return; }
   if (!bar) {
     bar = document.createElement("div");
     bar.id = "toolHint";
     bar.className = "tool-hint";
     $("#viewport")?.append(bar);
   }
-  const n = poly?.length ?? 0;
   bar.textContent = "";
   const msg = document.createElement("span");
-  if (n === 0) msg.textContent = "多邊形：點擊畫布加入頂點 · Esc 取消";
-  else if (n < 3) msg.textContent = `多邊形：已加 ${n} 點（至少 3 點）· 繼續點擊 · Esc 取消`;
-  else msg.textContent = `多邊形：已加 ${n} 點 · 點起點、雙擊或按 Enter 完成`;
-  bar.append(msg);
-  if (n >= 3) {
-    const done = document.createElement("button");
-    done.type = "button";
-    done.className = "btn small primary";
-    done.textContent = "完成";
-    done.onclick = () => finishPolygon();
-    bar.append(done);
+  if (isConn) {
+    msg.textContent = "拖曳繪製線條，端點靠近圖形邊緣會自動黏著 · Esc 取消";
+    bar.append(msg);
+  } else {
+    const n = poly?.length ?? 0;
+    if (n === 0) msg.textContent = "多邊形：點擊畫布加入頂點 · Esc 取消";
+    else if (n < 3) msg.textContent = `多邊形：已加 ${n} 點（至少 3 點）· 繼續點擊 · Esc 取消`;
+    else msg.textContent = `多邊形：已加 ${n} 點 · 點起點、雙擊或按 Enter 完成`;
+    bar.append(msg);
+    if (n >= 3) {
+      const done = document.createElement("button");
+      done.type = "button";
+      done.className = "btn small primary";
+      done.textContent = "完成";
+      done.onclick = () => finishPolygon();
+      bar.append(done);
+    }
   }
   const cancel = document.createElement("button");
   cancel.type = "button";
@@ -2359,6 +2432,8 @@ function onKey(ev) {
   }
   if (mod && k.toLowerCase() === "z") { ev.preventDefault(); ev.shiftKey ? redo() : undo(); return; }
   if (mod && k.toLowerCase() === "y") { ev.preventDefault(); redo(); return; }
+  if (mod && ev.altKey && (ev.code === "KeyC" || k.toLowerCase() === "c")) { ev.preventDefault(); copyStyle(); return; }
+  if (mod && ev.altKey && (ev.code === "KeyV" || k.toLowerCase() === "v")) { ev.preventDefault(); applyCopiedStyle(); return; }
   if (mod && k === "c") { ev.preventDefault(); copySel(); return; }
   if (mod && k === "x") { ev.preventDefault(); copySel(); deleteSel(); return; }
   if (mod && k === "v") { ev.preventDefault(); paste(); return; }
@@ -3107,10 +3182,14 @@ function wire() {
   $("#insPolish").addEventListener("mousedown", (e) => e.preventDefault());
   $("#insPolish").onclick = (e) => (S.editing ? polishSelection(e.currentTarget) : toast("先在文字框裡選取要潤飾的文字"));
   LorePolish.mount({ doc: () => S.name });
-  // L-Echo offers 改這頁 while this app is in front; it hands the current slide over like the thumbnail menu
+  // L-Echo offers 改這頁 / 寫講者備註 / 拆成卡片 while this app is in front
   window.LoreShell?.focus?.({
     doc: () => ({ doc: S.deck ? S.name ?? "" : "", title: S.deck ? S.name ?? "" : "", state: { slide: S.deck ? S.cur ?? "" : "", n: S.deck && S.cur ? slideNo(S.cur) : 0 } }),
-    acts: { page: () => { if (S.deck && S.cur) handPages([S.cur]); } },
+    acts: {
+      page: () => { if (S.deck && S.cur) handPages([S.cur]); },
+      notes: () => { if (S.deck && S.cur) { handPages([S.cur]); toast("已交給 L-Echo 撰寫講者備註"); } },
+      cards: () => { if (S.deck && S.cur) { handPages([S.cur]); toast("已交給 L-Echo 拆成卡片"); } },
+    },
   });
   window.LoreSelection?.watch({ gather: selectionPayload, apply: (after) => (sentAnchor ? applyRewrite(sentAnchor, after) : "沒有選取的文字") });
   $("#insComp").onclick = (e) => openComponentMenu(e.currentTarget);
