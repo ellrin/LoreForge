@@ -531,3 +531,482 @@
   animation: pfFlash 1.4s ease-out;
   border-radius: var(--r);
 }
+
+
+/* ═══════════════════════════════════════════════════════════════════════
+   L-Paper Wave 3 (#4 PDF Preview, #5 Asset Sync, #9 Diff View, #10 OMML)
+   ═══════════════════════════════════════════════════════════════════════ */
+
+.wb-wave3-btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line-strong));
+  color: var(--accent-text);
+}
+
+/* ── Shared Wave 3 Glassmorphic Modal Dialog ── */
+dialog.pc-wave3-dlg {
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-top: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+  border-radius: calc(var(--r) + 6px);
+  background: color-mix(in srgb, var(--panel) 95%, transparent);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  color: var(--text);
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100vh - 44px);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.38);
+}
+dialog.pc-wave3-dlg::backdrop {
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(3px);
+}
+
+/* ── #4 Inline Split PDF Preview (#pageArea.pdf-split) ── */
+#pageArea.pdf-split {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) 6px auto;
+  grid-template-rows: auto auto 1fr auto;
+  column-gap: 0;
+  align-items: stretch;
+  overflow: hidden;
+}
+#pageArea.pdf-split > .writebar-dock { grid-column: 1; grid-row: 1; }
+#pageArea.pdf-split > #keyValue      { grid-column: 1; grid-row: 2; }
+#pageArea.pdf-split > #paper         { grid-column: 1; grid-row: 3; min-width: 0; overflow-y: auto; }
+#pageArea.pdf-split > #statusbar     { grid-column: 1; grid-row: 4; }
+#pageArea.pdf-split > .pdf-splitter  { grid-column: 2; grid-row: 1 / -1; }
+#pageArea.pdf-split > #pcPdfPane     { grid-column: 3; grid-row: 1 / -1; }
+
+.pdf-splitter {
+  width: 6px;
+  cursor: col-resize;
+  background: var(--line);
+  transition: background-color 0.15s ease;
+  position: relative;
+  z-index: 4;
+}
+.pdf-splitter:hover,
+.pdf-splitter.dragging {
+  background: var(--accent-text);
+}
+.pdf-splitter[hidden] { display: none; }
+
+.pdf-pane {
+  width: 440px;
+  min-width: 300px;
+  max-width: 65vw;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  overflow: hidden;
+}
+.pdf-pane[hidden] { display: none; }
+.pdf-pane.resizing iframe { pointer-events: none; }
+
+.pdf-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  border-top: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  flex-shrink: 0;
+}
+.pdf-sync-info {
+  font: 600 12.5px var(--sans);
+  color: var(--text);
+  border-left: 2.5px solid var(--accent-text);
+  padding-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.pdf-pane-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.pdf-z-btn,
+.pdf-z-val {
+  font: 500 12px var(--mono);
+  padding: 3px 7px;
+  min-width: 26px;
+}
+.pdf-compile-btn {
+  font-size: 12px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.pdf-pane-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.pdf-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.pdf-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 20px;
+  text-align: center;
+  color: var(--muted);
+  font: 13.5px/1.5 var(--sans);
+}
+.pdf-state-title {
+  font: 600 15px var(--sans);
+  color: var(--text);
+}
+.pdf-state-title.err { color: var(--err); }
+.pdf-state-sub {
+  font: 13px/1.5 var(--sans);
+  color: var(--muted);
+  max-width: 320px;
+}
+.pdf-err-box {
+  align-items: flex-start;
+  justify-content: flex-start;
+  text-align: left;
+  overflow-y: auto;
+}
+.pdf-err-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font: 12.5px/1.5 var(--mono);
+  color: var(--text);
+  word-break: break-word;
+}
+.pdf-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2.5px solid var(--line-strong);
+  border-top-color: var(--accent-text);
+  animation: pdfSpin 0.8s linear infinite;
+}
+@keyframes pdfSpin { to { transform: rotate(360deg); } }
+
+/* ── #9 Version Snapshot & Visual Diff Dialog (#pcDiffDialog) ── */
+.diff-dlg,
+.asset-dlg {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+}
+.diff-head,
+.asset-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.diff-head h2,
+.asset-head h2 {
+  margin: 0;
+  font: 600 15.5px var(--sans);
+  color: var(--text);
+}
+.diff-head .pf-close,
+.asset-head .pf-close {
+  margin-left: auto;
+}
+.diff-summary {
+  font: 600 12px var(--mono);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.diff-summary.ok {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+.diff-summary.warn {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+
+.diff-toolbar {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) auto minmax(200px, 1.2fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+@media (max-width: 720px) {
+  .diff-toolbar {
+    grid-template-columns: 1fr auto;
+  }
+}
+.diff-label-in,
+.diff-select {
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: var(--r);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: 13px var(--sans);
+}
+.diff-label-in:focus,
+.diff-select:focus {
+  outline: none;
+  border-color: var(--accent-text);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.diff-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 12.5px var(--sans);
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diff-body,
+.asset-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.diff-empty {
+  padding: 24px 16px;
+  text-align: center;
+  font: 13.5px/1.6 var(--sans);
+  color: var(--muted);
+}
+.diff-empty.ok { color: var(--ok); }
+.diff-empty.err { color: var(--err); }
+
+.diff-sec {
+  border: 1px solid var(--line);
+  border-left: 2.5px solid var(--accent-text);
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  overflow: hidden;
+}
+.diff-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+}
+.diff-sec-title {
+  font: 600 13.5px var(--sans);
+  color: var(--text);
+}
+.diff-sec-badge {
+  font: 600 12px var(--mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.diff-sec-badge.warn {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+
+.diff-para {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.diff-para:last-child { border-bottom: 0; }
+.diff-para-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.diff-para-loc {
+  font: 600 12px var(--mono);
+  color: var(--muted);
+}
+.diff-para-body {
+  font: 13.5px/1.65 var(--sans);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.diff-add {
+  background: color-mix(in srgb, var(--ok) 22%, transparent);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 0 2px;
+  text-decoration: none;
+}
+.diff-del {
+  background: color-mix(in srgb, var(--err) 22%, transparent);
+  color: var(--err);
+  border-radius: 3px;
+  padding: 0 2px;
+  text-decoration: line-through;
+}
+
+/* ── #5 Cross-App Asset Sync Dialog (#pcAssetSyncDialog) ── */
+.asset-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 600 13px var(--sans);
+  color: var(--text);
+}
+.asset-summary-pill {
+  font: 600 12px var(--mono);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.asset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.asset-card {
+  border: 1px solid var(--line-strong);
+  border-left: 2.5px solid var(--accent-text);
+  border-radius: var(--r);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.asset-card.stale {
+  border-left-color: var(--warn);
+}
+.asset-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.asset-kind {
+  font: 600 12px var(--mono);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.asset-kind.static {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--line-strong);
+}
+.asset-file {
+  font: 600 13px var(--mono);
+  color: var(--text);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-status {
+  font: 600 12px var(--sans);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+}
+.asset-status.ok {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+.asset-status.warn {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+.asset-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 12.5px var(--sans);
+  color: var(--muted);
+}
+.asset-caption {
+  font: 13px/1.45 var(--sans);
+  color: var(--text);
+  opacity: 0.9;
+}
+.asset-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+/* ── #10 Preflight Word / OMML Tabs ── */
+.pf-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+}
+.pf-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 7px 8px;
+  font: 600 12.5px var(--sans);
+  cursor: pointer;
+}
+.pf-tab:hover { color: var(--text); background: var(--surface-hover); }
+.pf-tab.on {
+  color: var(--accent-text);
+  border-bottom-color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent-soft) 50%, transparent);
+}
+.pf-omml-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.pf-omml-stat {
+  font: 600 12px var(--mono);
+  padding: 5px 8px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  text-align: center;
+}

@@ -209,6 +209,7 @@ const PCPreflight = (() => {
 
   let panel = null;
   let injectingBtn = false;
+  let activeTab = "preflight"; // "preflight" | "word"
 
   const mk = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -249,7 +250,79 @@ const PCPreflight = (() => {
     return panel;
   }
 
-  function renderPreflightPanel() {
+  function renderWordTabBody(body, secs) {
+    const analyzer = window.PCAssetSync?.analyzeWordSyncReadiness;
+    if (typeof analyzer !== "function") {
+      body.append(mk("div", "pf-empty", "Word／OMML 檢查模組尚未載入"));
+      return { total: 0, label: "就緒" };
+    }
+    const macros = window.state?.paper?.macros ?? {};
+    const report = analyzer(secs, macros);
+
+    const stats = mk("div", "pf-omml-stats");
+    stats.append(
+      mk("span", "pf-omml-stat", `顯示公式 ${report.stats.displayMath}`),
+      mk("span", "pf-omml-stat", `行內公式 ${report.stats.inlineMath}`),
+      mk("span", "pf-omml-stat", `交叉引用 ${report.stats.refs}`),
+      mk("span", "pf-omml-stat", `文獻 ${report.stats.cites}`),
+    );
+    body.append(stats);
+
+    if (!report.findings.length) {
+      body.append(mk("div", "pf-empty", "OMML 公式巨集與交叉引用皆已對齊，可安全匯出 Word (.docx)"));
+      return { total: 0, label: "全部相容" };
+    }
+
+    const catTitles = {
+      omml_macro: "未登錄 OMML 數學巨集",
+      word_ref: "未定義交叉引用（\\ref / \\eqref）",
+      word_hardcoded: "硬編碼編號（雙向對齊風險）",
+      word_cite: "文獻引用異常（\\cite）",
+    };
+    const grouped = new Map();
+    report.findings.forEach((f) => {
+      const list = grouped.get(f.category) || [];
+      list.push(f);
+      grouped.set(f.category, list);
+    });
+
+    for (const [cat, items] of grouped.entries()) {
+      const grp = mk("div", "pf-group");
+      grp.dataset.open = "true";
+      const hasErr = items.some((x) => x.severity === "err");
+      const gh = mk("button", "pf-group-head");
+      gh.type = "button";
+      gh.append(
+        mk("span", "", catTitles[cat] || cat),
+        mk("span", `pf-count${hasErr ? " err" : ""}`, String(items.length)),
+      );
+      gh.onclick = () => {
+        grp.dataset.open = grp.dataset.open === "true" ? "false" : "true";
+      };
+      const ul = mk("ul", "pf-list");
+      items.forEach((it) => {
+        const li = mk("li");
+        const btn = mk("button", "pf-item");
+        btn.type = "button";
+        const loc = it.pi >= 0 ? `${it.section} · 第 ${it.pi + 1} 段` : it.section;
+        btn.append(
+          mk("span", "pf-item-loc", loc),
+          mk("span", "pf-item-msg", it.message),
+        );
+        if (it.snippet) btn.title = it.snippet;
+        btn.onclick = () => jumpToFinding(it);
+        li.append(btn);
+        ul.append(li);
+      });
+      grp.append(gh, ul);
+      body.append(grp);
+    }
+
+    return { total: report.findings.length, label: `發現 ${report.findings.length} 項` };
+  }
+
+  function renderPreflightPanel(tab) {
+    if (tab === "preflight" || tab === "word") activeTab = tab;
     const box = ensurePanel();
     if (!box) return;
     const secs = typeof sections === "function" ? sections() : (window.state?.paper?.sections ?? []);
@@ -257,14 +330,61 @@ const PCPreflight = (() => {
       window.LoreShell?.toast?.("先開啟一篇論文");
       return;
     }
-    const result = runPreflight(secs);
     box.hidden = false;
     box.replaceChildren();
 
+    const body = mk("div", "pf-body");
+    let badgeText = "全部通過";
+    let badgeOk = true;
+
+    if (activeTab === "word") {
+      const res = renderWordTabBody(body, secs);
+      badgeText = res.label;
+      badgeOk = res.total === 0;
+    } else {
+      const result = runPreflight(secs);
+      badgeText = result.total === 0 ? "全部通過" : `發現 ${result.total} 項`;
+      badgeOk = result.total === 0;
+      if (result.total === 0) {
+        body.append(mk("div", "pf-empty", "6 項投稿前檢查皆無異常"));
+      } else {
+        result.groups.filter((g) => g.items.length > 0).forEach((g) => {
+          const grp = mk("div", "pf-group");
+          grp.dataset.open = "true";
+          const gh = mk("button", "pf-group-head");
+          gh.type = "button";
+          gh.append(
+            mk("span", "", g.title),
+            mk("span", `pf-count${g.severity === "err" ? " err" : ""}`, String(g.items.length)),
+          );
+          gh.onclick = () => {
+            grp.dataset.open = grp.dataset.open === "true" ? "false" : "true";
+          };
+          const ul = mk("ul", "pf-list");
+          g.items.forEach((it) => {
+            const li = mk("li");
+            const btn = mk("button", "pf-item");
+            btn.type = "button";
+            const loc = it.pi >= 0 ? `${it.section} · 第 ${it.pi + 1} 段` : it.section;
+            btn.append(
+              mk("span", "pf-item-loc", loc),
+              mk("span", "pf-item-msg", it.message),
+            );
+            if (it.snippet) btn.title = it.snippet;
+            btn.onclick = () => jumpToFinding(it);
+            li.append(btn);
+            ul.append(li);
+          });
+          grp.append(gh, ul);
+          body.append(grp);
+        });
+      }
+    }
+
     const head = mk("div", "pf-head");
     head.append(
-      mk("span", "", "投稿前體檢"),
-      mk("span", `pf-summary ${result.total === 0 ? "ok" : "warn"}`, result.total === 0 ? "全部通過" : `發現 ${result.total} 項`),
+      mk("span", "", activeTab === "word" ? "Word／OMML 檢查" : "投稿前體檢"),
+      mk("span", `pf-summary ${badgeOk ? "ok" : "warn"}`, badgeText),
     );
     const closeBtn = mk("button", "pf-close", "✕");
     closeBtn.type = "button";
@@ -272,43 +392,22 @@ const PCPreflight = (() => {
     closeBtn.onclick = () => { box.hidden = true; };
     head.append(closeBtn);
 
-    const body = mk("div", "pf-body");
-    if (result.total === 0) {
-      body.append(mk("div", "pf-empty", "6 項投稿前檢查皆無異常"));
-    } else {
-      result.groups.filter((g) => g.items.length > 0).forEach((g) => {
-        const grp = mk("div", "pf-group");
-        grp.dataset.open = "true";
-        const gh = mk("button", "pf-group-head");
-        gh.type = "button";
-        gh.append(
-          mk("span", "", g.title),
-          mk("span", `pf-count${g.severity === "err" ? " err" : ""}`, String(g.items.length)),
-        );
-        gh.onclick = () => {
-          grp.dataset.open = grp.dataset.open === "true" ? "false" : "true";
-        };
-        const ul = mk("ul", "pf-list");
-        g.items.forEach((it) => {
-          const li = mk("li");
-          const btn = mk("button", "pf-item");
-          btn.type = "button";
-          const loc = it.pi >= 0 ? `${it.section} · 第 ${it.pi + 1} 段` : it.section;
-          btn.append(
-            mk("span", "pf-item-loc", loc),
-            mk("span", "pf-item-msg", it.message),
-          );
-          if (it.snippet) btn.title = it.snippet;
-          btn.onclick = () => jumpToFinding(it);
-          li.append(btn);
-          ul.append(li);
-        });
-        grp.append(gh, ul);
-        body.append(grp);
-      });
-    }
+    const tabs = mk("div", "pf-tabs");
+    tabs.setAttribute("role", "tablist");
+    const tPre = mk("button", `pf-tab${activeTab === "preflight" ? " on" : ""}`, "投稿前體檢");
+    tPre.type = "button";
+    tPre.setAttribute("role", "tab");
+    tPre.setAttribute("aria-selected", String(activeTab === "preflight"));
+    tPre.onclick = () => renderPreflightPanel("preflight");
 
-    box.append(head, body);
+    const tWord = mk("button", `pf-tab${activeTab === "word" ? " on" : ""}`, "Word／OMML 相容檢查");
+    tWord.type = "button";
+    tWord.setAttribute("role", "tab");
+    tWord.setAttribute("aria-selected", String(activeTab === "word"));
+    tWord.onclick = () => renderPreflightPanel("word");
+
+    tabs.append(tPre, tWord);
+    box.append(head, tabs, body);
   }
 
   function ensureButton() {
