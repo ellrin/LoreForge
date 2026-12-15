@@ -1374,6 +1374,16 @@ fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, p
     size.w = Some(target);
 }
 
+// A wide column can exceed the height budget at 1:1. Fill the gap
+// between square and 4:3, rounding upward so the frame still fits.
+fn near_square(width_mm: f64, max_height_mm: f64) -> Option<[u32; 2]> {
+    if max_height_mm <= 0.0 || width_mm <= max_height_mm {
+        return None;
+    }
+    let x = (20.0 * width_mm / max_height_mm).ceil() as u32;
+    (x > 20 && x <= 26).then_some([x, 20])
+}
+
 // Only for a new automatic draft. Compare renderings of the same graph
 // locally: never ask the model again or rewrite a label, variable or edge.
 fn fit_flow_column(
@@ -1397,7 +1407,8 @@ fn fit_flow_column(
     let max_height = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
     let mut best = (spec.clone(), fig);
     let mut best_pt = pt;
-    for [x, y] in [[2, 1], [3, 2], [4, 3], [1, 1], [4, 5], [3, 4]] {
+    let ratios = [[2, 1], [3, 2], [4, 3], [1, 1], [4, 5], [3, 4]];
+    for [x, y] in ratios.into_iter().chain(near_square(page.column_mm, max_height)) {
         let h = width * f64::from(y) / f64::from(x);
         if h * crate::texmeasure::PT_MM > max_height {
             continue;
@@ -2539,6 +2550,20 @@ mod tests {
         let mut size = lore_plot::Size { w: Some(178.0), h: Some(85.0) };
         fit_plot_column(&mut size, &mut grid, 3, page);
         assert_eq!((grid["cols"].as_u64(), size.h), (Some(2), Some(178.0)));
+    }
+
+    #[test]
+    fn near_square_only_when_square_exceeds_the_page_budget() {
+        assert_eq!(near_square(176.0, 176.0), None);
+        assert_eq!(near_square(180.0, 176.0), Some([21, 20]));
+        assert_eq!(near_square(180.0, 0.0), None);
+        assert_eq!(near_square(240.0, 176.0), None);
+        for width in 177..235 {
+            if let Some([x, y]) = near_square(f64::from(width), 176.0) {
+                assert!(width * y <= 176 * x);
+                assert!(x > y && 3 * x < 4 * y);
+            }
+        }
     }
 
     #[test]
