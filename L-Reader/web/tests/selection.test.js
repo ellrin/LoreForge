@@ -13,7 +13,7 @@ const grab = (head) => {
   return src.slice(at, src.indexOf("\n}\n", at) + 3);
 };
 const ctx = vm.createContext({});
-vm.runInContext(`${src.match(/^const norm = .*$/m)[0]}\n${grab("function pageWindow(")}\nglobalThis.pageWindow = pageWindow;`, ctx);
+vm.runInContext(`${src.match(/^const wellFormed = .*$/m)[0]}\n${src.match(/^const norm = .*$/m)[0]}\n${grab("function pageWindow(")}\nglobalThis.pageWindow = pageWindow;`, ctx);
 const { pageWindow } = ctx;
 
 const page = "A".repeat(2000) + "  the selected words\n" + "B".repeat(2000);
@@ -40,3 +40,7 @@ assert.equal(pageWindow(page, 5, 5), pageWindow(page, null, null));
   assert.ok(!w.includes("x"));
 }
 console.log("ok");
+
+// A context window cutting through an equation must keep only intact code points.
+assert.equal(pageWindow("𝑥abc𝑦", 2, 5, 1), "abc");
+assert.equal(pageWindow("𝑥abc𝑦", 2, 5, 2), "𝑥abc𝑦");
