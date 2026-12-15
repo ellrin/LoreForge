@@ -427,3 +427,16 @@ body { background: var(--bg); }
 .fp-in-rename:focus { border-color: var(--accent); }
 .fp-in-tag { display: inline-flex; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: 500 12px var(--sans); }
 .fp-in-dismiss { cursor: pointer; font-size: 12.5px; justify-self: end; }
+
+.file-locations summary, .file-locations button, .folder-scope {
+  color: var(--accent-2-text); cursor: pointer; font: inherit; text-align: left;
+}
+.file-locations summary { text-overflow: ellipsis; overflow: hidden; }
+.file-locations > div { max-height: 18vh; overflow: auto; }
+.file-locations button, .folder-scope {
+  width: 100%; border: 0; background: none; padding: 6px 0;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.folder-scope { display: flex; gap: 16px; padding: 9px 12px; font-size: 12px; white-space: nowrap; }
+.folder-scope span { overflow: hidden; text-overflow: ellipsis; color: var(--muted); direction: ltr; }
+.file-locations button:hover, .folder-scope:hover { text-decoration: underline; }

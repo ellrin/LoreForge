@@ -994,7 +994,9 @@
 
   // ── info card ──
   const fmt = (s) => { const d = ms(s); return Number.isNaN(d) ? null : new Date(d).toISOString().slice(0, 10); };
+  let cardRequest = 0;
   async function updateCard(id = S.hover ?? S.focus) {
+    const request = ++cardRequest;
     const it = S.items.get(id);
     if (!it) return;
     $("cKind").textContent = KIND_LABEL[it.kind] ?? (it.ext || it.kind).toUpperCase();
@@ -1015,10 +1017,19 @@
     paintUses(it);
     try {
       const d = await detail(id);
-      if ((S.hover ?? S.focus) !== id) return;
+      if ((S.hover ?? S.focus) !== id || request !== cardRequest) return;
       $("cDesc").textContent = d.description ?? "";
-      const p = (d.paths ?? [])[0];
-      if (p) { const parts = p.split("/").filter(Boolean); $("cTimes").append(h("dt", {}, "位置"), h("dd", { title: p }, parts.length > 1 ? `…/${parts[parts.length - 2]}` : "/")); }   // full path on hover
+      const paths = it.sensitive ? [] : d.paths ?? [];
+      if (paths.length) {
+        const parts = paths[0].split("/").filter(Boolean);
+        const label = parts.length > 1 ? parts.slice(-3, -1).join(" / ") : "/";
+        const locations = h("details", { class: "file-locations" },
+          h("summary", { title: "展開完整路徑" }, label + (paths.length > 1 ? `　+${paths.length - 1}` : "")),
+          h("div", {}, paths.map((path, pos) => h("button", {
+            type: "button", title: "瀏覽同層檔案", onclick: () => enterFolder(id, pos, path),
+          }, path))));
+        $("cTimes").append(h("dt", {}, "位置"), h("dd", {}, locations));
+      }
     } catch {}
   }
   async function act(kind, id = S.focus) {
@@ -1577,11 +1588,37 @@
   shell.slots.lead.append(searchEl);
   shelfEl.append(findEl);
   const catLabel = (id) => [...(S.cats?.kind ?? []), ...(S.cats?.use ?? [])].find((c) => c.id === id)?.label ?? useLabel(id);
+  const globalHint = qEl.placeholder;
+  function enterFolder(id, pos, path) {
+    const parent = path.slice(0, path.lastIndexOf("/")) || "/";
+    const previous = find.folder?.previous ?? { q: find.q, cats: find.cats };
+    find.folder = { id, pos, parent, previous };
+    find.q = qEl.value = "";
+    find.cats = new Set();
+    qEl.placeholder = "同層 · " + (parent.split("/").pop() || "/");
+    find.res = null;
+    qEl.focus();
+  }
+  function leaveFolder() {
+    const { q, cats } = find.folder.previous;
+    find.folder = null;
+    find.q = qEl.value = q;
+    find.cats = cats;
+    find.res = null;
+    qEl.placeholder = globalHint;
+    if (document.activeElement === qEl) runFind();
+    else qEl.focus();
+  }
   async function runFind() {
     const seq = ++find.seq, cat = [...find.cats].join(",");
+    const folder = find.folder;
+    const scope = folder ? `&folder_of=${encodeURIComponent(folder.id)}&location=${folder.pos}` : "";
     let r;
-    try { r = await api("GET", `/api/search?q=${encodeURIComponent(find.q)}&limit=24${cat ? `&cat=${encodeURIComponent(cat)}` : ""}`); if (!r?.items) throw 0; }
-    catch { const t = find.q.toLowerCase().split(/\s+/).filter(Boolean), m = t.length ? S.list.filter((it) => t.every((w) => it.name.toLowerCase().includes(w))) : []; r = { total: m.length, items: m.slice(0, 24).map((it) => ({ item: it, via: ["name"], snippet: null })), facets: [] }; }
+    try { r = await api("GET", `/api/search?q=${encodeURIComponent(find.q)}&limit=24${scope}${cat ? `&cat=${encodeURIComponent(cat)}` : ""}`); if (!r?.items) throw 0; }
+    catch {
+      if (folder) r = { items: [], total: 0, error: "無法載入同層檔案" };
+      else { const t = find.q.toLowerCase().split(/\s+/).filter(Boolean), m = t.length ? S.list.filter((it) => t.every((w) => it.name.toLowerCase().includes(w))) : []; r = { total: m.length, items: m.slice(0, 24).map((it) => ({ item: it, via: ["name"], snippet: null })), facets: [] }; }
+    }
     if (seq !== find.seq) return;
     find.res = r; find.sel = 0;
     paintFind();
@@ -1596,28 +1633,29 @@
       h("span", { class: "kind" }, KIND_LABEL[x.item.kind] ?? (x.item.ext || "").toUpperCase()),
       h("span", { class: "fmain" }, h("span", { class: "fname" }, x.item.name), x.snippet ? h("span", { class: "fsnip" }, x.snippet) : null),
       h("span", { class: "fvia" }, [x.at, ...(x.via ?? []).map((v) => VIA[v])].filter(Boolean).join("・"))));
-    const asked = find.q.trim() || find.cats.size;
+    const asked = find.folder || find.q.trim() || find.cats.size;
     findEl.replaceChildren(...[
+      find.folder ? h("button", { type: "button", class: "folder-scope", title: find.folder.parent, onclick: leaveFolder }, "← 返回搜尋", h("span", {}, find.folder.parent)) : null,
       chosen.length + chips.length ? h("div", { class: "fchips" }, ...chosen, ...chips) : null,
       rows.length ? h("div", { class: "frows" }, ...rows) : null,
-      asked ? h("div", { class: "fcount" }, r.total ? (r.total > rows.length ? `${rows.length} / ${r.total}` : `${r.total}`) : "沒有符合的檔案") : null,
+      asked ? h("div", { class: "fcount" }, r.total ? (r.total > rows.length ? `${rows.length} / ${r.total}` : `${r.total}`) : r.error || "沒有符合的檔案") : null,
     ].filter(Boolean));
     const b = searchEl.getBoundingClientRect();
     findEl.style.left = `${Math.max(12, b.left)}px`; findEl.style.top = `${b.bottom + 8}px`;
     findEl.hidden = false;
     findEl.querySelector(".frow.sel")?.scrollIntoView({ block: "nearest" });
   }
-  function closeFind() { find.open = false; findEl.hidden = true; }
+  function closeFind() { clearTimeout(find.t); find.seq++; find.open = false; findEl.hidden = true; }
   function goFind(id) { closeFind(); qEl.blur(); if (S.items.has(id)) { zoomTo(1); setFocus(id); } }
   qEl.addEventListener("focus", () => { find.open = true; anyInput(); runFind(); });
-  qEl.addEventListener("input", () => { find.q = qEl.value; find.open = true; clearTimeout(find.t); find.t = setTimeout(runFind, 120); });
+  qEl.addEventListener("input", () => { find.seq++; find.res = null; find.q = qEl.value; find.open = true; clearTimeout(find.t); find.t = setTimeout(runFind, 120); });
   qEl.addEventListener("compositionend", () => { find.q = qEl.value; runFind(); });
   qEl.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // Enter that confirms an input-method candidate is not ours
     const n = find.res?.items?.length ?? 0;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (n) { find.sel = (find.sel + (e.key === "ArrowDown" ? 1 : n - 1)) % n; paintFind(); } }
     else if (e.key === "Enter") { const x = find.res?.items?.[find.sel]; if (x) goFind(x.item.id); }
-    else if (e.key === "Escape") { e.stopPropagation(); closeFind(); qEl.blur(); }
+    else if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); if (find.folder) leaveFolder(); else { closeFind(); qEl.blur(); } }
   });
   document.addEventListener("pointerdown", (e) => { if (find.open && !findEl.contains(e.target) && !searchEl.contains(e.target)) closeFind(); }, true);
   paintIcons();

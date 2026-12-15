@@ -389,6 +389,8 @@ async fn events(State(s): State<Shared>, Query(q): Query<EventsQ>) -> Json<Value
 
 #[derive(serde::Deserialize)]
 struct SearchQ {
+    folder_of: Option<String>,
+    location: Option<usize>,
     q: Option<String>,
     cat: Option<String>,
     limit: Option<usize>,
@@ -403,6 +405,11 @@ async fn search_h(State(s): State<Shared>, Query(q): Query<SearchQ>) -> Json<Val
     let idx = s.index();
     let f = Filter::parse(q.cat.as_deref());
     let query_text = q.q.as_deref().unwrap_or_default().trim();
+    if let Some(id) = q.folder_of.as_deref() {
+        let (found, total, facets) = search::scoped(&idx, query_text, &f, q.limit.unwrap_or(30), Some((id, q.location.unwrap_or(0))));
+        let items: Vec<_> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "snippet": x.snippet, "at": x.at })).collect();
+        return Json(json!({ "total": total, "items": items, "facets": facets }));
+    }
     let want_visual = q.visual.is_some() || q.loose.is_some();
 
     let visual_hits = if want_visual && !query_text.is_empty() {

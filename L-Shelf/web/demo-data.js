@@ -112,6 +112,14 @@
     const u = new URL(path, "http://x");
     const p = u.pathname.split("/").filter(Boolean);
     const c = parseCat(u.searchParams.get("cat"));
+    if (method === "GET" && p[1] === "search" && u.searchParams.has("folder_of")) {
+      const index = byId.get(u.searchParams.get("folder_of"));
+      const folder = extra[index]?.folder;
+      const terms = (u.searchParams.get("q") || "").toLowerCase().split(/\s+/);
+      const rows = items.filter((it, i) => folder && !it.sensitive && extra[i].folder === folder &&
+        matches(i, c) && terms.every(t => it.name.toLowerCase().includes(t)));
+      return { total: rows.length, items: rows.slice(0, 24).map(item => ({ item, via: ["folder"] })), facets: [] };
+    }
     if (method === "GET" && p[1] === "files" && !p[2]) return items;
     if (method === "GET" && p[1] === "files") {
       const i = byId.get(p[2]); if (i == null) throw new Error("找不到這個項目");

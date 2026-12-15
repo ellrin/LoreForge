@@ -57,6 +57,19 @@ pub fn snippet(text: &str, lower: &str, at: usize, len: usize) -> String {
 
 /// Search the index. Returns the best `limit` results, how many matched in all, and the facets.
 pub fn search<'a>(idx: &'a Index, q: &str, filter: &Filter, limit: usize) -> (Vec<Found<'a>>, usize, Vec<Facet>) {
+    scoped(idx, q, filter, limit, None)
+}
+
+/// Resolve the local folder by item and location index. Paths stay out of
+/// request URLs and Echo's spoken / visual searches. A stale anchor fails closed.
+pub fn scoped<'a>(idx: &'a Index, q: &str, filter: &Filter, limit: usize, anchor: Option<(&str, usize)>) -> (Vec<Found<'a>>, usize, Vec<Facet>) {
+    let parent = |p: &String| std::path::Path::new(p).parent().filter(|d| !d.as_os_str().is_empty()).map(std::path::Path::to_owned);
+    let folder = if let Some((id, pos)) = anchor {
+        let Some(dir) = idx.get(id).filter(|e| !e.item.sensitive).and_then(|e| e.paths.get(pos)).and_then(parent) else {
+            return (Vec::new(), 0, Vec::new());
+        };
+        Some(dir)
+    } else { None };
     let terms: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
     let mut found: Vec<Found> = Vec::new();
     let mut matched: Vec<&Item> = Vec::new();
@@ -65,13 +78,18 @@ pub fn search<'a>(idx: &'a Index, q: &str, filter: &Filter, limit: usize) -> (Ve
     let mut text_parts: std::collections::HashMap<usize, (usize, Vec<u32>)> = std::collections::HashMap::new();
     for (ei, e) in idx.entries().iter().enumerate() {
         let item = &e.item;
+        if let Some(dir) = folder.as_deref()
+            && (item.sensitive || !e.paths.iter().any(|p| std::path::Path::new(p).parent() == Some(dir)))
+        {
+            continue;
+        }
         if !filter.accepts(&item.categories) {
             continue;
         }
         if terms.is_empty() {
             matched.push(item);
             // only a category chosen: what is in it (newest first); nothing asked at all: only the ways in
-            if !filter.is_empty() {
+            if folder.is_some() || !filter.is_empty() {
                 found.push(Found { item, score: 0.0, via: Vec::new(), snippet: None, at: None });
             }
             continue;
@@ -340,5 +358,30 @@ mod tests {
             assert_eq!(found[0].item.name, "trauma_cxr_board.pdf");
             assert!(found[0].via.contains(&"label"), "query {q}: {:?}", found[0].via);
         }
+    }
+
+    #[test]
+    fn folder_uses_each_location_and_excludes_subfolders_and_sensitive_items() {
+        let entry = |id: &str, paths: &[&str]| {
+            let mut e = Entry::synthetic(id, None, None, "2026-01-01T00:00:00Z");
+            e.item.name = "same.pdf".into();
+            e.paths = paths.iter().map(|p| p.to_string()).collect();
+            e
+        };
+        let mut secret = entry("s", &["/b/same.pdf"]);
+        secret.item.sensitive = true;
+        let idx = Index::from_entries(vec![
+            entry("a", &["/a/same.pdf", "/b/same.pdf"]),
+            entry("b", &["/b/other.pdf"]),
+            entry("c", &["/b/nested/same.pdf"]),
+            entry("d", &["/bb/same.pdf"]), secret,
+        ]);
+        let count = |id: &str, pos, q: &str| scoped(&idx, q, &Filter::default(), 10, Some((id,pos))).0.len();
+        assert_eq!(count("a", 0, ""), 1);
+        assert_eq!(count("a", 1, "same"), 2);
+        assert_eq!(count("a", 1, "absent"), 0);
+        assert_eq!(count("a", 2, ""), 0);
+        assert_eq!(count("s", 0, ""), 0);
+        assert_eq!(count("missing", 0, ""), 0);
     }
 }

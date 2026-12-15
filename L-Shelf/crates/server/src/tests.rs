@@ -135,7 +135,7 @@ async fn shared_theme_kit_and_web_are_served() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let h = json_of(&f.app, "GET", "/api/health").await;
     assert_eq!(h["ok"], true);
-    assert_eq!(h["items"], 11, "8 contents + package + project + dataset");
+    assert_eq!(h["items"], 12, "9 contents including compiled PDF + package + project + dataset");
 }
 
 #[tokio::test]
@@ -145,7 +145,10 @@ async fn files_list_has_names_only_and_detail_has_paths() {
     let text = String::from_utf8_lossy(&raw);
     assert!(!text.contains(&*f.root.to_string_lossy()), "no paths in the list");
     let list: Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(list.as_array().unwrap().len(), 11);
+    let files = list.as_array().unwrap();
+    assert_eq!(files.len(), 12);
+    assert!(files.iter().any(|i| i["name"] == "talk" && i["kind"] == "project"));
+    assert!(files.iter().any(|i| i["name"] == "main.pdf" && i["kind"] == "pdf"));
     let cooking = list.as_array().unwrap().iter().find(|i| i["name"] == "cooking notes.txt").unwrap();
     assert_eq!(cooking["seen_count"], 2);
     assert_eq!(cooking["kind"], "text");
@@ -576,7 +579,8 @@ async fn only_documents_group_by_name_and_generic_names_never() {
     .unwrap();
     let list = json_of(&f.app, "GET", "/api/files").await;
     let mains: Vec<&Value> = list.as_array().unwrap().iter().filter(|i| i["name"].as_str().unwrap().starts_with("main.")).collect();
-    assert_eq!(mains.len(), 5);
+    assert_eq!(mains.len(), 6);
+    assert_eq!(mains.iter().filter(|i| i["name"] == "main.pdf").count(), 3);
     assert!(mains.iter().all(|i| i["group_size"] == 1), "generic stem: never grouped by name");
     let notes: Vec<&Value> = list.as_array().unwrap().iter().filter(|i| i["name"].as_str().unwrap().starts_with("notes.")).collect();
     assert_ne!(notes[0]["group"], notes[1]["group"], "a .txt is not in the document family");
@@ -615,4 +619,20 @@ fn default_focus_prefers_opened_documents_and_never_photos() {
     photo2.item.times.modified = Some("2026-11-12T09:00:00Z".into());
     let idx = index::Index::from_entries(vec![photo2, deck, old_pdf, edited]);
     assert_eq!(idx.default_focus(&Filter::default()).unwrap().id, "edited", "modified after the deck was opened; photos never");
+}
+
+#[tokio::test]
+async fn folder_search_stays_in_one_directory_without_exposing_paths() {
+    let f = fixture();
+    let files = json_of(&f.app, "GET", "/api/files").await;
+    let id = files.as_array().unwrap().iter().find(|x| x["name"] == "segmentation-review.pdf").unwrap()["id"].as_str().unwrap();
+    let url = format!("/api/search?folder_of={id}&location=0");
+    let found = json_of(&f.app, "GET", &url).await;
+    assert_eq!(found["total"], 2);
+    assert!(found["items"].as_array().unwrap().iter().all(|x| x["item"]["name"].as_str().unwrap().starts_with("segmentation-")));
+    assert!(!found.to_string().contains(&*f.root.to_string_lossy()));
+    for (suffix, count) in [("&q=survey", 1), ("&q=cxr", 0)] {
+        assert_eq!(json_of(&f.app, "GET", &format!("{url}{suffix}")).await["total"], count);
+    }
+    assert_eq!(json_of(&f.app, "GET", "/api/search?folder_of=unknown&q=cxr").await["total"], 0);
 }
