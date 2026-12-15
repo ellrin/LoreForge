@@ -346,6 +346,7 @@ const Hub = (() => {
     const tp = tagsPane();
     const cat = el("div", { class: `h-cat ${S.sel ? "open" : ""} ${tp ? "" : "notags"}` }, tp, el("div", { class: "h-mid" }, head(), listBody()), S.sel ? (detailEl ?? el("aside", { class: "h-detail" })) : null);
     S.root.replaceChildren(el("div", { class: "hubv" }, cat));
+    window.LoreShell?.focus?.now?.();
     if (q) { const n = S.root.querySelector(".h-head input"); n.focus(); n.setSelectionRange(pos, pos); }
     // opening or closing the detail changes the width of the rows: stay where the reader was, the row in sight
     if (top != null) { const m = S.root.querySelector(".h-mid"); if (m) { m.scrollTop = top; if (at) [...m.querySelectorAll(".h-row")].find((r) => r.dataset.id === at)?.scrollIntoView({ block: "nearest" }); } }

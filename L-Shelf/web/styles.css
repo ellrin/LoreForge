@@ -292,6 +292,10 @@ body { background: var(--bg); }
   -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
 }
 .filing-panel[hidden] { display: none; }
+/* Same limits as echoWidth(). Keep the full panel when there is no spare column. */
+@media (min-width: 1132px) and (min-height: 370px) {
+  .has-echo .filing-panel { right: calc(clamp(300px, 100vw - 820px, 540px) + 24px); }
+}
 .fp-top-slot, .fp-foot-slot { flex: none; }
 .fp-body-slot { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .fp-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }

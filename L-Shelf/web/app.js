@@ -31,6 +31,9 @@
   const DEFAULTS = { k: 12, layer2: true, fps: 60, echo: false };
   const ECHO_W = 540;   // L-Echo's window when it is seated next to the shelf (shelf-server ECHO_W)
   const prefs = { ...DEFAULTS };
+  // Match the seat offered to Echo with the space used by the globe and
+  // filing panel. Echo can shrink as far as 300 screen points.
+  const echoWidth = () => clamp(innerWidth - 820, 300, ECHO_W);
   try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch {}
   for (const k of Object.keys(prefs)) if (!(k in DEFAULTS)) delete prefs[k];
   const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch {} };
@@ -141,7 +144,7 @@
     // the globe sits in the middle of the window — with L-Echo seated at the right, in the middle of
     // what is left between the filters and it; it shrinks before it would meet either
     const left = narrow ? 0 : $("filters").getBoundingClientRect().right;
-    const echo = prefs.echo && !narrow ? ECHO_W - 16 : 0;   // its figure's own margin may overlap the callouts' edge
+    const echo = prefs.echo && !narrow ? echoWidth() - 16 : 0;   // its figure's own margin may overlap the callouts' edge
     const cx = echo ? (left + w - echo) / 2 : w / 2;
     const rv0 = narrow ? Math.min(w * 0.44, avail * 0.3) : Math.max(150, Math.min(avail * 0.42, cx - left - (echo ? 110 : 120)));
     const sc = (0.72 + 0.28 * Math.min(S.zoom, 1)) * magOf(S.zoom), rv = rv0 * sc;
@@ -882,7 +885,7 @@
     groups = groups.sort((a, b) => b.es.length - a.es.length).slice(0, 6);
     const taken = [$("filters"), $("card")].map((p) => p.getBoundingClientRect()).map((P) => [P.left - 6, P.top - 6, P.right + 6, P.bottom + 6]);
     const hits = (x, y, w, hh) => taken.some(([x0, y0, x1, y1]) => x < x1 && x + w > x0 && y < y1 && y + hh > y0);
-    const echoBox = prefs.echo ? [L.w - ECHO_W - 12, L.h - clamp(L.h * 0.62, 420, 640) - 12] : null;   // where L-Echo is seated (openEcho)
+    const echoBox = prefs.echo ? [L.w - echoWidth() - 12, L.h - clamp(L.h * 0.62, 420, 640) - 12] : null;   // where L-Echo is seated (openEcho)
     if (echoBox) taken.push([echoBox[0], echoBox[1], L.w, L.h]);
     for (const g of groups) {
       const main = describe(g.key, g.es, f); if (!main) continue;
@@ -1514,7 +1517,7 @@
     const sec = (title, ...rows) => el.append(h("div", { class: "set-sec" }, h("div", { class: "set-label" }, title), ...rows));
     sec("鄰居", segRow("數量", "k", [[8, "8"], [12, "12"], [16, "16"]], rebuild), checkRow("第二層", "layer2", rebuild));
     sec("畫面", segRow("最高幀率", "fps", [[60, "60"], [30, "30"]]));
-    sec("L-Echo", checkRow("開啟時同步開啟 L-Echo", "echo", () => { if (prefs.echo) openEcho(); rebuild(); }));
+    sec("L-Echo", checkRow("開啟時同步開啟 L-Echo", "echo", () => { syncEchoSeat(); if (prefs.echo) openEcho(); rebuild(); }));
   }
   const shell = LoreShell.mount({
     app: "ls", brand: "L/SHELF", host: "#top",
@@ -1524,12 +1527,27 @@
   });
   document.querySelector("#top .brand").setAttribute("aria-label", "時間 0");
 
+  function syncEchoSeat() {
+    shelfEl.classList.toggle("has-echo", !!prefs.echo);
+    window.LoreShell?.focus?.now?.();
+  }
+  window.LoreShell?.focus?.({ area: () => {
+    if (!prefs.echo || innerWidth <= 760 || innerHeight < 370) return null;
+    const width = echoWidth(), height = Math.min(innerHeight - 66, Math.round(clamp(innerHeight * 0.62, 420, 640)));
+    const left = innerWidth - width - 12;
+    return {
+      clear: { left: 0, top: 0, width: left, height: innerHeight },
+      room: { left, top: innerHeight - height - 12, width, height },
+    };
+  } });
+  syncEchoSeat();
   // ── filing confirmation drawer (in-app 歸位 button) ──
   const filingCtl = window.LoreFiling?.mount({
     slot: shell.slots.right,
     host: shelfEl,
     isDemo: () => S.demo || CFG.demo,
     onOpenChange: (on) => {
+      window.LoreShell?.focus?.now?.();
       if (on) { hidePreview(true); frames.pause(true); }
       else if (S.open && S.tier === 1) { frames.pause(false); frames.invalidate(); }
     },

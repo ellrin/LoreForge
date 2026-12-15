@@ -917,6 +917,17 @@ function mountShell() {
     h("label", { class: "search" }, h("span", { "data-icon": "search" }), h("input", { id: "q", type: "search", placeholder: "搜尋標題、別名、摘要、內文…", autocomplete: "off", "aria-label": "搜尋" })),
     h("span", { class: "chip", id: "memberChip", title: "目前使用者" }));
   paintIcons(shell.slots.lead);
+  // The right column becomes the reading area when a detail is open.
+  // Share only screen rectangles, never the selected text or search.
+  window.LoreShell?.focus?.({ area: () => {
+    const detail = $("hubView")?.querySelector(".h-detail")?.getBoundingClientRect();
+    if (!detail?.width || detail.left < 300) return null;
+    const width = Math.min(320, detail.left);
+    return {
+      clear: { left: width, top: 0, width: innerWidth - width, height: innerHeight },
+      room: { left: 0, top: 52, width, height: innerHeight - 52 },
+    };
+  } });
 }
 
 /** 起草摘要: the draft dialog for the card being edited (opens a new card first when none is). */
