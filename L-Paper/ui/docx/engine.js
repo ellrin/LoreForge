@@ -42,7 +42,14 @@
   // A cheap fingerprint of the document: length + FNV-1a hash of its JSON (block ids and revision
   // counters are editor bookkeeping, so they are left out).
   function fingerprint(doc) {
-    const s = JSON.stringify(doc.toJSON(), (k, v) => (k === "sdBlockId" || k === "sdBlockRev" ? undefined : v));
+    const s = JSON.stringify(doc.toJSON(), function (k, v) {
+      if (k === "sdBlockId" || k === "sdBlockRev") return undefined;
+      // Export materializes empty child arrays on XML leaves such as w:pgMar.
+      // Undo can restore the same Word properties with either representation.
+      if (k === "elements" && this.type === "element" && this.name?.startsWith("w:") &&
+          Array.isArray(v) && v.length === 0) return undefined;
+      return v;
+    });
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return s.length + ":" + h;
