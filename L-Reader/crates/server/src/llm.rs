@@ -33,6 +33,7 @@ pub fn quit() {
 
 pub struct Llm {
     pub catalog: Catalog,
+    isolated: bool,
     tasks: TaskTable,
     pub keys: SharedKeys,
     pub cli: Cli,
@@ -82,6 +83,7 @@ impl Llm {
         let model = claude_model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| catalog.cloud.default.clone());
         Llm {
             catalog,
+            isolated: false,
             tasks,
             keys: SharedKeys::for_app(SERVICE, None),
             cli: Cli::default(),
@@ -94,8 +96,9 @@ impl Llm {
         }
     }
 
-    /// Never the real keychain, environment key or `claude` CLI (tests).
+    /// Never the real keychain, environment key or cloud CLIs (tests).
     pub fn isolate(&mut self) {
+        self.isolated = true;
         self.keys.isolate();
         self.cli = Cli { bin: Some(std::env::temp_dir().join("lr-no-such-claude")), config_dir: None };
         self.local_rt = None;
@@ -132,9 +135,16 @@ impl Llm {
         let mut f = StandardFactory::new(self.catalog.clone());
         f.prefer_subscription = true;
         f.selected_claude = Some(self.model.clone());
-        f.api = self.keys.get(None, &Account::Single).map(|(k, _)| ApiAccess { base_url: self.base_url.clone(), api_key: k, fallbacks: true });
-        // web search only for requests that ask for it (the card draft, `lr-card`)
-        f.subscription = Some(SubscriptionAccess { cli: self.cli.clone(), cache: self.cc.clone(), allow_web: true, temp_prefix: "lorereader-claude".into() });
+        if self.isolated {
+            // None would auto-discover the system CLI and the user's model registry.
+            // Empty paths cannot name a file, including on machines with agy installed.
+            f.agy_bin = Some(Default::default());
+            f.agy_models_file = Some(Default::default());
+        } else {
+            f.api = self.keys.get(None, &Account::Single).map(|(k, _)| ApiAccess { base_url: self.base_url.clone(), api_key: k, fallbacks: true });
+            // web search only for requests that ask for it (the card draft, `lr-card`)
+            f.subscription = Some(SubscriptionAccess { cli: self.cli.clone(), cache: self.cc.clone(), allow_web: true, temp_prefix: "lorereader-claude".into() });
+        }
         let e = self.shared_engine();
         f.local = Some(LocalAccess {
             external: self.external(),
@@ -428,6 +438,20 @@ mod tests {
         let r = router(two(&[], &[]));
         let e = complete_routed(&r, "lr-paragraph", &RouteOptions::prefer(CLOUD_FIRST_REF), CLOUD_FIRST_REF, LlmRequest::prompt("s", "u")).await.unwrap_err();
         assert!(e.to_string().contains("也失敗"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn isolated_tasks_never_discover_cloud_providers() {
+        let mut l = Llm::new(&EngineConfig::default(), None, None);
+        l.isolate();
+        let factory = l.factory();
+        assert!(factory.api.is_none() && factory.subscription.is_none());
+        assert!(factory.agy_bin.as_ref().unwrap().as_os_str().is_empty());
+        assert!(factory.agy_models_file.as_ref().unwrap().as_os_str().is_empty());
+        let router = Router::new(l.tasks.clone(), factory);
+        for model in ["agy:selected", "agy:gemini-test", "claude:selected"] {
+            assert!(router.provider_for_with("lr-translate", &RouteOptions::only(model)).await.is_err());
+        }
     }
 
     #[tokio::test]
