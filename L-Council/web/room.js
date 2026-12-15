@@ -678,6 +678,20 @@
       }
     }
 
+    // The original layout is always available, including on devices without WebGL.
+    stage.dataset.layout = "base";
+    stage.dataset.projection = "holo";
+    const scenePicker = el("select", "scene-picker");
+    scenePicker.setAttribute("aria-label", "會議場景");
+    ["線框", "星環", "藏書閣", "夜城"].forEach((name, i) => scenePicker.add(new Option(name, String(i))));
+    let selectedScene = "1";
+    try { selectedScene = localStorage.getItem("lc.scene") ?? selectedScene; } catch {}
+    stage.dataset.place = scenePicker.value = /^[0-3]$/.test(selectedScene) ? selectedScene : "1";
+    scenePicker.onchange = () => {
+      stage.dataset.place = scenePicker.value;
+      try { localStorage.setItem("lc.scene", scenePicker.value); } catch {}
+    };
+    stage.append(scenePicker);
     function drawHoloFrame(now) {
       rafId = requestAnimationFrame(drawHoloFrame);
       if (stage.hidden || document.hidden) return;
@@ -713,6 +727,7 @@
       const focusId = activeSeatId();
       const focus = focusId ? seatPos.get(focusId) : null;
 
+      if (window.LCStage?.({stage,view,W,H,seatNodes,seatPos,tableRot,wrapDeg,span,focusId,now,beamPin,box,reducedMotion,icons:KIND_ICON})) return;
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
