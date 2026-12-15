@@ -192,6 +192,10 @@ pub fn state_with(home: Option<lore_home::Home>, data: PathBuf, cache: PathBuf, 
 type Listed = Vec<(&'static str, &'static str)>;
 
 macro_rules! reg {
+    ($r:ident, $l:ident, $m:ident, $p:literal, $h:expr, $limit:expr) => {
+        $l.push((stringify!($m), $p));
+        $r = $r.route($p, axum::routing::$m($h).layer($limit));
+    };
     ($r:ident, $l:ident, $m:ident, $p:literal, $h:expr) => {
         $l.push((stringify!($m), $p));
         $r = $r.route($p, axum::routing::$m($h));
@@ -214,8 +218,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, get, "/api/portraits/{id}", portraits::get);
     reg!(r, l, delete, "/api/portraits/{id}", portraits::remove);
     let picture_limit = axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024);
-    l.push(("post", "/api/portraits"));
-    r = r.route("/api/portraits", axum::routing::post(portraits::add).layer(picture_limit.clone()));
+    reg!(r, l, post, "/api/portraits", portraits::add, picture_limit.clone());
     // the files a meeting reads, and the native dialog that picks them (package N3)
     reg!(r, l, post, "/api/contents", files::add);
     reg!(r, l, post, "/api/folder", files::scan_folder);
@@ -236,8 +239,7 @@ pub fn api_routes() -> (Router<Shared>, Listed) {
     reg!(r, l, post, "/api/meetings/{id}/parked/{term}", meeting::parked);
     reg!(r, l, put, "/api/meetings/{id}/seats/{seat}/cloud", meeting::seat_cloud);
     reg!(r, l, get, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_get);
-    l.push(("post", "/api/meetings/{id}/seats/{seat}/picture"));
-    r = r.route("/api/meetings/{id}/seats/{seat}/picture", axum::routing::post(meeting::seat_picture_put).layer(picture_limit));
+    reg!(r, l, post, "/api/meetings/{id}/seats/{seat}/picture", meeting::seat_picture_put, picture_limit);
     reg!(r, l, post, "/api/meetings/{id}/share", meeting::share);
     reg!(r, l, get, "/api/meetings/{id}/references", meeting::references);
     reg!(r, l, get, "/api/meetings/{id}/references.bib", meeting::references_bib);
