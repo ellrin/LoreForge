@@ -96,7 +96,11 @@ fn a_reply_becomes_a_checked_graph() {
     assert_eq!(prop.graph.vars_new.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["theta", "yhat"]);
     assert_eq!(prop.notation.vars[2].status, VarStatus::Existing { id: "img".into(), same_meaning: true });
     assert_eq!(prop.graph.node("x").unwrap().var, "img");
-    assert!(prop.notation.findings.is_empty(), "{:?}", prop.notation.findings);
+    let findings = &prop.notation.findings;
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    for node in ["loss", "y"] {
+        assert!(findings.iter().any(|f| f.node.as_deref() == Some(node) && f.code == "unregistered_symbol" && f.severity.as_deref() == Some("info")), "{findings:?}");
+    }
     // the author sees the text form, and it draws
     assert_eq!(dsl::parse(&prop.dsl).unwrap(), prop.graph);
     let f = draw(&prop.graph, &Drawing { notation: Some(&reg), ..Default::default() }).unwrap();

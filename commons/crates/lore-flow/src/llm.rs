@@ -1093,7 +1093,27 @@ pub fn is_encoder_decoder_node(kind: &str, style: &str, lib: &Library) -> bool {
 /// icon styles (e.g., flat MLP node-mesh vs. 3-D cuboid stack vs. flat 2-D layer bars).
 fn network_visual_family(kind: &str, style: &str, lib: &Library) -> Option<&'static str> {
     let k = kind.to_lowercase();
-    match k.as_str() {
+    if let Some(family) = builtin_network_family(&k) {
+        return Some(family);
+    }
+    let t = lib.get(kind, style)?;
+    // A saved module can name the primitive it actually draws. Prefer that
+    // signal over a geometric guess from "backbone" in the description.
+    // Only inspect built-ins so self-referential templates cannot recurse.
+    let mut families = t.includes.iter().filter_map(|kind| builtin_network_family(kind));
+    if let Some(first) = families.next() {
+        return families.all(|other| other == first).then_some(first);
+    }
+    let hay = format!("{} {} {}", k, t.description.to_lowercase(), t.tags.join(" ").to_lowercase());
+    if hay.contains("network") || hay.contains("encoder") || hay.contains("decoder") || hay.contains("backbone") {
+        Some(if t.look() == "solid" { "solid-cuboid" } else { "flat-trapezoid" })
+    } else {
+        None
+    }
+}
+
+fn builtin_network_family(kind: &str) -> Option<&'static str> {
+    match kind {
         "trapezoid-network" | "trapezoid" => Some("trapezoid-mesh"),
         "layer-bars" | "layer-bar" | "layer-stack" => Some("layer-bars"),
         "encoder" | "decoder" | "unet" => Some("flat-trapezoid"),
@@ -1112,15 +1132,7 @@ fn network_visual_family(kind: &str, style: &str, lib: &Library) -> Option<&'sta
         | "text-encoder-stage"
         | "snippet-encoder-stage"
         | "encode-to-latent" => Some("solid-cuboid"),
-        _ => {
-            let t = lib.get(kind, style)?;
-            let hay = format!("{} {} {}", k, t.description.to_lowercase(), t.tags.join(" ").to_lowercase());
-            if hay.contains("network") || hay.contains("encoder") || hay.contains("decoder") || hay.contains("backbone") {
-                Some(if t.look() == "solid" { "solid-cuboid" } else { "flat-trapezoid" })
-            } else {
-                None
-            }
-        }
+        _ => None,
     }
 }
 
@@ -1138,7 +1150,8 @@ fn looks_like_dataset_node(n: &crate::spec::Node) -> bool {
 
 pub fn block_advice_for(g: &Graph, lib: &Library, description: &str) -> Vec<String> {
     let said = description.to_lowercase();
-    let allow_decoder = description_mentions_decoder(description);
+    // A library-only review has no study description to rule a decoder out.
+    let allow_decoder = description.trim().is_empty() || description_mentions_decoder(description);
     let mut out = Vec::new();
     let mut net_families: Vec<(String, String, &'static str)> = Vec::new();
 
