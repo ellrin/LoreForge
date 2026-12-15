@@ -35,7 +35,7 @@ async function run() {
           return {
             project:{id:"p_"+i,name:i===8?"<img src=x>":names[i%8]+(i<8?"":" "+i),tags:i%8>=5?["kind:learning"]:[]},
             top:[], overview:{pct:i===9 || count===1?null:[72,54,85,64,38,66,43,80][i%8],incomplete:i===9,
-              due:["2027-01-24","2026-12-28","2026-12-18","2027-03-16","2027-02-12"][i%8]||null,
+              due:count===1 ? null : ["2027-01-24","2026-12-28","2026-12-18","2027-03-16","2027-02-12"][i%8]||null,
               through:"2026-12-16",activity}
           };
         });
@@ -105,6 +105,7 @@ async function run() {
         assert(await p.isVisible(".ov-city"));
         if(n===1){
           assert.match(await p.innerText(".ov-left"),/尚無目標/);
+          await ev(()=>LoreTheme.show("shibuya"));
           await shot("single");
         }
       }

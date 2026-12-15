@@ -7,22 +7,27 @@ window.ChronCity = (function () {
   function buildings(rows) {
     // Stable scenery, generated once. Keep streets and the eight project lots clear.
     const blocks = [];
+    const occupied = rows.length === 1 ? [[0,0]] : lots.slice(0,rows.length);
     let seed = 132;
     const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
     for (let u = -140; u <= 140; u += 20) {
       for (let v = -140; v <= 140; v += 20) {
         if (Math.abs(u % 80) === 40 || Math.abs(v % 80) === 40 ||
-            lots.some(([x,y]) => Math.abs(x-u) < 25 && Math.abs(y-v) < 25) || random() < .18) continue;
-        blocks.push({ u, v, h: 4 + random() ** 3 * 39, w: 7 + random() * 8 });
+            occupied.some(([x,y]) => Math.abs(x-u) < 25 && Math.abs(y-v) < 25) || random() < .18) continue;
+        // A small portfolio leaves more of the street grid visible.
+        // Keep context low and dim so only project towers have labels.
+        const near = Math.max(0,1-Math.hypot(u,v)/160);
+        const h = 5 + random() ** 2 * (30 + near*40);
+        blocks.push({ u, v, h, w: 7 + random() * 8 });
       }
     }
     rows.forEach((row, i) => {
-      const [u,v] = rows.length === 1 ? [0,0] : lots[i];
+      const [u,v] = occupied[i];
       const activityOnly = row.pct == null && !row.incomplete && row.days != null;
       const h = activityOnly ? row.days * 152 / 7 : Math.min(100, Math.max(0, row.pct ?? 0)) * 1.52;
       const windows = [];
       for (let z = 4; z < h; z += 4) if (random() > .25) windows.push([z, random() * .72]);
-      blocks.push({ u, v, h, w: 32, row, windows, activityOnly });
+      blocks.push({ u, v, h, w: rows.length===1 ? 46 : 32, row, windows, activityOnly });
     });
     return blocks;
   }
@@ -73,6 +78,16 @@ window.ChronCity = (function () {
         path([project(-160,i),project(160,i)],tint,.62);
       }
       for (const z of [0,-5,-11,-17]) path(ring(160,z),color(ice,z ? .29 : .83),.85);
+      if (rows.length === 1) {
+        const col = theme[rows[0].tone];
+        for (const r of [42,48,57]) {
+          c.beginPath();
+          c.ellipse(0,0,r,.46*r,0,0,turn);
+          c.strokeStyle = color(col,r===48?.76:.35);
+          c.lineWidth = r===48?1.5:.7;
+          c.stroke();
+        }
+      }
       const labels = [];
       const order = blocks.map(b=>({ b, floor: project(b.u,b.v)[1] })).sort((p,q)=>p.floor-q.floor);
       for (const { b } of order) {
@@ -86,11 +101,26 @@ window.ChronCity = (function () {
           const face = [bottom[i],bottom[j],roof[j],roof[i]];
           if (b.activityOnly) {
             path(face, color(col,.92), .9, color(col,.055));
+            const [x,y] = bottom[i], [X,Y] = bottom[j];
+            for (let band=1;band<row.days;band++) {
+              const z = band*152/7;
+              path([[x,y-z],[X,Y-z]],color(col,.72),.8);
+            }
             continue;
           }
           path(face,null,0,bg);
           path(face,color(col,row ? .76 : .25),.65,color(col,(i%2 ? .11 : .24)*(row ? 1 : .25)));
-          if (!row) continue;
+          if (!row) {
+            const [x,y] = bottom[i], [X,Y] = bottom[j];
+            if (h>16) {
+              c.beginPath();
+              for (let z=4; z<h; z+=5) {
+                c.moveTo(x+(X-x)*.22,y+(Y-y)*.22-z); c.lineTo(X,Y-z);
+              }
+              c.strokeStyle = color(col,.19); c.lineWidth=.55; c.stroke();
+            }
+            continue;
+          }
           const [x,y] = bottom[i], [X,Y] = bottom[j];
           c.beginPath();
           for (const [z,m] of b.windows) {
