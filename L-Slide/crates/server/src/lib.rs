@@ -179,7 +179,16 @@ pub(crate) fn bad(m: impl Into<String>) -> ApiError {
 pub(crate) type R = Result<Json<Value>, ApiError>;
 
 pub fn repo_dir() -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    slide_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+// Desktop builds from temporary worktrees must resolve the permanent checkout.
+// Home::discover and Workspace::from_env still apply runtime overrides.
+fn slide_dir(build_home: Option<&str>) -> PathBuf {
+    let p = match build_home.filter(|v| !v.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Slide"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
     p.canonicalize().unwrap_or(p)
 }
 
@@ -1217,4 +1226,13 @@ fn dump_dom(chrome: &std::path::Path, url: &str) -> Result<String, String> {
             Err("Chrome 超過 40 秒沒有回應".into())
         }
     }
+}
+
+#[test]
+fn build_checkout_can_be_independent_of_the_data_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    assert_eq!(slide_dir(Some(root)), tmp.path().join("L-Slide"));
+    assert_eq!(slide_dir(Some("")), slide_dir(None));
+    assert!(slide_dir(None).join("web").is_dir());
 }
