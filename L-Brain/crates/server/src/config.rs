@@ -14,7 +14,7 @@
 //! maintenance = false
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kb_core::Intervals;
 use serde::Deserialize;
@@ -52,7 +52,24 @@ pub fn reader_url() -> String {
 
 /// This app's folder (`LoreForge/L-Brain`).
 pub fn repo_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    build_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+// An isolated desktop build can still locate the permanent checkout.
+// Runtime workspace and config overrides are resolved by the caller.
+fn build_dir(home: Option<&str>) -> PathBuf {
+    let dir = match home.filter(|s| !s.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Brain"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
+    dir.canonicalize().unwrap_or(dir)
+}
+
+#[test]
+fn desktop_build_path_uses_explicit_checkout_or_source() {
+    assert_eq!(build_dir(None), build_dir(Some("")));
+    assert!(build_dir(None).ends_with("L-Brain"));
+    assert_eq!(build_dir(Some("/build-fixture")), PathBuf::from("/build-fixture/L-Brain"));
 }
 
 pub fn config_file() -> Option<PathBuf> {

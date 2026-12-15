@@ -201,8 +201,24 @@ impl AppState {
 
 /// `L-Shelf/` (this crate is `L-Shelf/crates/server`).
 pub fn app_dir() -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    d.canonicalize().unwrap_or(d)
+    build_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+// An isolated desktop build can still locate the permanent checkout.
+// Runtime workspace and config overrides are resolved by the caller.
+fn build_dir(home: Option<&str>) -> PathBuf {
+    let dir = match home.filter(|s| !s.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Shelf"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
+    dir.canonicalize().unwrap_or(dir)
+}
+
+#[test]
+fn desktop_build_path_uses_explicit_checkout_or_source() {
+    assert_eq!(build_dir(None), build_dir(Some("")));
+    assert!(build_dir(None).ends_with("L-Shelf"));
+    assert_eq!(build_dir(Some("/build-fixture")), PathBuf::from("/build-fixture/L-Shelf"));
 }
 
 fn err(code: StatusCode, msg: &str) -> Response {
