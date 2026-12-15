@@ -1,0 +1,142 @@
+// From the repo root, with playwright-core and a local Chrome installation:
+// node L-Chron/tests/home.cjs. All requests are intercepted, including external fonts.
+const { chromium } = require("playwright-core");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+async function run() {
+  const browser = await chromium.launch({headless:true, channel:"chrome"});
+  try {
+    const p = await browser.newPage({viewport:{width:1400,height:900},reducedMotion:"no-preference"});
+    const ev = f => p.evaluate(f), click = s => p.click(s);
+    const errors = [];
+    p.on("pageerror",e=>{console.error(e);errors.push(e.message)});
+    p.setDefaultTimeout(4500);
+    const shots = process.env.CHRON_SHOTS;
+    const shot = async label => {
+      if (shots) await p.screenshot({path:path.join(shots,"lf-chron-"+label+".jpg"),quality:92});
+    };
+    const base = "http://chron.test/";
+    let count = 8;
+    const web = process.env.CHRON_WEB || "L-Chron/web";
+    await p.route("**/*", route=>{
+      const u=new URL(route.request().url()), n=u.pathname.substring(1)||"index.html";
+      if (u.host!=="chron.test" || !/^[\w./-]+$/.test(n) || n.includes("..")) return route.abort();
+      if (n==="api/projects") {
+        if (count===-1) return route.fulfill({status:503,json:{error:"測試中斷"}});
+        const names=["具身智慧與機器人研究","研究工具改版","研究分享會","春季行程","書稿修訂","閱讀練習","著色器練習","統計推論"];
+        const cards=Array.from({length:count},(_,i)=>{
+          const activity={};
+          for (let j=0;j<84;j++) if ((i*2+j*3)%7 < [6,5,3,2,2,4,1,3][i%8]) {
+            activity[new Date(Date.UTC(2026,11,16-j)).toISOString().slice(0,10)] = (j*19+i)%5+1;
+          }
+          return {
+            project:{id:"p_"+i,name:i===8?"<img src=x>":names[i%8]+(i<8?"":" "+i),tags:i%8>=5?["kind:learning"]:[]},
+            top:[], overview:{pct:i===9?null:[72,54,85,64,38,66,43,80][i%8],incomplete:i===9,
+              due:["2027-01-24","2026-12-28","2026-12-18","2027-03-16","2027-02-12"][i%8]||null,
+              through:"2026-12-16",activity}
+          };
+        });
+        return route.fulfill({json:cards});
+      }
+      const shared=["theme.css","theme.js","base.css","shell.js","icons.js","choices.js","focus.js"];
+      const file=(shared.includes(n)?"commons/ui/":web+"/")+n;
+      return fs.existsSync(file)&&fs.statSync(file).isFile()?route.fulfill({path:file}):route.fulfill({json:{}});
+    });
+    await p.goto(base);
+    await p.waitForSelector(".ov-city");
+    await ev(()=>LoreTheme.show("shibuya"));
+    await p.mouse.move(10,10);
+    await p.waitForFunction(()=>ChronOverview.view.angle>.65);
+    assert.equal(await p.locator(".ov-meter").count(),8);
+    await shot("home");
+    await p.locator(".ov-city").hover();
+    const angle = await ev(()=>ChronOverview.view.angle);
+    await p.waitForTimeout(150);
+    assert.equal(await ev(()=>ChronOverview.view.angle),angle);
+    await click("[data-motion]");
+    await p.waitForTimeout(120);
+    const frozen=await ev(()=>ChronOverview.view.angle);
+    await p.waitForTimeout(160);
+    assert.equal(await ev(()=>ChronOverview.view.angle),frozen);
+    await click("[data-motion]");
+    await p.waitForFunction(a=>ChronOverview.view.angle>a, frozen);
+    await p.emulateMedia({reducedMotion:"reduce"});
+    await p.waitForTimeout(150);
+    const paused = await ev(()=>ChronOverview.view.angle);
+    await p.waitForTimeout(160);
+    assert.equal(await ev(()=>ChronOverview.view.angle),paused);
+    const themes = await ev(()=>LoreTheme.THEMES.map(t=>t.id));
+    assert.equal(themes.length,20);
+    for (const id of themes) {
+      await p.evaluate(id=>LoreTheme.show(id),id);
+      assert.equal(await p.getAttribute("html","data-theme"),id);
+      assert(await ev(()=>document.querySelector(".ov-city").width>0));
+    }
+    await ev(()=>LoreTheme.show("giftbox"));await shot("light");
+    await ev(()=>LoreTheme.show("shibuya"));
+    for (const [width,height] of [[1560,960],[1280,800],[1024,768],[920,620],[390,844]]) {
+      await p.setViewportSize({width,height});
+      await p.waitForTimeout(140);
+      const dimensions=await ev(()=>["#main",".ov-left",".ov-right",".ov-bottom"].map(s=>{
+        const x=document.querySelector(s);return [s,x.scrollWidth,x.clientWidth];
+      }));
+      await shot("w"+width);
+      if (width>=920) {
+        const bottom = await ev(()=>document.querySelector(".ov-city").getBoundingClientRect().bottom);
+        assert(bottom<=height,"city below fold at "+width);
+      }
+      for(const [s,w,c] of dimensions) assert(w<=c+2,`${width} ${s} ${w} > ${c}`);
+    }
+    await p.setViewportSize({width:1400,height:900});
+    await click(".ov-days");
+    assert.equal(await p.locator(".ov-dates button").count(),84);
+    await shot("history");
+    await click("[data-switch]");
+    for(const n of [0,1,30,100]){
+      count=n;
+      await p.reload();
+      await p.waitForSelector(n?".ov-city":".empty-main");
+      assert.equal(await p.locator(".ov-link").count(),Math.min(8,n));
+    }
+    await click('[data-page="1"]');
+    assert.equal(await p.locator(".ov-item img").count(),0);
+    assert.match(await p.innerText(".ov-rows"),/讀不到/);
+    await p.fill(".ov-controls input","練習");
+    assert.equal(await p.locator(".ov-rows .ov-study").count(),8);
+    await p.selectOption(".ov-controls select","due");
+    await click('[data-page="1"]');
+    await click("[data-refresh]");
+    await p.waitForTimeout(130);
+    assert.equal(await p.inputValue(".ov-controls input"),"練習");
+    assert.equal(await p.inputValue(".ov-controls select"),"due");
+    assert.equal(await ev(()=>ChronOverview.view.page),1);
+    count=-1;
+    await p.reload();await p.waitForSelector(".empty-main");
+    assert.equal(await ev(()=>typeof window.CHRON_DEMO),"undefined");
+    assert.match(await p.innerText("#main"),/測試中斷/);
+    console.log("home, motion, 20 themes, widths, 0/1/8/30/100 projects, errors passed");
+    await p.goto(base+"?demo");
+    await p.waitForSelector(".ov-city");
+    await click(".ov-link");await p.waitForSelector(".hero");
+    await click(".rail-home");await p.waitForSelector(".ov-city");
+    await click(".ov-week button[data-day]");await p.waitForSelector(".chip-x");
+    await click(".rail-home");await p.waitForSelector(".ov-city");
+    await p.fill("#qin","測試紀錄");await click("#qgo");await p.waitForSelector("#qok");
+    await click("#qno");
+    await click(".rail-toggle");await p.waitForSelector(".proj");
+    await click(".rail-toggle");await p.waitForSelector(".ov-nav");
+    await p.goto(base+"?demo&p=p_demo_lang");
+    const last=p.locator(".heat i[data-d]").last();
+    await last.focus();await p.keyboard.press("Enter");await p.waitForSelector(".chip-x");
+    await p.waitForSelector(".tl-cell.open");assert.equal(await p.locator(".tl-cell").count(),1);
+    await click(".chip-x");await p.waitForFunction(()=>document.querySelectorAll(".tl-cell").length>5);
+    await click("[data-z=week]");await p.waitForSelector('[data-z=week][aria-pressed=true]');
+    assert.deepEqual(errors,[]);
+    console.log("project dashboard, timeline, quick preview, rail and deep links passed");
+  } finally {
+    await browser.close();
+  }
+}
+run().catch(e=>{ console.error(e); process.exitCode=1; });

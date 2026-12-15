@@ -10,7 +10,7 @@
 
   LoreShell.mount({
     app: "ch", brand: "L/CHRON", host: "#top",
-    home: () => select(S.projects[0] && S.projects[0].project.id, "dashboard"),
+    home: () => home(),
     keys: [{ label: "記一筆", keys: "/" }, { label: "新增專案", keys: "N" }],
   });
 
@@ -103,35 +103,61 @@
     { view: "settings", icon: "gear", label: "設定" },
   ];
 
+  let closeOverview = null;
+  let generation = 0;
+  let compactHome = true;
+  function home() { return select(null, "overview"); }
   function rail() {
     const el = $("#rail");
     el.innerHTML = "";
     const empty = !S.projects.length;
+    const overview = S.view === "overview" && !empty;
+    const collapsed = overview ? compactHome : S.collapsed;
     el.classList.toggle("empty", empty);
-    el.classList.toggle("collapsed", !empty && S.collapsed);
+    el.classList.toggle("collapsed", !empty && collapsed);
 
     const topRow = document.createElement("div");
     topRow.className = "rail-top";
     const add = document.createElement("button");
     add.className = "rail-add";
     add.title = "新增專案 (N)";
-    add.innerHTML = empty || S.collapsed ? "＋" : `＋<span class="lbl">新增專案</span>`;
+    add.innerHTML = empty || collapsed ? "＋" : `＋<span class="lbl">新增專案</span>`;
     add.onclick = openCreate;
     const tog = document.createElement("button");
     tog.className = "rail-toggle";
-    tog.title = S.collapsed ? "展開側欄" : "收合側欄";
+    tog.title = collapsed ? "展開側欄" : "收合側欄";
     tog.setAttribute("aria-label", "切換側欄");
     tog.innerHTML = ic("panelLeft");
-    tog.onclick = () => { S.collapsed = !S.collapsed; rail(); };
+    tog.onclick = () => { if (overview) compactHome = !compactHome; else S.collapsed = !S.collapsed; rail(); };
     topRow.append(add, tog);
     el.append(topRow);
 
-    for (const { project: p, top, today } of S.projects) {
+    if (!empty) {
+      const back = document.createElement("button");
+      back.className = "rail-home";
+      back.title = "進度總覽";
+      back.innerHTML = ic("layout") + "<span>進度總覽</span>";
+      back.onclick = () => home();
+      el.append(back);
+    }
+    if (overview && collapsed) {
+      for (const a of ACTS.slice(1)) {
+        const button = document.createElement("button");
+        button.className = "ov-nav";
+        button.title = a.label;
+        button.setAttribute("aria-label", a.label);
+        button.innerHTML = ic(a.icon);
+        button.onclick = () => select($(".ov-destination").value, a.view);
+        el.append(button);
+      }
+      return;
+    }
+    for (const { project: p, top, today, overview: summary } of S.projects) {
       const row = document.createElement("div");
       row.className = "proj" + (p.id === S.pid ? " on" : "");
       row.title = p.name;
-      const pct = top && top.length ? Math.round(top.reduce((s, r) => s + (r.value ? r.value.pct : 0), 0) / top.length) : 0;
-      const hasProgress = top && top.length > 0;
+      const hasProgress = summary?.pct != null;
+      const pct = hasProgress ? Math.round(summary.pct) : null;
       const C = 2 * Math.PI * 12;
       const behind = (today && today.behind) || (top || []).filter((r) => r.value && r.value.state === "behind").length;
       const overdue = (top || []).filter((r) => r.value && r.value.state === "overdue").length;
@@ -141,7 +167,7 @@
           <svg viewBox="0 0 34 34">
             <circle class="p-outer" cx="17" cy="17" r="15.5" fill="none" stroke-width="0.9"/>
             <circle class="p-track" cx="17" cy="17" r="12" fill="none" stroke-width="2.4"/>
-            <circle class="p-val" cx="17" cy="17" r="12" fill="none" stroke-width="2.4" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - (hasProgress ? pct : 28) / 100)}" transform="rotate(-90 17 17)"/>
+            <circle class="p-val" cx="17" cy="17" r="12" fill="none" stroke-width="2.4" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - (hasProgress ? pct : 0) / 100)}" transform="rotate(-90 17 17)"/>
           </svg>
           <span class="p-pct">${hasProgress ? pct : "•"}</span>
         </span>
@@ -155,15 +181,28 @@
   }
 
   async function reloadProjects() {
-    S.projects = await ChronApi.projects();
-    select(S.pid, S.view, S.filter);
+    try { S.projects = await ChronApi.projects(); }
+    catch (e) { LoreShell.toast(e.message, { err: true }); return; }
+    return select(S.pid, S.view, S.filter);
   }
 
   // ── views ──
   async function select(pid, view, filter) {
+    const token = ++generation;
+    closeOverview?.();
+    closeOverview = null;
     S.pid = pid; S.view = view || "dashboard"; S.filter = filter || {};
     rail();
     const main = $("#main");
+    const overview = S.view === "overview" && S.projects.length > 0;
+    $("#chron").classList.toggle("overview", overview);
+    main.classList.toggle("ov-main", overview);
+    main.scrollTop = 0;
+    if (overview) {
+      closeOverview = ChronOverview.show(main, S.projects, select, quickBar, reloadProjects);
+      LoreShell.focus.now();
+      return;
+    }
     if (!pid) {
       main.innerHTML = `<div class="empty-main"><div><b>還沒有專案</b><br>按左上角的「＋」開始：一件持續在做的事，或一個事件。</div></div>`;
       return;
@@ -211,6 +250,7 @@
     }
     main.innerHTML = "";
     main.append(v);
+    LoreShell.focus.now();
 
     if (S.view === "dashboard") {
       const lay = await ChronApi.currentLayout(pid, p.layout);
@@ -272,6 +312,8 @@
       if (!text) return;
       let pv;
       try { pv = await ChronApi.quick(text, ctx.pid); } catch (e) { LoreShell.toast(e.message, { err: true }); return; }
+      const destination = S.projects.find(item => item.project.id === pv.project);
+      if (!destination) { LoreShell.toast("請重新選取專案", { err: true }); return; }
       const a = pv.action;
       const vals = (v) => Object.entries(v || {}).map(([k, n]) => `${esc(ctx.sname(k))} ${Array.isArray(n) ? esc(n.join("、")) : "+" + n}`).join("・");
       const what = a.do === "milestone" ? `新里程碑 <b>${esc(a.milestone.title)}</b>${a.milestone.deadline ? "" : "（無期限）"}`
@@ -279,7 +321,7 @@
         : `紀錄 <b>${esc(a.entry.text)}</b>${Object.keys(a.entry.values || {}).length ? "・" + vals(a.entry.values) : ""}`;
       const day = a.do === "values" ? a.date : a.entry ? a.entry.date : "";
       const prev = wrap.querySelector("#qprev");
-      prev.innerHTML = `<div class="preview-card"><span class="what"><span class="lab rg0">${esc(ctx.project.name)}</span> <span style="font:500 11px var(--mono);color:var(--faint)">${esc(day)}</span><br>${what}<span class="sugg" id="qsug"></span></span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
+      prev.innerHTML = `<div class="preview-card"><span class="what"><span class="lab rg0">${esc(destination.project.name)}</span> <span style="font:500 11px var(--mono);color:var(--faint)">${esc(day)}</span><br>${what}<span class="sugg" id="qsug"></span></span><button class="ghost" id="qno">取消</button><button class="btn" id="qok">${ic("check")}確認</button></div>`;
       const used = new Set();
       if (a.do === "entry") {
         ChronApi.suggest(a.entry.text, a.entry.tags || []).then((cards) => {
@@ -653,7 +695,12 @@
   try { S.projects = await ChronApi.projects(); }
   catch (e) { $("#main").innerHTML = `<div class="empty-main"><div>連不上 L-Chron 伺服器：${esc(e.message)}</div></div>`; return; }
   const first = S.projects[0] && S.projects[0].project.id;
-  await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
+  LoreShell.focus({
+    area: () => ({ clear: $(".ov-left"), room: $(".ov-right") }),
+    doc: () => ({ doc: S.pid || "", title: "", state: { view: S.view } }),
+  });
+  if (qs.has("p") || qs.has("view")) await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
+  else await home();
   if (qs.get("create")) openCreate();
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
