@@ -20,12 +20,17 @@
 
 | 方法 | 路徑 | 請求 | 回應 |
 |---|---|---|---|
-| GET | `/api/projects` | — | `[ProjectCard]`：`{project: Project, top: [ProgressRow ≤3]}`（依建立日排序） |
+| GET | `/api/projects` | `?overview=true`（選用） | `[ProjectCard]`：`{project: Project, top: [ProgressRow ≤3]}`（依建立日排序） |
 | POST | `/api/projects` | 空白：`{project: IntakeForm, draft?: Draft}`；從起手範例：`{starter: id, form: {name, summary, description, anchors}}` | `Project` 加 `ids`（起手範例的 id → 新 id；空白專案是 `{}`）。有 `draft` 時一起寫入積木；從範例建立時在寫入鎖內由 `lore_chron::starter::create_from` 做 |
 | GET | `/api/projects/{pid}` | — | `{project, series: [SeriesDef], milestones: [Milestone], sources: [SourceDef], reminders: [Reminder]}` |
 | PUT | `/api/projects/{pid}` | `Project` | `Project` |
 | DELETE | `/api/projects/{pid}` | — | 204（整個資料夾進 `trash/`） |
 | GET | `/api/starters` | — | `[{id, title, blurb, anchors: [{name, required}]}]` |
+
+首頁選用 `overview=true` 時，每個 ProjectCard 另帶 `overview`。原有 `top` 及預設回應不變，不改專案磁碟格式。
+- `pct` 依已知的根里程碑及其權重計算，全零權重時等權。無目標或全未知為 null。根里程碑有讀取缺口時 `incomplete=true`。
+- `due` 是所有未完成里程碑中最近的期限，無期限為 null。
+- `through` 為本機日期，`activity` 是截至當天共 84 日的日期到紀錄筆數對照，排除自動來源，不含正文、路徑及標籤。日期未列表示當日無紀錄，整欄為 null 表示讀取失敗。
 
 ## 紀錄
 
