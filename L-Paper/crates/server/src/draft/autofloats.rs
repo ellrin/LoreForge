@@ -1374,6 +1374,56 @@ fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, p
     size.w = Some(target);
 }
 
+// Only for a new automatic draft. Compare renderings of the same graph
+// locally: never ask the model again or rewrite a label, variable or edge.
+fn fit_flow_column(
+    spec: lore_flow::figure::FlowSpec,
+    cat: &lore_flow::figure::Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    page: crate::texmeasure::Page,
+) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
+    use lore_flow::figure::{print_bounds, render, FlowSpec};
+    let (fig, graph) = render(&spec, cat, notation, &lore_flow::text::NoMath, spec.frame_rect(), 2)?;
+    let width = page.column_mm / crate::texmeasure::PT_MM;
+    let measure = |s: &FlowSpec, f: &lore_flow::Figure| {
+        let bounds = print_bounds(f, s.frame.map(|_| s.frame_rect()));
+        (lore_flow::look::smallest_text(f.objects(), bounds.w, width), page.column_mm * bounds.h / bounds.w)
+    };
+    let (pt, _) = measure(&spec, &fig);
+    if pt >= 7.0 || pt <= 0.0 || spec.frame.is_some() || spec.page.is_none() || width < 120.0 {
+        return Ok((spec, fig));
+    }
+    let initial = lore_flow::web::quality_report(&fig, &graph, spec.page.as_ref());
+    let max_height = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
+    let mut best = (spec.clone(), fig);
+    let mut best_pt = pt;
+    for [x, y] in [[2, 1], [3, 2], [4, 3], [1, 1], [4, 5], [3, 4]] {
+        let h = width * f64::from(y) / f64::from(x);
+        if h * crate::texmeasure::PT_MM > max_height {
+            continue;
+        }
+        let mut candidate = spec.clone();
+        candidate.frame = Some([width, h]);
+        if let Some(p) = candidate.page.as_mut() {
+            p.ratio = [x, y];
+            p.width_pt = width;
+        }
+        let Ok((next, g)) = render(&candidate, cat, notation, &lore_flow::text::NoMath, candidate.frame_rect(), 2) else { continue };
+        let (size, height) = measure(&candidate, &next);
+        if height > max_height || size <= best_pt || next.built.warnings.len() > best.1.built.warnings.len() {
+            continue;
+        }
+        let q = lore_flow::web::quality_report(&next, &g, candidate.page.as_ref());
+        if q["clean"] != true || q["findings"].as_array().map(Vec::len) > initial["findings"].as_array().map(Vec::len) {
+            continue;
+        }
+        best = (candidate, next);
+        best_pt = size;
+        if size >= 7.0 { break; }
+    }
+    Ok(best)
+}
+
 async fn generate_flow_pdf(
     s: &Shared,
     dir: &Path,
@@ -1422,13 +1472,12 @@ async fn generate_flow_pdf(
             ws_owned.as_ref().map(|w| crate::notation::load(w, &dir_owned))
         }));
 
+    let page = figure_page(dir).await;
     let req = lore_flow::web::DraftRequest {
         description: desc,
         doc: paper_name,
         page: Some(lore_flow::figure::PageSpec {
-            // Match single-column journal textwidth (~372pt in JIIM/Springer) with a compact 2:1
-            // aspect ratio so text stays legible after LaTeX scaling without excess vertical sky.
-            width_pt: 372.0,
+            width_pt: page.column_mm / crate::texmeasure::PT_MM,
             ratio: [2, 1],
             arrangement: String::new(),
         }),
@@ -1447,7 +1496,7 @@ async fn generate_flow_pdf(
     let stem_save = stem.to_string();
     let saved = tokio::task::spawn_blocking(move || -> Result<crate::flow::Saved, String> {
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
-        let (fig, _) = lore_flow::figure::render(&spec, &cat, notation.as_ref(), &lore_flow::text::NoMath, spec.frame_rect(), 2)?;
+        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page)?;
         let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
         crate::flow::save_figure(&dir_save, &stem_save, None, &spec, &svg)
     })
@@ -2490,6 +2539,54 @@ mod tests {
         let mut size = lore_plot::Size { w: Some(178.0), h: Some(85.0) };
         fit_plot_column(&mut size, &mut grid, 3, page);
         assert_eq!((grid["cols"].as_u64(), size.h), (Some(2), Some(178.0)));
+    }
+
+    #[test]
+    fn flow_fit_keeps_source_content_and_respects_fixed_frames() {
+        use lore_flow::figure::{Catalogue, FlowSpec, PageSpec};
+        let cat = Catalogue::builtin();
+        let page = crate::texmeasure::Page { column_mm: 88.6, text_mm: 181.4, height_mm: 220.0 };
+        let dsl = r#"fig network
+arrange a / b / c
+panel a "First"
+  x: image "Inputs" col=0 lane=0
+  y: box "First set" col=1 lane=0
+  z: box "Second set" col=1 lane=1
+  x -> y
+  x -> z : side
+end
+panel b "Second"
+  encoder: box "Encoder" col=0 lane=0
+  a1: box "Channels" col=1 lane=0
+  b1: box "Spatial" col=1 lane=1
+  encoder -> a1
+  encoder -> b1 : side
+end
+panel c "Third"
+  model: box "Model" col=0 lane=0
+  score: box "Scores" col=1 lane=0
+  model -> score
+end"#.to_string();
+        let mut spec = FlowSpec { lore_flow: 1, dsl, page: Some(PageSpec { width_pt: 252.0, ratio: [2, 1], arrangement: String::new() }), ..Default::default() };
+        let (baseline, _) = lore_flow::figure::render(&spec, &cat, None, &lore_flow::text::NoMath, spec.frame_rect(), 2).unwrap();
+        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page).unwrap();
+        let size = |s: &FlowSpec, fig: &lore_flow::Figure| {
+            let bounds = lore_flow::figure::print_bounds(fig, s.frame.map(|_| s.frame_rect()));
+            lore_flow::look::smallest_text(fig.objects(), bounds.w, page.column_mm / crate::texmeasure::PT_MM)
+        };
+        let before = size(&spec, &baseline);
+        let after = size(&fitted, &printed);
+        assert!(before < 7.0 && after > before, "expected larger labels: {before} -> {after}");
+        assert_eq!(fitted.dsl, spec.dsl);
+        assert_eq!(fitted.theme, spec.theme);
+        if let Some([w, h]) = fitted.frame {
+            assert!((w * crate::texmeasure::PT_MM - page.column_mm).abs() < 0.01);
+            assert!(h * crate::texmeasure::PT_MM <= page.height_mm * 0.8);
+        }
+        spec.frame = Some([400.0, 200.0]);
+        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page).unwrap();
+        assert_eq!(fixed.frame, spec.frame);
+        assert_eq!(fixed.page, spec.page);
     }
 
     fn tmp_paper(tag: &str) -> PathBuf {
