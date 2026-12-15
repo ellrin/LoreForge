@@ -279,17 +279,34 @@ window.LoreMakeDeck = (() => {
   }
 
   /** Ask L-Slide for the deck; `engine` = 改用本機／改用 Claude after a route failed. */
-  async function create(engine, mode = "review") {
+  let attempt = 0;
+  function create(engine, mode = "review") {
+    return submit(engine, mode);
+  }
+
+  async function submit(engine, mode, previous) {
     if (job) return;
     // read before the card is redrawn as the progress line
     const chosen = who ? { presenter: who.presenter.value, supervisor: who.supervisor.value } : {};
+    const id = ++attempt;
+    const body = previous ? { ...previous, engine } : {
+      length: pref.get("length", "standard"), lang: pref.get("lang", "zh"), notes: pref.get("notes", "zh"),
+      style: pref.get("style"), engine: engine ?? (pref.get("model", "") || undefined), mode, ...chosen,
+    };
     job = {};
     btn.classList.add("busy");
     draw();
     try {
       const source = await opts.source({});
       if (!source) throw new Error("先開一篇論文");
-      const body = { source, length: pref.get("length", "standard"), lang: pref.get("lang", "zh"), notes: pref.get("notes", "zh"), style: pref.get("style"), engine: engine ?? (pref.get("model", "") || undefined), mode, ...chosen };
+      // Retrying changes only the engine. Never apply an earlier request to another document.
+      if (previous) {
+        const old = previous.source;
+        if (source.kind !== old.kind || source.sha !== old.sha || source.path !== old.path) {
+          throw new Error("已切換論文，請重新選擇「做成簡報」");
+        }
+      }
+      body.source = source;
       await reach(() => { job.note = "正在開啟 L-Slide…"; draw(); });
       let r;
       try {
@@ -307,7 +324,10 @@ window.LoreMakeDeck = (() => {
       LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => LoreLinks.open("sc", { deck: v.name }) }, ms: 8000 });
       LoreLinks.open("sc", { deck: v.name });
     } catch (e) {
-      const action = e.alt ? { label: e.alt.label, run: () => create(e.alt.engine, mode) } : e.open ? { label: "開啟 L-Slide", run: () => LoreLinks.open("sc") } : null;
+      const action = e.alt && body.source ? {
+        label: e.alt.label,
+        run: () => { if (attempt === id) return submit(e.alt.engine, mode, body); },
+      } : e.open ? { label: "開啟 L-Slide", run: () => LoreLinks.open("sc") } : null;
       LoreShell.toast(e.message, { err: true, action, ms: 9000 });
     } finally {
       job = null;

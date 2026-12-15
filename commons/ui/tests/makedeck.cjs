@@ -39,6 +39,7 @@ async function run() {
         }
         if(url.endsWith("/api/todeck")){
           requests.push(JSON.parse(options.body));
+          if (window.fail) return {ok:false,json:async()=>({error:"offline",alternative:{label:"retry",engine:"local"}})};
           return reply({job:"sample"});
         }
         throw Error("unexpected API");
@@ -59,6 +60,47 @@ async function run() {
     assert.deepEqual(await ev(()=>requests),[{source:{kind:"lr",sha:"doc-a"},length:"standard",
       lang:"zh",notes:"zh",style:"other",mode:"review",presenter:"person-2",supervisor:""}]);
     assert.deepEqual(await ev(()=>opened),[["sc",{job:"sample"}]]);
+    for (const [first,second] of [
+      [{kind:"lr",sha:"doc-a"}, {kind:"lr",sha:"doc-b"}],
+      [{kind:"pc",path:"paper-a"}, {kind:"pc",path:"paper-b"}],
+    ]) {
+      await p.evaluate(src=>{window.requests=[];window.paper=src;window.fail=true;}, first);
+      await p.click("#actDeck");
+      await p.locator(".tdk-who select").first().selectOption("");
+      await ev(()=>Promise.all([LoreMakeDeck.create(undefined,"direct"),LoreMakeDeck.create(undefined,"direct")]));
+      const original = await ev(()=>requests[0]);
+      assert.equal(original.presenter,"");
+      assert.equal(original.mode,"direct");
+      assert.deepEqual(original.source,first);
+      assert.equal(await ev(()=>requests.length),1);
+      // A fresh people response would select a new presenter. A retry keeps the original choice.
+      await p.waitForSelector(".tdk-who select");
+      await ev(async()=>{
+        window.fail=false;
+        const retry=notice.options.action.run;
+        await retry();
+        await retry();
+      });
+      assert.deepEqual(await ev(()=>requests),[original,{...original,engine:"local"}]);
+      await ev(()=>{window.fail=true;return LoreMakeDeck.create();});
+      await p.evaluate(src=>{window.paper=src;return notice.options.action.run();},second);
+      assert.equal(await ev(()=>requests.length),3);
+      assert.match(await ev(()=>notice.message),/已切換論文/);
+    }
+    await ev(async()=>{
+      window.fail=false;
+      let ready=false;
+      const send=window.fetch;
+      window.fetch=async(url,options)=>!ready && url.endsWith("/api/info") ? {ok:false} : send(url,options);
+      LoreLinks.open=(...args)=>{ready=true;opened.push(args);};
+      window.opened=[];
+      const job=LoreMakeDeck.create();
+      window.paper={kind:"pc",path:"paper-c"};
+      await job;
+    });
+    assert.deepEqual(await ev(()=>opened),[["sc",{},{background:true}],["sc",{job:"sample"}]]);
+    assert.deepEqual(await ev(()=>requests.at(-1).source),{kind:"pc",path:"paper-b"});
+    console.log("PASS Reader and Paper, single submission, direct, retry, source changes and background start");
     assert.deepEqual(errors,[]);
     console.log("PASS concurrent open, stale results, focus, choices, outline and job handoff");
   } finally { await browser.close(); }
