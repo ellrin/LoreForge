@@ -2259,7 +2259,7 @@ pub const PARAMS: &[&str] = &[
     // networks
     "layers", "colors", "through", "filled", "bar_w", "bar_h", "gap", "taper", "solid", "dims", "classes", "fills", "labels", "depth", "latent", "names", "sizes", "inputs", "hidden",
     // brace
-    "thick", "ends", "heads",
+    "thick", "ends", "heads", "gathers", "toward",
     // saved drawings
     "texts",
 ];

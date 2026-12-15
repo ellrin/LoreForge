@@ -229,6 +229,8 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
             None => g,
         }
     };
+    let fitted = layout::fit_braces(g, &mut layout, &d.options);
+    let g = fitted.as_ref().unwrap_or(g);
     let routes = route::route(g, &layout);
     // a line may run outside the blocks' box (round a block that was moved to the edge): the
     // figure's bounds hold every line, so no preview or picture cuts one off

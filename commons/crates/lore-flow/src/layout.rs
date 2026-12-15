@@ -2051,3 +2051,60 @@ w -> loss : cross
         clear(&g, &l);
     }
 }
+
+/// Match an automatic, unlabelled brace to the final positions of its members.
+/// Work on the drawing copy. The editable DSL and explicit placements stay intact.
+pub(crate) fn fit_braces(g: &Graph, lay: &mut Layout, opt: &LayoutOptions) -> Option<Graph> {
+    let mut adjusted = None;
+    for (i, node) in g.nodes.iter().enumerate() {
+        if node.module != "brace" || opt.place.contains_key(&node.id)
+            || !node.label.is_empty() || !node.var.is_empty() || !node.caption.is_empty()
+            || ["w", "h", "grow"].iter().any(|k| node.params.contains_key(*k))
+        {
+            continue;
+        }
+        let Some(members) = crate::pack::gathers(g, i) else { continue };
+        let Some(target) = node.str("toward").and_then(|id| g.node_index(id)) else { continue };
+        if target == i || members.contains(&target) || members.len() != node.list("gathers").len()
+            || members.iter().collect::<BTreeSet<_>>().len() < 2
+        {
+            continue;
+        }
+        let span = members.iter().map(|&m| lay.nodes[m].reserve).reduce(|a, b| a.union(&b)).unwrap();
+        let tip = lay.nodes[target].rect;
+        let dir = match node.str("dir") {
+            Some(d) => d,
+            None if tip.x >= span.right() => "right",
+            None if tip.right() <= span.x => "left",
+            None if tip.y >= span.bottom() => "down",
+            None if tip.bottom() <= span.y => "up",
+            _ => continue,
+        };
+        let k = lay.scale;
+        let air = 3.0 * k;
+        let thick = node.num("thick").unwrap_or(6.0) * k;
+        let r = match dir {
+            "right" => Rect::new(span.right() + air, span.y, thick, span.h),
+            "left" => Rect::new(span.x - air - thick, span.y, thick, span.h),
+            "down" => Rect::new(span.x, span.bottom() + air, span.w, thick),
+            "up" => Rect::new(span.x, span.y - air - thick, span.w, thick),
+            _ => continue,
+        };
+        let panel = &lay.panels[lay.nodes[i].panel];
+        if !panel.rect.contains(&r) || panel.title_rect.is_some_and(|t| t.overlaps(&r))
+            || lay.nodes.iter().enumerate().any(|(j, p)| j != i && p.reserve.overlaps(&r))
+        {
+            continue;
+        }
+        let params = &mut adjusted.get_or_insert_with(|| g.clone()).nodes[i].params;
+        params.insert("dir".into(), dir.into());
+        params.insert("size".into(), (if matches!(dir, "left" | "right") { span.h } else { span.w } / k).into());
+        params.insert("thick".into(), (thick / k).into());
+        let p = &mut lay.nodes[i];
+        p.rect = r;
+        p.art = r;
+        p.reserve = r;
+        p.port_y = r.cy();
+    }
+    adjusted
+}
