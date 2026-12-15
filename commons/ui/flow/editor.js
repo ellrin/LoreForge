@@ -1593,6 +1593,24 @@
       return numbers.every(n => Number.isFinite(n) && n >= 0) ? numbers : null;
     }
 
+    function notationGrade(f) {
+      if (f.severity === "info") return "info";
+      return f.severity === "error" || f.severity === "err" ? "err" : "warn";
+    }
+
+    // A suggestion can outlive the label that produced it. Never guess which
+    // of the remaining formulae it referred to, or replace a partial token.
+    function bindRegistered(label, latex, id) {
+      if (!latex || !id) return label;
+      for (const match of label.matchAll(/(?<![\\$])\$([^$\n]+)\$(?!\$)/g)) {
+        if (match[1] !== latex) continue;
+        const rest = label.slice(match.index + match[0].length);
+        if (/^[A-Za-z0-9_.:-]/.test(rest)) return label;
+        return label.slice(0, match.index) + "@" + id + rest;
+      }
+      return label;
+    }
+
     function collectQualityItems(r, pt) {
       const items = [];
       const seen = new Set();
@@ -1609,6 +1627,16 @@
       for (const f of r?.quality?.findings ?? []) push("warn", "排版", f);
       if (pt != null && ptGrade(pt) !== "ok") {
         push(ptGrade(pt), "印刷", `最小字級 ${pt.toFixed(1)} pt。建議放寬圖面或縮短標籤，畫布縮放不影響印刷。`);
+      }
+      // Keep one entry point to the existing symbol checker, even for a
+      // figure with many references. Informational suggestions stay neutral.
+      const findings = r?.notation_findings ?? [];
+      if (findings.length) {
+        const grades = findings.map(notationGrade);
+        const kind = grades.includes("err") ? "err" : grades.includes("warn") ? "warn" : "info";
+        const issues = grades.filter(g => g !== "info").length;
+        items.push({ kind, tag: "符號", notation: true,
+          text: issues ? "有 " + issues + " 項需核對論文變數或標記。" : "有 " + findings.length + " 項可登錄至論文變數表。" });
       }
       const barSeries = new Map();
       for (const n of r?.nodes ?? []) {
@@ -1646,6 +1674,18 @@
       return items;
     }
 
+    function locateNode(id) {
+      if (!S.info?.nodes?.some(n => n.id === id)) return;
+      S.qOpen = false;
+      closeAllPopovers();
+      S.selectedNode = id;
+      S.picked = S.selectedGroup = null;
+      renderQualityBar();
+      renderHands();
+      updateNodeBar();
+      refreshModDrawerHint();
+    }
+
     function renderQualityBar() {
       const r = S.info;
       const svg = sheet.firstElementChild;
@@ -1674,6 +1714,7 @@
       }
       qBadge.hidden = false;
       const hasErr = items.some((x) => x.kind === "err");
+      const onlyInfo = items.every(x => x.kind === "info");
       if (!items.length) {
         qBadge.className = "lf-badge ok";
         qBadge.textContent = "品質通過";
@@ -1683,8 +1724,8 @@
         qPanel.hidden = true;
         return;
       }
-      qBadge.className = `lf-badge ${hasErr ? "err" : "warn"}${S.qOpen ? " open" : ""}`;
-      qBadge.textContent = `${hasErr ? "✕" : "⚠"} ${items.length} 個提示 ${S.qOpen ? "▴" : "▾"}`;
+      qBadge.className = `lf-badge ${hasErr ? "err" : onlyInfo ? "info" : "warn"}${S.qOpen ? " open" : ""}`;
+      qBadge.textContent = `${hasErr ? "✕" : onlyInfo ? "ⓘ" : "⚠"} ${items.length} 個提示 ${S.qOpen ? "▴" : "▾"}`;
       qBadge.title = "點擊展開或收合品質提示";
       qBadge.setAttribute("aria-expanded", String(S.qOpen));
       syncBasePill();
@@ -1696,19 +1737,17 @@
         qPanel.append(
           h("div", { class: "lf-qpanel-head" }, `品質與警告（${items.length}）`, closeB),
           h("ul", { class: "lf-qlist" }, ...items.map((it) => h("li", { class: `lf-qitem ${it.kind}` }, h("span", { class: "lf-qtag" }, it.tag), h("span", {}, it.text),
-            it.node ? h("button", {
+            it.notation ? h("button", {
               type: "button", class: "lf-nid lf-nid-btn",
-              title: `在畫布選取 ${it.node}`,
               onclick: () => {
                 S.qOpen = false;
-                closeAllPopovers();
-                S.selectedNode = it.node;
-                S.picked = S.selectedGroup = null;
                 renderQualityBar();
-                renderHands();
-                updateNodeBar();
-                refreshModDrawerHint();
+                openNotationPopover(null, "check");
               },
+            }, "一致性檢查") : it.node ? h("button", {
+              type: "button", class: "lf-nid lf-nid-btn",
+              title: "在畫布選取 " + it.node,
+              onclick: () => locateNode(it.node),
             }, "定位") : null))),
         );
       }
@@ -3127,25 +3166,20 @@
         } else {
           // Tab 3: Consistency check
           if (!findings.length) {
-            body.append(h("div", { class: "lf-icon-empty" }, "所有圖中符號與論文變數表完全一致"));
+            body.append(h("div", { class: "lf-icon-empty" }, "目前沒有符號檢查提示"));
           } else {
             const listEl = h("div", { class: "lf-not-list" });
             findings.forEach((f, idx) => {
-              const sev = f.severity === "error" || f.severity === "err" ? "err" : "warn";
+              const sev = notationGrade(f);
+              const tags = { use_registered: "已有符號", unknown_ref: "找不到變數", unregistered_symbol: "未登錄", unknown_param: "參數", loss_style: "損失函數", hardcoded_reference: "交叉引用", spelling_variants: "拼寫" };
               const item = h("div", { class: `lf-not-finding ${sev}` });
               const headRow = h("div", { class: "lf-not-top" },
-                h("span", { class: `lf-qtag ${sev}` }, f.code || "檢查"),
+                h("span", { class: `lf-qtag ${sev}`, title: f.code }, tags[f.code] || "檢查"),
                 f.node ? h("button", {
                   type: "button",
                   class: "lf-nid lf-nid-btn",
                   title: "在畫布上選取此方塊",
-                  onclick: () => {
-                    S.selectedNode = f.node;
-                    S.picked = null;
-                    S.selectedGroup = null;
-                    renderHands();
-                    updateNodeBar();
-                  },
+                  onclick: () => locateNode(f.node),
                 }, f.node) : null,
               );
               const msgEl = h("div", { class: "lf-not-desc" }, f.message);
@@ -3160,16 +3194,14 @@
                     class: "btn small lf-accent-btn",
                     onclick: () => {
                       const cur = dslGetNodeLabel(S.spec.dsl, f.node);
-                      let next = cur;
-                      if (rawLatex && cur.includes(`$${rawLatex}$`)) {
-                        next = cur.replace(`$${rawLatex}$`, `@${sugId}`);
-                      } else {
-                        next = cur.replace(/\$[^$]+\$/, `@${sugId}`);
+                      const next = bindRegistered(cur, rawLatex, sugId);
+                      if (next === cur) {
+                        toast("找不到可安全替換的原公式，請核對方塊標籤。", { err: true });
+                        return;
                       }
-                      if (next !== cur) {
-                        change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
-                        toast(`已套用 @${sugId}`);
-                      }
+                      closeNotationPopover();
+                      change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
+                      toast("已套用 @" + sugId);
                     },
                   }, `套用 @${sugId}`));
                 }
@@ -3198,9 +3230,8 @@
                         const finalId = res?.id || id;
                         if (f.node && rawLatex) {
                           const cur = dslGetNodeLabel(S.spec.dsl, f.node);
-                          if (cur.includes(`$${rawLatex}$`)) {
-                            change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, cur.replace(`$${rawLatex}$`, `@${finalId}`)); });
-                          }
+                          const next = bindRegistered(cur, rawLatex, finalId);
+                          if (next !== cur) change((sp) => { sp.dsl = dslSetNodeLabel(sp.dsl, f.node, next); });
                         }
                         await loadNotation(true);
                         regIdx = -1;
@@ -3219,7 +3250,8 @@
                 }
               }
 
-              item.append(headRow, msgEl, actRow.childElementCount ? actRow : null);
+              item.append(headRow, msgEl);
+              if (actRow.childElementCount) item.append(actRow);
               listEl.append(item);
             });
             body.append(listEl);

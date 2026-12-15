@@ -42,3 +42,28 @@ test("bars reject blanks without shifting or rounding measurements", () => {
   assert.equal(same[0].node, "b");
   assert.equal(same[0].kind, "warn");
 });
+
+test("symbol checks have one entry point and retain their highest severity", () => {
+  const list = (...levels) => collect({ notation_findings: levels.map(severity => ({ severity })) }, 8);
+  assert.equal(list().length, 0);
+  assert.equal(list("info", "info")[0].kind, "info");
+  const mixed = list("info", "warning");
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].notation, true);
+  assert.equal(mixed[0].kind, "warn");
+  assert.equal(list("warning", "error")[0].kind, "err");
+});
+
+test("a stale notation suggestion never replaces another formula or merges with a suffix", () => {
+  const bind = require("node:vm").runInNewContext(
+    source.slice(source.indexOf("function bindRegistered("), source.indexOf("function collectQualityItems("))
+      + "\nbindRegistered"
+  );
+  assert.equal(bind("$x$ and $y$", "y", "score"), "$x$ and @score");
+  assert.equal(bind("$x$ and $z$", "y", "score"), "$x$ and $z$");
+  assert.equal(bind("$x$ and $z$", "", "score"), "$x$ and $z$");
+  assert.equal(bind("$\\theta$ / $x$", "\\theta", "param"), "@param / $x$");
+  for (const label of ["$y$2", "$y$.old", "$y$:val", "$y$-t", "$y$_k", "$$y$$", "\\$y$"]) {
+    assert.equal(bind(label, "y", "score"), label);
+  }
+});

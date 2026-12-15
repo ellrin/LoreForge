@@ -137,6 +137,9 @@
 .lf-not-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .lf-not-list { display: flex; flex-direction: column; gap: 6px; max-height: 310px; overflow-y: auto; padding-right: 2px; }
 .lf-not-item, .lf-not-finding { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.lf-not-finding.info { border-left: 3px solid var(--accent); }
+.lf-qtag.info, .lf-editor .lf-status button.lf-badge.info { color: var(--accent-text); }
+.lf-qitem .lf-nid-btn { flex: none; }
 .lf-not-finding.warn { border-left: 3px solid var(--warn); }
 .lf-not-finding.err { border-left: 3px solid var(--err); }
 .lf-not-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
