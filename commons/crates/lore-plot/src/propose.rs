@@ -304,7 +304,11 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
         }
         // For tightly clustered positive bar metrics (e.g. F1 0.79..0.87 or Dice 73..88), start
         // the y-axis cleanly below the minimum so small experimental gains stay visually legible.
-        if ptype == "bar" && vals.len() >= 3 && p["yaxis"]["log"].as_bool() != Some(true) {
+        // The renderer includes uncertainty and stack totals in its domain.
+        // A fixed range derived from the means alone would clip both.
+        let needs_extent = p["opts"]["mode"] == "stacked"
+            || p["series"].as_array().is_some_and(|series| series.iter().any(|s| s["err"].is_string()));
+        if ptype == "bar" && !needs_extent && vals.len() >= 3 && p["yaxis"]["log"].as_bool() != Some(true) {
             let vmin = vals.iter().copied().fold(f64::INFINITY, f64::min);
             let vmax = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             if vmin > 0.0 && vmax > vmin && vmin / vmax >= 0.72 {

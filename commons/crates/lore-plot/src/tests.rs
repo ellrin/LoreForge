@@ -792,3 +792,23 @@ fn gif_frames_in_headless_chrome() {
         assert!(crate::figure::spec_in_gif(&gif).is_some());
     }
 }
+
+#[test]
+fn proposed_bars_leave_uncertainty_and_stack_limits_to_the_renderer() {
+    let table = data::import("data.csv", b"id,mean,sd,part\nA,0.99,0.04,0.93\nB,0.97,0.03,0.91\nC,0.95,,0.92\n").unwrap().remove(0);
+    let tables = BTreeMap::from([("t1".to_string(), table)]);
+    let ask = propose::Ask { tables: &tables, sentence: "compare", styles: &[], style: "clean", target: Some("paper"), examples: &[] };
+    let axis = |mode, series: Value| {
+        let reply = json!({"panels":[{"type":"bar", "table":"t1", "x":"id", "mode":mode, "series":series}]});
+        let spec = propose::to_spec(&reply, &ask).unwrap();
+        serde_json::to_value(spec).unwrap()["panels"][0]["yaxis"].clone()
+    };
+    for a in [
+        axis("grouped", json!([{"y":"mean","err":"sd"}])),
+        axis("stacked", json!([{"y":"mean"},{"y":"part"}])),
+    ] {
+        assert!(a["min"].is_null() && a["max"].is_null(), "{a}");
+    }
+    let normal = axis("grouped", json!([{"y":"mean"}]));
+    assert!(normal["min"].is_number() && normal["max"].is_number());
+}
