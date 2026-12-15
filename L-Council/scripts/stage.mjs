@@ -10,7 +10,14 @@ let lastAnchor;
 let lastKey="",lastTime=0,lastState="";
 const canvas=document.createElement("canvas");
 canvas.id="game";canvas.setAttribute("aria-hidden","true");
-
+let contextLost=false,restorePending=false;
+// Keep the meeting and its input mounted while the GPU is unavailable.
+canvas.addEventListener("webglcontextlost",e=>{
+ e.preventDefault();contextLost=true;dirty=true;
+});
+canvas.addEventListener("webglcontextrestored",()=>{
+ if(contextLost){contextLost=false;restorePending=true;dirty=true}
+});
 
 function setup(stage){
  renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false,powerPreference:"low-power"});
@@ -18,13 +25,12 @@ function setup(stage){
  renderer.toneMappingExposure=1.01;
  renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;
  const pmrem=new T.PMREMGenerator(renderer), studio=new RoomEnvironment();
- env=pmrem.fromScene(studio,.045).texture;
+ env=pmrem.fromScene(studio,.045);
  studio.dispose();pmrem.dispose();
  stage.prepend(canvas);
  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=e.clientX};
  canvas.onpointermove=e=>{if(drag!==null){target=T.MathUtils.clamp((e.clientX-drag)*.001,-.18,.18);dirty=true}};
  canvas.onlostpointercapture=()=>{drag=null;target=0;dirty=true};
- canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();failed=true;dirty=true});
 }
 function createWorld(version){
  let seed=15249;
@@ -39,7 +45,7 @@ function createWorld(version){
  const alloy=blend(main,white,light?.23:.105);
  const trim=library?blend(c,C(0xc99855),.78):blend(alloy,b,.18);
  const scene=new T.Scene(), camera=new T.PerspectiveCamera(36,1,.1,175);
- scene.environment=env;scene.environmentIntensity=light?.65:library?.38:.235;
+ scene.environment=env.texture;scene.environmentIntensity=light?.65:library?.38:.235;
  scene.background=navy;scene.fog=new T.FogExp2(blend(navy,library?trim:b,library?.09:.054),city?.032:library?.023:.014);
  const metal=(color,m=.68,r=.29)=>new T.MeshStandardMaterial({color,metalness:m,roughness:r});
  const lit=(color,n=1)=>new T.MeshBasicMaterial({color:color.clone().multiplyScalar(n),toneMapped:false});
@@ -467,16 +473,24 @@ window.LCStage=frame=>{
    for(const info of frame.seatNodes.values()){info.el.style.left=info.x+"px";info.el.style.top=info.y+"px";info.el.style.visibility=""}
    if(world){world.dispose();world=null}lastKey="";lastAnchor=null;lastState="";
   }
-  if(failed)stage.dataset.fallback="true";
+  if(failed||contextLost)stage.dataset.fallback="true";
+  else delete stage.dataset.fallback;
   return false
  }
- if(!v||W<900||H<580||failed||!view.seats.length||view.seats.length>8)return reset();
+ if(!v||W<900||H<580||failed||contextLost||!view.seats.length||view.seats.length>8)return reset();
  // Stabilize the wrapping arc immediately in the low-motion preview.
  if(frame.reducedMotion){
   const who=frame.seatNodes.get(view.seats.find(s=>s.speaking)?.id);
   frame.tableRot=who&&!who.fixed?-who.baseDeg:0;
  }
  try{
+  if(restorePending){
+   // Three has restored the context. Rebuild the generated lighting and scene once.
+   restorePending=false;
+   reset();
+   env?.dispose();renderer?.dispose();env=renderer=null;
+   previous=lastTime=offset=target=0;drag=null;dirty=true;
+  }
   if(!renderer)setup(stage);
   else if(!canvas.isConnected)stage.prepend(canvas);
   stage.classList.add("playing");

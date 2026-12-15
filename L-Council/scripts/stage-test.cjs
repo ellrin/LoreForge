@@ -71,6 +71,24 @@ async function verify(p, port) {
    assert.deepEqual(covered,[],String(width));
    if(covered.length||width===1024)await shot(p,'stage-'+width);
  }
+ if(opts.gpu){
+   const input=p.locator("#say");
+   await input.fill("未送出");
+   const supported=await p.locator("#game").evaluate(canvas=>{
+     window.lossTest=canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context");
+     if(!window.lossTest)return false;
+     window.lossTest.loseContext();return true;
+   });
+   if(supported){
+     await p.locator('#stage[data-fallback="true"]:not(.playing)').waitFor();
+     await p.waitForTimeout(300);
+     await p.evaluate(()=>window.lossTest.restoreContext());
+     await p.locator('#stage.playing:not([data-fallback])').waitFor();
+     assert.equal(await input.inputValue(),"未送出");
+     assert.equal(await p.locator("#stage canvas#game").count(),1);
+   }
+   await input.fill("");
+ }
  await p.setViewportSize({width:880,height:700});await p.waitForTimeout(520);
  await shot(p,'meeting-narrow');
  assert.equal(await p.locator('#stage.playing').count(),0);
@@ -94,9 +112,14 @@ async function verify(p, port) {
   const port=await new Promise((resolve,reject)=>{
    const timer=setTimeout(()=>reject(Error("Local test server did not start")),15000);
    const done=v=>{clearTimeout(timer);resolve(v)};
-   for(const pipe of [server.stderr,server.stdout])pipe.on("data",buf=>{
-    const m=/L-Council on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(buf));if(m)done(Number(m[1]));
+   // stderr may be split mid-address or mid-port. Wait for the complete line.
+   const lines=require("node:readline").createInterface({input:server.stderr});
+   lines.on("line",line=>{
+    const m=/L-Council on http:\/\/127\.0\.0\.1:(\d+)$/.exec(line);
+    if(m)done(Number(m[1]));
    });
+   server.stdout.resume();
+   server.once("exit",(code,signal)=>{clearTimeout(timer);reject(Error("Server exited: "+(signal||code)))});
    server.on("error",e=>{clearTimeout(timer);reject(e)});
   });
   b=await chromium.launch({channel:"chrome",headless:true});
