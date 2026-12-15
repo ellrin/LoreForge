@@ -18,6 +18,7 @@ window.LoreMakeDeck = (() => {
   const LANG = [["zh", "中文"], ["en", "English"]];
   const WAIT_MS = 30000;
   const sc = () => `http://127.0.0.1:${LoreLinks.ports.sc}`;
+  let opening = false;
   let opts = null, pref = null, btn = null, card = null, job = null;
 
   function h(tag, attrs = {}, ...kids) {
@@ -89,6 +90,7 @@ window.LoreMakeDeck = (() => {
     if (!card) return;
     card.remove();
     card = null;
+    who = null;
     btn?.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", away, true);
     document.removeEventListener("keydown", esc, true);
@@ -101,7 +103,13 @@ window.LoreMakeDeck = (() => {
 
   async function toggle() {
     if (card) return close();
-    if (!job && !(await opts.source({ check: true }).catch(() => null))) { LoreShell.toast("先開一篇論文"); return; }
+    if (opening) return;
+    opening = true;
+    try {
+      if (!job && !(await opts.source({ check: true }).catch(() => null))) { LoreShell.toast("先開一篇論文"); return; }
+    } finally {
+      opening = false;
+    }
     card = h("div", { class: "tdk-card", role: "dialog", "aria-label": "做成簡報" });
     document.body.append(card);
     btn.setAttribute("aria-expanded", "true");
@@ -137,7 +145,7 @@ window.LoreMakeDeck = (() => {
   async function reach(onWait) {
     let info = await alive();
     if (info) return info;
-    onWait?.();
+    if (onWait?.() === false) return null;
     await LoreLinks.open("sc", {}, { background: true });
     const end = Date.now() + WAIT_MS;
     while (Date.now() < end) {
@@ -198,10 +206,17 @@ window.LoreMakeDeck = (() => {
     place();
     let styles, ppl;
     try {
-      const info = await reach(() => { list.textContent = ""; list.append(h("span", { class: "tdk-note" }, "正在開啟 L-Slide…")); place(); });
+      // A reopened card can outlive this request. Only the current list owns the choices.
+      const info = await reach(() => {
+        if (!list.isConnected) return false;
+        list.textContent = "";
+        list.append(h("span", { class: "tdk-note" }, "正在開啟 L-Slide…"));
+        place();
+      });
+      if (!list.isConnected) return;
       [styles, ppl] = await Promise.all([bases(info), people()]);
     } catch {
-      if (!card) return;
+      if (!list.isConnected) return;
       list.textContent = "";
       list.append(h("span", { class: "tdk-note" }, "L-Slide 沒有開啟"));
       direct.remove();
@@ -212,7 +227,7 @@ window.LoreMakeDeck = (() => {
       place();
       return;
     }
-    if (!card) return;
+    if (!list.isConnected) return;
     if (ppl?.people?.length) {
       const pick = (label, cur) => {
         const s = h("select", { "aria-label": label }, h("option", { value: "" }, "—"), ...ppl.people.map((p) => h("option", { value: p.id, selected: p.id === cur }, p.name)));
@@ -260,7 +275,7 @@ window.LoreMakeDeck = (() => {
     if (want) pref.set("style", want);
     go.disabled = direct.disabled = !styles.length;
     place();
-    go.focus();
+    if (document.activeElement === btn || document.activeElement === document.body) go.focus();
   }
 
   /** Ask L-Slide for the deck; `engine` = 改用本機／改用 Claude after a route failed. */
