@@ -417,14 +417,20 @@ writable = true
     async fn a_draft_for_a_page_says_how_it_sits_on_it() {
         // made for a page 500 pt wide of ratio 3:2: the answer carries the smallest text on that
         // page; without a page it carries none
-        let e = setup(scripted(vec![kind("flow"), graph_reply(), kind("flow"), graph_reply()]));
+        // A draft can request a second layout for readability. Keep the
+        // two independent model conversations out of each other's queues.
+        let fixture = || setup(scripted(vec![kind("flow"), graph_reply(), graph_reply()]));
+        let e = fixture();
         let out = e.dir.path().join("out");
         let made = run_on_page(e.app.clone(), &out, &["t.flowrefs:f03".to_string()], Some((500.0, (3, 2))), &mut |_, _, _| {}).await.unwrap();
         assert_eq!(made[0].error, "");
         let told: Value = serde_json::from_str(&std::fs::read_to_string(out.join("t_flowrefs_f03.told.json")).unwrap()).unwrap();
         assert!(told["page"]["text_pt"].as_f64().is_some_and(|t| t > 0.0), "{}", told["page"]);
+        let e = fixture();
         let out2 = e.dir.path().join("out2");
-        go(&e, &out2, &["t.flowrefs:f03".to_string()]).await;
+        let second = go(&e, &out2, &["t.flowrefs:f03".to_string()]).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].error, "");
         let told: Value = serde_json::from_str(&std::fs::read_to_string(out2.join("t_flowrefs_f03.told.json")).unwrap()).unwrap();
         assert!(told["page"]["text_pt"].is_null(), "{}", told["page"]);
     }
