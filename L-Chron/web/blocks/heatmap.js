@@ -65,7 +65,7 @@ ChronBlocks.add("heatmap", {
         } else {
           const lv = cell.n === 0 ? "" : cell.n / max > 0.66 ? "l3" : cell.n / max > 0.33 ? "l2" : "l1";
           const td = cell.key === todayKey ? " today" : "";
-          squares += `<i class="${lv}${td}" data-d="${cell.key}" data-n="${cell.n}" title="${cell.key}：${cell.n} 筆"></i>`;
+          squares += `<i class="${lv}${td}" role="button" tabindex="0" aria-label="${cell.key}　${cell.n} 筆" data-d="${cell.key}" data-n="${cell.n}" title="${cell.key}：${cell.n} 筆"></i>`;
         }
       }
     }
@@ -89,8 +89,12 @@ ChronBlocks.add("heatmap", {
     const stat = el.querySelector(".heat-stat");
     const base = stat.textContent;
     el.querySelectorAll(".heat i:not(.pad)").forEach((cell) => {
-      cell.onmouseenter = () => { stat.textContent = `${cell.dataset.d} · ${cell.dataset.n} 筆`; };
-      cell.onmouseleave = () => { stat.textContent = base; };
+      cell.onclick = () => ctx.open("timeline", { date: cell.dataset.d, zoom: "day" });
+      cell.onkeydown = e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); cell.click(); }
+      };
+      cell.onfocus = cell.onmouseenter = () => { stat.textContent = `${cell.dataset.d} · ${cell.dataset.n} 筆`; };
+      cell.onblur = cell.onmouseleave = () => { stat.textContent = base; };
     });
   },
 });

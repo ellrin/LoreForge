@@ -226,15 +226,23 @@
       const blk = document.createElement("section");
       blk.className = "blk blk-type-timeline";
       const f = S.filter.milestone;
+      const date = S.filter.date;
       const seg = ["day", "week", "month"].map((z) => `<button data-z="${z}" aria-pressed="${z === zoom}">${{ day: "日", week: "週", month: "月" }[z]}</button>`).join("");
-      blk.innerHTML = `<div class="blk-title">時間軸<span class="seg" style="margin-left:8px">${seg}</span>${f ? `<span class="chip">篩選：${esc(ctx.mname(f))} <button class="ghost chip-x" title="清除篩選">✕</button></span>` : ""}</div>`;
+      blk.innerHTML = `<div class="blk-title">時間軸<span class="seg" style="margin-left:8px">${seg}</span>${date || f ? `<span class="chip">篩選：${esc(date || ctx.mname(f))} <button class="ghost chip-x" title="清除篩選">✕</button></span>` : ""}</div>`;
       blk.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => select(pid, "timeline", { ...S.filter, zoom: b.dataset.z })));
       const x = blk.querySelector(".chip-x");
       if (x) x.onclick = () => select(pid, "timeline", { zoom });
       v.append(blk);
       const q = { zoom };
       if (f) q.milestone = f;
-      ChronTimeline.draw(blk, await ChronApi.timeline(pid, q), ctx, { zoom });
+      if (date) q.from = q.to = date;
+      try {
+        ChronTimeline.draw(blk, await ChronApi.timeline(pid, q), ctx, { zoom, expand: !!date });
+      } catch (err) {
+        const error = document.createElement("p");
+        error.textContent = "時間軸讀取失敗：" + err.message;
+        blk.append(error);
+      }
     } else if (S.view === "milestones") {
       const g = document.createElement("div"); g.className = "grid"; v.append(g);
       g.append(await ChronBlocks.render({ type: "milestones", span: 12, show: "pct+status" }, ctx));

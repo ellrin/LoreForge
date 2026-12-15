@@ -81,7 +81,10 @@ window.ChronApi = (function () {
 
     // timeline, digests, feed
     async timeline(pid, q) {
-      if (demo) { await loadDemo(); return D().timeline(pid); }
+      if (demo) {
+        await loadDemo();
+        return D().timeline(pid).filter(c => (!q?.from || c.start >= q.from) && (!q?.to || c.start <= q.to));
+      }
       const { range, zoom = "day", ...rest } = q || {};
       const p = new URLSearchParams({ from: back(spanOf[range] || zoomSpan[zoom] || 30), to: back(0), zoom, ...rest });
       return (await live(`/api/projects/${pid}/timeline?${p}`)).reverse();
