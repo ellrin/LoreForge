@@ -498,6 +498,9 @@ pub async fn create(State(s): State<Shared>, Body(b): Body<CreateIn>) -> Res<Jso
         }
         return Err(e.into());
     }
+    if let Err(e) = super::portraits::assign(&s, &meeting) {
+        eprintln!("lc-server: 套用圖庫時部分席位改用預設頭像 ({})", e.kind());
+    }
     s.jobs.start(&job);
     Ok(Json(json!({ "meeting": meeting, "job": job.id })))
 }

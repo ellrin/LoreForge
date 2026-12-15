@@ -7,6 +7,9 @@ edition.workspace = true
 # JSON API of docs/l-council.md §5.3. Handlers are plain async fns over `Shared`.
 
 [dependencies]
+base64 = "0.22"
+rand = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 lc-core.workspace = true
 lore-home.workspace = true
 lore-llm.workspace = true
