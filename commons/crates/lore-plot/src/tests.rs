@@ -372,9 +372,19 @@ fn every_katex_font_is_compiled_in() {
     // the editor opens inside an app page: the page's own .statusbar (L-Paper: margin-top 32px,
     // no side padding, sticky) left an empty band above the editor's status line and its text at the edge
     let css = include_str!("../../../ui/plot/editor.css");
-    assert!(css.contains(".lp-editor .lp-status { position: static; margin: 0; padding: 6px 16px 8px;"), "editor.css resets the host's statusbar");
     let flow = include_str!("../../../ui/flow/editor.css");
-    assert!(flow.contains(".lf-editor .lf-status { position: static; margin: 0; padding: 6px 16px 8px;"), "flow editor.css resets the host's statusbar");
+    for (style, selector) in [(css, ".lp-editor .lp-status {"), (flow, ".lf-editor .lf-status {")] {
+        let block = style.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+        assert!(block.contains("position: static;") && block.contains("margin: 0;"), "{selector}");
+        // Compact and full-size editors can have different insets. The host
+        // must never remove padding on either side of the editor status line.
+        let padding = block.split_once("padding:").unwrap().1.split_once(';').unwrap().0;
+        let sides: Vec<_> = padding.split_whitespace().collect();
+        for idx in [1, 3] {
+            let value = sides.get(idx).or_else(|| sides.get(1)).unwrap_or(&sides[0]);
+            assert!(value.strip_suffix("px").unwrap().parse::<f64>().unwrap() > 0., "{selector}");
+        }
+    }
 }
 
 // ── figures in documents ─────────────────────────────────────────────────
