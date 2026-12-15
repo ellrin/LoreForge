@@ -406,7 +406,13 @@ pub(crate) fn loreforge_home() -> lore_home::Home {
     if std::env::var_os("LOREFORGE_PRIVATE").is_none() {
         return lore_home::Home::at(std::env::temp_dir().join(format!("pc-unit-home-{}", std::process::id())));
     }
-    lore_home::Home::discover(Path::new(env!("CARGO_MANIFEST_DIR")))
+    lore_home::Home::discover(discovery_start(option_env!("LOREFORGE_BUILD_HOME")))
+}
+
+// Local worktree builds may point at a permanent checkout. Home::discover still
+// prefers runtime overrides. Do not redirect bundled UI or the unit-test home.
+fn discovery_start(build_home: Option<&str>) -> &Path {
+    Path::new(build_home.filter(|v| !v.is_empty()).unwrap_or(env!("CARGO_MANIFEST_DIR")))
 }
 
 /// Interface fonts from LoreForge `private/shared/fonts.toml` (CSS variables; linked after styles.css).
@@ -4291,6 +4297,14 @@ pub async fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_build_separates_checkout_and_packaged_resources() {
+        assert_eq!(discovery_start(None), discovery_start(Some("")));
+        assert_eq!(discovery_start(None), Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert_eq!(discovery_start(Some("checkout")), Path::new("checkout"));
+        assert!(Paths::from_repo().ui.join("index.html").is_file());
+    }
 
     #[test]
     fn rejecting_writes_the_old_paragraph_back_and_checks_it() {
