@@ -273,9 +273,10 @@
         readOnly = !!o.readOnly;
         const name = o.user?.name || "Author";
         const file = new File([bytes], "document.docx", { type: DOCX_TYPE });
+        let instance;
         await new Promise((resolve, reject) => {
           try {
-            sd = new root.SuperDoc({
+            instance = sd = new root.SuperDoc({
               selector: "#doc",
               documentMode: readOnly ? "viewing" : "editing",
               telemetry: { enabled: false },
@@ -283,11 +284,14 @@
               ...(o.print ? { layoutEngineOptions: { virtualization: { enabled: false } } } : {}),
               user: { name, email: name.replace(/\s+/g, "").toLowerCase() + "@localhost" },
               documents: [{ id: "doc", type: "docx", data: file }],
-              onReady: () => resolve(),
+              // SuperDoc still queues initial comments and tracked changes on
+              // this turn. Let them finish before a caller can export/close.
+              onReady: () => setTimeout(resolve, 0),
               onException: (e) => { emit("error", e?.error ?? e); reject(e?.error ?? e); },
             });
           } catch (e) { reject(e); }
         });
+        if (!sd || sd !== instance) throw new DOMException("Document closed during load", "AbortError");
         ed = sd.activeEditor;
         initialBodySectPr = ed.state.doc.attrs?.bodySectPr ?? (ed.converter?.bodySectPr ? JSON.parse(JSON.stringify(ed.converter.bodySectPr)) : null);
         lastBodySectPrJson = JSON.stringify(initialBodySectPr);
