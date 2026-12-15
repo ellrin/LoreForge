@@ -1896,7 +1896,8 @@ mod tests {
         let o = offer_queries(&cx, M, &seat(&cx, "expert-1"), &five[SEAT_OPEN..]).unwrap();
         assert_eq!(o.queued, 0);
         // the meeting as a whole has at most MEETING_OPEN open
-        assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["溫度與午後氣溫的關係 abc", "光照對遮蔭效果的影響 xyz"])).unwrap().queued, 2);
+        let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["溫度與午後氣溫的關係 abc", "光照對遮蔭效果的影響 xyz"])).unwrap();
+        assert_eq!((o.queued, o.over), (1, 1), "one new lookup per brief");
         assert_eq!(offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["土壤水分的量測方式 def"])).unwrap().queued, 1);
         let o = offer_queries(&cx, M, &seat(&cx, "expert-2"), &qs(&["第四題超過單席上限 ghi"])).unwrap();
         assert_eq!((o.queued, o.over), (0, 1), "this seat has SEAT_OPEN open");

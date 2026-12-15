@@ -805,7 +805,7 @@ mod tests {
             assert!(!spec.default.is_empty() && spec.label.is_some() && spec.purpose.is_some(), "{id}");
         }
         assert!(t.task[task::SEARCH].needs.web && t.task[task::SEARCH].offline == Some(false));
-        assert!(t.task[task::SPEAK].default.starts_with("local:") && t.task[task::GHOST].default.starts_with("agy:"));
+        assert!(t.task[task::SPEAK].default.starts_with("local:") && t.task[task::GHOST].default == "tier:balanced");
         // the author's file adds to the table; a broken one is an error, not a panic
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("tasks.toml");
