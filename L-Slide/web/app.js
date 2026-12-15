@@ -1047,7 +1047,10 @@ function onPointerMove(ev) {
         return { o, f: { ...drag.starts[i].f }, el };
       });
     }
-    if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+    const lockY = ev.shiftKey && Math.abs(dx) > Math.abs(dy);
+    const lockX = ev.shiftKey && !lockY;
+    if (lockY) dy = 0;
+    if (lockX) dx = 0;
     const b = bbox(drag.starts.map((s) => s.f));
     const guides = [];
     const skipSnap = drag.duped ? !S.snap : noSnap;
@@ -1057,6 +1060,16 @@ function onPointerMove(ev) {
       const syv = snap1([b.y + dy, b.y + dy + b.h / 2, b.y + dy + b.h], L.ys, tol);
       if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); } else if (S.grid) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
       if (syv) { dy += syv.d; guides.push({ h: syv.line }); } else if (S.grid) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
+    }
+    // Shift constrains the final position, even after snapping a copy or group.
+    if (lockX || lockY) {
+      if (lockX) dx = 0;
+      if (lockY) dy = 0;
+      for (let i = guides.length - 1; i >= 0; --i) {
+        const g = guides[i];
+        const adjustsX = g.spacing ? g.axis === "h" : g.v != null;
+        if (adjustsX ? lockX : lockY) guides.splice(i, 1);
+      }
     }
     if (drag.duped) {
       for (const s of drag.cloneStarts) {
