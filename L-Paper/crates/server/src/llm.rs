@@ -489,10 +489,16 @@ mod tests {
         for id in ["pc-compose-paragraph", "pc-soft-check", "pc-decompose", "pc-outline", "pc-caption", "pc-thesis-check", "pc-ref-queries", "pc-ref-rank", "pc-ref-notes", "pc-cite-extract", "pc-engine-test", "pc-book-plan", "pc-book-suggest", "pc-book-chapter"] {
             assert!(t.task.contains_key(id), "{id}");
         }
-        // Cloud tasks default to AGY via lore-llm model_tiers (tier:balanced), falling back to Claude.
+        // Keep the aliases until planning so shared tier overrides apply at request time.
         for id in ["pc-outline", "pc-ref-queries", "pc-ref-rank", "pc-cite-extract", "pc-book-plan", "pc-book-suggest", "pc-book-chapter", "pc-compose-paragraph"] {
-            assert_eq!(t.task[id].default, "agy:gemini-4-hydrogen-medium", "{id}");
-            assert_eq!(t.task[id].fallback.as_deref(), Some("claude:sonnet"), "{id}");
+            assert_eq!(t.task[id].default, "tier:balanced", "{id}");
+            assert_eq!(t.task[id].fallback.as_deref(), Some("tier:fallback-balanced"), "{id}");
+            let mut settings = lore_llm::shared::EngineSettings::default();
+            settings.tiers.insert("balanced".into(), "agy:primary-test".into());
+            settings.tiers.insert("fallback-balanced".into(), "claude:sonnet".into());
+            let plan = lore_llm::router::plan(id, &t.task[id], None, &RouteOptions::default(), Some(&settings));
+            assert_eq!(plan.candidates.first().map(String::as_str), Some("agy:primary-test"), "{id}");
+            assert!(plan.candidates.iter().any(|c| c == "claude:sonnet"), "{id}");
         }
     }
 
@@ -540,7 +546,7 @@ mod tests {
         let id = |r: Result<Route, String>| r.unwrap().provider.id();
         // as before: the task's order, and the engine switch's words
         let auto = id(l.route_engine_with(&f, polish, None).await);
-        assert_eq!(auto, "mock:selected");
+        assert_eq!(auto, "mock:agy-med");
         assert_eq!(id(l.route_engine_with(&f, polish, Some("auto")).await), auto);
         assert_eq!(id(l.route_engine_with(&f, polish, Some("local")).await), "mock:current");
         assert_eq!(id(l.route_engine_with(&f, polish, Some("subscription")).await), "mock:subscription");

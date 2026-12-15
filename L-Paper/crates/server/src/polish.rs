@@ -345,10 +345,10 @@ mod tests {
     }
 
     #[test]
-    fn the_polish_task_is_a_create_task_claude_first() {
+    fn the_polish_task_uses_the_balanced_tier_with_local_fallback() {
         let t = Llm::task_table(None).unwrap();
         let spec = &t.task[lore_polish::TASK];
-        assert_eq!((spec.class, spec.default.as_str(), spec.fallback.as_deref()), (Some(lore_llm::TaskClass::Create), "claude:selected", Some("local:current")));
+        assert_eq!((spec.class, spec.default.as_str(), spec.fallback.as_deref()), (Some(lore_llm::TaskClass::Create), "tier:balanced", Some("local:current")));
     }
 
     /// A profile in memory over `root/profile`: the author's rows, one guide row that slipped
