@@ -1332,6 +1332,48 @@ fn collect_planned_floats(sess: &Session) -> Vec<PlannedFloat> {
 
 // ── Headless generators (flow & plot) ───────────────────────────────────────
 
+// Automatic figures use \linewidth in a regular figure. A two-column
+// template's full text width would silently shrink labels on inclusion.
+async fn figure_page(dir: &Path) -> crate::texmeasure::Page {
+    if let Ok(page) = crate::texmeasure::page(dir).await {
+        return page;
+    }
+    let main = std::fs::read_to_string(pc_core::open::main_file(dir)).unwrap_or_default();
+    let geom = pc_core::table_layout::DocGeometry::from_main_tex(&main);
+    crate::texmeasure::Page {
+        column_mm: geom.single_pt * crate::texmeasure::PT_MM,
+        text_mm: geom.wide_pt * crate::texmeasure::PT_MM,
+        height_mm: 0.0, // unknown, use the proposal's normal height limit
+    }
+}
+
+fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, page: crate::texmeasure::Page) {
+    let (Some(w), Some(h)) = (size.w, size.h) else { return };
+    let target = page.column_mm;
+    if count == 0 || !target.is_finite() || target < 60.0 || target >= w {
+        return;
+    }
+    let cols = grid["cols"].as_u64().unwrap_or(1).clamp(1, count as u64) as usize;
+    let gap = grid["gap"].as_f64().unwrap_or(8.0).max(0.0);
+    let old_rows = count.div_ceil(cols);
+    // Keep long ticks' vertical allowance. Reflow narrow panels only when
+    // the additional rows still leave space for the caption on the page.
+    let limit = if page.height_mm > 0.0 { page.height_mm * 0.8 } else { 225.0 };
+    let row = (h + gap) / old_rows as f64 - gap;
+    let preferred = ((target + gap) / (54.0 + gap)).floor().max(1.0) as usize;
+    for n in preferred.min(cols)..cols {
+        let rows = count.div_ceil(n);
+        let height = (row + gap) * rows as f64 - gap;
+        if height <= limit && grid.is_object() {
+            grid["cols"] = serde_json::json!(n);
+            grid["rows"] = serde_json::json!(rows);
+            size.h = Some(height);
+            break;
+        }
+    }
+    size.w = Some(target);
+}
+
 async fn generate_flow_pdf(
     s: &Shared,
     dir: &Path,
@@ -1495,6 +1537,10 @@ async fn generate_plot_pdf(
                 m.entry("multicolor").or_insert(Value::Bool(true));
             }
         }
+    }
+
+    if let (Some(size), Some(grid)) = (spec.size.as_mut(), spec.rest.get_mut("grid")) {
+        fit_plot_column(size, grid, spec.panels.len(), figure_page(dir).await);
     }
 
     let figs = dir.join("figures");
@@ -2417,6 +2463,34 @@ mod tests {
     use super::*;
     use pc_core::draft::figures::{FigurePlan, Status};
     use pc_core::draft::pending::{Hole, PendingStatus};
+
+    #[test]
+    fn new_plots_fit_the_actual_column_without_resizing_small_charts() {
+        let page = crate::texmeasure::parse_page("PCW columnwidth 372pt\nPCW textwidth 372pt\nPCW textheight 650pt").unwrap();
+        let mut size = lore_plot::Size { w: Some(175.0), h: Some(79.0) };
+        let mut grid = serde_json::json!({"cols": 2, "rows": 1, "gap": 8, "labels": "a"});
+        fit_plot_column(&mut size, &mut grid, 2, page);
+        assert_eq!(size, lore_plot::Size { w: Some(130.7), h: Some(79.0) });
+        assert_eq!(grid["cols"], 2);
+        size.w = Some(95.0);
+        fit_plot_column(&mut size, &mut grid, 1, page);
+        assert_eq!(size.w, Some(95.0));
+    }
+
+    #[test]
+    fn narrow_columns_stack_panels_only_if_the_caption_still_fits() {
+        let page = crate::texmeasure::parse_page("PCW columnwidth 252pt\nPCW textwidth 516pt\nPCW textheight 650pt").unwrap();
+        let mut size = lore_plot::Size { w: Some(172.0), h: Some(76.0) };
+        let mut grid = serde_json::json!({"cols": 2, "rows": 1, "gap": 8, "labels": "a"});
+        fit_plot_column(&mut size, &mut grid, 2, page);
+        assert_eq!(size.w, Some(88.6));
+        assert_eq!(size.h, Some(160.0));
+        assert_eq!(grid, serde_json::json!({"cols": 1, "rows": 2, "gap": 8, "labels": "a"}));
+        let mut grid = serde_json::json!({"cols": 3, "rows": 1, "gap": 8});
+        let mut size = lore_plot::Size { w: Some(178.0), h: Some(85.0) };
+        fit_plot_column(&mut size, &mut grid, 3, page);
+        assert_eq!((grid["cols"].as_u64(), size.h), (Some(2), Some(178.0)));
+    }
 
     fn tmp_paper(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("pc-autofloats-{tag}-{}", std::process::id()));
