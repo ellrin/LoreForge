@@ -22,6 +22,7 @@ async function run() {
     const web = process.env.CHRON_WEB || "L-Chron/web";
     await p.route("**/*", route=>{
       const u=new URL(route.request().url()), n=u.pathname.substring(1)||"index.html";
+      if (u.host!=="chron.test") errors.push("unexpected external request");
       if (u.host!=="chron.test" || !/^[\w./-]+$/.test(n) || n.includes("..")) return route.abort();
       if (n==="api/projects") {
         if (count===-1) return route.fulfill({status:503,json:{error:"測試中斷"}});
@@ -133,6 +134,23 @@ async function run() {
     await p.waitForSelector(".tl-cell.open");assert.equal(await p.locator(".tl-cell").count(),1);
     await click(".chip-x");await p.waitForFunction(()=>document.querySelectorAll(".tl-cell").length>5);
     await click("[data-z=week]");await p.waitForSelector('[data-z=week][aria-pressed=true]');
+    await click('[data-view="settings"]');
+    await p.waitForSelector("#study-project");
+    assert(await p.isDisabled("#study-project"));
+    await ev(async () => {
+      const host=document.createElement("div");document.body.append(host);
+      const project={id:"p_test",tags:["other"],anchor:[{name:"新日期"}],layout:"l_changed",intake:{draft:1}};
+      window.saved=[];
+      const api={isDemo:()=>false,project:async()=>({project}),putProject:async p=>{window.saved.push(p);Object.assign(project,p)}};
+      await ChronViews.settings(host,{api,pid:project.id,project:{...project,anchor:[],layout:"l_old"},reloadProjects:()=>{}});
+      const box=host.querySelector("#study-project");
+      box.checked=true;await box.onchange();box.checked=false;await box.onchange();
+    });
+    const saved=await ev(()=>window.saved);
+    assert.deepEqual(saved[0].tags,["other","kind:learning"]);
+    assert.deepEqual(saved[1].tags,["other"]);
+    assert.equal(saved[1].layout,"l_changed");
+    assert.equal(saved[1].anchor[0].name,"新日期");
     assert.deepEqual(errors,[]);
     console.log("project dashboard, timeline, quick preview, rail and deep links passed");
   } finally {

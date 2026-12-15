@@ -18,10 +18,11 @@ window.ChronCity = (function () {
     }
     rows.forEach((row, i) => {
       const [u,v] = rows.length === 1 ? [0,0] : lots[i];
-      const h = row.pct == null ? 0 : Math.min(100, Math.max(0, row.pct)) * 1.52;
+      const activityOnly = row.pct == null && !row.incomplete && row.days != null;
+      const h = activityOnly ? row.days * 152 / 7 : Math.min(100, Math.max(0, row.pct ?? 0)) * 1.52;
       const windows = [];
       for (let z = 4; z < h; z += 4) if (random() > .25) windows.push([z, random() * .72]);
-      blocks.push({ u, v, h, w: 32, row, windows });
+      blocks.push({ u, v, h, w: 32, row, windows, activityOnly });
     });
     return blocks;
   }
@@ -83,6 +84,10 @@ window.ChronCity = (function () {
         for (const i of [si > 0 ? 1 : 3, co > 0 ? 2 : 0]) {
           const j = (i+1)%4;
           const face = [bottom[i],bottom[j],roof[j],roof[i]];
+          if (b.activityOnly) {
+            path(face, color(col,.92), .9, color(col,.055));
+            continue;
+          }
           path(face,null,0,bg);
           path(face,color(col,row ? .76 : .25),.65,color(col,(i%2 ? .11 : .24)*(row ? 1 : .25)));
           if (!row) continue;

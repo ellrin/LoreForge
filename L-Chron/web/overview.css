@@ -65,7 +65,7 @@
 .ov-city {width:100%;flex:1 1 0;min-height:235px;display:block}
 .ov-foot {min-height:50px;position:relative;padding-top:23px}
 .ov-foot:before {content:"";position:absolute;top:6px;left:0;right:0;height:5px;border-top:1px solid var(--rule);background:repeating-linear-gradient(to right,var(--rule) 0 1px,transparent 1px 1%)}
-.ov-foot small {flex-shrink:0}
+.ov-foot small {min-width:0;flex:0 1 auto}.ov-foot button {min-width:0;max-width:56%}
 .ov-bottom {border-top:1px solid var(--line-strong);min-height:70px;padding:8px 10px;gap:14px;color:var(--muted)}
 .ov-bottom .quick-wrap {flex:1;min-width:0;flex-direction:column-reverse}
 .ov-bottom .quick {border:0;background:none;backdrop-filter:none;padding-left:4px}

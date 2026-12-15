@@ -7,7 +7,7 @@ window.ChronOverview = (function () {
   const pad = i => String(i).padStart(2, "0");
   const shortDate = iso => iso.slice(5).replace("-", "/");
   const day = (iso, ago) => new Date(Date.parse(iso) - ago * 86400000).toISOString().slice(0, 10);
-  const learning = p => (p.tags || []).some(t => ["kind:learning", "學習", "學習計畫"].includes(t));
+  const learning = p => !p.tags?.includes("kind:project") && (p.tags || []).some(t => ["kind:learning", "學習", "學習計畫"].includes(t));
 
   function list(cards) {
     let study = 0, projects = 0;
@@ -129,7 +129,7 @@ window.ChronOverview = (function () {
         <div><button data-switch>${view.trend?"返回城市":"十二週趨勢"}</button>
         ${view.trend||reduced?"":`<button data-motion aria-label="切換城市旋轉" aria-pressed="${!view.paused}">${view.paused?"旋轉":"暫停"}</button>`}</div>
         </div>${view.trend ? trendHtml(r) : '<canvas class="ov-city" role="img" aria-label="專案進度城市，塔高表示進度"></canvas>'}
-        <div class="ov-foot"><small>${view.trend?"色深代表筆數":"塔高　／　目標進度"}</small>
+        <div class="ov-foot"><small>${view.trend?"色深代表筆數":current.some(r=>r.pct==null && !r.incomplete)?"實塔為進度，線框為近七日活動":"塔高　／　目標進度"}</small>
         ${nearest ? `<button class="ov-${nearest.tone}" data-index="${nearest.index}" data-open="milestones">${esc(nearest.name)}　${label(nearest)}</button>`:""}</div>`;
       if (!view.trend) city = ChronCity.mount(get(".ov-city"),current,view,id=>open(id,"dashboard"));
     }
@@ -142,7 +142,12 @@ window.ChronOverview = (function () {
       if (b.dataset.day) return open(r.id,"timeline",{ date:b.dataset.day,zoom:"day" });
       if (b.dataset.page) { view.page+=Number(b.dataset.page); draw(); }
       if (b.hasAttribute("data-switch")) { view.trend=!view.trend; detail(); }
-      if (b.hasAttribute("data-trend")) { active=r; view.trend=true; detail(); }
+      if (b.hasAttribute("data-trend")) {
+        active=r;
+        if (!get("#qin").value && !get("#qprev").children.length) dest.value=r.id;
+        view.trend=true;
+        detail();
+      }
       if (b.hasAttribute("data-motion")) {
         view.paused=!view.paused;
         b.setAttribute("aria-pressed", String(!view.paused));
@@ -158,5 +163,5 @@ window.ChronOverview = (function () {
     draw();
     return () => { stop(); get(".ov-body").onclick=null; };
   }
-  return { show, view };
+  return { show, view, learning };
 })();
