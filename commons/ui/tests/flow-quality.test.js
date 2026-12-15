@@ -29,3 +29,16 @@ test("brace members and targets have implicit connections", () => {
   const brace = { ...block("brace1"), module: "brace", params: { gathers: ["a", "x"], toward: "y" } };
   assert.equal(collect({ ...graph, nodes: [...graph.nodes, block("y"), brace] }, 7).length, 0);
 });
+
+test("bars reject blanks without shifting or rounding measurements", () => {
+  const series = (values, id = "a") => ({ id, module: "chart", params: { chart: "bars", values } });
+  const check = values => collect({ nodes: [series(values)] }, 7);
+  for (const values of [[], [0, "", 1], [null], [-1], [false], [NaN], Array(13).fill(1)]) {
+    assert.equal(check(values)[0].kind, "err");
+  }
+  assert.equal(check([0, 0.000002]).length, 0);
+  assert.equal(collect({ nodes: [series([0.80135]), series([0.80136], "b")] }, 7).length, 0);
+  const same = collect({ nodes: [series([2, 3, 2]), series([2, 3, 2], "b")] }, 7);
+  assert.equal(same[0].node, "b");
+  assert.equal(same[0].kind, "warn");
+});

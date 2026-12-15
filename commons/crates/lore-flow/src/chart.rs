@@ -222,6 +222,35 @@ fn sigmoid(z: f64) -> f64 {
     1.0 / (1.0 + (-z).exp())
 }
 
+// Keep positional correspondence between measurements and labels. Never make
+// up a height, shift later measurements left, or silently truncate a series.
+fn bar_values(params: &BTreeMap<String, Value>) -> Option<Vec<f64>> {
+    let values = match params.get("values")? {
+        Value::Array(v) => v.clone(),
+        Value::String(v) => v.trim().trim_start_matches('[').trim_end_matches(']').split(',').map(|x| Value::String(x.trim().into())).collect(),
+        _ => return None,
+    };
+    let labels = get_list(params, "labels");
+    if !(1..=12).contains(&values.len()) || (!labels.is_empty() && labels.len() != values.len()) {
+        return None;
+    }
+    values.iter().map(|value| {
+        let n = match value {
+            Value::Number(n) => n.as_f64()?,
+            Value::String(s) => s.trim().parse::<f64>().ok()?,
+            _ => return None,
+        };
+        (n.is_finite() && n >= 0.0).then_some(n)
+    }).collect()
+}
+
+fn data_slot(w: f64, h: f64, ink: &str) -> Vec<Object> {
+    let mut c = Ctx { w, h, ink, out: Vec::new() };
+    c.label("No data", 0.0, w, (h - LABEL_H) / 2.0);
+    c.out[0].name = "chart".into();
+    c.out
+}
+
 /// The shapes of one chart in a `w` × `h` box (pt, origin top-left), drawn in `ink` (`RRGGBB`)
 /// with the series in the document palette. `params` are the block's (`chart`, `n`, `labels`,
 /// …). Object ids are 0 and names `chart`, `chart-2` …. Empty = no such chart (the block then
@@ -288,19 +317,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
             c.labels(&names, &a, n);
         }
         "bars" => {
-            let mut vals: Vec<f64> = get_list(params, "values")
-                .iter()
-                .filter_map(|v| match v {
-                    Value::Number(n) => n.as_f64(),
-                    Value::String(s) => s.trim().parse().ok(),
-                    _ => None,
-                })
-                .map(|v| v.max(0.0))
-                .take(12)
-                .collect();
-            if vals.is_empty() {
-                vals = vec![0.5, 0.8, 0.6, 0.9, 0.4];
-            }
+            let Some(vals) = bar_values(params) else { return data_slot(w, h, &ink) };
             let top = vals.iter().copied().fold(1.0, f64::max);
             let each = get_str(params, "colors").is_some_and(|s| s.eq_ignore_ascii_case("each"));
             if axes {
@@ -557,19 +574,7 @@ pub fn objects_with(
 
     // Pre-parse bars values so cell count drives adaptive label sizing.
     let bar_vals: Vec<f64> = if kind == "bars" {
-        let mut vals: Vec<f64> = get_list(params, "values")
-            .iter()
-            .filter_map(|v| match v {
-                Value::Number(n) => n.as_f64(),
-                Value::String(s) => s.trim().parse().ok(),
-                _ => None,
-            })
-            .map(|v| v.max(0.0))
-            .take(12)
-            .collect();
-        if vals.is_empty() {
-            vals = vec![0.5, 0.8, 0.6, 0.9, 0.4];
-        }
+        let Some(vals) = bar_values(params) else { return data_slot(w, h, &ink) };
         vals
     } else {
         Vec::new()
@@ -924,6 +929,19 @@ mod tests {
     }
 
     #[test]
+    fn invalid_bars_show_a_data_slot_in_both_renderers() {
+        for v in [json!([]), json!([1,null,2]), json!("1,,2"), json!([1,-1]), json!(["NaN"]), json!(vec![1;13])] {
+            let params = p(&[("chart", json!("bars")), ("values", v)]);
+            for out in [objects(&params, 90., 60., "111111"), objects_with(&params, 90., 60., "111111", 1., None)] {
+                assert_eq!(out.len(), 1);
+                assert!(matches!(out[0].kind, Kind::Text(_)));
+            }
+        }
+        assert_eq!(bar_values(&p(&[("values", json!([0, "0.123456"]))])), Some(vec![0., 0.123456]));
+        assert!(bar_values(&p(&[("values", json!([1])), ("labels", json!(["a","b"]))])).is_none());
+    }
+
+    #[test]
     fn bars_follow_their_values() {
         let os = make(&[("chart", json!("bars")), ("values", json!([0.25, 0.5, 1.0]))]);
         let bars: Vec<&Object> = os.iter().filter(|o| sp(o).geom.prst == "rect").collect();
@@ -934,7 +952,7 @@ mod tests {
         assert!(bottoms.windows(2).all(|w| w[0] == w[1]), "all stand on the axis");
         let one: std::collections::BTreeSet<String> = bars.iter().map(|b| format!("{:?}", sp(b).fill)).collect();
         assert_eq!(one.len(), 1);
-        let each = make(&[("chart", json!("bars")), ("colors", json!("each"))]);
+        let each = make(&[("chart", json!("bars")), ("colors", json!("each")), ("values", json!([1, 2, 3, 4, 5]))]);
         let n: std::collections::BTreeSet<String> = each.iter().filter(|o| sp(o).geom.prst == "rect").map(|b| format!("{:?}", sp(b).fill)).collect();
         assert_eq!(n.len(), 5);
     }
@@ -997,8 +1015,8 @@ mod tests {
     #[test]
     fn axes_can_be_left_out() {
         for k in KINDS {
-            let with = make(&[("chart", json!(k))]);
-            let without = make(&[("chart", json!(k)), ("axes", json!(false))]);
+            let with = make(&[("chart", json!(k)), ("values", json!([1, 2]))]);
+            let without = make(&[("chart", json!(k)), ("axes", json!(false)), ("values", json!([1, 2]))]);
             assert!(without.len() < with.len(), "{k}");
         }
         let os = make(&[("chart", json!("bell")), ("axes", json!("false"))]);

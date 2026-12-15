@@ -1586,6 +1586,13 @@
       return "err";
     }
 
+    function measuredBars(values, labels = []) {
+      if (!Array.isArray(values) || !values.length || values.length > 12) return null;
+      if (labels.length && labels.length !== values.length) return null;
+      const numbers = values.map(v => typeof v === "number" || (typeof v === "string" && v.trim()) ? Number(v) : NaN);
+      return numbers.every(n => Number.isFinite(n) && n >= 0) ? numbers : null;
+    }
+
     function collectQualityItems(r, pt) {
       const items = [];
       const seen = new Set();
@@ -1602,6 +1609,19 @@
       for (const f of r?.quality?.findings ?? []) push("warn", "排版", f);
       if (pt != null && ptGrade(pt) !== "ok") {
         push(ptGrade(pt), "印刷", `最小字級 ${pt.toFixed(1)} pt。建議放寬圖面或縮短標籤，畫布縮放不影響印刷。`);
+      }
+      const barSeries = new Map();
+      for (const n of r?.nodes ?? []) {
+        if (n.module !== "chart" || String(n.params?.chart).toLowerCase() !== "bars") continue;
+        const values = measuredBars(n.params.values, n.params.labels);
+        if (!values) {
+          items.push({ kind: "err", tag: "數據", node: n.id, text: `「${n.label || n.id}」請填入 1–12 筆非負數值，逐筆對應標籤。` });
+          continue;
+        }
+        const key = JSON.stringify(values);
+        if (barSeries.has(key)) {
+          items.push({ kind: "warn", tag: "核對", node: n.id, text: `「${n.label || n.id}」與「${barSeries.get(key)}」數值完全相同，請核對來源。` });
+        } else barSeries.set(key, n.label || n.id);
       }
       // A clean route says nothing about a block omitted from the graph.
       // Exclude standalone illustrations, legend panels and implicit brace links.
@@ -1982,27 +2002,12 @@
       const rawChart = String(params.chart ?? "bars").toLowerCase();
       let chartType = CHART_TYPES.some(([k]) => k === rawChart) ? rawChart : "bars";
       const rawLabels = Array.isArray(params.labels) ? params.labels.map((x) => String(x)) : [];
-      const rawValues = Array.isArray(params.values)
-        ? params.values.map((v) => Number(v)).filter((v) => Number.isFinite(v))
-        : [];
-      let rows = [];
-      if (rawValues.length || rawLabels.length) {
-        const count = Math.max(rawValues.length, rawLabels.length);
-        for (let i = 0; i < count; i++) {
-          rows.push({
-            label: rawLabels[i] ?? String.fromCharCode(65 + (i % 26)),
-            value: rawValues[i] ?? 0.5,
-          });
-        }
-      } else {
-        rows = [
-          { label: "A", value: 0.5 },
-          { label: "B", value: 0.8 },
-          { label: "C", value: 0.6 },
-          { label: "D", value: 0.9 },
-          { label: "E", value: 0.4 },
-        ];
-      }
+      const rawValues = Array.isArray(params.values) ? params.values : [];
+      const count = Math.max(rawValues.length, rawLabels.length) || 3;
+      const rows = Array.from({ length: count }, (_, i) => ({
+        label: rawLabels[i] ?? String.fromCharCode(65 + (i % 26)),
+        value: rawValues[i] ?? "",
+      }));
       let seriesN = Number.isFinite(Number(params.n)) ? Math.max(1, Math.min(5, Math.round(Number(params.n)))) : (chartType === "bells" ? 2 : 3);
       let multiColor = String(params.colors ?? "").toLowerCase() === "each";
       let showValues = params.show_values === true || String(params.show_values ?? "").toLowerCase() === "true";
@@ -2013,18 +2018,17 @@
       wirePopoverGuard(pop, closeChartPopover);
 
       const applyChart = () => {
+        const values = measuredBars(rows.map(r => r.value));
+        if (chartType === "bars" && !values) {
+          toast("請填妥每一列的非負數值，最多 12 筆。未套用變更。");
+          return;
+        }
         change((sp) => {
           let d = sp.dsl;
           d = dslSetNodeParam(d, nodeId, "chart", chartType);
           d = dslSetNodeParam(d, nodeId, "axes", showAxes ? true : false);
           if (chartType === "bars") {
-            const cleanRows = rows.filter((r) => String(r.label).trim() !== "" || Number.isFinite(Number(r.value)));
-            const useRows = cleanRows.length ? cleanRows : [{ label: "A", value: 0.5 }];
-            const labels = useRows.map((r) => String(r.label ?? "").trim());
-            const values = useRows.map((r) => {
-              const n = Number(r.value);
-              return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) / 1000 : 0;
-            });
+            const labels = rows.map(r => String(r.label ?? "").trim());
             d = dslSetNodeParam(d, nodeId, "labels", labels.some(Boolean) ? labels : null);
             d = dslSetNodeParam(d, nodeId, "values", values);
             d = dslSetNodeParam(d, nodeId, "colors", multiColor ? "each" : null);
@@ -2087,7 +2091,7 @@
         if (chartType === "bars") {
           const addRowBtn = h("button", { type: "button", class: "btn small", onclick: () => {
             if (rows.length >= 12) { toast("長條圖最多 12 個項目"); return; }
-            rows.push({ label: `項目 ${rows.length + 1}`, value: 0.5 });
+            rows.push({ label: `項目 ${rows.length + 1}`, value: "" });
             renderPop();
           } }, ic("plus"), "新增項目");
           dataSec.append(h("div", { class: "lf-chartpop-lbl" }, h("span", {}, `資料項目（${rows.length}）`), addRowBtn));
@@ -2098,7 +2102,7 @@
             const lIn = h("input", { type: "text", class: "set-input", value: row.label ?? "", placeholder: `項目 ${idx + 1}`, "aria-label": "項目標籤" });
             lIn.oninput = () => { row.label = lIn.value; };
             onEnter(lIn, () => applyChart());
-            const vIn = h("input", { type: "number", class: "set-input", step: "any", min: "0", value: String(row.value ?? 0), "aria-label": "項目數值" });
+            const vIn = h("input", { type: "number", class: "set-input", step: "any", min: "0", placeholder: "待填", value: String(row.value ?? ""), "aria-label": "項目數值" });
             vIn.oninput = () => { row.value = vIn.value; };
             onEnter(vIn, () => applyChart());
             const del = h("button", { type: "button", class: "lf-del-row", title: "刪除此列", "aria-label": "刪除此列" }, "×");
@@ -2122,7 +2126,7 @@
           const minN = chartType === "scatter" ? 1 : 2;
           const maxN = chartType === "scatter" ? 4 : 5;
           seriesN = Math.max(minN, Math.min(maxN, seriesN));
-          while (rows.length < seriesN) rows.push({ label: `組 ${rows.length + 1}`, value: 0.5 });
+          while (rows.length < seriesN) rows.push({ label: `組 ${rows.length + 1}`, value: "" });
           const nSeg = h("span", { class: "lf-seg" },
             ...Array.from({ length: maxN - minN + 1 }, (_, i) => minN + i).map((val) => {
               const b = h("button", { type: "button", "aria-pressed": String(seriesN === val) }, `${val} 組`);
@@ -2243,7 +2247,7 @@
       change((sp) => {
         const res = dslInsertNode(sp.dsl, "chart", "指標比較", {
           idBase: "chart",
-          extra: 'chart=bars values=[0.72,0.85,0.79] labels=["A","B","C"] colors=each',
+          extra: 'chart=bars labels=["A","B","C"] colors=each',
           afterNodeId: fromId,
           connectFrom: fromId,
         });
