@@ -334,16 +334,16 @@ mod tests {
     #[test]
     fn tasks_parse_with_the_intended_order() {
         let t = Llm::task_table(None).unwrap();
-        assert_eq!(t.task["lr-translate"].default, "claude:selected");
+        assert_eq!(t.task["lr-translate"].default, "tier:balanced");
         assert_eq!(t.task["lr-translate"].fallback.as_deref(), Some("local:current"));
         assert!(t.task["lr-translate"].agy);
-        assert_eq!(t.task["lr-classify-terms"].default, "claude:haiku");
+        assert_eq!(t.task["lr-classify-terms"].default, "tier:fast");
         assert_eq!(t.task["lr-classify-terms"].fallback.as_deref(), Some("local:current"));
         assert!(t.task["lr-classify-terms"].agy);
-        assert_eq!(t.task["lr-paragraph"].default, "claude:haiku");
+        assert_eq!(t.task["lr-paragraph"].default, "tier:fast");
         assert_eq!(t.task["lr-paragraph"].fallback.as_deref(), Some("local:current"));
         assert!(t.task["lr-paragraph"].agy);
-        assert_eq!(t.task["lr-extract-equations"].default, "claude:sonnet");
+        assert_eq!(t.task["lr-extract-equations"].default, "tier:balanced");
         assert_eq!(t.task["lr-extract-equations"].fallback.as_deref(), Some("local:current"));
         assert!(t.task["lr-extract-equations"].agy);
         assert!(t.task["lr-card"].needs.web, "a card is drafted from a web search");
@@ -360,17 +360,24 @@ mod tests {
     /// With the shared 模型 settings in place (cloud first in auto, local as fallback), the
     /// reading aids ask cloud first and respect an explicit local route or an Antigravity pick.
     #[test]
-    fn reading_aids_ask_claude_first_under_the_shared_routes() {
+    fn reading_aids_resolve_the_fast_tier_and_respect_explicit_routes() {
         use lore_llm::shared::{EngineSettings, RouteMode};
         let t = Llm::task_table(None).unwrap();
         for task in CLOUD_FIRST {
             let spec = &t.task[task];
             let p = lore_llm::router::plan(task, spec, None, &RouteOptions::default(), Some(&EngineSettings::default()));
-            assert_eq!(p.candidates.first().map(String::as_str), Some(CLOUD_FIRST_REF), "{task}: {:?}", p.candidates);
+            assert_eq!(spec.default, "tier:fast");
+            let fast = lore_llm::model_tiers::resolve("tier:fast").unwrap();
+            assert_eq!(p.candidates.first(), Some(&fast), "{task}: {:?}", p.candidates);
             assert!(p.candidates.iter().any(|c| c.starts_with("local:")), "{task}: the local model stays the fallback");
-            let mut local = EngineSettings::default();
+            let mut shared = EngineSettings::default();
+            shared.tiers.insert("fast".into(), "agy:gemini-test".into());
+            let p = lore_llm::router::plan(task, spec, None, &RouteOptions::default(), Some(&shared));
+            assert_eq!(p.candidates.first().map(String::as_str), Some("agy:gemini-test"), "{task}: shared fast tier");
+            let mut local = shared;
             local.overrides.insert(task.to_string(), RouteMode::Local);
             let p = lore_llm::router::plan(task, spec, None, &RouteOptions::default(), Some(&local));
+            assert!(!p.candidates.is_empty());
             assert!(p.candidates.iter().all(|c| c.starts_with("local:")), "{task}: 地 means local only: {:?}", p.candidates);
             let mut gem = EngineSettings::default();
             gem.models.insert(task.to_string(), "agy:gemini-test".into());
@@ -403,15 +410,20 @@ mod tests {
         let r = router(two(&["地端答"], &[]));
         let a = complete_routed(&r, "lr-paragraph", &RouteOptions::prefer(CLOUD_FIRST_REF), CLOUD_FIRST_REF, LlmRequest::prompt("s", "u")).await.unwrap();
         assert_eq!((a.text.as_str(), a.engine.as_str(), a.fallback_used), ("地端答", "local-mock", true));
-        // translation: local first, local fails: Claude answers
+        // Prefer local for this request. If it fails, try the cloud once.
         let r = router(two(&[], &["雲端答"]));
-        let a = complete_routed(&r, "lr-translate", &RouteOptions::default(), "claude:selected", LlmRequest::prompt("s", "u")).await.unwrap();
+        let a = complete_routed(&r, "lr-translate", &RouteOptions::prefer("local:current"), "claude:selected", LlmRequest::prompt("s", "u")).await.unwrap();
         assert_eq!(a.engine, "claude-mock");
+        assert!(a.fallback_used);
+        assert_eq!(r.factory.local.seen.lock().unwrap().len(), 1);
         assert_eq!(r.factory.claude.seen.lock().unwrap().len(), 1);
         // a chosen engine stays that engine: no second call
         let r = router(two(&["地端答"], &[]));
         assert!(complete_routed(&r, "lr-paragraph", &RouteOptions::only("claude:haiku"), CLOUD_FIRST_REF, LlmRequest::prompt("s", "u")).await.is_err());
         assert!(r.factory.local.seen.lock().unwrap().is_empty(), "雲 means Claude only");
+        let r = router(two(&[], &["cloud"]));
+        assert!(complete_routed(&r, "lr-translate", &RouteOptions::only("local:current"), "claude:selected", LlmRequest::prompt("s", "u")).await.is_err());
+        assert!(r.factory.claude.seen.lock().unwrap().is_empty(), "explicit local requests stay local");
         // both fail: the reasons of both
         let r = router(two(&[], &[]));
         let e = complete_routed(&r, "lr-paragraph", &RouteOptions::prefer(CLOUD_FIRST_REF), CLOUD_FIRST_REF, LlmRequest::prompt("s", "u")).await.unwrap_err();
