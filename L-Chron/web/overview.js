@@ -85,7 +85,7 @@ window.ChronOverview = (function () {
       </div></header>
       <div class="ov-body"><div class="ov-left"><div class="ov-item ov-heading">
         <span>專案與學習</span><span>進度</span><span>近 7 日</span><span>期限</span>
-      </div><div class="ov-rows"></div><div class="ov-pages"></div></div>
+      </div><div class="ov-rows"></div><div class="ov-pages"></div><div class="ov-companion"></div></div>
       <section class="ov-right"></section></div>
       <div class="ov-bottom"><select class="ov-destination" aria-label="記錄到專案">${rows.map(r=>`<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select>
       <div class="ov-echo">${iconHtml("spark")}　Echo</div></div>`;
@@ -119,14 +119,22 @@ window.ChronOverview = (function () {
     function detail() {
       stop();
       for (const el of host.querySelectorAll(".ov-rows .ov-item")) el.classList.toggle("selected", +el.dataset.index===active?.index);
+      const companion = get(".ov-companion");
+      companion.replaceChildren();
+      const paired = rows.length <= 3;
+      host.classList.toggle("ov-paired", paired);
       if (!active) { right.replaceChildren(); return; }
       const r=active;
+      if (paired) {
+        view.trend = false;
+        companion.innerHTML = trendHtml(r);
+      }
       const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
       right.innerHTML=`<div class="ov-focus ov-${r.tone}">
         <div><small>${r===leader?"近 7 日最常記錄":"近 7 日"}　／　${r.code}</small>
         <h2 title="${esc(r.name)}">${esc(r.name)}</h2>
         <span>${r.days==null?"紀錄讀取失敗":r.days+" / 7 天"}</span></div>
-        <div><button data-switch>${view.trend?"返回城市":"十二週趨勢"}</button>
+        <div>${paired?"":`<button data-switch>${view.trend?"返回城市":"十二週趨勢"}</button>`}
         ${view.trend||reduced?"":`<button data-motion aria-label="切換城市旋轉" aria-pressed="${!view.paused}">${view.paused?"旋轉":"暫停"}</button>`}</div>
         </div>${view.trend ? trendHtml(r) : '<canvas class="ov-city" role="img" aria-label="專案進度城市，塔高表示進度"></canvas>'}
         <div class="ov-foot"><small>${view.trend?"色深代表筆數":current.some(r=>r.pct==null && !r.incomplete)?"實塔為進度，線框為近七日活動":"塔高　／　目標進度"}</small>

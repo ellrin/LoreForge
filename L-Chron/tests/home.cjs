@@ -34,7 +34,7 @@ async function run() {
           }
           return {
             project:{id:"p_"+i,name:i===8?"<img src=x>":names[i%8]+(i<8?"":" "+i),tags:i%8>=5?["kind:learning"]:[]},
-            top:[], overview:{pct:i===9?null:[72,54,85,64,38,66,43,80][i%8],incomplete:i===9,
+            top:[], overview:{pct:i===9 || count===1?null:[72,54,85,64,38,66,43,80][i%8],incomplete:i===9,
               due:["2027-01-24","2026-12-28","2026-12-18","2027-03-16","2027-02-12"][i%8]||null,
               through:"2026-12-16",activity}
           };
@@ -95,11 +95,19 @@ async function run() {
     assert.equal(await p.locator(".ov-dates button").count(),84);
     await shot("history");
     await click("[data-switch]");
-    for(const n of [0,1,30,100]){
+    for(const n of [0,1,3,30,100]){
       count=n;
       await p.reload();
       await p.waitForSelector(n?".ov-city":".empty-main");
       assert.equal(await p.locator(".ov-link").count(),Math.min(8,n));
+      if(n===1||n===3){
+        assert.equal(await p.locator(".ov-companion [data-day]").count(),84);
+        assert(await p.isVisible(".ov-city"));
+        if(n===1){
+          assert.match(await p.innerText(".ov-left"),/尚無目標/);
+          await shot("single");
+        }
+      }
     }
     await click('[data-page="1"]');
     assert.equal(await p.locator(".ov-item img").count(),0);
@@ -117,7 +125,7 @@ async function run() {
     await p.reload();await p.waitForSelector(".empty-main");
     assert.equal(await ev(()=>typeof window.CHRON_DEMO),"undefined");
     assert.match(await p.innerText("#main"),/測試中斷/);
-    console.log("home, motion, 20 themes, widths, 0/1/8/30/100 projects, errors passed");
+    console.log("home, motion, 20 themes, widths, 0/1/3/8/30/100 projects, errors passed");
     await p.goto(base+"?demo");
     await p.waitForSelector(".ov-city");
     await click(".ov-link");await p.waitForSelector(".hero");

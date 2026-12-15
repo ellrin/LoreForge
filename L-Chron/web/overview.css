@@ -155,3 +155,14 @@
   .ov-weeks {gap:0}
   .ov-weeks small {width:16px;overflow:visible;white-space:nowrap}
 }
+
+.ov-companion:empty {display:none}
+.ov-paired .ov-rows {flex:0 0 auto;grid-auto-rows:clamp(52px,7vh,80px)}
+.ov-companion {flex:1;display:flex;align-items:center;padding-block:14px}
+.ov-companion .ov-trend {min-width:0}
+@media (min-width:901px) and (max-height:740px) {
+  .ov-paired .ov-rows {grid-auto-rows:42px}
+  .ov-companion {padding-block:4px}
+  .ov-companion .ov-weeks {height:78px}
+  .ov-companion .ov-dates button {padding:2px 0}
+}

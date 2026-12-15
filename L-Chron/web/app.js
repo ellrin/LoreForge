@@ -106,7 +106,17 @@
   let closeOverview = null;
   let generation = 0;
   let compactHome = true;
-  function home() { return select(null, "overview"); }
+  async function home() {
+    const token = ++generation;
+    try {
+      const projects = await ChronApi.projects();
+      if (generation !== token) return;
+      S.projects = projects;
+      return select(null, "overview");
+    } catch (e) {
+      if (generation === token) LoreShell.toast(e.message, {err:true});
+    }
+  }
   function rail() {
     const el = $("#rail");
     el.innerHTML = "";
@@ -700,7 +710,7 @@
     doc: () => ({ doc: S.pid || "", title: "", state: { view: S.view } }),
   });
   if (qs.has("p") || qs.has("view")) await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
-  else await home();
+  else await select(null,"overview");
   if (qs.get("create")) openCreate();
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
