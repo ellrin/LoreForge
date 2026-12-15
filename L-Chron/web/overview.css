@@ -1,6 +1,5 @@
 /* The home view uses the shared app palette. Only the hero repaints during rotation. */
-.chron.overview { background:linear-gradient(114deg,color-mix(in srgb,var(--bg),black 36%),color-mix(in srgb,var(--bg),black 60%)) }
-:root[data-mode="light"] .chron.overview {background:var(--bg)}
+:root[data-mode="dark"] .chron.overview { background:linear-gradient(114deg,color-mix(in srgb,var(--bg),black 36%),color-mix(in srgb,var(--bg),black 60%)) }
 .chron.overview .rail {margin:0;padding:24px 8px;border-radius:0;background:transparent;box-shadow:none;border:0;border-right:1px solid var(--line);transition:none}
 .chron.overview .rail.collapsed {width:76px}
 .chron.overview .rail-add {border-radius:2px;border:1px solid var(--accent-2-text);color:var(--accent-2-text);background:none}

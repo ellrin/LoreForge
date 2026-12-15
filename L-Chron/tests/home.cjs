@@ -47,6 +47,13 @@ async function run() {
     });
     await p.goto(base);
     await p.waitForSelector(".ov-city");
+    // A standalone server without a LoreForge home serves the base CSS and no theme script.
+    const backdrop = () => ev(()=>getComputedStyle(document.querySelector(".chron")).backgroundImage);
+    await ev(()=>{
+      delete document.documentElement.dataset.theme;
+      delete document.documentElement.dataset.mode;
+    });
+    assert.equal(await backdrop(),"none");
     await ev(()=>LoreTheme.show("shibuya"));
     await p.mouse.move(10,10);
     await p.waitForFunction(()=>ChronOverview.view.angle>.65);
@@ -73,6 +80,8 @@ async function run() {
     for (const id of themes) {
       await p.evaluate(id=>LoreTheme.show(id),id);
       assert.equal(await p.getAttribute("html","data-theme"),id);
+      const dark = await p.getAttribute("html","data-mode")==="dark";
+      assert.equal((await backdrop()).includes("linear-gradient"),dark,id);
       assert(await ev(()=>document.querySelector(".ov-city").width>0));
     }
     await ev(()=>LoreTheme.show("giftbox"));await shot("light");
