@@ -1586,7 +1586,7 @@
       return "err";
     }
 
-    function collectQualityItems(r) {
+    function collectQualityItems(r, pt) {
       const items = [];
       const seen = new Set();
       const push = (kind, tag, text) => {
@@ -1600,6 +1600,29 @@
       for (const c of r?.cannot ?? []) push("warn", "樣式限制", c);
       for (const w of r?.warnings ?? []) push("warn", "警告", w);
       for (const f of r?.quality?.findings ?? []) push("warn", "排版", f);
+      if (pt != null && ptGrade(pt) !== "ok") {
+        push(ptGrade(pt), "印刷", `最小字級 ${pt.toFixed(1)} pt。建議放寬圖面或縮短標籤，畫布縮放不影響印刷。`);
+      }
+      // A clean route says nothing about a block omitted from the graph.
+      // Exclude standalone illustrations, legend panels and implicit brace links.
+      if (!r?.error && !r?.timeline && r?.geom?.edges?.length) {
+        const joined = new Set(r.geom.edges.flatMap(e => [e.from, e.to]));
+        const nodes = r.nodes ?? [];
+        for (const n of nodes) {
+          if (n.module !== "brace") continue;
+          joined.add(n.id);
+          for (const id of [n.params?.toward, n.params?.gathers].flat()) {
+            if (typeof id === "string") joined.add(id);
+          }
+        }
+        const panels = new Set(nodes.filter(n => joined.has(n.id)).map(n => n.panel));
+        for (const n of nodes) {
+          if (!panels.has(n.panel) || joined.has(n.id)) continue;
+          if (!/^(box|trapezoid-network|feature-stack|frame-stack|mask|image|network|decision)$/.test(n.module)) continue;
+          const label = (n.label || n.id).replace(/\\+/g, " ");
+          items.push({ kind: "warn", tag: "連線", node: n.id, text: `「${label}」沒有連線。若為獨立示意，可保留。` });
+        }
+      }
       return items;
     }
 
@@ -1617,7 +1640,7 @@
         ptBadge.hidden = true;
       }
 
-      const items = collectQualityItems(r);
+      const items = collectQualityItems(r, pt);
       const syncBasePill = () => {
         if (!basePillEl || !basePillEl.isConnected) return;
         const cnt = items.filter((it) => it.kind !== "info").length;
@@ -1652,7 +1675,21 @@
         closeB.onclick = () => { S.qOpen = false; renderQualityBar(); };
         qPanel.append(
           h("div", { class: "lf-qpanel-head" }, `品質與警告（${items.length}）`, closeB),
-          h("ul", { class: "lf-qlist" }, ...items.map((it) => h("li", { class: `lf-qitem ${it.kind}` }, h("span", { class: "lf-qtag" }, it.tag), h("span", {}, it.text)))),
+          h("ul", { class: "lf-qlist" }, ...items.map((it) => h("li", { class: `lf-qitem ${it.kind}` }, h("span", { class: "lf-qtag" }, it.tag), h("span", {}, it.text),
+            it.node ? h("button", {
+              type: "button", class: "lf-nid lf-nid-btn",
+              title: `在畫布選取 ${it.node}`,
+              onclick: () => {
+                S.qOpen = false;
+                closeAllPopovers();
+                S.selectedNode = it.node;
+                S.picked = S.selectedGroup = null;
+                renderQualityBar();
+                renderHands();
+                updateNodeBar();
+                refreshModDrawerHint();
+              },
+            }, "定位") : null))),
         );
       }
     }

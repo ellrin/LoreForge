@@ -1,0 +1,31 @@
+// Run with node --test commons/ui/tests/flow-quality.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const source = require("node:fs").readFileSync(require("node:path").join(__dirname, "../flow/editor.js"), "utf8");
+const collect = require("node:vm").runInNewContext(
+  source.slice(source.indexOf("function ptGrade("), source.indexOf("function renderQualityBar("))
+    + "\ncollectQualityItems"
+);
+const block = (id, panel = "p") => ({ id, panel, module: "box" });
+const graph = { nodes: [block("a"), block("b"), block("x"), block("legend", "other")],
+  geom: { edges: [{ from: "a", to: "b" }] } };
+
+test("a route can be clean while the printed labels are too small", () => {
+  const r = { quality: { clean: true } };
+  assert.equal(collect(r, 3.2)[0].kind, "err");
+  assert.equal(collect(r, 5.5)[0].kind, "warn");
+  assert.equal(collect(r, 7).length, 0);
+  assert.equal(collect(r, null).length, 0);
+});
+test("only isolated blocks in connected panels link to the inspector", () => {
+  const items = collect(graph, 7);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].node, "x");
+  assert.equal(collect({ ...graph, timeline: true }, 7).length, 0);
+  assert.equal(collect({ ...graph, geom: { edges: [] } }, 7).length, 0);
+});
+test("brace members and targets have implicit connections", () => {
+  const brace = { ...block("brace1"), module: "brace", params: { gathers: ["a", "x"], toward: "y" } };
+  assert.equal(collect({ ...graph, nodes: [...graph.nodes, block("y"), brace] }, 7).length, 0);
+});
