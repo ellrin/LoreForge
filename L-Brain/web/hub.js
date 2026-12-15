@@ -128,13 +128,28 @@ const Hub = (() => {
   // ── 知識卡: the same page over L-Brain's own cards (/api/nodes), which carry a learning state ──
   const STATE = { known: "記得", learning: "學習中", stale: "久未複習", none: "尚無紀錄" };
   const isCards = () => S.fam?.app === "kb";
-  async function loadCards() {
+  // Bookmarks last only for this window. Store the reading position, never
+  // copies of items or forms. Re-open a selection only if it still exists.
+  const bookmarks = new Map();
+  let routeId = 0, listId = 0;
+  function remember() {
+    if (!S.fam || !S.f) return;
+    bookmarks.set(S.fam.id, {
+      filters: S.f, id: S.sel,
+      top: S.root.querySelector(".h-mid")?.scrollTop ?? 0,
+      tags: S.root.querySelector(".h-tags")?.scrollTop ?? 0,
+    });
+  }
+  async function loadCards(request) {
     const f = S.f;
-    S.reg ??= await api("GET", "/api/registry");
+    const reg = S.reg ?? await api("GET", "/api/registry");
+    if (request !== listId) return;
+    S.reg = reg;
     const sort = { updated: "updated", created: "created", title: "title", todo: "score" }[f.sort] ?? "updated";
     const p = new URLSearchParams({ limit: "5000", sort });
     if (f.q) p.set("q", f.q);
     const nodes = (await api("GET", `/api/nodes?${p}`)).nodes ?? [];
+    if (request !== listId) return;
     const dl = (d) => S.reg.domains?.[d]?.label ?? d, kl = (k) => S.reg.kinds?.find((x) => x.id === k)?.label ?? k;
     const all = nodes.map((n) => ({ id: n.id, card: true, title: n.title, line: n.summary ?? "", category: n.domains?.[0] ? dl(n.domains[0]) : "未分類", format: "card", entity: true, state: n.state ?? "none", node: n,
       tags: { domain: (n.domains ?? []).map(dl), state: [STATE[n.state ?? "none"] ?? n.state], ckind: [kl(n.kind)] } }));
@@ -145,15 +160,19 @@ const Hub = (() => {
     S.total = S.items.length;
   }
   async function loadItems() {
-    if (isCards()) return loadCards();
+    const request = ++listId;
+    if (isCards()) return loadCards(request);
     const f = S.f;
     // the left column lists the whole family's tags, whatever is filtered: a tag never disappears
     if (S.allFor !== S.fam.id || S.allDirty) {
       const all = (await api("GET", `/api/hub/items?${new URLSearchParams({ family: S.fam.id, limit: "1000" })}`)).items ?? [];
+      if (request !== listId) return;
+      const tree = (await api("GET", `/api/hub/tree?family=${enc(S.fam.id)}`).catch(() => ({}))).tree ?? null;
+      if (request !== listId) return;
       S.tags = {}; S.sections = {}; S.allItems = all;
       // a reference a figure was made from (reference id → the figure): no longer something to make
       S.made = new Map(all.filter((it) => it.fields?.made_from).map((it) => [it.fields.made_from, it]));
-      S.tree = (await api("GET", `/api/hub/tree?family=${enc(S.fam.id)}`).catch(() => ({}))).tree ?? null;
+      S.tree = tree;
       for (const it of all) {
         for (const [facet, ts] of Object.entries(it.tags ?? {})) for (const t of ts) { S.tags[facet] ??= {}; S.tags[facet][t] = (S.tags[facet][t] ?? 0) + 1; }
         const sec = it.fields?.section; if (typeof sec === "string" && sec) S.sections[sec] = (S.sections[sec] ?? 0) + 1;
@@ -169,6 +188,7 @@ const Hub = (() => {
     if (f.source) p.set("source", f.source);
     for (const t of f.tags) p.append("tag", t);
     const r = await api("GET", `/api/hub/items?${p}`);
+    if (request !== listId) return;
     S.items = r.items ?? []; S.total = r.total ?? S.items.length;
     if (f.section) S.items = S.items.filter((it) => it.fields?.section === f.section);
     // what was made from a reference stands for it: the reference itself leaves the lists
@@ -304,8 +324,8 @@ const Hub = (() => {
   function head() {
     const f = S.f, sorts = isCards() ? [["updated", "最近修改"], ["created", "最近新增"], ["title", "名稱"], ["todo", "最不熟的先"]] : S.meta?.sorts ?? [["updated", "最近修改"], ["title", "名稱"]];
     let timer = 0;
-    return el("div", { class: "h-head" }, el("h2", {}, S.fam.label), el("span", { class: "cnt" }, fmt(S.total)), el("span", { class: "sp" }),
-      el("input", { type: "search", placeholder: "在這一類裡找", value: f.q, "aria-label": "在這一類裡找", oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { f.q = e.target.value.trim(); refresh(true); }, 250); } }),
+    return el("div", { class: "h-head" }, el("h2", { title: S.fam.label }, S.fam.label), el("span", { class: "cnt" }, fmt(S.total)), el("span", { class: "sp" }),
+      el("input", { type: "search", placeholder: "在這一類裡找", value: f.q, "aria-label": "在這一類裡找", oninput: (e) => { clearTimeout(timer); f.q = e.target.value.trim(); timer = setTimeout(() => { if (S.f === f && e.target.isConnected) refresh(true); }, 250); } }),
       el("select", { "aria-label": "排序", onchange: (e) => { f.sort = e.target.value; refresh(); } }, sorts.map(([id, label]) => el("option", { value: id, selected: id === f.sort }, label))),
       !S.items.some((it) => it.thumb) && S.f.mode !== "wall" ? null : el("span", { class: "h-sw", role: "group", "aria-label": "顯示方式" }, [["list", "清單"], ["wall", "圖"]].map(([m, t]) => el("button", { type: "button", "aria-pressed": String(f.mode === m), onclick: () => { f.mode = m; try { localStorage.setItem(prefKey(S.fam), m); } catch {} paint(); } }, t))),
       isFigure(S.fam) ? el("label", { class: "h-plus", title: "給 L-Echo 一張流程圖的圖片，拆成流程圖、模塊、元件" }, "從圖片拆…", el("input", { type: "file", accept: "image/png,image/jpeg", hidden: true, onchange: async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { await splitPicture(f, ""); } catch (err) { S.host.fail?.(err); } } })) : null,
@@ -330,7 +350,7 @@ const Hub = (() => {
     // opening or closing the detail changes the width of the rows: stay where the reader was, the row in sight
     if (top != null) { const m = S.root.querySelector(".h-mid"); if (m) { m.scrollTop = top; if (at) [...m.querySelectorAll(".h-row")].find((r) => r.dataset.id === at)?.scrollIntoView({ block: "nearest" }); } }
   }
-  async function refresh(keepFocus) { try { await loadItems(); paint(keepFocus); } catch (e) { S.host.fail?.(e); } }
+  async function refresh(keepFocus) { const route = routeId; try { await loadItems(); if (route === routeId) paint(keepFocus); } catch (e) { if (route === routeId) S.host.fail?.(e); } }
 
   // ── the detail to the right ──
   // ── 製作: a reference to make opens in the flow editor (the same one L-Slide uses); saving
@@ -475,6 +495,7 @@ const Hub = (() => {
         el("button", { type: "button", onclick: () => recall(known ? "unfamiliar" : "mastered") }, known ? "改回學習" : "已熟悉，不用學")));
   }
   async function open(id) {
+    const current = routeId;
     S.sel = id;
     if (isCards()) { const it = S.items.find((x) => x.id === id); if (it) { detailEl = cardDetail(it); paint(); } else close(); return; }
     // a format with a display of its own (window.HubDisplays, e.g. reading.js) is shown by it, not by the form
@@ -482,9 +503,10 @@ const Hub = (() => {
     if (own) { detailEl = own(id, { close, fail: S.host.fail, toast: S.host.toast, refresh: () => loadItems().catch(() => {}) }); paint(false, true); return; }
     try {
       const d = await api("GET", `/api/hub/items/${enc(id)}`);
+      if (current !== routeId || S.sel !== id) return;
       detailEl = detail(d.item, d, false);
       paint(false, true);
-    } catch (e) { S.sel = null; detailEl = null; S.host.fail?.(e); }
+    } catch (e) { if (current === routeId && S.sel === id) { S.sel = null; detailEl = null; S.host.fail?.(e); } }
   }
   /** ＋: a blank form for one of the family's categories that can be written by hand. */
   function add(catId) {
@@ -811,27 +833,44 @@ const Hub = (() => {
 
   /** Draw the hub for `arg` (undefined: the cover; a family id: its page). */
   async function show(root, arg) {
+    remember();
+    const route = ++routeId;
+    listId++;
     S.root = root;
     try {
       await Promise.all([loadStats(), loadMeta()]);
+      if (route !== routeId) return;
       S.view = arg === "inbox" ? "inbox" : arg === "proposals" ? "proposals" : arg === "review" ? "review" : arg === "source" ? "source" : "page";
-      if (arg === "source") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await sourcePage())); return; }
-      if (arg === "review") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await review())); return; }
-      if (arg === "inbox") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await inbox())); return; }
-      if (arg === "proposals") { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, await proposals())); return; }
+      if (arg === "source") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await sourcePage(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
+      if (arg === "review") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await review(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
+      if (arg === "inbox") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await inbox(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
+      if (arg === "proposals") { S.fam = null; S.sel = null; detailEl = null; nav(); const body = await proposals(); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, body)); return; }
       const fam = arg ? S.stats.families.find((f) => f.id === arg) : null;
       if (fam?.app === "kb") S.reg = null; // labels may have changed
-      if (!fam) { S.fam = null; S.sel = null; detailEl = null; nav(); root.replaceChildren(el("div", { class: "hubv" }, cover(await api("GET", "/api/hub/sources").catch(() => [])))); return; }
-      if (S.fam?.id !== fam.id) { S.f = defaults(fam); S.sel = null; detailEl = null; }
-      if (fam.app === "kb" && S.pendingQ != null) { S.f.q = S.pendingQ; }
+      if (!fam) { S.fam = null; S.sel = null; detailEl = null; nav(); const sources = await api("GET", "/api/hub/sources").catch(() => []); if (route === routeId) root.replaceChildren(el("div", { class: "hubv" }, cover(sources))); return; }
+      const saved = S.fam?.id !== fam.id ? bookmarks.get(fam.id) : null;
+      if (S.fam?.id !== fam.id) {
+        S.f = saved?.filters ?? defaults(fam);
+        S.sel = null; S.was = null; detailEl = null; S.allFor = null;
+      }
+      if (fam.app === "kb" && S.pendingQ != null) { S.f.q = S.pendingQ; S.pendingQ = null; }
       S.fam = fam; nav();
-      await loadItems(); paint();
+      await loadItems();
+      if (route !== routeId) return;
+      paint();
+      if (!saved) return;
+      if (saved.id && S.items.some((it) => it.id === saved.id)) await open(saved.id);
+      if (route !== routeId) return;
+      const mid = root.querySelector(".h-mid"), tags = root.querySelector(".h-tags");
+      if (mid) mid.scrollTop = saved.top;
+      if (tags) tags.scrollTop = saved.tags;
     } catch (e) {
+      if (route !== routeId) return;
       root.replaceChildren(el("div", { class: "hubv" }, el("div", { class: "h-empty" }, e.message || "知識中樞現在打不開")));
     }
   }
   /** Another view took the page: no family is the current one. */
-  const leave = () => { S.fam = null; S.sel = null; detailEl = null; S.allFor = null; S.view = ""; clearTimeout(inboxTimer); nav(); };
+  const leave = () => { remember(); routeId++; listId++; S.fam = null; S.sel = null; detailEl = null; S.allFor = null; S.view = ""; clearTimeout(inboxTimer); nav(); };
   /** The top search box looks through the cards. */
   const query = (q) => { S.pendingQ = q; if (isCards() && S.f && S.f.q !== q) { S.f.q = q; refresh(); } };
   return { show, leave, query, init: (host) => { S.host = host ?? {}; }, refreshNav: () => loadStats().catch(() => {}) };
