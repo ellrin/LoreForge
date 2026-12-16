@@ -2831,8 +2831,21 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
     let mut tracker: BoundedBest<(ds::DraftPara, Vec<String>, Vec<String>)> = BoundedBest::default();
     let mut err = String::new();
     const MAX_ATTEMPTS: usize = 2;
-    for _attempt in 0..MAX_ATTEMPTS {
-        let reply = compose_call_with_retry(s, env, &prompt, &feedback).await?;
+    for attempt in 0..MAX_ATTEMPTS {
+        let reply = match compose_call_with_retry(s, env, &prompt, &feedback).await {
+            Ok(reply) => reply,
+            Err(e) if local_truncation(env.model.as_deref(), &e) => {
+                if tracker.best.as_ref().is_some_and(|((blocking, _), _)| *blocking == 0) {
+                    break;
+                }
+                if attempt + 1 == MAX_ATTEMPTS { return Err(e); }
+                // Reuse the normal second pass, with the same evidence, labels,
+                // local-only model selection and all existing output checks.
+                feedback = format!("{extra}\nYour response was truncated. Return one concise paragraph as JSON. Keep required references, units and notation. Omit repetition.");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         match compose::parse_draft(&reply) {
             Ok(mut d) => {
                 let l = s.loaded.read().await;
@@ -2943,6 +2956,12 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         }
         None => Err(format!("{}：{err}", p.id)),
     }
+}
+
+fn local_truncation(model: Option<&str>, error: &str) -> bool {
+    model.is_some_and(|m| m.strip_prefix("local:").is_some_and(|id| !id.trim().is_empty()))
+        && error.contains("max_tokens")
+        && (error.contains("截斷") || error.to_ascii_lowercase().contains("truncat"))
 }
 
 fn is_transient_llm_error(err: &str) -> bool {
@@ -4394,6 +4413,16 @@ mod tests {
         let picked = select_fixable_findings(&audit, &[]);
         let ids: Vec<&str> = picked.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, vec!["f2", "f4", "f1"]);
+    }
+
+    #[test]
+    fn truncated_local_paragraph_reuses_only_the_bounded_pass() {
+        let why = "本機：llama-server 的回覆被截斷（max_tokens）";
+        assert!(local_truncation(Some("local:current"), why));
+        assert!(!local_truncation(None, why));
+        assert!(!local_truncation(Some("agy:other"), why));
+        assert!(!local_truncation(Some("local:current"), "invalid max_tokens"));
+        assert!(!is_transient_llm_error(why));
     }
 
     #[test]
