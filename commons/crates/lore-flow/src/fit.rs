@@ -14,6 +14,7 @@ use std::path::Path;
 pub struct Policy {
     trials: Vec<Trial>,
     branches: bool,
+    port_trials: usize,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +110,9 @@ fn near_square(width: f64, height: f64) -> Option<[u32; 2]> {
 }
 
 pub(crate) fn complexity(f: &Figure) -> (usize, usize, usize) {
+    route_cost(f, &mut [])
+}
+fn route_cost(f: &Figure, touched: &mut [usize]) -> (usize, usize, usize) {
     let mut h = Vec::new();
     let mut v = Vec::new();
     let mut bends = 0;
@@ -128,11 +132,70 @@ pub(crate) fn complexity(f: &Figure) -> (usize, usize, usize) {
     for (a, y, l, r) in h {
         for &(b, x, t, d) in &v {
             if a != b && x > l + 0.001 && x < r - 0.001 && y > t + 0.001 && y < d - 0.001 {
+                if let Some(n) = touched.get_mut(a) {
+                    *n += 1;
+                }
+                if let Some(n) = touched.get_mut(b) {
+                    *n += 1;
+                }
                 cross += 1
             }
         }
     }
     (f.routes.iter().filter(|r| r.forced).count(), cross, bends)
+}
+
+// Try the facing sides of each pair of objects. Prioritize lines involved
+// in a crossing. Leave the choice of sites and obstacle clearance to the router.
+fn port_choices(g: &Graph, fig: &Figure) -> Vec<(usize, [&'static str; 2])> {
+    let mut hits = vec![0; g.edges.len()];
+    route_cost(fig, &mut hits);
+    let mut routes: Vec<_> = fig.routes.iter().collect();
+    routes.sort_by_key(|r| std::cmp::Reverse((hits[r.edge], r.points.len())));
+    let mut out = vec![];
+    for route in routes {
+        let i = route.edge;
+        let edge = &g.edges[i];
+        if (hits[i] == 0 && route.points.len() <= 3)
+            || edge.curve
+            || !edge.off.is_empty()
+            || !edge.from_side.is_empty()
+            || !edge.to_side.is_empty()
+            || edge.kind != crate::EdgeKind::Data
+        {
+            continue;
+        }
+        let (Some(si), Some(ti)) = (g.node_index(&edge.from), g.node_index(&edge.to)) else {
+            continue;
+        };
+        let a = &fig.layout.nodes[si];
+        let b = &fig.layout.nodes[ti];
+        let dx = b.rect.cx() - a.rect.cx();
+        let dy = b.port_y - a.port_y;
+        let [l, r] = if dx >= 0. {
+            ["right", "left"]
+        } else {
+            ["left", "right"]
+        };
+        let [u, d] = if dy >= 0. {
+            ["bottom", "top"]
+        } else {
+            ["top", "bottom"]
+        };
+        for pair in [[l, d], [u, r], [l, r], [u, d]] {
+            let [Some(x), Some(y)] = pair.map(crate::route::side_named) else {
+                continue;
+            };
+            if (x == route.from_side && y == route.to_side)
+                || crate::route::words_side(a, x)
+                || crate::route::words_side(b, y)
+            {
+                continue;
+            }
+            out.push((i, pair));
+        }
+    }
+    out
 }
 
 /// Automatic creation only. Keep the original source and all manual constraints.
@@ -146,7 +209,8 @@ pub fn column(
     max_height: f64,
     policy: &Policy,
 ) -> Result<(FlowSpec, Figure), String> {
-    let eligible = policy.branches
+    let eligible = (policy.branches || policy.port_trials > 0)
+        && !spec.other.contains_key("auto_ports_v1")
         && spec.frame.is_none()
         && spec.place.is_empty()
         && spec.ends.is_empty()
@@ -168,8 +232,43 @@ pub fn column(
         .collect::<std::collections::BTreeSet<_>>();
     let mut cost = complexity(&best.1);
     let mut grade = crate::web::quality_report(&best.1, &initial, best.0.page.as_ref());
-    for panel in panels.into_iter().take(16) {
-        if cost == (0, 0, 0) {
+    let mut consider = |candidate: FlowSpec, best: &mut (FlowSpec, Figure)| {
+        let Ok((f, g)) = render(
+            &candidate,
+            cat,
+            notation,
+            &NoMath,
+            candidate.frame_rect(),
+            2,
+        ) else {
+            return;
+        };
+        let alt = complexity(&f);
+        if alt == cost || alt.0 > cost.0 || alt.1 > cost.1 || alt.2 > cost.2 {
+            return;
+        }
+        let (pt, h) = measured(&candidate, &f, width);
+        if pt + 1e-6 < measured(&best.0, &best.1, width).0
+            || h > max_height
+            || f.built.warnings.len() > best.1.built.warnings.len()
+        {
+            return;
+        }
+        let q = crate::web::quality_report(&f, &g, candidate.page.as_ref());
+        if q["clean"] != true
+            || q["findings"].as_array().map(Vec::len) > grade["findings"].as_array().map(Vec::len)
+        {
+            return;
+        }
+        grade = q;
+        cost = alt;
+        *best = (candidate, f);
+    };
+    for panel in panels
+        .into_iter()
+        .take(if policy.branches { 16 } else { 0 })
+    {
+        if complexity(&best.1) == (0, 0, 0) {
             break;
         }
         if !crate::branches::apply(&mut initial.clone(), &panel, false) {
@@ -181,37 +280,27 @@ pub fn column(
                 .other
                 .entry("branch_layout_v1".to_string())
                 .or_insert_with(|| json!({}))[&panel] = json!(side);
-            let Ok((f, g)) = render(
-                &candidate,
-                cat,
-                notation,
-                &NoMath,
-                candidate.frame_rect(),
-                2,
-            ) else {
-                continue;
-            };
-            let alt = complexity(&f);
-            if alt == cost || alt.0 > cost.0 || alt.1 > cost.1 || alt.2 > cost.2 {
+            consider(candidate, &mut best);
+        }
+    }
+    if policy.port_trials > 0 {
+        let mut trials = policy.port_trials.min(32);
+        let keys = crate::route::edge_keys(&initial);
+        for (edge, pair) in port_choices(&initial, &best.1) {
+            if trials == 0 {
+                break;
+            }
+            let mut candidate = best.0.clone();
+            let choices = candidate
+                .other
+                .entry("auto_ports_v1".into())
+                .or_insert_with(|| json!({}));
+            if choices.get(&keys[edge]).is_some() {
                 continue;
             }
-            let (pt, h) = measured(&candidate, &f, width);
-            if pt + 1e-6 < measured(&best.0, &best.1, width).0
-                || h > max_height
-                || f.built.warnings.len() > best.1.built.warnings.len()
-            {
-                continue;
-            }
-            let q = crate::web::quality_report(&f, &g, candidate.page.as_ref());
-            if q["clean"] != true
-                || q["findings"].as_array().map(Vec::len)
-                    > grade["findings"].as_array().map(Vec::len)
-            {
-                continue;
-            }
-            grade = q;
-            cost = alt;
-            best = (candidate, f);
+            choices[&keys[edge]] = json!(pair);
+            trials -= 1;
+            consider(candidate, &mut best);
         }
     }
     Ok(best)
@@ -371,6 +460,29 @@ mod tests {
         let (g, _, _) = reopened.prepare(&cat, reopened.frame_rect()).unwrap();
         assert_eq!(g.nodes[1].label, "New name");
     }
+    #[test]
+    fn suggested_ports_survive_reopen_and_yield_to_local_edits() {
+        let cat = Catalogue::builtin();
+        let mut spec = input();
+        let graph = |s: &FlowSpec| s.prepare(&cat, s.frame_rect()).unwrap().0;
+        let keys = crate::route::edge_keys(&graph(&spec));
+        spec.other.insert("auto_ports_v1".into(), json!({
+            (keys[0].clone()): ["bottom", "left"],
+            (keys[1].clone()): ["right", "top"]
+        }));
+        let mut s = FlowSpec::from_value(spec.to_value()).unwrap();
+        let edges = graph(&s).edges;
+        assert_eq!(edges[0].from_side, "bottom");
+        assert_eq!(edges[0].to_side, "left");
+        s.ends.insert(keys[0].clone(), Default::default());
+        assert!(graph(&s).edges[0].from_side.is_empty());
+        s.ends.clear();
+        s.place.insert("x".into(), [30., 20.]);
+        let edges = graph(&s).edges;
+        assert!(edges[0].to_side.is_empty());
+        assert_eq!(edges[1].from_side, "right");
+    }
+
     #[test]
     fn print_trials_are_monotone_and_respect_pins() {
         let cat = Catalogue::builtin();

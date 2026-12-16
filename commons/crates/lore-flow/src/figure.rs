@@ -562,6 +562,24 @@ impl FlowSpec {
                 }
             }
         }
+        if let Some(ports) = self.other.get("auto_ports_v1").and_then(Value::as_object) {
+            let keys = crate::route::edge_keys(&g);
+            for (key, edge) in keys.iter().zip(&mut g.edges) {
+                // Manual endpoint edits and moved nodes take precedence on
+                // the affected line, including after a save and reopen.
+                if self.ends.contains_key(key) || self.place.contains_key(&edge.from) || self.place.contains_key(&edge.to)
+                    || !edge.from_side.is_empty() || !edge.to_side.is_empty() || !edge.off.is_empty() || edge.curve {
+                    continue;
+                }
+                if let Some(pair) = ports.get(key).and_then(Value::as_array).filter(|v| v.len() == 2) {
+                    for (value, side) in pair.iter().zip([&mut edge.from_side, &mut edge.to_side]) {
+                        if let Some(name) = value.as_str().filter(|s| crate::route::side_named(s).is_some()) {
+                            *side = name.to_owned();
+                        }
+                    }
+                }
+            }
+        }
         if let Some(typeset) = self.other.get("typeset_v1") {
             apply_typeset(typeset, &mut g, &mut theme);
         }
