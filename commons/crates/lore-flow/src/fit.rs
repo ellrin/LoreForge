@@ -13,16 +13,21 @@ use std::path::Path;
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     trials: Vec<Trial>,
+    refine: Vec<Trial>,
     branches: bool,
     port_trials: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Trial {
     scale: f64,
     note_ratio: f64,
     wrap_em: f64,
+    #[serde(default)]
+    chart_scale: Option<f64>,
+    #[serde(default)]
+    spacing: Option<f64>,
 }
 
 impl Policy {
@@ -40,8 +45,11 @@ impl Policy {
     fn parse(s: &str) -> Result<Self, String> {
         let cfg: Self = toml::from_str(s).map_err(|_| "Invalid private flow fit configuration")?;
         if cfg.trials.len() > 8
-            || cfg.trials.iter().any(|t| {
+            || cfg.refine.len() > 6
+            || cfg.trials.iter().chain(&cfg.refine).any(|t| {
                 !(1.0..=3.0).contains(&t.scale)
+                    || t.chart_scale.is_some_and(|v| !(1.0..=3.0).contains(&v))
+                    || t.spacing.is_some_and(|v| !(0.6..=1.0).contains(&v))
                     || !(0.5..=1.0).contains(&t.note_ratio)
                     || !(2.0..=100.0).contains(&t.wrap_em)
             })
@@ -89,7 +97,8 @@ impl Trial {
             }
         }
         json!({"body":body,"note":(theme.small_size()*self.scale).max(body*self.note_ratio),
-            "title":theme.title_size()*self.scale,"breaks":breaks})
+            "title":theme.title_size()*self.scale,"breaks":breaks,
+            "chart_scale":self.chart_scale,"spacing":self.spacing})
     }
 }
 
@@ -202,6 +211,66 @@ fn port_choices(g: &Graph, fig: &Figure) -> Vec<(usize, [&'static str; 2])> {
 /// First run the original aspect search, then compare private typography trials
 /// to that control; never trade a new crossing or a hidden head for larger text.
 pub fn column(
+    spec: FlowSpec,
+    cat: &Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    width: f64,
+    max_height: f64,
+    policy: &Policy,
+) -> Result<(FlowSpec, Figure), String> {
+    if policy.refine.is_empty() {
+        return compose(spec, cat, notation, width, max_height, policy);
+    }
+    let control = compose(spec.clone(), cat, notation, width, max_height, policy)?;
+    let (pt, _) = measured(&control.0, &control.1, width);
+    if pt >= 7.
+        || spec.frame.is_some()
+        || spec.page.is_none()
+        || !spec.place.is_empty()
+        || !spec.ends.is_empty()
+        || spec.timeline.is_some()
+        || spec.other.contains_key("typeset_v1")
+    {
+        return Ok(control);
+    }
+    // Evaluate the secondary profile independently, including port selection.
+    // A better type size must not undo a routing fix from the first pass.
+    let profile = Policy {
+        trials: policy.refine.clone(),
+        branches: policy.branches,
+        port_trials: policy.port_trials,
+        ..Default::default()
+    };
+    let Ok(alt) = compose(spec, cat, notation, width, max_height, &profile) else {
+        return Ok(control);
+    };
+    let (size, height) = measured(&alt.0, &alt.1, width);
+    let (fa, ca, ba) = complexity(&alt.1);
+    let (fb, cb, bb) = complexity(&control.1);
+    if size <= pt + 1e-6
+        || height > max_height
+        || fa > fb
+        || ca > cb
+        || ba > bb
+        || alt.1.built.warnings.len() > control.1.built.warnings.len()
+    {
+        return Ok(control);
+    }
+    let grade = |s: &FlowSpec, f: &Figure| -> Option<usize> {
+        let (g, _, _) = s.prepare(cat, s.frame_rect()).ok()?;
+        let quality = crate::web::quality_report(f, &g, s.page.as_ref());
+        if quality["clean"] != true {
+            return None;
+        }
+        Some(quality["findings"].as_array()?.len())
+    };
+    match (grade(&alt.0, &alt.1), grade(&control.0, &control.1)) {
+        (Some(a), Some(b)) if a <= b => Ok(alt),
+        _ => Ok(control),
+    }
+}
+
+fn compose(
     spec: FlowSpec,
     cat: &Catalogue,
     notation: Option<&lore_notation::Notation>,
@@ -466,10 +535,13 @@ mod tests {
         let mut spec = input();
         let graph = |s: &FlowSpec| s.prepare(&cat, s.frame_rect()).unwrap().0;
         let keys = crate::route::edge_keys(&graph(&spec));
-        spec.other.insert("auto_ports_v1".into(), json!({
-            (keys[0].clone()): ["bottom", "left"],
-            (keys[1].clone()): ["right", "top"]
-        }));
+        spec.other.insert(
+            "auto_ports_v1".into(),
+            json!({
+                (keys[0].clone()): ["bottom", "left"],
+                (keys[1].clone()): ["right", "top"]
+            }),
+        );
         let mut s = FlowSpec::from_value(spec.to_value()).unwrap();
         let edges = graph(&s).edges;
         assert_eq!(edges[0].from_side, "bottom");
@@ -481,6 +553,28 @@ mod tests {
         let edges = graph(&s).edges;
         assert!(edges[0].to_side.is_empty());
         assert_eq!(edges[1].from_side, "right");
+    }
+
+    #[test]
+    fn detail_profile_enlarges_only_unpinned_labeled_charts() {
+        let cat = Catalogue::builtin();
+        let mut spec = input();
+        spec.dsl = "fig test\nx: chart \"One\" chart=bars labels=[A,B] values=[1,2]\ny: chart \"Two\" chart=bars labels=[A,B] values=[1,2] w=120\nz: chart \"Three\" chart=bars values=[1,2]\nx -> y -> z".into();
+        let (g, theme, _) = spec.prepare(&cat, spec.frame_rect()).unwrap();
+        let text =
+            "[[refine]]\nscale=1.1\nnote_ratio=1.0\nwrap_em=5.0\nspacing=0.8\nchart_scale=1.7";
+        let cfg = Policy::parse(text).unwrap();
+        assert!(Policy::parse(&text.replace("1.7", "9.0")).is_err());
+        let saved = cfg.refine[0].resolve(&g, &theme);
+        spec.other.insert("typeset_v1".into(), saved);
+        let reopened = FlowSpec::from_value(spec.to_value()).unwrap();
+        let (a, t, _) = reopened.prepare(&cat, reopened.frame_rect()).unwrap();
+        assert_eq!(a.nodes[0].num("_print_chart"), Some(1.7));
+        assert_eq!(a.nodes[1].num("_print_chart"), None);
+        assert_eq!(a.nodes[2].num("_print_chart"), None);
+        assert_eq!(a.nodes[0].params["values"], g.nodes[0].params["values"]);
+        assert_eq!(t.space.gap_x, theme.space.gap_x * 0.8);
+        assert_eq!(spec.dsl, reopened.dsl);
     }
 
     #[test]

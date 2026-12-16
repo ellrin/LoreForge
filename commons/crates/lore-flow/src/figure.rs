@@ -797,7 +797,19 @@ fn apply_typeset(v: &Value, graph: &mut Graph, theme: &mut Theme) {
     theme.font.size = body;
     theme.font.small_size = note;
     theme.font.title_size = title;
+    if let Some(k) = v["spacing"].as_f64().filter(|x| (0.6..=1.0).contains(x)) {
+        theme.space.gap_x *= k;
+        theme.space.gap_y *= k;
+        theme.space.panel_gap *= k;
+    }
+    let chart = v["chart_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
     for n in &mut graph.nodes {
+        if let Some(scale) = chart
+            && n.module == "chart" && (!n.list("labels").is_empty() || n.flag("show_values"))
+            && n.num("w").is_none() && n.num("h").is_none()
+        {
+            n.params.insert("_print_chart".into(), serde_json::json!(scale));
+        }
         for (key, text) in [("label", &mut n.label), ("caption", &mut n.caption)] {
             if let Some(lines) = v["breaks"][&n.id][key].as_str() {
                 // Ignore obsolete breaks after the author changes any text.

@@ -1048,8 +1048,9 @@ fn gen_icon(n: &Node, cx: &Ctx) -> Core {
 /// A chart from the plotting tool ([`crate::chart`]); a dashed slot when it has none to draw.
 fn gen_chart(n: &Node, cx: &Ctx) -> Core {
     let ink = hex_param(n, "line").unwrap_or_else(|| cx.theme.colors.ink.clone());
-    let (w, h) = (cx.s(n.num("w").unwrap_or(84.0)), cx.s(n.num("h").unwrap_or(56.0)));
-    let mut objs = crate::chart::objects_with(&n.params, w, h, &ink, cx.k, None);
+    let detail = n.num("_print_chart").filter(|v| (1.0..=3.0).contains(v)).unwrap_or(1.0);
+    let (w, h) = (cx.s(n.num("w").unwrap_or(84.0 * detail)), cx.s(n.num("h").unwrap_or(56.0 * detail)));
+    let mut objs = crate::chart::objects_with(&n.params, w, h, &ink, cx.k * detail, None);
     if objs.is_empty() {
         let mut st = Stroke::new(&ink, 0.75 * cx.k);
         st.dash = "sysDash".into();
