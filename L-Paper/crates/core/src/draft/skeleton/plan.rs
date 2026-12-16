@@ -55,6 +55,25 @@ pub fn schema() -> Value {
     json_object(&[("sections", json_array(section)), ("questions", json_array(q))])
 }
 
+/// Narrow a research planner's choices to the current session. Keep the
+/// original wire format, block kinds and chapter schema. Larger libraries
+/// still use the normal post-parse filter to avoid a huge decoding grammar.
+pub fn research_schema(known: &Known) -> Value {
+    let mut out = schema();
+    let section = &mut out["properties"]["sections"]["items"]["properties"];
+    section["role"]["enum"] = json!(ROLES);
+    let para = &mut section["blocks"]["items"]["properties"]["paras"]["items"]["properties"];
+    for (field, ids) in [("floats", &known.labels), ("cites", &known.cites), ("sources", &known.sources),
+                         ("pending", &known.pending), ("answers", &known.groups)] {
+        if ids.is_empty() {
+            para[field]["maxItems"] = json!(0);
+        } else if ids.len() <= 128 && ids.iter().all(|k| k.len() <= 128) {
+            para[field]["items"]["enum"] = json!(ids);
+        }
+    }
+    out
+}
+
 /// Whether the skeleton planner is laying out an IMRaD research paper or a single
 /// chapter of a publish book (`\section`/`\subsection` inside `\chapter`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

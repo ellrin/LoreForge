@@ -446,6 +446,20 @@ const PLAN_REPLY: &str = r#"Here it is:
   {"para":"x1","kind":"conflict","question":"記錄寫 A 最好，但外部反轉，你要怎麼說？","options":["如實寫","放到限制"]}]}"#;
 
 #[test]
+fn research_schema_limits_the_local_planner_to_available_material() {
+    let mut ids = known();
+    ids.pending.clear();
+    let schema = plan::research_schema(&ids);
+    let sec = &schema["properties"]["sections"]["items"]["properties"];
+    assert!(sec["role"]["enum"].as_array().unwrap().iter().any(|role| role == "results"));
+    let p = &sec["blocks"]["items"]["properties"]["paras"]["items"]["properties"];
+    assert_eq!(p["floats"]["items"]["enum"], serde_json::json!(["fig:size","tab:main"]));
+    assert_eq!(p["cites"]["items"]["enum"], serde_json::json!(["lee2020"]));
+    assert_eq!(p["pending"]["maxItems"], 0);
+    assert!(plan::schema()["properties"]["sections"]["items"]["properties"]["role"]["enum"].is_null());
+}
+
+#[test]
 fn a_plan_is_checked_by_code() {
     let mut sk = Skeleton::default();
     sk.new_id("v");
