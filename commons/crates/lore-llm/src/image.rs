@@ -176,8 +176,9 @@ mod tests {
         // and after a timeout
         let mut slow = agy_at(d.path());
         slow.image_timeout = Duration::from_millis(500);
-        let script = std::fs::read_to_string(d.path().join("agy")).unwrap().replace("env | cut", "sleep 2; env | cut");
-        std::fs::write(d.path().join("agy"), script).unwrap();
+        let bin = slow.bin.as_ref().unwrap();
+        let script = std::fs::read_to_string(bin).unwrap().replace("env | cut", "sleep 2; env | cut");
+        std::fs::write(bin, script).unwrap();
         let e = slow.generate_image(&ImageRequest::new("x")).await.unwrap_err();
         assert!(matches!(e, LlmError::Network(..)), "{e}");
         assert!(!Path::new(cwd(d.path()).trim()).exists(), "removed after a timeout");
