@@ -30,6 +30,8 @@ pub mod chart;
 pub mod discuss;
 pub mod dsl;
 pub mod figure;
+#[cfg(feature = "web")]
+pub mod fit;
 pub mod icons;
 #[cfg(feature = "web")]
 mod indexed;

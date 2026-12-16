@@ -1,0 +1,308 @@
+//! Compare print candidates using the rendered objects, at final column width.
+//! Trial settings live in the private flow directory, never in the document.
+use crate::figure::{Catalogue, FlowSpec, print_bounds, render};
+use crate::{
+    Figure, Graph,
+    text::{NoMath, width},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    trials: Vec<Trial>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trial {
+    scale: f64,
+    note_ratio: f64,
+    wrap_em: f64,
+}
+
+impl Policy {
+    pub fn read(dir: Option<&Path>) -> Result<Self, String> {
+        let Some(dir) = dir else {
+            return Ok(Self::default());
+        };
+        match std::fs::read_to_string(dir.join("fit.toml")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.to_string()),
+            Ok(s) => Self::parse(&s),
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self, String> {
+        let cfg: Self = toml::from_str(s).map_err(|_| "Invalid private flow fit configuration")?;
+        if cfg.trials.len() > 8
+            || cfg.trials.iter().any(|t| {
+                !(1.0..=3.0).contains(&t.scale)
+                    || !(0.5..=1.0).contains(&t.note_ratio)
+                    || !(2.0..=100.0).contains(&t.wrap_em)
+            })
+        {
+            return Err("Invalid flow type trial range".into());
+        }
+        Ok(cfg)
+    }
+}
+
+// Split on one existing space, balancing measured widths, only on plain labels.
+// Preserve explicit breaks, variables, math, number-unit pairs and expressions.
+fn balance(s: &str, limit: f64) -> Option<String> {
+    if s.len() > 512 || s.contains(['\\', '$', '@', '\n', '\r', '{', '}']) || width(s, 1.) <= limit
+    {
+        return None;
+    }
+    let (at, _) = s
+        .match_indices(' ')
+        .filter_map(|(i, _)| {
+            let (left, right) = (&s[..i], &s[i + 1..]);
+            if left.is_empty()
+                || right.is_empty()
+                || left.ends_with(char::is_whitespace)
+                || right.starts_with(char::is_whitespace)
+                || left.ends_with(char::is_numeric)
+            {
+                return None;
+            }
+            Some((i, width(left, 1.).max(width(right, 1.))))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(format!("{}\\\\{}", &s[..at], &s[at + 1..]))
+}
+
+impl Trial {
+    fn resolve(&self, g: &Graph, theme: &crate::theme::Theme) -> Value {
+        let body = theme.font.size * self.scale;
+        let mut breaks = json!({});
+        for n in &g.nodes {
+            for (key, text) in [("label", &n.label), ("caption", &n.caption)] {
+                if let Some(lines) = balance(text, self.wrap_em) {
+                    breaks[&n.id][key] = json!(lines);
+                }
+            }
+        }
+        json!({"body":body,"note":(theme.small_size()*self.scale).max(body*self.note_ratio),
+            "title":theme.title_size()*self.scale,"breaks":breaks})
+    }
+}
+
+pub fn measured(spec: &FlowSpec, fig: &Figure, column_pt: f64) -> (f64, f64) {
+    let b = print_bounds(fig, spec.frame.map(|_| spec.frame_rect()));
+    (
+        crate::look::smallest_text(fig.objects(), b.w, column_pt),
+        column_pt * b.h / b.w,
+    )
+}
+
+fn near_square(width: f64, height: f64) -> Option<[u32; 2]> {
+    if height <= 0. || width <= height {
+        return None;
+    }
+    let x = (20. * width / height).ceil() as u32;
+    (x > 20 && x <= 26).then_some([x, 20])
+}
+
+fn complexity(f: &Figure) -> (usize, usize, usize) {
+    let mut h = Vec::new();
+    let mut v = Vec::new();
+    let mut bends = 0;
+    for r in &f.routes {
+        bends += r.points.len().saturating_sub(2);
+        for s in r.points.windows(2) {
+            let [(x, y), (u, w)] = [s[0], s[1]];
+            if (y - w).abs() < 0.001 {
+                h.push((r.edge, y, x.min(u), x.max(u)));
+            }
+            if (x - u).abs() < 0.001 {
+                v.push((r.edge, x, y.min(w), y.max(w)));
+            }
+        }
+    }
+    let mut cross = 0;
+    for (a, y, l, r) in h {
+        for &(b, x, t, d) in &v {
+            if a != b && x > l + 0.001 && x < r - 0.001 && y > t + 0.001 && y < d - 0.001 {
+                cross += 1
+            }
+        }
+    }
+    (f.routes.iter().filter(|r| r.forced).count(), cross, bends)
+}
+
+/// Automatic creation only. Keep the original source and all manual constraints.
+/// First run the original aspect search, then compare private typography trials
+/// to that control; never trade a new crossing or a hidden head for larger text.
+pub fn column(
+    spec: FlowSpec,
+    cat: &Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    width: f64,
+    max_height: f64,
+    policy: &Policy,
+) -> Result<(FlowSpec, Figure), String> {
+    let draw = |s: &FlowSpec| render(s, cat, notation, &NoMath, s.frame_rect(), 2);
+    let (fig, graph) = draw(&spec)?;
+    let (mut pt, _) = measured(&spec, &fig, width);
+    let locked = spec.frame.is_some()
+        || spec.page.is_none()
+        || spec.timeline.is_some()
+        || !spec.place.is_empty()
+        || !spec.ends.is_empty()
+        || spec.other.contains_key("typeset_v1");
+    if locked
+        || width < 120.
+        || !width.is_finite()
+        || max_height <= 0.
+        || !max_height.is_finite()
+        || pt <= 0.
+        || pt >= 7.
+    {
+        return Ok((spec, fig));
+    }
+    let findings = |q: &Value| q["findings"].as_array().map(Vec::len);
+    let mut limit = findings(&crate::web::quality_report(
+        &fig,
+        &graph,
+        spec.page.as_ref(),
+    ));
+    let mut best = (spec.clone(), fig);
+    let theme = cat.theme(&spec.theme);
+    let mut budget = None;
+    for trial in std::iter::once(None).chain(policy.trials.iter().map(Some)) {
+        let mut base = spec.clone();
+        if let Some(t) = trial {
+            base.other
+                .insert("typeset_v1".into(), t.resolve(&graph, &theme));
+            budget.get_or_insert_with(|| complexity(&best.1));
+        }
+        let ratios = [[2, 1], [3, 2], [4, 3], [1, 1], [4, 5], [3, 4]];
+        for [x, y] in ratios.into_iter().chain(near_square(width, max_height)) {
+            let h = width * f64::from(y) / f64::from(x);
+            if h > max_height {
+                continue;
+            }
+            let mut candidate = base.clone();
+            candidate.frame = Some([width, h]);
+            if let Some(p) = candidate.page.as_mut() {
+                p.ratio = [x, y];
+                p.width_pt = width;
+            }
+            let Ok((next, g)) = draw(&candidate) else {
+                continue;
+            };
+            let (size, height) = measured(&candidate, &next, width);
+            if height > max_height
+                || size <= pt
+                || next.built.warnings.len() > best.1.built.warnings.len()
+            {
+                continue;
+            }
+            if let Some((forced, cross, bends)) = budget {
+                let (a, b, c) = complexity(&next);
+                if a > forced || b > cross || c > bends {
+                    continue;
+                }
+            }
+            let q = crate::web::quality_report(&next, &g, candidate.page.as_ref());
+            if q["clean"] != true || findings(&q) > limit {
+                continue;
+            }
+            if trial.is_some() {
+                limit = findings(&q);
+            }
+            best = (candidate, next);
+            pt = size;
+            if pt >= 7. {
+                return Ok(best);
+            }
+        }
+        if trial.is_none() && !policy.trials.is_empty() {
+            let (g, _, _) = best.0.prepare(cat, best.0.frame_rect())?;
+            limit = findings(&crate::web::quality_report(
+                &best.1,
+                &g,
+                best.0.page.as_ref(),
+            ));
+        }
+    }
+    Ok(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::figure::PageSpec;
+    #[test]
+    fn near_square_only_when_square_exceeds_the_page_budget() {
+        assert_eq!(near_square(176.0, 176.0), None);
+        assert_eq!(near_square(180.0, 176.0), Some([21, 20]));
+        assert_eq!(near_square(180.0, 0.0), None);
+        assert_eq!(near_square(240.0, 176.0), None);
+        for width in 177..235 {
+            if let Some([x, y]) = near_square(f64::from(width), 176.0) {
+                assert!(width * y <= 176 * x);
+                assert!(x > y && 3 * x < 4 * y);
+            }
+        }
+    }
+
+    fn input() -> FlowSpec {
+        FlowSpec { lore_flow:1,dsl:"fig train\nx: box \"Sample preparation\"\ny: box \"Feature extraction\"\nz: box \"Validation results\"\nx -> y -> z".into(),page:Some(PageSpec{width_pt:200.,ratio:[2,1],arrangement:String::new()}), ..Default::default() }
+    }
+
+    fn policy() -> Policy {
+        Policy::parse("[[trials]]\nscale=1.5\nnote_ratio=1.0\nwrap_em=6.0").unwrap()
+    }
+    #[test]
+    fn respects_manual_and_scientific_text() {
+        for s in [
+            r"Input\\tensor",
+            "$T_{input}$ samples",
+            "@sample input",
+            "25 mm",
+            "已校正",
+            "word",
+        ] {
+            assert_eq!(balance(s, 2.), None);
+        }
+        assert_eq!(
+            balance("Feature extraction", 4.).unwrap(),
+            r"Feature\\extraction"
+        );
+        assert!(Policy::parse("[[trials]]\nscale=nan\nnote_ratio=1.0\nwrap_em=6.0").is_err());
+    }
+    #[test]
+    fn reopens_exactly_and_drops_obsolete_breaks() {
+        let cat = Catalogue::builtin();
+        let mut spec = input();
+        let (g, theme, _) = spec.prepare(&cat, spec.frame_rect()).unwrap();
+        let trial = policy().trials[0].resolve(&g, &theme);
+        spec.other.insert("typeset_v1".into(), trial);
+        let mut reopened = FlowSpec::from_value(spec.to_value()).unwrap();
+        let (g, t, _) = reopened.prepare(&cat, reopened.frame_rect()).unwrap();
+        assert_eq!(t.font.size, theme.font.size * 1.5);
+        assert_eq!(g.nodes[1].label, r"Feature\\extraction");
+        reopened.dsl = reopened.dsl.replace("Feature extraction", "New name");
+        let (g, _, _) = reopened.prepare(&cat, reopened.frame_rect()).unwrap();
+        assert_eq!(g.nodes[1].label, "New name");
+    }
+    #[test]
+    fn print_trials_are_monotone_and_respect_pins() {
+        let cat = Catalogue::builtin();
+        let mut spec = input();
+        let fit = |s: FlowSpec, p: &Policy| column(s, &cat, None, 200., 400., p).unwrap();
+        let (control, base) = fit(spec.clone(), &Policy::default());
+        let (s, fig) = fit(spec.clone(), &policy());
+        assert_eq!(s.dsl, spec.dsl);
+        assert!(measured(&s, &fig, 200.).0 >= measured(&control, &base, 200.).0);
+        assert!(measured(&s, &fig, 200.).1 <= 400.);
+        assert_eq!(complexity(&base), complexity(&fig));
+        spec.place.insert("x".into(), [10., 20.]);
+        assert_eq!(fit(spec.clone(), &policy()).0.to_value(), spec.to_value());
+    }
+}

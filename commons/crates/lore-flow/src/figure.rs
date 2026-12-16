@@ -555,6 +555,9 @@ impl FlowSpec {
             }
             _ => None,
         };
+        if let Some(typeset) = self.other.get("typeset_v1") {
+            apply_typeset(typeset, &mut g, &mut theme);
+        }
         Ok((g, theme, opt))
     }
 
@@ -760,3 +763,23 @@ pub const PALETTE: &[(&str, &str, &str)] = &[
     ("灰", "EDEDED", "595959"),
     ("白", "FFFFFF", "000000"),
 ];
+
+// Only resolved font sizes and line breaks travel with a drawing. No local
+// preferences are needed to re-open the figure in another editor.
+fn apply_typeset(v: &Value, graph: &mut Graph, theme: &mut Theme) {
+    let sizes = ["body", "note", "title"].map(|key| v[key].as_f64().filter(|n| (1.0..=144.0).contains(n)));
+    let [Some(body), Some(note), Some(title)] = sizes else { return };
+    theme.font.size = body;
+    theme.font.small_size = note;
+    theme.font.title_size = title;
+    for n in &mut graph.nodes {
+        for (key, text) in [("label", &mut n.label), ("caption", &mut n.caption)] {
+            if let Some(lines) = v["breaks"][&n.id][key].as_str() {
+                // Ignore obsolete breaks after the author changes any text.
+                if lines.split("\\\\").count() <= 3 && lines.replace("\\\\", " ") == *text {
+                    *text = lines.to_owned();
+                }
+            }
+        }
+    }
+}
