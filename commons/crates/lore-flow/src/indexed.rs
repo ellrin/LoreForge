@@ -12,6 +12,7 @@ use std::path::Path;
 #[serde(default)]
 pub(crate) struct Settings {
     pub indexed: bool,
+    pub prefer_dsl: Vec<String>,
     pub narrative: bool,
     pub group_results: bool,
     pub lead_input: bool,
@@ -23,6 +24,19 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    /// The compact format can only reference earlier rows. Local authors can
+    /// reserve features that need the full DSL, such as explicit feedback arcs.
+    pub fn accepts(&self, workflow: &str) -> bool {
+        if !self.indexed {
+            return false;
+        }
+        let source = workflow.to_lowercase();
+        !self.prefer_dsl.iter().any(|phrase| {
+            let phrase = phrase.trim().to_lowercase();
+            !phrase.is_empty() && source.contains(&phrase)
+        })
+    }
+
     pub fn read(dir: Option<&Path>) -> Result<Self, String> {
         let Some(dir) = dir else {
             return Ok(Self::default());
@@ -596,6 +610,20 @@ gate=["gate","lat"]"#,
 #[cfg(test)]
 mod narrative_tests {
     use super::*;
+
+    #[test]
+    fn opt_out_of_forward_rows_for_author_defined_features() {
+        let cfg: Settings = toml::from_str(
+            r#"indexed = true
+prefer_dsl = ["feedback loop", " 回饋箭頭 ", " "]
+"#,
+        )
+        .unwrap();
+        assert!(cfg.accepts("sensor -> controller -> actuator"));
+        assert!(!cfg.accepts("Draw a Feedback Loop"));
+        assert!(!cfg.accepts("加上回饋箭頭"));
+        assert!(!Settings::default().accepts("sensor -> controller"));
+    }
     fn parse(rows: &[(&str, &[usize], &[usize])]) -> Result<Graph, String> {
         let rows: Vec<_> = rows
             .iter()
@@ -662,12 +690,20 @@ mod narrative_tests {
             ("data", &[], &[]),
             ("model", &[3, 4], &[]),
             ("output", &[5], &[]),
-        ]).unwrap();
+        ])
+        .unwrap();
         assert_eq!(g.edges[2].kind, EdgeKind::Data);
         assert_eq!(g.edges[3].kind, EdgeKind::Side);
         assert_eq!(crate::story::inspect(&g).ends, ["n6"]);
         for role in ["input", "gt"] {
-            assert!(parse(&[("input", &[], &[]), (role, &[1], &[]), ("output", &[2], &[])]).is_err());
+            assert!(
+                parse(&[
+                    ("input", &[], &[]),
+                    (role, &[1], &[]),
+                    ("output", &[2], &[])
+                ])
+                .is_err()
+            );
         }
     }
 

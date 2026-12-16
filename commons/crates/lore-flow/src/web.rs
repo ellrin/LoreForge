@@ -931,7 +931,8 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     let options = crate::indexed::Settings::read(flow.private_dir().as_deref())
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     // Never reduce an existing author's DSL to a simple forward-only graph.
-    let indexed = options.indexed && prev_dsl.is_empty() && critique.is_empty();
+    let indexed = prev_dsl.is_empty() && critique.is_empty()
+        && options.accepts(if workflow.trim().is_empty() { desc } else { workflow });
     let steps = (indexed && options.ordered).then(|| crate::indexed::sequence(workflow)).flatten();
     let author = async { if indexed {
         let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
