@@ -178,11 +178,6 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
                 EdgeKind::Compare
             } else {
                 if story {
-                    if roles[from - 1] == "output" {
-                        return Err(format!(
-                            "Result row {from} feeds row {row}. Use a processing role for an intermediate step."
-                        ));
-                    }
                     consumed.insert(from);
                     if reachable.contains(&from) {
                         reachable.insert(row);
@@ -217,8 +212,23 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
         ));
     }
     if story {
-        if !roles.iter().any(|r| r == "output") {
+        // An output from one phase may be an input to a later phase.
+        // Rows are topologically ordered. Follow real dependencies backwards,
+        // seeding only results that have no downstream data consumers.
+        let mut finishes: BTreeSet<&str> = g
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| n.role == "output" && !consumed.contains(&(i + 1)))
+            .map(|(_, n)| n.id.as_str())
+            .collect();
+        if finishes.is_empty() {
             return Err("Identify the final output of the study.".into());
+        }
+        for edge in g.edges.iter().rev() {
+            if edge.kind != EdgeKind::Compare && finishes.contains(edge.to.as_str()) {
+                finishes.insert(&edge.from);
+            }
         }
         for (i, r) in roles.iter().enumerate() {
             let row = i + 1;
@@ -227,7 +237,7 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
                     "Result row {row} has no data path from a primary input. Check sources and dependencies."
                 ));
             }
-            if r == "input" && (!consumed.contains(&row) || !reaches_output(&g, &g.nodes[i].id)) {
+            if r == "input" && !finishes.contains(g.nodes[i].id.as_str()) {
                 return Err(format!(
                     "Primary input {row} needs a data path, not just a comparison."
                 ));
@@ -247,26 +257,6 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
     }
     g.validate(kinds).map_err(|e| e.to_string())?;
     Ok(g)
-}
-
-fn reaches_output(g: &Graph, start: &str) -> bool {
-    let mut stack = vec![start];
-    let mut visited = BTreeSet::new();
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        if g.nodes.iter().any(|n| n.id == id && n.role == "output") {
-            return true;
-        }
-        stack.extend(
-            g.edges
-                .iter()
-                .filter(|e| e.from == id && e.kind != EdgeKind::Compare)
-                .map(|e| e.to.as_str()),
-        );
-    }
-    false
 }
 
 /// Only an explicit, single chain. Prose with embedded arrows, loops,
@@ -615,6 +605,28 @@ mod narrative_tests {
         let back = crate::dsl::parse(&crate::dsl::to_dsl(&g)).unwrap();
         assert_eq!(back.nodes, g.nodes);
         assert_eq!(back.edges, g.edges);
+    }
+    #[test]
+    fn output_can_be_consumed_by_later_phases() {
+        let g = parse(&[
+            ("input", &[], &[]),
+            ("output", &[1], &[]),
+            ("model", &[2], &[]),
+            ("output", &[3], &[]),
+        ])
+        .unwrap();
+        assert_eq!(crate::story::inspect(&g).ends, ["n4"]);
+        assert_eq!(g.nodes[1].role, "output");
+        assert!(
+            parse(&[
+                ("input", &[], &[]),
+                ("output", &[1], &[]),
+                ("model", &[2], &[]),
+                ("input", &[], &[]),
+                ("output", &[4], &[3])
+            ])
+            .is_err()
+        );
     }
     #[test]
     fn reject_misleading_entry_or_terminal_or_crossed_control() {
