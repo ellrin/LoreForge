@@ -14,6 +14,7 @@ pub(crate) struct Settings {
     pub indexed: bool,
     pub ordered: bool,
     pub rules: Vec<crate::motif::Rule>,
+    pub require_terms: std::collections::BTreeMap<String, Vec<String>>,
     pub review: Option<crate::review::Review>,
     pub instruction: String,
 }
@@ -230,12 +231,41 @@ fn sequence_graph(reply: &Value, steps: &[&str], kinds: &[String]) -> Result<Gra
     compile(json!({"nodes":rows}), kinds)
 }
 
+// Some glyphs depict an operation even with no explicit params. A
+// classifier or a gate can claim more than the label says. Apply these
+// local vocabulary checks only to the new proposal, before layout.
+fn constrain_modules(g: &mut Graph, settings: &Settings) {
+    for n in &mut g.nodes {
+        let Some(required) = settings.require_terms.get(&n.module) else {
+            continue;
+        };
+        if required.is_empty() || !n.params.is_empty() || !n.var.is_empty() {
+            continue;
+        }
+        let words = n.label.to_lowercase();
+        let supports = required.iter().any(|t| {
+            let t = t.trim().to_lowercase();
+            if t.is_empty() {
+                return false;
+            }
+            if !t.is_ascii() {
+                return words.contains(&t);
+            }
+            words.split(|c: char| !c.is_alphanumeric()).any(|w| w == t)
+        });
+        if !supports {
+            n.module = "box".into();
+        }
+    }
+}
+
 pub(crate) async fn propose(
     llm: &dyn Llm,
     p: &FlowPrompt<'_>,
-    extra: &str,
+    settings: &Settings,
     steps: Option<&[&str]>,
 ) -> Result<(TextProposal, Shown), String> {
+    let extra = &settings.instruction;
     let mut kinds: Vec<String> = ["box", "image", "frame-stack", "loss", "op"]
         .into_iter()
         .filter(|k| crate::spec::MODULES.iter().any(|(m, _)| m == k))
@@ -262,7 +292,7 @@ pub(crate) async fn propose(
             Some(steps) => sequence_graph(&raw, steps, &kinds),
             None => compile(raw.clone(), &kinds),
         };
-        let graph = match parsed {
+        let mut graph = match parsed {
             Ok(g) => g,
             Err(msg) if attempt == 0 => {
                 req.messages.push(Message::assistant(raw.to_string()));
@@ -273,6 +303,7 @@ pub(crate) async fn propose(
             }
             Err(e) => return Err(e),
         };
+        constrain_modules(&mut graph, settings);
         let dsl = crate::dsl::to_dsl(&graph);
         let output = crate::llm::checked_indexed(&dsl, p, engine, attempt != 0)?;
         if graph.nodes.iter().any(|n| {
@@ -355,6 +386,35 @@ mod tests {
         assert!(fault(&[2]).contains("Row 2 cannot use input 2"));
         assert!(fault(&[1, 1]).contains("Input 1 repeats on row 2"));
         assert!(fault(&[]).contains("[1, 2]"));
+    }
+    #[test]
+    fn glyph_requires_local_evidence_without_touching_links_or_text() {
+        let rows = json!({"nodes":[
+            row("", "First", &[]), row("", "Translate", &[1]), row("", "Gate (open)", &[1])
+        ]});
+        let mut g = compile(rows, &["box".into()]).unwrap();
+        for n in &mut g.nodes {
+            n.module = "gate".into();
+        }
+        let original = g.clone();
+        constrain_modules(&mut g, &Settings::default());
+        assert_eq!(g, original);
+        let settings: Settings = toml::from_str(
+            r#"[require_terms]
+gate=["gate","lat"]"#,
+        )
+        .unwrap();
+        constrain_modules(&mut g, &settings);
+        assert_eq!(g.nodes[0].module, "box");
+        assert_eq!(g.nodes[1].module, "box");
+        assert_eq!(g.nodes[2].module, "gate");
+        assert_eq!(g.edges, original.edges);
+        assert!(
+            g.nodes
+                .iter()
+                .zip(original.nodes)
+                .all(|(a, b)| a.id == b.id && a.label == b.label)
+        );
     }
     #[test]
     fn explicit_enablement_only() {

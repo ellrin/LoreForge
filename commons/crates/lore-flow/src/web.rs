@@ -930,7 +930,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     let steps = (indexed && options.ordered).then(|| crate::indexed::sequence(workflow)).flatten();
     let author = async { if indexed {
         let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
-        crate::indexed::propose(llm.as_ref(), &source, &options.instruction, steps.as_deref()).await
+        crate::indexed::propose(llm.as_ref(), &source, &options, steps.as_deref()).await
     } else {
         crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis).await
     }};
