@@ -1385,6 +1385,11 @@ fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, p
 
 // Only for a newly generated diagram. Keep the same units through the
 // shared renderer and the journal's actual column and height constraints.
+fn flow_height_pt(page: crate::texmeasure::Page) -> f64 {
+    let mm = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
+    mm / crate::texmeasure::PT_MM
+}
+
 fn fit_flow_column(
     spec: lore_flow::figure::FlowSpec,
     cat: &lore_flow::figure::Catalogue,
@@ -1393,8 +1398,7 @@ fn fit_flow_column(
     policy: &lore_flow::fit::Policy,
 ) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
     let mm = crate::texmeasure::PT_MM;
-    let max_height = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
-    lore_flow::fit::column(spec, cat, notation, page.column_mm / mm, max_height / mm, policy)
+    lore_flow::fit::column(spec, cat, notation, page.column_mm / mm, flow_height_pt(page), policy)
 }
 
 fn flow_notice(info: &Value) -> Option<String> {
@@ -1473,6 +1477,7 @@ async fn generate_flow_pdf(
 
     let page = figure_page(dir).await;
     let req = lore_flow::web::DraftRequest {
+        max_height_pt: Some(flow_height_pt(page)),
         description: desc,
         doc: paper_name,
         page: Some(lore_flow::figure::PageSpec {

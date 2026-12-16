@@ -701,6 +701,9 @@ struct DiscussBody {
 /// Request body for `POST /flow/api/draft`.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct DraftRequest {
+    /// Available height for the printed figure, after caption allowance.
+    #[serde(default)]
+    pub max_height_pt: Option<f64>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -1022,6 +1025,9 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
             let width = req.page.as_ref().map_or(best_fig.layout.bounds.w, |p| p.width_pt);
             if a <= forced && b <= cross && c <= bends && (b < cross || c < bends)
                 && quality_score(&f,&g) <= quality_score(&best_fig,&best_g)
+                && (req.page.is_none() || crate::fit::group_fits_column(
+                    &best_spec, &trial, &cat, notation.as_ref(),
+                    req.max_height_pt, flow.private_dir().as_deref()))
                 && f.built.warnings.len() <= best_fig.built.warnings.len()
                 && crate::fit::measured(&trial, &f, width).0 + 1e-6 >= crate::fit::measured(&best_spec, &best_fig, width).0
             {

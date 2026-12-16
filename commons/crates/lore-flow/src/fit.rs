@@ -9,6 +9,34 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
+// A preview and the final print layout can select different routing and
+// font trials. A shorter preview must not win at the expense of the paper.
+pub(crate) fn group_fits_column(
+    original: &FlowSpec,
+    trial: &FlowSpec,
+    cat: &Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    height: Option<f64>,
+    dir: Option<&Path>,
+) -> bool {
+    let Some(page) = original.page.as_ref() else { return false };
+    let w = page.width_pt;
+    let h = height.unwrap_or(f64::MAX);
+    if !w.is_finite() || w <= 0. || !h.is_finite() || h <= 0. {
+        return false;
+    }
+    let Ok(policy) = Policy::read(dir) else { return false };
+    let metrics = |spec: &FlowSpec| {
+        let (s, f) = column(spec.clone(), cat, notation, w, h, &policy).ok()?;
+        let (size, used) = measured(&s, &f, w);
+        Some((size, used, complexity(&f), f.built.warnings.len()))
+    };
+    let Some((p, used, (forced, cross, bends), warnings)) = metrics(original) else { return false };
+    let Some((q, new_used, (a, b, c), n)) = metrics(trial) else { return false };
+    q + 1e-6 >= p && new_used <= h.max(used) + 1e-6
+        && a <= forced && b <= cross && c <= bends && n <= warnings
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
@@ -541,6 +569,20 @@ mod tests {
     fn policy() -> Policy {
         Policy::parse("[[trials]]\nscale=1.5\nnote_ratio=1.0\nwrap_em=6.0").unwrap()
     }
+    #[test]
+    fn grouping_checks_printed_type_and_rejects_unmeasurable_trials() {
+        let cat = Catalogue::builtin();
+        let page = input();
+        let check = |spec: &FlowSpec, h| group_fits_column(&page, spec, &cat, None, h, None);
+        assert!(check(&page, Some(400.0)));
+        assert!(!check(&page, Some(f64::NAN)));
+        let mut long = page.clone();
+        long.dsl = long.dsl.replace("Validation results", &"A".repeat(180));
+        assert!(!check(&long, Some(400.0)));
+        long.dsl = "not a diagram".into();
+        assert!(!check(&long, None));
+    }
+
     #[test]
     fn respects_manual_and_scientific_text() {
         for s in [
