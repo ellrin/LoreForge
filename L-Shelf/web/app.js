@@ -333,7 +333,7 @@
     const labs = it.labels.filter((l) => lkey(l) !== rk).slice(0, 2);
     const full = membersOf(id).length > 1 ? stemOf(it.name) : it.name;
     const more = it.labels.filter((l) => !labs.includes(l));
-    nm.replaceChildren(h("span", { class: labs.length ? "lb" : "lb stub" }, labs.length ? labs.join(" · ") : shortName(it.name)), more.length ? h("span", { class: "more" }, more.join(" · ")) : null, h("span", { class: "fn" }, full));
+    nm.replaceChildren(h("span", { class: labs.length ? "lb" : "lb stub" }, labs.length ? labs.join(" · ") : shortName(it.name)), ...(more.length ? [h("span", { class: "more" }, more.join(" · "))] : []), h("span", { class: "fn" }, full));
   }
   // the picture, cropped to fill the circle ("切邊"); a page shows its top
   function paintOrb(e, bmp) {
