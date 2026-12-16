@@ -442,5 +442,9 @@ body { background: var(--bg); }
   white-space: normal; overflow-wrap: anywhere;
 }
 .folder-scope { display: flex; gap: 16px; padding: 9px 12px; font-size: 12px; white-space: nowrap; }
-.folder-scope span { overflow: hidden; text-overflow: ellipsis; color: var(--muted); direction: ltr; }
-.file-locations button:hover, .folder-scope:hover { text-decoration: underline; }
+.folder-scope { min-width: 0; align-items: center; flex: none; cursor: auto; }
+.folder-scope button { color: inherit; font: inherit; padding: 3px 0; border: none; background: transparent; cursor: pointer; }
+.folder-trail { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: auto; scrollbar-width: thin; color: var(--muted); }
+.folder-trail strong { color: var(--ink); }
+.folder-child .fname { flex: 1; }
+.file-locations button:hover, .folder-scope button:hover { text-decoration: underline; }
