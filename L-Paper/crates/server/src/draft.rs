@@ -2859,6 +2859,12 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 let text = lore_notation::unicode::prose_to_latex(&d.sentences.iter().map(|x| x.text.trim()).collect::<Vec<_>>().join(" "));
                 // 999 pending convention: never leave orange \pending / \pendingdep marks in newly drafted prose.
                 let text = pd::strip_marks_to_999(&text);
+                if mismatched_prose(env.model.as_deref(), &req.language, &text) {
+                    // Only freshly sampled text. Never translate an author's draft.
+                    err = "本機模型未按英文要求撰寫，請核對本段。".into();
+                    feedback = format!("{extra}\nWrite the paragraph in English. Keep the source numbers and reference keys unchanged.");
+                    continue;
+                }
                 // Apply safe deterministic fixes BEFORE counting remaining violations.
                 let (text, still_guard) = env.guard.finish(&text);
                 // The registry's checks run on EVERY attempt (never accept dropped/invented macros).
@@ -2956,6 +2962,14 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
         }
         None => Err(format!("{}：{err}", p.id)),
     }
+}
+
+fn mismatched_prose(model: Option<&str>, lang: &str, text: &str) -> bool {
+    if !lang.starts_with("en") || !model.is_some_and(|m| m.starts_with("local:") && m.len() > 6) {
+        return false;
+    }
+    let ideographs = text.chars().filter(|c| ('一'..='鿿').contains(c)).count();
+    ideographs >= 8 && ideographs > text.chars().filter(char::is_ascii_alphabetic).count()
 }
 
 fn local_truncation(model: Option<&str>, error: &str) -> bool {
@@ -4413,6 +4427,15 @@ mod tests {
         let picked = select_fixable_findings(&audit, &[]);
         let ids: Vec<&str> = picked.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, vec!["f2", "f4", "f1"]);
+    }
+
+    #[test]
+    fn preserve_names_and_intentional_chinese_in_local_drafts() {
+        let s = "此段文字沒有依照指定的語言生成。";
+        assert!(mismatched_prose(Some("local:current"), "en", s));
+        assert!(!mismatched_prose(Some("local:current"), "zh-TW", s));
+        assert!(!mismatched_prose(Some("local:current"), "en", "Data came from 臺北醫學大學附設醫院 in Taiwan."));
+        assert!(!mismatched_prose(None, "en", s));
     }
 
     #[test]
