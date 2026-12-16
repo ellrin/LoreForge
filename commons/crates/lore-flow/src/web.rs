@@ -917,9 +917,16 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         examples: &examples,
         page: page_fmt,
     };
-    let (mut proposal, shown) = crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis)
-        .await
+    let options = crate::indexed::Settings::read(flow.private_dir().as_deref())
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    // Never reduce an existing author's DSL to a simple forward-only graph.
+    let indexed = options.indexed && prev_dsl.is_empty() && critique.is_empty();
+    let (mut proposal, shown) = if indexed {
+        let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
+        crate::indexed::propose(llm.as_ref(), &source, &options.instruction).await
+    } else {
+        crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis).await
+    }.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
 
     if let Ok(resolved) = crate::icons::resolve_icons(&proposal.dsl, lore_icons::Look::Line, llm.as_ref()).await {
         if !resolved.resolved.is_empty() {
@@ -971,7 +978,8 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
     // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
     let mut passes = 0usize;
     let kinds = cat.library.kinds();
-    for _ in 0..2 {
+    let repair_limit = if indexed { 0 } else { 2 };
+    for _ in 0..repair_limit {
         if best_score == 0 {
             break;
         }
@@ -1033,6 +1041,8 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
     let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
+    info["indexed"] = json!(indexed);
+    info["retried"] = json!(proposal.retried);
 
     Ok(json!({
         "spec": best_spec.to_value(),
@@ -2231,6 +2241,26 @@ mod tests {
         };
         let v2 = preview(&flow, &spec_with_page, "", 600.0);
         assert!(v2["quality"]["min_text_pt"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn indexed_draft_retries_invalid_parent_and_preserves_branch_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("draft.toml"), "indexed = true").unwrap();
+        let input = json!({"panel":"Inputs","label":"Source","module":"box","inputs":[]});
+        let left = json!({"panel":"Models","label":"Left","module":"box","inputs":[1]});
+        let right = json!({"panel":"Models","label":"Right","module":"box","inputs":[1]});
+        let last = json!({"panel":"Models","label":"Compare","module":"box","inputs":[2,3]});
+        let llm = ScriptedLlm::new(vec![json!({"nodes":[input,last]}), json!({"nodes":[input,left,right,last]})]);
+        let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+        let req = DraftRequest { description: "Compare two branches".into(), ..Default::default() };
+        let value = rt().block_on(draft(&flow, &req)).unwrap();
+        assert_eq!(value["info"]["indexed"], true);
+        assert_eq!(value["info"]["retried"], true);
+        let g = crate::dsl::parse(value["spec"]["dsl"].as_str().unwrap()).unwrap();
+        assert_eq!(g.nodes.len(), 4);
+        assert_eq!(g.edges.len(), 4);
+        assert_eq!(g.edges.iter().filter(|e| e.to == "n4").count(), 2);
     }
 
     #[test]

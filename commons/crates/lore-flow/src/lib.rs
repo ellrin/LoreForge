@@ -31,6 +31,8 @@ pub mod discuss;
 pub mod dsl;
 pub mod figure;
 pub mod icons;
+#[cfg(feature = "web")]
+mod indexed;
 pub mod knowledge;
 pub mod finish;
 pub mod layout;

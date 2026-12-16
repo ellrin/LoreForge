@@ -1301,6 +1301,15 @@ pub fn looks(fig: &crate::Figure) -> Vec<String> {
     out
 }
 
+#[cfg(feature = "web")]
+pub(crate) fn checked_indexed(text: &str, p: &FlowPrompt, provider: String, retried: bool) -> Result<TextProposal, String> {
+    let c = check_text(text, p)?;
+    Ok(TextProposal {
+        dsl: c.text, graph: c.graph, provider, retried, warnings: c.warnings, looks: c.looks,
+        polished: false, sent_back: Vec::new(), first_dsl: None, page_text_pt: c.page_text_pt, shape: c.shape,
+    })
+}
+
 fn reply_checked(v: &Value, p: &FlowPrompt) -> Result<Checked, String> {
     check_text(&reply_text(v)?, p)
 }
