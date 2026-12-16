@@ -123,7 +123,7 @@ const Hub = (() => {
   const prefKey = (f) => `kb.hub.mode.${f.id}`;
   function defaults(f) {
     let mode = null; try { mode = localStorage.getItem(prefKey(f)); } catch {}
-    return { q: "", sort: "updated", level: "", entity: "", section: "", place: "", openPlaces: new Set(), more: new Set(), tags: new Set(), source: "", mode: mode ?? (isFigure(f) ? "wall" : "list") };
+    return { q: "", sort: "updated", level: "", entity: "", section: "", place: "", inPlace: false, openPlaces: new Set(), more: new Set(), tags: new Set(), source: "", mode: mode ?? (isFigure(f) ? "wall" : "list") };
   }
   // ── 知識卡: the same page over L-Brain's own cards (/api/nodes), which carry a learning state ──
   const STATE = { known: "記得", learning: "學習中", stale: "久未複習", none: "尚無紀錄" };
@@ -182,7 +182,8 @@ const Hub = (() => {
     // on a tree the middle shows one place, never the list of sections again: the first one to begin with
     if (onTree() && !f.place && !f.q) { f.place = S.tree.tree[0].label; f.openPlaces.add(f.place); }
     const p = new URLSearchParams({ family: S.fam.id, sort: f.sort, limit: "1000" });
-    if (f.q) p.set("q", f.q);
+    const shortcut = placeShortcut(f.q);
+    if (f.q && !shortcut) p.set("q", f.q);
     if (f.level) p.set("level", f.level);
     if (f.entity) p.set("entity", f.entity);
     if (f.source) p.set("source", f.source);
@@ -194,10 +195,19 @@ const Hub = (() => {
     // what was made from a reference stands for it: the reference itself leaves the lists
     if (S.made?.size) { S.items = S.items.filter((it) => !S.made.has(it.id)); S.total = S.items.length; }
     // a place on the family's tree: everything at or under that path; "?" = not placed yet
-    if (f.q && onTree()) ; else if (f.place === "?") S.items = S.items.filter((it) => TREE_FORMATS.has(it.format) && !(it.tags?.place ?? []).length);
+    if (shortcut) {
+      S.items = S.items.filter(it => it.tags?.place?.some(p => p === shortcut || p.startsWith(shortcut + "/")));
+      S.total = S.items.length;
+      return;
+    }
+    if (acrossPlaces()) {
+      if (f.section) S.total = S.items.length;
+      return;
+    }
+    if (f.place === "?") S.items = S.items.filter((it) => TREE_FORMATS.has(it.format) && !(it.tags?.place ?? []).length);
     else if (f.place?.startsWith("=")) S.items = S.items.filter((it) => it.category === f.place.slice(1));
     else if (f.place) S.items = S.items.filter((it) => (it.tags?.place ?? []).some((p) => p === f.place || p.startsWith(`${f.place}/`)));
-    if ((f.place && !(f.q && onTree())) || f.section) S.total = S.items.length;
+    if (f.place || f.section) S.total = S.items.length;
   }
   const thumb = (it, cls = "") => (it.thumb ? el("span", { class: `h-paper ${cls}` }, el("img", { src: it.thumb, alt: "", loading: "lazy" })) : it.format === "figure" || it.format === "layout" ? el("span", { class: `h-paper none ${cls}` }, it.entity === false ? "待製作" : "") : null);
   const catLabel = (id) => S.meta?.categories.find((c) => c.id === id)?.label ?? id;
@@ -205,7 +215,35 @@ const Hub = (() => {
     it.entity === false ? el("span", { class: "h-tag todo" }, "待製作") : null,
     it.source?.kind === "external" ? el("span", { class: "h-tag src" }, it.source.name) : null];
   const onTree = () => !!S.tree?.tree?.length && !isFigure(S.fam) && !isCards();
-  const treePlace = () => (onTree() && !S.f.q && S.f.place && !"?=".includes(S.f.place[0]) ? S.f.place : "");
+  const acrossPlaces = () => onTree() && !!S.f.q && !S.f.inPlace;
+  const treePlace = () => (onTree() && !acrossPlaces() && S.f.place && !"?=".includes(S.f.place[0]) ? S.f.place : "");
+  function visitPlace(path) {
+    S.f.place = path;
+    S.f.inPlace = !!path && !!S.f.q;
+    refresh();
+  }
+  function placeTrail() {
+    if (!onTree()) return null;
+    const shortcut = placeShortcut(S.f.q);
+    if (shortcut) return el("div", { class: "h-trail" }, el("button", { type: "button", onclick: () => { S.f.q = ""; visitPlace(shortcut); } }, `前往 ${shortcut.split("/").join(" › ")}  ↵`));
+    if (acrossPlaces()) return null;
+    const f = S.f, path = treePlace();
+    if (!path && !f.inPlace) return null;
+    const parts = path ? path.split("/") : [f.place === "?" ? "還沒歸位" : catLabel(f.place.slice(1))];
+    if (parts.length === 1 && !f.inPlace) return null;
+    return el("nav", { class: "h-trail", "aria-label": "使用時機路徑" },
+      f.inPlace ? el("button", { type: "button", onclick: () => { f.inPlace = false; refresh(); } }, "← 全部搜尋結果") : null,
+      parts.map((part, i) => [i ? el("span", {}, "›") : null,
+        i + 1 === parts.length ? el("strong", {}, part)
+          : el("button", { type: "button", onclick: () => visitPlace(parts.slice(0,i+1).join("/")) }, part)]));
+  }
+  // A complete, known path is a shortcut. Slashes in ordinary search terms
+  // (for example A/B) do not change scope.
+  function placeShortcut(q) {
+    if (!onTree() || !q.includes("/")) return "";
+    const path = q.split("/").map(p => p.trim()).join("/").replace(/\/$/, "");
+    return S.allItems.some(it => it.tags?.place?.some(p => p === path || p.startsWith(path + "/"))) ? path : "";
+  }
   function groups() {
     const fig = isFigure(S.fam), out = new Map();
     for (const it of S.items) {
@@ -214,7 +252,7 @@ const Hub = (() => {
     }
     const name = (k) => (fig ? (k === "todo" ? "待製作" : LV[k] ?? "其他") : catLabel(k));
     if (treePlace()) return [{ key: S.f.place, label: S.f.place.split("/").join(" › "), items: S.items, base: S.f.place, plain: true }];
-    if (onTree() && S.f.q) {
+    if (acrossPlaces()) {
       // a search: what was found, under the section it sits in
       const by = new Map();
       for (const it of S.items) { const p = it.tags?.place?.[0]; const k = p ? p.split("/")[0] : TREE_FORMATS.has(it.format) ? "?" : `=${it.category}`; (by.get(k) ?? by.set(k, []).get(k)).push(it); }
@@ -275,8 +313,8 @@ const Hub = (() => {
     const count = (path) => all.filter((it) => (it.tags?.place ?? []).some((p) => p === path || p.startsWith(`${path}/`))).length;
     const node = (label, path, depth, kids) => {
       const n = count(path), open = f.openPlaces.has(path) || (f.place && f.place.startsWith(`${path}/`));
-      const b = el("button", { type: "button", class: `tr d${depth} ${n ? "" : "zero"}`, "aria-pressed": String(f.place === path), onclick: () => {
-        if (f.place !== path) { f.place = path; if (kids) f.openPlaces.add(path); } else if (kids) { open ? f.openPlaces.delete(path) : f.openPlaces.add(path); return paint(false, true); } else return;
+      const b = el("button", { type: "button", class: `tr d${depth} ${n ? "" : "zero"}`, "aria-pressed": String(!acrossPlaces() && (f.place === path || f.place?.startsWith(path + "/"))), onclick: () => {
+        if (acrossPlaces() || f.place !== path) { f.place = path; f.inPlace = !!f.q; if (kids) f.openPlaces.add(path); } else if (kids) { open ? f.openPlaces.delete(path) : f.openPlaces.add(path); return paint(false, true); } else return;
         refresh(); } }, kids ? el("i", {}, open ? "▾" : "▸") : el("i", {}), label, el("span", {}, n || ""));
       return [b, kids && open ? kids() : null];
     };
@@ -287,8 +325,8 @@ const Hub = (() => {
     return [el("h4", {}, (S.tree.levels ?? [])[0] ?? "位置"),
       // the left column names the sections only: what a section holds (小節, 使用時機) is the middle's to show, once
       S.tree.tree.map((sec) => node(sec.label, sec.label, 0, null)),
-      unplaced ? el("button", { type: "button", class: "tr d0", "aria-pressed": String(f.place === "?"), onclick: () => { f.place = f.place === "?" ? "" : "?"; refresh(); } }, el("i", {}), "還沒歸位", el("span", {}, unplaced)) : null,
-      others.size ? fold("其他", f.place?.startsWith("="), [...others.entries()].map(([c, n]) => el("button", { type: "button", class: "tr d0", "aria-pressed": String(f.place === `=${c}`), onclick: () => { f.place = f.place === `=${c}` ? "" : `=${c}`; refresh(); } }, el("i", {}), catLabel(c), el("span", {}, n)))) : null];
+      unplaced ? el("button", { type: "button", class: "tr d0", "aria-pressed": String(!acrossPlaces() && f.place === "?"), onclick: () => { visitPlace(!acrossPlaces() && f.place === "?" ? "" : "?"); } }, el("i", {}), "還沒歸位", el("span", {}, unplaced)) : null,
+      others.size ? fold("其他", f.place?.startsWith("="), [...others.entries()].map(([c, n]) => el("button", { type: "button", class: "tr d0", "aria-pressed": String(!acrossPlaces() && f.place === `=${c}`), onclick: () => { visitPlace(!acrossPlaces() && f.place === `=${c}` ? "" : `=${c}`); } }, el("i", {}), catLabel(c), el("span", {}, n)))) : null];
   }
   /** A part of the left column that stays one line until opened (it remembers) or in use. */
   function fold(label, inUse, rows) {
@@ -325,7 +363,15 @@ const Hub = (() => {
     const f = S.f, sorts = isCards() ? [["updated", "最近修改"], ["created", "最近新增"], ["title", "名稱"], ["todo", "最不熟的先"]] : S.meta?.sorts ?? [["updated", "最近修改"], ["title", "名稱"]];
     let timer = 0;
     return el("div", { class: "h-head" }, el("h2", { title: S.fam.label }, S.fam.label), el("span", { class: "cnt" }, fmt(S.total)), el("span", { class: "sp" }),
-      el("input", { type: "search", placeholder: "在這一類裡找", value: f.q, "aria-label": "在這一類裡找", oninput: (e) => { clearTimeout(timer); f.q = e.target.value.trim(); timer = setTimeout(() => { if (S.f === f && e.target.isConnected) refresh(true); }, 250); } }),
+      el("input", { type: "search", placeholder: f.inPlace ? "在此位置找" : onTree() ? "關鍵字或位置路徑" : "在這一類裡找", value: f.q, "aria-label": "在這一類裡找",
+        title: onTree() ? "輸入使用時機路徑，按 Enter 前往" : "",
+        onkeydown: e => {
+          if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+          const path = placeShortcut(e.target.value.trim());
+          if (!path) return;
+          e.preventDefault(); clearTimeout(timer); f.q = ""; visitPlace(path);
+        },
+        oninput: (e) => { clearTimeout(timer); f.q = e.target.value.trim(); if (!f.q) f.inPlace = false; timer = setTimeout(() => { if (S.f === f && e.target.isConnected) refresh(true); }, 250); } }),
       el("select", { "aria-label": "排序", onchange: (e) => { f.sort = e.target.value; refresh(); } }, sorts.map(([id, label]) => el("option", { value: id, selected: id === f.sort }, label))),
       !S.items.some((it) => it.thumb) && S.f.mode !== "wall" ? null : el("span", { class: "h-sw", role: "group", "aria-label": "顯示方式" }, [["list", "清單"], ["wall", "圖"]].map(([m, t]) => el("button", { type: "button", "aria-pressed": String(f.mode === m), onclick: () => { f.mode = m; try { localStorage.setItem(prefKey(S.fam), m); } catch {} paint(); } }, t))),
       isFigure(S.fam) ? el("label", { class: "h-plus", title: "給 L-Echo 一張流程圖的圖片，拆成流程圖、模塊、元件" }, "從圖片拆…", el("input", { type: "file", accept: "image/png,image/jpeg", hidden: true, onchange: async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { await splitPicture(f, ""); } catch (err) { S.host.fail?.(err); } } })) : null,
@@ -344,7 +390,7 @@ const Hub = (() => {
     const q = keepFocus ? S.root.querySelector(".h-head input") : null, pos = q?.selectionStart;
     const top = keepScroll ? S.root.querySelector(".h-mid")?.scrollTop : null, at = keepScroll ? S.sel ?? S.was : null;
     const tp = tagsPane();
-    const cat = el("div", { class: `h-cat ${S.sel ? "open" : ""} ${tp ? "" : "notags"}` }, tp, el("div", { class: "h-mid" }, head(), listBody()), S.sel ? (detailEl ?? el("aside", { class: "h-detail" })) : null);
+    const cat = el("div", { class: `h-cat ${S.sel ? "open" : ""} ${tp ? "" : "notags"}` }, tp, el("div", { class: "h-mid" }, head(), placeTrail(), listBody()), S.sel ? (detailEl ?? el("aside", { class: "h-detail" })) : null);
     S.root.replaceChildren(el("div", { class: "hubv" }, cat));
     window.LoreShell?.focus?.now?.();
     if (q) { const n = S.root.querySelector(".h-head input"); n.focus(); n.setSelectionRange(pos, pos); }
@@ -415,7 +461,7 @@ const Hub = (() => {
       const draw = () => {
         const ps = split(draft.tags.place ?? "");
         box.replaceChildren(...ps.map((p, i) => el("span", { class: i ? "pl" : "pl main" },
-          el("button", { type: "button", onclick: () => { S.f.place = p; refresh(); } }, p.split("/").join(" › ")),
+          el("button", { type: "button", onclick: () => { visitPlace(p); } }, p.split("/").join(" › ")),
           el("button", { type: "button", class: "rm", "aria-label": "拿掉這個使用時機", onclick: () => { draft.tags.place = ps.filter((x) => x !== p).join("、"); dirty(); draw(); } }, "✕"))),
           el("select", { "aria-label": "加一個使用時機", onchange: (e) => { const v = e.target.value; if (v && !ps.includes(v)) { draft.tags.place = [...ps, v].join("、"); dirty(); } draw(); } },
             el("option", { value: "" }, "＋"), allPlaces().map((p) => el("option", { value: p }, p.split("/").join(" › ")))));
@@ -469,7 +515,7 @@ const Hub = (() => {
       fields.map(row),
       canMeta ? el("details", { class: "h-more", open: isNew ? null : (Object.values(it.tags ?? {}).flat().length || it.triggers?.length ? true : null) }, el("summary", {}, "標籤與關鍵字"), metaKeys.map((k) => k === "place" && onTree ? [el("div", { class: "k" }, "使用時機"), placeEd()] : metaIn(FACET[k], k, k === "place" ? "段落/小節/使用時機，可多個，用、分開" : "用、分開")), metaIn("觸發關鍵字", "triggers", "內容出現這些字就適用")) : [
         Object.entries(it.tags ?? {}).map(([facet, ts]) => [el("div", { class: "k" }, FACET[facet] ?? facet), el("div", { class: "chips" }, ts.map((t) => el("span", { class: "h-tag" }, t)))])],
-      (it.tags?.place ?? []).length && !(onTree && canMeta) ? [el("div", { class: "k" }, "使用時機"), el("div", { class: "h-places" }, it.tags.place.map((p, i) => el("button", { type: "button", class: i ? "" : "main", onclick: () => { S.f.place = p; refresh(); } }, p.split("/").join(" › "))))] : null,
+      (it.tags?.place ?? []).length && !(onTree && canMeta) ? [el("div", { class: "k" }, "使用時機"), el("div", { class: "h-places" }, it.tags.place.map((p, i) => el("button", { type: "button", class: i ? "" : "main", onclick: () => { visitPlace(p); } }, p.split("/").join(" › "))))] : null,
       d?.contains?.length ? [el("div", { class: "k" }, "由這些組成"), d.contains.map(link)] : null,
       d?.used_by?.length ? [el("div", { class: "k" }, "用在"), d.used_by.map(link)] : null,
       el("div", { class: "h-foot" }, c?.independent ? "不與 Lore 共用" : c?.tasks?.length ? `用在 ${c.tasks.length} 個步驟` : "還沒有步驟在用",

@@ -73,6 +73,11 @@ a.h-box:hover { border-color: var(--line-strong); }
 .h-tags button span { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
 .h-tags button[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); }
 .h-mid { overflow: auto; padding: 16px 20px 30px; min-width: 0; }
+.h-trail { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; overflow-wrap: anywhere; margin: 0 0 14px; color: var(--muted); font: 12px var(--sans); }
+.h-trail button { padding: 2px 0; border: 0; font: inherit; color: var(--accent-text); background: none; cursor: pointer; }
+.h-trail button:hover { text-decoration: underline; }
+.h-trail strong { color: var(--text); }
+
 .h-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .h-head h2 { margin: 0; font-size: 18px; white-space: nowrap; }
 .h-head .cnt { color: var(--faint); font: 12px var(--mono); }
