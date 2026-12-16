@@ -834,6 +834,12 @@ pub fn catalogue_json(flow: &Flow) -> Value {
 /// 1-click auto-draft: `propose_text_with` + `Flow`'s `Knowledge` (Top-K filtered) + `settle` +
 /// bounded geometric loop-correction (`look::check`, up to 2 passes keeping only strictly better score).
 pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode, String)> {
+    draft_with_sequence(flow, req, &req.description).await
+}
+
+/// A manuscript can supply a separate author-written workflow. Do not
+/// infer an ordered chain from the abstract, captions or retrieved prose.
+pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str) -> Result<Value, (StatusCode, String)> {
     let desc = req.description.trim();
     let prev_dsl = req.previous_dsl.trim();
     let critique = req.critique.trim();
@@ -921,9 +927,10 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     // Never reduce an existing author's DSL to a simple forward-only graph.
     let indexed = options.indexed && prev_dsl.is_empty() && critique.is_empty();
+    let steps = (indexed && options.ordered).then(|| crate::indexed::sequence(workflow)).flatten();
     let author = async { if indexed {
         let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
-        crate::indexed::propose(llm.as_ref(), &source, &options.instruction).await
+        crate::indexed::propose(llm.as_ref(), &source, &options.instruction, steps.as_deref()).await
     } else {
         crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis).await
     }};
@@ -967,6 +974,7 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
 
     // Apply structural settle rules; keep settled result when it renders cleanly without worsening score.
     let (settled_g, mut settled_notes) = crate::settle::settle(&proposal.graph);
+    if steps.is_some() { settled_notes.clear(); }
     if !settled_notes.is_empty() {
         let cand_spec = FlowSpec {
             dsl: crate::dsl::to_dsl(&settled_g),
@@ -1063,6 +1071,7 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
+    info["ordered"] = json!(steps.is_some());
     info["retried"] = json!(proposal.retried);
     if let Some(notes) = notes {
         info["review"] = notes.compare(&audit_source, &best_spec.dsl).await

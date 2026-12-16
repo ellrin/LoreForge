@@ -12,6 +12,7 @@ use std::path::Path;
 #[serde(default)]
 pub(crate) struct Settings {
     pub indexed: bool,
+    pub ordered: bool,
     pub review: Option<crate::review::Review>,
     pub instruction: String,
 }
@@ -122,10 +123,106 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
     Ok(g)
 }
 
+/// Only an explicit, single chain. Prose with embedded arrows, loops,
+/// alternatives and several chains still need a graph proposal.
+pub(crate) fn sequence(source: &str) -> Option<Vec<&str>> {
+    let line = source.trim().trim_end_matches('.');
+    if line.contains([
+        '\n', '\r', ';', ':', '|', '+', '→', '{', '}', '[', ']', '\\', '@', '$', '。', '；', '，',
+        '：',
+    ]) || line.contains(". ")
+        || line.contains("<-")
+        || line.contains("=>")
+        || line
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| {
+                matches!(
+                    w,
+                    "or" | "branches"
+                        | "branch"
+                        | "parallel"
+                        | "loop"
+                        | "feedback"
+                        | "split"
+                        | "merge"
+                        | "optional"
+                        | "respectively"
+                )
+            })
+        || ["分支", "回饋", "並行", "平行", "分岔", "合併"]
+            .iter()
+            .any(|w| line.contains(w))
+    {
+        return None;
+    }
+    let steps: Vec<_> = line.split(" -> ").map(str::trim).collect();
+    if !(2..=24).contains(&steps.len())
+        || steps
+            .iter()
+            .any(|x| x.is_empty() || x.contains("->") || x.len() > 240)
+        || steps
+            .iter()
+            .map(|s| s.to_lowercase())
+            .collect::<BTreeSet<_>>()
+            .len()
+            != steps.len()
+    {
+        return None;
+    }
+    Some(steps)
+}
+
+fn short_label(step: &str) -> Option<&str> {
+    let (_, tail) = step.split_once('(')?;
+    let (id, _) = tail.split_once(')')?;
+    ((2..=12).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && id.bytes().any(|b| b.is_ascii_uppercase()))
+    .then_some(id)
+}
+
+fn sequence_request(steps: &[&str], kinds: &[String], extra: &str) -> LlmRequest {
+    let mut properties = json!({});
+    let mut required = vec![];
+    let mut source = String::new();
+    for (i, step) in steps.iter().enumerate() {
+        let id = format!("s{}", i + 1);
+        properties[&id] = json!({"type":"string","enum":kinds});
+        source.push_str(&format!("{id}: {step}\n"));
+        required.push(id);
+    }
+    let schema = json!({"type":"object","additionalProperties":false,"properties":properties,"required":required});
+    let task = format!(
+        "Select a module for each supplied step. Keep the step IDs. Use box when unsure. Available: {}. {extra}",
+        kinds.join(", ")
+    );
+    LlmRequest::chat(task, vec![Message::user(source)])
+        .json(schema)
+        .max_tokens(1000)
+}
+
+fn sequence_graph(reply: &Value, steps: &[&str], kinds: &[String]) -> Result<Graph, String> {
+    let mut rows = vec![];
+    let mut aliases = BTreeSet::new();
+    for (i, step) in steps.iter().enumerate() {
+        let id = format!("s{}", i + 1);
+        let label = short_label(step)
+            .filter(|a| !steps.contains(a) && aliases.insert(*a))
+            .unwrap_or(step);
+        let inputs = if i == 0 { vec![] } else { vec![i] };
+        rows.push(json!({"module":reply[&id],"panel":"","label":label,"inputs":inputs}));
+    }
+    compile(json!({"nodes":rows}), kinds)
+}
+
 pub(crate) async fn propose(
     llm: &dyn Llm,
     p: &FlowPrompt<'_>,
     extra: &str,
+    steps: Option<&[&str]>,
 ) -> Result<(TextProposal, Shown), String> {
     let mut kinds: Vec<String> = ["box", "image", "frame-stack", "loss", "op"]
         .into_iter()
@@ -143,9 +240,17 @@ pub(crate) async fn propose(
     let mut req = LlmRequest::chat(system, vec![Message::user(p.description)])
         .json(schema(&kinds))
         .max_tokens(2400);
+    if let Some(steps) = steps {
+        kinds.retain(|k| !matches!(k.as_str(), "bar" | "pie" | "line" | "chart" | "histogram"));
+        req = sequence_request(steps, &kinds, extra);
+    }
     for attempt in 0..2 {
         let (raw, engine) = llm.complete_json(crate::llm::TASK, req.clone()).await?;
-        let graph = match compile(raw.clone(), &kinds) {
+        let parsed = match steps {
+            Some(steps) => sequence_graph(&raw, steps, &kinds),
+            None => compile(raw.clone(), &kinds),
+        };
+        let graph = match parsed {
             Ok(g) => g,
             Err(msg) if attempt == 0 => {
                 req.messages.push(Message::assistant(raw.to_string()));
@@ -175,6 +280,34 @@ pub(crate) async fn propose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn author_order_is_not_model_output() {
+        let stages = sequence("Input -> Convolution (CNN) -> Result.").unwrap();
+        let kinds = vec!["box".to_owned()];
+        let answer = json!({"s3":"box","s1":"box","s2":"box"});
+        let g = sequence_graph(&answer, &stages, &kinds).unwrap();
+        assert_eq!(g.nodes[1].label, "CNN");
+        assert_eq!(
+            g.edges
+                .iter()
+                .map(|e| (e.from.as_str(), e.to.as_str()))
+                .collect::<Vec<_>>(),
+            [("n1", "n2"), ("n2", "n3")]
+        );
+        assert!(sequence_graph(&json!({"s1":"box"}), &stages, &kinds).is_err());
+        for graph in [
+            "A -> B -> A",
+            "A -> B or C",
+            "A -> B. Then C",
+            "A -> B\nC -> D",
+            "X -> Y + Z",
+            "A -> parallel arms",
+            "拆成分支 -> 合併",
+        ] {
+            assert!(sequence(graph).is_none());
+        }
+    }
+
     fn row(panel: &str, label: &str, inputs: &[usize]) -> Value {
         json!({"panel":panel,"module":"box","label":label,"inputs":inputs})
     }
