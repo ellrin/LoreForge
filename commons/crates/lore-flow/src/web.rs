@@ -1009,34 +1009,52 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         best_fig = f;
         best_g = g;
     }
-    // Only co-display equivalent leaves on unconstrained new diagrams.
-    // Reject the trial if readability or routing elsewhere gets worse.
+    // Re-render the complete diagram. An improvement local to a panel is
+    // not sufficient if it degrades another panel or the printed version.
+    let trial_layout = |candidate: Graph, current: &FlowSpec, fig: &crate::Figure,
+                        graph: &Graph, entry: bool| {
+        let trial = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..current.clone() };
+        if trial.graph(&cat.library).ok()? != candidate { return None; }
+        let (f,g) = render(&trial, &cat, notation.as_ref(), &NoMath, trial.frame_rect(), 2).ok()?;
+        if entry && !f.layout.nodes.first().is_some_and(|p| p.lane == 0 && p.layer == 0) {
+            return None;
+        }
+        let (forced,cross,bends) = crate::fit::complexity(fig);
+        let (a,b,c) = crate::fit::complexity(&f);
+        let width = req.page.as_ref().map_or(fig.layout.bounds.w, |p| p.width_pt);
+        if a > forced || b > cross || c > bends || (!entry && b == cross && c == bends)
+            || quality_score(&f,&g) > quality_score(fig,graph)
+            || f.built.warnings.len() > fig.built.warnings.len()
+            || crate::fit::measured(&trial, &f, width).0 + 1e-6 < crate::fit::measured(current, fig, width).0
+            || (req.page.is_some() && !crate::fit::fits_column(current, &trial, &cat,
+                notation.as_ref(), req.max_height_pt, flow.private_dir().as_deref()))
+        {
+            return None;
+        }
+        Some((trial, f, g))
+    };
+    let fresh = indexed && options.narrative && steps.is_none();
     let mut grouping = Value::Null;
-    if indexed && options.narrative && options.group_results && steps.is_none()
+    if fresh && options.group_results
         && let Ok(raw) = best_spec.graph(&cat.library)
         && let Some((candidate, mut trace)) = crate::result_pair::propose(&raw)
+        && let Some(result) = trial_layout(candidate, &best_spec, &best_fig, &best_g, false)
     {
-        let trial = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };
-        if trial.graph(&cat.library).is_ok_and(|g| g == candidate)
-            && let Ok((f,g)) = render(&trial, &cat, notation.as_ref(), &NoMath, trial.frame_rect(), 2)
-        {
-            let (forced,cross,bends) = crate::fit::complexity(&best_fig);
-            let (a,b,c) = crate::fit::complexity(&f);
-            let width = req.page.as_ref().map_or(best_fig.layout.bounds.w, |p| p.width_pt);
-            if a <= forced && b <= cross && c <= bends && (b < cross || c < bends)
-                && quality_score(&f,&g) <= quality_score(&best_fig,&best_g)
-                && (req.page.is_none() || crate::fit::group_fits_column(
-                    &best_spec, &trial, &cat, notation.as_ref(),
-                    req.max_height_pt, flow.private_dir().as_deref()))
-                && f.built.warnings.len() <= best_fig.built.warnings.len()
-                && crate::fit::measured(&trial, &f, width).0 + 1e-6 >= crate::fit::measured(&best_spec, &best_fig, width).0
-            {
-                trace["original"] = json!(best_spec.dsl);
-                grouping = trace;
-                best_spec = trial;
-                best_fig = f;
-                best_g = g;
-            }
+        trace["original"] = json!(best_spec.dsl);
+        grouping = trace;
+        (best_spec, best_fig, best_g) = result;
+    }
+    // A secondary branch may have taken the leading lane during routing.
+    let mut led = false;
+    if fresh && options.lead_input
+        && best_fig.layout.nodes.first().is_some_and(|p| p.lane > 0)
+        && let Ok(mut candidate) = best_spec.graph(&cat.library)
+        && let Some(first) = candidate.nodes.first_mut().filter(|n| n.role == "input")
+    {
+        first.params.insert("lead".into(), json!(true));
+        if let Some(result) = trial_layout(candidate, &best_spec, &best_fig, &best_g, true) {
+            led = true;
+            (best_spec, best_fig, best_g) = result;
         }
     }
     // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
@@ -1116,6 +1134,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
     info["adapted"] = json!(adapted);
+    if led { info["lead_input"] = json!(true); }
     if !grouping.is_null() { info["grouped_results"] = grouping; }
     info["ordered"] = json!(steps.is_some());
     info["retried"] = json!(proposal.retried);
@@ -2321,6 +2340,34 @@ mod tests {
         };
         let v2 = preview(&flow, &spec_with_page, "", 600.0);
         assert!(v2["quality"]["min_text_pt"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn primary_lane_precedes_a_parallel_auxiliary_chain_only_on_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = |role: &str, label: &str, inputs: &[usize]| json!({
+            "panel":"Test", "label":label, "module":"box", "inputs":inputs, "role":role,"compare":[]
+        });
+        let response = json!({"nodes":[row("input","Source samples",&[]),
+            row("model","Auxiliary 1",&[]),row("op","Process 1",&[1]),
+            row("op","Stage 1",&[2]),row("merge","Joint analysis",&[3,4]),
+            row("output","Result",&[5])]});
+        let draft_for = |enabled| {
+            std::fs::write(dir.path().join("draft.toml"),format!("indexed = true\nnarrative = true\nlead_input = {enabled}")).unwrap();
+            let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(ScriptedLlm::new(vec![response.clone()]));
+            let req = DraftRequest { description: "Study of a primary sequence with auxiliary branches.".into(),
+                page: Some(PageSpec { width_pt:372., ratio:[2,1], arrangement:String::new() }), ..Default::default() };
+            rt().block_on(draft(&flow,&req)).unwrap()
+        };
+        let old = draft_for(false);
+        let new = draft_for(true);
+        let y = |v: &Value, i:usize| v["info"]["geom"]["nodes"][i]["rect"][1].as_f64().unwrap();
+        assert!(y(&old,0) > y(&old,1));
+        assert!(y(&new,0) < y(&new,1));
+        assert_eq!(new["info"]["lead_input"],true);
+        let mut after = crate::dsl::parse(new["spec"]["dsl"].as_str().unwrap()).unwrap();
+        after.nodes[0].params.remove("lead");
+        assert_eq!(after,crate::dsl::parse(old["spec"]["dsl"].as_str().unwrap()).unwrap());
     }
 
     #[test]

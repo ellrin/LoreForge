@@ -1121,6 +1121,22 @@ pub(crate) fn plan_panel(g: &Graph, nodes: &[usize], sizes: &[Size], down: bool,
             lane.insert(n, v as i32);
         }
     }
+    // An opt-in entry point belongs before the other branches in its panel.
+    // Move the entire lane (not one box), preserving each chain and alignment.
+    // Authored placements and region constraints always take precedence.
+    if let Some(&first) = nodes.iter().find(|&&n| g.nodes[n].role == "input" && g.nodes[n].flag("lead"))
+        && layer[&first] == 0
+        && nodes.iter().all(|&n| g.nodes[n].num("lane").is_none() && g.nodes[n].num("col").is_none())
+        && !rt.all.iter().any(|members| !members.is_disjoint(&inside))
+    {
+        let source = lane[&first];
+        if lane.values().any(|&v| v < source) {
+            let top = lane.values().min().copied().unwrap_or(0) - 1;
+            for v in lane.values_mut() {
+                if *v == source { *v = top; }
+            }
+        }
+    }
     // compact layers and lanes to 0..n
     let layers: Vec<usize> = layer.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
     let lanes: Vec<i32> = lane.values().copied().collect::<BTreeSet<_>>().into_iter().collect();

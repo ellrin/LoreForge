@@ -11,7 +11,7 @@ use std::path::Path;
 
 // A preview and the final print layout can select different routing and
 // font trials. A shorter preview must not win at the expense of the paper.
-pub(crate) fn group_fits_column(
+pub(crate) fn fits_column(
     original: &FlowSpec,
     trial: &FlowSpec,
     cat: &Catalogue,
@@ -573,7 +573,7 @@ mod tests {
     fn grouping_checks_printed_type_and_rejects_unmeasurable_trials() {
         let cat = Catalogue::builtin();
         let page = input();
-        let check = |spec: &FlowSpec, h| group_fits_column(&page, spec, &cat, None, h, None);
+        let check = |spec: &FlowSpec, h| fits_column(&page, spec, &cat, None, h, None);
         assert!(check(&page, Some(400.0)));
         assert!(!check(&page, Some(f64::NAN)));
         let mut long = page.clone();
