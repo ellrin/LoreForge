@@ -1398,7 +1398,14 @@ fn fit_flow_column(
 }
 
 fn review_notice(review: &Value) -> Option<String> {
-    let count = review["issues"].as_array()?.len();
+    let issues = review["issues"].as_array()?;
+    let count = issues.len();
+    if let Some(ids) = issues.iter().find(|i| i["kind"] == "fork")
+        .and_then(|i| i["claim"].as_str())
+        .filter(|s| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || " →,_-".contains(c)))
+    {
+        return Some(format!("本機核對有 {count} 項疑點。{ids} 單獨連到多個輸出，請核對其他分支是否也應參與。"));
+    }
     let missing = review["incomplete"] == true;
     match (count, missing) {
         (0, false) => None,
@@ -2537,6 +2544,9 @@ mod tests {
         assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": true})).is_some());
         let msg = review_notice(&serde_json::json!({"issues": [{"reason":"sample"}]})).unwrap();
         assert!(msg.contains('1') && !msg.contains("sample"));
+        let fork = |id: &str| review_notice(&serde_json::json!({"issues": [{"kind":"fork","claim":id}]})).unwrap();
+        assert!(fork("n3 → n7, n8").contains("n3 → n7, n8"));
+        assert!(!fork("<img>").contains("<img>"));
     }
 
     #[test]
