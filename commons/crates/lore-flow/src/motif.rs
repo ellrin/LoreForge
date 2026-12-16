@@ -125,36 +125,81 @@ pub(crate) fn candidate(
     if changed == original {
         return None;
     }
-    let trial = FlowSpec {
-        dsl: crate::dsl::to_dsl(&changed),
-        ..spec.clone()
-    };
-    if trial.graph(&cat.library).ok()? != changed {
-        return None;
-    }
-    let (next, new_g) = render(&trial, cat, notation, &NoMath, trial.frame_rect(), 2).ok()?;
-    let quality = |f: &Figure, gr: &Graph| crate::web::quality_report(f, gr, spec.page.as_ref());
-    let q = quality(&next, &new_g);
-    let before = quality(fig, g);
+    let before = crate::web::quality_report(fig, g, spec.page.as_ref());
     let (a, b, c) = crate::fit::complexity(fig);
-    let (x, y, z) = crate::fit::complexity(&next);
     let width = spec
         .page
         .as_ref()
         .map_or(fig.layout.bounds.w, |p| p.width_pt);
     let old = crate::fit::measured(spec, fig, width).0;
-    let new = crate::fit::measured(&trial, &next, width).0;
-    if q["clean"] != true
-        || x > a
-        || y > b
-        || z > c
-        || new + 1e-6 < old.min(7.)
-        || next.built.warnings.len() > fig.built.warnings.len()
-        || q["findings"].as_array()?.len() > before["findings"].as_array()?.len()
-    {
-        return None;
+    let check = |changed: &Graph| {
+        let trial = FlowSpec {
+            dsl: crate::dsl::to_dsl(changed),
+            ..spec.clone()
+        };
+        if trial.graph(&cat.library).ok()? != *changed {
+            return None;
+        }
+        let (next, new_g) = render(&trial, cat, notation, &NoMath, trial.frame_rect(), 2).ok()?;
+        let quality =
+            |f: &Figure, gr: &Graph| crate::web::quality_report(f, gr, spec.page.as_ref());
+        let q = quality(&next, &new_g);
+
+        let (x, y, z) = crate::fit::complexity(&next);
+        let new = crate::fit::measured(&trial, &next, width).0;
+        if q["clean"] != true
+            || x > a
+            || y > b
+            || z > c
+            || new + 1e-6 < old.min(7.)
+            || next.built.warnings.len() > fig.built.warnings.len()
+            || q["findings"].as_array()?.len() > before["findings"].as_array()?.len()
+        {
+            return None;
+        }
+        Some((trial, next, new_g))
+    };
+    if let Some(all) = check(&changed) {
+        return Some(all);
     }
-    Some((trial, next, new_g))
+    // A tall module may block a separate, safe change. Try compatible
+    // groups independently, still checking the complete drawing each time.
+    let mut accepted = original.clone();
+    let mut result = None;
+    for (from, to) in groups(&original, &changed).into_iter().take(6) {
+        let mut trial = accepted.clone();
+        for ((seed, goal), out) in original
+            .nodes
+            .iter()
+            .zip(&changed.nodes)
+            .zip(&mut trial.nodes)
+        {
+            if seed.module == from && goal.module == to {
+                out.module = to.clone();
+            }
+        }
+        if trial != changed
+            && let Some(value) = check(&trial)
+        {
+            accepted = trial;
+            result = Some(value);
+        }
+    }
+    result
+}
+
+fn groups(src: &Graph, chosen: &Graph) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for (a, b) in src.nodes.iter().zip(&chosen.nodes) {
+        if a.module == b.module {
+            continue;
+        }
+        let pair = (a.module.clone(), b.module.clone());
+        if !out.contains(&pair) {
+            out.push(pair)
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -189,6 +234,10 @@ mod tests {
         ];
         let out = apply(&rules, &g, None);
         assert_eq!(out.edges, g.edges);
+        assert_eq!(
+            groups(&g, &out),
+            vec![("box".into(), "image".into()), ("op".into(), "box".into())]
+        );
         assert_eq!(out.nodes[0].module, "image");
         assert_eq!(out.nodes[1].module, "box");
         assert_eq!(out.nodes[2], g.nodes[2]);
