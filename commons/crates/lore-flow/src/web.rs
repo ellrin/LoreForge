@@ -1006,6 +1006,33 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         best_fig = f;
         best_g = g;
     }
+    // Only co-display equivalent leaves on unconstrained new diagrams.
+    // Reject the trial if readability or routing elsewhere gets worse.
+    let mut grouping = Value::Null;
+    if indexed && options.narrative && options.group_results && steps.is_none()
+        && let Ok(raw) = best_spec.graph(&cat.library)
+        && let Some((candidate, mut trace)) = crate::result_pair::propose(&raw)
+    {
+        let trial = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };
+        if trial.graph(&cat.library).is_ok_and(|g| g == candidate)
+            && let Ok((f,g)) = render(&trial, &cat, notation.as_ref(), &NoMath, trial.frame_rect(), 2)
+        {
+            let (forced,cross,bends) = crate::fit::complexity(&best_fig);
+            let (a,b,c) = crate::fit::complexity(&f);
+            let width = req.page.as_ref().map_or(best_fig.layout.bounds.w, |p| p.width_pt);
+            if a <= forced && b <= cross && c <= bends && (b < cross || c < bends)
+                && quality_score(&f,&g) <= quality_score(&best_fig,&best_g)
+                && f.built.warnings.len() <= best_fig.built.warnings.len()
+                && crate::fit::measured(&trial, &f, width).0 + 1e-6 >= crate::fit::measured(&best_spec, &best_fig, width).0
+            {
+                trace["original"] = json!(best_spec.dsl);
+                grouping = trace;
+                best_spec = trial;
+                best_fig = f;
+                best_g = g;
+            }
+        }
+    }
     // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
     let mut passes = 0usize;
     let kinds = cat.library.kinds();
@@ -1083,6 +1110,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
     info["adapted"] = json!(adapted);
+    if !grouping.is_null() { info["grouped_results"] = grouping; }
     info["ordered"] = json!(steps.is_some());
     info["retried"] = json!(proposal.retried);
     if let Some(notes) = notes {
@@ -2287,6 +2315,27 @@ mod tests {
         };
         let v2 = preview(&flow, &spec_with_page, "", 600.0);
         assert!(v2["quality"]["min_text_pt"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn grouped_result_draft_keeps_auditable_sources_and_readable_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("draft.toml"), "indexed = true\nnarrative = true\ngroup_results = true").unwrap();
+        let row = |role:&str,label:&str,inputs:&[usize]| json!({"panel":"Study","label":label,"module":"box","inputs":inputs,"role":role,"compare":[]});
+        let llm = ScriptedLlm::new(vec![json!({"nodes":[row("input","Source",&[]),
+            row("model","Left",&[1]),row("model","Right",&[1]),
+            row("output","Score",&[2,3]),row("output","Time",&[2,3])]})]);
+        let flow=Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+        let req=DraftRequest{description:"Evaluate two arms".into(),..Default::default()};
+        let value=rt().block_on(draft(&flow,&req)).unwrap();
+        assert_eq!(value["info"]["story"]["starts"],json!(["n1"]));
+        assert_eq!(value["info"]["nodes"][0]["role"],"input");
+        let g=crate::dsl::parse(value["spec"]["dsl"].as_str().unwrap()).unwrap();
+        let before=crate::dsl::parse(value["info"]["grouped_results"]["original"].as_str().unwrap()).unwrap();
+        assert_eq!(before.nodes.len(),5);
+        assert_eq!(g.nodes.len(),4);
+        assert_eq!(g.nodes[3].label,"Score\\\\Time");
+        assert_eq!(g.edges.len(),4);
     }
 
     #[test]

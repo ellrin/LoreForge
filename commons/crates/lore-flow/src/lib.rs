@@ -61,6 +61,8 @@ pub mod pptx;
 pub mod preview;
 pub mod route;
 pub mod sheet;
+#[cfg(feature = "web")]
+mod result_pair;
 pub mod spec;
 pub mod story;
 pub mod text;
