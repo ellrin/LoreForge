@@ -59,6 +59,29 @@ async function run() {
     await p.waitForFunction(()=>ChronOverview.view.angle>.65);
     assert.equal(await p.locator(".ov-meter").count(),8);
     await shot("home");
+    // Target a label while the CSS box has changed but before the observer
+    // delivers the canvas resize. The browser stretches the last painted frame.
+    assert.equal(await ev(()=>{
+      const canvas = document.createElement("canvas");
+      canvas.style.cssText="width:492px;height:344px;position:absolute;top:0;left:0";
+      document.body.append(canvas);
+      const c=canvas.getContext("2d"), text=c.fillText.bind(c);
+      let label, opened;
+      c.fillText=(s,x,y)=>{
+        const m=c.getTransform();
+        label=[x*m.a+m.e,(y-5)*m.d+m.f];
+        text(s,x,y);
+      };
+      const session=ChronCity.mount(canvas,[{id:"one",code:"P1",pct:55,tone:"ice"}],
+        {paused:true,angle:0},id=>{opened=id;});
+      canvas.style.height="800px";
+      const box=canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new MouseEvent("click",{
+        clientX:box.left+label[0]*box.width/canvas.width,
+        clientY:box.top+label[1]*box.height/canvas.height,
+      }));
+      session.destroy();canvas.remove();return opened;
+    }),"one");
     const selectedName = () => p.locator(".ov-focus h2").textContent();
     const homeName = await selectedName();
     const noteTarget = await p.locator(".ov-destination").inputValue();

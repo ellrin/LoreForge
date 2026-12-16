@@ -171,8 +171,12 @@ window.ChronCity = (function () {
 
     function hit(e) {
       const box = canvas.getBoundingClientRect();
-      const k = Math.min(box.width/496, box.height/354);
-      const x = (e.clientX-box.left-box.width/2)/k, y = (e.clientY-box.top-box.height/2)/k-47;
+      // Invert the exact transform used for the last paint. The CSS box can
+      // resize a frame before ResizeObserver updates the backing pixels.
+      const W = canvas.width, H = canvas.height, k = Math.min(W/496, H/354);
+      if (!k || !box.width || !box.height) return;
+      const x = ((e.clientX-box.left)/box.width-.5)*W/k;
+      const y = ((e.clientY-box.top)/box.height-.5)*H/k-47;
       const tag = targets.find(t => Math.abs(x-t.x)<=t.half && Math.abs(y-t.y)<=12);
       if (tag) return tag.row;
       // A bounding box also contains empty corners of a rotated tower.
