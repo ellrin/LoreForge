@@ -489,12 +489,13 @@ fn propose_builds_a_valid_spec_and_retries_bad_columns() {
     assert!(spec.problems().is_empty());
     assert_eq!(spec.data["t1"].rows.len(), 2, "the data rides along");
     // a reply whose structure is unusable (a missing table column for its type) is retried once
-    let wrong = json!({ "panels": [{ "type": "scatter", "x": "Dice", "y": null, "group": "method", "series": [] }] });
-    let mut wrong2 = wrong.clone();
-    wrong2["panels"][0]["x"] = Value::Null;
-    let fake = Fake(std::sync::Mutex::new(vec![json!({ "panels": [] }), good]));
-    assert!(rt.block_on(propose::propose(&fake, &ask)).is_ok());
-    let _ = (wrong, wrong2);
+    let missing = json!({ "panels": [{ "type": "bar", "table":"t1","series":[{"y":"Dice"}] }] });
+    for wrong in [json!({ "panels": [] }), missing.clone()] {
+        let fake = Fake(std::sync::Mutex::new(vec![wrong, good.clone()]));
+        assert!(rt.block_on(propose::propose(&fake, &ask)).is_ok());
+    }
+    let fake = Fake(std::sync::Mutex::new(vec![missing.clone(), missing]));
+    assert!(rt.block_on(propose::propose(&fake, &ask)).is_err());
 }
 
 #[test]

@@ -434,7 +434,13 @@ pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), Strin
         Ok(s) => Ok((s, engine)),
         Err(why) => {
             let mut again = req;
-            again.system.push_str(&format!("\n\nYour previous answer was not usable: {why}. Use only the listed column names."));
+            let prior = v.to_string();
+            if prior.len() <= 8000 {
+                again.messages.push(Message::assistant(prior));
+            }
+            again.messages.push(Message::user(format!(
+                "Correct this validation error: {why}. Return the complete figure. In each comparison panel set table, x and a nonempty series list. Set y on each series. Use only actual column names from that table."
+            )));
             let (v, engine) = llm.complete_json(TASK, again).await?;
             to_spec(&v, a).map(|s| (s, engine))
         }
