@@ -1374,65 +1374,18 @@ fn fit_plot_column(size: &mut lore_plot::Size, grid: &mut Value, count: usize, p
     size.w = Some(target);
 }
 
-// A wide column can exceed the height budget at 1:1. Fill the gap
-// between square and 4:3, rounding upward so the frame still fits.
-fn near_square(width_mm: f64, max_height_mm: f64) -> Option<[u32; 2]> {
-    if max_height_mm <= 0.0 || width_mm <= max_height_mm {
-        return None;
-    }
-    let x = (20.0 * width_mm / max_height_mm).ceil() as u32;
-    (x > 20 && x <= 26).then_some([x, 20])
-}
-
-// Only for a new automatic draft. Compare renderings of the same graph
-// locally: never ask the model again or rewrite a label, variable or edge.
+// Only for a newly generated diagram. Keep the same units through the
+// shared renderer and the journal's actual column and height constraints.
 fn fit_flow_column(
     spec: lore_flow::figure::FlowSpec,
     cat: &lore_flow::figure::Catalogue,
     notation: Option<&lore_notation::Notation>,
     page: crate::texmeasure::Page,
+    policy: &lore_flow::fit::Policy,
 ) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
-    use lore_flow::figure::{print_bounds, render, FlowSpec};
-    let (fig, graph) = render(&spec, cat, notation, &lore_flow::text::NoMath, spec.frame_rect(), 2)?;
-    let width = page.column_mm / crate::texmeasure::PT_MM;
-    let measure = |s: &FlowSpec, f: &lore_flow::Figure| {
-        let bounds = print_bounds(f, s.frame.map(|_| s.frame_rect()));
-        (lore_flow::look::smallest_text(f.objects(), bounds.w, width), page.column_mm * bounds.h / bounds.w)
-    };
-    let (pt, _) = measure(&spec, &fig);
-    if pt >= 7.0 || pt <= 0.0 || spec.frame.is_some() || spec.page.is_none() || width < 120.0 {
-        return Ok((spec, fig));
-    }
-    let initial = lore_flow::web::quality_report(&fig, &graph, spec.page.as_ref());
+    let mm = crate::texmeasure::PT_MM;
     let max_height = if page.height_mm > 0.0 { 0.8 * page.height_mm } else { 185.0 };
-    let mut best = (spec.clone(), fig);
-    let mut best_pt = pt;
-    let ratios = [[2, 1], [3, 2], [4, 3], [1, 1], [4, 5], [3, 4]];
-    for [x, y] in ratios.into_iter().chain(near_square(page.column_mm, max_height)) {
-        let h = width * f64::from(y) / f64::from(x);
-        if h * crate::texmeasure::PT_MM > max_height {
-            continue;
-        }
-        let mut candidate = spec.clone();
-        candidate.frame = Some([width, h]);
-        if let Some(p) = candidate.page.as_mut() {
-            p.ratio = [x, y];
-            p.width_pt = width;
-        }
-        let Ok((next, g)) = render(&candidate, cat, notation, &lore_flow::text::NoMath, candidate.frame_rect(), 2) else { continue };
-        let (size, height) = measure(&candidate, &next);
-        if height > max_height || size <= best_pt || next.built.warnings.len() > best.1.built.warnings.len() {
-            continue;
-        }
-        let q = lore_flow::web::quality_report(&next, &g, candidate.page.as_ref());
-        if q["clean"] != true || q["findings"].as_array().map(Vec::len) > initial["findings"].as_array().map(Vec::len) {
-            continue;
-        }
-        best = (candidate, next);
-        best_pt = size;
-        if size >= 7.0 { break; }
-    }
-    Ok(best)
+    lore_flow::fit::column(spec, cat, notation, page.column_mm / mm, max_height / mm, policy)
 }
 
 fn review_notice(review: &Value) -> Option<String> {
@@ -1511,13 +1464,14 @@ async fn generate_flow_pdf(
     let spec = lore_flow::figure::FlowSpec::from_value(drafted["spec"].clone())
         .map_err(|e| format!("FlowSpec 無法解析：{e}"))?;
 
+    let policy = lore_flow::fit::Policy::read(flow.private_dir().as_deref())?;
     let cat = flow.catalogue_arc();
     let dir_save = dir.to_path_buf();
     let ws_save = ws.map(Path::to_path_buf);
     let stem_save = stem.to_string();
     let saved = tokio::task::spawn_blocking(move || -> Result<crate::flow::Saved, String> {
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
-        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page)?;
+        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, &policy)?;
         let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
         crate::flow::save_figure(&dir_save, &stem_save, None, &spec, &svg)
     })
@@ -2575,20 +2529,6 @@ mod tests {
     }
 
     #[test]
-    fn near_square_only_when_square_exceeds_the_page_budget() {
-        assert_eq!(near_square(176.0, 176.0), None);
-        assert_eq!(near_square(180.0, 176.0), Some([21, 20]));
-        assert_eq!(near_square(180.0, 0.0), None);
-        assert_eq!(near_square(240.0, 176.0), None);
-        for width in 177..235 {
-            if let Some([x, y]) = near_square(f64::from(width), 176.0) {
-                assert!(width * y <= 176 * x);
-                assert!(x > y && 3 * x < 4 * y);
-            }
-        }
-    }
-
-    #[test]
     fn flow_fit_keeps_source_content_and_respects_fixed_frames() {
         use lore_flow::figure::{Catalogue, FlowSpec, PageSpec};
         let cat = Catalogue::builtin();
@@ -2616,7 +2556,7 @@ panel c "Third"
 end"#.to_string();
         let mut spec = FlowSpec { lore_flow: 1, dsl, page: Some(PageSpec { width_pt: 252.0, ratio: [2, 1], arrangement: String::new() }), ..Default::default() };
         let (baseline, _) = lore_flow::figure::render(&spec, &cat, None, &lore_flow::text::NoMath, spec.frame_rect(), 2).unwrap();
-        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page).unwrap();
+        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page, &Default::default()).unwrap();
         let size = |s: &FlowSpec, fig: &lore_flow::Figure| {
             let bounds = lore_flow::figure::print_bounds(fig, s.frame.map(|_| s.frame_rect()));
             lore_flow::look::smallest_text(fig.objects(), bounds.w, page.column_mm / crate::texmeasure::PT_MM)
@@ -2631,7 +2571,7 @@ end"#.to_string();
             assert!(h * crate::texmeasure::PT_MM <= page.height_mm * 0.8);
         }
         spec.frame = Some([400.0, 200.0]);
-        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page).unwrap();
+        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page, &Default::default()).unwrap();
         assert_eq!(fixed.frame, spec.frame);
         assert_eq!(fixed.page, spec.page);
     }
