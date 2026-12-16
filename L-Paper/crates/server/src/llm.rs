@@ -322,6 +322,10 @@ impl Llm {
     /// Engines for the current settings.
     fn factory(&self) -> StandardFactory {
         let mut f = StandardFactory::new(self.catalog.clone());
+        // As in Reader, disable host CLI discovery for unit tests. Isolating
+        // keys alone cannot keep automatic routing from opening a login tab.
+        #[cfg(test)]
+        { f.agy_bin = Some(Default::default()); }
         f.prefer_subscription = true;
         f.selected_claude = Some(self.model());
         f.api = self.key().map(|(k, _)| ApiAccess { base_url: self.base_url.clone(), api_key: k, fallbacks: true });
@@ -473,6 +477,12 @@ mod tests {
     use std::path::PathBuf;
     use lore_llm::{OpenAiCompat, OpenAiCompatConfig};
     use lore_llm::secrets::KeyStore;
+
+    #[tokio::test]
+    async fn test_factory_never_discovers_google_cli() {
+        let f = llm(None).factory();
+        assert!(f.agy_bin.as_ref().is_some_and(|p| p.as_os_str().is_empty()));
+    }
 
     fn llm(external: Option<String>) -> Arc<Llm> {
         let tasks = Llm::task_table(None).unwrap();
