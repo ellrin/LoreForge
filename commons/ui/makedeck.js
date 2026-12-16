@@ -54,10 +54,10 @@ window.LoreMakeDeck = (() => {
   #actDeck:hover:not(:disabled) .deck-3, #actDeck:hover:not(:disabled) .deck-2 { transform: none; }
   #actDeck.busy .deck-1 { animation: none; fill: var(--accent-2-soft); }
 }
-.tdk-card { position: fixed; z-index: 60; width: 300px; max-width: calc(100vw - 16px); background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent-2); border-radius: var(--r); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 12px 14px 12px; display: grid; gap: 10px; font-size: 13px; }
+.tdk-card { position: fixed; z-index: 60; width: 300px; max-width: calc(100vw - 16px); box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent-2); border-radius: var(--r); box-shadow: 0 10px 30px rgba(0,0,0,.18); padding: 12px 14px 12px; display: grid; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; }
 .tdk-card .tdk-head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .tdk-card .tdk-head svg.i { color: var(--accent-2-text); }
-.tdk-card .tdk-row { display: grid; gap: 5px; }
+.tdk-card .tdk-row { min-width: 0; display: grid; gap: 5px; }
 .tdk-card .tdk-label { font: 500 11px var(--mono); color: var(--muted); letter-spacing: .04em; }
 .tdk-card .tdk-model .engine-chip { justify-self: start; }
 .tdk-card .seg { width: 100%; }
@@ -70,7 +70,7 @@ window.LoreMakeDeck = (() => {
 .tdk-card .tdk-bases button:hover:not([aria-pressed="true"]) { color: var(--text); background: var(--surface-hover); }
 .tdk-card .tdk-bases button[aria-pressed="true"] { color: var(--text); border-color: var(--accent-text); background: var(--accent-soft); font-weight: 600; }
 .tdk-card .tdk-note { color: var(--muted); font-size: 12px; }
-.tdk-card .tdk-who { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tdk-card .tdk-who { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .tdk-card .tdk-who select { width: 100%; min-width: 0; height: 26px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text); font: inherit; padding: 0 6px; }
 .tdk-card .tdk-foot { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .tdk-card .tdk-bar { flex: 1; height: 3px; border-radius: 2px; background: var(--accent-2-soft); overflow: hidden; }
@@ -82,7 +82,9 @@ window.LoreMakeDeck = (() => {
   function place() {
     if (!card || !btn) return;
     const r = btn.getBoundingClientRect();
-    card.style.top = `${r.bottom + 6}px`;
+    const top = r.bottom + 6;
+    card.style.top = `${top}px`;
+    card.style.maxHeight = `${Math.max(0, innerHeight - top - 8)}px`;
     card.style.left = `${Math.max(8, Math.min(r.left + r.width / 2 - card.offsetWidth / 2, innerWidth - card.offsetWidth - 8))}px`;
   }
 

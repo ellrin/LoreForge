@@ -55,6 +55,15 @@ async function run() {
     await ev(()=>finishOld());
     await p.waitForFunction(()=>document.activeElement.title==="other");
     assert.equal(await ev(()=>JSON.parse(localStorage["lr.todeck"]).style),"other");
+    for(const [width,height] of [[720,370],[1024,520],[320,410],[1280,780]]) {
+      await p.setViewportSize({width,height});
+      await p.waitForFunction(()=>document.querySelector(".tdk-card").getBoundingClientRect().bottom<=innerHeight-7);
+      const deck = p.getByRole("button",{name:"先看大綱"});
+      await deck.scrollIntoViewIfNeeded();
+      const {x,y,width:w,height:h}=await deck.boundingBox();
+      assert.ok(x>=0 && y>=0 && x+w<=width && y+h<=height);
+      assert.ok(await p.locator(".tdk-card").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    }
     await p.getByRole("button",{name:"先看大綱"}).click();
     await p.waitForFunction(()=>opened.length===1);
     assert.deepEqual(await ev(()=>requests),[{source:{kind:"lr",sha:"doc-a"},length:"standard",
