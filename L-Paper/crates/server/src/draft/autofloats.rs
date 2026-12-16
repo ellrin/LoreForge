@@ -214,7 +214,7 @@ fn match_result_table<'a>(
     None
 }
 
-fn has_cjk(s: &str) -> bool {
+pub(super) fn has_cjk(s: &str) -> bool {
     s.chars().any(|c| {
         ('\u{4E00}'..='\u{9FFF}').contains(&c)
             || ('\u{3400}'..='\u{4DBF}').contains(&c)

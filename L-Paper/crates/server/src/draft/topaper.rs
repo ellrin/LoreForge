@@ -136,7 +136,7 @@ pub(crate) fn paper_section(dir: &Path, section: &str) -> Option<paper::Section>
 
 /// A drafted section as the paragraphs of its paper section, the outline's subsections as
 /// `\subsection{…}` before their first paragraph.
-pub(crate) fn section_paragraphs(sess: &Session, d: &ds::DraftSection) -> Vec<String> {
+fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut current: Option<String> = None;
     let sec_role = vp::canonical_role(&d.section);
@@ -148,7 +148,18 @@ pub(crate) fn section_paragraphs(sess: &Session, d: &ds::DraftSection) -> Vec<St
             .and_then(|o| o.subsection.clone())
             // Never emit a redundant \subsection{Materials and Methods} inside \section{Method}
             // or \subsection{Conclusions} inside \section{Conclusion}.
-            .filter(|s| vp::canonical_role(s) != sec_role);
+            .filter(|s| vp::canonical_role(s) != sec_role)
+            // The planner's section title is an author-facing label. A
+            // single-block projection can reuse it as a fallback heading.
+            // Do not leak that label into English paper text. Leave book
+            // chapters, explicit headings and multilingual prose alone.
+            .filter(|title| {
+                !(paper && super::autofloats::has_cjk(title)
+                    && !super::autofloats::has_cjk(&p.text)
+                    && sess.skeleton.as_ref().is_some_and(|k| k.sections.iter().any(|sec| {
+                        sec.title == *title && sec.blocks.iter().any(|b| b.paras.iter().any(|x| x.id == p.para))
+                    })))
+            });
         if sub.is_some() && sub != current {
             out.push(format!("\\subsection{{{}}}", meta::tex_text(sub.as_deref().unwrap_or(""))));
         }
@@ -337,7 +348,7 @@ pub(crate) fn place_with_profile(
             done.sections.push((d.section.clone(), "Abstract".into()));
             continue;
         }
-        let paras = section_paragraphs(sess, d);
+        let paras = section_paragraphs(sess, d, true);
         let mut target = match paper_section(dir, &d.section) {
             Some(mut s) => {
                 // Upgrade generic template headings (e.g. "Method" / "Result" / "Conclusion") to the
@@ -482,7 +493,7 @@ fn place_book_chapter(
             .iter()
             .filter(|d| d.section != "Abstract" && only.is_none_or(|o| o == d.section))
         {
-            let sec_paras: Vec<String> = section_paragraphs(sess, d)
+            let sec_paras: Vec<String> = section_paragraphs(sess, d, false)
                 .into_iter()
                 .filter(|t| !t.trim().is_empty())
                 .map(|t| lore_notation::unicode::prose_to_latex(&t))
@@ -710,6 +721,30 @@ mod tests {
 
     fn draft(sec: &str, texts: &[&str]) -> DraftSection {
         DraftSection { section: sec.into(), paras: texts.iter().enumerate().map(|(i, t)| DraftPara { para: format!("{sec}{i}"), text: (*t).into(), ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn english_paper_skips_skeleton_labels_without_merging_results_text() {
+        use pc_core::draft::skeleton::{Block, Para, Section};
+        let mut s = Session::default();
+        for (i, title) in ["結果分析", "Evaluation"].iter().enumerate() {
+            let id = format!("Results{i}");
+            s.skeleton.get_or_insert_with(Default::default).sections.push(Section {
+                title: title.to_string(),
+                blocks: vec![Block { paras: vec![Para { id: id.clone(), ..Default::default() }], ..Default::default() }],
+                ..Default::default()
+            });
+            s.outline.push(OutlineSection {
+                section: "Results".into(), subsection: Some(title.to_string()),
+                paras: vec![OutlinePara { id, ..Default::default() }], confirmed: true,
+            });
+        }
+        let d = draft("Results", &["First.", "Second."]);
+        assert_eq!(section_paragraphs(&s, &d, true), ["First.", "\\subsection{Evaluation}", "Second."]);
+        assert_eq!(section_paragraphs(&s, &d, false)[0], "\\subsection{結果分析}");
+        assert_eq!(section_paragraphs(&s, &draft("Results", &["第一組。"]), true)[0], "\\subsection{結果分析}");
+        s.skeleton = None;
+        assert_eq!(section_paragraphs(&s, &d, true)[0], "\\subsection{結果分析}");
     }
 
     #[test]
