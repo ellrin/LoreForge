@@ -14,6 +14,7 @@ use std::path::Path;
 pub struct Policy {
     trials: Vec<Trial>,
     refine: Vec<Trial>,
+    natural: Vec<Trial>,
     branches: bool,
     port_trials: usize,
 }
@@ -46,13 +47,19 @@ impl Policy {
         let cfg: Self = toml::from_str(s).map_err(|_| "Invalid private flow fit configuration")?;
         if cfg.trials.len() > 8
             || cfg.refine.len() > 6
-            || cfg.trials.iter().chain(&cfg.refine).any(|t| {
-                !(1.0..=3.0).contains(&t.scale)
-                    || t.chart_scale.is_some_and(|v| !(1.0..=3.0).contains(&v))
-                    || t.spacing.is_some_and(|v| !(0.6..=1.0).contains(&v))
-                    || !(0.5..=1.0).contains(&t.note_ratio)
-                    || !(2.0..=100.0).contains(&t.wrap_em)
-            })
+            || cfg.natural.len() > 4
+            || cfg
+                .trials
+                .iter()
+                .chain(&cfg.refine)
+                .chain(&cfg.natural)
+                .any(|t| {
+                    !(1.0..=3.0).contains(&t.scale)
+                        || t.chart_scale.is_some_and(|v| !(1.0..=3.0).contains(&v))
+                        || t.spacing.is_some_and(|v| !(0.6..=1.0).contains(&v))
+                        || !(0.5..=1.0).contains(&t.note_ratio)
+                        || !(2.0..=100.0).contains(&t.wrap_em)
+                })
         {
             return Err("Invalid flow type trial range".into());
         }
@@ -218,12 +225,17 @@ pub fn column(
     max_height: f64,
     policy: &Policy,
 ) -> Result<(FlowSpec, Figure), String> {
-    if policy.refine.is_empty() {
+    if policy.refine.is_empty() && policy.natural.is_empty() {
         return compose(spec, cat, notation, width, max_height, policy);
     }
     let control = compose(spec.clone(), cat, notation, width, max_height, policy)?;
     let (pt, _) = measured(&control.0, &control.1, width);
     if pt >= 7.
+        || pt <= 0.
+        || !width.is_finite()
+        || width < 120.
+        || !max_height.is_finite()
+        || max_height <= 0.
         || spec.frame.is_some()
         || spec.page.is_none()
         || !spec.place.is_empty()
@@ -241,9 +253,42 @@ pub fn column(
         port_trials: policy.port_trials,
         ..Default::default()
     };
-    let Ok(alt) = compose(spec, cat, notation, width, max_height, &profile) else {
-        return Ok(control);
-    };
+    let mut best = control;
+    if !profile.trials.is_empty()
+        && let Ok(alt) = compose(spec.clone(), cat, notation, width, max_height, &profile)
+    {
+        best = prefer_printed(best, alt, cat, width, max_height);
+    }
+    // A fixed frame can shrink a wide arrangement twice. Compare the
+    // natural canvas at the same final printed width, keeping authored
+    // columns and measuring the complete diagram after port selection.
+    if !policy.natural.is_empty()
+        && let Ok((g, theme, _)) = spec.prepare(cat, spec.frame_rect())
+    {
+        for trial in &policy.natural {
+            if measured(&best.0, &best.1, width).0 >= 7. {
+                break;
+            }
+            let mut candidate = spec.clone();
+            candidate
+                .other
+                .insert("typeset_v1".into(), trial.resolve(&g, &theme));
+            if let Ok(alt) = compose(candidate, cat, notation, width, max_height, &profile) {
+                best = prefer_printed(best, alt, cat, width, max_height);
+            }
+        }
+    }
+    Ok(best)
+}
+
+fn prefer_printed(
+    control: (FlowSpec, Figure),
+    alt: (FlowSpec, Figure),
+    cat: &Catalogue,
+    width: f64,
+    max_height: f64,
+) -> (FlowSpec, Figure) {
+    let (pt, _) = measured(&control.0, &control.1, width);
     let (size, height) = measured(&alt.0, &alt.1, width);
     let (fa, ca, ba) = complexity(&alt.1);
     let (fb, cb, bb) = complexity(&control.1);
@@ -254,7 +299,7 @@ pub fn column(
         || ba > bb
         || alt.1.built.warnings.len() > control.1.built.warnings.len()
     {
-        return Ok(control);
+        return control;
     }
     let grade = |s: &FlowSpec, f: &Figure| -> Option<usize> {
         let (g, _, _) = s.prepare(cat, s.frame_rect()).ok()?;
@@ -265,8 +310,8 @@ pub fn column(
         Some(quality["findings"].as_array()?.len())
     };
     match (grade(&alt.0, &alt.1), grade(&control.0, &control.1)) {
-        (Some(a), Some(b)) if a <= b => Ok(alt),
-        _ => Ok(control),
+        (Some(a), Some(b)) if a <= b => alt,
+        _ => control,
     }
 }
 
@@ -577,6 +622,21 @@ mod tests {
         assert_eq!(spec.dsl, reopened.dsl);
     }
 
+    #[test]
+    fn natural_canvas_obeys_print_and_pin_guards() {
+        let mut spec = input();
+        let cat = Catalogue::builtin();
+        let config = "[[natural]]\nscale=1.6\nnote_ratio=1.0\nwrap_em=90.0\nspacing=0.7";
+        let p = Policy::parse(config).unwrap();
+        assert!(Policy::parse(&config.replace("0.7", "0.01")).is_err());
+        let run = |s: FlowSpec, p: &Policy| column(s, &cat, None, 150., 350., p).unwrap();
+        let (base, control) = run(spec.clone(), &Policy::default());
+        let (better, fig) = run(spec.clone(), &p);
+        assert!(measured(&better, &fig, 150.).0 >= measured(&base, &control, 150.).0);
+        assert_eq!(better.dsl, spec.dsl);
+        spec.frame = Some([270., 180.]);
+        assert_eq!(run(spec.clone(), &p).0.to_value(), spec.to_value());
+    }
     #[test]
     fn print_trials_are_monotone_and_respect_pins() {
         let cat = Catalogue::builtin();
