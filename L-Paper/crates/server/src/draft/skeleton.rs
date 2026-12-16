@@ -318,7 +318,12 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
                 res = engine::structured(&eng, skp::TASK, &prompt, schema, model.as_deref(), |x| {
                     let mut k = base.clone();
                     let plan = skp::parse(x, &known, &mut k)?;
-                    if guide.is_some() { check_material(&plan.sections, &base.inventory)?; }
+                    if guide.is_some() {
+                        // Include the existing evidence-based placement step.
+                        // Run it on the trial copy, never on the live session.
+                        skp::install(&mut k, plan);
+                        check_material(&k.sections, &k.inventory)?;
+                    }
                     Ok(x.to_string())
                 }) => res,
             };
@@ -1735,8 +1740,11 @@ mod tests {
         assert!(check_material(&sections, &inv).is_err());
         sections.push(sk::Section {role:"methods".into(), ..Default::default()});
         assert!(check_material(&sections, &inv).is_err());
-        sections[1].blocks.push(sk::Block {paras:vec![sk::Para {floats:vec!["fig:f".into()], ..Default::default()}], ..Default::default()});
-        assert!(check_material(&sections, &inv).is_ok());
+        sections[1].blocks.push(sk::Block { paras: vec![sk::Para::default()], ..Default::default() });
+        let mut trial = Skeleton { inventory: inv.to_vec(), ..Default::default() };
+        skp::install(&mut trial, skp::Planned { sections, questions: vec![], uses: Default::default() });
+        assert!(check_material(&trial.sections, &trial.inventory).is_ok());
+        assert_eq!(trial.sections[1].blocks[0].paras[0].floats, ["fig:f"]);
     }
 
     #[test]
