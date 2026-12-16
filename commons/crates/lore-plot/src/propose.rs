@@ -425,6 +425,11 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     Ok(spec)
 }
 
+// Keep comparison plots balanced within the existing three-column limit.
+pub(crate) fn comparison_columns(n: usize) -> usize {
+    match n { 0 | 1 => 1, 2 | 4 => 2, _ => 3 }
+}
+
 // A bounded retry for a categorical comparison of *paired* means and SDs.
 // Only an unambiguous rectangular table qualifies. One axis per metric
 // avoids silently comparing different units. The model chooses metric names,
@@ -483,7 +488,8 @@ pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), Strin
                             "series":[{"y":name,"err":format!("{name}_sd"),"label":name}]}));
                     }
                 }
-                return to_spec(&json!({"panels":panels}),a).map(|s|(s,engine));
+                let cols = comparison_columns(panels.len());
+                return to_spec(&json!({"panels":panels, "grid_cols":cols}),a).map(|s|(s,engine));
             }
             let mut again = req;
             let prior = v.to_string();

@@ -842,6 +842,7 @@ fn proposals_bind_only_unambiguous_series_to_one_source() {
 
 #[test]
 fn comparison_retry_selects_only_source_metrics_and_pairs_their_own_sd() {
+    assert_eq!([1,2,3,4,5,6].map(propose::comparison_columns), [1,2,3,2,3,3]);
     let raw = b"group,A,A_sd,B,B_sd\nx,1,0.1,2,0.2\ny,2,0.2,3,0.3\n";
     let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
     let ask = propose::Ask { tables:&tables, sentence:"comparison chart", styles:&[], style:"clean", target:None, examples:&[] };
