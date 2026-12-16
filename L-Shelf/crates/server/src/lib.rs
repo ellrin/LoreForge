@@ -406,6 +406,7 @@ async fn events(State(s): State<Shared>, Query(q): Query<EventsQ>) -> Json<Value
 #[derive(serde::Deserialize)]
 struct SearchQ {
     folder_of: Option<String>,
+    folder_up: Option<usize>,
     location: Option<usize>,
     q: Option<String>,
     cat: Option<String>,
@@ -422,9 +423,13 @@ async fn search_h(State(s): State<Shared>, Query(q): Query<SearchQ>) -> Json<Val
     let f = Filter::parse(q.cat.as_deref());
     let query_text = q.q.as_deref().unwrap_or_default().trim();
     if let Some(id) = q.folder_of.as_deref() {
-        let (found, total, facets) = search::scoped(&idx, query_text, &f, q.limit.unwrap_or(30), Some((id, q.location.unwrap_or(0))));
+        let anchor = (id, q.location.unwrap_or(0), q.folder_up.unwrap_or(0));
+        let (found, total, facets) = search::scoped(&idx, query_text, &f, q.limit.unwrap_or(30), Some(anchor));
+        let folders = if q.folder_up.is_some() && query_text.is_empty() && f.is_empty() {
+            search::children(&idx, anchor)
+        } else { Vec::new() };
         let items: Vec<_> = found.iter().map(|x| json!({ "item": x.item, "via": x.via, "snippet": x.snippet, "at": x.at })).collect();
-        return Json(json!({ "total": total, "items": items, "facets": facets }));
+        return Json(json!({ "total": total, "items": items, "facets": facets, "folders": folders }));
     }
     let want_visual = q.visual.is_some() || q.loose.is_some();
 

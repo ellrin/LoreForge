@@ -629,6 +629,15 @@ async fn folder_search_stays_in_one_directory_without_exposing_paths() {
     let url = format!("/api/search?folder_of={id}&location=0");
     let found = json_of(&f.app, "GET", &url).await;
     assert_eq!(found["total"], 2);
+    let up = json_of(&f.app, "GET", &format!("{url}&folder_up=1")).await;
+    assert!(!up.to_string().contains(&*f.root.to_string_lossy()));
+    let papers = up["folders"].as_array().unwrap().iter().find(|d| d["name"] == "papers").unwrap();
+    let down = format!("/api/search?folder_of={}&location={}&folder_up={}",
+        papers["id"].as_str().unwrap(), papers["location"], papers["up"]);
+    assert_eq!(json_of(&f.app, "GET", &down).await["total"], 2);
+    let unknown = json_of(&f.app, "GET", &format!("{url}&folder_up=999999")).await;
+    assert_eq!(unknown["total"], 0);
+    assert_eq!(unknown["folders"], json!([]));
     assert!(found["items"].as_array().unwrap().iter().all(|x| x["item"]["name"].as_str().unwrap().starts_with("segmentation-")));
     assert!(!found.to_string().contains(&*f.root.to_string_lossy()));
     for (suffix, count) in [("&q=survey", 1), ("&q=cxr", 0)] {
