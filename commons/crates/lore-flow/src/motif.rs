@@ -19,11 +19,14 @@ pub(crate) struct Rule {
     downstream: Option<String>,
     min_chars: Option<usize>,
     tags: Vec<String>,
+    /// Only roles explicitly assigned in the proposal, not module defaults.
+    roles: Vec<String>,
 }
 
 impl Rule {
     fn matches(&self, g: &Graph, n: &Node, text: &str) -> bool {
-        if !self.from.contains(&n.module)
+        if (!self.roles.is_empty() && (n.role.is_empty() || !self.roles.contains(&n.role)))
+            || !self.from.contains(&n.module)
             || !matches!(
                 self.to.as_str(),
                 "box"
@@ -62,6 +65,7 @@ impl Rule {
             && self.upstream.is_none()
             && self.downstream.is_none()
             && self.tags.is_empty()
+            && self.roles.is_empty()
         {
             return false;
         }
@@ -205,6 +209,22 @@ fn groups(src: &Graph, chosen: &Graph) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn role_filter_does_not_replace_a_similar_looking_intermediate() {
+        let g=crate::dsl::parse("fig f\nx: box \"Samples\" role=input\ny: box \"Samples\" role=model\nz: box \"Samples\"\nx -> y -> z\n").unwrap();
+        let rule: Rule =
+            toml::from_str("from=['box']\nto='image-stack'\nroles=['input']\ntags=['samples']")
+                .unwrap();
+        let out = apply(&[rule], &g, None);
+        assert_eq!(out.nodes[0].module, "image-stack");
+        assert_eq!(out.nodes[1..], g.nodes[1..]);
+        assert_eq!(out.edges, g.edges);
+        let implicit: Rule =
+            toml::from_str("from=['box']\nto='image-stack'\nroles=['model']").unwrap();
+        let next = apply(&[implicit], &g, None);
+        assert_eq!(next.nodes[1].module, "image-stack");
+        assert_eq!(next.nodes[2], g.nodes[2]);
+    }
     #[test]
     fn directed_guards_do_not_cascade_or_change_other_arms() {
         let g = crate::dsl::parse(
