@@ -354,6 +354,17 @@ fn sequence_graph(reply: &Value, steps: &[&str], kinds: &[String]) -> Result<Gra
     compile(json!({"nodes":rows}), kinds)
 }
 
+fn mark_sequence(g: &mut Graph) {
+    if g.nodes.len() >= 2 {
+        if let Some(n) = g.nodes.first_mut().filter(|n| n.role.is_empty()) {
+            n.role = "input".into();
+        }
+        if let Some(n) = g.nodes.last_mut().filter(|n| n.role.is_empty()) {
+            n.role = "output".into();
+        }
+    }
+}
+
 // Some glyphs depict an operation even with no explicit params. A
 // classifier or a gate can claim more than the label says. Apply these
 // local vocabulary checks only to the new proposal, before layout.
@@ -394,6 +405,10 @@ pub(crate) async fn propose(
         .filter(|k| crate::spec::MODULES.iter().any(|(m, _)| m == k))
         .map(String::from)
         .collect();
+    if settings.narrative {
+        // A generic stack is available even if no personal gallery is installed.
+        kinds.push("image-stack".into());
+    }
     kinds.extend(p.library.select_relevant(p.description, 10).kinds());
     kinds.sort();
     kinds.dedup();
@@ -437,6 +452,9 @@ pub(crate) async fn propose(
             }
             Err(e) => return Err(e),
         };
+        if settings.narrative && steps.is_some() {
+            mark_sequence(&mut graph);
+        }
         constrain_modules(&mut graph, settings);
         let dsl = crate::dsl::to_dsl(&graph);
         let output = crate::llm::checked_indexed(&dsl, p, engine, attempt != 0)?;
@@ -606,6 +624,25 @@ mod narrative_tests {
         assert_eq!(back.nodes, g.nodes);
         assert_eq!(back.edges, g.edges);
     }
+    #[test]
+    fn explicit_chain_keeps_modules_and_step_order() {
+        let mut graph = sequence_graph(
+            &json!({"s1":"box","s2":"box","s3":"box"}),
+            &["Model", "Prune", "Compact model"],
+            &["box".into()],
+        )
+        .unwrap();
+        let original = graph.clone();
+        mark_sequence(&mut graph);
+        assert_eq!(graph.nodes[0].role, "input");
+        assert_eq!(graph.nodes[2].role, "output");
+        assert_eq!(graph.nodes[1], original.nodes[1]);
+        assert_eq!(graph.edges, original.edges);
+        graph.nodes[0].role = "model".into();
+        mark_sequence(&mut graph);
+        assert_eq!(graph.nodes[0].role, "model");
+    }
+
     #[test]
     fn output_can_be_consumed_by_later_phases() {
         let g = parse(&[
