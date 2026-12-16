@@ -261,6 +261,26 @@ fn plan_input(c: &Ctx, sess: &Session, answers: bool) -> (Prompt, skp::Known) {
     (prompt, known)
 }
 
+// Optional local planning instructions are only read for an explicitly
+// selected local model, never an automatic route with a cloud fallback.
+fn local_research_plan(model: Option<&str>, convert: bool, profile: &skp::DocProfile) -> bool {
+    !convert && matches!(profile, skp::DocProfile::ResearchPaper)
+        && model.is_some_and(|id| id.strip_prefix("local:").is_some_and(|name| !name.trim().is_empty()))
+}
+
+fn check_material(sections: &[sk::Section], inventory: &[sk::Inv]) -> Result<(), String> {
+    let missing: Vec<_> = inventory.iter()
+        .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "flow" | "table"))
+        .filter(|i| !sections.iter().flat_map(|s| &s.blocks).flat_map(|b| &b.paras).any(|p| p.floats.contains(&i.label)))
+        .map(|i| i.label.as_str()).collect();
+    let absent: Vec<_> = ["methods", "results"].into_iter()
+        .filter(|role| !sections.iter().any(|s| s.role == *role)).collect();
+    if !missing.is_empty() || !absent.is_empty() {
+        return Err(format!("研究骨架缺少章節角色 [{}] 或未分配所選圖表 [{}]", absent.join(", "), missing.join(", ")));
+    }
+    Ok(())
+}
+
 /// Plan (or, `convert`, plan with the interview's answers and hang them on the paragraphs) on a
 /// task of its own. The job is marked and held by the caller.
 fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<String>) {
@@ -270,7 +290,15 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
         let _held = held;
         let r = async {
             let sess = load(&c2.draft_dir).map_err(|_| "讀不到 session".to_string())?;
-            let (prompt, known) = plan_input(&c2, &sess, convert);
+            let (mut prompt, known) = plan_input(&c2, &sess, convert);
+            let guide = local_research_plan(model.as_deref(), convert, &doc_profile(&c2))
+                .then(|| std::fs::read_to_string(c2.ws.join("prompts/local/research-plan.md")).ok())
+                .flatten().filter(|s| !s.trim().is_empty() && s.len() <= 8192);
+            let schema = if let Some(text) = &guide {
+                prompt.user.push_str("\n\n");
+                prompt.user.push_str(text);
+                skp::research_schema(&known)
+            } else { skp::schema() };
             let base = sess.skeleton.clone().unwrap_or_default();
             // checked on a copy (a reply that does not pass is asked again); applied below on the fresh one
             let eng = engines(&s2);
@@ -287,9 +315,11 @@ fn spawn_plan(s: &Shared, c: &Ctx, held: Held, convert: bool, model: Option<Stri
                     .await;
                     return Ok::<(), String>(());
                 }
-                res = engine::structured(&eng, skp::TASK, &prompt, skp::schema(), model.as_deref(), |x| {
+                res = engine::structured(&eng, skp::TASK, &prompt, schema, model.as_deref(), |x| {
                     let mut k = base.clone();
-                    skp::parse(x, &known, &mut k).map(|_| x.to_string())
+                    let plan = skp::parse(x, &known, &mut k)?;
+                    if guide.is_some() { check_material(&plan.sections, &base.inventory)?; }
+                    Ok(x.to_string())
                 }) => res,
             };
             let (reply, _used) = reply_res?;
@@ -1692,6 +1722,22 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_planning_checks_selected_material_before_writing() {
+        let profile = skp::DocProfile::ResearchPaper;
+        assert!(!local_research_plan(None, false, &profile));
+        assert!(!local_research_plan(Some("agy:other"), false, &profile));
+        assert!(!local_research_plan(Some("local:current"), true, &profile));
+        assert!(local_research_plan(Some("local:current"), false, &profile));
+        let inv = [sk::Inv { keep:true, kind:"flow".into(), label:"fig:f".into(), ..Default::default() }];
+        let mut sections = vec![sk::Section {role:"results".into(), ..Default::default()}];
+        assert!(check_material(&sections, &inv).is_err());
+        sections.push(sk::Section {role:"methods".into(), ..Default::default()});
+        assert!(check_material(&sections, &inv).is_err());
+        sections[1].blocks.push(sk::Block {paras:vec![sk::Para {floats:vec!["fig:f".into()], ..Default::default()}], ..Default::default()});
+        assert!(check_material(&sections, &inv).is_ok());
+    }
 
     #[test]
     fn pregen_ready_ids_filters_written_busy_pending_empty_and_open_threads() {
