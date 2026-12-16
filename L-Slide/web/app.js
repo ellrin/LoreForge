@@ -586,6 +586,8 @@ function renderOverlay(guides = [], overrideObjs = null) {
     d.style.cssText = `left:${sx(b.x) - 3}px;top:${sx(b.y) - 3}px;width:${sx(b.w) + 6}px;height:${sx(b.h) + 6}px;border-style:dashed`;
     ov.append(d);
   }
+  for (const g of guides) if (g.bars) gapMarks(ov, g);
+  guides = guides.filter(g => !g.bars);
   for (const g of guides) {
     const d = document.createElement("div");
     d.className = `guide ${g.v != null ? "v" : "h"}`;
@@ -889,6 +891,41 @@ function snapLines(skip) {
   }
   return { xs, ys };
 }
+// Match the free space between the two closest neighbours of a selection.
+// Require a common row/column, not just a pair of similar coordinates.
+function betweenGap(m, frames, axis, tol) {
+  const [x, y, w, h] = axis === "h" ? ["x", "y", "w", "h"] : ["y", "x", "h", "w"];
+  let l = null, r = null;
+  for (const f of frames) {
+    if (f[y] >= m[y] + m[h] || f[y] + f[h] <= m[y]) continue;
+    if (f[x] + f[w] <= m[x]) {
+      if (!l || f[x] + f[w] > l[x] + l[w]) l = f;
+    } else if (f[x] >= m[x] + m[w]) {
+      if (!r || f[x] < r[x]) r = f;
+    } else return null;
+  }
+  if (!l || !r || l.rot || r.rot) return null;
+  const low = Math.max(l[y], r[y], m[y]);
+  const high = Math.min(l[y] + l[h], r[y] + r[h], m[y] + m[h]);
+  const start = l[x] + l[w];
+  const gap = (r[x] - start - m[w]) / 2;
+  const d = Math.round(start + gap - m[x]);
+  if (low >= high || gap <= 0 || Math.abs(d) > tol) return null;
+  return { spacing: true, axis, d, gap, bars: [start, r[x] - gap], center: (low + high) / 2 };
+}
+
+function gapMarks(ov, g) {
+  for (const a of g.bars) {
+    const el = document.createElement("div");
+    el.className = "gap-mark " + g.axis;
+    const style = g.axis === "h"
+      ? { left: sx(a), top: sx(g.center), width: sx(g.gap) }
+      : { left: sx(g.center), top: sx(a), height: sx(g.gap) };
+    for (const [k, v] of Object.entries(style)) el.style[k] = v + "px";
+    ov.append(el);
+  }
+}
+
 function snap1(vals, cands, tol) {
   let best = null;
   for (const v of vals) for (const c of cands) {
@@ -1060,6 +1097,7 @@ function onPointerMove(ev) {
     if (lockX) dx = 0;
     const b = bbox(drag.starts.map((s) => s.f));
     const guides = [];
+    const rawX = dx, rawY = dy;
     const skipSnap = drag.duped ? !S.snap : noSnap;
     if (!skipSnap) {
       const L = snapLines(drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id)));
@@ -1067,6 +1105,19 @@ function onPointerMove(ev) {
       const syv = snap1([b.y + dy, b.y + dy + b.h / 2, b.y + dy + b.h], L.ys, tol);
       if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); } else if (S.grid) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
       if (syv) { dy += syv.d; guides.push({ h: syv.line }); } else if (S.grid) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
+    }
+    // Prefer existing edge/centre snaps, then equal free space, then grid.
+    // An optional single-object spacing tool already handles that case.
+    if (!skipSnap && (drag.starts.length > 1 || typeof computeSpacingGuides !== "function")
+        && drag.starts.every(s => !s.f.rot && s.o.type !== "connector")) {
+      const ids = new Set(drag.duped ? [] : drag.starts.map(s => s.o.id));
+      const others = slide().objects.filter(o => !ids.has(o.id) && !o.hidden && o.type !== "connector").map(o => o.frame);
+      const freeX = !lockX && !guides.some(g => g.v != null);
+      const freeY = !lockY && !guides.some(g => g.h != null);
+      const x = freeX && betweenGap({ ...b, x: b.x + rawX, y: b.y + dy }, others, "h", tol);
+      if (x) { dx = rawX + x.d; guides.push(x); }
+      const y = freeY && betweenGap({ ...b, x: b.x + dx, y: b.y + rawY }, others, "v", tol);
+      if (y) { dy = rawY + y.d; guides.push(y); }
     }
     // Shift constrains the final position, even after snapping a copy or group.
     if (lockX || lockY) {

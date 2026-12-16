@@ -12,6 +12,7 @@ for (const [x, y, dx, dy] of [[40, 3, 37, 0], [3, 40, 0, 36]]) {
   const ctx = {
     S: { zoom: 1, snap: true, grid: true }, EMU: 1, gridStep: 10,
     drag: { kind: "move", p0: [0, 0], starts },
+    slide: () => ({ objects: [] }), betweenGap: () => null,
     toEmu: () => [x, y], bbox: frames => frames[0], snapLines: () => ({}),
     snap1: () => null, objEl: () => null, liveConnectors() {}, renderOverlay() {},
   };
