@@ -1435,6 +1435,16 @@ fn fit_flow_column(
     Ok(best)
 }
 
+fn review_notice(review: &Value) -> Option<String> {
+    let count = review["issues"].as_array()?.len();
+    let missing = review["incomplete"] == true;
+    match (count, missing) {
+        (0, false) => None,
+        (0, true) => Some("本機核對的證據不足，請對照原文。".into()),
+        (n, _) => Some(format!("本機查證模型提出 {n} 項疑點，請核對資料流與量測值。")),
+    }
+}
+
 async fn generate_flow_pdf(
     s: &Shared,
     dir: &Path,
@@ -1443,10 +1453,10 @@ async fn generate_flow_pdf(
     it: &PlannedFloat,
     caption: &str,
     stem: &str,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
     if is_valid_pdf(&existing) {
-        return Ok(format!("figures/{stem}.pdf"));
+        return Ok((format!("figures/{stem}.pdf"), None));
     }
 
     let dir_for_mat = dir.to_path_buf();
@@ -1514,7 +1524,7 @@ async fn generate_flow_pdf(
     .await
     .map_err(|e| e.to_string())??;
 
-    Ok(saved.file)
+    Ok((saved.file, review_notice(&drafted["info"]["review"])))
 }
 
 async fn generate_plot_pdf(
@@ -2430,7 +2440,10 @@ pub(crate) async fn materialize_figures_in(
         // ── Case 2: Flowcharts / architecture diagrams (lore-flow) ──
         if it.tool == "flow" {
             match generate_flow_pdf(s, dir, ws, sess, &enriched, &rich_caption, &stem).await {
-                Ok(rel_pdf) => {
+                Ok((rel_pdf, notice)) => {
+                    if let Some(msg) = notice {
+                        report.warnings.push(format!("{} · {msg}", it.label));
+                    }
                     let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
                     let _ = pc_core::paper::ensure_packages(dir, &["graphicx".to_string()]);
                     match place_or_replace_float(dir, &it.label, &block) {
@@ -2550,6 +2563,15 @@ mod tests {
         let mut size = lore_plot::Size { w: Some(178.0), h: Some(85.0) };
         fit_plot_column(&mut size, &mut grid, 3, page);
         assert_eq!((grid["cols"].as_u64(), size.h), (Some(2), Some(178.0)));
+    }
+
+    #[test]
+    fn second_reader_does_not_silently_clear_incomplete_checks() {
+        assert!(review_notice(&Value::Null).is_none());
+        assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": false})).is_none());
+        assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": true})).is_some());
+        let msg = review_notice(&serde_json::json!({"issues": [{"reason":"sample"}]})).unwrap();
+        assert!(msg.contains('1') && !msg.contains("sample"));
     }
 
     #[test]
