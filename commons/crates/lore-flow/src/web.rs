@@ -447,7 +447,7 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
     json!({
         "linear": linear(g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
-        "story": crate::story::inspect(&g),
+        "story": crate::story::review(&g, &g2, &fig.layout),
         "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "role": n.role, "params": n.params })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(g),
@@ -503,7 +503,7 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         "svg": preview_svg(&fig, width),
         "linear": linear(&g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
-        "story": crate::story::inspect(&g),
+        "story": crate::story::review(&g, &g2, &fig.layout),
         "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "role": n.role, "params": n.params })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(&g),
@@ -2365,6 +2365,8 @@ mod tests {
         assert!(y(&old,0) > y(&old,1));
         assert!(y(&new,0) < y(&new,1));
         assert_eq!(new["info"]["lead_input"],true);
+        assert_eq!(old["info"]["story"]["findings"],json!([{"node":"n2","code":"precedence"}]));
+        assert_eq!(new["info"]["story"]["findings"],json!([]));
         let mut after = crate::dsl::parse(new["spec"]["dsl"].as_str().unwrap()).unwrap();
         after.nodes[0].params.remove("lead");
         assert_eq!(after,crate::dsl::parse(old["spec"]["dsl"].as_str().unwrap()).unwrap());

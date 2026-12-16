@@ -91,3 +91,11 @@ test("narrative flags point to current nodes and replace legacy isolation hints"
   assert.equal(collect({ ...r, story: { findings: [] } }, 9).length, 0);
   assert.equal(collect({ ...r, timeline: true }, 9).length, 0);
 });
+
+test("a clean route can still put a secondary source first", () => {
+  const story = { findings: [{ node: "b", code: "precedence" }] };
+  const items = collect({ ...graph, story, quality: { clean: true } }, 9);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].node, "b");
+  assert.match(items[0].text, /主輸入/);
+});

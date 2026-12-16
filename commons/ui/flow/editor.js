@@ -1667,6 +1667,7 @@
           ["isolated", "未連到流程，請確認用途或改列為註解。"],
           ["separate", "屬於另一條流程，請確認是否獨立比較。"],
           ["direction", "角色與箭頭方向不符，請核對輸入與輸出。"],
+          ["precedence", "排在主輸入之前，請確認讀者應先看到哪個來源。"],
         ]);
         for (const { node, code } of r.story.findings) {
           const n = nodes.get(node);

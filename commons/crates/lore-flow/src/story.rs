@@ -132,6 +132,55 @@ pub fn inspect(g: &Graph) -> Story<'_> {
     story
 }
 
+/// Check the actual reading order only when the author has identified
+/// the entry. Do not infer prominence between peer inputs, or across panels.
+pub fn review<'a>(g: &'a Graph, placed: &Graph, layout: &crate::Layout) -> Story<'a> {
+    let mut story = inspect(g);
+    let starts: BTreeSet<_> = story.starts.iter().copied().collect();
+    let rects: BTreeMap<_, _> = placed
+        .nodes
+        .iter()
+        .zip(&layout.nodes)
+        .map(|(node, p)| (node.id.as_str(), (p.panel, p.reserve)))
+        .collect();
+    let mut inputs = BTreeMap::new();
+    for n in &g.nodes {
+        if n.role == "input"
+            && starts.contains(n.id.as_str())
+            && let Some(&(panel, r)) = rects.get(n.id.as_str())
+        {
+            inputs
+                .entry(panel)
+                .and_modify(|x| *x = None)
+                .or_insert(Some(r));
+        }
+    }
+    let mut flagged = BTreeSet::new();
+    for n in &g.nodes {
+        if n.role == "input" || !starts.contains(n.id.as_str()) {
+            continue;
+        }
+        let Some(&(panel, b)) = rects.get(n.id.as_str()) else {
+            continue;
+        };
+        let Some(Some(a)) = inputs.get(&panel) else {
+            continue;
+        };
+        let above = b.bottom() <= a.y && b.x < a.right() && a.x < b.right();
+        let left = b.right() <= a.x && b.y < a.bottom() && a.y < b.bottom();
+        if (above || left)
+            && flagged.insert(panel)
+            && !story.findings.iter().any(|f| f.node == n.id)
+        {
+            story.findings.push(Finding {
+                node: &n.id,
+                code: "precedence",
+            });
+        }
+    }
+    story
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
