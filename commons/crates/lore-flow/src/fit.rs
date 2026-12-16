@@ -13,6 +13,7 @@ use std::path::Path;
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     trials: Vec<Trial>,
+    branches: bool,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +139,85 @@ pub(crate) fn complexity(f: &Figure) -> (usize, usize, usize) {
 /// First run the original aspect search, then compare private typography trials
 /// to that control; never trade a new crossing or a hidden head for larger text.
 pub fn column(
+    spec: FlowSpec,
+    cat: &Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    width: f64,
+    max_height: f64,
+    policy: &Policy,
+) -> Result<(FlowSpec, Figure), String> {
+    let eligible = policy.branches
+        && spec.frame.is_none()
+        && spec.place.is_empty()
+        && spec.ends.is_empty()
+        && spec.page.as_ref().is_some_and(|p| p.arrangement.is_empty())
+        && spec.timeline.is_none()
+        && !spec.other.contains_key("branch_layout_v1")
+        && width.is_finite()
+        && width >= 120.
+        && max_height.is_finite();
+    let mut best = typography(spec, cat, notation, width, max_height, policy)?;
+    if !eligible {
+        return Ok(best);
+    }
+    let (initial, _, _) = best.0.prepare(cat, best.0.frame_rect())?;
+    let panels = initial
+        .nodes
+        .iter()
+        .map(|n| n.panel.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut cost = complexity(&best.1);
+    let mut grade = crate::web::quality_report(&best.1, &initial, best.0.page.as_ref());
+    for panel in panels.into_iter().take(16) {
+        if cost == (0, 0, 0) {
+            break;
+        }
+        if !crate::branches::apply(&mut initial.clone(), &panel, false) {
+            continue;
+        }
+        for side in [false, true] {
+            let mut candidate = best.0.clone();
+            candidate
+                .other
+                .entry("branch_layout_v1".to_string())
+                .or_insert_with(|| json!({}))[&panel] = json!(side);
+            let Ok((f, g)) = render(
+                &candidate,
+                cat,
+                notation,
+                &NoMath,
+                candidate.frame_rect(),
+                2,
+            ) else {
+                continue;
+            };
+            let alt = complexity(&f);
+            if alt == cost || alt.0 > cost.0 || alt.1 > cost.1 || alt.2 > cost.2 {
+                continue;
+            }
+            let (pt, h) = measured(&candidate, &f, width);
+            if pt + 1e-6 < measured(&best.0, &best.1, width).0
+                || h > max_height
+                || f.built.warnings.len() > best.1.built.warnings.len()
+            {
+                continue;
+            }
+            let q = crate::web::quality_report(&f, &g, candidate.page.as_ref());
+            if q["clean"] != true
+                || q["findings"].as_array().map(Vec::len)
+                    > grade["findings"].as_array().map(Vec::len)
+            {
+                continue;
+            }
+            grade = q;
+            cost = alt;
+            best = (candidate, f);
+        }
+    }
+    Ok(best)
+}
+
+fn typography(
     spec: FlowSpec,
     cat: &Catalogue,
     notation: Option<&lore_notation::Notation>,

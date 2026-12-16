@@ -555,6 +555,13 @@ impl FlowSpec {
             }
             _ => None,
         };
+        if let Some(panels) = self.other.get("branch_layout_v1").and_then(Value::as_object) {
+            for (panel, upper) in panels.iter().take(16) {
+                if let Some(side) = upper.as_bool() {
+                    crate::branches::apply(&mut g, panel, side);
+                }
+            }
+        }
         if let Some(typeset) = self.other.get("typeset_v1") {
             apply_typeset(typeset, &mut g, &mut theme);
         }
