@@ -12,6 +12,7 @@ use std::path::Path;
 #[serde(default)]
 pub(crate) struct Settings {
     pub indexed: bool,
+    pub narrative: bool,
     pub ordered: bool,
     pub rules: Vec<crate::motif::Rule>,
     pub require_terms: std::collections::BTreeMap<String, Vec<String>>,
@@ -58,6 +59,62 @@ fn schema(kinds: &[String]) -> Value {
 }
 
 fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
+    compile_rows(reply, kinds, false)
+}
+
+// For new, forward-only figures, have the author distinguish the subject of
+// the study from secondary sources. A comparison is not a data dependency.
+fn story_schema(kinds: &[String]) -> Value {
+    let mut s = schema(kinds);
+    let item = &mut s["properties"]["nodes"]["items"];
+    item["required"] = json!(["role", "panel", "label", "module", "inputs", "compare"]);
+    item["properties"]["role"] =
+        json!({"type":"string","enum":["input","data","model","op","gt","merge","output","loss"]});
+    item["properties"]["compare"] = json!({"type":"array","items":{"type":"integer"}});
+    s
+}
+
+fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph, String> {
+    let mut roles = Vec::new();
+    let mut comparisons = BTreeSet::new();
+    if story {
+        let list = reply["nodes"].as_array_mut().ok_or("Expected nodes")?;
+        if !(2..=80).contains(&list.len()) {
+            return Err("Expected 2 to 80 nodes".into());
+        }
+        for (i, value) in list.iter_mut().enumerate() {
+            let row = value.as_object_mut().ok_or("Expected a node")?;
+            let role = row
+                .remove("role")
+                .and_then(|r| r.as_str().map(String::from))
+                .filter(|r| r != "note" && crate::spec::ROLES.contains(&r.as_str()))
+                .ok_or_else(|| format!("Missing or invalid role on row {}", i + 1))?;
+            let other: Vec<usize> =
+                serde_json::from_value(row.remove("compare").unwrap_or(json!([])))
+                    .map_err(|_| format!("Expected comparison rows on row {}", i + 1))?;
+            let parents = row
+                .get_mut("inputs")
+                .and_then(Value::as_array_mut)
+                .ok_or("Expected inputs")?;
+            if i == 0 && role != "input" {
+                return Err("Begin with the primary input of this study.".into());
+            }
+            if matches!(role.as_str(), "input" | "data" | "gt") && !parents.is_empty() {
+                return Err(format!(
+                    "Source row {} has incoming data. Check its role.",
+                    i + 1
+                ));
+            }
+            if matches!(role.as_str(), "output" | "op" | "merge" | "loss") && parents.is_empty() {
+                return Err(format!("Row {} requires a real prerequisite.", i + 1));
+            }
+            for from in other {
+                comparisons.insert((from, i + 1));
+                parents.push(json!(from));
+            }
+            roles.push(role);
+        }
+    }
     let rows: Vec<Row> =
         serde_json::from_value(reply["nodes"].clone()).map_err(|_| "Expected a list of nodes")?;
     if !(2..=80).contains(&rows.len()) {
@@ -68,6 +125,8 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
         ..Default::default()
     };
     let mut used = BTreeSet::new();
+    let mut reachable = BTreeSet::new();
+    let mut consumed = BTreeSet::new();
     for (i, row) in rows.into_iter().enumerate() {
         let id = format!("n{}", i + 1);
         let title = row.panel.trim();
@@ -94,6 +153,10 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
             id
         };
         let mut parents = BTreeSet::new();
+        let role = roles.get(i).cloned().unwrap_or_default();
+        if role == "input" {
+            reachable.insert(i + 1);
+        }
         for from in row.inputs {
             let row = i + 1;
             if i == 0 {
@@ -111,15 +174,36 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
             }
             used.insert(from);
             used.insert(i + 1);
+            let kind = if comparisons.contains(&(from, row)) {
+                EdgeKind::Compare
+            } else {
+                if story {
+                    if roles[from - 1] == "output" {
+                        return Err(format!(
+                            "Result row {from} feeds row {row}. Use a processing role for an intermediate step."
+                        ));
+                    }
+                    consumed.insert(from);
+                    if reachable.contains(&from) {
+                        reachable.insert(row);
+                    }
+                }
+                match roles.get(from - 1).map(String::as_str) {
+                    Some("gt") => EdgeKind::Supervision,
+                    Some("data") => EdgeKind::Side,
+                    _ => EdgeKind::Data,
+                }
+            };
             g.edges.push(Edge {
                 from: format!("n{from}"),
                 to: id.clone(),
-                kind: EdgeKind::Data,
+                kind,
                 ..Default::default()
             });
         }
         g.nodes.push(Node {
             id,
+            role,
             module: row.module,
             label: label.into(),
             panel,
@@ -132,8 +216,57 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
             "Disconnected rows: {missing:?}. Supply their real inputs or reference them from later rows."
         ));
     }
+    if story {
+        if !roles.iter().any(|r| r == "output") {
+            return Err("Identify the final output of the study.".into());
+        }
+        for (i, r) in roles.iter().enumerate() {
+            let row = i + 1;
+            if r == "output" && !reachable.contains(&row) {
+                return Err(format!(
+                    "Result row {row} has no data path from a primary input. Check sources and dependencies."
+                ));
+            }
+            if r == "input" && (!consumed.contains(&row) || !reaches_output(&g, &g.nodes[i].id)) {
+                return Err(format!(
+                    "Primary input {row} needs a data path, not just a comparison."
+                ));
+            }
+        }
+        // A separate path is acceptable in its own panel (e.g. a second workflow).
+        if let Some(f) = crate::story::inspect(&g)
+            .findings
+            .iter()
+            .find(|f| f.code == "separate")
+        {
+            return Err(format!(
+                "{} begins a disconnected path. Verify the links or use a separate panel for an independent study.",
+                f.node
+            ));
+        }
+    }
     g.validate(kinds).map_err(|e| e.to_string())?;
     Ok(g)
+}
+
+fn reaches_output(g: &Graph, start: &str) -> bool {
+    let mut stack = vec![start];
+    let mut visited = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if g.nodes.iter().any(|n| n.id == id && n.role == "output") {
+            return true;
+        }
+        stack.extend(
+            g.edges
+                .iter()
+                .filter(|e| e.from == id && e.kind != EdgeKind::Compare)
+                .map(|e| e.to.as_str()),
+        );
+    }
+    false
 }
 
 /// Only an explicit, single chain. Prose with embedded arrows, loops,
@@ -279,8 +412,18 @@ pub(crate) async fn propose(
         kinds.join(", "),
         extra
     );
+    let (system, shape) = if settings.narrative {
+        (
+            format!(
+                "{system}\nStart with the primary input. Assign each node a role. Use data for auxiliary sources, output for final results. Put comparison-only earlier row numbers in compare, not inputs. Use [] when absent."
+            ),
+            story_schema(&kinds),
+        )
+    } else {
+        (system, schema(&kinds))
+    };
     let mut req = LlmRequest::chat(system, vec![Message::user(p.description)])
-        .json(schema(&kinds))
+        .json(shape)
         .max_tokens(2400);
     if let Some(steps) = steps {
         kinds.retain(|k| !matches!(k.as_str(), "bar" | "pie" | "line" | "chart" | "histogram"));
@@ -290,6 +433,7 @@ pub(crate) async fn propose(
         let (raw, engine) = llm.complete_json(crate::llm::TASK, req.clone()).await?;
         let parsed = match steps {
             Some(steps) => sequence_graph(&raw, steps, &kinds),
+            None if settings.narrative => compile_rows(raw.clone(), &kinds, true),
             None => compile(raw.clone(), &kinds),
         };
         let mut graph = match parsed {
@@ -308,7 +452,11 @@ pub(crate) async fn propose(
         let output = crate::llm::checked_indexed(&dsl, p, engine, attempt != 0)?;
         if graph.nodes.iter().any(|n| {
             !output.graph.nodes.iter().any(|o| {
-                o.id == n.id && o.module == n.module && o.label == n.label && o.panel == n.panel
+                o.id == n.id
+                    && o.module == n.module
+                    && o.label == n.label
+                    && o.panel == n.panel
+                    && o.role == n.role
             })
         }) || graph.edges.len() != output.graph.edges.len()
             || graph.edges.iter().any(|e| !output.graph.edges.contains(e))
@@ -424,5 +572,88 @@ gate=["gate","lat"]"#,
         assert!(Settings::read(Some(d.path())).unwrap().indexed);
         std::fs::write(d.path().join("draft.toml"), "indexed = 3").unwrap();
         assert!(Settings::read(Some(d.path())).is_err());
+    }
+}
+
+#[cfg(test)]
+mod narrative_tests {
+    use super::*;
+    fn parse(rows: &[(&str, &[usize], &[usize])]) -> Result<Graph, String> {
+        let rows: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (role, inputs, compare))| {
+                json!({
+                    "role":role,"module":"box","label":format!("item {}",i+1),"panel":"Stage",
+                    "inputs":inputs,"compare":compare
+                })
+            })
+            .collect();
+        compile_rows(json!({"nodes":rows}), &["box".into()], true)
+    }
+    #[test]
+    fn separate_control_from_data_and_preserve_author_roles() {
+        let g = parse(&[
+            ("input", &[], &[]),
+            ("model", &[1], &[]),
+            ("model", &[], &[2]),
+            ("gt", &[], &[]),
+            ("data", &[], &[]),
+            ("output", &[2, 4, 5], &[]),
+        ])
+        .unwrap();
+        assert_eq!(
+            g.edges.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [
+                EdgeKind::Data,
+                EdgeKind::Compare,
+                EdgeKind::Data,
+                EdgeKind::Supervision,
+                EdgeKind::Side
+            ]
+        );
+        let back = crate::dsl::parse(&crate::dsl::to_dsl(&g)).unwrap();
+        assert_eq!(back.nodes, g.nodes);
+        assert_eq!(back.edges, g.edges);
+    }
+    #[test]
+    fn reject_misleading_entry_or_terminal_or_crossed_control() {
+        assert!(parse(&[("model", &[], &[]), ("output", &[1], &[])]).is_err());
+        assert!(
+            parse(&[
+                ("input", &[], &[]),
+                ("model", &[], &[1]),
+                ("output", &[2], &[])
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                ("input", &[], &[]),
+                ("output", &[1], &[]),
+                ("op", &[2], &[])
+            ])
+            .is_err()
+        );
+        assert!(parse(&[("input", &[], &[]), ("output", &[1], &[1])]).is_err());
+        assert!(
+            parse(&[
+                ("input", &[], &[]),
+                ("model", &[1], &[]),
+                ("input", &[], &[]),
+                ("output", &[3], &[2])
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                ("input", &[], &[]),
+                ("model", &[1], &[]),
+                ("input", &[], &[]),
+                ("model", &[3], &[]),
+                ("output", &[2, 4], &[])
+            ])
+            .is_ok()
+        );
     }
 }
