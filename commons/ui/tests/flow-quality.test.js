@@ -67,3 +67,15 @@ test("a stale notation suggestion never replaces another formula or merges with 
     assert.equal(bind(label, "y", "score"), label);
   }
 });
+
+test("a local reader reports suspicions, not certification, and expires on edit", () => {
+  const summary = require("node:vm").runInNewContext(
+    source.slice(source.indexOf("function reviewSummary("), source.indexOf("function collectQualityItems("))
+      + "\nreviewSummary"
+  );
+  assert.equal(summary(null, false), "");
+  assert.match(summary({issues: [], incomplete: true}, false), /不足/);
+  assert.match(summary({issues: [{}]}, false), /1 項/);
+  assert.match(summary({issues: []}, false), /未提出疑點/);
+  assert.match(summary({issues: [{}]}, true), /已修改/);
+});

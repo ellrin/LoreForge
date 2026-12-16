@@ -33,6 +33,8 @@ pub mod figure;
 pub mod icons;
 #[cfg(feature = "web")]
 mod indexed;
+#[cfg(feature = "web")]
+mod review;
 pub mod knowledge;
 pub mod finish;
 pub mod layout;

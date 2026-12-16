@@ -12,6 +12,7 @@ use std::path::Path;
 #[serde(default)]
 pub(crate) struct Settings {
     pub indexed: bool,
+    pub review: Option<crate::review::Review>,
     pub instruction: String,
 }
 

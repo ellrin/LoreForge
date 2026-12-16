@@ -1611,6 +1611,14 @@
       return label;
     }
 
+    function reviewSummary(review, changed) {
+      if (!review) return "";
+      if (changed) return "圖稿已修改，上次核對僅適用於初稿";
+      const n = review.issues?.length ?? 0;
+      if (n) return "本機核對有 " + n + " 項待確認";
+      return review.incomplete ? "本機核對的證據不足" : "本機核對未提出疑點";
+    }
+
     function collectQualityItems(r, pt) {
       const items = [];
       const seen = new Set();
@@ -4337,6 +4345,8 @@
           told: r.told ?? { modules: [], examples: [] },
           provider: r.provider ?? "",
           passes: r.info?.passes ?? 0,
+          review: r.info?.review,
+          originalDsl: S.spec.dsl,
           settled: r.info?.settled ?? [],
         };
         pushHistory(before);
@@ -4466,13 +4476,24 @@
         const exs = S.draftInfo.told?.examples ?? [];
         const total = mods.length + exs.length;
         const det = h("details", { class: "lf-told" });
-        const summaryText = total > 0
+        const review = S.draftInfo.review;
+        const changed = S.draftInfo.originalDsl !== S.spec.dsl;
+        const summaryText = reviewSummary(review, changed) || (total > 0
           ? `已參考 ${total} 個知識庫模組／範例（${mods.length} 模組 · ${exs.length} 範例）`
-          : "已依內建規則產出初稿";
+          : "已依內建規則產出初稿");
         det.append(h("summary", {}, summaryText));
         const ul = h("ul", { class: "lf-told-list" });
         for (const m of mods) ul.append(h("li", {}, h("b", {}, m.kind), m.title ? ` ${m.title}` : "", m.why ? ` — ${m.why}` : ""));
         for (const x of exs) ul.append(h("li", {}, h("b", {}, `範例：${x.title || x.id}`), x.why ? ` — ${x.why}` : ""));
+        if (review) {
+          if (!changed) {
+            for (const issue of review.issues ?? []) {
+              ul.append(h("li", {}, h("b", {}, issue.claim), "　", issue.reason));
+            }
+            if (review.incomplete) ul.append(h("li", {}, "無法逐字對上的引文已排除，請對照原始資料。"));
+          }
+          ul.append(h("li", {}, "初稿查證模型　", review.model));
+        }
         if (S.draftInfo.passes > 0) ul.append(h("li", {}, `自動幾何修正：${S.draftInfo.passes} 輪`));
         if (S.draftInfo.provider) ul.append(h("li", {}, `模型：${S.draftInfo.provider}`));
         if (ul.children.length) det.append(ul);

@@ -921,12 +921,24 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     // Never reduce an existing author's DSL to a simple forward-only graph.
     let indexed = options.indexed && prev_dsl.is_empty() && critique.is_empty();
-    let (mut proposal, shown) = if indexed {
+    let author = async { if indexed {
         let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
         crate::indexed::propose(llm.as_ref(), &source, &options.instruction).await
     } else {
         crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis).await
-    }.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    }};
+    // Only the source brief reaches the independent reader. Retrieved examples,
+    // private writing hints and previous drafts are not evidence.
+    let audit_source = format!("{desc}\n{critique}");
+    let reader = async {
+        match options.review.as_ref().filter(|_| !desc.is_empty()) {
+            Some(review) => review.prepare(&audit_source).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (drafted, notes) = tokio::join!(author, reader);
+    let (mut proposal, shown) = drafted.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    let notes = notes.map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
 
     if let Ok(resolved) = crate::icons::resolve_icons(&proposal.dsl, lore_icons::Look::Line, llm.as_ref()).await {
         if !resolved.resolved.is_empty() {
@@ -1052,6 +1064,10 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
     info["retried"] = json!(proposal.retried);
+    if let Some(notes) = notes {
+        info["review"] = notes.compare(&audit_source, &best_spec.dsl).await
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    }
 
     Ok(json!({
         "spec": best_spec.to_value(),
