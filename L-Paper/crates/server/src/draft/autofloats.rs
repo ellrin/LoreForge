@@ -1397,6 +1397,15 @@ fn fit_flow_column(
     lore_flow::fit::column(spec, cat, notation, page.column_mm / mm, max_height / mm, policy)
 }
 
+fn flow_notice(info: &Value) -> Option<String> {
+    let mut notes = Vec::new();
+    if let Some(flags) = info["story"]["findings"].as_array().filter(|f| !f.is_empty()) {
+        notes.push(format!("流程圖有 {} 項敘事疑點，請在編輯器核對連線與輸入輸出。", flags.len()));
+    }
+    notes.extend(review_notice(&info["review"]));
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
 fn review_notice(review: &Value) -> Option<String> {
     let issues = review["issues"].as_array()?;
     let count = issues.len();
@@ -1494,7 +1503,7 @@ async fn generate_flow_pdf(
     .await
     .map_err(|e| e.to_string())??;
 
-    Ok((saved.file, review_notice(&drafted["info"]["review"])))
+    Ok((saved.file, flow_notice(&drafted["info"])))
 }
 
 async fn generate_plot_pdf(
@@ -2539,6 +2548,12 @@ mod tests {
 
     #[test]
     fn second_reader_does_not_silently_clear_incomplete_checks() {
+        assert!(flow_notice(&Value::Null).is_none());
+        let note = flow_notice(&serde_json::json!({
+            "story":{"findings":[{"code":"isolated","node":"<img>"}]},
+            "review":{"issues":[{"reason":"test"}]}
+        })).unwrap();
+        assert!(note.contains("敘事") && note.contains("本機查證") && !note.contains("img"));
         assert!(review_notice(&Value::Null).is_none());
         assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": false})).is_none());
         assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": true})).is_some());
