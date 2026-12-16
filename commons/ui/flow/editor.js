@@ -1661,7 +1661,20 @@
       }
       // A clean route says nothing about a block omitted from the graph.
       // Exclude standalone illustrations, legend panels and implicit brace links.
-      if (!r?.error && !r?.timeline && r?.geom?.edges?.length) {
+      if (!r?.error && !r?.timeline && Array.isArray(r?.story?.findings)) {
+        const nodes = new Map((r.nodes ?? []).map(n => [n.id, n]));
+        const advice = new Map([
+          ["isolated", "未連到流程，請確認用途或改列為註解。"],
+          ["separate", "屬於另一條流程，請確認是否獨立比較。"],
+          ["direction", "角色與箭頭方向不符，請核對輸入與輸出。"],
+        ]);
+        for (const { node, code } of r.story.findings) {
+          const n = nodes.get(node);
+          if (!n || !advice.has(code)) continue;
+          const label = (n.label || n.id).replace(/\\+/g, " ");
+          items.push({ kind: "warn", tag: "敘事", node, text: "「" + label + "」" + advice.get(code) });
+        }
+      } else if (!r?.error && !r?.timeline && r?.geom?.edges?.length) {
         const joined = new Set(r.geom.edges.flatMap(e => [e.from, e.to]));
         const nodes = r.nodes ?? [];
         for (const n of nodes) {

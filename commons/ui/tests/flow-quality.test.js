@@ -79,3 +79,15 @@ test("a local reader reports suspicions, not certification, and expires on edit"
   assert.match(summary({issues: []}, false), /未提出疑點/);
   assert.match(summary({issues: [{}]}, true), /已修改/);
 });
+
+test("narrative flags point to current nodes and replace legacy isolation hints", () => {
+  const story = { findings: [{ node: "x", code: "isolated" }, { node: "a", code: "direction" },
+    { node: "b", code: "separate" }, { node: "deleted", code: "isolated" }] };
+  const r = { ...graph, story, quality: { clean: true } };
+  const items = collect(r, 9);
+  assert.equal(items.length, 3);
+  assert.equal(items.map(it => it.node).join(","), "x,a,b");
+  assert.ok(items.every(it => it.tag === "敘事" && it.kind === "warn"));
+  assert.equal(collect({ ...r, story: { findings: [] } }, 9).length, 0);
+  assert.equal(collect({ ...r, timeline: true }, 9).length, 0);
+});
