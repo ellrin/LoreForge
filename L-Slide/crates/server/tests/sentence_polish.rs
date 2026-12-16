@@ -42,7 +42,7 @@ async fn polish_a_run_with_an_equation_over_http() {
     let model = Arc::new(MockProvider::new(replies.iter().map(|s| s.to_string()).collect()));
     // (a model named by L-Echo's menu: Google answers once, below)
     let google = Arc::new(MockProvider::new(vec![r#"{"rewrite":"Weights drop."}"#.to_string()]).named("mock:google"));
-    assert!(shared.llm.set(sc_server::llm::Llm::with_factory(home, MockFactory::default().with("claude:selected", model).with("agy:m-1", google))).is_ok());
+    assert!(shared.llm.set(sc_server::llm::Llm::with_factory(home, MockFactory::default().with(&lore_llm::model_tiers::resolve("tier:balanced").unwrap(), model).with("agy:m-1", google))).is_ok());
     let app = sc_server::router_isolated(shared.clone());
 
     // the page: equation runs as $…$, a line break inside the paragraph as \n (kept)
