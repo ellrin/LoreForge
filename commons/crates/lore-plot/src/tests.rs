@@ -822,3 +822,19 @@ fn proposed_bars_leave_uncertainty_and_stack_limits_to_the_renderer() {
     let normal = axis("grouped", json!([{"y":"mean"}]));
     assert!(normal["min"].is_number() && normal["max"].is_number());
 }
+
+#[test]
+fn proposals_bind_only_unambiguous_series_to_one_source() {
+    let mut input = tables();
+    input.insert("other".into(), data::import("b.csv", b"method,Dice,empty\nGain,0.3,\nB,0.4,\n").unwrap().remove(0));
+    let ask = propose::Ask { tables: &input, sentence:"compare", styles:&[], style:"clean", target:None, examples:&[] };
+    let make = |panel: Value| propose::to_spec(&json!({"panels":[panel]}), &ask);
+    let spec = make(json!({"type":"bar","x":"method","y":"HD95"})).unwrap();
+    assert_eq!(spec.panels[0].data.as_deref(), Some("t1"));
+    assert_eq!(spec.panels[0].series[0].y.as_deref(), Some("HD95"));
+    assert_eq!(spec.data["other"].rows, input["other"].rows);
+    assert!(make(json!({"type":"bar","x":"method","y":"Dice"})).is_err());
+    assert!(make(json!({"type":"bar","x":"method","table":"other","series":[{"y":"Dice","err":"Dice_sd"}]})).is_err());
+    assert!(make(json!({"type":"bar","x":"method","table":"other","series":[{"y":"Dice"},{"y":"empty"}]})).is_err());
+    assert!(make(json!({"type":"bar","table":"other","series":[{"y":"Dice"}]})).is_err());
+}

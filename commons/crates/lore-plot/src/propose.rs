@@ -204,15 +204,36 @@ fn sanitize_table(t: &Table, has_bar: bool) -> Table {
     Table { name: t.name.clone(), columns: t.columns.clone(), rows }
 }
 
+// A panel can only bind to one source. A closed list of names across all
+// tables does not prevent a model from mixing measurements and errors.
+fn source_table(p: &Value, tables: &BTreeMap<String, Table>) -> Result<String, String> {
+    let mut cols: Vec<String> = ["x", "y", "event", "group"].into_iter().filter_map(|k| s(p, k)).collect();
+    for line in p["series"].as_array().into_iter().flatten() {
+        cols.extend(["x", "y", "err", "y2", "score", "truth"].into_iter().filter_map(|k| s(line, k)));
+    }
+    let named = s(p, "table");
+    let mut matches = tables.iter().filter(|(key, t)| {
+        named.as_ref().is_none_or(|id| id == *key)
+            && cols.iter().all(|c| t.columns.iter().filter(|name| *name == c).count() == 1)
+    });
+    let Some((key,_)) = matches.next() else {
+        return Err("無法在同一張表中核對所有指定欄位，請確認資料表與誤差欄。".into());
+    };
+    if matches.next().is_some() {
+        return Err("多張表都有指定欄位，請明確選擇資料表。".into());
+    }
+    Ok(key.clone())
+}
+
 /// The model's reply → a spec (data from the request, everything visual from the style).
 pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
-    let first = a.tables.keys().next().cloned().ok_or("沒有資料")?;
+    if a.tables.is_empty() { return Err("沒有資料".into()); }
     let mut panels: Vec<Value> = reply["panels"]
         .as_array()
         .ok_or("回答沒有 panels")?
         .iter()
         .map(|p| {
-            let table = s(p, "table").filter(|t| a.tables.contains_key(t)).unwrap_or_else(|| first.clone());
+            let table = source_table(p, a.tables)?;
             let series: Vec<Value> = p["series"]
                 .as_array()
                 .map(|v| {
@@ -261,14 +282,26 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
                     out[k] = c.into();
                 }
             }
-            out
+            // A single y placed at panel level is an unambiguous series.
+            // Preserve explicit series and never substitute another metric.
+            if matches!(out["type"].as_str(), Some("bar" | "area" | "line" | "radar" | "pie"))
+                && out["series"].as_array().is_some_and(Vec::is_empty)
+                && let Some(y) = s(&out, "y")
+            {
+                out["series"] = json!([{ "y": y }]);
+                out.as_object_mut().unwrap().remove("y");
+            }
+            Ok(out)
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     if panels.is_empty() {
         return Err("模型沒有給任何一格".into());
     }
-    let has_bar = panels.iter().any(|p| p["type"].as_str() == Some("bar"));
-    let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| (k.clone(), sanitize_table(t, has_bar))).collect();
+    let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| {
+        let mut used = panels.iter().filter(|p| p["data"].as_str() == Some(k.as_str())).peekable();
+        let bar_only = used.peek().is_some() && used.all(|p| p["type"] == "bar" && p["x"].as_str() == t.columns.first().map(String::as_str));
+        (k.clone(), sanitize_table(t, bar_only))
+    }).collect();
 
     // Verify every plotted y-column actually contains numeric data (prevents blank/empty charts),
     // and zoom bar charts whose values sit tightly clustered near the top of [0, 1] or [0, 100].
@@ -291,6 +324,7 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
         }
         let mut vals: Vec<f64> = Vec::new();
         for yc in &y_cols {
+            let start = vals.len();
             if let Some(ci) = tbl.columns.iter().position(|c| c == yc) {
                 for r in &tbl.rows {
                     if let Some(v) = r.get(ci).and_then(Value::as_f64).filter(|v| v.is_finite()) {
@@ -298,9 +332,9 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
                     }
                 }
             }
-        }
-        if !y_cols.is_empty() && vals.is_empty() {
-            return Err(format!("圖表欄位 {} 沒有任何數值資料", y_cols.join(", ")));
+            if vals.len() == start {
+                return Err(format!("圖表欄位 {yc} 沒有任何數值資料"));
+            }
         }
         // For tightly clustered positive bar metrics (e.g. F1 0.79..0.87 or Dice 73..88), start
         // the y-axis cleanly below the minimum so small experimental gains stay visually legible.
@@ -361,7 +395,7 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
             }
         }
     }
-    let rotated = has_bar && (max_cats > 5 || max_label_len > 10);
+    let rotated = max_cats > 5 || max_label_len > 10;
     let width_mm: f64 = if cols >= 3 {
         178.0
     } else if cols == 2 {
