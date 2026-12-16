@@ -1106,18 +1106,24 @@ function onPointerMove(ev) {
       if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); } else if (S.grid) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
       if (syv) { dy += syv.d; guides.push({ h: syv.line }); } else if (S.grid) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
     }
-    // Prefer existing edge/centre snaps, then equal free space, then grid.
+    // Snap to the closest target. Existing edges win ties, grid comes last.
     // An optional single-object spacing tool already handles that case.
     if (!skipSnap && (drag.starts.length > 1 || typeof computeSpacingGuides !== "function")
         && drag.starts.every(s => !s.f.rot && s.o.type !== "connector")) {
       const ids = new Set(drag.duped ? [] : drag.starts.map(s => s.o.id));
       const others = slide().objects.filter(o => !ids.has(o.id) && !o.hidden && o.type !== "connector").map(o => o.frame);
-      const freeX = !lockX && !guides.some(g => g.v != null);
-      const freeY = !lockY && !guides.some(g => g.h != null);
-      const x = freeX && betweenGap({ ...b, x: b.x + rawX, y: b.y + dy }, others, "h", tol);
-      if (x) { dx = rawX + x.d; guides.push(x); }
-      const y = freeY && betweenGap({ ...b, x: b.x + dx, y: b.y + rawY }, others, "v", tol);
-      if (y) { dy = rawY + y.d; guides.push(y); }
+      const prefer = (gap, key, correction) => {
+        if (!gap) return false;
+        const i = guides.findIndex(g => g[key] != null);
+        if (i !== -1 && Math.abs(correction) <= Math.abs(gap.d)) return false;
+        if (i !== -1) guides.splice(i, 1);
+        guides.push(gap);
+        return true;
+      };
+      const x = !lockX && betweenGap({ ...b, x: b.x + rawX, y: b.y + dy }, others, "h", tol);
+      if (prefer(x, "v", dx - rawX)) dx = rawX + x.d;
+      const y = !lockY && betweenGap({ ...b, x: b.x + dx, y: b.y + rawY }, others, "v", tol);
+      if (prefer(y, "h", dy - rawY)) dy = rawY + y.d;
     }
     // Shift constrains the final position, even after snapping a copy or group.
     if (lockX || lockY) {

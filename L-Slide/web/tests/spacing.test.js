@@ -42,3 +42,13 @@ assert.equal(lines[0].axis, "h");
 ctx.onPointerMove({ altKey: true });
 assert.equal(starts[0].o.frame.x, 53);
 assert.equal(lines.length, 0);
+// The selection's right edge and the deck centre are both in tolerance.
+ctx.S.deck.size.w = 144;
+ctx.toEmu = () => [40, 0];
+ctx.onPointerMove({ shiftKey: true });
+assert.equal(starts[0].o.frame.x, 55);
+assert.equal(lines[0].axis, "h");
+ctx.toEmu = () => [37, 0];
+ctx.onPointerMove({ shiftKey: true });
+assert.equal(starts[0].o.frame.x, 52);
+assert.equal(lines[0].v, 72);
