@@ -36,6 +36,8 @@ pub mod icons;
 #[cfg(feature = "web")]
 mod indexed;
 #[cfg(feature = "web")]
+mod motif;
+#[cfg(feature = "web")]
 mod review;
 pub mod knowledge;
 pub mod finish;

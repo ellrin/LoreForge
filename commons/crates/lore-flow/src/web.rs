@@ -995,6 +995,15 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         }
     }
 
+    let choice = if indexed {
+        crate::motif::candidate(&options.rules, steps.as_deref(), &best_spec, &best_fig, &best_g, &cat, notation.as_ref())
+    } else { None };
+    let adapted = choice.is_some();
+    if let Some((s, f, g)) = choice {
+        best_spec = s;
+        best_fig = f;
+        best_g = g;
+    }
     // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
     let mut passes = 0usize;
     let kinds = cat.library.kinds();
@@ -1071,6 +1080,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
+    info["adapted"] = json!(adapted);
     info["ordered"] = json!(steps.is_some());
     info["retried"] = json!(proposal.retried);
     if let Some(notes) = notes {

@@ -107,7 +107,7 @@ fn near_square(width: f64, height: f64) -> Option<[u32; 2]> {
     (x > 20 && x <= 26).then_some([x, 20])
 }
 
-fn complexity(f: &Figure) -> (usize, usize, usize) {
+pub(crate) fn complexity(f: &Figure) -> (usize, usize, usize) {
     let mut h = Vec::new();
     let mut v = Vec::new();
     let mut bends = 0;

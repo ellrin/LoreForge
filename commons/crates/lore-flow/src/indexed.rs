@@ -13,6 +13,7 @@ use std::path::Path;
 pub(crate) struct Settings {
     pub indexed: bool,
     pub ordered: bool,
+    pub rules: Vec<crate::motif::Rule>,
     pub review: Option<crate::review::Review>,
     pub instruction: String,
 }
