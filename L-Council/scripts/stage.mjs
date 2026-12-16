@@ -137,7 +137,7 @@ function createWorld(version){
  const port=sceneNode(table,0,0,1.02);
  cyl(port,iron,.12,1.38,.17,1.55);cyl(port,carbon,.24,1.1,.1,1.32);hoop(port,blue,.26,1.13,.022);
  cyl(port,thin[1],.27,.88,.07);hoop(port,green,.314,.78,.017);
- glow(scene,0,.44,1.02,3,b,.5);
+ glow(scene,0,.44,1.02,2.6,b,.24);
  const holo=sceneNode(scene,0,1.07,1.02);
  holo.scale.setScalar(.72);
  each(180,(i,f)=>{
@@ -162,9 +162,9 @@ function createWorld(version){
  padShadow(table,6,.07);
  const wire=(g,tint,opacity=.6)=>{const m=new T.LineSegments(new T.WireframeGeometry(g),new T.LineBasicMaterial({color:tint,transparent:true,opacity,blending:T.AdditiveBlending,depthWrite:false}));holo.add(m);g.dispose();return m};
  if(!city&&!library){
-   wire(new T.IcosahedronGeometry(.57,2),b,.55);wire(new T.IcosahedronGeometry(.36,0),a,.88);
+   wire(new T.IcosahedronGeometry(.57,1),b,.58);wire(new T.IcosahedronGeometry(.33,0),a,.91);
    for(let i=0;i<3;i++){const ring=hoop(holo,neon[i],0,.78+.11*i,.009);ring.rotation.set(.9+i*.2,.22,i*1.4)}
-   glow(holo,0,0,0,1.55,a);
+   glow(holo,0,0,0,1.08,a,.26);
  }else if(library){
    for(const side of [-1,1]){
     const wing=sceneNode(holo);wing.rotation.z=side*.35;
@@ -179,8 +179,42 @@ function createWorld(version){
  }
  const wash=new T.MeshBasicMaterial({color:b,transparent:true,opacity:.044,blending:T.AdditiveBlending,depthWrite:false,side:T.DoubleSide});
  cyl(solid,wash,1,.45,1.44,.91).position.z=1.02;
+ // A single inset runs from the active stand to the projector. Its two
+ // chevrons indicate the floor, not voice volume or a microphone signal.
+ const signal=new T.ShaderMaterial({
+  transparent:true,depthWrite:false,
+  uniforms:{tint:{value:a},clock:{value:0}},
+  vertexShader:`varying vec2 st;
+   void main(){st=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader:`varying vec2 st;
+   uniform vec3 tint;
+   uniform float clock;
+   void main(){
+    float x=abs(st.x-.5)*2.;
+    float y=st.y;
+    float endcap=smoothstep(0.,.07,y)*smoothstep(0.,.07,1.-y);
+    float rail=1.-smoothstep(.015,.05,abs(x-.59));
+    float ray=exp(-4.5*x*x);
+    float wave=fract(2.*y-.13*x+clock);
+    float pulse=smoothstep(.67,.98,wave)*(1.-smoothstep(.98,1.,wave));
+    float k=endcap*(ray*(.20+.41*pulse)+.6*rail+.55*pulse*(1.-smoothstep(.40,.59,x)));
+    gl_FragColor=vec4(mix(tint,vec3(1.),pulse*.53),clamp(k,0.,1.));
+    #include <colorspace_fragment>
+   }`
+ });
+ const link=sceneNode(scene,0,.135,1.02);
+ const strip=obj(link,new T.PlaneGeometry(.66,1),signal);
+ strip.rotation.x=-pi/2;
  // The seat owns the image. The device beneath it only projects light.
  const figures=[];
+ // Two tapered brackets distinguish the speaker even on monochrome themes.
+ // One shared geometry, only drawn for the seat with the floor.
+ const ticks=[];
+ for(const side of [-1,1]) for(let j=-14;j<=14;j++){
+   const t=j*pi/54, extent=j===0?.205:j%7===0?.128:.055;
+   for(const r of [1.065,1.065+extent])ticks.push(V(side*r*cos(t),r*sin(t),.035));
+ }
+ const focusScale=line(scene,ticks,a,.94);
  function makeActor(i){
   const p=sceneNode(scene),base=sceneNode(p),head=sceneNode(p,0,1.59,0);
   const tone=[c,b,a,b,c,a,b][i%7],lampMat=lit(tone,1.9);
@@ -379,7 +413,8 @@ function createWorld(version){
   const yaw=offset+.04*sin(tableRot*pi/90);
   camera.position.set(13*sin(yaw),5.16,13*cos(yaw));camera.lookAt(0,y,0);camera.updateProjectionMatrix();camera.updateMatrixWorld();
   const speaker=view.seats.findIndex(s=>s.speaking);
-  focused.intensity=speaker<0?0:20;
+  focused.intensity=speaker<0?0:16;
+  link.visible=focusScale.visible=false;
   for(const fig of figures)fig.p.visible=false;
   for(const [i,seat] of view.seats.entries()){
    const info=seatNodes.get(seat.id);if(!info||!figures[i])continue;
@@ -409,7 +444,19 @@ function createWorld(version){
    const beat=is?.76+.21*sin(time*9)*sin(time*13):.35;
    lampMat.color.copy(is?a:tone).multiplyScalar(is?3.2:1.34);
    border.material=halo.material;pool.material.opacity=beat;flare.material.opacity=beat;
-   if(is)focused.position.copy(p.position).add(V(0,1.5,1.55));
+   if(is){
+    focused.position.copy(p.position).add(V(0,1.5,1.55));
+    focusScale.visible=scale>=.45;
+    head.getWorldPosition(focusScale.position);
+    focusScale.quaternion.copy(camera.quaternion);
+    focusScale.scale.setScalar(scale);
+    const dx=p.position.x-link.position.x,dz=p.position.z-link.position.z;
+    const length=Math.hypot(dx,dz)-1.55-.51*scale;
+    link.visible=scale>=.45&&length>0;
+    link.rotation.y=Math.atan2(-dx,-dz);
+    strip.scale.y=length;strip.position.z=-1.55-length*.5;
+    signal.uniforms.clock.value=frame.reducedMotion?.31:time*.72;
+   }
    point.set(0,1.32*scale,0).add(p.position).project(camera);
    const x=(point.x+1)*W*.5,y=(1-point.y)*H*.5;
    origin.copy(p.position).project(camera);
@@ -495,7 +542,10 @@ window.LCStage=frame=>{
   else if(!canvas.isConnected)stage.prepend(canvas);
   stage.classList.add("playing");
   const key=v+"-"+document.documentElement.dataset.theme+"-"+document.documentElement.dataset.mode;
-  const stamp=[key,W,H,frame.focusId,frame.tableRot.toFixed(2),frame.reducedMotion].join(":");
+  // With motion disabled, table rotation alone misses a switch between
+  // fixed seats and changes to a raised hand. Redraw once on those changes.
+  const seats=frame.reducedMotion?view.seats.map(s=>[s.id,!!s.speaking,!!s.hand,!!s.picture].join(",")).join(";"):"";
+  const stamp=[key,W,H,frame.focusId,frame.tableRot.toFixed(2),frame.reducedMotion,seats,stage.dataset.projection].join(":");
   if(key!==lastKey){world?.dispose();world=createWorld(v);lastKey=key;dirty=true}
   if(!dirty&&(now-lastTime<33||(frame.reducedMotion&&stamp===lastState)))return true;
   if(!lastState||W!==previous||canvas.dataset.h!==String(H)){
