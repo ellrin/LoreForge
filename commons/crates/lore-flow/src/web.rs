@@ -1036,6 +1036,15 @@ pub async fn draft(flow: &Flow, req: &DraftRequest) -> Result<Value, (StatusCode
         }
     }
 
+    // Check the final graph, including changes from layout-repair calls.
+    // Do not treat number literals in retrieved examples as measurements.
+    let previous = crate::dsl::parse_with(prev_dsl, &kinds).ok();
+    let missing = crate::chart::missing_measurements(&best_g, &format!("{desc}\n{critique}"), previous.as_ref());
+    if !missing.is_empty() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY,
+            format!("柱狀圖 {} 缺少可核對的來源數值。請補上各組實測值，或改用評估步驟圖示。", missing.join("、"))));
+    }
+
     let width = req.width.unwrap_or(900.0).clamp(100.0, 4000.0);
     let orig_g = best_spec.graph(&cat.library).unwrap_or_else(|_| best_g.clone());
     let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);

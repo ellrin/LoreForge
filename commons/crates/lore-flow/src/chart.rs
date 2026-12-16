@@ -222,6 +222,35 @@ fn sigmoid(z: f64) -> f64 {
     1.0 / (1.0 + (-z).exp())
 }
 
+/// A necessary check for proposed bars, never a claim of semantic agreement.
+/// Read only the source brief, not example diagrams or model-generated notes.
+#[cfg(feature = "web")]
+pub(crate) fn missing_measurements(g: &crate::spec::Graph, source: &str, previous: Option<&crate::spec::Graph>) -> Vec<String> {
+    // Thousands separators belong to a single measurement. Keep comma-separated lists.
+    let mut numbers = String::with_capacity(source.len());
+    for (i, ch) in source.char_indices() {
+        if ch == ',' && numbers.ends_with(|c: char| c.is_ascii_digit())
+            && source[i+1..].bytes().take_while(u8::is_ascii_digit).count() == 3 {
+            continue;
+        }
+        numbers.push(ch);
+    }
+    let values: Vec<f64> = numbers.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+' | '_' | '−')))
+        .filter_map(|s| s.trim_end_matches('.').parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    g.nodes.iter().filter(|n| {
+        if n.module != "chart" || !get_str(&n.params, "chart").is_some_and(|s| s.eq_ignore_ascii_case("bars")) {
+            return false;
+        }
+        if previous.is_some_and(|prev| prev.nodes.iter().any(|old| old.id == n.id && old.module == n.module
+            && old.label == n.label && ["chart", "values", "labels"].iter().all(|k| old.params.get(*k) == n.params.get(*k)))) {
+            return false;
+        }
+        bar_values(&n.params).is_none_or(|series| series.iter().any(|v| !values.contains(v)))
+    }).map(|n| n.id.clone()).collect()
+}
+
 // Keep positional correspondence between measurements and labels. Never make
 // up a height, shift later measurements left, or silently truncate a series.
 fn bar_values(params: &BTreeMap<String, Value>) -> Option<Vec<f64>> {
@@ -926,6 +955,22 @@ mod tests {
         assert!(l[0].1 > 0.95 && l[l.len() - 1].1 < 0.05, "last: low then high");
         let top = m.iter().cloned().fold((0.0, 2.0), |a, p| if p.1 < a.1 { p } else { a });
         assert!((top.0 - 0.5).abs() < 0.05, "the middle one is a bell");
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn proposed_bars_need_complete_source_values_not_substrings() {
+        let g = crate::dsl::parse(r#"fig p
+test: chart "Score" chart=bars values=[8,9,10] labels=["a","b","c"]"#).unwrap();
+        assert_eq!(missing_measurements(&g, "8, 9 and 10.", None), Vec::<String>::new());
+        assert!(missing_measurements(&g, "分別為8、9及10例", None).is_empty());
+        for src in ["8, 9, 1,010", "8, 9, 110", "8, 9, -10", "8, 9, 0.10", "8, 9, M10", "8, 9, 10.3", "10 cases"] {
+            assert_eq!(missing_measurements(&g, src, None), ["test"], "{src}");
+        }
+        assert!(missing_measurements(&g, "move it", Some(&g)).is_empty());
+        let mut revised = g.clone();
+        revised.nodes[0].label = "Different cohort".into();
+        assert_eq!(missing_measurements(&revised, "move it", Some(&g)), ["test"]);
     }
 
     #[test]
