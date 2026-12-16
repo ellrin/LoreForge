@@ -26,7 +26,8 @@ window.ChronTimeline = {
       const n = c.entries.length + c.values.length + c.done.length + c.feed.length;
       if (!n && !c.digest) continue;
       const cell = document.createElement("div");
-      cell.className = "tl-cell";
+      const single = n === 1 && !c.digest;
+      cell.className = "tl-cell" + (single || opts?.expand ? " open" : "");
       const dt = new Date(c.start + "T00:00:00");
       const head = c.digest || (c.entries[0] ? c.entries[0].text : c.feed[0] ? c.feed[0].title : "");
       const label = zoom === "month" ? `<div class="tl-date">${c.start.slice(0, 7)}</div>`
@@ -35,7 +36,7 @@ window.ChronTimeline = {
       const vals = c.values.map((v) => `<div class="tl-item"><span class="k val">數值</span><span>${esc(sname(v.series))} ${esc(v.names && v.names.length ? v.names.join("、") : v.value)}</span></div>`);
       const dones = c.done.map((t) => `<div class="tl-item"><span class="k done">完成</span><span>${esc(mname(t))}</span></div>`);
       const feeds = c.feed.map((f) => `<div class="tl-item"><span class="k feed">動態</span><span>${esc(f.title)}：${esc(f.summary)}</span></div>`);
-      cell.innerHTML = `${label}<div class="tl-body"><div class="tl-digest">${esc(head)}</div>${n > 1 || c.digest ? `<button class="tl-toggle">${n} 項 ▾</button>` : ""}<div class="tl-items"></div></div>`;
+      cell.innerHTML = `${label}<div class="tl-body">${single ? "" : `<div class="tl-digest">${esc(head)}</div>`}${n > 1 || c.digest ? `<button class="tl-toggle">${n} 項 ▾</button>` : ""}<div class="tl-items"></div></div>`;
       const items = cell.querySelector(".tl-items");
       for (const e of c.entries) items.append(entryRow(e));
       items.insertAdjacentHTML("beforeend", [...vals, ...dones, ...feeds].join(""));
@@ -50,7 +51,11 @@ window.ChronTimeline = {
         cell.querySelector(".tl-body").insertBefore(b, items);
       }
       const tg = cell.querySelector(".tl-toggle");
-      if (tg) tg.onclick = () => cell.classList.toggle("open");
+      if (tg) {
+        const sync = () => tg.setAttribute("aria-expanded", String(cell.classList.contains("open")));
+        tg.onclick = () => { cell.classList.toggle("open"); sync(); };
+        sync();
+      }
       tl.append(cell);
     }
     if (!tl.children.length) tl.innerHTML = `<div class="set-empty">這段時間還沒有紀錄。</div>`;

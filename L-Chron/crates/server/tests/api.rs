@@ -366,3 +366,43 @@ async fn create_from_starter_route() {
     assert_eq!(app.post("/api/projects", json!({ "starter": "language", "form": { "name": " " } })).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(app.post("/api/projects", json!({ "starter": "language" })).await.0, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn overview_is_opt_in_bounded_and_counts_only_roots() {
+    let app = app_with(Models::scripted(&[]));
+    let pid = app.new_project("第一組").await;
+    let now = chrono::Local::now().date_naive();
+    let day = |ago| (now - chrono::Duration::days(ago)).to_string();
+    let url = "/api/projects?overview=true";
+    let (_, empty) = app.get(url).await;
+    assert!(empty[0]["overview"]["pct"].is_null());
+    assert_eq!(empty[0]["overview"]["incomplete"], false);
+    let ms = json!([
+        {"created":day(7),"id":"m_a","title":"甲","weight":3,"progress":{"kind":"manual","pct":20}},
+        {"created":day(7),"id":"m_b","title":"乙","weight":1,"progress":{"kind":"manual","pct":100},
+            "deadline":{"kind":"date","date":day(1)}},
+        {"created":day(7),"id":"m_c","parent":"m_a","title":"子項","weight":8,"progress":{"kind":"manual","pct":97},
+            "deadline":{"kind":"date","date":day(-3)}},
+        {"created":day(7),"id":"m_d","parent":"m_a","title":"子項二","progress":{"kind":"manual","pct":2}},
+        {"created":day(7),"id":"m_e","title":"未知","progress":{"kind":"brain","query":{"tags":["sample"]}}}
+    ]);
+    let (st, result) = app.put(&format!("/api/projects/{pid}/milestones"), ms).await;
+    assert_eq!(st, StatusCode::OK, "{result}");
+    for (ago, origin) in [(0, "manual"), (0, "echo"), (1, "source"), (83, "import"), (84, "app"), (-1, "voice")] {
+        let (st, body) = app.post(&format!("/api/projects/{pid}/entries"),
+            json!({"id":"","date":day(ago),"origin":origin,"text":"never-in-card","tags":["sample"]})).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    }
+    let (_, old) = app.get("/api/projects").await;
+    assert!(old[0].get("overview").is_none());
+    let (st, cards) = app.get(url).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(old[0]["top"], cards[0]["top"]);
+    let o = &cards[0]["overview"];
+    assert_eq!(o["pct"], 40.0, "{o}");
+    assert_eq!(o["incomplete"], true);
+    assert_eq!(o["due"], day(-3));
+    assert_eq!(o["through"], day(0));
+    assert_eq!(o["activity"], json!({(day(0)):2,(day(83)):1}));
+    assert!(!cards.to_string().contains("never-in-card"));
+}

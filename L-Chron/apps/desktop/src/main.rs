@@ -46,8 +46,18 @@ fn open_link(app: &AppHandle, u: url::Url) {
     }
 }
 
+// A local build may come from a disposable worktree. In that case the
+// builder can name the permanent checkout. Home::discover still gives runtime
+// LOREFORGE_HOME and LOREFORGE_PRIVATE priority; the bundle contains no data.
 fn repo_app_dir() -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    app_dir(option_env!("LOREFORGE_BUILD_HOME"))
+}
+
+fn app_dir(build_home: Option<&str>) -> PathBuf {
+    let p = match build_home.filter(|s| !s.is_empty()) {
+        Some(root) => PathBuf::from(root).join("L-Chron"),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
     p.canonicalize().unwrap_or(p)
 }
 
@@ -140,4 +150,25 @@ fn main() {
             #[cfg(not(any(target_os = "macos", target_os = "ios")))]
             let _ = (app, event);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_dir_uses_build_checkout_only_when_requested() {
+        assert_eq!(app_dir(None), app_dir(Some("")));
+        assert!(app_dir(None).join("web/index.html").is_file());
+        let local = std::env::temp_dir().join("chron-checkout");
+        assert_eq!(app_dir(local.to_str()), local.join("L-Chron"));
+    }
+
+    #[test]
+    fn project_links_retain_view_and_reject_traversal() {
+        let parse = |s| link_query(&url::Url::parse(s).unwrap());
+        assert_eq!(parse("lore-ch://project/p_test/timeline").as_deref(), Some("?p=p_test&view=timeline"));
+        assert_eq!(parse("lore-ch://project/p_test/invalid").as_deref(), Some("?p=p_test"));
+        assert!(parse("lore-ch://project/a%2fb").is_none());
+    }
 }

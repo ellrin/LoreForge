@@ -144,6 +144,31 @@ window.ChronViews = (function () {
     blk.innerHTML = `<div class="blk-title">關鍵日期</div>`;
     const body = document.createElement("div");
     blk.append(body);
+    // Keep this preference with its project. Re-read before PUT so a recent
+    // anchor shift or layout selection isn't overwritten by the open settings view.
+    const category = document.createElement("section");
+    category.className = "blk";
+    category.innerHTML = `<div class="blk-title">首頁分類</div>
+      <label class="set-row"><input type="checkbox" id="study-project">列為學習計畫</label>`;
+    const box = category.querySelector("input");
+    box.checked = ChronOverview.learning(p);
+    box.disabled = ctx.api.isDemo();
+    box.onchange = async () => {
+      const checked = box.checked;
+      box.disabled = true;
+      try {
+        const {project} = await ctx.api.project(ctx.pid);
+        const tags = (project.tags || []).filter(t => t !== "kind:learning" && t !== "kind:project");
+        if (checked) tags.push("kind:learning");
+        else if (ChronOverview.learning({tags})) tags.push("kind:project");
+        await ctx.api.putProject({...project, tags});
+        if (category.isConnected) await ctx.reloadProjects();
+      } catch (err) {
+        box.checked = !checked;
+        LoreShell.toast(err.message, {err:true});
+      } finally { box.disabled = false; }
+    };
+    el.append(category);
     const anchors = p.anchor || [];
     if (!anchors.length) body.innerHTML = `<div class="set-empty">這個專案沒有關鍵日期。</div>`;
     for (const a of anchors) {

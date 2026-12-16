@@ -7,7 +7,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use lore_chron::llm::Draft;
 use lore_chron::types::*;
-use lore_chron::rows::{ProgressRow, rows};
+use lore_chron::rows::{ProgressRow, rows_of};
+use super::overview;
 use lore_chron::starter::FromStarter;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ use serde_json::{Value, json};
 pub struct ProjectCard {
     pub project: Project,
     pub top: Vec<ProgressRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overview: Option<overview::Overview>,
 }
 
 /// The three rows a project card shows: urgent first (overdue, behind, on track, none), then
@@ -37,7 +40,13 @@ pub fn top(rows: &[ProgressRow], n: usize) -> Vec<ProgressRow> {
     out
 }
 
-pub async fn list(State(s): State<Shared>) -> Res<Json<Vec<ProjectCard>>> {
+#[derive(Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    overview: bool,
+}
+
+pub async fn list(State(s): State<Shared>, Q(query): Q<ListQuery>) -> Res<Json<Vec<ProjectCard>>> {
     let store = s.store()?;
     let today = today();
     let mut ps: Vec<Project> = store.projects()?.into_iter().filter(|p| !p.archived).collect();
@@ -45,11 +54,13 @@ pub async fn list(State(s): State<Shared>) -> Res<Json<Vec<ProjectCard>>> {
     let cards = ps
         .into_iter()
         .map(|project| {
-            let found = rows(&store, &project.id, s.lore(), today).unwrap_or_else(|e| {
+            let milestones = store.milestones(&project.id).map_err(|e| {
                 eprintln!("ch-server: progress of {}: {e}", project.id);
-                vec![]
-            });
-            ProjectCard { top: top(&found, 3), project }
+            }).ok();
+            let ms = milestones.as_deref();
+            let found = rows_of(&store, &project.id, s.lore(), today, ms.unwrap_or_default(), &project.anchors);
+            let overview = query.overview.then(|| overview::summary(&store, &project.id, today, ms, &found));
+            ProjectCard { top: top(&found, 3), project, overview }
         })
         .collect();
     Ok(Json(cards))
