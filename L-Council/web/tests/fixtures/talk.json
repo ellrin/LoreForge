@@ -158,8 +158,8 @@
         "id": "scribe",
         "role": {
           "cloud": {
-            "effort": "high",
-            "model": "sonnet"
+            "effort": "medium",
+            "model": "agy:gemini-4-hydrogen-medium"
           },
           "edits": false,
           "id": "scribe",
@@ -177,8 +177,8 @@
         "id": "search",
         "role": {
           "cloud": {
-            "effort": "high",
-            "model": "sonnet"
+            "effort": "medium",
+            "model": "agy:gemini-4-hydrogen-medium"
           },
           "edits": false,
           "id": "search",
@@ -196,8 +196,8 @@
         "id": "expert-1",
         "role": {
           "cloud": {
-            "effort": "high",
-            "model": "sonnet"
+            "effort": "medium",
+            "model": "agy:gemini-4-hydrogen-medium"
           },
           "edits": false,
           "id": "expert",
@@ -215,8 +215,8 @@
         "id": "expert-2",
         "role": {
           "cloud": {
-            "effort": "high",
-            "model": "sonnet"
+            "effort": "medium",
+            "model": "agy:gemini-4-hydrogen-medium"
           },
           "edits": false,
           "id": "expert",
@@ -234,8 +234,8 @@
         "id": "expert-3",
         "role": {
           "cloud": {
-            "effort": "high",
-            "model": "sonnet"
+            "effort": "medium",
+            "model": "agy:gemini-4-hydrogen-medium"
           },
           "edits": false,
           "id": "expert",
@@ -253,8 +253,8 @@
         "id": "user",
         "role": {
           "cloud": {
-            "effort": "high",
-            "model": "sonnet"
+            "effort": "medium",
+            "model": "agy:gemini-4-hydrogen-medium"
           },
           "edits": false,
           "id": "user",
