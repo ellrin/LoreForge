@@ -184,7 +184,9 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
                     }
                 }
                 match roles.get(from - 1).map(String::as_str) {
-                    Some("gt") => EdgeKind::Supervision,
+                    // An annotation used in evaluation does not train the model.
+                    Some("gt") if role == "loss" => EdgeKind::Supervision,
+                    Some("gt") => EdgeKind::Side,
                     Some("data") => EdgeKind::Side,
                     _ => EdgeKind::Data,
                 }
@@ -616,7 +618,7 @@ mod narrative_tests {
                 EdgeKind::Data,
                 EdgeKind::Compare,
                 EdgeKind::Data,
-                EdgeKind::Supervision,
+                EdgeKind::Side,
                 EdgeKind::Side
             ]
         );
@@ -641,6 +643,20 @@ mod narrative_tests {
         graph.nodes[0].role = "model".into();
         mark_sequence(&mut graph);
         assert_eq!(graph.nodes[0].role, "model");
+    }
+
+    #[test]
+    fn supervision_only_applies_to_an_explicit_loss() {
+        let g = parse(&[
+            ("input", &[], &[]),
+            ("gt", &[], &[]),
+            ("loss", &[1, 2], &[]),
+            ("op", &[1, 2], &[]),
+            ("output", &[4], &[]),
+        ])
+        .unwrap();
+        assert_eq!(g.edges[1].kind, EdgeKind::Supervision);
+        assert_eq!(g.edges[3].kind, EdgeKind::Side);
     }
 
     #[test]
