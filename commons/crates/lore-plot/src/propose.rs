@@ -425,6 +425,43 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     Ok(spec)
 }
 
+// A bounded retry for a categorical comparison of *paired* means and SDs.
+// Only an unambiguous rectangular table qualifies. One axis per metric
+// avoids silently comparing different units. The model chooses metric names,
+// never values, error bars or a synthetic category.
+fn paired_comparison(a: &Ask) -> Option<(LlmRequest, Vec<String>)> {
+    let request = a.sentence.to_lowercase();
+    if a.tables.len() != 1 || !(request.contains("comparison chart") || request.contains("比較圖")) {
+        return None;
+    }
+    let t = a.tables.values().next()?;
+    let x = t.columns.first()?;
+    let mut names = std::collections::BTreeSet::new();
+    if t.rows.len() < 2 || t.rows.iter().any(|r| {
+        r.len() != t.columns.len() || is_summary_row(r) ||
+            r.first().and_then(Value::as_str).is_none_or(|s| s.trim().is_empty() || !names.insert(clean_tick_label(s)))
+    }) { return None; }
+    let mut metrics = vec![];
+    for (i, name) in t.columns.iter().enumerate().skip(1) {
+        if t.columns.iter().filter(|c| *c == name).count() != 1 ||
+            !t.rows.iter().all(|r| r[i].as_f64().is_some_and(|n| n.is_finite() && (!name.ends_with("_sd") || n >= 0.))) {
+            return None;
+        }
+        if let Some(base) = name.strip_suffix("_sd") {
+            if !t.columns[1..].iter().any(|c| c == base && !base.ends_with("_sd")) { return None; }
+        } else {
+            if !t.columns.contains(&format!("{name}_sd")) { return None; }
+            metrics.push(name.clone());
+        }
+    }
+    if metrics.is_empty() { return None; }
+    let schema = json!({"type":"object","required":["metrics"],"additionalProperties":false,
+        "properties":{"metrics":{"type":"array","items":{"type":"string","enum":metrics},"minItems":1,"maxItems":6}}});
+    let message = format!("Category: {x}. Available metrics: {}. Request: {}", metrics.join(", "), a.sentence);
+    Some((LlmRequest::chat("Select the requested metrics in display order.".to_string(),
+        vec![Message::user(message)]).json(schema).max_tokens(300), metrics))
+}
+
 /// Ask the model; returns the spec and the engine that answered. One retry when the first
 /// reply names columns that are not there.
 pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), String> {
@@ -433,6 +470,21 @@ pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), Strin
     match to_spec(&v, a) {
         Ok(s) => Ok((s, engine)),
         Err(why) => {
+            if let Some((select, allowed)) = paired_comparison(a) {
+                let (selection, engine) = llm.complete_json(TASK, select).await?;
+                let mut panels = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                let (id,t) = a.tables.first_key_value().ok_or("沒有資料")?;
+                for metric in selection["metrics"].as_array().into_iter().flatten() {
+                    let name = metric.as_str().ok_or("指標必須是欄名")?;
+                    if !allowed.iter().any(|s| s == name) { return Err("指標不存在".into()); }
+                    if seen.insert(name) {
+                        panels.push(json!({"type":"bar","table":id,"x":t.columns[0],"ylabel":name,
+                            "series":[{"y":name,"err":format!("{name}_sd"),"label":name}]}));
+                    }
+                }
+                return to_spec(&json!({"panels":panels}),a).map(|s|(s,engine));
+            }
             let mut again = req;
             let prior = v.to_string();
             if prior.len() <= 8000 {

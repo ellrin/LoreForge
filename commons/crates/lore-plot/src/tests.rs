@@ -839,3 +839,20 @@ fn proposals_bind_only_unambiguous_series_to_one_source() {
     assert!(make(json!({"type":"bar","x":"method","table":"other","series":[{"y":"Dice"},{"y":"empty"}]})).is_err());
     assert!(make(json!({"type":"bar","table":"other","series":[{"y":"Dice"}]})).is_err());
 }
+
+#[test]
+fn comparison_retry_selects_only_source_metrics_and_pairs_their_own_sd() {
+    let raw = b"group,A,A_sd,B,B_sd\nx,1,0.1,2,0.2\ny,2,0.2,3,0.3\n";
+    let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let ask = propose::Ask { tables:&tables, sentence:"comparison chart", styles:&[], style:"clean", target:None, examples:&[] };
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let run = |answer: Value| {
+        let fake = Fake(std::sync::Mutex::new(vec![json!({"panels":[]}),answer]));
+        rt.block_on(propose::propose(&fake,&ask))
+    };
+    let (spec,_) = run(json!({"metrics":["B","A","B"]})).unwrap();
+    assert_eq!(spec.panels.len(),2);
+    assert_eq!(spec.panels[0].series[0].err.as_deref(),Some("B_sd"));
+    assert_eq!(spec.panels[1].series[0].err.as_deref(),Some("A_sd"));
+    assert_eq!(spec.data["t"].rows,tables["t"].rows);
+    assert!(run(json!({"metrics":["B_sd"]})).is_err());}
