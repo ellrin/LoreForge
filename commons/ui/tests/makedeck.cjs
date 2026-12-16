@@ -25,7 +25,7 @@ async function run() {
       window.icon = ()=>document.createElement("i");
       window.opened = [];
       window.LoreLinks = {ports:{sc:1}, refresh:async()=>{}, open:(...args)=>opened.push(args)};
-      window.LoreShell = {toast:(message,options)=>window.notice={message,options}};
+      window.LoreShell = {toast:(message,options)=>window.notice={message,options,close(){this.closed=true;}}};
       window.paper = {kind:"lr",sha:"doc-a"};
       window.peopleCalls = 0;
       window.requests = [];
@@ -75,6 +75,7 @@ async function run() {
     ]) {
       await p.evaluate(src=>{window.requests=[];window.paper=src;window.fail=true;}, first);
       await p.click("#actDeck");
+      if(first.kind==="lr") assert.equal(await ev(()=>notice.closed),true);
       await p.locator(".tdk-who select").first().selectOption("");
       await ev(()=>Promise.all([LoreMakeDeck.create(undefined,"direct"),LoreMakeDeck.create(undefined,"direct")]));
       const original = await ev(()=>requests[0]);

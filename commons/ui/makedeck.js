@@ -19,6 +19,7 @@ window.LoreMakeDeck = (() => {
   const WAIT_MS = 30000;
   const sc = () => `http://127.0.0.1:${LoreLinks.ports.sc}`;
   let opening = false;
+  let lastNotice;
   let openedDocument; // Ephemeral identity only. Never sent with a job or saved in preferences.
   let opts = null, pref = null, btn = null, card = null, job = null;
 
@@ -115,6 +116,10 @@ window.LoreMakeDeck = (() => {
     } finally {
       opening = false;
     }
+    // On small windows the previous handoff banner can cover the next
+    // style picker. Retire only our completed or superseded notice.
+    lastNotice?.close?.();
+    lastNotice = null;
     openedDocument = documentId;
     card = h("div", { class: "tdk-card", role: "dialog", "aria-label": "做成簡報" });
     document.body.append(card);
@@ -298,7 +303,7 @@ window.LoreMakeDeck = (() => {
       ++attempt;
       close();
       btn.focus();
-      LoreShell.toast("已切換論文，請重新選擇「做成簡報」", { err: true });
+      lastNotice = LoreShell.toast("已切換論文，請重新選擇「做成簡報」", { err: true });
       return;
     }
     // read before the card is redrawn as the progress line
@@ -333,10 +338,10 @@ window.LoreMakeDeck = (() => {
       if (v.job) {
         // the work runs in L-Slide as a job; its progress view opens there
         LoreLinks.open("sc", { job: v.job });
-        LoreShell.toast("在 L-Slide 進行中", { action: { label: "前往", run: () => LoreLinks.open("sc", { job: v.job }) }, ms: 8000 });
+        lastNotice = LoreShell.toast("在 L-Slide 進行中", { action: { label: "前往", run: () => LoreLinks.open("sc", { job: v.job }) }, ms: 8000 });
         return;
       }
-      LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => LoreLinks.open("sc", { deck: v.name }) }, ms: 8000 });
+      lastNotice = LoreShell.toast(`簡報已建立（${v.slides} 頁）`, { action: { label: "開啟", run: () => LoreLinks.open("sc", { deck: v.name }) }, ms: 8000 });
       LoreLinks.open("sc", { deck: v.name });
     } catch (e) {
       const action = e.alt && body.source ? {
