@@ -1,0 +1,248 @@
+//! Read-only checks of the directed story, independent of the router.
+//! No implied relationships are written back to an author's diagram.
+use crate::spec::{EdgeKind as Edge, Graph};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Finding<'a> {
+    pub node: &'a str,
+    pub code: &'static str,
+}
+#[derive(Default, Debug, Serialize, PartialEq)]
+pub struct Story<'a> {
+    pub starts: Vec<&'a str>,
+    pub ends: Vec<&'a str>,
+    pub findings: Vec<Finding<'a>>,
+}
+
+fn forward(k: Edge) -> bool {
+    !matches!(
+        k,
+        Edge::Compare | Edge::Shared | Edge::Gather | Edge::Zoom | Edge::Feedback | Edge::Repeat
+    )
+}
+
+/// An input may itself be a model. Determine flow from links and explicit
+/// roles, never from a glyph or an application-specific label.
+pub fn inspect(g: &Graph) -> Story<'_> {
+    let mut story = Story::default();
+    if g.edges.is_empty() {
+        return story;
+    }
+    let ids: BTreeMap<&str, usize> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let mut neighbours = vec![vec![]; g.nodes.len()];
+    let mut incoming = vec![false; g.nodes.len()];
+    let mut outgoing = incoming.clone();
+    let mut joined = incoming.clone();
+    let mut link = |a: &str, b: &str, dir: bool| {
+        if let (Some(&u), Some(&v)) = (ids.get(a), ids.get(b)) {
+            if u == v {
+                return;
+            }
+            neighbours[u].push(v);
+            neighbours[v].push(u);
+            joined[u] = true;
+            joined[v] = true;
+            if dir {
+                outgoing[u] = true;
+                incoming[v] = true;
+            }
+        }
+    };
+    for e in &g.edges {
+        link(&e.from, &e.to, forward(e.kind));
+    }
+    for n in &g.nodes {
+        if n.module == "brace" {
+            for key in ["gathers", "toward"] {
+                if let Some(other) = n.str(key) {
+                    link(&n.id, other, false);
+                }
+                for other in n.list(key) {
+                    link(&n.id, &other, false);
+                }
+            }
+        }
+    }
+    let panels: BTreeSet<_> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| incoming[*i] || outgoing[*i])
+        .map(|(_, n)| &n.panel)
+        .collect();
+    let mut seen = vec![false; g.nodes.len()];
+    let mut first = BTreeSet::new();
+    for (i, n) in g.nodes.iter().enumerate() {
+        if !seen[i] && (incoming[i] || outgoing[i]) {
+            // Two complete, disconnected paths in one panel can be valid
+            // alternatives. Ask once per extra component; don't invent a join.
+            let mut members = BTreeMap::new();
+            let mut stack = vec![i];
+            while let Some(j) = stack.pop() {
+                if std::mem::replace(&mut seen[j], true) {
+                    continue;
+                }
+                let m = &g.nodes[j];
+                if incoming[j] || outgoing[j] {
+                    members.entry(&m.panel).or_insert(j);
+                }
+                stack.extend(&neighbours[j]);
+            }
+            for (panel, j) in members {
+                if !first.insert(panel) {
+                    story.findings.push(Finding {
+                        node: &g.nodes[j].id,
+                        code: "separate",
+                    });
+                }
+            }
+        }
+        if n.role == "note" || matches!(n.module.as_str(), "brace" | "label") && n.role.is_empty() {
+            continue;
+        }
+        if !joined[i] && panels.contains(&n.panel) {
+            story.findings.push(Finding {
+                node: &n.id,
+                code: "isolated",
+            });
+            continue;
+        }
+        if !incoming[i] && outgoing[i] {
+            story.starts.push(&n.id);
+        }
+        if incoming[i] && !outgoing[i] {
+            story.ends.push(&n.id);
+        }
+        if n.role == "input" && incoming[i] && !outgoing[i]
+            || n.role == "output" && !incoming[i] && outgoing[i]
+        {
+            story.findings.push(Finding {
+                node: &n.id,
+                code: "direction",
+            });
+        }
+    }
+    story
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{Edge as Line, Node};
+    fn chain() -> Graph {
+        Graph {
+            nodes: ["source", "step", "result"]
+                .into_iter()
+                .map(|id| Node {
+                    id: id.into(),
+                    module: "box".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            edges: vec![edge("source", "step"), edge("step", "result")],
+            ..Default::default()
+        }
+    }
+    fn edge(a: &str, b: &str) -> Line {
+        Line {
+            from: a.into(),
+            to: b.into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn first_glyph_can_be_a_model_or_an_unrelated_block() {
+        let mut g = chain();
+        g.nodes[0].module = "encoder".into();
+        g.nodes.insert(
+            0,
+            Node {
+                id: "unused".into(),
+                module: "encoder".into(),
+                ..Default::default()
+            },
+        );
+        let before = g.clone();
+        let s = inspect(&g);
+        assert_eq!(s.starts, ["source"]);
+        assert_eq!(s.ends, ["result"]);
+        assert_eq!(
+            s.findings,
+            [Finding {
+                node: "unused",
+                code: "isolated"
+            }]
+        );
+        assert_eq!(g, before);
+    }
+    #[test]
+    fn explicit_roles_and_nonforward_lines() {
+        let mut g = chain();
+        g.nodes[0].role = "output".into();
+        g.edges.push(Line {
+            kind: Edge::Feedback,
+            ..edge("result", "source")
+        });
+        assert_eq!(inspect(&g).findings[0].code, "direction");
+        g.nodes[0].role = "input".into();
+        g.nodes.push(Node {
+            id: "ref".into(),
+            ..Default::default()
+        });
+        g.edges.push(Line {
+            kind: Edge::Compare,
+            ..edge("ref", "step")
+        });
+        assert_eq!(
+            inspect(&g),
+            Story {
+                starts: vec!["source"],
+                ends: vec!["result"],
+                findings: vec![]
+            }
+        );
+    }
+    #[test]
+    fn components_are_local_and_notes_and_braces_stay_quiet() {
+        let mut g = chain();
+        for id in ["other", "end", "caption", "sketch"] {
+            g.nodes.push(Node {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+        g.nodes[5].role = "note".into();
+        g.nodes[6].panel = "legend".into();
+        g.edges.push(edge("other", "end"));
+        assert_eq!(
+            inspect(&g).findings,
+            [Finding {
+                node: "other",
+                code: "separate"
+            }]
+        );
+        g.nodes[3].panel = "independent".into();
+        g.nodes[4].panel = "independent".into();
+        assert!(inspect(&g).findings.is_empty());
+        g.nodes[5].role.clear();
+        let mut brace = Node {
+            id: "b".into(),
+            module: "brace".into(),
+            ..Default::default()
+        };
+        brace
+            .params
+            .insert("gathers".into(), serde_json::json!(["caption", "step"]));
+        g.nodes.push(brace);
+        assert!(inspect(&g).findings.is_empty());
+        g.edges.clear();
+        assert_eq!(inspect(&g), Story::default());
+    }
+}

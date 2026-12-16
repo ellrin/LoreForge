@@ -62,6 +62,7 @@ pub mod preview;
 pub mod route;
 pub mod sheet;
 pub mod spec;
+pub mod story;
 pub mod text;
 pub mod theme;
 pub mod timeline;
