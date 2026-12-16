@@ -78,6 +78,7 @@ fn story_schema(kinds: &[String]) -> Value {
 fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph, String> {
     let mut roles = Vec::new();
     let mut comparisons = BTreeSet::new();
+    let mut derived = BTreeSet::new();
     if story {
         let list = reply["nodes"].as_array_mut().ok_or("Expected nodes")?;
         if !(2..=80).contains(&list.len()) {
@@ -100,9 +101,14 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
             if i == 0 && role != "input" {
                 return Err("Begin with the primary input of this study.".into());
             }
-            if matches!(role.as_str(), "input" | "data" | "gt") && !parents.is_empty() {
+            // A cohort or feature table may itself be produced by another stage.
+            // Its edges must survive, but a declared source cannot have parents.
+            if role == "data" && !parents.is_empty() {
+                derived.insert(i + 1);
+            }
+            if matches!(role.as_str(), "input" | "gt") && !parents.is_empty() {
                 return Err(format!(
-                    "Source row {} has incoming data. Check its role.",
+                    "Source row {} has incoming data. Use data for derived material, input only for an original source.",
                     i + 1
                 ));
             }
@@ -188,7 +194,7 @@ fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph
                     // An annotation used in evaluation does not train the model.
                     Some("gt") if role == "loss" => EdgeKind::Supervision,
                     Some("gt") => EdgeKind::Side,
-                    Some("data") => EdgeKind::Side,
+                    Some("data") if !derived.contains(&from) => EdgeKind::Side,
                     _ => EdgeKind::Data,
                 }
             };
@@ -423,7 +429,7 @@ pub(crate) async fn propose(
     let (system, shape) = if settings.narrative {
         (
             format!(
-                "{system}\nStart with the primary input. Assign each node a role. Use data for auxiliary sources, output for final results. Put comparison-only earlier row numbers in compare, not inputs. Use [] when absent."
+                "{system}\nStart with the primary input. Assign each node a role. Use data for secondary sources or intermediate data, output for final results. Put comparison-only earlier row numbers in compare, not inputs. Use [] when absent."
             ),
             story_schema(&kinds),
         )
@@ -644,6 +650,24 @@ mod narrative_tests {
         graph.nodes[0].role = "model".into();
         mark_sequence(&mut graph);
         assert_eq!(graph.nodes[0].role, "model");
+    }
+
+    #[test]
+    fn derived_data_continues_the_primary_path_without_becoming_a_second_source() {
+        let g = parse(&[
+            ("input", &[], &[]),
+            ("op", &[1], &[]),
+            ("data", &[2], &[]),
+            ("data", &[], &[]),
+            ("model", &[3, 4], &[]),
+            ("output", &[5], &[]),
+        ]).unwrap();
+        assert_eq!(g.edges[2].kind, EdgeKind::Data);
+        assert_eq!(g.edges[3].kind, EdgeKind::Side);
+        assert_eq!(crate::story::inspect(&g).ends, ["n6"]);
+        for role in ["input", "gt"] {
+            assert!(parse(&[("input", &[], &[]), (role, &[1], &[]), ("output", &[2], &[])]).is_err());
+        }
     }
 
     #[test]
