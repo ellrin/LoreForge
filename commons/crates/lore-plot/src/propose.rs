@@ -467,6 +467,35 @@ fn paired_comparison(a: &Ask) -> Option<(LlmRequest, Vec<String>)> {
         vec![Message::user(message)]).json(schema).max_tokens(300), metrics))
 }
 
+// For a numeric sweep, never treat the independent variable as equally
+// spaced categories, or mix incompatible units on one y-axis.
+pub(crate) fn sweep(a: &Ask) -> Option<LlmRequest> {
+    let r = a.sentence.to_lowercase();
+    if a.tables.len() != 1 || !(r.contains("comparison chart") || r.contains("比較圖"))
+        || ["bar chart", "scatter", "boxplot", "長條", "散點", "箱形"].iter().any(|v| r.contains(v)) {
+        return None;
+    }
+    let t = a.tables.values().next()?;
+    let c = &t.columns;
+    if !(2..=7).contains(&c.len()) || t.rows.len() < 3
+        || c.iter().any(|name| {
+            let key = name.trim().to_lowercase();
+            key.is_empty() || key.ends_with("_sd") || key.ends_with("_se") || key.ends_with("_err")
+                || matches!(key.as_str(), "id" | "index" | "no." | "rank")
+        })
+        || c.iter().collect::<std::collections::BTreeSet<_>>().len() != c.len()
+        || t.rows.iter().any(|row| row.len() != c.len() || row.iter().any(|v| v.as_f64().is_none_or(|n| !n.is_finite())))
+        || t.rows.windows(2).any(|w| w[0][0].as_f64() >= w[1][0].as_f64()) {
+        return None;
+    }
+    let schema = json!({"type":"object","required":["x","metrics"],"additionalProperties":false,
+        "properties":{"x":{"type":"string","enum":[c[0],""]},"metrics":{"type":"array",
+         "items":{"type":"string","enum":&c[1..]},"minItems":1,"maxItems":c.len()-1}}});
+    let msg = json!({"columns":c,"request":a.sentence});
+    Some(LlmRequest::chat("Select the swept independent variable and requested measurements in display order. Use empty x if uncertain or if uncertainty columns are present.".to_string(),
+        vec![Message::user(msg.to_string())]).json(schema).max_tokens(300))
+}
+
 /// Ask the model; returns the spec and the engine that answered. One retry when the first
 /// reply names columns that are not there.
 pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), String> {
@@ -490,6 +519,26 @@ pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), Strin
                 }
                 let cols = comparison_columns(panels.len());
                 return to_spec(&json!({"panels":panels, "grid_cols":cols}),a).map(|s|(s,engine));
+            }
+            if let Some(select) = sweep(a) {
+                let (choice, engine) = llm.complete_json(TASK,select).await?;
+                let (id,t) = a.tables.first_key_value().ok_or("沒有資料")?;
+                let x = &t.columns[0];
+                if choice["x"].as_str() != Some(x.as_str()) {
+                    return Err("請指定連續的自變數欄位".into());
+                }
+                let mut panels = Vec::new();
+                let mut seen = std::collections::BTreeSet::new();
+                for metric in choice["metrics"].as_array().into_iter().flatten() {
+                    let name = metric.as_str().ok_or("指標必須是欄名")?;
+                    if !t.columns[1..].iter().any(|s| s == name) { return Err("指標不存在".into()); }
+                    if seen.insert(name) {
+                        panels.push(json!({"type":"line","table":id,"x":x,"xlabel":x,"ylabel":name,
+                            "series":[{"y":name,"label":name}]}));
+                    }
+                }
+                let cols = comparison_columns(panels.len());
+                return to_spec(&json!({"panels":panels,"grid_cols":cols}),a).map(|s|(s,engine));
             }
             let mut again = req;
             let prior = v.to_string();
