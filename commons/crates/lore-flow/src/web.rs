@@ -1084,7 +1084,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     info["ordered"] = json!(steps.is_some());
     info["retried"] = json!(proposal.retried);
     if let Some(notes) = notes {
-        info["review"] = notes.compare(&audit_source, &best_spec.dsl).await
+        info["review"] = notes.compare(&audit_source, &best_spec.dsl, &orig_g).await
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     }
 

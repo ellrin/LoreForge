@@ -11,6 +11,8 @@ pub(crate) struct Review {
     pub model: String,
     #[serde(default)]
     pub guidance: String,
+    #[serde(default)]
+    pub check_forks: bool,
 }
 
 pub(crate) struct Notes {
@@ -18,6 +20,7 @@ pub(crate) struct Notes {
     quotes: Vec<String>,
     dropped: usize,
     elapsed_ms: u128,
+    check_forks: bool,
 }
 
 fn excerpts(source: &str, lines: &Value) -> (Vec<String>, usize) {
@@ -55,6 +58,7 @@ impl Review {
             client,
             quotes,
             dropped,
+            check_forks: self.check_forks,
             elapsed_ms: t.elapsed().as_millis(),
         })
     }
@@ -94,8 +98,76 @@ fn grounded_issues(dsl: &str, items: &Value) -> (Vec<Value>, usize) {
     (out, dropped)
 }
 
+// Review only: an intentional control arm can also skip a shared stage.
+// Never rewire a group, or assert that a result belongs to all groups.
+fn fork_warnings(g: &crate::spec::Graph) -> Vec<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut next = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for e in &g.edges {
+        if e.kind == crate::spec::EdgeKind::Data {
+            next.entry(&e.from).or_default().insert(&e.to);
+        }
+    }
+    let nodes: BTreeMap<_, _> = g.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut warnings = Vec::new();
+    for fork in next.values().filter(|f| f.len() >= 3) {
+        let mut peers = BTreeMap::<&str, Vec<&str>>::new();
+        for &id in fork {
+            if let Some(n) = nodes.get(id).filter(|n| !n.panel.is_empty()) {
+                peers.entry(&n.panel).or_default().push(id);
+            }
+        }
+        for group in peers.values().filter(|v| v.len() >= 3) {
+            let mut merged = BTreeMap::<&str, usize>::new();
+            for &id in group {
+                if let Some(out) = next.get(id).filter(|o| o.len() == 1) {
+                    *merged.entry(out.first().unwrap()).or_default() += 1;
+                }
+            }
+            for (end, count) in merged {
+                if count + 1 != group.len() || next.contains_key(end) {
+                    continue;
+                }
+                for &id in group {
+                    let Some(outputs) = next.get(id) else {
+                        continue;
+                    };
+                    if outputs.len() < 2 || outputs.contains(end) {
+                        continue;
+                    }
+                    let (Some(arm), Some(stop)) = (nodes.get(id), nodes.get(end)) else {
+                        continue;
+                    };
+                    let claim = format!(
+                        "{} → {}",
+                        id,
+                        outputs.iter().copied().collect::<Vec<_>>().join(", ")
+                    );
+                    let reason = format!(
+                        "分支核對：僅「{}」直連多個輸出，其餘 {} 條分支止於「{}」。請核對這些輸出所屬的組別。",
+                        arm.label, count, stop.label
+                    );
+                    let warning = json!({"claim":claim,"reason":reason,"kind":"fork"});
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                    if warnings.len() == 4 {
+                        return warnings;
+                    }
+                }
+            }
+        }
+    }
+    warnings
+}
+
 impl Notes {
-    pub(crate) async fn compare(&self, source: &str, dsl: &str) -> Result<Value, String> {
+    pub(crate) async fn compare(
+        &self,
+        source: &str,
+        dsl: &str,
+        g: &crate::spec::Graph,
+    ) -> Result<Value, String> {
         let schema = json!({"type":"object","required":["issues"],"additionalProperties":false,
             "properties":{"issues":{"type":"array","maxItems":10,"items":{"type":"object","additionalProperties":false,
                 "required":["line","problem"],"properties":{
@@ -112,10 +184,16 @@ impl Notes {
         let verdict = complete_json(&self.client, &req)
             .await
             .map_err(|_| "本機比對未完成，未改用其他模型。".to_string())?;
-        let (issues, missing) = grounded_issues(dsl, &verdict["issues"]);
+        let (mut issues, missing) = grounded_issues(dsl, &verdict["issues"]);
+        let capped = issues.len() >= 10;
+        if self.check_forks {
+            let mut flags = fork_warnings(g);
+            flags.append(&mut issues);
+            issues = flags;
+        }
         Ok(
             json!({"model":self.client.id(),"source_ms":self.elapsed_ms,"quotes":self.quotes.len(),
-          "discarded":self.dropped+missing,"incomplete":issues.len()>=10 || self.quotes.is_empty() || missing>0 || self.dropped>0,
+          "discarded":self.dropped+missing,"incomplete":capped || self.quotes.is_empty() || missing>0 || self.dropped>0,
           "issues":issues}),
         )
     }
@@ -124,6 +202,18 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn isolated_output_branch_is_a_question_and_never_a_rewrite() {
+        let src = "fig test\npanel team \"Training\"\na: box \"A\"\nb: box \"B\"\nc: box \"C\"\nend\nx: box \"Input\"\ny: box \"Test\"\nm: box \"M\"\nn: box \"N\"\nx -> a\nx -> b\nx -> c\na -> y\nb -> y\nc -> m\nc -> n";
+        let mut g = crate::dsl::parse_with(src, &["box".into()]).unwrap();
+        let before = crate::dsl::to_dsl(&g);
+        let issues = fork_warnings(&g);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0]["claim"], "c → m, n");
+        assert_eq!(before, crate::dsl::to_dsl(&g));
+        g.edges.last_mut().unwrap().from = "y".into();
+        assert!(fork_warnings(&g).is_empty());
+    }
     #[test]
     fn second_reader_cannot_insert_facts() {
         let (quotes, lost) = excerpts(
