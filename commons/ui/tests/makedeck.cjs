@@ -44,7 +44,7 @@ async function run() {
         }
         throw Error("unexpected API");
       };
-      LoreMakeDeck.mount({before:"#anchor", key:"lr.todeck",source:async()=>paper});
+      LoreMakeDeck.mount({before:"#anchor", key:"lr.todeck",documentId:()=>paper?.sha??paper?.path,source:async()=>paper});
       return Promise.all([LoreMakeDeck.open(),LoreMakeDeck.open()]);
     });
     await p.waitForFunction(()=>!!window.finishOld);
@@ -94,6 +94,20 @@ async function run() {
       await ev(()=>{window.fail=true;return LoreMakeDeck.create();});
       await p.evaluate(src=>{window.paper=src;return notice.options.action.run();},second);
       assert.equal(await ev(()=>requests.length),3);
+      assert.match(await ev(()=>notice.message),/已切換論文/);
+    }
+    for (const [first,second] of [
+      [{kind:"lr",sha:"doc-a"}, {kind:"lr",sha:"doc-b"}],
+      [{kind:"pc",path:"paper-a"}, {kind:"pc",path:"paper-b"}],
+    ]) {
+      await p.evaluate(src=>{window.paper=src;window.fail=false;}, first);
+      const count = await ev(()=>requests.length);
+      await p.click("#actDeck");
+      await p.waitForSelector(".tdk-who select");
+      await p.evaluate(src=>{window.paper=src;}, second);
+      await p.getByRole("button",{name:"先看大綱"}).click();
+      assert.equal(await ev(()=>requests.length),count);
+      assert.equal(await p.locator(".tdk-card").count(),0);
       assert.match(await ev(()=>notice.message),/已切換論文/);
     }
     await ev(async()=>{

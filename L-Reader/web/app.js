@@ -3196,7 +3196,7 @@ function mountShell() {
   const terms = h("button", { type: "button", class: "ico", id: "actTerms", "data-icon": "target", "aria-label": "標示名詞", title: "紅：要學 · 黃：學習中 · 綠：記得", "aria-pressed": "false", onclick: toggleTerms });
   shell.slots.lead.append(terms);
   // 做成簡報 (commons/ui/makedeck.js): L-Slide reads this PDF from the library
-  LoreMakeDeck.mount({ before: "header.top .slot-primary #actAsk", key: "lr.todeck", source: async () => (S.sha ? { kind: "lr", sha: S.sha } : null) });
+  LoreMakeDeck.mount({ before: "header.top .slot-primary #actAsk", key: "lr.todeck", documentId: () => S.sha, source: async () => (S.sha ? { kind: "lr", sha: S.sha } : null) });
   // 寫 review (commons/ui/makebook.js): L-Paper's 寫書 reads this PDF; the red terms, the
   // paragraphs without 懂了 and the questions of 問答紀錄 go along (L-Paper also reads them from disk)
   LoreMakeBook.mount({ before: "header.top .slot-primary #actAsk", source: async () => (S.sha ? { kind: "lr", sha: S.sha, title: S.meta?.title ?? S.paper?.title ?? "" } : null), extras: readingExtras });

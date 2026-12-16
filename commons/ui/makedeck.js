@@ -19,6 +19,7 @@ window.LoreMakeDeck = (() => {
   const WAIT_MS = 30000;
   const sc = () => `http://127.0.0.1:${LoreLinks.ports.sc}`;
   let opening = false;
+  let openedDocument; // Ephemeral identity only. Never sent with a job or saved in preferences.
   let opts = null, pref = null, btn = null, card = null, job = null;
 
   function h(tag, attrs = {}, ...kids) {
@@ -92,6 +93,7 @@ window.LoreMakeDeck = (() => {
     if (!card) return;
     card.remove();
     card = null;
+    openedDocument = undefined;
     who = null;
     btn?.setAttribute("aria-expanded", "false");
     document.removeEventListener("pointerdown", away, true);
@@ -107,11 +109,13 @@ window.LoreMakeDeck = (() => {
     if (card) return close();
     if (opening) return;
     opening = true;
+    const documentId = opts.documentId?.();
     try {
       if (!job && !(await opts.source({ check: true }).catch(() => null))) { LoreShell.toast("先開一篇論文"); return; }
     } finally {
       opening = false;
     }
+    openedDocument = documentId;
     card = h("div", { class: "tdk-card", role: "dialog", "aria-label": "做成簡報" });
     document.body.append(card);
     btn.setAttribute("aria-expanded", "true");
@@ -288,6 +292,15 @@ window.LoreMakeDeck = (() => {
 
   async function submit(engine, mode, previous) {
     if (job) return;
+    // A previously opened panel must not submit a newly selected paper.
+    // After submission the resolved source stays fixed while L-Slide starts.
+    if (card && opts.documentId && openedDocument !== opts.documentId()) {
+      ++attempt;
+      close();
+      btn.focus();
+      LoreShell.toast("已切換論文，請重新選擇「做成簡報」", { err: true });
+      return;
+    }
     // read before the card is redrawn as the progress line
     const chosen = who ? { presenter: who.presenter.value, supervisor: who.supervisor.value } : {};
     const id = ++attempt;
