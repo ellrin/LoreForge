@@ -164,7 +164,7 @@ fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<
             out.push(format!("\\subsection{{{}}}", meta::tex_text(sub.as_deref().unwrap_or(""))));
         }
         current = sub;
-        out.push(p.text.trim().to_string());
+        out.push(lore_notation::unicode::numeric_pm(p.text.trim()).into_owned());
     }
     out
 }
@@ -344,7 +344,7 @@ pub(crate) fn place_with_profile(
                 keep("abstract.tex", &old)?;
                 done.replaced.push("Abstract".into());
             }
-            write_abstract(dir, &text)?;
+            write_abstract(dir, &lore_notation::unicode::numeric_pm(&text))?;
             done.sections.push((d.section.clone(), "Abstract".into()));
             continue;
         }
@@ -740,6 +740,7 @@ mod tests {
             });
         }
         let d = draft("Results", &["First.", "Second."]);
+        assert_eq!(section_paragraphs(&s, &draft("Results", &[r"2 \pm 1"]), true).last().unwrap(), r"2 \ensuremath{\pm} 1");
         assert_eq!(section_paragraphs(&s, &d, true), ["First.", "\\subsection{Evaluation}", "Second."]);
         assert_eq!(section_paragraphs(&s, &d, false)[0], "\\subsection{結果分析}");
         assert_eq!(section_paragraphs(&s, &draft("Results", &["第一組。"]), true)[0], "\\subsection{結果分析}");
