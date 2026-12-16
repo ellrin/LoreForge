@@ -1467,7 +1467,7 @@ async fn generate_flow_pdf(
         ..Default::default()
     };
 
-    let drafted = lore_flow::web::draft(&flow, &req)
+    let drafted = lore_flow::web::draft_with_sequence(&flow, &req, &it.supports)
         .await
         .map_err(|(_, msg)| format!("lore-flow draft 失敗：{msg}"))?;
     let spec = lore_flow::figure::FlowSpec::from_value(drafted["spec"].clone())
