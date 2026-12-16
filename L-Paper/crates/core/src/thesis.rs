@@ -164,7 +164,7 @@ mod tests {
         assert!(p.system.contains("Traditional Chinese") && p.system.contains("50 characters"));
         assert!(p.user.contains("Paper title: A title"));
         let en = prompt("A loss that keeps attention on the lesion", "", FALLBACK);
-        assert!(en.system.contains("written in English") && en.system.contains("30 words"));
+        assert!(en.system.contains("written in English") && en.system.contains(&format!("{} words", crate::meta::KEY_VALUE_MAX_WORDS)));
         let s = schema();
         assert_eq!(s["properties"]["problems"]["items"]["enum"].as_array().unwrap().len(), CODES.len());
         assert_eq!(s["required"], json!(["problems", "rewrites"]));
@@ -188,8 +188,14 @@ mod tests {
         assert_eq!(v.problems[0].label, "是問句，沒有立場");
         assert_eq!(v.rewrites.len(), MAX_REWRITES);
         assert!(!v.rewrites.iter().any(|r| r == kv), "the key value itself is not a suggestion");
-        let long = "word ".repeat(40);
-        assert!(parse(&format!(r#"{{"problems":[],"rewrites":["{long}"]}}"#), kv).rewrites.is_empty(), "over the limit");
+        for valid in [
+            "word ".repeat(crate::meta::KEY_VALUE_MAX_WORDS).trim_end().to_string(),
+            format!("{} CXR", "字".repeat(crate::meta::KEY_VALUE_MAX_CJK - 1)),
+        ] {
+            let over = format!("{valid} extra");
+            let reply = json!({"problems": [], "rewrites": [over, valid]});
+            assert_eq!(parse(&reply.to_string(), kv).rewrites, [valid]);
+        }
         assert_eq!(parse("not json", kv), Verdict::default(), "garbage: no advice, no error");
     }
 }
