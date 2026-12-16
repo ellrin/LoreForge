@@ -1250,6 +1250,15 @@ fn paper_has_real_float(dir: &Path, label: &str) -> bool {
         .any(|s| s.paragraphs.iter().any(|p| p.contains(&needle) && included_graphic_exists(dir, p)))
 }
 
+// A kept item explicitly assigned to a written paragraph can be lost
+// when a small model omits its reference. Never invent a link in the prose.
+fn missing_float_ref(report: &mut MaterializeReport, sess: &Session, label: &str) {
+    let Some(sk) = &sess.skeleton else { return };
+    if let Some(p) = sk.paras().find(|p| !p.text.trim().is_empty() && p.floats.iter().any(|l| l == label)) {
+        report.warnings.push(format!("{label} · 骨架已指定於段落 {}，稿中找不到引用位置，請核對後插入。", p.id));
+    }
+}
+
 fn paper_references_label(dir: &Path, label: &str) -> bool {
     let needle = format!("{{{label}}}");
     pc_core::open::sections(dir)
@@ -2327,6 +2336,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
         if !standin_exists && !referenced && !needs_cjk_refresh {
+            missing_float_ref(&mut report, sess, &it.label);
             continue;
         }
         if let Some(table_tex) = render_planned_table(dir, journal.as_deref(), sess, &it.label, &rich_caption, &it.evidence) {
@@ -2361,6 +2371,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
         if !standin_exists && !referenced {
+            missing_float_ref(&mut report, sess, &it.label);
             continue;
         }
 
@@ -2526,6 +2537,25 @@ mod tests {
         assert!(review_notice(&serde_json::json!({"issues": [], "incomplete": true})).is_some());
         let msg = review_notice(&serde_json::json!({"issues": [{"reason":"sample"}]})).unwrap();
         assert!(msg.contains('1') && !msg.contains("sample"));
+    }
+
+    #[test]
+    fn missing_references_point_to_the_written_paragraph_once() {
+        use pc_core::draft::skeleton::{Block, Para, Section};
+        let mut sess = Session::default();
+        let mut report = MaterializeReport::default();
+        let para = |id: &str, text: &str| Para {
+            id: id.into(), text: text.into(), floats: vec!["tab:a".into()], ..Default::default()
+        };
+        sess.skeleton.get_or_insert_with(Default::default).sections.push(Section {
+            blocks: vec![Block {
+                paras: vec![para("p1", ""), para("p2", "A."), para("p3", "B.")], ..Default::default()
+            }], ..Default::default()
+        });
+        missing_float_ref(&mut report, &sess, "tab:b");
+        missing_float_ref(&mut report, &sess, "tab:a");
+        assert_eq!(report.warnings.len(), 1);
+        assert!(report.warnings[0].contains("p2"));
     }
 
     #[test]
