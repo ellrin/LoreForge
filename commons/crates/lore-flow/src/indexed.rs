@@ -94,10 +94,18 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
         };
         let mut parents = BTreeSet::new();
         for from in row.inputs {
-            if from == 0 || from > i || !parents.insert(from) {
+            let row = i + 1;
+            if i == 0 {
+                return Err("Row 1 must have inputs: []. It has no preceding row.".into());
+            }
+            if from == 0 || from > i {
                 return Err(format!(
-                    "Row {} must refer only to distinct earlier rows (1-based)",
-                    i + 1
+                    "Row {row} cannot use input {from}. Use only 1..={i}, or [] for a source. Put prerequisites first and renumber links if reordered."
+                ));
+            }
+            if !parents.insert(from) {
+                return Err(format!(
+                    "Input {from} repeats on row {row}. List each real prerequisite only once."
                 ));
             }
             used.insert(from);
@@ -118,7 +126,10 @@ fn compile(reply: Value, kinds: &[String]) -> Result<Graph, String> {
         });
     }
     if used.len() != g.nodes.len() {
-        return Err("A step is disconnected. Supply its real input or output.".into());
+        let missing: Vec<_> = (1..=g.nodes.len()).filter(|n| !used.contains(n)).collect();
+        return Err(format!(
+            "Disconnected rows: {missing:?}. Supply their real inputs or reference them from later rows."
+        ));
     }
     g.validate(kinds).map_err(|e| e.to_string())?;
     Ok(g)
@@ -334,6 +345,16 @@ mod tests {
         }
         let v = json!({"nodes":[row("","a",&[]),row("","b\nend",&[1])]});
         assert!(compile(v, &["box".into()]).is_err());
+    }
+    #[test]
+    fn correction_points_at_the_fault_without_suggesting_a_link() {
+        let fault = |ids: &[usize]| {
+            let v = json!({"nodes":[row("","a",&[]),row("","b",ids)]});
+            compile(v, &["box".into()]).err().unwrap()
+        };
+        assert!(fault(&[2]).contains("Row 2 cannot use input 2"));
+        assert!(fault(&[1, 1]).contains("Input 1 repeats on row 2"));
+        assert!(fault(&[]).contains("[1, 2]"));
     }
     #[test]
     fn explicit_enablement_only() {
