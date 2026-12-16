@@ -276,7 +276,8 @@ label.h-plus { cursor: pointer; font-weight: 500; font-size: 12px; padding: 6px 
 .h-tags .tr.d2 { padding-left: 34px; font-size: 12px; grid-template-columns: 0 minmax(0, 1fr) auto; }
 .h-tags .tr.zero { color: var(--faint); font-weight: 400; }
 .h-cat { grid-template-columns: 216px minmax(320px, 1fr); }
-.h-cat.open { grid-template-columns: 204px minmax(300px, 1fr) minmax(360px, 38%); }
+/* Let the location column absorb the final few pixels before the single-pane breakpoint. */
+.h-cat.open { grid-template-columns: clamp(144px, 100% - 660px, 204px) minmax(300px, 1fr) minmax(360px, 38%); }
 
 /* Keep the section title readable without pushing the search off screen. */
 .h-head { flex-wrap: wrap; }
