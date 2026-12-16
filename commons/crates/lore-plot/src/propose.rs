@@ -523,9 +523,53 @@ pub(crate) fn sweep(a: &Ask) -> Option<LlmRequest> {
         vec![Message::user(msg.to_string())]).json(schema).max_tokens(300))
 }
 
+// A fully specified categorical grid. Keep the model out of row
+// selection, units and panel count even when its proposal parses.
+fn metric_grid(a: &Ask) -> Option<Vec<String>> {
+    let r = a.sentence.to_lowercase();
+    if a.tables.len() != 1 || !(r.contains("one bar chart per metric") || r.contains("每個指標一張長條圖")) {
+        return None;
+    }
+    let t = a.tables.values().next()?;
+    let mut used = std::collections::BTreeSet::new();
+    if !(2..=7).contains(&t.columns.len()) || t.rows.len() < 2
+        || t.columns.iter().any(|s| s.trim().is_empty() || s.ends_with("_sd") || !used.insert(s))
+        || t.rows.iter().any(|row| row.len()!=t.columns.len() || is_summary_row(row)
+            || row[1..].iter().any(|v| v.as_f64().is_none_or(|x| !x.is_finite()))) {
+        return None;
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for row in &t.rows {
+        let label = clean_tick_label(row[0].as_str()?);
+        if label.trim().is_empty() || !names.insert(label) { return None; }
+    }
+    Some(t.columns[1..].to_vec())
+}
+
 /// Ask the model; returns the spec and the engine that answered. One retry when the first
 /// reply names columns that are not there.
 pub async fn propose(llm: &dyn Llm, a: &Ask<'_>) -> Result<(Spec, String), String> {
+    if let Some(metrics) = metric_grid(a) {
+        let (id,t) = a.tables.first_key_value().ok_or("沒有資料")?;
+        let schema = json!({"type":"object","required":["metrics"],"additionalProperties":false,
+            "properties":{"metrics":{"type":"array","items":{"type":"string","enum":metrics},
+                           "minItems":1,"maxItems":metrics.len()}}});
+        let req = LlmRequest::chat("Order all metrics for a comparison figure. Keep paired outcomes adjacent.".to_string(),
+            vec![Message::user(json!({"metrics":metrics,"request":a.sentence}).to_string())]).json(schema).max_tokens(320);
+        let (order, engine) = llm.complete_json(TASK,req).await?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut panels = Vec::new();
+        for name in order["metrics"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .chain(metrics.iter().map(String::as_str)) {
+            if !metrics.iter().any(|v| v==name) { return Err("指標不存在".into()); }
+            if seen.insert(name) {
+                panels.push(json!({"type":"bar","table":id,"x":t.columns[0],"ylabel":name,
+                    "series":[{"y":name,"label":name}]}));
+            }
+        }
+        let cols = comparison_columns(panels.len());
+        return to_spec(&json!({"panels":panels,"grid_cols":cols}),a).map(|s|(s,engine));
+    }
     let req = request(a);
     let (v, engine) = llm.complete_json(TASK, req.clone()).await?;
     match to_spec(&v, a) {

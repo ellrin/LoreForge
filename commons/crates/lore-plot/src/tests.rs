@@ -897,3 +897,20 @@ fn valid_comparisons_keep_uncertainty_unless_explicitly_omitted() {
     assert!(build("comparison chart",json!({"y":"A","err":"B_sd"})).is_err());
     assert!(build("comparison chart",json!({"y":"A_sd"})).is_err());
 }
+
+#[test]
+fn explicit_metric_grid_uses_every_measure_once() {
+    let raw = b"group,A,B,C\nx,1,2,3\ny,2,3,4\n";
+    let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let ask = propose::Ask { tables:&tables, sentence:"每個指標一張長條圖", styles:&[], style:"clean", target:None, examples:&[] };
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let run = |order:Value| {
+        let fake = Fake(std::sync::Mutex::new(vec![json!({"metrics":order})]));
+        rt.block_on(propose::propose(&fake,&ask))
+    };
+    let (spec,_) = run(json!(["B","B"])).unwrap();
+    let labels: Vec<_> = spec.panels.iter().map(|p|p.series[0].y.as_deref().unwrap()).collect();
+    assert_eq!(labels,["B","A","C"]);
+    assert_eq!(spec.data["t"].rows,tables["t"].rows);
+    assert!(run(json!(["other"])).is_err());
+}
