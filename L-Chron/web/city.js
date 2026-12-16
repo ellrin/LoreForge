@@ -32,12 +32,12 @@ window.ChronCity = (function () {
     return blocks;
   }
 
-  function mount(canvas, rows, state, open) {
+  function mount(canvas, rows, state, open, preview = () => {}) {
     const c = canvas.getContext("2d");
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const blocks = buildings(rows);
     let theme, frame, last = 0, visible = false, hover = false, destroyed = false;
-    let focus = null, targets = [];
+    let focus = null, targets = [], surfaces = [];
     const color = (s, a) => s + Math.round(a * 255).toString(16).padStart(2, "0");
 
     function palette() {
@@ -89,16 +89,20 @@ window.ChronCity = (function () {
         }
       }
       const labels = [];
+      surfaces = [];
       const order = blocks.map(b=>({ b, floor: project(b.u,b.v)[1] })).sort((p,q)=>p.floor-q.floor);
       for (const { b } of order) {
         const { u,v,h,w,row } = b, r = w/2;
         const col = row ? theme[row.tone] : ice;
         const pts = [[u-r,v-r],[u+r,v-r],[u+r,v+r],[u-r,v+r]];
         const bottom = pts.map(p=>project(...p)), roof = pts.map(p=>project(...p,h));
+        // Keep the visible faces in paint order for picking, including overlaps.
+        const faces = [roof];
         // Only the two faces directed toward the camera are visible.
         for (const i of [si > 0 ? 1 : 3, co > 0 ? 2 : 0]) {
           const j = (i+1)%4;
           const face = [bottom[i],bottom[j],roof[j],roof[i]];
+          if (row) faces.push(face);
           if (b.activityOnly) {
             path(face, color(col,.92), .9, color(col,.055));
             const [x,y] = bottom[i], [X,Y] = bottom[j];
@@ -131,7 +135,13 @@ window.ChronCity = (function () {
         path(roof,color(col,row ? 1 : .34),.84,color(col,row ? .4 : .1));
         if (row) {
           const [x,y] = project(u,v,h);
-          labels.push({ x,y,row,col, roof, bottom });
+          surfaces.push({ faces, row });
+          if (focus === row.id) {
+            for (const face of faces) path(face,text,1.25,color(col,.15));
+            // A floating wireframe crown remains visible behind nearer towers.
+            for (const z of [5,9]) path(pts.map(p=>project(...p,h+z)),color(col,z===5?.88:.52),1.15);
+          }
+          labels.push({ x,y,row,col });
         }
       }
       targets = [];
@@ -139,7 +149,7 @@ window.ChronCity = (function () {
       const font = Math.max(10, Math.min(17, 12 * W / canvas.clientWidth / k));
       c.font = "600 " + font + "px Menlo, monospace";
       c.textAlign = "center";
-      for (const { x,y,row,col,roof,bottom } of labels.sort((a,b)=>a.y-b.y)) {
+      for (const { x,y,row,col } of labels.sort((a,b)=>a.y-b.y)) {
         const selected = focus === row.id;
         const half = c.measureText(row.code).width/2+4;
         const top = -H/(2*k)-47+font+4;
@@ -155,7 +165,7 @@ window.ChronCity = (function () {
         c.fillStyle = color(bg,.86); c.fillRect(X-half,Y-font,half*2,font+2);
         c.fillStyle = selected ? text : col;
         c.fillText(row.code,X,Y);
-        targets.push({ row, x:X, y:Y-font/2, half, roof, bottom });
+        targets.push({ row, x:X, y:Y-font/2, half });
       }
     }
 
@@ -165,9 +175,21 @@ window.ChronCity = (function () {
       const x = (e.clientX-box.left-box.width/2)/k, y = (e.clientY-box.top-box.height/2)/k-47;
       const tag = targets.find(t => Math.abs(x-t.x)<=t.half && Math.abs(y-t.y)<=12);
       if (tag) return tag.row;
-      return targets.slice().reverse().find(t => x>=Math.min(...t.roof.map(p=>p[0])) &&
-        x<=Math.max(...t.roof.map(p=>p[0])) && y>=Math.min(...t.roof.map(p=>p[1])) &&
-        y<=Math.max(...t.bottom.map(p=>p[1])))?.row;
+      // A bounding box also contains empty corners of a rotated tower.
+      const contains = face => {
+        let sign = 0;
+        for (let i=0;i<face.length;i++) {
+          const [a,b]=face[i], [u,v]=face[(i+1)%face.length];
+          const d=(u-a)*(y-b)-(v-b)*(x-a);
+          if (Math.abs(d)<1e-7) continue;
+          if (sign && Math.sign(d)!==sign) return false;
+          sign=Math.sign(d);
+        }
+        return sign !== 0;
+      };
+      for (let i=surfaces.length-1;i>=0;i--) {
+        if (surfaces[i].faces.some(contains)) return surfaces[i].row;
+      }
     }
     function tick(now) {
       if (!last || now-last >= 1000/24) {
@@ -186,11 +208,15 @@ window.ChronCity = (function () {
     const visibility = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); });
     size.observe(canvas); visibility.observe(canvas);
     canvas.onpointerenter = () => { hover = true; sync(); };
-    canvas.onpointerleave = () => { hover = false; focus=null; paint(); sync(); };
+    canvas.onpointerleave = () => {
+      hover = false; focus=null; canvas.title=""; canvas.style.cursor="";
+      preview(null); paint(); sync();
+    };
     canvas.onpointermove = e => {
       const item = hit(e);
       if ((item?.id ?? null) === focus) return;
       focus = item?.id ?? null;
+      preview(item ?? null);
       canvas.title = item ? item.name : "";
       canvas.style.cursor = item ? "pointer" : "";
       paint();

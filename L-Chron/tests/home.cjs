@@ -59,6 +59,38 @@ async function run() {
     await p.waitForFunction(()=>ChronOverview.view.angle>.65);
     assert.equal(await p.locator(".ov-meter").count(),8);
     await shot("home");
+    const selectedName = () => p.locator(".ov-focus h2").textContent();
+    const homeName = await selectedName();
+    const noteTarget = await p.locator(".ov-destination").inputValue();
+    const other = p.locator(".ov-link").nth(2);
+    const otherName = await other.locator("b").textContent();
+    assert.notEqual(otherName, homeName);
+    await other.focus();
+    assert.equal(await selectedName(),otherName);
+    await p.locator("#qin").focus();
+    assert.equal(await selectedName(),homeName);
+    await p.locator("#qin").fill("尚未送出");
+    await other.hover();
+    assert.equal(await selectedName(),otherName);
+    await shot("linked");
+    await p.mouse.move(10,10);
+    assert.equal(await selectedName(),homeName);
+    const tower = await ev(()=>{
+      const c=document.querySelector(".ov-city"), b=c.getBoundingClientRect();
+      c.dispatchEvent(new PointerEvent("pointerenter"));
+      for (let y=.16;y<.9;y+=.04) for (let x=.14;x<.91;x+=.04) {
+        c.dispatchEvent(new PointerEvent("pointermove",{clientX:b.left+x*b.width,clientY:b.top+y*b.height}));
+        if (c.title) return c.title;
+      }
+    });
+    assert.ok(tower);
+    assert.equal(await selectedName(),tower);
+    assert.equal(await p.locator(".ov-item.selected b").first().textContent(),tower);
+    await ev(()=>document.querySelector(".ov-city").dispatchEvent(new PointerEvent("pointerleave")));
+    assert.equal(await selectedName(),homeName);
+    assert.equal(await p.locator(".ov-destination").inputValue(),noteTarget);
+    assert.equal(await p.locator("#qin").inputValue(),"尚未送出");
+    await p.locator("#qin").fill("");
     await p.locator(".ov-city").hover();
     const angle = await ev(()=>ChronOverview.view.angle);
     await p.waitForTimeout(150);

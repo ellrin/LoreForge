@@ -116,6 +116,19 @@ window.ChronOverview = (function () {
       if (active && !get("#qin").value && !get("#qprev").children.length) dest.value=active.id;
       detail();
     }
+    // Preview never changes the destination of an in-progress quick note.
+    function preview(row) {
+      const r = row ?? active, box = get(".ov-focus");
+      if (!r || !box || view.trend) return;
+      for (const el of host.querySelectorAll(".ov-rows .ov-item")) el.classList.toggle("selected", +el.dataset.index===r.index);
+      if (rows.length <= 3) get(".ov-companion").innerHTML = trendHtml(r);
+      box.className = "ov-focus ov-" + r.tone;
+      box.querySelector("small").textContent = (r===leader?"近 7 日最常記錄":"近 7 日")+"　／　"+r.code;
+      const title=box.querySelector("h2");
+      title.title=title.textContent=r.name;
+      const progress=r.pct==null ? "" : Math.round(r.pct)+"%"+(r.incomplete?"*":"")+"　·　";
+      box.querySelector("span").textContent=(row ? progress : "")+(r.days==null?"紀錄讀取失敗":r.days+" / 7 天");
+    }
     function detail() {
       stop();
       for (const el of host.querySelectorAll(".ov-rows .ov-item")) el.classList.toggle("selected", +el.dataset.index===active?.index);
@@ -139,7 +152,7 @@ window.ChronOverview = (function () {
         </div>${view.trend ? trendHtml(r) : '<canvas class="ov-city" role="img" aria-label="專案進度城市，塔高表示進度"></canvas>'}
         <div class="ov-foot"><small>${view.trend?"色深代表筆數":current.some(r=>r.pct==null && !r.incomplete)?"實塔為進度，線框為近七日活動":"塔高　／　目標進度"}</small>
         ${nearest ? `<button class="ov-${nearest.tone}" data-index="${nearest.index}" data-open="milestones">${esc(nearest.name)}　${label(nearest)}</button>`:""}</div>`;
-      if (!view.trend) city = ChronCity.mount(get(".ov-city"),current,view,id=>open(id,"dashboard"));
+      if (!view.trend) city = ChronCity.mount(get(".ov-city"),current,view,id=>open(id,"dashboard"),preview);
     }
     get(".ov-body").onclick = e => {
       const b=e.target.closest("button");
@@ -163,11 +176,25 @@ window.ChronOverview = (function () {
         city?.sync();
       }
     };
-    get(".ov-rows").onmouseover = e => {
-      const row = e.target.closest("[data-index]");
-      if (row && !row.contains(e.relatedTarget)) city?.highlight(rows[row.dataset.index].id);
-    };
-    get(".ov-rows").onmouseleave = () => city?.highlight(null);
+    const rowList=get(".ov-rows");
+    function showRow(e) {
+      const el=e.target.closest(".ov-item[data-index]");
+      if (!city || !el || el.contains(e.relatedTarget)) return;
+      const row=rows[el.dataset.index];
+      city.highlight(row.id);
+      preview(row);
+    }
+    function resetRow() {
+      if (!city) return;
+      city.highlight(null);
+      preview(null);
+    }
+    rowList.onmouseover=showRow;
+    rowList.onmouseleave=resetRow;
+    rowList.addEventListener("focusin",showRow);
+    rowList.addEventListener("focusout",e=>{
+      if (!e.target.closest(".ov-item")?.contains(e.relatedTarget)) resetRow();
+    });
     draw();
     return () => { stop(); get(".ov-body").onclick=null; };
   }
