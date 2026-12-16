@@ -588,8 +588,8 @@ function renderOverlay(guides = [], overrideObjs = null) {
   }
   for (const g of guides) {
     const d = document.createElement("div");
-    d.className = `guide ${g.v ? "v" : "h"}`;
-    if (g.v) d.style.left = `${sx(g.v)}px`; else d.style.top = `${sx(g.h)}px`;
+    d.className = `guide ${g.v != null ? "v" : "h"}`;
+    if (g.v != null) d.style.left = `${sx(g.v)}px`; else d.style.top = `${sx(g.h)}px`;
     ov.append(d);
   }
 }
@@ -902,7 +902,7 @@ const gridStep = IN / 8;
 let drag = null;
 
 function onPointerDown(ev) {
-  if (ev.button !== 0 || !slide()) return;
+  if (drag || ev.button !== 0 || !slide()) return;
   const vp = $("#viewport");
   const onPaper = $("#paperWrap").contains(ev.target);
   if (!onPaper && ev.target !== vp) return;
@@ -971,13 +971,19 @@ function onPointerDown(ev) {
 function startMarquee(ev, p) {
   ev.preventDefault();
   window.getSelection?.()?.removeAllRanges();
+  const previous = [...S.sel];
   if (!ev.shiftKey) S.sel = [];
-  drag = { kind: "marquee", p0: p, p, add: ev.shiftKey ? [...S.sel] : [], live: true };
+  drag = { kind: "marquee", previous, p0: p, p, add: ev.shiftKey ? [...S.sel] : [], live: true };
   renderOverlay();
   renderSide();
   capture(ev);
 }
 function capture(ev) {
+  drag.pointer = ev.pointerId;
+  if (drag.kind === "adj" || drag.kind === "crop") {
+    drag.hadValue = Object.hasOwn(drag.o, drag.kind);
+    drag.oldValue = drag.o[drag.kind];
+  }
   document.body.classList.add("dragging");
   window.getSelection?.()?.removeAllRanges();
   try { $("#viewport").setPointerCapture(ev.pointerId); } catch {}
@@ -1021,6 +1027,7 @@ function liveConnectors(d) {
 }
 
 function onPointerMove(ev) {
+  if (drag?.pointer != null && drag.pointer !== ev.pointerId) return;
   if (!drag) {
     if (S.tool.startsWith("conn") && slide() && $("#paperWrap").contains(ev.target)) showSites(nearestSite(toEmu(ev), null, true));
     return;
@@ -1229,16 +1236,34 @@ function cropTo(d, p) {
   $("#overlay").prepend(g);
 }
 
+// Cancel live edits locally. Committing an interrupted gesture would also
+// destroy the redo stack and can create a stray shape on a touch device.
+function cancelDrag(d) {
+  d.cloneEls?.forEach(el => el.remove());
+  if (d.kind === "move" && !d.duped) {
+    for (const s of d.starts) s.o.frame = s.f;
+  }
+  if (d.f0) d.o.frame = d.f0;
+  if (d.kind === "adj" || d.kind === "crop") {
+    if (d.hadValue) d.o[d.kind] = d.oldValue;
+    else delete d.o[d.kind];
+  }
+  if (d.kind === "marquee") S.sel = d.previous ?? d.add;
+  renderCanvas();
+  renderSide();
+}
 async function onPointerUp(ev) {
+  if (drag?.pointer != null && drag.pointer !== ev?.pointerId) return;
   document.body.classList.remove("dragging");
   if (!drag) return;
   const d = drag;
   drag = null;
   clearTimeout(d.connTimer);
   $$(".site").forEach((s) => s.remove());
+  if (ev?.type === "pointercancel" || ev?.type === "lostpointercapture") return cancelDrag(d);
   if (d.kind === "move" && d.duped) {
     d.cloneEls?.forEach((el) => el.remove());
-    if (ev?.type === "pointercancel" || !d.moved) { renderOverlay(); return; }
+    if (!d.moved) { renderOverlay(); return; }
     const ops = d.cloneObjs.map((o) => ({ op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: o }));
     const ok = await commit(ops, "拖曳再製");
     if (ok === true) {
@@ -2147,6 +2172,13 @@ async function ungroup() {
 }
 
 function onKey(ev) {
+  if (drag && ev.key === "Escape") {
+    ev.preventDefault();
+    const pointerId = drag.pointer;
+    onPointerUp({ type: "pointercancel", pointerId });
+    try { $("#viewport").releasePointerCapture(pointerId); } catch {}
+    return;
+  }
   const t = ev.target;
   if (S.editing || S.editingCell) return;
   if (t.closest?.("input, textarea, select, [contenteditable='true'], dialog")) return;
@@ -2817,6 +2849,9 @@ function wire() {
   vp.addEventListener("pointermove", onPointerMove);
   vp.addEventListener("pointerup", onPointerUp);
   vp.addEventListener("pointercancel", onPointerUp);
+  vp.addEventListener("lostpointercapture", e => {
+    if (e.target === vp && drag) onPointerUp(e);
+  });
   vp.addEventListener("dblclick", onDblClick);
   // Full canvas right-click menu (DeckCraft context_click semantics)
   vp.addEventListener("contextmenu", (e) => {
