@@ -297,6 +297,28 @@ pub fn to_spec(reply: &Value, a: &Ask) -> Result<Spec, String> {
     if panels.is_empty() {
         return Err("模型沒有給任何一格".into());
     }
+    // The importer preserves ± as two columns. A fluent first response can
+    // omit the second one and still validate, silently losing uncertainty.
+    if let Some((_, metrics)) = paired_comparison(a) {
+        let (_, table) = a.tables.first_key_value().ok_or("沒有資料")?;
+        for p in &mut panels {
+            if !matches!(p["type"].as_str(), Some("bar" | "line"))
+                || p["x"].as_str() != Some(table.columns[0].as_str()) || p["opts"]["mode"] == "stacked" {
+                continue;
+            }
+            for series in p["series"].as_array_mut().into_iter().flatten() {
+                let Some(y) = series["y"].as_str() else { continue };
+                if !metrics.iter().any(|name| name == y) {
+                    return Err("比較圖必須選擇量測欄，不能單獨使用誤差欄".into());
+                }
+                let err = format!("{y}_sd");
+                if series["err"].as_str().is_some_and(|e| e != err) {
+                    return Err(format!("量測欄 {y} 的誤差欄應為 {err}"));
+                }
+                series["err"] = err.into();
+            }
+        }
+    }
     let cleaned_tables: BTreeMap<String, Table> = a.tables.iter().map(|(k, t)| {
         let mut used = panels.iter().filter(|p| p["data"].as_str() == Some(k.as_str())).peekable();
         let bar_only = used.peek().is_some() && used.all(|p| p["type"] == "bar" && p["x"].as_str() == t.columns.first().map(String::as_str));
@@ -436,6 +458,11 @@ pub(crate) fn comparison_columns(n: usize) -> usize {
 // never values, error bars or a synthetic category.
 fn paired_comparison(a: &Ask) -> Option<(LlmRequest, Vec<String>)> {
     let request = a.sentence.to_lowercase();
+    if ["no error", "without error", "omit error", "hide error", "means only", "mean only",
+        "no sd", "without sd", "不顯示誤差", "不要誤差", "不畫誤差", "僅平均", "只畫平均"]
+        .iter().any(|term| request.contains(term)) {
+        return None;
+    }
     if a.tables.len() != 1 || !(request.contains("comparison chart") || request.contains("比較圖")) {
         return None;
     }

@@ -879,3 +879,21 @@ fn numeric_sweep_retry_keeps_spacing_and_separates_units() {
     let ask = propose::Ask { tables:&tables, sentence:"comparison chart", styles:&[], style:"clean", target:None, examples:&[] };
     assert!(propose::sweep(&ask).is_none());
 }
+
+#[test]
+fn valid_comparisons_keep_uncertainty_unless_explicitly_omitted() {
+    let raw = b"group,A,A_sd,B,B_sd\nx,1,0.1,2,0.2\ny,2,0.2,3,0.3\n";
+    let tables = BTreeMap::from([("t".into(), data::import("a.csv",raw).unwrap().remove(0))]);
+    let build = |sentence:&str, series: Value| {
+        let ask = propose::Ask { tables:&tables, sentence, styles:&[], style:"clean", target:None, examples:&[] };
+        propose::to_spec(&json!({"panels":[{"type":"bar","x":"group","series":[series]}]}), &ask)
+    };
+    let a = build("comparison chart",json!({"y":"A"})).unwrap();
+    assert_eq!(a.panels[0].series[0].err.as_deref(),Some("A_sd"));
+    assert_eq!(a.data["t"].rows,tables["t"].rows);
+    for ask in ["comparison chart without error bars","比較圖，只畫平均值","plot A"] {
+        assert!(build(ask,json!({"y":"A"})).unwrap().panels[0].series[0].err.is_none());
+    }
+    assert!(build("comparison chart",json!({"y":"A","err":"B_sd"})).is_err());
+    assert!(build("comparison chart",json!({"y":"A_sd"})).is_err());
+}
