@@ -7,6 +7,47 @@ use std::collections::BTreeSet;
 
 type Choice = (FlowSpec, Figure, Graph, Report);
 
+/// A two-node receiving panel can place its independent side input
+/// below the merge. Never infer this pattern from synthetic relay nodes.
+fn lower_side_input(original: &Graph, trial: &mut Graph, from: &str, to: &str) -> Option<()> {
+    use crate::EdgeKind::{Cross, Data, Side};
+    let dst = &original.nodes[original.node_index(to)?];
+    let panel = &dst.panel;
+    if panel.is_empty() || original.nodes[original.node_index(from)?].panel == *panel
+        || !original.align.is_empty() || !original.arrange.is_empty()
+        || !original.template.is_empty()
+        || !original.panels.iter().find(|p| p.id == *panel)?.dir.is_empty()
+        || !original.edges.iter().any(|e| e.from == from && e.to == to && matches!(e.kind, Data | Cross))
+    {
+        return None;
+    }
+    let local = |g: &Graph| g.nodes.iter().filter(|n| n.panel == *panel).count() == 2;
+    if !local(original) || !local(trial) { return None; }
+    let src = &original.nodes.iter().find(|n| n.panel == *panel && n.id != to)?.id;
+    if !original.edges.iter().any(|e| e.from == *src && e.to == to && e.kind == Side)
+        || original.edges.iter().any(|e| e.to == *src || e.from == *src && e.to != to || e.from == to)
+    {
+        return None;
+    }
+    for g in [original, &*trial] {
+        for id in [src.as_str(), to] {
+            let n = &g.nodes[g.node_index(id)?];
+            if n.panel != *panel || crate::contracts::rigid(n)
+                || ["lane", "col", "branch_slot"].iter().any(|k| n.params.contains_key(*k))
+                || g.regions.iter().any(|r| r.members.contains(&n.id))
+            {
+                return None;
+            }
+        }
+    }
+    for (id, row) in [(src.as_str(), 1), (to, 0)] {
+        let i = trial.node_index(id)?;
+        trial.nodes[i].params.insert("col".into(), json!(0));
+        trial.nodes[i].params.insert("lane".into(), json!(row));
+    }
+    Some(())
+}
+
 /// An explicit page arrangement is necessary here. Changing the DSL's
 /// arrangement alone leaves the page renderer free to choose the same row.
 pub(crate) fn draft(
@@ -89,7 +130,7 @@ pub(crate) fn draft(
             .collect();
         let rank = |c: &Choice| (c.1.built.warnings.len(), complexity(&c.1));
         let mut trials = policy.port_trials;
-        for edge in bad {
+        for &edge in &bad {
             if trials == 0 || best.1.built.warnings.is_empty() {
                 break;
             }
@@ -171,6 +212,31 @@ pub(crate) fn draft(
             }
             if let Some(n) = next {
                 best = n
+            }
+        }
+        // A side input above its receiving node can occupy the only
+        // approach from the previous row. Try one local inversion within
+        // the remaining budget, retaining all edges and published text.
+        for edge in bad {
+            if trials == 0 || best.1.built.warnings.is_empty() { break; }
+            if best.0.other.contains_key("auto_ports_v1") || !best.1.routes.iter().any(|r| r.edge == edge && r.bends() > 3) { continue; }
+            let Some(e) = best.2.edges.get(edge) else { continue };
+            let (Some(a), Some(b)) = (best.2.node_index(&e.from), best.2.node_index(&e.to)) else { continue };
+            if best.1.layout.nodes[a].rect.bottom() >= best.1.layout.nodes[b].rect.y { continue; }
+            let Ok(mut trial) = best.0.graph(&cat.library) else { continue };
+            if lower_side_input(&original, &mut trial, &e.from, &e.to).is_none() { continue; }
+            let mut candidate = best.0.clone();
+            candidate.dsl = dsl::to_dsl(&trial);
+            trials -= 1;
+            if let Some(next) = check(candidate) {
+                let (w, (a, b, c)) = rank(&next);
+                let (warnings, (forced, cross, bends)) = rank(&best);
+                let width = best.0.page.as_ref().map_or(1., |p| p.width_pt);
+                if w < warnings && a <= forced && b <= cross && c <= bends
+                    && measured(&next.0, &next.1, width).0 + 1e-6 >= measured(&best.0, &best.1, width).0
+                {
+                    best = next;
+                }
             }
         }
         // A short secondary route can cross an unrelated row even when
@@ -295,6 +361,25 @@ pub(crate) fn draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_independent_unpinned_pair_can_yield_the_upper_inlet() {
+        let src = "fig x\npanel a \"A\"\nx: box \"Source\"\nend\npanel b \"B\"\ny: image \"Other\"\nz: box \"Result\"\nend\nx -> z\ny -> z : side";
+        let g = dsl::parse(src).unwrap();
+        let mut t = g.clone();
+        assert!(lower_side_input(&g, &mut t, "x", "z").is_some());
+        assert_eq!(t.edges, g.edges);
+        assert_eq!(t.nodes[1].num("lane"), Some(1.));
+        assert_eq!(t.nodes[2].num("lane"), Some(0.));
+        assert!(lower_side_input(&g, &mut t, "x", "z").is_none());
+        for text in [src.replace("Other\"", "Other\" col=1"), src.replace(": side", ": data"),
+            src.replace("y: image", "w: box \"Third\"\ny: image"), format!("{src}\nx -> y")] {
+            let pinned = dsl::parse(&text).unwrap();
+            let mut same = pinned.clone();
+            assert!(lower_side_input(&pinned, &mut same, "x", "z").is_none());
+            assert_eq!(same, pinned);
+        }
+    }
 
     fn sample() -> FlowSpec {
         FlowSpec {
