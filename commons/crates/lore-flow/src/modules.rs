@@ -1176,17 +1176,28 @@ fn gen_feature_stack(n: &Node, cx: &Ctx) -> Core {
             objs.push(poly("side", &[(fw, dy), (fw + dx, 0.0), (fw + dx, fh), (fw, fh + dy)], true, p, s));
             let (p, s) = fa(0.0);
             objs.push(shape("front", "rect", 0.0, dy, fw, fh, p, s));
-            let ty = cx.small(&cx.theme.colors.muted);
-            let mut ty = ty;
+            let mut ty = cx.small(&cx.theme.colors.muted);
             ty.size *= 0.85;
-            let (o, _, th) = cx.text("H", "$H$", &ty, -cx.s(4.0), dy + fh / 2.0 - ty.size * 0.62);
-            objs.push(o);
-            let (o, _, _) = cx.text("W", "$W$", &ty, fw / 2.0, dy + fh + cx.s(0.5));
-            objs.push(o);
-            let (o, _, _) = cx.text("C", "$C$", &ty, fw + dx * 0.5 + cx.s(5.0), fh + dy * 0.3);
-            objs.push(o);
-            let _ = th;
-            Core { w: fw + dx, h: fh + dy, objs, label: LabelPos::Below, ..Default::default() }
+            let (w, h, gap) = (fw + dx, fh + dy, cx.s(1.0));
+            // Keep the dimension letters clear of the centre-line ports.
+            let (mut height, tw, th) = cx.text("H", "$H$", &ty, 0.0, 0.0);
+            height.frame.x = emu(-tw - gap);
+            height.frame.y = emu(h * 0.5 - th - gap);
+            let (mut width, tw, _) = cx.text("W", "$W$", &ty, fw * 0.5, h + gap);
+            width.frame.x = width.frame.x.min(emu(w * 0.5 - tw - gap));
+            let (mut channels, _, _) = cx.text("C", "$C$", &ty, 0.0, fh + dy * 0.5 + gap);
+            channels.frame.x = emu(fw + dx * 0.5 + gap);
+            objs.extend([height, width, channels]);
+            // Reserve space for labels in the layout and SVG, while keeping the
+            // attachment rectangle on the original tensor faces.
+            let bounds = lore_canvas::geom::bounds(objs.iter().map(|o| &o.frame));
+            let side = (-bounds.x).max(bounds.x + bounds.w - emu(w)).max(0);
+            for o in &mut objs {
+                o.frame.x += side;
+                o.frame.y -= bounds.y;
+            }
+            let art = (side as f64 / EMU_PT, -bounds.y as f64 / EMU_PT, w, h);
+            Core { w: w + 2.0 * art.0, h: bounds.h as f64 / EMU_PT, objs, art: Some(art), label: LabelPos::Below, ..Default::default() }
         }
         "grid" => {
             // the front map shows its pixels
@@ -2618,6 +2629,30 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn feature_cube_keeps_dimension_labels_inside_and_ports_on_the_tensor() {
+        let mut n = crate::sheet::sample("feature-stack", "cube");
+        n.label = "Channels".into();
+        for (size, scale) in [(8.0, 0.55), (34.0, 1.0), (65.0, 1.7)] {
+            n.params.insert("size".into(), size.into());
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k: scale, symmetric: false, image_size: &no_images,
+            };
+            let b = make(&n, &cx);
+            let part = |name: &str| &b.objs.iter().find(|o| o.name == name).unwrap().frame;
+            let port = part("port");
+            let faces = lore_canvas::geom::bounds(["front", "top", "side"].iter().map(|name| part(name)));
+            assert_eq!((port.x, port.y), (faces.x, faces.y));
+            assert!((port.w - faces.w).abs() <= 1 && (port.h - faces.h).abs() <= 1);
+            for name in ["H", "W", "C"] {
+                let f = part(name);
+                assert!(f.x >= 0 && f.y >= 0 && f.x + f.w <= emu(b.w) + 1, "{name} at {size} pt");
+                assert!(f.y + f.h < part("label").y && f.y + f.h < emu(b.h), "{name} at {size} pt");
+            }
+        }
+    }
 
     #[test]
     fn a_line_and_its_triangle_become_one_arrow() {
