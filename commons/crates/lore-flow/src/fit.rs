@@ -114,6 +114,7 @@ fn balance(s: &str, limit: f64) -> Option<String> {
                 || right.is_empty()
                 || left.ends_with(char::is_whitespace)
                 || right.starts_with(char::is_whitespace)
+                || right.starts_with(['%', '_', '&', '#'])
                 || left.ends_with(char::is_numeric)
             {
                 return None;

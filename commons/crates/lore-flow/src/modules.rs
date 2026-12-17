@@ -2315,7 +2315,7 @@ pub const PARAMS: &[&str] = &[
     // brace
     "thick", "ends", "heads", "gathers", "toward",
     // saved drawings
-    "texts",
+    "texts", "outlet",
 ];
 
 /// Whether some kind reads node parameter `k` ([`PARAMS`], `text.<name>`, the crate's `_…`).
@@ -2395,7 +2395,7 @@ pub fn label_lines(s: &str, size: f64, picture_w: f64) -> String {
         }
         r += size * 0.5;
     }
-    best.join("\\\\")
+    best.into_iter().reduce(|left, right| text::break_before(&left, &right)).unwrap_or_default()
 }
 
 /// The widest a label under or over a picture is written on one line, in text sizes (a wider

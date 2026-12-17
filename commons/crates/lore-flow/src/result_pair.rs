@@ -68,7 +68,7 @@ pub(crate) fn propose(g: &Graph) -> Option<(Graph, Value)> {
     let mut alt = g.clone();
     let keep = &mut alt.nodes[i];
     let trace = json!({"id":keep.id,"members":[{"id":keep.id,"label":keep.label},{"id":other.id,"label":other.label}]});
-    keep.label = format!("{}\\\\{}", keep.label, other.label);
+    keep.label = crate::text::break_before(&keep.label, &other.label);
     alt.nodes.retain(|n| n.id != other.id);
     alt.edges.retain(|e| e.to != other.id);
     Some((alt, trace))

@@ -421,7 +421,7 @@ pub fn apply(g: &Graph, c: &Command) -> Result<(Graph, Vec<String>), Clash> {
             let Some(k) = found else {
                 return Err(clash(format!("{a} 的字（{flat}）裡沒有可以在「{before}」前斷行的地方"), vec![a.clone()]));
             };
-            g2.nodes[i].label = format!("{}\\\\{}", flat[..k].trim_end(), &flat[k..]);
+            g2.nodes[i].label = crate::text::break_before(flat[..k].trim_end(), &flat[k..]);
             g2.nodes[i].params.insert("stated".into(), json!(true));
             Ok((g2, vec![format!("{a}：在「{before}」前斷行")]))
         }

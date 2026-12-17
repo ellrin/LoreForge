@@ -652,7 +652,7 @@ pub fn title_lines(title: &str, size: f64) -> String {
     }
     let mid = title.len() / 2;
     match title.char_indices().filter(|(_, c)| *c == ' ').min_by_key(|(i, _)| i.abs_diff(mid)) {
-        Some((i, _)) => format!("{}\\\\{}", title[..i].trim_end(), title[i + 1..].trim_start()),
+        Some((i, _)) => crate::text::break_before(title[..i].trim_end(), title[i + 1..].trim_start()),
         None => title.to_string(),
     }
 }
