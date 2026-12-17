@@ -999,6 +999,83 @@
     return parts.join("\n\n");
   }
 
+  // Private paper photographs never enter a graph, request to an assistant, or
+  // saved module. A reference changes only the contents of a measured slot.
+  function photoSource(value) {
+    return typeof value === "string" && value.length < 12 * 1024 * 1024 &&
+      /^data:image\/(png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[A-Za-z0-9+/]*={0,2}$/.test(value);
+  }
+  function photoKey(dsl, id, slot) {
+    const re = nodeLineRe(id);
+    const module = String(dsl ?? "").split("\n").map(line => re.exec(line)).find(Boolean)?.[4];
+    if (!module || !/^(?:[1-9]|[1-5]\d|6[0-4])$/.test(slot)) return null;
+    const params = dslGetNodeParams(dsl, id);
+    return JSON.stringify([id, module, params.style || "", params.look || "", slot]);
+  }
+  function photoPlaces(root, dsl) {
+    const places = [];
+    for (const el of root.querySelectorAll("[data-photo-slot]")) {
+      const node = el.closest("[data-node-id]");
+      const id = node?.getAttribute("data-node-id");
+      const slot = el.getAttribute("data-photo-slot");
+      const key = id && photoKey(dsl, id, slot);
+      const box = (el.getAttribute("data-photo-box") || "").split(" ").map(Number);
+      if (key && box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0)
+        places.push({ el, node, id, slot, key, box });
+    }
+    return places;
+  }
+  function photoColumns(slots) {
+    // Preserve actual rows on a contact sheet. Stacked frames have
+    // overlapping, staggered positions, so give them a compact index.
+    const first = slots[0];
+    const n = slots.filter(s => Math.abs(s.box[1] - first.box[1]) < 0.1).length;
+    if (n > 1 && n <= 8 && slots.length % n === 0 &&
+        slots.every((s, i) => Math.abs(s.box[0] - slots[i % n].box[0]) < 0.1 &&
+          Math.abs(s.box[1] - slots[i - i % n].box[1]) < 0.1)) return n;
+    return Math.min(6, slots.length);
+  }
+  function bindPhotos(root, dsl, photos) {
+    const visible = {};
+    if (!photos || !Object.keys(photos).length) return visible;
+    for (const {el, node, slot, key, box} of photoPlaces(root, dsl)) {
+      if (!photoSource(photos[key])) continue;
+      const image = el.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "image");
+      for (const [i,k] of ["x","y","width","height"].entries()) image.setAttribute(k, box[i]);
+      image.setAttribute("preserveAspectRatio","xMidYMid meet");
+      image.setAttribute("href",photos[key]);
+      // Keep the coloured boundary (e.g. accepted/rejected) on top, and
+      // never crop or stretch a scientific image to match the template.
+      for (const d of node.querySelectorAll('[data-photo-detail="'+slot+'"]')) d.setAttribute("display", "none");
+      for (const p of el.querySelectorAll("path,rect")) p.setAttribute("fill", "none");
+      el.parentNode.insertBefore(image, el);
+      visible[key] = photos[key];
+    }
+    return visible;
+  }
+  function paperParts(spec) {
+    const { paper_photos_v1: photos, ...drawing } = spec;
+    return { drawing, photos: Object.fromEntries(Object.entries(photos || {}).filter(([,v]) => photoSource(v))) };
+  }
+  async function privatePhoto(file) {
+    if (!file || file.size > 16 * 1024 * 1024 || !["image/png","image/jpeg"].includes(file.type))
+      throw Error("請選擇 16 MB 以內的 PNG 或 JPEG。");
+    const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    const png = bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71;
+    if (!png && !(bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)) throw Error("影像格式不符。");
+    const bitmap = await createImageBitmap(file);
+    try {
+      if (bitmap.width * bitmap.height > 24000000) throw Error("圖片過大，請先縮小影像。");
+      // Strip metadata locally. Do not downsample diagnostic images.
+      const c = document.createElement("canvas");
+      c.width = bitmap.width; c.height = bitmap.height;
+      c.getContext("2d").drawImage(bitmap, 0, 0);
+      const src = c.toDataURL("image/png");
+      if (!photoSource(src)) throw Error("無損轉存後影像過大，請選擇較小的圖片。");
+      return src;
+    } finally { bitmap.close(); }
+  }
+
   /**
    * The figure for a paper: its print size in mm, every line holding LaTeX set again with TeX glyphs
    * (KaTeX flattened into SVG by the shared commons/ui/mathsvg.js, as the plotting tool does), so the
@@ -1006,13 +1083,14 @@
    */
   LF.paperSvg = async function ({ spec, api = "/flow/api", doc = "", macros = {} }) {
     const base = api.replace(/\/api$/, "");
-    const r = await fetch(`${api}/svg`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec, doc, tex: true }) });
+    const r = await fetch(`${api}/svg`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec: paperParts(spec).drawing, doc, tex: true }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status}`);
     const text = await r.text();
     if (!window.LoreMathSvg) await new Promise((ok, no) => { const sc = h("script", { src: `${base}/mathsvg.js` }); sc.onload = ok; sc.onerror = () => no(new Error("讀不到 mathsvg.js")); document.head.append(sc); });
     const MS = window.LoreMathSvg;
     await MS.loadKatex(`${base}/katex/`);
     const dom = new DOMParser().parseFromString(text, "image/svg+xml");
+    bindPhotos(dom, spec.dsl, paperParts(spec).photos);
     const lines = [...dom.querySelectorAll("text[data-tex]")];
     const fontOf = (el) => {
       const f = el.getAttribute("data-font") || "";
@@ -1044,7 +1122,11 @@
     const api = opts.api ?? "/flow/api";
     const base = api.replace(/\/api$/, "");
     const frame = opts.frame ?? opts.spec?.frame ?? (opts.target === "paper" ? [496, 300] : [672, 357]);
-    const initSpec = opts.spec ? clone(opts.spec) : { lore_flow: 1, dsl: "", frame };
+    const initial = paperParts(opts.spec || { lore_flow: 1, dsl: "", frame });
+    const initSpec = clone(initial.drawing);
+    // Only a paper can keep the data. History holds immutable references,
+    // avoiding hundreds of copies during a drag.
+    let photos = opts.target === "paper" ? initial.photos : {};
     initSpec.dsl = initSpec.dsl ?? "";
     initSpec.frame = initSpec.frame ?? frame;
 
@@ -1361,12 +1443,20 @@
       if (S.info?.error) { toast(S.info.error, { err: true }); return; }
       doneB.disabled = true;
       try {
+        const submitted = photos;
+        let checkedSvg = "";
         const spec = clone(S.spec);
         if (!spec.timeline) {
           const checked = await post(api, "/preview", { spec, doc: opts.doc ?? "", width: 1200 });
           if (checked.error) throw Error(checked.error);
+          checkedSvg = checked.svg;
           if (checked.contracts?.issues?.length) throw Error(checked.contracts.issues.join("；"));
-          if (JSON.stringify(S.spec) !== JSON.stringify(spec)) throw Error("圖已改變，請再儲存一次");
+          if (JSON.stringify(S.spec) !== JSON.stringify(spec) || submitted !== photos) throw Error("圖已改變，請再儲存一次");
+        }
+        if (!spec.timeline && Object.keys(photos).length) {
+          const visible = Object.fromEntries(photoPlaces(new DOMParser().parseFromString(checkedSvg, "image/svg+xml"), spec.dsl)
+            .filter(p => photos[p.key]).map(p => [p.key, photos[p.key]]));
+          if (Object.keys(visible).length) spec.paper_photos_v1 = visible;
         }
         const ok = await opts.save({ spec });
         if (ok === true) close({ spec });
@@ -1378,6 +1468,7 @@
       }
     };
     const onKey = (e) => {
+      if (dlg.querySelector(".lf-photo-panel[open]")) return;
       if (!dlg.open) return;
       if (e.isComposing || e.keyCode === 229) return;
       const inField = e.target.matches?.("input, textarea, select, [contenteditable]");
@@ -1530,7 +1621,7 @@
     let typing = null;
     function pushHistory(before, coalesce) {
       if (!(coalesce && typing === coalesce)) {
-        S.hist.push(before);
+        S.hist.push({ spec: before, photos });
         if (S.hist.length > 200) S.hist.shift();
       }
       typing = coalesce ?? null;
@@ -1548,8 +1639,10 @@
     }
     function undo() {
       if (!S.hist.length) return;
-      S.fut.push(JSON.stringify(S.spec));
-      S.spec = JSON.parse(S.hist.pop());
+      S.fut.push({ spec: JSON.stringify(S.spec), photos });
+      const entry = S.hist.pop();
+      S.spec = JSON.parse(entry.spec);
+      photos = entry.photos;
       S.spec.dsl = S.spec.dsl ?? "";
       typing = null;
       S.picked = null;
@@ -1560,8 +1653,10 @@
     }
     function redo() {
       if (!S.fut.length) return;
-      S.hist.push(JSON.stringify(S.spec));
-      S.spec = JSON.parse(S.fut.pop());
+      S.hist.push({ spec: JSON.stringify(S.spec), photos });
+      const entry = S.fut.pop();
+      S.spec = JSON.parse(entry.spec);
+      photos = entry.photos;
       S.spec.dsl = S.spec.dsl ?? "";
       typing = null;
       S.picked = null;
@@ -1926,6 +2021,7 @@
 
       if (r?.svg) {
         sheet.innerHTML = r.svg;
+        bindPhotos(sheet,S.spec.dsl,photos);
         fitSvg();
         const dims = figureDims(r);
         const dimText = `${dims.wMm} × ${dims.hMm} mm`;
@@ -3531,6 +3627,64 @@
     }
 
     // ── floating block / edge / group inspector bar ──
+    function photoButton(id) {
+      if (opts.target !== "paper") return null;
+      const slots = photoPlaces(sheet, S.spec.dsl).filter(p => p.id === id)
+        .sort((a,b) => Number(a.slot) - Number(b.slot));
+      if (!slots.length) return null;
+      const count = slots.filter(s => photos[s.key]).length;
+      return h("button", { type:"button", class:"btn small lf-photo-open", title:"逐格替換示意圖", onclick() {
+        const pending = { ...photos };
+        const grid = h("div", { class:"lf-photo-grid" });
+        grid.style.setProperty("--photo-cols", photoColumns(slots));
+        const status = h("small",{ role:"status" }, "請使用去識別化影像。只存入本機稿件和匯出圖，保留原比例。");
+        const panel = h("dialog",{ class:"lf-photo-panel", "aria-label":"替換影像" });
+        panel.onclose = () => panel.remove();
+        panel.onkeydown = (e) => e.stopPropagation();
+        const done = h("button", { type:"button", class:"btn small", onclick() {
+          if (JSON.stringify(pending) !== JSON.stringify(photos)) {
+            pushHistory(JSON.stringify(S.spec));
+            photos = pending;
+            paint();
+          }
+          panel.close();
+        }}, "套用");
+        const paint = () => {
+          if (S.info?.svg) { sheet.innerHTML = S.info.svg; bindPhotos(sheet,S.spec.dsl,photos); fitSvg(); }
+          updateNodeBar();
+        };
+        function draw() {
+          grid.replaceChildren();
+          for (const [i,s] of slots.entries()) {
+            const picker = h("input",{ type:"file", accept:"image/png,image/jpeg", multiple:true, hidden:true });
+            picker.onchange = async () => {
+              const files = [...picker.files]; picker.value = "";
+              if (!files.length) return;
+              if (files.length > slots.length - i) { status.textContent = "從此格開始沒有足夠的位置。"; return; }
+              grid.inert = true; done.disabled = true;
+              try {
+                const next = { ...pending };
+                for (const [j,file] of files.entries()) next[slots[i+j].key] = await privatePhoto(file);
+                if (JSON.stringify(next).length > 20 * 1024 * 1024) throw Error("此圖所有影像合計超過上限。");
+                Object.assign(pending, next);
+                status.textContent = "已放入 "+files.length+" 張，按套用確認。";
+                draw();
+              } catch(e) { status.textContent = e.message; }
+              finally { grid.inert = false; done.disabled = false; }
+            };
+            const src = pending[s.key];
+            const edit = h("button",{ type:"button", class:"lf-photo-choose", "aria-label":"選擇第 "+s.slot+" 格影像", onclick:() => picker.click() },
+              src ? h("img",{src,alt:""}) : h("span",{},"＋"), h("small",{},s.slot));
+            grid.append(h("div",{}, picker,edit, src && h("button",{ type:"button",class:"ghost",onclick(){ delete pending[s.key];draw(); }, title:"還原示意圖" },"還原")));
+          }
+        }
+        draw();
+        panel.append(h("strong",{}, "替換影像 · "+(S.info?.geom?.nodes?.find(n=>n.id===id)?.label || id)),grid,status,
+          h("footer",{},h("button",{type:"button",class:"ghost",onclick:()=>panel.close()},"取消"), done));
+        dlg.append(panel); panel.showModal();
+      }}, "影像 "+count+"/"+slots.length);
+    }
+
     function updateNodeBar() {
       // A click changes selection without requesting a fresh preview. Don't
       // replace an open module search, source editor or assistant mid-task.
@@ -3854,6 +4008,7 @@
       nodeBar.append(...[
         h("span", { class: "lf-nid", title: `節點 id：${id}` }, id),
         lblIn,
+        photoButton(id),
         modSel,
         styleBtn,
         iconSwapBtn,
@@ -4510,8 +4665,12 @@
       try {
         const r = await fetch(`${api}/svg`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ spec: S.spec, doc: opts.doc ?? "" }) });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status);
-        const a = h("a", { href: URL.createObjectURL(await r.blob()), download: `${(opts.title || "flow").replace(/[\\/:*?"<>|]/g, "_")}.svg` });
+        const doc = new DOMParser().parseFromString(await r.text(), "image/svg+xml");
+        bindPhotos(doc,S.spec.dsl,photos);
+        const blob = new Blob([new XMLSerializer().serializeToString(doc)], {type:"image/svg+xml"});
+        const a = h("a", { href: URL.createObjectURL(blob), download: `${(opts.title || "flow").replace(/[\\/:*?"<>|]/g, "_")}.svg` });
         a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
       } catch (e) { toast(e.message, { err: true }); }
     }
 
@@ -4612,6 +4771,7 @@
           settled: r.info?.settled ?? [],
         };
         pushHistory(before);
+        photos = {};
         if (keepTheme) {
           refresh(true);
         } else {
@@ -4879,6 +5039,7 @@
         S.selectedNode = null;
         S.step = st.id;
         pushHistory(before);
+        photos = {};
         refresh(true);
         if (st.id === "list") runListGen();
         else if (S.cat?.llm) ask(st.id, fb);

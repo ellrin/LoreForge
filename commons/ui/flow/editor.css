@@ -528,3 +528,14 @@ button.lf-base-pill.is-clickable[aria-expanded="true"] { background: color-mix(i
 .lf-ink > summary .lf-dot-ind { margin-left: auto; width: 18px; height: 18px; }
 .lf-ink .lf-sw-row { padding-block: 6px; gap: 8px; }
 .lf-inspector :is(summary, button, select, input):focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+
+/* Only open when replacing a manuscript image. */
+.lf-photo-panel { background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); padding: 18px; width: min(620px,88vw); max-height: 82vh; overflow: auto; font: inherit; }
+.lf-photo-panel::backdrop { background: #0007; }
+.lf-photo-grid { display: grid; grid-template-columns: repeat(var(--photo-cols, 1), minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+.lf-photo-grid > div { min-width: 0; text-align: center; }
+.lf-photo-choose { position: relative; width: 100%; height: 86px; background: var(--bg); color: var(--accent-text); border: 1px dashed var(--line-strong); cursor: pointer; padding: 0; font-size: 22px; }
+.lf-photo-choose:hover, .lf-photo-choose:focus-visible { border-color: var(--accent-text); }
+.lf-photo-choose img { width: 100%; height: 100%; object-fit: contain; }
+.lf-photo-choose small { position: absolute; top: 3px; left: 3px; font: 12px var(--mono); background: var(--panel); padding: 2px 4px; }
+.lf-photo-panel footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
