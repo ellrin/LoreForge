@@ -17,6 +17,13 @@ use crate::spec::*;
 use crate::text::{MathSource, Vars};
 use crate::theme::{Corners, Theme};
 
+// A line label may belong on either side of a group boundary, never
+// straddling it. Test the full text box, including its breathing room.
+fn clears_border(label: &Rect, frame: &Rect, gap: f64) -> bool {
+    let padded = label.inflate(gap);
+    !frame.overlaps(&padded) || frame.contains(&padded)
+}
+
 #[derive(Debug, Clone)]
 pub struct Built {
     /// Back to front.
@@ -655,7 +662,14 @@ pub fn build_with(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, math: &d
                     && !lay.regions.iter().any(|g| g.title_rect.is_some_and(|t| t.overlaps(c)))
                     && !on_line(c)
             };
-            let mut pick = cands.iter().find(|c| clear(c)).or(cands.first()).copied().unwrap_or(Rect::new(0.0, 0.0, w, h));
+            let clear_frames = |c: &Rect| {
+                lay.regions.iter().all(|group| clears_border(c, &group.rect, gap))
+            };
+            // Keep the original choice when all candidates collide. A
+            // shorter line is not an invitation to hide its label in a node.
+            let mut pick = cands.iter().find(|c| clear(c) && clear_frames(c))
+                .or_else(|| cands.iter().find(|c| clear(c)))
+                .or(cands.first()).copied().unwrap_or(Rect::new(0.0, 0.0, w, h));
             if let Some(key) = edge_keys.get(r.edge) {
                 if let Some([dx, dy]) = all_ends.get(key).and_then(|end| end.label_offset) {
                     pick.x += dx * k;
@@ -906,4 +920,21 @@ pub fn frame_order(frames: &[Rect], ends: &[[(f64, f64); 2]], lines: &[Vec<(f64,
         out.push(if pick < nf { Layer::Frame(pick) } else { Layer::Line(pick - nf) });
     }
     (out, forced)
+}
+
+#[cfg(test)]
+mod edge_label_tests {
+    use super::*;
+
+    #[test]
+    fn text_may_sit_inside_or_outside_but_not_ride_a_group_border() {
+        let group = Rect::new(10., 10., 100., 50.);
+        let clear = |x, y| clears_border(&Rect::new(x, y, 20., 10.), &group, 2.);
+        assert!(clear(12., 12.));
+        assert!(clear(112., 12.));
+        assert!(!clear(11., 12.));
+        assert!(!clear(12., 6.));
+        assert!(!clear(97., 44.));
+        assert!(!clear(80., 49.));
+    }
 }
