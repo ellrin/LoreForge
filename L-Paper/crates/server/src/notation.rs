@@ -606,8 +606,11 @@ async fn notation_seen(State(s): State<Shared>, UrlPath(name): UrlPath<String>) 
 mod tests {
     use super::*;
 
-    fn paper() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("pc-notation-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    fn paper() -> tempfile::TempDir {
+        // A timestamp is not a unique directory reservation. Parallel
+        // reference checks must never remove one another's fixtures.
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
         std::fs::create_dir_all(d.join("sections")).unwrap();
         std::fs::write(d.join("main.tex"), "\\documentclass{article}\n\\begin{document}\n\\input{sections/results}\n\\end{document}\n").unwrap();
         std::fs::write(
@@ -620,12 +623,13 @@ mod tests {
             r#"{"version":1,"entries":[{"id":"w","kind":"symbol","latex":"\\boldsymbol{w}","macro":"vw","meaning_en":"frame weight"},{"id":"t1","kind":"table","label":"tab:main","caption":"Main comparison"},{"id":"cv","kind":"abbrev","short":"CV","long":"cross-validation"}]}"#,
         )
         .unwrap();
-        d
+        tmp
     }
 
     #[test]
     fn prompts_carry_the_rules_and_the_registry() {
-        let p = paper();
+        let tmp = paper();
+        let p = tmp.path();
         let n = load(&p, &p);
         let d = describe(&n, None);
         assert!(d.contains("Table~\\ref{tab:x}, Fig.~\\ref{fig:y}, Eq.~\\eqref{eq:z}"), "the default rule as before");
@@ -637,13 +641,13 @@ mod tests {
         assert!(c.contains("\\cref{label}") && c.contains("\\Cref{label}"));
         assert!(d.contains("tab:main — Main comparison") && d.contains("CV — cross-validation"));
         assert!(d.contains("never type a number"));
-        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]
     fn drafted_pending_marks_pass_the_registry_checks() {
         // what the draft prompt asks for: marks with ids, a dependent sentence, a planned paragraph
-        let p = paper();
+        let tmp = paper();
+        let p = tmp.path();
         let n = Notation::default();
         let text = "On the external site, the weighted loss reaches a Dice of \\pending{P1}{external Dice}, \
 which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-site comparison; the table goes after the main one.}";
@@ -652,12 +656,12 @@ which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-s
         // a typed number still blocks, marks or not
         let c = check(&p, &n, &CheckOptions::default(), &[], "As Table 1 shows, Dice is \\pending{P1}{external Dice}.");
         assert!(!c.blocking.is_empty());
-        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]
     fn typed_references_block_and_new_symbols_are_found() {
-        let p = paper();
+        let tmp = paper();
+        let p = tmp.path();
         let n = load(&p, &p);
         let opt = CheckOptions::default();
         let bad = check(&p, &n, &opt, &[], "Table 1 shows that $\\vw$ and the new margin $\\gamma$ matter.\n");
@@ -667,14 +671,13 @@ which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-s
         // a journal that writes "Tab." shows the difference, without blocking
         let tab = CheckOptions { ref_words: Some(RefWords { tab: Some("Tab.".into()), ..Default::default() }), ..Default::default() };
         let j = check(&p, &n, &tab, &[], "Table~\\ref{tab:main} shows that $\\vw$ matters.\n");
-        assert!(j.blocking.is_empty() && j.shown.iter().any(|m| m.contains("Tab.")), "{:?}", j.shown);
+        assert!(j.blocking.is_empty() && j.shown.iter().any(|m| m.contains("Tab.")), "blocked {:?}, shown {:?}", j.blocking, j.shown);
         assert_eq!(register(&p, &bad.new_symbols).unwrap(), bad.new_symbols.len());
         let reg = Notation::load(&p.join("notation.json")).unwrap();
         for s in &bad.new_symbols {
             assert!(reg.find_latex(s).is_some_and(|e| e.has_tag("suggested")));
         }
         assert_eq!(register(&p, &bad.new_symbols).unwrap(), 0, "registered once");
-        let _ = std::fs::remove_dir_all(&p);
     }
 
     fn n(s: &str) -> Notation {
@@ -736,7 +739,8 @@ which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-s
 
     #[test]
     fn the_paper_file_keeps_its_bytes_when_nothing_in_it_changed() {
-        let p = paper();
+        let tmp = paper();
+        let p = tmp.path();
         let before = std::fs::read_to_string(p.join("notation.json")).unwrap();
         let g = Notation::default();
         let d = Notation::load(&p.join("notation.json")).unwrap();
@@ -746,12 +750,12 @@ which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-s
         assert!(g1.entries.is_empty());
         assert_eq!(std::fs::read_to_string(p.join("notation.json")).unwrap(), before);
         assert!(view["report"].is_object(), "the paper is checked as a whole");
-        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]
     fn paper_wide_view_includes_flow_figure_notation_issues_and_ignores_broken_files() {
-        let p = paper();
+        let tmp = paper();
+        let p = tmp.path();
         let figs = p.join("figures");
         std::fs::create_dir_all(&figs).unwrap();
         // Valid flow figure with unknown_ref, use_registered (\boldsymbol{w}), and hardcoded_reference (Table 1)
@@ -791,6 +795,5 @@ which keeps it ahead of the baseline\\pendingdep{P1}.\n\n\\pendingpara{P2}{Per-s
             "figures/arch.flow.json should be in report.files"
         );
         assert!(v["report"]["summary"]["unknown_ref"].as_u64().unwrap_or(0) >= 1);
-        let _ = std::fs::remove_dir_all(&p);
     }
 }
