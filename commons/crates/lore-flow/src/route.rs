@@ -1765,15 +1765,22 @@ fn simplify(pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
 
 type Port = (Side, (f64, f64), (usize, usize), f64);
 
-/// A straight line (no bend) between a start and a goal on facing sides, at least one of which
-/// holds words, clear of every other block and of the titles: the indices of the pair, the
-/// shortest when there are several. `None` when no words side is involved (the search finds a
-/// straight line by itself there) or none is straight and clear.
+/// A straight connection past a caption or between two facing ports whose
+/// exit stubs have already passed one another. In the latter case a grid
+/// search would have to double back through its own approach. Leave ample
+/// gaps to normal routing so it can choose sides and avoid other lines.
 fn straight_through(walls:&[Rect], starts: &[Port], goals: &[Port], na: &Placed, nb: &Placed, who: (usize, usize)) -> Option<(usize, usize)> {
     let mut best: Option<(f64, usize, usize)> = None;
     for (si, s) in starts.iter().enumerate() {
         for (gi, t) in goals.iter().enumerate() {
-            if t.0 != s.0.opposite() || !(words_side(na, s.0) || words_side(nb, t.0)) {
+            let ((sx, sy), (tx, ty)) = (s.2, t.2);
+            let reversed = match s.0 {
+                Side::Left => sx < tx,
+                Side::Right => sx > tx,
+                Side::Top => sy < ty,
+                Side::Bottom => sy > ty,
+            };
+            if t.0 != s.0.opposite() || !(reversed || words_side(na, s.0) || words_side(nb, t.0)) {
                 continue;
             }
             let (p, q) = (s.1, t.1);
@@ -1933,6 +1940,44 @@ mod tests {
 
     fn draw_plain(src: &str) -> (Graph, Figure) {
         draw_with(src, &[], &[])
+    }
+
+    #[test]
+    fn aligned_ports_remain_straight_around_the_two_stub_threshold() {
+        for (source, target) in [("right", "left"), ("bottom", "top")] {
+            let (g, f) = draw_plain(&format!("fig x\na: box \"A\"\nb: box \"B\"\na -> b from={source} to={target}"));
+            for gap in [10., 13.5, 14., 14.5, 18.] {
+                let mut lay = f.layout.clone();
+                let (a, b) = (&lay.nodes[0], &lay.nodes[1]);
+                let (dx, dy) = if source == "right" {
+                    (a.reserve.right() + gap*lay.scale - b.reserve.x, a.port_y - b.port_y)
+                } else {
+                    (a.rect.cx() - b.rect.cx(), a.reserve.bottom() + gap*lay.scale - b.reserve.y)
+                };
+                lay.nodes[1].shift(dx, dy);
+                let r = &route(&g, &lay)[0];
+                assert_eq!(r.points.len(), 2, "{source} gap {gap}: {:?}", r.points);
+                assert!(!r.forced);
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_stubs_may_join_only_across_clear_facing_ports() {
+        let (_, f) = draw_plain(CHAIN);
+        let (a, b) = (&f.layout.nodes[0], &f.layout.nodes[1]);
+        let p = end_point(a, Side::Right, 2, 1.);
+        let q = end_point(b, Side::Left, 2, 1.);
+        let source = (Side::Right, p, (6, 1), 0.);
+        let target = (Side::Left, q, (5, 1), 0.);
+        let walls = [a.art, b.art];
+        let pick = |goal, obstacles: &[Rect]| straight_through(obstacles, &[source], &[goal], a, b, (0, 1));
+        assert_eq!(pick(target, &walls), Some((0, 0)));
+        assert_eq!(straight_through(&walls, &[target], &[source], b, a, (1, 0)), Some((0, 0)));
+        assert_eq!(pick((Side::Left, q, (8, 1), 0.), &walls), None);
+        assert_eq!(pick((Side::Left, (q.0, q.1 + 1.), (5, 2), 0.), &walls), None);
+        let obstacle = Rect { x: (p.0 + q.0) / 2. - 1., y: p.1 - 1., w: 2., h: 2. };
+        assert_eq!(pick(target, &[a.art, b.art, obstacle]), None);
     }
 
     #[test]
