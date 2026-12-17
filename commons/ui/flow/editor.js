@@ -1228,6 +1228,7 @@
     const left = h("aside", { class: "lf-left", "aria-label": "起草與步驟" });
     const stageWrap = h("div", { class: "lf-stage-wrap" });
     const drawBar = h("div", { class: "lf-drawbar", role: "toolbar", "aria-label": "畫布建立工具列" });
+    const layoutWarning = h("div", { class: "lf-layout-warning", role: "alert", hidden: true });
     const connBanner = h("div", { class: "lf-conn-banner", hidden: true });
     const stage = h("main", { class: "lf-stage" });
     const sheet = h("div", { class: "lf-sheet" });
@@ -1237,7 +1238,7 @@
     nodeBar.addEventListener("mousedown", (e) => e.stopPropagation());
     nodeBar.addEventListener("click", (e) => e.stopPropagation());
     const zoomBar = h("div", { class: "lf-zoombar", role: "toolbar", "aria-label": "縮放" });
-    stageWrap.append(drawBar, connBanner, nodeBar, stage, zoomBar);
+    stageWrap.append(drawBar, layoutWarning, connBanner, nodeBar, stage, zoomBar);
 
     // ⌘K one-sentence command bar
     const cmdInput = h("input", {
@@ -2019,8 +2020,26 @@
     let pendingFocusNodeId = null;
     let pendingOpenChartNodeId = null;
 
+    // Leave the fallback visible for editing. Only the explicit detach action
+    // removes the measured layout, so undo retains positions, routes and photos.
+    function showLayoutWarning(r) {
+      const invalid = S.spec.composition_v1 != null && !S.spec.timeline && r?.error;
+      const message = r?.contracts?.composition_issue || (invalid && "無法預覽此版型，請檢查原始碼。");
+      layoutWarning.hidden = !message;
+      layoutWarning.replaceChildren();
+      if (!message) return;
+      layoutWarning.append(h("span", {}, message));
+      if (S.hist.length) {
+        layoutWarning.append(h("button", { type: "button", class: "btn small", onclick: undo }, "復原修改"));
+      }
+      layoutWarning.append(h("button", { type: "button", class: "btn small",
+        title: "解除版型，保留物件、連線與手動調整。可復原。",
+        onclick: () => change(sp => { delete sp.composition_v1; }) }, "改用自由編排"));
+    }
+
     function applyPreview(r) {
       S.info = r;
+      showLayoutWarning(r);
       // Clear selectedNode / picked / selectedGroup if no longer present in new geometry
       if (S.selectedNode && !(r?.nodes ?? []).some((n) => n.id === S.selectedNode)) {
         S.selectedNode = null;
@@ -2075,6 +2094,8 @@
 
     async function draw() {
       if (!hasFigure()) {
+        ++tok;
+        showLayoutWarning(null);
         S.info = null;
         S.picked = null;
         S.selectedNode = null;

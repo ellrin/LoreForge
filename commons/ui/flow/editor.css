@@ -27,6 +27,8 @@
 .lf-mid { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 
 /* stage + overlays (creation toolbar, zoom bar, inline node/edge/group inspector) */
+.lf-layout-warning:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 12px; font-size: 12px; color: var(--text); background: var(--panel); border-block-end: 1px solid var(--line); border-inline-start: 3px solid var(--warn, #da9422); }
+.lf-layout-warning > span { flex: 1 1 165px; overflow-wrap: anywhere; }
 .lf-stage-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .lf-drawbar { flex: none; z-index: 16; display: flex; align-items: center; justify-content: center; gap: 4px; flex-wrap: wrap; padding: 6px 10px; background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 8%, transparent); user-select: none; -webkit-user-select: none; }
 .lf-drawbar[hidden] { display: none; }
