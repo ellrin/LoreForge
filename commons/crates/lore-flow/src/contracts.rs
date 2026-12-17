@@ -17,6 +17,10 @@ use std::{collections::BTreeMap, path::Path};
 pub enum Kind {
     Function,
     Image,
+    /// A named intermediate image is one stage's output and another's input.
+    /// Inferred only from a verified pair of directed ports.
+    #[serde(skip_deserializing)]
+    Handoff,
     Input,
     Output,
     Annotation,
@@ -183,7 +187,10 @@ impl Rules {
             kinds.insert(n.id.as_str(), self.kind(n, &self.key(n, lib, t))?);
         }
         for n in &g.nodes {
-            if kinds[&n.id.as_str()] != Kind::Function {
+            if n.role == "handoff" && kinds[&n.id.as_str()] != Kind::Image {
+                return Err(format!("{} 交接埠只能用於中間影像", n.id));
+            }
+            if kinds[&n.id.as_str()] != Kind::Function && n.role != "handoff" {
                 continue;
             }
             let peer = |id: &str| id != n.id && kinds.get(id).is_some_and(|k| usable(*k));
@@ -195,6 +202,9 @@ impl Rules {
                 .edges
                 .iter()
                 .any(|e| data(e.kind) && e.from == n.id && peer(&e.to));
+            if n.role == "handoff" && (!input || !output || n.label.trim().is_empty()) {
+                return Err(format!("{} 中間影像需要名稱與兩端資料箭頭", n.id));
+            }
             if !input || !output {
                 return Err(format!(
                     "{} 缺少{}，請接成「輸入 → 模型 → 輸出」，模型之間可直接用箭頭串接",
@@ -241,6 +251,9 @@ impl Rules {
             });
             out.types.insert(n.id.clone(), k);
         }
+        // Inspect declarations before resolving any image to an endpoint.
+        // Otherwise the order in which nodes were pasted changes the result.
+        let declared: Vec<_> = g.nodes.iter().map(|n| out.types[&n.id]).collect();
         let gap = self.gap * l.scale;
         let inset = self.inset * l.scale;
         let mut incoming = vec![vec![]; g.nodes.len()];
@@ -269,6 +282,30 @@ impl Rules {
             l.nodes[a].panel == l.nodes[b].panel
                 && regions.get(g.nodes[a].id.as_str()) == regions.get(g.nodes[b].id.as_str())
         };
+        // A collection of input tensors can be grouped *inside* the model's
+        // scope. A sibling, a parent or a different panel cannot supply a
+        // missing local endpoint. Bounds below still include the actual peer.
+        let within = |model: usize, peer: usize| {
+            if l.nodes[model].panel != l.nodes[peer].panel {
+                return false;
+            }
+            let Some(&owner) = regions.get(g.nodes[model].id.as_str()) else {
+                return true;
+            };
+            let mut current = regions.get(g.nodes[peer].id.as_str()).copied();
+            for _ in 0..=g.regions.len() {
+                let Some(id) = current else { return false };
+                if id == owner {
+                    return true;
+                }
+                current = g
+                    .regions
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.parent.as_str());
+            }
+            false
+        };
         let occupied = |i: usize| l.nodes[i].reserve.union(&l.nodes[i].art);
         for (i, n) in g.nodes.iter().enumerate() {
             let kind = out.types[&n.id];
@@ -284,7 +321,31 @@ impl Rules {
                 (false, false) => (!ins.is_empty(), !outs.is_empty()),
                 local => local,
             };
-            if kind == Image {
+            // An intermediate is not a generic relabeling escape hatch.
+            // It must have a named result, two real stages, and data arrows.
+            // Never count feedback, optional lines or a return to the producer.
+            if n.role == "handoff" {
+                let stage = |k| matches!(k, Function | Operator);
+                let pair = ins.iter().any(|&(a, _)| {
+                    outs.iter().any(|&(b, _)| {
+                        let left = declared[a];
+                        let right = declared[b];
+                        a != b
+                            && (stage(left) || stage(right))
+                            && left != Output
+                            && (left != Image || incoming[a].is_empty())
+                            && right != Input
+                            && (right != Image || outgoing[b].is_empty())
+                    })
+                });
+                if kind != Image || !pair || n.label.trim().is_empty() {
+                    out.issues.push(format!(
+                        "{id} 中間影像須標明名稱，並以資料箭頭連接不同處理階段"
+                    ));
+                } else {
+                    out.types.insert(id.clone(), Handoff);
+                }
+            } else if kind == Image {
                 match (!endpoint.0, !endpoint.1, n.role.as_str()) {
                     (true, false, r) if r != "output" => {
                         out.types.insert(id.clone(), Input);
@@ -314,7 +375,7 @@ impl Rules {
                 for (left, links) in [(true, ins), (false, outs)] {
                     let mut found = false;
                     for &(other, j) in links {
-                        if !same(i, other) {
+                        if !within(i, other) {
                             continue;
                         }
                         let peer = occupied(other);
@@ -440,6 +501,44 @@ mod tests {
         assert_eq!(g.panels[1].dir, "right");
     }
     #[test]
+    fn image_handoff_needs_two_real_stages_and_a_name() {
+        let flow = r#"x: image "Input"
+a: encoder "A"
+m: image "Projection" role=handoff
+b: decoder "B"
+y: image "Output"
+x -> a -> m -> b -> y"#;
+        let (g, f) = layout(flow);
+        let r = check(&g, &f);
+        assert!(r.issues.is_empty(), "{:?}", r.issues);
+        assert_eq!(r.types["m"], Kind::Handoff);
+        for bad in [
+            flow.replace(" role=handoff", ""),
+            flow.replace("Projection", ""),
+            flow.replace("m -> b", "m -> a"),
+            flow.replace("m -> b -> y", "m\nm -> b : shared\nb -> y"),
+            flow.replace("m: image", "m: box"),
+            flow.replace("role=handoff", "object_type=handoff"),
+        ] {
+            let (g, f) = layout(&bad);
+            assert!(!check(&g, &f).issues.is_empty(), "{bad}");
+        }
+    }
+    #[test]
+    fn intermediate_image_order_is_irrelevant() {
+        for nodes in [
+            "x: image \"Raw\" col=0\nm: image \"Augmented\" role=handoff col=1",
+            "m: image \"Augmented\" role=handoff col=1\nx: image \"Raw\" col=0",
+        ] {
+            let (g, f) = layout(&format!(
+                "{nodes}\na: encoder \"A\" col=2\ny: box \"Features\" col=3\nx -> m -> a -> y"
+            ));
+            let r = check(&g, &f);
+            assert!(r.issues.is_empty(), "{:?}", r.issues);
+            assert_eq!(r.types["m"], Kind::Handoff);
+        }
+    }
+    #[test]
     fn no_fake_neighbours() {
         for dsl in [
             "x: box \"Auxiliary\" role=model\ny: box \"Result\"\nx -> y",
@@ -452,6 +551,30 @@ mod tests {
             let (g, f) = layout(dsl);
             assert!(!check(&g, &f).issues.is_empty(), "{dsl}");
         }
+    }
+    #[test]
+    fn nested_data_belongs_to_its_ancestors_but_not_its_siblings() {
+        let chain = r#"panel p "Pipeline"
+region outer "Model and data"
+region tensors "Inputs"
+x: image "Input" col=0
+end
+e: encoder "E" col=1
+y: box "Output" col=2
+end
+x -> e -> y
+end"#;
+        let (g, f) = layout(chain);
+        assert!(
+            check(&g, &f).issues.is_empty(),
+            "{:?}",
+            check(&g, &f).issues
+        );
+        let sibling = chain
+            .replace("e: encoder", "region other \"Other\"\ne: encoder")
+            .replace("x -> e", "end\nx -> e");
+        let (g, f) = layout(&sibling);
+        assert!(check(&g, &f).issues.iter().any(|x| x.contains("左側")));
     }
     #[test]
     fn same_panel_and_every_ancestor_must_fit() {

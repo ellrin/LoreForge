@@ -32,7 +32,7 @@ pub const MODULES: [(&str, &str); 19] = [
 ];
 
 /// What a node is in the story (decides its colour through the theme).
-pub const ROLES: [&str; 9] = ["input", "model", "op", "data", "output", "gt", "loss", "merge", "note"];
+pub const ROLES: [&str; 10] = ["input", "model", "op", "data", "output", "gt", "loss", "merge", "note", "handoff"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -401,7 +401,7 @@ pub enum SpecError {
     DuplicatePanel(String),
     #[error("node {node:?} uses module {module:?}, which is not in the library")]
     UnknownModule { node: String, module: String },
-    #[error("node {node:?} has role {role:?} (allowed: input, model, op, data, output, gt, loss, merge, note)")]
+    #[error("node {node:?} has role {role:?} (allowed: input, model, op, data, output, gt, loss, merge, note, handoff)")]
     UnknownRole { node: String, role: String },
     #[error("node {node:?} is in panel {panel:?}, which does not exist")]
     UnknownPanel { node: String, panel: String },
