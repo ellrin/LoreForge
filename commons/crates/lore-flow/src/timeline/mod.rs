@@ -100,7 +100,7 @@ impl TimelineSpec {
 pub mod can {
     pub const AXIS: [&str; 6] = ["line", "band", "chevrons", "path", "joins", "none"];
     pub const AXIS_AT: [&str; 3] = ["middle", "top", "bottom"];
-    pub const MARKER: [&str; 5] = ["dot", "ring", "square", "circle", "block"];
+    pub const MARKER: [&str; 6] = ["dot", "ring", "square", "circle", "block", "flag"];
     pub const INSIDE: [&str; 4] = ["none", "time", "icon", "number"];
     pub const TIME_AT: [&str; 5] = ["opposite", "with-text", "in-marker", "in-axis", "none"];
     pub const TEXT: [&str; 2] = ["plain", "card"];
@@ -172,7 +172,8 @@ pub struct Axis {
 #[serde(default)]
 pub struct Marker {
     /// `dot` · `ring` (a dot with rings round it) · `square` · `circle` (large, holds
-    /// something) · `block` (a rounded block that holds the time).
+    /// something) · `block` (a rounded block that holds the time)
+    /// · `flag` (a block extending from the axis towards its caption).
     pub kind: String,
     /// Diameter or side (pt); a `block` is as wide as its text asks.
     pub size: f64,

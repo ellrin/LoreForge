@@ -452,7 +452,7 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let ts = st.time.size * s;
     let time_txt = p.time.trim();
     let mh = st.marker.size * s;
-    let mw = if st.marker.kind == "block" { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
+    let mw = if matches!(st.marker.kind.as_str(), "block" | "flag") { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
     // in a band the marker bites its edge; on a swinging path it sits away from its text
     // Only change the perpendicular coordinate. Keep the same day anchors,
     // including for date-spaced charts, and let normal fitting measure the
@@ -461,7 +461,13 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let mc = if suspended {
         let offset = if i.is_multiple_of(2) { st.stem.length * s } else { 0. };
         d * (e.thick / 2. + st.stem.length * s + offset + mh / 2.)
-    } else if in_axis { -d * e.thick / 2.0 } else { -d * e.swing };
+    } else if in_axis {
+        -d * e.thick / 2.0
+    } else if st.marker.kind == "flag" && e.swing == 0. {
+        d * (e.thick + mh) / 2.
+    } else {
+        -d * e.swing
+    };
     // Displace the anchoring dot only. Neither a true date nor a centred
     // label may move, even for styles reused with a different point count.
     let mut anchor = x;

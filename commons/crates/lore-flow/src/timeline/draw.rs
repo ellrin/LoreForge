@@ -328,8 +328,19 @@ impl Drawer<'_> {
         let line = pick(&st.marker.line, &pc, &pc);
         let lw = st.marker.line_weight * k;
         let (cx, cy) = (m.x + m.w / 2.0, m.y + m.h / 2.0);
+        if st.marker.kind == "flag" && st.stem.kind == "line"
+            && let Some([(x, y), (tx, ty)]) = pg.stem
+            && (tx - x).abs() < 1e-6
+        {
+            let side = (m.w / 5.).min(m.h / 3.).min((ty - y).abs() / 2.);
+            if side > 0. {
+                let tip = y + (ty - y).signum() * side;
+                let pts = [(x - side, y), (x + side, y), (x, tip)];
+                self.push(&format!("{p}-tip"), poly("", &pts, true, solid(&fill), None));
+            }
+        }
         let main = match st.marker.kind.as_str() {
-            "square" | "block" => self.rounded(m, st.marker.radius, self.fill(&fill), self.line_of(&line, lw)),
+            "square" | "block" | "flag" => self.rounded(m, st.marker.radius, self.fill(&fill), self.line_of(&line, lw)),
             "circle" => shape("", "ellipse", m.x, m.y, m.w, m.h, self.fill(&fill), self.line_of(&line, lw)),
             "ring" => self.circle(cx, cy, m.w.min(m.h) * 0.5, self.fill(&fill), None),
             _ => shape("", "ellipse", m.x, m.y, m.w, m.h, self.fill(&fill), None),
@@ -793,6 +804,32 @@ mod tests {
     }
 
     // ── step 3 ──
+    #[test]
+    fn flags_share_the_axis_edge_and_point_at_their_own_text() {
+        let st = crate::timeline::style::parse(
+            "[axis]\nkind='band'\nweight=6\n[marker]\nkind='flag'\nsize=36\n[time]\nat='in-marker'\n[text]\nside='alternate'\n[stem]\nkind='line'\nlength=25", "flags"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        for size in [450., 780., 1000.] {
+            let t = spec();
+            let plan = crate::timeline::place::plan(&t, &st, r(0., 0., size, size / 2.));
+            let built = objects(&t, &st, &plan, &fonts(), 1);
+            assert_eq!(built.node_ids.len(), 3);
+            for (i, pg) in plan.points.iter().enumerate() {
+                let h = plan.axis.thickness / 2.;
+                let [a, b] = pg.stem.unwrap();
+                if pg.side == Side::Above {
+                    assert!((pg.marker.bottom() - plan.axis.y + h).abs() < 1e-6);
+                    assert!(b.1 < a.1 && a.1 <= pg.marker.y + 1e-6);
+                } else {
+                    assert!((pg.marker.y - plan.axis.y - h).abs() < 1e-6);
+                    assert!(b.1 > a.1 && a.1 >= pg.marker.bottom() - 1e-6);
+                }
+                assert!(built.objects.iter().any(|o| o.name.ends_with(&format!("p{}-tip", i+1))));
+            }
+        }
+    }
+
     fn card_plan() -> Plan {
         let mut pl = plan();
         pl.points[0].card = Some(r(60.0, 120.0, 80.0, 60.0));
