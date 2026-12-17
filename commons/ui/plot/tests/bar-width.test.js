@@ -35,3 +35,18 @@ for(const horizontal of [true,false]){
   assert.equal(bars(1,10,6,horizontal,"group"),8);
   assert.equal(bars(1,step,0,horizontal,"group"),160);
 }
+const series = [{y:"value", err_low:"lo", err_high:"hi"}];
+const table = {columns:["cat","value","lo","hi"], rows:[["A",6,2,9],["B",8,null,null]]};
+const make = horizontal => LP.CHARTS.bar.prepare({type:"bar",x:"cat",series,opts:{sort:"desc",horizontal}},table,LP._.ROOT_STYLE);
+for (const horizontal of [true,false]){
+  const p=make(horizontal);
+  assert.deepEqual((horizontal?p.x:p.y).values,[8,8,2,9]);
+  assert.equal(p.barTop(1,0),9);
+  const band=Object.assign(k=>10+k*30,{step:30});
+  const val=Object.assign(y=>y,{range:[0,10]});
+  const c={sx:horizontal?val:band,sy:horizontal?band:val,out:[],inset:true};
+  p.draw(c);
+  assert.ok(c.out.join("").includes(horizontal?"M2 40L9 40":"M40 2L40 9"));
+}
+table.rows[0][2]=null;
+assert.throws(()=>make(false), /區間/);
