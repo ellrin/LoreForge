@@ -38,6 +38,7 @@ pub mod draw;
 pub mod llm;
 pub mod place;
 pub mod style;
+pub(crate) mod tracks;
 
 // ── what is in it ────────────────────────────────────────────────────────────
 
