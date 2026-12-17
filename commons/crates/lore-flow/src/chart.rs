@@ -341,7 +341,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
     match kind.as_str() {
         "bell" => {
             let curve = schematic(params, &kind, &a, 1).pop().unwrap();
-            if get_flag(params, "fill", false) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", false)) {
                 c.shade(&curve, a.y1, col(0));
             }
             if axes {
@@ -469,7 +469,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
             const G: usize = 6;
             let z = |i: f64, j: f64| {
                 let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
-                sigmoid(6.0 * (0.62 - (u * u + v * v).sqrt()))
+                sigmoid(get_num(params, "steepness", 6.).clamp(0.5,30.) * (get_num(params, "radius", 0.62).clamp(0.1,1.4) - (u * u + v * v).sqrt()))
             };
             let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
             let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
@@ -685,7 +685,7 @@ pub fn objects_with(
             if axes {
                 c.gridlines(&a, s);
             }
-            if get_flag(params, "fill", true) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", true)) {
                 c.shade_alpha(&curve, a.y1, col(0), 0.14);
             }
             if axes {
@@ -700,7 +700,7 @@ pub fn objects_with(
             if axes {
                 c.gridlines(&a, s);
             }
-            if get_flag(params, "fill", true) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", true)) {
                 for (i, cv) in curves.iter().enumerate() {
                     c.shade_alpha(cv, a.y1, col(i), 0.14);
                 }
@@ -719,7 +719,7 @@ pub fn objects_with(
             if axes {
                 c.gridlines(&a, s);
             }
-            if get_flag(params, "fill", true) {
+            if get_flag(params, "curve_fill", get_flag(params, "fill", true)) {
                 for (i, cv) in curves.iter().enumerate() {
                     c.shade_alpha(cv, a.y1, col(i), 0.14);
                 }
@@ -850,7 +850,7 @@ pub fn objects_with(
             const G: usize = 6;
             let z = |i: f64, j: f64| {
                 let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
-                sigmoid(6.0 * (0.62 - (u * u + v * v).sqrt()))
+                sigmoid(get_num(params, "steepness", 6.).clamp(0.5,30.) * (get_num(params, "radius", 0.62).clamp(0.1,1.4) - (u * u + v * v).sqrt()))
             };
             let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
             let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();

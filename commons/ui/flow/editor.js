@@ -2167,6 +2167,7 @@
       ["bell", "單一分布"],
       ["membership", "隸屬函數"],
       ["scatter", "散佈圖"],
+      ["surface", "曲面"],
     ];
 
     function openChartPopover(nodeId) {
@@ -2179,15 +2180,35 @@
       const rawValues = Array.isArray(params.values) ? params.values : [];
       const count = Math.max(rawValues.length, rawLabels.length) || 3;
       const rows = Array.from({ length: count }, (_, i) => ({
-        label: rawLabels[i] ?? String.fromCharCode(65 + (i % 26)),
+        label: rawLabels[i] ?? (chartType === "bars" ? String.fromCharCode(65 + (i % 26)) : ""),
         value: rawValues[i] ?? "",
       }));
       let seriesN = Number.isFinite(Number(params.n)) ? Math.max(1, Math.min(5, Math.round(Number(params.n)))) : (chartType === "bells" ? 2 : 3);
       let multiColor = String(params.colors ?? "").toLowerCase() === "each";
       let showValues = params.show_values === true || String(params.show_values ?? "").toLowerCase() === "true";
       let showAxes = params.axes === undefined ? true : !(params.axes === false || String(params.axes).toLowerCase() === "false");
-      let fillCurve = params.fill === true || String(params.fill ?? "").toLowerCase() === "true";
+      const area = params.curve_fill ?? params.fill;
+      let fillCurve = area == null || String(area).toLowerCase() !== "false";
 
+      const isCurve = () => ["bell", "bells", "membership"].includes(chartType);
+      const controls = ["centres", "spreads", "gains", "slopes", "series_inks"];
+      const edits = Object.fromEntries(controls.map(k => [k, Array.isArray(params[k]) ? [...params[k]] : []]));
+      const curveCount = () => chartType === "bell" ? 1 : Math.max(2, seriesN);
+      let activeCurve = 0;
+      const fallback = (key, i) => {
+        if (key === "series_inks") return "auto";
+        if (key === "slopes" || key === "gains") return 1;
+        const n = curveCount(), step = 1 / Math.max(1, n - 1), d = 0.6 / n;
+        if (chartType === "bell") return key === "centres" ? .5 + Number(params.mu ?? 0) / 7 : Math.abs(Number(params.sigma ?? 1)) / 7;
+        if (chartType === "membership") {
+          const edge = i === 0 || i === n - 1;
+          if (key === "centres") return edge ? (i ? 1 - step / 2 : step / 2) : i * step;
+          return edge ? step / 8 : step / 2 / 1.1774;
+        }
+        return key === "centres" ? .5 + (i - (n - 1) / 2) * d : d / 2.355;
+      };
+      const curveValue = (key, i) => edits[key][i] ?? fallback(key, i);
+      const relief = { radius: Number(params.radius ?? .62), steepness: Number(params.steepness ?? 6) };
       const pop = h("div", { class: "lf-chartpop", role: "dialog", "aria-label": "編輯圖表數據" });
       wirePopoverGuard(pop, closeChartPopover);
 
@@ -2207,12 +2228,12 @@
             d = dslSetNodeParam(d, nodeId, "values", values);
             d = dslSetNodeParam(d, nodeId, "colors", multiColor ? "each" : null);
             d = dslSetNodeParam(d, nodeId, "show_values", showValues ? true : null);
-            d = dslSetNodeParam(d, nodeId, "fill", null);
             d = dslSetNodeParam(d, nodeId, "n", null);
+          } else if (chartType === "surface") {
+            for (const [key, value] of Object.entries(relief)) d = dslSetNodeParam(d, nodeId, key, value);
           } else if (chartType === "bell") {
             const lbl = rows[0]?.label?.trim();
             d = dslSetNodeParam(d, nodeId, "labels", lbl ? [lbl] : null);
-            d = dslSetNodeParam(d, nodeId, "fill", fillCurve ? true : null);
             d = dslSetNodeParam(d, nodeId, "values", null);
             d = dslSetNodeParam(d, nodeId, "colors", null);
             d = dslSetNodeParam(d, nodeId, "show_values", null);
@@ -2227,7 +2248,15 @@
             d = dslSetNodeParam(d, nodeId, "values", null);
             d = dslSetNodeParam(d, nodeId, "colors", null);
             d = dslSetNodeParam(d, nodeId, "show_values", null);
-            d = dslSetNodeParam(d, nodeId, "fill", null);
+          }
+          if (isCurve()) {
+            for (const key of controls) {
+              const values = Array.from({ length: curveCount() }, (_, i) => curveValue(key, i));
+              d = dslSetNodeParam(d, nodeId, key, edits[key].some(v => v != null) ? values : null);
+            }
+            d = dslSetNodeParam(d, nodeId, "curve_fill", fillCurve);
+          } else {
+            for (const key of controls) d = dslSetNodeParam(d, nodeId, key, null);
           }
           sp.dsl = d;
         });
@@ -2289,6 +2318,14 @@
             grid.append(h("div", { class: "lf-chart-row" }, lIn, vIn, del));
           });
           dataSec.append(grid);
+        } else if (chartType === "surface") {
+          for (const [key, label, min, max] of [["radius","半徑",.1,1.4], ["steepness","坡度",.5,30]]) {
+            const input = h("input", { type:"range", min, max, step:.01, value:relief[key], "aria-label":label });
+            const value = h("output", {}, input.value);
+            input.oninput = () => { value.textContent = input.value; relief[key] = Number(input.value); };
+            input.onchange = applyChart;
+            dataSec.append(h("label", {class:"lf-curve-adj"}, label, input, value));
+          }
         } else if (chartType === "bell") {
           dataSec.append(h("div", { class: "lf-chartpop-lbl" }, "X 軸標籤"));
           if (!rows.length) rows.push({ label: "", value: 0.5 });
@@ -2300,7 +2337,7 @@
           const minN = chartType === "scatter" ? 1 : 2;
           const maxN = chartType === "scatter" ? 4 : 5;
           seriesN = Math.max(minN, Math.min(maxN, seriesN));
-          while (rows.length < seriesN) rows.push({ label: `組 ${rows.length + 1}`, value: "" });
+          while (rows.length < seriesN) rows.push({ label: "", value: "" });
           const nSeg = h("span", { class: "lf-seg" },
             ...Array.from({ length: maxN - minN + 1 }, (_, i) => minN + i).map((val) => {
               const b = h("button", { type: "button", "aria-pressed": String(seriesN === val) }, `${val} 組`);
@@ -2323,6 +2360,34 @@
         }
         pop.append(dataSec);
 
+        if (isCurve()) {
+          const n = curveCount();
+          activeCurve = Math.min(activeCurve, n - 1);
+          const i = activeCurve;
+          const colour = h("input", {type:"color", "aria-label":"曲線顏色"});
+          const raw = String(curveValue("series_inks",i)).replace(/^#/, "");
+          colour.value = "#" + (/^[0-9a-f]{6}$/i.test(raw) ? raw : ["3b5bdb","2b8a8e","e67700","c2255c","2f9e44"][i]);
+          colour.onchange = () => { edits.series_inks[i] = colour.value.slice(1); applyChart(); };
+          const select = h("span", {class:"lf-seg"}, Array.from({length:n}, (_, j) =>
+            h("button",{type:"button","aria-pressed":String(j===i),"aria-label":"曲線 "+(j+1), onclick:()=>{activeCurve=j;renderPop();}}, String(j+1))));
+          const reset = h("button", {type:"button",class:"btn small",onclick:()=>{
+            for (const key of controls) delete edits[key][i];
+            renderPop(); applyChart();
+          }}, "還原此條");
+          dataSec.append(h("div", {class:"lf-chartpop-lbl"}, "示意曲線", select, colour, reset));
+          for (const [key, label, min, max] of [["centres","中心",0,1],["spreads","寬度",.02,1],["slopes","斜率",.2,5],["gains","高度",.05,1]]) {
+            const range = h("input",{type:"range",min,max,step:.001,value:curveValue(key,i),"aria-label":label});
+            const val = h("input",{type:"number",class:"set-input",min,max,step:.001,value:range.value,"aria-label":label+"數值"});
+            range.oninput = () => { val.value = range.value; edits[key][i]=Number(range.value); };
+            range.onchange = applyChart;
+            val.onchange = () => {
+              if (Number.isFinite(val.valueAsNumber)) range.value = val.value;
+              range.oninput(); applyChart();
+            };
+            dataSec.append(h("label", {class:"lf-curve-adj"},label,range,val));
+          }
+        }
+
         // Display options (show only relevant controls per chart type)
         const optsBox = h("div", { class: "lf-chart-opts" });
         if (chartType === "bars") {
@@ -2335,7 +2400,7 @@
           svChk.onchange = () => { showValues = svChk.checked; applyChart(); };
           optsBox.append(h("label", { class: "lf-chart-chk" }, svChk, "顯示數值"));
         }
-        if (chartType === "bell") {
+        if (isCurve()) {
           const flChk = h("input", { type: "checkbox", checked: fillCurve });
           flChk.onchange = () => { fillCurve = flChk.checked; applyChart(); };
           optsBox.append(h("label", { class: "lf-chart-chk" }, flChk, "填滿面積"));
@@ -2352,7 +2417,7 @@
       };
 
       renderPop();
-      stageWrap.append(pop);
+      dlg.append(pop);
       chartPopEl = pop;
     }
 
@@ -3805,6 +3870,9 @@
     const SVGNS = "http://www.w3.org/2000/svg";
     const sv = (tag, attrs = {}) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
 
+    // The hit layer is rebuilt after selection. Browsers cannot deliver
+    // dblclick when the two pointer-ups hit different DOM elements.
+    let lastBlockClick;
     function renderHands() {
       const svg = sheet.firstElementChild;
       const geom = S.info?.geom;
@@ -4186,7 +4254,7 @@
             ghost.setAttribute("x", x + snappedD[0]);
             ghost.setAttribute("y", y + snappedD[1]);
           };
-          const up = () => {
+          const up = (event) => {
             box.removeEventListener("pointermove", move);
             box.removeEventListener("pointerup", up);
             box.removeEventListener("pointercancel", up);
@@ -4194,6 +4262,14 @@
             clearGuides();
             guideLayer.remove();
             if (Math.hypot(...rawD) <= 2 * k) {
+              if (event.type !== "pointerup") { lastBlockClick = null; return; }
+              const previous = lastBlockClick;
+              lastBlockClick = { id: n.id, time: event.timeStamp, start };
+              if (previous?.id === n.id && event.timeStamp - previous.time < 420 &&
+                  Math.hypot(previous.start[0] - start[0], previous.start[1] - start[1]) <= 5) {
+                openNodeEditor(event);
+                return;
+              }
               // Pure click: toggle inline block selection (zero server roundtrip!)
               const nextSel = S.selectedNode === n.id ? null : n.id;
               if (nextSel !== S.selectedNode) closeAllPopovers();
@@ -4215,7 +4291,9 @@
           box.addEventListener("pointerup", up);
           box.addEventListener("pointercancel", up);
         });
-        box.addEventListener("dblclick", (ev) => {
+        box.addEventListener("dblclick", openNodeEditor);
+        function openNodeEditor(ev) {
+          lastBlockClick = null;
           ev.stopPropagation();
           if (S.connectMode) return;
           const nodeInfo = (S.info?.nodes ?? []).find((x) => x.id === n.id);
@@ -4235,7 +4313,7 @@
               if (ta) { ta.focus(); ta.select(); }
             });
           }
-        });
+        }
         box.addEventListener("contextmenu", (ev) => {
           if (S.selectedNode !== n.id) closeAllPopovers();
           S.selectedNode = n.id;
