@@ -246,6 +246,119 @@ fn schematic(params: &BTreeMap<String, Value>, kind: &str, area: &Area, n: usize
     }).collect()
 }
 
+/// Both renderers share the same height function and camera. Shading
+/// samples it more densely but never changes the outline's design scale.
+fn surface(
+    c: &mut Ctx,
+    params: &BTreeMap<String, Value>,
+    a: &Area,
+    ink: &str,
+    axes: bool,
+    lw: f64,
+    axis: f64,
+) {
+    let filled = get_flag(params, "surface_fill", false);
+    let ramp = get_str(params, "surface_profile").as_deref() == Some("ramp");
+    let count = if filled { 16 } else { 6 };
+    let step = 5. / (count - 1) as f64;
+    let steepness = get_num(params, "steepness", 6.).clamp(0.5, 30.);
+    let radius = get_num(params, "radius", 0.62).clamp(0.1, 1.4);
+    let z = |i: f64, j: f64| {
+        let (u, v) = (i / 5. * 2. - 1., j / 5. * 2. - 1.);
+        let distance = if ramp {
+            0.58 + 0.7 * u.max(v)
+        } else {
+            (u * u + v * v).sqrt()
+        };
+        sigmoid(steepness * (radius - distance))
+    };
+    let proj = |i: f64, j: f64, z: f64| {
+        if ramp {
+            (0.52 * i - 0.84 * j, 0.6 * i + 0.21 * j - z * 2.6)
+        } else {
+            ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4)
+        }
+    };
+    let rows: Vec<Pts> = (0..count)
+        .map(|j| {
+            (0..count)
+                .map(|i| {
+                    let (x, y) = (i as f64 * step, j as f64 * step);
+                    proj(x, y, z(x, y))
+                })
+                .collect()
+        })
+        .collect();
+    let mut axl = Vec::new();
+    if axes {
+        let o = proj(-0.6, 5.6, 0.);
+        for end in [proj(1.4, 5.6, 0.), proj(-0.6, 3.6, 0.), proj(-0.6, 5.6, 1.)] {
+            axl.push(vec![o, end]);
+        }
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in rows.iter().chain(axl.iter()).flatten() {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let scale = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
+    let (ox, oy) = (
+        a.x0 + (a.w() - (x1 - x0) * scale) / 2.,
+        a.y0 + (a.h() - (y1 - y0) * scale) / 2.,
+    );
+    let map = |p: &[(f64, f64)]| -> Pts {
+        p.iter()
+            .map(|&(x, y)| (ox + (x - x0) * scale, oy + (y - y0) * scale))
+            .collect()
+    };
+    if filled {
+        let colors = series_inks(params);
+        let stops = ["443477", "24978E", "F4DB58"].map(|s| s.to_owned());
+        let at = |i: usize| colors.get(i).filter(|s| !s.is_empty()).unwrap_or(&stops[i]);
+        // Each quadrilateral is a native editable face. Paint from the
+        // far corner towards the viewer to occlude the back of the peak.
+        for j in 0..count - 1 {
+            for i in 0..count - 1 {
+                let level = z((i as f64 + 0.5) * step, (j as f64 + 0.5) * step) * 2.;
+                let k = usize::from(level >= 1.);
+                let weight = level - k as f64;
+                let rgb = |s: &str, ch| u8::from_str_radix(&s[ch..ch + 2], 16).unwrap_or(0) as f64;
+                let blend = |ch| {
+                    (rgb(at(k), ch) * (1. - weight) + rgb(at(k + 1), ch) * weight).round() as u8
+                };
+                let color = format!("{:02X}{:02X}{:02X}", blend(0), blend(2), blend(4));
+                let face = map(&[
+                    rows[j][i],
+                    rows[j][i + 1],
+                    rows[j + 1][i + 1],
+                    rows[j + 1][i],
+                ]);
+                c.path(
+                    &[(face, true)],
+                    Paint::solid(&color),
+                    Some(round(Stroke::new(&color, 0.24))),
+                );
+            }
+        }
+    } else {
+        let line = round(Stroke::new(ink, lw));
+        for (i, row) in rows.iter().enumerate() {
+            let col: Pts = rows.iter().map(|r| r[i]).collect();
+            c.path(&[(map(row), false)], Paint::None, Some(line.clone()));
+            c.path(&[(map(&col), false)], Paint::None, Some(line.clone()));
+        }
+    }
+    for line in &axl {
+        c.path(
+            &[(map(line), false)],
+            Paint::None,
+            Some(round(Stroke::new(c.ink, axis))),
+        );
+    }
+}
+
 fn series_inks(params: &BTreeMap<String,Value>) -> Vec<String> {
     get_texts(params,"series_inks").iter().map(|s| {
         let hex=s.trim_start_matches('#');
@@ -485,42 +598,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
             c.labels(&names, &a, n);
         }
         _ => {
-            // surface: an isometric wireframe of a smooth plateau, back to front
-            const G: usize = 6;
-            let z = |i: f64, j: f64| {
-                let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
-                sigmoid(get_num(params, "steepness", 6.).clamp(0.5,30.) * (get_num(params, "radius", 0.62).clamp(0.1,1.4) - (u * u + v * v).sqrt()))
-            };
-            let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
-            let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let cols: Vec<Pts> = (0..G).map(|i| (0..G).map(|j| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let mut axl: Vec<Pts> = Vec::new();
-            if axes {
-                let o = (-0.6, G as f64 - 0.4);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0 + 2.0, o.1, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1 - 2.0, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1, 1.0)]);
-            }
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for &(x, y) in rows.iter().chain(cols.iter()).chain(axl.iter()).flatten() {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-            let sc = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
-            let (ox, oy) = (a.x0 + (a.w() - (x1 - x0) * sc) / 2.0, a.y0 + (a.h() - (y1 - y0) * sc) / 2.0);
-            let map = |p: &Pts| -> Pts { p.iter().map(|&(x, y)| (ox + (x - x0) * sc, oy + (y - y0) * sc)).collect() };
-            let line = round(Stroke::new(col(0), 0.75));
-            // far rows (small j) and far columns (small i) first
-            for (r, cl) in rows.iter().zip(cols.iter()) {
-                c.path(&[(map(r), false)], Paint::None, Some(line.clone()));
-                c.path(&[(map(cl), false)], Paint::None, Some(line.clone()));
-            }
-            for l in &axl {
-                let st = round(Stroke::new(c.ink, 0.75));
-                c.path(&[(map(l), false)], Paint::None, Some(st));
-            }
+            surface(&mut c, params, &a, col(0), axes, 0.75, 0.75);
             c.labels(&names, &a, 1);
         }
     }
@@ -867,40 +945,7 @@ pub fn objects_with(
             c.labels_adaptive(&names, &a, n, s, label_fs);
         }
         _ => {
-            const G: usize = 6;
-            let z = |i: f64, j: f64| {
-                let (u, v) = (i / (G as f64 - 1.0) * 2.0 - 1.0, j / (G as f64 - 1.0) * 2.0 - 1.0);
-                sigmoid(get_num(params, "steepness", 6.).clamp(0.5,30.) * (get_num(params, "radius", 0.62).clamp(0.1,1.4) - (u * u + v * v).sqrt()))
-            };
-            let proj = |i: f64, j: f64, z: f64| ((i - j) * 0.866, (i + j) * 0.5 - z * 3.4);
-            let rows: Vec<Pts> = (0..G).map(|j| (0..G).map(|i| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let cols: Vec<Pts> = (0..G).map(|i| (0..G).map(|j| proj(i as f64, j as f64, z(i as f64, j as f64))).collect()).collect();
-            let mut axl: Vec<Pts> = Vec::new();
-            if axes {
-                let o = (-0.6, G as f64 - 0.4);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0 + 2.0, o.1, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1 - 2.0, 0.0)]);
-                axl.push(vec![proj(o.0, o.1, 0.0), proj(o.0, o.1, 1.0)]);
-            }
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for &(x, y) in rows.iter().chain(cols.iter()).chain(axl.iter()).flatten() {
-                x0 = x0.min(x);
-                y0 = y0.min(y);
-                x1 = x1.max(x);
-                y1 = y1.max(y);
-            }
-            let sc = (a.w() / (x1 - x0)).min(a.h() / (y1 - y0));
-            let (ox, oy) = (a.x0 + (a.w() - (x1 - x0) * sc) / 2.0, a.y0 + (a.h() - (y1 - y0) * sc) / 2.0);
-            let map = |p: &Pts| -> Pts { p.iter().map(|&(x, y)| (ox + (x - x0) * sc, oy + (y - y0) * sc)).collect() };
-            let line = round(Stroke::new(col(0), (0.8 * s).max(0.55)));
-            for (r, cl) in rows.iter().zip(cols.iter()) {
-                c.path(&[(map(r), false)], Paint::None, Some(line.clone()));
-                c.path(&[(map(cl), false)], Paint::None, Some(line.clone()));
-            }
-            for l in &axl {
-                let st = round(Stroke::new(c.ink, (0.65 * s).max(0.45)));
-                c.path(&[(map(l), false)], Paint::None, Some(st));
-            }
+            surface(&mut c, params, &a, col(0), axes, (0.8 * s).max(0.55), (0.65 * s).max(0.45));
             c.labels_adaptive(&names, &a, 1, s, label_fs);
         }
     }
@@ -1084,6 +1129,31 @@ test: chart "Score" chart=bars values=[8,9,10] labels=["a","b","c"]"#).unwrap();
         assert_eq!(a.len(), 7);
         let dots = a.iter().filter(|o| sp(o).geom.path.as_ref().is_some_and(|d| d.matches('M').count() == 12)).count();
         assert_eq!(dots, 3);
+    }
+
+    #[test]
+    fn surface_shading_is_optional_and_keeps_editable_faces_in_bounds() {
+        let mut params = p(&[
+            ("chart", json!("surface")),
+            ("axes", json!(false)),
+            ("surface_fill", json!(true)),
+        ]);
+        let faces = objects(&params, 160., 90., "222222");
+        assert_eq!(faces.len(), 225);
+        params.insert("surface_profile".into(), json!("ramp"));
+        params.insert("series_inks".into(), json!(["112233", "aabbcc", "ff00ee"]));
+        let next = objects_with(&params, 160., 90., "222222", 1., None);
+        assert_eq!(faces.len(), next.len());
+        assert_ne!(sp(&faces[0]).fill, sp(&next[0]).fill);
+        for o in faces.iter().chain(next.iter()) {
+            assert!(!sp(o).fill.is_none());
+            assert!(
+                o.frame.x >= 0
+                    && o.frame.y >= 0
+                    && o.frame.x + o.frame.w <= emu(160.)
+                    && o.frame.y + o.frame.h <= emu(90.)
+            );
+        }
     }
 
     #[test]

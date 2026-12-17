@@ -2307,7 +2307,7 @@ pub const PARAMS: &[&str] = &[
     // layout
     "col", "lane",
     // box, op, loss, image, icon, chart
-    "shape", "vertical", "look", "src", "srcs", "icon", "chart", "axes", "mu", "sigma", "centres", "spreads", "gains", "slopes", "series_inks", "curve_fill", "steepness", "radius", "values", "ellipse", "show_values",
+    "shape", "vertical", "look", "src", "srcs", "icon", "chart", "axes", "mu", "sigma", "centres", "spreads", "gains", "slopes", "series_inks", "curve_fill", "surface_fill", "surface_profile", "steepness", "radius", "values", "ellipse", "show_values",
     // stacks, bars, grids
     "n", "offset", "cell", "dir", "rows", "cols", "highlight",
     // networks
