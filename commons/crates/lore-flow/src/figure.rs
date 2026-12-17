@@ -470,8 +470,8 @@ impl FlowSpec {
             if !g.panels.iter().any(|p| &p.id == b) {
                 out.push(format!("沒有 block {b}"));
             }
-            if d != "right" && d != "down" {
-                out.push(format!("block {b} 的方向只能是 right 或 down"));
+            if d != "right" && d != "left" && d != "down" {
+                out.push(format!("block {b} 的方向只能是 right、left 或 down"));
             }
         }
         for (k, l) in &self.lines {
@@ -502,12 +502,12 @@ impl FlowSpec {
             opt.template = l.apply(&mut g);
         }
         for p in &mut g.panels {
-            if let Some(d) = self.dirs.get(&p.id).filter(|d| *d == "right" || *d == "down") {
+            if let Some(d) = self.dirs.get(&p.id).filter(|d| matches!(d.as_str(), "right" | "left" | "down")) {
                 p.dir = d.clone();
             }
             // A template may stack panels vertically. Inside a model panel the
             // local chain still needs left/right ports, including on re-open.
-            if g.nodes.iter().any(|n| n.panel == p.id && crate::contracts::rigid(n)) {
+            if p.dir != "left" && g.nodes.iter().any(|n| n.panel == p.id && crate::contracts::rigid(n)) {
                 p.dir = "right".into();
             }
         }

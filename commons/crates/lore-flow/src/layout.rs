@@ -1528,7 +1528,10 @@ fn layout_fixed(g: &Graph, theme: &Theme, vars: &Vars, lib: &Library, opt: &Layo
         let oy = frame.y + need.top + (inner_h - need.plan.content.1) / 2.0;
         for &ni in &need.plan.nodes {
             let p = need.plan.pos[&ni];
-            let rect = Rect::new(ox + p.x, oy + p.y, p.w, p.h);
+            // Preserve logical layer numbers, text orientation and author offsets.
+            // Measured compositions subsequently assign their own physical slots.
+            let x = if g.leftward(&need.id) { need.plan.content.0 - p.x - p.w } else { p.x };
+            let rect = Rect::new(ox + x, oy + p.y, p.w, p.h);
             let s = &sizes[ni];
             let reserve = Rect::new(rect.cx() - s.reserve_w / 2.0, rect.y, s.reserve_w, rect.h);
             nodes[ni] = Some(Placed { rect, reserve, port_y: rect.y + s.cy, art: Rect::new(rect.x + s.art.0, rect.y + s.art.1, s.art.2, s.art.3), words: s.words, panel: i, layer: need.plan.layer[&ni], lane: need.plan.lane[&ni], single: s.single, ellipse: s.ellipse, ends: BTreeMap::new(), origin: (0.0, 0.0) });

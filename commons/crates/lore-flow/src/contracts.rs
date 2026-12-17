@@ -51,7 +51,7 @@ pub struct Report {
     pub footprints: BTreeMap<String, Rect>,
 }
 mod retention;
-fn data(k: EdgeKind) -> bool {
+pub(crate) fn data(k: EdgeKind) -> bool {
     use EdgeKind::*;
     matches!(
         k,
@@ -381,7 +381,9 @@ impl Rules {
                 if matches!(n.role.as_str(), "input" | "output" | "gt") {
                     out.issues.push(format!("{id} 模型不能當作資料端點"));
                 }
-                for (left, links) in [(true, ins), (false, outs)] {
+                for (input, links) in [(true, ins), (false, outs)] {
+                    let left = input != g.leftward(&n.panel);
+                    let side = if left { Side::Left } else { Side::Right };
                     let mut found = false;
                     for &(other, j) in links {
                         if !within(i, other) {
@@ -395,11 +397,7 @@ impl Rules {
                         };
                         let port = fig.routes.iter().any(|r| {
                             r.edge == j
-                                && if left {
-                                    r.to_side == Side::Left
-                                } else {
-                                    r.from_side == Side::Right
-                                }
+                                && if input { r.to_side == side } else { r.from_side == side }
                         });
                         if fits && port {
                             area = area.union(&peer);
@@ -407,7 +405,12 @@ impl Rules {
                         }
                     }
                     if !found {
-                        let what = if left { "左側輸入" } else { "右側輸出" };
+                        let what = match (left, input) {
+                            (true, true) => "左側輸入",
+                            (false, true) => "右側輸入",
+                            (true, false) => "左側輸出",
+                            (false, false) => "右側輸出",
+                        };
                         out.issues
                             .push(format!("{id} 同一模組內缺少有間距且正確接線的{what}"));
                     }
@@ -480,6 +483,29 @@ mod tests {
     fn check(g: &Graph, f: &Figure) -> Report {
         Rules::default().inspect(g, f, &Library::default(), &Theme::classic_bw())
     }
+    #[test]
+    fn leftward_chain_reverses_only_its_own_placement_and_required_sockets() {
+        use crate::figure::PageSpec;
+        let mut spec = FlowSpec {
+            dsl: format!("fig test\narrange a / b\npanel a dir=right\nu: box \"Start\"\nv: box \"End\"\nu -> v\nend\npanel b dir=left\n{PATH}\nend"),
+            ..Default::default()
+        };
+        for page in [None, Some(PageSpec { width_pt: 540., ratio: [3, 2], arrangement: String::new() })] {
+            spec.page = page;
+            let (f, g) = render(&spec, &Catalogue::builtin(), None, &NoMath, spec.frame_rect(), 2).unwrap();
+            assert_eq!(g.panels[1].dir, "left");
+            assert!(crate::dsl::to_dsl(&g).contains("dir=left"));
+            let ns = &f.layout.nodes;
+            assert!(ns[0].art.cx() < ns[1].art.cx());
+            assert!(ns[2..].windows(2).all(|w| w[0].art.cx() > w[1].art.cx()), "{:?} {:?}", spec.page, ns.iter().map(|n| n.art).collect::<Vec<_>>());
+            let result = check(&g, &f);
+            assert!(result.issues.is_empty(), "{:?}", result.issues);
+            let mut wrong = g.clone();
+            wrong.panels[1].dir = "right".into();
+            assert!(!check(&wrong, &f).issues.is_empty());
+        }
+    }
+
     const PATH: &str = "x: image \"Input\"\ne: encoder \"E\"\nd: decoder \"D\"\ny: image \"Mask\"\nx -> e -> d -> y";
     #[test]
     fn shared_arrow_is_both_ports_without_an_intermediate_node() {

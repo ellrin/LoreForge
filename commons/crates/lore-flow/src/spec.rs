@@ -194,7 +194,7 @@ pub struct Panel {
     pub id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    /// Flow direction inside the panel: `right` (default) or `down`.
+    /// Flow direction inside the panel: `right` (default), `left` or `down`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
     /// No frame and no title (loose nodes that sit beside the panels).
@@ -454,6 +454,15 @@ pub fn valid_id(s: &str) -> bool {
 }
 
 impl Graph {
+    /// Direction is local to one panel. Reversing a layout never reverses an edge.
+    pub(crate) fn leftward(&self, panel: &str) -> bool {
+        self.panels.iter().any(|p| p.id == panel && p.dir == "left")
+    }
+
+    pub(crate) fn port_side(&self, n: &Node, input: bool) -> &'static str {
+        if input != self.leftward(&n.panel) { "left" } else { "right" }
+    }
+
     pub fn from_json(s: &str) -> Result<Graph, String> {
         serde_json::from_str(s).map_err(|e| e.to_string())
     }

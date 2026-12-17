@@ -491,8 +491,8 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
         // A side branch may still be a declared horizontal model port.
         // Retain its dependency rank instead of folding it under the model.
         if crate::contracts::rigid(&g.nodes[p]) && g.edges.iter().any(|e| {
-            (e.from == *id && e.to == g.nodes[p].id && e.to_side == "left")
-                || (e.to == *id && e.from == g.nodes[p].id && e.from_side == "right")
+            (e.from == *id && e.to == g.nodes[p].id && e.to_side == g.port_side(&g.nodes[p], true))
+                || (e.to == *id && e.from == g.nodes[p].id && e.from_side == g.port_side(&g.nodes[p], false))
         }) {
             continue;
         }
@@ -524,6 +524,20 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
             return None;
         }
         let cut = (n_layers + 1) / 2;
+        // A fold makes the last column feed the first. Never break
+        // a rigid stage's only local input or output in doing so.
+        for &n in &d.nodes {
+            if !crate::contracts::rigid(&g.nodes[n]) { continue; }
+            for input in [true, false] {
+                let mut peers = g.edges.iter().filter(|e| crate::contracts::data(e.kind)).filter_map(|e| {
+                    let (this, other) = if input { (&e.to, &e.from) } else { (&e.from, &e.to) };
+                    (this == &g.nodes[n].id).then(|| idx(other)).flatten().filter(|p| layer.contains_key(p))
+                }).peekable();
+                if peers.peek().is_some() && peers.all(|p| (layer[&p] >= cut) != (layer[&n] >= cut)) {
+                    return None;
+                }
+            }
+        }
         let n_lanes = lane.values().max().map_or(0, |m| m + 1);
         for &n in &d.nodes {
             if layer[&n] >= cut {
@@ -1547,6 +1561,14 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
             nodes[n].lane = lane;
         }
     }
+    // Reflect occupied rooms, never their contents. Retain the logical
+    // layer order, so chain analysis still follows the original arrows.
+    for n in &mut nodes {
+        let panel = &panels[n.panel];
+        if g.leftward(&panel.id) {
+            n.shift(2. * (panel.rect.cx() - n.rect.cx()), 0.);
+        }
+    }
     let regions: Vec<RegionBox> = if g.regions.is_empty() {
         Vec::new()
     } else {
@@ -1565,7 +1587,10 @@ fn layout_of(me: &Meas, p: &Placement) -> Layout {
                         return b;
                     }
                     let r = &g.regions[i];
-                    let f = rect_of(c, CELL);
+                    let mut f = rect_of(c, CELL);
+                    if let Some(panel) = panels.iter().find(|p| p.rect.contains(&f) && g.leftward(&p.id)) {
+                        f.x += 2. * (panel.rect.cx() - f.cx());
+                    }
                     let (tw, th, band) = reg_title(r, m.theme);
                     b.rect = f;
                     b.title = title_lines(&r.title, m.theme.font.size);
