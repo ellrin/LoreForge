@@ -2839,7 +2839,24 @@
             setP(field.key, input.value);
           };
           onEnter(input, () => input.blur());
-          items.append(input);
+          if (!Number.isFinite(field.size)) {
+            items.append(input);
+            continue;
+          }
+          const sizeKey = field.key + ".pt";
+          keys.push(sizeKey);
+          const size = h("input", { type:"number", min:1, max:144, step:"any", class:"set-input",
+            "aria-label":"內部字級 " + (idx + 1), title:"字級（pt） · 留空沿用模組",
+            value:params[sizeKey] ?? "", placeholder:String(+field.size.toFixed(1)) });
+          size.onchange = () => {
+            if (!size.checkValidity()) {
+              size.value = params[sizeKey] ?? "";
+              return;
+            }
+            setP(sizeKey, size.value === "" ? null : size.valueAsNumber);
+          };
+          onEnter(size, () => size.blur());
+          items.append(h("div", {class:"lf-part-word"}, input, size));
         }
         const colors = h("div", {class:"lf-part-paints"});
         for (const [channel, label] of [["fill","填色"],["line","框線"],["ink","字色"]]) {

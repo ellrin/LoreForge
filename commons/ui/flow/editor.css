@@ -546,7 +546,8 @@ button.lf-base-pill.is-clickable[aria-expanded="true"] { background: color-mix(i
 
 .lf-part-tools { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .lf-part-fields { display: grid; gap: 5px; margin-top: 6px; min-width: 0; }
-.lf-part-fields input[type=text] { width: 100%; min-width: 0; }
+.lf-part-word { display: grid; grid-template-columns: minmax(0, 1fr) 58px; gap: 5px; }
+.lf-part-word input[type=number], .lf-part-fields input[type=text] { width: 100%; min-width: 0; }
 .lf-part-paints, .lf-part-paints label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .lf-part-paints input { width: 25px; height: 24px; padding: 0; border: none; background: transparent; cursor: pointer; }
 .lf-part-paints button { margin-left: auto; }
