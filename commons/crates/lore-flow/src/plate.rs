@@ -488,6 +488,14 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
             continue;
         }
         let p = *partners.iter().next().unwrap();
+        // A side branch may still be a declared horizontal model port.
+        // Retain its dependency rank instead of folding it under the model.
+        if crate::contracts::rigid(&g.nodes[p]) && g.edges.iter().any(|e| {
+            (e.from == *id && e.to == g.nodes[p].id && e.to_side == "left")
+                || (e.to == *id && e.from == g.nodes[p].id && e.from_side == "right")
+        }) {
+            continue;
+        }
         let (pl, pr) = (layer[&p], lane[&p]);
         let taken = |l: i64, r: i64, layer: &BTreeMap<usize, i64>, lane: &BTreeMap<usize, i64>| d.nodes.iter().any(|o| *o != n && layer[o] == l && lane[o] == r);
         if let Some(r) = [pr + 1, pr - 1, pr + 2, pr - 2].into_iter().find(|r| !taken(pl, *r, &layer, &lane)) {
@@ -1585,6 +1593,22 @@ pub fn rect_of(c: Cells, cell: f64) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_explicit_function_port_keeps_a_side_input_on_the_left() {
+        use crate::figure::{Catalogue, FlowSpec, PageSpec, render};
+        let cat = Catalogue::builtin();
+        for mid in ["unet", "box object_type=function"] {
+            let spec = FlowSpec {
+                dsl: format!("fig test\nm: {mid}\nx: box \"Source\"\ny: box \"Result\"\nx -> m : side to=left\nm -> y : side from=right"),
+                page: Some(PageSpec { width_pt: 460., ratio: [2, 1], arrangement: String::new() }),
+                ..Default::default()
+            };
+            let (fig, _) = render(&spec, &cat, None, &crate::NoMath, spec.frame_rect(), 2).unwrap();
+            let n = &fig.layout.nodes;
+            assert!(n[1].art.right() < n[0].art.x && n[0].art.right() < n[2].art.x, "{mid}");
+        }
+    }
 
     #[test]
     fn a_ratio_fixes_the_shape_and_the_need_fixes_the_size() {
