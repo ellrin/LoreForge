@@ -169,6 +169,9 @@ async fn save(State(s): State<Shared>, AxPath(name): AxPath<String>, Json(b): Js
     if let Err(e) = spec.validate() {
         return bad(&e.to_string());
     }
+    if let Err(reason) = lore_plot::publication::check(&spec) {
+        return bad(&reason);
+    }
     let figs = dir.join("figures");
     // re-edit: the same file when it lives in figures/ (else a new one there)
     let (stem, replace) = match b.replace.as_deref().and_then(|r| figure_path(&dir, r)) {

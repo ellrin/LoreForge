@@ -341,6 +341,7 @@ fn load(draft_dir: &Path) -> Result<Session, Resp> {
             f.failed = "上次沒有做完（App 關掉了）".into();
         }
     }
+    autofloats::review_plots(&mut s);
     Ok(s)
 }
 
@@ -1977,6 +1978,7 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
             }
         }
         now.figures = Some(plan);
+        autofloats::review_plots(&mut now);
         if !now.claims.is_empty() {
             pc_core::draft::figures::reconcile(&mut now);
         }
@@ -2043,6 +2045,7 @@ async fn put_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
         }
     }
     plan.items = out;
+    autofloats::review_plots(&mut sess);
     if !sess.claims.is_empty() {
         pc_core::draft::figures::reconcile(&mut sess);
     }

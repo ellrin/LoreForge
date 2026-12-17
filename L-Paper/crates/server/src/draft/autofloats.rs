@@ -1013,6 +1013,37 @@ fn result_table_to_plot_table(t: &ResultTable, pending: &[PendingItem]) -> Optio
     })
 }
 
+// Review the values that survived conversion, not the number of source rows,
+// the venue quota, or the number of options a model proposed.
+fn review_tables(tables: &BTreeMap<String, lore_plot::Table>) -> Option<String> {
+    if tables.is_empty() {
+        return Some("缺少可繪製的實測資料，暫留在素材清單".into());
+    }
+    tables.iter().find_map(|(key,t)| lore_plot::publication::comparison(t).err().map(|e|format!("{key} · {e}")))
+}
+
+pub(super) fn review_plots(sess: &mut Session) {
+    let Some(plan)=sess.figures.as_ref() else {return};
+    let decisions:Vec<_>=plan.items.iter().map(|item|{
+        if item.tool!="plot" || !item.existing.is_empty() || item.status==dfig::Status::Removed {return None}
+        let tables=plot_tables_for(sess,item);
+        let reason=review_tables(&tables);
+        let raw=sess.tables.iter().filter(|t|tables.contains_key(&t.id)).any(|t|
+            t.columns.iter().enumerate().any(|(i,name)|{
+                let v:Vec<_>=t.rows.iter().filter_map(|r|r.get(i).map(String::as_str)).collect();
+                is_internal_seed_column(name,&v) && v.iter().any(|s|s.chars().any(|c|c.is_ascii_digit()))
+            }));
+        if raw && (reason.is_some() || ["seed","replicate","種子","逐次"].iter().any(|w|
+            format!("{} {} {}",item.supports,item.caption,item.rendering()).to_lowercase().contains(w))){
+            return Some("逐次結果未進入繪圖資料，平均值無法呈現方向是否一致。請改用配對點圖保留各次量測，或在正文報告差值和區間".into())
+        }
+        reason
+    }).collect();
+    for (it,reason) in sess.figures.iter_mut().flat_map(|p|&mut p.items).zip(decisions){
+        it.plot_review=reason;
+    }
+}
+
 fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_plot::Table> {
     let mut map = BTreeMap::new();
     let mut picked_ids: Vec<String> = Vec::new();
@@ -1297,6 +1328,7 @@ fn collect_planned_floats(sess: &Session) -> Vec<PlannedFloat> {
 
     if let Some(plan) = sess.figures.as_ref() {
         for it in plan.kept() {
+            if sess.skeleton.as_ref().is_some_and(|s|s.inventory_set && s.inventory.iter().any(|i|i.label==it.label && !i.keep)){continue}
             if seen.insert(it.label.clone()) {
                 items.push(it.clone());
             }
@@ -1597,6 +1629,7 @@ async fn generate_plot_pdf(
         fit_plot_column(size, grid, spec.panels.len(), figure_page(dir).await);
     }
 
+    lore_plot::publication::check(&spec)?;
     let figs = dir.join("figures");
     let stem_save = stem.to_string();
     let styles_arr = styles_val["styles"].clone();
@@ -2305,7 +2338,17 @@ pub(crate) async fn materialize_figures_in(
         })
         .map(|t| t.id.clone())
         .collect();
-    let sess = &translate_cjk_tables(s, sess).await;
+    let mut translated=translate_cjk_tables(s,sess).await;
+    review_plots(&mut translated);
+    let sess=&translated;
+    for item in sess.figures.iter().flat_map(|p|&p.items){
+        if let Some(reason)=&item.plot_review {
+            report.warnings.push(format!("{} · {reason}",item.label));
+            if dfig::stand_ins(dir).iter().any(|si|si.label==item.label){
+                report.placeholders_kept.push(item.label.clone());
+            }
+        }
+    }
 
     // First upgrade any terse slug captions (e.g. "workflow", "dev comparison", "test").
     let _ = upgrade_existing_captions(dir, sess);
@@ -2470,6 +2513,14 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
 
+        let reason = sess.figures.iter().flat_map(|p|&p.items)
+            .find(|i|i.label==it.label).and_then(|i|i.plot_review.clone())
+            .or_else(||review_tables(&plot_tables));
+        if let Some(reason)=reason {
+            report.warnings.push(format!("{} · {reason}",it.label));
+            if standin_exists {report.placeholders_kept.push(it.label.clone());}
+            continue;
+        }
         match generate_plot_pdf(s, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
             Ok(rel_pdf) => {
                 let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
@@ -2522,6 +2573,30 @@ mod tests {
     use super::*;
     use pc_core::draft::figures::{FigurePlan, Status};
     use pc_core::draft::pending::{Hole, PendingStatus};
+
+    #[test]
+    fn a_proposed_chart_needs_real_comparisons_before_outline_and_inventory() {
+        use pc_core::draft::skeleton::inventory;
+        let mut s=Session::default();
+        s.tables.push(ResultTable{id:"R1".into(),columns:vec!["Group".into(),"Value".into(),"95% CI".into()],
+            rows:[["A","1","[0, 2]"],["B","2","[1, 3]"],["C","—","—"]].iter()
+              .map(|r|r.iter().map(|x|x.to_string()).collect()).collect(),..Default::default()});
+        let item=PlannedFloat{tool:"plot".into(),kind:"figure".into(),title:"Test".into(),
+            label:"fig:result".into(),evidence:vec!["R1".into()],..Default::default()};
+        s.figures=Some(dfig::FigurePlan{items:vec![item],..Default::default()});
+        let before=serde_json::to_value(&s).unwrap();
+        review_plots(&mut s);
+        assert!(dfig::outline_block(&s).is_empty());
+        assert!(collect_planned_floats(&s).is_empty());
+        let inv=inventory::fresh(&s,&[]);
+        let f=&inv.iter().find(|(_,i)|i.label=="fig:result").unwrap().1;
+        assert!(!f.keep && !f.note.is_empty());
+        assert_eq!(before,serde_json::to_value(&s).unwrap());
+        s.tables[0].rows[2][1]="4".into();
+        review_plots(&mut s);
+        assert!(dfig::outline_block(&s).contains("fig:result"));
+        assert_eq!(collect_planned_floats(&s).len(),1);
+    }
 
     #[test]
     fn new_plots_fit_the_actual_column_without_resizing_small_charts() {

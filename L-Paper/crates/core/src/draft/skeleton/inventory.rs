@@ -11,7 +11,6 @@
 
 use super::*;
 use crate::draft::candidates::known_ids;
-use crate::draft::figures::Status;
 use crate::draft::session::Session;
 use std::collections::BTreeSet;
 
@@ -96,7 +95,7 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
         let pending = !f.pending.is_empty() || evidence.iter().any(|e| pending_ids.contains(e));
         out.push((
             format!("fig:{}", f.id),
-            Inv { id: String::new(), kind: kind.into(), title: f.title.clone(), note: f.supports.clone(), evidence, label: f.label.clone(), keep: f.status != Status::Removed, by_author: false, pending, tool },
+            Inv { id: String::new(), kind: kind.into(), title: f.title.clone(), note: f.plot_review.clone().unwrap_or_else(||f.supports.clone()), evidence, label: f.label.clone(), keep: f.kept(), by_author: false, pending, tool },
         ));
     }
     for t in &sess.tables {

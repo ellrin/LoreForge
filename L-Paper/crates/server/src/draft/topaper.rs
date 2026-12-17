@@ -381,6 +381,7 @@ pub(crate) fn place_with_profile(
         let mut stand_ins: Vec<String> = vec![];
         let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for it in sess.figures.iter().flat_map(|p| p.kept()) {
+            if sess.skeleton.as_ref().is_some_and(|s|s.inventory_set && s.inventory.iter().any(|i|i.label==it.label && !i.keep)){continue}
             let lab = format!("\\label{{{}}}", it.label);
             if !have.contains(&lab) && seen_labels.insert(it.label.clone()) && paras.iter().any(|p| p.contains(&format!("{{{}}}", it.label))) {
                 if it.kind == "table"
@@ -395,7 +396,7 @@ pub(crate) fn place_with_profile(
         if let Some(sk) = sess.skeleton.as_ref().filter(|k| k.exists()) {
             let sec_role = vp::canonical_role(&d.section);
             let mut placed_method_flow = false;
-            let mut placed_result_plot = false;
+
             for inv in sk.inventory.iter().filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "figure" | "flow" | "table")) {
                 let lab = format!("\\label{{{}}}", inv.label);
                 let referenced = paras.iter().any(|p| p.contains(&format!("{{{}}}", inv.label)));
@@ -403,17 +404,12 @@ pub(crate) fn place_with_profile(
                 let looks_like_flow = inv.kind == "flow"
                     || (inv.kind == "figure"
                         && ["workflow", "pipeline", "arch", "framework", "overview", "system", "diagram", "流程", "架構"].iter().any(|k| low.contains(k)));
-                let looks_like_result_fig = inv.kind == "figure"
-                    && !looks_like_flow
-                    && ["result", "ablation", "compare", "comparison", "curve", "tradeoff", "perf", "metric", "消融", "比較", "結果"].iter().any(|k| low.contains(k));
                 let auto_method = sec_role == "methods" && looks_like_flow && !placed_method_flow;
-                let auto_result = sec_role == "results" && looks_like_result_fig && !placed_result_plot;
-                if !have.contains(&lab) && (referenced || auto_method || auto_result) && seen_labels.insert(inv.label.clone()) {
+                // Results must actually discuss the chart. Title keywords alone
+                // cannot introduce an unreferenced figure into the paper.
+                if !have.contains(&lab) && (referenced || auto_method) && seen_labels.insert(inv.label.clone()) {
                     if auto_method {
                         placed_method_flow = true;
-                    }
-                    if auto_result {
-                        placed_result_plot = true;
                     }
                     let kind = if inv.kind == "table" { "table" } else { "figure" };
                     let cap = pc_core::draft::figures::best_caption(sess, &inv.label, &inv.title);
