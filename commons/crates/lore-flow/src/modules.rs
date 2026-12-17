@@ -15,6 +15,7 @@
 //! frame has equal room above and below the body so the side sites are on
 //! the body's centre line; in a top-down panel the frame is tight.
 
+pub(crate) mod parts;
 use std::collections::BTreeMap;
 
 use lore_canvas::{ConnObj, Emu, Frame, Geom, GroupObj, Kind, Object, Paint, SpObj, Stroke};
@@ -758,9 +759,13 @@ struct Style {
 }
 
 fn style(n: &Node, cx: &Ctx) -> Style {
-    let r = cx.theme.role(n.role_or_default());
+    node_style(n, cx.theme)
+}
+
+fn node_style(n: &Node, theme: &Theme) -> Style {
+    let r = theme.role(n.role_or_default());
     // a node's own colour, then the theme's colour for this kind of module, then the role's
-    let m = cx.theme.modules.get(&n.module);
+    let m = theme.modules.get(&n.module);
     let pick = |param: &str, kind: Option<&String>, role: &String| hex_param(n, param).or_else(|| kind.cloned()).unwrap_or_else(|| role.clone());
     Style {
         fill: pick("fill", m.and_then(|m| m.fill.as_ref()), &r.fill),
@@ -1801,6 +1806,15 @@ fn restyle(o: &mut Object, theme: &Theme) {
     }
 }
 
+fn saved<'a>(n: &Node, theme: &Theme, lib: &'a Library) -> Option<&'a ModuleTemplate> {
+    let which = style_name(n, theme);
+    match lib.templates.get(&n.module) {
+        Some(styles) if !which.is_empty() => styles.get(&which),
+        Some(_) if !crate::spec::MODULES.iter().any(|(m, _)| *m == n.module) => lib.get(&n.module, ""),
+        _ => None,
+    }
+}
+
 fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) -> Core {
     let st = style(n, cx);
     // the layer types a saved drawing names go into the colour legend, as when it was drawn
@@ -1824,6 +1838,8 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
     let mut v = t.objects.clone();
     substitute(&mut v, &st, cx.theme);
     let mut objs: Vec<Object> = serde_json::from_value(v).unwrap_or_default();
+    let edited = n.params.keys().any(|k| k.starts_with("part.")).then(|| parts::prefix(t));
+    if let Some(key) = &edited { parts::paint(&mut objs, n, key); }
     let mut drawn = false;
     let label = cx.vars.resolve(&n.label);
     // the label goes in once the drawing has its final size, so it can break to fit its part
@@ -1897,10 +1913,10 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
     // the block's own words in place of the drawing's fixed ones
     let texts: Vec<String> = n.list("texts");
     let named: Vec<(String, String)> = n.params.iter().filter_map(|(k, v)| k.strip_prefix("text.").map(|name| (name.to_string(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))).collect();
-    if !texts.is_empty() || !named.is_empty() {
+    if !texts.is_empty() || !named.is_empty() || edited.is_some() {
         let mut seen = 0usize;
         for o in objs.iter_mut() {
-            replace_fixed(o, 1.0, &texts, &named, &mut seen, &[], cx);
+            replace_fixed(o, 1.0, &texts, &named, &mut seen, &[], cx, edited.as_deref().map(|key| (n, key)));
         }
         if texts.len() > seen {
             warn.push(format!("{}: 這個積木只有 {} 處文字", n.id, seen));
@@ -2183,7 +2199,7 @@ fn own_words(w: &str) -> Option<&str> {
 /// (a run that is not `{{label}}` and not blank) takes `texts[seen]`, and the first fixed text
 /// of an object (or group) named in `named` takes that name's words.
 /// Words given with `\\` or wider than their part break into lines as a label does.
-fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, String)], seen: &mut usize, above: &[String], cx: &Ctx) {
+fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, String)], seen: &mut usize, above: &[String], cx: &Ctx, edited: Option<(&Node, &str)>) {
     let mut path: Vec<String> = above.to_vec();
     path.push(o.name.clone());
     let room = part_room(o, sx);
@@ -2205,6 +2221,10 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
                         let mut word = texts.get(*seen).and_then(|w| own_words(w)).map(str::to_string);
                         if first_here && let Some((_, w)) = named.iter().find(|(k, _)| path.iter().any(|nm| nm == k)) {
                             word = own_words(w).map(str::to_string);
+                        }
+                        if let Some((node, key)) = edited
+                            && let Some(value) = parts::word(node, key, *seen) {
+                            word = Some(value);
                         }
                         first_here = false;
                         *seen += 1;
@@ -2240,7 +2260,7 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
         Kind::Group(g) => {
             let k = group_scale(o.frame.w, g.ch.w, sx);
             for c in &mut g.children {
-                replace_fixed(c, k, texts, named, seen, &path, cx);
+                replace_fixed(c, k, texts, named, seen, &path, cx, edited);
             }
         }
         _ => {}
@@ -2320,7 +2340,7 @@ pub const PARAMS: &[&str] = &[
 
 /// Whether some kind reads node parameter `k` ([`PARAMS`], `text.<name>`, the crate's `_…`).
 pub fn known_param(k: &str) -> bool {
-    k.starts_with('_') || k.starts_with("text.") || PARAMS.contains(&k)
+    k.starts_with('_') || k.starts_with("text.") || k.starts_with("part.") || PARAMS.contains(&k)
 }
 
 /// A block that may be drawn larger than its natural size to fill its panel: pictures, charts,
@@ -2492,12 +2512,7 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     };
     let n = &n;
     // a saved drawing of this kind and style wins over the built-in drawing
-    let which = style_name(n, cx.theme);
-    let saved = match cx.lib.templates.get(&n.module) {
-        Some(styles) if !which.is_empty() => styles.get(&which),
-        Some(_) if !crate::spec::MODULES.iter().any(|(m, _)| *m == n.module) => cx.lib.get(&n.module, ""),
-        _ => None,
-    };
+    let saved = saved(n, cx.theme, cx.lib);
     let mut warn: Vec<String> = own.warn;
     // `size` of a picture-like block (a growable kind, a saved drawing) is a length in pt; a small
     // number was meant as a factor

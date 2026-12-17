@@ -516,7 +516,7 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         "linear": linear(&g),
         "blocks": g2.panels.iter().map(|p| json!({ "id": p.id, "title": p.title, "dir": p.dir })).collect::<Vec<_>>(),
         "story": crate::story::review(&g, &g2, &fig.layout),
-        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "role": n.role, "params": n.params })).collect::<Vec<_>>(),
+        "nodes": g.nodes.iter().map(|n| json!({ "id": n.id, "label": n.label, "module": n.module, "panel": n.panel, "role": n.role, "params": n.params, "parts": crate::modules::parts::fields(n, &theme, &cat.library) })).collect::<Vec<_>>(),
         "lines": lines,
         "suggestions": spec.legend_suggestions(&g),
         "problems": spec.problems(&g),
