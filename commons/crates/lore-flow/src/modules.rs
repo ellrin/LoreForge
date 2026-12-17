@@ -1402,7 +1402,18 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
         objs.insert(0, seg("through", (0.0, full / 2.0), (width, full / 2.0), st));
         objs.extend(texts);
     }
-    Core { w: width, h: full, objs, single: false, ellipse: false, label: LabelPos::Above, legend, ..Default::default() }
+    // Optional envelope is part of the measured network, so labels stay
+    // above the boundary and all connectors terminate at its outer edge.
+    let pad = cx.s(n.num("enclosure").unwrap_or(0.).clamp(0., 48.));
+    if pad > 0. {
+        for o in &mut objs {
+            o.frame.x += emu(pad);
+            o.frame.y += emu(pad);
+        }
+        objs.insert(0, shape("outline", "rect", 0., 0., width + 2.*pad, full + 2.*pad, Paint::None,
+            stroke(&cx.theme.colors.ink, cx.s(cx.theme.node.line_w * 1.8))));
+    }
+    Core { w: width + 2.*pad, h: full + 2.*pad, objs, single: false, ellipse: false, label: LabelPos::Above, legend, ..Default::default() }
 }
 
 /// Block sizes (thickness, height, depth) of a cuboid sequence.
@@ -2537,6 +2548,10 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     if !n.caption.is_empty() {
         below.push((n.caption.clone(), "caption", small));
     }
+    // Keep a symbol above the image and its dimensions below.
+    if n.str("label_at") == Some("split") && below.first().is_some_and(|(_, name, _)| *name == "label") {
+        above.push(below.remove(0));
+    }
     // `label_at=above`: the words written under the picture are written above it, in their
     // order, so a line can leave the picture's bottom without crossing them
     if n.str("label_at") == Some("above") {
@@ -2640,6 +2655,45 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn network_enclosure_counts_as_art_and_moves_every_layer() {
+        let mut n = crate::sheet::sample("layer-bars", "");
+        n.params.insert("through".into(), true.into());
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            n.params.remove("enclosure");
+            let a = gen_layer_bars(&n, &cx, &mut vec![]);
+            n.params.insert("enclosure".into(), 8.into());
+            let b = gen_layer_bars(&n, &cx, &mut vec![]);
+            assert!((b.w-a.w-16.*k).abs()<1e-6 && (b.h-a.h-16.*k).abs()<1e-6);
+            assert_eq!(b.objs[0].name, "outline");
+            for (before,after) in a.objs.iter().zip(&b.objs[1..]) {
+                assert_eq!(before.frame.x+emu(8.*k),after.frame.x);
+                assert_eq!(before.frame.y+emu(8.*k),after.frame.y);
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_and_dimensions_can_flank_an_image() {
+        let mut n = crate::sheet::sample("image-stack", "stack");
+        let cx = Ctx {
+            theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+            lib: &Library::default(), k: 1., symmetric: false, image_size: &no_images,
+        };
+        n.label = "x".into();
+        n.caption = "64 × 64".into();
+        n.params.insert("label_at".into(),"split".into());
+        let body = make(&n,&cx);
+        assert_eq!(body.words, (true,true));
+        let part = |name: &str| &body.objs.iter().find(|o| o.name == name).unwrap().frame;
+        assert!(part("label").y + part("label").h <= part("port").y);
+        assert!(part("caption").y >= part("port").y + part("port").h);
+    }
 
     #[test]
     fn gallery_keeps_each_slot_in_place_as_photos_arrive() {
