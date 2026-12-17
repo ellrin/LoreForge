@@ -201,8 +201,11 @@ fn walk(o: &Object, xf: &Xf, path: &str, out: &mut Vec<(String, Item)>, heads: &
             }
             if let Some(t) = sp.text.as_ref().filter(|_| has_words(o)) {
                 let wb = words_box(t, r, xf.sx.min(xf.sy));
-                // words in a drawn shape (outline or fill) that run past its edge
-                if (sp.line.is_some() || !matches!(sp.fill, Paint::None)) && (wb.x < r.x - 1.0 || wb.right() > r.right() + 1.0 || wb.y < r.y - 1.0 || wb.bottom() > r.bottom() + 1.0) {
+                // A layer label above a through line has the same bounds
+                // as its bar, but no fill or outline of its own.
+                let overlay = o.name.rsplit('/').next().and_then(|s| s.strip_prefix("bartext"))
+                    .is_some_and(|index| index.parse::<usize>().is_ok()) && t.vert.is_some();
+                if (overlay || sp.line.is_some() || !matches!(sp.fill, Paint::None)) && (wb.x < r.x - 1.0 || wb.right() > r.right() + 1.0 || wb.y < r.y - 1.0 || wb.bottom() > r.bottom() + 1.0) {
                     out.push((name.clone(), Item::Spill(wb)));
                 }
                 out.push((name, Item::Text(wb)));

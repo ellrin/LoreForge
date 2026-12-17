@@ -1362,11 +1362,23 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
         layers = vec!["Conv".into(), "Conv".into(), "Conv".into()];
     }
     let st = style(n, cx);
-    let ty = cx.small(&st.text);
-    let bw = n.num("bar_w").map(|v| cx.s(v)).unwrap_or(ty.size * 1.25 + cx.s(5.0));
-    let gap = cx.s(n.num("gap").unwrap_or(4.0));
+    let mut ty = cx.small(&st.text);
+    if let Some(pt) = n.num("text_pt").filter(|v| (1.0..=144.0).contains(v)) {
+        ty.size = cx.s(pt);
+    }
+    // The label is rotated. Its line height sets the minimum bar width,
+    // and its advance plus end padding sets the minimum bar height.
+    let requested = n.num("bar_w").map(|v| cx.s(v)).unwrap_or(ty.size * 1.25 + cx.s(5.0));
+    let bw = requested.max(ty.size * 1.2);
+    let mut gap = cx.s(n.num("gap").unwrap_or(4.0)).max(0.);
+    if bw > requested && layers.len() > 1 {
+        // Use spare space inside the group before moving adjacent nodes.
+        let count = layers.len() as f64;
+        gap = (gap - (bw - requested) * count / (count - 1.)).max(gap.min(cx.s(cx.theme.node.line_w * 2.)));
+    }
     let longest = layers.iter().map(|l| text::width(&cx.vars.resolve(l), ty.size)).fold(0.0, f64::max);
-    let full = n.num("bar_h").map(|v| cx.s(v)).unwrap_or((longest + cx.s(12.0)).max(cx.s(52.0)));
+    let inset = ty.size.max(cx.s(6.));
+    let full = n.num("bar_h").map(|v| cx.s(v)).unwrap_or((longest + cx.s(12.0)).max(cx.s(52.0))).max(longest + inset);
     let taper = n.flag("taper");
     let solid = n.flag("solid");
     // the figure's classes in order (draw() hands them in), so a kind of layer has one colour everywhere
@@ -1422,7 +1434,7 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
             legend.push(crate::art::Swatch { key: format!("bars:{cls}"), label: cls.clone(), color: colour.clone() });
         }
         // tapering keeps room for the name
-        let h = if taper { (full * (1.0 - 0.4 * i as f64 / (count.max(2) - 1) as f64)).max(text::width(&cx.vars.resolve(name), ty.size) + cx.s(6.0)) } else { full };
+        let h = if taper { (full * (1.0 - 0.4 * i as f64 / (count.max(2) - 1) as f64)).max(text::width(&cx.vars.resolve(name), ty.size) + inset) } else { full };
         let x = i as f64 * (bw + gap);
         let mut fill = if solid { paint(&shade(&colour, 0.7), 1.0) } else { paint(&cx.theme.colors.paper, 1.0) };
         let mut edge = colour.clone();
@@ -2828,6 +2840,37 @@ mod align_tests {
                     let mut moved=old.frame.clone();
                     moved.y+=emu(b.h-a.h);
                     assert_eq!(moved,new.frame);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_vertical_labels_reserve_room_even_above_a_through_line() {
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for through in [true, false] {
+                let mut n = Node::default();
+                n.params.insert("layers".into(), serde_json::json!(["Pool","LongTransform"]));
+                for (key, value) in [("text_pt",20),("bar_h",30),("bar_w",22),("gap",10)] {
+                    n.params.insert(key.into(), value.into());
+                }
+                n.params.insert("through".into(), through.into());
+                n.params.insert("taper".into(), true.into());
+                let core = gen_layer_bars(&n, &cx, &mut vec![]);
+                assert!((core.w - 54. * k).abs() < 1e-6);
+                assert!(core.h >= text::width("LongTransform",20.*k) + 19.*k);
+                assert!(core.objs.iter().all(|o| o.frame.y >= 0));
+                assert!(crate::look::check(&core.objs).words_cut.is_empty());
+                if through {
+                    let mut layer = core.objs.iter().find(|o| o.name == "bartext1").unwrap().clone();
+                    let bar = core.objs.iter().find(|o| o.name == "bar1").unwrap();
+                    assert_eq!(layer.frame, bar.frame);
+                    layer.frame.h = emu(20.*k);
+                    assert_eq!(crate::look::check(&[layer]).words_cut.len(), 1);
                 }
             }
         }
