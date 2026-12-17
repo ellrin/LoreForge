@@ -710,6 +710,16 @@ impl Ctx<'_> {
         let f = &self.theme.font;
         Type { font: f.family.clone(), ea_font: f.ea.clone(), math_font: f.math.clone(), size: f.size * scale * self.k, bold, italic: false, color: color.to_uppercase() }
     }
+    /// Design points before fitting the drawing to the page. A local size
+    /// replaces the inherited preset while keeping its typeface and colour.
+    fn block_type(&self, node: &Node, color: &str) -> Type {
+        let scale = if node.flag("small") { self.theme.font.small_scale } else { 1. };
+        let mut ty = self.ty(scale, node.flag("bold"), color);
+        if let Some(pt) = node.num("text_pt").filter(|v| (1.0..=144.0).contains(v)) {
+            ty.size = self.s(pt);
+        }
+        ty
+    }
     /// Captions, sizes, line labels, legend.
     pub(crate) fn small(&self, color: &str) -> Type {
         let f = &self.theme.font;
@@ -801,7 +811,7 @@ pub(crate) fn round_adj(sp: &mut Object, radius: f64) {
 
 fn gen_box(n: &Node, cx: &Ctx) -> Core {
     let mut f = crate::finish::Finish::of(n, cx.theme);
-    let ty = cx.ty(if n.flag("small") { cx.theme.font.small_scale } else { 1.0 }, n.flag("bold"), &f.text);
+    let ty = cx.block_type(n, &f.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let lh = ty.size * 1.25;
@@ -876,7 +886,7 @@ fn gen_op(n: &Node, cx: &Ctx) -> Core {
 
 fn gen_loss(n: &Node, cx: &Ctx) -> Core {
     let mut f = crate::finish::Finish::of(n, cx.theme);
-    let ty = cx.ty(1.0, false, &f.text);
+    let ty = cx.block_type(n, &f.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let named = style_name(n, cx.theme);
@@ -917,7 +927,7 @@ fn gen_loss(n: &Node, cx: &Ctx) -> Core {
 
 fn gen_label(n: &Node, cx: &Ctx) -> Core {
     let st = style(n, cx);
-    let ty = cx.ty(if n.flag("small") { cx.theme.font.small_scale } else { 1.0 }, n.flag("bold"), &st.text);
+    let ty = cx.block_type(n, &st.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let (w, h) = (tw + cx.s(6.0), lines as f64 * ty.size * 1.25 + cx.s(2.0));
@@ -2323,7 +2333,7 @@ fn own_colours(n: &mut Node, theme: &Theme) -> Own {
 /// A new parameter read anywhere belongs here, else it is reported as unknown.
 pub const PARAMS: &[&str] = &[
     // size, colour, finish (every kind)
-    "w", "h", "size", "grow", "fill", "line", "text", "line_w", "radius", "finish", "dash", "alpha", "bold", "small",
+    "w", "h", "size", "grow", "fill", "line", "text", "line_w", "radius", "finish", "dash", "alpha", "bold", "small", "text_pt",
     // layout
     "col", "lane",
     // box, op, loss, image, icon, chart
@@ -2689,6 +2699,44 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn local_type_measures_the_same_glyphs_at_each_scale() {
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for kind in ["box", "label", "loss"] {
+                let mut n = crate::sheet::sample(kind, "");
+                n.params.clear();
+                n.label = "Signal level 2".into();
+                n.params.insert("small".into(), true.into());
+                let draw = |n: &Node| match kind {
+                    "box" => gen_box(n, &cx),
+                    "loss" => gen_loss(n, &cx),
+                    _ => gen_label(n, &cx),
+                };
+                let initial = draw(&n);
+                let preset = cx.block_type(&n, "ABCDEF");
+                n.params.insert("text_pt".into(), 36.into());
+                let actual = cx.block_type(&n, "ABCDEF");
+                assert_eq!(actual.size, 36. * k);
+                assert_eq!((actual.font, actual.color), (preset.font, preset.color));
+                assert!(draw(&n).w > initial.w);
+                if kind == "box" {
+                    n.params.insert("vertical".into(), true.into());
+                    assert!(draw(&n).h > initial.w);
+                    n.params.insert("w".into(), 90.into());
+                    assert_eq!(draw(&n).w, 90. * k);
+                }
+                for invalid in [-1, 0, 500] {
+                    n.params.insert("text_pt".into(), invalid.into());
+                    assert_eq!(cx.block_type(&n, "ABCDEF").size, preset.size);
+                }
+            }
+        }
+    }
 
     #[test]
     fn network_enclosure_counts_as_art_and_moves_every_layer() {
