@@ -1,5 +1,6 @@
 //! Compare print candidates using the rendered objects, at final column width.
 //! Trial settings live in the private flow directory, never in the document.
+pub(crate) mod recompose;
 use crate::figure::{Catalogue, FlowSpec, print_bounds, render};
 use crate::{
     Figure, Graph,

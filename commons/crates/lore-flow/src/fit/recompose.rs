@@ -1,0 +1,324 @@
+//! Bounded print search for a newly generated, unpinned figure. This pass
+//! cannot drop a panel, replace any node, or relax a contract to gain space.
+use super::*;
+use crate::contracts::{Report, Rules};
+use crate::{dsl, look};
+use std::collections::BTreeSet;
+
+type Choice = (FlowSpec, Figure, Graph, Report);
+
+/// An explicit page arrangement is necessary here. Changing the DSL's
+/// arrangement alone leaves the page renderer free to choose the same row.
+pub(crate) fn draft(
+    spec: &FlowSpec,
+    cat: &Catalogue,
+    notation: Option<&lore_notation::Notation>,
+    rules: &Rules,
+    policy: &Policy,
+    max_height: Option<f64>,
+    source: &str,
+) -> Option<Choice> {
+    if spec.timeline.is_some()
+        || !spec.place.is_empty()
+        || !spec.ends.is_empty()
+        || spec.frame.is_some()
+        || !spec.layout.is_empty()
+        || spec.other.contains_key("composition_v1")
+        || spec.other.contains_key("typeset_v1")
+        || spec
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.arrangement.is_empty())
+    {
+        return None;
+    }
+    if max_height.is_some_and(|h| !h.is_finite() || h <= 0.) {
+        return None;
+    }
+    let theme = cat.theme(&spec.theme);
+    let original = spec.graph(&cat.library).ok()?;
+    let mut g = rules.connect_panels(&original, &cat.library, &theme)?;
+    rules.prepare(&mut g, &cat.library, &theme, source).ok()?;
+    let base = FlowSpec {
+        dsl: dsl::to_dsl(&g),
+        ..spec.clone()
+    };
+    let check = |candidate: FlowSpec| -> Option<Choice> {
+        let (f, gr) = render(
+            &candidate,
+            cat,
+            notation,
+            &NoMath,
+            candidate.frame_rect(),
+            2,
+        )
+        .ok()?;
+        let mut report = rules.inspect(&gr, &f, &cat.library, &theme);
+        rules.check_page(&mut report, &candidate, &f);
+        if !report.issues.is_empty() || f.routes.iter().any(|r| r.forced) {
+            return None;
+        }
+        if let (Some(p), Some(h)) = (&candidate.page, max_height) {
+            let (pt, used) = measured(&candidate, &f, p.width_pt);
+            if !pt.is_finite() || !used.is_finite() || used > h + 1e-6 {
+                return None;
+            }
+        }
+        let v = look::check(f.objects());
+        let frame = look::frame_faults(&gr, &f.layout);
+        if !frame.overlaps.is_empty()
+            || !frame.titles.is_empty()
+            || !frame.strays.is_empty()
+            || !v.over_text.is_empty()
+            || !v.words_cut.is_empty()
+            || !v.hidden_heads.is_empty()
+            || !v.loose_ends.is_empty()
+            || !v.behind_block.is_empty()
+        {
+            return None;
+        }
+        Some((candidate, f, gr, report))
+    };
+    let refine = |mut best: Choice| {
+        let bad: Vec<usize> = best
+            .1
+            .routes
+            .iter()
+            .filter(|r| r.bends() > 3)
+            .map(|r| r.edge)
+            .collect();
+        let rank = |c: &Choice| (c.1.built.warnings.len(), complexity(&c.1));
+        let mut trials = policy.port_trials;
+        for edge in bad {
+            if trials == 0 || best.1.built.warnings.is_empty() {
+                break;
+            }
+            if !best
+                .1
+                .routes
+                .iter()
+                .any(|r| r.edge == edge && r.bends() > 3)
+            {
+                continue;
+            }
+            let Ok(ref mut trial) = best.0.graph(&cat.library) else {
+                continue;
+            };
+            let Some(e) = trial.edges.get(edge) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (trial.node_index(&e.from), trial.node_index(&e.to)) else {
+                continue;
+            };
+            if e.curve
+                || !e.off.is_empty()
+                || !matches!(
+                    e.kind,
+                    crate::EdgeKind::Data | crate::EdgeKind::Cross | crate::EdgeKind::Stage
+                )
+            {
+                continue;
+            }
+            let (start, end) = (&best.1.layout.nodes[a], &best.1.layout.nodes[b]);
+            let (x, y) = (
+                end.rect.cx() - start.rect.cx(),
+                end.rect.cy() - start.rect.cy(),
+            );
+            let (out, incoming) = if x >= 0. {
+                ("right", "left")
+            } else {
+                ("left", "right")
+            };
+            let (vertical, reverse) = if y >= 0. {
+                ("bottom", "top")
+            } else {
+                ("top", "bottom")
+            };
+            let mut next = None;
+            for (from, to) in [
+                (vertical, reverse),
+                (out, reverse),
+                (vertical, incoming),
+                (out, incoming),
+                ("bottom", "bottom"),
+                ("top", "top"),
+            ] {
+                if trials == 0 {
+                    break;
+                }
+                if (crate::contracts::rigid(&trial.nodes[a]) && from != "right")
+                    || (crate::contracts::rigid(&trial.nodes[b]) && to != "left")
+                {
+                    continue;
+                }
+                let e = &mut trial.edges[edge];
+                if e.from_side == from && e.to_side == to {
+                    continue;
+                }
+                e.from_side = from.to_owned();
+                e.to_side = to.to_owned();
+                trials -= 1;
+                let candidate = FlowSpec {
+                    dsl: dsl::to_dsl(trial),
+                    ..best.0.clone()
+                };
+                if let Some(ok) = check(candidate)
+                    && rank(&ok) < rank(&best)
+                    && next.as_ref().is_none_or(|n| rank(&ok) < rank(n))
+                {
+                    next = Some(ok);
+                }
+            }
+            if let Some(n) = next {
+                best = n
+            }
+        }
+        best
+    };
+    if let Some(ok) = check(base.clone()) {
+        return Some(refine(ok));
+    }
+    let page = base.page.as_ref()?;
+    if page.width_pt <= 0. || !page.width_pt.is_finite() {
+        return None;
+    }
+    let mut order = if g.arrange.is_empty() {
+        g.panels.iter().map(|p| p.id.clone()).collect::<Vec<_>>()
+    } else {
+        g.arrange.iter().flatten().cloned().collect::<Vec<_>>()
+    };
+    if g.nodes.iter().any(|n| n.panel.is_empty()) && !order.iter().any(|p| p == "_") {
+        order.push("_".into());
+    }
+    for p in &g.panels {
+        if !order.contains(&p.id) {
+            order.push(p.id.clone())
+        }
+    }
+    if order.is_empty() || order.len() != order.iter().collect::<BTreeSet<_>>().len() {
+        return None;
+    }
+    let mut plans = Vec::new();
+    let root = (order.len() as f64).sqrt().ceil() as usize;
+    for cols in [root, 1, root + 1, order.len()] {
+        let arrangement = order
+            .chunks(cols)
+            .map(|row| row.join(" "))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        if !plans.contains(&arrangement) {
+            plans.push(arrangement);
+        }
+    }
+    let mut best = None;
+    let limit = max_height
+        .filter(|h| h.is_finite() && *h > 0.)
+        .map(|h| [100, (100. * h / page.width_pt).floor().min(200.) as u32])
+        .unwrap_or([3, 4]);
+    let mut seen = BTreeSet::new();
+    for ratio in [limit, [1, 1], [3, 4], [4, 3], page.ratio] {
+        if !seen.insert(ratio) {
+            continue;
+        }
+        if ratio[0] == 0
+            || ratio[1] == 0
+            || max_height
+                .is_some_and(|h| page.width_pt * ratio[1] as f64 / ratio[0] as f64 > h + 1e-6)
+        {
+            continue;
+        }
+        for arrangement in &plans {
+            let mut trial = base.clone();
+            let p = trial.page.as_mut()?;
+            p.arrangement = arrangement.clone();
+            p.ratio = ratio;
+            // Stop at the first grid with a valid print trial. A local policy
+            // supplies all type sizes, spacings, and wrap thresholds.
+            for variant in std::iter::once(None)
+                .chain(policy.trials.iter().chain(policy.refine.iter()).map(Some))
+            {
+                if let Some(v) = variant {
+                    trial
+                        .other
+                        .insert("typeset_v1".into(), v.resolve(&g, &theme));
+                }
+                if let Some(ok) = check(trial.clone()) {
+                    let score = (ok.1.built.warnings.len(), complexity(&ok.1));
+                    let size = measured(&ok.0, &ok.1, page.width_pt).0;
+                    if best
+                        .as_ref()
+                        .is_none_or(|(cost, pt, _)| score < *cost || score == *cost && size > *pt)
+                    {
+                        best = Some((score, size, ok))
+                    }
+                }
+            }
+            if let Some((_, _, ok)) = best {
+                return Some(refine(ok));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> FlowSpec {
+        FlowSpec {
+            lore_flow: 1,
+            dsl: "fig sample\npanel a \"First\"\nx: image \"Source\"\ne: encoder \"Encode\"\nx -> e\nend\npanel b \"Second\"\nd: decoder \"Decode\"\ny: image \"Result\"\nd -> y\nend\ne -> d : cross \"Latent\"".into(),
+            ..Default::default()
+        }
+    }
+
+    fn try_spec(s: &FlowSpec, h: f64) -> Option<Choice> {
+        draft(
+            s,
+            &Catalogue::builtin(),
+            None,
+            &Rules::default(),
+            &Policy::default(),
+            Some(h),
+            "",
+        )
+    }
+
+    #[test]
+    fn every_panel_can_retain_its_own_function_and_boundary() {
+        let spec = sample();
+        let (saved, fig, g, report) = try_spec(&spec, 500.).unwrap();
+        assert!(report.issues.is_empty());
+        assert!(fig.routes.iter().all(|r| !r.forced));
+        assert_eq!(g.panels.len(), 2);
+        assert_eq!(g.nodes.len(), 6);
+        assert!(saved.dsl.contains("Latent"));
+        assert!(saved.dsl.contains("to Second"));
+        assert!(saved.dsl.contains("from First"));
+        let again = FlowSpec::from_value(saved.to_value()).unwrap();
+        assert_eq!(again.dsl, saved.dsl);
+        let (_, _, g2, _) = try_spec(&again, 500.).unwrap();
+        assert_eq!(g2, g);
+    }
+
+    #[test]
+    fn rejects_incomplete_pinned_or_unprintable_inputs() {
+        let mut spec = sample();
+        assert!(try_spec(&spec, f64::NAN).is_none());
+        spec.page = Some(crate::figure::PageSpec {
+            width_pt: 320.,
+            ratio: [1, 1],
+            arrangement: String::new(),
+        });
+        assert!(try_spec(&spec, 1.).is_none());
+        spec.page.as_mut().unwrap().arrangement = "a / b".into();
+        assert!(try_spec(&spec, 700.).is_none());
+        spec.page = None;
+        spec.frame = Some([400., 300.]);
+        assert!(try_spec(&spec, 700.).is_none());
+        spec.frame = None;
+        spec.dsl = "fig x\na: image\nb: encoder\na -> b".into();
+        assert!(try_spec(&spec, 700.).is_none());
+    }
+}
