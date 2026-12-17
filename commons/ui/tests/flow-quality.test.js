@@ -101,6 +101,7 @@ test("a clean route can still put a secondary source first", () => {
 });
 
 test("route crossings and reversed targets have distinct reading hints", () => {
+  assert.equal(collect(null,null).length,0);
   const quality = {clean:true, crossings:3, returns:["a","a","deleted"]};
   const r = {...graph, quality, story:{findings:[]}};
   const items=collect(r,9);
