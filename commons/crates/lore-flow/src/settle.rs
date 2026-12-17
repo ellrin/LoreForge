@@ -268,7 +268,9 @@ pub fn settle(g: &Graph) -> (Graph, Vec<String>) {
         for (k, c) in chars.iter().enumerate() {
             if *c == '$' {
                 maths = !maths;
-            } else if *c == ' ' && !maths {
+            } else if *c == ' ' && !maths
+                && !crate::text::joined_at_space(&chars[..k].iter().collect::<String>(), &chars[k + 1..].iter().collect::<String>())
+            {
                 cuts.push(k);
             }
         }

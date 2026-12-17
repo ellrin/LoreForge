@@ -116,6 +116,7 @@ fn balance(s: &str, limit: f64) -> Option<String> {
                 || right.starts_with(char::is_whitespace)
                 || right.starts_with(['%', '_', '&', '#'])
                 || left.ends_with(char::is_numeric)
+                || crate::text::joined_at_space(left, right)
             {
                 return None;
             }
@@ -609,12 +610,29 @@ mod tests {
     }
 
     #[test]
+    fn keeps_sample_counts_together_in_labels_and_titles() {
+        let label = "Validation split (n = 1,234 patients) with adjudication";
+        for text in [balance(label, 5.).unwrap(), crate::plate::title_lines(label, 12.),
+            crate::modules::label_lines(label, 12., 40.)] {
+            assert!(text.contains("n = 1,234"), "{text}");
+            assert_eq!(text.replace("\\\\", " "), label);
+        }
+        assert_eq!(balance("Longitudinal validation; trauma n = 3,423", 6.).unwrap().replace("\\\\"," "),
+                   "Longitudinal validation; trauma n = 3,423");
+    }
+
+    #[test]
     fn respects_manual_and_scientific_text() {
         for s in [
             r"Input\\tensor",
             "$T_{input}$ samples",
             "@sample input",
             "25 mm",
+            "n = 1,234",
+            "p < 0.05",
+            "3 ± 1",
+            "224 × 224",
+            "n ≥ 20",
             "已校正",
             "word",
         ] {

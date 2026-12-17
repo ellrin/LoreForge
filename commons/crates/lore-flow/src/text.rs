@@ -411,6 +411,15 @@ pub(crate) fn break_before(left: &str, right: &str) -> String {
     format!(r"{left}\\{guard}{right}")
 }
 
+/// Automatic wrapping must not divide an equality, comparison or
+/// confidence interval at an operator. Explicit author breaks are separate.
+pub(crate) fn joined_at_space(left: &str, right: &str) -> bool {
+    let op = ['=', '<', '>', '≤', '≥', '±', '≈', '≠', '×'];
+    let (left, right) = (left.trim_end(), right.trim_start());
+    left.ends_with(op) || right.starts_with(op)
+        || left.ends_with(['(', '[']) || right.starts_with([')', ']', '%', '‰'])
+}
+
 #[cfg(test)]
 mod break_tests {
     use super::*;

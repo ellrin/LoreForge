@@ -665,7 +665,11 @@ pub fn title_lines(title: &str, size: f64) -> String {
         return title.to_string();
     }
     let mid = title.len() / 2;
-    match title.char_indices().filter(|(_, c)| *c == ' ').min_by_key(|(i, _)| i.abs_diff(mid)) {
+    let mut math = false;
+    match title.char_indices().filter(|&(i, c)| {
+        if c == '$' && !title[..i].ends_with('\\') { math = !math; }
+        c == ' ' && !math && !text::joined_at_space(&title[..i], &title[i+1..])
+    }).min_by_key(|(i, _)| i.abs_diff(mid)) {
         Some((i, _)) => crate::text::break_before(title[..i].trim_end(), title[i + 1..].trim_start()),
         None => title.to_string(),
     }

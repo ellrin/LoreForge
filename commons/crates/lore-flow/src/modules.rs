@@ -2162,8 +2162,21 @@ fn word_lines(s: &str, size: f64, room: Option<f64>) -> Vec<String> {
         if !cur.is_empty() {
             words.push(cur);
         }
+        // Join operands before the greedy pass so the line can break
+        // *before* an entire expression even when its first token would fit.
+        let mut groups: Vec<String> = Vec::new();
+        for word in words {
+            if let Some(last) = groups.last_mut()
+                && text::joined_at_space(last, &word)
+            {
+                last.push(' ');
+                last.push_str(&word);
+            } else {
+                groups.push(word);
+            }
+        }
         let mut row = String::new();
-        for w in words {
+        for w in groups {
             if row.is_empty() {
                 row = w;
                 continue;
