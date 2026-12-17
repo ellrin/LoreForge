@@ -9,6 +9,40 @@ use crate::{
 };
 use std::path::Path;
 
+/// Test the actual wrapped lines on a proposed plain shape. Font substitution
+/// can consume the padding even when the estimated text still fits. Images,
+/// composite modules, free text and equations have their own layout rules.
+fn label_room(f: &Figure, limit: Option<f64>) -> bool {
+    let Some(ratio) = limit else { return true };
+    if !(ratio > 0. && ratio <= 1.) {
+        return false;
+    }
+    for obj in f.objects() {
+        let lore_canvas::Kind::Shape(shape) = &obj.kind else {
+            continue;
+        };
+        let Some(body) = &shape.text else { continue };
+        if obj.hidden || shape.equation || !f.built.node_ids.values().any(|&id| id == obj.id) {
+            continue;
+        }
+        let available = obj.frame.w as f64 / crate::modules::EMU_PT * ratio;
+        for line in &body.paras {
+            if line.runs.iter().any(|r| r.kind == "math" || r.kind == "br") {
+                continue;
+            }
+            let used: f64 = line
+                .runs
+                .iter()
+                .map(|r| crate::text::width(&r.text, r.look.size))
+                .sum();
+            if used > available {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Score {
     back: usize,
@@ -202,8 +236,11 @@ pub(crate) fn trial(
         return None;
     }
     let policy = fit::Policy::read(dir).ok()?;
-    let print = |s: &FlowSpec| {
+    let print = |s: &FlowSpec, candidate: bool| {
         let (picked, f) = fit::column(s.clone(), cat, notation, width, max_height, &policy).ok()?;
+        if candidate && !label_room(&f, options.direction_label_ratio) {
+            return None;
+        }
         let (g, _, _) = picked.prepare(cat, picked.frame_rect()).ok()?;
         Score::read(&picked, &g, &f, width)
     };
@@ -229,18 +266,23 @@ pub(crate) fn trial(
         let Some(new) = Score::read(&s, &g, &f, width) else {
             continue;
         };
-        if !new.safe(preview, min_pt, max_height) || new.key() >= preview.key() {
+        if !new.safe(preview, min_pt, max_height)
+            || new.key() >= preview.key()
+            || !label_room(&f, options.direction_label_ratio)
+        {
             continue;
         }
         let old = match paper {
             Some(v) => v,
             None => {
-                let v = print(spec)?;
+                let v = print(spec, false)?;
                 paper = Some(v);
                 v
             }
         };
-        let Some(printed) = print(&s) else { continue };
+        let Some(printed) = print(&s, true) else {
+            continue;
+        };
         if !printed.safe(old, min_pt, max_height) || printed.key() >= old.key() {
             continue;
         }
@@ -257,6 +299,30 @@ pub(crate) fn trial(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn label_guard_is_optional_and_scoped_to_node_shapes() {
+        let spec = FlowSpec {
+            dsl: "fig t\npanel p \"A very long panel title\"\nx: box \"Measurement\"\nend\n".into(),
+            ..Default::default()
+        };
+        let (f, _) = render(
+            &spec,
+            &Catalogue::default(),
+            None,
+            &NoMath,
+            spec.frame_rect(),
+            2,
+        )
+        .unwrap();
+        assert!(label_room(&f, None));
+        assert!(label_room(&f, Some(1.)));
+        assert!(!label_room(&f, Some(0.1)));
+        assert!(!label_room(&f, Some(f64::NAN)));
+        let mut without_node = f.clone();
+        without_node.built.node_ids.clear();
+        assert!(label_room(&without_node, Some(0.1)));
+    }
+
     #[test]
     fn joint_trials_keep_fixed_panels_and_exclude_independent_comparisons() {
         let g = crate::dsl::parse("fig t\npanel a\nx: box \"X\"\npanel b dir=right\ny: box \"Y\"\npanel c\nz: box \"Z\"\nend\nx -> y -> z\n").unwrap();

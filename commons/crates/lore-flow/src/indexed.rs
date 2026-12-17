@@ -17,6 +17,8 @@ pub(crate) struct Settings {
     pub group_results: bool,
     pub lead_input: bool,
     pub direction_min_pt: Option<f64>,
+    /// Optional limit on estimated line width / node width in a proposed orientation.
+    pub direction_label_ratio: Option<f64>,
     pub joint_panels: bool,
     pub ordered: bool,
     pub entry_checks: Vec<EntryCheck>,
