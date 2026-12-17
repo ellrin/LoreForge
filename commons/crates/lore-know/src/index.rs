@@ -450,13 +450,15 @@ impl Index {
         if q.only_entities {
             clauses.push("items.entity = 1".into());
         }
+        // Materialize matching IDs once per tag. Correlated EXISTS scans
+        // repeated the same facet/prefix search for every candidate.
         for req in q.required_tags {
             let Some((opt_facet, tag)) = parse_tag_spec(req) else { continue };
             let tag_key = tag.to_lowercase();
             let prefix = format!("{}/%", like_escape(&tag_key));
             if let Some(facet) = opt_facet {
                 clauses.push(
-                    "EXISTS (SELECT 1 FROM item_tags t WHERE t.id = items.id AND t.facet_key = ? AND (t.tag_key = ? OR t.tag_key LIKE ? ESCAPE '\\'))"
+                    "items.id IN (SELECT t.id FROM item_tags t WHERE t.facet_key = ? AND (t.tag_key = ? OR t.tag_key LIKE ? ESCAPE '\\'))"
                         .into(),
                 );
                 params.push(facet.to_lowercase().into());
@@ -464,7 +466,7 @@ impl Index {
                 params.push(prefix.into());
             } else {
                 clauses.push(
-                    "EXISTS (SELECT 1 FROM item_tags t WHERE t.id = items.id AND (t.tag_key = ? OR t.tag_key LIKE ? ESCAPE '\\'))"
+                    "items.id IN (SELECT t.id FROM item_tags t WHERE (t.tag_key = ? OR t.tag_key LIKE ? ESCAPE '\\'))"
                         .into(),
                 );
                 params.push(tag_key.into());
@@ -1139,6 +1141,27 @@ mod tests {
         assert!(got_ids.contains(&"my.notes:n1"), "mixed EN+CJK item must match");
         assert!(got_ids.contains(&"my.notes:n2"), "pure Chinese item must match");
         assert!(!got_ids.contains(&"my.notes:n3"), "unrelated high-used item must be excluded");
+    }
+
+    #[test]
+    fn required_facets_intersect_without_duplicates_or_sql_wildcards() {
+        let categories = vec![cat("pc.patterns", "pc", format::PATTERN)];
+        let items: Vec<_> = ["a_1%", "aa1x", "a_1%"].iter().enumerate().map(|(i, prefix)| {
+            let mut x = it("pc.patterns", &format!("p{i}"), "Encoder", Source::author(), "", "", 0, "");
+            x.tag(facet::PLACE, &format!("{prefix}/第一層"));
+            x.tag(facet::PLACE, &format!("{prefix}/第二層"));
+            x.tag(facet::DOMAIN, if i == 2 { "other" } else { "ml" });
+            x
+        }).collect();
+        let ix = Index::build(&items, &categories).unwrap();
+        for text in ["", "Encoder"] {
+            let hits = ix.query_relevant(&RelevantQuery {
+                categories: &[], required_tags: &["domain:ml", "a_1%"], boost_tags: &[],
+                query_text: text, only_entities: true, limit: 8,
+            }).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].item.id, "pc.patterns:p0");
+        }
     }
 
     #[test]
