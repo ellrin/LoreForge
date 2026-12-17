@@ -1160,6 +1160,28 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
             .map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
     }
     let mut report=object_report(flow,&cat,&best_spec,&best_fig,&best_g);
+    // Try the local grammar only on a fresh draft. Never rewrite a revision,
+    // a pinned drawing, or a graph's semantic content to force a match.
+    let mut learned = crate::grammar::Applied::default();
+    if prev_dsl.is_empty() && best_spec.place.is_empty() && best_spec.ends.is_empty() {
+        let book = crate::grammar::Grammar::read(flow.private_dir().as_deref())
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let mut candidate = best_spec.graph(&cat.library)
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let applied = book.apply(&mut candidate);
+        if applied.panels + applied.defaults > 0 {
+            let spec = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };
+            if let Ok((fig, graph)) = render(&spec, &cat, notation.as_ref(), &NoMath, spec.frame_rect(), 2) {
+                let check = object_report(flow, &cat, &spec, &fig, &graph);
+                if check.issues.is_empty()
+                    && (!report.issues.is_empty() || quality_score(&fig, &graph) <= quality_score(&best_fig, &best_g))
+                {
+                    (best_spec, best_fig, best_g, report) = (spec, fig, graph, check);
+                    learned = applied;
+                }
+            }
+        }
+    }
     if !report.issues.is_empty(){
         let mut horizontal=best_g.clone();
         for panel in &mut horizontal.panels{panel.dir="right".into();}
@@ -1191,6 +1213,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     let orig_g = best_spec.graph(&cat.library).unwrap_or_else(|_| best_g.clone());
     let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);
     info["contracts"] = json!(report);
+    info["layout_transfer"] = json!(learned);
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
