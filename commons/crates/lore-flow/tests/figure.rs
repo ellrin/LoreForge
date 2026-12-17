@@ -111,6 +111,15 @@ fn layout_templates_place_blocks_and_turn_them() {
     s.layout = "row".into();
     s.dirs.insert("b".into(), "down".into());
     let (fig, _) = render(&s, &cat, None, &NoMath, s.frame_rect(), 2).unwrap();
+    // A U-Net has mandatory horizontal ports even under a vertical preference.
+    assert!(!fig.layout.panels[1].down && !fig.layout.panels[0].down);
+    let model = &fig.layout.nodes[4].reserve;
+    assert!(fig.layout.nodes[3].reserve.right() <= model.x);
+    assert!(model.right() <= fig.layout.nodes[5].reserve.x);
+    // An ordinary processing step has no such constraint. The explicit
+    // direction must still override the template on that panel alone.
+    s.dsl = s.dsl.replace("seg: unet", "seg: box");
+    let (fig, _) = render(&s, &cat, None, &NoMath, s.frame_rect(), 2).unwrap();
     assert!(fig.layout.panels[1].down && !fig.layout.panels[0].down);
 }
 
