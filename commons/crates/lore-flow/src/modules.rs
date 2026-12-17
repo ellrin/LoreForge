@@ -963,6 +963,18 @@ fn picture(name: &str, look: &str, x: f64, y: f64, w: f64, h: f64, outline: &str
             }
         }
     }
+    // Stable slot numbers are independent of the number of decorative
+    // elements. Saved modules can use the same names for their own slots.
+    let slot = match name {
+        "" | "input" => Some(1),
+        "output" => Some(2),
+        _ => name.strip_prefix('p').and_then(|i| i.parse::<u8>().ok()).and_then(|i| i.checked_add(1)),
+    };
+    if let Some(i) = slot {
+        for (part, o) in v.iter_mut().enumerate() {
+            o.name = if part == 0 { format!("photo:{i}") } else { format!("photo:{i}:{}", o.name) };
+        }
+    }
     v
 }
 

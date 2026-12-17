@@ -357,6 +357,20 @@ fn flow_node_id(name: &str) -> Option<&str> {
     Some(after)
 }
 
+/// A slot is local to a node. Child shapes (e.g. the sun on a photo
+/// placeholder) share its index, so replacing the slot hides them together.
+fn photo_attr(name: &str, rect: (f64, f64, f64, f64)) -> Option<String> {
+    let (parent, part) = name.rsplit_once("/photo:")?;
+    flow_node_id(parent)?;
+    let (id, decoration) = part.split_once(':').map_or((part, false), |(a, _)| (a, true));
+    let id = id.parse::<u8>().ok().filter(|i| (1..=64).contains(i))?;
+    if decoration {
+        return Some(format!(r#" data-photo-detail="{id}""#));
+    }
+    let (x, y, w, h) = rect;
+    Some(format!(r#" data-photo-slot="{id}" data-photo-box="{} {} {} {}""#, n(x), n(y), n(w), n(h)))
+}
+
 fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
     if o.hidden {
         return;
@@ -368,7 +382,7 @@ fn draw(out: &mut String, o: &Object, xf: &Xf, st: &mut State) {
         tf.push_str(&format!(" transform=\"rotate({} {} {})\"", n(f.rot), n(x + w / 2.0), n(y + h / 2.0)));
     }
     let node_id = flow_node_id(&o.name);
-    let node_attr = node_id.map(|id| format!(" data-node-id=\"{}\"", esc(id))).unwrap_or_default();
+    let node_attr = node_id.map(|id| format!(" data-node-id=\"{}\"", esc(id))).or_else(|| photo_attr(&o.name, (x, y, w, h))).unwrap_or_default();
     match &o.kind {
         Kind::Text(sp) | Kind::Shape(sp) => {
             if !node_attr.is_empty() && !tf.is_empty() {
@@ -528,6 +542,22 @@ mod tests {
         Run::text(text, "body", Look { size, ..Look::default() })
     }
 
+    #[test]
+    fn photo_slots_are_indexed_in_local_drawing_order() {
+        use crate::figure::{Catalogue, FlowSpec, render, preview_svg};
+        let spec = FlowSpec {
+            dsl: "fig test\nx: image \"Input\"\ny: image-stack \"Pair\" style=gallery n=2\nx -> y".into(),
+            ..Default::default()
+        };
+        let (fig, _) = render(&spec, &Catalogue::builtin(), None, &crate::NoMath, spec.frame_rect(), 2).unwrap();
+        let svg = preview_svg(&fig, 600.);
+        assert_eq!(svg.matches("data-photo-slot=").count(), 3);
+        assert_eq!(svg.matches("data-photo-detail=").count(), 6);
+        assert_eq!(svg.matches("data-photo-box=").count(), 3);
+        assert_eq!(svg.matches(r#"data-photo-slot="1""#).count(), 2);
+        assert!(super::photo_attr("flow:test/x/photo:0", (0.,0.,0.,0.)).is_none());
+        assert!(super::photo_attr("flow:test/edge:a-b/photo:1", (0.,0.,0.,0.)).is_none());
+    }
     #[test]
     fn small_labels_keep_their_baseline_after_pptx_import() {
         for anchor in ["t", "ctr", "b"] {
