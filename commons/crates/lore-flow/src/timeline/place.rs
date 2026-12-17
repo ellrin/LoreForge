@@ -462,7 +462,17 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
         let offset = if i.is_multiple_of(2) { st.stem.length * s } else { 0. };
         d * (e.thick / 2. + st.stem.length * s + offset + mh / 2.)
     } else if in_axis { -d * e.thick / 2.0 } else { -d * e.swing };
-    let marker = Rect::new(x - mw / 2.0, mc - mh / 2.0, mw, mh);
+    // Displace the anchoring dot only. Neither a true date nor a centred
+    // label may move, even for styles reused with a different point count.
+    let mut anchor = x;
+    if st.axis.kind == "none" && st.spacing == "equal" && st.stem.kind == "line"
+        && st.time.at == "none" && st.marker.inside == "none" && st.icon.at == "none"
+        && let Some(&f) = st.stem.offsets.get(i)
+        && (-0.5..=0.5).contains(&f) {
+        let limit = ((col - mw) / 2. - gap).max(0.);
+        anchor += (f * col).clamp(-limit, limit);
+    }
+    let marker = Rect::new(anchor - mw / 2.0, mc - mh / 2.0, mw, mh);
     // where the stem (or the text) leaves: the marker's edge, or with times in the band the
     // band's edge on the text side
     let edge_t = if in_axis { d * e.thick / 2.0 } else { mc + d * mh / 2.0 };
@@ -484,7 +494,7 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     } else if st.stem.kind == "none" || st.stem.kind == "suspended" {
         None
     } else {
-        Some([(x, edge_t), (x, edge_t + d * stem_len)])
+        Some([(anchor, edge_t), (x, edge_t + d * stem_len)])
     };
     let start = edge_t + d * (stem_len + clear + gap);
 
@@ -1367,6 +1377,25 @@ mod calendar_tests {
 mod card_spacing {
     use super::*;
     use crate::timeline::Point;
+    #[test]
+    fn offset_callouts_keep_their_labels_in_place_and_do_not_shift_dates() {
+        let spec = TimelineSpec { points: vec![Point { title: "A".into(), date: "2026-01-01".into(), ..Default::default() }], ..Default::default() };
+        let mut st = Style::default();
+        st.axis.kind = "none".into();
+        st.time.at = "none".into();
+        st.stem.offsets = vec![0.25];
+        let f = Rect::new(0., 0., 672., 357.);
+        let p = plan(&spec, &st, f);
+        let line = p.points[0].stem.unwrap();
+        assert_eq!(line[0].0, p.points[0].marker.cx());
+        assert!(line[0].0 > f.cx());
+        assert_eq!(line[1].0, f.cx());
+        st.spacing = "date".into();
+        assert_eq!(plan(&spec, &st, f).points[0].marker.cx(), f.cx());
+        st.stem.offsets.push(1.);
+        assert!(!crate::timeline::style::check(&mut st).is_empty());
+    }
+
     #[test]
     fn card_gap_is_scaled_and_does_not_move_anchors() {
         let spec = TimelineSpec { points: vec![Point { title: "Label".into(), ..Default::default() }; 3], ..Default::default() };

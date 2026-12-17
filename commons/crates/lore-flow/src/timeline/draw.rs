@@ -272,7 +272,13 @@ impl Drawer<'_> {
                         }
                     }
                     if let Some(s) = self.line_of(&c, st.stem.weight * k) {
-                        let o = seg("", line[0], line[1], s);
+                        let o = if line[0].0 == line[1].0 {
+                            seg("", line[0], line[1], s)
+                        } else {
+                            let y = (line[0].1 + line[1].1) / 2.;
+                            let path = [line[0], (line[0].0, y), (line[1].0, y), line[1]];
+                            poly("", &path, false, Paint::None, Some(s))
+                        };
                         self.push(&format!("{p}-stem"), o);
                     }
                     if st.stem.end == "dot" {
@@ -302,6 +308,14 @@ impl Drawer<'_> {
             } else { None };
             let o = self.rounded(r, st.card.radius, self.fill(&surface), line);
             self.push(&format!("{p}-card"), o);
+            if st.card.leading_rule.is_finite() && st.card.leading_rule > 0. {
+                let tip = (2. * k).min(r.w / 2.).min(r.h / 2.);
+                let x = r.x + tip;
+                let edge = seg("", (x, r.y + tip), (x, r.bottom()), Stroke::new(&pc, st.card.leading_rule * k));
+                self.push(&format!("{p}-card-rule"), edge);
+                let o = self.circle(x, r.y + tip, tip * 2., Paint::solid(&pc), None);
+                self.push(&format!("{p}-card-pin"), o);
+            }
             if let Some(h) = &pg.card_header {
                 let dk = Some(shade(c.as_deref().unwrap_or(&pc), -0.25));
                 let o = shape("", "rect", h.x, h.y, h.w, h.h, solid(&dk), None);
@@ -784,6 +798,17 @@ mod tests {
         pl.points[0].card = Some(r(60.0, 120.0, 80.0, 60.0));
         pl.points[0].card_header = Some(r(60.0, 120.0, 80.0, 16.0));
         pl
+    }
+
+    #[test]
+    fn leading_rule_is_independent_of_card_fill() {
+        let mut st = Style::default();
+        assert!(!has(&draw(&st, &card_plan()), "p1-card-rule"));
+        st.card.leading_rule = 1.;
+        st.card.tint = 1.;
+        let b = draw(&st, &card_plan());
+        assert!(has(&b, "p1-card-rule"));
+        assert_eq!(fill_hex(find(&b, "p1-card-pin")), "112233");
     }
 
     #[test]

@@ -117,12 +117,18 @@ pub fn check(style: &mut Style) -> Vec<String> {
     not_negative("marker.radius", style.marker.radius);
     not_negative("card.radius", style.card.radius);
     not_negative("card.outline", style.card.outline);
+    not_negative("card.leading_rule", style.card.leading_rule);
     not_negative("card.gap", style.card.gap);
     not_negative("card.pad", style.card.pad);
     not_negative("text.width", style.text.width);
 
     for key in style.other.keys() {
         out.push(format!("{key}: not drawn yet"));
+    }
+    for n in &style.stem.offsets {
+        if !(-0.5..=0.5).contains(n) {
+            out.push(format!("stem.offsets = {n}"));
+        }
     }
     if !(0.0..=1.0).contains(&style.card.tint) {
         out.push(format!("card.tint = {}", style.card.tint));

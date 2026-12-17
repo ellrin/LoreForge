@@ -234,6 +234,8 @@ pub struct Card {
     pub gap: f64,
     /// Use the point colour for a heading on a plain card.
     pub accent_heading: bool,
+    /// Weight of a leading vertical rule, in pt; zero for no rule.
+    pub leading_rule: f64,
     /// Independent from plain text alignment.
     pub align: String,
     /// Fraction towards white for the body only. The marker and outline
@@ -262,6 +264,9 @@ pub struct Stem {
     /// `point` · `RRGGBB`.
     pub color: String,
     pub weight: f64,
+    /// Signed fractions of each cell to shift the anchor on independent
+    /// callouts. Ignored on date, continuous and marker-labelled axes.
+    pub offsets: Vec<f64>,
     /// Shortest stem (pt).
     pub length: f64,
 }
@@ -347,12 +352,12 @@ impl Default for TextBlock {
 }
 impl Default for Card {
     fn default() -> Self {
-        Card { align: "center".into(), gap: 24., accent_heading: false, tint: 0., outline: 0., fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
+        Card { leading_rule: 0., align: "center".into(), gap: 24., accent_heading: false, tint: 0., outline: 0., fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
     }
 }
 impl Default for Stem {
     fn default() -> Self {
-        Stem { kind: "line".into(), end: "none".into(), color: "point".into(), weight: 0.75, length: 18.0 }
+        Stem { offsets: vec![], kind: "line".into(), end: "none".into(), color: "point".into(), weight: 0.75, length: 18.0 }
     }
 }
 impl Default for Icon {
