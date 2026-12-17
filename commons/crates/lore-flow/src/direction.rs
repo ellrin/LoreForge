@@ -1,5 +1,6 @@
-//! Local direction trials for new, forward-only diagrams. A panel can turn
-//! downward or keep one row. Do not reorder nodes or change links.
+//! Local direction trials for new, forward-only diagrams. Try a single
+//! panel first, then optionally cooperating panels in the same workflow.
+//! Do not reorder nodes or change links.
 use crate::{
     Figure, Graph,
     figure::{Catalogue, FlowSpec, render},
@@ -59,7 +60,56 @@ impl Score {
         (self.back, self.starts, self.cross, self.bends)
     }
 }
-fn choices(g: &Graph, f: &Figure) -> Vec<Graph> {
+// A second turn may be needed for two panels feeding the same join.
+// Only consider a small connected workflow, never an unrelated comparison.
+fn joint_choices(g: &Graph, free: &[usize]) -> Vec<Graph> {
+    if free.len() < 2 || g.panels.len() > 4 || !g.align.is_empty() {
+        return vec![];
+    }
+    let mut connected = std::collections::BTreeSet::from([g.panels[free[0]].id.as_str()]);
+    let links: Vec<_> = g
+        .edges
+        .iter()
+        .filter(|e| e.kind.is_flow() || e.kind == crate::EdgeKind::Cross)
+        .filter_map(|e| {
+            Some((
+                g.node(&e.from)?.panel.as_str(),
+                g.node(&e.to)?.panel.as_str(),
+            ))
+        })
+        .filter(|(a, b)| !a.is_empty() && !b.is_empty() && a != b)
+        .collect();
+    for _ in 1..g.panels.len() {
+        for &(a, b) in &links {
+            if connected.contains(a) || connected.contains(b) {
+                connected.extend([a, b]);
+            }
+        }
+    }
+    if connected.len() != g.panels.len() {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    for (j, &one) in free.iter().enumerate() {
+        for &two in &free[..j] {
+            let mut v = g.clone();
+            for i in [one, two] {
+                v.panels[i].dir = "down".into();
+            }
+            out.push(v);
+        }
+    }
+    if free.len() == 3 && free.len() == g.panels.len() {
+        let mut v = g.clone();
+        for p in &mut v.panels {
+            p.dir = "down".into();
+        }
+        out.push(v);
+    }
+    out
+}
+
+fn choices(g: &Graph, f: &Figure, joint: bool) -> Vec<(Graph, bool)> {
     if !g.regions.is_empty()
         || g.nodes
             .iter()
@@ -89,6 +139,7 @@ fn choices(g: &Graph, f: &Figure) -> Vec<Graph> {
         }
     }
     let mut out = Vec::new();
+    let mut free = Vec::new();
     for id in ids.iter().take(4) {
         let Some(i) = g
             .panels
@@ -104,10 +155,14 @@ fn choices(g: &Graph, f: &Figure) -> Vec<Graph> {
         flat.nodes[n]
             .params
             .insert("unfold".into(), serde_json::json!(true));
-        out.push(flat);
+        out.push((flat, false));
+        free.push(i);
         let mut vertical = g.clone();
         vertical.panels[i].dir = "down".into();
-        out.push(vertical);
+        out.push((vertical, false));
+    }
+    if joint {
+        out.extend(joint_choices(g, &free).into_iter().map(|v| (v, true)));
     }
     out
 }
@@ -118,9 +173,10 @@ pub(crate) fn trial(
     cat: &Catalogue,
     notation: Option<&lore_notation::Notation>,
     dir: Option<&Path>,
-    min_pt: f64,
+    options: &crate::indexed::Settings,
     max_height: Option<f64>,
 ) -> Option<(FlowSpec, Figure, Graph)> {
+    let min_pt = options.direction_min_pt?;
     let page = spec.page.as_ref()?;
     let width = page.width_pt;
     let max_height = max_height.unwrap_or(f64::MAX);
@@ -141,7 +197,7 @@ pub(crate) fn trial(
         return None;
     }
     let raw = spec.graph(&cat.library).ok()?;
-    let choices = choices(&raw, fig);
+    let choices = choices(&raw, fig, options.joint_panels);
     if choices.is_empty() {
         return None;
     }
@@ -155,7 +211,11 @@ pub(crate) fn trial(
     let mut paper = None;
     let mut selected = None;
     let mut rank = None;
-    for candidate in choices {
+    let mut single = false;
+    for (candidate, joint) in choices {
+        if joint && single {
+            break;
+        }
         let s = FlowSpec {
             dsl: crate::dsl::to_dsl(&candidate),
             ..spec.clone()
@@ -186,6 +246,7 @@ pub(crate) fn trial(
         }
         let key = (printed.key(), new.key());
         if rank.is_none_or(|v| key < v) {
+            single = !joint;
             rank = Some(key);
             selected = Some((s, f, g));
         }
@@ -196,6 +257,20 @@ pub(crate) fn trial(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn joint_trials_keep_fixed_panels_and_exclude_independent_comparisons() {
+        let g = crate::dsl::parse("fig t\npanel a\nx: box \"X\"\npanel b dir=right\ny: box \"Y\"\npanel c\nz: box \"Z\"\nend\nx -> y -> z\n").unwrap();
+        let variants = joint_choices(&g, &[0, 2]);
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0].nodes, g.nodes);
+        assert_eq!(variants[0].edges, g.edges);
+        assert_eq!(variants[0].panels[1], g.panels[1]);
+        assert_eq!(variants[0].panels[2].dir, "down");
+        let mut detached = g.clone();
+        detached.edges[1].kind = crate::EdgeKind::Compare;
+        assert!(joint_choices(&detached, &[0, 2]).is_empty());
+    }
+
     #[test]
     fn retain_small_type_and_protect_unaffected_panels() {
         let a = Score {

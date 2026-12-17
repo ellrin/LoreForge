@@ -1061,9 +1061,9 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         }
     }
     let mut redirected = false;
-    if fresh && let Some(min_pt) = options.direction_min_pt
+    if fresh && options.direction_min_pt.is_some()
         && let Some(result) = crate::direction::trial(&best_spec, &best_g, &best_fig,
-            &cat, notation.as_ref(), flow.private_dir().as_deref(), min_pt, req.max_height_pt)
+            &cat, notation.as_ref(), flow.private_dir().as_deref(), &options, req.max_height_pt)
     {
         (best_spec, best_fig, best_g) = result;
         redirected = true;
