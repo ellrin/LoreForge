@@ -460,7 +460,21 @@ pub fn save_figure_with_notation(
     svg: &str,
     notation: Option<&lore_notation::Notation>,
 ) -> Result<Saved, String> {
-    let mut g = spec.graph(&catalogue().library)?;
+    // Re-evaluate the final spec after column fitting or manual edits.
+    // Keep the supplied SVG (it may contain outlined maths), but do not
+    // write a PDF, sidecar or notation entries for an incomplete graph.
+    let cat = catalogue();
+    let mut g = spec.graph(&cat.library)?;
+    if spec.timeline.is_none() {
+        let dir = loreforge_home().shared_dir().map(|d| d.join("flow"));
+        let rules = lore_flow::contracts::Rules::read(dir.as_deref())?;
+        let (fig, placed) = lore_flow::figure::render(spec, &cat, notation, &lore_flow::NoMath, spec.frame_rect(), 2)?;
+        let mut report = rules.inspect(&placed, &fig, &cat.library, &cat.theme(&spec.theme));
+        rules.check_page(&mut report, spec, &fig);
+        if !report.issues.is_empty() {
+            return Err(report.issues.join("；"));
+        }
+    }
     let p = spec.problems(&g);
     if !p.is_empty() {
         return Err(p.join("；"));
@@ -647,6 +661,19 @@ mod tests {
         let k2 = flow.knowledge();
         let f44 = k2.examples.iter().find(|e| e.id == "sc.flowrefs:f44").unwrap();
         assert_eq!(f44.description, "Use for dual-stage models.");
+    }
+
+    #[test]
+    fn incomplete_network_cannot_replace_files_or_register_symbols() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = FlowSpec {
+            lore_flow: 1,
+            dsl: "fig demo\nx: image \"Input\"\ne: encoder \"Encoder\"\nx -> e\n".into(),
+            ..Default::default()
+        };
+        let result = save_figure(dir.path(), "demo", None, &spec, "<svg/>");
+        assert!(result.err().unwrap().contains("右側輸出"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

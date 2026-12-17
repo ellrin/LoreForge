@@ -1541,7 +1541,7 @@ async fn generate_flow_pdf(
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
         let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, &policy)?;
         let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
-        crate::flow::save_figure(&dir_save, &stem_save, None, &spec, &svg)
+        crate::flow::save_figure_with_notation(&dir_save, &stem_save, None, &spec, &svg, notation.as_ref())
     })
     .await
     .map_err(|e| e.to_string())??;
