@@ -457,6 +457,22 @@ function makeEnv({ withFocus = true } = {}) {
     assert.ok(barSvg.includes('stroke-width="1.15"'), "error bar width boosted to 1.15pt");
     assert.ok(barSvg.includes('stroke-linecap="round"'), "error bar has round cap");
 
+    // Value labels must distinguish close observations even on coarse axes.
+    const labels = (opts, values = [0.321, 0.322, 0.33]) => {
+      const plan = LP.CHARTS.bar.prepare({ type: "bar", x: "m", series: [{ y: "v" }], opts: { ...opts, values: true } },
+        { columns: ["m", "v"], rows: values.map((y, k) => [String(k), y]) }, st);
+      const seen = [];
+      const c = { ...mkCtx(), valStep: 0.1, T: (s) => { seen.push(s); return T(s); } };
+      if (!opts.horizontal) [c.sx, c.sy] = [c.sy, c.sx];
+      plan.draw(c);
+      return seen.join("/");
+    };
+    assert.equal(labels({}), "0.321/0.322/0.330");
+    assert.equal(labels({ horizontal: true, sort: "desc" }), "0.330/0.322/0.321");
+    assert.equal(labels({ fmt: ".2f" }), "0.32/0.32/0.33");
+    assert.equal(labels({ fmt: ".1%" }), "32.1%/32.2%/33.0%");
+    assert.equal(labels({}, [-0.001, null, 0.002]), "−0.001/0.002");
+
     // A missing interval is not a missing observation. Its value still
     // determines the axis, but no band may interpolate over the gap.
     const line = (rows) => {

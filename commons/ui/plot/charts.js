@@ -176,6 +176,25 @@
   CHARTS.area = { label: "面積", group: "line", prepare: (p, t, st) => CHARTS.line.prepare({ ...p, opts: { area: "stack", ...(p.opts ?? {}) } }, t, st) };
 
   // ── bar (grouped, stacked, percent, horizontal, sorted) ─────────────────
+  // Axis ticks can be sparse while the observations differ at a finer
+  // resolution. Use a consistent label precision across the whole panel.
+  function barLabelFormat(series, step) {
+    if (!(step > 0)) return "";
+    const values = new Set(series.flatMap((r) => r.ys.filter(isNum)));
+    const digits = fmtNum(0, "", step).split(".")[1]?.length ?? 0;
+    for (let n = digits; n <= 8; n++) {
+      const rounded = new Set();
+      let exact = true;
+      for (const value of values) {
+        const shown = Number(value.toFixed(n));
+        if (shown !== value) exact = false;
+        if (shown === 0 && value !== 0) break;
+        rounded.add(shown);
+      }
+      if (rounded.size === values.size && (exact || n >= 4)) return `.${n}f`;
+    }
+    return ".8f";
+  }
   CHARTS.bar = {
     label: "長條", group: "bar",
     prepare(p, tbl, st) {
@@ -223,6 +242,7 @@
         barTop(k, si) { const r = ser[si]; return r ? (isNum(r.ys[k]) ? r.ys[k] + (isNum(r.err?.[k]) ? r.err[k] : 0) : 0) : tops[k]; },
         draw(c) {
           if (horiz) zebraBands(c, cats);
+          const valueFmt = p.opts?.fmt || (percent ? ".0f" : p.opts?.values && !c.inset ? barLabelFormat(ser, c.valStep) : "");
           const band = horiz ? c.sy : c.sx, val = horiz ? c.sx : c.sy;
           const gw = groupW(band.step), bw = barW(band.step), gap = Math.abs(band.step) * (st.bars.gap ?? 0);
           // one series whose categories include "ours" (opts.emphasis): that category in the emphasis colour, the rest muted
@@ -274,7 +294,7 @@
               cats.forEach((_, k) => {
                 const y = r.ys[k], q = centers[k];
                 if (!isNum(y) || !isNum(q[0])) return;
-                const t = c.T(fmtNum(y, p.opts.fmt ?? (percent ? ".0f" : ""), c.valStep) + (percent && !p.opts.fmt ? "%" : ""), f);
+                const t = c.T(fmtNum(y, valueFmt, c.valStep) + (percent && !p.opts.fmt ? "%" : ""), f);
                 if (stacked) { g.push(t.place(horiz ? q[0] - 1.5 : q[0], horiz ? q[1] : q[1] + t.asc + 1, { anchor: horiz ? "end" : "middle", valign: horiz ? "middle" : "baseline" })); return; }
                 const lift = (isNum(r.err?.[k]) ? Math.abs(val(y + (y < 0 ? -r.err[k] : r.err[k])) - val(y)) : 0) + 1.5;
                 if (horiz) {
