@@ -32,6 +32,24 @@ fn spec_round_trip_keeps_unknown_fields() {
 }
 
 #[test]
+fn unchanged_measurements_survive_repeated_edits() {
+    let mut sample = sample_spec();
+    let values: Vec<_> = (1..=100).map(|i| i as f64 / 137.).collect();
+    sample["data"]["t1"]["rows"] = json!(values.iter().enumerate().map(|(i, y)| {
+        json!([i.to_string(), y, y / 13., 0.])
+    }).collect::<Vec<_>>());
+    let mut spec = Spec::from_value(sample.clone()).unwrap();
+    for _ in 0..4 {
+        spec = Spec::from_json(&spec.to_json()).unwrap();
+        for (row, source) in spec.data["t1"].rows.iter().zip(sample["data"]["t1"]["rows"].as_array().unwrap()) {
+            for col in 1..4 {
+                assert_eq!(row[col].as_f64().unwrap().to_bits(), source[col].as_f64().unwrap().to_bits());
+            }
+        }
+    }
+}
+
+#[test]
 fn spec_problems_name_missing_columns_and_types() {
     let mut v = sample_spec();
     v["panels"][0]["series"][1]["y"] = "C".into();
