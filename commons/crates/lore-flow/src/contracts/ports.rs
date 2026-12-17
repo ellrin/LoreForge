@@ -66,30 +66,33 @@ impl Rules {
                             break id;
                         }
                     };
-                    // Reference the existing stage rather than inventing a
-                    // tensor, a prediction or an otherwise unnamed output.
-                    let mut peers = BTreeSet::new();
-                    for &i in indices {
-                        let e = &g.edges[i];
-                        let endpoint = if input { &e.from } else { &e.to };
-                        let stage = &g.nodes[g.node_index(endpoint)?].panel;
-                        let p = g.panels.iter().find(|p| &p.id == stage)?;
-                        let title = p
-                            .title
-                            .split_once(':')
-                            .map(|v| v.0)
-                            .unwrap_or(&p.title)
-                            .trim();
-                        let key = title.strip_prefix("Stage ").unwrap_or(title);
-                        let short = if key.is_empty() { stage.as_str() } else { key };
-                        peers.insert(short);
-                    }
-                    let relation = if input { "from" } else { "to" };
-                    let label = format!(
-                        "{} {}",
-                        relation,
-                        peers.into_iter().collect::<Vec<_>>().join(", ")
-                    );
+                    // Both ends refer to the same upstream producer. A target
+                    // list changes on fan-out and cannot name what travels.
+                    let source = &g.nodes[g.node_index(&g.edges[indices[0]].from)?];
+                    let port = source.str("outlet").map(str::trim).filter(|v| {
+                        !v.is_empty() && v.chars().count() <= 80 && !v.chars().any(char::is_control)
+                    });
+                    let label = if let Some(name) = port {
+                        name.to_owned()
+                    } else {
+                        let p = g.panels.iter().find(|p| p.id == source.panel)?;
+                        let title = p.title.split(':').next().unwrap_or_default().trim();
+                        let key = if title.is_empty()
+                            || title.chars().count() > 20
+                            || g.nodes
+                                .iter()
+                                .filter(|n| {
+                                    n.panel == p.id && kinds[n.id.as_str()] == Kind::Function
+                                })
+                                .count()
+                                != 1
+                        {
+                            source.id.as_str()
+                        } else {
+                            title
+                        };
+                        format!("{key} output")
+                    };
                     let node = Node {
                         id: id.clone(),
                         label,
@@ -182,6 +185,22 @@ mod tests {
         );
         crate::dsl::parse(&crate::dsl::to_dsl(&next)).unwrap()
     }
+    #[test]
+    fn fan_out_references_one_declared_artifact_without_adding_dependencies() {
+        let g = apply(
+            "panel a\nx: image \"Input\"\ne: encoder \"Encode\" outlet=\"Hidden state\"\nx -> e\nend\npanel b\nd: decoder \"Decode\"\ny: image \"Output\"\nd -> y\nend\npanel c\nz: box \"Log\"\nend\ne -> d : cross\ne -> z : cross",
+        );
+        let ports: Vec<_> = g
+            .nodes
+            .iter()
+            .filter(|n| n.label == "Hidden state")
+            .collect();
+        assert_eq!(ports.len(), 2);
+        let out = ports.iter().find(|n| n.panel == "a").unwrap();
+        assert_eq!(g.edges.iter().filter(|e| e.from == out.id).count(), 2);
+        assert!(g.edges.iter().any(|e| e.from == "e" && e.to == out.id));
+    }
+
     #[test]
     fn cross_preserves_caption_colour_and_both_model_ports() {
         let g = apply(
