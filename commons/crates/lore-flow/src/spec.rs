@@ -401,6 +401,8 @@ pub enum SpecError {
     DuplicatePanel(String),
     #[error("node {node:?} uses module {module:?}, which is not in the library")]
     UnknownModule { node: String, module: String },
+    #[error("node {0:?} needs a positive whole number for branch_slot (1–65535)")]
+    InvalidBranchSlot(String),
     #[error("node {node:?} has role {role:?} (allowed: input, model, op, data, output, gt, loss, merge, note, handoff)")]
     UnknownRole { node: String, role: String },
     #[error("node {node:?} is in panel {panel:?}, which does not exist")]
@@ -503,6 +505,11 @@ impl Graph {
             }
             if !MODULES.iter().any(|(m, _)| *m == n.module) && !extra_modules.contains(&n.module) {
                 return Err(SpecError::UnknownModule { node: n.id.clone(), module: n.module.clone() });
+            }
+            if let Some(value) = n.params.get("branch_slot")
+                && !value.as_f64().is_some_and(|v| v.fract() == 0. && (1.0..=u16::MAX as f64).contains(&v))
+            {
+                return Err(SpecError::InvalidBranchSlot(n.id.clone()));
             }
             if !n.role.is_empty() && !ROLES.contains(&n.role.as_str()) {
                 return Err(SpecError::UnknownRole { node: n.id.clone(), role: n.role.clone() });

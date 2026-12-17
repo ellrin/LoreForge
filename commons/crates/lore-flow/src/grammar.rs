@@ -11,6 +11,10 @@ use std::{collections::BTreeMap, path::Path};
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 struct Signature {
+    /// Position within a repeated semantic group. This is never an
+    /// inferred coordinate and must be supplied by both template and input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch_slot: Option<std::num::NonZeroU16>,
     module: String,
     role: String,
     variant: String,
@@ -127,6 +131,7 @@ fn describe(g: &Graph, ids: &[usize]) -> Pattern {
                 .collect();
             Slot {
                 signature: Signature {
+                    branch_slot: n.num("branch_slot").and_then(|v| std::num::NonZeroU16::new(v as u16)),
                     module: n.module.clone(),
                     role: n.role.clone(),
                     variant: if n.module == "chart" {
@@ -411,6 +416,23 @@ mod tests {
     fn parse(body: &str) -> Graph {
         crate::dsl::parse(&format!("fig sample\n{body}\n")).unwrap()
     }
+    #[test]
+    fn named_sibling_positions_survive_reordering_without_guessing_missing_roles() {
+        let mut book = Grammar::default();
+        let source = parse("x: box \"Start\"\na: image \"First\" branch_slot=1 lane=0\nb: image \"Second\" branch_slot=2 lane=2\nx -> a\nx -> b");
+        book.learn(&source);
+        let mut reordered = parse("z: image \"New\" branch_slot=2\ny: image \"Fresh\" branch_slot=1\nw: box \"Input\"\nw -> z\nw -> y");
+        assert_eq!(book.apply(&mut reordered).panels,1);
+        assert_eq!(reordered.nodes[0].num("lane"),Some(2.));
+        assert_eq!(reordered.nodes[1].num("lane"),Some(0.));
+        for value in ["0","-1","0.1","65536","name"] {
+            assert!(crate::dsl::parse(&format!("fig demo\nx: image \"A\" branch_slot={value}")).is_err());
+        }
+        let mut unspecified = parse("x: box \"A\"\na: image \"B\"\nb: image \"C\"\nx -> a\nx -> b");
+        assert_eq!(book.apply(&mut unspecified).panels,0);
+        assert!(unspecified.nodes.iter().all(|n| n.num("lane").is_none()));
+    }
+
     #[test]
     fn numeric_label_size_is_a_default_and_cannot_carry_text() {
         let mut book = Grammar::default();
