@@ -512,7 +512,7 @@ fn grid(me: &Meas, sizes: &[layout::Size], rt: &layout::RTree, pi: usize, fold: 
     compact(&mut lane);
     if fold {
         let n_layers = layer.values().max().map_or(0, |m| m + 1);
-        if d.down || d.nodes.iter().any(|n| pinned(&g.nodes[*n])) || n_layers < 4 {
+        if d.down || d.nodes.iter().any(|n| pinned(&g.nodes[*n]) || g.nodes[*n].flag("unfold")) || n_layers < 4 {
             return None;
         }
         let cut = (n_layers + 1) / 2;

@@ -1060,6 +1060,14 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
             (best_spec, best_fig, best_g) = result;
         }
     }
+    let mut redirected = false;
+    if fresh && let Some(min_pt) = options.direction_min_pt
+        && let Some(result) = crate::direction::trial(&best_spec, &best_g, &best_fig,
+            &cat, notation.as_ref(), flow.private_dir().as_deref(), min_pt, req.max_height_pt)
+    {
+        (best_spec, best_fig, best_g) = result;
+        redirected = true;
+    }
     // Bounded geometric loop-correction (up to 2 passes), keeping ONLY strictly better scores.
     let mut passes = 0usize;
     let kinds = cat.library.kinds();
@@ -1137,6 +1145,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
     info["adapted"] = json!(adapted);
+    if redirected { info["reading_direction"] = json!(true); }
     if led { info["lead_input"] = json!(true); }
     if !grouping.is_null() { info["grouped_results"] = grouping; }
     info["ordered"] = json!(steps.is_some());
@@ -2355,15 +2364,23 @@ mod tests {
             row("model","Auxiliary 1",&[]),row("op","Process 1",&[1]),
             row("op","Stage 1",&[2]),row("merge","Joint analysis",&[3,4]),
             row("output","Result",&[5])]});
-        let draft_for = |enabled| {
-            std::fs::write(dir.path().join("draft.toml"),format!("indexed = true\nnarrative = true\nlead_input = {enabled}")).unwrap();
+        let draft_for = |enabled,setting:&str| {
+            std::fs::write(dir.path().join("draft.toml"),format!("indexed = true\nnarrative = true\nlead_input = {enabled}\n{setting}")).unwrap();
             let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(ScriptedLlm::new(vec![response.clone()]));
             let req = DraftRequest { description: "Study of a primary sequence with auxiliary branches.".into(),
                 page: Some(PageSpec { width_pt:372., ratio:[2,1], arrangement:String::new() }), ..Default::default() };
             rt().block_on(draft(&flow,&req)).unwrap()
         };
-        let old = draft_for(false);
-        let new = draft_for(true);
+        let old = draft_for(false,"");
+        let new = draft_for(true,"");
+        let clean = draft_for(true,"direction_min_pt = 8");
+        assert_eq!(clean["info"]["reading_direction"],true);
+        assert_eq!(clean["quality"]["returns"],json!([]));
+        assert_eq!(clean["quality"]["crossings"],json!(0));
+        let parse = |v:&Value| crate::dsl::parse(v["spec"]["dsl"].as_str().unwrap()).unwrap();
+        assert_eq!(parse(&clean).edges,parse(&new).edges);
+        let strict = draft_for(true,"direction_min_pt = 20");
+        assert_eq!(strict["spec"],new["spec"]);
         let y = |v: &Value, i:usize| v["info"]["geom"]["nodes"][i]["rect"][1].as_f64().unwrap();
         // Putting the source first does not by itself fix a folded join.
         assert_eq!(new["quality"]["returns"],json!(["n5"]));

@@ -16,6 +16,7 @@ pub(crate) struct Settings {
     pub narrative: bool,
     pub group_results: bool,
     pub lead_input: bool,
+    pub direction_min_pt: Option<f64>,
     pub ordered: bool,
     pub rules: Vec<crate::motif::Rule>,
     pub require_terms: std::collections::BTreeMap<String, Vec<String>>,
