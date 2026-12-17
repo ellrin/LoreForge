@@ -868,7 +868,78 @@
     return { dsl: nextDsl, id };
   }
 
+  // Inserting a transform is one undoable graph edit. Reuse an existing
+  // segment if possible, otherwise supply editable endpoints in the same scope.
+  function dslInsertFunction(dsl, kind, label, { selected, edge, extra = "", replace = false } = {}) {
+    let text = String(dsl || "");
+    const counts = new Map(), links = [];
+    for (const line of text.split("\n")) {
+      const p = parseEdgeLine(line);
+      if (!p) continue;
+      const type = p.rest.filter(t => t.type === "word").map(t => t.raw).join(" ").match(/^:\s*([\w-]+)/)?.[1] || "data";
+      for (const pair of edgePairsOf(p.chain, counts)) {
+        if (pair.rawFrom !== pair.from || !["data", "side", "concat", "stage"].includes(type)) continue;
+        links.push({ ...pair, p });
+      }
+    }
+    const outgoing = links.filter(l => l.from === selected);
+    const incoming = links.filter(l => l.to === selected);
+    let segment = edge ? links.find(l => l.key === edge) : null;
+    if (edge && !segment) throw Error("請選模組內的資料箭頭，保留比較、跨區和回饋線");
+    if (!replace && !edge && selected) {
+      const sink = dslGetNodeParams(text, selected).role === "output";
+      const options = sink ? incoming : outgoing;
+      if (options.length > 1) throw Error("有多條支線，請先選要插入的箭頭");
+      segment = options[0];
+    }
+    const add = (mod, name, afterNodeId, attrs) => {
+      const node = dslInsertNode(text, mod, name, { extra: attrs, afterNodeId });
+      text = node.dsl;
+      return node.id;
+    };
+    let id;
+    if (replace) {
+      id = selected;
+      for (const key of ["role","object_type","w","h","grow","size","style"]) text = dslSetNodeParam(text, id, key, null);
+      text = dslSetNodeModule(text, id, kind);
+      text = dslSetNodeParam(text, id, "object_type", "function");
+      if (extra) text = dslSetNodeParam(text, id, "style", extra.slice(6));
+    } else {
+      const src = segment?.from || selected || add("box", "Input", null, "role=input");
+      id = add(kind, label, src, [extra, "object_type=function"].filter(Boolean).join(" "));
+      if (segment) {
+        // Split only the selected arrow. Its measurement/label stays on
+        // the incoming leg. Never duplicate an annotation along a chain.
+        const serial = new Map();
+        text = text.split("\n").map(line => {
+          const p = parseEdgeLine(line);
+          if (!p) return line;
+          const pairs = edgePairsOf(p.chain, serial);
+          if (!pairs.some(l => l.key === segment.key)) return line;
+          return pairs.map((l, i) => {
+            const target = l.key === segment.key ? id : l.to;
+            const attrs = l.key === segment.key ? p.rest.filter(t => !t.raw.startsWith("to=")) : p.rest;
+            return formatEdgeLine(p.indent, [l.rawFrom, target], attrs, i ? "" : p.comment);
+          }).join("\n");
+        }).join("\n");
+        return { id, dsl: dslInsertEdge(text, id, segment.to), split: segment.key };
+      }
+      text = dslInsertEdge(text, src, id);
+    }
+    if (replace && !incoming.length) {
+      const input = add("box", "Input", id, "role=input");
+      text = dslInsertEdge(text, input, id);
+    }
+    if (!replace || !outgoing.length) {
+      const output = add("box", "Output", id, "role=output");
+      text = dslInsertEdge(text, id, output);
+    }
+    return { id, dsl: text };
+  }
+
+
   LF._dsl = {
+    dslInsertFunction,
     dslSetNodeParam, dslSetNodeFlag, dslClearNodeStyle, dslGetNodeParams, dslGetNodeLabel,
     dslSetNodeLabel, dslSetNodeModule, dslDeleteNode, dslDuplicateNode, dslInsertNode,
     dslGetEdgeAttrs, dslSetEdgeAttr, dslIsEdgeCurved, dslSetEdgeCurve, dslReverseEdge, dslDeleteEdge, dslInsertEdge,
@@ -1289,10 +1360,22 @@
       if (!hasFigure()) { toast("還沒有圖", { err: true }); return; }
       if (S.info?.error) { toast(S.info.error, { err: true }); return; }
       doneB.disabled = true;
-      const ok = await opts.save({ spec: clone(S.spec) });
-      doneB.disabled = false;
-      if (ok === true) close({ spec: clone(S.spec) });
-      else if (ok) toast(ok, { err: true });
+      try {
+        const spec = clone(S.spec);
+        if (!spec.timeline) {
+          const checked = await post(api, "/preview", { spec, doc: opts.doc ?? "", width: 1200 });
+          if (checked.error) throw Error(checked.error);
+          if (checked.contracts?.issues?.length) throw Error(checked.contracts.issues.join("；"));
+          if (JSON.stringify(S.spec) !== JSON.stringify(spec)) throw Error("圖已改變，請再儲存一次");
+        }
+        const ok = await opts.save({ spec });
+        if (ok === true) close({ spec });
+        else if (ok) toast(ok, { err: true });
+      } catch (e) {
+        toast(e.message, { err: true });
+      } finally {
+        doneB.disabled = false;
+      }
     };
     const onKey = (e) => {
       if (!dlg.open) return;
@@ -5457,7 +5540,26 @@
         return;
       }
 
+      const model = (m, st) => {
+        const types = S.cat?.object_types ?? {};
+        return ["encoder","decoder","unet","nn","autoencoder","cuboid-seq"].includes(m.kind)
+          || (types[m.kind + "/" + st] ?? types[m.kind]) === "function";
+      };
+      const putModel = (m, st, replace) => {
+        try {
+          const res = dslInsertFunction(S.spec.dsl, m.kind, BUILTIN_MOD_INFO[m.kind]?.name || m.kind, {
+            extra: st && st !== "default" ? "style=" + st : "", selected: S.selectedNode, edge: S.picked, replace,
+          });
+          change(sp => {
+            sp.dsl = res.dsl;
+            if (res.split) pruneEndsForDeletedEdge(sp, res.split);
+          });
+          S.selectedNode = res.id;
+          S.picked = S.selectedGroup = null;
+        } catch (e) { toast(e.message, { err:true }); }
+      };
       const insertMod = (m, chosenStyle, loc) => {
+        if (model(m, chosenStyle)) return putModel(m, chosenStyle, false);
         let newId = null;
         const extraStyle = chosenStyle && chosenStyle !== "default" ? `style=${chosenStyle}` : "";
         change((sp) => {
@@ -5477,9 +5579,11 @@
 
       const replaceMod = (m, chosenStyle) => {
         if (!S.selectedNode) return;
+        if (model(m, chosenStyle)) return putModel(m, chosenStyle, true);
         const targetId = S.selectedNode;
         change((sp) => {
           let d = dslSetNodeModule(sp.dsl, targetId, m.kind);
+          d = dslSetNodeParam(d, targetId, "object_type", null);
           if (chosenStyle && chosenStyle !== "default") d = dslSetNodeParam(d, targetId, "style", chosenStyle);
           sp.dsl = d;
         });
@@ -5541,7 +5645,7 @@
             )
           : null;
 
-        const badgeLbl = !m.builtin ? "我的" : (m.level === "builtin" ? "內建" : m.level === "component" ? "元件" : "模組");
+        const badgeLbl = model(m, activeStyle) ? "輸入 → 模型 → 輸出" : !m.builtin ? "我的" : (m.level === "builtin" ? "內建" : m.level === "component" ? "元件" : "模組");
         const card = h("div", { class: "lf-mod-card", role: "button", tabindex: "0", title: fullTip },
           modThumbEl(m, activeStyle),
           h("div", { class: "lf-mod-body" },
