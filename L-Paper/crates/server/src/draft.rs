@@ -10,6 +10,7 @@
 //! shown next to the step.
 
 pub(crate) mod autofloats;
+mod deferred;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
 mod topaper;

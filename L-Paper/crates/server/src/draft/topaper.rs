@@ -348,7 +348,7 @@ pub(crate) fn place_with_profile(
             done.sections.push((d.section.clone(), "Abstract".into()));
             continue;
         }
-        let paras = section_paragraphs(sess, d, true);
+        let mut paras = section_paragraphs(sess, d, true);
         let mut target = match paper_section(dir, &d.section) {
             Some(mut s) => {
                 // Upgrade generic template headings (e.g. "Method" / "Result" / "Conclusion") to the
@@ -379,6 +379,7 @@ pub(crate) fn place_with_profile(
         let journal = meta::read_meta(dir).journal;
         let have = pc_core::open::source_files(dir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n") + &floats.join("\n");
         let mut stand_ins: Vec<String> = vec![];
+        super::deferred::resolve(dir, journal.as_deref(), sess, &have, &mut paras, &mut stand_ins)?;
         let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for it in sess.figures.iter().flat_map(|p| p.kept()) {
             if sess.skeleton.as_ref().is_some_and(|s|s.inventory_set && s.inventory.iter().any(|i|i.label==it.label && !i.keep)){continue}
