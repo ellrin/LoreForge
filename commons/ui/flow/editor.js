@@ -569,8 +569,9 @@
   }
   function dslSetNodeParam(dsl, nodeId, key, value) {
     const re = nodeLineRe(nodeId);
-    const remove = value === null || value === undefined || value === "";
-    const formatted = remove ? "" : `${key}=${formatDslParamValue(value)}`;
+    const literal = /^part\.[0-9a-f]+\.[0-9a-f]*\.t\d+$/.test(key);
+    const remove = value == null || (!literal && value === "");
+    const formatted = remove ? "" : key + "=" + (literal ? '"' + escQ(value) + '"' : formatDslParamValue(value));
     return String(dsl ?? "").split("\n").map((line) => {
       const m = re.exec(line);
       if (!m) return line;
@@ -2789,6 +2790,62 @@
     }
 
     // ── Node Appearance Style Popover (.lf-stylepop) ──
+    // Keep the part selection while the SVG refreshes after a local edit.
+    // The saved artwork and other instances of it remain unchanged.
+    const partChoice = new Map();
+    function partControls(node, params, setP) {
+      const list = node.parts || [];
+      if (!list.length) return null;
+      const title = item => (item.words[0]?.value || item.name || "圖形").slice(0, 45);
+      const selected = list.find(x => x.key === partChoice.get(node.id)) || list[0];
+      const pick = h("select", { class: "set-input", "aria-label": "內部物件" },
+        ...list.map(x => h("option", { value: x.key, selected: x === selected }, x.index + "　" + title(x))));
+      const items = h("div", {class:"lf-part-fields"});
+      const show = item => {
+        items.replaceChildren();
+        const keys = [];
+        for (const [idx, field] of item.words.entries()) {
+          keys.push(field.key);
+          const input = h("input", { type:"text", class:"set-input", value:params[field.key] ?? field.value,
+            "aria-label":"內部文字 " + (idx + 1), title:item.name });
+          input.onchange = () => {
+            // A trailing backslash would consume the closing quote in the DSL.
+            if (input.value.endsWith("\\")) {
+              input.value = params[field.key] ?? field.value;
+              toast("請補完最後一個反斜線後的文字", {err:true});
+              return;
+            }
+            setP(field.key, input.value);
+          };
+          onEnter(input, () => input.blur());
+          items.append(input);
+        }
+        const colors = h("div", {class:"lf-part-paints"});
+        for (const [channel, label] of [["fill","填色"],["line","框線"],["ink","字色"]]) {
+          const key = item.key + "." + channel;
+          const value = params[key] || item.colors[channel];
+          if (!/^[0-9A-Fa-f]{6}$/.test(value || "")) continue;
+          keys.push(key);
+          colors.append(h("label", null, label, h("input", {type:"color", "aria-label":"局部" + label, value:"#" + value,
+            onchange: e => setP(key, e.target.value.slice(1).toUpperCase())})));
+        }
+        if (keys.some(k => Object.hasOwn(params, k))) {
+          colors.append(iconBtn("rotate-ccw", "還原這個內部物件", () => {
+            change(sp => { for (const k of keys) sp.dsl = dslSetNodeParam(sp.dsl, node.id, k, null); });
+            closeStylePopover();
+          }, "ico tiny"));
+        }
+        items.append(colors);
+      };
+      pick.onchange = () => {
+        partChoice.set(node.id, pick.value);
+        show(list[pick.selectedIndex]);
+      };
+      show(selected);
+      return h("div", { class:"lf-part-tools" },
+        h("div", { class:"lf-f" }, h("span", {class:"k"}, "內部"), pick), items);
+    }
+
     function openNodeStylePopover(nodeId, inline = null) {
       if (!inline) closeAllPopovers("style");
       const node = (S.info?.nodes ?? []).find((n) => n.id === nodeId);
@@ -2818,6 +2875,8 @@
           if (!inline) render();
         };
 
+        const parts = partControls(node, params, setP);
+        if (parts) pop.append(parts);
         pop.append(
           styleColour("填色", THEME_SWATCHES, params.fill ?? "", "fill", (v) => setP("fill", v || null), inline),
           styleColour("外框色", THEME_SWATCHES, params.line ?? "", "line", (v) => setP("line", v || null), inline),
