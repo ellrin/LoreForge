@@ -1091,7 +1091,23 @@ fn gen_chart(n: &Node, cx: &Ctx) -> Core {
         st.dash = "sysDash".into();
         objs.push(shape("chart", "rect", 0.0, 0.0, w, h, Paint::None, Some(st)));
     }
-    Core { w, h, objs, single: false, ellipse: false, label: LabelPos::Below, ..Default::default() }
+    // A relationship to a whole series must not point to an arbitrary
+    // bar. Draw a visible group bracket on its own reserved strip, retaining
+    // the native chart, scale, data labels and axis geometry beneath it.
+    let mut height = h;
+    if n.str("bracket") == Some("top") && n.str("chart") == Some("bars") {
+        let pen = cx.s(n.num("line_w").filter(|w| *w > 0.).unwrap_or(cx.theme.node.line_w));
+        let tick = cx.s(cx.theme.space.pad * 0.35).min(w * 0.1);
+        let strip = tick * 2. + pen;
+        for o in &mut objs { o.frame.y += emu(strip); }
+        let line = Stroke::new(&ink, pen);
+        let (x0, x1) = (tick, w - tick);
+        objs.push(seg("group-span", (x0, 0.), (x1, 0.), line.clone()));
+        objs.push(seg("group-start", (x0, 0.), (x0, tick), line.clone()));
+        objs.push(seg("group-end", (x1, 0.), (x1, tick), line));
+        height += strip;
+    }
+    Core { w, h: height, objs, single: false, ellipse: false, label: LabelPos::Below, ..Default::default() }
 }
 
 fn gen_image_stack(n: &Node, cx: &Ctx) -> Core {
@@ -2733,6 +2749,35 @@ mod align_tests {
                 for invalid in [-1, 0, 500] {
                     n.params.insert("text_pt".into(), invalid.into());
                     assert_eq!(cx.block_type(&n, "ABCDEF").size, preset.size);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn group_bracket_moves_the_chart_as_a_unit_and_never_stretches_the_bars() {
+        let mut n = crate::sheet::sample("chart", "");
+        n.params.insert("chart".into(), "bars".into());
+        n.params.insert("values".into(), serde_json::json!([0.1,0.03,0.2,0.04]));
+        for k in [0.5, 1., 2.] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for show in [true,false] {
+                n.params.insert("show_values".into(), show.into());
+                n.params.insert("axes".into(), show.into());
+                n.params.remove("bracket");
+                let a = gen_chart(&n,&cx);
+                n.params.insert("bracket".into(), "top".into());
+                let b = gen_chart(&n,&cx);
+                assert_eq!(b.w,a.w);
+                assert!(b.h>a.h);
+                assert_eq!(a.objs.len()+3,b.objs.len());
+                for (old,new) in a.objs.iter().zip(&b.objs) {
+                    let mut moved=old.frame.clone();
+                    moved.y+=emu(b.h-a.h);
+                    assert_eq!(moved,new.frame);
                 }
             }
         }
