@@ -5657,9 +5657,9 @@
       const dirNodes = [];
       const blocks = S.info?.blocks ?? [];
       const dirSeg = (blId) => {
-        const dir = S.spec.dirs?.[blId] ?? "";
-        return h("span", { class: "lf-seg lf-seg-fill" }, ...[["", "自動"], ["right", "→"], ["down", "↓"]].map(([v, t]) => {
-          const x = h("button", { type: "button", "aria-pressed": String(dir === v), "aria-label": v === "right" ? "左到右" : v === "down" ? "上到下" : "自動" }, t);
+        const dir = S.spec.dirs?.[blId] ?? (blocks.find(b => b.id === blId)?.dir === "left" ? "left" : "");
+        return h("span", { class: "lf-seg lf-seg-fill" }, ...[["", "自動"], ["right", "→"], ["left", "←"], ["down", "↓"]].map(([v, t]) => {
+          const x = h("button", { type: "button", "aria-pressed": String(dir === v), "aria-label": v === "right" ? "左到右" : v === "left" ? "右到左" : v === "down" ? "上到下" : "自動" }, t);
           x.onclick = () => change((sp) => { sp.dirs ??= {}; if (v) sp.dirs[blId] = v; else delete sp.dirs[blId]; });
           return x;
         }));

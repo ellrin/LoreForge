@@ -106,7 +106,7 @@ pub fn schema_with(lib: &Library) -> Value {
             "arrange": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
             "panels": { "type": "array", "items": {
                 "type": "object", "additionalProperties": false, "required": ["id", "title"],
-                "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "dir": { "type": "string", "enum": ["right", "down"] } }
+                "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "dir": { "type": "string", "enum": ["right", "left", "down"] } }
             } },
             "nodes": { "type": "array", "items": {
                 "type": "object", "additionalProperties": false, "required": ["id", "module", "label"],
@@ -634,7 +634,7 @@ const LANGUAGE_GUIDE: &str = r##"You draw a figure by WRITING ITS TEXT in a smal
 
 ## The language (one statement per line; # starts a comment)
 fig <name>
-panel a "a. Title" [dir=right|down]
+panel a "a. Title" [dir=right|left|down]
   ...blocks, regions and lines of the panel...
 end
 - A panel is a top-level area. Several panels: `arrange a b / c` (rows of panel ids: a and b side by side, c under them).

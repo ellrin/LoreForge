@@ -66,7 +66,7 @@ pub fn alternatives_schema(layouts: &[String]) -> Value {
         "alternatives": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["why", "layout"], "properties": {
             "why": { "type": "string" },
             "layout": { "type": "string", "enum": layouts },
-            "dirs": { "type": "object", "additionalProperties": { "type": "string", "enum": ["right", "down"] } },
+            "dirs": { "type": "object", "additionalProperties": { "type": "string", "enum": ["right", "left", "down"] } },
             "legend_pos": { "type": "string", "enum": ["below", "above"] } } } } } })
 }
 
@@ -165,7 +165,7 @@ pub async fn alternatives(llm: &dyn Llm, cat: &Catalogue, spec: &FlowSpec, reque
         s.layout = a["layout"].as_str().unwrap_or("").to_string();
         if let Some(d) = a["dirs"].as_object() {
             for (k, x) in d {
-                if let Some(x) = x.as_str().filter(|x| *x == "right" || *x == "down")
+                if let Some(x) = x.as_str().filter(|x| matches!(*x, "right" | "left" | "down"))
                     && g.panels.iter().any(|p| &p.id == k)
                 {
                     s.dirs.insert(k.clone(), x.to_string());
