@@ -1552,6 +1552,33 @@ async fn generate_flow_pdf(
 #[path = "limits.rs"]
 mod limits;
 
+// Two panels can share the first measure yet draw different comparisons,
+// intervals or chart types. Drop exact repeats only, keeping display order.
+fn distinct_panels(spec: &mut lore_plot::Spec) {
+    let count = spec.panels.len();
+    if count < 2 {
+        return;
+    }
+    let mut kept = Vec::new();
+    for p in std::mem::take(&mut spec.panels) {
+        if !kept.contains(&p) {
+            kept.push(p);
+        }
+    }
+    spec.panels = kept;
+    let n = spec.panels.len();
+    if n == count {
+        return;
+    }
+    if n == 1 {
+        spec.rest.insert("grid".into(), serde_json::json!({ "cols": 1, "rows": 1, "gap": 14.0, "labels": "none" }));
+    } else if let Some(grid) = spec.rest.get_mut("grid").filter(|v| v.is_object()) {
+        let cols = (grid["cols"].as_u64().unwrap_or(1) as usize).clamp(1, n);
+        grid["cols"] = cols.into();
+        grid["rows"] = n.div_ceil(cols).into();
+    }
+}
+
 async fn generate_plot_pdf(
     s: &Shared,
     sess: &Session,
@@ -1614,20 +1641,7 @@ async fn generate_plot_pdf(
     {
         spec.set.insert("bars.max_mm".into(), serde_json::json!(limit));
     }
-    // Deduplicate panels that accidentally reference the exact same table & x/y columns, and
-    // enable distinct category palette coloring on single-series model comparison bar charts.
-    if spec.panels.len() > 1 {
-        let mut seen_sigs: BTreeSet<(String, String, String)> = BTreeSet::new();
-        spec.panels.retain(|p| {
-            let d_key = p.data.clone().unwrap_or_default();
-            let x_key = p.x.clone().unwrap_or_default();
-            let y_key = p.series.first().and_then(|s| s.y.clone()).or_else(|| p.y.clone()).unwrap_or_default();
-            seen_sigs.insert((d_key, x_key, y_key))
-        });
-        if spec.panels.len() == 1 {
-            spec.rest.insert("grid".into(), serde_json::json!({ "cols": 1, "rows": 1, "gap": 14.0, "labels": "none" }));
-        }
-    }
+    distinct_panels(&mut spec);
     for p in &mut spec.panels {
         if p.kind == "bar" && p.series.len() <= 1 {
             let opts = p.rest.entry("opts").or_insert_with(|| serde_json::json!({}));
@@ -2534,6 +2548,28 @@ mod tests {
     use super::*;
     use pc_core::draft::figures::{FigurePlan, Status};
     use pc_core::draft::pending::{Hole, PendingStatus};
+
+    #[test]
+    fn matching_first_series_does_not_erase_another_comparison() {
+        let mut spec = lore_plot::Spec::from_value(serde_json::json!({
+            "lore_plot": 1, "grid": {"rows":2, "cols":3,"gap":9},
+            "data":{"A":{"columns":["index","a","b","c"],"rows":[[0,1,2,3]]}},
+            "panels":[
+                {"type":"bar","x":"index","series":[{"y":"a"},{"y":"b"}]},
+                {"type":"bar","x":"index","series":[{"y":"a"},{"y":"c"}]},
+                {"type":"line","x":"index","series":[{"y":"a"},{"y":"b"}]},
+                {"type":"bar","x":"index","series":[{"y":"a"},{"y":"b"}]}
+            ]
+        })).unwrap();
+        let first_three = spec.panels[..3].to_vec();
+        distinct_panels(&mut spec);
+        assert_eq!(spec.panels, first_three);
+        assert_eq!(spec.rest["grid"], serde_json::json!({"rows":1,"cols":3,"gap":9}));
+        spec.panels = vec![first_three[0].clone(); 2];
+        distinct_panels(&mut spec);
+        assert_eq!(spec.panels.len(), 1);
+        assert_eq!(spec.rest["grid"]["labels"], "none");
+    }
 
     #[test]
     fn a_proposed_chart_needs_real_comparisons_before_outline_and_inventory() {
