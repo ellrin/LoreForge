@@ -1154,6 +1154,16 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     // Repairs may introduce different modules. Re-apply their contracts to the
     // actual saved DSL before allowing any draft to leave the generator.
     let before=best_spec.dsl.clone();
+    let new_method = prev_dsl.is_empty() && req.page.is_some() && req.max_height_pt.is_some();
+    let mut evaluations = Vec::new();
+    if new_method {
+        let mut g = best_spec.graph(&cat.library)
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        evaluations = crate::chart::evaluation_steps(&mut g,desc);
+        if !evaluations.is_empty() {
+            best_spec.dsl = crate::dsl::to_dsl(&g);
+        }
+    }
     format_draft(&mut best_spec)?;
     if best_spec.dsl!=before{
         (best_fig,best_g)=render(&best_spec,&cat,notation.as_ref(),&NoMath,best_spec.frame_rect(),2)
@@ -1201,6 +1211,17 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
             }
         }
     }
+    let mut recomposed = false;
+    if prev_dsl.is_empty() && !report.issues.is_empty() {
+        let policy = crate::fit::Policy::read(flow.private_dir().as_deref())
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY,e))?;
+        if let Some(result) = crate::fit::recompose::draft(
+            &best_spec, &cat, notation.as_ref(), &rules, &policy, req.max_height_pt, workflow,
+        ) {
+            (best_spec, best_fig, best_g, report) = result;
+            recomposed = true;
+        }
+    }
     if !report.issues.is_empty(){
         return Err((StatusCode::UNPROCESSABLE_ENTITY,report.issues.join("；")));
     }
@@ -1218,6 +1239,8 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);
     info["contracts"] = json!(report);
     info["layout_transfer"] = json!(learned);
+    if recomposed { info["recomposed"] = json!(true); }
+    if !evaluations.is_empty() { info["evaluation_steps"] = json!(evaluations); }
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
@@ -2526,6 +2549,41 @@ mod tests {
         assert_eq!(g.nodes.len(), 4);
         assert_eq!(g.edges.len(), 4);
         assert_eq!(g.edges.iter().filter(|e| e.to == "n4").count(), 2);
+    }
+
+    #[test]
+    fn methods_draft_retains_the_evaluation_without_publishing_sparse_bars() {
+        let dsl = "fig measure\nx: box \"Study\"\ny: chart \"Sensitivity\" chart=bars values=[2,3]\nx -> y";
+        let run = |old: &str| {
+            let reply = json!({"dsl":dsl, "vars_new":[]});
+            let flow = Flow::bare().with_llm(ScriptedLlm::new(vec![reply]));
+            let req = DraftRequest {
+                description:"Show the evaluation step for measurements 2 and 3".into(),
+                page: Some(crate::figure::PageSpec{width_pt:380.,ratio:[2,1],arrangement:String::new()}),
+                max_height_pt:Some(540.),
+                previous_dsl:old.into(),
+                ..Default::default()
+            };
+            rt().block_on(draft(&flow,&req)).unwrap()
+        };
+        let new = run("");
+        let current = new["spec"]["dsl"].as_str().unwrap();
+        assert_eq!(new["info"]["evaluation_steps"],json!(["y"]));
+        assert!(current.contains("Sensitivity") && !current.contains("chart=bars"));
+        let old = run(dsl);
+        assert!(old["info"]["evaluation_steps"].is_null());
+        assert!(old["spec"]["dsl"].as_str().unwrap().contains("chart"));
+    }
+
+    #[test]
+    fn models_split_by_a_panel_boundary_keep_their_directed_path() {
+        let dsl = "fig pipeline\npanel a \"First\"\nx: image \"Input\"\ne: encoder \"Encode\"\nx -> e\nend\npanel b \"Second\"\nd: decoder \"Decode\"\ny: image \"Output\"\nd -> y\nend\ne -> d : cross \"Signal\"";
+        let flow = Flow::bare().with_llm(ScriptedLlm::new(vec![json!({"dsl":dsl,"vars_new":[]})]));
+        let req = DraftRequest {description:"An encoder connected to a decoder across two stages".into(), ..Default::default()};
+        let r = rt().block_on(draft(&flow,&req)).unwrap();
+        assert_eq!(r["info"]["recomposed"],json!(true));
+        assert_eq!(r["info"]["contracts"]["issues"],json!([]));
+        assert!(r["spec"]["dsl"].as_str().unwrap().contains("Signal"));
     }
 
     #[test]
