@@ -454,12 +454,19 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let mh = st.marker.size * s;
     let mw = if st.marker.kind == "block" { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
     // in a band the marker bites its edge; on a swinging path it sits away from its text
-    let mc = if in_axis { -d * e.thick / 2.0 } else { -d * e.swing };
+    // Only change the perpendicular coordinate. Keep the same day anchors,
+    // including for date-spaced charts, and let normal fitting measure the
+    // marker, icon, labels and stem together.
+    let suspended = st.stem.kind == "suspended" && !in_axis && e.swing == 0.;
+    let mc = if suspended {
+        let offset = if i.is_multiple_of(2) { st.stem.length * s } else { 0. };
+        d * (e.thick / 2. + st.stem.length * s + offset + mh / 2.)
+    } else if in_axis { -d * e.thick / 2.0 } else { -d * e.swing };
     let marker = Rect::new(x - mw / 2.0, mc - mh / 2.0, mw, mh);
     // where the stem (or the text) leaves: the marker's edge, or with times in the band the
     // band's edge on the text side
     let edge_t = if in_axis { d * e.thick / 2.0 } else { mc + d * mh / 2.0 };
-    let edge_o = mc - d * mh / 2.0;
+    let edge_o = if suspended { -d * e.thick / 2. } else { mc - d * mh / 2.0 };
 
     // stem
     let stem_len = match st.stem.kind.as_str() {
@@ -472,7 +479,13 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let cross = if in_axis { 0.0 } else { 2.0 * e.swing };
     let stem_len = if st.stem.kind == "line" { stem_len + cross } else { stem_len };
     let clear = if st.stem.kind == "line" { 0.0 } else { cross };
-    let stem: Option<Line> = if st.stem.kind == "none" { None } else { Some([(x, edge_t), (x, edge_t + d * stem_len)]) };
+    let stem: Option<Line> = if suspended {
+        Some([(x, d * e.thick / 2.), (x, mc - d * mh / 2.)])
+    } else if st.stem.kind == "none" || st.stem.kind == "suspended" {
+        None
+    } else {
+        Some([(x, edge_t), (x, edge_t + d * stem_len)])
+    };
     let start = edge_t + d * (stem_len + clear + gap);
 
     // the other side of the axis: icon, then the time label beyond it
@@ -662,6 +675,36 @@ mod tests {
     }
     fn parts(p: &PointGeom) -> Vec<Rect> {
         rects(p)
+    }
+
+    #[test]
+    fn suspended_icons_keep_their_own_anchors_and_text_clearance() {
+        for side in ["below","above"] {
+            let mut st = Style::default();
+            st.text.side = side.into();
+            st.icon.at = "in-marker".into();
+            st.time.at = "with-text".into();
+            st.stem.kind = "suspended".into();
+            st.stem.length = 50.;
+            st.marker.size = 29.;
+            st.axis.kind = "band".into();
+            st.axis.weight = 7.;
+            let p = plan(&spec(10), &st, frame());
+            let d = if side == "below" { 1. } else { -1. };
+            assert!(d * (p.points[0].marker.cy() - p.points[1].marker.cy()) > 0.);
+            for g in &p.points {
+                let [(x, start), (u, end)] = g.stem.unwrap();
+                assert_eq!(x, u);
+                assert_eq!(x, g.x);
+                assert!((start - p.axis.y - d * p.axis.thickness / 2.).abs() < EPS);
+                assert!((end - g.marker.cy() + d * g.marker.h / 2.).abs() < EPS);
+                assert!(g.marker.contains(&g.icon.unwrap()));
+                for slot in [&g.time, &g.title, &g.body].into_iter().flatten() {
+                    assert!(!slot.rect.overlaps(&g.marker));
+                    assert!(frame().contains(&slot.rect));
+                }
+            }
+        }
     }
 
     #[test]

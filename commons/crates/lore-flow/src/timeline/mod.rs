@@ -106,7 +106,7 @@ pub mod can {
     pub const SIDE: [&str; 3] = ["above", "below", "alternate"];
     pub const ALIGN: [&str; 2] = ["left", "center"];
     pub const RULE: [&str; 4] = ["none", "under", "over", "far"];
-    pub const STEM: [&str; 3] = ["none", "line", "drop"];
+    pub const STEM: [&str; 4] = ["none", "line", "drop", "suspended"];
     pub const STEM_END: [&str; 2] = ["none", "dot"];
     pub const ICON_AT: [&str; 4] = ["none", "in-marker", "opposite", "with-text"];
     pub const COLORS: [&str; 3] = ["per-point", "single", "cycle"];
@@ -243,6 +243,7 @@ pub struct Card {
 #[serde(default)]
 pub struct Stem {
     /// From the marker to the text: `none` · `line` · `drop` (a pointer on the marker).
+    /// `suspended` connects the axis to staggered markers on the text side.
     pub kind: String,
     /// `none` · `dot` at the text end.
     pub end: String,

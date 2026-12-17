@@ -261,7 +261,16 @@ impl Drawer<'_> {
         if let Some(line) = pg.stem {
             let c = pick(&st.stem.color, &pc, &pc);
             match st.stem.kind.as_str() {
-                "line" => {
+                "line" | "suspended" => {
+                    if st.stem.kind == "suspended" {
+                        let (x, y) = line[0];
+                        let h = ((line[1].1 - y).abs() / 2.).min(m.w / 5.);
+                        if h > 0. {
+                            let tip = y + h * (line[1].1 - y).signum();
+                            let pts = [(x - h / 2., y), (x + h / 2., y), (x, tip)];
+                            self.push(&format!("{p}-pin"), poly("", &pts, true, Paint::solid(&pc), None));
+                        }
+                    }
                     if let Some(s) = self.line_of(&c, st.stem.weight * k) {
                         let o = seg("", line[0], line[1], s);
                         self.push(&format!("{p}-stem"), o);
