@@ -2304,7 +2304,11 @@
         return key === "centres" ? .5 + (i - (n - 1) / 2) * d : d / 2.355;
       };
       const curveValue = (key, i) => edits[key][i] ?? fallback(key, i);
-      const relief = { radius: Number(params.radius ?? .62), steepness: Number(params.steepness ?? 6) };
+      const reliefColors = ["443477", "24978E", "F4DB58"].map((fallback, i) => {
+        const value = String(edits.series_inks[i] ?? "").replace(/^#/,"");
+        return /^[a-f0-9]{6}$/i.test(value) ? value : fallback;
+      });
+      const relief = { surface_fill: String(params.surface_fill) === "true", surface_profile: params.surface_profile === "ramp" ? "ramp" : null, radius: Number(params.radius ?? .62), steepness: Number(params.steepness ?? 6) };
       const pop = h("div", { class: "lf-chartpop", role: "dialog", "aria-label": "編輯圖表數據" });
       wirePopoverGuard(pop, closeChartPopover);
 
@@ -2351,6 +2355,8 @@
               d = dslSetNodeParam(d, nodeId, key, edits[key].some(v => v != null) ? values : null);
             }
             d = dslSetNodeParam(d, nodeId, "curve_fill", fillCurve);
+          } else if (chartType === "surface") {
+            d = dslSetNodeParam(d, nodeId, "series_inks", reliefColors);
           } else {
             for (const key of controls) d = dslSetNodeParam(d, nodeId, key, null);
           }
@@ -2415,6 +2421,20 @@
           });
           dataSec.append(grid);
         } else if (chartType === "surface") {
+          const profile = h("select",{class:"set-input", "aria-label":"曲面形狀"},
+            h("option",{value:"peak"},"峰面"), h("option",{value:"ramp"},"階坡"));
+          profile.value = relief.surface_profile || "peak";
+          profile.onchange = () => { relief.surface_profile = profile.value === "ramp" ? "ramp" : null; applyChart(); };
+          const fill = h("input",{ type:"checkbox", checked:relief.surface_fill, "aria-label":"高度著色" });
+          fill.onchange = () => { relief.surface_fill = fill.checked; applyChart(); renderPop(); };
+          dataSec.append(h("div",{class:"lf-chart-row"},profile,h("label",{},fill," 高度著色")));
+          const colors = h("div",{class:"lf-chart-row"});
+          for (const [i,label] of (relief.surface_fill ? ["低","中","高"] : ["線色"]).entries()) {
+            const pick = h("input",{type:"color",value:"#"+reliefColors[i], "aria-label":"曲面"+label});
+            pick.onchange = () => { reliefColors[i] = pick.value.slice(1); applyChart(); };
+            colors.append(h("label",{},label," ",pick));
+          }
+          dataSec.append(colors);
           for (const [key, label, min, max] of [["radius","半徑",.1,1.4], ["steepness","坡度",.5,30]]) {
             const input = h("input", { type:"range", min, max, step:.01, value:relief[key], "aria-label":label });
             const value = h("output", {}, input.value);
