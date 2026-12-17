@@ -46,6 +46,9 @@ pub struct Policy {
     natural: Vec<Trial>,
     branches: bool,
     port_trials: usize,
+    // Maximum cumulative print-size change when a side connector
+    // regains both editable endpoints. Off unless the local profile opts in.
+    attachment_budget_pt: f64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -76,7 +79,8 @@ impl Policy {
 
     fn parse(s: &str) -> Result<Self, String> {
         let cfg: Self = toml::from_str(s).map_err(|_| "Invalid private flow fit configuration")?;
-        if cfg.trials.len() > 8
+        if !(0.0..=0.5).contains(&cfg.attachment_budget_pt)
+            || cfg.trials.len() > 8
             || cfg.refine.len() > 6
             || cfg.natural.len() > 4
             || cfg

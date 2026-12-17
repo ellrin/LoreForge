@@ -7,6 +7,43 @@ use std::collections::BTreeSet;
 
 type Choice = (FlowSpec, Figure, Graph, Report);
 
+// A visual line can survive export even though moving its source in a
+// slide no longer moves the line. Compare native attachments by node ID,
+// including partially attached lines, never by warning text or shape order.
+fn attachments(f: &Figure) -> Vec<(&str, Option<&str>, Option<&str>)> {
+    let owner = |id| f.built.node_ids.iter().find_map(|(key, &n)| (id == n).then_some(key.as_str()));
+    f.objects().iter().filter_map(|o| {
+        if !o.name.contains("/edge:") { return None; }
+        let lore_canvas::Kind::Connector(c) = &o.kind else { return None };
+        let start = c.start.as_ref().and_then(|a| owner(a.id));
+        let end = c.end.as_ref().and_then(|a| owner(a.id));
+        (start.is_some() || end.is_some()).then_some((o.name.as_str(), start, end))
+    }).collect()
+}
+
+fn restored_link(before: &Figure, after: &Figure, graph: &Graph, edge: usize) -> bool {
+    let Some(e) = graph.edges.get(edge) else { return false };
+    if e.kind != crate::EdgeKind::Side || !e.from_side.is_empty() || !e.to_side.is_empty()
+        || !before.routes.iter().any(|r| r.edge == edge && !r.branch && r.bends() > 3) {
+        return false;
+    }
+    let key = format!("flow:{}/edge:{}-{}", graph.fig, e.from, e.to);
+    let old = attachments(before);
+    let mut new = attachments(after);
+    let target = (key.as_str(), Some(e.from.as_str()), Some(e.to.as_str()));
+    if old.contains(&target) || !new.contains(&target) { return false; }
+    for (name, a, b) in old {
+        let Some(i) = new.iter().position(|&(k, x, y)| name == k && (a.is_none() || x == a) && (b.is_none() || y == b))
+        else { return false };
+        new.swap_remove(i);
+    }
+    true
+}
+
+fn within_budget(initial: f64, next: f64, budget: f64) -> bool {
+    budget > 0. && next.is_finite() && next >= 7. && next + budget + 1e-6 >= initial
+}
+
 /// A two-node receiving panel can place its independent side input
 /// below the merge. Never infer this pattern from synthetic relay nodes.
 fn lower_side_input(original: &Graph, trial: &mut Graph, from: &str, to: &str) -> Option<()> {
@@ -244,6 +281,8 @@ pub(crate) fn draft(
         // and validate the actual printed candidate before adopting a port.
         if trials > 0 && complexity(&best.1).1 > 0 {
             let keys = crate::route::edge_keys(&best.2);
+            let width = best.0.page.as_ref().map_or(1., |p| p.width_pt);
+            let initial_pt = measured(&best.0, &best.1, width).0;
             for (edge, pair) in port_choices(&best.2, &best.1) {
                 if trials == 0 || complexity(&best.1).1 == 0 {
                     break;
@@ -261,9 +300,12 @@ pub(crate) fn draft(
                 if let Some(next) = check(candidate) {
                     let (w, (a, b, c)) = rank(&next);
                     let (warnings, (forced, cross, bends)) = rank(&best);
-                    let width = best.0.page.as_ref().map_or(1., |p| p.width_pt);
+                    let pt = measured(&next.0, &next.1, width).0;
                     if w <= warnings && a <= forced && b < cross && c <= bends
-                        && measured(&next.0, &next.1, width).0 + 1e-6 >= measured(&best.0, &best.1, width).0
+                        && (pt + 1e-6 >= measured(&best.0, &best.1, width).0
+                            || (w < warnings && best.0.page.is_some()
+                                && within_budget(initial_pt, pt, policy.attachment_budget_pt)
+                                && restored_link(&best.1, &next.1, &best.2, edge)))
                     {
                         best = next;
                     }
@@ -379,6 +421,46 @@ mod tests {
             assert!(lower_side_input(&pinned, &mut same, "x", "z").is_none());
             assert_eq!(same, pinned);
         }
+    }
+
+    #[test]
+    fn a_shorter_side_route_must_restore_the_correct_nodes_and_preserve_other_attachments() {
+        let s = FlowSpec {
+            lore_flow: 1,
+            dsl: "fig t\nx: box \"Source\"\ny: box \"Auxiliary\"\nz: box \"Output\"\nx -> z\ny -> z : side".into(),
+            ..Default::default()
+        };
+        let draw = || render(&s, &Catalogue::builtin(), None, &NoMath, s.frame_rect(), 2).unwrap();
+        let (mut old, g) = draw();
+        let (mut new, _) = draw();
+        let id = g.edges.iter().position(|e| e.from == "y").unwrap();
+        let r = old.routes.iter_mut().find(|r| r.edge == id).unwrap();
+        r.points.resize(6, (1., 2.));
+        old.built.objects.retain(|o| !o.name.ends_with("/edge:y-z"));
+        assert!(restored_link(&old, &new, &g, id));
+        assert!(!restored_link(&new, &old, &g, id));
+        let mut pinned = g.clone();
+        pinned.edges[id].to_side = "left".into();
+        assert!(!restored_link(&old, &new, &pinned, id));
+        let mut wrong = draw().0;
+        wrong.built.node_ids.remove("y");
+        assert!(!restored_link(&old, &wrong, &g, id));
+        new.built.objects.retain(|o| !o.name.ends_with("/edge:x-z"));
+        assert!(!restored_link(&old, &new, &g, id));
+    }
+
+    #[test]
+    fn connector_allowance_is_opt_in_and_cannot_compound_or_cross_the_print_floor() {
+        let d = Policy::parse("").unwrap();
+        assert!(!within_budget(8., 7.99, d.attachment_budget_pt));
+        for bad in ["-1", "nan", "inf", "1.0"] {
+            assert!(Policy::parse(&format!("attachment_budget_pt = {bad}")).is_err());
+        }
+        let b = Policy::parse("attachment_budget_pt = 0.2").unwrap().attachment_budget_pt;
+        assert!(within_budget(8., 7.8, b));
+        assert!(!within_budget(8., 7.79, b));
+        assert!(!within_budget(7.1, 6.99, b));
+        assert!(!within_budget(8., f64::NAN, b));
     }
 
     fn sample() -> FlowSpec {
