@@ -954,6 +954,22 @@
   const timelineRows = (tl) => [tl, ...(Array.isArray(tl?.rows_after_v1) ? tl.rows_after_v1 : [])];
   LF._timeline = { timelineRows, moveTimelinePoint };
 
+  // Keep the real edge anchor separate from its handle. At fit-to-page
+  // zoom a short label may be thinner than a pair of full-size handles.
+  function connectionHandles(x, y, w, h, pixel) {
+    const r = 4.6 * pixel;
+    const clearance = r + 3 * pixel;
+    const dx = Math.max(0, clearance - w / 2);
+    const dy = Math.max(0, clearance - h / 2);
+    return [
+      [x + w / 2, y, 0, -dy],
+      [x + w, y + h / 2, dx, 0],
+      [x + w / 2, y + h, 0, dy],
+      [x, y + h / 2, -dx, 0],
+    ].map(([px, py, ox, oy]) => ({ px, py, cx: px + ox, cy: py + oy, r }));
+  }
+  LF._connectionHandles = connectionHandles;
+
   LF._dsl = {
     dslInsertFunction,
     dslSetNodeParam, dslSetNodeFlag, dslClearNodeStyle, dslGetNodeParams, dslGetNodeLabel,
@@ -4509,8 +4525,9 @@
 
       // Blocks + visual port-to-port connection handles
       const blockEls = new Map();
-      const portR = 4.6 * Math.max(0.7, unit());
-      const plusHalf = portR * 0.48;
+      const screen = layer.getScreenCTM();
+      const pixel = screen && Math.hypot(screen.a, screen.b) > 0
+        ? 1 / Math.hypot(screen.a, screen.b) : unit();
       for (const n of geom.nodes) {
         const [x, y, w, hh] = rectOf(n);
         const moved = !!S.spec.place?.[n.id];
@@ -4643,19 +4660,14 @@
         nodeG.append(box);
 
         // 4 side port handles for visual drag-to-connect
-        const ports = [
-          [x + w / 2, y],
-          [x + w, y + hh / 2],
-          [x + w / 2, y + hh],
-          [x, y + hh / 2],
-        ];
-        for (const [px, py] of ports) {
+        for (const { px, py, cx, cy, r: portR } of connectionHandles(x, y, w, hh, pixel)) {
+          const plusHalf = portR * 0.48;
           const port = sv("g", { class: "lf-port" });
           port.append(
             sv("title", {}, "拖曳連線到其他方塊"),
-            sv("circle", { cx: px, cy: py, r: portR, class: "lf-port-bg" }),
+            sv("circle", { cx, cy, r: portR, class: "lf-port-bg" }),
             sv("path", {
-              d: `M${px - plusHalf} ${py} H${px + plusHalf} M${px} ${py - plusHalf} V${py + plusHalf}`,
+              d: `M${cx - plusHalf} ${cy} H${cx + plusHalf} M${cx} ${cy - plusHalf} V${cy + plusHalf}`,
               class: "lf-port-plus",
             }),
           );
@@ -4712,11 +4724,11 @@
               tipDot.setAttribute("cx", ex);
               tipDot.setAttribute("cy", ey);
             };
-            const up = () => {
+            const up = (event) => {
               port.removeEventListener("pointermove", move);
               port.removeEventListener("pointerup", up);
               port.removeEventListener("pointercancel", up);
-              const dstId = targetId;
+              const dstId = event.type === "pointerup" ? targetId : null;
               setHighlight(null);
               preview.remove();
               tipDot.remove();
