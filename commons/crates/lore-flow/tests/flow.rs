@@ -2532,3 +2532,23 @@ fn worked_examples_are_picked_by_the_kind_of_figure() {
     assert_eq!(names(Traits { scale: "part".into(), emphasis: "process".into(), shape: vec!["tree".into()], parts: vec![] }), vec!["b-pipeline"]);
     assert_eq!(f.examples(&lib).len(), 2);
 }
+
+#[test]
+fn inspector_box_styles_affect_the_rendered_shape_and_its_measurement() {
+    fn render(options: &str) -> (String, f64) {
+        let graph = dsl::parse(&format!("fig t\nn: box \"Measured text\" bold {options}\n")).unwrap();
+        let f = fig(&graph);
+        let svg = preview::svg(f.objects(), 720.0, 405.0, 1.0);
+        let font = svg.split("font-size=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        (svg, font)
+    }
+    let (plain, normal) = render("fill=123456 line=000000");
+    assert!(plain.contains("#123456") && plain.contains("#000000"));
+    let (small, reduced) = render("small line=none fill=123456");
+    assert!(reduced < normal && small.contains("font-weight=\"bold\""), "{small}");
+    assert!(!small.contains("#NONE") && small.contains("#123456"), "{small}");
+    for look in ["solid", "gradient", "outline"] {
+        let (empty, _) = render(&format!("fill=none finish={look} line=123456"));
+        assert!(!empty.contains("#NONE") && empty.contains("fill=\"none\"") && empty.contains("#123456"), "{empty}");
+    }
+}

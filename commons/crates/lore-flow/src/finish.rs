@@ -67,11 +67,6 @@ pub struct Finish {
     pub muted: String,
 }
 
-fn hex(n: &Node, k: &str) -> Option<String> {
-    let v = n.str(k)?.trim_start_matches('#');
-    (v == "none" || (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))).then(|| v.to_uppercase())
-}
-
 impl Finish {
     /// Apply finish words (space or comma separated). Unknown words are an error.
     pub fn apply(&mut self, words: &str) -> Result<(), String> {
@@ -135,10 +130,10 @@ impl Finish {
                 let _ = f.apply(w);
             }
         }
-        if let Some(c) = hex(n, "fill") {
+        if let Some(c) = crate::modules::hex_param(n, "fill") {
             f.fill = c;
         }
-        if let Some(c) = hex(n, "line") {
+        if let Some(c) = crate::modules::hex_param(n, "line") {
             f.line = c;
         }
         if let Some(v) = n.num("line_w") {
@@ -199,6 +194,10 @@ impl Finish {
                 Some(s)
             }
         };
+        // Explicit transparency takes priority over paper or gradient fills.
+        if col == "none" {
+            return (Paint::None, stroke(&self.line, self.lw));
+        }
         match self.look {
             Look::Solid => (solid(col, self.alpha), stroke(&self.line, self.lw)),
             Look::Flat => (solid(col, self.alpha), None),
@@ -223,6 +222,9 @@ impl Finish {
                 Some(s)
             }
         };
+        if col == "none" {
+            return (Paint::None, face_stroke());
+        }
         match self.look {
             Look::Outline => self.part(col, k),
             Look::Gradient if t != 0.0 => (solid(&shade(col, t), self.alpha), face_stroke()),

@@ -747,7 +747,8 @@ impl Ctx<'_> {
 pub(crate) fn hex_param(n: &Node, k: &str) -> Option<String> {
     let v = n.str(k)?;
     let v = v.trim_start_matches('#');
-    (v == "none" || (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))).then(|| v.to_uppercase())
+    if v == "none" { return Some(v.into()); }
+    (v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit())).then(|| v.to_ascii_uppercase())
 }
 
 struct Style {
@@ -795,7 +796,7 @@ pub(crate) fn round_adj(sp: &mut Object, radius: f64) {
 
 fn gen_box(n: &Node, cx: &Ctx) -> Core {
     let mut f = crate::finish::Finish::of(n, cx.theme);
-    let ty = cx.ty(1.0, n.flag("bold"), &f.text);
+    let ty = cx.ty(if n.flag("small") { cx.theme.font.small_scale } else { 1.0 }, n.flag("bold"), &f.text);
     let label = cx.vars.resolve(&n.label);
     let (tw, lines) = text::block(&label, ty.size);
     let lh = ty.size * 1.25;
