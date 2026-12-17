@@ -294,8 +294,18 @@ mod tests {
         assert_eq!(g.panels.len(), 2);
         assert_eq!(g.nodes.len(), 6);
         assert!(saved.dsl.contains("Latent"));
-        assert!(saved.dsl.contains("to Second"));
-        assert!(saved.dsl.contains("from First"));
+        // A cross-panel transfer keeps its own edge caption. Both ports
+        // name the producer so that adding destinations cannot stale a list.
+        let cross = g.edges.iter().find(|e| e.label == "Latent").unwrap();
+        let output = &g.nodes[g.node_index(&cross.from).unwrap()];
+        let input = &g.nodes[g.node_index(&cross.to).unwrap()];
+        assert_eq!((&*output.panel, &*input.panel), ("a", "b"));
+        assert_eq!(output.label, "First output");
+        assert_eq!(input.label, output.label);
+        let mut renamed = sample();
+        renamed.dsl = renamed.dsl.replace("Second", "Later");
+        let (_, _, next, _) = try_spec(&renamed, 500.).unwrap();
+        assert_eq!(next.nodes.iter().filter(|n| n.label == output.label).count(), 2);
         let again = FlowSpec::from_value(saved.to_value()).unwrap();
         assert_eq!(again.dsl, saved.dsl);
         let (_, _, g2, _) = try_spec(&again, 500.).unwrap();
