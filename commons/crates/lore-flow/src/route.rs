@@ -552,6 +552,33 @@ pub fn route_with(g: &Graph, lay: &Layout, ends: &BTreeMap<String, EdgeEnds>) ->
             None => notes[ei].push(format!("{}: 轉彎的位置無法照辦，已忽略", name(ei))),
         }
     }
+    // A comparison may split from one shared socket. Only use direct
+    // segments when both ports face the gap and the entire corridor is free.
+    // Keep bends, parent lines and hand-selected sites under author control.
+    for (i, e) in g.edges.iter().enumerate() {
+        if e.from_side != "right" || e.to_side != "left" || e.curve || skip[i]
+            || ends.contains_key(&keys[i]) || parent.contains(&Some(i)) || out[i].forced {
+            continue;
+        }
+        let (Some(a), Some(b)) = (g.node_index(&e.from), g.node_index(&e.to)) else { continue };
+        if g.nodes[a].str("fan_out") != Some("direct") || lay.nodes[a].panel != lay.nodes[b].panel {
+            continue;
+        }
+        let p = lay.nodes[a].port(Side::Right);
+        let q = lay.nodes[b].port(Side::Left);
+        if p.0 >= q.0 || lay.nodes.iter().enumerate().any(|(j, n)| {
+            j != a && j != b && segment_hits(p, q, &n.rect.union(&n.reserve))
+        }) || lay.regions.iter().filter_map(|r| r.title_rect).any(|r| segment_hits(p, q, &r)) {
+            continue;
+        }
+        let r = &mut out[i];
+        r.points = vec![p, q];
+        r.from_side = Side::Right;
+        r.from_site = site_of(r.from_side, 2);
+        r.to_side = Side::Left;
+        r.to_site = site_of(r.to_side, 2);
+    }
+
     // the lines that leave the middle of another line, after the final paths of their parents
     route_branches(g, lay, ends, &keys, &parent, &mut out, &mut notes);
     // a line that had to leave or enter through a block's words and bend says so (straight
@@ -1854,6 +1881,22 @@ mod tests {
 
     fn draw_plain(src: &str) -> (Graph, Figure) {
         draw_with(src, &[], &[])
+    }
+
+    #[test]
+    fn direct_fork_uses_a_shared_socket_but_honours_later_pins_and_obstacles() {
+        let src = "fig x\nq: box \"Model\" col=0 lane=1 fan_out=direct\na: box \"A\" col=2 lane=0\nb: box \"B\" col=2 lane=2\nq -> a from=right to=left\nq -> b from=right to=left";
+        let (g, f) = draw_plain(src);
+        for r in &f.routes {
+            assert_eq!(r.points.len(), 2);
+            assert_eq!(r.from_site, 3);
+            assert_eq!(r.to_site, 1);
+        }
+        assert_eq!(f.routes[0].points[0], f.routes[1].points[0]);
+        let r = route_with(&g, &f.layout, &BTreeMap::from([("q>a".into(), ends(Some(8),None,&[]))]));
+        assert_eq!(r[0].from_site, 8);
+        let (_, blocked) = draw_plain(&format!("{src}\nwall: box \"Obstacle\" col=1 lane=0"));
+        assert_ne!(blocked.routes[0].points.len(), 2);
     }
 
     fn ends(from: Option<u8>, to: Option<u8>, turns: &[f64]) -> EdgeEnds {
