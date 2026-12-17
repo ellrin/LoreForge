@@ -90,7 +90,25 @@ impl Composition {
                 return None;
             }
             if let Some(t) = &mut r.title_rect {
-                *t = t.map(next.x - r.rect.x * inv, next.y - r.rect.y * inv, inv);
+                // The ordinary layout measured the label before the region acquired its
+                // new aspect ratio. Keep the distance to the named edge, including
+                // the original type-dependent clearance, in design points.
+                let (mut x, mut y) = (next.x - r.rect.x * inv, next.y - r.rect.y * inv);
+                let dw = next.w - r.rect.w * inv;
+                let dh = next.h - r.rect.h * inv;
+                match r.title_at.as_str() {
+                    "below" => {
+                        x += dw / 2.;
+                        y += dh;
+                    }
+                    "above" | "top" => x += dw / 2.,
+                    "left" => y += dh / 2.,
+                    _ => {}
+                }
+                *t = t.map(x, y, inv);
+                if titles.iter().any(|b| t.overlaps(b)) {
+                    return None;
+                }
                 titles.push(*t);
             }
             r.rect = next;
@@ -208,6 +226,32 @@ mod tests {
             let l = draw(&s);
             s.other.clear();
             assert_eq!(l, draw(&s));
+        }
+    }
+    #[test]
+    fn region_captions_follow_the_new_edge_on_resize() {
+        for at in ["below", "above", "top", "left"] {
+            let mut s = plan();
+            s.dsl = format!("fig test\npanel p\nregion a \"Detail\" title={at}\nitem: box \"X\"\nend\nend");
+            s.other.insert("composition_v1".into(), json!({
+                "panels":{"p":[0,0,450,350]},
+                "regions":{"a":[40,50,300,200]},
+                "slots":{"item":[0.5,0.5]}
+            }));
+            let l = draw(&s);
+            let area = &l.regions[0];
+            let t = area.title_rect.unwrap();
+            assert!((area.rect.w / l.scale - 300.).abs() < 1e-6, "{at}");
+            if at == "left" {
+                assert!((t.cy() - area.rect.cy()).abs() < 1e-6);
+            } else {
+                assert!((t.cx() - area.rect.cx()).abs() < 1e-6);
+                match at {
+                    "below" => assert!(t.y > area.rect.bottom()),
+                    "above" => assert!(t.bottom() < area.rect.y),
+                    _ => assert!(area.rect.contains(&t)),
+                }
+            }
         }
     }
     #[test]
