@@ -18,13 +18,57 @@ pub(crate) struct Settings {
     pub lead_input: bool,
     pub direction_min_pt: Option<f64>,
     pub ordered: bool,
+    pub entry_checks: Vec<EntryCheck>,
     pub rules: Vec<crate::motif::Rule>,
     pub require_terms: std::collections::BTreeMap<String, Vec<String>>,
     pub review: Option<crate::review::Review>,
     pub instruction: String,
 }
 
+/// Optional, local vocabulary for workflows with an explicit opening phrase.
+/// No domain words or author examples enter the retry message.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EntryCheck {
+    prefix: String,
+    aliases: Vec<String>,
+}
+
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 impl Settings {
+    fn check_entry(&self, workflow: &str, graph: Graph) -> Result<Graph, String> {
+        if self.entry_checks.is_empty() {
+            return Ok(graph);
+        }
+        let Some(first) = graph.nodes.first().filter(|n| n.role == "input") else {
+            return Ok(graph);
+        };
+        let source = words(workflow.lines().next().unwrap_or(""));
+        let label = words(&first.label);
+        let matched = self.entry_checks.iter().filter_map(|rule| {
+            let phrase = words(&rule.prefix);
+            (!phrase.is_empty() && source.starts_with(&phrase) &&
+                rule.aliases.iter().any(|s| !words(s).is_empty()))
+                .then_some((phrase.len(), rule))
+        }).collect::<Vec<_>>();
+        let Some(longest) = matched.iter().map(|(n, _)| *n).max() else {
+            return Ok(graph);
+        };
+        if matched.iter().any(|(len, rule)| *len == longest && rule.aliases.iter().any(|name| {
+            let alias = words(name);
+            !alias.is_empty() && label.windows(alias.len()).any(|w| w == alias)
+        })) {
+            return Ok(graph);
+        }
+        Err("The first label does not identify the declared source. Use the author's opening input as row 1 and check all downstream references.".into())
+    }
+
     /// The compact format can only reference earlier rows. Local authors can
     /// reserve features that need the full DSL, such as explicit feedback arcs.
     pub fn accepts(&self, workflow: &str) -> bool {
@@ -463,7 +507,8 @@ pub(crate) async fn propose(
         let (raw, engine) = llm.complete_json(crate::llm::TASK, req.clone()).await?;
         let parsed = match steps {
             Some(steps) => sequence_graph(&raw, steps, &kinds),
-            None if settings.narrative => compile_rows(raw.clone(), &kinds, true),
+            None if settings.narrative => compile_rows(raw.clone(), &kinds, true)
+                .and_then(|g| settings.check_entry(p.description, g)),
             None => compile(raw.clone(), &kinds),
         };
         let mut graph = match parsed {
@@ -638,6 +683,30 @@ prefer_dsl = ["feedback loop", " 回饋箭頭 ", " "]
             .collect();
         compile_rows(json!({"nodes":rows}), &["box".into()], true)
     }
+    #[test]
+    fn entry_checks_are_local_and_use_the_most_specific_declared_source() {
+        let mut graph = parse(&[("input", &[], &[]), ("output", &[1], &[])]).unwrap();
+        graph.nodes[0].label = "Reference model".into();
+        let source = "Signal samples -> filter\nMore detail";
+        let config: Settings = toml::from_str(r#"
+            [[entry_checks]]
+            prefix = "signal"
+            aliases = ["model"]
+            [[entry_checks]]
+            prefix = "Signal samples"
+            aliases = ["raw samples", "waveform"]
+        "#).unwrap();
+        assert!(Settings::default().check_entry(source, graph.clone()).is_ok());
+        assert!(config.check_entry("Other signal samples", graph.clone()).is_ok());
+        assert!(config.check_entry("Signal sampleset", graph.clone()).is_ok());
+        let message = config.check_entry(source, graph.clone()).unwrap_err();
+        assert!(!message.contains("waveform") && !message.contains("Signal samples"));
+        graph.nodes[0].label = "WaveformNet".into();
+        assert!(config.check_entry(source, graph.clone()).is_err());
+        graph.nodes[0].label = "RAW\\samples (A)".into();
+        assert_eq!(config.check_entry(source, graph.clone()).unwrap(), graph);
+    }
+
     #[test]
     fn an_unrelated_pair_of_comparators_does_not_explain_a_model() {
         let result = parse(&[
