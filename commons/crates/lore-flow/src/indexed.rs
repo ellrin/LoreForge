@@ -12,6 +12,9 @@ use std::path::Path;
 #[serde(default)]
 pub(crate) struct Settings {
     pub indexed: bool,
+    /// Use separate source, operation and result row schemas. Enabled by
+    /// local settings for providers supporting constrained alternatives.
+    pub typed_rows: bool,
     pub prefer_dsl: Vec<String>,
     pub narrative: bool,
     pub group_results: bool,
@@ -136,6 +139,24 @@ fn story_schema(kinds: &[String]) -> Value {
         json!({"type":"string","enum":["input","data","model","op","gt","merge","output","loss"]});
     item["properties"]["compare"] = json!({"type":"array","items":{"type":"integer"}});
     s
+}
+
+// Compact row format for providers supporting anyOf. The model cannot
+// choose a processing role and submit an empty list of data dependencies,
+// even when it supplies comparisons. Intermediate data may have parents.
+fn typed_schema(kinds: &[String]) -> Value {
+    let mut value = story_schema(kinds);
+    let shape = &mut value["properties"]["nodes"]["items"];
+    let mut source = shape.clone();
+    let mut data = shape.clone();
+    let mut operation = shape.clone();
+    source["properties"]["role"]["enum"] = json!(["input","gt"]);
+    source["properties"]["inputs"]["maxItems"] = json!(0);
+    data["properties"]["role"]["enum"] = json!(["data"]);
+    operation["properties"]["role"]["enum"] = json!(["model","op","merge","loss","output"]);
+    operation["properties"]["inputs"]["minItems"] = json!(1);
+    *shape = json!({"anyOf":[source,data,operation]});
+    value
 }
 
 fn compile_rows(mut reply: Value, kinds: &[String], story: bool) -> Result<Graph, String> {
@@ -495,7 +516,7 @@ pub(crate) async fn propose(
             format!(
                 "{system}\nStart with the primary input. Assign each node a role. Use data for secondary sources or intermediate data, output for final results. Put comparison-only earlier row numbers in compare, not inputs. Use [] when absent."
             ),
-            story_schema(&kinds),
+            if settings.typed_rows { typed_schema(&kinds) } else { story_schema(&kinds) },
         )
     } else {
         (system, schema(&kinds))
@@ -666,6 +687,29 @@ gate=["gate","lat"]"#,
 #[cfg(test)]
 mod narrative_tests {
     use super::*;
+
+    #[test]
+    fn constrained_operations_require_real_parent_rows() {
+        let kinds = ["box".to_owned(),"image".to_owned()];
+        let s=typed_schema(&kinds);
+        let items=s["properties"]["nodes"]["items"]["anyOf"].as_array().unwrap();
+        assert_eq!(items.len(),3);
+        let mut roles=BTreeSet::new();
+        for item in items {
+            let fields=&item["properties"];
+            for v in fields["role"]["enum"].as_array().unwrap() {
+                let role=v.as_str().unwrap();
+                assert!(roles.insert(role));
+                match role {
+                    "input"|"gt" => assert_eq!(fields["inputs"]["maxItems"],0),
+                    "data" => assert!(fields["inputs"]["minItems"].is_null()),
+                    _ => assert_eq!(fields["inputs"]["minItems"],1)
+                }
+            }
+        }
+        assert_eq!(roles.len(),8);
+        assert!(!Settings::default().typed_rows);
+    }
 
     #[test]
     fn opt_out_of_forward_rows_for_author_defined_features() {
