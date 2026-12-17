@@ -121,7 +121,17 @@ fn words_box(t: &lore_canvas::TextBody, r: Rect, scale: f64) -> Rect {
         let size = p.runs.iter().map(|x| x.look.size).fold(0.0, f64::max).max(1.0) * scale;
         // the crate's own measure of the words, a little wider when bold; words may run past
         // their frame, so the box is not clamped to it
-        let pw: f64 = p.runs.iter().map(|x| crate::text::width(&x.text, x.look.size * scale) * if x.look.bold { 1.08 } else { 1.0 }).sum();
+        let pw: f64 = p.runs.iter().map(|x| {
+            // Match the script scaling in preview::text. Native equations
+            // store their LaTeX source without inline delimiters.
+            let size = x.look.size * scale;
+            let width = if x.kind == "math" {
+                crate::text::width(&format!("${}$", x.latex.as_deref().unwrap_or(&x.text)), size)
+            } else {
+                crate::text::width(&x.text, if x.look.baseline == 0.0 { size } else { size * 0.68 })
+            };
+            width * if x.look.bold { 1.08 } else { 1.0 }
+        }).sum();
         h += size * 1.2;
         w = w.max(pw);
         align = p.align.clone();
@@ -620,6 +630,26 @@ pub fn page_text(objects: &[Object], lay: &crate::layout::Layout, width_pt: f64,
 mod page_tests {
     use super::*;
     use crate::layout::{Layout, Placed};
+
+    #[test]
+    fn inline_scripts_are_measured_at_the_rendered_scale() {
+        let ty = crate::text::Type {
+            font: String::new(), ea_font: String::new(), math_font: String::new(),
+            size: 12., bold: false, italic: false, color: "000000".into(),
+        };
+        let (mut runs, _) = crate::text::runs("$x_{sample}$", &ty, &Default::default(), &crate::NoMath);
+        let width = |rs: &[lore_canvas::Run]| {
+            let body: lore_canvas::TextBody = serde_json::from_value(serde_json::json!({"paras":[{"runs":rs}]})).unwrap();
+            words_box(&body, Rect::new(0.,0.,100.,20.),1.).w
+        };
+        let script = width(&runs);
+        runs.iter_mut().for_each(|r| r.look.baseline = 0.);
+        assert!(script < width(&runs));
+        let mut math = runs[0].clone();
+        math.kind = "math".into();
+        math.latex = Some("x_{sample}".into());
+        assert!((width(&[math]) - (crate::text::width("$x_{sample}$", 12.) - 1.)).abs() < 1e-6);
+    }
 
     fn lay(w: f64, h: f64, blocks: &[(f64, f64)]) -> Layout {
         let nodes = blocks
