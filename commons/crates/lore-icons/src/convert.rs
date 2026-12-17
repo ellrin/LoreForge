@@ -410,7 +410,18 @@ fn prepare_fill(segs: &[Seg], evenodd: bool) -> Vec<Seg> {
         let polys: Vec<Vec<P>> = subs.iter().map(|s| flatten(s.start, &s.segs)).collect();
         for i in 0..subs.len() {
             let p = &polys[i];
-            let samples: Vec<P> = (0..5).map(|k| p[(k * p.len() / 5).min(p.len() - 1)]).collect();
+            // A cutout can share an edge with the outer contour. Sampling its vertices
+            // counts both ends of that edge, and may even count the first vertex twice
+            // on small polygons. Give each sampled edge one vote at its midpoint.
+            let edges = if p.first() == p.last() { p.len() - 1 } else { p.len() };
+            let count = edges.min(5);
+            let samples: Vec<P> = (0..count)
+                .map(|k| {
+                    let j = k * edges / count;
+                    let (a, b) = (p[j], p[(j + 1) % edges]);
+                    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+                })
+                .collect();
             let depth = (0..subs.len())
                 .filter(|&j| j != i && polys[j].len() > 2)
                 .filter(|&j| samples.iter().filter(|&&s| inside(s, &polys[j])).count() * 2 > samples.len())
@@ -585,6 +596,28 @@ pub mod tests {
         assert_ne!(winding(&s[0].path, (0.1, 0.1)), 0);
         assert_eq!(winding(&s[0].path, (0.3, 0.3)), 0);
         assert_ne!(winding(&s[0].path, (0.5, 0.5)), 0);
+    }
+
+    #[test]
+    fn an_edge_cutout_is_independent_of_start_vertex_and_explicit_closure() {
+        for notch in ["M3 10V5H7V10Z", "M7 5V10H3V5Z", "M7 10V5H3V10H7Z"] {
+            let body = format!(r#"<path fill-rule="evenodd" d="M0 0H10V10H0Z{notch}"/>"#);
+            let shapes = shapes(&body, 10.0, 10.0).unwrap();
+            let p = &shapes[0].path;
+            assert_eq!(winding(p, (0.5, 0.8)), 0, "{notch}");
+            assert_ne!(winding(p, (0.5, 0.2)), 0, "{notch}");
+            assert_ne!(winding(p, (0.2, 0.8)), 0, "{notch}");
+        }
+    }
+
+    #[test]
+    fn worker_icons_keep_both_gaps_open_at_the_hem() {
+        for (name, left, right) in [("construction-worker", 14.0, 35.0), ("domestic-worker", 13.0, 35.0)] {
+            let ic = icon(&format!("healthicons:{name}")).unwrap();
+            let filled = |x: f64| ic.shapes.iter().any(|s| winding(&s.path, (x / 48.0, 40.0 / 48.0)) != 0);
+            assert!(!filled(left) && !filled(right), "{name}: both gaps must stay open");
+            assert!(filled(9.0) && filled(24.0) && filled(39.0), "{name}: keep sleeves and torso");
+        }
     }
 
     #[test]
