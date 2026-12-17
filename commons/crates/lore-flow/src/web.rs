@@ -1181,7 +1181,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
         let mut candidate = best_spec.graph(&cat.library)
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
-        let geometry = book.composition_for(&candidate, &best_spec);
+        let geometry = book.composition_in(&candidate, &best_spec, &cat.theme(&best_spec.theme));
         let applied = book.apply(&mut candidate);
         if geometry.is_some() || applied.panels + applied.defaults > 0 {
             let mut spec = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };

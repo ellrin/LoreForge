@@ -15,6 +15,9 @@ pub(super) struct Recipe {
     /// Panel indices only. Older samples always read left to right or down.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     leftward: BTreeSet<usize>,
+    // Local node index, incoming, edge kind, peer module. No neighbouring IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    boundary: Vec<(usize, bool, String, String)>,
     graph: Pattern,
     panels: Vec<([f64; 4], Vec<usize>)>,
     points: Vec<[f64; 2]>,
@@ -67,12 +70,48 @@ fn regions<'a>(g: &'a Graph, map: &[usize]) -> Option<Vec<(&'a str, usize, Vec<u
     Some(frames)
 }
 
+fn local_graph(g: &Graph, ids: &[usize]) -> Graph {
+    let mut local = Graph::default();
+    local.panels = g.panels.iter().filter(|p| p.id == g.nodes[ids[0]].panel).cloned().collect();
+    local.nodes = ids.iter().map(|&i| g.nodes[i].clone()).collect();
+    local.edges = g
+        .edges
+        .iter()
+        .filter(|e| {
+            local.node_index(&e.from).is_some() && local.node_index(&e.to).is_some()
+        })
+        .cloned()
+        .collect();
+    // Preserve only complete region trees in a standalone panel.
+    let mut names = BTreeSet::new();
+    for r in &g.regions {
+        if r.members.iter().any(|id| local.node_index(id).is_some()) {
+            let mut item = r;
+            while names.insert(item.id.clone()) && !item.parent.is_empty() {
+                let Some(parent) = g.regions.iter().find(|p| p.id == item.parent)
+                else {
+                    break;
+                };
+                item = parent;
+            }
+        }
+    }
+    local.regions = g
+        .regions
+        .iter()
+        .filter(|r| names.contains(&r.id))
+        .cloned()
+        .collect();
+    local
+}
+
 impl Recipe {
     pub(super) fn valid(&self) -> bool {
         let n = self.points.len();
         let mut seen = BTreeSet::new();
         let mut scopes = BTreeSet::new();
         n > 0
+            && self.boundary.iter().all(|(i, _, _, _)| *i < n)
             && self.leftward.iter().all(|i| *i < self.panels.len())
             && self.regions.iter().all(|r| {
                 r.depth < self.regions.len()
@@ -165,6 +204,7 @@ impl Recipe {
         }
         let r = Self {
             leftward,
+            boundary: Vec::new(),
             regions: shapes,
             routes,
             graph,
@@ -214,6 +254,7 @@ impl Recipe {
         Composition::read(&value).ok().map(|_| value)
     }
 }
+mod assemble;
 impl Grammar {
     /// Learn both the conventional tracks and, if present, a measured composition.
     /// No prose, artwork, actual node IDs or measurements travel.
@@ -226,46 +267,24 @@ impl Grammar {
             return;
         }
         let mut add = |src: &Graph| {
-            if let Some(r) = Recipe::from_graph(src, v, s)
-                && !self.layouts.contains(&r)
-            {
-                self.layouts.push(r)
+            if let Some(mut r) = Recipe::from_graph(src, v, s) {
+                // Retain exterior sockets for assembly, while allowing the
+                // author to reuse the extracted subfigure on its own.
+                if src.nodes.len() < g.nodes.len() {
+                    let Some(ids) = src.nodes.iter().map(|n| g.node_index(&n.id)).collect::<Option<Vec<_>>>() else { return };
+                    for (i, slot) in describe(g, &ids).slots.into_iter().enumerate() {
+                        for (input, kind, module, local) in slot.signature.links {
+                            if !local { r.boundary.push((i,input,kind,module)); }
+                        }
+                    }
+                }
+                if !self.layouts.contains(&r) { self.layouts.push(r); }
             }
         };
         add(g);
         if g.panels.len() > 1 {
             for ids in groups(g) {
-                let mut local = Graph::default();
-                local.panels = g.panels.iter().filter(|p| p.id == g.nodes[ids[0]].panel).cloned().collect();
-                local.nodes = ids.iter().map(|&i| g.nodes[i].clone()).collect();
-                local.edges = g
-                    .edges
-                    .iter()
-                    .filter(|e| {
-                        local.node_index(&e.from).is_some() && local.node_index(&e.to).is_some()
-                    })
-                    .cloned()
-                    .collect();
-                // Preserve only complete region trees in a standalone panel.
-                let mut names = BTreeSet::new();
-                for r in &g.regions {
-                    if r.members.iter().any(|id| local.node_index(id).is_some()) {
-                        let mut item = r;
-                        while names.insert(item.id.clone()) && !item.parent.is_empty() {
-                            let Some(parent) = g.regions.iter().find(|p| p.id == item.parent)
-                            else {
-                                break;
-                            };
-                            item = parent;
-                        }
-                    }
-                }
-                local.regions = g
-                    .regions
-                    .iter()
-                    .filter(|r| names.contains(&r.id))
-                    .cloned()
-                    .collect();
+                let local = local_graph(g, &ids);
                 if !local.edges.is_empty() {
                     add(&local)
                 }
@@ -275,6 +294,11 @@ impl Grammar {
 
     /// Only offer a layout before track placement. Preserve authored geometry.
     pub fn composition_for(&self, g: &Graph, s: &FlowSpec) -> Option<Value> {
+        self.composition_in(g, s, &crate::Theme::classic_bw())
+    }
+
+    /// New combinations use the target document's heading and gutter metrics.
+    pub(crate) fn composition_in(&self, g:&Graph, s:&FlowSpec, theme:&crate::Theme) -> Option<Value> {
         if self.layouts.is_empty()
             || !s.dirs.is_empty()
             || !s.ends.is_empty()
@@ -290,6 +314,7 @@ impl Grammar {
         }
         let pattern = describe(g, &(0..g.nodes.len()).collect::<Vec<_>>());
         self.layouts.iter().find_map(|r| r.project(g, &pattern))
+            .or_else(|| self.assemble(g,theme))
     }
 }
 #[cfg(test)]
