@@ -129,6 +129,9 @@ fn with_layer_classes(g: &Graph) -> Graph {
 /// A drawn figure with the layout and routes it was built from.
 #[derive(Debug, Clone)]
 pub struct Figure {
+    /// None for ordinary layouts, Some(false) for a failed measured layout.
+    /// Keep the fallback drawable so the author can fix or detach the template.
+    pub composition_applied: Option<bool>,
     pub layout: Layout,
     pub routes: Vec<Route>,
     pub built: Built,
@@ -230,6 +233,7 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
     let composed = d.options.composition.as_ref().and_then(|plan| {
         plan.layout(g, &d.options, &d.theme, &vars, &d.library, &size)
     });
+    let composition_applied = d.options.composition.as_ref().map(|_| composed.is_some());
     let g = if let Some(lay) = composed {
         layout = lay;
         g
@@ -284,5 +288,5 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
             layout.bounds = layout.bounds.union(&Rect::new(lr[0], lr[1], lr[2], lr[3]));
         }
     }
-    Ok(Figure { layout, routes, built })
+    Ok(Figure { layout, routes, built, composition_applied })
 }

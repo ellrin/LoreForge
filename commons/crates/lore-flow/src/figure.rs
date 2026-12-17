@@ -690,7 +690,7 @@ pub fn render(spec: &FlowSpec, cat: &Catalogue, notation: Option<&lore_notation:
         // a timeline is placed and drawn by its own style; it comes back as the same Figure
         let (bounds, scale, built) = crate::timeline::tracks::render(t, cat, &cat.theme(&spec.theme).font, frame, first_id)?;
         let layout = crate::layout::Layout { nodes: vec![], panels: vec![], regions: vec![], legend: vec![], swatches: vec![], edge_labels: BTreeMap::new(), bounds, scale };
-        return Ok((Figure { layout, routes: vec![], built }, Graph { fig: t.fig_id().to_string(), ..Default::default() }));
+        return Ok((Figure { layout, routes: vec![], built, composition_applied: None }, Graph { fig: t.fig_id().to_string(), ..Default::default() }));
     }
     let (g, theme, options) = spec.prepare(cat, frame)?;
     let d = Drawing { theme, library: cat.library.clone(), notation, math, options, first_id, pictures: None };

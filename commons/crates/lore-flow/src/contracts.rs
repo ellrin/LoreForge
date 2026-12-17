@@ -44,10 +44,13 @@ pub struct Rules {
 }
 #[derive(Default, Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composition_issue: Option<String>,
     pub issues: Vec<String>,
     pub types: BTreeMap<String, Kind>,
     pub footprints: BTreeMap<String, Rect>,
 }
+mod retention;
 fn data(k: EdgeKind) -> bool {
     use EdgeKind::*;
     matches!(
@@ -235,6 +238,10 @@ impl Rules {
     pub fn inspect(&self, g: &Graph, fig: &Figure, lib: &Library, t: &Theme) -> Report {
         use Kind::*;
         let mut out = Report::default();
+        if let Some(issue) = retention::issue(fig) {
+            out.issues.push(issue.clone());
+            out.composition_issue = Some(issue);
+        }
         let l = &fig.layout;
         if l.nodes.len() != g.nodes.len() {
             out.issues.push("排版物件數量不符".into());
