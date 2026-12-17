@@ -2550,6 +2550,10 @@ mod tests {
         assert_eq!(before,serde_json::to_value(&s).unwrap());
         s.tables[0].rows[2][1]="4".into();
         review_plots(&mut s);
+        assert!(dfig::outline_block(&s).is_empty());
+        assert!(collect_planned_floats(&s).is_empty());
+        s.tables[0].rows.push(vec!["D".into(),"5".into(),"[4, 6]".into()]);
+        review_plots(&mut s);
         assert!(dfig::outline_block(&s).contains("fig:result"));
         assert_eq!(collect_planned_floats(&s).len(),1);
     }

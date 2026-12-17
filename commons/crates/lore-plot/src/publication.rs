@@ -77,12 +77,21 @@ impl Evidence {
         }
         if by_metric
             .values()
-            .any(|v| v.len() >= 3 && v.iter().any(|x| *x != v[0]))
+            .any(|v| v.len() >= 4 && v.iter().any(|x| *x != v[0]))
         {
             return Ok(());
         }
-        // Any metric with three or more entries at this point is constant.
-        if !by_metric.values().any(|v| v.len() == 2 && v[0] != v[1]) {
+        // A short series must be part of a real paired comparison. One
+        // unrelated value, an error bound or an unseen series cannot qualify it.
+        if by_metric.values().filter(|v| v.len() >= 2).count() < 2 {
+            return Err(
+                "單一數列需要至少四個有變化的有效觀測。請保留原資料，以正文或表格呈現。".into(),
+            );
+        }
+        if !by_metric
+            .values()
+            .any(|v| v.len() >= 2 && v.iter().any(|x| *x != v[0]))
+        {
             return Err(format!(
                 "{n} 個有效類別沒有可比較的變化，請以正文或表格報告"
             ));
@@ -153,6 +162,35 @@ fn bound(t: &Table, p: &Panel) -> Result<(), String> {
             let limits = ["err_low", "err_high"].map(|key| s.rest.get(key).and_then(Value::as_str));
             if limits[0].is_some() != limits[1].is_some() {
                 return Err("請同時指定區間上下界欄位".into());
+            }
+            if let [Some(lo), Some(hi)] = limits {
+                if lo == hi || s.err.is_some() {
+                    return Err("請用不同欄位記錄上下界，不能同時指定對稱誤差".into());
+                }
+                let (Some(lower), Some(upper), Some(estimate)) =
+                    (col(t, lo), col(t, hi), col(t, y))
+                else {
+                    return Err("估計值或區間欄不存在".into());
+                };
+                for (index, row) in t.rows.iter().enumerate() {
+                    let get = |i| row.get(i).and_then(value);
+                    match (get(estimate), get(lower), get(upper)) {
+                        (_, None, None) => {}
+                        (Some(v), Some(a), Some(b)) if a <= v && v <= b => {}
+                        _ => return Err(format!("第 {} 列區間與估計值不符", index + 1)),
+                    }
+                }
+            }
+            if let Some(name) = s.err.as_deref() {
+                let Some(j) = col(t, name) else {
+                    return Err("找不到誤差欄".into());
+                };
+                if t.rows
+                    .iter()
+                    .any(|r| r.get(j).and_then(value).is_some_and(|v| v < 0.))
+                {
+                    return Err("誤差幅度不得為負數".into());
+                }
             }
             for name in limits.into_iter().flatten() {
                 if !t.has(name) {
@@ -226,9 +264,9 @@ fn bound(t: &Table, p: &Panel) -> Result<(), String> {
             .rows
             .iter()
             .filter(|r| cols.iter().all(|&j| r.get(j).and_then(value).is_some()))
-            .take(2)
+            .take(4)
             .count();
-        if n < 2 {
+        if n < 4 {
             return Err("有效資料不足以顯示關係或分布，請保留為文字或表格".into());
         }
         Ok(())
@@ -266,8 +304,8 @@ fn bound(t: &Table, p: &Panel) -> Result<(), String> {
                         .count()
                 })
                 .sum::<usize>();
-            if cells < 3 {
-                return Err("熱圖至少需要三個有效格值".into());
+            if cells < 4 {
+                return Err("熱圖至少需要四個有效格值".into());
             }
             Ok(())
         }
@@ -330,7 +368,12 @@ mod tests {
     }
     #[test]
     fn style_and_other_panels_cannot_rescue_a_single_estimate() {
-        let mut s = spec(json!([["a", 1, 1], ["b", 0, null], ["c", -1, null]]));
+        let mut s = spec(json!([
+            ["a", 1, 1],
+            ["b", 0, null],
+            ["c", -1, null],
+            ["d", 2, null]
+        ]));
         assert!(check(&s).is_ok());
         let mut p = s.panels[0].clone();
         p.series[0].y = Some("z".into());
@@ -370,7 +413,13 @@ mod tests {
     }
     #[test]
     fn count_joint_observations_on_the_selected_axes() {
-        let mut s = spec(json!([[0, 1, null], [1, null, 2], [2, null, 4]]));
+        let mut s = spec(json!([
+            [0, 1, null],
+            [1, null, 2],
+            [2, null, 4],
+            [3, null, 3],
+            [4, null, 6]
+        ]));
         s.panels[0].kind = "scatter".into();
         s.panels[0].y = Some("y".into());
         s.panels[0].series.push(crate::Series {
@@ -383,5 +432,47 @@ mod tests {
         s.panels[0].kind = "bland".into();
         s.panels[0].series[0].y2 = Some("z".into());
         assert!(check(&s).is_err());
+    }
+
+    #[test]
+    fn three_estimates_with_errors_do_not_make_a_paper_figure() {
+        let mut s = spec(json!([
+            ["a", 1, 2, 0.1],
+            ["b", 2, null, 0.2],
+            ["c", 3, null, 0.3]
+        ]));
+        assert!(comparison(&s.data["A"]).is_err());
+        for kind in [
+            "bar", "line", "area", "pie", "radar", "heatmap", "violin", "box",
+        ] {
+            s.panels[0].kind = kind.into();
+            assert!(check(&s).is_err(), "{kind}");
+        }
+        s.panels[0].kind = "bar".into();
+        s.data
+            .get_mut("A")
+            .unwrap()
+            .rows
+            .push(vec![json!("d"), json!(4)]);
+        assert!(check(&s).is_ok());
+    }
+
+    #[test]
+    fn intervals_cannot_be_inverted_partial_or_used_as_extra_measures() {
+        let mut s = spec(json!([
+            ["a", 2, 1, 2.3],
+            ["b", 3, 2, 4],
+            ["c", 4, null, null],
+            ["d", 5, 4, 7]
+        ]));
+        let series = &mut s.panels[0].series[0];
+        series.err = None;
+        series.rest.insert("err_low".into(), json!("z"));
+        series.rest.insert("err_high".into(), json!("y_sd"));
+        assert!(check(&s).is_ok());
+        for upper in [json!(null), json!(1.5), json!(0)] {
+            s.data.get_mut("A").unwrap().rows[0][3] = upper;
+            assert!(check(&s).is_err());
+        }
     }
 }
