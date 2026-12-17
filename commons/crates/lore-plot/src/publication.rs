@@ -127,47 +127,64 @@ pub fn comparison(t: &Table) -> Result<(), String> {
     e.check()
 }
 fn bound(t: &Table, p: &Panel) -> Result<(), String> {
-    let mut ys = BTreeSet::new();
-    let mut errors = BTreeSet::new();
-    let mut xs = BTreeSet::new();
-    if let Some(x) = &p.x {
-        xs.insert(x);
-    }
-    for s in &p.series {
-        if s.rest.get("hidden") == Some(&Value::Bool(true)) {
-            continue;
-        }
-        if let Some(x) = &s.x {
-            xs.insert(x);
-        }
-        ys.extend(
-            [s.y.as_ref(), s.y2.as_ref(), s.score.as_ref()]
-                .into_iter()
-                .flatten(),
-        );
-        errors.extend(s.err.iter());
-        for key in ["err_low", "err_high"] {
-            if let Some(name) = s.rest.get(key).and_then(Value::as_str)
-                && !t.has(name)
-            {
-                return Err("找不到指定的區間欄".into());
+    // Match the chart implementations. A leftover field from a previous
+    // chart kind must never provide evidence for the current one.
+    let shown: Vec<_> = p
+        .series
+        .iter()
+        .filter(|s| s.rest.get("hidden") != Some(&Value::Bool(true)))
+        .collect();
+    let kind = p.kind.as_str();
+    if matches!(kind, "bar" | "line" | "area" | "pie" | "radar" | "dumbbell") {
+        let take = match kind {
+            "pie" => 1,
+            "dumbbell" if shown.len() < 2 => return Err("配對圖需要兩個可見數列".into()),
+            "dumbbell" => 2,
+            _ => shown.len(),
+        };
+        let mut ys = BTreeSet::new();
+        let mut errors = BTreeSet::new();
+        for s in shown.into_iter().take(take) {
+            let y = s.y.as_ref().ok_or("缺少可見量測值")?;
+            if !ys.insert(y) {
+                return Err("重複使用同一量測欄".into());
+            }
+            errors.extend(s.err.iter().map(String::as_str));
+            let limits = ["err_low", "err_high"].map(|key| s.rest.get(key).and_then(Value::as_str));
+            if limits[0].is_some() != limits[1].is_some() {
+                return Err("請同時指定區間上下界欄位".into());
+            }
+            for name in limits.into_iter().flatten() {
+                if !t.has(name) {
+                    return Err("找不到指定的區間欄".into());
+                }
+                errors.insert(name);
             }
         }
-    }
-    if p.series.is_empty() {
-        ys.extend(p.y.iter());
-    }
-    ys.extend(p.z.iter());
-    ys.extend(p.event.iter());
-    ys.retain(|c| !errors.contains(c));
-    if matches!(
-        p.kind.as_str(),
-        "bar" | "line" | "area" | "pie" | "radar" | "dumbbell"
-    ) {
+        if kind == "bar" {
+            let opts = &p.rest.get("opts");
+            let option = |k: &str| opts.and_then(|v| v.get(k));
+            let axis = if option("horizontal") == Some(&Value::Bool(true)) {
+                "xaxis"
+            } else {
+                "yaxis"
+            };
+            if option("zoom") == Some(&Value::Bool(true))
+                || p.rest.get(axis).is_some_and(|a| {
+                    a.get("min").and_then(value).is_some_and(|x| x > 0.)
+                        || a.get("max").and_then(value).is_some_and(|x| x < 0.)
+                })
+            {
+                return Err("長條圖數值軸必須包含零點，細微差異請改用點圖".into());
+            }
+            if option("mode").and_then(Value::as_str) == Some("percent") && ys.len() < 2 {
+                return Err("百分比堆疊需要至少兩個組成部分".into());
+            }
+        }
         let x = p.x.as_deref().and_then(|c| col(t, c)).ok_or("缺少比較軸")?;
         let mut e = Evidence::default();
         for c in ys {
-            if uncertainty(c) {
+            if uncertainty(c) || errors.contains(c.as_str()) {
                 return Err("不能將誤差或區間欄當成獨立的比較數列".into());
             }
             let j = col(t, c).ok_or("缺少數值欄")?;
@@ -179,6 +196,9 @@ fn bound(t: &Table, p: &Panel) -> Result<(), String> {
                 if let (Some(k), Some(v)) =
                     (row.get(x).and_then(category), row.get(j).and_then(value))
                 {
+                    if kind == "pie" && v <= 0. {
+                        return Err("圓餅圖需要正值的占比資料".into());
+                    }
                     count += 1;
                     e.add(k, c, v);
                 }
@@ -192,45 +212,72 @@ fn bound(t: &Table, p: &Panel) -> Result<(), String> {
         }
         return e.check();
     }
-    // Other data-backed panels must contain at least a relation or sample.
-    // Rows of a matrix can represent several observations in one labelled row.
-    let matrix = matches!(
-        p.kind.as_str(),
-        "heat" | "heatmap" | "matrix" | "confusion" | "corr"
-    );
-    let mut cols: Vec<_> = ys.iter().filter_map(|c| col(t, c)).collect();
-    if cols.is_empty() && (!p.series.is_empty() || p.y.is_some()) {
-        return Err("沒有有效的可見數列".into());
-    }
-    if cols.is_empty() {
-        cols = (0..t.columns.len())
-            .filter(|j| !xs.contains(&t.columns[*j]))
-            .collect()
-    }
-    let valid = |row: &&Vec<Value>| {
-        xs.iter().all(|c| {
-            col(t, c)
-                .and_then(|j| row.get(j))
-                .and_then(category)
-                .is_some()
-        })
+    // Count complete records per rendered series. Missing x and missing y
+    // on different rows do not make one point. A hidden series cannot
+    // increase the sample size of a visible one.
+    let first = shown.first().and_then(|s| s.y.as_ref());
+    let sample = |fields: &[Option<&String>]| -> Result<(), String> {
+        let cols = fields
+            .iter()
+            .map(|name| name.and_then(|n| col(t, n)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("量測欄位不完整")?;
+        let n = t
+            .rows
+            .iter()
+            .filter(|r| cols.iter().all(|&j| r.get(j).and_then(value).is_some()))
+            .take(2)
+            .count();
+        if n < 2 {
+            return Err("有效資料不足以顯示關係或分布，請保留為文字或表格".into());
+        }
+        Ok(())
     };
-    let counts: Vec<_> = t
-        .rows
-        .iter()
-        .filter(valid)
-        .map(|r| {
-            cols.iter()
-                .filter(|&&j| r.get(j).and_then(value).is_some())
-                .count()
-        })
-        .collect();
-    if counts.iter().filter(|&&c| c > 0).count() < 2
-        && !(matrix && counts.iter().sum::<usize>() >= 3)
-    {
-        return Err("有效資料不足以顯示關係或分布，請保留為文字或表格".into());
+    let x = p.x.as_ref();
+    let y = p.y.as_ref();
+    match kind {
+        "scatter" => sample(&[x, y.or(first)]),
+        "bland" => sample(&[first, shown.first().and_then(|s| s.y2.as_ref())]),
+        "contour" | "surface" | "scatter3d" => sample(&[x, y, p.z.as_ref().or(first)]),
+        "km" => sample(&[x, p.event.as_ref()]),
+        "box" | "violin" | "ridge" if p.group.is_some() => sample(&[y.or(first)]),
+        "heatmap" => {
+            let cols: Vec<_> = if p.series.is_empty() {
+                t.columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, c)| x.map_or(*j != 0, |name| name != *c))
+                    .map(|(j, _)| j)
+                    .collect()
+            } else {
+                shown
+                    .iter()
+                    .filter_map(|s| col(t, s.y.as_ref()?))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            let cells = t
+                .rows
+                .iter()
+                .map(|r| {
+                    cols.iter()
+                        .filter(|&&j| r.get(j).and_then(value).is_some())
+                        .count()
+                })
+                .sum::<usize>();
+            if cells < 3 {
+                return Err("熱圖至少需要三個有效格值".into());
+            }
+            Ok(())
+        }
+        _ if shown.is_empty() => Err("沒有有效的可見數列".into()),
+        _ => shown.iter().try_for_each(|s| match kind {
+            "roc" | "pr" if s.score.is_none() => sample(&[s.x.as_ref().or(x), s.y.as_ref()]),
+            "roc" | "pr" | "calib" | "dca" => sample(&[s.score.as_ref(), s.truth.as_ref()]),
+            _ => sample(&[s.y.as_ref()]),
+        }),
     }
-    Ok(())
 }
 pub fn check(s: &Spec) -> Result<(), String> {
     for (i, p) in s.panels.iter().enumerate() {
@@ -293,6 +340,48 @@ mod tests {
             assert!(check(&s).unwrap_err().contains("第 2 格"));
         }
         s.panels[1].kind = "scatter".into();
+        assert!(check(&s).is_err());
+    }
+
+    #[test]
+    fn only_rendered_values_can_qualify_a_panel() {
+        let mut s = spec(json!([["a", 1, 9, 0.2], ["b", 2, 8, 0.4]]));
+        s.panels[0].series[0].score = Some("z".into());
+        s.panels[0].series[0].y2 = Some("z".into());
+        assert!(check(&s).is_err());
+        s.panels[0].series.push(crate::Series {
+            y: Some("z".into()),
+            ..Default::default()
+        });
+        s.panels[0].kind = "pie".into();
+        assert!(check(&s).is_err());
+        s.panels[0].kind = "bar".into();
+        assert!(check(&s).is_ok());
+        s.panels[0].rest.insert("yaxis".into(), json!({"min":0.9}));
+        assert!(check(&s).is_err());
+        s.panels[0].rest.clear();
+        s.panels[0].series[0]
+            .rest
+            .insert("err_low".into(), json!("z"));
+        s.panels[0].series[0]
+            .rest
+            .insert("err_high".into(), json!("y_sd"));
+        assert!(check(&s).is_err());
+    }
+    #[test]
+    fn count_joint_observations_on_the_selected_axes() {
+        let mut s = spec(json!([[0, 1, null], [1, null, 2], [2, null, 4]]));
+        s.panels[0].kind = "scatter".into();
+        s.panels[0].y = Some("y".into());
+        s.panels[0].series.push(crate::Series {
+            y: Some("z".into()),
+            ..Default::default()
+        });
+        assert!(check(&s).is_err());
+        s.panels[0].y = Some("z".into());
+        assert!(check(&s).is_ok());
+        s.panels[0].kind = "bland".into();
+        s.panels[0].series[0].y2 = Some("z".into());
         assert!(check(&s).is_err());
     }
 }
