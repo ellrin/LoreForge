@@ -226,7 +226,9 @@ impl Drawer<'_> {
                 if radius > 0. {
                     for j in 1..=20 {
                         let t = std::f64::consts::FRAC_PI_2 * j as f64 / 20.;
-                        path.push((x - radius + radius * t.sin(), ax.y + d * radius * (1. - t.cos())));
+                        // Centre the arc on the marker. A tangent elbow
+                        // through its centre is hidden by the opaque disc.
+                        path.push((x - radius * t.cos(), ax.y + d * radius * t.sin()));
                     }
                 }
                 let arm = poly("", &path, false, Paint::None, Some(Stroke::new(&ink, ax.thickness)));
@@ -895,7 +897,14 @@ mod tests {
             let built = objects(&t, &st, &plan, &fonts(), 1);
             assert_eq!(built.node_ids.len(), t.points.len());
             for (i, pg) in plan.points.iter().enumerate() {
-                let arm = &find(&built, &format!("axis-{}", i + 1)).frame;
+                let obj = find(&built, &format!("axis-{}", i + 1));
+                let arm = &obj.frame;
+                let path = obj.kind.sp().unwrap().geom.path.as_deref().unwrap();
+                for (u, v) in lore_canvas::geom::path_vertices(path) {
+                    let x = (arm.x as f64 + u * arm.w as f64) / 12700.;
+                    let y = (arm.y as f64 + v * arm.h as f64) / 12700.;
+                    assert!((x - pg.x).hypot(y - plan.axis.y) >= pg.marker.h / 2.);
+                }
                 let y = (if pg.side == Side::Above { arm.y + arm.h } else { arm.y }) as f64;
                 assert!((y / 12700. - plan.axis.y).abs() < 0.001);
                 assert!(arm.h > 0 && arm.w > 0);
