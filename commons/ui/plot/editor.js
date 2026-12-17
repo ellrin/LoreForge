@@ -621,14 +621,9 @@
           change((sp) => {
             const dt = sp.data[id];
             if (!dt) return;
-            const n = dt.rows.length + 1;
-            const next = dt.columns.map((_, ci) => {
-              const vals = dt.rows.map((row) => row[ci]).filter((v) => v != null && v !== "");
-              const allNum = vals.length > 0 && vals.every((v) => isNum(v));
-              if (allNum) return 0;
-              return ci === 0 ? `項目 ${n}` : "";
-            });
-            dt.rows.push(next);
+            // A fresh row is not an observation. In particular, zero is a
+            // real measurement and [0, 0] is not an unspecified interval.
+            dt.rows.push(dt.columns.map(() => null));
           }, "structure");
           o.onStruct?.();
         },

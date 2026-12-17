@@ -424,6 +424,32 @@ function makeEnv({ withFocus = true } = {}) {
     assert.deepStrictEqual(closedFocus.clear, { x: 10, y: 60, w: 700, h: 680 });
   }
 
+  // A partly populated row must not acquire zero-valued error bars.
+  {
+    const { win, doc } = makeEnv({ withFocus: false });
+    const LP = win.LorePlot;
+    const tbl = { columns: ["ID", "Value", "Lower", "Upper"], rows: [["A", 2, 1, 3], ["B", 1, 0, 2]] };
+    const spec = LP.starter("bar", tbl, "clean");
+    spec.panels[0].series = [{ y: "Value", err_low: "Lower", err_high: "Upper" }];
+    const styles = [JSON.parse(fs.readFileSync(path.join(__dirname, "..", "styles", "clean.json"), "utf8"))];
+    const result = LP.edit({ spec, styles, api: null, target: "paper", save: async () => true });
+    await new Promise((r) => setTimeout(r, 40));
+    const dlg = doc.querySelector("dialog.lp-editor");
+    dlg.querySelector("button.lp-addrow").click();
+    const row = dlg.querySelectorAll(".lp-grid tbody tr")[2];
+    const cells = row.querySelectorAll("td");
+    for (const [i, value] of ["C", "0"].entries()) {
+      cells[i].textContent = value;
+      cells[i].onblur();
+    }
+    const render = LP.render;
+    LP.render = async () => ({ svg: "<svg/>", w: 120, h: 80, warnings: [] });
+    await dlg.querySelector("header.lp-top button.primary").onclick();
+    LP.render = render;
+    assert.strictEqual(dlg.open, false);
+    assert.deepStrictEqual(Array.from((await result).spec.data.t1.rows[2]), ["C", 0, null, null]);
+  }
+
   // ── 5b. Defensive fallback without LoreFocus / LoreShell ───────────────
   {
     const { win, doc } = makeEnv({ withFocus: false });
