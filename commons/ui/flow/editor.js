@@ -938,6 +938,21 @@
   }
 
 
+  // A palette with exactly one entry per point is ordered data. Keep short
+  // repeating palettes as styles, and carry explicit point colours with the point.
+  function moveTimelinePoint(row, from, to) {
+    if (!Number.isInteger(from) || from < 0 || from >= row.points.length) return;
+    if (to !== null && (!Number.isInteger(to) || to < 0 || to >= row.points.length)) return;
+    const lists = [row.points];
+    if (Array.isArray(row.colors) && row.colors.length === row.points.length) lists.push(row.colors);
+    for (const list of lists) {
+      const [value] = list.splice(from, 1);
+      if (to !== null) list.splice(to, 0, value);
+    }
+  }
+  const timelineRows = (tl) => [tl, ...(Array.isArray(tl?.rows_after_v1) ? tl.rows_after_v1 : [])];
+  LF._timeline = { timelineRows, moveTimelinePoint };
+
   LF._dsl = {
     dslInsertFunction,
     dslSetNodeParam, dslSetNodeFlag, dslClearNodeStyle, dslGetNodeParams, dslGetNodeLabel,
@@ -1148,6 +1163,7 @@
       modQuery: "", modFilter: "all", modLimit: 60, modAction: "auto",
       modStyles: {}, // chosen style per module kind in drawer
       modsOpen: false,
+      timelineIndex: 0,
       rightTab: "style", // "style" | "modules" | "dsl" (or "timeline" | "tl-styles" in timeline mode)
       styleOpen: "layout",
       styleTarget: "",
@@ -2029,7 +2045,7 @@
           ? `最終輸出印刷尺寸 ${dimText}（淨內容尺寸 ${dims.netMm[0]} × ${dims.netMm[1]} mm）`
           : `最終輸出印刷尺寸 ${dimText}`;
         if (r.timeline) {
-          info.textContent = `${dimText} · ${(S.spec.timeline?.points ?? []).length} 個點 · ${r.style ?? ""}`;
+          info.textContent = `${dimText} · ${timelineRows(S.spec.timeline).reduce((n, row) => n + (row?.points?.length ?? 0), 0)} 個點 · ${r.style ?? ""}`;
           hint.textContent = "在右側編輯時間點或切換時間軸樣式";
         } else {
           info.textContent = `${dimText} · ${(r.blocks ?? []).length} 個區塊`;
@@ -5313,16 +5329,33 @@
     }
 
     // ── Timeline tabs ──
+    function timelinePicker(container) {
+      const rows = timelineRows(S.spec.timeline);
+      if (!rows[S.timelineIndex]) S.timelineIndex = 0;
+      const index = S.timelineIndex;
+      if (rows.length > 1) {
+        const pick = h("select", { class: "set-input", "aria-label": "編輯列" },
+          ...rows.map((row, n) => h("option", { value: String(n), selected: index === n },
+            `第 ${n + 1} 列　${row?.points?.[0]?.time || row?.points?.[0]?.title || row?.title || ""}（${row?.points?.length || 0}）`)));
+        pick.onchange = () => { S.timelineIndex = Number(pick.value); typing = null; buildRight(); };
+        container.append(h("div", { class: "lf-f" }, h("span", { class: "k" }, "編輯列"), pick));
+      }
+      return (sp) => timelineRows(sp.timeline)[index];
+    }
+
     function buildTimelineTab(container) {
-      const tl = S.spec.timeline;
+      const active = timelinePicker(container);
+      const tl = active(S.spec);
+      if (!tl) return;
+      const key = "tl-" + S.timelineIndex;
       const titleIn = h("input", { type: "text", class: "set-input", value: tl.title ?? "", placeholder: "時間軸標題", "aria-label": "標題" });
-      titleIn.oninput = () => change((sp) => { sp.timeline.title = titleIn.value; }, "tl-title");
+      titleIn.oninput = () => change((sp) => { active(sp).title = titleIn.value; }, key + "-title");
 
       const styles = S.cat?.timelines ?? [];
       const stSel = h("select", { class: "set-input", "aria-label": "時間軸樣式" },
         ...styles.map((st) => h("option", { value: st.id, selected: (tl.style || styles[0]?.id) === st.id }, `${st.name || st.id}${st.private ? "（我的）" : ""}`)),
       );
-      stSel.onchange = () => change((sp) => { sp.timeline.style = stSel.value; });
+      stSel.onchange = () => change((sp) => { active(sp).style = stSel.value; });
 
       container.append(secCard("基本設定", null,
         h("div", { class: "lf-f" }, h("span", { class: "k" }, "標題"), titleIn),
@@ -5330,19 +5363,28 @@
       ));
 
       const pts = tl.points ?? [];
-      const addPt = h("button", { type: "button", class: "btn small", onclick: () => change((sp) => { (sp.timeline.points ??= []).push({ time: "", title: `節點 ${pts.length + 1}`, body: "", icon: "" }); }) }, ic("plus"), "新增");
+      const dated = styles.find(st => st.id === tl.style)?.spacing === "date" || pts.some(pt => pt.date);
+      const addPt = h("button", { type: "button", class: "btn small", onclick: () => change((sp) => { (active(sp).points ??= []).push({ time: "", title: `節點 ${pts.length + 1}`, body: "", icon: "" }); }) }, ic("plus"), "新增");
       const ptNodes = pts.map((pt, idx) => {
-        const upB = h("button", { type: "button", class: "ico tiny", disabled: idx === 0, title: "上移", onclick: () => change((sp) => { const a = sp.timeline.points; [a[idx - 1], a[idx]] = [a[idx], a[idx - 1]]; }) }, "↑");
-        const dnB = h("button", { type: "button", class: "ico tiny", disabled: idx === pts.length - 1, title: "下移", onclick: () => change((sp) => { const a = sp.timeline.points; [a[idx + 1], a[idx]] = [a[idx], a[idx + 1]]; }) }, "↓");
-        const delB = iconBtn("trash", "刪除時間點", () => change((sp) => { sp.timeline.points.splice(idx, 1); }), "ico tiny");
+        const upB = h("button", { type: "button", class: "ico tiny", disabled: idx === 0, title: "上移", onclick: () => change((sp) => { moveTimelinePoint(active(sp), idx, idx - 1); }) }, "↑");
+        const dnB = h("button", { type: "button", class: "ico tiny", disabled: idx === pts.length - 1, title: "下移", onclick: () => change((sp) => { moveTimelinePoint(active(sp), idx, idx + 1); }) }, "↓");
+        const delB = iconBtn("trash", "刪除時間點", () => change((sp) => { moveTimelinePoint(active(sp), idx, null); }), "ico tiny");
+        const c = pt.color || tl.colors?.[idx % tl.colors.length];
+        const swatch = /^[0-9a-f]{6}$/i.test(c ?? "") && h("input", { type: "color", value: "#" + c,
+          "aria-label": `節點 ${idx + 1} 顏色`, title: "節點顏色",
+          onchange: e => change(sp => { active(sp).points[idx].color = e.target.value.slice(1).toUpperCase(); }) });
+        const date = dated && h("input", { type: "date", class: "set-input", value: pt.date ?? "",
+          "aria-label": `節點 ${idx + 1} 日期`,
+          onchange: e => change(sp => { active(sp).points[idx].date = e.target.value; }) });
         const tIn = h("input", { type: "text", class: "set-input", value: pt.time ?? "", placeholder: "時間（如 2024）", "aria-label": "時間" });
-        tIn.oninput = () => change((sp) => { sp.timeline.points[idx].time = tIn.value; }, `tl-t-${idx}`);
+        tIn.oninput = () => change((sp) => { active(sp).points[idx].time = tIn.value; }, `${key}-t-${idx}`);
         const hIn = h("input", { type: "text", class: "set-input", value: pt.title ?? "", placeholder: "標題", "aria-label": "標題" });
-        hIn.oninput = () => change((sp) => { sp.timeline.points[idx].title = hIn.value; }, `tl-h-${idx}`);
+        hIn.oninput = () => change((sp) => { active(sp).points[idx].title = hIn.value; }, `${key}-h-${idx}`);
         const bIn = h("input", { type: "text", class: "set-input", value: pt.body ?? "", placeholder: "說明", "aria-label": "說明" });
-        bIn.oninput = () => change((sp) => { sp.timeline.points[idx].body = bIn.value; }, `tl-b-${idx}`);
+        bIn.oninput = () => change((sp) => { active(sp).points[idx].body = bIn.value; }, `${key}-b-${idx}`);
         return h("div", { class: "lf-tl-pt" },
-          h("div", { class: "lf-tl-head" }, h("span", { class: "lf-tl-idx" }, `#${idx + 1}`), tIn, upB, dnB, delB),
+          h("div", { class: "lf-tl-head" }, h("span", { class: "lf-tl-idx" }, `#${idx + 1}`), swatch, tIn, upB, dnB, delB),
+          date && h("div", { class: "lf-f" }, h("span", { class: "k" }, "日期"), date),
           h("div", { class: "lf-f" }, h("span", { class: "k" }, "標題"), hIn),
           h("div", { class: "lf-f" }, h("span", { class: "k" }, "說明"), bIn),
         );
@@ -5351,23 +5393,27 @@
     }
 
     function buildTimelineStylesTab(container) {
+      const active = timelinePicker(container);
+      const tl = active(S.spec);
+      if (!tl) return;
+      const { rows_after_v1, ...single } = tl;
       const grid = h("div", { class: "lf-layouts" });
       const fill = (list) => {
         grid.innerHTML = "";
         for (const l of list) {
-          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String((S.spec.timeline?.style ?? "") === l.id), title: l.note || l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
+          const btn = h("button", { type: "button", class: "lf-lay", "aria-pressed": String((tl.style ?? "") === l.id), title: l.note || l.name }, h("span", { class: "lf-pic" }), h("span", {}, l.name, l.private ? h("span", { class: "lf-mine" }, " 我的") : null));
           btn.querySelector(".lf-pic").innerHTML = l.svg;
-          btn.onclick = () => change((sp) => { sp.timeline.style = l.id; });
+          btn.onclick = () => change((sp) => { active(sp).style = l.id; });
           grid.append(btn);
         }
       };
-      const key = JSON.stringify(["tl", S.spec.timeline?.points ?? []]);
+      const key = JSON.stringify(["tl", single, S.spec.frame]);
       if (layCache.key === key) {
         fill(layCache.list);
       } else {
         grid.append(h("p", { class: "lf-wait" }, "載入樣式"));
         const my = ++layTok;
-        post(api, "/layouts", { spec: S.spec, doc: opts.doc ?? "", width: 160 }).then((r) => {
+        post(api, "/layouts", { spec: { ...S.spec, timeline: single }, doc: opts.doc ?? "", width: 160 }).then((r) => {
           if (my !== layTok) return;
           layCache = { key, list: r.layouts ?? [] };
           fill(layCache.list);

@@ -842,7 +842,7 @@ pub fn catalogue_json(flow: &Flow) -> Value {
         "modules": modules_summary(&cat),
         "object_types": crate::contracts::Rules::read(flow.private_dir().as_deref()).map(|r|r.objects).unwrap_or_default(),
         // the timeline styles (the neutral ones, then the author's), with what each cannot draw yet
-        "timelines": cat.timelines.iter().map(|s| json!({ "id": s.id, "name": s.name, "note": s.note, "private": s.private, "cannot": s.cannot })).collect::<Vec<_>>(),
+        "timelines": cat.timelines.iter().map(|s| json!({ "id": s.id, "spacing": s.spacing, "name": s.name, "note": s.note, "private": s.private, "cannot": s.cannot })).collect::<Vec<_>>(),
         "timeline_errors": cat.timeline_errors,
         "timeline_colors": cat.timeline_colors,
         "llm": flow.llm.is_some(),
