@@ -368,9 +368,18 @@ async fn pending_cards_api() {
 
     let (_, v) = call(&app, "GET", "/api/pending", None).await;
     assert_eq!(v["count"], 3);
-    assert_eq!(v["pending"][0]["duplicates"][0]["id"], old_id.as_str());
-    assert_eq!(v["pending"][0]["source"], "chat A");
-    assert_eq!(v["pending"][1]["duplicates"].as_array().unwrap().len(), 0);
+    // A batch shares a timestamp. Another request can allocate an ID between two
+    // inserts, so check the documented tie-break and associate results by ID.
+    let pending = v["pending"].as_array().unwrap();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(pending.iter().map(|c| c["id"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+    let card = |i: usize| pending.iter().find(|c| c["id"] == ids[i]).unwrap();
+    assert_eq!(card(0)["duplicates"][0]["id"], old_id.as_str());
+    assert_eq!(card(0)["source"], "chat A");
+    for i in [1, 2] {
+        assert!(card(i)["duplicates"].as_array().unwrap().is_empty());
+    }
 
     let (_, v) = call(&app, "GET", "/api/nodes", None).await;
     assert_eq!(v["nodes"].as_array().unwrap().len(), 1);
