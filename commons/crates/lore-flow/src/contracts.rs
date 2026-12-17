@@ -276,8 +276,16 @@ impl Rules {
             let id = &n.id;
             let body = occupied(i);
             let mut area = body;
+            // A panel can receive a cropped image from another panel. It
+            // remains the input of its own stage, not an intra-stage relay.
+            let local_in = ins.iter().any(|&(j, _)| same(i, j));
+            let local_out = outs.iter().any(|&(j, _)| same(i, j));
+            let endpoint = match (local_in, local_out) {
+                (false, false) => (!ins.is_empty(), !outs.is_empty()),
+                local => local,
+            };
             if kind == Image {
-                match (ins.is_empty(), outs.is_empty(), n.role.as_str()) {
+                match (!endpoint.0, !endpoint.1, n.role.as_str()) {
                     (true, false, r) if r != "output" => {
                         out.types.insert(id.clone(), Input);
                     }
@@ -289,7 +297,7 @@ impl Rules {
                         .push(format!("{id} 圖片須為輸入或輸出，不能懸空、反向或中繼")),
                 }
             }
-            if (kind == Input && !ins.is_empty()) || (kind == Output && !outs.is_empty()) {
+            if (kind == Input && endpoint.0) || (kind == Output && endpoint.1) {
                 out.issues.push(format!("{id} 輸入或輸出方向錯誤"));
             }
             if kind == Function {
@@ -420,6 +428,16 @@ mod tests {
         let mut shifted = f.clone();
         shifted.layout.nodes[1].shift(-500., 0.);
         assert!(!check(&g, &shifted).issues.is_empty());
+    }
+    #[test]
+    fn an_image_can_receive_a_handoff_and_start_its_own_panel() {
+        let (g, f) = layout(
+            "panel a \"Source\"\nr: box \"Crop\"\nend\npanel b \"Process\" dir=down\nx: image \"Input\"\ne: encoder \"E\"\ny: image \"Mask\"\nx -> e -> y\nend\nr -> x",
+        );
+        let result = check(&g, &f);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        assert_eq!(result.types["x"], Kind::Input);
+        assert_eq!(g.panels[1].dir, "right");
     }
     #[test]
     fn no_fake_neighbours() {

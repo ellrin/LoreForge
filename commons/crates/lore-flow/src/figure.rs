@@ -505,6 +505,11 @@ impl FlowSpec {
             if let Some(d) = self.dirs.get(&p.id).filter(|d| *d == "right" || *d == "down") {
                 p.dir = d.clone();
             }
+            // A template may stack panels vertically. Inside a model panel the
+            // local chain still needs left/right ports, including on re-open.
+            if g.nodes.iter().any(|n| n.panel == p.id && crate::contracts::rigid(n)) {
+                p.dir = "right".into();
+            }
         }
         // block colours: the panels' fills and outlines in order
         let ty = |id: &str| self.types.iter().find(|t| t.id == id);
