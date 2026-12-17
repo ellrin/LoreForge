@@ -141,7 +141,7 @@ fn main() {
     for w in &built.warnings {
         println!("  warning: {w}");
     }
-    let fig = Figure { layout: p.layout.clone(), routes, built };
+    let fig = Figure { layout: p.layout.clone(), routes, built, composition_applied: None };
     std::fs::write(&a[3], lore_flow::figure::svg_mm(&fig, None)).expect("write");
     // checks: nothing over anything, everything inside its area
     let lay = &p.layout;
