@@ -400,6 +400,30 @@ pub fn example(item: &Item) -> Option<Example> {
     }
     let params = params_value(item);
     let params_dsl = params.as_ref().and_then(|v| v.get("dsl")).and_then(Value::as_str).unwrap_or("");
+    // A template carries a neutral, versioned retrieval description. Its
+    // reference and the author's original notes remain available locally.
+    if what_ == what::SPEC && let Some(profile) = params.as_ref().and_then(|v| v.get("template"))
+        && profile.get("version").and_then(Value::as_u64) == Some(1)
+    {
+        let neutral = profile.get("structure")?.as_str()?.trim();
+        if neutral.is_empty() || params_dsl.trim().is_empty() || params.as_ref().is_some_and(has_nonempty_timeline) {
+            return None;
+        }
+        let mut tags = item.tags.get(facet::KIND).cloned().unwrap_or_default();
+        for key in ["topology", "composition", "media", "roles"] {
+            for value in profile.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                if !value.trim().is_empty() && !tags.iter().any(|t| t.eq_ignore_ascii_case(value)) {
+                    tags.push(value.to_string());
+                }
+            }
+        }
+        return Some(Example {
+            id: item.id.clone(), title: item.title.clone(), description: neutral.to_string(),
+            dsl: params_dsl.into(), tags,
+            inputs: vars_of(profile.get("inputs").and_then(Value::as_str).unwrap_or("")),
+            outputs: vars_of(profile.get("outputs").and_then(Value::as_str).unwrap_or("")),
+        });
+    }
     let dsl = if what_ == what::SPEC {
         if params.as_ref().is_some_and(has_nonempty_timeline) && params_dsl.trim().is_empty() {
             return None;
@@ -464,6 +488,26 @@ mod tests {
     use serde_json::json;
 
     const DSL: &str = "fig t\nx: image \"Scan\" role=input var=x\naug: box \"Aug\"\nseg: unet \"Seg\"\np: image \"Pred\" role=output\ny: image \"Mask\" role=gt look=mask\nloss: loss \"$L$\"\nx -> aug -> seg -> p\ny -> loss : supervision\np -> loss\n";
+
+    #[test]
+    fn reusable_figure_matches_structure_without_its_source_notes() {
+        let mut f = Item::new("sc.flowspecs", format::FIGURE, "Two paths", Source::author());
+        f.id = "sc.flowspecs:k".into();
+        f.set("what", "spec").set("made_from", "sc.flowrefs:x").set("prompt", "source-specific notes");
+        f.tag(facet::DOMAIN, "original topic");
+        f.set("params", json!({"dsl":"fig branches\nx: image \"Input\"\n", "template":{
+            "version":1,"structure":"Concurrent pathways","topology":["parallel"],"media":["image"]
+        }}));
+        let mut r = Item::new("sc.flowrefs", format::FIGURE, "Source", Source::author());
+        r.id = "sc.flowrefs:x".into();
+        r.set("what", "reference");
+        let k = knowledge(&[r, f]);
+        assert_eq!(k.examples.len(), 1);
+        let choices = lore_flow::knowledge::pick_examples("parallel", &k, 3);
+        assert_eq!(choices[0].item.description, "Concurrent pathways");
+        assert!(!serde_json::to_string(&choices[0].item).unwrap().contains("source-specific"));
+        assert!(!choices[0].item.tags.iter().any(|t| t=="original topic"));
+    }
 
     fn spec(dsl: &str, discussion: Value) -> FlowSpec {
         FlowSpec::from_value(json!({"lore_flow": 1, "dsl": dsl, "discussion": discussion})).unwrap()
