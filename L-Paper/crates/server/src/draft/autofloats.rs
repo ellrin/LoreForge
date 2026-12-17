@@ -1906,19 +1906,22 @@ fn sanitize_ascii_label(raw: &str, max_len: usize) -> String {
     if trimmed.len() <= max_len {
         return trimmed.to_string();
     }
-    // Truncate cleanly at a word boundary without leaving dangling '(' or '/'.
-    let mut cut: String = trimmed.chars().take(max_len).collect();
-    if let Some(sp) = cut.rfind(' ')
-        && sp >= max_len / 2
-    {
-        cut.truncate(sp);
-    }
-    let cut = cut.trim_end_matches(|c: char| matches!(c, ' ' | '(' | '/' | '-' | ',' | ';' | ':'));
-    if cut.contains('(') && !cut.contains(')') {
-        cut.split('(').next().unwrap_or(cut).trim().to_string()
+    // Only the small PDF placeholder has a fixed character budget.
+    // Never turn a partial word into a different label.
+    let room = max_len.saturating_sub(3);
+    let prefix = &trimmed[..room];
+    let cut = if trimmed.as_bytes().get(room) == Some(&b' ') {
+        prefix
     } else {
-        cut.to_string()
-    }
+        prefix.rsplit_once(' ').map_or("", |(head, _)| head)
+    };
+    let cut = cut.trim_end_matches(|c: char| matches!(c, ' ' | '(' | '/' | '-' | ',' | ';' | ':'));
+    let cut = if cut.contains('(') && !cut.contains(')') {
+        cut.split('(').next().unwrap_or(cut).trim()
+    } else {
+        cut
+    };
+    format!("{cut}{}", ".".repeat(3.min(max_len)))
 }
 
 fn strip_list_prefix(s: &str) -> &str {
@@ -1956,7 +1959,9 @@ fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
                 .split(|c| matches!(c, ',' | '、' | '|'))
                 .map(|part| {
                     let p = strip_list_prefix(part);
-                    sanitize_ascii_label(p, 24)
+                    // TeX wraps these headings and uses them to choose
+                    // the column width. Keep the complete phrase here.
+                    sanitize_ascii_label(p, usize::MAX)
                 })
                 .filter(|s| !s.is_empty())
                 .collect();
@@ -3055,6 +3060,18 @@ end"#.to_string();
         // 3. A table adding an interval/CI column that the rendered table lacked is NOT a duplicate
         let pt_ci = result_table_to_plot_table(&r2_with_ci, &[]).unwrap();
         assert!(!is_plot_table_duplicate("R2_ci", &pt_ci, &[sig]));
+    }
+
+    #[test]
+    fn qualitative_grid_keeps_the_complete_names_outside_compact_placeholders() {
+        let names = extract_labeled_list(
+            "Columns: (1) Input, (2) Previously un-fine-tuned comparison model, (3) Final output.",
+            &["columns:"],
+        );
+        assert_eq!(names, ["Input", "Previously un-fine-tuned comparison model", "Final output"]);
+        assert_eq!(sanitize_ascii_label(&names[1], 24), "Previously...");
+        assert_eq!(sanitize_ascii_label("Raw input", 24), "Raw input");
+        assert_eq!(sanitize_ascii_label("Output", 2), "..");
     }
 
     #[test]
