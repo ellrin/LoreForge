@@ -462,6 +462,15 @@ fn render_info(spec: &FlowSpec, cat: &Catalogue, g: &Graph, g2: &Graph, fig: &cr
 
 /// Everything the page shows about a spec: the drawing, the per-block list, the
 /// blocks / nodes / lines it has (for the colour and legend blocks), what is wrong, and quality.
+fn object_report(flow:&Flow,cat:&Catalogue,spec:&FlowSpec,fig:&crate::Figure,g:&Graph)->crate::contracts::Report{
+    let rules=match crate::contracts::Rules::read(flow.private_dir().as_deref()){
+        Ok(r)=>r, Err(e)=>return crate::contracts::Report{issues:vec![e],..Default::default()}
+    };
+    let mut report=rules.inspect(g,fig,&cat.library,&cat.theme(&spec.theme));
+    rules.check_page(&mut report,spec,fig);
+    report
+}
+
 pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
     let cat = flow.catalogue_arc();
     if let Some(t) = &spec.timeline {
@@ -501,6 +510,7 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         })
         .collect();
     let pb = crate::figure::print_bounds(&fig, spec.frame.map(|_| spec.frame_rect()));
+    let contracts=object_report(flow,&cat,spec,&fig,&g2);
     json!({
         "svg": preview_svg(&fig, width),
         "linear": linear(&g),
@@ -510,7 +520,8 @@ pub fn preview(flow: &Flow, spec: &FlowSpec, doc: &str, width: f64) -> Value {
         "lines": lines,
         "suggestions": spec.legend_suggestions(&g),
         "problems": spec.problems(&g),
-        "warnings": fig.built.warnings,
+        "contracts": contracts,
+        "warnings": fig.built.warnings.iter().chain(contracts.issues.iter()).collect::<Vec<_>>(),
         "notation_findings": notation_findings,
         "size": [fig.layout.bounds.w, fig.layout.bounds.h],
         "print_size": [pb.w, pb.h],
@@ -829,6 +840,7 @@ pub fn catalogue_json(flow: &Flow) -> Value {
         "lines": EdgeKind::ALL.iter().map(|k| { let e = th.edge(*k); json!({ "id": k.as_str(), "label": k.label(), "color": e.color, "dash": e.dash, "width": e.width }) }).collect::<Vec<_>>(),
         "palette": flow.palette(),
         "modules": modules_summary(&cat),
+        "object_types": crate::contracts::Rules::read(flow.private_dir().as_deref()).map(|r|r.objects).unwrap_or_default(),
         // the timeline styles (the neutral ones, then the author's), with what each cannot draw yet
         "timelines": cat.timelines.iter().map(|s| json!({ "id": s.id, "name": s.name, "note": s.note, "private": s.private, "cannot": s.cannot })).collect::<Vec<_>>(),
         "timeline_errors": cat.timeline_errors,
@@ -976,6 +988,16 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         page: req.page.clone(),
         ..Default::default()
     };
+    let rules=crate::contracts::Rules::read(flow.private_dir().as_deref()).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+    let format_draft=|spec:&mut FlowSpec|->Result<(),(StatusCode,String)>{
+        let mut g=spec.graph(&cat.library).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+        if rules.prepare(&mut g,&cat.library,&cat.theme(&spec.theme),if prev_dsl.is_empty(){workflow}else{prev_dsl})
+            .map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?{
+            spec.dsl=crate::dsl::to_dsl(&g);
+        }
+        Ok(())
+    };
+    format_draft(&mut best_spec)?;
     let (mut best_fig, mut best_g) = render(&best_spec, &cat, notation.as_ref(), &NoMath, best_spec.frame_rect(), 2)
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     let mut best_score = quality_score(&best_fig, &best_g);
@@ -1129,6 +1151,33 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         }
     }
 
+    // Repairs may introduce different modules. Re-apply their contracts to the
+    // actual saved DSL before allowing any draft to leave the generator.
+    let before=best_spec.dsl.clone();
+    format_draft(&mut best_spec)?;
+    if best_spec.dsl!=before{
+        (best_fig,best_g)=render(&best_spec,&cat,notation.as_ref(),&NoMath,best_spec.frame_rect(),2)
+            .map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+    }
+    let mut report=object_report(flow,&cat,&best_spec,&best_fig,&best_g);
+    if !report.issues.is_empty(){
+        let mut horizontal=best_g.clone();
+        for panel in &mut horizontal.panels{panel.dir="right".into();}
+        for e in &mut horizontal.edges{
+            if report.types.get(&e.from)==Some(&crate::contracts::Kind::Function){e.from_side="right".into();}
+            if report.types.get(&e.to)==Some(&crate::contracts::Kind::Function){e.to_side="left".into();}
+        }
+        let trial=FlowSpec{dsl:crate::dsl::to_dsl(&horizontal),..best_spec.clone()};
+        if let Ok((fig,g))=render(&trial,&cat,notation.as_ref(),&NoMath,trial.frame_rect(),2){
+            let checked=object_report(flow,&cat,&trial,&fig,&g);
+            if checked.issues.is_empty(){
+                (best_spec,best_fig,best_g,report)=(trial,fig,g,checked);
+            }
+        }
+    }
+    if !report.issues.is_empty(){
+        return Err((StatusCode::UNPROCESSABLE_ENTITY,report.issues.join("；")));
+    }
     // Check the final graph, including changes from layout-repair calls.
     // Do not treat number literals in retrieved examples as measurements.
     let previous = crate::dsl::parse_with(prev_dsl, &kinds).ok();
@@ -1141,6 +1190,7 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     let width = req.width.unwrap_or(900.0).clamp(100.0, 4000.0);
     let orig_g = best_spec.graph(&cat.library).unwrap_or_else(|_| best_g.clone());
     let mut info = render_info(&best_spec, &cat, &orig_g, &best_g, &best_fig);
+    info["contracts"] = json!(report);
     info["settled"] = json!(settled_notes);
     info["passes"] = json!(passes);
     info["indexed"] = json!(indexed);
@@ -1259,6 +1309,19 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
     } else {
         String::new()
     };
+    let compile = |mut spec:FlowSpec| {
+        let fail=|e|(StatusCode::UNPROCESSABLE_ENTITY,e);
+        let rules=crate::contracts::Rules::read(f.private_dir().as_deref()).map_err(fail)?;
+        let mut g=spec.graph(&cat.library).map_err(fail)?;
+        if rules.prepare(&mut g,&cat.library,&cat.theme(&spec.theme),&desc).map_err(fail)?{
+            spec.dsl=crate::dsl::to_dsl(&g);
+        }
+        let (fig,g2)=render(&spec,&cat,n.as_ref(),&NoMath,spec.frame_rect(),2).map_err(fail)?;
+        let report=object_report(f,&cat,&spec,&fig,&g2);
+        if !report.issues.is_empty(){return Err(fail(report.issues.join("；")))}
+        let quality=quality_report(&fig,&g2,spec.page.as_ref());
+        Ok((spec.dsl,g,fig.built.warnings,quality))
+    };
     if b.mode == "text" {
         let (mut t, shown) = crate::llm::propose_text_with(llm.as_ref(), &prompt, &k)
             .await
@@ -1271,12 +1334,10 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
             }
         }
         let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: t.dsl.clone(), theme: default_theme, page: b.page.clone(), ..Default::default() };
-        let quality = render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2)
-            .ok()
-            .map(|(fig, g2)| quality_report(&fig, &g2, spec.page.as_ref()));
+        let (dsl,g,_,quality)=compile(spec)?;
         Ok(json!({
-            "dsl": t.dsl,
-            "linear": linear(&t.graph),
+            "dsl": dsl,
+            "linear": linear(&g),
             "vars_new": t.graph.vars_new,
             "findings": not_rep.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
             "engine": t.provider,
@@ -1289,13 +1350,10 @@ async fn graph_answer(f: &Flow, b: &DiscussBody) -> Result<Value, (StatusCode, S
             .await
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
         let spec = FlowSpec { lore_flow: crate::figure::VERSION, dsl: p.dsl.clone(), page: b.page.clone(), ..Default::default() };
-        let (warnings, quality) = match render(&spec, &cat, n.as_ref(), &NoMath, spec.frame_rect(), 2) {
-            Ok((fig, g2)) => (fig.built.warnings.clone(), Some(quality_report(&fig, &g2, spec.page.as_ref()))),
-            Err(_) => (Vec::new(), None),
-        };
+        let (dsl,g,warnings,quality)=compile(spec)?;
         Ok(json!({
-            "dsl": p.dsl,
-            "linear": linear(&p.graph),
+            "dsl": dsl,
+            "linear": linear(&g),
             "vars_new": p.graph.vars_new,
             "findings": p.notation.findings.iter().map(|x| json!({ "code": x.code, "message": x.message })).collect::<Vec<_>>(),
             "engine": p.provider,
@@ -2361,7 +2419,7 @@ mod tests {
             "panel":"Test", "label":label, "module":"box", "inputs":inputs, "role":role,"compare":[]
         });
         let response = json!({"nodes":[row("input","Source samples",&[]),
-            row("model","Auxiliary 1",&[]),row("op","Process 1",&[1]),
+            row("input","Auxiliary 1",&[]),row("op","Process 1",&[1]),
             row("op","Stage 1",&[2]),row("merge","Joint analysis",&[3,4]),
             row("output","Result",&[5])]});
         let draft_for = |enabled,setting:&str| {
@@ -2388,7 +2446,14 @@ mod tests {
         assert!(y(&old,0) > y(&old,1));
         assert!(y(&new,0) < y(&new,1));
         assert_eq!(new["info"]["lead_input"],true);
-        assert_eq!(old["info"]["story"]["findings"],json!([{"node":"n2","code":"precedence"}]));
+        // Peer inputs have no priority until one is designated as auxiliary data.
+        assert_eq!(old["info"]["story"]["findings"],json!([]));
+        let mut auxiliary: FlowSpec=serde_json::from_value(old["spec"].clone()).unwrap();
+        let mut before=parse(&old);
+        before.nodes[1].role="data".into();
+        auxiliary.dsl=crate::dsl::to_dsl(&before);
+        let report=preview(&Flow::bare(),&auxiliary,"",600.);
+        assert_eq!(report["story"]["findings"],json!([{"node":"n2","code":"precedence"}]));
         assert_eq!(new["info"]["story"]["findings"],json!([]));
         let mut after = crate::dsl::parse(new["spec"]["dsl"].as_str().unwrap()).unwrap();
         after.nodes[0].params.remove("lead");
@@ -2575,13 +2640,14 @@ mod tests {
                 "panels": [{ "id": "a", "title": "a. Seg" }],
                 "nodes": [
                     { "id": "x", "module": "image", "label": "$x$", "panel": "a" },
-                    { "id": "u", "module": "unet", "label": "U-Net", "panel": "a" }
+                    { "id": "u", "module": "unet", "label": "U-Net", "panel": "a" },
+                    { "id": "y", "module": "image", "label": "Mask", "panel": "a" }
                 ],
-                "edges": [{ "from": "x", "to": "u", "kind": "data" }],
+                "edges": [{ "from": "x", "to": "u", "kind": "data" },{ "from": "u", "to": "y", "kind": "data" }],
                 "vars_new": []
             }),
             json!({
-                "dsl": "fig seg\npanel a \"a. Seg\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  x -> u\nend\n",
+                "dsl": "fig seg\npanel a \"a. Seg\"\n  x: image \"$x$\" col=0 lane=0\n  u: unet \"U-Net\" col=1 lane=0\n  y: image \"Mask\" col=2 lane=0\n  x -> u -> y\nend\n",
                 "vars_new": []
             }),
         ]);

@@ -27,6 +27,7 @@ pub mod assist;
 mod branches;
 pub mod build;
 pub mod chart;
+pub mod contracts;
 #[cfg(feature = "web")]
 pub mod discuss;
 pub mod dsl;

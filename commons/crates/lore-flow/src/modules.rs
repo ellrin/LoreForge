@@ -2276,7 +2276,7 @@ pub fn known_param(k: &str) -> bool {
 /// label, brace), and not a block given an exact `w=` / `h=`. A `size=` is the smallest it is
 /// drawn, so such a block still grows.
 pub fn growable(n: &Node) -> bool {
-    !matches!(n.module.as_str(), "box" | "op" | "loss" | "label" | "brace") && n.num("w").is_none() && n.num("h").is_none()
+    !crate::contracts::rigid(n) && !matches!(n.module.as_str(), "box" | "op" | "loss" | "label" | "brace") && n.num("w").is_none() && n.num("h").is_none()
 }
 
 /// Scale an object's frame (and a group's children) by `g` about the origin, leaving line

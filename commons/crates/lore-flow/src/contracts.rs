@@ -1,0 +1,477 @@
+//! Object contracts are evaluated on the graph and again on actual routed geometry.
+//! A function owns its body. Its neighbourhood is a union, not an additional
+//! copy of the input/output nodes, so neighbouring functions may share data.
+use crate::{
+    Figure,
+    layout::Rect,
+    modules::{Library, style_name},
+    route::Side,
+    spec::{EdgeKind, Graph, Node},
+    theme::Theme,
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Function,
+    Image,
+    Input,
+    Output,
+    Annotation,
+    Connector,
+    Container,
+    Operator,
+    #[default]
+    Data,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rules {
+    pub objects: BTreeMap<String, Kind>,
+    pub requires: BTreeMap<String, Vec<String>>,
+    gap: f64,
+    inset: f64,
+    min_text_pt: f64,
+}
+#[derive(Default, Serialize)]
+pub struct Report {
+    pub issues: Vec<String>,
+    pub types: BTreeMap<String, Kind>,
+    pub footprints: BTreeMap<String, Rect>,
+}
+fn data(k: EdgeKind) -> bool {
+    use EdgeKind::*;
+    matches!(
+        k,
+        Data | Side | Concat | Down | Up | Cross | Stage | LossOut
+    )
+}
+fn usable(k: Kind) -> bool {
+    !matches!(k, Kind::Annotation | Kind::Connector | Kind::Container)
+}
+fn intrinsic(n: &Node) -> Kind {
+    use Kind::*;
+    match n.module.as_str() {
+        "unet" | "encoder" | "decoder" | "autoencoder" | "nn" | "cuboid-seq" => Function,
+        "image" | "image-stack" => Image,
+        "brace" => Annotation,
+        "op" => Operator,
+        _ => match n.role.as_str() {
+            "model" => Function,
+            "input" | "gt" => Input,
+            "output" => Output,
+            "note" => Annotation,
+            _ => Data,
+        },
+    }
+}
+pub fn rigid(n: &Node) -> bool {
+    intrinsic(n) == Kind::Function || n.str("object_type") == Some("function")
+}
+impl Rules {
+    pub fn read(dir: Option<&Path>) -> Result<Self, String> {
+        let Some(dir) = dir else {
+            return Ok(Self::default());
+        };
+        let raw = match std::fs::read_to_string(dir.join("object-types.toml")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err("無法讀取本機物件型別表".into()),
+            Ok(raw) => raw,
+        };
+        let rules: Self = toml::from_str(&raw).map_err(|_| "本機物件型別表格式錯誤")?;
+        if [rules.gap, rules.inset, rules.min_text_pt]
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.)
+            || rules
+                .requires
+                .values()
+                .any(|xs| xs.is_empty() || xs.iter().any(|x| x.trim().is_empty()))
+        {
+            return Err("物件間距、字級或適用條件無效".into());
+        }
+        Ok(rules)
+    }
+    fn key(&self, n: &Node, lib: &Library, t: &Theme) -> String {
+        if n.module == "icon" {
+            return format!("icon/{}", n.str("icon").unwrap_or("").trim());
+        }
+        let s = style_name(n, t);
+        let style = if s.is_empty() {
+            lib.templates
+                .get(&n.module)
+                .and_then(|m| {
+                    m.get_key_value(crate::modules::DEFAULT_STYLE)
+                        .or_else(|| m.first_key_value())
+                })
+                .map(|(k, _)| k.as_str())
+                .unwrap_or("")
+        } else {
+            &s
+        };
+        format!("{}/{style}", n.module)
+    }
+    fn kind(&self, n: &Node, key: &str) -> Result<Kind, String> {
+        use Kind::*;
+        let base = intrinsic(n);
+        let declared = self
+            .objects
+            .get(key)
+            .or_else(|| self.objects.get(&n.module))
+            .copied();
+        let k = if matches!(base, Function | Image) {
+            base
+        } else {
+            declared.unwrap_or(base)
+        };
+        let explicit = n
+            .params
+            .get("object_type")
+            .map(|v| serde_json::from_value::<Kind>(v.clone()))
+            .transpose()
+            .map_err(|_| format!("{} 未知物件型別", n.id))?;
+        if let Some(e) = explicit {
+            if k == Data {
+                return Ok(e);
+            }
+            if e != k && !(k == Image && matches!(e, Input | Output)) {
+                return Err(format!("{} 宣告與圖庫型別衝突", n.id));
+            }
+            return Ok(e);
+        }
+        Ok(k)
+    }
+    // Only neutralise art when the source does not support a specialised
+    // architecture. Retain identity, edges, notation and the function contract.
+    pub fn prepare(
+        &self,
+        g: &mut Graph,
+        lib: &Library,
+        t: &Theme,
+        source: &str,
+    ) -> Result<bool, String> {
+        let old = g.clone();
+        for n in &mut g.nodes {
+            let key = self.key(n, lib, t);
+            let kind = self.kind(n, &key)?;
+            if kind == Kind::Function {
+                if let Some(terms) = self
+                    .requires
+                    .get(&key)
+                    .or_else(|| self.requires.get(&n.module))
+                    && !terms
+                        .iter()
+                        .any(|x| source.to_lowercase().contains(&x.to_lowercase()))
+                {
+                    n.module = "box".into();
+                    n.style.clear();
+                }
+                for k in ["grow", "size", "w", "h"] {
+                    n.params.remove(k);
+                }
+                if intrinsic(n) != Kind::Function {
+                    n.params.insert("object_type".into(), "function".into());
+                }
+            }
+        }
+        // A declaration is complete before invoking the layout engine.
+        // An adjacent function is itself a valid endpoint of a data arrow.
+        let mut kinds = BTreeMap::new();
+        for n in &g.nodes {
+            kinds.insert(n.id.as_str(), self.kind(n, &self.key(n, lib, t))?);
+        }
+        for n in &g.nodes {
+            if kinds[&n.id.as_str()] != Kind::Function {
+                continue;
+            }
+            let peer = |id: &str| id != n.id && kinds.get(id).is_some_and(|k| usable(*k));
+            let input = g
+                .edges
+                .iter()
+                .any(|e| data(e.kind) && e.to == n.id && peer(&e.from));
+            let output = g
+                .edges
+                .iter()
+                .any(|e| data(e.kind) && e.from == n.id && peer(&e.to));
+            if !input || !output {
+                return Err(format!(
+                    "{} 缺少{}，請接成「輸入 → 模型 → 輸出」，模型之間可直接用箭頭串接",
+                    n.id,
+                    if !input {
+                        "輸入箭頭"
+                    } else {
+                        "輸出箭頭"
+                    }
+                ));
+            }
+        }
+        Ok(*g != old)
+    }
+    #[cfg(feature = "web")]
+    pub fn check_page(&self, report: &mut Report, spec: &crate::figure::FlowSpec, fig: &Figure) {
+        if let Some(p) = spec.page.as_ref().filter(|p| p.width_pt > 0.) {
+            let (pt, _) = crate::fit::measured(spec, fig, p.width_pt);
+            if pt > 0. && pt + 1e-6 < self.min_text_pt {
+                report
+                    .issues
+                    .push(format!("排版後最小文字 {pt:.1} pt，請拆分區塊或增加圖寬"));
+            }
+        }
+    }
+    pub fn inspect(&self, g: &Graph, fig: &Figure, lib: &Library, t: &Theme) -> Report {
+        use Kind::*;
+        let mut out = Report::default();
+        let l = &fig.layout;
+        if l.nodes.len() != g.nodes.len() {
+            out.issues.push("排版物件數量不符".into());
+            return out;
+        }
+        let ix: BTreeMap<_, _> = g
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        for n in &g.nodes {
+            let k = self.kind(n, &self.key(n, lib, t)).unwrap_or_else(|e| {
+                out.issues.push(e);
+                intrinsic(n)
+            });
+            out.types.insert(n.id.clone(), k);
+        }
+        let gap = self.gap * l.scale;
+        let inset = self.inset * l.scale;
+        let mut incoming = vec![vec![]; g.nodes.len()];
+        let mut outgoing = incoming.clone();
+        for (j, e) in g
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| data(e.kind) && e.from != e.to)
+        {
+            let (Some(&a), Some(&b)) = (ix.get(e.from.as_str()), ix.get(e.to.as_str())) else {
+                continue;
+            };
+            if usable(out.types[&e.from]) && usable(out.types[&e.to]) {
+                outgoing[a].push((b, j));
+                incoming[b].push((a, j));
+            }
+        }
+        let mut regions = BTreeMap::new();
+        for r in &g.regions {
+            for m in &r.members {
+                regions.insert(m.as_str(), r.id.as_str());
+            }
+        }
+        let same = |a: usize, b: usize| {
+            l.nodes[a].panel == l.nodes[b].panel
+                && regions.get(g.nodes[a].id.as_str()) == regions.get(g.nodes[b].id.as_str())
+        };
+        let occupied = |i: usize| l.nodes[i].reserve.union(&l.nodes[i].art);
+        for (i, n) in g.nodes.iter().enumerate() {
+            let kind = out.types[&n.id];
+            let (ins, outs) = (&incoming[i], &outgoing[i]);
+            let id = &n.id;
+            let body = occupied(i);
+            let mut area = body;
+            if kind == Image {
+                match (ins.is_empty(), outs.is_empty(), n.role.as_str()) {
+                    (true, false, r) if r != "output" => {
+                        out.types.insert(id.clone(), Input);
+                    }
+                    (false, true, r) if !matches!(r, "input" | "gt") => {
+                        out.types.insert(id.clone(), Output);
+                    }
+                    _ => out
+                        .issues
+                        .push(format!("{id} 圖片須為輸入或輸出，不能懸空、反向或中繼")),
+                }
+            }
+            if (kind == Input && !ins.is_empty()) || (kind == Output && !outs.is_empty()) {
+                out.issues.push(format!("{id} 輸入或輸出方向錯誤"));
+            }
+            if kind == Function {
+                if ["grow", "size", "w", "h"]
+                    .iter()
+                    .any(|k| n.params.contains_key(*k))
+                {
+                    out.issues
+                        .push(format!("{id} 模型尺寸由樣式固定，請移除個別縮放"));
+                }
+                if matches!(n.role.as_str(), "input" | "output" | "gt") {
+                    out.issues.push(format!("{id} 模型不能當作資料端點"));
+                }
+                for (left, links) in [(true, ins), (false, outs)] {
+                    let mut found = false;
+                    for &(other, j) in links {
+                        if !same(i, other) {
+                            continue;
+                        }
+                        let peer = occupied(other);
+                        let fits = if left {
+                            peer.right() + gap <= body.x + 1e-6
+                        } else {
+                            body.right() + gap <= peer.x + 1e-6
+                        };
+                        let port = fig.routes.iter().any(|r| {
+                            r.edge == j
+                                && if left {
+                                    r.to_side == Side::Left
+                                } else {
+                                    r.from_side == Side::Right
+                                }
+                        });
+                        if fits && port {
+                            area = area.union(&peer);
+                            found = true;
+                        }
+                    }
+                    if !found {
+                        let what = if left { "左側輸入" } else { "右側輸出" };
+                        out.issues
+                            .push(format!("{id} 同一模組內缺少有間距且正確接線的{what}"));
+                    }
+                }
+            }
+            out.footprints.insert(id.clone(), area);
+            let check = |frame: Rect, title: Option<Rect>| {
+                frame.inflate(-inset).contains(&area) && !title.is_some_and(|r| r.overlaps(&area))
+            };
+            if let Some(p) = l.panels.get(l.nodes[i].panel)
+                && !p.bare
+                && !check(p.rect, p.title_rect)
+            {
+                out.issues
+                    .push(format!("{id} 含端點超出區塊 {} 或壓到標題", p.id));
+            }
+            let mut parent = regions.get(id.as_str()).copied().unwrap_or("");
+            for _ in 0..=g.regions.len() {
+                if parent.is_empty() {
+                    break;
+                }
+                let Some(r) = l.regions.iter().find(|r| r.id == parent) else {
+                    out.issues.push(format!("{id} 缺少父模組 {parent}"));
+                    break;
+                };
+                if !check(r.rect, r.title_rect) {
+                    out.issues
+                        .push(format!("{id} 含端點超出模組 {parent} 或壓到標題"));
+                }
+                parent = g
+                    .regions
+                    .iter()
+                    .find(|x| x.id == parent)
+                    .map_or("", |x| x.parent.as_str());
+            }
+        }
+        for child in &l.regions {
+            if let Some(def) = g
+                .regions
+                .iter()
+                .find(|r| r.id == child.id && !r.parent.is_empty())
+                && let Some(p) = l.regions.iter().find(|r| r.id == def.parent)
+                && (!p.rect.inflate(-inset).contains(&child.rect)
+                    || p.title_rect.is_some_and(|t| t.overlaps(&child.rect)))
+            {
+                out.issues
+                    .push(format!("子模組 {} 超出 {}", child.id, p.id));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        figure::{Catalogue, FlowSpec, render},
+        text::NoMath,
+    };
+    fn layout(dsl: &str) -> (Graph, Figure) {
+        let s = FlowSpec {
+            lore_flow: 1,
+            dsl: format!("fig architecture\n{dsl}\n"),
+            ..Default::default()
+        };
+        let (f, g) = render(&s, &Catalogue::default(), None, &NoMath, s.frame_rect(), 2).unwrap();
+        (g, f)
+    }
+    fn check(g: &Graph, f: &Figure) -> Report {
+        Rules::default().inspect(g, f, &Library::default(), &Theme::classic_bw())
+    }
+    const PATH: &str = "x: image \"Input\"\ne: encoder \"E\"\nd: decoder \"D\"\ny: image \"Mask\"\nx -> e -> d -> y";
+    #[test]
+    fn shared_arrow_is_both_ports_without_an_intermediate_node() {
+        let (g, f) = layout(PATH);
+        let result = check(&g, &f);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        assert_eq!(result.types["x"], Kind::Input);
+        assert_eq!(result.types["y"], Kind::Output);
+        assert_eq!(result.types["e"], Kind::Function);
+        assert!(result.footprints["e"].contains(&f.layout.nodes[2].reserve));
+        assert!(result.footprints["d"].contains(&f.layout.nodes[1].reserve));
+        assert!(!crate::modules::growable(&g.nodes[1]));
+        let mut bad = f.clone();
+        bad.routes.retain(|r| r.edge != 1);
+        assert_eq!(check(&g, &bad).issues.len(), 2);
+        let mut shifted = f.clone();
+        shifted.layout.nodes[1].shift(-500., 0.);
+        assert!(!check(&g, &shifted).issues.is_empty());
+    }
+    #[test]
+    fn no_fake_neighbours() {
+        for dsl in [
+            "x: box \"Auxiliary\" role=model\ny: box \"Result\"\nx -> y",
+            "x: box \"Input\"\nu: unet \"Segment\"\nx -> u",
+            "x: box \"Input\"\nu: unet \"Segment\"\ny: box \"Result\"\nx -> u : compare\nu -> y",
+            "x: box \"Input\"\nu: unet \"Segment\"\ny: box \"Result\"\nx -> u : shared\nu -> y",
+            "x: box \"Input\"\nu: image \"Image\"\ny: box \"Result\"\nx -> u -> y",
+            "x: box \"Input\"\nu: unet \"U\" object_type=data\ny: box \"Result\"\nx -> u -> y",
+        ] {
+            let (g, f) = layout(dsl);
+            assert!(!check(&g, &f).issues.is_empty(), "{dsl}");
+        }
+    }
+    #[test]
+    fn same_panel_and_every_ancestor_must_fit() {
+        let (g, mut f) = layout(&format!(
+            "panel p \"Pipeline\"\nregion outer \"Stages\"\nregion inner \"Transform\"\n{PATH}\nend\nend\nend"
+        ));
+        let result = check(&g, &f);
+        assert!(result.issues.is_empty(), "{:?}", result.issues);
+        f.layout
+            .regions
+            .iter_mut()
+            .find(|r| r.id == "outer")
+            .unwrap()
+            .rect
+            .w = 1.;
+        assert!(check(&g, &f).issues.iter().any(|s| s.contains("outer")));
+        let (g, f) = layout(
+            "panel a \"Source\"\nx: image \"Input\"\npanel b \"Network\"\ne: encoder \"E\"\ny: box \"Embedding\"\nend\nx -> e : cross\ne -> y",
+        );
+        assert!(check(&g, &f).issues.iter().any(|s| s.contains("左側")));
+    }
+    #[test]
+    fn local_types_apply_to_icons_and_fix_dimensions_before_layout() {
+        let (g, mut f) = layout(
+            "a: box \"X\"\nb: icon \"Network\" icon=tabler:server\nc: box \"Y\"\na -> b -> c",
+        );
+        let mut rules = Rules::default();
+        rules
+            .objects
+            .insert("icon/tabler:server".into(), Kind::Function);
+        let mut g = g;
+        g.nodes[1].params.insert("w".into(), 23.into());
+        let lib = Library::default();
+        let t = Theme::classic_bw();
+        assert!(rules.prepare(&mut g, &lib, &t, "").unwrap());
+        assert!(!g.nodes[1].params.contains_key("w"));
+        assert!(!crate::modules::growable(&g.nodes[1]));
+        f.routes.clear();
+        assert_eq!(rules.inspect(&g, &f, &lib, &t).issues.len(), 2);
+    }
+}
