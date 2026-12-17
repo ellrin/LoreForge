@@ -1659,6 +1659,17 @@
           items.push({ kind: "warn", tag: "核對", node: n.id, text: `「${n.label || n.id}」與「${barSeries.get(key)}」數值完全相同，請核對來源。` });
         } else barSeries.set(key, n.label || n.id);
       }
+      if (!r?.error && !r?.timeline) {
+        const crossings = r?.quality?.crossings;
+        if (Number.isInteger(crossings) && crossings > 0)
+          push("warn", "動線", "連線有 " + crossings + " 處交叉，請確認分支容易追蹤。");
+        const targets = new Set(r?.quality?.returns ?? []);
+        for (const n of r.nodes ?? []) {
+          if (!targets.has(n.id)) continue;
+          const label = (n.label || n.id).replace(/\\+/g, " ");
+          items.push({kind:"warn", tag:"動線", node:n.id, text:"往「" + label + "」的連線折返，請確認閱讀順序。"});
+        }
+      }
       // A clean route says nothing about a block omitted from the graph.
       // Exclude standalone illustrations, legend panels and implicit brace links.
       if (!r?.error && !r?.timeline && Array.isArray(r?.story?.findings)) {

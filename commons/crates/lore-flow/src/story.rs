@@ -132,6 +132,44 @@ pub fn inspect(g: &Graph) -> Story<'_> {
     story
 }
 
+/// Forward links that double back in the rendered panel. Comparison,
+/// feedback, side annotations and inter-panel transitions are intentional
+/// alternatives, not evidence that the primary sequence is reversed.
+pub(crate) fn returns(g: &Graph, layout: &crate::Layout) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let ids: BTreeMap<_, _> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    for e in &g.edges {
+        if !matches!(e.kind, Edge::Data | Edge::Concat | Edge::Stage) {
+            continue;
+        }
+        let (Some(&a), Some(&b)) = (ids.get(e.from.as_str()), ids.get(e.to.as_str())) else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (layout.nodes.get(a), layout.nodes.get(b)) else {
+            continue;
+        };
+        if x.panel != y.panel {
+            continue;
+        }
+        let Some(p) = layout.panels.get(x.panel) else {
+            continue;
+        };
+        if if p.down {
+            x.rect.cy() > y.rect.cy()
+        } else {
+            x.rect.cx() > y.rect.cx()
+        } {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
 /// Check the actual reading order only when the author has identified
 /// the entry. Do not infer prominence between peer inputs, or across panels.
 pub fn review<'a>(g: &'a Graph, placed: &Graph, layout: &crate::Layout) -> Story<'a> {

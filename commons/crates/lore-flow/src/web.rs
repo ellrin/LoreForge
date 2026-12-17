@@ -384,6 +384,8 @@ pub fn quality_report(fig: &crate::Figure, g: &Graph, page: Option<&PageSpec>) -
     json!({
         "clean": issues == 0,
         "issues": issues,
+        "returns": crate::story::returns(g, &fig.layout).into_iter().map(|(_,i)| &g.nodes[i].id).collect::<std::collections::BTreeSet<_>>(),
+        "crossings": crate::fit::complexity(fig).1,
         "over_text": rep.over_text.len(),
         "through_open": rep.through_open.len(),
         "words_cut": rep.words_cut.len(),
@@ -2363,6 +2365,9 @@ mod tests {
         let old = draft_for(false);
         let new = draft_for(true);
         let y = |v: &Value, i:usize| v["info"]["geom"]["nodes"][i]["rect"][1].as_f64().unwrap();
+        // Putting the source first does not by itself fix a folded join.
+        assert_eq!(new["quality"]["returns"],json!(["n5"]));
+        assert!(new["quality"]["crossings"].as_u64().unwrap() > 0);
         assert!(y(&old,0) > y(&old,1));
         assert!(y(&new,0) < y(&new,1));
         assert_eq!(new["info"]["lead_input"],true);

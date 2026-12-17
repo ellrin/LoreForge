@@ -99,3 +99,14 @@ test("a clean route can still put a secondary source first", () => {
   assert.equal(items[0].node, "b");
   assert.match(items[0].text, /主輸入/);
 });
+
+test("route crossings and reversed targets have distinct reading hints", () => {
+  const quality = {clean:true, crossings:3, returns:["a","a","deleted"]};
+  const r = {...graph, quality, story:{findings:[]}};
+  const items=collect(r,9);
+  assert.equal(items.length,2);
+  assert.match(items[0].text,/3 處交叉/);
+  assert.equal(items[1].node,"a");
+  assert.equal(collect({...r,timeline:true},9).length,0);
+  assert.equal(collect({...r,quality:{crossings:0,returns:[]}},9).length,0);
+});
