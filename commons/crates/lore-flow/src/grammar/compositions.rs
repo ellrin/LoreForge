@@ -12,6 +12,9 @@ pub(super) struct Recipe {
     routes: Vec<(usize, usize, crate::figure::EdgeEnds)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     regions: Vec<RegionFrame>,
+    /// Panel indices only. Older samples always read left to right or down.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    leftward: BTreeSet<usize>,
     graph: Pattern,
     panels: Vec<([f64; 4], Vec<usize>)>,
     points: Vec<[f64; 2]>,
@@ -70,6 +73,7 @@ impl Recipe {
         let mut seen = BTreeSet::new();
         let mut scopes = BTreeSet::new();
         n > 0
+            && self.leftward.iter().all(|i| *i < self.panels.len())
             && self.regions.iter().all(|r| {
                 r.depth < self.regions.len()
                     && !r.slots.is_empty()
@@ -113,8 +117,12 @@ impl Recipe {
             .map(|n| serde_json::from_value(v["slots"][&n.id].clone()).ok())
             .collect::<Option<Vec<_>>>()?;
         let mut panels = vec![];
+        let mut leftward = BTreeSet::new();
         for ids in groups(g) {
             let panel = &g.nodes[ids[0]].panel;
+            if s.dirs.get(panel).map_or_else(|| g.leftward(panel), |dir| dir == "left") {
+                leftward.insert(panels.len());
+            }
             panels.push((
                 serde_json::from_value(v["panels"][panel].clone()).ok()?,
                 ids,
@@ -148,6 +156,7 @@ impl Recipe {
             });
         }
         let r = Self {
+            leftward,
             regions: shapes,
             routes,
             graph,
@@ -167,7 +176,11 @@ impl Recipe {
             let panel = &g.nodes[ids[0]].panel;
             let mut group = ids.iter().map(|&i| map[i]).collect::<Vec<_>>();
             group.sort();
-            let (bounds, _) = self.panels.iter().find(|(_, v)| *v == group)?;
+            let index = self.panels.iter().position(|(_, v)| *v == group)?;
+            if self.leftward.contains(&index) != g.leftward(panel) {
+                return None;
+            }
+            let (bounds, _) = &self.panels[index];
             panels.insert(panel, *bounds);
         }
         let mut routes = BTreeMap::new();
@@ -215,6 +228,7 @@ impl Grammar {
         if g.panels.len() > 1 {
             for ids in groups(g) {
                 let mut local = Graph::default();
+                local.panels = g.panels.iter().filter(|p| p.id == g.nodes[ids[0]].panel).cloned().collect();
                 local.nodes = ids.iter().map(|&i| g.nodes[i].clone()).collect();
                 local.edges = g
                     .edges
@@ -254,6 +268,7 @@ impl Grammar {
     /// Only offer a layout before track placement. Preserve authored geometry.
     pub fn composition_for(&self, g: &Graph, s: &FlowSpec) -> Option<Value> {
         if self.layouts.is_empty()
+            || !s.dirs.is_empty()
             || !s.ends.is_empty()
             || !s.place.is_empty()
             || !s.layout.is_empty()
@@ -272,6 +287,28 @@ impl Grammar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn leftward_slots_never_migrate_to_an_ordinary_chain() {
+        let mut g = crate::dsl::parse("fig old\npanel side dir=left\na: image \"Input\"\nb: encoder \"Process\"\nc: image \"Output\"\na -> b -> c\nend").unwrap();
+        let mut s = FlowSpec::default();
+        s.other.insert("composition_v1".into(), json!({
+            "panels":{"side":[0,0,500,160]},
+            "slots":{"a":[0.8,0.5],"b":[0.5,0.5],"c":[0.2,0.5]}
+        }));
+        let mut book = Grammar::default();
+        book.learn_figure(&g, &s);
+        let plain = FlowSpec::default();
+        assert!(book.composition_for(&g, &plain).is_some());
+        g.panels[0].dir.clear();
+        assert!(book.composition_for(&g, &plain).is_none());
+        let mut legacy = serde_json::to_value(&book).unwrap();
+        legacy["layouts"][0].as_object_mut().unwrap().remove("leftward");
+        let old: Grammar = serde_json::from_value(legacy).unwrap();
+        assert!(old.composition_for(&g, &plain).is_some());
+        g.panels[0].dir = "left".into();
+        assert!(old.composition_for(&g, &plain).is_none());
+    }
+
     #[test]
     fn transfers_nested_region_bounds_by_membership_without_source_names() {
         let old = crate::dsl::parse("fig old\npanel pane\nregion outside \"Secret title\"\nregion inside \"Secret note\"\nx: box \"Input\"\ny: box \"Step\"\nx -> y\nend\nend\nend").unwrap();

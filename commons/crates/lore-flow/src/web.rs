@@ -1201,10 +1201,20 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     }
     if !report.issues.is_empty(){
         let mut horizontal=best_g.clone();
-        for panel in &mut horizontal.panels{panel.dir="right".into();}
+        for panel in &mut horizontal.panels {
+            if panel.dir != "left" { panel.dir = "right".into(); }
+        }
         for e in &mut horizontal.edges{
-            if report.types.get(&e.from)==Some(&crate::contracts::Kind::Function){e.from_side="right".into();}
-            if report.types.get(&e.to)==Some(&crate::contracts::Kind::Function){e.to_side="left".into();}
+            if let Some(i) = best_g.node_index(&e.from)
+                && report.types.get(&e.from) == Some(&crate::contracts::Kind::Function)
+            {
+                e.from_side = best_g.port_side(&best_g.nodes[i], false).into();
+            }
+            if let Some(i) = best_g.node_index(&e.to)
+                && report.types.get(&e.to) == Some(&crate::contracts::Kind::Function)
+            {
+                e.to_side = best_g.port_side(&best_g.nodes[i], true).into();
+            }
         }
         let trial=FlowSpec{dsl:crate::dsl::to_dsl(&horizontal),..best_spec.clone()};
         if let Ok((fig,g))=render(&trial,&cat,notation.as_ref(),&NoMath,trial.frame_rect(),2){

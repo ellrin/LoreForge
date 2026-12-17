@@ -123,8 +123,8 @@ impl Rules {
                         from,
                         to,
                         kind: EdgeKind::Data,
-                        from_side: "right".into(),
-                        to_side: "left".into(),
+                        from_side: g.port_side(n, false).into(),
+                        to_side: g.port_side(n, true).into(),
                         ..Default::default()
                     });
                 }
@@ -135,10 +135,10 @@ impl Rules {
                 continue;
             }
             if kinds.get(e.from.as_str()) == Some(&Kind::Function) {
-                e.from_side = "right".into();
+                e.from_side = g.port_side(&g.nodes[g.node_index(&e.from)?], false).into();
             }
             if kinds.get(e.to.as_str()) == Some(&Kind::Function) {
-                e.to_side = "left".into();
+                e.to_side = g.port_side(&g.nodes[g.node_index(&e.to)?], true).into();
             }
         }
         // Only release tracks in panels whose dependency placement is being
@@ -150,7 +150,7 @@ impl Rules {
             .map(|n| n.panel.as_str())
             .collect();
         for p in &mut next.panels {
-            if affected.contains(p.id.as_str()) {
+            if p.dir != "left" && affected.contains(p.id.as_str()) {
                 p.dir = "right".into()
             }
         }

@@ -146,8 +146,8 @@ pub(crate) fn draft(
                 if trials == 0 {
                     break;
                 }
-                if (crate::contracts::rigid(&trial.nodes[a]) && from != "right")
-                    || (crate::contracts::rigid(&trial.nodes[b]) && to != "left")
+                if (crate::contracts::rigid(&trial.nodes[a]) && from != trial.port_side(&trial.nodes[a], false))
+                    || (crate::contracts::rigid(&trial.nodes[b]) && to != trial.port_side(&trial.nodes[b], true))
                 {
                     continue;
                 }
