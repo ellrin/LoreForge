@@ -24,6 +24,7 @@ pub mod equation;
 pub mod export;
 pub mod figure;
 pub mod propose;
+pub mod publication;
 pub mod spec;
 pub mod style;
 
@@ -382,7 +383,12 @@ pub fn router<S: Clone + Send + Sync + 'static>(p: Plot) -> axum::Router<S> {
                     let examples = style::private_dir(&p.home).map(|d| propose::examples(&d.join("examples"))).unwrap_or_default();
                     let ask = propose::Ask { tables: &tables, sentence: &b.sentence, styles: &styles, style: &current, target: b.target.as_deref(), examples: &examples };
                     match propose::propose(llm.as_ref(), &ask).await {
-                        Ok((spec, engine)) => Json(json!({ "spec": spec, "engine": engine })).into_response(),
+                        Ok((spec, engine)) => {
+                            if ask.target == Some("paper") && let Err(e) = publication::check(&spec) {
+                                return bad(StatusCode::UNPROCESSABLE_ENTITY, e);
+                            }
+                            Json(json!({ "spec": spec, "engine": engine })).into_response()
+                        }
                         Err(e) => bad(StatusCode::UNPROCESSABLE_ENTITY, e),
                     }
                 }
