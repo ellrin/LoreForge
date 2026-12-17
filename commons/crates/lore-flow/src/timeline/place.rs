@@ -168,6 +168,99 @@ enum K {
     Body,
 }
 
+// Ordinal day in the proleptic Gregorian calendar. Parsing is intentionally
+// independent of time zones, local formats, daylight saving and clock time.
+fn ordinal(date: &str) -> Option<u32> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10
+        || !bytes.iter().enumerate().all(|(i, &b)| {
+            if matches!(i, 4 | 7) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return None;
+    }
+    let y = date[..4].parse::<u32>().ok()?;
+    let m = date[5..7].parse::<usize>().ok()?.checked_sub(1)?;
+    let d = date[8..].parse::<u32>().ok()?;
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if d == 0 || d > *months.get(m)? {
+        return None;
+    }
+    let prev = y.checked_sub(1)?;
+    Some(365 * prev + prev / 4 - prev / 100 + prev / 400 + months[..m].iter().sum::<u32>() + d)
+}
+
+pub(super) fn fractions(spec: &TimelineSpec) -> Option<Vec<f64>> {
+    let days = spec
+        .points
+        .iter()
+        .map(|p| ordinal(&p.date))
+        .collect::<Option<Vec<_>>>()?;
+    if days.windows(2).any(|w| w[1] <= w[0]) {
+        return None;
+    }
+    let first = *days.first()?;
+    let span = days.last()? - first;
+    if span == 0 {
+        return Some(vec![0.5]);
+    }
+    Some(days.iter().map(|d| f64::from(d - first) / f64::from(span)).collect())
+}
+
+// Extend the stem only for collisions on the same side. The date position
+// stays fixed. Cards and opposite-side time labels have separate geometry.
+fn stagger(points: &mut [PointGeom], gap: f64) {
+    for i in 0..points.len() {
+        let (before, rest) = points.split_at_mut(i);
+        let p = &mut rest[0];
+        let mut bounds = Bb::default();
+        for t in [&p.time, &p.title, &p.body].into_iter().flatten() {
+            bounds.rect(t.rect);
+        }
+        let Some(r) = bounds.get() else { continue };
+        let mut dy: f64 = 0.;
+        let above = p.side == Side::Above;
+        let mut occupied = Vec::new();
+        for q in before.iter().filter(|q| q.side == p.side) {
+            for t in [&q.time, &q.title, &q.body].into_iter().flatten() {
+                let a = t.rect.inflate(gap);
+                if a.x < r.right() && a.right() > r.x {
+                    occupied.push(a);
+                }
+            }
+        }
+        // Reuse the first free level, so a sequence of close pairs
+        // does not form an ever taller staircase.
+        occupied.sort_by(|a, b| {
+            if above {
+                b.bottom().total_cmp(&a.bottom())
+            } else {
+                a.y.total_cmp(&b.y)
+            }
+        });
+        for a in occupied {
+            if r.y + dy < a.bottom() && r.bottom() + dy > a.y {
+                dy = if above { a.y - r.bottom() } else { a.bottom() - r.y };
+            }
+        }
+        for t in [&mut p.time, &mut p.title, &mut p.body].into_iter().flatten() {
+            t.rect.y += dy;
+        }
+        if let Some(line) = p.stem.as_mut() {
+            line[1].1 += dy;
+        }
+        if let Some(rule) = p.rule.as_mut() {
+            rule[0].1 += dy;
+            rule[1].1 += dy;
+        }
+    }
+}
+
 fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan, bool) {
     let s = u * k;
     let pad = 12.0 * s;
@@ -200,7 +293,19 @@ fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan,
     let swing = if st.axis.kind == "path" && st.text.side == "alternate" { 14.0 * s } else { 0.0 };
     let env = Env { st, s, gap, region, col, thick, swing };
 
-    let mut pts: Vec<PointGeom> = spec.points.iter().enumerate().map(|(i, p)| point(&env, p, i, region.x + col * (i as f64 + 0.5))).collect();
+    let dated = (st.spacing == "date").then(|| fractions(spec)).flatten();
+    let mut pts: Vec<PointGeom> = spec.points.iter().enumerate().map(|(i, p)| {
+        let x = if let Some(days) = &dated {
+            region.x + col / 2. + days[i] * (region.w - col)
+        } else {
+            region.x + col * (i as f64 + 0.5)
+        };
+        point(&env, p, i, x)
+    }).collect();
+    if dated.is_some() && st.text.kind != "card" && st.time.at == "with-text"
+        && st.icon.at != "with-text" && st.stem.kind == "line" {
+        stagger(&mut pts, gap);
+    }
 
     // cards of one side are equally tall: each grows away from the axis to the tallest
     for side in [Side::Above, Side::Below] {
@@ -229,7 +334,8 @@ fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan,
         _ if alt => region.cy(),
         _ => region.y + (region.h - (na + nb)) / 2.0 + na,
     };
-    let fits = y - na >= region.y - EPS && y + nb <= region.bottom() + EPS;
+    let fits = y - na >= region.y - EPS && y + nb <= region.bottom() + EPS
+        && (dated.is_none() || pts.windows(2).all(|p| !p[0].marker.overlaps(&p[1].marker)));
     for p in pts.iter_mut() {
         shift(p, y);
     }
@@ -1150,5 +1256,66 @@ mod tests {
                 assert!(inside(q.marker, f));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+
+    fn schedule(days: &[&str]) -> TimelineSpec {
+        let points = days
+            .iter()
+            .map(|day| super::super::Point {
+                title: "Event".into(),
+                date: day.to_string(),
+                time: "Day".into(),
+                ..Default::default()
+            })
+            .collect();
+        TimelineSpec {
+            points,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dates_use_elapsed_days_and_keep_authored_order() {
+        let spec = schedule(&["2024-02-28", "2024-03-01", "2024-03-05"]);
+        assert_eq!(fractions(&spec).unwrap(), vec![0., 1. / 3., 1.]);
+        assert!(ordinal("1900-02-29").is_none());
+        assert!(ordinal("2000-02-29").is_some());
+        for bad in [
+            "2025-02-29",
+            "2026-00-01",
+            "2026-04-31",
+            "2026-01-00",
+            "2026-1-01",
+            "日-1-2",
+            "",
+        ] {
+            assert_eq!(ordinal(bad), None);
+        }
+        assert!(fractions(&schedule(&["2026-11-16", "2026-11-15"])).is_none());
+        assert!(fractions(&schedule(&["2026-11-16", "2026-11-16"])).is_none());
+        assert_eq!(fractions(&schedule(&["2026-11-16"])).unwrap(), vec![0.5]);
+    }
+
+    #[test]
+    fn explicitly_dated_clusters_move_labels_but_keep_markers() {
+        let spec = schedule(&["2024-02-28", "2024-03-01", "2024-03-18"]);
+        let mut st = Style::default();
+        st.text.side = "above".into();
+        st.time.at = "with-text".into();
+        st.stem.kind = "line".into();
+        let f = Rect::new(0., 0., 900., 420.);
+        let a = plan(&spec, &st, f);
+        st.spacing = "date".into();
+        let b = plan(&spec, &st, f);
+        let ratio = |p: &Plan| (p.points[1].x - p.points[0].x) / (p.points[2].x - p.points[0].x);
+        assert!((ratio(&a) - 0.5).abs() < 1e-8);
+        assert!((ratio(&b) - 2. / 19.).abs() < 1e-8);
+        let labels = |p: &PointGeom| p.title.as_ref().unwrap().rect;
+        assert!(!labels(&b.points[0]).overlaps(&labels(&b.points[1])));
     }
 }

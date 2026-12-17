@@ -110,7 +110,7 @@ pub mod can {
     pub const STEM_END: [&str; 2] = ["none", "dot"];
     pub const ICON_AT: [&str; 4] = ["none", "in-marker", "opposite", "with-text"];
     pub const COLORS: [&str; 3] = ["per-point", "single", "cycle"];
-    pub const SPACING: [&str; 1] = ["equal"];
+    pub const SPACING: [&str; 2] = ["equal", "date"];
 }
 
 /// One style file. Every field has a default, so a file states only what differs. Sizes are pt
@@ -133,7 +133,7 @@ pub struct Style {
     pub icon: Icon,
     pub colors: Colors,
     pub title: Title,
-    /// `equal` (wave 1). `date` = by [`Point::date`] (not drawn yet).
+    /// Equal spacing or proportional spacing by [`Point::date`].
     pub spacing: String,
     /// Tables this program does not know (`[[track]]`, `[today]` …), kept and reported.
     #[serde(flatten)]
@@ -490,7 +490,13 @@ pub fn render(spec: &TimelineSpec, style: &Style, fonts: &crate::theme::Font, fr
     if spec.points.is_empty() {
         return Err("時間軸沒有任何時間點".into());
     }
+    if style.spacing == "date" {
+        place::fractions(spec).ok_or("時間軸需要有效的 YYYY-MM-DD 日期，依時間由早至晚排列")?;
+    }
     let plan = place::plan(spec, style, frame);
+    if style.spacing == "date" && plan.points.windows(2).any(|w| w[0].marker.overlaps(&w[1].marker)) {
+        return Err("日期過於接近，請增加時間軸寬度或合併相同日期的事件".into());
+    }
     let built = draw::objects(spec, style, &plan, fonts, first_id);
     Ok((plan, built))
 }

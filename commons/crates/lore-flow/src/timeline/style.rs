@@ -207,8 +207,8 @@ mod tests {
         let s = parse("[axis]\nkind = \"spiral\"\ndash = \"wavy\"\n[text]\nfirst = \"left\"\n", "x").unwrap();
         assert_eq!(s.axis.kind, "spiral");
         assert_eq!(s.cannot, vec!["axis.kind = \"spiral\"", "axis.dash = \"wavy\"", "text.first = \"left\""]);
-        let s = parse("spacing = \"date\"", "x").unwrap();
-        assert_eq!(s.cannot, vec!["spacing = \"date\""]);
+        let s = parse("spacing = \"unsupported\"", "x").unwrap();
+        assert_eq!(s.cannot, vec!["spacing = \"unsupported\""]);
     }
 
     #[test]
