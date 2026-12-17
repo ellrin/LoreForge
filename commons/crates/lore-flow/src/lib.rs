@@ -227,7 +227,13 @@ pub fn draw(g: &Graph, d: &Drawing) -> Result<Figure, SpecError> {
     let size = |src: &str| d.pictures.and_then(|f| f(src)).and_then(|b| pptx::image_size(&b));
     let grown;
     let mut layout;
-    let g = if let Some((gg, lay)) = d.options.page.as_ref().and_then(|f| on_page(g, d, f, &vars, &size)) {
+    let composed = d.options.composition.as_ref().and_then(|plan| {
+        plan.layout(g, &d.options, &d.theme, &vars, &d.library, &size)
+    });
+    let g = if let Some(lay) = composed {
+        layout = lay;
+        g
+    } else if let Some((gg, lay)) = d.options.page.as_ref().and_then(|f| on_page(g, d, f, &vars, &size)) {
         // made for a page: measured and placed on the baseplate, which also sizes the pictures
         grown = gg;
         layout = lay;

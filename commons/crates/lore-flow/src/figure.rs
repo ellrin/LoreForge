@@ -588,6 +588,9 @@ impl FlowSpec {
         if let Some(typeset) = self.other.get("typeset_v1") {
             apply_typeset(typeset, &mut g, &mut theme);
         }
+        if let Some(value) = self.other.get("composition_v1") {
+            opt.composition = Some(crate::layout::composition::Composition::read(value)?);
+        }
         Ok((g, theme, opt))
     }
 

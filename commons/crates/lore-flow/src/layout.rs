@@ -8,6 +8,8 @@
 //! lane beside it. Cells are centred, columns and rows equally spaced.
 //! Everything is computed at natural size and then fitted into the frame.
 
+pub mod composition;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,7 @@ pub enum LegendMark {
 
 #[derive(Debug, Clone)]
 pub struct LayoutOptions {
+    pub composition: Option<composition::Composition>,
     /// Where the figure goes on the slide (pt).
     pub frame: Rect,
     /// Largest enlargement of the natural size.
@@ -137,7 +140,7 @@ pub struct LayoutOptions {
 impl Default for LayoutOptions {
     fn default() -> Self {
         // a 16:9 slide of 10 in with a margin
-        LayoutOptions { frame: Rect::new(24.0, 24.0, 672.0, 357.0), max_scale: 1.5, template: None, legend: None, place: BTreeMap::new(), ends: BTreeMap::new(), page: None, arrangement: String::new() }
+        LayoutOptions { composition: None, frame: Rect::new(24.0, 24.0, 672.0, 357.0), max_scale: 1.5, template: None, legend: None, place: BTreeMap::new(), ends: BTreeMap::new(), page: None, arrangement: String::new() }
     }
 }
 
