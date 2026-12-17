@@ -5,6 +5,8 @@ use super::*;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Composition {
+    #[serde(default)]
+    routes: BTreeMap<String, crate::figure::EdgeEnds>,
     panels: BTreeMap<String, [f64; 4]>,
     slots: BTreeMap<String, [f64; 2]>,
     #[serde(default)]
@@ -13,10 +15,20 @@ pub struct Composition {
 fn rect([x, y, w, h]: [f64; 4]) -> Rect {
     Rect::new(x, y, w, h)
 }
+pub(crate) fn safe(r: &crate::figure::EdgeEnds) -> bool {
+    r.turns.len() <= 3
+        && r.turns.iter().all(|t| t.is_finite() && t.abs() <= 1e6)
+        && r.label_offset.is_none()
+        && [r.from, r.to]
+            .into_iter()
+            .flatten()
+            .all(|n| (n as usize) < crate::figure::SITES)
+}
 impl Composition {
     pub(crate) fn read(v: &serde_json::Value) -> Result<Self, String> {
         let c: Self = serde_json::from_value(v.clone()).map_err(|_| "Invalid composition")?;
-        if c.panels.is_empty()
+        if c.routes.values().any(|r| !safe(r))
+            || c.panels.is_empty()
             || c.panels.values().chain(c.regions.values()).any(|r| {
                 r.iter().any(|v| !v.is_finite() || v.abs() > 1e6) || r[2] <= 0. || r[3] <= 0.
             })
@@ -119,6 +131,21 @@ impl Composition {
         lay.scale = 1.;
         let mut lay = lay.fitted(g, opt);
         apply_place(&mut lay, g, opt, theme);
+        // Bind suggested connections only after this layout actually fits.
+        // Explicit edits win, and moving either end releases this line.
+        for (e, key) in g.edges.iter().zip(crate::route::edge_keys(g)) {
+            if let Some(suggestion) = self.routes.get(&key)
+                && !opt.ends.contains_key(&key)
+                && !opt.place.contains_key(&e.from)
+                && !opt.place.contains_key(&e.to)
+                && e.off.is_empty()
+                && !e.curve
+            {
+                lay.nodes[g.node_index(&e.from)?]
+                    .ends
+                    .insert(key, suggestion.clone());
+            }
+        }
         Some(lay)
     }
 }

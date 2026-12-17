@@ -2,6 +2,7 @@
 //! retrieval queries, images, measurements, variables or article identifiers.
 //! A panel can be reused independently of its neighbours. A smaller match
 //! supplies visual defaults only and leaves placement to the graph layout.
+mod compositions;
 use crate::spec::Graph;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,6 +40,8 @@ struct Pattern {
 #[serde(deny_unknown_fields)]
 pub struct Grammar {
     patterns: Vec<Pattern>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    layouts: Vec<compositions::Recipe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_scale: Option<ScalePolicy>,
 }
@@ -62,6 +65,11 @@ pub struct Applied {
 fn visual(k: &str, v: &Value) -> bool {
     match k {
         "size" | "w" | "h" => v.as_f64().is_some_and(|n| (1.0..=2000.).contains(&n)),
+        "enclosure" | "gap" | "offset" => v.as_f64().is_some_and(|n| (0.0..=48.).contains(&n)),
+        "bar_w" | "bar_h" => v.as_f64().is_some_and(|n| (1.0..=1000.).contains(&n)),
+        "fan_out" => v.as_str() == Some("direct"),
+        "fan" => v.as_str() == Some("right"),
+        "label_at" => matches!(v.as_str(), Some("above" | "split")),
         "fill" | "line" | "text" | "colors" => v
             .as_str()
             .is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit())),
@@ -295,6 +303,9 @@ impl Grammar {
             .is_some_and(|p| p.min_panels < 2 || !p.max_ratio.is_finite() || p.max_ratio < 1.)
         {
             return Err("本機版型尺寸取樣條件錯誤".into());
+        }
+        if book.layouts.iter().any(|r| !r.valid()) {
+            return Err("本機版型的構圖或座標無效".into());
         }
         for s in book.patterns.iter().flat_map(|p| &p.slots) {
             if [s.row, s.column].into_iter().flatten().any(|i| i > 1024)
