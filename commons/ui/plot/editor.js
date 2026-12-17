@@ -403,7 +403,7 @@
       const my = ++tok;
       let r;
       try {
-        r = await LP.render(S.spec, { styles: S.styleList, macros: opts.macros });
+        r = await LP.render(S.spec, { target: opts.target, styles: S.styleList, macros: opts.macros });
       } catch (e) {
         warn.textContent = e.message;
         return;
@@ -1612,7 +1612,7 @@
             use.onclick = () => change((sp) => replaceAll(sp, { ...a.spec, caption: sp.caption ?? "" }), "structure");
             card.append(pic, h("p", {}, a.why), use);
             grid.append(card);
-            LP.render(a.spec, { styles: S.styleList, macros: opts.macros }).then((r) => { pic.innerHTML = r.svg; }).catch((e) => { pic.textContent = e.message; });
+            LP.render(a.spec, { target: opts.target, styles: S.styleList, macros: opts.macros }).then((r) => { pic.innerHTML = r.svg; }).catch((e) => { pic.textContent = e.message; });
           }
           syncQuick();
         } catch (e) { toast(e.message, { err: true, ms: 7000 }); }
@@ -1631,7 +1631,7 @@
 
     // ── export / done ──
     async function finalSvg() {
-      const r = await LP.render(S.spec, { styles: S.styleList, macros: opts.macros });
+      const r = await LP.render(S.spec, { target: opts.target, styles: S.styleList, macros: opts.macros });
       return r;
     }
     function exportMenu(anchor) {

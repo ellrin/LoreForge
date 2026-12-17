@@ -1644,7 +1644,7 @@ async fn generate_plot_pdf(
     let saved = tokio::task::spawn_blocking(move || -> Result<lore_plot::figure::Saved, String> {
         let tools = lore_plot::Tools::find();
         let spec_json = spec.to_json();
-        let svg = lore_plot::export::render_spec(&tools, &spec_json, &styles_arr).map_err(|e| e.to_string())?;
+        let svg = lore_plot::export::render_paper_spec(&tools, &spec_json, &styles_arr).map_err(|e| e.to_string())?;
         lore_plot::figure::save_paper_figure(&tools, &figs, &stem_save, true, &spec, &svg).map_err(|e| e.to_string())
     })
     .await

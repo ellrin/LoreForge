@@ -50,3 +50,15 @@ for (const horizontal of [true,false]){
 }
 table.rows[0][2]=null;
 assert.throws(()=>make(false), /區間/);
+
+// Without a private style even the largest print column has a finite cap.
+// An overly wide or disabled per-chart override cannot defeat the style.
+const root = LP.resolveStyle("clean", []);
+assert.equal(LP.paperBarLimit(root, 170, 100), 24 / LP._.PT);
+assert.equal(LP.paperBarLimit(root, 85, 30), 5);
+for (const width of [0, 50, undefined]) {
+  const st = LP.resolveStyle("clean", [], {"bars.max_mm": width});
+  assert.equal(LP.paperBarLimit(st, 160, 90, 6), 6);
+}
+assert.equal(LP.paperBarLimit(LP.resolveStyle("", [], {"bars.max_mm": 4}), 170, 100, 6), 4);
+assert.equal(root.bars.max_mm, undefined);

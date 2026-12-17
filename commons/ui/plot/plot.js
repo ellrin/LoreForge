@@ -1090,11 +1090,23 @@
   LorePlot.placePanels = placePanels;
 
   let uidN = 0;
-  /** Render a spec. opts: { styles, macros, style (resolved, wins) }. */
+  // A paper bar cannot grow to fill a sparse column. A style may narrow
+  // it further. Derive the default from print type and the short side,
+  // independent of display zoom and the number of categories.
+  LorePlot.paperBarLimit = function (st, w, h, preferred) {
+    const limits = [3 * ROOT_STYLE.font.size / PT, Math.min(w, h) / 6, st.bars.max_mm, preferred];
+    return Math.min(...limits.filter(v => Number.isFinite(v) && v > 0));
+  };
+  /** Render a spec. opts: { styles, macros, target, style (resolved, wins) }. */
   LorePlot.render = async function (spec, opts = {}) {
     spec = spec ?? {};
     await LorePlot.data();
-    const st = opts.style ?? LorePlot.styleFor(spec.style, opts.styles, spec.set);
+    let st = opts.style ?? LorePlot.styleFor(spec.style, opts.styles, spec.set);
+    if (opts.target === "paper" && spec.panels?.some(p => p.type === "bar")) {
+      const preferred = LorePlot.resolveStyle(spec.style, opts.styles).bars.max_mm;
+      const max_mm = LorePlot.paperBarLimit(st, spec.size?.w ?? st.size.w, spec.size?.h ?? st.size.h, preferred);
+      st = { ...st, bars: { ...st.bars, max_mm } };
+    }
     await warm(spec, st, opts.macros);
     const warnings = [];
     const Wmm = spec.size?.w ?? st.size.w, Hmm = spec.size?.h ?? st.size.h;
