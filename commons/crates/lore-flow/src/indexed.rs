@@ -1,5 +1,6 @@
 //! Optional compact model output for fresh drafts. The renderer owns IDs and
 //! coordinates. Only the source model specifies nodes and directed edges.
+mod bindings;
 use crate::llm::{FlowPrompt, Llm, Shown, TextProposal};
 use crate::spec::{Edge, EdgeKind, Graph, Node, Panel};
 use lore_llm::{LlmRequest, Message};
@@ -15,6 +16,8 @@ pub(crate) struct Settings {
     /// Use separate source, operation and result row schemas. Enabled by
     /// local settings for providers supporting constrained alternatives.
     pub typed_rows: bool,
+    #[serde(default)]
+    pub artwork: bindings::Artwork,
     pub prefer_dsl: Vec<String>,
     pub narrative: bool,
     pub group_results: bool,
@@ -543,6 +546,9 @@ pub(crate) async fn propose(
                 mark_sequence(&mut graph);
             }
             constrain_modules(&mut graph, settings);
+            if settings.typed_rows && settings.narrative && steps.is_none() {
+                settings.artwork.apply(&mut graph,p.library)?;
+            }
             validate(&graph)?;
             Ok(graph)
         });
