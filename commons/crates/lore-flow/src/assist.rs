@@ -118,6 +118,7 @@ fn spec_text(spec: &FlowSpec) -> String {
     let mut v = spec.to_value();
     if let Some(m) = v.as_object_mut() {
         m.remove("discussion");
+        m.remove("paper_photos_v1");
     }
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
@@ -181,4 +182,14 @@ pub async fn alternatives(llm: &dyn Llm, cat: &Catalogue, spec: &FlowSpec, reque
         return Err("助手沒有給出畫得出來的版面".into());
     }
     Ok(json!({ "alternatives": out, "note": v["note"].as_str().unwrap_or(""), "question": v["question"].as_str().unwrap_or(""), "engine": engine }))
+}
+
+#[test]
+fn manuscript_attachments_do_not_enter_assistant_messages() {
+    let mut spec = FlowSpec { dsl: "fig diagram".into(), ..Default::default() };
+    spec.other.insert("paper_photos_v1".into(), json!({"slot": "local-only"}));
+    let msg = spec_text(&spec);
+    assert!(msg.contains("fig diagram"));
+    assert!(!msg.contains("local-only"));
+    assert!(spec.to_value().get("paper_photos_v1").is_some());
 }
