@@ -2247,11 +2247,25 @@ fn materialize_qualitative_grid(
     let fig_dir = dir.join("figures");
     std::fs::create_dir_all(&fig_dir).map_err(|e| e.to_string())?;
 
-    let cell_width = match cols.len() {
-        2 => "0.385",
-        3 => "0.255",
-        _ => "0.19",
-    };
+    // Measure the bold words in the document's actual font. The first
+    // column wraps at spaces; the other columns share exactly the width
+    // remaining after the label and the two gaps per image.
+    let n = cols.len();
+    if n == 0 {
+        return Err("圖組缺少欄位".into());
+    }
+    let mut widths = String::from("\\edef\\LFrowwidth{\\the\\dimexpr.15\\linewidth\\relax}%\n");
+    for word in rows.iter().flat_map(|row| row.split_whitespace()) {
+        let label = pc_core::meta::tex_text(word);
+        widths.push_str(&format!(
+            "\\sbox0{{\\scriptsize\\textbf{{{label}}}}}\\ifdim\\wd0>\\LFrowwidth\\relax\\edef\\LFrowwidth{{\\the\\dimexpr\\wd0+1pt\\relax}}\\fi%\n"
+        ));
+    }
+    widths.push_str(&format!(
+        "\\ifdim\\LFrowwidth>.32\\linewidth\\relax\\edef\\LFrowwidth{{\\the\\dimexpr.32\\linewidth\\relax}}\\fi%\n\\edef\\LFcellwidth{{\\the\\dimexpr(\\linewidth-\\LFrowwidth-{}\\tabcolsep-1pt)/{n}\\relax}}%\n",
+        2 * n
+    ));
+    let cell_width = r"\LFcellwidth";
 
     let mut files = Vec::with_capacity(rows.len() * cols.len());
     let mut table_rows = String::new();
@@ -2261,7 +2275,7 @@ fn materialize_qualitative_grid(
     for col in &cols {
         let tex_col = pc_core::meta::tex_text(col);
         table_rows.push_str(&format!(
-            " & \\parbox[b]{{{cell_width}\\linewidth}}{{\\centering\\scriptsize\\textbf{{{tex_col}}}}}"
+            " & \\parbox[b]{{{cell_width}}}{{\\centering\\scriptsize\\textbf{{{tex_col}}}}}"
         ));
     }
     table_rows.push_str(" \\\\[3pt]\n");
@@ -2287,7 +2301,7 @@ fn materialize_qualitative_grid(
             }
             files.push(rel.clone());
             table_rows.push_str(&format!(
-                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}\\linewidth]{{{rel}}}}}"
+                " & \\raisebox{{-0.5\\height}}{{\\includegraphics[width={cell_width}]{{{rel}}}}}"
             ));
         }
         if r < rows.len() {
@@ -2297,10 +2311,10 @@ fn materialize_qualitative_grid(
         }
     }
 
-    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{0.15\\linewidth}} {}@{{}}", "c".repeat(cols.len()));
+    let col_spec = format!("@{{}}>{{ \\raggedright\\arraybackslash }}m{{\\LFrowwidth}} {}@{{}}", "c".repeat(cols.len()));
     let cap_block = format!("\\caption{{{caption}}}\n\\label{{{}}}", it.label);
     let tabular = format!(
-        "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"
+        "{{\\setlength{{\\tabcolsep}}{{3pt}}\\renewcommand{{\\arraystretch}}{{1.15}}%\n{widths}\\begin{{tabular}}{{{col_spec}}}\n{table_rows}\\end{{tabular}}}}"
     );
     let block = if cap_above {
         format!("\\begin{{figure*}}[t]\n\\centering\n{cap_block}\n{tabular}\n\\end{{figure*}}")
@@ -3065,9 +3079,29 @@ end"#.to_string();
         assert!(block.contains("\\label{fig:gradcam-grid}") && block.contains("\\caption{"), "{block}");
         assert!(block.contains("(a) Original CXR") && block.contains("(d) Fine-tuned Grad-CAM"), "{block}");
         assert!(block.contains("Pneumothorax") && block.contains("Hemothorax") && block.contains("Failure Case"), "{block}");
-        assert!(block.contains("\\includegraphics[width=0.19\\linewidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
-        assert!(block.contains("\\includegraphics[width=0.19\\linewidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=\\LFcellwidth]{figures/gradcam-grid_r1c1.pdf}"), "{block}");
+        assert!(block.contains("\\includegraphics[width=\\LFcellwidth]{figures/gradcam-grid_r3c4.pdf}"), "{block}");
+        assert!(block.contains(r"\sbox0{\scriptsize\textbf{Pneumothorax}}"));
+        assert!(block.contains(r"m{\LFrowwidth}"));
+        assert!(block.contains(r"(\linewidth-\LFrowwidth-8\tabcolsep-1pt)/4"));
+        assert!(block.contains(r"\parbox[b]{\LFcellwidth}"));
         assert!(!block.contains("\\fbox"), "must not use bare fbox: {block}");
+
+        // Exercise the actual font metrics on a narrow page when TeX is installed.
+        if std::process::Command::new("pdflatex").arg("--version").output().is_ok() {
+            let tex = format!(
+                "\\documentclass[12pt]{{article}}\n\\usepackage{{array,graphicx}}\n\
+                 \\setlength{{\\textwidth}}{{330pt}}\n\\begin{{document}}\n{block}\n\\end{{document}}\n"
+            );
+            std::fs::write(d.join("width.tex"), tex).unwrap();
+            let run = std::process::Command::new("pdflatex")
+                .args(["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "width.tex"])
+                .current_dir(&d)
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && !log.contains(r"Overfull \hbox"), "{log}");
+        }
 
         // Every generated panel is a valid PDF 1.4 with xref & MediaBox
         for rel in &files {
