@@ -966,8 +966,15 @@ fn picture(name: &str, look: &str, x: f64, y: f64, w: f64, h: f64, outline: &str
     v
 }
 
+fn print_art(n: &Node, cx: &Ctx) -> f64 {
+    if n.num("w").is_some() || n.num("h").is_some() || n.num("size").is_some() {
+        return 1.;
+    }
+    cx.theme.print_art.unwrap_or(1.)
+}
+
 fn pic_size(n: &Node, cx: &Ctx, default: f64) -> (f64, f64) {
-    let s = n.num("size").unwrap_or(default);
+    let s = n.num("size").unwrap_or(default * print_art(n,cx));
     (cx.s(n.num("w").unwrap_or(s)), cx.s(n.num("h").unwrap_or(s)))
 }
 
@@ -994,7 +1001,7 @@ fn photo(name: &str, src: &str, x: f64, y: f64, w: f64, h: f64, outline: &str, l
 /// Box of a picture node: `w`/`h` (cropping), or `size` as the longer side of
 /// the picture's own proportions.
 fn photo_size(n: &Node, cx: &Ctx, src: &str, default: f64) -> (f64, f64) {
-    let s = n.num("size").unwrap_or(default);
+    let s = n.num("size").unwrap_or(default * print_art(n,cx));
     match ((cx.image_size)(src), n.num("w"), n.num("h")) {
         (Some((pw, ph)), None, None) if pw > 0 && ph > 0 => {
             let r = (pw as f64 / ph as f64).clamp(0.4, 2.5);
@@ -1864,7 +1871,7 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
         (Some(a), None, _) => (a / t.w, a / t.w),
         (None, Some(b), _) => (b / t.h, b / t.h),
         (None, None, Some(z)) => (z / t.w.max(t.h), z / t.w.max(t.h)),
-        _ => (1.0, 1.0),
+        _ => (print_art(n,cx), print_art(n,cx)),
     };
     if (gx - 1.0).abs() > 1e-6 || (gy - 1.0).abs() > 1e-6 {
         let (gx, gy) = (gx.clamp(0.2, 8.0), gy.clamp(0.2, 8.0));

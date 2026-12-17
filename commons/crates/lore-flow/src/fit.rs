@@ -57,6 +57,8 @@ struct Trial {
     chart_scale: Option<f64>,
     #[serde(default)]
     spacing: Option<f64>,
+    #[serde(default)]
+    art_scale: Option<f64>,
 }
 
 impl Policy {
@@ -84,6 +86,7 @@ impl Policy {
                 .any(|t| {
                     !(1.0..=3.0).contains(&t.scale)
                         || t.chart_scale.is_some_and(|v| !(1.0..=3.0).contains(&v))
+                        || t.art_scale.is_some_and(|v| !(1.0..=3.0).contains(&v))
                         || t.spacing.is_some_and(|v| !(0.6..=1.0).contains(&v))
                         || !(0.5..=1.0).contains(&t.note_ratio)
                         || !(2.0..=100.0).contains(&t.wrap_em)
@@ -120,6 +123,15 @@ fn balance(s: &str, limit: f64) -> Option<String> {
     Some(format!("{}\\\\{}", &s[..at], &s[at + 1..]))
 }
 
+// Keep explicit line breaks and notation intact. At most one extra
+// break per plain-text line, and at most four lines for this label.
+fn wrap_existing(s: &str, limit: f64) -> Option<String> {
+    if s.len() > 512 || !s.contains("\\\\") { return None; }
+    let lines = s.split("\\\\").map(|line| balance(line, limit)
+        .unwrap_or_else(||line.to_string())).collect::<Vec<_>>().join("\\\\");
+    (lines != s && lines.split("\\\\").count() <= 4).then_some(lines)
+}
+
 impl Trial {
     fn resolve(&self, g: &Graph, theme: &crate::theme::Theme) -> Value {
         let body = theme.font.size * self.scale;
@@ -131,9 +143,20 @@ impl Trial {
                 }
             }
         }
-        json!({"body":body,"note":(theme.small_size()*self.scale).max(body*self.note_ratio),
+        let mut plan = json!({"body":body,"note":(theme.small_size()*self.scale).max(body*self.note_ratio),
             "title":theme.title_size()*self.scale,"breaks":breaks,
-            "chart_scale":self.chart_scale,"spacing":self.spacing})
+            "chart_scale":self.chart_scale,"spacing":self.spacing});
+        if let Some(k) = self.art_scale {
+            plan["art_scale"] = json!(k);
+            for n in &g.nodes {
+                for (key,text) in [("label",&n.label),("caption",&n.caption)] {
+                    if let Some(lines) = wrap_existing(text, self.wrap_em) {
+                        plan["breaks"][&n.id][key] = json!(lines);
+                    }
+                }
+            }
+        }
+        plan
     }
 }
 
@@ -601,6 +624,32 @@ mod tests {
         );
         assert!(Policy::parse("[[trials]]\nscale=nan\nnote_ratio=1.0\nwrap_em=6.0").is_err());
     }
+    #[test]
+    fn print_art_keeps_proportions_and_honours_explicit_sizes() {
+        let cat = Catalogue::builtin();
+        let mut spec = input();
+        spec.page = None;
+        spec.dsl = "fig scene\na: image\nb: image size=40\na -> b".to_owned();
+        let draw = |s: &FlowSpec| render(s, &cat, None, &NoMath, s.frame_rect(), 2).unwrap().0;
+        let original = draw(&spec);
+        let profile = |k| Policy::parse(&format!("[[trials]]\nscale=1.5\nnote_ratio=1.0\nwrap_em=6.0\nart_scale={k}"));
+        assert!(profile("3.1").is_err());
+        assert!(profile("nan").is_err());
+        let (g, theme, _) = spec.prepare(&cat, spec.frame_rect()).unwrap();
+        let trial = profile("2.0").unwrap().trials[0].resolve(&g,&theme);
+        spec.other.insert("typeset_v1".into(),trial);
+        let reopened = FlowSpec::from_value(spec.to_value()).unwrap();
+        let enlarged = draw(&reopened);
+        for (i, factor) in [2.0,1.0].into_iter().enumerate() {
+            let (a,b) = (&original.layout.nodes[i].art,&enlarged.layout.nodes[i].art);
+            assert!((a.w*factor-b.w).abs()<0.01 && (a.h*factor-b.h).abs()<0.01);
+        }
+        assert_eq!(spec.dsl,reopened.dsl);
+        let label = r"Data preparation\\$n = 42$";
+        assert_eq!(wrap_existing(label,4.).unwrap(),r"Data\\preparation\\$n = 42$");
+        assert_eq!(wrap_existing(r"A\\B\\C\\Large sample",3.),None);
+    }
+
     #[test]
     fn reopens_exactly_and_drops_obsolete_breaks() {
         let cat = Catalogue::builtin();

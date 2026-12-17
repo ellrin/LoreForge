@@ -11,6 +11,9 @@ pub const CLASSIC_BW: &str = include_str!("../themes/classic-bw.toml");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
+    /// Transient print setting for a whole figure, never a per-model override.
+    #[serde(skip)]
+    pub print_art: Option<f64>,
     pub id: String,
     #[serde(default)]
     pub name: String,

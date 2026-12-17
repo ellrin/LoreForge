@@ -810,6 +810,7 @@ fn apply_typeset(v: &Value, graph: &mut Graph, theme: &mut Theme) {
         theme.space.gap_y *= k;
         theme.space.panel_gap *= k;
     }
+    theme.print_art = v["art_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
     let chart = v["chart_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
     for n in &mut graph.nodes {
         if let Some(scale) = chart
@@ -821,7 +822,8 @@ fn apply_typeset(v: &Value, graph: &mut Graph, theme: &mut Theme) {
         for (key, text) in [("label", &mut n.label), ("caption", &mut n.caption)] {
             if let Some(lines) = v["breaks"][&n.id][key].as_str() {
                 // Ignore obsolete breaks after the author changes any text.
-                if lines.split("\\\\").count() <= 3 && lines.replace("\\\\", " ") == *text {
+                if lines.split("\\\\").count() <= 4
+                    && lines.replace("\\\\", " ") == text.replace("\\\\", " ") {
                     *text = lines.to_owned();
                 }
             }
