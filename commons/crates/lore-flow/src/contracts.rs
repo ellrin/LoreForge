@@ -1,6 +1,8 @@
 //! Object contracts are evaluated on the graph and again on actual routed geometry.
 //! A function owns its body. Its neighbourhood is a union, not an additional
 //! copy of the input/output nodes, so neighbouring functions may share data.
+#[cfg(feature = "web")]
+mod ports;
 use crate::{
     Figure,
     layout::Rect,
