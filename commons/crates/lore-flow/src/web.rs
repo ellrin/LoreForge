@@ -948,9 +948,18 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     let indexed = prev_dsl.is_empty() && critique.is_empty()
         && options.accepts(if workflow.trim().is_empty() { desc } else { workflow });
     let steps = (indexed && options.ordered).then(|| crate::indexed::sequence(workflow)).flatten();
+    let default_theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") {
+        "lore-macaron".to_string()
+    } else {
+        String::new()
+    };
+    let rules=crate::contracts::Rules::read(flow.private_dir().as_deref()).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
     let author = async { if indexed {
         let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
-        crate::indexed::propose(llm.as_ref(), &source, &options, steps.as_deref()).await
+        crate::indexed::propose(llm.as_ref(), &source, &options, steps.as_deref(), |g| {
+            rules.prepare(&mut g.clone(), &cat.library, &cat.theme(&default_theme), workflow)
+                .map(|_| ())
+        }).await
     } else {
         crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis).await
     }};
@@ -976,11 +985,6 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         }
     }
 
-    let default_theme = if cat.themes.iter().any(|(id, _, _)| id == "lore-macaron") {
-        "lore-macaron".to_string()
-    } else {
-        String::new()
-    };
     let mut best_spec = FlowSpec {
         lore_flow: crate::figure::VERSION,
         dsl: proposal.dsl.clone(),
@@ -988,7 +992,6 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         page: req.page.clone(),
         ..Default::default()
     };
-    let rules=crate::contracts::Rules::read(flow.private_dir().as_deref()).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
     let format_draft=|spec:&mut FlowSpec|->Result<(),(StatusCode,String)>{
         let mut g=spec.graph(&cat.library).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
         if rules.prepare(&mut g,&cat.library,&cat.theme(&spec.theme),if prev_dsl.is_empty(){workflow}else{prev_dsl})
@@ -2529,6 +2532,33 @@ mod tests {
         assert_eq!(g.nodes.len(),4);
         assert_eq!(g.nodes[3].label,"Score\\\\Time");
         assert_eq!(g.edges.len(),4);
+    }
+
+    #[test]
+    fn indexed_model_without_a_source_is_returned_to_the_author_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("draft.toml"), "indexed = true\nnarrative = true").unwrap();
+        let row = |role, label, inputs: &[usize]| json!({
+            "role":role,"module":"box","panel":"Pipeline","label":label,
+            "inputs":inputs,"compare":[]
+        });
+        let rows = |xs:&[usize]|json!({"nodes":[
+            row("input","Source",&[]),row("model","Transform",xs),row("output","Score",&[1,2])
+        ]});
+        for good in [false,true] {
+            let llm = ScriptedLlm::new(vec![rows(&[]),rows(if good {&[1]}else{&[]})]);
+            let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+            let req = DraftRequest {description:"Apply transform and score the output".into(), ..Default::default()};
+            let result = rt().block_on(draft(&flow,&req));
+            if good {
+                let value = result.unwrap();
+                assert_eq!(value["info"]["retried"],true);
+                let g = crate::dsl::parse(value["spec"]["dsl"].as_str().unwrap()).unwrap();
+                assert!(g.edges.iter().any(|e|e.from=="n1" && e.to=="n2"));
+            } else {
+                assert!(result.unwrap_err().1.contains("n2"));
+            }
+        }
     }
 
     #[test]

@@ -470,6 +470,7 @@ pub(crate) async fn propose(
     p: &FlowPrompt<'_>,
     settings: &Settings,
     steps: Option<&[&str]>,
+    validate: impl Fn(&Graph) -> Result<(),String>,
 ) -> Result<(TextProposal, Shown), String> {
     let extra = &settings.instruction;
     let mut kinds: Vec<String> = ["box", "image", "frame-stack", "loss", "op"]
@@ -514,7 +515,17 @@ pub(crate) async fn propose(
                 .and_then(|g| settings.check_entry(p.description, g)),
             None => compile(raw.clone(), &kinds),
         };
-        let mut graph = match parsed {
+        // Type errors belong to the same bounded retry as a bad row
+        // reference. Do not invent a parent for a disconnected model.
+        let parsed = parsed.and_then(|mut graph| {
+            if settings.narrative && steps.is_some() {
+                mark_sequence(&mut graph);
+            }
+            constrain_modules(&mut graph, settings);
+            validate(&graph)?;
+            Ok(graph)
+        });
+        let graph = match parsed {
             Ok(g) => g,
             Err(msg) if attempt == 0 => {
                 req.messages.push(Message::assistant(raw.to_string()));
@@ -525,10 +536,6 @@ pub(crate) async fn propose(
             }
             Err(e) => return Err(e),
         };
-        if settings.narrative && steps.is_some() {
-            mark_sequence(&mut graph);
-        }
-        constrain_modules(&mut graph, settings);
         let dsl = crate::dsl::to_dsl(&graph);
         let output = crate::llm::checked_indexed(&dsl, p, engine, attempt != 0)?;
         if graph.nodes.iter().any(|n| {
