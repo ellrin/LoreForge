@@ -1059,6 +1059,12 @@ fn plot_tables_for(sess: &Session, it: &PlannedFloat) -> BTreeMap<String, lore_p
         }
     }
 
+    // A cited table with no usable observations is not an invitation to
+    // substitute a different experiment with similar caption words.
+    if map.is_empty() && it.evidence.iter().any(|ev|sess.tables.iter().any(|t|
+        !t.id.is_empty() && t.id.eq_ignore_ascii_case(ev.trim()))) {
+        return map;
+    }
     // 2. If none explicitly matched (or evidence pointed to experiments E1..), match by caption/label or t.from.
     if map.is_empty() {
         if let Some(t) = match_result_table(sess, &it.label, &it.caption, &it.evidence) {
@@ -1579,9 +1585,10 @@ async fn generate_plot_pdf(
         } else {
             format!("{caption} (preferred rendering: {})", it.rendering())
         };
-        format!(
-            "{base}. Align visual styling with published JIIM/Springer radiology figures and Lore palettes: use a cohesive colorblind-safe multi-color palette (`tol-muted` / `okabe-ito`) distinguishing model families or training regimes (medical foundation models, proxy-pretrained, ImageNet-pretrained, zero-shot), clean white background with subtle horizontal gridlines, crisp 3-decimal value labels (e.g. 0.911, 0.890, 0.620), and concise pure-methodology axis labels (never clinical-trial 'arm (i)' labels and never hospital names or acronyms). CRITICAL: If there are multiple panels, each panel MUST plot a distinct data table ID (never plot the exact same table in multiple panels); if only one data table is provided, output a single clean panel."
-        )
+        match crate::plot::venue_for_paper(s, &home, dir) {
+            Some(venue) => format!("{base}\n{venue}"),
+            None => base,
+        }
     };
 
     let ask = lore_plot::propose::Ask {
@@ -1594,13 +1601,14 @@ async fn generate_plot_pdf(
     };
 
     let (mut spec, _engine) = lore_plot::propose::propose(&AutoPlotLlm(s.clone()), &ask).await?;
-    // Ensure a cohesive colorblind-safe publication palette (aligned with JIIM / Lore aesthetics)
-    // when the style doesn't already specify an explicit palette override.
-    if spec.set.get("colors.palette").is_none() {
-        spec.set.insert(
-            "colors.palette".into(),
-            serde_json::json!(["#332288", "#44AA99", "#0072B2", "#E69F00", "#CC6677", "#88CCEE", "#117733", "#882255"]),
-        );
+    // Honour the selected paper style. A proposal cannot lift the physical
+    // width limit of the author's style or silently switch to the slide preset.
+    spec.style = Some(current.clone());
+    if let Some(limit) = styles_val["styles"].as_array().into_iter().flatten()
+        .find(|s| s["id"] == current).and_then(|s| s["bars"]["max_mm"].as_f64())
+        .filter(|x| *x > 0.)
+    {
+        spec.set.insert("bars.max_mm".into(), serde_json::json!(limit));
     }
     // Deduplicate panels that accidentally reference the exact same table & x/y columns, and
     // enable distinct category palette coloring on single-series model comparison bar charts.
@@ -1841,64 +1849,12 @@ fn is_plot_table_duplicate(cand_key: &str, cand: &lore_plot::Table, materialized
 }
 
 /// Filter out candidate plot tables that purely duplicate already-materialized LaTeX tables.
-/// If all initial plot tables were duplicates, searches `sess.tables` for other non-duplicate
-/// `ResultTable`s connected to `it` before returning an empty map.
+/// A match in another caption does not change the evidence this figure cites.
 fn filter_non_duplicate_plot_tables(
-    sess: &Session,
-    it: &PlannedFloat,
     raw_tables: BTreeMap<String, lore_plot::Table>,
     materialized: &[MaterializedTableSig],
 ) -> BTreeMap<String, lore_plot::Table> {
-    if materialized.is_empty() || raw_tables.is_empty() {
-        return raw_tables;
-    }
-    let mut kept: BTreeMap<String, lore_plot::Table> = raw_tables
-        .into_iter()
-        .filter(|(k, pt)| !is_plot_table_duplicate(k, pt, materialized))
-        .collect();
-    if !kept.is_empty() {
-        return kept;
-    }
-
-    // Try other non-duplicate ResultTables referenced by evidence, `from`, or caption overlap.
-    let fig_tokens = tokenize(&format!("{} {} {}", it.label, it.caption, it.supports));
-    for t in &sess.tables {
-        let key = if t.id.is_empty() { format!("alt_{}", kept.len() + 1) } else { t.id.clone() };
-        let direct_ev = !t.id.is_empty() && it.evidence.iter().any(|e| e.trim().eq_ignore_ascii_case(&t.id));
-        let via_from = !it.evidence.is_empty()
-            && t.from.iter().any(|f| it.evidence.iter().any(|e| e.trim().eq_ignore_ascii_case(f)));
-        let cap_ov = tokenize(&t.caption).intersection(&fig_tokens).count() >= 2;
-        if !(direct_ev || via_from || cap_ov) {
-            continue;
-        }
-        if let Some(pt) = result_table_to_plot_table(t, &sess.pending) {
-            if !is_plot_table_duplicate(&key, &pt, materialized) {
-                kept.insert(key, pt);
-            }
-        }
-    }
-    kept
-}
-
-/// Remove an existing stand-in placeholder float for `label` from `sections/*.tex`.
-fn remove_stand_in_float(dir: &Path, label: &str) -> bool {
-    let standins: BTreeSet<String> = dfig::stand_ins(dir).into_iter().map(|s| s.label).collect();
-    if !standins.contains(label) {
-        return false;
-    }
-    let needle = format!("\\label{{{label}}}");
-    for mut sec in pc_core::open::sections(dir) {
-        if let Some(idx) = sec
-            .paragraphs
-            .iter()
-            .position(|p| is_float_block(p) && p.contains(&needle) && (p.contains("placeholder") || p.contains("Planned figure")))
-        {
-            sec.paragraphs.remove(idx);
-            let _ = pc_core::open::write_section(dir, &sec);
-            return true;
-        }
-    }
-    false
+    raw_tables.into_iter().filter(|(k, pt)| !is_plot_table_duplicate(k, pt, materialized)).collect()
 }
 
 // ── Formulaic Multi-Panel Qualitative Comparison Grid Scaffolding ───────────
@@ -2500,7 +2456,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
 
-        let plot_tables = filter_non_duplicate_plot_tables(sess, &enriched, raw_plot_tables, &materialized_tables);
+        let plot_tables = filter_non_duplicate_plot_tables(raw_plot_tables, &materialized_tables);
         if plot_tables.is_empty() {
             let msg = format!(
                 "Skipping redundant plot {} — its data duplicates an already-materialized table with no additional metric/breakdown/interval.",
@@ -2509,7 +2465,7 @@ pub(crate) async fn materialize_figures_in(
             eprintln!("[autofloats] warning: {msg}");
             report.warnings.push(msg);
             report.skipped_duplicates.push(it.label.clone());
-            let _ = remove_stand_in_float(dir, &it.label);
+            if standin_exists { report.placeholders_kept.push(it.label.clone()); }
             continue;
         }
 
@@ -3001,7 +2957,7 @@ end"#.to_string();
         };
         let raw = plot_tables_for(&sess, &dup_fig);
         assert_eq!(raw.len(), 1);
-        let filtered = filter_non_duplicate_plot_tables(&sess, &dup_fig, raw, &[sig.clone()]);
+        let filtered = filter_non_duplicate_plot_tables(raw, &[sig.clone()]);
         assert!(filtered.is_empty(), "exact 1-to-1 numeric duplicate must be skipped: {filtered:?}");
 
         // 2. When figure also has a complementary table R3, R2 is dropped and R3 is kept
@@ -3011,7 +2967,7 @@ end"#.to_string();
             ..dup_fig.clone()
         };
         let raw_multi = plot_tables_for(&sess, &multi_fig);
-        let filtered_multi = filter_non_duplicate_plot_tables(&sess, &multi_fig, raw_multi, &[sig.clone()]);
+        let filtered_multi = filter_non_duplicate_plot_tables(raw_multi, &[sig.clone()]);
         assert_eq!(filtered_multi.keys().collect::<Vec<_>>(), vec!["R3"]);
 
         // 3. A table adding an interval/CI column that the rendered table lacked is NOT a duplicate

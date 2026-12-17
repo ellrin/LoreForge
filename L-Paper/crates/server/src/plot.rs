@@ -68,7 +68,11 @@ fn format_venue(p: &pc_core::venueprofile::Profile) -> String {
 
 fn venue_for_doc(s: &Shared, home: &lore_home::Home, doc: &str) -> Option<String> {
     let dir = paper_dir_now(s, doc)?;
-    let template = pc_core::meta::read_meta(&dir).journal.filter(|t| !t.trim().is_empty())?;
+    venue_for_paper(s, home, &dir)
+}
+
+pub(crate) fn venue_for_paper(s: &Shared, home: &lore_home::Home, dir: &std::path::Path) -> Option<String> {
+    let template = pc_core::meta::read_meta(dir).journal.filter(|t| !t.trim().is_empty())?;
     let ws = s.loaded.try_read().ok().and_then(|l| l.workspace.clone());
     let profile = ws
         .as_deref()
