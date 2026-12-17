@@ -1168,9 +1168,13 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
         let mut candidate = best_spec.graph(&cat.library)
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+        let geometry = book.composition_for(&candidate, &best_spec);
         let applied = book.apply(&mut candidate);
-        if applied.panels + applied.defaults > 0 {
-            let spec = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };
+        if geometry.is_some() || applied.panels + applied.defaults > 0 {
+            let mut spec = FlowSpec { dsl: crate::dsl::to_dsl(&candidate), ..best_spec.clone() };
+            if let Some(plan) = geometry {
+                spec.other.insert("composition_v1".into(), plan);
+            }
             if let Ok((fig, graph)) = render(&spec, &cat, notation.as_ref(), &NoMath, spec.frame_rect(), 2) {
                 let check = object_report(flow, &cat, &spec, &fig, &graph);
                 if check.issues.is_empty()
@@ -2522,6 +2526,32 @@ mod tests {
         assert_eq!(g.nodes.len(), 4);
         assert_eq!(g.edges.len(), 4);
         assert_eq!(g.edges.iter().filter(|e| e.to == "n4").count(), 2);
+    }
+
+    #[test]
+    fn fresh_draft_can_inherit_a_measured_comparison_without_inheriting_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = crate::dsl::parse("fig private\npanel first\nsource: box \"Old label\"\noutput: box \"Old result\"\nsource -> output\nend").unwrap();
+        let mut sample = FlowSpec::default();
+        sample.other.insert("composition_v1".into(), json!({
+            "panels":{"first":[0,0,400,120]},
+            "slots":{"source":[0.2,0.4],"output":[0.7,0.4]}
+        }));
+        let mut book = crate::grammar::Grammar::default();
+        book.learn_figure(&src, &sample);
+        std::fs::write(dir.path().join("layout-patterns.json"),serde_json::to_vec(&book).unwrap()).unwrap();
+        let reply = json!({"dsl":"fig example\npanel pipeline\na: box \"Read\"\nb: box \"Write\"\na -> b\nend", "vars_new":[]});
+        let llm = ScriptedLlm::new(vec![reply]);
+        let flow = Flow::bare().with_dir(dir.path().to_owned()).with_llm(llm);
+        let req = DraftRequest { description:"Read then write".into(), ..Default::default() };
+        let v = rt().block_on(draft(&flow,&req)).unwrap();
+        let s = &v["spec"];
+        assert_eq!(s["composition_v1"]["slots"]["a"],json!([0.2,0.4]));
+        assert!(!s.to_string().contains("Old label"));
+        let spec = FlowSpec::from_value(s.clone()).unwrap();
+        let (f, _) = render(&spec,&flow.catalogue_arc(),None,&NoMath,spec.frame_rect(),2).unwrap();
+        let p = f.layout.panels[0].rect;
+        assert!(((f.layout.nodes[0].art.cx()-p.x)/p.w-0.2).abs() < 1e-6);
     }
 
     #[test]
