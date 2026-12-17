@@ -609,7 +609,7 @@
     }).join("\n");
   }
   function dslClearNodeStyle(dsl, nodeId) {
-    const keys = ["fill", "line", "text", "dash", "line_w", "radius", "shape", "alpha", "bold", "small"];
+    const keys = ["fill", "line", "text", "dash", "line_w", "radius", "shape", "alpha", "bold", "small", "text_pt"];
     let d = String(dsl ?? "");
     for (const k of keys) d = dslSetNodeParam(d, nodeId, k, null);
     return d;
@@ -2922,9 +2922,24 @@
           const v = Math.round(Number(alphaIn.value) * 100) / 100;
           setP("alpha", v >= 0.99 ? null : v);
         };
+        if (["label", "loss", "box"].includes(node.module)) {
+          const input = h("input", {type: "number", class: "set-input", min: 1, max: 144, step: "any",
+            style: "width:78px", value: params.text_pt ?? "", placeholder: isSmall ? "小字" : "自動",
+            "aria-label": "物件字級", title: "圖稿原始字級，印刷時依欄寬縮放。清空恢復預設。"});
+          input.onchange = () => {
+            if (!input.checkValidity()) {
+              input.value = params.text_pt ?? "";
+              toast("字級範圍為 1 到 144 pt", {err: true});
+              return;
+            }
+            setP("text_pt", input.value === "" ? null : input.valueAsNumber);
+          };
+          onEnter(input, () => input.blur());
+          pop.append(h("label", {class: "lf-pop-inline"}, h("span", {class: "lf-pop-lbl"}, "字級"), input, "pt"));
+        }
         const typoRow = h("div", { class: "lf-pop-inline" },
           h("button", { type: "button", class: "btn small", "aria-pressed": String(isBold), onclick: () => setFlag("bold", !isBold) }, ic("bold"), "粗體"),
-          h("button", { type: "button", class: "btn small", "aria-pressed": String(isSmall), onclick: () => setFlag("small", !isSmall) }, "小字"),
+          h("button", { type: "button", class: "btn small", "aria-pressed": String(isSmall), disabled: params.text_pt != null, title: params.text_pt != null ? "清空字級後可使用小字" : "跟隨小字設定", onclick: () => setFlag("small", !isSmall) }, "小字"),
           h("span", { class: "lf-pop-lbl", style: "margin-left:auto" }, "不透明度"),
           alphaIn,
           alphaLbl,

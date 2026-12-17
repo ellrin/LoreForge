@@ -11,3 +11,12 @@ for (const value of ["", "Text", "007", "true", "first #1", 'ABC "XYZ"', "測試
   assert.equal(read(changed, "b")[key], undefined);
   assert.equal(set(changed, "a", key, null), base);
 }
+const boxes = 'a: box "Source" small w=92\nb: label "Caption" text_pt=9';
+const resized = set(boxes, "a", "text_pt", 13.5);
+assert.equal(Number(read(resized, "a").text_pt), 13.5);
+assert.equal(Number(read(resized, "b").text_pt), 9);
+assert.equal(set(resized, "a", "text_pt", null), boxes);
+const cleared = window.LoreFlow._dsl.dslClearNodeStyle(resized, "a");
+assert.equal(read(cleared, "a").text_pt, undefined);
+assert.equal(Number(read(cleared, "a").w), 92);
+assert.equal(Number(read(cleared, "b").text_pt), 9);
