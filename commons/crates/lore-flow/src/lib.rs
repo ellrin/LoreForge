@@ -32,6 +32,7 @@ pub mod contracts;
 pub mod discuss;
 pub mod dsl;
 pub mod figure;
+pub mod grammar;
 #[cfg(feature = "web")]
 pub mod fit;
 pub mod icons;
