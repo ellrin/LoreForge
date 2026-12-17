@@ -214,6 +214,45 @@ fn sample<F: Fn(f64) -> f64>(f: F, a: &Area) -> Pts {
         .collect()
 }
 
+// Normalised curve controls describe a schematic, never a series of measurements.
+// The domain stays fixed while the user edits centre, spread, slope and amplitude.
+fn schematic(params: &BTreeMap<String, Value>, kind: &str, area: &Area, n: usize) -> Vec<Pts> {
+    let centres = get_list(params, "centres");
+    let spreads = get_list(params, "spreads");
+    let gains = get_list(params, "gains");
+    let slopes = get_list(params, "slopes");
+    let at = |v: &[Value], i: usize, d: f64, lo: f64, hi: f64| {
+        v.get(i).and_then(|x| x.as_f64().or_else(|| x.as_str()?.parse().ok()))
+            .filter(|x| x.is_finite()).unwrap_or(d).clamp(lo,hi)
+    };
+    (0..n).map(|i| {
+        let step = 1.0 / n.saturating_sub(1).max(1) as f64;
+        let spacing = 0.6 / n as f64;
+        let edge = kind == "membership" && (i == 0 || i+1 == n);
+        let (mu, sigma) = match kind {
+            "bell" => (0.5 + get_num(params, "mu", 0.) / 7., get_num(params, "sigma", 1.).abs() / 7.),
+            "membership" if edge => (if i == 0 { step/2. } else { 1.-step/2. }, step/8.),
+            "membership" => (i as f64*step, step/2./1.1774),
+            _ => (0.5 + (i as f64 - (n as f64-1.)/2.)*spacing, spacing/2.355),
+        };
+        let x = at(&centres,i,mu,0.,1.);
+        let width = at(&spreads,i,sigma,0.02,1.);
+        let height = at(&gains,i,1.,0.05,1.);
+        let slope = at(&slopes,i,1.,0.2,5.);
+        sample(|u| {
+            let t = (u-x) * slope / width;
+            height * if edge { sigmoid(if i==0 {-t} else {t}) } else { gauss(t,0.,1.) }
+        }, area)
+    }).collect()
+}
+
+fn series_inks(params: &BTreeMap<String,Value>) -> Vec<String> {
+    get_texts(params,"series_inks").iter().map(|s| {
+        let hex=s.trim_start_matches('#');
+        if hex.len()==6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {hex.to_ascii_uppercase()} else {String::new()}
+    }).collect()
+}
+
 fn gauss(x: f64, mu: f64, sigma: f64) -> f64 {
     (-0.5 * ((x - mu) / sigma).powi(2)).exp()
 }
@@ -296,13 +335,12 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
     let mut c = Ctx { w, h, ink: &ink, out: Vec::new() };
     let axes = get_flag(params, "axes", true);
     let n_of = |lo: usize, hi: usize, d: usize| (get_num(params, "n", d as f64).round().max(lo as f64) as usize).min(hi);
-    let col = |i: usize| SERIES[i % SERIES.len()];
+    let inks = series_inks(params);
+    let col = |i: usize| -> &str { inks.get(i).filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(SERIES[i % SERIES.len()]) };
 
     match kind.as_str() {
         "bell" => {
-            let (mu, sigma) = (get_num(params, "mu", 0.0), get_num(params, "sigma", 1.0).abs().max(1e-9));
-            let (lo, hi) = (mu - 3.5 * sigma, mu + 3.5 * sigma);
-            let curve = sample(|u| gauss(lo + u * (hi - lo), mu, sigma), &a);
+            let curve = schematic(params, &kind, &a, 1).pop().unwrap();
             if get_flag(params, "fill", false) {
                 c.shade(&curve, a.y1, col(0));
             }
@@ -314,11 +352,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
         }
         "bells" => {
             let n = n_of(2, 5, 2);
-            // equal sigma, neighbours cross at half height: sigma = spacing / (2 sqrt(2 ln 2))
-            let d = 0.6 / n as f64;
-            let sigma = d / 2.355;
-            let mid = |i: usize| 0.5 + (i as f64 - (n as f64 - 1.0) / 2.0) * d;
-            let curves: Vec<Pts> = (0..n).map(|i| sample(|u| gauss(u, mid(i), sigma), &a)).collect();
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.axes(&a);
             }
@@ -329,14 +363,7 @@ pub fn objects(params: &BTreeMap<String, Value>, w: f64, h: f64, ink: &str) -> V
         }
         "membership" => {
             let n = n_of(2, 5, 3);
-            let s = 1.0 / (n as f64 - 1.0);
-            let k = 8.0 / s;
-            let sigma = (s / 2.0) / 1.1774;
-            let mut curves: Vec<Pts> = vec![sample(|u| sigmoid(-k * (u - s / 2.0)), &a)];
-            for i in 1..n - 1 {
-                curves.push(sample(|u| gauss(u, i as f64 * s, sigma), &a));
-            }
-            curves.push(sample(|u| sigmoid(k * (u - (1.0 - s / 2.0))), &a));
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.axes(&a);
             }
@@ -598,7 +625,8 @@ pub fn objects_with(
         Some(p) if !p.is_empty() => p.iter().map(|c| c.trim_start_matches('#').to_uppercase()).collect(),
         _ => MODERN_SERIES.iter().map(|c| (*c).to_string()).collect(),
     };
-    let col = |i: usize| -> &str { pal[i % pal.len()].as_str() };
+    let inks = series_inks(params);
+    let col = |i: usize| -> &str { inks.get(i).filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(pal[i % pal.len()].as_str()) };
     let n_of = |lo: usize, hi: usize, d: usize| (get_num(params, "n", d as f64).round().max(lo as f64) as usize).min(hi);
 
     // Pre-parse bars values so cell count drives adaptive label sizing.
@@ -653,9 +681,7 @@ pub fn objects_with(
 
     match kind.as_str() {
         "bell" => {
-            let (mu, sigma) = (get_num(params, "mu", 0.0), get_num(params, "sigma", 1.0).abs().max(1e-9));
-            let (lo, hi) = (mu - 3.5 * sigma, mu + 3.5 * sigma);
-            let curve = sample(|u| gauss(lo + u * (hi - lo), mu, sigma), &a);
+            let curve = schematic(params, &kind, &a, 1).pop().unwrap();
             if axes {
                 c.gridlines(&a, s);
             }
@@ -670,10 +696,7 @@ pub fn objects_with(
         }
         "bells" => {
             let n = n_of(2, 5, 2);
-            let d = 0.6 / n as f64;
-            let sigma = d / 2.355;
-            let mid = |i: usize| 0.5 + (i as f64 - (n as f64 - 1.0) / 2.0) * d;
-            let curves: Vec<Pts> = (0..n).map(|i| sample(|u| gauss(u, mid(i), sigma), &a)).collect();
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.gridlines(&a, s);
             }
@@ -692,14 +715,7 @@ pub fn objects_with(
         }
         "membership" => {
             let n = n_of(2, 5, 3);
-            let step = 1.0 / (n as f64 - 1.0);
-            let k = 8.0 / step;
-            let sigma = (step / 2.0) / 1.1774;
-            let mut curves: Vec<Pts> = vec![sample(|u| sigmoid(-k * (u - step / 2.0)), &a)];
-            for i in 1..n - 1 {
-                curves.push(sample(|u| gauss(u, i as f64 * step, sigma), &a));
-            }
-            curves.push(sample(|u| sigmoid(k * (u - (1.0 - step / 2.0))), &a));
+            let curves = schematic(params, &kind, &a, n);
             if axes {
                 c.gridlines(&a, s);
             }
@@ -904,6 +920,22 @@ mod tests {
     }
     fn fills(os: &[Object]) -> Vec<&Object> {
         os.iter().filter(|o| matches!(&o.kind, Kind::Shape(s) if matches!(s.fill, Paint::Solid { alpha, .. } if alpha < 1.0))).collect()
+    }
+
+    #[test]
+    fn changing_one_curve_preserves_the_other_two_and_uses_a_stable_axis() {
+        let make_three = |slope: f64| make(&[("chart", json!("bells")), ("n", json!(3)),
+            ("slopes", json!([1,slope,1])), ("series_inks", json!(["auto","009966","auto"]))]);
+        let (a,b) = (make_three(1.),make_three(2.));
+        let (a,b) = (curves(&a),curves(&b));
+        assert_eq!(pts(a[0]),pts(b[0]));
+        assert_ne!(pts(a[1]),pts(b[1]));
+        assert_eq!(pts(a[2]),pts(b[2]));
+        assert_eq!(color(b[1]),"009966");
+        assert_eq!(color(b[2]),SERIES[2]);
+        let x = make(&[("chart", json!("bell"))]);
+        let y = make(&[("chart", json!("bell")), ("mu",json!(1.))]);
+        assert_ne!(pts(curves(&x)[0]),pts(curves(&y)[0]));
     }
 
     #[test]
