@@ -231,7 +231,8 @@ fn port_choices(g: &Graph, fig: &Figure) -> Vec<(usize, [&'static str; 2])> {
             || !edge.off.is_empty()
             || !edge.from_side.is_empty()
             || !edge.to_side.is_empty()
-            || edge.kind != crate::EdgeKind::Data
+            || !(edge.kind == crate::EdgeKind::Data
+                || (edge.kind == crate::EdgeKind::Side && hits[i] > 0))
         {
             continue;
         }
@@ -252,7 +253,23 @@ fn port_choices(g: &Graph, fig: &Figure) -> Vec<(usize, [&'static str; 2])> {
         } else {
             ["top", "bottom"]
         };
-        for pair in [[l, d], [u, r], [l, r], [u, d]] {
+        // A secondary input may skip a row of panels. Try a perimeter
+        // route on the nearer flank before crossing that row. These are
+        // candidates only: the full print and obstacle checks still apply.
+        let mut pairs = Vec::new();
+        if edge.kind == crate::EdgeKind::Side && g.nodes[si].panel != g.nodes[ti].panel {
+            if dy.abs() >= dx.abs() {
+                let near_left = a.rect.cx() + b.rect.cx() <= 2. * fig.layout.bounds.cx();
+                let sides = if near_left { ["left", "right"] } else { ["right", "left"] };
+                pairs.extend(sides.map(|s| [s, s]));
+            } else {
+                let near_top = a.rect.cy() + b.rect.cy() <= 2. * fig.layout.bounds.cy();
+                let sides = if near_top { ["top", "bottom"] } else { ["bottom", "top"] };
+                pairs.extend(sides.map(|s| [s, s]));
+            }
+        }
+        pairs.extend([[l, d], [u, r], [l, r], [u, d]]);
+        for pair in pairs {
             let [Some(x), Some(y)] = pair.map(crate::route::side_named) else {
                 continue;
             };
@@ -574,6 +591,26 @@ fn typography(
 mod tests {
     use super::*;
     use crate::figure::PageSpec;
+    #[test]
+    fn a_crossing_side_input_can_bypass_a_panel_but_cannot_move_a_fixed_endpoint() {
+        let mut spec = input();
+        spec.dsl = "fig test\npanel a \"First\"\nx: box \"Source\"\nend\npanel b \"Second\"\ny: box \"Other\"\nz: box \"Result\"\nend\nx -> z : side\ny -> z".into();
+        let cat = Catalogue::builtin();
+        let (mut f, mut g) = render(&spec, &cat, None, &NoMath, spec.frame_rect(), 2).unwrap();
+        let side = g.edges.iter().position(|e| e.kind == crate::EdgeKind::Side).unwrap();
+        for route in &mut f.routes {
+            route.points = if route.edge == side { vec![(4., 0.), (4., 8.)] } else { vec![(0., 4.), (8., 4.)] };
+        }
+        assert!(port_choices(&g, &f).iter().any(|(i,p)| *i == side && p[0] == p[1]));
+        g.edges[side].to_side = "left".into();
+        assert!(port_choices(&g, &f).iter().all(|(i,_)| *i != side));
+        g.edges[side].to_side.clear();
+        for route in &mut f.routes {
+            if route.edge == side { route.points = vec![(12.,0.),(12.,8.)]; }
+        }
+        assert!(port_choices(&g, &f).iter().all(|(i,_)| *i != side));
+    }
+
     #[test]
     fn near_square_only_when_square_exceeds_the_page_budget() {
         assert_eq!(near_square(176.0, 176.0), None);

@@ -173,6 +173,37 @@ pub(crate) fn draft(
                 best = n
             }
         }
+        // A short secondary route can cross an unrelated row even when
+        // the router reports no warnings. Share the remaining trial budget
+        // and validate the actual printed candidate before adopting a port.
+        if trials > 0 && complexity(&best.1).1 > 0 {
+            let keys = crate::route::edge_keys(&best.2);
+            for (edge, pair) in port_choices(&best.2, &best.1) {
+                if trials == 0 || complexity(&best.1).1 == 0 {
+                    break;
+                }
+                if best.2.edges[edge].kind != crate::EdgeKind::Side {
+                    continue;
+                }
+                let mut candidate = best.0.clone();
+                let map = candidate.other.entry("auto_ports_v1".to_string()).or_insert_with(|| json!({}));
+                if !map.is_object() || map.get(&keys[edge]).is_some() {
+                    continue;
+                }
+                map[&keys[edge]] = json!(pair);
+                trials -= 1;
+                if let Some(next) = check(candidate) {
+                    let (w, (a, b, c)) = rank(&next);
+                    let (warnings, (forced, cross, bends)) = rank(&best);
+                    let width = best.0.page.as_ref().map_or(1., |p| p.width_pt);
+                    if w <= warnings && a <= forced && b < cross && c <= bends
+                        && measured(&next.0, &next.1, width).0 + 1e-6 >= measured(&best.0, &best.1, width).0
+                    {
+                        best = next;
+                    }
+                }
+            }
+        }
         best
     };
     if let Some(ok) = check(base.clone()) {
