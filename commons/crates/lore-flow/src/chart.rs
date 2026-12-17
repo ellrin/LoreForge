@@ -290,6 +290,26 @@ pub(crate) fn missing_measurements(g: &crate::spec::Graph, source: &str, previou
     }).map(|n| n.id.clone()).collect()
 }
 
+/// A new methods diagram can name an evaluation without making up a result.
+/// Preserve identity, edges, variable bindings and captions. Existing figures
+/// and user edits still go through the non-mutating measurement check.
+#[cfg(feature = "web")]
+pub(crate) fn evaluation_steps(g:&mut crate::spec::Graph, source:&str) -> Vec<String> {
+    let missing = missing_measurements(g,source,None);
+    let mut converted=Vec::new();
+    for n in &mut g.nodes {
+        if n.module!="chart" || !n.str("chart").is_some_and(|t|t.eq_ignore_ascii_case("bars"))
+            || n.label.trim().is_empty() || n.role=="model" || crate::contracts::rigid(n) { continue; }
+        let sparse=bar_values(&n.params).is_none_or(|v|v.len()<=3);
+        if !sparse && !missing.contains(&n.id){ continue; }
+        n.module="box".into();
+        n.style.clear();
+        n.params.retain(|key,_|matches!(key.as_str(),"col"|"lane"|"fill"|"line"|"bold"|"text"|"object_type"));
+        converted.push(n.id.clone());
+    }
+    converted
+}
+
 // Keep positional correspondence between measurements and labels. Never make
 // up a height, shift later measurements left, or silently truncate a series.
 fn bar_values(params: &BTreeMap<String, Value>) -> Option<Vec<f64>> {
@@ -987,6 +1007,27 @@ mod tests {
         assert!(l[0].1 > 0.95 && l[l.len() - 1].1 < 0.05, "last: low then high");
         let top = m.iter().cloned().fold((0.0, 2.0), |a, p| if p.1 < a.1 { p } else { a });
         assert!((top.0 - 0.5).abs() < 0.05, "the middle one is a bell");
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn a_methods_step_keeps_its_links_when_there_is_no_publishable_series() {
+        for (values, expected) in [("1,2","box"),("1,2,3","box"),("1,2,3,8","box"),("1,2,3,4","chart")] {
+            let mut g = crate::dsl::parse(&format!("fig sample\nx: box \"Test\"\ny: chart \"Accuracy\" chart=bars values=[{values}] col=1\nz: label \"Report\"\nx -> y -> z")).unwrap();
+            let original=g.clone();
+            let changed=evaluation_steps(&mut g,"Results 1, 2, 3 and 4");
+            let y=&g.nodes[1];
+            assert_eq!(g.edges,original.edges);
+            assert_eq!(y.module,expected);
+            assert_eq!(y.label,"Accuracy");
+            assert_eq!(y.num("col"),Some(1.));
+            if expected=="box" {
+                assert_eq!(changed,["y"]);
+                assert!(!y.params.contains_key("values"));
+            } else {
+                assert_eq!(g,original);
+            }
+        }
     }
 
     #[cfg(feature = "web")]
