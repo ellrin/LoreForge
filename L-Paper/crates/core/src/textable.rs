@@ -1048,8 +1048,8 @@ pub fn from_grid(grid: &[Vec<String>], caption: &str, label: &str, style: &Style
     t
 }
 
-/// Strip raw numeric bracket citations (`[12]`, `[1, 2]`, `[3-5]`) from grid cells when a paper
-/// has zero `.bib` entries, preventing dangling citation markers in exported tables (LP-3).
+/// Strip raw numeric bracket citations (`[12]`, `[1, 2]`, `[3-5]`) from grid cells when
+/// exporting a table (LP-3). Keep bracketed measurement ranges and keyed citations.
 pub fn strip_dangling_numeric_refs(grid: &mut [Vec<String>]) {
     for row in grid.iter_mut() {
         for cell in row.iter_mut() {
@@ -1059,6 +1059,26 @@ pub fn strip_dangling_numeric_refs(grid: &mut [Vec<String>]) {
             }
         }
     }
+}
+
+// Integer bounds can look exactly like a pair of citation numbers. Prefer
+// retaining data in an isolated cell or next to an estimate or interval label.
+// Require a whole numeric token so a model ending in digits stays a name.
+fn measurement_bounds(prefix: &str, inside: &str) -> bool {
+    let integer = |s: &str| s.trim().parse::<i64>().is_ok();
+    let pair = inside.split_once(',').or_else(|| inside.split_once('–')).or_else(|| inside.split_once('-'));
+    if !pair.is_some_and(|(lo, hi)| integer(lo) && integer(hi)) {
+        return false;
+    }
+    let Some(last) = prefix.split_whitespace().next_back() else {
+        return true;
+    };
+    let word = last.trim_end_matches([':', '：']);
+    if matches!(word.to_ascii_lowercase().as_str(), "ci" | "iqr" | "pi" | "interval" | "range" | "區間" | "範圍") {
+        return true;
+    }
+    let value = word.trim_matches('$').trim_end_matches('%').trim_end_matches('\\');
+    value.trim_start_matches('−').parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 fn strip_numeric_brackets(s: &str) -> String {
@@ -1073,7 +1093,7 @@ fn strip_numeric_brackets(s: &str) -> String {
                     && !inside.starts_with('0')
                     && inside.chars().any(|c| c.is_ascii_digit())
                     && inside.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | '-' | '–' | ' '));
-                if looks_numeric_ref {
+                if looks_numeric_ref && !measurement_bounds(&out, inside) {
                     // Trim one preceding space if present so `"U-Net [12]"` -> `"U-Net"`.
                     if out.ends_with(' ') {
                         out.pop();
@@ -1595,6 +1615,23 @@ Project & Energy & $\sigma_{calc}$ \\
         let t = parse(r"\begin{tabular}{ll}R\&D & {a & b}\\ x & $1\\2$\\\end{tabular}").unwrap();
         assert_eq!(t.rows[0][0].text, "R\\&D");
         assert_eq!(t.rows[0][1].text, "{a & b}");
+    }
+
+    #[test]
+    fn citation_cleanup_keeps_measurement_bounds_in_table_cells() {
+        let values = [
+            "72.5% [62, 81]", "11 [8,14]", "2 [-5, 9]", "95% CI [18–27]",
+            "IQR [12-15]", "[23, 34]", "Median 14.2 [9, 18]", r"64\% [58, 73]",
+            "−3 [-8, -1]", "CI [0.1, 0.8]", "區間 [13, 27]",
+        ];
+        let mut grid = vec![values.iter().map(|v| v.to_string()).collect()];
+        strip_dangling_numeric_refs(&mut grid);
+        assert_eq!(grid[0], values);
+        assert_eq!(strip_numeric_brackets("Model50 [12]"), "Model50");
+        assert_eq!(strip_numeric_brackets("Model50 [1, 2]"), "Model50");
+        assert_eq!(strip_numeric_brackets("Method [3–5]"), "Method");
+        assert_eq!(strip_numeric_brackets("17 [11, 23] [9]"), "17 [11, 23]");
+        assert_eq!(strip_numeric_brackets("[9]"), "");
     }
 
     #[test]
