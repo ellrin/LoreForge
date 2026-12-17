@@ -75,6 +75,7 @@ pub fn check(style: &mut Style) -> Vec<String> {
             out.push(format!("{key} = \"{value}\""));
         }
     };
+    colour("icon.color", &style.icon.color, &["point", "auto"]);
     colour("axis.color", &style.axis.color, &["point"]);
     colour("marker.fill", &style.marker.fill, &["point", "paper", "none"]);
     colour("marker.line", &style.marker.line, &["point", "paper", "none"]);

@@ -432,7 +432,11 @@ impl Drawer<'_> {
 
         // icon slot
         if let Some(r) = &pg.icon {
-            let c = self.icon_color(&fill);
+            if st.icon.badge {
+                let surface = self.circle(r.x + r.w / 2., r.y + r.h / 2., r.w.min(r.h), Paint::solid(&pc), None);
+                self.push(&format!("{p}-disc"), surface);
+            }
+            let c = self.icon_color(pg);
             let word = self.spec.points.get(n - 1).map(|sp| sp.icon.trim().to_string()).unwrap_or_default();
             if lore_icons::exists(&word) {
                 if let Some(ic) = lore_icons::icon(&word) {
@@ -463,10 +467,17 @@ impl Drawer<'_> {
         if looks_like_id(w) { w.split_once(':').map(|x| x.1).unwrap_or(w).to_string() } else { w.to_string() }
     }
 
-    fn icon_color(&self, marker_fill: &Option<String>) -> String {
-        if self.style.icon.at == "in-marker"
-            && let Some(f) = marker_fill
-            && dark(f)
+    fn icon_color(&self, pg: &PointGeom) -> String {
+        let icon = &self.style.icon;
+        if icon.badge {
+            return if dark(&pg.color) { "FFFFFF" } else { "181818" }.into();
+        }
+        if icon.color == "point" || hex_ok(&icon.color) {
+            return pick_text(&icon.color, &pg.color, &self.style.colors.muted);
+        }
+        if icon.at == "in-marker"
+            && let Some(f) = self.marker_fill(pg)
+            && dark(&f)
         {
             return "FFFFFF".into();
         }
@@ -504,7 +515,7 @@ impl Drawer<'_> {
                 && !words.is_empty()
                 && !lore_icons::exists(spec.points[i].icon.trim())
             {
-                let c = self.icon_color(&self.marker_fill(pg));
+                let c = self.icon_color(pg);
                 let slot = Slot { rect: *r, text: words, size: 7.0 * k };
                 let ty = self.ty(slot.size, false, &c);
                 self.text(&format!("{p}-icon-text"), &slot, &ty, "ctr", "ctr");
@@ -1039,6 +1050,24 @@ mod tests {
         }
         assert!(!has(&b, "p1-icon-text"));
         assert!(b.warnings.is_empty());
+    }
+
+    #[test]
+    fn milestone_ink_survives_palette_changes_and_badges_keep_contrast() {
+        let mut st = crate::timeline::style::parse("[icon]\nat='with-text'\ncolor='point'", "ink").unwrap();
+        assert!(st.cannot.is_empty());
+        let mut pl = plan();
+        pl.points[0].icon = Some(r(60., 40., 28., 28.));
+        for (ink, contrast) in [("182534", "FFFFFF"), ("FFF1D0", "181818")] {
+            pl.points[0].color = ink.into();
+            for badge in [false, true] {
+                st.icon.badge = badge;
+                let b = draw(&st, &pl);
+                assert_eq!(has(&b, "p1-disc"), badge);
+                let outline = sp(find(&b, "p1-icon")).line.as_ref().unwrap();
+                assert_eq!(outline.color, if badge { contrast } else { ink });
+            }
+        }
     }
 
     #[test]

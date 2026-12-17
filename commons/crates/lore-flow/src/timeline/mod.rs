@@ -276,6 +276,10 @@ pub struct Stem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Icon {
+    /// `auto` uses contrasting ink. `point` inherits the milestone colour.
+    pub color: String,
+    /// Draw a circular milestone-coloured background inside the icon slot.
+    pub badge: bool,
     /// `none` · `in-marker` · `opposite` (across the axis from the text) · `with-text`.
     pub at: String,
     pub size: f64,
@@ -364,7 +368,7 @@ impl Default for Stem {
 }
 impl Default for Icon {
     fn default() -> Self {
-        Icon { at: "none".into(), size: 28.0 }
+        Icon { at: "none".into(), size: 28.0, color: "auto".into(), badge: false }
     }
 }
 impl Default for Colors {
