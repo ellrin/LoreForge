@@ -100,6 +100,7 @@ pub(crate) fn fields(n: &Node, theme: &Theme, lib: &Library) -> Vec<Value> {
         let key = format!("{scope}s{index}");
         let mut fields = json!({});
         let mut words = vec![];
+        let mut has_label = false;
         if let Some(sp) = obj.kind.sp() {
             if let Paint::Solid { color, alpha } = &sp.fill
                 && *alpha > 0.
@@ -114,10 +115,12 @@ pub(crate) fn fields(n: &Node, theme: &Theme, lib: &Library) -> Vec<Value> {
             }
             let mut first = true;
             for run in sp.text.iter().flat_map(|t| &t.paras).flat_map(|p| &p.runs) {
-                if run.kind != "text"
-                    || run.text.trim().is_empty()
-                    || run.text.trim() == "{{label}}"
-                {
+                if run.text.trim() == "{{label}}" {
+                    has_label = true;
+                    fields["ink"] = json!(run.look.color);
+                    continue;
+                }
+                if run.kind != "text" || run.text.trim().is_empty() {
                     continue;
                 }
                 let mut previous = texts.get(i).and_then(|s| own_words(s));
@@ -145,7 +148,7 @@ pub(crate) fn fields(n: &Node, theme: &Theme, lib: &Library) -> Vec<Value> {
         }
         if !words.is_empty() || fields.as_object().is_some_and(|m| !m.is_empty()) {
             out.push(
-                json!({"key":key,"name":obj.name,"index":index,"words":words,"colors":fields}),
+                json!({"key":key,"name":obj.name,"index":index,"words":words,"colors":fields,"has_label":has_label}),
             );
         }
     });

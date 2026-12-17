@@ -1869,7 +1869,7 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
     let mut drawn = false;
     let label = cx.vars.resolve(&n.label);
     // the label goes in once the drawing has its final size, so it can break to fit its part
-    fn fill_label(o: &mut Object, sx: f64, label: &str, cx: &Ctx, drawn: &mut bool) {
+    fn fill_label(o: &mut Object, sx: f64, label: &str, size: Option<f64>, cx: &Ctx, drawn: &mut bool) {
         let room = part_room(o, sx);
         match &mut o.kind {
             Kind::Text(sp) | Kind::Shape(sp) => {
@@ -1880,8 +1880,8 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
                     while pi < tb.paras.len() {
                         if let Some(i) = tb.paras[pi].runs.iter().position(|r| r.text.trim() == "{{label}}") {
                             let l = &tb.paras[pi].runs[i].look;
-                            let ty = Type { font: l.font.clone(), ea_font: l.ea_font.clone(), math_font: cx.theme.font.math.clone(), size: l.size, bold: l.bold, italic: l.italic, color: l.color.clone() };
-                            let lines: Vec<Vec<lore_canvas::Run>> = word_lines(label, ty.size, room)
+                            let ty = Type { font: l.font.clone(), ea_font: l.ea_font.clone(), math_font: cx.theme.font.math.clone(), size: size.map_or(l.size, |pt| pt / sx), bold: l.bold, italic: l.italic, color: l.color.clone() };
+                            let lines: Vec<Vec<lore_canvas::Run>> = word_lines(label, size.unwrap_or(ty.size), room)
                                 .iter()
                                 .map(|line| {
                                     let (rs, m) = text::runs(line, &ty, cx.vars, cx.math);
@@ -1900,7 +1900,7 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
             }
             Kind::Group(g) => {
                 let k = group_scale(o.frame.w, g.ch.w, sx);
-                g.children.iter_mut().for_each(|c| fill_label(c, k, label, cx, drawn))
+                g.children.iter_mut().for_each(|c| fill_label(c, k, label, size, cx, drawn))
             }
             _ => {}
         }
@@ -1948,8 +1948,9 @@ fn gen_template(n: &Node, t: &ModuleTemplate, cx: &Ctx, warn: &mut Vec<String>) 
             warn.push(format!("{}: 這個積木只有 {} 處文字", n.id, seen));
         }
     }
+    let label_size = n.num("text_pt").filter(|v| (1.0..=144.0).contains(v)).map(|pt| cx.s(pt));
     for o in objs.iter_mut() {
-        fill_label(o, 1.0, &label, cx, &mut drawn);
+        fill_label(o, 1.0, &label, label_size, cx, &mut drawn);
     }
     let node_dash = n.str("dash").and_then(crate::finish::parse_dash);
     let node_alpha = n.num("alpha").map(|a| a.clamp(0.05, 1.0));
@@ -2738,6 +2739,32 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn an_embedded_label_uses_the_node_size_without_resizing_its_frame() {
+        let cx = Ctx {
+            theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+            lib: &Library::default(), k: 1., symmetric: false, image_size: &no_images,
+        };
+        let mut n = Node::default();
+        n.label = "X".into();
+        let mut b = gen_box(&n, &cx);
+        if let Kind::Shape(sp) = &mut b.objs[0].kind {
+            sp.text.as_mut().unwrap().paras[0].runs[0].text = "{{label}}".into();
+        }
+        let t: ModuleTemplate = serde_json::from_value(serde_json::json!({
+            "kind":"custom","style":"sample","w":b.w,"h":b.h,"objects":b.objs
+        })).unwrap();
+        for k in [0.6, 1., 1.5] {
+            let scaled = Ctx { k, ..cx };
+            for pt in [9.5, 12.0] {
+                n.params.insert("text_pt".into(), pt.into());
+                let core = gen_template(&n, &t, &scaled, &mut vec![]);
+                assert!((crate::look::smallest_text(&core.objs, 1., 1.) - pt*k).abs() < 0.001);
+                assert_eq!(core.w, b.w*k);
+            }
+        }
+    }
 
     #[test]
     fn local_type_measures_the_same_glyphs_at_each_scale() {

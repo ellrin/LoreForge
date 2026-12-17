@@ -2960,7 +2960,7 @@
           const v = Math.round(Number(alphaIn.value) * 100) / 100;
           setP("alpha", v >= 0.99 ? null : v);
         };
-        if (["label", "loss", "box"].includes(node.module)) {
+        if (["label", "loss", "box"].includes(node.module) || node.parts?.some(part => part.has_label)) {
           const input = h("input", {type: "number", class: "set-input", min: 1, max: 144, step: "any",
             style: "width:78px", value: params.text_pt ?? "", placeholder: isSmall ? "小字" : "自動",
             "aria-label": "物件字級", title: "圖稿原始字級，印刷時依欄寬縮放。清空恢復預設。"});
