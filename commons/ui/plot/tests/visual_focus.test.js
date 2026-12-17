@@ -457,6 +457,26 @@ function makeEnv({ withFocus = true } = {}) {
     assert.ok(barSvg.includes('stroke-width="1.15"'), "error bar width boosted to 1.15pt");
     assert.ok(barSvg.includes('stroke-linecap="round"'), "error bar has round cap");
 
+    // A missing interval is not a missing observation. Its value still
+    // determines the axis, but no band may interpolate over the gap.
+    const line = (rows) => {
+      const plan = LP.CHARTS.line.prepare({ type: "line", x: "x", series: [{ y: "y", err: "e" }] },
+        { columns: ["x", "y", "e"], rows }, st);
+      const c = { ...mkCtx(), sx: x => x, sy: y => y };
+      plan.draw(c);
+      return { axis: plan.y.values, svg: c.out.join("") };
+    };
+    const gap = line([[0, 5, 1], [1, 6, 1], [2, 50, null], [3, 4, 2], [4, 3, 2]]);
+    assert.ok(gap.axis.includes(50) && gap.axis.every(Number.isFinite));
+    assert.equal((gap.svg.match(/fill-opacity="0.2"/g) || []).length, 2);
+    assert.ok(!gap.svg.includes("NaN") && gap.svg.includes("L2 50"));
+    const single = line([[0, 5, null], [1, 6, 1], [2, 9, null]]);
+    assert.ok(single.svg.includes("M1 5L1 7"), "draw an isolated interval as a whisker");
+    assert.ok(!single.svg.includes('fill-opacity="0.2"'));
+    const none = line([[0, 3, null], [1, 4, "—"]]);
+    assert.equal(none.axis.join(","), "3,4");
+    assert.ok(!none.svg.includes('fill-opacity="0.2"'));
+
     // Dumbbell -> zebra band + thicker link
     const dbTbl = { columns: ["m", "a", "b"], rows: [["A", 0.5, 0.7], ["B", 0.6, 0.8]] };
     const dbPlan = LP.CHARTS.dumbbell.prepare({ type: "dumbbell", x: "m", series: [{ y: "a" }, { y: "b" }] }, dbTbl, st);

@@ -113,7 +113,11 @@
         for (const r of ser) { r.base = [...base]; r.ys = r.ys.map((y, k) => (base[k] += isNum(y) ? y : 0)); }
       }
       const X = (k) => (xcat ? k : xs[k]);
-      const allY = ser.flatMap((r) => r.ys.flatMap((y, k) => (r.err ? [y - r.err[k], y + r.err[k]] : [y]))).concat(area ? [0] : []);
+      const allY = ser.flatMap((r) => r.ys.flatMap((y, k) => {
+        if (!isNum(y)) return [];
+        const e = r.err?.[k];
+        return isNum(e) && e >= 0 ? [y - e, y + e] : [y];
+      })).concat(area ? [0] : []);
       const smooth = isNum(p.opts?.smooth) && p.opts.smooth > 0 ? clamp(p.opts.smooth, 0, 0.99) : 0;
       return {
         x: xcat ? { kind: "band", cats } : { kind: "linear", values: xs },
@@ -132,9 +136,24 @@
               g.push(`<path d="${polyline(pts.concat(lo.reverse()))}Z" fill="${r.st.color}" fill-opacity="${area === "stack" ? 0.7 : 0.25}" stroke="none"/>`);
             }
             if (r.err && band) {
-              const up = r.ys.map((y, k) => [c.sx(X(k)), c.sy(y + r.err[k])]);
-              const dn = r.ys.map((y, k) => [c.sx(X(k)), c.sy(y - r.err[k])]).reverse();
-              g.push(`<path d="${polyline(up.concat(dn))}Z" fill="${r.st.color}" fill-opacity="${p.opts?.band_alpha ?? 0.2}" stroke="none"/>`);
+              // Only join consecutive observations with known uncertainty.
+              // A single interval has no area, so draw it with its actual caps.
+              const valid = (k) => isNum(pts[k]?.[0]) && isNum(r.ys[k]) && isNum(r.err[k]) && r.err[k] >= 0;
+              for (let k = 0; k < pts.length;) {
+                if (!valid(k)) { k++; continue; }
+                const start = k;
+                const up = [], dn = [];
+                while (k < pts.length && valid(k)) {
+                  up.push([pts[k][0], c.sy(r.ys[k] + r.err[k])]);
+                  dn.push([pts[k][0], c.sy(r.ys[k] - r.err[k])]);
+                  k++;
+                }
+                if (up.length === 1) {
+                  g.push(errBars([pts[start]], [r.ys[start]], [r.err[start]], c, st, r.st.color));
+                } else {
+                  g.push(`<path d="${polyline(up.concat(dn.reverse()))}Z" fill="${r.st.color}" fill-opacity="${p.opts?.band_alpha ?? 0.2}" stroke="none"/>`);
+                }
+              }
             }
             if (r.err && !band) g.push(errBars(pts, r.ys, r.err, c, st, r.st.color));
             const op = r.st.alpha != null ? ` stroke-opacity="${r.st.alpha}"` : "";
