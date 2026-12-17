@@ -13,6 +13,12 @@ pub(super) fn word(node: &Node, key: &str, index: usize) -> Option<String> {
     node.str(&format!("{key}t{index}")).map(str::to_owned)
 }
 
+/// A per-run size in drawing points. The renderer converts to the local
+/// group coordinates only after it knows the final frame.
+pub(super) fn point_size(node: &Node, key: &str, index: usize) -> Option<f64> {
+    node.num(&format!("{key}t{index}.pt")).filter(|v| (1.0..=144.0).contains(v))
+}
+
 fn swatch(node: &Node, key: &str, channel: &str, color: &mut String) {
     if let Some(s) = node.str(&format!("{key}.{channel}"))
         && s.len() == 6
@@ -126,7 +132,7 @@ pub(crate) fn fields(n: &Node, theme: &Theme, lib: &Library) -> Vec<Value> {
                 }
                 let value =
                     word(n, &scope, i).unwrap_or_else(|| previous.unwrap_or(&run.text).to_string());
-                words.push(json!({"key":format!("{scope}t{i}"),"value":value}));
+                words.push(json!({"key":format!("{scope}t{i}"),"value":value,"size":run.look.size}));
                 i += 1;
                 first = false;
             }
@@ -157,6 +163,23 @@ mod tests {
             {"id":0,"type":"shape","geom":{"prst":"rect"},"name":"bar","frame":{"x":300,"y":0,"w":100,"h":100},"fill":{"kind":"solid","color":"123456","alpha":0.5}}
         ]})).unwrap()
     }
+    #[test]
+    fn run_sizes_stay_with_the_matching_template_and_text_position() {
+        let key = prefix(&sample());
+        let mut n = Node::default();
+        let field = format!("{key}t2.pt");
+        n.params.insert(format!("{key}t2"), json!("12"));
+        for invalid in [0., -3., 145.] {
+            n.params.insert(field.clone(), json!(invalid));
+            assert_eq!(point_size(&n, &key, 2), None);
+        }
+        n.params.insert(field, json!(15.5));
+        assert_eq!(word(&n, &key, 2).as_deref(), Some("12"));
+        assert_eq!(point_size(&n, &key, 2), Some(15.5));
+        assert_eq!(point_size(&n, &key, 1), None);
+        assert_eq!(point_size(&n, "part.00.00.", 2), None);
+    }
+
     #[test]
     fn repeated_names_do_not_share_overrides_or_lose_alpha() {
         let mut t = sample();

@@ -2265,9 +2265,19 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
                             && let Some(value) = parts::word(node, key, *seen) {
                             word = Some(value);
                         }
+                        let mut l = r.look.clone();
+                        let mut wrap_size = l.size;
+                        if let Some((node, key)) = edited
+                            && let Some(size) = parts::point_size(node, key, *seen)
+                        {
+                            // Keep the visible point size stable across nested
+                            // groups. Rewrap even when only the size changed.
+                            wrap_size = cx.s(size);
+                            l.size = wrap_size / sx;
+                            word.get_or_insert_with(|| r.text.clone());
+                        }
                         first_here = false;
                         *seen += 1;
-                        let l = r.look.clone();
                         match word {
                             None => i += 1,
                             Some(w) if w.is_empty() => {
@@ -2276,7 +2286,7 @@ fn replace_fixed(o: &mut Object, sx: f64, texts: &[String], named: &[(String, St
                             }
                             Some(w) => {
                                 let ty = Type { font: l.font.clone(), ea_font: l.ea_font.clone(), math_font: cx.theme.font.math.clone(), size: l.size, bold: l.bold, italic: l.italic, color: l.color.clone() };
-                                let lines: Vec<Vec<lore_canvas::Run>> = word_lines(&cx.vars.resolve(&w), ty.size, room)
+                                let lines: Vec<Vec<lore_canvas::Run>> = word_lines(&cx.vars.resolve(&w), wrap_size, room)
                                     .iter()
                                     .map(|line| {
                                         let (rs, m) = text::runs(line, &ty, cx.vars, cx.math);
