@@ -98,7 +98,7 @@ impl TimelineSpec {
 
 /// The values each field takes today. [`style::check`] lists anything else in [`Style::cannot`].
 pub mod can {
-    pub const AXIS: [&str; 6] = ["line", "band", "chevrons", "path", "joins", "none"];
+    pub const AXIS: [&str; 7] = ["line", "band", "chevrons", "path", "joins", "none", "bend"];
     pub const AXIS_AT: [&str; 3] = ["middle", "top", "bottom"];
     pub const MARKER: [&str; 6] = ["dot", "ring", "square", "circle", "block", "flag"];
     pub const INSIDE: [&str; 4] = ["none", "time", "icon", "number"];
@@ -153,7 +153,7 @@ pub struct Style {
 pub struct Axis {
     /// `line` (thin) · `band` (thick, may hold the times) · `chevrons` (a band cut into arrow
     /// pieces, one per point) · `path` (a thick line that steps up and down through the
-    /// markers when the texts alternate) · `joins` (no axis: dashed joins between the markers)
+    /// markers when the texts alternate) · `bend` (curved arms towards the labels) · `joins` (no axis: dashed joins between the markers)
     /// · `none`.
     pub kind: String,
     /// Line weight, or the band's height (pt).

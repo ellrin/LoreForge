@@ -171,6 +171,7 @@ impl Drawer<'_> {
             }
             "chevrons" => self.chevrons(),
             "path" => self.path(),
+            "bend" => self.bends(),
             _ => {}
         }
     }
@@ -205,6 +206,37 @@ impl Drawer<'_> {
         }
         for (i, o) in made {
             self.push(&format!("axis-{}", i + 1), o);
+        }
+    }
+
+    // Round the incoming arm towards its caption. Clip each bend to
+    // the interval before this point so close dates cannot loop back.
+    fn bends(&mut self) {
+        let ax = &self.plan.axis;
+        let mut left = ax.x0;
+        for (i, pg) in self.plan.points.iter().enumerate() {
+            let Some(ink) = pick(&self.style.axis.color, &pg.color, &self.style.colors.muted) else { continue };
+            let x = pg.x;
+            let d = if pg.side == Side::Below { 1. } else { -1. };
+            let radius = (pg.marker.h / 2. + ax.thickness)
+                .min((x - left).max(0.))
+                .min(pg.stem.map_or(0., |s| (s[1].1 - ax.y).abs()));
+            if x > left {
+                let mut path = vec![(left, ax.y), (x - radius, ax.y)];
+                if radius > 0. {
+                    for j in 1..=20 {
+                        let t = std::f64::consts::FRAC_PI_2 * j as f64 / 20.;
+                        path.push((x - radius + radius * t.sin(), ax.y + d * radius * (1. - t.cos())));
+                    }
+                }
+                let arm = poly("", &path, false, Paint::None, Some(Stroke::new(&ink, ax.thickness)));
+                self.push(&format!("axis-{}", i + 1), arm);
+            }
+            if i + 1 == self.plan.points.len() && x < ax.x1 {
+                let end = seg("", (x, ax.y), (ax.x1, ax.y), Stroke::new(&ink, ax.thickness));
+                self.push("axis-end", end);
+            }
+            left = x;
         }
     }
 
@@ -827,6 +859,28 @@ mod tests {
                 }
                 assert!(built.objects.iter().any(|o| o.name.ends_with(&format!("p{}-tip", i+1))));
             }
+        }
+    }
+
+    #[test]
+    fn bend_arms_stay_on_the_caption_side_without_moving_the_markers() {
+        let st = crate::timeline::style::parse(
+            "[axis]\nkind='bend'\nweight=4\ncolor='point'\n[marker]\nkind='circle'\nsize=42\n[text]\nside='alternate'\n[stem]\nkind='line'\nlength=28", "bend"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        let t = spec();
+        for width in [330., 660., 925.] {
+            let plan = crate::timeline::place::plan(&t, &st, r(0., 0., width, width / 2.));
+            let built = objects(&t, &st, &plan, &fonts(), 1);
+            assert_eq!(built.node_ids.len(), t.points.len());
+            for (i, pg) in plan.points.iter().enumerate() {
+                let arm = &find(&built, &format!("axis-{}", i + 1)).frame;
+                let y = (if pg.side == Side::Above { arm.y + arm.h } else { arm.y }) as f64;
+                assert!((y / 12700. - plan.axis.y).abs() < 0.001);
+                assert!(arm.h > 0 && arm.w > 0);
+                assert!((pg.marker.y + pg.marker.h / 2. - plan.axis.y).abs() < 1e-6);
+            }
+            assert!(has(&built, "axis-end"));
         }
     }
 

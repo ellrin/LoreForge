@@ -14,9 +14,6 @@ const EPS: f64 = 1e-6;
 /// Rule places this file knows: `can::RULE` plus `far` (beyond the block, away from the axis).
 const RULES: [&str; 4] = ["none", "under", "over", "far"];
 
-/// Axis kinds this file knows: `can::AXIS` plus `chevrons` and `path`.
-const AXES: [&str; 6] = ["line", "band", "joins", "none", "chevrons", "path"];
-
 /// Place `spec` in `style` inside `frame` (pt). Pure geometry: no objects, no colours but the
 /// resolved colour of each point. Values the program cannot draw ([`Style::cannot`]) fall back
 /// to the field's default, so a plan always comes back.
@@ -50,7 +47,7 @@ fn pos(v: f64, d: f64) -> f64 {
 fn norm(s: &Style) -> Style {
     let d = Style::default();
     let mut o = s.clone();
-    o.axis.kind = pick(&s.axis.kind, &AXES, &d.axis.kind);
+    o.axis.kind = pick(&s.axis.kind, &can::AXIS, &d.axis.kind);
     o.axis.at = pick(&s.axis.at, &can::AXIS_AT, &d.axis.at);
     o.axis.weight = pos(s.axis.weight, d.axis.weight);
     o.marker.kind = pick(&s.marker.kind, &can::MARKER, &d.marker.kind);
@@ -289,7 +286,7 @@ fn build(spec: &TimelineSpec, st: &Style, frame: Rect, u: f64, k: f64) -> (Plan,
     }
     let region = Rect::new(frame.x + pad, top + pad, (frame.w - 2.0 * pad).max(0.0), (frame.bottom() - pad - (top + pad)).max(0.0));
     let col = region.w / n as f64;
-    let thick = if matches!(st.axis.kind.as_str(), "line" | "band" | "chevrons" | "path") { st.axis.weight * s } else { 0.0 };
+    let thick = if matches!(st.axis.kind.as_str(), "line" | "band" | "chevrons" | "path" | "bend") { st.axis.weight * s } else { 0.0 };
     let swing = if st.axis.kind == "path" && st.text.side == "alternate" { 14.0 * s } else { 0.0 };
     let env = Env { st, s, gap, region, col, thick, swing };
 
