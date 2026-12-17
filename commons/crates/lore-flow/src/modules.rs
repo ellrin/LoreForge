@@ -1079,11 +1079,21 @@ fn gen_image_stack(n: &Node, cx: &Ctx) -> Core {
     let look = n.str("look").unwrap_or("photo");
     let named = style_name(n, cx.theme);
     let one = |i: usize, x: f64, y: f64, w: f64, h: f64, detail: bool, objs: &mut Vec<Object>| match srcs.get(i) {
-        Some(src) => objs.push(photo(&format!("p{i}"), src, x, y, w, h, &outline, lw, cx)),
-        None => objs.extend(picture(&format!("p{i}"), look, x, y, w, h, &outline, lw, cx, detail)),
+        Some(src) if !src.is_empty() => objs.push(photo(&format!("p{i}"), src, x, y, w, h, &outline, lw, cx)),
+        _ => objs.extend(picture(&format!("p{i}"), look, x, y, w, h, &outline, lw, cx, detail)),
     };
     let mut objs = Vec::new();
     match named.as_str() {
+        "gallery" => {
+            // A finite comparison, not an abbreviated sequence. Empty
+            // positions stay replaceable if only some sources are available.
+            let slots = count.max(n.num("n").unwrap_or(2.).clamp(2., 8.) as usize);
+            let gap = cx.s(n.num("gap").unwrap_or(4.).max(0.));
+            for i in 0..slots {
+                one(i, i as f64 * (w + gap), 0., w, h, true, &mut objs);
+            }
+            Core { w: slots as f64 * (w + gap) - gap, h, objs, label: LabelPos::Above, ..Default::default() }
+        }
         "film" => {
             // frames on a strip with sprocket holes: a video
             let (fw, fh, gap, rim) = (w * 0.62, h * 0.62, cx.s(3.0), cx.s(6.0));
@@ -1127,7 +1137,8 @@ fn gen_image_stack(n: &Node, cx: &Ctx) -> Core {
             // back to front: the front picture is bottom-left
             for i in 0..count {
                 let back = (count - 1 - i) as f64;
-                one(i, back * off, total - back * off, w, h, i == count - 1, &mut objs);
+                let x = if n.str("fan") == Some("right") { i as f64 * off } else { back * off };
+                one(i, x, total - back * off, w, h, i == count - 1, &mut objs);
             }
             Core { w: w + total, h: h + total, objs, label: LabelPos::Below, ..Default::default() }
         }
@@ -1559,7 +1570,7 @@ pub fn generator_styles(kind: &str) -> &'static [&'static str] {
         "encoder" | "decoder" | "autoencoder" | "nn" => crate::art::styles(kind),
         "brace" => &["curly", "bracket", "paren", "angle", "dimension"],
         "feature-stack" => &["offset", "3d", "cube", "grid", "row"],
-        "image-stack" => &["stack", "film", "mosaic", "row"],
+        "image-stack" => &["stack", "film", "mosaic", "row", "gallery"],
         "loss" => &["plain", "box", "circle"],
         "op" => &["circle", "box", "plain"],
         "box" => &["rect", "trapezoid", "parallelogram", "hexagon", "ellipse", "can"],
@@ -2629,6 +2640,28 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn gallery_keeps_each_slot_in_place_as_photos_arrive() {
+        let mut n = crate::sheet::sample("image-stack", "gallery");
+        n.style = "gallery".into();
+        n.params = serde_json::from_value(serde_json::json!({"n":2, "w":40, "h":46, "gap":8})).unwrap();
+        for scale in [0.6, 1., 1.8] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k: scale, symmetric: false, image_size: &no_images,
+            };
+            for sources in [serde_json::json!([]), serde_json::json!(["one.png"]), serde_json::json!(["one.png","two.png"])] {
+                let count = sources.as_array().unwrap().len();
+                n.params.insert("srcs".into(), sources);
+                let b = gen_image_stack(&n, &cx);
+                assert!((b.w - scale * 88.).abs() < 0.001 && (b.h - scale * 46.).abs() < 0.001);
+                assert_eq!(b.objs.iter().filter(|o| matches!(o.kind, Kind::Picture(_))).count(), count);
+                assert!(b.objs.iter().any(|o| o.frame.x >= emu(48. * scale) - 1));
+                assert!(b.objs.iter().all(|o| o.name != "more"));
+            }
+        }
+    }
 
     #[test]
     fn feature_cube_keeps_dimension_labels_inside_and_ports_on_the_tensor() {
