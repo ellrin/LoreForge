@@ -10,16 +10,76 @@ use std::collections::BTreeSet;
 pub(super) struct Recipe {
     #[serde(default)]
     routes: Vec<(usize, usize, crate::figure::EdgeEnds)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    regions: Vec<RegionFrame>,
     graph: Pattern,
     panels: Vec<([f64; 4], Vec<usize>)>,
     points: Vec<[f64; 2]>,
+}
+
+/// Region identifiers and captions are author content. Match a nested
+/// frame by its descendant slots and nesting level, even for a wrapper
+/// whose members are all inside another region.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct RegionFrame {
+    bounds: [f64; 4],
+    depth: usize,
+    slots: Vec<usize>,
+}
+
+fn regions<'a>(g: &'a Graph, map: &[usize]) -> Option<Vec<(&'a str, usize, Vec<usize>)>> {
+    let mut frames = Vec::new();
+    for r in &g.regions {
+        let mut depth = 0;
+        let mut current = r;
+        while !current.parent.is_empty() {
+            depth += 1;
+            if depth >= g.regions.len() {
+                return None;
+            }
+            current = g.regions.iter().find(|reg| reg.id == current.parent)?;
+        }
+        let mut ids = Vec::new();
+        for (i, n) in g.nodes.iter().enumerate() {
+            let mut cursor = g.regions.iter().find(|reg| reg.members.contains(&n.id));
+            for _ in 0..g.regions.len() {
+                let Some(reg) = cursor else { break };
+                if reg.id == r.id {
+                    ids.push(*map.get(i)?);
+                    break;
+                }
+                if reg.parent.is_empty() {
+                    break;
+                }
+                cursor = g.regions.iter().find(|a| a.id == reg.parent);
+            }
+        }
+        ids.sort_unstable();
+        if ids.is_empty() {
+            return None;
+        }
+        frames.push((r.id.as_str(), depth, ids));
+    }
+    Some(frames)
 }
 
 impl Recipe {
     pub(super) fn valid(&self) -> bool {
         let n = self.points.len();
         let mut seen = BTreeSet::new();
+        let mut scopes = BTreeSet::new();
         n > 0
+            && self.regions.iter().all(|r| {
+                r.depth < self.regions.len()
+                    && !r.slots.is_empty()
+                    && r.slots.windows(2).all(|xs| xs[0] < xs[1])
+                    && r.slots.iter().all(|&i| i < n)
+                    && r.bounds.iter().all(|x| x.is_finite() && x.abs() <= 1e6)
+                    && r.bounds[2] > 0.
+                    && r.bounds[3] > 0.
+                    && scopes.insert((r.depth, &r.slots))
+            })
             && self.graph.slots.len() == n
             && self
                 .routes
@@ -79,7 +139,16 @@ impl Recipe {
                 ));
             }
         }
+        let mut shapes = vec![];
+        for (key, depth, slots) in regions(g, &(0..g.nodes.len()).collect::<Vec<_>>())? {
+            shapes.push(RegionFrame {
+                bounds: serde_json::from_value(v["regions"][key].clone()).ok()?,
+                depth,
+                slots,
+            });
+        }
         let r = Self {
+            regions: shapes,
             routes,
             graph,
             panels,
@@ -109,7 +178,18 @@ impl Recipe {
                 routes.insert(key, ends);
             }
         }
-        let value = json!({"panels":panels,"slots":slots,"routes":routes});
+        if self.regions.len() != g.regions.len() {
+            return None;
+        }
+        let mut frames = BTreeMap::new();
+        for (key, depth, ids) in regions(g, &map)? {
+            let r = self
+                .regions
+                .iter()
+                .find(|r| r.depth == depth && r.slots == ids)?;
+            frames.insert(key, r.bounds);
+        }
+        let value = json!({"panels":panels,"slots":slots,"routes":routes,"regions":frames});
         Composition::read(&value).ok().map(|_| value)
     }
 }
@@ -121,7 +201,7 @@ impl Grammar {
         let Some(v) = s.other.get("composition_v1") else {
             return;
         };
-        if !g.regions.is_empty() || Composition::read(v).is_err() {
+        if Composition::read(v).is_err() {
             return;
         }
         let mut add = |src: &Graph| {
@@ -144,6 +224,26 @@ impl Grammar {
                     })
                     .cloned()
                     .collect();
+                // Preserve only complete region trees in a standalone panel.
+                let mut names = BTreeSet::new();
+                for r in &g.regions {
+                    if r.members.iter().any(|id| local.node_index(id).is_some()) {
+                        let mut item = r;
+                        while names.insert(item.id.clone()) && !item.parent.is_empty() {
+                            let Some(parent) = g.regions.iter().find(|p| p.id == item.parent)
+                            else {
+                                break;
+                            };
+                            item = parent;
+                        }
+                    }
+                }
+                local.regions = g
+                    .regions
+                    .iter()
+                    .filter(|r| names.contains(&r.id))
+                    .cloned()
+                    .collect();
                 if !local.edges.is_empty() {
                     add(&local)
                 }
@@ -159,7 +259,6 @@ impl Grammar {
             || !s.layout.is_empty()
             || s.other.contains_key("composition_v1")
             || s.timeline.is_some()
-            || !g.regions.is_empty()
             || g.nodes
                 .iter()
                 .any(|n| n.params.contains_key("col") || n.params.contains_key("lane"))
@@ -173,6 +272,32 @@ impl Grammar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transfers_nested_region_bounds_by_membership_without_source_names() {
+        let old = crate::dsl::parse("fig old\npanel pane\nregion outside \"Secret title\"\nregion inside \"Secret note\"\nx: box \"Input\"\ny: box \"Step\"\nx -> y\nend\nend\nend").unwrap();
+        let mut s = FlowSpec::default();
+        s.other.insert(
+            "composition_v1".into(),
+            json!({
+                "panels":{"pane":[0,0,500,350]},
+                "slots":{"x":[0.3,0.6],"y":[0.7,0.6]},
+                "regions":{"outside":[10,30,480,300],"inside":[40,90,400,200]}
+            }),
+        );
+        let mut book = Grammar::default();
+        book.learn_figure(&old, &s);
+        let raw = serde_json::to_string(&book).unwrap();
+        assert!(!raw.contains("Secret") && !raw.contains("outside"));
+        let mut target=crate::dsl::parse("fig new\npanel train\nregion main \"Three\"\nregion pair \"Two\"\na: box \"Start\"\nb: box \"Finish\"\na -> b\nend\nend\nend").unwrap();
+        let projected = book.composition_for(&target, &FlowSpec::default()).unwrap();
+        assert_eq!(projected["regions"]["pair"], json!([40., 90., 400., 200.]));
+        assert_eq!(projected["regions"]["main"], json!([10., 30., 480., 300.]));
+        target.regions.clear();
+        assert!(
+            book.composition_for(&target, &FlowSpec::default())
+                .is_none()
+        );
+    }
     #[test]
     fn transfer_renamed_graph_and_its_standalone_branch_without_material() {
         let g=crate::dsl::parse("fig source\npanel p\nx: image \"Private first\"\ny: box \"Secret\"\nx -> y\nend\npanel q\nu: box \"Second\"\nv: label \"Merit\"\nu -> v\nend\ny -> u : cross").unwrap();
