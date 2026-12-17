@@ -39,12 +39,22 @@ struct Pattern {
 #[serde(deny_unknown_fields)]
 pub struct Grammar {
     patterns: Vec<Pattern>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_scale: Option<ScalePolicy>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScalePolicy {
+    min_panels: usize,
+    max_ratio: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct Applied {
     pub panels: usize,
     pub defaults: usize,
+    pub inferred_sizes: usize,
 }
 
 // Learn only bounded, literal drawing attributes. Never copy annotations,
@@ -215,7 +225,60 @@ impl Pattern {
     }
 }
 
+// Preserve the port contract even when the neighbouring artwork changes.
+// Several copies of one image in a panel give that panel just one vote.
+fn ports(s: &Signature) -> Vec<(bool, &str, bool)> {
+    s.links
+        .iter()
+        .map(|(input, kind, _, inside)| (*input, kind.as_str(), *inside))
+        .collect()
+}
+fn median(v: &mut [f64]) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    Some((v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.)
+}
+
 impl Grammar {
+    fn local_size(&self, target: &Signature) -> Option<f64> {
+        let policy = self.local_scale.as_ref()?;
+        let shape = ports(target);
+        if shape.is_empty() {
+            return None;
+        }
+        let mut votes = Vec::new();
+        for p in &self.patterns {
+            let mut sizes: Vec<_> = p
+                .slots
+                .iter()
+                .filter_map(|slot| {
+                    let sig = &slot.signature;
+                    if sig.module != target.module
+                        || sig.role != target.role
+                        || sig.variant != target.variant
+                        || sig.depth != target.depth
+                        || ports(sig) != shape
+                        || slot.appearance.contains_key("w")
+                        || slot.appearance.contains_key("h")
+                    {
+                        return None;
+                    }
+                    slot.appearance.get("size")?.as_f64()
+                })
+                .collect();
+            if let Some(size) = median(&mut sizes) {
+                votes.push(size);
+            }
+        }
+        if votes.len() < policy.min_panels {
+            return None;
+        }
+        let size = median(&mut votes)?;
+        (votes.last()? / votes.first()? <= policy.max_ratio).then_some(size)
+    }
+
     pub fn read(dir: Option<&Path>) -> Result<Self, String> {
         let Some(root) = dir else {
             return Ok(Self::default());
@@ -226,6 +289,13 @@ impl Grammar {
             Ok(v) => v,
         };
         let book: Self = serde_json::from_slice(&data).map_err(|_| "本機版型格式錯誤")?;
+        if book
+            .local_scale
+            .as_ref()
+            .is_some_and(|p| p.min_panels < 2 || !p.max_ratio.is_finite() || p.max_ratio < 1.)
+        {
+            return Err("本機版型尺寸取樣條件錯誤".into());
+        }
         for s in book.patterns.iter().flat_map(|p| &p.slots) {
             if [s.row, s.column].into_iter().flatten().any(|i| i > 1024)
                 || s.appearance.iter().any(|(k, v)| !visual(k, v))
@@ -266,6 +336,10 @@ impl Grammar {
             }
             for (i, &ix) in ids.iter().enumerate() {
                 let n = &mut g.nodes[ix];
+                let sized = crate::contracts::rigid(n)
+                    || ["w", "h", "size", "grow"]
+                        .iter()
+                        .any(|k| n.params.contains_key(*k));
                 let slot = if let Some((p, map)) = &exact {
                     let slot = &p.slots[map[i]];
                     if !pinned {
@@ -288,18 +362,20 @@ impl Grammar {
                         .iter()
                         .flat_map(|p| &p.slots)
                         .filter(|s| s.signature == *sig);
-                    let Some(first) = candidates.next() else {
-                        continue;
-                    };
-                    if !candidates.all(|s| s.appearance == first.appearance) {
+                    if let Some(first) = candidates.next().filter(|first| {
+                        !first.appearance.is_empty()
+                            && candidates.all(|s| s.appearance == first.appearance)
+                    }) {
+                        first
+                    } else {
+                        if !sized && let Some(size) = self.local_size(sig) {
+                            n.params.insert("size".into(), size.into());
+                            applied.inferred_sizes += 1;
+                            applied.defaults += 1;
+                        }
                         continue;
                     }
-                    first
                 };
-                let sized = crate::contracts::rigid(n)
-                    || ["w", "h", "size", "grow"]
-                        .iter()
-                        .any(|k| n.params.contains_key(*k));
                 for (k, v) in &slot.appearance {
                     if n.params.contains_key(k)
                         || (sized && matches!(k.as_str(), "w" | "h" | "size"))
@@ -375,5 +451,33 @@ mod tests {
         assert_eq!(b.nodes[0].num("size"), Some(52.));
         assert_eq!(b.nodes[1].num("col"), None);
         assert_eq!(b.edges, edges);
+    }
+
+    #[test]
+    fn opt_in_scale_balances_panels_and_preserves_directed_ports() {
+        let mut book = Grammar::default();
+        book.learn(&parse("a: image size=48\nb: encoder\na -> b"));
+        book.learn(&parse("a: image size=60\nb: decoder\na -> b"));
+        let mut new = parse("a: image\nb: box\na -> b");
+        assert_eq!(book.apply(&mut new).defaults, 0);
+        book.local_scale = Some(ScalePolicy {
+            min_panels: 2,
+            max_ratio: 1.1,
+        });
+        assert_eq!(book.apply(&mut new).defaults, 0);
+        book.local_scale.as_mut().unwrap().max_ratio = 1.3;
+        assert_eq!(book.apply(&mut new).inferred_sizes, 1);
+        assert_eq!(new.nodes[0].num("size"), Some(54.));
+        for body in [
+            "a: image\nb: box\nb -> a",
+            "a: image w=80\nb: box\na -> b",
+            "a: image\nb: box\nc: box\na -> b\na -> c",
+            "a: image role=handoff\nb: box\na -> b",
+        ] {
+            let mut g = parse(body);
+            let before = g.clone();
+            assert_eq!(book.apply(&mut g).inferred_sizes, 0);
+            assert_eq!(before, g);
+        }
     }
 }
