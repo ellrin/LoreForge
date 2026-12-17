@@ -74,6 +74,17 @@ impl Composition {
                 let (w, h) = (t.w * inv, t.h * inv);
                 let pad = theme.space.pad;
                 let (x, y) = match at {
+                    "" if theme.panel.title.starts_with("outside") => {
+                        let x = if theme.panel.title.ends_with("center") {
+                            r.cx() - w / 2.
+                        } else {
+                            r.x
+                        };
+                        (x, r.y - h - pad / 2.)
+                    }
+                    "" if theme.panel.title.ends_with("center") => {
+                        (r.cx() - w / 2., r.y + pad / 2.)
+                    }
                     "above" => (r.cx() - w / 2., r.y - h - pad / 2.),
                     "below" => (r.cx() - w / 2., r.bottom() + pad / 2.),
                     "top" => (r.cx() - w / 2., r.y + pad / 2.),
@@ -195,6 +206,36 @@ mod tests {
         let l = draw(s);
         let p = l.panels[0].rect;
         (l.nodes[1].art.cx() - p.x) / p.w
+    }
+    #[test]
+    fn composed_titles_follow_the_panel_theme_unless_explicitly_placed() {
+        for outside in [false, true] {
+            for centered in [false, true] {
+                let mut cat = Catalogue::builtin();
+                let mut s = plan();
+                s.theme = cat.themes[0].0.clone();
+                let mode = if outside { "outside" } else { "inside" };
+                let anchor = if centered { "center" } else { "left" };
+                cat.themes[0].2.panel.title = format!("{mode}-top-{anchor}");
+                s.dsl = s.dsl.replace("panel p", r#"panel p "Sample""#);
+                s.other.get_mut("composition_v1").unwrap()["panels"]["p"] = json!([5, 5, 400, 250]);
+                let layout = |s: &FlowSpec| {
+                    let fig = render(s, &cat, None, &NoMath, s.frame_rect(), 2).unwrap().0;
+                    let p = &fig.layout.panels[0];
+                    assert!((p.rect.w / fig.layout.scale - 400.).abs() < 1e-6);
+                    (p.rect, p.title_rect.unwrap())
+                };
+                let (r, t) = layout(&s);
+                assert_eq!(t.bottom() < r.y, outside);
+                assert_eq!((t.cx() - r.cx()).abs() < 1e-6, centered);
+                if outside && !centered {
+                    assert!((t.x - r.x).abs() < 1e-6);
+                }
+                s.dsl = s.dsl.replace(r#""Sample""#, r#""Sample" title=below"#);
+                let (r, t) = layout(&s);
+                assert!(t.y > r.bottom());
+            }
+        }
     }
     #[test]
     fn geometry_transfers_at_two_frame_sizes_and_manual_edits_win() {
