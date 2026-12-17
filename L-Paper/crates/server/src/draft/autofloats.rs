@@ -1549,8 +1549,12 @@ async fn generate_flow_pdf(
     Ok((saved.file, flow_notice(&drafted["info"])))
 }
 
+#[path = "limits.rs"]
+mod limits;
+
 async fn generate_plot_pdf(
     s: &Shared,
+    sess: &Session,
     dir: &Path,
     tables: &BTreeMap<String, lore_plot::Table>,
     it: &PlannedFloat,
@@ -1637,6 +1641,7 @@ async fn generate_plot_pdf(
         fit_plot_column(size, grid, spec.panels.len(), figure_page(dir).await);
     }
 
+    limits::bind(&mut spec, sess)?;
     lore_plot::publication::check(&spec)?;
     let figs = dir.join("figures");
     let stem_save = stem.to_string();
@@ -2477,7 +2482,7 @@ pub(crate) async fn materialize_figures_in(
             if standin_exists {report.placeholders_kept.push(it.label.clone());}
             continue;
         }
-        match generate_plot_pdf(s, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
+        match generate_plot_pdf(s, sess, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
             Ok(rel_pdf) => {
                 let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
                 let _ = crate::paper::ensure_packages(dir, &["graphicx".to_string()]);
