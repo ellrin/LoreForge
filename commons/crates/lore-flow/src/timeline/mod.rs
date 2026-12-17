@@ -229,6 +229,11 @@ pub struct TextBlock {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Card {
+    /// Fraction towards white for the body only. The marker and outline
+    /// retain the point colour. Zero keeps the original card appearance.
+    pub tint: f64,
+    /// Outline in pt. Zero hides it.
+    pub outline: f64,
     /// `point` · `RRGGBB`.
     pub fill: String,
     /// Text colour on the card.
@@ -335,7 +340,7 @@ impl Default for TextBlock {
 }
 impl Default for Card {
     fn default() -> Self {
-        Card { fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
+        Card { tint: 0., outline: 0., fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
     }
 }
 impl Default for Stem {

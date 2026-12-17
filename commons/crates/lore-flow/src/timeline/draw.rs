@@ -293,7 +293,14 @@ impl Drawer<'_> {
         // card and its strip
         if let Some(r) = &pg.card {
             let c = pick(&st.card.fill, &pc, &pc);
-            let o = self.rounded(r, st.card.radius, self.fill(&c), None);
+            let tint = st.card.tint;
+            let surface = if (0.0..=1.0).contains(&tint) && tint > 0. {
+                c.as_ref().map(|base| shade(base, tint))
+            } else { c.clone() };
+            let line = if st.card.outline.is_finite() {
+                self.line_of(&c, st.card.outline * k)
+            } else { None };
+            let o = self.rounded(r, st.card.radius, self.fill(&surface), line);
             self.push(&format!("{p}-card"), o);
             if let Some(h) = &pg.card_header {
                 let dk = Some(shade(c.as_deref().unwrap_or(&pc), -0.25));
@@ -774,6 +781,21 @@ mod tests {
         pl.points[0].card = Some(r(60.0, 120.0, 80.0, 60.0));
         pl.points[0].card_header = Some(r(60.0, 120.0, 80.0, 16.0));
         pl
+    }
+
+    #[test]
+    fn tinted_cards_keep_their_original_outline_and_header() {
+        let mut st = Style::default();
+        st.card.tint = 0.8;
+        st.card.outline = 1.3;
+        let b = draw(&st, &card_plan());
+        let card = find(&b, "p1-card");
+        assert_eq!(fill_hex(card), shade("112233", 0.8));
+        assert_eq!(sp(card).line.as_ref().unwrap().color, "112233");
+        assert_eq!(fill_hex(find(&b, "p1-card-head")), shade("112233", -0.25));
+        assert!(super::super::style::check(&mut st).is_empty());
+        st.card.tint = 100.;
+        assert!(!super::super::style::check(&mut st).is_empty());
     }
 
     #[test]

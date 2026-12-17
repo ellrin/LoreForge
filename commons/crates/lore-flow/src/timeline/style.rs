@@ -115,11 +115,15 @@ pub fn check(style: &mut Style) -> Vec<String> {
     not_negative("marker.line_weight", style.marker.line_weight);
     not_negative("marker.radius", style.marker.radius);
     not_negative("card.radius", style.card.radius);
+    not_negative("card.outline", style.card.outline);
     not_negative("card.pad", style.card.pad);
     not_negative("text.width", style.text.width);
 
     for key in style.other.keys() {
         out.push(format!("{key}: not drawn yet"));
+    }
+    if !(0.0..=1.0).contains(&style.card.tint) {
+        out.push(format!("card.tint = {}", style.card.tint));
     }
     style.cannot = out;
     style.cannot.clone()
