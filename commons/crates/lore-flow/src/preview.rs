@@ -135,8 +135,19 @@ fn text_svg(out: &mut String, tb: &TextBody, x: f64, y: f64, w: f64, h: f64, sca
     let (bw, bh) = if matches!(vert, Some("vert270") | Some("vert")) { (h, w) } else { (w, h) };
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let (bx, by) = (cx - bw / 2.0, cy - bh / 2.0);
-    let sizes: Vec<f64> = tb.paras.iter().map(|p| p.runs.iter().map(|r| r.look.size).fold(p.end.as_ref().map(|e| e.size).unwrap_or(0.0), f64::max) * scale).collect();
-    let total: f64 = sizes.iter().map(|s| s * 1.2).sum();
+    // PPTX import resolves a missing paragraph mark to the default font size
+    // (often 18 pt). It sets the height of a blank line, not of a printed label.
+    let lines: Vec<_> = tb.paras.iter().map(|p| {
+        let printed = p.runs.iter().filter(|r| match r.kind.as_str() {
+            "br" => false,
+            "math" => !r.latex.as_deref().unwrap_or(&r.text).trim().is_empty(),
+            _ => !r.text.trim().is_empty(),
+        }).map(|r| r.look.size).reduce(f64::max);
+        let size = printed.or_else(|| p.end.as_ref().map(|e| e.size))
+            .unwrap_or_else(|| p.runs.iter().map(|r| r.look.size).fold(0.0, f64::max));
+        (size * scale, printed.is_some())
+    }).collect();
+    let total: f64 = lines.iter().map(|(size, _)| size * 1.2).sum();
     let ins: Vec<f64> = tb.insets.iter().map(|v| *v as f64 / EMU_PT * scale).collect();
     let mut ty = match tb.anchor.as_str() {
         "ctr" => by + (bh - total) / 2.0,
@@ -148,7 +159,7 @@ fn text_svg(out: &mut String, tb: &TextBody, x: f64, y: f64, w: f64, h: f64, sca
         Some("vert") => format!(" transform=\"rotate(90 {} {})\"", n(cx), n(cy)),
         _ => String::new(),
     };
-    for (p, size) in tb.paras.iter().zip(&sizes) {
+    for (p, (size, visible)) in tb.paras.iter().zip(&lines) {
         let (anchor, tx) = match p.align.as_str() {
             "ctr" => ("middle", bx + bw / 2.0),
             "r" => ("end", bx + bw - ins[2]),
@@ -156,7 +167,7 @@ fn text_svg(out: &mut String, tb: &TextBody, x: f64, y: f64, w: f64, h: f64, sca
         };
         let base = ty + size * 0.92;
         ty += size * 1.2;
-        if p.runs.is_empty() {
+        if !visible {
             continue;
         }
         // a line holding LaTeX maths says so (its source, size, font, colour), so a page can set it
@@ -511,7 +522,52 @@ pub fn svg_with(objects: &[Object], w: f64, h: f64, zoom: f64, pictures: &dyn Fn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lore_canvas::Geom;
+    use lore_canvas::{Geom, Look, Para, Run};
+
+    fn run(text: &str, size: f64) -> Run {
+        Run::text(text, "body", Look { size, ..Look::default() })
+    }
+
+    #[test]
+    fn small_labels_keep_their_baseline_after_pptx_import() {
+        for anchor in ["t", "ctr", "b"] {
+            let tb = TextBody {
+                insets: [0; 4], anchor: anchor.into(),
+                paras: vec![Para::new(vec![run("Layer", 10.0)])],
+                ..TextBody::default()
+            };
+            let mut o = crate::modules::shape("layer", "rect", 8.0, 8.0, 60.0, 20.0, Paint::None, None);
+            o.id = 2;
+            o.kind.sp_mut().unwrap().text = Some(tb);
+            let before = svg(std::slice::from_ref(&o), 100.0, 80.0, 1.0);
+            let bytes = crate::pptx::single_slide(&[o], 100.0, 80.0).unwrap();
+            let deck = crate::pptx::read(&bytes).unwrap();
+            let after = svg(&deck.slides[0].objects, 100.0, 80.0, 1.0);
+            assert_eq!(before, after, "anchor={anchor}");
+        }
+    }
+
+    #[test]
+    fn empty_line_uses_its_mark_and_printed_line_uses_its_largest_run() {
+        let mut blank = Para::new(vec![]);
+        blank.end = Some(Look { size: 15.0, ..Look::default() });
+        let mut br = run("", 28.0);
+        br.kind = "br".into();
+        let mut math = run("", 10.0);
+        math.kind = "math".into();
+        math.latex = Some("x".into());
+        let mut line = Para::new(vec![run("Value ", 8.0), math, run(" ", 24.0), br]);
+        line.end = Some(Look { size: 18.0, ..Look::default() });
+        for runs in [vec![], vec![run("", 10.0)]] {
+            blank.runs = runs;
+            let tb = TextBody { insets: [0; 4], paras: vec![blank.clone(), line.clone()], ..TextBody::default() };
+            let mut out = String::new();
+            text_svg(&mut out, &tb, 0.0, 0.0, 100.0, 80.0, 1.0);
+            // Blank line 15 × 1.2, then the 10 pt formula's baseline at 10 × 0.92.
+            assert_eq!(out.matches("<text ").count(), 1);
+            assert!(out.contains(r#"y="27.2""#) && out.contains(r#"data-size="10""#), "{out}");
+        }
+    }
 
     #[test]
     fn flow_node_id_matches_only_top_level_nodes() {
