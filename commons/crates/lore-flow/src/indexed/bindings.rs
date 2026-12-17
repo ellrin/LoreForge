@@ -62,12 +62,21 @@ impl Artwork {
                 continue;
             }
             let label = n.label.to_lowercase();
-            let Some(b) = self.bindings.iter().find(|b| {
+            let matches = self.bindings.iter().filter(|b| {
                 n.role == b.role
                     && b.candidates.contains(&n.module)
                     && (b.includes.is_empty() || b.includes.iter().any(|w| mentions(&label, w)))
                     && !b.excludes.iter().any(|w| mentions(&label, w))
-            }) else {
+            });
+            // Multiple specific matches can imply contradictory states.
+            // Prefer the unmarked variant over making a scientific claim.
+            let mut specific = matches.clone().filter(|b| !b.includes.is_empty());
+            let preferred = specific.next();
+            let mut general = matches.filter(|b| b.includes.is_empty());
+            let Some(b) = preferred
+                .filter(|_| specific.next().is_none())
+                .or_else(|| general.next())
+            else {
                 continue;
             };
             // No fallback to the first entry of a multi-style catalogue.
@@ -101,6 +110,12 @@ excludes=["do not fit"]
 role="model"
 candidates=["box"]
 module="custom"
+style="other"
+includes=["hold"]
+[[bindings]]
+role="model"
+candidates=["box"]
+module="custom"
 style="neutral"
 "#,
         )
@@ -117,6 +132,10 @@ style="neutral"
                 .insert(name.into(), sample.clone());
         }
         let mut g=crate::dsl::parse("fig sample\npanel main\na: box \"fit\" role=input\nb: box \"Fit model\" role=model\nc: box \"Outfit\" role=model\nd: box \"Do not fit\" role=model\ne: box \"fit\" role=model fill=red\na -> b -> c -> d -> e\nend").unwrap();
+        let mut ambiguous = g.clone();
+        ambiguous.nodes[1].label = "Fit and hold".into();
+        setting.apply(&mut ambiguous, &lib).unwrap();
+        assert_eq!(ambiguous.nodes[1].style, "neutral");
         let before = g.clone();
         setting.apply(&mut g, &lib).unwrap();
         assert_eq!(g.nodes[0], before.nodes[0]);

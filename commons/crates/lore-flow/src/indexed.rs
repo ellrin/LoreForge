@@ -17,7 +17,7 @@ pub(crate) struct Settings {
     /// local settings for providers supporting constrained alternatives.
     pub typed_rows: bool,
     #[serde(default)]
-    pub artwork: bindings::Artwork,
+    artwork: bindings::Artwork,
     pub prefer_dsl: Vec<String>,
     pub narrative: bool,
     pub group_results: bool,
