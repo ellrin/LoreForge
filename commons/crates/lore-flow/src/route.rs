@@ -976,6 +976,52 @@ fn along_grid(grid: &Grid, pts: &[(f64, f64)], mut h: impl FnMut(usize), mut v: 
     }
 }
 
+/// An explicitly selected target socket can determine the branch point:
+/// travel normally from the parent straight into that socket. Only consider
+/// starts already admitted by the branch margin and obstacle checks.
+fn branch_projection(
+    grid: &Grid,
+    starts: &[Port],
+    goals: &[Port],
+    departure: Option<Side>,
+) -> Option<(usize, usize)> {
+    let mut best = None;
+    let mut shortest = f64::INFINITY;
+    for (gi, &(side, end, (x, y), _)) in goals.iter().enumerate() {
+        if departure.is_some_and(|s| s != side.opposite()) { continue; }
+        let outward = side.normal();
+        for (si, &(start_side, from, (i, j), _)) in starts.iter().enumerate() {
+            if start_side != side.opposite() { continue; }
+            let vertical = outward.0 == 0.;
+            if (vertical && i != x) || (!vertical && j != y) { continue; }
+            let ahead = (from.0 - grid.xs[x]) * outward.0 + (from.1 - grid.ys[y]) * outward.1;
+            if ahead <= 1e-6 || ahead >= shortest { continue; }
+            let clear = if vertical {
+                (j.min(y)..j.max(y)).all(|v| {
+                    let k = grid.vi(i, v);
+                    !grid.v_block[k] && grid.v_use[k].is_empty() && grid.v_cost[k] == 0.
+                })
+            } else {
+                (i.min(x)..i.max(x)).all(|u| {
+                    let k = grid.hi(u, j);
+                    !grid.h_block[k] && grid.h_use[k].is_empty() && grid.h_cost[k] == 0.
+                })
+            };
+            if !clear { continue; }
+            // Unlike the grid, the target's short escape is inside its own
+            // exclusion zone. Check occupancy there separately.
+            let (mut h, mut v) = (false, false);
+            along_grid(grid, &[from,end],
+                |k| h |= !grid.h_use[k].is_empty(),
+                |k| v |= !grid.v_use[k].is_empty());
+            if h || v { continue; }
+            best = Some((si, gi));
+            shortest = ahead;
+        }
+    }
+    best
+}
+
 /// Route the branches, parents first. A branch starts on its parent's final path: at the middle
 /// of the parent's longest run (at least 8 pt, scaled, long on each side) from which there is a
 /// way to its block, else at the point from which the rest of the way is cheapest; it leaves at
@@ -1130,7 +1176,13 @@ fn route_branches(g: &Graph, lay: &Layout, ends: &BTreeMap<String, EdgeEnds>, ke
             stages.extend(mids.iter().map(|m| (m.1.clone(), gs.clone())));
             stages.push((all_starts.clone(), gs.clone()));
         }
-        match search_preferring(&grid, &starts, &goals, (a, b), bend, k, &stages) {
+        let direct = if fixed[ei][1] == End::Free {
+            None
+        } else {
+            branch_projection(&grid, &starts, &goals, side_named(&e.from_side))
+                .map(|(si, gi)| (Vec::new(), si, gi))
+        };
+        match direct.or_else(|| search_preferring(&grid, &starts, &goals, (a, b), bend, k, &stages)) {
             Some((path, si, gi)) => {
                 let (s_side, s_pt, _, _) = starts[si];
                 let (g_side, g_port, _, _) = goals[gi];
@@ -2357,6 +2409,39 @@ mod tests {
     }
 
     const PLACE_D: [(&str, [f64; 2]); 1] = [("d", [40.0, 80.0])];
+
+    #[test]
+    fn projected_branch_tracks_a_named_target_and_detours_around_obstacles() {
+        use crate::figure::{Catalogue, FlowSpec, render};
+        use serde_json::json;
+        for (x, obstructed) in [(0.26,false), (0.68,false), (0.26,true)] {
+            let mut s = FlowSpec {
+                dsl: r#"fig tee
+panel p
+a: box "A"
+b: box "B"
+d: box "D"
+f: box "Frame"
+a -> b : data from=right to=left
+a>b -> d : data to=bottom
+end"#.into(), ..Default::default()
+            };
+            s.other.insert("composition_v1".into(), json!({
+                "panels":{"p":[0,0,520,360]},
+                "slots":{"a":[0.1,0.84],"b":[0.9,0.84],"d":[x,0.18],"f":[if obstructed{x}else{0.8},0.5]}
+            }));
+            let (f,g) = render(&s,&Catalogue::builtin(),None,&crate::NoMath,s.frame_rect(),2).unwrap();
+            assert_eq!(f.composition_applied,Some(true));
+            let branch = branch_of(&g,&f);
+            assert!(!branch.forced);
+            assert_eq!(branch.to_side,Side::Bottom);
+            assert_eq!(branch.points.len()==2,!obstructed,"{:?}",branch.points);
+            assert!(on_path(branch.points[0], &f.routes[0].points));
+            for line in branch.points.windows(2) {
+                assert!(!segment_hits(line[0],line[1],&f.layout.nodes[3].art));
+            }
+        }
+    }
 
     #[test]
     fn a_branch_starts_on_its_parent_line() {
