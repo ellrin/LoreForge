@@ -639,6 +639,25 @@ prefer_dsl = ["feedback loop", " 回饋箭頭 ", " "]
         compile_rows(json!({"nodes":rows}), &["box".into()], true)
     }
     #[test]
+    fn an_unrelated_pair_of_comparators_does_not_explain_a_model() {
+        let result = parse(&[
+            ("input", &[], &[]),
+            ("model", &[], &[]),
+            ("model", &[], &[2]),
+            ("output", &[1], &[]),
+        ]);
+        assert!(result.unwrap_err().contains("disconnected"));
+        let linked = parse(&[
+            ("input", &[], &[]),
+            ("model", &[1], &[]),
+            ("model", &[], &[2]),
+            ("model", &[], &[3]),
+            ("output", &[2], &[]),
+        ]).unwrap();
+        assert_eq!(crate::story::inspect(&linked).starts, ["n1"]);
+    }
+
+    #[test]
     fn separate_control_from_data_and_preserve_author_roles() {
         let g = parse(&[
             ("input", &[], &[]),

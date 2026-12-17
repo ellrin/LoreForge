@@ -129,6 +129,27 @@ pub fn inspect(g: &Graph) -> Story<'_> {
             });
         }
     }
+    // Every component with a directed workflow is now marked. Two models
+    // comparing only to each other can otherwise look connected despite
+    // having no relationship to the workflow in the same panel.
+    for e in g.edges.iter().filter(|e| e.kind == Edge::Compare) {
+        for id in [&e.from, &e.to] {
+            let Some(&i) = ids.get(id.as_str()) else { continue };
+            let n = &g.nodes[i];
+            if seen[i] || !joined[i] || !panels.contains(&n.panel)
+                || n.role == "note" || (n.role.is_empty() && matches!(n.module.as_str(), "label" | "brace"))
+            {
+                continue;
+            }
+            story.findings.push(Finding { node: &n.id, code: "separate" });
+            let mut stack = vec![i];
+            while let Some(j) = stack.pop() {
+                if !std::mem::replace(&mut seen[j], true) {
+                    stack.extend(&neighbours[j]);
+                }
+            }
+        }
+    }
     story
 }
 
@@ -296,6 +317,23 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn comparison_only_components_need_a_link_in_a_workflow_panel() {
+        let mut g = chain();
+        for id in ["a", "b"] {
+            g.nodes.push(Node { id: id.into(), role: "model".into(), ..Default::default() });
+        }
+        g.edges.push(Line { kind: Edge::Compare, ..edge("a", "b") });
+        let before = g.clone();
+        assert_eq!(inspect(&g).findings, [Finding { node: "a", code: "separate" }]);
+        assert_eq!(g, before);
+        for n in &mut g.nodes[3..] { n.panel = "alternatives".into(); }
+        assert!(inspect(&g).findings.is_empty());
+        g.edges.clear();
+        g.edges.push(Line { kind: Edge::Compare, ..edge("a", "b") });
+        assert_eq!(inspect(&g), Story::default());
+    }
+
     #[test]
     fn components_are_local_and_notes_and_braces_stay_quiet() {
         let mut g = chain();
