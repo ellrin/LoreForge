@@ -1390,7 +1390,11 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
     // the bars' own colours, in order; a shorter list repeats its last
     let own: Vec<String> = n.list("colors");
     let filled = n.flag("filled");
+    // A list describes independent paths at the three non-corner side
+    // sites. A scalar retains the original single centre line.
+    let channels = n.params.get("through").and_then(Value::as_array);
     let through = match n.params.get("through") {
+        Some(Value::Array(_)) => None,
         Some(Value::Bool(true)) => Some(cx.theme.colors.ink.clone()),
         Some(Value::Bool(false)) | None => None,
         Some(v) => {
@@ -1445,7 +1449,7 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
             }
         }
         let mut o = shape(&format!("bar{i}"), "rect", x, (full - h) / 2.0, bw, h, fill, stroke(&edge, (cx.theme.node.line_w * 1.5) * cx.k));
-        if through.is_some() {
+        if through.is_some() || channels.is_some() {
             // the text goes over the line, in a shape of its own
             let mut t = shape(&format!("bartext{i}"), "rect", x, (full - h) / 2.0, bw, h, Paint::None, None);
             cx.put_text(&mut t, name, &ty, true);
@@ -1462,8 +1466,8 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
         // beneath the bars (they are opaque): it shows in the gaps between them and never runs
         // over a bar's name
         objs.insert(0, seg("through", (0.0, full / 2.0), (width, full / 2.0), st));
-        objs.extend(texts);
     }
+    objs.extend(texts);
     // Optional envelope is part of the measured network, so labels stay
     // above the boundary and all connectors terminate at its outer edge.
     let pad = cx.s(n.num("enclosure").unwrap_or(0.).clamp(0., 48.));
@@ -1474,6 +1478,41 @@ fn gen_layer_bars(n: &Node, cx: &Ctx, warn: &mut Vec<String>) -> Core {
         }
         objs.insert(0, shape("outline", "rect", 0., 0., width + 2.*pad, full + 2.*pad, Paint::None,
             stroke(&cx.theme.colors.ink, cx.s(cx.theme.node.line_w * 1.8))));
+    }
+    if let Some(tracks) = channels {
+        // Work in the final frame, including the envelope. A path behind
+        // an opaque layer shows only in the gaps, never over the words.
+        let (w, h) = (width + 2. * pad, full + 2. * pad);
+        let down = n.params.get("through_down").and_then(Value::as_u64);
+        if tracks.len() != 3 || n.params.contains_key("through_down") && !matches!(down, Some(1..=3)) {
+            warn.push(format!("{}: through 需要三個側邊位置，底部轉出位置須為 1 到 3", n.id));
+        } else {
+            let mut paths = Vec::new();
+            for (i, value) in tracks.iter().enumerate() {
+                let slot = i + 1;
+                let color = value.as_str().unwrap_or_default();
+                if color == "_" {
+                    continue;
+                }
+                let Some((_, ink)) = cx.theme.tint(color) else {
+                    warn.push(format!("{}: through 第 {slot} 條路徑的顏色無效", n.id));
+                    continue;
+                };
+                let mut line = Stroke::new(&ink, cx.s(cx.theme.node.line_w).max(0.5));
+                line.dash = "dash".into();
+                let fraction = slot as f64 / 4.;
+                let y = h * fraction;
+                let turn = down == Some(slot as u64);
+                let x = if turn { w * fraction } else { w };
+                paths.push(seg(&format!("through{slot}"), (0., y), (x, y), line.clone()));
+                if turn {
+                    paths.push(seg(&format!("through{slot}-exit"), (x, y), (x, h), line));
+                }
+            }
+            // The frame is the background for these internal paths.
+            let first_layer = usize::from(pad > 0.);
+            objs.splice(first_layer..first_layer, paths);
+        }
     }
     Core { w: width + 2.*pad, h: full + 2.*pad, objs, single: false, ellipse: false, label: LabelPos::Above, legend, ..Default::default() }
 }
@@ -2393,7 +2432,7 @@ pub const PARAMS: &[&str] = &[
     // stacks, bars, grids
     "n", "offset", "cell", "dir", "rows", "cols", "highlight",
     // networks
-    "layers", "colors", "through", "filled", "bar_w", "bar_h", "gap", "taper", "solid", "dims", "classes", "fills", "labels", "depth", "latent", "names", "sizes", "inputs", "hidden",
+    "layers", "colors", "through", "through_down", "enclosure", "filled", "bar_w", "bar_h", "gap", "taper", "solid", "dims", "classes", "fills", "labels", "depth", "latent", "names", "sizes", "inputs", "hidden",
     // brace
     "thick", "ends", "heads", "gathers", "toward",
     // saved drawings
@@ -2873,6 +2912,41 @@ mod align_tests {
                     assert_eq!(crate::look::check(&[layer]).words_cut.len(), 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn network_channels_meet_the_envelope_sites_beneath_the_labels() {
+        let mut n = crate::sheet::sample("layer-bars", "");
+        n.params.insert("through".into(), serde_json::json!(["305A75", "_", "A44562"]));
+        n.params.insert("through_down".into(), 1.into());
+        assert!(known_param("enclosure") && known_param("through_down"));
+        for k in [0.6, 1., 1.5] {
+            let cx = Ctx {
+                theme: &Theme::classic_bw(), vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k, symmetric: false, image_size: &no_images,
+            };
+            for pad in [0., 8.] {
+                n.params.insert("enclosure".into(), pad.into());
+                let mut warnings = vec![];
+                let c = gen_layer_bars(&n, &cx, &mut warnings);
+                assert!(warnings.is_empty(), "{warnings:?}");
+                let obj = |key: &str| c.objs.iter().position(|o| o.name == key).unwrap();
+                let exit = &c.objs[obj("through1-exit")].frame;
+                assert!((exit.x - emu(c.w / 4.)).abs() <= 1);
+                assert!((exit.y + exit.h - emu(c.h)).abs() <= 1);
+                let path = &c.objs[obj("through3")].frame;
+                assert!((path.y - emu(c.h * 0.75)).abs() <= 1);
+                assert!((path.w - emu(c.w)).abs() <= 1);
+                assert!(crate::look::check(&c.objs).through_open.is_empty());
+                assert!(obj("through3") < obj("bar0") && obj("bar0") < obj("bartext0"));
+                assert!(!c.objs.iter().any(|o| o.name == "through2"));
+            }
+            let mut bad = n.clone();
+            bad.params.insert("through_down".into(), 4.into());
+            let mut warnings = vec![];
+            let c = gen_layer_bars(&bad, &cx, &mut warnings);
+            assert!(!warnings.is_empty() && !c.objs.iter().any(|o| o.name.starts_with("through")));
         }
     }
 
