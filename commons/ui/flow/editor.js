@@ -996,7 +996,9 @@
       modStyles: {}, // chosen style per module kind in drawer
       modsOpen: false,
       rightTab: "style", // "style" | "modules" | "dsl" (or "timeline" | "tl-styles" in timeline mode)
-      styleOpen: "layout", // "layout" | "colour" | "lines" | "legend" | null
+      styleOpen: "layout",
+      styleTarget: "",
+      figureOpen: "layout",
       layoutsOpen: false,
       emphasis: "", // "" (auto) | "process" (應用流程) | "algorithm" (演算法結構)
       critiqueTags: new Set(),
@@ -1130,7 +1132,11 @@
       if (!svg || svg.tagName.toLowerCase() !== "svg") return 1;
       const vb = svg.viewBox?.baseVal;
       if (!vb || !(vb.width > 0 && vb.height > 0)) return 1;
-      const fit = Math.max(0.15, Math.min((stage.clientWidth - 72) / vb.width, (stage.clientHeight - 72) / vb.height, 3));
+      // Reserve the same space for the two-line selection bar whether or
+      // not an object is selected, so a click never moves a drag target.
+      const pad = getComputedStyle(sheet);
+      const room = stage.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom);
+      const fit = Math.max(0.15, Math.min((stage.clientWidth - 72) / vb.width, room / vb.height, 3));
       return S.zoom == null ? fit : S.zoom;
     }
     function setZoom(z) {
@@ -1181,7 +1187,12 @@
     });
 
     // ResizeObserver: client-side rescale ONLY (zero /flow/api/preview roundtrip!)
-    const stageRO = new ResizeObserver(() => fitSvg());
+    const stageRO = new ResizeObserver(() => {
+      // The create toolbar wraps on small laptops. Follow the actual canvas
+      // inset rather than overlapping its second row with the selection bar.
+      stageWrap.style.setProperty("--lf-stage-inset", stage.offsetTop + "px");
+      fitSvg();
+    });
     stageRO.observe(stage);
     const activeObservers = [];
     function clearObservers() { while (activeObservers.length) activeObservers.pop().disconnect(); }
@@ -1323,6 +1334,14 @@
           e.preventDefault();
           e.stopPropagation();
           closeAllPopovers();
+          return;
+        }
+        const ink = rpanel.querySelector(".lf-ink[open]");
+        if (ink && S.rightTab === "style" && !S.assist) {
+          e.preventDefault();
+          e.stopPropagation();
+          ink.open = false;
+          ink.querySelector("summary").focus();
           return;
         }
         if (S.connectMode) {
@@ -2460,13 +2479,42 @@
       return row;
     }
 
+    // The canvas popover and inspector edit the same DSL attributes. Only the
+    // inspector collapses palettes so the drawing can remain fully visible.
+    function styleColour(label, swatches, value, role, pick, inline) {
+      const row = buildSwatchRow(swatches, value, role, pick, { allowDefault: true });
+      if (!inline) return h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, label), row);
+      const sw = swatches.find((s) => s.id === value);
+      const css = sw?.hex || resolveSwatchCss(value, role);
+      const dot = h("span", { class: "lf-dot-ind", "aria-hidden": "true" });
+      if (css) dot.style.background = css;
+      const summary = h("summary", {}, label, dot, h("span", {}, sw?.label || value || "預設"));
+      const fold = h("details", { class: "lf-ink" }, summary, row);
+      fold.ontoggle = () => {
+        if (!fold.open || !fold.isConnected) return;
+        for (const other of inline.querySelectorAll(".lf-ink[open]")) {
+          if (other !== fold) other.open = false;
+        }
+      };
+      // Keep the platform colour picker mounted through intermediate changes.
+      const custom = row.querySelector('input[type="color"]');
+      if (custom) {
+        custom.onchange = custom.oninput;
+        custom.oninput = null;
+      }
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) { fold.open = false; summary.focus(); }
+      }, true);
+      return fold;
+    }
+
     // ── Node Appearance Style Popover (.lf-stylepop) ──
-    function openNodeStylePopover(nodeId) {
-      closeAllPopovers("style");
+    function openNodeStylePopover(nodeId, inline = null) {
+      if (!inline) closeAllPopovers("style");
       const node = (S.info?.nodes ?? []).find((n) => n.id === nodeId);
       if (!node || S.spec.timeline) return;
-      const pop = h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "方塊外觀樣式" });
-      wirePopoverGuard(pop, closeStylePopover);
+      const pop = inline || h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "方塊外觀樣式" });
+      if (!inline) wirePopoverGuard(pop, closeStylePopover);
 
       const render = () => {
         pop.innerHTML = "";
@@ -2474,7 +2522,7 @@
         const modInfo = (S.cat?.modules ?? []).find((m) => m.kind === node.module);
         const styles = modInfo?.styles ?? [];
         const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
-        pop.append(h("div", { class: "lf-pop-head" },
+        if (!inline) pop.append(h("div", { class: "lf-pop-head" },
           ic("palette"),
           h("h4", {}, "外觀樣式"),
           h("span", { class: "lf-nid" }, nodeId),
@@ -2483,31 +2531,27 @@
 
         const setP = (k, v) => {
           change((sp) => { sp.dsl = dslSetNodeParam(sp.dsl, nodeId, k, v); });
-          render();
+          if (!inline) render();
         };
         const setFlag = (flag, on) => {
           change((sp) => { sp.dsl = dslSetNodeFlag(sp.dsl, nodeId, flag, on); });
-          render();
+          if (!inline) render();
         };
 
         pop.append(
-          h("div", { class: "lf-pop-sec" },
-            h("div", { class: "lf-pop-lbl" }, "填色"),
-            buildSwatchRow(THEME_SWATCHES, params.fill ?? "", "fill", (v) => setP("fill", v || null), { allowDefault: true }),
-          ),
-          h("div", { class: "lf-pop-sec" },
-            h("div", { class: "lf-pop-lbl" }, "外框色"),
-            buildSwatchRow(THEME_SWATCHES, params.line ?? "", "line", (v) => setP("line", v || null), { allowDefault: true }),
-          ),
+          styleColour("填色", THEME_SWATCHES, params.fill ?? "", "fill", (v) => setP("fill", v || null), inline),
+          styleColour("外框色", THEME_SWATCHES, params.line ?? "", "line", (v) => setP("line", v || null), inline),
         );
 
         const curDash = String(params.dash ?? "solid");
         const dashSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_DASHES.map(([v, lbl]) =>
           h("button", { type: "button", "aria-pressed": String(curDash === v), onclick: () => setP("dash", v === "solid" ? null : v) }, lbl),
         ));
-        const curLw = String(params.line_w ?? "1.0");
-        const lwSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_LINE_WS.map(([v, lbl]) =>
-          h("button", { type: "button", "aria-pressed": String(Math.abs(Number(curLw) - Number(v)) < 0.05), onclick: () => setP("line_w", v === "1.0" ? null : Number(v)) }, `${lbl} ${v}`),
+        const curLw = params.line_w;
+        const lwSeg = h("div", { class: "lf-seg lf-seg-fill" },
+          h("button", { type: "button", "aria-pressed": String(curLw == null), onclick: () => setP("line_w", null) }, "預設"),
+          ...NODE_LINE_WS.map(([v, lbl]) =>
+          h("button", { type: "button", "aria-pressed": String(Math.abs(Number(curLw) - Number(v)) < 0.05), onclick: () => setP("line_w", Number(v)) }, `${lbl} ${v}`),
         ));
         pop.append(
           h("div", { class: "lf-pop-grid2" },
@@ -2517,11 +2561,15 @@
         );
 
         if (node.module === "box") {
-          const curShape = String(params.shape ?? "round");
+          const curShape = String(params.shape ?? "");
           const shRow = h("div", { class: "lf-chips" }, ...NODE_SHAPES.map(([v, lbl]) =>
             h("button", { type: "button", class: "lf-chipbtn", "aria-pressed": String(curShape === v), onclick: () => setP("shape", v) }, lbl),
           ));
-          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "方塊形狀"), shRow));
+          const shape = inline ? h("select", { class: "set-input", "aria-label": "方塊形狀", onchange: (ev) => setP("shape", ev.target.value) },
+            h("option", { value: "", selected: !curShape }, "跟隨樣式"),
+            ...NODE_SHAPES.map(([v, lbl]) => h("option", { value: v, selected: curShape === v }, lbl)),
+            curShape && !NODE_SHAPES.some(([v]) => v === curShape) && h("option", { value: curShape, selected: true }, curShape)) : shRow;
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "方塊形狀"), shape));
         }
 
         // Typography & opacity
@@ -2542,17 +2590,28 @@
           alphaIn,
           alphaLbl,
         );
-        const textSwatches = buildSwatchRow(TEXT_SWATCHES.filter((s) => s.id), params.text ?? "", "text", (v) => setP("text", v || null), { allowDefault: true });
-        pop.append(
-          h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "文字與透明度"), typoRow, textSwatches),
-        );
+        const inks = TEXT_SWATCHES.filter((s) => s.id);
+        const setText = (v) => setP("text", v || null);
+        if (inline) {
+          pop.append(typoRow, styleColour("文字色", inks, params.text ?? "", "text", setText, inline));
+        } else {
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "文字與透明度"),
+            typoRow, buildSwatchRow(inks, params.text ?? "", "text", setText, { allowDefault: true })));
+        }
 
         if (styles.length > 1) {
-          const curStyle = String(params.style ?? styles[0] ?? "");
+          const curStyle = String(params.style ?? "");
           const stSel = h("select", { class: "set-input", "aria-label": "模組風格" },
+            h("option", { value: "", selected: !curStyle }, "主題預設"),
             ...styles.map((st) => h("option", { value: st, selected: curStyle === st }, st)),
           );
-          stSel.onchange = () => setP("style", stSel.value || null);
+          stSel.onchange = () => {
+            if (node.module !== "box" || !params.shape) return setP("style", stSel.value || null);
+            // A previously chosen shape overrides a box style in the renderer.
+            // Make the explicit style choice take effect in one undo step.
+            change((sp) => { sp.dsl = dslSetNodeParam(dslSetNodeParam(sp.dsl, nodeId, "shape", null), nodeId, "style", stSel.value || null); });
+            if (!inline) render();
+          };
           pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "樣式風格"), stSel));
         }
 
@@ -2574,24 +2633,26 @@
         const clearBtn = h("button", {
           type: "button",
           class: "btn small",
-          onclick: () => { change((sp) => { sp.dsl = dslClearNodeStyle(sp.dsl, nodeId); }); render(); },
+          onclick: () => { change((sp) => { sp.dsl = dslClearNodeStyle(sp.dsl, nodeId); }); if (!inline) render(); },
         }, "重設外觀");
         const doneBtn = h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成");
-        pop.append(h("div", { class: "lf-pop-acts" }, saveModBtn, h("span", { class: "lf-grow" }), clearBtn, doneBtn));
+        pop.append(h("div", { class: "lf-pop-acts" }, saveModBtn, h("span", { class: "lf-grow" }), clearBtn, !inline && doneBtn));
       };
 
       render();
-      stageWrap.append(pop);
-      stylePopEl = pop;
+      if (!inline) {
+        stageWrap.append(pop);
+        stylePopEl = pop;
+      }
     }
 
     // ── Edge Style Popover (.lf-stylepop) ──
-    function openEdgeStylePopover(edgeKey) {
-      closeAllPopovers("style");
+    function openEdgeStylePopover(edgeKey, inline = null) {
+      if (!inline) closeAllPopovers("style");
       const edge = (S.info?.geom?.edges ?? []).find((e) => e.key === edgeKey);
       if (!edge || S.spec.timeline) return;
-      const pop = h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "線條外觀樣式" });
-      wirePopoverGuard(pop, closeStylePopover);
+      const pop = inline || h("div", { class: "lf-stylepop", role: "dialog", "aria-label": "線條外觀樣式" });
+      if (!inline) wirePopoverGuard(pop, closeStylePopover);
 
       const render = () => {
         pop.innerHTML = "";
@@ -2603,11 +2664,11 @@
 
         const setE = (k, v) => {
           change((sp) => { sp.dsl = dslSetEdgeAttr(sp.dsl, edgeKey, k, v); });
-          render();
+          if (!inline) render();
         };
 
         const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
-        pop.append(h("div", { class: "lf-pop-head" },
+        if (!inline) pop.append(h("div", { class: "lf-pop-head" },
           ic("conn"),
           h("h4", {}, "線條樣式"),
           h("span", { class: "lf-nid" }, `${edge.from} → ${edge.to}`),
@@ -2615,10 +2676,8 @@
         ));
 
         pop.append(
-          h("div", { class: "lf-pop-sec" },
-            h("div", { class: "lf-pop-lbl" }, "顏色"),
-            buildSwatchRow(THEME_SWATCHES.filter((s) => s.id !== "none" && s.id !== "white"), curColor, "line", (v) => setE("color", v || null), { allowDefault: true }),
-          ),
+          styleColour("顏色", THEME_SWATCHES.filter((s) => s.id !== "none" && s.id !== "white"),
+            curColor, "line", (v) => setE("color", v || null), inline),
         );
 
         const shadeSeg = h("div", { class: "lf-seg lf-seg-fill" }, ...EDGE_SHADES.map(([v, lbl]) =>
@@ -2645,42 +2704,53 @@
                   for (const k of ["color", "shade", "dash", "width"]) d = dslSetEdgeAttr(d, edgeKey, k, null);
                   sp.dsl = d;
                 });
-                render();
+                if (!inline) render();
               },
             }, "重設樣式"),
             h("span", { class: "lf-grow" }),
-            h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成"),
+            !inline && h("button", { type: "button", class: "btn small lf-accent-btn", onclick: () => closeStylePopover() }, "完成"),
           ),
         );
       };
 
       render();
-      stageWrap.append(pop);
-      stylePopEl = pop;
+      if (!inline) {
+        stageWrap.append(pop);
+        stylePopEl = pop;
+      }
     }
 
     // ── Group Tint Popover ──
-    function openGroupTintPopover(panelId) {
-      closeAllPopovers("style");
-      const pop = h("div", { class: "lf-stylepop lf-stylepop-sm", role: "dialog", "aria-label": "群組底色" });
-      wirePopoverGuard(pop, closeStylePopover);
+    function openGroupTintPopover(panelId, inline = null) {
+      if (!inline) closeAllPopovers("style");
+      const pop = inline || h("div", { class: "lf-stylepop lf-stylepop-sm", role: "dialog", "aria-label": "群組底色" });
+      if (!inline) wirePopoverGuard(pop, closeStylePopover);
       const render = () => {
         pop.innerHTML = "";
         const attrs = dslGetPanelAttrs(S.spec.dsl, panelId);
         const closeX = iconBtn("x", "關閉", () => closeStylePopover(), "ico tiny");
         pop.append(
-          h("div", { class: "lf-pop-head" }, ic("palette"), h("h4", {}, "群組底色"), h("span", { class: "lf-nid" }, panelId), closeX),
+          !inline && h("div", { class: "lf-pop-head" }, ic("palette"), h("h4", {}, "群組底色"), h("span", { class: "lf-nid" }, panelId), closeX),
           h("div", { class: "lf-pop-sec" },
             buildSwatchRow(THEME_SWATCHES, attrs.tint || "none", "fill", (v) => {
               change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, panelId, "tint", v === "none" ? "" : v); });
-              render();
+              if (!inline) render();
             }),
           ),
         );
+        if (inline) {
+          const dash = attrs.line || "solid";
+          pop.append(h("div", { class: "lf-pop-sec" }, h("div", { class: "lf-pop-lbl" }, "外框線型"),
+            h("div", { class: "lf-seg lf-seg-fill" }, ...NODE_DASHES.map(([v, label]) =>
+              h("button", { type: "button", "aria-pressed": String(dash === v), onclick: () =>
+                change((sp) => { sp.dsl = dslSetPanelAttr(sp.dsl, panelId, "line", v); }) }, label)))));
+        }
       };
       render();
-      stageWrap.append(pop);
-      stylePopEl = pop;
+      if (!inline) {
+        stageWrap.append(pop);
+        stylePopEl = pop;
+      }
     }
 
     // ── Searchable Icon Picker Popover (7,000+ Tabler & HealthIcons) ──
@@ -3314,6 +3384,12 @@
 
     // ── floating block / edge / group inspector bar ──
     function updateNodeBar() {
+      // A click changes selection without requesting a fresh preview. Don't
+      // replace an open module search, source editor or assistant mid-task.
+      if (!S.assist && !S.spec.timeline && S.rightTab === "style" &&
+          S.styleTarget !== (styleTarget(S)?.key ?? "")) {
+        buildRight();
+      }
       if (S.spec.timeline) {
         nodeBar.hidden = true;
         nodeBar.innerHTML = "";
@@ -4801,15 +4877,40 @@
       return el;
     }
 
+    function styleTarget(state) {
+      if (state.spec.timeline || state.info?.error) return null;
+      const { nodes, geom } = state.info ?? {};
+      const group = state.selectedGroup && geom?.groups?.find((g) => g.id === state.selectedGroup);
+      if (group) return { key: "group:" + group.id, title: "群組", name: group.title || group.id,
+        mount: (host) => openGroupTintPopover(group.id, host) };
+      const edge = state.picked && geom?.edges?.find((e) => e.key === state.picked);
+      if (edge) return { key: "edge:" + edge.key, title: "連線", name: edge.from + " → " + edge.to,
+        mount: (host) => openEdgeStylePopover(edge.key, host) };
+      const node = state.selectedNode && nodes?.find((n) => n.id === state.selectedNode);
+      if (node) return { key: "node:" + node.id, title: "物件", name: node.label?.replace(/\\\\/g, " ") || node.id,
+        mount: (host) => openNodeStylePopover(node.id, host) };
+      return null;
+    }
+
+    function followSelection(state, key) {
+      if (state.styleTarget === key) return false;
+      if (!state.styleTarget) state.figureOpen = state.styleOpen;
+      state.styleTarget = key;
+      state.styleOpen = key ? "selection" : state.figureOpen;
+      return true;
+    }
+
     function buildRight() {
       const prevBody = rpanel.querySelector(".lf-rbody");
-      const keep = prevBody ? prevBody.scrollTop : rpanel.scrollTop;
+      let keep = prevBody ? prevBody.scrollTop : rpanel.scrollTop;
       const act = document.activeElement;
       if (act && (act === codeEl || act === modSearchEl)) return;
       if (rpanel.contains(act) && act.matches("input[type=text], input[type=number], input:not([type]), textarea")) {
         act.addEventListener("blur", () => setTimeout(buildRight), { once: true });
         return;
       }
+      const controls = ".lf-object button, .lf-object summary, .lf-object select, .lf-object input";
+      const focused = act?.closest(".lf-object") ? [...rpanel.querySelectorAll(controls)].indexOf(act) : -1;
       clearObservers();
       tabSlot.innerHTML = "";
       rpanel.innerHTML = "";
@@ -4858,7 +4959,13 @@
       } else if (S.rightTab === "dsl") {
         buildDslTab(rbody);
       } else {
-        buildStyleTab(rbody);
+        const target = styleTarget(S);
+        const changed = followSelection(S, target?.key ?? "");
+        if (changed) keep = 0;
+        buildStyleTab(rbody, target);
+        if (!changed && focused >= 0) {
+          rbody.querySelectorAll(controls)[focused]?.focus({ preventScroll: true });
+        }
       }
       rbody.scrollTop = keep;
     }
@@ -4941,7 +5048,7 @@
     }
 
     // ── Style tab (外觀): 尺寸與版面 · 主題與配色 · 線條 · 圖例（互斥單開手風琴） ──
-    function buildStyleTab(container) {
+    function buildStyleTab(container, target) {
       if (!S.info || S.info.error) {
         const msg = S.info?.error
           ? h("div", { class: "lf-rempty" },
@@ -4953,12 +5060,14 @@
         return;
       }
       if (S.styleOpen === "lines" && !(S.info.lines ?? []).length) S.styleOpen = "layout";
+      container.classList.add("lf-inspector");
       const accSections = [];
       const setStyleOpen = (id) => {
         S.styleOpen = S.styleOpen === id ? null : id;
         for (const sec of accSections) {
           const on = S.styleOpen === sec.dataset.secId;
           sec.dataset.open = String(on);
+          if (!on) for (const fold of sec.querySelectorAll(".lf-ink[open]")) fold.open = false;
           const tog = sec.querySelector(".lf-sec-toggle");
           if (tog) tog.setAttribute("aria-expanded", String(on));
           const ind = sec.querySelector(".lf-sec-ind");
@@ -4989,6 +5098,13 @@
         accSections.push(card);
         return card;
       };
+      if (target) {
+        const host = h("div", { class: "lf-object", role: "group", "aria-label": target.title + "外觀" });
+        const name = h("span", { class: "lf-object-name", title: target.name }, target.name);
+        host.addEventListener("pointerdown", () => closeStylePopover(), true);
+        target.mount(host);
+        container.append(makeAcc("selection", secCard(target.title, name, host)));
+      }
       container.append(makeAcc("layout", layoutSection()), makeAcc("colour", colourSection()));
       const ls = makeAcc("lines", linesSection());
       if (ls) container.append(ls);
