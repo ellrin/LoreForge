@@ -130,8 +130,16 @@ impl Recipe {
         }
         let mut routes = Vec::new();
         for (edge, key) in g.edges.iter().zip(crate::route::edge_keys(g)) {
-            if let Some(ends) = s.ends.get(&key)
-                && crate::layout::composition::safe(ends)
+            let learned = v.get("routes").and_then(|routes| routes.get(&key))
+                .and_then(|r| serde_json::from_value(r.clone()).ok());
+            // Preserve socket and turn geometry on a second generation.
+            // Manual choices supersede a suggestion, even if cleared. The
+            // label offset belongs only to the original wording.
+            if let Some(mut ends) = s.ends.get(&key).cloned().or(learned)
+                && {
+                    ends.label_offset = None;
+                    ends != Default::default() && crate::layout::composition::safe(&ends)
+                }
                 && edge.off.is_empty()
                 && !edge.curve
                 && g.edges
@@ -143,7 +151,7 @@ impl Recipe {
                 routes.push((
                     g.node_index(&edge.from)?,
                     g.node_index(&edge.to)?,
-                    ends.clone(),
+                    ends,
                 ));
             }
         }
@@ -287,6 +295,30 @@ impl Grammar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn learned_routes_survive_a_second_generation_but_not_the_authors_label_offset() {
+        let g = crate::dsl::parse("fig old\npanel side\na: image \"Input\"\nb: encoder \"Process\"\nc: image \"Output\"\na -> b -> c\nend").unwrap();
+        let mut s = FlowSpec::default();
+        s.other.insert("composition_v1".into(), json!({
+            "panels":{"side":[0,0,500,160]},
+            "slots":{"a":[0.2,0.5],"b":[0.5,0.5],"c":[0.8,0.5]},
+            "routes":{"a>b":{"from":3,"to":1,"turns":[154.]},"b>c":{"from":1}}
+        }));
+        s.ends.insert("b>c".into(),crate::figure::EdgeEnds{
+            from:Some(3),to:Some(1),label_offset:Some([1.,-4.]),..Default::default()
+        });
+        let mut book = Grammar::default();
+        book.learn_figure(&g, &s);
+        let plan = book.composition_for(&g, &FlowSpec::default()).unwrap();
+        assert_eq!(plan["routes"]["a>b"]["turns"],json!([154.]));
+        assert_eq!(plan["routes"]["b>c"],json!({"from":3,"to":1}));
+        s.ends.clear();
+        s.other.insert("composition_v1".into(),plan.clone());
+        let mut next = Grammar::default();
+        next.learn_figure(&g,&s);
+        assert_eq!(next.composition_for(&g,&FlowSpec::default()),Some(plan));
+    }
+
     #[test]
     fn leftward_slots_never_migrate_to_an_ordinary_chain() {
         let mut g = crate::dsl::parse("fig old\npanel side dir=left\na: image \"Input\"\nb: encoder \"Process\"\nc: image \"Output\"\na -> b -> c\nend").unwrap();
