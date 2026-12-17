@@ -223,8 +223,18 @@
         : ser.flatMap((r) => r.ys.flatMap((y, k) => (isNum(y) ? [y + errAt(r, k), y - errAt(r, k)] : [])));
       const zero = !(isNum((horiz ? p.xaxis : p.yaxis)?.min));
       const catAx = { kind: "band", cats, reverse: horiz }, valAx = { kind: "linear", values: vals, zero: zero && !p.opts?.zoom, fixed: percent ? [0, 100] : undefined };
-      const groupW = (step) => Math.abs(step) * st.bars.width;
-      const barW = (step) => { const g = Math.abs(step) * (st.bars.gap ?? 0); return stacked ? groupW(step) : (groupW(step) - g * (n - 1)) / n; };
+      // Band coordinates are pt, independent of editor zoom. Clamp individual
+      // bars first, then centre the actual group, including annotation anchors.
+      const geometry = (step) => {
+        const count = stacked ? 1 : n;
+        const available = Math.abs(step) * clamp(st.bars.width, 0, 1);
+        const desiredGap = Math.abs(step) * Math.max(0, st.bars.gap ?? 0);
+        const limit = st.bars.max_mm;
+        const cap = isNum(limit) && limit > 0 ? limit * LP._.PT : Infinity;
+        const gap = count === 1 ? 0 : Math.min(desiredGap, available / (2 * count - 1), cap);
+        const bw = Math.min(cap, (available - gap * (count - 1)) / count);
+        return { bw, gap, gw: count * bw + (count - 1) * gap };
+      };
       return {
         x: horiz ? valAx : catAx,
         y: horiz ? catAx : valAx,
@@ -236,15 +246,15 @@
         barAt(c, k, si) {
           const band = horiz ? c.sy : c.sx;
           if (stacked || !isNum(si)) return band(k);
-          const g = Math.abs(band.step) * (st.bars.gap ?? 0);
-          return band(k) - groupW(band.step) / 2 + si * (barW(band.step) + g) + barW(band.step) / 2;
+          const { gw, bw, gap } = geometry(band.step);
+          return band(k) - gw / 2 + si * (bw + gap) + bw / 2;
         },
         barTop(k, si) { const r = ser[si]; return r ? (isNum(r.ys[k]) ? r.ys[k] + (isNum(r.err?.[k]) ? r.err[k] : 0) : 0) : tops[k]; },
         draw(c) {
           if (horiz) zebraBands(c, cats);
           const valueFmt = p.opts?.fmt || (percent ? ".0f" : p.opts?.values && !c.inset ? barLabelFormat(ser, c.valStep) : "");
           const band = horiz ? c.sy : c.sx, val = horiz ? c.sx : c.sy;
-          const gw = groupW(band.step), bw = barW(band.step), gap = Math.abs(band.step) * (st.bars.gap ?? 0);
+          const { gw, bw, gap } = geometry(band.step);
           // one series whose categories include "ours" (opts.emphasis): that category in the emphasis colour, the rest muted
           const emph = Array.isArray(p.opts?.emphasis) ? p.opts.emphasis.map(String) : [];
           const pal = st.colors.palette;
