@@ -176,7 +176,7 @@ pub struct Marker {
     pub kind: String,
     /// Diameter or side (pt); a `block` is as wide as its text asks.
     pub size: f64,
-    /// `point` · `paper` · `RRGGBB`.
+    /// `point` · `paper` · `none` · `RRGGBB`.
     pub fill: String,
     /// Outline: `point` · `none` · `RRGGBB`.
     pub line: String,
@@ -230,6 +230,12 @@ pub struct TextBlock {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Card {
+    /// Whitespace between adjacent, single-sided cards (pt).
+    pub gap: f64,
+    /// Use the point colour for a heading on a plain card.
+    pub accent_heading: bool,
+    /// Independent from plain text alignment.
+    pub align: String,
     /// Fraction towards white for the body only. The marker and outline
     /// retain the point colour. Zero keeps the original card appearance.
     pub tint: f64,
@@ -341,7 +347,7 @@ impl Default for TextBlock {
 }
 impl Default for Card {
     fn default() -> Self {
-        Card { tint: 0., outline: 0., fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
+        Card { align: "center".into(), gap: 24., accent_heading: false, tint: 0., outline: 0., fill: "point".into(), text: "FFFFFF".into(), header: true, radius: 4.0, pad: 6.0 }
     }
 }
 impl Default for Stem {

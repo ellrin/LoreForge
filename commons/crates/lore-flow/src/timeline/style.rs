@@ -61,6 +61,7 @@ pub fn check(style: &mut Style) -> Vec<String> {
     one_of("text.first", &style.text.first, &FIRST);
     one_of("text.align", &style.text.align, &can::ALIGN);
     one_of("text.rule", &style.text.rule, &can::RULE);
+    one_of("card.align", &style.card.align, &can::ALIGN);
     one_of("stem.kind", &style.stem.kind, &can::STEM);
     one_of("stem.end", &style.stem.end, &can::STEM_END);
     one_of("icon.at", &style.icon.at, &can::ICON_AT);
@@ -75,7 +76,7 @@ pub fn check(style: &mut Style) -> Vec<String> {
         }
     };
     colour("axis.color", &style.axis.color, &["point"]);
-    colour("marker.fill", &style.marker.fill, &["point", "paper"]);
+    colour("marker.fill", &style.marker.fill, &["point", "paper", "none"]);
     colour("marker.line", &style.marker.line, &["point", "paper", "none"]);
     colour("time.color", &style.time.color, &["point"]);
     colour("text.title_color", &style.text.title_color, &["point"]);
@@ -116,6 +117,7 @@ pub fn check(style: &mut Style) -> Vec<String> {
     not_negative("marker.radius", style.marker.radius);
     not_negative("card.radius", style.card.radius);
     not_negative("card.outline", style.card.outline);
+    not_negative("card.gap", style.card.gap);
     not_negative("card.pad", style.card.pad);
     not_negative("text.width", style.text.width);
 

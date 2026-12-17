@@ -531,7 +531,7 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     // text column width
     let card = st.text.kind == "card";
     // cards keep a clear gap between neighbours
-    let base = if alt { 2.0 * col - 3.0 * gap } else if card { col - 6.0 * gap } else { col - 2.0 * gap };
+    let base = if alt { 2.0 * col - 3.0 * gap } else if card { col - st.card.gap.max(0.0) * s } else { col - 2.0 * gap };
     let base = if st.text.width > 0.0 { base.min(st.text.width * s) } else { base };
     let centred = card || st.text.align == "center";
     // left-aligned text: every block starts the same distance left of its stem, far enough that
@@ -1360,5 +1360,24 @@ mod calendar_tests {
         assert!((ratio(&b) - 2. / 19.).abs() < 1e-8);
         let labels = |p: &PointGeom| p.title.as_ref().unwrap().rect;
         assert!(!labels(&b.points[0]).overlaps(&labels(&b.points[1])));
+    }
+}
+
+#[cfg(test)]
+mod card_spacing {
+    use super::*;
+    use crate::timeline::Point;
+    #[test]
+    fn card_gap_is_scaled_and_does_not_move_anchors() {
+        let spec = TimelineSpec { points: vec![Point { title: "Label".into(), ..Default::default() }; 3], ..Default::default() };
+        let mut style = Style::default();
+        style.text.kind = "card".into();
+        let frame = Rect::new(0., 0., 1344., 714.);
+        let before = plan(&spec, &style, frame);
+        style.card.gap = 6.;
+        let after = plan(&spec, &style, frame);
+        assert_eq!(before.points[0].marker.cx(), after.points[0].marker.cx());
+        assert_eq!(after.points[1].card.unwrap().x - after.points[0].card.unwrap().right(), 12.);
+        assert_eq!(before.points[1].card.unwrap().x - before.points[0].card.unwrap().right(), 48.);
     }
 }

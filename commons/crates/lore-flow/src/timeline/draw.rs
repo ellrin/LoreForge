@@ -415,7 +415,8 @@ impl Drawer<'_> {
             let pc = pg.color.to_uppercase();
             let in_card = pg.card.is_some();
             let text_anchor = anchor_of(pg.side);
-            let text_align = if in_card || st.text.align != "left" { "ctr" } else { "l" };
+            let align = if in_card { &st.card.align } else { &st.text.align };
+            let text_align = if align != "left" { "ctr" } else { "l" };
 
             // what picture to put in the empty icon slot
             let words = self.slot_words(i);
@@ -456,7 +457,9 @@ impl Drawer<'_> {
                 self.text(&format!("{p}-time"), s, &ty, "ctr", anchor);
             }
             if let Some(s) = &pg.title {
-                let c = if in_card { pick_text(&st.card.text, &pc, &ink) } else { pick_text(&st.text.title_color, &pc, &ink) };
+                let c = if in_card && !st.card.header && st.card.accent_heading {
+                    pc.clone()
+                } else if in_card { pick_text(&st.card.text, &pc, &ink) } else { pick_text(&st.text.title_color, &pc, &ink) };
                 let ty = self.ty(s.size, true, &c);
                 self.text(&format!("{p}-title"), s, &ty, text_align, text_anchor);
             }
