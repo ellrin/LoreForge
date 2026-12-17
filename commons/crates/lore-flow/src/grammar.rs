@@ -65,6 +65,7 @@ pub struct Applied {
 fn visual(k: &str, v: &Value) -> bool {
     match k {
         "size" | "w" | "h" => v.as_f64().is_some_and(|n| (1.0..=2000.).contains(&n)),
+        "text_pt" => v.as_f64().is_some_and(|n| (1.0..=144.).contains(&n)),
         "enclosure" | "gap" | "offset" => v.as_f64().is_some_and(|n| (0.0..=48.).contains(&n)),
         "bar_w" | "bar_h" => v.as_f64().is_some_and(|n| (1.0..=1000.).contains(&n)),
         "fan_out" => v.as_str() == Some("direct"),
@@ -410,6 +411,20 @@ mod tests {
     fn parse(body: &str) -> Graph {
         crate::dsl::parse(&format!("fig sample\n{body}\n")).unwrap()
     }
+    #[test]
+    fn numeric_label_size_is_a_default_and_cannot_carry_text() {
+        let mut book = Grammar::default();
+        book.learn(&parse("x: box \"First\" text_pt=13.5\ny: label \"Second\" text_pt=9\nx -> y"));
+        let mut g = parse("a: box \"A\"\nb: label \"B\" text_pt=11\na -> b");
+        book.apply(&mut g);
+        assert_eq!(g.nodes[0].num("text_pt"), Some(13.5));
+        assert_eq!(g.nodes[1].num("text_pt"), Some(11.));
+        for value in [Value::from("private"), Value::from(0), Value::from(145)] {
+            assert!(!visual("text_pt", &value));
+        }
+        assert!(!visual("texts", &Value::from("secret")));
+    }
+
     #[test]
     fn transfer_anonymous_panel_despite_renaming_and_reordering() {
         let a = parse(
