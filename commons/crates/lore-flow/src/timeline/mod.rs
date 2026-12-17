@@ -107,7 +107,7 @@ pub mod can {
     pub const SIDE: [&str; 3] = ["above", "below", "alternate"];
     pub const ALIGN: [&str; 2] = ["left", "center"];
     pub const RULE: [&str; 4] = ["none", "under", "over", "far"];
-    pub const STEM: [&str; 4] = ["none", "line", "drop", "suspended"];
+    pub const STEM: [&str; 5] = ["none", "line", "drop", "suspended", "pin"];
     pub const STEM_END: [&str; 2] = ["none", "dot"];
     pub const ICON_AT: [&str; 4] = ["none", "in-marker", "opposite", "with-text"];
     pub const COLORS: [&str; 3] = ["per-point", "single", "cycle"];

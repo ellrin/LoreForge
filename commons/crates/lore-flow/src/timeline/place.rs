@@ -490,6 +490,7 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let stem_len = match st.stem.kind.as_str() {
         "line" => st.stem.length * s,
         "drop" => 0.4 * mh,
+        "pin" => 0.4 * mh + st.stem.length * s,
         _ => 0.0,
     };
     // on a path the marker swings away from its text, so the way to the text crosses the other

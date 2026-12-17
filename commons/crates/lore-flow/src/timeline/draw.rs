@@ -320,9 +320,21 @@ impl Drawer<'_> {
                         self.push(&format!("{p}-stem-end"), o);
                     }
                 }
-                "drop" => {
+                "drop" | "pin" => {
+                    let mut tip = line[1];
+                    if st.stem.kind == "pin" {
+                        let dy = line[1].1 - line[0].1;
+                        tip.1 = line[0].1 + dy.signum() * (0.4 * m.h).min(dy.abs());
+                        if tip != line[1] && let Some(stroke) = self.line_of(&c, st.stem.weight * k) {
+                            self.push(&format!("{p}-leader"), seg("", tip, line[1], stroke));
+                            if st.stem.end == "dot" {
+                                let end = self.circle(line[1].0, line[1].1, 4. * k, solid(&c), None);
+                                self.push(&format!("{p}-stem-end"), end);
+                            }
+                        }
+                    }
                     let half = m.w * 0.4 / 2.0;
-                    let pts = [(line[0].0 - half, line[0].1), (line[0].0 + half, line[0].1), line[1]];
+                    let pts = [(line[0].0 - half, line[0].1), (line[0].0 + half, line[0].1), tip];
                     let o = poly("", &pts, true, solid(&c), None);
                     self.push(&format!("{p}-stem"), o);
                 }
@@ -940,6 +952,24 @@ mod tests {
             let badge = &find(&b, &format!("{name}-number-bg")).frame;
             assert!(((badge.y + badge.h) as f64 / 12700. - pt.marker.bottom()).abs() < 1e-3);
             assert_eq!(b.node_ids[&name], find(&b, &name).id);
+        }
+    }
+
+    #[test]
+    fn pin_length_changes_the_leader_and_preserves_the_marker_tip() {
+        let mut st = crate::timeline::style::parse(
+            "[marker]\nkind='circle'\nsize=40\n[stem]\nkind='pin'\nend='dot'\nweight=1", "pin"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        let t = spec();
+        for len in [10., 25., 45.] {
+            st.stem.length = len;
+            let plan = crate::timeline::place::plan(&t, &st, r(0., 0., 672., 357.));
+            let b = objects(&t, &st, &plan, &fonts(), 1);
+            assert!(has(&b, "p1-stem-end"));
+            let height = |part| find(&b, part).frame.h as f64 / 12700.;
+            assert!((height("p1-stem") - 16. * plan.scale).abs() < 0.001);
+            assert!((height("p1-leader") - len * plan.scale).abs() < 0.001);
         }
     }
 
