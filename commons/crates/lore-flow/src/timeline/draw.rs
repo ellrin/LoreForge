@@ -372,6 +372,15 @@ impl Drawer<'_> {
             }
         }
         let main = match st.marker.kind.as_str() {
+            "stack" => {
+                let shift = m.h * 0.08;
+                let back = Rect::new(m.x, m.y, m.w - shift, m.h * 0.72);
+                let front = Rect::new(m.x + shift, m.y + shift, back.w, back.h);
+                let deep = shade(fill.as_deref().unwrap_or(&pc), -0.22);
+                let o = self.rounded(&back, st.marker.radius, Paint::solid(&deep), None);
+                self.push(&format!("{p}-back"), o);
+                self.rounded(&front, st.marker.radius, self.fill(&fill), self.line_of(&line, lw))
+            }
             "square" | "block" | "flag" => self.rounded(m, st.marker.radius, self.fill(&fill), self.line_of(&line, lw)),
             "circle" => shape("", "ellipse", m.x, m.y, m.w, m.h, self.fill(&fill), self.line_of(&line, lw)),
             "ring" => self.circle(cx, cy, m.w.min(m.h) * 0.5, self.fill(&fill), None),
@@ -379,6 +388,18 @@ impl Drawer<'_> {
         };
         let id = self.push(&p, main);
         self.out.node_ids.insert(p.clone(), id);
+        if st.marker.kind == "stack" && m.h > 0. {
+            let d = m.h * 0.30;
+            let y = m.bottom() - d / 2.;
+            let ink = shade(fill.as_deref().unwrap_or(&pc), -0.25);
+            let badge = self.circle(cx, y, d, Paint::solid(&ink), None);
+            self.push(&format!("{p}-number-bg"), badge);
+            let text = n.to_string();
+            let size = d * 0.58_f64.min(1.35 / text.len() as f64);
+            let ty = self.ty(size, true, if dark(&ink) { "FFFFFF" } else { "181818" });
+            let slot = Slot { rect: Rect::new(cx - d / 2., y - d / 2., d, d), text, size };
+            self.text(&format!("{p}-number"), &slot, &ty, "ctr", "ctr");
+        }
         if st.marker.kind == "ring" {
             let rings = st.marker.rings;
             let d = m.w.min(m.h);
@@ -881,6 +902,24 @@ mod tests {
                 assert!((pg.marker.y + pg.marker.h / 2. - plan.axis.y).abs() < 1e-6);
             }
             assert!(has(&built, "axis-end"));
+        }
+    }
+
+    #[test]
+    fn stacked_dates_keep_the_ordinal_and_shadow_inside_the_planned_marker() {
+        let st = crate::timeline::style::parse(
+            "[axis]\nkind='joins'\n[marker]\nkind='stack'\nsize=58\n[time]\nat='in-marker'", "stack"
+        ).unwrap();
+        assert!(st.cannot.is_empty());
+        let t = spec();
+        let plan = crate::timeline::place::plan(&t, &st, r(0., 0., 700., 360.));
+        let b = objects(&t, &st, &plan, &fonts(), 1);
+        for (i, pt) in plan.points.iter().enumerate() {
+            let name = format!("p{}", i + 1);
+            assert!(has(&b, &format!("{name}-number")) && has(&b, &format!("{name}-back")));
+            let badge = &find(&b, &format!("{name}-number-bg")).frame;
+            assert!(((badge.y + badge.h) as f64 / 12700. - pt.marker.bottom()).abs() < 1e-3);
+            assert_eq!(b.node_ids[&name], find(&b, &name).id);
         }
     }
 

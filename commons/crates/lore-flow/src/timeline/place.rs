@@ -449,7 +449,8 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
     let ts = st.time.size * s;
     let time_txt = p.time.trim();
     let mh = st.marker.size * s;
-    let mw = if matches!(st.marker.kind.as_str(), "block" | "flag") { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
+    let mw = if matches!(st.marker.kind.as_str(), "block" | "flag" | "stack") { mh.max(text::width(time_txt, ts) + 12.0 * s) } else { mh };
+    let mw = if st.marker.kind == "stack" { mw.max(mh * 1.45) } else { mw };
     // in a band the marker bites its edge; on a swinging path it sits away from its text
     // Only change the perpendicular coordinate. Keep the same day anchors,
     // including for date-spaced charts, and let normal fitting measure the
@@ -526,6 +527,9 @@ fn point(e: &Env, p: &super::Point, i: usize, x: f64) -> PointGeom {
                 let l = x - other_w / 2.0;
                 let dx = clamp_dx(l, other_w, rl, rr);
                 time = Some(time_slot(Rect::new(l + dx, y, other_w, h)));
+            }
+            "in-marker" if st.marker.kind == "stack" => {
+                time = Some(time_slot(Rect::new(marker.x + mh * 0.08, marker.y + mh * 0.08, mw - mh * 0.08, mh * 0.68)));
             }
             "in-marker" => time = Some(time_slot(marker)),
             "in-axis" => {
