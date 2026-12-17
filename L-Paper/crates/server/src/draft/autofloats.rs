@@ -681,6 +681,12 @@ pub(crate) fn upgrade_existing_captions(dir: &Path, sess: &Session) -> Vec<Strin
             let Some(rich) = rich_map.get(&label) else { continue };
             let Some((a, b)) = last_caption_span(para) else { continue };
             let cur = para[a..b].trim();
+            // A compact data-driven caption can be only three words. Never
+            // re-expand it, or a directly edited plot, on subsequent passes.
+            let stem = lore_plot::figure::stem_of(label.split_once(':').map_or(&label[..], |(_, name)| name));
+            if dir.join("figures").join(format!("{stem}.plot.json")).is_file() {
+                continue;
+            }
             let cur_words = cur.split_whitespace().count();
             let rich_words = rich.split_whitespace().count();
             if cur_words <= 3 && cur != rich.as_str() && rich_words > cur_words {
@@ -1551,6 +1557,8 @@ async fn generate_flow_pdf(
 
 #[path = "limits.rs"]
 mod limits;
+#[path = "plot_caption.rs"]
+mod plot_caption;
 
 // Two panels can share the first measure yet draw different comparisons,
 // intervals or chart types. Drop exact repeats only, keeping display order.
@@ -1587,10 +1595,15 @@ async fn generate_plot_pdf(
     it: &PlannedFloat,
     caption: &str,
     stem: &str,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
     if is_valid_pdf(&existing) {
-        return Ok(format!("figures/{stem}.pdf"));
+        let side = existing.with_extension("plot.json");
+        let raw = std::fs::read_to_string(&side).map_err(|_| "已有 PDF 缺少可驗證的圖表規格，已保留原檔")?;
+        let spec = lore_plot::Spec::from_json(&raw).map_err(|e| e.to_string())?;
+        lore_plot::publication::check(&spec)?;
+        let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
+        return Ok((format!("figures/{stem}.pdf"), bound));
     }
 
     let home = crate::loreforge_home();
@@ -1657,6 +1670,8 @@ async fn generate_plot_pdf(
 
     limits::bind(&mut spec, sess)?;
     lore_plot::publication::check(&spec)?;
+    let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
+    spec.caption = bound.clone();
     let figs = dir.join("figures");
     let stem_save = stem.to_string();
     let styles_arr = styles_val["styles"].clone();
@@ -1669,7 +1684,7 @@ async fn generate_plot_pdf(
     .await
     .map_err(|e| e.to_string())??;
 
-    Ok(format!("figures/{}", saved.file))
+    Ok((format!("figures/{}", saved.file), bound))
 }
 
 // ── Main entry points ───────────────────────────────────────────────────────
@@ -2497,8 +2512,9 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
         match generate_plot_pdf(s, sess, dir, &plot_tables, &enriched, &rich_caption, &stem).await {
-            Ok(rel_pdf) => {
-                let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+            Ok((rel_pdf, bound)) => {
+                let caption_tex = lore_notation::unicode::prose_to_latex(&bound);
+                let block = lore_plot::figure::figure_block(&rel_pdf, &caption_tex, &it.label, cap_above);
                 let _ = crate::paper::ensure_packages(dir, &["graphicx".to_string()]);
                 match place_or_replace_float(dir, &it.label, &block) {
                     Ok(_) => report.figures_built.push(it.label.clone()),
@@ -2514,8 +2530,8 @@ pub(crate) async fn materialize_figures_in(
         }
     }
 
-    // Final caption pass in case any float still carries a terse caption.
-    let _ = upgrade_existing_captions(dir, sess);
+    // Existing slugs were upgraded before selection. Do not put the plan back
+    // over a newly bound comparison caption.
     report
 }
 
@@ -2867,6 +2883,13 @@ end"#.to_string();
         assert!(after.contains("\\caption{Development-set AUROC and F1 comparison across five candidate backbones.}"), "{after}");
         assert!(after.contains("\\caption{Already a complete detailed English caption describing the ROC curve.}"), "{after}");
 
+        // A short comparison with a plot sidecar is no longer a draft slug.
+        let short = after.replace("Development-set AUROC and F1 comparison across five candidate backbones.", "Accuracy by group.");
+        std::fs::create_dir_all(d.join("figures")).unwrap();
+        std::fs::write(d.join("figures/dev-comp.plot.json"), "{}").unwrap();
+        std::fs::write(d.join("sections/results.tex"), &short).unwrap();
+        assert!(upgrade_existing_captions(&d, &sess).is_empty());
+        assert_eq!(std::fs::read_to_string(d.join("sections/results.tex")).unwrap(), short);
         // Idempotent second run upgrades nothing.
         assert!(upgrade_existing_captions(&d, &sess).is_empty());
         let _ = std::fs::remove_dir_all(&d);
