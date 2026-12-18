@@ -134,6 +134,21 @@ pub(crate) fn paper_section(dir: &Path, section: &str) -> Option<paper::Section>
     all.iter().find(|s| role(s) == want).or_else(|| if want == "methods" { all.iter().find(|s| matches!(role(s), "data" | "experiments")) } else { None }).cloned()
 }
 
+/// Role detection also matches topic keywords. Only literal aliases of the
+/// parent heading are redundant, so keep descriptive titles in that role.
+fn repeats_section_heading(section: &str, title: &str) -> bool {
+    let text = pc_core::text::strip_latex(title).replace('&', " and ");
+    let title = text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    match title.as_str() {
+        "introduction" => section == "introduction",
+        "method" | "methods" | "methodology" | "materials and methods" | "patients and methods" | "subjects and methods" => section == "methods",
+        "result" | "results" => section == "results",
+        "discussion" => section == "discussion",
+        "conclusion" | "conclusions" => section == "conclusion",
+        _ => false,
+    }
+}
+
 /// A drafted section as the paragraphs of its paper section, the outline's subsections as
 /// `\subsection{…}` before their first paragraph.
 fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<String> {
@@ -148,7 +163,7 @@ fn section_paragraphs(sess: &Session, d: &ds::DraftSection, paper: bool) -> Vec<
             .and_then(|o| o.subsection.clone())
             // Never emit a redundant \subsection{Materials and Methods} inside \section{Method}
             // or \subsection{Conclusions} inside \section{Conclusion}.
-            .filter(|s| vp::canonical_role(s) != sec_role)
+            .filter(|s| !repeats_section_heading(sec_role, s))
             // The planner's section title is an author-facing label. A
             // single-block projection can reuse it as a fallback heading.
             // Do not leak that label into English paper text. Leave book
@@ -718,6 +733,28 @@ mod tests {
 
     fn draft(sec: &str, texts: &[&str]) -> DraftSection {
         DraftSection { section: sec.into(), paras: texts.iter().enumerate().map(|(i, t)| DraftPara { para: format!("{sec}{i}"), text: (*t).into(), ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn descriptive_headings_survive_even_when_they_share_the_parent_role() {
+        for (section, title, keep) in [
+            ("Methods", "Materials and Methods", false),
+            ("Methods", "METHOD", false),
+            ("Methods", "Design of the Sampling Grid", true),
+            ("Methods", "Model Selection Criteria", true),
+            ("Results", "Results by Region", true),
+            ("Discussion", "Discussion of Seasonal Variation", true),
+            ("Conclusion", "Conclusions", false),
+        ] {
+            let mut s = Session::default();
+            s.outline.push(OutlineSection {
+                section: section.into(), subsection: Some(title.into()),
+                paras: vec![OutlinePara { id: format!("{section}0"), ..Default::default() }], confirmed: true,
+            });
+            let out = section_paragraphs(&s, &draft(section, &["Text."]), true);
+            assert_eq!(out.contains(&format!(r"\subsection{{{title}}}")), keep, "{title}");
+            assert_eq!(out.last().unwrap(), "Text.");
+        }
     }
 
     #[test]
