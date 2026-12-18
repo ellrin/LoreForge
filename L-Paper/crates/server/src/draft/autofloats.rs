@@ -2483,6 +2483,7 @@ pub(crate) async fn materialize_figures_in(
                         report.warnings.push(format!("{} · {msg}", it.label));
                     }
                     let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+                    let block = super::topaper::flow_placement(&block, &it.label);
                     let _ = pc_core::paper::ensure_packages(dir, &["graphicx".to_string()]);
                     match place_or_replace_float(dir, &it.label, &block) {
                         Ok(_) => report.figures_built.push(it.label.clone()),

@@ -253,6 +253,21 @@ fn float_label(tex: &str) -> Option<&str> {
     (!lbl.is_empty()).then_some(lbl)
 }
 
+/// A tall diagram cannot occupy a top-only float when its caption pushes
+/// the block above the class's top fraction. It then stalls every later
+/// figure. Allow a float page without shrinking the diagram or its labels.
+/// Never migrate a custom placement or an unrelated author figure.
+pub(super) fn flow_placement(block: &str, label: &str) -> String {
+    if label.is_empty() || !block.contains(&format!("\\label{{{label}}}"))
+        || !block.contains(r"\includegraphics[width=\linewidth]{figures/") {
+        return block.into();
+    }
+    if let Some(body) = block.strip_prefix(r"\begin{figure}[t]") {
+        return format!("\\begin{{figure}}[!htbp]{body}");
+    }
+    block.into()
+}
+
 /// Place each float immediately after the first prose paragraph in `paras` that cites its `\label{...}`
 /// (preserving order when multiple floats are first cited in the same paragraph). Floats with no
 /// matching reference in this section are appended at the end.
@@ -448,6 +463,15 @@ pub(crate) fn place_with_profile(
             }
         }
         let mut all_floats = floats;
+        if let Some(plan) = &sess.figures {
+            for flow in plan.items.iter().filter(|f| f.tool == "flow") {
+                for block in &mut all_floats {
+                    if block.starts_with(r"egin{figure}[t]") {
+                        *block = flow_placement(block, &flow.label);
+                    }
+                }
+            }
+        }
         all_floats.extend(stand_ins);
         target.paragraphs = interleave_floats_near_first_ref(paras, all_floats);
         pc_core::open::write_section(dir, &target)?;
@@ -944,4 +968,16 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn generated_flow_allows_float_pages_without_changing_manual_placement() {
+    let diagram = lore_plot::figure::figure_block("figures/diagram.pdf", "Workflow", "fig:x", false);
+    let changed = flow_placement(&diagram, "fig:x");
+    assert_eq!(changed, diagram.replacen("[t]", "[!htbp]", 1));
+    assert_eq!(flow_placement(&changed, "fig:x"), changed);
+    assert_eq!(flow_placement(&diagram, "fig:y"), diagram);
+    let manual = diagram.replace("[t]", "[H]");
+    assert_eq!(flow_placement(&manual, "fig:x"), manual);
 }
