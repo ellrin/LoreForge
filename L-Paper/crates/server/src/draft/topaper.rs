@@ -472,7 +472,7 @@ pub(crate) fn place_with_profile(
         if let Some(plan) = &sess.figures {
             for flow in plan.items.iter().filter(|f| f.tool == "flow") {
                 for block in &mut all_floats {
-                    if block.starts_with(r"egin{figure}[t]") {
+                    if block.contains(&format!("\\label{{{}}}", flow.label)) {
                         *block = flow_placement(block, &flow.label);
                     }
                 }
