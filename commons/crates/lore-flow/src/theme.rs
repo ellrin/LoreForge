@@ -14,6 +14,9 @@ pub struct Theme {
     /// Transient print setting for a whole figure, never a per-model override.
     #[serde(skip)]
     pub print_art: Option<f64>,
+    /// A page grid aligns ports directly and can measure each label strip once.
+    #[serde(skip)]
+    pub compact_rows: bool,
     pub id: String,
     #[serde(default)]
     pub name: String,

@@ -808,6 +808,7 @@ fn apply_typeset(v: &Value, graph: &mut Graph, theme: &mut Theme) {
         theme.space.gap_y *= k;
         theme.space.panel_gap *= k;
     }
+    theme.compact_rows = v["compact_rows"].as_bool().unwrap_or_default();
     theme.print_art = v["art_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
     let chart = v["chart_scale"].as_f64().filter(|x| (1.0..=3.0).contains(x));
     for n in &mut graph.nodes {

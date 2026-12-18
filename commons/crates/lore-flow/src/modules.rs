@@ -2710,9 +2710,10 @@ pub fn make(node: &Node, cx: &Ctx) -> Body {
     // and the words above start `label_rise` higher, so they stand on one line over the row's
     // tallest picture
     let rise = if above.is_empty() { 0.0 } else { n.num("label_rise").unwrap_or(0.0).max(0.0) };
-    let strip = if cx.symmetric { (top + rise).max(bottom + drop) } else { top + rise };
+    let symmetric = cx.symmetric && !cx.theme.compact_rows;
+    let strip = if symmetric { (top + rise).max(bottom + drop) } else { top + rise };
     let mut objs = Vec::new();
-    let (w, h) = (core.w, core.h + strip + if cx.symmetric { strip } else { bottom + drop });
+    let (w, h) = (core.w, core.h + strip + if symmetric { strip } else { bottom + drop });
     let mid = main_middle(&core.objs, core.art.unwrap_or((0.0, 0.0, core.w, core.h)));
     // the port: the drawn picture, without the words above and below it, centred on the body's
     // middle line so lines on the left and right meet the picture's middle
@@ -2790,6 +2791,24 @@ pub fn place(body: Body, name: &str, x: f64, y: f64, first_id: u32) -> (Object, 
 #[cfg(test)]
 mod align_tests {
     use super::*;
+
+    #[test]
+    fn compact_page_rows_preserve_the_picture_and_reserve_its_label_once() {
+        let measure = |compact_rows| {
+            let mut theme = Theme::classic_bw();
+            theme.compact_rows = compact_rows;
+            let node = Node { module: "image-stack".into(), label: "Input".into(), ..Node::default() };
+            make(&node, &Ctx {
+                theme: &theme, vars: &Vars::default(), math: &text::NoMath,
+                lib: &Library::default(), k: 1., symmetric: true, image_size: &no_images,
+            })
+        };
+        let (a, b) = (measure(false), measure(true));
+        assert!(a.h > b.h && b.h > b.art.3);
+        assert_eq!((a.w, a.art.2, a.art.3), (b.w, b.art.2, b.art.3));
+        assert!((b.cy - b.art.1 - b.art.3 / 2.).abs() < 0.01);
+        assert_eq!(a.objs.len(), b.objs.len());
+    }
 
     #[test]
     fn an_embedded_label_uses_the_node_size_without_resizing_its_frame() {
