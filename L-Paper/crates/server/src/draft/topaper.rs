@@ -84,11 +84,17 @@ pub(crate) fn abstract_para(sess: &Session, key_value: &str) -> ds::OutlinePara 
             en.push(format!("{} ({})", line.trim(), c.home));
         }
     }
-    // what the outline's Methods and Results say, first point of each paragraph
-    for o in sess.outline.iter().filter(|o| o.section == "Methods" || o.section == "Results") {
+    // For an in-progress manuscript use the plan only where there is no
+    // written paragraph. Never feed a previous abstract back into its own input.
+    for o in sess.outline.iter().filter(|o| matches!(o.section.as_str(), "Methods" | "Results" | "Conclusion")) {
+        let draft = sess.drafts.iter().find(|d| d.section == o.section && !super::stale(d));
         for p in &o.paras {
-            if let Some(first) = p.en.first() {
-                en.push(format!("{} — {first}", o.section));
+            let written = draft.and_then(|d| d.paras.iter().find(|q| !p.id.is_empty() && q.para == p.id))
+                .map(|q| q.text.trim()).filter(|t| !t.is_empty());
+            if let Some(prose) = written {
+                en.push(format!("{} (draft): {prose}", o.section));
+            } else if let Some(first) = p.en.first() {
+                en.push(format!("{} (plan): {first}", o.section));
             }
         }
     }
@@ -113,7 +119,7 @@ pub(crate) fn abstract_rules(v: &Venue) -> String {
     format!(
         "\nThis is the ABSTRACT: one unstructured paragraph of {lo}–{hi} words, no headings, no citations, no equations, \
 no figure or table references, every abbreviation spelled out at first use. Background in one or two sentences, then the aim, \
-the materials and methods, the main results with their numbers, and the conclusion.\n"
+the materials and methods, the main results with their numbers, and the conclusion. Use the current manuscript to distinguish hypotheses, exploratory results and completed evaluations. State which evaluations remain pending in words. Omit unmeasured metrics from this summary and never describe a placeholder as a value.\n"
     )
 }
 
@@ -980,4 +986,21 @@ fn generated_flow_allows_float_pages_without_changing_manual_placement() {
     assert_eq!(flow_placement(&diagram, "fig:y"), diagram);
     let manual = diagram.replace("[t]", "[H]");
     assert_eq!(flow_placement(&manual, "fig:x"), manual);
+}
+
+#[cfg(test)]
+#[test]
+fn summary_reads_written_comparisons_and_falls_back_only_for_unwritten_plans() {
+    let mut session = Session::default();
+    let point = |id: &str| ds::OutlinePara { id: id.into(), en: vec![format!("planned {id}")], ..Default::default() };
+    session.outline.push(ds::OutlineSection {
+        section: "Results".into(), paras: vec![point("p1"), point("p2")], ..Default::default()
+    });
+    session.drafts.push(ds::DraftSection {
+        section: "Results".into(),
+        paras: vec![ds::DraftPara { para: "p1".into(), text: "Actual observation".into(), ..Default::default() }],
+        ..Default::default()
+    });
+    let points = abstract_para(&session, "").en.join(" ");
+    assert!(points.contains("Actual observation") && points.contains("planned p2") && !points.contains("planned p1"));
 }
