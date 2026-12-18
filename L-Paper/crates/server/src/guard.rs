@@ -10,6 +10,7 @@
 
 pub(crate) mod capacity;
 pub(crate) mod recap;
+pub(crate) mod reviewer;
 
 use lore_notation::punct::{self, Guard, ParagraphRange};
 use pc_core::profile::Rule;

@@ -3466,6 +3466,10 @@ async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
 
 #[derive(Deserialize)]
 struct AuditEdit {
+    /// Additional paragraph-specific review notes, never replacements for prose.
+    #[serde(default)]
+    comments: Vec<ds::Finding>,
+    #[serde(default)]
     /// Finding id → resolved.
     resolved: std::collections::HashMap<String, bool>,
 }
@@ -3474,6 +3478,10 @@ async fn put_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
+    if !b.comments.is_empty() {
+        let current = reading(sess.clone());
+        tri!(crate::guard::reviewer::append(&mut sess.audit, &current.drafts, b.comments).map_err(|e| bad(&e)));
+    }
     for f in &mut sess.audit {
         if let Some(r) = b.resolved.get(&f.id) {
             f.resolved = *r;
