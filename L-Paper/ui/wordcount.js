@@ -167,24 +167,22 @@ const PCWords = (() => {
   // ── status bar button and popover ──
   let btn = null, pop = null, lastSummary = null, selRaf = 0;
 
+  // Title and abstract editors are fields, outside the paragraph elements.
   function selectedWordCount() {
     if (!state.paper) return null;
-    const paperEl = $("#paper");
-    if (!paperEl) return null;
-    const activeEl = document.activeElement;
-    if (activeEl?.matches?.(".para textarea") && paperEl.contains(activeEl)) {
-      if (activeEl.selectionEnd <= activeEl.selectionStart) return null;
-      const raw = activeEl.value.slice(activeEl.selectionStart, activeEl.selectionEnd);
-      if (!raw.trim()) return null;
-      const c = prose(raw);
-      return n(c) > 0 ? c : null;
+    const paper = $("#paper");
+    if (!paper) return null;
+    const field = document.activeElement;
+    let raw;
+    if (field?.matches?.("textarea, input")) {
+      if (!paper.contains(field) || field.selectionEnd <= field.selectionStart) return null;
+      raw = field.value.slice(field.selectionStart, field.selectionEnd);
+    } else {
+      const sel = window.getSelection?.();
+      if (!sel || sel.isCollapsed || !paper.contains(sel.anchorNode) || !paper.contains(sel.focusNode)) return null;
+      raw = sel.toString();
     }
-    const sel = window.getSelection?.();
-    if (!sel || sel.isCollapsed || !sel.anchorNode || !paperEl.contains(sel.anchorNode)) return null;
-    const raw = String(sel);
-    if (!raw.trim()) return null;
-    const c = prose(raw);
-    return n(c) > 0 ? c : null;
+    return raw.trim() ? prose(raw) : null;
   }
 
   function label(b, s) {
@@ -194,9 +192,9 @@ const PCWords = (() => {
     const over = limits().total != null && n(s.total) > limits().total;
     if (selCount) {
       b.append(
-        el("span", "wc-sel", `選取 ${fmt(selCount)}`),
+        el("span", "wc-sel", `選取 ${fmt(selCount)} 字`),
         " / ",
-        el("span", over ? "wc-over" : "", `總計 ${fmt(s.total)} 字`),
+        el("span", over ? "wc-over" : "", `全文 ${fmt(s.total)} 字`),
         el("span", "wc-caret", " ▴"),
       );
       b.title = [kinds(selCount) ? `選取：${kinds(selCount)}` : "", kinds(s.total) ? `全文：${kinds(s.total)}` : ""].filter(Boolean).join("\n");
@@ -222,15 +220,11 @@ const PCWords = (() => {
   }
 
   document.addEventListener("selectionchange", scheduleSelUpdate);
-  document.addEventListener("select", (e) => {
-    if (e.target.matches?.(".para textarea")) scheduleSelUpdate();
-  }, true);
-  document.addEventListener("mouseup", (e) => {
-    if (e.target.matches?.(".para textarea")) scheduleSelUpdate();
-  }, true);
-  document.addEventListener("keyup", (e) => {
-    if (e.target.matches?.(".para textarea")) scheduleSelUpdate();
-  }, true);
+  for (const event of ["select", "mouseup", "keyup", "input", "focusout"]) {
+    document.addEventListener(event, (e) => {
+      if (e.target.matches?.("#paper textarea, #paper input")) scheduleSelUpdate();
+    }, true);
+  }
 
   /** The words part of the status bar: a button opening the popover. */
   function button() {
