@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use le_server::store::{DEFAULT_WIN, MAX_WIN, MIN_WIN, WindowPatch};
+use le_server::store::{DEFAULT_WIN_H, DEFAULT_WIN_W, MAX_WIN, MIN_WIN, WindowPatch};
 use le_server::{DesktopEvent, DesktopHook, Shared};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -27,8 +27,8 @@ const BUBBLE: f64 = 64.0;
 /// The open window's default size: figure + dialogue panel. The same numbers are `--win-w` /
 /// `--win-h` in `web/styles.css` (a test checks they agree). The user can resize it between
 /// `MIN_WIN` and `MAX_WIN` (le-server `store`); the size is remembered in `state.toml`.
-const WIN_W: f64 = DEFAULT_WIN;
-const WIN_H: f64 = DEFAULT_WIN;
+const WIN_W: f64 = DEFAULT_WIN_W;
+const WIN_H: f64 = DEFAULT_WIN_H;
 /// Distance of the default bubble from the screen's corner.
 const MARGIN: f64 = 24.0;
 /// Moves within this time after the app placed the window itself are not the user's.

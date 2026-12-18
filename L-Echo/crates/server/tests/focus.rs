@@ -601,3 +601,26 @@ async fn a_reply_that_begins_with_the_mark_is_a_draft_he_confirms() {
     let turns = t.fake.turns.lock().unwrap().clone();
     assert_eq!((turns.len(), &turns[0].record), (1, &json!({ "turn": 7 })));
 }
+
+#[tokio::test]
+async fn app_turn_carries_short_cross_app_memory_when_switching_apps() {
+    let (t, mock) = T::mock(vec!["好的，接續剛剛在 L-Paper 的討論。".into()]);
+    t.json("POST", "/api/focus", Some(report("lr"))).await;
+    *t.fake.brief.lock().unwrap() = Some(Ok(brief()));
+    let body = json!({
+        "messages": [
+            { "role": "user", "text": "我的摘要第一句太長了", "app": "pc", "app_name": "L-Paper", "doc_title": "Draft 1" },
+            { "role": "assistant", "text": "可以先刪掉開頭的鋪陳。", "app": "pc", "app_name": "L-Paper", "doc_title": "Draft 1" },
+            { "role": "user", "text": "這篇論文是怎麼寫摘要第一句的？", "app": "lr", "app_name": "L-Reader", "doc_title": "A Paper" }
+        ],
+        "app": { "function": "ask" }
+    });
+    let (s, _) = t.raw("POST", "/api/chat", Some(body)).await;
+    assert_eq!(s, StatusCode::OK);
+    let seen = mock.seen.lock().unwrap();
+    let sys = &seen[0].system;
+    assert!(sys.contains("跨應用程式脈絡"), "{sys}");
+    assert!(sys.contains("L-Paper（Draft 1）"), "{sys}");
+    assert!(sys.contains("L-Reader（A Paper）"), "{sys}");
+    assert!(sys.contains("可以先刪掉開頭的鋪陳"));
+}

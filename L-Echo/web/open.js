@@ -15,11 +15,12 @@
   }
 
   function row() {
-    if (O.row?.isConnected) return O.row;
-    const line = document.getElementById("line");
-    if (!line) return null;
+    const target = window.LoreEcho?.activeMsgRow?.();
+    if (O.row?.isConnected && (!target || O.row.parentElement === target)) return O.row;
+    O.row?.remove();
     O.row = el("div", { class: "opens", id: "opens", hidden: "" });
-    line.after(O.row);
+    if (target) target.append(O.row);
+    else document.getElementById("form")?.before(O.row);
     return O.row;
   }
 

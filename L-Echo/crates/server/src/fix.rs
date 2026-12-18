@@ -278,7 +278,7 @@ mod tests {
     use super::*;
 
     fn t(role: &str, text: &str) -> Turn {
-        Turn { role: role.into(), text: text.into() }
+        Turn { role: role.into(), text: text.into(), ..Default::default() }
     }
 
     #[test]

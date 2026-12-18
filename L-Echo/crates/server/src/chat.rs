@@ -39,16 +39,31 @@ pub const BREVITY_RULE: &str = "說話規則：每次只回 1 到 3 句短句，
 英文就用口語英文，其他時候用口語的台灣繁體中文。不要列點、標題或 Markdown。使用者說「詳細一點」或明確要求解釋時，才展開成完整的說明。";
 /// Turns sent to the model (the oldest are left out).
 pub const MAX_TURNS: usize = 40;
+/// Maximum recent turns from *other* Lore apps kept as cross-app short-term memory.
+pub const CROSS_APP_TURNS: usize = 6;
+/// Maximum characters per cross-app memory line.
+pub const CROSS_APP_TURN_CHARS: usize = 220;
+/// Maximum total characters of the cross-app memory summary injected into a prompt.
+pub const CROSS_APP_TOTAL_CHARS: usize = 1200;
 /// Characters per message.
 pub const MAX_CHARS: usize = 8000;
 /// Local engines: a little livelier than the drafting tasks.
 const LOCAL_TEMPERATURE: f32 = 0.6;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Turn {
     pub role: String,
     #[serde(alias = "content")]
     pub text: String,
+    /// Lore app short id when this turn happened ("" = free chat, None = legacy/untagged caller).
+    #[serde(default)]
+    pub app: Option<String>,
+    /// Display name of the app when this turn happened (e.g. "L-Reader", "L-Paper", "自由對話").
+    #[serde(default)]
+    pub app_name: Option<String>,
+    /// Active document title when this turn happened (optional).
+    #[serde(default)]
+    pub doc_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,6 +225,127 @@ pub fn transcript(turns: &[Turn]) -> Result<Vec<Message>, String> {
     }
 }
 
+/// Format an app + optional document label like `L-Paper（《論文》）` or `L-Paper`.
+fn app_label(app: &str, name: Option<&str>, doc: Option<&str>) -> String {
+    let base = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if app.is_empty() { "自由對話" } else { app });
+    let title = doc.map(str::trim).filter(|s| !s.is_empty()).map(|s| clip(s, 60));
+    match title {
+        Some(t) if !app.is_empty() => format!("{base}（{t}）"),
+        _ => base.to_string(),
+    }
+}
+
+/// Build a concise cross-app memory note for an app-specific `Talk` turn (`app_chat`),
+/// so Echo remembers recent turns from other Lore apps without keeping too much history.
+/// Returns `None` when callers omit `app` tags or when there are no recent turns from another app.
+pub fn cross_app_note(turns: &[Turn], current_app: &str, current_name: &str, current_doc: &str) -> Option<String> {
+    let prior = if turns.len() > 1 { &turns[..turns.len() - 1] } else { &[] };
+    if !prior.iter().any(|t| t.app.is_some()) {
+        return None;
+    }
+    let mut picked: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    let mut last_other_label: Option<String> = None;
+    for t in prior.iter().rev() {
+        let Some(app) = t.app.as_deref() else { continue };
+        if app == current_app {
+            continue;
+        }
+        let text = t.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let who = match t.role.as_str() {
+            "user" => "使用者",
+            "assistant" => "你",
+            _ => continue,
+        };
+        let src = app_label(app, t.app_name.as_deref(), t.doc_title.as_deref());
+        if last_other_label.is_none() {
+            last_other_label = Some(src.clone());
+        }
+        let line = format!("- [{src}] {who}：{}", clip(&text.replace('\n', " "), CROSS_APP_TURN_CHARS));
+        let len = line.chars().count();
+        if !picked.is_empty() && used_chars + len > CROSS_APP_TOTAL_CHARS {
+            break;
+        }
+        used_chars += len;
+        picked.push(line);
+        if picked.len() >= CROSS_APP_TURNS {
+            break;
+        }
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    picked.reverse();
+    let now = app_label(current_app, Some(current_name), Some(current_doc));
+    let from = last_other_label.unwrap_or_else(|| "其他應用程式".into());
+    Some(format!(
+        "【跨應用程式脈絡】使用者稍早在 {from} 和你對話，現在切換到 {now}。\n以下是剛才在別的應用程式的簡短對話紀錄（僅供自然銜接脈絡，不要重複覆誦，請專注回應目前 {now} 的需求）：\n{}",
+        picked.join("\n")
+    ))
+}
+
+/// Build a concise environment/transition note for regular L-Echo chat (`chat_post`), where the
+/// transcript itself already carries the recent messages. Tells Echo which Lore app is active now
+/// and whether the user just switched from another app.
+pub fn transition_note(turns: &[Turn], current_app: Option<&str>, current_name: Option<&str>, current_doc: Option<&str>) -> Option<String> {
+    let cur_app = current_app.unwrap_or("");
+    let cur_label = app_label(cur_app, current_name, current_doc);
+    let prior = if turns.len() > 1 { &turns[..turns.len() - 1] } else { &[] };
+    let prev = prior.iter().rev().find_map(|t| {
+        let a = t.app.as_deref()?;
+        if a != cur_app {
+            Some(app_label(a, t.app_name.as_deref(), t.doc_title.as_deref()))
+        } else {
+            None
+        }
+    });
+    match (current_app, prev) {
+        (Some(_), Some(from)) => Some(format!(
+            "【目前環境】使用者稍早在 {from} 和你對話，現在切換到 {cur_label}。請自然延續剛剛的脈絡，並以目前在 {cur_label} 的情境回應。"
+        )),
+        (None, Some(from)) => Some(format!(
+            "【目前環境】使用者稍早在 {from} 和你對話，現在回到自由對話。請自然延續剛剛的脈絡。"
+        )),
+        (Some(_), None) => Some(format!(
+            "【目前環境】使用者目前正在使用 {cur_label}。"
+        )),
+        (None, None) => None,
+    }
+}
+
+/// Keep a bounded recent window of turns for regular chat: all recent turns from the current app
+/// (up to [`MAX_TURNS`]), while capping older turns from *other* apps to [`CROSS_APP_TURNS`] so
+/// cross-app memory stays fresh and concise.
+pub fn transcript_for_app(turns: &[Turn], current_app: Option<&str>) -> Result<Vec<Message>, String> {
+    if !turns.iter().any(|t| t.app.is_some()) {
+        return transcript(turns);
+    }
+    let cur = current_app.unwrap_or("");
+    let mut kept_other = 0usize;
+    let mut keep = vec![false; turns.len()];
+    for (i, t) in turns.iter().enumerate().rev() {
+        let is_cur = i + 1 == turns.len() || t.app.as_deref() == Some(cur);
+        if is_cur {
+            keep[i] = true;
+        } else if kept_other < CROSS_APP_TURNS && !t.text.trim().is_empty() {
+            keep[i] = true;
+            kept_other += 1;
+        }
+    }
+    let filtered: Vec<Turn> = turns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| keep[i].then(|| t.clone()))
+        .collect();
+    transcript(&filtered)
+}
+
 /// The request for `le-chat`: the example turns, then the conversation.
 pub fn request(c: &Character, messages: Vec<Message>) -> LlmRequest {
     let mut all = example_turns(c);
@@ -367,7 +503,59 @@ mod tests {
     use super::*;
 
     fn t(role: &str, text: &str) -> Turn {
-        Turn { role: role.into(), text: text.into() }
+        Turn { role: role.into(), text: text.into(), app: None, app_name: None, doc_title: None }
+    }
+
+    fn t_app(role: &str, text: &str, app: &str, name: &str, doc: &str) -> Turn {
+        Turn {
+            role: role.into(),
+            text: text.into(),
+            app: Some(app.into()),
+            app_name: Some(name.into()),
+            doc_title: Some(doc.into()),
+        }
+    }
+
+    #[test]
+    fn cross_app_note_summarizes_recent_turns_from_other_apps_only() {
+        // Legacy untagged turns produce no cross-app note (backwards compatible)
+        let plain = [t("user", "舊問"), t("assistant", "舊答"), t("user", "新問")];
+        assert!(cross_app_note(&plain, "pc", "L-Paper", "My Paper").is_none());
+
+        // Tagged turns from L-Reader followed by a switch to L-Paper
+        let turns = [
+            t_app("user", "這篇論文的核心方法是什麼？", "lr", "L-Reader", "Attention"),
+            t_app("assistant", "核心是自注意力機制。", "lr", "L-Reader", "Attention"),
+            t_app("user", "這段怎麼寫進我的相關研究", "pc", "L-Paper", "My Paper"),
+        ];
+        let note = cross_app_note(&turns, "pc", "L-Paper", "My Paper").unwrap();
+        assert!(note.contains("L-Reader（Attention）"), "{note}");
+        assert!(note.contains("L-Paper（My Paper）"), "{note}");
+        assert!(note.contains("核心是自注意力機制"));
+        assert!(!note.contains("這段怎麼寫進我的相關研究"), "newest turn is not duplicated");
+
+        // Capped at CROSS_APP_TURNS so memory never grows too long
+        let mut many: Vec<Turn> = (0..12)
+            .map(|i| t_app(if i % 2 == 0 { "user" } else { "assistant" }, &format!("msg-{i}"), "lr", "L-Reader", "Doc"))
+            .collect();
+        many.push(t_app("user", "now", "pc", "L-Paper", "Paper"));
+        let note = cross_app_note(&many, "pc", "L-Paper", "Paper").unwrap();
+        assert!(note.contains("msg-11") && !note.contains("msg-0"), "{note}");
+    }
+
+    #[test]
+    fn transition_note_and_transcript_for_app_keep_short_cross_app_window() {
+        let mut turns: Vec<Turn> = (0..10)
+            .map(|i| t_app(if i % 2 == 0 { "user" } else { "assistant" }, &format!("reader-{i}"), "lr", "L-Reader", "P1"))
+            .collect();
+        turns.push(t_app("user", "回到論文", "pc", "L-Paper", "P2"));
+        let note = transition_note(&turns, Some("pc"), Some("L-Paper"), Some("P2")).unwrap();
+        assert!(note.contains("L-Reader（P1）") && note.contains("L-Paper（P2）"), "{note}");
+
+        let msgs = transcript_for_app(&turns, Some("pc")).unwrap();
+        let texts: Vec<String> = msgs.iter().map(|m| m.text().to_string()).collect();
+        assert!(!texts.iter().any(|s| s == "reader-0"), "old cross-app turns are pruned");
+        assert!(texts.iter().any(|s| s == "reader-9") && texts.last().map(String::as_str) == Some("回到論文"), "{texts:?}");
     }
 
     #[test]

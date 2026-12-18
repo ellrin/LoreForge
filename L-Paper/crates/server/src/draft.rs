@@ -1997,7 +1997,10 @@ async fn run_figures(State(s): State<Shared>, AxPath(name): AxPath<String>, body
     let mref = tri!(model_ref(b.model.as_deref()));
     let c = tri!(ctx(&s, &name).await);
     if !sess_figures_idle(&c) {
-        return bad("圖表規劃還在進行");
+        // Already running in the background (e.g. auto-started by /draft/record):
+        // return 200 idempotently with current view so callers can poll cleanly without 400.
+        let sess = tri!(load(&c.draft_dir));
+        return tri!(view(&c, &sess));
     }
     spawn_figures_with(&s, &c, mref);
     // the task marks it running at once; the window looks again

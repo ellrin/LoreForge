@@ -13,7 +13,7 @@ const S = {
   info: null, name: null, deck: null, style: null, backdrops: [], status: {},
   cur: null, sel: [], zoom: 1, fit: true, snap: true, grid: false, tool: "select",
   editing: null, editingCell: null, crop: null, latex: new Map(), latexWant: new Set(),
-  thumbs: new WeakMap(), picks: [], clip: null, composing: false, textSel: null,
+  thumbs: new WeakMap(), picks: [], clip: null, copiedStyle: null, composing: false, textSel: null,
 };
 
 // ── Server ────────────────────────────────────────────────────────────────
@@ -543,6 +543,40 @@ function renderOverlay(guides = [], overrideObjs = null) {
           h.dataset.adj = "adj1";
           h.style.cursor = Math.abs(f.rot % 180) === 90 ? "ns-resize" : "ew-resize";
         }
+        // Floating 1-click connector geometry & arrow toggle bar (#7)
+        const midPt = /^(bent|curved)Connector3$/.test(o.geom) ? connMid(o) : [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2];
+        const bar = document.createElement("div");
+        bar.className = "conn-bar";
+        bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+        bar.addEventListener("dblclick", (e) => e.stopPropagation());
+        const line = o.line ?? { color: inkColor(), width_pt: 1.5, dash: "solid", head: "none", tail: "triangle" };
+        const defTail = (line.tail && line.tail !== "none") ? line.tail : (S.style?.arrows?.default?.tail ?? "triangle");
+        const defHead = (line.head && line.head !== "none") ? line.head : defTail;
+        const hasH = !!(line.head && line.head !== "none");
+        const hasT = !!(line.tail && line.tail !== "none");
+        const addBtn = (label, pressed, onClick) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = label;
+          btn.setAttribute("aria-pressed", String(pressed));
+          btn.onclick = (e) => { e.stopPropagation(); onClick(); };
+          bar.append(btn);
+        };
+        for (const [gVal, gLbl] of [["straightConnector1", "直線"], ["bentConnector3", "肘形"], ["curvedConnector3", "曲線"]]) {
+          addBtn(gLbl, o.geom === gVal, () => commit([setObj(o.id, "/geom", gVal)], "連接線種類"));
+        }
+        const sep = document.createElement("span");
+        sep.className = "conn-sep";
+        bar.append(sep);
+        addBtn("無", !hasH && !hasT, () => commit([setObj(o.id, "/line", { ...line, head: "none", tail: "none" })], "箭頭"));
+        addBtn("單向 →", !hasH && hasT, () => commit([setObj(o.id, "/line", { ...line, head: "none", tail: defTail })], "箭頭"));
+        addBtn("雙向 ↔", hasH && hasT, () => commit([setObj(o.id, "/line", { ...line, head: defHead, tail: defTail })], "箭頭"));
+        const slideW = sx(S.deck.size.w), slideH = sx(S.deck.size.h);
+        const cx = Math.max(130, Math.min(slideW - 130, sx(midPt[0])));
+        const cy = Math.max(40, Math.min(slideH - 12, sx(midPt[1]) - 18));
+        bar.style.left = `${cx}px`;
+        bar.style.top = `${cy}px`;
+        ov.append(bar);
       } else if (S.crop === o.id) {
         for (const [k, x, y] of cropHandles(o)) { const h = handle(ov, "crop", x, y); h.dataset.crop = k; }
       } else {
@@ -555,6 +589,32 @@ function renderOverlay(guides = [], overrideObjs = null) {
         }
         const [rx, ry] = rotPt(f, f.x + f.w / 2, f.y - (22 / S.zoom) * EMU);
         handle(ov, "rot", sx(rx), sx(ry)).dataset.rotate = "1";
+        // Quick-add flow handles: one click extends a connected next box in that direction
+        if ((o.type === "shape" || o.type === "text") && !o.equation && !isEmptySlot(o)) {
+          const pad = (22 / S.zoom) * EMU;
+          const dirs = [
+            ["e", f.x + f.w + pad, f.y + f.h / 2, "向右延伸節點"],
+            ["s", f.x + f.w / 2, f.y + f.h + pad, "向下延伸節點"],
+            ["w", f.x - pad, f.y + f.h / 2, "向左延伸節點"],
+            ["n", f.x + f.w / 2, f.y - pad - (16 / S.zoom) * EMU, "向上延伸節點"],
+          ];
+          for (const [dir, ux, uy, label] of dirs) {
+            const [ax, ay] = rotPt(f, ux, uy);
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "flow-add";
+            b.dataset.dir = dir;
+            b.title = label;
+            b.setAttribute("aria-label", label);
+            b.textContent = "+";
+            b.style.left = `${sx(ax)}px`;
+            b.style.top = `${sx(ay)}px`;
+            b.addEventListener("pointerdown", (e) => e.stopPropagation());
+            b.addEventListener("dblclick", (e) => e.stopPropagation());
+            b.onclick = (e) => { e.stopPropagation(); quickBranch(o, dir); };
+            ov.append(b);
+          }
+        }
         // a figure a tool made (圖表, 流程圖): L-Shelf glass pill inside the top-right corner
         for (const a of window.SC_FIGURE_TOOLS ?? []) {
           const t = a.match(o);
@@ -589,6 +649,25 @@ function renderOverlay(guides = [], overrideObjs = null) {
   for (const g of guides) if (g.bars) gapMarks(ov, g);
   guides = guides.filter(g => !g.bars);
   for (const g of guides) {
+    if (g.spacing) {
+      const d = document.createElement("div");
+      d.className = `spacing-guide ${g.axis}`;
+      if (g.axis === "h") {
+        const left = sx(Math.min(g.x1, g.x2));
+        const width = Math.max(1, sx(Math.abs(g.x2 - g.x1)));
+        Object.assign(d.style, { left: `${left}px`, top: `${sx(g.y1)}px`, width: `${width}px` });
+      } else {
+        const top = sx(Math.min(g.y1, g.y2));
+        const height = Math.max(1, sx(Math.abs(g.y2 - g.y1)));
+        Object.assign(d.style, { left: `${sx(g.x1)}px`, top: `${top}px`, height: `${height}px` });
+      }
+      const badge = document.createElement("span");
+      badge.className = "spacing-badge";
+      badge.textContent = `${g.cm} cm`;
+      d.append(badge);
+      ov.append(d);
+      continue;
+    }
     const d = document.createElement("div");
     d.className = `guide ${g.v != null ? "v" : "h"}`;
     if (g.v != null) d.style.left = `${sx(g.v)}px`; else d.style.top = `${sx(g.h)}px`;
@@ -1066,6 +1145,10 @@ function liveConnectors(d) {
 function onPointerMove(ev) {
   if (drag?.pointer != null && drag.pointer !== ev.pointerId) return;
   if (!drag) {
+    if (S.tool === "polygon" && poly?.length && slide() && $("#paperWrap").contains(ev.target)) {
+      drawPolyDraft(toEmu(ev));
+      return;
+    }
     if (S.tool.startsWith("conn") && slide() && $("#paperWrap").contains(ev.target)) showSites(nearestSite(toEmu(ev), null, true));
     return;
   }
@@ -1100,11 +1183,25 @@ function onPointerMove(ev) {
     const rawX = dx, rawY = dy;
     const skipSnap = drag.duped ? !S.snap : noSnap;
     if (!skipSnap) {
-      const L = snapLines(drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id)));
+      const skipIds = drag.duped ? new Set() : new Set(drag.starts.map((s) => s.o.id));
+      const L = snapLines(skipIds);
       const sxv = snap1([b.x + dx, b.x + dx + b.w / 2, b.x + dx + b.w], L.xs, tol);
       const syv = snap1([b.y + dy, b.y + dy + b.h / 2, b.y + dy + b.h], L.ys, tol);
-      if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); } else if (S.grid) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
-      if (syv) { dy += syv.d; guides.push({ h: syv.line }); } else if (S.grid) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
+      if (sxv) { dx += sxv.d; guides.push({ v: sxv.line }); }
+      if (syv) { dy += syv.d; guides.push({ h: syv.line }); }
+      const movingCount = drag.duped ? drag.cloneStarts.length : drag.starts.length;
+      if (movingCount === 1 && typeof computeSpacingGuides === "function" && (!sxv || !syv)) {
+        const others = slide().objects
+          .filter((o) => !skipIds.has(o.id) && !o.hidden && o.type !== "connector")
+          .map((o) => o.frame);
+        const candFrame = { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h };
+        const sp = computeSpacingGuides(candFrame, others, tol, { snapX: !sxv, snapY: !syv });
+        if (sp.dx) dx += sp.dx;
+        if (sp.dy) dy += sp.dy;
+        if (sp.guides.length) guides.push(...sp.guides);
+      }
+      if (!sxv && S.grid && !guides.some((g) => g.spacing && g.axis === "h")) dx = Math.round((b.x + dx) / gridStep) * gridStep - b.x;
+      if (!syv && S.grid && !guides.some((g) => g.spacing && g.axis === "v")) dy = Math.round((b.y + dy) / gridStep) * gridStep - b.y;
     }
     // Snap to the closest target. Existing edges win ties, grid comes last.
     // An optional single-object spacing tool already handles that case.
@@ -1406,23 +1503,151 @@ async function finishDraw(d) {
   await insertObj(o, `插入${names[tool] ?? "圖形"}`);
 }
 
+async function quickBranch(o, dir) {
+  if (!S.deck || !o) return;
+  const f = o.frame;
+  const gap = Math.round(0.65 * IN);
+  const sz = S.deck.size;
+  const pad = Math.round(0.2 * IN);
+  let x = f.x, y = f.y;
+  if (dir === "e") x = f.x + f.w + gap;
+  else if (dir === "w") x = f.x - f.w - gap;
+  else if (dir === "s") y = f.y + f.h + gap;
+  else if (dir === "n") y = f.y - f.h - gap;
+  x = Math.max(pad, Math.min(sz.w - f.w - pad, Math.round(x)));
+  y = Math.max(pad, Math.min(sz.h - f.h - pad, Math.round(y)));
+
+  const boxId = maxId() + 1;
+  const connId = boxId + 1;
+  const refRun = o.text?.paras?.flatMap((p) => p.runs).find((r) => r.kind === "text");
+  const tag = refRun?.tag || defaultTag();
+  const align = o.text?.paras?.[0]?.align || "ctr";
+  const nextBox = {
+    id: boxId,
+    name: o.name || "節點",
+    type: o.type === "text" ? "text" : "shape",
+    frame: { x, y, w: f.w, h: f.h, rot: 0 },
+    geom: o.geom ? clone(o.geom) : { prst: "roundRect" },
+    fill: o.fill ? clone(o.fill) : defaultFill(),
+    line: o.line ? clone(o.line) : defaultLine(),
+    text: {
+      insets: o.text?.insets ? [...o.text.insets] : [91440, 45720, 91440, 45720],
+      anchor: o.text?.anchor || "ctr",
+      wrap: true,
+      autofit: "none",
+      paras: [{ ...newPara([], tag), align }],
+    },
+  };
+
+  const cFrom = [f.x + f.w / 2, f.y + f.h / 2];
+  const cTo = [x + f.w / 2, y + f.h / 2];
+  const sA = closestSite(o, cTo);
+  const sB = closestSite(nextBox, cFrom);
+  const arrow = S.style?.arrows?.default;
+  const conn = {
+    id: connId,
+    name: "連接線",
+    type: "connector",
+    frame: connFrame(sA.p, sB.p),
+    geom: "straightConnector1",
+    line: {
+      color: (arrow?.color ?? inkColor()).toUpperCase(),
+      width_pt: arrow?.width_pt ?? 1.5,
+      dash: arrow?.dash ?? "solid",
+      head: "none",
+      tail: arrow?.tail ?? "triangle",
+    },
+    start: { id: o.id, site: sA.site },
+    end: { id: boxId, site: sB.site },
+  };
+
+  await commit([
+    { op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: nextBox },
+    { op: "insert_obj", slide: S.cur, parent: null, index: 9999, obj: conn },
+  ], "延伸節點");
+  S.sel = [boxId];
+  setFocus("canvas");
+  renderOverlay();
+  renderSide();
+  enterEdit(boxId);
+}
+
 let poly = null, polyT = 0;
+function updateToolHint() {
+  let bar = $("#toolHint");
+  const isConn = S.tool === "line" || S.tool === "arrow" || S.tool.startsWith("conn-");
+  if (S.tool !== "polygon" && !isConn) { bar?.remove(); return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "toolHint";
+    bar.className = "tool-hint";
+    $("#viewport")?.append(bar);
+  }
+  bar.textContent = "";
+  const msg = document.createElement("span");
+  if (isConn) {
+    msg.textContent = "拖曳繪製線條，端點靠近圖形邊緣會自動黏著 · Esc 取消";
+    bar.append(msg);
+  } else {
+    const n = poly?.length ?? 0;
+    if (n === 0) msg.textContent = "多邊形：點擊畫布加入頂點 · Esc 取消";
+    else if (n < 3) msg.textContent = `多邊形：已加 ${n} 點（至少 3 點）· 繼續點擊 · Esc 取消`;
+    else msg.textContent = `多邊形：已加 ${n} 點 · 點起點、雙擊或按 Enter 完成`;
+    bar.append(msg);
+    if (n >= 3) {
+      const done = document.createElement("button");
+      done.type = "button";
+      done.className = "btn small primary";
+      done.textContent = "完成";
+      done.onclick = () => finishPolygon();
+      bar.append(done);
+    }
+  }
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn small";
+  cancel.textContent = "取消";
+  cancel.onclick = () => { poly = null; setTool("select"); renderOverlay(); };
+  bar.append(cancel);
+}
+
+function drawPolyDraft(cursor = null) {
+  renderOverlay();
+  if (!poly?.length) return;
+  const tol = (10 / S.zoom) * EMU;
+  const nearStart = cursor && poly.length >= 3 && Math.hypot(cursor[0] - poly[0][0], cursor[1] - poly[0][1]) < tol;
+  const ptsStr = poly.map(([x, y]) => `${sx(x)},${sx(y)}`).join(" ");
+  const last = poly[poly.length - 1];
+  const prevLine = cursor
+    ? `<line x1="${sx(last[0])}" y1="${sx(last[1])}" x2="${sx(nearStart ? poly[0][0] : cursor[0])}" y2="${sx(nearStart ? poly[0][1] : cursor[1])}" stroke="#3b82f6" stroke-width="1.5" stroke-dasharray="5 4"/>`
+    : "";
+  const dots = poly.map(([x, y], i) => {
+    const hot = i === 0 && nearStart;
+    return `<circle cx="${sx(x)}" cy="${sx(y)}" r="${hot ? 6 : 4}" fill="${i === 0 ? "#22c55e" : "#fff"}" stroke="#3b82f6" stroke-width="2"/>`;
+  }).join("");
+  const d = document.createElement("div");
+  d.className = "draft";
+  d.style.border = "0";
+  d.innerHTML = `<svg style="position:absolute;overflow:visible;left:0;top:0"><polyline points="${ptsStr}" fill="none" stroke="#3b82f6" stroke-width="2"/>${prevLine}${dots}</svg>`;
+  $("#overlay").append(d);
+}
+
 function polygonClick(p, ev) {
   if (!poly) poly = [];
+  // clicking near the first vertex when >=3 points closes the polygon immediately
+  const tol = (10 / S.zoom) * EMU;
+  if (poly.length >= 3 && Math.hypot(p[0] - poly[0][0], p[1] - poly[0][1]) < tol) {
+    finishPolygon();
+    return;
+  }
   // the second click of a double-click (same spot, quickly) ends the shape: it is not a new point
   const last = poly[poly.length - 1], now = performance.now();
   const again = last && now - polyT < 500 && Math.hypot(p[0] - last[0], p[1] - last[1]) < (5 / S.zoom) * EMU;
   polyT = now;
   if (again) { if (poly.length >= 3) finishPolygon(); return; }
   poly.push(p);
-  renderOverlay();
-  const r = bbox(poly.map(([x, y]) => ({ x, y, w: 0, h: 0 })));
-  const d = document.createElement("div");
-  d.className = "draft";
-  d.style.border = "0";
-  d.innerHTML = `<svg style="position:absolute;overflow:visible;left:0;top:0"><polyline points="${poly.map(([x, y]) => `${sx(x)},${sx(y)}`).join(" ")}" fill="none" stroke="#3b82f6" stroke-width="2"/></svg>`;
-  $("#overlay").append(d);
-  void r;
+  drawPolyDraft();
+  updateToolHint();
 }
 async function finishPolygon() {
   const pts = poly;
@@ -1435,12 +1660,55 @@ async function finishPolygon() {
   await insertObj(o, "插入多邊形");
 }
 
+const SHAPE_TOOLS = [
+  { id: "rect", icon: "square", label: "矩形", kbd: "R" },
+  { id: "roundRect", icon: "rounded", label: "圓角矩形" },
+  { id: "ellipse", icon: "circle", label: "橢圓", kbd: "O" },
+  { id: "triangle", icon: "triangle", label: "三角形" },
+  { id: "trapezoid", icon: "trapezoid", label: "梯形" },
+  { id: "polygon", icon: "polygon", label: "多邊形" },
+];
+const LINE_TOOLS = [
+  { id: "arrow", icon: "arrow", label: "箭頭", kbd: "L" },
+  { id: "line", icon: "line", label: "直線" },
+  { id: "conn-straight", icon: "conn", label: "連接線" },
+  { id: "conn-elbow", icon: "elbow", label: "肘形連接線" },
+  { id: "conn-curved", icon: "curve", label: "曲線連接線" },
+];
+const LAST_GROUP_TOOL = { shape: "rect", line: "arrow" };
+
+function syncToolGroupButton(btn, items, activeTool, groupKey) {
+  if (!btn) return;
+  const hit = items.find((x) => x.id === activeTool);
+  if (hit) LAST_GROUP_TOOL[groupKey] = hit.id;
+  const shown = hit ?? items.find((x) => x.id === LAST_GROUP_TOOL[groupKey]) ?? items[0];
+  btn.setAttribute("aria-pressed", hit ? "true" : "false");
+  btn.dataset.icon = shown.icon;
+  btn.innerHTML = "";
+  btn.append(icon(shown.icon));
+  btn.setAttribute("aria-label", `${shown.label}${shown.kbd ? ` ${shown.kbd}` : ""}（點擊選擇）`);
+}
+
+function openToolGroupMenu(groupKey, anchor) {
+  const items = groupKey === "shape" ? SHAPE_TOOLS : LINE_TOOLS;
+  LoreShell.menu(anchor, items.map((it) => ({
+    icon: it.icon,
+    label: it.label,
+    kbd: it.kbd,
+    current: S.tool === it.id,
+    run: () => setTool(it.id),
+  })));
+}
+
 function setTool(t) {
   S.tool = t;
   if (t !== "polygon") poly = null;
   $$(".site").forEach((s) => s.remove());
   $$("[data-tool]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.tool === t ? "true" : "false"));
+  syncToolGroupButton($("#toolShape"), SHAPE_TOOLS, t, "shape");
+  syncToolGroupButton($("#toolLine"), LINE_TOOLS, t, "line");
   $("#paperWrap").style.cursor = t === "select" ? "" : "crosshair";
+  updateToolHint();
 }
 
 // ── Text editing (contenteditable; IME only while editing) ─────────────────
@@ -2266,6 +2534,8 @@ function onKey(ev) {
   }
   if (mod && k.toLowerCase() === "z") { ev.preventDefault(); ev.shiftKey ? redo() : undo(); return; }
   if (mod && k.toLowerCase() === "y") { ev.preventDefault(); redo(); return; }
+  if (mod && ev.altKey && (ev.code === "KeyC" || k.toLowerCase() === "c")) { ev.preventDefault(); copyStyle(); return; }
+  if (mod && ev.altKey && (ev.code === "KeyV" || k.toLowerCase() === "v")) { ev.preventDefault(); applyCopiedStyle(); return; }
   if (mod && k === "c") { ev.preventDefault(); copySel(); return; }
   if (mod && k === "x") { ev.preventDefault(); copySel(); deleteSel(); return; }
   if (mod && k === "v") { ev.preventDefault(); paste(); return; }
@@ -2293,6 +2563,9 @@ function onKey(ev) {
   }
   if (!mod && k === "v") setTool("select");
   if (!mod && k === "t") setTool("text");
+  if (!mod && k === "r") setTool("rect");
+  if (!mod && k === "o") setTool("ellipse");
+  if (!mod && k === "l") setTool("arrow");
 }
 
 // ── Slides ────────────────────────────────────────────────────────────────
@@ -2979,6 +3252,8 @@ function wire() {
   document.addEventListener("keydown", onKey);
   addEventListener("resize", () => { if (S.deck) { renderCanvas(); } });
   $$("[data-tool]").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+  $("#toolShape")?.addEventListener("click", (e) => openToolGroupMenu("shape", e.currentTarget));
+  $("#toolLine")?.addEventListener("click", (e) => openToolGroupMenu("line", e.currentTarget));
   mountShell();
   $("#actZoomIn").onclick = () => zoomAt(S.zoom * 1.25);
   $("#actZoomOut").onclick = () => zoomAt(S.zoom / 1.25);
@@ -2992,7 +3267,7 @@ function wire() {
   watchFile();
   wireNotation();
   wireHome();
-  $("#slideAdd").onclick = addSlide;
+  $("#slideAdd").onclick = (e) => openAddSlideMenu(e.currentTarget);
   $("#slideDup").onclick = dupSlide;
   $("#slideDel").onclick = delSlide;
   $("#slideHide").onclick = hideSlide;
@@ -3012,10 +3287,13 @@ function wire() {
   $("#insPolish").addEventListener("mousedown", (e) => e.preventDefault());
   $("#insPolish").onclick = (e) => (S.editing ? polishSelection(e.currentTarget) : toast("先在文字框裡選取要潤飾的文字"));
   LorePolish.mount({ doc: () => S.name });
-  // L-Echo offers 改這頁 while this app is in front; it hands the current slide over like the thumbnail menu
+  // L-Echo offers 改這頁 (Mode) / 寫講者備註 (Talk+draft) / 拆成重點 (Talk) while this app is in front
   window.LoreShell?.focus?.({
     doc: () => ({ doc: S.deck ? S.name ?? "" : "", title: S.deck ? S.name ?? "" : "", state: { slide: S.deck ? S.cur ?? "" : "", n: S.deck && S.cur ? slideNo(S.cur) : 0 } }),
-    acts: { page: () => { if (S.deck && S.cur) handPages([S.cur]); } },
+    acts: {
+      page: () => { if (S.deck && S.cur) handPages([S.cur]); },
+    },
+    onTurn: () => { if (S.deck && S.name) openDeck(S.name, S.cur).catch(() => {}); },
   });
   window.LoreSelection?.watch({ gather: selectionPayload, apply: (after) => (sentAnchor ? applyRewrite(sentAnchor, after) : "沒有選取的文字") });
   $("#insComp").onclick = (e) => openComponentMenu(e.currentTarget);

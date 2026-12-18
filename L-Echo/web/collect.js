@@ -9,8 +9,8 @@
 window.LoreEchoCollect = (() => {
   const C = { on: false, bar: null, sent: 0, counts: {}, label: "句型", timer: 0 };
   const el = (tag, attrs = {}, ...kids) => h(tag, attrs, ...kids);
-  /** A line of L-Echo's own in the dialogue box (as find.js does). */
-  const say = (text) => { S.line = null; setLine(text); };
+  /** A line of L-Echo's own in the conversation stream. */
+  const say = (text) => { setLine(text); };
 
   function paint() {
     if (!C.bar) return;

@@ -45,6 +45,7 @@ pub mod refimport;
 pub mod settings;
 pub mod tablefix;
 pub mod revision;
+pub mod snapshots;
 pub mod todos;
 pub mod texfonts;
 pub mod texmeasure;
@@ -4168,13 +4169,14 @@ pub fn router(paths: Paths) -> Router {
         .merge(tablefix::routes())
         .merge(todos::routes())
         .merge(revision::routes())
+        .merge(snapshots::router(state.clone()))
         // 搜尋檔案 through L-Echo (lore_shell::findfile): a chosen file → a 實驗紀錄 record
         .merge(lore_shell::findfile::router(finds(&state)))
         // selected text through L-Echo (lore_shell::selection): its rewrites come back to the page
         .merge(lore_shell::selection::router(lore_shell::selection::Selections::new("pc")))
         // L-Echo follows the app in front (lore_shell::focus); tests and the isolated example never look for it
         .merge(lore_shell::focus::router({
-            let f = lore_shell::focus::Focus::new("pc", "L-Paper").with_host(Arc::new(echofocus::PaperHost));
+            let f = lore_shell::focus::Focus::new("pc", "L-Paper").with_host(echofocus::PaperHost::new(state.clone()));
             if cfg!(test) || engines_isolated() { f.with_echo(std::sync::Arc::new(|| None)) } else { f }
         }))
         // 加入知識庫 for selected words: L-Brain's API while it runs, else its folder

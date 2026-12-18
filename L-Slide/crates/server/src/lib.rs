@@ -448,7 +448,7 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, voice: lore_voice
     let page_requests = lore_shell::pageedit::PageEdits::new("sc"); // L-Echo 改頁 requests; their applies go through the page
     let pageedits = pageedit::router(&shared, Some(page_requests.clone())).merge(lore_shell::pageedit::router(page_requests)); // 改頁 (pageedit.rs)
     // L-Echo's functions for the app in front; the isolated router (real_kb off) never looks for a running L-Echo
-    let mut focus = lore_shell::focus::Focus::new("sc", "L-Slide").with_host(Arc::new(echofocus::SlideHost));
+    let mut focus = lore_shell::focus::Focus::new("sc", "L-Slide").with_host(echofocus::SlideHost::new(shared.clone()));
     if !shared.real_kb.load(std::sync::atomic::Ordering::Relaxed) {
         focus = focus.with_echo(Arc::new(|| None));
     }
