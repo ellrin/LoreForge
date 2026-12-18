@@ -950,8 +950,13 @@ in Methods (e.g., \"three independent training runs\") and report only aggregate
 `Mean [95% CI]`) in Results.\n",
         para.kind, para.plan, para.zh
     );
-    // pending items in 999 mode: write 999 directly instead of \pending* boxes
-    if !para.pending.is_empty() {
+    // A pending table cell has an editable sentinel. An abstract has no
+    // such cells: summarize observed outcomes and describe pending work in words.
+    if section.eq_ignore_ascii_case("Abstract") {
+        x += "Abstract discipline: Follow the target journal’s structure and word limit when supplied. Otherwise use one unstructured paragraph of 150–250 words, without citations, equations or float references. Spell out every abbreviation on first use. \
+Summarize completed outcomes only. State outstanding evaluations in words, omitting numeric placeholders, missing metrics, \\pending commands and bracketed notes. \
+Do NOT copy-paste or literally translate the paper's key_value thesis statement. Distinguish the actual evaluation cohort, endpoint, controls and exploratory explanations. Conclude only what the results support.\n";
+    } else if !para.pending.is_empty() {
         let rules = super::pending::prompt_rules_999(s, &para.pending);
         if !rules.is_empty() {
             x += &format!("This paragraph reports or depends on pending results: {}.\n", para.pending.join(", "));
@@ -959,12 +964,6 @@ in Methods (e.g., \"three independent training runs\") and report only aggregate
         }
     } else {
         x += &super::pending::not_here(s);
-    }
-    if section.eq_ignore_ascii_case("Abstract") {
-        x += "Abstract discipline: Write a single unstructured paragraph strictly within the journal's word limit (150–250 words for JIIM), with no headings, no citations, no equations, and no figure/table references. \
-Spell out every abbreviation on first use (for example, \"pelvic radiograph (PXR)\" or \"area under the receiver operating characteristic curve (AUROC)\"). \
-Write 999 directly for any pending or awaiting-review numeric metric (never emit \\pending marks or bracketed notes). \
-Do NOT copy-paste or literally translate the paper's key_value thesis statement verbatim at the end of the abstract; instead, end with a concise clinical or methodological conclusion grounded in the actual results.\n";
     }
     let full: Vec<&Claim> = s.claims.iter().filter(|c| c.home == section && para.sources.iter().any(|src| src == &c.id)).collect();
     let back: Vec<&Claim> = s.claims.iter().filter(|c| c.home != section && para.sources.iter().any(|src| src == &c.id)).collect();
@@ -1333,7 +1332,11 @@ mod tests {
         assert!(x.contains("150–250 words"), "{x}");
         assert!(x.contains("Spell out every abbreviation on first use"), "{x}");
         assert!(x.contains("Do NOT copy-paste or literally translate the paper's key_value"), "{x}");
-        assert!(x.contains("Write 999 directly"), "{x}");
+        assert!(x.contains("omitting numeric placeholders") && !x.contains("Write 999 directly"), "{x}");
+        let mut pending = p.clone();
+        pending.pending.push("P1".into());
+        let text = compose_extra(&pending, &s, "Abstract", "", &[], &[], "");
+        assert!(!text.contains("Write 999 directly") && !text.contains("depends on pending results"), "{text}");
     }
 
     #[test]
