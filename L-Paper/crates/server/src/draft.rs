@@ -2445,6 +2445,9 @@ async fn put_template(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
 
 #[derive(Deserialize, Default)]
 struct OutlineBody {
+    /// Reject undersized section plans before changing the current outline.
+    #[serde(default)]
+    strict_capacity: bool,
     /// Revise only this section, following `comment`.
     #[serde(default)]
     section: Option<String>,
@@ -2467,8 +2470,19 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
         _ => None,
     };
     let (mat, mtext) = material_of(&c);
-    let style = style_text(&c.ws) + &topaper::venue_of(&c).outline() + &crate::guard::outline_sizes(&crate::guard::paragraph_ranges(&c.ws));
+    use crate::guard::capacity;
+    let venue = topaper::venue_of(&c);
+    let ranges = crate::guard::paragraph_ranges(&c.ws);
+    let budgets = capacity::budgets(venue.profile.as_ref(), venue.sub.as_ref().and_then(|s| s.words), &ranges, b.section.as_deref());
+    if b.strict_capacity && budgets.is_empty() {
+        return bad("無法檢查骨架容量，請確認期刊章節字數與個人段落範圍已設定。");
+    }
+    // Small models truncate the style context at the tail.
+    let style = capacity::guidance(&budgets) + &style_text(&c.ws) + &venue.outline() + &crate::guard::outline_sizes(&ranges);
     let (mut new, used) = tri!(engine::outline(&engines(&s), &c.key_value, &sess, &lens, &style, only, &mtext).await.map_err(|e| bad(&e)));
+    if b.strict_capacity {
+        tri!(capacity::validate(&budgets, &new).map_err(|e| bad(&e)));
+    }
     let known = ref_keys(&mat);
     for p in new.iter_mut().flat_map(|o| o.paras.iter_mut()) {
         p.cites.retain(|k| known.contains(k));

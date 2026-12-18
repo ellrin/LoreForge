@@ -8,6 +8,8 @@
 //! document's own hyphenated terms (its references' titles and keys, its notation, its
 //! experiment record) are allowed; the workspace guard (no paper) has only the whitelist.
 
+pub(crate) mod capacity;
+
 use lore_notation::punct::{self, Guard, ParagraphRange};
 use pc_core::profile::Rule;
 use std::collections::BTreeMap;
