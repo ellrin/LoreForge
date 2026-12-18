@@ -3727,7 +3727,11 @@ async fn audit_apply(
             let schema = schema.clone();
             let model = model.as_deref();
             let plan = audit_plan(&sess, &sec_title, &pid, &c.key_value);
-            let section_style = venue.section(&sec_title);
+            let mut section_style = venue.section(&sec_title);
+            let limit = venue.abstract_max;
+            if sec_title == "Abstract" {
+                section_style.push_str(&topaper::abstract_rules(&venue));
+            }
             let (facts_clip, style, record) = (&facts_clip, &style, &record);
             async move {
                 let mut issues_txt = String::new();
@@ -3766,6 +3770,7 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
                 if after.trim() == before.trim() {
                     return Err(skip("內容未變更"));
                 }
+                topaper::revision_length(&sec_title, limit, &after).map_err(skip)?;
                 audit_evidence(&before, &after, &findings, record).map_err(skip)?;
                 Ok((pid, sec_title, before, after, fids))
             }

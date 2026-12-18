@@ -668,7 +668,20 @@ pub(crate) fn relayout_if_empty(dir: &Path, v: &Venue) -> Result<bool, String> {
 // ── 審稿：期刊要求（程式檢查） ─────────────────────────────
 
 fn words(t: &str) -> usize {
-    pc_core::text::strip_latex(t).split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+    // Search text drops command arguments, but styled prose is still printed.
+    let mut prose = t.to_owned();
+    for cmd in ["emph", "textit", "textbf", "textrm", "textsf", "texttt", "textsc", "underline"] {
+        prose = prose.replace(&format!("\\{cmd}{{"), "{");
+    }
+    pc_core::text::strip_latex(&prose).replace(['{', '}'], "")
+        .split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+}
+
+pub(super) fn revision_length(section: &str, limit: Option<usize>, text: &str) -> Result<(), &'static str> {
+    if section.eq_ignore_ascii_case("Abstract") && limit.is_some_and(|hi| words(text) > hi) {
+        return Err("摘要修訂超過期刊字數上限，已保留原文");
+    }
+    Ok(())
 }
 
 /// The journal's requirements the code can check in the paper itself: the abstract's length,
@@ -695,7 +708,13 @@ pub(crate) fn requirement_findings(dir: &Path, v: &Venue, sess: &Session) -> Vec
     if n < 20 {
         out.push(finding("", "摘要還沒寫：到「草稿」生成 Abstract，再放進論文。".into()));
     } else if v.abstract_max.is_some() && (n > hi || n < lo) {
-        out.push(finding("", format!("摘要 {n} 字；這本期刊要 {lo}–{hi} 字。")));
+        // Link the finding only when it is about this exact editable draft.
+        // A manually edited title block must never select a stale paragraph.
+        let target = sess.drafts.iter().find(|d| d.section == "Abstract")
+            .filter(|d| d.paras.len() == 1).and_then(|d| d.paras.first())
+            .filter(|p| p.text.split_whitespace().eq(abs.split_whitespace()))
+            .map_or("", |p| p.para.as_str());
+        out.push(finding(target, format!("摘要 {n} 字；這本期刊要 {lo}–{hi} 字。")));
     }
     // a paper made by 新論文 starts with its folder name as the title
     let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -849,6 +868,16 @@ mod tests {
         place(&d, &Venue::default(), &s, None).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("sections/04-results.tex")).unwrap().matches("\\label{fig:auc}").count(), 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn revision_length_uses_the_venue_limit_only_for_abstracts() {
+        let x = r"one \emph{two} three";
+        assert_eq!(words(r"\textbf{one \emph{two}} \cite{key} three"), 3);
+        assert!(revision_length("Abstract", Some(3), x).is_ok());
+        assert!(revision_length("Abstract", Some(2), x).is_err());
+        assert!(revision_length("Abstract", None, x).is_ok());
+        assert!(revision_length("Results", Some(2), x).is_ok());
     }
 
     #[test]
