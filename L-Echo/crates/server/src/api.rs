@@ -340,8 +340,10 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let speaker = speaker_for(&character);
     let local = is_local(&route);
     let shelf = found.map(|f| crate::shelfctx::Pre::new(f, local));
-    let messages = chat::with_selection(messages, b.selection.as_ref());
-    let mut req = chat::request(&character, messages);
+    let paper = if offer.is_none() && b.kb.as_ref().is_none_or(|k| k.quiz.is_none()) {
+        crate::paper::request(&s, &messages, b.selection.as_ref())
+    } else { None };
+    let mut req = paper.unwrap_or_else(|| chat::request(&character, chat::with_selection(messages, b.selection.as_ref())));
     if !today.is_empty() {
         req.system.push_str("\n\n");
         req.system.push_str(&today);
