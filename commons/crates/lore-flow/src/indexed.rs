@@ -494,6 +494,7 @@ pub(crate) async fn propose(
     p: &FlowPrompt<'_>,
     settings: &Settings,
     steps: Option<&[&str]>,
+    constraints: &str,
     validate: impl Fn(&Graph) -> Result<(),String>,
 ) -> Result<(TextProposal, Shown), String> {
     let extra = &settings.instruction;
@@ -509,10 +510,16 @@ pub(crate) async fn propose(
     kinds.extend(p.library.select_relevant(p.description, 10).kinds());
     kinds.sort();
     kinds.dedup();
+    let constraint_block = if constraints.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\nLayout and contract rules you MUST follow:\n{}", constraints.trim())
+    };
     let system = format!(
-        "Convert the source into an ordered list of figure nodes. Each node has panel, label, module and inputs. Inputs are one-based positions of earlier rows only, [] for sources. Use each step in a connection. Preserve facts. Allowed modules: {}.\n{}",
+        "Convert the source into an ordered list of figure nodes. Each node has panel, label, module and inputs. Inputs are one-based positions of earlier rows only, [] for sources. Use each step in a connection. Preserve facts. Allowed modules: {}.\n{}{}",
         kinds.join(", "),
-        extra
+        extra,
+        constraint_block
     );
     let (system, shape) = if settings.narrative {
         (
@@ -581,6 +588,131 @@ pub(crate) async fn propose(
         return Ok((output, Shown::default()));
     }
     unreachable!()
+}
+
+/// Serialize a graph back to the 1-based row JSON used by `indexed::propose` so the model
+/// can revise its own draft when post-layout contract checks (e.g. min text size or panel
+/// boundaries) fail.
+fn graph_to_rows_json(g: &Graph, narrative: bool) -> Value {
+    let panel_titles: std::collections::BTreeMap<&str, &str> = g
+        .panels
+        .iter()
+        .map(|p| (p.id.as_str(), p.title.as_str()))
+        .collect();
+    let idx: std::collections::BTreeMap<&str, usize> = g
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i + 1))
+        .collect();
+    let mut rows = Vec::with_capacity(g.nodes.len());
+    for (i, n) in g.nodes.iter().enumerate() {
+        let pos = i + 1;
+        let mut inputs = Vec::new();
+        let mut compare = Vec::new();
+        for e in &g.edges {
+            if e.to == n.id
+                && let Some(&from_pos) = idx.get(e.from.as_str())
+                && from_pos < pos
+            {
+                if e.kind == EdgeKind::Compare {
+                    if !compare.contains(&from_pos) {
+                        compare.push(from_pos);
+                    }
+                } else if !inputs.contains(&from_pos) {
+                    inputs.push(from_pos);
+                }
+            }
+        }
+        let panel = panel_titles
+            .get(n.panel.as_str())
+            .copied()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(n.panel.as_str());
+        let mut obj = json!({
+            "panel": panel,
+            "label": n.label,
+            "module": n.module,
+            "inputs": inputs,
+        });
+        if narrative {
+            obj["role"] = json!(if n.role.is_empty() { "op" } else { n.role.as_str() });
+            obj["compare"] = json!(compare);
+        }
+        rows.push(obj);
+    }
+    json!({ "nodes": rows })
+}
+
+/// Revise a previously drafted indexed graph so that every post-layout contract issue is
+/// resolved (e.g. shortening labels / merging parallel arms to raise printed font size,
+/// or adjusting panel grouping / roles to satisfy module boundary rules).
+pub(crate) async fn revise(
+    llm: &dyn Llm,
+    p: &FlowPrompt<'_>,
+    settings: &Settings,
+    current: &Graph,
+    issues: &[String],
+    constraints: &str,
+    validate: impl Fn(&Graph) -> Result<(), String>,
+) -> Result<TextProposal, String> {
+    let extra = &settings.instruction;
+    let mut kinds: Vec<String> = ["box", "image", "frame-stack", "loss", "op"]
+        .into_iter()
+        .filter(|k| crate::spec::MODULES.iter().any(|(m, _)| m == k))
+        .map(String::from)
+        .collect();
+    if settings.narrative {
+        kinds.push("image-stack".into());
+    }
+    kinds.extend(p.library.select_relevant(p.description, 10).kinds());
+    kinds.sort();
+    kinds.dedup();
+    let constraint_block = if constraints.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\nLayout and contract rules you MUST follow:\n{}", constraints.trim())
+    };
+    let system = format!(
+        "You revise an ordered list of figure nodes so it satisfies all print and layout contracts while preserving the study's true facts and pipeline. Each node has panel, label, module and inputs (1-based earlier row indices only, [] for sources). Allowed modules: {}.\n{}{}",
+        kinds.join(", "),
+        extra,
+        constraint_block
+    );
+    let (system, shape) = if settings.narrative {
+        (
+            format!(
+                "{system}\nAssign each node a role. Use data for secondary sources or intermediate data, output for final results. Put comparison-only earlier row numbers in compare, not inputs."
+            ),
+            if settings.typed_rows { typed_schema(&kinds) } else { story_schema(&kinds) },
+        )
+    } else {
+        (system, schema(&kinds))
+    };
+    let cur_json = serde_json::to_string_pretty(&graph_to_rows_json(current, settings.narrative))
+        .unwrap_or_default();
+    let user = format!(
+        "Source brief:\n{}\n\nCurrent draft nodes:\n```json\n{}\n```\n\nPost-layout contract checks failed with these issues:\n- {}\n\nFix ALL listed issues by:\n1. If minimum printed text size is too small: shorten labels to 2–4 concise words (remove parenthetical numbers/details), group parallel arms into fewer nodes (aim for 6–9 nodes total), and keep at most 2–3 panels.\n2. If a model node lacks a same-panel left input or right output: either place its input/output in the same panel, or use role=\"op\" with module=\"box\" for high-level pipeline stages.\n\nReturn the complete corrected JSON object.",
+        p.description,
+        cur_json,
+        issues.join("\n- ")
+    );
+    let req = LlmRequest::chat(system, vec![Message::user(user)])
+        .json(shape)
+        .max_tokens(2400);
+    let (raw, engine) = llm.complete_json(crate::llm::TASK, req).await?;
+    let mut graph = if settings.narrative {
+        compile_rows(raw, &kinds, true).and_then(|g| settings.check_entry(p.description, g))?
+    } else {
+        compile(raw, &kinds)?
+    };
+    constrain_modules(&mut graph, settings);
+    if settings.typed_rows && settings.narrative {
+        settings.artwork.apply(&mut graph, p.library)?;
+    }
+    validate(&graph)?;
+    let dsl = crate::dsl::to_dsl(&graph);
+    crate::llm::checked_indexed(&dsl, p, engine, true)
 }
 
 #[cfg(test)]

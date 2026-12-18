@@ -81,6 +81,32 @@ pub fn rigid(n: &Node) -> bool {
     intrinsic(n) == Kind::Function || n.str("object_type") == Some("function")
 }
 impl Rules {
+    pub fn min_text_pt(&self) -> f64 {
+        self.min_text_pt
+    }
+    /// Upfront generation constraints derived from the active contract rules so the model
+    /// designs to pass checks rather than drawing blind and failing post-layout validation.
+    pub fn prompt_constraints(&self, page_width_pt: Option<f64>) -> String {
+        let mut lines = Vec::new();
+        if self.min_text_pt > 0.0 {
+            if let Some(w) = page_width_pt.filter(|w| w.is_finite() && *w > 0.0) {
+                lines.push(format!(
+                    "- Print legibility contract: target figure width is {w:.0} pt and rendered text must be at least {:.1} pt. Keep every node label short (2–5 words; omit parenthetical sample counts, resolutions, or notes) and keep the graph compact (ideally 6–9 nodes across 2–3 panels; group parallel baseline/comparison arms into one node) so text does not shrink below {:.1} pt.",
+                    self.min_text_pt, self.min_text_pt
+                ));
+            } else {
+                lines.push(format!(
+                    "- Print legibility contract: rendered text must be at least {:.1} pt. Keep node labels concise (2–5 words) and avoid overcrowding panels.",
+                    self.min_text_pt
+                ));
+            }
+        }
+        lines.push(
+            "- Module & block boundary contract: keep each processing stage self-contained inside its own panel (place a stage's input cohort beside its model in the same panel, at most 1–2 model nodes per panel, rather than putting all datasets in one panel and stacking many models in another). Every model/function node (role=\"model\" or neural-network modules) requires a left input and right output within its panel; use role=\"op\" with module=\"box\" for non-neural workflow/calibration steps."
+                .into(),
+        );
+        lines.join("\n")
+    }
     pub fn read(dir: Option<&Path>) -> Result<Self, String> {
         let Some(dir) = dir else {
             return Ok(Self::default());

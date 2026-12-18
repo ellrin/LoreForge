@@ -170,6 +170,42 @@ fn match_result_table<'a>(
         }
     }
 
+    // Never fuzzy-borrow another split's ResultTable into a planned table that is still
+    // awaiting locked/pending data and did not explicitly cite any R* table.
+    let has_waiting_pending = plan_item.is_some_and(|pf| {
+        pf.pending.iter().any(|pid| {
+            sess.pending
+                .iter()
+                .any(|p| p.id.eq_ignore_ascii_case(pid.trim()) && p.status == PendingStatus::Waiting)
+        })
+    }) || ev_ids.iter().any(|ev| {
+        sess.pending
+            .iter()
+            .any(|p| p.id.eq_ignore_ascii_case(ev) && p.status == PendingStatus::Waiting)
+    });
+    if has_waiting_pending {
+        return None;
+    }
+
+    // Do not let fuzzy token overlap steal a ResultTable already explicitly claimed by another
+    // kept planned table.
+    let claimed_by_other: BTreeSet<String> = sess
+        .figures
+        .iter()
+        .flat_map(|p| p.items.iter())
+        .filter(|i| i.label != label && i.kind == "table" && i.kept())
+        .flat_map(|i| i.evidence.iter())
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| e.starts_with('r'))
+        .collect();
+    let fuzzy_candidates: Vec<&ResultTable> = candidates
+        .into_iter()
+        .filter(|t| t.id.is_empty() || !claimed_by_other.contains(&t.id.to_ascii_lowercase()))
+        .collect();
+    if fuzzy_candidates.is_empty() {
+        return None;
+    }
+
     // 2. Token overlap between caption + label slug (+ FigurePlan caption) and t.caption (+ headers).
     let label_slug = label.split_once(':').map(|(_, n)| n).unwrap_or(label).replace('-', " ");
     let mut query_text = format!("{caption} {label_slug}");
@@ -182,7 +218,7 @@ fn match_result_table<'a>(
         return None;
     }
 
-    let mut scored: Vec<(usize, f64, &ResultTable)> = candidates
+    let mut scored: Vec<(usize, f64, &ResultTable)> = fuzzy_candidates
         .iter()
         .map(|&t| {
             let mut cand_tokens = tokenize(&t.caption);
@@ -1465,10 +1501,12 @@ fn fit_flow_column(
     cat: &lore_flow::figure::Catalogue,
     notation: Option<&lore_notation::Notation>,
     page: crate::texmeasure::Page,
+    wide: bool,
     policy: &lore_flow::fit::Policy,
 ) -> Result<(lore_flow::figure::FlowSpec, lore_flow::Figure), String> {
     let mm = crate::texmeasure::PT_MM;
-    lore_flow::fit::column(spec, cat, notation, page.column_mm / mm, flow_height_pt(page), policy)
+    let width_mm = if wide && page.text_mm > page.column_mm { page.text_mm } else { page.column_mm };
+    lore_flow::fit::column(spec, cat, notation, width_mm / mm, flow_height_pt(page), policy)
 }
 
 fn flow_notice(info: &Value) -> Option<String> {
@@ -1505,10 +1543,10 @@ async fn generate_flow_pdf(
     it: &PlannedFloat,
     caption: &str,
     stem: &str,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>, bool), String> {
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
     if is_valid_pdf(&existing) {
-        return Ok((format!("figures/{stem}.pdf"), None));
+        return Ok((format!("figures/{stem}.pdf"), None, false));
     }
 
     let dir_for_mat = dir.to_path_buf();
@@ -1546,21 +1584,30 @@ async fn generate_flow_pdf(
         }));
 
     let page = figure_page(dir).await;
-    let req = lore_flow::web::DraftRequest {
+    let can_widen = page.text_mm > page.column_mm * 1.25;
+    let make_req = |width_mm: f64| lore_flow::web::DraftRequest {
         max_height_pt: Some(flow_height_pt(page)),
-        description: desc,
-        doc: paper_name,
+        description: desc.clone(),
+        doc: paper_name.clone(),
         page: Some(lore_flow::figure::PageSpec {
-            width_pt: page.column_mm / crate::texmeasure::PT_MM,
+            width_pt: width_mm / crate::texmeasure::PT_MM,
             ratio: [2, 1],
             arrangement: String::new(),
         }),
         ..Default::default()
     };
 
-    let drafted = lore_flow::web::draft_with_sequence(&flow, &req, &it.supports)
-        .await
-        .map_err(|(_, msg)| format!("lore-flow draft 失敗：{msg}"))?;
+    let mut wide = false;
+    let drafted = match lore_flow::web::draft_with_sequence(&flow, &make_req(page.column_mm), &it.supports).await {
+        Ok(v) => v,
+        Err((_, msg)) if can_widen => {
+            wide = true;
+            lore_flow::web::draft_with_sequence(&flow, &make_req(page.text_mm), &it.supports)
+                .await
+                .map_err(|(_, msg2)| format!("lore-flow draft 失敗：{msg2}（單欄原錯誤：{msg}）"))?
+        }
+        Err((_, msg)) => return Err(format!("lore-flow draft 失敗：{msg}")),
+    };
     let spec = lore_flow::figure::FlowSpec::from_value(drafted["spec"].clone())
         .map_err(|e| format!("FlowSpec 無法解析：{e}"))?;
 
@@ -1571,14 +1618,14 @@ async fn generate_flow_pdf(
     let stem_save = stem.to_string();
     let saved = tokio::task::spawn_blocking(move || -> Result<crate::flow::Saved, String> {
         let notation = ws_save.as_ref().map(|w| crate::notation::load(w, &dir_save));
-        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, &policy)?;
+        let (spec, fig) = fit_flow_column(spec, &cat, notation.as_ref(), page, wide, &policy)?;
         let svg = lore_flow::figure::svg_mm(&fig, spec.frame.map(|_| spec.frame_rect()));
         crate::flow::save_figure_with_notation(&dir_save, &stem_save, None, &spec, &svg, notation.as_ref())
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    Ok((saved.file, flow_notice(&drafted["info"])))
+    Ok((saved.file, flow_notice(&drafted["info"]), wide))
 }
 
 #[path = "limits.rs"]
@@ -2001,19 +2048,49 @@ fn extract_labeled_list(text: &str, keys: &[&str]) -> Vec<String> {
 
 fn parse_grid_dims(text: &str) -> (Option<usize>, Option<usize>) {
     let low = text.to_ascii_lowercase().replace('×', "x");
+    let is_quadrant_strata = low.contains("四象限")
+        || low.contains("quadrant")
+        || low.contains("four strata")
+        || low.contains("四組")
+        || low.contains("四例");
     let bytes = low.as_bytes();
     for i in 1..bytes.len().saturating_sub(1) {
         if bytes[i] == b'x' && bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() {
             let r = (bytes[i - 1] - b'0') as usize;
             let c = (bytes[i + 1] - b'0') as usize;
             if (2..=4).contains(&r) && (2..=4).contains(&c) {
+                // "2x2 四象限" / "2x2 quadrant" describes 4 binary case strata (4 rows),
+                // not a 2-row by 2-column image table.
+                if r == 2 && c == 2 && is_quadrant_strata {
+                    continue;
+                }
                 return (Some(r), Some(c));
             }
         }
     }
-    let rows = (2..=4).find(|n| low.contains(&format!("{n} row")) || low.contains(&format!("{n} case")));
+    let rows = (2..=4)
+        .find(|n| low.contains(&format!("{n} row")) || low.contains(&format!("{n} case")))
+        .or_else(|| is_quadrant_strata.then_some(4));
     let cols = (2..=4).find(|n| low.contains(&format!("{n} col")) || low.contains(&format!("{n} panel")));
     (rows, cols)
+}
+
+fn extract_quadrant_rows(text: &str) -> Vec<String> {
+    let normalized = text.replace(['−', '–', '—'], "-");
+    let mut out: Vec<String> = Vec::new();
+    for token in normalized.split(|c: char| matches!(c, '（' | '）' | '(' | ')' | '、' | ',' | ';' | '\n' | ' ')) {
+        let t = token.trim().trim_matches(|c: char| matches!(c, '.' | ':' | '，' | '。'));
+        if t.contains('/') && (t.contains('+') || t.contains('-')) && t.len() <= 24 {
+            let clean: String = t
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '-' | '_'))
+                .collect();
+            if clean.contains('/') && !out.contains(&clean) {
+                out.push(clean);
+            }
+        }
+    }
+    if out.len() >= 3 { out.into_iter().take(4).collect() } else { vec![] }
 }
 
 /// Parse desired `(rows, cols)` labels for a qualitative multi-panel comparison grid from the
@@ -2036,6 +2113,7 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
     // 1. Columns
     let mut cols = extract_labeled_list(&combined, &["columns:", "cols:", "column:"]);
     if cols.is_empty() {
+        let no_ct = low.contains("no ct") || low.contains("without ct") || low.contains("無 ct") || low.contains("沒有 ct");
         let orig = if low.contains("cxr") || low.contains("chest") {
             "Original CXR"
         } else if low.contains("pelvic") || low.contains("radiograph") || low.contains("x-ray") {
@@ -2046,19 +2124,21 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
             "Original Ultrasound"
         } else if low.contains("pathology") || low.contains("histolog") || low.contains("wsi") {
             "Original Slide"
-        } else if low.contains("ct") && !low.contains("ground truth / ct") && !low.contains("reference ct") {
+        } else if !no_ct && low.contains("ct") && !low.contains("ground truth / ct") && !low.contains("reference ct") {
             "Original CT"
         } else {
             "Original Image"
         };
-        let gt = if low.contains("ct") && (low.contains("cxr") || low.contains("chest") || low.contains("radiograph")) {
+        let gt = if !no_ct && low.contains("ct") && (low.contains("cxr") || low.contains("chest") || low.contains("radiograph")) {
             "Ground Truth / CT"
         } else if low.contains("mask") || low.contains("segmentation") {
             "Ground Truth Mask"
         } else {
             "Reference / GT"
         };
-        let base = if low.contains("proxy") {
+        let base = if low.contains("un-fine-tuned") || low.contains("unfinetuned") || low.contains("未微調") {
+            "Un-Fine-Tuned Model"
+        } else if low.contains("proxy") {
             "Baseline / Proxy"
         } else if low.contains("zero-shot") || low.contains("zeroshot") {
             "Zero-Shot Baseline"
@@ -2078,7 +2158,7 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
         } else {
             "Proposed / Grad-CAM"
         };
-        let target_cols = dim_c.unwrap_or(4).clamp(2, 4);
+        let target_cols = dim_c.unwrap_or_else(|| if no_ct { 3 } else { 4 }).clamp(2, 4);
         cols = match target_cols {
             2 => vec![orig.into(), prop.into()],
             3 => vec![orig.into(), base.into(), prop.into()],
@@ -2097,6 +2177,9 @@ fn parse_qualitative_grid(it: &PlannedFloat, caption: &str) -> (Vec<String>, Vec
 
     // 2. Rows
     let mut rows = extract_labeled_list(&combined, &["rows:", "cases:", "row:"]);
+    if rows.is_empty() {
+        rows = extract_quadrant_rows(&combined);
+    }
     if rows.is_empty() {
         const CASE_CUES: &[(&str, &str)] = &[
             ("pneumothorax", "Pneumothorax"),
@@ -2504,11 +2587,16 @@ pub(crate) async fn materialize_figures_in(
         // ── Case 2: Flowcharts / architecture diagrams (lore-flow) ──
         if it.tool == "flow" {
             match generate_flow_pdf(s, dir, ws, sess, &enriched, &rich_caption, &stem).await {
-                Ok((rel_pdf, notice)) => {
+                Ok((rel_pdf, notice, wide)) => {
                     if let Some(msg) = notice {
                         report.warnings.push(format!("{} · {msg}", it.label));
                     }
-                    let block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+                    let mut block = lore_plot::figure::figure_block(&rel_pdf, &rich_caption, &it.label, cap_above);
+                    if wide {
+                        block = block
+                            .replacen("\\begin{figure}", "\\begin{figure*}", 1)
+                            .replacen("\\end{figure}", "\\end{figure*}", 1);
+                    }
                     let block = super::topaper::flow_placement(&block, &it.label);
                     let _ = pc_core::paper::ensure_packages(dir, &["graphicx".to_string()]);
                     match place_or_replace_float(dir, &it.label, &block) {
@@ -2754,7 +2842,7 @@ panel c "Third"
 end"#.to_string();
         let mut spec = FlowSpec { lore_flow: 1, dsl, page: Some(PageSpec { width_pt: 252.0, ratio: [2, 1], arrangement: String::new() }), ..Default::default() };
         let (baseline, _) = lore_flow::figure::render(&spec, &cat, None, &lore_flow::text::NoMath, spec.frame_rect(), 2).unwrap();
-        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page, &Default::default()).unwrap();
+        let (fitted, printed) = fit_flow_column(spec.clone(), &cat, None, page, false, &Default::default()).unwrap();
         let size = |s: &FlowSpec, fig: &lore_flow::Figure| {
             let bounds = lore_flow::figure::print_bounds(fig, s.frame.map(|_| s.frame_rect()));
             lore_flow::look::smallest_text(fig.objects(), bounds.w, page.column_mm / crate::texmeasure::PT_MM)
@@ -2769,7 +2857,7 @@ end"#.to_string();
             assert!(h * crate::texmeasure::PT_MM <= page.height_mm * 0.8);
         }
         spec.frame = Some([400.0, 200.0]);
-        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page, &Default::default()).unwrap();
+        let (fixed, _) = fit_flow_column(spec.clone(), &cat, None, page, false, &Default::default()).unwrap();
         assert_eq!(fixed.frame, spec.frame);
         assert_eq!(fixed.page, spec.page);
     }
@@ -3173,6 +3261,80 @@ end"#.to_string();
         assert!(included_graphic_exists(&d, &block));
 
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn locked_pending_table_never_steals_another_splits_result_table() {
+        let mut sess = Session::default();
+        sess.pending.push(PendingItem {
+            id: "P1".into(),
+            what: "Locked held-out test set results".into(),
+            status: PendingStatus::Waiting,
+            ..Default::default()
+        });
+        sess.tables.push(ResultTable {
+            id: "R1".into(),
+            caption: "Development validation comparison across nine model arms on registry split".into(),
+            columns: vec!["Model".into(), "AUROC".into()],
+            rows: vec![vec!["Proxy".into(), "0.780".into()]],
+            ..Default::default()
+        });
+        sess.figures = Some(FigurePlan {
+            items: vec![
+                PlannedFloat {
+                    id: "T1".into(),
+                    kind: "table".into(),
+                    label: "tab:main-test-comparison".into(),
+                    title: "Formal test comparison".into(),
+                    caption: "Primary matched comparison on locked held-out registry test stratum".into(),
+                    evidence: vec!["E1".into(), "P1".into()],
+                    pending: vec!["P1".into()],
+                    tool: "table".into(),
+                    status: Status::Proposed,
+                    ..Default::default()
+                },
+                PlannedFloat {
+                    id: "T2".into(),
+                    kind: "table".into(),
+                    label: "tab:dev-nine-arm".into(),
+                    title: "Dev validation".into(),
+                    caption: "Development validation comparison across nine model arms".into(),
+                    evidence: vec!["R1".into()],
+                    tool: "table".into(),
+                    status: Status::Proposed,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert!(
+            match_result_table(&sess, "tab:main-test-comparison", "Primary matched comparison on registry split", &["E1".into(), "P1".into()]).is_none(),
+            "pending locked test table must not borrow dev validation R1"
+        );
+        assert_eq!(
+            match_result_table(&sess, "tab:dev-nine-arm", "Development validation", &["R1".into()]).map(|t| t.id.as_str()),
+            Some("R1")
+        );
+    }
+
+    #[test]
+    fn qualitative_grid_parses_four_quadrant_strata_and_no_ct_columns() {
+        let it = PlannedFloat {
+            id: "F5".into(),
+            kind: "figure".into(),
+            label: "fig:gradcam-four-quadrant".into(),
+            title: "驗證集交叉四組定性對照".into(),
+            caption: "Qualitative Grad-CAM comparison of un-fine-tuned and fine-tuned models across four validation strata.".into(),
+            tool: "image".into(),
+            options: vec![
+                "2×2 四象限多列組圖：依標籤（A+/B+、A+/B−、A−/B+、A−/B−）分為四組，並列原圖、未微調模型熱圖與微調模型熱圖，無 CT 對照。".into(),
+            ],
+            ..Default::default()
+        };
+        let (rows, cols) = parse_qualitative_grid(&it, &it.caption);
+        assert_eq!(rows, vec!["A+/B+", "A+/B-", "A-/B+", "A-/B-"]);
+        assert_eq!(cols.len(), 3, "no-CT 3-column comparison grid: {cols:?}");
+        assert!(cols.iter().all(|c| !c.contains("CT")), "must not label a CT column when no CT exists: {cols:?}");
     }
 
     #[test]

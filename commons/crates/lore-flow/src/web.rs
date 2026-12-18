@@ -934,14 +934,6 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
     }
     let assets = crate::icons::gather_assets(&base_desc, notation.as_ref(), &k, lore_icons::Look::Line);
     let enriched_desc = format!("{base_desc}{}", crate::icons::assets_prompt_block(&assets));
-    let prompt = crate::llm::FlowPrompt {
-        description: &enriched_desc,
-        image: None,
-        notation: notation.as_ref(),
-        library: &cat.library,
-        examples: &examples,
-        page: page_fmt,
-    };
     let options = crate::indexed::Settings::read(flow.private_dir().as_deref())
         .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     // Never reduce an existing author's DSL to a simple forward-only graph.
@@ -954,14 +946,35 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         String::new()
     };
     let rules=crate::contracts::Rules::read(flow.private_dir().as_deref()).map_err(|e|(StatusCode::UNPROCESSABLE_ENTITY,e))?;
+    let contract_constraints = rules.prompt_constraints(req.page.as_ref().map(|p| p.width_pt));
+    let non_indexed_desc = if contract_constraints.is_empty() {
+        enriched_desc.clone()
+    } else {
+        format!("{enriched_desc}\n\n## Layout and contract rules (must follow)\n{contract_constraints}")
+    };
     let author = async { if indexed {
-        let source = crate::llm::FlowPrompt { description: &base_desc, ..prompt };
-        crate::indexed::propose(llm.as_ref(), &source, &options, steps.as_deref(), |g| {
+        let source = crate::llm::FlowPrompt {
+            description: &base_desc,
+            image: None,
+            notation: notation.as_ref(),
+            library: &cat.library,
+            examples: &examples,
+            page: page_fmt.clone(),
+        };
+        crate::indexed::propose(llm.as_ref(), &source, &options, steps.as_deref(), &contract_constraints, |g| {
             rules.prepare(&mut g.clone(), &cat.library, &cat.theme(&default_theme), workflow)
                 .map(|_| ())
         }).await
     } else {
-        crate::llm::propose_text_for(llm.as_ref(), &prompt, &k, &effective_emphasis).await
+        let non_indexed_prompt = crate::llm::FlowPrompt {
+            description: &non_indexed_desc,
+            image: None,
+            notation: notation.as_ref(),
+            library: &cat.library,
+            examples: &examples,
+            page: page_fmt.clone(),
+        };
+        crate::llm::propose_text_for(llm.as_ref(), &non_indexed_prompt, &k, &effective_emphasis).await
     }};
     // Only the source brief reaches the independent reader. Retrieved examples,
     // private writing hints and previous drafts are not evidence.
@@ -1235,6 +1248,160 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         ) {
             (best_spec, best_fig, best_g, report) = result;
             recomposed = true;
+        }
+    }
+    // Contract-guided revision loop: instead of silently surrendering with 422 after the first
+    // blind draft fails print/boundary contracts, feed the concrete violations back to the model
+    // so it condenses labels, merges parallel branches, or fixes panel boundaries to pass.
+    if !report.issues.is_empty() {
+        let policy = crate::fit::Policy::read(flow.private_dir().as_deref()).unwrap_or_default();
+        let page_w = req.page.as_ref().map(|p| p.width_pt).filter(|w| *w > 0.0);
+        let cur_min_pt = |sp: &FlowSpec, f: &crate::Figure| -> f64 {
+            page_w.map_or(f64::INFINITY, |w| crate::fit::measured(sp, f, w).0)
+        };
+        let plate_hint = |g: &Graph, sp: &FlowSpec| -> Option<String> {
+            let p = sp.page.as_ref().filter(|p| p.width_pt > 0.0)?;
+            let mut fmt = crate::plate::Format::new(p.width_pt, (p.ratio[0].max(1), p.ratio[1].max(1)));
+            if rules.min_text_pt() > 0.0 {
+                fmt.min_text_pt = rules.min_text_pt();
+            }
+            let theme = cat.theme(&sp.theme);
+            let vars = crate::text::Vars::default();
+            let no_img = |_: &str| None;
+            let meas = crate::plate::Measure { theme: &theme, vars: &vars, library: &cat.library, image_size: &no_img };
+            let placements = crate::plate::place(g, &fmt, &meas)?;
+            let best = placements.first()?;
+            let b = crate::plate::binding(g, &fmt, best, &meas);
+            let axis = if b.tall { "height" } else { "width" };
+            let binding_panels: Vec<String> = b
+                .areas
+                .iter()
+                .filter(|a| a.binds)
+                .map(|a| {
+                    let title = g
+                        .panels
+                        .iter()
+                        .find(|pn| pn.id == a.id)
+                        .map(|pn| pn.title.as_str())
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or(a.id.as_str());
+                    format!("{title} ({} cols x {} rows)", a.cols, a.rows)
+                })
+                .collect();
+            if binding_panels.is_empty() {
+                return None;
+            }
+            Some(format!(
+                "Plate grid diagnosis ({:.0} pt, {}:{}): bound by {} at {:.1} pt (max achievable by rearrangement alone: {:.1} pt). Overloaded panel(s): {}. Condense labels or merge parallel nodes inside those panel(s) so blocks fit the grid cells cleanly.",
+                p.width_pt,
+                p.ratio[0].max(1),
+                p.ratio[1].max(1),
+                axis,
+                b.text_pt,
+                b.text_if_shaped_pt,
+                binding_panels.join(", ")
+            ))
+        };
+        for _ in 0..2 {
+            if report.issues.is_empty() {
+                break;
+            }
+            let mut enriched_issues = report.issues.clone();
+            if let Some(hint) = plate_hint(&best_g, &best_spec) {
+                enriched_issues.push(hint);
+            }
+            let cand_dsl = if indexed && steps.is_none() {
+                let source = crate::llm::FlowPrompt {
+                    description: &base_desc,
+                    image: None,
+                    notation: notation.as_ref(),
+                    library: &cat.library,
+                    examples: &examples,
+                    page: page_fmt.clone(),
+                };
+                let Ok(revised) = crate::indexed::revise(
+                    llm.as_ref(),
+                    &source,
+                    &options,
+                    &best_g,
+                    &enriched_issues,
+                    &contract_constraints,
+                    |g| {
+                        rules
+                            .prepare(&mut g.clone(), &cat.library, &cat.theme(&best_spec.theme), workflow)
+                            .map(|_| ())
+                    },
+                )
+                .await
+                else {
+                    break;
+                };
+                revised.dsl
+            } else {
+                let repair_sys = format!(
+                    "You revise a lore-flow DSL figure so it passes every layout and print contract while preserving the study's true facts. Reply with one JSON object {{\"dsl\": \"<full corrected figure text>\", \"vars_new\": []}}.\n{}",
+                    contract_constraints
+                );
+                let repair_user = format!(
+                    "Current figure text:\n```\n{}\n```\n\nContract checks failed with these issues:\n- {}\n\nFix ALL listed issues (shorten labels to 2–4 words, group parallel branches, or keep each model's input/output in the same panel or use box for workflow steps). Return the full corrected JSON object.",
+                    best_spec.dsl.trim_end(),
+                    enriched_issues.join("\n- ")
+                );
+                let repair_req = LlmRequest::chat(repair_sys, vec![Message::user(repair_user)])
+                    .json(crate::llm::text_schema())
+                    .max_tokens(8000);
+                let Ok((val, _)) = llm.complete_json(crate::llm::TASK, repair_req).await else {
+                    break;
+                };
+                let Ok(dsl) = crate::llm::reply_text(&val) else {
+                    break;
+                };
+                dsl
+            };
+            let mut cand_spec = FlowSpec {
+                lore_flow: crate::figure::VERSION,
+                dsl: cand_dsl,
+                theme: best_spec.theme.clone(),
+                page: req.page.clone(),
+                ..Default::default()
+            };
+            if format_draft(&mut cand_spec).is_err() {
+                continue;
+            }
+            let Ok((mut cand_fig, mut cand_g)) =
+                render(&cand_spec, &cat, notation.as_ref(), &NoMath, cand_spec.frame_rect(), 2)
+            else {
+                continue;
+            };
+            let mut cand_report = object_report(flow, &cat, &cand_spec, &cand_fig, &cand_g);
+            if !cand_report.issues.is_empty() {
+                if let Some(res) = crate::fit::recompose::draft(
+                    &cand_spec,
+                    &cat,
+                    notation.as_ref(),
+                    &rules,
+                    &policy,
+                    req.max_height_pt,
+                    workflow,
+                ) {
+                    (cand_spec, cand_fig, cand_g, cand_report) = res;
+                    recomposed = true;
+                }
+            }
+            let improved = cand_report.issues.is_empty()
+                || cand_report.issues.len() < report.issues.len()
+                || (cand_report.issues.len() == report.issues.len()
+                    && cur_min_pt(&cand_spec, &cand_fig) > cur_min_pt(&best_spec, &best_fig) + 0.1);
+            if improved {
+                best_spec = cand_spec;
+                best_fig = cand_fig;
+                best_g = cand_g;
+                report = cand_report;
+                passes += 1;
+            }
+            if report.issues.is_empty() {
+                break;
+            }
         }
     }
     if !report.issues.is_empty(){
@@ -3202,5 +3369,61 @@ mod tests {
         assert!(findings.iter().any(|f| f["code"] == "use_registered" && f["node"] == "a"));
         assert!(findings.iter().any(|f| f["code"] == "unregistered_symbol" && f["node"] == "b" && f["severity"] == "info" && f["suggestion"] == "\\theta_{enc}"));
         assert!(!findings.iter().any(|f| f["suggestion"] == "n = 3,423"));
+    }
+
+    #[test]
+    fn contract_violations_guide_indexed_revision_instead_of_immediate_rejection() {
+        let dir = std::env::temp_dir().join(format!("lore-flow-contract-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let priv_flow = dir.join("private").join("shared").join("flow");
+        std::fs::create_dir_all(&priv_flow).unwrap();
+        std::fs::write(priv_flow.join("draft.toml"), "indexed = true\nnarrative = true\n").unwrap();
+        std::fs::write(priv_flow.join("object-types.toml"), "gap = 1.0\ninset = 0.0\nmin_text_pt = 7.0\n").unwrap();
+
+        let crowded = json!({
+            "nodes": [
+                {"role":"input","panel":"Stage One","label":"Very Long Public Medical Chest Radiographs Dataset Cohort One (n=500,000)","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"op","panel":"Stage One","label":"Very Long Stage A Proxy Pretrained Backbone Model Architecture Step","module":"box","inputs":[1],"compare":[]},
+                {"role":"op","panel":"Stage One","label":"Very Long Intermediate Representation Extraction And Normalization Step","module":"box","inputs":[2],"compare":[]},
+                {"role":"data","panel":"Stage Two","label":"Very Long Target Domain Fine-Tuning Cohort Two (n=50,000)","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Method One Proxy Pretrained Plus Domain Fine-Tuning Backbone","module":"box","inputs":[3,4],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Method Two ImageNet Initialized Plus Domain Fine-Tuning Backbone","module":"box","inputs":[4],"compare":[]},
+                {"role":"op","panel":"Stage Two","label":"Very Long Stage C Platt Calibration And Operating Point Freezing Step","module":"box","inputs":[5,6],"compare":[]},
+                {"role":"data","panel":"Stage Three","label":"Very Long Development Validation And External Benchmark Cohorts","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"output","panel":"Stage Three","label":"Very Long Development Validation And External AUROC Evaluation Metrics","module":"box","inputs":[7,8],"compare":[]},
+                {"role":"output","panel":"Stage Three","label":"Very Long Locked Formal Held-Out Test Evaluation Comparison Metrics","module":"box","inputs":[7,8],"compare":[]}
+            ]
+        });
+        let clean = json!({
+            "nodes": [
+                {"role":"input","panel":"Training","label":"Public CXRs","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"data","panel":"Training","label":"Target CXRs","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"op","panel":"Training","label":"Proxy vs ImageNet","module":"box","inputs":[1,2],"compare":[]},
+                {"role":"op","panel":"Training","label":"Calibration","module":"box","inputs":[3],"compare":[]},
+                {"role":"data","panel":"Evaluation","label":"Eval Cohorts","module":"image-stack","inputs":[],"compare":[]},
+                {"role":"output","panel":"Evaluation","label":"AUROC Metrics","module":"box","inputs":[4,5],"compare":[]}
+            ]
+        });
+
+        let llm = ScriptedLlm::new(vec![crowded, clean]);
+        let flow = Flow::bare().with_dir(priv_flow).with_llm(llm.clone());
+        let req = DraftRequest {
+            description: "Proxy pretraining vs ImageNet initialization on radiographs.".into(),
+            doc: "paper".into(),
+            page: Some(crate::figure::PageSpec { width_pt: 372.0, ratio: [2, 1], arrangement: String::new() }),
+            max_height_pt: Some(400.0),
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let out = rt.block_on(draft(&flow, &req)).expect("contract-guided revision should succeed");
+        assert!(out["spec"]["dsl"].as_str().unwrap().contains("Proxy vs ImageNet"));
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "initial draft + 1 contract-guided revision");
+        assert!(seen[0].1.system.contains("7.0 pt"), "upfront prompt must state min_text_pt contract");
+        assert!(
+            seen[1].1.messages.iter().any(|m| m.text().contains("Post-layout contract checks failed")),
+            "revision prompt must feed back contract violations"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

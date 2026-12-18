@@ -435,6 +435,14 @@ pub(crate) fn draft(
             plans.push(arrangement);
         }
     }
+    // For 3 panels, also consider 1-over-2 (`p1 / p2 p3`) so a compact input panel
+    // can sit alone while two heavier downstream panels share the lower row (or vice versa).
+    if order.len() == 3 {
+        let alt = format!("{} / {} {}", order[0], order[1], order[2]);
+        if !plans.contains(&alt) {
+            plans.push(alt);
+        }
+    }
     let mut best = None;
     let limit = max_height
         .filter(|h| h.is_finite() && *h > 0.)

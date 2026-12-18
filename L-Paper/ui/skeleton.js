@@ -1748,11 +1748,11 @@ const PCSkeleton = window.PCSkeleton = (() => {
       save.disabled = !v.dirty || busy;
       if (v.dirty) save.dataset.dirty = "1";
       const place = btn("放進論文", async (e) => {
-        if (!(await sure(e.currentTarget, ["放進論文？", "論文裡這些章節原有的文字會先存一份。"], "放進論文"))) return;
-        const res = await post("/place", {}, "放進論文");
+        if (!(await sure(e.currentTarget, ["放進論文？", "論文裡這些章節原有的文字會先存一份，並自動生成尚未產出的流程圖與統計圖。"], "放進論文"))) return;
+        const res = await post("/place", { auto_floats: true }, "放進論文");
         if (res) {
           if (typeof PCDraft !== "undefined" && PCDraft.syncPlacedFloats) await PCDraft.syncPlacedFloats();
-          toast("已放進論文");
+          toast(res.job?.kind === "floats" ? "已放進論文，背景生成圖表中…" : "已放進論文");
         }
       }, "btn small");
       place.disabled = !written || busy;

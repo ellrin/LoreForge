@@ -1525,9 +1525,13 @@ struct PlaceBody {
     /// When true, also generate & apply formal title, running title, keywords, and declarations to main.tex.
     #[serde(default)]
     frontmatter: bool,
-    /// When true, also materialize planned flow/plot figures and tables headlessly.
+    /// When true, also materialize planned flow/plot figures and tables headlessly (synchronously).
     #[serde(default)]
     materialize_floats: bool,
+    /// When true (UI「放進論文」), materialize remaining planned figures asynchronously in a tracked
+    /// skeleton job so the UI shows live progress without blocking the place response.
+    #[serde(default)]
+    auto_floats: bool,
 }
 
 /// 放進論文 from the skeleton: one section (the paper's section of its role) or every one with
@@ -1605,6 +1609,16 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
     }
     if only.is_none() && b.materialize_floats {
         let _ = super::autofloats::materialize_figures(&s, &c, &source).await;
+    }
+    let mut spawn_bg_floats = false;
+    let mut bg_float_total = 0usize;
+    if only.is_none() && b.auto_floats && !b.materialize_floats {
+        let stand_ins = pc_core::draft::figures::stand_ins(&c.dir);
+        let pending_figs = stand_ins.iter().filter(|si| si.kind != "table").count();
+        if pending_figs > 0 && has_writing_engine(&s, None).await {
+            spawn_bg_floats = true;
+            bg_float_total = pending_figs;
+        }
     }
     if spawn_bg_abstract {
         let s_bg = s.clone();
@@ -1721,7 +1735,59 @@ async fn post_place(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQue
             }
         }
     }
-    reply(&c, &sess)
+    let mut sess_out = sess;
+    if spawn_bg_floats {
+        if let Some(held) = hold(&c.draft_dir, "job") {
+            let job = sk::Job {
+                kind: "floats".into(),
+                label: "生成圖表".into(),
+                done: 0,
+                total: bg_float_total,
+                error: String::new(),
+            };
+            if let Ok(mut live) = load(&c.draft_dir) {
+                if let Some(k) = live.skeleton.as_mut() {
+                    k.job = Some(job);
+                    k.rev += 1;
+                }
+                let _ = save(&c.draft_dir, &live);
+                sess_out = live;
+            }
+            drop(_g);
+            let s_bg = s.clone();
+            let dir_bg = c.dir.clone();
+            let draft_dir_bg = c.draft_dir.clone();
+            let ws_bg = c.ws.clone();
+            let kv_bg = c.key_value.clone();
+            let scope_bg = c.scope.clone();
+            let source_bg = source.clone();
+            tokio::spawn(async move {
+                let _held = held;
+                let c_bg = Ctx { dir: dir_bg, draft_dir: draft_dir_bg.clone(), scope: scope_bg, ws: ws_bg, key_value: kv_bg };
+                let report = super::autofloats::materialize_figures(&s_bg, &c_bg, &source_bg).await;
+                let _g = LOCK.lock().await;
+                if let Ok(mut live) = load(&draft_dir_bg) {
+                    if let Some(k) = live.skeleton.as_mut() {
+                        if !report.errors.is_empty() {
+                            k.job = Some(sk::Job {
+                                kind: "floats".into(),
+                                label: "生成圖表".into(),
+                                done: report.figures_built.len(),
+                                total: bg_float_total,
+                                error: report.errors.join("；"),
+                            });
+                        } else {
+                            k.job = None;
+                        }
+                        k.rev += 1;
+                    }
+                    let _ = save(&draft_dir_bg, &live);
+                }
+            });
+            return reply(&c, &sess_out);
+        }
+    }
+    reply(&c, &sess_out)
 }
 
 #[cfg(test)]

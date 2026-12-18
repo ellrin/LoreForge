@@ -87,7 +87,10 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
     for f in sess.figures.iter().flat_map(|p| p.items.iter()) {
         let kind = if f.kind == "table" { "table" } else if f.tool == "flow" { "flow" } else { "figure" };
         let evidence = ev(&f.evidence);
-        if kind == "table" {
+        // Any ResultTable already claimed by a kept planned table OR a kept plottable figure
+        // should not also spawn a duplicate auto-table (which would later cause autofloats
+        // deduplication to skip the planned plot).
+        if f.kept() && (kind == "table" || (f.tool == "plot" && f.plot_review.is_none())) {
             covered_tables.extend(evidence.iter().filter(|e| e.starts_with('R')).cloned());
         }
         taken.insert(f.label.clone());
