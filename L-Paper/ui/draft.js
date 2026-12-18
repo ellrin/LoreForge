@@ -100,9 +100,14 @@ const PCDraft = (() => {
     revise:   { label: "修訂方案",     task: "pc-draft-revise",      def: "Gemini 4 Hydrogen (High) → Sonnet" },
   };
   let enginesCatalog = null;
+  function abstractDefault() {
+    const active = typeof activeWriteInfo === "function" ? activeWriteInfo().activeRef : "";
+    if (active?.startsWith("local:") || active?.startsWith("agy:gemini-")) return active;
+    return "agy:gemini-4-hydrogen-medium";
+  }
   function stepModel(step) {
     if (!step) return "";
-    const v = store.get(`pc.draftModel.${step}`, "");
+    const v = store.get(`pc.draftModel.${step}`, step === "abstract" ? abstractDefault() : "");
     return typeof v === "string" && v && v !== "auto" ? v : "";
   }
   const modelBody = (step) => { const m = stepModel(step); return m ? { model: m } : {}; };
@@ -957,7 +962,7 @@ const PCDraft = (() => {
   // ── 4 摘要 ───────────────────────────────────────────
   /** Written last, from what the skeleton's paragraphs say: one action, the text, into the paper. */
   function abstractStep(main) {
-    main.append(hq("摘要", "從骨架已寫出的文字整理，字數照投稿期刊。放進論文：寫進標題區，原來的先存在 draft/archive/。"));
+    main.append(hq("摘要", "沿用已儲存摘要的寫法，依正文更新結果與結論。按「放進論文」才會替換原文並備份。"));
     if (!written()) { main.append(row(note("先在骨架寫出文字"), btn("回到骨架", () => go(stepIdx("skeleton")), "ghost"))); return; }
     const d = sess().drafts.find((x) => x.section === "Abstract");
     const r = row(btn(d ? "重新生成" : "生成摘要", () => run("生成摘要", () => call("/compose", { section: "Abstract", engine: chosenEngine(), ...modelBody("abstract") })), d ? "ghost" : "primary small"));

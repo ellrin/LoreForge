@@ -16,6 +16,7 @@ mod table_layouts;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
 mod topaper;
+mod abstract_context;
 
 use super::*;
 use pc_core::draft::candidates::{self as ca, Prep};
@@ -2614,7 +2615,10 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     let guard = crate::guard::load(&c.ws, Some(&c.dir), &rules);
     let range = if is_abstract { None } else { crate::guard::paragraph_ranges(&c.ws).get(section).copied() };
     // the journal's habits for this section (期刊寫法), and the abstract's own rules
-    let venue_extra = venue.section(section) + &if is_abstract { topaper::abstract_rules(&venue) } else { String::new() };
+    let mut venue_extra = venue.section(section) + &if is_abstract { topaper::abstract_rules(&venue) } else { String::new() };
+    if is_abstract && c.scope.chapter_id().is_none() {
+        venue_extra.push_str(&abstract_context::load(&c.dir, &c.ws));
+    }
     let notation = crate::notation::load(&c.ws, &c.dir);
     let check_opt = crate::notation::options(&c.ws, &c.dir);
     let style = style_text(&c.ws) + &crate::notation::describe(&notation, check_opt.ref_words.as_ref());
