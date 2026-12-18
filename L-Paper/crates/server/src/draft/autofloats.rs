@@ -468,7 +468,7 @@ pub(crate) fn render_planned_table(
     evidence: &[String],
 ) -> Option<String> {
     let rt = match_result_table(sess, label, caption, evidence)?;
-    let tsv = table_to_tsv_999(rt, &sess.pending);
+    let tsv = metrics::project(rt, &table_to_tsv_999(rt, &sess.pending));
     let mut grid = pc_core::textable::parse_grid(&tsv);
     if grid.is_empty() {
         return None;
@@ -864,11 +864,12 @@ fn result_table_to_plot_table(t: &ResultTable, pending: &[PendingItem]) -> Optio
     let mut col_has_err = vec![false; ncols];
     let mut numeric_count = 0usize;
 
+    let omitted = metrics::omit(t);
     let mut col_numeric_counts = vec![0usize; ncols];
     for (r, row) in t.rows.iter().enumerate() {
         let mut parsed_row = vec![None; ncols];
         for c in 0..ncols {
-            if pd::cell_item(t, pending, r, c).is_some() {
+            if omitted.contains(&c) || pd::cell_item(t, pending, r, c).is_some() {
                 continue;
             }
             let raw = row.get(c).map(String::as_str).unwrap_or("");

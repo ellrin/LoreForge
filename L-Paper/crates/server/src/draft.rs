@@ -11,6 +11,7 @@
 
 pub(crate) mod autofloats;
 mod deferred;
+pub(crate) mod metrics;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
 mod topaper;
@@ -391,6 +392,7 @@ fn view(c: &Ctx, sess: &Session) -> Result<Resp, Resp> {
         "planning": planning(&c.draft_dir),
         "has_style": !style_text(&c.ws).trim().is_empty(),
         // 待補清單: the paper's marks (and the draft's, before it is copied in)
+        "metric_plan": if c.scope.chapter_id().is_none() { metrics::plan(&c.ws, meta::read_meta(&c.dir).journal.as_deref(), sess) } else { vec![] },
         "pending_report": pending_report(c, sess),
         "material": material::load(&c.ws, &c.dir),
         // 圖表規劃's stand-ins already in the paper (the plan offers 用流程圖做／用繪圖做 on them)
@@ -1936,7 +1938,7 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
         let targets = venue.profile.as_ref().map(|p| p.float_targets());
         let floats = venue.profile.as_ref().map(|p| p.floats_block()).unwrap_or_default();
         let (_, mtext) = material_of(&c);
-        let context = dp::context(&c.key_value, &sess, &mtext);
+        let context = dp::context(&c.key_value, &sess, &mtext) + &metrics::guidance(&c, &sess);
         let prompt = pc_core::draft::figures::prompt(&context, &floats, targets);
         let known = ca::known_ids(&sess);
         let pending: Vec<String> = sess.pending.iter().filter(|p| p.status == PendingStatus::Waiting).map(|p| p.id.clone()).collect();
@@ -2503,7 +2505,7 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
         return bad("無法檢查骨架容量，請確認期刊章節字數與個人段落範圍已設定。");
     }
     // Small models retain more of the style context at the head.
-    let style = capacity::guidance(&budgets) + &style_text(&c.ws) + &venue.outline() + &crate::guard::outline_sizes(&ranges);
+    let style = capacity::guidance(&budgets) + &style_text(&c.ws) + &venue.outline() + &crate::guard::outline_sizes(&ranges) + &metrics::guidance(&c, &sess);
     let (mut new, used) = tri!(engine::outline(&engines(&s), &c.key_value, &sess, &lens, &style, only, &mtext).await.map_err(|e| bad(&e)));
     if b.strict_capacity {
         tri!(capacity::validate(&budgets, &new).map_err(|e| bad(&e)));
@@ -4238,7 +4240,7 @@ async fn insert_table(State(s): State<Shared>, AxPath((name, id)): AxPath<(Strin
         // Preserve legacy \pendingcell marks only if the paper already uses \pending* macros; otherwise use 999.
         data: {
             let tsv = if !pd::blockers(&c.dir).is_empty() { pd::table_tsv(&t, &sess.pending) } else { pd::table_tsv_999(&t, &sess.pending) };
-            tsv.lines().map(lore_notation::unicode::prose_to_latex).collect::<Vec<_>>().join("\n")
+            metrics::project(&t, &tsv).lines().map(lore_notation::unicode::prose_to_latex).collect::<Vec<_>>().join("\n")
         },
         file: String::new(),
         style: None,
