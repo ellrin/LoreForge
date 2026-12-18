@@ -12,6 +12,7 @@
 pub(crate) mod autofloats;
 mod deferred;
 pub(crate) mod metrics;
+mod table_layouts;
 pub(crate) mod engine;
 pub(crate) mod frontmatter;
 mod topaper;

@@ -35,6 +35,7 @@ pub(crate) struct Plan {
     role: String,
     observed: Vec<String>,
     pending: Vec<String>,
+    fields: Vec<String>,
     suggestions: Vec<String>,
     auxiliary: Vec<String>,
     review: Vec<String>,
@@ -153,6 +154,9 @@ impl Policy {
             };
             if let Some(task) = self.classify(t) {
                 p.role = task.name.clone();
+                if let Some(layout) = super::table_layouts::lookup(t) {
+                    p.fields = layout.fields(t, &s.pending);
+                }
                 let omit = self.skip(t);
                 let mut known = task.recommended.clone();
                 known.extend_from_slice(&task.optional);

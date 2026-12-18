@@ -482,6 +482,18 @@ pub(crate) fn render_planned_table(
 
     let (style_id, style) = choose_table_style(dir, journal);
 
+    if let Some(layout) = table_layouts::lookup(rt) {
+        layout.terms(&mut grid);
+        if style_id == "springer-nature" && !layout.panels.is_empty() {
+            if let Some(rendered) = layout.render(&grid, label, &style) {
+                if dir.join("main.tex").is_file() {
+                    let _ = pc_core::paper::ensure_packages(dir, &style.packages);
+                }
+                return Some(rendered);
+            }
+        }
+    }
+
     // Prefer the richer English caption between the FigurePlan/caller caption and rt.caption.
     let plan_cap = clean_english_latex(caption);
     let rt_cap = clean_english_latex(&rt.caption);
