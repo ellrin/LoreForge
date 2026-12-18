@@ -31,6 +31,8 @@ struct Field {
     key: String,
     heading: String,
     #[serde(default)]
+    interval: String,
+    #[serde(default)]
     aliases: Vec<String>,
 }
 
@@ -106,26 +108,52 @@ impl Layout {
                 .enumerate()
                 .all(|(i, h)| used.contains(&i) || self.omit.contains(h))
     }
+    pub(super) fn maps(&self, h: &str) -> bool {
+        self.panels
+            .iter()
+            .flat_map(|p| &p.fields)
+            .any(|f| f.key == h || f.aliases.iter().any(|k| k == h))
+    }
     pub(super) fn fields(
         &self,
         t: &ResultTable,
         pending: &[pc_core::draft::pending::PendingItem],
     ) -> Vec<String> {
-        self.panels
-            .iter()
-            .flat_map(|p| p.fields.iter())
-            .filter(|f| match f.index(&t.columns) {
-                None => true,
-                Some(i) => t.rows.iter().enumerate().any(|(r, row)| {
-                    pc_core::draft::pending::cell_item(t, pending, r, i).is_some()
-                        || matches!(
-                            row[i].trim(),
-                            "" | "?" | "999" | "TBD" | "pending" | "—" | "-"
-                        )
-                }),
-            })
-            .map(|f| f.key.clone())
-            .collect()
+        let mut fields = vec![];
+        for f in self.panels.iter().flat_map(|p| &p.fields) {
+            let Some(i) = f.index(&t.columns) else {
+                fields.push(f.key.clone());
+                continue;
+            };
+            let mut missing = false;
+            let mut interval = false;
+            for (r, row) in t.rows.iter().enumerate() {
+                if pc_core::draft::pending::cell_item(t, pending, r, i).is_some()
+                    || matches!(
+                        row[i].trim(),
+                        "" | "?" | "999" | "TBD" | "pending" | "—" | "-"
+                    )
+                {
+                    missing = true;
+                } else if !f.interval.is_empty() {
+                    // The estimate alone cannot stand in for its uncertainty.
+                    let parts = row[i]
+                        .split(|c: char| !c.is_ascii_digit() && c != '.')
+                        .filter(|w| w.parse::<f64>().is_ok())
+                        .count();
+                    if parts < 3 {
+                        interval = true;
+                    }
+                }
+            }
+            if missing {
+                fields.push(f.key.clone());
+            }
+            if interval {
+                fields.push(format!("{} ({})", f.key, f.interval));
+            }
+        }
+        fields
     }
     pub(super) fn terms(&self, grid: &mut [Vec<String>]) {
         if let Some((headers, rows)) = grid.split_first_mut() {
@@ -183,17 +211,19 @@ impl Layout {
         table.placement = Some("tp".into());
         table.caption_below = false;
         table.font = Some("footnotesize".into());
-        table.stretch = Some("1.08".into());
+        table.stretch = Some("1.18".into());
         table.gaps.fill(None);
         table.colsep = Some("3pt".into());
         table.width = Some("\\linewidth".into());
         table.fill = true;
         let mid = table.rules.get(1)?.clone();
-        for i in (grid.len()..table.rows.len()).step_by(grid.len()) {
+        for i in (0..table.rows.len()).step_by(grid.len()) {
             for cell in &mut table.rows[i] {
                 cell.text = format!("\\textbf{{{}}}", cell.text);
             }
-            table.rules[i] = mid.clone();
+            if i > 0 {
+                table.rules[i] = mid.clone();
+            }
             table.rules[i + 1] = mid.clone();
         }
         table.after.push(format!(
@@ -216,7 +246,7 @@ mod tests {
     fn panel_projection_never_borrows_a_neighboring_value() {
         let spec:Layout=serde_json::from_value(serde_json::json!({
  "context":["study"],"required":["Name","Value"],"omit":["Order"],"caption":"Results","note":"Dashes indicate pending data.",
- "panels":[{"title":"Development","fields":[{"key":"measure","aliases":["Value"],"heading":"Score"}]},
+ "panels":[{"title":"Development","fields":[{"key":"measure","aliases":["Value"],"heading":"Score","interval":"CI"}]},
  {"title":"Testing","fields":[{"key":"held","heading":"Test score"}]}],
  "terms":{"Name":{"A1":"A2","B":"\\\\input{x}"}}
  })).unwrap();
@@ -232,7 +262,7 @@ mod tests {
         let d = spec.arranged(&grid).unwrap();
         assert_eq!(d[1], ["A1", "0.7"]);
         assert_eq!(d[3], ["A1", "---"]);
-        assert_eq!(spec.fields(&t, &[]), ["held"]);
+        assert_eq!(spec.fields(&t, &[]), ["measure (CI)", "held"]);
         t.columns.push("custom".into());
         t.rows[0].push("0.4".into());
         assert!(!spec.valid(&t));
@@ -240,6 +270,7 @@ mod tests {
         assert!(!spec.valid(&t));
         t.columns[3] = "held".into();
         assert!(spec.valid(&t));
+        t.rows[0][2] = "0.7 [0.4, 0.9]".into();
         assert!(spec.fields(&t, &[]).is_empty());
         t.rows[0][3] = "?".into();
         assert_eq!(spec.fields(&t, &[]), ["held"]);

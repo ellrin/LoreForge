@@ -154,7 +154,8 @@ impl Policy {
             };
             if let Some(task) = self.classify(t) {
                 p.role = task.name.clone();
-                if let Some(layout) = super::table_layouts::lookup(t) {
+                let layout = super::table_layouts::lookup(t);
+                if let Some(layout) = &layout {
                     p.fields = layout.fields(t, &s.pending);
                 }
                 let omit = self.skip(t);
@@ -167,7 +168,10 @@ impl Policy {
                         continue;
                     }
                     let names: Vec<_> = known.iter().filter(|m| self.matches(h, m)).collect();
-                    if names.is_empty() && !any(h, &self.descriptors) {
+                    if names.is_empty()
+                        && !any(h, &self.descriptors)
+                        && !layout.as_ref().is_some_and(|l| l.maps(h))
+                    {
                         p.review.push(h.clone());
                     }
                     let measured = t.rows.iter().enumerate().any(|(r, row)| {
@@ -190,7 +194,11 @@ impl Policy {
                 p.suggestions = self
                     .candidates(task, venue)
                     .into_iter()
-                    .filter(|m| !p.observed.contains(m) && !p.pending.contains(m))
+                    .filter(|m| {
+                        !p.observed.contains(m)
+                            && !p.pending.contains(m)
+                            && !p.fields.iter().any(|k| self.matches(k, m))
+                    })
                     .collect();
             } else if let Some(role) = self.roles.iter().find(|r| {
                 any(&t.caption, &r.signals) || t.columns.iter().any(|c| any(c, &r.signals))
@@ -231,6 +239,48 @@ pub(crate) fn plan(ws: &Path, journal: Option<&str>, s: &Session) -> Vec<Plan> {
         .unwrap_or_default();
     rules.plans(s, &venue)
 }
+pub(crate) fn markdown(dir: &Path, journal: Option<&str>) -> String {
+    let Ok(s) = Session::load_in(&dir.join("draft")) else {
+        return String::new();
+    };
+    let Some(ws) = dir.parent().and_then(Path::parent) else {
+        return String::new();
+    };
+    let mut md = String::new();
+    for p in plan(ws, journal, &s) {
+        let mut lines = String::new();
+        for (title, values) in [
+            ("已有數值", p.observed),
+            ("尚無數值", p.pending),
+            ("待補欄位", p.fields),
+            ("另列分析", p.auxiliary),
+            ("請確認用途", p.review),
+            ("候選測度", p.suggestions),
+        ] {
+            if !values.is_empty() {
+                lines += &format!(
+                    "- {title}　{}\n",
+                    values.join("、").replace(['\n', '\r'], " ")
+                );
+            }
+        }
+        if !lines.is_empty() {
+            md += &format!(
+                "\n### {} · {}\n\n{}",
+                p.id.replace(['\n', '\r'], " "),
+                p.role,
+                lines
+            );
+        }
+    }
+    if md.is_empty() {
+        return md;
+    }
+    format!(
+        "\n\n## 測度與表格規劃\n\n以下依實驗記錄整理，候選測度不列入必做項目。已有數值不代表所有模型皆已完成。\n{md}"
+    )
+}
+
 pub(super) fn guidance(c: &super::Ctx, s: &Session) -> String {
     if c.scope.chapter_id().is_some() {
         return String::new();

@@ -720,6 +720,33 @@ const PCDraft = (() => {
       wrap.append(t);
       expBox.append(wrap);
     }
+    const plans = (D.data.metric_plan ?? []).filter(p => [p.observed, p.pending, p.fields, p.auxiliary, p.review, p.suggestions].some(v => v.length));
+    if (plans.length) {
+      const box = fold("建議測度", plans.length);
+      box.append(note("依實驗記錄整理。候選測度只供選用，加入待補後才追蹤。"));
+      for (const plan of plans) {
+        const { id, role, observed, pending, fields, auxiliary, review, suggestions } = plan;
+        const caption = sess().tables.find(t => t.id === id)?.caption ?? sess().experiments.find(e => e.id === id)?.title;
+        const title = el("strong", "", id + " · " + role);
+        const line = row(title);
+        if (caption) line.append(note(caption));
+        box.append(line);
+        for (const [label, values] of [["已有數值", observed], ["尚無數值", pending], ["待補欄位", fields], ["另列分析", auxiliary], ["請確認用途", review]]) {
+          if (values.length) box.append(note(label + "　" + values.join("、")));
+        }
+        const choices = suggestions.filter(m => !(sess().pending ?? []).some(x => x.what === id + " · " + m));
+        if (choices.length) {
+          const select = el("select", "np-input");
+          select.setAttribute("aria-label", id + " 候選測度");
+          for (const m of choices) select.append(new Option(m, m));
+          box.append(row(el("span", "df-note", "候選"), select, btn("加入待補", () => {
+            const what = id + " · " + select.value;
+            const items = sess().pending ?? [];
+            if (!D.busy && !items.some(x => x.what === what)) savePending([...items, { id: "", what }]);
+          }, "ghost")));
+        }
+      }
+    }
     // 待補 and 加入圖表 fold away; 待補 opens when it holds something
     const pendBox = el("details", "df-fold");
     pendBox.append(el("summary", "", `待補${(sess().pending ?? []).length ? `（${sess().pending.length}）` : ""}`));
