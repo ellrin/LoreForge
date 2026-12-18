@@ -2952,6 +2952,11 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 problems.extend(crate::guard::flags(&still_guard));
 
                 let mut why: Vec<String> = check.problems.clone();
+                let recap = crate::guard::recap::check(&c.ws, sess, section, &text);
+                if let Some(note) = &recap {
+                    problems.push(note.clone());
+                    why.push(note.clone());
+                }
                 why.extend(nc.blocking.iter().cloned());
                 why.extend(missing_floats.iter().map(|lbl| {
                     let cmd = if lbl.starts_with("eq:") { format!("\\eqref{{{lbl}}}") } else { format!("\\ref{{{lbl}}}") };
@@ -2987,6 +2992,7 @@ async fn compose_one(s: &Shared, c: &Ctx, sess: &Session, env: &ComposeEnv, p: &
                 // soft warnings or slight length drift), keeping multi-section generation fast and crisp.
                 let severe_length = length.is_some() && n_words > max_words + 45;
                 let retry_triggers = nc.blocking.len()
+                    + usize::from(recap.is_some())
                     + missing_floats.len()
                     + leaked.len()
                     + banned.len()
@@ -3431,6 +3437,8 @@ async fn run_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
     let mut sess = tri!(load(&c.draft_dir));
     // marked pending text is never a missing number or an overclaim
     sess.audit = pd::filter_findings(findings, &sess);
+    let recaps = crate::guard::recap::findings(&c.ws, &reading(sess.clone()));
+    sess.audit.extend(recaps);
     // the journal's requirements, checked by the code (abstract length, keywords, statements) — papers only
     if c.scope.chapter_id().is_none() {
         let n = sess.audit.len();

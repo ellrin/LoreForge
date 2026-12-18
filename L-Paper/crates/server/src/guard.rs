@@ -9,6 +9,7 @@
 //! experiment record) are allowed; the workspace guard (no paper) has only the whitelist.
 
 pub(crate) mod capacity;
+pub(crate) mod recap;
 
 use lore_notation::punct::{self, Guard, ParagraphRange};
 use pc_core::profile::Rule;
