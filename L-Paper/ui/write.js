@@ -421,10 +421,37 @@ const PCWrite = (() => {
   let sentAnchor = null;
   let menuCapture = null;   // the right-click menu's capture while 交給 L-Echo gathers
   let echoAnchor = null;    // a pre-resolved selection anchor (e.g. from 潤飾's 交給 L-Echo)
+  // Echo can answer about more than it can safely replace. Only quote a selection
+  // inside this manuscript. Do not borrow a previous paragraph's write target.
+  function paperQuote(d) {
+    const page = document.getElementById("paper");
+    if (!page || page.closest("[hidden]")) return null;
+    const input = d?.ta ?? document.activeElement;
+    let text, origin;
+    if (input?.matches("textarea, input")) {
+      if (!input.matches("textarea.field-edit") || !page.contains(input)) return null;
+      text = input.value.slice(d?.ta ? d.a : input.selectionStart, d?.ta ? d.b : input.selectionEnd);
+      origin = input;
+    } else {
+      const sel = getSelection();
+      const range = d?.range ?? (sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null);
+      if (!range || !page.contains(range.startContainer) || !page.contains(range.endContainer)) return null;
+      const node = range.commonAncestorContainer;
+      origin = node.nodeType === 1 ? node : node.parentElement;
+      text = d?.range ? range.toString() : sel.toString();
+    }
+    if (!text?.trim()) return null;
+    const field = origin?.closest("[data-field]")?.dataset.field;
+    const scope = { title: "標題", abstract: "摘要", keywords: "關鍵字", author: "作者", affil: "作者單位" }[field] || "論文選文";
+    sentAnchor = null;
+    return { doc: state.paper.name, source: state.paper.title || state.paper.name, text, scope, readonly: true };
+  }
+
   function selectionPayload() {
     if (!state.paper) return null;
     const anc = echoAnchor ?? selectionAnchor(menuCapture);
-    if (!anc || anc.cross || !anc.text.trim() || anc.paper !== state.paper.name) return null;
+    if (!anc || anc.cross) return paperQuote(menuCapture);
+    if (!anc.text.trim() || anc.paper !== state.paper.name) return null;
     sentAnchor = anc;   // the newest selection with text is the one that is (or was just) sent
     const { text, prefix, suffix, context, scope } = anc;
     return { doc: state.paper.name, source: state.paper.title || state.paper.name, text, prefix, suffix, context: context.slice(0, 2500), scope, keep: [] };
