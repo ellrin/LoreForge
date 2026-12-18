@@ -3602,7 +3602,11 @@ fn audit_values(text: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        let start = if i > 0 && matches!(bytes[i - 1], b'+' | b'-' | b'.') { i - 1 } else { i };
+        // TeX uses two hyphens for an en dash between numeric endpoints.
+        // Keep unary minus (including a negative upper endpoint) intact.
+        let range = i >= 3 && &bytes[i - 2..i] == b"--"
+            && (bytes[i - 3].is_ascii_digit() || bytes[i - 3] == b'%');
+        let start = if !range && i > 0 && matches!(bytes[i - 1], b'+' | b'-' | b'.') { i - 1 } else { i };
         while i < bytes.len() && (bytes[i].is_ascii_digit() ||
             (matches!(bytes[i], b'.' | b',') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))) {
             i += 1;
@@ -4464,6 +4468,14 @@ mod tests {
         for change in ["Difference 2.", "Difference +3.1%.", "Difference -3.1.", "Difference 80."] {
             assert!(audit_evidence("Difference 0.", change, &findings, &supported).is_err());
         }
+    }
+
+    #[test]
+    fn audit_distinguishes_tex_ranges_from_negative_measurements() {
+        assert_eq!(audit_values("0.1--0.2"), audit_values("0.1 to 0.2"));
+        assert_eq!(audit_values("-8---3"), audit_values("-8 to -3"));
+        assert_eq!(audit_values("1%--3%"), audit_values("1% to 3%"));
+        assert_ne!(audit_values("0.1--0.2"), audit_values("0.1 to -0.2"));
     }
 
     #[test]
