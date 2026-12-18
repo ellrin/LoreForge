@@ -2443,6 +2443,31 @@ async fn put_template(State(s): State<Shared>, AxPath(name): AxPath<String>, Jso
 
 // ── Step 6 ──────────────────────────────────────────────
 
+// Paragraph ids are numbered afresh when an outline is regenerated. Keep
+// edited drafts visible, but never treat old prose as matching by id alone.
+const CHANGED_PLAN: &str = "骨架已變更，原稿已保留。請先核對並重新生成本節。";
+
+fn same_plan(a: &[ds::OutlineSection], b: &[ds::OutlineSection], section: &str) -> bool {
+    // Confirmation toggles do not change the scientific plan.
+    let relevant = |o: &&ds::OutlineSection| section == "Abstract" || o.section == section;
+    a.iter().filter(relevant).map(|s| (&s.section, &s.subsection, &s.paras))
+        .eq(b.iter().filter(relevant).map(|s| (&s.section, &s.subsection, &s.paras)))
+}
+
+fn stale(draft: &ds::DraftSection) -> bool {
+    draft.paras.iter().any(|p| p.problems.iter().any(|m| m == CHANGED_PLAN))
+}
+
+fn flag_changed_plans(sess: &mut Session, before: &[ds::OutlineSection]) {
+    for draft in &mut sess.drafts {
+        if !same_plan(before, &sess.outline, &draft.section) && !stale(draft)
+            && let Some(first) = draft.paras.first_mut()
+        {
+            first.problems.push(CHANGED_PLAN.into());
+        }
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct OutlineBody {
     /// Reject undersized section plans before changing the current outline.
@@ -2477,7 +2502,7 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
     if b.strict_capacity && budgets.is_empty() {
         return bad("無法檢查骨架容量，請確認期刊章節字數與個人段落範圍已設定。");
     }
-    // Small models truncate the style context at the tail.
+    // Small models retain more of the style context at the head.
     let style = capacity::guidance(&budgets) + &style_text(&c.ws) + &venue.outline() + &crate::guard::outline_sizes(&ranges);
     let (mut new, used) = tri!(engine::outline(&engines(&s), &c.key_value, &sess, &lens, &style, only, &mtext).await.map_err(|e| bad(&e)));
     if b.strict_capacity {
@@ -2487,8 +2512,13 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
     for p in new.iter_mut().flat_map(|o| o.paras.iter_mut()) {
         p.cites.retain(|k| known.contains(k));
     }
+    let started = sess.outline;
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
+    if !same_plan(&started, &sess.outline, b.section.as_deref().unwrap_or("Abstract")) {
+        return bad("生成期間骨架已有修改，請重新載入。");
+    }
+    let previous = sess.outline.clone();
     match only {
         Some((sec, _)) => dp::replace_section(&mut sess.outline, sec, new),
         None => {
@@ -2496,6 +2526,7 @@ async fn run_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, body
             dp::number_paras(&mut sess.outline);
         }
     }
+    flag_changed_plans(&mut sess, &previous);
     sess.engines.insert("outline".into(), used);
     if sess.phase < Phase::Outline {
         sess.phase = Phase::Outline;
@@ -2513,8 +2544,10 @@ async fn put_outline(State(s): State<Shared>, AxPath(name): AxPath<String>, Json
     let c = tri!(ctx(&s, &name).await);
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
+    let previous = sess.outline.clone();
     sess.outline = b.outline.into_iter().filter(|o| ds::SECTIONS.contains(&o.section.as_str())).collect();
     dp::number_paras(&mut sess.outline);
+    flag_changed_plans(&mut sess, &previous);
     tri!(save(&c.draft_dir, &sess));
     tri!(view(&c, &sess))
 }
@@ -2591,7 +2624,7 @@ async fn compose_env(s: &Shared, c: &Ctx, sess: &Session, section: &str, engine:
     // the values the record already has: a sentence of only these never waits for a pending result
     let known_values = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX) + &sess.tables.iter().map(|t| t.tsv()).collect::<Vec<_>>().join("\n");
     // Other sections already drafted count as context for the notation checks.
-    let other_drafts: Vec<String> = sess.drafts.iter().filter(|d| d.section != section).map(|d| d.paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
+    let other_drafts: Vec<String> = sess.drafts.iter().filter(|d| d.section != section && !stale(d)).map(|d| d.paras.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n")).collect();
     let (guide, _) = pc_core::patterns::load(&c.ws);
     ComposeEnv { section: section.to_string(), is_abstract, words, range, guard, venue_extra, notation, check_opt, style, mat, facts, known_values, other_drafts, guide, engine, model }
 }
@@ -3063,9 +3096,23 @@ async fn checkpoint_draft_section(
     out: &[ds::DraftPara],
     new_symbols: &[String],
     engine: &str,
+    baseline: &mut Session,
+    first_write: bool,
 ) -> Result<(), String> {
     let _g = LOCK.lock().await;
     let mut sess = load(draft_dir).map_err(|_| "讀取草稿失敗".to_string())?;
+    // Parallel workers can change other sections. Only compare our own draft
+    // and its source, then save into the live session under the same lock.
+    let previous = baseline.drafts.iter().find(|d| d.section == section);
+    if !same_plan(&baseline.outline, &sess.outline, section)
+        || baseline.skeleton.as_ref().map(|k| k.rev) != sess.skeleton.as_ref().map(|k| k.rev)
+        || previous != sess.drafts.iter().find(|d| d.section == section)
+    {
+        return Err(format!("{section} 的骨架或草稿已變更，已停止寫入，請重新載入。"));
+    }
+    if first_write && previous.is_some_and(|d| !out.starts_with(&d.paras)) {
+        ds::snapshot_in(draft_dir)?;
+    }
     sess.drafts.retain(|d| d.section != section);
     let mut syms = new_symbols.to_vec();
     syms.sort();
@@ -3081,7 +3128,9 @@ async fn checkpoint_draft_section(
     if sess.phase < Phase::Draft {
         sess.phase = Phase::Draft;
     }
-    save(draft_dir, &sess).map_err(|_| "儲存草稿失敗".to_string())
+    save(draft_dir, &sess).map_err(|_| "儲存草稿失敗".to_string())?;
+    baseline.drafts = sess.drafts;
+    Ok(())
 }
 
 async fn compose_section_resilient(
@@ -3092,7 +3141,11 @@ async fn compose_section_resilient(
     mref: Option<String>,
     resume: bool,
 ) -> Result<usize, String> {
-    let sess = reading(load(&c.draft_dir).map_err(|_| "讀取草稿失敗".to_string())?);
+    let mut baseline = load(&c.draft_dir).map_err(|_| "讀取草稿失敗".to_string())?;
+    let sess = reading(baseline.clone());
+    if resume && sess.drafts.iter().any(|d| d.section == section && stale(d)) {
+        return Err(format!("{section} {CHANGED_PLAN}"));
+    }
     let is_abstract = section == "Abstract";
     let paras: Vec<ds::OutlinePara> = if is_abstract {
         if sess.claims.is_empty() && sess.outline.is_empty() {
@@ -3131,6 +3184,7 @@ async fn compose_section_resilient(
     let mut out: Vec<ds::DraftPara> = vec![];
     forget_removed(&c.ws, &c.dir, section, &paras.iter().map(|p| p.id.as_str()).collect::<Vec<_>>());
     let mut cancel = cancel_rx(s, &c.draft_dir);
+    let mut first_write = true;
 
     for (k, p) in paras.iter().enumerate() {
         if let Some(prev) = existing.get(&p.id) {
@@ -3149,12 +3203,17 @@ async fn compose_section_resilient(
                 new_symbols.extend(syms);
                 out.push(d);
                 // Persist per-paragraph checkpoint immediately so disconnects never lose completed work.
-                checkpoint_draft_section(&c.draft_dir, section, &out, &new_symbols, &engine_lbl).await?;
+                checkpoint_draft_section(&c.draft_dir, section, &out, &new_symbols, &engine_lbl, &mut baseline, first_write).await?;
+                first_write = false;
             }
             Err(e) => return Err(e),
         }
     }
-    checkpoint_draft_section(&c.draft_dir, section, &out, &new_symbols, &engine_lbl).await?;
+    // An entirely resumed draft is already saved. Keep its placement flag,
+    // symbols and engine instead of replacing its metadata with this run's.
+    if !first_write {
+        checkpoint_draft_section(&c.draft_dir, section, &out, &new_symbols, &engine_lbl, &mut baseline, false).await?;
+    }
     Ok(out.len())
 }
 
@@ -3325,6 +3384,9 @@ async fn insert_drafts(State(s): State<Shared>, AxPath(name): AxPath<String>, Ax
         }
         s
     };
+    if let Some(d) = source.drafts.iter().find(|d| b.section.as_ref().is_none_or(|sec| sec == &d.section) && stale(d)) {
+        return bad(&format!("{} {CHANGED_PLAN}", d.section));
+    }
     let placed = tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &topaper::venue_of(&c), &source, b.section.as_deref(), &profile).map_err(|e| bad(&e)));
     if c.scope.chapter_id().is_none() {
         // Keep pc-refs.bib synchronized with every newly inserted \cite{...} key from the library
@@ -3618,6 +3680,10 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
 
     let _g = LOCK.lock().await;
     let mut sess = tri!(load(&c.draft_dir));
+    if let Some(d) = reading(sess.clone()).drafts.iter().find(|d| stale(d) &&
+        (b.place || revised.iter().any(|(pid, ..)| d.paras.iter().any(|p| p.para == *pid)))) {
+        return bad(&format!("{} {CHANGED_PLAN}", d.section));
+    }
     let mut diffs = Vec::new();
     let mut resolved_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -4248,6 +4314,78 @@ mod skeleton;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn checkpoint_example() -> Session {
+        let mut s = Session::default();
+        for (section, id) in [("Methods", "p1"), ("Results", "p2"), ("Abstract", "abs")] {
+            if section != "Abstract" {
+                s.outline.push(ds::OutlineSection {
+                    section: section.into(),
+                    paras: vec![ds::OutlinePara { id: id.into(), plan: "before".into(), ..Default::default() }],
+                    ..Default::default()
+                });
+            }
+            s.drafts.push(ds::DraftSection {
+                section: section.into(),
+                paras: vec![ds::DraftPara { para: id.into(), text: "author edit".into(), ..Default::default() }],
+                ..Default::default()
+            });
+        }
+        s
+    }
+
+    #[test]
+    fn checkpoint_reused_ids_do_not_authorize_resume_after_outline_edit() {
+        let mut s = checkpoint_example();
+        let prior = s.outline.clone();
+        s.outline[0].confirmed = true;
+        flag_changed_plans(&mut s, &prior);
+        assert!(!s.drafts.iter().any(stale));
+        s.outline[1].paras[0].plan = "different study question".into();
+        flag_changed_plans(&mut s, &prior);
+        flag_changed_plans(&mut s, &prior);
+        assert_eq!(s.drafts.iter().map(stale).collect::<Vec<_>>(), [false, true, true]);
+        assert_eq!(s.drafts[1].paras[0].text, "author edit");
+        assert_eq!(s.drafts[1].paras[0].problems.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn checkpoint_rejects_inflight_outline_or_text_change_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut start = checkpoint_example();
+        for plan in [true, false] {
+            let mut current = start.clone();
+            if plan {
+                current.outline[1].paras[0].zh = "new detail".into();
+            } else {
+                current.drafts[1].paras[0].text = "new edit".into();
+            }
+            current.save_in(dir.path()).unwrap();
+            assert!(checkpoint_draft_section(dir.path(), "Results", &[], &[], "", &mut start, true).await.is_err());
+            assert_eq!(Session::load_in(dir.path()).unwrap(), current);
+        }
+    }
+
+    #[tokio::test]
+    async fn checkpoint_snapshots_replacement_once_and_preserves_parallel_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut start = checkpoint_example();
+        let mut current = start.clone();
+        current.outline[0].paras[0].zh = "updated independently".into();
+        current.drafts[0].paras[0].text = "parallel work".into();
+        current.save_in(dir.path()).unwrap();
+        let mut out = current.drafts[1].paras.clone();
+        out[0].text = "replacement".into();
+        for first in [true, false] {
+            checkpoint_draft_section(dir.path(), "Results", &out, &[], "test", &mut start, first).await.unwrap();
+        }
+        let archive = std::fs::read_dir(dir.path().join(ds::ARCHIVE_DIR)).unwrap().flatten().collect::<Vec<_>>();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(Session::load_in(&archive[0].path()).unwrap(), current);
+        let saved = Session::load_in(dir.path()).unwrap();
+        assert_eq!(saved.drafts.iter().find(|d| d.section == "Results").unwrap().paras, out);
+        assert!(saved.drafts.contains(&current.drafts[0]));
+    }
 
     #[test]
     fn a_pasted_path_reads_a_file_or_a_folders_files() {
