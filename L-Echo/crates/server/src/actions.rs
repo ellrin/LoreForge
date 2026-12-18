@@ -164,7 +164,7 @@ async fn candidates(s: &Shared, turns: &[Turn]) -> Vec<crate::kbctx::Card> {
         return vec![];
     }
     let all: String = turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
-    let one = vec![Turn { role: "user".into(), text: all }];
+    let one = vec![Turn { role: "user".into(), text: all, ..Default::default() }];
     tokio::task::spawn_blocking(move || {
         let cards = crate::kbctx::load(&spaces, &member, &SystemClock);
         crate::kbctx::retrieve(&cards, &one, CANDIDATES)
@@ -1153,7 +1153,7 @@ mod tests {
     }
 
     fn t(role: &str, text: &str) -> Turn {
-        Turn { role: role.into(), text: text.into() }
+        Turn { role: role.into(), text: text.into(), ..Default::default() }
     }
 
     #[test]

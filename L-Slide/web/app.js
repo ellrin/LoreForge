@@ -3182,14 +3182,13 @@ function wire() {
   $("#insPolish").addEventListener("mousedown", (e) => e.preventDefault());
   $("#insPolish").onclick = (e) => (S.editing ? polishSelection(e.currentTarget) : toast("先在文字框裡選取要潤飾的文字"));
   LorePolish.mount({ doc: () => S.name });
-  // L-Echo offers 改這頁 / 寫講者備註 / 拆成卡片 while this app is in front
+  // L-Echo offers 改這頁 (Mode) / 寫講者備註 (Talk+draft) / 拆成重點 (Talk) while this app is in front
   window.LoreShell?.focus?.({
     doc: () => ({ doc: S.deck ? S.name ?? "" : "", title: S.deck ? S.name ?? "" : "", state: { slide: S.deck ? S.cur ?? "" : "", n: S.deck && S.cur ? slideNo(S.cur) : 0 } }),
     acts: {
       page: () => { if (S.deck && S.cur) handPages([S.cur]); },
-      notes: () => { if (S.deck && S.cur) { handPages([S.cur]); toast("已交給 L-Echo 撰寫講者備註"); } },
-      cards: () => { if (S.deck && S.cur) { handPages([S.cur]); toast("已交給 L-Echo 拆成卡片"); } },
     },
+    onTurn: () => { if (S.deck && S.name) openDeck(S.name, S.cur).catch(() => {}); },
   });
   window.LoreSelection?.watch({ gather: selectionPayload, apply: (after) => (sentAnchor ? applyRewrite(sentAnchor, after) : "沒有選取的文字") });
   $("#insComp").onclick = (e) => openComponentMenu(e.currentTarget);

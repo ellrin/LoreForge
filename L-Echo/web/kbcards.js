@@ -8,14 +8,15 @@
   const LABEL = { learning: "學習中", known: "已懂", stale: "久未複習", "": "尚無紀錄" };
 
   function row() {
-    if (K.row?.isConnected) return K.row;
-    const line = document.getElementById("line");
-    if (!line) return null;
+    const target = window.LoreEcho?.activeMsgRow?.();
+    if (K.row?.isConnected && (!target || K.row.parentElement === target)) return K.row;
+    K.row?.remove();
     K.row = document.createElement("div");
     K.row.className = "cites";
     K.row.id = "cites";
     K.row.hidden = true;
-    line.after(K.row);
+    if (target) target.append(K.row);
+    else document.getElementById("form")?.before(K.row);
     return K.row;
   }
 
@@ -74,11 +75,12 @@
   let fileRow = null;
   function files(d) {
     const list = d?.files || [];
-    if (!fileRow?.isConnected) {
-      const anchor = row() || document.getElementById("line");
-      if (!anchor) return;
+    const target = window.LoreEcho?.activeMsgRow?.();
+    if (!fileRow?.isConnected || (target && fileRow.parentElement !== target)) {
+      fileRow?.remove();
       fileRow = el("div", { class: "cites files", id: "shelfFiles" });
-      anchor.after(fileRow);
+      if (target) target.append(fileRow);
+      else document.getElementById("form")?.before(fileRow);
     }
     const go = (f) => fetch("/api/shelf/focus", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: f.id }) }).catch(() => {});
     const parts = list.length ? [el("span", { class: "k" }, "檔案：")] : [];

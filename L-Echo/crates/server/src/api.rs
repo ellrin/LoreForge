@@ -303,7 +303,8 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     if let (None, Some(app)) = (&offer, &b.app) {
         return app_chat(&s, &b, &app.function).await;
     }
-    let messages = match chat::transcript(&b.messages) {
+    let focus_now = s.focus.current();
+    let messages = match chat::transcript_for_app(&b.messages, focus_now.as_ref().map(|f| f.app.as_str())) {
         Ok(m) => m,
         Err(e) => return bad(StatusCode::BAD_REQUEST, e),
     };
@@ -340,8 +341,22 @@ async fn chat_post(State(s): State<Shared>, body: Option<Json<chat::ChatBody>>) 
     let speaker = speaker_for(&character);
     let local = is_local(&route);
     let shelf = found.map(|f| crate::shelfctx::Pre::new(f, local));
-    let messages = chat::with_selection(messages, b.selection.as_ref());
-    let mut req = chat::request(&character, messages);
+    let paper = if offer.is_none()
+        && b.kb.as_ref().is_none_or(|k| k.quiz.is_none())
+        && focus_now.as_ref().is_none_or(|f| !f.functions.iter().any(|x| x.kind == lore_shell::focus::Kind::Talk))
+    {
+        crate::paper::request(&s, &messages, b.selection.as_ref())
+    } else { None };
+    let mut req = paper.unwrap_or_else(|| chat::request(&character, chat::with_selection(messages, b.selection.as_ref())));
+    if let Some(note) = chat::transition_note(
+        &b.messages,
+        focus_now.as_ref().map(|f| f.app.as_str()),
+        focus_now.as_ref().map(|f| f.name.as_str()),
+        focus_now.as_ref().map(|f| f.title.as_str()),
+    ) {
+        req.system.push_str("\n\n");
+        req.system.push_str(&note);
+    }
     if !today.is_empty() {
         req.system.push_str("\n\n");
         req.system.push_str(&today);
@@ -369,10 +384,14 @@ async fn app_chat(s: &Shared, b: &chat::ChatBody, function: &str) -> Response {
         Err(r) => return crate::focus::refusal(r),
     };
     let character = s.character(b.character.as_deref());
-    let req = match chat::app_request(&character, &brief) {
+    let mut req = match chat::app_request(&character, &brief) {
         Ok(r) => r,
         Err(e) => return bad(StatusCode::BAD_REQUEST, e),
     };
+    if let Some(note) = chat::cross_app_note(&b.messages, &report.app, &report.name, &report.title) {
+        req.system.push_str("\n\n");
+        req.system.push_str(&note);
+    }
     let route = match s.llm.route(llm::TASK_CHAT, b.engine.as_deref()).await {
         Ok(r) => r,
         Err(payload) => return (StatusCode::SERVICE_UNAVAILABLE, Json(payload)).into_response(),

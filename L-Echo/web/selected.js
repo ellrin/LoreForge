@@ -1,22 +1,12 @@
-// 選取的文字 (selection mode; this file is selected.js because /selection.js is the shared LoreSelection): another Lore app handed over the text the author selected
-// (server: selection.rs, GET /api/selection polled). The dialogue box shows it as a quotation
-// with its scope and the actions for its kind: a term → 加入知識庫 · 解釋 · 翻譯, a passage →
-// 改寫 · 翻譯 · 問他. 改寫 and 翻譯 are the asking app's own 語句潤飾 (LorePolish drawn inline,
-// its routes proxied under /api/selection; 翻譯 = a fixed instruction sent at once), the result
-// goes back to the app with 套用 and lands on the selection there. 解釋 and 問他 are chat turns
-// that carry the selection (send() asks take()). 加入知識庫 is the app's own add-card route.
-// A read-only document (`readonly`, a PDF): no 改寫, and 翻譯 is a chat turn; nothing goes back.
-// Its 加入知識庫 sends the paper's id (`doc`), title (`source`), page (`scope`) and page text: L-Reader's
-// /api/lore/card is its own 一鍵加卡.
-// Esc closes the rewrite, then the selection; 新對話, collapse or a new selection end it. A 套用 the
-// app refuses (409) or a selection already over (410) ends it too; 502 / 504 keep the rewrite.
+// 選取的文字 (selection mode): compact quote strip & actions inside .dock above #fxBar.
+// A term → 加入知識庫 · 解釋 · 翻譯 (plus 建議改寫 for L-Paper readonly fields like title);
+// a passage → 改寫 (or 建議改寫 when readonly in L-Paper) · 翻譯 · 問他 · 收進句型.
 "use strict";
 
 window.LoreEchoSel = (() => {
   const X = { req: null, panel: null, slot: null, dirs: null, watch: null, armed: null, busy: false, ended: null };
-  const TERM = [["card", "cards", "加入知識庫"], ["explain", "spark", "解釋"], ["translate", "languages", "翻譯"]];
-  const PASSAGE = [["rewrite", "polish", "改寫"], ["translate", "languages", "翻譯"], ["ask", "chat", "問他"], ["collect", "layers", "收進句型"]];
-  // 翻譯: the direction, the fixed instruction, the language of the result, the chat turn (read-only)
+  const TERM = [["card", "cards", "加入知識庫"], ["explain", "spark", "解釋"], ["translate", "languages", "翻譯"], ["suggest", "polish", "建議改寫"]];
+  const PASSAGE = [["rewrite", "polish", "改寫"], ["suggest", "polish", "建議改寫"], ["translate", "languages", "翻譯"], ["ask", "chat", "問他"], ["collect", "layers", "收進句型"]];
   const DIRS = [
     ["中 → 英", "翻譯成英文，保持原意", "en", "翻譯成英文"],
     ["英 → 中", "翻譯成繁體中文，保持原意", "zh-TW", "翻譯成中文"],
@@ -28,7 +18,6 @@ window.LoreEchoSel = (() => {
   async function poll() {
     try {
       const v = await api("GET", "/api/selection");
-      // (an ended request may still be on the server for a moment: not a new one)
       if (v.open && v.request !== X.req?.request && v.request !== X.ended) begin(v);
       else if (!v.open && X.req) finish();
     } catch { /* the server restarts */ }
@@ -40,42 +29,61 @@ window.LoreEchoSel = (() => {
     window.LoreEchoActions?.close();
     if (!$("choices").hidden) toggleChoices(false);
     X.req = r;
-    // a selection the page handed over by itself waits in the box: the window opens only for his
-    // own 交給 L-Echo (opening takes the focus away from the app he is working in)
     if (!S.expanded && !r.quiet) show(true);
     mount();
     if (!r.quiet) $("text").focus();
   }
 
+  function visibleActs(r) {
+    const base = r.kind === "term" ? TERM : PASSAGE;
+    const hasTalk = window.LoreEchoFocus?.talks(r.app);
+    return base.filter(([id]) => {
+      if (id === "rewrite" && r.readonly) return false;
+      // "建議改寫" is offered for readonly selections in L-Paper (title / abstract / cross-para)
+      if (id === "suggest" && !(r.readonly && r.app === "pc")) return false;
+      // When the app in front already supplies Talk functions (e.g. L-Reader's 解釋/翻譯/問問題),
+      // don't duplicate them in the selection strip — except L-Paper keeps 翻譯/解釋 for quick terms.
+      if (hasTalk && r.app !== "pc" && ["explain", "translate", "ask"].includes(id)) return false;
+      if (hasTalk && r.app === "pc" && id === "ask") return false;
+      return true;
+    });
+  }
+
   function mount() {
     const r = X.req;
     const where = [r.scope, r.source].find((x) => x && x.trim()) ?? "";
-    const acts = h("div", { class: "sel-acts", role: "group", "aria-label": "對選取的文字" },
-      // the app in front has its own 解釋 · 翻譯 · 問 (infront.js): one row of them, not two
-      (r.kind === "term" ? TERM : PASSAGE).filter(([id]) => !(r.readonly && id === "rewrite") && !(window.LoreEchoFocus?.talks(r.app) && ["explain", "translate", "ask"].includes(id))).map(([id, ic, label]) => {
+    const acts = h(
+      "div",
+      { class: "sel-acts", role: "group", "aria-label": "對選取的文字" },
+      visibleActs(r).map(([id, ic, label]) => {
         const b = h("button", { type: "button", class: "btn small", "data-act": id, onclick: () => act(id) }, h("span", { "data-icon": ic }), label);
         if (id === "translate") { b.append(h("span", { class: "caret", "data-icon": "chevron" })); b.setAttribute("aria-expanded", "false"); }
         if (id === "ask") b.setAttribute("aria-pressed", "false");
         return b;
-      }));
+      }),
+    );
     X.dirs = h("div", { class: "sel-dirs", hidden: true }, h("div", { class: "seg", role: "group", "aria-label": "翻譯方向" },
       DIRS.map(([label, instruction, language, turn]) => h("button", { type: "button", onclick: () => (r.readonly ? chatTurn(turn) : rewrite({ instruction, language })) }, label))));
     X.slot = h("div", { class: "sel-work" });
+    const head = h(
+      "div",
+      { class: "sel-head" },
+      h("span", { class: "sel-scope" }, where || "選取的文字"),
+      h("button", { type: "button", class: "sel-close", "aria-label": "清除選取", title: "清除選取（Esc）", onclick: () => end() }, h("span", { "data-icon": "x" })),
+    );
     X.panel = h("div", { class: "sel", id: "sel" },
-      where ? h("div", { class: "sel-scope" }, where) : null,
+      head,
       h("blockquote", { class: `sel-quote${r.kind === "term" ? " term" : ""}` }, r.text),
       acts, X.dirs, X.slot);
-    $("line").before(X.panel);
+    ($("statusLine") ?? $("fxBar") ?? $("form")).before(X.panel);
     paintIcons(X.panel);
     box().classList.add("sel-on");
-    $("text").placeholder = "說點什麼…";
-    // the inline rewrite closes itself (套用, its ✕): back to the actions
+    $("text").placeholder = "針對選取文字說點什麼…";
     X.watch = new MutationObserver(() => { if (!X.slot?.firstChild) box().classList.remove("sel-polish"); S.chip?.actual(""); });
     X.watch.observe(X.slot, { childList: true });
-    window.LoreEchoFocus?.refresh();   // the app's functions that need a selection
+    window.LoreEchoFocus?.refresh();
   }
 
-  /** infront.js: the app in front changed; the buttons are drawn again (not while a rewrite is shown). */
   function repaint() {
     if (!X.req || X.slot?.firstChild) return;
     X.watch?.disconnect(); X.watch = null;
@@ -93,7 +101,7 @@ window.LoreEchoSel = (() => {
   function arm(on) {
     X.armed = on ? "ask" : null;
     button("ask")?.setAttribute("aria-pressed", String(!!on));
-    $("text").placeholder = on ? "問這段…" : "說點什麼…";
+    $("text").placeholder = on ? "問這段…" : "針對選取文字說點什麼…";
   }
 
   function act(id) {
@@ -102,19 +110,22 @@ window.LoreEchoSel = (() => {
     if (id !== "ask") arm(false);
     if (id === "translate") dirs(X.dirs.hidden);
     else if (id === "rewrite") rewrite({});
+    else if (id === "suggest") {
+      const scope = X.req.scope ? `${X.req.scope}「${X.req.text.trim()}」` : `「${X.req.text.trim()}」`;
+      $("text").value = `請幫我給這段${scope} 2 到 3 個更好的改寫建議`;
+      send();
+    }
     else if (id === "ask") { arm(true); $("text").focus(); }
     else if (id === "explain") { X.armed = "explain"; $("text").value = `解釋「${X.req.text.trim()}」`; send(); }
     else if (id === "card") card();
     else if (id === "collect") window.LoreEchoCollect?.selection();
   }
 
-  /** 翻譯 of a read-only selection: a chat turn that carries it; the reply is the translation. */
   function chatTurn(message) {
     dirs(false); arm(false);
     X.armed = "translate"; $("text").value = message; send();
   }
 
-  /** 改寫 (he says how) or 翻譯 (the instruction runs at once): the app's 語句潤飾, drawn in the box. */
   function rewrite({ instruction, language }) {
     const r = X.req;
     dirs(false); arm(false);
@@ -125,25 +136,25 @@ window.LoreEchoSel = (() => {
       apply: async (after) => {
         let res;
         try {
-          // no `polish` id: LorePolish marks it applied itself
           res = await fetch("/api/selection/apply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ after }), cache: "no-store" });
         } catch { return "L-Echo 沒有回應"; }
         const v = await res.json().catch(() => ({}));
         if (res.ok) { done(v.message); return true; }
         const why = v.error || `${res.status}`;
-        // 409 the app refused (the text changed meanwhile), 410 the selection is over: it is stale,
-        // said once, and the selection ends. Anything else (502 / 504: the app not reached) keeps
-        // the rewrite so 套用 can be tried again.
         if (res.status === 409 || res.status === 410) { LoreShell.toast(why, { err: true, ms: 6000 }); end(); return ""; }
         return why;
       },
     });
-    if (!X.slot.firstChild) box().classList.remove("sel-polish");   // nothing was opened (no document)
+    if (!X.slot.firstChild) box().classList.remove("sel-polish");
   }
 
-  /** The result is in the app: this selection is over. The page leaves it once LorePolish has
-   *  closed its card; the server is told a moment later, after LorePolish's own
-   *  /polish/applied went through the open request. */
+  function openRewrite() {
+    if (!X.req) return false;
+    if (X.req.readonly) { act("suggest"); return true; }
+    rewrite({});
+    return true;
+  }
+
   function done(message) {
     if (message) LoreShell.toast(message);
     setTimeout(() => end(800), 0);
@@ -156,9 +167,7 @@ window.LoreEchoSel = (() => {
     X.busy = true;
     for (const b of X.panel.querySelectorAll(".sel-acts .btn")) b.disabled = true;
     try {
-      // the same answers as LoreAddCard.add (commons/ui/addcard.js), through the asking app
       await whileState("noting", async () => {
-        // a read-only document (L-Reader): the title as the source, and what its 一鍵加卡 needs
         const body = r.readonly ? { title, source: r.source || r.doc || "", doc: r.doc, scope: r.scope ?? "", context: r.context ?? "" } : { title, source: r.doc || r.source || "" };
         const res = await fetch("/api/selection/lore/card", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
         const v = res ? await res.json().catch(() => ({})) : { error: "沒有回應" };
@@ -173,12 +182,9 @@ window.LoreEchoSel = (() => {
     }
   }
 
-  /** send() asks: the selection this chat turn is about. While a selection is shown every turn is
-   *  about it (解釋, 翻譯, 問他, or a sentence he simply types); Esc ends the selection first when
-   *  he wants to talk about something else. */
   function take() {
     if (!X.req) return null;
-    box().classList.add("sel-talk");   // a turn while a selection is shown: its reply shows under the quotation
+    box().classList.add("sel-talk");
     const r = X.req;
     arm(false);
     return { text: r.text, scope: r.scope ?? "", context: [r.prefix, r.suffix, r.context].filter((x) => x && x.trim()).join("\n") };
@@ -200,11 +206,9 @@ window.LoreEchoSel = (() => {
     X.panel?.remove(); X.panel = null; X.slot = null; X.dirs = null;
     box().classList.remove("sel-on", "sel-polish", "sel-talk");
     window.LoreEchoFocus?.refresh();
-    S.chip?.paint();                             // the chip is the chat's model again
-    $("text").placeholder = "說點什麼…";
+    S.chip?.paint();
   }
 
-  /** Esc: the rewrite or the direction row first, then the selection. */
   function escape() {
     if (!X.req) return false;
     if (X.slot?.firstChild) { window.LorePolish.close(); $("text").focus(); }
@@ -216,14 +220,12 @@ window.LoreEchoSel = (() => {
 
   let started = false;
   return {
-    /** app.js, once boot() has opened or collapsed the window. */
     start: () => { if (!started) { started = true; poll(); } },
     take, escape, end: () => end(),
     active: () => !!X.req,
-    /** The app the shown selection came from (infront.js). */
     app: () => X.req?.app ?? null,
     repaint,
-    /** A rewrite is shown: the header's chip is the rewrite's model (app.js). */
+    openRewrite,
     rewriting: () => !!X.slot?.firstChild,
   };
 })();

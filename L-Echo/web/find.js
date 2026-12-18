@@ -39,7 +39,7 @@ window.LoreEchoFind = (() => {
     F.panel = el("div", { class: "find" },
       el("div", { class: "find-head" }, el("span", { class: "find-title" }, `找檔案 · ${F.req.purpose}`), done),
       F.list);
-    document.querySelector("#win .card").append(F.panel);
+    (document.getElementById("stage") || document.querySelector("#win .card")).append(F.panel);
     render();
   }
 
@@ -62,7 +62,7 @@ window.LoreEchoFind = (() => {
     F.list.querySelector(".find-row.on")?.scrollIntoView({ block: "nearest" });
   }
 
-  function say(text, look = "") { S.line = null; setLine(text, look); }
+  function say(text, look = "") { setLine(text, look); }
 
   /** A sentence typed or said while finding; false when not in find mode (it goes to the chat). */
   function take(text) {

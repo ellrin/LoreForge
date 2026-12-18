@@ -8,6 +8,7 @@ edition.workspace = true
 # characters and the streamed chat (task le-chat). It keeps no conversation.
 
 [dependencies]
+csv = "1"
 lore-home.workspace = true
 lore-llm.workspace = true
 lore-engines.workspace = true

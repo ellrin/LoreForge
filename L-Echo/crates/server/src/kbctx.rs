@@ -661,7 +661,7 @@ pub fn plan(cards: &[Card], turns: &[Turn], ask: &Ask, seed: u64) -> Plan {
         Intent::Quiz(topic) => {
             p.intent = "quiz";
             let on_topic = (!topic.is_empty()).then(|| {
-                let probe = [Turn { role: "user".into(), text: topic.clone() }];
+                let probe = [Turn { role: "user".into(), text: topic.clone(), ..Default::default() }];
                 retrieve(cards, &probe, 1).into_iter().next().or_else(|| list(cards, &topic, 1).1.into_iter().next())
             });
             let card = on_topic.flatten().or_else(|| draw(cards, 1, seed).into_iter().next());
@@ -827,7 +827,7 @@ mod tests {
     use super::*;
 
     fn t(role: &str, text: &str) -> Turn {
-        Turn { role: role.into(), text: text.into() }
+        Turn { role: role.into(), text: text.into(), ..Default::default() }
     }
 
     fn card(id: &str, title: &str, aliases: &[&str], summary: &str, state: &str, due: bool) -> Card {

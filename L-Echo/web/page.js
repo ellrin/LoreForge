@@ -54,7 +54,6 @@ window.LoreEchoPage = (() => {
     if (window.LoreEchoSel?.active()) window.LoreEchoSel.end();   // the server already dropped it
     if (!$("choices").hidden) toggleChoices(false);
     P.req = r;
-    P.prev = { text: $("line").textContent, cls: $("line").className, line: S.line };
     if (!S.expanded) show(true);
     mount();
     S.chip?.actual("");                            // the chip is this job's model now
@@ -72,7 +71,7 @@ window.LoreEchoPage = (() => {
     P.notes = h("div", { class: "pg-notes" });
     P.foot = h("div", { class: "pg-foot" });
     P.panel = h("div", { class: "pg", id: "pg" }, h("div", { class: "pg-head" }, P.scope, flip, close), P.body, P.notes, P.foot);
-    document.querySelector("#win .card").append(P.panel);
+    (document.getElementById("stage") || document.querySelector("#win .card")).append(P.panel);
     box().classList.add("pg-on");
     paintIcons(P.panel);
     paintScope();
@@ -143,11 +142,10 @@ window.LoreEchoPage = (() => {
     for (const b of P.foot?.querySelectorAll(".btn") ?? []) b.disabled = on || (b.dataset.act === "apply" && (P.phase === "applied" || !(P.res?.plan?.edits ?? []).length));
   }
 
-  // ── the dialogue line: only progress and problems ──
+  // ── status line inside .dock: only progress and problems ──
   function say(text, look = "") {
-    S.line = null;
     box().classList.toggle("pg-say", !!text);
-    setLine(text, look);
+    setStatusLine(text, look);
   }
 
   /** send() asks: in page mode the sentence is the instruction (true = taken, the chat gets nothing). */
@@ -163,7 +161,7 @@ window.LoreEchoPage = (() => {
   function saying(text) {
     P.saying?.remove();
     P.saying = text ? h("div", { class: "pg-said", title: text }, text) : null;
-    if (P.saying) $("line").before(P.saying);
+    if (P.saying) ($("statusLine") ?? $("form")).before(P.saying);
   }
 
   async function run(instruction) {
@@ -265,7 +263,7 @@ window.LoreEchoPage = (() => {
     } else if (out.status === 410) {               // the app closed the request: page mode is over
       P.ended = req.request;
       finish();
-      S.line = null; setLine(out.error, "err");
+      setLine(out.error, "err");
     } else if (out.status === 409) {               // the slides changed meanwhile: this proposal is dead
       P.res = null; P.phase = "idle";
       render();
@@ -321,8 +319,7 @@ window.LoreEchoPage = (() => {
     P.panel?.remove(); P.panel = null; P.body = null; P.notes = null; P.foot = null; P.scope = null;
     $("hist").hidden = false;
     box().classList.remove("pg-on", "pg-say");
-    // the line as it was before the pages came (新對話 writes its own right after)
-    if (P.prev) { S.line = P.prev.line; $("line").className = P.prev.cls; $("line").textContent = P.prev.text; P.prev = null; }
+    clearStatusLine();
     $("text").placeholder = "說點什麼…";
     S.chip?.actual("");                            // the chip is the chat's model again
   }

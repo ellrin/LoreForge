@@ -30,11 +30,11 @@
   // ── the panel (in the card, in place of the history) ──
   function open(kind, ...kids) {
     close();
-    const card = document.querySelector("#win .card");
+    const stage = document.getElementById("stage") || document.querySelector("#win .card");
     const hist = document.getElementById("hist");
     hist.hidden = true;
     A.panel = el("section", { class: `act act-${kind}`, "aria-label": { note: "整理成筆記", doc: "存成文件", cards: "做成知識卡", idea: "記下靈感", fix: "修正知識卡", chron: "記到 Chron", milestone: "加里程碑" }[kind] }, ...kids);
-    card.append(A.panel);
+    stage.append(A.panel);
     A.dirty = false;
     A.panel.addEventListener("input", () => { A.dirty = true; });
     return A.panel;

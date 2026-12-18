@@ -6,12 +6,13 @@
 //! x = 1600.0          # the bubble's top-left corner, logical pixels; missing = bottom-right
 //! y = 940.0
 //! expanded = false
-//! w = 620.0           # the open window's size (300..1000), missing = 620 × 620
-//! h = 620.0
+//! w = 420.0           # the open window's size (300..1000), missing = 420 × 640
+//! h = 640.0
 //!
 //! # settings.toml — the author's choices (the gear's 一般 tab)
 //! character = "echo"
 //! shortcut = "Alt+Space"
+//! figure_position = "top" # where the character figure stands: "top" (default) | "left" | "right" | "hidden"
 //! talk = "hold"       # the mic: "hold" = press and hold to talk, "continuous" = 常駐 (sentence by pause)
 //! auto_send = true    # a finished sentence is sent at once (false: it waits for ↵)
 //! read_aloud = true   # 朗讀回覆: replies are spoken
@@ -41,6 +42,8 @@ const MAX_COORD: f64 = 100_000.0;
 /// the size (`web/styles.css`: under 420 wide the bust stands above the column).
 pub const MIN_WIN: f64 = 300.0;
 pub const MAX_WIN: f64 = 1000.0;
+pub const DEFAULT_WIN_W: f64 = 420.0;
+pub const DEFAULT_WIN_H: f64 = 640.0;
 pub const DEFAULT_WIN: f64 = 620.0;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +79,8 @@ pub struct Settings {
     pub character: Option<String>,
     /// Shows / hides L-Echo from anywhere ("" = no shortcut).
     pub shortcut: String,
+    /// Where the character figure sits in the open window: `top` (default), `left`, `right`, `hidden`.
+    pub figure_position: String,
     /// The mic button: [`TALK_HOLD`] (press and hold) or [`TALK_CONTINUOUS`] (常駐).
     pub talk: String,
     /// Send what was said as soon as it is final (else it waits in the input for ↵).
@@ -141,10 +146,23 @@ pub fn check_model(v: &str, kinds: &[&str]) -> Result<String, String> {
 
 pub const TALK_HOLD: &str = "hold";
 pub const TALK_CONTINUOUS: &str = "continuous";
+pub const FIGURE_TOP: &str = "top";
+pub const FIGURE_LEFT: &str = "left";
+pub const FIGURE_RIGHT: &str = "right";
+pub const FIGURE_HIDDEN: &str = "hidden";
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { character: None, shortcut: DEFAULT_SHORTCUT.into(), talk: TALK_HOLD.into(), auto_send: true, read_aloud: true, text_follows: true, models: Models::default() }
+        Settings {
+            character: None,
+            shortcut: DEFAULT_SHORTCUT.into(),
+            figure_position: FIGURE_TOP.into(),
+            talk: TALK_HOLD.into(),
+            auto_send: true,
+            read_aloud: true,
+            text_follows: true,
+            models: Models::default(),
+        }
     }
 }
 
@@ -153,6 +171,7 @@ impl Default for Settings {
 pub struct SettingsPatch {
     pub character: Option<String>,
     pub shortcut: Option<String>,
+    pub figure_position: Option<String>,
     pub talk: Option<String>,
     pub auto_send: Option<bool>,
     pub read_aloud: Option<bool>,
@@ -202,9 +221,9 @@ fn size(v: f64) -> Result<f64, String> {
 }
 
 impl WindowState {
-    /// The open window's size: the saved one inside the limits, else 620 × 620.
+    /// The open window's size: the saved one inside the limits, else 420 × 640.
     pub fn size(&self) -> (f64, f64) {
-        (self.w.unwrap_or(DEFAULT_WIN).clamp(MIN_WIN, MAX_WIN), self.h.unwrap_or(DEFAULT_WIN).clamp(MIN_WIN, MAX_WIN))
+        (self.w.unwrap_or(DEFAULT_WIN_W).clamp(MIN_WIN, MAX_WIN), self.h.unwrap_or(DEFAULT_WIN_H).clamp(MIN_WIN, MAX_WIN))
     }
 
     fn clean(mut self) -> WindowState {
@@ -316,6 +335,12 @@ pub fn set_settings(dir: &Path, p: &SettingsPatch) -> Result<Settings, String> {
     if let Some(k) = &p.shortcut {
         s.shortcut = check_shortcut(k)?;
     }
+    if let Some(pos) = &p.figure_position {
+        if !matches!(pos.as_str(), FIGURE_TOP | FIGURE_LEFT | FIGURE_RIGHT | FIGURE_HIDDEN) {
+            return Err(format!("不認得的立繪位置「{pos}」"));
+        }
+        s.figure_position = pos.clone();
+    }
     if let Some(m) = &p.talk {
         if m != TALK_HOLD && m != TALK_CONTINUOUS {
             return Err(format!("不認得的說話方式「{m}」"));
@@ -356,7 +381,7 @@ pub fn set_settings(dir: &Path, p: &SettingsPatch) -> Result<Settings, String> {
     }
     let path = dir.join(SETTINGS_FILE);
     let mut t = read_table(&path);
-    merge(&mut t, &s, &["character", "shortcut", "talk", "auto_send", "read_aloud", "text_follows", "models"]);
+    merge(&mut t, &s, &["character", "shortcut", "figure_position", "talk", "auto_send", "read_aloud", "text_follows", "models"]);
     write_table(&path, &t).map_err(|e| format!("無法寫入 {SETTINGS_FILE}：{e}"))?;
     Ok(s)
 }
@@ -430,6 +455,18 @@ mod tests {
         assert!(set_settings(d.path(), &SettingsPatch { talk: Some("shout".into()), ..Default::default() }).is_err());
         let s = set_settings(d.path(), &SettingsPatch { text_follows: Some(false), ..Default::default() }).unwrap();
         assert!(!s.text_follows && settings(d.path()) == s);
+    }
+
+    #[test]
+    fn figure_position_setting_defaults_to_top_and_validates() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(settings(d.path()).figure_position, FIGURE_TOP);
+        for pos in [FIGURE_LEFT, FIGURE_RIGHT, FIGURE_HIDDEN, FIGURE_TOP] {
+            let s = set_settings(d.path(), &SettingsPatch { figure_position: Some(pos.into()), ..Default::default() }).unwrap();
+            assert_eq!(s.figure_position, pos);
+            assert_eq!(settings(d.path()).figure_position, pos);
+        }
+        assert!(set_settings(d.path(), &SettingsPatch { figure_position: Some("bottom".into()), ..Default::default() }).is_err());
     }
 
     #[test]

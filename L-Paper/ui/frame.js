@@ -219,12 +219,35 @@ const PCFrame = (() => {
           return { doc: "docx:" + (w?.id ?? ""), title: w?.name || "Word 文件" };
         }
         if (typeof state !== "undefined" && state?.paper) {
-          return { doc: "paper:" + state.paper.name, title: state.paper.name };
+          const secs = typeof sections === "function" ? sections() : (state.paper.sections ?? []);
+          const si = Number.isInteger(state.cur?.s) ? state.cur.s : null;
+          const pi = Number.isInteger(state.cur?.p) ? state.cur.p : null;
+          const sec = si != null ? secs[si] : null;
+          const rawPara = sec && pi != null ? (sec.paragraphs?.[pi] ?? "") : "";
+          const activeTa = document.querySelector("#paper .para textarea");
+          const paraText = (activeTa ? activeTa.value : rawPara).trim().slice(0, 2400);
+          return {
+            doc: "paper:" + state.paper.name,
+            title: state.paper.title || state.paper.name,
+            state: {
+              title: state.paper.title || state.paper.name,
+              section: sec?.title || "",
+              si,
+              pi,
+              paragraph: paraText,
+            },
+          };
         }
         return { doc: "", title: "" };
       },
       area: () => ({ clear: document.querySelector("#pageArea"), room: document.querySelector("aside.right") }),
-      acts: { polish: () => PCWrite.sendSelection() },
+      acts: {
+        polish: () => PCWrite.sendSelection(),
+        todeck: () => {
+          if (window.LoreMakeDeck?.open) LoreMakeDeck.open();
+          else LoreShell.toast("先開啟一篇論文");
+        },
+      },
     });
     // 做成簡報 (commons/ui/makedeck.js): L-Slide reads the paper's folder
     LoreMakeDeck.mount({

@@ -38,30 +38,16 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
 .pg-zoom img { max-width: 100%; max-height: 100%; border: 1px solid var(--line-strong); border-radius: 6px; }
 
-/* the dialogue box in page mode: the field; the line only while it says something (progress, a problem) */
-.box.pg-on { min-height: 0; }
-.box.pg-on:not(.pg-say) > .line, .box.pg-on > .cites { display: none; }
-.box.pg-on > .line { min-height: 0; flex: none; }
-.box.pg-on:not(.pg-say) > .input { border-top: 0; padding-top: 0; }
-.box.pg-on > .input { margin-top: auto; }
+/* the dock in page mode: the field; status line only while it says something */
+.box.pg-on .fx-bar { display: none; }
 #text:disabled { color: var(--faint); }
 /* his instruction while the edit runs: quiet, above the progress line, two lines at most */
 .pg-said { flex: none; font-size: 12.5px; line-height: 1.5; color: var(--faint); max-height: 3em; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
-/* very wide: before and after side by side, each under its word. At the default 620 the column is
-   too narrow for two readable pictures, so the 前／後 switch shows one at full width instead. */
+/* very wide: before and after side by side, each under its word. */
 @container win (min-width: 760px) {
   .pg.full .pg-flip { display: none; }
   .pg[data-side] .pg-stack[data-side][data-side] { display: flex; }
   .pg-cap { display: block; }
-}
-/* the corner card (narrow and short): a proposal takes the window, the bust steps out; before it
-   the card is only its header and the scope line */
-@container win (max-width: 419.98px) and (max-height: 499.98px) {
-  .col:has(.pg.full) { top: 0; }
-  .col:has(.pg.full) ~ .figure { display: none; }
-  .col:has(.pg.full) .card { flex: 1; }
-  .col:has(.pg.full) .box { flex: none; }
-  .pg:not(.full) { flex: none; }
 }

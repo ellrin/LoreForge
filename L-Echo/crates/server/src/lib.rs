@@ -46,6 +46,7 @@ pub mod know;
 pub mod llm;
 pub mod open;
 pub mod page;
+mod paper;
 pub mod selection;
 pub mod shelfctx;
 pub mod store;
