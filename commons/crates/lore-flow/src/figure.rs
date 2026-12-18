@@ -712,10 +712,12 @@ pub fn preview_svg(fig: &Figure, width_px: f64) -> String {
     crate::preview::svg(&objs, b.w, b.h, zoom)
 }
 
+pub(crate) const PRINT_BLEED: f64 = 6.0;
+
 /// Print-size bounding box (pt) used by [`svg_mm`]: the frame's width (never narrower than the
 /// drawing), and the drawing's height with its 6 pt margin.
 pub fn print_bounds(fig: &Figure, frame: Option<Rect>) -> Rect {
-    let c = fig.layout.bounds.inflate(6.0);
+    let c = fig.layout.bounds.inflate(PRINT_BLEED);
     match frame {
         // the frame's width (never narrower than the drawing), the drawing's height
         Some(f) if f.w > 10.0 => {

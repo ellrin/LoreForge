@@ -85,6 +85,89 @@ fn lower_side_input(original: &Graph, trial: &mut Graph, from: &str, to: &str) -
     Some(())
 }
 
+pub(crate) fn two_rows(graph: &Graph, spec: &FlowSpec) -> bool {
+    spec.page
+        .as_ref()
+        .is_some_and(|p| p.ratio[1] > 0 && p.ratio[0] > p.ratio[1] && p.arrangement.is_empty())
+        && graph.panels.len() == 4
+        && graph.arrange.is_empty()
+        && graph.template.is_empty()
+        && graph.regions.is_empty()
+        && graph.nodes.iter().all(|n| {
+            !n.panel.is_empty()
+                && !["lane", "col", "branch_slot"]
+                    .iter()
+                    .any(|k| n.params.contains_key(*k))
+        })
+}
+
+// Side inputs that form independent pairs can share a row with their
+// destinations. Leave mixed panels and authored positions untouched.
+fn paired_rows(graph: &Graph, lower: &[String]) -> Option<Graph> {
+    if !graph.arrange.is_empty() || !graph.template.is_empty() {
+        return None;
+    }
+    let mut trial = graph.clone();
+    let mut changed = false;
+    for panel in &mut trial.panels {
+        if !lower.contains(&panel.id) || !panel.dir.is_empty() {
+            continue;
+        }
+        let ids: BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.panel == panel.id)
+            .map(|n| &n.id)
+            .collect();
+        if ids.is_empty()
+            || graph.nodes.iter().any(|n| {
+                ids.contains(&n.id)
+                    && (crate::contracts::rigid(n)
+                        || ["lane", "col", "branch_slot"]
+                            .iter()
+                            .any(|k| n.params.contains_key(*k))
+                        || graph.regions.iter().any(|r| r.members.contains(&n.id)))
+            })
+        {
+            continue;
+        }
+        let pairs: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|e| ids.contains(&e.from) && ids.contains(&e.to))
+            .collect();
+        if pairs.len() * 2 != ids.len()
+            || pairs.iter().any(|e| e.kind != crate::EdgeKind::Side)
+            || pairs
+                .iter()
+                .flat_map(|e| [&e.from, &e.to])
+                .collect::<BTreeSet<_>>()
+                != ids
+        {
+            continue;
+        }
+        for (row, pair) in pairs.iter().enumerate() {
+            for (col, id) in [&pair.from, &pair.to].into_iter().enumerate() {
+                let node = &mut trial.nodes[graph.node_index(id)?];
+                node.params.insert("col".into(), json!(col));
+                node.params.insert("lane".into(), json!(row));
+            }
+        }
+        let terminal = !graph
+            .edges
+            .iter()
+            .any(|e| ids.contains(&e.from) && !ids.contains(&e.to));
+        panel.dir = if terminal && pairs.len() > 1 {
+            "left"
+        } else {
+            "right"
+        }
+        .into();
+        changed = true;
+    }
+    changed.then_some(trial)
+}
+
 /// An explicit page arrangement is necessary here. Changing the DSL's
 /// arrangement alone leaves the page renderer free to choose the same row.
 pub(crate) fn draft(
@@ -314,8 +397,11 @@ pub(crate) fn draft(
         }
         best
     };
-    if let Some(ok) = check(base.clone()) {
-        return Some(refine(ok));
+    let control = check(base.clone());
+    if !two_rows(&g, &base) {
+        if let Some(ok) = control {
+            return Some(refine(ok));
+        }
     }
     let page = base.page.as_ref()?;
     if page.width_pt <= 0. || !page.width_pt.is_finite() {
@@ -355,7 +441,9 @@ pub(crate) fn draft(
         .map(|h| [100, (100. * h / page.width_pt).floor().min(200.) as u32])
         .unwrap_or([3, 4]);
     let mut seen = BTreeSet::new();
-    for ratio in [limit, [1, 1], [3, 4], [4, 3], page.ratio] {
+    let wide = two_rows(&g, &base);
+    let preferred = if wide { page.ratio } else { limit };
+    for ratio in [preferred, limit, [1, 1], [3, 4], [4, 3], page.ratio] {
         if !seen.insert(ratio) {
             continue;
         }
@@ -367,28 +455,51 @@ pub(crate) fn draft(
             continue;
         }
         for arrangement in &plans {
-            let mut trial = base.clone();
-            let p = trial.page.as_mut()?;
-            p.arrangement = arrangement.clone();
-            p.ratio = ratio;
-            // Stop at the first grid with a valid print trial. A local policy
-            // supplies all type sizes, spacings, and wrap thresholds.
-            for variant in std::iter::once(None)
-                .chain(policy.trials.iter().chain(policy.refine.iter()).map(Some))
-            {
-                if let Some(v) = variant {
-                    trial
-                        .other
-                        .insert("typeset_v1".into(), v.resolve(&g, &theme));
+            // A valid original beats any other fallback ratio or grid.
+            let compact = wide && ratio == preferred && arrangement == &plans[0];
+            if !compact {
+                if let Some(ok) = control {
+                    return Some(refine(ok));
                 }
-                if let Some(ok) = check(trial.clone()) {
-                    let score = (ok.1.built.warnings.len(), complexity(&ok.1));
-                    let size = measured(&ok.0, &ok.1, page.width_pt).0;
-                    if best
-                        .as_ref()
-                        .is_none_or(|(cost, pt, _)| score < *cost || score == *cost && size > *pt)
-                    {
-                        best = Some((score, size, ok))
+            }
+            let pairs = if compact {
+                paired_rows(&g, &order[2..])
+            } else {
+                None
+            };
+            for g in pairs.iter().chain(std::iter::once(&g)) {
+                let mut trial = base.clone();
+                trial.dsl = dsl::to_dsl(g);
+                let p = trial.page.as_mut()?;
+                p.arrangement = arrangement.clone();
+                p.ratio = ratio;
+                // Stop at the first grid with a valid print trial. A local policy
+                // supplies all type sizes, spacings, and wrap thresholds.
+                if compact {
+                    let aspect = ratio[0] as f64 / ratio[1] as f64;
+                    // print_bounds adds the vertical bleed to the plate.
+                    // Reserve the same proportion horizontally in the editor.
+                    let h = trial.frame_rect().w / aspect;
+                    trial.frame = Some([(h + 2. * crate::figure::PRINT_BLEED) * aspect, h]);
+                }
+                for variant in std::iter::once(None)
+                    .chain(policy.trials.iter().chain(policy.refine.iter()).map(Some))
+                {
+                    if let Some(v) = variant {
+                        let mut plan = v.resolve(g, &theme);
+                        if compact {
+                            plan["compact_rows"] = json!(true);
+                        }
+                        trial.other.insert("typeset_v1".into(), plan);
+                    }
+                    if let Some(ok) = check(trial.clone()) {
+                        let score = (ok.1.built.warnings.len(), complexity(&ok.1));
+                        let size = measured(&ok.0, &ok.1, page.width_pt).0;
+                        if best.as_ref().is_none_or(|(cost, pt, _)| {
+                            score < *cost || score == *cost && size > *pt
+                        }) {
+                            best = Some((score, size, ok))
+                        }
                     }
                 }
             }
@@ -397,12 +508,50 @@ pub(crate) fn draft(
             }
         }
     }
-    None
+    control.map(refine)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rigid_models_allow_panel_grid_but_not_rearranging_authored_lanes() {
+        let text = "fig x\npanel a \"A\"\nx: image \"Input\"\ny: unet \"Function\"\nz: box \"Output\"\nend\npanel b \"B\"\nb1: box \"B\"\nend\npanel c \"C\"\nc1: box \"C\"\nend\npanel d \"D\"\nd1: box \"D\"\nend\nx -> y\ny -> z\nz -> b1\nb1 -> c1\nc1 -> d1";
+        let g = dsl::parse(text).unwrap();
+        let mut spec = FlowSpec::from_value(json!({"page":{"width_pt":360,"ratio":[16,8]}})).unwrap();
+        assert!(crate::contracts::rigid(&g.nodes[1]));
+        assert!(two_rows(&g, &spec));
+        let mut pinned = g.clone();
+        pinned.nodes[1].params.insert("lane".into(), json!(1));
+        assert!(!two_rows(&pinned, &spec));
+        spec.page.as_mut().unwrap().arrangement = "a / b / c / d".into();
+        assert!(!two_rows(&g, &spec));
+        spec.page.as_mut().unwrap().arrangement.clear();
+        spec.page.as_mut().unwrap().ratio = [16, 7];
+        assert!(two_rows(&g, &spec));
+        spec.page.as_mut().unwrap().ratio = [7, 16];
+        assert!(!two_rows(&g, &spec));
+    }
+
+    #[test]
+    fn paired_inputs_keep_their_arrows_and_leave_manual_or_mixed_panels_alone() {
+        let text = "fig x\npanel a \"First\"\ns: box \"First\"\nend\npanel b \"Second\"\nx: image \"A\"\ny: box \"B\"\nu: image \"C\"\nv: box \"D\"\nend\ns -> y\ns -> v\nx -> y : side\nu -> v : side";
+        let g = dsl::parse(text).unwrap();
+        let ids = ["b".into()];
+        let t = paired_rows(&g, &ids).unwrap();
+        assert_eq!(t.edges, g.edges);
+        assert_eq!(t.panels[1].dir, "left");
+        assert_eq!(t.nodes[1].num("col"), Some(0.));
+        assert_eq!(t.nodes[2].num("col"), Some(1.));
+        assert_eq!(t.nodes[3].num("lane"), Some(1.));
+        assert_eq!(t.nodes[4].num("lane"), Some(1.));
+        for protected in [text.replace("image \"A\"", "image \"A\" lane=2"),
+            text.replace("Second\"", "Second\" dir=right"), text.replace(": side", ": data"),
+            text.replace("u -> v", "u -> y")] {
+            assert!(paired_rows(&dsl::parse(&protected).unwrap(), &ids).is_none());
+        }
+    }
 
     #[test]
     fn only_an_independent_unpinned_pair_can_yield_the_upper_inlet() {

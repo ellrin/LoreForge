@@ -1225,7 +1225,9 @@ pub async fn draft_with_sequence(flow: &Flow, req: &DraftRequest, workflow: &str
         }
     }
     let mut recomposed = false;
-    if prev_dsl.is_empty() && !report.issues.is_empty() {
+    let prefer_rows = req.max_height_pt.is_some()
+        && crate::fit::recompose::two_rows(&best_g, &best_spec);
+    if prev_dsl.is_empty() && (!report.issues.is_empty() || prefer_rows) {
         let policy = crate::fit::Policy::read(flow.private_dir().as_deref())
             .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY,e))?;
         if let Some(result) = crate::fit::recompose::draft(
