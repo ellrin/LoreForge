@@ -453,6 +453,9 @@ fn choose_table_style(dir: &Path, journal: Option<&str>) -> (&'static str, pc_co
     (style_id, style)
 }
 
+#[path = "table_headings.rs"]
+mod table_headings;
+
 /// Deterministically render a planned table from matching structured [`ResultTable`] data in
 /// `sess.tables`. Returns `None` when no matching `ResultTable` exists so the caller can fall back
 /// to [`pc_core::draft::figures::placeholder`].
@@ -500,7 +503,10 @@ pub(crate) fn render_planned_table(
         table.caption_below = false;
         table.placement = Some("t".into());
     }
-    configure_columns(&mut table, dir);
+    let headings = table_headings::for_print(&grid[0], &chosen_caption, &rt.note);
+    if headings.is_none() {
+        configure_columns(&mut table, dir);
+    }
 
     // Protect "999" pending cells and reference-only/excluded rows (e.g. "not external validation")
     // so bold_best_metric_cells never highlights a placeholder or excluded comparator.
@@ -527,6 +533,13 @@ pub(crate) fn render_planned_table(
         if let Some(cell) = table.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
             cell.text = orig;
         }
+    }
+
+    // Resolve metrics on the original labels, then size the actual printed words.
+    if let Some(headings) = headings {
+        let display = pc_core::textable::from_grid(&[headings], "", "", &style);
+        table.rows[0] = display.rows.into_iter().next()?;
+        configure_columns(&mut table, dir);
     }
 
     // Append concise left-aligned English note (skip CJK-only notes so pdflatex never fails).
