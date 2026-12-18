@@ -3477,6 +3477,9 @@ async fn put_audit(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
 
 #[derive(Deserialize, Default)]
 struct AuditApplyBody {
+    /// Route this explicit request through the composition model picker.
+    #[serde(default)]
+    model: Option<String>,
     /// Specific finding ids (`["f1", "f2"]`); empty = all unresolved fixable findings.
     #[serde(default)]
     ids: Vec<String>,
@@ -3558,6 +3561,82 @@ pub(crate) fn unwrap_revised_text(reply: &str) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+// Preserve reference keys and multiplicity even if a sentence moves.
+fn audit_anchors(text: &str) -> Vec<&str> {
+    let mut anchors: Vec<_> = text.split('\\').skip(1).filter_map(|cmd| {
+        let name = &cmd[..cmd.bytes().take_while(u8::is_ascii_alphabetic).count()];
+        if !(name.contains("cite") || name.ends_with("ref") || matches!(name, "label" | "pending" | "pendingdep")) {
+            return None;
+        }
+        Some(cmd.split_once('}').map_or(cmd, |(anchor, _)| anchor))
+    }).collect();
+    anchors.sort_unstable();
+    anchors
+}
+
+// Keep signs, percentages and single-digit counts. A number in an author's
+// style examples does not constitute evidence for the current experiment.
+fn audit_values(text: &str) -> Vec<String> {
+    let text = text.replace('−', "-").replace("\\%", "%").replace("{,}", ",");
+    let bytes = text.as_bytes();
+    let mut values = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = if i > 0 && matches!(bytes[i - 1], b'+' | b'-' | b'.') { i - 1 } else { i };
+        while i < bytes.len() && (bytes[i].is_ascii_digit() ||
+            (matches!(bytes[i], b'.' | b',') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))) {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'%') { i += 1; }
+        values.push(text[start..i].to_owned());
+    }
+    values
+}
+
+fn audit_evidence(
+    before: &str,
+    after: &str,
+    findings: &[ds::Finding],
+    record: &std::collections::HashSet<String>,
+) -> Result<(), &'static str> {
+    if audit_anchors(before) != audit_anchors(after) {
+        return Err("引用、交叉參照或待補標記有變動");
+    }
+    let requested: Vec<_> = findings.iter().flat_map(|f| audit_values(&f.why)).collect();
+    let mut removed = audit_values(before);
+    for value in audit_values(after) {
+        if let Some(i) = removed.iter().position(|n| *n == value) {
+            removed.swap_remove(i);
+        } else if !record.contains(&value) || !requested.contains(&value) {
+            return Err("新增數字缺乏對應的審稿意見或實驗紀錄");
+        }
+    }
+    let can_trim = findings.iter().any(|f| matches!(f.kind.as_str(), "repeat" | "overclaim" | "contradiction"));
+    if removed.iter().any(|n| n == "999" || (!can_trim && !requested.contains(n))) {
+        return Err("刪除了未要求修改的數字或待補值");
+    }
+    Ok(())
+}
+
+fn audit_plan(session: &Session, section: &str, id: &str, key_value: &str) -> String {
+    let plan = if section == "Abstract" {
+        Some(topaper::abstract_para(session, key_value))
+    } else {
+        session.outline.iter().filter(|o| o.section == section).flat_map(|s| &s.paras).find(|p| p.id == id).cloned()
+    };
+    plan.map(|p| format!("{}\n{}\n{}\n{}", p.kind, p.plan, p.zh, p.en.join("\n"))).unwrap_or_default()
+}
+
+fn audit_unchanged(initial: &Session, current: &Session, section: &str, id: &str, before: &str, findings: &[String]) -> bool {
+    same_plan(&initial.outline, &current.outline, section)
+        && current.drafts.iter().filter(|d| d.section == section).flat_map(|d| &d.paras).any(|p| p.para == id && p.text == before)
+        && findings.iter().all(|fid| initial.audit.iter().find(|f| f.id == *fid).is_some_and(|f| current.audit.contains(f)))
+}
+
 /// LP-1: closed-loop audit-to-revision handler (`POST /api/papers/{name}/draft/audit/apply`).
 async fn audit_apply(
     State(s): State<Shared>,
@@ -3567,12 +3646,13 @@ async fn audit_apply(
 ) -> Resp {
     use futures_util::stream::{self, StreamExt};
     let b = body.map(|Json(b)| b).unwrap_or_default();
+    let model = tri!(model_ref(b.model.as_deref()));
     let max_paras = b.max_paras.unwrap_or(12).clamp(1, 30);
     let c = tri!(ctx_scoped(&s, &name, q.chapter.as_deref()).await);
 
     let (sess, grouped): (Session, Vec<(String, String, String, Vec<ds::Finding>)>) = {
         let _g = LOCK.lock().await;
-        let sess = tri!(load(&c.draft_dir));
+        let sess = reading(tri!(load(&c.draft_dir)));
         let picked = select_fixable_findings(&sess.audit, &b.ids);
         if picked.is_empty() {
             return Json(serde_json::json!({
@@ -3580,6 +3660,7 @@ async fn audit_apply(
                 "resolved_findings": 0,
                 "remaining_unresolved": sess.audit.iter().filter(|f| !f.resolved).count(),
                 "diffs": [],
+                "skipped": [],
             }))
             .into_response();
         }
@@ -3592,26 +3673,9 @@ async fn audit_apply(
             if tasks.len() >= max_paras {
                 break;
             }
-            let current = sess
-                .skeleton
-                .as_ref()
-                .and_then(|k| {
-                    k.sections.iter().find_map(|sec| {
-                        sec.blocks
-                            .iter()
-                            .flat_map(|b| b.paras.iter())
-                            .find(|p| p.id == pid && !p.text.trim().is_empty())
-                            .map(|p| (sec.title.clone(), p.text.clone()))
-                    })
-                })
-                .or_else(|| {
-                    sess.drafts.iter().find_map(|d| {
-                        d.paras
-                            .iter()
-                            .find(|p| p.para == pid && !p.text.trim().is_empty())
-                            .map(|p| (d.section.clone(), p.text.clone()))
-                    })
-                });
+            let current = sess.drafts.iter().find_map(|d| {
+                d.paras.iter().find(|p| p.para == pid && !p.text.trim().is_empty()).map(|p| (d.section.clone(), p.text.clone()))
+            });
             if let Some((sec_title, text)) = current {
                 tasks.push((pid, sec_title, text, findings));
             }
@@ -3625,6 +3689,7 @@ async fn audit_apply(
             "resolved_findings": 0,
             "remaining_unresolved": sess.audit.iter().filter(|f| !f.resolved).count(),
             "diffs": [],
+            "skipped": [],
         }))
         .into_response();
     }
@@ -3637,11 +3702,17 @@ async fn audit_apply(
     let raw_record = ds::records_text_in(&c.draft_dir, &sess.records, usize::MAX);
     let facts_clip = dp::record_facts(&sess, &raw_record, FACTS_CHARS_CLOUD);
 
-    let revised: Vec<(String, String, String, String, Vec<String>)> = stream::iter(grouped)
+    let venue = topaper::venue_of(&c);
+    let style = style_text(&c.ws);
+    let record: std::collections::HashSet<_> = audit_values(&facts_clip).into_iter().collect();
+    let results: Vec<_> = stream::iter(grouped)
         .map(|(pid, sec_title, before, findings)| {
             let s = s.clone();
             let schema = schema.clone();
-            let facts_clip = facts_clip.clone();
+            let model = model.as_deref();
+            let plan = audit_plan(&sess, &sec_title, &pid, &c.key_value);
+            let section_style = venue.section(&sec_title);
+            let (facts_clip, style, record) = (&facts_clip, &style, &record);
             async move {
                 let mut issues_txt = String::new();
                 let mut fids = Vec::new();
@@ -3657,31 +3728,52 @@ async fn audit_apply(
                     system: "You revise ONE academic LaTeX paragraph to resolve specific peer-review audit findings. \
 Keep all valid experimental numbers, \\ref{...}, \\eqref{...}, \\cite{...}, and \\label{...} intact. \
 Tone down overclaims, resolve contradictions against the record, remove verbatim repetition, and NEVER invent new numbers or citations. \
+Change only the selected findings. Keep the paragraph purpose and the author's reasoning. \
+Drop redundant values for a repetition finding while retaining key comparisons. Keep pending values pending. \
+A new number must be explicitly requested in a finding and supported in the record. Style examples are never evidence. \
 Never output editorial placeholders or meta-comments. \
 Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field (never nest another JSON object inside text)."
                         .into(),
                     user: format!(
-                        "Section: {sec_title}\nParagraph ID: {pid}\n\nCurrent LaTeX paragraph:\n{before}\n\nAudit findings to resolve:\n{issues_txt}\nRecord excerpt (ground truth):\n{facts_clip}\n\nRevise the paragraph now."
+                        "Author style:\n{style}\nJournal guidance:\n{section_style}\nOriginal paragraph plan:\n{plan}\nSection: {sec_title}\nParagraph ID: {pid}\n\nCurrent LaTeX paragraph:\n{before}\n\nAudit findings to resolve:\n{issues_txt}\nRecord excerpt (ground truth):\n{facts_clip}\n\nRevise the paragraph now."
                     ),
                 };
-                let reply = writing_complete(&s, "pc-draft-revise", None, &prompt, None, Some(schema)).await.ok()?;
-                let raw = unwrap_revised_text(&reply)?;
-                if raw.is_empty() || raw == before.trim() {
-                    return None;
-                }
+                let reply = if let Some(model) = model {
+                    engine::raw(&engines(&s), "pc-draft-revise", Some(model), &prompt, None, schema).await.map(|(text, _)| text)
+                } else {
+                    writing_complete(&s, "pc-draft-revise", None, &prompt, None, Some(schema)).await
+                };
+                let skip = |reason: &str| serde_json::json!({"para": pid, "reason": reason});
+                let reply = reply.map_err(|_| skip("模型呼叫失敗"))?;
+                let raw = unwrap_revised_text(&reply).ok_or_else(|| skip("無法讀取修訂內容"))?;
                 let after = lore_notation::unicode::prose_to_latex(&raw);
-                Some((pid, sec_title, before, after, fids))
+                if after.trim() == before.trim() {
+                    return Err(skip("內容未變更"));
+                }
+                audit_evidence(&before, &after, &findings, record).map_err(skip)?;
+                Ok((pid, sec_title, before, after, fids))
             }
         })
         .buffer_unordered(4)
-        .filter_map(|x| async move { x })
         .collect()
         .await;
 
     let _g = LOCK.lock().await;
+    let initial = sess;
     let mut sess = tri!(load(&c.draft_dir));
-    if let Some(d) = reading(sess.clone()).drafts.iter().find(|d| stale(d) &&
-        (b.place || revised.iter().any(|(pid, ..)| d.paras.iter().any(|p| p.para == *pid)))) {
+    let live = reading(sess.clone());
+    let mut revised = Vec::new();
+    let mut skipped = Vec::new();
+    for result in results {
+        match result {
+            Ok((pid, section, before, after, ids)) if audit_unchanged(&initial, &live, &section, &pid, &before, &ids) => {
+                revised.push((pid, section, before, after, ids));
+            }
+            Ok((pid, ..)) => skipped.push(serde_json::json!({"para": pid, "reason": "審稿期間骨架、文字或意見已變更"})),
+            Err(note) => skipped.push(note),
+        }
+    }
+    if let Some(d) = live.drafts.iter().find(|d| stale(d) && revised.iter().any(|(_, section, ..)| d.section == *section)) {
         return bad(&format!("{} {CHANGED_PLAN}", d.section));
     }
     let mut diffs = Vec::new();
@@ -3689,14 +3781,14 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
 
     for (pid, sec_title, before, after, fids) in &revised {
         if let Some(k) = sess.skeleton.as_mut() {
-            if let Some(p) = k.para_mut(pid) {
+            if let Some(p) = k.para_mut(pid).filter(|p| p.text == *before) {
                 p.text = after.clone();
                 p.settle_state();
                 k.rev += 1;
             }
         }
-        for d in &mut sess.drafts {
-            if let Some(p) = d.paras.iter_mut().find(|x| x.para == *pid) {
+        for d in sess.drafts.iter_mut().filter(|d| d.section == *sec_title) {
+            if let Some(p) = d.paras.iter_mut().find(|x| x.para == *pid && x.text == *before) {
                 p.text = after.clone();
             }
         }
@@ -3718,13 +3810,14 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
             resolved_count += 1;
         }
     }
-    tri!(save(&c.draft_dir, &sess));
-
-    if b.place && !revised.is_empty() {
-        let source = pc_core::draft::skeleton::project::reading(sess.clone());
-        let venue = topaper::venue_of(&c);
-        let profile = pc_core::draft::skeleton::plan::DocProfile::ResearchPaper;
-        let _ = topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &venue, &source, None, &profile);
+    if !revised.is_empty() {
+        tri!(ds::snapshot_in(&c.draft_dir).map_err(|e| bad(&e)));
+        tri!(save(&c.draft_dir, &sess));
+        if b.place {
+            let mut source = reading(sess.clone());
+            source.drafts.retain(|d| revised.iter().any(|(_, section, ..)| d.section == *section));
+            tri!(topaper::place_with_profile(&c.dir, &c.draft_dir, Some(&c.ws), &venue, &source, None, &doc_profile(&c)).map_err(|e| bad(&e)));
+        }
     }
 
     let remaining = sess.audit.iter().filter(|f| !f.resolved).count();
@@ -3733,6 +3826,7 @@ Put ONLY the plain revised LaTeX paragraph prose inside the schema's text field 
         "resolved_findings": resolved_count,
         "remaining_unresolved": remaining,
         "diffs": diffs,
+        "skipped": skipped,
     }))
     .into_response()
 }
@@ -4314,6 +4408,60 @@ mod skeleton;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_model_picker_is_optional_and_validates_explicit_choice() {
+        let absent: AuditApplyBody = serde_json::from_str("{}").unwrap();
+        assert!(model_ref(absent.model.as_deref()).unwrap().is_none());
+        assert!(!absent.place);
+        let chosen: AuditApplyBody = serde_json::from_str(r#"{"model":"agy:example", "ids":["check-1"]}"#).unwrap();
+        assert_eq!(model_ref(chosen.model.as_deref()).unwrap().as_deref(), Some("agy:example"));
+        assert_eq!(chosen.ids, ["check-1"]);
+        assert!(model_ref(Some("agy:")).is_err());
+    }
+
+    #[test]
+    fn audit_trim_keeps_pending_values_and_every_reference() {
+        let repeat = [ds::Finding { kind: "repeat".into(), ..Default::default() }];
+        let record = Default::default();
+        let original = r"See \ref{tab:main} and \citep[Fig. 2]{key}. Scores 0.80, 0.71, 0.69. Awaiting 999.";
+        let shorter = r"See \citep[Fig. 2]{key}. The leading score was 0.80 in \ref{tab:main}. Awaiting 999.";
+        assert!(audit_evidence(original, shorter, &repeat, &record).is_ok());
+        for change in [shorter.replace("tab:main", "tab:other"), shorter.replace("key", "new"), shorter.replace("999", ""), shorter.replace("0.80", "0.81")] {
+            assert!(audit_evidence(original, &change, &repeat, &record).is_err());
+        }
+        assert!(audit_evidence(original, shorter, &[ds::Finding::default()], &record).is_err());
+    }
+
+    #[test]
+    fn audit_changes_need_both_a_requested_value_and_record_evidence() {
+        let findings = [ds::Finding { kind: "contradiction".into(), why: "Correct to −3.1%".into(), ..Default::default() }];
+        let supported = audit_values(r"Difference $-3.1\%$, range 2 to 8.").into_iter().collect();
+        let fixed = r"Difference $-3.1\%$.";
+        assert!(audit_evidence("Difference 0.", fixed, &findings, &supported).is_ok());
+        assert!(audit_evidence("Difference 0.", fixed, &findings, &Default::default()).is_err());
+        for change in ["Difference 2.", "Difference +3.1%.", "Difference -3.1.", "Difference 80."] {
+            assert!(audit_evidence("Difference 0.", change, &findings, &supported).is_err());
+        }
+    }
+
+    #[test]
+    fn audit_apply_requires_the_same_plan_paragraph_and_pending_finding() {
+        let mut initial = checkpoint_example();
+        initial.audit.push(ds::Finding { id: "f1".into(), para: "p2".into(), ..Default::default() });
+        assert!(audit_plan(&initial, "Results", "p2", "").contains("before"));
+        let valid = |s: &Session| audit_unchanged(&initial, s, "Results", "p2", "author edit", &["f1".into()]);
+        assert!(valid(&initial));
+        let mut live = initial.clone();
+        live.audit[0].resolved = true;
+        assert!(!valid(&live));
+        live = initial.clone();
+        live.drafts[1].paras[0].text = "user changed this".into();
+        assert!(!valid(&live));
+        live = initial.clone();
+        live.outline[1].paras[0].plan = "another argument".into();
+        assert!(!valid(&live));
+    }
 
     fn checkpoint_example() -> Session {
         let mut s = Session::default();
