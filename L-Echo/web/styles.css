@@ -17,6 +17,7 @@
   --fig-top: 12px;
   --fig-scale: 1; --fig-dy: 0;
 }
+.win > * { --bust-h: clamp(84px, 25cqh, 132px); }
 
 html, body { background: transparent; height: 100%; overflow: hidden; }
 
@@ -57,30 +58,22 @@ html, body { background: transparent; height: 100%; overflow: hidden; }
 .win[data-figure="top"] .col { position: absolute; inset: var(--bust-h) 0 0 0; }
 
 /* Figure on LEFT */
-.win[data-figure="left"] { --overlap: 22px; }
 .win[data-figure="left"] .figure { inset: 0 auto 0 0; width: var(--col-x); z-index: 2; }
-.win[data-figure="left"] .figure img { position: absolute; left: var(--fig-cx); top: calc(var(--fig-top) + var(--fig-dy) * 100%);
-  height: calc((100% - var(--fig-top)) * var(--fig-scale)); width: auto; max-width: calc(2 * min(var(--fig-cx), var(--col-x) + var(--overlap) - var(--fig-cx)));
+.win[data-figure="left"] .figure img { position: absolute; left: 50%; top: calc(var(--fig-top) + var(--fig-dy) * 100%);
+  height: calc((100% - var(--fig-top)) * var(--fig-scale)); width: auto; max-width: calc(100% - 8px);
   transform: translateX(-50%); object-fit: contain; object-position: 50% 0; }
 .win[data-figure="left"] .figure.portrait img { top: auto; bottom: 34%; height: auto; width: calc(var(--col-x) - 12px); max-height: 60%; }
-.win[data-figure="left"] .figure .fallback { position: absolute; left: var(--fig-cx); top: 40%; transform: translateX(-50%); }
+.win[data-figure="left"] .figure .fallback { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); }
 .win[data-figure="left"] .col { position: absolute; inset: 0 0 0 var(--col-x); }
-.win[data-figure="left"] .card .hist,
-.win[data-figure="left"] .card .dock { padding-left: calc(var(--overlap) + 12px); }
-.win[data-figure="left"] .card .ctx-bar { padding-left: calc(var(--overlap) + 10px); }
 
 /* Figure on RIGHT */
-.win[data-figure="right"] { --overlap: 22px; }
 .win[data-figure="right"] .figure { inset: 0 0 0 auto; width: var(--col-x); z-index: 2; }
-.win[data-figure="right"] .figure img { position: absolute; right: var(--fig-cx); top: calc(var(--fig-top) + var(--fig-dy) * 100%);
-  height: calc((100% - var(--fig-top)) * var(--fig-scale)); width: auto; max-width: calc(2 * min(var(--fig-cx), var(--col-x) + var(--overlap) - var(--fig-cx)));
-  transform: translateX(50%); object-fit: contain; object-position: 50% 0; }
+.win[data-figure="right"] .figure img { position: absolute; left: 50%; top: calc(var(--fig-top) + var(--fig-dy) * 100%);
+  height: calc((100% - var(--fig-top)) * var(--fig-scale)); width: auto; max-width: calc(100% - 8px);
+  transform: translateX(-50%); object-fit: contain; object-position: 50% 0; }
 .win[data-figure="right"] .figure.portrait img { top: auto; bottom: 34%; height: auto; width: calc(var(--col-x) - 12px); max-height: 60%; }
-.win[data-figure="right"] .figure .fallback { position: absolute; right: var(--fig-cx); top: 40%; transform: translateX(50%); }
+.win[data-figure="right"] .figure .fallback { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); }
 .win[data-figure="right"] .col { position: absolute; inset: 0 var(--col-x) 0 0; }
-.win[data-figure="right"] .card .hist,
-.win[data-figure="right"] .card .dock { padding-right: calc(var(--overlap) + 12px); }
-.win[data-figure="right"] .card .ctx-bar { padding-right: calc(var(--overlap) + 10px); }
 
 /* Figure HIDDEN */
 .win[data-figure="hidden"] .figure { display: none; }
@@ -160,12 +153,12 @@ html, body { background: transparent; height: 100%; overflow: hidden; }
 .hist .msg-body .btn { margin-left: 8px; }
 
 /* subtle cross-app switch divider inside the continuous stream */
-.hist .msg.sep {
-  align-items: center; margin: 4px 0; flex-direction: row; gap: 8px;
+.hist .msg.ctx-switch {
+  align-items: center; margin: 6px 0; flex-direction: row; gap: 8px; width: 100%;
   color: var(--muted); font-size: 12px; user-select: none;
 }
-.hist .msg.sep::before, .hist .msg.sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-.hist .msg.sep span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78%; }
+.hist .msg.ctx-switch::before, .hist .msg.ctx-switch::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.hist .msg.ctx-switch span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78%; }
 
 /* 功能列表 as overlay inside stage */
 .choices {
@@ -213,15 +206,13 @@ html, body { background: transparent; height: 100%; overflow: hidden; }
 }
 
 /* ── responsive adjustments ─────────────────────────────────── */
-/* Top figure steps out automatically when space is tight or an overlay panel is active */
-.win[data-figure="top"]:has(.stage > :is(.find, .act, .pg)) .col,
-.win[data-figure="top"]:has(.choices:not([hidden])) .col { top: 0; }
-.win[data-figure="top"]:has(.stage > :is(.find, .act, .pg)) .figure,
-.win[data-figure="top"]:has(.choices:not([hidden])) .figure { display: none; }
-
-@container win (max-height: 439.98px) {
-  .win[data-figure="top"] .figure { display: none; }
-  .win[data-figure="top"] .col { top: 0; }
+/* Top figure stays visible at every normal window height (scales via --bust-h clamp).
+   Only step out on short windows when an overlay panel (find / actions / page edit) needs room. */
+@container win (max-height: 499.98px) {
+  .win[data-figure="top"]:has(.stage > :is(.find, .act, .pg)) .col,
+  .win[data-figure="top"]:has(.choices:not([hidden])) .col { top: 0; }
+  .win[data-figure="top"]:has(.stage > :is(.find, .act, .pg)) .figure,
+  .win[data-figure="top"]:has(.choices:not([hidden])) .figure { display: none; }
 }
 @container win (max-width: 459.98px) {
   .card .top { gap: 4px; padding: 0 6px 0 4px; }

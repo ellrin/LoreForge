@@ -54,8 +54,7 @@ async function api(method, path, body) {
 
 const tauriWindow = () => window.__TAURI__?.window?.getCurrentWindow?.() ?? null;
 
-// ── boot ────────────────────────────────────────────────────────
-boot();
+// ── boot (invoked at the end of this file after all top-level consts are initialized) ──
 async function boot() {
   mountShell();
   paintIcons();
@@ -425,7 +424,7 @@ function maybeAddSwitchDivider(ctx) {
       ? (ctx.title ? `切換至 ${ctx.name} · ${ctx.title}` : `切換至 ${ctx.name}`)
       : "切換至自由對話";
     clearEmptyState();
-    $("hist").append(h("li", { class: "msg sep", "aria-hidden": "true" }, h("span", {}, label)));
+    $("hist").append(h("li", { class: "msg ctx-switch", "aria-hidden": "true" }, h("span", {}, label)));
     scrollDown();
   }
   S.lastTurnCtx = ctx;
@@ -780,3 +779,5 @@ async function importCharacter(file, done) {
     LoreShell.toast(`已匯入「${d.name}」`);
   } catch (e) { LoreShell.toast(e.message, { err: true }); }
 }
+
+boot();
