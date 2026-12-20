@@ -1,0 +1,453 @@
+.arrival {
+  position: relative;
+  margin: auto;
+  isolation: isolate;
+  width: min(100vw, 160dvh);
+  aspect-ratio: 16/10;
+  container-type: inline-size;
+}
+.lc-shell .arrival .stage {
+  /* Single composition, including the matte, at any preview scale. */
+  & {
+    --ink: color-mix(in srgb, var(--bg) 54%, black);
+    --edge: color-mix(in srgb, var(--accent-2) 43%, transparent);
+    --glass: color-mix(in srgb, var(--ink) 82%, transparent);
+    --ice: color-mix(in srgb, var(--accent-2-text) 68%, var(--text));
+    --shade: color-mix(in srgb, var(--ink) 87%, transparent);
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+    font-size: 1.225cqw;
+    background:
+      linear-gradient(
+        0deg,
+        var(--ink),
+        transparent 17%,
+        transparent 83%,
+        var(--glass) 106%
+      ),
+      radial-gradient(
+        ellipse 66% 60% at 50% 51%,
+        transparent 43%,
+        rgb(0 0 0 / 35%)
+      ),
+      url(/assets/approach.webp) center/cover;
+  }
+  svg {
+    width: 1.25em;
+    height: 1.25em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.65;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+  header,
+  aside,
+  footer,
+  .energy,
+  .shortcuts,
+  .shortcuts button,
+  .radio,
+  .move,
+  .sign,
+  .speaker {
+    display: flex;
+    align-items: center;
+  }
+  .glass {
+    background: linear-gradient(
+      115deg,
+      var(--glass),
+      color-mix(in srgb, var(--panel) 64%, transparent)
+    );
+    border-block: 1px solid var(--edge);
+    border-bottom-color: color-mix(
+      in srgb,
+      var(--line-strong) 70%,
+      transparent
+    );
+    box-shadow: 0 0.2em 0.8em rgb(0 0 0 / 16%);
+    backdrop-filter: blur(10px);
+    border-radius: 0.22em;
+  }
+  header,
+  aside {
+    position: absolute;
+    top: 3.8%;
+    gap: 0.62em;
+    height: 2.6em;
+    padding: 0 0.92em;
+    text-shadow: 0 1px 4px black;
+  }
+  header {
+    left: 2.65%;
+    border-left: 0.14em solid var(--accent-2);
+  }
+  header button svg,
+  .energy svg,
+  .radio svg,
+  .shortcuts svg,
+  .clock {
+    color: var(--ice);
+  }
+  header strong {
+    font-size: 1.06em;
+    letter-spacing: 0.04em;
+  }
+  .energy {
+    gap: 0.38em;
+    margin-left: 0.2em;
+    padding-left: 0.86em;
+    border-left: 1px solid var(--line-strong);
+    font-size: 0.96em;
+  }
+  aside {
+    right: 2.65%;
+    gap: 0.9em;
+  }
+  time,
+  kbd {
+    font:
+      600 0.97em/1.2 ui-monospace,
+      Menlo,
+      monospace;
+  }
+  time {
+    margin-left: -0.42em;
+    padding-right: 0.92em;
+    border-right: 1px solid var(--line-strong);
+  }
+
+  /* The building and its warning light belong to the world. */
+  .sign {
+    position: absolute;
+    left: 50%;
+    top: 23.5%;
+    margin: 0;
+    transform: translate(-50%, -50%) perspective(24em) rotateX(8deg);
+    gap: 0.5em;
+    color: color-mix(in srgb, var(--text) 79%, var(--accent-2-text));
+    text-shadow:
+      0 0.07em var(--line-strong),
+      0 0 0.54em var(--edge);
+    font-size: 1.72em;
+    font-weight: 700;
+    letter-spacing: 0.22em;
+  }
+  .sign svg {
+    width: 1.25em;
+    color: var(--ice);
+    filter: drop-shadow(0 0 0.18em var(--edge));
+  }
+  .sign::before,
+  .sign::after {
+    content: "";
+    width: 1em;
+    height: 1px;
+    background: var(--edge);
+  }
+  .alarm {
+    position: absolute;
+    left: 43.62%;
+    top: 45.9%;
+    width: 1.15%;
+    height: 0.55%;
+    border-radius: 0.06em;
+    background: var(--err);
+    filter: saturate(2.65) brightness(1.15);
+    box-shadow:
+      0 0 0.3em 0.12em var(--err),
+      0 0.4em 0.9em 0.44em color-mix(in srgb, var(--err) 86%, transparent);
+  }
+  .alarm::after {
+    content: "";
+    position: absolute;
+    top: 1em;
+    left: 0;
+    width: 100%;
+    height: 1.6em;
+    opacity: 0.58;
+    background: repeating-linear-gradient(
+      0deg,
+      var(--err) 0 2px,
+      transparent 2px 5px
+    );
+  }
+  .bot {
+    position: absolute;
+    width: 10.1%;
+    left: 84.4%;
+    top: 67%;
+    transform: translate(-50%, -50%);
+  }
+  .bot img {
+    display: block;
+    width: 100%;
+    filter: drop-shadow(0.1em 0.16em 0.14em rgb(0 0 0 / 45%))
+      drop-shadow(-0.04em -0.06em 0.04em var(--warn));
+  }
+  .bot::before {
+    content: "";
+    position: absolute;
+    inset: 103% 2% -23%;
+    border-radius: 50%;
+    background: radial-gradient(
+      ellipse,
+      var(--edge),
+      var(--ink) 36%,
+      transparent 71%
+    );
+    filter: blur(0.22em);
+  }
+  .bot::after {
+    content: "";
+    position: absolute;
+    inset: 115% 0 -113%;
+    transform: scaleY(-1) skewX(-5deg);
+    background: url(./patrol-01.svg) center/contain no-repeat;
+    mask-image: linear-gradient(to bottom, transparent 14%, black 77%);
+    mix-blend-mode: screen;
+    filter: blur(0.26em);
+    opacity: 0.29;
+  }
+  .voice {
+    position: absolute;
+    right: 2.65%;
+    min-width: 15.5em;
+    bottom: 43.2%;
+    padding: 0.56em 1em 0.68em;
+    border-radius: 0.22em;
+    border-top: 1px solid var(--edge);
+    background: var(--shade);
+    box-shadow: 0 0.3em 1.2em rgb(0 0 0 / 26%);
+    backdrop-filter: blur(8px);
+  }
+  .speaker {
+    gap: 0.42em;
+    font-size: 0.96em;
+    font-weight: 600;
+    color: var(--ice);
+  }
+  .voice > span + span {
+    margin: 0.24em 0 0;
+    font-size: 1.06em;
+    display: block;
+    letter-spacing: 0.02em;
+    line-height: 1.42;
+  }
+  .voice::after {
+    content: "";
+    position: absolute;
+    top: 100%;
+    left: 4.45em;
+    border-top: 0.85em solid var(--shade);
+    border-left: 0.94em solid transparent;
+  }
+  footer {
+    position: absolute;
+    inset: auto 2.65% 3%;
+    height: 2.9em;
+    justify-content: space-between;
+    font-weight: 500;
+    color: color-mix(in srgb, var(--muted) 30%, var(--text));
+  }
+  .move,
+  .radio {
+    font-size: 0.965em;
+    gap: 0.48em;
+  }
+  .move svg {
+    margin-left: 0.45em;
+  }
+  kbd {
+    border: 1px solid var(--line-strong);
+    padding: 0.16em 0.4em;
+    border-radius: 0.22em;
+    letter-spacing: 0.06em;
+  }
+  .shortcuts {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    gap: 1.55em;
+    padding: 0.72em 1.5em;
+  }
+  .shortcuts button {
+    gap: 0.47em;
+  }
+
+  & {
+    color: var(--text);
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.44em;
+  }
+  button:is(:hover, :focus-visible) {
+    color: var(--accent-2-text);
+  }
+  .street-cast,
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+  .street-cast {
+    cursor: crosshair;
+  }
+  header button,
+  aside button,
+  footer button {
+    min-height: 2.3em;
+  }
+  aside button {
+    padding: 0 0.18em;
+  }
+  aside {
+    gap: 0.64em;
+  }
+  .sign,
+  .alarm,
+  .move {
+    pointer-events: none;
+  }
+  .shortcuts {
+    padding-block: 0.28em;
+    gap: 1.1em;
+  }
+  .shortcuts button {
+    padding: 0 0.25em;
+  }
+  .bot {
+    display: block;
+  }
+  .bot:hover img {
+    filter: drop-shadow(0 0 0.38em var(--accent-2));
+  }
+  .voice {
+    display: block;
+    text-align: left;
+    font-weight: 500;
+    border: 1px solid var(--edge);
+    border-top-color: var(--ice);
+    transition: border-color 120ms;
+  }
+  .voice:hover {
+    border-color: var(--ice);
+    color: var(--text);
+  }
+  .speaker kbd {
+    margin-left: auto;
+    font-weight: 500;
+    color: var(--text);
+    font-size: 1em;
+  }
+  .voice.compact {
+    min-width: 14.9em;
+  }
+
+  .door-fallback:not(:focus-visible) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(100%);
+  }
+  .door-fallback:focus-visible,
+  .flat {
+    position: absolute;
+    top: 36%;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--bg);
+    padding: 1em;
+  }
+  .flat button {
+    color: var(--accent-2-text);
+    padding: 0.36em 0.72em;
+  }
+  .bulletin {
+    position: absolute;
+    right: 3%;
+    bottom: 11%;
+    max-width: 16em;
+    padding: 1em;
+    background: var(--bg);
+  }
+  .bulletin p {
+    line-height: 1.7;
+    margin-bottom: 0.55em;
+  }
+  .bulletin button {
+    color: var(--accent-2-text);
+  }
+}
+.fitting {
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  width: min(990px, 96vw);
+  max-width: 96vw;
+  max-height: 95dvh;
+  border-radius: 10px;
+}
+.fitting::backdrop {
+  background: rgb(0 0 0 / 68%);
+  backdrop-filter: blur(8px);
+}
+.fitting-bar {
+  display: flex;
+  align-items: center;
+  justify-content: start;
+  gap: 1em;
+  padding: 0 1.25em;
+  height: 60px;
+  border-bottom: 1px solid var(--line);
+}
+.fitting-bar button {
+  min-height: 44px;
+  font-weight: 600;
+  padding: 0 0.8em;
+}
+.fitting-bar button[aria-pressed="true"] {
+  color: var(--accent-2-text);
+  box-shadow: inset 0 -2px;
+}
+.fitting-bar button:last-child {
+  margin-left: auto;
+}
+@media (max-aspect-ratio: 1/1) {
+  .lc-shell .arrival .stage footer {
+    font-size: 1.22em;
+  }
+}
+
+/* The night scene keeps its own exposure across shell themes. */
+:root[data-mode="light"] .lc-shell .arrival .stage {
+  --ink: var(--bg);
+  --glass: color-mix(in srgb, var(--panel) 94%, transparent);
+  --shade: color-mix(in srgb, var(--bg) 96%, transparent);
+  background-image:
+    linear-gradient(0deg, rgb(0 0 0/0.8), transparent 16%),
+    url(/assets/approach.webp);
+  & header,
+  & aside {
+    text-shadow: none;
+  }
+  & footer .move,
+  & footer .radio,
+  & .sign {
+    color: var(--bg);
+  }
+  & footer .move kbd {
+    border-color: currentColor;
+  }
+  & .bot::before {
+    background: radial-gradient(ellipse, black, transparent 70%);
+  }
+}

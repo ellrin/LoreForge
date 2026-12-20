@@ -3,13 +3,22 @@ import type { Group } from "three";
 
 export type Look = Record<string, unknown>;
 export type Cast = {
-  make: (look: Look, companion: boolean) => {
+  make: (
+    look: Look,
+    companion: boolean,
+  ) => {
     root: Group;
     pose: (phase: number, moving: boolean) => void;
     dispose: () => void;
   };
   restore: (value: unknown, companion: boolean) => Look;
-  Editor?: ComponentType<{ look: Look; characterName: string; draft?: Look; onDraft: (next: Look) => void; save: (value: Look) => void }>;
+  Editor?: ComponentType<{
+    look: Look;
+    characterName: string;
+    draft?: Look;
+    onDraft: (next: Look) => void;
+    save: (value: Look) => void;
+  }>;
 };
 
 // An installation can supply its own character models and outfit editor.

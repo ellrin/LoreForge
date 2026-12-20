@@ -255,7 +255,7 @@ export default function Shell(props: Props) {
   return (
     <main className={"lc-shell lc-" + screen}>
       {screen === "street" ? (
-        <Street {...props} preferences={prefs} />
+        <Street {...props} blocked={!!panel} preferences={prefs} />
       ) : (
         <>
           <header className="lc-topbar">

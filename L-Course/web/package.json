@@ -7,10 +7,12 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node scripts/verify-budgets.mjs && node scripts/review.mjs",
+    "test": "node scripts/verify-budgets.mjs && node scripts/check-street.mjs && node scripts/review.mjs",
     "capture": "node scripts/review.mjs --capture",
     "verify:budgets": "node scripts/verify-budgets.mjs",
-    "test:manual": "node scripts/check-manual.mjs"
+    "test:manual": "node scripts/check-manual.mjs",
+    "test:street": "node scripts/check-street.mjs",
+    "capture:street": "node scripts/check-street.mjs --capture"
   },
   "dependencies": {
     "lucide-react": "^0.577.0",

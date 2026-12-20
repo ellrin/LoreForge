@@ -74,7 +74,7 @@ try {
       );
     async function enter(route, width = 1440, height = 900) {
       await page.setViewportSize({ width, height });
-      await page.goto(host + "/?screen=" + route + "#" + route);
+      await page.goto(host + "/?edition=1&screen=" + route + "#" + route);
       await el("main button").first().waitFor();
       assert.equal(await el("html").getAttribute("data-theme"), theme);
       assert.equal(
