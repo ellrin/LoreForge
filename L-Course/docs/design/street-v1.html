@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-Hant" data-theme="shibuya" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' file:">
+<title>調度塔入口 · M03.3.2 靜態設計稿</title>
+<link rel="stylesheet" href="../../../commons/ui/theme.css">
+<style>
+/* One 1440 × 900 composition. A unit of 1em at stage level is 16px at review size. */
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); min-height:100vh; display:grid; place-items:center}
+main {
+  --glass:color-mix(in srgb,var(--bg) 79%,transparent);
+  --edge:color-mix(in srgb,var(--accent-2) 42%,var(--line));
+  --entry-fill:color-mix(in srgb,var(--accent) 90%,var(--text));
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  font:500 min(1.111111vw,1.777778vh)/1.35 -apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif;
+  width:90em; height:56.25em; overflow:hidden; position:relative; color:var(--text);
+  background:radial-gradient(ellipse 24% 16% at 8% 14%,var(--glass),transparent),
+    linear-gradient(to bottom,rgba(0,0,0,.52),transparent 23%,transparent 71%,rgba(0,0,0,.55)),
+    radial-gradient(ellipse 59% 67% at 50% 48%,transparent 34%,rgba(0,0,0,.32)),
+    url('../art/street-v1.webp') center/cover;
+}
+section, aside, footer, header {position:absolute}
+svg {display:block; flex:none}
+.icon {width:1.42em; height:1.42em}
+.row {display:flex; align-items:center}
+.glass {
+  background:var(--glass); border:1px solid var(--line-strong); border-top-color:var(--edge);
+  border-radius:.52em; box-shadow:0 .38em 1.5em #0004, inset 0 1px 0 #ffffff0a;
+  -webkit-backdrop-filter:blur(.85em); backdrop-filter:blur(.85em)
+}
+hr {border:0; margin:0; width:1px; height:1.25em; background:var(--line-strong)}
+/* Location, then the learning objective. */
+header {top:2em;left:2.25em}
+.place {gap:.75em; padding:.55em 1.1em .55em .67em; width:max-content}
+.place img {width:2em; height:2em}
+.place b {font-size:1.15em; letter-spacing:.04em}
+.dice {gap:.38em; font:600 1em var(--mono);color:var(--accent-2-text)}
+.goal {margin:1.42em 0 0 .65em; padding:.12em 1em; border-left:.13em solid var(--accent-2); position:relative; text-shadow:0 .1em .32em #000, 0 0 .9em #000}
+.goal::before {content:"";position:absolute;top:.5em;left:-.31em;width:.52em;height:.52em;background:var(--accent-2);transform:rotate(45deg);box-shadow:0 0 .6em var(--accent-2)}
+.goal small {font-size:.96em; letter-spacing:.08em;color:var(--accent-2-text);font-weight:650}
+.goal h1 {margin:.25em 0 0; font-size:1.38em;letter-spacing:.045em;font-weight:650}
+.status {right:2.25em;top:2em;padding:.55em 1.1em;gap:1em}
+.status time {font:600 1.16em var(--mono);letter-spacing:.04em}
+.clock {width:2em;height:2em;transform:rotate(-87deg)}
+/* Fixed environmental sign, situated on the dark slab above the doorway. */
+.sign {top:11.5%;left:50%;transform:translateX(-50%);text-align:center;color:var(--accent-2-text);filter:drop-shadow(0 0 .5em var(--accent-2-soft))}
+.mark {width:4.3em; height:4.3em; margin:0 auto .78em;filter:drop-shadow(0 0 .26em var(--accent-2-soft))}
+.sign div {font-size:1.75em; font-weight:600;letter-spacing:.32em;text-indent:.32em;line-height:1.2;text-shadow:0 0 .25em var(--accent-2-soft);color:color-mix(in srgb,var(--text) 68%,var(--accent-2))}
+.sign div::after,.sign div::before {content:"";display:inline-block;width:1.3em;height:.11em;border-block:1px solid var(--edge);vertical-align:middle;margin:0 .58em}
+/* Projected entry point. All controls are inert presentation, with no tab stops. */
+.entry {top:57.8%;left:50%;transform:translateX(-50%);display:grid;justify-items:center;filter:drop-shadow(0 .28em .6em #000a)}
+.beacon {width:13.7em;height:2.2em;filter:drop-shadow(0 1px 2px #000);margin-bottom:.5em}
+.action {padding:.64em 1.16em .64em .84em;gap:.91em;background:var(--entry-fill);color:var(--accent-ink);
+  clip-path:polygon(.62em 0,100% 0,100% calc(100% - .62em),calc(100% - .62em) 100%,0 100%,0 .62em);
+  box-shadow:inset 0 2px #fff5,inset 0 -2px #0003}
+.action b {font-size:1.33em;letter-spacing:.085em;font-weight:750}
+.action kbd {font:700 1.2em var(--mono);border-radius:.19em;background:var(--accent-ink);color:var(--entry-fill);width:1.64em;height:1.64em;display:grid;place-items:center}
+.action .icon {width:1.3em;height:1.3em}
+.dock {bottom:2em;left:50%;transform:translateX(-50%);padding:.92em .2em}
+.dock span {gap:.58em;padding:0 1.34em;letter-spacing:.04em;white-space:nowrap}
+.dock svg {color:var(--accent-2-text)}
+footer {bottom:2.45em;right:2.25em;color:var(--muted);gap:.7em;padding:.54em .85em}
+footer .icon {width:1.22em;height:1.22em}
+</style>
+</head>
+<body>
+<!-- Tabler Icons · MIT · see ../../../commons/icons/LICENSE-tabler.txt -->
+<main aria-label="調度塔入口靜態畫面，所有控制項均為示意">
+  <header>
+    <div class="row glass place">
+      <img src="../../apps/desktop/icons/logo.svg" alt="L-Course">
+      <b>K8s 調度特區</b><hr>
+      <span class="dice row" aria-label="精力骰剩餘 3 顆"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65"><path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path fill="currentColor" d="M8 8.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0m7 0a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0m0 7a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0m-7 0a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0m3.5-3.5a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0"/></g></svg> 3</span>
+    </div>
+    <div class="goal">
+      <small>主線 · 第 01 關</small>
+      <h1>認識中樞與工作機</h1>
+    </div>
+  </header>
+  <aside class="row glass status" aria-label="今日進度 2 格，共 6 格。通知和設定">
+    <svg class="clock" viewBox="0 0 36 36" fill="none" stroke-width="3.4">
+      <circle cx="18" cy="18" r="15" pathLength="60" stroke="var(--line-strong)" stroke-dasharray="8.5 1.5"/>
+      <circle cx="18" cy="18" r="15" pathLength="60" stroke="var(--accent-2)" stroke-dasharray="8.5 1.5 8.5 42"/>
+      <path d="M18 10v8l5 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" transform="rotate(87 18 18)"/>
+    </svg>
+    <time>21:08</time><hr><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3H4a4 4 0 0 0 2-3v-3a7 7 0 0 1 4-6M9 17v1a3 3 0 0 0 6 0v-1"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37c1 .608 2.296.07 2.572-1.065"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0"/></g></svg>
+  </aside>
+  <section class="sign" aria-label="調度塔招牌">
+    <svg class="mark" viewBox="0 0 72 72" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+      <path d="M36 4 65 20 36 36 7 20Z M7 33l29 16 29-16M7 46l29 16 29-16M36 36v26"/>
+      <path d="M7 20v26m58 0V20M20 27v26m32 0V27" opacity=".45" stroke-width="1.2"/>
+      <path d="m36 14 11 6-11 6-11-6Z" fill="currentColor" stroke="none"/>
+    </svg>
+    <div>調度塔</div>
+  </section>
+  <section class="entry" aria-label="按 E 或點選進入機房">
+    <svg class="beacon" viewBox="0 0 220 36" fill="none" stroke="var(--accent)">
+      <ellipse cx="110" cy="18" rx="107" ry="12" opacity=".7" stroke-width="1.6"/>
+      <ellipse cx="110" cy="18" rx="96" ry="9" fill="var(--accent-soft)" stroke="none"/>
+      <path d="m97 4 13 8 13-8m-26 10 13 8 13-8" stroke-width="4"/>
+    </svg>
+    <div class="row action"><kbd>E</kbd><b>進入機房</b><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="m7 7l5 5l-5 5m6-10l5 5l-5 5"/></svg></div>
+  </section>
+  <section class="row glass dock" aria-label="常用工具">
+    <span class="row"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="m3 7l6-3l6 3l6-3v13l-6 3l-6-3l-6 3zm6-3v13m6-10v13"/></svg>地圖</span><hr>
+    <span class="row"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><path d="M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2m0 7h.01M13 12h2m-6 4h.01M13 16h2"/></g></svg>任務</span><hr>
+    <span class="row"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65"><path d="M5 18v-6a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v6a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3m5-12V5a2 2 0 1 1 4 0v1"/><path d="M9 21v-4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v4m-4-11h2"/></g></svg>背包</span><hr>
+    <span class="row"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="M3 19a9 9 0 0 1 9 0a9 9 0 0 1 9 0M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0M3 6v13m9-13v13m9-13v13"/></svg>手冊</span>
+  </section>
+  <footer class="row glass"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="M20 4v8m-4-7.5v7M12 5v16M8 5.5v5M4 6v4m16-2H4"/></svg>學院電台<hr><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" d="M6 15H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h2l3.5-4.5A.8.8 0 0 1 11 5v14a.8.8 0 0 1-1.5.5zm10-5l4 4m0-4l-4 4"/></svg></footer>
+</main>
+</body>
+</html>

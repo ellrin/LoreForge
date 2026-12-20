@@ -1,0 +1,2277 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="shibuya" data-mode="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data: file:;">
+<title>L-Course 數位知識學院 — 理念架構 × 模組執行 × 美術附圖總計畫書</title>
+<link rel="stylesheet" href="../commons/ui/theme.css">
+<style>
+:root {
+  --bg: #151c26; --panel: #1b2431; --surface: #232e3e; --surface-hover: #2c394c;
+  --line: #2b3748; --line-strong: #425369;
+  --text: #eaf0f8; --muted: #aebdd0; --faint: #7787a0;
+  --accent: #ff5fa2; --accent-ink: #24030f; --accent-soft: #ff5fa22e;
+  --accent-2: #4fd8ff; --accent-2-ink: #021820; --accent-2-soft: #4fd8ff2e;
+  --accent-3: #a98cff; --accent-3-ink: #140a2e; --accent-3-soft: #a98cff2e;
+  --accent-text: #ff5fa2; --accent-2-text: #4fd8ff; --accent-3-text: #a98cff;
+  --dot: #4fd8ff14; --paper: #eef1f6; --paper-ink: #161d2a;
+  --ok: #4fe3a0; --warn: #ffcf5a; --err: #ff7b7b;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius-sm: 6px; --radius-md: 10px; --radius-lg: 14px;
+  --topbar-h: 62px; --sidebar-w: 312px;
+}
+:root[data-theme="shibuya"] {
+  color-scheme: dark;
+  --bg: #151c26; --panel: #1b2431; --surface: #232e3e; --surface-hover: #2c394c;
+  --line: #2b3748; --line-strong: #425369; --text: #eaf0f8; --muted: #aebdd0; --faint: #7787a0;
+  --accent: #ff5fa2; --accent-ink: #24030f; --accent-soft: #ff5fa22e;
+  --accent-2: #4fd8ff; --accent-2-ink: #021820; --accent-2-soft: #4fd8ff2e;
+  --accent-3: #a98cff; --accent-3-ink: #140a2e; --accent-3-soft: #a98cff2e;
+  --accent-text: #ff5fa2; --accent-2-text: #4fd8ff; --accent-3-text: #a98cff;
+  --dot: #4fd8ff14; --ok: #4fe3a0; --warn: #ffcf5a; --err: #ff7b7b;
+}
+:root[data-theme="neon"] {
+  color-scheme: dark;
+  --bg: #161731; --panel: #1e1f40; --surface: #282a52; --surface-hover: #323563;
+  --line: #33365e; --line-strong: #4b4f86; --text: #f1efff; --muted: #b9b5e4; --faint: #8580b8;
+  --accent: #ff3fb4; --accent-ink: #1a0716; --accent-soft: #ff3fb42e;
+  --accent-2: #2de2e6; --accent-2-ink: #03191a; --accent-2-soft: #2de2e62e;
+  --accent-3: #ffd23f; --accent-3-ink: #1f1700; --accent-3-soft: #ffd23f2e;
+  --accent-text: #ff4cb9; --accent-2-text: #2de2e6; --accent-3-text: #ffd23f;
+  --dot: #2de2e61a; --ok: #3ee8b5; --warn: #ff9f43; --err: #ff6b86;
+}
+:root[data-theme="aurora"] {
+  color-scheme: dark;
+  --bg: #121b2a; --panel: #172336; --surface: #1f2e45; --surface-hover: #283a55;
+  --line: #273954; --line-strong: #3c567d; --text: #ebf5ff; --muted: #aac4df; --faint: #7492b3;
+  --accent: #3be8b0; --accent-ink: #031c14; --accent-soft: #3be8b02e;
+  --accent-2: #5cc8ff; --accent-2-ink: #031622; --accent-2-soft: #5cc8ff2e;
+  --accent-3: #c78cff; --accent-3-ink: #180828; --accent-3-soft: #c78cff2e;
+  --accent-text: #3be8b0; --accent-2-text: #5cc8ff; --accent-3-text: #c78cff;
+  --dot: #3be8b014; --ok: #3be8b0; --warn: #ffd166; --err: #ff7b8a;
+}
+:root[data-theme="hacker"] {
+  color-scheme: dark;
+  --bg: #121712; --panel: #161d17; --surface: #1e2720; --surface-hover: #263229;
+  --line: #243026; --line-strong: #38493b; --text: #b4ffc4; --muted: #72d68a; --faint: #4b9a5e;
+  --accent: #39ff6a; --accent-ink: #031a08; --accent-soft: #39ff6a2e;
+  --accent-2: #16c94d; --accent-2-ink: #021306; --accent-2-soft: #16c94d2e;
+  --accent-3: #a8ffbc; --accent-3-ink: #062010; --accent-3-soft: #a8ffbc2e;
+  --accent-text: #39ff6a; --accent-2-text: #16c94d; --accent-3-text: #a8ffbc;
+  --dot: #39ff6a12; --ok: #8cff6a; --warn: #e3f55a; --err: #ff6a5f;
+}
+:root[data-theme="giftbox"] {
+  color-scheme: light;
+  --bg: #f4f1ea; --panel: #faf8f4; --surface: #efeae0; --surface-hover: #e6dfd1;
+  --line: #dcd4c5; --line-strong: #bfb5a2; --text: #1f1d1a; --muted: #524d45; --faint: #787166;
+  --accent: #c93b6b; --accent-ink: #fff7fa; --accent-soft: #c93b6b1f;
+  --accent-2: #1b7e8c; --accent-2-ink: #f4feff; --accent-2-soft: #1b7e8c1f;
+  --accent-3: #6c4bb8; --accent-3-ink: #faf7ff; --accent-3-soft: #6c4bb81f;
+  --accent-text: #b32859; --accent-2-text: #146a76; --accent-3-text: #5939a3;
+  --dot: #1f1d1a10; --ok: #1b7a4c; --warn: #a66700; --err: #c22e3c;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; font-size: 16px; }
+body {
+  margin: 0; font-family: var(--font-sans); font-size: 15.5px; line-height: 1.72;
+  color: var(--text); background-color: var(--bg);
+  background-image:
+    radial-gradient(var(--dot) 1px, transparent 1px),
+    radial-gradient(ellipse 75% 45% at 85% 0%, var(--accent-2-soft), transparent 70%);
+  background-size: 24px 24px, 100% 100%; background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Top HUD Bar */
+.topbar {
+  position: fixed; top: 0; left: 0; right: 0; height: var(--topbar-h); z-index: 100;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 18px;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent-2-text) 28%, transparent);
+}
+.brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.brand-icon { width: 36px; height: 36px; border-radius: 9px; flex-shrink: 0; border: 1px solid color-mix(in srgb, #A3FF12 65%, transparent); background: #0D0E16; display: grid; place-items: center; overflow: hidden; }
+.brand-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.brand-title { font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand-sub { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.topbar-metrics {
+  display: flex; align-items: center; gap: 10px; padding: 4px 12px;
+  border-radius: 999px; background: var(--surface); border: 1px solid var(--line-strong);
+  font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap;
+}
+.topbar-metrics b { color: var(--accent-2-text); }
+.topbar-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.search-wrap { position: relative; display: flex; align-items: center; }
+.search-input {
+  width: 215px; height: 36px; padding: 0 12px 0 32px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--text);
+  font-size: 14px; font-family: var(--font-sans); outline: none; transition: border-color .15s, width .2s;
+}
+.search-input:focus { border-color: var(--accent-2-text); width: 265px; }
+.search-icon { position: absolute; left: 10px; color: var(--muted); font-size: 14px; pointer-events: none; }
+.search-results {
+  position: absolute; top: 42px; right: 0; width: 410px; max-height: 440px; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+  box-shadow: 0 16px 40px rgba(0,0,0,0.45); display: none; z-index: 200;
+}
+.search-results.open { display: block; }
+.search-item { display: flex; align-items: baseline; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 14px; }
+.search-item:hover { background: var(--surface-hover); }
+.search-item .num { font-family: var(--font-mono); color: var(--accent-2-text); font-weight: 700; flex-shrink: 0; }
+
+.ctrl-btn, .ctrl-select {
+  height: 36px; padding: 0 11px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--text);
+  font-size: 13.5px; font-family: var(--font-sans); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; transition: background .15s, border-color .15s;
+}
+.ctrl-btn:hover, .ctrl-select:hover { background: var(--surface-hover); border-color: var(--accent-text); }
+.ctrl-btn.active { background: var(--accent-soft); border-color: var(--accent-text); color: var(--accent-text); font-weight: 600; }
+.menu-toggle { display: none; }
+
+/* Main Shell */
+.layout { display: flex; padding-top: var(--topbar-h); min-height: 100vh; }
+
+/* Sidebar */
+.sidebar {
+  position: fixed; top: var(--topbar-h); left: 0; bottom: 0; width: var(--sidebar-w);
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border-right: 1px solid var(--line); overflow-y: auto; padding: 14px 12px 32px; z-index: 80;
+}
+.part-filter { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+.part-btn {
+  padding: 6px 4px; border-radius: 6px; border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.part-btn.active { background: var(--accent-2-soft); border-color: var(--accent-2-text); color: var(--accent-2-text); }
+.nav-group-label {
+  margin: 14px 6px 6px; padding: 4px 8px; border-left: 3px solid var(--accent-text);
+  font-size: 12.5px; font-weight: 700; color: var(--muted); background: color-mix(in srgb, var(--surface) 60%, transparent);
+  border-radius: 0 5px 5px 0; display: flex; justify-content: space-between;
+}
+.nav-group-label.exec { border-left-color: #A3FF12; }
+.nav-group-label.inv { border-left-color: var(--accent-2-text); }
+.nav-chapter { margin-bottom: 3px; }
+.nav-tab {
+  width: 100%; text-align: left; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text); font-size: 13.8px; font-family: var(--font-sans);
+  cursor: pointer; display: flex; align-items: flex-start; gap: 8px; line-height: 1.38;
+}
+.nav-tab:hover { background: var(--surface); }
+.nav-tab.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent-text) 55%, transparent); font-weight: 600; }
+.nav-num { font-family: var(--font-mono); font-size: 12.5px; font-weight: 700; color: var(--accent-2-text); min-width: 30px; padding-top: 1px; }
+.nav-tab.active .nav-num { color: var(--accent-text); }
+.nav-pct { margin-left: auto; font-family: var(--font-mono); font-size: 11.5px; color: var(--ok); padding-left: 4px; flex-shrink: 0; }
+.nav-sublist { display: none; padding: 3px 0 6px 24px; border-left: 1px solid var(--line-strong); margin: 2px 0 6px 17px; }
+.nav-chapter.open .nav-sublist { display: block; }
+.nav-sublink {
+  display: flex; align-items: baseline; gap: 7px; padding: 3.5px 7px; border-radius: 4px;
+  color: var(--muted); text-decoration: none; font-size: 12.8px; line-height: 1.38; cursor: pointer;
+}
+.nav-sublink:hover { background: var(--surface); color: var(--text); }
+.nav-sublink .snum { font-family: var(--font-mono); font-size: 11.8px; color: var(--faint); flex-shrink: 0; }
+.nav-sublink.level-3 { padding-left: 16px; font-size: 12.3px; }
+
+/* Main Content */
+.main { margin-left: var(--sidebar-w); flex: 1; min-width: 0; padding: 24px 38px 84px; max-width: calc(100% - var(--sidebar-w)); }
+.content-container { max-width: 1120px; margin: 0 auto; }
+
+.chapter { display: none; animation: fadeIn .16s ease; }
+.chapter.active { display: block; }
+body.view-all .chapter { display: block; margin-bottom: 54px; padding-bottom: 40px; border-bottom: 2px dashed var(--line-strong); }
+body.view-all .pager-nav { display: none; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+/* Hero */
+.chapter-hero {
+  padding: 22px 26px; margin-bottom: 24px; border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--panel) 88%, transparent); backdrop-filter: blur(12px);
+  border: 1px solid var(--line-strong); border-left: 4px solid var(--accent-text);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent-2-text) 24%, transparent);
+}
+.chapter-hero.exec-hero { border-left-color: #A3FF12; }
+.chapter-hero.inv-hero { border-left-color: var(--accent-2-text); }
+.chapter-kicker { font-family: var(--font-mono); font-size: 13px; font-weight: 700; color: var(--accent-2-text); margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.chapter-hero h1 { margin: 0 0 8px; font-size: 27px; line-height: 1.3; }
+.chapter-hero p { margin: 0; font-size: 15.5px; color: var(--muted); }
+
+/* Module Progress Strip */
+.mod-status-strip {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0 22px;
+}
+.prog-box {
+  padding: 13px 16px; border-radius: var(--radius-md); background: var(--panel); border: 1px solid var(--line-strong);
+}
+.prog-head { display: flex; justify-content: space-between; font-size: 13.5px; margin-bottom: 7px; font-weight: 600; }
+.prog-head span:last-child { font-family: var(--font-mono); color: var(--accent-2-text); }
+.prog-track { height: 9px; border-radius: 999px; background: var(--surface); overflow: hidden; }
+.prog-fill { height: 100%; border-radius: 999px; background: var(--accent-2-text); transition: width .25s ease; }
+.prog-fill.ok { background: var(--ok); }
+.prog-fill.accent { background: var(--accent-text); }
+
+/* Headings */
+h2.sec-h2 {
+  display: flex; align-items: center; gap: 10px; margin: 32px 0 13px; padding-bottom: 7px;
+  border-bottom: 1px solid var(--line-strong); font-size: 20.5px; line-height: 1.35; scroll-margin-top: 78px;
+}
+h3.sec-h3 {
+  display: flex; align-items: center; gap: 8px; margin: 22px 0 9px; font-size: 17.5px; line-height: 1.4; scroll-margin-top: 78px;
+}
+h4.sec-h4 {
+  display: flex; align-items: center; gap: 7px; margin: 16px 0 7px; font-size: 15.8px; color: var(--accent-2-text); scroll-margin-top: 78px;
+}
+.sec-num {
+  font-family: var(--font-mono); font-size: 0.84em; font-weight: 700; padding: 2px 8px; border-radius: 5px;
+  background: var(--accent-2-soft); color: var(--accent-2-text);
+  border: 1px solid color-mix(in srgb, var(--accent-2-text) 35%, transparent); cursor: pointer; flex-shrink: 0;
+}
+.sec-num:hover { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-text); }
+h3.sec-h3 .sec-num { background: var(--surface); color: var(--accent-3-text); border-color: var(--line-strong); }
+h4.sec-h4 .sec-num { background: var(--surface); color: var(--ok); border-color: var(--line-strong); font-size: 0.82em; }
+
+/* Cards & Grids */
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; margin: 14px 0; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; margin: 14px 0; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; margin: 14px 0; }
+.card {
+  padding: 17px 19px; border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid var(--line); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent);
+}
+.card.hud { border-left: 3px solid var(--accent-2-text); }
+.card.accent { border-left: 3px solid var(--accent-text); }
+.card.ok { border-left: 3px solid var(--ok); }
+.card.warn { border-left: 3px solid var(--warn); }
+.card h4 { margin: 0 0 7px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card p { margin: 0 0 8px; font-size: 14.5px; color: var(--muted); }
+.card p:last-child { margin-bottom: 0; }
+.stat-val { font-family: var(--font-mono); font-size: 23px; font-weight: 700; color: var(--accent-2-text); line-height: 1.2; margin-bottom: 4px; }
+.stat-label { font-size: 14px; font-weight: 600; }
+.stat-sub { font-size: 13px; color: var(--muted); margin-top: 3px; }
+
+/* Visual Art Slot (For Aesthetic / Visual Agent to attach mockups & screenshots) */
+.art-slot {
+  scroll-margin-top:calc(var(--topbar-h) + 14px);
+  margin: 14px 0 18px; padding: 16px 18px; border-radius: var(--radius-md);
+  border: 1.5px dashed color-mix(in srgb, var(--accent-text) 65%, var(--line-strong));
+  background: color-mix(in srgb, var(--accent-soft) 16%, var(--panel));
+}
+.art-slot-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line);
+}
+.art-slot-id { font-family: var(--font-mono); font-weight: 700; color: var(--accent-text); font-size: 14px; }
+.art-slot-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; font-size: 14px; margin-bottom: 12px; }
+.art-slot-meta div b { color: var(--text); }
+.art-slot-meta div { color: var(--muted); }
+.art-dropzone {
+  min-height: 112px; border-radius: 8px; border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 16px; text-align: center; color: var(--muted); font-size: 14px;
+}
+.art-dropzone img { max-width: 100%; border-radius: 6px; display: block; }
+.art-prompt {
+  margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: var(--surface);
+  font-size: 13.5px; color: var(--text); text-align: left; width: 100%; border-left: 3px solid var(--accent-3-text);
+}
+
+/* The first design review is separate from the implementation checklist. */
+.design-link {
+  display:flex; align-items:center; justify-content:space-between; margin:0 0 14px; padding:9px 11px;
+  border:1px solid var(--line-strong); border-radius:7px; background:var(--surface);
+  font-size:14px; text-decoration:none; color:var(--text);
+}
+.design-link:hover, .design-link:focus-visible { border-color:var(--accent-2-text) }
+.design-link span, .review a { color:var(--accent-2-text) }
+.review {
+  scroll-margin-top:calc(var(--topbar-h) + 14px); background:var(--panel);
+  border:1px solid var(--line-strong); padding:clamp(12px,1.4vw,21px);
+  font-size:16px; line-height:1.8;
+}
+.review .art-slot-head { margin-bottom:14px }
+.review .art-slot-id { color:var(--text); font:650 16px/1.6 var(--font-sans) }
+.review .proof { display:block; background:var(--bg); border-radius:6px; overflow:hidden }
+.review img { display:block; width:100%; height:auto; margin:auto }
+.review .portrait img { max-width:340px }
+.review figcaption { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 20px; margin:9px 0 12px; color:var(--muted); font-size:14px }
+.review figcaption a { white-space:nowrap }
+.review p { margin:8px 0; max-width:50em }
+.review p strong { color:var(--accent-2-text) }
+.review details { margin-top:16px; border-top:1px solid var(--line); padding-top:12px }
+.review summary { color:var(--muted); cursor:pointer }
+.review .art-slot-meta { margin-top:12px }
+.review .art-prompt { overflow-wrap:anywhere }
+.review dl { display:grid; grid-template-columns:max-content 1fr; gap:8px 22px; margin:18px 0 }
+.review dt { font-weight:650; color:var(--accent-2-text) }
+.review dd { margin:0 }
+@media(max-width:680px){
+  .review dl {display:block}
+  .review dd {margin-bottom:10px}
+}
+@media print { .design-link { display:none } }
+
+/* Callout, Tables, Badges, Code */
+.callout {
+  padding: 14px 18px; margin: 15px 0; border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong); border-left: 4px solid var(--accent-2-text);
+  background: color-mix(in srgb, var(--accent-2-soft) 40%, var(--panel)); font-size: 15px;
+}
+.callout.warn { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--panel)); }
+.callout.ok { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, var(--panel)); }
+.callout.danger { border-left-color: var(--err); background: color-mix(in srgb, var(--err) 12%, var(--panel)); }
+
+.table-wrap { width: 100%; overflow-x: auto; margin: 14px 0; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--panel); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.56; }
+th { text-align: left; padding: 10px 13px; background: var(--surface); font-weight: 700; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+td { padding: 10px 13px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: color-mix(in srgb, var(--surface) 55%, transparent); }
+
+.badge {
+  display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 12.2px;
+  font-weight: 700; font-family: var(--font-mono); line-height: 1.42; white-space: nowrap;
+}
+.b-ok { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); }
+.b-warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); }
+.b-err { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); }
+.b-accent { background: var(--accent-soft); color: var(--accent-text); border: 1px solid color-mix(in srgb, var(--accent-text) 45%, transparent); }
+.b-cyan { background: var(--accent-2-soft); color: var(--accent-2-text); border: 1px solid color-mix(in srgb, var(--accent-2-text) 45%, transparent); }
+.b-purple { background: var(--accent-3-soft); color: var(--accent-3-text); border: 1px solid color-mix(in srgb, var(--accent-3-text) 45%, transparent); }
+.b-muted { background: var(--surface); color: var(--muted); border: 1px solid var(--line-strong); }
+
+pre {
+  margin: 13px 0; padding: 15px 17px; border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg) 82%, black); border: 1px solid var(--line-strong);
+  overflow-x: auto; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.54; color: var(--text);
+}
+code { font-family: var(--font-mono); font-size: 0.89em; padding: 1px 6px; border-radius: 4px; background: var(--surface); color: var(--accent-2-text); }
+pre code { padding: 0; background: transparent; color: inherit; font-size: inherit; }
+ul, ol { margin: 9px 0 13px; padding-left: 23px; }
+li { margin-bottom: 5px; }
+
+.diagram-box { margin: 16px 0; padding: 18px; border-radius: var(--radius-md); background: var(--panel); border: 1px solid var(--line-strong); overflow-x: auto; }
+.diagram-caption { margin-top: 9px; font-size: 13.5px; color: var(--muted); text-align: center; }
+
+.mem-stack { display: flex; height: 34px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line-strong); background: var(--surface); margin: 12px 0 8px; }
+.mem-seg { display: flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; padding: 0 5px; }
+.mem-scale { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); margin-bottom: 12px; }
+
+/* Checklist Items */
+.chk-list { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+.check-item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border-radius: 7px;
+  background: var(--panel); border: 1px solid var(--line); cursor: pointer; transition: background .12s, border-color .12s;
+}
+.check-item:hover { background: var(--surface); border-color: var(--line-strong); }
+.check-item input[type="checkbox"] { margin-top: 4px; width: 17px; height: 17px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.check-item.checked { opacity: 0.72; }
+.check-item.checked .chk-text { text-decoration: line-through; color: var(--muted); }
+.chk-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; align-items: center; }
+.chk-text { font-size: 14.5px; line-height: 1.5; }
+.chk-inv { font-size: 13px; color: var(--accent-3-text); margin-top: 3px; font-family: var(--font-mono); }
+
+.ref-pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--line-strong); font-family: var(--font-mono);
+  font-size: 12.5px; color: var(--accent-2-text); cursor: pointer; text-decoration: none;
+}
+.ref-pill:hover { border-color: var(--accent-text); color: var(--accent-text); }
+
+/* Pager & Toast */
+.pager-nav { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 38px; padding-top: 18px; border-top: 1px solid var(--line-strong); }
+.pager-btn { padding: 10px 18px; border-radius: var(--radius-md); border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); font-size: 14.5px; cursor: pointer; }
+.pager-btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--accent-2-text); }
+.pager-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.toast {
+  position: fixed; bottom: 22px; right: 22px; padding: 10px 16px; border-radius: var(--radius-md);
+  background: var(--surface); border: 1px solid var(--accent-2-text); color: var(--text); font-size: 14px;
+  box-shadow: 0 10px 28px rgba(0,0,0,0.4); opacity: 0; transform: translateY(10px); pointer-events: none; transition: opacity .2s, transform .2s; z-index: 300;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+
+@media (max-width: 1120px) {
+  .topbar-metrics { display: none; }
+  .menu-toggle { display: inline-flex; }
+  .sidebar { transform: translateX(-100%); transition: transform .2s; }
+  .sidebar.open { transform: translateX(0); box-shadow: 12px 0 36px rgba(0,0,0,0.5); }
+  .main { margin-left: 0; max-width: 100%; padding: 20px 18px 72px; }
+  .grid-4, .grid-3, .mod-status-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1320px) {
+  .brand-sub { display:none }
+  .brand > div:last-child { min-width:0 }
+  .brand-icon, .menu-toggle { flex-shrink:0 }
+}
+@media (max-width: 840px) {
+  :root { --topbar-h:100px }
+  .topbar { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:8px 12px }
+  .topbar-controls { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px }
+  .ctrl-btn, .ctrl-select { padding:0 7px }
+  .search-input, .search-input:focus { width:100%; min-width:0 }
+  .search-results { left:0; right:auto; width:min(410px,calc(100vw - 24px)) }
+  .chapter, h2.sec-h2, h3.sec-h3, h4.sec-h4 { scroll-margin-top:calc(var(--topbar-h) + 14px) }
+}
+@media (max-width: 680px) {
+  .grid-2, .grid-3, .grid-4, .mod-status-strip, .art-slot-meta { grid-template-columns: 1fr; }
+  .chapter { overflow-wrap:anywhere }
+  .sec-h2, .sec-h3 { flex-wrap:wrap }
+  .main { padding-inline:12px }
+  .chapter-hero { padding:16px }
+  .chapter-hero h1 { font-size:22px }
+  .art-slot-head .art-slot-id { min-width:0 }
+  .sidebar { max-width:100vw }
+}
+@media print {
+  .topbar, .sidebar, .pager-nav, .toast { display: none !important; }
+  .main { margin: 0; max-width: 100%; padding: 0; }
+  .chapter { display: block !important; page-break-after: always; }
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <button class="ctrl-btn menu-toggle" id="menuToggle" type="button">目錄</button>
+    <div class="brand-icon"><img src="apps/desktop/icons/logo.svg" alt="L-Course"></div>
+    <div>
+      <div class="brand-title">L-Course 數位知識學院 — 理念 × 執行 × 美術總計畫書</div>
+      <div class="brand-sub">Part A 理念設計（§1–§8） · Part B 10 大執行模組與附圖槽（M01–M10） · Part C 整體盤點（INV）</div>
+    </div>
+  </div>
+  <div class="topbar-metrics" id="globalMetrics">
+    <span>實作 <b id="gmDev">0%</b></span>
+    <span>驗證 <b id="gmVer">0%</b></span>
+    <span>附圖 <b id="gmArt">0/0</b></span>
+  </div>
+  <div class="topbar-controls">
+    <div class="search-wrap">
+      <span class="search-icon">⌕</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜尋編號 (如 M05.3 / 7.2)..." autocomplete="off">
+      <div id="searchResults" class="search-results"></div>
+    </div>
+    <button id="viewModeBtn" class="ctrl-btn" type="button">展開全章</button>
+    <select id="themeSelect" class="ctrl-select" aria-label="切換 LoreForge 主題">
+      <option value="shibuya">澀谷雨夜 (深)</option>
+      <option value="neon">霓虹夜市 (深)</option>
+      <option value="aurora">北國極光 (深)</option>
+      <option value="hacker">駭客終端 (深)</option>
+      <option value="giftbox">禮盒暖白 (淺)</option>
+    </select>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="part-filter">
+      <button class="part-btn active" data-filter="all" type="button">全覽</button>
+      <button class="part-btn" data-filter="concept" type="button">理念篇</button>
+      <button class="part-btn" data-filter="exec" type="button">執行/附圖</button>
+    </div>
+    <a class="design-link" href="#ART-M03-02" data-preview>首版設計 · 調度塔入口 <span>看圖 →</span></a>
+    <nav id="sidebarNav"></nav>
+  </aside>
+
+  <main class="main">
+    <div class="content-container">
+
+<!-- ===================================================================== -->
+<!-- PART A: 理念與系統設計篇 (CHAPTERS 1–8) -->
+<!-- ===================================================================== -->
+
+<!-- CHAPTER 1 -->
+<section class="chapter active" data-part="concept" data-page="c1" id="page-c1">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 01</div>
+    <h1>1. 願景定位、家族分工與現有專案診斷</h1>
+    <p>把「有趣＋沈浸」化為突破初期知識框架門檻的推進器；明確定位 <strong>L-Course</strong> 為 LoreForge 專職知識學習的數位學院，並從既有 KubeRay 與 LangGame 萃取工程鋼骨與活世界血肉。</p>
+  </div>
+
+  <div class="callout ok">
+    <strong>文件雙軌使用指南：</strong>本文件刻意將<strong>【Part A 理念篇 §1–§8】</strong>（給人審閱設計哲學、科學根據與技術選型）與<strong>【Part B 執行篇 M01–M10】</strong>（給開發 Agent 施工、給美術 Agent 逐節補附圖）完全分離，並透過編號精準互相對應，最後於<strong>【Part C 整體盤點 INV】</strong>即時匯總完成率、驗證數與附圖缺口。
+  </div>
+
+  <h2 class="sec-h2" id="sec-1-1"><span class="sec-num" data-copy="1.1">1.1</span> 核心學習哲學與 LoreForge 家族角色定案</h2>
+
+  <h3 class="sec-h3" id="sec-1-1-1"><span class="sec-num" data-copy="1.1.1">1.1.1</span> 破解「建立初期框架」最大瓶頸</h3>
+  <p>跨領域學習的本質是堆疊：<strong>熟悉詞彙 → 熟悉詞彙間關聯性 → 模仿範例 → 記憶形成知識框架 → 反覆練習專精與應用</strong>。真正困難的是前四步的「初期框架成形」，大腦極易因認知過載而放棄。本系統透過一座完全賽博風格、不做地理擬真的共用數位學院（Cyber Digital Academy），讓「有趣」驅動「沈浸」，進而在高度探索樂趣中自然建立可長期專精的知識骨架。</p>
+
+  <h3 class="sec-h3" id="sec-1-1-2"><span class="sec-num" data-copy="1.1.2">1.1.2</span> LoreForge 家族正式識別與未來成員邊界</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>正式名稱</th><th>資料識別碼 / 短代號</th><th>預設開發埠 / Scheme</th><th>單一職責定位（與未來家族邊界）</th></tr></thead>
+      <tbody>
+        <tr><td><strong>L-Course</strong>（本系統）</td><td><code>LoreCourse</code> / <code>crs</code></td><td><code>7910</code> / <code>lore-crs://</code></td><td>專職互動式知識學習、3D 數位學院、學者 NPC 與跨領域課程擴充（主色電光萊姆綠 <code>#A3FF12</code>）。</td></tr>
+        <tr><td>未來 SSH 實驗程式</td><td>待定</td><td>獨立埠</td><td>專職 SSH 連線遠端伺服器跑實驗與整理實驗紀錄，不混入 L-Course 核心。</td></tr>
+        <tr><td>未來 <strong>Zexus</strong></td><td>待定</td><td>獨立總控埠</td><td>專職作為 LoreForge 視覺化總中樞，監督全部 App 進度與系統狀態；L-Course 只暴露標準狀態摘要供其彙整。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-1-2"><span class="sec-num" data-copy="1.2">1.2</span> 參考專案一：KubeRay Learn-Studio 繼承資產與六大落差</h2>
+
+  <h3 class="sec-h3" id="sec-1-2-1"><span class="sec-num" data-copy="1.2.1">1.2.1</span> 100% 必須繼承的五大鋼骨資產（對應執行 <a class="ref-pill" data-jump="m02">M02</a>）</h3>
+  <ul>
+    <li><strong>公理化詞彙 DAG（<code>glossary.json</code>）</strong>：<code>axiom → definition → lemma → theorem</code> 嚴格無環接地。</li>
+    <li><strong>11 道自動化教案門禁（<code>pack-validation.test.ts</code>）</strong>：DAG 無環、推導鏈、詞彙閉包禁偷跑、單句引入 <code>≤ 2</code>、不問/不發/不考未教、跨關單調、ABCDE 能力閉環、去說教語氣 Lint、概念圖揭露閉包。</li>
+    <li><strong>8 項 SVG 幾何數學不變量 QA（<code>diagram-geometry.test.ts</code>）</strong>：零節點重疊、零裁切、膠囊距曲線 <code>≤ 16px</code>。</li>
+    <li><strong>BFS 依賴溯源螺旋複習（<code>review.ts</code>）</strong>：錯題沿依賴圖溯源上游引理自動補課。</li>
+    <li><strong>白名單本機 CLI 聯動（<code>POST /api/exec</code>）</strong>：<code>EXEC_PRESETS</code>＋<code>shell: false</code>＋30s 逾時安全實跑 <code>go test</code> / <code>kubectl</code>。</li>
+  </ul>
+
+  <h3 class="sec-h3" id="sec-1-2-2"><span class="sec-num" data-copy="1.2.2">1.2.2</span> 離「沈浸與有趣」的六大落差與改造對應</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>落差</th><th>KubeRay 現況瓶頸</th><th>L-Course 改造方向</th><th>對應執行模組</th></tr></thead>
+      <tbody>
+        <tr><td><code>GAP-1</code></td><td>線性清單鎖死關卡順序</td><td>開放式 Cyber 城區＋三態迷霧＋Rumor Mode 拓撲探索</td><td><a class="ref-pill" data-jump="m03">M03</a> <a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><code>GAP-2</code></td><td>單一固定圓台＋2D HUD 遮擋 3D</td><td>3D 化身漫步街區＋進建築切換室內全息機房</td><td><a class="ref-pill" data-jump="m03">M03</a> <a class="ref-pill" data-jump="m04">M04</a></td></tr>
+        <tr><td><code>GAP-3</code></td><td>離關狀態歸零無長期演變</td><td>過關永久通電點亮建築、光纖幹線與知識設施產出</td><td><a class="ref-pill" data-jump="m03">M03</a> <a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><code>GAP-4</code></td><td>3 顆發光球唸死台詞</td><td>VRM / 3D 學者 NPC＋受限分支地端小模型客製台詞＋語音</td><td><a class="ref-pill" data-jump="m05">M05</a> <a class="ref-pill" data-jump="m09">M09</a></td></tr>
+        <tr><td><code>GAP-5</code></td><td>照表出牌缺乏真實產出</td><td>三重聯立鎖定＋閉卷拓撲重建＋閉卷費曼答辯</td><td><a class="ref-pill" data-jump="m06">M06</a> <a class="ref-pill" data-jump="m07">M07</a></td></tr>
+        <tr><td><code>GAP-6</code></td><td>固定暗黑電路板無時間流動</td><td>雙軌四時段氛圍＋動態知識電台＋記憶紅警突發支線</td><td><a class="ref-pill" data-jump="m03">M03</a> <a class="ref-pill" data-jump="m06">M06</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-1-3"><span class="sec-num" data-copy="1.3">1.3</span> 參考專案二：LangGame 移植清單與刻意捨棄邊界</h2>
+  <div class="grid-2">
+    <div class="card ok">
+      <h4>1.3.1 移植十大精華（對應 <a class="ref-pill" data-jump="m01">M01</a>–<a class="ref-pill" data-jump="m06">M06</a>）</h4>
+      <ul>
+        <li>Command Bus + EventBus + Pure Reducer（可重播、可單元全測）</li>
+        <li>三態迷霧擴充（<code>unlocked | locked | unbuilt</code>）與雙軌時鐘</li>
+        <li>Tiered World Data Pipeline（日/週/月快照、斷網優雅降級）</li>
+        <li>室內環境點讀（正規化熱區＋雙解析度 WebP 離場釋放）</li>
+        <li>AI 裁判＋<code>bonusWordMultiplier 1.2×</code> 主動運用錯題核銷</li>
+        <li>原子寫檔沙盒、<code>verify:budgets</code> CI 預算與 Playwright 截圖審查</li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h4>1.3.2 刻意捨棄（不做寫實地理）</h4>
+      <ul>
+        <li>捨棄 MapLibre GL / OSM 向量圖磚與 88 支真實英國街道建構器</li>
+        <li>捨棄手刻寫實地標幾何 → 改採 JSON 驅動的 8 種模組化賽博 Prefab</li>
+        <li>捨棄飢餓/保暖/房租/共用冰箱 → 轉為精力骰、算力幣、藍圖與義體</li>
+        <li>捨棄單一 CEFR 分級 → 改為通用三階（<code>guided / standard / architect</code>）</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- CHAPTER 2 -->
+<section class="chapter" data-part="concept" data-page="c2" id="page-c2">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 02</div>
+    <h1>2. 經典 2.5D / 3D RPG 遊戲機制拆解與數位學院世界觀</h1>
+    <p>拆解 11 款頂尖 RPG、沙盒與 Metroidbrainia 作品的沈浸精髓，融合為「環狀中樞 × 模組化特區 × 雙主題自適應」的數位學院空間體驗。</p>
+  </div>
+
+  <h2 class="sec-h2" id="sec-2-1"><span class="sec-num" data-copy="2.1">2.1</span> 十一大標竿作品機制轉譯矩陣</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>標竿作品</th><th>核心好玩與沈浸機制</th><th>轉譯至 L-Course 的落地設計</th><th>對應執行</th></tr></thead>
+      <tbody>
+        <tr><td><strong>GTA V / SA</strong></td><td>強對比分區與地標空間記憶、主線＋古怪支線＋隨機事件、進度動態電台、物業購置產出。</td><td>領域特區化（K8s 調度塔、機器人工坊、醫學影像館、日文霓虹街）、知識電台案例播報、通關擁有設施產出算力幣。</td><td><a class="ref-pill" data-jump="m03">M03</a> <a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Minecraft</strong></td><td>合成依賴樹、非線性 Advancements、紅石潛行學習沙盒。</td><td>概念合成工作台（原料詞彙合成高階框架）＋各區互動沙盒實驗室。</td><td><a class="ref-pill" data-jump="m04">M04</a> <a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Persona 5</strong></td><td>日曆稀缺與截止期張力、五維屬性閘門、Confidant 羈絆破格特權。</td><td>五維認知屬性解鎖大師 NPC 羈絆（換取免費費曼批改、架構 X 光鏡、降低精力消耗）。</td><td><a class="ref-pill" data-jump="m06">M06</a> <a class="ref-pill" data-jump="m09">M09</a></td></tr>
+        <tr><td><strong>Disco Elysium</strong> ⭐</td><td><strong>Thought Cabinet 思維閣</strong>（內化陣痛→永久視野）＋<strong>24 技能被動檢定插話</strong>。</td><td>高階框架須裝備進思維閣實戰 3 次完成內化；內化後讀案例／辯論時自動跳出 <code>[系統架構 Lv.4 - 成功]</code> 插話洞見。</td><td><a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Citizen Sleeper</strong> ⭐</td><td>賽博 Cycle 循環、<strong>精力骰池（Dice Pool）</strong>、高透明 <strong>Progress Clocks</strong>。</td><td>登入自選精力檔位（深耕 45m / 標準 20m / 極簡 5m）；正向進度環追蹤專案、反向衰減環視覺化遺忘曲線。</td><td><a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Outer Wilds &amp; Tunic</strong> ⭐</td><td><strong>Metroidbrainia 知識閘門</strong>（升級在大腦而非數值）、Rumor Mode 軟木塞板、殘頁加密說明書。</td><td>新手期《實戰手冊》部分術語半加密，學會即解碼頓悟；Rumor 拓撲板取代枯燥課綱清單。</td><td><a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Obra Dinn</strong></td><td><strong>三條命運聯立鎖定</strong>：防暴力試錯，同時推理出 3 組因果才鎖定。</td><td>概念關聯與故障診斷強制 3 組聯立驗證，杜絕選擇題盲猜。</td><td><a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Zachtronics / Factorio</strong></td><td>工程資料手冊替代說教、<strong>三軸帕累托直方圖</strong>、個人 <strong>Blueprint 藍圖庫</strong>。</td><td>開放題同時評測正確性／效能／簡潔度；驗證通過解法存為藍圖道具在大型專案一鍵複用。</td><td><a class="ref-pill" data-jump="m04">M04</a> <a class="ref-pill" data-jump="m06">M06</a></td></tr>
+        <tr><td><strong>Zelda BotW / TotK</strong></td><td>三角形視線引導、5–10 分鐘神廟微試煉、乘法屬性圖鑑。</td><td>每個核心概念配一座短試煉節點塔；圖鑑記錄適用場景與相容性支援跨區組合解題。</td><td><a class="ref-pill" data-jump="m03">M03</a> <a class="ref-pill" data-jump="m04">M04</a></td></tr>
+        <tr><td><strong>Duolingo / Habitica</strong>（反面）</td><td>連勝護欄有效，但過度外在獎勵誘發刷水題；連坐扣血引發內疚棄坑。</td><td>熟練卡收益歸零防刷分；改「週 5 天寬容制＋Safe Harbor 忙碌休眠週」，絕不懲罰扣血。</td><td><a class="ref-pill" data-jump="m06">M06</a> <a class="ref-pill" data-jump="m07">M07</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-2-2"><span class="sec-num" data-copy="2.2">2.2</span> 數位學院空間拓撲與雙主題視覺</h2>
+  <ul>
+    <li><strong>2.2.1 環狀中樞 × 放射特區</strong>：中央「學院中樞廣場」矗立 6 座功能地標（議會塔 L-Council、記憶星雲館 L-Brain、書寫鑄造廠 L-Paper、時鐘觀測站 L-Chron、共學休憩站 L-Echo、資料港 L-Shelf），外環依方位角無限放射擴張知識特區（K8s、機器人、醫學影像、設計理論、心理學、日文等）。</li>
+    <li><strong>2.2.2 三視角無縫切換</strong>：全域星圖俯視（快速傳送與供電總覽）⇄ 街區 3D 化身漫步（WASD／點地尋路）⇄ 室內全息機房（點讀裝置＋概念圖控制台＋終端手牌）。</li>
+    <li><strong>2.2.3 20 主題動態同步</strong>：深色主題渲染賽博雨夜霓虹（<code>Bloom mipmapBlur</code>），淺色主題自動切換為明快潔淨的「Solar-Punk 微縮建築學院」，嚴守 L-Shelf 毛玻璃與減法 HUD（字級 ≥ 15px、無廢話裝飾標籤）。</li>
+  </ul>
+</section>
+
+<!-- CHAPTER 3 -->
+<section class="chapter" data-part="concept" data-page="c3" id="page-c3">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 03</div>
+    <h1>3. 時間節奏（天／週／月）、五大任務、獎勵心理與說明書系統</h1>
+    <p>建立低摩擦日循環、整合高潮週循環與跨領域月賽季，搭配全功能化道具裝備與可尋寶的《實戰手冊》，徹底杜絕刷分倦怠。</p>
+  </div>
+
+  <h2 class="sec-h2" id="sec-3-1"><span class="sec-num" data-copy="3.1">3.1</span> 日／週／月節奏與溫和三級提醒鏈路</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>尺度</th><th>單次時間</th><th>核心遊戲循環</th><th>防倦怠護欄</th><th>Lore 跨 App 提醒鏈路</th></tr></thead>
+      <tbody>
+        <tr><td><strong>每日 Daily</strong></td><td>15–30 分<br>(保底 5 分)</td><td>選 Focus Dice 精力檔 → 清 FSRS 紅燈故障建築 → 1 座微試煉 → 同步 L-Chron</td><td>每日新詞軟上限 ≤ 10；忙碌日只修紅燈即達標</td><td>L-Deck <code>course.js</code> 低存在感桌面卡＋L-Brain <code>/reminders/claim</code> 去重推播（至多 1–2 次/日）</td></tr>
+        <tr><td><strong>每週 Weekly</strong></td><td>60–90 分</td><td><strong>週專題 Boss 戰</strong>（閉卷拓撲重繪＋3 分鐘費曼口試＋多變因除錯）→ 解鎖城區建築升級</td><td>週 5 天達標；支援一鍵 Safe Harbor 休眠週</td><td>L-Chron 每 15m LaunchAgent 同步截止期至 macOS「提醒事項」與 L-Deck</td></tr>
+        <tr><td><strong>每月 Monthly</strong></td><td>跨週末專題</td><td>跨領域 Capstone 合成專案（或一鍵送 L-Paper 寫攻略書）＋《知識拓撲年鑑》＋一鍵追新論文擴充包</td><td>既有特區與資產永久保留，絕不賽季歸零</td><td>L-Chron 月度里程碑回顧＋L-Course 啟動頁「新前沿待審核」徽章</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-3-2"><span class="sec-num" data-copy="3.2">3.2</span> 五大任務體系、四類功能道具與攻略本（對應 <a class="ref-pill" data-jump="m06">M06</a>）</h2>
+  <div class="grid-3">
+    <div class="card hud">
+      <h4>3.2.1 五大任務體系</h4>
+      <ul>
+        <li><strong>主線 Main</strong>：沿公理 DAG 推進點亮特區主建築與光纖幹線。</li>
+        <li><strong>支線 Side</strong>：業界雷區、大師典故或追新論文自動長出。</li>
+        <li><strong>日／週 Daily &amp; Weekly</strong>：推進時鐘環與週 Boss 城區升級。</li>
+        <li><strong>提醒突發 Alert</strong>：L-Brain 到期/Stale 卡即時變故障紅警建築！</li>
+        <li><strong>隱藏元任務 Meta</strong>：無箭頭，靠跨區原理頓悟開通秘道。</li>
+      </ul>
+    </div>
+    <div class="card accent">
+      <h4>3.2.2 四類全功能道具</h4>
+      <ul>
+        <li><strong>思維神器 Artifacts</strong>：裝備思維閣實戰 3 次內化，開啟被動插話。</li>
+        <li><strong>實戰藍圖 Blueprints</strong>：過關封裝解法，高階關卡一鍵呼叫。</li>
+        <li><strong>認知義體 Cyberware</strong>：新手鷹架；隨熟練度鼓勵<strong>主動卸載裸考</strong>拿大師認證（規避專業逆轉效應）。</li>
+        <li><strong>消耗品</strong>：凍結護盾、蘇格拉底透鏡（僅給追問不洩答）、沉澱增幅器。</li>
+      </ul>
+    </div>
+    <div class="card ok">
+      <h4>3.2.3 說明書與尋寶圖</h4>
+      <ul>
+        <li><strong>Tunic 殘頁手冊</strong>：隨詞彙學習即時解碼加密頁面＋個人邊註，可一鍵送 L-Paper 編書。</li>
+        <li><strong>技術資料表</strong>：前置、代價、反例、相容性、L-Reader 原文錨點。</li>
+        <li><strong>尋寶圖碎片</strong>：暗指跨領域共通原理，親手於 Rumor 板連通即挖掘合成神器。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- CHAPTER 4 -->
+<section class="chapter" data-part="concept" data-page="c4" id="page-c4">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 04</div>
+    <h1>4. 學習科學五階段映射與 LEAM 五維量化評估模型</h1>
+    <p>將五步學習法嚴謹錨定於實證認知科學（CLT、Concept Mapping、Worked Examples、Karpicke 閉卷提取、FSRS、費曼答辯、專業逆轉效應），並以五維短板木桶檢核杜絕假學會。</p>
+  </div>
+
+  <div class="diagram-box">
+    <svg viewBox="0 0 980 180" width="100%" style="max-width:960px;display:block;margin:0 auto;" role="img" aria-label="五階段學習科學閉環">
+      <defs>
+        <marker id="arr-c4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color:var(--accent-2-text)"/>
+        </marker>
+      </defs>
+      <g font-family="sans-serif">
+        <rect x="8" y="18" width="172" height="120" rx="10" fill="var(--surface)" stroke="var(--accent-2-text)" stroke-width="1.5"/>
+        <text x="20" y="42" fill="var(--accent-2-text)" font-size="12.5" font-weight="700">1 · 熟悉詞彙</text>
+        <text x="20" y="66" fill="var(--text)" font-size="14.5" font-weight="700">CLT 切塊＋雙碼</text>
+        <text x="20" y="90" fill="var(--muted)" font-size="12.5">機房點讀＋手冊解碼</text>
+        <text x="20" y="112" fill="var(--ok)" font-size="12">單步引入 ≤ 2 詞</text>
+        <line x1="180" y1="78" x2="204" y2="78" stroke="var(--accent-2-text)" stroke-width="2" marker-end="url(#arr-c4)"/>
+
+        <rect x="207" y="18" width="172" height="120" rx="10" fill="var(--surface)" stroke="var(--accent-2-text)" stroke-width="1.5"/>
+        <text x="219" y="42" fill="var(--accent-2-text)" font-size="12.5" font-weight="700">2 · 詞彙關聯</text>
+        <text x="219" y="66" fill="var(--text)" font-size="14.5" font-weight="700">命題概念圖 DAG</text>
+        <text x="219" y="90" fill="var(--muted)" font-size="12.5">Rumor 板＋三重鎖定</text>
+        <text x="219" y="112" fill="var(--ok)" font-size="12">具語意動詞連線</text>
+        <line x1="379" y1="78" x2="403" y2="78" stroke="var(--accent-2-text)" stroke-width="2" marker-end="url(#arr-c4)"/>
+
+        <rect x="406" y="18" width="172" height="120" rx="10" fill="var(--surface)" stroke="var(--accent-3-text)" stroke-width="1.5"/>
+        <text x="418" y="42" fill="var(--accent-3-text)" font-size="12.5" font-weight="700">3 · 範例模仿</text>
+        <text x="418" y="66" fill="var(--text)" font-size="14.5" font-weight="700">範例效應＋漸隱</text>
+        <text x="418" y="90" fill="var(--muted)" font-size="12.5">神廟微試煉＋藍圖</text>
+        <text x="418" y="112" fill="var(--ok)" font-size="12">逐題抽掉提示</text>
+        <line x1="578" y1="78" x2="602" y2="78" stroke="var(--accent-2-text)" stroke-width="2" marker-end="url(#arr-c4)"/>
+
+        <rect x="605" y="18" width="172" height="120" rx="10" fill="var(--surface)" stroke="var(--accent-text)" stroke-width="1.5"/>
+        <text x="617" y="42" fill="var(--accent-text)" font-size="12.5" font-weight="700">4 · 記憶框架</text>
+        <text x="617" y="66" fill="var(--text)" font-size="14.5" font-weight="700">閉卷提取＋費曼</text>
+        <text x="617" y="90" fill="var(--muted)" font-size="12.5">思維閣＋FSRS＋口試</text>
+        <text x="617" y="112" fill="var(--warn)" font-size="12">核心門檻突破點</text>
+        <line x1="777" y1="78" x2="801" y2="78" stroke="var(--accent-2-text)" stroke-width="2" marker-end="url(#arr-c4)"/>
+
+        <rect x="804" y="18" width="168" height="120" rx="10" fill="var(--surface)" stroke="var(--ok)" stroke-width="1.5"/>
+        <text x="816" y="42" fill="var(--ok)" font-size="12.5" font-weight="700">5 · 專精應用</text>
+        <text x="816" y="66" fill="var(--text)" font-size="14.5" font-weight="700">卸載鷹架＋遷移</text>
+        <text x="816" y="90" fill="var(--muted)" font-size="12.5">帕累托優化＋實機CLI</text>
+        <text x="816" y="112" fill="var(--ok)" font-size="12">跨區 Capstone</text>
+
+        <path d="M 888 138 L 888 164 L 94 164 L 94 142" fill="none" stroke="var(--accent-text)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#arr-c4)"/>
+        <text x="340" y="159" fill="var(--accent-text)" font-size="12.5" font-weight="600">BFS 錯題溯源 → 1.2× 主動運用核銷 ＋ 新論文演進回流</text>
+      </g>
+    </svg>
+    <div class="diagram-caption">圖 4-1：五階段學習科學與遊戲機制閉環</div>
+  </div>
+
+  <h2 class="sec-h2" id="sec-4-1"><span class="sec-num" data-copy="4.1">4.1</span> LEAM 五維正交評估模型與短板木桶門檻（對應 <a class="ref-pill" data-jump="m07">M07</a>）</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>評估維度</th><th>數學與理論定義</th><th>硬性數值不變量（防異常值）</th><th>精熟達標基準</th></tr></thead>
+      <tbody>
+        <tr><td><strong>4.1.1 記憶穩固度 (MSI)</strong></td><td>FSRS DSR 側掛：<code>MSI = Median(log2(1 + S_i))</code> 與 <code>R_bar(t)</code>，對齊 L-Brain 狀態。</td><td><code>D ∈ [1, 10]</code>、<code>S &gt; 0</code>、<code>R ∈ [0, 1]</code>、絕不可出現 <code>NaN/Inf</code> 或負天數。</td><td>穩固 <code>S ≥ 30d</code> 且 <code>R_bar ≥ 0.85</code></td></tr>
+        <tr><td><strong>4.1.2 概念連結度 (CGC)</strong></td><td>閉卷概念圖：命題精確率（有效邊/總畫邊）＋加權結構（命題×1、階層×5、跨分支×10）。</td><td><code>precision ∈ [0, 1]</code>、<code>crossLinks ∈ ℕ₀</code>（非負整數）、圖必無自環。</td><td>精確率 <code>≥ 85%</code>、跨分支 <code>≥ 3</code></td></tr>
+        <tr><td><strong>4.1.3 費曼掌握度 (FGMS)</strong></td><td>無筆記答辯 4 維（正確性、白話類比、2 輪反例防禦、邊界校準），每維 0–5 分。</td><td>每維嚴格為整數 <code>∈ {0..5}</code>，總分 <code>= sum(4 dims) ∈ [0, 20]</code>。</td><td>總分 <code>≥ 15/20</code> 且單項皆 <code>≥ 3</code></td></tr>
+        <tr><td><strong>4.1.4 跨題遷移力 (TRI)</strong></td><td>BKT 掌握機率 <code>P(L)</code> ＋雙軌 Skill Elo（<code>Elo_near</code> vs <code>Elo_far</code>，監測落差 <code>Δ</code>）。</td><td><code>P(L) ∈ [0, 1]</code>、<code>Elo ∈ [400, 3000]</code>、單題 K-factor 變化有界。</td><td><code>P(L) ≥ 0.95</code> 且 <code>Δ</code> 收斂</td></tr>
+        <tr><td><strong>4.1.5 實戰優化力 (AFPE)</strong></td><td><strong>零 Cyberware 裸考</strong>一次通過率＋三軸（正確／效能／簡潔）帕累托百分位。</td><td>通過率 <code>∈ [0, 1]</code>、百分位 <code>∈ [0, 100]</code>、耗時 <code>&gt; 0</code>。</td><td>裸考通過 <code>≥ 80%</code>、單軸前 35%</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><strong>4.1.6 防作弊短板木桶門檻（AND 邏輯）</strong>：晉升特區架構師必須五維同時跨越門檻；純刷選擇題無法靠肝度偷渡。</p>
+</section>
+
+<!-- CHAPTER 5 -->
+<section class="chapter" data-part="concept" data-page="c5" id="page-c5">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 05</div>
+    <h1>5. LoreForge 全生態系深度連動與 L-Paper 雙向直通決策</h1>
+    <p>100% 尊重既有 9 大 App 的凍結資料 Schema（<code>kb-core</code>、<code>lore-know</code>、<code>lore-chron</code>、<code>lore-characters</code>），採三層無縫整合，並拍板 L-Paper「共用底層核心＋雙向直通」方案。</p>
+  </div>
+
+  <h2 class="sec-h2" id="sec-5-1"><span class="sec-num" data-copy="5.1">5.1</span> 三層無縫整合與既有 App 連動總表（對應 <a class="ref-pill" data-jump="m08">M08</a>）</h2>
+  <p><strong>Tier 1（共用 Crate 直讀寫，零額外進程）</strong>→ <strong>Tier 2（<code>ports::ensure</code> 背景喚起＋遊戲內毛玻璃抽屜掛載）</strong>→ <strong>Tier 3（<code>lore-*://</code> URL Scheme 精準深連）</strong>。</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>對象 App（埠號/代號）</th><th>學院地標</th><th>對齊既有凍結 Schema 方式（零破壞紅線）</th><th>核心互動場景</th></tr></thead>
+      <tbody>
+        <tr><td><strong>L-Brain</strong> (<code>7700 / kb</code>)</td><td>記憶星雲館</td><td>寫入 <code>Node.external: [{app:"lorecourse", key}]</code>；透過 <code>POST /api/recall/{id}</code>（<code>via:"lorecourse"</code>）更新，<strong>不改寫其 <code>Intervals</code> 狀態機</strong>；<code>lore-know</code> 用 <code>Source::lore("crs")</code> 進 <code>inbox</code>。</td><td>3D 知識星雲（<code>r3f-forcegraph</code>）；到期/Stale 卡即時變特區紅警維修任務；新詞送待審箱。</td></tr>
+        <tr><td><strong>L-Chron</strong> (<code>動態 / ch</code>)</td><td>時鐘觀測站</td><td><strong>不改動凍結的 <code>types.rs</code> / <code>Progress</code> enum</strong>；透過 <code>Store::lock</code> 寫 <code>Entry(origin: App, refs:["lore-crs://..."])</code>、<code>SeriesDef</code> 與 <code>Milestone(Counter/Brain/Children)</code>。</td><td>遊戲內玻璃面板看 Chron 熱度圖與里程碑；沿用 15m LaunchAgent 同步到期提醒至 macOS 提醒事項。</td></tr>
+        <tr><td><strong>L-Deck</strong> (Swift)</td><td>桌面小工具</td><td>仿既有 <code>cards.js</code> 讀 <code>mtime</code> 零成本快取；新增 <code>widgets/course.js</code> 讀 <code>&lt;4KB</code> 的 <code>private/LoreCourse/summary.json</code>，補齊 <code>chron.js</code>。</td><td>免開 L-Course 耗 GPU！桌面看今日 Focus Dice、紅燈建築數，點擊 <code>lore-crs://</code> 直傳現場。</td></tr>
+        <tr><td><strong>L-Council</strong> (<code>動態 / lc</code>)</td><td>教案議會塔</td><td>走既有 <code>/api/meetings</code> 通用模板與 <code>/events</code> SSE，承襲「雲端背後靈讀全篇、地端小模型讀精簡場景」規則。</td><td>開闢新領域或追新論文時拉開圓桌討論教案，於遊戲內玻璃抽屜直接舉手參與決策。</td></tr>
+        <tr><td><strong>L-Echo</strong> (<code>7860 / le</code>)</td><td>共學休憩站</td><td>共享 <code>lore-characters</code> 的 <code>character.toml</code>（嚴守 <code>Profile::clean()</code> 上限）與 <code>lore-voice</code> 語音系統。</td><td>透過 <code>@pixiv/three-vrm</code> 化身 3D 隨行共學夥伴（10 種表情動作＋語音口型同步＋費曼學徒聽眾）。</td></tr>
+        <tr><td><strong>L-Reader</strong> (<code>7890 / lr</code>)</td><td>學者研究室</td><td>OA PDF 由 <code>lore-research::reader::import_into_reader</code> 統一匯入 git 外書庫；引文直打 <code>/open?sha=&amp;page=</code>。</td><td>點擊大師 NPC 引文膠囊精準翻開第 N 頁原文；L-Reader 已讀懂段落回饋推進特區進度。</td></tr>
+        <tr><td><strong>L-Paper</strong> (<code>7878 / pc</code>)</td><td>書寫鑄造廠</td><td><strong>不硬合併巨石 App（方案 B）</strong>：共用 <code>lore-research</code> + <code>lore-jobs</code> + <code>lore-learn</code>，維持兩者各自輕快，做「寫書⇄開區」雙向直通。</td><td>① 遊戲攻略本一鍵預填 <code>/api/book/setup</code> 寫成 LaTeX 書；② L-Paper 文獻夾一鍵轉成新 3D 學習特區。</td></tr>
+        <tr><td><strong>L-Shelf / L-Slide</strong></td><td>資料港 / 發表廳</td><td>唯讀查 L-Shelf <code>/api/search</code>（本機路徑永不寫進同步檔）；月度成果經 <code>/api/todeck</code> 交 L-Slide 產簡報。</td><td>特區面板直連本機檔案；月度 Capstone 一鍵生成簡報進行公開演講練習。</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- CHAPTER 6 -->
+<section class="chapter" data-part="concept" data-page="c6" id="page-c6">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 06</div>
+    <h1>6. 跨領域極致擴充性、合規學術爬蟲、大師 NPC 與一鍵知識演進</h1>
+    <p>透過五大多態領域原型支援 K8s、機器人、醫學影像、設計理論、心理學與日文；用聯邦學術 API 合規打造「10 篇最高引用＋10 篇最新論文」大師 NPC，並實現新論文一鍵演進支線。</p>
+  </div>
+
+  <h2 class="sec-h2" id="sec-6-1"><span class="sec-num" data-copy="6.1">6.1</span> 六大多態領域原型（Polymorphic Domain Archetypes，對應 <a class="ref-pill" data-jump="m02">M02</a> <a class="ref-pill" data-jump="m09">M09</a>）</h2>
+  <p>四層無限階層 <code>World → District → Subzone → Site</code>，支援大領域拆分子區與多原型權重混搭（例：醫學影像 AI = <code>medical-imaging</code> + <code>formal-foundations</code>；機器人 = <code>systems-engineering</code> + <code>formal-foundations</code>）：</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>原型 ID</th><th>適用領域</th><th>專屬節點欄位（<code>typed_payload</code>）</th><th>專屬特化模型 / 資料源</th><th>特色驗證玩法</th></tr></thead>
+      <tbody>
+        <tr><td><code>systems-engineering</code></td><td>K8s、KubeRay、機器人控制、OS</td><td><code>ArchitectureComponent</code>、<code>Invariant</code>、<code>FailureMode</code>、<code>LocalPresetId</code></td><td>GitHub Releases (ETag)、arXiv (<code>cs.DC/RO</code>)</td><td>機房除錯、白名單本機 CLI 實機 <code>go test</code></td></tr>
+        <tr><td><code>medical-imaging</code> ⭐</td><td>放射科 CT/MRI/X-Ray、病理、醫學影像分析</td><td><code>Modality</code>、<code>AnatomicalROI</code>、<code>DifferentialDx</code>、<code>DiceMetric</code>、<code>DICOMSliceRef</code></td><td><strong>MedGemma 4B/E4B (GGUF)</strong> + <strong>MedSigLIP</strong> + PubMed / Europe PMC</td><td>醫學影像切片病灶熱區點讀、鑑別診斷推理、演算法指標推導</td></tr>
+        <tr><td><code>empirical-science</code></td><td>心理學、認知科學、行為經濟學</td><td><code>TheorySchool</code>、<code>ExperimentalParadigm</code>、<strong><code>ReplicationStatus</code></strong></td><td>OpenAlex (含書籍)、Europe PMC (JATS XML)、PsyArXiv</td><td>實驗混淆變項找碴、學派對決、偏誤辨識</td></tr>
+        <tr><td><code>design-craft</code></td><td>UI/UX、工業設計、HCI、排版</td><td><code>DesignHeuristic</code>、<code>Pattern/AntiPattern</code>、<code>VisualCaseStudy</code></td><td>OpenAlex (<code>type:book</code> + CHI/UIST)、DBLP</td><td>介面解剖找 3 處反模式、大師毒舌評圖</td></tr>
+        <tr><td><code>language-acquisition</code></td><td>日文、學術英文、語言學</td><td><code>Lexeme/Kanji</code>、<code>GrammarPattern</code> (<code>lore-know</code>)、<code>RegisterKeigo</code></td><td>CiNii Research、JMDict / Tatoeba</td><td>霓虹街實物點讀、L-Echo 語音扮演、最小對立組辨別</td></tr>
+        <tr><td><code>formal-foundations</code></td><td>數學、最佳化、統計、理論 CS</td><td><code>Axiom/Lemma/Theorem</code>、<code>ProofSketch</code>、<code>SymbolBinding</code> (<code>lore-notation</code>)</td><td>arXiv LaTeX Source、OpenAlex</td><td>證明補完、反例構造、符號量綱驗證</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-6-2"><span class="sec-num" data-copy="6.2">6.2</span> 合規聯邦學術擷取與「20 篇論文大師 NPC」（對應 <a class="ref-pill" data-jump="m09">M09</a>）</h2>
+  <ul>
+    <li><strong>6.2.1 嚴禁直爬 Google Scholar</strong>：改擴充既有 <code>commons/crates/lore-research</code> 走正規開源聯邦 API——<strong>OpenAlex（須升級 2026/02 API Key <code>Authorization: Bearer</code>，免費 \$1.00/天可跑萬次 List+Filter）</strong>＋ <strong>Semantic Scholar（兩階段查詢避開 10 MB 上限，拿 <code>tldr</code> / <code>influentialCitationCount</code> / <code>embedding.specter_v2</code>）</strong>＋ <strong>arXiv（PDF + LaTeX Source + Atom）</strong>＋ <strong>Unpaywall / Crossref / Europe PMC / CORE / ORCID / CiNii / PsyArXiv</strong>；僅冷門書籍保留手動觸發 1 次 SerpApi 備援。</li>
+    <li><strong>6.2.2 合法 OA 瀑布流＋零 Git 污染</strong>：依序走 <code>arXiv → Europe PMC XML → OpenAlex best_oa_location → Unpaywall → S2 → CORE</code>，驗核 <code>%PDF-</code> 魔術位元組後統一匯入 <strong>L-Reader</strong>（git 外書庫），無合法 OA 則誠實標 <code>metadata_only</code> 進 warnings。</li>
+    <li><strong>6.2.3 思想演化蒸餾與防幻覺跳頁</strong>：對比 <strong>Top-10 最高引用（奠基期）</strong> vs <strong>Top-10 最新進展（前沿期）</strong> 萃取立場演進；所有引文強制輸出 <code>[[cite:chunk_id]]</code> 經 Rust 白名單驗證後轉為 <code>http://127.0.0.1:7890/open?sha=&lt;sha&gt;&amp;page=&lt;n&gt;</code> 精準跳頁膠囊，零假頁碼。</li>
+  </ul>
+
+  <h2 class="sec-h2" id="sec-6-3"><span class="sec-num" data-copy="6.3">6.3</span> 「一鍵知識演進」五階段閉環</h2>
+  <p><code>1. 低成本變更偵測（arXiv Atom / OpenAlex 增量 / GitHub 304 ETag）</code> → <code>2. KG Delta 缺口分類（過時廢棄 / 新前沿支線 / 新子區）</code> → <code>3. L-Council 多角色教案圓桌（讀原文才草擬）</code> → <code>4. 12 道零 LLM 公理 DAG 確定性門禁（不過自動打回重修，最多 2 次）</code> → <code>5. 沿用 lore-know::inbox 進 Pending Inbox 人類一鍵核准＋單一 Transaction 原子合併＋保留 Patch 一鍵 Undo</code>。</p>
+</section>
+
+<!-- CHAPTER 7 -->
+<section class="chapter" data-part="concept" data-page="c7" id="page-c7">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 07 · 核心技術選型總覽</div>
+    <h1>7. 全方位技術選型：受限分支地端 NPC、語音、MedGemma／Embedding 2、引擎與 Schema</h1>
+    <p>結合 RPG「有限狀態分支」天生優勢與本機特化模型（Qwen/Gemma 4B、MedGemma、Gemini Embedding 2、Granite、lore-voice），做到極低延遲、零幻覺、低成本且完全遵守 LoreForge 凍結 Schema。</p>
+  </div>
+
+  <h2 class="sec-h2" id="sec-7-1"><span class="sec-num" data-copy="7.1">7.1</span> RPG 專屬優勢：「確定性分支骨幹 × 快速地端小模型客製台詞」架構（對應 <a class="ref-pill" data-jump="m05">M05</a>）</h2>
+
+  <div class="callout ok">
+    <strong>核心設計洞見（完美規避小模型幻覺並最大化 RPG 樂趣）：</strong>
+    傳統全開放 AI NPC 容易胡說八道、亂改任務狀態、延遲又高。但在 RPG 裡，玩家與 NPC 互動的<strong>有效遊戲結果本來就是有限離散集合</strong>（例如：答對／答錯／部分正確、引導至 A 支線或 B 支線、給予固定教材卡 A 或解釋卡 B、掉落固定道具或藍圖）。因此本系統採<strong>「雙層解耦互動引擎（Constrained-Branch Hybrid NPC）」</strong>：
+  </div>
+
+  <div class="diagram-box">
+    <svg viewBox="0 0 980 175" width="100%" style="max-width:960px;display:block;margin:0 auto;" role="img" aria-label="受限分支地端小模型 NPC 對話架構">
+      <defs>
+        <marker id="arr-c7" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color:var(--accent-2-text)"/>
+        </marker>
+      </defs>
+      <g font-family="sans-serif">
+        <rect x="8" y="24" width="180" height="122" rx="10" fill="var(--surface)" stroke="var(--accent-2-text)" stroke-width="1.5"/>
+        <text x="20" y="48" fill="var(--accent-2-text)" font-size="12.5" font-weight="700">1 · 玩家輸入</text>
+        <text x="20" y="72" fill="var(--text)" font-size="14" font-weight="700">選項 / 文字 / 語音</text>
+        <text x="20" y="96" fill="var(--muted)" font-size="12">lore-voice STT 即時轉字</text>
+        <text x="20" y="116" fill="var(--muted)" font-size="12">支援隨時開口打斷 NPC</text>
+        <line x1="188" y1="85" x2="216" y2="85" stroke="var(--accent-2-text)" stroke-width="2" marker-end="url(#arr-c7)"/>
+
+        <rect x="219" y="24" width="230" height="122" rx="10" fill="var(--surface)" stroke="var(--warn)" stroke-width="1.6"/>
+        <text x="231" y="48" fill="var(--warn)" font-size="12.5" font-weight="700">2 · 確定性分類器 (Router)</text>
+        <text x="231" y="72" fill="var(--text)" font-size="14" font-weight="700">鎖定有限分支 enum</text>
+        <text x="231" y="95" fill="var(--muted)" font-size="12">規則/關鍵詞/結構化 JSON 分類：</text>
+        <text x="231" y="114" fill="var(--ok)" font-size="12">• CORRECT / PARTIAL / WRONG</text>
+        <text x="231" y="132" fill="var(--ok)" font-size="12">• ROUTE_QUEST_A / B / HINT_A / B</text>
+        <line x1="449" y1="85" x2="477" y2="85" stroke="var(--accent-2-text)" stroke-width="2" marker-end="url(#arr-c7)"/>
+
+        <rect x="480" y="14" width="225" height="66" rx="9" fill="var(--surface)" stroke="var(--ok)" stroke-width="1.5"/>
+        <text x="492" y="37" fill="var(--ok)" font-size="12.5" font-weight="700">3A · 固定真相層 (零幻覺)</text>
+        <text x="492" y="58" fill="var(--text)" font-size="12.8">固定教材卡 / 道具 / 任務推進 / XP</text>
+
+        <rect x="480" y="92" width="225" height="66" rx="9" fill="var(--surface)" stroke="var(--accent-text)" stroke-width="1.5"/>
+        <text x="492" y="115" fill="var(--accent-text)" font-size="12.5" font-weight="700">3B · 地端 4B 潤飾層 (~300ms)</text>
+        <text x="492" y="136" fill="var(--text)" font-size="12.8">依角色語氣＋玩家剛說的話客製台詞</text>
+
+        <line x1="705" y1="47" x2="738" y2="80" stroke="var(--ok)" stroke-width="1.8" marker-end="url(#arr-c7)"/>
+        <line x1="705" y1="125" x2="738" y2="92" stroke="var(--accent-text)" stroke-width="1.8" marker-end="url(#arr-c7)"/>
+
+        <rect x="741" y="24" width="230" height="122" rx="10" fill="var(--surface)" stroke="var(--accent-3-text)" stroke-width="1.6"/>
+        <text x="753" y="48" fill="var(--accent-3-text)" font-size="12.5" font-weight="700">4 · 沈浸式呈現與語音</text>
+        <text x="753" y="72" fill="var(--text)" font-size="14" font-weight="700">字跟聲音＋道具彈出</text>
+        <text x="753" y="95" fill="var(--muted)" font-size="12">lore-voice 逗號提早開口 TTS</text>
+        <text x="753" y="114" fill="var(--muted)" font-size="12">VRM 口型＋10 種表情切換</text>
+        <text x="753" y="132" fill="var(--accent-2-text)" font-size="12">固定教材卡與原文跳頁零出錯</text>
+      </g>
+    </svg>
+    <div class="diagram-caption">圖 7-1：確定性有限分支鎖定教材與道具 × 快速地端小模型客製台詞 × 語音串流呈現</div>
+  </div>
+
+  <h2 class="sec-h2" id="sec-7-2"><span class="sec-num" data-copy="7.2">7.2</span> 本地／雲端／特化模型與語音完整選型矩陣（含 MedGemma &amp; Embedding 2）</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>能力層</th><th>選用技術／模型</th><th>部署位置與記憶體</th><th>在 L-Course 中的精準定位</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>快速地端台詞與意圖分類</strong></td>
+          <td><strong>Qwen3.5 4B / Gemma 3 4B</strong>（經 <code>lore-llm::shared_runtime</code> 共用單一 <code>llama-server</code>）</td>
+          <td>本機 Metal GPU<br>~3–4 GB（共用不重複開）</td>
+          <td>承襲 L-Council <code>SEAT_ROOM</code> 精簡上下文策略（壓在 ~4–7K tokens，固定靜態前綴命中 KV Cache）：負責受限分支意圖歸類＋毫秒級角色口吻台詞微調＋日文／日常短對話。</td>
+        </tr>
+        <tr>
+          <td><strong>醫學影像特化模型</strong> ⭐</td>
+          <td><strong>Google MedGemma 4B / E4B</strong>（GGUF Q4_K_M / Q8_0，含 <code>MedSigLIP</code> 視覺編碼器；進階支援 <strong>MedGemma 2</strong> 工具呼叫與引用接地）</td>
+          <td>本機按需切換<br>~4–7 GB（透過 <code>shared_runtime</code> 與一般 LLM 互斥駐留，閒置卸載）</td>
+          <td>專供「醫學影像特區」：直接看 CT/MRI/X-Ray/病理切片，擔任放射科／醫學影像導師 NPC、產出病灶熱區點讀題、解釋 Dice/IoU 分割誤差與鑑別診斷，<strong>全程離機不洩漏敏感影像</strong>（授權遵循 Google HAI-DEF 條款，權重放 <code>$LOCAL_LLM_HOME</code> 不進 git）。</td>
+        </tr>
+        <tr>
+          <td><strong>多模態向量檢索</strong> ⭐</td>
+          <td><strong>雙軌策略</strong>：<br>① <strong>本機離線預設</strong>：<code>fastembed v7</code> CPU 跑 <code>MultilingualE5Small</code>（384 維）＋ <code>lore-granite</code> <strong>Granite Embedding 748M Vision R2</strong>（整頁圖表視覺檢索）<br>② <strong>雲端高精度跨模態</strong>：<strong>Google Gemini Embedding 2</strong>（<code>gemini-embedding-2</code>，MRL 截斷至 <strong>768 維</strong>，單一向量空間同時吃文字、圖片、6 頁 PDF、音訊、影片！）</td>
+          <td>CPU 瞬時 0.8–1.2 GB（閒置 120s 歸 0 MB）<br>向量存 <code>sqlite-vec</code> <code>int8</code>（60k chunks 僅 23–46 MB）</td>
+          <td>① 一般純文字／離線查詢走本機 <code>fastembed</code> CPU（零 GPU 爭搶）；<br>② 含複雜架構圖、論文圖片、醫學影像與設計案例的跨模態教材，可切換 <strong>Gemini Embedding 2（MRL 768 維）</strong> 或本機 <strong>Granite Vision R2 / MedSigLIP</strong> 寫入同一張 <code>sqlite-vec</code> 分區表，讓玩家「用文字搜出論文裡那張圖」或「點一張 CT 圖找到對應論文頁碼」！</td>
+        </tr>
+        <tr>
+          <td><strong>雲端背後靈與高階裁判</strong></td>
+          <td><strong>Claude Sonnet / Opus</strong>、<strong>Gemini Neon / Pro</strong>（經 <code>lore-llm</code> 統一路由＋<code>zhtw</code> 轉台灣繁中）</td>
+          <td>雲端 API / CLI（零本機 GPU）</td>
+          <td>承襲 L-Council「雲端讀全篇寫文案」原則：負責離線蒸餾 20 篇論文思想演化、L-Council 教案生成、論文辯論 Boss 戰獨立 Judge 評分與閉卷費曼答辯四維量規裁判。</td>
+        </tr>
+        <tr>
+          <td><strong>語音互動引擎</strong> ⭐</td>
+          <td><strong><code>commons/crates/lore-voice</code></strong>（Apple 原生 <code>SpeechAnalyzer / SpeechTranscriber</code> STT + <code>AVSpeechSynthesizer</code> TTS＋個人聲音）</td>
+          <td>macOS 原生輕量 Helper（零雲端費用）</td>
+          <td>沿用 L-Council &amp; L-Echo 已實測驗證的四大體驗：① <strong>每位 NPC 獨立系統聲音＋語速／音高</strong>（<code>character.toml</code>）；② <strong>逗號提早開口</strong>（逐句串流降低首字延遲）；③ <strong>字跟聲音同步滾動</strong>；④ <strong>玩家一開口立即打斷 NPC</strong>（支援全雙工自然討論與日文／英文口說練習）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-7-3"><span class="sec-num" data-copy="7.3">7.3</span> 渲染引擎、互動套件與驗證素材選型（對齊 Public/Private 授權）</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>層級</th><th>定案技術棧與開源資源（全數核實授權）</th><th>合規分級</th></tr></thead>
+      <tbody>
+        <tr><td><strong>桌面殼與後端</strong></td><td><strong>Rust 1.99 + Tauri v2</strong>（<code>transparent: false</code>）+ <strong>Axum</strong>（<code>127.0.0.1:7910</code>）+ <strong>rusqlite + sqlite-vec v0.1.9 + 雙 FTS5</strong> + 複用 <code>commons/crates/*</code></td><td><span class="badge b-ok">🟢 MIT / Apache-2.0</span></td></tr>
+        <tr><td><strong>前端與 3D 引擎</strong></td><td><strong>Vite + React 19 + TS + Three.js + React Three Fiber (R3F) + Drei + <code>@react-three/postprocessing</code></strong>（HDR <code>Bloom mipmapBlur</code>）+ <code>commons/ui/theme.css</code>（20 主題）</td><td><span class="badge b-ok">🟢 MIT / Zlib</span></td></tr>
+        <tr><td><strong>RPG 核心套件</strong></td><td><code>y-lohse/inkjs</code>（對話劇本＋存檔）· <code>statelyai/xstate</code>（任務狀態機）· <code>Mugen87/yuka</code> ＋ <code>recast-navigation-js</code>（尋路）· <code>three-mesh-bvh</code>（點選）· <code>r3f-forcegraph</code>（3D 知識星雲）· <code>Fennec-hub/three-wfc</code>（程式化街區）</td><td><span class="badge b-ok">🟢 MIT / Zlib</span></td></tr>
+        <tr><td><strong>3D/2.5D 模型與角色</strong></td><td><strong>Quaternius</strong>（Cyberpunk / Modular Sci-Fi / Universal Animations）· <strong>Kenney</strong>（City / Space / Mini Characters / Audio）· <strong>KayKit</strong>（City/Space Free）· <strong>PtDesigns</strong>（Cyberpunk Isometric）· <strong><code>@pixiv/three-vrm</code> + Open Source Avatars</strong></td><td><span class="badge b-ok">🟢 CC0 1.0 / MIT</span></td></tr>
+        <tr><td><strong>圖示、音效與字體</strong></td><td><code>commons/icons</code>（8,996 個）+ Lucide + Tone.js + Freesound CC0 + <strong>Noto Sans TC / LXGW WenKai TC / Cubic 11 / Chakra Petch / JetBrains Mono</strong>（OFL 1.1）；<strong>Game-icons.net</strong>（CC BY 3.0 須列 <code>CREDITS.md</code>）</td><td><span class="badge b-warn">🟢 OFL / 🟡 CC-BY</span></td></tr>
+        <tr><td><strong>嚴禁進 Public 資源</strong></td><td>Mixamo raw 檔、Pixabay Audio raw 檔、無再散布權 VRoid 模型、個人付費字體、MedGemma 權重、個人論文 PDF → <strong>一律隔離放 <code>private/</code> 或 <code>$LOCAL_LLM_HOME</code></strong></td><td><span class="badge b-err">🔴 限本機/Private</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-7-4"><span class="sec-num" data-copy="7.4">7.4</span> 嚴格對齊既有 Lore 的凍結 Schema 與 L-Course 專屬 Schema（對應 <a class="ref-pill" data-jump="m01">M01</a>）</h2>
+  <p>實碼核對既有凍結契約：<code>kb-core::Node/Progress</code>（不改 <code>Intervals</code>，用 <code>Node.external</code> 綁定＋<code>via: "lorecourse"</code> 回寫）、<code>lore-chron::types</code>（凍結 enum，用 <code>Entry(origin: App)</code> + <code>Counter/Brain</code> 進度直寫）、<code>lore-know::types</code>（凍結，以 <code>Source::lore("crs")</code> 進 <code>inbox</code>）、<code>lore-characters</code>（遵守 <code>Profile::clean()</code> 字數上限，學術設定放側掛 <code>scholar-npc.toml</code>）。</p>
+  <pre><code>// L-Course 受限分支 NPC 互動契約（packages/contracts/dialogue-branch.schema.json）
+{
+  "schema": "lore.course.dialogue-branch/1",
+  "npcId": "scholar-hinton",
+  "nodeId": "backprop-vs-ff-check",
+  "allowedOutcomes": ["CORRECT", "PARTIAL_MISCONCEPTION", "WRONG_AXIOM", "ASK_EXAMPLE", "ROUTE_SIDE_QUEST"],
+  "branches": {
+    "CORRECT": {
+      "fixedMaterialCardId": "card-ff-goodness",     // 固定真相教材（地端模型絕不可竄改）
+      "fixedRewardItemId": "bp-local-learning-rule", // 固定掉落藍圖
+      "nextQuestAction": "ADVANCE_STAGE",
+      "localLlmStyleGuide": "簡短肯定玩家對局部良度函數的直覺，用 2 句內自嘲當年提倡 Backprop 的反差。"
+    },
+    "WRONG_AXIOM": {
+      "fixedMaterialCardId": "card-weight-transport-problem",
+      "triggerBfsTraceTerm": "weight-transport",     // 自動寫入錯題溯源與 bonusWordsPool
+      "nextQuestAction": "OFFER_SIDE_REMEDIAL",
+      "localLlmStyleGuide": "溫和指出生物大腦缺乏對稱權重傳輸，引導玩家打開剛遞出的固定教材卡。"
+    }
+  }
+}</code></pre>
+
+  <h2 class="sec-h2" id="sec-7-5"><span class="sec-num" data-copy="7.5">7.5</span> 四層資料邊界與 Leak Guard（<code>check-index.py</code>）</h2>
+  <ul>
+    <li><strong>Public（<code>L-Course/</code>, <code>private-example/LoreCourse/</code>）</strong>：單檔 <code>&lt; 5 MiB</code>、僅用 <code>ellrin</code> / <code>daidai</code> 合成範例、零個人路徑/郵箱/禁用詞。</li>
+    <li><strong>Private Git（<code>private/LoreCourse/</code>）</strong>：存檔、月誌 <code>journal/YYYY-MM.json</code>、<code>summary.json</code>（&lt; 4 KB 供 L-Deck 讀）、個人課程與 NPC 設定。</li>
+    <li><strong>Local-Only 非 Git（<code>~/Library/Application Support/LoreCourse/</code>）</strong>：<code>academy_rag.sqlite</code>、HTTP ETag 快取、<code>lore-jobs</code> 檢查點、輪轉日誌；PDF 全交 L-Reader git 外書庫。</li>
+    <li><strong>系統加密層</strong>：API Keys 全存 macOS Keychain（<code>lore-secrets</code>），模型權重放 <code>$LOCAL_LLM_HOME</code>。</li>
+  </ul>
+</section>
+
+<!-- CHAPTER 8 -->
+<section class="chapter" data-part="concept" data-page="c8" id="page-c8">
+  <div class="chapter-hero">
+    <div class="chapter-kicker">PART A · 理念篇 · CHAPTER 08 · 工程治理、多模型 Agent 路由與驗證衛生</div>
+    <h1>8. 多模型 Agent 調度最新開源方法論、基礎建設衛生與雙層驗證哲學</h1>
+    <p>結合 2025–2026 開源社群最新多模型 Agent 路由實戰（新聞趨勢 → GitHub 標竿專案），建立防儲存垃圾與 Log 海的衛生紀律、數值合理性驗證標準與 Apple M6 32 GB 硬體預算。</p>
+  </div>
+
+  <h2 class="sec-h2" id="sec-8-1"><span class="sec-num" data-copy="8.1">8.1</span> 最新開源多模型 Agent 分配方法論（先查新聞 → 核實 GitHub 專案）</h2>
+
+  <h3 class="sec-h3" id="sec-8-1-1"><span class="sec-num" data-copy="8.1.1">8.1.1</span> 2025–2026 產業新聞核心洞見：Prompt Cache 陷阱與三層模型池</h3>
+  <div class="callout warn">
+    <strong>業界最重要實測教訓（為什麼不能每輪亂切模型）：</strong>
+    Coding Agent 單一任務常包含 20–60 輪連續工具呼叫，歷史上下文不斷疊加。若在同一個對話中每輪隨意切換模型家族，會徹底擊碎 <strong>Prompt Caching / KV Cache</strong>，導致帳單與延遲反而暴增！正確做法是 <strong>「Session-Bound / Phase-Aware 階段路由 ＋ Planner-Executor 隔離乾淨上下文」</strong>：高階模型負責寫完無歧義規格與契約（佔 10–20% 呼叫），執行子 Agent 只吃該模組的精煉規格（即本文件的 <strong>Part B 模組頁</strong>），不繼承漫長頭腦風暴紀錄，直接省下 50%–80% 算力而不掉品質。
+  </div>
+
+  <h3 class="sec-h3" id="sec-8-1-2"><span class="sec-num" data-copy="8.1.2">8.1.2</span> 六大 GitHub 開源多模型路由與 Skill 編排標竿專案</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>開源專案 / 工具</th><th>核心路由與 Skill 編排技法</th><th>如何落地到 L-Course 開發流</th></tr></thead>
+      <tbody>
+        <tr><td><strong><code>oh-my-claudecode</code> (OMC)</strong></td><td>專職 Agent 泳道自動分流：<code>architect</code> / <code>security-reviewer</code> 走高階模型、<code>executor</code> 走主力編碼模型、<code>lookup / test-runner</code> 走最輕快模型。</td><td>我們直接對映為 8 角色泳道：<strong>Neon (XHigh/High)</strong> 管架構＋UI 視覺主任；<strong>Helium (High/Med)</strong> 負責全部程式執行；<strong>Carbon/Flash (Low)</strong> 跑機械式格式檢查與測試摘要。</td></tr>
+        <tr><td><strong><code>musistudio/claude-code-router</code> (CCR) / LiteLLM / Bifrost / RouteLLM</strong></td><td>本機控制平面與多供應商閘道，依任務複雜度、預算與信心分數動態路由至雲端或本機模型，並設自動 Fallback 鏈防斷流。</td><td>對齊 LoreForge 既有 <code>commons/crates/lore-engines</code>（<code>create / tidy / ask</code> 三類任務路由）＋為背景長跑任務加上限流自動降級。</td></tr>
+        <tr><td><strong><code>superpowers</code> (Skill Router)</strong></td><td>把工程紀律（Brainstorming、TDD、Systematic Debugging）封裝為 Skill，依規格完整度自動決定能否安全下放到中低階高速模型。</td><td><strong>規格越清晰、越省高階模型</strong>：所以 Part B 每個模組都寫死 Schema、附圖槽與數值不變量，讓 <strong>Helium</strong> 零歧義高速寫碼。</td></tr>
+        <tr><td><strong><code>GitHub Spec Kit</code> &amp; <code>BMAD-METHOD</code></strong></td><td>嚴格流水線 <code>Constitution → Specify → Plan → Tasks → Implement</code>＋19 角色敏捷分工＋<strong>子 Agent 上下文隔離</strong>（不帶前期閒聊進實作）。</td><td>對應本文件結構：<strong>Part A = Constitution/Spec</strong>，<strong>Part B (M01–M10) = Tasks/Implement 獨立上下文包</strong>！</td></tr>
+        <tr><td><strong><code>Claude Task Master</code> / <code>Ordewell</code></strong></td><td>將大型計畫拆成具依賴 DAG 的原子任務清單，支援在獨立 <code>git worktree</code> 分支上多 Agent 並行開發不互踩。</td><td>對應 <strong>M01–M10 獨家檔案所有權＋依賴拓撲</strong>，開工後可直接用 <code>/teamwork</code> 分支並行。</td></tr>
+        <tr><td><strong><code>herdrdev/herdr</code> &amp; <code>0xNyk/council-of-high-intelligence</code></strong></td><td>Rust TUI 多 Agent 工作區管理＋跨模型三方審議（高風險決策由多模型互相質詢）。</td><td>重大架構分岔或教案品質爭議，直接走我們自己的 <strong>L-Council</strong> 圓桌審議！</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-8-2"><span class="sec-num" data-copy="8.2">8.2</span> 基礎建設、移植整理與「防垃圾／防 Log 海」衛生治理規範</h2>
+  <div class="grid-2">
+    <div class="card hud">
+      <h4>8.2.1 前置基礎建設與移植紀律</h4>
+      <ul>
+        <li><strong>外部參考隔離</strong>：如需 <code>git clone</code> 開源參考專案（如 <code>three-wfc</code>、<code>inkjs</code> 範例），一律 clone 至 <code>/tmp/lcourse-refs/</code> 或倉庫外臨時區，<strong>絕不 clone 進 <code>LoreForge/</code> 工作樹</strong>（防觸發 Leak Guard <code>160000</code> nested repo 阻擋）。</li>
+        <li><strong>KubeRay / LangGame 乾淨移植</strong>：採「只拷貝純資料與驗證過的純邏輯模組 → 補上新專案測試 → 立即刪除過渡轉譯腳本」原則，絕不把舊專案整包 <code>node_modules/</code>、<code>.cache/</code>、<code>.saves/</code> 殘渣帶進來。</li>
+        <li><strong>共享 Cargo Target</strong>：設定 <code>CARGO_TARGET_DIR</code> 或定期 <code>cargo sweep</code>，避免多個測試編譯把磁碟灌爆。</li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h4>8.2.2 測試垃圾與 Log 海治理（Hygiene Rules）</h4>
+      <ul>
+        <li><strong>測試暫存零殘留</strong>：Rust 測試 100% 使用 <code>tempfile::TempDir</code>（Drop 自動銷毀）；前端 Vitest/Playwright 測試產物全集中於被 <code>.gitignore</code> 的 <code>L-Course/.tmp-test/</code>，每次跑完前自動清空。</li>
+        <li><strong>Log 輪轉硬上限（杜絕 Log 海）</strong>：後端使用 <code>tracing-appender::rolling::daily</code> 寫入 <code>~/Library/Caches/LoreForge/course/logs/</code>，啟動時自動清除 <strong>超過 7 天或總容量 &gt; 50 MB</strong> 的舊日誌；單元測試預設 <code>RUST_LOG=warn</code>，不印萬行 debug 垃圾。</li>
+        <li><strong>截圖歸檔修剪</strong>：Playwright 視覺審查圖僅在「設計主任簽核里程碑」存進 <code>docs/reviews/Mxx/</code>（WebP 壓縮 &lt; 150 KB/張）；日常除錯截圖全落 <code>.tmp-test/shots/</code> 隨跑隨刪。</li>
+        <li><strong>收尾必跑衛生腳本</strong>：每完成一個模組（M01–M10），必跑 <code>scripts/hygiene-check.sh</code> 驗證：0 未追蹤暫存檔、0 超 5 MiB 檔案、Log 總量 &lt; 50 MB、<code>git status</code> 乾淨。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 class="sec-h2" id="sec-8-3"><span class="sec-num" data-copy="8.3">8.3</span> 雙層驗證哲學：數值合理性不變量 × 視覺截圖 × 精準 E2E</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>驗證層級</th><th>資源消耗</th><th>測試範圍與核心目標</th><th>具體判定鐵則（不只是沒 Bug！）</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>L1 · 單元與數值合理性驗證</strong><br>(Unit + Property-Based Invariants)</td>
+          <td><span class="badge b-ok">極低（毫秒級）</span><br>每次改碼必跑</td>
+          <td>純數學、狀態機 Reducer、LEAM/FSRS、DAG、Schema、受限分支分類器、白名單指令。</td>
+          <td><strong>強制驗證輸出數值在物理／領域上合理</strong>：例如正整數運算（算力幣、XP、步數、頁碼）絕不可出現負數、浮點誤差、<code>NaN</code> 或複數；機率 <code>P(L), R ∈ [0,1]</code>；穩定度 <code>S &gt; 0</code>；Elo 變化有界；圖論 0 環路；座標不越界。使用 Rust <code>proptest</code> / TS <code>fast-check</code> 隨機邊界轟炸 1,000 次。</td>
+        </tr>
+        <tr>
+          <td><strong>L2 · 元件美感與 UI 截圖驗證</strong><br>(Visual &amp; Aesthetic QA)</td>
+          <td><span class="badge b-cyan">低–中（秒級）</span><br>UI 變更必跑</td>
+          <td>HUD、NPC 對話框、道具庫、思維閣、手冊、3D 城區雙主題（深/淺）、App 透明圖示。</td>
+          <td>Playwright 定點截圖比對 Part B 的 <strong>美術附圖槽（<code>ART-Mxx</code>）</strong>，由 <strong>UI 設計主任（Neon High）</strong> 讀圖檢查：字級 ≥ 15px、對比度 ≥ 7:1、無裁切重疊、毛玻璃與霓虹質感達標。</td>
+        </tr>
+        <tr>
+          <td><strong>L3 · 跨模組 E2E 流程＋數值對帳</strong><br>(Targeted E2E Reconciliation)</td>
+          <td><span class="badge b-warn">高（分鐘級）</span><br>僅模組收尾與發版跑</td>
+          <td><strong>絕不拿 E2E 測小細節！</strong>只鎖定 5 條跨系統主幹流程（如：進城→點讀→對話→破關→算 LEAM→寫 Brain/Chron→更新 Deck）。</td>
+          <td>除了流程不崩潰外，必須執行 <strong>端對端輸入輸出數值守恆對帳</strong>：例如「破關前 <code>credits=100</code> + 固定獎勵 <code>120</code> × 主動運用 <code>1.2×</code> = 精準 <code>244</code>；L-Chron 新增剛好 1 筆 Entry；L-Brain <code>streak</code> 精準 +1；L-Deck <code>summary.json</code> 紅燈數精準 -1」。</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-8-4"><span class="sec-num" data-copy="8.4">8.4</span> Apple M6 32 GB 硬體預算與 Tauri v2 效能鐵則</h2>
+  <div class="mem-stack">
+    <div class="mem-seg" style="width:20%;background:var(--surface-hover);color:var(--text);">OS/IDE 6.4G</div>
+    <div class="mem-seg" style="width:25%;background:var(--accent-soft);color:var(--accent-text);">共用 LLM/MedGemma 8.0G</div>
+    <div class="mem-seg" style="width:8%;background:var(--accent-2-soft);color:var(--accent-2-text);">他Lore 2.5G</div>
+    <div class="mem-seg" style="width:4%;background:var(--accent-3-soft);color:var(--accent-3-text);">CRS</div>
+    <div class="mem-seg" style="width:4%;background:color-mix(in srgb, var(--warn) 25%, transparent);color:var(--warn);">Emb</div>
+    <div class="mem-seg" style="width:39%;background:color-mix(in srgb, var(--ok) 15%, transparent);color:var(--ok);">安全餘裕 13.3 GB (41.5%)</div>
+  </div>
+  <div class="mem-scale"><span>0 GB</span><span>8 GB</span><span>16 GB</span><span>24 GB</span><span>32 GB UMA (Apple M6 12C)</span></div>
+  <ul>
+    <li><strong>硬性上限</strong>：L-Course WKWebView ≤ 400 MB、Rust+sqlite-vec ≤ 80 MB、<code>fastembed</code> CPU 閒置 120s 歸 0 MB、核心 JS/CSS gzip ≤ 350 KB、Draw Calls ≤ 120、60 FPS 鎖定。</li>
+    <li><strong>省電四段降級</strong>：<code>transparent: false</code>（禁用透明視窗省 GPU）；開抽屜讀文切 <code>frameloop="demand"</code>；失焦 &gt; 30s 停動畫釋放非焦點貼圖；隱藏 &gt; 5m 暫停 WebGL。</li>
+  </ul>
+</section>
+
+<!-- ===================================================================== -->
+<!-- PART B: 10 大可執行模組與美術附圖區 (M01–M10) -->
+<!-- ===================================================================== -->
+
+<!-- M01 -->
+<section class="chapter" data-part="exec" data-page="m01" data-module="M01" id="page-m01">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M01</span>
+      <span class="badge b-ok">前置：無（最優先）</span>
+      <span class="badge b-cyan">解鎖：M02, M03, M05</span>
+      <span class="badge b-purple">主力：Neon (XHigh) + Helium (Med)</span>
+    </div>
+    <h1>M01. 基礎建設、凍結 Schema 對齊與衛生腳手架</h1>
+    <p>建立獨立 <code>L-Course</code> Cargo Workspace、前後端共用契約（零破壞對齊既有 Lore 凍結 Schema）、Log 輪轉衛生腳本與 Tauri v2 空殼。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M01"></div>
+
+  <h2 class="sec-h2" id="sec-m01-1"><span class="sec-num" data-copy="M01.1">M01.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c1" data-target="sec-1-1-2">§1.1.2 家族識別</a> <a class="ref-pill" data-jump="c5" data-target="sec-5-1">§5.1 凍結契約</a> <a class="ref-pill" data-jump="c7" data-target="sec-7-4">§7.4 Schema</a> <a class="ref-pill" data-jump="c8" data-target="sec-8-2">§8.2 衛生治理</a></p>
+  <p>獨家擁有權：<code>L-Course/Cargo.toml</code>、<code>L-Course/CLAUDE.md</code>、<code>L-Course/crates/crs-core/src/schema/</code>、<code>L-Course/web/packages/contracts/</code>、<code>private-example/LoreCourse/</code>、<code>L-Course/scripts/hygiene-check.sh</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m01-2"><span class="sec-num" data-copy="M01.2">M01.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>資源類別</th><th>具體項目 / 來源</th><th>用途與注意事項</th></tr></thead>
+      <tbody>
+        <tr><td>既有 Lore Crates</td><td><code>lore-home</code>、<code>lore-engines</code>、<code>lore-shell</code>、<code>lore-secrets</code>、<code>kb-core</code>、<code>lore-chron</code>、<code>lore-know</code>、<code>lore-characters</code></td><td>唯讀確認凍結結構；僅於 <code>lore-engines</code> 與 <code>shell.js</code> 註冊 <code>crs: 7910</code> / <code>lore-crs://</code>。</td></tr>
+        <tr><td>基礎工具鏈</td><td>Rust 1.99 + Tauri v2 CLI + Axum + Vite + React 19 + TypeScript + Zod + <code>tracing-appender</code></td><td>Tauri 視窗強制 <code>transparent: false</code>；日誌每日輪轉上限 50 MB / 7 天。</td></tr>
+        <tr><td>公開種子與圖示</td><td><code>L-Course/apps/desktop/icons/{logo.svg, icon.png, icon.icns}</code>（已完成）、<code>private-example/LoreCourse/</code></td><td>示範使用者一律僅用 <code>ellrin</code> / <code>daidai</code>；首次啟動單向 seed 絕不回寫 example。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m01-3"><span class="sec-num" data-copy="M01.3">M01.3</span> 分步執行規格與美術附圖槽位</h2>
+  <h3 class="sec-h3" id="sec-m01-3-1"><span class="sec-num" data-copy="M01.3.1">M01.3.1</span> 應用程式視窗外框與 20 主題雙態基準（UI 基準圖）</h3>
+  <p>建立對齊 <code>docs/shell.md</code> 的 48px 頂部極簡列（左側數位學院徽標＋當前特區、右側今日時鐘環＋快速工具＋設定齒輪）、側滑抽屜與空殼狀態頁。</p>
+  <figure class="art-slot" data-slot-id="ART-M01-01" data-module="M01" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M01-01 · 視窗外框、啟動歡迎頁與深／淺雙主題配色基準</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／比例：</b>1440×900（16:10 雙拼：左 <code>shibuya</code> 深色、右 <code>giftbox</code> 淺色）</div>
+      <div><b>對應章節：</b>M01.3.1 · 影響全站所有 HUD 基準</div>
+      <div><b>必現元件：</b>48px 毛玻璃頂列、L-Course 電光萊姆綠數位學院 Icon、15px+ 清晰字級、頂部微光細線、左側細線 HUD 讀數</div>
+      <div><b>風格要求：</b>對齊 L-Shelf 毛玻璃美學，零廢話副標與無意義裝飾英文</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 將生成圖存入 docs/art/ART-M01-01.webp 並以 <img src="docs/art/ART-M01-01.webp"> 替換此區，同時改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製視覺基準稿並提交 UI 設計主任簽核）</div>
+      <div class="art-prompt"><b>美術提示：</b>Clean macOS desktop app shell for L-Course Digital Academy, dual theme comparison (dark Shibuya cyber rain glassmorphism with electric lime #A3FF12 accent vs light warm parchment Solar-Punk minimal UI), 48px minimal top bar, subtle top rim glow, crisp 16px Traditional Chinese typography, zero clutter.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m01-4"><span class="sec-num" data-copy="M01.4">M01.4</span> M01 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M01">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m01-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Med</span><code>M01-01</code></div><div class="chk-text">建立 <code>L-Course/</code> Cargo Workspace（<code>crs-core/crs-server/crs-cli/desktop</code>）與 Vite+React+TS 前端骨架，掛載 <code>/theme.css</code> 與 <code>/api/engines*</code>。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m01-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Neon · XHigh</span><code>M01-02</code></div><div class="chk-text">撰寫雙端契約 Schema（Rust <code>crs-core::schema</code> ↔ Zod <code>contracts/</code>），完成 <code>lore-engines</code> 註冊 <code>crs: 7910</code> 與 <code>lore-crs://</code>。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m01-d3"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Low</span><code>M01-03</code></div><div class="chk-text">實作 <code>tracing-appender</code> 每日輪轉（上限 50 MB / 7 天）、<code>private-example/LoreCourse/</code> 種子與 <code>scripts/hygiene-check.sh</code> 衛生清理腳本。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m01-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M01-V1</code></div><div class="chk-text">雙端 Schema 往復序列化測試（含非法負數、NaN、缺欄位、越界埠號皆被拒絕）；確認零修改任何既有 Lore 凍結欄位。</div><div class="chk-inv">Invariant: revision ∈ ℕ₁ (≥1), port ∈ [1024, 65535], all IDs match strict prefix regex</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m01-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><span class="badge b-ok">衛生清理</span><code>M01-V2</code></div><div class="chk-text">啟動空殼截圖核對 <code>ART-M01-01</code> 雙主題對比度 ≥ 7:1；跑 <code>hygiene-check.sh</code> 與 <code>check-index.py</code> 確認 0 暫存垃圾與 0 洩漏。</div></div></label>
+  </div>
+</section>
+
+<!-- M02 -->
+<section class="chapter" data-part="exec" data-page="m02" data-module="M02" id="page-m02">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M02</span>
+      <span class="badge b-warn">前置：M01</span>
+      <span class="badge b-cyan">解鎖：M03, M04, M06, M07</span>
+      <span class="badge b-purple">主力：Helium (High)</span>
+    </div>
+    <h1>M02. 純邏輯引擎、12 道公理 DAG 與 KubeRay 24 關無痛移植</h1>
+    <p>打造零 UI 依賴的 Command Bus / Pure Reducer 核心、移植並擴充 12 道公理門禁與 8 項 SVG 幾何 QA，讓 KubeRay 既有 24 關與 <code>_template</code> Day-1 零修改進駐。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M02"></div>
+
+  <h2 class="sec-h2" id="sec-m02-1"><span class="sec-num" data-copy="M02.1">M02.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c1" data-target="sec-1-2-1">§1.2.1 KubeRay 鋼骨</a> <a class="ref-pill" data-jump="c1" data-target="sec-1-3">§1.3 LangGame 精華</a> <a class="ref-pill" data-jump="c6" data-target="sec-6-1">§6.1 領域原型</a></p>
+  <p>獨家擁有權：<code>L-Course/crates/crs-core/src/{dag,engine,migration}/</code>、<code>L-Course/web/src/core/{bus,engine,legacy-adapter}/</code>、<code>L-Course/web/public/packs/</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m02-2"><span class="sec-num" data-copy="M02.2">M02.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>來源專案 / 套件</th><th>精確移植檔案或資料（只拷乾淨檔，不帶 <code>.cache/.saves</code>）</th><th>轉換目標</th></tr></thead>
+      <tbody>
+        <tr><td><code>../KubeRay/learn-studio/</code></td><td><code>public/packs/{k8s-campaign, kuberay-campaign, _template}</code>、<code>src/ui/__tests__/pack-validation.test.ts</code>（11 道門禁）、<code>diagram-geometry.test.ts</code>（8 項幾何 QA）、<code>src/core/engine/review.ts</code>（BFS 溯源）</td><td>保留 v3 100% 相容＋擴充 Gate 12 城區拓撲驗證與 <code>LegacyPackToDistrictAdapter</code>。</td></tr>
+        <tr><td><code>../LangGame/</code></td><td><code>src/core/bus/event-bus.ts</code>、<code>engine/dispatcher.ts</code>、<code>server/fs-sandbox.ts</code>（原子寫檔與防路徑穿越思路）</td><td>以 Rust <code>crs-core</code>＋TS 雙端實作純函式 Command Bus。</td></tr>
+        <tr><td>測試工具</td><td>Rust <code>proptest</code>、TS <code>vitest</code> + <code>fast-check</code></td><td>隨機邊界壓力測試狀態機與數值不變量。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m02-3"><span class="sec-num" data-copy="M02.3">M02.3</span> 分步執行規格與美術附圖槽位</h2>
+  <h3 class="sec-h3" id="sec-m02-3-1"><span class="sec-num" data-copy="M02.3.1">M02.3.1</span> 特區總覽清單與公理依賴樹檢視（開發／教案視覺基準）</h3>
+  <p>完成 <code>LegacyPackToDistrictAdapter</code> 後，將 K8s 14 關與 KubeRay 10 關自動映射到三態特區卡片與公理依賴樹，並在教案驗證失敗時於 Job Warnings 清楚展示錯誤門禁碼與修復位置。</p>
+  <figure class="art-slot" data-slot-id="ART-M02-01" data-module="M02" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M02-01 · 課程特區選擇器、公理詞彙 DAG 視圖與 12 道門禁診斷卡</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／比例：</b>1280×800（管理／選擇面板視角）</div>
+      <div><b>對應章節：</b>M02.3.1</div>
+      <div><b>必現元件：</b>三態特區卡（已解鎖亮色／待解鎖暗框／未建置線框）、Axiom→Definition→Lemma→Theorem 分層色標、門禁通過徽章</div>
+      <div><b>風格要求：</b>清晰卡片格線、左側細線 HUD 統計、避免擠滿文字</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M02-01.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製特區選擇與公理 DAG 介面概念圖）</div>
+      <div class="art-prompt"><b>美術提示：</b>Futuristic glassmorphic curriculum district selector and axiom DAG inspector UI, showing three-state district cards (unlocked glowing lime/cyan, locked muted outline, unbuilt wireframe), clean directed acyclic graph nodes with zero overlap, high readability 15px Chinese labels.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m02-4"><span class="sec-num" data-copy="M02.4">M02.4</span> M02 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M02">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m02-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M02-01</code></div><div class="chk-text">實作統一 Command Bus、Pure Reducer、<code>.tmp-uuid</code> 原子寫檔、<code>summary.json</code>（&lt;4KB）與 <code>LegacyPackToDistrictAdapter</code>。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m02-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M02-02</code></div><div class="chk-text">乾淨移植 KubeRay <code>k8s-campaign</code>（14 關）、<code>kuberay-campaign</code>（10 關）、<code>_template</code> 與全套 12 道門禁＋8 項幾何 QA＋舊存檔無損遷移器。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m02-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M02-V1</code></div><div class="chk-text">以 <code>proptest / fast-check</code> 轟炸 Reducer 1,000 次：驗證 XP、算力幣、關卡數、連勝天數在任何指令序列下嚴格為非負整數，且 <code>glossary</code> DAG 0 環路、所有詞條接地公理。</div><div class="chk-inv">Invariant: xp ∈ ℕ₀, credits ∈ ℕ₀, DAG_cycles == 0, completed_stages ⊆ valid_stages</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m02-v2"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><span class="badge b-ok">衛生清理</span><code>M02-V2</code></div><div class="chk-text">24 關全過 Gate 1–12 與 8 項幾何 QA；遷移測試僅在 <code>TempDir</code> 執行並自動清除，確認無舊專案暫存殘留。</div></div></label>
+  </div>
+</section>
+
+<!-- M03 -->
+<section class="chapter" data-part="exec" data-page="m03" data-module="M03" id="page-m03">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M03</span>
+      <span class="badge b-warn">前置：M01, M02</span>
+      <span class="badge b-cyan">解鎖：M04, M08</span>
+      <span class="badge b-purple">主力：Helium (High) + Neon UI 主任 (High)</span>
+    </div>
+    <h1>M03. 3D 數位學院主城、20 主題霓虹同步與化身自由漫遊</h1>
+    <p>用 Three.js + R3F 打造「中央樞紐廣場 × 放射模組化知識特區」、8 種 CC0 賽博建築 Prefab、深／淺 20 主題動態材質、玩家 3D 化身漫步與四時段光影演變。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M03"></div>
+
+  <h2 class="sec-h2" id="sec-m03-1"><span class="sec-num" data-copy="M03.1">M03.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c2" data-target="sec-2-2">§2.2 空間拓撲與雙主題</a> <a class="ref-pill" data-jump="c7" data-target="sec-7-3">§7.3 引擎與素材</a> <a class="ref-pill" data-jump="c8" data-target="sec-8-4">§8.4 硬體與省電</a></p>
+  <p>獨家擁有權：<code>L-Course/web/src/world3d/</code>、<code>L-Course/web/public/assets/models/</code>、<code>L-Course/web/scripts/verify-budgets.mjs</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m03-2"><span class="sec-num" data-copy="M03.2">M03.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>類別</th><th>具體資源與來源</th><th>授權與預算上限</th></tr></thead>
+      <tbody>
+        <tr><td>3D 引擎套件</td><td><code>three</code>、<code>@react-three/fiber</code>、<code>@react-three/drei</code>、<code>@react-three/postprocessing</code>（<code>Bloom mipmapBlur</code>）、<code>three-mesh-bvh</code>、<code>yuka</code>、<code>recast-navigation-js</code>、<code>three-wfc</code></td><td>MIT / Zlib；Draw Calls ≤ 120、60 FPS</td></tr>
+        <tr><td>CC0 3D 建築與路人</td><td>Quaternius Cyberpunk/Modular Sci-Fi Kit、Kenney City/Space/Mini Characters、KayKit City/Space Free</td><td>CC0 1.0；單 <code>.glb ≤ 256 KB</code>（Draco 壓縮）</td></tr>
+        <tr><td>字體與招牌貼圖</td><td><code>Cubic 11</code> / <code>Noto Sans TC</code> 動態繪製於 2D Canvas 霓虹看板（參考 <code>billpwchan/neon-zenith</code>）</td><td>OFL 1.1；單貼圖 WebP <code>≤ 80 KB</code></td></tr>
+        <tr><td>移植參考</td><td>LangGame <code>streetPerformance.ts</code>（動態 DPR 守門與空間批次合併）、<code>verify-budgets.mjs</code></td><td>核心 JS/CSS gzip <code>≤ 350 KB</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m03-3"><span class="sec-num" data-copy="M03.3">M03.3</span> 分步執行規格與美術附圖槽位（大視角 → 街區 → 建築細節）</h2>
+
+  <h3 class="sec-h3" id="sec-m03-3-1"><span class="sec-num" data-copy="M03.3.1">M03.3.1</span> 全域星圖鳥瞰介面（Macro World View）</h3>
+  <p>等距低角度俯瞰整座數位學院：圓心為 6 座 Lore 功能建築匯聚的「中央樞紐廣場」，外環呈現三態知識特區（已通電亮光、暗色待解鎖、線框未建置）與地面的光纖供電連線，附一鍵快速傳送與記憶紅警閃爍標記。</p>
+  <figure class="art-slot" data-slot-id="ART-M03-01" data-module="M03" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M03-01 · 3D 數位學院全域鳥瞰星圖（深色賽博雨夜 vs 淺色 Solar-Punk）</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 等距正交 / 30° 長焦俯視</div>
+      <div><b>對應章節：</b>M03.3.1</div>
+      <div><b>必現元件：</b>中央 Lore 六塔廣場、K8s 調度特區（全亮）、機器人工坊（半暗鎖定）、外環線框空地、紅色故障警訊光柱、極簡左下小地圖</div>
+      <div><b>風格要求：</b>非寫實地理、高辨識幾何地標、HDR 局部霓虹不糊成一片</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M03-01.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 產出全域鳥瞰主視覺定調圖）</div>
+      <div class="art-prompt"><b>美術提示：</b>Isometric 3D low-poly cyberpunk digital academy city, circular central plaza with 6 glowing glass towers radiating fiber-optic bridges to modular knowledge districts (lit neon cyan/lime K8s district, dimmed locked robotics district, wireframe future district), crisp Bloom only on neon strips, clean glass HUD overlay.</div>
+    </div>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m03-3-2"><span class="sec-num" data-copy="M03.3.2">M03.3.2</span> 街區化身自由漫步與極簡主操作介面（Street View + HUD）</h3>
+  <p>玩家操作 3D 化身於特區街道自由走動（WASD＋點擊地面尋路），路邊建築掛有發光繁中／日文霓虹看板，建築外牆標示通電狀態；疊加極簡 L-Shelf 毛玻璃 HUD（左上精力骰與位置、右上時鐘環與紅警鈴鐺、底部四枚快捷鍵、右下迷你電台條）。</p>
+  <figure class="art-slot review" id="ART-M03-02" data-slot-id="ART-M03-02" data-module="M03" data-status="designed">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M03-02 · 街區 3D 漫步主操作畫面＋L-Shelf 毛玻璃減法 HUD</span>
+      <span class="badge b-warn art-badge">靜態稿待審</span>
+    </div>
+    <a class="proof" href="docs/art/ART-M03-02.webp" target="_blank" rel="noopener">
+      <img src="docs/art/ART-M03-02.webp" width="1440" height="900" alt="雨夜街道上，玩家與夥伴分立調度塔兩側。入口下方有粉紅色 E 進入機房提示，底部是地圖、任務、背包與手冊。">
+    </a>
+    <figcaption><span>靜態 UI 截圖 · 1440 × 900 · 澀谷雨夜</span><span><a href="docs/design/street-v1.html" target="_blank" rel="noopener">全螢幕看稿</a>　·　<a href="docs/art/ART-M03-02.webp" target="_blank" rel="noopener">看原尺寸</a></span></figcaption>
+    <p><strong>第一眼測試</strong>　假設你第一次來上課，下一步會去哪裡？你會點哪裡，或按哪個鍵？</p>
+    <details>
+      <summary>查看設計取捨與預期操作</summary>
+      <dl>
+        <dt>當下任務</dt><dd>玩家已走到調度塔前，準備進機房認識中樞與工作機的分工。這一幕只需要決定是否進入。</dd>
+        <dt>視線引導</dt><dd>兩名角色讓出中央通道。地面線條收束到門口，藍色塔標辨認地點，暖光顯示可進入的空間。唯一實色操作提示緊鄰門檻。</dd>
+        <dt>操作預期</dt><dd>點入口、點「進入機房」或按 E 預計執行同一動作。左上留給關卡目標，右上看時間與通知，常用工具置底。所有按鍵與數值均為示意。</dd>
+        <dt>選圖理由</dt><dd>街邊有店舖與列車，城市仍有生活感。取 L-Council 的細線框與頂緣亮線，省去會穿過前景的星環。夥伴沿用 L-Echo 的動畫感，另繪原創造型。</dd>
+        <dt>待確認</dt><dd>第一眼若先讀到招牌、看到外套或底部選單，能否立刻回到入口？辨識不清時先降低周邊亮度，再調整提示位置。尚未做真人操作測試。</dd>
+      </dl>
+      <p><a href="docs/art/street-v1.webp">無 HUD 街景原畫</a>　·　<a href="docs/design/art-v1.md">素材與生成紀錄</a></p>
+    </details>
+    <details>
+      <summary>原定規格與美術提示</summary>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 第三人稱追尾低角度視角</div>
+      <div><b>對應章節：</b>M03.3.2</div>
+      <div><b>必現元件：</b>玩家 3D 化身、隨行 L-Echo VRM 夥伴、動態中文像素霓虹招牌、建築入口光圈、左上/右上/底部極簡 HUD</div>
+      <div><b>風格要求：</b>保留 ≥ 80% 乾淨 3D 視野，HUD 不遮擋路標與化身</div>
+    </div>
+      <div class="art-prompt"><b>原規劃提示：</b>Third-person cyberpunk academy street view at dusk, stylized 3D player avatar walking with a VRM companion beside glowing modular tech buildings with Traditional Chinese pixel neon signs, minimal translucent glass HUD corners only (Focus Dice top-left, Progress Clock top-right, 4-icon dock bottom), 80% unobstructed 3D viewport.</div>
+    </details>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m03-3-3"><span class="sec-num" data-copy="M03.3.3">M03.3.3</span> 8 種模組化賽博建築 Prefab 視覺圖鑑與故障紅警態</h3>
+  <p>定義 8 種通用建築的外觀輪廓與三種供電狀態（休眠暗態 / 正常通電 / 記憶衰減紅警閃爍），確保從 K8s 到日文商店街都能靠 JSON 零寫碼組出辨識度極高的街區。</p>
+  <figure class="art-slot" data-slot-id="ART-M03-03" data-module="M03" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M03-03 · 8 種模組化建築 Prefab 圖鑑（正常／休眠／紅警三態對照）</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1600×900 · 4×2 等距立體展示格線</div>
+      <div><b>對應章節：</b>M03.3.3</div>
+      <div><b>必現元件：</b>Control Tower、Compute Rack、Gateway Bridge、Research Lab、Code Foundry、Gallery Hall、Theater Dome、Neon Arcade</div>
+      <div><b>風格要求：</b>統一低多邊形精細度、清楚輪廓剪影、狀態色一眼可辨</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M03-03.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製 8 建築 Prefab 設定集）</div>
+      <div class="art-prompt"><b>美術提示：</b>Orthographic 4x2 architectural kit sheet of 8 modular low-poly cyberpunk academy buildings (Control Tower, Compute Rack, Gateway Bridge, Scholar Lab, Code Foundry, Design Gallery, Psychology Theater, Japanese Neon Arcade), consistent scale grid, showing powered cyan/lime vs alert red states.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m03-4"><span class="sec-num" data-copy="M03.4">M03.4</span> M03 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M03">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m03-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M03-01</code></div><div class="chk-text">建置 R3F + <code>Bloom mipmapBlur</code> + <code>useLoreThemeSync()</code>（深色雨夜 ⇄ 淺色 Solar-Punk）＋8 種 <code>InstancedMesh</code> 建築 Prefab 與 Chunk 串流卸載。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m03-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M03-02</code></div><div class="chk-text">實作化身 WASD／點地尋路（<code>Yuka</code> / <code>Recast</code> / <code>BVH</code>）、四時段光影切換、動態電台條與四段背景省電降級。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m03-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M03-V1</code></div><div class="chk-text">驗證城區拓撲生成演算法：建築包圍盒 0 重疊、化身座標絕無 <code>NaN/Infinity</code>、尋路連通率 100%、切區卸載後 GPU geometry/texture 計數歸回基準（無記憶體洩漏）。</div><div class="chk-inv">Invariant: aabb_overlap_count == 0, reachable_entrances == total_entrances, leaked_geometries == 0</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m03-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><span class="badge b-ok">衛生清理</span><code>M03-V2</code></div><div class="chk-text"><code>verify-budgets.mjs</code> 通過（core gzip ≤ 350 KB、Draw Calls ≤ 120、WKWebView ≤ 400 MB）；UI 設計主任比對 <code>ART-M03-01~03</code> 簽核深淺雙主題截圖；清理臨時測試圖。</div></div></label>
+  </div>
+</section>
+
+<!-- M04 -->
+<section class="chapter" data-part="exec" data-page="m04" data-module="M04" id="page-m04">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M04</span>
+      <span class="badge b-warn">前置：M02, M03</span>
+      <span class="badge b-cyan">解鎖：M05, M06</span>
+      <span class="badge b-purple">主力：Helium (High)</span>
+    </div>
+    <h1>M04. 建築室內機房、環境點讀、全息概念圖與白名單實機終端</h1>
+    <p>徹底解決 KubeRay 2D/3D 割裂感：走進建築進入專屬室內互動空間，支援 Noun Town 式實物熱區點讀、SVG 全息拓撲控制台、手牌指令台與白名單本機 CLI 實機驗證。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M04"></div>
+
+  <h2 class="sec-h2" id="sec-m04-1"><span class="sec-num" data-copy="M04.1">M04.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c1" data-target="sec-1-2-2">§1.2.2 GAP-2/5 解決</a> <a class="ref-pill" data-jump="c4" data-target="sec-4-1">§4.1 Stage 1–3 詞彙/模仿</a></p>
+  <p>獨家擁有權：<code>L-Course/web/src/interior/</code>、<code>L-Course/crates/crs-core/src/exec_whitelist/</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m04-2"><span class="sec-num" data-copy="M04.2">M04.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>資源類別</th><th>來源與規格</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><td>室內點讀架構</td><td>移植 LangGame <code>SceneRenderer.tsx</code>（正規化 <code>(x,y,w,h)</code> 熱區＋進點預載／離點釋放雙解析度 WebP）</td><td>點擊機櫃／API 閘道／醫學切片 ROI 即彈出公理定義＋語音。</td></tr>
+        <tr><td>概念圖與終端</td><td>移植 KubeRay <code>concept-diagram.ts</code>（Kahn 拓撲＋貝茲避障）、手牌系統與 <code>EXEC_PRESETS</code> 白名單</td><td>於室內全息操作台運作，不再粗暴蓋住室外 3D 世界。</td></tr>
+        <tr><td>室內底圖素材</td><td>Quaternius Modular Sci-Fi 室內元件 / PtDesigns 2.5D Cyber 道具（CC0）</td><td>單張 <code>thumb ≤ 25 KB</code>、<code>detail ≤ 80 KB</code>。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m04-3"><span class="sec-num" data-copy="M04.3">M04.3</span> 分步執行規格與美術附圖槽位</h2>
+
+  <h3 class="sec-h3" id="sec-m04-3-1"><span class="sec-num" data-copy="M04.3.1">M04.3.1</span> 室內機房實物點讀畫面（Noun Town 模式）</h3>
+  <p>進入 K8s 調度塔或機器人實驗室後，眼前是可點擊探索的設備場景；點擊發光熱點即時浮出精簡詞彙氣泡（含公理來源、白話定義、發音按鈕與「收進 L-Brain 待審」）。</p>
+  <figure class="art-slot review" id="ART-M04-01" data-slot-id="ART-M04-01" data-module="M04" data-status="candidate">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M04-01 · 室內機房環境點讀介面（熱點 Pin ＋ 浮動公理詞彙卡）</span>
+      <span class="badge b-warn art-badge">素材候選</span>
+    </div>
+    <a class="proof" href="docs/art/room-v1.webp" target="_blank" rel="noopener">
+      <img src="docs/art/room-v1.webp" width="1586" height="992" alt="左前方為中樞機櫃，右側一排工作機，窗外可見夜間高架列車。">
+    </a>
+    <figcaption><span>室內選圖 · 由調度塔入口向內看</span><span><a href="docs/art/room-v1.webp" target="_blank" rel="noopener">看原尺寸</a></span></figcaption>
+    <p>延續街景的青色門框與琥珀色頂燈。左前方單座機櫃對照右側成排工作機，預留講解空間。點讀熱區、詞彙卡與操作介面尚未設計。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 室內 2.5D/3D 景深視角</div>
+      <div><b>對應章節：</b>M04.3.1</div>
+      <div><b>必現元件：</b>可點擊機櫃/服務閘道/5-Port 燈塔熱點光圈、玻璃詞彙解說卡（含音訊鈕、前置依賴膠囊、一鍵加 L-Brain 鈕）</div>
+      <div><b>風格要求：</b>光點指引明確，點擊物件不彈出厚重遮罩彈窗</div>
+    </div>
+      <div class="art-prompt"><b>原規劃提示：</b>Cyberpunk server room interior interactive learning scene, clickable glowing hardware hotspots (etcd rack, API gateway, Pod cluster), sleek translucent tooltip card showing Traditional Chinese term definition, pronunciation speaker icon, prerequisite chips, clean sci-fi atmosphere.</div>
+    </details>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m04-3-2"><span class="sec-num" data-copy="M04.3.2">M04.3.2</span> 全息概念圖操作台 × 手牌指令列 × 實機 CLI 示波器</h3>
+  <p>左側全息 SVG 拓撲隨操作即時高亮資料流向，下方排列指令手牌（支援快捷鍵 1–5 與真實 CLI 輸入），右側折疊實機 <code>LIVE MONITOR</code> 顯示 <code>go test</code> / <code>kubectl</code> 真實輸出。</p>
+  <figure class="art-slot" data-slot-id="ART-M04-02" data-module="M04" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M04-02 · 全息架構控制台、指令手牌與實機終端操作介面</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 三區對稱分割操作台</div>
+      <div><b>對應章節：</b>M04.3.2</div>
+      <div><b>必現元件：</b>無重疊 SVG 拓撲節點與動態動詞膠囊、底部微傾角發光手牌 4–5 張、右側等寬字體實機終端輸出窗、上方三軸帕累托評分預覽</div>
+      <div><b>風格要求：</b>高對比易讀程式碼字體（JetBrains Mono ≥ 14px）</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M04-02.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製全息控制台與手牌 UI 稿）</div>
+      <div class="art-prompt"><b>美術提示：</b>Tactical holographic engineering console UI: left glowing SVG architecture diagram with curved labeled arrows, bottom fan of sleek cyber command cards, right monospace live terminal panel showing green PASS test output, balanced spacing, high legibility.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m04-4"><span class="sec-num" data-copy="M04.4">M04.4</span> M04 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M04">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m04-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M04-01</code></div><div class="chk-text">實作室內機房點讀層（雙解析度 WebP 懶載入＋離點釋放）、全息 SVG 概念圖控制台與手牌操作引擎。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m04-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Med</span><code>M04-02</code></div><div class="chk-text">於 Rust <code>crs-core::exec_whitelist</code> 實作靜態白名單本機實機執行（<code>Command::new</code> 零 shell 注入＋30s <code>SIGTERM</code> 逾時＋輸出截斷保護）。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m04-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M04-V1</code></div><div class="chk-text">驗證所有熱點座標嚴格落在 <code>[0, 1]</code> 正規化範圍內；驗證白名單拒絕所有非註冊命令與 <code>; | && $()</code> 注入字串；驗證 8 項 SVG 幾何不變量 0 違規。</div><div class="chk-inv">Invariant: hotspot.{x,y,w,h} ∈ [0,1], x+w ≤ 1, y+h ≤ 1, disallowed_exec == Err(403)</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m04-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M04-V2</code></div><div class="chk-text">Playwright 截圖核對 <code>ART-M04-01/02</code>，確認概念圖文字與手牌在 1100px 窄視窗下皆無重疊裁切。</div></div></label>
+  </div>
+</section>
+
+<!-- M05 -->
+<section class="chapter" data-part="exec" data-page="m05" data-module="M05" id="page-m05">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M05</span>
+      <span class="badge b-warn">前置：M01, M04</span>
+      <span class="badge b-cyan">解鎖：M06, M08, M09</span>
+      <span class="badge b-purple">主力：Helium (High) + Neon (High)</span>
+    </div>
+    <h1>M05. 受限分支 RPG 對話引擎、快速地端 LLM 台詞客製與 <code>lore-voice</code> 語音</h1>
+    <p>落地「有限確定性分支（固定教材與道具）× 快速地端 4B 客製台詞 × Apple 原生 <code>lore-voice</code> 語音串流（逗號提早開口＋開口打斷）」核心對話體驗。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M05"></div>
+
+  <h2 class="sec-h2" id="sec-m05-1"><span class="sec-num" data-copy="M05.1">M05.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c7" data-target="sec-7-1">§7.1 受限分支地端 NPC</a> <a class="ref-pill" data-jump="c7" data-target="sec-7-2">§7.2 模型與語音選型</a></p>
+  <p>獨家擁有權：<code>L-Course/crates/crs-core/src/dialogue/</code>、<code>L-Course/web/src/interior/dialogue/</code>、<code>L-Course/web/src/services/voice.ts</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m05-2"><span class="sec-num" data-copy="M05.2">M05.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>資源類別</th><th>具體項目 / 來源</th><th>關鍵技術細節</th></tr></thead>
+      <tbody>
+        <tr><td>劇本與狀態機</td><td><code>y-lohse/inkjs</code> (MIT) + 受限分支 JSON Schema</td><td>支援 <code>story.state.toJson()</code> 存檔與 <code>BindExternalFunction</code> 觸發道具發放與任務跳轉。</td></tr>
+        <tr><td>地端小模型層</td><td><code>commons/crates/lore-llm</code>（共用單一 <code>llama-server</code>：Qwen3.5 4B / Gemma 3 4B＋<code>zhtw</code> 轉台灣繁中）</td><td>單次上下文鎖定 ≤ 4,500 tokens（靜態前綴置前保 KV Cache），逾時 2.5s 自動優雅降級至預寫高品質靜態台詞，絕不卡死遊戲！</td></tr>
+        <tr><td>語音層</td><td><code>commons/crates/lore-voice</code>（macOS 原生 STT/TTS）＋ <code>lore-characters</code> 10 種情緒狀態</td><td>每位 NPC 獨立音色/語速/音高、字跟聲音、逗號提早開口、玩家開口即打斷。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m05-3"><span class="sec-num" data-copy="M05.3">M05.3</span> 分步執行規格與美術附圖槽位（細至 NPC 對話框與語音波紋）</h2>
+
+  <h3 class="sec-h3" id="sec-m05-3-1"><span class="sec-num" data-copy="M05.3.1">M05.3.1</span> NPC 互動對話框、受限選項列與「固定教材彈出卡」</h3>
+  <p>視覺小說級毛玻璃對話框：左側顯示 3D VRM 或 10 狀態表情立繪；中央為「字跟聲音」串流顯示的客製化台詞＋經白名單驗證的可點擊原文引文膠囊；右側即時滑出本分支鎖定發放的「固定教材卡／道具掉落提示」；底部提供快捷選項按鈕、文字輸入與按住說話麥克風波形條。</p>
+  <figure class="art-slot review" id="ART-M05-01" data-slot-id="ART-M05-01" data-module="M05" data-status="candidate">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M05-01 · NPC 對話框特寫（立繪／字跟聲音／固定教材卡／麥克風語音條）</span>
+      <span class="badge b-warn art-badge">素材候選</span>
+    </div>
+    <a class="proof portrait" href="docs/art/echo-v1.webp" target="_blank" rel="noopener">
+      <img src="docs/art/echo-v1.webp" width="1086" height="1448" alt="與街景右側同一位原創夥伴，冰藍短髮、黑色外套，抬手輕觸耳機。">
+    </a>
+    <figcaption><span>共學夥伴選圖 · 聆聽姿態 · 透明背景</span><span><a href="docs/art/echo-v1.webp" target="_blank" rel="noopener">看原尺寸</a></span></figcaption>
+    <p>從街景右側的短髮、耳機和夾克輪廓辨認同一位夥伴。以手勢表達聆聽，後續需確認視線朝向與台詞位置。這裡只選角色造型，對話框與其他表情仍待設計。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1280×620 · 元件特寫視圖</div>
+      <div><b>對應章節：</b>M05.3.1</div>
+      <div><b>必現元件：</b>左側角色半身立繪＋情緒標記、對話內嵌 <code>[論文, 2022, p.7]</code> 跳轉膠囊、主動運用錯題 <code>+1.2× 獎勵</code> 金色微光條、右側固定遞出的教材道具卡、底部語音波紋＋快速選項</div>
+      <div><b>風格要求：</b>高可讀性 16px 霞鶩文楷／Noto Sans TC 對話字體、零雜訊</div>
+    </div>
+      <div class="art-prompt"><b>原規劃提示：</b>Close-up UI mockup of a cyberpunk RPG NPC dialogue box: left stylized scholar portrait with expression state, center clean dark glass dialogue panel with highlighted spoken words and clickable paper citation pill, right side card showing fixed unlocked study material/blueprint item, bottom voice waveform mic button and 3 constrained choice buttons.</div>
+    </details>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m05-4"><span class="sec-num" data-copy="M05.4">M05.4</span> M05 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M05">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m05-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M05-01</code></div><div class="chk-text">實作受限分支引擎（意圖歸類至有限 enum → 鎖定固定教材/道具/任務動作 → 呼叫地端 4B 小模型做 2 句內口吻客製＋2.5s 逾時靜態備援）。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m05-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Med</span><code>M05-02</code></div><div class="chk-text">整合 <code>lore-voice</code>（多角色音色、逗號提早開口、字跟聲音、玩家開口即打斷）＋主動運用 <code>bonusWordsPool</code> 偵測觸發 1.2× 獎勵。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m05-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M05-V1</code></div><div class="chk-text">以 Mock LLM 注入亂碼、超時、非法分支名、幻覺道具 ID：驗證系統 100% 拒絕非法輸出、只發放 Schema 白名單內固定道具、<code>bonusMultiplier</code> 精準鎖定 <code>1.0</code> 或 <code>1.2</code>。</div><div class="chk-inv">Invariant: outcome ∈ allowedOutcomes, awarded_item ∈ fixedBranchItems, fallback_on_timeout == true</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m05-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M05-V2</code></div><div class="chk-text">元件截圖核對 <code>ART-M05-01</code>，驗證長台詞自動捲動不撐爆版面、深淺主題文字對比 ≥ 7:1。</div></div></label>
+  </div>
+</section>
+
+<!-- M06 -->
+<section class="chapter" data-part="exec" data-page="m06" data-module="M06" id="page-m06">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M06</span>
+      <span class="badge b-warn">前置：M02, M04, M05</span>
+      <span class="badge b-cyan">解鎖：M07, M08</span>
+      <span class="badge b-purple">主力：Helium (High) + Neon (High)</span>
+    </div>
+    <h1>M06. RPG 深度系統：道具庫、思維閣、殘頁手冊、Rumor 拓撲與日／週／月節奏</h1>
+    <p>完成所有讓遊戲真正「上癮且學得深」的 RPG 系統介面與道具視覺素材，包含道具庫、單件道具圖示集、思維閣、實戰手冊、Rumor 連線板、三重鎖定與精力骰。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M06"></div>
+
+  <h2 class="sec-h2" id="sec-m06-1"><span class="sec-num" data-copy="M06.1">M06.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c2" data-target="sec-2-1">§2.1 Disco/Tunic/Obra/Sleeper</a> <a class="ref-pill" data-jump="c3" data-target="sec-3-1">§3.1 日週月節奏</a> <a class="ref-pill" data-jump="c3" data-target="sec-3-2">§3.2 任務/道具/手冊</a></p>
+  <p>獨家擁有權：<code>L-Course/web/src/hud/{inventory,cabinet,manual,rumor,clock}/</code>、<code>L-Course/web/src/core/quests/</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m06-2"><span class="sec-num" data-copy="M06.2">M06.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>類別</th><th>具體套件與素材來源</th><th>授權與用途</th></tr></thead>
+      <tbody>
+        <tr><td>狀態與音效</td><td><code>statelyai/xstate</code> (MIT)、<code>Tone.js</code> (MIT)、Kenney Interface/Sci-Fi Audio (CC0)</td><td>五類任務狀態機、解鎖和弦與三重驗證號角回饋。</td></tr>
+        <tr><td>道具與圖鑑 SVG</td><td><code>commons/icons</code>（8,996 個）、<code>Game-icons.net</code>（CC BY 3.0，列於 <code>CREDITS.md</code>）</td><td>套 <code>currentColor</code> 隨 20 主題自動變色。</td></tr>
+        <tr><td>拓撲繪製</td><td>SVG 互動連線畫布（支援閉卷拖曳連線＋語意動詞選擇）</td><td>驅動 Rumor Mode 軟木塞板與尋寶圖跨區橋樑。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m06-3"><span class="sec-num" data-copy="M06.3">M06.3</span> 分步執行規格與美術附圖槽位（細至道具庫、單件素材、手冊與拓撲）</h2>
+
+  <h3 class="sec-h3" id="sec-m06-3-1"><span class="sec-num" data-copy="M06.3.1">M06.3.1</span> 道具庫介面與「四類單件道具素材圖鑑」</h3>
+  <p>對稱格線式道具庫（四分頁：思維神器 / 實戰藍圖 / 認知義體 / 消耗品），含 Cyberware 義體「一鍵卸載進入裸考大師模式」開關與右側詳細屬性卡。</p>
+  <figure class="art-slot" data-slot-id="ART-M06-01" data-module="M06" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M06-01 · 道具庫主面板＋四類單件道具素材圖鑑（神器／藍圖／義體／消耗品）</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 左側道具格線＋右側詳情卡＋下方 8 枚 128×128 道具單件素材集</div>
+      <div><b>對應章節：</b>M06.3.1</div>
+      <div><b>必現元件：</b>思維結晶（Artifacts）、霓虹藍圖捲軸（Blueprints）、輔助義體晶片（Cyberware 附裸考開關）、凍結盾＆蘇格拉底透鏡（Consumables）</div>
+      <div><b>風格要求：</b>統一賽博線性＋微光材質質感，道具邊框色依類型清楚區分</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M06-01.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製道具庫介面與 8 枚代表道具單件圖示）</div>
+      <div class="art-prompt"><b>美術提示：</b>Cyberpunk RPG inventory UI and 8-item asset sprite sheet: symmetric dark glass grid showing Mental Model Artifacts (glowing geometric prisms), Verified Blueprints (holographic circuit scrolls), Cyberware chips (with toggle switch for bare-hand master mode), and Consumables (Freeze Shield, Socratic Lens).</div>
+    </div>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m06-3-2"><span class="sec-num" data-copy="M06.3.2">M06.3.2</span> 思維閣插槽（Disco Elysium）＋ Focus Dice 與雙向 Progress Clocks</h3>
+  <p>呈現 4 個思維框架內化槽（顯示 <code>內化中 2/3 實戰</code> 進度環 vs <code>已內化·開啟被動插話</code> 亮態），並排呈現當日精力骰池與正向／衰減雙向時鐘環。</p>
+  <figure class="art-slot" data-slot-id="ART-M06-02" data-module="M06" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M06-02 · 思維閣內化槽、被動插話氣泡與 Focus Dice／Progress Clocks HUD</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1280×720 · 面板與 HUD 組合特寫</div>
+      <div><b>對應章節：</b>M06.3.2</div>
+      <div><b>必現元件：</b>4 格思維插槽、對話中彈出的 <code>[系統架構 Lv.4 - 被動檢定成功]</code> 插話條、三檔精力骰（45m/20m/5m）、6 格圓形時鐘環</div>
+      <div><b>風格要求：</b>借鏡 Citizen Sleeper 極簡幾何時鐘環，數值一眼清晰</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M06-02.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製思維閣與精力時鐘介面）</div>
+      <div class="art-prompt"><b>美術提示：</b>Sci-fi RPG Thought Cabinet UI paired with Citizen Sleeper-style segmented circular Progress Clocks and Focus Dice energy slots, plus an inline passive skill check toast "[Systems Architecture Lv.4 - Success]", crisp geometric lines on frosted dark glass.</div>
+    </div>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m06-3-3"><span class="sec-num" data-copy="M06.3.3">M06.3.3</span> Tunic 漸進解碼《實戰手冊》雙頁攤開 × Rumor Mode 軟木塞拓撲板</h3>
+  <p>攤開式攻略手冊（部分未學段落顯示半加密幾何符文、已學段落清晰呈現工程資料表與手寫邊註＋「一鍵送 L-Paper 寫書」按鈕），並附切換至 Rumor Mode 拖曳連線與三重驗證鎖定畫面。</p>
+  <figure class="art-slot" data-slot-id="ART-M06-03" data-module="M06" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M06-03 · 漸進解碼《實戰手冊》雙頁視圖 ＆ Rumor Mode 拓撲連線板</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 雙模式對照</div>
+      <div><b>對應章節：</b>M06.3.3</div>
+      <div><b>必現元件：</b>左頁已解碼架構圖解＋邊欄手寫筆跡、右頁半加密殘頁＋尋寶圖碎片角標、Rumor 軟木塞連線節點與「三重鎖定驗證鈕」</div>
+      <div><b>風格要求：</b>閱讀紙面採 <code>--paper/--paper-ink</code> 護眼質感，與深色外框形成層次</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M06-03.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製實戰手冊與 Rumor 拓撲板）</div>
+      <div class="art-prompt"><b>美術提示：</b>Split view of Tunic-inspired digital Field Manual open spread (warm paper tone, decoded technical diagram with handwritten margin notes alongside partially encrypted glyphs and treasure map corner fragment) and Outer Wilds Rumor Mode corkboard graph with glowing semantic relation links and triple-lock seal button.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m06-4"><span class="sec-num" data-copy="M06.4">M06.4</span> M06 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M06">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m06-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M06-01</code></div><div class="chk-text">實作道具庫（4 類道具＋Cyberware 卸載開關）、思維閣內化狀態機與被動檢定插話引擎。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m06-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M06-02</code></div><div class="chk-text">實作 Rumor Mode 閉卷連線畫布、Obra Dinn 三重聯立鎖定、Tunic 殘頁手冊解碼、尋寶圖跨區挖掘與 Focus Dice／Progress Clocks／Safe Harbor 休眠週。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m06-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M06-V1</code></div><div class="chk-text">驗證三重鎖定在僅答對 1 或 2 組時絕不洩漏個別對錯；驗證精力骰消耗後餘額 <code>≥ 0</code>；驗證 Progress Clock 進度嚴格 <code>∈ [0, totalSegments]</code> 且整數步進；裝備 Cyberware 必禁止大師徽章。</div><div class="chk-inv">Invariant: dice_left ∈ [0, max], clock_filled ∈ [0, segs], triple_lock_leak == false, cyberware_on ⇒ !master_badge</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m06-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M06-V2</code></div><div class="chk-text">UI 設計主任核對 <code>ART-M06-01~03</code> 全部元件截圖，確認道具格線對稱、手冊紙面護眼對比 ≥ 7:1。</div></div></label>
+  </div>
+</section>
+
+<!-- M07 -->
+<section class="chapter" data-part="exec" data-page="m07" data-module="M07" id="page-m07">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M07</span>
+      <span class="badge b-warn">前置：M02, M06</span>
+      <span class="badge b-cyan">解鎖：M08, M10</span>
+      <span class="badge b-purple">主力：Helium (XHigh)</span>
+    </div>
+    <h1>M07. LEAM 五維科學評估、FSRS 側掛與數值不變量評測引擎</h1>
+    <p>實作抗刷分的五維正交數學評測核心（MSI / CGC / FGMS / TRI / AFPE）、短板木桶門檻、帕累托三軸直方圖與 BFS 錯題 1.2× 核銷閉環。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M07"></div>
+
+  <h2 class="sec-h2" id="sec-m07-1"><span class="sec-num" data-copy="M07.1">M07.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c4" data-target="sec-4-1">§4.1 LEAM 五維與不變量</a> <a class="ref-pill" data-jump="c8" data-target="sec-8-3">§8.3 數值合理性驗證</a></p>
+  <p>獨家擁有權：<code>L-Course/crates/crs-core/src/leam/</code>、<code>L-Course/web/src/hud/analytics/</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m07-2"><span class="sec-num" data-copy="M07.2">M07.2</span> 本模組專屬資源與資料盤點</h2>
+  <p>純 Rust 數學演算法 crate（零外部重依賴）：FSRS-5 DSR 參數公式、Novak/McClure 概念圖評分、4 參數 BKT、Pelánek 雙軌 Skill Elo、Rust <code>proptest</code> 隨機數值轟炸測試套件。</p>
+
+  <h2 class="sec-h2" id="sec-m07-3"><span class="sec-num" data-copy="M07.3">M07.3</span> 分步執行規格與美術附圖槽位</h2>
+  <h3 class="sec-h3" id="sec-m07-3-1"><span class="sec-num" data-copy="M07.3.1">M07.3.1</span> LEAM 五維認知雷達、木桶短板條與三軸帕累托直方圖</h3>
+  <p>以清晰、不拉伸變形且具備明確數值與日期刻度的 HUD 儀表板呈現五維掌握狀態，直接標示目前卡住晉升的「最弱短板」與一鍵前往補強任務。</p>
+  <figure class="art-slot" data-slot-id="ART-M07-01" data-module="M07" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M07-01 · LEAM 五維評估儀表板、短板木桶卡與 Zachtronics 三軸直方圖</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1280×800 · 數據儀表板視圖</div>
+      <div><b>對應章節：</b>M07.3.1</div>
+      <div><b>必現元件：</b>五維雷達圖（附具體門檻虛線）、五條水平短板進度條（高亮最弱一項＋行動鈕）、三軸帕累托分布直方圖（帶明確座標刻度）、帶日期刻度的 13 週記憶熱度圖</div>
+      <div><b>風格要求：</b>嚴守全域偏好：圖表與熱度圖必須有明確日期與數值刻度、零變形、零無意義英文裝飾標籤</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M07-01.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製 LEAM 儀表板與三軸直方圖）</div>
+      <div class="art-prompt"><b>美術提示：</b>Clean high-legibility learning analytics HUD dashboard: 5-axis pentagonal radar chart with dashed mastery threshold, horizontal weakest-link progress bars, Zachtronics-style 3-bar Pareto efficiency histograms with clear numeric axes, and crisp non-stretched heatmap with explicit date ticks.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m07-4"><span class="sec-num" data-copy="M07.4">M07.4</span> M07 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M07">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m07-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M07-01</code></div><div class="chk-text">實作 <code>crs-core::leam</code> 全套五維數學計算（FSRS DSR 側掛、CGC、FGMS、BKT + 雙軌 Elo、AFPE）與短板木桶門檻。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m07-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M07-V1</code></div><div class="chk-text">使用 <code>proptest</code> 執行 5,000 組極端輸入（0 天間隔、10 年遺忘、全錯、全對、空圖、滿分重刷）：驗證 0 <code>NaN/Inf</code>、0 負穩定度、熟練卡（<code>R &gt; 0.95</code>）反覆刷題收益單調遞減歸零、單科滿分其餘為 0 時木桶門檻必回 <code>false</code>。</div><div class="chk-inv">Invariant: ∀t≥0, S&gt;0, R∈[0,1], D∈[1,10], P(L)∈[0,1], Elo∈[400,3000], gate(partial_zero)==false</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m07-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M07-V2</code></div><div class="chk-text">核對 <code>ART-M07-01</code> 儀表板截圖：確認日期刻度清楚、無拉伸變形、無小於 14px 過小字。</div></div></label>
+  </div>
+</section>
+
+<!-- M08 -->
+<section class="chapter" data-part="exec" data-page="m08" data-module="M08" id="page-m08">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M08</span>
+      <span class="badge b-warn">前置：M03, M05, M07</span>
+      <span class="badge b-cyan">解鎖：M09, M10</span>
+      <span class="badge b-purple">主力：Helium (High)</span>
+    </div>
+    <h1>M08. LoreForge 全生態系深度串接（Brain / Chron / Deck / Council / Echo VRM / Reader / Paper）</h1>
+    <p>打通三層跨 App 整合：在遊戲內直接打開 L-Council、L-Brain 3D 星雲、L-Chron 儀表板與 L-Paper 寫書雙向直通，讓 L-Echo 以 VRM 隨行、L-Deck 在桌面提醒。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M08"></div>
+
+  <h2 class="sec-h2" id="sec-m08-1"><span class="sec-num" data-copy="M08.1">M08.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c5" data-target="sec-5-1">§5.1 全生態連動總表</a></p>
+  <p>獨家擁有權：<code>L-Course/crates/crs-core/src/bridge/</code>、<code>L-Course/web/src/hud/lore-drawer/</code>、<code>L-Deck/desktop/widgets/{course.js, chron.js}</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m08-2"><span class="sec-num" data-copy="M08.2">M08.2</span> 本模組專屬資源與資料盤點</h2>
+  <p>直接複用 <code>kb-core</code>、<code>lore-cards</code>、<code>lore-chron</code>、<code>lore-know</code>、<code>lore-characters</code>、<code>lore-home::ports::ensure</code>、<code>@pixiv/three-vrm</code>（MIT）、<code>vasturiano/r3f-forcegraph</code>（MIT）、<code>L-Deck/Sources/</code> 既有 <code>mtime</code> 讀取模式。</p>
+
+  <h2 class="sec-h2" id="sec-m08-3"><span class="sec-num" data-copy="M08.3">M08.3</span> 分步執行規格與美術附圖槽位</h2>
+
+  <h3 class="sec-h3" id="sec-m08-3-1"><span class="sec-num" data-copy="M08.3.1">M08.3.1</span> 遊戲內側滑毛玻璃抽屜（內嵌 L-Council 圓桌 / L-Chron / L-Brain 3D 星雲）</h3>
+  <p>在 3D 城區走進議會塔或按快捷鍵，右側平滑滑出佔寬 58% 的 L-Shelf 風格毛玻璃抽屜，內嵌同主題的 L-Council 圓桌或 L-Chron 進度，背後 3D 場景自動切 <code>frameloop="demand"</code> 省電微模糊。</p>
+  <figure class="art-slot" data-slot-id="ART-M08-01" data-module="M08" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M08-01 · 遊戲內側滑毛玻璃抽屜（內嵌 L-Council / L-Chron ＋ 記憶星雲館 3D 圖譜）</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 複合浮層視角</div>
+      <div><b>對應章節：</b>M08.3.1</div>
+      <div><b>必現元件：</b>左側微模糊 3D 學院中樞、右側毛玻璃抽屜頂部 App 切換分頁（Council / Brain / Chron / Paper）、內嵌統一 <code>theme.css</code> 配色</div>
+      <div><b>風格要求：</b>像原生一體的作業系統，毫無生硬 iframe 邊框割裂感</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M08-01.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製跨 App 毛玻璃抽屜整合圖）</div>
+      <div class="art-prompt"><b>美術提示：</b>Seamless slide-over frosted glass drawer inside a 3D cyberpunk academy window, showing an embedded roundtable L-Council discussion and L-Chron heatmap with identical Shibuya color tokens, softly blurred 3D city behind, unified top rim glow.</div>
+    </div>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m08-3-2"><span class="sec-num" data-copy="M08.3.2">M08.3.2</span> L-Deck 桌面提醒 Widget（<code>course.js</code>）</h3>
+  <p>免開 L-Course 即可在 macOS 桌面上靜靜顯示今日 Focus Dice 格數、待修紅燈建築與週 Boss 倒數環。</p>
+  <figure class="art-slot" data-slot-id="ART-M08-02" data-module="M08" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M08-02 · L-Deck 原生桌面小工具 <code>course.js</code>（對齊 Monolith Zen 主題）</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／尺寸：</b>380×240 桌面卡片特寫</div>
+      <div><b>對應章節：</b>M08.3.2</div>
+      <div><b>必現元件：</b>精力骰狀態點、紅警建築數量（點即跳轉）、本週 Boss 進度圓環、最近待複習概念名稱</div>
+      <div><b>風格要求：</b>極簡低干擾、透明細線質感、大字級好讀</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M08-02.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製 L-Deck 桌面 Widget 樣式）</div>
+      <div class="art-prompt"><b>美術提示：</b>Minimalist macOS desktop widget card (380x240) matching L-Deck Monolith Zen aesthetic, subtle translucent dark glass with electric lime #A3FF12 thin accent line, showing Focus Dice count, 2 alert buildings badge, and weekly boss progress ring.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m08-4"><span class="sec-num" data-copy="M08.4">M08.4</span> M08 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M08">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m08-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M08-01</code></div><div class="chk-text">完成 L-Brain（雙向 <code>external</code>、紅警任務、3D 星雲）、L-Chron（凍結契約寫 Entry/Series/Milestone）與 L-Deck <code>course.js / chron.js</code>。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m08-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M08-02</code></div><div class="chk-text">完成 L-Echo VRM 隨行夥伴、遊戲內毛玻璃抽屜（Council / Reader / Shelf）與 L-Paper「寫書⇄開區」雙向 API 串接。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m08-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M08-V1</code></div><div class="chk-text">於 <code>TempDir</code> 驗證 Tier 1 離線直寫：L-Brain <code>progress.streak</code> 精準依規則演進絕不雙寫；L-Chron <code>Entry</code> 日期與數值無重複 ID；<code>summary.json</code> 恆 <code>&lt; 4,096 bytes</code>。</div><div class="chk-inv">Invariant: double_write_count == 0, summary_bytes ≤ 4096, chron_entry_ids_unique == true</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m08-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M08-V2</code></div><div class="chk-text">核對 <code>ART-M08-01/02</code> 截圖，驗證抽屜開啟時 3D 場景 GPU 佔用下降且主題色 100% 一致。</div></div></label>
+  </div>
+</section>
+
+<!-- M09 -->
+<section class="chapter" data-part="exec" data-page="m09" data-module="M09" id="page-m09">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M09</span>
+      <span class="badge b-warn">前置：M05, M08</span>
+      <span class="badge b-cyan">解鎖：M10</span>
+      <span class="badge b-purple">主力：Helium (XHigh) + Neon (High)</span>
+    </div>
+    <h1>M09. 聯邦學術爬蟲、20 篇論文大師 NPC、MedGemma／Embedding 2 特化與一鍵演進</h1>
+    <p>升級 <code>lore-research</code>、實作 <code>sqlite-vec</code> 混合檢索＋防幻覺 L-Reader 精準跳頁、整合 MedGemma 醫學影像點讀與 Gemini Embedding 2 多模態檢索，並落地一鍵追新論文＋Pending Inbox 原子合併與 Undo。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M09"></div>
+
+  <h2 class="sec-h2" id="sec-m09-1"><span class="sec-num" data-copy="M09.1">M09.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c6" data-target="sec-6-1">§6.1 領域原型</a> <a class="ref-pill" data-jump="c6" data-target="sec-6-2">§6.2 聯邦爬蟲與大師NPC</a> <a class="ref-pill" data-jump="c7" data-target="sec-7-2">§7.2 MedGemma &amp; Embedding 2</a></p>
+  <p>獨家擁有權：<code>commons/crates/lore-research/</code>（升級）、<code>L-Course/crates/crs-core/src/{harvester,scholar_rag,evolution}/</code>、<code>L-Course/web/src/hud/{scholar,inbox,med-viewer}/</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m09-2"><span class="sec-num" data-copy="M09.2">M09.2</span> 本模組專屬資源與資料盤點</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>資源類別</th><th>具體 API / Crate / 模型</th><th>限流、權限與記憶體上限</th></tr></thead>
+      <tbody>
+        <tr><td>聯邦學術 API</td><td>OpenAlex（2026 API Key <code>\$1/天</code>）、S2（免費 Key 1 RPS 兩階段 Batch）、arXiv（1 次/3s + Atom）、Unpaywall、Crossref、Europe PMC、CORE、ORCID、CiNii、PsyArXiv</td><td>金鑰全存 <code>lore-secrets</code> Keychain；絕不直爬 Google Scholar；OA PDF 全交 L-Reader git 外書庫。</td></tr>
+        <tr><td>混合檢索與特化模型</td><td><code>rusqlite + sqlite-vec v0.1.9 (int8 PARTITION KEY) + 雙 FTS5</code> + <code>fastembed v7</code> CPU (120s drop) + <strong>Gemini Embedding 2 (MRL 768 維)</strong> + <strong>MedGemma 4B/E4B (GGUF)</strong> + <code>lore-granite</code></td><td>50 學者 60k chunks 向量僅 23–46 MB；MedGemma 與一般 LLM 透過 <code>shared_runtime</code> 互斥載入不爆 32 GB UMA。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m09-3"><span class="sec-num" data-copy="M09.3">M09.3</span> 分步執行規格與美術附圖槽位</h2>
+
+  <h3 class="sec-h3" id="sec-m09-3-1"><span class="sec-num" data-copy="M09.3.1">M09.3.1</span> 大師 NPC 論文辯論 Boss 戰＋Pending Inbox 一鍵知識演進審核</h3>
+  <p>呈現學者大師 20 篇論文檔案卡（左 10 經典 vs 右 10 最新＋思想轉向軸）、論文辯論護盾血條（Actor vs Judge）、以及 Pending Inbox 演進預覽（展示新增支線／建築差異＋一鍵合併／Undo）。</p>
+  <figure class="art-slot" data-slot-id="ART-M09-01" data-module="M09" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M09-01 · 學者大師論文辯論 Boss 戰介面 ＆ Pending Inbox 演進核准面板</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 雙功能畫面設計</div>
+      <div><b>對應章節：</b>M09.3.1</div>
+      <div><b>必現元件：</b>上方「論證護盾 HP 條」與 4 維裁判分（邏輯/證據/邊界/演化）、精準 <code>L-Reader p.N</code> 引文按鈕、Inbox 差異檢視（綠字新增支線／黃字標記舊法過時＋12 道門禁綠勾＋Undo 鈕）</div>
+      <div><b>風格要求：</b>辯論具緊張張力但論據排版像學術雜誌般清楚</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M09-01.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製論文辯論與演進收件匣介面）</div>
+      <div class="art-prompt"><b>美術提示：</b>Scholar NPC paper defense boss fight UI with top "Argument Shield" segmented bar, classic vs recent 20-paper evolution timeline, verified clickable L-Reader page citations, paired with a clean Pending Inbox diff panel showing green-checked 12 deterministic gates and one-click Merge/Undo buttons.</div>
+    </div>
+  </figure>
+
+  <h3 class="sec-h3" id="sec-m09-3-2"><span class="sec-num" data-copy="M09.3.2">M09.3.2</span> MedGemma 醫學影像特化學習面板（跨領域原型示範）</h3>
+  <p>專為 <code>medical-imaging</code> 原型打造：左側清晰呈現去識別化教學 CT/MRI 切片與 ROI 熱區標記，右側由本機 MedGemma 4B 進行受限分支引導、Dice/IoU 指標推導與 Europe PMC 文獻連結。</p>
+  <figure class="art-slot" data-slot-id="ART-M09-02" data-module="M09" data-status="todo">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M09-02 · MedGemma 醫學影像切片點讀與鑑別推理特化介面</span>
+      <span class="badge b-warn art-badge">待美術補圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>解析度／視角：</b>1440×900 · 雙欄影像互動視圖</div>
+      <div><b>對應章節：</b>M09.3.2</div>
+      <div><b>必現元件：</b>高對比灰度醫學影像畫布（獨立紙面／黑底不受主題染偏色！）、可開關 ROI 輪廓疊層、MedGemma 本機離線安全徽章、結構化推理選項</div>
+      <div><b>風格要求：</b>嚴守 LoreForge 文件原色原則：醫學影像區絕不套主題染色</div>
+    </div>
+    <div class="art-dropzone">
+      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M09-02.webp"> 並改 data-status="done" -->
+      <div>尚未附圖（待美術 Agent 繪製醫學影像特區互動面板）</div>
+      <div class="art-prompt"><b>美術提示：</b>Medical imaging learning console UI: left pure neutral-black grayscale brain MRI slice viewer with clean cyan ROI contour overlay (strictly untinted by UI theme), right frosted panel with local MedGemma offline badge, structured diagnostic quiz choices, and Dice metric formula breakdown.</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m09-4"><span class="sec-num" data-copy="M09.4">M09.4</span> M09 執行與驗證 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M09">
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m09-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M09-01</code></div><div class="chk-text">升級 <code>lore-research</code>（OpenAlex 2026 Key + S2 Batch + Unpaywall/Europe PMC/CiNii/CORE）與實作 <code>academy_rag.sqlite</code>（<code>sqlite-vec int8 + 雙 FTS5 + fastembed CPU + Gemini Embedding 2 MRL 768</code>）。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m09-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M09-02</code></div><div class="chk-text">實作學者 NPC 辯論三模式、防幻覺 <code>[[cite:chunk_id]]</code> 守門員、MedGemma 4B 整合、一鍵演進五階段閉環（含 Pending Inbox 原子合併＋Undo）與 4 個跨領域示範特區。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m09-v1"><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M09-V1</code></div><div class="chk-text">驗證防幻覺守門員 100% 攔截白名單外 <code>chunk_id</code> 與無效頁碼（<code>page ≤ 0</code> 或 <code>&gt; total_pages</code>）；驗證 <code>int8</code> 量化餘弦相似度嚴格 <code>∈ [-1, 1]</code>；驗證 Undo 後資料庫與圖譜狀態位元級完全還原。</div><div class="chk-inv">Invariant: hallucinated_cites == 0, 1 ≤ page ≤ doc_pages, cos_sim ∈ [-1, 1], undo_state == pre_patch_state</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m09-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><span class="badge b-ok">衛生清理</span><code>M09-V2</code></div><div class="chk-text">核對 <code>ART-M09-01/02</code> 截圖；確認下載暫存 PDF 100% 於匯入 L-Reader 後立即刪除，<code>LoreForge/</code> 工作樹內 0 殘留 PDF 或 <code>.sqlite</code>。</div></div></label>
+  </div>
+</section>
+
+<!-- M10 -->
+<section class="chapter" data-part="exec" data-page="m10" data-module="M10" id="page-m10">
+  <div class="chapter-hero exec-hero">
+    <div class="chapter-kicker">
+      <span>PART B · 執行模組 M10</span>
+      <span class="badge b-warn">前置：M01–M09 全數通過</span>
+      <span class="badge b-ok">最終封板交付</span>
+      <span class="badge b-purple">主力：Helium + Neon UI 主任</span>
+    </div>
+    <h1>M10. 精準 E2E 數值對帳、全畫面視覺總簽核、衛生總清理與正式打包</h1>
+    <p>集中火力只跑 5 條高價值跨系統 E2E 流程（強制數值守恆對帳）、執行 2 小時記憶體不洩漏壓測、清除所有測試／移植垃圾並接入 <code>scripts/install-apps.sh</code> 正式簽章安裝。</p>
+  </div>
+  <div class="mod-status-strip" data-mod-strip="M10"></div>
+
+  <h2 class="sec-h2" id="sec-m10-1"><span class="sec-num" data-copy="M10.1">M10.1</span> 定位、理念對應與檔案所有權</h2>
+  <p>對應理念：<a class="ref-pill" data-jump="c8" data-target="sec-8-2">§8.2 衛生治理</a> <a class="ref-pill" data-jump="c8" data-target="sec-8-3">§8.3 精準 E2E 對帳</a> <a class="ref-pill" data-jump="c8" data-target="sec-8-4">§8.4 32 GB 壓測</a></p>
+  <p>獨家擁有權：<code>L-Course/tests/e2e/</code>、<code>scripts/install-apps.sh</code>（補入 L-Course 與 L-Council 舊名修正）、<code>L-Course/CREDITS.md</code>。</p>
+
+  <h2 class="sec-h2" id="sec-m10-2"><span class="sec-num" data-copy="M10.2">M10.2</span> 五條精準 E2E 跨系統主幹流程（耗資源，只驗關鍵鏈路與數值守恆）</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>E2E 編號</th><th>端對端測試劇本</th><th>嚴格輸入／輸出數值守恆對帳</th></tr></thead>
+      <tbody>
+        <tr><td><code>E2E-1</code></td><td>新手首次啟動 → 自動 seed → 進入 K8s 特區建築 → 點讀 2 詞 → 過微試煉 → 寫入存檔</td><td>算力幣精準 <code>= base + reward</code>；建築從 <code>dim</code> 轉 <code>lit</code>；L-Chron 精準 +1 Entry；L-Deck <code>summary.json</code> 更新且 <code>&lt; 4KB</code>。</td></tr>
+        <tr><td><code>E2E-2</code></td><td>故意答錯 1 題 → 觸發 BFS 溯源進 <code>bonusWordsPool</code> → 與 NPC 對話主動說出該詞</td><td>獎勵精準 <code>× 1.2</code>（四捨五入整數）；錯題核銷數 <code>-1</code>；L-Brain 卡片 <code>recall</code> 記錄精準 +1。</td></tr>
+        <tr><td><code>E2E-3</code></td><td>L-Brain 標記 2 張卡到期 → 切回 L-Course 看到 2 棟紅警建築 → 修復 1 棟</td><td>紅警數 <code>2 → 1</code>；L-Brain 對應卡狀態推進且另 1 張未受影響。</td></tr>
+        <tr><td><code>E2E-4</code></td><td>建立 1 位合成學者 NPC → 辯論取得 verified citation → 點擊跳轉 L-Reader 頁碼</td><td>白名單外幻覺引文 <code>== 0</code>；跳轉 URL 頁碼與 SQLite <code>paper_chunks.page_num</code> 精準一致。</td></tr>
+        <tr><td><code>E2E-5</code></td><td>模擬 1 篇新論文進演進管線 → 過 12 門禁 → Pending Inbox 核准 → 再按 Undo</td><td>合併後節點數 <code>+N</code>；Undo 後節點數、建築數與玩家既有進度 100% 回到合併前數值。</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-m10-3"><span class="sec-num" data-copy="M10.3">M10.3</span> 最終視覺總覽與打包圖示確認</h2>
+  <figure class="art-slot" data-slot-id="ART-M10-01" data-module="M10" data-status="done">
+    <div class="art-slot-head">
+      <span class="art-slot-id">ART-M10-01 · L-Course 1024×1024 透明圓角 HUD 數位學院正式 App 圖示（已定稿）</span>
+      <span class="badge b-ok art-badge">已完成附圖</span>
+    </div>
+    <div class="art-slot-meta">
+      <div><b>檔案路徑：</b><code>L-Course/apps/desktop/icons/{logo.svg, icon.png, icon.icns}</code></div>
+      <div><b>驗證結果：</b>1024×1024 RGBA，圓角外圍 <code>(0,0) = (0,0,0,0)</code> 完全透明，已產出 <code>.icns</code></div>
+    </div>
+    <div class="art-dropzone" style="padding:18px;">
+      <img src="apps/desktop/icons/icon.png" alt="L-Course 數位學院正式 App 圖示" style="width:196px;height:196px;border-radius:22%;">
+      <div style="margin-top:8px;font-size:13px;color:var(--ok);">電光萊姆綠 #A3FF12 · 數位學院飛簷頂蓋 × 數據流蘇 × 三柱核心光柱</div>
+    </div>
+  </figure>
+
+  <h2 class="sec-h2" id="sec-m10-4"><span class="sec-num" data-copy="M10.4">M10.4</span> M10 最終驗收與衛生清理 Checklist</h2>
+  <div class="chk-list" data-mod-checks="M10">
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m10-v1"><div><div class="chk-meta"><span class="badge b-warn">E2E 流程</span><span class="badge b-purple">數值對帳</span><code>M10-V1</code></div><div class="chk-text">5 條精準 E2E 主幹流程全綠，每條輸入輸出數值守恆對帳誤差為 0。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m10-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M10-V2</code></div><div class="chk-text">UI 設計主任依 INV.2 完成全部介面 <code>ART-Mxx</code> 實機截圖與美術稿最終對照簽核（深／淺雙主題）。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m10-v3"><div><div class="chk-meta"><span class="badge b-ok">衛生清理</span><code>M10-V3</code></div><div class="chk-text">刪除所有臨時 <code>/tmp/lcourse-refs/</code>、<code>.tmp-test/</code>、過渡移植腳本與冗餘測試 log；<code>hygiene-check.sh</code>、<code>check-index.py</code>、<code>gitleaks</code> 與 <code>CREDITS.md</code> 授權總檢全數通過。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m10-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Low</span><code>M10-01</code></div><div class="chk-text">更新 <code>scripts/install-apps.sh</code> 並執行 <code>scripts/install-apps.sh L-Course</code>，確認簽章安裝至 <code>/Applications/L-Course.app</code> 且 Dock 顯示透明圓角圖示。</div></div></label>
+  </div>
+</section>
+
+<!-- ===================================================================== -->
+<!-- PART C: 整體盤點與即時進度中樞 (INV) -->
+<!-- ===================================================================== -->
+<section class="chapter" data-part="inv" data-page="inv" id="page-inv">
+  <div class="chapter-hero inv-hero">
+    <div class="chapter-kicker">PART C · 整體盤點與即時進度儀表板 · MASTER INVENTORY</div>
+    <h1>整體盤點：10 大模組進度、依賴拓撲、美術附圖總表與模型配置</h1>
+    <p>此頁由腳本即時匯總 M01–M10 的每一項勾選與每一個美術附圖槽位，讓你與開發／美術 Agent 一眼掌握「誰先誰後、完成了多少、哪些還沒驗證、還缺哪幾張圖」。</p>
+  </div>
+
+  <div class="grid-4" id="invSummaryCards">
+    <div class="card hud"><div class="stat-val" id="invDevPct">0%</div><div class="stat-label">總體實作完成率</div><div class="stat-sub" id="invDevCnt">0 / 0 項</div></div>
+    <div class="card ok"><div class="stat-val" id="invVerPct">0%</div><div class="stat-label">總體驗證通過率</div><div class="stat-sub" id="invVerCnt">0 / 0 項（數值/視覺/E2E）</div></div>
+    <div class="card accent"><div class="stat-val" id="invArtPct">0%</div><div class="stat-label">美術附圖補齊率</div><div class="stat-sub" id="invArtCnt">0 / 0 張槽位</div></div>
+    <div class="card warn"><div class="stat-val">10 模組</div><div class="stat-label">可並行施工軌道</div><div class="stat-sub">前置依賴已解耦防互踩</div></div>
+  </div>
+
+  <h2 class="sec-h2" id="sec-inv-1"><span class="sec-num" data-copy="INV.1">INV.1</span> 10 大執行模組依賴順序與即時進度總表（點擊模組名直接跳轉）</h2>
+
+  <div class="diagram-box">
+    <svg viewBox="0 0 980 215" width="100%" style="max-width:960px;display:block;margin:0 auto;" role="img" aria-label="M01 至 M10 依賴順序拓撲圖">
+      <defs>
+        <marker id="arr-inv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" style="color:var(--accent-2-text)"/>
+        </marker>
+      </defs>
+      <g font-family="sans-serif" font-size="12.5">
+        <rect x="10" y="78" width="110" height="58" rx="8" fill="var(--surface)" stroke="#A3FF12" stroke-width="1.8"/>
+        <text x="65" y="102" text-anchor="middle" fill="#A3FF12" font-weight="700">M01 基礎契約</text>
+        <text x="65" y="122" text-anchor="middle" fill="var(--muted)" font-size="11">Phase 0 起點</text>
+
+        <rect x="155" y="22" width="122" height="54" rx="8" fill="var(--surface)" stroke="var(--accent-2-text)" stroke-width="1.5"/>
+        <text x="216" y="45" text-anchor="middle" fill="var(--text)" font-weight="700">M02 純邏輯/24關</text>
+        <text x="216" y="64" text-anchor="middle" fill="var(--muted)" font-size="11">12門禁+DAG</text>
+
+        <rect x="155" y="138" width="122" height="54" rx="8" fill="var(--surface)" stroke="var(--accent-text)" stroke-width="1.5"/>
+        <text x="216" y="161" text-anchor="middle" fill="var(--text)" font-weight="700">M05 地端NPC語音</text>
+        <text x="216" y="180" text-anchor="middle" fill="var(--muted)" font-size="11">受限分支+4B</text>
+
+        <rect x="315" y="22" width="122" height="54" rx="8" fill="var(--surface)" stroke="var(--accent-2-text)" stroke-width="1.5"/>
+        <text x="376" y="45" text-anchor="middle" fill="var(--text)" font-weight="700">M03 3D數位學院</text>
+        <text x="376" y="64" text-anchor="middle" fill="var(--muted)" font-size="11">R3F+20主題</text>
+
+        <rect x="315" y="108" width="122" height="54" rx="8" fill="var(--surface)" stroke="var(--accent-2-text)" stroke-width="1.5"/>
+        <text x="376" y="131" text-anchor="middle" fill="var(--text)" font-weight="700">M04 室內點讀終端</text>
+        <text x="376" y="150" text-anchor="middle" fill="var(--muted)" font-size="11">概念圖+CLI</text>
+
+        <rect x="475" y="22" width="126" height="54" rx="8" fill="var(--surface)" stroke="var(--accent-3-text)" stroke-width="1.5"/>
+        <text x="538" y="45" text-anchor="middle" fill="var(--text)" font-weight="700">M06 RPG深度系統</text>
+        <text x="538" y="64" text-anchor="middle" fill="var(--muted)" font-size="11">道具/思維/手冊</text>
+
+        <rect x="475" y="108" width="126" height="54" rx="8" fill="var(--surface)" stroke="var(--accent-3-text)" stroke-width="1.5"/>
+        <text x="538" y="131" text-anchor="middle" fill="var(--text)" font-weight="700">M07 LEAM評估</text>
+        <text x="538" y="150" text-anchor="middle" fill="var(--muted)" font-size="11">FSRS+木桶門檻</text>
+
+        <rect x="640" y="22" width="136" height="54" rx="8" fill="var(--surface)" stroke="var(--ok)" stroke-width="1.5"/>
+        <text x="708" y="45" text-anchor="middle" fill="var(--text)" font-weight="700">M08 Lore全串接</text>
+        <text x="708" y="64" text-anchor="middle" fill="var(--muted)" font-size="11">Brain/Chron/Deck…</text>
+
+        <rect x="640" y="108" width="136" height="54" rx="8" fill="var(--surface)" stroke="var(--ok)" stroke-width="1.5"/>
+        <text x="708" y="131" text-anchor="middle" fill="var(--text)" font-weight="700">M09 論文NPC演進</text>
+        <text x="708" y="150" text-anchor="middle" fill="var(--muted)" font-size="11">MedGemma/Emb2</text>
+
+        <rect x="820" y="64" width="146" height="62" rx="9" fill="var(--accent-soft)" stroke="var(--accent-text)" stroke-width="2"/>
+        <text x="893" y="90" text-anchor="middle" fill="var(--accent-text)" font-weight="700">M10 E2E＆封板</text>
+        <text x="893" y="110" text-anchor="middle" fill="var(--text)" font-size="11">數值對帳+總清理</text>
+
+        <g stroke="var(--accent-2-text)" stroke-width="1.6" fill="none" marker-end="url(#arr-inv)">
+          <path d="M 120 96 L 152 54"/>
+          <path d="M 120 116 L 152 162"/>
+          <path d="M 277 49 L 312 49"/>
+          <path d="M 277 62 L 312 126"/>
+          <path d="M 376 76 L 376 104"/>
+          <path d="M 437 132 L 472 56"/>
+          <path d="M 277 162 L 472 68"/>
+          <path d="M 538 76 L 538 104"/>
+          <path d="M 601 49 L 637 49"/>
+          <path d="M 601 135 L 637 64"/>
+          <path d="M 708 76 L 708 104"/>
+          <path d="M 776 49 L 817 84"/>
+          <path d="M 776 135 L 817 104"/>
+        </g>
+      </g>
+    </svg>
+    <div class="diagram-caption">圖 INV-1：10 大模組先後依賴與可並行開發軌道圖（例如 M03 與 M05 可由不同 Agent 並行推進）</div>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>模組</th><th>模組名稱</th><th>前置依賴</th><th>實作進度</th><th>驗證進度</th><th>美術附圖</th></tr></thead>
+      <tbody id="invModuleTableBody"></tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-inv-2"><span class="sec-num" data-copy="INV.2">INV.2</span> 美術附圖與審閱狀態</h2>
+  <p>點選編號可查看各幕。素材候選、靜態稿待審均保留在審閱階段，只有已完成附圖才計入進度。</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>槽位編號</th><th>所屬模組</th><th>畫面與元件規格說明</th><th>目前狀態</th></tr></thead>
+      <tbody id="invArtTableBody"></tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-inv-3"><span class="sec-num" data-copy="INV.3">INV.3</span> 角色、模型與思考程度總對照表</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>角色</th><th>建議模型</th><th>思考程度</th><th>主導模組</th></tr></thead>
+      <tbody>
+        <tr><td><strong>架構總監 &amp; 教案系統師</strong></td><td><span class="badge b-purple">Gemini Neon</span></td><td><span class="badge b-err">XHigh</span> / <span class="badge b-accent">High</span></td><td>M01 契約定案、M06/M09 教案與跨領域原型</td></tr>
+        <tr><td><strong>UI 設計主任（審截圖）</strong></td><td><span class="badge b-purple">Gemini Neon</span>（視覺）</td><td><span class="badge b-accent">High</span></td><td>簽核全部 <code>ART-M01~M10</code> 附圖與雙主題截圖</td></tr>
+        <tr><td><strong>美術附圖專職 Agent</strong></td><td><span class="badge b-accent">高審美圖像/視覺模型</span></td><td><span class="badge b-accent">High</span></td><td>補齊 <code>INV.2</code> 所列附圖，逐階段確認風格</td></tr>
+        <tr><td><strong>前後端、3D、爬蟲主力程式師</strong></td><td><span class="badge b-ok">Gemini Helium</span></td><td><span class="badge b-err">XHigh</span> / <span class="badge b-accent">High</span> / <span class="badge b-cyan">Med</span></td><td>M01–M10 全量 Rust/TS/R3F/SQLite/爬蟲實作</td></tr>
+        <tr><td><strong>自動化 QA 與衛生清理員</strong></td><td><span class="badge b-ok">Helium</span> / <span class="badge b-cyan">Carbon</span></td><td><span class="badge b-cyan">Med</span> / <span class="badge b-muted">Low</span></td><td>單元數值轟炸、<code>verify:budgets</code>、<code>hygiene-check.sh</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec-h2" id="sec-inv-4"><span class="sec-num" data-copy="INV.4">INV.4</span> 操作工具列：進度匯出與重設</h2>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;margin:12px 0;">
+    <button class="ctrl-btn" id="exportProgressBtn" type="button">複製目前進度摘要 (Markdown)</button>
+    <button class="ctrl-btn" id="resetChecksBtn" type="button">重設本機勾選紀錄</button>
+  </div>
+</section>
+
+      <nav class="pager-nav" id="pagerNav">
+        <button class="pager-btn" id="prevBtn" type="button">← 上一頁</button>
+        <span id="pagerIndicator" style="font-family:var(--font-mono);color:var(--muted);font-size:14px;"></span>
+        <button class="pager-btn" id="nextBtn" type="button">下一頁 →</button>
+      </nav>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast">已複製</div>
+
+<script>
+(function () {
+  const PAGES = [
+    // Part A: Concept
+    { id: "c1", part: "concept", num: "01", title: "願景定位與專案診斷" },
+    { id: "c2", part: "concept", num: "02", title: "RPG 機制與學院世界觀" },
+    { id: "c3", part: "concept", num: "03", title: "日週月節奏、道具與手冊" },
+    { id: "c4", part: "concept", num: "04", title: "學習科學與 LEAM 評估" },
+    { id: "c5", part: "concept", num: "05", title: "Lore 生態連動與 L-Paper" },
+    { id: "c6", part: "concept", num: "06", title: "跨領域擴充、爬蟲與大師NPC" },
+    { id: "c7", part: "concept", num: "07", title: "技術選型：地端/語音/MedGemma" },
+    { id: "c8", part: "concept", num: "08", title: "多模型路由、衛生與雙層驗證" },
+    // Part B: 10 Execution Modules
+    { id: "m01", part: "exec", mod: "M01", deps: "無", num: "M01", title: "基礎建設、Schema 與衛生" },
+    { id: "m02", part: "exec", mod: "M02", deps: "M01", num: "M02", title: "純邏輯、12門禁與24關移植" },
+    { id: "m03", part: "exec", mod: "M03", deps: "M01, M02", num: "M03", title: "3D 數位學院主城與漫遊" },
+    { id: "m04", part: "exec", mod: "M04", deps: "M02, M03", num: "M04", title: "室內點讀、概念圖與終端" },
+    { id: "m05", part: "exec", mod: "M05", deps: "M01, M04", num: "M05", title: "受限地端 NPC 與語音系統" },
+    { id: "m06", part: "exec", mod: "M06", deps: "M02, M04, M05", num: "M06", title: "道具庫、思維閣、手冊與節奏" },
+    { id: "m07", part: "exec", mod: "M07", deps: "M02, M06", num: "M07", title: "LEAM 評估與數值不變量" },
+    { id: "m08", part: "exec", mod: "M08", deps: "M03, M05, M07", num: "M08", title: "LoreForge 全生態系串接" },
+    { id: "m09", part: "exec", mod: "M09", deps: "M05, M08", num: "M09", title: "論文NPC、MedGemma與演進" },
+    { id: "m10", part: "exec", mod: "M10", deps: "M01–M09", num: "M10", title: "精準E2E對帳、總清理與封板" },
+    // Part C: Master Inventory
+    { id: "inv", part: "inv", num: "INV", title: "整體盤點與即時進度中樞" }
+  ];
+
+  const sidebar = document.getElementById("sidebar");
+  const sidebarNav = document.getElementById("sidebarNav");
+  const prevBtn = document.getElementById("prevBtn");
+  const nextBtn = document.getElementById("nextBtn");
+  const pagerIndicator = document.getElementById("pagerIndicator");
+  const viewModeBtn = document.getElementById("viewModeBtn");
+  const themeSelect = document.getElementById("themeSelect");
+  const searchInput = document.getElementById("searchInput");
+  const searchResults = document.getElementById("searchResults");
+  const menuToggle = document.getElementById("menuToggle");
+  const toast = document.getElementById("toast");
+
+  let currentPageId = "c1";
+  let viewAll = false;
+  let activeFilter = "all";
+  const searchIndex = [];
+
+  function buildSidebar() {
+    sidebarNav.innerHTML = "";
+    const groups = [
+      { key: "concept", label: "Part A · 理念與選型篇", cls: "" },
+      { key: "exec", label: "Part B · 10 執行模組與附圖", cls: "exec" },
+      { key: "inv", label: "Part C · 整體盤點中樞", cls: "inv" }
+    ];
+
+    groups.forEach((g) => {
+      const groupPages = PAGES.filter((p) => p.part === g.key);
+      const header = document.createElement("div");
+      header.className = `nav-group-label ${g.cls}`;
+      header.dataset.group = g.key;
+      header.innerHTML = `<span>${g.label}</span><span>${groupPages.length}</span>`;
+      sidebarNav.appendChild(header);
+
+      groupPages.forEach((p) => {
+        const sec = document.getElementById(`page-${p.id}`);
+        if (!sec) return;
+        const wrap = document.createElement("div");
+        wrap.className = "nav-chapter";
+        wrap.dataset.page = p.id;
+        wrap.dataset.group = g.key;
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "nav-tab";
+        btn.innerHTML = `<span class="nav-num">${p.num}</span><span>${p.title}</span>${p.mod ? `<span class="nav-pct" data-nav-pct="${p.mod}">0%</span>` : ""}`;
+        btn.addEventListener("click", () => {
+          if (viewAll) sec.scrollIntoView({ behavior: "smooth" });
+          else switchPage(p.id, true);
+          sidebar.classList.remove("open");
+        });
+        wrap.appendChild(btn);
+
+        const sublist = document.createElement("div");
+        sublist.className = "nav-sublist";
+        sec.querySelectorAll("h2.sec-h2, h3.sec-h3").forEach((h) => {
+          const numEl = h.querySelector(".sec-num");
+          const num = numEl ? numEl.textContent.trim() : "";
+          const titleText = h.textContent.replace(num, "").trim();
+          const targetId = h.id || "";
+          const level = h.tagName === "H3" ? 3 : 2;
+          searchIndex.push({ pageId: p.id, num, title: titleText, targetId, haystack: `${p.num} ${num} ${titleText} ${p.title}`.toLowerCase() });
+
+          const a = document.createElement("a");
+          a.className = `nav-sublink level-${level}`;
+          a.innerHTML = `<span class="snum">${num}</span><span>${titleText}</span>`;
+          a.addEventListener("click", (e) => {
+            e.preventDefault();
+            jumpTo(p.id, targetId);
+            sidebar.classList.remove("open");
+          });
+          sublist.appendChild(a);
+        });
+        wrap.appendChild(sublist);
+        sidebarNav.appendChild(wrap);
+      });
+    });
+  }
+
+  function applyPartFilter(filter) {
+    activeFilter = filter;
+    document.querySelectorAll(".part-btn").forEach((b) => b.classList.toggle("active", b.dataset.filter === filter));
+    sidebarNav.querySelectorAll("[data-group]").forEach((el) => {
+      const g = el.dataset.group;
+      const show = filter === "all" || g === filter || (filter === "exec" && g === "inv");
+      el.style.display = show ? "" : "none";
+    });
+  }
+  document.querySelectorAll(".part-btn").forEach((b) => b.addEventListener("click", () => applyPartFilter(b.dataset.filter)));
+
+  function switchPage(pageId, scrollTop) {
+    const idx = PAGES.findIndex((p) => p.id === pageId);
+    if (idx === -1) return;
+    currentPageId = pageId;
+    document.querySelectorAll("section.chapter").forEach((s) => s.classList.toggle("active", s.dataset.page === pageId));
+    sidebarNav.querySelectorAll(".nav-chapter").forEach((n) => {
+      const isCur = n.dataset.page === pageId;
+      n.classList.toggle("open", isCur);
+      n.querySelector(".nav-tab").classList.toggle("active", isCur);
+    });
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === PAGES.length - 1;
+    pagerIndicator.textContent = `${PAGES[idx].num} · ${PAGES[idx].title}（${idx + 1} / ${PAGES.length}）`;
+    try { localStorage.setItem("lc_course_plan_page", pageId); } catch (_) {}
+    if (scrollTop) window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function jumpTo(pageId, targetId) {
+    if (!viewAll) switchPage(pageId, false);
+    if (targetId) {
+      requestAnimationFrame(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+          el.style.outline = "2px solid var(--accent-text)";
+          el.style.outlineOffset = "6px";
+          setTimeout(() => { el.style.outline = ""; }, 1600);
+        }
+      });
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  // Clickable cross-reference pills
+  document.addEventListener("click", (e) => {
+    const pill = e.target.closest(".ref-pill");
+    if (pill && pill.dataset.jump) {
+      e.preventDefault();
+      jumpTo(pill.dataset.jump, pill.dataset.target || "");
+    }
+  });
+
+  prevBtn.addEventListener("click", () => {
+    const idx = PAGES.findIndex((p) => p.id === currentPageId);
+    if (idx > 0) switchPage(PAGES[idx - 1].id, true);
+  });
+  nextBtn.addEventListener("click", () => {
+    const idx = PAGES.findIndex((p) => p.id === currentPageId);
+    if (idx < PAGES.length - 1) switchPage(PAGES[idx + 1].id, true);
+  });
+
+  viewModeBtn.addEventListener("click", () => {
+    viewAll = !viewAll;
+    document.body.classList.toggle("view-all", viewAll);
+    viewModeBtn.classList.toggle("active", viewAll);
+    viewModeBtn.textContent = viewAll ? "返回分頁" : "展開全章";
+    sidebarNav.querySelectorAll(".nav-chapter").forEach((n) => n.classList.toggle("open", viewAll || n.dataset.page === currentPageId));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+
+  function applyTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    document.documentElement.setAttribute("data-mode", t === "giftbox" ? "light" : "dark");
+    themeSelect.value = t;
+    try { localStorage.setItem("lc_course_plan_theme", t); } catch (_) {}
+  }
+  themeSelect.addEventListener("change", (e) => applyTheme(e.target.value));
+
+  // Search
+  searchInput.addEventListener("input", () => {
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) { searchResults.classList.remove("open"); searchResults.innerHTML = ""; return; }
+    const matches = searchIndex.filter((it) => it.haystack.includes(q)).slice(0, 15);
+    searchResults.innerHTML = matches.length
+      ? matches.map((m) => `<div class="search-item" data-p="${m.pageId}" data-t="${m.targetId}"><span class="num">${m.num}</span><span>${m.title}</span></div>`).join("")
+      : `<div class="search-item" style="color:var(--muted);cursor:default;">找不到符合「${q}」的章節</div>`;
+    searchResults.querySelectorAll(".search-item[data-p]").forEach((el) => {
+      el.addEventListener("click", () => { jumpTo(el.dataset.p, el.dataset.t); searchResults.classList.remove("open"); });
+    });
+    searchResults.classList.add("open");
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".search-wrap")) searchResults.classList.remove("open"); });
+
+  // Copy section number
+  let toastTimer = null;
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove("show"), 1900);
+  }
+  document.addEventListener("click", (e) => {
+    const badge = e.target.closest(".sec-num");
+    if (!badge) return;
+    const label = `§${badge.dataset.copy || badge.textContent.trim()}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(label).then(() => showToast(`已複製 ${label}，可直接點號修改`)).catch(() => showToast(label));
+    } else showToast(label);
+  });
+
+  // Compute real-time progress across all 10 modules & Art Slots
+  function recalcDashboard() {
+    let totalDev = 0, doneDev = 0, totalVer = 0, doneVer = 0, totalArt = 0, doneArt = 0;
+    const modRows = [];
+
+    PAGES.filter((p) => p.mod).forEach((p) => {
+      const box = document.querySelector(`[data-mod-checks="${p.mod}"]`);
+      const items = box ? Array.from(box.querySelectorAll(".check-item")) : [];
+      const devItems = items.filter((i) => i.dataset.kind === "dev");
+      const verItems = items.filter((i) => i.dataset.kind === "verify");
+      const dDone = devItems.filter((i) => i.querySelector("input").checked).length;
+      const vDone = verItems.filter((i) => i.querySelector("input").checked).length;
+
+      const slots = Array.from(document.querySelectorAll(`figure.art-slot[data-module="${p.mod}"]`));
+      const aDone = slots.filter((s) => s.dataset.status === "done").length;
+
+      totalDev += devItems.length; doneDev += dDone;
+      totalVer += verItems.length; doneVer += vDone;
+      totalArt += slots.length; doneArt += aDone;
+
+      const dPct = devItems.length ? Math.round((dDone / devItems.length) * 100) : 100;
+      const vPct = verItems.length ? Math.round((vDone / verItems.length) * 100) : 100;
+      const aPct = slots.length ? Math.round((aDone / slots.length) * 100) : 100;
+      const allPct = items.length ? Math.round(((dDone + vDone) / items.length) * 100) : 0;
+
+      const strip = document.querySelector(`[data-mod-strip="${p.mod}"]`);
+      if (strip) {
+        strip.innerHTML = `
+          <div class="prog-box"><div class="prog-head"><span>實作進度 (${dDone}/${devItems.length})</span><span>${dPct}%</span></div><div class="prog-track"><div class="prog-fill" style="width:${dPct}%"></div></div></div>
+          <div class="prog-box"><div class="prog-head"><span>驗證通過 (${vDone}/${verItems.length})</span><span>${vPct}%</span></div><div class="prog-track"><div class="prog-fill ok" style="width:${vPct}%"></div></div></div>
+          <div class="prog-box"><div class="prog-head"><span>美術附圖 (${aDone}/${slots.length})</span><span>${aPct}%</span></div><div class="prog-track"><div class="prog-fill accent" style="width:${aPct}%"></div></div></div>
+        `;
+      }
+      const navPct = document.querySelector(`[data-nav-pct="${p.mod}"]`);
+      if (navPct) navPct.textContent = `${allPct}%`;
+
+      modRows.push(`<tr>
+        <td><a class="ref-pill" data-jump="${p.id}">${p.mod}</a></td>
+        <td><strong>${p.title}</strong></td>
+        <td><code>${p.deps}</code></td>
+        <td>${dDone}/${devItems.length} (${dPct}%)</td>
+        <td>${vDone}/${verItems.length} (${vPct}%)</td>
+        <td>${aDone}/${slots.length} ${aDone === slots.length ? '<span class="badge b-ok">齊全</span>' : '<span class="badge b-warn">待補</span>'}</td>
+      </tr>`);
+    });
+
+    const gDevPct = totalDev ? Math.round((doneDev / totalDev) * 100) : 0;
+    const gVerPct = totalVer ? Math.round((doneVer / totalVer) * 100) : 0;
+    const gArtPct = totalArt ? Math.round((doneArt / totalArt) * 100) : 0;
+
+    document.getElementById("gmDev").textContent = `${gDevPct}%`;
+    document.getElementById("gmVer").textContent = `${gVerPct}%`;
+    document.getElementById("gmArt").textContent = `${doneArt}/${totalArt}`;
+    document.getElementById("invDevPct").textContent = `${gDevPct}%`;
+    document.getElementById("invDevCnt").textContent = `${doneDev} / ${totalDev} 項`;
+    document.getElementById("invVerPct").textContent = `${gVerPct}%`;
+    document.getElementById("invVerCnt").textContent = `${doneVer} / ${totalVer} 項`;
+    document.getElementById("invArtPct").textContent = `${gArtPct}%`;
+    document.getElementById("invArtCnt").textContent = `${doneArt} / ${totalArt} 張槽位`;
+    document.getElementById("invModuleTableBody").innerHTML = modRows.join("");
+
+    // Populate Art Slot Inventory
+    const allSlots = Array.from(document.querySelectorAll("figure.art-slot"));
+    document.getElementById("invArtTableBody").innerHTML = allSlots.map((s) => {
+      const id = s.dataset.slotId;
+      const mod = s.dataset.module;
+      const pageId = mod.toLowerCase();
+      const title = s.querySelector(".art-slot-id").textContent.replace(id, "").replace(/^\s*·\s*/, "");
+      const status = s.dataset.status;
+      const label = s.querySelector(".art-badge").textContent.trim();
+      s.id = id;
+      return `<tr>
+        <td><a class="ref-pill" href="#${id}" data-jump="${pageId}" data-target="${id}">${id}</a></td>
+        <td><a class="ref-pill" data-jump="${pageId}">${mod}</a></td>
+        <td>${title}</td>
+        <td><span class="badge ${status === "done" ? "b-ok" : status === "todo" ? "b-warn" : "b-cyan"}">${label}</span></td>
+      </tr>`;
+    }).join("");
+  }
+
+  // Persist checkboxes
+  document.querySelectorAll('input[type="checkbox"][data-chk]').forEach((box) => {
+    const key = `lc_course_chk_${box.dataset.chk}`;
+    try {
+      if (localStorage.getItem(key) === "1") {
+        box.checked = true;
+        box.closest(".check-item").classList.add("checked");
+      }
+    } catch (_) {}
+    box.addEventListener("change", () => {
+      box.closest(".check-item").classList.toggle("checked", box.checked);
+      try { localStorage.setItem(key, box.checked ? "1" : "0"); } catch (_) {}
+      recalcDashboard();
+    });
+  });
+
+  document.getElementById("exportProgressBtn").addEventListener("click", () => {
+    const lines = ["# L-Course 進度快照", `- 實作：${document.getElementById("invDevCnt").textContent} (${document.getElementById("invDevPct").textContent})`, `- 驗證：${document.getElementById("invVerCnt").textContent} (${document.getElementById("invVerPct").textContent})`, `- 美術附圖：${document.getElementById("invArtCnt").textContent}`];
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(lines.join("\n")).then(() => showToast("已複製 Markdown 進度快照"));
+    }
+  });
+  document.getElementById("resetChecksBtn").addEventListener("click", () => {
+    document.querySelectorAll('input[type="checkbox"][data-chk]').forEach((b) => {
+      b.checked = false;
+      b.closest(".check-item").classList.remove("checked");
+      try { localStorage.removeItem(`lc_course_chk_${b.dataset.chk}`); } catch (_) {}
+    });
+    recalcDashboard();
+    showToast("已重設本機勾選紀錄");
+  });
+
+  menuToggle.addEventListener("click", () => sidebar.classList.toggle("open"));
+
+  buildSidebar();
+  recalcDashboard();
+  try {
+    const savedTheme = localStorage.getItem("lc_course_plan_theme");
+    if (savedTheme) applyTheme(savedTheme);
+    const savedPage = localStorage.getItem("lc_course_plan_page");
+    if (savedPage && PAGES.some((p) => p.id === savedPage)) currentPageId = savedPage;
+  } catch (_) {}
+  switchPage(currentPageId, false);
+  function openProof(id) {
+    const shot = document.getElementById(id);
+    if (!shot?.matches("figure.art-slot")) return;
+    const page = shot.closest(".chapter");
+    if (!viewAll) switchPage(page.dataset.page, false);
+    sidebar.classList.remove("open");
+    requestAnimationFrame(() => shot.scrollIntoView({block: "start", behavior: "instant"}));
+  }
+  document.querySelector("[data-preview]").addEventListener("click", (event) => {
+    event.preventDefault();
+    openProof("ART-M03-02");
+  });
+  window.addEventListener("hashchange", () => openProof(location.hash.slice(1)));
+  openProof(location.hash.slice(1));
+})();
+</script>
+</body>
+</html>
