@@ -15,10 +15,12 @@
 
 pub mod arxiv;
 pub mod bibtex;
+pub mod europe_pmc;
 pub mod http;
 pub mod openalex;
 pub mod reader;
 pub mod s2;
+pub mod unpaywall;
 pub mod venue;
 
 use std::collections::HashMap;
@@ -226,8 +228,10 @@ impl Pace {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub user_agent: String,
-    /// OpenAlex's optional `mailto` (its "polite pool"). None by default: the author decides.
+    /// OpenAlex's optional `mailto` (legacy polite pool).
     pub mailto: Option<String>,
+    /// OpenAlex 2026 API key (`Authorization: Bearer <key>`, from keychain).
+    pub openalex_api_key: Option<String>,
     /// Semantic Scholar's optional `x-api-key` (from the keychain, never from a file here).
     pub s2_api_key: Option<String>,
     pub sources: Vec<Source>,
@@ -243,6 +247,7 @@ impl Default for Config {
         Self {
             user_agent: DEFAULT_USER_AGENT.into(),
             mailto: None,
+            openalex_api_key: None,
             s2_api_key: None,
             sources: Source::ALL.to_vec(),
             pace: Pace::default(),
@@ -299,6 +304,11 @@ impl Client {
 
     /// Wait for the source's pause, send, retry 429 / 503 with backoff.
     async fn call(&self, src: Source, mut req: Request) -> Result<Option<Response>, Error> {
+        if src == Source::OpenAlex
+            && let Some(k) = self.cfg.openalex_api_key.as_deref().filter(|k| !k.is_empty())
+        {
+            req = req.header("Authorization", &format!("Bearer {k}"));
+        }
         if src == Source::SemanticScholar
             && let Some(k) = self.cfg.s2_api_key.as_deref().filter(|k| !k.is_empty()) {
                 req = req.header("x-api-key", k);

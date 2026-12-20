@@ -21,6 +21,35 @@ pub fn paper_url(id: &str) -> String {
     crate::url_with(&format!("{BASE}/paper/{id}"), &[("fields", FIELDS.into())])
 }
 
+/// Stage-1 lightweight scholar search (avoids 10 MB payload blowup).
+pub fn author_search_url(query: &str, limit: usize) -> String {
+    crate::url_with(
+        &format!("{BASE}/author/search"),
+        &[("query", query.to_string()), ("limit", limit.clamp(1, 20).to_string()), ("fields", "name,paperCount,citationCount,hIndex".into())],
+    )
+}
+
+/// Stage-1 lightweight author paper list (client-side sort, no embeddings).
+pub fn author_papers_url(author_id: &str, limit: usize) -> String {
+    crate::url_with(
+        &format!("{BASE}/author/{author_id}/papers"),
+        &[("limit", limit.clamp(1, 1000).to_string()), ("fields", "paperId,title,year,citationCount,influentialCitationCount,externalIds,isOpenAccess,openAccessPdf".into())],
+    )
+}
+
+/// Stage-2 enrichment batch endpoint (<= 500 IDs per request) including `tldr` & `influentialCitationCount`.
+pub fn batch_url() -> String {
+    crate::url_with(
+        &format!("{BASE}/paper/batch"),
+        &[("fields", format!("{FIELDS},influentialCitationCount,tldr"))],
+    )
+}
+
+pub fn batch_body(paper_ids: &[String]) -> Value {
+    let ids: Vec<&String> = paper_ids.iter().take(500).collect();
+    serde_json::json!({ "ids": ids })
+}
+
 /// `{ data: [paper…] }` or one paper.
 pub fn parse(v: &Value) -> Vec<Record> {
     match v.get("data").and_then(Value::as_array) {

@@ -29,6 +29,78 @@ pub fn doi_url(doi: &str, mailto: Option<&str>) -> String {
     crate::url_with(&format!("{BASE}/works/doi:{}", norm_doi(doi)), &with_mailto(Vec::new(), mailto))
 }
 
+/// 2026 Author disambiguation search (`/authors?filter=display_name.search:...`).
+pub fn author_search_url(name: &str, limit: usize, mailto: Option<&str>) -> String {
+    crate::url_with(
+        &format!("{BASE}/authors"),
+        &with_mailto(
+            vec![
+                ("filter", format!("display_name.search:{}", name.trim())),
+                ("per-page", limit.clamp(1, 25).to_string()),
+            ],
+            mailto,
+        ),
+    )
+}
+
+/// Dual-track scholar corpus — Track A: Top-N most cited classics (`sort=cited_by_count:desc`).
+pub fn author_top_cited_url(author_id: &str, limit: usize, mailto: Option<&str>) -> String {
+    let clean = author_id.trim().trim_start_matches("https://openalex.org/");
+    crate::url_with(
+        &format!("{BASE}/works"),
+        &with_mailto(
+            vec![
+                ("filter", format!("authorships.author.id:{clean}")),
+                ("sort", "cited_by_count:desc".into()),
+                ("per-page", limit.clamp(1, 50).to_string()),
+            ],
+            mailto,
+        ),
+    )
+}
+
+/// Dual-track scholar corpus — Track B: Top-N latest frontier papers (`sort=publication_date:desc`).
+pub fn author_recent_url(author_id: &str, limit: usize, mailto: Option<&str>) -> String {
+    let clean = author_id.trim().trim_start_matches("https://openalex.org/");
+    crate::url_with(
+        &format!("{BASE}/works"),
+        &with_mailto(
+            vec![
+                ("filter", format!("authorships.author.id:{clean}")),
+                ("sort", "publication_date:desc".into()),
+                ("per-page", limit.clamp(1, 50).to_string()),
+            ],
+            mailto,
+        ),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AuthorHit {
+    pub id: String,
+    pub display_name: String,
+    pub orcid: Option<String>,
+    pub works_count: u64,
+    pub cited_by_count: u64,
+}
+
+pub fn parse_authors(v: &Value) -> Vec<AuthorHit> {
+    let Some(list) = v.get("results").and_then(Value::as_array) else { return vec![] };
+    list.iter()
+        .filter_map(|a| {
+            let id = str_of(a.get("id"))?.trim_start_matches("https://openalex.org/").to_string();
+            let display_name = str_of(a.get("display_name"))?;
+            Some(AuthorHit {
+                id,
+                display_name,
+                orcid: str_of(a.get("orcid")),
+                works_count: a.get("works_count").and_then(Value::as_u64).unwrap_or(0),
+                cited_by_count: a.get("cited_by_count").and_then(Value::as_u64).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
 /// `{ results: [work…] }` (a list) or one work.
 pub fn parse(v: &Value) -> Vec<Record> {
     match v.get("results").and_then(Value::as_array) {
