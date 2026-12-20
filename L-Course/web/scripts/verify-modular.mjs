@@ -115,6 +115,38 @@ try {
   await page.locator("#manual-margin-note").fill("D 項阻尼抑制振盪；負重改變時先查連桿剛度。");
   await page.waitForTimeout(200);
   await page.screenshot({ path: path.join(outDir, "06-manual-robotics-light.png") });
+  await page.evaluate(() => window.__MODULAR_WORLD__.openManual(false));
+
+  // 7. Review & LEAM & Lore Bridge (Course->Chron Study Plan) & Obra Dinn Rumor Board
+  await page.evaluate(() => {
+    window.__MODULAR_WORLD__.setDistrict("k8s-campaign");
+    window.__MODULAR_WORLD__.setTheme(true);
+    window.__MODULAR_WORLD__.openReview(true);
+  });
+  await page.waitForTimeout(300);
+  await page.getByRole("button", { name: "顯示解答" }).click();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(outDir, "08-review-fsrs.png") });
+
+  await page.getByRole("button", { name: "記得" }).click();
+  await page.waitForTimeout(200);
+  const sRev = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(sRev.reviewedCount, 1);
+
+  await page.getByRole("button", { name: "學習分析" }).click();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outDir, "09-leam-heatmap.png") });
+
+  await page.getByRole("button", { name: "Lore 連動" }).click();
+  await page.waitForTimeout(250);
+  await page.locator("#chron-deadline").fill("2027-01-15");
+  await page.getByRole("button", { name: "建立 L-Chron 計畫" }).click();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outDir, "10-lore-chron-plan.png") });
+
+  await page.getByRole("button", { name: "概念連線" }).click();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outDir, "11-rumor-triple-lock.png") });
 
   assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join("; ")}`);
   console.log(
@@ -124,6 +156,7 @@ try {
       walkedInto: s1.buildingTitle,
       decodedCount: sDiag.decodedCount,
       roboticsOk: sRob.validation.passed,
+      reviewedCount: sRev.reviewedCount,
     }),
   );
 } finally {

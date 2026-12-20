@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DistrictBlueprint, FixtureAnchor, LayoutPreset } from "../../../contracts/types";
 import { DISTRICT_OPTIONS, fetchDistrictBlueprint } from "./blueprintData";
 import { ModularWorldScene } from "./ModularWorldScene";
+import { ReviewLorePanel, type ChronPlanResult, type EvoStatus } from "./ReviewLorePanel";
 import { InventoryPanel, ManualPanel, NpcDialogueModal, QuestPanel } from "./RpgPanels";
 import {
   DISTRICT_DIALOGUES,
@@ -12,17 +13,9 @@ import {
   buildDistrictQuests,
   type NpcOption,
 } from "./rpgData";
+import { BUILDING_STAGES, type TacticalStepDef } from "./stageCatalog";
 
-interface TacticalStep {
-  id: string;
-  label: string;
-  activeNode: "control" | "workers" | "both";
-  prereqHint?: string;
-  socraticQuestion: string;
-  output: string;
-}
-
-const SYSTEMS_STEPS: TacticalStep[] = [
+const SYSTEMS_STEPS: TacticalStepDef[] = [
   {
     id: "inspect",
     label: "檢查節點狀態",
@@ -48,7 +41,7 @@ const SYSTEMS_STEPS: TacticalStep[] = [
   },
 ];
 
-const ROBOTICS_STEPS: TacticalStep[] = [
+const ROBOTICS_STEPS: TacticalStepDef[] = [
   {
     id: "fk-check",
     label: "核對連桿座標與正運動學",
@@ -74,7 +67,7 @@ const ROBOTICS_STEPS: TacticalStep[] = [
   },
 ];
 
-const MEDICAL_STEPS: TacticalStep[] = [
+const MEDICAL_STEPS: TacticalStepDef[] = [
   {
     id: "window",
     label: "調整腦實質灰階窗位",
@@ -100,7 +93,8 @@ const MEDICAL_STEPS: TacticalStep[] = [
   },
 ];
 
-type OverlayMode = "none" | "scene" | "quest" | "inventory" | "manual" | "dialogue" | "console";
+type OverlayMode = "none" | "scene" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console";
+type TimePhase = "morning" | "afternoon" | "dusk" | "night";
 
 interface PendingReward {
   id: string;
@@ -116,8 +110,10 @@ declare global {
       setLayout: (layout: LayoutPreset) => void;
       setDistrict: (id: string) => void;
       setTheme: (dark: boolean) => void;
+      setTimePhase: (phase: TimePhase) => void;
       openDrawer: (open: boolean) => void;
       openQuest: (open: boolean) => void;
+      openReview: (open: boolean) => void;
       openManual: (open: boolean) => void;
       openDialogue: (open: boolean) => void;
       selectFixtureByRole: (role: string) => void;
@@ -139,6 +135,7 @@ export function ModularApp() {
   const [districtId, setDistrictId] = useState("k8s-campaign");
   const [layout, setLayout] = useState<LayoutPreset>("linear-avenue");
   const [darkMode, setDarkMode] = useState(true);
+  const [timePhase, setTimePhase] = useState<TimePhase>("night");
 
   const [blueprint, setBlueprint] = useState<DistrictBlueprint | null>(null);
   const [overlay, setOverlay] = useState<OverlayMode>("none");
@@ -147,13 +144,18 @@ export function ModularApp() {
   const [selectedFixture, setSelectedFixture] = useState<FixtureAnchor | null>(null);
   const [selectedAccent, setSelectedAccent] = useState<string | null>(null);
 
-  // Core RPG State (persisted per district across panel closes!)
+  // Core RPG + Review State
   const [completedStepIdx, setCompletedStepIdx] = useState(0);
   const [terminalText, setTerminalText] = useState<string>("點擊下方指令依序排查叢集異常。");
   const [stageClearedByDistrict, setStageClearedByDistrict] = useState<Record<string, boolean>>({});
   const [talkedByDistrict, setTalkedByDistrict] = useState<Record<string, boolean>>({});
-  const [pickedOptionByDistrict, setPickedOptionByDistrict] = useState<Record<string, string | null>>({});
+  const [pickedOptionByKey, setPickedOptionByKey] = useState<Record<string, string | null>>({});
   const [inspectedFixturesByDistrict, setInspectedFixturesByDistrict] = useState<Record<string, string[]>>({});
+  const [reviewedCardIds, setReviewedCardIds] = useState<string[]>([]);
+  const [tripleLockSolvedByDistrict, setTripleLockSolvedByDistrict] = useState<Record<string, boolean>>({});
+  const [chronPlanByDistrict, setChronPlanByDistrict] = useState<Record<string, ChronPlanResult | null>>({});
+  const [paperExportedByDistrict, setPaperExportedByDistrict] = useState<Record<string, boolean>>({});
+  const [evoStatusByDistrict, setEvoStatusByDistrict] = useState<Record<string, EvoStatus>>({});
   const [pendingReward, setPendingReward] = useState<PendingReward | null>(null);
 
   const [ownedItemIds, setOwnedItemIds] = useState<string[]>(DEFAULT_OWNED_IDS);
@@ -191,23 +193,39 @@ export function ModularApp() {
   const inspectedRoles = inspectedFixturesByDistrict[districtId] ?? [];
   const rpgToolsUnlocked = hasEnteredHere || talkedToMentor || stageCleared;
 
-  const steps = isMedical ? MEDICAL_STEPS : isRobotics ? ROBOTICS_STEPS : SYSTEMS_STEPS;
-  const dialogueScenario = DISTRICT_DIALOGUES[districtId] ?? DISTRICT_DIALOGUES["k8s-campaign"];
+  // Dynamic building-specific stage content (M04-01: stepping into 宣告工坊 / 容器機房 / 自癒實驗室 / 閘道橋 loads that building's real K8s stage!)
+  const dynamicBuildingStage = buildingTitle ? BUILDING_STAGES[buildingTitle] ?? null : null;
+  const activeStageKey = dynamicBuildingStage ? `${districtId}:${dynamicBuildingStage.stageId}` : districtId;
+
+  const steps: TacticalStepDef[] = dynamicBuildingStage
+    ? dynamicBuildingStage.steps
+    : isMedical
+      ? MEDICAL_STEPS
+      : isRobotics
+        ? ROBOTICS_STEPS
+        : SYSTEMS_STEPS;
+  const dialogueScenario =
+    dynamicBuildingStage?.dialogue ?? DISTRICT_DIALOGUES[districtId] ?? DISTRICT_DIALOGUES["k8s-campaign"];
   const manualEntries = DISTRICT_MANUAL_ENTRIES[districtId] ?? DISTRICT_MANUAL_ENTRIES["k8s-campaign"];
   const farBridges = DISTRICT_FAR_BRIDGES[districtId] ?? DISTRICT_FAR_BRIDGES["k8s-campaign"];
   const quests = buildDistrictQuests(districtId, talkedToMentor, inspectedRoles.length, stageCleared);
   const primaryBuildingName = blueprint?.buildings[0]?.title ?? "首棟建築";
+  const districtOpt = DISTRICT_OPTIONS.find((d) => d.id === districtId) ?? DISTRICT_OPTIONS[0];
 
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = darkMode ? "ice" : "blueberry";
     root.dataset.mode = darkMode ? "dark" : "light";
     sceneRef.current?.applyTheme(darkMode);
+    setTimePhase(darkMode ? "night" : "afternoon");
   }, [darkMode]);
 
   useEffect(() => {
     const blocksInput = overlay !== "none";
+    const heavyOverlay =
+      overlay === "inventory" || overlay === "manual" || overlay === "review" || overlay === "console";
     sceneRef.current?.setInputEnabled(!blocksInput);
+    sceneRef.current?.setOverlayPaused(heavyOverlay);
   }, [overlay]);
 
   useEffect(() => {
@@ -218,18 +236,22 @@ export function ModularApp() {
   }, [equippedOutfitId]);
 
   useEffect(() => {
-    const cleared = Boolean(stageClearedByDistrict[districtId]);
+    const cleared = !dynamicBuildingStage && Boolean(stageClearedByDistrict[districtId]);
     setCompletedStepIdx(cleared ? steps.length : 0);
     setTerminalText(
-      isMedical
-        ? "點擊下方步驟依序完成切片判讀。"
-        : isRobotics
-          ? "點擊下方步驟依序完成閉迴路控制調校。"
-          : "點擊下方指令依序排查叢集異常。",
+      dynamicBuildingStage
+        ? `目前位於「${dynamicBuildingStage.stageTitle}」，點擊下方步驟依序驗證。`
+        : isMedical
+          ? "點擊下方步驟依序完成切片判讀。"
+          : isRobotics
+            ? "點擊下方步驟依序完成閉迴路控制調校。"
+            : "點擊下方指令依序排查叢集異常。",
     );
     setPendingReward(null);
-    sceneRef.current?.setStageCleared(cleared);
-  }, [districtId, isMedical, isRobotics]);
+    if (!dynamicBuildingStage) {
+      sceneRef.current?.setStageCleared(cleared);
+    }
+  }, [districtId, activeStageKey, isMedical, isRobotics]);
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -289,6 +311,11 @@ export function ModularApp() {
     if (opt) setLayout(opt.defaultLayout);
   };
 
+  const handleChangeTimePhase = (phase: TimePhase) => {
+    setTimePhase(phase);
+    sceneRef.current?.setTimePhase(phase);
+  };
+
   const finishStage = () => {
     setCompletedStepIdx(steps.length);
     setStageClearedByDistrict((prev) => ({ ...prev, [districtId]: true }));
@@ -317,13 +344,15 @@ export function ModularApp() {
       id: rewardItem.id,
       name: rewardItem.name,
       image: rewardItem.image,
-      note: isMedical
-        ? "完成首次影像判讀，已接通相鄰對照室電力。"
-        : isRobotics
-          ? "完成閉迴路與重力前饋調校，已接通阻尼實驗室光纖。"
-          : equippedCyberware
-            ? "已修復節點危機（輔助義體模式；下次切回裸考可計入精通認證）。"
-            : "裸考修復節點排程危機！街道光纖已點亮下一棟建築，思維閣內化進度 +1。",
+      note: dynamicBuildingStage
+        ? `已完成「${dynamicBuildingStage.stageTitle}」實戰驗證，鄰近建築光纖供電已加強。`
+        : isMedical
+          ? "完成首次影像判讀，已接通相鄰對照室電力。"
+          : isRobotics
+            ? "完成閉迴路與重力前饋調校，已接通阻尼實驗室光纖。"
+            : equippedCyberware
+              ? "已修復節點危機（輔助義體模式；下次切回裸考可計入精通認證）。"
+              : "裸考修復節點排程危機！街道光纖已點亮下一棟建築，思維閣內化進度 +1。",
     });
 
     void fetch("/api/cmd", {
@@ -332,7 +361,7 @@ export function ModularApp() {
       body: JSON.stringify({
         cmd: "complete_stage",
         districtId,
-        stageId: blueprint?.buildings[0]?.stageId ?? `${districtId}-01`,
+        stageId: dynamicBuildingStage?.stageId ?? blueprint?.buildings[0]?.stageId ?? `${districtId}-01`,
         buildingId: blueprint?.buildings[0]?.buildingId ?? "d01",
         scorePct: 100,
         usedCyberware: equippedCyberware,
@@ -361,7 +390,7 @@ export function ModularApp() {
   };
 
   const handleNpcOption = (opt: NpcOption) => {
-    setPickedOptionByDistrict((prev) => ({ ...prev, [districtId]: opt.id }));
+    setPickedOptionByKey((prev) => ({ ...prev, [activeStageKey]: opt.id }));
     if (opt.decodesTerms?.length) {
       setDecodedTerms((prev) => Array.from(new Set([...prev, ...opt.decodesTerms!])));
     }
@@ -371,6 +400,20 @@ export function ModularApp() {
     if (opt.outcome === "correct") {
       setTalkedByDistrict((prev) => ({ ...prev, [districtId]: true }));
     }
+  };
+
+  const handleRateReviewCard = (cardId: string, term: string, rating: 1 | 2 | 3 | 4, _nextDays: number) => {
+    setReviewedCardIds((prev) => (prev.includes(cardId) ? prev : [...prev, cardId]));
+    void fetch("/api/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cmd: "review_fsrs",
+        districtId,
+        termKey: `${districtId}|${term}`,
+        rating,
+      }),
+    }).catch(() => {});
   };
 
   const handleUseSocraticLens = () => {
@@ -399,8 +442,10 @@ export function ModularApp() {
       setLayout: (l) => setLayout(l),
       setDistrict: (id) => handleSelectDistrict(id),
       setTheme: (d) => setDarkMode(d),
+      setTimePhase: (p) => handleChangeTimePhase(p),
       openDrawer: (o) => setOverlay(o ? "scene" : "none"),
       openQuest: (o) => setOverlay(o ? "quest" : "none"),
+      openReview: (o) => setOverlay(o ? "review" : "none"),
       openManual: (o) => setOverlay(o ? "manual" : "none"),
       openDialogue: (o) => setOverlay(o ? "dialogue" : "none"),
       selectFixtureByRole: (role) => {
@@ -416,13 +461,17 @@ export function ModularApp() {
       getState: () => ({
         districtId,
         layout,
+        timePhase,
         overlay,
         buildingTitle,
+        activeStageId: dynamicBuildingStage?.stageId ?? `${districtId}-01`,
         rpgToolsUnlocked,
         stageCleared,
         talkedToMentor,
         inspectedCount: inspectedRoles.length,
-        pickedOptionId: pickedOptionByDistrict[districtId] ?? null,
+        reviewedCount: reviewedCardIds.length,
+        tripleLockSolved: Boolean(tripleLockSolvedByDistrict[districtId]),
+        pickedOptionId: pickedOptionByKey[activeStageKey] ?? null,
         ownedCount: ownedItemIds.length,
         decodedCount: decodedTerms.length,
         equippedCyberware,
@@ -435,13 +484,18 @@ export function ModularApp() {
     blueprint,
     districtId,
     layout,
+    timePhase,
     overlay,
     buildingTitle,
+    activeStageKey,
+    dynamicBuildingStage,
     rpgToolsUnlocked,
     stageCleared,
     talkedToMentor,
     inspectedRoles.length,
-    pickedOptionByDistrict,
+    reviewedCardIds.length,
+    tripleLockSolvedByDistrict,
+    pickedOptionByKey,
     ownedItemIds.length,
     decodedTerms.length,
     equippedCyberware,
@@ -450,7 +504,7 @@ export function ModularApp() {
 
   const fixtureDescription = (() => {
     if (!selectedFixture) return "";
-    if (!isMedical && !isRobotics && selectedFixture.role === "worker-cluster") {
+    if (!isMedical && !isRobotics && !dynamicBuildingStage && selectedFixture.role === "worker-cluster") {
       return stageCleared
         ? "兩座工作節點皆已恢復穩定，正承接控制平面派發的工作負載。"
         : "右側第二座工作節點正在發出異常閃爍，可先請教導師或前往中央全息操作台排查。";
@@ -492,6 +546,14 @@ export function ModularApp() {
             <button
               type="button"
               className="hud-btn"
+              aria-expanded={overlay === "review"}
+              onClick={() => toggleOverlay("review")}
+            >
+              複習
+            </button>
+            <button
+              type="button"
+              className="hud-btn"
               aria-expanded={overlay === "inventory"}
               onClick={() => toggleOverlay("inventory")}
             >
@@ -521,9 +583,9 @@ export function ModularApp() {
         </button>
       </div>
 
-      {/* Compact Scene Switcher Drawer */}
+      {/* Compact Scene Switcher Drawer (4 Districts + 3 Layouts + 4 Time Phases) */}
       {overlay === "scene" && blueprint && (
-        <aside className="kit-drawer scene-drawer" aria-label="切換課程與街區排法">
+        <aside className="kit-drawer scene-drawer" aria-label="切換課程、排法與時段">
           <div className="kit-drawer-close-row">
             <span className="kit-label">課程特區</span>
             <button type="button" className="icon-close" aria-label="關閉" onClick={() => setOverlay("none")}>
@@ -566,6 +628,30 @@ export function ModularApp() {
               ))}
             </div>
           </div>
+
+          <div className="kit-group">
+            <span className="kit-label">學院時段</span>
+            <div className="seg-row four-col">
+              {(
+                [
+                  ["morning", "晨"],
+                  ["afternoon", "午"],
+                  ["dusk", "暮"],
+                  ["night", "夜"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="seg-btn"
+                  aria-pressed={timePhase === id}
+                  onClick={() => handleChangeTimePhase(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </aside>
       )}
 
@@ -584,6 +670,34 @@ export function ModularApp() {
           }}
           onStartDialogue={() => setOverlay("dialogue")}
           onOpenConsole={() => setOverlay("console")}
+        />
+      )}
+
+      {/* Review, LEAM Heatmap, Lore Bridge (Course->Chron / Paper / Evolution) & Rumor Triple-Lock */}
+      {overlay === "review" && (
+        <ReviewLorePanel
+          districtId={districtId}
+          districtTitle={blueprint?.title ?? districtOpt.title}
+          stageTitles={districtOpt.buildings.map((b) => ({ stageId: b.stageId, title: b.title }))}
+          reviewedCardIds={reviewedCardIds}
+          tripleLockSolved={Boolean(tripleLockSolvedByDistrict[districtId])}
+          chronPlan={chronPlanByDistrict[districtId] ?? null}
+          paperExported={Boolean(paperExportedByDistrict[districtId])}
+          evoStatus={evoStatusByDistrict[districtId] ?? "pending"}
+          onRateCard={handleRateReviewCard}
+          onSaveChronPlan={(plan) =>
+            setChronPlanByDistrict((prev) => ({ ...prev, [districtId]: plan }))
+          }
+          onExportPaperDone={() =>
+            setPaperExportedByDistrict((prev) => ({ ...prev, [districtId]: true }))
+          }
+          onChangeEvoStatus={(status) =>
+            setEvoStatusByDistrict((prev) => ({ ...prev, [districtId]: status }))
+          }
+          onSolveTripleLock={() =>
+            setTripleLockSolvedByDistrict((prev) => ({ ...prev, [districtId]: true }))
+          }
+          onClose={() => setOverlay("none")}
         />
       )}
 
@@ -610,7 +724,7 @@ export function ModularApp() {
         />
       )}
 
-      {/* Tunic-Style Progressive Decoded Field Manual + Foundation Quick Reference + Margin Notes */}
+      {/* Tunic-Style Progressive Decoded Field Manual */}
       {overlay === "manual" && (
         <ManualPanel
           districtTitle={blueprint?.title ?? "容器調度特區"}
@@ -624,18 +738,18 @@ export function ModularApp() {
         />
       )}
 
-      {/* Constrained-Branch NPC Dialogue Modal (state persisted per district!) */}
+      {/* Constrained-Branch NPC Dialogue Modal */}
       {overlay === "dialogue" && (
         <NpcDialogueModal
           scenario={dialogueScenario}
-          pickedOptionId={pickedOptionByDistrict[districtId] ?? null}
+          pickedOptionId={pickedOptionByKey[activeStageKey] ?? null}
           onSelectOption={handleNpcOption}
           onClose={() => setOverlay("none")}
           onOpenConsole={() => setOverlay("console")}
         />
       )}
 
-      {/* Quiet bottom-right inspection card — color-matched to selected 3D fixture */}
+      {/* Quiet bottom-right inspection card */}
       {selectedFixture && overlay === "none" && !pendingReward && (
         <section
           className="fixture-card"
@@ -681,12 +795,18 @@ export function ModularApp() {
         </section>
       )}
 
-      {/* Playable 3-Step Tactical Dispatch / Robotics Control / Medical Slice Console */}
+      {/* Playable 3-Step Tactical Dispatch / Multi-Stage / Robotics / Medical Console */}
       {overlay === "console" && (
         <section className="console-sheet" aria-label="全息操作台">
           <div className="console-head">
             <div className="console-title-wrap">
-              <h2>{buildingTitle ? `${buildingTitle} · 全息操作台` : "全息操作台"}</h2>
+              <h2>
+                {dynamicBuildingStage
+                  ? `${dynamicBuildingStage.buildingTitle} · ${dynamicBuildingStage.stageTitle}`
+                  : buildingTitle
+                    ? `${buildingTitle} · 全息操作台`
+                    : "全息操作台"}
+              </h2>
               <span className="console-mode-tag">
                 {equippedCyberware ? "認知義體輔助中" : "裸考精通模式"}
               </span>

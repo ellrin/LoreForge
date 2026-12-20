@@ -196,6 +196,9 @@ export class ModularWorldScene {
 
   private blueprint: DistrictBlueprint | null = null;
   private darkMode = true;
+  private timePhase: "morning" | "afternoon" | "dusk" | "night" = "night";
+  private overlayPaused = false;
+  private lastPausedRenderAt = 0;
   private stageCleared = false;
   private inputEnabled = true;
   private cellSize = 2.0;
@@ -1840,6 +1843,11 @@ export class ModularWorldScene {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
     const now = performance.now();
+    // M03-02 / M08-V2: Drop WebGL render cadence to ~4 fps when full-screen overlays cover the 3D scene
+    if (this.overlayPaused && now - this.lastPausedRenderAt < 250) {
+      return;
+    }
+    this.lastPausedRenderAt = now;
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
     this.updateMovement(dt);
@@ -1848,6 +1856,39 @@ export class ModularWorldScene {
     this.updateCutaways();
     this.renderer.render(this.scene, this.camera);
   };
+
+  public setOverlayPaused(paused: boolean) {
+    this.overlayPaused = paused;
+  }
+
+  public setTimePhase(phase: "morning" | "afternoon" | "dusk" | "night") {
+    this.timePhase = phase;
+    const skyFile: Record<typeof phase, string> = {
+      morning: "skies/sky-morning.png",
+      afternoon: "skies/sky-solarpunk-day-rich.png",
+      dusk: "skies/sky-dusk.png",
+      night: "skies/sky-cyber-night-rich.png",
+    };
+    const keyColors: Record<typeof phase, { hex: number; intensity: number; amb: number }> = {
+      morning: { hex: 0xffe4b5, intensity: 1.55, amb: 0.95 },
+      afternoon: { hex: 0xffffff, intensity: 1.75, amb: 1.05 },
+      dusk: { hex: 0xfdba74, intensity: 1.25, amb: 0.65 },
+      night: { hex: 0x8cc8ff, intensity: 1.05, amb: 0.55 },
+    };
+    const cfg = keyColors[phase];
+    this.keyLight.color.setHex(cfg.hex);
+    this.keyLight.intensity = cfg.intensity;
+    this.ambientLight.intensity = cfg.amb;
+    if (this.skyMesh) {
+      const mat = this.skyMesh.material as THREE.MeshBasicMaterial;
+      this.loadTextureWithFallback(mat, skyFile[phase], undefined, 1, 1);
+    }
+    this.rainGroup.visible = phase === "night" && this.darkMode && !this.activeBuildingId;
+  }
+
+  public getTimePhase() {
+    return this.timePhase;
+  }
 
   public walkToBuilding(index: number) {
     const b = this.blueprint?.buildings[index];
