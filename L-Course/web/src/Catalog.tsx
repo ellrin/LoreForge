@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -10,6 +10,9 @@ import {
   LockKeyhole,
   RadioTower,
   Workflow,
+  ListChecks,
+  TriangleAlert,
+  X,
 } from "lucide-react";
 import type { ScreenProps } from "./shared";
 
@@ -154,6 +157,101 @@ const nodes = [
   ["Lemma", "可行節點", "排除資源不足的節點後，才能進行選擇。"],
   ["Theorem", "調度決策", "中樞選擇可行節點，工作機執行後回報。"],
 ];
+const gates = [
+  "詞彙依賴無環與公理接地",
+  "引理與定理的推導依據",
+  "詞彙先定義後使用",
+  "每段對話最多兩個新詞",
+  "提問只檢核已教概念",
+  "手牌只使用已教概念",
+  "測驗只考已教概念",
+  "跨關前置條件與關卡順序",
+  "能力目標由測驗覆蓋",
+  "對話語氣與介面劇透",
+  "概念圖節點與連線",
+  "城區建築與光纖拓撲",
+];
+
+function CurriculumGates() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [failed, setFailed] = useState(false);
+  return (
+    <>
+      <button
+        className="lc-gate-trigger"
+        aria-haspopup="dialog"
+        onClick={() => {
+          setFailed(false);
+          dialog.current?.showModal();
+        }}
+      >
+        <ListChecks />
+        教案門禁
+      </button>
+      <dialog
+        ref={dialog}
+        className="lc-dialog lc-gates"
+        aria-labelledby="lc-gates-title"
+      >
+        <header>
+          <h2 id="lc-gates-title">教案門禁</h2>
+          <button
+            className="lc-icon"
+            aria-label="關閉教案門禁"
+            onClick={() => dialog.current?.close()}
+          >
+            <X />
+          </button>
+        </header>
+        <div className="lc-gates-bar">
+          <div>
+            <strong>離線示範資料</strong>
+            <small>調度基礎 · 固定範例報告</small>
+          </div>
+          <div className="lc-segment" aria-label="選擇門禁示例">
+            <button aria-pressed={!failed} onClick={() => setFailed(false)}>
+              通過示例
+            </button>
+            <button aria-pressed={failed} onClick={() => setFailed(true)}>
+              失敗示例
+            </button>
+          </div>
+        </div>
+        <div className="lc-gates-count" role="status">
+          {failed ? "11 道通過，1 道待修復" : "12 道門禁全部通過"}
+        </div>
+        {failed && (
+          <aside className="lc-gate-issue">
+            <strong>
+              <TriangleAlert /> GATE-04 · 單段引入三個新詞
+            </strong>
+            <p>請將第三個新詞移到下一段對話，再檢查提問順序。</p>
+            <small>
+              修復位置　
+              <code>stages/demo-01.json → dialogue[2].introduces</code>
+            </small>
+          </aside>
+        )}
+        <ol className="lc-gate-list">
+          {gates.map((name, index) => {
+            const rejected = failed && index === 3;
+            return (
+              <li key={name} data-failed={rejected}>
+                <code>GATE-{String(index + 1).padStart(2, "0")}</code>
+                <span>{name}</span>
+                <small>
+                  {rejected ? <TriangleAlert /> : <Check />}
+                  {rejected ? "待修復" : "通過"}
+                </small>
+              </li>
+            );
+          })}
+        </ol>
+      </dialog>
+    </>
+  );
+}
+
 export function District({ go, progress }: ScreenProps) {
   const [d, setD] = useState(0),
     [n, setN] = useState(0);
@@ -219,7 +317,10 @@ export function District({ go, progress }: ScreenProps) {
               <h2>
                 <GitBranch /> 公理依賴樹
               </h2>
-              <small>第一關 · 調度基礎</small>
+              <div className="lc-gate-access">
+                <small>第一關 · 調度基礎</small>
+                <CurriculumGates />
+              </div>
             </div>
             <div className="lc-nodes">
               {nodes.map(([word, name], i) => (
