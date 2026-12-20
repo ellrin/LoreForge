@@ -34,6 +34,21 @@ try {
     await anchor.click();
     await card.waitFor();
     assert.equal(await card.getAttribute("data-status"), "captured");
+    if (id === "#ART-M03-02") {
+      const arrival = card.locator(".arrival-proof");
+      assert(await arrival.isVisible());
+      await card.locator(".appearance-review summary").click();
+      for (const link of [arrival, card.locator(".appearance-review .proof")]) {
+        const img = link.locator("img");
+        assert.equal(await link.getAttribute("href"), await img.getAttribute("src"));
+        assert.deepEqual(await img.evaluate(async el => {
+          await el.decode();
+          return [el.naturalWidth, el.naturalHeight];
+        }), [1440, 900]);
+      }
+      await card.locator(".appearance-review summary").click();
+      await card.locator(".first-edition summary").first().click();
+    }
     for (const tone of ["dark", "light"]) {
       await card.locator("[data-tone=" + tone + "]").click();
       for (const btn of await card.locator("[data-state]").all()) {
