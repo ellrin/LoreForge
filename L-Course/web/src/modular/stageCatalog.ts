@@ -353,17 +353,6 @@ export const DISTRICT_REVIEW_CARDS: Record<string, ReviewCardDef[]> = {
       retrievability: 0.67,
     },
   ],
-  "medical-imaging": [
-    {
-      id: "rev-hu-window",
-      districtId: "medical-imaging",
-      term: "腦實質窗位與骨窗位",
-      question: "為什麼檢視早期腦實質水腫不能停留在骨窗位？",
-      answer: "骨窗位窗寬極大，會把腦灰白質間僅數十 HU 的細微密度差異全部壓縮成無法分辨的暗灰。",
-      stabilityDays: 4.5,
-      retrievability: 0.74,
-    },
-  ],
 };
 
 export const DISTRICT_TRIPLE_LOCKS: Record<string, TripleLockItem[]> = {

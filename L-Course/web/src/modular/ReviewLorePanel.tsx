@@ -42,8 +42,8 @@ const RATING_META: Array<{ rating: 1 | 2 | 3 | 4; label: string; factor: number 
 const EVO_PROPOSAL_BY_DISTRICT: Record<string, string> = {
   "k8s-campaign": "Gateway API 路由對照",
   "robotics-control": "雙足步態控制穩定性對照",
-  "medical-imaging": "低劑量 CT 雜訊抑制對照",
   "kuberay-campaign": "Ray Serve 動態批次推論對照",
+  "ai-cluster-infra": "FP8 混合精度分散訓練對照",
 };
 
 function formatShortDate(daysAgo: number): string {

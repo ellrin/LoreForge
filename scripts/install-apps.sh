@@ -65,6 +65,7 @@ for a in $apps; do
   rm -rf "/Applications/${old_name[$a]}.app"
   cp -R "$root/$a/target/release/bundle/macos/$a.app" /Applications/
   sign_app "/Applications/$a.app"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$a.app" >/dev/null 2>&1 || true
   echo "✔ /Applications/$a.app"
   installed+="/Applications/$a.app"
 done

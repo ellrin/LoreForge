@@ -472,7 +472,7 @@ body,
 .panel-scrim {
   position: absolute;
   inset: 0;
-  background: rgba(6, 10, 18, 0.42);
+  background: rgba(6, 10, 18, 0.58);
   z-index: 10;
 }
 
@@ -1732,4 +1732,461 @@ body,
   font-size: 15px;
   font-weight: 600;
   color: var(--accent-text);
+}
+
+
+/* =========================================================================
+ * Academy Landing (Home) -> World Map -> Create Course + Chron Sync ->
+ * Foolproof Delete Guard -> Echo Companion Modal
+ * ========================================================================= */
+.hud-top-left {
+  position: absolute;
+  top: 20px;
+  left: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 6;
+}
+
+.hud-location-inline {
+  position: static;
+}
+
+.academy-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.academy-wire-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--accent-text);
+  pointer-events: none;
+}
+
+.academy-topbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 32px;
+  border-bottom: 1px solid var(--line);
+}
+
+.academy-brand-mark {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent-text);
+}
+
+.home-hero {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 72px 48px;
+  max-width: 780px;
+  gap: 22px;
+}
+
+.home-title {
+  margin: 0;
+  font-size: 44px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.18;
+}
+
+.home-lead {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.65;
+  color: var(--text);
+  opacity: 0.84;
+}
+
+.home-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+.home-primary-btn,
+.home-secondary-btn {
+  padding: 13px 26px;
+  font-size: 16px;
+}
+
+.home-metrics {
+  display: flex;
+  gap: 44px;
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.home-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--accent-text);
+}
+
+.home-metric-label {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text);
+  opacity: 0.85;
+}
+
+.home-metric-value {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* World Map Screen */
+.map-head-left,
+.map-head-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.map-page-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.map-content {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  overflow-y: auto;
+  padding: 32px 32px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.map-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 18px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--ok);
+  font-size: 15px;
+}
+
+.map-empty {
+  margin: auto;
+  max-width: 480px;
+  padding: 36px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.map-empty h2 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.map-empty p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  opacity: 0.85;
+}
+
+.map-district-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  width: 100%;
+}
+
+.district-card {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--accent-text);
+  border-radius: 10px;
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.district-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.district-card-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+}
+
+.district-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 15px;
+  color: var(--text);
+  opacity: 0.84;
+}
+
+.map-enter-btn {
+  border-color: var(--accent-text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.district-meta-ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.district-meta-chron {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.district-layout-mini {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mini-seg-btn {
+  appearance: none;
+  padding: 5px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  opacity: 0.78;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.mini-seg-btn[aria-pressed="true"] {
+  opacity: 1;
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+  font-weight: 600;
+}
+
+.district-building-line {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--text);
+  opacity: 0.85;
+}
+
+.district-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.danger-ghost-btn {
+  appearance: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.danger-ghost-btn:hover {
+  color: var(--err);
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+}
+
+.danger-btn {
+  appearance: none;
+  padding: 9px 18px;
+  border-radius: 6px;
+  border: none;
+  background: var(--err);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.danger-btn:disabled {
+  opacity: 0.5;
+  color: rgba(255, 255, 255, 0.85);
+  cursor: not-allowed;
+}
+
+/* Create Course Modal & Delete Guard Modal & Echo Companion Modal */
+.create-course-modal,
+.delete-guard-modal,
+.echo-modal {
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  height: auto;
+}
+
+.create-course-modal {
+  width: min(680px, calc(100% - 64px));
+  max-height: calc(100% - 72px);
+  overflow-y: auto;
+}
+
+.delete-guard-modal {
+  width: min(520px, calc(100% - 64px));
+}
+
+.echo-modal {
+  width: min(540px, calc(100% - 64px));
+  border-left: 4px solid var(--accent-text);
+}
+
+.form-section,
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-two-col {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 16px;
+  align-items: end;
+}
+
+.form-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.9;
+}
+
+.text-input,
+.text-area {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.text-input:focus,
+.text-area:focus {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.chron-sync-box {
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.chron-deadline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.delete-guard-desc,
+.echo-tip-text {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.68;
+  color: var(--text);
+}
+
+.echo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+}
+
+.modal-footer-right {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
 }

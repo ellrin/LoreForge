@@ -15,7 +15,7 @@ const server = await preview({
   preview: { host: "127.0.0.1", port: 0, open: false, proxy: {} },
 });
 const port = server.httpServer.address().port;
-const url = `http://127.0.0.1:${port}/modular.html`;
+const url = `http://127.0.0.1:${port}/`;
 
 const browser = await chromium.launch({
   channel: process.env.LC_BROWSER || "chrome",
@@ -42,121 +42,99 @@ try {
 
   await page.goto(url, { waitUntil: "networkidle" });
   await page.waitForFunction(() => Boolean(window.__MODULAR_WORLD__));
-  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.world?.castReady === true, { timeout: 8000 }).catch(() => {});
-  await page.waitForTimeout(700);
-
-  // 1. Cyber City Avenue — UX-07 progressive disclosure: cold-start street shows ONLY quiet scene/theme controls!
-  const s0 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(s0.validation.passed, true);
-  assert.equal(s0.buildingTitle, null);
-  assert.equal(s0.rpgToolsUnlocked, false);
-  await page.screenshot({ path: path.join(outDir, "01-cyber-street-langgame.png") });
-
-  // 2. Real W-key walk straight through open portal into 調度塔 -> unlocks RPG tools & inspect real fixture
-  await page.keyboard.down("w");
-  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.buildingTitle === "調度塔", { timeout: 9000 });
-  await page.waitForTimeout(450);
-  await page.keyboard.up("w");
-  await page.waitForTimeout(250);
-  await page.evaluate(() => window.__MODULAR_WORLD__.selectFixtureByRole("control-hub"));
-  await page.waitForTimeout(200);
-  const s1 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(s1.buildingTitle, "調度塔");
-  assert.equal(s1.rpgToolsUnlocked, true);
-  assert.equal(s1.inspectedCount, 1);
-
-  // 3. Constrained-Branch NPC Dialogue -> pick correct answer -> close & reopen to verify state continuity!
-  await page.evaluate(() => window.__MODULAR_WORLD__.openDialogue(true));
-  await page.waitForTimeout(220);
-  await page.getByRole("button", { name: /送到控制平面的 kube-apiserver/ }).click();
-  await page.waitForTimeout(200);
-  await page.evaluate(() => window.__MODULAR_WORLD__.openDialogue(false));
-  await page.waitForTimeout(120);
-  await page.evaluate(() => window.__MODULAR_WORLD__.openDialogue(true));
-  await page.waitForTimeout(220);
-  const sDiag = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(sDiag.talkedToMentor, true);
-  assert.equal(sDiag.pickedOptionId, "opt-apiserver");
-  assert.ok(sDiag.decodedCount >= 4, "Correct NPC answer should decode K8s terms");
-  await page.screenshot({ path: path.join(outDir, "02-npc-dialogue.png") });
-
-  // 4. Quest Log Drawer (real checkmarks + smart next-step CTA "開啟全息操作台"!)
-  await page.evaluate(() => window.__MODULAR_WORLD__.openQuest(true));
-  await page.waitForTimeout(250);
-  await page.getByRole("button", { name: "開啟全息操作台" }).waitFor({ state: "visible", timeout: 2000 });
-  await page.screenshot({ path: path.join(outDir, "03-quest-log.png") });
-
-  // 5. Complete Stage 1 crisis & claim Pack B artifact -> inspect 4-Category Vault + Pack F Outfits
-  await page.evaluate(() => window.__MODULAR_WORLD__.completeStageForTest());
-  await page.waitForTimeout(350);
-  await page.getByRole("button", { name: "收進背包" }).click();
-  await page.waitForTimeout(200);
-  await page.evaluate(() => window.__MODULAR_WORLD__.openInventory(true));
-  await page.waitForTimeout(350);
-  await page.screenshot({ path: path.join(outDir, "04-inventory-packb.png") });
-
-  await page.getByRole("button", { name: "職業服裝" }).click();
-  await page.waitForTimeout(350);
-  await page.screenshot({ path: path.join(outDir, "05-outfits-packf.png") });
-  await page.evaluate(() => window.__MODULAR_WORLD__.openInventory(false));
-
-  // 6. Switch to Robotics Control cross-domain district (Branching Campus) -> 3D + Light Tunic Field Manual
-  await page.evaluate(() => {
-    window.__MODULAR_WORLD__.setDistrict("robotics-control");
-    window.__MODULAR_WORLD__.setTheme(false);
-  });
-  await page.waitForTimeout(600);
-  const sRob = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(sRob.validation.passed, true);
-  await page.screenshot({ path: path.join(outDir, "07-robotics-branching-3d.png") });
-
-  await page.evaluate(() => window.__MODULAR_WORLD__.openManual(true));
-  await page.waitForTimeout(350);
-  await page.locator("#manual-margin-note").fill("D 項阻尼抑制振盪；負重改變時先查連桿剛度。");
-  await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(outDir, "06-manual-robotics-light.png") });
-  await page.evaluate(() => window.__MODULAR_WORLD__.openManual(false));
-
-  // 7. Review & LEAM & Lore Bridge (Course->Chron Study Plan) & Obra Dinn Rumor Board
-  await page.evaluate(() => {
-    window.__MODULAR_WORLD__.setDistrict("k8s-campaign");
-    window.__MODULAR_WORLD__.setTheme(true);
-    window.__MODULAR_WORLD__.openReview(true);
-  });
   await page.waitForTimeout(300);
-  await page.getByRole("button", { name: "顯示解答" }).click();
+
+  // 1. L-Course Home View (no medical imaging, starts on real Home screen!)
+  const sHome = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(sHome.view, "home");
+  assert.equal(sHome.districts.length, 2);
+  assert.ok(!sHome.districts.some((d) => d.id === "medical-imaging"));
+  await page.screenshot({ path: path.join(outDir, "01-home.png") });
+
+  // 2. Academy World Map View (ONLY K8s + KubeRay by default!)
+  await page.getByRole("button", { name: "進入學院地圖" }).click();
+  await page.waitForTimeout(250);
+  const mapText = await page.locator("body").innerText();
+  assert.ok(mapText.includes("容器調度特區"));
+  assert.ok(mapText.includes("算力港灣特區"));
+  assert.ok(!mapText.includes("醫學影像"));
+  await page.screenshot({ path: path.join(outDir, "02-world-map.png") });
+
+  // 3. Create Course Modal + Synced L-Chron Timeline!
+  await page.getByRole("button", { name: "+ 新增課程特區" }).click();
+  await page.waitForTimeout(220);
+  await page.locator("#create-chron-deadline").fill("2027-02-01");
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: path.join(outDir, "03-create-course-chron.png") });
+
+  await page.getByRole("button", { name: "建立特區並同步時間軸" }).click();
+  await page.waitForTimeout(300);
+  const sAfterCreate = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(sAfterCreate.districts.length, 3);
+  assert.equal(sAfterCreate.hasChronPlan, true);
+  const bannerText = await page.locator(".map-status-banner").innerText();
+  assert.ok(bannerText.includes("L-Chron"));
+
+  // 4. Foolproof Delete District Guardrail
+  const robCard = page.locator(".district-card", { hasText: "機器人控制特區" });
+  await robCard.getByRole("button", { name: "刪除" }).click();
   await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(outDir, "08-review-fsrs.png") });
+  const confirmDelBtn = page.getByRole("button", { name: "確認刪除" });
+  assert.equal(await confirmDelBtn.isDisabled(), true, "Delete button MUST stay disabled until exact name typed");
+  await page.locator(".delete-guard-modal .text-input").fill("錯誤名稱");
+  assert.equal(await confirmDelBtn.isDisabled(), true, "Wrong name MUST keep delete disabled");
+  await page.screenshot({ path: path.join(outDir, "04-delete-guard.png") });
 
-  await page.getByRole("button", { name: "記得" }).click();
+  await page.locator(".delete-guard-modal .text-input").fill("機器人控制特區");
+  assert.equal(await confirmDelBtn.isDisabled(), false, "Exact title unlocks delete");
+  await confirmDelBtn.click();
   await page.waitForTimeout(200);
-  const sRev = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(sRev.reviewedCount, 1);
+  const sAfterDelete = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(sAfterDelete.districts.length, 2);
 
-  await page.getByRole("button", { name: "學習分析" }).click();
-  await page.waitForTimeout(250);
-  await page.screenshot({ path: path.join(outDir, "09-leam-heatmap.png") });
+  // 5. Enter K8s 3D District -> verify NO "切換場景" dev button + IME-safe KeyW walk into 調度塔
+  const k8sCard = page.locator(".district-card", { hasText: "容器調度特區" });
+  await k8sCard.getByRole("button", { name: "進入特區" }).click();
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.world?.castReady === true, { timeout: 9000 }).catch(() => {});
+  await page.waitForTimeout(600);
 
-  await page.getByRole("button", { name: "Lore 連動" }).click();
-  await page.waitForTimeout(250);
-  await page.locator("#chron-deadline").fill("2027-01-15");
-  await page.getByRole("button", { name: "建立 L-Chron 計畫" }).click();
-  await page.waitForTimeout(250);
-  await page.screenshot({ path: path.join(outDir, "10-lore-chron-plan.png") });
+  const hudText = await page.locator("body").innerText();
+  assert.ok(!hudText.includes("切換場景"), "Old awkward 切換場景 button must be gone");
+  assert.ok(hudText.includes("學院地圖"));
 
-  await page.getByRole("button", { name: "概念連線" }).click();
+  // Simulate Chinese IME keydown (physical KeyW while key emits Zhuyin "ㄊ") -> must walk smoothly & fast!
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", key: "ㄊ", bubbles: true }));
+  });
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.buildingTitle === "調度塔", { timeout: 6000 });
   await page.waitForTimeout(250);
-  await page.screenshot({ path: path.join(outDir, "11-rumor-triple-lock.png") });
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyW", key: "ㄊ", bubbles: true }));
+  });
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(outDir, "05-interior-real-racks-npc.png") });
+
+  // 6. Switch outfit to ops-engineer (must NOT turn protagonist into glowing orange man!) + inspect Echo
+  await page.evaluate(() => {
+    window.__MODULAR_WORLD__.selectOutfitForTest("ops-engineer");
+    window.__MODULAR_WORLD__.teleport(8, 7.2, 0, 5.2, 0.25);
+  });
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: path.join(outDir, "06-outfit-fixed-street.png") });
+
+  await page.evaluate(() => window.__MODULAR_WORLD__.openEcho(true));
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outDir, "07-echo-companion.png") });
 
   assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join("; ")}`);
   console.log(
-    "CYBER_VERIFY_OK",
+    "PLAYTEST_V2_VERIFY_OK",
     JSON.stringify({
-      castReady: s0.world.castReady,
-      walkedInto: s1.buildingTitle,
-      decodedCount: sDiag.decodedCount,
-      roboticsOk: sRob.validation.passed,
-      reviewedCount: sRev.reviewedCount,
+      defaultDistricts: sHome.districts.map((d) => d.id),
+      chronSyncedOnCreate: sAfterCreate.hasChronPlan,
+      deleteGuardPassed: sAfterDelete.districts.length === 2,
+      imeWalkedInto: "調度塔",
+      shotsDir: outDir,
     }),
   );
 } finally {

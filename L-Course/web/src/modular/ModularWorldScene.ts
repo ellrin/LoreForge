@@ -5,7 +5,7 @@ import type {
   FixtureAnchor,
   PlacedPiece,
 } from "../../../contracts/types";
-import { loadCast } from "../arrival/cast";
+import { loadCast, type Cast } from "../arrival/cast";
 import {
   buildCouncilWireframeArt,
   buildPrefabRoofMonument,
@@ -16,6 +16,8 @@ import {
 export interface WorldCallbacks {
   onLocationChange: (buildingTitle: string | null) => void;
   onSelectFixture: (fixture: FixtureAnchor | null, accentColor: string | null) => void;
+  onClickNpc?: (buildingTitle: string) => void;
+  onClickEcho?: () => void;
 }
 
 const WALKABLE_FLOOR = new Set([
@@ -188,8 +190,16 @@ export class ModularWorldScene {
   private avatarLight: THREE.PointLight;
   private skyMesh: THREE.Mesh | null = null;
 
+  private castApi: Cast | null = null;
   private leadCast: CastHandle | null = null;
   private echoCast: CastHandle | null = null;
+  private echoHitbox: THREE.Mesh | null = null;
+  private echoTagSprite: THREE.Sprite | null = null;
+  private overlaysOpen = false;
+  private mentorGroup = new THREE.Group();
+  private mentorHandles: CastHandle[] = [];
+  private mentorHitboxes: THREE.Mesh[] = [];
+  private currentOutfitId = "academy-cadet";
   private castReady = false;
   private walkPhase = 0;
   private isMovingNow = false;
@@ -285,6 +295,7 @@ export class ModularWorldScene {
       this.keyLight,
       this.backdropGroup,
       this.worldGroup,
+      this.mentorGroup,
       this.rainGroup,
       this.avatarGroup,
       this.echoGroup,
@@ -318,18 +329,15 @@ export class ModularWorldScene {
     try {
       const cast = await loadCast();
       if (this.disposed) return;
-      const lead = cast.make(cast.restore(null, false), false);
+      this.castApi = cast;
+      const lead = this.buildLeadWithOutfit(this.currentOutfitId);
       const echo = cast.make(cast.restore(null, true), true);
-      if (this.disposed) {
-        lead.dispose();
+      if (this.disposed || !lead) {
+        lead?.dispose();
         echo.dispose();
         return;
       }
-      lead.root.scale.setScalar(1.06);
       echo.root.scale.setScalar(1.02);
-      lead.root.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-      });
       echo.root.traverse((o) => {
         if ((o as THREE.Mesh).isMesh) o.castShadow = true;
       });
@@ -342,10 +350,278 @@ export class ModularWorldScene {
       this.avatarGroup.add(lead.root, this.avatarLight);
       this.echoGroup.clear();
       this.echoGroup.add(echo.root);
+
+      // Clickable invisible hitbox + subtle hover-only name tag on Echo
+      const echoBox = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.45, 0.45, 1.8, 8),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      echoBox.position.y = 0.9;
+      echoBox.userData = { kind: "echo" };
+      this.echoGroup.add(echoBox);
+      this.echoHitbox = echoBox;
+
+      const echoTag = this.makeNpcTagSprite("共學夥伴 · Echo");
+      echoTag.position.set(0, 2.02, 0);
+      echoTag.scale.set(1.05, 0.28, 1);
+      echoTag.visible = false;
+      this.echoGroup.add(echoTag);
+      this.echoTagSprite = echoTag;
+
       lead.pose(0, false);
       echo.pose(0, false);
+
+      // Populate real 3D Mentor NPCs inside all currently loaded buildings!
+      if (this.blueprint) {
+        this.spawnBuildingMentors(this.blueprint);
+      }
     } catch (err) {
       console.warn("LangGame character mount fallback:", err);
+    }
+  }
+
+  private outfitSpec(outfitId: string): Record<string, unknown> {
+    const map: Record<string, Record<string, unknown>> = {
+      "academy-cadet": {
+        jacket: "Cyber",
+        trousers: "Tapered",
+        fabric: "#24242f",
+        bottom: "#21232c",
+        accent: "#ffb326",
+        bag: "None",
+        glasses: "None",
+      },
+      "systems-architect": {
+        jacket: "Trench",
+        trousers: "Tapered",
+        fabric: "#1c384a",
+        bottom: "#151c26",
+        accent: "#a3ff12",
+        bag: "Satchel",
+        glasses: "Square",
+      },
+      "ops-engineer": {
+        jacket: "Bomber",
+        trousers: "Cargo",
+        fabric: "#3c5244",
+        bottom: "#252b27",
+        accent: "#f59e0b",
+        bag: "Rucksack",
+        glasses: "None",
+      },
+      "lab-researcher": {
+        jacket: "Overcoat",
+        trousers: "Tapered",
+        fabric: "#d6e0eb",
+        bottom: "#232c38",
+        accent: "#fb923c",
+        bag: "None",
+        glasses: "Round",
+      },
+      "academic-scholar": {
+        jacket: "Trench",
+        trousers: "Pleated",
+        fabric: "#33264d",
+        bottom: "#1e1a2b",
+        accent: "#c084fc",
+        bag: "Satchel",
+        glasses: "Round",
+      },
+      "design-craftsman": {
+        jacket: "Bomber",
+        trousers: "Wide",
+        fabric: "#3a3542",
+        bottom: "#202028",
+        accent: "#f472b6",
+        bag: "Satchel",
+        glasses: "None",
+      },
+      "language-fellow": {
+        jacket: "Overcoat",
+        trousers: "Tapered",
+        fabric: "#244366",
+        bottom: "#1a2230",
+        accent: "#60a5fa",
+        bag: "Satchel",
+        glasses: "None",
+      },
+    };
+    return map[outfitId] ?? map["academy-cadet"];
+  }
+
+  private buildLeadWithOutfit(outfitId: string): CastHandle | null {
+    if (!this.castApi) return null;
+    const base = this.castApi.restore(null, false);
+    const spec = this.outfitSpec(outfitId);
+    const look = this.castApi.restore({ ...base, ...spec }, false);
+    const handle = this.castApi.make(look, false);
+    handle.root.scale.setScalar(1.06);
+    handle.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+    });
+    return handle;
+  }
+
+  private makeNpcTagSprite(name: string): THREE.Sprite {
+    const canvas = document.createElement("canvas");
+    canvas.width = 320;
+    canvas.height = 72;
+    const ctx = canvas.getContext("2d")!;
+    // Minimal borderless subtle dark scrim — ZERO loud glowing capsule border!
+    const grad = ctx.createLinearGradient(24, 0, 296, 0);
+    grad.addColorStop(0, "rgba(10, 15, 24, 0)");
+    grad.addColorStop(0.18, "rgba(10, 15, 24, 0.72)");
+    grad.addColorStop(0.82, "rgba(10, 15, 24, 0.72)");
+    grad.addColorStop(1, "rgba(10, 15, 24, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(24, 16, 272, 40);
+    ctx.fillStyle = "#E2E8F0";
+    ctx.font = '600 24px "PingFang TC", "Noto Sans TC", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(name, 160, 36);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true }),
+    );
+    sprite.scale.set(1.22, 0.28, 1);
+    return sprite;
+  }
+
+  private clearBuildingMentors() {
+    for (const h of this.mentorHandles) h.dispose();
+    this.mentorHandles = [];
+    this.mentorHitboxes = [];
+    this.mentorGroup.clear();
+  }
+
+  private spawnBuildingMentors(bp: DistrictBlueprint) {
+    this.clearBuildingMentors();
+    if (!this.castApi) return;
+    const cs = bp.cellSizeM || 2.0;
+
+    const mentorMeta = (bTitle: string, districtId: string) => {
+      if (bTitle === "容器機房") {
+        return {
+          name: "導師 · 小羽",
+          jacket: "Bomber",
+          hair: "Ponytail",
+          hairColour: "#334155",
+          fabric: "#22444d",
+          accent: "#2dd4bf",
+          glasses: "None",
+        };
+      }
+      if (bTitle === "自癒實驗室") {
+        return {
+          name: "導師 · 阿凱",
+          jacket: "Bomber",
+          hair: "Undercut",
+          hairColour: "#2d2622",
+          fabric: "#4a392b",
+          accent: "#f59e0b",
+          glasses: "None",
+        };
+      }
+      if (districtId === "kuberay-campaign") {
+        return {
+          name: "導師 · 陳曜",
+          jacket: "Overcoat",
+          hair: "Sweep",
+          hairColour: "#64748b",
+          fabric: "#263c59",
+          accent: "#38bdf8",
+          glasses: "Round",
+        };
+      }
+      if (districtId === "robotics-control") {
+        return {
+          name: "導師 · 周衡",
+          jacket: "Overcoat",
+          hair: "Sweep",
+          hairColour: "#334155",
+          fabric: "#d5dde8",
+          accent: "#fb923c",
+          glasses: "Square",
+        };
+      }
+      return {
+        name: "導師 · 林深",
+        jacket: "Trench",
+        hair: "Sweep",
+        hairColour: "#cbd5e1",
+        fabric: "#25405c",
+        accent: "#38bdf8",
+        glasses: "Square",
+      };
+    };
+
+    const base = this.castApi.restore(null, false);
+    for (const b of bp.buildings) {
+      const m = mentorMeta(b.title, bp.districtId);
+      const look = this.castApi.restore(
+        {
+          ...base,
+          age: "Middle-aged",
+          jacket: m.jacket,
+          trousers: "Tapered",
+          hair: m.hair,
+          hairColour: m.hairColour,
+          fabric: m.fabric,
+          bottom: "#161d29",
+          accent: m.accent,
+          glasses: m.glasses,
+          bag: "None",
+        },
+        false,
+      );
+      const handle = this.castApi.make(look, false);
+      handle.root.scale.setScalar(1.04);
+      handle.root.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) o.castShadow = true;
+      });
+      handle.pose(0, false);
+
+      // Stand neatly beside the central holo-console, facing the doorway!
+      const cx = b.interiorCenter[0] * cs;
+      const cz = b.interiorCenter[1] * cs;
+      const doorX = b.doorCell[0] * cs;
+      const doorZ = b.doorCell[1] * cs;
+      const dx = doorX - cx;
+      const dz = doorZ - cz;
+      const len = Math.hypot(dx, dz) || 1;
+      const ndx = dx / len;
+      const ndz = dz / len;
+      // Offset 1.25m behind/beside console toward left-back corner so doorway & racks stay 100% clear
+      const sideX = -ndz;
+      const sideZ = ndx;
+      const mx = cx - ndx * 0.9 + sideX * 1.15;
+      const mz = cz - ndz * 0.9 + sideZ * 1.15;
+
+      const holder = new THREE.Group();
+      holder.position.set(mx, 0, mz);
+      holder.rotation.y = Math.atan2(ndx, ndz);
+      holder.add(handle.root);
+
+      const tag = this.makeNpcTagSprite(m.name);
+      tag.position.set(0, 2.18, 0);
+      tag.scale.set(1.08, 0.3, 1);
+      tag.userData = { buildingId: b.buildingId, isMentorTag: true };
+      tag.visible = false;
+      holder.add(tag);
+
+      const hit = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.52, 0.52, 1.9, 8),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      hit.position.y = 0.95;
+      hit.userData = { kind: "npc", buildingTitle: b.title };
+      holder.add(hit);
+
+      this.mentorGroup.add(holder);
+      this.mentorHandles.push(handle);
+      this.mentorHitboxes.push(hit);
     }
   }
 
@@ -420,17 +696,16 @@ export class ModularWorldScene {
 
   public setStageCleared(cleared: boolean) {
     this.stageCleared = cleared;
+    // Keep the server rack chassis realistic dark gunmetal — ONLY update sleek status LED strips & beacon!
     if (this.faultRackMat) {
-      // Faulted: unmistakable coral red; Restored: matches healthy amber Worker #1 (preserves Left-Cyan vs Right-Amber memory!)
-      const col = new THREE.Color(cleared ? "#F59E0B" : "#FB7185");
-      this.faultRackMat.emissive.copy(col);
-      this.faultRackMat.emissiveIntensity = cleared ? 0.14 : 0.52;
+      this.faultRackMat.emissive.set(cleared ? "#000000" : "#7F1D1D");
+      this.faultRackMat.emissiveIntensity = cleared ? 0.0 : 0.08;
     }
     if (this.faultBeaconMat) {
-      const col = new THREE.Color(cleared ? "#A3FF12" : "#FB7185");
+      const col = new THREE.Color(cleared ? "#22C55E" : "#EF4444");
       this.faultBeaconMat.color.copy(col);
       this.faultBeaconMat.emissive.copy(col);
-      this.faultBeaconMat.emissiveIntensity = cleared ? 0.65 : 1.0;
+      this.faultBeaconMat.emissiveIntensity = cleared ? 0.75 : 1.1;
     }
     for (const h of this.holoSpinners) {
       const mat = h.material as THREE.MeshBasicMaterial;
@@ -785,9 +1060,9 @@ export class ModularWorldScene {
         fixtureLookup.set(`${f.cell[0]},${f.cell[1]}`, { fixture: f, bldg: b });
       }
 
-      // Warm welcoming interior lighting pouring out through the open doorway
-      const warmLight = new THREE.PointLight(0xffcf88, this.darkMode ? 2.6 : 1.0, 15);
-      warmLight.position.set(b.interiorCenter[0] * cs, 2.8, b.interiorCenter[1] * cs);
+      // Warm welcoming interior lighting pouring out through the open doorway (illuminates brushed metallic racks cleanly!)
+      const warmLight = new THREE.PointLight(0xdce8f8, this.darkMode ? 3.8 : 1.2, 16);
+      warmLight.position.set(b.interiorCenter[0] * cs, 3.1, b.interiorCenter[1] * cs);
       this.worldGroup.add(warmLight);
 
       // Stepped multi-story Cyber Tower superstructure (smoothly cutaway when walking inside!)
@@ -852,6 +1127,7 @@ export class ModularWorldScene {
     this.echoGroup.rotation.y = this.playerYaw;
 
     this.buildCyberCityBackdrop();
+    this.spawnBuildingMentors(bp);
     this.setStageCleared(this.stageCleared);
     this.updateLocationCheck();
     this.updateCutaways();
@@ -1249,17 +1525,14 @@ export class ModularWorldScene {
       const accentHex = "#38BDF8";
       const accentColor = new THREE.Color(accentHex);
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x89b4d4,
-        map: makeProceduralTileTexture(this.darkMode ? "#182e44" : "#2f5a80", accentHex, "rack"),
+        color: this.darkMode ? 0xe6effa : 0x94a3b8,
+        map: makeProceduralTileTexture(this.darkMode ? "#263448" : "#334155", accentHex, "rack"),
         roughness: 0.42,
-        metalness: 0.38,
-        emissive: accentColor,
-        emissiveIntensity: 0.12,
+        metalness: 0.34,
+        emissive: 0x1d2b3d,
+        emissiveIntensity: 0.32,
       });
-      this.loadTextureWithFallback(
-        mat,
-        p.pieceId === "equip.medical-scanner" ? "textures/tex-equip-medical-panel.png" : "textures/tex-equip-server-rack.png",
-      );
+      this.loadTextureWithFallback(mat, "textures/tex-equip-server-rack.png");
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.18, 2.04, 1.18), mat);
       mesh.position.set(wx, 1.02, wz);
       mesh.castShadow = true;
@@ -1267,54 +1540,74 @@ export class ModularWorldScene {
         kind: "fixture",
         fixture: entry?.fixture,
         bldg: entry?.bldg,
-        baseEmissive: 0.12,
+        baseEmissive: 0.32,
         accentColor: accentHex,
       };
       this.worldGroup.add(mesh);
       this.fixtureMeshes.push(mesh);
 
-      // Restrained dark-steel cyan crown (never outshines the faulty Worker #2!)
-      const crown = new THREE.Mesh(
-        new THREE.BoxGeometry(1.22, 0.09, 1.22),
+      // Brushed gunmetal top cap + recessed thin cyan LED indicator line
+      const cap = new THREE.Mesh(
+        new THREE.BoxGeometry(1.22, 0.08, 1.22),
+        new THREE.MeshStandardMaterial({ color: 0x33445c, roughness: 0.38, metalness: 0.45 }),
+      );
+      cap.position.set(wx, 2.08, wz);
+      const ledStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(1.21, 0.032, 1.21),
         new THREE.MeshStandardMaterial({
-          color: 0x264b66,
+          color: accentColor,
           emissive: accentColor,
-          emissiveIntensity: 0.28,
-          roughness: 0.45,
+          emissiveIntensity: 0.65,
+          roughness: 0.25,
         }),
       );
-      crown.position.set(wx, 2.09, wz);
-      this.worldGroup.add(crown);
+      ledStrip.position.set(wx, 1.98, wz);
+      this.worldGroup.add(cap, ledStrip);
       return;
     }
 
     if (p.pieceId === "equip.server-rack" || p.pieceId === "equip.lab-bench") {
       const isFault = ctx.isFaultRack();
-      const accentHex = isFault && !this.stageCleared ? "#FB7185" : "#F59E0B";
-      const rackAccent = new THREE.Color(accentHex);
+      // Realistic brushed dark steel server rack body — crisp blade details, ZERO pink/candy plastic blocks!
       const mat = new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
-        map: makeProceduralTileTexture(this.darkMode ? "#262830" : "#4b4642", "#F59E0B", "rack"),
-        roughness: 0.38,
-        metalness: 0.38,
-        emissive: rackAccent,
-        emissiveIntensity: isFault && !this.stageCleared ? 0.52 : 0.14,
+        color: this.darkMode ? 0xe2ebf5 : 0x94a3b8,
+        map: makeProceduralTileTexture(this.darkMode ? "#2a3342" : "#3f4652", "#F59E0B", "rack"),
+        roughness: 0.44,
+        metalness: 0.34,
+        emissive: new THREE.Color(isFault && !this.stageCleared ? "#45181E" : "#1D2634"),
+        emissiveIntensity: isFault && !this.stageCleared ? 0.34 : 0.28,
       });
       this.loadTextureWithFallback(
         mat,
         p.pieceId === "equip.lab-bench" ? "textures/tex-equip-lab-bench.png" : "textures/tex-equip-server-rack.png",
       );
+
+      // Brushed titanium top plate + flush recessed LED status bar (NO cheap pudding cone!)
+      const cap = new THREE.Mesh(
+        new THREE.BoxGeometry(0.98, 0.07, 0.98),
+        new THREE.MeshStandardMaterial({ color: 0x303d52, roughness: 0.4, metalness: 0.45 }),
+      );
+      cap.position.set(wx, 1.57, wz);
+      this.worldGroup.add(cap);
+
+      const ledColorHex = isFault ? (this.stageCleared ? "#22C55E" : "#EF4444") : "#F59E0B";
+      const ledMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(ledColorHex),
+        emissive: new THREE.Color(ledColorHex),
+        emissiveIntensity: isFault ? (this.stageCleared ? 0.65 : 1.05) : 0.55,
+        roughness: 0.25,
+      });
+      const ledBar = new THREE.Mesh(new THREE.BoxGeometry(0.97, 0.036, 0.97), ledMat);
+      ledBar.position.set(wx, 1.48, wz);
+      this.worldGroup.add(ledBar);
+
       if (isFault) {
         this.faultRackMat = mat;
-        const beaconMat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(this.stageCleared ? "#A3FF12" : "#FB7185"),
-          emissive: new THREE.Color(this.stageCleared ? "#A3FF12" : "#FB7185"),
-          emissiveIntensity: this.stageCleared ? 0.65 : 1.0,
-        });
-        this.faultBeaconMat = beaconMat;
-        const beacon = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.1, 0.96), beaconMat);
-        beacon.position.set(wx, 1.59, wz);
-        this.worldGroup.add(beacon);
+        this.faultBeaconMat = ledMat;
+        // Flush recessed front diagnostic LED slot strip (industrial blade fault indicator)
+        const frontFaultSlot = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.045, 0.04), ledMat);
+        frontFaultSlot.position.set(wx, 1.24, wz + 0.475);
+        this.worldGroup.add(frontFaultSlot);
       }
 
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.94, 1.54, 0.94), mat);
@@ -1324,7 +1617,7 @@ export class ModularWorldScene {
         kind: "fixture",
         fixture: entry?.fixture,
         bldg: entry?.bldg,
-        baseEmissive: isFault && !this.stageCleared ? 0.52 : 0.14,
+        baseEmissive: isFault && !this.stageCleared ? 0.34 : 0.28,
         accentColor: "#F59E0B",
       };
       this.worldGroup.add(mesh);
@@ -1336,13 +1629,14 @@ export class ModularWorldScene {
       const accentHex = p.tint || "#A3FF12";
       const accent = new THREE.Color(accentHex);
       const mat = new THREE.MeshStandardMaterial({
-        color: this.darkMode ? 0x94a3b8 : 0xcbd5e1,
-        roughness: 0.32,
-        metalness: 0.45,
-        emissive: accent,
-        emissiveIntensity: 0.16,
+        color: this.darkMode ? 0xdbe6f2 : 0x94a3b8,
+        map: makeProceduralTileTexture(this.darkMode ? "#202b3c" : "#334155", accentHex, "rack"),
+        roughness: 0.4,
+        metalness: 0.42,
+        emissive: 0x182334,
+        emissiveIntensity: 0.28,
       });
-      this.loadTextureWithFallback(mat, "textures/tex-equip-server-rack.png");
+      this.loadTextureWithFallback(mat, "textures/tex-equip-console-panel.png");
       const table = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.92, 0.9), mat);
       table.position.set(wx, 0.46, wz);
       table.castShadow = true;
@@ -1350,15 +1644,39 @@ export class ModularWorldScene {
         kind: "fixture",
         fixture: entry?.fixture,
         bldg: entry?.bldg,
-        baseEmissive: 0.16,
+        baseEmissive: 0.28,
         accentColor: accentHex,
       };
       this.worldGroup.add(table);
       this.fixtureMeshes.push(table);
 
-      // Billboard Pack D Hologram — always faces camera cleanly, tinted coral on fault -> electric lime on restore!
+      // Dark obsidian glass desktop plate framed by a razor-thin subtle cyan rim (NEVER a blinding solid cyan slab!)
+      const rim = new THREE.Mesh(
+        new THREE.BoxGeometry(1.4, 0.025, 0.94),
+        new THREE.MeshStandardMaterial({
+          color: accent,
+          emissive: accent,
+          emissiveIntensity: 0.32,
+          roughness: 0.28,
+        }),
+      );
+      rim.position.set(wx, 0.925, wz);
+      const darkGlassTop = new THREE.Mesh(
+        new THREE.BoxGeometry(1.32, 0.036, 0.86),
+        new THREE.MeshStandardMaterial({
+          color: 0x162233,
+          roughness: 0.22,
+          metalness: 0.5,
+          emissive: 0x0d1826,
+          emissiveIntensity: 0.25,
+        }),
+      );
+      darkGlassTop.position.set(wx, 0.935, wz);
+      this.worldGroup.add(rim, darkGlassTop);
+
+      // Billboard Pack D Hologram
       const holoMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(this.stageCleared ? "#A3FF12" : "#FB7185"),
+        color: new THREE.Color(this.stageCleared ? "#A3FF12" : "#38BDF8"),
         transparent: true,
         opacity: 0.9,
         side: THREE.DoubleSide,
@@ -1497,6 +1815,7 @@ export class ModularWorldScene {
     const nextId = inside?.buildingId ?? null;
     if (nextId !== this.activeBuildingId) {
       this.activeBuildingId = nextId;
+      this.syncFloatingTagVisibility();
       this.cb.onLocationChange(inside?.title ?? null);
       if (!inside && this.selectedFixtureMesh) {
         this.clearSelectionOutline();
@@ -1524,13 +1843,14 @@ export class ModularWorldScene {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.inputEnabled) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      this.keys.add(e.key.toLowerCase());
-      if (["w", "a", "s", "d"].includes(e.key.toLowerCase())) {
+      // Use physical `e.code` so WASD works seamlessly even under Chinese (Zhuyin/Cangjie) IME!
+      this.keys.add(e.code);
+      if (["KeyW", "KeyA", "KeyS", "KeyD"].includes(e.code)) {
         this.pathQueue = [];
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
-      this.keys.delete(e.key.toLowerCase());
+      this.keys.delete(e.code);
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -1559,6 +1879,23 @@ export class ModularWorldScene {
       }
 
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const interactiveChars: THREE.Object3D[] = [
+        ...this.mentorHitboxes,
+        ...(this.echoHitbox ? [this.echoHitbox] : []),
+      ];
+      const charHits = this.raycaster.intersectObjects(interactiveChars, false);
+      const hoveringEcho =
+        !this.overlaysOpen &&
+        charHits.length > 0 &&
+        charHits[0].object === this.echoHitbox;
+      if (this.echoTagSprite) {
+        this.echoTagSprite.visible = hoveringEcho;
+      }
+      if (charHits.length > 0 && !this.isOccludedByVisibleWall(charHits[0].distance)) {
+        dom.style.cursor = "pointer";
+        return;
+      }
+
       const hits = this.raycaster.intersectObjects(this.fixtureMeshes, false);
       const hitMesh =
         hits.length > 0 && !this.isOccludedByVisibleWall(hits[0].distance) ? (hits[0].object as THREE.Mesh) : null;
@@ -1572,7 +1909,7 @@ export class ModularWorldScene {
         if (hitMesh) {
           if (hitMesh !== this.selectedFixtureMesh) {
             const m = hitMesh.material as THREE.MeshStandardMaterial;
-            m.emissiveIntensity = 0.55;
+            m.emissiveIntensity = 0.18;
           }
           dom.style.cursor = "pointer";
         } else {
@@ -1593,6 +1930,23 @@ export class ModularWorldScene {
         -((e.clientY - rect.top) / rect.height) * 2 + 1,
       );
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+      // 1. Click on Mentor NPC -> open mentor dialogue directly!
+      const npcHits = this.raycaster.intersectObjects(this.mentorHitboxes, false);
+      if (npcHits.length > 0 && !this.isOccludedByVisibleWall(npcHits[0].distance)) {
+        const bTitle = (npcHits[0].object.userData.buildingTitle as string) || "";
+        this.cb.onClickNpc?.(bTitle);
+        return;
+      }
+
+      // 2. Click on Echo companion -> open Echo companion guide!
+      if (this.echoHitbox) {
+        const echoHits = this.raycaster.intersectObject(this.echoHitbox, false);
+        if (echoHits.length > 0) {
+          this.cb.onClickEcho?.();
+          return;
+        }
+      }
 
       const fixHits = this.raycaster.intersectObjects(this.fixtureMeshes, false);
       if (fixHits.length > 0 && !this.isOccludedByVisibleWall(fixHits[0].distance)) {
@@ -1651,12 +2005,13 @@ export class ModularWorldScene {
     this.isMovingNow = false;
     if (!this.inputEnabled) return;
 
-    if (this.keys.has("arrowleft")) this.camYaw += dt * 1.9;
-    if (this.keys.has("arrowright")) this.camYaw -= dt * 1.9;
-    if (this.keys.has("arrowup")) this.camPitch = Math.min(1.15, this.camPitch + dt * 1.1);
-    if (this.keys.has("arrowdown")) this.camPitch = Math.max(0.18, this.camPitch - dt * 1.1);
+    if (this.keys.has("ArrowLeft")) this.camYaw += dt * 2.1;
+    if (this.keys.has("ArrowRight")) this.camYaw -= dt * 2.1;
+    if (this.keys.has("ArrowUp")) this.camPitch = Math.min(1.15, this.camPitch + dt * 1.2);
+    if (this.keys.has("ArrowDown")) this.camPitch = Math.max(0.18, this.camPitch - dt * 1.2);
 
-    const speed = 5.6;
+    const isSprinting = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    const speed = isSprinting ? 14.0 : 9.6;
     let moveX = 0;
     let moveZ = 0;
     const forwardX = -Math.sin(this.camYaw);
@@ -1664,19 +2019,19 @@ export class ModularWorldScene {
     const rightX = Math.cos(this.camYaw);
     const rightZ = -Math.sin(this.camYaw);
 
-    if (this.keys.has("w")) {
+    if (this.keys.has("KeyW")) {
       moveX += forwardX;
       moveZ += forwardZ;
     }
-    if (this.keys.has("s")) {
+    if (this.keys.has("KeyS")) {
       moveX -= forwardX;
       moveZ -= forwardZ;
     }
-    if (this.keys.has("d")) {
+    if (this.keys.has("KeyD")) {
       moveX += rightX;
       moveZ += rightZ;
     }
-    if (this.keys.has("a")) {
+    if (this.keys.has("KeyA")) {
       moveX -= rightX;
       moveZ -= rightZ;
     }
@@ -1725,7 +2080,7 @@ export class ModularWorldScene {
     const echoDz = desiredEchoZ - this.echoPos.z;
     const echoMoving = Math.hypot(echoDx, echoDz) > 0.12;
     if (echoMoving) {
-      const step = Math.min(1, dt * 5.2);
+      const step = Math.min(1, dt * 8.8);
       const candX = this.echoPos.x + echoDx * step;
       const candZ = this.echoPos.z + echoDz * step;
       if (this.isPassableWorld(candX, this.echoPos.z, 0.26)) this.echoPos.x = candX;
@@ -1761,9 +2116,9 @@ export class ModularWorldScene {
       h.position.y = 1.62 + Math.sin(nowSec * 2.2) * 0.05;
     }
 
-    // 2. Coral-red alert pulse on Worker #2 before Stage 1 is cleared
-    if (this.faultRackMat && !this.stageCleared) {
-      this.faultRackMat.emissiveIntensity = 0.4 + Math.sin(nowSec * 3.8) * 0.18;
+    // 2. Crisp deep crimson pulse ONLY on the compact LED beacon/strip of Worker #2 (never tinting the whole rack pink!)
+    if (this.faultBeaconMat && !this.stageCleared) {
+      this.faultBeaconMat.emissiveIntensity = 0.75 + Math.sin(nowSec * 4.2) * 0.35;
     }
 
     // 3. Electric lime power surge traveling along the street fiber conduit — oriented along segment!
@@ -1861,6 +2216,22 @@ export class ModularWorldScene {
     this.overlayPaused = paused;
   }
 
+  public setOverlaysOpen(open: boolean) {
+    this.overlaysOpen = open;
+    this.syncFloatingTagVisibility();
+  }
+
+  private syncFloatingTagVisibility() {
+    if (this.echoTagSprite && this.overlaysOpen) {
+      this.echoTagSprite.visible = false;
+    }
+    this.mentorGroup.traverse((o) => {
+      if (o.userData?.isMentorTag) {
+        o.visible = !this.overlaysOpen && o.userData.buildingId === this.activeBuildingId;
+      }
+    });
+  }
+
   public setTimePhase(phase: "morning" | "afternoon" | "dusk" | "night") {
     this.timePhase = phase;
     const skyFile: Record<typeof phase, string> = {
@@ -1896,47 +2267,23 @@ export class ModularWorldScene {
     this.walkToCell(b.interiorCenter[0], b.interiorCenter[1]);
   }
 
-  public applyOutfitAccent(outfitId: string, accentHex: string) {
-    const palette: Record<string, { coat: string; trim: string }> = {
-      "academy-cadet": { coat: "#1e293b", trim: "#eab308" },
-      "systems-architect": { coat: "#0f2e2b", trim: "#a3ff12" },
-      "ops-engineer": { coat: "#292524", trim: "#f59e0b" },
-      "lab-researcher": { coat: "#e2e8f0", trim: "#fb923c" },
-      "medical-clinician": { coat: "#f1f5f9", trim: "#14b8a6" },
-      "academic-scholar": { coat: "#2e1f3d", trim: "#c084fc" },
-      "design-craftsman": { coat: "#27272a", trim: "#f472b6" },
-      "language-fellow": { coat: "#1e3a5f", trim: "#60a5fa" },
-    };
-    const colors = palette[outfitId] ?? { coat: "#1e293b", trim: accentHex };
-    const coatCol = new THREE.Color(colors.coat);
-    const trimCol = new THREE.Color(colors.trim);
-
-    this.avatarGroup.traverse((obj) => {
-      if (!(obj instanceof THREE.Mesh)) return;
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
-        if (!(m instanceof THREE.MeshStandardMaterial)) continue;
-        // Recolor torso/coat/trim materials while preserving skin & hair tones
-        const hsl = { h: 0, s: 0, l: 0 };
-        m.color.getHSL(hsl);
-        const isSkin = hsl.h > 0.04 && hsl.h < 0.13 && hsl.l > 0.45 && hsl.l < 0.85;
-        if (isSkin) continue;
-        if (m.emissiveIntensity > 0.05 || hsl.s > 0.45) {
-          m.color.copy(trimCol);
-          m.emissive.copy(trimCol);
-          m.emissiveIntensity = Math.max(m.emissiveIntensity, 0.32);
-        } else if (hsl.l > 0.08 && hsl.l < 0.92) {
-          m.color.lerp(coatCol, 0.72);
-        }
-        m.needsUpdate = true;
-      }
-    });
+  public applyOutfitAccent(outfitId: string, _accentHex: string) {
+    this.currentOutfitId = outfitId;
+    if (!this.castApi) return;
+    const nextLead = this.buildLeadWithOutfit(outfitId);
+    if (!nextLead) return;
+    this.leadCast?.dispose();
+    this.leadCast = nextLead;
+    this.avatarGroup.clear();
+    this.avatarGroup.add(nextLead.root, this.avatarLight);
+    nextLead.pose(this.walkPhase, this.isMovingNow);
   }
 
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.cleanupEvents();
+    this.clearBuildingMentors();
     this.leadCast?.dispose();
     this.echoCast?.dispose();
     this.wireframeRig?.dispose();

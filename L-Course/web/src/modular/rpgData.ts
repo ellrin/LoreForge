@@ -201,13 +201,6 @@ export const PROFESSION_OUTFITS: ProfessionOutfit[] = [
     accentHex: "#FB923C",
   },
   {
-    id: "medical-clinician",
-    name: "臨床影像白袍",
-    role: "醫學影像 / 切片判讀",
-    image: "/art-assets/outfits/outfit-medical-clinician.png",
-    accentHex: "#2DD4BF",
-  },
-  {
     id: "academic-scholar",
     name: "論文辯論學袍",
     role: "前沿研討 / 學者答辯",
@@ -351,37 +344,6 @@ export const DISTRICT_DIALOGUES: Record<string, NpcDialogueScenario> = {
       },
     ],
   },
-  "medical-imaging": {
-    districtId: "medical-imaging",
-    scholarId: "dr-shen",
-    speakerName: "沈醫師",
-    speakerRole: "神經影像指導醫師",
-    openingPrompt:
-      "打開腦部 CT 軸位切片時，為什麼第一步一定要先確認灰階窗寬與窗位，而不是直接盯著亮點下診斷？",
-    contextBoardTitle: "CT 灰階判讀紀律",
-    contextBoardLines: [
-      "腦實質窗位：突顯灰白質細微密度差異與早期水腫",
-      "骨窗位：檢視顱骨骨折線，但會讓腦實質幾乎全黑",
-    ],
-    options: [
-      {
-        id: "opt-windowing",
-        label: "不同組織的亨氏單位（HU）差距極大，選錯窗位會讓關鍵病灶完全隱形",
-        outcome: "correct",
-        reply:
-          "正確。選對腦實質窗位、對照左右對稱解剖結構，再鎖定異常區域，才不會漏看早期變化。",
-        decodesTerms: ["hu-window", "symmetry-check"],
-        grantsItemId: "artifact-prism-core",
-      },
-      {
-        id: "opt-ai-guess",
-        label: "不用看窗位，直接相信模型給出的單一機率分數就好",
-        outcome: "wrong",
-        reply:
-          "臨床判讀絕不能盲信黑箱分數，最終判斷必須建立在你自己看清灰白質解剖邊界之上。",
-      },
-    ],
-  },
 };
 
 export const DISTRICT_MANUAL_ENTRIES: Record<string, ManualEntry[]> = {
@@ -468,21 +430,6 @@ export const DISTRICT_MANUAL_ENTRIES: Record<string, ManualEntry[]> = {
       keyRelation: "排查跨節點連線與服務暴露問題時的核心檢查清單。",
     },
   ],
-  "medical-imaging": [
-    {
-      termId: "hu-window",
-      title: "亨氏單位與窗寬窗位（HU Windowing）",
-      summary: "將數千級 X 光衰減值映射至人眼可辨的 256 階灰階，依目標組織切換腦窗／肺窗／骨窗。",
-      keyRelation: "閱片第一步，選錯窗位會直接掩蓋低對比病灶。",
-      unlockedByDefault: true,
-    },
-    {
-      termId: "symmetry-check",
-      title: "雙側解剖對稱檢核",
-      summary: "利用大腦左右半球天然對稱性，快速定位局部密度異常、腦溝變淺或中線偏移。",
-      keyRelation: "建立穩健判讀習慣，降低視覺盲區誤判。",
-    },
-  ],
 };
 
 export const DISTRICT_FAR_BRIDGES: Record<string, FarBridgeCard[]> = {
@@ -529,17 +476,6 @@ export const DISTRICT_FAR_BRIDGES: Record<string, FarBridgeCard[]> = {
       ],
     },
   ],
-  "medical-imaging": [
-    {
-      id: "bridge-ct-physics",
-      topic: "斷層重建假影速查（金屬與射束硬化）",
-      whyNow: "判讀時能一眼辨識金屬假影，不把影像雜訊誤當病灶。",
-      essence: [
-        "高密度金屬植體會吸收大量低能射線，在切片上拉出放射狀亮暗條紋。",
-        "判讀前先確認是否為假影延伸，再評估腦實質真實密度變化。",
-      ],
-    },
-  ],
 };
 
 export function buildDistrictQuests(
@@ -572,23 +508,6 @@ export function buildDistrictQuests(
         rewardItemId: "blueprint-module-chip",
         steps: [
           { id: "sr1", label: "前往分岔校區強化學習艙啟動模擬任務", done: false },
-        ],
-      },
-    ];
-  }
-
-  if (districtId === "medical-imaging") {
-    return [
-      {
-        id: "q-med-main-01",
-        districtId,
-        kind: "main",
-        title: "腦部 CT 軸位切片初判",
-        location: "斷層閱片館",
-        rewardItemId: "artifact-prism-core",
-        steps: [
-          { id: "m1", label: "與沈醫師確認亨氏單位與窗位原則", done: talkedToMentor },
-          { id: "m2", label: "在影像閱片台完成解剖對照與病灶建檔", done: stageCleared },
         ],
       },
     ];

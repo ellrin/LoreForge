@@ -1,6 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DistrictBlueprint, FixtureAnchor, LayoutPreset } from "../../../contracts/types";
-import { DISTRICT_OPTIONS, fetchDistrictBlueprint } from "./blueprintData";
+import {
+  CreateCourseModal,
+  DeleteDistrictModal,
+  EchoCompanionModal,
+  HomeView,
+  WorldMapView,
+  createChronPlanForDistrict,
+} from "./AcademyViews";
+import {
+  DEFAULT_DISTRICTS,
+  fetchDistrictBlueprint,
+  type DistrictOption,
+} from "./blueprintData";
 import { ModularWorldScene } from "./ModularWorldScene";
 import { ReviewLorePanel, type ChronPlanResult, type EvoStatus } from "./ReviewLorePanel";
 import { InventoryPanel, ManualPanel, NpcDialogueModal, QuestPanel } from "./RpgPanels";
@@ -13,7 +25,7 @@ import {
   buildDistrictQuests,
   type NpcOption,
 } from "./rpgData";
-import { BUILDING_STAGES, type TacticalStepDef } from "./stageCatalog";
+import { BUILDING_STAGES, DISTRICT_REVIEW_CARDS, type TacticalStepDef } from "./stageCatalog";
 
 const SYSTEMS_STEPS: TacticalStepDef[] = [
   {
@@ -67,33 +79,8 @@ const ROBOTICS_STEPS: TacticalStepDef[] = [
   },
 ];
 
-const MEDICAL_STEPS: TacticalStepDef[] = [
-  {
-    id: "window",
-    label: "調整腦實質灰階窗位",
-    activeNode: "control",
-    socraticQuestion: "腦實質與顱骨的亨氏單位相差上千，為什麼第一動必須先設對窗寬窗位？",
-    output: "已套用標準軸位腦實質窗位，灰白質解剖邊界清晰可辨。",
-  },
-  {
-    id: "compare",
-    label: "對照正常解剖結構",
-    activeNode: "both",
-    prereqHint: "請先調整灰階窗位，讓解剖邊界對比清楚後再進行左右對照。",
-    socraticQuestion: "大腦左右半球具備天然對稱性，比對兩側時你注意到哪裡出現局部密度差異？",
-    output: "左右腦室大致對稱，右側深部可見局部訊號密度異常。",
-  },
-  {
-    id: "roi",
-    label: "鎖定病灶範圍並建檔",
-    activeNode: "workers",
-    prereqHint: "請先完成左右解剖對照，確認異常位置後再鎖定病灶。",
-    socraticQuestion: "確認不是金屬假影後，將異常邊界精準標記並紀錄對後續追蹤有何幫助？",
-    output: "已完成病灶區域標記與紀錄，相鄰解剖對照室已解鎖供電。",
-  },
-];
-
-type OverlayMode = "none" | "scene" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console";
+type AppView = "home" | "map" | "district";
+type OverlayMode = "none" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo";
 type TimePhase = "morning" | "afternoon" | "dusk" | "night";
 
 interface PendingReward {
@@ -106,41 +93,68 @@ interface PendingReward {
 declare global {
   interface Window {
     __MODULAR_WORLD__?: {
+      setView: (view: AppView) => void;
+      openCreateCourse: (open: boolean) => void;
+      requestDeleteDistrict: (id: string | null) => void;
       teleport: (gx: number, gz: number, yaw?: number, distance?: number, pitch?: number) => void;
       setLayout: (layout: LayoutPreset) => void;
       setDistrict: (id: string) => void;
       setTheme: (dark: boolean) => void;
       setTimePhase: (phase: TimePhase) => void;
-      openDrawer: (open: boolean) => void;
       openQuest: (open: boolean) => void;
       openReview: (open: boolean) => void;
       openManual: (open: boolean) => void;
       openDialogue: (open: boolean) => void;
+      openEcho: (open: boolean) => void;
       selectFixtureByRole: (role: string) => void;
       openConsole: (open: boolean) => void;
       completeStageForTest: () => void;
       openInventory: (open: boolean) => void;
+      selectOutfitForTest: (outfitId: string) => void;
       getState: () => unknown;
     };
   }
 }
 
+const DISTRICTS_STORAGE_KEY = "lore-course-districts-v2";
 const DEFAULT_OWNED_IDS = ITEM_CATALOG.filter((i) => i.ownedByDefault).map((i) => i.id);
+
+function loadInitialDistricts(): DistrictOption[] {
+  try {
+    const raw = window.localStorage.getItem(DISTRICTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as DistrictOption[];
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.filter((d) => d && d.id && d.id !== "medical-imaging");
+        if (cleaned.length > 0) return cleaned;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_DISTRICTS;
+}
 
 export function ModularApp() {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ModularWorldScene | null>(null);
   const districtIdRef = useRef("k8s-campaign");
 
-  const [districtId, setDistrictId] = useState("k8s-campaign");
-  const [layout, setLayout] = useState<LayoutPreset>("linear-avenue");
+  const [view, setView] = useState<AppView>("home");
+  const [districts, setDistricts] = useState<DistrictOption[]>(loadInitialDistricts);
+  const [districtId, setDistrictId] = useState<string>(() => loadInitialDistricts()[0]?.id ?? "k8s-campaign");
   const [darkMode, setDarkMode] = useState(true);
   const [timePhase, setTimePhase] = useState<TimePhase>("night");
 
+  // Map-level modals & feedback
+  const [createOpen, setCreateOpen] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [mapBanner, setMapBanner] = useState<string | null>(null);
+
+  // 3D District state
   const [blueprint, setBlueprint] = useState<DistrictBlueprint | null>(null);
   const [overlay, setOverlay] = useState<OverlayMode>("none");
   const [buildingTitle, setBuildingTitle] = useState<string | null>(null);
-  const [hasEnteredBuildingByDistrict, setHasEnteredBuildingByDistrict] = useState<Record<string, boolean>>({});
   const [selectedFixture, setSelectedFixture] = useState<FixtureAnchor | null>(null);
   const [selectedAccent, setSelectedAccent] = useState<string | null>(null);
 
@@ -182,36 +196,54 @@ export function ModularApp() {
   });
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(DISTRICTS_STORAGE_KEY, JSON.stringify(districts));
+    } catch {
+      // ignore quota error
+    }
+  }, [districts]);
+
+  useEffect(() => {
     districtIdRef.current = districtId;
   }, [districtId]);
 
-  const isMedical = districtId === "medical-imaging";
-  const isRobotics = districtId === "robotics-control";
+  const activeDistrict = useMemo(
+    () => districts.find((d) => d.id === districtId) ?? districts[0] ?? null,
+    [districts, districtId],
+  );
+  const activeLayout: LayoutPreset = activeDistrict?.defaultLayout ?? "linear-avenue";
+
+  const isRobotics = activeDistrict?.domain === "robotics";
   const stageCleared = Boolean(stageClearedByDistrict[districtId]);
   const talkedToMentor = Boolean(talkedByDistrict[districtId]);
-  const hasEnteredHere = Boolean(hasEnteredBuildingByDistrict[districtId]);
   const inspectedRoles = inspectedFixturesByDistrict[districtId] ?? [];
-  const rpgToolsUnlocked = hasEnteredHere || talkedToMentor || stageCleared;
 
-  // Dynamic building-specific stage content (M04-01: stepping into 宣告工坊 / 容器機房 / 自癒實驗室 / 閘道橋 loads that building's real K8s stage!)
   const dynamicBuildingStage = buildingTitle ? BUILDING_STAGES[buildingTitle] ?? null : null;
   const activeStageKey = dynamicBuildingStage ? `${districtId}:${dynamicBuildingStage.stageId}` : districtId;
 
   const steps: TacticalStepDef[] = dynamicBuildingStage
     ? dynamicBuildingStage.steps
-    : isMedical
-      ? MEDICAL_STEPS
-      : isRobotics
-        ? ROBOTICS_STEPS
-        : SYSTEMS_STEPS;
+    : isRobotics
+      ? ROBOTICS_STEPS
+      : SYSTEMS_STEPS;
   const dialogueScenario =
     dynamicBuildingStage?.dialogue ?? DISTRICT_DIALOGUES[districtId] ?? DISTRICT_DIALOGUES["k8s-campaign"];
   const manualEntries = DISTRICT_MANUAL_ENTRIES[districtId] ?? DISTRICT_MANUAL_ENTRIES["k8s-campaign"];
   const farBridges = DISTRICT_FAR_BRIDGES[districtId] ?? DISTRICT_FAR_BRIDGES["k8s-campaign"];
   const quests = buildDistrictQuests(districtId, talkedToMentor, inspectedRoles.length, stageCleared);
-  const primaryBuildingName = blueprint?.buildings[0]?.title ?? "首棟建築";
-  const districtOpt = DISTRICT_OPTIONS.find((d) => d.id === districtId) ?? DISTRICT_OPTIONS[0];
+  const primaryBuildingName = blueprint?.buildings[0]?.title ?? activeDistrict?.buildings[0]?.title ?? "首棟建築";
 
+  const totalDueReviews = useMemo(() => {
+    const cards = DISTRICT_REVIEW_CARDS[districtId] ?? DISTRICT_REVIEW_CARDS["k8s-campaign"];
+    return cards.filter((c) => !reviewedCardIds.includes(c.id)).length;
+  }, [districtId, reviewedCardIds]);
+
+  const clearedDistrictCount = useMemo(
+    () => districts.filter((d) => stageClearedByDistrict[d.id]).length,
+    [districts, stageClearedByDistrict],
+  );
+
+  // Sync dark/light theme across Home, Map, and 3D scene
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = darkMode ? "ice" : "blueberry";
@@ -226,6 +258,7 @@ export function ModularApp() {
       overlay === "inventory" || overlay === "manual" || overlay === "review" || overlay === "console";
     sceneRef.current?.setInputEnabled(!blocksInput);
     sceneRef.current?.setOverlayPaused(heavyOverlay);
+    sceneRef.current?.setOverlaysOpen(blocksInput);
   }, [overlay]);
 
   useEffect(() => {
@@ -241,27 +274,22 @@ export function ModularApp() {
     setTerminalText(
       dynamicBuildingStage
         ? `目前位於「${dynamicBuildingStage.stageTitle}」，點擊下方步驟依序驗證。`
-        : isMedical
-          ? "點擊下方步驟依序完成切片判讀。"
-          : isRobotics
-            ? "點擊下方步驟依序完成閉迴路控制調校。"
-            : "點擊下方指令依序排查叢集異常。",
+        : isRobotics
+          ? "點擊下方步驟依序完成閉迴路控制調校。"
+          : "點擊下方指令依序排查叢集異常。",
     );
     setPendingReward(null);
     if (!dynamicBuildingStage) {
       sceneRef.current?.setStageCleared(cleared);
     }
-  }, [districtId, activeStageKey, isMedical, isRobotics]);
+  }, [districtId, activeStageKey, isRobotics]);
 
+  // Mount 3D ModularWorldScene ONLY when inside "district" view (saves 100% GPU on Home & WorldMap!)
   useEffect(() => {
-    if (!hostRef.current) return;
+    if (view !== "district" || !hostRef.current) return;
     const world = new ModularWorldScene(hostRef.current, {
       onLocationChange: (title) => {
         setBuildingTitle(title);
-        if (title) {
-          const curDistrict = districtIdRef.current;
-          setHasEnteredBuildingByDistrict((prev) => (prev[curDistrict] ? prev : { ...prev, [curDistrict]: true }));
-        }
       },
       onSelectFixture: (fixture, accent) => {
         setSelectedFixture(fixture);
@@ -275,27 +303,41 @@ export function ModularApp() {
           });
         }
       },
+      onClickNpc: (bTitle) => {
+        if (bTitle) setBuildingTitle(bTitle);
+        setOverlay("dialogue");
+      },
+      onClickEcho: () => {
+        setOverlay("echo");
+      },
     });
     sceneRef.current = world;
     world.applyTheme(darkMode);
+    const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
+    if (outfit) world.applyOutfitAccent(outfit.id, outfit.accentHex);
+
     return () => {
       world.dispose();
       sceneRef.current = null;
     };
-  }, []);
+  }, [view]);
 
+  // Load district blueprint whenever entering or changing district/layout
   useEffect(() => {
+    if (view !== "district" || !activeDistrict) return;
     let alive = true;
-    fetchDistrictBlueprint(districtId, layout).then(({ blueprint: bp }) => {
+    fetchDistrictBlueprint(activeDistrict, activeLayout).then(({ blueprint: bp }) => {
       if (!alive) return;
       setBlueprint(bp);
       sceneRef.current?.loadBlueprint(bp);
-      sceneRef.current?.setStageCleared(Boolean(stageClearedByDistrict[districtId]));
+      sceneRef.current?.setStageCleared(Boolean(stageClearedByDistrict[activeDistrict.id]));
+      const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
+      if (outfit) sceneRef.current?.applyOutfitAccent(outfit.id, outfit.accentHex);
     });
     return () => {
       alive = false;
     };
-  }, [districtId, layout]);
+  }, [view, activeDistrict, activeLayout]);
 
   const toggleOverlay = (next: OverlayMode) => {
     setOverlay((cur) => (cur === next ? "none" : next));
@@ -305,10 +347,52 @@ export function ModularApp() {
     setOwnedItemIds((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
   };
 
-  const handleSelectDistrict = (id: string) => {
-    const opt = DISTRICT_OPTIONS.find((d) => d.id === id);
-    setDistrictId(id);
-    if (opt) setLayout(opt.defaultLayout);
+  const handleEnterDistrict = (district: DistrictOption) => {
+    setDistrictId(district.id);
+    setOverlay("none");
+    setSelectedFixture(null);
+    setBuildingTitle(null);
+    setView("district");
+  };
+
+  const handleChangeDistrictLayout = (id: string, nextLayout: LayoutPreset) => {
+    setDistricts((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, defaultLayout: nextLayout } : d)),
+    );
+  };
+
+  const handleCreateDistrict = async (
+    newDistrict: DistrictOption,
+    syncChron: boolean,
+    deadline: string | null,
+  ) => {
+    setDistricts((prev) => [...prev, newDistrict]);
+    setDistrictId(newDistrict.id);
+    if (syncChron) {
+      const plan = await createChronPlanForDistrict(newDistrict, deadline);
+      setChronPlanByDistrict((prev) => ({ ...prev, [newDistrict.id]: plan }));
+      setMapBanner(
+        `已建立「${newDistrict.title}」並同步建立 L-Chron 學習時間軸（${
+          plan.targetDeadline ? `建議目標日 ${plan.targetDeadline}` : "自訂節奏"
+        }）。`,
+      );
+    } else {
+      setMapBanner(`已建立「${newDistrict.title}」，點擊卡片即可進入探索。`);
+    }
+    setCreateOpen(false);
+  };
+
+  const handleConfirmDeleteDistrict = (id: string) => {
+    const target = districts.find((d) => d.id === id);
+    const remaining = districts.filter((d) => d.id !== id);
+    setDistricts(remaining);
+    if (districtId === id) {
+      setDistrictId(remaining[0]?.id ?? "");
+    }
+    setDeleteTargetId(null);
+    if (target) {
+      setMapBanner(`已移除「${target.title}」特區（L-Brain 與 L-Chron 學習紀錄已保留）。`);
+    }
   };
 
   const handleChangeTimePhase = (phase: TimePhase) => {
@@ -346,13 +430,11 @@ export function ModularApp() {
       image: rewardItem.image,
       note: dynamicBuildingStage
         ? `已完成「${dynamicBuildingStage.stageTitle}」實戰驗證，鄰近建築光纖供電已加強。`
-        : isMedical
-          ? "完成首次影像判讀，已接通相鄰對照室電力。"
-          : isRobotics
-            ? "完成閉迴路與重力前饋調校，已接通阻尼實驗室光纖。"
-            : equippedCyberware
-              ? "已修復節點危機（輔助義體模式；下次切回裸考可計入精通認證）。"
-              : "裸考修復節點排程危機！街道光纖已點亮下一棟建築，思維閣內化進度 +1。",
+        : isRobotics
+          ? "完成閉迴路與重力前饋調校，已接通阻尼實驗室光纖。"
+          : equippedCyberware
+            ? "已修復節點危機（輔助義體模式；下次切回裸考可計入精通認證）。"
+            : "裸考修復節點排程危機！街道光纖已點亮下一棟建築，思維閣內化進度 +1。",
     });
 
     void fetch("/api/cmd", {
@@ -438,16 +520,19 @@ export function ModularApp() {
 
   useEffect(() => {
     window.__MODULAR_WORLD__ = {
+      setView: (v) => setView(v),
+      openCreateCourse: (o) => setCreateOpen(o),
+      requestDeleteDistrict: (id) => setDeleteTargetId(id),
       teleport: (gx, gz, yaw, dist, pitch) => sceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch),
-      setLayout: (l) => setLayout(l),
-      setDistrict: (id) => handleSelectDistrict(id),
+      setLayout: (l) => handleChangeDistrictLayout(districtId, l),
+      setDistrict: (id) => setDistrictId(id),
       setTheme: (d) => setDarkMode(d),
       setTimePhase: (p) => handleChangeTimePhase(p),
-      openDrawer: (o) => setOverlay(o ? "scene" : "none"),
       openQuest: (o) => setOverlay(o ? "quest" : "none"),
       openReview: (o) => setOverlay(o ? "review" : "none"),
       openManual: (o) => setOverlay(o ? "manual" : "none"),
       openDialogue: (o) => setOverlay(o ? "dialogue" : "none"),
+      openEcho: (o) => setOverlay(o ? "echo" : "none"),
       selectFixtureByRole: (role) => {
         const f =
           blueprint?.buildings[0]?.fixtures.find((x) => x.role === role) ??
@@ -458,20 +543,26 @@ export function ModularApp() {
       openConsole: (o) => setOverlay(o ? "console" : "none"),
       completeStageForTest: () => finishStage(),
       openInventory: (o) => setOverlay(o ? "inventory" : "none"),
+      selectOutfitForTest: (id) => {
+        setEquippedOutfitId(id);
+        const found = PROFESSION_OUTFITS.find((o) => o.id === id);
+        if (found) sceneRef.current?.applyOutfitAccent(found.id, found.accentHex);
+      },
       getState: () => ({
+        view,
+        districts: districts.map((d) => ({ id: d.id, title: d.title, layout: d.defaultLayout })),
         districtId,
-        layout,
+        layout: activeLayout,
         timePhase,
         overlay,
         buildingTitle,
         activeStageId: dynamicBuildingStage?.stageId ?? `${districtId}-01`,
-        rpgToolsUnlocked,
         stageCleared,
         talkedToMentor,
         inspectedCount: inspectedRoles.length,
         reviewedCount: reviewedCardIds.length,
         tripleLockSolved: Boolean(tripleLockSolvedByDistrict[districtId]),
-        pickedOptionId: pickedOptionByKey[activeStageKey] ?? null,
+        hasChronPlan: Boolean(chronPlanByDistrict[districtId]),
         ownedCount: ownedItemIds.length,
         decodedCount: decodedTerms.length,
         equippedCyberware,
@@ -481,33 +572,88 @@ export function ModularApp() {
       }),
     };
   }, [
+    view,
+    districts,
     blueprint,
     districtId,
-    layout,
+    activeLayout,
     timePhase,
     overlay,
     buildingTitle,
-    activeStageKey,
     dynamicBuildingStage,
-    rpgToolsUnlocked,
     stageCleared,
     talkedToMentor,
     inspectedRoles.length,
     reviewedCardIds.length,
     tripleLockSolvedByDistrict,
-    pickedOptionByKey,
+    chronPlanByDistrict,
     ownedItemIds.length,
     decodedTerms.length,
     equippedCyberware,
     equippedOutfitId,
   ]);
 
+  if (view === "home") {
+    return (
+      <HomeView
+        darkMode={darkMode}
+        districts={districts}
+        activeDistrict={activeDistrict}
+        dueReviewCount={totalDueReviews}
+        clearedDistrictCount={clearedDistrictCount}
+        onEnterMap={() => setView("map")}
+        onContinueDistrict={(id) => {
+          const found = districts.find((d) => d.id === id);
+          if (found) handleEnterDistrict(found);
+          else setView("map");
+        }}
+        onToggleTheme={() => setDarkMode((v) => !v)}
+      />
+    );
+  }
+
+  if (view === "map") {
+    const deleteTarget = deleteTargetId ? districts.find((d) => d.id === deleteTargetId) ?? null : null;
+    return (
+      <>
+        <WorldMapView
+          darkMode={darkMode}
+          districts={districts}
+          chronPlanByDistrict={chronPlanByDistrict}
+          clearedByDistrict={stageClearedByDistrict}
+          statusBanner={mapBanner}
+          onDismissBanner={() => setMapBanner(null)}
+          onBackHome={() => setView("home")}
+          onEnterDistrict={handleEnterDistrict}
+          onChangeDistrictLayout={handleChangeDistrictLayout}
+          onOpenCreate={() => setCreateOpen(true)}
+          onRequestDelete={(d) => setDeleteTargetId(d.id)}
+          onToggleTheme={() => setDarkMode((v) => !v)}
+        />
+        {createOpen && (
+          <CreateCourseModal
+            existingIds={districts.map((d) => d.id)}
+            onCreate={handleCreateDistrict}
+            onClose={() => setCreateOpen(false)}
+          />
+        )}
+        {deleteTarget && (
+          <DeleteDistrictModal
+            district={deleteTarget}
+            onConfirmDelete={handleConfirmDeleteDistrict}
+            onClose={() => setDeleteTargetId(null)}
+          />
+        )}
+      </>
+    );
+  }
+
   const fixtureDescription = (() => {
     if (!selectedFixture) return "";
-    if (!isMedical && !isRobotics && !dynamicBuildingStage && selectedFixture.role === "worker-cluster") {
+    if (!isRobotics && !dynamicBuildingStage && selectedFixture.role === "worker-cluster") {
       return stageCleared
         ? "兩座工作節點皆已恢復穩定，正承接控制平面派發的工作負載。"
-        : "右側第二座工作節點正在發出異常閃爍，可先請教導師或前往中央全息操作台排查。";
+        : "右側第二座工作節點正在發出紅燈警示，可點擊導師或前往中央全息操作台排查。";
     }
     return selectedFixture.summaryZh;
   })();
@@ -519,141 +665,68 @@ export function ModularApp() {
     <main className="modular-stage">
       <div className="modular-canvas-host" ref={hostRef} aria-label="模組化數位學院 3D 場景" />
 
-      {/* Top-left: pure hairline HUD readout (non-clickable) */}
-      <header className="hud-location" role="status" aria-live="polite">
-        <span className="hud-loc-primary">{blueprint?.title ?? "容器調度特區"}</span>
-        {buildingTitle && (
-          <>
-            <span className="hud-sep">·</span>
-            <span className="hud-loc-sub">{buildingTitle}</span>
-          </>
-        )}
-      </header>
-
-      {/* Top-right: UX-07 progressive disclosure! Cold-start street stays ultra-clean (2 controls);
-          RPG tools reveal cleanly once player walks inside a building! */}
-      <div className="hud-top-actions">
-        {rpgToolsUnlocked && (
-          <>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-expanded={overlay === "quest"}
-              onClick={() => toggleOverlay("quest")}
-            >
-              任務
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-expanded={overlay === "review"}
-              onClick={() => toggleOverlay("review")}
-            >
-              複習
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-expanded={overlay === "inventory"}
-              onClick={() => toggleOverlay("inventory")}
-            >
-              背包
-            </button>
-            <button
-              type="button"
-              className="hud-btn"
-              aria-expanded={overlay === "manual"}
-              onClick={() => toggleOverlay("manual")}
-            >
-              手冊
-            </button>
-            <span className="hud-divider" aria-hidden="true" />
-          </>
-        )}
+      {/* Top-left: Return to Academy Map + pure hairline location readout */}
+      <div className="hud-top-left">
         <button
           type="button"
           className="hud-btn hud-btn-quiet"
-          aria-expanded={overlay === "scene"}
-          onClick={() => toggleOverlay("scene")}
+          onClick={() => {
+            setOverlay("none");
+            setView("map");
+          }}
         >
-          切換場景
+          ← 學院地圖
         </button>
+        <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+          <span className="hud-loc-primary">{blueprint?.title ?? activeDistrict?.title ?? "容器調度特區"}</span>
+          {buildingTitle && (
+            <>
+              <span className="hud-sep">·</span>
+              <span className="hud-loc-sub">{buildingTitle}</span>
+            </>
+          )}
+        </header>
+      </div>
+
+      {/* Top-right: Clean RPG bar — NO awkward dev "切換場景" dropdown! */}
+      <div className="hud-top-actions">
+        <button
+          type="button"
+          className="hud-btn"
+          aria-expanded={overlay === "quest"}
+          onClick={() => toggleOverlay("quest")}
+        >
+          任務
+        </button>
+        <button
+          type="button"
+          className="hud-btn"
+          aria-expanded={overlay === "review"}
+          onClick={() => toggleOverlay("review")}
+        >
+          複習
+        </button>
+        <button
+          type="button"
+          className="hud-btn"
+          aria-expanded={overlay === "inventory"}
+          onClick={() => toggleOverlay("inventory")}
+        >
+          背包
+        </button>
+        <button
+          type="button"
+          className="hud-btn"
+          aria-expanded={overlay === "manual"}
+          onClick={() => toggleOverlay("manual")}
+        >
+          手冊
+        </button>
+        <span className="hud-divider" aria-hidden="true" />
         <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
           {darkMode ? "切換淺色" : "切換深色"}
         </button>
       </div>
-
-      {/* Compact Scene Switcher Drawer (4 Districts + 3 Layouts + 4 Time Phases) */}
-      {overlay === "scene" && blueprint && (
-        <aside className="kit-drawer scene-drawer" aria-label="切換課程、排法與時段">
-          <div className="kit-drawer-close-row">
-            <span className="kit-label">課程特區</span>
-            <button type="button" className="icon-close" aria-label="關閉" onClick={() => setOverlay("none")}>
-              ×
-            </button>
-          </div>
-          <div className="seg-row two-col">
-            {DISTRICT_OPTIONS.map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                className="seg-btn"
-                aria-pressed={districtId === d.id}
-                onClick={() => handleSelectDistrict(d.id)}
-              >
-                {d.shortTitle}
-              </button>
-            ))}
-          </div>
-
-          <div className="kit-group">
-            <span className="kit-label">街區排法</span>
-            <div className="seg-row">
-              {(
-                [
-                  ["linear-avenue", "直街"],
-                  ["central-plaza", "廣場"],
-                  ["branching-campus", "分叉"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className="seg-btn"
-                  aria-pressed={layout === id}
-                  onClick={() => setLayout(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="kit-group">
-            <span className="kit-label">學院時段</span>
-            <div className="seg-row four-col">
-              {(
-                [
-                  ["morning", "晨"],
-                  ["afternoon", "午"],
-                  ["dusk", "暮"],
-                  ["night", "夜"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className="seg-btn"
-                  aria-pressed={timePhase === id}
-                  onClick={() => handleChangeTimePhase(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </aside>
-      )}
 
       {/* Quest Log Drawer */}
       {overlay === "quest" && (
@@ -673,29 +746,29 @@ export function ModularApp() {
         />
       )}
 
-      {/* Review, LEAM Heatmap, Lore Bridge (Course->Chron / Paper / Evolution) & Rumor Triple-Lock */}
-      {overlay === "review" && (
+      {/* Review, LEAM Heatmap, Lore Bridge & Rumor Triple-Lock */}
+      {overlay === "review" && activeDistrict && (
         <ReviewLorePanel
-          districtId={districtId}
-          districtTitle={blueprint?.title ?? districtOpt.title}
-          stageTitles={districtOpt.buildings.map((b) => ({ stageId: b.stageId, title: b.title }))}
+          districtId={activeDistrict.id}
+          districtTitle={blueprint?.title ?? activeDistrict.title}
+          stageTitles={activeDistrict.buildings.map((b) => ({ stageId: b.stageId, title: b.title }))}
           reviewedCardIds={reviewedCardIds}
-          tripleLockSolved={Boolean(tripleLockSolvedByDistrict[districtId])}
-          chronPlan={chronPlanByDistrict[districtId] ?? null}
-          paperExported={Boolean(paperExportedByDistrict[districtId])}
-          evoStatus={evoStatusByDistrict[districtId] ?? "pending"}
+          tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
+          chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
+          paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
+          evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
           onRateCard={handleRateReviewCard}
           onSaveChronPlan={(plan) =>
-            setChronPlanByDistrict((prev) => ({ ...prev, [districtId]: plan }))
+            setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
           }
           onExportPaperDone={() =>
-            setPaperExportedByDistrict((prev) => ({ ...prev, [districtId]: true }))
+            setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
           }
           onChangeEvoStatus={(status) =>
-            setEvoStatusByDistrict((prev) => ({ ...prev, [districtId]: status }))
+            setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
           }
           onSolveTripleLock={() =>
-            setTripleLockSolvedByDistrict((prev) => ({ ...prev, [districtId]: true }))
+            setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
           }
           onClose={() => setOverlay("none")}
         />
@@ -727,7 +800,7 @@ export function ModularApp() {
       {/* Tunic-Style Progressive Decoded Field Manual */}
       {overlay === "manual" && (
         <ManualPanel
-          districtTitle={blueprint?.title ?? "容器調度特區"}
+          districtTitle={blueprint?.title ?? activeDistrict?.title ?? "容器調度特區"}
           darkMode={darkMode}
           entries={manualEntries}
           decodedTermIds={decodedTerms}
@@ -746,6 +819,24 @@ export function ModularApp() {
           onSelectOption={handleNpcOption}
           onClose={() => setOverlay("none")}
           onOpenConsole={() => setOverlay("console")}
+        />
+      )}
+
+      {/* Echo Companion Modal (triggered by clicking 3D Echo!) */}
+      {overlay === "echo" && (
+        <EchoCompanionModal
+          primaryBuildingName={primaryBuildingName}
+          buildingTitle={buildingTitle}
+          dueReviewCount={totalDueReviews}
+          talkedToMentor={talkedToMentor}
+          stageCleared={stageCleared}
+          onWalkIntoBuilding={() => {
+            setOverlay("none");
+            sceneRef.current?.walkToBuilding(0);
+          }}
+          onOpenReview={() => setOverlay("review")}
+          onOpenDialogue={() => setOverlay("dialogue")}
+          onClose={() => setOverlay("none")}
         />
       )}
 
@@ -795,7 +886,7 @@ export function ModularApp() {
         </section>
       )}
 
-      {/* Playable 3-Step Tactical Dispatch / Multi-Stage / Robotics / Medical Console */}
+      {/* Playable 3-Step Tactical Dispatch / Robotics Console */}
       {overlay === "console" && (
         <section className="console-sheet" aria-label="全息操作台">
           <div className="console-head">
@@ -823,15 +914,7 @@ export function ModularApp() {
 
           <div className="console-grid">
             <div className="console-diagram">
-              {isMedical ? (
-                <div className="medical-viewer">
-                  <img
-                    src="/art-assets/overlays/holo-overlay-medical-phantom.png"
-                    alt="教學用腦部軸位切片示意"
-                    className="medical-slice-img"
-                  />
-                </div>
-              ) : isRobotics ? (
+              {isRobotics ? (
                 <div className="console-diagram-row">
                   <div className={`diag-box${activeNode === "control" || activeNode === "both" ? " active" : ""}`}>
                     目標軌跡與正運動學

@@ -10,7 +10,7 @@ export interface DistrictOption {
   id: string;
   title: string;
   shortTitle: string;
-  domain: "systems" | "medical" | "robotics";
+  domain: "systems" | "robotics" | "ai" | "custom";
   defaultLayout: LayoutPreset;
   accent: string;
   buildings: Array<{
@@ -21,14 +21,14 @@ export interface DistrictOption {
   }>;
 }
 
-export const DISTRICT_OPTIONS: DistrictOption[] = [
+export const DEFAULT_DISTRICTS: DistrictOption[] = [
   {
     id: "k8s-campaign",
     title: "容器調度特區",
     shortTitle: "容器調度",
     domain: "systems",
     defaultLayout: "linear-avenue",
-    accent: "#A3FF12",
+    accent: "#38BDF8",
     buildings: [
       { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", powerState: "lit" },
       { id: "d02", stageId: "k8s-02-yaml-declarative-apply", title: "宣告工坊", powerState: "lit" },
@@ -44,7 +44,7 @@ export const DISTRICT_OPTIONS: DistrictOption[] = [
     shortTitle: "算力港灣",
     domain: "systems",
     defaultLayout: "linear-avenue",
-    accent: "#38BDF8",
+    accent: "#A3FF12",
     buildings: [
       { id: "r01", stageId: "ray-01", title: "主節點港塔", powerState: "lit" },
       { id: "r02", stageId: "ray-02", title: "物件儲存艙", powerState: "lit" },
@@ -52,6 +52,9 @@ export const DISTRICT_OPTIONS: DistrictOption[] = [
       { id: "r04", stageId: "ray-04", title: "推論服務橋", powerState: "alert" },
     ],
   },
+];
+
+export const COURSE_TEMPLATES: DistrictOption[] = [
   {
     id: "robotics-control",
     title: "機器人控制特區",
@@ -69,20 +72,22 @@ export const DISTRICT_OPTIONS: DistrictOption[] = [
     ],
   },
   {
-    id: "medical-imaging",
-    title: "醫學影像特區",
-    shortTitle: "醫學影像",
-    domain: "medical",
+    id: "ai-cluster-infra",
+    title: "AI 訓練叢集特區",
+    shortTitle: "AI 訓練叢集",
+    domain: "ai",
     defaultLayout: "central-plaza",
-    accent: "#2DD4BF",
+    accent: "#22D3EE",
     buildings: [
-      { id: "m01", stageId: "med-01", title: "斷層閱片館", powerState: "lit" },
-      { id: "m02", stageId: "med-02", title: "解剖對照室", powerState: "lit" },
-      { id: "m03", stageId: "med-03", title: "鑑別診斷廳", powerState: "dim" },
-      { id: "m04", stageId: "med-04", title: "病例研究館", powerState: "dim" },
+      { id: "ai01", stageId: "ai-01-gpu-topology", title: "GPU 算力塔", powerState: "lit" },
+      { id: "ai02", stageId: "ai-02-nvlink-ib", title: "高速互連廳", powerState: "lit" },
+      { id: "ai03", stageId: "ai-03-distributed-train", title: "分散訓練艙", powerState: "dim" },
+      { id: "ai04", stageId: "ai-04-inference-serve", title: "推論排程站", powerState: "alert" },
     ],
   },
 ];
+
+export const DISTRICT_OPTIONS: DistrictOption[] = [...DEFAULT_DISTRICTS, ...COURSE_TEMPLATES];
 
 const WHITELIST = new Set([
   "road.asphalt-straight",
@@ -254,15 +259,18 @@ interface Slot {
 }
 
 export function buildLocalBlueprint(
-  districtId: string,
+  districtOrId: string | DistrictOption,
   preset: LayoutPreset,
   customAccent?: string,
   customSign0?: string,
 ): DistrictBlueprint {
-  const opt = DISTRICT_OPTIONS.find((d) => d.id === districtId) ?? DISTRICT_OPTIONS[0];
+  const opt =
+    typeof districtOrId === "string"
+      ? DISTRICT_OPTIONS.find((d) => d.id === districtOrId) ?? DEFAULT_DISTRICTS[0]
+      : districtOrId;
   const accent = customAccent || opt.accent;
-  const floorPiece = opt.domain === "medical" ? "floor.interior-tech" : "floor.interior-tech";
-  const wallPiece = opt.domain === "medical" ? "wall.warm-stone" : "wall.titanium-panel";
+  const floorPiece = "floor.interior-tech";
+  const wallPiece = "wall.titanium-panel";
 
   const map = new Map<string, PlacedPiece>();
   const put = (p: PlacedPiece) => map.set(`${p.x},${p.y},${p.z}`, p);
@@ -426,16 +434,16 @@ export function buildLocalBlueprint(
       }
     }
 
-    const isMed = opt.domain === "medical";
-    const hubPiece = isMed ? "equip.medical-scanner" : "equip.control-hub";
-    const hubTitle = isMed ? "影像判讀主台" : "控制平面";
-    const hubSummary = isMed
-      ? "檢視多平面斷層切片，定位並比對核心病灶區域。"
+    const isRobotics = opt.domain === "robotics";
+    const hubPiece = "equip.control-hub";
+    const hubTitle = isRobotics ? "運動學主控台" : "控制平面";
+    const hubSummary = isRobotics
+      ? "統籌各關節目標軌跡、座標變換與閉迴路增益參數。"
       : "統一接收指令、排程決策並維持叢集期望狀態。";
-    const clusterPiece = isMed ? "equip.lab-bench" : "equip.server-rack";
-    const clusterTitle = isMed ? "對照樣本台" : "工作節點";
-    const clusterSummary = isMed
-      ? "並排比對正常與異常切片的灰階密度與解剖邊界。"
+    const clusterPiece = isRobotics ? "equip.lab-bench" : "equip.server-rack";
+    const clusterTitle = isRobotics ? "致動器測試台" : "工作節點";
+    const clusterSummary = isRobotics
+      ? "觀測關節力矩響應、阻尼衰減與重力補償表現。"
       : "實際執行容器程式並回報健康狀態的運算機群。";
 
     const layoutCoords =
@@ -590,12 +598,14 @@ export function buildLocalBlueprint(
 }
 
 export async function fetchDistrictBlueprint(
-  districtId: string,
+  districtOrId: string | DistrictOption,
   preset: LayoutPreset,
   customAccent?: string,
   customSign0?: string,
 ): Promise<{ blueprint: DistrictBlueprint; source: "server" | "local" }> {
-  if (!customAccent && !customSign0 && districtId !== "medical-imaging") {
+  const districtId = typeof districtOrId === "string" ? districtOrId : districtOrId.id;
+  const isBuiltinServerPack = districtId === "k8s-campaign" || districtId === "kuberay-campaign";
+  if (!customAccent && !customSign0 && isBuiltinServerPack) {
     try {
       const res = await fetch(`/api/districts/${encodeURIComponent(districtId)}/blueprint?layout=${encodeURIComponent(preset)}`);
       if (res.ok) {
@@ -609,7 +619,7 @@ export async function fetchDistrictBlueprint(
     }
   }
   return {
-    blueprint: buildLocalBlueprint(districtId, preset, customAccent, customSign0),
+    blueprint: buildLocalBlueprint(districtOrId, preset, customAccent, customSign0),
     source: "local",
   };
 }
