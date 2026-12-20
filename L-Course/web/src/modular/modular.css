@@ -452,3 +452,883 @@ body,
   border-color: var(--accent-text);
   font-weight: 600;
 }
+
+/* =========================================================================
+ * Core RPG Panels (UX-Refined v4: Zero Nested Boxes, Compact Balanced Modals,
+ * Underlined Tabs, High Contrast, Scrim Dimming, Zero Redundant Chrome)
+ * ========================================================================= */
+.hud-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--line-strong);
+  margin: 0 2px;
+}
+
+.hud-btn-quiet {
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.panel-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(6, 10, 18, 0.42);
+  z-index: 10;
+}
+
+:root[data-mode="light"] .panel-scrim {
+  background: rgba(15, 23, 42, 0.24);
+}
+
+.scene-drawer {
+  width: 320px;
+  z-index: 20;
+}
+
+.seg-row.two-col {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.fixture-action-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.fixture-action-row .fixture-action {
+  margin-top: 0;
+}
+
+.primary-btn {
+  appearance: none;
+  padding: 9px 18px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border: none;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.secondary-btn {
+  appearance: none;
+  padding: 9px 16px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.secondary-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-text);
+}
+
+.text-link-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--accent-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.console-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.console-mode-tag {
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 14px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.console-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Underlined Primary Tabs (replaces heavy full-width brick bars!) */
+.underline-tabs {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.underline-tab {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 6px 2px 10px;
+  margin-bottom: -1px;
+  color: var(--text);
+  opacity: 0.72;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.underline-tab:hover {
+  opacity: 0.95;
+}
+
+.underline-tab[aria-pressed="true"] {
+  opacity: 1;
+  color: var(--accent-text);
+  border-bottom-color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* Compact Sub-Filter Pills */
+.sub-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sub-pill {
+  appearance: none;
+  padding: 6px 14px;
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sub-pill[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Right-docked Quest Panel (zero nested card box, scrim behind prevents half-covered rack clash) */
+.rpg-panel {
+  position: absolute;
+  top: 70px;
+  right: 24px;
+  width: 368px;
+  max-height: calc(100% - 96px);
+  overflow-y: auto;
+  padding: 18px 22px 22px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent-text);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--text);
+  z-index: 20;
+}
+
+/* Balanced Centered Modals — zero oversized black void! */
+.rpg-modal {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--text);
+  overflow: hidden;
+  z-index: 20;
+}
+
+.vault-modal {
+  width: min(980px, calc(100% - 96px));
+  height: min(640px, calc(100% - 120px));
+}
+
+.manual-modal {
+  width: min(1140px, calc(100% - 88px));
+  height: min(736px, calc(100% - 92px));
+}
+
+.npc-modal {
+  inset: auto 0 36px 0;
+  margin: 0 auto;
+  width: min(920px, calc(100% - 96px));
+  max-height: calc(100% - 110px);
+}
+
+.rpg-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rpg-panel-title {
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rpg-empty {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+  opacity: 0.78;
+  line-height: 1.6;
+}
+
+/* Quest Log (flat single container — zero double-box nesting!) */
+.quest-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quest-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.quest-loc {
+  font-size: 14px;
+  color: var(--text);
+  opacity: 0.8;
+}
+
+.quest-steps {
+  list-style: none;
+  margin: 4px 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quest-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.quest-step.done {
+  opacity: 0.78;
+}
+
+.quest-mark {
+  color: var(--accent-text);
+  font-weight: 700;
+  width: 18px;
+  flex-shrink: 0;
+}
+
+.quest-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.quest-done-note {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ok);
+}
+
+/* Vault: Inventory + Thought Cabinet + Profession Outfits */
+.vault-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vault-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  gap: 18px;
+}
+
+.vault-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  align-content: start;
+  overflow-y: auto;
+}
+
+.vault-slot {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.vault-slot[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+}
+
+.vault-thumb {
+  width: 104px;
+  height: 104px;
+  object-fit: contain;
+}
+
+.vault-slot-name {
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.vault-detail {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.vault-hero-img {
+  width: 144px;
+  height: 144px;
+  object-fit: contain;
+  align-self: center;
+}
+
+.vault-detail-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.vault-detail-desc,
+.vault-detail-effect {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.vault-detail-effect {
+  color: var(--text);
+  opacity: 0.82;
+}
+
+.vault-detail-action {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.mode-pill {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+/* Thought Cabinet (4 slots) */
+.thoughts-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.thought-card {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.thought-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.thought-slot-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.78;
+}
+
+.thought-filled {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.thought-img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.thought-name {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.thought-prog {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-text);
+  margin: 4px 0 6px;
+}
+
+.thought-effect {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text);
+  opacity: 0.84;
+}
+
+.thought-empty p {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: var(--text);
+  opacity: 0.76;
+}
+
+.thought-pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Pack F Profession Outfits — enlarged art (~62% card height), ZERO 7x "點擊換裝" clutter! */
+.outfits-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.outfit-card {
+  appearance: none;
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 12px 10px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.outfit-card:hover {
+  border-color: var(--accent-text);
+  background: var(--surface-hover);
+}
+
+.outfit-card[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-text);
+}
+
+.outfit-img {
+  width: 146px;
+  height: 146px;
+  object-fit: contain;
+}
+
+.outfit-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.outfit-role {
+  font-size: 14px;
+  color: var(--text);
+  opacity: 0.8;
+  text-align: center;
+}
+
+.outfit-active-badge {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* Tunic-Style Field Manual — flat 1-layer spread with single vertical divider! */
+.manual-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.manual-count {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.manual-spread {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background-size: cover;
+  background-position: center;
+  overflow: hidden;
+}
+
+.manual-col {
+  padding: 18px 22px 22px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.manual-col-right {
+  border-left: 1px solid var(--line-strong);
+}
+
+.manual-page-heading {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.manual-entry-list,
+.manual-bridge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.manual-entry {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.manual-entry-locked-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 65%, transparent);
+}
+
+.manual-locked-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text);
+  opacity: 0.78;
+}
+
+.manual-locked-tag {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.68;
+  flex-shrink: 0;
+}
+
+.manual-entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 16px;
+}
+
+.manual-badge {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.manual-entry-body {
+  margin: 6px 0 6px;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.manual-entry-rel {
+  font-size: 14.5px;
+  color: var(--text);
+  opacity: 0.82;
+}
+
+.bridge-card {
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent-text);
+  border-radius: 6px;
+}
+
+.bridge-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.bridge-why {
+  margin: 4px 0 6px;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text);
+  opacity: 0.84;
+}
+
+.bridge-points {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 14.5px;
+  line-height: 1.48;
+}
+
+.margin-note-box {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.margin-note-label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.margin-note-input {
+  width: 100%;
+  padding: 10px 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.55;
+  resize: vertical;
+  user-select: text;
+}
+
+/* Constrained-Branch NPC Dialogue */
+.npc-speaker-name {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.npc-speaker-role {
+  font-size: 15px;
+  color: var(--text);
+  opacity: 0.82;
+  margin-top: 2px;
+}
+
+.npc-board {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent-text);
+  border-radius: 6px;
+}
+
+.npc-board-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent-text);
+  margin-bottom: 6px;
+}
+
+.npc-board-lines {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.npc-speech {
+  font-size: 16px;
+  line-height: 1.65;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.npc-speech p {
+  margin: 0;
+}
+
+.npc-confirmed-choice {
+  padding: 10px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--ok);
+  background: var(--accent-soft);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.citation-link {
+  align-self: flex-start;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.npc-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.npc-option-btn {
+  appearance: none;
+  text-align: left;
+  padding: 11px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.npc-option-btn:hover {
+  border-color: var(--accent-text);
+  background: var(--surface-hover);
+}
+
+.npc-option-btn[data-outcome="correct"] {
+  border-color: var(--ok);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.npc-option-btn[data-outcome="partial"] {
+  border-color: var(--warn);
+}
+
+.npc-option-btn[data-outcome="wrong"] {
+  border-color: var(--err);
+}
+
+.npc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.npc-ask-row {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+}
+
+.npc-ask-input {
+  flex: 1;
+  padding: 9px 14px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 15px;
+  user-select: text;
+}
+
+.npc-ask-input::placeholder {
+  color: var(--text);
+  opacity: 0.65;
+}

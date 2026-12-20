@@ -1849,6 +1849,49 @@ export class ModularWorldScene {
     this.renderer.render(this.scene, this.camera);
   };
 
+  public walkToBuilding(index: number) {
+    const b = this.blueprint?.buildings[index];
+    if (!b) return;
+    this.walkToCell(b.interiorCenter[0], b.interiorCenter[1]);
+  }
+
+  public applyOutfitAccent(outfitId: string, accentHex: string) {
+    const palette: Record<string, { coat: string; trim: string }> = {
+      "academy-cadet": { coat: "#1e293b", trim: "#eab308" },
+      "systems-architect": { coat: "#0f2e2b", trim: "#a3ff12" },
+      "ops-engineer": { coat: "#292524", trim: "#f59e0b" },
+      "lab-researcher": { coat: "#e2e8f0", trim: "#fb923c" },
+      "medical-clinician": { coat: "#f1f5f9", trim: "#14b8a6" },
+      "academic-scholar": { coat: "#2e1f3d", trim: "#c084fc" },
+      "design-craftsman": { coat: "#27272a", trim: "#f472b6" },
+      "language-fellow": { coat: "#1e3a5f", trim: "#60a5fa" },
+    };
+    const colors = palette[outfitId] ?? { coat: "#1e293b", trim: accentHex };
+    const coatCol = new THREE.Color(colors.coat);
+    const trimCol = new THREE.Color(colors.trim);
+
+    this.avatarGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+        // Recolor torso/coat/trim materials while preserving skin & hair tones
+        const hsl = { h: 0, s: 0, l: 0 };
+        m.color.getHSL(hsl);
+        const isSkin = hsl.h > 0.04 && hsl.h < 0.13 && hsl.l > 0.45 && hsl.l < 0.85;
+        if (isSkin) continue;
+        if (m.emissiveIntensity > 0.05 || hsl.s > 0.45) {
+          m.color.copy(trimCol);
+          m.emissive.copy(trimCol);
+          m.emissiveIntensity = Math.max(m.emissiveIntensity, 0.32);
+        } else if (hsl.l > 0.08 && hsl.l < 0.92) {
+          m.color.lerp(coatCol, 0.72);
+        }
+        m.needsUpdate = true;
+      }
+    });
+  }
+
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);

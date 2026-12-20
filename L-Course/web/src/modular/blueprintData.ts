@@ -9,7 +9,9 @@ import type {
 export interface DistrictOption {
   id: string;
   title: string;
-  domain: "systems" | "medical";
+  shortTitle: string;
+  domain: "systems" | "medical" | "robotics";
+  defaultLayout: LayoutPreset;
   accent: string;
   buildings: Array<{
     id: string;
@@ -23,21 +25,25 @@ export const DISTRICT_OPTIONS: DistrictOption[] = [
   {
     id: "k8s-campaign",
     title: "容器調度特區",
+    shortTitle: "容器調度",
     domain: "systems",
+    defaultLayout: "linear-avenue",
     accent: "#A3FF12",
     buildings: [
-      { id: "d01", stageId: "01-control-plane", title: "調度塔", powerState: "lit" },
-      { id: "d02", stageId: "02-pods", title: "容器機房", powerState: "lit" },
-      { id: "d03", stageId: "03-services", title: "閘道橋", powerState: "dim" },
-      { id: "d04", stageId: "04-sched", title: "演算法實驗室", powerState: "alert" },
-      { id: "d05", stageId: "05-storage", title: "儲存鑄造廠", powerState: "dim" },
-      { id: "d06", stageId: "06-ingress", title: "邊界穹頂", powerState: "dim" },
+      { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", powerState: "lit" },
+      { id: "d02", stageId: "k8s-02-yaml-declarative-apply", title: "宣告工坊", powerState: "lit" },
+      { id: "d03", stageId: "k8s-04-pod-anatomy", title: "容器機房", powerState: "dim" },
+      { id: "d04", stageId: "k8s-07-replicaset-healing-scale", title: "自癒實驗室", powerState: "alert" },
+      { id: "d05", stageId: "k8s-10-service-clusterip-endpoints", title: "閘道橋", powerState: "dim" },
+      { id: "d06", stageId: "k8s-12-coredns-microservices", title: "邊界穹頂", powerState: "dim" },
     ],
   },
   {
     id: "kuberay-campaign",
     title: "算力港灣特區",
+    shortTitle: "算力港灣",
     domain: "systems",
+    defaultLayout: "linear-avenue",
     accent: "#38BDF8",
     buildings: [
       { id: "r01", stageId: "ray-01", title: "主節點港塔", powerState: "lit" },
@@ -47,9 +53,27 @@ export const DISTRICT_OPTIONS: DistrictOption[] = [
     ],
   },
   {
+    id: "robotics-control",
+    title: "機器人控制特區",
+    shortTitle: "機器人控制",
+    domain: "robotics",
+    defaultLayout: "branching-campus",
+    accent: "#F59E0B",
+    buildings: [
+      { id: "rob01", stageId: "rob-01-kinematics-vocab", title: "關節自由度站", powerState: "lit" },
+      { id: "rob02", stageId: "rob-02-pid-microlab", title: "阻尼實驗室", powerState: "lit" },
+      { id: "rob03", stageId: "rob-03-dynamics-build", title: "動力學工坊", powerState: "dim" },
+      { id: "rob04", stageId: "rob-04-mpc-debug", title: "軌跡調度台", powerState: "alert" },
+      { id: "rob05", stageId: "rob-05-wbc-frontier", title: "全身控制廳", powerState: "dim" },
+      { id: "rob06", stageId: "rob-side-rl-sim2real", title: "強化學習艙", powerState: "dim" },
+    ],
+  },
+  {
     id: "medical-imaging",
     title: "醫學影像特區",
+    shortTitle: "醫學影像",
     domain: "medical",
+    defaultLayout: "central-plaza",
     accent: "#2DD4BF",
     buildings: [
       { id: "m01", stageId: "med-01", title: "斷層閱片館", powerState: "lit" },

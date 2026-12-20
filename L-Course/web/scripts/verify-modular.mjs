@@ -42,57 +42,79 @@ try {
 
   await page.goto(url, { waitUntil: "networkidle" });
   await page.waitForFunction(() => Boolean(window.__MODULAR_WORLD__));
-  // Wait for LangGame 3D cast + textures to settle
   await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.world?.castReady === true, { timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(700);
 
-  // 1. Cyber City Avenue with Real LangGame Protagonist + Echo + Pack A/E textures + Stepped Tower
+  // 1. Cyber City Avenue — UX-07 progressive disclosure: cold-start street shows ONLY quiet scene/theme controls!
   const s0 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   assert.equal(s0.validation.passed, true);
   assert.equal(s0.buildingTitle, null);
+  assert.equal(s0.rpgToolsUnlocked, false);
   await page.screenshot({ path: path.join(outDir, "01-cyber-street-langgame.png") });
 
-  // 2. Real W-key walk straight through open portal into 調度塔 (cutaway reveals amber fault rack + floating Pack D hologram)
+  // 2. Real W-key walk straight through open portal into 調度塔 -> unlocks RPG tools & inspect real fixture
   await page.keyboard.down("w");
   await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.buildingTitle === "調度塔", { timeout: 9000 });
   await page.waitForTimeout(450);
   await page.keyboard.up("w");
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(250);
+  await page.evaluate(() => window.__MODULAR_WORLD__.selectFixtureByRole("control-hub"));
+  await page.waitForTimeout(200);
   const s1 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   assert.equal(s1.buildingTitle, "調度塔");
-  await page.screenshot({ path: path.join(outDir, "02-interior-fault-hologram.png") });
+  assert.equal(s1.rpgToolsUnlocked, true);
+  assert.equal(s1.inspectedCount, 1);
 
-  // 3. Complete Stage 1 crisis -> Reward Card with Astra Pack B artifact-prism-core.png + #A3FF12 lit fiber conduit!
+  // 3. Constrained-Branch NPC Dialogue -> pick correct answer -> close & reopen to verify state continuity!
+  await page.evaluate(() => window.__MODULAR_WORLD__.openDialogue(true));
+  await page.waitForTimeout(220);
+  await page.getByRole("button", { name: /送到控制平面的 kube-apiserver/ }).click();
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.__MODULAR_WORLD__.openDialogue(false));
+  await page.waitForTimeout(120);
+  await page.evaluate(() => window.__MODULAR_WORLD__.openDialogue(true));
+  await page.waitForTimeout(220);
+  const sDiag = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(sDiag.talkedToMentor, true);
+  assert.equal(sDiag.pickedOptionId, "opt-apiserver");
+  assert.ok(sDiag.decodedCount >= 4, "Correct NPC answer should decode K8s terms");
+  await page.screenshot({ path: path.join(outDir, "02-npc-dialogue.png") });
+
+  // 4. Quest Log Drawer (real checkmarks + smart next-step CTA "開啟全息操作台"!)
+  await page.evaluate(() => window.__MODULAR_WORLD__.openQuest(true));
+  await page.waitForTimeout(250);
+  await page.getByRole("button", { name: "開啟全息操作台" }).waitFor({ state: "visible", timeout: 2000 });
+  await page.screenshot({ path: path.join(outDir, "03-quest-log.png") });
+
+  // 5. Complete Stage 1 crisis & claim Pack B artifact -> inspect 4-Category Vault + Pack F Outfits
   await page.evaluate(() => window.__MODULAR_WORLD__.completeStageForTest());
-  await page.waitForTimeout(450);
-  await page.screenshot({ path: path.join(outDir, "03-reward-and-restored.png") });
-
-  // 4. Claim reward & step back onto the avenue to witness the glowing #A3FF12 power conduit + unlocked 容器機房!
+  await page.waitForTimeout(350);
   await page.getByRole("button", { name: "收進背包" }).click();
   await page.waitForTimeout(200);
-  await page.evaluate(() => window.__MODULAR_WORLD__.teleport(8, 9, 0.34, 12.2, 0.4));
-  await page.waitForTimeout(450);
-  await page.screenshot({ path: path.join(outDir, "04-powered-conduit-street.png") });
+  await page.evaluate(() => window.__MODULAR_WORLD__.openInventory(true));
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(outDir, "04-inventory-packb.png") });
 
-  // 5. Central Plaza elevated showcase (concentric radial plaza linework + varied fine-line building crowns + L-Council skyline!)
-  await page.evaluate(() => {
-    window.__MODULAR_WORLD__.setLayout("central-plaza");
-  });
-  await page.waitForTimeout(550);
-  await page.evaluate(() => window.__MODULAR_WORLD__.teleport(11, 11, 0.22, 10.6, 0.44));
-  await page.waitForTimeout(450);
-  await page.screenshot({ path: path.join(outDir, "06-plaza-council-linework.png") });
+  await page.getByRole("button", { name: "職業服裝" }).click();
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(outDir, "05-outfits-packf.png") });
+  await page.evaluate(() => window.__MODULAR_WORLD__.openInventory(false));
 
-  // 6. Light Solar-Punk Medical Imaging Branching Campus
+  // 6. Switch to Robotics Control cross-domain district (Branching Campus) -> 3D + Light Tunic Field Manual
   await page.evaluate(() => {
-    window.__MODULAR_WORLD__.setDistrict("medical-imaging");
-    window.__MODULAR_WORLD__.setLayout("branching-campus");
+    window.__MODULAR_WORLD__.setDistrict("robotics-control");
     window.__MODULAR_WORLD__.setTheme(false);
   });
   await page.waitForTimeout(600);
-  const sMed = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(sMed.validation.passed, true);
-  await page.screenshot({ path: path.join(outDir, "05-solarpunk-medical-light.png") });
+  const sRob = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(sRob.validation.passed, true);
+  await page.screenshot({ path: path.join(outDir, "07-robotics-branching-3d.png") });
+
+  await page.evaluate(() => window.__MODULAR_WORLD__.openManual(true));
+  await page.waitForTimeout(350);
+  await page.locator("#manual-margin-note").fill("D 項阻尼抑制振盪；負重改變時先查連桿剛度。");
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(outDir, "06-manual-robotics-light.png") });
 
   assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join("; ")}`);
   console.log(
@@ -100,7 +122,8 @@ try {
     JSON.stringify({
       castReady: s0.world.castReady,
       walkedInto: s1.buildingTitle,
-      medOk: sMed.validation.passed,
+      decodedCount: sDiag.decodedCount,
+      roboticsOk: sRob.validation.passed,
     }),
   );
 } finally {

@@ -390,14 +390,12 @@ export function buildCouncilWireframeArt(opts: {
   accentHex: string;
   isMedical: boolean;
 }): WireframeMonumentRig {
-  const { center, focalTowerCenter, darkMode, accentHex, isMedical } = opts;
+  const { center, darkMode } = opts;
   const root = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
 
   const primaryCol = new THREE.Color(darkMode ? "#4A9AB8" : "#3A4BB0");
-  const secondaryCol = new THREE.Color(darkMode ? "#6EB88A" : "#4F63C4");
-  const warmCol = new THREE.Color(darkMode ? "#5B7B99" : "#64748B");
 
   const lineMat = (col: THREE.Color, opacity: number) => {
     const m = new THREE.LineBasicMaterial({
@@ -410,210 +408,25 @@ export function buildCouncilWireframeArt(opts: {
     return m;
   };
 
-  // Refined ethereal opacity in dark mode (matches L-Council's restrained non-competing hairlines!)
   const kAlpha = darkMode ? 0.54 : 0.78;
 
-  // 1. Pair of iconic L-Council Twisted Hyperboloid Wireframe Towers positioned right in the left/right skyline frame!
-  const makeHyperboloid = (x: number, z: number, height: number, rBot: number, rWaist: number, rTop: number) => {
-    const pts: number[] = [];
-    const radiusAt = (u: number) => {
-      const w = (u - 0.62) / 0.62;
-      const base = rWaist + (rBot - rWaist) * w * w;
-      return u > 0.62 ? rWaist + (rTop - rWaist) * Math.pow((u - 0.62) / 0.38, 1.8) : base;
-    };
-
-    const rings = 11;
-    const segs = 28;
-    for (let ri = 0; ri <= rings; ri++) {
-      const u = ri / rings;
-      const r = radiusAt(u);
-      const y = u * height;
-      for (let s = 0; s < segs; s++) {
-        const a0 = (s / segs) * Math.PI * 2;
-        const a1 = ((s + 1) / segs) * Math.PI * 2;
-        pts.push(Math.cos(a0) * r, y, Math.sin(a0) * r, Math.cos(a1) * r, y, Math.sin(a1) * r);
-      }
-    }
-
-    const struts = 14;
-    const vSteps = 10;
-    for (let si = 0; si < struts; si++) {
-      const baseA = (si / struts) * Math.PI * 2;
-      for (let ri = 0; ri < vSteps; ri++) {
-        const u0 = ri / vSteps;
-        const u1 = (ri + 1) / vSteps;
-        const r0 = radiusAt(u0);
-        const r1 = radiusAt(u1);
-        const a0 = baseA + u0 * 0.38;
-        const a1 = baseA + u1 * 0.38;
-        pts.push(
-          Math.cos(a0) * r0,
-          u0 * height,
-          Math.sin(a0) * r0,
-          Math.cos(a1) * r1,
-          u1 * height,
-          Math.sin(a1) * r1,
-        );
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    geometries.push(geo);
-    const tower = new THREE.LineSegments(geo, lineMat(primaryCol, 0.34 * kAlpha));
-    tower.position.set(x, 0, z);
-    root.add(tower);
-    return tower;
-  };
-
-  // Placed relative to the focal tower so they frame the left & right upper skyline harmoniously!
-  makeHyperboloid(focalTowerCenter.x - 16, focalTowerCenter.z - 16, 26, 4.4, 2.0, 3.2);
-  makeHyperboloid(focalTowerCenter.x + 16, focalTowerCenter.z - 16, 26, 4.4, 2.0, 3.2);
-
-  // 2. Grand Geodesic Academy Canopy Dome arching overhead
+  // 1. Sleek Low-Profile Architectural Horizon Skyline (stays cleanly below top HUD bar, zero floating debug shapes!)
   {
     const pts: number[] = [];
-    const R = 56;
-    const lats = 7;
-    const segs = 48;
-    for (let li = 1; li <= lats; li++) {
-      const phi = (li / (lats + 1)) * (Math.PI * 0.44);
-      const r = Math.cos(phi) * R;
-      const y = Math.sin(phi) * R * 0.66;
-      for (let s = 0; s < segs; s++) {
-        const a0 = (s / segs) * Math.PI * 2;
-        const a1 = ((s + 1) / segs) * Math.PI * 2;
-        pts.push(Math.cos(a0) * r, y, Math.sin(a0) * r, Math.cos(a1) * r, y, Math.sin(a1) * r);
-      }
-    }
-    const lons = 16;
-    const arcSteps = 12;
-    for (let lo = 0; lo < lons; lo++) {
-      const a = (lo / lons) * Math.PI * 2;
-      for (let s = 0; s < arcSteps; s++) {
-        const p0 = (s / arcSteps) * (Math.PI * 0.44);
-        const p1 = ((s + 1) / arcSteps) * (Math.PI * 0.44);
-        pts.push(
-          Math.cos(a) * Math.cos(p0) * R,
-          Math.sin(p0) * R * 0.66,
-          Math.sin(a) * Math.cos(p0) * R,
-          Math.cos(a) * Math.cos(p1) * R,
-          Math.sin(p1) * R * 0.66,
-          Math.sin(a) * Math.cos(p1) * R,
-        );
-      }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    geometries.push(geo);
-    const dome = new THREE.LineSegments(geo, lineMat(primaryCol, 0.16 * kAlpha));
-    dome.position.set(center.x, 0, center.z);
-    root.add(dome);
-  }
-
-  // 3. Pair of slow counter-rotating Sacred-Geometry Astrolabe Totems framing the upper-left & upper-right sky wings!
-  const totems: Array<{ outer: THREE.Object3D; mid: THREE.Object3D; core: THREE.Object3D; dir: number }> = [];
-
-  const makeRingLine = (radius: number, segs: number, dashed: boolean, col: THREE.Color, op: number) => {
-    const pts: number[] = [];
-    pushCircle(pts, 0, 0, 0, radius, segs, dashed, "xy");
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    geometries.push(geo);
-    return new THREE.LineSegments(geo, lineMat(col, op));
-  };
-
-  const makeWingTotem = (x: number, y: number, z: number, radius: number, dir: number) => {
-    const holder = new THREE.Group();
-    holder.position.set(x, y, z);
-
-    const outer = makeRingLine(radius * 1.15, 48, true, primaryCol, 0.34 * kAlpha);
-    outer.rotation.set(0.18, dir * 0.25, 0);
-
-    const mid = makeRingLine(radius * 0.84, isMedical ? 36 : 6, false, secondaryCol, 0.38 * kAlpha);
-    mid.rotation.set(-0.16, dir * 0.22, 0.3);
-
-    const coreGeo = new THREE.EdgesGeometry(new THREE.OctahedronGeometry(radius * 0.34, 0));
-    geometries.push(coreGeo);
-    const core = new THREE.LineSegments(coreGeo, lineMat(primaryCol, 0.42 * kAlpha));
-
-    const inner = makeRingLine(radius * 0.56, 24, true, warmCol, 0.28 * kAlpha);
-    inner.rotation.set(0.45, -0.3 * dir, 0.2);
-    mid.add(inner);
-
-    holder.add(outer, mid, core);
-    root.add(holder);
-    totems.push({ outer, mid, core, dir });
-  };
-
-  makeWingTotem(focalTowerCenter.x - 10.5, 9.2, focalTowerCenter.z - 6.5, 2.9, 1);
-  makeWingTotem(focalTowerCenter.x + 10.5, 9.2, focalTowerCenter.z - 6.5, 2.9, -1);
-
-  // 4. High-Altitude 3D Neural Knowledge Constellation Lattice
-  let constellationPoints: THREE.Points | null = null;
-  {
-    const nodes: THREE.Vector3[] = [];
-    const nodeCount = 36;
-    for (let i = 0; i < nodeCount; i++) {
-      const theta = i * 2.399963;
-      const r = 8 + Math.sqrt(i / nodeCount) * 32;
-      const y = 10.5 + ((i * 7) % 10) * 0.9;
-      nodes.push(
-        new THREE.Vector3(focalTowerCenter.x + Math.cos(theta) * r, y, focalTowerCenter.z + Math.sin(theta) * r - 4),
-      );
-    }
-
-    const edgePts: number[] = [];
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        if (nodes[i].distanceTo(nodes[j]) < 14.5) {
-          edgePts.push(nodes[i].x, nodes[i].y, nodes[i].z, nodes[j].x, nodes[j].y, nodes[j].z);
-        }
-      }
-    }
-    const edgeGeo = new THREE.BufferGeometry();
-    edgeGeo.setAttribute("position", new THREE.Float32BufferAttribute(edgePts, 3));
-    geometries.push(edgeGeo);
-    root.add(new THREE.LineSegments(edgeGeo, lineMat(primaryCol, 0.2 * kAlpha)));
-
-    const dotPos = new Float32Array(nodes.length * 3);
-    nodes.forEach((n, idx) => {
-      dotPos[idx * 3] = n.x;
-      dotPos[idx * 3 + 1] = n.y;
-      dotPos[idx * 3 + 2] = n.z;
-    });
-    const dotGeo = new THREE.BufferGeometry();
-    dotGeo.setAttribute("position", new THREE.BufferAttribute(dotPos, 3));
-    geometries.push(dotGeo);
-    const dotMat = new THREE.PointsMaterial({
-      color: primaryCol,
-      size: 0.36,
-      transparent: true,
-      opacity: 0.58 * kAlpha,
-      depthWrite: false,
-    });
-    materials.push(dotMat);
-    constellationPoints = new THREE.Points(dotGeo, dotMat);
-    root.add(constellationPoints);
-  }
-
-  // 5. Crisp Architectural Wireframe Horizon Blocks
-  {
-    const pts: number[] = [];
-    const blockCount = 16;
+    const blockCount = 18;
     for (let i = 0; i < blockCount; i++) {
       const a = (i / blockCount) * Math.PI * 2 + 0.08;
-      const dist = 38 + (i % 3) * 10;
-      const w = 5.5 + (i % 3) * 2.0;
+      const dist = 40 + (i % 3) * 11;
+      const w = 5.5 + (i % 3) * 2.2;
       const d = 5.5 + ((i + 1) % 3) * 1.8;
-      const h = 15 + ((i * 5) % 18);
+      const h = 8 + ((i * 3) % 9);
       const bx = center.x + Math.cos(a) * dist;
       const bz = center.z + Math.sin(a) * dist;
       pushBoxWire(pts, bx, 0, bz, w, h, d);
       const hw = w / 2;
       const hd = d / 2;
-      for (let f = 1; f <= 3; f++) {
-        const y = (h * f) / 4;
+      for (let f = 1; f <= 2; f++) {
+        const y = (h * f) / 3;
         pts.push(bx - hw, y, bz - hd, bx + hw, y, bz - hd);
         pts.push(bx + hw, y, bz - hd, bx + hw, y, bz + hd);
         pts.push(bx + hw, y, bz + hd, bx - hw, y, bz + hd);
@@ -623,21 +436,13 @@ export function buildCouncilWireframeArt(opts: {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
     geometries.push(geo);
-    root.add(new THREE.LineSegments(geo, lineMat(warmCol, 0.24 * kAlpha)));
+    root.add(new THREE.LineSegments(geo, lineMat(primaryCol, (darkMode ? 0.24 : 0.16) * kAlpha)));
   }
 
   return {
     group: root,
-    update(dt: number, nowSec: number) {
-      for (const t of totems) {
-        t.outer.rotation.z += dt * 0.12 * t.dir;
-        t.mid.rotation.y -= dt * 0.18 * t.dir;
-        t.core.rotation.y += dt * 0.35 * t.dir;
-        t.core.rotation.x += dt * 0.16;
-      }
-      if (constellationPoints) {
-        constellationPoints.position.y = Math.sin(nowSec * 0.5) * 0.3;
-      }
+    update(_dt: number, _nowSec: number) {
+      // Quiet architectural skyline — zero distracting sky motion behind HUD
     },
     dispose() {
       for (const g of geometries) g.dispose();
