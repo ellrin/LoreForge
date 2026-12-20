@@ -23,13 +23,14 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crs_core::{
     AlertBuildingSummary, BranchAction, BuildingPowerState, BuildingPrefab, CompiledBuilding,
-    CompiledDistrict, CourseStore, DebateRubric, DialogueNodeSpec, DistrictEntry, DistrictStatus,
-    DomainArchetype, EvolutionInbox, EvolutionPatch, ExecResult, GameCommand, HubDef,
-    LayoutPreset, LeamDimension, LeamInput, LeamMetrics, LogRotator, PaperBookHandoff, PlayerState,
-    RetrievedChunk, ScholarReply, StaticOnlyPolisher, UnlockGate, WorldManifest, apply_command,
-    apply_debate_round, build_paper_book_payload, compile_district_blueprint,
-    compile_pack_to_district, evaluate_leam, evaluate_npc_turn, load_legacy_pack, piece_catalog,
-    run_whitelisted,
+    CompiledDistrict, CourseStore, CourseSyllabus, DebateRubric, DialogueNodeSpec, DistrictEntry,
+    DistrictStatus, DomainArchetype, EvolutionInbox, EvolutionPatch, ExecResult, GameCommand,
+    HubDef, LayoutPreset, LeamDimension, LeamInput, LeamMetrics, LogRotator, PaperBookHandoff,
+    PlayerState, RetrievedChunk, ScholarReply, StaticOnlyPolisher, UnlockGate, WorldManifest,
+    apply_command, apply_debate_round, build_paper_book_payload, compile_district_blueprint,
+    compile_pack_to_district, compile_syllabus_to_blueprint, evaluate_leam, evaluate_npc_turn,
+    load_legacy_pack, piece_catalog, run_whitelisted, sample_robotics_control_syllabus,
+    validate_syllabus,
 };
 
 #[derive(Clone)]
@@ -72,6 +73,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/districts/{id}", get(get_district))
         .route("/api/districts/{id}/blueprint", get(get_district_blueprint))
         .route("/api/pieces/catalog", get(get_pieces_catalog))
+        .route("/api/curriculum/validate", post(post_curriculum_validate))
+        .route("/api/curriculum/compile", post(post_curriculum_compile))
+        .route("/api/curriculum/sample/robotics-control", get(get_sample_robotics_curriculum))
         .route("/api/cmd", post(post_cmd))
         .route("/api/leam/{district_id}", get(get_leam))
         .route("/api/scholars", get(list_scholars))
@@ -143,6 +147,20 @@ fn default_world() -> WorldManifest {
                 pack_source: "legacy-kuberay".into(),
                 unlock_gate: UnlockGate::default(),
                 teaser_zh: "深入 RayCluster 五大標準埠與零停機切換實戰".into(),
+            },
+            DistrictEntry {
+                id: "robotics-control".into(),
+                title: "機器人控制特區".into(),
+                archetypes: vec![DomainArchetype::SystemsEngineering, DomainArchetype::FormalFoundations],
+                status: DistrictStatus::Unlocked,
+                sector_angle_deg: 120.0,
+                ring_tier: 1,
+                chron_project_id: None,
+                brain_domain: Some("robotics-control".into()),
+                subzones: Some(vec!["rl-sim2real".into()]),
+                pack_source: "curriculum-architect".into(),
+                unlock_gate: UnlockGate::default(),
+                teaser_zh: "跨領域教案示範：運動學、PID/MPC 主幹＋強化學習支線＋材料力學一頁橋接卡".into(),
             },
             DistrictEntry {
                 id: "medical-imaging".into(),
@@ -228,6 +246,11 @@ fn resolve_compiled_district(st: &AppState, id: &str) -> CompiledDistrict {
         return compile_pack_to_district(&pack, &lit, &alert_terms);
     }
 
+    if id == "robotics-control" {
+        let syllabus = sample_robotics_control_syllabus();
+        return compile_syllabus_to_blueprint(&syllabus, None, &lit).district;
+    }
+
     let buildings = vec![
         CompiledBuilding {
             id: format!("bldg-{id}-01"),
@@ -302,6 +325,57 @@ async fn get_pieces_catalog() -> Json<Value> {
         "schema": "lore.course.pieces/1",
         "pieces": piece_catalog()
     }))
+}
+
+async fn post_curriculum_validate(Json(syllabus): Json<CourseSyllabus>) -> Json<Value> {
+    let report = validate_syllabus(&syllabus);
+    Json(json!({
+        "schema": "lore.course.syllabus-validation/1",
+        "report": report
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompileCurriculumRequest {
+    syllabus: CourseSyllabus,
+    layout: Option<String>,
+}
+
+async fn post_curriculum_compile(
+    State(st): State<AppState>,
+    Json(req): Json<CompileCurriculumRequest>,
+) -> Response {
+    let layout = req.layout.as_deref().and_then(LayoutPreset::parse_str);
+    let player = st.player.lock().unwrap().clone();
+    let lit: BTreeSet<String> = player
+        .district_progress
+        .get(&req.syllabus.district_id)
+        .map(|d| d.lit_buildings.iter().cloned().collect())
+        .unwrap_or_default();
+    let pkg = compile_syllabus_to_blueprint(&req.syllabus, layout, &lit);
+    let status = if pkg.pedagogy_report.passed && pkg.spatial_report.passed {
+        StatusCode::OK
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    (status, Json(pkg)).into_response()
+}
+
+async fn get_sample_robotics_curriculum(
+    State(st): State<AppState>,
+    Query(q): Query<BlueprintQuery>,
+) -> Json<Value> {
+    let layout = q.layout.as_deref().and_then(LayoutPreset::parse_str);
+    let player = st.player.lock().unwrap().clone();
+    let lit: BTreeSet<String> = player
+        .district_progress
+        .get("robotics-control")
+        .map(|d| d.lit_buildings.iter().cloned().collect())
+        .unwrap_or_default();
+    let syllabus = sample_robotics_control_syllabus();
+    let pkg = compile_syllabus_to_blueprint(&syllabus, layout, &lit);
+    Json(json!(pkg))
 }
 
 async fn post_cmd(State(st): State<AppState>, Json(cmd): Json<GameCommand>) -> Response {

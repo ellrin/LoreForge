@@ -828,6 +828,19 @@ li { margin-bottom: 5px; }
 
   <h2 class="sec-h2" id="sec-6-3"><span class="sec-num" data-copy="6.3">6.3</span> 「一鍵知識演進」五階段閉環</h2>
   <p><code>1. 低成本變更偵測（arXiv Atom / OpenAlex 增量 / GitHub 304 ETag）</code> → <code>2. KG Delta 缺口分類（過時廢棄 / 新前沿支線 / 新子區）</code> → <code>3. L-Council 多角色教案圓桌（讀原文才草擬）</code> → <code>4. 12 道零 LLM 公理 DAG 確定性門禁（不過自動打回重修，最多 2 次）</code> → <code>5. 沿用 lore-know::inbox 進 Pending Inbox 人類一鍵核准＋單一 Transaction 原子合併＋保留 Patch 一鍵 Undo</code>。</p>
+
+  <h3 class="sec-h3" id="sec-6-3-1"><span class="sec-num" data-copy="6.3.1">6.3.1</span> 跨領域初始教案引擎（三環定界 × 五幕防跳級門禁，實作於 <code>crs-core/src/curriculum_architect.rs</code>）</h3>
+  <p>針對「機器人控制會扯到強化學習與材料力學、K8s 不能第一天就叫人修叢集」這類龐大跨領域新課，系統在進入 L-Council 圓桌與 200 積木編譯前強制套用<strong>三環定界模型</strong>與<strong>五道確定性教學門禁（P1–P5）</strong>：</p>
+  <table class="spec-table">
+    <thead><tr><th>層級 / 門禁</th><th>設計規則</th><th>實戰範例（機器人控制特區）</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Ring 0 核心主幹</strong></td><td>5–10 關直線或廣場主線，嚴格遵守五幕遞進</td><td>運動學詞彙 → PID 微實驗 → 動力學組裝 → MPC 排錯 → WBC 論文辯論</td></tr>
+      <tr><td><strong>Ring 1 近支線特區</strong></td><td>高關聯鄰近技術，自動編譯為分岔校區側翼建築</td><td>強化學習模擬艙（Sim-to-Real / 域隨機化）</td></tr>
+      <tr><td><strong>Ring 2 遠基礎橋接</strong></td><td><strong>P4 反兔子洞門禁</strong>：絕不阻塞 Ring 0 第 1–3 幕；封裝成 1 頁手冊速查卡＋跨區傳送門種子</td><td>材料力學速查卡（楊氏模數、抗彎剛度）、SE(3) 剛體變換速查卡</td></tr>
+      <tr><td><strong>P1–P2 五幕防跳級</strong></td><td>入口必為「第一幕・痛點與詞彙」；任何「第四幕・排錯與調度」必在詞彙＋實作之後</td><td>違規把 <code>Act4BreakAndDebug</code> 排在 Day-1 直接被 <code>validate_syllabus()</code> 退件</td></tr>
+      <tr><td><strong>一鍵編譯 200 積木</strong></td><td><code>POST /api/curriculum/compile</code> 直接驗證五幕門禁並編譯為通過四道空間拓撲門禁的 <code>DistrictBlueprint</code></td><td>零新建模、零手畫地圖，新課當場可走進 3D 校區</td></tr>
+    </tbody>
+  </table>
 </section>
 
 <!-- CHAPTER 7 -->
@@ -1157,7 +1170,7 @@ li { margin-bottom: 5px; }
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m01-d2" checked><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Neon · XHigh</span><code>M01-02</code></div><div class="chk-text">撰寫雙端契約 Schema（Rust <code>crs-core::schema</code> ↔ Zod <code>contracts/</code>），完成 <code>lore-engines</code> 註冊 <code>crs: 7910</code> 與 <code>lore-crs://</code>。</div></div></label>
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m01-d3" checked><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Low</span><code>M01-03</code></div><div class="chk-text">實作 <code>tracing-appender</code> 每日輪轉（上限 50 MB / 7 天）、<code>private-example/LoreCourse/</code> 種子與 <code>scripts/hygiene-check.sh</code> 衛生清理腳本。</div></div></label>
     <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m01-v1" checked><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M01-V1</code></div><div class="chk-text">雙端 Schema 往復序列化測試（含非法負數、NaN、缺欄位、越界埠號皆被拒絕）；確認零修改任何既有 Lore 凍結欄位。</div><div class="chk-inv">Invariant: revision ∈ ℕ₁ (≥1), port ∈ [1024, 65535], all IDs match strict prefix regex</div></div></label>
-    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m01-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><span class="badge b-ok">衛生清理</span><code>M01-V2</code></div><div class="chk-text">啟動空殼截圖核對 <code>ART-M01-01</code> 雙主題對比度 ≥ 7:1；跑 <code>hygiene-check.sh</code> 與 <code>check-index.py</code> 確認 0 暫存垃圾與 0 洩漏。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m01-v2" checked><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><span class="badge b-ok">衛生清理</span><code>M01-V2</code></div><div class="chk-text">啟動空殼截圖核對 <code>ART-M01-01</code> 雙主題對比度 ≥ 7:1；跑 <code>hygiene-check.sh</code> 與 <code>check-index.py</code> 確認 0 暫存垃圾與 0 洩漏。</div></div></label>
   </div>
 </section>
 
@@ -1503,7 +1516,7 @@ li { margin-bottom: 5px; }
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m04-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M04-01</code></div><div class="chk-text">實作室內機房點讀層（雙解析度 WebP 懶載入＋離點釋放）、全息 SVG 概念圖控制台與手牌操作引擎。</div></div></label>
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m04-d2" checked><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Med</span><code>M04-02</code></div><div class="chk-text">於 Rust <code>crs-core::exec_whitelist</code> 實作靜態白名單本機實機執行（<code>Command::new</code> 零 shell 注入＋30s <code>SIGTERM</code> 逾時＋輸出截斷保護）。</div></div></label>
     <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m04-v1" checked><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M04-V1</code></div><div class="chk-text">驗證所有熱點座標嚴格落在 <code>[0, 1]</code> 正規化範圍內；驗證白名單拒絕所有非註冊命令與 <code>; | && $()</code> 注入字串；驗證 8 項 SVG 幾何不變量 0 違規。</div><div class="chk-inv">Invariant: hotspot.{x,y,w,h} ∈ [0,1], x+w ≤ 1, y+h ≤ 1, disallowed_exec == Err(403)</div></div></label>
-    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m04-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M04-V2</code></div><div class="chk-text">Playwright 截圖核對 <code>ART-M04-01/02</code>，確認概念圖文字與手牌在 1100px 窄視窗下皆無重疊裁切。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m04-v2" checked><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M04-V2</code></div><div class="chk-text">Playwright 截圖核對 <code>ART-M04-01/02</code>，確認概念圖文字與手牌在 1100px 窄視窗下皆無重疊裁切。</div></div></label>
   </div>
 </section>
 
@@ -1577,10 +1590,10 @@ li { margin-bottom: 5px; }
 
   <h2 class="sec-h2" id="sec-m05-4"><span class="sec-num" data-copy="M05.4">M05.4</span> M05 執行與驗證 Checklist</h2>
   <div class="chk-list" data-mod-checks="M05">
-    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m05-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M05-01</code></div><div class="chk-text">實作受限分支引擎（意圖歸類至有限 enum → 鎖定固定教材/道具/任務動作 → 呼叫地端 4B 小模型做 2 句內口吻客製＋2.5s 逾時靜態備援）。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m05-d1" checked><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M05-01</code></div><div class="chk-text">實作受限分支引擎（意圖歸類至有限 enum → 鎖定固定教材/道具/任務動作 → 呼叫地端 4B 小模型做 2 句內口吻客製＋2.5s 逾時靜態備援）。</div></div></label>
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m05-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-muted">Helium · Med</span><code>M05-02</code></div><div class="chk-text">整合 <code>lore-voice</code>（多角色音色、逗號提早開口、字跟聲音、玩家開口即打斷）＋主動運用 <code>bonusWordsPool</code> 偵測觸發 1.2× 獎勵。</div></div></label>
     <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m05-v1" checked><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M05-V1</code></div><div class="chk-text">以 Mock LLM 注入亂碼、超時、非法分支名、幻覺道具 ID：驗證系統 100% 拒絕非法輸出、只發放 Schema 白名單內固定道具、<code>bonusMultiplier</code> 精準鎖定 <code>1.0</code> 或 <code>1.2</code>。</div><div class="chk-inv">Invariant: outcome ∈ allowedOutcomes, awarded_item ∈ fixedBranchItems, fallback_on_timeout == true</div></div></label>
-    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m05-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M05-V2</code></div><div class="chk-text">元件截圖核對 <code>ART-M05-01</code>，驗證長台詞自動捲動不撐爆版面、深淺主題文字對比 ≥ 7:1。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m05-v2" checked><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M05-V2</code></div><div class="chk-text">元件截圖核對 <code>ART-M05-01</code>，驗證長台詞自動捲動不撐爆版面、深淺主題文字對比 ≥ 7:1。</div></div></label>
   </div>
 </section>
 
@@ -1705,10 +1718,10 @@ li { margin-bottom: 5px; }
 
   <h2 class="sec-h2" id="sec-m06-4"><span class="sec-num" data-copy="M06.4">M06.4</span> M06 執行與驗證 Checklist</h2>
   <div class="chk-list" data-mod-checks="M06">
-    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m06-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M06-01</code></div><div class="chk-text">實作道具庫（4 類道具＋Cyberware 卸載開關）、思維閣內化狀態機與被動檢定插話引擎。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m06-d1" checked><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-accent">Helium · High</span><code>M06-01</code></div><div class="chk-text">實作道具庫（4 類道具＋Cyberware 卸載開關）、思維閣內化狀態機與被動檢定插話引擎。</div></div></label>
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m06-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M06-02</code></div><div class="chk-text">實作 Rumor Mode 閉卷連線畫布、Obra Dinn 三重聯立鎖定、Tunic 殘頁手冊解碼、尋寶圖跨區挖掘與 Focus Dice／Progress Clocks／Safe Harbor 休眠週。</div></div></label>
     <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m06-v1" checked><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M06-V1</code></div><div class="chk-text">驗證三重鎖定在僅答對 1 或 2 組時絕不洩漏個別對錯；驗證精力骰消耗後餘額 <code>≥ 0</code>；驗證 Progress Clock 進度嚴格 <code>∈ [0, totalSegments]</code> 且整數步進；裝備 Cyberware 必禁止大師徽章。</div><div class="chk-inv">Invariant: dice_left ∈ [0, max], clock_filled ∈ [0, segs], triple_lock_leak == false, cyberware_on ⇒ !master_badge</div></div></label>
-    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m06-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M06-V2</code></div><div class="chk-text">UI 設計主任核對 <code>ART-M06-01~03</code> 全部元件截圖，確認道具格線對稱、手冊紙面護眼對比 ≥ 7:1。</div></div></label>
+    <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m06-v2" checked><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><code>M06-V2</code></div><div class="chk-text">UI 設計主任核對 <code>ART-M06-01~03</code> 全部元件截圖，確認道具格線對稱、手冊紙面護眼對比 ≥ 7:1。</div></div></label>
   </div>
 </section>
 
@@ -1952,7 +1965,7 @@ li { margin-bottom: 5px; }
 
   <h2 class="sec-h2" id="sec-m09-4"><span class="sec-num" data-copy="M09.4">M09.4</span> M09 執行與驗證 Checklist</h2>
   <div class="chk-list" data-mod-checks="M09">
-    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m09-d1"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M09-01</code></div><div class="chk-text">升級 <code>lore-research</code>（OpenAlex 2026 Key + S2 Batch + Unpaywall/Europe PMC/CiNii/CORE）與實作 <code>academy_rag.sqlite</code>（<code>sqlite-vec int8 + 雙 FTS5 + fastembed CPU + Gemini Embedding 2 MRL 768</code>）。</div></div></label>
+    <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m09-d1" checked><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M09-01</code></div><div class="chk-text">升級 <code>lore-research</code>（OpenAlex 2026 Key + S2 Batch + Unpaywall/Europe PMC/CiNii/CORE）與實作 <code>academy_rag.sqlite</code>（<code>sqlite-vec int8 + 雙 FTS5 + fastembed CPU + Gemini Embedding 2 MRL 768</code>）。</div></div></label>
     <label class="check-item" data-kind="dev"><input type="checkbox" data-chk="m09-d2"><div><div class="chk-meta"><span class="badge b-cyan">實作</span><span class="badge b-err">Helium · XHigh</span><code>M09-02</code></div><div class="chk-text">實作學者 NPC 辯論三模式、防幻覺 <code>[[cite:chunk_id]]</code> 守門員、MedGemma 4B 整合、一鍵演進五階段閉環（含 Pending Inbox 原子合併＋Undo）與 4 個跨領域示範特區。</div></div></label>
     <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m09-v1" checked><div><div class="chk-meta"><span class="badge b-purple">單元/數值合理性</span><code>M09-V1</code></div><div class="chk-text">驗證防幻覺守門員 100% 攔截白名單外 <code>chunk_id</code> 與無效頁碼（<code>page ≤ 0</code> 或 <code>&gt; total_pages</code>）；驗證 <code>int8</code> 量化餘弦相似度嚴格 <code>∈ [-1, 1]</code>；驗證 Undo 後資料庫與圖譜狀態位元級完全還原。</div><div class="chk-inv">Invariant: hallucinated_cites == 0, 1 ≤ page ≤ doc_pages, cos_sim ∈ [-1, 1], undo_state == pre_patch_state</div></div></label>
     <label class="check-item" data-kind="verify"><input type="checkbox" data-chk="m09-v2"><div><div class="chk-meta"><span class="badge b-accent">視覺截圖</span><span class="badge b-ok">衛生清理</span><code>M09-V2</code></div><div class="chk-text">核對 <code>ART-M09-01/02</code> 截圖；確認下載暫存 PDF 100% 於匯入 L-Reader 後立即刪除，<code>LoreForge/</code> 工作樹內 0 殘留 PDF 或 <code>.sqlite</code>。</div></div></label>

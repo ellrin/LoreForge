@@ -4,6 +4,7 @@
 //! whitelisted local CLI execution and LoreForge Tier-1 cross-app bridges.
 
 pub mod bridge;
+pub mod curriculum_architect;
 pub mod dag;
 pub mod dialogue;
 pub mod engine;
@@ -17,6 +18,12 @@ pub mod scholar_rag;
 pub mod storage;
 
 pub use bridge::{PaperBookHandoff, build_paper_book_payload, due_brain_cards_to_alerts, open_kb_space, record_brain_recall, record_chron_learning_entry};
+pub use curriculum_architect::{
+    CompiledSyllabusPackage, CouncilDebateBrief, CouncilPersonaPrompt, CourseSyllabus,
+    ManualBridgePage, PedagogyAct, ScopeRing, SeedReviewPaper, SyllabusGateResult, SyllabusStage,
+    SyllabusValidationReport, build_council_syllabus_brief, compile_syllabus_to_blueprint,
+    sample_robotics_control_syllabus, validate_syllabus,
+};
 pub use dag::{GlossaryTerm, StageFile, ValidationReport, bfs_upstream_terms, validate_curriculum};
 pub use dialogue::{BranchAction, DebateRubric, DialogueNodeSpec, LocalPolisher, RetrievedChunk, StaticOnlyPolisher, apply_debate_round, classify_outcome, evaluate_npc_turn, verify_and_rewrite_citations};
 pub use engine::apply_command;

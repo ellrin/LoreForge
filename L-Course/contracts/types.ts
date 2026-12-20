@@ -309,3 +309,67 @@ export interface DistrictBlueprint {
   buildings: BuildingInteriorAnchor[];
   validation: BlueprintValidationReport;
 }
+
+export type ScopeRing = "ring0-core-spine" | "ring1-near-subzone" | "ring2-far-portal";
+
+export type PedagogyAct =
+  | "act1-pain-and-vocab"
+  | "act2-guided-micro-lab"
+  | "act3-build-from-scratch"
+  | "act4-break-and-debug"
+  | "act5-tradeoffs-and-frontier";
+
+export interface SeedReviewPaper {
+  paperId: string;
+  title: string;
+  authors: string[];
+  year: number;
+  citations: number;
+  keyConcepts: string[];
+  painPoints: string[];
+}
+
+export interface ManualBridgePage {
+  bridgeId: string;
+  topicZh: string;
+  whyNeededNow: string;
+  onePageEssence: string[];
+  targetFutureDistrictId: string;
+}
+
+export interface SyllabusStage {
+  id: string;
+  title: string;
+  ring: ScopeRing;
+  act: PedagogyAct;
+  prefab: BuildingPrefab;
+  prerequisites: string[];
+  concepts: string[];
+  painHook: string;
+  observableCheck: string;
+  manualBridgeIds: string[];
+}
+
+export interface CourseSyllabus {
+  schema: "lore.course.syllabus/1";
+  districtId: string;
+  title: string;
+  archetypes: DomainArchetype[];
+  seedPapers: SeedReviewPaper[];
+  stages: SyllabusStage[];
+  farBridges: ManualBridgePage[];
+}
+
+export interface SyllabusGateResult {
+  gate: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface SyllabusValidationReport {
+  passed: boolean;
+  gates: SyllabusGateResult[];
+  ring0Count: number;
+  ring1Count: number;
+  ring2BridgeCount: number;
+}
