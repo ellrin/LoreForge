@@ -1,86 +1,1376 @@
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Microsoft JhengHei",sans-serif}
-button,input,select,textarea{font:inherit}
-.lc-shell{--glass:color-mix(in srgb,var(--bg) 88%,transparent);--edge:color-mix(in srgb,var(--accent-2) 38%,var(--line));--mono:ui-monospace,"SF Mono",Menlo,monospace;position:relative;height:100dvh;min-height:400px;display:flex;flex-direction:column;isolation:isolate;background:var(--bg);color:var(--text);overflow:hidden}
-.lc-shell button,.lc-shell select{cursor:pointer;color:inherit}
-.lc-shell button{appearance:none;border:0;background:none;padding:0}
-.lc-shell button:focus-visible,.lc-shell select:focus-visible{outline:3px solid var(--accent-2-text);outline-offset:3px;z-index:5}
-.lc-shell svg{width:1.3em;height:1.3em;flex:none;stroke-width:1.65;vertical-align:middle}
-.lc-shell h1,.lc-shell h2,.lc-shell p{margin:0}
-.lc-shell button:hover{filter:brightness(1.1)}
-.lc-shell button:disabled{opacity:.55;cursor:default}
-.lc-shell .lc-glass,.lc-dialog,.lc-panel{background:var(--glass);border:1px solid var(--line-strong);border-top-color:var(--edge);border-radius:8px;box-shadow:0 6px 28px #0003;backdrop-filter:blur(14px)}
-.lc-panel{background:var(--panel);backdrop-filter:none;box-shadow:none}
-.lc-kicker{display:inline-flex;align-items:center;gap:10px;color:var(--accent-2-text);font:650 12px/1.5 var(--mono);letter-spacing:.13em}
-.lc-loading{min-height:100svh;display:grid;place-items:center}
-.lc-shell .lc-action{display:inline-flex;align-items:center;justify-content:center;gap:20px;width:max-content;max-width:100%;font-weight:750;letter-spacing:.06em;padding:13px 21px;background:var(--accent);color:var(--accent-ink);clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);border-block:1px solid #fff5}
-.lc-shell .lc-action:focus-visible{clip-path:none}
-.lc-topbar{height:66px;flex:none;z-index:2;background:var(--bg);border-bottom:1px solid var(--line-strong);padding:0 clamp(20px,4vw,80px);display:flex;align-items:center;gap:20px}
-.lc-brand,.lc-crumb,.lc-topbar nav,.lc-topbar nav button,.lc-icon,.lc-sectionhead,.lc-status,.lc-radio,.lc-place,.lc-walk,.lc-mapgallery,.lc-guide,.lc-segment button,.lc-dock button,.lc-secondary,.lc-broadcast button{display:flex;align-items:center}
-.lc-brand{gap:11px;font:750 20px/1 var(--mono);letter-spacing:-.06em}
-.lc-brand img{width:33px;height:33px}
-.lc-crumb{gap:20px;color:var(--muted);font-size:14px}.lc-crumb span{color:var(--faint)}
-.lc-topbar nav{margin-left:auto;gap:8px}.lc-topbar nav button,.lc-shell .lc-icon{padding:9px;justify-content:center;gap:8px;border-radius:5px}
-.lc-topbar nav button:hover,.lc-icon:hover{background:var(--surface-hover)}
-.lc-shell .lc-back{position:absolute;top:18px;left:clamp(215px,23vw,315px);display:grid;place-items:center;width:30px;height:30px;color:var(--muted);z-index:3}
-.lc-dialog{width:min(430px,92vw);padding:24px;background:var(--panel);color:var(--text);max-height:85svh}
-.lc-dialog::backdrop{background:#050c18a6;backdrop-filter:blur(5px)}
-.lc-dialog header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}.lc-dialog h2{font-size:24px}
-.lc-picker{display:grid;gap:15px}.lc-picker label{font-weight:650}.lc-picker select{border-radius:5px;padding:12px;border:1px solid var(--line-strong);background:var(--surface)}
-.lc-shell .lc-secondary,.lc-toolslist button{padding:12px 14px;gap:10px;text-align:left;border:1px solid var(--line);border-radius:5px}.lc-secondary svg:last-child,.lc-toolslist svg:last-child{margin-left:auto}
-.lc-toolslist{display:grid;grid-template-columns:1fr 1fr;gap:8px}.lc-toolslist button{display:flex;align-items:center;font-size:15px;background:var(--surface)}.lc-toolslist button svg:first-child{color:var(--accent-2-text)}
-.lc-segment{display:inline-flex;padding:4px;gap:1px;background:var(--bg);border:1px solid var(--line-strong);border-radius:6px;width:max-content;max-width:100%}
-.lc-segment button{padding:8px 11px;gap:6px;border-radius:3px;font-size:14px;color:var(--muted)}.lc-segment button[aria-pressed=true]{background:var(--surface-hover);color:var(--text);box-shadow:inset 0 -2px var(--accent-2)}
-.lc-homebody,.lc-mapbody{position:relative;flex:1;isolation:isolate;min-height:0;overflow:hidden}
-.lc-heroimg,.lc-mapimg,.lc-streetimage,.lc-roamcanvas{position:absolute;inset:0;background-position:center;background-size:cover}
-.lc-heroimg{inset:0 0 0 9%;background-position:65% 48%}
-.lc-homebody::after{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,var(--bg) 0%,color-mix(in srgb,var(--bg) 94%,transparent) 14%,color-mix(in srgb,var(--bg) 30%,transparent) 56%,transparent 73%),linear-gradient(0deg,color-mix(in srgb,var(--bg) 90%,transparent),transparent 32%);pointer-events:none}
-.lc-heroimg{z-index:-2}.lc-homecopy{position:absolute;top:42%;transform:translateY(-50%);left:clamp(30px,7vw,160px);padding:16px 0}
-.lc-homecopy h1{font-size:clamp(62px,7.1vw,122px);font-weight:800;line-height:1.15;letter-spacing:.04em;margin:14px 0 clamp(27px,5vh,72px);text-shadow:0 3px 24px color-mix(in srgb,var(--bg) 70%,transparent)}
-.lc-line{width:30px;height:2px;background:var(--accent-2)}.lc-next{padding-left:16px;border-left:2px solid var(--accent-2);margin-bottom:24px}.lc-next h2{font-size:clamp(20px,2vw,32px);margin-top:5px}
-.lc-homefoot{position:absolute;bottom:clamp(22px,5vh,60px);left:7vw;right:7vw;display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line-strong);border-top-color:var(--edge);border-radius:7px;background:var(--glass);backdrop-filter:blur(15px);overflow:hidden}
-.lc-homefoot button{display:flex;align-items:center;text-align:left;gap:16px;padding:clamp(14px,1.8vw,28px);border-right:1px solid var(--line-strong)}.lc-homefoot button:last-child{border:0}.lc-homefoot button:hover{background:var(--surface)}
-.lc-homefoot button>svg:first-child{font-size:24px;color:var(--accent-2-text)}.lc-homefoot button>svg:last-child{margin-left:auto;color:var(--muted)}.lc-homefoot strong,.lc-homefoot small{display:block}.lc-homefoot strong{font-size:18px}.lc-homefoot small{color:var(--muted);margin-top:3px}
-.lc-scroll{overflow:auto;flex:1}.lc-content{max-width:1380px;margin:auto;padding:clamp(24px,4vw,63px) clamp(18px,5vw,80px)}
-.lc-sectionhead{justify-content:space-between;gap:16px;margin-bottom:24px;flex-wrap:wrap}.lc-sectionhead h1,.lc-maptitle h1{font-size:clamp(32px,3.2vw,54px);line-height:1.24;letter-spacing:.04em;margin-top:5px}
-.lc-muted,.lc-content p,.lc-content small:not(.lc-kicker){color:var(--muted)}.lc-muted svg{margin-right:4px}.lc-content p{line-height:1.65}
-.lc-directory{display:grid;grid-template-columns:minmax(240px,.7fr) minmax(280px,1.4fr);gap:18px}
-.lc-districtlist{display:grid;gap:9px}.lc-districtlist button,.lc-building{position:relative;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:6px}.lc-districtlist button{display:flex;align-items:center;gap:14px;padding:14px}.lc-dcard svg{color:var(--accent-2-text);font-size:20px}.lc-dcard small,.lc-dcard strong{display:block}.lc-dcard strong{font-size:17px;margin-top:4px}.lc-dcard em{margin-left:auto;color:var(--muted);font-size:12px;font-style:normal;white-space:nowrap}
-.lc-shell .selected{border-color:var(--accent-2);box-shadow:inset 2px 0 var(--accent-2)}.lc-districtlist button:last-child{border-style:dashed}
-.lc-districtdetail{isolation:isolate;position:relative;overflow:hidden;display:flex;align-items:flex-end;min-height:290px;background:var(--bg)}.lc-districtart{position:absolute;inset:0;z-index:-2;background-size:cover;background-position:center 42%}.lc-districtdetail::after{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,var(--bg) 3%,color-mix(in srgb,var(--bg) 83%,transparent) 30%,transparent 82%)}
-.lc-disttext{padding:26px}.lc-disttext h2,.lc-mapcard h2{font-size:clamp(22px,2.3vw,36px);margin:5px 0}.lc-disttext p{color:var(--text);margin-bottom:16px}
-.lc-dag{margin-top:20px;padding:22px}.lc-dag .lc-sectionhead{margin-bottom:20px}.lc-dag h2{font-size:21px}.lc-dag h2 svg{color:var(--accent-2-text)}.lc-nodes{display:grid;grid-template-columns:repeat(4,1fr);gap:22px}.lc-nodes button{position:relative;padding:10px 13px;text-align:left;border:1px solid var(--line-strong);border-radius:5px;background:var(--surface)}.lc-nodes button:not(:last-child)::after{content:'→';position:absolute;right:-19px;top:30%;color:var(--faint)}.lc-nodes button[aria-pressed=true]{border-color:var(--accent-2)}.lc-nodes small,.lc-nodes strong{display:block}.lc-nodes small{font:12px var(--mono);margin-bottom:5px}.lc-dag p{padding:16px 0 8px}
-.lc-gallery{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.lc-gallery .lc-building{display:flex;flex-direction:column;background:radial-gradient(ellipse at 50% 45%,var(--accent-2-soft),transparent 65%),var(--panel);padding:14px 17px 16px;border:1px solid var(--line-strong);border-radius:6px;overflow:hidden}.lc-gallery .selected{border-color:var(--accent-2)}.lc-number{position:absolute;left:13px;top:10px;font:11px var(--mono);color:var(--muted)}.lc-sprite{width:100%;aspect-ratio:1.6;background-image:url('/assets/buildings.webp');background-size:400% 200%;background-repeat:no-repeat}.lc-power-1 .lc-sprite{filter:grayscale(.95) brightness(.52)}.lc-power-2 .lc-sprite{filter:sepia(.8) saturate(2) hue-rotate(312deg);}.lc-building small{font:11px var(--mono);margin-top:4px}.lc-spec{margin-top:18px;padding:20px 24px;display:flex;align-items:center;gap:16px;justify-content:space-between}.lc-spec h2{margin:4px 0}
-.lc-mapimg{background-size:100% 100%;z-index:-1}.lc-maptitle,.lc-maplight,.lc-mapcard,.lc-mapgallery{position:absolute}.lc-maptitle{top:26px;left:4vw;pointer-events:none;text-shadow:0 1px 12px var(--bg)}.lc-maplight{top:28px;right:4vw}.lc-mapcard{left:4vw;bottom:26px;padding:20px 24px;width:min(340px,63vw)}.lc-dot{width:7px;height:7px;border-radius:50%;background:var(--accent-2)}.lc-mapcard p{margin:8px 0 14px;line-height:1.55}.lc-mapgallery{right:4vw;bottom:26px;gap:8px;padding:12px 15px!important}
-.lc-mapimg .lc-pin{position:absolute;z-index:1;transform:translate(-50%,-65%);display:grid;place-items:center}.lc-pin svg{border:1px solid var(--line-strong);border-radius:50%;padding:7px;width:34px;height:34px;background:var(--glass);color:var(--text)}.lc-pin span{color:var(--text);padding:4px 8px;margin-top:3px;border-radius:4px;background:var(--glass);white-space:nowrap;font-size:13px}.lc-mapimg .lc-pin.selected{box-shadow:none}.lc-pin.selected svg{color:var(--accent-ink);background:var(--accent);border-color:var(--accent);box-shadow:0 0 0 5px var(--accent-soft)}
-.lc-phase-0 .lc-mapimg::before,.lc-phase-2 .lc-mapimg::before{content:'';position:absolute;inset:0;pointer-events:none;background:#ffc6792e;mix-blend-mode:soft-light}.lc-phase-2 .lc-mapimg::before{background:#ec77575e}
-.lc-stage{position:relative;height:100%;width:100%;isolation:isolate;font-size:clamp(14px,min(1.12vw,1.8vh),20px)}
-.lc-streetimage{z-index:-2;background-image:linear-gradient(180deg,#0007,transparent 24%,transparent 72%,#0008),radial-gradient(ellipse at 50% 48%,transparent 33%,#0004),url('/assets/street.webp');transition:transform .25s;cursor:crosshair}
-.lc-roamcanvas{z-index:-1}.lc-roamcanvas canvas{display:block;touch-action:none}.lc-roamload,.lc-guide{position:absolute;bottom:6.6em;left:50%;transform:translateX(-50%);padding:.6em 1em!important;white-space:nowrap}.lc-roamload{bottom:45%}
-.lc-stage .lc-glass{background:color-mix(in srgb,var(--bg) 82%,transparent);border-radius:.5em}
-.lc-placeblock{position:absolute;top:2em;left:2.25em}
-.lc-shell .lc-place{gap:.65em;font-weight:650;color:var(--accent-2-text);font-family:var(--mono);padding:.52em 1em .52em .64em}.lc-place img{width:2em;height:2em}.lc-place b{font:700 1.14em -apple-system,BlinkMacSystemFont,"PingFang TC",sans-serif;color:var(--text)}
-.lc-stage i,.lc-status i{height:1.2em;width:1px;background:var(--line-strong);display:block}
-.lc-shell .lc-goal{position:relative;display:grid;gap:.24em;text-align:left;border-left:2px solid var(--accent-2);margin:1.42em 0 0 .65em;padding:.15em .95em;color:#f2f7fa;text-shadow:0 2px 4px #000,0 0 13px #000;background:linear-gradient(90deg,#101824a1,transparent)}.lc-goal:before{content:'';position:absolute;width:.48em;height:.48em;background:var(--accent-2);transform:rotate(45deg);top:.55em;left:-.31em}.lc-goal small{font-size:.95em;letter-spacing:.08em;color:#a5eaff;font-weight:650}.lc-goal b{font-size:1.37em;letter-spacing:.05em}
-.lc-status{position:absolute;top:2em;right:2.25em;gap:.8em;padding:.67em .95em}.lc-status button{display:grid;place-items:center;padding:.19em}.lc-clock{display:flex;align-items:center;gap:.75em;font:650 1.12em var(--mono)}.lc-clock:before{content:'';width:1.5em;height:1.5em;border:3px dashed var(--line-strong);border-top-color:var(--accent-2);border-right-color:var(--accent-2);border-radius:50%}
-.lc-sign{position:absolute;top:11.5%;left:50%;transform:translateX(-50%);text-align:center;color:#89e4ff;filter:drop-shadow(0 1px 6px #071929);pointer-events:none}.lc-sign svg{display:block;margin:0 auto .78em;width:4.3em;height:4.3em}.lc-sign b{font-size:1.75em;letter-spacing:.32em;font-weight:600;color:#c4e5ed}.lc-sign b:before,.lc-sign b:after{content:'';display:inline-block;vertical-align:middle;width:1.3em;height:.08em;border-block:1px solid #77c3d7;margin:0 .45em}
-.lc-shell .lc-door{position:absolute;left:40%;top:36%;width:20%;height:20%;cursor:pointer}.lc-entry{position:absolute;top:57.8%;left:50%;transform:translateX(-50%);display:grid;justify-items:center;filter:drop-shadow(0 .28em .6em #000a)}.lc-entry>svg{width:13.7em;height:2.2em;margin-bottom:.5em}.lc-entry .lc-action{font-size:1.33em;gap:.7em;padding:.48em .85em .48em .62em}.lc-entry kbd{display:grid;place-items:center;width:1.64em;height:1.64em;border-radius:.2em;font:700 .95em var(--mono);background:var(--accent-ink);color:var(--accent)}.lc-roaming .lc-entry{top:58%}
-.lc-dock{position:absolute;bottom:2em;left:50%;transform:translateX(-50%);display:flex;padding:.78em .18em}.lc-dock button{gap:.6em;padding:.15em 1.28em;white-space:nowrap;border-right:1px solid var(--line-strong);font-weight:600}.lc-dock button:last-child{border:0}.lc-dock svg{color:var(--accent-2-text)}
-.lc-shell .lc-walk,.lc-shell .lc-radio{padding:.6em .85em;gap:.6em;color:var(--muted)}
-.lc-walk{position:absolute;left:2.25em;bottom:2.45em}.lc-radiobox{position:absolute;right:2.25em;bottom:2.45em;display:flex;flex-direction:column;align-items:flex-end;gap:8px}.lc-broadcast{width:min(280px,72vw);padding:16px;font-size:15px;line-height:1.55}.lc-broadcast p{margin:8px 0}.lc-broadcast button{gap:6px;color:var(--accent-2-text)}
-@media(max-width:850px){
-.lc-topbar{padding:0 20px}.lc-shell .lc-back{left:231px}
-.lc-homefoot{left:4vw;right:4vw}.lc-homefoot button{gap:11px}.lc-homecopy{left:6vw}
-.lc-gallery{grid-template-columns:repeat(4,1fr)}.lc-gallery .lc-building{padding:12px 9px}
-.lc-placeblock{left:1.15em;top:1.15em}.lc-status{right:1.15em;top:1.15em}.lc-walk{left:1.15em}.lc-radiobox{right:1.15em}
+* {
+  box-sizing: border-box;
 }
-@media(max-width:650px){
-.lc-crumb{display:none}.lc-topbar{height:55px;padding:0 12px;gap:5px}.lc-brand{font-size:18px;gap:8px}.lc-brand img{width:29px;height:29px}.lc-shell .lc-back{left:140px;top:12px}.lc-topbar nav{gap:0}.lc-topbar nav button{padding:8px;font-size:15px}
-.lc-shell{min-height:430px}.lc-homefoot{grid-template-columns:1fr;bottom:17px;left:6vw;right:6vw}.lc-homefoot button{padding:12px 16px;border:0;border-bottom:1px solid var(--line)}.lc-homefoot button>span{display:flex;align-items:center;gap:10px}.lc-homefoot small{font-size:12px;margin:0}.lc-homefoot strong{font-size:16px}.lc-homefoot button>svg:first-child{font-size:17px}.lc-homecopy{top:36%}.lc-heroimg{inset:0;background-position:48% center}.lc-homebody::after{background:linear-gradient(90deg,color-mix(in srgb,var(--bg) 85%,transparent),transparent 97%),linear-gradient(0deg,var(--bg),transparent 50%)}
-.lc-directory{grid-template-columns:1fr}.lc-districtlist{grid-template-columns:1fr 1fr}.lc-districtlist button{padding:11px;display:block}.lc-dcard>svg{float:right;font-size:15px}.lc-dcard strong{font-size:16px}.lc-dcard em{display:block;margin-top:6px}.lc-districtdetail{min-height:260px}.lc-nodes{grid-template-columns:1fr 1fr;gap:12px}.lc-nodes button::after{display:none}.lc-gallery{grid-template-columns:repeat(2,1fr)}.lc-spec{flex-wrap:wrap}.lc-mapimg{background-size:cover}.lc-maptitle{top:15px}.lc-maplight{top:70px;left:4vw;right:auto}.lc-mapcard{bottom:16px;padding:13px;width:65vw}.lc-mapcard p{font-size:14px}.lc-mapgallery{bottom:16px;font-size:14px}.lc-pin span{white-space:normal;min-width:76px}.lc-mapimg .lc-pin:nth-child(4){top:65%!important}
-.lc-placeblock{left:12px;top:12px}.lc-place{font-size:12px}.lc-shell .lc-goal{margin:.85em 0 0 .3em}.lc-goal b{font-size:16px}.lc-goal small{font-size:13px}.lc-status{top:12px;right:12px;padding:.55em;gap:.4em}.lc-clock{font-size:.9em}.lc-clock:before{display:none}.lc-sign{top:23%;font-size:12px}.lc-stage .lc-glass{backdrop-filter:blur(7px)}.lc-dock{bottom:16px;max-width:calc(100vw - 22px);padding:10px 3px}.lc-dock button{padding:3px 10px;font-size:15px;gap:6px}.lc-radiobox,.lc-walk{bottom:79px}.lc-guide{bottom:128px;font-size:12px}.lc-entry{top:60%}.lc-door{left:30%!important;width:40%!important}.lc-sign b:before,.lc-sign b:after{width:.8em}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei",
+    sans-serif;
 }
-@media(max-height:570px) and (min-width:651px){.lc-homecopy h1{font-size:55px;margin:6px 0 14px}.lc-next{margin-bottom:12px}.lc-homefoot{bottom:10px}.lc-homefoot button{padding:10px 16px}}
-@media(prefers-reduced-motion:reduce){.lc-shell *{scroll-behavior:auto!important;transition:none!important}}
-.lc-settingline{display:flex;align-items:center;gap:9px;font-size:16px}.lc-settingline input{width:18px;height:18px;accent-color:var(--accent)}
-.lc-liveinfo{padding:22px}.lc-liveinfo p{margin:8px 0 15px}.lc-liveinfo ol{padding-left:24px;line-height:1.8}.lc-liveinfo li::marker{color:var(--accent-2-text)}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+.lc-shell {
+  --glass: color-mix(in srgb, var(--bg) 88%, transparent);
+  --edge: color-mix(in srgb, var(--accent-2) 38%, var(--line));
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  position: relative;
+  height: 100dvh;
+  min-height: 400px;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+.lc-shell button,
+.lc-shell select {
+  cursor: pointer;
+  color: inherit;
+}
+.lc-shell button {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+.lc-shell button:focus-visible,
+.lc-shell select:focus-visible {
+  outline: 3px solid var(--accent-2-text);
+  outline-offset: 3px;
+  z-index: 5;
+}
+.lc-shell svg {
+  width: 1.3em;
+  height: 1.3em;
+  flex: none;
+  stroke-width: 1.65;
+  vertical-align: middle;
+}
+.lc-shell h1,
+.lc-shell h2,
+.lc-shell p {
+  margin: 0;
+}
+.lc-shell button:hover {
+  filter: brightness(1.1);
+}
+.lc-shell button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.lc-shell .lc-glass,
+.lc-dialog,
+.lc-panel {
+  background: var(--glass);
+  border: 1px solid var(--line-strong);
+  border-top-color: var(--edge);
+  border-radius: 8px;
+  box-shadow: 0 6px 28px #0003;
+  backdrop-filter: blur(14px);
+}
+.lc-panel {
+  background: var(--panel);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.lc-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--accent-2-text);
+  font: 650 12px/1.5 var(--mono);
+  letter-spacing: 0.13em;
+}
+.lc-loading {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+}
+.lc-shell .lc-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  width: max-content;
+  max-width: 100%;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  padding: 13px 21px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  clip-path: polygon(
+    8px 0,
+    100% 0,
+    100% calc(100% - 8px),
+    calc(100% - 8px) 100%,
+    0 100%,
+    0 8px
+  );
+  border-block: 1px solid #fff5;
+}
+.lc-shell .lc-action:focus-visible {
+  clip-path: none;
+}
+.lc-topbar {
+  height: 66px;
+  flex: none;
+  z-index: 2;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line-strong);
+  padding: 0 clamp(20px, 4vw, 80px);
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.lc-brand,
+.lc-crumb,
+.lc-topbar nav,
+.lc-topbar nav button,
+.lc-icon,
+.lc-sectionhead,
+.lc-status,
+.lc-radio,
+.lc-place,
+.lc-walk,
+.lc-mapgallery,
+.lc-guide,
+.lc-segment button,
+.lc-dock button,
+.lc-secondary,
+.lc-broadcast button {
+  display: flex;
+  align-items: center;
+}
+.lc-brand {
+  gap: 11px;
+  font: 750 20px/1 var(--mono);
+  letter-spacing: -0.06em;
+}
+.lc-brand img {
+  width: 33px;
+  height: 33px;
+}
+.lc-crumb {
+  gap: 20px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.lc-crumb span {
+  color: var(--faint);
+}
+.lc-topbar nav {
+  margin-left: auto;
+  gap: 8px;
+}
+.lc-topbar nav button,
+.lc-shell .lc-icon {
+  padding: 9px;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 5px;
+}
+.lc-topbar nav button:hover,
+.lc-icon:hover {
+  background: var(--surface-hover);
+}
+.lc-shell .lc-back {
+  position: absolute;
+  top: 18px;
+  left: clamp(215px, 23vw, 315px);
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--muted);
+  z-index: 3;
+}
+.lc-dialog {
+  width: min(430px, 92vw);
+  padding: 24px;
+  background: var(--panel);
+  color: var(--text);
+  max-height: 85svh;
+}
+.lc-dialog::backdrop {
+  background: #050c18a6;
+  backdrop-filter: blur(5px);
+}
+.lc-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.lc-dialog h2 {
+  font-size: 24px;
+}
+.lc-picker {
+  display: grid;
+  gap: 15px;
+}
+.lc-picker label {
+  font-weight: 650;
+}
+.lc-picker select {
+  border-radius: 5px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+.lc-shell .lc-secondary,
+.lc-toolslist button {
+  padding: 12px 14px;
+  gap: 10px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.lc-secondary svg:last-child,
+.lc-toolslist svg:last-child {
+  margin-left: auto;
+}
+.lc-toolslist {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.lc-toolslist button {
+  display: flex;
+  align-items: center;
+  font-size: 15px;
+  background: var(--surface);
+}
+.lc-toolslist button svg:first-child {
+  color: var(--accent-2-text);
+}
+.lc-segment {
+  display: inline-flex;
+  padding: 4px;
+  gap: 1px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  width: max-content;
+  max-width: 100%;
+}
+.lc-segment button {
+  padding: 8px 11px;
+  gap: 6px;
+  border-radius: 3px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.lc-segment button[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--accent-2);
+}
+.lc-homebody,
+.lc-mapbody {
+  position: relative;
+  flex: 1;
+  isolation: isolate;
+  min-height: 0;
+  overflow: hidden;
+}
+.lc-heroimg,
+.lc-mapimg,
+.lc-streetimage,
+.lc-roamcanvas {
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-size: cover;
+}
+.lc-heroimg {
+  inset: 0 0 0 9%;
+  background-position: 65% 48%;
+}
+.lc-homebody::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(
+      90deg,
+      var(--bg) 0%,
+      color-mix(in srgb, var(--bg) 94%, transparent) 14%,
+      color-mix(in srgb, var(--bg) 30%, transparent) 56%,
+      transparent 73%
+    ),
+    linear-gradient(
+      0deg,
+      color-mix(in srgb, var(--bg) 90%, transparent),
+      transparent 32%
+    );
+  pointer-events: none;
+}
+.lc-heroimg {
+  z-index: -2;
+}
+.lc-homecopy {
+  position: absolute;
+  top: 42%;
+  transform: translateY(-50%);
+  left: clamp(30px, 7vw, 160px);
+  padding: 16px 0;
+}
+.lc-homecopy h1 {
+  font-size: clamp(62px, 7.1vw, 122px);
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.04em;
+  margin: 14px 0 clamp(27px, 5vh, 72px);
+  text-shadow: 0 3px 24px color-mix(in srgb, var(--bg) 70%, transparent);
+}
+.lc-line {
+  width: 30px;
+  height: 2px;
+  background: var(--accent-2);
+}
+.lc-next {
+  padding-left: 16px;
+  border-left: 2px solid var(--accent-2);
+  margin-bottom: 24px;
+}
+.lc-next h2 {
+  font-size: clamp(20px, 2vw, 32px);
+  margin-top: 5px;
+}
+.lc-homefoot {
+  position: absolute;
+  bottom: clamp(22px, 5vh, 60px);
+  left: 7vw;
+  right: 7vw;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--line-strong);
+  border-top-color: var(--edge);
+  border-radius: 7px;
+  background: var(--glass);
+  backdrop-filter: blur(15px);
+  overflow: hidden;
+}
+.lc-homefoot button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 16px;
+  padding: clamp(14px, 1.8vw, 28px);
+  border-right: 1px solid var(--line-strong);
+}
+.lc-homefoot button:last-child {
+  border: 0;
+}
+.lc-homefoot button:hover {
+  background: var(--surface);
+}
+.lc-homefoot button > svg:first-child {
+  font-size: 24px;
+  color: var(--accent-2-text);
+}
+.lc-homefoot button > svg:last-child {
+  margin-left: auto;
+  color: var(--muted);
+}
+.lc-homefoot strong,
+.lc-homefoot small {
+  display: block;
+}
+.lc-homefoot strong {
+  font-size: 18px;
+}
+.lc-homefoot small {
+  color: var(--muted);
+  margin-top: 3px;
+}
+.lc-scroll {
+  overflow: auto;
+  flex: 1;
+}
+.lc-content {
+  max-width: 1380px;
+  margin: auto;
+  padding: clamp(24px, 4vw, 63px) clamp(18px, 5vw, 80px);
+}
+.lc-sectionhead {
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+.lc-sectionhead h1,
+.lc-maptitle h1 {
+  font-size: clamp(32px, 3.2vw, 54px);
+  line-height: 1.24;
+  letter-spacing: 0.04em;
+  margin-top: 5px;
+}
+.lc-muted,
+.lc-content p,
+.lc-content small:not(.lc-kicker) {
+  color: var(--muted);
+}
+.lc-muted svg {
+  margin-right: 4px;
+}
+.lc-content p {
+  line-height: 1.65;
+}
+.lc-directory {
+  display: grid;
+  grid-template-columns: minmax(240px, 0.7fr) minmax(280px, 1.4fr);
+  gap: 18px;
+}
+.lc-districtlist {
+  display: grid;
+  gap: 9px;
+}
+.lc-districtlist button,
+.lc-building {
+  position: relative;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.lc-districtlist button {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+}
+.lc-dcard svg {
+  color: var(--accent-2-text);
+  font-size: 20px;
+}
+.lc-dcard small,
+.lc-dcard strong {
+  display: block;
+}
+.lc-dcard strong {
+  font-size: 17px;
+  margin-top: 4px;
+}
+.lc-dcard em {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+  white-space: nowrap;
+}
+.lc-shell .selected {
+  border-color: var(--accent-2);
+  box-shadow: inset 2px 0 var(--accent-2);
+}
+.lc-districtlist button:last-child {
+  border-style: dashed;
+}
+.lc-districtdetail {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  min-height: 290px;
+  background: var(--bg);
+}
+.lc-districtart {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background-size: cover;
+  background-position: center 42%;
+}
+.lc-districtdetail::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(
+    0deg,
+    var(--bg) 3%,
+    color-mix(in srgb, var(--bg) 83%, transparent) 30%,
+    transparent 82%
+  );
+}
+.lc-disttext {
+  padding: 26px;
+}
+.lc-disttext h2,
+.lc-mapcard h2 {
+  font-size: clamp(22px, 2.3vw, 36px);
+  margin: 5px 0;
+}
+.lc-disttext p {
+  color: var(--text);
+  margin-bottom: 16px;
+}
+.lc-dag {
+  margin-top: 20px;
+  padding: 22px;
+}
+.lc-dag .lc-sectionhead {
+  margin-bottom: 20px;
+}
+.lc-dag h2 {
+  font-size: 21px;
+}
+.lc-dag h2 svg {
+  color: var(--accent-2-text);
+}
+.lc-nodes {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 22px;
+}
+.lc-nodes button {
+  position: relative;
+  padding: 10px 13px;
+  text-align: left;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface);
+}
+.lc-nodes button:not(:last-child)::after {
+  content: "→";
+  position: absolute;
+  right: -19px;
+  top: 30%;
+  color: var(--faint);
+}
+.lc-nodes button[aria-pressed="true"] {
+  border-color: var(--accent-2);
+}
+.lc-nodes small,
+.lc-nodes strong {
+  display: block;
+}
+.lc-nodes small {
+  font: 12px var(--mono);
+  margin-bottom: 5px;
+}
+.lc-dag p {
+  padding: 16px 0 8px;
+}
+.lc-gallery {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.lc-gallery .lc-building {
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(ellipse at 50% 45%, var(--accent-2-soft), transparent 65%),
+    var(--panel);
+  padding: 14px 17px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.lc-gallery .selected {
+  border-color: var(--accent-2);
+}
+.lc-number {
+  position: absolute;
+  left: 13px;
+  top: 10px;
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+.lc-sprite {
+  width: 100%;
+  aspect-ratio: 1.6;
+  background-image: url("/assets/buildings.webp");
+  background-size: 400% 200%;
+  background-repeat: no-repeat;
+}
+.lc-power-1 .lc-sprite {
+  filter: grayscale(0.95) brightness(0.52);
+}
+.lc-power-2 .lc-sprite {
+  filter: sepia(0.8) saturate(2) hue-rotate(312deg);
+}
+.lc-building small {
+  font: 11px var(--mono);
+  margin-top: 4px;
+}
+.lc-spec {
+  margin-top: 18px;
+  padding: 20px 24px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  justify-content: space-between;
+}
+.lc-spec h2 {
+  margin: 4px 0;
+}
+.lc-mapimg {
+  background-size: 100% 100%;
+  z-index: -1;
+}
+.lc-maptitle,
+.lc-maplight,
+.lc-mapcard,
+.lc-mapgallery {
+  position: absolute;
+}
+.lc-maptitle {
+  top: 26px;
+  left: 4vw;
+  pointer-events: none;
+  text-shadow: 0 1px 12px var(--bg);
+}
+.lc-maplight {
+  top: 28px;
+  right: 4vw;
+}
+.lc-mapcard {
+  left: 4vw;
+  bottom: 26px;
+  padding: 20px 24px;
+  width: min(340px, 63vw);
+}
+.lc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-2);
+}
+.lc-mapcard p {
+  margin: 8px 0 14px;
+  line-height: 1.55;
+}
+.lc-mapgallery {
+  right: 4vw;
+  bottom: 26px;
+  gap: 8px;
+  padding: 12px 15px !important;
+}
+.lc-mapimg .lc-pin {
+  position: absolute;
+  z-index: 1;
+  transform: translate(-50%, -65%);
+  display: grid;
+  place-items: center;
+}
+.lc-pin svg {
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  padding: 7px;
+  width: 34px;
+  height: 34px;
+  background: var(--glass);
+  color: var(--text);
+}
+.lc-pin span {
+  color: var(--text);
+  padding: 4px 8px;
+  margin-top: 3px;
+  border-radius: 4px;
+  background: var(--glass);
+  white-space: nowrap;
+  font-size: 13px;
+}
+.lc-mapimg .lc-pin.selected {
+  box-shadow: none;
+}
+.lc-pin.selected svg {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 5px var(--accent-soft);
+}
+.lc-phase-0 .lc-mapimg::before,
+.lc-phase-2 .lc-mapimg::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: #ffc6792e;
+  mix-blend-mode: soft-light;
+}
+.lc-phase-2 .lc-mapimg::before {
+  background: #ec77575e;
+}
+.lc-stage {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  isolation: isolate;
+  font-size: clamp(14px, min(1.12vw, 1.8vh), 20px);
+}
+.lc-streetimage {
+  z-index: -2;
+  background-image:
+    linear-gradient(180deg, #0007, transparent 24%, transparent 72%, #0008),
+    radial-gradient(ellipse at 50% 48%, transparent 33%, #0004),
+    url("/assets/street.webp");
+  transition: transform 0.25s;
+  cursor: crosshair;
+}
+.lc-roamcanvas {
+  z-index: -1;
+}
+.lc-roamcanvas canvas {
+  display: block;
+  touch-action: none;
+}
+.lc-roamload,
+.lc-guide {
+  position: absolute;
+  bottom: 6.6em;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.6em 1em !important;
+  white-space: nowrap;
+}
+.lc-roamload {
+  bottom: 45%;
+}
+.lc-stage .lc-glass {
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  border-radius: 0.5em;
+}
+.lc-placeblock {
+  position: absolute;
+  top: 2em;
+  left: 2.25em;
+}
+.lc-shell .lc-place {
+  gap: 0.65em;
+  font-weight: 650;
+  color: var(--accent-2-text);
+  font-family: var(--mono);
+  padding: 0.52em 1em 0.52em 0.64em;
+}
+.lc-place img {
+  width: 2em;
+  height: 2em;
+}
+.lc-place b {
+  font:
+    700 1.14em -apple-system,
+    BlinkMacSystemFont,
+    "PingFang TC",
+    sans-serif;
+  color: var(--text);
+}
+.lc-stage i,
+.lc-status i {
+  height: 1.2em;
+  width: 1px;
+  background: var(--line-strong);
+  display: block;
+}
+.lc-shell .lc-goal {
+  position: relative;
+  display: grid;
+  gap: 0.24em;
+  text-align: left;
+  border-left: 2px solid var(--accent-2);
+  margin: 1.42em 0 0 0.65em;
+  padding: 0.15em 0.95em;
+  color: #f2f7fa;
+  text-shadow:
+    0 2px 4px #000,
+    0 0 13px #000;
+  background: linear-gradient(90deg, #101824a1, transparent);
+}
+.lc-goal:before {
+  content: "";
+  position: absolute;
+  width: 0.48em;
+  height: 0.48em;
+  background: var(--accent-2);
+  transform: rotate(45deg);
+  top: 0.55em;
+  left: -0.31em;
+}
+.lc-goal small {
+  font-size: 0.95em;
+  letter-spacing: 0.08em;
+  color: #a5eaff;
+  font-weight: 650;
+}
+.lc-goal b {
+  font-size: 1.37em;
+  letter-spacing: 0.05em;
+}
+.lc-status {
+  position: absolute;
+  top: 2em;
+  right: 2.25em;
+  gap: 0.8em;
+  padding: 0.67em 0.95em;
+}
+.lc-status button {
+  display: grid;
+  place-items: center;
+  padding: 0.19em;
+}
+.lc-clock {
+  display: flex;
+  align-items: center;
+  gap: 0.75em;
+  font: 650 1.12em var(--mono);
+}
+.lc-clock:before {
+  content: "";
+  width: 1.5em;
+  height: 1.5em;
+  border: 3px dashed var(--line-strong);
+  border-top-color: var(--accent-2);
+  border-right-color: var(--accent-2);
+  border-radius: 50%;
+}
+.lc-sign {
+  position: absolute;
+  top: 11.5%;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  color: #89e4ff;
+  filter: drop-shadow(0 1px 6px #071929);
+  pointer-events: none;
+}
+.lc-sign svg {
+  display: block;
+  margin: 0 auto 0.78em;
+  width: 4.3em;
+  height: 4.3em;
+}
+.lc-sign b {
+  font-size: 1.75em;
+  letter-spacing: 0.32em;
+  font-weight: 600;
+  color: #c4e5ed;
+}
+.lc-sign b:before,
+.lc-sign b:after {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 1.3em;
+  height: 0.08em;
+  border-block: 1px solid #77c3d7;
+  margin: 0 0.45em;
+}
+.lc-shell .lc-door {
+  position: absolute;
+  left: 40%;
+  top: 36%;
+  width: 20%;
+  height: 20%;
+  cursor: pointer;
+}
+.lc-entry {
+  position: absolute;
+  top: 57.8%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  filter: drop-shadow(0 0.28em 0.6em #000a);
+}
+.lc-entry > svg {
+  width: 13.7em;
+  height: 2.2em;
+  margin-bottom: 0.5em;
+}
+.lc-entry .lc-action {
+  font-size: 1.33em;
+  gap: 0.7em;
+  padding: 0.48em 0.85em 0.48em 0.62em;
+}
+.lc-entry kbd {
+  display: grid;
+  place-items: center;
+  width: 1.64em;
+  height: 1.64em;
+  border-radius: 0.2em;
+  font: 700 0.95em var(--mono);
+  background: var(--accent-ink);
+  color: var(--accent);
+}
+.lc-roaming .lc-entry {
+  top: 58%;
+}
+.lc-dock {
+  position: absolute;
+  bottom: 2em;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  padding: 0.78em 0.18em;
+}
+.lc-dock button {
+  gap: 0.6em;
+  padding: 0.15em 1.28em;
+  white-space: nowrap;
+  border-right: 1px solid var(--line-strong);
+  font-weight: 600;
+}
+.lc-dock button:last-child {
+  border: 0;
+}
+.lc-dock svg {
+  color: var(--accent-2-text);
+}
+.lc-shell .lc-walk,
+.lc-shell .lc-radio {
+  padding: 0.6em 0.85em;
+  gap: 0.6em;
+  color: var(--muted);
+}
+.lc-walk {
+  position: absolute;
+  left: 2.25em;
+  bottom: 2.45em;
+}
+.lc-radiobox {
+  position: absolute;
+  right: 2.25em;
+  bottom: 2.45em;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.lc-broadcast {
+  width: min(280px, 72vw);
+  padding: 16px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.lc-broadcast p {
+  margin: 8px 0;
+}
+.lc-broadcast button {
+  gap: 6px;
+  color: var(--accent-2-text);
+}
+@media (max-width: 850px) {
+  .lc-topbar {
+    padding: 0 20px;
+  }
+  .lc-shell .lc-back {
+    left: 231px;
+  }
+  .lc-homefoot {
+    left: 4vw;
+    right: 4vw;
+  }
+  .lc-homefoot button {
+    gap: 11px;
+  }
+  .lc-homecopy {
+    left: 6vw;
+  }
+  .lc-gallery {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .lc-gallery .lc-building {
+    padding: 12px 9px;
+  }
+  .lc-placeblock {
+    left: 1.15em;
+    top: 1.15em;
+  }
+  .lc-status {
+    right: 1.15em;
+    top: 1.15em;
+  }
+  .lc-walk {
+    left: 1.15em;
+  }
+  .lc-radiobox {
+    right: 1.15em;
+  }
+}
+@media (max-width: 650px) {
+  .lc-crumb {
+    display: none;
+  }
+  .lc-topbar {
+    height: 55px;
+    padding: 0 12px;
+    gap: 5px;
+  }
+  .lc-brand {
+    font-size: 18px;
+    gap: 8px;
+  }
+  .lc-brand img {
+    width: 29px;
+    height: 29px;
+  }
+  .lc-shell .lc-back {
+    left: 140px;
+    top: 12px;
+  }
+  .lc-topbar nav {
+    gap: 0;
+  }
+  .lc-topbar nav button {
+    padding: 8px;
+    font-size: 15px;
+  }
+  .lc-shell {
+    min-height: 430px;
+  }
+  .lc-homefoot {
+    grid-template-columns: 1fr;
+    bottom: 17px;
+    left: 6vw;
+    right: 6vw;
+  }
+  .lc-homefoot button {
+    padding: 12px 16px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .lc-homefoot button > span {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .lc-homefoot small {
+    font-size: 12px;
+    margin: 0;
+  }
+  .lc-homefoot strong {
+    font-size: 16px;
+  }
+  .lc-homefoot button > svg:first-child {
+    font-size: 17px;
+  }
+  .lc-homecopy {
+    top: 36%;
+  }
+  .lc-heroimg {
+    inset: 0;
+    background-position: 48% center;
+  }
+  .lc-homebody::after {
+    background:
+      linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--bg) 85%, transparent),
+        transparent 97%
+      ),
+      linear-gradient(0deg, var(--bg), transparent 50%);
+  }
+  .lc-directory {
+    grid-template-columns: 1fr;
+  }
+  .lc-districtlist {
+    grid-template-columns: 1fr 1fr;
+  }
+  .lc-districtlist button {
+    padding: 11px;
+    display: block;
+  }
+  .lc-dcard > svg {
+    float: right;
+    font-size: 15px;
+  }
+  .lc-dcard strong {
+    font-size: 16px;
+  }
+  .lc-dcard em {
+    display: block;
+    margin-top: 6px;
+  }
+  .lc-districtdetail {
+    min-height: 260px;
+  }
+  .lc-nodes {
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .lc-nodes button::after {
+    display: none;
+  }
+  .lc-gallery {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .lc-spec {
+    flex-wrap: wrap;
+  }
+  .lc-mapimg {
+    background-size: cover;
+  }
+  .lc-maptitle {
+    top: 15px;
+  }
+  .lc-maplight {
+    top: 70px;
+    left: 4vw;
+    right: auto;
+  }
+  .lc-mapcard {
+    bottom: 16px;
+    padding: 13px;
+    width: 65vw;
+  }
+  .lc-mapcard p {
+    font-size: 14px;
+  }
+  .lc-mapgallery {
+    bottom: 16px;
+    font-size: 14px;
+  }
+  .lc-pin span {
+    white-space: normal;
+    min-width: 76px;
+  }
+  .lc-mapimg .lc-pin:nth-child(4) {
+    top: 65% !important;
+  }
+  .lc-placeblock {
+    left: 12px;
+    top: 12px;
+  }
+  .lc-place {
+    font-size: 12px;
+  }
+  .lc-shell .lc-goal {
+    margin: 0.85em 0 0 0.3em;
+  }
+  .lc-goal b {
+    font-size: 16px;
+  }
+  .lc-goal small {
+    font-size: 13px;
+  }
+  .lc-status {
+    top: 12px;
+    right: 12px;
+    padding: 0.55em;
+    gap: 0.4em;
+  }
+  .lc-clock {
+    font-size: 0.9em;
+  }
+  .lc-clock:before {
+    display: none;
+  }
+  .lc-sign {
+    top: 23%;
+    font-size: 12px;
+  }
+  .lc-stage .lc-glass {
+    backdrop-filter: blur(7px);
+  }
+  .lc-dock {
+    bottom: 16px;
+    max-width: calc(100vw - 22px);
+    padding: 10px 3px;
+  }
+  .lc-dock button {
+    padding: 3px 10px;
+    font-size: 15px;
+    gap: 6px;
+  }
+  .lc-radiobox,
+  .lc-walk {
+    bottom: 79px;
+  }
+  .lc-guide {
+    bottom: 128px;
+    font-size: 12px;
+  }
+  .lc-entry {
+    top: 60%;
+  }
+  .lc-door {
+    left: 30% !important;
+    width: 40% !important;
+  }
+  .lc-sign b:before,
+  .lc-sign b:after {
+    width: 0.8em;
+  }
+}
+@media (max-height: 570px) and (min-width: 651px) {
+  .lc-homecopy h1 {
+    font-size: 55px;
+    margin: 6px 0 14px;
+  }
+  .lc-next {
+    margin-bottom: 12px;
+  }
+  .lc-homefoot {
+    bottom: 10px;
+  }
+  .lc-homefoot button {
+    padding: 10px 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lc-shell * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
+.lc-settingline {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
+}
+.lc-settingline input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+.lc-liveinfo {
+  padding: 22px;
+}
+.lc-liveinfo p {
+  margin: 8px 0 15px;
+}
+.lc-liveinfo ol {
+  padding-left: 24px;
+  line-height: 1.8;
+}
+.lc-liveinfo li::marker {
+  color: var(--accent-2-text);
+}
+.lc-liveinfo ol {
+  display: grid;
+  gap: 5px;
+  list-style: decimal-leading-zero;
+}
+.lc-liveinfo li button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 7px 9px;
+  background: var(--surface);
+  border-radius: 3px;
+}
+.lc-liveinfo li button svg {
+  margin-left: auto;
+  color: var(--accent-2-text);
+}
+@media (max-width: 650px) {
+  .lc-mapbody {
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    padding: 18px 14px;
+    background: var(--bg);
+  }
+  .lc-maptitle,
+  .lc-maplight,
+  .lc-mapimg,
+  .lc-mapcard,
+  .lc-shell .lc-mapgallery {
+    position: relative;
+    inset: auto;
+  }
+  .lc-maptitle {
+    order: 0;
+  }
+  .lc-maptitle h1 {
+    margin: 0;
+  }
+  .lc-maplight {
+    order: 1;
+  }
+  .lc-mapimg {
+    order: 2;
+    z-index: auto;
+    flex: none;
+    width: calc(100% + 28px);
+    margin: 0 -14px;
+    aspect-ratio: 1.6;
+    background-size: 100% 100%;
+  }
+  .lc-mapimg .lc-pin:nth-child(4) {
+    top: 72% !important;
+  }
+  .lc-pin span {
+    min-width: 0;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 1.3;
+  }
+  .lc-mapcard {
+    order: 3;
+    width: 100%;
+    padding: 15px;
+  }
+  .lc-mapcard p {
+    font-size: 15px;
+  }
+  .lc-shell .lc-mapgallery {
+    order: 4;
+    align-self: flex-start;
+  }
+}
+.lc-clock:before {
+  display: none;
+}
+.lc-clock .lc-progressclock {
+  width: 1.75em;
+  height: 1.75em;
+  stroke-width: 2;
+}
+.lc-goal[data-complete="true"] {
+  border-color: var(--ok);
+}
+.lc-roaming .lc-guide {
+  top: 10.55em;
+  bottom: auto;
+  left: 2.9em;
+  transform: none;
+  font-size: 0.92em;
+  pointer-events: none;
+}
+@media (max-width: 650px) {
+  .lc-roaming .lc-guide {
+    top: 9em;
+    left: 13px;
+    font-size: 12px;
+  }
+  .lc-clock .lc-progressclock {
+    display: none;
+  }
+}
+.lc-homefoot small,
+.lc-dcard em,
+.lc-building small,
+.lc-nodes small,
+.lc-mapimg .lc-pin span,
+.lc-shell .lc-kicker,
+.lc-shell .lc-crumb,
+.lc-shell .lc-segment button {
+  font-size: 15px;
+}
+@media (max-width: 650px) {
+  .lc-homefoot button > span {
+    gap: 7px;
+  }
+  .lc-homefoot small {
+    font-size: 14px;
+  }
+  .lc-mapimg .lc-pin span {
+    font-size: 14px;
+  }
+}
