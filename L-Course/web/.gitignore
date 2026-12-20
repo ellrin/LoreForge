@@ -4,3 +4,7 @@ dist/
 playwright-report/
 test-results/
 *.tsbuildinfo
+
+# Optional local character provider and its render assets.
+/src/character
+/public/characters

@@ -42,3 +42,13 @@ Reference is the production cast style only. Create a different original charact
 ### slice.webp
 
 Single synthetic grayscale axial head MRI-like reference for a purely simulated image segmentation exercise UI. Square composition, top-down axial brain cross section, symmetrical ventricles and gyri, clearly visible grayscale gradients, dark gray matter, textured lighter white matter. Anatomical teaching phantom, grayscale only. Neutral black background. Entire head centered with margin. NO text or reference labels, no watermark, no frame or comparison views, no overlays, no indicators.
+
+## 第二版調度塔街口
+
+[街景底圖](street-v2.webp)保留原街口的鏡位，前景兩位人物已移除。遊戲使用壓縮過的 [approach.webp](../../web/public/assets/approach.webp)。兩位前景人物由 Three.js 渲染，角色外觀由本機安裝提供。巡檢機為[原創向量圖](../../web/src/arrival/patrol-01.svg)，機房警示燈、對話和 HUD 在介面層呈現。此處僅涵蓋街口。
+
+### 底圖編修紀錄
+
+內建 imagegen，輸入 [street-v1.webp](street-v1.webp)，使用以下提示。
+
+> Edit the supplied 16:10 landscape illustration to make one clean background plate for a game. Inpaint ONLY the two large foreground people and their shadows/reflections out of the existing image: the black-haired guy in the yellow jacket on left, and pale blue-haired woman with headphones on right. Replace them with the natural continuation of the wet reflective tiled pavement, its two thin turquoise perspective guide lines, and building bases behind their silhouettes. Keep the original composition, precise camera position, empty dark unlettered facade, centered warm open tower entrance and server racks visible through the door, scale, the tiny faraway pedestrians on the right, steaming noodle stall and its cook on left, elevated train and city skyline exactly as in input. Same crisp dark cinematic anime ink rendering with rain, sparse cyan lit edges and warm window lights, calm areas for a HUD. The broad foreground walking path must be completely empty with nobody in it. No new characters, no vehicles or objects in foreground, no added text, signs, icons, logos, UI or HUD. Preserve framing, aspect ratio, and light levels.

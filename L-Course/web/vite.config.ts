@@ -6,6 +6,7 @@ const path = (value: string) => fileURLToPath(new URL(value, import.meta.url));
 
 export default defineConfig({
   base: "./",
+  resolve: { preserveSymlinks: true, dedupe: ["react", "react-dom", "three"] },
   plugins: [react()],
   optimizeDeps: {
     include: ["three", "three/addons/utils/BufferGeometryUtils.js"],
