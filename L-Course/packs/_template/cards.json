@@ -1,0 +1,36 @@
+{
+  "cards": [
+    {
+      "id": "tpl-action-1",
+      "command": "cp -r public/packs/_template public/packs/my-topic",
+      "title": "複製模板資料夾",
+      "desc": "建立一個屬於新主題（例如 Rust、PostgreSQL 或 LLM 推論）的學習包目錄。",
+      "category": "kubectl",
+      "sceneAction": "stage-overview",
+      "setsFlag": "copied_template",
+      "monitorTitle": "TEMPLATE · Step 1 Clone Pack",
+      "monitorCode": "public/packs/my-topic/\n ├── pack.json     # 宣告名稱、主題驅動與關卡清單\n ├── theme.json    # cyber-pcb 或 blueprint-grid 美術切換\n ├── rules.json    # XP、等級與徽章規則\n ├── crew.json     # 三位夥伴人設與語音音高\n ├── cards.json     # 可互動指令卡牌庫\n ├── glossary.json # 詞彙與依賴圖定義\n └── stages/*.json # 每一關的劇本、手冊與螺旋測驗",
+      "highlightLines": [1, 2, 7, 8],
+      "speaker": "mentor",
+      "reply": "複製這個資料夾並註冊進 `public/packs/index.json`，引擎就會讀取裡面的 JSON 並建立完整互動舞台。",
+      "requiresConcepts": ["campaign-pack", "pack-registry"],
+      "reinforcesConcepts": ["decoupled-content-layer"]
+    },
+    {
+      "id": "tpl-action-2",
+      "command": "npm test",
+      "title": "用 Zod 自動驗證新課程包",
+      "desc": "執行自動化測試檢查新學習包的全部欄位、依賴圖、角色與卡牌引用。",
+      "category": "fix",
+      "sceneAction": "ports-all-healthy",
+      "setsFlag": "validated_template",
+      "monitorTitle": "VALIDATION · Zod Schema Gate",
+      "monitorCode": "$ npm test\n# 自動驗證項目：\n#  1. 所有 pack.json / theme / rules / crew / cards / glossary / stages 符合 Zod Schema\n#  2. 對話 speaker 皆存在於 crew.json\n#  3. 關卡 handCardIds 皆存在於 cards.json\n#  4. 測驗 answer 索引合法且 10 道教案門檻通過",
+      "highlightLines": [1, 3, 4, 5, 6],
+      "speaker": "coach",
+      "reply": "通過這層自動化驗證後，無論是手寫新教材或生成新關卡 JSON，都能在載入前提前攔截結構錯誤。",
+      "requiresConcepts": ["zod-schema", "safe-json-load"],
+      "reinforcesConcepts": ["zero-code-new-course"]
+    }
+  ]
+}

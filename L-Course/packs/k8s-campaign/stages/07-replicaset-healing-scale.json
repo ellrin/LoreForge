@@ -1,0 +1,288 @@
+{
+  "id": "k8s-07-replicaset-healing-scale",
+  "order": 7,
+  "isSide": false,
+  "title": "ReplicaSet 控制迴圈、自癒與能力邊界",
+  "chapterRef": "K8s 基礎 · 第 7 關",
+  "summary": "透過 3D 互動場景實測控制迴圈如何偵測數量落差並自動補建，學會使用 kubectl scale 調整副本數，並推導只改 template 不會更新舊 Pod 的限制。",
+  "skippable": false,
+  "rewardXp": 200,
+  "badge": "self-healer",
+  "prerequisites": [
+    "replicaset",
+    "replicas-field",
+    "selector-match-labels",
+    "pod-template",
+    "desired-state",
+    "kubectl-get",
+    "pod",
+    "etcd",
+    "container-image"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-07-healing",
+      "statement": "能解釋控制迴圈如何比對期望狀態與實際狀態，並在 Pod 消失時觸發自癒。",
+      "requiresTerms": ["reconciliation-loop", "self-healing", "desired-state", "replicas-field"],
+      "masteryCriterion": "在 3D 場景點擊 Pod 觸發自動補建，並在測驗中正確說明控制迴圈的比對機制。"
+    },
+    {
+      "id": "comp-07-scale",
+      "statement": "能使用 kubectl scale 調整 ReplicaSet 的期望副本數並判斷收斂方向。",
+      "requiresTerms": ["kubectl-scale", "replicas-field", "kubectl-get"],
+      "masteryCriterion": "能正確判斷調高或調低 replicas 後控制器的補建或移除行為。"
+    },
+    {
+      "id": "comp-07-boundary",
+      "statement": "能說明為何修改 ReplicaSet 的 template 不會自動重啟或替換既有的舊 Pod。",
+      "requiresTerms": ["template-immutability-existing", "pod-template", "reconciliation-loop"],
+      "masteryCriterion": "在蘇格拉底提問與測驗中判斷既有健康 Pod 會維持原狀，只有未來新補建的 Pod 才會套用新樣板。"
+    }
+  ],
+  "initialScene": "replicaset-3",
+  "initialMonitorTitle": "REPLICASET · 三副本運行中",
+  "initialMonitorCode": "$ kubectl get rs frontend-rs\nNAME          DESIRED   CURRENT   READY\nfrontend-rs   3         3         3\n\n# 標籤已對齊，目前三顆 Pod 均在線。",
+  "diagram": {
+    "title": "ReplicaSet 控制迴圈與自癒機制",
+    "nodes": [
+      { "id": "rs", "label": "ReplicaSet", "subLabel": "DESIRED: 3", "termId": "replicaset", "role": "container", "revealAtTurn": "d1" },
+      { "id": "loop", "label": "控制迴圈", "subLabel": "比對期望與實際數量", "termId": "reconciliation-loop", "role": "control", "parentId": "rs", "revealAtTurn": "d1" },
+      { "id": "template", "label": "template", "subLabel": "新 Pod 樣板", "termId": "pod-template", "role": "code", "parentId": "rs", "revealAtTurn": "d1" },
+      { "id": "pod-old", "label": "既有 Pod", "subLabel": "舊版運行中", "termId": "pod", "role": "workload", "parentId": "rs", "revealAtTurn": "d1" },
+      { "id": "pod-healed", "label": "補建 Pod", "subLabel": "自癒新增", "termId": "self-healing", "role": "workload", "parentId": "rs", "revealAtTurn": "d2" },
+      { "id": "scale-cmd", "label": "kubectl scale", "subLabel": "--replicas=5", "termId": "kubectl-scale", "role": "control", "revealAtTurn": "d3" }
+    ],
+    "edges": [
+      { "id": "e-loop-old", "from": "loop", "to": "pod-old", "verb": "監看數量", "flowStyle": "control", "revealAtTurn": "d1" },
+      { "id": "e-loop-heal", "from": "loop", "to": "pod-healed", "verb": "少一補一", "flowStyle": "control", "revealAtTurn": "d2" },
+      { "id": "e-tpl-heal", "from": "template", "to": "pod-healed", "verb": "套用新樣板", "flowStyle": "data", "revealAtTurn": "d2" },
+      { "id": "e-scale-rs", "from": "scale-cmd", "to": "rs", "verb": "修改期望值", "flowStyle": "control", "revealAtTurn": "d3" }
+    ],
+    "cardEffects": [
+      { "cardId": "rs-interactive-heal", "nodeIds": ["loop", "pod-healed"], "edgeIds": ["e-loop-heal", "e-tpl-heal"], "state": "active", "note": "點擊 3D Pod 移除後，控制迴圈立刻補建" },
+      { "cardId": "scale-rs", "nodeIds": ["scale-cmd", "rs", "loop"], "edgeIds": ["e-scale-rs", "e-loop-old"], "state": "ok", "note": "期望與實際數量收斂至 3 / 3" },
+      { "cardId": "rs-edit-template-demo", "nodeIds": ["template", "pod-old"], "edgeIds": ["e-loop-old"], "state": "warn", "note": "修改 template 不會重啟既有的舊 Pod" }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "nodeKind": "lemma",
+      "introduces": ["reconciliation-loop"],
+      "derivedFrom": ["replicaset", "desired-state", "replicas-field"],
+      "causalBridge": "",
+      "text": "上一關確認了 ReplicaSet 會用 selector 認人並湊齊副本數。關鍵在於它不是「建立完就收工」，而是持續運作一個控制迴圈（reconciliation）：反覆比對 etcd 裡的期望數量與場上實際數量，只要有落差就立刻補建或移除。",
+      "sceneAction": "replicaset-3",
+      "monitorTitle": "LOOP · 控制迴圈比對邏輯",
+      "monitorCode": "while (true) {\n  actual = count(Pods matching selector)\n  if (actual < desired) createFrom(template)\n  if (actual > desired) deleteExtraPod()\n}",
+      "highlightLines": [1, 2, 3, 4]
+    },
+    {
+      "id": "d2",
+      "speaker": "kai",
+      "nodeKind": "theorem",
+      "introduces": ["self-healing"],
+      "derivedFrom": ["reconciliation-loop", "pod", "crash"],
+      "causalBridge": "既然控制迴圈會持續比對數量落差，當某顆 Pod 突然消失時會發生什麼事？",
+      "text": "這就直接推導出自癒能力：當某顆 Pod 因為異常當掉或被人手動刪除，實際數量瞬間從 3 掉到 2。控制迴圈立刻偵測到小於期望值，便會照著 template: 自動補建一顆全新的 Pod 頂上空缺。",
+      "sceneAction": "replicaset-interactive",
+      "monitorTitle": "HEAL · 偵測缺口後自動補建",
+      "monitorCode": "DESIRED: 3   |   ACTUAL: 2 (其中 1 顆消失)\n-> 控制迴圈偵測到落差 = 1\n-> 依 template: 自動補建新 Pod\nDESIRED: 3   |   ACTUAL: 3",
+      "highlightLines": [1, 2, 3, 4]
+    },
+    {
+      "id": "d3",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": ["kubectl-scale"],
+      "derivedFrom": ["replicaset", "replicas-field", "kubectl-get"],
+      "causalBridge": "除了維持固定數量，我們也可以主動修改期望值，交給控制迴圈去調整規模。",
+      "text": "如果想快速擴容或縮容，可以直接用 `kubectl scale` 調整目標副本數，再用 `kubectl get` 觀察收斂進度。指令裡的 `rs` 是 `ReplicaSet` 的簡寫；比如執行 `kubectl scale rs frontend-rs --replicas=5`，實際上就是把期望數量改成 5，剩下的補建交由控制迴圈完成。",
+      "sceneAction": "replicaset-interactive",
+      "monitorTitle": "SCALE · 主動修改期望副本數",
+      "monitorCode": "# rs 是 ReplicaSet 的簡寫\n$ kubectl scale rs frontend-rs --replicas=5\nreplicaset.apps/frontend-rs scaled\n\n$ kubectl get rs frontend-rs\nNAME          DESIRED   CURRENT   READY\nfrontend-rs   5         5         5",
+      "highlightLines": [2, 6, 7]
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "nodeKind": "theorem",
+      "introduces": ["template-immutability-existing"],
+      "derivedFrom": ["replicaset", "pod-template", "reconciliation-loop"],
+      "causalBridge": "到這裡看似一切自動，但若想替換程式版本，得先看清控制迴圈真正檢查的對象。",
+      "text": "要注意控制迴圈只盯著「數量夠不夠」，並不會比對每一顆 Pod 裡面的設定是不是新版。所以修改 ReplicaSet 的 template: 有個重要限制：不更新舊 Pod。已在線的舊 Pod 會原封不動繼續跑，只有未來新建或自動補建的 Pod 才會用到新樣板。",
+      "sceneAction": "replicaset-3",
+      "monitorTitle": "BOUNDARY · 修改 template 不更新舊 Pod",
+      "monitorCode": "# 修改 template: 的映像檔版本後：\nPod-A (舊版) -> 存活中，不會自動重啟\nPod-B (舊版) -> 存活中，不會自動重啟\nPod-C (舊版) -> 存活中，不會自動重啟\n# 只有新補建出來的 Pod-D 才會是新版。",
+      "highlightLines": [1, 2, 3, 4, 5]
+    },
+    {
+      "id": "d5",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["self-healing", "reconciliation-loop", "template-immutability-existing"],
+      "causalBridge": "把自癒與不更新舊 Pod 這兩條規則放在一起看，就能明白為何會出現新舊混雜。",
+      "text": "換句話說，如果改完 `template:` 之後沒有額外處理，場上 3 顆舊 Pod 還是照跑舊版；直到其中 1 顆意外當掉，自動補建出來的那 1 顆才會是新版。這樣會變成同一組裡面新舊版本混著跑，很難控制。",
+      "sceneAction": "replicaset-3",
+      "monitorTitle": "TRACE · 只改 template 的混雜狀態",
+      "monitorCode": "Pod-A (舊版) -> 持續在線\nPod-B (舊版) -> 持續在線\nPod-C (消失) -> 依新 template: 補建為 Pod-D (新版)",
+      "highlightLines": [1, 2, 3]
+    },
+    {
+      "id": "d6",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["template-immutability-existing", "reconciliation-loop"],
+      "causalBridge": "用一個常見的發版誤判來檢查這條邊界條件。",
+      "text": "這個限制如果沒記清楚，線上更新很容易以為自己換版成功了。",
+      "sceneAction": "replicaset-3",
+      "socratic": {
+        "prompt": "目前有 3 顆健康的 v1 Pod 由 ReplicaSet 管理。若你只編輯 ReplicaSet 的 `template:` 把版本改成 v2，場上那 3 顆舊 Pod 會發生什麼事？",
+        "testsConcepts": ["template-immutability-existing", "reconciliation-loop", "pod-template"],
+        "choices": [
+          {
+            "label": "不會更新，3 顆舊 Pod 繼續跑 v1；只有未來新補建的 Pod 才會用 v2",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。因為實際數量仍然是 3，符合期望值，控制迴圈不會主動把健康的舊 Pod 砍掉重開。",
+            "sceneAction": "replicaset-3"
+          },
+          {
+            "label": "控制迴圈會立刻把 3 顆 v1 全部刪掉並換成 v2",
+            "isCorrect": false,
+            "replySpeaker": "kai",
+            "replyText": "ReplicaSet 只比對數量，不比對樣板版本。所以只要數量還是 3，它就不會觸發替換動作。",
+            "sceneAction": "replicaset-3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d7",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["kubectl-scale", "reconciliation-loop"],
+      "causalBridge": "確認完版本邊界，再驗證一下縮容時的控制迴圈行為。",
+      "text": "順便確認調低副本數時的方向性。",
+      "sceneAction": "replicaset-interactive",
+      "socratic": {
+        "prompt": "目前 3 顆 Pod 都在線，若執行 `kubectl scale rs frontend-rs --replicas=2`，控制迴圈會做什麼？",
+        "testsConcepts": ["kubectl-scale", "reconciliation-loop", "replicas-field"],
+        "choices": [
+          {
+            "label": "偵測實際數量大於期望值，主動移除其中 1 顆 Pod 讓數量收斂回 2",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "對。控制迴圈對「少」是自動補建，對「多」就是移除多餘副本，雙向都會拉回期望狀態。",
+            "sceneAction": "replicaset-interactive"
+          },
+          {
+            "label": "保留 3 顆不動，等其中 1 顆自己故障才停在 2 顆",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "不會被動等待。只要實際數量與期望狀態不一致，控制迴圈就會立刻收斂到目標值。",
+            "sceneAction": "replicaset-interactive"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["self-healing", "template-immutability-existing"],
+      "causalBridge": "因此要把「維持數量」跟「安全換版」兩個責任拆清楚。",
+      "text": "現在職責邊界很明確了：ReplicaSet 擅長靠控制迴圈把數量顧死，但不擅長把整批舊版換成新版。如果要做可控的版本輪替，下一關就會在它外面再包一層更高階的控制器。",
+      "sceneAction": "replicaset-3"
+    },
+    {
+      "id": "d9",
+      "speaker": "lin",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [],
+      "causalBridge": "理論推導已完成，接著親手做完三個實驗。",
+      "text": "開啟 3D 自癒演練場後，直接點擊場景中的任一顆發光 Pod 把它移除，觀察控制迴圈立刻自動補建；再測試 `kubectl scale` 與修改 `template:` 不更新舊 Pod 的現象。",
+      "sceneAction": "replicaset-interactive"
+    }
+  ],
+  "handCardIds": ["rs-interactive-heal", "scale-rs", "rs-edit-template-demo"],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "開啟 3D 自癒演練場並點擊場景中任一顆 Pod 觸發自動補建，接著執行 scale 確認數量並驗證改 template 不更新舊 Pod。",
+  "winConditions": [
+    { "id": "wc-rs-heal-click", "label": "點擊 3D Pod 觸發自癒自動補建", "type": "pod_healed", "target": "1" },
+    { "id": "wc-rs-scale", "label": "使用 kubectl scale 確認期望與存活數量", "type": "flag_set", "target": "rs_scaled" },
+    { "id": "wc-rs-template-demo", "label": "驗證只改 template 不更新舊 Pod", "type": "flag_set", "target": "saw_old_pod_unchanged" }
+  ],
+  "clearSpeaker": "yu",
+  "clearMessage": "自癒補建和擴縮容都實測過了，也看到只改樣板不會換掉舊 Pod。下一關就用更高一層的控制器來處理版本輪替。",
+  "manual": {
+    "overview": "ReplicaSet 透過控制迴圈（reconciliation loop）持續比對期望副本數與實際符合 selector 的 Pod 數：少則依 template 自動補建（自癒），多則移除多餘副本。但其檢查邏輯只看數量不看樣板內容，因此修改 template 不更新舊 Pod。",
+    "keyCodeTitle": "常用 ReplicaSet 維運指令",
+    "keyCode": "# 檢視期望 / 實際 / 就緒數量\nkubectl get rs frontend-rs\n\n# 調整期望副本數（擴容或縮容）\nkubectl scale rs frontend-rs --replicas=5",
+    "cheatSheet": [
+      { "term": "控制迴圈 (reconciliation)", "meaning": "持續比對期望狀態與現況並自動修正落差的機制", "example": "DESIRED 3 vs CURRENT 2 -> 補建 1" },
+      { "term": "自癒 (自動補建)", "meaning": "Pod 異常或刪除後，控制器自動依 template 重建", "example": "kubectl delete pod <name>" },
+      { "term": "kubectl scale", "meaning": "快速修改期望副本數以擴容或縮容", "example": "kubectl scale rs frontend-rs --replicas=3" },
+      { "term": "不更新舊 Pod", "meaning": "修改 ReplicaSet template 只影響未來新建的 Pod", "example": "既有 Pod 需靠更高層控制器輪替" }
+    ],
+    "misconceptions": [
+      {
+        "myth": "只要更新 ReplicaSet 的 template 映像版本，原本在線的 Pod 就會自動重啟換版。",
+        "truth": "ReplicaSet 只檢查數量是否等於 replicas，不比對舊 Pod 的樣板內容，所以舊 Pod 會保持原狀。"
+      }
+    ],
+    "refs": [
+      "https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "q-k8s-07-1",
+      "question": "ReplicaSet 管理下的 3 顆 Pod 中有 1 顆突然被刪除，系統能立即自動補建的核心機制是什麼？",
+      "options": [
+        "控制迴圈持續比對期望數量與實際數量，偵測落差後依 template 補建",
+        "裸 Pod 本身具有自我複製功能",
+        "kube-scheduler 每小時固定重新啟動一次所有節點",
+        "需要管理員手動執行 kubectl apply 才會重新建立"
+      ],
+      "answer": 0,
+      "explanation": "控制迴圈（reconciliation）會不斷確認實際符合 selector 的 Pod 數量是否等於期望狀態，不足即自動補建。",
+      "testsConcepts": ["reconciliation-loop", "self-healing", "desired-state"],
+      "verifiesCompetency": "comp-07-healing"
+    },
+    {
+      "id": "q-k8s-07-2",
+      "question": "目前 ReplicaSet 有 3 顆健康 Pod，執行 `kubectl scale rs frontend-rs --replicas=5` 後會發生什麼事？",
+      "options": [
+        "會把原本 3 顆刪除再重開 5 顆",
+        "期望副本數改為 5，控制迴圈偵測到少了 2 顆便自動補建 2 顆",
+        "指令會報錯，因為 ReplicaSet 不支援擴容",
+        "要等其中 1 顆當掉後才會開始增加數量"
+      ],
+      "answer": 1,
+      "explanation": "kubectl scale 直接改動期望副本數，控制迴圈隨後比對現況 3 與期望 5，補建差額的 2 顆 Pod。",
+      "testsConcepts": ["kubectl-scale", "reconciliation-loop", "replicas-field"],
+      "verifiesCompetency": "comp-07-scale"
+    },
+    {
+      "id": "q-k8s-07-3",
+      "question": "直接修改 ReplicaSet 的 `template:` 內容後，原本正在運行的 3 顆舊 Pod 會如何變化？",
+      "options": [
+        "全部自動重啟並切換成新樣板",
+        "一次替換一顆直到全部更新完成",
+        "維持原本狀態不動，只有未來新補建的 Pod 才會套用新樣板",
+        "全部變成 Pending 狀態等待重新排程"
+      ],
+      "answer": 2,
+      "explanation": "ReplicaSet 的限制是不更新舊 Pod；控制迴圈只負責維持數量，不會主動替換既有的健康副本。",
+      "testsConcepts": ["template-immutability-existing", "pod-template", "reconciliation-loop"],
+      "verifiesCompetency": "comp-07-boundary"
+    }
+  ]
+}

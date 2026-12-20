@@ -1,0 +1,14 @@
+{
+  "id": "_template",
+  "title": "空白課程模板（可複製套用任何主題）",
+  "subtitle": "複製 public/packs/_template/ 並改寫 JSON，零程式碼打造你的下一個 3D 互動學習包",
+  "version": "2.0.0",
+  "themeFile": "theme.json",
+  "rulesFile": "rules.json",
+  "crewFile": "crew.json",
+  "cardsFile": "cards.json",
+  "glossaryFile": "glossary.json",
+  "stages": [
+    "stages/01-starter.json"
+  ]
+}

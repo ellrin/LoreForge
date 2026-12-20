@@ -1,0 +1,263 @@
+{
+  "id": "k8s-side-docker-dockerfile",
+  "order": 2,
+  "isSide": true,
+  "title": "支線 S2：Dockerfile、ENTRYPOINT / CMD 與 command / args",
+  "chapterRef": "Docker 基礎 · 支線實驗室",
+  "summary": "讀懂建置腳本 Dockerfile 中 ENTRYPOINT 與 CMD 的分工與覆寫規則，並直接對照到後續編排設定中的 command: 與 args:。",
+  "skippable": false,
+  "rewardXp": 150,
+  "badge": "dockerfile-smith",
+  "prerequisites": [
+    "docker",
+    "linux-namespaces",
+    "linux-cgroups"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-s2-dockerfile-directives",
+      "statement": "理解 Dockerfile 是建置用的純文字腳本，並能說出 ENTRYPOINT 與 CMD 組合時的覆寫規則。",
+      "requiresTerms": ["dockerfile", "entrypoint-directive", "cmd-directive", "entrypoint-cmd-combine"],
+      "masteryCriterion": "能正確判斷在 `docker run` 後方補上參數時，ENTRYPOINT 會保留而 CMD 會被替換。"
+    },
+    {
+      "id": "comp-s2-k8s-map",
+      "statement": "能把 Dockerfile 的 ENTRYPOINT 與 CMD 準確對照到 `command:` 與 `args:`。",
+      "requiresTerms": ["k8s-command-args-map", "entrypoint-directive", "cmd-directive"],
+      "masteryCriterion": "能說出 command: 對應 ENTRYPOINT、args: 對應 CMD。"
+    }
+  ],
+  "initialScene": "kubectl-flow",
+  "initialMonitorTitle": "BUILD · 怎麼定義啟動時要跑什麼？",
+  "initialMonitorCode": "# 寫一份建置說明檔，決定程式啟動行為：\n#   - 主指令保持不變，例如 \"sleep\"\n#   - 可替換值允許啟動時改掉，例如 \"5\" -> \"15\"",
+  "diagram": {
+    "title": "Dockerfile ENTRYPOINT / CMD 與 command: / args: 對照",
+    "nodes": [
+      { "id": "df", "label": "Dockerfile", "subLabel": "建置說明純文字檔", "termId": "dockerfile", "role": "container", "revealAtTurn": "d1" },
+      { "id": "ep", "label": "ENTRYPOINT", "subLabel": "[\"sleep\"] 固定主指令", "termId": "entrypoint-directive", "role": "code", "parentId": "df", "revealAtTurn": "d2" },
+      { "id": "cmd", "label": "CMD", "subLabel": "[\"5\"] 預設參數", "termId": "cmd-directive", "role": "code", "parentId": "df", "revealAtTurn": "d3" },
+      { "id": "runtime", "label": "實際執行指令", "subLabel": "sleep 5 / sleep 15", "termId": "entrypoint-cmd-combine", "role": "workload", "revealAtTurn": "d4" },
+      { "id": "k8s-spec", "label": "編排設定規格", "subLabel": "對應欄位", "termId": "k8s-command-args-map", "role": "container", "revealAtTurn": "d5" },
+      { "id": "k8s-cmd", "label": "command:", "subLabel": "[\"sleep\"]", "termId": "k8s-command-args-map", "role": "code", "parentId": "k8s-spec", "revealAtTurn": "d5" },
+      { "id": "k8s-args", "label": "args:", "subLabel": "[\"15\"]", "termId": "k8s-command-args-map", "role": "code", "parentId": "k8s-spec", "revealAtTurn": "d5" }
+    ],
+    "edges": [
+      { "id": "e-ep-run", "from": "ep", "to": "runtime", "verb": "保留主指令", "flowStyle": "control", "revealAtTurn": "d4" },
+      { "id": "e-cmd-run", "from": "cmd", "to": "runtime", "verb": "可被覆寫替換", "flowStyle": "data", "revealAtTurn": "d4" },
+      { "id": "e-ep-k8s", "from": "ep", "to": "k8s-cmd", "verb": "對應映射", "flowStyle": "network", "revealAtTurn": "d5" },
+      { "id": "e-cmd-k8s", "from": "cmd", "to": "k8s-args", "verb": "對應映射", "flowStyle": "network", "revealAtTurn": "d5" }
+    ],
+    "cardEffects": [
+      { "cardId": "docker-entrypoint-demo", "nodeIds": ["ep", "cmd", "runtime"], "edgeIds": ["e-ep-run", "e-cmd-run"], "state": "active", "note": "不帶參數時執行預設組合 sleep 5" },
+      { "cardId": "docker-override-cmd", "nodeIds": ["runtime", "k8s-cmd", "k8s-args"], "edgeIds": ["e-cmd-run", "e-ep-k8s", "e-cmd-k8s"], "state": "ok", "note": "傳入 15 只覆寫 CMD/args，ENTRYPOINT/command 保留" }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "text": "上一支線學會用 Docker 隔離並執行程式，那要怎麼把「怎麼打包、啟動時跑什麼」紀錄下來？答案是 Dockerfile，它是一份按步驟記錄建置流程的純文字腳本。",
+      "nodeKind": "definition",
+      "introduces": ["dockerfile"],
+      "derivedFrom": ["docker", "plain-text-file"],
+      "causalBridge": "",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "DEF · Dockerfile 建置腳本",
+      "monitorCode": "FROM ubuntu:24.04   # 指定作為起點的基礎執行環境\n# 按行描述要安裝什麼、啟動時要執行什麼指令",
+      "highlightLines": [1, 2]
+    },
+    {
+      "id": "d2",
+      "speaker": "lin",
+      "text": "在 Dockerfile 裡最常看到兩個跟啟動有關的指令。第一個叫 ENTRYPOINT，用來鎖定啟動時一定要執行的主指令，不會輕易被啟動時後面的文字覆蓋。",
+      "nodeKind": "definition",
+      "introduces": ["entrypoint-directive"],
+      "derivedFrom": ["dockerfile", "command-line"],
+      "causalBridge": "有了建置腳本 Dockerfile，接著定義裡面負責鎖定主指令的 ENTRYPOINT。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "DEF · ENTRYPOINT",
+      "monitorCode": "FROM ubuntu:24.04\nENTRYPOINT [\"sleep\"]",
+      "highlightLines": [2]
+    },
+    {
+      "id": "d3",
+      "speaker": "kai",
+      "text": "第二個叫 CMD，用來提供啟動時沒另外指定就會套用的預設值。如果使用者在啟動時自己補上了新的參數，CMD 的內容就會被替換掉。",
+      "nodeKind": "definition",
+      "introduces": ["cmd-directive"],
+      "derivedFrom": ["dockerfile", "entrypoint-directive"],
+      "causalBridge": "有了鎖定的主指令 ENTRYPOINT，再補上可替換的 CMD。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "DEF · CMD",
+      "monitorCode": "FROM ubuntu:24.04\nENTRYPOINT [\"sleep\"]\nCMD [\"5\"]",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "text": "把兩者合起來就能推出組合規則：ENTRYPOINT 當作固定主指令、CMD 當作預設參數。不帶參數執行 `docker run my-sleeper` 會跑 `sleep 5`；若後方補上 `15`，則只替換 CMD，變成 `sleep 15`。",
+      "nodeKind": "lemma",
+      "introduces": ["entrypoint-cmd-combine"],
+      "derivedFrom": ["entrypoint-directive", "cmd-directive"],
+      "causalBridge": "同時定義 ENTRYPOINT 與 CMD 後，推導出兩者拼接與覆寫行為。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "LEMMA · 固定主指令 + 預設參數",
+      "monitorCode": "# 假設上述 Dockerfile 打包成 my-sleeper\nENTRYPOINT [\"sleep\"]   # 固定主指令\nCMD [\"5\"]              # 預設參數\n\ndocker run my-sleeper     -> sleep 5\ndocker run my-sleeper 15  -> sleep 15",
+      "highlightLines": [2, 3, 5, 6]
+    },
+    {
+      "id": "d5",
+      "speaker": "kai",
+      "text": "這套分工在後續編排設定裡也完全對應：Dockerfile 的 ENTRYPOINT 對應到 `command:`，而 CMD 對應到 `args:`。懂了這邊的組合邏輯，看到那兩個欄位就能秒懂怎麼覆寫。",
+      "nodeKind": "theorem",
+      "introduces": ["k8s-command-args-map"],
+      "derivedFrom": ["entrypoint-cmd-combine"],
+      "causalBridge": "將 Docker 內部的啟動組合規則，映射為編排設定中常見的 command: 與 args:。",
+      "sceneAction": "healthy-pod",
+      "monitorTitle": "THEOREM · 對照 command: 與 args:",
+      "monitorCode": "# Dockerfile          -> 編排規格欄位\nENTRYPOINT [\"sleep\"]  -> command: [\"sleep\"]\nCMD [\"15\"]            -> args: [\"15\"]",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d6",
+      "speaker": "yu",
+      "text": "我確認一下：如果一份 Dockerfile 同時寫了 `ENTRYPOINT [\"sleep\"]` 和 `CMD [\"5\"]`，執行時在後面補上 `20`，實際會跑哪一行？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["entrypoint-cmd-combine"],
+      "causalBridge": "用一個參數覆寫情境驗證 ENTRYPOINT 與 CMD 的組合規則。",
+      "sceneAction": "kubectl-flow",
+      "socratic": {
+        "prompt": "同時寫 `ENTRYPOINT [\"sleep\"]` 與 `CMD [\"5\"]`，執行 `docker run my-sleeper 20` 時會跑什麼？",
+        "testsConcepts": ["entrypoint-directive", "cmd-directive", "entrypoint-cmd-combine"],
+        "choices": [
+          {
+            "label": "跑 `sleep 20`，補上的 20 只替換 CMD，ENTRYPOINT 保留",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。固定主指令 ENTRYPOINT 不會被蓋掉，只有預設參數 CMD 被換成 20。",
+            "sceneAction": "healthy-pod"
+          },
+          {
+            "label": "只跑 `20`，連原本的 `sleep` 也被蓋掉了",
+            "isCorrect": false,
+            "replySpeaker": "kai",
+            "replyText": "只有單寫 CMD 沒有寫 ENTRYPOINT 時才會整行被蓋掉。這裡有 ENTRYPOINT 鎖住 `sleep`，所以結果是 `sleep 20`。",
+            "sceneAction": "pending-pod"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d7",
+      "speaker": "lin",
+      "text": "順帶記一個實用提醒：如果你只想做一個「啟動參數完全自由」的打包腳本，可以單寫 CMD；如果是希望別人把它當成特定小工具（例如固定執行 sleep 或 python），就用 ENTRYPOINT 鎖住主指令、把預設值放 CMD。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["entrypoint-directive", "cmd-directive", "entrypoint-cmd-combine"],
+      "causalBridge": "把覆寫規則延伸為寫作 Dockerfile 時的選型建議。",
+      "sceneAction": "healthy-pod"
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "text": "再核對最後一次對照關係：`command:` 與 `args:` 分別對應哪兩個指令？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["k8s-command-args-map"],
+      "causalBridge": "確認能完整說出 Dockerfile 與編排設定之間的欄位映射。",
+      "sceneAction": "healthy-pod",
+      "socratic": {
+        "prompt": "設定檔中的 `command:` 與 `args:` 分別對應 Dockerfile 裡的哪兩個指令？",
+        "testsConcepts": ["k8s-command-args-map", "entrypoint-directive", "cmd-directive"],
+        "choices": [
+          {
+            "label": "`command:` 對應 ENTRYPOINT，`args:` 對應 CMD",
+            "isCorrect": true,
+            "replySpeaker": "yu",
+            "replyText": "對。以後看到 `command:` 與 `args:`，就能直接聯想回固定主指令與預設參數的分工。",
+            "sceneAction": "healthy-pod"
+          },
+          {
+            "label": "`command:` 對應 CMD，`args:` 對應 ENTRYPOINT",
+            "isCorrect": false,
+            "replySpeaker": "lin",
+            "replyText": "順序反了。`command:` 是固定主指令（ENTRYPOINT），`args:` 才是傳給它的參數（CMD）。",
+            "sceneAction": "pending-pod"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d9",
+      "speaker": "kai",
+      "text": "接下來實測兩次執行：先不帶參數看預設組合，再帶入 `15` 驗證覆寫 CMD 並對照 `command:` 與 `args:`。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["entrypoint-cmd-combine", "k8s-command-args-map"],
+      "causalBridge": "從推導進入實際指令驗證。",
+      "sceneAction": "kubectl-flow"
+    }
+  ],
+  "handCardIds": [
+    "docker-entrypoint-demo",
+    "docker-override-cmd"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "依序執行不帶參數的預設啟動，再帶入 15 驗證只覆寫 CMD 並對照 command: 與 args:。",
+  "winConditions": [
+    { "id": "wc-s2-ep", "label": "執行 Dockerfile 預設 ENTRYPOINT + CMD 組合", "type": "flag_set", "target": "docker_entrypoint" },
+    { "id": "wc-s2-override", "label": "覆寫 CMD 並對照 command: 與 args:", "type": "flag_set", "target": "docker_cmd_override" }
+  ],
+  "clearSpeaker": "yu",
+  "clearMessage": "Dockerfile 的啟動分工與 `command:` / `args:` 對照都確認完畢。兩條 Docker 支線已經完整收齊。",
+  "manual": {
+    "overview": "Dockerfile 是記錄建置步驟的純文字腳本。ENTRYPOINT 指定固定主指令，CMD 提供預設參數；兩者並用時，啟動指令後方補上的新參數只會替換 CMD。在編排設定中，ENTRYPOINT 對應 `command:`，CMD 對應 `args:`。",
+    "keyCodeTitle": "ENTRYPOINT + CMD 對照 command: + args:",
+    "keyCode": "# Dockerfile\nFROM ubuntu:24.04\nENTRYPOINT [\"sleep\"]   # 固定主指令\nCMD [\"5\"]              # 預設參數\n\n# 執行結果\ndocker run my-sleeper     # -> sleep 5\ndocker run my-sleeper 15  # -> sleep 15\n\n# 對照編排設定\ncommand: [\"sleep\"]        # 對應 ENTRYPOINT\nargs: [\"15\"]              # 對應 CMD",
+    "cheatSheet": [
+      { "term": "Dockerfile", "meaning": "按步驟描述如何建置的純文字腳本", "example": "FROM ubuntu:24.04" },
+      { "term": "ENTRYPOINT", "meaning": "固定主指令，對應 command:", "example": "ENTRYPOINT [\"sleep\"]" },
+      { "term": "CMD", "meaning": "預設參數，對應 args:，啟動時可覆寫", "example": "CMD [\"5\"]" }
+    ],
+    "misconceptions": [
+      {
+        "myth": "只要在 `docker run` 後面加參數，ENTRYPOINT 跟 CMD 都會一起被清空。",
+        "truth": "新參數只會覆寫 CMD，寫在 ENTRYPOINT 裡的固定主指令仍會保留並接上新參數。"
+      }
+    ],
+    "refs": [
+      "https://docs.docker.com/reference/dockerfile/"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "q-s2-combine",
+      "question": "若 Dockerfile 同時設定 `ENTRYPOINT [\"sleep\"]` 與 `CMD [\"5\"]`，執行 `docker run my-sleeper 15` 時實際會執行什麼指令？",
+      "options": [
+        "15",
+        "sleep 5 15",
+        "sleep 15",
+        "5 15"
+      ],
+      "answer": 2,
+      "explanation": "啟動時補上的 `15` 只會替換預設參數 `CMD`，固定主指令 `ENTRYPOINT`（`sleep`）會保留，因此執行 `sleep 15`。",
+      "testsConcepts": ["dockerfile", "entrypoint-directive", "cmd-directive", "entrypoint-cmd-combine"],
+      "verifiesCompetency": "comp-s2-dockerfile-directives"
+    },
+    {
+      "id": "q-s2-k8s-map",
+      "question": "在編排設定中看到的 `command:` 與 `args:`，分別對應 Dockerfile 的哪兩個指令？",
+      "options": [
+        "CMD 與 ENTRYPOINT",
+        "ENTRYPOINT 與 CMD",
+        "FROM 與 RUN",
+        "WORKDIR 與 COPY"
+      ],
+      "answer": 1,
+      "explanation": "`command:` 對應固定主指令 `ENTRYPOINT`，`args:` 對應預設參數 `CMD`。",
+      "testsConcepts": ["k8s-command-args-map", "entrypoint-directive", "cmd-directive"],
+      "verifiesCompetency": "comp-s2-k8s-map"
+    }
+  ]
+}

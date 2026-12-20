@@ -1,0 +1,292 @@
+{
+  "id": "k8s-09-deployment-rollback-safety",
+  "order": 9,
+  "isSide": false,
+  "title": "異常發版自動暫停與版本回滾",
+  "chapterRef": "K8s 基礎 · 第 9 關",
+  "summary": "觀察映像檔拉取失敗（ImagePullBackOff）時 Deployment 如何自動暫停以保護舊版，並學會使用 rollout status、rollout history 與 rollout undo 完成快速止血。",
+  "skippable": false,
+  "rewardXp": 220,
+  "badge": "zero-downtime",
+  "prerequisites": [
+    "deployment",
+    "rolling-update-strategy",
+    "max-unavailable",
+    "zero-downtime-lemma",
+    "container-image",
+    "kubectl",
+    "worker-node",
+    "pod",
+    "replicaset",
+    "yaml"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-09-halt-safety",
+      "statement": "能解釋當新版本第一顆 Pod 卡在 ImagePullBackOff 時，Deployment 為何會自動暫停而不殺光舊版。",
+      "requiresTerms": ["image-pull-backoff", "rollout-halt-safety", "rolling-update-strategy"],
+      "masteryCriterion": "在蘇格拉底提問與測驗中正確判斷既有健康舊版會繼續維持在線。"
+    },
+    {
+      "id": "comp-09-inspect",
+      "statement": "能區分 rollout status 與 rollout history 的查詢用途。",
+      "requiresTerms": ["rollout-status", "rollout-history", "deployment"],
+      "masteryCriterion": "能正確說出 rollout status 用於追蹤目前升級進度，rollout history 用於查閱保留的修訂紀錄。"
+    },
+    {
+      "id": "comp-09-rollback",
+      "statement": "能說明為何 rollout undo 能快速回滾並復原至上一個健康版本。",
+      "requiresTerms": ["rollout-undo", "rollout-history", "deployment"],
+      "masteryCriterion": "在測驗與實作中正確使用 rollout undo 執行異常發版止血。"
+    }
+  ],
+  "initialScene": "deployment-v1",
+  "initialMonitorTitle": "DEPLOYMENT · v2 穩定運行中",
+  "initialMonitorCode": "Deployment: web (strategy: RollingUpdate)\n  ├── ReplicaSet v1: 0/0 (保留紀錄)\n  └── ReplicaSet v2: 4/4 Running\n\n# 目前線上四顆 v2 均健康運行。",
+  "diagram": {
+    "title": "異常發版自動暫停與回滾止血",
+    "nodes": [
+      { "id": "deploy", "label": "Deployment", "subLabel": "web · RollingUpdate", "termId": "deployment", "role": "container", "revealAtTurn": "d1" },
+      { "id": "rs-v2", "label": "ReplicaSet v2", "subLabel": "健康舊版 (保留)", "termId": "replicaset", "role": "container", "parentId": "deploy", "revealAtTurn": "d1" },
+      { "id": "pod-v2", "label": "Pod v2", "subLabel": "Running 接流量", "termId": "rollout-halt-safety", "role": "workload", "parentId": "rs-v2", "revealAtTurn": "d2" },
+      { "id": "rs-v3", "label": "ReplicaSet v3", "subLabel": "broken-tag (停步)", "termId": "container-image", "role": "container", "parentId": "deploy", "revealAtTurn": "d1" },
+      { "id": "pod-v3", "label": "Pod v3", "subLabel": "ImagePullBackOff", "termId": "image-pull-backoff", "role": "workload", "parentId": "rs-v3", "revealAtTurn": "d1" },
+      { "id": "rollout-cli", "label": "kubectl rollout", "subLabel": "status / history / undo", "termId": "rollout-history", "role": "control", "revealAtTurn": "d4" }
+    ],
+    "edges": [
+      { "id": "e-v3-halt", "from": "pod-v3", "to": "rs-v2", "verb": "未就緒自動暫停", "flowStyle": "warn", "revealAtTurn": "d2" },
+      { "id": "e-cli-hist", "from": "rollout-cli", "to": "deploy", "verb": "查詢修訂紀錄", "flowStyle": "control", "revealAtTurn": "d4" },
+      { "id": "e-undo-v2", "from": "rollout-cli", "to": "rs-v2", "verb": "回滾拉回滿載", "flowStyle": "control", "revealAtTurn": "d5" },
+      { "id": "e-undo-v3", "from": "rollout-cli", "to": "rs-v3", "verb": "撤回異常新版", "flowStyle": "warn", "revealAtTurn": "d5" }
+    ],
+    "cardEffects": [
+      { "cardId": "deploy-bad-v3", "nodeIds": ["rs-v3", "pod-v3", "pod-v2"], "edgeIds": ["e-v3-halt"], "state": "broken", "note": "v3 卡在 ImagePullBackOff，自動暫停保留 v2" },
+      { "cardId": "deploy-rollout-history", "nodeIds": ["rollout-cli", "deploy", "rs-v2"], "edgeIds": ["e-cli-hist"], "state": "active", "note": "列出保留的歷史修訂版，鎖定健康 v2" },
+      { "cardId": "deploy-rollback", "nodeIds": ["rollout-cli", "rs-v2", "rs-v3"], "edgeIds": ["e-undo-v2", "e-undo-v3"], "state": "ok", "note": "rollout undo 切回健康的 v2 ReplicaSet" }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": ["image-pull-backoff"],
+      "derivedFrom": ["container-image", "crash"],
+      "causalBridge": "",
+      "text": "上一關看到正常升級時 Deployment 會逐批切換到新版。但實務上發版常遇到人為失誤，例如把新版映像檔的版本標記（冒號後面的名稱，像 `nginx:v3-typo`）拼錯。當工作節點抓不到該映像檔時，系統會反覆重試並拉長等待間隔，這種異常狀態叫做 `ImagePullBackOff`。",
+      "sceneAction": "deployment-bad-v3",
+      "monitorTitle": "STATUS · ImagePullBackOff",
+      "monitorCode": "web-v3-abc12   0/1   ImagePullBackOff\n\n# 映像檔不存在或無法拉取，\n# 系統反覆重試但該顆 Pod 始終無法進入就緒狀態。",
+      "highlightLines": [1, 3, 4]
+    },
+    {
+      "id": "d2",
+      "speaker": "lin",
+      "nodeKind": "theorem",
+      "introduces": ["rollout-halt-safety"],
+      "derivedFrom": ["deployment", "rolling-update-strategy", "image-pull-backoff"],
+      "causalBridge": "既然新版第一顆卡在 ImagePullBackOff 無法就緒，RollingUpdate 會怎麼處理原本的舊版？",
+      "text": "這就是 `RollingUpdate` 最關鍵的保護機制：自動暫停、不殺光舊版。只有新版 Pod 確認就緒，Deployment 才會接著縮減下一顆舊版。所以新版第一顆一直起不來時，發版流程會停在原地，原本健康的舊版會繼續留著接流量。",
+      "sceneAction": "deployment-bad-v3",
+      "monitorTitle": "SAFETY · 自動暫停不殺光舊版",
+      "monitorCode": "web-v3 (新版)  0/1  ImagePullBackOff  (卡住)\nweb-v2 (舊版)  1/1  Running\nweb-v2 (舊版)  1/1  Running\nweb-v2 (舊版)  1/1  Running\n\n# 以 maxUnavailable: 1 為例，最多先縮 1 顆，其餘 3 顆舊版維持運行。",
+      "highlightLines": [1, 6]
+    },
+    {
+      "id": "d3",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": ["rollout-status"],
+      "derivedFrom": ["kubectl", "deployment"],
+      "causalBridge": "觸發異常或正在換版時，接著需要專門的指令來追蹤進度與歷史。",
+      "text": "第一步是確認目前這次更新到底卡在哪、有沒有完成。指令裡的 `deploy` 是 `Deployment` 的簡寫，執行 `kubectl rollout status deploy/web`，它會持續回報滾動升級的即時狀態，直到全數完成或提醒卡住。",
+      "sceneAction": "deployment-bad-v3",
+      "monitorTitle": "ROLLOUT · rollout status",
+      "monitorCode": "$ kubectl rollout status deploy/web\nWaiting for deployment \"web\" rollout to finish:\n1 old replicas are pending termination...",
+      "highlightLines": [1, 2]
+    },
+    {
+      "id": "d4",
+      "speaker": "yu",
+      "nodeKind": "definition",
+      "introduces": ["rollout-history"],
+      "derivedFrom": ["kubectl", "deployment"],
+      "causalBridge": "確認升級停滯後，接著要知道系統保留了哪些可切回的舊版本紀錄。",
+      "text": "Deployment 縮減完舊版後並不會馬上刪除舊 ReplicaSet，而是保留成歷史修訂版。我們可以用 `kubectl rollout history deploy/web` 列出各次發版紀錄，確認上一版健康版本是哪個編號。",
+      "sceneAction": "deployment-bad-v3",
+      "monitorTitle": "HISTORY · rollout history",
+      "monitorCode": "$ kubectl rollout history deploy/web\nREVISION  CHANGE-CAUSE\n1         v1 initial\n2         v2 healthy\n3         v3 broken-tag",
+      "highlightLines": [1, 4, 5]
+    },
+    {
+      "id": "d5",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": ["rollout-undo"],
+      "derivedFrom": ["kubectl", "deployment", "rollout-history"],
+      "causalBridge": "查到保留下來的健康修訂版後，就能立刻執行回滾止血。",
+      "text": "要撤掉壞版本不需要手動重寫整份 YAML，直接執行 `kubectl rollout undo deploy/web`。它會把上一個保留下來的健康 ReplicaSet 重新拉回目標數量，並收掉卡住的新版。",
+      "sceneAction": "deployment-rollback-ok",
+      "monitorTitle": "ROLLBACK · rollout undo",
+      "monitorCode": "$ kubectl rollout undo deploy/web\ndeployment.apps/web rolled back\n\n# 立即切回上一版健康的 v2 ReplicaSet。",
+      "highlightLines": [1, 2, 4]
+    },
+    {
+      "id": "d6",
+      "speaker": "lin",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["rollout-halt-safety", "image-pull-backoff"],
+      "causalBridge": "檢驗一下剛剛推導的自動暫停保護機制。",
+      "text": "想一個線上發版最常碰到的瞬間。",
+      "sceneAction": "deployment-bad-v3",
+      "socratic": {
+        "prompt": "把 4 顆穩定跑著 v2 的 Deployment 升級到 v3 時，因映像檔標籤拼錯導致第一顆 v3 陷入 `ImagePullBackOff`。剩下的 v2 會被關掉嗎？",
+        "testsConcepts": ["rollout-halt-safety", "image-pull-backoff", "rolling-update-strategy"],
+        "choices": [
+          {
+            "label": "不會，Deployment 會自動暫停，保留原本健康的 v2 繼續運作",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。因為第一顆新版沒有就緒，控制流程會停在原地，不殺光舊版。",
+            "sceneAction": "deployment-bad-v3"
+          },
+          {
+            "label": "會，因為發版命令已經送出，舊版會照樣全部下線",
+            "isCorrect": false,
+            "replySpeaker": "kai",
+            "replyText": "不會。RollingUpdate 只有在確認新版健康就緒時，才會逐步縮減舊版。",
+            "sceneAction": "deployment-bad-v3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d7",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["rollout-history", "rollout-undo", "deployment"],
+      "causalBridge": "從底層結構來看，rollout undo 之所以能快速復原，原因也很單純。",
+      "text": "舊 ReplicaSet 雖然在升級完成後縮成 0 顆，但它的定義還留在歷史清單裡。所以 `rollout undo` 本質上只是把舊 ReplicaSet 的數量重新拉高、同時把壞掉的新 ReplicaSet 歸零，不需要重新打包或重新找舊檔案。",
+      "sceneAction": "deployment-rollback-ok",
+      "monitorTitle": "MECHANISM · 回滾的底層動作",
+      "monitorCode": "v3 (broken-tag)：1 -> 0  (停止重試)\nv2 (healthy)：   3 -> 4  (恢復滿載)\n\n# 因為舊 ReplicaSet 仍留存，切換只需幾秒鐘。",
+      "highlightLines": [1, 2, 4]
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["rollout-history", "rollout-undo"],
+      "causalBridge": "確認異常發版當下的標準處置順序。",
+      "text": "順手確認一次止血優先順序。",
+      "sceneAction": "deployment-bad-v3",
+      "socratic": {
+        "prompt": "查過 `rollout status` 發現 v3 卡住，且 `rollout history` 顯示前一版 v2 完全健康，當下最直接的復原指令是哪一個？",
+        "testsConcepts": ["rollout-status", "rollout-history", "rollout-undo"],
+        "choices": [
+          {
+            "label": "執行 `kubectl rollout undo deploy/web` 立刻切回健康的 v2",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "沒錯。先止血恢復穩定，再慢慢回頭修正 v3 的映像檔標籤。",
+            "sceneAction": "deployment-rollback-ok"
+          },
+          {
+            "label": "直接刪除整個 Deployment 重新建立",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "刪掉整個 Deployment 會把正在接流量的舊版也一起清掉，造成不必要的全線中斷。",
+            "sceneAction": "deployment-bad-v3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d9",
+      "speaker": "lin",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [],
+      "causalBridge": "觀念確認完畢，接著實際演練一次故障與回滾。",
+      "text": "依序操作三個動作：推上錯誤映像版本 v3 觀察自動暫停保護舊版、查詢發版修訂紀錄，最後執行回滾恢復全數健康副本。",
+      "sceneAction": "deployment-bad-v3"
+    }
+  ],
+  "handCardIds": ["deploy-bad-v3", "deploy-rollout-history", "deploy-rollback"],
+  "playPromptSpeaker": "kai",
+  "playPromptText": "依序推上錯誤標籤 v3 觀察自動暫停、檢視 rollout history，最後執行 rollout undo 恢復健康版本。",
+  "winConditions": [
+    { "id": "wc-bad-v3", "label": "推上錯誤版本 v3 觀察 ImagePullBackOff 自動暫停", "type": "flag_set", "target": "saw_bad_v3" },
+    { "id": "wc-history", "label": "使用 rollout history 查閱修訂紀錄", "type": "flag_set", "target": "checked_history" },
+    { "id": "wc-rollback", "label": "執行 rollout undo 復原至健康版本", "type": "flag_set", "target": "did_rollback" }
+  ],
+  "clearSpeaker": "yu",
+  "clearMessage": "自動暫停保護與回滾止血都實測過了。不過 Pod 每次重建或換版都會拿到新的網路位址，下一關就要解決怎麼用固定入口穩定連到它們。",
+  "manual": {
+    "overview": "在 RollingUpdate 過程中，若新版映像檔不存在或拉取失敗而卡在 ImagePullBackOff，Deployment 會自動暫停，不殺光舊版。維運人員可用 rollout status 追蹤進度、rollout history 查詢留存的修訂版，並以 rollout undo 快速止血回滾。",
+    "keyCodeTitle": "常用發版監控與回滾指令",
+    "keyCode": "# 追蹤目前升級進度\nkubectl rollout status deploy/web\n\n# 查詢歷史修訂紀錄\nkubectl rollout history deploy/web\n\n# 回滾至上一個健康版本\nkubectl rollout undo deploy/web",
+    "cheatSheet": [
+      { "term": "ImagePullBackOff", "meaning": "映像檔不存在或拉取失敗，反覆重試並拉長間隔", "example": "web-v3  0/1  ImagePullBackOff" },
+      { "term": "rollout status", "meaning": "確認滾動升級是否完成或停滯", "example": "kubectl rollout status deploy/web" },
+      { "term": "rollout history", "meaning": "檢視 Deployment 保留的歷史修訂版本", "example": "kubectl rollout history deploy/web" },
+      { "term": "rollout undo", "meaning": "切回上一個保留下來的健康 ReplicaSet", "example": "kubectl rollout undo deploy/web" }
+    ],
+    "misconceptions": [
+      {
+        "myth": "升級推錯映像版本後，整個 Deployment 會立刻把所有舊版 Pod 都刪光。",
+        "truth": "新版未就緒時，RollingUpdate 會自動暫停、不殺光舊版，讓線上繼續維持可用。"
+      }
+    ],
+    "refs": [
+      "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-back-a-deployment"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "q-k8s-09-1",
+      "question": "使用預設 RollingUpdate 升級 Deployment 時，若新版第一顆 Pod 卡在 `ImagePullBackOff`，系統會如何處理既有的舊版 Pod？",
+      "options": [
+        "照常刪除所有舊版 Pod 並等待新版修復",
+        "自動暫停升級流程，保留原本健康的舊版 Pod 持續在線",
+        "強制重開整座叢集的所有節點",
+        "自動改用 Recreate 策略清空後重開"
+      ],
+      "answer": 1,
+      "explanation": "RollingUpdate 會等新版 Pod 就緒後才縮減舊版，因此第一顆失敗時會自動暫停、不殺光舊版。",
+      "testsConcepts": ["rollout-halt-safety", "image-pull-backoff", "rolling-update-strategy"],
+      "verifiesCompetency": "comp-09-halt-safety"
+    },
+    {
+      "id": "q-k8s-09-2",
+      "question": "如果想分別「追蹤當前滾動升級是否完成」與「列出保留下來的各次修訂紀錄」，應該依序使用哪兩個指令？",
+      "options": [
+        "`kubectl rollout status` 與 `kubectl rollout history`",
+        "`kubectl rollout undo` 與 `kubectl scale`",
+        "`kubectl logs` 與 `kubectl get`",
+        "`kubectl create` 與 `kubectl apply`"
+      ],
+      "answer": 0,
+      "explanation": "rollout status 追蹤當前進度，rollout history 查詢保留下來的歷史修訂紀錄。",
+      "testsConcepts": ["rollout-status", "rollout-history", "deployment"],
+      "verifiesCompetency": "comp-09-inspect"
+    },
+    {
+      "id": "q-k8s-09-3",
+      "question": "線上發版失敗時，執行 `kubectl rollout undo deploy/web` 為什麼能在極短時間內完成復原？",
+      "options": [
+        "它會重新編譯並打包上一版程式碼",
+        "因為舊版 ReplicaSet 仍保留在歷史紀錄中，指令直接切回上一組健康的 ReplicaSet",
+        "它會把所有節點的作業系統還原成出廠設定",
+        "它會自動跳過所有標籤檢查強制啟動舊映像"
+      ],
+      "answer": 1,
+      "explanation": "Deployment 預設保留舊 ReplicaSet，因此 rollout undo 能快速將目標切回上一個健康修訂版。",
+      "testsConcepts": ["rollout-undo", "rollout-history", "deployment"],
+      "verifiesCompetency": "comp-09-rollback"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": "k8s-campaign",
+  "title": "Kubernetes 與 Docker 實戰闖關",
+  "subtitle": "12 主線 + 2 Docker 支線，依公理推導鏈把觀念拆清楚再動手操作",
+  "version": "3.0.0",
+  "themeFile": "theme.json",
+  "rulesFile": "rules.json",
+  "crewFile": "crew.json",
+  "cardsFile": "cards.json",
+  "glossaryFile": "glossary.json",
+  "stages": [
+    "stages/01-why-k8s-architecture.json",
+    "stages/02-yaml-declarative-apply.json",
+    "stages/03-kubectl-debug-triangle.json",
+    "stages/04-pod-anatomy.json",
+    "stages/05-pod-resources-oom.json",
+    "stages/06-replicaset-labels.json",
+    "stages/07-replicaset-healing-scale.json",
+    "stages/08-deployment-rolling-update.json",
+    "stages/09-deployment-rollback-safety.json",
+    "stages/10-service-clusterip-endpoints.json",
+    "stages/11-service-nodeport-headless.json",
+    "stages/12-coredns-microservices.json",
+    "stages/side-docker-isolation.json",
+    "stages/side-docker-dockerfile.json"
+  ]
+}

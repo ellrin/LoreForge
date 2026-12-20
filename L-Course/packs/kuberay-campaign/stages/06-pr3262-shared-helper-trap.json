@@ -1,0 +1,463 @@
+{
+  "id": "kr-06-pr3262-shared-helper-trap",
+  "order": 6,
+  "isSide": false,
+  "title": "PR #3262 與共用函式覆蓋陷阱",
+  "chapterRef": "CH 06 · 歷史脈絡與呼叫圖風險",
+  "summary": "沿著前導 PR #3262 的設計脈絡，追蹤 getServicePorts 被兩條建構路徑共用的風險，並證明為何直接修改共用函式會在 BuildServeService 中觸發靜默覆蓋。",
+  "skippable": false,
+  "rewardXp": 180,
+  "badge": "pr3262-analyst",
+  "prerequisites": [
+    "def_rayservice",
+    "def_serve_service",
+    "def_head_service",
+    "def_port_serve"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-kr06-pr3262-shared-helper",
+      "statement": "說明 PR #3262 留下的脈絡，並畫出 Head Service 與 ServeService 共用 getServicePorts 的呼叫圖。",
+      "requiresTerms": [
+        "def_pr3262",
+        "def_get_service_ports",
+        "def_build_serve_service"
+      ],
+      "masteryCriterion": "能正確指出兩個呼叫者共用同一個回傳埠清單的輔助函式，以及修改它會造成的擴散面。"
+    },
+    {
+      "id": "comp-kr06-serving-filter",
+      "statement": "解釋 isServingPort 的比對規則（精確名稱 serve 或前綴 serve-，例如 serve-grpc）。",
+      "requiresTerms": [
+        "def_is_serving_port",
+        "def_build_serve_service"
+      ],
+      "masteryCriterion": "能判斷不同埠名是否會通過 isServingPort 過濾進入 ServeService。"
+    },
+    {
+      "id": "comp-kr06-silent-overwrite-proof",
+      "statement": "推導若直接往 getServicePorts 塞入預設 8000，如何導致 BuildServeService 靜默覆蓋使用者自訂的 ServeService。",
+      "requiresTerms": [
+        "theorem_shared_helper_trap",
+        "def_get_service_ports",
+        "def_build_serve_service",
+        "def_is_serving_port"
+      ],
+      "masteryCriterion": "能指出 len(ports) != 0 分支條件被意外滿足後，自訂埠清單被重寫的因果鏈。"
+    }
+  ],
+  "initialScene": "ports-partial",
+  "initialMonitorTitle": "CALL GRAPH · Shared Helper Review",
+  "initialMonitorCode": "// 前置已知：RayService 與 Head Service 都需要網路埠資訊\n// 本課目標：追查前導修正留下的共用函式風險",
+  "diagram": {
+    "title": "共用 getServicePorts 呼叫圖與覆蓋路徑",
+    "nodes": [
+      {
+        "id": "head-svc",
+        "label": "Head Service",
+        "subLabel": "K8s 輸出物件",
+        "termId": "def_head_service",
+        "role": "network",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "serve-svc",
+        "label": "ServeService",
+        "subLabel": "8000 輸出物件",
+        "termId": "def_serve_service",
+        "role": "network",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "svc-code",
+        "label": "PR #3262 建構路徑",
+        "subLabel": "Go 函式邏輯",
+        "termId": "def_pr3262",
+        "role": "container",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "helper",
+        "label": "getServicePorts",
+        "subLabel": "共用埠 map",
+        "termId": "def_get_service_ports",
+        "role": "code",
+        "parentId": "svc-code",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "build-serve",
+        "label": "BuildServeService",
+        "subLabel": "L217",
+        "termId": "def_build_serve_service",
+        "role": "code",
+        "parentId": "svc-code",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "filter-fn",
+        "label": "isServingPort",
+        "subLabel": "L448",
+        "termId": "def_is_serving_port",
+        "role": "code",
+        "parentId": "svc-code",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "trap",
+        "label": "靜默覆蓋陷阱",
+        "subLabel": "len(ports) != 0",
+        "termId": "theorem_shared_helper_trap",
+        "role": "control",
+        "revealAtTurn": "d10"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-head-helper",
+        "from": "helper",
+        "to": "head-svc",
+        "verb": "提供 Head 埠清單",
+        "flowStyle": "data",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "e-serve-helper",
+        "from": "build-serve",
+        "to": "helper",
+        "verb": "共用呼叫",
+        "flowStyle": "warn",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "e-serve-filter",
+        "from": "build-serve",
+        "to": "filter-fn",
+        "verb": "篩選 serve-*",
+        "flowStyle": "data",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "e-filter-trap",
+        "from": "filter-fn",
+        "to": "trap",
+        "verb": "觸發覆蓋分支",
+        "flowStyle": "warn",
+        "revealAtTurn": "d10"
+      },
+      {
+        "id": "e-trap-svc",
+        "from": "trap",
+        "to": "serve-svc",
+        "verb": "改寫自訂埠",
+        "flowStyle": "warn",
+        "revealAtTurn": "d10"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "kr-06-inspect-pr3262",
+        "edgeIds": ["e-head-helper", "e-serve-helper"],
+        "nodeIds": ["helper", "build-serve"],
+        "state": "warn",
+        "note": "兩條建構路徑同時依賴 getServicePorts"
+      },
+      {
+        "cardId": "kr-06-trace-serving-filter",
+        "edgeIds": ["e-serve-filter", "e-filter-trap", "e-trap-svc"],
+        "nodeIds": ["filter-fn", "trap", "serve-svc"],
+        "state": "broken",
+        "note": "塞入預設 serve 會繞過保護分支並覆蓋自訂清單"
+      }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "text": "上一課我們釐清了 RayService 會建立對外的 ServeService 來接 8000 埠的推論流量。今天在動手改預設埠之前，我們要先看一個已經合併的前導變更，避免踩進別人的歷史地雷。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_rayservice", "def_serve_service", "def_port_serve"],
+      "causalBridge": "",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "CONTEXT · Before Changing Default Ports",
+      "monitorCode": "# 已知前置：\n# - Head Service 管理叢集內部與管理介面連線\n# - ServeService 專責承接 Ray Serve (8000) 外部流量\n# 下一步：檢視已合併的前導 PR 脈絡",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d2",
+      "speaker": "yu",
+      "text": "這個前導變更是 PR #3262。它主要為 RayService 補上與 ServeService 相關的預設埠處理與合併邏輯，也讓我們看清楚程式碼裡一個很容易忽略的耦合點。",
+      "nodeKind": "definition",
+      "introduces": ["def_pr3262"],
+      "derivedFrom": ["def_rayservice", "def_serve_service"],
+      "causalBridge": "為了避免重複踩坑，先定位影響 RayService 預設埠行為的前導變更 PR #3262。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "HISTORY · PR #3262",
+      "monitorCode": "// PR #3262 範圍：\n// 處理 RayService 情境下的 ServeService 埠位推導與合併\n// 關鍵副作用：將兩條建構路徑綁在同一個輔助函式上",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d3",
+      "speaker": "kai",
+      "text": "看到「耦合點」就該警覺了。當兩個職責不同的 K8s Service 共用同一段埠位讀取邏輯時，只要有人只顧著修其中一邊，另一邊的行為就可能跟著漂移。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_pr3262", "def_head_service", "def_serve_service"],
+      "causalBridge": "既知 PR #3262 留下共用邏輯耦合，接著必須追出那個被兩邊共用的輔助函式名稱與職責。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "QUESTION · Who Shares the Helper?",
+      "monitorCode": "Head Service ──┐\n               ├──► ??? (回傳埠名 -> 埠號 map)\nServeService ──┘",
+      "highlightLines": [2]
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "text": "那個共用函式叫做 getServicePorts。它的任務很單純：讀取叢集設定並回傳一張「埠名稱對應到埠號」的 map。無論是建構 Head Service 還是 ServeService，都會呼叫 getServicePorts。",
+      "nodeKind": "definition",
+      "introduces": ["def_get_service_ports"],
+      "derivedFrom": ["def_head_service", "def_serve_service"],
+      "causalBridge": "確認共用輔助函式的存在後，定義 getServicePorts 的輸入與回傳契約。",
+      "sceneAction": "ports-conflict",
+      "monitorTitle": "HELPER · getServicePorts()",
+      "monitorCode": "func getServicePorts(cluster) map[string]int32 {\n    // 讀取容器定義的 ports\n    // 若為空則回傳預設 map\n    // 並確保 metrics 埠存在\n}",
+      "highlightLines": [1, 2, 3]
+    },
+    {
+      "id": "d5",
+      "speaker": "yu",
+      "text": "直覺上你可能會想：既然 Head Service 需要預設埠，那直接改 getServicePorts 不是一次解決兩邊嗎？先別急，我們得先看清楚 ServeService 那條呼叫路徑怎麼消化回傳值。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_get_service_ports", "def_serve_service"],
+      "causalBridge": "在決定是否修改 getServicePorts 之前，先追蹤 ServeService 這一側如何處理它回傳的 map。",
+      "sceneAction": "service-connected",
+      "monitorTitle": "TRACE · Follow the Serve Side",
+      "monitorCode": "// Head Service 路徑 -> 幾乎直接使用回傳的 ports\n// ServeService 路徑 -> 還有一層過濾與自訂覆寫判斷",
+      "highlightLines": [2]
+    },
+    {
+      "id": "d6",
+      "speaker": "lin",
+      "text": "負責建構 ServeService 的函式叫做 BuildServeService。在實作的第 217 行，它會呼叫 getServicePorts，接著遍歷回傳的 map，只挑出符合推論服務規則的埠，塞進區域切片（slice，Go 的動態長度陣列）ports 裡。",
+      "nodeKind": "definition",
+      "introduces": ["def_build_serve_service"],
+      "derivedFrom": ["def_serve_service", "def_get_service_ports"],
+      "causalBridge": "明確標出呼叫 getServicePorts 的第二條路徑就是 BuildServeService。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "BUILD · BuildServeService (L217)",
+      "monitorCode": "portsInt := getServicePorts(rayCluster) // L217\nports := make([]corev1.ServicePort, 0)\nfor name, port := range portsInt {\n    if /* 屬於 serving 埠 */ {\n        ports = append(ports, svcPort)\n    }\n}",
+      "highlightLines": [1, 4]
+    },
+    {
+      "id": "d7",
+      "speaker": "kai",
+      "text": "停下來先驗證一下目前為止的呼叫圖。如果現在有人直接改動 getServicePorts 裡面的預設埠邏輯，哪個元件會最容易出現非預期的副作用？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_get_service_ports", "def_build_serve_service"],
+      "causalBridge": "在進入過濾細節前，先確認學習者已掌握共用呼叫圖的擴散範圍。",
+      "socratic": {
+        "prompt": "根據目前的呼叫圖，直接修改 getServicePorts 的預設回傳內容時，為什麼不能只檢查 Head Service？",
+        "testsConcepts": ["def_get_service_ports", "def_build_serve_service"],
+        "choices": [
+          {
+            "label": "因為 BuildServeService 也呼叫 getServicePorts，回傳內容變化會直接進入它的過濾與合併流程",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。共用 helper 的任何改動都會同時傳播到兩條建構路徑，所以必須先看懂 BuildServeService 的後續分支。"
+          },
+          {
+            "label": "因為 K8s Service 的 YAML 縮排會自動改寫",
+            "isCorrect": false,
+            "replySpeaker": "kai",
+            "replyText": "這裡的問題在 Go 函式呼叫圖，不在 YAML 縮排。關鍵是 BuildServeService 依賴同一個 getServicePorts。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d8",
+      "speaker": "lin",
+      "text": "接著看 BuildServeService 用來篩選推論埠的函式 isServingPort（位於檔案第 448 到 450 行）。它的規則非常明確：只要埠名稱剛好等於 serve，或是以 serve- 開頭（例如支援 RPC 通訊協定 gRPC 的 serve-grpc），就會回傳 true。",
+      "nodeKind": "definition",
+      "introduces": ["def_is_serving_port"],
+      "derivedFrom": ["def_build_serve_service"],
+      "causalBridge": "要精確推導哪些預設埠會穿過過濾器，必須定義 isServingPort 的匹配條件。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "FILTER · isServingPort() (L448-450)",
+      "monitorCode": "func isServingPort(name string) bool {\n    return name == utils.ServingPortName ||\n        strings.HasPrefix(name, utils.ServingPortName+\"-\")\n}\n// 範例：\"serve\" -> true, \"serve-grpc\" -> true",
+      "highlightLines": [2, 3, 5]
+    },
+    {
+      "id": "d9",
+      "speaker": "yu",
+      "text": "再往後看 BuildServeService 第 233 到 265 行的分支：如果使用者有自訂 ServeService，程式碼會先檢查 len(ports) != 0。當 len(ports) == 0 時，會完整保留使用者自訂的埠；一旦 len(ports) != 0，就會改用 autoPort 列表去重組 ServeService 的 ports。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_build_serve_service", "def_is_serving_port", "def_serve_service"],
+      "causalBridge": "把 isServingPort 的結果接上 L233-265 的合併條件，找出觸發覆蓋的臨界點。",
+      "sceneAction": "service-disconnected",
+      "monitorTitle": "BRANCH · Custom ServeService Merge (L255-265)",
+      "monitorCode": "if len(ports) != 0 { // L255\n    mergedPorts := make([]corev1.ServicePort, 0, len(ports))\n    for _, autoPort := range ports {\n        if userPort, exists := userPortsByName[autoPort.Name]; exists {\n            mergedPorts = append(mergedPorts, userPort)\n        } else {\n            mergedPorts = append(mergedPorts, autoPort)\n        }\n    }\n    serveService.Spec.Ports = mergedPorts // 僅依 autoPort 重建，使用者獨有的 serve-grpc 會被丟棄\n}",
+      "highlightLines": [1, 6]
+    },
+    {
+      "id": "d10",
+      "speaker": "kai",
+      "text": "這就是完整推導出來的定理，我們稱為共用函式覆蓋陷阱：若直接修改 getServicePorts 塞入預設 serve: 8000，那麼 isServingPort 會穩定匹配到它，使 len(ports) 永遠大於 0。結果使用者明明想透過自訂 ServeService 完全接管埠清單（例如只開 serve-grpc），卻會被靜默覆蓋成只剩或混入預設的 8000。",
+      "nodeKind": "theorem",
+      "introduces": ["theorem_shared_helper_trap"],
+      "derivedFrom": ["def_pr3262", "def_get_service_ports", "def_build_serve_service", "def_is_serving_port"],
+      "causalBridge": "綜合 PR #3262 的共用呼叫圖、isServingPort 過濾與 L255 分支條件，正式證出靜默覆蓋陷阱。",
+      "sceneAction": "ports-conflict",
+      "monitorTitle": "THEOREM · Shared Helper Silent Overwrite",
+      "monitorCode": "假設：在 getServicePorts() 永遠補入 serve: 8000\n  => isServingPort(\"serve\") == true\n  => len(ports) >= 1 (永遠 != 0)\n  => 觸發 L255: serveService.Spec.Ports = mergedPorts\n  => 結論：使用者自訂的 ServeService 埠清單遭到靜默覆蓋",
+      "highlightLines": [1, 3, 4, 5]
+    },
+    {
+      "id": "d11",
+      "speaker": "lin",
+      "text": "更糟的是，這種回歸（原本正常的既有功能被改壞）不會讓程式編譯失敗，也不會馬上噴出明顯的錯誤訊息。它只會在有人部署了自訂 ServeService 的 RayService 時，讓對外暴露的埠清單默默變形。先用一次提問把這個因果鏈釘牢。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_shared_helper_trap", "def_port_serve"],
+      "causalBridge": "確認學習者能反過來判斷什麼情況會觸發靜默覆蓋。",
+      "socratic": {
+        "prompt": "使用者只定義了 serve-grpc 且未在頭節點容器宣告 serve 埠。如果我們不小心在 getServicePorts 中永遠補上預設 serve: 8000，BuildServeService 會發生什麼事？",
+        "testsConcepts": ["def_is_serving_port", "theorem_shared_helper_trap"],
+        "choices": [
+          {
+            "label": "isServingPort 會讓 serve 通過過濾使 len(ports) != 0，觸發 L255 分支覆蓋使用者原本的 ServeService 埠清單",
+            "isCorrect": true,
+            "replySpeaker": "kai",
+            "replyText": "沒錯。原本 len(ports) == 0 會保留使用者清單的保護機制被繞過了，這正是共用函式覆蓋陷阱的本質。"
+          },
+          {
+            "label": "因為 serve-grpc 不是 8000，所以 getServicePorts 會自動跳過它並保留原狀",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "問題不在 serve-grpc，而在預設補進去的 serve: 8000 本身會通過 isServingPort，導致 len(ports) 變成非零。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d12",
+      "speaker": "yu",
+      "text": "推導到這裡，我們就得到一個很乾淨的設計原則：改動 Head Service 預設埠時，先別去動 getServicePorts 的原本語意，以免踩中 PR #3262 留下的共用函式覆蓋陷阱。接下來我們會實際透過操作與測驗來固定這個判斷。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_shared_helper_trap", "def_pr3262"],
+      "causalBridge": "將已證的靜默覆蓋定理收斂為後續修改時必須遵守的隔離原則。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "RULE · Keep getServicePorts() Clean",
+      "monitorCode": "# 設計原則：\n# 1. 不得盲目修改 getServicePorts() 的預設輸出\n# 2. BuildServeService 的 isServingPort 行為必須受到保護",
+      "highlightLines": [2, 3]
+    }
+  ],
+  "handCardIds": [
+    "kr-06-inspect-pr3262",
+    "kr-06-trace-serving-filter"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "現在用兩組操作分別檢視 PR #3262 的共用呼叫圖，以及 isServingPort 過濾後觸發的覆蓋分支。",
+  "winConditions": [
+    {
+      "id": "wc-kr06-inspect-pr3262",
+      "label": "追蹤 PR #3262 與共用 getServicePorts 呼叫圖",
+      "type": "flag_set",
+      "target": "studied_pr3262"
+    },
+    {
+      "id": "wc-kr06-trace-filter",
+      "label": "驗證 isServingPort 過濾與覆蓋風險",
+      "type": "flag_set",
+      "target": "traced_serve_trap"
+    }
+  ],
+  "clearSpeaker": "kai",
+  "clearMessage": "PR #3262 的共用函式覆蓋陷阱已經釐清。接下來我們就能安心走進 Go 程式碼目錄結構，找到精準的修改位置。",
+  "manual": {
+    "overview": "本單元拆解前導 PR #3262 與 getServicePorts() 共用呼叫圖。關鍵結論是 BuildServeService (L217) 仰賴 isServingPort() 過濾結果與 len(ports) != 0 條件，若直接往共用函式補入預設 serve: 8000，會靜默覆蓋使用者自訂的 ServeService.Spec.Ports。",
+    "keyCodeTitle": "BuildServeService (L217–L265) & isServingPort (L448–L450)",
+    "keyCode": "portsInt := getServicePorts(rayCluster) // L217\nports := make([]corev1.ServicePort, 0)\nfor name, port := range portsInt {\n\tif isServingPort(name) {\n\t\tsvcPort := corev1.ServicePort{Name: name, Port: port}\n\t\tports = append(ports, svcPort)\n\t}\n}\n// ...\nif len(ports) != 0 { // L255\n\tmergedPorts := make([]corev1.ServicePort, 0, len(ports))\n\tfor _, autoPort := range ports {\n\t\tif userPort, exists := userPortsByName[autoPort.Name]; exists {\n\t\t\tmergedPorts = append(mergedPorts, userPort)\n\t\t} else {\n\t\t\tmergedPorts = append(mergedPorts, autoPort)\n\t\t}\n\t}\n\tserveService.Spec.Ports = mergedPorts\n}\n\nfunc isServingPort(name string) bool { // L448\n\treturn name == utils.ServingPortName || strings.HasPrefix(name, utils.ServingPortName+\"-\")\n}",
+    "cheatSheet": [
+      {
+        "term": "PR #3262",
+        "meaning": "前導 PR，建立 RayService 下 ServeService 的預設埠處理脈絡",
+        "example": "留下 Head Service 與 ServeService 共用 getServicePorts 的耦合點"
+      },
+      {
+        "term": "getServicePorts",
+        "meaning": "共用輔助函式，回傳埠名到埠號的 map",
+        "example": "同時被 Head 建構路徑與 BuildServeService (L217) 呼叫"
+      },
+      {
+        "term": "isServingPort",
+        "meaning": "篩選 serving 埠的輔助函式",
+        "example": "name == \"serve\" || strings.HasPrefix(name, \"serve-\")"
+      }
+    ],
+    "misconceptions": [
+      {
+        "myth": "只要補預設埠，直接改最底層共用函式 getServicePorts 最省事。",
+        "truth": "這會讓 BuildServeService 的 len(ports) 永遠非零，繞過保留自訂 ServeService 的保護分支。"
+      },
+      {
+        "myth": "isServingPort 只接受名稱完全等於 serve 的埠。",
+        "truth": "只要以 serve- 開頭（例如 serve-grpc）也會通過過濾。"
+      }
+    ],
+    "refs": [
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:217-265",
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:403-417",
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:448-450"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "quiz-kr06-1",
+      "question": "PR #3262 留下的架構脈絡中，哪一個輔助函式被 Head Service 與 BuildServeService 同時呼叫？",
+      "options": [
+        "isServingPort",
+        "getServicePorts",
+        "BuildServeService",
+        "RayClusterConfig"
+      ],
+      "answer": 1,
+      "explanation": "getServicePorts 回傳埠名對埠號的 map，同時被兩條 Service 建構路徑共用，因此直接修改它會同時影響兩邊。",
+      "testsConcepts": ["def_pr3262", "def_get_service_ports", "def_build_serve_service"],
+      "verifiesCompetency": "comp-kr06-pr3262-shared-helper"
+    },
+    {
+      "id": "quiz-kr06-2",
+      "question": "下列哪一組埠名稱會同時通過 isServingPort 的判斷？",
+      "options": [
+        "serve 與 serve-grpc",
+        "dashboard 與 serve-http",
+        "metrics 與 client",
+        "my-serve 與 serve"
+      ],
+      "answer": 0,
+      "explanation": "isServingPort 只比對名稱是否等於 'serve' 或以 'serve-' 開頭，所以 serve 與 serve-grpc 都會回傳 true，而 my-serve 不會。",
+      "testsConcepts": ["def_is_serving_port", "def_build_serve_service"],
+      "verifiesCompetency": "comp-kr06-serving-filter"
+    },
+    {
+      "id": "quiz-kr06-3",
+      "question": "為何直接往 getServicePorts 永遠補入預設 serve: 8000 會造成靜默覆蓋？",
+      "options": [
+        "因為 YAML 驗證會直接刪除所有自訂欄位",
+        "因為 isServingPort 會匹配到預設 serve，使 BuildServeService 的 len(ports) != 0 永遠成立並改寫自訂 ServeService 埠清單",
+        "因為 K8s Service 不允許同時存在 HTTP 與 gRPC",
+        "因為 PR #3262 移除了所有預設埠"
+      ],
+      "answer": 1,
+      "explanation": "在 BuildServeService 的 L255 分支中，只有 len(ports) == 0 時才會完整保留使用者自訂的 ServeService.Spec.Ports；一旦塞入預設 serve，該保護分支即失效。",
+      "testsConcepts": ["theorem_shared_helper_trap", "def_get_service_ports", "def_build_serve_service", "def_is_serving_port"],
+      "verifiesCompetency": "comp-kr06-silent-overwrite-proof"
+    }
+  ]
+}

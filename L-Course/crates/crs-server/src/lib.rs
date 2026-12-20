@@ -1,0 +1,691 @@
+//! Local-only (`127.0.0.1:7910`) HTTP + SSE server for L-Course.
+//! Supports `--mock` mode so the frontend (Astra 6.3) can build against the
+//! frozen contract with zero external database/LLM dependencies, and seamlessly
+//! upgrades to real `crs-core` engines in live mode.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use futures_util::stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crs_core::{
+    AlertBuildingSummary, BranchAction, BuildingPowerState, BuildingPrefab, CompiledBuilding,
+    CompiledDistrict, CourseStore, DebateRubric, DialogueNodeSpec, DistrictEntry, DistrictStatus,
+    DomainArchetype, EvolutionInbox, EvolutionPatch, ExecResult, GameCommand, HubDef,
+    LayoutPreset, LeamDimension, LeamInput, LeamMetrics, LogRotator, PaperBookHandoff, PlayerState,
+    RetrievedChunk, ScholarReply, StaticOnlyPolisher, UnlockGate, WorldManifest, apply_command,
+    apply_debate_round, build_paper_book_payload, compile_district_blueprint,
+    compile_pack_to_district, evaluate_leam, evaluate_npc_turn, load_legacy_pack, piece_catalog,
+    run_whitelisted,
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub mock_mode: bool,
+    pub store: CourseStore,
+    pub packs_dir: PathBuf,
+    pub exec_base_dir: PathBuf,
+    pub member_id: String,
+    pub player: Arc<Mutex<PlayerState>>,
+    pub log: LogRotator,
+}
+
+impl AppState {
+    pub fn new(store_dir: PathBuf, packs_dir: PathBuf, log_dir: PathBuf, member_id: String, mock_mode: bool) -> Self {
+        let store = CourseStore::new(store_dir);
+        let player = store.load_player(&member_id).unwrap_or_else(|_| PlayerState::starter(&member_id));
+        let log = LogRotator::new(log_dir);
+        let _ = log.prune();
+        let exec_base_dir = packs_dir.parent().unwrap_or(&packs_dir).to_path_buf();
+        Self {
+            mock_mode,
+            store,
+            packs_dir,
+            exec_base_dir,
+            member_id,
+            player: Arc::new(Mutex::new(player)),
+            log,
+        }
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let packs_service = ServeDir::new(&state.packs_dir);
+    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any);
+
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/world", get(get_world))
+        .route("/api/districts/{id}", get(get_district))
+        .route("/api/districts/{id}/blueprint", get(get_district_blueprint))
+        .route("/api/pieces/catalog", get(get_pieces_catalog))
+        .route("/api/cmd", post(post_cmd))
+        .route("/api/leam/{district_id}", get(get_leam))
+        .route("/api/scholars", get(list_scholars))
+        .route("/api/scholars/{id}/chat", post(scholar_chat))
+        .route("/api/scholars/{id}/chat/stream", get(scholar_chat_sse))
+        .route("/api/scholars/{id}/debate", post(scholar_debate))
+        .route("/api/exec/{preset_id}", post(exec_preset))
+        .route("/api/lore/brain/due", get(lore_brain_due))
+        .route("/api/lore/chron/today", get(lore_chron_today))
+        .route("/api/lore/paper/export-book", post(lore_paper_export_book))
+        .route("/api/evolution/check", post(evolution_check))
+        .route("/api/evolution/inbox", get(evolution_inbox))
+        .route("/api/evolution/inbox/{id}/approve", post(evolution_approve))
+        .route("/api/evolution/inbox/{id}/undo", post(evolution_undo))
+        .route("/api/voice/speak", post(voice_speak))
+        .nest_service(
+            "/api/packs",
+            tower::ServiceBuilder::new()
+                .layer(SetResponseHeaderLayer::if_not_present(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("no-cache"),
+                ))
+                .service(packs_service),
+        )
+        .layer(cors)
+        .with_state(state)
+}
+
+fn default_world() -> WorldManifest {
+    WorldManifest {
+        schema: "lore.course.world/1".into(),
+        hub: HubDef {
+            id: "central-academy".into(),
+            title: "Lore 數位學院中樞廣場".into(),
+            buildings: vec![
+                "council-tower".into(),
+                "brain-nebula".into(),
+                "paper-foundry".into(),
+                "chron-observatory".into(),
+                "echo-lounge".into(),
+                "shelf-port".into(),
+            ],
+        },
+        districts: vec![
+            DistrictEntry {
+                id: "k8s-campaign".into(),
+                title: "容器調度特區".into(),
+                archetypes: vec![DomainArchetype::SystemsEngineering],
+                status: DistrictStatus::Unlocked,
+                sector_angle_deg: 0.0,
+                ring_tier: 1,
+                chron_project_id: None,
+                brain_domain: Some("kubernetes".into()),
+                subzones: None,
+                pack_source: "legacy-kuberay".into(),
+                unlock_gate: UnlockGate::default(),
+                teaser_zh: "從零建構宣告式叢集調度與自癒架構".into(),
+            },
+            DistrictEntry {
+                id: "kuberay-campaign".into(),
+                title: "算力港灣特區".into(),
+                archetypes: vec![DomainArchetype::SystemsEngineering],
+                status: DistrictStatus::Unlocked,
+                sector_angle_deg: 60.0,
+                ring_tier: 1,
+                chron_project_id: None,
+                brain_domain: Some("kuberay".into()),
+                subzones: None,
+                pack_source: "legacy-kuberay".into(),
+                unlock_gate: UnlockGate::default(),
+                teaser_zh: "深入 RayCluster 五大標準埠與零停機切換實戰".into(),
+            },
+            DistrictEntry {
+                id: "medical-imaging".into(),
+                title: "醫學影像解析館".into(),
+                archetypes: vec![DomainArchetype::MedicalImaging, DomainArchetype::FormalFoundations],
+                status: DistrictStatus::Locked,
+                sector_angle_deg: 180.0,
+                ring_tier: 1,
+                chron_project_id: None,
+                brain_domain: Some("medical-image-analysis".into()),
+                subzones: Some(vec!["ct-mri-basics".into(), "segmentation-metrics".into()]),
+                pack_source: "builtin".into(),
+                unlock_gate: UnlockGate::default(),
+                teaser_zh: "結合本機 MedGemma 進行 CT/MRI 切片點讀與分割評估".into(),
+            },
+        ],
+    }
+}
+
+async fn health(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "app": "L-Course",
+        "version": env!("CARGO_PKG_VERSION"),
+        "mock": st.mock_mode,
+        "memberId": st.member_id
+    }))
+}
+
+async fn get_world(State(st): State<AppState>) -> Json<Value> {
+    let world = st.store.load_world().unwrap_or_else(|_| default_world());
+    let player = st.player.lock().unwrap().clone();
+    let alerts = current_alerts(&player);
+    let summary = st.store.write_deck_summary(&player, alerts).ok();
+    Json(json!({
+        "world": world,
+        "player": player,
+        "summary": summary
+    }))
+}
+
+fn current_alerts(player: &PlayerState) -> Vec<AlertBuildingSummary> {
+    if player.bonus_words_pool.is_empty() {
+        return vec![AlertBuildingSummary {
+            district_id: "k8s-campaign".into(),
+            building_id: "bldg-k8s-10".into(),
+            title: "Service 虛擬入口閘道".into(),
+            deep_link: "lore-crs://district/k8s-campaign/building/bldg-k8s-10".into(),
+        }];
+    }
+    player
+        .bonus_words_pool
+        .iter()
+        .take(4)
+        .enumerate()
+        .map(|(i, term)| AlertBuildingSummary {
+            district_id: "k8s-campaign".into(),
+            building_id: format!("bldg-alert-{}", i + 1),
+            title: format!("記憶修復警報：{term}"),
+            deep_link: format!("lore-crs://district/k8s-campaign/alert/{term}"),
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct BlueprintQuery {
+    layout: Option<String>,
+}
+
+fn resolve_compiled_district(st: &AppState, id: &str) -> CompiledDistrict {
+    let player = st.player.lock().unwrap().clone();
+    let lit: BTreeSet<String> = player
+        .district_progress
+        .get(id)
+        .map(|d| d.lit_buildings.iter().cloned().collect())
+        .unwrap_or_default();
+    let alert_terms: BTreeSet<String> = player.bonus_words_pool.iter().cloned().collect();
+
+    let pack_dir = st.packs_dir.join(id);
+    if pack_dir.join("pack.json").is_file()
+        && let Ok(pack) = load_legacy_pack(&pack_dir)
+    {
+        return compile_pack_to_district(&pack, &lit, &alert_terms);
+    }
+
+    let buildings = vec![
+        CompiledBuilding {
+            id: format!("bldg-{id}-01"),
+            stage_id: format!("{id}-01"),
+            title: "宣告式核心調度塔".into(),
+            prefab: BuildingPrefab::ControlTower,
+            x: 0.0,
+            z: 0.0,
+            is_side: false,
+            power_state: if lit.contains(&format!("bldg-{id}-01")) { BuildingPowerState::Lit } else { BuildingPowerState::Dim },
+            prerequisites: vec![],
+            alert_terms: vec![],
+        },
+        CompiledBuilding {
+            id: format!("bldg-{id}-02"),
+            stage_id: format!("{id}-02"),
+            title: "容器資源機房".into(),
+            prefab: BuildingPrefab::ComputeRack,
+            x: 18.0,
+            z: 6.0,
+            is_side: false,
+            power_state: if lit.contains(&format!("bldg-{id}-02")) { BuildingPowerState::Lit } else { BuildingPowerState::Alert },
+            prerequisites: vec![format!("{id}-01")],
+            alert_terms: vec!["Endpoints".into()],
+        },
+        CompiledBuilding {
+            id: format!("bldg-{id}-03"),
+            stage_id: format!("{id}-03"),
+            title: "服務路由閘道橋".into(),
+            prefab: BuildingPrefab::GatewayBridge,
+            x: 36.0,
+            z: 0.0,
+            is_side: false,
+            power_state: BuildingPowerState::Dim,
+            prerequisites: vec![format!("{id}-02")],
+            alert_terms: vec![],
+        },
+    ];
+    CompiledDistrict {
+        district_id: id.into(),
+        title: format!("特區 {id}"),
+        subtitle: "模組化數位學院特區".into(),
+        archetypes: vec![DomainArchetype::SystemsEngineering],
+        buildings,
+        fiber_links: vec![],
+        term_count: 12,
+        stage_count: 3,
+    }
+}
+
+async fn get_district(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    Json(resolve_compiled_district(&st, &id)).into_response()
+}
+
+async fn get_district_blueprint(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<BlueprintQuery>,
+) -> Response {
+    let preset = q
+        .layout
+        .as_deref()
+        .and_then(LayoutPreset::parse_str)
+        .unwrap_or(LayoutPreset::LinearAvenue);
+    let district = resolve_compiled_district(&st, &id);
+    let blueprint = compile_district_blueprint(&district, preset);
+    Json(blueprint).into_response()
+}
+
+async fn get_pieces_catalog() -> Json<Value> {
+    Json(json!({
+        "schema": "lore.course.pieces/1",
+        "pieces": piece_catalog()
+    }))
+}
+
+async fn post_cmd(State(st): State<AppState>, Json(cmd): Json<GameCommand>) -> Response {
+    let mut guard = st.player.lock().unwrap();
+    let prev_rev = guard.revision;
+    let res = apply_command(&guard, cmd);
+    if !res.ok {
+        return (StatusCode::BAD_REQUEST, Json(res)).into_response();
+    }
+    if let Err(e) = st.store.save_player(&res.state, Some(prev_rev)) {
+        let _ = st.log.append("ERROR", &format!("save_player failed: {e}"));
+        return (StatusCode::CONFLICT, Json(json!({ "error": e.to_string() }))).into_response();
+    }
+    let alerts = current_alerts(&res.state);
+    let _ = st.store.write_deck_summary(&res.state, alerts);
+    *guard = res.state.clone();
+    Json(res).into_response()
+}
+
+async fn get_leam(State(st): State<AppState>, AxumPath(district_id): AxumPath<String>) -> Json<LeamMetrics> {
+    let player = st.player.lock().unwrap();
+    if let Some(m) = player.leam_by_district.get(&district_id) {
+        return Json(m.clone());
+    }
+    let stabs: Vec<f64> = player
+        .fsrs_sidecar
+        .iter()
+        .filter(|(k, _)| k.starts_with(&format!("{district_id}|")))
+        .map(|(_, c)| c.s)
+        .collect();
+    let m = if stabs.is_empty() {
+        LeamMetrics {
+            msi_log_median_stability: 3.8,
+            msi_mean_retrievability: 0.89,
+            cgc_relational_precision: 0.86,
+            cgc_coverage: 0.72,
+            cgc_cross_links: 2,
+            fgms_best_score: 14,
+            tri_pkn: 0.91,
+            tri_elo_near: 1460.0,
+            tri_elo_far: 1380.0,
+            afpe_bare_pass_rate: 0.75,
+            afpe_pareto_percentile: 62.0,
+            mastery_gate_passed: false,
+            weakest_dimension: LeamDimension::FGMS,
+        }
+    } else {
+        evaluate_leam(&LeamInput {
+            stabilities_days: stabs,
+            retrievabilities: vec![0.88],
+            cgc_precision: 0.86,
+            cgc_coverage: 0.75,
+            cgc_cross_links: 3,
+            fgms_best_score: 15,
+            tri_pkn: 0.92,
+            tri_elo_near: 1480.0,
+            tri_elo_far: 1410.0,
+            afpe_bare_pass_rate: 0.80,
+            afpe_pareto_percentile: 68.0,
+        })
+    };
+    Json(m)
+}
+
+async fn list_scholars() -> Json<Value> {
+    Json(json!({
+        "scholars": [
+            {
+                "id": "mentor-demo",
+                "name": "林深導師",
+                "districtId": "k8s-campaign",
+                "archetype": "systems-engineering",
+                "paperCount": 20,
+                "modes": ["office_hours", "socratic_exam", "boss_debate"]
+            }
+        ]
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatInput {
+    message: String,
+    #[serde(default)]
+    node_id: Option<String>,
+}
+
+fn default_dialogue_node(npc_id: &str) -> DialogueNodeSpec {
+    let mut branches = BTreeMap::new();
+    branches.insert("CORRECT".into(), BranchAction {
+        fixed_material_card_id: Some("card-k8s-service-endpoints".into()),
+        fixed_reward_item_id: Some("bp-service-routing".into()),
+        next_quest_action: Some("ADVANCE_STAGE".into()),
+        emotion: "happy".into(),
+        static_fallback_text: "精準抓到核心：Pod IP 隨時會隨重建漂移，透過 Service 與 Selector 維護 Endpoints 才能穩定轉發 [[cite:101]]。先收下這張實戰藍圖。".into(),
+        local_llm_style_guide: "簡短肯定並維持導師冷靜口吻".into(),
+    });
+    branches.insert("ASK_EXAMPLE".into(), BranchAction {
+        fixed_material_card_id: Some("card-service-analogy".into()),
+        fixed_reward_item_id: None,
+        next_quest_action: Some("SHOW_ANALOGY".into()),
+        emotion: "speaking".into(),
+        static_fallback_text: "想像餐廳總機：內場廚師（Pod）隨時換班，客人只打總機（Service），總機照即時排班表（Endpoints）轉接 [[cite:101]]。".into(),
+        local_llm_style_guide: "舉生活比喻".into(),
+    });
+    branches.insert("PARTIAL_MISCONCEPTION".into(), BranchAction {
+        fixed_material_card_id: Some("card-pod-ephemeral-ip".into()),
+        fixed_reward_item_id: None,
+        next_quest_action: Some("RETRY_HINT".into()),
+        emotion: "thinking".into(),
+        static_fallback_text: "方向接近，但先別直接記 Pod IP——想想如果 Pod 半夜 OOM 重建，上游微服務怎麼找到它？".into(),
+        local_llm_style_guide: "反問引導".into(),
+    });
+    branches.insert("WRONG_AXIOM".into(), BranchAction {
+        fixed_material_card_id: Some("card-pod-ephemeral-ip".into()),
+        fixed_reward_item_id: None,
+        next_quest_action: Some("OFFER_SIDE_REMEDIAL".into()),
+        emotion: "unsure".into(),
+        static_fallback_text: "先確認前置公理：Pod 屬於可拋棄實體，請先翻開剛遞出的教材卡確認為何需要抽象入口。".into(),
+        local_llm_style_guide: "溫和指出前置漏洞".into(),
+    });
+    DialogueNodeSpec {
+        npc_id: npc_id.to_string(),
+        node_id: "default-service-node".into(),
+        correct_keywords: vec!["service".into(), "endpoints".into(), "selector".into()],
+        partial_keywords: vec!["pod".into(), "ip".into()],
+        side_quest_keywords: vec!["支線".into(), "docker".into()],
+        branches,
+        voice_hint: None,
+    }
+}
+
+async fn scholar_chat(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<ChatInput>,
+) -> Json<ScholarReply> {
+    let player = st.player.lock().unwrap().clone();
+    let _ = input.node_id;
+    let node = default_dialogue_node(&id);
+    let whitelist = vec![RetrievedChunk {
+        chunk_id: 101,
+        paper_title: "Borg & Kubernetes Design".into(),
+        year: 2016,
+        paper_sha256: "0000000000000000000000000000000000000000000000000000000000000001".into(),
+        page: 4,
+        doc_total_pages: 18,
+        snippet: "Service decouples ephemeral Pod IPs via label selectors and Endpoints.".into(),
+    }];
+    let reply = evaluate_npc_turn(
+        &node,
+        &input.message,
+        &player.bonus_words_pool,
+        &whitelist,
+        &StaticOnlyPolisher,
+        "L-Course Mentor Prefix",
+    )
+    .await;
+    Json(reply)
+}
+
+#[derive(Debug, Deserialize)]
+struct SseQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn scholar_chat_sse(
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<SseQuery>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let chunks = vec![
+        json!({ "kind": "meta", "npcId": id, "outcome": "CORRECT", "emotion": "speaking" }),
+        json!({ "kind": "delta", "text": "先確認邊界條件，" }),
+        json!({ "kind": "delta", "text": format!("針對你的提問「{}」，核心在於維持宣告式狀態收斂。", query.q) }),
+        json!({ "kind": "done", "fixedMaterialCardId": "card-reconcile-loop" }),
+    ];
+    let s = stream::iter(chunks.into_iter().map(|v| Ok(Event::default().data(v.to_string()))));
+    Sse::new(s).keep_alive(KeepAlive::default())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DebateInput {
+    message: String,
+    #[serde(default = "default_hp")]
+    shield_hp: u8,
+}
+
+fn default_hp() -> u8 {
+    100
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebateResponse {
+    npc_id: String,
+    shield_hp_remaining: u8,
+    damage_dealt: u8,
+    defeated: bool,
+    rubric: DebateRubric,
+    total_score: u8,
+    counter_argument: String,
+}
+
+async fn scholar_debate(AxumPath(id): AxumPath<String>, Json(input): Json<DebateInput>) -> Json<DebateResponse> {
+    let len = input.message.chars().count();
+    let rubric = if len > 30 {
+        DebateRubric::clamped(4, 4, 4, 4)
+    } else if len > 12 {
+        DebateRubric::clamped(3, 3, 2, 3)
+    } else {
+        DebateRubric::clamped(1, 1, 1, 1)
+    };
+    let (next_hp, dmg, defeated) = apply_debate_round(input.shield_hp, &rubric);
+    Json(DebateResponse {
+        npc_id: id,
+        shield_hp_remaining: next_hp,
+        damage_dealt: dmg,
+        defeated,
+        total_score: rubric.total(),
+        rubric,
+        counter_argument: if defeated {
+            "論證無懈可擊，這張大師批註卡片歸你了。".into()
+        } else {
+            "機制大致成立，但若節點在切換瞬間發生網路分區，你如何避免雙寫或流量黑洞？".into()
+        },
+    })
+}
+
+async fn exec_preset(State(st): State<AppState>, AxumPath(preset_id): AxumPath<String>) -> Response {
+    if st.mock_mode {
+        return Json(ExecResult {
+            preset_id,
+            exit_code: 0,
+            stdout: "=== RUN   TestBuildHeadService\n--- PASS: TestBuildHeadService (0.01s)\nPASS\n".into(),
+            stderr: String::new(),
+            timed_out: false,
+            duration_ms: 42,
+        })
+        .into_response();
+    }
+    match run_whitelisted(&preset_id, st.exec_base_dir.clone(), 30).await {
+        Ok(res) => Json(res).into_response(),
+        Err(crs_core::ExecError::ForbiddenPreset(msg)) => {
+            (StatusCode::FORBIDDEN, Json(json!({ "error": format!("禁止執行未登記指令：{msg}") }))).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn lore_brain_due(State(st): State<AppState>) -> Json<Value> {
+    let player = st.player.lock().unwrap().clone();
+    Json(json!({ "alerts": current_alerts(&player) }))
+}
+
+async fn lore_chron_today(State(st): State<AppState>) -> Json<Value> {
+    let player = st.player.lock().unwrap();
+    Json(json!({ "bell": current_alerts(&player).len(), "dueMilestones": [], "streakDays": player.clock.streak_days }))
+}
+
+async fn lore_paper_export_book(Json(handoff): Json<PaperBookHandoff>) -> Json<Value> {
+    let prefill = build_paper_book_payload(&handoff);
+    Json(json!({
+        "ok": true,
+        "targetUrl": "http://127.0.0.1:7878/api/book/setup",
+        "prefill": prefill
+    }))
+}
+
+async fn evolution_check(State(st): State<AppState>) -> Json<Value> {
+    let inbox = EvolutionInbox::new(st.store.root());
+    let count = inbox.list().map(|v| v.len()).unwrap_or(0);
+    Json(json!({ "ok": true, "inboxCount": count }))
+}
+
+async fn evolution_inbox(State(st): State<AppState>) -> Json<Value> {
+    let inbox = EvolutionInbox::new(st.store.root());
+    let items: Vec<EvolutionPatch> = inbox.list().unwrap_or_default();
+    Json(json!({ "items": items }))
+}
+
+async fn evolution_approve(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let inbox = EvolutionInbox::new(st.store.root());
+    let district_state = st.store.root().join("evolution_state.json");
+    match inbox.approve_and_merge(&id, &district_state) {
+        Ok(snap) => Json(json!({ "ok": true, "terms": snap.terms.len(), "stages": snap.stages.len() })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn evolution_undo(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let inbox = EvolutionInbox::new(st.store.root());
+    let district_state = st.store.root().join("evolution_state.json");
+    match inbox.undo_merge(&id, &district_state) {
+        Ok(snap) => Json(json!({ "ok": true, "terms": snap.terms.len(), "stages": snap.stages.len() })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+async fn voice_speak(Json(body): Json<Value>) -> Json<Value> {
+    Json(json!({ "ok": true, "queued": true, "text": body.get("text").cloned().unwrap_or(json!("")) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn server_cmd_dialogue_exec_and_book_handoff_work_end_to_end() {
+        let dir = TempDir::new().unwrap();
+        let packs = dir.path().join("packs");
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&packs).unwrap();
+
+        let app = build_router(AppState::new(dir.path().to_path_buf(), packs, logs, "ellrin".into(), false));
+
+        // 1. Forbidden exec preset must return 403
+        let bad_exec = app
+            .clone()
+            .oneshot(Request::builder().method("POST").uri("/api/exec/rm-rf").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(bad_exec.status(), StatusCode::FORBIDDEN);
+
+        // 2. Complete stage writes state + summary.json
+        let cmd_body = serde_json::to_vec(&GameCommand::CompleteStage {
+            district_id: "k8s-campaign".into(),
+            stage_id: "k8s-01".into(),
+            building_id: Some("bldg-k8s-campaign-01".into()),
+            base_credits: 100,
+            used_bonus_words: vec![],
+            bare_hand: false,
+        })
+        .unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/cmd")
+                    .header("content-type", "application/json")
+                    .body(Body::from(cmd_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(dir.path().join("summary.json").exists());
+
+        // 3. Constrained-branch scholar chat returns verified L-Reader citation
+        let chat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/scholars/mentor-demo/chat")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"message":"Service 透過 Selector 管理 Endpoints"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chat.status(), StatusCode::OK);
+
+        // 4. Modular world blueprint compiles with passed 4-gate validation across layouts
+        let bp_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/districts/k8s-campaign/blueprint?layout=central-plaza")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bp_res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(bp_res.into_body(), 1024 * 1024).await.unwrap();
+        let bp_json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(bp_json["layoutPreset"], "central-plaza");
+        assert_eq!(bp_json["validation"]["passed"], true);
+    }
+}

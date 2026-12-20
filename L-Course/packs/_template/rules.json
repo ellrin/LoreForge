@@ -1,0 +1,16 @@
+{
+  "quizXp": 50,
+  "reviewXp": 25,
+  "levels": [
+    { "level": 1, "minXp": 0, "title": "新領域探索者" },
+    { "level": 2, "minXp": 200, "title": "熟練實踐者" }
+  ],
+  "badges": [
+    {
+      "id": "first-pack",
+      "name": "模板啟航者",
+      "desc": "成功體驗並掌握如何複製模板建立新主題學習包",
+      "icon": "✨"
+    }
+  ]
+}

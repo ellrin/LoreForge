@@ -1,0 +1,72 @@
+{
+  "quizXp": 70,
+  "reviewXp": 35,
+  "levels": [
+    { "level": 1, "minXp": 0, "title": "Ray 叢集入門" },
+    { "level": 2, "minXp": 350, "title": "CRD 架構操作員" },
+    { "level": 3, "minXp": 800, "title": "Operator 原始碼讀者" },
+    { "level": 4, "minXp": 1350, "title": "KubeRay 實戰貢獻者" }
+  ],
+  "badges": [
+    {
+      "id": "kuberay-helm",
+      "name": "Operator 部署官",
+      "desc": "理解 CRD + Operator Pattern 與 Helm 安裝流程",
+      "icon": "☸️"
+    },
+    {
+      "id": "raycluster-arch",
+      "name": "叢集拓撲架構師",
+      "desc": "掌握 RayCluster 1 Head + N Workers 與 Headless Service 發現機制",
+      "icon": "🧩"
+    },
+    {
+      "id": "port-cartographer",
+      "name": "五埠光柱繪圖師",
+      "desc": "熟記 6379/8265/10001/8080/8000 五大預設埠與 Issue #3245 動機",
+      "icon": "🔌"
+    },
+    {
+      "id": "rayjob-runner",
+      "name": "批次運算調度師",
+      "desc": "釐清 RayJob 三種提交模式與共用 rayClusterSpec 設計",
+      "icon": "⚡"
+    },
+    {
+      "id": "rayservice-guardian",
+      "name": "零停機 Serve 守衛",
+      "desc": "理解 Active/Pending 雙叢集切換與 ServeService 角色",
+      "icon": "🛡️"
+    },
+    {
+      "id": "pr3262-analyst",
+      "name": "共用函式風險分析員",
+      "desc": "讀懂 PR #3262 與 getServicePorts 被 BuildServeService 共用的陷阱",
+      "icon": "🔍"
+    },
+    {
+      "id": "go-code-walker",
+      "name": "Go Operator 探路者",
+      "desc": "熟悉 ray-operator 目錄並實機跑通 Service 單元測試",
+      "icon": "🧭"
+    },
+    {
+      "id": "bug1-hunter",
+      "name": "PR #4512 地雷獵人",
+      "desc": "拆解 service.go:104 append 重複埠名問題與修正設計",
+      "icon": "🐛"
+    },
+    {
+      "id": "dedup-architect",
+      "name": "雙重去重架構師",
+      "desc": "完成 ServeService 隔離與 Name + Port Number 雙重去重",
+      "icon": "🔒"
+    },
+    {
+      "id": "pr3245-champion",
+      "name": "Issue #3245 實戰總結",
+      "desc": "完成 YAML 清理、gcs-server 命名對齊與邊界測試清單",
+      "icon": "🏆"
+    }
+  ]
+}

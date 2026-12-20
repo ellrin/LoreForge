@@ -1,0 +1,445 @@
+{
+  "id": "kr-08-pr3245-bug1-append-dup",
+  "order": 8,
+  "isSide": false,
+  "title": "Draft PR #4512 拆解（一）：append 重複埠名地雷",
+  "chapterRef": "CH 08 · 地雷 1：service.go:104",
+  "summary": "回顧前一位貢獻者針對 Issue #3245 提出的 Draft PR #4512 與 Cursor Bugbot 審查意見，精確證明在 BuildServiceForHeadPod 的 custom HeadService 分支直接 append 為何會產生違反 K8s 規格的重複埠名。",
+  "skippable": false,
+  "rewardXp": 190,
+  "badge": "bug1-hunter",
+  "prerequisites": [
+    "def_build_head_service",
+    "def_common_service_go",
+    "lemma_fast_go_test_loop",
+    "theorem_issue_3245_motivation"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-kr08-pr4512-context",
+      "statement": "說明 Draft PR #4512 與 Cursor Bugbot 在解決 Issue #3245 過程中扮演的角色。",
+      "requiresTerms": [
+        "def_pr4512",
+        "def_bugbot",
+        "theorem_issue_3245_motivation"
+      ],
+      "masteryCriterion": "能描述該草稿變更的目標以及自動審查標記出的問題類別。"
+    },
+    {
+      "id": "comp-kr08-custom-headservice",
+      "statement": "辨識 BuildServiceForHeadPod 中處理 custom HeadService 與 headService.Spec.Ports 的分支。",
+      "requiresTerms": [
+        "def_custom_head_service",
+        "def_build_head_service",
+        "def_common_service_go"
+      ],
+      "masteryCriterion": "能指出使用者自訂物件會走 L79-L112 的獨立合併分支。"
+    },
+    {
+      "id": "comp-kr08-bug1-proof",
+      "statement": "證明 service.go:104 無條件 append 為何會引發重複埠名，並提出先檢查再補入的安全合併方向。",
+      "requiresTerms": [
+        "theorem_bug1_append_dup",
+        "def_custom_head_service",
+        "def_build_head_service"
+      ],
+      "masteryCriterion": "能解釋重複埠名如何違反 K8s Service 規格並透過查找表避免。"
+    }
+  ],
+  "initialScene": "ports-conflict",
+  "initialMonitorTitle": "PR REVIEW · Investigating Draft Attempt",
+  "initialMonitorCode": "// 前置已知：Issue #3245 目標是在未宣告時自動補齊預設埠\n// 本課目標：拆解第一個真實審查踩坑點",
+  "diagram": {
+    "title": "Draft PR #4512 地雷 1：service.go:104 append 衝突",
+    "nodes": [
+      {
+        "id": "pr4512",
+        "label": "Draft PR #4512",
+        "subLabel": "未合併草稿",
+        "termId": "def_pr4512",
+        "role": "code",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "bugbot",
+        "label": "Cursor Bugbot",
+        "subLabel": "自動審查",
+        "termId": "def_bugbot",
+        "role": "control",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "svc-go",
+        "label": "common/service.go",
+        "subLabel": "Head 建構路徑",
+        "termId": "def_common_service_go",
+        "role": "container",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "build-head",
+        "label": "BuildServiceForHeadPod",
+        "subLabel": "L37",
+        "termId": "def_build_head_service",
+        "role": "container",
+        "parentId": "svc-go",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "custom-hs",
+        "label": "custom HeadService",
+        "subLabel": "使用者輸入 Spec.Ports",
+        "termId": "def_custom_head_service",
+        "role": "network",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "bug1",
+        "label": "service.go:104",
+        "subLabel": "append 重複埠名",
+        "termId": "theorem_bug1_append_dup",
+        "role": "control",
+        "parentId": "build-head",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-pr-head",
+        "from": "pr4512",
+        "to": "build-head",
+        "verb": "嘗試補預設埠",
+        "flowStyle": "control",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "e-bot-pr",
+        "from": "bugbot",
+        "to": "pr4512",
+        "verb": "標記重複風險",
+        "flowStyle": "warn",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "e-custom-bug1",
+        "from": "custom-hs",
+        "to": "bug1",
+        "verb": "帶入既有埠",
+        "flowStyle": "data",
+        "revealAtTurn": "d9"
+      },
+      {
+        "id": "e-bug1-head",
+        "from": "bug1",
+        "to": "custom-hs",
+        "verb": "L104 無條件 append",
+        "flowStyle": "warn",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "kr-08-inspect-pr4512-diff",
+        "edgeIds": ["e-bot-pr", "e-custom-bug1", "e-bug1-head"],
+        "nodeIds": ["bugbot", "bug1", "custom-hs"],
+        "state": "broken",
+        "note": "L104 直接 append 造成重複埠名"
+      },
+      {
+        "cardId": "kr-08-design-dedup-merge",
+        "edgeIds": ["e-custom-bug1"],
+        "nodeIds": ["custom-hs", "build-head"],
+        "state": "ok",
+        "note": "改為先建查找集合再補入缺漏預設埠"
+      }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "text": "上一課我們走完了 common/service.go，也確認了 service_test.go 能快速給回饋。面對 Issue #3245，我們並不是第一個動手的人——先看一份未完成的草稿 PR，可以省下大量摸索時間。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_common_service_go", "lemma_fast_go_test_loop", "theorem_issue_3245_motivation"],
+      "causalBridge": "",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "CASE STUDY · Prior Attempt on Issue #3245",
+      "monitorCode": "// 已知：Issue #3245 要求補齊標準預設埠\n// 已知：BuildServiceForHeadPod 在 service.go:37\n// 下一步：檢視先前提交的草稿 PR 與審查紀錄",
+      "highlightLines": [1, 2]
+    },
+    {
+      "id": "d2",
+      "speaker": "yu",
+      "text": "這份紀錄是 Draft PR #4512。它試圖直接實作 Issue #3245 的預設埠補齊，但還沒合併就停了下來，留下了三個非常具體的審查踩坑案例。我們這一課先拆解第一個。",
+      "nodeKind": "definition",
+      "introduces": ["def_pr4512"],
+      "derivedFrom": ["theorem_issue_3245_motivation", "def_common_service_go"],
+      "causalBridge": "明確標定我們要逆向分析的真實案例：Draft PR #4512。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "HISTORY · Draft PR #4512",
+      "monitorCode": "// Draft PR #4512 (未合併)\n// 目標：為 Issue #3245 補齊預設埠\n// 狀態：自動審查標記出 3 個設計地雷",
+      "highlightLines": [1, 3]
+    },
+    {
+      "id": "d3",
+      "speaker": "kai",
+      "text": "別小看未合併的草稿。通常真正有價值的不是它寫的程式碼，而是審查工具在 diff 上指出的邊界缺陷。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_pr4512"],
+      "causalBridge": "確認 Draft PR #4512 的分析價值在於其審查意見，接著介紹留下意見的審查機器人。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "REVIEW · Finding Edge Cases",
+      "monitorCode": "// 檢查重點：\n// 1. 預設路徑是否正確？\n// 2. 使用者自訂路徑是否安全？",
+      "highlightLines": [3]
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "text": "在 PR #4512 上把第一個地雷抓出來的，是自動程式碼審查機器人 Cursor Bugbot。它專門比對 diff 與 API 規格之間的矛盾，提醒開發者「這個迴圈在某些輸入下會產生重複項目」。",
+      "nodeKind": "definition",
+      "introduces": ["def_bugbot"],
+      "derivedFrom": ["def_pr4512"],
+      "causalBridge": "介紹在 Draft PR #4512 中標記出重複埠名與回歸風險的 Cursor Bugbot。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "BOT · Cursor Bugbot Review",
+      "monitorCode": "// Cursor Bugbot 標記：\n// 警告：若使用者提供自訂埠清單，直接 append 預設埠\n// 可能造成 K8s Service 中出現重複的 port name",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d5",
+      "speaker": "yu",
+      "text": "要看懂 Bugbot 在警告什麼，我們得回到 BuildServiceForHeadPod 的第 79 行。大部分教學只看預設路徑，卻忽略了使用者其實可以自己塞入一個客製化的 Service 物件。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_bugbot", "def_build_head_service"],
+      "causalBridge": "為了驗證 Bugbot 的警告是否成立，將視線移往 BuildServiceForHeadPod 的自訂分支。",
+      "sceneAction": "service-connected",
+      "monitorTitle": "BRANCH · service.go:79",
+      "monitorCode": "if cluster.Spec.HeadGroupSpec.HeadService != nil { // L79\n    // 進入使用者客製化分支，而不是走 L114 預設建立\n}",
+      "highlightLines": [1, 2]
+    },
+    {
+      "id": "d6",
+      "speaker": "lin",
+      "text": "當使用者設定了客製化欄位，就會進入 custom HeadService 分支，它自帶一份既有埠清單 headService.Spec.Ports。BuildServiceForHeadPod 在這裡會先做 DeepCopy（建立不影響原物件的深拷貝副本），再覆蓋 selector 與 annotations（metadata 中的附加註記），接著處理埠清單。",
+      "nodeKind": "definition",
+      "introduces": ["def_custom_head_service"],
+      "derivedFrom": ["def_build_head_service"],
+      "causalBridge": "定義會觸發地雷 1 的資料來源：custom HeadService 與其 headService.Spec.Ports。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "DATA · custom HeadService & headService.Spec.Ports",
+      "monitorCode": "headService := cluster.Spec.HeadGroupSpec.HeadService.DeepCopy() // L82\nheadService.Spec.Selector = selector                             // L85\n// headService.Spec.Ports 已可能包含使用者自訂的 port",
+      "highlightLines": [1, 3]
+    },
+    {
+      "id": "d7",
+      "speaker": "kai",
+      "text": "先確認我們對這條分支的理解。為什麼 custom HeadService 分支特別需要額外的防禦檢查？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_custom_head_service", "def_build_head_service"],
+      "causalBridge": "在揭露 L104 之前，先確認學習者意識到 headService.Spec.Ports 並非空切片。",
+      "socratic": {
+        "prompt": "進入 BuildServiceForHeadPod 的 custom HeadService 分支時，headService.Spec.Ports 的初始狀態是什麼？",
+        "testsConcepts": ["def_custom_head_service", "def_build_head_service"],
+        "choices": [
+          {
+            "label": "可能已經包含使用者事先定義好的埠項目，不能假設它是空的",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。正因 headService.Spec.Ports 可能已有項目，後續合併預設埠時必須先檢查是否重複。"
+          },
+          {
+            "label": "在 DeepCopy 時會自動被清空成空切片",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "DeepCopy 會完整保留使用者原本填寫的 Spec.Ports，所以它不是空的。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "text": "現在往後翻到 service.go 第 103 到 105 行，看看原本的程式碼是怎麼合併埠的：它什麼都沒檢查，直接把一整包預設或推導出來的 ports 切片，用 Go 的 append 搭配 ports...（展開切片中的每個元素逐一接上）接在 headService.Spec.Ports 後面。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_custom_head_service", "def_common_service_go"],
+      "causalBridge": "直接對照 L103-105 的實作程式碼，觀察無條件 append 的行為。",
+      "sceneAction": "ports-conflict",
+      "monitorTitle": "DIFF · Unconditional Append (L103-105)",
+      "monitorCode": "// Append default ports.\nheadService.Spec.Ports = append(headService.Spec.Ports, ports...)\n// 沒有任何存在性檢查！",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d9",
+      "speaker": "kai",
+      "text": "這就是 Draft PR #4512 的第一個地雷，我們記為定理「append 重複埠名」：在 service.go:104，程式碼直接執行 append(headService.Spec.Ports, ports...)。一旦我們為了 Issue #3245 讓 ports 包含所有預設埠，只要使用者的 custom HeadService 已經自訂了同名埠，切片裡就會同時出現兩筆同名項目，違反 K8s Service 的唯一性規格，被 API Server 拒絕建立。",
+      "nodeKind": "theorem",
+      "introduces": ["theorem_bug1_append_dup"],
+      "derivedFrom": ["def_pr4512", "def_custom_head_service", "def_build_head_service", "theorem_issue_3245_motivation"],
+      "causalBridge": "由 custom HeadService 非空前提加上 service.go:104 的無條件 append，證出重複埠名錯誤。",
+      "sceneAction": "ports-conflict",
+      "monitorTitle": "THEOREM · Bug 1 (service.go:104)",
+      "monitorCode": "// 若 headService.Spec.Ports = [ {Name: \"dashboard\", Port: 9265} ]\n// 且預設 ports 包含        [ {Name: \"dashboard\", Port: ... } ]\n// 執行 service.go:104:\n// => 出現兩個 Name: \"dashboard\"，違反 K8s Service 規格！",
+      "highlightLines": [1, 2, 4]
+    },
+    {
+      "id": "d10",
+      "speaker": "lin",
+      "text": "而且這在「只有使用者沒寫埠」的測試案例裡完全測不出來。只有當你專門在 TestBuildServiceForHeadPod 裡放一個「自訂同名埠的 custom HeadService」測項，Bugbot 警告的問題才會當場紅燈。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug1_append_dup", "lemma_fast_go_test_loop"],
+      "causalBridge": "說明為何預設測試抓不到地雷 1，必須在 TestBuildServiceForHeadPod 補上 custom HeadService 案例。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "TEST GAP · Why Basic Tests Miss Bug 1",
+      "monitorCode": "// 基本測試：HeadService == nil -> 不會走進 L79-L112\n// 必補測試：custom HeadService 已定義同名埠\n// 預期結果：保留使用者定義，不產生重複項目",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d11",
+      "speaker": "yu",
+      "text": "修正方向其實很直白：在 append 之前，先掃描一遍既有的 headService.Spec.Ports 建立查找集合，只補入「尚未存在」的預設埠。用一題快速確認一下這個結論。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug1_append_dup", "def_custom_head_service"],
+      "causalBridge": "收斂地雷 1 的最小修正策略，準備進入實作與下一課的進階去重。",
+      "socratic": {
+        "prompt": "為什麼在 service.go:104 執行 append 前，必須先建立既有埠清單的查找集合？",
+        "testsConcepts": ["theorem_bug1_append_dup", "def_custom_head_service"],
+        "choices": [
+          {
+            "label": "避免把 custom HeadService 已定義的同名埠重複 append 進去，同時保留使用者原本的設定",
+            "isCorrect": true,
+            "replySpeaker": "kai",
+            "replyText": "沒錯。保留使用者自訂項目、只補缺漏預設埠，才能同時通過 K8s 規格與 Issue #3245 目標。"
+          },
+          {
+            "label": "為了把 custom HeadService 的所有埠全部覆寫成預設值",
+            "isCorrect": false,
+            "replySpeaker": "lin",
+            "replyText": "使用者自訂的埠通常包含客製欄位或埠號，應該被保留而不是被覆寫。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d12",
+      "speaker": "kai",
+      "text": "地雷 1 解決了嗎？先別急著宣告勝利——「只檢查名稱」其實還留著另一個微妙的邊界漏洞，而且我們也還沒確認另一條建構路徑有沒有被波及。下一課我們就接著拆地雷 2 和地雷 3。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug1_append_dup"],
+      "causalBridge": "為下一課的跨路徑保護與更嚴格的去重條件埋下清楚伏筆。",
+      "sceneAction": "ports-all-healthy",
+      "monitorTitle": "SUMMARY · Bug 1 Cleared (Next: Bugs 2 & 3)",
+      "monitorCode": "[v] Bug 1: service.go:104 無條件 append 重複埠名\n[ ] Bug 2: 保護另一條建構路徑不受預設埠污染\n[ ] Bug 3: 同名檢查之外的同埠號重複風險",
+      "highlightLines": [1]
+    }
+  ],
+  "handCardIds": [
+    "kr-08-inspect-pr4512-diff",
+    "kr-08-design-dedup-merge"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "先檢視 service.go:104 的問題行，接著確認安全的合併邏輯設計。",
+  "winConditions": [
+    {
+      "id": "wc-kr08-inspect-104",
+      "label": "檢視 Draft PR #4512 與 service.go:104",
+      "type": "flag_set",
+      "target": "inspected_line_104"
+    },
+    {
+      "id": "wc-kr08-fix-bug1",
+      "label": "重構 custom HeadService 安全合併邏輯",
+      "type": "flag_set",
+      "target": "fixed_bug1"
+    }
+  ],
+  "clearSpeaker": "kai",
+  "clearMessage": "第一個地雷 service.go:104 已經拆解完畢。接下來我們進入地雷 2 與地雷 3，把隔離與去重做到徹底。",
+  "manual": {
+    "overview": "Draft PR #4512 針對 Issue #3245 嘗試補齊預設埠，但被 Cursor Bugbot 抓出第一個地雷：BuildServiceForHeadPod 在 custom HeadService 分支 (service.go:104) 直接 append(headService.Spec.Ports, ports...)，會在使用者已自訂同名埠時產生違反 K8s 規格的重複埠名。",
+    "keyCodeTitle": "service.go:79–105 · custom HeadService branch",
+    "keyCode": "if cluster.Spec.HeadGroupSpec.HeadService != nil { // L79\n\theadService := cluster.Spec.HeadGroupSpec.HeadService.DeepCopy()\n\theadService.Spec.Selector = selector\n\t// ... merge annotations (L89-101) ...\n\n\t// Append default ports. (L103-104)\n\theadService.Spec.Ports = append(headService.Spec.Ports, ports...)\n\t// FIX 1: 先掃描 headService.Spec.Ports 建立查找集合，只補尚未存在的預設埠\n}",
+    "cheatSheet": [
+      {
+        "term": "Draft PR #4512",
+        "meaning": "針對 Issue #3245 的前導草稿 PR，未合併但留下 3 個審查地雷",
+        "example": "提供真實 diff 供反向推導"
+      },
+      {
+        "term": "Cursor Bugbot",
+        "meaning": "在 Draft PR #4512 上自動標記重複埠名與回歸風險的審查機器人",
+        "example": "指出 L104 直接 append 違反 K8s Service 唯一性"
+      },
+      {
+        "term": "service.go:104",
+        "meaning": "無條件執行 append(headService.Spec.Ports, ports...) 的問題行",
+        "example": "必須改為先檢查既有清單再補入缺漏預設埠"
+      }
+    ],
+    "misconceptions": [
+      {
+        "myth": "BuildServiceForHeadPod 永遠只處理空的新建 Service。",
+        "truth": "當 HeadGroupSpec.HeadService 不為 nil 時，會走 L79 的 custom HeadService 分支並帶有既有 headService.Spec.Ports。"
+      },
+      {
+        "myth": "K8s API Server 會自動幫你合併 Service 中重複的 port name。",
+        "truth": "Service Spec 的 port name 必須唯一，重複項目會直接導致建立或更新失敗。"
+      }
+    ],
+    "refs": [
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:79-112",
+      "repos/kuberay/ray-operator/controllers/ray/common/service_test.go"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "quiz-kr08-1",
+      "question": "在解決 Issue #3245 的過程中，Draft PR #4512 與 Cursor Bugbot 的關係是什麼？",
+      "options": [
+        "Draft PR #4512 已合併進主幹，Bugbot 負責寫文件",
+        "Draft PR #4512 是未完成的草稿 PR，Cursor Bugbot 在上面自動標記了重複埠名等回歸風險",
+        "Bugbot 是用來產生 YAML 的 CLI 工具",
+        "兩者只與前端介面有關"
+      ],
+      "answer": 1,
+      "explanation": "Draft PR #4512 是前位貢獻者的未完成嘗試，Cursor Bugbot 透過自動審查指出了其中的重複埠名與共用函式問題。",
+      "testsConcepts": ["def_pr4512", "def_bugbot", "theorem_issue_3245_motivation"],
+      "verifiesCompetency": "comp-kr08-pr4512-context"
+    },
+    {
+      "id": "quiz-kr08-2",
+      "question": "BuildServiceForHeadPod 在什麼情況下會進入包含 headService.Spec.Ports 的自訂分支？",
+      "options": [
+        "只有在 go test 執行時",
+        "當 cluster.Spec.HeadGroupSpec.HeadService 不為 nil（即使用者提供 custom HeadService）時",
+        "只有當所有預設埠都是空的時候",
+        "只有當 annotations 是空的時候"
+      ],
+      "answer": 1,
+      "explanation": "service.go:79 檢查 cluster.Spec.HeadGroupSpec.HeadService != nil，進入後會 DeepCopy 並保留使用者原有的 headService.Spec.Ports。",
+      "testsConcepts": ["def_custom_head_service", "def_build_head_service", "def_common_service_go"],
+      "verifiesCompetency": "comp-kr08-custom-headservice"
+    },
+    {
+      "id": "quiz-kr08-3",
+      "question": "service.go:104 直接執行 append(headService.Spec.Ports, ports...) 為何會引發問題？",
+      "options": [
+        "因為 Go 語言不允許對切片使用 append",
+        "因為若 custom HeadService 已經定義了同名埠，無條件 append 會產生重複埠名並違反 K8s Service 規格",
+        "因為它會自動刪除使用者的 selector",
+        "因為它會讓 service_test.go 無法編譯"
+      ],
+      "answer": 1,
+      "explanation": "必須先掃描既有 headService.Spec.Ports 建立查找集合，只補入尚未存在的預設埠，才能避免重複埠名。",
+      "testsConcepts": ["theorem_bug1_append_dup", "def_custom_head_service", "def_build_head_service"],
+      "verifiesCompetency": "comp-kr08-bug1-proof"
+    }
+  ]
+}

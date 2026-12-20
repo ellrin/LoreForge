@@ -1,0 +1,651 @@
+{
+  "id": "k8s-01-why-k8s-architecture",
+  "order": 1,
+  "isSide": false,
+  "title": "為什麼需要 Kubernetes 與控制平面架構",
+  "chapterRef": "K8s 基礎 · 第 1 關",
+  "summary": "從多台伺服器維運的痛點出發，逐一建立中樞與工作機的分工，推導出完整的指令執行路徑。",
+  "skippable": true,
+  "rewardXp": 150,
+  "badge": "cluster-navigator",
+  "prerequisites": [],
+  "exitCompetencies": [
+    {
+      "id": "comp-k8s-01-arch",
+      "statement": "能說明為何多機維運需要統一調度系統，並區分中樞區域與實際執行程式的機器。",
+      "requiresTerms": [
+        "kubernetes",
+        "cluster",
+        "control-plane",
+        "worker-node"
+      ],
+      "masteryCriterion": "正確回答中樞與工作機的分工及各自承擔的責任。"
+    },
+    {
+      "id": "comp-k8s-01-components",
+      "statement": "能辨識總入口、狀態資料庫、排程元件與節點代理四者的個別職責。",
+      "requiresTerms": [
+        "kubectl",
+        "kube-apiserver",
+        "etcd",
+        "kube-scheduler",
+        "kubelet"
+      ],
+      "masteryCriterion": "能將狀態儲存、任務分配、唯一入口與本機執行對應到正確元件。"
+    },
+    {
+      "id": "comp-k8s-01-flow",
+      "statement": "能從「寫下目標樣貌」推導出完整指令的先後流向。",
+      "requiresTerms": [
+        "desired-state",
+        "control-plane-flow"
+      ],
+      "masteryCriterion": "正確排定終端機送出指令到程式啟動之間的元件協作順序。"
+    }
+  ],
+  "initialScene": "stage-overview",
+  "initialMonitorTitle": "PROBLEM · 多台伺服器的日常維運",
+  "initialMonitorCode": "# 假設同時有 10 台伺服器在跑網站程式\n#   node-01: 運行中\n#   node-02: 程式意外中止（需要立刻重啟）\n#   node-03: 負載偏高（需要把新程式搬去別台）\n#\n# 若只靠人工逐台登入處理，規模一大就難以維持。",
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubernetes"
+      ],
+      "derivedFrom": [
+        "server-machine",
+        "program",
+        "crash"
+      ],
+      "causalBridge": "從多台伺服器人工救火的痛點出發，引出自動調度系統。",
+      "text": "平常在單一台電腦跑一個程式很單純；但當伺服器變成十台、二十台，半夜某個程式異常中止或流量暴增，靠人逐台登入重啟根本來不及。這時就需要 Kubernetes（簡稱 K8s）：一套負責在多台伺服器上自動調度、監控與重啟程式的系統。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "DEF · Kubernetes (K8s)",
+      "monitorCode": "# 單機手動：當掉 -> 人工登入 -> 重新啟動\n# 多機系統 (Kubernetes)：\n#   持續監控多台伺服器上的程式狀態\n#   異常中止時自動補救、依空位自動調度",
+      "highlightLines": [
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "id": "d2",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "cluster"
+      ],
+      "derivedFrom": [
+        "server-machine",
+        "kubernetes"
+      ],
+      "causalBridge": "有了統一調度的系統後，先把被它納管的一群機器命名為整體。",
+      "text": "當你把多台伺服器交給 Kubernetes 統一管理時，這一整群機器合起來稱為一個「叢集（Cluster）」。以後我們不需要逐台點名操作，而是對整個叢集下達目標。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "DEF · Cluster (叢集)",
+      "monitorCode": "[ Cluster 叢集 ]\n  ├── 伺服器 A\n  ├── 伺服器 B\n  └── 伺服器 C\n# 對外視為一個整體，統一交由 K8s 調度",
+      "highlightLines": [
+        1,
+        5
+      ]
+    },
+    {
+      "id": "d3",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "control-plane"
+      ],
+      "derivedFrom": [
+        "cluster",
+        "server-machine"
+      ],
+      "causalBridge": "叢集要能自動調度，必須先切出負責做決策的中樞區域。",
+      "text": "在一個叢集裡面，機器會依職責分成兩種角色。第一種叫「控制平面（Control Plane）」，它是整個叢集的大腦與中樞，專門負責接收外部指令、記錄目前狀態，並做出調度決策。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "ROLE 1 · Control Plane (控制平面)",
+      "monitorCode": "[ Control Plane 控制平面 ]\n  職責：接收指令、記錄狀態、決定任務去向\n  注意：不拿來跑一般對外網站程式",
+      "highlightLines": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "d4",
+      "speaker": "yu",
+      "nodeKind": "definition",
+      "introduces": [
+        "worker-node"
+      ],
+      "derivedFrom": [
+        "cluster",
+        "server-machine",
+        "program"
+      ],
+      "causalBridge": "既然控制平面只管決策，就需要另一種角色專門承擔應用程式運算。",
+      "text": "那真正把應用程式跑起來的機器呢？就是第二種角色——「工作節點（Worker Node）」。控制平面發號施令，工作節點則提供算力與記憶體，實際執行你部署的程式。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "ROLE 2 · Worker Node (工作節點)",
+      "monitorCode": "[ Control Plane ]  -->  負責決策與記錄\n[ Worker Node 1 ]  -->  實際執行應用程式\n[ Worker Node 2 ]  -->  實際執行應用程式",
+      "highlightLines": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d5",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubectl"
+      ],
+      "derivedFrom": [
+        "command-line",
+        "cluster"
+      ],
+      "causalBridge": "分清楚叢集裡的兩種角色後，接著需要一個開發者用來對叢集下指令的工具。",
+      "text": "架構切出來了，但工程師平常怎麼跟叢集說話？答案是終端機工具 `kubectl`。你不用自己記住每台工作節點的網路位址，只要在終端機透過 `kubectl` 把操作請求送給叢集就好。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "TOOL · kubectl 終端機工具",
+      "monitorCode": "# 開發者在自己電腦打開終端機\n$ kubectl <操作指令>\n  │\n  ▼\n[ Cluster 叢集 ]",
+      "highlightLines": [
+        2,
+        5
+      ]
+    },
+    {
+      "id": "d6",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "kube-apiserver"
+      ],
+      "derivedFrom": [
+        "control-plane",
+        "kubectl"
+      ],
+      "causalBridge": "終端機送出請求後，控制平面必須有一個統一入口負責接收與驗證。",
+      "text": "這些 `kubectl` 請求不會直接連去工作節點，而是統一送到控制平面的總入口——`kube-apiserver`（常簡稱 apiserver）。它是整個叢集唯一的對外窗口，不論是查詢狀態或新增任務，全部都必須經過它驗證與轉發。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "CONTROL PLANE · kube-apiserver",
+      "monitorCode": "kubectl  ──▶  kube-apiserver (唯一總入口)\n              - 驗證請求是否合法\n              - 轉交給其他控制平面元件",
+      "highlightLines": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d7",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "etcd"
+      ],
+      "derivedFrom": [
+        "control-plane",
+        "kube-apiserver",
+        "key-value-pair"
+      ],
+      "causalBridge": "總入口收到合法請求後，需要一個不會遺失的資料庫把狀態記下來。",
+      "text": "apiserver 本身不負責長期存放資料，它會把驗證通過的資訊寫進 `etcd`。`etcd` 是控制平面底下的鍵值資料庫（像「名稱 → 內容」一樣成對存放資料），專門負責持久化保存（長期保存，就算元件重啟也不會遺失）整個叢集的設定與現況。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "CONTROL PLANE · etcd",
+      "monitorCode": "kubectl ──▶ kube-apiserver ──▶ etcd (鍵值資料庫)\n\n# 叢集裡所有資源的紀錄，最終都保存在 etcd",
+      "highlightLines": [
+        1,
+        3
+      ]
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "nodeKind": "definition",
+      "introduces": [
+        "kube-scheduler"
+      ],
+      "derivedFrom": [
+        "control-plane",
+        "worker-node",
+        "kube-apiserver"
+      ],
+      "causalBridge": "任務寫進資料庫後，還必須有元件決定它該放到哪一台工作節點。",
+      "text": "資料記好了，但叢集可能有好幾台工作節點，新任務到底該派給哪一台？這個判斷交給 `kube-scheduler`（常簡稱 scheduler）。它透過 apiserver 盯著尚未分配去處的新任務，挑選資源合適的工作節點後把決定寫回紀錄。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "CONTROL PLANE · kube-scheduler",
+      "monitorCode": "kube-scheduler (排程元件)\n  1. 透過 apiserver 發現「尚未分配節點」的新任務\n  2. 評估各 Worker Node 的可用空間\n  3. 決定放到哪一台並回報給 apiserver",
+      "highlightLines": [
+        1,
+        2,
+        4
+      ]
+    },
+    {
+      "id": "d9",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubelet"
+      ],
+      "derivedFrom": [
+        "worker-node",
+        "kube-apiserver",
+        "program"
+      ],
+      "causalBridge": "節點選定了，工作節點上必須有一個常駐代理來領取任務並實際啟動程式。",
+      "text": "排程決定完成後，最後一棒交給駐守在每台工作節點上的代理程式——`kubelet`。每台工作節點各自跑著一個 `kubelet`，它會持續向 apiserver 確認有哪些任務指派給自己這台機器，然後在本機真正把程式啟動起來並回報狀態。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "WORKER NODE · kubelet",
+      "monitorCode": "[ Worker Node ]\n  kubelet ──(向 apiserver 確認任務)──▶ 啟動程式\n          ◀─(定期回報目前執行狀態)────┘",
+      "highlightLines": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d10",
+      "speaker": "lin",
+      "nodeKind": "lemma",
+      "introduces": [
+        "desired-state"
+      ],
+      "derivedFrom": [
+        "etcd",
+        "kube-apiserver",
+        "kubelet"
+      ],
+      "causalBridge": "結合 etcd 負責儲存目標與 kubelet 負責執行現況，可以推導出核心運作原則。",
+      "text": "把前面幾個元件串起來看，你會發現一個關鍵性質：使用者送進 apiserver 並寫入 `etcd` 的，其實是「希望叢集長成什麼樣子」——這稱為「期望狀態（desired state）」。接著控制平面與各節點的 `kubelet` 會持續對齊，讓實際運作的現況追上這個目標。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "LEMMA · desired state (期望狀態)",
+      "monitorCode": "# etcd 保存：期望狀態 (目標樣貌)\n# kubelet 回報：實際狀態 (目前現況)\n#\n# 運作邏輯：兩者有落差 -> 自動往期望狀態拉齊",
+      "highlightLines": [
+        1,
+        2,
+        4
+      ]
+    },
+    {
+      "id": "d11",
+      "speaker": "kai",
+      "nodeKind": "theorem",
+      "introduces": [
+        "control-plane-flow"
+      ],
+      "derivedFrom": [
+        "kubectl",
+        "kube-apiserver",
+        "etcd",
+        "kube-scheduler",
+        "kubelet",
+        "desired-state"
+      ],
+      "causalBridge": "由前面所有元件職責與期望狀態原則，整理出標準的完整指令流。",
+      "text": "因此，每次你在終端機送出一個新任務，都會走同一條「完整指令流」：`kubectl` 送請求給 `kube-apiserver` → 驗證後將期望狀態寫入 `etcd` → `kube-scheduler` 替任務挑好工作節點 → 目標節點上的 `kubelet` 偵測指派後實際啟動程式。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "THEOREM · 完整指令流",
+      "monitorCode": "1. kubectl        送出請求\n2. kube-apiserver 驗證並統一入口\n3. etcd           寫入期望狀態\n4. kube-scheduler 挑選 Worker Node\n5. kubelet        實際啟動程式",
+      "highlightLines": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "d12",
+      "speaker": "lin",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "control-plane-flow",
+        "etcd",
+        "kube-apiserver",
+        "kube-scheduler",
+        "kubelet"
+      ],
+      "causalBridge": "推導完完整指令流後，用情境問題檢驗是否分得清各元件的責任邊界。",
+      "text": "先停一秒確認一個常被混淆的細節：",
+      "sceneAction": "kubectl-flow",
+      "socratic": {
+        "prompt": "如果叢集需要決定「剛送進來的新任務要放去 Worker Node 1 還是 Worker Node 2」，這個判斷由誰負責？",
+        "testsConcepts": [
+          "kube-scheduler",
+          "etcd",
+          "kubelet"
+        ],
+        "choices": [
+          {
+            "label": "etcd（它存有所有資料，所以順便挑節點）",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "`etcd` 只負責把狀態持久化存好，不會主動做排程決策；挑節點是另一個元件的工作。",
+            "sceneAction": "kubectl-flow"
+          },
+          {
+            "label": "kube-scheduler（專門評估並分配工作節點）",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。`kube-scheduler` 負責決定去哪一台節點，決定寫回 `etcd` 之後，才由該節點的 `kubelet` 動手啟動。",
+            "sceneAction": "kubectl-flow"
+          },
+          {
+            "label": "kubectl（終端機工具直接指定機器）",
+            "isCorrect": false,
+            "replySpeaker": "kai",
+            "replyText": "`kubectl` 只負責把請求轉送給 `kube-apiserver`，不會繞過控制平面自己去挑工作節點。",
+            "sceneAction": "kubectl-flow"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d13",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "control-plane-flow"
+      ],
+      "causalBridge": "觀念對齊後，準備透過操作指令實際檢查本機環境與指令流入口。",
+      "text": "這樣一拆解就清楚多了：每個元件只管一件事，而且彼此都透過 `kube-apiserver` 溝通。接著我們直接用幾道查詢指令確認客戶端、本機叢集狀態與這條指令流的入口。",
+      "sceneAction": "stage-overview"
+    }
+  ],
+  "handCardIds": [
+    "kubectl-version",
+    "minikube-status-check",
+    "cluster-flow-trace"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "依序確認本機 kubectl 客戶端、檢查叢集狀態，並追蹤完整指令流入口。",
+  "winConditions": [
+    {
+      "id": "wc-k8s-01-client",
+      "label": "確認本機 kubectl 客戶端",
+      "type": "card_played",
+      "target": "kubectl-version"
+    },
+    {
+      "id": "wc-k8s-01-status",
+      "label": "檢查控制平面與工作節點狀態",
+      "type": "card_played",
+      "target": "minikube-status-check"
+    },
+    {
+      "id": "wc-k8s-01-flow",
+      "label": "追蹤叢集完整指令流",
+      "type": "flag_set",
+      "target": "arch_flow_traced"
+    }
+  ],
+  "clearSpeaker": "kai",
+  "clearMessage": "架構邊界確認完畢：控制平面負責入口、紀錄與排程，工作節點上的 kubelet 負責執行。下一關來看怎麼把期望狀態寫成標準設定檔。",
+  "manual": {
+    "overview": "Kubernetes 將一群伺服器組成叢集（Cluster），分為負責決策的控制平面（Control Plane）與實際執行程式的工作節點（Worker Node）。開發者透過 `kubectl` 將請求送到唯一總入口 `kube-apiserver`，寫入 `etcd` 成為期望狀態，由 `kube-scheduler` 挑選節點後交給該節點的 `kubelet` 執行。",
+    "keyCodeTitle": "完整指令流總覽",
+    "keyCode": "kubectl\n  └─▶ kube-apiserver  (唯一對外總入口與驗證)\n        ├─▶ etcd            (持久化鍵值資料庫，存放期望狀態)\n        ├─▶ kube-scheduler  (挑選合適的 Worker Node)\n        └─▶ kubelet         (駐守各 Worker Node，領取任務並啟動程式)",
+    "cheatSheet": [
+      {
+        "term": "kube-apiserver",
+        "meaning": "控制平面的唯一入口，所有指令與元件溝通都經過它",
+        "example": "kubectl cluster-info"
+      },
+      {
+        "term": "etcd",
+        "meaning": "持久化儲存整個叢集期望狀態的鍵值資料庫"
+      },
+      {
+        "term": "kube-scheduler",
+        "meaning": "替尚未分配節點的新任務挑選合適工作節點"
+      },
+      {
+        "term": "kubelet",
+        "meaning": "每台工作節點上的常駐代理，負責實際啟動程式並回報狀態"
+      }
+    ],
+    "misconceptions": [
+      {
+        "myth": "kubectl 會直接連線到某一台 Worker Node 下命令。",
+        "truth": "所有 kubectl 請求一律只送給 kube-apiserver，再由控制平面協調分配給目標節點的 kubelet。"
+      },
+      {
+        "myth": "etcd 會自己把任務派發給工作節點。",
+        "truth": "etcd 只是資料庫，負責安全保存狀態；挑選節點是由 kube-scheduler 負責。"
+      }
+    ],
+    "refs": [
+      "https://kubernetes.io/docs/concepts/overview/components/"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "quiz-k8s-01-roles",
+      "question": "在 Kubernetes 叢集中，控制平面（Control Plane）與工作節點（Worker Node）的主要分工是什麼？",
+      "options": [
+        "控制平面負責決策、接收指令與記錄狀態；工作節點負責實際執行應用程式",
+        "控制平面負責執行所有網站程式；工作節點只負責備份資料庫",
+        "兩者職責完全相同，只是名稱用來區分測試機與正式機"
+      ],
+      "answer": 0,
+      "explanation": "控制平面是叢集的中樞，只負責入口驗證、狀態保存與排程決策；應用程式實際跑在工作節點上。",
+      "testsConcepts": [
+        "cluster",
+        "control-plane",
+        "worker-node"
+      ],
+      "verifiesCompetency": "comp-k8s-01-arch"
+    },
+    {
+      "id": "quiz-k8s-01-components",
+      "question": "下列哪一個元件是整個控制平面唯一對外的總入口，所有 kubectl 請求與元件互動都必須經過它？",
+      "options": [
+        "etcd",
+        "kube-apiserver",
+        "kubelet"
+      ],
+      "answer": 1,
+      "explanation": "kube-apiserver 是控制平面的唯一入口，負責驗證請求並協調 etcd、kube-scheduler 與各節點的 kubelet。",
+      "testsConcepts": [
+        "kubectl",
+        "kube-apiserver",
+        "etcd",
+        "kubelet"
+      ],
+      "verifiesCompetency": "comp-k8s-01-components"
+    },
+    {
+      "id": "quiz-k8s-01-flow",
+      "question": "當你透過 kubectl 送出新任務後，完整指令流的正確先後順序為何？",
+      "options": [
+        "kubectl → kubelet → etcd → kube-scheduler → kube-apiserver",
+        "kubectl → kube-apiserver → etcd → kube-scheduler → kubelet",
+        "kubectl → kube-scheduler → kubelet → kube-apiserver → etcd"
+      ],
+      "answer": 1,
+      "explanation": "請求先進入 kube-apiserver，將期望狀態寫入 etcd，再由 kube-scheduler 決定節點，最後由該節點的 kubelet 實際執行。",
+      "testsConcepts": [
+        "desired-state",
+        "control-plane-flow"
+      ],
+      "verifiesCompetency": "comp-k8s-01-flow"
+    }
+  ],
+  "diagram": {
+    "title": "Cluster 層級與完整指令流",
+    "nodes": [
+      {
+        "id": "kubectl",
+        "label": "kubectl",
+        "subLabel": "終端機",
+        "termId": "kubectl",
+        "role": "code",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "cluster",
+        "label": "Cluster",
+        "subLabel": "叢集",
+        "termId": "cluster",
+        "role": "container",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "cp",
+        "label": "Control Plane",
+        "subLabel": "控制平面",
+        "termId": "control-plane",
+        "role": "container",
+        "parentId": "cluster",
+        "revealAtTurn": "d3"
+      },
+      {
+        "id": "apiserver",
+        "label": "kube-apiserver",
+        "subLabel": "唯一總入口",
+        "termId": "kube-apiserver",
+        "role": "control",
+        "parentId": "cp",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "etcd",
+        "label": "etcd",
+        "subLabel": "鍵值資料庫",
+        "termId": "etcd",
+        "role": "storage",
+        "parentId": "cp",
+        "revealAtTurn": "d7"
+      },
+      {
+        "id": "scheduler",
+        "label": "kube-scheduler",
+        "subLabel": "排程元件",
+        "termId": "kube-scheduler",
+        "role": "control",
+        "parentId": "cp",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "node",
+        "label": "Worker Node",
+        "subLabel": "工作節點",
+        "termId": "worker-node",
+        "role": "container",
+        "parentId": "cluster",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "kubelet",
+        "label": "kubelet",
+        "subLabel": "節點代理",
+        "termId": "kubelet",
+        "role": "control",
+        "parentId": "node",
+        "revealAtTurn": "d9"
+      },
+      {
+        "id": "app",
+        "label": "應用程式",
+        "subLabel": "實際執行",
+        "termId": "program",
+        "role": "workload",
+        "parentId": "node",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-cli",
+        "from": "kubectl",
+        "to": "apiserver",
+        "verb": "送出請求",
+        "flowStyle": "control",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "e-etcd",
+        "from": "apiserver",
+        "to": "etcd",
+        "verb": "寫入期望狀態",
+        "flowStyle": "data",
+        "revealAtTurn": "d7"
+      },
+      {
+        "id": "e-sched",
+        "from": "scheduler",
+        "to": "apiserver",
+        "verb": "回報指派節點",
+        "flowStyle": "control",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "e-kubelet",
+        "from": "kubelet",
+        "to": "apiserver",
+        "verb": "領取任務",
+        "flowStyle": "control",
+        "revealAtTurn": "d9"
+      },
+      {
+        "id": "e-run",
+        "from": "kubelet",
+        "to": "app",
+        "verb": "啟動並回報",
+        "flowStyle": "network",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "kubectl-version",
+        "nodeIds": [
+          "kubectl",
+          "apiserver"
+        ],
+        "edgeIds": [
+          "e-cli"
+        ],
+        "state": "ok",
+        "note": "kubectl 客戶端就緒，可送請求至 apiserver"
+      },
+      {
+        "cardId": "minikube-status-check",
+        "nodeIds": [
+          "cp",
+          "apiserver",
+          "node",
+          "kubelet"
+        ],
+        "edgeIds": [
+          "e-kubelet"
+        ],
+        "state": "ok",
+        "note": "控制平面與工作節點皆在線運行"
+      },
+      {
+        "cardId": "cluster-flow-trace",
+        "nodeIds": [
+          "kubectl",
+          "apiserver",
+          "etcd",
+          "scheduler",
+          "kubelet",
+          "app"
+        ],
+        "edgeIds": [
+          "e-cli",
+          "e-etcd",
+          "e-sched",
+          "e-kubelet",
+          "e-run"
+        ],
+        "state": "active",
+        "note": "完整指令流：kubectl → apiserver → etcd → scheduler → kubelet"
+      }
+    ]
+  }
+}

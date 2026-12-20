@@ -1,0 +1,49 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use crs_server::{AppState, build_router};
+
+#[tokio::main]
+async fn main() {
+    let mut port: u16 = 7910;
+    let mut mock_mode = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--mock" => mock_mode = true,
+            "--port" => {
+                if let Some(p) = args.next().and_then(|s| s.parse::<u16>().ok()) {
+                    port = p;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let home = lore_home::Home::discover(&manifest_dir);
+    let store_dir = home
+        .seed_app("LoreCourse")
+        .ok()
+        .flatten()
+        .or_else(|| home.app_dir("LoreCourse"))
+        .unwrap_or_else(|| PathBuf::from(".tmp-course-data"));
+    let member_id = home
+        .prefs()
+        .profile
+        .id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "ellrin".into());
+
+    let packs_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+    let log_dir = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("LoreForge/course/logs");
+
+    let state = AppState::new(store_dir, packs_dir, log_dir, member_id, mock_mode);
+    let app = build_router(state);
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    println!("L-Course server listening on http://{addr} (mock={mock_mode})");
+    let listener = tokio::net::TcpListener::bind(addr).await.expect("bind 127.0.0.1");
+    axum::serve(listener, app).await.expect("serve axum");
+}

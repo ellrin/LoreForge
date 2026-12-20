@@ -1,0 +1,10 @@
+{
+  "id": "template-blueprint",
+  "driver": "blueprint-grid",
+  "background": "#040812",
+  "fogDensity": 0.015,
+  "accentColor": "#38bdf8",
+  "highlightColor": "#ffd147",
+  "secondaryColor": "#f59e0b",
+  "deckSize": 72
+}

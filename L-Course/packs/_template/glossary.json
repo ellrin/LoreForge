@@ -1,0 +1,103 @@
+{
+  "terms": [
+    {
+      "termId": "json-file",
+      "kind": "axiom",
+      "surfaceForms": ["JSON 檔案", "JSON"],
+      "dependsOnTerms": [],
+      "introducedInStage": null,
+      "introducedInTurn": null,
+      "plainDefinition": "用大括號與鍵值對記錄結構化資料的純文字檔案。"
+    },
+    {
+      "termId": "folder",
+      "kind": "axiom",
+      "surfaceForms": ["資料夾"],
+      "dependsOnTerms": [],
+      "introducedInStage": null,
+      "introducedInTurn": null,
+      "plainDefinition": "電腦裡用來分類與存放一組相關檔案的目錄。"
+    },
+    {
+      "termId": "browser",
+      "kind": "axiom",
+      "surfaceForms": ["瀏覽器"],
+      "dependsOnTerms": [],
+      "introducedInStage": null,
+      "introducedInTurn": null,
+      "plainDefinition": "用來開啟網頁應用程式並呈現互動畫面的程式。"
+    },
+    {
+      "termId": "schema-rule",
+      "kind": "axiom",
+      "surfaceForms": ["格式檢查規則"],
+      "dependsOnTerms": [],
+      "introducedInStage": null,
+      "introducedInTurn": null,
+      "plainDefinition": "事先約定哪些欄位必須存在、以及每個欄位應屬於什麼資料型別的檢查清單。"
+    },
+    {
+      "termId": "campaign-pack",
+      "kind": "definition",
+      "surfaceForms": ["課程包", "public/packs/_template/"],
+      "dependsOnTerms": ["folder", "json-file"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d1",
+      "plainDefinition": "把一門主題課程所需的設定、角色、卡牌與關卡 JSON 檔案集中放進同一個資料夾的獨立內容單元。"
+    },
+    {
+      "termId": "theme-driver",
+      "kind": "definition",
+      "surfaceForms": ["主題驅動", "blueprint-grid", "cyber-pcb"],
+      "dependsOnTerms": ["campaign-pack", "json-file"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d2",
+      "plainDefinition": "寫在 theme.json 裡的 3D 場景風格設定，用來切換不同視覺外觀而不更動程式邏輯。"
+    },
+    {
+      "termId": "pack-registry",
+      "kind": "definition",
+      "surfaceForms": ["課程包註冊表", "public/packs/index.json"],
+      "dependsOnTerms": ["campaign-pack", "json-file"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d2",
+      "plainDefinition": "列出所有可用課程包 ID、標題與資料夾路徑的索引清單檔案。"
+    },
+    {
+      "termId": "zod-schema",
+      "kind": "definition",
+      "surfaceForms": ["Zod Schema", "Zod"],
+      "dependsOnTerms": ["schema-rule", "json-file", "campaign-pack"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d3",
+      "plainDefinition": "用 TypeScript 撰寫的格式檢查規則，自動核對課程包 JSON 檔案的每個欄位型別與必填項目。"
+    },
+    {
+      "termId": "decoupled-content-layer",
+      "kind": "lemma",
+      "surfaceForms": ["引擎與內容分離"],
+      "dependsOnTerms": ["campaign-pack", "theme-driver", "pack-registry"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d4",
+      "plainDefinition": "因為視覺主題、角色與關卡皆由課程包描述並透過註冊表載入，前端引擎無需綁死單一領域教材。"
+    },
+    {
+      "termId": "safe-json-load",
+      "kind": "lemma",
+      "surfaceForms": ["載入前結構驗證"],
+      "dependsOnTerms": ["zod-schema", "campaign-pack"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d5",
+      "plainDefinition": "只要所有 JSON 檔案在載入或測試階段通過 Zod Schema 檢查，就能提前攔截缺漏欄位與錯誤引用。"
+    },
+    {
+      "termId": "zero-code-new-course",
+      "kind": "theorem",
+      "surfaceForms": ["零改引擎新增課程"],
+      "dependsOnTerms": ["decoupled-content-layer", "safe-json-load"],
+      "introducedInStage": "tpl-01-starter",
+      "introducedInTurn": "d6",
+      "plainDefinition": "結合引擎與內容分離及載入前結構驗證後，只要複製課程包、改寫 JSON、登記註冊表並跑過驗證測試，即可在不改引擎程式碼的情況下擴充新課程。"
+    }
+  ]
+}

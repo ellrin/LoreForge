@@ -1,0 +1,561 @@
+{
+  "id": "k8s-03-kubectl-debug-triangle",
+  "order": 3,
+  "isSide": false,
+  "title": "預檢與除錯三角：get / describe / logs",
+  "chapterRef": "K8s 基礎 · 第 3 關",
+  "summary": "學會套用前先做伺服器預檢，並用 get、describe Events 與 logs 三步驟精準定位異常原因。",
+  "skippable": true,
+  "rewardXp": 150,
+  "badge": "debug-sleuth",
+  "prerequisites": [
+    "kubectl",
+    "kube-apiserver",
+    "yaml",
+    "kubectl-apply",
+    "worker-node",
+    "kubelet"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-k8s-03-dryrun",
+      "statement": "能在正式寫入前使用 --dry-run=server 請總入口驗證格式與欄位合法性。",
+      "requiresTerms": [
+        "dry-run-server",
+        "preflight-before-apply"
+      ],
+      "masteryCriterion": "能解釋為何預檢不會改動系統狀態，以及它能提前攔截哪些錯誤。"
+    },
+    {
+      "id": "comp-k8s-03-events",
+      "statement": "能區分 get 與 describe 的資訊層級，並知道卡在啟動前應查看 describe 底部的 Events:。",
+      "requiresTerms": [
+        "kubectl-get",
+        "kubectl-describe",
+        "events-section"
+      ],
+      "masteryCriterion": "面對資源未成功啟動的情境，會優先選擇 describe 查閱 Events:。"
+    },
+    {
+      "id": "comp-k8s-03-triangle",
+      "statement": "能依序運用除錯三角（get → describe Events → logs）區分系統調度問題與應用程式自身輸出。",
+      "requiresTerms": [
+        "kubectl-logs",
+        "debug-triangle"
+      ],
+      "masteryCriterion": "能針對系統啟動異常與程式邏輯報錯，分別選出正確的診斷指令。"
+    }
+  ],
+  "initialScene": "stage-overview",
+  "initialMonitorTitle": "WORKFLOW · 送出前驗證、出錯時排查",
+  "initialMonitorCode": "# 已知：可用 kubectl apply 把 YAML 送給 kube-apiserver\n#\n# 兩個實務問題：\n#   1. 怎麼避免打錯字就直接寫進環境？\n#   2. 送出去之後程式起不來或異常，該先查哪裡？",
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "dry-run-server"
+      ],
+      "derivedFrom": [
+        "kubectl-apply",
+        "kube-apiserver"
+      ],
+      "causalBridge": "為了在正式寫入前攔截欄位拼字或縮排錯誤，先引入伺服器端驗證旗標。",
+      "text": "寫好一份 YAML 檔後，先別急著直接套用。如果在 `kubectl apply` 後面加上 `--dry-run=server`，這份檔案依然會送給 `kube-apiserver` 跑完整的格式與欄位檢查，但不會真的寫入環境。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "FLAG · --dry-run=server",
+      "monitorCode": "$ kubectl apply -f app.yaml --dry-run=server\n\n# 流程：送交 kube-apiserver 驗證合法性\n# 結果：僅回報是否通過，不實際建立或修改資源",
+      "highlightLines": [
+        1,
+        3,
+        4
+      ]
+    },
+    {
+      "id": "d2",
+      "speaker": "kai",
+      "nodeKind": "lemma",
+      "introduces": [
+        "preflight-before-apply"
+      ],
+      "derivedFrom": [
+        "dry-run-server",
+        "kubectl-apply"
+      ],
+      "causalBridge": "有了不改動狀態的伺服器驗證能力，就能歸納出安全的套用習慣。",
+      "text": "由此形成一個實務慣例：正式套用前先跑一次伺服器預檢（server dry run）。只要拼錯欄位名稱或縮排對不齊，總入口會當場退回並指出行號，確認通過後再拿掉 `--dry-run=server` 正式送出。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "LEMMA · 伺服器預檢 (server dry run)",
+      "monitorCode": "# 步驟 1：kubectl apply -f app.yaml --dry-run=server\n# 步驟 2：確認出現 server dry run 通過訊息\n# 步驟 3：kubectl apply -f app.yaml",
+      "highlightLines": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d3",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubectl-get"
+      ],
+      "derivedFrom": [
+        "kubectl",
+        "kube-apiserver"
+      ],
+      "causalBridge": "檔案通過預檢並正式套用後，第一步需要查看資源目前的總覽狀態。",
+      "text": "正式套用之後，想知道東西現在有沒有正常跑起來，第一招是 `kubectl get`。它會向 `kube-apiserver` 查詢一排摘要清單，讓你一眼掃完資源名稱、目前狀態與運行時間。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "STEP 1 · kubectl get",
+      "monitorCode": "$ kubectl get <資源類型>\n# 回傳摘要清單：名稱 / 就緒狀態 / 目前狀態 / 存活時間\n# 適合用來快速找出哪一個資源看起來不太對勁",
+      "highlightLines": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "d4",
+      "speaker": "yu",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubectl-describe"
+      ],
+      "derivedFrom": [
+        "kubectl",
+        "kube-apiserver"
+      ],
+      "causalBridge": "當摘要狀態異常時，清單看不出原因，需要深入看單一資源的完整細節。",
+      "text": "但 `kubectl get` 只有短短一行狀態，看不出它為什麼卡住。這時接著用第二招 `kubectl describe`，它會把單一資源的完整設定細節與系統操作紀錄一次攤開。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "STEP 2 · kubectl describe",
+      "monitorCode": "$ kubectl describe <資源類型> <名稱>\n# 展開欄位：完整設定、目前指派到哪台機器、\n#          以及系統層對它執行過的每一步紀錄",
+      "highlightLines": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d5",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "events-section"
+      ],
+      "derivedFrom": [
+        "kubectl-describe",
+        "worker-node",
+        "kubelet"
+      ],
+      "causalBridge": "describe 輸出很長，指出查啟動卡點時最關鍵的那一區塊。",
+      "text": "第一次看 `kubectl describe` 常會被滿滿文字嚇到，但重點其實在最底部的 `Events:` 區段。這裡依照時間軸記錄了系統分配到哪台工作節點、以及該節點的 `kubelet` 在啟動過程卡在哪一步。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "SECTION · Events: 時間軸",
+      "monitorCode": "Events:\n  Normal  Scheduled  已指派至工作節點 node-01\n  Normal  Pulled     kubelet 已取得所需檔案\n  Normal  Started    程式正式啟動",
+      "highlightLines": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "id": "d6",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubectl-logs"
+      ],
+      "derivedFrom": [
+        "kubectl",
+        "program"
+      ],
+      "causalBridge": "如果 Events: 顯示系統已經把程式啟動了，排查焦點就要轉向程式自己印出的訊息。",
+      "text": "要是 `Events:` 顯示系統已經順利啟動，但程式還是報錯或行為不對，那問題就不在系統調度，而在程式自己身上。這時出動第三招 `kubectl logs`，直接讀取應用程式印出的標準輸出與錯誤訊息。",
+      "sceneAction": "healthy-pod",
+      "monitorTitle": "STEP 3 · kubectl logs",
+      "monitorCode": "$ kubectl logs <名稱>\n# 讀取內容：應用程式自己的標準輸出與錯誤訊息\n# 適用時機：系統層已正常啟動，但程式內部邏輯報錯",
+      "highlightLines": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d7",
+      "speaker": "lin",
+      "nodeKind": "theorem",
+      "introduces": [
+        "debug-triangle"
+      ],
+      "derivedFrom": [
+        "kubectl-get",
+        "kubectl-describe",
+        "events-section",
+        "kubectl-logs"
+      ],
+      "causalBridge": "把三個指令由淺入深、從系統層到應用層的順序串成固定排查法則。",
+      "text": "把這三個指令串起來，就是日常排查最常用的「除錯三角」：先用 `kubectl get` 看整體狀態；如果卡在啟動前，用 `kubectl describe` 直衝底部的 `Events:`；確認系統已啟動但功能異常，再用 `kubectl logs` 讀程式輸出。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "THEOREM · 除錯三角",
+      "monitorCode": "1. kubectl get       -> 看整體狀態（哪個出問題？）\n2. kubectl describe  -> 看底部 Events:（卡在哪一步？）\n3. kubectl logs      -> 看程式輸出（程式自己報什麼錯？）",
+      "highlightLines": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d8",
+      "speaker": "lin",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "preflight-before-apply",
+        "dry-run-server"
+      ],
+      "causalBridge": "驗證學員是否理解伺服器預檢的實際效果。",
+      "text": "先確認一個關於預檢的觀念：",
+      "sceneAction": "stage-overview",
+      "socratic": {
+        "prompt": "執行 `kubectl apply -f app.yaml --dry-run=server` 並看到通過訊息後，這個資源現在已經真的跑起來了嗎？",
+        "testsConcepts": [
+          "dry-run-server",
+          "preflight-before-apply"
+        ],
+        "choices": [
+          {
+            "label": "已經跑起來了，只是印出驗證提醒",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "沒有喔。`--dry-run=server` 只請 `kube-apiserver` 檢查格式與欄位合法性，不會真的把資源寫進系統。",
+            "sceneAction": "stage-overview"
+          },
+          {
+            "label": "還沒有，這只驗證格式合法，不會改動系統狀態",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。確認伺服器預檢通過之後，還要拿掉 `--dry-run=server` 再執行一次 `kubectl apply` 才會正式寫入。",
+            "sceneAction": "stage-overview"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d9",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "debug-triangle",
+        "events-section",
+        "kubectl-logs"
+      ],
+      "causalBridge": "再確認能否正確區分 Events: 與 logs 的使用時機。",
+      "text": "再看一個實戰排查選擇：",
+      "sceneAction": "kubectl-flow",
+      "socratic": {
+        "prompt": "你剛部署一個新程式，用 `kubectl get` 發現它根本還沒進入正常啟動。下一步最該打哪一個指令查原因？",
+        "testsConcepts": [
+          "kubectl-get",
+          "kubectl-describe",
+          "events-section",
+          "kubectl-logs"
+        ],
+        "choices": [
+          {
+            "label": "kubectl logs（先看程式印出的訊息）",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "程式都還沒真正啟動起來，`logs` 通常是空的；要先往系統層查它卡在哪一步。",
+            "sceneAction": "kubectl-flow"
+          },
+          {
+            "label": "kubectl describe（捲到底部看 Events: 區段）",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "對。還沒啟動前，答案幾乎都寫在 `describe` 最底部的 `Events:` 時間軸裡。",
+            "sceneAction": "kubectl-flow"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d10",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "preflight-before-apply",
+        "debug-triangle"
+      ],
+      "causalBridge": "兩項核心排查原則都已確認，銜接到實機演練。",
+      "text": "預檢防呆跟除錯三角都清楚了。現在我們依序跑一次 `--dry-run=server` 預檢、查一次底部 `Events:`，再讀取程式的 `logs` 輸出。",
+      "sceneAction": "stage-overview"
+    }
+  ],
+  "handCardIds": [
+    "apply-yaml-dryrun",
+    "describe-pod-events",
+    "logs-stdout-check"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "依序完成伺服器預檢、查看 describe 底部的 Events:，以及讀取應用程式 logs。",
+  "winConditions": [
+    {
+      "id": "wc-k8s-03-dryrun",
+      "label": "以 --dry-run=server 預檢設定檔",
+      "type": "flag_set",
+      "target": "yaml_verified"
+    },
+    {
+      "id": "wc-k8s-03-events",
+      "label": "透過 describe 查看底部 Events:",
+      "type": "flag_set",
+      "target": "checked_events"
+    },
+    {
+      "id": "wc-k8s-03-logs",
+      "label": "讀取應用程式 logs 輸出",
+      "type": "flag_set",
+      "target": "checked_logs"
+    }
+  ],
+  "clearSpeaker": "kai",
+  "clearMessage": "送出前預檢、異常時走除錯三角，這套基本功之後每一關都會反覆用到。下一關我們正式打開應用程式最小的包裝單位。",
+  "manual": {
+    "overview": "套用設定檔前先以 `--dry-run=server` 做伺服器預檢，可攔截拼字與縮排錯誤而不改動系統。異常排查時依循除錯三角：`kubectl get` 看狀態 → `kubectl describe` 看底部 `Events:` 查系統卡點 → `kubectl logs` 讀程式自身輸出。",
+    "keyCodeTitle": "預檢與除錯三角常用指令",
+    "keyCode": "# 1. 套用前伺服器預檢（不寫入系統）\nkubectl apply -f app.yaml --dry-run=server\n\n# 2. 除錯三角三步驟\nkubectl get <資源類型>\nkubectl describe <資源類型> <名稱>   # 重點在底部 Events:\nkubectl logs <名稱>                  # 程式自身標準輸出與錯誤",
+    "cheatSheet": [
+      {
+        "term": "--dry-run=server",
+        "meaning": "交由 kube-apiserver 驗證合法性但不寫入"
+      },
+      {
+        "term": "kubectl get",
+        "meaning": "列出資源摘要與目前狀態"
+      },
+      {
+        "term": "kubectl describe",
+        "meaning": "查看單一資源詳情與最底部 Events: 紀錄"
+      },
+      {
+        "term": "kubectl logs",
+        "meaning": "讀取應用程式印出的標準輸出與錯誤訊息"
+      }
+    ],
+    "misconceptions": [
+      {
+        "myth": "只要跑過 --dry-run=server 顯示成功，資源就已經建好了。",
+        "truth": "伺服器預檢只做驗證不寫入狀態，必須拿掉該旗標再 apply 才會真正生效。"
+      },
+      {
+        "myth": "資源起不來時第一時間只能靠 kubectl logs 找原因。",
+        "truth": "若程式根本還沒啟動，logs 通常是空的；應先用 kubectl describe 看底部的 Events:。"
+      }
+    ],
+    "refs": [
+      "https://kubernetes.io/docs/reference/kubectl/"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "quiz-k8s-03-dryrun",
+      "question": "在執行 kubectl apply 時加上 --dry-run=server 的主要作用是什麼？",
+      "options": [
+        "略過所有格式檢查並強制寫入",
+        "請 kube-apiserver 驗證格式與欄位合法性，但不實際寫入系統",
+        "直接刪除同名舊資源後重新建立"
+      ],
+      "answer": 1,
+      "explanation": "伺服器預檢（server dry run）只執行驗證不改變系統狀態，能提前攔截縮排與拼字錯誤。",
+      "testsConcepts": [
+        "dry-run-server",
+        "preflight-before-apply"
+      ],
+      "verifiesCompetency": "comp-k8s-03-dryrun"
+    },
+    {
+      "id": "quiz-k8s-03-events",
+      "question": "資源卡在啟動階段尚未跑起來時，執行 kubectl describe 後應優先查看哪一個區段？",
+      "options": [
+        "最底部的 Events: 時間軸紀錄",
+        "最頂端的 apiVersion",
+        "使用 kubectl logs 取代 describe"
+      ],
+      "answer": 0,
+      "explanation": "Events: 區段記錄了指派節點與 kubelet 執行每一步的狀態與失敗原因。",
+      "testsConcepts": [
+        "kubectl-get",
+        "kubectl-describe",
+        "events-section"
+      ],
+      "verifiesCompetency": "comp-k8s-03-events"
+    },
+    {
+      "id": "quiz-k8s-03-triangle",
+      "question": "除錯三角顯示系統層已經順利啟動程式，但服務回應內容不正確，下一步應該使用哪個指令？",
+      "options": [
+        "kubectl apply --dry-run=server",
+        "kubectl logs",
+        "kubectl get --help"
+      ],
+      "answer": 1,
+      "explanation": "系統層已成功啟動後，要透過 kubectl logs 讀取應用程式自己的標準輸出與錯誤訊息來定位問題。",
+      "testsConcepts": [
+        "kubectl-logs",
+        "debug-triangle"
+      ],
+      "verifiesCompetency": "comp-k8s-03-triangle"
+    }
+  ],
+  "diagram": {
+    "title": "預檢與除錯三角查詢路徑",
+    "nodes": [
+      {
+        "id": "yaml",
+        "label": ".yaml",
+        "subLabel": "設定檔",
+        "termId": "yaml",
+        "role": "code",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "cli",
+        "label": "kubectl",
+        "subLabel": "操作與診斷",
+        "termId": "kubectl",
+        "role": "control",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "apiserver",
+        "label": "kube-apiserver",
+        "subLabel": "總入口驗證",
+        "termId": "kube-apiserver",
+        "role": "control",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "node",
+        "label": "Worker Node",
+        "subLabel": "工作節點",
+        "termId": "worker-node",
+        "role": "container",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "kubelet",
+        "label": "kubelet",
+        "subLabel": "啟動紀錄",
+        "termId": "kubelet",
+        "role": "control",
+        "parentId": "node",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "events",
+        "label": "Events:",
+        "subLabel": "apiserver 事件紀錄",
+        "termId": "events-section",
+        "role": "storage",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "app",
+        "label": "應用程式",
+        "subLabel": "標準輸出",
+        "termId": "program",
+        "role": "workload",
+        "parentId": "node",
+        "revealAtTurn": "d6"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-dryrun",
+        "from": "yaml",
+        "to": "apiserver",
+        "verb": "--dry-run 預檢",
+        "flowStyle": "control",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "e-get",
+        "from": "cli",
+        "to": "apiserver",
+        "verb": "get 查摘要",
+        "flowStyle": "network",
+        "revealAtTurn": "d3"
+      },
+      {
+        "id": "e-desc",
+        "from": "cli",
+        "to": "events",
+        "verb": "describe 看卡點",
+        "flowStyle": "control",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "e-evt",
+        "from": "kubelet",
+        "to": "events",
+        "verb": "上報啟動事件",
+        "flowStyle": "data",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "e-logs",
+        "from": "cli",
+        "to": "app",
+        "verb": "logs 讀輸出",
+        "flowStyle": "network",
+        "revealAtTurn": "d6"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "apply-yaml-dryrun",
+        "nodeIds": [
+          "yaml",
+          "apiserver"
+        ],
+        "edgeIds": [
+          "e-dryrun"
+        ],
+        "state": "ok",
+        "note": "伺服器預檢通過，尚未實際寫入"
+      },
+      {
+        "cardId": "describe-pod-events",
+        "nodeIds": [
+          "cli",
+          "node",
+          "kubelet",
+          "events"
+        ],
+        "edgeIds": [
+          "e-desc",
+          "e-evt"
+        ],
+        "state": "active",
+        "note": "由 describe 底部 Events: 檢視調度與啟動時間軸"
+      },
+      {
+        "cardId": "logs-stdout-check",
+        "nodeIds": [
+          "cli",
+          "app"
+        ],
+        "edgeIds": [
+          "e-logs"
+        ],
+        "state": "ok",
+        "note": "確認已啟動後，改用 logs 讀取應用程式輸出"
+      }
+    ]
+  }
+}

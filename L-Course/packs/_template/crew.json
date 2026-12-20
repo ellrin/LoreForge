@@ -1,0 +1,34 @@
+{
+  "members": [
+    {
+      "id": "mentor",
+      "name": "導師角色",
+      "title": "領域專家",
+      "role": "expert",
+      "color": "#38bdf8",
+      "avatarText": "師",
+      "voicePitch": 0.98,
+      "tagline": "在 crew.json 裡自訂你的導師名字、色系與語音音高。"
+    },
+    {
+      "id": "peer",
+      "name": "共學夥伴",
+      "title": "同梯學伴",
+      "role": "peer",
+      "color": "#f59e0b",
+      "avatarText": "伴",
+      "voicePitch": 1.12,
+      "tagline": "專門提出新手最常想錯的疑問，陪你透過 Failing Forward 記住觀念。"
+    },
+    {
+      "id": "coach",
+      "name": "實戰前輩",
+      "title": "專案指導",
+      "role": "motivator",
+      "color": "#ffd147",
+      "avatarText": "助",
+      "voicePitch": 1.03,
+      "tagline": "負責鼓勵你，並把每一關連到真實世界的作品或開源專案。"
+    }
+  ]
+}

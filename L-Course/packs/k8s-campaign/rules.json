@@ -1,0 +1,98 @@
+{
+  "quizXp": 60,
+  "reviewXp": 30,
+  "levels": [
+    { "level": 1, "minXp": 0, "title": "叢集見習生" },
+    { "level": 2, "minXp": 400, "title": "YAML 調度員" },
+    { "level": 3, "minXp": 900, "title": "資源掌控者" },
+    { "level": 4, "minXp": 1450, "title": "自癒守護者" },
+    { "level": 5, "minXp": 2050, "title": "零停機工程師" },
+    { "level": 6, "minXp": 2700, "title": "微服務架構師" }
+  ],
+  "badges": [
+    {
+      "id": "cluster-navigator",
+      "name": "叢集領航員",
+      "desc": "釐清 Control Plane 與 Worker Node 的完整指令流",
+      "icon": "🧭"
+    },
+    {
+      "id": "yaml-craftsman",
+      "name": "聲明式工匠",
+      "desc": "掌握 YAML 四大頂層欄位與 apply 冪等原則",
+      "icon": "📐"
+    },
+    {
+      "id": "debug-sleuth",
+      "name": "三角除錯師",
+      "desc": "熟練 --dry-run=server 與 get / describe / logs 排查流程",
+      "icon": "🔍"
+    },
+    {
+      "id": "pod-anatomist",
+      "name": "Pod 解剖師",
+      "desc": "理解共享 localhost、containerPort 宣告與裸 Pod 生命週期",
+      "icon": "🧩"
+    },
+    {
+      "id": "pod-tamer",
+      "name": "資源調度師",
+      "desc": "分清 requests (Pending) 與 limits (OOMKilled 137)",
+      "icon": "🧊"
+    },
+    {
+      "id": "label-matcher",
+      "name": "標籤媒合師",
+      "desc": "掌握 apps/v1 ReplicaSet 兩層 metadata 與 selector 吻合規則",
+      "icon": "🏷️"
+    },
+    {
+      "id": "self-healer",
+      "name": "自癒迴圈掌舵手",
+      "desc": "親手驗證控制迴圈自癒與 kubectl scale",
+      "icon": "🛡️"
+    },
+    {
+      "id": "rolling-conductor",
+      "name": "滾動指揮官",
+      "desc": "掌握 Deployment 新舊 ReplicaSet 與 maxUnavailable / maxSurge",
+      "icon": "🔄"
+    },
+    {
+      "id": "zero-downtime",
+      "name": "零停機發版官",
+      "desc": "驗證 ImagePullBackOff 自動止步並用 rollout undo 秒級回滾",
+      "icon": "🚀"
+    },
+    {
+      "id": "endpoint-detective",
+      "name": "端點偵探",
+      "desc": "釐清 ClusterIP 與使用 Endpoints <none> 排查斷線",
+      "icon": "🔌"
+    },
+    {
+      "id": "network-weaver",
+      "name": "光纖路由師",
+      "desc": "分清 NodePort 三埠、LoadBalancer 與 Headless (clusterIP: None)",
+      "icon": "🌐"
+    },
+    {
+      "id": "cluster-architect",
+      "name": "微服務總控官",
+      "desc": "運用 CoreDNS 與最小暴露原則完成五層 Voting App 分層",
+      "icon": "🏛️"
+    },
+    {
+      "id": "container-diver",
+      "name": "容器核心潛水員",
+      "desc": "理解容器 vs VM、Namespaces、cgroups 與 -p / -v",
+      "icon": "🐳"
+    },
+    {
+      "id": "dockerfile-smith",
+      "name": "建置腳本匠師",
+      "desc": "掌握 ENTRYPOINT / CMD 組合並對應回 K8s command 與 args",
+      "icon": "📦"
+    }
+  ]
+}

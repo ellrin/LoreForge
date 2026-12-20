@@ -1,0 +1,605 @@
+{
+  "id": "k8s-02-yaml-declarative-apply",
+  "order": 2,
+  "isSide": false,
+  "title": "YAML 四大欄位與聲明式 apply",
+  "chapterRef": "K8s 基礎 · 第 2 關",
+  "summary": "學會讀取設定檔的縮排規範與四大頂層欄位，並推導為何日常更新應使用 kubectl apply 而非 create。",
+  "skippable": true,
+  "rewardXp": 150,
+  "badge": "yaml-craftsman",
+  "prerequisites": [
+    "kubectl",
+    "kube-apiserver",
+    "desired-state"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-k8s-02-yaml",
+      "statement": "能遵守兩格空白縮排規範，並辨識 apiVersion、kind、metadata、spec 四個頂層欄位的用途。",
+      "requiresTerms": [
+        "yaml",
+        "yaml-indentation",
+        "api-version",
+        "kind-field",
+        "metadata-field",
+        "spec-field"
+      ],
+      "masteryCriterion": "能正確指出四個頂層欄位各自負責的資訊，並避免混用 Tab 縮排。"
+    },
+    {
+      "id": "comp-k8s-02-declarative",
+      "statement": "能說明聲明式寫法如何對應到期望狀態，並解釋 create 與 apply 的行為差異。",
+      "requiresTerms": [
+        "declarative-approach",
+        "kubectl-create",
+        "kubectl-apply"
+      ],
+      "masteryCriterion": "面對已存在的同名資源，能正確預判 create 會報錯而 apply 會更新差異。"
+    },
+    {
+      "id": "comp-k8s-02-idempotent",
+      "statement": "理解為何重複執行 kubectl apply 具有冪等性，適合搭配檔案版本控管。",
+      "requiresTerms": [
+        "apply-idempotency"
+      ],
+      "masteryCriterion": "能回答為何同一份設定檔反覆執行 apply 結果一致且不報錯。"
+    }
+  ],
+  "initialScene": "stage-overview",
+  "initialMonitorTitle": "GOAL · 把期望狀態寫成可重複執行的檔案",
+  "initialMonitorCode": "# 上一關已知：\n#   kubectl 把「期望狀態」送給 kube-apiserver\n#\n# 這一關要解決的問題：\n#   怎麼用純文字檔案清楚描述期望狀態，\n#   而且每次修改後都能安全重新套用？",
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "yaml"
+      ],
+      "derivedFrom": [
+        "plain-text-file",
+        "indentation",
+        "key-value-pair"
+      ],
+      "causalBridge": "要把期望狀態寫進檔案方便保存與重複使用，先認識最常用的格式。",
+      "text": "要把期望狀態寫成方便閱讀與修改的純文字檔，系統標準採用 YAML（副檔名通常為 `.yaml`）。它不靠一堆括號，而是單純用「名稱: 內容」的鍵值配對搭配縮排來表達層級結構。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "DEF · YAML 純文字格式",
+      "monitorCode": "# app.yaml（純文字檔）\ntitle: demo-app\nsettings:\n  mode: production\n  retries: 3",
+      "highlightLines": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "id": "d2",
+      "speaker": "yu",
+      "nodeKind": "lemma",
+      "introduces": [
+        "yaml-indentation"
+      ],
+      "derivedFrom": [
+        "yaml",
+        "indentation"
+      ],
+      "causalBridge": "既然 YAML 靠縮排判斷層級，就必須確認縮排字元的嚴格規則。",
+      "text": "既然縮排直接決定了誰屬於誰，YAML 對縮排字元有硬性規定：只允許使用空格縮排（業界慣例統一用兩格空白），禁止混用 Tab 鍵。一旦混進 Tab 或少退一格空白，解析器在第一時間就會直接報錯。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "LEMMA · 兩格空白規範",
+      "monitorCode": "# 正確：每一層固定使用兩格空白\nparent:\n  child: value\n\n# 錯誤：混用 Tab 或縮排不齊 -> 解析直接失敗",
+      "highlightLines": [
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "id": "d3",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "api-version"
+      ],
+      "derivedFrom": [
+        "yaml",
+        "kube-apiserver"
+      ],
+      "causalBridge": "確定語法規則後，逐一看送給 kube-apiserver 的四個固定頂層欄位。",
+      "text": "不管你要建立什麼資源，一份合法的 `.yaml` 檔案都由四個頂層欄位起手。第一個是 `apiVersion`，它用來告訴 `kube-apiserver`：這份設定遵循哪一個版本的規格，總入口才能用正確的格式驗證它。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "FIELD 1/4 · apiVersion",
+      "monitorCode": "apiVersion: v1     # 告訴 kube-apiserver 使用哪個規格版本",
+      "highlightLines": [
+        1
+      ]
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "kind-field"
+      ],
+      "derivedFrom": [
+        "yaml",
+        "api-version"
+      ],
+      "causalBridge": "宣告完規格版本後，接著指明這份檔案要建立哪一種資源。",
+      "text": "第二個頂層欄位是 `kind:`，用來宣告你想建立的資源類型。搭配前面的 `apiVersion`，總入口就能準確知道該套用哪一套欄位檢查規則。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "FIELD 2/4 · kind:",
+      "monitorCode": "apiVersion: v1\nkind: SampleResource   # 宣告要建立的資源類型（此處以範例資源類型示意）",
+      "highlightLines": [
+        2
+      ]
+    },
+    {
+      "id": "d5",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": [
+        "metadata-field"
+      ],
+      "derivedFrom": [
+        "yaml",
+        "key-value-pair"
+      ],
+      "causalBridge": "知道資源類型後，還需要給它一個能辨識的名稱與基本標記。",
+      "text": "第三個頂層欄位是 `metadata:`，專門放這份資源本身的身份資訊，例如它的名稱 `name` 以及其他附加標記。後續要在終端機查詢或修改這份資源，靠的就是這裡取的名字。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "FIELD 3/4 · metadata:",
+      "monitorCode": "apiVersion: v1\nkind: ConfigMap\nmetadata:          # 身份資訊：名稱與附加標記\n  name: app-demo",
+      "highlightLines": [
+        3,
+        4
+      ]
+    },
+    {
+      "id": "d6",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "spec-field"
+      ],
+      "derivedFrom": [
+        "yaml",
+        "desired-state"
+      ],
+      "causalBridge": "前三格定義了版本、類型與身份，最後一格寫出實際希望達成的狀態。",
+      "text": "第四個頂層欄位是 `spec:`（規格），用來具體寫下你希望這份資源達到的期望狀態。前面三格回答「它是什麼、叫什麼」，`spec:` 則負責回答「它應該長什麼樣子」。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "FIELD 4/4 · spec:",
+      "monitorCode": "apiVersion: v1\nkind: SampleResource\nmetadata:\n  name: app-demo\nspec:              # 你希望達成的具體期望狀態\n  mode: active",
+      "highlightLines": [
+        5,
+        6
+      ]
+    },
+    {
+      "id": "d7",
+      "speaker": "lin",
+      "nodeKind": "lemma",
+      "introduces": [
+        "declarative-approach"
+      ],
+      "derivedFrom": [
+        "desired-state",
+        "yaml",
+        "spec-field"
+      ],
+      "causalBridge": "因為檔案直接描述目標結果而非操作步驟，自然導出聲明式管理的概念。",
+      "text": "仔細看這份 YAML 檔：裡面沒有寫「如果不存在就新增、如果存在就改某一行」之類的步驟，只寫出你最終想要的狀態。這種「只寫目標結果，交給系統自己判斷該補什麼差異」的做法，稱為聲明式（declarative）。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "LEMMA · 聲明式 (declarative)",
+      "monitorCode": "# 命令式思維：一步一步下令（先刪舊的、再建新的）\n# 聲明式思維：只寫期望狀態，交由系統自動收斂\n#\n# YAML 的 spec: 描述的就是「目標結果」",
+      "highlightLines": [
+        2,
+        4
+      ]
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubectl-create"
+      ],
+      "derivedFrom": [
+        "kubectl",
+        "yaml"
+      ],
+      "causalBridge": "了解 YAML 結構後，比較第一種把檔案送出去的指令及其限制。",
+      "text": "要把 YAML 檔送進系統，初學者常先看到 `kubectl create`。它屬於命令式的新建指令：第一次執行會成功建立，但如果幾分鐘後你改了檔案再跑一次，只要同名資源已存在，伺服器就會直接回報 `AlreadyExists` 錯誤並退件。",
+      "sceneAction": "pending-pod",
+      "monitorTitle": "COMMAND 1 · kubectl create",
+      "monitorCode": "$ kubectl create -f app.yaml   # -f = 指定檔案 (file)\n# 第 1 次：建立成功\n# 第 2 次：Error from server (AlreadyExists)",
+      "highlightLines": [
+        1,
+        3
+      ]
+    },
+    {
+      "id": "d9",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": [
+        "kubectl-apply"
+      ],
+      "derivedFrom": [
+        "kubectl",
+        "yaml",
+        "declarative-approach"
+      ],
+      "causalBridge": "既然 create 無法重複用於更新，我們改用符合聲明式思維的指令。",
+      "text": "為了真正發揮聲明式的優勢，日常一律改用 `kubectl apply`。它會先比較系統現況與你的 YAML 檔案：沒有就新建、已經存在就只套用有改動的差異部分，不會因為同名而擋下。",
+      "sceneAction": "healthy-pod",
+      "monitorTitle": "COMMAND 2 · kubectl apply",
+      "monitorCode": "$ kubectl apply -f app.yaml    # -f = 指定檔案 (file)\n# 資源不存在 -> 自動新建\n# 資源已存在 -> 只更新差異欄位",
+      "highlightLines": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "d10",
+      "speaker": "kai",
+      "nodeKind": "theorem",
+      "introduces": [
+        "apply-idempotency"
+      ],
+      "derivedFrom": [
+        "kubectl-create",
+        "kubectl-apply",
+        "declarative-approach"
+      ],
+      "causalBridge": "直接對照 create 與 apply 重複執行時的行為，歸納出核心操作結論。",
+      "text": "由此就能推導出工程團隊都偏愛 `kubectl apply` 的原因：它具備「冪等（idempotent）」特性。對同一份 `.yaml` 不論重複執行一次、三次還是十次，最終系統狀態都完全一致且不會報錯，因此非常適合把設定檔放進記錄每次修改歷史的版本控管流程。",
+      "sceneAction": "healthy-pod",
+      "monitorTitle": "THEOREM · 冪等性 (idempotent)",
+      "monitorCode": "# kubectl create：重複執行 -> 報錯 AlreadyExists\n# kubectl apply ：重複執行 -> 結果一致、不報錯（冪等）",
+      "highlightLines": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "d11",
+      "speaker": "lin",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "apply-idempotency",
+        "kubectl-create",
+        "kubectl-apply"
+      ],
+      "causalBridge": "理論推導完畢，用一個實務情境確認能預判 create 與 apply 的差異。",
+      "text": "試著判斷這個日常操作：",
+      "sceneAction": "stage-overview",
+      "socratic": {
+        "prompt": "你已經建立過 `app-demo` 了，剛把 YAML 檔裡的欄位改完，希望把變更同步過去。哪個指令能順利完成且不怕重複執行？",
+        "testsConcepts": [
+          "kubectl-create",
+          "kubectl-apply",
+          "apply-idempotency"
+        ],
+        "choices": [
+          {
+            "label": "kubectl create -f app.yaml",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "同名資源已經存在，`kubectl create` 會直接回報 `AlreadyExists` 錯誤退件。",
+            "sceneAction": "pending-pod"
+          },
+          {
+            "label": "kubectl apply -f app.yaml",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "對，`kubectl apply` 會只套用有修改的差異，重複執行也是冪等且安全的。",
+            "sceneAction": "healthy-pod"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d12",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": [
+        "yaml-indentation",
+        "apply-idempotency"
+      ],
+      "causalBridge": "確認概念已穩固，進入動手檢視四大欄位與比較衝突／套用的實作階段。",
+      "text": "概念都接上了。接下來我們實際看一次四個頂層欄位、體驗一次 `create` 的衝突錯誤，最後用聲明式的 `apply` 乾淨收尾。",
+      "sceneAction": "stage-overview"
+    }
+  ],
+  "handCardIds": [
+    "yaml-four-fields-inspect",
+    "create-already-exists-demo",
+    "apply-yaml-live"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "先檢視四大頂層欄位，再測試 create 重複執行的衝突，最後以 apply 完成冪等套用。",
+  "winConditions": [
+    {
+      "id": "wc-k8s-02-fields",
+      "label": "檢視 YAML 四大頂層欄位",
+      "type": "flag_set",
+      "target": "yaml_fields_read"
+    },
+    {
+      "id": "wc-k8s-02-create",
+      "label": "觀察 create 重複執行的 AlreadyExists 錯誤",
+      "type": "flag_set",
+      "target": "saw_create_conflict"
+    },
+    {
+      "id": "wc-k8s-02-apply",
+      "label": "使用 kubectl apply 完成冪等套用",
+      "type": "flag_set",
+      "target": "applied_declarative"
+    }
+  ],
+  "clearSpeaker": "kai",
+  "clearMessage": "YAML 四大欄位與聲明式 apply 的冪等特性都確認過了。下一關我們把焦點轉向驗證與除錯，避免錯誤直接送進線上環境。",
+  "manual": {
+    "overview": "聲明式管理透過 YAML 純文字檔（兩格空白縮排、禁 Tab）描述期望狀態。每份設定檔包含 `apiVersion`、`kind:`、`metadata:`、`spec:` 四個頂層欄位。日常操作應使用具備冪等性的 `kubectl apply`，而非遇同名即報錯的 `kubectl create`。",
+    "keyCodeTitle": "四大頂層欄位骨架",
+    "keyCode": "apiVersion: v1          # 規格版本\nkind: SampleResource    # 資源類型\nmetadata:               # 身份資訊（名稱與標記）\n  name: app-demo\nspec:                   # 期望狀態\n  mode: active",
+    "cheatSheet": [
+      {
+        "term": "apiVersion",
+        "meaning": "告知 kube-apiserver 這份設定採用哪個版本的規格"
+      },
+      {
+        "term": "kind:",
+        "meaning": "宣告欲建立的資源類型"
+      },
+      {
+        "term": "metadata:",
+        "meaning": "存放資源名稱與附加標記"
+      },
+      {
+        "term": "spec:",
+        "meaning": "描述目標的期望狀態"
+      },
+      {
+        "term": "kubectl apply -f",
+        "meaning": "聲明式且冪等的套用指令，沒建就建、已建就更新差異"
+      }
+    ],
+    "misconceptions": [
+      {
+        "myth": "縮排用 Tab 跟空白鍵效果一樣。",
+        "truth": "YAML 只允許使用空白鍵縮排（慣例兩格），混入 Tab 會直接解析失敗。"
+      },
+      {
+        "myth": "更新既有設定時再跑一次 kubectl create -f 即可。",
+        "truth": "kubectl create 遇到同名資源會報 AlreadyExists；更新一律使用 kubectl apply -f。"
+      }
+    ],
+    "refs": [
+      "https://kubernetes.io/docs/concepts/overview/working-with-objects/kubernetes-objects/"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "quiz-k8s-02-fields",
+      "question": "在 YAML 設定檔的四個頂層欄位中，哪一個用來具體描述「你希望這份資源達到的期望狀態」？",
+      "options": [
+        "apiVersion",
+        "metadata:",
+        "spec:"
+      ],
+      "answer": 2,
+      "explanation": "apiVersion 宣告規格版本，metadata: 放名稱與標記，spec: 才用來描述具體的期望狀態。",
+      "testsConcepts": [
+        "yaml",
+        "api-version",
+        "kind-field",
+        "metadata-field",
+        "spec-field"
+      ],
+      "verifiesCompetency": "comp-k8s-02-yaml"
+    },
+    {
+      "id": "quiz-k8s-02-indent",
+      "question": "撰寫 YAML 設定檔時，下列哪一項縮排習慣是合法且符合慣例的？",
+      "options": [
+        "全部使用 Tab 鍵縮排",
+        "統一使用兩格空白縮排，不混用 Tab",
+        "第一層用 Tab、第二層用空白鍵混合"
+      ],
+      "answer": 1,
+      "explanation": "YAML 規範禁止使用 Tab 縮排，只能使用空白鍵，慣例每層縮排兩格空白。",
+      "testsConcepts": [
+        "yaml",
+        "yaml-indentation"
+      ],
+      "verifiesCompetency": "comp-k8s-02-yaml"
+    },
+    {
+      "id": "quiz-k8s-02-apply",
+      "question": "為何團隊日常更新設定檔都使用 kubectl apply，而不是 kubectl create？",
+      "options": [
+        "因為 create 無法讀取 .yaml 檔案",
+        "因為 create 遇同名資源會報 AlreadyExists，而 apply 具冪等性，重複執行只更新差異且不報錯",
+        "因為 apply 會跳過 kube-apiserver 直接修改機器"
+      ],
+      "answer": 1,
+      "explanation": "聲明式的 kubectl apply 具備冪等性，不論新建或重複套用差異都會收斂到一致狀態，不會因同名而報錯。",
+      "testsConcepts": [
+        "declarative-approach",
+        "kubectl-create",
+        "kubectl-apply",
+        "apply-idempotency"
+      ],
+      "verifiesCompetency": "comp-k8s-02-idempotent"
+    },
+    {
+      "id": "quiz-k8s-02-declarative",
+      "question": "「只寫出想要的目標結果，交由系統自行決定該新建或修補差異」屬於哪一種管理方式？",
+      "options": [
+        "聲明式（declarative）",
+        "純手動逐台登入",
+        "命令式重複建立（create）"
+      ],
+      "answer": 0,
+      "explanation": "聲明式只描述目標期望狀態，並搭配 kubectl apply 交由系統收斂差異。",
+      "testsConcepts": [
+        "declarative-approach",
+        "kubectl-create",
+        "kubectl-apply"
+      ],
+      "verifiesCompetency": "comp-k8s-02-declarative"
+    }
+  ],
+  "diagram": {
+    "title": "YAML 四大頂層欄位與套用流程",
+    "nodes": [
+      {
+        "id": "yaml",
+        "label": "app.yaml",
+        "subLabel": "兩格空白縮排",
+        "termId": "yaml",
+        "role": "container",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "api",
+        "label": "apiVersion",
+        "subLabel": "規格版本",
+        "termId": "api-version",
+        "role": "code",
+        "parentId": "yaml",
+        "revealAtTurn": "d3"
+      },
+      {
+        "id": "kind",
+        "label": "kind:",
+        "subLabel": "資源類型",
+        "termId": "kind-field",
+        "role": "code",
+        "parentId": "yaml",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "meta",
+        "label": "metadata:",
+        "subLabel": "名稱與標記",
+        "termId": "metadata-field",
+        "role": "code",
+        "parentId": "yaml",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "spec",
+        "label": "spec:",
+        "subLabel": "期望狀態",
+        "termId": "spec-field",
+        "role": "code",
+        "parentId": "yaml",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "cli",
+        "label": "kubectl",
+        "subLabel": "create / apply",
+        "termId": "kubectl",
+        "role": "control",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "apiserver",
+        "label": "kube-apiserver",
+        "subLabel": "總入口驗證",
+        "termId": "kube-apiserver",
+        "role": "control",
+        "revealAtTurn": "d3"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-spec",
+        "from": "spec",
+        "to": "apiserver",
+        "verb": "描述期望狀態",
+        "flowStyle": "data",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "e-read",
+        "from": "yaml",
+        "to": "cli",
+        "verb": "讀取設定檔",
+        "flowStyle": "data",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "e-create",
+        "from": "cli",
+        "to": "apiserver",
+        "verb": "create 新建",
+        "flowStyle": "warn",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "e-apply",
+        "from": "cli",
+        "to": "apiserver",
+        "verb": "apply 冪等套用",
+        "flowStyle": "control",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "yaml-four-fields-inspect",
+        "nodeIds": [
+          "yaml",
+          "api",
+          "kind",
+          "meta",
+          "spec"
+        ],
+        "edgeIds": [
+          "e-spec"
+        ],
+        "state": "active",
+        "note": "四大頂層欄位：apiVersion / kind / metadata / spec"
+      },
+      {
+        "cardId": "create-already-exists-demo",
+        "nodeIds": [
+          "cli",
+          "apiserver"
+        ],
+        "edgeIds": [
+          "e-create"
+        ],
+        "state": "broken",
+        "note": "重複執行 create 觸發 AlreadyExists 衝突"
+      },
+      {
+        "cardId": "apply-yaml-live",
+        "nodeIds": [
+          "yaml",
+          "cli",
+          "apiserver",
+          "spec"
+        ],
+        "edgeIds": [
+          "e-read",
+          "e-apply"
+        ],
+        "state": "ok",
+        "note": "聲明式 apply 僅套用差異，重複執行結果一致"
+      }
+    ]
+  }
+}

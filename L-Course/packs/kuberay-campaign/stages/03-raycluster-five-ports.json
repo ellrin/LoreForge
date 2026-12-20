@@ -1,0 +1,409 @@
+{
+  "id": "kr-03-raycluster-five-ports",
+  "order": 3,
+  "isSide": false,
+  "title": "RayCluster 五大標準埠與 Issue #3245 動機",
+  "chapterRef": "KubeRay · 第 3 節",
+  "summary": "逐一釐清 Head Service 上五個標準連接埠的名稱與用途，推導出為何需要由 Operator 自動補齊預設埠。",
+  "skippable": false,
+  "rewardXp": 180,
+  "badge": "port-cartographer",
+  "prerequisites": [
+    "def_raycluster",
+    "def_head_node",
+    "def_head_service",
+    "lemma_headless_head_discovery"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-kr03-five-ports",
+      "statement": "熟記 Head Service 五大標準埠的名稱、埠號與各自負責的流量。",
+      "requiresTerms": ["def_port_gcs", "def_port_dashboard", "def_port_client", "def_port_metrics", "def_port_serve"],
+      "masteryCriterion": "能正確配對 gcs-server、dashboard、client、metrics 與 serve 的埠號與功能。"
+    },
+    {
+      "id": "comp-kr03-issue-3245",
+      "statement": "解釋為何手動重複宣告五個預設埠是錯誤來源，以及 Issue #3245 的核心目標。",
+      "requiresTerms": ["theorem_issue_3245_motivation", "def_head_service"],
+      "masteryCriterion": "能說明「Operator 自動補齊標準預設埠」如何消除範例 YAML 樣板並降低漏設風險。"
+    }
+  ],
+  "initialScene": "ports-partial",
+  "initialMonitorTitle": "HEAD SERVICE · 連接埠盤點",
+  "initialMonitorCode": "前置條件：\n  - RayCluster 包含 1 個 Head Pod 與 Worker Pods\n  - Head Service 透過 Headless DNS 指向 Head Pod\n  - PublishNotReadyAddresses 讓 Worker 啟動早期就能解析 Head IP\n\n本節問題：\n  解析到 Head IP 之後，不同類型的流量分別要敲哪扇門（port）？",
+  "diagram": {
+    "title": "Head Service 五大標準埠對應",
+    "nodes": [
+      {
+        "id": "head-svc",
+        "label": "Head Service",
+        "subLabel": "五個標準入口",
+        "termId": "def_head_service",
+        "role": "container",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "p-gcs",
+        "label": "gcs-server",
+        "subLabel": ":6379",
+        "termId": "def_port_gcs",
+        "role": "control",
+        "parentId": "head-svc",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "p-dash",
+        "label": "dashboard",
+        "subLabel": ":8265",
+        "termId": "def_port_dashboard",
+        "role": "network",
+        "parentId": "head-svc",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "p-client",
+        "label": "client",
+        "subLabel": ":10001",
+        "termId": "def_port_client",
+        "role": "network",
+        "parentId": "head-svc",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "p-metrics",
+        "label": "metrics",
+        "subLabel": ":8080",
+        "termId": "def_port_metrics",
+        "role": "storage",
+        "parentId": "head-svc",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "p-serve",
+        "label": "serve",
+        "subLabel": ":8000",
+        "termId": "def_port_serve",
+        "role": "network",
+        "parentId": "head-svc",
+        "revealAtTurn": "d10"
+      },
+      {
+        "id": "head-pod",
+        "label": "Head Pod",
+        "subLabel": "主控容器",
+        "termId": "def_head_node",
+        "role": "workload",
+        "revealAtTurn": "d1"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-gcs",
+        "from": "p-gcs",
+        "to": "head-pod",
+        "verb": "6379 節點協調",
+        "flowStyle": "control",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "e-dash",
+        "from": "p-dash",
+        "to": "head-pod",
+        "verb": "8265 管理 API",
+        "flowStyle": "network",
+        "revealAtTurn": "d4"
+      },
+      {
+        "id": "e-client",
+        "from": "p-client",
+        "to": "head-pod",
+        "verb": "10001 遠端連線",
+        "flowStyle": "network",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "e-metrics",
+        "from": "p-metrics",
+        "to": "head-pod",
+        "verb": "8080 指標抓取",
+        "flowStyle": "data",
+        "revealAtTurn": "d8"
+      },
+      {
+        "id": "e-serve",
+        "from": "p-serve",
+        "to": "head-pod",
+        "verb": "8000 推論流量",
+        "flowStyle": "network",
+        "revealAtTurn": "d10"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "kr-03-inspect-missing-ports",
+        "nodeIds": ["p-gcs", "p-dash", "p-client"],
+        "edgeIds": ["e-gcs", "e-dash", "e-client"],
+        "state": "warn",
+        "note": "僅宣告部分埠時存在預設缺漏風險"
+      },
+      {
+        "cardId": "kr-03-verify-five-ports",
+        "nodeIds": ["head-svc", "p-gcs", "p-dash", "p-client", "p-metrics", "p-serve"],
+        "edgeIds": ["e-gcs", "e-dash", "e-client", "e-metrics", "e-serve"],
+        "state": "ok",
+        "note": "五大標準預設埠已全部對齊"
+      }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_head_service", "lemma_headless_head_discovery"],
+      "causalBridge": "上一節解決了「怎麼找到 Head Pod IP」，這一節進一步解決「各類流量要連往哪個埠號」。",
+      "text": "運算節點與外部工具透過 Head Service 找到主控節點的位址後，還需要對準正確的連接埠。接下來我們一個一個把 Head Service 的五個標準埠拆解清楚。",
+      "sceneAction": "ports-partial",
+      "highlightLines": [1, 2, 3]
+    },
+    {
+      "id": "d2",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": ["def_port_gcs"],
+      "derivedFrom": ["def_head_service"],
+      "causalBridge": "叢集運作的第一步是節點註冊與中繼資料協調，先定義最底層的控制埠。",
+      "text": "第一個是 **`6379` 埠**，官方標準名稱為 **`gcs-server`**（Global Control Store）。它負責叢集內所有節點的註冊與中繼資料協調，是 Ray 叢集的核心神經中樞。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "PORT 1/5 · gcs-server (6379)",
+      "monitorCode": "1. gcs-server : 6379   # Global Control Store（節點註冊與協調）",
+      "highlightLines": [1]
+    },
+    {
+      "id": "d3",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_port_gcs"],
+      "causalBridge": "底層節點註冊好之後，開發者需要介面來觀察叢集狀態與提交任務。",
+      "text": "叢集內部透過協調埠彼此溝通；那工程師想從瀏覽器查看叢集狀態，或透過 HTTP API 提交任務時，要連哪裡？",
+      "sceneAction": "ports-partial"
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": ["def_port_dashboard"],
+      "derivedFrom": ["def_head_service"],
+      "causalBridge": "定義提供視覺化介面與任務提交 API 的管理埠。",
+      "text": "第二個是 **`8265` 埠**（名稱 `dashboard`），提供 **Ray Dashboard** 網頁介面以及 Job Submission HTTP API。查看資源狀態與自動化提交任務都會用到它。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "PORT 2/5 · dashboard (8265)",
+      "monitorCode": "1. gcs-server : 6379   # Global Control Store\n2. dashboard  : 8265   # Ray Dashboard 與 Job Submission HTTP API",
+      "highlightLines": [2]
+    },
+    {
+      "id": "d5",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_port_dashboard"],
+      "causalBridge": "除了網頁與 HTTP 提交，有時開發者會想直接從本機程式連線到遠端叢集。",
+      "text": "如果不想每次都打包送出 HTTP 請求，而是想從開發機直接把遠端 RayCluster 當作互動式運算後端連線，還需要第三個入口。",
+      "sceneAction": "ports-partial"
+    },
+    {
+      "id": "d6",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": ["def_port_client"],
+      "derivedFrom": ["def_head_service"],
+      "causalBridge": "定義供遠端開發者直連叢集的用戶端埠。",
+      "text": "第三個是 **`10001` 埠**（名稱 `client`），專供遠端開發者透過 **Ray Client** 連線至叢集，適合互動式開發與除錯。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "PORT 3/5 · client (10001)",
+      "monitorCode": "1. gcs-server : 6379   # Global Control Store\n2. dashboard  : 8265   # Ray Dashboard\n3. client     : 10001  # Ray Client 遠端連線",
+      "highlightLines": [3],
+      "socratic": {
+        "prompt": "如果團隊想透過 CI/CD 管線打 HTTP API 提交批次任務，且同時要在網頁上檢視執行進度，必須確保 Head Service 有暴露哪一個埠？",
+        "testsConcepts": ["def_port_gcs", "def_port_dashboard", "def_port_client"],
+        "choices": [
+          {
+            "label": "8265（Ray Dashboard / Job Submission API）",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "正確。8265 同時承載網頁介面與 HTTP 任務提交 API。",
+            "sceneAction": "ports-partial"
+          },
+          {
+            "label": "10001（Ray Client）",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "10001 是給互動式 Ray Client 連線用的；網頁與 HTTP 任務提交走的是 8265。",
+            "sceneAction": "ports-partial"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d7",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_port_client"],
+      "causalBridge": "除了控制、管理與連線，正式環境還需要可觀測性指標。",
+      "text": "功能都通了之後，維運團隊一定會需要監控 CPU、記憶體與任務延遲等數據，這需要獨立的指標埠。",
+      "sceneAction": "ports-partial"
+    },
+    {
+      "id": "d8",
+      "speaker": "lin",
+      "nodeKind": "definition",
+      "introduces": ["def_port_metrics"],
+      "derivedFrom": ["def_head_service"],
+      "causalBridge": "定義暴露監控指標的標準埠。",
+      "text": "第四個是 **`8080` 埠**（名稱 `metrics`），用來暴露 **Prometheus Metrics** 監控指標，讓監控系統定期抓取叢集健康數據。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "PORT 4/5 · metrics (8080)",
+      "monitorCode": "1. gcs-server : 6379   # Global Control Store\n2. dashboard  : 8265   # Ray Dashboard\n3. client     : 10001  # Ray Client\n4. metrics    : 8080   # Prometheus Metrics",
+      "highlightLines": [4]
+    },
+    {
+      "id": "d9",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_port_metrics"],
+      "causalBridge": "最後一個標準埠對應線上模型推論的 HTTP 流量。",
+      "text": "前面四個分別負責協調、管理、開發連線與監控；如果叢集要對外提供線上模型推論服務，還少最後一個入口。",
+      "sceneAction": "ports-partial"
+    },
+    {
+      "id": "d10",
+      "speaker": "kai",
+      "nodeKind": "definition",
+      "introduces": ["def_port_serve"],
+      "derivedFrom": ["def_head_service"],
+      "causalBridge": "定義接收模型推論流量的標準埠。",
+      "text": "第五個是 **`8000` 埠**（名稱 `serve`），用來接收 **Ray Serve** 對外的模型推論 HTTP 流量。",
+      "sceneAction": "ports-all-healthy",
+      "monitorTitle": "PORT 5/5 · serve (8000)",
+      "monitorCode": "1. gcs-server : 6379   # Global Control Store\n2. dashboard  : 8265   # Ray Dashboard\n3. client     : 10001  # Ray Client\n4. metrics    : 8080   # Prometheus Metrics\n5. serve      : 8000   # Ray Serve 推論流量",
+      "highlightLines": [5]
+    },
+    {
+      "id": "d11",
+      "speaker": "yu",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_port_gcs", "def_port_dashboard", "def_port_client", "def_port_metrics", "def_port_serve"],
+      "causalBridge": "五個標準埠幾乎是每個叢集都會用到的固定組合，手動逐份 YAML 宣告帶來了明顯的維護負擔。",
+      "text": "這五個埠號其實非常固定，但在過去的範例裡，幾乎每一份 RayCluster YAML 都得把這五段 port 設定重新複製貼上一次。只要漏寫一行，對應功能就連不上。",
+      "sceneAction": "ports-partial"
+    },
+    {
+      "id": "d12",
+      "speaker": "lin",
+      "nodeKind": "theorem",
+      "introduces": ["theorem_issue_3245_motivation"],
+      "derivedFrom": ["def_port_gcs", "def_port_dashboard", "def_port_client", "def_port_metrics", "def_port_serve"],
+      "causalBridge": "由五個標準預設埠的高度固定性，推導出 KubeRay 社群提出改進議題的根本動機。",
+      "text": "這正是社群提出 **Issue #3245** 的核心動機：既然這五個埠是標準預設值，當使用者未在 **`container.ports`**（容器宣告的連接埠清單）手動宣告，**或僅宣告了部分埠**時，Operator 就應該主動補齊缺少的標準預設埠。既有的空清單情境雖會套用預設值，但只宣告部分埠時仍會出現缺口；統一補齊才能消除範例 YAML 的重複樣板並降低漏設錯誤。",
+      "sceneAction": "ports-all-healthy",
+      "monitorTitle": "THEOREM · Issue #3245 核心動機",
+      "monitorCode": "已知：6379 / 8265 / 10001 / 8080 / 8000 為固定標準埠\n問題：僅宣告部分 container.ports 時缺少其餘預設埠\n結論（Issue #3245）：\n  若使用者未宣告（或僅宣告部分）container.ports，\n  Operator 應自動補齊缺少的標準預設埠。",
+      "highlightLines": [3, 4, 5],
+      "socratic": {
+        "prompt": "從 Issue #3245 的推導來看，Operator 自動補齊這五個標準預設埠最主要解決了什麼問題？",
+        "testsConcepts": ["theorem_issue_3245_motivation", "def_port_gcs", "def_port_dashboard"],
+        "choices": [
+          {
+            "label": "減少每份 YAML 重複手寫五段預設 port 的樣板，並降低因漏寫而連線失敗的風險",
+            "isCorrect": true,
+            "replySpeaker": "kai",
+            "replyText": "沒錯。這就是整個專訓主線要一路解決的真實問題。",
+            "sceneAction": "ports-all-healthy"
+          },
+          {
+            "label": "取消 Head Service 上的所有連接埠限制，改用隨機埠號",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "隨機埠號會讓用戶端與監控系統無所適從；重點是把固定標準的五個預設埠交給 Operator 自動補齊。",
+            "sceneAction": "ports-partial"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d13",
+      "speaker": "kai",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_issue_3245_motivation"],
+      "causalBridge": "動機與五個埠的規格都已對齊，接下來先檢視缺漏狀態，再驗證五埠對齊結果。",
+      "text": "我們先把缺漏狀態與五個標準埠的完整對照走一遍，把這份規格記牢，後續所有資源與程式碼改動都會圍繞這組預設埠展開。",
+      "sceneAction": "ports-partial"
+    }
+  ],
+  "handCardIds": ["kr-03-inspect-missing-ports", "kr-03-verify-five-ports"],
+  "playPromptSpeaker": "kai",
+  "playPromptText": "先觀察未宣告 ports 時的缺漏風險，再逐一對齊五個標準埠與 Issue #3245 目標。",
+  "winConditions": [
+    { "id": "wc-partial", "label": "比對未宣告 ports 時的缺漏狀態", "type": "flag_set", "target": "kr03_saw_partial" },
+    { "id": "wc-five", "label": "對齊 RayCluster 五大標準埠", "type": "flag_set", "target": "rc_ports_ok" }
+  ],
+  "clearSpeaker": "lin",
+  "clearMessage": "五大標準埠與 Issue #3245 動機都已確立。接著我們看建立在 RayCluster 之上的兩種高階資源，了解這項改動會波及哪些使用情境。",
+  "manual": {
+    "overview": "RayCluster 的 Head Service 預設承載五種標準流量：6379（gcs-server）、8265（dashboard）、10001（client）、8080（metrics）與 8000（serve）。Issue #3245 的核心動機，就是在使用者未手動宣告 container.ports（或僅宣告了部分埠）時由 Operator 自動補齊缺少的預設埠。",
+    "keyCodeTitle": "RayCluster Head Service 五大標準埠對照表",
+    "keyCode": "ports:\n  - name: gcs-server\n    port: 6379        # Global Control Store\n  - name: dashboard\n    port: 8265        # Ray Dashboard & Job API\n  - name: client\n    port: 10001       # Ray Client 遠端連線\n  - name: metrics\n    port: 8080        # Prometheus Metrics\n  - name: serve\n    port: 8000        # Ray Serve 推論流量",
+    "cheatSheet": [
+      { "term": "gcs-server (6379)", "meaning": "Global Control Store，節點註冊與中繼資料協調", "example": "port: 6379" },
+      { "term": "dashboard (8265)", "meaning": "Ray Dashboard 網頁與 Job Submission HTTP API", "example": "port: 8265" },
+      { "term": "client (10001)", "meaning": "Ray Client 遠端互動式連線", "example": "port: 10001" },
+      { "term": "metrics (8080)", "meaning": "暴露 Prometheus Metrics 監控指標", "example": "port: 8080" },
+      { "term": "serve (8000)", "meaning": "Ray Serve 模型推論 HTTP 流量", "example": "port: 8000" }
+    ],
+    "misconceptions": [
+      {
+        "myth": "6379 是給一般 Redis 快取業務用的，跟 Ray 叢集無關。",
+        "truth": "在 KubeRay 中，6379（gcs-server）是 Ray 的 Global Control Store，負責叢集節點註冊與中繼資料協調。"
+      }
+    ],
+    "refs": [
+      "https://github.com/ray-project/kuberay/issues/3245"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "q-kr-03-1",
+      "question": "以下哪一組「埠號與用途」的配對完全正確？",
+      "options": [
+        "6379: gcs-server（節點註冊協調）、8265: dashboard（網頁與任務 API）、8000: serve（模型推論）",
+        "6379: serve（模型推論）、8265: metrics（Prometheus 監控）、8000: client（遠端連線）",
+        "10001: gcs-server、8080: dashboard、6379: metrics",
+        "8265: gcs-server、8000: metrics、10001: serve"
+      ],
+      "answer": 0,
+      "explanation": "標準配對為：6379=gcs-server、8265=dashboard、10001=client、8080=metrics、8000=serve。",
+      "testsConcepts": ["def_port_gcs", "def_port_dashboard", "def_port_client", "def_port_metrics", "def_port_serve"],
+      "verifiesCompetency": "comp-kr03-five-ports"
+    },
+    {
+      "id": "q-kr-03-2",
+      "question": "根據 Issue #3245 的推導動機，當使用者未在 `container.ports` 手動宣告（或僅宣告了部分埠）時，KubeRay Operator 應該怎麼做？",
+      "options": [
+        "自動補齊標準預設埠，消除重複樣板並降低漏設錯誤",
+        "直接拒絕建立 RayCluster 並刪除 Head Service",
+        "只保留 8080 埠，其餘全部關閉",
+        "隨機分配五個 30000 以上的埠號"
+      ],
+      "answer": 0,
+      "explanation": "Issue #3245 希望由 Operator 主動補齊五個標準預設埠，讓使用者不必在每份 YAML 中重複宣告。",
+      "testsConcepts": ["theorem_issue_3245_motivation", "def_head_service"],
+      "verifiesCompetency": "comp-kr03-issue-3245"
+    }
+  ]
+}

@@ -1,0 +1,446 @@
+{
+  "id": "kr-09-pr3245-bug2-bug3-dedup",
+  "order": 9,
+  "isSide": false,
+  "title": "地雷 2 與地雷 3：路徑隔離與雙重去重",
+  "chapterRef": "CH 09 · service.go:217 與埠號衝突",
+  "summary": "結合先前證出的共用函式覆蓋陷阱與 append 重複埠名，推導出保護 BuildServeService（service.go:217）的隔離原則，並實作 existingNames + existingPorts 雙重去重來消除 my-gcs 這類埠號衝突。",
+  "skippable": false,
+  "rewardXp": 200,
+  "badge": "dedup-architect",
+  "prerequisites": [
+    "theorem_bug1_append_dup",
+    "theorem_shared_helper_trap",
+    "def_build_serve_service",
+    "def_get_ports_from_cluster",
+    "def_port_gcs",
+    "def_get_service_ports",
+    "def_serve_service",
+    "def_common_service_go",
+    "def_custom_head_service"
+  ],
+  "exitCompetencies": [
+    {
+      "id": "comp-kr09-bug2-isolate",
+      "statement": "推導為何預設埠補齊必須隔離在主控路徑，以保護 BuildServeService（service.go:217）。",
+      "requiresTerms": [
+        "theorem_bug2_protect_serve",
+        "theorem_shared_helper_trap",
+        "def_build_serve_service"
+      ],
+      "masteryCriterion": "能指出直接修改共用預設函式會如何觸發 BuildServeService 的靜默覆蓋。"
+    },
+    {
+      "id": "comp-kr09-dual-dedup",
+      "statement": "設計同時維護 existingNames 與 existingPorts 兩張集合的雙重去重合併邏輯。",
+      "requiresTerms": [
+        "def_dual_dedup",
+        "theorem_bug1_append_dup"
+      ],
+      "masteryCriterion": "能寫出任一集合命中即跳過預設埠的判斷條件。"
+    },
+    {
+      "id": "comp-kr09-bug3-collision",
+      "statement": "用 my-gcs 這類自訂名稱佔用標準埠號的例子，證明只檢查名稱會導致埠號衝突。",
+      "requiresTerms": [
+        "theorem_bug3_port_number_collision",
+        "def_dual_dedup"
+      ],
+      "masteryCriterion": "能解釋名稱不同但埠號相同時，為何雙重去重會正確保留使用者設定。"
+    }
+  ],
+  "initialScene": "ports-conflict",
+  "initialMonitorTitle": "FIX DESIGN · Bugs 2 & 3",
+  "initialMonitorCode": "// 已解：地雷 1 (service.go:104 append 重複埠名)\n// 已知：共用函式覆蓋陷阱 (BuildServeService)\n// 本課目標：隔離保護 + 雙重去重",
+  "diagram": {
+    "title": "地雷 2 路徑隔離與地雷 3 雙重去重架構",
+    "nodes": [
+      {
+        "id": "svc-go",
+        "label": "common/service.go",
+        "subLabel": "核心修正邊界",
+        "termId": "def_common_service_go",
+        "role": "container",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "shared",
+        "label": "getServicePorts",
+        "subLabel": "維持原語意",
+        "termId": "def_get_service_ports",
+        "role": "code",
+        "parentId": "svc-go",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "serve-fn",
+        "label": "BuildServeService",
+        "subLabel": "L217 受保護",
+        "termId": "def_build_serve_service",
+        "role": "network",
+        "parentId": "svc-go",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "bug2",
+        "label": "隔離邊界",
+        "subLabel": "不污染 L217",
+        "termId": "theorem_bug2_protect_serve",
+        "role": "control",
+        "parentId": "svc-go",
+        "revealAtTurn": "d3"
+      },
+      {
+        "id": "custom-hs",
+        "label": "custom HeadService",
+        "subLabel": "使用者輸入 L104",
+        "termId": "def_custom_head_service",
+        "role": "network",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "dual-dedup",
+        "label": "雙重去重",
+        "subLabel": "Names || Ports",
+        "termId": "def_dual_dedup",
+        "role": "code",
+        "parentId": "svc-go",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "collision",
+        "label": "my-gcs: 6379",
+        "subLabel": "埠號衝突攔截",
+        "termId": "theorem_bug3_port_number_collision",
+        "role": "storage",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-serve-shared",
+        "from": "serve-fn",
+        "to": "shared",
+        "verb": "保持原呼叫",
+        "flowStyle": "network",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "e-bug2-serve",
+        "from": "bug2",
+        "to": "serve-fn",
+        "verb": "保護自訂清單",
+        "flowStyle": "control",
+        "revealAtTurn": "d3"
+      },
+      {
+        "id": "e-hs-dedup",
+        "from": "custom-hs",
+        "to": "dual-dedup",
+        "verb": "建集合去重",
+        "flowStyle": "data",
+        "revealAtTurn": "d6"
+      },
+      {
+        "id": "e-col-dedup",
+        "from": "collision",
+        "to": "dual-dedup",
+        "verb": "6379 命中跳過",
+        "flowStyle": "warn",
+        "revealAtTurn": "d9"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "kr-09-isolate-serve-service",
+        "edgeIds": ["e-serve-shared", "e-bug2-serve"],
+        "nodeIds": ["bug2", "serve-fn", "shared"],
+        "state": "ok",
+        "note": "BuildServeService (L217) 維持零污染隔離"
+      },
+      {
+        "cardId": "kr-09-apply-dual-dedup",
+        "edgeIds": ["e-hs-dedup", "e-col-dedup"],
+        "nodeIds": ["dual-dedup", "collision"],
+        "state": "ok",
+        "note": "existingNames || existingPorts 攔截 my-gcs: 6379"
+      }
+    ]
+  },
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "lin",
+      "text": "上一課我們拆解了 service.go:104 的 append 重複埠名。現在把兩條線索接起來：我們同時知道 getPortsFromCluster / getDefaultPorts 的讀取機制，也證過了共用函式覆蓋陷阱。接下來要解決剩下的兩個地雷。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug1_append_dup", "theorem_shared_helper_trap", "def_get_ports_from_cluster"],
+      "causalBridge": "",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "CHECKLIST · Remaining Two Traps",
+      "monitorCode": "[v] 地雷 1：service.go:104 append 重複埠名\n[?] 地雷 2：BuildServeService 會不會被誤傷？\n[?] 地雷 3：只檢查名稱真的不會撞埠嗎？",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d2",
+      "speaker": "yu",
+      "text": "先看地雷 2。如果有人想圖方便，直接在底層共用函式裡把 getDefaultPorts 的全部預設值硬塞進回傳 map，它看起來能一口氣補齊預設埠，但別忘了另一邊還有 BuildServeService。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_shared_helper_trap", "def_build_serve_service", "def_get_ports_from_cluster"],
+      "causalBridge": "檢驗「直接改共用 helper」的方案是否會再次觸發共用函式覆蓋陷阱。",
+      "sceneAction": "service-disconnected",
+      "monitorTitle": "RISK · Contaminating Shared Helper",
+      "monitorCode": "// 錯誤做法：在底層共用函式永遠補齊 getDefaultPorts()\n// 受害者：BuildServeService 的自訂合併分支\n// 結果：觸發靜默覆蓋！",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d3",
+      "speaker": "kai",
+      "text": "因此得到第二個定理「保護 BuildServeService」：預設埠補齊的動作必須隔離在主控節點服務自己的路徑裡，維持共用讀取函式的原本語意，避免污染 service.go:217 的 BuildServeService 呼叫，進而引發自訂推論服務的靜默覆蓋。",
+      "nodeKind": "theorem",
+      "introduces": ["theorem_bug2_protect_serve"],
+      "derivedFrom": ["theorem_shared_helper_trap", "def_build_serve_service"],
+      "causalBridge": "由已證的共用函式覆蓋陷阱直接推導出 service.go:217 的隔離保護定理。",
+      "sceneAction": "service-connected",
+      "monitorTitle": "THEOREM · Bug 2: Protect BuildServeService (L217)",
+      "monitorCode": "// 隔離原則：\n// 1. 共用讀取函式維持原本行為，不硬塞預設 serving 埠\n// 2. service.go:217 的 BuildServeService 完整保留使用者自訂清單\n// 3. 預設埠補齊只作用在主控服務路徑",
+      "highlightLines": [2, 3, 4]
+    },
+    {
+      "id": "d4",
+      "speaker": "lin",
+      "text": "確認一下這個隔離邏輯。為什麼我們寧可把補齊動作寫在主控路徑，也不要只改底層共用函式？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug2_protect_serve", "theorem_shared_helper_trap"],
+      "causalBridge": "在進入地雷 3 之前，驗證學習者是否真正掌握隔離設計的動機。",
+      "socratic": {
+        "prompt": "根據「保護 BuildServeService」定理，把預設埠補齊隔離出共用函式的主要原因是什麼？",
+        "testsConcepts": ["theorem_bug2_protect_serve", "theorem_shared_helper_trap"],
+        "choices": [
+          {
+            "label": "防止 service.go:217 的 BuildServeService 拿到非空的預設清單而靜默覆蓋使用者自訂設定",
+            "isCorrect": true,
+            "replySpeaker": "kai",
+            "replyText": "正確。把修改邊界鎖定在主控路徑，就能讓 BuildServeService 的既有行為零回歸。"
+          },
+          {
+            "label": "因為 Go 語言不允許在同一個檔案裡呼叫兩個函式",
+            "isCorrect": false,
+            "replySpeaker": "yu",
+            "replyText": "Go 沒有這個限制，真正的原因是共用函式會讓兩條路徑互相污染。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d5",
+      "speaker": "yu",
+      "text": "好，地雷 2 的邊界鎖定了。接著把注意力拉回主控路徑的合併函式：假設我們已經為了避免 append 重複埠名，建了一張「已存在名稱」的 map。這樣就真的安全無虞了嗎？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug1_append_dup", "def_get_ports_from_cluster"],
+      "causalBridge": "挑戰「單純用名稱去重就足夠」的直覺假設，引出雙重去重的必要性。",
+      "sceneAction": "ports-partial",
+      "monitorTitle": "QUESTION · Is Name-Only Dedup Enough?",
+      "monitorCode": "// 使用者自訂埠：Name = \"custom-alias\", Port = 6379\n// 預設清單項目：  Name = \"gcs-server\",   Port = 6379\n// 如果只檢查 Name 是否存在 -> 會發生什麼事？",
+      "highlightLines": [1, 2, 3]
+    },
+    {
+      "id": "d6",
+      "speaker": "lin",
+      "text": "答案是不夠。K8s Service 的每一組埠，不只名稱不能重複，埠號本身也必須受控。因此正確的設計是「雙重去重」：無論是合併 custom HeadService 在 service.go:104 的既有埠清單，還是對照容器宣告的 ports，都先用 Go 的 map[...]bool 當作查找集合，同時建立記錄埠名稱的 existingNames，以及記錄埠號的 existingPorts。",
+      "nodeKind": "definition",
+      "introduces": ["def_dual_dedup"],
+      "derivedFrom": ["theorem_bug1_append_dup", "def_port_gcs", "axiom_service"],
+      "causalBridge": "為了解決名稱與埠號兩種維度的重複，定義 existingNames + existingPorts 雙重去重。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "DEF · Dual Deduplication",
+      "monitorCode": "existingNames := map[string]bool{}\nexistingPorts := map[int32]bool{}\nfor _, p := range existing {\n    existingNames[p.Name] = true\n    existingPorts[p.Port] = true\n}",
+      "highlightLines": [1, 2, 4, 5]
+    },
+    {
+      "id": "d7",
+      "speaker": "kai",
+      "text": "看這個邏輯的判斷式：在合併既有埠（包含容器宣告的 ports 與 L104 的自訂 Service 埠清單）時，對每一個來自 getDefaultPorts 的預設項目，只要 existingNames[name] 命中「或者」existingPorts[port] 命中，就立刻 continue 跳過，把該位置保留給使用者的設定。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_dual_dedup", "def_port_gcs", "def_get_ports_from_cluster"],
+      "causalBridge": "把 existingNames 與 existingPorts 兩張集合組成具體的 continue 判斷條件。",
+      "sceneAction": "ports-all-healthy",
+      "monitorTitle": "GUARD · Skip If Either Set Matches",
+      "monitorCode": "for name, port := range getDefaultPorts() {\n    if existingNames[name] || existingPorts[port] {\n        continue // 名稱或埠號任一已存在即保留使用者設定\n    }\n    // 僅補入完全不衝突的預設埠\n}",
+      "highlightLines": [2, 3]
+    },
+    {
+      "id": "d8",
+      "speaker": "yu",
+      "text": "我們帶一個真實的邊界案例進去跑一遍。想像某個團隊為了符合內部命名規範，把控制中樞的埠自行取了一個客製別名，但埠號依然綁在標準的 gcs-server 埠 6379 上。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_dual_dedup"],
+      "causalBridge": "準備用具體的反例來驗證單一集合去重的失效與雙重去重的必要性。",
+      "sceneAction": "ports-conflict",
+      "monitorTitle": "EDGE CASE · Custom Name on Standard Port",
+      "monitorCode": "// 使用者輸入：\n//   Name: \"custom-alias\", Port: 6379\n// 檢查 existingNames[\"gcs-server\"] -> false (名稱不同！)\n// 檢查 existingPorts[6379]         -> true  (埠號相同！)",
+      "highlightLines": [2, 3, 4]
+    },
+    {
+      "id": "d9",
+      "speaker": "kai",
+      "text": "這就證出了第三個定理「埠號衝突」：若使用者定義了自訂名稱例如 my-gcs 並佔用了 6379，只檢查名稱的合併邏輯會判定 gcs-server 未重複，因而錯誤地把 gcs-server: 6379 再補進去，造成 my-gcs 與 gcs-server 搶同一個 6379 埠的埠號衝突。唯有用 existingNames || existingPorts 的雙重去重，才能完全防堵這個漏洞。",
+      "nodeKind": "theorem",
+      "introduces": ["theorem_bug3_port_number_collision"],
+      "derivedFrom": ["def_dual_dedup", "def_port_gcs", "def_get_ports_from_cluster"],
+      "causalBridge": "藉由 my-gcs 反例推導單一檢查的盲點，正式證出埠號衝突定理。",
+      "sceneAction": "ports-conflict",
+      "monitorTitle": "THEOREM · Bug 3: Port Number Collision",
+      "monitorCode": "// 單重去重（只查名稱）：\n//   \"my-gcs\" != \"gcs-server\" => 誤補 gcs-server: 6379 => 埠號衝突！\n// 雙重去重（existingNames || existingPorts）：\n//   existingPorts[6379] == true => 正確跳過，保留 my-gcs: 6379",
+      "highlightLines": [2, 4]
+    },
+    {
+      "id": "d10",
+      "speaker": "lin",
+      "text": "用一次快問確認這個雙重判斷式。如果條件寫成 &&（且）而不是 ||（或），會發生什麼事？",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["def_dual_dedup", "theorem_bug3_port_number_collision"],
+      "causalBridge": "從布林運算子的角度確認學習者掌握 || 的正確性。",
+      "socratic": {
+        "prompt": "使用者定義了 my-gcs: 6379（佔用 6379，但名稱不是 gcs-server）。若雙重去重誤寫成 existingNames[name] && existingPorts[port]，結果會如何？",
+        "testsConcepts": ["def_dual_dedup", "theorem_bug3_port_number_collision"],
+        "choices": [
+          {
+            "label": "因為名稱沒命中導致整個條件為 false，仍然會誤補 gcs-server: 6379 並引發埠號衝突",
+            "isCorrect": true,
+            "replySpeaker": "lin",
+            "replyText": "精準。只要「名稱或埠號任一重複」就必須跳過，所以一定要用 ||。"
+          },
+          {
+            "label": "會自動把 my-gcs 重新命名為標準名稱",
+            "isCorrect": false,
+            "replySpeaker": "kai",
+            "replyText": "這段程式碼不會改寫使用者名稱，條件錯誤只會讓 continue 沒觸發而造成埠號衝突。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d11",
+      "speaker": "yu",
+      "text": "把三個地雷排在一起看，整個架構就非常乾淨了：service.go:104 不再無條件 append、service.go:217 的 BuildServeService 保持隔離零污染、合併時以 existingNames || existingPorts 做到雙重去重。",
+      "nodeKind": "transition",
+      "introduces": [],
+      "derivedFrom": ["theorem_bug1_append_dup", "theorem_bug2_protect_serve", "theorem_bug3_port_number_collision"],
+      "causalBridge": "整合三個定理形成完整的程式碼修正規格。",
+      "sceneAction": "ports-all-healthy",
+      "monitorTitle": "COMPLETE · All 3 Code Bugs Addressed",
+      "monitorCode": "[v] Bug 1: service.go:104 改為先檢查再補入\n[v] Bug 2: 保護 BuildServeService (service.go:217)\n[v] Bug 3: existingNames || existingPorts 雙重去重",
+      "highlightLines": [1, 2, 3]
+    }
+  ],
+  "handCardIds": [
+    "kr-09-isolate-serve-service",
+    "kr-09-apply-dual-dedup"
+  ],
+  "playPromptSpeaker": "lin",
+  "playPromptText": "套用地雷 2 的 BuildServeService 隔離保護，以及地雷 3 的雙重去重判斷。",
+  "winConditions": [
+    {
+      "id": "wc-kr09-fix-bug2",
+      "label": "隔離主控路徑與 BuildServeService（service.go:217）",
+      "type": "flag_set",
+      "target": "fixed_bug2"
+    },
+    {
+      "id": "wc-kr09-fix-bug3",
+      "label": "套用 existingNames 與 existingPorts 雙重去重",
+      "type": "flag_set",
+      "target": "fixed_bug3"
+    }
+  ],
+  "clearSpeaker": "kai",
+  "clearMessage": "三個程式碼地雷都已從原理到實作規格完整封堵。最後一課，我們會整理範例 YAML 與命名對齊，並建立總驗收測試矩陣。",
+  "manual": {
+    "overview": "本課解決剩餘兩個審查地雷：地雷 2 是將預設埠補齊隔離在主控路徑以保護 BuildServeService (service.go:217)；地雷 3 是透過 existingNames 與 existingPorts 的雙重去重（以 Go map[...]bool 實作查找集合），避免像 my-gcs: 6379 這類自訂名稱佔用標準埠號時與 gcs-server: 6379 發生埠號衝突。",
+    "keyCodeTitle": "Dual Deduplication Merge Pattern",
+    "keyCode": "existingNames := make(map[string]bool)\nexistingPorts := make(map[int32]bool)\nfor _, p := range existing {\n\texistingNames[p.Name] = true\n\texistingPorts[p.Port] = true\n}\nfor name, port := range getDefaultPorts() {\n\tif existingNames[name] || existingPorts[port] {\n\t\tcontinue // 名稱或埠號任一已存在，保留使用者設定\n\t}\n\t// 補入預設 ServicePort\n}",
+    "cheatSheet": [
+      {
+        "term": "保護 BuildServeService",
+        "meaning": "維持共用讀取函式語意不變，避免影響 service.go:217",
+        "example": "防止靜默覆蓋使用者自訂的推論服務埠清單"
+      },
+      {
+        "term": "existingNames / existingPorts",
+        "meaning": "雙重去重用的兩張布林查找集合",
+        "example": "if existingNames[name] || existingPorts[port] { continue }"
+      },
+      {
+        "term": "my-gcs: 6379 邊界案例",
+        "meaning": "使用者以自訂名稱佔用 6379 埠的案例",
+        "example": "單靠名稱檢查會誤補 gcs-server: 6379 並造成埠號衝突"
+      }
+    ],
+    "misconceptions": [
+      {
+        "myth": "只要比對埠名稱是否重複，就足以滿足所有去重需求。",
+        "truth": "若使用者使用自訂名稱如 my-gcs 綁定標準埠號，只比對名稱仍會導致埠號衝突。"
+      },
+      {
+        "myth": "把預設埠補齊判斷改寫成 && 更嚴格。",
+        "truth": "去重需要「任一碰撞即跳過」，使用 && 會放過同名不同埠或同埠不同名的衝突。"
+      }
+    ],
+    "refs": [
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:104",
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:217-265",
+      "repos/kuberay/ray-operator/controllers/ray/common/service.go:422-444"
+    ]
+  },
+  "quizzes": [
+    {
+      "id": "quiz-kr09-1",
+      "question": "為何預設埠補齊邏輯必須隔離在主控路徑，而不能污染 service.go:217 的 BuildServeService 呼叫？",
+      "options": [
+        "因為 BuildServeService 不會讀取任何埠資訊",
+        "因為共用函式覆蓋陷阱會讓 BuildServeService 誤以為自動偵測到 serving 埠，進而靜默覆蓋使用者自訂設定",
+        "因為 Go 編譯器會拒絕同時呼叫 getDefaultPorts 與 BuildServeService",
+        "因為只有主控路徑才支援單位測試"
+      ],
+      "answer": 1,
+      "explanation": "維持共用讀取函式原語意能保護 BuildServeService (service.go:217) 的保留分支不被意外繞過。",
+      "testsConcepts": ["theorem_bug2_protect_serve", "theorem_shared_helper_trap", "def_build_serve_service"],
+      "verifiesCompetency": "comp-kr09-bug2-isolate"
+    },
+    {
+      "id": "quiz-kr09-2",
+      "question": "實作雙重去重時，跳過某個預設埠的正確條件式為何？",
+      "options": [
+        "if existingNames[name] && existingPorts[port]",
+        "if existingNames[name] || existingPorts[port]",
+        "if !existingNames[name] && existingPorts[port]",
+        "if len(existingNames) == 0"
+      ],
+      "answer": 1,
+      "explanation": "無論是埠名稱重複還是埠號已被佔用，都必須跳過預設補入以保留使用者設定，因此使用 logical OR (||)。",
+      "testsConcepts": ["def_dual_dedup", "theorem_bug1_append_dup"],
+      "verifiesCompetency": "comp-kr09-dual-dedup"
+    },
+    {
+      "id": "quiz-kr09-3",
+      "question": "使用者定義了自訂名稱 my-gcs: 6379。若只檢查 existingNames 會發生什麼問題？",
+      "options": [
+        "系統會自動刪除 my-gcs",
+        "會判定 gcs-server 不存在而誤補 gcs-server: 6379，造成兩個不同名稱佔用同一個 6379 埠的埠號衝突",
+        "不會有任何問題，因為名稱不同就能共用",
+        "BuildServeService 會自動幫忙去重"
+      ],
+      "answer": 1,
+      "explanation": "這正是地雷 3（埠號衝突）：名稱不同但埠號重疊時，必須依靠 existingPorts 集合攔截。",
+      "testsConcepts": ["theorem_bug3_port_number_collision", "def_dual_dedup"],
+      "verifiesCompetency": "comp-kr09-bug3-collision"
+    }
+  ]
+}

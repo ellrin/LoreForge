@@ -1,0 +1,276 @@
+{
+  "id": "tpl-01-starter",
+  "order": 1,
+  "isSide": false,
+  "title": "複製模板建立新主題課程包",
+  "chapterRef": "模組化內容包範本",
+  "summary": "示範如何在不修改引擎 TypeScript 程式碼的情況下，透過 JSON 定義主題、角色、規則與課程內容。",
+  "skippable": false,
+  "rewardXp": 100,
+  "badge": "first-pack",
+  "prerequisites": [],
+  "exitCompetencies": [
+    {
+      "id": "comp-layers",
+      "statement": "能說明課程包包含哪些設定檔，以及主題驅動與註冊表如何讓引擎與內容分離。",
+      "requiresTerms": ["campaign-pack", "theme-driver", "pack-registry", "decoupled-content-layer"],
+      "masteryCriterion": "能選出正確擴充新主題的做法並指出註冊表的作用。"
+    },
+    {
+      "id": "comp-validation",
+      "statement": "能說明 Zod Schema 如何在載入前攔截錯誤，達成零改引擎新增課程。",
+      "requiresTerms": ["zod-schema", "safe-json-load", "zero-code-new-course"],
+      "masteryCriterion": "能解釋為何修改 JSON 後需要跑結構驗證測試。"
+    }
+  ],
+  "diagram": {
+    "title": "課程包模組階層與載入驗證流",
+    "nodes": [
+      {
+        "id": "n-registry",
+        "label": "課程包註冊表",
+        "subLabel": "index.json",
+        "termId": "pack-registry",
+        "role": "network",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "n-pack",
+        "label": "課程包",
+        "subLabel": "_template/",
+        "termId": "campaign-pack",
+        "role": "container",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "n-json",
+        "label": "關卡 JSON",
+        "subLabel": "stages/*.json",
+        "termId": "json-file",
+        "role": "storage",
+        "parentId": "n-pack",
+        "revealAtTurn": "d1"
+      },
+      {
+        "id": "n-theme",
+        "label": "主題驅動",
+        "subLabel": "theme.json",
+        "termId": "theme-driver",
+        "role": "code",
+        "parentId": "n-pack",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "n-zod",
+        "label": "Zod Schema",
+        "subLabel": "格式檢查規則",
+        "termId": "zod-schema",
+        "role": "control",
+        "revealAtTurn": "d3"
+      },
+      {
+        "id": "n-browser",
+        "label": "瀏覽器引擎",
+        "subLabel": "零改碼載入",
+        "termId": "browser",
+        "role": "workload",
+        "revealAtTurn": "d4"
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-reg-pack",
+        "from": "n-registry",
+        "to": "n-pack",
+        "verb": "索引載入",
+        "flowStyle": "network",
+        "revealAtTurn": "d2"
+      },
+      {
+        "id": "e-zod-pack",
+        "from": "n-zod",
+        "to": "n-pack",
+        "verb": "結構驗證",
+        "flowStyle": "control",
+        "revealAtTurn": "d5"
+      },
+      {
+        "id": "e-pack-browser",
+        "from": "n-pack",
+        "to": "n-browser",
+        "verb": "渲染互動",
+        "flowStyle": "data",
+        "revealAtTurn": "d6"
+      }
+    ],
+    "cardEffects": [
+      {
+        "cardId": "tpl-action-1",
+        "nodeIds": ["n-registry", "n-pack", "n-theme"],
+        "edgeIds": ["e-reg-pack"],
+        "state": "active",
+        "note": "複製課程包並登記至註冊表"
+      },
+      {
+        "cardId": "tpl-action-2",
+        "nodeIds": ["n-zod", "n-pack"],
+        "edgeIds": ["e-zod-pack", "e-pack-browser"],
+        "state": "ok",
+        "note": "通過 Zod Schema 驗證後安全載入"
+      }
+    ]
+  },
+  "initialScene": "stage-overview",
+  "initialMonitorTitle": "MODULAR ARCHITECTURE · Decoupled Pack",
+  "initialMonitorCode": "1. pack.json     -> 課程設定入口與檔案清單\n2. theme.json    -> 視覺風格與色票\n3. rules.json    -> 進度、等級與徽章規則\n4. crew.json     -> 角色設定與語音參數\n5. cards.json    -> 互動指令與監控內容\n6. glossary.json -> 詞彙與前置依賴圖\n7. stages/*.json -> 每一關的導讀與測驗",
+  "dialogue": [
+    {
+      "id": "d1",
+      "speaker": "mentor",
+      "nodeKind": "definition",
+      "introduces": ["campaign-pack"],
+      "derivedFrom": ["folder", "json-file"],
+      "causalBridge": "為了不把教材文字硬寫在程式裡，我們先把一門課所有資料整理成獨立資料夾。",
+      "text": "先把一門課程需要的設定、角色、卡牌與關卡 JSON 檔案集中放進同一個資料夾，這個獨立單元稱為「課程包」。範本資料夾就在 public/packs/_template/。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "DEFINITION · campaign-pack",
+      "monitorCode": "public/packs/_template/\n ├── pack.json\n ├── theme.json\n ├── rules.json\n ├── crew.json\n ├── cards.json\n ├── glossary.json\n └── stages/01-starter.json",
+      "highlightLines": [1, 2, 7, 8]
+    },
+    {
+      "id": "d2",
+      "speaker": "peer",
+      "nodeKind": "definition",
+      "introduces": ["theme-driver", "pack-registry"],
+      "derivedFrom": ["campaign-pack", "json-file"],
+      "causalBridge": "有了獨立課程包之後，需要兩個約定：一個決定外觀風格，一個讓系統找得到有哪些課程包。",
+      "text": "這個課程包的 theme.json 設定了「主題驅動」blueprint-grid（工程藍圖格線，與另一套 cyber-pcb 不同）。同時所有可用的資料夾都要登記在 public/packs/index.json 這份「課程包註冊表」裡，啟動選單才能列出它們。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "DEFINITION · theme-driver & pack-registry",
+      "monitorCode": "// theme.json\n{ \"driver\": \"blueprint-grid\" }\n\n// public/packs/index.json\n{ \"id\": \"_template\", \"path\": \"/packs/_template\" }",
+      "highlightLines": [2, 5]
+    },
+    {
+      "id": "d3",
+      "speaker": "mentor",
+      "nodeKind": "definition",
+      "introduces": ["zod-schema"],
+      "derivedFrom": ["schema-rule", "json-file", "campaign-pack"],
+      "causalBridge": "把內容拆成多個純文字 JSON 檔案後，手誤漏欄位在瀏覽器執行時才會爆錯，因此需要自動核對規則。",
+      "text": "為了防止課程包裡的 JSON 檔案打錯欄位名或少寫必填項，我們用「Zod Schema」把每一份設定檔的格式檢查規則寫死，讓程式自動核對型別與引用。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "DEFINITION · zod-schema",
+      "monitorCode": "StageDefSchema.parse(rawStage)\n// 核對必填欄位、型別與依賴引用\n// 若格式不符立即回報明確錯誤",
+      "highlightLines": [1, 3]
+    },
+    {
+      "id": "d4",
+      "speaker": "peer",
+      "nodeKind": "lemma",
+      "introduces": ["decoupled-content-layer"],
+      "derivedFrom": ["campaign-pack", "theme-driver", "pack-registry"],
+      "causalBridge": "因為外觀由主題驅動控制，清單由課程包註冊表管理，引擎本身不依賴任何特定主題文字。",
+      "text": "照這樣推下來，主題、角色與關卡都封裝在課程包內，切換外觀交給主題驅動，列出項目交給課程包註冊表。這就導出了「引擎與內容分離」的性質：同一套渲染引擎可以直接跑不同領域的課程。",
+      "sceneAction": "kubectl-flow",
+      "monitorTitle": "LEMMA · decoupled-content-layer",
+      "monitorCode": "theme-driver + pack-registry + campaign-pack\n=> 引擎與內容分離\n   (同一套前端可載入不同領域的 JSON 課程包)",
+      "highlightLines": [1, 2]
+    },
+    {
+      "id": "d5",
+      "speaker": "coach",
+      "nodeKind": "lemma",
+      "introduces": ["safe-json-load"],
+      "derivedFrom": ["zod-schema", "campaign-pack"],
+      "causalBridge": "既然每份 JSON 檔案都有對應的 Zod Schema，載入前先跑過驗證就能擋下缺漏與壞連結。",
+      "text": "再看另一半：每個課程包的設定檔都會經過 Zod Schema 檢查，所以只要測試通過，就建立起「載入前結構驗證」的保證——缺欄位或指錯角色 ID 會在進入瀏覽器前就被擋下來。",
+      "sceneAction": "ports-all-healthy",
+      "monitorTitle": "LEMMA · safe-json-load",
+      "monitorCode": "zod-schema + campaign-pack\n=> 載入前結構驗證\n   (攔截缺欄位、重複 ID、無效引用)",
+      "highlightLines": [1, 2],
+      "socratic": {
+        "prompt": "如果新課程包的 JSON 檔案漏寫一個必填欄位，會在什麼階段被攔截？",
+        "testsConcepts": ["decoupled-content-layer", "safe-json-load"],
+        "choices": [
+          {
+            "label": "跑驗證測試或載入前結構驗證時，被 Zod Schema 直接擋下",
+            "isCorrect": true,
+            "replySpeaker": "mentor",
+            "replyText": "正確。載入前結構驗證會直接回報確切欄位名稱，不需要等到畫面壞掉才找問題。"
+          },
+          {
+            "label": "只有等到玩家回答最後一題時才會發現",
+            "isCorrect": false,
+            "replySpeaker": "peer",
+            "replyText": "不是喔。因為有 Zod Schema，載入前結構驗證會立刻檢查整份課程包，不會把錯誤留到後面才爆開。"
+          }
+        ]
+      }
+    },
+    {
+      "id": "d6",
+      "speaker": "coach",
+      "nodeKind": "theorem",
+      "introduces": ["zero-code-new-course"],
+      "derivedFrom": ["decoupled-content-layer", "safe-json-load"],
+      "causalBridge": "把引擎與內容分離和載入前結構驗證兩個引理合在一起，就得出完整的擴充流程。",
+      "text": "綜合引擎與內容分離和載入前結構驗證，可以推得核心結論：「零改引擎新增課程」。要開一門全新主題，只需複製課程包資料夾、改寫 JSON 檔案、登記到課程包註冊表並通過驗證測試，重新整理瀏覽器就能使用。",
+      "sceneAction": "stage-overview",
+      "monitorTitle": "THEOREM · zero-code-new-course",
+      "monitorCode": "引擎與內容分離 + 載入前結構驗證\n=> 零改引擎新增課程\n1. 複製 public/packs/_template/\n2. 改寫 JSON 檔案\n3. 登記 public/packs/index.json\n4. 通過 Zod Schema 驗證",
+      "highlightLines": [2, 3, 4, 5, 6]
+    }
+  ],
+  "handCardIds": ["tpl-action-1", "tpl-action-2"],
+  "playPromptSpeaker": "mentor",
+  "playPromptText": "按 [1] 檢視新課程包的目錄結構，再按 [2] 確認 Zod 自動驗證機制。",
+  "winConditions": [
+    { "id": "wc-copy", "label": "確認課程包模組化 JSON 檔案結構", "type": "flag_set", "target": "copied_template" },
+    { "id": "wc-val", "label": "確認 Zod Schema 驗證保護機制", "type": "flag_set", "target": "validated_template" }
+  ],
+  "clearSpeaker": "coach",
+  "clearMessage": "課程包的目錄複製與驗證機制已經清楚。需要切換回正式內容時，可以從左上角選單切回 Kubernetes 或 KubeRay 課程包。",
+  "manual": {
+    "overview": "Learn Studio 將「引擎程式碼（src/）」與「課程內容包（public/packs/<pack-id>/）」分離。所有課程都透過 Zod Schema 強制驗證，確保擴充任意新主題時結構嚴謹、不會出現執行期引用錯誤。",
+    "keyCodeTitle": "在 public/packs/index.json 註冊新課程包",
+    "keyCode": "{\n  \"id\": \"rust-ownership\",\n  \"title\": \"Rust 所有權與借用實戰\",\n  \"subtitle\": \"3D 記憶體視覺化學習\",\n  \"path\": \"/packs/rust-ownership\"\n}",
+    "cheatSheet": [
+      { "term": "theme.json", "meaning": "切換 3D 環境驅動（cyber-pcb / blueprint-grid）與色票", "example": "\"driver\": \"blueprint-grid\"" },
+      { "term": "crew.json", "meaning": "定義 1–3 位角色名稱、顏色、職稱與語音音高", "example": "\"role\": \"expert\" | \"peer\" | \"motivator\"" },
+      { "term": "cards.json", "meaning": "定義互動動作、3D 場景切換與監控面板程式碼", "example": "\"sceneAction\": \"ports-all-healthy\"" },
+      { "term": "glossary.json", "meaning": "定義公理、名詞、引理、定理及其依賴圖", "example": "\"kind\": \"lemma\"" }
+    ],
+    "misconceptions": [],
+    "refs": []
+  },
+  "quizzes": [
+    {
+      "id": "q-tpl-1",
+      "question": "要為全新主題（例如 PostgreSQL 索引調校）建立一套 3D 互動課程，正確的做法是？",
+      "options": [
+        "重新從零寫一套 Three.js 專案",
+        "複製 public/packs/_template/、改寫 JSON 內容並註冊進 public/packs/index.json",
+        "把筆記全部塞進一個純文字檔",
+        "直接修改瀏覽器原始碼"
+      ],
+      "answer": 1,
+      "explanation": "因為引擎與內容分離，只要複製一份課程包並登記至課程包註冊表，就能在不改引擎的情況下新增主題。",
+      "testsConcepts": ["campaign-pack", "pack-registry", "decoupled-content-layer"],
+      "verifiesCompetency": "comp-layers"
+    },
+    {
+      "id": "q-tpl-2",
+      "question": "在改寫完新課程包的 JSON 檔案後，執行 Zod Schema 驗證測試的主要價值是什麼？",
+      "options": [
+        "讓網頁字體自動放大兩倍",
+        "在載入瀏覽器前先攔截缺漏欄位、型別錯誤與無效引用",
+        "自動將課程包上傳到公開網站",
+        "把所有 JSON 檔案合併成圖片"
+      ],
+      "answer": 1,
+      "explanation": "載入前結構驗證會用 Zod Schema 檢查欄位、型別與依賴引用，確保零改引擎新增課程時不會在執行期爆錯。",
+      "testsConcepts": ["zod-schema", "safe-json-load", "zero-code-new-course"],
+      "verifiesCompetency": "comp-validation"
+    }
+  ]
+}

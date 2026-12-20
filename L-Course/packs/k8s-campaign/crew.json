@@ -1,0 +1,34 @@
+{
+  "members": [
+    {
+      "id": "lin",
+      "name": "林深",
+      "title": "系統架構",
+      "role": "expert",
+      "color": "#00e5ff",
+      "avatarText": "林",
+      "voicePitch": 0.96,
+      "tagline": "負責拆解底層運作原理與 YAML 結構，講話直接、不繞彎。"
+    },
+    {
+      "id": "yu",
+      "name": "小羽",
+      "title": "開發夥伴",
+      "role": "peer",
+      "color": "#ff9426",
+      "avatarText": "羽",
+      "voicePitch": 1.12,
+      "tagline": "一起查文件、踩坑、問出大家心裡最真實的疑問。"
+    },
+    {
+      "id": "kai",
+      "name": "阿凱",
+      "title": "開源維護者",
+      "role": "motivator",
+      "color": "#ffd147",
+      "avatarText": "凱",
+      "voicePitch": 1.02,
+      "tagline": "平常在維運線上叢集與寫 Go Operator，負責把觀念對到實際工作場景。"
+    }
+  ]
+}

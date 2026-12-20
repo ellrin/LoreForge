@@ -1,0 +1,29 @@
+[package]
+name = "crs-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+crs-core.workspace = true
+kb-core.workspace = true
+lore-chron.workspace = true
+lore-engines.workspace = true
+lore-home.workspace = true
+lore-llm.workspace = true
+lore-research.workspace = true
+lore-shell.workspace = true
+lore-voice.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile.workspace = true

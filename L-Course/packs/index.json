@@ -1,0 +1,23 @@
+{
+  "defaultPack": "k8s-campaign",
+  "packs": [
+    {
+      "id": "k8s-campaign",
+      "title": "Kubernetes 與 Docker 實戰闖關",
+      "subtitle": "從零直覺上手：用生活比喻與指令手牌學透 K8s、Docker 與 9 大新手迷思",
+      "path": "/packs/k8s-campaign"
+    },
+    {
+      "id": "kuberay-campaign",
+      "title": "KubeRay Operator 與 PR #3245 專訓",
+      "subtitle": "從 docs.ray.io 官方 Quickstart 一路進軍 ray-operator/service.go 實戰修 Bug",
+      "path": "/packs/kuberay-campaign"
+    },
+    {
+      "id": "_template",
+      "title": "空白課程模板（可複製套用任何主題）",
+      "subtitle": "複製這個資料夾即可建立 Rust、資料庫或任何新領域的 3D 互動課程",
+      "path": "/packs/_template"
+    }
+  ]
+}
