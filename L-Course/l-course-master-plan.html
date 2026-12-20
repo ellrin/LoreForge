@@ -282,7 +282,7 @@ h4.sec-h4 .sec-num { background: var(--surface); color: var(--ok); border-color:
   font-size: 13.5px; color: var(--text); text-align: left; width: 100%; border-left: 3px solid var(--accent-3-text);
 }
 
-/* The first design review is separate from the implementation checklist. */
+/* Visual review is independent of implementation and verification. */
 .design-link {
   display:flex; align-items:center; justify-content:space-between; margin:0 0 14px; padding:9px 11px;
   border:1px solid var(--line-strong); border-radius:7px; background:var(--surface);
@@ -433,6 +433,24 @@ li { margin-bottom: 5px; }
   .main { margin: 0; max-width: 100%; padding: 0; }
   .chapter { display: block !important; page-break-after: always; }
 }
+/* Keep the current screen legible. Reference material stays collapsed. */
+#sec-inv-2 + p + p a {color:var(--accent-2-text);text-underline-offset:3px}
+#review-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,228px),1fr));gap:18px 14px;margin:24px 0 32px}
+#review-grid a {color:var(--text);display:grid;align-content:start;gap:7px;text-decoration:none;font-weight:600}
+#review-grid small {color:var(--accent-2-text);margin-right:10px;font:14px var(--font-mono)}
+#review-grid img {width:100%;aspect-ratio:16/10;object-fit:contain;background:var(--panel);border:1px solid var(--line-strong);border-radius:6px}
+#review-grid a:is(:hover,:focus-visible) img {border-color:var(--accent-2-text)}
+.review-bar,.variants {display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.review-bar {justify-content:space-between;gap:12px;margin:0 0 14px}
+.variants button {font:500 15px/1.4 var(--font-sans);color:var(--muted);background:var(--panel);padding:6px 12px;border-radius:6px;border:1px solid var(--line-strong);cursor:pointer}
+.variants button:hover {color:var(--text);background:var(--surface-hover)}
+.variants button[aria-pressed="true"] {background:var(--accent-2-soft);color:var(--accent-2-text);border-color:var(--accent-2-text)}
+.review .current img {max-width:100%;cursor:zoom-in}
+#ART-M08-02 .current img {max-width:380px}
+.review .archive-title {display:flex;flex-wrap:wrap;justify-content:space-between}
+.review .art-slot-id {min-width:0;overflow-wrap:anywhere}
+.review .art-slot-head {flex-wrap:wrap}
+@media print { .review-bar, #review-grid, .review figcaption a {display:none} }
 </style>
 </head>
 <body>
@@ -475,7 +493,7 @@ li { margin-bottom: 5px; }
       <button class="part-btn" data-filter="concept" type="button">理念篇</button>
       <button class="part-btn" data-filter="exec" type="button">執行/附圖</button>
     </div>
-    <a class="design-link" href="#ART-M03-02" data-preview>首版設計 · 調度塔入口 <span>看圖 →</span></a>
+    <a class="design-link" href="#sec-inv-2">前端畫面總覽 <span>16 組 →</span></a>
     <nav id="sidebarNav"></nav>
   </aside>
 
@@ -1067,22 +1085,31 @@ li { margin-bottom: 5px; }
   <h2 class="sec-h2" id="sec-m01-3"><span class="sec-num" data-copy="M01.3">M01.3</span> 分步執行規格與美術附圖槽位</h2>
   <h3 class="sec-h3" id="sec-m01-3-1"><span class="sec-num" data-copy="M01.3.1">M01.3.1</span> 應用程式視窗外框與 20 主題雙態基準（UI 基準圖）</h3>
   <p>建立對齊 <code>docs/shell.md</code> 的 48px 頂部極簡列（左側數位學院徽標＋當前特區、右側今日時鐘環＋快速工具＋設定齒輪）、側滑抽屜與空殼狀態頁。</p>
-  <figure class="art-slot" data-slot-id="ART-M01-01" data-module="M01" data-status="todo">
+  <figure class="art-slot review" id="ART-M01-01" data-slot-id="ART-M01-01" data-module="M01" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M01-01 · 視窗外框、啟動歡迎頁與深／淺雙主題配色基準</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="學院入口的操作狀態"><button type="button" data-state="home" aria-pressed="true">進入學院</button><button type="button" data-state="settings" aria-pressed="false">外觀設定</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/home.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/home.webp" width="1440" height="900" alt="學院入口 · 進入學院 · 深色" data-title="學院入口">
+    </a>
+    <figcaption><span aria-live="polite">進入學院 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　能否在城市背景裡一眼找到今天要繼續的課？</p>
+    <p>入口靠左，路線和課名排在同一欄。首頁只留一個實色主按鈕，底列才是自由探索。切換主題可在同一位置比較兩張全尺寸截圖。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／比例：</b>1440×900（16:10 雙拼：左 <code>shibuya</code> 深色、右 <code>giftbox</code> 淺色）</div>
       <div><b>對應章節：</b>M01.3.1 · 影響全站所有 HUD 基準</div>
       <div><b>必現元件：</b>48px 毛玻璃頂列、L-Course 電光萊姆綠數位學院 Icon、15px+ 清晰字級、頂部微光細線、左側細線 HUD 讀數</div>
       <div><b>風格要求：</b>對齊 L-Shelf 毛玻璃美學，零廢話副標與無意義裝飾英文</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 將生成圖存入 docs/art/ART-M01-01.webp 並以 <img src="docs/art/ART-M01-01.webp"> 替換此區，同時改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製視覺基準稿並提交 UI 設計主任簽核）</div>
       <div class="art-prompt"><b>美術提示：</b>Clean macOS desktop app shell for L-Course Digital Academy, dual theme comparison (dark Shibuya cyber rain glassmorphism with electric lime #A3FF12 accent vs light warm parchment Solar-Punk minimal UI), 48px minimal top bar, subtle top rim glow, crisp 16px Traditional Chinese typography, zero clutter.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m01-4"><span class="sec-num" data-copy="M01.4">M01.4</span> M01 執行與驗證 Checklist</h2>
@@ -1128,22 +1155,31 @@ li { margin-bottom: 5px; }
   <h2 class="sec-h2" id="sec-m02-3"><span class="sec-num" data-copy="M02.3">M02.3</span> 分步執行規格與美術附圖槽位</h2>
   <h3 class="sec-h3" id="sec-m02-3-1"><span class="sec-num" data-copy="M02.3.1">M02.3.1</span> 特區總覽清單與公理依賴樹檢視（開發／教案視覺基準）</h3>
   <p>完成 <code>LegacyPackToDistrictAdapter</code> 後，將 K8s 14 關與 KubeRay 10 關自動映射到三態特區卡片與公理依賴樹，並在教案驗證失敗時於 Job Warnings 清楚展示錯誤門禁碼與修復位置。</p>
-  <figure class="art-slot" data-slot-id="ART-M02-01" data-module="M02" data-status="todo">
+  <figure class="art-slot review" id="ART-M02-01" data-slot-id="ART-M02-01" data-module="M02" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M02-01 · 課程特區選擇器、公理詞彙 DAG 視圖與 12 道門禁診斷卡</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="選課與教材的操作狀態"><button type="button" data-state="district" aria-pressed="true">選擇特區</button><button type="button" data-state="locked" aria-pressed="false">待解鎖</button><button type="button" data-state="gates" aria-pressed="false">教案門禁</button><button type="button" data-state="warning" aria-pressed="false">失敗示例</button><button type="button" data-state="catalogue" aria-pressed="false">示範目錄</button><button type="button" data-state="reader" aria-pressed="false">學習目標</button><button type="button" data-state="speech" aria-pressed="false">課程對話</button><button type="button" data-state="concepts" aria-pressed="false">概念關聯</button><button type="button" data-state="example" aria-pressed="false">程式範例</button><button type="button" data-state="quiz" aria-pressed="false">自我檢核</button><button type="button" data-state="offline" aria-pressed="false">連線失敗</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/district.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/district.webp" width="1280" height="800" alt="選課與教材 · 選擇特區 · 深色" data-title="選課與教材">
+    </a>
+    <figcaption><span aria-live="polite">選擇特區 · 澀谷雨夜 · 1280 × 800</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　哪一區現在能進？如果不能進，能否知道原因？</p>
+    <p>門禁診斷收在公理樹旁，讀課時只顯示一種教材。目錄使用合成測試回應，診斷為示例，實際檢核由後端負責。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／比例：</b>1280×800（管理／選擇面板視角）</div>
       <div><b>對應章節：</b>M02.3.1</div>
       <div><b>必現元件：</b>三態特區卡（已解鎖亮色／待解鎖暗框／未建置線框）、Axiom→Definition→Lemma→Theorem 分層色標、門禁通過徽章</div>
       <div><b>風格要求：</b>清晰卡片格線、左側細線 HUD 統計、避免擠滿文字</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M02-01.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製特區選擇與公理 DAG 介面概念圖）</div>
       <div class="art-prompt"><b>美術提示：</b>Futuristic glassmorphic curriculum district selector and axiom DAG inspector UI, showing three-state district cards (unlocked glowing lime/cyan, locked muted outline, unbuilt wireframe), clean directed acyclic graph nodes with zero overlap, high readability 15px Chinese labels.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m02-4"><span class="sec-num" data-copy="M02.4">M02.4</span> M02 執行與驗證 Checklist</h2>
@@ -1190,35 +1226,55 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m03-3-1"><span class="sec-num" data-copy="M03.3.1">M03.3.1</span> 全域星圖鳥瞰介面（Macro World View）</h3>
   <p>等距低角度俯瞰整座數位學院：圓心為 6 座 Lore 功能建築匯聚的「中央樞紐廣場」，外環呈現三態知識特區（已通電亮光、暗色待解鎖、線框未建置）與地面的光纖供電連線，附一鍵快速傳送與記憶紅警閃爍標記。</p>
-  <figure class="art-slot" data-slot-id="ART-M03-01" data-module="M03" data-status="todo">
+  <figure class="art-slot review" id="ART-M03-01" data-slot-id="ART-M03-01" data-module="M03" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M03-01 · 3D 數位學院全域鳥瞰星圖（深色賽博雨夜 vs 淺色 Solar-Punk）</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="學院地圖的操作狀態"><button type="button" data-state="map" aria-pressed="true">預設時段</button><button type="button" data-state="dawn" aria-pressed="false">清晨</button><button type="button" data-state="dusk" aria-pressed="false">黃昏</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/map.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/map.webp" width="1440" height="900" alt="學院地圖 · 預設時段 · 深色" data-title="學院地圖">
+    </a>
+    <figcaption><span aria-live="polite">預設時段 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　能否找到調度塔，並判斷選取標記會把你帶去哪裡？</p>
+    <p>以等角插畫定位。地標標籤保留簡短地名，左下卡片專門說明選定地區。深色預設雨夜，淺色預設白晝。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 等距正交 / 30° 長焦俯視</div>
       <div><b>對應章節：</b>M03.3.1</div>
       <div><b>必現元件：</b>中央 Lore 六塔廣場、K8s 調度特區（全亮）、機器人工坊（半暗鎖定）、外環線框空地、紅色故障警訊光柱、極簡左下小地圖</div>
       <div><b>風格要求：</b>非寫實地理、高辨識幾何地標、HDR 局部霓虹不糊成一片</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M03-01.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 產出全域鳥瞰主視覺定調圖）</div>
       <div class="art-prompt"><b>美術提示：</b>Isometric 3D low-poly cyberpunk digital academy city, circular central plaza with 6 glowing glass towers radiating fiber-optic bridges to modular knowledge districts (lit neon cyan/lime K8s district, dimmed locked robotics district, wireframe future district), crisp Bloom only on neon strips, clean glass HUD overlay.</div>
-    </div>
+    </details>
   </figure>
 
   <h3 class="sec-h3" id="sec-m03-3-2"><span class="sec-num" data-copy="M03.3.2">M03.3.2</span> 街區化身自由漫步與極簡主操作介面（Street View + HUD）</h3>
   <p>玩家操作 3D 化身於特區街道自由走動（WASD＋點擊地面尋路），路邊建築掛有發光繁中／日文霓虹看板，建築外牆標示通電狀態；疊加極簡 L-Shelf 毛玻璃 HUD（左上精力骰與位置、右上時鐘環與紅警鈴鐺、底部四枚快捷鍵、右下迷你電台條）。</p>
-  <figure class="art-slot review" id="ART-M03-02" data-slot-id="ART-M03-02" data-module="M03" data-status="designed">
+  <figure class="art-slot review" id="ART-M03-02" data-slot-id="ART-M03-02" data-module="M03" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M03-02 · 街區 3D 漫步主操作畫面＋L-Shelf 毛玻璃減法 HUD</span>
-      <span class="badge b-warn art-badge">靜態稿待審</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
-    <a class="proof" href="docs/art/ART-M03-02.webp" target="_blank" rel="noopener">
-      <img src="docs/art/ART-M03-02.webp" width="1440" height="900" alt="雨夜街道上，玩家與夥伴分立調度塔兩側。入口下方有粉紅色 E 進入機房提示，底部是地圖、任務、背包與手冊。">
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="調度塔入口的操作狀態"><button type="button" data-state="street" aria-pressed="true">塔前</button><button type="button" data-state="roam" aria-pressed="false">3D 漫步</button><button type="button" data-state="radio" aria-pressed="false">學院電台</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/street.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/street.webp" width="1440" height="900" alt="調度塔入口 · 塔前 · 深色" data-title="調度塔入口">
     </a>
-    <figcaption><span>靜態 UI 截圖 · 1440 × 900 · 澀谷雨夜</span><span><a href="docs/design/street-v1.html" target="_blank" rel="noopener">全螢幕看稿</a>　·　<a href="docs/art/ART-M03-02.webp" target="_blank" rel="noopener">看原尺寸</a></span></figcaption>
+    <figcaption><span aria-live="polite">塔前 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　第一次來上課，會點哪裡或按哪個鍵進門？</p>
+    <p>塔前沿用已選定的雨夜街景。角色讓出走道，入口提示靠近門檻。可直接按 E，也可進入獨立的低多邊形 3D 場景。兩者的角色與光照精細度仍有落差。</p>
+    <details><summary>首版選圖與當時的設計紀錄</summary>
+      <a class="proof" href="docs/art/ART-M03-02.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/ART-M03-02.webp" width="1440" height="900" alt="雨夜街道上，玩家與夥伴分立調度塔兩側。入口下方有粉紅色 E 進入機房提示，底部是地圖、任務、背包與手冊。">
+    </a>
+    <div class="archive-title"><span>靜態 UI 截圖 · 1440 × 900 · 澀谷雨夜</span><span><a href="docs/design/street-v1.html" target="_blank" rel="noopener">全螢幕看稿</a>　·　<a href="docs/art/ART-M03-02.webp" target="_blank" rel="noopener">看原尺寸</a></span></div>
     <p><strong>第一眼測試</strong>　假設你第一次來上課，下一步會去哪裡？你會點哪裡，或按哪個鍵？</p>
     <details>
       <summary>查看設計取捨與預期操作</summary>
@@ -1230,6 +1286,7 @@ li { margin-bottom: 5px; }
         <dt>待確認</dt><dd>第一眼若先讀到招牌、看到外套或底部選單，能否立刻回到入口？辨識不清時先降低周邊亮度，再調整提示位置。尚未做真人操作測試。</dd>
       </dl>
       <p><a href="docs/art/street-v1.webp">無 HUD 街景原畫</a>　·　<a href="docs/design/art-v1.md">素材與生成紀錄</a></p>
+    </details>
     </details>
     <details>
       <summary>原定規格與美術提示</summary>
@@ -1245,22 +1302,31 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m03-3-3"><span class="sec-num" data-copy="M03.3.3">M03.3.3</span> 8 種模組化賽博建築 Prefab 視覺圖鑑與故障紅警態</h3>
   <p>定義 8 種通用建築的外觀輪廓與三種供電狀態（休眠暗態 / 正常通電 / 記憶衰減紅警閃爍），確保從 K8s 到日文商店街都能靠 JSON 零寫碼組出辨識度極高的街區。</p>
-  <figure class="art-slot" data-slot-id="ART-M03-03" data-module="M03" data-status="todo">
+  <figure class="art-slot review" id="ART-M03-03" data-slot-id="ART-M03-03" data-module="M03" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M03-03 · 8 種模組化建築 Prefab 圖鑑（正常／休眠／紅警三態對照）</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="建築與供電的操作狀態"><button type="button" data-state="buildings" aria-pressed="true">正常通電</button><button type="button" data-state="dim" aria-pressed="false">休眠</button><button type="button" data-state="alert" aria-pressed="false">紅警</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/buildings.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/buildings.webp" width="1600" height="900" alt="建築與供電 · 正常通電 · 深色" data-title="建築與供電">
+    </a>
+    <figcaption><span aria-live="polite">正常通電 · 澀谷雨夜 · 1600 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　同一棟建築在三種狀態中，是否都能靠輪廓認出？</p>
+    <p>切換時保留八棟建築的順序，選中目標的用途和前往動作固定在下方。圖鑑使用透明插畫。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1600×900 · 4×2 等距立體展示格線</div>
       <div><b>對應章節：</b>M03.3.3</div>
       <div><b>必現元件：</b>Control Tower、Compute Rack、Gateway Bridge、Research Lab、Code Foundry、Gallery Hall、Theater Dome、Neon Arcade</div>
       <div><b>風格要求：</b>統一低多邊形精細度、清楚輪廓剪影、狀態色一眼可辨</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M03-03.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製 8 建築 Prefab 設定集）</div>
       <div class="art-prompt"><b>美術提示：</b>Orthographic 4x2 architectural kit sheet of 8 modular low-poly cyberpunk academy buildings (Control Tower, Compute Rack, Gateway Bridge, Scholar Lab, Code Foundry, Design Gallery, Psychology Theater, Japanese Neon Arcade), consistent scale grid, showing powered cyan/lime vs alert red states.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m03-4"><span class="sec-num" data-copy="M03.4">M03.4</span> M03 執行與驗證 Checklist</h2>
@@ -1306,16 +1372,28 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m04-3-1"><span class="sec-num" data-copy="M04.3.1">M04.3.1</span> 室內機房實物點讀畫面（Noun Town 模式）</h3>
   <p>進入 K8s 調度塔或機器人實驗室後，眼前是可點擊探索的設備場景；點擊發光熱點即時浮出精簡詞彙氣泡（含公理來源、白話定義、發音按鈕與「收進 L-Brain 待審」）。</p>
-  <figure class="art-slot review" id="ART-M04-01" data-slot-id="ART-M04-01" data-module="M04" data-status="candidate">
+  <figure class="art-slot review" id="ART-M04-01" data-slot-id="ART-M04-01" data-module="M04" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M04-01 · 室內機房環境點讀介面（熱點 Pin ＋ 浮動公理詞彙卡）</span>
-      <span class="badge b-warn art-badge">素材候選</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
-    <a class="proof" href="docs/art/room-v1.webp" target="_blank" rel="noopener">
-      <img src="docs/art/room-v1.webp" width="1586" height="992" alt="左前方為中樞機櫃，右側一排工作機，窗外可見夜間高架列車。">
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="機房點讀的操作狀態"><button type="button" data-state="room" aria-pressed="true">機房</button><button type="button" data-state="vocab" aria-pressed="false">詞彙卡</button><button type="button" data-state="terms" aria-pressed="false">詞條待審箱</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/room.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/room.webp" width="1440" height="900" alt="機房點讀 · 機房 · 深色" data-title="機房點讀">
     </a>
-    <figcaption><span>室內選圖 · 由調度塔入口向內看</span><span><a href="docs/art/room-v1.webp" target="_blank" rel="noopener">看原尺寸</a></span></figcaption>
+    <figcaption><span aria-live="polite">機房 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　能否分辨控制平面和工作節點，並知道下一個要點讀的物件？</p>
+    <p>左側單一機櫃對照右側工作機群，詞彙卡在原場景展開。待審箱只存於此瀏覽器。</p>
+    <details><summary>首版選圖與當時的設計紀錄</summary>
+      <a class="proof" href="docs/art/room-v1.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/room-v1.webp" width="1586" height="992" alt="左前方為中樞機櫃，右側一排工作機，窗外可見夜間高架列車。">
+    </a>
+    <div class="archive-title"><span>室內選圖 · 由調度塔入口向內看</span><span><a href="docs/art/room-v1.webp" target="_blank" rel="noopener">看原尺寸</a></span></div>
     <p>延續街景的青色門框與琥珀色頂燈。左前方單座機櫃對照右側成排工作機，預留講解空間。點讀熱區、詞彙卡與操作介面尚未設計。</p>
+    </details>
     <details>
       <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
@@ -1330,22 +1408,31 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m04-3-2"><span class="sec-num" data-copy="M04.3.2">M04.3.2</span> 全息概念圖操作台 × 手牌指令列 × 實機 CLI 示波器</h3>
   <p>左側全息 SVG 拓撲隨操作即時高亮資料流向，下方排列指令手牌（支援快捷鍵 1–5 與真實 CLI 輸入），右側折疊實機 <code>LIVE MONITOR</code> 顯示 <code>go test</code> / <code>kubectl</code> 真實輸出。</p>
-  <figure class="art-slot" data-slot-id="ART-M04-02" data-module="M04" data-status="todo">
+  <figure class="art-slot review" id="ART-M04-02" data-slot-id="ART-M04-02" data-module="M04" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M04-02 · 全息架構控制台、指令手牌與實機終端操作介面</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="全息操作台的操作狀態"><button type="button" data-state="console" aria-pressed="true">檢視成功</button><button type="button" data-state="retry" aria-pressed="false">未支援的指令</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/console.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/console.webp" width="1440" height="900" alt="全息操作台 · 檢視成功 · 深色" data-title="全息操作台">
+    </a>
+    <figcaption><span aria-live="polite">檢視成功 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　指令送出後，能否在右側找出結果，再回到左側定位節點？</p>
+    <p>概念圖、回傳結果與指令卡分區。底部工具列上方留出下一步。所有指令均在前端模擬。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 三區對稱分割操作台</div>
       <div><b>對應章節：</b>M04.3.2</div>
       <div><b>必現元件：</b>無重疊 SVG 拓撲節點與動態動詞膠囊、底部微傾角發光手牌 4–5 張、右側等寬字體實機終端輸出窗、上方三軸帕累托評分預覽</div>
       <div><b>風格要求：</b>高對比易讀程式碼字體（JetBrains Mono ≥ 14px）</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M04-02.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製全息控制台與手牌 UI 稿）</div>
       <div class="art-prompt"><b>美術提示：</b>Tactical holographic engineering console UI: left glowing SVG architecture diagram with curved labeled arrows, bottom fan of sleek cyber command cards, right monospace live terminal panel showing green PASS test output, balanced spacing, high legibility.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m04-4"><span class="sec-num" data-copy="M04.4">M04.4</span> M04 執行與驗證 Checklist</h2>
@@ -1391,16 +1478,28 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m05-3-1"><span class="sec-num" data-copy="M05.3.1">M05.3.1</span> NPC 互動對話框、受限選項列與「固定教材彈出卡」</h3>
   <p>視覺小說級毛玻璃對話框：左側顯示 3D VRM 或 10 狀態表情立繪；中央為「字跟聲音」串流顯示的客製化台詞＋經白名單驗證的可點擊原文引文膠囊；右側即時滑出本分支鎖定發放的「固定教材卡／道具掉落提示」；底部提供快捷選項按鈕、文字輸入與按住說話麥克風波形條。</p>
-  <figure class="art-slot review" id="ART-M05-01" data-slot-id="ART-M05-01" data-module="M05" data-status="candidate">
+  <figure class="art-slot review" id="ART-M05-01" data-slot-id="ART-M05-01" data-module="M05" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M05-01 · NPC 對話框特寫（立繪／字跟聲音／固定教材卡／麥克風語音條）</span>
-      <span class="badge b-warn art-badge">素材候選</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
-    <a class="proof portrait" href="docs/art/echo-v1.webp" target="_blank" rel="noopener">
-      <img src="docs/art/echo-v1.webp" width="1086" height="1448" alt="與街景右側同一位原創夥伴，冰藍短髮、黑色外套，抬手輕觸耳機。">
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="與 Echo 對話的操作狀態"><button type="button" data-state="dialogue" aria-pressed="true">提問</button><button type="button" data-state="voice" aria-pressed="false">語音模擬</button><button type="button" data-state="hint" aria-pressed="false">答錯提示</button><button type="button" data-state="award" aria-pressed="false">取得藍圖</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/dialogue.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/dialogue.webp" width="1440" height="900" alt="與 Echo 對話 · 提問 · 深色" data-title="與 Echo 對話">
     </a>
-    <figcaption><span>共學夥伴選圖 · 聆聽姿態 · 透明背景</span><span><a href="docs/art/echo-v1.webp" target="_blank" rel="noopener">看原尺寸</a></span></figcaption>
+    <figcaption><span aria-live="polite">提問 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　看完角色後，視線能否自然移到問題與可選回應？</p>
+    <p>角色留在左側，問題、選項與回饋靠右。提示播完才截圖。逐字稿供鍵入演練，不會開啟麥克風。</p>
+    <details><summary>首版選圖與當時的設計紀錄</summary>
+      <a class="proof portrait" href="docs/art/echo-v1.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/echo-v1.webp" width="1086" height="1448" alt="與街景右側同一位原創夥伴，冰藍短髮、黑色外套，抬手輕觸耳機。">
+    </a>
+    <div class="archive-title"><span>共學夥伴選圖 · 聆聽姿態 · 透明背景</span><span><a href="docs/art/echo-v1.webp" target="_blank" rel="noopener">看原尺寸</a></span></div>
     <p>從街景右側的短髮、耳機和夾克輪廓辨認同一位夥伴。以手勢表達聆聽，後續需確認視線朝向與台詞位置。這裡只選角色造型，對話框與其他表情仍待設計。</p>
+    </details>
     <details>
       <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
@@ -1456,62 +1555,89 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m06-3-1"><span class="sec-num" data-copy="M06.3.1">M06.3.1</span> 道具庫介面與「四類單件道具素材圖鑑」</h3>
   <p>對稱格線式道具庫（四分頁：思維神器 / 實戰藍圖 / 認知義體 / 消耗品），含 Cyberware 義體「一鍵卸載進入裸考大師模式」開關與右側詳細屬性卡。</p>
-  <figure class="art-slot" data-slot-id="ART-M06-01" data-module="M06" data-status="todo">
+  <figure class="art-slot review" id="ART-M06-01" data-slot-id="ART-M06-01" data-module="M06" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M06-01 · 道具庫主面板＋四類單件道具素材圖鑑（神器／藍圖／義體／消耗品）</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="隨身道具庫的操作狀態"><button type="button" data-state="inventory" aria-pressed="true">全部道具</button><button type="button" data-state="equipped" aria-pressed="false">裝備義體</button><button type="button" data-state="master" aria-pressed="false">大師模式</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/inventory.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/inventory.webp" width="1440" height="900" alt="隨身道具庫 · 全部道具 · 深色" data-title="隨身道具庫">
+    </a>
+    <figcaption><span aria-live="polite">全部道具 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　選取一件道具後，能否直接看出用途及裝備限制？</p>
+    <p>八件道具用輪廓和名稱區分。選取後在固定位置看效果，切到大師模式可比對裝備變化。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 左側道具格線＋右側詳情卡＋下方 8 枚 128×128 道具單件素材集</div>
       <div><b>對應章節：</b>M06.3.1</div>
       <div><b>必現元件：</b>思維結晶（Artifacts）、霓虹藍圖捲軸（Blueprints）、輔助義體晶片（Cyberware 附裸考開關）、凍結盾＆蘇格拉底透鏡（Consumables）</div>
       <div><b>風格要求：</b>統一賽博線性＋微光材質質感，道具邊框色依類型清楚區分</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M06-01.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製道具庫介面與 8 枚代表道具單件圖示）</div>
       <div class="art-prompt"><b>美術提示：</b>Cyberpunk RPG inventory UI and 8-item asset sprite sheet: symmetric dark glass grid showing Mental Model Artifacts (glowing geometric prisms), Verified Blueprints (holographic circuit scrolls), Cyberware chips (with toggle switch for bare-hand master mode), and Consumables (Freeze Shield, Socratic Lens).</div>
-    </div>
+    </details>
   </figure>
 
   <h3 class="sec-h3" id="sec-m06-3-2"><span class="sec-num" data-copy="M06.3.2">M06.3.2</span> 思維閣插槽（Disco Elysium）＋ Focus Dice 與雙向 Progress Clocks</h3>
   <p>呈現 4 個思維框架內化槽（顯示 <code>內化中 2/3 實戰</code> 進度環 vs <code>已內化·開啟被動插話</code> 亮態），並排呈現當日精力骰池與正向／衰減雙向時鐘環。</p>
-  <figure class="art-slot" data-slot-id="ART-M06-02" data-module="M06" data-status="todo">
+  <figure class="art-slot review" id="ART-M06-02" data-slot-id="ART-M06-02" data-module="M06" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M06-02 · 思維閣內化槽、被動插話氣泡與 Focus Dice／Progress Clocks HUD</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="思維閣與任務的操作狀態"><button type="button" data-state="cabinet" aria-pressed="true">內化進度</button><button type="button" data-state="quests" aria-pressed="false">今日任務</button><button type="button" data-state="weekly" aria-pressed="false">每週挑戰</button><button type="button" data-state="monthly" aria-pressed="false">每月計畫</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/cabinet.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/cabinet.webp" width="1280" height="720" alt="思維閣與任務 · 內化進度 · 深色" data-title="思維閣與任務">
+    </a>
+    <figcaption><span aria-live="polite">內化進度 · 澀谷雨夜 · 1280 × 720</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　投入一顆骰之後，哪個進度變了，還剩多少精力？</p>
+    <p>思維槽、骰池和進度分開呈現。任務依時間尺度分頁，避免週月目標擠掉今天的行動。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1280×720 · 面板與 HUD 組合特寫</div>
       <div><b>對應章節：</b>M06.3.2</div>
       <div><b>必現元件：</b>4 格思維插槽、對話中彈出的 <code>[系統架構 Lv.4 - 被動檢定成功]</code> 插話條、三檔精力骰（45m/20m/5m）、6 格圓形時鐘環</div>
       <div><b>風格要求：</b>借鏡 Citizen Sleeper 極簡幾何時鐘環，數值一眼清晰</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M06-02.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製思維閣與精力時鐘介面）</div>
       <div class="art-prompt"><b>美術提示：</b>Sci-fi RPG Thought Cabinet UI paired with Citizen Sleeper-style segmented circular Progress Clocks and Focus Dice energy slots, plus an inline passive skill check toast "[Systems Architecture Lv.4 - Success]", crisp geometric lines on frosted dark glass.</div>
-    </div>
+    </details>
   </figure>
 
   <h3 class="sec-h3" id="sec-m06-3-3"><span class="sec-num" data-copy="M06.3.3">M06.3.3</span> Tunic 漸進解碼《實戰手冊》雙頁攤開 × Rumor Mode 軟木塞拓撲板</h3>
   <p>攤開式攻略手冊（部分未學段落顯示半加密幾何符文、已學段落清晰呈現工程資料表與手寫邊註＋「一鍵送 L-Paper 寫書」按鈕），並附切換至 Rumor Mode 拖曳連線與三重驗證鎖定畫面。</p>
-  <figure class="art-slot" data-slot-id="ART-M06-03" data-module="M06" data-status="todo">
+  <figure class="art-slot review" id="ART-M06-03" data-slot-id="ART-M06-03" data-module="M06" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M06-03 · 漸進解碼《實戰手冊》雙頁視圖 ＆ Rumor Mode 拓撲連線板</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="實戰手冊與傳聞板的操作狀態"><button type="button" data-state="manual" aria-pressed="true">手冊邊註</button><button type="button" data-state="manual2" aria-pressed="false">第二組頁面</button><button type="button" data-state="rebuild" aria-pressed="false">連線有誤</button><button type="button" data-state="rumor" aria-pressed="false">三組鎖定</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/manual.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/manual.webp" width="1440" height="900" alt="實戰手冊與傳聞板 · 手冊邊註 · 深色" data-title="實戰手冊與傳聞板">
+    </a>
+    <figcaption><span aria-live="polite">手冊邊註 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　能否從筆記回到推理，判斷三組關聯是否成立？</p>
+    <p>紙色雙頁利於長句閱讀，連線時改用兩欄對照。錯誤保留當次連線，讓使用者自行重建。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 雙模式對照</div>
       <div><b>對應章節：</b>M06.3.3</div>
       <div><b>必現元件：</b>左頁已解碼架構圖解＋邊欄手寫筆跡、右頁半加密殘頁＋尋寶圖碎片角標、Rumor 軟木塞連線節點與「三重鎖定驗證鈕」</div>
       <div><b>風格要求：</b>閱讀紙面採 <code>--paper/--paper-ink</code> 護眼質感，與深色外框形成層次</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M06-03.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製實戰手冊與 Rumor 拓撲板）</div>
       <div class="art-prompt"><b>美術提示：</b>Split view of Tunic-inspired digital Field Manual open spread (warm paper tone, decoded technical diagram with handwritten margin notes alongside partially encrypted glyphs and treasure map corner fragment) and Outer Wilds Rumor Mode corkboard graph with glowing semantic relation links and triple-lock seal button.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m06-4"><span class="sec-num" data-copy="M06.4">M06.4</span> M06 執行與驗證 Checklist</h2>
@@ -1547,22 +1673,31 @@ li { margin-bottom: 5px; }
   <h2 class="sec-h2" id="sec-m07-3"><span class="sec-num" data-copy="M07.3">M07.3</span> 分步執行規格與美術附圖槽位</h2>
   <h3 class="sec-h3" id="sec-m07-3-1"><span class="sec-num" data-copy="M07.3.1">M07.3.1</span> LEAM 五維認知雷達、木桶短板條與三軸帕累托直方圖</h3>
   <p>以清晰、不拉伸變形且具備明確數值與日期刻度的 HUD 儀表板呈現五維掌握狀態，直接標示目前卡住晉升的「最弱短板」與一鍵前往補強任務。</p>
-  <figure class="art-slot" data-slot-id="ART-M07-01" data-module="M07" data-status="todo">
+  <figure class="art-slot review" id="ART-M07-01" data-slot-id="ART-M07-01" data-module="M07" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M07-01 · LEAM 五維評估儀表板、短板木桶卡與 Zachtronics 三軸直方圖</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="學習觀測站的操作狀態"><button type="button" data-state="analytics" aria-pressed="true">五維與門檻</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/analytics.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/analytics.webp" width="1280" height="800" alt="學習觀測站 · 五維與門檻 · 深色" data-title="學習觀測站">
+    </a>
+    <figcaption><span aria-live="polite">五維與門檻 · 澀谷雨夜 · 1280 × 800</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　最需要補強哪一項，接下來可以去哪裡練習？</p>
+    <p>雷達圖提供概況，門檻與行動卡放在同一列。評分使用示範值，供檢視資訊層級。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1280×800 · 數據儀表板視圖</div>
       <div><b>對應章節：</b>M07.3.1</div>
       <div><b>必現元件：</b>五維雷達圖（附具體門檻虛線）、五條水平短板進度條（高亮最弱一項＋行動鈕）、三軸帕累托分布直方圖（帶明確座標刻度）、帶日期刻度的 13 週記憶熱度圖</div>
       <div><b>風格要求：</b>嚴守全域偏好：圖表與熱度圖必須有明確日期與數值刻度、零變形、零無意義英文裝飾標籤</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M07-01.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製 LEAM 儀表板與三軸直方圖）</div>
       <div class="art-prompt"><b>美術提示：</b>Clean high-legibility learning analytics HUD dashboard: 5-axis pentagonal radar chart with dashed mastery threshold, horizontal weakest-link progress bars, Zachtronics-style 3-bar Pareto efficiency histograms with clear numeric axes, and crisp non-stretched heatmap with explicit date ticks.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m07-4"><span class="sec-num" data-copy="M07.4">M07.4</span> M07 執行與驗證 Checklist</h2>
@@ -1598,42 +1733,60 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m08-3-1"><span class="sec-num" data-copy="M08.3.1">M08.3.1</span> 遊戲內側滑毛玻璃抽屜（內嵌 L-Council 圓桌 / L-Chron / L-Brain 3D 星雲）</h3>
   <p>在 3D 城區走進議會塔或按快捷鍵，右側平滑滑出佔寬 58% 的 L-Shelf 風格毛玻璃抽屜，內嵌同主題的 L-Council 圓桌或 L-Chron 進度，背後 3D 場景自動切 <code>frameloop="demand"</code> 省電微模糊。</p>
-  <figure class="art-slot" data-slot-id="ART-M08-01" data-module="M08" data-status="todo">
+  <figure class="art-slot review" id="ART-M08-01" data-slot-id="ART-M08-01" data-module="M08" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M08-01 · 遊戲內側滑毛玻璃抽屜（內嵌 L-Council / L-Chron ＋ 記憶星雲館 3D 圖譜）</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="應用程式抽屜的操作狀態"><button type="button" data-state="drawer" aria-pressed="true">Council</button><button type="button" data-state="drawer-brain" aria-pressed="false">Brain</button><button type="button" data-state="drawer-chron" aria-pressed="false">Chron</button><button type="button" data-state="drawer-paper" aria-pressed="false">Paper</button><button type="button" data-state="drawer-reader" aria-pressed="false">Reader</button><button type="button" data-state="drawer-shelf" aria-pressed="false">Shelf</button><button type="button" data-state="drawer-echo" aria-pressed="false">Echo</button><button type="button" data-state="drawer-slide" aria-pressed="false">Slide</button><button type="button" data-state="drawer-deck" aria-pressed="false">Deck</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/drawer.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/drawer.webp" width="1440" height="900" alt="應用程式抽屜 · Council · 深色" data-title="應用程式抽屜">
+    </a>
+    <figcaption><span aria-live="polite">Council · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　打開工具後，能否看出正在使用哪個應用程式，也知道原來的街景在哪裡？</p>
+    <p>右側工具區保持清楚，左側街景降焦。九個頁籤均是網頁預覽，未連接各應用程式的私人資料。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 複合浮層視角</div>
       <div><b>對應章節：</b>M08.3.1</div>
       <div><b>必現元件：</b>左側微模糊 3D 學院中樞、右側毛玻璃抽屜頂部 App 切換分頁（Council / Brain / Chron / Paper）、內嵌統一 <code>theme.css</code> 配色</div>
       <div><b>風格要求：</b>像原生一體的作業系統，毫無生硬 iframe 邊框割裂感</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M08-01.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製跨 App 毛玻璃抽屜整合圖）</div>
       <div class="art-prompt"><b>美術提示：</b>Seamless slide-over frosted glass drawer inside a 3D cyberpunk academy window, showing an embedded roundtable L-Council discussion and L-Chron heatmap with identical Shibuya color tokens, softly blurred 3D city behind, unified top rim glow.</div>
-    </div>
+    </details>
   </figure>
 
   <h3 class="sec-h3" id="sec-m08-3-2"><span class="sec-num" data-copy="M08.3.2">M08.3.2</span> L-Deck 桌面提醒 Widget（<code>course.js</code>）</h3>
   <p>免開 L-Course 即可在 macOS 桌面上靜靜顯示今日 Focus Dice 格數、待修紅燈建築與週 Boss 倒數環。</p>
-  <figure class="art-slot" data-slot-id="ART-M08-02" data-module="M08" data-status="todo">
+  <figure class="art-slot review" id="ART-M08-02" data-slot-id="ART-M08-02" data-module="M08" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M08-02 · L-Deck 原生桌面小工具 <code>course.js</code>（對齊 Monolith Zen 主題）</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="桌面小工具的操作狀態"><button type="button" data-state="widget" aria-pressed="true">小工具</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/widget.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/widget.webp" width="380" height="240" alt="桌面小工具 · 小工具 · 深色" data-title="桌面小工具">
+    </a>
+    <figcaption><span aria-live="polite">小工具 · 澀谷雨夜 · 380 × 240</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　在 380 × 240 的範圍，能否迅速找到待修建築和剩餘精力？</p>
+    <p>依小工具實際尺寸截取，保留像素比例。這裡顯示 Web 版本，原生桌面橋接另行驗收。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／尺寸：</b>380×240 桌面卡片特寫</div>
       <div><b>對應章節：</b>M08.3.2</div>
       <div><b>必現元件：</b>精力骰狀態點、紅警建築數量（點即跳轉）、本週 Boss 進度圓環、最近待複習概念名稱</div>
       <div><b>風格要求：</b>極簡低干擾、透明細線質感、大字級好讀</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M08-02.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製 L-Deck 桌面 Widget 樣式）</div>
       <div class="art-prompt"><b>美術提示：</b>Minimalist macOS desktop widget card (380x240) matching L-Deck Monolith Zen aesthetic, subtle translucent dark glass with electric lime #A3FF12 thin accent line, showing Focus Dice count, 2 alert buildings badge, and weekly boss progress ring.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m08-4"><span class="sec-num" data-copy="M08.4">M08.4</span> M08 執行與驗證 Checklist</h2>
@@ -1678,42 +1831,60 @@ li { margin-bottom: 5px; }
 
   <h3 class="sec-h3" id="sec-m09-3-1"><span class="sec-num" data-copy="M09.3.1">M09.3.1</span> 大師 NPC 論文辯論 Boss 戰＋Pending Inbox 一鍵知識演進審核</h3>
   <p>呈現學者大師 20 篇論文檔案卡（左 10 經典 vs 右 10 最新＋思想轉向軸）、論文辯論護盾血條（Actor vs Judge）、以及 Pending Inbox 演進預覽（展示新增支線／建築差異＋一鍵合併／Undo）。</p>
-  <figure class="art-slot" data-slot-id="ART-M09-01" data-module="M09" data-status="todo">
+  <figure class="art-slot review" id="ART-M09-01" data-slot-id="ART-M09-01" data-module="M09" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M09-01 · 學者大師論文辯論 Boss 戰介面 ＆ Pending Inbox 演進核准面板</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="論文答辯與審核的操作狀態"><button type="button" data-state="debate" aria-pressed="true">開始答辯</button><button type="button" data-state="scholar" aria-pressed="false">回合評分</button><button type="button" data-state="citation" aria-pressed="false">引文核對</button><button type="button" data-state="inbox" aria-pressed="false">修訂差異</button><button type="button" data-state="merged" aria-pressed="false">合併與復原</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/debate.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/debate.webp" width="1440" height="900" alt="論文答辯與審核 · 開始答辯 · 深色" data-title="論文答辯與審核">
+    </a>
+    <figcaption><span aria-live="polite">開始答辯 · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　能否先找到支持論點的引文，再判斷是否接受修訂？</p>
+    <p>學者立繪放在側邊，回應與引文在中間和右側。文獻、評分及審核資料均為演練範例，合併只影響瀏覽器內的狀態。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 雙功能畫面設計</div>
       <div><b>對應章節：</b>M09.3.1</div>
       <div><b>必現元件：</b>上方「論證護盾 HP 條」與 4 維裁判分（邏輯/證據/邊界/演化）、精準 <code>L-Reader p.N</code> 引文按鈕、Inbox 差異檢視（綠字新增支線／黃字標記舊法過時＋12 道門禁綠勾＋Undo 鈕）</div>
       <div><b>風格要求：</b>辯論具緊張張力但論據排版像學術雜誌般清楚</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M09-01.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製論文辯論與演進收件匣介面）</div>
       <div class="art-prompt"><b>美術提示：</b>Scholar NPC paper defense boss fight UI with top "Argument Shield" segmented bar, classic vs recent 20-paper evolution timeline, verified clickable L-Reader page citations, paired with a clean Pending Inbox diff panel showing green-checked 12 deterministic gates and one-click Merge/Undo buttons.</div>
-    </div>
+    </details>
   </figure>
 
   <h3 class="sec-h3" id="sec-m09-3-2"><span class="sec-num" data-copy="M09.3.2">M09.3.2</span> MedGemma 醫學影像特化學習面板（跨領域原型示範）</h3>
   <p>專為 <code>medical-imaging</code> 原型打造：左側清晰呈現去識別化教學 CT/MRI 切片與 ROI 熱區標記，右側由本機 MedGemma 4B 進行受限分支引導、Dice/IoU 指標推導與 Europe PMC 文獻連結。</p>
-  <figure class="art-slot" data-slot-id="ART-M09-02" data-module="M09" data-status="todo">
+  <figure class="art-slot review" id="ART-M09-02" data-slot-id="ART-M09-02" data-module="M09" data-status="captured">
     <div class="art-slot-head">
       <span class="art-slot-id">ART-M09-02 · MedGemma 醫學影像切片點讀與鑑別推理特化介面</span>
-      <span class="badge b-warn art-badge">待美術補圖</span>
+      <span class="badge b-cyan art-badge">前端截圖 · 待審</span>
     </div>
+    <div class="review-bar">
+      <div class="variants" role="group" aria-label="影像分割實驗室的操作狀態"><button type="button" data-state="medical" aria-pressed="true">顯示 ROI</button><button type="button" data-state="scan" aria-pressed="false">原始灰階</button></div>
+      <div class="variants" role="group" aria-label="截圖主題"><button type="button" data-tone="dark" aria-pressed="true">深色</button><button type="button" data-tone="light" aria-pressed="false">淺色</button></div>
+    </div>
+    <a class="proof current" href="docs/art/review/medical.webp" target="_blank" rel="noopener">
+      <img loading="lazy" src="docs/art/review/medical.webp" width="1440" height="900" alt="影像分割實驗室 · 顯示 ROI · 深色" data-title="影像分割實驗室">
+    </a>
+    <figcaption><span aria-live="polite">顯示 ROI · 澀谷雨夜 · 1440 × 900</span><a href="#sec-inv-2">回到畫面總覽</a></figcaption>
+    <p><strong>第一眼</strong>　關掉標記後，能否看清同一張灰階底圖？</p>
+    <p>主題只作用在操作區。影像採合成教學素材，分數示範遮罩重疊程度，未執行醫學模型。</p>
+    <details>
+      <summary>原定規格與美術提示</summary>
     <div class="art-slot-meta">
       <div><b>解析度／視角：</b>1440×900 · 雙欄影像互動視圖</div>
       <div><b>對應章節：</b>M09.3.2</div>
       <div><b>必現元件：</b>高對比灰度醫學影像畫布（獨立紙面／黑底不受主題染偏色！）、可開關 ROI 輪廓疊層、MedGemma 本機離線安全徽章、結構化推理選項</div>
       <div><b>風格要求：</b>嚴守 LoreForge 文件原色原則：醫學影像區絕不套主題染色</div>
     </div>
-    <div class="art-dropzone">
-      <!-- ART-AGENT: 插入 <img src="docs/art/ART-M09-02.webp"> 並改 data-status="done" -->
-      <div>尚未附圖（待美術 Agent 繪製醫學影像特區互動面板）</div>
       <div class="art-prompt"><b>美術提示：</b>Medical imaging learning console UI: left pure neutral-black grayscale brain MRI slice viewer with clean cyan ROI contour overlay (strictly untinted by UI theme), right frosted panel with local MedGemma offline badge, structured diagnostic quiz choices, and Dice metric formula breakdown.</div>
-    </div>
+    </details>
   </figure>
 
   <h2 class="sec-h2" id="sec-m09-4"><span class="sec-num" data-copy="M09.4">M09.4</span> M09 執行與驗證 Checklist</h2>
@@ -1877,7 +2048,26 @@ li { margin-bottom: 5px; }
   </div>
 
   <h2 class="sec-h2" id="sec-inv-2"><span class="sec-num" data-copy="INV.2">INV.2</span> 美術附圖與審閱狀態</h2>
-  <p>點選編號可查看各幕。素材候選、靜態稿待審均保留在審閱階段，只有已完成附圖才計入進度。</p>
+  <p>以下 16 組收錄 60 個操作狀態，每個狀態都有深淺兩版。點縮圖進入對應章節，點大圖可看原尺寸。附圖數包含既有的 M10 圖示。截圖仍待審閱，不影響實作與驗證進度。</p>
+  <p>建議先看 <a href="#ART-M03-02">街區入口</a> → <a href="#ART-M04-01">機房點讀</a> → <a href="#ART-M04-02">指令操作</a> → <a href="#ART-M05-01">對話回饋</a>。每一幕先找下一步，再看下方設計說明。另見 <a href="docs/art/sources.md">選圖與素材紀錄</a>、<a href="web/README.md">前端操作與串接範圍</a>。</p>
+  <nav id="review-grid" aria-label="介面截圖快速導覽">
+    <a href="#ART-M01-01"><img loading="lazy" src="docs/art/review/home.webp" alt=""><span><small>M01-01</small>學院入口</span></a>
+    <a href="#ART-M02-01"><img loading="lazy" src="docs/art/review/district.webp" alt=""><span><small>M02-01</small>選課與教材</span></a>
+    <a href="#ART-M03-01"><img loading="lazy" src="docs/art/review/map.webp" alt=""><span><small>M03-01</small>學院地圖</span></a>
+    <a href="#ART-M03-02"><img loading="lazy" src="docs/art/review/street.webp" alt=""><span><small>M03-02</small>調度塔入口</span></a>
+    <a href="#ART-M03-03"><img loading="lazy" src="docs/art/review/buildings.webp" alt=""><span><small>M03-03</small>建築與供電</span></a>
+    <a href="#ART-M04-01"><img loading="lazy" src="docs/art/review/room.webp" alt=""><span><small>M04-01</small>機房點讀</span></a>
+    <a href="#ART-M04-02"><img loading="lazy" src="docs/art/review/console.webp" alt=""><span><small>M04-02</small>全息操作台</span></a>
+    <a href="#ART-M05-01"><img loading="lazy" src="docs/art/review/dialogue.webp" alt=""><span><small>M05-01</small>與 Echo 對話</span></a>
+    <a href="#ART-M06-01"><img loading="lazy" src="docs/art/review/inventory.webp" alt=""><span><small>M06-01</small>隨身道具庫</span></a>
+    <a href="#ART-M06-02"><img loading="lazy" src="docs/art/review/cabinet.webp" alt=""><span><small>M06-02</small>思維閣與任務</span></a>
+    <a href="#ART-M06-03"><img loading="lazy" src="docs/art/review/manual.webp" alt=""><span><small>M06-03</small>實戰手冊與傳聞板</span></a>
+    <a href="#ART-M07-01"><img loading="lazy" src="docs/art/review/analytics.webp" alt=""><span><small>M07-01</small>學習觀測站</span></a>
+    <a href="#ART-M08-01"><img loading="lazy" src="docs/art/review/drawer.webp" alt=""><span><small>M08-01</small>應用程式抽屜</span></a>
+    <a href="#ART-M08-02"><img loading="lazy" src="docs/art/review/widget.webp" alt=""><span><small>M08-02</small>桌面小工具</span></a>
+    <a href="#ART-M09-01"><img loading="lazy" src="docs/art/review/debate.webp" alt=""><span><small>M09-01</small>論文答辯與審核</span></a>
+    <a href="#ART-M09-02"><img loading="lazy" src="docs/art/review/medical.webp" alt=""><span><small>M09-02</small>影像分割實驗室</span></a>
+  </nav>
   <div class="table-wrap">
     <table>
       <thead><tr><th>槽位編號</th><th>所屬模組</th><th>畫面與元件規格說明</th><th>目前狀態</th></tr></thead>
@@ -2109,7 +2299,8 @@ li { margin-bottom: 5px; }
     const matches = searchIndex.filter((it) => it.haystack.includes(q)).slice(0, 15);
     searchResults.innerHTML = matches.length
       ? matches.map((m) => `<div class="search-item" data-p="${m.pageId}" data-t="${m.targetId}"><span class="num">${m.num}</span><span>${m.title}</span></div>`).join("")
-      : `<div class="search-item" style="color:var(--muted);cursor:default;">找不到符合「${q}」的章節</div>`;
+      : `<div class="search-item" style="color:var(--muted);cursor:default;"></div>`;
+    if (!matches.length) searchResults.firstElementChild.textContent = `找不到符合「${q}」的章節`;
     searchResults.querySelectorAll(".search-item[data-p]").forEach((el) => {
       el.addEventListener("click", () => { jumpTo(el.dataset.p, el.dataset.t); searchResults.classList.remove("open"); });
     });
@@ -2148,7 +2339,7 @@ li { margin-bottom: 5px; }
       const vDone = verItems.filter((i) => i.querySelector("input").checked).length;
 
       const slots = Array.from(document.querySelectorAll(`figure.art-slot[data-module="${p.mod}"]`));
-      const aDone = slots.filter((s) => s.dataset.status === "done").length;
+      const aDone = slots.filter((s) => ["done", "captured"].includes(s.dataset.status)).length;
 
       totalDev += devItems.length; doneDev += dDone;
       totalVer += verItems.length; doneVer += vDone;
@@ -2176,7 +2367,7 @@ li { margin-bottom: 5px; }
         <td><code>${p.deps}</code></td>
         <td>${dDone}/${devItems.length} (${dPct}%)</td>
         <td>${vDone}/${verItems.length} (${vPct}%)</td>
-        <td>${aDone}/${slots.length} ${aDone === slots.length ? '<span class="badge b-ok">齊全</span>' : '<span class="badge b-warn">待補</span>'}</td>
+        <td>${aDone}/${slots.length} ${aDone === slots.length ? '<span class="badge b-ok">已附圖</span>' : '<span class="badge b-warn">待補</span>'}</td>
       </tr>`);
     });
 
@@ -2259,16 +2450,45 @@ li { margin-bottom: 5px; }
   switchPage(currentPageId, false);
   function openProof(id) {
     const shot = document.getElementById(id);
-    if (!shot?.matches("figure.art-slot")) return;
+    if (!shot?.matches("figure.art-slot, #sec-inv-2")) return;
     const page = shot.closest(".chapter");
     if (!viewAll) switchPage(page.dataset.page, false);
     sidebar.classList.remove("open");
     requestAnimationFrame(() => shot.scrollIntoView({block: "start", behavior: "instant"}));
   }
-  document.querySelector("[data-preview]").addEventListener("click", (event) => {
-    event.preventDefault();
-    openProof("ART-M03-02");
+  document.addEventListener("click", event => {
+    const link = event.target.closest('a[href^="#ART-"], a[href="#sec-inv-2"]');
+    if (link && location.hash === link.hash && !event.defaultPrevented) {
+      event.preventDefault();
+      openProof(link.hash.slice(1));
+    }
   });
+  for (const card of document.querySelectorAll('figure[data-status="captured"]')) {
+    const proof = card.querySelector(".current");
+    const img = proof.querySelector("img");
+    const caption = card.querySelector("figcaption span");
+    const state = () => card.querySelector('[data-state][aria-pressed="true"]');
+    const light = () => card.querySelector('[data-tone="light"]').getAttribute("aria-pressed") === "true";
+    function describe() {
+      const tone = light() ? "甜點禮盒" : "澀谷雨夜";
+      caption.textContent = state().textContent + " · " + tone + " · " + img.naturalWidth + " × " + img.naturalHeight;
+    }
+    img.addEventListener("load", describe);
+    img.addEventListener("error", () => { caption.textContent = "找不到截圖，請確認 docs/art/review 目錄。"; });
+    card.querySelector(".review-bar").addEventListener("click", event => {
+      const button = event.target.closest("button");
+      if (!button) return;
+      for (const other of button.parentNode.querySelectorAll("button")) {
+        other.setAttribute("aria-pressed", String(button === other));
+      }
+      const key = state().dataset.state;
+      const path = "docs/art/review/" + key + (light() ? "-light" : "") + ".webp";
+      img.alt = img.dataset.title + " · " + state().textContent + (light() ? " · 淺色" : " · 深色");
+      proof.href = path;
+      img.src = path;
+      if (img.complete && img.naturalWidth) describe();
+    });
+  }
   window.addEventListener("hashchange", () => openProof(location.hash.slice(1)));
   openProof(location.hash.slice(1));
 })();
