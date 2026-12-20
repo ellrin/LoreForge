@@ -1,0 +1,62 @@
+openapi: 3.1.0
+info:
+  title: L-Course Local Backend API
+  version: 0.1.0
+  description: Local-only (127.0.0.1:7910) REST + SSE API for L-Course Digital Knowledge Academy.
+servers:
+  - url: http://127.0.0.1:7910
+paths:
+  /api/health:
+    get:
+      summary: Server health, mock mode flag, and version
+  /api/world:
+    get:
+      summary: World manifest + current player state + L-Deck summary
+  /api/districts/{id}:
+    get:
+      summary: Compiled 3D district topology (buildings, fiber links, alerts)
+  /api/packs/{path}:
+    get:
+      summary: Static pack JSON assets (no-cache)
+  /api/cmd:
+    post:
+      summary: Unified Command Bus for all player state mutations
+  /api/leam/{districtId}:
+    get:
+      summary: LEAM 5-axis metrics and conjunctive mastery gate readout
+  /api/scholars:
+    get:
+      summary: List available mentor / scholar NPCs
+  /api/scholars/{id}/chat:
+    post:
+      summary: Constrained-branch NPC dialogue (JSON or SSE stream)
+  /api/scholars/{id}/debate:
+    post:
+      summary: Paper defense boss fight (Actor + separate Judge rubric)
+  /api/exec/{presetId}:
+    post:
+      summary: Whitelisted local CLI execution (shell=false, 30s timeout)
+  /api/lore/brain/due:
+    get:
+      summary: Due/stale L-Brain cards mapped to alert bounty buildings
+  /api/lore/chron/today:
+    get:
+      summary: L-Chron today summary & bell readout
+  /api/lore/paper/export-book:
+    post:
+      summary: Prepare book setup payload for L-Paper bidirectional handoff
+  /api/evolution/check:
+    post:
+      summary: Check frontier updates and stage EvolutionPatch into Pending Inbox
+  /api/evolution/inbox:
+    get:
+      summary: List pending evolution patches awaiting human approval
+  /api/evolution/inbox/{id}/approve:
+    post:
+      summary: Atomically merge validated EvolutionPatch with Undo snapshot
+  /api/evolution/inbox/{id}/undo:
+    post:
+      summary: Rollback previously merged EvolutionPatch
+  /api/voice/speak:
+    post:
+      summary: Speak NPC line via lore-voice (interruptible, comma-chunked)

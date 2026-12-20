@@ -1,0 +1,30 @@
+schema = "lore.scholar-npc/1"
+scholar_id = "mentor-demo"
+district_id = "k8s-campaign"
+domain_archetype = "systems-engineering"
+last_synced_at = "2026-12-20T00:00:00Z"
+
+[identity]
+openalex_id = ""
+orcid = ""
+s2_author_id = ""
+
+[corpus]
+top_cited_shas = []
+top_recent_shas = []
+metadata_only_dois = []
+
+[thought_evolution]
+classic_era = { years = "2014-2019", themes = ["Container Orchestration", "Declarative Reconciliation"] }
+pivot_note = "近年從單純叢集調度演進至異質 AI 算力編排（Operator / KubeRay）。"
+recent_era = { years = "2020-2026", themes = ["CRD Operators", "Zero-Downtime Serving", "Heterogeneous GPU Scheduling"] }
+
+[citation_policy]
+require_verified_anchor = true
+reader_link_template = "http://127.0.0.1:7890/open?sha={sha256}&page={page}"
+fallback_when_ungrounded = "此問題超出目前收錄的論文語料，建議先透過一鍵學術擷取補齊文獻。"
+
+[modes]
+office_hours = { enabled = true, socratic_ratio = 0.25 }
+socratic_exam = { enabled = true, max_hints = 2, reveal_answer_immediately = false }
+boss_debate = { enabled = true, shield_hp = 100, rubric_judge = "separate_evaluator" }

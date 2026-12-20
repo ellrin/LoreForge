@@ -1,0 +1,29 @@
+{
+  "schema": "lore.course.player/1",
+  "memberId": "ellrin",
+  "revision": 1,
+  "safeHarborMode": false,
+  "xp": 0,
+  "computeCredits": 100,
+  "clock": {
+    "gamePhase": "morning",
+    "actionsInPhase": 0,
+    "streakDays": 1,
+    "shieldsLeft": 2
+  },
+  "focusDice": {
+    "mode": "standard",
+    "highSlotsLeft": 1,
+    "lowSlotsLeft": 2
+  },
+  "equipped": {
+    "mentalModelSlots": [],
+    "cyberwareIds": ["cw-step-projector"],
+    "blueprints": []
+  },
+  "districtProgress": {},
+  "leamByDistrict": {},
+  "fsrsSidecar": {},
+  "bonusWordsPool": [],
+  "unlockedManualPages": []
+}

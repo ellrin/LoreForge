@@ -1,0 +1,23 @@
+{
+  "npcId": "mentor-demo",
+  "outcome": "CORRECT",
+  "replyText": "沒錯，Pod IP 隨時會隨重建漂移；先收下這張 Service 與 Endpoints 的對應藍圖，接下來試著用 Label Selector 把它們接起來。",
+  "emotion": "happy",
+  "usedLocalLlm": true,
+  "fallbackStatic": false,
+  "fixedMaterialCardId": "card-k8s-service-endpoints",
+  "fixedRewardItemId": "bp-service-routing",
+  "nextQuestAction": "ADVANCE_STAGE",
+  "bonusMultiplier": 1.2,
+  "matchedBonusWords": ["Endpoints"],
+  "citations": [
+    {
+      "chunkId": 101,
+      "label": "[Borg & Kubernetes Architecture, 2016, p.4]",
+      "paperSha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "page": 4,
+      "readerUrl": "http://127.0.0.1:7890/open?sha=0000000000000000000000000000000000000000000000000000000000000001&page=4"
+    }
+  ],
+  "voiceHint": { "voice": "", "rate": 1.0, "pitch": 1.0 }
+}

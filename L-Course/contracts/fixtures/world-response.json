@@ -1,0 +1,56 @@
+{
+  "world": {
+    "schema": "lore.course.world/1",
+    "hub": {
+      "id": "central-academy",
+      "title": "Lore 數位學院中樞廣場",
+      "buildings": ["council-tower", "brain-nebula", "paper-foundry", "chron-observatory", "echo-lounge", "shelf-port"]
+    },
+    "districts": [
+      {
+        "id": "k8s-campaign",
+        "title": "容器調度特區",
+        "archetypes": ["systems-engineering"],
+        "status": "unlocked",
+        "sectorAngleDeg": 0,
+        "ringTier": 1,
+        "brainDomain": "kubernetes",
+        "packSource": "legacy-kuberay",
+        "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+        "teaserZh": "從零建構宣告式叢集調度與自癒架構"
+      },
+      {
+        "id": "kuberay-campaign",
+        "title": "算力港灣特區",
+        "archetypes": ["systems-engineering"],
+        "status": "unlocked",
+        "sectorAngleDeg": 60,
+        "ringTier": 1,
+        "brainDomain": "kuberay",
+        "packSource": "legacy-kuberay",
+        "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+        "teaserZh": "深入 RayCluster 五大標準埠與零停機切換實戰"
+      }
+    ]
+  },
+  "summary": {
+    "schema": "lore.course.summary/1",
+    "updatedAt": "2026-12-20T10:50:00+08:00",
+    "memberId": "ellrin",
+    "focusMode": "standard",
+    "highSlotsLeft": 1,
+    "lowSlotsLeft": 2,
+    "alertCount": 1,
+    "alertBuildings": [
+      {
+        "districtId": "k8s-campaign",
+        "buildingId": "bldg-k8s-10",
+        "title": "Service 虛擬入口閘道",
+        "deepLink": "lore-crs://district/k8s-campaign/building/bldg-k8s-10"
+      }
+    ],
+    "weeklyClockFilled": 2,
+    "weeklyClockTotal": 6,
+    "streakDays": 3
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "schema": "lore.course.world/1",
+  "hub": {
+    "id": "central-academy",
+    "title": "Lore 數位學院中樞廣場",
+    "buildings": [
+      "council-tower",
+      "brain-nebula",
+      "paper-foundry",
+      "chron-observatory",
+      "echo-lounge",
+      "shelf-port"
+    ]
+  },
+  "districts": [
+    {
+      "id": "k8s-campaign",
+      "title": "容器調度特區",
+      "archetypes": ["systems-engineering"],
+      "status": "unlocked",
+      "sectorAngleDeg": 0,
+      "ringTier": 1,
+      "brainDomain": "kubernetes",
+      "packSource": "legacy-kuberay",
+      "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+      "teaserZh": "從零建構宣告式叢集調度與自癒架構"
+    },
+    {
+      "id": "kuberay-campaign",
+      "title": "算力港灣特區",
+      "archetypes": ["systems-engineering"],
+      "status": "unlocked",
+      "sectorAngleDeg": 60,
+      "ringTier": 1,
+      "brainDomain": "kuberay",
+      "packSource": "legacy-kuberay",
+      "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+      "teaserZh": "深入 RayCluster 五大標準埠與零停機切換實戰"
+    },
+    {
+      "id": "robotics-core",
+      "title": "機器人動力工坊",
+      "archetypes": ["systems-engineering", "formal-foundations"],
+      "status": "locked",
+      "sectorAngleDeg": 120,
+      "ringTier": 1,
+      "subzones": ["kinematics", "slam", "control-theory", "vla-frontier"],
+      "packSource": "builtin",
+      "unlockGate": { "minDistrictIds": ["k8s-campaign"], "minMasteredTerms": 5 },
+      "teaserZh": "拆解運動學、SLAM、控制迴路與前沿具身模型"
+    },
+    {
+      "id": "medical-imaging",
+      "title": "醫學影像解析館",
+      "archetypes": ["medical-imaging", "formal-foundations"],
+      "status": "locked",
+      "sectorAngleDeg": 180,
+      "ringTier": 1,
+      "brainDomain": "medical-image-analysis",
+      "packSource": "builtin",
+      "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+      "teaserZh": "結合本機 MedGemma 進行 CT/MRI 切片點讀與分割評估"
+    },
+    {
+      "id": "design-cognitive",
+      "title": "美學與認知劇場",
+      "archetypes": ["design-craft", "empirical-science"],
+      "status": "unbuilt",
+      "sectorAngleDeg": 240,
+      "ringTier": 2,
+      "packSource": "builtin",
+      "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+      "teaserZh": "視覺反模式解剖、設計準則與認知實驗重現性辨識"
+    },
+    {
+      "id": "japanese-arcade",
+      "title": "雨夜霓虹語街",
+      "archetypes": ["language-acquisition"],
+      "status": "unbuilt",
+      "sectorAngleDeg": 300,
+      "ringTier": 2,
+      "packSource": "builtin",
+      "unlockGate": { "minDistrictIds": [], "minMasteredTerms": 0 },
+      "teaserZh": "霓虹街景物件點讀、敬語語域與 L-Echo 情境口說"
+    }
+  ]
+}
