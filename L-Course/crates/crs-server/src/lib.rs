@@ -65,10 +65,18 @@ impl AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    build_router_with_assets(state, None, None)
+}
+
+pub fn build_router_with_assets(
+    state: AppState,
+    web_dist_dir: Option<PathBuf>,
+    art_assets_dir: Option<PathBuf>,
+) -> Router {
     let packs_service = ServeDir::new(&state.packs_dir);
     let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any);
 
-    Router::new()
+    let mut router = Router::new()
         .route("/api/health", get(health))
         .route("/api/world", get(get_world))
         .route("/api/districts/{id}", get(get_district))
@@ -102,9 +110,21 @@ pub fn build_router(state: AppState) -> Router {
                     HeaderValue::from_static("no-cache"),
                 ))
                 .service(packs_service),
-        )
-        .layer(cors)
-        .with_state(state)
+        );
+
+    if let Some(art_dir) = art_assets_dir
+        && art_dir.is_dir()
+    {
+        router = router.nest_service("/art-assets", ServeDir::new(art_dir));
+    }
+
+    if let Some(web_dir) = web_dist_dir
+        && web_dir.is_dir()
+    {
+        router = router.fallback_service(ServeDir::new(web_dir));
+    }
+
+    router.layer(cors).with_state(state)
 }
 
 fn default_world() -> WorldManifest {

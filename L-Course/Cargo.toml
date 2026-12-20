@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/crs-core", "crates/crs-server", "crates/crs-cli"]
+members = ["crates/crs-core", "crates/crs-server", "crates/crs-cli", "apps/desktop"]
 default-members = ["crates/crs-core", "crates/crs-server", "crates/crs-cli"]
 
 [workspace.package]

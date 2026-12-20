@@ -1,0 +1,17 @@
+[package]
+name = "lorecourse"
+version.workspace = true
+edition.workspace = true
+description = "L-Course Digital Academy desktop app"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+crs-server = { path = "../../crates/crs-server" }
+lore-home.workspace = true
+dirs.workspace = true
+axum.workspace = true
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+url = "2"
