@@ -11,14 +11,21 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use kb_core::{KnowledgeBase, KbOptions, Outcome, State as KbState};
 use lore_chron::ids;
 use lore_chron::store::Store as ChronStore;
-use lore_chron::types::{Entry as ChronEntry, Origin as ChronOrigin, Project as ChronProject, Value as ChronValue};
+use lore_chron::types::{
+    Aggregate as ChronAggregate, Anchor as ChronAnchor, CheckItem as ChronCheckItem,
+    Deadline as ChronDeadline, Entry as ChronEntry, Intake as ChronIntake,
+    IntakeForm as ChronIntakeForm, LoreQuery as ChronLoreQuery, Milestone as ChronMilestone,
+    Origin as ChronOrigin, Period as ChronPeriod, Progress as ChronProgress,
+    Project as ChronProject, SeriesDef as ChronSeriesDef, SeriesKind as ChronSeriesKind,
+    Value as ChronValue,
+};
 
 use crate::schema::AlertBuildingSummary;
 
@@ -133,6 +140,269 @@ pub fn build_paper_book_payload(handoff: &PaperBookHandoff) -> Value {
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChronStudyPlanStage {
+    pub stage_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub concepts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChronStudyPlanRequest {
+    pub district_id: String,
+    pub title: String,
+    pub stages: Vec<ChronStudyPlanStage>,
+    /// Optional target deadline (`YYYY-MM-DD`). When `None`, creates a zero-pressure self-paced project.
+    #[serde(default)]
+    pub target_deadline: Option<NaiveDate>,
+    #[serde(default)]
+    pub brain_domain: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChronScheduleItem {
+    pub milestone_id: String,
+    pub title: String,
+    pub suggested_date: Option<NaiveDate>,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChronStudyPlanSummary {
+    pub project_id: String,
+    pub project_name: String,
+    pub has_deadline: bool,
+    pub target_deadline: Option<NaiveDate>,
+    pub milestone_count: usize,
+    pub schedule: Vec<ChronScheduleItem>,
+    pub chron_deep_link: String,
+}
+
+/// One-click Course -> L-Chron Project & Study Schedule generator.
+/// Respects L-Chron's frozen `Project`, `SeriesDef`, and `Milestone` contracts without modifying `types.rs`.
+/// - When `target_deadline` is `Some(date)`, adds a `課程目標日` Anchor and spaces stage milestones evenly
+///   across `[today, date - review_buffer]`, appending a final review milestone right at `date`.
+/// - When `target_deadline` is `None`, creates a self-paced milestone tree with `deadline: None`.
+pub fn create_chron_study_plan(
+    chron_root: &Path,
+    req: &ChronStudyPlanRequest,
+) -> Result<ChronStudyPlanSummary, String> {
+    if req.stages.is_empty() {
+        return Err("課程至少需要一個階段才能建立 L-Chron 計畫".into());
+    }
+    let store = ChronStore::open(chron_root).map_err(|e| format!("開啟 L-Chron 失敗: {e}"))?;
+    let _lock = store.lock(2000).map_err(|e| format!("L-Chron 寫入鎖逾時: {e}"))?;
+
+    let today: NaiveDate = Local::now().date_naive();
+    let pid = ids::new(ids::PROJECT);
+    let anchors = req
+        .target_deadline
+        .map(|d| vec![ChronAnchor { name: "課程目標日".into(), date: d }])
+        .unwrap_or_default();
+
+    let project = ChronProject {
+        id: pid.clone(),
+        name: format!("{} 學習計畫", req.title),
+        description: format!(
+            "由 L-Course 特區「{}」一鍵產生的學習排程（{} 關）",
+            req.title,
+            req.stages.len()
+        ),
+        tags: vec!["l-course".into(), format!("domain:{}", req.district_id)],
+        created: today,
+        archived: false,
+        order: 0,
+        anchors: anchors.clone(),
+        layout: None,
+        starter: Some("l-course-syllabus".into()),
+        intake: Some(ChronIntake {
+            form: ChronIntakeForm {
+                name: format!("{} 學習計畫", req.title),
+                summary: format!("從 L-Course 自動轉入 {} 個學習階段", req.stages.len()),
+                has_deadline: req.target_deadline.is_some(),
+                deadline: req.target_deadline,
+                anchors,
+                description: format!("來源特區：lore-crs://district/{}", req.district_id),
+            },
+            questions: vec![],
+            answers: vec![],
+        }),
+    };
+    store
+        .put_project(&project)
+        .map_err(|e| format!("建立 L-Chron 專案失敗: {e}"))?;
+
+    // Register a weekly study-minutes tracking series.
+    let sid_minutes = ids::new(ids::SERIES);
+    let series_defs = vec![ChronSeriesDef {
+        id: sid_minutes,
+        name: "每週學習分鐘數".into(),
+        unit: "分鐘".into(),
+        kind: ChronSeriesKind::Count,
+        period: ChronPeriod::Week,
+        aggregate: ChronAggregate::Sum,
+        tags: vec!["l-course".into(), format!("district:{}", req.district_id)],
+    }];
+    store
+        .put_series_defs(&pid, &series_defs)
+        .map_err(|e| format!("建立 L-Chron 序列失敗: {e}"))?;
+
+    // Compute optional evenly spaced target dates when a deadline is given.
+    let total_stages = req.stages.len();
+    let total_days = req
+        .target_deadline
+        .map(|d| (d - today).num_days().max(total_stages as i64))
+        .unwrap_or(0);
+    // Reserve ~15% (at least 1 day when deadline >= stages + 2) for final FSRS consolidation.
+    let review_buffer = if req.target_deadline.is_some() && total_days >= (total_stages as i64 + 2) {
+        ((total_days as f64) * 0.15).round().max(1.0) as i64
+    } else {
+        0
+    };
+    let usable_days = (total_days - review_buffer).max(1);
+
+    let root_mid = ids::new(ids::MILESTONE);
+    let mut milestones = Vec::new();
+    let mut schedule = Vec::new();
+
+    milestones.push(ChronMilestone {
+        id: root_mid.clone(),
+        parent: None,
+        title: format!("{} 完整通關", req.title),
+        tags: vec!["l-course".into(), format!("district:{}", req.district_id)],
+        start: Some(today),
+        created: today,
+        deadline: req.target_deadline.map(|date| ChronDeadline::Date { date }),
+        weight: 1.0,
+        order: 0,
+        done_at: None,
+        progress: ChronProgress::Children,
+    });
+
+    for (idx, st) in req.stages.iter().enumerate() {
+        let mid = ids::new(ids::MILESTONE);
+        let suggested_date = req.target_deadline.map(|_| {
+            let step_days = (((idx + 1) as f64 / (total_stages as f64)) * (usable_days as f64)).round() as i64;
+            today + ChronoDuration::days(step_days.max(1))
+        });
+
+        let checklist_items: Vec<ChronCheckItem> = if st.concepts.is_empty() {
+            vec![ChronCheckItem {
+                text: format!("完成「{}」實作檢核", st.title),
+                done: false,
+            }]
+        } else {
+            st.concepts
+                .iter()
+                .map(|c| ChronCheckItem {
+                    text: format!("掌握概念：{c}"),
+                    done: false,
+                })
+                .collect()
+        };
+
+        milestones.push(ChronMilestone {
+            id: mid.clone(),
+            parent: Some(root_mid.clone()),
+            title: format!("{:02}. {}", idx + 1, st.title),
+            tags: vec![
+                "l-course".into(),
+                format!("stage:{}", st.stage_id),
+            ],
+            start: Some(today),
+            created: today,
+            deadline: suggested_date.map(|date| ChronDeadline::Date { date }),
+            weight: 1.0,
+            order: (idx + 1) as i64,
+            done_at: None,
+            progress: ChronProgress::Checklist {
+                items: checklist_items,
+            },
+        });
+
+        schedule.push(ChronScheduleItem {
+            milestone_id: mid,
+            title: format!("{:02}. {}", idx + 1, st.title),
+            suggested_date,
+            kind: "stage".into(),
+        });
+    }
+
+    if let Some(deadline) = req.target_deadline {
+        let rev_mid = ids::new(ids::MILESTONE);
+        milestones.push(ChronMilestone {
+            id: rev_mid.clone(),
+            parent: Some(root_mid.clone()),
+            title: "總複習與裸考實戰檢核".into(),
+            tags: vec!["l-course".into(), "review".into()],
+            start: Some(today),
+            created: today,
+            deadline: Some(ChronDeadline::Date { date: deadline }),
+            weight: 1.0,
+            order: (total_stages + 1) as i64,
+            done_at: None,
+            progress: ChronProgress::Checklist {
+                items: vec![
+                    ChronCheckItem { text: "完成全部紅警概念複習（FSRS 記憶穩定）".into(), done: false },
+                    ChronCheckItem { text: "零認知義體裸考通關".into(), done: false },
+                ],
+            },
+        });
+        schedule.push(ChronScheduleItem {
+            milestone_id: rev_mid,
+            title: "總複習與裸考實戰檢核".into(),
+            suggested_date: Some(deadline),
+            kind: "review".into(),
+        });
+    }
+
+    if let Some(domain) = &req.brain_domain {
+        let brain_mid = ids::new(ids::MILESTONE);
+        milestones.push(ChronMilestone {
+            id: brain_mid.clone(),
+            parent: Some(root_mid),
+            title: format!("L-Brain 記憶卡掌握度（{domain}）"),
+            tags: vec!["l-course".into(), "l-brain".into()],
+            start: Some(today),
+            created: today,
+            deadline: req.target_deadline.map(|date| ChronDeadline::Date { date }),
+            weight: 1.0,
+            order: (total_stages + 2) as i64,
+            done_at: None,
+            progress: ChronProgress::Brain {
+                query: ChronLoreQuery {
+                    tags: vec![domain.clone()],
+                },
+            },
+        });
+        schedule.push(ChronScheduleItem {
+            milestone_id: brain_mid,
+            title: format!("L-Brain 記憶卡掌握度（{domain}）"),
+            suggested_date: req.target_deadline,
+            kind: "brain".into(),
+        });
+    }
+
+    store
+        .put_milestones(&pid, &milestones)
+        .map_err(|e| format!("寫入 L-Chron 里程碑失敗: {e}"))?;
+
+    Ok(ChronStudyPlanSummary {
+        chron_deep_link: format!("lore-ch://project/{pid}"),
+        project_id: pid,
+        project_name: project.name,
+        has_deadline: req.target_deadline.is_some(),
+        target_deadline: req.target_deadline,
+        milestone_count: milestones.len(),
+        schedule,
+    })
+}
+
 /// Helper to open an isolated personal `KnowledgeBase` directory (used by server & tests).
 pub fn open_kb_space(kb_dir: &Path, member: &str) -> Result<KnowledgeBase, String> {
     let mut spaces = kb_core::lore_store::Spaces::new();
@@ -194,5 +464,75 @@ mod tests {
         assert_eq!(state, KbState::Learning);
         let progress = kb.progress(&node.id).unwrap().unwrap();
         assert!(progress.log.iter().any(|e| e.via.as_deref() == Some("lorecourse")));
+    }
+
+    #[test]
+    fn course_creates_chron_study_plan_with_and_without_deadline() {
+        let dir = TempDir::new().unwrap();
+        let today = Local::now().date_naive();
+        let deadline = today + ChronoDuration::days(21);
+
+        // 1. With optional deadline: evenly spaced stage dates + final review milestone + L-Brain tracker
+        let with_dl = create_chron_study_plan(
+            dir.path(),
+            &ChronStudyPlanRequest {
+                district_id: "robotics-control".into(),
+                title: "機器人控制特區".into(),
+                stages: vec![
+                    ChronStudyPlanStage {
+                        stage_id: "rob-01".into(),
+                        title: "關節與自由度站".into(),
+                        concepts: vec!["DoF".into(), "Forward Kinematics".into()],
+                    },
+                    ChronStudyPlanStage {
+                        stage_id: "rob-02".into(),
+                        title: "回饋阻尼實驗室".into(),
+                        concepts: vec!["PID".into()],
+                    },
+                    ChronStudyPlanStage {
+                        stage_id: "rob-03".into(),
+                        title: "動力學組裝工坊".into(),
+                        concepts: vec!["Gravity Compensation".into()],
+                    },
+                ],
+                target_deadline: Some(deadline),
+                brain_domain: Some("robotics-control".into()),
+            },
+        )
+        .unwrap();
+
+        assert!(with_dl.has_deadline);
+        assert_eq!(with_dl.target_deadline, Some(deadline));
+        assert_eq!(with_dl.milestone_count, 6); // root + 3 stages + 1 final review + 1 brain tracker
+        let store = ChronStore::open(dir.path()).unwrap();
+        let saved_ms = store.milestones(&with_dl.project_id).unwrap();
+        assert_eq!(saved_ms.len(), 6);
+        // Verify suggested dates are strictly non-decreasing and never exceed deadline
+        let stage_dates: Vec<NaiveDate> = with_dl
+            .schedule
+            .iter()
+            .filter_map(|s| s.suggested_date)
+            .collect();
+        assert!(stage_dates.windows(2).all(|w| w[0] <= w[1]));
+        assert!(stage_dates.iter().all(|&d| d <= deadline));
+
+        // 2. Without deadline: self-paced zero-pressure track (all deadlines None)
+        let no_dl = create_chron_study_plan(
+            dir.path(),
+            &ChronStudyPlanRequest {
+                district_id: "k8s-campaign".into(),
+                title: "容器調度特區".into(),
+                stages: vec![ChronStudyPlanStage {
+                    stage_id: "k8s-01".into(),
+                    title: "調度塔".into(),
+                    concepts: vec!["Control Plane".into()],
+                }],
+                target_deadline: None,
+                brain_domain: None,
+            },
+        )
+        .unwrap();
+        assert!(!no_dl.has_deadline);
+        assert!(no_dl.schedule.iter().all(|s| s.suggested_date.is_none()));
     }
 }

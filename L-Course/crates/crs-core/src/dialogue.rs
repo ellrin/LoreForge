@@ -70,6 +70,80 @@ impl LocalPolisher for StaticOnlyPolisher {
     }
 }
 
+/// Real local-LLM polisher wired into `lore-llm::shared_runtime` (zero extra GPU duplication).
+/// - Discovers any running shared `llama-server` via `SharedRuntime::process("crs")` or
+///   an explicit `LORE_COURSE_LOCAL_LLM_URL` endpoint.
+/// - Sends a compact prompt keeping every `[[cite:id]]` tag intact under the 2.5s hard timeout.
+/// - If no local model is running or it takes > 2.5s, returns `Err` so `evaluate_npc_turn`
+///   gracefully serves curated static prose with zero latency stall.
+pub struct LoreLocalPolisher {
+    explicit_url: Option<String>,
+    explicit_model: Option<String>,
+}
+
+impl LoreLocalPolisher {
+    pub fn shared() -> Self {
+        Self {
+            explicit_url: std::env::var("LORE_COURSE_LOCAL_LLM_URL").ok().filter(|s| !s.trim().is_empty()),
+            explicit_model: std::env::var("LORE_COURSE_LOCAL_LLM_MODEL").ok().filter(|s| !s.trim().is_empty()),
+        }
+    }
+
+    fn resolve_live_endpoint(&self) -> Option<(String, String)> {
+        if let Some(url) = &self.explicit_url {
+            let model = self
+                .explicit_model
+                .clone()
+                .unwrap_or_else(|| "local-default".into());
+            return Some((url.clone(), model));
+        }
+        let rt = lore_llm::shared_runtime::SharedRuntime::process("crs")?;
+        let snap = rt.snapshot_blocking();
+        let srv = snap.registry.server?;
+        if srv.loading {
+            return None;
+        }
+        Some((srv.url, srv.model))
+    }
+}
+
+#[async_trait]
+impl LocalPolisher for LoreLocalPolisher {
+    async fn polish(
+        &self,
+        system_prefix: &str,
+        style_guide: &str,
+        player_msg: &str,
+        base_reply: &str,
+    ) -> Result<String, String> {
+        let (url, model) = self
+            .resolve_live_endpoint()
+            .ok_or_else(|| "no local llama-server active".to_string())?;
+
+        let mut cfg = lore_llm::OpenAiCompatConfig::llama_server(url, model);
+        cfg.timeout = Duration::from_millis(LOCAL_LLM_TIMEOUT_MS);
+        let provider = lore_llm::OpenAiCompat::new(cfg);
+
+        let mut req = lore_llm::LlmRequest::prompt(
+            format!(
+                "{system_prefix}\n你是 L-Course 數位學院的導師 NPC。請用台灣繁體中文在 2 句內依指定口吻潤飾回覆：\n- 口吻：{style_guide}\n- 嚴格保留原文中的 [[cite:...]] 標記與技術事實，絕不捏造新道具或新頁碼。"
+            ),
+            format!("玩家提問：{player_msg}\n固定事實草稿：{base_reply}"),
+        );
+        req.max_tokens = 180;
+        req.temperature = Some(0.35);
+
+        let resp = lore_llm::LlmProvider::complete(&provider, &req)
+            .await
+            .map_err(|e| format!("local llm failed: {e}"))?;
+        let text = resp.trim().to_string();
+        if text.is_empty() {
+            return Err("empty local llm reply".into());
+        }
+        Ok(text)
+    }
+}
+
 /// Deterministic intent classifier mapping free-form player response to finite RPG branches.
 pub fn classify_outcome(node: &DialogueNodeSpec, player_message: &str) -> DialogueOutcome {
     let lower = player_message.trim().to_ascii_lowercase();

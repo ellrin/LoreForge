@@ -22,15 +22,16 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crs_core::{
-    AlertBuildingSummary, BranchAction, BuildingPowerState, BuildingPrefab, CompiledBuilding,
-    CompiledDistrict, CourseStore, CourseSyllabus, DebateRubric, DialogueNodeSpec, DistrictEntry,
-    DistrictStatus, DomainArchetype, EvolutionInbox, EvolutionPatch, ExecResult, GameCommand,
-    HubDef, LayoutPreset, LeamDimension, LeamInput, LeamMetrics, LogRotator, PaperBookHandoff,
-    PlayerState, RetrievedChunk, ScholarReply, StaticOnlyPolisher, UnlockGate, WorldManifest,
-    apply_command, apply_debate_round, build_paper_book_payload, compile_district_blueprint,
-    compile_pack_to_district, compile_syllabus_to_blueprint, evaluate_leam, evaluate_npc_turn,
-    load_legacy_pack, piece_catalog, run_whitelisted, sample_robotics_control_syllabus,
-    validate_syllabus,
+    AlertBuildingSummary, BranchAction, BuildingPowerState, BuildingPrefab, ChronStudyPlanRequest,
+    CompiledBuilding, CompiledDistrict, CourseStore, CourseSyllabus, DebateRubric,
+    DialogueNodeSpec, DistrictEntry, DistrictStatus, DomainArchetype, EvolutionInbox,
+    EvolutionPatch, ExecResult, GameCommand, HubDef, LayoutPreset, LeamDimension, LeamInput,
+    LeamMetrics, LocalPolisher, LogRotator, LoreLocalPolisher, PaperBookHandoff, PlayerState,
+    RetrievedChunk, ScholarReply, StaticOnlyPolisher, UnlockGate, WorldManifest, apply_command,
+    apply_debate_round, build_paper_book_payload, compile_district_blueprint,
+    compile_pack_to_district, compile_syllabus_to_blueprint, create_chron_study_plan,
+    evaluate_leam, evaluate_npc_turn, load_legacy_pack, piece_catalog, run_whitelisted,
+    sample_robotics_control_syllabus, validate_syllabus,
 };
 
 #[derive(Clone)]
@@ -72,6 +73,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/world", get(get_world))
         .route("/api/districts/{id}", get(get_district))
         .route("/api/districts/{id}/blueprint", get(get_district_blueprint))
+        .route("/api/districts/{id}/stages", get(get_district_stages))
         .route("/api/pieces/catalog", get(get_pieces_catalog))
         .route("/api/curriculum/validate", post(post_curriculum_validate))
         .route("/api/curriculum/compile", post(post_curriculum_compile))
@@ -85,6 +87,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/exec/{preset_id}", post(exec_preset))
         .route("/api/lore/brain/due", get(lore_brain_due))
         .route("/api/lore/chron/today", get(lore_chron_today))
+        .route("/api/lore/chron/create-plan", post(lore_chron_create_plan))
         .route("/api/lore/paper/export-book", post(lore_paper_export_book))
         .route("/api/evolution/check", post(evolution_check))
         .route("/api/evolution/inbox", get(evolution_inbox))
@@ -458,6 +461,7 @@ async fn list_scholars() -> Json<Value> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatInput {
+    #[serde(alias = "userInput")]
     message: String,
     #[serde(default)]
     node_id: Option<String>,
@@ -525,12 +529,17 @@ async fn scholar_chat(
         doc_total_pages: 18,
         snippet: "Service decouples ephemeral Pod IPs via label selectors and Endpoints.".into(),
     }];
+    let polisher: Box<dyn LocalPolisher> = if st.mock_mode {
+        Box::new(StaticOnlyPolisher)
+    } else {
+        Box::new(LoreLocalPolisher::shared())
+    };
     let reply = evaluate_npc_turn(
         &node,
         &input.message,
         &player.bonus_words_pool,
         &whitelist,
-        &StaticOnlyPolisher,
+        polisher.as_ref(),
         "L-Course Mentor Prefix",
     )
     .await;
@@ -632,9 +641,81 @@ async fn lore_brain_due(State(st): State<AppState>) -> Json<Value> {
     Json(json!({ "alerts": current_alerts(&player) }))
 }
 
+async fn get_district_stages(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
+    let pack_dir = st.packs_dir.join(&id);
+    if pack_dir.join("pack.json").is_file()
+        && let Ok(pack) = load_legacy_pack(&pack_dir)
+    {
+        let stages: Vec<Value> = pack
+            .stages
+            .iter()
+            .map(|s| {
+                let concepts: Vec<String> = s
+                    .dialogue
+                    .iter()
+                    .flat_map(|d| d.introduces.iter().cloned())
+                    .collect();
+                json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "order": s.order,
+                    "isSide": s.is_side,
+                    "summary": s.dialogue.first().map(|d| d.text.as_str()).unwrap_or(""),
+                    "prerequisites": s.prerequisites,
+                    "concepts": concepts,
+                    "dialogueCount": s.dialogue.len(),
+                    "firstSpeaker": s.dialogue.first().map(|d| d.speaker.as_str()).unwrap_or("lin"),
+                    "firstLine": s.dialogue.first().map(|d| d.text.as_str()).unwrap_or(""),
+                })
+            })
+            .collect();
+        return Json(json!({ "districtId": id, "stages": stages }));
+    }
+    if id == "robotics-control" {
+        let syl = sample_robotics_control_syllabus();
+        let stages: Vec<Value> = syl
+            .stages
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "order": i + 1,
+                    "isSide": s.ring != crs_core::ScopeRing::Ring0CoreSpine,
+                    "summary": s.pain_hook,
+                    "prerequisites": s.prerequisites,
+                    "concepts": s.concepts,
+                    "observableCheck": s.observable_check,
+                })
+            })
+            .collect();
+        return Json(json!({ "districtId": id, "stages": stages }));
+    }
+    Json(json!({ "districtId": id, "stages": [] }))
+}
+
 async fn lore_chron_today(State(st): State<AppState>) -> Json<Value> {
     let player = st.player.lock().unwrap();
     Json(json!({ "bell": current_alerts(&player).len(), "dueMilestones": [], "streakDays": player.clock.streak_days }))
+}
+
+async fn lore_chron_create_plan(
+    State(st): State<AppState>,
+    Json(req): Json<ChronStudyPlanRequest>,
+) -> Response {
+    let chron_root = if st.mock_mode {
+        st.store.root().join("chron-plans")
+    } else if let Ok(p) = std::env::var("LORE_CHRON_ROOT") {
+        PathBuf::from(p)
+    } else {
+        st.store.root().join("chron-plans")
+    };
+    let _ = std::fs::create_dir_all(&chron_root);
+    match create_chron_study_plan(&chron_root, &req) {
+        Ok(summary) => Json(json!({ "ok": true, "plan": summary })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))).into_response(),
+    }
 }
 
 async fn lore_paper_export_book(Json(handoff): Json<PaperBookHandoff>) -> Json<Value> {
