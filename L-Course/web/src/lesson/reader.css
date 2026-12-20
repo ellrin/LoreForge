@@ -1,0 +1,155 @@
+dialog.lc-reader {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  width: min(830px, calc(100vw - 28px));
+  max-height: 86dvh;
+  padding: 0;
+  box-shadow: 0 20px 70px #0007;
+  font:
+    16px/1.7 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang TC",
+    "Microsoft JhengHei",
+    sans-serif;
+  overflow: auto;
+}
+dialog.lc-reader::backdrop {
+  background: #050b14bc;
+  backdrop-filter: blur(5px);
+}
+.lc-reader * {
+  box-sizing: border-box;
+}
+.lc-reader button {
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text);
+  cursor: pointer;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 5px 12px;
+}
+.lc-reader button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.lc-reader button[aria-pressed="true"],
+.lc-reader .lr-primary {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-text);
+}
+.lc-reader button:focus-visible {
+  outline: 2px solid var(--accent-2-text);
+  outline-offset: 2px;
+}
+.lr-head,
+.lr-between,
+.lr-actions,
+.lr-tabs,
+.lr-chips {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.lr-head,
+.lr-between {
+  justify-content: space-between;
+}
+.lr-head {
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--line-strong);
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  z-index: 1;
+}
+.lr-head span,
+.lr-pane h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.lr-head span {
+  color: var(--accent-2-text);
+  font-weight: 700;
+}
+.lr-title,
+.lr-pane {
+  padding: 18px clamp(16px, 3vw, 32px);
+}
+.lr-title {
+  background: linear-gradient(135deg, var(--accent-2-soft), transparent 75%);
+}
+.lr-title h2 {
+  font-size: clamp(22px, 2.4vw, 34px);
+  line-height: 1.35;
+  margin: 6px 0;
+}
+.lr-title p,
+.lr-pane p {
+  color: var(--muted);
+  margin: 8px 0;
+}
+.lr-tabs,
+.lr-chips,
+.lr-actions {
+  flex-wrap: wrap;
+}
+.lr-tabs {
+  padding: 8px clamp(16px, 3vw, 32px);
+  border-block: 1px solid var(--line-strong);
+  background: var(--bg);
+}
+.lr-tabs button,
+.lr-chips button {
+  font-size: 15px;
+}
+.lr-pane {
+  min-height: 260px;
+}
+.lr-pane h3,
+.lr-pane h4 {
+  margin: 0 0 12px;
+}
+.lr-pane li {
+  padding: 4px 0;
+}
+.lr-pane blockquote {
+  margin: 12px 0;
+  padding: 0 13px;
+  border-left: 2px solid var(--accent-2);
+  font-size: 18px;
+}
+.lr-pane pre {
+  background: var(--bg);
+  color: var(--text);
+  padding: 15px;
+  font:
+    15px/1.6 ui-monospace,
+    monospace;
+  overflow: auto;
+  max-height: 35vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+}
+.lr-actions,
+.lr-chips {
+  margin: 12px 0;
+}
+.lr-options {
+  display: grid;
+  gap: 7px;
+}
+.lr-options button {
+  justify-content: flex-start;
+  text-align: left;
+}
