@@ -15,6 +15,7 @@ interface HomeBaseViewProps {
   onGoDataCenter: () => void;
   onGoRobotics: () => void;
   onGoLecture: () => void;
+  onGoStreet: () => void;
   onGoMap: () => void;
   onToggleTheme: () => void;
 }
@@ -32,6 +33,7 @@ export function HomeBaseView({
   onGoDataCenter,
   onGoRobotics,
   onGoLecture,
+  onGoStreet,
   onGoMap,
   onToggleTheme,
 }: HomeBaseViewProps) {
@@ -41,18 +43,15 @@ export function HomeBaseView({
     <main className="academy-screen homebase-screen" aria-label="主角的家">
       <header className="academy-topbar">
         <div className="map-head-left">
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={onGoMap}>
-            ← 學院地圖
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={onGoStreet}>
+            ← 學院大道
           </button>
           <h1 className="map-page-title">主角的家</h1>
         </div>
 
         <div className="map-head-right">
-          <button type="button" className="hud-btn" onClick={onGoDataCenter}>
-            前往運算機房
-          </button>
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={onGoLecture}>
-            前往數位講堂
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={onGoMap}>
+            學院地圖
           </button>
           <button type="button" className="hud-btn hud-btn-quiet" onClick={onToggleTheme}>
             {darkMode ? "切換淺色" : "切換深色"}

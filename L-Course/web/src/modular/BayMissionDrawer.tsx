@@ -71,7 +71,7 @@ export function BayMissionDrawer({
   };
 
   return (
-    <aside className="bay-mission-drawer" aria-label={`${bay.code} ${bay.title} 機櫃實戰`}>
+    <aside className="bay-mission-drawer lore-reticle-panel" aria-label={`${bay.code} ${bay.title} 機櫃實戰`}>
       <div className="bay-drawer-head" style={{ borderLeftColor: bay.accentHex }}>
         <div>
           <h2 className="bay-drawer-title">
@@ -131,7 +131,7 @@ export function BayMissionDrawer({
             className="secondary-btn master-lecture-btn"
             onClick={() => onOpenLecture(current.lectureTopicId)}
           >
-            前往數位講堂看白板演示 →
+            前往數位講堂看雙黑板推導 →
           </button>
         </div>
       )}
@@ -183,7 +183,7 @@ export function BayMissionDrawer({
               className="secondary-btn"
               onClick={() => onOpenLecture(current.lectureTopicId)}
             >
-              看數位講堂白板
+              開雙黑板講堂
             </button>
           </div>
         ) : null}

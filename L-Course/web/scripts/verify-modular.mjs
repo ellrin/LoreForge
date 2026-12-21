@@ -121,48 +121,71 @@ try {
     "Deleting another district MUST NOT shift KubeRay hexCoord",
   );
 
-  // 5. Click K8s city sector on the 2.5D World Map -> Enter Bright 3D Supercompute Data Center!
+  // 5. Click K8s city sector on the 2.5D World Map -> Enter Lore 3D Academy Campus Promenade ("street")!
   await page.locator('[data-district-id="k8s-campaign"]').click();
   await page.waitForTimeout(150);
   await page.locator(".worldmap-inspector").getByRole("button", { name: "進入特區" }).click();
-  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.datacenter?.castReady === true, { timeout: 12000 }).catch(() => {});
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.street?.castReady === true, { timeout: 12000 }).catch(() => {});
   await page.waitForTimeout(700);
 
-  const dcState0 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(dcState0.view, "datacenter", "Entering K8s MUST open the Bright Shared Supercompute Data Center!");
-  assert.equal(dcState0.datacenter.bayCount, 5, "Data Center MUST render all 5 cluster bays A-E");
-  const hudText = await page.locator("body").innerText();
-  assert.ok(!hudText.includes("切換場景"), "Old awkward 切換場景 button must be gone");
-  assert.ok(hudText.includes("運算機房") && hudText.includes("數位講堂") && hudText.includes("主角的家"));
-  await page.screenshot({ path: path.join(outDir, "v2-01-datacenter-dark.png") });
+  const st0 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(st0.view, "street", "Entering academy district MUST open Lore 3D Academy Street!");
+  assert.equal(st0.street.facilityCount, 4, "Campus Street MUST render all 4 grand walk-in facilities");
+  const streetHudText = await page.locator("body").innerText();
+  assert.ok(!streetHudText.includes("切換場景"), "Old awkward 切換場景 button must be gone");
+  assert.ok(streetHudText.includes("Lore 學院大道"));
+  await page.screenshot({ path: path.join(outDir, "v3-01-street-dark.png") });
 
-  // 5b. Light Mode Cloud Lab Data Center! (blur + move mouse away so theme button stays neutral!)
+  // 5b. Street Light Theme (blur + move mouse away so theme button stays neutral!)
   await page.getByRole("button", { name: "切換淺色" }).click();
   await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
   await page.mouse.move(10, 10);
-  await page.waitForTimeout(350);
-  await page.screenshot({ path: path.join(outDir, "v2-02-datacenter-light.png") });
+  await page.waitForTimeout(380);
+  await page.screenshot({ path: path.join(outDir, "v3-02-street-light.png") });
   await page.getByRole("button", { name: "切換深色" }).click();
   await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
   await page.mouse.move(10, 10);
   await page.waitForTimeout(300);
 
-  // 6. Walk near Bay A (front-left 5.8, 10.2) -> Complete Step 1 -> Call Kelsey Hightower -> Verify 3D Walk-Over!
+  // 5c. Verify WASD + Arrow-key camera orbit on Street, then walk right into 超級運算機房 portal!
+  const yawBefore = st0.street.cameraYaw;
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", key: "ㄊ", bubbles: true }));
+  });
+  await page.waitForFunction(
+    (y0) => Math.abs((window.__MODULAR_WORLD__?.getState()?.street?.cameraYaw ?? y0) - y0) > 0.08,
+    yawBefore,
+    { timeout: 5000 },
+  );
+  await page.evaluate(() => {
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyW", key: "ㄊ", bubbles: true }));
+  });
+  const stAfterMove = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.ok(Math.abs(stAfterMove.street.cameraYaw - yawBefore) > 0.05, "ArrowLeft MUST smoothly orbit street camera");
+
+  await page.evaluate(() => window.__MODULAR_WORLD__.walkToFacility("datacenter"));
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.view === "datacenter", { timeout: 14000 });
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.datacenter?.castReady === true, { timeout: 12000 }).catch(() => {});
+  await page.waitForTimeout(650);
+
+  const dcState0 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(dcState0.view, "datacenter", "Walking into 超級運算機房 doorway MUST enter Data Center!");
+  assert.equal(dcState0.datacenter.bayCount, 5, "Data Center MUST render all 5 cluster bays A-E");
+  const dcHud = await page.locator(".hud-top-left").innerText();
+  assert.ok(dcHud.includes("學院大道") && dcHud.includes("超級運算機房"), "Clean hairline breadcrumb only");
+  assert.ok(!dcHud.includes("主角的家"), "Ugly 4-tab text switcher MUST be gone inside Data Center!");
+  await page.screenshot({ path: path.join(outDir, "v3-03-datacenter-lore-dark.png") });
+
+  // 6. Walk near Bay A -> Complete Step 1 -> Call Kelsey Hightower -> Verify 3D Walk-Over!
   const kelseyBefore = dcState0.datacenter.npcPositions["master-kelsey"];
   await page.evaluate(() => {
     window.__MODULAR_WORLD__.teleport(5.8, 12.6, 0, 9.6, 0.42);
   });
-  await page.waitForTimeout(250);
-  await page.evaluate(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", key: "ㄊ", bubbles: true }));
-  });
-  await page.waitForTimeout(180);
-  await page.evaluate(() => {
-    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyW", key: "ㄊ", bubbles: true }));
-  });
+  await page.waitForTimeout(220);
   await page.evaluate(() => window.__MODULAR_WORLD__.selectBay("bay-a-control"));
   await page.waitForTimeout(220);
-  // Execute Step 1 so we can also assert state continuity across Lecture Hall roundtrip!
   await page.getByRole("button", { name: /1\. 查詢叢集節點健康狀態/ }).click();
   await page.waitForTimeout(120);
   await page.getByRole("button", { name: /呼叫 Kelsey Hightower 過來指導/ }).click();
@@ -175,10 +198,10 @@ try {
   const kelseyAfter = dcStateAfterWalk.datacenter.npcPositions["master-kelsey"];
   const walkedDist = Math.hypot(kelseyAfter[0] - kelseyBefore[0], kelseyAfter[1] - kelseyBefore[1]);
   assert.ok(walkedDist > 3.5, `Kelsey Hightower MUST physically walk across aisle (walked ${walkedDist.toFixed(2)}m)`);
-  await page.screenshot({ path: path.join(outDir, "v2-03-bay-junior-master-walk.png") });
+  await page.screenshot({ path: path.join(outDir, "v3-04-bay-master-walk.png") });
 
-  // 7. Click "前往數位講堂看白板演示" -> Flow Mode + Fault Injection ON!
-  await page.getByRole("button", { name: /前往數位講堂看白板演示/ }).click();
+  // 7. Click "前往數位講堂看雙黑板推導" -> Flow Mode + Fault Injection ON -> Split Repair + Re-Verify!
+  await page.getByRole("button", { name: /前往數位講堂看雙黑板推導/ }).click();
   await page.waitForTimeout(300);
   await page.locator(".fault-toggle-row input[type=checkbox]").check();
   for (let i = 0; i < 4; i++) {
@@ -186,57 +209,69 @@ try {
     await page.waitForTimeout(80);
   }
   await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(outDir, "v2-04-lecture-flow-fault.png") });
-  // Verify the fault primary button ACTUALLY resolves the fault on click (never a dead button!)
-  await page.getByRole("button", { name: /解除故障並驗證通過/ }).click();
+  await page.screenshot({ path: path.join(outDir, "v3-07-lecture-flow-fault.png") });
+  await page.getByRole("button", { name: /執行隔離/ }).click();
   await page.waitForTimeout(150);
-  assert.equal(await page.locator(".fault-toggle-row input[type=checkbox]").isChecked(), false, "Fault CTA MUST clear fault!");
+  assert.equal(await page.locator(".fault-toggle-row input[type=checkbox]").isChecked(), false, "Fault repair CTA MUST clear fault!");
+  await page.getByRole("button", { name: /重新驗證資料流/ }).click();
+  await page.waitForTimeout(150);
 
-  // 8. Switch Digital Lecture Hall to Offline KaTeX Math Mode -> Robotics PID + Live Step Response SVG!
-  await page.getByRole("tab", { name: /LaTeX 數學推導/ }).click();
-  await page.waitForTimeout(200);
-  await page.getByRole("button", { name: /關節 PID 阻尼/ }).click();
-  await page.waitForTimeout(250);
+  // 8. Switch Digital Lecture Hall to Dual-Blackboard Living Equations -> PID + 60fps Canvas!
+  await page.getByRole("tab", { name: /雙黑板方程式/ }).click();
+  await page.waitForTimeout(300);
   const katexCount = await page.locator(".katex").count();
-  assert.ok(katexCount >= 3, `Offline KaTeX MUST render formulas cleanly (found ${katexCount})`);
-  await page.screenshot({ path: path.join(outDir, "v2-05-lecture-katex-pid.png") });
+  assert.ok(katexCount >= 4, `Dual-blackboard KaTeX MUST render colored formulas (found ${katexCount})`);
+  await page.screenshot({ path: path.join(outDir, "v3-05-dual-blackboard-pid.png") });
 
-  // 9. Return to Data Center -> Assert Step 1 progress was PRESERVED across Lecture roundtrip!
+  // 8b. Switch to Focal Loss -> Curve Family + 3D Surface Marbles + Click Main Blackboard Symbol -> Auto-Switch to 符號與詞彙!
+  await page.getByRole("tab", { name: /Focal Loss 聚焦/ }).click();
+  await page.waitForTimeout(200);
+  await page.getByRole("button", { name: "曲線族" }).click();
+  await page.waitForTimeout(180);
+  await page.screenshot({ path: path.join(outDir, "v3-06a-dual-blackboard-focal-family.png") });
+  await page.getByRole("button", { name: "3D 曲面" }).click();
+  await page.waitForTimeout(220);
+  await page.getByRole("button", { name: /丟下滾珠/ }).click();
+  await page.waitForTimeout(420);
+  await page.screenshot({ path: path.join(outDir, "v3-06c-dual-blackboard-3d-marbles.png") });
+  // Regression test P0-1: Clicking a Main Blackboard colored symbol chip MUST auto-open 符號與詞彙!
+  await page.locator(".symbol-role-chip").first().click();
+  await page.waitForTimeout(200);
+  const notationTabPressed = await page.getByRole("tab", { name: /符號與詞彙/ }).getAttribute("aria-pressed");
+  assert.equal(notationTabPressed, "true", "Clicking a main blackboard colored symbol MUST auto-switch auxiliary board to 符號與詞彙!");
+  await page.screenshot({ path: path.join(outDir, "v3-06b-dual-blackboard-notation.png") });
+
+  // 9. Return to Data Center -> Assert Step 1 progress preserved -> Return to Street -> Enter Robotics Foundry!
   await page.getByRole("button", { name: /返回機櫃繼續實戰/ }).first().click();
   await page.waitForTimeout(300);
   const step1Pressed = await page.getByRole("button", { name: /1\. 查詢叢集節點健康狀態/ }).getAttribute("aria-pressed");
-  assert.equal(step1Pressed, "true", "Bay step progress MUST persist across Digital Lecture Hall roundtrip!");
+  assert.equal(step1Pressed, "true", "Bay step progress MUST persist across Dual-Blackboard roundtrip!");
 
-  // 10. Switch to 主角的家 -> View Symmetrical 3x2 學院設施導覽 (ZERO English tag slugs!)
-  await page.getByRole("button", { name: "主角的家" }).click();
-  await page.waitForTimeout(250);
-  await page.getByRole("tab", { name: /學院設施導覽/ }).click();
-  await page.waitForTimeout(200);
-  const homeCampusText = await page.locator(".homebase-content").innerText();
-  assert.ok(!homeCampusText.includes("Phase 2") && !homeCampusText.includes("llm-infra"), "ZERO dev phase or raw English slugs in HomeBase!");
-  await page.screenshot({ path: path.join(outDir, "v2-06-homebase-campus.png") });
-
-  // 11. Click directly on "機器人全端工廠" card inside HomeBase -> Enter Bright 3D Robotics Full-Stack Foundry!
-  await page.getByRole("button", { name: /機器人全端工廠/ }).click();
+  await page.getByRole("button", { name: /學院大道/ }).click();
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.street?.castReady === true, { timeout: 12000 }).catch(() => {});
+  await page.waitForTimeout(350);
+  await page.evaluate(() => window.__MODULAR_WORLD__.walkToFacility("robotics"));
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.view === "robotics", { timeout: 14000 });
   await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.robotics?.castReady === true, { timeout: 12000 }).catch(() => {});
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(650);
+
   const robState = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
-  assert.equal(robState.view, "robotics", "Clicking 機器人全端工廠 MUST navigate straight into 3D Robotics Foundry!");
+  assert.equal(robState.view, "robotics", "Walking into 機器人全端工廠 doorway MUST enter Robotics Foundry!");
   assert.equal(robState.robotics.bayCount, 4, "Robotics Foundry MUST render all 4 pillar workstations");
-  await page.screenshot({ path: path.join(outDir, "v2-08-robotics-foundry-dark.png") });
+  await page.screenshot({ path: path.join(outDir, "v3-08-robotics-lore-dark.png") });
   await page.getByRole("button", { name: "切換淺色" }).click();
   await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
   await page.mouse.move(10, 10);
   await page.waitForTimeout(350);
-  await page.screenshot({ path: path.join(outDir, "v2-09-robotics-foundry-light.png") });
+  await page.screenshot({ path: path.join(outDir, "v3-09-robotics-lore-light.png") });
 
   assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join("; ")}`);
   console.log(
-    "PLAYTEST_V2_VERIFY_OK",
+    "PLAYTEST_V3_VERIFY_OK",
     JSON.stringify({
       defaultDistricts: sHome.districts.map((d) => d.id),
-      chronSyncedOnCreate: sAfterCreate.hasChronPlan,
-      deleteGuardPassed: sAfterDelete.districts.length === 2,
+      streetFacilities: st0.street.facilityCount,
+      streetArrowOrbitWorked: Math.abs(stAfterMove.street.cameraYaw - yawBefore) > 0.05,
       dcBayCount: dcState0.datacenter.bayCount,
       kelseyWalkedMeters: Number(walkedDist.toFixed(2)),
       katexRenderedCount: katexCount,

@@ -107,6 +107,7 @@ interface HomeViewProps {
   clearedDistrictCount: number;
   onEnterMap: () => void;
   onContinueDistrict: (id: string) => void;
+  onOpenReview?: () => void;
   onToggleTheme: () => void;
 }
 
@@ -118,16 +119,111 @@ export function HomeView({
   clearedDistrictCount,
   onEnterMap,
   onContinueDistrict,
+  onOpenReview,
   onToggleTheme,
 }: HomeViewProps) {
+  const cyan = darkMode ? "#5DDEFA" : "#1764B2";
+  const warm = darkMode ? "#F2BE78" : "#B87538";
+  const line = darkMode ? "#2E4459" : "#AEBECE";
+  const fillTop = darkMode ? "#1E3042" : "#F3F6FA";
+  const fillLeft = darkMode ? "#152332" : "#DCE5EF";
+  const fillRight = darkMode ? "#0F1A26" : "#C5D2E0";
+
   return (
     <main className="academy-screen home-screen">
-      <svg className="academy-wire-bg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <g stroke="currentColor" strokeWidth="1" fill="none" opacity="0.07">
-          <line x1="0" y1="620" x2="1440" y2="620" />
-          <line x1="940" y1="0" x2="940" y2="900" />
-          <line x1="1180" y1="0" x2="1180" y2="900" />
+      {/* Right-aligned Lore Architectural Academy Elevation Blueprint (2/3 futuristic linework + 1/3 warm atrium glow, ZERO decorative text!) */}
+      <svg
+        className="home-blueprint-art"
+        viewBox="0 0 1440 900"
+        preserveAspectRatio="xMidYMid slice"
+        aria-hidden="true"
+      >
+        <defs>
+          <radialGradient id="home-cyan-glow" cx="72%" cy="46%" r="42%">
+            <stop offset="0%" stopColor={cyan} stopOpacity={darkMode ? "0.14" : "0.09"} />
+            <stop offset="100%" stopColor={cyan} stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id="home-warm-glow" cx="62%" cy="62%" r="28%">
+            <stop offset="0%" stopColor={warm} stopOpacity={darkMode ? "0.14" : "0.08"} />
+            <stop offset="100%" stopColor={warm} stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id="home-left-fade" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="var(--bg)" stopOpacity="1" />
+            <stop offset="44%" stopColor="var(--bg)" stopOpacity="0.92" />
+            <stop offset="64%" stopColor="var(--bg)" stopOpacity="0.12" />
+            <stop offset="100%" stopColor="var(--bg)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+
+        <rect width="1440" height="900" fill="url(#home-cyan-glow)" />
+        <rect width="1440" height="900" fill="url(#home-warm-glow)" />
+
+        {/* Isometric Campus Promenade Architectural Grid on right half */}
+        <g transform="translate(990, 485)" fill="none" strokeLinecap="round" strokeLinejoin="round">
+          {/* Subtle architectural ground datum grid */}
+          <g stroke={line} strokeWidth="0.8" opacity={darkMode ? "0.26" : "0.32"}>
+            {[-200, -100, 0, 100, 200].map((v) => (
+              <g key={v}>
+                <line x1={v - 250} y1={v * 0.52 + 130} x2={v + 250} y2={v * 0.52 - 130} />
+                <line x1={v - 250} y1={-v * 0.52 - 130} x2={v + 250} y2={-v * 0.52 + 130} />
+              </g>
+            ))}
+          </g>
+
+          {/* Subtle arterial optical pathways linking the 4 halls */}
+          <path d="M 0,22 C -65,12 -115,-22 -148,-48" stroke={cyan} strokeWidth="1.5" opacity="0.62" />
+          <path d="M 0,22 C 0,-42 0,-84 0,-118" stroke={cyan} strokeWidth="1.5" opacity="0.58" />
+          <path d="M 0,22 C 65,12 115,-18 156,-42" stroke={warm} strokeWidth="1.5" opacity="0.62" />
+          <path d="M 0,22 C -68,54 -112,72 -146,84" stroke={warm} strokeWidth="1.4" opacity="0.62" />
+
+          {/* Single clean architectural plaza ring */}
+          <ellipse cx="0" cy="22" rx="58" ry="29" fill={fillRight} fillOpacity="0.38" stroke={cyan} strokeWidth="1.3" opacity="0.62" />
+
+          {/* North: Dual-Blackboard Lecture Hall Pavilion */}
+          <g transform="translate(0, -138)">
+            <polygon points="-78,12 0,52 78,12 0,-28" fill={fillTop} stroke={line} strokeWidth="1.2" />
+            <polygon points="-78,12 0,52 0,18 -78,-22" fill={fillLeft} stroke={line} strokeWidth="1" />
+            <polygon points="0,52 78,12 78,-22 0,18" fill={fillRight} stroke={line} strokeWidth="1" />
+            <polygon points="-78,-22 0,18 78,-22 0,-62" fill={fillTop} stroke={cyan} strokeWidth="1.4" opacity="0.92" />
+            {/* Dual-Blackboard subtle roof truss */}
+            <line x1="-54" y1="-22" x2="54" y2="-22" stroke={cyan} strokeWidth="1.1" opacity="0.75" />
+            <line x1="0" y1="-62" x2="0" y2="18" stroke={line} strokeWidth="1" opacity="0.65" />
+          </g>
+
+          {/* West: Supercompute Data Center Rack Tower */}
+          <g transform="translate(-168, -56)">
+            <polygon points="-66,10 0,44 66,10 0,-24" fill={fillTop} stroke={line} strokeWidth="1.2" />
+            <polygon points="-66,10 0,44 0,-26 -66,-60" fill={fillLeft} stroke={line} strokeWidth="1" />
+            <polygon points="0,44 66,10 66,-60 0,-26" fill={fillRight} stroke={line} strokeWidth="1" />
+            <polygon points="-66,-60 0,-26 66,-60 0,-94" fill={fillTop} stroke={cyan} strokeWidth="1.4" />
+            {/* Server rack louver lines */}
+            <line x1="-48" y1="-34" x2="-14" y2="-16" stroke={cyan} strokeWidth="1.3" opacity="0.82" />
+            <line x1="-48" y1="-22" x2="-14" y2="-4" stroke={cyan} strokeWidth="1.3" opacity="0.65" />
+            <line x1="-48" y1="-10" x2="-14" y2="8" stroke={cyan} strokeWidth="1.3" opacity="0.5" />
+          </g>
+
+          {/* East: Robotics Full-Stack Foundry Portal Gantry */}
+          <g transform="translate(170, -48)">
+            <polygon points="-68,12 0,46 68,12 0,-22" fill={fillTop} stroke={line} strokeWidth="1.2" />
+            <polygon points="-68,12 0,46 0,-18 -68,-52" fill={fillLeft} stroke={line} strokeWidth="1" />
+            <polygon points="0,46 68,12 68,-52 0,-18" fill={fillRight} stroke={line} strokeWidth="1" />
+            <polygon points="-68,-52 0,-18 68,-52 0,-86" fill={fillTop} stroke={warm} strokeWidth="1.4" />
+            <line x1="-38" y1="-67" x2="30" y2="-33" stroke={warm} strokeWidth="1.4" opacity="0.82" />
+            <line x1="-14" y1="-79" x2="54" y2="-45" stroke={warm} strokeWidth="1.1" opacity="0.62" />
+          </g>
+
+          {/* Southwest: Warm Human Home Studio Pavilion */}
+          <g transform="translate(-164, 92)">
+            <polygon points="-56,8 0,36 56,8 0,-20" fill={fillTop} stroke={line} strokeWidth="1.1" />
+            <polygon points="-56,8 0,36 0,-6 -56,-34" fill={fillLeft} stroke={line} strokeWidth="1" />
+            <polygon points="0,36 56,8 56,-34 0,-6" fill={fillRight} stroke={line} strokeWidth="1" />
+            <polygon points="-56,-34 0,-6 56,-34 0,-62" fill={fillTop} stroke={warm} strokeWidth="1.5" />
+            <polygon points="10,20 42,4 42,-16 10,0" fill={warm} fillOpacity="0.22" stroke={warm} strokeWidth="1" />
+          </g>
         </g>
+
+        {/* Soft seamless gradient veil protecting left typography contrast */}
+        <rect width="1440" height="900" fill="url(#home-left-fade)" />
       </svg>
 
       <header className="academy-topbar">
@@ -155,15 +251,22 @@ export function HomeView({
           )}
         </div>
 
-        <div className="home-metrics" aria-label="學習現況">
+        <div className="home-metrics-glass lore-reticle-panel" aria-label="學習現況">
           <div className="home-metric">
             <span className="home-metric-label">課程特區</span>
             <strong className="home-metric-value">{districts.length}</strong>
           </div>
-          <div className="home-metric">
-            <span className="home-metric-label">今日待複習</span>
-            <strong className="home-metric-value">{dueReviewCount}</strong>
-          </div>
+          {dueReviewCount > 0 && onOpenReview ? (
+            <button type="button" className="home-metric home-metric-btn" onClick={onOpenReview}>
+              <span className="home-metric-label">今日待複習 →</span>
+              <strong className="home-metric-value warm">{dueReviewCount}</strong>
+            </button>
+          ) : (
+            <div className="home-metric">
+              <span className="home-metric-label">今日待複習</span>
+              <strong className="home-metric-value">{dueReviewCount}</strong>
+            </div>
+          )}
           <div className="home-metric">
             <span className="home-metric-label">已通關特區</span>
             <strong className="home-metric-value">{clearedDistrictCount}</strong>
@@ -525,7 +628,7 @@ export function WorldMapView({
               </pattern>
             </defs>
 
-            <rect x="0" y="0" width="100%" height="100%" fill="url(#city-topo-pattern)" />
+            <rect x="0" y="0" width="100%" height="100%" fill="url(#city-topo-pattern)" opacity="0.72" />
 
             <g transform={`translate(${camera.panX} ${camera.panY}) scale(${camera.zoom})`}>
               {/* Tier 0.5: Soft coastal terrain shelf embracing all claimed city territories */}
@@ -630,11 +733,11 @@ export function WorldMapView({
                       <polygon
                         points={hexPolygonPoints(cx, cy, HEX_RADIUS * 0.84)}
                         fill={landmassFill}
-                        fillOpacity={isHovered ? 0.72 : 0.34}
+                        fillOpacity={isHovered ? 0.65 : 0.22}
                         stroke={isHovered ? (darkMode ? "#38BDF8" : "#2563EB") : frontierStroke}
-                        strokeWidth={isHovered ? "1.8" : "1.2"}
-                        strokeDasharray="6 6"
-                        strokeOpacity={isHovered ? 0.85 : 0.36}
+                        strokeWidth={isHovered ? "1.6" : "1.0"}
+                        strokeDasharray="6 7"
+                        strokeOpacity={isHovered ? 0.85 : 0.24}
                       />
                       <g transform={`translate(${cx} ${cy}) scale(${invZoom})`}>
                         <text
@@ -664,7 +767,7 @@ export function WorldMapView({
                 const hasAlert = !cleared && d.buildings.some((b) => b.powerState === "alert");
                 const pins = stagePinsForHex(cx, cy, d.buildings.length);
                 const labelText = d.shortTitle;
-                const plateHalfW = Math.max(54, Math.min(82, labelText.length * 7.5 + 16));
+                const plateHalfW = Math.max(48, Math.min(68, labelText.length * 6.8 + 14));
 
                 return (
                   <g
@@ -724,7 +827,7 @@ export function WorldMapView({
                       />
                     )}
 
-                    {/* Zero-Overlap Stage Nodes arranged cleanly around upper/flank perimeter */}
+                    {/* Shape-Coded Stage Nodes arranged cleanly around upper/flank perimeter (M01: never color-only!) */}
                     {semanticMode !== "macro" && (
                       <g>
                         {d.buildings.map((b, bIdx) => {
@@ -732,9 +835,9 @@ export function WorldMapView({
                           const state = cleared ? "cleared" : b.powerState;
                           const dotFill =
                             state === "cleared"
-                              ? "#22C55E"
+                              ? "#34D399"
                               : state === "alert"
-                                ? "#EF4444"
+                                ? "#FF7183"
                                 : state === "lit"
                                   ? d.accent
                                   : darkMode
@@ -742,18 +845,60 @@ export function WorldMapView({
                                     : "#8E9AA8";
                           return (
                             <g key={b.id}>
-                              <rect
-                                x={px - 5.5}
-                                y={py - 5.5}
-                                width="11"
-                                height="11"
-                                rx="2.5"
-                                fill={state === "cleared" ? dotFill : darkMode ? "#0A111C" : "#FAF8F3"}
-                                stroke={dotFill}
-                                strokeWidth="2"
-                              />
-                              {state !== "cleared" && (
-                                <rect x={px - 2.5} y={py - 2.5} width="5" height="5" rx="1" fill={dotFill} />
+                              {state === "cleared" ? (
+                                <>
+                                  <rect
+                                    x={px - 6}
+                                    y={py - 6}
+                                    width="12"
+                                    height="12"
+                                    rx="3"
+                                    fill={dotFill}
+                                  />
+                                  <path
+                                    d={`M ${px - 3.2} ${py + 0.2} L ${px - 0.8} ${py + 2.6} L ${px + 3.4} ${py - 2.4}`}
+                                    fill="none"
+                                    stroke={darkMode ? "#06151C" : "#FFFFFF"}
+                                    strokeWidth="1.9"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                </>
+                              ) : state === "alert" ? (
+                                <>
+                                  <circle
+                                    cx={px}
+                                    cy={py}
+                                    r="6"
+                                    fill={darkMode ? "#1E0F16" : "#FFF1F3"}
+                                    stroke={dotFill}
+                                    strokeWidth="2"
+                                  />
+                                  <circle cx={px} cy={py} r="2.2" fill={dotFill} />
+                                </>
+                              ) : state === "lit" ? (
+                                <rect
+                                  x={px - 5.5}
+                                  y={py - 5.5}
+                                  width="11"
+                                  height="11"
+                                  rx="2.5"
+                                  fill={darkMode ? "#0A141E" : "#FAF8F3"}
+                                  stroke={dotFill}
+                                  strokeWidth="2"
+                                />
+                              ) : (
+                                <rect
+                                  x={px - 4.5}
+                                  y={py - 4.5}
+                                  width="9"
+                                  height="9"
+                                  rx="2"
+                                  fill="none"
+                                  stroke={dotFill}
+                                  strokeWidth="1.4"
+                                  strokeOpacity="0.68"
+                                />
                               )}
                               {semanticMode === "closeup" && isSelected && (
                                 <g transform={`translate(${px} ${py + 14}) scale(${invZoom})`}>
@@ -768,9 +913,9 @@ export function WorldMapView({
                       </g>
                     )}
 
-                    {/* Bottom-Edge Grounded Territory Nameplate (100% ZERO overlap with skyline OR stage dots!) */}
+                    {/* Bottom-Edge Grounded Territory Nameplate (100% inside hex boundary, ZERO border collision!) */}
                     <g
-                      transform={`translate(${cx} ${semanticMode === "macro" ? cy : cy + 78}) scale(${invZoom})`}
+                      transform={`translate(${cx} ${semanticMode === "macro" ? cy : cy + 68}) scale(${invZoom})`}
                     >
                       <rect
                         x={-plateHalfW}
@@ -834,8 +979,16 @@ export function WorldMapView({
           </div>
         </section>
 
-        {/* Right Docked Flat Exploration Inspector (ZERO CRUD clutter, ZERO orphan dots!) */}
-        <aside className="worldmap-inspector" aria-label="特區詳情">
+        {/* Right Docked Lore Frosted-Glass Explorer (M04: accent reflection + segmented progress!) */}
+        <aside
+          className="worldmap-inspector"
+          aria-label="特區詳情"
+          style={
+            selectedDistrict
+              ? ({ "--inspector-accent": selectedDistrict.accent } as React.CSSProperties)
+              : undefined
+          }
+        >
           {selectedDistrict ? (
             <>
               <div
@@ -889,6 +1042,18 @@ export function WorldMapView({
                       return `已通關 ${clearedCnt} / ${selectedDistrict.buildings.length} 關`;
                     })()}
                   </div>
+                  <div className="inspector-seg-progress" aria-hidden="true">
+                    {selectedDistrict.buildings.map((b) => {
+                      const st = selectedCleared ? "cleared" : b.powerState;
+                      return (
+                        <span
+                          key={b.id}
+                          className={`inspector-seg-cell state-${st}`}
+                          style={st === "lit" ? { background: selectedDistrict.accent } : undefined}
+                        />
+                      );
+                    })}
+                  </div>
                   {selectedChron && (
                     <div className="inspector-chron-line">
                       L-Chron 學習排程
@@ -915,14 +1080,16 @@ export function WorldMapView({
                       <li key={b.id} className="inspector-building-row">
                         <span className="inspector-b-left">
                           <span
-                            className={`power-dot power-${effectiveState}`}
+                            className={`power-glyph power-${effectiveState}`}
                             style={
                               effectiveState === "lit"
-                                ? { background: selectedDistrict.accent }
+                                ? { borderColor: selectedDistrict.accent }
                                 : undefined
                             }
                             aria-hidden="true"
-                          />
+                          >
+                            {effectiveState === "cleared" ? "✓" : ""}
+                          </span>
                           <span className="inspector-b-name">
                             {idx + 1}. {b.topic ?? b.title}
                           </span>

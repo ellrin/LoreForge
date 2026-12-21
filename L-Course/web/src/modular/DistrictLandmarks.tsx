@@ -53,43 +53,50 @@ function IsoBlock({ x, y, rx, ry = rx * 0.52, h, topFill, leftFill, rightFill, s
 function palette(darkMode: boolean) {
   return darkMode
     ? {
-        top: "#223247",
-        left: "#162334",
-        right: "#0F1926",
-        stroke: "#2C415C",
-        dome: "#1C2D42",
-        rib: "#3B5575",
+        top: "#2D425C",
+        left: "#1A2B40",
+        right: "#101B29",
+        stroke: "#3D5878",
+        dome: "#243952",
+        rib: "#6384AA",
+        shadow: "rgba(3, 8, 15, 0.56)",
       }
     : {
-        top: "#F6F4EE",
-        left: "#DCE2EA",
-        right: "#C2CCD8",
-        stroke: "#8C9CB0",
-        dome: "#E6EBF1",
-        rib: "#6E8096",
+        top: "#FCFBF7",
+        left: "#DCE3EC",
+        right: "#BFCAD8",
+        stroke: "#8597AD",
+        dome: "#EBF0F6",
+        rib: "#5A6F88",
+        shadow: "rgba(24, 38, 56, 0.16)",
       };
 }
 
 /** Central Academy Core Pavilion at (0,0) — Iconic stepped circular dome sanctuary (distinct from K8s antenna tower!) */
 export function HubSpireLandmark({ darkMode }: { darkMode: boolean }) {
   const p = palette(darkMode);
-  const accent = darkMode ? "#94A3B8" : "#475569";
+  const accent = darkMode ? "#B6C9DF" : "#3B526E";
+  const warmGlow = darkMode ? "#F2BE78" : "#B87538";
   return (
     <g transform="translate(0, 6)">
+      {/* Grounding architectural contact shadow */}
+      <ellipse cx={0} cy={17} rx={48} ry={22} fill={p.shadow} />
       {/* Wide stepped octagonal sanctuary plinth */}
-      <IsoBlock x={0} y={12} rx={42} ry={20} h={6} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
-      <IsoBlock x={0} y={4} rx={28} ry={14} h={8} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
-      {/* Grand Academy Rotunda Dome */}
-      <ellipse cx={0} cy={-4} rx={22} ry={11} fill={p.left} stroke={p.stroke} strokeWidth="1" />
+      <IsoBlock x={0} y={13} rx={44} ry={21} h={8} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
+      <IsoBlock x={0} y={4} rx={30} ry={15} h={10} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
+      {/* Grand Academy Frosted Glass Rotunda Dome */}
+      <ellipse cx={0} cy={-5} rx={24} ry={12} fill={p.left} stroke={p.stroke} strokeWidth="1.1" />
       <path
-        d="M -22 -4 C -22 -30, 22 -30, 22 -4 Z"
+        d="M -24 -5 C -24 -34, 24 -34, 24 -5 Z"
         fill={p.dome}
         stroke={p.rib}
-        strokeWidth="1.2"
+        strokeWidth="1.4"
       />
-      {/* Architectural dome meridian ribs */}
-      <path d="M 0 -24 L 0 -4" stroke={accent} strokeWidth="1.1" opacity="0.7" />
-      <path d="M -11 -18 Q 0 -27 11 -18" fill="none" stroke={accent} strokeWidth="1.4" strokeLinecap="round" />
+      {/* Warm human atrium ring + architectural meridian ribs */}
+      <ellipse cx={0} cy={-6} rx={16} ry={6.5} fill="none" stroke={warmGlow} strokeWidth="1.2" opacity="0.72" />
+      <path d="M 0 -27 L 0 -5" stroke={accent} strokeWidth="1.15" opacity="0.82" />
+      <path d="M -13 -19 Q 0 -30 13 -19" fill="none" stroke={accent} strokeWidth="1.5" strokeLinecap="round" />
+      <circle cx={0} cy={-27} r="2.2" fill={warmGlow} />
     </g>
   );
 }
@@ -120,6 +127,7 @@ export function DistrictLandmarkSkyline({
   if (districtId === "kuberay-campaign" || domain === "ai") {
     return (
       <g transform={`translate(${cx}, ${cy + 8})`}>
+        <ellipse cx={0} cy={18} rx={56} ry={26} fill={p.shadow} />
         {/* Compute matrix deck */}
         <IsoBlock x={0} y={14} rx={52} ry={24} h={5} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
         {/* 4 Parallel GPU Compute Matrix Pods */}
@@ -143,6 +151,7 @@ export function DistrictLandmarkSkyline({
   if (domain === "robotics") {
     return (
       <g transform={`translate(${cx}, ${cy + 8})`}>
+        <ellipse cx={0} cy={18} rx={56} ry={26} fill={p.shadow} />
         {/* Robotics lab platform */}
         <IsoBlock x={0} y={14} rx={52} ry={24} h={5} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
         {/* Actuator Hangar Wing (left) */}
@@ -174,6 +183,7 @@ export function DistrictLandmarkSkyline({
   if (domain === "systems") {
     return (
       <g transform={`translate(${cx}, ${cy + 10})`}>
+        <ellipse cx={0} cy={18} rx={58} ry={27} fill={p.shadow} />
         {/* Data center foundation deck */}
         <IsoBlock x={0} y={14} rx={54} ry={25} h={5} topFill={p.top} leftFill={p.left} rightFill={p.right} stroke={p.stroke} />
         {/* Worker Node Rack Stacks (right & rear) */}
