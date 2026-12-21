@@ -1,7 +1,25 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LayoutPreset } from "../../../contracts/types";
+import {
+  HEX_RADIUS,
+  computeCityBridges,
+  computeFrontierHexes,
+  computeWorldBounds,
+  hexKey,
+  hexPolygonPoints,
+  hexToPixel,
+  stagePinsForHex,
+  type HexCoord,
+} from "./academyMapLayout";
 import { COURSE_TEMPLATES, type DistrictOption } from "./blueprintData";
+import { DistrictLandmarkSkyline, HubSpireLandmark } from "./DistrictLandmarks";
 import type { ChronPlanResult } from "./ReviewLorePanel";
+
+export interface MapCameraState {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
 
 const LAYOUT_LABELS: Record<LayoutPreset, string> = {
   "linear-avenue": "直街",
@@ -158,43 +176,283 @@ export function HomeView({
 interface WorldMapViewProps {
   darkMode: boolean;
   districts: DistrictOption[];
+  selectedDistrictId: string;
   chronPlanByDistrict: Record<string, ChronPlanResult | null>;
   clearedByDistrict: Record<string, boolean>;
   statusBanner: string | null;
+  savedCamera: MapCameraState | null;
+  focusCoord: HexCoord | null;
+  onCameraChange: (cam: MapCameraState) => void;
+  onClearFocusCoord: () => void;
   onDismissBanner: () => void;
   onBackHome: () => void;
+  onSelectDistrict: (id: string) => void;
   onEnterDistrict: (district: DistrictOption) => void;
-  onChangeDistrictLayout: (id: string, layout: LayoutPreset) => void;
-  onOpenCreate: () => void;
+  onOpenCreate: (targetHex?: HexCoord) => void;
   onRequestDelete: (district: DistrictOption) => void;
   onToggleTheme: () => void;
 }
 
+const MIN_ZOOM = 0.42;
+const MAX_ZOOM = 1.85;
+const DRAG_DEADZONE_PX = 6;
+
 export function WorldMapView({
   darkMode,
   districts,
+  selectedDistrictId,
   chronPlanByDistrict,
   clearedByDistrict,
   statusBanner,
+  savedCamera,
+  focusCoord,
+  onCameraChange,
+  onClearFocusCoord,
   onDismissBanner,
   onBackHome,
+  onSelectDistrict,
   onEnterDistrict,
-  onChangeDistrictLayout,
   onOpenCreate,
   onRequestDelete,
   onToggleTheme,
 }: WorldMapViewProps) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>({ w: 1080, h: 820 });
+  const [hoveredFrontierKey, setHoveredFrontierKey] = useState<string | null>(null);
+  const [manageMenuOpen, setManageMenuOpen] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const frontiers = useMemo(() => computeFrontierHexes(districts, 2), [districts]);
+  const bridges = useMemo(() => computeCityBridges(districts, frontiers), [districts, frontiers]);
+  const bounds = useMemo(() => computeWorldBounds(districts, frontiers), [districts, frontiers]);
+
+  const computeFitCamera = useCallback(
+    (vpW: number, vpH: number): MapCameraState => {
+      const safeW = Math.max(320, vpW);
+      const safeH = Math.max(320, vpH);
+      // 18% comfortable breathing margin so 2 courses occupy ~60% focal center and 20 courses fit cleanly!
+      const fitZoom = Math.min(
+        (safeW * 0.82) / bounds.width,
+        (safeH * 0.82) / bounds.height,
+      );
+      const zoom = Math.max(MIN_ZOOM, Math.min(1.18, fitZoom));
+      return {
+        panX: safeW / 2 - bounds.cx * zoom,
+        panY: safeH / 2 - bounds.cy * zoom,
+        zoom,
+      };
+    },
+    [bounds],
+  );
+
+  const [camera, setCamera] = useState<MapCameraState>(() => savedCamera ?? computeFitCamera(1080, 820));
+  const [semanticMode, setSemanticMode] = useState<"macro" | "normal" | "closeup">(() =>
+    (savedCamera?.zoom ?? 1) < 0.72 ? "macro" : (savedCamera?.zoom ?? 1) > 1.35 ? "closeup" : "normal",
+  );
+  const initializedRef = useRef(Boolean(savedCamera));
+
+  // Track left map canvas dimensions accurately (excluding the 348px right inspector!)
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewport({ w: rect.width, h: rect.height });
+        if (!initializedRef.current) {
+          initializedRef.current = true;
+          const next = computeFitCamera(rect.width, rect.height);
+          setCamera(next);
+          onCameraChange(next);
+        }
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [computeFitCamera, onCameraChange]);
+
+  // Close management dropdown when switching selected district
+  useEffect(() => {
+    setManageMenuOpen(false);
+  }, [selectedDistrictId]);
+
+  // Smoothly focus newly constructed territory hex
+  useEffect(() => {
+    if (!focusCoord) return;
+    const [wx, wy] = hexToPixel(focusCoord);
+    setCamera((prev) => {
+      const targetZoom = Math.max(0.76, Math.min(1.1, prev.zoom));
+      const next: MapCameraState = {
+        panX: viewport.w / 2 - wx * targetZoom,
+        panY: viewport.h / 2 - wy * targetZoom,
+        zoom: targetZoom,
+      };
+      onCameraChange(next);
+      return next;
+    });
+    onClearFocusCoord();
+  }, [focusCoord, viewport.w, viewport.h, onCameraChange, onClearFocusCoord]);
+
+  // Hysteresis Semantic Zoom: <0.72 macro, >0.78 normal, >1.35 closeup (prevents flicker at threshold!)
+  useEffect(() => {
+    setSemanticMode((prev) => {
+      if (camera.zoom < 0.72) return "macro";
+      if (camera.zoom > 1.35) return "closeup";
+      if (prev === "macro" && camera.zoom <= 0.78) return "macro";
+      if (prev === "closeup" && camera.zoom >= 1.28) return "closeup";
+      return "normal";
+    });
+  }, [camera.zoom]);
+
+  const clampCamera = useCallback(
+    (cam: MapCameraState): MapCameraState => {
+      const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cam.zoom));
+      const pad = HEX_RADIUS * 1.5;
+      const worldCenterX = (viewport.w / 2 - cam.panX) / zoom;
+      const worldCenterY = (viewport.h / 2 - cam.panY) / zoom;
+      const clampedX = Math.max(bounds.minX - pad, Math.min(bounds.maxX + pad, worldCenterX));
+      const clampedY = Math.max(bounds.minY - pad, Math.min(bounds.maxY + pad, worldCenterY));
+      return {
+        panX: viewport.w / 2 - clampedX * zoom,
+        panY: viewport.h / 2 - clampedY * zoom,
+        zoom,
+      };
+    },
+    [bounds, viewport.w, viewport.h],
+  );
+
+  const commitCamera = useCallback(
+    (next: MapCameraState) => {
+      const safe = clampCamera(next);
+      setCamera(safe);
+      onCameraChange(safe);
+    },
+    [clampCamera, onCameraChange],
+  );
+
+  const handleFitOverview = useCallback(() => {
+    const next = computeFitCamera(viewport.w, viewport.h);
+    setCamera(next);
+    onCameraChange(next);
+  }, [computeFitCamera, viewport.w, viewport.h, onCameraChange]);
+
+  const zoomAtPoint = useCallback(
+    (clientX: number, clientY: number, factor: number) => {
+      const rect = wrapRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      setCamera((prev) => {
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * factor));
+        const wx = (sx - prev.panX) / prev.zoom;
+        const wy = (sy - prev.panY) / prev.zoom;
+        const safe = clampCamera({
+          panX: sx - wx * nextZoom,
+          panY: sy - wy * nextZoom,
+          zoom: nextZoom,
+        });
+        onCameraChange(safe);
+        return safe;
+      });
+    },
+    [clampCamera, onCameraChange],
+  );
+
+  // 6px drag deadzone arbitration: dragging pans smoothly & completely swallows click on release!
+  const dragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0, moved: false });
+  const suppressNextClickRef = useRef(false);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest(".map-zoom-bar")) return;
+    dragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: camera.panX,
+      origPanY: camera.panY,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d.active) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) >= DRAG_DEADZONE_PX) {
+      d.moved = true;
+      setIsDragging(true);
+    }
+    if (d.moved) {
+      commitCamera({
+        panX: d.origPanX + dx,
+        panY: d.origPanY + dy,
+        zoom: camera.zoom,
+      });
+    }
+  };
+
+  const handlePointerUp = () => {
+    const d = dragRef.current;
+    if (!d.active) return;
+    if (d.moved) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 60);
+    }
+    d.active = false;
+    setIsDragging(false);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    zoomAtPoint(e.clientX, e.clientY, factor);
+  };
+
+  const selectedDistrict =
+    districts.find((d) => d.id === selectedDistrictId) ?? districts[0] ?? null;
+  const selectedChron = selectedDistrict ? chronPlanByDistrict[selectedDistrict.id] : null;
+  const selectedCleared = selectedDistrict ? Boolean(clearedByDistrict[selectedDistrict.id]) : false;
+
+  // Four-tier luminance palette — Dark Night City & Warm Ivory Architectural Cartography (NOT cold hospital white!)
+  const waterBg = darkMode ? "#080D15" : "#E6E2D8";
+  const contourStroke = darkMode ? "#121C2C" : "#D4CFC2";
+  const landmassFill = darkMode ? "#0F1826" : "#F6F3EC";
+  const landmassStroke = darkMode ? "#22344D" : "#B8B2A3";
+  const bridgeBase = darkMode ? "#273A54" : "#9BA6B4";
+  const frontierStroke = darkMode ? "#47607E" : "#8792A0";
+
+  // Screen-space fixed font compensation (keeps labels >= 14px regardless of zoom!)
+  const invZoom = 1 / camera.zoom;
+
+  const selectedTopicTokens = useMemo(() => {
+    if (!selectedDistrict) return [];
+    const raw =
+      selectedDistrict.topicSummary ||
+      selectedDistrict.buildings
+        .map((b) => b.topic || b.title)
+        .slice(0, 4)
+        .join(" · ");
+    return raw
+      .split("·")
+      .map((t) => t.trim())
+      .filter(Boolean);
+  }, [selectedDistrict]);
+
   return (
     <main className="academy-screen map-screen">
-      <svg className="academy-wire-bg" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-        <g stroke="currentColor" strokeWidth="1" fill="none" opacity="0.08">
-          <line x1="120" y1="220" x2="1320" y2="220" />
-          <line x1="120" y1="480" x2="1320" y2="480" />
-          <line x1="120" y1="740" x2="1320" y2="740" />
-          <line x1="720" y1="110" x2="720" y2="820" strokeDasharray="4 8" />
-        </g>
-      </svg>
-
       <header className="academy-topbar">
         <div className="map-head-left">
           <button type="button" className="hud-btn hud-btn-quiet" onClick={onBackHome}>
@@ -204,92 +462,499 @@ export function WorldMapView({
         </div>
 
         <div className="map-head-right">
-          <button type="button" className="primary-btn" onClick={onOpenCreate}>
-            + 新增課程特區
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={() => onOpenCreate()}>
+            + 新增特區
           </button>
-          <button type="button" className="hud-btn hud-btn-quiet" onClick={onToggleTheme}>
+          <button
+            type="button"
+            className="hud-btn hud-btn-quiet"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleTheme();
+            }}
+          >
             {darkMode ? "切換淺色" : "切換深色"}
           </button>
         </div>
       </header>
 
-      <div className="map-content">
-        {statusBanner && (
+      {statusBanner && (
+        <div className="map-banner-wrap">
           <div className="map-status-banner" role="status">
             <span>{statusBanner}</span>
             <button type="button" className="icon-close" aria-label="關閉提示" onClick={onDismissBanner}>
               ×
             </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {districts.length === 0 ? (
-          <div className="map-empty">
-            <h2>尚未建立課程特區</h2>
-            <p>點擊右上角「+ 新增課程特區」建立第一座學習特區，並同步建立 L-Chron 時間軸。</p>
-            <button type="button" className="primary-btn" onClick={onOpenCreate}>
-              + 新增課程特區
+      <div className="worldmap-layout">
+        {/* Infinite Pan/Zoom Continuous Cyber-City Tactical Map */}
+        <section
+          ref={wrapRef}
+          className={`worldmap-canvas-wrap${isDragging ? " dragging" : ""}`}
+          aria-label="數位學院互動城市地圖"
+          style={{ background: waterBg }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={handlePointerUp}
+          onWheel={handleWheel}
+        >
+          <svg className="worldmap-svg" width="100%" height="100%">
+            <defs>
+              {/* Tier 0: Architectural Cartographic Grid & Elevation Contours (<=8% contrast, zero glow) */}
+              <pattern
+                id="city-topo-pattern"
+                width="180"
+                height="180"
+                patternUnits="userSpaceOnUse"
+                patternTransform={`translate(${camera.panX} ${camera.panY}) scale(${camera.zoom})`}
+              >
+                <line x1="0" y1="90" x2="180" y2="90" stroke={contourStroke} strokeWidth="0.8" />
+                <line x1="90" y1="0" x2="90" y2="180" stroke={contourStroke} strokeWidth="0.8" />
+                <path
+                  d="M 0 180 L 180 0"
+                  fill="none"
+                  stroke={contourStroke}
+                  strokeWidth="0.6"
+                  strokeDasharray="4 12"
+                />
+              </pattern>
+            </defs>
+
+            <rect x="0" y="0" width="100%" height="100%" fill="url(#city-topo-pattern)" />
+
+            <g transform={`translate(${camera.panX} ${camera.panY}) scale(${camera.zoom})`}>
+              {/* Tier 0.5: Soft coastal terrain shelf embracing all claimed city territories */}
+              <g fill="none" stroke={contourStroke} strokeWidth="1.2" opacity="0.85">
+                {districts.map((d) => {
+                  const [cx, cy] = hexToPixel(d.hexCoord ?? [-1, 0]);
+                  return (
+                    <polygon
+                      key={`shelf-${d.id}`}
+                      points={hexPolygonPoints(cx, cy, HEX_RADIUS * 1.04)}
+                      strokeDasharray="5 7"
+                    />
+                  );
+                })}
+              </g>
+
+              {/* Tier 1: Knowledge-Aware Arterial Expressways & Real Prerequisite Bridges */}
+              <g fill="none" strokeLinecap="round">
+                {bridges.map((edge) => {
+                  const [x1, y1] = hexToPixel(edge.from);
+                  const [x2, y2] = hexToPixel(edge.to);
+                  const activeDist =
+                    selectedDistrict &&
+                    (edge.fromDistrictId === selectedDistrict.id || edge.toDistrictId === selectedDistrict.id);
+                  if (edge.isFrontier && semanticMode === "macro") return null;
+                  return (
+                    <line
+                      key={edge.id}
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke={edge.isFrontier ? frontierStroke : activeDist ? selectedDistrict.accent : bridgeBase}
+                      strokeWidth={edge.isFrontier ? 1.4 : activeDist ? 4.5 : 3.5}
+                      strokeDasharray={edge.isFrontier ? "5 7" : undefined}
+                      strokeOpacity={edge.isFrontier ? 0.3 : activeDist ? 0.88 : 0.65}
+                    />
+                  );
+                })}
+              </g>
+
+              {/* Tier 1: Central Academy Core Spire (0,0) — Clearly identified landmark, click resets full overview! */}
+              <g
+                className="map-hub-node"
+                role="button"
+                tabIndex={0}
+                aria-label="學院中樞 · 重置全覽"
+                onClick={() => {
+                  if (suppressNextClickRef.current) return;
+                  handleFitOverview();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleFitOverview();
+                  }
+                }}
+              >
+                <polygon
+                  points={hexPolygonPoints(0, 0, HEX_RADIUS * 0.68)}
+                  fill={landmassFill}
+                  stroke={landmassStroke}
+                  strokeWidth="1.5"
+                />
+                <HubSpireLandmark darkMode={darkMode} />
+                <g transform={`translate(0, 56) scale(${invZoom})`}>
+                  <text x="0" y="4" textAnchor="middle" className="map-hub-caption">
+                    學院中樞
+                  </text>
+                </g>
+              </g>
+
+              {/* Tier 2 (Dimmer): Up to 2 Frontier Expansion Hexes — low-contrast dashed outline + subtle '+' */}
+              {semanticMode !== "macro" &&
+                frontiers.map((coord) => {
+                  const key = hexKey(coord);
+                  const [cx, cy] = hexToPixel(coord);
+                  const isHovered = hoveredFrontierKey === key;
+                  return (
+                    <g
+                      key={`frontier-${key}`}
+                      data-frontier-hex={key}
+                      className="map-sector-node map-sector-frontier"
+                      role="button"
+                      tabIndex={0}
+                      aria-label="新增特區"
+                      onMouseEnter={() => setHoveredFrontierKey(key)}
+                      onMouseLeave={() => setHoveredFrontierKey((cur) => (cur === key ? null : cur))}
+                      onFocus={() => setHoveredFrontierKey(key)}
+                      onBlur={() => setHoveredFrontierKey((cur) => (cur === key ? null : cur))}
+                      onClick={() => {
+                        if (suppressNextClickRef.current) return;
+                        onOpenCreate(coord);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onOpenCreate(coord);
+                        }
+                      }}
+                    >
+                      <polygon
+                        points={hexPolygonPoints(cx, cy, HEX_RADIUS * 0.84)}
+                        fill={landmassFill}
+                        fillOpacity={isHovered ? 0.72 : 0.34}
+                        stroke={isHovered ? (darkMode ? "#38BDF8" : "#2563EB") : frontierStroke}
+                        strokeWidth={isHovered ? "1.8" : "1.2"}
+                        strokeDasharray="6 6"
+                        strokeOpacity={isHovered ? 0.85 : 0.36}
+                      />
+                      <g transform={`translate(${cx} ${cy}) scale(${invZoom})`}>
+                        <text
+                          x="0"
+                          y={isHovered ? -6 : 5}
+                          textAnchor="middle"
+                          className={`map-frontier-plus${isHovered ? " hovered" : ""}`}
+                        >
+                          +
+                        </text>
+                        {isHovered && (
+                          <text x="0" y="16" textAnchor="middle" className="map-frontier-hover-label">
+                            新增特區
+                          </text>
+                        )}
+                      </g>
+                    </g>
+                  );
+                })}
+
+              {/* Tier 2 & Tier 3: Claimed District Territories with Unique 2.5D Landmarks & Zero-Overlap Nameplates */}
+              {districts.map((d) => {
+                const coord = d.hexCoord ?? [-1, 0];
+                const [cx, cy] = hexToPixel(coord);
+                const isSelected = Boolean(selectedDistrict && d.id === selectedDistrict.id);
+                const cleared = Boolean(clearedByDistrict[d.id]);
+                const hasAlert = !cleared && d.buildings.some((b) => b.powerState === "alert");
+                const pins = stagePinsForHex(cx, cy, d.buildings.length);
+                const labelText = d.shortTitle;
+                const plateHalfW = Math.max(54, Math.min(82, labelText.length * 7.5 + 16));
+
+                return (
+                  <g
+                    key={d.id}
+                    data-district-id={d.id}
+                    data-hex-coord={hexKey(coord)}
+                    className={`map-sector-node${isSelected ? " selected" : ""}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${d.title}（${d.buildings.length} 個主題關卡）`}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      if (suppressNextClickRef.current) return;
+                      onSelectDistrict(d.id);
+                    }}
+                    onDoubleClick={() => {
+                      if (suppressNextClickRef.current) return;
+                      onEnterDistrict(d);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        onEnterDistrict(d);
+                      } else if (e.key === " ") {
+                        e.preventDefault();
+                        onSelectDistrict(d.id);
+                      }
+                    }}
+                  >
+                    {/* Raised city territory landmass */}
+                    <polygon
+                      points={hexPolygonPoints(cx, cy, HEX_RADIUS * 0.9)}
+                      fill={landmassFill}
+                      stroke={landmassStroke}
+                      strokeWidth="1.2"
+                    />
+                    {/* District color wash + Tier 3 crisp selection border */}
+                    <polygon
+                      points={hexPolygonPoints(cx, cy, HEX_RADIUS * 0.9)}
+                      fill={d.accent}
+                      fillOpacity={isSelected ? (darkMode ? 0.14 : 0.14) : darkMode ? 0.06 : 0.07}
+                      stroke={d.accent}
+                      strokeWidth={isSelected ? "2.6" : "1.3"}
+                      strokeOpacity={isSelected ? 0.95 : 0.48}
+                    />
+
+                    {/* Unique 2.5D Isometric Architectural Landmark Skyline per Subject Domain! */}
+                    {semanticMode !== "macro" && (
+                      <DistrictLandmarkSkyline
+                        districtId={d.id}
+                        domain={d.domain}
+                        cx={cx}
+                        cy={cy - 4}
+                        accent={d.accent}
+                        darkMode={darkMode}
+                        selected={isSelected}
+                      />
+                    )}
+
+                    {/* Zero-Overlap Stage Nodes arranged cleanly around upper/flank perimeter */}
+                    {semanticMode !== "macro" && (
+                      <g>
+                        {d.buildings.map((b, bIdx) => {
+                          const [px, py] = pins[bIdx] ?? [cx, cy - 60];
+                          const state = cleared ? "cleared" : b.powerState;
+                          const dotFill =
+                            state === "cleared"
+                              ? "#22C55E"
+                              : state === "alert"
+                                ? "#EF4444"
+                                : state === "lit"
+                                  ? d.accent
+                                  : darkMode
+                                    ? "#52657D"
+                                    : "#8E9AA8";
+                          return (
+                            <g key={b.id}>
+                              <rect
+                                x={px - 5.5}
+                                y={py - 5.5}
+                                width="11"
+                                height="11"
+                                rx="2.5"
+                                fill={state === "cleared" ? dotFill : darkMode ? "#0A111C" : "#FAF8F3"}
+                                stroke={dotFill}
+                                strokeWidth="2"
+                              />
+                              {state !== "cleared" && (
+                                <rect x={px - 2.5} y={py - 2.5} width="5" height="5" rx="1" fill={dotFill} />
+                              )}
+                              {semanticMode === "closeup" && isSelected && (
+                                <g transform={`translate(${px} ${py + 14}) scale(${invZoom})`}>
+                                  <text x="0" y="4" textAnchor="middle" className="map-stage-closeup-label">
+                                    {b.title}
+                                  </text>
+                                </g>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </g>
+                    )}
+
+                    {/* Bottom-Edge Grounded Territory Nameplate (100% ZERO overlap with skyline OR stage dots!) */}
+                    <g
+                      transform={`translate(${cx} ${semanticMode === "macro" ? cy : cy + 78}) scale(${invZoom})`}
+                    >
+                      <rect
+                        x={-plateHalfW}
+                        y="-16"
+                        width={plateHalfW * 2}
+                        height="32"
+                        rx="6"
+                        fill={darkMode ? "rgba(10, 16, 26, 0.92)" : "rgba(250, 248, 243, 0.96)"}
+                        stroke={isSelected ? d.accent : landmassStroke}
+                        strokeWidth={isSelected ? "1.6" : "1"}
+                      />
+                      <text
+                        x={hasAlert && semanticMode === "macro" ? -6 : 0}
+                        y="5"
+                        textAnchor="middle"
+                        className={`map-sector-title${isSelected ? " selected" : ""}`}
+                      >
+                        {labelText}
+                      </text>
+                      {hasAlert && semanticMode === "macro" && (
+                        <circle cx={plateHalfW - 12} cy="0" r="4.5" fill="#EF4444" />
+                      )}
+                    </g>
+                  </g>
+                );
+              })}
+            </g>
+          </svg>
+
+          {/* Ultra-minimal Zoom Controls (<1.5% area, zero abstract icons, zero English fluff) */}
+          <div className="map-zoom-bar" role="group" aria-label="地圖縮放">
+            <button
+              type="button"
+              className="map-zoom-btn"
+              aria-label="放大"
+              onClick={() => {
+                const rect = wrapRef.current?.getBoundingClientRect();
+                if (rect) zoomAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, 1.24);
+              }}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="map-zoom-btn"
+              aria-label="縮小"
+              onClick={() => {
+                const rect = wrapRef.current?.getBoundingClientRect();
+                if (rect) zoomAtPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, 0.8);
+              }}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="map-zoom-btn map-zoom-fit"
+              onClick={handleFitOverview}
+            >
+              全覽
             </button>
           </div>
-        ) : (
-          <div className="map-district-grid">
-            {districts.map((d) => {
-              const chron = chronPlanByDistrict[d.id];
-              const cleared = Boolean(clearedByDistrict[d.id]);
-              return (
-                <article
-                  key={d.id}
-                  className="district-card"
-                  style={{ borderLeftColor: d.accent }}
-                >
-                  <div className="district-card-head">
-                    <div>
-                      <h2 className="district-card-title">{d.title}</h2>
-                      <div className="district-card-meta">
-                        <span>{d.buildings.length} 棟建築</span>
-                        {cleared && (
-                          <>
-                            <span>·</span>
-                            <span className="district-meta-ok">已通關</span>
-                          </>
-                        )}
-                        {chron && (
-                          <>
-                            <span>·</span>
-                            <span className="district-meta-chron">
-                              已同步 L-Chron{chron.targetDeadline ? `（${chron.targetDeadline}）` : ""}
-                            </span>
-                          </>
-                        )}
+        </section>
+
+        {/* Right Docked Flat Exploration Inspector (ZERO CRUD clutter, ZERO orphan dots!) */}
+        <aside className="worldmap-inspector" aria-label="特區詳情">
+          {selectedDistrict ? (
+            <>
+              <div
+                className="inspector-head"
+                style={{ borderLeftColor: selectedDistrict.accent }}
+              >
+                <div className="inspector-title-row">
+                  <h2 className="inspector-title">{selectedDistrict.title}</h2>
+                  <div className="inspector-more-wrap">
+                    <button
+                      type="button"
+                      className="inspector-more-btn"
+                      aria-label="管理特區"
+                      aria-expanded={manageMenuOpen}
+                      onClick={() => setManageMenuOpen((v) => !v)}
+                    >
+                      ⋯
+                    </button>
+                    {manageMenuOpen && (
+                      <div className="inspector-more-menu" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="inspector-menu-danger"
+                          onClick={() => {
+                            setManageMenuOpen(false);
+                            onRequestDelete(selectedDistrict);
+                          }}
+                        >
+                          刪除特區
+                        </button>
                       </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="inspector-topic-tokens" aria-label="涵蓋主題">
+                  {selectedTopicTokens.map((tok, i) => (
+                    <span key={i} className="inspector-topic-token">
+                      {tok}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="inspector-meta-stack">
+                  <div className="inspector-meta-line">
+                    {(() => {
+                      const clearedCnt = selectedCleared
+                        ? selectedDistrict.buildings.length
+                        : selectedDistrict.buildings.filter((b) => b.powerState === "cleared").length;
+                      return `已通關 ${clearedCnt} / ${selectedDistrict.buildings.length} 關`;
+                    })()}
+                  </div>
+                  {selectedChron && (
+                    <div className="inspector-chron-line">
+                      L-Chron 學習排程
+                      {selectedChron.targetDeadline ? ` · 目標 ${selectedChron.targetDeadline}` : " · 自訂節奏"}
                     </div>
-                  </div>
+                  )}
+                </div>
+              </div>
 
-                  <p className="district-building-line">
-                    {d.buildings.map((b) => b.title).join(" · ")}
-                  </p>
+              <div className="inspector-section">
+                <div className="inspector-section-label">學習主題關卡</div>
+                <ul className="inspector-building-list">
+                  {selectedDistrict.buildings.map((b, idx) => {
+                    const effectiveState = selectedCleared ? "cleared" : b.powerState;
+                    const stateText =
+                      effectiveState === "cleared"
+                        ? "已通關"
+                        : effectiveState === "alert"
+                          ? "待複習"
+                          : effectiveState === "lit"
+                            ? "已開放"
+                            : "待解鎖";
+                    return (
+                      <li key={b.id} className="inspector-building-row">
+                        <span className="inspector-b-left">
+                          <span
+                            className={`power-dot power-${effectiveState}`}
+                            style={
+                              effectiveState === "lit"
+                                ? { background: selectedDistrict.accent }
+                                : undefined
+                            }
+                            aria-hidden="true"
+                          />
+                          <span className="inspector-b-name">
+                            {idx + 1}. {b.topic ?? b.title}
+                          </span>
+                        </span>
+                        <span className={`inspector-b-state state-${effectiveState}`}>
+                          {stateText}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
 
-                  <div className="district-card-actions">
-                    <button
-                      type="button"
-                      className="secondary-btn map-enter-btn"
-                      onClick={() => onEnterDistrict(d)}
-                    >
-                      進入特區
-                    </button>
-                    <button
-                      type="button"
-                      className="danger-ghost-btn"
-                      onClick={() => onRequestDelete(d)}
-                    >
-                      刪除
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
+              <div className="inspector-footer">
+                <button
+                  type="button"
+                  className="primary-btn inspector-enter-btn"
+                  onClick={() => onEnterDistrict(selectedDistrict)}
+                >
+                  進入特區
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="inspector-empty">
+              <h2>尚未建立課程特區</h2>
+              <p>點擊地圖上虛線地塊，即可建立第一座學習特區並同步 L-Chron 學習排程。</p>
+              <button type="button" className="primary-btn" onClick={() => onOpenCreate()}>
+                + 新增特區
+              </button>
+            </div>
+          )}
+        </aside>
       </div>
     </main>
   );
@@ -297,11 +962,12 @@ export function WorldMapView({
 
 interface CreateCourseModalProps {
   existingIds: string[];
+  targetHex?: HexCoord | null;
   onCreate: (district: DistrictOption, syncChron: boolean, deadline: string | null) => Promise<void>;
   onClose: () => void;
 }
 
-export function CreateCourseModal({ existingIds, onCreate, onClose }: CreateCourseModalProps) {
+export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }: CreateCourseModalProps) {
   const defaultTemplate =
     COURSE_TEMPLATES.find((t) => !existingIds.includes(t.id)) ?? COURSE_TEMPLATES[0];
 
@@ -309,7 +975,7 @@ export function CreateCourseModal({ existingIds, onCreate, onClose }: CreateCour
   const [title, setTitle] = useState<string>(defaultTemplate.title);
   const [layout, setLayout] = useState<LayoutPreset>(defaultTemplate.defaultLayout);
   const [stagesText, setStagesText] = useState<string>(
-    defaultTemplate.buildings.map((b) => b.title).join("\n"),
+    defaultTemplate.buildings.map((b) => b.topic ?? b.title).join("\n"),
   );
   const [syncChron, setSyncChron] = useState<boolean>(true);
   const [deadline, setDeadline] = useState<string>("");
@@ -320,14 +986,14 @@ export function CreateCourseModal({ existingIds, onCreate, onClose }: CreateCour
     if (tplId === "custom") {
       setTitle("");
       setLayout("linear-avenue");
-      setStagesText("基礎詞彙站\n核心機制館\n實戰操作台\n排錯驗證廳");
+      setStagesText("基礎名詞與概念\n核心原理與架構\n動手實作演練\n常見故障排查");
       return;
     }
     const found = COURSE_TEMPLATES.find((t) => t.id === tplId);
     if (!found) return;
     setTitle(found.title);
     setLayout(found.defaultLayout);
-    setStagesText(found.buildings.map((b) => b.title).join("\n"));
+    setStagesText(found.buildings.map((b) => b.topic ?? b.title).join("\n"));
   };
 
   const parsedStageNames = stagesText
@@ -350,15 +1016,19 @@ export function CreateCourseModal({ existingIds, onCreate, onClose }: CreateCour
     const district: DistrictOption = {
       id: newId,
       title: cleanTitle,
-      shortTitle: cleanTitle.slice(0, 6),
+      shortTitle: cleanTitle.slice(0, 8),
+      topicSummary: tpl ? tpl.topicSummary : parsedStageNames.slice(0, 4).join(" · "),
       domain: tpl ? tpl.domain : "custom",
       defaultLayout: layout,
       accent: tpl ? tpl.accent : "#38BDF8",
+      hexCoord: targetHex ?? undefined,
       buildings: parsedStageNames.map((name, idx) => ({
         id: `${newId}-b${idx + 1}`,
         stageId: tpl?.buildings[idx]?.stageId ?? `${newId}-stage-${idx + 1}`,
-        title: name,
-        powerState: idx < 2 ? "lit" : idx === parsedStageNames.length - 1 ? "alert" : "dim",
+        title: tpl?.buildings[idx]?.title ?? name.slice(0, 6),
+        topic: name,
+        // Real initial state: Stage 1 is open, rest are locked — NEVER fake red '待複習' on a brand-new course!
+        powerState: idx === 0 ? "lit" : "dim",
       })),
     };
     await onCreate(district, syncChron, syncChron && deadline.trim() ? deadline.trim() : null);
@@ -432,7 +1102,7 @@ export function CreateCourseModal({ existingIds, onCreate, onClose }: CreateCour
         </div>
 
         <label className="form-field">
-          <span className="form-label">建築與關卡清單（每行一棟，最多 6 棟）</span>
+          <span className="form-label">學習主題關卡清單（每行一關，最多 6 關）</span>
           <textarea
             className="text-area"
             rows={6}

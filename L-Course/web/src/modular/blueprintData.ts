@@ -10,46 +10,54 @@ export interface DistrictOption {
   id: string;
   title: string;
   shortTitle: string;
+  topicSummary: string;
   domain: "systems" | "robotics" | "ai" | "custom";
   defaultLayout: LayoutPreset;
   accent: string;
+  /** Permanent axial hex coordinate [q, r] on the infinite Academy City map (never shifts when other districts are deleted!) */
+  hexCoord?: [number, number];
   buildings: Array<{
     id: string;
     stageId: string;
     title: string;
-    powerState: "lit" | "dim" | "alert";
+    topic?: string;
+    powerState: "cleared" | "lit" | "dim" | "alert";
   }>;
 }
 
 export const DEFAULT_DISTRICTS: DistrictOption[] = [
   {
     id: "k8s-campaign",
-    title: "容器調度特區",
-    shortTitle: "容器調度",
+    title: "Kubernetes 容器調度",
+    shortTitle: "Kubernetes",
+    topicSummary: "控制平面 · YAML · Pod · 自癒 · Service · DNS",
     domain: "systems",
     defaultLayout: "linear-avenue",
     accent: "#38BDF8",
+    hexCoord: [-1, 0],
     buildings: [
-      { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", powerState: "lit" },
-      { id: "d02", stageId: "k8s-02-yaml-declarative-apply", title: "宣告工坊", powerState: "lit" },
-      { id: "d03", stageId: "k8s-04-pod-anatomy", title: "容器機房", powerState: "dim" },
-      { id: "d04", stageId: "k8s-07-replicaset-healing-scale", title: "自癒實驗室", powerState: "alert" },
-      { id: "d05", stageId: "k8s-10-service-clusterip-endpoints", title: "閘道橋", powerState: "dim" },
-      { id: "d06", stageId: "k8s-12-coredns-microservices", title: "邊界穹頂", powerState: "dim" },
+      { id: "d01", stageId: "k8s-01-why-k8s-architecture", title: "調度塔", topic: "控制平面與工作節點架構", powerState: "cleared" },
+      { id: "d02", stageId: "k8s-02-yaml-declarative-apply", title: "宣告工坊", topic: "宣告式 YAML 與 kubectl apply", powerState: "alert" },
+      { id: "d03", stageId: "k8s-04-pod-anatomy", title: "容器機房", topic: "Pod 最小調度與共享網路", powerState: "lit" },
+      { id: "d04", stageId: "k8s-07-replicaset-healing-scale", title: "自癒實驗室", topic: "ReplicaSet 自癒與彈性伸縮", powerState: "dim" },
+      { id: "d05", stageId: "k8s-10-service-clusterip-endpoints", title: "閘道橋", topic: "Service 固定入口與 Endpoints", powerState: "dim" },
+      { id: "d06", stageId: "k8s-12-coredns-microservices", title: "邊界穹頂", topic: "CoreDNS 微服務名稱解析", powerState: "dim" },
     ],
   },
   {
     id: "kuberay-campaign",
-    title: "算力港灣特區",
-    shortTitle: "算力港灣",
+    title: "KubeRay 分散式算力",
+    shortTitle: "KubeRay",
+    topicSummary: "RayCluster · 物件儲存 · 自動伸縮 · 推論服務",
     domain: "systems",
     defaultLayout: "linear-avenue",
     accent: "#A3FF12",
+    hexCoord: [1, 0],
     buildings: [
-      { id: "r01", stageId: "ray-01", title: "主節點港塔", powerState: "lit" },
-      { id: "r02", stageId: "ray-02", title: "物件儲存艙", powerState: "lit" },
-      { id: "r03", stageId: "ray-03", title: "自動伸縮塢", powerState: "dim" },
-      { id: "r04", stageId: "ray-04", title: "推論服務橋", powerState: "alert" },
+      { id: "r01", stageId: "ray-01", title: "主節點港塔", topic: "RayCluster 與 Head 節點架構", powerState: "cleared" },
+      { id: "r02", stageId: "ray-02", title: "物件儲存艙", topic: "Plasma 共享記憶體零拷貝", powerState: "alert" },
+      { id: "r03", stageId: "ray-03", title: "自動伸縮塢", topic: "Worker 群組自動擴縮調度", powerState: "lit" },
+      { id: "r04", stageId: "ray-04", title: "推論服務橋", topic: "Ray Serve 線上推論部署", powerState: "dim" },
     ],
   },
 ];
@@ -57,32 +65,34 @@ export const DEFAULT_DISTRICTS: DistrictOption[] = [
 export const COURSE_TEMPLATES: DistrictOption[] = [
   {
     id: "robotics-control",
-    title: "機器人控制特區",
+    title: "機器人控制工程",
     shortTitle: "機器人控制",
+    topicSummary: "運動學 · PID 阻尼 · 動力學 · MPC · 強化學習",
     domain: "robotics",
     defaultLayout: "branching-campus",
     accent: "#F59E0B",
     buildings: [
-      { id: "rob01", stageId: "rob-01-kinematics-vocab", title: "關節自由度站", powerState: "lit" },
-      { id: "rob02", stageId: "rob-02-pid-microlab", title: "阻尼實驗室", powerState: "lit" },
-      { id: "rob03", stageId: "rob-03-dynamics-build", title: "動力學工坊", powerState: "dim" },
-      { id: "rob04", stageId: "rob-04-mpc-debug", title: "軌跡調度台", powerState: "alert" },
-      { id: "rob05", stageId: "rob-05-wbc-frontier", title: "全身控制廳", powerState: "dim" },
-      { id: "rob06", stageId: "rob-side-rl-sim2real", title: "強化學習艙", powerState: "dim" },
+      { id: "rob01", stageId: "rob-01-kinematics-vocab", title: "關節自由度站", topic: "自由度與正運動學（FK）", powerState: "lit" },
+      { id: "rob02", stageId: "rob-02-pid-microlab", title: "阻尼實驗室", topic: "PID 閉迴路與微分阻尼", powerState: "dim" },
+      { id: "rob03", stageId: "rob-03-dynamics-build", title: "動力學工坊", topic: "剛體動力學與重力前饋補償", powerState: "dim" },
+      { id: "rob04", stageId: "rob-04-mpc-debug", title: "軌跡調度台", topic: "模型預測控制（MPC）調度", powerState: "dim" },
+      { id: "rob05", stageId: "rob-05-wbc-frontier", title: "全身控制廳", topic: "足式與人形全身控制（WBC）", powerState: "dim" },
+      { id: "rob06", stageId: "rob-side-rl-sim2real", title: "強化學習艙", topic: "RL 策略與 Sim-to-Real 遷移", powerState: "dim" },
     ],
   },
   {
     id: "ai-cluster-infra",
-    title: "AI 訓練叢集特區",
+    title: "AI 訓練叢集架構",
     shortTitle: "AI 訓練叢集",
+    topicSummary: "GPU 拓撲 · NVLink / IB · 分散訓練 · 推論排程",
     domain: "ai",
     defaultLayout: "central-plaza",
     accent: "#22D3EE",
     buildings: [
-      { id: "ai01", stageId: "ai-01-gpu-topology", title: "GPU 算力塔", powerState: "lit" },
-      { id: "ai02", stageId: "ai-02-nvlink-ib", title: "高速互連廳", powerState: "lit" },
-      { id: "ai03", stageId: "ai-03-distributed-train", title: "分散訓練艙", powerState: "dim" },
-      { id: "ai04", stageId: "ai-04-inference-serve", title: "推論排程站", powerState: "alert" },
+      { id: "ai01", stageId: "ai-01-gpu-topology", title: "GPU 算力塔", topic: "多卡 GPU 節點與記憶體頻寬", powerState: "lit" },
+      { id: "ai02", stageId: "ai-02-nvlink-ib", title: "高速互連廳", topic: "NVLink 與 InfiniBand 通訊拓撲", powerState: "dim" },
+      { id: "ai03", stageId: "ai-03-distributed-train", title: "分散訓練艙", topic: "資料／張量／管線並行訓練", powerState: "dim" },
+      { id: "ai04", stageId: "ai-04-inference-serve", title: "推論排程站", topic: "KV Cache 與動態批次推論排程", powerState: "dim" },
     ],
   },
 ];
@@ -361,7 +371,8 @@ export function buildLocalBlueprint(
     const slot = slots[index];
     if (!slot) return;
     const title = index === 0 && customSign0 ? customSign0 : b.title;
-    const tint = b.powerState === "lit" ? accent : b.powerState === "alert" ? "#FB7185" : "#64748B";
+    const normalizedPower = b.powerState === "cleared" ? "lit" : b.powerState;
+    const tint = normalizedPower === "lit" ? accent : normalizedPower === "alert" ? "#FB7185" : "#64748B";
     const w = 5;
     const d = 5;
     const { ox, oz, facing } = slot;
@@ -526,7 +537,7 @@ export function buildLocalBlueprint(
       stageId: b.stageId,
       title,
       prefab: "control-tower",
-      powerState: b.powerState,
+      powerState: normalizedPower,
       doorCell: [doorX, doorZ],
       approachCell: [appX, appZ],
       interiorCenter: [ox + 2, oz + 2],

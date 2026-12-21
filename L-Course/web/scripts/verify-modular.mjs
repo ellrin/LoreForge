@@ -51,33 +51,49 @@ try {
   assert.ok(!sHome.districts.some((d) => d.id === "medical-imaging"));
   await page.screenshot({ path: path.join(outDir, "01-home.png") });
 
-  // 2. Academy World Map View (ONLY K8s + KubeRay by default!)
+  // 2. Academy World Map View — 2-course dark continuous tactical map
   await page.getByRole("button", { name: "進入學院地圖" }).click();
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(350);
   const mapText = await page.locator("body").innerText();
-  assert.ok(mapText.includes("容器調度特區"));
-  assert.ok(mapText.includes("算力港灣特區"));
+  assert.ok(mapText.includes("Kubernetes"));
+  assert.ok(mapText.includes("KubeRay"));
   assert.ok(!mapText.includes("醫學影像"));
-  await page.screenshot({ path: path.join(outDir, "02-world-map.png") });
+  const k8sCoordBefore = await page.locator('[data-district-id="k8s-campaign"]').getAttribute("data-hex-coord");
+  const rayCoordBefore = await page.locator('[data-district-id="kuberay-campaign"]').getAttribute("data-hex-coord");
+  await page.screenshot({ path: path.join(outDir, "02a-map-2courses-dark.png") });
 
-  // 3. Create Course Modal + Synced L-Chron Timeline!
-  await page.getByRole("button", { name: "+ 新增課程特區" }).click();
+  // 3. Click a specific Frontier Hex on the map -> Create Robotics Course + Sync L-Chron on THAT exact hex!
+  const firstFrontier = page.locator("[data-frontier-hex]").first();
+  const targetFrontierHex = await firstFrontier.getAttribute("data-frontier-hex");
+  await firstFrontier.click();
   await page.waitForTimeout(220);
   await page.locator("#create-chron-deadline").fill("2027-02-01");
   await page.waitForTimeout(150);
   await page.screenshot({ path: path.join(outDir, "03-create-course-chron.png") });
 
   await page.getByRole("button", { name: "建立特區並同步時間軸" }).click();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(350);
   const sAfterCreate = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   assert.equal(sAfterCreate.districts.length, 3);
   assert.equal(sAfterCreate.hasChronPlan, true);
-  const bannerText = await page.locator(".map-status-banner").innerText();
-  assert.ok(bannerText.includes("L-Chron"));
+  const placedRobHex = await page.locator('[data-district-id="robotics-control"]').getAttribute("data-hex-coord");
+  assert.equal(placedRobHex, targetFrontierHex, "New district MUST land on the exact clicked frontier hex!");
+  await page.getByRole("button", { name: "全覽", exact: true }).click();
+  await page.waitForTimeout(220);
+  await page.screenshot({ path: path.join(outDir, "02b-map-frontier-created.png") });
 
-  // 4. Foolproof Delete District Guardrail
-  const robCard = page.locator(".district-card", { hasText: "機器人控制特區" });
-  await robCard.getByRole("button", { name: "刪除" }).click();
+  // 3b. Switch to Light Theme Warm Architectural Masterplan screenshot!
+  await page.getByRole("button", { name: "切換淺色" }).click();
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outDir, "02c-map-light-masterplan.png") });
+  await page.getByRole("button", { name: "切換深色" }).click();
+  await page.waitForTimeout(200);
+
+  // 4. Foolproof Delete District Guardrail (tucked inside quiet '⋯' management menu) + verify remaining districts NEVER shift hexCoord!
+  await page.locator(".worldmap-inspector").getByRole("button", { name: "管理特區" }).click();
+  await page.waitForTimeout(120);
+  await page.getByRole("menuitem", { name: "刪除特區" }).click();
   await page.waitForTimeout(200);
   const confirmDelBtn = page.getByRole("button", { name: "確認刪除" });
   assert.equal(await confirmDelBtn.isDisabled(), true, "Delete button MUST stay disabled until exact name typed");
@@ -85,16 +101,27 @@ try {
   assert.equal(await confirmDelBtn.isDisabled(), true, "Wrong name MUST keep delete disabled");
   await page.screenshot({ path: path.join(outDir, "04-delete-guard.png") });
 
-  await page.locator(".delete-guard-modal .text-input").fill("機器人控制特區");
+  await page.locator(".delete-guard-modal .text-input").fill("機器人控制工程");
   assert.equal(await confirmDelBtn.isDisabled(), false, "Exact title unlocks delete");
   await confirmDelBtn.click();
   await page.waitForTimeout(200);
   const sAfterDelete = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   assert.equal(sAfterDelete.districts.length, 2);
+  assert.equal(
+    await page.locator('[data-district-id="k8s-campaign"]').getAttribute("data-hex-coord"),
+    k8sCoordBefore,
+    "Deleting another district MUST NOT shift K8s hexCoord",
+  );
+  assert.equal(
+    await page.locator('[data-district-id="kuberay-campaign"]').getAttribute("data-hex-coord"),
+    rayCoordBefore,
+    "Deleting another district MUST NOT shift KubeRay hexCoord",
+  );
 
-  // 5. Enter K8s 3D District -> verify NO "切換場景" dev button + IME-safe KeyW walk into 調度塔
-  const k8sCard = page.locator(".district-card", { hasText: "容器調度特區" });
-  await k8sCard.getByRole("button", { name: "進入特區" }).click();
+  // 5. Click K8s city sector on the Isometric World Map -> Enter 3D District -> verify IME-safe KeyW walk into 調度塔
+  await page.locator('[data-district-id="k8s-campaign"]').click();
+  await page.waitForTimeout(150);
+  await page.locator(".worldmap-inspector").getByRole("button", { name: "進入特區" }).click();
   await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.world?.castReady === true, { timeout: 9000 }).catch(() => {});
   await page.waitForTimeout(600);
 

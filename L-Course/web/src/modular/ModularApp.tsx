@@ -7,7 +7,9 @@ import {
   HomeView,
   WorldMapView,
   createChronPlanForDistrict,
+  type MapCameraState,
 } from "./AcademyViews";
+import { computeFrontierHexes, ensureDistrictCoords, type HexCoord } from "./academyMapLayout";
 import {
   DEFAULT_DISTRICTS,
   fetchDistrictBlueprint,
@@ -116,7 +118,7 @@ declare global {
   }
 }
 
-const DISTRICTS_STORAGE_KEY = "lore-course-districts-v2";
+const DISTRICTS_STORAGE_KEY = "lore-course-districts-v5";
 const DEFAULT_OWNED_IDS = ITEM_CATALOG.filter((i) => i.ownedByDefault).map((i) => i.id);
 
 function loadInitialDistricts(): DistrictOption[] {
@@ -126,13 +128,13 @@ function loadInitialDistricts(): DistrictOption[] {
       const parsed = JSON.parse(raw) as DistrictOption[];
       if (Array.isArray(parsed)) {
         const cleaned = parsed.filter((d) => d && d.id && d.id !== "medical-imaging");
-        if (cleaned.length > 0) return cleaned;
+        if (cleaned.length > 0) return ensureDistrictCoords(cleaned);
       }
     }
   } catch {
     // ignore storage errors
   }
-  return DEFAULT_DISTRICTS;
+  return ensureDistrictCoords(DEFAULT_DISTRICTS);
 }
 
 export function ModularApp() {
@@ -146,8 +148,11 @@ export function ModularApp() {
   const [darkMode, setDarkMode] = useState(true);
   const [timePhase, setTimePhase] = useState<TimePhase>("night");
 
-  // Map-level modals & feedback
+  // Map-level modals, camera persistence (3D <-> Map continuity!) & frontier placement
   const [createOpen, setCreateOpen] = useState(false);
+  const [pendingTargetHex, setPendingTargetHex] = useState<HexCoord | null>(null);
+  const [mapCamera, setMapCamera] = useState<MapCameraState | null>(null);
+  const [focusCoord, setFocusCoord] = useState<HexCoord | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [mapBanner, setMapBanner] = useState<string | null>(null);
 
@@ -366,18 +371,23 @@ export function ModularApp() {
     syncChron: boolean,
     deadline: string | null,
   ) => {
-    setDistricts((prev) => [...prev, newDistrict]);
-    setDistrictId(newDistrict.id);
+    const fallbackFrontier = computeFrontierHexes(districts, 1)[0] ?? [0, 1];
+    const placedHex: HexCoord = newDistrict.hexCoord ?? pendingTargetHex ?? fallbackFrontier;
+    const placed: DistrictOption = { ...newDistrict, hexCoord: placedHex };
+    setDistricts((prev) => ensureDistrictCoords([...prev, placed]));
+    setDistrictId(placed.id);
+    setFocusCoord(placedHex);
+    setPendingTargetHex(null);
     if (syncChron) {
-      const plan = await createChronPlanForDistrict(newDistrict, deadline);
-      setChronPlanByDistrict((prev) => ({ ...prev, [newDistrict.id]: plan }));
+      const plan = await createChronPlanForDistrict(placed, deadline);
+      setChronPlanByDistrict((prev) => ({ ...prev, [placed.id]: plan }));
       setMapBanner(
-        `已建立「${newDistrict.title}」並同步建立 L-Chron 學習時間軸（${
+        `已建立「${placed.title}」並同步建立 L-Chron 學習時間軸（${
           plan.targetDeadline ? `建議目標日 ${plan.targetDeadline}` : "自訂節奏"
         }）。`,
       );
     } else {
-      setMapBanner(`已建立「${newDistrict.title}」，點擊卡片即可進入探索。`);
+      setMapBanner(`已建立「${placed.title}」，點選右側即可進入探索。`);
     }
     setCreateOpen(false);
   };
@@ -619,22 +629,34 @@ export function ModularApp() {
         <WorldMapView
           darkMode={darkMode}
           districts={districts}
+          selectedDistrictId={districtId}
           chronPlanByDistrict={chronPlanByDistrict}
           clearedByDistrict={stageClearedByDistrict}
           statusBanner={mapBanner}
+          savedCamera={mapCamera}
+          focusCoord={focusCoord}
+          onCameraChange={setMapCamera}
+          onClearFocusCoord={() => setFocusCoord(null)}
           onDismissBanner={() => setMapBanner(null)}
           onBackHome={() => setView("home")}
+          onSelectDistrict={(id) => setDistrictId(id)}
           onEnterDistrict={handleEnterDistrict}
-          onChangeDistrictLayout={handleChangeDistrictLayout}
-          onOpenCreate={() => setCreateOpen(true)}
+          onOpenCreate={(targetHex) => {
+            setPendingTargetHex(targetHex ?? null);
+            setCreateOpen(true);
+          }}
           onRequestDelete={(d) => setDeleteTargetId(d.id)}
           onToggleTheme={() => setDarkMode((v) => !v)}
         />
         {createOpen && (
           <CreateCourseModal
             existingIds={districts.map((d) => d.id)}
+            targetHex={pendingTargetHex}
             onCreate={handleCreateDistrict}
-            onClose={() => setCreateOpen(false)}
+            onClose={() => {
+              setPendingTargetHex(null);
+              setCreateOpen(false);
+            }}
           />
         )}
         {deleteTarget && (
@@ -678,7 +700,7 @@ export function ModularApp() {
           ← 學院地圖
         </button>
         <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-          <span className="hud-loc-primary">{blueprint?.title ?? activeDistrict?.title ?? "容器調度特區"}</span>
+          <span className="hud-loc-primary">{activeDistrict?.title ?? blueprint?.title ?? "Kubernetes 容器調度"}</span>
           {buildingTitle && (
             <>
               <span className="hud-sep">·</span>

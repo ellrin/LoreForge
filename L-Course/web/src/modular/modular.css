@@ -2190,3 +2190,408 @@ body,
   gap: 10px;
   padding-top: 6px;
 }
+
+
+/* =========================================================================
+ * Real Interactive Isometric Cyber Academy City Map + Right Sector Inspector
+ * ========================================================================= */
+.map-banner-wrap {
+  position: relative;
+  z-index: 3;
+  padding: 12px 32px 0;
+}
+
+.worldmap-layout {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 348px;
+}
+
+.worldmap-canvas-wrap {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+}
+
+.worldmap-canvas-wrap.dragging {
+  cursor: grabbing;
+}
+
+.worldmap-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
+.map-hub-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.map-sector-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.map-frontier-plus {
+  fill: var(--text);
+  opacity: 0.42;
+  font-size: 20px;
+  font-weight: 500;
+}
+
+.map-frontier-plus.hovered {
+  fill: var(--accent-text);
+  opacity: 0.95;
+}
+
+.map-frontier-hover-label {
+  fill: var(--accent-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.map-sector-title {
+  fill: var(--text);
+  font-size: 15.5px;
+  font-weight: 700;
+  opacity: 0.92;
+}
+
+.map-sector-title.selected {
+  fill: var(--accent-text);
+  opacity: 1;
+}
+
+.map-stage-closeup-label {
+  fill: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+/* Minimal <1.5% area bottom-right zoom strip */
+.map-zoom-bar {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  z-index: 4;
+}
+
+.map-zoom-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--line);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.map-zoom-btn:last-child {
+  border-right: none;
+}
+
+.map-zoom-btn:hover {
+  background: var(--surface-hover);
+}
+
+.map-zoom-fit {
+  font-size: 14px;
+  font-weight: 500;
+  padding: 6px 13px;
+}
+
+/* Right-Docked Flat Single-Layer Inspector (ZERO nested cards!) */
+.worldmap-inspector {
+  border-left: 1px solid var(--line-strong);
+  background: var(--panel);
+  padding: 26px 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow-y: auto;
+}
+
+.inspector-head {
+  padding-left: 14px;
+  border-left: 3px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.map-hub-caption {
+  fill: var(--text);
+  font-size: 14.5px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.inspector-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector-more-wrap {
+  position: relative;
+}
+
+.inspector-more-btn {
+  appearance: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  opacity: 0.72;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.inspector-more-btn:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.inspector-more-menu {
+  position: absolute;
+  top: 36px;
+  right: 0;
+  min-width: 124px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+  z-index: 12;
+}
+
+.inspector-menu-danger {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--err);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inspector-menu-danger:hover {
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+}
+
+.inspector-topic-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 4px;
+}
+
+.inspector-topic-token {
+  font-size: 14px;
+  color: var(--text);
+  opacity: 0.84;
+  white-space: nowrap;
+}
+
+.inspector-meta-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.inspector-meta-line {
+  font-size: 14px;
+  color: var(--text);
+  opacity: 0.78;
+}
+
+.inspector-chron-line {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.inspector-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.inspector-topic-summary {
+  margin: 2px 0 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--text);
+  opacity: 0.88;
+}
+
+.inspector-b-name {
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.inspector-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text);
+  opacity: 0.82;
+}
+
+.inspector-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.inspector-section-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.82;
+}
+
+.inspector-building-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.inspector-building-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14.5px;
+}
+
+.inspector-building-row:last-child {
+  border-bottom: none;
+}
+
+.inspector-b-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.power-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.power-dot.power-cleared {
+  background: var(--ok);
+}
+
+.power-dot.power-dim {
+  background: var(--muted);
+  opacity: 0.72;
+}
+
+.power-dot.power-alert {
+  background: var(--err);
+}
+
+.inspector-b-state {
+  font-size: 14px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.inspector-b-state.state-cleared {
+  color: var(--ok);
+}
+
+.inspector-b-state.state-lit {
+  color: var(--accent-text);
+}
+
+.inspector-b-state.state-dim {
+  color: var(--text);
+  opacity: 0.72;
+}
+
+.inspector-b-state.state-alert {
+  color: var(--err);
+}
+
+.inspector-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.inspector-enter-btn {
+  width: 100%;
+  padding: 12px 18px;
+  font-size: 16px;
+}
+
+.inspector-delete-btn {
+  align-self: center;
+  color: var(--text);
+  opacity: 0.72;
+}
+
+.inspector-empty {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inspector-empty h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.inspector-empty p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  opacity: 0.84;
+}
