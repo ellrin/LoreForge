@@ -20,8 +20,8 @@ export const LECTURE_PROFESSORS: LectureProfessorSpec[] = [
   { id: "ion", name: "Ion Stoica", role: "Ray 分散式系統", defaultTopicId: "doc-kuberay-01", accentHex: "#A3E635" },
   { id: "kelsey", name: "Kelsey Hightower", role: "K8s 控制平面原典", defaultTopicId: "doc-k8s-01", accentHex: "#5DDEFA" },
   { id: "tedrake", name: "Russ Tedrake", role: "機器人控制與方程式", defaultTopicId: "math-robotics-pid", accentHex: "#F2BE78" },
-  { id: "karpathy", name: "Andrej Karpathy", role: "深度學習論文精讀", defaultTopicId: "math-focal-loss", accentHex: "#C084FC" },
-  { id: "hutter", name: "Marco Hutter", role: "足式動力學與力學", defaultTopicId: "math-robotics-dynamics", accentHex: "#FB923C" },
+  { id: "karpathy", name: "Andrej Karpathy", role: "深度學習論文精讀", defaultTopicId: "math-focal-loss", accentHex: "#E9D5FF" },
+  { id: "hutter", name: "Marco Hutter", role: "足式機器人動力學", defaultTopicId: "math-robotics-dynamics", accentHex: "#FDBA74" },
 ];
 
 export interface LectureHallCallbacks {
@@ -216,30 +216,94 @@ function drawNotes(map: THREE.CanvasTexture, opts: Preview, prof: LectureProfess
   const ctx = slate(map, "主黑板", opts.title || prof.role, prof.accentHex);
   const math = opts.mode === "math";
   const beat = doc?.beats.find(b => b.heading === opts.subtitle) ?? doc?.beats[0];
-  const text = math ? formulae[lesson.id] : flowPaths[topic] ?? beat?.monitorTitle ?? prof.role;
+  const rawHeading = math
+    ? formulae[lesson.id]
+    : flowPaths[topic] ?? (beat?.monitorTitle ?? prof.role).replace(/^[A-Z0-9\s-]+\s*·\s*/, "核心定義 · ");
   ctx.fillStyle = "#9df4ee";
-  ctx.shadowBlur = 12;
-  ctx.shadowColor = "#60efdf55";
+  ctx.shadowBlur = 10;
+  ctx.shadowColor = "#60efdf44";
   if (math) {
-    drawMathTokens(ctx, text, 78, 290, 90);
+    drawMathTokens(ctx, rawHeading, 78, 290, 90);
   } else {
-    ctx.font = "italic 92px Georgia, " + font;
-    ctx.fillText(text, 78, 290, 1750);
+    ctx.font = "700 84px " + font;
+    ctx.fillText(rawHeading, 78, 290, 1750);
   }
   ctx.shadowBlur = 0;
-  const lines = math
+  const rawLines = math
     ? lesson.steps.map((s) => s.label.replace(/^步驟\s*\d+\s*·\s*/, ""))
-    : beat?.monitorCode.split("\n") ?? [];
-  if (!math && !beat && opts.subtitle.trim()) lines.unshift(opts.subtitle.trim());
-  const start = clamp((beat?.highlightLines[0] ?? 1) - 1, 0, Math.max(0, lines.length - 2));
-  lines.slice(start, start + 2).forEach((line, i) => {
-    ctx.font = "600 52px " + font;
+    : (beat?.monitorCode.split("\n") ?? [])
+        .map((l) => l.replace(/^#\s*/, "").trim())
+        .filter((l) => l.length > 0 && !l.endsWith("：") && !l.endsWith(":"));
+  if (!math && rawLines.length === 0 && opts.subtitle.trim()) rawLines.unshift(opts.subtitle.trim());
+  rawLines.slice(0, 3).forEach((line, i) => {
+    ctx.font = "600 50px " + font;
     ctx.fillStyle = prof.accentHex;
-    ctx.fillText(String(start + i + 1).padStart(2, "0"), 80, 424 + 104 * i);
-    ctx.fillStyle = "#e0eff1";
-    ctx.font = "500 62px " + font;
-    ctx.fillText(line, 212, 424 + 104 * i, 1600);
+    ctx.fillText(String(i + 1).padStart(2, "0"), 80, 412 + 100 * i);
+    ctx.fillStyle = "#eef6fa";
+    ctx.font = "500 58px " + font;
+    ctx.fillText(line, 206, 412 + 100 * i, 1620);
   });
+}
+
+function drawDocSchematicBoard(map: THREE.CanvasTexture, prof: LectureProfessorSpec, doc?: DocSeminarLesson) {
+  const isKubeRay = doc?.packId === "kuberay-campaign" || prof.id === "ion";
+  const heading = isKubeRay ? "KubeRay Operator 調和架構" : "Kubernetes 控制平面架構簡圖";
+  const ctx = slate(map, "副黑板", heading, prof.accentHex);
+  const nodes = isKubeRay
+    ? [
+        { x: 140, w: 360, title: "RayCluster CRD", sub: "宣告期望拓撲" },
+        { x: 640, w: 420, title: "kuberay-operator", sub: "Watch → Diff → Reconcile" },
+        { x: 1200, w: 540, title: "Head + GPU Workers", sub: "自動拉起與服務註冊" },
+      ]
+    : [
+        { x: 110, w: 320, title: "kubectl", sub: "宣告期望狀態" },
+        { x: 540, w: 400, title: "kube-apiserver", sub: "唯一驗證與協調入口" },
+        { x: 1050, w: 300, title: "etcd", sub: "叢集真相庫" },
+        { x: 1450, w: 360, title: "Worker Nodes", sub: "kubelet 啟動容器" },
+      ];
+  nodes.forEach((n, i) => {
+    const y = 310;
+    const h = 230;
+    ctx.fillStyle = i === 1 ? "rgba(93, 222, 250, 0.16)" : "rgba(255, 255, 255, 0.05)";
+    ctx.strokeStyle = i === 1 ? prof.accentHex : "#84bbc388";
+    ctx.lineWidth = i === 1 ? 6 : 3.5;
+    ctx.beginPath();
+    ctx.roundRect(n.x, y, n.w, h, 24);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.fillStyle = i === 1 ? prof.accentHex : "#f2f8fc";
+    ctx.font = "700 54px " + font;
+    ctx.fillText(n.title, n.x + n.w / 2, y + 98, n.w - 32);
+    ctx.fillStyle = "#c8dbe8";
+    ctx.font = "500 40px " + font;
+    ctx.fillText(n.sub, n.x + n.w / 2, y + 174, n.w - 32);
+    if (i < nodes.length - 1) {
+      const next = nodes[i + 1];
+      const x1 = n.x + n.w + 14;
+      const x2 = next.x - 14;
+      const midY = y + h / 2;
+      stroke(ctx, prof.accentHex, 6, [point(x1, midY), point(x2 - 14, midY)]);
+      ctx.fillStyle = prof.accentHex;
+      ctx.beginPath();
+      ctx.moveTo(x2, midY);
+      ctx.lineTo(x2 - 26, midY - 16);
+      ctx.lineTo(x2 - 26, midY + 16);
+      ctx.closePath();
+      ctx.fill();
+    }
+  });
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#b8d0e0";
+  ctx.font = "500 44px " + font;
+  ctx.fillText(
+    isKubeRay ? "點擊左下角「聚焦黑板上課」進入逐行原典精讀與互動提問" : "所有狀態讀寫統一經由 kube-apiserver 協調，點擊「聚焦黑板上課」開始精讀",
+    110,
+    672,
+    1700,
+  );
+  map.needsUpdate = true;
+  return [point(100, 400), point(200, 400)];
 }
 
 // Both plots sample the same lesson. The receding mesh sweeps one parameter
@@ -577,11 +641,11 @@ function paintNameplate(map: THREE.CanvasTexture, prof: LectureProfessorSpec, is
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = "700 66px " + font;
-  ctx.fillStyle = "#f5f9ff";
+  ctx.fillStyle = "#ffffff";
   ctx.fillText(prof.name, 440, 68, 784);
-  ctx.font = "600 54px " + font;
+  ctx.font = "700 60px " + font;
   ctx.fillStyle = prof.accentHex;
-  ctx.fillText(isActive ? `主講 · ${prof.role}` : prof.role, 440, 154, 784);
+  ctx.fillText(isActive ? `主講 · ${prof.role}` : prof.role, 440, 156, 784);
   map.needsUpdate = true;
 }
 
@@ -890,7 +954,13 @@ export class LectureHallScene {
     const lesson = LIVING_EQUATION_LESSONS.find(l => l.id === this.topic)
       ?? LIVING_EQUATION_LESSONS.find(l => l.id === (prof.id === "tedrake" ? "math-robotics-pid" : "math-k8s-hpa"))!;
     drawNotes(this.main, opts, prof, lesson, this.topic, doc);
-    this.curve = drawPlots(this.aux, lesson, prof.accentHex);
+    if (opts.mode === "math") {
+      this.curve = drawPlots(this.aux, lesson, prof.accentHex);
+      this.probe.visible = true;
+    } else {
+      this.curve = drawDocSchematicBoard(this.aux, prof, doc);
+      this.probe.visible = false;
+    }
     let flankIdx = 0;
     for (const actor of this.professors) {
       const pSpec = actor.prof!;

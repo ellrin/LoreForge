@@ -170,75 +170,109 @@ try {
   await page.mouse.move(10, 10);
   await page.waitForTimeout(300);
 
-  // 5e. Click 聚焦黑板上課 -> MUST match 3D blackboard's active Russ Tedrake PID lesson 1:1 AND start progressively (Beat 1 = 1 step only!)
+  // 5e. Click 聚焦黑板上課 -> Verifies K8s Map Continuity (Kelsey Hightower K8s 01!), then tests PID + K8s full flows!
   await page.getByRole("button", { name: "聚焦黑板上課" }).click();
-  await page.waitForTimeout(360);
+  await page.waitForTimeout(480);
+  const lecInitialText = await page.locator("body").innerText();
+  assert.ok(
+    lecInitialText.includes("Kubernetes"),
+    "Entering 數位講堂 after selecting Kubernetes on Map MUST greet you with Kelsey Hightower's Kubernetes course!",
+  );
+  // Switch via course picker to PID Control to verify Beat 1 Concept Intro + Hands-on Kd Lab + Light Mode
+  await page.locator(".zen-course-title-btn").click();
+  await page.waitForTimeout(160);
+  await page.getByRole("menuitem", { name: /關節 PID 阻尼/ }).click();
+  await page.waitForTimeout(420);
   const lecMathInitial = await page.locator("body").innerText();
-  assert.ok(lecMathInitial.includes("機器人關節 PID"), "聚焦黑板上課 MUST match 3D blackboard's active PID lesson 1:1!");
-  assert.ok(lecMathInitial.includes("Minorsky"), "Beat 1 MUST show full coherent explanation (never chopped at unanswered question!)");
-  assert.equal(await page.locator(".chalk-step-card").count(), 1, "Beat 1 MUST reveal ONLY Step 1 progressively!");
-  assert.equal(await page.locator(".symbol-role-chip").count(), 1, "Beat 1 MUST unlock ONLY e(t) symbol chip!");
-  await page.screenshot({ path: path.join(outDir, "v5-01-beat1-progressive.png") });
+  assert.ok(lecMathInitial.includes("機器人關節 PID"), "Switching to PID MUST show PID conceptual intro!");
+  assert.equal(await page.locator(".zen-concept-card").count(), 1, "Beat 1 conceptual intro MUST show conceptual prompt BEFORE spoiling Step 1 formula!");
+  assert.equal(await page.locator(".zen-sleek-range").count(), 0, "Beat 1 MUST NOT dump uninvited parameter sliders!");
+  await page.screenshot({ path: path.join(outDir, "v6-01-zen-math-beat1-dark.png") });
 
-  // Advance to Beat 2 -> Step 2a (proportional Kp term ONLY) writes onto blackboard & unlocks Kp!
-  await page.getByRole("button", { name: /下一段 →/ }).click();
-  await page.waitForTimeout(320);
-  assert.equal(await page.locator(".chalk-step-card").count(), 2, "Beat 2 MUST reveal Step 2a!");
-  assert.equal(await page.locator(".symbol-role-chip").count(), 2, "Beat 2 MUST unlock Kp + e(t)!");
-  await page.screenshot({ path: path.join(outDir, "v5-02-beat2-kp-term.png") });
-
-  // Advance through Beat 3 (full 3-term PID) & Beat 4 (Step 3 gravity feedforward + live Kd slider challenge)
-  for (let b = 0; b < 2; b++) {
-    await page.getByRole("button", { name: /下一段 →/ }).click();
-    await page.waitForTimeout(200);
+  // Advance line-by-line until the single hands-on Kd slider quietly fades in -> drag Kd = 3.4 -> live reactive pass!
+  for (let i = 0; i < 20; i++) {
+    if ((await page.locator("#param-kd").count()) > 0) break;
+    await page.getByRole("button", { name: /繼續 →/ }).click();
+    await page.waitForTimeout(80);
   }
-  assert.equal(await page.locator(".chalk-step-card").count(), 3, "Beat 4 MUST reveal all 3 steps!");
-  assert.equal(await page.locator(".symbol-role-chip").count(), 5, "Beat 4 MUST unlock all 5 symbols!");
-  // Raise Kd slider to solve the live hands-on damping challenge & verify instant professor pass feedback!
+  assert.equal(await page.locator("#param-kd").count(), 1, "Hands-on beat MUST unlock ONLY the single Kd slider!");
+  const focusedEqText = await page.locator(".zen-eq-block.is-circled-wide, .zen-eq-block.is-circled-tight").innerText();
+  assert.ok(focusedEqText.includes("步驟 2"), "Hands-on Kd lab MUST spotlight Step 2 containing Kd, NOT Step 3 g(q)!");
   await page.locator("#param-kd").fill("3.4");
   await page.locator("#param-kd").dispatchEvent("input");
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(300);
   const mathBodyText = await page.locator("body").innerText();
-  assert.ok(mathBodyText.includes("驗收通過"), "Raising Kd MUST trigger live professor challenge pass feedback!");
+  assert.ok(mathBodyText.includes("達成目標") && mathBodyText.includes("成功了"), "Raising Kd MUST trigger concise target pass AND reactive professor celebration citing student numbers!");
+  assert.ok(!mathBodyText.includes("右邊曲線") && !mathBodyText.includes("右側副黑板"), "ZERO legacy wrong spatial wording allowed!");
   assert.ok(!mathBodyText.includes("K_d") && !mathBodyText.includes("K_p"), "ZERO raw K_d/K_p underscores allowed!");
-  await page.screenshot({ path: path.join(outDir, "v4-04-lecture-math-professor-podium.png") });
+  await page.screenshot({ path: path.join(outDir, "v6-02-zen-math-tight-lab.png") });
 
-  // 5e-2. Open 隨堂測驗 & answer Question 1 to verify professor grading feedback + zero duplicate quiz button!
-  await page.getByRole("tab", { name: "隨堂測驗" }).click();
-  await page.waitForTimeout(200);
-  await page.locator(".seminar-quiz-opt").first().click();
-  await page.waitForTimeout(200);
-  const quizText = await page.locator("body").innerText();
-  assert.ok(!quizText.includes("K_d"), "Quiz text MUST NOT contain raw K_d underscores!");
-  await page.screenshot({ path: path.join(outDir, "v4-05-lecture-quiz.png") });
-
-  // 5f. Switch to 原典逐行精讀 -> Line-by-Line K8s Seminar + Domain-Grounded Raise-Hand Q&A!
-  await page.getByRole("tab", { name: /原典逐行精讀/ }).click();
+  // 5e-2. Light Mode Golden-Ratio Classroom (unified textbook palette!)
+  await page.getByRole("button", { name: "切換淺色", exact: true }).click();
+  await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+  await page.mouse.move(10, 10);
   await page.waitForTimeout(280);
-  const lecDocText = await page.locator("body").innerText();
-  assert.ok(lecDocText.includes("Kelsey Hightower"), "Original K8s doc seminar MUST show live professor Kelsey Hightower");
-  await page.getByRole("button", { name: /下一段講解/ }).click();
+  await page.screenshot({ path: path.join(outDir, "v6-05-zen-light-mode.png") });
+  await page.getByRole("button", { name: "切換深色", exact: true }).click();
+  await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+  await page.mouse.move(10, 10);
   await page.waitForTimeout(220);
-  await page.locator(".professor-ask-form input").fill("如果把 kube-apiserver 拿掉直接連工作節點會發生什麼事？");
-  await page.locator(".professor-ask-form button[type=submit]").click();
-  await page.waitForTimeout(260);
-  const qaText = await page.locator(".professor-qa-reply").innerText();
-  assert.ok(qaText.includes("etcd") || qaText.includes("驗證"), "Q&A reply MUST specifically answer kube-apiserver!");
-  assert.ok(!qaText.includes("「「"), "Q&A reply MUST NOT contain broken nested quotes!");
-  await page.screenshot({ path: path.join(outDir, "v4-03-lecture-doc-line-by-line.png") });
 
-  // 5g. Return to 3D Tiered Lecture Hall -> verify 3D professor synced to Kelsey + re-focus preserves 100% state!
-  await page.getByRole("button", { name: /回到 3D 教室/ }).click();
+  // 5f. Switch via quiet title dropdown to K8s 01 Original Doc -> Keynote Spotlight + Explicit Ask Q&A!
+  await page.locator(".zen-course-title-btn").click();
+  await page.waitForTimeout(160);
+  await page.getByRole("menuitem", { name: /K8s 01/ }).click();
+  await page.waitForTimeout(380);
+  for (let i = 0; i < 3; i++) {
+    await page.getByRole("button", { name: /繼續 →/ }).click();
+    await page.waitForTimeout(90);
+  }
+  await page.locator(".zen-mic-btn").click();
+  await page.waitForTimeout(140);
+  await page.locator(".zen-ask-input").fill("如果把 kube-apiserver 拿掉直接連工作節點會發生什麼事？");
+  await page.locator(".zen-ask-send").click();
+  await page.waitForTimeout(280);
+  const qaText = await page.locator(".zen-live-answer").innerText();
+  assert.ok(qaText.includes("etcd") || qaText.includes("驗證"), "Q&A reply MUST specifically answer kube-apiserver!");
+  await page.screenshot({ path: path.join(outDir, "v6-03-zen-doc-spotlight-blur.png") });
+
+  // 5f-2. Click quiet 課後複習 -> Verify Distilled Notes + Domain-Authentic Adaptive Exam + ZERO viewport clipping!
+  await page.getByRole("button", { name: "課後複習" }).click();
+  await page.waitForTimeout(260);
+  const afterText = await page.locator("body").innerText();
+  assert.ok(afterText.includes("課堂筆記"), "After-class view MUST present distilled class notes");
+  assert.ok(!afterText.includes("花俏術語"), "Auto-notes MUST NEVER capture opening chit-chat filler!");
+  assert.ok(afterText.includes("出自你的提問"), "After-class exam MUST dynamically test student's own asked question!");
+  assert.ok(!afterText.includes("系統收斂"), "K8s adaptive quiz MUST NEVER leak control-theory distractors!");
+  await page.locator(".zen-quiz-opt").nth(1).click();
+  await page.waitForTimeout(220);
+  // Assert zero bottom clipping of the two cards & primary button at 1440x900!
+  const afterOverflow = await page.evaluate(() => {
+    const btn = document.querySelector(".zen-after-actions .zen-next-btn");
+    const col = document.querySelector(".zen-afterclass-col");
+    return {
+      btnBottom: btn ? btn.getBoundingClientRect().bottom : 9999,
+      colBottom: col ? col.getBoundingClientRect().bottom : 9999,
+      vh: window.innerHeight,
+    };
+  });
+  assert.ok(afterOverflow.btnBottom <= afterOverflow.vh - 14, `After-class CTA clipped at bottom (${afterOverflow.btnBottom} vs ${afterOverflow.vh})`);
+  assert.ok(afterOverflow.colBottom <= afterOverflow.vh - 10, `After-class card border clipped at bottom (${afterOverflow.colBottom} vs ${afterOverflow.vh})`);
+  await page.screenshot({ path: path.join(outDir, "v6-04-zen-afterclass-notes-quiz.png") });
+
+  // 5g. Return to blackboard (primary CTA when lesson unfinished!) -> Return to 3D Tiered Lecture Hall -> verify 3D professor synced to Kelsey + state preserved!
+  await page.getByRole("button", { name: /繼續上課/ }).click();
+  await page.waitForTimeout(200);
+  await page.getByRole("button", { name: /回到數位講堂/ }).click();
   await page.waitForTimeout(320);
   const lecBack = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   assert.equal(lecBack.view, "lecture");
-  assert.equal(lecBack.lectureFocused, false, "Clicking 回到 3D 教室 MUST return cleanly to 3D Tiered Lecture Hall!");
+  assert.equal(lecBack.lectureFocused, false, "Clicking 回到數位講堂 MUST return cleanly to 3D Tiered Lecture Hall!");
   assert.equal(lecBack.lecture.activeProfessorId, "kelsey", "3D Lecture Hall podium MUST sync to Kelsey Hightower!");
-  // Re-focus and assert state continuity (Gate #5): Q&A reply & beat 2 MUST still be intact!
   await page.getByRole("button", { name: "聚焦黑板上課" }).click();
   await page.waitForTimeout(240);
-  assert.ok((await page.locator(".professor-qa-reply").innerText()).includes("etcd"), "Re-focusing MUST preserve Q&A & lesson state!");
-  await page.getByRole("button", { name: /回到 3D 教室/ }).click();
+  assert.ok((await page.locator(".zen-live-answer").innerText()).includes("etcd"), "Re-focusing MUST preserve Q&A & lesson state!");
+  await page.getByRole("button", { name: /回到數位講堂/ }).click();
   await page.waitForTimeout(220);
   await page.getByRole("button", { name: /學院大道/ }).click();
   await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.street?.castReady === true, { timeout: 12000 }).catch(() => {});
@@ -296,48 +330,13 @@ try {
   assert.ok(walkedDist > 3.5, `Kelsey Hightower MUST physically walk across aisle (walked ${walkedDist.toFixed(2)}m)`);
   await page.screenshot({ path: path.join(outDir, "v3-04-bay-master-walk.png") });
 
-  // 7. Click "前往數位講堂看雙黑板推導" -> Flow Mode + Fault Injection ON -> Split Repair + Re-Verify!
+  // 7. Click "前往數位講堂看雙黑板推導" -> Lands cleanly in Golden-Ratio Classroom for K8s, then returns preserving bay step!
   await page.getByRole("button", { name: /前往數位講堂看雙黑板推導/ }).click();
-  await page.waitForTimeout(300);
-  await page.locator(".fault-toggle-row input[type=checkbox]").check();
-  for (let i = 0; i < 4; i++) {
-    await page.getByRole("button", { name: /送出封包至下一元件/ }).click();
-    await page.waitForTimeout(80);
-  }
-  await page.waitForTimeout(200);
-  await page.screenshot({ path: path.join(outDir, "v3-07-lecture-flow-fault.png") });
-  await page.getByRole("button", { name: /執行隔離/ }).click();
-  await page.waitForTimeout(150);
-  assert.equal(await page.locator(".fault-toggle-row input[type=checkbox]").isChecked(), false, "Fault repair CTA MUST clear fault!");
-  await page.getByRole("button", { name: /重新驗證資料流/ }).click();
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(320);
+  const katexCount = await page.locator(".zen-doc-svg, .katex").count();
+  assert.ok(katexCount >= 1, `Golden-Ratio classroom MUST render live visual or KaTeX (found ${katexCount})`);
 
-  // 8. Switch Digital Lecture Hall to Dual-Blackboard Living Equations -> PID + 60fps Canvas!
-  await page.getByRole("tab", { name: /雙黑板方程式/ }).click();
-  await page.waitForTimeout(300);
-  const katexCount = await page.locator(".katex").count();
-  assert.ok(katexCount >= 2, `Dual-blackboard KaTeX MUST render colored formulas (found ${katexCount})`);
-  await page.screenshot({ path: path.join(outDir, "v3-05-dual-blackboard-pid.png") });
-
-  // 8b. Switch to Focal Loss -> Curve Family + 3D Surface Marbles + Click Main Blackboard Symbol -> Auto-Switch to 符號與詞彙!
-  await page.getByRole("tab", { name: /Focal Loss 聚焦/ }).click();
-  await page.waitForTimeout(200);
-  await page.getByRole("button", { name: "曲線族" }).click();
-  await page.waitForTimeout(180);
-  await page.screenshot({ path: path.join(outDir, "v3-06a-dual-blackboard-focal-family.png") });
-  await page.getByRole("button", { name: "3D 曲面" }).click();
-  await page.waitForTimeout(220);
-  await page.getByRole("button", { name: /丟下滾珠/ }).click();
-  await page.waitForTimeout(420);
-  await page.screenshot({ path: path.join(outDir, "v3-06c-dual-blackboard-3d-marbles.png") });
-  // Regression test P0-1: Clicking a Main Blackboard colored symbol chip MUST auto-open 符號與詞彙!
-  await page.locator(".symbol-role-chip").first().click();
-  await page.waitForTimeout(200);
-  const notationTabPressed = await page.getByRole("tab", { name: /符號與詞彙/ }).getAttribute("aria-pressed");
-  assert.equal(notationTabPressed, "true", "Clicking a main blackboard colored symbol MUST auto-switch auxiliary board to 符號與詞彙!");
-  await page.screenshot({ path: path.join(outDir, "v3-06b-dual-blackboard-notation.png") });
-
-  // 9. Return to Data Center -> Assert Step 1 progress preserved -> Return to Street -> Enter Robotics Foundry!
+  // 8. Return to Data Center -> Assert Step 1 progress preserved -> Return to Street -> Enter Robotics Foundry!
   await page.getByRole("button", { name: /返回機櫃繼續實戰/ }).first().click();
   await page.waitForTimeout(300);
   const step1Pressed = await page.getByRole("button", { name: /1\. 查詢叢集節點健康狀態/ }).getAttribute("aria-pressed");

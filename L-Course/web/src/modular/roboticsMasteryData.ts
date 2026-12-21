@@ -49,7 +49,7 @@ export const ROBOTICS_BAYS: DataCenterBaySpec[] = [
   {
     id: "bay-r4-locomotion",
     code: "4 號工位",
-    title: "四足行動力學測試場",
+    title: "四足步態與動力學測試場",
     courseId: "robotics-control",
     gridX: 11,
     gridZ: 11,

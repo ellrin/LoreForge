@@ -291,10 +291,13 @@ export function ModularApp() {
   const quests = buildDistrictQuests(districtId, talkedToMentor, inspectedRoles.length, stageCleared);
   const primaryBuildingName = blueprint?.buildings[0]?.title ?? activeDistrict?.buildings[0]?.title ?? "首棟建築";
 
+  // Single source of truth for due review count: matches exact alert markers across the Academy Map!
   const totalDueReviews = useMemo(() => {
-    const cards = DISTRICT_REVIEW_CARDS[districtId] ?? DISTRICT_REVIEW_CARDS["k8s-campaign"];
-    return cards.filter((c) => !reviewedCardIds.includes(c.id)).length;
-  }, [districtId, reviewedCardIds]);
+    return districts.reduce((sum, d) => {
+      if (stageClearedByDistrict[d.id]) return sum;
+      return sum + d.buildings.filter((b) => b.powerState === "alert").length;
+    }, 0);
+  }, [districts, stageClearedByDistrict]);
 
   const clearedDistrictCount = useMemo(
     () => districts.filter((d) => stageClearedByDistrict[d.id]).length,
@@ -541,6 +544,21 @@ export function ModularApp() {
     hall.applyOutfitAccent(equippedOutfitId);
     hall.setInputEnabled(!lectureFocused);
     hall.setOverlayPaused(lectureFocused);
+    if (lectureTopicId.includes("k8s")) {
+      hall.setActiveLecturePreview({
+        professorId: "kelsey",
+        title: "為什麼需要 Kubernetes 與控制平面架構",
+        subtitle: "Cluster · Control Plane · Worker Node",
+        mode: "doc",
+      });
+    } else if (lectureTopicId.includes("kr") || lectureTopicId.includes("kuberay")) {
+      hall.setActiveLecturePreview({
+        professorId: "ion",
+        title: "認識 Operator Pattern：CRD、控制迴圈與 KubeRay",
+        subtitle: "CRD · Operator Reconcile Loop",
+        mode: "doc",
+      });
+    }
 
     return () => {
       hall.dispose();
@@ -612,8 +630,17 @@ export function ModularApp() {
     setOwnedItemIds((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
   };
 
+  const defaultTopicForDistrict = (dId: string, domain?: string): string => {
+    if (dId === "k8s-campaign") return "doc-k8s-01-why-k8s-architecture";
+    if (dId === "kuberay-campaign") return "doc-kr-01-operator-pattern-crd";
+    if (dId === "robotics-control" || domain === "robotics") return "math-robotics-pid";
+    return "doc-k8s-01-why-k8s-architecture";
+  };
+
   const handleEnterDistrict = (district: DistrictOption) => {
     setDistrictId(district.id);
+    setLectureTopicId(defaultTopicForDistrict(district.id, district.domain));
+    setLectureTopicSeq((s) => s + 1);
     setOverlay("none");
     setSelectedFixture(null);
     setBuildingTitle(null);
@@ -1071,6 +1098,23 @@ export function ModularApp() {
       robotics: "機器人全端工廠",
       homebase: "主角的家",
     };
+    const recFacilityId: CampusFacilityId =
+      districtId === "robotics-control" || activeDistrict?.domain === "robotics"
+        ? "robotics"
+        : "lecture";
+    const targetFacilityId: CampusFacilityId = nearFacilityId ?? recFacilityId;
+    const streetObjectiveTitle =
+      districtId === "k8s-campaign"
+        ? "下個目標：Kubernetes 控制平面"
+        : districtId === "kuberay-campaign"
+          ? "下個目標：KubeRay Operator 架構"
+          : districtId === "robotics-control" || activeDistrict?.domain === "robotics"
+            ? "下個目標：機器人控制與動力學"
+            : `主修：${activeDistrict?.title ?? "數位學院"}`;
+    const streetObjectiveSub =
+      districtId === "robotics-control" || activeDistrict?.domain === "robotics"
+        ? "先進工廠 1 號工位實作，或到講堂推導公式 · WASD 移動"
+        : "先到數位講堂聽原理，再到機房實戰排查 · WASD 移動";
 
     return (
       <main className="modular-stage" aria-label="Lore 學院大道">
@@ -1089,10 +1133,10 @@ export function ModularApp() {
           </button>
           <header className="hud-location hud-location-inline" role="status" aria-live="polite">
             <span className="hud-loc-primary">Lore 學院大道</span>
-            {nearFacilityId && (
+            {activeDistrict && (
               <>
                 <span className="hud-sep">·</span>
-                <span className="hud-loc-sub">{FACILITY_TITLES[nearFacilityId]}</span>
+                <span className="hud-loc-sub">{activeDistrict.title}</span>
               </>
             )}
           </header>
@@ -1116,6 +1160,22 @@ export function ModularApp() {
             {darkMode ? "切換淺色" : "切換深色"}
           </button>
         </div>
+
+        {overlay === "none" && (
+          <aside className="hud-next-dock" aria-label="下一步引導">
+            <div className="hud-next-copy">
+              <strong className="hud-next-title">{streetObjectiveTitle}</strong>
+              <span className="hud-next-sub">{streetObjectiveSub}</span>
+            </div>
+            <button
+              type="button"
+              className="hud-btn hud-btn-primary hud-next-cta"
+              onClick={() => streetSceneRef.current?.walkToFacility(targetFacilityId)}
+            >
+              前往{FACILITY_TITLES[targetFacilityId]} →
+            </button>
+          </aside>
+        )}
 
         {overlay === "quest" && (
           <QuestPanel
@@ -1262,21 +1322,6 @@ export function ModularApp() {
             </div>
 
             <div className="hud-top-actions">
-              <button
-                type="button"
-                className="hud-btn hud-btn-primary"
-                onClick={() => {
-                  setOverlay("none");
-                  if (nearProf && nearProf.defaultTopicId !== lectureTopicId) {
-                    setLectureTopicId(nearProf.defaultTopicId);
-                    setLectureTopicSeq((s) => s + 1);
-                  }
-                  setLectureFocused(true);
-                }}
-              >
-                {nearProf ? `與 ${nearProf.name} 上課` : "聚焦黑板上課"}
-              </button>
-              <span className="hud-divider" aria-hidden="true" />
               <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
                 任務
               </button>
@@ -1294,6 +1339,39 @@ export function ModularApp() {
                 {darkMode ? "切換淺色" : "切換深色"}
               </button>
             </div>
+
+            {overlay === "none" && (
+              <aside className="hud-next-dock" aria-label="課堂引導">
+                <div className="hud-next-copy">
+                  <strong className="hud-next-title">
+                    {nearProf
+                      ? `靠近講者：${nearProf.name}`
+                      : `目前課程：${
+                          lectureTopicId.includes("k8s")
+                            ? "Kelsey Hightower · K8s 控制平面"
+                            : lectureTopicId.includes("kr") || lectureTopicId.includes("kuberay")
+                              ? "Ion Stoica · KubeRay Operator"
+                              : "Russ Tedrake · 機器人 PID 控制"
+                        }`}
+                  </strong>
+                  <span className="hud-next-sub">點講台教授可換題，或直接開始上課</span>
+                </div>
+                <button
+                  type="button"
+                  className="hud-btn hud-btn-primary hud-next-cta"
+                  onClick={() => {
+                    setOverlay("none");
+                    if (nearProf && nearProf.defaultTopicId !== lectureTopicId) {
+                      setLectureTopicId(nearProf.defaultTopicId);
+                      setLectureTopicSeq((s) => s + 1);
+                    }
+                    setLectureFocused(true);
+                  }}
+                >
+                  {nearProf ? `與 ${nearProf.name} 上課` : "聚焦黑板上課"}
+                </button>
+              </aside>
+            )}
 
             {overlay === "quest" && (
               <QuestPanel
@@ -1414,7 +1492,7 @@ export function ModularApp() {
             onToggleTheme={() => setDarkMode((v) => !v)}
             returnLabel={
               lectureReturnView === "street"
-                ? "回到 3D 教室"
+                ? "回到數位講堂"
                 : lectureReturnView === "homebase"
                   ? "返回主角的家"
                   : lectureReturnView === "robotics"
@@ -1494,6 +1572,10 @@ export function ModularApp() {
   if (view === "robotics") {
     const selectedBay = selectedBayId ? robBays.find((b) => b.id === selectedBayId) ?? null : null;
     const activeBayObj = activeBayId ? robBays.find((b) => b.id === activeBayId) ?? null : null;
+    const recRobBay =
+      robBays.find((b) => b.status === "alert") ??
+      robBays.find((b) => b.status !== "cleared") ??
+      robBays[0];
 
     return (
       <main className="modular-stage" aria-label="機器人全端工廠">
@@ -1539,6 +1621,24 @@ export function ModularApp() {
             {darkMode ? "切換淺色" : "切換深色"}
           </button>
         </div>
+
+        {!selectedBay && overlay === "none" && recRobBay && (
+          <aside className="hud-next-dock" aria-label="工位任務起點">
+            <div className="hud-next-copy">
+              <strong className="hud-next-title">
+                建議起點：{recRobBay.code} · {recRobBay.title}
+              </strong>
+              <span className="hud-next-sub">點擊工位或工程師開啟實戰排查</span>
+            </div>
+            <button
+              type="button"
+              className="hud-btn hud-btn-primary hud-next-cta"
+              onClick={() => setSelectedBayId(recRobBay.id)}
+            >
+              進入 {recRobBay.code} →
+            </button>
+          </aside>
+        )}
 
         {selectedBay && overlay === "none" && (
           <BayMissionDrawer
@@ -1674,6 +1774,11 @@ export function ModularApp() {
   if (view === "datacenter") {
     const selectedBay = selectedBayId ? dcBays.find((b) => b.id === selectedBayId) ?? null : null;
     const activeBayObj = activeBayId ? dcBays.find((b) => b.id === activeBayId) ?? null : null;
+    const recDcBay =
+      (districtId === "kuberay-campaign" ? dcBays.find((b) => b.id === "bay-e-kuberay") : null) ??
+      dcBays.find((b) => b.status === "alert") ??
+      dcBays.find((b) => b.status !== "cleared") ??
+      dcBays[0];
 
     return (
       <main className="modular-stage" aria-label="超級運算機房">
@@ -1741,6 +1846,24 @@ export function ModularApp() {
             {darkMode ? "切換淺色" : "切換深色"}
           </button>
         </div>
+
+        {!selectedBay && overlay === "none" && recDcBay && (
+          <aside className="hud-next-dock" aria-label="機櫃任務起點">
+            <div className="hud-next-copy">
+              <strong className="hud-next-title">
+                建議起點：{recDcBay.code} · {recDcBay.title}
+              </strong>
+              <span className="hud-next-sub">點擊機櫃或工程師展開排查，或 WASD 移動</span>
+            </div>
+            <button
+              type="button"
+              className="hud-btn hud-btn-primary hud-next-cta"
+              onClick={() => setSelectedBayId(recDcBay.id)}
+            >
+              檢查 {recDcBay.code} →
+            </button>
+          </aside>
+        )}
 
         {/* Right-Docked Bay Incident & Hands-On Cluster Terminal Drawer */}
         {selectedBay && overlay === "none" && (

@@ -20,6 +20,7 @@ interface LivingEquationCanvasProps {
   highlightOvershoot: boolean;
   activeParamColor?: string;
   visible?: boolean;
+  showProbe?: boolean;
   onProbeXChange: (nextX: number) => void;
 }
 
@@ -94,6 +95,7 @@ export function LivingEquationCanvas({
   highlightOvershoot,
   activeParamColor,
   visible = true,
+  showProbe = true,
   onProbeXChange,
 }: LivingEquationCanvasProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +161,7 @@ export function LivingEquationCanvas({
     darkMode,
     highlightOvershoot,
     activeParamColor,
+    showProbe,
     onProbeXChange,
   });
   propsRef.current = {
@@ -171,6 +174,7 @@ export function LivingEquationCanvas({
     darkMode,
     highlightOvershoot,
     activeParamColor,
+    showProbe,
     onProbeXChange,
   };
 
@@ -184,7 +188,7 @@ export function LivingEquationCanvas({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const PAD = { l: 48, r: 18, t: 24, b: 32 };
+    const PAD = { l: 50, r: 18, t: 28, b: 36 };
 
     const syncSize = () => {
       const rect = host.getBoundingClientRect();
@@ -297,28 +301,28 @@ export function LivingEquationCanvas({
       const p = propsRef.current;
       const st = stateRef.current;
       const dark = p.darkMode;
-      const bg = dark ? "#0D151F" : "#F6F4EE";
-      const gridCol = dark ? "rgba(148, 178, 206, 0.11)" : "rgba(42, 62, 86, 0.10)";
-      const axisCol = dark ? "rgba(148, 178, 206, 0.34)" : "rgba(42, 62, 86, 0.36)";
-      const textMuted = dark ? "#93A7BC" : "#4A5D72";
-      const textHi = dark ? "#E8F1FA" : "#162230";
+      const bg = dark ? "#0D151F" : "#FFFFFF";
+      const gridCol = dark ? "rgba(148, 178, 206, 0.11)" : "rgba(15, 23, 42, 0.08)";
+      const axisCol = dark ? "rgba(148, 178, 206, 0.34)" : "rgba(15, 23, 42, 0.30)";
+      const textMuted = dark ? "#9BB0C4" : "#475569";
+      const textHi = dark ? "#E8F1FA" : "#172033";
       const mainColor =
         p.plotMode === "derivative"
           ? dark
             ? "#4ADE80"
-            : "#167D54"
+            : "#047857"
           : dark
             ? "#5DDEFA"
-            : "#1764B2";
-      const warmCol = dark ? "#F2BE78" : "#B87538";
+            : "#2563EB";
+      const warmCol = dark ? "#F2BE78" : "#925A16";
       const mono = "ui-monospace, SFMono-Regular, Menlo, monospace";
 
-      // Matte slate chalkboard canvas backdrop
+      // Matte slate chalkboard / crisp white textbook canvas backdrop
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle chalkboard drafting dot pattern
-      ctx.fillStyle = dark ? "rgba(148, 178, 206, 0.07)" : "rgba(42, 62, 86, 0.06)";
+      // Subtle drafting dot pattern
+      ctx.fillStyle = dark ? "rgba(148, 178, 206, 0.06)" : "rgba(15, 23, 42, 0.045)";
       for (let gx = PAD.l + 18; gx < w - PAD.r; gx += 26) {
         for (let gy = PAD.t + 14; gy < h - PAD.b; gy += 26) {
           ctx.fillRect(gx, gy, 1, 1);
@@ -333,7 +337,7 @@ export function LivingEquationCanvas({
       const sy = (y: number) => PAD.t + (1 - Math.max(-0.08, Math.min(1.08, (y - st.yLo) / ySpan))) * ph;
 
       // Numeric grid ticks
-      ctx.font = `11px ${mono}`;
+      ctx.font = `12px ${mono}`;
       const yTicks = buildLinearTicks(st.yLo, st.yHi, 4);
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
@@ -361,6 +365,8 @@ export function LivingEquationCanvas({
         ctx.moveTo(xx, PAD.t);
         ctx.lineTo(xx, PAD.t + ph);
         ctx.stroke();
+        // Avoid colliding with the Y-axis '0' right at the origin corner
+        if (Math.abs(v) < 1e-6 && Math.abs(st.yLo) < 1e-6) continue;
         ctx.fillStyle = textMuted;
         ctx.fillText(fmtTick(v), xx, PAD.t + ph + 6);
       }
@@ -394,10 +400,10 @@ export function LivingEquationCanvas({
           0,
         );
         ctx.fillStyle = warmCol;
-        ctx.font = `600 11px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.font = `600 12px -apple-system, BlinkMacSystemFont, sans-serif`;
         ctx.textAlign = "left";
         ctx.textBaseline = "bottom";
-        ctx.fillText(p.lesson.targetY.label, PAD.l + 8, Math.max(PAD.t + 14, ty - 5));
+        ctx.fillText(p.lesson.targetY.label, PAD.l + 8, Math.max(PAD.t + 16, ty - 6));
       }
 
       // Curve family
@@ -439,13 +445,13 @@ export function LivingEquationCanvas({
         ctx.fill();
       }
 
-      // Active glowing living curve
+      // Active living curve (calm Apple/Linear glow restraint)
       strokeGlow(
         pts.map((pt) => [sx(pt.x), sy(pt.y)]),
         mainColor,
-        2.5,
+        2.4,
         null,
-        dark ? 0.95 : 0.35,
+        dark ? 0.45 : 0.14,
       );
 
       // Peak overshoot callout bracket when hovering overshoot metric or when target exceeded!
@@ -476,7 +482,7 @@ export function LivingEquationCanvas({
         }
       }
 
-      // Operating point + tangent slope + live floating HUD pill
+      // Operating point + tangent slope + live floating HUD pill (hidden during Beat 1 conceptual intro!)
       const eps = xSpan * 0.006;
       const probeY =
         p.plotMode === "derivative"
@@ -492,41 +498,43 @@ export function LivingEquationCanvas({
       const px = sx(p.probeX);
       const py = sy(probeY);
 
-      // Vertical scrub guide
-      ctx.strokeStyle = rgba(warmCol, 0.34);
-      ctx.setLineDash([2, 4]);
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(px, PAD.t);
-      ctx.lineTo(px, PAD.t + ph);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (p.showProbe) {
+        // Vertical scrub guide
+        ctx.strokeStyle = rgba(warmCol, 0.30);
+        ctx.setLineDash([2, 4]);
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(px, PAD.t);
+        ctx.lineTo(px, PAD.t + ph);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-      // Tangent segment + subtle right-angle slope triangle
-      if (p.plotMode !== "derivative" && Number.isFinite(slope)) {
-        const half = xSpan * 0.12;
-        const x1 = Math.max(p.lesson.xMin, p.probeX - half);
-        const x2 = Math.min(p.lesson.xMax, p.probeX + half);
-        const y1 = probeY + slope * (x1 - p.probeX);
-        const y2 = probeY + slope * (x2 - p.probeX);
-        strokeGlow(
-          [
-            [sx(x1), sy(y1)],
-            [sx(x2), sy(y2)],
-          ],
-          warmCol,
-          1.7,
-          null,
-          dark ? 0.5 : 0.15,
-        );
+        // Tangent segment
+        if (p.plotMode !== "derivative" && Number.isFinite(slope)) {
+          const half = xSpan * 0.12;
+          const x1 = Math.max(p.lesson.xMin, p.probeX - half);
+          const x2 = Math.min(p.lesson.xMax, p.probeX + half);
+          const y1 = probeY + slope * (x1 - p.probeX);
+          const y2 = probeY + slope * (x2 - p.probeX);
+          strokeGlow(
+            [
+              [sx(x1), sy(y1)],
+              [sx(x2), sy(y2)],
+            ],
+            warmCol,
+            1.6,
+            null,
+            dark ? 0.35 : 0.1,
+          );
+        }
+
+        drawDot(px, py, p.activeParamColor ?? warmCol, bg, 4.8);
       }
-
-      drawDot(px, py, p.activeParamColor ?? warmCol, bg, 5);
       ctx.restore();
 
-      // Axis captions (12px crisp clarity, clean spacing from tick numerals)
+      // Axis captions (13px crisp textbook clarity)
       ctx.fillStyle = textMuted;
-      ctx.font = `600 12px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.font = `600 13px -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillText(p.plotMode === "derivative" ? p.lesson.derivativeLabel : p.lesson.yLabel, PAD.l + 4, 4);
@@ -534,31 +542,51 @@ export function LivingEquationCanvas({
       ctx.textBaseline = "bottom";
       ctx.fillText(p.lesson.xLabel, w - PAD.r, h - 2);
 
-      // Smart-quadrant floating readout pill (avoids peak, target line, tangent & borders!)
-      const xSym = p.lesson.id === "math-robotics-pid" ? "t" : p.lesson.id === "math-focal-loss" ? "pₜ" : "x";
-      const ySym = p.lesson.id === "math-robotics-pid" ? "q" : p.lesson.id === "math-focal-loss" ? "L" : "y";
-      const pillText =
-        p.plotMode === "derivative"
-          ? `${xSym}=${fmtTick(p.probeX)} · 斜率=${slope >= 0 ? "+" : ""}${fmtTick(slope)}`
-          : `${xSym}=${fmtTick(p.probeX)} · ${ySym}=${fmtTick(probeY)} · 斜率=${slope >= 0 ? "+" : ""}${fmtTick(slope)}`;
-      ctx.font = `600 11.5px ${mono}`;
-      const tw = ctx.measureText(pillText).width + 16;
-      const preferRight = px < PAD.l + pw * 0.56;
-      const pillX = preferRight
-        ? Math.min(w - PAD.r - tw - 4, px + 14)
-        : Math.max(PAD.l + 4, px - tw - 14);
-      const pillY = py > PAD.t + ph * 0.48 ? Math.max(PAD.t + 22, py - 34) : Math.min(PAD.t + ph - 26, py + 14);
-      ctx.fillStyle = dark ? "rgba(12, 20, 30, 0.94)" : "rgba(255, 255, 255, 0.96)";
-      ctx.strokeStyle = rgba(warmCol, 0.65);
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(pillX, pillY, tw, 22, 5);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = textHi;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(pillText, pillX + 8, pillY + 11);
+      // Non-occluding readout pill: placed cleanly in open canvas space so it NEVER overlaps the curve!
+      if (p.showProbe) {
+        const xSym = p.lesson.id === "math-robotics-pid" ? "t" : p.lesson.id === "math-focal-loss" ? "pₜ" : "x";
+        const ySym = p.lesson.id === "math-robotics-pid" ? "q" : p.lesson.id === "math-focal-loss" ? "L" : "y";
+        const pillText =
+          p.plotMode === "derivative"
+            ? `${xSym}=${fmtTick(p.probeX)} · 斜率=${slope >= 0 ? "+" : ""}${fmtTick(slope)}`
+            : `${xSym}=${fmtTick(p.probeX)} · ${ySym}=${fmtTick(probeY)} · 斜率=${slope >= 0 ? "+" : ""}${fmtTick(slope)}`;
+        ctx.font = `600 12px ${mono}`;
+        const tw = ctx.measureText(pillText).width + 16;
+        const th = 24;
+        // Anchor cleanly at bottom-right open area below curve OR top-right open area — zero curve collision!
+        const candidateRightX = w - PAD.r - tw - 6;
+        let curveMinY = PAD.t + ph;
+        let curveMaxY = PAD.t;
+        for (const pt of pts) {
+          const cx = sx(pt.x);
+          if (cx >= candidateRightX - 8 && cx <= candidateRightX + tw + 8) {
+            const cy = sy(pt.y);
+            if (cy < curveMinY) curveMinY = cy;
+            if (cy > curveMaxY) curveMaxY = cy;
+          }
+        }
+        const pillX = candidateRightX;
+        const spaceBelow = PAD.t + ph - 6 - (curveMaxY + 12);
+        const spaceAbove = curveMinY - 12 - (PAD.t + 4);
+        const pillY =
+          spaceBelow >= th
+            ? PAD.t + ph - th - 8
+            : spaceAbove >= th
+              ? PAD.t + 4
+              : Math.min(PAD.t + ph - th - 6, Math.max(PAD.t + 4, py + 24));
+
+        ctx.fillStyle = dark ? "rgba(13, 22, 34, 0.92)" : "rgba(255, 255, 255, 0.96)";
+        ctx.strokeStyle = dark ? "rgba(148, 178, 206, 0.30)" : "#CBD5E1";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, tw, th, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = textHi;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(pillText, pillX + 8, pillY + th / 2);
+      }
     };
 
     const draw3d = (w: number, h: number) => {
@@ -566,10 +594,10 @@ export function LivingEquationCanvas({
       const st = stateRef.current;
       const grid = st.grid;
       const dark = p.darkMode;
-      const bg = dark ? "#0D151F" : "#F6F4EE";
-      const mainHex = dark ? "#5DDEFA" : "#1764B2";
-      const warmHex = dark ? "#F2BE78" : "#B87538";
-      const textMuted = dark ? "#93A7BC" : "#4A5D72";
+      const bg = dark ? "#0D151F" : "#FFFFFF";
+      const mainHex = dark ? "#5DDEFA" : "#2563EB";
+      const warmHex = dark ? "#F2BE78" : "#925A16";
+      const textMuted = dark ? "#9BB0C4" : "#475569";
       const mono = "ui-monospace, SFMono-Regular, Menlo, monospace";
 
       ctx.fillStyle = bg;
@@ -837,7 +865,7 @@ export function LivingEquationCanvas({
     st.toPts = nextMain;
     st.t0 = performance.now();
     kickRef.current();
-  }, [lesson, params, referenceParams, plotMode, showGhost, probeX, darkMode, highlightOvershoot, activeParamColor, visible]);
+  }, [lesson, params, referenceParams, plotMode, showGhost, probeX, darkMode, highlightOvershoot, activeParamColor, visible, showProbe]);
 
   // Drop marbles on 3D surface whenever marbleDropSeed increments!
   useEffect(() => {

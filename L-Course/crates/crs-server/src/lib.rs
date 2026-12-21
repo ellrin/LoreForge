@@ -90,6 +90,8 @@ pub fn build_router_with_assets(
         .route("/api/facilities/datacenter/missions", get(get_datacenter_missions))
         .route("/api/lecture/pack-lessons", get(get_lecture_pack_lessons))
         .route("/api/lecture/ask", post(post_lecture_ask))
+        .route("/api/lecture/notes/record", post(post_lecture_notes_record))
+        .route("/api/lecture/notes/{course_id}", get(get_lecture_notes))
         .route("/api/curriculum/validate", post(post_curriculum_validate))
         .route("/api/curriculum/compile", post(post_curriculum_compile))
         .route("/api/curriculum/sample/robotics-control", get(get_sample_robotics_curriculum))
@@ -954,7 +956,7 @@ async fn post_lecture_ask(
                 lecturer_name: input.lecturer_name,
                 answer: live_reply,
                 source: "local-llm".into(),
-                follow_up_hint: "可繼續追問，或直接操作右方副黑板驗證剛才的推論。".into(),
+                follow_up_hint: "可繼續追問，或直接拖動上方滑桿驗證剛才的推論。".into(),
             });
         }
     }
@@ -965,6 +967,225 @@ async fn post_lecture_ask(
         source: "grounded-seminar".into(),
         follow_up_hint: "提示：啟動本機 Lore LLM 後將自動升級為即時口語對話；目前由本堂黑板知識圖譜精準回答。".into(),
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LectureNoteKeyPoint {
+    id: String,
+    heading: String,
+    summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LectureNoteQa {
+    question: String,
+    answer: String,
+    #[serde(default)]
+    concept: String,
+    #[serde(default)]
+    asked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LectureAutoNotes {
+    schema: String,
+    course_id: String,
+    course_title: String,
+    lecturer: String,
+    lore_ref: String,
+    updated_at: String,
+    key_points: Vec<LectureNoteKeyPoint>,
+    qa_history: Vec<LectureNoteQa>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordLectureNoteInput {
+    course_id: String,
+    course_title: String,
+    lecturer: String,
+    #[serde(default)]
+    key_point: Option<LectureNoteKeyPoint>,
+    #[serde(default)]
+    qa: Option<LectureNoteQa>,
+}
+
+fn sanitize_note_slug(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let trimmed = clean.trim_matches('-');
+    if trimmed.is_empty() { "lecture".into() } else { trimmed.to_string() }
+}
+
+fn render_lore_notes_markdown(notes: &LectureAutoNotes) -> String {
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str("schema: lore.course.lecture_notes/1\n");
+    md.push_str("origin: lorecourse\n");
+    md.push_str(&format!("course_id: {}\n", notes.course_id));
+    md.push_str(&format!("lecturer: {}\n", notes.lecturer));
+    md.push_str(&format!("lore_ref: {}\n", notes.lore_ref));
+    md.push_str(&format!("updated_at: {}\n", notes.updated_at));
+    md.push_str("---\n\n");
+    md.push_str(&format!("# {}（{}）\n\n", notes.course_title, notes.lecturer));
+    if !notes.key_points.is_empty() {
+        md.push_str("## 本堂核心重點\n\n");
+        for (i, kp) in notes.key_points.iter().enumerate() {
+            md.push_str(&format!("{}. **{}**：{}\n", i + 1, kp.heading, kp.summary));
+        }
+        md.push('\n');
+    }
+    if !notes.qa_history.is_empty() {
+        md.push_str("## 課堂舉手提問與教授解答\n\n");
+        for qa in &notes.qa_history {
+            md.push_str(&format!("- **問**：{}\n  - **答（{}）**：{}\n", qa.question, notes.lecturer, qa.answer));
+        }
+    }
+    md
+}
+
+fn synthesize_adaptive_questions(notes: &LectureAutoNotes) -> Vec<Value> {
+    let mut out = Vec::new();
+    let is_doc = notes.course_id.starts_with("doc-") || notes.course_id.starts_with("flow-");
+    for (idx, qa) in notes.qa_history.iter().rev().take(2).enumerate() {
+        let lower = format!("{} {}", qa.question, qa.answer).to_lowercase();
+        let (q_text, opts, explain) = if lower.contains("apiserver") || lower.contains("直接連工作節點") {
+            (
+                "若繞過 kube-apiserver 直接要求工作節點啟動容器，最核心的風險是什麼？".to_string(),
+                json!([
+                    "叢集記錄的期望狀態與實機脫節，失去驗證與自癒能力",
+                    "kubelet 會自動把本地啟動紀錄同步回寫進 etcd",
+                    "排程器會立即接管該容器並補發安全憑證"
+                ]),
+                "所有元件只能透過 kube-apiserver 讀寫 etcd；繞過總入口會讓控制器無從感知該容器，也無法在故障時自動重建。",
+            )
+        } else if lower.contains("kd") || lower.contains("阻尼") || lower.contains("微分") {
+            (
+                "若把 PID 控制器中的微分阻尼項 Kd 拿掉，關節抵達目標時會出現什麼現象？".to_string(),
+                json!([
+                    "缺乏速度煞車耗散動能，關節衝過目標並反覆震盪",
+                    "關節立即鎖死不動，完全無法對誤差產生推力",
+                    "響應曲線以最快無過衝方式一次貼平目標線"
+                ]),
+                "純比例項等效於無阻力彈簧，抵達目標瞬間仍帶慣性動能；微分項提供與速度反向的阻尼力矩來吸收過衝。",
+            )
+        } else {
+            let concise: String = qa.answer.chars().take(34).collect();
+            let d = if is_doc {
+                json!([
+                    concise,
+                    "各節點可各自修改本地狀態，無須經過統一協調層",
+                    "系統規模擴大後只需增加人工巡檢，不影響架構一致性"
+                ])
+            } else {
+                json!([
+                    concise,
+                    "該係數僅影響圖表刻度顯示，不改變實際動態行為",
+                    "實務上可改採純開迴路固定輸出以簡化系統"
+                ])
+            };
+            (
+                format!("關於你的提問「{}」，哪項最符合 {} 的核心結論？", qa.question, notes.lecturer),
+                d,
+                qa.answer.as_str(),
+            )
+        };
+        out.push(json!({
+            "id": format!("adaptive-qa-{}-{}", notes.course_id, idx + 1),
+            "origin": "your-question",
+            "question": q_text,
+            "options": opts,
+            "answer": 0,
+            "explanation": explain,
+        }));
+    }
+    out
+}
+
+async fn post_lecture_notes_record(
+    State(st): State<AppState>,
+    Json(input): Json<RecordLectureNoteInput>,
+) -> Json<Value> {
+    let slug = sanitize_note_slug(&input.course_id);
+    let json_rel = format!("lecture-notes/{slug}.json");
+    let md_rel = format!("lecture-notes/{slug}.md");
+    let now = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+
+    let mut notes = st.store.read_json::<LectureAutoNotes>(&json_rel).unwrap_or(LectureAutoNotes {
+        schema: "lore.course.lecture_notes/1".into(),
+        course_id: input.course_id.clone(),
+        course_title: input.course_title.clone(),
+        lecturer: input.lecturer.clone(),
+        lore_ref: format!("lore-crs://lecture/{slug}"),
+        updated_at: now.clone(),
+        key_points: Vec::new(),
+        qa_history: Vec::new(),
+    });
+    notes.course_title = input.course_title;
+    notes.lecturer = input.lecturer;
+    notes.updated_at = now.clone();
+
+    if let Some(kp) = input.key_point {
+        if let Some(existing) = notes.key_points.iter_mut().find(|x| x.id == kp.id) {
+            existing.heading = kp.heading;
+            existing.summary = kp.summary;
+        } else {
+            notes.key_points.push(kp);
+        }
+    }
+    if let Some(mut qa) = input.qa {
+        if qa.asked_at.is_empty() {
+            qa.asked_at = now;
+        }
+        let dup = notes.qa_history.iter().any(|x| x.question == qa.question);
+        if !dup {
+            notes.qa_history.push(qa);
+        }
+    }
+
+    let _ = st.store.write_json(&json_rel, &notes);
+    let md_body = render_lore_notes_markdown(&notes);
+    if let Ok(md_path) = crs_core::storage::safe_join(st.store.root(), &md_rel) {
+        let _ = crs_core::storage::write_atomic(&md_path, md_body.as_bytes());
+    }
+    let adaptive = synthesize_adaptive_questions(&notes);
+    Json(json!({
+        "ok": true,
+        "notes": notes,
+        "markdownRelPath": md_rel,
+        "adaptiveQuestions": adaptive,
+    }))
+}
+
+async fn get_lecture_notes(
+    State(st): State<AppState>,
+    AxumPath(course_id): AxumPath<String>,
+) -> Json<Value> {
+    let slug = sanitize_note_slug(&course_id);
+    let json_rel = format!("lecture-notes/{slug}.json");
+    let md_rel = format!("lecture-notes/{slug}.md");
+    match st.store.read_json::<LectureAutoNotes>(&json_rel) {
+        Ok(notes) => {
+            let adaptive = synthesize_adaptive_questions(&notes);
+            Json(json!({
+                "found": true,
+                "notes": notes,
+                "markdownRelPath": md_rel,
+                "adaptiveQuestions": adaptive,
+            }))
+        }
+        Err(_) => Json(json!({
+            "found": false,
+            "notes": Value::Null,
+            "markdownRelPath": md_rel,
+            "adaptiveQuestions": [],
+        })),
+    }
 }
 
 #[cfg(test)]
@@ -1165,5 +1386,55 @@ mod tests {
         let ask_body = facility_response(ask_req).await;
         assert_eq!(ask_body["lecturerName"], "Russ Tedrake");
         assert!(ask_body["answer"].as_str().unwrap().contains("PID"));
+    }
+
+    #[tokio::test]
+    async fn lecture_auto_notes_persist_lore_markdown_and_generate_adaptive_quiz() {
+        let dir = TempDir::new().unwrap();
+        let app = build_router(AppState::new(
+            dir.path().to_path_buf(),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs"),
+            dir.path().join("logs"),
+            "ellrin".into(),
+            false,
+        ));
+        let rec_req = Request::post("/api/lecture/notes/record")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "courseId": "math-robotics-pid",
+                    "courseTitle": "機器人關節 PID 閉迴路與微分阻尼",
+                    "lecturer": "Russ Tedrake",
+                    "keyPoint": {
+                        "id": "pid-1",
+                        "heading": "追蹤誤差 e(t)",
+                        "summary": "閉迴路即時比較目標角度與感測角度"
+                    },
+                    "qa": {
+                        "question": "如果把 Kd 拿掉會發生什麼事？",
+                        "answer": "拿掉微分阻尼項後，系統缺乏速度煞車，關節抵達目標後容易過衝震盪。",
+                        "concept": "kd"
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let rec_res = app.clone().oneshot(rec_req).await.unwrap();
+        assert_eq!(rec_res.status(), StatusCode::OK);
+        let md_path = dir.path().join("lecture-notes/math-robotics-pid.md");
+        assert!(md_path.exists(), "Lore Markdown notes mirror MUST be persisted atomically");
+        let md_content = std::fs::read_to_string(&md_path).unwrap();
+        assert!(md_content.contains("origin: lorecourse"));
+        assert!(md_content.contains("如果把 Kd 拿掉會發生什麼事？"));
+
+        let get_res = app
+            .oneshot(Request::get("/api/lecture/notes/math-robotics-pid").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(get_res.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["found"], true);
+        assert_eq!(body["adaptiveQuestions"].as_array().unwrap().len(), 1);
     }
 }

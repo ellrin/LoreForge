@@ -6,18 +6,33 @@ export interface SeminarQuizItem {
   options: string[];
   answer: number;
   explanation: string;
+  /** Earliest beat index (0-based) that must be reached before this quiz appears */
+  minBeatIdx?: number;
 }
 
 export interface SeminarChallenge {
   prompt: string;
   check: (params: Record<string, number>) => boolean;
   passFeedback: string;
+  /** Reactive professor speech shown immediately once the student hits the target */
+  passProfessorVoice?: string;
 }
 
 export interface EquationSeminarBeat {
   id: string;
   stageTag: string;
   heading: string;
+  /** Distilled 1-sentence textbook takeaway saved into auto-notes (NEVER conversational filler!) */
+  takeaway?: string;
+  /** Optional conceptual intro card displayed on chalkboard before Beat 1 reveals formulas */
+  conceptIntro?: {
+    eyebrow: string;
+    question: string;
+    leftTitle: string;
+    leftDesc: string;
+    rightTitle: string;
+    rightDesc: string;
+  };
   /** Substantive multi-sentence lecture explanation covering origin, algebra, or engineering impact */
   professorVoice: string;
   originNote?: string;
@@ -54,6 +69,8 @@ export interface DocSeminarBeat {
   nodeKind: string;
   heading: string;
   causalBridge: string;
+  /** Distilled 1-sentence textbook takeaway saved into auto-notes */
+  takeaway?: string;
   professorVoice: string;
   monitorTitle: string;
   monitorCode: string;
@@ -147,9 +164,18 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
       {
         id: "pid-1-origin",
         stageTag: "起源與痛點",
-        heading: "為什麼不能直接給固定電壓？從自動舵到閉迴路誤差",
+        heading: "從開迴路痛點到閉迴路追蹤誤差 e(t)",
+        takeaway: "真實機械存在摩擦與負載變化，必須透過閉迴路隨時比較目標角與感測角，算出誤差 e(t) = q_target(t) − q(t)。",
+        conceptIntro: {
+          eyebrow: "進入公式前 · 核心問題",
+          question: "讓機械手臂從 0° 抬到 90°，為什麼不能直接送固定電流？",
+          leftTitle: "開迴路 · 固定電流",
+          leftDesc: "不看目前角度。只要遇到關節摩擦、抓取重物或重心偏移，手臂就會停錯位置卻渾然不知。",
+          rightTitle: "閉迴路 · 誤差回授",
+          rightDesc: "感測器隨時量測現在位置，拿「目標 − 現況」算出誤差，持續自動修正馬達力矩。",
+        },
         professorVoice:
-          "在進入公式之前，先問一個根本問題：如果要讓機械手臂從 0 度抬到 90 度，為什麼不能直接算出一個固定電流送給馬達就好？因為真實世界永遠有未知摩擦、負載變化與重心偏移。1922 年物理學家 Minorsky 觀察老練舵手怎麼開戰艦，發現舵手不是死背舵角，而是隨時盯著「目標航向與現在航向的差值」——這就是主黑板第一步定義的追蹤誤差 e(t)。有了閉迴路回授，控制器才具備自我校正能力。",
+          "這一步先不急著背公式：試想如果只給馬達固定電流，手臂抓起東西時會怎樣？因為真實世界總有摩擦、負載變化與重心偏移，固定電流一定對不準目標。1922 年 Minorsky 觀察戰艦舵手，發現關鍵是隨時計算「目標與現況的差值」——也就是黑板第一步的追蹤誤差 e(t)。有了閉迴路誤差回授，控制器才具備自我校正能力。",
         originNote: "起源：1922 年 Nicolas Minorsky 觀察戰艦舵手操作，將「現在偏多少、偏了多久、偏得有多快」寫成最早的三項微分方程。",
         algebraNote: "代數符號：q(t) 是感測器量到的關節角（單位 rad），誤差 e(t) = q_target − q(t) 決定輸出修正力的正負方向。",
         impactNote: "若感測器正負號接反，負回授會瞬間變成正回授，馬達會朝反方向全力甩飛。",
@@ -164,32 +190,34 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
       {
         id: "pid-2-proportional",
         stageTag: "代數拆解 · 比例項",
-        heading: "第一項 Kₚ·e(t)：虛擬彈簧的幾何意義與過衝危機",
+        heading: "第一項 K_p·e(t)：虛擬彈簧與過衝危機",
+        takeaway: "比例項 K_p·e(t) 等效於虛擬彈簧，誤差越大拉力越強，但缺乏速度煞車會因慣性衝過目標並來回震盪。",
         professorVoice:
-          "現在看主黑板第二步剛寫上的青色項 Kₚ·e(t)。從物理來看，這等同於在關節與目標之間綁一條「彈簧係數為 Kₚ 的虛擬彈簧」：離目標越遠，拉力越大。從單位來看，e(t) 是弧度（rad），輸出力矩是 N·m，所以 Kₚ 單位是 N·m/rad。但問題來了——無阻力理想彈簧抵達目標時雖誤差歸零，關節卻帶著慣性動能直接衝過頭來回震盪，這就是欠阻尼過衝。",
+          "現在看第二步剛寫上的青色比例項 K_p·e(t)。物理上這就像綁了一條虛擬彈簧：離目標越遠，拉力越強。但理想彈簧衝到目標時雖誤差歸零，關節仍帶著慣性動能直接衝過頭，造成欠阻尼震盪。",
         algebraNote: "量綱檢查：[N·m / rad] × [rad] = [N·m]，直接輸出關節力矩。",
-        impactNote: "單獨拉高 Kₚ 雖然會縮短上升時間，卻會把自然頻率 ωₙ = √(Kₚ/I) 拉高，讓手臂劇烈來回抖動。",
+        impactNote: "單獨拉高 K_p 雖然會縮短上升時間，卻會把自然頻率 ω_n = √(K_p/I) 拉高，讓手臂劇烈來回抖動。",
         focusStepIdx: 1,
         focusSymbolIds: ["kp", "err"],
         progressiveStepOverride: {
           stepIdx: 1,
           label: "步驟 2a · 先寫入比例項（虛擬彈簧拉力）",
           tex: "u(t) = \\textcolor{#5CE1FF}{K_p}\\,\\textcolor{#C084FC}{e(t)}",
-          chalkNote: "先把誤差乘上青色比例增益 K_p，就像綁上一條虛擬彈簧拉回目標——但還沒煞車，衝到目標會過頭震盪。",
+          chalkNote: "把誤差乘上青色比例增益 K_p，就像綁上一條虛擬彈簧拉回目標——還沒煞車，衝到目標會過頭震盪。",
         },
         suggestedQuestions: [
-          "為什麼只有比例項 Kₚ 時關節一定會衝過頭？",
-          "高 Kₚ 跟馬達過電流保護有什麼關係？",
-          "如果負載變重一倍，同樣的 Kₚ 會有什麼現象？",
+          "為什麼只有比例項 K_p 時關節一定會衝過頭？",
+          "高 K_p 跟馬達過電流保護有什麼關係？",
+          "如果負載變重一倍，同樣的 K_p 會有什麼現象？",
         ],
       },
       {
         id: "pid-3-derivative-integral",
         stageTag: "代數拆解 · 微分與積分",
-        heading: "為什麼還需要綠色 K_d 煞車與琥珀色 K_i 記憶？",
+        heading: "綠色 K_d 煞車與琥珀色 K_i 靜態補償",
+        takeaway: "微分項 K_d·de/dt 與速度反向充當阻尼煞車壓平過衝；積分項 K_i·∫e(τ)dτ 隨時間累加消除微小殘餘誤差。",
         professorVoice:
-          "為了解決純彈簧震盪，我們加上綠色的微分項 K_d·de/dt。當目標固定時，de/dt = −dq/dt（負角速度），所以這一項永遠跟運動方向相反——就像把關節浸在黏稠油液裡的「虛擬煞車阻尼」，在衝過頭之前把多餘動能吸收掉！最後再看琥珀色積分項 K_i·∫e(τ)dτ：當手臂舉著重物停在離目標還差 2 度的地方，彈簧拉力跟重力剛好打平，系統永遠補不齊這最後 2 度（靜態誤差）。積分項會隨時間默默累加這 2 度誤差，直到把力矩推高到完全對準目標。",
-        algebraNote: "阻尼比公式 ζ = K_d / (2√Kₚ)：ζ < 1 會震盪、ζ = 1 臨界最速無過衝、ζ > 1 過阻尼偏慢。",
+          "為了壓平震盪，我們加上綠色微分項 K_d·de/dt，它永遠與角速度反向，像油壓煞車一樣吸收多餘動能。最後補上琥珀色積分項 K_i，默默累加手臂對抗重物時剩餘的微小靜態誤差，直到完全對準目標。",
+        algebraNote: "阻尼比公式 ζ = K_d / (2√K_p)：ζ < 1 會震盪、ζ = 1 臨界最速無過衝、ζ > 1 過阻尼偏慢。",
         impactNote: "工程地雷：若關節卡死，積分項會無限膨脹（Integral Windup）；若編碼器雜訊大，微分項會把雜訊放大成高頻尖叫。",
         focusStepIdx: 1,
         focusSymbolIds: ["kd", "ki"],
@@ -200,27 +228,42 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         ],
       },
       {
-        id: "pid-4-gravity-lab",
-        stageTag: "重力補償與動手驗證",
-        heading: "第三步重力前饋 g(q) ＋ 親手調校阻尼壓平過衝",
+        id: "pid-4-gravity",
+        stageTag: "前饋補償 · g(q)",
+        heading: "第三步剛體重力前饋 g(q)",
+        takeaway: "疊加剛體重力前饋 g(q) 先依姿態抵銷手臂自重，讓 PID 專心處理動態追蹤並避免積分飽和。",
         professorVoice:
-          "現代機器人（如 MIT Cheetah、ANYmal）不會只靠積分項慢慢苦撐自身重量，而是直接在第三步疊加紅色的剛體重力前饋 g(q)，先依目前姿態把抵銷手臂重量的力矩算好送出去，讓 PID 專心處理動態誤差。現在輪到你動手驗證剛才學到的阻尼比關係：請在右側副黑板把「微分阻尼 Kd」往上調，直到上方的「超調量」壓低到 10% 以下，同時親眼觀察曲線與原始虛線殘影的收斂差異！",
+          "現代機器人不會只靠積分項硬撐自重，而是直接在第三步加上紅色重力前饋 g(q)。先依目前姿態算出抵銷重力的力矩送出，讓 PID 專心處理動態誤差。",
         originNote: "前饋＋回授混合控制（Computed Torque Control）是現代機械臂實現高精度柔順控制的標準架構。",
-        impactNote: "調參口訣：先找夠快的 Kₚ，再加 K_d 把阻尼比 ζ 拉近 0.7–1.0 消滅過衝，最後才微調 K_i。",
         focusStepIdx: 2,
-        focusSymbolIds: ["gq", "kd"],
+        focusSymbolIds: ["gq"],
+        suggestedQuestions: [
+          "有了重力前饋 g(q) 後，還需要積分項 K_i 嗎？",
+          "如果機器人突然抓起 5 公斤啞鈴，g(q) 會發生什麼問題？",
+        ],
+      },
+      {
+        id: "pid-5-kd-lab",
+        stageTag: "動手調參 · 微分阻尼",
+        heading: "回到步驟 2 的 K_d，親手把震盪壓平",
+        takeaway: "調高微分阻尼 K_d 可拉高阻尼比 ζ，顯著壓低超調量並讓回應曲線平穩貼近目標線。",
+        professorVoice:
+          "回到黑板第二步的綠色 K_d：試著調高上方「微分阻尼 K_d」，把超調量壓到 10% 以下。",
+        impactNote: "調參口訣：先找夠快的 K_p，再加 K_d 把阻尼比 ζ 拉近 0.7–1.0 消滅過衝，最後才微調 K_i。",
+        focusStepIdx: 1,
+        focusSymbolIds: ["kd"],
         challenge: {
-          prompt: "動手驗收：請在右方副黑板調高「微分阻尼 Kd」（或微降 Kp），使阻尼比 ζ ≥ 0.65（有效壓平震盪）",
+          prompt: "向右拖動滑桿提高 K_d，讓上方曲線的超調量降到 10% 以下",
           check: (p) => {
             const zeta = (p.kd ?? 0) / (2 * Math.sqrt(Math.max(0.1, p.kp ?? 1)));
             return zeta >= 0.65;
           },
-          passFeedback: "漂亮！阻尼比已進入低超調欠阻尼收斂區間（ζ ≥ 0.65，因含微小積分項 K_i 保留平滑低超調），右邊曲線已有效壓平震盪並貼近目標線 q = 1.0。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "很好！你看上方曲線，震盪已經壓平，穩穩貼近目標線 q = 1.0。",
         },
         suggestedQuestions: [
-          "有了重力前饋 g(q) 後，還需要積分項 K_i 嗎？",
-          "如果機器人突然抓起 5 公斤啞鈴，g(q) 會發生什麼問題？",
-          "為什麼右邊阻尼比拉太高反而變慢？",
+          "如果把微分項 K_d 拿掉會發生什麼事？",
+          "為什麼阻尼比拉太高反而會變慢？",
         ],
       },
     ],
@@ -295,13 +338,14 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         professorVoice:
           "論文的天才之處只動了一行代數：在 −log(pₜ) 前面乘上動態調製因子 (1 − pₜ)ᵞ。注意看它的雙重優雅特性：第一，當 γ = 0 時，(1 − pₜ)⁰ = 1，公式無縫退化回標準交叉熵；第二，當 γ = 2 時，對於模型答得很差的困難樣本（pₜ = 0.1），(1 − 0.1)² = 0.81，損失幾乎原封不動保留；但對於簡單背景（pₜ = 0.95），(1 − 0.95)² = 0.0025——權重瞬間被壓低 400 倍！這比只調線性類別權重 α_t 厲害得多，因為 α_t 只分正負類，分不出「簡單 vs 困難」。",
         algebraNote: "代數性質：因 0 ≤ (1 − pₜ) ≤ 1，指數 γ 越大，越靠近 1 的區域越呈指數級貼平歸零。",
-        impactNote: "你可以切換右方副黑板到「3D 曲面」丟下滾珠，直觀看到高 γ 區域的梯度坡度如何完全變平！",
+        impactNote: "拖動上方「聚焦指數 γ」，觀察高信心背景區的損失如何被指數級壓平。",
         focusStepIdx: 1,
         focusSymbolIds: ["gamma", "alpha"],
         challenge: {
-          prompt: "動手驗收：請把右側副黑板的「聚焦指數 γ」調到 2.5 以上（或切到符號與詞彙看 pₜ=0.95 權重被壓到 < 0.001）",
+          prompt: "調高上方「聚焦指數 γ」至 2.5 以上，觀察簡單背景損失被壓貼近零軸",
           check: (p) => (p.gamma ?? 0) >= 2.5,
-          passFeedback: "沒錯！你看右半段 pₜ > 0.6 的曲線幾乎緊貼著零軸，這讓網路把幾乎 100% 的參數更新額度都花在困難前景邊界上。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "沒錯！你看上方曲線右半段已緊貼零軸，訓練梯度現在全數集中在困難前景上。",
         },
         suggestedQuestions: [
           "如果把 γ 設成 10 會發生什麼副作用？",
@@ -361,13 +405,14 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         heading: "為什麼必須用 ⌈ ⌉ 無條件進位，而不是四捨五入？",
         professorVoice:
           "看主黑板第二步公式外層的紅色括號 ⌈ ⌉（Ceiling）。假設目前 3 顆 Pod、目標水位 50%，實測衝到 70%：3 × (70 / 50) = 4.2 顆。Pod 不能開 0.2 顆！如果四捨五入變成 4 顆，每顆分攤下來會變成 52.5%——依然超過安全水位！因此 HPA 強制無條件進位開到 5 顆，寧可多給半顆餘裕，也絕不讓系統卡在臨界點。同時為了防止小幅抖動造成反覆開關，K8s 設了預設 10% 容忍區間與縮容冷卻視窗。",
-        impactNote: "你可以拖動右側副黑板的「目標安全線 M_target」往下壓到 40%，觀察階梯曲線如何提前觸發擴容！",
+        impactNote: "拖動上方「目標安全線 M_target」壓低到 40%，觀察階梯曲線提前觸發擴容。",
         focusStepIdx: 1,
         focusSymbolIds: ["ncur", "ceil"],
         challenge: {
-          prompt: "動手驗收：在右側副黑板把「目標安全線 M_target」調低至 40% 以下，體驗保守水位如何拉高所需副本數",
+          prompt: "將上方「目標安全線 M_target」調低至 40% 以下，觀察擴容副本數跳升",
           check: (p) => (p.targetCpu ?? 50) <= 40,
-          passFeedback: "正確！調低目標水位能提早保留大量緩衝空間，但相對也會拉高平時的雲端算力成本，這是維運上經典的延遲與成本權衡。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "正確！更保守的水位能提早預留緩衝空間，這就是延遲安全與算力成本的取捨。",
         },
         suggestedQuestions: [
           "縮容冷卻視窗（stabilizationWindowSeconds）在防什麼問題？",
@@ -416,13 +461,14 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         professorVoice:
           "看主黑板第一步的分母 √d_k。假設 Q 與 K 的每個維度都是均值 0、變異數 1 的獨立隨機數，兩個長度為 d_k 的向量做點積，總和的變異數會線性放大成 d_k（標準差就是 √d_k）！例如 d_k = 64 時，點積分數動輒衝到 ±20。把這麼大的數字送進第二步的 Softmax，指數 e²⁰ 會瞬間把最高分變成 0.999999、其餘全變 0——而 Softmax 在極端 0/1 飽和區的導數幾乎完全為零，深層網路立刻停止學習！除以 √d_k 正是把變異數精準拉回 1。",
         algebraNote: "機率論推導：Var(∑ᵢ qᵢkᵢ) = d_k ⇒ Var((q·k)/√d_k) = d_k / d_k = 1。",
-        impactNote: "在右側副黑板把「縮放溫度 τ」往左拉低到 0.4 以下，親眼看曲線如何從平滑 S 型崩潰成幾乎垂直的階躍懸崖！",
+        impactNote: "將上方「縮放溫度 τ」拉低到 0.45 以下，觀察曲線崩潰成垂直階躍懸崖。",
         focusStepIdx: 1,
         focusSymbolIds: ["dk", "vvec"],
         challenge: {
-          prompt: "動手驗收：把右側「縮放溫度 τ」拉低至 0.45 以下觀察 Softmax 尖峰飽和現象",
+          prompt: "把上方「縮放溫度 τ」拉低至 0.45 以下，觀察 Softmax 尖峰飽和",
           check: (p) => (p.temp ?? 1.0) <= 0.45,
-          passFeedback: "看到了嗎？一旦缺少足夠的 √d_k 縮放（等效低溫），權重曲線瞬間變成 0/1 懸崖，這正是梯度消失的幾何元兇。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "看到了嗎？缺少 √d_k 縮放時，上方曲線瞬間變成 0/1 懸崖，這就是梯度消失的元兇。",
         },
         suggestedQuestions: [
           "如果把 √d_k 拿掉會發生什麼事？",
@@ -473,13 +519,14 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         heading: "第二步：為什麼純直驅馬達站著不動都會燒毀？",
         professorVoice:
           "算出需要 36 N·m 力矩後，災難才剛開始。無刷馬達的輸出扭力正比於電流 τ = N·Kₜ·I，但線圈發熱功率卻是「電流的平方」P_loss = I²R！如果你硬用 1:1 純直驅去扛 36 N·m，電流衝破 140 安培，線圈發熱飆破 3,500 瓦直接冒煙！只要加上一組輕量化 9:1 行星減速箱（N = 9），電流立刻降成 1/9，焦耳熱竟然暴降為原來的 1/81——同時減速比仍低到允許落地時反向吸收衝擊，這就是改變足式機器人歷史的準直驅（QDD）設計哲學。",
-        impactNote: "看右側 1/N² 懸崖曲線：試著拉高「目標關節力矩 τ」，感受小減速比區的熱功率如何呈平方暴衝！",
+        impactNote: "觀察上方 1/N² 懸崖曲線，感受小減速比區的焦耳熱如何呈平方暴衝。",
         focusStepIdx: 1,
         focusSymbolIds: ["kt", "ploss"],
         challenge: {
-          prompt: "動手驗收：將右側「馬達力矩常數 Kt」拉高至 0.35 以上，觀察同等出力下線圈發熱如何大幅壓低",
+          prompt: "將上方「馬達力矩常數 Kt」拉高至 0.35 以上，觀察線圈銅損大幅下降",
           check: (p) => (p.kt ?? 0.25) >= 0.35,
-          passFeedback: "抓到重點了！提高馬達力矩常數 Kₜ 或搭配 6:1–10:1 減速比，是同時兼顧高爆發力與不燒線圈的黃金法則。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "抓到重點了！提高馬達力矩常數或搭配適度減速比，是兼顧爆發力與散熱的黃金法則。",
         },
         suggestedQuestions: [
           "既然減速比越高越省電，為什麼不用 100:1 諧波減速機做機器狗？",
@@ -517,9 +564,10 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         focusStepIdx: 1,
         focusSymbolIds: ["icross", "rin"],
         challenge: {
-          prompt: "動手驗收：把右側「管外半徑 r_out」調大至 22 mm 以上，觀察最大應力 σ 如何因四次方效應暴降",
+          prompt: "將上方「管外半徑 r_out」調大至 22 mm 以上，觀察最大應力因四次方效應暴降",
           check: (p) => (p.rout ?? 18) >= 22,
-          passFeedback: "非常清楚！外徑稍微加粗幾毫米，因為四次方放大效應，結構安全係數立刻翻倍跳升。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "非常清楚！外徑稍微加粗幾毫米，因為四次方放大效應，結構安全係數立刻翻倍。",
         },
         suggestedQuestions: [
           "既然挖空很省重，為什麼不能挖到 99% 薄？",
@@ -556,9 +604,10 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         focusStepIdx: 1,
         focusSymbolIds: ["v3", "cd"],
         challenge: {
-          prompt: "動手驗收：將右側「外型阻力係數 Cd」壓低至 0.30 以下，觀察流線外殼在高速段能省下多少百瓦電力",
+          prompt: "將上方「外型阻力係數 Cd」壓低至 0.30 以下，觀察高速段耗電下降",
           check: (p) => (p.cd ?? 0.45) <= 0.3,
-          passFeedback: "漂亮！修飾外殼把 Cd 從方箱 1.0 降到流線 0.25，在高速巡航下比硬塞兩倍重電池有效太多了。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "漂亮！修飾流線外殼壓低阻力係數，在高速巡航下比硬塞兩倍重電池有效太多了。",
         },
         suggestedQuestions: [
           "為什麼水下機器人（ROV）比陸上機器人更怕高速度？",
@@ -595,9 +644,10 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         focusStepIdx: 1,
         focusSymbolIds: ["mu", "ustar"],
         challenge: {
-          prompt: "動手驗收：將右側「零區重疊寬度 σ_z」拉寬到 0.70 以上，觀察阻尼過渡曲線變得平滑連續",
+          prompt: "將上方「零區重疊寬度 σ_z」拉寬至 0.70 以上，觀察阻尼過渡曲線變得平滑",
           check: (p) => (p.width ?? 0.55) >= 0.7,
-          passFeedback: "太棒了！你看中間尖峰已經拉開成平滑鐘型，關節在定位區附近不會再出現硬切換頓挫。",
+          passFeedback: "達成目標",
+          passProfessorVoice: "太棒了！中間尖峰已拉開成平滑鐘型，關節定位區不再出現硬切換頓挫。",
         },
         suggestedQuestions: [
           "如果兩個相鄰模糊集合完全沒重疊，分母會發生什麼事？",
@@ -643,9 +693,10 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
         speakerName: "Kelsey Hightower",
         nodeKind: "起源與痛點",
         heading: "第 1 段 · 從 10 台伺服器半夜救火到自動調度系統",
-        causalBridge: "從多台伺服器人工救火的痛點出發，引出自動調度系統。",
+        causalBridge: "多台伺服器靠人工逐台排查無法擴展，需由自動調度系統統一監控與自癒。",
+        takeaway: "Kubernetes（K8s）負責 24 小時監控多台伺服器，異常中止時自動補救並依資源空位自動調度。",
         professorVoice:
-          "我們先把所有花俏術語放一邊，從最真實的維運痛點看起。平常在單一台電腦跑一個網站程式很單純；但當伺服器變成 10 台、20 台，半夜 node-02 程式意外中止、node-03 負載衝破天花板，靠人逐台 SSH 登入重啟根本來不及。請看左邊高亮的第 2 到第 4 行：Kubernetes（簡稱 K8s）誕生的唯一使命，就是把「持續監控、異常自動補救、依空位自動調度」這三件事交給系統 24 小時全自動執行。",
+          "先看最真實的維運痛點：當伺服器擴大到十幾台，半夜節點異常中止，靠人逐台 SSH 登入重啟根本來不及。Kubernetes 的使命就是把「持續監控、異常自動補救、依空位自動調度」全數交給系統自動執行。",
         monitorTitle: "DEF · Kubernetes (K8s)",
         monitorCode:
           "# 單機手動：當掉 -> 人工登入 -> 重新啟動\n# 多機系統 (Kubernetes)：\n#   持續監控多台伺服器上的程式狀態\n#   異常中止時自動補救、依空位自動調度",
@@ -656,14 +707,15 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
         id: "d2",
         speakerName: "Kelsey Hightower",
         nodeKind: "核心定義",
-        heading: "第 2 段 · Cluster（叢集）：把多台機器抽象為單一算力池",
-        causalBridge: "有了統一調度的系統後，先把被它納管的一群機器命名為整體。",
+        heading: "第 2 段 · Cluster（叢集）：把多台機器抽象為統一算力池",
+        causalBridge: "工程師不再對單一實體機器下指令，而是對整個叢集宣告期望狀態。",
+        takeaway: "Cluster 將多台實體伺服器抽象為統一算力池，改由系統依資源空位決定程式落點。",
         professorVoice:
-          "當你把伺服器 A、B、C 全部交給 Kubernetes 統一納管，這一整群機器合起來稱為一個「叢集（Cluster）」。注意第 5 行的思維轉換：從這一刻起，工程師不再對某一台實體機器下指令（不要說『把程式跑在 192.168.1.12』），而是對整個叢集宣告期望目標，讓叢集自己挑合適的機器。",
+          "把伺服器 A、B、C 交給 Kubernetes 統一納管後，這整群機器就稱為一個「叢集（Cluster）」。從這一刻起，工程師不再指定單台 IP，而是對整個叢集宣告期望目標，讓系統自己挑機器。",
         monitorTitle: "DEF · Cluster (叢集)",
         monitorCode:
           "[ Cluster 叢集 ]\n  ├── 伺服器 A\n  ├── 伺服器 B\n  └── 伺服器 C\n# 對外視為一個整體，統一交由 K8s 調度",
-        highlightLines: [1, 5],
+        highlightLines: [1, 2, 3, 4, 5],
         introduces: ["cluster"],
       },
       {
@@ -671,9 +723,10 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
         speakerName: "Kelsey Hightower",
         nodeKind: "架構分工",
         heading: "第 3 段 · Control Plane（控制平面）vs Worker Node（工作節點）",
-        causalBridge: "叢集要能自動調度，必須切分「決策大腦」與「執行肌群」。",
+        causalBridge: "控制平面專責決策排程、工作節點專責運行容器，避免業務塞爆拖垮大腦。",
+        takeaway: "Control Plane 是決策大腦（接單、驗證、排程），Worker Node 是執行手腳（提供算力跑業務容器）。",
         professorVoice:
-          "叢集裡的機器並不是混在一起亂跑的，而是嚴格拆成兩種角色。第一種是「控制平面（Control Plane）」——整個叢集的大腦，專門接收指令、持久化記錄真相、做排程決策，但絕不拿來跑一般對外業務網站，避免業務塞爆把大腦一起拖垮；第二種則是「工作節點（Worker Node）」，負責提供真實 CPU、記憶體與 GPU，把你的應用程式穩穩跑起來。",
+          "叢集裡的機器嚴格拆成兩種角色。控制平面（Control Plane）是決策大腦，只管接單、驗證與排程，不跑業務網站；工作節點（Worker Node）則提供 CPU 與記憶體，專心執行你的應用程式。",
         monitorTitle: "ROLE · Control Plane vs Worker Node",
         monitorCode:
           "[ Control Plane 控制平面 ]  --> 決策大腦（接收指令、記錄狀態、排程）\n[ Worker Node 1 工作節點 ]  --> 實際執行應用程式與容器\n[ Worker Node 2 工作節點 ]  --> 實際執行應用程式與容器\n# 職責分離：避免業務流量暴增拖垮叢集大腦",
@@ -685,12 +738,13 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
         speakerName: "Kelsey Hightower",
         nodeKind: "總入口與真相庫",
         heading: "第 4 段 · kubectl → kube-apiserver → etcd 三段核心鏈路",
-        causalBridge: "確定大腦與手腳後，逐行追蹤一條命令怎麼穿過控制平面。",
+        causalBridge: "所有指令必須經唯一入口 kube-apiserver 驗證後，才能寫入 etcd。",
+        takeaway: "kube-apiserver 是控制平面唯一驗證授權總入口，也是唯一可直接讀寫狀態真相庫 etcd 的元件。",
         professorVoice:
-          "現在開始一行一行追蹤指令怎麼在控制平面裡流動！第 1 行工程師在自己電腦敲下 `kubectl`；第 2 行請求一定先進入整個叢集唯一的驗證總入口 `kube-apiserver`——它負責確認你是誰（AuthN）、有沒有權限（AuthZ）、YAML 格式對不對；第 3 行通過後，只有 `kube-apiserver` 有權把期望狀態寫進叢集真相資料庫 `etcd`。記住這條鐵律：任何其他元件都不准繞過 apiserver 直接偷改 etcd！",
+          "逐行追蹤指令怎麼穿過控制平面：kubectl 送出的請求一律先進入唯一總入口 kube-apiserver 驗證權限與格式。通過後，只有 kube-apiserver 有權把期望狀態寫入叢集真相庫 etcd，絕不允許其他元件繞過偷改。",
         monitorTitle: "FLOW 1 · 唯一入口與真相寫入",
         monitorCode:
-          "1. kubectl          -> 簽署憑證並發送 HTTPS 宣告請求\n2. kube-apiserver   -> 唯一驗證入口（AuthN / AuthZ / Schema）\n3. etcd             -> 持久化寫入 Desired State（叢集唯一真相）\n# 鐵律：所有讀寫狀態一律經由 kube-apiserver 統一協調",
+          "kubectl          -> 簽署憑證並發送 HTTPS 宣告請求\nkube-apiserver   -> 唯一驗證入口（AuthN / AuthZ / Schema）\netcd             -> 持久化寫入 Desired State（叢集唯一真相）\n# 鐵律：所有讀寫狀態一律經由 kube-apiserver 統一協調",
         highlightLines: [2, 3, 4],
         introduces: ["kubectl", "kube-apiserver", "etcd"],
       },
@@ -699,26 +753,41 @@ export const BUILTIN_DOC_SEMINARS: DocSeminarLesson[] = [
         speakerName: "Kelsey Hightower",
         nodeKind: "排程與落地",
         heading: "第 5 段 · kube-scheduler 排程指派與 kubelet 實機啟動",
-        causalBridge: "期望狀態寫入 etcd 後，誰來挑機器？誰負責在本機啟動容器？",
+        causalBridge: "排程器挑出最適合的工作節點後，由該節點的 kubelet 落地啟動容器。",
+        takeaway: "kube-scheduler 監看未排程 Pod 並綁定最佳工作節點；節點上的 kubelet 負責啟動容器並回報心跳。",
         professorVoice:
-          "期望狀態存進 `etcd` 之後，並不是 `apiserver` 自己衝去開容器，而是靠事件監聽協作！看高亮的第 4 行：`kube-scheduler` 監看到有新 Pod 尚未指派節點，立刻掃描所有工作節點的剩餘資源，挑出最適合的 `worker-01` 並回寫綁定紀錄；接著第 5 行，駐守在 `worker-01` 上的節點代理人 `kubelet` 領取指派清單，通知容器引擎拉取映像檔、啟動容器，並定時回報心跳。這五個元件合起來，就是你日後排查任何 K8s 故障的總地圖！",
+          "期望狀態存進 etcd 後，kube-scheduler 立刻掃描工作節點剩餘資源，把新 Pod 指派給最適合的節點。接著駐守在該節點的 kubelet 領取指派清單、啟動容器並定時回報心跳，串起完整五元件協作鏈。",
         monitorTitle: "FLOW 2 · 完整五元件宣告式協作鏈",
         monitorCode:
-          "1. kubectl        -> 送出期望狀態 YAML\n2. kube-apiserver -> 驗證請求並協調全叢集\n3. etcd           -> 寫入期望狀態真相\n4. kube-scheduler -> 掃描資源並綁定最佳工作節點\n5. kubelet        -> 在工作節點啟動容器並持續回報心跳",
+          "kubectl        -> 送出期望狀態 YAML\nkube-apiserver -> 驗證請求並協調全叢集\netcd           -> 寫入期望狀態真相\nkube-scheduler -> 掃描資源並綁定最佳工作節點\nkubelet        -> 在工作節點啟動容器並持續回報心跳",
         highlightLines: [4, 5],
         introduces: ["kube-scheduler", "kubelet"],
       },
     ],
     quizzes: [
       {
+        id: "quiz-doc-k8s-0",
+        minBeatIdx: 0,
+        question: "把多台伺服器整合成 Kubernetes Cluster（叢集）後，工程師部署服務的核心思維有什麼改變？",
+        options: [
+          "對整個叢集宣告期望目標，交由系統統一調度與故障補救",
+          "仍須手動記錄每台伺服器 IP，逐台 SSH 登入重啟程式",
+          "把所有程式全部集中塞進單一台效能最強的實體主機",
+        ],
+        answer: 0,
+        explanation: "Cluster 將多台機器抽象為統一算力池，讓工程師改用宣告式目標取代易出錯的手動單機維運。",
+      },
+      {
         id: "quiz-doc-k8s-1",
-        question: "在剛才精讀的五元件協作鏈中，哪一個元件是控制平面的唯一驗證總入口，且唯一能直接讀寫 etcd？",
+        minBeatIdx: 3,
+        question: "在控制平面架構中，哪一個元件是唯一驗證總入口，且唯一能直接讀寫 etcd？",
         options: ["kube-scheduler", "kube-apiserver", "kubelet"],
         answer: 1,
         explanation: "kube-apiserver 負責所有請求的身分認證、授權與格式檢核，也是整個控制平面唯一直接對接 etcd 的總樞紐。",
       },
       {
         id: "quiz-doc-k8s-2",
+        minBeatIdx: 4,
         question: "當你透過 kubectl 送出新部署後，完整指令流的正確先後順序為何？",
         options: [
           "kubectl → kubelet → etcd → kube-scheduler → kube-apiserver",
