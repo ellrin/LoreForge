@@ -1,15 +1,17 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
-import type { DataCenterBaySpec, DataCenterCallbacks, DataCenterNpcSpec } from "./DataCenterScene";
+import {
+  InteriorHeader, InteriorLinework, SouthExit, type DataCenterBaySpec, type DataCenterCallbacks, type DataCenterNpcSpec,
+} from "./DataCenterScene";
 
 export type { DataCenterBaySpec, DataCenterCallbacks, DataCenterNpcSpec } from "./DataCenterScene";
 
 const CELL = 2, WIDTH = 20 * CELL, DEPTH = 16 * CELL, CEILING = 7.5;
 const DECK_X = 3.45, DECK_Z = 3, MACHINE_Z = -.92;
 const AISLE_X = 8 * CELL;
-const SIGN_WIDTH = 3.55, SIGN_HEIGHT = .64, SIGN_Y = 2.95;
-const FRAME_WIDTH = SIGN_WIDTH + .06, FRAME_HEIGHT = SIGN_HEIGHT + .05;
+const FLOOR_SIZE = 320;
+const SIGN_WIDTH = 3.55, SIGN_HEIGHT = .64, SIGN_Y = 3.18;
 const { clamp, smoothstep } = THREE.MathUtils;
 const font = '"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
 type Handle = ReturnType<Cast["make"]>;
@@ -80,8 +82,8 @@ function release(group: THREE.Object3D) {
   const resources = new Set<{ dispose(): void }>();
   group.traverse(obj => {
     if (obj instanceof THREE.InstancedMesh) resources.add(obj);
-    if (obj instanceof THREE.Mesh) resources.add(obj.geometry);
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) resources.add(obj.geometry);
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Sprite) {
       const material = obj.material;
       resources.add(material);
       if (material.map && !material.map.userData.sharedAtlas) resources.add(material.map);
@@ -109,8 +111,31 @@ class FoundryAtlas {
     const v = 1 - (Math.floor(index / 4) + 1) * .25 + inset;
     const span = .25 - 2 * inset;
     const { naturalWidth: w, naturalHeight: h } = this.image;
-    map.image.getContext("2d")!.drawImage(this.image, u * w, (1 - v - span) * h,
-      span * w, span * h, 0, 0, 256, 256);
+    const ctx = map.image.getContext("2d")!;
+    ctx.drawImage(this.image, u * w, (1 - v - span) * h, span * w, span * h, 0, 0, 256, 256);
+    if (index === 13) {
+      // Compress only the painted corner bands, preserving the brushed centre and bolts.
+      for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+        ctx.save();
+        ctx.translate(sx < 0 ? 256 : 0, sy < 0 ? 256 : 0);
+        ctx.scale(sx, sy);
+        ctx.beginPath();
+        ctx.moveTo(10, 32);
+        ctx.lineTo(32, 10);
+        ctx.lineTo(63, 10);
+        ctx.lineTo(10, 63);
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(map.image, 75, 75, 64, 64, 0, 0, 64, 64);
+        ctx.strokeStyle = "#c4994e";
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(9, 47);
+        ctx.lineTo(47, 9);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
     map.needsUpdate = true;
   }
 
@@ -191,7 +216,7 @@ class Workstation {
   private readonly amber = metal(0xf0952b, .24);
   readonly animate: (t: number) => void;
 
-  constructor(private atlas: FoundryAtlas, id: string) {
+  constructor(private atlas: FoundryAtlas, id: string, private lines: InteriorLinework) {
     switch (id) {
       case "bay-r2-heart": this.animate = this.dyno(); break;
       case "bay-r3-joints": this.animate = this.arm(); break;
@@ -204,6 +229,7 @@ class Workstation {
   // Local origin is the machine centre. Bench height is measured from the deck.
   private bench(width: number, top: THREE.Material, x = 0, height = .88) {
     const parts = new Parts();
+    this.lines.uprights(this.root, [x - width / 2 + .135, x + width / 2 - .135], .11, height - .12, .72);
     for (const side of [-1, 1]) {
       const leg = x + side * (width / 2 - .24);
       parts.box(this.graphite, .34, .11, 1.62, leg, .055, 0);
@@ -249,6 +275,7 @@ class Workstation {
       }
     }
     racks.mount(root);
+    this.lines.uprights(root, [-2.705, 2.705], .04, 2.67, .525);
     drum(root, graphite, .62, .09, 0, .93, .42);
     drum(root, signal, .52, .016, 0, .983, .42);
     drum(root, graphite, .47, .02, 0, .99, .42);
@@ -313,25 +340,40 @@ class Workstation {
   private arm() {
     const { root, atlas, graphite, steel, amber } = this;
     this.bench(5, atlas.finish(3, 3), 0, .72);
-    const gears = atlas.finish(0, 2), carbon = atlas.finish(1, 2);
+    const gears = atlas.finish(0, 2);
+    const bearing = metal(0xd3dce3, .82, .26);
+    const jointShell = metal(0x233141, .18, .78);
+    const aluminum = metal(0xbac8d3, .66, .39);
+    const grain = canvasMap(256, 256);
+    const ctx = grain.image.getContext("2d")!;
+    ctx.fillStyle = "#f8f9fa";
+    ctx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 256; i++) {
+      ctx.fillStyle = i % 3 ? "#ffffff56" : "#667b901a";
+      ctx.fillRect(0, i, 256, 1);
+    }
+    aluminum.map = grain;
+    shadow(root, 1.67, 1.58, -.93, .726, 0);
     drum(root, graphite, .62, .16, -.93, .8, 0);
     drum(root, amber, .51, .16, -.93, .96, 0);
     const swivel = pivot(root, -.93, 1.05, 0);
     drum(swivel, steel, .43, .33, 0, .15, 0);
     const joint = (parent: THREE.Group, x: number, y: number, radius: number) => {
       const hub = pivot(parent, x, y, 0);
-      drum(hub, graphite, radius, .54, 0, 0, 0, true);
+      drum(hub, jointShell, radius, .54, 0, 0, 0, true);
       for (const side of [-1, 1]) {
-        badge(hub, gears, radius * .95, 0, 0, side * .274).rotation.y = side < 0 ? Math.PI : 0;
+        mount(hub, new THREE.Mesh(new THREE.TorusGeometry(radius * .78, radius * .075, 8, 36), bearing),
+          0, 0, side * .276);
+        badge(hub, gears, radius * .70, 0, 0, side * .274).rotation.y = side < 0 ? Math.PI : 0;
       }
       return hub;
     };
     const shoulder = joint(swivel, 0, .33, .36);
-    box(shoulder, carbon, .43, 1.4, .39, 0, .7, 0);
+    box(shoulder, aluminum, .43, 1.4, .39, 0, .7, 0);
     box(shoulder, amber, .075, 1.18, .42, -.23, .7, 0);
     const elbow = joint(shoulder, 0, 1.4, .31);
-    box(elbow, carbon, 1.72, .32, .35, .86, 0, 0);
-    box(elbow, this.enamel, 1.25, .09, .38, .87, .17, 0);
+    box(elbow, aluminum, 1.72, .32, .35, .86, 0, 0);
+    box(elbow, jointShell, 1.25, .09, .38, .87, .17, 0);
     const wrist = joint(elbow, 1.72, 0, .22);
     drum(wrist, steel, .14, .37, 0, -.27, 0);
     box(wrist, graphite, .52, .14, .25, 0, -.48, 0);
@@ -357,17 +399,18 @@ class Workstation {
 
   private quadruped() {
     const { root, atlas, graphite, enamel, steel, amber, signal } = this;
+    const gantry = metal(0x64788b, .33, .66);
     const carbon = atlas.finish(1, 2), lens = atlas.finish(3, 2);
     const deck = new Parts();
     deck.box(graphite, 5.48, .26, 2.3, 0, .13, 0);
     deck.box(atlas.finish(1, 3), 5.44, .085, 2.26, 0, .3, 0);
     for (const s of [-1, 1]) {
       deck.box(amber, 5.4, .054, .07, 0, .33, s * 1.11);
-      deck.box(steel, .14, 2.49, .18, s * 2.52, 1.56, -.85);
+      deck.box(gantry, .14, 2.49, .18, s * 2.52, 1.56, -.85);
       deck.box(graphite, .32, .38, .41, s * 2.52, .53, -.85);
-      deck.box(signal, .04, 1.82, .02, s * 2.52, 1.72, -.75);
+      deck.box(graphite, .028, 1.82, .02, s * 2.52, 1.72, -.75);
     }
-    deck.box(steel, 5.24, .15, .22, 0, 2.87, -.85);
+    deck.box(gantry, 5.24, .15, .22, 0, 2.87, -.85);
     deck.box(carbon, .24, .17, 1.47, 0, 2.86, -.17);
     deck.box(graphite, .45, .4, .46, 0, 2.63, .35);
     deck.box(lens, .38, .38, .04, 0, 2.63, .6);
@@ -387,15 +430,28 @@ class Workstation {
     shadow(root, 3.24, 1.72, 0, .352, 0);
     const body = pivot(root, 0, 1.38, 0);
     box(body, carbon, 1.94, .43, .7, 0, 0, 0);
-    box(body, enamel, 1.82, .16, .78, 0, .23, 0);
+    const shell = metal(0xdce6ec, .17, .56);
+    box(body, shell, 1.82, .16, .78, 0, .23, 0);
     box(body, amber, 1.22, .085, .735, 0, -.16, 0);
     box(body, graphite, .42, .47, .59, 1.05, .12, 0).rotation.z = -.21;
     box(body, lens, .39, .39, .06, 1.08, .14, .29);
     box(body, signal, .06, .065, .45, 1.272, .13, 0);
     const legs: { hip: THREE.Group; knee: THREE.Group; side: number }[] = [];
     const link = .61;
+    const pawMap = canvasMap(96, 96);
+    const ctx = pawMap.image.getContext("2d")!;
+    const falloff = ctx.createRadialGradient(48, 48, 0, 48, 48, 48);
+    falloff.addColorStop(0, "#020916f5");
+    falloff.addColorStop(.4, "#041025cc");
+    falloff.addColorStop(1, "#04102500");
+    ctx.fillStyle = falloff;
+    ctx.fillRect(0, 0, 96, 96);
+    const contact = flat(0xffffff, pawMap);
+    contact.transparent = true;
+    contact.depthWrite = false;
     for (const side of [-1, 1]) for (const face of [-1, 1]) {
       const hip = pivot(body, side * .76, 0, face * .48);
+      panel(root, contact, .42, .36, hip.position.x, .356, hip.position.z).rotation.x = -Math.PI / 2;
       drum(hip, steel, .205, .26, 0, 0, 0, true);
       drum(hip, graphite, .142, .28, 0, 0, 0, true);
       box(hip, enamel, .205, link, .17, 0, -link / 2, 0);
@@ -451,27 +507,27 @@ function telemetry(map: THREE.CanvasTexture, time: number, dark: boolean) {
   ctx.fillStyle = dark ? "#21445c" : "#bed5e4";
   for (let i = 0; i < 1280; i += 32) ctx.fillRect(i, 0, 1, 384);
   for (let i = 0; i < 384; i += 32) ctx.fillRect(0, i, 1280, 1);
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < 24; i++) {
-      const x = 640 + side * (241 + i * 15);
-      const h = 110 + 57 * Math.sin(i * .35 + time * side) + 36 * Math.cos(i * 2.3 + time);
-      ctx.fillStyle = dark ? "#4099c5" : "#387ba9";
-      ctx.fillRect(x, 310 - h, 9, h);
-      ctx.fillStyle = dark ? "#82f3e6" : "#0a988c";
-      ctx.fillRect(x, 298 - h, 9, 6);
-    }
-  }
-  // Torque and motion traces between the two spectra.
-  ctx.lineWidth = 7;
-  for (const lane of [0, 1]) {
-    ctx.strokeStyle = lane ? (dark ? "#72f6ee" : "#05788f") : (dark ? "#69bfff" : "#387ba9");
+  // Shoulder travel, drive torque and alternating diagonal gait contacts.
+  const colors = dark ? ["#79cfff", "#edb46c", "#65dbcc"] : ["#2b6793", "#995618", "#147769"];
+  ctx.lineWidth = 6;
+  ctx.lineJoin = "round";
+  for (let lane = 0; lane < 3; lane++) {
+    const center = 64 + lane * 128;
+    ctx.fillStyle = dark ? "#416076" : "#9fb6c5";
+    ctx.fillRect(26, center, 1228, 2);
+    ctx.strokeStyle = colors[lane];
     ctx.beginPath();
-    for (let x = 422; x <= 858; x += 2) {
-      const t = x * .039 + time * 2 + lane * 4;
-      const y = 128 + lane * 128 + 32 * Math.sin(t) + 13 * Math.sin(t * 2.7);
-      ctx.lineTo(x, y);
+    for (let x = 26; x <= 1254; x += 2) {
+      const phase = x * .016 + time * .84;
+      const angle = Math.sin(phase);
+      const torque = .63 * Math.cos(phase) + .26 * Math.sin(phase * 3) - .13 * Math.cos(phase * 6);
+      const gait = .72 * Math.tanh(6 * Math.sin(phase * 2.4 / .84));
+      const value = lane === 0 ? angle : lane === 1 ? torque : gait;
+      ctx.lineTo(x, center - 44 * value);
     }
+    ctx.globalAlpha = .75;
     ctx.stroke();
+    ctx.globalAlpha = 1;
   }
   map.needsUpdate = true;
 }
@@ -502,9 +558,9 @@ function makeTag(name: string) {
 
 class Bay {
   readonly root = new THREE.Group();
+  private readonly lines = new InteriorLinework();
   readonly machine: Workstation;
-  readonly sign = new THREE.Group();
-  readonly label = canvasMap(1584, 288);
+  readonly sign: InteriorHeader;
   readonly trim = flat(0xffffff);
   readonly center: Point;
   readonly footprint: THREE.Box2;
@@ -520,16 +576,17 @@ class Bay {
     this.footprint = new THREE.Box2().setFromCenterAndSize(this.center, point(DECK_X * 2, DECK_Z * 2));
     this.approach = point(x, z + 2.2);
     const deck = new Parts();
-    const steel = metal(0x9daebe), amber = flat(0xffb746);
+    const steel = metal(0x9daebe), amber = flat(0xd89e49);
     deck.box(atlas.finish(1, 3), DECK_X * 2, .08, DECK_Z * 2, 0, .04, 0);
     for (const side of [-1, 1]) {
-      deck.box(amber, 6.86, .015, .044, 0, .081, side * 2.93);
-      deck.box(amber, .044, .015, 5.9, side * 3.38, .081, 0);
+      deck.box(amber, 6.86, .015, .031, 0, .081, side * 2.93);
+      deck.box(amber, .031, .015, 5.9, side * 3.38, .081, 0);
       deck.box(this.trim, 3.52, .019, .067, 0, .086, side * 2.92);
       deck.box(steel, 6.24, .008, .025, 0, .083, side * 2.68);
     }
     deck.mount(this.root);
-    this.machine = new Workstation(atlas, spec.id);
+    this.lines.deck(this.root, DECK_X, DECK_Z);
+    this.machine = new Workstation(atlas, spec.id, this.lines);
     this.machine.animate(0);
     mount(this.root, this.machine.root, 0, .08, MACHINE_Z);
     const depth = spec.id === "bay-r4-locomotion" ? 2.32 : 2;
@@ -540,26 +597,19 @@ class Bay {
       point(width + .84, depth + .84));
 
     // Flank the aisle display and leave a gap above each machine in the opening view.
-    const setback = z < DEPTH / 2 ? 6.6 : 4.4;
-    mount(this.root, this.sign, Math.sign(x - AISLE_X) * 2.05, SIGN_Y, -setback);
-    box(this.sign, steel, FRAME_WIDTH, FRAME_HEIGHT, .12, 0, 0, 0);
-    panel(this.sign, flat(0xffffff, this.label), SIGN_WIDTH, SIGN_HEIGHT, 0, 0, .065);
-    panel(this.sign, this.trim, .12, SIGN_HEIGHT, (.12 - SIGN_WIDTH) / 2, 0, .07);
+    const rear = z < DEPTH / 2;
+    const scale = rear ? 1.92 : 1.08;
+    this.sign = new InteriorHeader(SIGN_WIDTH * scale, SIGN_HEIGHT * scale, this.trim);
+    const offset = Math.sign(x - AISLE_X) * (rear ? 4.35 : 2.6);
+    mount(this.root, this.sign, offset, SIGN_Y + (rear ? .44 : 0), rear ? -6.6 : -4.4);
   }
 
   refresh(dark: boolean) {
+    this.lines.applyTheme(dark);
     const { status, code, title } = this.spec;
     const led = { lit: "#17cdfa", cleared: "#13d995", alert: "#ff6531", dim: "#8696a8" }[status];
     this.trim.color.set(led);
-    const ctx = this.label.image.getContext("2d")!;
-    ctx.fillStyle = dark ? "#102239" : "#f7fbff";
-    ctx.fillRect(0, 0, 1584, 288);
-    ctx.fillStyle = dark ? "#f5fbff" : "#12263c";
-    ctx.font = "bold 196px " + font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`${code} · ${title}`, 818, 144, 1460);
-    this.label.needsUpdate = true;
+    this.sign.paint(code, title, dark, this.center.y < DEPTH / 2 ? 1.22 : 1);
   }
 }
 
@@ -715,16 +765,20 @@ export class RoboticsFoundryScene {
   private readonly back = new THREE.Group();
   private readonly sides = [new THREE.Group(), new THREE.Group()];
   private readonly ceiling = new THREE.Group();
+  private readonly south = new THREE.Group();
+  private readonly lines = new InteriorLinework();
+  private readonly exit = new SouthExit(AISLE_X);
   private readonly architectural = metal(0x64778c, .35);
   private readonly leds = flat(0xe5f8ff);
+  private readonly diffuser = flat(0xe5f8ff);
   private readonly floor = metal(0x8ea5bf, .28, .53);
   private readonly sky = canvasMap(3072, 512);
   private readonly display = canvasMap(1280, 384);
   private readonly atlas = new FoundryAtlas();
   private readonly bays = new Map<string, Bay>();
   private readonly residents = new Map<string, Walker>();
-  private readonly player = new Walker(cell(8, 12.7));
-  private readonly echo = new Walker(cell(7.45, 12.98), "共學夥伴 · Echo");
+  private readonly player = new Walker(cell(8, 14.4));
+  private readonly echo = new Walker(cell(7.45, 14.68), "共學夥伴 · Echo");
   private castApi?: Cast;
   private outfitId = "academy-cadet";
   private accentHex = "";
@@ -791,9 +845,9 @@ export class RoboticsFoundryScene {
     this.scene.add(this.ambient, this.hemi, this.key, this.key.target, this.back, ...this.sides, this.ceiling);
     const floor = this.atlas.tile(0, 3);
     floor.wrapS = floor.wrapT = THREE.RepeatWrapping;
-    floor.repeat.set(WIDTH / CELL, DEPTH / CELL);
+    floor.repeat.set(FLOOR_SIZE / CELL, FLOOR_SIZE / CELL);
     this.floor.map = floor;
-    panel(this.scene, this.floor, WIDTH, DEPTH, 20, 0, 16).rotation.x = -Math.PI / 2;
+    panel(this.scene, this.floor, FLOOR_SIZE, FLOOR_SIZE, 20, 0, 16).rotation.x = -Math.PI / 2;
 
     const rim = metal(0xb5c6d6);
     const seam = metal(0x42566b);
@@ -803,23 +857,15 @@ export class RoboticsFoundryScene {
     glazing.box(this.architectural, 40, .5, .14, 20, 7.25, 0);
     for (let x = 0; x <= 40; x += 4) glazing.box(rim, .085, 6, .12, x, 4, .06);
     for (const y of [1, 7]) glazing.box(this.leds, 40, .045, .06, 20, y, .12);
-    glazing.box(seam, 12.3, 3.92, .22, AISLE_X, 4, .28);
-    glazing.box(rim, 12.12, 3.74, .1, AISLE_X, 4, .43);
-    panel(this.back, flat(0xffffff, this.display), 12, 3.6, AISLE_X, 4, .49);
+    const monitorWidth = 12 * .84, monitorHeight = 3.6 * .84;
+    glazing.box(seam, monitorWidth + .25, monitorHeight + .27, .22, AISLE_X, 4, .28);
+    glazing.box(rim, monitorWidth + .1, monitorHeight + .12, .1, AISLE_X, 4, .43);
+    panel(this.back, flat(0xffffff, this.display), monitorWidth, monitorHeight, AISLE_X, 4, .49);
     glazing.mount(this.back);
-    this.sides.forEach((side, index) => {
-      const parts = new Parts();
-      side.position.x = index * WIDTH;
-      const dir = index ? -1 : 1;
-      parts.box(seam, .08, CEILING, DEPTH, 0, CEILING / 2, 16);
-      for (let z = 1; z < DEPTH; z += 2) {
-        parts.box(this.architectural, .12, 6.7, 1.98, dir * .045, 3.78, z);
-        parts.box(rim, .15, 6.7, .06, dir * .062, 3.78, z - .94);
-      }
-      for (const y of [.43, 5.7, 7.1]) parts.box(this.leds, .04, .048, 32, dir * .14, y, 16);
-      parts.mount(side);
-    });
-    const south = pivot(this.scene, WIDTH, 0, DEPTH);
+    this.lines.sideWalls(this.sides, this.architectural, true);
+    const south = this.south;
+    south.position.set(WIDTH, 0, DEPTH);
+    this.scene.add(south);
     south.rotation.y = Math.PI;
     const facade = new Parts();
     panel(south, flat(0xffffff, this.sky), WIDTH, 5.8, 20, 4.1, 0);
@@ -833,7 +879,8 @@ export class RoboticsFoundryScene {
     const module = this.atlas.tile(2, 3);
     module.wrapT = THREE.RepeatWrapping;
     module.repeat.y = DEPTH / CELL;
-    const diffuser = flat(0xffffff, module);
+    const housing = metal(0x63788d, .34, .58);
+    housing.map = module;
     panel(this.ceiling, this.architectural, WIDTH, DEPTH, 20, CEILING, 16).rotation.x = Math.PI / 2;
     for (let z = 0; z <= 32; z += 4) overhead.box(seam, 40, .085, .11, 20, 7.45, z);
     for (const x of [4, 10, 16, 22, 28, 34]) {
@@ -842,15 +889,22 @@ export class RoboticsFoundryScene {
       this.scene.add(light);
       this.lights.push(light);
       for (const offset of [-.42, .42]) {
-        overhead.box(diffuser, .79, .12, 32, x + offset, 7.36, 16);
-        for (let z = 2; z < DEPTH; z += 4) overhead.box(this.leds, .33, .055, 3.88, x + offset, 7.28, z);
+        const center = x + offset;
+        overhead.box(housing, .72, .094, DEPTH, center, 7.36, 16);
+        for (const side of [-1, 1]) {
+          overhead.box(seam, .054, .065, DEPTH, center + side * .188, 7.29, 16);
+        }
+        for (let z = 2; z < DEPTH; z += 4) overhead.box(this.diffuser, .32, .028, 3.78, center, 7.302, z);
       }
     }
     overhead.mount(this.ceiling);
+    this.lines.hall(this.back, this.sides, this.ceiling, south);
+    this.lines.threshold(this.scene, this.exit.centerX);
   }
 
   public applyTheme(dark: boolean): void {
     this.dark = dark;
+    this.lines.applyTheme(dark);
     this.scene.background = new THREE.Color(dark ? 0x7492ab : 0xcfe4f3);
     this.ambient.intensity = dark ? 1.15 : 1.38;
     this.hemi.color.setHex(dark ? 0xdbeafe : 0xfff8ea);
@@ -860,6 +914,7 @@ export class RoboticsFoundryScene {
     this.key.intensity = dark ? 1.45 : 1.7;
     this.lights.forEach(light => light.color.setHex(dark ? 0xe7f6ff : 0xfff6e8));
     this.leds.color.setHex(dark ? 0xe5f8ff : 0xfffdf5);
+    this.diffuser.color.copy(this.leds.color).multiplyScalar(.57);
     this.floor.color.setHex(dark ? 0x3a4a5e : 0xdce4ee);
     this.architectural.color.setHex(dark ? 0x8da7c0 : 0xdce5ed);
     skyline(this.sky, dark);
@@ -898,6 +953,7 @@ export class RoboticsFoundryScene {
 
   public loadFacility(bays: DataCenterBaySpec[], npcs: DataCenterNpcSpec[]): void {
     this.clearFacility();
+    this.exit.reset();
     for (const spec of bays) {
       const bay = new Bay({ ...spec }, this.atlas);
       bay.refresh(this.dark);
@@ -1048,10 +1104,10 @@ export class RoboticsFoundryScene {
 
   private movePlayer(dt: number) {
     const held = (key: string) => Number(this.keys.has(key));
-    const direction = point(
-      (held("KeyD") || held("ArrowRight")) - (held("KeyA") || held("ArrowLeft")),
-      (held("KeyS") || held("ArrowDown")) - (held("KeyW") || held("ArrowUp")));
-    const step = 6.4 * dt;
+    this.yaw += (held("ArrowLeft") - held("ArrowRight")) * dt * 2.1;
+    this.pitch = clamp(this.pitch + (held("ArrowUp") - held("ArrowDown")) * dt * 1.2, .13, 1.18);
+    const direction = point(held("KeyD") - held("KeyA"), held("KeyS") - held("KeyW"));
+    const step = (held("ShiftLeft") || held("ShiftRight") ? 14 : 9.8) * dt;
     const player = this.player;
     if (!direction.lengthSq()) return player.advance(step) > .001;
     player.path = [];
@@ -1070,7 +1126,10 @@ export class RoboticsFoundryScene {
 
   private updateActors(dt: number, now: number) {
     const player = this.player, echo = this.echo;
+    const previousZ = player.pos.y;
     const moving = this.inputEnabled && this.movePlayer(dt);
+    if (this.exit.crossed(previousZ, player.pos, moving, now)) this.callbacks.onExitToStreet?.();
+    this.lines.updateThreshold(player.pos);
     player.pose(dt, moving, this.height(player.pos));
     this.updateActiveBay();
     const shoulder = this.shoulder();
@@ -1120,14 +1179,14 @@ export class RoboticsFoundryScene {
     const camera = this.camera;
     const dx = Math.sin(this.yaw), dz = Math.cos(this.yaw);
     const horizontal = Math.cos(this.pitch) * this.distance;
-    // Slide along the inside of the glazing. Ease out of a constrained orbit
-    // when the player moves back into the hall.
+    // Allow the opening orbit to clear the south glazing above the apron.
     const gx = clamp(x + dx * horizontal, .48, WIDTH - .48);
-    const gz = clamp(z + dz * horizontal, .82, DEPTH - .48);
+    const gz = clamp(z + dz * horizontal, .82, DEPTH + 5);
     const wallLift = 3.1 * (1 - smoothstep(Math.hypot(gx - x, gz - z), 0, 4));
     const goal = new THREE.Vector3(gx,
       Math.min(CEILING - .52, 1.65 + Math.sin(this.pitch) * this.distance + wallLift), gz);
     camera.position.lerp(goal, dt ? 1 - Math.exp(-18 * dt) : 1);
+    this.south.visible = camera.position.z < DEPTH - .2;
     // Continue zooming optically when the rear wall and ceiling limit travel.
     const baseFov = Math.max(58, THREE.MathUtils.radToDeg(2 * Math.atan(.88 / camera.aspect)));
     const fov = baseFov + Math.max(0, this.distance - 11.3) * 1.6;
@@ -1136,7 +1195,8 @@ export class RoboticsFoundryScene {
       camera.updateProjectionMatrix();
     }
     const reach = Math.hypot(camera.position.x - x, camera.position.z - z);
-    const lead = Math.min(3.6, reach * .55);
+    // Tilt toward the player even when both the ceiling and wall limit travel.
+    const lead = Math.min(3.6, reach * .55) * (1 - smoothstep(this.pitch, .48, 1.18));
     camera.lookAt(x - dx * lead, 1.65, z - dz * lead);
     camera.updateMatrixWorld();
 
@@ -1157,11 +1217,18 @@ export class RoboticsFoundryScene {
     for (const bay of this.bays.values()) {
       bay.machine.root.visible = !blocks(bay.housing);
       const signCenter = bay.root.position.clone().add(bay.sign.position);
-      const angle = Math.atan2(camera.position.x - signCenter.x, camera.position.z - signCenter.z);
-      bay.sign.rotation.y = angle;
+      const facing = Math.atan2(camera.position.x - signCenter.x, camera.position.z - signCenter.z);
+      // Ease the front row toward the wall axis while keeping side and reverse views readable.
+      const front = bay.center.y >= DEPTH / 2;
+      const angle = front ? facing - .2 * Math.sin(2 * facing) : facing;
+      const elevation = Math.atan2(camera.position.y - signCenter.y,
+        Math.hypot(camera.position.x - signCenter.x, camera.position.z - signCenter.z));
+      bay.sign.rotation.set(-clamp(elevation, -.18, front ? .12 : .24), angle, 0, "YXZ");
+      const { frameWidth, frameHeight } = bay.sign;
+      const depth = .14 + frameHeight * Math.abs(Math.sin(bay.sign.rotation.x));
       const signBox = new THREE.Box3().setFromCenterAndSize(signCenter,
-        new THREE.Vector3(FRAME_WIDTH * Math.abs(Math.cos(angle)) + .14, FRAME_HEIGHT,
-          FRAME_WIDTH * Math.abs(Math.sin(angle)) + .14));
+        new THREE.Vector3(frameWidth * Math.abs(Math.cos(angle)) + depth, frameHeight + .04,
+          frameWidth * Math.abs(Math.sin(angle)) + depth));
       bay.sign.visible = !this.overlaysOpen && !blocks(signBox);
     }
   }
@@ -1217,13 +1284,14 @@ export class RoboticsFoundryScene {
   private bindEvents() {
     const options = { signal: this.events.signal };
     const canvas = this.renderer.domElement;
-    const controls = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
+    const moveKeys = ["KeyW", "KeyA", "KeyS", "KeyD"];
+    const controls = new Set([...moveKeys, "ShiftLeft", "ShiftRight", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
     window.addEventListener("keydown", e => {
       if (!this.inputEnabled || !controls.has(e.code) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
       if (e.code.startsWith("Arrow")) e.preventDefault();
       this.keys.add(e.code);
-      this.player.path = [];
+      if (moveKeys.includes(e.code)) this.player.path = [];
     }, options);
     window.addEventListener("keyup", e => this.keys.delete(e.code), options);
     window.addEventListener("blur", () => this.cancelInput(), options);
@@ -1285,6 +1353,8 @@ export class RoboticsFoundryScene {
   }
 
   public teleportForTest(gx: number, gz: number, yaw = 0, distance = 10, pitch = .36): void {
+    this.cancelInput();
+    this.exit.reset();
     this.player.path = [];
     this.echo.path = [];
     this.player.pos.copy(this.safePoint(cell(gx, gz)));

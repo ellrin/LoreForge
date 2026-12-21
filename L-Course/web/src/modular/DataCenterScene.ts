@@ -42,9 +42,11 @@ export interface DataCenterCallbacks {
   onClickNpc: (npcId: string, bayId?: string) => void;
   onClickEcho: () => void;
   onMasterArrived?: (bayId: string, masterId: string) => void;
+  onExitToStreet?: () => void;
 }
 
 const CELL = 2, WIDTH = 20 * CELL, DEPTH = 16 * CELL, CEILING = 7.5;
+const EXIT_Z = 30.6;
 // The apron extends beyond the camera's orbit and the visible foreground at every zoom.
 const FLOOR_SIZE = 320;
 const DECK_X = 2.9, DECK_Z = 3, RACK_Z = -0.95;
@@ -93,6 +95,197 @@ function panel(parent: THREE.Object3D, material: THREE.Material, w: number, h: n
   return mesh;
 }
 
+function chamfered(width: number, height: number, depth: number, cut: number, bevel: number) {
+  const x = width / 2 - bevel, y = height / 2 - bevel;
+  const shape = new THREE.Shape([
+    point(-x + cut, -y), point(x - cut, -y), point(x, -y + cut), point(x, y - cut),
+    point(x - cut, y), point(-x + cut, y), point(-x, y - cut), point(-x, -y + cut),
+  ]);
+  shape.closePath();
+  return new THREE.ExtrudeGeometry(shape, {
+    depth: depth - 2 * bevel, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 1,
+  }).center();
+}
+
+// Both halls use the same type metrics and raised metal surround.
+export class InteriorHeader extends THREE.Group {
+  private readonly label: THREE.CanvasTexture;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+
+  constructor(width: number, height: number, accent: THREE.Material) {
+    super();
+    this.frameWidth = width + .16;
+    this.frameHeight = height + .16;
+    this.label = canvasMap(2560, Math.round(2560 * height / width));
+    const frame = chamfered(this.frameWidth, this.frameHeight, .14, .11, .014);
+    this.add(new THREE.Mesh(frame, metal(0x24394c, .41, .56)));
+    panel(this, flat(0xffffff, this.label), width, height, 0, 0, .073);
+    panel(this, accent, width - .13, .034, 0, height / 2 + .028, .074);
+  }
+
+  paint(code: string, title: string, dark: boolean, heightScale = 1) {
+    const canvas = this.label.image as HTMLCanvasElement;
+    const { width, height } = canvas;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = dark ? "#102239" : "#f7fbff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = dark ? "#f5fbff" : "#12263c";
+    const text = code + " · " + title;
+    ctx.font = "700 200px " + font;
+    const maxWidth = width * .958;
+    const size = Math.min(height * .8, 200 * maxWidth * heightScale / ctx.measureText(text).width);
+    ctx.font = "700 " + Math.floor(size) + "px " + font;
+    ctx.textAlign = "center";
+    const metrics = ctx.measureText(text);
+    const baseline = (height + metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+    ctx.fillText(text, width / 2, baseline, maxWidth);
+    this.label.needsUpdate = true;
+  }
+}
+
+// Batch only the exposed edges. Each hall or removable bay owns its two finishes.
+export class InteriorLinework {
+  private stencil?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  private readonly cool = new THREE.LineBasicMaterial({
+    transparent: true, opacity: .46, depthWrite: false, toneMapped: false,
+  });
+  private readonly warm = new THREE.LineBasicMaterial({
+    transparent: true, opacity: .38, depthWrite: false, toneMapped: false,
+  });
+
+  applyTheme(dark: boolean) {
+    this.cool.color.setHex(dark ? 0x5ce1ff : 0x2563eb);
+    this.warm.color.setHex(dark ? 0xfcd34d : 0x2563eb);
+  }
+
+  private lines(parent: THREE.Object3D, material: THREE.LineBasicMaterial, vertices: number[]) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
+    parent.add(new THREE.LineSegments(geometry, material));
+  }
+
+  hall(back: THREE.Group, sides: THREE.Group[], ceiling: THREE.Group, south?: THREE.Group) {
+    for (const wall of south ? [back, south] : [back]) {
+      const vertices = [];
+      for (let x = 0; x <= WIDTH; x += 4) {
+        vertices.push(x, wall === south ? 1.24 : 1.04, .135, x, 6.96, .135);
+      }
+      this.lines(wall, this.cool, vertices);
+    }
+    sides.forEach((side, i) => {
+      const x = i ? -.182 : .182;
+      this.lines(side, this.cool, [x, 7.18, 0, x, 7.18, DEPTH]);
+    });
+    if (south) {
+      const ribs = [];
+      for (let z = 0; z <= DEPTH; z += 4) ribs.push(.16, 7.402, z, WIDTH - .16, 7.402, z);
+      this.lines(ceiling, this.warm, ribs);
+    }
+  }
+
+  sideWalls(sides: THREE.Group[], finish: THREE.Material, industrial = false) {
+    const seam = metal(0x2b3c4f, .26, .65);
+    const trim = metal(industrial ? 0x8294a2 : 0x93aabe, .65, .44);
+    const trough = flat(industrial ? 0x90a9b9 : 0xa8cbd9);
+    const mullion = chamfered(.14, .14, 6.48, .03, .005);
+    sides.forEach((side, index) => {
+      const parts = new Parts(), dir = index ? -1 : 1;
+      side.position.x = index * WIDTH;
+      parts.box(seam, .08, CEILING, DEPTH, 0, CEILING / 2, DEPTH / 2);
+      const posts = new THREE.InstancedMesh(mullion, trim, DEPTH / 2 + 1);
+      for (let z = 0; z <= DEPTH; z += 2) {
+        posts.setMatrixAt(z / 2, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(dir * .103, 3.78, z));
+        if (z === DEPTH) break;
+        const split = industrial ? 2.15 : 1.32;
+        parts.box(finish, .074, split - .58, 1.81, dir * .072, (split + .54) / 2, z + 1);
+        parts.box(finish, .056, 6.97 - split, 1.81, dir * .064, (7.01 + split) / 2, z + 1);
+        if (industrial) parts.box(trim, .048, .065, 1.82, dir * .117, split - .061, z + 1);
+      }
+      side.add(posts);
+      parts.box(trim, .115, .44, DEPTH, dir * .089, .265, DEPTH / 2);
+      for (const y of [.09, .46]) parts.box(seam, .035, .036, DEPTH, dir * .154, y, DEPTH / 2);
+      parts.box(seam, .22, .49, DEPTH, dir * .065, 7.255, DEPTH / 2);
+      parts.box(trim, .25, .082, DEPTH, dir * .08, 7.07, DEPTH / 2);
+      parts.box(trough, .03, .072, DEPTH, dir * .162, 7.18, DEPTH / 2);
+      parts.mount(side);
+    });
+  }
+
+  deck(parent: THREE.Group, halfWidth: number, halfDepth: number) {
+    const top = new THREE.PlaneGeometry(halfWidth * 2, halfDepth * 2);
+    const edge = new THREE.LineSegments(new THREE.EdgesGeometry(top), this.cool);
+    top.dispose();
+    edge.rotation.x = -Math.PI / 2;
+    edge.position.y = .094;
+    parent.add(edge);
+  }
+
+  uprights(parent: THREE.Group, xs: number[], bottom: number, top: number, z: number) {
+    this.lines(parent, this.warm, xs.flatMap(x => [x, bottom, z, x, top, z]));
+  }
+
+  threshold(parent: THREE.Scene, x: number) {
+    // Draw at 4x resolution. Only the stencil shrinks, the crossing spans the whole aisle.
+    const map = canvasMap(960, 248);
+    const ctx = map.image.getContext("2d")!;
+    ctx.scale(4, 4);
+    ctx.fillStyle = "#1c2b3b";
+    ctx.fillRect(0, 0, 240, 62);
+    ctx.strokeStyle = "#71889a";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(.5, .5, 239, 61);
+    ctx.font = "600 26px " + font;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#d3dfe7";
+    ctx.fillText("返回學院大道", 120, 23);
+    ctx.beginPath();
+    ctx.moveTo(108, 43);
+    ctx.lineTo(120, 50);
+    ctx.lineTo(132, 43);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#a0b7c6";
+    ctx.stroke();
+    const material = flat(0xffffff, map);
+    material.transparent = true;
+    material.depthWrite = false;
+    material.opacity = .52;
+    this.stencil = new THREE.Mesh(new THREE.PlaneGeometry(2.4, .62), material);
+    this.stencil.position.set(x, .012, EXIT_Z + .31);
+    this.stencil.rotation.x = -Math.PI / 2;
+    parent.add(this.stencil);
+  }
+
+  updateThreshold(pos: Point) {
+    if (!this.stencil) return;
+    const distance = Math.hypot(pos.x - this.stencil.position.x, pos.y - EXIT_Z);
+    this.stencil.material.opacity = .52 + .22 * (1 - smoothstep(distance, 0, 4)) ** 2;
+  }
+}
+
+export class SouthExit {
+  private exitArmed = false;
+  private armAt = performance.now() + 900;
+
+  constructor(readonly centerX: number) {}
+
+  reset() {
+    this.exitArmed = false;
+    this.armAt = performance.now() + 900;
+  }
+
+  crossed(previousZ: number, pos: Point, moving: boolean, now: number) {
+    // Only a walking step across the north edge counts. Waiting on the strip,
+    // sliding sideways or teleporting onto it cannot fire or re-arm the exit.
+    if (previousZ < EXIT_Z && (moving || now >= this.armAt)) this.exitArmed = true;
+    if (!this.exitArmed || !moving || pos.y <= previousZ || pos.y < EXIT_Z) return false;
+    if (pos.x < this.centerX - 2.6 || pos.x > this.centerX + 2.6) return false;
+    this.exitArmed = false;
+    return true;
+  }
+}
+
 // Keep the fine mechanical details in a single draw per finish.
 class Parts {
   private batches = new Map<THREE.Material, THREE.Matrix4[]>();
@@ -117,8 +310,8 @@ function release(group: THREE.Object3D) {
   const resources = new Set<{ dispose(): void }>();
   group.traverse(obj => {
     if (obj instanceof THREE.InstancedMesh) resources.add(obj);
-    if (obj instanceof THREE.Mesh) resources.add(obj.geometry);
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) resources.add(obj.geometry);
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Sprite) {
       const material = obj.material;
       resources.add(material);
       if (material.map) resources.add(material.map);
@@ -133,12 +326,18 @@ function floorTexture() {
   const map = canvasMap(256, 256);
   const ctx = map.image.getContext("2d")!;
   const matte = ctx.createLinearGradient(0, 0, 256, 256);
-  matte.addColorStop(0, "#ffffff");
-  matte.addColorStop(1, "#fbfcfd");
+  matte.addColorStop(0, "#f9fbfc");
+  matte.addColorStop(1, "#ebeff3");
   ctx.fillStyle = matte;
   ctx.fillRect(0, 0, 256, 256);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = "rgba(18, 28, 43, .10)";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(2, 2, 252, 3);
+  ctx.fillRect(2, 2, 3, 252);
+  ctx.fillStyle = "#46536327";
+  ctx.fillRect(3, 251, 250, 3);
+  ctx.fillRect(251, 3, 3, 250);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "rgba(18, 28, 43, .24)";
   ctx.strokeRect(0, 0, 256, 256);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(FLOOR_SIZE / 1.25, FLOOR_SIZE / 1.25);
@@ -341,17 +540,25 @@ function makeTag(name: string) {
   return tag;
 }
 
+function sensorRing() {
+  const step = Math.PI / 6;
+  const arc = new THREE.RingGeometry(1.26, 1.304, 12, 1, .036, step - .072);
+  const ring = new THREE.InstancedMesh(arc, flat(0xffffff), 12);
+  for (let i = 0; i < 12; i++) ring.setMatrixAt(i, new THREE.Matrix4().makeRotationZ(i * step));
+  return ring;
+}
+
 class Bay {
   readonly root = new THREE.Group();
+  private readonly lines = new InteriorLinework();
   readonly steel = metal(0xa9bacc);
   readonly deck = metal(0x506782, .46, .46);
   readonly trim = flat(0xffffff);
   readonly glow = flat(0xffffff);
   readonly racks: THREE.Group;
-  readonly sign = new THREE.Group();
-  readonly label = canvasMap(1584, 288);
+  readonly sign: InteriorHeader;
   readonly indicator = flat(0xffffff);
-  readonly ring = new THREE.Mesh(new THREE.RingGeometry(1.24, 1.33, 96), flat(0xffffff));
+  readonly ring = sensorRing();
   readonly front = flat(0xffffff, canvasMap(384, 768));
   readonly center: Point;
   readonly footprint: THREE.Box2;
@@ -368,12 +575,34 @@ class Bay {
     this.obstacle = new THREE.Box2().setFromCenterAndSize(point(x, z + RACK_Z), point(5.8, 2.52));
     this.approach = point(x, z + 2.55);
     const deck = new Parts();
-    deck.box(this.deck, DECK_X * 2, .08, DECK_Z * 2, 0, .04, 0);
+    const plinth = new THREE.Mesh(chamfered(DECK_X * 2, DECK_Z * 2, .08, .21, .018), this.deck);
+    plinth.rotation.x = -Math.PI / 2;
+    plinth.position.y = .04;
+    this.root.add(plinth);
+    const occlusion = canvasMap(384, 384);
+    const under = occlusion.image.getContext("2d")!;
+    under.filter = "blur(8px)";
+    under.fillStyle = "#071421a6";
+    under.fillRect(22, 22, 340, 340);
+    const contact = flat(0xffffff, occlusion);
+    contact.transparent = true;
+    contact.depthWrite = false;
+    const shadePlane = panel(this.root, contact, 6.56, 6.78, 0, .006, 0);
+    shadePlane.rotation.x = -Math.PI / 2;
+    shadePlane.raycast = () => {}; // Shadows outside the footprint are walkable.
+    const inset = metal(0x1e3144, .38, .62);
     for (const side of [-1, 1]) {
-      deck.box(this.trim, 5.8, .052, .066, 0, .062, side * 2.97);
-      deck.box(this.trim, .066, .052, 5.9, side * 2.87, .062, 0);
-      deck.box(this.steel, 5.48, .008, .035, 0, .083, side * 2.8);
-      deck.box(this.steel, .035, .008, 5.6, side * 2.73, .083, 0);
+      deck.box(inset, 5.32, .014, .082, 0, .079, side * 2.927);
+      deck.box(inset, .082, .014, 5.52, side * 2.827, .079, 0);
+      deck.box(this.trim, 5.26, .01, .032, 0, .085, side * 2.927);
+      deck.box(this.trim, .032, .01, 5.46, side * 2.827, .085, 0);
+      deck.box(this.steel, 5.4, .008, .022, 0, .083, side * 2.8);
+      deck.box(this.steel, .022, .008, 5.6, side * 2.73, .083, 0);
+      // Return-air grilles set flush along the rack's service aisle.
+      deck.box(inset, 2.35, .008, .42, side * 1.32, .084, -2.31);
+      for (let i = -12; i <= 12; i++) {
+        deck.box(this.steel, .038, .006, .37, side * 1.32 + i * .09, .091, -2.31);
+      }
     }
     for (let i = -2; i <= 2; i++) {
       deck.box(this.steel, 5.45, .004, .01, 0, .081, i);
@@ -386,19 +615,20 @@ class Bay {
     const paint = glow.image.getContext("2d")!;
     paint.strokeStyle = "#ffffff";
     for (let i = 0; i < 18; i++) {
-      paint.globalAlpha = .39 * Math.exp(-i / 5);
+      paint.globalAlpha = .16 * Math.exp(-i / 5);
       paint.strokeRect(i + .5, i + .5, 255 - i * 2, 255 - i * 2);
     }
     this.glow.transparent = true;
     this.glow.blending = THREE.AdditiveBlending;
     this.glow.depthWrite = false;
-    panel(this.root, this.glow, 5.72, 5.92, 0, .09, 0).rotation.x = -Math.PI / 2;
+    panel(this.root, this.glow, 5.61, 5.81, 0, .09, 0).rotation.x = -Math.PI / 2;
     this.ring.rotation.x = -Math.PI / 2;
     this.ring.position.set(0, .098, 1.38);
     this.ring.material.transparent = true;
     this.ring.material.depthWrite = false;
     this.front.visible = false;
     this.racks = buildRacks(spec.rackStyle, this.steel, this.trim, this.front);
+    this.lines.uprights(this.racks, [-2.38, 2.38], .28, 2.5, .725);
     const shadowMap = canvasMap(256, 128);
     const shade = flat(0xffffff, shadowMap);
     const ctx = shadowMap.image.getContext("2d")!;
@@ -408,13 +638,15 @@ class Bay {
     shade.transparent = true;
     shade.depthWrite = false;
     panel(this.racks, shade, 5.7, 2.6, 0, .091, 0).rotation.x = -Math.PI / 2;
-    this.sign.position.set(0, 2.95, RACK_Z + .42);
+    // Seat the front headers lower and closer to the rack lip to expose the rear decks.
+    const rear = z < DEPTH / 2;
+    const scale = rear ? 1.65 : 1.12;
+    const insetZ = rear ? .42 : .68;
+    this.sign = new InteriorHeader(3.24 * scale, (rear ? .57 : .48) * scale, this.indicator);
+    this.sign.position.set(0, (rear ? 2.69 : 2.62) + this.sign.frameHeight / 2, RACK_Z + insetZ);
     const frame = new Parts();
-    frame.box(this.steel, 3.3, .62, .12, 0, 0, 0);
-    for (const side of [-1, 1]) frame.box(this.steel, .10, .14, .12, side * 1.46, -.34, 0);
-    frame.mount(this.sign);
-    panel(this.sign, flat(0xffffff, this.label), 3.24, .57, 0, 0, .065);
-    panel(this.sign, this.indicator, .11, .57, -1.565, 0, .07);
+    for (const side of [-1, 1]) frame.box(this.steel, .115, .16, .13, side * 1.46, 2.63, insetZ);
+    frame.mount(this.racks);
     this.root.add(this.racks, this.sign, this.ring);
   }
 
@@ -430,14 +662,15 @@ class Bay {
     this.front.visible = true;
   }
 
-  pulse(strength: number) {
+  pulse(strength: number, focus: number) {
     if (!this.ring.visible) return;
-    this.indicator.color.setRGB(1, .05 + .38 * strength, .025);
+    this.indicator.color.setRGB(1, .25 + .17 * strength, .046);
     this.ring.material.color.copy(this.indicator.color);
-    this.ring.material.opacity = .48 + .42 * strength;
+    this.ring.material.opacity = .28 + focus * (.32 + .12 * strength);
   }
 
   refresh(dark: boolean) {
+    this.lines.applyTheme(dark);
     this.deck.color.setHex(dark ? 0x52647b : 0x97aabd);
     this.steel.color.setHex(dark ? 0x9cacbe : 0xe7effa);
     const { status, accentHex, code, title } = this.spec;
@@ -446,16 +679,8 @@ class Bay {
     this.glow.color.copy(this.trim.color);
     this.indicator.color.copy(this.trim.color);
     this.ring.visible = status === "alert";
-    this.pulse(.5);
-    const ctx = this.label.image.getContext("2d")!;
-    ctx.fillStyle = dark ? "#102239" : "#f7fbff";
-    ctx.fillRect(0, 0, 1584, 288);
-    ctx.fillStyle = dark ? "#f5fbff" : "#12263c";
-    ctx.font = "bold 196px " + font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(code + " · " + title, 818, 144, 1460);
-    this.label.needsUpdate = true;
+    this.pulse(.5, 0);
+    this.sign.paint(code, title, dark);
   }
 }
 
@@ -611,7 +836,9 @@ export class DataCenterScene {
   private readonly back = new THREE.Group();
   private readonly sides = [new THREE.Group(), new THREE.Group()];
   private readonly ceiling = new THREE.Group();
-  private readonly architectural = metal(0x64778c, .35);
+  private readonly lines = new InteriorLinework();
+  private readonly exit = new SouthExit(WIDTH / 2);
+  private readonly architectural = metal(0x64778c, .32, .63);
   private readonly leds = flat(0xe5f8ff);
   // Bake the matte finish so the overhead lights cannot wash out the light-mode seams.
   private readonly floor = flat(0xffffff, floorTexture());
@@ -627,6 +854,7 @@ export class DataCenterScene {
   private castApi?: Cast;
   private outfitId = "academy-cadet";
   private activeBayId: string | null = null;
+  private selectedBayId: string | null = null;
   private dark = true;
   private yaw = 0;
   private distance = 11.2;
@@ -700,27 +928,20 @@ export class DataCenterScene {
     const rim = metal(0xb5c6d6);
     const seam = metal(0x42566b);
     const glazing = new Parts();
-    panel(this.back, flat(0xffffff, this.sky), 40, 6, 20, 4, 0);
+    const skylineFace = flat(0xd1d1d1, this.sky);
+    const monitorFace = flat(0xffffff, this.display);
+    skylineFace.color.multiplyScalar(.82);
+    monitorFace.color.multiplyScalar(.82);
+    panel(this.back, skylineFace, 40, 6, 20, 4, 0);
     glazing.box(this.architectural, 40, 1, .14, 20, .5, 0);
     glazing.box(this.architectural, 40, .5, .14, 20, 7.25, 0);
     for (let x = 0; x <= 40; x += 4) glazing.box(rim, .085, 6, .12, x, 4, .06);
     for (const y of [1, 7]) glazing.box(this.leds, 40, .045, .06, 20, y, .12);
     glazing.box(seam, 11.78, 2.58, .22, 20, 4.55, .28);
     glazing.box(rim, 11.6, 2.4, .1, 20, 4.55, .43);
-    panel(this.back, flat(0xffffff, this.display), 11.5, 2.3, 20, 4.55, .49);
+    panel(this.back, monitorFace, 11.5, 2.3, 20, 4.55, .49);
     glazing.mount(this.back);
-    this.sides.forEach((side, index) => {
-      const parts = new Parts();
-      side.position.x = index * WIDTH;
-      const dir = index ? -1 : 1;
-      parts.box(seam, .08, CEILING, DEPTH, 0, CEILING / 2, 16);
-      for (let z = 1; z < DEPTH; z += 2) {
-        parts.box(this.architectural, .12, 6.7, 1.98, dir * .045, 3.78, z);
-        parts.box(rim, .15, 6.7, .06, dir * .062, 3.78, z - .94);
-      }
-      for (const y of [.43, 5.7, 7.1]) parts.box(this.leds, .04, .048, 32, dir * .14, y, 16);
-      parts.mount(side);
-    });
+    this.lines.sideWalls(this.sides, this.architectural);
     const overhead = new Parts();
     panel(this.ceiling, this.architectural, WIDTH, DEPTH, 20, CEILING, 16).rotation.x = Math.PI / 2;
     for (let z = 0; z <= 32; z += 4) overhead.box(seam, 40, .085, .11, 20, 7.45, z);
@@ -729,16 +950,15 @@ export class DataCenterScene {
       light.position.set(x, 7.1, 16);
       this.scene.add(light);
       this.lights.push(light);
-      for (const offset of [-.42, .42]) {
-        overhead.box(rim, .49, .12, 32, x + offset, 7.36, 16);
-        for (let z = 2; z < DEPTH; z += 4) overhead.box(this.leds, .33, .055, 3.88, x + offset, 7.28, z);
-      }
     }
     overhead.mount(this.ceiling);
+    this.lines.hall(this.back, this.sides, this.ceiling);
+    this.lines.threshold(this.scene, this.exit.centerX);
   }
 
   public applyTheme(dark: boolean): void {
     this.dark = dark;
+    this.lines.applyTheme(dark);
     this.scene.background = new THREE.Color(dark ? 0x7492ab : 0xcfe4f3);
     this.ambient.intensity = dark ? 1.15 : 1.38;
     this.hemi.color.setHex(dark ? 0xdbeafe : 0xfff8ea);
@@ -772,6 +992,7 @@ export class DataCenterScene {
   }
 
   private clearFacility() {
+    this.selectedBayId = null;
     release(this.conduits);
     this.bays.forEach(bay => release(bay.root));
     this.residents.forEach(actor => actor.dispose());
@@ -784,6 +1005,7 @@ export class DataCenterScene {
 
   public loadFacility(bays: DataCenterBaySpec[], npcs: DataCenterNpcSpec[]): void {
     this.clearFacility();
+    this.exit.reset();
     for (const spec of bays) {
       const bay = new Bay({ ...spec });
       bay.refresh(this.dark);
@@ -800,6 +1022,7 @@ export class DataCenterScene {
       // Keep masters by the deck corners in the aisle, clear of the next row's signs.
       if (spec.role === "master" && bay && bay.footprint.distanceToPoint(home) < 1) {
         home.x = bay.center.x + Math.sign(home.x - bay.center.x) * (DECK_X + 1.7);
+        if (bay.spec.id === "bay-e-kuberay") home.x -= .95;
       }
       const actor = new Walker(this.safePoint(home), spec.name, { ...spec });
       this.residents.set(spec.id, actor);
@@ -818,22 +1041,23 @@ export class DataCenterScene {
     const map = canvasMap(64, 1);
     const ctx = map.image.getContext("2d")!;
     const glow = ctx.createLinearGradient(0, 0, 64, 0);
-    glow.addColorStop(0, "#38bdf800");
-    glow.addColorStop(.36, "#38bdf847");
-    glow.addColorStop(.38, "#72e7ffbf");
-    glow.addColorStop(.62, "#72e7ffbf");
-    glow.addColorStop(.64, "#38bdf847");
-    glow.addColorStop(1, "#38bdf800");
+    glow.addColorStop(0, "#778d9b");
+    glow.addColorStop(.08, "#293e50");
+    glow.addColorStop(.29, "#122737");
+    glow.addColorStop(.35, "#4187ac");
+    glow.addColorStop(.5, "#79d0ec");
+    glow.addColorStop(.65, "#4187ac");
+    glow.addColorStop(.71, "#122737");
+    glow.addColorStop(.93, "#213442");
+    glow.addColorStop(1, "#61778a");
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, 64, 1);
     const fiber = flat(0xffffff, map);
-    fiber.transparent = true;
-    fiber.depthWrite = false;
     // Keep the links outside the pickable bay roots and below the raised decks.
     for (const bay of this.bays.values()) {
       if (bay === hub) continue;
       const delta = bay.center.clone().sub(hub.center);
-      const strip = panel(this.conduits, fiber, .4, delta.length(), hub.center.x + delta.x / 2, .015, hub.center.y + delta.y / 2);
+      const strip = panel(this.conduits, fiber, .19, delta.length(), hub.center.x + delta.x / 2, .015, hub.center.y + delta.y / 2);
       strip.rotation.set(-Math.PI / 2, Math.atan2(delta.x, delta.y), 0, "YXZ");
     }
     this.scene.add(this.conduits);
@@ -979,7 +1203,10 @@ export class DataCenterScene {
   private updateActors(dt: number, now: number) {
     const player = this.player, echo = this.echo;
     const goal = player.path.at(-1);
+    const previousZ = player.pos.y;
     const moving = this.inputEnabled && this.movePlayer(dt);
+    if (this.exit.crossed(previousZ, player.pos, moving, now)) this.callbacks.onExitToStreet?.();
+    this.lines.updateThreshold(player.pos);
     if (goal && !player.path.length && player.pos.equals(goal) &&
         [...this.bays.values()].some(bay => bay.approach === goal)) {
       player.facing = Math.PI;
@@ -1048,7 +1275,9 @@ export class DataCenterScene {
     const lift = 3.25 * smoothstep(distance, 6, 11.2) * smoothstep(this.pitch, .13, .44);
     camera.position.set(x + Math.sin(this.yaw) * horizontal, 1.65 + lift + Math.sin(this.pitch) * distance,
       z + Math.cos(this.yaw) * horizontal);
-    camera.lookAt(x, 2.35 + lift * .78, z);
+    // Frame the sill below the player without losing the telemetry above the bays.
+    const entranceView = smoothstep(z, 24, 28.8) * smoothstep(Math.cos(this.yaw), .6, 1);
+    camera.lookAt(x, 2.35 + lift * (.78 - .25 * entranceView), z);
     // Shift the projection without rotating the walk controls or the picking ray.
     const w = this.host.clientWidth, h = this.host.clientHeight;
     if (drawer && w && h) {
@@ -1079,8 +1308,9 @@ export class DataCenterScene {
     };
     for (const bay of this.bays.values()) {
       const { x: bx, y: bz } = bay.center;
+      const top = bay.sign.position.y + bay.sign.frameHeight / 2;
       const box = new THREE.Box3().setFromCenterAndSize(
-        new THREE.Vector3(bx, 1.6, bz + RACK_Z), new THREE.Vector3(5.65, 3.3, 1.87));
+        new THREE.Vector3(bx, top / 2, bz + RACK_Z), new THREE.Vector3(5.65, top, 1.87));
       bay.racks.visible = !blocks(box);
       // Reverse the face for a rear approach while the posts stay on the rack.
       bay.sign.rotation.y = camera.position.z < bz + bay.sign.position.z ? Math.PI : 0;
@@ -1119,9 +1349,14 @@ export class DataCenterScene {
     if (hit.actor === "echo") this.callbacks.onClickEcho();
     else if (hit.actor) {
       const npc = this.residents.get(hit.actor)!;
-      this.callbacks.onClickNpc(hit.actor, npc.arrived ?? npc.spec?.bayId);
-    } else if (hit.bay) this.callbacks.onSelectBay(hit.bay);
-    else if (hit.floor) {
+      const bayId = npc.arrived ?? npc.spec?.bayId;
+      this.selectedBayId = bayId ?? null;
+      this.callbacks.onClickNpc(hit.actor, bayId);
+    } else if (hit.bay) {
+      this.selectedBayId = hit.bay;
+      this.callbacks.onSelectBay(hit.bay);
+    } else if (hit.floor) {
+      this.selectedBayId = null;
       this.player.path = this.path(this.player.pos, hit.floor);
       this.callbacks.onSelectBay(null);
     }
@@ -1203,12 +1438,15 @@ export class DataCenterScene {
 
   public setOverlaysOpen(open: boolean): void {
     this.overlaysOpen = open;
+    if (!open) this.selectedBayId = null;
     this.updateTags(performance.now());
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
 
   public teleportForTest(gx: number, gz: number, yaw = 0, distance = 10, pitch = .36): void {
+    this.cancelInput();
+    this.exit.reset();
     this.player.path = [];
     this.echo.path = [];
     this.player.pos.copy(this.safePoint(cell(gx, gz)));
@@ -1249,7 +1487,12 @@ export class DataCenterScene {
     this.lastTime = now;
     this.updateActors(dt, now);
     const pulse = .5 + .5 * Math.sin(now * .0045);
-    this.bays.forEach(bay => bay.pulse(pulse));
+    for (const bay of this.bays.values()) {
+      if (!bay.ring.visible) continue;
+      const distance = bay.footprint.distanceToPoint(this.player.pos);
+      const selected = this.drawerOpen && bay.spec.id === this.selectedBayId;
+      bay.pulse(pulse, selected ? 1 : 1 - smoothstep(distance, 0, 4));
+    }
     if (now - this.lastTelemetry > 80) {
       telemetry(this.display, now / 1000, this.dark);
       this.lastTelemetry = now;
