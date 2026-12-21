@@ -16,6 +16,51 @@ import {
 } from "./lectureSeminars";
 import { ProfessorPortrait3D } from "./ProfessorPortrait3D";
 import { DocSchematicVisual } from "./DocSchematicVisual";
+import { loreVoice } from "./voicePlayer";
+
+const STAGE_TAG_ZH: Record<string, string> = {
+  definition: "核心定義",
+  transition: "脈絡銜接",
+  lemma: "關鍵機制",
+  theorem: "核心結論",
+  command: "實戰指令",
+  architecture: "架構分工",
+  example: "實例解析",
+  warning: "常見陷阱",
+  pitfall: "常見陷阱",
+  summary: "本節小結",
+  motivation: "起源與痛點",
+};
+
+function localizeStageTag(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  return STAGE_TAG_ZH[key] ?? raw;
+}
+
+type BoardLineKind = "subhead" | "tree" | "code" | "note";
+
+function parseBoardLine(raw: string): { kind: BoardLineKind; text: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\[.+\]$/.test(trimmed)) {
+    return { kind: "subhead", text: trimmed.slice(1, -1).trim() };
+  }
+  if (/[├└│]/.test(raw)) {
+    return { kind: "tree", text: raw.replace(/\s*-+>\s*/g, " → ") };
+  }
+  if (trimmed.startsWith("#")) {
+    const cleaned = trimmed.replace(/^#+\s*/, "").replace(/\s*-+>\s*/g, " → ");
+    return cleaned ? { kind: "note", text: cleaned } : null;
+  }
+  if (
+    /^(\$\s|kubectl\b|ray\b|docker\b|helm\b|curl\b|apiVersion:|kind:|metadata:|spec:|status:|replicas:|containers:|image:|name:|ports:|resources:|limits:|requests:|selector:|template:|type:|clusterIP:|targetPort:|nodePort:|-\s+[a-zA-Z])/.test(
+      trimmed,
+    )
+  ) {
+    return { kind: "code", text: raw };
+  }
+  return { kind: "note", text: trimmed.replace(/\s*-+>\s*/g, " → ") };
+}
 
 function remapLatexColorsForLight(tex: string): string {
   return tex
@@ -156,6 +201,7 @@ interface DigitalLectureBoardProps {
   darkMode?: boolean;
   onToggleTheme?: () => void;
   onReturnToBay: () => void;
+  onCompleteCourse?: (courseId: string) => void;
   onActiveLectureChange?: (meta: {
     topicId: string;
     professorId: string;
@@ -355,6 +401,7 @@ export function DigitalLectureBoard({
   darkMode = true,
   onToggleTheme,
   onReturnToBay,
+  onCompleteCourse,
   onActiveLectureChange,
 }: DigitalLectureBoardProps) {
   const resolveKind = (topic?: string): "doc" | "math" => {
@@ -407,6 +454,19 @@ export function DigitalLectureBoard({
   const [params, setParams] = useState<Record<string, number>>(() => defaultParamsFor(mathLesson));
   const [referenceParams, setReferenceParams] = useState<Record<string, number>>(() => defaultParamsFor(mathLesson));
   const [probeX, setProbeX] = useState<number>(mathLesson.defaultProbeX);
+
+  // Voice narration (native lore-voice + browser fallback) & optional hands-free auto-lecture
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("lcourse.lecture.voice.v1");
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
+  const [autoAdvance, setAutoAdvance] = useState<boolean>(false);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
+  const autoAdvanceTimerRef = useRef<number | null>(null);
 
   // Voice & Raise-Hand Q&A state (inside Bottom-Right Professor Zone)
   const [askOpen, setAskOpen] = useState<boolean>(false);
@@ -630,12 +690,19 @@ export function DigitalLectureBoard({
   useEffect(() => {
     if (!visible || phase !== "class") return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if (e.target instanceof HTMLElement && e.target.closest("input,textarea,select")) return;
       if (e.code === "Space" || e.code === "ArrowRight") {
         e.preventDefault();
+        if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "BUTTON") {
+          document.activeElement.blur();
+        }
         setLiveAnswer(null);
         if (safeCueIdx < cues.length - 1) setCueIdx((i) => Math.min(cues.length - 1, i + 1));
-        else setPhase("afterclass");
+        else {
+          onCompleteCourse?.(activeCourseId);
+          setPhase("afterclass");
+        }
       } else if (e.code === "ArrowLeft") {
         e.preventDefault();
         setLiveAnswer(null);
@@ -646,7 +713,7 @@ export function DigitalLectureBoard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, phase, safeCueIdx, cues.length, pickerOpen]);
+  }, [visible, phase, safeCueIdx, cues.length, pickerOpen, activeCourseId, onCompleteCourse]);
 
   // Ask Professor (via Mic speech-to-text OR keyboard) -> also silently records into auto-notes for post-class exam!
   const submitQuestion = async (rawQ: string) => {
@@ -798,10 +865,73 @@ export function DigitalLectureBoard({
     [afterClassQuizzes, quizAnswers],
   );
 
+  // Persist voice preference and observe real speaking state
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("lcourse.lecture.voice.v1", voiceEnabled ? "1" : "0");
+    } catch {
+      // ignore storage failure
+    }
+    if (!voiceEnabled) loreVoice.stop();
+  }, [voiceEnabled]);
+
+  useEffect(() => {
+    return loreVoice.onSpeakingChange(setIsSpeaking);
+  }, []);
+
+  // Speak professor's current line (or live Q&A reply) automatically whenever voice narration is enabled
+  useEffect(() => {
+    if (autoAdvanceTimerRef.current !== null) {
+      window.clearTimeout(autoAdvanceTimerRef.current);
+      autoAdvanceTimerRef.current = null;
+    }
+    if (!visible || phase !== "class" || !voiceEnabled || micListening) {
+      loreVoice.stop();
+      return;
+    }
+    const textToSpeak = liveAnswer
+      ? liveAnswer.answer === "思考中…"
+        ? ""
+        : liveAnswer.answer
+      : displayedProfessorLine;
+    if (!textToSpeak) return;
+
+    void loreVoice.speak(textToSpeak, activeProf.id, {
+      onEnd: () => {
+        if (!liveAnswer && autoAdvance && safeCueIdx < cues.length - 1) {
+          autoAdvanceTimerRef.current = window.setTimeout(() => {
+            setCueIdx((i) => Math.min(cues.length - 1, i + 1));
+          }, 750);
+        }
+      },
+    });
+    return () => {
+      if (autoAdvanceTimerRef.current !== null) {
+        window.clearTimeout(autoAdvanceTimerRef.current);
+        autoAdvanceTimerRef.current = null;
+      }
+      loreVoice.stop();
+    };
+  }, [
+    visible,
+    phase,
+    voiceEnabled,
+    micListening,
+    liveAnswer,
+    displayedProfessorLine,
+    activeProf.id,
+    autoAdvance,
+    safeCueIdx,
+    cues.length,
+  ]);
+
   const handleAdvance = () => {
     setLiveAnswer(null);
     if (!isLastCue) setCueIdx((i) => Math.min(cues.length - 1, i + 1));
-    else setPhase("afterclass");
+    else {
+      onCompleteCourse?.(activeCourseId);
+      setPhase("afterclass");
+    }
   };
 
   return (
@@ -866,6 +996,24 @@ export function DigitalLectureBoard({
         <div className="zen-topbar-right">
           {phase === "class" && (
             <>
+              <button
+                type="button"
+                className={`zen-top-btn zen-voice-btn${voiceEnabled ? " is-on" : ""}`}
+                aria-pressed={voiceEnabled}
+                onClick={() => setVoiceEnabled((v) => !v)}
+              >
+                {voiceEnabled ? "語音講課：開" : "語音講課：關"}
+              </button>
+              {voiceEnabled && (
+                <button
+                  type="button"
+                  className={`zen-top-btn${autoAdvance ? " is-on" : ""}`}
+                  aria-pressed={autoAdvance}
+                  onClick={() => setAutoAdvance((v) => !v)}
+                >
+                  {autoAdvance ? "自動連播：開" : "自動連播"}
+                </button>
+              )}
               <span className="zen-progress-whisper">
                 第 {safeCueIdx + 1} / {cues.length} 句
               </span>
@@ -873,7 +1021,10 @@ export function DigitalLectureBoard({
                 <button
                   type="button"
                   className="zen-top-btn"
-                  onClick={() => setPhase("afterclass")}
+                  onClick={() => {
+                    onCompleteCourse?.(activeCourseId);
+                    setPhase("afterclass");
+                  }}
                 >
                   課後複習
                 </button>
@@ -899,13 +1050,19 @@ export function DigitalLectureBoard({
           >
             {courseKind === "doc" ? (
               <div className="zen-doc-manuscript">
+                <div className="zen-board-eyebrow">
+                  <span>黑板講義</span>
+                  <span className="zen-dot-sep" aria-hidden="true">·</span>
+                  <span>跟著 {activeProf.name} 逐段精讀</span>
+                </div>
                 {docLesson.beats.map((bt, bIdx) => {
                   const isActiveBeat = bIdx === activeCue.beatIdx;
+                  const rawLines = bt.monitorCode.split("\n");
                   const isTight =
                     isActiveBeat &&
                     activeCue.focusScope === "tight" &&
                     bt.highlightLines.length > 0 &&
-                    bt.highlightLines.length < bt.monitorCode.split("\n").length;
+                    bt.highlightLines.length < rawLines.length;
                   return (
                     <article
                       key={bt.id}
@@ -924,7 +1081,9 @@ export function DigitalLectureBoard({
                         <span>{cleanMonitorHeader(bt.monitorTitle)}</span>
                       </div>
                       <div className="zen-manuscript-lines">
-                        {bt.monitorCode.split("\n").map((lineText, lIdx) => {
+                        {rawLines.map((lineText, lIdx) => {
+                          const parsed = parseBoardLine(lineText);
+                          if (!parsed) return null;
                           const lineNo = lIdx + 1;
                           const isHiLine = bt.highlightLines.includes(lineNo);
                           const lineCls = !isActiveBeat
@@ -937,9 +1096,15 @@ export function DigitalLectureBoard({
                                 ? " is-line-accent"
                                 : "";
                           return (
-                            <div key={lineNo} className={`zen-manuscript-row${lineCls}`}>
-                              <span className="zen-line-no">{lineNo}</span>
-                              <code className="zen-line-text">{lineText || " "}</code>
+                            <div key={lineNo} className={`zen-manuscript-row is-kind-${parsed.kind}${lineCls}`}>
+                              {parsed.kind === "note" && <span className="zen-note-bullet" aria-hidden="true">•</span>}
+                              {parsed.kind === "code" ? (
+                                <code className="zen-line-text is-code">{parsed.text}</code>
+                              ) : (
+                                <span className={`zen-line-text is-${parsed.kind}`}>
+                                  <RichMathText text={parsed.text} />
+                                </span>
+                              )}
                             </div>
                           );
                         })}
@@ -1109,12 +1274,28 @@ export function DigitalLectureBoard({
                   initials={activeProf.initials}
                   accentHex={activeProf.accentHex}
                   listening={micListening}
-                  speaking={!liveAnswer}
+                  speaking={isSpeaking || (!liveAnswer && voiceEnabled)}
                 />
                 <div className="zen-prof-meta">
                   <strong className="zen-prof-name">{activeProf.name}</strong>
-                  <span className="zen-prof-tag">{activeCue.stageTag}</span>
+                  <span className="zen-prof-tag">
+                    {localizeStageTag(activeCue.stageTag)}
+                    {isSpeaking ? " · 語音講課中" : ""}
+                  </span>
                 </div>
+                {voiceEnabled && !askOpen && (
+                  <button
+                    type="button"
+                    className="zen-replay-btn"
+                    title="重聽這一句"
+                    onClick={() => {
+                      const txt = liveAnswer ? liveAnswer.answer : displayedProfessorLine;
+                      void loreVoice.speak(txt, activeProf.id);
+                    }}
+                  >
+                    重聽
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`zen-mic-btn${micListening ? " listening" : ""}${askOpen ? " active" : ""}`}
@@ -1216,7 +1397,7 @@ export function DigitalLectureBoard({
                   className={askOpen ? "zen-top-btn" : "zen-next-btn"}
                   onClick={handleAdvance}
                 >
-                  {isLastCue ? "完成課程 · 課後複習 →" : "繼續 →"}
+                  {isLastCue ? "完成講課 · 課後複習 →" : "下一句（空白鍵）→"}
                 </button>
               </div>
             </div>

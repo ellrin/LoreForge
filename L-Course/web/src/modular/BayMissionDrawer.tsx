@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { DataCenterBaySpec, DataCenterNpcSpec } from "./DataCenterScene";
 import { getMasterNpc, getMissionsForBay, type DataCenterStageMission } from "./k8sMasteryData";
 
@@ -70,6 +71,25 @@ export function BayMissionDrawer({
     onUpdateStageProgress(current.stageId, idx + 1, step.output);
   };
 
+  // Spacebar (IME-safe via e.code) advances the next troubleshooting step or verifies completion
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.code !== "Space") return;
+      if (e.target instanceof HTMLElement && e.target.closest("input,textarea,select")) return;
+      e.preventDefault();
+      if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "BUTTON") {
+        document.activeElement.blur();
+      }
+      if (completedSteps < current.steps.length) {
+        handleStep(completedSteps);
+      } else {
+        onCompleteMission(current);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [current, completedSteps]);
+
   return (
     <aside className="bay-mission-drawer lore-reticle-panel" aria-label={`${bay.code} ${bay.title} 機櫃實戰`}>
       <div className="bay-drawer-head" style={{ borderLeftColor: bay.accentHex }}>
@@ -131,7 +151,7 @@ export function BayMissionDrawer({
             className="secondary-btn master-lecture-btn"
             onClick={() => onOpenLecture(current.lectureTopicId)}
           >
-            前往數位講堂看雙黑板推導 →
+            前往數位講堂聽原理解說 →
           </button>
         </div>
       )}
@@ -164,7 +184,7 @@ export function BayMissionDrawer({
             className="primary-btn bay-primary-full"
             onClick={() => onCompleteMission(current)}
           >
-            {isDone ? "已完成修復（再次演練）" : "驗證修復並點亮機櫃綠燈"}
+            {isDone ? "已完成修復 · 再次演練（空白鍵）" : "驗證修復並點亮機櫃綠燈（空白鍵）"}
           </button>
         ) : masterWalkState !== "arrived" ? (
           <div className="bay-help-row">
@@ -183,7 +203,7 @@ export function BayMissionDrawer({
               className="secondary-btn"
               onClick={() => onOpenLecture(current.lectureTopicId)}
             >
-              開雙黑板講堂
+              前往數位講堂
             </button>
           </div>
         ) : null}

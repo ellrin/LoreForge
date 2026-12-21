@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 crs-server = { path = "../../crates/crs-server" }
 lore-home.workspace = true
+lore-voice.workspace = true
 dirs.workspace = true
 axum.workspace = true
 tauri = { version = "2", features = [] }

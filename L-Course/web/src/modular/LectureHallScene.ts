@@ -824,6 +824,12 @@ export class LectureHallScene {
     wash.renderOrder = -1;
     this.sides.forEach((wall, i) => buildSide(wall, i ? 1 : -1, this.f));
     buildEnvelope(this.roof, this.south, this.f);
+    // Add matching illuminated inward-facing exit sign right above the auditorium's south double doors
+    const southSignHolder = new THREE.Group();
+    southSignHolder.position.set(0, 0, 11.75);
+    southSignHolder.rotation.y = Math.PI;
+    this.south.add(southSignHolder);
+    this.threshold.exitPortal(southSignHolder, 0, 4.46, .22, true);
     this.seats.forEach((wing, i) => buildSeats(wing, this.f, i ? 1 : -1));
     buildStage(this.north, this.f);
     this.boards = [mountBoard(this.north, -5.3, this.f, this.main), mountBoard(this.north, 5.3, this.f, this.aux)];
@@ -885,34 +891,7 @@ export class LectureHallScene {
     this.stageLight.intensity = dark ? 22 : 14;
     this.renderer.toneMapping = dark ? THREE.NoToneMapping : THREE.LinearToneMapping;
     this.renderer.toneMappingExposure = dark ? 1 : .82;
-    // Repaint South Exit floor stencil so Light Mode stays calm architectural mist instead of dark charcoal slab
-    const map = this.exitMatMesh?.material.map as THREE.CanvasTexture | undefined;
-    if (map) {
-      const ctx = (map.image as HTMLCanvasElement).getContext("2d")!;
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, 960, 248);
-      ctx.scale(4, 4);
-      ctx.fillStyle = dark ? "#1c2b3b" : "#e5e0d4";
-      ctx.fillRect(0, 0, 240, 62);
-      ctx.strokeStyle = dark ? "#71889a" : "#7b8a97";
-      ctx.lineWidth = 1.2;
-      ctx.strokeRect(.6, .6, 238.8, 60.8);
-      ctx.font = "600 24px " + font;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = dark ? "#d3dfe7" : "#344657";
-      ctx.fillText("返回學院大道", 120, 23);
-      ctx.beginPath();
-      ctx.moveTo(108, 43);
-      ctx.lineTo(120, 50);
-      ctx.lineTo(132, 43);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = dark ? "#a0b7c6" : "#5a6e80";
-      ctx.stroke();
-      ctx.restore();
-      map.needsUpdate = true;
-    }
+    // South exit floor stencil & overhead portal sign both repaint cleanly via this.threshold.applyTheme(dark)
   }
 
   public setInputEnabled(enabled: boolean): void {

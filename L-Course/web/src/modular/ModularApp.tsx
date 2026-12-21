@@ -17,7 +17,7 @@ import {
 } from "./blueprintData";
 import { BayMissionDrawer } from "./BayMissionDrawer";
 import { CampusStreetScene, type CampusFacilityId } from "./CampusStreetScene";
-import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
+import { DataCenterScene, type DataCenterBaySpec, type NearbyInteractTarget } from "./DataCenterScene";
 import { DigitalLectureBoard } from "./DigitalLectureBoard";
 import { HomeBaseView } from "./HomeBaseView";
 import { LECTURE_PROFESSORS, LectureHallScene } from "./LectureHallScene";
@@ -46,8 +46,10 @@ import {
   PROFESSION_OUTFITS,
   buildDistrictQuests,
   type NpcOption,
+  type QuestStepAction,
 } from "./rpgData";
 import { BUILDING_STAGES, DISTRICT_REVIEW_CARDS, type TacticalStepDef } from "./stageCatalog";
+import { loreVoice } from "./voicePlayer";
 
 const SYSTEMS_STEPS: TacticalStepDef[] = [
   {
@@ -188,9 +190,19 @@ export function ModularApp() {
   const [dcBays, setDcBays] = useState<DataCenterBaySpec[]>(DATACENTER_BAYS);
   const [robBays, setRobBays] = useState<DataCenterBaySpec[]>(ROBOTICS_BAYS);
   const [activeBayId, setActiveBayId] = useState<string | null>(null);
+  const [nearbyTarget, setNearbyTarget] = useState<NearbyInteractTarget | null>(null);
   const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [completedDcStageIds, setCompletedDcStageIds] = useState<string[]>([]);
+  const [completedLectureIds, setCompletedLectureIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem("lcourse.completed.lectures.v1");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [masterWalkState, setMasterWalkState] = useState<"idle" | "walking" | "arrived">("idle");
   const [arrivedMasterName, setArrivedMasterName] = useState<string | null>(null);
   const [bayStepProgressByStage, setBayStepProgressByStage] = useState<Record<string, number>>({});
@@ -265,6 +277,19 @@ export function ModularApp() {
     districtIdRef.current = districtId;
   }, [districtId]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("lcourse.completed.lectures.v1", JSON.stringify(completedLectureIds));
+    } catch {
+      // ignore storage failure
+    }
+  }, [completedLectureIds]);
+
+  useEffect(() => {
+    setNearbyTarget(null);
+    loreVoice.stop();
+  }, [view]);
+
   const activeDistrict = useMemo(
     () => districts.find((d) => d.id === districtId) ?? districts[0] ?? null,
     [districts, districtId],
@@ -286,11 +311,6 @@ export function ModularApp() {
       : SYSTEMS_STEPS;
   const dialogueScenario =
     dynamicBuildingStage?.dialogue ?? DISTRICT_DIALOGUES[districtId] ?? DISTRICT_DIALOGUES["k8s-campaign"];
-  const manualEntries = DISTRICT_MANUAL_ENTRIES[districtId] ?? DISTRICT_MANUAL_ENTRIES["k8s-campaign"];
-  const farBridges = DISTRICT_FAR_BRIDGES[districtId] ?? DISTRICT_FAR_BRIDGES["k8s-campaign"];
-  const quests = buildDistrictQuests(districtId, talkedToMentor, inspectedRoles.length, stageCleared);
-  const primaryBuildingName = blueprint?.buildings[0]?.title ?? activeDistrict?.buildings[0]?.title ?? "首棟建築";
-
   // Single source of truth for due review count: matches exact alert markers across the Academy Map!
   const totalDueReviews = useMemo(() => {
     return districts.reduce((sum, d) => {
@@ -298,6 +318,11 @@ export function ModularApp() {
       return sum + d.buildings.filter((b) => b.powerState === "alert").length;
     }, 0);
   }, [districts, stageClearedByDistrict]);
+
+  const manualEntries = DISTRICT_MANUAL_ENTRIES[districtId] ?? DISTRICT_MANUAL_ENTRIES["k8s-campaign"];
+  const farBridges = DISTRICT_FAR_BRIDGES[districtId] ?? DISTRICT_FAR_BRIDGES["k8s-campaign"];
+  const quests = buildDistrictQuests(districtId, completedLectureIds, completedDcStageIds, totalDueReviews);
+  const primaryBuildingName = blueprint?.buildings[0]?.title ?? activeDistrict?.buildings[0]?.title ?? "首棟建築";
 
   const clearedDistrictCount = useMemo(
     () => districts.filter((d) => stageClearedByDistrict[d.id]).length,
@@ -449,6 +474,9 @@ export function ModularApp() {
         setMasterWalkState("arrived");
         setArrivedMasterName(npc?.name ?? "技術大師");
       },
+      onNearbyTargetChange: (target) => {
+        setNearbyTarget(target);
+      },
       onExitToStreet: () => exitToStreetFrom("datacenter"),
     });
     dcSceneRef.current = dc;
@@ -501,6 +529,9 @@ export function ModularApp() {
         const npc = ROBOTICS_NPCS.find((n) => n.id === masterId);
         setMasterWalkState("arrived");
         setArrivedMasterName(npc?.name ?? "機器人大師");
+      },
+      onNearbyTargetChange: (target) => {
+        setNearbyTarget(target);
       },
       onExitToStreet: () => exitToStreetFrom("robotics"),
     });
@@ -680,6 +711,158 @@ export function ModularApp() {
     setOverlay("none");
     setView("lecture");
   };
+
+  const handleCompleteLecture = (courseId: string) => {
+    setCompletedLectureIds((prev) => (prev.includes(courseId) ? prev : [...prev, courseId]));
+  };
+
+  const handleQuestAction = (action: QuestStepAction) => {
+    setOverlay("none");
+    if (action.kind === "review") {
+      setOverlay("review");
+      return;
+    }
+    if (action.kind === "lecture") {
+      handleOpenLecture(action.targetId, true);
+      return;
+    }
+    if (action.kind === "datacenter-bay") {
+      setSelectedMissionId(null);
+      setMasterWalkState("idle");
+      setArrivedMasterName(null);
+      if (view === "datacenter") {
+        dcSceneRef.current?.walkToBay(action.targetId);
+        setSelectedBayId(action.targetId);
+      } else {
+        setView("datacenter");
+        setSelectedBayId(action.targetId);
+      }
+      return;
+    }
+    if (action.kind === "robotics-bay") {
+      setSelectedMissionId(null);
+      setMasterWalkState("idle");
+      setArrivedMasterName(null);
+      if (view === "robotics") {
+        robSceneRef.current?.walkToBay(action.targetId);
+        setSelectedBayId(action.targetId);
+      } else {
+        setView("robotics");
+        setSelectedBayId(action.targetId);
+      }
+    }
+  };
+
+  const handleInteractWithFacilityNpc = (npcId: string, isRoboticsHall: boolean, bayId?: string) => {
+    const npcList = isRoboticsHall ? ROBOTICS_NPCS : DATACENTER_NPCS;
+    const npc = npcList.find((n) => n.id === npcId);
+    const targetBayId = bayId ?? npc?.bayId ?? (isRoboticsHall ? "bay-r1-brain" : "bay-a-control");
+    setOverlay("none");
+    setSelectedBayId(targetBayId);
+    setSelectedMissionId(null);
+    if (npc?.role === "master" || npc?.role === "senior") {
+      setMasterWalkState("arrived");
+      setArrivedMasterName(npc.name);
+      const missions = isRoboticsHall ? getRoboticsMissionsForBay(targetBayId) : getMissionsForBay(targetBayId);
+      const firstHint = missions[0]?.masterSocraticHint;
+      if (firstHint) {
+        const profId = npc.id.includes("ion") ? "ion" : npc.id.includes("tedrake") ? "tedrake" : "kelsey";
+        void loreVoice.speak(firstHint, profId);
+      }
+    } else {
+      setMasterWalkState("idle");
+      setArrivedMasterName(null);
+      const missions = isRoboticsHall ? getRoboticsMissionsForBay(targetBayId) : getMissionsForBay(targetBayId);
+      const cry = missions[0]?.juniorCry;
+      if (cry) void loreVoice.speak(cry, "echo");
+    }
+  };
+
+  // Global 3D Spacebar (IME-safe via e.code) to talk to nearby NPCs, enter facilities, or open bays!
+  useEffect(() => {
+    if (overlay !== "none") return;
+    if (view === "lecture" && lectureFocused) return;
+    if ((view === "datacenter" || view === "robotics") && selectedBayId) return;
+    if (view !== "street" && view !== "lecture" && view !== "datacenter" && view !== "robotics") return;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
+      e.preventDefault();
+      if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "BUTTON") {
+        document.activeElement.blur();
+      }
+
+      if (view === "street") {
+        const recFacilityId: CampusFacilityId =
+          districtId === "robotics-control" || activeDistrict?.domain === "robotics" ? "robotics" : "lecture";
+        streetSceneRef.current?.walkToFacility(nearFacilityId ?? recFacilityId);
+        return;
+      }
+
+      if (view === "lecture") {
+        const nearProf = nearProfessorId
+          ? LECTURE_PROFESSORS.find((p) => p.id === nearProfessorId) ?? null
+          : null;
+        if (nearProf && nearProf.defaultTopicId !== lectureTopicId) {
+          setLectureTopicId(nearProf.defaultTopicId);
+          setLectureTopicSeq((s) => s + 1);
+        }
+        setLectureFocused(true);
+        return;
+      }
+
+      if (view === "datacenter") {
+        if (nearbyTarget?.kind === "npc") {
+          handleInteractWithFacilityNpc(nearbyTarget.id, false, nearbyTarget.bayId);
+          return;
+        }
+        if (nearbyTarget?.kind === "bay") {
+          setSelectedBayId(nearbyTarget.id);
+          return;
+        }
+        const recBay =
+          (districtId === "kuberay-campaign" ? dcBays.find((b) => b.id === "bay-e-kuberay") : null) ??
+          dcBays.find((b) => b.status === "alert") ??
+          dcBays.find((b) => b.status !== "cleared") ??
+          dcBays[0];
+        if (recBay) setSelectedBayId(recBay.id);
+        return;
+      }
+
+      if (view === "robotics") {
+        if (nearbyTarget?.kind === "npc") {
+          handleInteractWithFacilityNpc(nearbyTarget.id, true, nearbyTarget.bayId);
+          return;
+        }
+        if (nearbyTarget?.kind === "bay") {
+          setSelectedBayId(nearbyTarget.id);
+          return;
+        }
+        const recBay =
+          robBays.find((b) => b.status === "alert") ??
+          robBays.find((b) => b.status !== "cleared") ??
+          robBays[0];
+        if (recBay) setSelectedBayId(recBay.id);
+      }
+    };
+
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    view,
+    overlay,
+    lectureFocused,
+    selectedBayId,
+    nearFacilityId,
+    nearProfessorId,
+    nearbyTarget,
+    districtId,
+    activeDistrict?.domain,
+    lectureTopicId,
+    dcBays,
+    robBays,
+  ]);
 
   const handleCompleteDcMission = (mission: DataCenterStageMission) => {
     const nextCompleted = completedDcStageIds.includes(mission.stageId)
@@ -1172,7 +1355,7 @@ export function ModularApp() {
               className="hud-btn hud-btn-primary hud-next-cta"
               onClick={() => streetSceneRef.current?.walkToFacility(targetFacilityId)}
             >
-              前往{FACILITY_TITLES[targetFacilityId]} →
+              前往{FACILITY_TITLES[targetFacilityId]}（空白鍵）→
             </button>
           </aside>
         )}
@@ -1180,23 +1363,8 @@ export function ModularApp() {
         {overlay === "quest" && (
           <QuestPanel
             quests={quests}
-            isIndoors={false}
-            talkedToMentor={masterWalkState === "arrived" || talkedToMentor}
-            stageCleared={completedDcStageIds.length > 0 || stageCleared}
-            primaryBuildingName="超級運算機房"
             onClose={() => setOverlay("none")}
-            onWalkIntoBuilding={() => {
-              setOverlay("none");
-              streetSceneRef.current?.walkToFacility("datacenter");
-            }}
-            onStartDialogue={() => {
-              setOverlay("none");
-              streetSceneRef.current?.walkToFacility("datacenter");
-            }}
-            onOpenConsole={() => {
-              setOverlay("none");
-              streetSceneRef.current?.walkToFacility("datacenter");
-            }}
+            onExecuteAction={handleQuestAction}
           />
         )}
 
@@ -1354,7 +1522,7 @@ export function ModularApp() {
                               : "Russ Tedrake · 機器人 PID 控制"
                         }`}
                   </strong>
-                  <span className="hud-next-sub">點講台教授可換題，或直接開始上課</span>
+                  <span className="hud-next-sub">點講台教授換題，或按空白鍵直接開始講課</span>
                 </div>
                 <button
                   type="button"
@@ -1368,7 +1536,7 @@ export function ModularApp() {
                     setLectureFocused(true);
                   }}
                 >
-                  {nearProf ? `與 ${nearProf.name} 上課` : "聚焦黑板上課"}
+                  {nearProf ? `與 ${nearProf.name} 上課（空白鍵）` : "開始聽講（空白鍵）"}
                 </button>
               </aside>
             )}
@@ -1376,23 +1544,8 @@ export function ModularApp() {
             {overlay === "quest" && (
               <QuestPanel
                 quests={quests}
-                isIndoors={true}
-                talkedToMentor={talkedToMentor}
-                stageCleared={completedDcStageIds.length > 0 || stageCleared}
-                primaryBuildingName="數位講堂 · 主黑板講台"
                 onClose={() => setOverlay("none")}
-                onWalkIntoBuilding={() => {
-                  setOverlay("none");
-                  lectureSceneRef.current?.walkToPodium("tedrake");
-                }}
-                onStartDialogue={() => {
-                  setOverlay("none");
-                  setLectureFocused(true);
-                }}
-                onOpenConsole={() => {
-                  setOverlay("none");
-                  setLectureFocused(true);
-                }}
+                onExecuteAction={handleQuestAction}
               />
             )}
 
@@ -1513,6 +1666,7 @@ export function ModularApp() {
               setLectureTopicId(meta.topicId);
               lectureSceneRef.current?.setActiveLecturePreview(meta);
             }}
+            onCompleteCourse={handleCompleteLecture}
             onReturnToBay={() => {
               if (lectureReturnView === "street") {
                 setLectureFocused(false);
@@ -1626,16 +1780,36 @@ export function ModularApp() {
           <aside className="hud-next-dock" aria-label="工位任務起點">
             <div className="hud-next-copy">
               <strong className="hud-next-title">
-                建議起點：{recRobBay.code} · {recRobBay.title}
+                {nearbyTarget?.kind === "npc"
+                  ? `靠近角色：${nearbyTarget.label}`
+                  : nearbyTarget?.kind === "bay"
+                    ? `靠近工位：${nearbyTarget.label}`
+                    : `建議起點：${recRobBay.code} · ${recRobBay.title}`}
               </strong>
-              <span className="hud-next-sub">點擊工位或工程師開啟實戰排查</span>
+              <span className="hud-next-sub">
+                {nearbyTarget?.kind === "npc"
+                  ? "按空白鍵直接與角色對話並展開排查 · WASD 移動"
+                  : "靠近 NPC 或工位按空白鍵互動 · WASD 移動"}
+              </span>
             </div>
             <button
               type="button"
               className="hud-btn hud-btn-primary hud-next-cta"
-              onClick={() => setSelectedBayId(recRobBay.id)}
+              onClick={() => {
+                if (nearbyTarget?.kind === "npc") {
+                  handleInteractWithFacilityNpc(nearbyTarget.id, true, nearbyTarget.bayId);
+                } else if (nearbyTarget?.kind === "bay") {
+                  setSelectedBayId(nearbyTarget.id);
+                } else {
+                  setSelectedBayId(recRobBay.id);
+                }
+              }}
             >
-              進入 {recRobBay.code} →
+              {nearbyTarget?.kind === "npc"
+                ? "對話（空白鍵）→"
+                : nearbyTarget?.kind === "bay"
+                  ? "檢查工位（空白鍵）→"
+                  : `進入 ${recRobBay.code}（空白鍵）→`}
             </button>
           </aside>
         )}
@@ -1659,30 +1833,18 @@ export function ModularApp() {
             onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
             onOpenLecture={(topicId) => handleOpenLecture(topicId)}
             onCompleteMission={handleCompleteDcMission}
-            onClose={() => setSelectedBayId(null)}
+            onClose={() => {
+              loreVoice.stop();
+              setSelectedBayId(null);
+            }}
           />
         )}
 
         {overlay === "quest" && (
           <QuestPanel
             quests={quests}
-            isIndoors={true}
-            talkedToMentor={masterWalkState === "arrived" || talkedToMentor}
-            stageCleared={completedDcStageIds.some((id) => id.startsWith("rob-"))}
-            primaryBuildingName="1 號工位 · 大腦中控與 RL 模擬區"
             onClose={() => setOverlay("none")}
-            onWalkIntoBuilding={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-r1-brain");
-            }}
-            onStartDialogue={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-r1-brain");
-            }}
-            onOpenConsole={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-r1-brain");
-            }}
+            onExecuteAction={handleQuestAction}
           />
         )}
 
@@ -1851,16 +2013,36 @@ export function ModularApp() {
           <aside className="hud-next-dock" aria-label="機櫃任務起點">
             <div className="hud-next-copy">
               <strong className="hud-next-title">
-                建議起點：{recDcBay.code} · {recDcBay.title}
+                {nearbyTarget?.kind === "npc"
+                  ? `靠近角色：${nearbyTarget.label}`
+                  : nearbyTarget?.kind === "bay"
+                    ? `靠近機櫃：${nearbyTarget.label}`
+                    : `建議起點：${recDcBay.code} · ${recDcBay.title}`}
               </strong>
-              <span className="hud-next-sub">點擊機櫃或工程師展開排查，或 WASD 移動</span>
+              <span className="hud-next-sub">
+                {nearbyTarget?.kind === "npc"
+                  ? "按空白鍵直接與角色對話並展開排查 · WASD 移動"
+                  : "靠近 NPC 或機櫃按空白鍵互動 · WASD 移動"}
+              </span>
             </div>
             <button
               type="button"
               className="hud-btn hud-btn-primary hud-next-cta"
-              onClick={() => setSelectedBayId(recDcBay.id)}
+              onClick={() => {
+                if (nearbyTarget?.kind === "npc") {
+                  handleInteractWithFacilityNpc(nearbyTarget.id, false, nearbyTarget.bayId);
+                } else if (nearbyTarget?.kind === "bay") {
+                  setSelectedBayId(nearbyTarget.id);
+                } else {
+                  setSelectedBayId(recDcBay.id);
+                }
+              }}
             >
-              檢查 {recDcBay.code} →
+              {nearbyTarget?.kind === "npc"
+                ? "對話（空白鍵）→"
+                : nearbyTarget?.kind === "bay"
+                  ? "檢查機櫃（空白鍵）→"
+                  : `檢查 ${recDcBay.code}（空白鍵）→`}
             </button>
           </aside>
         )}
@@ -1883,7 +2065,10 @@ export function ModularApp() {
             onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
             onOpenLecture={(topicId) => handleOpenLecture(topicId)}
             onCompleteMission={handleCompleteDcMission}
-            onClose={() => setSelectedBayId(null)}
+            onClose={() => {
+              loreVoice.stop();
+              setSelectedBayId(null);
+            }}
           />
         )}
 
@@ -1891,23 +2076,8 @@ export function ModularApp() {
         {overlay === "quest" && (
           <QuestPanel
             quests={quests}
-            isIndoors={true}
-            talkedToMentor={masterWalkState === "arrived" || talkedToMentor}
-            stageCleared={completedDcStageIds.length > 0 || stageCleared}
-            primaryBuildingName="A 區 · 控制平面叢集"
             onClose={() => setOverlay("none")}
-            onWalkIntoBuilding={() => {
-              setOverlay("none");
-              dcSceneRef.current?.walkToBay("bay-a-control");
-            }}
-            onStartDialogue={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-a-control");
-            }}
-            onOpenConsole={() => {
-              setOverlay("none");
-              setSelectedBayId("bay-a-control");
-            }}
+            onExecuteAction={handleQuestAction}
           />
         )}
 
@@ -2079,17 +2249,8 @@ export function ModularApp() {
       {overlay === "quest" && (
         <QuestPanel
           quests={quests}
-          isIndoors={Boolean(buildingTitle)}
-          talkedToMentor={talkedToMentor}
-          stageCleared={stageCleared}
-          primaryBuildingName={primaryBuildingName}
           onClose={() => setOverlay("none")}
-          onWalkIntoBuilding={() => {
-            setOverlay("none");
-            sceneRef.current?.walkToBuilding(0);
-          }}
-          onStartDialogue={() => setOverlay("dialogue")}
-          onOpenConsole={() => setOverlay("console")}
+          onExecuteAction={handleQuestAction}
         />
       )}
 

@@ -5211,6 +5211,45 @@ body,
   gap: 18px;
 }
 
+.zen-board-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 8px;
+  border-bottom: 1px solid var(--zen-border);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--zen-ink-muted);
+  letter-spacing: 0.02em;
+}
+
+.zen-top-btn.is-on {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.zen-replay-btn {
+  appearance: none;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 99px;
+  border: 1px solid var(--zen-border-strong);
+  background: transparent;
+  color: var(--zen-ink-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.zen-replay-btn:hover {
+  color: var(--accent-text);
+  border-color: var(--accent-text);
+}
+
 .zen-doc-section {
   padding: 18px 22px;
   border-radius: 12px;
@@ -5264,20 +5303,36 @@ body,
 .zen-manuscript-lines {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 7px;
 }
 
 .zen-manuscript-row {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  gap: 10px;
   padding: 5px 12px;
   border-radius: 6px;
   border-left: 3px solid transparent;
   transition: opacity 240ms ease, background-color 240ms ease, border-color 240ms ease;
 }
 
-/* Soft focus inside active doc section: pure monospace block, NO per-line nested capsules! */
+.zen-manuscript-row.is-kind-subhead {
+  padding-top: 8px;
+  padding-bottom: 4px;
+}
+
+.zen-manuscript-row.is-kind-code {
+  background: color-mix(in srgb, var(--zen-ink) 5%, transparent);
+  border-left-color: color-mix(in srgb, var(--accent-text) 45%, transparent);
+}
+
+.zen-note-bullet {
+  color: var(--zen-spot-label);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* Soft focus inside active doc section */
 .zen-manuscript-row.is-line-soft {
   opacity: 0.68;
 }
@@ -5308,11 +5363,23 @@ body,
 }
 
 .zen-line-text {
-  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
-  font-size: 14.5px;
+  font-family: inherit;
+  font-size: 16px;
   line-height: 1.65;
   white-space: pre-wrap;
   color: var(--zen-ink);
+}
+
+.zen-line-text.is-subhead {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--zen-spot-label);
+}
+
+.zen-line-text.is-tree,
+.zen-line-text.is-code {
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 14.5px;
 }
 
 /* RIGHT GOLDEN COLUMN: Top 61.8% Visual Aid | Bottom 38.2% Professor & Q&A */
@@ -6075,4 +6142,59 @@ body,
   padding: 8px 15px;
   font-size: 13.5px;
   font-weight: 700;
+}
+
+/* Updated Quest Panel: live progress pill & clickable quest steps */
+.quest-head-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quest-progress-pill {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border-radius: 99px;
+  border: 1px solid var(--accent-text);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.quest-step-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.quest-step-btn:hover {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.quest-step-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.quest-step-go {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-text);
 }

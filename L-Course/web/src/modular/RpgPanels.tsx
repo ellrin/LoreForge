@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ITEM_CATALOG,
   ITEM_CATEGORIES,
@@ -10,49 +10,30 @@ import {
   type NpcDialogueScenario,
   type NpcOption,
   type QuestDef,
+  type QuestStepAction,
 } from "./rpgData";
 
 /* =========================================================================
- * 1. Quest Log Panel (任務日誌 — 零套娃、零重複鍵、動態對準下一步未完成項目)
+ * 1. Quest Log Panel (任務日誌 — 即時連動講堂、機房、工廠與複習真實進度)
  * ========================================================================= */
 interface QuestPanelProps {
   quests: QuestDef[];
-  isIndoors: boolean;
-  talkedToMentor: boolean;
-  stageCleared: boolean;
-  primaryBuildingName: string;
   onClose: () => void;
-  onWalkIntoBuilding: () => void;
-  onStartDialogue: () => void;
-  onOpenConsole: () => void;
+  onExecuteAction: (action: QuestStepAction) => void;
 }
 
 export function QuestPanel({
   quests,
-  isIndoors,
-  talkedToMentor,
-  stageCleared,
-  primaryBuildingName,
   onClose,
-  onWalkIntoBuilding,
-  onStartDialogue,
-  onOpenConsole,
+  onExecuteAction,
 }: QuestPanelProps) {
   const [filter, setFilter] = useState<"main" | "other">("main");
   const filtered = quests.filter((q) => (filter === "main" ? q.kind === "main" : q.kind !== "main"));
   const activeQuest = filtered[0] ?? quests[0];
 
-  // Context-aware single next-step action — NEVER sends player backwards or bypasses walking indoors!
-  const nextAction = (() => {
-    if (stageCleared) return null;
-    if (!isIndoors) {
-      return { label: `走進${primaryBuildingName}`, onClick: onWalkIntoBuilding };
-    }
-    if (!talkedToMentor) {
-      return { label: "請教導師", onClick: onStartDialogue };
-    }
-    return { label: "開啟全息操作台", onClick: onOpenConsole };
-  })();
+  const doneCount = activeQuest ? activeQuest.steps.filter((s) => s.done).length : 0;
+  const totalCount = activeQuest ? activeQuest.steps.length : 0;
+  const nextPending = activeQuest?.steps.find((s) => !s.done && s.action) ?? null;
 
   return (
     <>
@@ -72,7 +53,7 @@ export function QuestPanel({
             aria-pressed={filter === "main"}
             onClick={() => setFilter("main")}
           >
-            主線任務
+            主線進度
           </button>
           <button
             type="button"
@@ -80,30 +61,57 @@ export function QuestPanel({
             aria-pressed={filter === "other"}
             onClick={() => setFilter("other")}
           >
-            支線與警報
+            支線與複習
           </button>
         </div>
 
         {activeQuest ? (
           <div className="quest-body">
-            <h3 className="quest-title">{activeQuest.title}</h3>
-            <div className="quest-loc">地點：{activeQuest.location}</div>
+            <div className="quest-head-row">
+              <h3 className="quest-title">{activeQuest.title}</h3>
+              <span className="quest-progress-pill">
+                {doneCount} / {totalCount}
+              </span>
+            </div>
+            <div className="quest-loc">路線：{activeQuest.location}</div>
 
             <ul className="quest-steps">
               {activeQuest.steps.map((s) => (
                 <li key={s.id} className={s.done ? "quest-step done" : "quest-step"}>
-                  <span className="quest-mark" aria-hidden="true">
-                    {s.done ? "✓" : "○"}
-                  </span>
-                  <span>{s.label}</span>
+                  {s.action ? (
+                    <button
+                      type="button"
+                      className="quest-step-btn"
+                      onClick={() => onExecuteAction(s.action!)}
+                    >
+                      <span className="quest-mark" aria-hidden="true">
+                        {s.done ? "✓" : "○"}
+                      </span>
+                      <span className="quest-step-label">{s.label}</span>
+                      <span className="quest-step-go" aria-hidden="true">
+                        {s.done ? "重訪" : "前往 →"}
+                      </span>
+                    </button>
+                  ) : (
+                    <>
+                      <span className="quest-mark" aria-hidden="true">
+                        {s.done ? "✓" : "○"}
+                      </span>
+                      <span>{s.label}</span>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>
 
-            {nextAction ? (
+            {nextPending?.action ? (
               <div className="quest-actions">
-                <button type="button" className="primary-btn" onClick={nextAction.onClick}>
-                  {nextAction.label}
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => onExecuteAction(nextPending.action!)}
+                >
+                  {nextPending.action.ctaLabel} →
                 </button>
               </div>
             ) : (
@@ -520,6 +528,20 @@ export function NpcDialogueModal({
   const activeCitation = scholarCitation ?? picked?.citation ?? null;
   const isSolved = picked?.outcome === "correct";
 
+  // Spacebar advances solved NPC dialogue cleanly (Chinese IME safe via e.code)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.code !== "Space") return;
+      if (e.target instanceof HTMLElement && e.target.closest("input,textarea,select")) return;
+      if (isSolved) {
+        e.preventDefault();
+        onOpenConsole();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isSolved, onOpenConsole]);
+
   const handlePick = (opt: NpcOption) => {
     setScholarAnswer(null);
     setScholarCitation(opt.citation ?? null);
@@ -637,7 +659,7 @@ export function NpcDialogueModal({
 
           {isSolved && (
             <button type="button" className="primary-btn" onClick={onOpenConsole}>
-              前往全息操作台實作
+              前往實戰操作（空白鍵）
             </button>
           )}
         </div>

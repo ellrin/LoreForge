@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 import {
-  InteriorHeader, InteriorLinework, SouthExit, type DataCenterBaySpec, type DataCenterCallbacks, type DataCenterNpcSpec,
+  InteriorHeader, InteriorLinework, SouthExit,
+  type DataCenterBaySpec, type DataCenterCallbacks, type DataCenterNpcSpec, type NearbyInteractTarget,
 } from "./DataCenterScene";
 
 export type { DataCenterBaySpec, DataCenterCallbacks, DataCenterNpcSpec } from "./DataCenterScene";
@@ -783,6 +784,7 @@ export class RoboticsFoundryScene {
   private outfitId = "academy-cadet";
   private accentHex = "";
   private activeBayId: string | null = null;
+  private nearbyTargetKey: string | null = null;
   private dark = true;
   private yaw = 0;
   private distance = 11.3;
@@ -868,12 +870,20 @@ export class RoboticsFoundryScene {
     this.scene.add(south);
     south.rotation.y = Math.PI;
     const facade = new Parts();
+    const portalLocalX = WIDTH - this.exit.centerX;
     panel(south, flat(0xffffff, this.sky), WIDTH, 5.8, 20, 4.1, 0);
-    facade.box(this.architectural, WIDTH, 1.2, .1, 20, .6, 0);
-    facade.box(this.architectural, WIDTH, .5, .1, 20, 7.25, 0);
-    for (let x = 0; x <= WIDTH; x += 4) facade.box(rim, .11, 5.8, .16, x, 4.1, .05);
-    facade.box(this.leds, WIDTH, .05, .08, 20, 1.2, .12);
+    facade.box(this.architectural, Math.max(1, portalLocalX - 2.6), 1.2, .12, (portalLocalX - 2.6) / 2, .6, 0);
+    const rightSpan = Math.max(1, WIDTH - (portalLocalX + 2.6));
+    facade.box(this.architectural, rightSpan, 1.2, .12, portalLocalX + 2.6 + rightSpan / 2, .6, 0);
+    facade.box(this.architectural, WIDTH, .5, .12, 20, 7.25, 0);
+    for (let x = 0; x <= WIDTH; x += 4) {
+      if (Math.abs(x - portalLocalX) < 2.2) continue;
+      facade.box(rim, .11, 5.8, .16, x, 4.1, .05);
+    }
+    facade.box(this.leds, Math.max(1, portalLocalX - 2.7), .05, .08, (portalLocalX - 2.7) / 2, 1.2, .12);
+    facade.box(this.leds, Math.max(1, rightSpan - .1), .05, .08, portalLocalX + 2.65 + rightSpan / 2, 1.2, .12);
     facade.mount(south);
+    this.lines.exitPortal(south, portalLocalX);
 
     const overhead = new Parts();
     const module = this.atlas.tile(2, 3);
@@ -898,7 +908,7 @@ export class RoboticsFoundryScene {
       }
     }
     overhead.mount(this.ceiling);
-    this.lines.hall(this.back, this.sides, this.ceiling, south);
+    this.lines.hall(this.back, this.sides, this.ceiling, south, portalLocalX);
     this.lines.threshold(this.scene, this.exit.centerX);
   }
 
@@ -1163,6 +1173,34 @@ export class RoboticsFoundryScene {
       }
     }
     this.updateTags(now);
+    this.updateNearbyTarget();
+  }
+
+  private updateNearbyTarget() {
+    let best: NearbyInteractTarget | null = null;
+    let bestDist = 4.6;
+    for (const actor of this.residents.values()) {
+      const spec = actor.spec!;
+      const d = actor.pos.distanceTo(this.player.pos);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { kind: "npc", id: spec.id, label: spec.name, bayId: spec.bayId };
+      }
+    }
+    if (!best) {
+      let bestBayDist = 5.4;
+      for (const bay of this.bays.values()) {
+        const d = bay.center.distanceTo(this.player.pos);
+        if (d < bestBayDist) {
+          bestBayDist = d;
+          best = { kind: "bay", id: bay.spec.id, label: `${bay.spec.code} · ${bay.spec.title}`, bayId: bay.spec.id };
+        }
+      }
+    }
+    const key = best ? `${best.kind}:${best.id}` : null;
+    if (key === this.nearbyTargetKey) return;
+    this.nearbyTargetKey = key;
+    this.callbacks.onNearbyTargetChange?.(best);
   }
 
   private updateTags(now: number) {

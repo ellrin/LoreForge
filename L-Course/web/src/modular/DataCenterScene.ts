@@ -36,12 +36,20 @@ export interface DataCenterNpcSpec {
   };
 }
 
+export interface NearbyInteractTarget {
+  kind: "npc" | "bay";
+  id: string;
+  label: string;
+  bayId?: string;
+}
+
 export interface DataCenterCallbacks {
   onSelectBay: (bayId: string | null) => void;
   onActiveBayChange: (bayId: string | null) => void;
   onClickNpc: (npcId: string, bayId?: string) => void;
   onClickEcho: () => void;
   onMasterArrived?: (bayId: string, masterId: string) => void;
+  onNearbyTargetChange?: (target: NearbyInteractTarget | null) => void;
   onExitToStreet?: () => void;
 }
 
@@ -147,6 +155,8 @@ export class InteriorHeader extends THREE.Group {
 // Batch only the exposed edges. Each hall or removable bay owns its two finishes.
 export class InteriorLinework {
   private stencil?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  private portalSignMap?: THREE.CanvasTexture;
+  private dark = true;
   private readonly cool = new THREE.LineBasicMaterial({
     transparent: true, opacity: .46, depthWrite: false, toneMapped: false,
   });
@@ -155,8 +165,11 @@ export class InteriorLinework {
   });
 
   applyTheme(dark: boolean) {
+    this.dark = dark;
     this.cool.color.setHex(dark ? 0x5ce1ff : 0x2563eb);
     this.warm.color.setHex(dark ? 0xfcd34d : 0x2563eb);
+    this.paintThreshold(dark);
+    this.paintPortalSign(dark);
   }
 
   private lines(parent: THREE.Object3D, material: THREE.LineBasicMaterial, vertices: number[]) {
@@ -165,10 +178,11 @@ export class InteriorLinework {
     parent.add(new THREE.LineSegments(geometry, material));
   }
 
-  hall(back: THREE.Group, sides: THREE.Group[], ceiling: THREE.Group, south?: THREE.Group) {
+  hall(back: THREE.Group, sides: THREE.Group[], ceiling: THREE.Group, south?: THREE.Group, doorLocalX = WIDTH / 2) {
     for (const wall of south ? [back, south] : [back]) {
       const vertices = [];
       for (let x = 0; x <= WIDTH; x += 4) {
+        if (wall === south && Math.abs(x - doorLocalX) < 2.2) continue;
         vertices.push(x, wall === south ? 1.24 : 1.04, .135, x, 6.96, .135);
       }
       this.lines(wall, this.cool, vertices);
@@ -225,42 +239,122 @@ export class InteriorLinework {
     this.lines(parent, this.warm, xs.flatMap(x => [x, bottom, z, x, top, z]));
   }
 
-  threshold(parent: THREE.Scene, x: number) {
-    // Draw at 4x resolution. Only the stencil shrinks, the crossing spans the whole aisle.
-    const map = canvasMap(960, 248);
-    const ctx = map.image.getContext("2d")!;
+  private paintThreshold(dark: boolean) {
+    const map = this.stencil?.material.map as THREE.CanvasTexture | undefined;
+    if (!map) return;
+    const ctx = (map.image as HTMLCanvasElement).getContext("2d")!;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, 1024, 288);
     ctx.scale(4, 4);
-    ctx.fillStyle = "#1c2b3b";
-    ctx.fillRect(0, 0, 240, 62);
-    ctx.strokeStyle = "#71889a";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(.5, .5, 239, 61);
-    ctx.font = "600 26px " + font;
+    ctx.fillStyle = dark ? "#142233" : "#e8eff6";
+    ctx.fillRect(0, 0, 256, 72);
+    ctx.strokeStyle = dark ? "#5ce1ff" : "#2563eb";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, 254, 70);
+    // Double chevron pointing UP on canvas = SOUTH (+Z) toward the glass exit door
+    ctx.strokeStyle = dark ? "#5ce1ff" : "#2563eb";
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const y of [16, 25]) {
+      ctx.beginPath();
+      ctx.moveTo(114, y + 6);
+      ctx.lineTo(128, y);
+      ctx.lineTo(142, y + 6);
+      ctx.stroke();
+    }
+    ctx.font = "700 22px " + font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#d3dfe7";
-    ctx.fillText("返回學院大道", 120, 23);
-    ctx.beginPath();
-    ctx.moveTo(108, 43);
-    ctx.lineTo(120, 50);
-    ctx.lineTo(132, 43);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "#a0b7c6";
-    ctx.stroke();
+    ctx.fillStyle = dark ? "#eef6ff" : "#0f172a";
+    ctx.fillText("出口 · 返回學院大道", 128, 50);
+    ctx.restore();
+    map.needsUpdate = true;
+  }
+
+  private paintPortalSign(dark: boolean) {
+    const map = this.portalSignMap;
+    if (!map) return;
+    const ctx = (map.image as HTMLCanvasElement).getContext("2d")!;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, 1024, 224);
+    ctx.fillStyle = dark ? "#0f1e2e" : "#f1f6fb";
+    ctx.fillRect(0, 0, 1024, 224);
+    ctx.fillStyle = dark ? "#5ce1ff" : "#2563eb";
+    ctx.fillRect(0, 0, 1024, 14);
+    ctx.strokeStyle = dark ? "rgba(92,225,255,0.65)" : "rgba(37,99,235,0.48)";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, 1018, 218);
+    ctx.font = "700 84px " + font;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = dark ? "#f1f7ff" : "#0f172a";
+    ctx.fillText("出口 · 學院大道", 512, 120);
+    ctx.restore();
+    map.needsUpdate = true;
+  }
+
+  /** Mount an illuminated architectural glass airlock doorway + readable overhead sign on the south wall. */
+  exitPortal(southWall: THREE.Group, localX: number, signY = 4.18, faceSouthLocalZ = .26, signOnly = false) {
+    const frame = metal(0x283a4d, .62, .38);
+    if (!signOnly) {
+      const trim = metal(0x9fb8cc, .68, .32);
+      const glass = new THREE.MeshStandardMaterial({
+        color: 0x2c4b66,
+        metalness: .15,
+        roughness: .18,
+        transparent: true,
+        opacity: .42,
+      });
+      const beacon = flat(0x5ce1ff);
+      const parts = new Parts();
+      // Door jambs, lintel, and recessed double-leaf glass doors
+      for (const side of [-1, 1]) {
+        parts.box(frame, .32, 3.7, .38, localX + side * 2.55, 1.85, faceSouthLocalZ - .04);
+        parts.box(trim, .08, 3.6, .42, localX + side * 2.38, 1.8, faceSouthLocalZ - .02);
+        parts.box(glass, 2.26, 3.44, .06, localX + side * 1.15, 1.72, faceSouthLocalZ - .1);
+        parts.box(trim, .07, 1.05, .12, localX + side * .18, 1.55, faceSouthLocalZ - .04);
+      }
+      parts.box(frame, 5.44, .34, .42, localX, 3.68, faceSouthLocalZ - .02);
+      parts.box(beacon, 4.9, .055, .07, localX, 3.52, faceSouthLocalZ + .14);
+      parts.mount(southWall);
+    }
+
+    // Overhead inward-facing exit sign box (faces +localZ = world -Z, straight at player walking out)
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(4.2, .94, .18), frame);
+    housing.position.set(localX, signY, faceSouthLocalZ + .08);
+    southWall.add(housing);
+    this.portalSignMap = canvasMap(1024, 224);
+    this.paintPortalSign(this.dark);
+    const signPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.06, .84),
+      flat(0xffffff, this.portalSignMap),
+    );
+    signPlane.position.set(localX, signY, faceSouthLocalZ + .18);
+    southWall.add(signPlane);
+  }
+
+  threshold(parent: THREE.Scene, x: number) {
+    // Draw at 4x resolution and orient upright for a player walking SOUTH (+Z) toward the exit door.
+    const map = canvasMap(1024, 288);
     const material = flat(0xffffff, map);
     material.transparent = true;
     material.depthWrite = false;
-    material.opacity = .52;
-    this.stencil = new THREE.Mesh(new THREE.PlaneGeometry(2.4, .62), material);
-    this.stencil.position.set(x, .012, EXIT_Z + .31);
+    material.opacity = .84;
+    this.stencil = new THREE.Mesh(new THREE.PlaneGeometry(3.3, .92), material);
+    this.stencil.position.set(x, .016, EXIT_Z + .22);
     this.stencil.rotation.x = -Math.PI / 2;
+    this.stencil.rotation.z = Math.PI;
+    this.paintThreshold(this.dark);
     parent.add(this.stencil);
   }
 
   updateThreshold(pos: Point) {
     if (!this.stencil) return;
     const distance = Math.hypot(pos.x - this.stencil.position.x, pos.y - EXIT_Z);
-    this.stencil.material.opacity = .52 + .22 * (1 - smoothstep(distance, 0, 4)) ** 2;
+    this.stencil.material.opacity = .76 + .22 * (1 - smoothstep(distance, 0, 5)) ** 2;
   }
 }
 
@@ -836,13 +930,13 @@ export class DataCenterScene {
   private readonly back = new THREE.Group();
   private readonly sides = [new THREE.Group(), new THREE.Group()];
   private readonly ceiling = new THREE.Group();
+  private readonly south = new THREE.Group();
   private readonly lines = new InteriorLinework();
   private readonly exit = new SouthExit(WIDTH / 2);
   private readonly architectural = metal(0x64778c, .32, .63);
   private readonly leds = flat(0xe5f8ff);
   // Bake the matte finish so the overhead lights cannot wash out the light-mode seams.
   private readonly floor = flat(0xffffff, floorTexture());
-  private readonly entrance = new THREE.Group();
   private readonly conduits = new THREE.Group();
   private readonly sky = canvasMap(3072, 512);
   private readonly display = canvasMap(1280, 384);
@@ -854,6 +948,7 @@ export class DataCenterScene {
   private castApi?: Cast;
   private outfitId = "academy-cadet";
   private activeBayId: string | null = null;
+  private nearbyTargetKey: string | null = null;
   private selectedBayId: string | null = null;
   private dark = true;
   private yaw = 0;
@@ -917,11 +1012,6 @@ export class DataCenterScene {
     this.key.target.position.set(20, 0, 16);
     this.scene.add(this.ambient, this.hemi, this.key, this.key.target, this.back, ...this.sides, this.ceiling);
     panel(this.scene, this.floor, FLOOR_SIZE, FLOOR_SIZE, WIDTH / 2, 0, 22).rotation.x = -Math.PI / 2;
-    const apron = new Parts();
-    apron.box(metal(0x26364a, .25, .76), 64, .48, .7, WIDTH / 2, .24, 46);
-    apron.box(this.architectural, 64, .04, .73, WIDTH / 2, .49, 46);
-    apron.mount(this.entrance);
-    this.scene.add(this.entrance);
     this.atlas.onload = () => this.bays.forEach(bay => bay.updateFront(this.atlas));
     this.atlas.src = "/art-assets/atlases/atlas-datacenter-bright-4x4.png";
 
@@ -942,6 +1032,27 @@ export class DataCenterScene {
     panel(this.back, monitorFace, 11.5, 2.3, 20, 4.55, .49);
     glazing.mount(this.back);
     this.lines.sideWalls(this.sides, this.architectural);
+
+    // Complete South Curtain Wall + Illuminated Exit Airlock Portal (no endless void when turning south!)
+    const south = this.south;
+    south.position.set(WIDTH, 0, DEPTH);
+    south.rotation.y = Math.PI;
+    this.scene.add(south);
+    const southFacade = new Parts();
+    panel(south, skylineFace, WIDTH, 5.8, WIDTH / 2, 4.1, 0);
+    // Solid lower bulkhead on left & right of central exit doorway (leaving x in [17.4..22.6] open for glass doors)
+    southFacade.box(this.architectural, 17.4, 1.2, .14, 8.7, .6, 0);
+    southFacade.box(this.architectural, 17.4, 1.2, .14, 31.3, .6, 0);
+    southFacade.box(this.architectural, WIDTH, .5, .14, WIDTH / 2, 7.25, 0);
+    for (let x = 0; x <= WIDTH; x += 4) {
+      if (Math.abs(x - WIDTH / 2) < 2.2) continue;
+      southFacade.box(rim, .1, 5.8, .15, x, 4.1, .05);
+    }
+    southFacade.box(this.leds, 17.3, .05, .08, 8.65, 1.2, .12);
+    southFacade.box(this.leds, 17.3, .05, .08, 31.35, 1.2, .12);
+    southFacade.mount(south);
+    this.lines.exitPortal(south, WIDTH - this.exit.centerX);
+
     const overhead = new Parts();
     panel(this.ceiling, this.architectural, WIDTH, DEPTH, 20, CEILING, 16).rotation.x = Math.PI / 2;
     for (let z = 0; z <= 32; z += 4) overhead.box(seam, 40, .085, .11, 20, 7.45, z);
@@ -952,7 +1063,7 @@ export class DataCenterScene {
       this.lights.push(light);
     }
     overhead.mount(this.ceiling);
-    this.lines.hall(this.back, this.sides, this.ceiling);
+    this.lines.hall(this.back, this.sides, this.ceiling, south);
     this.lines.threshold(this.scene, this.exit.centerX);
   }
 
@@ -1245,6 +1356,34 @@ export class DataCenterScene {
       }
     }
     this.updateTags(now);
+    this.updateNearbyTarget();
+  }
+
+  private updateNearbyTarget() {
+    let best: NearbyInteractTarget | null = null;
+    let bestDist = 4.6;
+    for (const actor of this.residents.values()) {
+      const spec = actor.spec!;
+      const d = actor.pos.distanceTo(this.player.pos);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { kind: "npc", id: spec.id, label: spec.name, bayId: spec.bayId };
+      }
+    }
+    if (!best) {
+      let bestBayDist = 5.4;
+      for (const bay of this.bays.values()) {
+        const d = bay.center.distanceTo(this.player.pos);
+        if (d < bestBayDist) {
+          bestBayDist = d;
+          best = { kind: "bay", id: bay.spec.id, label: `${bay.spec.code} · ${bay.spec.title}`, bayId: bay.spec.id };
+        }
+      }
+    }
+    const key = best ? `${best.kind}:${best.id}` : null;
+    if (key === this.nearbyTargetKey) return;
+    this.nearbyTargetKey = key;
+    this.callbacks.onNearbyTargetChange?.(best);
   }
 
   private updateTags(now: number) {
@@ -1288,7 +1427,7 @@ export class DataCenterScene {
     } else if (camera.view?.enabled) camera.clearViewOffset();
     camera.updateMatrixWorld();
     this.back.visible = camera.position.z > .6;
-    this.entrance.visible = camera.position.z < 45.6;
+    this.south.visible = camera.position.z < DEPTH - .2;
     this.sides[0].visible = camera.position.x > .2;
     this.sides[1].visible = camera.position.x < WIDTH - .2;
     this.ceiling.visible = camera.position.y < 7.2;

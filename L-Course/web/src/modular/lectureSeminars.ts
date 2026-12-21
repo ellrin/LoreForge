@@ -970,10 +970,24 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
       const spRaw = String(turn.speaker ?? "");
       const speakerName = speakerMap[spRaw] ?? lecturer;
       const monTitle = String(turn.monitorTitle ?? `第 ${idx + 1} 段`);
+      const rawKind = String(turn.nodeKind ?? "逐段解說").trim();
+      const kindMap: Record<string, string> = {
+        definition: "核心定義",
+        transition: "脈絡銜接",
+        lemma: "關鍵機制",
+        theorem: "核心結論",
+        command: "實戰指令",
+        architecture: "架構分工",
+        example: "實例解析",
+        warning: "常見陷阱",
+        pitfall: "常見陷阱",
+        summary: "本節小結",
+        motivation: "起源與痛點",
+      };
       return {
         id: String(turn.id ?? `turn-${idx + 1}`),
         speakerName,
-        nodeKind: String(turn.nodeKind ?? "逐段解說"),
+        nodeKind: kindMap[rawKind.toLowerCase()] ?? rawKind,
         heading: `第 ${idx + 1} 段 · ${monTitle}`,
         causalBridge: String(turn.causalBridge ?? ""),
         professorVoice: String(turn.text ?? ""),

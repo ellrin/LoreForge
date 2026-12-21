@@ -45,6 +45,7 @@ pub struct AppState {
     pub member_id: String,
     pub player: Arc<Mutex<PlayerState>>,
     pub log: LogRotator,
+    pub voice: lore_voice::Voice,
 }
 
 impl AppState {
@@ -54,6 +55,11 @@ impl AppState {
         let log = LogRotator::new(log_dir);
         let _ = log.prune();
         let exec_base_dir = packs_dir.parent().unwrap_or(&packs_dir).to_path_buf();
+        let voice = if cfg!(test) || mock_mode {
+            lore_voice::Voice::unavailable("測試或模擬模式已停用語音")
+        } else {
+            lore_voice::Voice::system()
+        };
         Self {
             mock_mode,
             store,
@@ -62,6 +68,7 @@ impl AppState {
             member_id,
             player: Arc::new(Mutex::new(player)),
             log,
+            voice,
         }
     }
 }
@@ -110,7 +117,13 @@ pub fn build_router_with_assets(
         .route("/api/evolution/inbox", get(evolution_inbox))
         .route("/api/evolution/inbox/{id}/approve", post(evolution_approve))
         .route("/api/evolution/inbox/{id}/undo", post(evolution_undo))
-        .route("/api/voice/speak", post(voice_speak))
+        .merge(lore_voice::web::router(
+            state.voice.clone(),
+            Arc::new(lore_voice::SpeakRequest {
+                language: "zh-TW".into(),
+                ..Default::default()
+            }),
+        ))
         .nest_service(
             "/api/packs",
             tower::ServiceBuilder::new()
@@ -779,10 +792,6 @@ async fn evolution_undo(State(st): State<AppState>, AxumPath(id): AxumPath<Strin
         Ok(snap) => Json(json!({ "ok": true, "terms": snap.terms.len(), "stages": snap.stages.len() })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     }
-}
-
-async fn voice_speak(Json(body): Json<Value>) -> Json<Value> {
-    Json(json!({ "ok": true, "queued": true, "text": body.get("text").cloned().unwrap_or(json!("")) }))
 }
 
 #[derive(Debug, Deserialize)]

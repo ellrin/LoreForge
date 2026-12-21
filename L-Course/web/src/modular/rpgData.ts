@@ -19,10 +19,17 @@ export interface ProfessionOutfit {
   accentHex: string;
 }
 
+export interface QuestStepAction {
+  kind: "lecture" | "datacenter-bay" | "robotics-bay" | "review";
+  targetId: string;
+  ctaLabel: string;
+}
+
 export interface QuestStep {
   id: string;
   label: string;
   done: boolean;
+  action?: QuestStepAction;
 }
 
 export interface QuestDef {
@@ -478,64 +485,202 @@ export const DISTRICT_FAR_BRIDGES: Record<string, FarBridgeCard[]> = {
   ],
 };
 
+export interface AcademyQuestContext {
+  districtId: string;
+  completedLectureIds: string[];
+  completedStageIds: string[];
+  dueReviewCount: number;
+}
+
 export function buildDistrictQuests(
   districtId: string,
-  talkedToMentor: boolean,
-  inspectedCount: number,
-  stageCleared: boolean,
+  completedLectureIds: string[] = [],
+  completedStageIds: string[] = [],
+  dueReviewCount = 0,
 ): QuestDef[] {
+  const hasStage = (...ids: string[]) => ids.some((id) => completedStageIds.includes(id));
+  const hasLectureMatch = (pred: (id: string) => boolean) => completedLectureIds.some(pred);
+
   if (districtId === "robotics-control") {
+    const pidDone = hasLectureMatch((id) => id.includes("robotics") || id.includes("pid") || id.includes("paper"));
     return [
       {
         id: "q-rob-main-01",
         districtId,
         kind: "main",
-        title: "建立機器人控制直覺框架",
-        location: "關節自由度站",
+        title: "機器人全端控制與力學",
+        location: "數位講堂 → 機器人全端工廠 1–4 號工位",
         rewardItemId: "artifact-synapse-cube",
         steps: [
-          { id: "s1", label: "檢查關節自由度站內的控制設備", done: inspectedCount > 0 },
-          { id: "s2", label: "與導師周衡釐清阻尼與負重問題", done: talkedToMentor },
-          { id: "s3", label: "在操作台完成閉迴路調校並接通光纖", done: stageCleared },
+          {
+            id: "r-lec",
+            label: "數位講堂 · 向 Russ Tedrake 學習關節 PID 與微分阻尼",
+            done: pidDone,
+            action: { kind: "lecture", targetId: "math-robotics-pid", ctaLabel: "前往數位講堂上課" },
+          },
+          {
+            id: "r-b1",
+            label: "1 號工位 · 調校大腦中控與 JAX 平行強化學習",
+            done: hasStage("rob-01-brain-rl-jax", "rob-02-brain-fuzzy-pid"),
+            action: { kind: "robotics-bay", targetId: "bay-r1-brain", ctaLabel: "前往 1 號工位" },
+          },
+          {
+            id: "r-b2",
+            label: "2 號工位 · 排查心臟馬達焦耳熱與能量預算",
+            done: hasStage("rob-03-heart-motor-energy"),
+            action: { kind: "robotics-bay", targetId: "bay-r2-heart", ctaLabel: "前往 2 號工位" },
+          },
+          {
+            id: "r-b3",
+            label: "3 號工位 · 校準行星減速關節承重與背隙",
+            done: hasStage("rob-04-joints-gear-load"),
+            action: { kind: "robotics-bay", targetId: "bay-r3-joints", ctaLabel: "前往 3 號工位" },
+          },
+          {
+            id: "r-b4",
+            label: "4 號工位 · 驗證材料抗彎與四足步態動力學",
+            done: hasStage("rob-05-locomotion-materials-fluid"),
+            action: { kind: "robotics-bay", targetId: "bay-r4-locomotion", ctaLabel: "前往 4 號工位" },
+          },
         ],
       },
       {
-        id: "q-rob-side-rl",
+        id: "q-rob-side-01",
         districtId,
         kind: "side",
-        title: "強化學習模擬艙：跨越 Sim-to-Real",
-        location: "分岔校區側翼 · 強化學習艙",
+        title: "前沿論文精讀與記憶複習",
+        location: "數位講堂 · 複習抽屜",
         rewardItemId: "blueprint-module-chip",
         steps: [
-          { id: "sr1", label: "前往分岔校區強化學習艙啟動模擬任務", done: false },
+          {
+            id: "r-paper",
+            label: "數位講堂 · 精讀 Sim-to-Real 足式控制綜述論文",
+            done: hasLectureMatch((id) => id.includes("paper-robotics")),
+            action: { kind: "lecture", targetId: "doc-paper-robotics-control", ctaLabel: "開啟論文精讀" },
+          },
+          {
+            id: "r-rev",
+            label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
+            done: dueReviewCount === 0,
+            action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
+          },
         ],
       },
     ];
   }
 
+  if (districtId === "kuberay-campaign") {
+    const krLecDone = hasLectureMatch((id) => id.includes("kr") || id.includes("kuberay"));
+    return [
+      {
+        id: "q-kr-main-01",
+        districtId,
+        kind: "main",
+        title: "KubeRay Operator 與分散式 GPU 算力",
+        location: "數位講堂 → 超級運算機房 E 區",
+        rewardItemId: "artifact-prism-core",
+        steps: [
+          {
+            id: "kr-lec",
+            label: "數位講堂 · 向 Ion Stoica 精讀 CRD 與 Operator 控制迴圈",
+            done: krLecDone,
+            action: { kind: "lecture", targetId: "doc-kr-01", ctaLabel: "前往數位講堂聽課" },
+          },
+          {
+            id: "kr-bay",
+            label: "E 區 · 排查 RayCluster 五大標準埠與 GPU 工作節點",
+            done: hasStage("ray-01-operator-cluster"),
+            action: { kind: "datacenter-bay", targetId: "bay-e-kuberay", ctaLabel: "前往 E 區算力區" },
+          },
+        ],
+      },
+      {
+        id: "q-kr-side-01",
+        districtId,
+        kind: "alert",
+        title: "自動擴容推導與記憶鞏固",
+        location: "數位講堂 · 複習抽屜",
+        rewardItemId: "blueprint-protocol-slate",
+        steps: [
+          {
+            id: "kr-hpa",
+            label: "數位講堂 · 推導 HPA 自動擴容副本數公式",
+            done: hasLectureMatch((id) => id === "math-k8s-hpa"),
+            action: { kind: "lecture", targetId: "math-k8s-hpa", ctaLabel: "推導 HPA 公式" },
+          },
+          {
+            id: "kr-rev",
+            label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
+            done: dueReviewCount === 0,
+            action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
+          },
+        ],
+      },
+    ];
+  }
+
+  const k8sLecDone = hasLectureMatch((id) => id.includes("k8s") && !id.includes("hpa"));
   return [
     {
       id: "q-k8s-main-01",
       districtId,
       kind: "main",
-      title: "Kubernetes 控制平面架構",
-      location: districtId === "kuberay-campaign" ? "主節點港塔" : "調度塔",
+      title: "Kubernetes 控制平面與叢集",
+      location: "數位講堂 → 超級運算機房 A–D 區",
       rewardItemId: "artifact-prism-core",
       steps: [
-        { id: "k1", label: "與導師林深釐清控制平面職責", done: talkedToMentor },
-        { id: "k2", label: "檢查左側控制中樞與右側異常節點機櫃", done: inspectedCount > 0 },
-        { id: "k3", label: "在中央全息操作台排查並恢復叢集光纖供電", done: stageCleared },
+        {
+          id: "k-lec",
+          label: "數位講堂 · 向 Kelsey Hightower 精讀控制平面架構",
+          done: k8sLecDone,
+          action: { kind: "lecture", targetId: "doc-k8s-01", ctaLabel: "前往數位講堂聽課" },
+        },
+        {
+          id: "k-a",
+          label: "A 區 · 排查控制平面叢集（01–03 關）",
+          done: hasStage("k8s-01-why-k8s-architecture", "k8s-02-yaml-declarative-apply", "k8s-03-kubectl-debug-triangle"),
+          action: { kind: "datacenter-bay", targetId: "bay-a-control", ctaLabel: "前往 A 區機櫃" },
+        },
+        {
+          id: "k-b",
+          label: "B 區 · 診斷 Pod 隔離與 OOMKilled",
+          done: hasStage("k8s-04-pod-anatomy", "k8s-05-pod-resources-oom"),
+          action: { kind: "datacenter-bay", targetId: "bay-b-pods", ctaLabel: "前往 B 區機櫃" },
+        },
+        {
+          id: "k-c",
+          label: "C 區 · 演練自癒擴縮與滾動升級",
+          done: hasStage("k8s-07-replicaset-healing-scale", "k8s-08-deployment-rolling-update"),
+          action: { kind: "datacenter-bay", targetId: "bay-c-deploy", ctaLabel: "前往 C 區機櫃" },
+        },
+        {
+          id: "k-d",
+          label: "D 區 · 打通 Service 與 CoreDNS 路由",
+          done: hasStage("k8s-10-service-clusterip-endpoints", "k8s-12-coredns-microservices"),
+          action: { kind: "datacenter-bay", targetId: "bay-d-network", ctaLabel: "前往 D 區機櫃" },
+        },
       ],
     },
     {
       id: "q-k8s-alert-01",
       districtId,
       kind: "alert",
-      title: "複習即將遺忘概念：kube-apiserver 與 etcd",
-      location: "實戰手冊",
+      title: "支線排查與遺忘曲線複習",
+      location: "超級運算機房 B 區 · 複習抽屜",
       rewardItemId: "blueprint-protocol-slate",
       steps: [
-        { id: "a1", label: "在對話中指出唯一入口與持久化儲存的分工", done: talkedToMentor },
+        {
+          id: "k-side",
+          label: "支線 · B 區排查 Linux Namespace 與 cgroups 底層隔離",
+          done: hasStage("side-docker-isolation"),
+          action: { kind: "datacenter-bay", targetId: "bay-b-pods", ctaLabel: "前往 B 區支線" },
+        },
+        {
+          id: "k-rev",
+          label: dueReviewCount > 0 ? `複習到期記憶卡（尚餘 ${dueReviewCount} 張）` : "今日到期記憶卡皆已複習完成",
+          done: dueReviewCount === 0,
+          action: { kind: "review", targetId: "review", ctaLabel: "開啟複習抽屜" },
+        },
       ],
     },
   ];
