@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
-import { InteriorLinework, SouthExit } from "./DataCenterScene";
+import { EXIT_Z as SHARED_EXIT_Z, InteriorLinework, SouthExit } from "./DataCenterScene";
 import { DATACENTER_NPCS } from "./k8sMasteryData";
 import { ROBOTICS_NPCS } from "./roboticsMasteryData";
 import { LIVING_EQUATION_LESSONS, type LivingEquationLesson } from "./livingEquationEngine";
@@ -835,11 +835,11 @@ export class LectureHallScene {
     this.boards = [mountBoard(this.north, -5.3, this.f, this.main), mountBoard(this.north, 5.3, this.f, this.aux)];
     this.boards[1].add(this.probe);
 
-    // Translate the shared data-centre stencil and crossing test together.
+    // Decouple exit trigger geometry offset from decorative floor stencil mesh!
+    this.exitOffset = (SHARED_EXIT_Z + .22) - exitZ;
     const sill = new THREE.Scene();
     this.threshold.threshold(sill, 0);
     const mat = sill.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-    this.exitOffset = mat.position.z - exitZ;
     mat.position.z = exitZ;
     this.exitMatMesh = mat;
     this.scene.add(mat);

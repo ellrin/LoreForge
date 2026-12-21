@@ -20,7 +20,7 @@ export interface ProfessionOutfit {
 }
 
 export interface QuestStepAction {
-  kind: "lecture" | "datacenter-bay" | "robotics-bay" | "review";
+  kind: "lecture" | "datacenter-bay" | "robotics-bay" | "template-station" | "review";
   targetId: string;
   ctaLabel: string;
 }

@@ -44,10 +44,15 @@ import {
   DISTRICT_MANUAL_ENTRIES,
   ITEM_CATALOG,
   PROFESSION_OUTFITS,
-  buildDistrictQuests,
   type NpcOption,
   type QuestStepAction,
 } from "./rpgData";
+import {
+  buildResolvedQuests,
+  isBayMainCleared,
+  resolveCoursePlan,
+  resolveObjective,
+} from "./objectiveResolver";
 import { BUILDING_STAGES, DISTRICT_REVIEW_CARDS, type TacticalStepDef } from "./stageCatalog";
 import { loreVoice } from "./voicePlayer";
 
@@ -103,7 +108,7 @@ const ROBOTICS_STEPS: TacticalStepDef[] = [
   },
 ];
 
-type AppView = "home" | "map" | "street" | "datacenter" | "robotics" | "lecture" | "homebase" | "district";
+type AppView = "home" | "map" | "street" | "datacenter" | "robotics" | "lecture" | "homebase" | "template" | "district";
 type OverlayMode = "none" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo";
 type TimePhase = "morning" | "afternoon" | "dusk" | "night";
 
@@ -193,16 +198,21 @@ export function ModularApp() {
   const [nearbyTarget, setNearbyTarget] = useState<NearbyInteractTarget | null>(null);
   const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
-  const [completedDcStageIds, setCompletedDcStageIds] = useState<string[]>([]);
-  const [completedLectureIds, setCompletedLectureIds] = useState<string[]>(() => {
+  // Course-instance-scoped progress (cloning a course NEVER contaminates another instance!)
+  const [completedStagesByCourse, setCompletedStagesByCourse] = useState<Record<string, string[]>>({});
+  const [completedLecturesByCourse, setCompletedLecturesByCourse] = useState<Record<string, string[]>>(() => {
     try {
-      const raw = window.localStorage.getItem("lcourse.completed.lectures.v1");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
+      const raw = window.localStorage.getItem("lcourse.completed.lectures.v2");
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
     } catch {
-      return [];
+      return {};
     }
   });
+  const [talkedNpcsByCourse, setTalkedNpcsByCourse] = useState<Record<string, string[]>>({});
+  const completedDcStageIds = completedStagesByCourse[districtId] ?? [];
+  const completedLectureIds = completedLecturesByCourse[districtId] ?? [];
+  const talkedNpcIds = talkedNpcsByCourse[districtId] ?? [];
   const [masterWalkState, setMasterWalkState] = useState<"idle" | "walking" | "arrived">("idle");
   const [arrivedMasterName, setArrivedMasterName] = useState<string | null>(null);
   const [bayStepProgressByStage, setBayStepProgressByStage] = useState<Record<string, number>>({});
@@ -279,11 +289,11 @@ export function ModularApp() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem("lcourse.completed.lectures.v1", JSON.stringify(completedLectureIds));
+      window.localStorage.setItem("lcourse.completed.lectures.v2", JSON.stringify(completedLecturesByCourse));
     } catch {
       // ignore storage failure
     }
-  }, [completedLectureIds]);
+  }, [completedLecturesByCourse]);
 
   useEffect(() => {
     setNearbyTarget(null);
@@ -319,9 +329,21 @@ export function ModularApp() {
     }, 0);
   }, [districts, stageClearedByDistrict]);
 
+  const coursePlan = useMemo(() => resolveCoursePlan(activeDistrict), [activeDistrict]);
+  const courseProgress = useMemo(
+    () => ({ completedLectureIds, completedStageIds: completedDcStageIds, talkedNpcIds }),
+    [completedLectureIds, completedDcStageIds, talkedNpcIds],
+  );
+  const resolvedObjective = useMemo(
+    () => resolveObjective(activeDistrict, view, courseProgress),
+    [activeDistrict, view, courseProgress],
+  );
   const manualEntries = DISTRICT_MANUAL_ENTRIES[districtId] ?? DISTRICT_MANUAL_ENTRIES["k8s-campaign"];
   const farBridges = DISTRICT_FAR_BRIDGES[districtId] ?? DISTRICT_FAR_BRIDGES["k8s-campaign"];
-  const quests = buildDistrictQuests(districtId, completedLectureIds, completedDcStageIds, totalDueReviews);
+  const quests = useMemo(
+    () => buildResolvedQuests(activeDistrict, courseProgress, totalDueReviews),
+    [activeDistrict, courseProgress, totalDueReviews],
+  );
   const primaryBuildingName = blueprint?.buildings[0]?.title ?? activeDistrict?.buildings[0]?.title ?? "首棟建築";
 
   const clearedDistrictCount = useMemo(
@@ -661,16 +683,52 @@ export function ModularApp() {
     setOwnedItemIds((prev) => (prev.includes(itemId) ? prev : [...prev, itemId]));
   };
 
-  const defaultTopicForDistrict = (dId: string, domain?: string): string => {
-    if (dId === "k8s-campaign") return "doc-k8s-01-why-k8s-architecture";
-    if (dId === "kuberay-campaign") return "doc-kr-01-operator-pattern-crd";
-    if (dId === "robotics-control" || domain === "robotics") return "math-robotics-pid";
-    return "doc-k8s-01-why-k8s-architecture";
-  };
+  // Sync DataCenter bay visual statuses strictly to the active course plan & instance progress
+  useEffect(() => {
+    const relevant = new Set(coursePlan.relevantDataCenterBayIds);
+    const activeTargetBayId =
+      resolvedObjective.targetFacility === "datacenter" ? resolvedObjective.bayId : undefined;
+    const nextBays: DataCenterBaySpec[] = DATACENTER_BAYS.map((bay) => {
+      if (isBayMainCleared(bay.id, completedDcStageIds)) {
+        return { ...bay, status: "cleared" };
+      }
+      if (bay.id === activeTargetBayId) {
+        return { ...bay, status: "alert" };
+      }
+      if (relevant.size > 0 && !relevant.has(bay.id)) {
+        return { ...bay, status: "dim" };
+      }
+      return { ...bay, status: "lit" };
+    });
+    setDcBays(nextBays);
+    if (dcSceneRef.current) {
+      nextBays.forEach((b) => dcSceneRef.current?.updateBayStatus(b.id, b.status));
+    }
+  }, [coursePlan, resolvedObjective, completedDcStageIds]);
+
+  // Sync Robotics Foundry bay statuses strictly to the active course plan & instance progress
+  useEffect(() => {
+    const activeTargetBayId =
+      resolvedObjective.targetFacility === "robotics" ? resolvedObjective.bayId : undefined;
+    const nextRob: DataCenterBaySpec[] = ROBOTICS_BAYS.map((bay) => {
+      if (isBayMainCleared(bay.id, completedDcStageIds)) {
+        return { ...bay, status: "cleared" };
+      }
+      if (bay.id === activeTargetBayId) {
+        return { ...bay, status: "alert" };
+      }
+      return { ...bay, status: "lit" };
+    });
+    setRobBays(nextRob);
+    if (robSceneRef.current) {
+      nextRob.forEach((b) => robSceneRef.current?.updateBayStatus(b.id, b.status));
+    }
+  }, [resolvedObjective, completedDcStageIds]);
 
   const handleEnterDistrict = (district: DistrictOption) => {
+    const plan = resolveCoursePlan(district);
     setDistrictId(district.id);
-    setLectureTopicId(defaultTopicForDistrict(district.id, district.domain));
+    setLectureTopicId(plan.defaultLectureTopicId);
     setLectureTopicSeq((s) => s + 1);
     setOverlay("none");
     setSelectedFixture(null);
@@ -678,17 +736,9 @@ export function ModularApp() {
     setSelectedBayId(null);
     setMasterWalkState("idle");
     setArrivedMasterName(null);
-    if (
-      district.id === "k8s-campaign" ||
-      district.id === "kuberay-campaign" ||
-      district.id === "robotics-control" ||
-      district.domain === "robotics"
-    ) {
-      streetSpawnFacilityRef.current = undefined;
-      setView("street");
-    } else {
-      setView("district");
-    }
+    // Unified Campus Rule: EVERY course enters the same shared Academy Campus (never legacy ModularWorldScene!)
+    streetSpawnFacilityRef.current = undefined;
+    setView("street");
   };
 
   const handleCallMasterToBay = (bayId: string, masterId?: string): boolean => {
@@ -713,7 +763,19 @@ export function ModularApp() {
   };
 
   const handleCompleteLecture = (courseId: string) => {
-    setCompletedLectureIds((prev) => (prev.includes(courseId) ? prev : [...prev, courseId]));
+    setCompletedLecturesByCourse((prev) => {
+      const cur = prev[districtId] ?? [];
+      if (cur.includes(courseId)) return prev;
+      return { ...prev, [districtId]: [...cur, courseId] };
+    });
+  };
+
+  const markNpcTalked = (npcId: string) => {
+    setTalkedNpcsByCourse((prev) => {
+      const cur = prev[districtId] ?? [];
+      if (cur.includes(npcId)) return prev;
+      return { ...prev, [districtId]: [...cur, npcId] };
+    });
   };
 
   const handleQuestAction = (action: QuestStepAction) => {
@@ -754,6 +816,7 @@ export function ModularApp() {
   };
 
   const handleInteractWithFacilityNpc = (npcId: string, isRoboticsHall: boolean, bayId?: string) => {
+    markNpcTalked(npcId);
     const npcList = isRoboticsHall ? ROBOTICS_NPCS : DATACENTER_NPCS;
     const npc = npcList.find((n) => n.id === npcId);
     const targetBayId = bayId ?? npc?.bayId ?? (isRoboticsHall ? "bay-r1-brain" : "bay-a-control");
@@ -795,7 +858,11 @@ export function ModularApp() {
 
       if (view === "street") {
         const recFacilityId: CampusFacilityId =
-          districtId === "robotics-control" || activeDistrict?.domain === "robotics" ? "robotics" : "lecture";
+          resolvedObjective.targetFacility === "robotics"
+            ? "robotics"
+            : resolvedObjective.targetFacility === "datacenter"
+              ? "datacenter"
+              : "lecture";
         streetSceneRef.current?.walkToFacility(nearFacilityId ?? recFacilityId);
         return;
       }
@@ -868,53 +935,37 @@ export function ModularApp() {
     const nextCompleted = completedDcStageIds.includes(mission.stageId)
       ? completedDcStageIds
       : [...completedDcStageIds, mission.stageId];
-    setCompletedDcStageIds(nextCompleted);
+    setCompletedStagesByCourse((prev) => ({ ...prev, [districtId]: nextCompleted }));
 
     if (mission.decodesTerms.length > 0) {
       setDecodedTerms((prev) => Array.from(new Set([...prev, ...mission.decodesTerms])));
     }
 
+    // Main-only bay completion (optional side quests never block bay completion!)
     const isRobBay = mission.bayId.startsWith("bay-r");
-    const bayMissions = isRobBay
-      ? getRoboticsMissionsForBay(mission.bayId)
-      : getMissionsForBay(mission.bayId);
-    const bayCleared = bayMissions.every((m) => nextCompleted.includes(m.stageId));
-    if (bayCleared) {
+    if (isBayMainCleared(mission.bayId, nextCompleted)) {
       if (isRobBay) {
         robSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
-        setRobBays((prev) => {
-          const updated = prev.map((b) => (b.id === mission.bayId ? { ...b, status: "cleared" as const } : b));
-          const nextAlert = updated.find((b) => b.status === "lit");
-          if (nextAlert) {
-            robSceneRef.current?.updateBayStatus(nextAlert.id, "alert");
-            return updated.map((b) => (b.id === nextAlert.id ? { ...b, status: "alert" as const } : b));
-          }
-          return updated;
-        });
       } else {
         dcSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
-        setDcBays((prev) => {
-          const updated = prev.map((b) => (b.id === mission.bayId ? { ...b, status: "cleared" as const } : b));
-          const nextAlert = updated.find((b) => b.status === "lit");
-          if (nextAlert) {
-            dcSceneRef.current?.updateBayStatus(nextAlert.id, "alert");
-            return updated.map((b) => (b.id === nextAlert.id ? { ...b, status: "alert" as const } : b));
-          }
-          return updated;
-        });
       }
     }
 
-    const bayObj = (isRobBay ? robBays : dcBays).find((b) => b.id === mission.bayId);
-    const targetCourseId = bayObj?.courseId ?? districtId;
-    setStageClearedByDistrict((prev) => ({ ...prev, [targetCourseId]: true }));
+    const nextObj = resolveObjective(activeDistrict, view, {
+      completedLectureIds,
+      completedStageIds: nextCompleted,
+      talkedNpcIds,
+    });
+    if (nextObj.allMainCleared) {
+      setStageClearedByDistrict((prev) => ({ ...prev, [districtId]: true }));
+    }
 
     void fetch("/api/cmd", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         cmd: "complete_stage",
-        districtId: targetCourseId,
+        districtId,
         stageId: mission.stageId,
         buildingId: mission.bayId,
         scorePct: 100,
@@ -1282,22 +1333,16 @@ export function ModularApp() {
       homebase: "主角的家",
     };
     const recFacilityId: CampusFacilityId =
-      districtId === "robotics-control" || activeDistrict?.domain === "robotics"
+      resolvedObjective.targetFacility === "robotics"
         ? "robotics"
-        : "lecture";
+        : resolvedObjective.targetFacility === "datacenter"
+          ? "datacenter"
+          : "lecture";
     const targetFacilityId: CampusFacilityId = nearFacilityId ?? recFacilityId;
-    const streetObjectiveTitle =
-      districtId === "k8s-campaign"
-        ? "下個目標：Kubernetes 控制平面"
-        : districtId === "kuberay-campaign"
-          ? "下個目標：KubeRay Operator 架構"
-          : districtId === "robotics-control" || activeDistrict?.domain === "robotics"
-            ? "下個目標：機器人控制與動力學"
-            : `主修：${activeDistrict?.title ?? "數位學院"}`;
-    const streetObjectiveSub =
-      districtId === "robotics-control" || activeDistrict?.domain === "robotics"
-        ? "先進工廠 1 號工位實作，或到講堂推導公式 · WASD 移動"
-        : "先到數位講堂聽原理，再到機房實戰排查 · WASD 移動";
+    const streetObjectiveTitle = resolvedObjective.allMainCleared
+      ? `${coursePlan.title} · 主線已完成`
+      : `下個目標：${resolvedObjective.stepLabel}`;
+    const streetObjectiveSub = `前往${FACILITY_TITLES[targetFacilityId]} · WASD 移動`;
 
     return (
       <main className="modular-stage" aria-label="Lore 學院大道">

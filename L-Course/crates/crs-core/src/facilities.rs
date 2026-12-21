@@ -40,12 +40,37 @@ pub struct CampusFacility {
     pub id: String,
     pub title: String,
     pub summary: String,
+    pub template_id: String,
     pub tags: Vec<String>,
     pub status: FacilityStatus,
     pub phase: u8,
     pub grid_width: u32,
     pub grid_depth: u32,
     pub resident_npcs: Vec<FacilityNpc>,
+}
+
+/// Canonical facility tag normalizer shared between backend Rust and frontend TypeScript.
+pub fn normalize_facility_tag(raw: &str) -> &str {
+    match raw.trim() {
+        "compute" => "compute-cluster",
+        "gpu-cluster" => "gpu-training",
+        "latex" => "latex-math",
+        "theory" => "theory-seminar",
+        "math" | "algorithm" => "algorithm-board",
+        "robotics" => "robotics-brain",
+        "actuators" => "robotics-motor",
+        "mechanics" => "robotics-joint",
+        "materials" => "materials-mechanics",
+        "fluid" => "fluid-mechanics",
+        "language" => "language-immersion",
+        "roleplay" => "dialogue-street",
+        "child-dev" | "cognitive" => "child-dev-cognition",
+        "psychology" => "psychology-individual",
+        "social" => "psychology-social",
+        "debate" => "cyberpunk-ethics",
+        "review" => "review-desk",
+        other => other,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +163,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "home-base".into(),
             title: "主角的家".into(),
             summary: "整理實戰手冊、切換職業服裝、檢視思維閣與 L-Chron 學習排程。".into(),
+            template_id: "home-base".into(),
             tags: strings(&["home", "wardrobe", "review-desk", "progress-hub"]),
             status: Active,
             phase: 1,
@@ -149,6 +175,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "supercompute-datacenter".into(),
             title: "超級運算機房".into(),
             summary: "挑高明亮大型運算中心，容納 K8s、KubeRay、LLM 與 RL 訓練叢集子單元，多名工程師與領域大師常駐。".into(),
+            template_id: "compute-lab".into(),
             tags: strings(&["compute-cluster", "k8s", "kuberay", "gpu-training", "llm-infra", "rl-training"]),
             status: Active,
             phase: 1,
@@ -166,6 +193,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "digital-lecture-hall".into(),
             title: "數位講堂".into(),
             summary: "互動式巨型投影白板教室，支援 LaTeX 數學逐步推導與 Input → 元件 → Output 資料流故障實驗。".into(),
+            template_id: "lecture-hall".into(),
             tags: strings(&["algorithm-board", "latex-math", "flow-diagram", "theory-seminar", "control-theory"]),
             status: Active,
             phase: 1,
@@ -180,6 +208,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "robotics-foundry".into(),
             title: "機器人全端工廠".into(),
             summary: "涵蓋大腦中控（RL/JAX/世界模型/模糊控制）、心臟馬達能量物理、關節承重結構與材料/流體力學場地。".into(),
+            template_id: "engineering-lab".into(),
             tags: strings(&["robotics-brain", "robotics-motor", "robotics-joint", "robotics-locomotion", "materials-mechanics", "fluid-mechanics", "fuzzy-control"]),
             status: Active,
             phase: 2,
@@ -194,6 +223,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "language-quarter".into(),
             title: "語言情境街區".into(),
             summary: "日語教室桌椅＋車站、咖啡廳、研究室開放式對話街道，透過真實情境習得日文。".into(),
+            template_id: "immersion-street".into(),
             tags: strings(&["language-immersion", "japanese", "dialogue-street"]),
             status: Planned,
             phase: 3,
@@ -207,6 +237,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "mind-dev-lab".into(),
             title: "心智發展與心理實驗室".into(),
             summary: "兒童發展六大面向（粗大／精細動作、語言表達／理解、認知、情緒）觀察室與個體／社會心理學實驗室。".into(),
+            template_id: "observation-lab".into(),
             tags: strings(&["child-dev-motor", "child-dev-language", "child-dev-cognition", "child-dev-emotion", "psychology-individual", "psychology-social"]),
             status: Planned,
             phase: 3,
@@ -222,6 +253,7 @@ pub fn default_campus_facilities() -> Vec<CampusFacility> {
             id: "philosophy-salon".into(),
             title: "後人類哲學沙龍".into(),
             summary: "存在主義、後人類主義與賽博格倫理圓桌辯論廳，原生串聯 L-Council 多角度論證。".into(),
+            template_id: "seminar-salon".into(),
             tags: strings(&["philosophy", "posthumanism", "existentialism", "cyberpunk-ethics"]),
             status: Planned,
             phase: 3,
@@ -245,17 +277,22 @@ pub fn match_facilities_for_tags(
     let mut npc_gaps = Vec::new();
 
     for facility in facilities {
+        let facility_canon: HashSet<&str> = facility
+            .tags
+            .iter()
+            .map(|t| normalize_facility_tag(t))
+            .collect();
         let matched_tags: Vec<_> = req
             .required_tags
             .iter()
-            .filter(|tag| facility.tags.contains(tag))
+            .filter(|tag| facility_canon.contains(normalize_facility_tag(tag)))
             .cloned()
             .collect();
         if matched_tags.is_empty() {
             continue;
         }
 
-        covered.extend(facility.tags.iter().map(String::as_str));
+        covered.extend(facility_canon);
         reused_facilities.push(ReusedFacilityHit {
             facility_id: facility.id.clone(),
             facility_title: facility.title.clone(),
@@ -283,7 +320,7 @@ pub fn match_facilities_for_tags(
     let missing_tags: Vec<_> = req
         .required_tags
         .iter()
-        .filter(|tag| !covered.contains(tag.as_str()))
+        .filter(|tag| !covered.contains(normalize_facility_tag(tag)))
         .cloned()
         .collect();
     FacilityMatchReport {
@@ -447,6 +484,19 @@ mod tests {
         assert_eq!(expanded.missing_tags, ["quantum-optics"]);
         assert!(expanded.requires_new_building);
         assert_eq!(expanded.npc_gaps, report.npc_gaps);
+    }
+
+    #[test]
+    fn canonical_tag_aliases_match_between_frontend_and_backend() {
+        let req = FacilityMatchRequest {
+            course_id: "llm-copy-01".into(),
+            course_title: "LLM 複製實例".into(),
+            required_tags: strings(&["compute", "gpu-cluster", "latex", "theory", "actuators"]),
+        };
+        let report = match_facilities_for_tags(&req, &default_campus_facilities());
+        assert!(!report.requires_new_building);
+        assert!(report.missing_tags.is_empty());
+        assert_eq!(report.reused_facilities.len(), 3);
     }
 
     #[test]

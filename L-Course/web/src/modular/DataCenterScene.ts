@@ -54,7 +54,8 @@ export interface DataCenterCallbacks {
 }
 
 const CELL = 2, WIDTH = 20 * CELL, DEPTH = 16 * CELL, CEILING = 7.5;
-const EXIT_Z = 30.6;
+export const EXIT_Z = 30.6;
+const RACK_OCCLUSION_HEIGHT = 2.9;
 // The apron extends beyond the camera's orbit and the visible foreground at every zoom.
 const FLOOR_SIZE = 320;
 const DECK_X = 2.9, DECK_Z = 3, RACK_Z = -0.95;
@@ -1447,7 +1448,7 @@ export class DataCenterScene {
     };
     for (const bay of this.bays.values()) {
       const { x: bx, y: bz } = bay.center;
-      const top = bay.sign.position.y + bay.sign.frameHeight / 2;
+      const top = RACK_OCCLUSION_HEIGHT;
       const box = new THREE.Box3().setFromCenterAndSize(
         new THREE.Vector3(bx, top / 2, bz + RACK_Z), new THREE.Vector3(5.65, top, 1.87));
       bay.racks.visible = !blocks(box);

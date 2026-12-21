@@ -38,11 +38,49 @@ export interface FacilityNpcRecord {
   specialties: FacilityTag[];
 }
 
+export type FacilityTemplateId =
+  | "home-base"
+  | "compute-lab"
+  | "lecture-hall"
+  | "engineering-lab"
+  | "immersion-street"
+  | "observation-lab"
+  | "seminar-salon"
+  | "generic-seminar";
+
+/** Mirror of Rust `crs_core::facilities::normalize_facility_tag` so frontend and backend speak one vocabulary. */
+export function normalizeFacilityTag(raw: string): string {
+  const map: Record<string, string> = {
+    compute: "compute-cluster",
+    "gpu-cluster": "gpu-training",
+    latex: "latex-math",
+    theory: "theory-seminar",
+    math: "algorithm-board",
+    algorithm: "algorithm-board",
+    robotics: "robotics-brain",
+    actuators: "robotics-motor",
+    mechanics: "robotics-joint",
+    materials: "materials-mechanics",
+    fluid: "fluid-mechanics",
+    language: "language-immersion",
+    roleplay: "dialogue-street",
+    "child-dev": "child-dev-cognition",
+    cognitive: "child-dev-cognition",
+    psychology: "psychology-individual",
+    social: "psychology-social",
+    debate: "cyberpunk-ethics",
+    review: "review-desk",
+  };
+  const key = raw.trim();
+  return map[key] ?? key;
+}
+
 export interface SharedFacilityDef {
   id: string;
   title: string;
   shortTitle: string;
-  status: "active" | "planned";
+  templateId: FacilityTemplateId;
+  status: "active" | "template-ready" | "planned";
   phase: 1 | 2 | 3;
   interiorScale: [number, number];
   lightingPreset: "bright-cyber-datacenter" | "bright-lecture-hall" | "warm-home-studio" | "industrial-foundry" | "immersion-street" | "clinical-observation" | "cyber-salon";
@@ -105,6 +143,7 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "home-base",
     title: "主角的家",
     shortTitle: "主角的家",
+    templateId: "home-base",
     status: "active",
     phase: 1,
     interiorScale: [10, 8],
@@ -117,6 +156,7 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "supercompute-datacenter",
     title: "超級運算機房",
     shortTitle: "運算機房",
+    templateId: "compute-lab",
     status: "active",
     phase: 1,
     interiorScale: [20, 16],
@@ -165,6 +205,7 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "digital-lecture-hall",
     title: "數位講堂",
     shortTitle: "數位講堂",
+    templateId: "lecture-hall",
     status: "active",
     phase: 1,
     interiorScale: [16, 12],
@@ -199,6 +240,7 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "robotics-foundry",
     title: "機器人全端工廠",
     shortTitle: "機器人工廠",
+    templateId: "engineering-lab",
     status: "active",
     phase: 2,
     interiorScale: [24, 18],
@@ -226,7 +268,8 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "language-quarter",
     title: "語文沉浸街區",
     shortTitle: "日語街區",
-    status: "planned",
+    templateId: "immersion-street",
+    status: "template-ready",
     phase: 3,
     interiorScale: [20, 20],
     lightingPreset: "immersion-street",
@@ -246,7 +289,8 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "mind-dev-lab",
     title: "心智與發展觀察館",
     shortTitle: "心智觀察館",
-    status: "planned",
+    templateId: "observation-lab",
+    status: "template-ready",
     phase: 3,
     interiorScale: [18, 14],
     lightingPreset: "clinical-observation",
@@ -273,7 +317,8 @@ export const CAMPUS_FACILITIES: SharedFacilityDef[] = [
     id: "philosophy-salon",
     title: "後人類思辨沙龍",
     shortTitle: "思辨沙龍",
-    status: "planned",
+    templateId: "seminar-salon",
+    status: "template-ready",
     phase: 3,
     interiorScale: [16, 14],
     lightingPreset: "cyber-salon",
@@ -351,7 +396,7 @@ export function matchFacilitiesForCourse(
 
   if (missingTags.length > 0) {
     const planned = CAMPUS_FACILITIES.find(
-      (f) => f.status === "planned" && missingTags.some((t) => f.tags.includes(t)),
+      (f) => (f.status === "planned" || f.status === "template-ready") && missingTags.some((t) => f.tags.includes(t)),
     );
     recommendedNewFacilityTitle = planned?.title ?? "專屬學科實驗館";
     if (planned) {
