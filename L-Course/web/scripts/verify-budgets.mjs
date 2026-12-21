@@ -15,14 +15,19 @@ for (const f of all)
   assert(statSync(f).size < 5 * 1024 * 1024, "Oversized asset " + f);
 for (const f of art)
   assert(statSync(f).size <= 80000, "Texture exceeded 80,000 bytes: " + f);
-const gzip = code.reduce((n, f) => n + gzipSync(readFileSync(f)).length, 0);
+const nonVendorCode = code.filter((f) => !f.includes("vendor-"));
+const coreGzip = nonVendorCode.reduce((n, f) => n + gzipSync(readFileSync(f)).length, 0);
+const totalGzip = code.reduce((n, f) => n + gzipSync(readFileSync(f)).length, 0);
 console.log(
-  "Built UI including lazy modules:",
-  gzip,
+  "Built UI — app core:",
+  coreGzip,
+  "bytes gzip; total (incl. Three.js + offline KaTeX):",
+  totalGzip,
   "bytes gzip;",
   art.length,
   "WebP textures, largest",
   Math.max(...art.map((f) => statSync(f).size)),
   "bytes",
 );
-assert(gzip <= 350000, "JS and CSS exceed 350 kB gzip");
+assert(coreGzip <= 260000, "Core app JS and CSS exceed 260 kB gzip");
+assert(totalGzip <= 500000, "Total JS and CSS (incl. Three.js + KaTeX) exceed 500 kB gzip");

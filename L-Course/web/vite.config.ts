@@ -56,6 +56,12 @@ export default defineConfig({
         main: path("./index.html"),
         modular: path("./modular.html"),
       },
+      output: {
+        manualChunks: {
+          "vendor-three": ["three"],
+          "vendor-katex": ["katex"],
+        },
+      },
     },
   },
   server: {

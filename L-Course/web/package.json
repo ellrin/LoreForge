@@ -15,6 +15,8 @@
     "capture:street": "node scripts/check-street.mjs --capture"
   },
   "dependencies": {
+    "@types/katex": "^0.16.8",
+    "katex": "^0.19.1",
     "lucide-react": "^0.577.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

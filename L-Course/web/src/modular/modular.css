@@ -2595,3 +2595,718 @@ body,
   line-height: 1.6;
   opacity: 0.84;
 }
+
+
+/* =========================================================================
+ * L-Course v2: Bright Supercompute Data Center, Bay Mission Drawer,
+ * Interactive Digital Lecture Board (KaTeX + Flow), & Protagonist Home Base
+ * ========================================================================= */
+.facility-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+}
+
+.facility-tab-btn {
+  appearance: none;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  opacity: 0.78;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.facility-tab-btn:hover {
+  opacity: 1;
+  background: var(--surface-hover);
+}
+
+.facility-tab-btn[aria-pressed="true"] {
+  opacity: 1;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* Right-Docked Bay Incident & Hands-On Terminal Drawer */
+.bay-mission-drawer {
+  position: absolute;
+  top: 72px;
+  right: 24px;
+  bottom: 24px;
+  width: min(460px, calc(100% - 48px));
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  z-index: 22;
+}
+
+.bay-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-left: 10px;
+  border-left: 4px solid var(--accent-text);
+}
+
+.bay-drawer-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.bay-mission-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bay-stage-pill {
+  font-size: 13.5px;
+  padding: 5px 10px;
+}
+
+.junior-cry-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border-left: 3px solid var(--warn);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.junior-cry-who {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.junior-cry-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.48;
+  color: var(--text);
+}
+
+.master-guide-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.master-guide-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.master-guide-head span {
+  font-size: 12.5px;
+  color: var(--text);
+  opacity: 0.72;
+}
+
+.master-hint-line {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.master-lecture-btn {
+  padding: 7px 12px;
+  font-size: 13.5px;
+  align-self: flex-start;
+}
+
+.bay-terminal-box {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 9px 12px;
+  min-height: 54px;
+  max-height: 112px;
+  overflow: auto;
+}
+
+.bay-terminal-out {
+  margin: 0;
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  color: var(--text);
+}
+
+.bay-steps-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bay-step-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.bay-step-btn:hover {
+  border-color: var(--accent-text);
+  background: var(--surface-hover);
+}
+
+.bay-step-btn[aria-pressed="true"] {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  font-weight: 600;
+}
+
+.bay-drawer-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.bay-primary-full {
+  width: 100%;
+  padding: 12px 16px;
+  font-size: 15.5px;
+}
+
+.bay-help-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+}
+
+/* Digital Lecture Hall (Interactive Projection Board: Flow + Offline KaTeX) */
+.lecture-hall-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+.lecture-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 8px;
+}
+
+.lecture-body {
+  flex: 1;
+  min-height: 0;
+  padding: 18px 32px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.lecture-topic-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.projection-board {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-top: 3px solid var(--accent-text);
+  border-radius: 10px;
+  padding: 20px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.projection-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.projection-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.projection-lecturer {
+  margin-top: 4px;
+  font-size: 14.5px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.fault-toggle-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fault-toggle-row input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--err);
+}
+
+.flow-io-banner {
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: var(--surface);
+  border-left: 3px solid var(--accent-text);
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 14.5px;
+}
+
+.flow-pipeline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 18px 8px;
+  overflow-x: auto;
+}
+
+.flow-stage-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 160px;
+}
+
+.flow-node-box {
+  appearance: none;
+  flex: 1;
+  padding: 16px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.flow-node-box.reached {
+  border-color: var(--accent-text);
+}
+
+.flow-node-box.current {
+  background: var(--accent-soft);
+  border-width: 2px;
+}
+
+.flow-node-box.broken {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 14%, var(--surface));
+}
+
+.flow-node-step {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.flow-node-role {
+  font-size: 13.5px;
+  color: var(--text);
+  opacity: 0.78;
+}
+
+.flow-arrow {
+  font-size: 20px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.flow-arrow.active {
+  color: var(--accent-text);
+}
+
+.flow-inspector-strip {
+  padding: 16px 18px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flow-inspector-strip.fault {
+  border-left-color: var(--err);
+}
+
+.flow-insp-head {
+  font-size: 16px;
+}
+
+.flow-insp-text {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.65;
+}
+
+.flow-output-ok {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ok);
+}
+
+.projection-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+/* KaTeX Math Derivation Grid */
+.math-board-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 20px;
+}
+
+.math-left-col,
+.math-right-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.math-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.math-step-card {
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.math-step-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.katex-box {
+  padding: 2px 4px;
+  font-size: 18px;
+  overflow-x: auto;
+}
+
+.katex-box .katex-display {
+  margin: 0.3em 0;
+}
+
+.math-step-note {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text);
+  opacity: 0.88;
+}
+
+.math-side-section {
+  padding: 16px 18px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.term-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.term-detail-box {
+  padding: 12px 14px;
+  border-radius: 6px;
+  background: var(--panel);
+  border-left: 3px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.term-detail-box p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 500;
+}
+
+.slider-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.sim-result-readout {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 15.5px;
+}
+
+.pid-curve-svg {
+  width: 100%;
+  height: 152px;
+  background: var(--panel);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+/* Home Base View */
+.homebase-content {
+  flex: 1;
+  min-height: 0;
+  padding: 24px 36px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  overflow-y: auto;
+}
+
+.homebase-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.homebase-card {
+  padding: 22px 24px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.homebase-card h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.homebase-metrics {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.homebase-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.wardrobe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 16px;
+}
+
+.wardrobe-card {
+  appearance: none;
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.wardrobe-card[aria-pressed="true"] {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.wardrobe-img {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+}
+
+.facility-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.facility-card {
+  padding: 18px 20px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+}
+
+.facility-card-btn {
+  appearance: none;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.facility-card-btn:hover {
+  border-color: var(--accent-text);
+  background: var(--surface-hover);
+}
+
+.facility-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.facility-card-head h3 {
+  margin: 0;
+  font-size: 18px;
+  white-space: nowrap;
+}
+
+.facility-phase-tag {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.facility-phase-tag.active {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.facility-card-desc {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  opacity: 0.88;
+}
+
+.facility-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.facility-tag-chip {
+  font-size: 12.5px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--accent-text);
+}
+
+.facility-npc-line {
+  font-size: 13.5px;
+  color: var(--text);
+  opacity: 0.8;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+/* Facility Tag Reuse Preview inside CreateCourseModal */
+.tag-match-box {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.tag-match-title {
+  font-weight: 700;
+  color: var(--accent-text);
+}

@@ -13,6 +13,7 @@ import {
 } from "./academyMapLayout";
 import { COURSE_TEMPLATES, type DistrictOption } from "./blueprintData";
 import { DistrictLandmarkSkyline, HubSpireLandmark } from "./DistrictLandmarks";
+import { COURSE_REQUIRED_TAGS, matchFacilitiesForCourse } from "./facilityRegistry";
 import type { ChronPlanResult } from "./ReviewLorePanel";
 
 export interface MapCameraState {
@@ -1002,6 +1003,11 @@ export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }:
     .filter(Boolean)
     .slice(0, 6);
 
+  const facilityMatch = useMemo(() => {
+    const tags = COURSE_REQUIRED_TAGS[selectedTemplateId] ?? ["theory", "flow-diagram"];
+    return matchFacilitiesForCourse(tags, true);
+  }, [selectedTemplateId]);
+
   const canSubmit = title.trim().length > 0 && parsedStageNames.length > 0 && !submitting;
 
   const handleSubmit = async () => {
@@ -1106,10 +1112,26 @@ export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }:
           <textarea
             className="text-area"
             rows={6}
+            style={{ minHeight: "152px" }}
             value={stagesText}
             onChange={(e) => setStagesText(e.target.value)}
           />
         </label>
+
+        <div className="tag-match-box" aria-label="場館與導師配置">
+          <div className="tag-match-title">場館與導師配置</div>
+          {facilityMatch.reusedFacilities.length > 0 && (
+            <div>
+              共用現有場館：{facilityMatch.reusedFacilities.map((r) => r.facility.title).join("、")}
+            </div>
+          )}
+          {facilityMatch.missingTags.length > 0 && (
+            <div>將規劃專屬場館：{facilityMatch.recommendedNewFacilityTitle}</div>
+          )}
+          {facilityMatch.recommendedNpcs.length > 0 && (
+            <div>指導大師：{facilityMatch.recommendedNpcs.join("、")}</div>
+          )}
+        </div>
 
         <div className="chron-sync-box">
           <label className="checkbox-row">
