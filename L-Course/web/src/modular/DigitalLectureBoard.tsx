@@ -355,6 +355,7 @@ interface AskReplyState {
 interface DigitalLectureBoardProps {
   initialTopicId?: string;
   topicRequest?: { topicId: string; seq: number };
+  visible?: boolean;
   returnLabel?: string;
   secondaryBackLabel?: string;
   onSecondaryBack?: () => void;
@@ -373,6 +374,7 @@ interface DigitalLectureBoardProps {
 export function DigitalLectureBoard({
   initialTopicId,
   topicRequest,
+  visible = true,
   returnLabel = "回到 3D 教室",
   secondaryBackLabel,
   onSecondaryBack,
@@ -479,8 +481,7 @@ export function DigitalLectureBoard({
   const [prevSymbolId, setPrevSymbolId] = useState<string | null>(null);
   const [hoveredSymbolId, setHoveredSymbolId] = useState<string | null>(null);
   const [focusedStepIdx, setFocusedStepIdx] = useState<number>(0);
-  const [revealedSteps, setRevealedSteps] = useState<number>(lesson.steps.length);
-  const [derivationPlaying, setDerivationPlaying] = useState<boolean>(false);
+  const [showAllSteps, setShowAllSteps] = useState<boolean>(false);
 
   // Living Equation Plot Mode & Animation
   const [plotMode, setPlotMode] = useState<LivingPlotMode>("value");
@@ -579,10 +580,10 @@ export function DigitalLectureBoard({
     setSelectedSymbolId(next.symbols[0]?.id ?? "");
     setPrevSymbolId(null);
     setHoveredSymbolId(null);
-    setRevealedSteps(next.steps.length);
+    setShowAllSteps(false);
     setMathBeatIdx(0);
     setFocusedStepIdx(0);
-    setDerivationPlaying(false);
+    setMathPodiumExpanded(false);
     setAnimating(false);
     setPlotMode("value");
     setHighlightOvershoot(false);
@@ -596,7 +597,7 @@ export function DigitalLectureBoard({
     setAskReply(null);
   };
 
-  // Sync focused step on Main Blackboard whenever professor advances seminar beat
+  // Sync focused step & symbol on Main Blackboard whenever professor advances seminar beat
   useEffect(() => {
     if (mode !== "math" || !activeMathBeat) return;
     const stepIdx = Math.min(lesson.steps.length - 1, Math.max(0, activeMathBeat.focusStepIdx));
@@ -606,25 +607,34 @@ export function DigitalLectureBoard({
     }
   }, [mode, mathBeatIdx, activeMathBeat, lesson.steps.length]);
 
-  // Step-by-step derivation playback
-  useEffect(() => {
-    if (!derivationPlaying) return;
-    const id = window.setInterval(() => {
-      setRevealedSteps((cur) => {
-        if (cur >= lesson.steps.length) {
-          setDerivationPlaying(false);
-          return cur;
-        }
-        const nextStep = lesson.steps[cur];
-        setFocusedStepIdx(cur);
-        if (nextStep?.highlightSymbolIds[0]) {
-          setSelectedSymbolId(nextStep.highlightSymbolIds[0]);
-        }
-        return cur + 1;
-      });
-    }, 1700);
-    return () => window.clearInterval(id);
-  }, [derivationPlaying, lesson]);
+  // Progressive blackboard reveal: write steps & unlock symbols strictly as the professor lectures
+  const revealedStepCount = useMemo(() => {
+    if (showAllSteps) return lesson.steps.length;
+    let maxIdx = 0;
+    for (let i = 0; i <= mathBeatIdx && i < seminar.beats.length; i++) {
+      maxIdx = Math.max(maxIdx, seminar.beats[i].focusStepIdx);
+    }
+    return Math.min(lesson.steps.length, maxIdx + 1);
+  }, [showAllSteps, mathBeatIdx, seminar.beats, lesson.steps.length]);
+
+  const unlockedSymbolIds = useMemo(() => {
+    if (showAllSteps) return new Set(lesson.symbols.map((s) => s.id));
+    const set = new Set<string>();
+    for (let i = 0; i <= mathBeatIdx && i < seminar.beats.length; i++) {
+      for (const sid of seminar.beats[i].focusSymbolIds) set.add(sid);
+    }
+    if (set.size === 0) {
+      for (const st of lesson.steps.slice(0, revealedStepCount)) {
+        for (const sid of st.highlightSymbolIds) set.add(sid);
+      }
+    }
+    return set;
+  }, [showAllSteps, mathBeatIdx, seminar.beats, lesson.symbols, lesson.steps, revealedStepCount]);
+
+  const visibleSymbols = useMemo(
+    () => lesson.symbols.filter((s) => unlockedSymbolIds.has(s.id)),
+    [lesson.symbols, unlockedSymbolIds],
+  );
 
   // Smooth 60fps parameter sweep animation
   useEffect(() => {
@@ -682,7 +692,7 @@ export function DigitalLectureBoard({
     }
     setSelectedSymbolId(symId);
     const stepIdx = lesson.steps.findIndex((st) => st.highlightSymbolIds.includes(symId));
-    if (stepIdx >= 0 && stepIdx < revealedSteps) setFocusedStepIdx(stepIdx);
+    if (stepIdx >= 0 && stepIdx < revealedStepCount) setFocusedStepIdx(stepIdx);
     if (openNotation) {
       setAuxTab("notation");
       if (!dualSplit) setDualSplit(true);
@@ -1032,7 +1042,11 @@ export function DigitalLectureBoard({
                       const lineNo = idx + 1;
                       const isHi = activeDocBeat.highlightLines.includes(lineNo);
                       return (
-                        <div key={lineNo} className={`doc-line-row${isHi ? " highlighted" : ""}`}>
+                        <div
+                          key={`${docLesson.id}-${docBeatIdx}-${lineNo}`}
+                          className={`doc-line-row doc-line-reveal${isHi ? " highlighted" : ""}`}
+                          style={{ animationDelay: `${Math.min(idx, 10) * 65}ms` }}
+                        >
                           <span className="doc-line-num">{lineNo}</span>
                           <code className="doc-line-code">{lineText || " "}</code>
                         </div>
@@ -1477,22 +1491,25 @@ export function DigitalLectureBoard({
                   <span className="board-step-counter">
                     講授 {mathBeatIdx + 1} / {seminar.beats.length}
                   </span>
-                  <button
-                    type="button"
-                    className="mini-board-btn"
-                    onClick={() => {
-                      if (derivationPlaying) {
-                        setDerivationPlaying(false);
-                      } else {
-                        setRevealedSteps(1);
-                        setFocusedStepIdx(0);
-                        setMathBeatIdx(0);
-                        setDerivationPlaying(true);
-                      }
-                    }}
-                  >
-                    {derivationPlaying ? "⏸ 暫停" : "▶ 逐步推導"}
-                  </button>
+                  {showAllSteps ? (
+                    <button
+                      type="button"
+                      className="mini-board-btn"
+                      aria-pressed={true}
+                      onClick={() => setShowAllSteps(false)}
+                    >
+                      切回逐段板書
+                    </button>
+                  ) : revealedStepCount < lesson.steps.length ? (
+                    <button
+                      type="button"
+                      className="mini-board-btn"
+                      aria-pressed={false}
+                      onClick={() => setShowAllSteps(true)}
+                    >
+                      展開全部公式
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -1573,10 +1590,10 @@ export function DigitalLectureBoard({
                     </div>
                   </div>
 
-                  <p className="professor-speech-text compact-voice">
+                  <p className={`professor-speech-text${revealedStepCount >= 3 && !mathPodiumExpanded ? " compact-voice" : ""}`}>
                     <RichMathText
                       text={
-                        mathPodiumExpanded
+                        mathPodiumExpanded || revealedStepCount < 3
                           ? activeMathBeat.professorVoice
                           : leadCompleteSentence(activeMathBeat.professorVoice)
                       }
@@ -1663,9 +1680,16 @@ export function DigitalLectureBoard({
                 </div>
               )}
 
-              {/* Derivation Chalk Steps */}
+              {/* Progressive Chalk Derivation Steps (revealed line-by-line as professor lectures!) */}
               <div className="chalk-steps-stack">
-                {lesson.steps.slice(0, revealedSteps).map((st, idx) => {
+                {lesson.steps.slice(0, revealedStepCount).map((rawSt, idx) => {
+                  const override =
+                    !showAllSteps && activeMathBeat?.progressiveStepOverride?.stepIdx === idx
+                      ? activeMathBeat.progressiveStepOverride
+                      : null;
+                  const st = override
+                    ? { ...rawSt, label: override.label, tex: override.tex, chalkNote: override.chalkNote }
+                    : rawSt;
                   const isFocused = idx === focusedStepIdx;
                   const linkedToActiveSym = Boolean(hoveredSymbolId && st.highlightSymbolIds.includes(hoveredSymbolId));
                   const linkedSymObj = linkedToActiveSym
@@ -1673,10 +1697,10 @@ export function DigitalLectureBoard({
                     : null;
                   return (
                     <div
-                      key={idx}
-                      className={`chalk-step-card${isFocused ? " active-chalk" : " quiet-chalk"}${
-                        linkedToActiveSym ? " symbol-linked" : ""
-                      }`}
+                      key={`${lesson.id}-step-${idx}-${override ? "part" : "full"}`}
+                      className={`chalk-step-card${idx > 0 || mathBeatIdx > 0 ? " chalk-step-reveal" : ""}${
+                        isFocused ? " active-chalk" : " quiet-chalk"
+                      }${linkedToActiveSym ? " symbol-linked" : ""}`}
                       style={
                         linkedSymObj
                           ? ({ "--step-link-accent": linkedSymObj.color } as React.CSSProperties)
@@ -1699,17 +1723,19 @@ export function DigitalLectureBoard({
                 })}
               </div>
 
-              {/* Color-Coded Interactive Symbol Bar */}
+              {/* Color-Coded Interactive Symbol Bar (unlocks progressively with each lecture beat!) */}
               <div className="board-symbol-dock">
                 <div className="term-chip-row" role="group" aria-label="公式符號">
-                  {lesson.symbols.map((sym) => {
+                  {visibleSymbols.map((sym) => {
                     const isActive = selectedSymbolId === sym.id;
                     const isHovered = hoveredSymbolId === sym.id;
                     return (
                       <button
                         key={sym.id}
                         type="button"
-                        className={`symbol-role-chip${isHovered ? " hovered" : ""}`}
+                        className={`symbol-role-chip${mathBeatIdx > 0 ? " symbol-chip-reveal" : ""}${
+                          isHovered ? " hovered" : ""
+                        }`}
                         aria-pressed={isActive}
                         style={{
                           borderColor: isActive || isHovered ? sym.color : undefined,
@@ -1795,6 +1821,7 @@ export function DigitalLectureBoard({
                       marbleDropSeed={marbleDropSeed}
                       highlightOvershoot={highlightOvershoot}
                       activeParamColor={activeParamColor}
+                      visible={visible}
                       onProbeXChange={setProbeX}
                     />
 
@@ -1890,7 +1917,9 @@ export function DigitalLectureBoard({
                         const col = sym?.color ?? "#5DDEFA";
                         const val = params[pd.key] ?? pd.defaultValue;
                         const sens = sensitivityByKey[pd.key];
-                        const isLinked = hoveredSymbolId === pd.symbolId;
+                        const isLinked =
+                          hoveredSymbolId === pd.symbolId ||
+                          Boolean(activeMathBeat?.focusSymbolIds.includes(pd.symbolId));
                         const sensDir = !sens
                           ? ""
                           : Math.abs(sens.rawDelta) < 0.01

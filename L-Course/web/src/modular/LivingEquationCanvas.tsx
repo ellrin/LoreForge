@@ -19,6 +19,7 @@ interface LivingEquationCanvasProps {
   marbleDropSeed: number;
   highlightOvershoot: boolean;
   activeParamColor?: string;
+  visible?: boolean;
   onProbeXChange: (nextX: number) => void;
 }
 
@@ -92,6 +93,7 @@ export function LivingEquationCanvas({
   marbleDropSeed,
   highlightOvershoot,
   activeParamColor,
+  visible = true,
   onProbeXChange,
 }: LivingEquationCanvasProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -186,14 +188,13 @@ export function LivingEquationCanvas({
 
     const syncSize = () => {
       const rect = host.getBoundingClientRect();
-      const w = Math.max(320, Math.floor(rect.width));
-      const h = Math.max(216, Math.floor(rect.height));
+      if (rect.width < 40 || rect.height < 40) return null;
+      const w = Math.floor(rect.width);
+      const h = Math.floor(rect.height);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
         canvas.width = w * dpr;
         canvas.height = h * dpr;
-        canvas.style.width = `${w}px`;
-        canvas.style.height = `${h}px`;
       }
       stateRef.current.width = w;
       stateRef.current.height = h;
@@ -745,7 +746,9 @@ export function LivingEquationCanvas({
 
     const frame = (now: number) => {
       stateRef.current.raf = 0;
-      const { w, h, dpr } = syncSize();
+      const sized = syncSize();
+      if (!sized) return;
+      const { w, h, dpr } = sized;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       let needMore = false;
@@ -834,7 +837,7 @@ export function LivingEquationCanvas({
     st.toPts = nextMain;
     st.t0 = performance.now();
     kickRef.current();
-  }, [lesson, params, referenceParams, plotMode, showGhost, probeX, darkMode, highlightOvershoot, activeParamColor]);
+  }, [lesson, params, referenceParams, plotMode, showGhost, probeX, darkMode, highlightOvershoot, activeParamColor, visible]);
 
   // Drop marbles on 3D surface whenever marbleDropSeed increments!
   useEffect(() => {

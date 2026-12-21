@@ -25,6 +25,13 @@ export interface EquationSeminarBeat {
   impactNote?: string;
   focusStepIdx: number;
   focusSymbolIds: string[];
+  /** Optional progressive intermediate formula for this beat before the full step equation is completed */
+  progressiveStepOverride?: {
+    stepIdx: number;
+    label: string;
+    tex: string;
+    chalkNote: string;
+  };
   challenge?: SeminarChallenge;
   suggestedQuestions: string[];
 }
@@ -159,11 +166,17 @@ export const EQUATION_SEMINARS: Record<string, EquationSeminarScript> = {
         stageTag: "代數拆解 · 比例項",
         heading: "第一項 Kₚ·e(t)：虛擬彈簧的幾何意義與過衝危機",
         professorVoice:
-          "現在看主黑板第二步最左邊的青色項 Kₚ·e(t)。從物理來看，這就等同於在關節與目標角度之間綁了一條「彈簧係數為 Kₚ 的虛擬彈簧」：離目標越遠，拉回去的力矩越大。從單位來看，e(t) 是弧度（rad），輸出力矩是 N·m，所以 Kₚ 的單位是 N·m/rad。但問題來了——一條沒有阻力的理想彈簧拉到目標點時，雖然誤差歸零、拉力歸零，關節身上卻還帶著龐大慣性動能，於是直接衝過頭來回震盪，這就是欠阻尼過衝（Overshoot）。",
+          "現在看主黑板第二步剛寫上的青色項 Kₚ·e(t)。從物理來看，這等同於在關節與目標之間綁一條「彈簧係數為 Kₚ 的虛擬彈簧」：離目標越遠，拉力越大。從單位來看，e(t) 是弧度（rad），輸出力矩是 N·m，所以 Kₚ 單位是 N·m/rad。但問題來了——無阻力理想彈簧抵達目標時雖誤差歸零，關節卻帶著慣性動能直接衝過頭來回震盪，這就是欠阻尼過衝。",
         algebraNote: "量綱檢查：[N·m / rad] × [rad] = [N·m]，直接輸出關節力矩。",
         impactNote: "單獨拉高 Kₚ 雖然會縮短上升時間，卻會把自然頻率 ωₙ = √(Kₚ/I) 拉高，讓手臂劇烈來回抖動。",
         focusStepIdx: 1,
         focusSymbolIds: ["kp", "err"],
+        progressiveStepOverride: {
+          stepIdx: 1,
+          label: "步驟 2a · 先寫入比例項（虛擬彈簧拉力）",
+          tex: "u(t) = \\textcolor{#5CE1FF}{K_p}\\,\\textcolor{#C084FC}{e(t)}",
+          chalkNote: "先把誤差乘上青色比例增益 K_p，就像綁上一條虛擬彈簧拉回目標——但還沒煞車，衝到目標會過頭震盪。",
+        },
         suggestedQuestions: [
           "為什麼只有比例項 Kₚ 時關節一定會衝過頭？",
           "高 Kₚ 跟馬達過電流保護有什麼關係？",

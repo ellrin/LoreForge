@@ -1409,6 +1409,7 @@ export function ModularApp() {
           <DigitalLectureBoard
             initialTopicId={lectureTopicId}
             topicRequest={{ topicId: lectureTopicId, seq: lectureTopicSeq }}
+            visible={lectureFocused}
             darkMode={darkMode}
             onToggleTheme={() => setDarkMode((v) => !v)}
             returnLabel={

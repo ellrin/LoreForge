@@ -170,16 +170,30 @@ try {
   await page.mouse.move(10, 10);
   await page.waitForTimeout(300);
 
-  // 5e. Click 聚焦黑板上課 -> MUST match 3D blackboard's active Russ Tedrake PID lesson 1:1!
+  // 5e. Click 聚焦黑板上課 -> MUST match 3D blackboard's active Russ Tedrake PID lesson 1:1 AND start progressively (Beat 1 = 1 step only!)
   await page.getByRole("button", { name: "聚焦黑板上課" }).click();
-  await page.waitForTimeout(320);
+  await page.waitForTimeout(360);
   const lecMathInitial = await page.locator("body").innerText();
   assert.ok(lecMathInitial.includes("機器人關節 PID"), "聚焦黑板上課 MUST match 3D blackboard's active PID lesson 1:1!");
-  // Step through Russ Tedrake's seminar beats to Beat 4 (gravity feedforward + live Kd slider challenge)
-  for (let b = 0; b < 3; b++) {
+  assert.ok(lecMathInitial.includes("Minorsky"), "Beat 1 MUST show full coherent explanation (never chopped at unanswered question!)");
+  assert.equal(await page.locator(".chalk-step-card").count(), 1, "Beat 1 MUST reveal ONLY Step 1 progressively!");
+  assert.equal(await page.locator(".symbol-role-chip").count(), 1, "Beat 1 MUST unlock ONLY e(t) symbol chip!");
+  await page.screenshot({ path: path.join(outDir, "v5-01-beat1-progressive.png") });
+
+  // Advance to Beat 2 -> Step 2a (proportional Kp term ONLY) writes onto blackboard & unlocks Kp!
+  await page.getByRole("button", { name: /下一段 →/ }).click();
+  await page.waitForTimeout(320);
+  assert.equal(await page.locator(".chalk-step-card").count(), 2, "Beat 2 MUST reveal Step 2a!");
+  assert.equal(await page.locator(".symbol-role-chip").count(), 2, "Beat 2 MUST unlock Kp + e(t)!");
+  await page.screenshot({ path: path.join(outDir, "v5-02-beat2-kp-term.png") });
+
+  // Advance through Beat 3 (full 3-term PID) & Beat 4 (Step 3 gravity feedforward + live Kd slider challenge)
+  for (let b = 0; b < 2; b++) {
     await page.getByRole("button", { name: /下一段 →/ }).click();
-    await page.waitForTimeout(140);
+    await page.waitForTimeout(200);
   }
+  assert.equal(await page.locator(".chalk-step-card").count(), 3, "Beat 4 MUST reveal all 3 steps!");
+  assert.equal(await page.locator(".symbol-role-chip").count(), 5, "Beat 4 MUST unlock all 5 symbols!");
   // Raise Kd slider to solve the live hands-on damping challenge & verify instant professor pass feedback!
   await page.locator("#param-kd").fill("3.4");
   await page.locator("#param-kd").dispatchEvent("input");
@@ -230,12 +244,11 @@ try {
   await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.street?.castReady === true, { timeout: 12000 }).catch(() => {});
   await page.waitForTimeout(360);
 
-  // 5h. Verify WASD + Arrow-key camera orbit on Street, then walk right into 超級運算機房 portal!
+  // 5h. Verify Arrow-key camera orbit on Street, then walk right into 超級運算機房 portal!
   const stBeforeOrbit = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   const yawBefore = stBeforeOrbit.street.cameraYaw;
   await page.evaluate(() => {
     window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", key: "ㄊ", bubbles: true }));
   });
   await page.waitForFunction(
     (y0) => Math.abs((window.__MODULAR_WORLD__?.getState()?.street?.cameraYaw ?? y0) - y0) > 0.08,
@@ -244,7 +257,6 @@ try {
   );
   await page.evaluate(() => {
     window.dispatchEvent(new KeyboardEvent("keyup", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyW", key: "ㄊ", bubbles: true }));
   });
   const stAfterMove = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
   assert.ok(Math.abs(stAfterMove.street.cameraYaw - yawBefore) > 0.05, "ArrowLeft MUST smoothly orbit street camera");
@@ -304,7 +316,7 @@ try {
   await page.getByRole("tab", { name: /雙黑板方程式/ }).click();
   await page.waitForTimeout(300);
   const katexCount = await page.locator(".katex").count();
-  assert.ok(katexCount >= 4, `Dual-blackboard KaTeX MUST render colored formulas (found ${katexCount})`);
+  assert.ok(katexCount >= 2, `Dual-blackboard KaTeX MUST render colored formulas (found ${katexCount})`);
   await page.screenshot({ path: path.join(outDir, "v3-05-dual-blackboard-pid.png") });
 
   // 8b. Switch to Focal Loss -> Curve Family + 3D Surface Marbles + Click Main Blackboard Symbol -> Auto-Switch to 符號與詞彙!
