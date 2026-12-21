@@ -218,7 +218,17 @@ export const LIVING_EQUATION_LESSONS: LivingEquationLesson[] = [
       return [
         { label: "超調量", value: `${overshootPct.toFixed(1)}%`, warn: overshootPct > 18 },
         { label: "阻尼比 ζ", value: zeta.toFixed(2), warn: zeta < 0.45 },
-        { label: "狀態", value: zeta < 0.45 ? "欠阻尼震盪" : zeta > 1.15 ? "過阻尼偏慢" : "理想臨界收斂" },
+        {
+          label: "狀態",
+          value:
+            zeta < 0.55
+              ? "欠阻尼震盪"
+              : zeta < 0.95
+                ? "低超調欠阻尼收斂"
+                : zeta <= 1.15
+                  ? "臨界阻尼收斂"
+                  : "過阻尼偏慢",
+        },
       ];
     },
   },

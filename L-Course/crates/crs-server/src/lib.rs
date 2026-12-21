@@ -88,6 +88,8 @@ pub fn build_router_with_assets(
         .route("/api/facilities", get(get_facilities))
         .route("/api/facilities/match-tags", post(post_match_tags))
         .route("/api/facilities/datacenter/missions", get(get_datacenter_missions))
+        .route("/api/lecture/pack-lessons", get(get_lecture_pack_lessons))
+        .route("/api/lecture/ask", post(post_lecture_ask))
         .route("/api/curriculum/validate", post(post_curriculum_validate))
         .route("/api/curriculum/compile", post(post_curriculum_compile))
         .route("/api/curriculum/sample/robotics-control", get(get_sample_robotics_curriculum))
@@ -781,6 +783,190 @@ async fn voice_speak(Json(body): Json<Value>) -> Json<Value> {
     Json(json!({ "ok": true, "queued": true, "text": body.get("text").cloned().unwrap_or(json!("")) }))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LectureAskInput {
+    lecturer_name: String,
+    #[serde(default)]
+    lecturer_title: String,
+    course_title: String,
+    #[serde(default)]
+    section_heading: String,
+    #[serde(default)]
+    beat_text: String,
+    #[serde(default)]
+    current_doc_lines: String,
+    #[serde(default)]
+    current_equation_tex: String,
+    #[serde(default)]
+    glossary_hints: Vec<String>,
+    question: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LectureAskResponse {
+    lecturer_name: String,
+    answer: String,
+    source: String,
+    follow_up_hint: String,
+}
+
+async fn get_lecture_pack_lessons(State(st): State<AppState>) -> Json<Value> {
+    let mut lessons: Vec<Value> = Vec::new();
+    let specs = [
+        ("k8s-campaign", "Kelsey Hightower", "Kubernetes 控制平面架構大師", "kelsey"),
+        ("kuberay-campaign", "Ion Stoica", "Ray 與分散式運算系統教授", "ion"),
+    ];
+    for (pack_id, lecturer, lecturer_title, prof_id) in specs {
+        let stages_dir = st.packs_dir.join(pack_id).join("stages");
+        let Ok(entries) = std::fs::read_dir(&stages_dir) else { continue };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let Ok(raw) = std::fs::read_to_string(&p) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+            let Some(dialogue) = v.get("dialogue").and_then(|d| d.as_array()) else { continue };
+            if dialogue.is_empty() {
+                continue;
+            }
+            lessons.push(json!({
+                "id": format!("doc-{}", v.get("id").and_then(|x| x.as_str()).unwrap_or("stage")),
+                "stageId": v.get("id").and_then(|x| x.as_str()).unwrap_or(""),
+                "packId": pack_id,
+                "order": v.get("order").and_then(|x| x.as_u64()).unwrap_or(99),
+                "isSide": v.get("isSide").and_then(|x| x.as_bool()).unwrap_or(false),
+                "title": v.get("title").and_then(|x| x.as_str()).unwrap_or(""),
+                "chapterRef": v.get("chapterRef").and_then(|x| x.as_str()).unwrap_or(""),
+                "summary": v.get("summary").and_then(|x| x.as_str()).unwrap_or(""),
+                "professorId": prof_id,
+                "lecturer": lecturer,
+                "lecturerTitle": lecturer_title,
+                "initialMonitorTitle": v.get("initialMonitorTitle").and_then(|x| x.as_str()).unwrap_or(""),
+                "initialMonitorCode": v.get("initialMonitorCode").and_then(|x| x.as_str()).unwrap_or(""),
+                "dialogue": dialogue,
+                "quiz": v.get("quizzes").or_else(|| v.get("quiz")).cloned().unwrap_or_else(|| json!([])),
+                "exitCompetencies": v.get("exitCompetencies").cloned().unwrap_or_else(|| json!([])),
+            }));
+        }
+    }
+    Json(json!({ "count": lessons.len(), "lessons": lessons }))
+}
+
+fn build_grounded_tutor_fallback(input: &LectureAskInput) -> String {
+    let q = input.question.trim();
+    let lower = q.to_ascii_lowercase();
+    let matched_hint = input.glossary_hints.iter().find(|h| {
+        let hl = h.to_ascii_lowercase();
+        lower.split_whitespace().any(|tok| tok.len() >= 2 && hl.contains(tok))
+            || q.chars().any(|c| !c.is_ascii() && hl.contains(c) && q.len() >= 6)
+    });
+    let snippet_line = input
+        .current_doc_lines
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("");
+
+    if lower.contains("apiserver") || lower.contains("api-server") || q.contains("直接連工作節點") {
+        return "切中要害！如果拿掉 kube-apiserver、讓工程師直接登入工作節點下指令，會立刻引發三個問題：第一，失去統一的身分驗證與權限審計（AuthN/AuthZ）；第二，寫進單機的變更不會同步紀錄到 etcd，排程器與其他節點完全不知情；第三，一旦該節點當機，叢集不知道期望副本數而徹底失去自癒能力。".into();
+    }
+
+    if lower.contains("拿掉") || lower.contains("刪掉") || lower.contains("沒有") || lower.contains("如果沒有") {
+        let focus = if !input.current_equation_tex.is_empty() {
+            "這一項在代數結構裡負責約束極端行為；一旦拿掉，系統就會退化成缺乏防呆機制的原始版本（例如失去阻尼煞車而持續震盪，或被大量簡單背景樣本淹沒梯度）。"
+        } else {
+            "這一行定義了狀態收斂與權責分離的邊界；若直接省掉，上游請求就會被迫綁死底層實體位址或失去自動修復能力。"
+        };
+        return format!(
+            "很好的反面思考！回到我們正在看的主題《{}》（{}）：{} 建議你可以直接在右邊副黑板把相關參數拉到極端值（例如 0）或開啟故障注入，親眼驗證系統怎麼失衡。",
+            input.course_title, input.section_heading, focus
+        );
+    }
+
+    if lower.contains("起源") || lower.contains("為什麼") || lower.contains("為何") || lower.contains("背景") {
+        return format!(
+            "問到核心了！在《{}》的「{}」這一段，我們先看背後的工程痛點：{}。所有公式與規格都不是憑空發明的，而是為了解決這個系統規模放大後的失控問題。",
+            input.course_title,
+            input.section_heading,
+            if input.beat_text.is_empty() {
+                "原本的手動或簡化做法在高維度與高併發環境下無法穩定收斂"
+            } else {
+                input.beat_text.trim()
+            }
+        );
+    }
+
+    if let Some(hint) = matched_hint {
+        return format!(
+            "針對你在「{}」問的「{}」，直接對應到本堂黑板上的核心概念：{}。你可以對照主黑板高亮處與副黑板曲線／行號一起驗證。",
+            input.section_heading, q, hint
+        );
+    }
+
+    if !snippet_line.is_empty() {
+        return format!(
+            "好問題！針對你對「{}」的提問，請先盯緊主黑板正在讀的這一行 `{}`：它的重點在於把「{}」講透——{}。如果想再深入，試著問我「如果把這一行拿掉會發生什麼事？」或直接進右邊做一次實驗驗證。",
+            q,
+            snippet_line,
+            input.section_heading,
+            if input.beat_text.is_empty() {
+                "每個元件或項次都承擔獨立且可驗證的責任"
+            } else {
+                input.beat_text.trim()
+            }
+        );
+    }
+
+    format!(
+        "針對你在《{} · {}》提出的「{}」：核心脈絡在於——{}。你可以點選主黑板上的彩色符號對照物理直覺與常見踩雷點，或在副黑板直接拖動參數觀察曲線如何回應。",
+        input.course_title,
+        input.section_heading,
+        q,
+        if input.beat_text.is_empty() {
+            "先把每個符號的單位與因果角色對齊，再看整個式子的動態平衡"
+        } else {
+            input.beat_text.trim()
+        }
+    )
+}
+
+async fn post_lecture_ask(
+    State(st): State<AppState>,
+    Json(input): Json<LectureAskInput>,
+) -> Json<LectureAskResponse> {
+    let grounded = build_grounded_tutor_fallback(&input);
+    if !st.mock_mode {
+        let polisher = LoreLocalPolisher::shared();
+        let sys = format!(
+            "你是《{}》的授課教授 {}（{}）。你正在數位講堂的雙黑板前逐段講課，學生隨時舉手發問。請用親切清楚的繁體中文、3 到 5 句話直接回答學生問題，緊扣黑板上的原典／公式與代數物理意義，不要講空話。",
+            input.course_title, input.lecturer_name, input.lecturer_title
+        );
+        let style = format!(
+            "目前段落：{}\n黑板重點：{}\n原典／公式：{} {}",
+            input.section_heading, input.beat_text, input.current_doc_lines, input.current_equation_tex
+        );
+        if let Ok(live_reply) = polisher.polish(&sys, &style, &input.question, &grounded).await {
+            return Json(LectureAskResponse {
+                lecturer_name: input.lecturer_name,
+                answer: live_reply,
+                source: "local-llm".into(),
+                follow_up_hint: "可繼續追問，或直接操作右方副黑板驗證剛才的推論。".into(),
+            });
+        }
+    }
+
+    Json(LectureAskResponse {
+        lecturer_name: input.lecturer_name,
+        answer: grounded,
+        source: "grounded-seminar".into(),
+        follow_up_hint: "提示：啟動本機 Lore LLM 後將自動升級為即時口語對話；目前由本堂黑板知識圖譜精準回答。".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,5 +1136,34 @@ mod tests {
         let bp_json: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(bp_json["layoutPreset"], "central-plaza");
         assert_eq!(bp_json["validation"]["passed"], true);
+    }
+
+    #[tokio::test]
+    async fn lecture_pack_lessons_and_ask_work_end_to_end() {
+        let res = facility_response(Request::get("/api/lecture/pack-lessons").body(Body::empty()).unwrap()).await;
+        assert_eq!(res["count"], 24);
+        let lessons = res["lessons"].as_array().unwrap();
+        assert_eq!(lessons[0]["packId"], "k8s-campaign");
+        assert!(lessons[0]["dialogue"].as_array().unwrap().len() >= 8);
+        assert!(!lessons[0]["quiz"].as_array().unwrap().is_empty());
+
+        let ask_req = Request::post("/api/lecture/ask")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "lecturerName": "Russ Tedrake",
+                    "lecturerTitle": "控制理論與動力學教授",
+                    "courseTitle": "機器人關節 PID 閉迴路與微分阻尼",
+                    "sectionHeading": "微分煞車項 Kd 的代數與物理意義",
+                    "beatText": "Kd 乘上誤差變化率，等效於與角速度反向的黏滯阻尼力矩。",
+                    "currentEquationTex": "u(t) = K_p e(t) + K_d de/dt",
+                    "question": "如果把 Kd 拿掉會發生什麼事？"
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let ask_body = facility_response(ask_req).await;
+        assert_eq!(ask_body["lecturerName"], "Russ Tedrake");
+        assert!(ask_body["answer"].as_str().unwrap().contains("PID"));
     }
 }

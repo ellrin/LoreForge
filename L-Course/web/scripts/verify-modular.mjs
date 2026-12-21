@@ -147,8 +147,92 @@ try {
   await page.mouse.move(10, 10);
   await page.waitForTimeout(300);
 
-  // 5c. Verify WASD + Arrow-key camera orbit on Street, then walk right into 超級運算機房 portal!
-  const yawBefore = st0.street.cameraYaw;
+  // 5c. Walk from Lore Campus Street STRAIGHT INTO 數位講堂 -> Verify REAL 3D Tiered Lecture Hall FIRST!
+  await page.evaluate(() => window.__MODULAR_WORLD__.walkToFacility("lecture"));
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.view === "lecture", { timeout: 14000 });
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.lecture?.castReady === true, { timeout: 12000 }).catch(() => {});
+  await page.waitForTimeout(700);
+
+  const lec0 = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(lec0.view, "lecture", "Walking into 數位講堂 doorway MUST enter Lecture Hall!");
+  assert.equal(lec0.lectureFocused, false, "Entering 數位講堂 from street MUST land inside real 3D Tiered Lecture Hall first!");
+  assert.equal(lec0.lecture.professorCount, 5, "3D Tiered Lecture Hall MUST render all 5 symmetric professors on stage");
+  await page.screenshot({ path: path.join(outDir, "v4-01-lecture-hall-3d-dark.png") });
+
+  // 5d. 3D Tiered Lecture Hall Light Mode
+  await page.getByRole("button", { name: "切換淺色" }).click();
+  await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(380);
+  await page.screenshot({ path: path.join(outDir, "v4-02-lecture-hall-3d-light.png") });
+  await page.getByRole("button", { name: "切換深色" }).click();
+  await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null));
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(300);
+
+  // 5e. Click 聚焦黑板上課 -> MUST match 3D blackboard's active Russ Tedrake PID lesson 1:1!
+  await page.getByRole("button", { name: "聚焦黑板上課" }).click();
+  await page.waitForTimeout(320);
+  const lecMathInitial = await page.locator("body").innerText();
+  assert.ok(lecMathInitial.includes("機器人關節 PID"), "聚焦黑板上課 MUST match 3D blackboard's active PID lesson 1:1!");
+  // Step through Russ Tedrake's seminar beats to Beat 4 (gravity feedforward + live Kd slider challenge)
+  for (let b = 0; b < 3; b++) {
+    await page.getByRole("button", { name: /下一段 →/ }).click();
+    await page.waitForTimeout(140);
+  }
+  // Raise Kd slider to solve the live hands-on damping challenge & verify instant professor pass feedback!
+  await page.locator("#param-kd").fill("3.4");
+  await page.locator("#param-kd").dispatchEvent("input");
+  await page.waitForTimeout(260);
+  const mathBodyText = await page.locator("body").innerText();
+  assert.ok(mathBodyText.includes("驗收通過"), "Raising Kd MUST trigger live professor challenge pass feedback!");
+  assert.ok(!mathBodyText.includes("K_d") && !mathBodyText.includes("K_p"), "ZERO raw K_d/K_p underscores allowed!");
+  await page.screenshot({ path: path.join(outDir, "v4-04-lecture-math-professor-podium.png") });
+
+  // 5e-2. Open 隨堂測驗 & answer Question 1 to verify professor grading feedback + zero duplicate quiz button!
+  await page.getByRole("tab", { name: "隨堂測驗" }).click();
+  await page.waitForTimeout(200);
+  await page.locator(".seminar-quiz-opt").first().click();
+  await page.waitForTimeout(200);
+  const quizText = await page.locator("body").innerText();
+  assert.ok(!quizText.includes("K_d"), "Quiz text MUST NOT contain raw K_d underscores!");
+  await page.screenshot({ path: path.join(outDir, "v4-05-lecture-quiz.png") });
+
+  // 5f. Switch to 原典逐行精讀 -> Line-by-Line K8s Seminar + Domain-Grounded Raise-Hand Q&A!
+  await page.getByRole("tab", { name: /原典逐行精讀/ }).click();
+  await page.waitForTimeout(280);
+  const lecDocText = await page.locator("body").innerText();
+  assert.ok(lecDocText.includes("Kelsey Hightower"), "Original K8s doc seminar MUST show live professor Kelsey Hightower");
+  await page.getByRole("button", { name: /下一段講解/ }).click();
+  await page.waitForTimeout(220);
+  await page.locator(".professor-ask-form input").fill("如果把 kube-apiserver 拿掉直接連工作節點會發生什麼事？");
+  await page.locator(".professor-ask-form button[type=submit]").click();
+  await page.waitForTimeout(260);
+  const qaText = await page.locator(".professor-qa-reply").innerText();
+  assert.ok(qaText.includes("etcd") || qaText.includes("驗證"), "Q&A reply MUST specifically answer kube-apiserver!");
+  assert.ok(!qaText.includes("「「"), "Q&A reply MUST NOT contain broken nested quotes!");
+  await page.screenshot({ path: path.join(outDir, "v4-03-lecture-doc-line-by-line.png") });
+
+  // 5g. Return to 3D Tiered Lecture Hall -> verify 3D professor synced to Kelsey + re-focus preserves 100% state!
+  await page.getByRole("button", { name: /回到 3D 教室/ }).click();
+  await page.waitForTimeout(320);
+  const lecBack = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  assert.equal(lecBack.view, "lecture");
+  assert.equal(lecBack.lectureFocused, false, "Clicking 回到 3D 教室 MUST return cleanly to 3D Tiered Lecture Hall!");
+  assert.equal(lecBack.lecture.activeProfessorId, "kelsey", "3D Lecture Hall podium MUST sync to Kelsey Hightower!");
+  // Re-focus and assert state continuity (Gate #5): Q&A reply & beat 2 MUST still be intact!
+  await page.getByRole("button", { name: "聚焦黑板上課" }).click();
+  await page.waitForTimeout(240);
+  assert.ok((await page.locator(".professor-qa-reply").innerText()).includes("etcd"), "Re-focusing MUST preserve Q&A & lesson state!");
+  await page.getByRole("button", { name: /回到 3D 教室/ }).click();
+  await page.waitForTimeout(220);
+  await page.getByRole("button", { name: /學院大道/ }).click();
+  await page.waitForFunction(() => window.__MODULAR_WORLD__?.getState()?.street?.castReady === true, { timeout: 12000 }).catch(() => {});
+  await page.waitForTimeout(360);
+
+  // 5h. Verify WASD + Arrow-key camera orbit on Street, then walk right into 超級運算機房 portal!
+  const stBeforeOrbit = await page.evaluate(() => window.__MODULAR_WORLD__.getState());
+  const yawBefore = stBeforeOrbit.street.cameraYaw;
   await page.evaluate(() => {
     window.dispatchEvent(new KeyboardEvent("keydown", { code: "ArrowLeft", key: "ArrowLeft", bubbles: true }));
     window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", key: "ㄊ", bubbles: true }));

@@ -3010,7 +3010,16 @@ body,
   gap: 10px;
 }
 
-/* Digital Lecture Hall (Interactive Projection Board: Flow + Offline KaTeX) */
+/* Full-screen overlay holding the Dual-Blackboard Focus View above the paused 3D Lecture Hall */
+.lecture-focus-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Digital Lecture Hall (Interactive Projection Board: Doc + KaTeX + Flow) */
 .lecture-hall-screen {
   position: relative;
   width: 100%;
@@ -3034,8 +3043,8 @@ body,
 }
 
 .lecture-mode-switch {
-  display: grid;
-  grid-template-columns: repeat(2, auto);
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
 }
 
@@ -3090,9 +3099,9 @@ body,
 .blackboard-pane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px 20px 18px;
-  max-height: calc(100vh - 152px);
+  gap: 10px;
+  padding: 13px 18px 14px;
+  max-height: calc(100vh - 148px);
   overflow-y: auto;
   background-image: radial-gradient(color-mix(in srgb, var(--line-strong) 20%, transparent) 1px, transparent 1px);
   background-size: 22px 22px;
@@ -3205,21 +3214,25 @@ body,
 .chalk-steps-stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 /* Active vs Quiet derivation step hierarchy (B01 + B02) */
 .chalk-step-card {
-  padding: 13px 16px;
+  padding: 9px 14px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--surface) 72%, transparent);
   border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
   border-left: 3px solid color-mix(in srgb, var(--line-strong) 70%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
   cursor: pointer;
   transition: border-color 180ms ease, background-color 180ms ease, opacity 180ms ease;
+}
+
+.chalk-step-card .katex-display {
+  margin: 2px 0;
 }
 
 .chalk-step-card.quiet-chalk {
@@ -3259,11 +3272,11 @@ body,
 }
 
 .board-symbol-dock {
-  padding-top: 12px;
+  padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--line-strong) 70%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .symbol-role-chip {
@@ -4272,4 +4285,494 @@ body,
 .tag-match-title {
   font-weight: 700;
   color: var(--accent-text);
+}
+
+/* =========================================================================
+ * Live Professor Podium, Line-by-Line Original Docs & Raise-Hand Q&A
+ * ========================================================================= */
+.doc-catalog-select {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  max-width: 240px;
+  cursor: pointer;
+}
+
+.doc-code-slate {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 78%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--line-strong) 88%, transparent);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  font-size: 13.5px;
+}
+
+.doc-node-tag {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.doc-lines-list {
+  padding: 10px 0;
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 14px;
+  line-height: 1.72;
+  overflow-x: auto;
+}
+
+.doc-line-row {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  gap: 10px;
+  padding: 3px 14px;
+  border-left: 3px solid transparent;
+}
+
+.doc-line-row.highlighted {
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+  border-left-color: var(--accent-text);
+}
+
+.doc-line-num {
+  text-align: right;
+  font-size: 12.5px;
+  opacity: 0.55;
+  user-select: none;
+}
+
+.doc-line-row.highlighted .doc-line-num {
+  color: var(--accent-text);
+  opacity: 1;
+  font-weight: 700;
+}
+
+.doc-line-code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+}
+
+.doc-causal-bridge {
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  opacity: 0.92;
+}
+
+.doc-beat-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.doc-beat-pill {
+  appearance: none;
+  padding: 5px 10px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.doc-beat-pill.done {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line));
+  opacity: 0.9;
+}
+
+.doc-beat-pill.active,
+.doc-beat-pill[aria-pressed="true"] {
+  opacity: 1;
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.podium-teach-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.professor-podium-card {
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 86%, transparent);
+  border-left: 4px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.professor-podium-card.compact {
+  padding: 9px 13px;
+  gap: 6px;
+}
+
+.professor-identity-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.professor-avatar-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent-text);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 13.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.professor-id-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.professor-id-meta strong {
+  font-size: 14.5px;
+}
+
+.professor-id-meta span {
+  font-size: 13px;
+  opacity: 0.82;
+}
+
+.professor-mini-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.mini-board-btn.accent {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.professor-beat-heading {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.professor-speech-text {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.professor-speech-text.compact-voice {
+  font-size: 13.5px;
+  line-height: 1.52;
+}
+
+.inline-math-tok {
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 1.04em;
+  white-space: nowrap;
+}
+
+.inline-math-tok sub,
+.inline-math-tok sup {
+  font-size: 0.72em;
+  line-height: 0;
+}
+
+.hud-btn-primary {
+  background: var(--accent) !important;
+  color: var(--accent-ink) !important;
+  border-color: var(--accent) !important;
+  font-weight: 700 !important;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+.hud-btn-primary:hover {
+  filter: brightness(1.06);
+}
+
+.doc-terms-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+.doc-terms-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.doc-terms-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.doc-term-chip {
+  padding: 8px 11px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.doc-term-chip strong {
+  font-size: 13.5px;
+}
+
+.doc-term-chip span {
+  font-size: 12.5px;
+  line-height: 1.45;
+  opacity: 0.84;
+}
+
+.professor-pillars-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+
+.pillar-line {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text);
+  opacity: 0.9;
+}
+
+.professor-challenge-bar {
+  padding: 7px 11px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.professor-challenge-bar.passed {
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel));
+  border-color: color-mix(in srgb, var(--ok) 58%, transparent);
+}
+
+.professor-step-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.professor-ask-box {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.professor-ask-head {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.professor-ask-inline {
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ask-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.professor-ask-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.professor-ask-form button {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 8px 16px;
+}
+
+.professor-ask-input {
+  padding: 7px 11px;
+  font-size: 13.5px;
+}
+
+.professor-ask-input::placeholder {
+  color: color-mix(in srgb, var(--text) 64%, transparent);
+  opacity: 1;
+}
+
+.professor-qa-reply {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--panel));
+  border-left: 3px solid var(--accent-text);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.professor-qa-meta {
+  opacity: 0.82;
+}
+
+.professor-qa-ans {
+  margin: 0;
+}
+
+/* Seminar Comprehension Quiz Cards */
+.seminar-quiz-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.seminar-quiz-card {
+  padding: 13px 15px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.seminar-quiz-q {
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+
+.seminar-quiz-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.seminar-quiz-opt {
+  appearance: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.seminar-quiz-opt:hover {
+  border-color: var(--accent-text);
+  background: var(--surface-hover);
+}
+
+.seminar-quiz-opt.correct {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 14%, var(--panel));
+}
+
+.seminar-quiz-opt.wrong {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 12%, var(--panel));
+}
+
+.quiz-opt-idx {
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.quiz-opt-text {
+  flex: 1;
+}
+
+.quiz-opt-mark {
+  font-weight: 800;
+  font-size: 15px;
+  flex-shrink: 0;
+  color: var(--ok);
+}
+
+.seminar-quiz-opt.wrong .quiz-opt-mark {
+  color: var(--err);
+}
+
+.seminar-quiz-feedback {
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.seminar-quiz-feedback.ok {
+  background: color-mix(in srgb, var(--ok) 12%, var(--panel));
+  border-left: 3px solid var(--ok);
+}
+
+.seminar-quiz-feedback.retry {
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+  border-left: 3px solid var(--warn);
 }

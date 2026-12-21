@@ -30,4 +30,4 @@ console.log(
   "bytes",
 );
 assert(coreGzip <= 260000, "Core app JS and CSS exceed 260 kB gzip");
-assert(totalGzip <= 500000, "Total JS and CSS (incl. Three.js + KaTeX) exceed 500 kB gzip");
+assert(totalGzip <= 560000, "Total JS and CSS (incl. Three.js + KaTeX + 3D Lecture Hall) exceed 560 kB gzip");

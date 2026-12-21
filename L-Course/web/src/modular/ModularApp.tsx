@@ -20,6 +20,7 @@ import { CampusStreetScene, type CampusFacilityId } from "./CampusStreetScene";
 import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
 import { DigitalLectureBoard } from "./DigitalLectureBoard";
 import { HomeBaseView } from "./HomeBaseView";
+import { LECTURE_PROFESSORS, LectureHallScene } from "./LectureHallScene";
 import {
   DATACENTER_BAYS,
   DATACENTER_MISSIONS,
@@ -134,7 +135,9 @@ declare global {
       selectOutfitForTest: (outfitId: string) => void;
       selectBay: (bayId: string | null) => void;
       callMaster: (bayId: string, masterId?: string) => boolean;
-      openLecture: (topicId?: string) => void;
+      openLecture: (topicId?: string, focusBoard?: boolean) => void;
+      setLectureFocused: (focused: boolean) => void;
+      walkToLecturePodium: (professorId?: string) => void;
       walkToFacility: (facilityId: CampusFacilityId) => void;
       getState: () => unknown;
     };
@@ -165,10 +168,12 @@ export function ModularApp() {
   const streetHostRef = useRef<HTMLDivElement | null>(null);
   const dcHostRef = useRef<HTMLDivElement | null>(null);
   const robHostRef = useRef<HTMLDivElement | null>(null);
+  const lectureHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ModularWorldScene | null>(null);
   const streetSceneRef = useRef<CampusStreetScene | null>(null);
   const dcSceneRef = useRef<DataCenterScene | null>(null);
   const robSceneRef = useRef<RoboticsFoundryScene | null>(null);
+  const lectureSceneRef = useRef<LectureHallScene | null>(null);
   const streetSpawnFacilityRef = useRef<CampusFacilityId | undefined>(undefined);
   const districtIdRef = useRef("k8s-campaign");
 
@@ -190,8 +195,11 @@ export function ModularApp() {
   const [arrivedMasterName, setArrivedMasterName] = useState<string | null>(null);
   const [bayStepProgressByStage, setBayStepProgressByStage] = useState<Record<string, number>>({});
   const [bayTerminalLogByStage, setBayTerminalLogByStage] = useState<Record<string, string>>({});
-  const [lectureTopicId, setLectureTopicId] = useState<string>("flow-k8s-control-plane");
-  const [lectureReturnView, setLectureReturnView] = useState<AppView>("datacenter");
+  const [lectureTopicId, setLectureTopicId] = useState<string>("math-robotics-pid");
+  const [lectureTopicSeq, setLectureTopicSeq] = useState<number>(0);
+  const [lectureFocused, setLectureFocused] = useState<boolean>(false);
+  const [nearProfessorId, setNearProfessorId] = useState<string | null>(null);
+  const [lectureReturnView, setLectureReturnView] = useState<AppView>("street");
 
   // Map-level modals, camera persistence (3D <-> Map continuity!) & frontier placement
   const [createOpen, setCreateOpen] = useState(false);
@@ -302,6 +310,7 @@ export function ModularApp() {
     streetSceneRef.current?.applyTheme(darkMode);
     dcSceneRef.current?.applyTheme(darkMode);
     robSceneRef.current?.applyTheme(darkMode);
+    lectureSceneRef.current?.applyTheme(darkMode);
     setTimePhase(darkMode ? "night" : "afternoon");
   }, [darkMode]);
 
@@ -321,7 +330,9 @@ export function ModularApp() {
     robSceneRef.current?.setInputEnabled(!blocksInput);
     robSceneRef.current?.setOverlayPaused(heavyOverlay);
     robSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
-  }, [overlay, selectedBayId]);
+    lectureSceneRef.current?.setInputEnabled(!blocksInput && !lectureFocused);
+    lectureSceneRef.current?.setOverlayPaused(heavyOverlay || lectureFocused);
+  }, [overlay, selectedBayId, lectureFocused]);
 
   useEffect(() => {
     const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
@@ -330,6 +341,7 @@ export function ModularApp() {
       streetSceneRef.current?.applyOutfitAccent(outfit.id);
       dcSceneRef.current?.applyOutfitAccent(outfit.id);
       robSceneRef.current?.applyOutfitAccent(outfit.id, outfit.accentHex);
+      lectureSceneRef.current?.applyOutfitAccent(outfit.id);
     }
   }, [equippedOutfitId]);
 
@@ -372,6 +384,8 @@ export function ModularApp() {
         else if (fid === "homebase") setView("homebase");
         else if (fid === "lecture") {
           setLectureReturnView("street");
+          setLectureFocused(false);
+          setNearProfessorId(null);
           setView("lecture");
         }
       },
@@ -499,6 +513,41 @@ export function ModularApp() {
     };
   }, [view]);
 
+  // Mount Real 3D Tiered Lecture Hall ONLY when in "lecture" view (kept mounted underneath focus view for instant return!)
+  useEffect(() => {
+    if (view !== "lecture" || !lectureHostRef.current) return;
+    const hall = new LectureHallScene(lectureHostRef.current, {
+      onOpenBoard: (topicId) => {
+        setOverlay("none");
+        if (topicId && topicId !== lectureTopicId) {
+          setLectureTopicId(topicId);
+          setLectureTopicSeq((s) => s + 1);
+        }
+        setLectureFocused(true);
+      },
+      onNearProfessorChange: (profId) => {
+        setNearProfessorId(profId);
+      },
+      onExitToStreet: () => {
+        setLectureFocused(false);
+        exitToStreetFrom("lecture");
+      },
+      onSelectEcho: () => {
+        setOverlay("echo");
+      },
+    });
+    lectureSceneRef.current = hall;
+    hall.applyTheme(darkMode);
+    hall.applyOutfitAccent(equippedOutfitId);
+    hall.setInputEnabled(!lectureFocused);
+    hall.setOverlayPaused(lectureFocused);
+
+    return () => {
+      hall.dispose();
+      lectureSceneRef.current = null;
+    };
+  }, [view]);
+
   // Mount 3D ModularWorldScene ONLY when inside "district" view (saves 100% GPU on Home & WorldMap!)
   useEffect(() => {
     if (view !== "district" || !hostRef.current) return;
@@ -596,8 +645,10 @@ export function ModularApp() {
     return ok;
   };
 
-  const handleOpenLecture = (topicId = "flow-k8s-control-plane") => {
+  const handleOpenLecture = (topicId = "math-robotics-pid", focusBoard = true) => {
     setLectureTopicId(topicId);
+    setLectureTopicSeq((s) => s + 1);
+    setLectureFocused(focusBoard);
     setLectureReturnView(view === "lecture" ? lectureReturnView : view);
     setOverlay("none");
     setView("lecture");
@@ -840,6 +891,7 @@ export function ModularApp() {
         streetSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
         dcSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
         robSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
+        lectureSceneRef.current?.teleportForTest(gx, gz);
       },
       setLayout: (l) => handleChangeDistrictLayout(districtId, l),
       setDistrict: (id) => setDistrictId(id),
@@ -874,7 +926,9 @@ export function ModularApp() {
         setArrivedMasterName(null);
       },
       callMaster: (bayId, masterId) => handleCallMasterToBay(bayId, masterId),
-      openLecture: (topicId) => handleOpenLecture(topicId),
+      openLecture: (topicId, focusBoard = true) => handleOpenLecture(topicId, focusBoard),
+      setLectureFocused: (focused) => setLectureFocused(focused),
+      walkToLecturePodium: (profId) => lectureSceneRef.current?.walkToPodium(profId),
       walkToFacility: (fid) => streetSceneRef.current?.walkToFacility(fid),
       getState: () => ({
         view,
@@ -905,6 +959,9 @@ export function ModularApp() {
         street: streetSceneRef.current?.getDebugState(),
         datacenter: dcSceneRef.current?.getDebugState(),
         robotics: robSceneRef.current?.getDebugState(),
+        lectureFocused,
+        lectureTopicId,
+        lecture: lectureSceneRef.current?.getState(),
       }),
     };
   }, [
@@ -932,6 +989,8 @@ export function ModularApp() {
     masterWalkState,
     arrivedMasterName,
     completedDcStageIds,
+    lectureFocused,
+    lectureTopicId,
   ]);
 
   if (view === "home") {
@@ -1166,34 +1225,232 @@ export function ModularApp() {
   }
 
   if (view === "lecture") {
+    const nearProf = nearProfessorId
+      ? LECTURE_PROFESSORS.find((p) => p.id === nearProfessorId) ?? null
+      : null;
+
     return (
-      <DigitalLectureBoard
-        initialTopicId={lectureTopicId}
-        darkMode={darkMode}
-        onToggleTheme={() => setDarkMode((v) => !v)}
-        returnLabel={
-          lectureReturnView === "street"
-            ? "返回學院大道"
-            : lectureReturnView === "homebase"
-              ? "返回主角的家"
-              : lectureReturnView === "robotics"
-                ? "返回機器人工廠"
-                : "返回機櫃繼續實戰"
-        }
-        onReturnToBay={() => {
-          if (lectureReturnView === "street") {
-            exitToStreetFrom("lecture");
-          } else {
-            setView(
-              lectureReturnView === "homebase"
-                ? "homebase"
-                : lectureReturnView === "robotics"
-                  ? "robotics"
-                  : "datacenter",
-            );
-          }
-        }}
-      />
+      <main className="modular-stage" aria-label="數位講堂">
+        <div
+          className="modular-canvas-host"
+          ref={lectureHostRef}
+          aria-label="數位講堂 3D 階梯教室"
+          style={lectureFocused ? { visibility: "hidden", pointerEvents: "none" } : undefined}
+        />
+
+        {!lectureFocused && (
+          <>
+            <div className="hud-top-left">
+              <button
+                type="button"
+                className="hud-btn hud-btn-quiet"
+                onClick={() => exitToStreetFrom("lecture")}
+              >
+                ← 學院大道
+              </button>
+              <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+                <span className="hud-loc-primary">數位講堂</span>
+                {nearProf && (
+                  <>
+                    <span className="hud-sep">·</span>
+                    <span className="hud-loc-sub">
+                      {nearProf.name}（{nearProf.role}）
+                    </span>
+                  </>
+                )}
+              </header>
+            </div>
+
+            <div className="hud-top-actions">
+              <button
+                type="button"
+                className="hud-btn hud-btn-primary"
+                onClick={() => {
+                  setOverlay("none");
+                  if (nearProf && nearProf.defaultTopicId !== lectureTopicId) {
+                    setLectureTopicId(nearProf.defaultTopicId);
+                    setLectureTopicSeq((s) => s + 1);
+                  }
+                  setLectureFocused(true);
+                }}
+              >
+                {nearProf ? `與 ${nearProf.name} 上課` : "聚焦黑板上課"}
+              </button>
+              <span className="hud-divider" aria-hidden="true" />
+              <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
+                任務
+              </button>
+              <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
+                複習
+              </button>
+              <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
+                背包
+              </button>
+              <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
+                手冊
+              </button>
+              <span className="hud-divider" aria-hidden="true" />
+              <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+                {darkMode ? "切換淺色" : "切換深色"}
+              </button>
+            </div>
+
+            {overlay === "quest" && (
+              <QuestPanel
+                quests={quests}
+                isIndoors={true}
+                talkedToMentor={talkedToMentor}
+                stageCleared={completedDcStageIds.length > 0 || stageCleared}
+                primaryBuildingName="數位講堂 · 主黑板講台"
+                onClose={() => setOverlay("none")}
+                onWalkIntoBuilding={() => {
+                  setOverlay("none");
+                  lectureSceneRef.current?.walkToPodium("tedrake");
+                }}
+                onStartDialogue={() => {
+                  setOverlay("none");
+                  setLectureFocused(true);
+                }}
+                onOpenConsole={() => {
+                  setOverlay("none");
+                  setLectureFocused(true);
+                }}
+              />
+            )}
+
+            {overlay === "review" && activeDistrict && (
+              <ReviewLorePanel
+                districtId={activeDistrict.id}
+                districtTitle="數位講堂 · 綜合複習"
+                stageTitles={DATACENTER_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
+                reviewedCardIds={reviewedCardIds}
+                tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
+                chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
+                paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
+                evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
+                onRateCard={handleRateReviewCard}
+                onSaveChronPlan={(plan) =>
+                  setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
+                }
+                onExportPaperDone={() =>
+                  setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
+                }
+                onChangeEvoStatus={(status) =>
+                  setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
+                }
+                onSolveTripleLock={() =>
+                  setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
+                }
+                onClose={() => setOverlay("none")}
+              />
+            )}
+
+            {overlay === "inventory" && (
+              <InventoryPanel
+                ownedItemIds={ownedItemIds}
+                equippedCyberware={equippedCyberware}
+                thoughtSlots={thoughtSlots}
+                internalizeProgress={internalizeProgress}
+                equippedOutfitId={equippedOutfitId}
+                socraticCount={socraticCount}
+                onToggleCyberware={() => setEquippedCyberware((v) => !v)}
+                onUseSocraticLens={handleUseSocraticLens}
+                onAssignThoughtSlot={(idx, itemId) =>
+                  setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
+                }
+                onSelectOutfit={(id) => {
+                  setEquippedOutfitId(id);
+                  lectureSceneRef.current?.applyOutfitAccent(id);
+                }}
+                onClose={() => setOverlay("none")}
+              />
+            )}
+
+            {overlay === "manual" && (
+              <ManualPanel
+                districtTitle="數位講堂 · 實戰手冊"
+                darkMode={darkMode}
+                entries={manualEntries}
+                decodedTermIds={decodedTerms}
+                farBridges={farBridges}
+                marginNote={marginNotes[districtId] ?? ""}
+                onChangeMarginNote={handleChangeMarginNote}
+                onClose={() => setOverlay("none")}
+              />
+            )}
+
+            {overlay === "echo" && (
+              <EchoCompanionModal
+                primaryBuildingName="數位講堂 · 雙黑板講台"
+                buildingTitle={nearProf ? `數位講堂 · ${nearProf.name}` : "數位講堂"}
+                dueReviewCount={totalDueReviews}
+                talkedToMentor={talkedToMentor}
+                stageCleared={completedDcStageIds.length > 0}
+                onWalkIntoBuilding={() => {
+                  setOverlay("none");
+                  lectureSceneRef.current?.walkToPodium("kelsey");
+                }}
+                onOpenReview={() => setOverlay("review")}
+                onOpenDialogue={() => {
+                  setOverlay("none");
+                  setLectureFocused(true);
+                }}
+                onClose={() => setOverlay("none")}
+              />
+            )}
+          </>
+        )}
+
+        <div
+          className="lecture-focus-overlay"
+          style={{ display: lectureFocused ? "flex" : "none" }}
+          aria-hidden={!lectureFocused}
+        >
+          <DigitalLectureBoard
+            initialTopicId={lectureTopicId}
+            topicRequest={{ topicId: lectureTopicId, seq: lectureTopicSeq }}
+            darkMode={darkMode}
+            onToggleTheme={() => setDarkMode((v) => !v)}
+            returnLabel={
+              lectureReturnView === "street"
+                ? "回到 3D 教室"
+                : lectureReturnView === "homebase"
+                  ? "返回主角的家"
+                  : lectureReturnView === "robotics"
+                    ? "返回機器人工廠"
+                    : "返回機櫃繼續實戰"
+            }
+            secondaryBackLabel={lectureReturnView === "street" ? "離開至學院大道" : "進入 3D 教室"}
+            onSecondaryBack={() => {
+              if (lectureReturnView === "street") {
+                setLectureFocused(false);
+                exitToStreetFrom("lecture");
+              } else {
+                setLectureReturnView("street");
+                setLectureFocused(false);
+              }
+            }}
+            onActiveLectureChange={(meta) => {
+              setLectureTopicId(meta.topicId);
+              lectureSceneRef.current?.setActiveLecturePreview(meta);
+            }}
+            onReturnToBay={() => {
+              if (lectureReturnView === "street") {
+                setLectureFocused(false);
+              } else {
+                setLectureFocused(false);
+                setView(
+                  lectureReturnView === "homebase"
+                    ? "homebase"
+                    : lectureReturnView === "robotics"
+                      ? "robotics"
+                      : "datacenter",
+                );
+              }
+            }}
+          />
+        </div>
+      </main>
     );
   }
 
@@ -1225,7 +1482,7 @@ export function ModularApp() {
           setArrivedMasterName(null);
           setView("robotics");
         }}
-        onGoLecture={() => handleOpenLecture(lectureTopicId)}
+        onGoLecture={() => handleOpenLecture(lectureTopicId, false)}
         onGoStreet={() => exitToStreetFrom("homebase")}
         onGoMap={() => setView("map")}
         onToggleTheme={() => setDarkMode((v) => !v)}

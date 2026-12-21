@@ -8,6 +8,14 @@ import {
   type LivingEquationLesson,
 } from "./livingEquationEngine";
 import { LivingEquationCanvas, type LivingPlotMode } from "./LivingEquationCanvas";
+import {
+  BUILTIN_DOC_SEMINARS,
+  fallbackEquationSeminar,
+  parsePackLessonsPayload,
+  professorForName,
+  type DocSeminarLesson,
+  type SeminarQuizItem,
+} from "./lectureSeminars";
 
 interface FlowNodeDef {
   id: string;
@@ -244,33 +252,204 @@ function renderLatexHtml(tex: string, displayMode = true): string {
   }
 }
 
+/**
+ * Clean inline mathematical typography helper — eliminates raw LaTeX underscores (K_p, K_d, K_i, p_t, d_k, etc.)
+ * across all professor prose, quick questions, quiz items, and slider labels.
+ */
+function RichMathText({ text }: { text: string }) {
+  const normalized = text
+    .replace(/Kₚ/g, "K_p")
+    .replace(/Kᵢ/g, "K_i")
+    .replace(/pₜ/g, "p_t")
+    .replace(/dₖ/g, "d_k")
+    .replace(/αₜ/g, "α_t")
+    .replace(/ωₙ/g, "ω_n")
+    .replace(/Cᴅ/g, "C_D")
+    .replace(/\b(Kp|Kd|Ki)\b/g, (_, m: string) => `K_${m.slice(1)}`);
+
+  const parts = normalized.split(
+    /((?:K|p|d|C|F|q|α|ω|π)_(?:target|xy|z|p|d|i|t|k|n|D|θ)|\(1\s*[−-]\s*p_t\)ᵞ)/g,
+  );
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (!part) return null;
+        if (/^\(1\s*[−-]\s*p_t\)ᵞ$/.test(part)) {
+          return (
+            <span key={idx} className="inline-math-tok">
+              (1 − <i>p</i>
+              <sub>t</sub>)<sup>γ</sup>
+            </span>
+          );
+        }
+        const m = /^([A-Za-zαωπ])_([A-Za-zθ]+)$/.exec(part);
+        if (m) {
+          return (
+            <span key={idx} className="inline-math-tok">
+              <i>{m[1]}</i>
+              <sub>{m[2]}</sub>
+            </span>
+          );
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </>
+  );
+}
+
+/** Cleanly extract the first 1-2 complete sentences (ending in a period/punctuation) so compact view NEVER truncates with "..." */
+function leadCompleteSentence(raw: string, maxChars = 84): string {
+  const sentences = raw.match(/[^。！？]+[。！？]/g);
+  if (!sentences || sentences.length === 0) return raw;
+  let out = sentences[0].trim();
+  if (out.length < 48 && sentences[1] && (out + sentences[1]).length <= maxChars) {
+    out += sentences[1].trim();
+  }
+  return out;
+}
+
+/** Strip redundant uppercase English prefixes like "DEF · ", "FLOW 1 · ", "PAIN · ", "SECTION 1 · " */
+function cleanMonitorHeader(raw: string): string {
+  return raw.replace(/^[A-Z0-9\s-]+\s*·\s*/, "").trim() || raw;
+}
+
+const DOC_TERM_GLOSSARY: Record<string, { label: string; note: string }> = {
+  "multi-node-ops": { label: "多機維運痛點", note: "靠人工逐台登入在十台以上伺服器必然失控" },
+  kubernetes: { label: "Kubernetes", note: "自動化容器調度與故障自癒的控制系統" },
+  cluster: { label: "Cluster（叢集）", note: "多台伺服器抽象成的單一算力池" },
+  "control-plane": { label: "Control Plane", note: "叢集大腦：驗證請求、存狀態與排程決策" },
+  "worker-node": { label: "Worker Node", note: "實際執行應用程式容器的工作機群" },
+  kubectl: { label: "kubectl", note: "工程師向控制平面提交宣告規格的命令列工具" },
+  "kube-apiserver": { label: "kube-apiserver", note: "控制平面唯一對外總入口與權限驗證關口" },
+  etcd: { label: "etcd", note: "保存整個叢集期望狀態的分散式鍵值資料庫" },
+  "kube-scheduler": { label: "kube-scheduler", note: "為新工作負載挑選最適合工作節點的排程器" },
+  kubelet: { label: "kubelet", note: "駐守每台工作節點、負責啟動容器與回報心跳的代理人" },
+  "operator-gap": { label: "領域控制缺口", note: "原生 Deployment 不懂分散式 AI 拓撲依賴" },
+  crd: { label: "CRD", note: "向 apiserver 註冊自訂資源欄位規格的 API 擴充" },
+  "operator-pattern": { label: "Operator Pattern", note: "將維運專家知識寫進持續 Reconcile 的控制器" },
+  "kuberay-operator": { label: "kuberay-operator", note: "監控 RayCluster 並自動建立 Head/Worker 的控制器" },
+  helm: { label: "Helm", note: "一鍵打包安裝 CRD 與 Operator 控制器的套件工具" },
+  zmp: { label: "ZMP 零力矩點", note: "傳統準靜態步行穩定判據，限制步幅與動態能力" },
+  lipm: { label: "LIPM 倒單擺", note: "把高維人形簡化為線性倒單擺的經典步行模型" },
+  mpc: { label: "MPC 模型預測控制", note: "前瞻預測未來軌跡並滿足地面摩擦錐約束" },
+  wbc: { label: "WBC 全身動力學", note: "500Hz 解剛體方程換算各關節馬達目標電流" },
+  "friction-cone": { label: "地面摩擦錐", note: "限制足端水平切力避免打滑摔倒的物理不等式" },
+  "sim-to-real": { label: "Sim-to-Real", note: "在 GPU 並行模擬訓練策略再部署回真實硬體" },
+  "domain-randomization": { label: "領域隨機化", note: "隨機變動摩擦、質量與延遲以逼出魯棒策略" },
+  "pd-lowlevel": { label: "1kHz PD 底層保護", note: "在神經網路推論空檔提供高速彈簧阻尼穩定" },
+};
+
 function defaultParamsFor(lesson: LivingEquationLesson): Record<string, number> {
   const out: Record<string, number> = {};
   for (const p of lesson.params) out[p.key] = p.defaultValue;
   return out;
 }
 
+interface AskReplyState {
+  question: string;
+  answer: string;
+  source: string;
+  loading?: boolean;
+}
+
 interface DigitalLectureBoardProps {
   initialTopicId?: string;
+  topicRequest?: { topicId: string; seq: number };
   returnLabel?: string;
+  secondaryBackLabel?: string;
+  onSecondaryBack?: () => void;
   darkMode?: boolean;
   onToggleTheme?: () => void;
   onReturnToBay: () => void;
+  onActiveLectureChange?: (meta: {
+    topicId: string;
+    professorId: string;
+    title: string;
+    subtitle: string;
+    mode: "doc" | "math" | "flow";
+  }) => void;
 }
 
 export function DigitalLectureBoard({
   initialTopicId,
-  returnLabel = "返回學院大道",
+  topicRequest,
+  returnLabel = "回到 3D 教室",
+  secondaryBackLabel,
+  onSecondaryBack,
   darkMode = true,
   onToggleTheme,
   onReturnToBay,
+  onActiveLectureChange,
 }: DigitalLectureBoardProps) {
-  const initialIsFlow = Boolean(initialTopicId?.startsWith("flow-"));
-  const [mode, setMode] = useState<"math" | "flow">(initialIsFlow ? "flow" : "math");
-  const [dualSplit, setDualSplit] = useState<boolean>(true);
-  const [auxTab, setAuxTab] = useState<"animate" | "notation" | "notes">("animate");
+  const resolveInitialMode = (topic?: string): "doc" | "math" | "flow" => {
+    if (topic?.startsWith("doc-")) return "doc";
+    if (topic?.startsWith("flow-")) return "flow";
+    return "math";
+  };
 
-  // Flow Mode State (cleanly separates repair action vs post-repair verification!)
+  const [mode, setMode] = useState<"doc" | "math" | "flow">(() => resolveInitialMode(initialTopicId));
+  const [dualSplit, setDualSplit] = useState<boolean>(true);
+  const [auxTab, setAuxTab] = useState<"animate" | "notation" | "quiz" | "notes">("animate");
+  const [docRightTab, setDocRightTab] = useState<"lecture" | "quiz" | "notes">("lecture");
+
+  const resolveDocLessonId = (topic: string | undefined, list: DocSeminarLesson[]): string => {
+    if (!topic || !topic.startsWith("doc-") || list.length === 0) return list[0]?.id ?? "";
+    const exact = list.find((d) => d.id === topic);
+    if (exact) return exact.id;
+    const stripped = topic.replace(/^doc-/, "");
+    const partial = list.find((d) => d.id.includes(stripped));
+    if (partial) return partial.id;
+    if (stripped.includes("kuberay") || stripped.includes("ray")) {
+      const ray = list.find((d) => d.packId === "kuberay-campaign");
+      if (ray) return ray.id;
+    }
+    if (stripped.includes("k8s")) {
+      const k8s = list.find((d) => d.packId === "k8s-campaign");
+      if (k8s) return k8s.id;
+    }
+    if (stripped.includes("paper") || stripped.includes("robotics")) {
+      const paper = list.find((d) => d.packId === "review-paper");
+      if (paper) return paper.id;
+    }
+    return list[0].id;
+  };
+
+  // Live Pack Lessons (real K8s & KubeRay line-by-line stage JSONs from backend + rich offline snapshots)
+  const [docLessons, setDocLessons] = useState<DocSeminarLesson[]>(BUILTIN_DOC_SEMINARS);
+  const [docId, setDocId] = useState<string>(() => resolveDocLessonId(initialTopicId, BUILTIN_DOC_SEMINARS));
+  const [docBeatIdx, setDocBeatIdx] = useState<number>(0);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/lecture/pack-lessons")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        if (!alive || !payload) return;
+        const loaded = parsePackLessonsPayload(payload);
+        if (loaded.length === 0) return;
+        const reviewPapers = BUILTIN_DOC_SEMINARS.filter((d) => d.packId === "review-paper");
+        // Prioritize K8s 01, 02, 04, 10, KubeRay 01, 02, 06 + review paper while keeping all loaded lessons accessible
+        const merged = [...loaded, ...reviewPapers];
+        setDocLessons(merged);
+        if (initialTopicId?.startsWith("doc-")) {
+          setDocId(resolveDocLessonId(initialTopicId, merged));
+        }
+      })
+      .catch(() => {
+        // Offline Vite static preview smoothly keeps BUILTIN_DOC_SEMINARS
+      });
+    return () => {
+      alive = false;
+    };
+  }, [initialTopicId]);
+
+  const docLesson = useMemo(
+    () => docLessons.find((d) => d.id === docId) ?? docLessons[0],
+    [docLessons, docId],
+  );
+  const activeDocBeat = docLesson.beats[Math.min(docBeatIdx, Math.max(0, docLesson.beats.length - 1))];
+
+  // Flow Mode State
   const [flowId, setFlowId] = useState<string>(() => {
     const found = FLOW_SCENARIOS.find((f) => f.id === initialTopicId);
     return found ? found.id : FLOW_SCENARIOS[0].id;
@@ -289,6 +468,9 @@ export function DigitalLectureBoard({
     () => LIVING_EQUATION_LESSONS.find((m) => m.id === mathId) ?? LIVING_EQUATION_LESSONS[0],
     [mathId],
   );
+  const seminar = useMemo(() => fallbackEquationSeminar(lesson), [lesson]);
+  const [mathBeatIdx, setMathBeatIdx] = useState<number>(0);
+  const activeMathBeat = seminar.beats[Math.min(mathBeatIdx, Math.max(0, seminar.beats.length - 1))];
 
   const [params, setParams] = useState<Record<string, number>>(() => defaultParamsFor(lesson));
   const [referenceParams, setReferenceParams] = useState<Record<string, number>>(() => defaultParamsFor(lesson));
@@ -296,7 +478,7 @@ export function DigitalLectureBoard({
   const [selectedSymbolId, setSelectedSymbolId] = useState<string>(lesson.symbols[0]?.id ?? "");
   const [prevSymbolId, setPrevSymbolId] = useState<string | null>(null);
   const [hoveredSymbolId, setHoveredSymbolId] = useState<string | null>(null);
-  const [focusedStepIdx, setFocusedStepIdx] = useState<number>(lesson.steps.length - 1);
+  const [focusedStepIdx, setFocusedStepIdx] = useState<number>(0);
   const [revealedSteps, setRevealedSteps] = useState<number>(lesson.steps.length);
   const [derivationPlaying, setDerivationPlaying] = useState<boolean>(false);
 
@@ -307,6 +489,44 @@ export function DigitalLectureBoard({
   const [highlightOvershoot, setHighlightOvershoot] = useState<boolean>(false);
   const animPhaseRef = useRef<number>(0);
 
+  // Comprehension Quiz state (keyed by quizId -> selected option index)
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+
+  // Raise-Hand Live Professor Q&A state & compact drawer toggle for Equation Main Blackboard
+  const [askInput, setAskInput] = useState<string>("");
+  const [askReply, setAskReply] = useState<AskReplyState | null>(null);
+  const [mathPodiumExpanded, setMathPodiumExpanded] = useState<boolean>(false);
+  const lastTopicSeqRef = useRef<number>(topicRequest?.seq ?? 0);
+
+  // Honor explicit external topic switches (e.g. clicking a different 3D professor or jumping from a bay)
+  // WITHOUT ever unmounting or losing lesson state when toggling 3D Classroom <-> Blackboard Focus!
+  useEffect(() => {
+    if (!topicRequest || topicRequest.seq === lastTopicSeqRef.current) return;
+    lastTopicSeqRef.current = topicRequest.seq;
+    const target = topicRequest.topicId;
+    if (!target) return;
+    const nextMode = resolveInitialMode(target);
+    setMode(nextMode);
+    setAskReply(null);
+    if (nextMode === "doc") {
+      setDocId(resolveDocLessonId(target, docLessons));
+      setDocBeatIdx(0);
+      setDocRightTab("lecture");
+    } else if (nextMode === "flow") {
+      const f = FLOW_SCENARIOS.find((x) => x.id === target);
+      if (f) {
+        setFlowId(f.id);
+        setFlowStep(0);
+        setInjectFault(false);
+      }
+    } else {
+      const m = LIVING_EQUATION_LESSONS.find((x) => x.id === target);
+      if (m) {
+        selectMathLesson(m.id);
+      }
+    }
+  }, [topicRequest, docLessons]);
+
   // Scratchpad notes persisted per lesson
   const [boardNotes, setBoardNotes] = useState<Record<string, string>>(() => {
     try {
@@ -316,6 +536,37 @@ export function DigitalLectureBoard({
       return {};
     }
   });
+
+  // Notify 3D Lecture Hall scene whenever active lecture changes so wall boards & podium professor stay in sync!
+  useEffect(() => {
+    if (!onActiveLectureChange) return;
+    if (mode === "doc") {
+      onActiveLectureChange({
+        topicId: docLesson.id,
+        professorId: docLesson.professorId,
+        title: docLesson.title,
+        subtitle: activeDocBeat?.heading ?? docLesson.chapterRef,
+        mode: "doc",
+      });
+    } else if (mode === "math") {
+      onActiveLectureChange({
+        topicId: lesson.id,
+        professorId: seminar.professorId,
+        title: lesson.title,
+        subtitle: activeMathBeat?.heading ?? lesson.discipline,
+        mode: "math",
+      });
+    } else {
+      const sc = FLOW_SCENARIOS.find((f) => f.id === flowId) ?? FLOW_SCENARIOS[0];
+      onActiveLectureChange({
+        topicId: sc.id,
+        professorId: professorForName(sc.lecturer).id,
+        title: sc.title,
+        subtitle: sc.shortTitle,
+        mode: "flow",
+      });
+    }
+  }, [mode, docLesson, activeDocBeat, seminar, lesson, activeMathBeat, flowId, onActiveLectureChange]);
 
   const selectMathLesson = (nextId: string) => {
     const next = LIVING_EQUATION_LESSONS.find((m) => m.id === nextId);
@@ -329,12 +580,31 @@ export function DigitalLectureBoard({
     setPrevSymbolId(null);
     setHoveredSymbolId(null);
     setRevealedSteps(next.steps.length);
-    setFocusedStepIdx(next.steps.length - 1);
+    setMathBeatIdx(0);
+    setFocusedStepIdx(0);
     setDerivationPlaying(false);
     setAnimating(false);
     setPlotMode("value");
     setHighlightOvershoot(false);
+    setAskReply(null);
   };
+
+  const selectDocLesson = (nextId: string) => {
+    setDocId(nextId);
+    setDocBeatIdx(0);
+    setDocRightTab("lecture");
+    setAskReply(null);
+  };
+
+  // Sync focused step on Main Blackboard whenever professor advances seminar beat
+  useEffect(() => {
+    if (mode !== "math" || !activeMathBeat) return;
+    const stepIdx = Math.min(lesson.steps.length - 1, Math.max(0, activeMathBeat.focusStepIdx));
+    setFocusedStepIdx(stepIdx);
+    if (activeMathBeat.focusSymbolIds[0]) {
+      setSelectedSymbolId(activeMathBeat.focusSymbolIds[0]);
+    }
+  }, [mode, mathBeatIdx, activeMathBeat, lesson.steps.length]);
 
   // Step-by-step derivation playback
   useEffect(() => {
@@ -396,11 +666,15 @@ export function DigitalLectureBoard({
     return lesson.symbols.find((s) => s.id === hoveredSymbolId)?.color;
   }, [hoveredSymbolId, lesson]);
 
-  // Check if current params differ from reference baseline so ghost curve activates automatically
   const paramsDiverged = useMemo(
-    () => lesson.params.some((pd) => Math.abs((params[pd.key] ?? pd.defaultValue) - (referenceParams[pd.key] ?? pd.defaultValue)) > 1e-5),
+    () =>
+      lesson.params.some(
+        (pd) => Math.abs((params[pd.key] ?? pd.defaultValue) - (referenceParams[pd.key] ?? pd.defaultValue)) > 1e-5,
+      ),
     [lesson, params, referenceParams],
   );
+
+  const challengeSolved = Boolean(activeMathBeat?.challenge?.check(params));
 
   const handleSelectSymbol = (symId: string, openNotation: boolean) => {
     if (symId !== selectedSymbolId) {
@@ -415,9 +689,9 @@ export function DigitalLectureBoard({
     }
   };
 
-  const handleBoardNoteChange = (text: string) => {
+  const handleBoardNoteChange = (key: string, text: string) => {
     setBoardNotes((prev) => {
-      const next = { ...prev, [lesson.id]: text };
+      const next = { ...prev, [key]: text };
       try {
         window.localStorage.setItem("lore-course-blackboard-notes", JSON.stringify(next));
       } catch {
@@ -427,10 +701,197 @@ export function DigitalLectureBoard({
     });
   };
 
+  const handleAskProfessor = async (rawQuestion: string) => {
+    const q = rawQuestion.trim();
+    if (!q) return;
+    setAskInput("");
+
+    const activeProf =
+      mode === "doc"
+        ? professorForName(docLesson.lecturer)
+        : mode === "math"
+          ? professorForName(seminar.professorName)
+          : professorForName((FLOW_SCENARIOS.find((f) => f.id === flowId) ?? FLOW_SCENARIOS[0]).lecturer);
+
+    const payload =
+      mode === "doc"
+        ? {
+            lecturerName: activeProf.name,
+            lecturerTitle: activeProf.title,
+            courseTitle: docLesson.title,
+            sectionHeading: activeDocBeat?.heading ?? docLesson.chapterRef,
+            beatText: activeDocBeat?.professorVoice ?? docLesson.summary,
+            currentDocLines: activeDocBeat?.monitorCode ?? "",
+            currentEquationTex: "",
+            glossaryHints: activeDocBeat?.introduces ?? [],
+            question: q,
+          }
+        : mode === "math"
+          ? {
+              lecturerName: activeProf.name,
+              lecturerTitle: activeProf.title,
+              courseTitle: lesson.title,
+              sectionHeading: activeMathBeat?.heading ?? lesson.discipline,
+              beatText: activeMathBeat?.professorVoice ?? lesson.summary,
+              currentDocLines: [activeMathBeat?.originNote, activeMathBeat?.algebraNote, activeMathBeat?.impactNote]
+                .filter(Boolean)
+                .join("\n"),
+              currentEquationTex: lesson.steps[focusedStepIdx]?.tex ?? "",
+              glossaryHints: lesson.symbols.map((s) => `${s.nameZh}：${s.intuition}（誤區：${s.pitfall}）`),
+              question: q,
+            }
+          : {
+              lecturerName: activeProf.name,
+              lecturerTitle: activeProf.title,
+              courseTitle: flow.title,
+              sectionHeading: `${activeNode.label}（${activeNode.role}）`,
+              beatText: activeNode.packetSummary,
+              currentDocLines: `${flow.inputCmd} ${flow.inputArgs}`,
+              currentEquationTex: "",
+              glossaryHints: [flow.expectedState, flow.faultObserved],
+              question: q,
+            };
+
+    setAskReply({ question: q, answer: "教授正在對照黑板脈絡思考回答…", source: "loading", loading: true });
+
+    try {
+      const res = await fetch("/api/lecture/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { answer?: string; source?: string };
+        if (data?.answer) {
+          setAskReply({
+            question: q,
+            answer: data.answer,
+            source: data.source === "local-llm" ? "本機 LLM 導師" : "黑板原典導師",
+          });
+          return;
+        }
+      }
+    } catch {
+      // Offline preview fallback below
+    }
+
+    // Domain-aware grounded offline professor tutor (zero verbatim copy-paste, zero nested quotes!)
+    const lower = q.toLowerCase();
+    const hiLines =
+      mode === "doc" && activeDocBeat?.highlightLines.length
+        ? `左方原典第 ${activeDocBeat.highlightLines.join("、")} 行`
+        : `主黑板「${payload.sectionHeading}」`;
+    const verifyCue =
+      mode === "doc"
+        ? "想親眼看斷鏈現場，可以切到上方「元件資料流」勾選故障注入驗證。"
+        : mode === "math"
+          ? "你可以直接在右方副黑板把對應滑桿拉向極端值，對照虛線殘影印證變化。"
+          : "你可以直接勾選右上方的故障注入，一步步看封包在哪個節點卡住。";
+
+    let fallbackAns = "";
+    if (lower.includes("apiserver") || lower.includes("api-server") || lower.includes("直接連工作節點")) {
+      fallbackAns =
+        "切中要害！如果拿掉 kube-apiserver、讓工程師直接登入工作節點下指令，會立刻引發三個災難：第一，失去統一的身分驗證與權限審計（AuthN/AuthZ）；第二，寫進單機的變更沒有同步紀錄到 etcd，排程器與其他節點完全不知情；第三，該節點一旦當機，叢集無法得知原本期望副本數而徹底喪失自癒能力。想親眼看斷鏈現場，可切至上方「元件資料流」勾選故障注入。";
+    } else if (lower.includes("etcd")) {
+      fallbackAns =
+        "etcd 是整個叢集唯一的狀態真相資料庫（Source of Truth）：它只安全持久化「期望狀態」，絕不直接去啟動容器。只有 kube-apiserver 能直接讀寫 etcd，其餘控制器都透過監聽事件協作。";
+    } else if (lower.includes("crd") || lower.includes("operator")) {
+      fallbackAns =
+        "CRD 只是在 API 字典裡註冊新資源欄位結構（如 RayCluster），讓 apiserver 驗證並存入 etcd；真正把這份規格落地成 Head 與 Worker Pod 的，是持續跑 Reconcile 迴圈的 kuberay-operator 控制器。";
+    } else if (lower.includes("kd") || lower.includes("k_d") || lower.includes("微分")) {
+      fallbackAns =
+        "拿掉微分阻尼項後，控制器只剩下虛擬彈簧比例項：關節抵達目標時雖誤差歸零，慣性動能卻無處消散，必然衝過頭並來回震盪。試著把右方副黑板的微分阻尼拉低到 0.2，就能立刻看見劇烈過衝。";
+    } else if (lower.includes("ki") || lower.includes("k_i") || lower.includes("積分")) {
+      fallbackAns =
+        "即使加上重力前饋 g(q)，現實中仍會有未建模的摩擦阻力或抓取未知重物造成的微小穩態偏差；適度保留小幅積分項能慢慢把最後這點誤差歸零，但必須搭配限幅防止卡死時積分飽和（Windup）。";
+    } else if (lower.includes("啞鈴") || lower.includes("負重") || lower.includes("g(q)")) {
+      fallbackAns =
+        "當末端突然抓起 5 公斤未知負載，原本只依手臂自身質量計算的 g(q) 會低估實際重力矩，導致關節輕微下垂；這時需要靠積分項補償殘餘重力，或透過力矩感測器線上估測新負載質量。";
+    } else if (lower.includes("因果") || lower.includes("上一段")) {
+      fallbackAns = `這一段的關鍵承接點是「${activeDocBeat?.causalBridge || payload.sectionHeading}」：正是因為前一段暴露出人工與單機管理的規模瓶頸，系統才必須引進${hiLines}的抽象層把職責拆開。`;
+    } else if (lower.includes("拿掉") || lower.includes("刪掉") || lower.includes("沒有")) {
+      fallbackAns = `很好的反面驗證思考！如果把${hiLines}拿掉，系統就會失去這層保護與權責邊界，導致上下游耦合或動態失穩。${verifyCue}`;
+    } else if (lower.includes("踩雷") || lower.includes("線上") || lower.includes("實務")) {
+      fallbackAns = `線上最常見的踩雷就是把${hiLines}當成靜態設定卻忘了追蹤實際狀態回報——例如只改單機環境沒走宣告式流程，導致滾動重啟後設定瞬間蒸發。${verifyCue}`;
+    } else {
+      fallbackAns = `好問題！針對你提到的重點，核心在於先確認${hiLines}承擔的單一職責與上下游邊界，再驗證當負載或故障發生時系統如何收斂。${verifyCue}`;
+    }
+    setAskReply({ question: q, answer: fallbackAns, source: "黑板原典導師" });
+  };
+
+  const renderQuizBlock = (quizzes: SeminarQuizItem[], profName: string) => {
+    if (quizzes.length === 0) {
+      return <p className="board-summary-line">本單元暫無隨堂測驗題，請直接操作互動實驗或向老師舉手提問。</p>;
+    }
+    return (
+      <div className="seminar-quiz-stack">
+        {quizzes.map((qz, idx) => {
+          const picked = quizAnswers[qz.id];
+          const answered = typeof picked === "number";
+          const isCorrect = answered && picked === qz.answer;
+          return (
+            <div key={qz.id} className="seminar-quiz-card">
+              <div className="seminar-quiz-q">
+                <strong>隨堂測驗 {idx + 1}</strong> · <RichMathText text={qz.question} />
+              </div>
+              <div className="seminar-quiz-opts">
+                {qz.options.map((opt, oIdx) => {
+                  const chosen = picked === oIdx;
+                  const stateCls = !answered
+                    ? ""
+                    : oIdx === qz.answer
+                      ? " correct"
+                      : chosen
+                        ? " wrong"
+                        : "";
+                  const statusMark = !answered
+                    ? null
+                    : oIdx === qz.answer
+                      ? "✓"
+                      : chosen
+                        ? "✕"
+                        : null;
+                  return (
+                    <button
+                      key={oIdx}
+                      type="button"
+                      className={`seminar-quiz-opt${stateCls}`}
+                      aria-pressed={chosen}
+                      onClick={() => setQuizAnswers((prev) => ({ ...prev, [qz.id]: oIdx }))}
+                    >
+                      <span className="quiz-opt-idx">{String.fromCharCode(65 + oIdx)}.</span>
+                      <span className="quiz-opt-text">
+                        <RichMathText text={opt} />
+                      </span>
+                      {statusMark && <span className="quiz-opt-mark">{statusMark}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              {answered && (
+                <div className={`seminar-quiz-feedback${isCorrect ? " ok" : " retry"}`}>
+                  <strong>{profName} 講評：</strong>
+                  {isCorrect ? "答對了！" : "差一點，我們回到剛才講的段落再核對一次——"}
+                  <RichMathText text={qz.explanation} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const flow = FLOW_SCENARIOS.find((f) => f.id === flowId) ?? FLOW_SCENARIOS[0];
   const faultIndex = flow.nodes.findIndex((n) => n.id === flow.faultNodeId);
   const activeNode = flow.nodes[Math.min(flowStep, flow.nodes.length - 1)];
   const hitFault = injectFault && activeNode.id === flow.faultNodeId;
+
+  const activeDocProf = professorForName(docLesson.lecturer);
+  const activeMathProf = professorForName(seminar.professorName);
+
+  // Show up to 8 concise topic tabs in Doc mode + full selector dropdown if 24 pack lessons loaded
+  const visibleDocPills = docLessons.slice(0, 6);
 
   return (
     <main className="lecture-hall-screen" aria-label="數位講堂雙黑板互動教室">
@@ -439,17 +900,37 @@ export function DigitalLectureBoard({
           <button type="button" className="hud-btn hud-btn-quiet" onClick={onReturnToBay}>
             ← {returnLabel}
           </button>
+          {secondaryBackLabel && onSecondaryBack && (
+            <button type="button" className="hud-btn hud-btn-quiet" onClick={onSecondaryBack}>
+              {secondaryBackLabel}
+            </button>
+          )}
           <h1 className="map-page-title">數位講堂 · 雙黑板教室</h1>
         </div>
 
         <div className="lecture-topbar-right">
-          <div className="lecture-mode-switch" role="tablist" aria-label="講堂模式">
+          <div className="lecture-mode-switch" role="tablist" aria-label="講堂課程模式">
+            <button
+              type="button"
+              role="tab"
+              className="seg-btn"
+              aria-pressed={mode === "doc"}
+              onClick={() => {
+                setMode("doc");
+                setAskReply(null);
+              }}
+            >
+              原典逐行精讀
+            </button>
             <button
               type="button"
               role="tab"
               className="seg-btn"
               aria-pressed={mode === "math"}
-              onClick={() => setMode("math")}
+              onClick={() => {
+                setMode("math");
+                setAskReply(null);
+              }}
             >
               雙黑板方程式
             </button>
@@ -458,7 +939,10 @@ export function DigitalLectureBoard({
               role="tab"
               className="seg-btn"
               aria-pressed={mode === "flow"}
-              onClick={() => setMode("flow")}
+              onClick={() => {
+                setMode("flow");
+                setAskReply(null);
+              }}
             >
               元件資料流
             </button>
@@ -482,7 +966,305 @@ export function DigitalLectureBoard({
         </div>
       </header>
 
-      {mode === "flow" ? (
+      {/* ==================== MODE 1: 原典逐行精讀 (K8s / KubeRay / Review Paper) ==================== */}
+      {mode === "doc" && (
+        <section className="lecture-body lecture-dual-body">
+          <div className="lecture-topic-row" role="tablist" aria-label="原典與論文精讀清單">
+            {visibleDocPills.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                role="tab"
+                className="sub-pill"
+                aria-pressed={docLesson.id === d.id}
+                onClick={() => selectDocLesson(d.id)}
+              >
+                {d.shortTitle}
+              </button>
+            ))}
+            {docLessons.length > visibleDocPills.length && (
+              <select
+                className="doc-catalog-select"
+                aria-label="選擇完整課程目錄"
+                value={docLesson.id}
+                onChange={(e) => selectDocLesson(e.target.value)}
+              >
+                {docLessons.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.chapterRef} · {d.title}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="dual-board-grid">
+            {/* 左主黑板：帶行號的原始教學文件／論文段＋逐行高亮 */}
+            <section
+              className="blackboard-pane main-blackboard lore-glass-board lore-reticle-panel"
+              aria-label="主黑板原典逐行文件"
+            >
+              <div className="board-chrome-head">
+                <div className="board-hairline-label">
+                  <span className="board-dot" style={{ background: docLesson.accentHex }} aria-hidden="true" />
+                  <strong>主黑板 · 原典逐行教材</strong>
+                  <span className="board-meta">{docLesson.chapterRef}</span>
+                </div>
+                <span className="board-step-counter">
+                  第 {docBeatIdx + 1} / {docLesson.beats.length} 段
+                </span>
+              </div>
+
+              <div className="main-board-title-block">
+                <h2 className="projection-title">{docLesson.title}</h2>
+                <p className="board-summary-line">{docLesson.summary}</p>
+              </div>
+
+              {/* Line-Numbered Highlighted Document / Code Block */}
+              {activeDocBeat && (
+                <div className="doc-code-slate">
+                  <div className="doc-code-head">
+                    <strong>{cleanMonitorHeader(activeDocBeat.monitorTitle)}</strong>
+                    <span className="doc-node-tag">{activeDocBeat.nodeKind}</span>
+                  </div>
+                  <div className="doc-lines-list" role="region" aria-label="逐行高亮原典內容">
+                    {activeDocBeat.monitorCode.split("\n").map((lineText, idx) => {
+                      const lineNo = idx + 1;
+                      const isHi = activeDocBeat.highlightLines.includes(lineNo);
+                      return (
+                        <div key={lineNo} className={`doc-line-row${isHi ? " highlighted" : ""}`}>
+                          <span className="doc-line-num">{lineNo}</span>
+                          <code className="doc-line-code">{lineText || " "}</code>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {activeDocBeat.causalBridge && (
+                    <div className="doc-causal-bridge">
+                      <strong>段落因果脈絡：</strong>
+                      <span>{activeDocBeat.causalBridge}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Clickable Syllabus Timeline (Jump to any paragraph freely) */}
+              <div className="doc-beat-rail" role="tablist" aria-label="本堂講授段落進度">
+                {docLesson.beats.map((bt, idx) => (
+                  <button
+                    key={bt.id}
+                    type="button"
+                    role="tab"
+                    className={`doc-beat-pill${idx === docBeatIdx ? " active" : idx < docBeatIdx ? " done" : ""}`}
+                    aria-pressed={idx === docBeatIdx}
+                    onClick={() => {
+                      setDocBeatIdx(idx);
+                      setAskReply(null);
+                    }}
+                  >
+                    {idx + 1}.{" "}
+                    {cleanMonitorHeader(bt.monitorTitle)
+                      .replace(/[（(][^）)]*[）)]/g, "")
+                      .trim()
+                      .slice(0, 14)}
+                  </button>
+                ))}
+              </div>
+
+              {/* Contextual Key Terms Strip for Current Paragraph (balances left column cleanly!) */}
+              {activeDocBeat && activeDocBeat.introduces.length > 0 && (
+                <div className="doc-terms-strip" aria-label="本段核心詞彙">
+                  <div className="doc-terms-label">本段關鍵概念</div>
+                  <div className="doc-terms-grid">
+                    {activeDocBeat.introduces.map((termKey) => {
+                      const entry = DOC_TERM_GLOSSARY[termKey];
+                      return (
+                        <div key={termKey} className="doc-term-chip">
+                          <strong>{entry?.label ?? termKey}</strong>
+                          <span>{entry?.note ?? "結合本段高亮原典一起對照記憶"}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* 右副黑板：駐場教授逐段親授＋隨堂原典測驗＋舉手提問 */}
+            <aside
+              className="blackboard-pane aux-blackboard lore-glass-board lore-reticle-panel"
+              aria-label="副黑板教授講台"
+            >
+              <div className="board-chrome-head">
+                <div className="board-hairline-label">
+                  <span className="board-dot aux-dot" style={{ background: activeDocProf.accentHex }} aria-hidden="true" />
+                  <strong>講台導師</strong>
+                </div>
+                <div className="aux-tab-strip" role="tablist" aria-label="導師講台工具">
+                  <button
+                    type="button"
+                    role="tab"
+                    className="aux-tab-btn"
+                    aria-pressed={docRightTab === "lecture"}
+                    onClick={() => setDocRightTab("lecture")}
+                  >
+                    導師逐段講解
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="aux-tab-btn"
+                    aria-pressed={docRightTab === "quiz"}
+                    onClick={() => setDocRightTab("quiz")}
+                  >
+                    隨堂測驗（{docLesson.quizzes.length}）
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="aux-tab-btn"
+                    aria-pressed={docRightTab === "notes"}
+                    onClick={() => setDocRightTab("notes")}
+                  >
+                    隨堂筆記
+                  </button>
+                </div>
+              </div>
+
+              {docRightTab === "lecture" && activeDocBeat && (
+                <div className="podium-teach-body">
+                  {/* Live Professor Presence Header */}
+                  <div className="professor-podium-card" style={{ borderLeftColor: activeDocProf.accentHex }}>
+                    <div className="professor-identity-row">
+                      <span
+                        className="professor-avatar-badge"
+                        style={{ borderColor: activeDocProf.accentHex, color: activeDocProf.accentHex }}
+                        aria-hidden="true"
+                      >
+                        {activeDocProf.initials}
+                      </span>
+                      <div className="professor-id-meta">
+                        <strong>{activeDocBeat.speakerName}</strong>
+                        <span>{docLesson.lecturerTitle}</span>
+                      </div>
+                    </div>
+                    <h3 className="professor-beat-heading">
+                      <RichMathText text={activeDocBeat.heading} />
+                    </h3>
+                    <p className="professor-speech-text">
+                      <RichMathText text={activeDocBeat.professorVoice} />
+                    </p>
+
+                    <div className="professor-step-nav">
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        disabled={docBeatIdx <= 0}
+                        onClick={() => {
+                          setDocBeatIdx((i) => Math.max(0, i - 1));
+                          setAskReply(null);
+                        }}
+                      >
+                        ← 上一段
+                      </button>
+                      {docBeatIdx < docLesson.beats.length - 1 ? (
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          onClick={() => {
+                            setDocBeatIdx((i) => Math.min(docLesson.beats.length - 1, i + 1));
+                            setAskReply(null);
+                          }}
+                        >
+                          下一段講解 →
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          onClick={() => setDocRightTab("quiz")}
+                        >
+                          進入本課隨堂測驗 →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Raise Hand Anytime Q&A Box */}
+                  <div className="professor-ask-box">
+                    <div className="professor-ask-head">隨時舉手向 {activeDocProf.name} 發問</div>
+                    <div className="ask-quick-chips">
+                      {["這幾行如果拿掉會發生什麼事？", "這一段跟上一段的因果關係是什麼？", "有沒有實務線上踩雷案例？"].map(
+                        (q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            className="mini-board-btn"
+                            onClick={() => void handleAskProfessor(q)}
+                          >
+                            {q}
+                          </button>
+                        ),
+                      )}
+                    </div>
+                    <form
+                      className="professor-ask-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleAskProfessor(askInput);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="text-input professor-ask-input"
+                        placeholder="輸入針對這幾行文件的任何疑問…"
+                        value={askInput}
+                        onChange={(e) => setAskInput(e.target.value)}
+                      />
+                      <button type="submit" className="secondary-btn" disabled={!askInput.trim()}>
+                        發問
+                      </button>
+                    </form>
+                    {askReply && (
+                      <div className="professor-qa-reply">
+                        <div className="professor-qa-meta">
+                          <strong>你問：</strong>
+                          {askReply.question}
+                        </div>
+                        <p className="professor-qa-ans">
+                          <strong>{activeDocProf.name}：</strong>
+                          {askReply.answer}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {docRightTab === "quiz" && renderQuizBlock(docLesson.quizzes, activeDocProf.name)}
+
+              {docRightTab === "notes" && (
+                <div className="aux-notes-body">
+                  <label className="notes-label" htmlFor="doc-scratchpad">
+                    原典精讀筆記（自動保存於本機）
+                  </label>
+                  <textarea
+                    id="doc-scratchpad"
+                    className="blackboard-notes-area"
+                    rows={11}
+                    placeholder="記下這幾行原典文件裡最關鍵的設計取捨與問題…"
+                    value={boardNotes[docLesson.id] ?? ""}
+                    onChange={(e) => handleBoardNoteChange(docLesson.id, e.target.value)}
+                  />
+                </div>
+              )}
+            </aside>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== MODE 2: 元件資料流 ==================== */}
+      {mode === "flow" && (
         <section className="lecture-body">
           <div className="lecture-topic-row">
             {FLOW_SCENARIOS.map((sc) => (
@@ -497,6 +1279,7 @@ export function DigitalLectureBoard({
                   setInjectFault(false);
                   setAwaitingVerify(false);
                   setFlowVerified(false);
+                  setAskReply(null);
                 }}
               >
                 {sc.shortTitle}
@@ -527,14 +1310,12 @@ export function DigitalLectureBoard({
               </label>
             </div>
 
-            {/* Syntax-colored Input Banner (F05) */}
             <div className="flow-io-banner">
               <span className="flow-io-tag">輸入</span>
               <code className="flow-io-cmd">{flow.inputCmd}</code>
               <code className="flow-io-args">{flow.inputArgs}</code>
             </div>
 
-            {/* Causal Pipeline with Completed / Current / Pending / Broken States (F01-F03) */}
             <div className="flow-pipeline" role="list" aria-label="元件資料流向">
               {flow.nodes.map((node, idx) => {
                 const isBrokenHere = injectFault && node.id === flow.faultNodeId && idx <= flowStep;
@@ -582,7 +1363,6 @@ export function DigitalLectureBoard({
               })}
             </div>
 
-            {/* Active Node Causal Inspector */}
             <div className={`flow-inspector-strip${hitFault ? " fault" : flowVerified ? " verified" : ""}`}>
               <div className="flow-insp-head">
                 <strong>
@@ -595,7 +1375,6 @@ export function DigitalLectureBoard({
               {flowVerified && !injectFault && <div className="flow-output-ok">{flow.outputLabel}</div>}
             </div>
 
-            {/* Structured Diagnostic Matrix (Expected vs Observed vs Impact — F06) */}
             <div className="flow-diag-grid">
               <div className="flow-diag-card">
                 <span className="flow-diag-label">預期狀態</span>
@@ -611,7 +1390,6 @@ export function DigitalLectureBoard({
               </div>
             </div>
 
-            {/* Split Repair vs Re-Verify Controls (F04) */}
             <div className="projection-controls">
               <button
                 type="button"
@@ -661,9 +1439,11 @@ export function DigitalLectureBoard({
             </div>
           </div>
         </section>
-      ) : (
+      )}
+
+      {/* ==================== MODE 3: 雙黑板方程式（含教授逐段深講＋起源代數＋動手驗證＋隨時提問） ==================== */}
+      {mode === "math" && (
         <section className="lecture-body lecture-dual-body">
-          {/* Compact Single-Row Topic Pills */}
           <div className="lecture-topic-row" role="tablist" aria-label="數學與物理主題">
             {LIVING_EQUATION_LESSONS.map((m) => (
               <button
@@ -679,16 +1459,15 @@ export function DigitalLectureBoard({
             ))}
           </div>
 
-          {/* Dual Blackboard Architecture: Natural Content Height (ZERO bottom dead voids!) */}
           <div className={`dual-board-grid${dualSplit ? "" : " single-focus"}`}>
-            {/* ==================== 主黑板 MAIN BLACKBOARD ==================== */}
+            {/* ==================== 主黑板 MAIN BLACKBOARD + LIVE PROFESSOR PODIUM ==================== */}
             <section
               className="blackboard-pane main-blackboard lore-glass-board lore-reticle-panel"
               aria-label="主黑板"
             >
               <div className="board-chrome-head">
                 <div className="board-hairline-label">
-                  <span className="board-dot" aria-hidden="true" />
+                  <span className="board-dot" style={{ background: activeMathProf.accentHex }} aria-hidden="true" />
                   <strong>主黑板</strong>
                   <span className="board-meta">
                     {lesson.lecturer} · {lesson.lecturerTitle}
@@ -696,7 +1475,7 @@ export function DigitalLectureBoard({
                 </div>
                 <div className="board-chrome-actions">
                   <span className="board-step-counter">
-                    推導 {revealedSteps} / {lesson.steps.length}
+                    講授 {mathBeatIdx + 1} / {seminar.beats.length}
                   </span>
                   <button
                     type="button"
@@ -707,37 +1486,184 @@ export function DigitalLectureBoard({
                       } else {
                         setRevealedSteps(1);
                         setFocusedStepIdx(0);
-                        if (lesson.steps[0]?.highlightSymbolIds[0]) {
-                          setSelectedSymbolId(lesson.steps[0].highlightSymbolIds[0]);
-                        }
+                        setMathBeatIdx(0);
                         setDerivationPlaying(true);
                       }
                     }}
                   >
                     {derivationPlaying ? "⏸ 暫停" : "▶ 逐步推導"}
                   </button>
-                  {revealedSteps < lesson.steps.length && (
-                    <button
-                      type="button"
-                      className="mini-board-btn"
-                      onClick={() => {
-                        setDerivationPlaying(false);
-                        setRevealedSteps(lesson.steps.length);
-                        setFocusedStepIdx(lesson.steps.length - 1);
-                      }}
-                    >
-                      全部展開
-                    </button>
-                  )}
                 </div>
               </div>
 
               <div className="main-board-title-block">
                 <h2 className="projection-title">{lesson.title}</h2>
-                <p className="board-summary-line">{lesson.summary}</p>
               </div>
 
-              {/* Derivation Chalk Steps with Single Clear Focus Hierarchy (Astra v3-05/v3-06b: zero double bright boxes!) */}
+              {/* Compact Live Professor Podium Strip (keeps ALL 3 derivation steps + symbol bar visible above fold on 1440x900!) */}
+              {activeMathBeat && (
+                <div className="professor-podium-card compact" style={{ borderLeftColor: activeMathProf.accentHex }}>
+                  <div className="professor-identity-row">
+                    <span
+                      className="professor-avatar-badge"
+                      style={{ borderColor: activeMathProf.accentHex, color: activeMathProf.accentHex }}
+                      aria-hidden="true"
+                    >
+                      {activeMathProf.initials}
+                    </span>
+                    <div className="professor-id-meta">
+                      <strong>
+                        {activeMathProf.name} · {activeMathBeat.stageTag}
+                      </strong>
+                      <span>
+                        <RichMathText text={activeMathBeat.heading} />
+                      </span>
+                    </div>
+                    <div className="professor-mini-nav">
+                      <button
+                        type="button"
+                        className="mini-board-btn"
+                        aria-expanded={mathPodiumExpanded}
+                        onClick={() => setMathPodiumExpanded((v) => !v)}
+                      >
+                        {mathPodiumExpanded ? "收合詳解" : "詳解與發問"}
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-board-btn"
+                        disabled={mathBeatIdx <= 0}
+                        onClick={() => {
+                          setMathBeatIdx((i) => Math.max(0, i - 1));
+                          setAskReply(null);
+                        }}
+                      >
+                        ← 上段
+                      </button>
+                      {mathBeatIdx < seminar.beats.length - 1 ? (
+                        <button
+                          type="button"
+                          className="mini-board-btn accent"
+                          onClick={() => {
+                            setMathBeatIdx((i) => Math.min(seminar.beats.length - 1, i + 1));
+                            setAskReply(null);
+                          }}
+                        >
+                          下一段 →
+                        </button>
+                      ) : auxTab === "quiz" ? (
+                        <button
+                          type="button"
+                          className="mini-board-btn"
+                          onClick={() => setAuxTab("animate")}
+                        >
+                          ← 曲線模擬
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="mini-board-btn accent"
+                          onClick={() => {
+                            setAuxTab("quiz");
+                            if (!dualSplit) setDualSplit(true);
+                          }}
+                        >
+                          隨堂測驗 →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="professor-speech-text compact-voice">
+                    <RichMathText
+                      text={
+                        mathPodiumExpanded
+                          ? activeMathBeat.professorVoice
+                          : leadCompleteSentence(activeMathBeat.professorVoice)
+                      }
+                    />
+                  </p>
+
+                  {activeMathBeat.challenge && (
+                    <div className={`professor-challenge-bar${challengeSolved ? " passed" : ""}`}>
+                      <strong>{challengeSolved ? "✓ 驗收通過：" : "◎ 隨堂動手挑戰："}</strong>
+                      <span>
+                        <RichMathText
+                          text={
+                            challengeSolved ? activeMathBeat.challenge.passFeedback : activeMathBeat.challenge.prompt
+                          }
+                        />
+                      </span>
+                    </div>
+                  )}
+
+                  {mathPodiumExpanded && (
+                    <>
+                      {(activeMathBeat.originNote || activeMathBeat.algebraNote || activeMathBeat.impactNote) && (
+                        <div className="professor-pillars-list">
+                          {activeMathBeat.originNote && (
+                            <div className="pillar-line">
+                              <RichMathText text={activeMathBeat.originNote} />
+                            </div>
+                          )}
+                          {activeMathBeat.algebraNote && (
+                            <div className="pillar-line">
+                              <RichMathText text={activeMathBeat.algebraNote} />
+                            </div>
+                          )}
+                          {activeMathBeat.impactNote && (
+                            <div className="pillar-line">
+                              <RichMathText text={activeMathBeat.impactNote} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="professor-ask-inline">
+                        <div className="ask-quick-chips">
+                          {activeMathBeat.suggestedQuestions.slice(0, 2).map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              className="mini-board-btn"
+                              onClick={() => void handleAskProfessor(q)}
+                            >
+                              <RichMathText text={q} />
+                            </button>
+                          ))}
+                        </div>
+                        <form
+                          className="professor-ask-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleAskProfessor(askInput);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className="text-input professor-ask-input"
+                            placeholder={`舉手問 ${activeMathProf.name} 關於起源、代數或邊界條件…`}
+                            value={askInput}
+                            onChange={(e) => setAskInput(e.target.value)}
+                          />
+                          <button type="submit" className="mini-board-btn accent" disabled={!askInput.trim()}>
+                            發問
+                          </button>
+                        </form>
+                        {askReply && (
+                          <div className="professor-qa-reply">
+                            <p className="professor-qa-ans">
+                              <strong>{activeMathProf.name} 回覆：</strong>
+                              <RichMathText text={askReply.answer} />
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Derivation Chalk Steps */}
               <div className="chalk-steps-stack">
                 {lesson.steps.slice(0, revealedSteps).map((st, idx) => {
                   const isFocused = idx === focusedStepIdx;
@@ -765,13 +1691,15 @@ export function DigitalLectureBoard({
                         className="katex-box"
                         dangerouslySetInnerHTML={{ __html: renderLatexHtml(st.tex, true) }}
                       />
-                      <p className="math-step-note">{st.chalkNote}</p>
+                      <p className="math-step-note">
+                        <RichMathText text={st.chalkNote} />
+                      </p>
                     </div>
                   );
                 })}
               </div>
 
-              {/* Clean Color-Coded Interactive Symbol Bar (Synchronized directly with Auxiliary Board!) */}
+              {/* Color-Coded Interactive Symbol Bar */}
               <div className="board-symbol-dock">
                 <div className="term-chip-row" role="group" aria-label="公式符號">
                   {lesson.symbols.map((sym) => {
@@ -837,17 +1765,25 @@ export function DigitalLectureBoard({
                       type="button"
                       role="tab"
                       className="aux-tab-btn"
+                      aria-pressed={auxTab === "quiz"}
+                      onClick={() => setAuxTab("quiz")}
+                    >
+                      隨堂測驗
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="aux-tab-btn"
                       aria-pressed={auxTab === "notes"}
                       onClick={() => setAuxTab("notes")}
                     >
-                      隨堂筆記
+                      筆記
                     </button>
                   </div>
                 </div>
 
                 {auxTab === "animate" && (
                   <div className="aux-animate-body">
-                    {/* High-DPI 60fps Lore Living Equations Canvas (2D + 3D Surface + Marbles!) */}
                     <LivingEquationCanvas
                       lesson={lesson}
                       params={params}
@@ -862,7 +1798,6 @@ export function DigitalLectureBoard({
                       onProbeXChange={setProbeX}
                     />
 
-                    {/* Separated Time/Action Controls vs Display Mode Switcher (B12) */}
                     <div className="living-ctrl-bar">
                       {plotMode === "surface3d" ? (
                         <button
@@ -933,7 +1868,6 @@ export function DigitalLectureBoard({
                       </button>
                     </div>
 
-                    {/* Interactive Readout Strip (Hover metric highlights curve overshoot — B09) */}
                     <div className="living-readout-strip">
                       {readouts.map((r, rIdx) => (
                         <div
@@ -950,7 +1884,6 @@ export function DigitalLectureBoard({
                       ))}
                     </div>
 
-                    {/* Color-Matched Sliders with Integrated Directional Sensitivity (B07 + B08 — ZERO duplicate bar box!) */}
                     <div className="living-sliders-stack">
                       {lesson.params.map((pd) => {
                         const sym = lesson.symbols.find((s) => s.id === pd.symbolId);
@@ -976,7 +1909,7 @@ export function DigitalLectureBoard({
                             <div className="living-slider-head">
                               <span className="living-slider-name">
                                 <span className="symbol-role-dot" style={{ background: col }} aria-hidden="true" />
-                                {pd.label}
+                                <RichMathText text={pd.label} />
                               </span>
                               <span className="living-slider-right">
                                 {sensDir && (
@@ -991,6 +1924,7 @@ export function DigitalLectureBoard({
                               </span>
                             </div>
                             <input
+                              id={`param-${pd.key}`}
                               type="range"
                               className="living-range-input"
                               min={pd.min}
@@ -1042,7 +1976,6 @@ export function DigitalLectureBoard({
 
                       <p className="notation-intuition">{activeSymbol.intuition}</p>
 
-                      {/* Warm separated engineering pitfall card (B16) */}
                       <div className="notation-pitfall">
                         <strong>工程常見誤區</strong>
                         <p>{activeSymbol.pitfall}</p>
@@ -1069,7 +2002,6 @@ export function DigitalLectureBoard({
                       )}
                     </div>
 
-                    {/* Interactive Numerical Intuition Micro-Lab (B14 + B15 — ZERO dead bottom void!) */}
                     <div className="notation-microlab">
                       <div className="notation-microlab-head">
                         <strong>{microLab.heading}</strong>
@@ -1121,7 +2053,6 @@ export function DigitalLectureBoard({
                       </div>
                     </div>
 
-                    {/* Full Symbol Glossary Index */}
                     <div className="notation-index-list" role="list" aria-label="本式所有符號">
                       {lesson.symbols.map((sym) => (
                         <button
@@ -1146,6 +2077,8 @@ export function DigitalLectureBoard({
                   </div>
                 )}
 
+                {auxTab === "quiz" && renderQuizBlock(seminar.quizzes, activeMathProf.name)}
+
                 {auxTab === "notes" && (
                   <div className="aux-notes-body">
                     <label className="notes-label" htmlFor="blackboard-scratchpad">
@@ -1157,7 +2090,7 @@ export function DigitalLectureBoard({
                       rows={11}
                       placeholder="記下自己的直覺類比、調參觀察或卡關疑問…"
                       value={boardNotes[lesson.id] ?? ""}
-                      onChange={(e) => handleBoardNoteChange(e.target.value)}
+                      onChange={(e) => handleBoardNoteChange(lesson.id, e.target.value)}
                     />
                   </div>
                 )}
