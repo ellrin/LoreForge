@@ -2170,6 +2170,22 @@ li { margin-bottom: 5px; }
     <button class="ctrl-btn" id="exportProgressBtn" type="button">複製目前進度摘要 (Markdown)</button>
     <button class="ctrl-btn" id="resetChecksBtn" type="button">重設本機勾選紀錄</button>
   </div>
+
+  <h2 class="sec-h2" id="sec-inv-5"><span class="sec-num" data-copy="INV.5">INV.5</span> v2 共享場館架構升級與實作驗收總表</h2>
+  <p>依據實機試玩與 4 人獨立 UX／盲測審查（<code>UX_CONSTITUTION.md</code> UX-01～UX-11，含零上下文 <code>ux-blind-user</code> 審查官），已完成 v2 共享大型場館、多 NPC 實走指導、離線 KaTeX 數位講堂與 Phase 2 機器人全端工廠大改版：</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>升級項目</th><th>實作檔案 / API</th><th>驗證狀態</th></tr></thead>
+      <tbody>
+        <tr><td><strong>2.5D 無限縮放學院世界地圖</strong></td><td><code>academyMapLayout.ts</code>、<code>DistrictLandmarks.tsx</code>、<code>AcademyViews.tsx</code></td><td><span class="badge b-ok">4/4 UX PASS</span></td></tr>
+        <tr><td><strong>共享大型場館與標籤配對引擎（8 學科）</strong></td><td><code>crates/crs-core/src/facilities.rs</code>（<code>GET /api/facilities</code>、<code>POST /api/facilities/match-tags</code>、<code>GET /api/facilities/datacenter/missions</code> 載入全部 24 關）＋ <code>facilityRegistry.ts</code></td><td><span class="badge b-ok">41 Rust Tests PASS</span></td></tr>
+        <tr><td><strong>挑高明亮超級運算機房（A–E 五叢集＋真實大師 3D 走動）</strong></td><td><code>DataCenterScene.ts</code>、<code>k8sMasteryData.ts</code>、<code>BayMissionDrawer.tsx</code>、<code>atlas-datacenter-bright-4x4.png</code>（Kelsey Hightower、Brendan Burns、Ion Stoica、阿凱、小安）</td><td><span class="badge b-ok">4/4 UX PASS</span></td></tr>
+        <tr><td><strong>數位講堂互動投影白板（元件資料流＋離線 KaTeX 物理／數學微模擬）</strong></td><td><code>DigitalLectureBoard.tsx</code>（4 套故障注入資料流＋7 套離線 KaTeX 推導：HPA、PID 階躍曲線、Transformer 注意力、馬達銅損、材料空心管抗彎、流體三次方阻力、模糊邏輯解模糊）</td><td><span class="badge b-ok">4/4 UX PASS</span></td></tr>
+        <tr><td><strong>Phase 2 機器人全端工廠（大腦／心臟／關節／行動 4 支柱）</strong></td><td><code>RoboticsFoundryScene.ts</code>、<code>roboticsMasteryData.ts</code>、<code>atlas-robotics-foundry-4x4.png</code>（Russ Tedrake、Marco Hutter、浩宇、小翔）</td><td><span class="badge b-ok">4/4 UX PASS</span></td></tr>
+        <tr><td><strong>主角的家與 3×2 學院設施導覽</strong></td><td><code>HomeBaseView.tsx</code>、<code>atlas-campus-wings-4x4.png</code>（學習書桌、職業衣櫃、點擊直達已開放場館）</td><td><span class="badge b-ok">4/4 UX PASS</span></td></tr>
+      </tbody>
+    </table>
+  </div>
 </section>
 
       <nav class="pager-nav" id="pagerNav">

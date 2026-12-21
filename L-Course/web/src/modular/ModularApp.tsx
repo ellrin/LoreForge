@@ -15,7 +15,25 @@ import {
   fetchDistrictBlueprint,
   type DistrictOption,
 } from "./blueprintData";
+import { BayMissionDrawer } from "./BayMissionDrawer";
+import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
+import { DigitalLectureBoard } from "./DigitalLectureBoard";
+import { HomeBaseView } from "./HomeBaseView";
+import {
+  DATACENTER_BAYS,
+  DATACENTER_MISSIONS,
+  DATACENTER_NPCS,
+  getMissionsForBay,
+  type DataCenterStageMission,
+} from "./k8sMasteryData";
 import { ModularWorldScene } from "./ModularWorldScene";
+import { RoboticsFoundryScene } from "./RoboticsFoundryScene";
+import {
+  ROBOTICS_BAYS,
+  ROBOTICS_MISSIONS,
+  ROBOTICS_NPCS,
+  getRoboticsMissionsForBay,
+} from "./roboticsMasteryData";
 import { ReviewLorePanel, type ChronPlanResult, type EvoStatus } from "./ReviewLorePanel";
 import { InventoryPanel, ManualPanel, NpcDialogueModal, QuestPanel } from "./RpgPanels";
 import {
@@ -81,7 +99,7 @@ const ROBOTICS_STEPS: TacticalStepDef[] = [
   },
 ];
 
-type AppView = "home" | "map" | "district";
+type AppView = "home" | "map" | "datacenter" | "robotics" | "lecture" | "homebase" | "district";
 type OverlayMode = "none" | "quest" | "review" | "inventory" | "manual" | "dialogue" | "console" | "echo";
 type TimePhase = "morning" | "afternoon" | "dusk" | "night";
 
@@ -113,6 +131,9 @@ declare global {
       completeStageForTest: () => void;
       openInventory: (open: boolean) => void;
       selectOutfitForTest: (outfitId: string) => void;
+      selectBay: (bayId: string | null) => void;
+      callMaster: (bayId: string, masterId?: string) => boolean;
+      openLecture: (topicId?: string) => void;
       getState: () => unknown;
     };
   }
@@ -139,7 +160,11 @@ function loadInitialDistricts(): DistrictOption[] {
 
 export function ModularApp() {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const dcHostRef = useRef<HTMLDivElement | null>(null);
+  const robHostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ModularWorldScene | null>(null);
+  const dcSceneRef = useRef<DataCenterScene | null>(null);
+  const robSceneRef = useRef<RoboticsFoundryScene | null>(null);
   const districtIdRef = useRef("k8s-campaign");
 
   const [view, setView] = useState<AppView>("home");
@@ -147,6 +172,20 @@ export function ModularApp() {
   const [districtId, setDistrictId] = useState<string>(() => loadInitialDistricts()[0]?.id ?? "k8s-campaign");
   const [darkMode, setDarkMode] = useState(true);
   const [timePhase, setTimePhase] = useState<TimePhase>("night");
+
+  // v2 Shared Macro-Facility State (Supercompute Data Center + Robotics Foundry + Digital Lecture Hall + Home Base)
+  const [dcBays, setDcBays] = useState<DataCenterBaySpec[]>(DATACENTER_BAYS);
+  const [robBays, setRobBays] = useState<DataCenterBaySpec[]>(ROBOTICS_BAYS);
+  const [activeBayId, setActiveBayId] = useState<string | null>(null);
+  const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
+  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
+  const [completedDcStageIds, setCompletedDcStageIds] = useState<string[]>([]);
+  const [masterWalkState, setMasterWalkState] = useState<"idle" | "walking" | "arrived">("idle");
+  const [arrivedMasterName, setArrivedMasterName] = useState<string | null>(null);
+  const [bayStepProgressByStage, setBayStepProgressByStage] = useState<Record<string, number>>({});
+  const [bayTerminalLogByStage, setBayTerminalLogByStage] = useState<Record<string, string>>({});
+  const [lectureTopicId, setLectureTopicId] = useState<string>("flow-k8s-control-plane");
+  const [lectureReturnView, setLectureReturnView] = useState<AppView>("datacenter");
 
   // Map-level modals, camera persistence (3D <-> Map continuity!) & frontier placement
   const [createOpen, setCreateOpen] = useState(false);
@@ -248,12 +287,14 @@ export function ModularApp() {
     [districts, stageClearedByDistrict],
   );
 
-  // Sync dark/light theme across Home, Map, and 3D scene
+  // Sync dark/light theme across Home, Map, Data Center, Robotics Foundry, Lecture, HomeBase, and 3D scene
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = darkMode ? "ice" : "blueberry";
     root.dataset.mode = darkMode ? "dark" : "light";
     sceneRef.current?.applyTheme(darkMode);
+    dcSceneRef.current?.applyTheme(darkMode);
+    robSceneRef.current?.applyTheme(darkMode);
     setTimePhase(darkMode ? "night" : "afternoon");
   }, [darkMode]);
 
@@ -264,12 +305,20 @@ export function ModularApp() {
     sceneRef.current?.setInputEnabled(!blocksInput);
     sceneRef.current?.setOverlayPaused(heavyOverlay);
     sceneRef.current?.setOverlaysOpen(blocksInput);
-  }, [overlay]);
+    dcSceneRef.current?.setInputEnabled(!blocksInput);
+    dcSceneRef.current?.setOverlayPaused(heavyOverlay);
+    dcSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
+    robSceneRef.current?.setInputEnabled(!blocksInput);
+    robSceneRef.current?.setOverlayPaused(heavyOverlay);
+    robSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
+  }, [overlay, selectedBayId]);
 
   useEffect(() => {
     const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
     if (outfit) {
       sceneRef.current?.applyOutfitAccent(outfit.id, outfit.accentHex);
+      dcSceneRef.current?.applyOutfitAccent(outfit.id);
+      robSceneRef.current?.applyOutfitAccent(outfit.id, outfit.accentHex);
     }
   }, [equippedOutfitId]);
 
@@ -288,6 +337,108 @@ export function ModularApp() {
       sceneRef.current?.setStageCleared(cleared);
     }
   }, [districtId, activeStageKey, isRobotics]);
+
+  // Mount Bright 3D Supercompute Data Center ONLY when in "datacenter" view
+  useEffect(() => {
+    if (view !== "datacenter" || !dcHostRef.current) return;
+    const dc = new DataCenterScene(dcHostRef.current, {
+      onSelectBay: (bayId) => {
+        if (bayId) setOverlay("none");
+        setSelectedBayId(bayId);
+        setSelectedMissionId(null);
+        setMasterWalkState("idle");
+        setArrivedMasterName(null);
+      },
+      onActiveBayChange: (bayId) => {
+        setActiveBayId(bayId);
+      },
+      onClickNpc: (npcId, bayId) => {
+        const npc = DATACENTER_NPCS.find((n) => n.id === npcId);
+        const targetBayId = bayId ?? npc?.bayId ?? "bay-a-control";
+        setOverlay("none");
+        setSelectedBayId(targetBayId);
+        setSelectedMissionId(null);
+        if (npc?.role === "master" || npc?.role === "senior") {
+          setMasterWalkState("arrived");
+          setArrivedMasterName(npc.name);
+        } else {
+          setMasterWalkState("idle");
+          setArrivedMasterName(null);
+        }
+      },
+      onClickEcho: () => {
+        setSelectedBayId(null);
+        setOverlay("echo");
+      },
+      onMasterArrived: (_bayId, masterId) => {
+        const npc = DATACENTER_NPCS.find((n) => n.id === masterId);
+        setMasterWalkState("arrived");
+        setArrivedMasterName(npc?.name ?? "技術大師");
+      },
+    });
+    dcSceneRef.current = dc;
+    dc.applyTheme(darkMode);
+    dc.applyOutfitAccent(equippedOutfitId);
+    dc.loadFacility(dcBays, DATACENTER_NPCS);
+    if (districtIdRef.current === "kuberay-campaign") {
+      dc.walkToBay("bay-e-kuberay");
+    }
+
+    return () => {
+      dc.dispose();
+      dcSceneRef.current = null;
+    };
+  }, [view]);
+
+  // Mount Bright 3D Robotics Full-Stack Foundry ONLY when in "robotics" view
+  useEffect(() => {
+    if (view !== "robotics" || !robHostRef.current) return;
+    const rob = new RoboticsFoundryScene(robHostRef.current, {
+      onSelectBay: (bayId) => {
+        if (bayId) setOverlay("none");
+        setSelectedBayId(bayId);
+        setSelectedMissionId(null);
+        setMasterWalkState("idle");
+        setArrivedMasterName(null);
+      },
+      onActiveBayChange: (bayId) => {
+        setActiveBayId(bayId);
+      },
+      onClickNpc: (npcId, bayId) => {
+        const npc = ROBOTICS_NPCS.find((n) => n.id === npcId);
+        const targetBayId = bayId ?? npc?.bayId ?? "bay-r1-brain";
+        setOverlay("none");
+        setSelectedBayId(targetBayId);
+        setSelectedMissionId(null);
+        if (npc?.role === "master" || npc?.role === "senior") {
+          setMasterWalkState("arrived");
+          setArrivedMasterName(npc.name);
+        } else {
+          setMasterWalkState("idle");
+          setArrivedMasterName(null);
+        }
+      },
+      onClickEcho: () => {
+        setSelectedBayId(null);
+        setOverlay("echo");
+      },
+      onMasterArrived: (_bayId, masterId) => {
+        const npc = ROBOTICS_NPCS.find((n) => n.id === masterId);
+        setMasterWalkState("arrived");
+        setArrivedMasterName(npc?.name ?? "機器人大師");
+      },
+    });
+    robSceneRef.current = rob;
+    rob.applyTheme(darkMode);
+    const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
+    if (outfit) rob.applyOutfitAccent(outfit.id, outfit.accentHex);
+    rob.loadFacility(robBays, ROBOTICS_NPCS);
+
+    return () => {
+      rob.dispose();
+      robSceneRef.current = null;
+    };
+  }, [view]);
 
   // Mount 3D ModularWorldScene ONLY when inside "district" view (saves 100% GPU on Home & WorldMap!)
   useEffect(() => {
@@ -345,6 +496,7 @@ export function ModularApp() {
   }, [view, activeDistrict, activeLayout]);
 
   const toggleOverlay = (next: OverlayMode) => {
+    setSelectedBayId(null);
     setOverlay((cur) => (cur === next ? "none" : next));
   };
 
@@ -357,7 +509,94 @@ export function ModularApp() {
     setOverlay("none");
     setSelectedFixture(null);
     setBuildingTitle(null);
-    setView("district");
+    setSelectedBayId(null);
+    setMasterWalkState("idle");
+    setArrivedMasterName(null);
+    if (district.id === "k8s-campaign" || district.id === "kuberay-campaign") {
+      setView("datacenter");
+    } else if (district.id === "robotics-control" || district.domain === "robotics") {
+      setView("robotics");
+    } else {
+      setView("district");
+    }
+  };
+
+  const handleCallMasterToBay = (bayId: string, masterId?: string): boolean => {
+    const ok =
+      view === "robotics"
+        ? (robSceneRef.current?.callMasterToBay(bayId, masterId) ?? false)
+        : (dcSceneRef.current?.callMasterToBay(bayId, masterId) ?? false);
+    if (ok) {
+      setMasterWalkState("walking");
+      setArrivedMasterName(null);
+    }
+    return ok;
+  };
+
+  const handleOpenLecture = (topicId = "flow-k8s-control-plane") => {
+    setLectureTopicId(topicId);
+    setLectureReturnView(view === "lecture" ? lectureReturnView : view);
+    setOverlay("none");
+    setView("lecture");
+  };
+
+  const handleCompleteDcMission = (mission: DataCenterStageMission) => {
+    const nextCompleted = completedDcStageIds.includes(mission.stageId)
+      ? completedDcStageIds
+      : [...completedDcStageIds, mission.stageId];
+    setCompletedDcStageIds(nextCompleted);
+
+    if (mission.decodesTerms.length > 0) {
+      setDecodedTerms((prev) => Array.from(new Set([...prev, ...mission.decodesTerms])));
+    }
+
+    const isRobBay = mission.bayId.startsWith("bay-r");
+    const bayMissions = isRobBay
+      ? getRoboticsMissionsForBay(mission.bayId)
+      : getMissionsForBay(mission.bayId);
+    const bayCleared = bayMissions.every((m) => nextCompleted.includes(m.stageId));
+    if (bayCleared) {
+      if (isRobBay) {
+        robSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
+        setRobBays((prev) => {
+          const updated = prev.map((b) => (b.id === mission.bayId ? { ...b, status: "cleared" as const } : b));
+          const nextAlert = updated.find((b) => b.status === "lit");
+          if (nextAlert) {
+            robSceneRef.current?.updateBayStatus(nextAlert.id, "alert");
+            return updated.map((b) => (b.id === nextAlert.id ? { ...b, status: "alert" as const } : b));
+          }
+          return updated;
+        });
+      } else {
+        dcSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
+        setDcBays((prev) => {
+          const updated = prev.map((b) => (b.id === mission.bayId ? { ...b, status: "cleared" as const } : b));
+          const nextAlert = updated.find((b) => b.status === "lit");
+          if (nextAlert) {
+            dcSceneRef.current?.updateBayStatus(nextAlert.id, "alert");
+            return updated.map((b) => (b.id === nextAlert.id ? { ...b, status: "alert" as const } : b));
+          }
+          return updated;
+        });
+      }
+    }
+
+    const bayObj = (isRobBay ? robBays : dcBays).find((b) => b.id === mission.bayId);
+    const targetCourseId = bayObj?.courseId ?? districtId;
+    setStageClearedByDistrict((prev) => ({ ...prev, [targetCourseId]: true }));
+
+    void fetch("/api/cmd", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cmd: "complete_stage",
+        districtId: targetCourseId,
+        stageId: mission.stageId,
+        buildingId: mission.bayId,
+        scorePct: 100,
+        usedCyberware: equippedCyberware,
+      }),
+    }).catch(() => {});
   };
 
   const handleChangeDistrictLayout = (id: string, nextLayout: LayoutPreset) => {
@@ -533,7 +772,11 @@ export function ModularApp() {
       setView: (v) => setView(v),
       openCreateCourse: (o) => setCreateOpen(o),
       requestDeleteDistrict: (id) => setDeleteTargetId(id),
-      teleport: (gx, gz, yaw, dist, pitch) => sceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch),
+      teleport: (gx, gz, yaw, dist, pitch) => {
+        sceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
+        dcSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
+        robSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
+      },
       setLayout: (l) => handleChangeDistrictLayout(districtId, l),
       setDistrict: (id) => setDistrictId(id),
       setTheme: (d) => setDarkMode(d),
@@ -557,7 +800,17 @@ export function ModularApp() {
         setEquippedOutfitId(id);
         const found = PROFESSION_OUTFITS.find((o) => o.id === id);
         if (found) sceneRef.current?.applyOutfitAccent(found.id, found.accentHex);
+        dcSceneRef.current?.applyOutfitAccent(id);
       },
+      selectBay: (bayId) => {
+        if (bayId) setOverlay("none");
+        setSelectedBayId(bayId);
+        setSelectedMissionId(null);
+        setMasterWalkState("idle");
+        setArrivedMasterName(null);
+      },
+      callMaster: (bayId, masterId) => handleCallMasterToBay(bayId, masterId),
+      openLecture: (topicId) => handleOpenLecture(topicId),
       getState: () => ({
         view,
         districts: districts.map((d) => ({ id: d.id, title: d.title, layout: d.defaultLayout })),
@@ -577,8 +830,15 @@ export function ModularApp() {
         decodedCount: decodedTerms.length,
         equippedCyberware,
         equippedOutfitId,
+        selectedBayId,
+        activeBayId,
+        masterWalkState,
+        arrivedMasterName,
+        completedDcStageIds,
         validation: blueprint?.validation,
         world: sceneRef.current?.getDebugState(),
+        datacenter: dcSceneRef.current?.getDebugState(),
+        robotics: robSceneRef.current?.getDebugState(),
       }),
     };
   }, [
@@ -601,6 +861,11 @@ export function ModularApp() {
     decodedTerms.length,
     equippedCyberware,
     equippedOutfitId,
+    selectedBayId,
+    activeBayId,
+    masterWalkState,
+    arrivedMasterName,
+    completedDcStageIds,
   ]);
 
   if (view === "home") {
@@ -667,6 +932,525 @@ export function ModularApp() {
           />
         )}
       </>
+    );
+  }
+
+  if (view === "lecture") {
+    return (
+      <DigitalLectureBoard
+        initialTopicId={lectureTopicId}
+        returnLabel={
+          lectureReturnView === "homebase"
+            ? "返回主角的家"
+            : lectureReturnView === "robotics"
+              ? "返回機器人工廠"
+              : "返回機櫃繼續實戰"
+        }
+        onReturnToBay={() =>
+          setView(
+            lectureReturnView === "homebase"
+              ? "homebase"
+              : lectureReturnView === "robotics"
+                ? "robotics"
+                : "datacenter",
+          )
+        }
+      />
+    );
+  }
+
+  if (view === "homebase") {
+    return (
+      <HomeBaseView
+        darkMode={darkMode}
+        equippedOutfitId={equippedOutfitId}
+        completedStageCount={completedDcStageIds.length}
+        totalStageCount={DATACENTER_MISSIONS.length + ROBOTICS_MISSIONS.length}
+        dueReviewCount={totalDueReviews}
+        onSelectOutfit={(id) => setEquippedOutfitId(id)}
+        onOpenReview={() => {
+          setView("datacenter");
+          setOverlay("review");
+        }}
+        onOpenManual={() => {
+          setView("datacenter");
+          setOverlay("manual");
+        }}
+        onOpenInventory={() => {
+          setView("datacenter");
+          setOverlay("inventory");
+        }}
+        onGoDataCenter={() => setView("datacenter")}
+        onGoRobotics={() => {
+          setSelectedBayId(null);
+          setMasterWalkState("idle");
+          setArrivedMasterName(null);
+          setView("robotics");
+        }}
+        onGoLecture={() => handleOpenLecture(lectureTopicId)}
+        onGoMap={() => setView("map")}
+        onToggleTheme={() => setDarkMode((v) => !v)}
+      />
+    );
+  }
+
+  if (view === "robotics") {
+    const selectedBay = selectedBayId ? robBays.find((b) => b.id === selectedBayId) ?? null : null;
+    const activeBayObj = activeBayId ? robBays.find((b) => b.id === activeBayId) ?? null : null;
+
+    return (
+      <main className="modular-stage" aria-label="機器人全端工廠">
+        <div className="modular-canvas-host" ref={robHostRef} aria-label="機器人全端工廠 3D 場景" />
+
+        <div className="hud-top-left">
+          <button
+            type="button"
+            className="hud-btn hud-btn-quiet"
+            onClick={() => {
+              setOverlay("none");
+              setSelectedBayId(null);
+              setView("map");
+            }}
+          >
+            ← 學院地圖
+          </button>
+
+          <nav className="facility-switcher" aria-label="學院共享設施切換">
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={false}
+              onClick={() => {
+                setOverlay("none");
+                setSelectedBayId(null);
+                setMasterWalkState("idle");
+                setView("datacenter");
+              }}
+            >
+              運算機房
+            </button>
+            <button type="button" className="seg-btn" aria-pressed={true}>
+              機器人工廠
+            </button>
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={false}
+              onClick={() => handleOpenLecture("math-robotics-pid")}
+            >
+              數位講堂
+            </button>
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={false}
+              onClick={() => {
+                setOverlay("none");
+                setSelectedBayId(null);
+                setView("homebase");
+              }}
+            >
+              主角的家
+            </button>
+          </nav>
+
+          {activeBayObj && (
+            <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+              <span className="hud-loc-primary">
+                {activeBayObj.code} · {activeBayObj.title}
+              </span>
+            </header>
+          )}
+        </div>
+
+        <div className="hud-top-actions">
+          <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
+            任務
+          </button>
+          <button type="button" className="hud-btn" aria-expanded={overlay === "review"} onClick={() => toggleOverlay("review")}>
+            複習
+          </button>
+          <button type="button" className="hud-btn" aria-expanded={overlay === "inventory"} onClick={() => toggleOverlay("inventory")}>
+            背包
+          </button>
+          <button type="button" className="hud-btn" aria-expanded={overlay === "manual"} onClick={() => toggleOverlay("manual")}>
+            手冊
+          </button>
+          <span className="hud-divider" aria-hidden="true" />
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+            {darkMode ? "切換淺色" : "切換深色"}
+          </button>
+        </div>
+
+        {selectedBay && overlay === "none" && (
+          <BayMissionDrawer
+            bay={selectedBay}
+            missions={getRoboticsMissionsForBay(selectedBay.id)}
+            npcs={ROBOTICS_NPCS}
+            completedStageIds={completedDcStageIds}
+            activeMissionId={selectedMissionId}
+            masterWalkState={masterWalkState}
+            arrivedMasterName={arrivedMasterName}
+            stepProgressByStage={bayStepProgressByStage}
+            terminalLogByStage={bayTerminalLogByStage}
+            onUpdateStageProgress={(stageId, nextStepCount, log) => {
+              setBayStepProgressByStage((p) => ({ ...p, [stageId]: nextStepCount }));
+              setBayTerminalLogByStage((p) => ({ ...p, [stageId]: log }));
+            }}
+            onSelectMission={(stageId) => setSelectedMissionId(stageId)}
+            onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
+            onOpenLecture={(topicId) => handleOpenLecture(topicId)}
+            onCompleteMission={handleCompleteDcMission}
+            onClose={() => setSelectedBayId(null)}
+          />
+        )}
+
+        {overlay === "quest" && (
+          <QuestPanel
+            quests={quests}
+            isIndoors={true}
+            talkedToMentor={masterWalkState === "arrived" || talkedToMentor}
+            stageCleared={completedDcStageIds.some((id) => id.startsWith("rob-"))}
+            primaryBuildingName="1 號工位 · 大腦中控與 RL 模擬區"
+            onClose={() => setOverlay("none")}
+            onWalkIntoBuilding={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-r1-brain");
+            }}
+            onStartDialogue={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-r1-brain");
+            }}
+            onOpenConsole={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-r1-brain");
+            }}
+          />
+        )}
+
+        {overlay === "review" && activeDistrict && (
+          <ReviewLorePanel
+            districtId="robotics-control"
+            districtTitle="機器人全端工廠 · 控制與力學"
+            stageTitles={ROBOTICS_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
+            reviewedCardIds={reviewedCardIds}
+            tripleLockSolved={Boolean(tripleLockSolvedByDistrict["robotics-control"])}
+            chronPlan={chronPlanByDistrict["robotics-control"] ?? null}
+            paperExported={Boolean(paperExportedByDistrict["robotics-control"])}
+            evoStatus={evoStatusByDistrict["robotics-control"] ?? "pending"}
+            onRateCard={handleRateReviewCard}
+            onSaveChronPlan={(plan) =>
+              setChronPlanByDistrict((prev) => ({ ...prev, "robotics-control": plan }))
+            }
+            onExportPaperDone={() =>
+              setPaperExportedByDistrict((prev) => ({ ...prev, "robotics-control": true }))
+            }
+            onChangeEvoStatus={(status) =>
+              setEvoStatusByDistrict((prev) => ({ ...prev, "robotics-control": status }))
+            }
+            onSolveTripleLock={() =>
+              setTripleLockSolvedByDistrict((prev) => ({ ...prev, "robotics-control": true }))
+            }
+            onClose={() => setOverlay("none")}
+          />
+        )}
+
+        {overlay === "inventory" && (
+          <InventoryPanel
+            ownedItemIds={ownedItemIds}
+            equippedCyberware={equippedCyberware}
+            thoughtSlots={thoughtSlots}
+            internalizeProgress={internalizeProgress}
+            equippedOutfitId={equippedOutfitId}
+            socraticCount={socraticCount}
+            onToggleCyberware={() => setEquippedCyberware((v) => !v)}
+            onUseSocraticLens={handleUseSocraticLens}
+            onAssignThoughtSlot={(idx, itemId) =>
+              setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
+            }
+            onSelectOutfit={(id) => {
+              setEquippedOutfitId(id);
+              const found = PROFESSION_OUTFITS.find((o) => o.id === id);
+              if (found) robSceneRef.current?.applyOutfitAccent(found.id, found.accentHex);
+            }}
+            onClose={() => setOverlay("none")}
+          />
+        )}
+
+        {overlay === "manual" && (
+          <ManualPanel
+            districtTitle="機器人全端工廠 · 實戰手冊"
+            darkMode={darkMode}
+            entries={DISTRICT_MANUAL_ENTRIES["robotics-control"] ?? manualEntries}
+            decodedTermIds={decodedTerms}
+            farBridges={DISTRICT_FAR_BRIDGES["robotics-control"] ?? farBridges}
+            marginNote={marginNotes["robotics-control"] ?? ""}
+            onChangeMarginNote={handleChangeMarginNote}
+            onClose={() => setOverlay("none")}
+          />
+        )}
+
+        {overlay === "echo" && (
+          <EchoCompanionModal
+            primaryBuildingName="1 號工位 · 大腦中控與 RL 模擬區"
+            buildingTitle={activeBayObj ? `${activeBayObj.code} · ${activeBayObj.title}` : "機器人全端工廠"}
+            dueReviewCount={totalDueReviews}
+            talkedToMentor={masterWalkState === "arrived"}
+            stageCleared={completedDcStageIds.some((id) => id.startsWith("rob-"))}
+            onWalkIntoBuilding={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-r1-brain");
+            }}
+            onOpenReview={() => setOverlay("review")}
+            onOpenDialogue={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-r1-brain");
+            }}
+            onClose={() => setOverlay("none")}
+          />
+        )}
+      </main>
+    );
+  }
+
+  if (view === "datacenter") {
+    const selectedBay = selectedBayId ? dcBays.find((b) => b.id === selectedBayId) ?? null : null;
+    const activeBayObj = activeBayId ? dcBays.find((b) => b.id === activeBayId) ?? null : null;
+
+    return (
+      <main className="modular-stage" aria-label="超級運算機房">
+        <div className="modular-canvas-host" ref={dcHostRef} aria-label="超級運算機房 3D 場景" />
+
+        {/* Top-left: Return to Academy Map + Clean Shared Facility Switcher */}
+        <div className="hud-top-left">
+          <button
+            type="button"
+            className="hud-btn hud-btn-quiet"
+            onClick={() => {
+              setOverlay("none");
+              setSelectedBayId(null);
+              setView("map");
+            }}
+          >
+            ← 學院地圖
+          </button>
+
+          <nav className="facility-switcher" aria-label="學院共享設施切換">
+            <button type="button" className="seg-btn" aria-pressed={true}>
+              運算機房
+            </button>
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={false}
+              onClick={() => {
+                setOverlay("none");
+                setSelectedBayId(null);
+                setMasterWalkState("idle");
+                setArrivedMasterName(null);
+                setView("robotics");
+              }}
+            >
+              機器人工廠
+            </button>
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={false}
+              onClick={() => handleOpenLecture(lectureTopicId)}
+            >
+              數位講堂
+            </button>
+            <button
+              type="button"
+              className="seg-btn"
+              aria-pressed={false}
+              onClick={() => {
+                setOverlay("none");
+                setSelectedBayId(null);
+                setView("homebase");
+              }}
+            >
+              主角的家
+            </button>
+          </nav>
+
+          {activeBayObj && (
+            <header className="hud-location hud-location-inline" role="status" aria-live="polite">
+              <span className="hud-loc-primary">
+                {activeBayObj.code} · {activeBayObj.title}
+              </span>
+            </header>
+          )}
+        </div>
+
+        {/* Top-right: Same clean RPG bar */}
+        <div className="hud-top-actions">
+          <button
+            type="button"
+            className="hud-btn"
+            aria-expanded={overlay === "quest"}
+            onClick={() => toggleOverlay("quest")}
+          >
+            任務
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-expanded={overlay === "review"}
+            onClick={() => toggleOverlay("review")}
+          >
+            複習
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-expanded={overlay === "inventory"}
+            onClick={() => toggleOverlay("inventory")}
+          >
+            背包
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            aria-expanded={overlay === "manual"}
+            onClick={() => toggleOverlay("manual")}
+          >
+            手冊
+          </button>
+          <span className="hud-divider" aria-hidden="true" />
+          <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setDarkMode((v) => !v)}>
+            {darkMode ? "切換淺色" : "切換深色"}
+          </button>
+        </div>
+
+        {/* Right-Docked Bay Incident & Hands-On Cluster Terminal Drawer */}
+        {selectedBay && overlay === "none" && (
+          <BayMissionDrawer
+            bay={selectedBay}
+            completedStageIds={completedDcStageIds}
+            activeMissionId={selectedMissionId}
+            masterWalkState={masterWalkState}
+            arrivedMasterName={arrivedMasterName}
+            stepProgressByStage={bayStepProgressByStage}
+            terminalLogByStage={bayTerminalLogByStage}
+            onUpdateStageProgress={(stageId, nextStepCount, log) => {
+              setBayStepProgressByStage((p) => ({ ...p, [stageId]: nextStepCount }));
+              setBayTerminalLogByStage((p) => ({ ...p, [stageId]: log }));
+            }}
+            onSelectMission={(stageId) => setSelectedMissionId(stageId)}
+            onCallMaster={(bId, mId) => handleCallMasterToBay(bId, mId)}
+            onOpenLecture={(topicId) => handleOpenLecture(topicId)}
+            onCompleteMission={handleCompleteDcMission}
+            onClose={() => setSelectedBayId(null)}
+          />
+        )}
+
+        {/* Shared RPG Drawers inside Data Center */}
+        {overlay === "quest" && (
+          <QuestPanel
+            quests={quests}
+            isIndoors={true}
+            talkedToMentor={masterWalkState === "arrived" || talkedToMentor}
+            stageCleared={completedDcStageIds.length > 0 || stageCleared}
+            primaryBuildingName="A 區 · 控制平面叢集"
+            onClose={() => setOverlay("none")}
+            onWalkIntoBuilding={() => {
+              setOverlay("none");
+              dcSceneRef.current?.walkToBay("bay-a-control");
+            }}
+            onStartDialogue={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-a-control");
+            }}
+            onOpenConsole={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-a-control");
+            }}
+          />
+        )}
+
+        {overlay === "review" && activeDistrict && (
+          <ReviewLorePanel
+            districtId={activeDistrict.id}
+            districtTitle="超級運算機房 · K8s 與 KubeRay"
+            stageTitles={DATACENTER_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
+            reviewedCardIds={reviewedCardIds}
+            tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
+            chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
+            paperExported={Boolean(paperExportedByDistrict[activeDistrict.id])}
+            evoStatus={evoStatusByDistrict[activeDistrict.id] ?? "pending"}
+            onRateCard={handleRateReviewCard}
+            onSaveChronPlan={(plan) =>
+              setChronPlanByDistrict((prev) => ({ ...prev, [activeDistrict.id]: plan }))
+            }
+            onExportPaperDone={() =>
+              setPaperExportedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
+            }
+            onChangeEvoStatus={(status) =>
+              setEvoStatusByDistrict((prev) => ({ ...prev, [activeDistrict.id]: status }))
+            }
+            onSolveTripleLock={() =>
+              setTripleLockSolvedByDistrict((prev) => ({ ...prev, [activeDistrict.id]: true }))
+            }
+            onClose={() => setOverlay("none")}
+          />
+        )}
+
+        {overlay === "inventory" && (
+          <InventoryPanel
+            ownedItemIds={ownedItemIds}
+            equippedCyberware={equippedCyberware}
+            thoughtSlots={thoughtSlots}
+            internalizeProgress={internalizeProgress}
+            equippedOutfitId={equippedOutfitId}
+            socraticCount={socraticCount}
+            onToggleCyberware={() => setEquippedCyberware((v) => !v)}
+            onUseSocraticLens={handleUseSocraticLens}
+            onAssignThoughtSlot={(idx, itemId) =>
+              setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
+            }
+            onSelectOutfit={(id) => {
+              setEquippedOutfitId(id);
+              dcSceneRef.current?.applyOutfitAccent(id);
+            }}
+            onClose={() => setOverlay("none")}
+          />
+        )}
+
+        {overlay === "manual" && (
+          <ManualPanel
+            districtTitle="超級運算機房 · 實戰手冊"
+            darkMode={darkMode}
+            entries={manualEntries}
+            decodedTermIds={decodedTerms}
+            farBridges={farBridges}
+            marginNote={marginNotes[districtId] ?? ""}
+            onChangeMarginNote={handleChangeMarginNote}
+            onClose={() => setOverlay("none")}
+          />
+        )}
+
+        {overlay === "echo" && (
+          <EchoCompanionModal
+            primaryBuildingName="A 區 · 控制平面叢集"
+            buildingTitle={activeBayObj ? `${activeBayObj.code} · ${activeBayObj.title}` : "超級運算機房"}
+            dueReviewCount={totalDueReviews}
+            talkedToMentor={masterWalkState === "arrived"}
+            stageCleared={completedDcStageIds.length > 0}
+            onWalkIntoBuilding={() => {
+              setOverlay("none");
+              dcSceneRef.current?.walkToBay("bay-a-control");
+            }}
+            onOpenReview={() => setOverlay("review")}
+            onOpenDialogue={() => {
+              setOverlay("none");
+              setSelectedBayId("bay-a-control");
+            }}
+            onClose={() => setOverlay("none")}
+          />
+        )}
+      </main>
     );
   }
 
