@@ -124,7 +124,13 @@ pub fn build_router_with_assets(
         router = router.fallback_service(ServeDir::new(web_dir));
     }
 
-    router.layer(cors).with_state(state)
+    router
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store, must-revalidate"),
+        ))
+        .layer(cors)
+        .with_state(state)
 }
 
 fn default_world() -> WorldManifest {
@@ -145,7 +151,7 @@ fn default_world() -> WorldManifest {
         districts: vec![
             DistrictEntry {
                 id: "k8s-campaign".into(),
-                title: "容器調度特區".into(),
+                title: "Kubernetes 容器調度".into(),
                 archetypes: vec![DomainArchetype::SystemsEngineering],
                 status: DistrictStatus::Unlocked,
                 sector_angle_deg: 0.0,
@@ -159,7 +165,7 @@ fn default_world() -> WorldManifest {
             },
             DistrictEntry {
                 id: "kuberay-campaign".into(),
-                title: "算力港灣特區".into(),
+                title: "KubeRay 分散式算力".into(),
                 archetypes: vec![DomainArchetype::SystemsEngineering],
                 status: DistrictStatus::Unlocked,
                 sector_angle_deg: 60.0,

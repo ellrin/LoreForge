@@ -123,7 +123,11 @@ fn main() {
                 .map_err(|e| format!("server init channel failed: {e}"))?
                 .map_err(|e| format!("server bind failed: {e}"))?;
 
-            let url = url::Url::parse(&format!("http://{addr}/"))?;
+            let boot_ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let url = url::Url::parse(&format!("http://{addr}/?v={boot_ts}"))?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("L-Course")
                 .inner_size(1440.0, 900.0)
