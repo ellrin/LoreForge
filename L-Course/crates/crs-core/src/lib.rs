@@ -10,6 +10,7 @@ pub mod dialogue;
 pub mod engine;
 pub mod evolution;
 pub mod exec_whitelist;
+pub mod facilities;
 pub mod leam;
 pub mod legacy;
 pub mod modular_world;
@@ -33,6 +34,11 @@ pub use dialogue::{BranchAction, DebateRubric, DialogueNodeSpec, LocalPolisher, 
 pub use engine::apply_command;
 pub use evolution::{DistrictSnapshot, EvolutionInbox, EvolutionKind, EvolutionPatch, InboxStatus};
 pub use exec_whitelist::{ExecError, run_whitelisted};
+pub use facilities::{
+    CampusFacility, DataCenterMissionEntry, FacilityMatchReport, FacilityMatchRequest, FacilityNpc,
+    FacilityStatus, NpcGapNotice, NpcRole, ReusedFacilityHit, default_campus_facilities,
+    load_datacenter_missions_from_packs, match_facilities_for_tags,
+};
 pub use leam::{LeamInput, effective_review_xp, evaluate_leam, fsrs_retrievability, review_fsrs, score_concept_map, update_bkt, update_skill_elo};
 pub use legacy::{compile_pack_to_district, load_legacy_pack, migrate_legacy_save, validate_legacy_pack_dir};
 pub use modular_world::{

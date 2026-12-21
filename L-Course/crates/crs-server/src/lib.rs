@@ -25,12 +25,14 @@ use crs_core::{
     AlertBuildingSummary, BranchAction, BuildingPowerState, BuildingPrefab, ChronStudyPlanRequest,
     CompiledBuilding, CompiledDistrict, CourseStore, CourseSyllabus, DebateRubric,
     DialogueNodeSpec, DistrictEntry, DistrictStatus, DomainArchetype, EvolutionInbox,
-    EvolutionPatch, ExecResult, GameCommand, HubDef, LayoutPreset, LeamDimension, LeamInput,
+    EvolutionPatch, ExecResult, FacilityMatchReport, FacilityMatchRequest, GameCommand, HubDef,
+    LayoutPreset, LeamDimension, LeamInput,
     LeamMetrics, LocalPolisher, LogRotator, LoreLocalPolisher, PaperBookHandoff, PlayerState,
     RetrievedChunk, ScholarReply, StaticOnlyPolisher, UnlockGate, WorldManifest, apply_command,
     apply_debate_round, build_paper_book_payload, compile_district_blueprint,
     compile_pack_to_district, compile_syllabus_to_blueprint, create_chron_study_plan,
-    evaluate_leam, evaluate_npc_turn, load_legacy_pack, piece_catalog, run_whitelisted,
+    default_campus_facilities, evaluate_leam, evaluate_npc_turn, load_datacenter_missions_from_packs,
+    load_legacy_pack, match_facilities_for_tags, piece_catalog, run_whitelisted,
     sample_robotics_control_syllabus, validate_syllabus,
 };
 
@@ -83,6 +85,9 @@ pub fn build_router_with_assets(
         .route("/api/districts/{id}/blueprint", get(get_district_blueprint))
         .route("/api/districts/{id}/stages", get(get_district_stages))
         .route("/api/pieces/catalog", get(get_pieces_catalog))
+        .route("/api/facilities", get(get_facilities))
+        .route("/api/facilities/match-tags", post(post_match_tags))
+        .route("/api/facilities/datacenter/missions", get(get_datacenter_missions))
         .route("/api/curriculum/validate", post(post_curriculum_validate))
         .route("/api/curriculum/compile", post(post_curriculum_compile))
         .route("/api/curriculum/sample/robotics-control", get(get_sample_robotics_curriculum))
@@ -326,6 +331,23 @@ async fn get_pieces_catalog() -> Json<Value> {
         "schema": "lore.course.pieces/1",
         "pieces": piece_catalog()
     }))
+}
+
+async fn get_facilities() -> Json<Value> {
+    Json(json!({ "facilities": default_campus_facilities() }))
+}
+
+async fn post_match_tags(Json(req): Json<FacilityMatchRequest>) -> Json<FacilityMatchReport> {
+    Json(match_facilities_for_tags(&req, &default_campus_facilities()))
+}
+
+async fn get_datacenter_missions(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let missions = tokio::task::spawn_blocking(move || {
+        load_datacenter_missions_from_packs(&st.packs_dir)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({ "count": missions.len(), "missions": missions })))
 }
 
 async fn post_curriculum_validate(Json(syllabus): Json<CourseSyllabus>) -> Json<Value> {
@@ -766,6 +788,94 @@ mod tests {
     use axum::http::Request;
     use tempfile::TempDir;
     use tower::ServiceExt;
+
+    async fn facility_response(request: Request<Body>) -> Value {
+        let dir = TempDir::new().unwrap();
+        let app = build_router(AppState::new(
+            dir.path().to_path_buf(),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs"),
+            dir.path().join("logs"),
+            "ellrin".into(),
+            false,
+        ));
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn facilities_list_includes_residents_and_planned_locations() {
+        let request = Request::get("/api/facilities").body(Body::empty()).unwrap();
+        let body = facility_response(request).await;
+        let facilities = body["facilities"].as_array().unwrap();
+        assert_eq!(facilities.len(), 7);
+        let center = &facilities[1];
+        assert_eq!(center["id"], "supercompute-datacenter");
+        assert_eq!(center["gridWidth"], 20);
+        assert_eq!(center["gridDepth"], 16);
+        assert_eq!(center["residentNpcs"].as_array().unwrap().len(), 5);
+        let resident = &center["residentNpcs"][0];
+        assert_eq!(resident["role"], "master");
+        assert_eq!(resident["defaultBayId"], "bay-a-control");
+        assert_eq!(facilities[3]["status"], "active");
+        assert_eq!(facilities[4]["status"], "planned");
+    }
+
+    #[tokio::test]
+    async fn match_tags_reports_reuse_missing_tags_and_specialist_gaps() {
+        let request = Request::post("/api/facilities/match-tags")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "courseId": "llm-systems",
+                    "courseTitle": "LLM Systems",
+                    "requiredTags": ["llm-infra", "quantum-optics"]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let body = facility_response(request).await;
+        assert_eq!(body["courseId"], "llm-systems");
+        assert_eq!(
+            body["reusedFacilities"],
+            json!([{
+                "facilityId": "supercompute-datacenter",
+                "facilityTitle": "超級運算機房",
+                "matchedTags": ["llm-infra"],
+                "active": true
+            }])
+        );
+        assert_eq!(body["missingTags"], json!(["quantum-optics"]));
+        assert_eq!(body["requiresNewBuilding"], true);
+        let gap = &body["npcGaps"][0];
+        assert_eq!(gap["facilityId"], "supercompute-datacenter");
+        assert!(gap["reason"].as_str().unwrap().contains("LLM Systems"));
+    }
+
+    #[tokio::test]
+    async fn datacenter_missions_include_both_real_campaigns() {
+        let request = Request::get("/api/facilities/datacenter/missions")
+            .body(Body::empty())
+            .unwrap();
+        let body = facility_response(request).await;
+        let missions = body["missions"].as_array().unwrap();
+        assert_eq!(body["count"], 24);
+        assert_eq!(missions.len(), 24);
+        assert!(missions[..14].iter().all(|m| m["packId"] == "k8s-campaign"));
+        assert!(missions[14..].iter().all(|m| m["packId"] == "kuberay-campaign"));
+        let first = &missions[0];
+        assert_eq!(first["stageId"], "k8s-01-why-k8s-architecture");
+        assert_eq!(first["chapterRef"], "K8s 基礎 · 第 1 關");
+        assert_eq!(first["rewardXp"], 150);
+        assert_eq!(first["concepts"][0], "kubernetes");
+        assert_eq!(missions[1]["isSide"], true);
+        assert_eq!(missions[1]["bayId"], "bay-b-pods");
+        assert_eq!(missions[14]["masterId"], "master-ion");
+        assert_eq!(missions[14]["masterName"], "Ion Stoica");
+    }
 
     #[tokio::test]
     async fn server_cmd_dialogue_exec_and_book_handoff_work_end_to_end() {
