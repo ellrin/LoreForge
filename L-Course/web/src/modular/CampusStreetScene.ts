@@ -1,10 +1,18 @@
+import {
+  Assembly, release, buildChassisBadge, createCampusHorizon, GuidancePulseRibbon, objectiveLight, ProximitySelector,
+  type SceneObjectiveTarget, type SceneProximityTarget,
+} from "./CampusAtmosphere";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 
 export type CampusFacilityId = "datacenter" | "lecture" | "robotics" | "homebase";
 
+type CustomFacility = { id: string; title: string; accentHex: string; templateKind: string };
+
 export interface CampusStreetCallbacks {
+  onNearbyTargetChange?: (target: SceneProximityTarget | null) => void;
+  onEnterCustomFacility?: (id: string) => void;
   onEnterFacility: (facilityId: CampusFacilityId) => void;
   onNearFacilityChange?: (facilityId: CampusFacilityId | null) => void;
   onClickEcho: () => void;
@@ -15,7 +23,7 @@ const point = (x: number, z: number) => new THREE.Vector2(x, z);
 type Point = THREE.Vector2;
 const origin = point(0, 0);
 const bounds = new THREE.Box2(point(-18, -14), point(18, 14));
-const font = '"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
+const standbyAmber = new THREE.Color(0xc99049);
 const HOME_LIGHT = .78;
 const daylight: Record<CampusFacilityId, number> = {
   datacenter: 0x247ca7, lecture: 0x537bb8, robotics: 0xb56d27, homebase: 0xb98a47,
@@ -38,13 +46,13 @@ class Site {
   readonly tint = new THREE.Color();
   readonly mat: THREE.Box2;
   readonly walls: THREE.Box2[];
-  readonly sign: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  readonly entrance = objectiveLight();
   readonly front: number;
   readonly door: Point;
   readonly body: THREE.Box2;
   alert = false;
 
-  constructor(readonly id: CampusFacilityId, readonly title: string, readonly center: Point,
+  constructor(readonly id: CampusFacilityId | "template", readonly title: string, readonly center: Point,
     readonly width: number, readonly depth: number, readonly height: number,
     readonly accent: number, readonly yaw = 0) {
     this.root.name = id;
@@ -64,12 +72,6 @@ class Site {
       new THREE.Box2(point(-side, lip), point(-1.38, this.front + .32)),
       new THREE.Box2(point(1.38, lip), point(side, this.front + .32)),
     ];
-    const w = home ? 3.62 * .88 : title.length * .85 + .76;
-    const h = home ? .84 * .88 : 1.06;
-    this.sign = new THREE.Mesh(new THREE.PlaneGeometry(w, h), flat(0xffffff, canvasMap(Math.round(w * 256), Math.round(h * 256))));
-    this.sign.name = title;
-    this.sign.position.set(home ? -.35 : 0, height - h / 2 - .24, this.front + (id === "lecture" ? .51 : .225));
-    this.root.add(this.sign);
   }
 
   local(p: Point) {
@@ -82,25 +84,10 @@ class Site {
 
   illuminate(distance: number, now: number) {
     const approach = 1 - smoothstep(distance, 0, 3);
-    const pulse = this.alert ? .08 + .06 * Math.sin(now * .005) : 0;
-    this.edge.color.copy(this.tint).multiplyScalar(1 + .22 * approach + pulse);
-    this.frost.emissiveIntensity = (.06 + .13 * approach + pulse * .45) * (this.id === "homebase" ? HOME_LIGHT : 1);
-  }
-
-  paintSign(dark: boolean) {
-    const map = this.sign.material.map!;
-    const canvas = map.image as HTMLCanvasElement;
-    const ctx = canvas.getContext("2d")!;
-    const { width, height } = canvas;
-    ctx.fillStyle = dark ? "#11273b" : "#203448";
-    ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = "#f3fbff";
-    ctx.font = "700 " + Math.round(height * .78) + "px " + font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const step = (width - height * .62) / this.title.length;
-    [...this.title].forEach((char, i) => ctx.fillText(char, height * .31 + (i + .5) * step, height * .54, step));
-    map.needsUpdate = true;
+    this.edge.color.copy(this.tint).multiplyScalar(.62 + .18 * approach);
+    this.frost.emissiveIntensity = (.06 + .13 * approach) * (this.id === "homebase" ? HOME_LIGHT : 1);
+    this.entrance.opacity = .84 + .12 * Math.sin(now * Math.PI / 1600);
+    if (this.alert && !this.entrance.visible) this.edge.color.lerp(standbyAmber, .18);
   }
 }
 
@@ -138,27 +125,6 @@ function lines(parent: THREE.Object3D, material: THREE.LineBasicMaterial, points
 
 function stroke(color: number, opacity: number) {
   return new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
-}
-
-// Batch the small details by finish, including the slats, rack LEDs and gantry joints.
-class Structure {
-  private batches = new Map<THREE.Material, THREE.Matrix4[]>();
-
-  box(mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, tilt = 0) {
-    let batch = this.batches.get(mat);
-    if (!batch) this.batches.set(mat, batch = []);
-    const matrix = new THREE.Matrix4().makeRotationZ(tilt);
-    batch.push(matrix.scale(new THREE.Vector3(w, h, d)).setPosition(x, y, z));
-  }
-
-  mount(parent: THREE.Group) {
-    const unit = new THREE.BoxGeometry();
-    for (const [mat, transforms] of this.batches) {
-      const mesh = new THREE.InstancedMesh(unit, mat, transforms.length);
-      transforms.forEach((m, i) => mesh.setMatrixAt(i, m));
-      parent.add(mesh);
-    }
-  }
 }
 
 function outline(parent: THREE.Group, mat: THREE.LineBasicMaterial, w: number, h: number, d: number,
@@ -249,10 +215,6 @@ class Finishes {
   readonly blue = stroke(0x5ce1ff, .72);
   readonly gold = stroke(0xfcd34d, .79);
   readonly grid = stroke(0x5ce1ff, .14);
-  readonly skyline = [.33, .22, .12].map(opacity =>
-    new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, opacity }));
-  readonly horizon = [.16, .09, .04].map(opacity => stroke(0x95daff, opacity));
-
   theme(dark: boolean) {
     paintChalkboard(this.board, dark);
     this.honey.color.setHex(0xc48b59);
@@ -262,20 +224,18 @@ class Finishes {
     this.blue.color.setHex(dark ? 0x5ce1ff : 0x247ca7);
     this.gold.color.setHex(dark ? 0xf3cc84 : 0xb98a47);
     this.grid.color.copy(this.blue.color);
-    for (const mat of this.skyline) mat.color.setHex(dark ? 0x527596 : 0x94b3cf);
-    for (const mat of this.horizon) mat.color.setHex(dark ? 0x95daff : 0x6788ac);
   }
 }
 
 function buildFacility(site: Site, f: Finishes) {
-  const { id, root, width: w, depth: d, height: h, front, sign } = site;
+  const { id, root, width: w, depth: d, height: h, front } = site;
   const home = id === "homebase", lecture = id === "lecture", compute = id === "datacenter";
   const warm = home || lecture;
   const light = compute ? f.ice : home ? f.lamp.clone() : f.lamp;
   if (home) light.color.multiplyScalar(HOME_LIGHT);
   const trim = flat(site.accent);
   const wire = home ? f.gold : f.blue;
-  const b = new Structure();
+  const b = new Assembly();
   // The house has an asymmetric footprint. Keep the full collision envelope clear.
   const left = site.body.min.x, right = site.body.max.x;
   const span = right - left, mid = (left + right) / 2;
@@ -289,24 +249,12 @@ function buildFacility(site: Site, f: Finishes) {
   b.box(f.stone, span + 2 * roof, .18, d + 2 * roof, mid, h - .09, 0);
   if (compute || home) outline(root, wire, span + 2 * roof, .19, d + 2 * roof, mid, h - .09, 0);
   if (id !== "robotics") outline(root, wire, span, clear, d, mid, clear / 2, 0);
-  const { width, height } = sign.geometry.parameters;
-  const sx = width / 2 + .082, sy = height / 2 + .075, cut = .12;
-  const profile = new THREE.Shape();
-  profile.moveTo(-sx + cut, -sy);
-  profile.lineTo(sx - cut, -sy);
-  profile.lineTo(sx, -sy + cut);
-  profile.lineTo(sx, sy - cut);
-  profile.lineTo(sx - cut, sy);
-  profile.lineTo(-sx + cut, sy);
-  profile.lineTo(-sx, sy - cut);
-  profile.lineTo(-sx, -sy + cut);
-  profile.closePath();
-  const frame = new THREE.Mesh(new THREE.ExtrudeGeometry(profile, {
-    depth: sign.position.z - front - .018, bevelThickness: .008, bevelSize: .008, bevelSegments: 1,
-  }), f.bezel);
-  frame.position.set(sign.position.x, sign.position.y, front);
-  root.add(frame);
-  b.box(f.steel, width - .1, .023, .022, sign.position.x, sign.position.y + sy - .018, sign.position.z - .007);
+  const code = { datacenter: "01", lecture: "02", robotics: "03", homebase: "04", template: "05" }[id];
+  const emblem = buildChassisBadge(code, "#" + new THREE.Color(site.accent).getHexString());
+  emblem.position.set(-1.16, clear + .34, front + .017);
+  emblem.scale.setScalar(1.25);
+  root.add(emblem);
+  b.box(site.entrance, home ? 3 : 3.56, .072, .052, 0, clear, front + .18);
   b.box(light, span - .1, .046, .09, mid, clear - .02, front - .03);
   for (const side of [-1, 1]) {
     const x = side < 0 ? left + .05 : right - .05;
@@ -328,6 +276,8 @@ function buildFacility(site: Site, f: Finishes) {
       }
     }
     b.box(f.steel, .14, clear, .3, jamb, clear / 2, front);
+    b.box(site.entrance, .076, clear, .035, jamb, clear / 2, front + .2);
+    b.box(site.entrance, .072, .016, 1.6, side * 1.68, .046, front + .9);
     b.box(site.edge, .043, clear, .03, jamb, clear / 2, front + .165);
     b.box(f.sill, .082, .038, 1.8, side * 1.759, .019, front + .9);
     b.box(f.sill, 3.44, .038, .082, 0, .019, front + .9 + side * .859);
@@ -431,29 +381,13 @@ function buildFacility(site: Site, f: Finishes) {
 
 function buildPlaza(parent: THREE.Scene, f: Finishes) {
   const base = flat(0x1e2832);
-  const apron = ground(parent, base, 110, 100, -.012);
+  const apron = ground(parent, base, 330, 330, -.012);
   const map = canvasMap(3072, 2560);
   ground(parent, flat(0xffffff, map), 48, 40, 0);
   const grid: number[] = [];
   for (let x = -22; x <= 22; x += 2) grid.push(x, .004, -20, x, .004, 20);
   for (let z = -18; z <= 18; z += 2) grid.push(-24, .004, z, 24, .004, z);
   lines(parent, f.grid, grid);
-  const horizon = new Structure();
-  const verticals: number[][] = f.skyline.map(() => []);
-  for (let i = 0; i < 52; i++) {
-    const a = i * Math.PI / 26;
-    const r = 37 + (i * 7 % 10);
-    const x = Math.sin(a) * r, z = Math.cos(a) * r;
-    const h = 4 + (i * 11 % 9), w = 3 + i % 4;
-    const layer = r < 40 ? 0 : r < 44 ? 1 : 2;
-    horizon.box(f.skyline[layer], w, h, 4, x, h / 2, z);
-    const edge = z - Math.sign(z) * 2;
-    verticals[layer].push(x - w / 2, 0, edge, x - w / 2, h, edge, x - w / 2, h, edge, x + w / 2, h, edge);
-  }
-  const towers = new THREE.Group();
-  horizon.mount(towers);
-  verticals.forEach((vertices, i) => lines(towers, f.horizon[i], vertices));
-  parent.add(towers);
   return { base, map, apron };
 }
 
@@ -665,13 +599,20 @@ class Actor {
 
 export class CampusStreetScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(57.5, 1, .06, 180);
+  private readonly camera = new THREE.PerspectiveCamera(57.5, 1, .06, 260);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x8596ab);
   private readonly key = new THREE.DirectionalLight(0xfff4df);
   private readonly finishes = new Finishes();
   private readonly plaza = buildPlaza(this.scene, this.finishes);
+  private readonly horizon = createCampusHorizon();
+  private readonly ribbon = new GuidancePulseRibbon();
+  private readonly proximity = new ProximitySelector();
+  private objective: SceneObjectiveTarget | null = null;
+  private custom?: CustomFacility;
+  private customFinishes?: Finishes;
+  private dark = true;
   private readonly sites = [
     new Site("datacenter", "超級運算機房", point(-10.5, -7.2), 7.6, 5.4, 4.6, 0x58d9f5),
     new Site("lecture", "數位講堂", point(0, -9.2), 8.2, 5.4, 5, 0xa6c9ff),
@@ -717,7 +658,7 @@ export class CampusStreetScene {
     this.key.position.set(-12, 24, 16);
     this.echoHit.position.y = .97;
     this.echo.root.add(this.echoHit);
-    this.scene.add(this.hemi, this.key, this.player.root, this.echo.root);
+    this.scene.add(this.horizon.group, this.ribbon, this.hemi, this.key, this.player.root, this.echo.root);
     for (const site of this.sites) {
       buildFacility(site, this.finishes);
       this.scene.add(site.root);
@@ -752,7 +693,8 @@ export class CampusStreetScene {
   public applyTheme(dark: boolean): void {
     const sky = dark ? 0x172028 : 0xe6eef5;
     this.scene.background = new THREE.Color(sky);
-    this.scene.fog = new THREE.Fog(sky, 33, 66);
+    this.dark = dark;
+    this.horizon.applyTheme(dark);
     this.renderer.toneMapping = dark ? THREE.NoToneMapping : THREE.LinearToneMapping;
     this.renderer.toneMappingExposure = dark ? 1 : .86;
     this.scene.environmentIntensity = dark ? .45 : .51;
@@ -760,16 +702,55 @@ export class CampusStreetScene {
     this.key.intensity = dark ? 1.25 : 1.49;
     this.key.color.setHex(dark ? 0xcde6ff : 0xfff1d9);
     this.finishes.theme(dark);
+    this.customFinishes?.theme(dark);
     this.player.shadow.opacity = this.echo.shadow.opacity = dark ? 1 : .6;
     this.plaza.base.color.setHex(dark ? 0x1e2832 : 0xd8e2eb);
     for (const site of this.sites) {
-      site.paintSign(dark);
-      site.tint.setHex(dark ? site.accent : daylight[site.id]);
+      site.tint.setHex(dark || site.id === "template" ? site.accent : daylight[site.id]);
       site.frost.color.setHex(dark ? 0x344a59 : 0xb4c4ce).lerp(site.tint, .27);
       site.frost.emissive.copy(site.tint);
       site.illuminate(site.mat.distanceToPoint(site.local(this.player.pos)), performance.now());
     }
     paintPlaza(this.plaza.map, this.sites, dark);
+  }
+
+  public setCustomFacility(spec: CustomFacility | null) {
+    const index = this.sites.findIndex(site => site.id === "template");
+    if (index !== -1) {
+      const [site] = this.sites.splice(index, 1);
+      release(site.root);
+      if (this.entered === site) this.entered = undefined;
+    }
+    this.customFinishes = undefined;
+    this.custom = spec ?? undefined;
+    if (spec) {
+      const site = new Site("template", spec.title, point(12.8, 2.6), 6.4, 4.6, 4.1,
+        new THREE.Color(spec.accentHex).getHex(), -Math.PI * .32);
+      site.root.userData.facility = spec;
+      this.customFinishes = new Finishes();
+      buildFacility(site, this.customFinishes);
+      this.sites.push(site);
+      this.scene.add(site.root);
+    }
+    this.path = [];
+    this.player.pos.copy(this.safePoint(this.player.pos));
+    this.applyTheme(this.dark);
+    this.setActiveObjective(this.objective);
+    this.pingGuidance();
+  }
+
+  public setActiveObjective(target: SceneObjectiveTarget | null) {
+    if (target?.id !== this.objective?.id || target?.kind !== this.objective?.kind) this.pingGuidance();
+    this.objective = target?.kind === "facility-entrance" && this.custom?.id === target.id
+      ? { ...target, id: "template" } : target;
+    for (const site of this.sites) {
+      site.entrance.visible = this.objective?.kind === "facility-entrance" && site.id === this.objective.id;
+    }
+    this.updateNear();
+  }
+
+  public pingGuidance() {
+    this.ribbon.ping();
   }
 
   public applyOutfitAccent(outfitId: string): void {
@@ -806,7 +787,14 @@ export class CampusStreetScene {
   }
 
   private updateNear() {
-    const near = this.sites.find(site => site.mat.distanceToPoint(site.local(this.player.pos)) < 1.68)?.id ?? null;
+    const candidates = this.sites.map(site => ({
+      approach: site.door,
+      target: { kind: "facility-entrance" as const, id: site.id, label: site.title, actionLabel: "進入" },
+    }));
+    const target = this.proximity.update(candidates, this.player.pos, this.player.facing, this.camera,
+      this.objective, this.callbacks.onNearbyTargetChange);
+    const id = this.sites.find(site => site.id === target?.id)?.id;
+    const near = id && id !== "template" ? id : null;
     if (near === this.near) return;
     this.near = near;
     this.callbacks.onNearFacilityChange?.(near);
@@ -833,13 +821,14 @@ export class CampusStreetScene {
       actor.root.rotation.y = actor.facing;
       actor.pose(0, 0);
     }
-    this.updateNear();
     this.updateCamera();
+    this.updateNear();
     this.renderer.render(this.scene, this.camera);
   }
 
-  public walkToFacility(facilityId: CampusFacilityId): void {
-    const site = this.sites.find(s => s.id === facilityId)!;
+  public walkToFacility(facilityId: string): void {
+    const site = this.sites.find(s => s.id === facilityId || (s.id === "template" && facilityId === this.custom?.id));
+    if (!site) return;
     this.path = route(this.sites, this.player.pos, site.door, site);
   }
 
@@ -888,7 +877,8 @@ export class CampusStreetScene {
     echo.facing = this.player.facing;
     echo.pose(dt, previous.distanceTo(echo.pos));
     this.updateNear();
-    if (arrival) this.callbacks.onEnterFacility(arrival.id);
+    if (arrival?.id === "template" && this.custom) this.callbacks.onEnterCustomFacility?.(this.custom.id);
+    else if (arrival && arrival.id !== "template") this.callbacks.onEnterFacility(arrival.id);
   }
 
   private updateCamera() {
@@ -904,26 +894,13 @@ export class CampusStreetScene {
     // Cut away a building only when it is between the camera and a walker.
     // Test in building space so the house's rotated corners stay precise.
     const eye = point(camera.position.x, camera.position.z);
-    const signs: THREE.Box2[] = [];
-    const ordered = [...this.sites].sort((a, b) => eye.distanceToSquared(a.door) - eye.distanceToSquared(b.door));
-    for (const site of ordered) {
+    for (const site of this.sites) {
       const a = site.local(eye);
       site.root.visible = ![this.player, this.echo].some(actor => {
         const b = site.local(actor.pos);
         const t = clamp((site.height + .2) / camera.position.y, 0, 1);
         return crosses(b, b.clone().lerp(a, t), site.body);
       });
-      site.sign.visible = site.root.visible && a.y > site.sign.position.z;
-      if (!site.sign.visible) continue;
-      site.sign.updateWorldMatrix(true, false);
-      const { width, height } = site.sign.geometry.parameters;
-      const rect = new THREE.Box2();
-      for (const u of [-.5, .5]) for (const v of [-.5, .5]) {
-        const corner = new THREE.Vector3(u * width, v * height, 0).applyMatrix4(site.sign.matrixWorld).project(camera);
-        rect.expandByPoint(point(corner.x, corner.y));
-      }
-      site.sign.visible = !signs.some(other => rect.intersectsBox(other));
-      if (site.sign.visible) signs.push(rect);
     }
   }
 
@@ -1049,6 +1026,9 @@ export class CampusStreetScene {
     for (const site of this.sites) {
       site.illuminate(site.mat.distanceToPoint(site.local(this.player.pos)), now);
     }
+    const destination = this.sites.find(site => site.entrance.visible);
+    this.ribbon.update(this.player.pos, destination?.door,
+      (a, b) => route(this.sites, a, b, destination), now / 1000);
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   };
@@ -1059,19 +1039,10 @@ export class CampusStreetScene {
     cancelAnimationFrame(this.raf);
     this.resize.disconnect();
     this.events.abort();
+    this.horizon.dispose();
     this.player.undress();
     this.echo.undress();
-    const resources = new Set<{ dispose(): void }>();
-    this.scene.traverse(obj => {
-      if (obj instanceof THREE.InstancedMesh) resources.add(obj);
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
-        resources.add(obj.geometry);
-        resources.add(obj.material);
-        if (obj.material.map) resources.add(obj.material.map);
-      }
-    });
-    resources.forEach(resource => resource.dispose());
-    this.scene.clear();
+    release(this.scene);
     this.environment.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

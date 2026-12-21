@@ -1,3 +1,7 @@
+import {
+  Assembly, release, buildChassisBadge, buildCurtainWalls, buildModularSideWalls, buildSuspendedCeiling, createCampusHorizon,
+  InteriorGuidance, objectiveLight, updateLabGuidance, type SceneObjectiveTarget, type SceneProximityTarget,
+} from "./CampusAtmosphere";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
@@ -36,12 +40,7 @@ export interface DataCenterNpcSpec {
   };
 }
 
-export interface NearbyInteractTarget {
-  kind: "npc" | "bay";
-  id: string;
-  label: string;
-  bayId?: string;
-}
+export type NearbyInteractTarget = SceneProximityTarget;
 
 export interface DataCenterCallbacks {
   onSelectBay: (bayId: string | null) => void;
@@ -49,7 +48,7 @@ export interface DataCenterCallbacks {
   onClickNpc: (npcId: string, bayId?: string) => void;
   onClickEcho: () => void;
   onMasterArrived?: (bayId: string, masterId: string) => void;
-  onNearbyTargetChange?: (target: NearbyInteractTarget | null) => void;
+  onNearbyTargetChange?: (target: SceneProximityTarget | null) => void;
   onExitToStreet?: () => void;
 }
 
@@ -62,7 +61,6 @@ const DECK_X = 2.9, DECK_Z = 3, RACK_Z = -0.95;
 const { clamp, smoothstep, degToRad, radToDeg } = THREE.MathUtils;
 const OVERVIEW_FOV = 49;
 const MASTER_OFFSET = new THREE.Vector2(1.65, .35);
-const font = '"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
 type Handle = ReturnType<Cast["make"]>;
 type Point = THREE.Vector2; // x, z on the walking plane
 const point = (x: number, z: number) => new THREE.Vector2(x, z);
@@ -116,48 +114,7 @@ function chamfered(width: number, height: number, depth: number, cut: number, be
   }).center();
 }
 
-// Both halls use the same type metrics and raised metal surround.
-export class InteriorHeader extends THREE.Group {
-  private readonly label: THREE.CanvasTexture;
-  readonly frameWidth: number;
-  readonly frameHeight: number;
-
-  constructor(width: number, height: number, accent: THREE.Material) {
-    super();
-    this.frameWidth = width + .16;
-    this.frameHeight = height + .16;
-    this.label = canvasMap(2560, Math.round(2560 * height / width));
-    const frame = chamfered(this.frameWidth, this.frameHeight, .14, .11, .014);
-    this.add(new THREE.Mesh(frame, metal(0x24394c, .41, .56)));
-    panel(this, flat(0xffffff, this.label), width, height, 0, 0, .073);
-    panel(this, accent, width - .13, .034, 0, height / 2 + .028, .074);
-  }
-
-  paint(code: string, title: string, dark: boolean, heightScale = 1) {
-    const canvas = this.label.image as HTMLCanvasElement;
-    const { width, height } = canvas;
-    const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = dark ? "#102239" : "#f7fbff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = dark ? "#f5fbff" : "#12263c";
-    const text = code + " · " + title;
-    ctx.font = "700 200px " + font;
-    const maxWidth = width * .958;
-    const size = Math.min(height * .8, 200 * maxWidth * heightScale / ctx.measureText(text).width);
-    ctx.font = "700 " + Math.floor(size) + "px " + font;
-    ctx.textAlign = "center";
-    const metrics = ctx.measureText(text);
-    const baseline = (height + metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
-    ctx.fillText(text, width / 2, baseline, maxWidth);
-    this.label.needsUpdate = true;
-  }
-}
-
-// Batch only the exposed edges. Each hall or removable bay owns its two finishes.
 export class InteriorLinework {
-  private stencil?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-  private portalSignMap?: THREE.CanvasTexture;
-  private dark = true;
   private readonly cool = new THREE.LineBasicMaterial({
     transparent: true, opacity: .46, depthWrite: false, toneMapped: false,
   });
@@ -166,65 +123,14 @@ export class InteriorLinework {
   });
 
   applyTheme(dark: boolean) {
-    this.dark = dark;
-    this.cool.color.setHex(dark ? 0x5ce1ff : 0x2563eb);
-    this.warm.color.setHex(dark ? 0xfcd34d : 0x2563eb);
-    this.paintThreshold(dark);
-    this.paintPortalSign(dark);
+    this.cool.color.setHex(dark ? 0x967245 : 0x825326);
+    this.warm.color.setHex(dark ? 0x83939d : 0x53697a);
   }
 
   private lines(parent: THREE.Object3D, material: THREE.LineBasicMaterial, vertices: number[]) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
     parent.add(new THREE.LineSegments(geometry, material));
-  }
-
-  hall(back: THREE.Group, sides: THREE.Group[], ceiling: THREE.Group, south?: THREE.Group, doorLocalX = WIDTH / 2) {
-    for (const wall of south ? [back, south] : [back]) {
-      const vertices = [];
-      for (let x = 0; x <= WIDTH; x += 4) {
-        if (wall === south && Math.abs(x - doorLocalX) < 2.2) continue;
-        vertices.push(x, wall === south ? 1.24 : 1.04, .135, x, 6.96, .135);
-      }
-      this.lines(wall, this.cool, vertices);
-    }
-    sides.forEach((side, i) => {
-      const x = i ? -.182 : .182;
-      this.lines(side, this.cool, [x, 7.18, 0, x, 7.18, DEPTH]);
-    });
-    if (south) {
-      const ribs = [];
-      for (let z = 0; z <= DEPTH; z += 4) ribs.push(.16, 7.402, z, WIDTH - .16, 7.402, z);
-      this.lines(ceiling, this.warm, ribs);
-    }
-  }
-
-  sideWalls(sides: THREE.Group[], finish: THREE.Material, industrial = false) {
-    const seam = metal(0x2b3c4f, .26, .65);
-    const trim = metal(industrial ? 0x8294a2 : 0x93aabe, .65, .44);
-    const trough = flat(industrial ? 0x90a9b9 : 0xa8cbd9);
-    const mullion = chamfered(.14, .14, 6.48, .03, .005);
-    sides.forEach((side, index) => {
-      const parts = new Parts(), dir = index ? -1 : 1;
-      side.position.x = index * WIDTH;
-      parts.box(seam, .08, CEILING, DEPTH, 0, CEILING / 2, DEPTH / 2);
-      const posts = new THREE.InstancedMesh(mullion, trim, DEPTH / 2 + 1);
-      for (let z = 0; z <= DEPTH; z += 2) {
-        posts.setMatrixAt(z / 2, new THREE.Matrix4().makeRotationX(Math.PI / 2).setPosition(dir * .103, 3.78, z));
-        if (z === DEPTH) break;
-        const split = industrial ? 2.15 : 1.32;
-        parts.box(finish, .074, split - .58, 1.81, dir * .072, (split + .54) / 2, z + 1);
-        parts.box(finish, .056, 6.97 - split, 1.81, dir * .064, (7.01 + split) / 2, z + 1);
-        if (industrial) parts.box(trim, .048, .065, 1.82, dir * .117, split - .061, z + 1);
-      }
-      side.add(posts);
-      parts.box(trim, .115, .44, DEPTH, dir * .089, .265, DEPTH / 2);
-      for (const y of [.09, .46]) parts.box(seam, .035, .036, DEPTH, dir * .154, y, DEPTH / 2);
-      parts.box(seam, .22, .49, DEPTH, dir * .065, 7.255, DEPTH / 2);
-      parts.box(trim, .25, .082, DEPTH, dir * .08, 7.07, DEPTH / 2);
-      parts.box(trough, .03, .072, DEPTH, dir * .162, 7.18, DEPTH / 2);
-      parts.mount(side);
-    });
   }
 
   deck(parent: THREE.Group, halfWidth: number, halfDepth: number) {
@@ -239,131 +145,13 @@ export class InteriorLinework {
   uprights(parent: THREE.Group, xs: number[], bottom: number, top: number, z: number) {
     this.lines(parent, this.warm, xs.flatMap(x => [x, bottom, z, x, top, z]));
   }
-
-  private paintThreshold(dark: boolean) {
-    const map = this.stencil?.material.map as THREE.CanvasTexture | undefined;
-    if (!map) return;
-    const ctx = (map.image as HTMLCanvasElement).getContext("2d")!;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, 1024, 288);
-    ctx.scale(4, 4);
-    ctx.fillStyle = dark ? "#142233" : "#e8eff6";
-    ctx.fillRect(0, 0, 256, 72);
-    ctx.strokeStyle = dark ? "#5ce1ff" : "#2563eb";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, 254, 70);
-    // Double chevron pointing UP on canvas = SOUTH (+Z) toward the glass exit door
-    ctx.strokeStyle = dark ? "#5ce1ff" : "#2563eb";
-    ctx.lineWidth = 2.4;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (const y of [16, 25]) {
-      ctx.beginPath();
-      ctx.moveTo(114, y + 6);
-      ctx.lineTo(128, y);
-      ctx.lineTo(142, y + 6);
-      ctx.stroke();
-    }
-    ctx.font = "700 22px " + font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = dark ? "#eef6ff" : "#0f172a";
-    ctx.fillText("出口 · 返回學院大道", 128, 50);
-    ctx.restore();
-    map.needsUpdate = true;
-  }
-
-  private paintPortalSign(dark: boolean) {
-    const map = this.portalSignMap;
-    if (!map) return;
-    const ctx = (map.image as HTMLCanvasElement).getContext("2d")!;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, 1024, 224);
-    ctx.fillStyle = dark ? "#0f1e2e" : "#f1f6fb";
-    ctx.fillRect(0, 0, 1024, 224);
-    ctx.fillStyle = dark ? "#5ce1ff" : "#2563eb";
-    ctx.fillRect(0, 0, 1024, 14);
-    ctx.strokeStyle = dark ? "rgba(92,225,255,0.65)" : "rgba(37,99,235,0.48)";
-    ctx.lineWidth = 6;
-    ctx.strokeRect(3, 3, 1018, 218);
-    ctx.font = "700 84px " + font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = dark ? "#f1f7ff" : "#0f172a";
-    ctx.fillText("出口 · 學院大道", 512, 120);
-    ctx.restore();
-    map.needsUpdate = true;
-  }
-
-  /** Mount an illuminated architectural glass airlock doorway + readable overhead sign on the south wall. */
-  exitPortal(southWall: THREE.Group, localX: number, signY = 4.18, faceSouthLocalZ = .26, signOnly = false) {
-    const frame = metal(0x283a4d, .62, .38);
-    if (!signOnly) {
-      const trim = metal(0x9fb8cc, .68, .32);
-      const glass = new THREE.MeshStandardMaterial({
-        color: 0x2c4b66,
-        metalness: .15,
-        roughness: .18,
-        transparent: true,
-        opacity: .42,
-      });
-      const beacon = flat(0x5ce1ff);
-      const parts = new Parts();
-      // Door jambs, lintel, and recessed double-leaf glass doors
-      for (const side of [-1, 1]) {
-        parts.box(frame, .32, 3.7, .38, localX + side * 2.55, 1.85, faceSouthLocalZ - .04);
-        parts.box(trim, .08, 3.6, .42, localX + side * 2.38, 1.8, faceSouthLocalZ - .02);
-        parts.box(glass, 2.26, 3.44, .06, localX + side * 1.15, 1.72, faceSouthLocalZ - .1);
-        parts.box(trim, .07, 1.05, .12, localX + side * .18, 1.55, faceSouthLocalZ - .04);
-      }
-      parts.box(frame, 5.44, .34, .42, localX, 3.68, faceSouthLocalZ - .02);
-      parts.box(beacon, 4.9, .055, .07, localX, 3.52, faceSouthLocalZ + .14);
-      parts.mount(southWall);
-    }
-
-    // Overhead inward-facing exit sign box (faces +localZ = world -Z, straight at player walking out)
-    const housing = new THREE.Mesh(new THREE.BoxGeometry(4.2, .94, .18), frame);
-    housing.position.set(localX, signY, faceSouthLocalZ + .08);
-    southWall.add(housing);
-    this.portalSignMap = canvasMap(1024, 224);
-    this.paintPortalSign(this.dark);
-    const signPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.06, .84),
-      flat(0xffffff, this.portalSignMap),
-    );
-    signPlane.position.set(localX, signY, faceSouthLocalZ + .18);
-    southWall.add(signPlane);
-  }
-
-  threshold(parent: THREE.Scene, x: number) {
-    // Draw at 4x resolution and orient upright for a player walking SOUTH (+Z) toward the exit door.
-    const map = canvasMap(1024, 288);
-    const material = flat(0xffffff, map);
-    material.transparent = true;
-    material.depthWrite = false;
-    material.opacity = .84;
-    this.stencil = new THREE.Mesh(new THREE.PlaneGeometry(3.3, .92), material);
-    this.stencil.position.set(x, .016, EXIT_Z + .22);
-    this.stencil.rotation.x = -Math.PI / 2;
-    this.stencil.rotation.z = Math.PI;
-    this.paintThreshold(this.dark);
-    parent.add(this.stencil);
-  }
-
-  updateThreshold(pos: Point) {
-    if (!this.stencil) return;
-    const distance = Math.hypot(pos.x - this.stencil.position.x, pos.y - EXIT_Z);
-    this.stencil.material.opacity = .76 + .22 * (1 - smoothstep(distance, 0, 5)) ** 2;
-  }
 }
 
 export class SouthExit {
   private exitArmed = false;
   private armAt = performance.now() + 900;
 
-  constructor(readonly centerX: number) {}
+  constructor(readonly centerX: number, readonly threshold = EXIT_Z) {}
 
   reset() {
     this.exitArmed = false;
@@ -373,48 +161,12 @@ export class SouthExit {
   crossed(previousZ: number, pos: Point, moving: boolean, now: number) {
     // Only a walking step across the north edge counts. Waiting on the strip,
     // sliding sideways or teleporting onto it cannot fire or re-arm the exit.
-    if (previousZ < EXIT_Z && (moving || now >= this.armAt)) this.exitArmed = true;
-    if (!this.exitArmed || !moving || pos.y <= previousZ || pos.y < EXIT_Z) return false;
+    if (previousZ < this.threshold && (moving || now >= this.armAt)) this.exitArmed = true;
+    if (!this.exitArmed || !moving || pos.y <= previousZ || pos.y < this.threshold) return false;
     if (pos.x < this.centerX - 2.6 || pos.x > this.centerX + 2.6) return false;
     this.exitArmed = false;
     return true;
   }
-}
-
-// Keep the fine mechanical details in a single draw per finish.
-class Parts {
-  private batches = new Map<THREE.Material, THREE.Matrix4[]>();
-  box(material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) {
-    let batch = this.batches.get(material);
-    if (!batch) this.batches.set(material, batch = []);
-    batch.push(new THREE.Matrix4().makeScale(w, h, d).setPosition(x, y, z));
-  }
-  mount(parent: THREE.Object3D) {
-    const unit = new THREE.BoxGeometry();
-    for (const [material, matrices] of this.batches) {
-      const mesh = new THREE.InstancedMesh(unit, material, matrices.length);
-      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
-      parent.add(mesh);
-    }
-  }
-}
-
-// Each removable group owns its geometry and materials. Cast roots are detached
-// first because their provider owns their disposal.
-function release(group: THREE.Object3D) {
-  const resources = new Set<{ dispose(): void }>();
-  group.traverse(obj => {
-    if (obj instanceof THREE.InstancedMesh) resources.add(obj);
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) resources.add(obj.geometry);
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Sprite) {
-      const material = obj.material;
-      resources.add(material);
-      if (material.map) resources.add(material.map);
-    }
-  });
-  resources.forEach(resource => resource.dispose());
-  group.removeFromParent();
-  group.clear();
 }
 
 function floorTexture() {
@@ -440,34 +192,7 @@ function floorTexture() {
 }
 
 // Artwork coordinates in the shipped bright atlas, counted from the top left.
-const rackTiles = { control: [0, 0], worker: [1, 0], alert: [2, 0], gpu: [3, 0], network: [0, 1] };
-
-function skyline(map: THREE.CanvasTexture, dark: boolean) {
-  const ctx = map.image.getContext("2d")!;
-  const sky = ctx.createLinearGradient(0, 0, 0, 512);
-  sky.addColorStop(0, dark ? "#254469" : "#9fc9ed");
-  sky.addColorStop(.74, dark ? "#8bc7e0" : "#fff6dd");
-  sky.addColorStop(1, dark ? "#658aaf" : "#d5ecf6");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, 3072, 512);
-  for (let layer = 0; layer < 3; layer++) {
-    for (let x = 0; x < 3072;) {
-      const w = 32 + Math.random() * 110;
-      const top = 350 + layer * 51 - Math.random() ** 2 * 246;
-      ctx.fillStyle = (dark ? ["#6997b6", "#527da1", "#3f658b"] : ["#c4d9e7", "#b5ccdf", "#a2bed4"])[layer];
-      ctx.fillRect(x, top, w, 512);
-      ctx.fillStyle = dark ? "#d5fcff80" : "#f6fdff88";
-      ctx.fillRect(x, top, w, 2);
-      for (let y = top + 10; y < 512; y += 12) {
-        for (let i = x + 6; i < x + w - 6; i += 10) {
-          if (Math.random() < .34) ctx.fillRect(i, y, 5, 3);
-        }
-      }
-      x += w + 3;
-    }
-  }
-  map.needsUpdate = true;
-}
+const rackTiles = { control: [0, 0], worker: [1, 0], gpu: [3, 0], network: [0, 1] };
 
 function telemetry(map: THREE.CanvasTexture, time: number, dark: boolean) {
   const ctx = map.image.getContext("2d")!;
@@ -554,11 +279,11 @@ function bladeFace(style: DataCenterBaySpec["rackStyle"]) {
 function buildRacks(style: DataCenterBaySpec["rackStyle"], steel: THREE.Material, trim: THREE.Material, front: THREE.Material) {
   const row = new THREE.Group();
   row.position.z = RACK_Z;
-  const parts = new Parts();
+  const parts = new Assembly();
   const chassis = metal(0x425366, .63);
   const inset = metal(0x142335, .36);
   const blade = bladeFace(style);
-  const signal = flat(0x70fff1), activity = flat(0xffc673);
+  const signal = flat(0x5799a1), activity = flat(0xffc673);
   const count = style === "gpu" || style === "control" ? 3 : 4;
   const trays = { gpu: 7, worker: 12, control: 10, network: 9 }[style];
   const step = 4.9 / count;
@@ -611,38 +336,6 @@ function buildRacks(style: DataCenterBaySpec["rackStyle"], steel: THREE.Material
   return row;
 }
 
-function makeTag(name: string) {
-  const map = canvasMap(768, 112);
-  const ctx = map.image.getContext("2d")!;
-  const grad = ctx.createLinearGradient(0, 0, 768, 0);
-  grad.addColorStop(0, "#07132300");
-  grad.addColorStop(.17, "#071323bf");
-  grad.addColorStop(.83, "#071323bf");
-  grad.addColorStop(1, "#07132300");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 8, 768, 96);
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "600 68px " + font;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(name, 384, 58, 650);
-  const tag = new THREE.Sprite(new THREE.SpriteMaterial({
-    map, transparent: true, depthWrite: false, depthTest: true, toneMapped: false,
-  }));
-  tag.scale.set(2.24, .34, 1);
-  tag.position.y = 2.24;
-  tag.visible = false;
-  return tag;
-}
-
-function sensorRing() {
-  const step = Math.PI / 6;
-  const arc = new THREE.RingGeometry(1.26, 1.304, 12, 1, .036, step - .072);
-  const ring = new THREE.InstancedMesh(arc, flat(0xffffff), 12);
-  for (let i = 0; i < 12; i++) ring.setMatrixAt(i, new THREE.Matrix4().makeRotationZ(i * step));
-  return ring;
-}
-
 class Bay {
   readonly root = new THREE.Group();
   private readonly lines = new InteriorLinework();
@@ -651,9 +344,9 @@ class Bay {
   readonly trim = flat(0xffffff);
   readonly glow = flat(0xffffff);
   readonly racks: THREE.Group;
-  readonly sign: InteriorHeader;
-  readonly indicator = flat(0xffffff);
-  readonly ring = sensorRing();
+  private readonly rails = objectiveLight();
+  private readonly tracer = new THREE.Group();
+  private readonly fault = flat(0xffb657);
   readonly front = flat(0xffffff, canvasMap(384, 768));
   readonly center: Point;
   readonly footprint: THREE.Box2;
@@ -669,7 +362,7 @@ class Bay {
     // Includes clearance for shoulders, latches and coolant pipes.
     this.obstacle = new THREE.Box2().setFromCenterAndSize(point(x, z + RACK_Z), point(5.8, 2.52));
     this.approach = point(x, z + 2.55);
-    const deck = new Parts();
+    const deck = new Assembly();
     const plinth = new THREE.Mesh(chamfered(DECK_X * 2, DECK_Z * 2, .08, .21, .018), this.deck);
     plinth.rotation.x = -Math.PI / 2;
     plinth.position.y = .04;
@@ -703,6 +396,12 @@ class Bay {
       deck.box(this.steel, 5.45, .004, .01, 0, .081, i);
       deck.box(this.steel, .01, .004, 5.6, i, .081, 0);
     }
+    // Perforated return panels sit inside the structural perimeter.
+    for (const side of [-1, 1]) {
+      for (let row = 0; row < 5; row++) for (let column = 0; column < 23; column++) {
+        deck.box(inset, .062, .006, .035, side * (.16 + column * .11), .084, 2.2 + row * .092);
+      }
+    }
     deck.mount(this.root);
     // Soft light on the metal immediately inside the recessed edge strips.
     const glow = canvasMap(256, 256);
@@ -717,10 +416,6 @@ class Bay {
     this.glow.blending = THREE.AdditiveBlending;
     this.glow.depthWrite = false;
     panel(this.root, this.glow, 5.61, 5.81, 0, .09, 0).rotation.x = -Math.PI / 2;
-    this.ring.rotation.x = -Math.PI / 2;
-    this.ring.position.set(0, .098, 1.38);
-    this.ring.material.transparent = true;
-    this.ring.material.depthWrite = false;
     this.front.visible = false;
     this.racks = buildRacks(spec.rackStyle, this.steel, this.trim, this.front);
     this.lines.uprights(this.racks, [-2.38, 2.38], .28, 2.5, .725);
@@ -733,21 +428,35 @@ class Bay {
     shade.transparent = true;
     shade.depthWrite = false;
     panel(this.racks, shade, 5.7, 2.6, 0, .091, 0).rotation.x = -Math.PI / 2;
-    // Seat the front headers lower and closer to the rack lip to expose the rear decks.
-    const rear = z < DEPTH / 2;
-    const scale = rear ? 1.65 : 1.12;
-    const insetZ = rear ? .42 : .68;
-    this.sign = new InteriorHeader(3.24 * scale, (rear ? .57 : .48) * scale, this.indicator);
-    this.sign.position.set(0, (rear ? 2.69 : 2.62) + this.sign.frameHeight / 2, RACK_Z + insetZ);
-    const frame = new Parts();
-    for (const side of [-1, 1]) frame.box(this.steel, .115, .16, .13, side * 1.46, 2.63, insetZ);
-    frame.mount(this.racks);
-    this.root.add(this.racks, this.sign, this.ring);
+    const badge = buildChassisBadge(spec.code[0], spec.accentHex);
+    badge.position.set(-1.95, 2.43, .751);
+    this.racks.add(badge, this.tracer);
+    const lights = new Assembly();
+    const dot = flat(0xe8fbff);
+    for (const side of [-1, 1]) {
+      lights.box(this.rails, .055, 2.27, .034, side * 2.39, 1.39, .765);
+      lights.box(this.fault, .18, .047, .035, side * 1.48, 2.45, .75);
+      const spark = new THREE.Mesh(new THREE.SphereGeometry(.052, 10, 8), dot);
+      spark.position.set(side * 2.39, 0, .79);
+      this.tracer.add(spark);
+    }
+    lights.mount(this.racks);
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(5.17, .013, .054), this.rails);
+    sill.position.set(0, .1, 2.927);
+    this.root.add(this.racks, sill);
+    this.setObjective(false, 0);
+  }
+
+  setObjective(active: boolean, time: number) {
+    this.rails.visible = this.tracer.visible = active;
+    if (!active) return;
+    this.tracer.position.y = .32 + 2.14 * (time / 4.6 % 1);
+    this.rails.opacity = .82 + .09 * Math.sin(time * Math.PI / 1.6);
   }
 
   updateFront(atlas: HTMLImageElement) {
     if (!atlas.complete || !atlas.naturalWidth) return;
-    const [col, row] = rackTiles[this.spec.status === "alert" ? "alert" : this.spec.rackStyle];
+    const [col, row] = rackTiles[this.spec.rackStyle];
     const w = atlas.naturalWidth / 4, h = atlas.naturalHeight / 4;
     const map = this.front.map!;
     const ctx = (map.image as HTMLCanvasElement).getContext("2d")!;
@@ -757,25 +466,15 @@ class Bay {
     this.front.visible = true;
   }
 
-  pulse(strength: number, focus: number) {
-    if (!this.ring.visible) return;
-    this.indicator.color.setRGB(1, .25 + .17 * strength, .046);
-    this.ring.material.color.copy(this.indicator.color);
-    this.ring.material.opacity = .28 + focus * (.32 + .12 * strength);
-  }
-
   refresh(dark: boolean) {
     this.lines.applyTheme(dark);
     this.deck.color.setHex(dark ? 0x52647b : 0x97aabd);
     this.steel.color.setHex(dark ? 0x9cacbe : 0xe7effa);
-    const { status, accentHex, code, title } = this.spec;
-    const color = { lit: accentHex || "#22d3ee", cleared: "#22C55E", alert: "#EF4444", dim: "#718399" }[status];
-    this.trim.color.set(color);
+    const { status } = this.spec;
+    this.fault.visible = status === "alert";
+    this.trim.color.setHex(status === "cleared" ? 0x4e9683 : status === "dim" ? 0x455362 : 0x61798a);
     this.glow.color.copy(this.trim.color);
-    this.indicator.color.copy(this.trim.color);
-    this.ring.visible = status === "alert";
-    this.pulse(.5, 0);
-    this.sign.paint(code, title, dark);
+    this.glow.opacity = .32;
   }
 }
 
@@ -837,19 +536,15 @@ function route(start: Point, end: Point, walls: THREE.Box2[]): Point[] {
 
 class Walker {
   readonly root = new THREE.Group();
-  readonly tag?: THREE.Sprite;
   handle?: Handle;
   path: Point[] = [];
   phase = 0;
   facing = 0;
   destination?: string;
   arrived?: string;
-  tagUntil = 0;
 
   constructor(readonly pos: Point, name?: string, readonly spec?: DataCenterNpcSpec) {
     if (name) {
-      this.tag = makeTag(name);
-      this.root.add(this.tag);
       const hit = new THREE.Mesh(new THREE.CylinderGeometry(.44, .44, 1.95, 10), new THREE.MeshBasicMaterial({ visible: false }));
       hit.position.y = .975;
       this.root.add(hit);
@@ -921,25 +616,24 @@ class Walker {
 
 export class DataCenterScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(OVERVIEW_FOV, 1, .08, 110);
+  private readonly camera = new THREE.PerspectiveCamera(OVERVIEW_FOV, 1, .08, 260);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
   private readonly ambient = new THREE.AmbientLight(0xffffff, 1.15);
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x334155, .95);
   private readonly key = new THREE.DirectionalLight(0xf4faff, 1.4);
-  private readonly lights: THREE.PointLight[] = [];
   private readonly back = new THREE.Group();
   private readonly sides = [new THREE.Group(), new THREE.Group()];
   private readonly ceiling = new THREE.Group();
   private readonly south = new THREE.Group();
-  private readonly lines = new InteriorLinework();
   private readonly exit = new SouthExit(WIDTH / 2);
+  private readonly horizon = createCampusHorizon({ originOffset: [WIDTH / 2 + 10.5, DEPTH / 2 + 7.2] });
+  private readonly guidance = new InteriorGuidance(this.scene, this.south, WIDTH - this.exit.centerX,
+    this.exit.centerX, this.exit.threshold);
   private readonly architectural = metal(0x64778c, .32, .63);
-  private readonly leds = flat(0xe5f8ff);
-  // Bake the matte finish so the overhead lights cannot wash out the light-mode seams.
-  private readonly floor = flat(0xffffff, floorTexture());
+  // Matte anti-static access panels.
+  private readonly floor = new THREE.MeshStandardMaterial({ map: floorTexture(), roughness: .84, metalness: .12 });
   private readonly conduits = new THREE.Group();
-  private readonly sky = canvasMap(3072, 512);
   private readonly display = canvasMap(1280, 384);
   private readonly atlas = new Image();
   private readonly bays = new Map<string, Bay>();
@@ -949,7 +643,6 @@ export class DataCenterScene {
   private castApi?: Cast;
   private outfitId = "academy-cadet";
   private activeBayId: string | null = null;
-  private nearbyTargetKey: string | null = null;
   private selectedBayId: string | null = null;
   private dark = true;
   private yaw = 0;
@@ -963,7 +656,6 @@ export class DataCenterScene {
   private readonly events = new AbortController();
   private readonly resize: ResizeObserver;
   private readonly raycaster = new THREE.Raycaster();
-  private hover?: string;
   private raf = 0;
   private lastTime = performance.now();
   private lastTelemetry = 0;
@@ -1013,76 +705,43 @@ export class DataCenterScene {
     this.key.target.position.set(20, 0, 16);
     this.scene.add(this.ambient, this.hemi, this.key, this.key.target, this.back, ...this.sides, this.ceiling);
     panel(this.scene, this.floor, FLOOR_SIZE, FLOOR_SIZE, WIDTH / 2, 0, 22).rotation.x = -Math.PI / 2;
+    const border = new Assembly();
+    const skirting = metal(0x334353, .38, .7), groove = metal(0x1e2c39);
+    for (const side of [-1, 1]) {
+      border.box(skirting, 1.6, .008, DEPTH, WIDTH / 2 + side * (WIDTH / 2 - .8), .004, DEPTH / 2);
+      border.box(skirting, WIDTH - 3.2, .008, 1.2, WIDTH / 2, .004, DEPTH / 2 + side * (DEPTH / 2 - .6));
+      for (const offset of [1.45, 1.54]) border.box(groove, .027, .008, DEPTH - 2.4, WIDTH / 2 + side * offset, .006, DEPTH / 2);
+    }
+    border.mount(this.scene);
     this.atlas.onload = () => this.bays.forEach(bay => bay.updateFront(this.atlas));
     this.atlas.src = "/art-assets/atlases/atlas-datacenter-bright-4x4.png";
 
-    const rim = metal(0xb5c6d6);
-    const seam = metal(0x42566b);
-    const glazing = new Parts();
-    const skylineFace = flat(0xd1d1d1, this.sky);
-    const monitorFace = flat(0xffffff, this.display);
-    skylineFace.color.multiplyScalar(.82);
-    monitorFace.color.multiplyScalar(.82);
-    panel(this.back, skylineFace, 40, 6, 20, 4, 0);
-    glazing.box(this.architectural, 40, 1, .14, 20, .5, 0);
-    glazing.box(this.architectural, 40, .5, .14, 20, 7.25, 0);
-    for (let x = 0; x <= 40; x += 4) glazing.box(rim, .085, 6, .12, x, 4, .06);
-    for (const y of [1, 7]) glazing.box(this.leds, 40, .045, .06, 20, y, .12);
-    glazing.box(seam, 11.78, 2.58, .22, 20, 4.55, .28);
-    glazing.box(rim, 11.6, 2.4, .1, 20, 4.55, .43);
-    panel(this.back, monitorFace, 11.5, 2.3, 20, 4.55, .49);
-    glazing.mount(this.back);
-    this.lines.sideWalls(this.sides, this.architectural);
+    this.scene.add(this.horizon.group, this.south);
+    buildCurtainWalls(this.back, this.south, WIDTH, DEPTH, CEILING, this.exit.centerX, this.architectural);
+    buildModularSideWalls(this.sides, WIDTH, DEPTH, CEILING, "datacenter");
+    this.ceiling.add(buildSuspendedCeiling(WIDTH, DEPTH, CEILING, "datacenter"));
 
-    // Complete South Curtain Wall + Illuminated Exit Airlock Portal (no endless void when turning south!)
-    const south = this.south;
-    south.position.set(WIDTH, 0, DEPTH);
-    south.rotation.y = Math.PI;
-    this.scene.add(south);
-    const southFacade = new Parts();
-    panel(south, skylineFace, WIDTH, 5.8, WIDTH / 2, 4.1, 0);
-    // Solid lower bulkhead on left & right of central exit doorway (leaving x in [17.4..22.6] open for glass doors)
-    southFacade.box(this.architectural, 17.4, 1.2, .14, 8.7, .6, 0);
-    southFacade.box(this.architectural, 17.4, 1.2, .14, 31.3, .6, 0);
-    southFacade.box(this.architectural, WIDTH, .5, .14, WIDTH / 2, 7.25, 0);
-    for (let x = 0; x <= WIDTH; x += 4) {
-      if (Math.abs(x - WIDTH / 2) < 2.2) continue;
-      southFacade.box(rim, .1, 5.8, .15, x, 4.1, .05);
-    }
-    southFacade.box(this.leds, 17.3, .05, .08, 8.65, 1.2, .12);
-    southFacade.box(this.leds, 17.3, .05, .08, 31.35, 1.2, .12);
-    southFacade.mount(south);
-    this.lines.exitPortal(south, WIDTH - this.exit.centerX);
-
-    const overhead = new Parts();
-    panel(this.ceiling, this.architectural, WIDTH, DEPTH, 20, CEILING, 16).rotation.x = Math.PI / 2;
-    for (let z = 0; z <= 32; z += 4) overhead.box(seam, 40, .085, .11, 20, 7.45, z);
-    for (const x of [5, 15, 25, 35]) {
-      const light = new THREE.PointLight(0xe7f6ff, 46, 24, 2);
-      light.position.set(x, 7.1, 16);
-      this.scene.add(light);
-      this.lights.push(light);
-    }
-    overhead.mount(this.ceiling);
-    this.lines.hall(this.back, this.sides, this.ceiling, south);
-    this.lines.threshold(this.scene, this.exit.centerX);
+    const monitor = new Assembly();
+    const w = 11.5, h = 2.3, x = this.exit.centerX;
+    monitor.box(metal(0x42566b), w + .3, h + .3, .22, x, 4.55, .28);
+    monitor.box(metal(0xb5c6d6), w + .1, h + .1, .1, x, 4.55, .43);
+    panel(this.back, flat(0xc8cdd0, this.display), w, h, x, 4.55, .49);
+    monitor.mount(this.back);
   }
 
   public applyTheme(dark: boolean): void {
     this.dark = dark;
-    this.lines.applyTheme(dark);
-    this.scene.background = new THREE.Color(dark ? 0x7492ab : 0xcfe4f3);
-    this.ambient.intensity = dark ? 1.15 : 1.38;
+    this.guidance.applyTheme(dark);
+    this.horizon.applyTheme(dark);
+    this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xcfe4f3);
+    this.ambient.intensity = dark ? .88 : 1.36;
     this.hemi.color.setHex(dark ? 0xdbeafe : 0xfff8ea);
-    this.hemi.groundColor.setHex(dark ? 0x334155 : 0x8596ab);
-    this.hemi.intensity = dark ? .95 : 1.08;
+    this.hemi.groundColor.setHex(dark ? 0x243040 : 0x8596ab);
+    this.hemi.intensity = dark ? .85 : 1.08;
     this.key.color.setHex(dark ? 0xf4faff : 0xfff1d9);
-    this.key.intensity = dark ? 1.45 : 1.7;
-    this.lights.forEach(light => light.color.setHex(dark ? 0xe7f6ff : 0xfff6e8));
-    this.leds.color.setHex(dark ? 0xe5f8ff : 0xfffdf5);
-    this.floor.color.setHex(dark ? 0x2e3b4e : 0xe4eaf1);
-    this.architectural.color.setHex(dark ? 0x748ba3 : 0xdce5ed);
-    skyline(this.sky, dark);
+    this.key.intensity = dark ? 1.38 : 1.7;
+    this.floor.color.setHex(dark ? 0x334254 : 0xb5c4d4);
+    this.architectural.color.setHex(dark ? 0x5c7086 : 0xdce5ed);
     telemetry(this.display, performance.now() / 1000, dark);
     this.bays.forEach(bay => bay.refresh(dark));
   }
@@ -1112,7 +771,6 @@ export class DataCenterScene {
     this.residents.clear();
     this.player.path = [];
     this.echo.path = [];
-    this.hover = undefined;
   }
 
   public loadFacility(bays: DataCenterBaySpec[], npcs: DataCenterNpcSpec[]): void {
@@ -1131,7 +789,7 @@ export class DataCenterScene {
     for (const spec of npcs) {
       const home = cell(spec.homeGridX, spec.homeGridZ);
       const bay = spec.bayId && this.bays.get(spec.bayId);
-      // Keep masters by the deck corners in the aisle, clear of the next row's signs.
+      // Keep masters by the deck corners in the aisle, clear of the next row.
       if (spec.role === "master" && bay && bay.footprint.distanceToPoint(home) < 1) {
         home.x = bay.center.x + Math.sign(home.x - bay.center.x) * (DECK_X + 1.7);
         if (bay.spec.id === "bay-e-kuberay") home.x -= .95;
@@ -1145,6 +803,7 @@ export class DataCenterScene {
     this.updateActiveBay();
     this.updateActors(0, performance.now());
     this.updateCamera();
+    this.updateNearbyTarget(performance.now());
   }
 
   private connectBays() {
@@ -1165,11 +824,14 @@ export class DataCenterScene {
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, 64, 1);
     const fiber = flat(0xffffff, map);
+    fiber.transparent = true;
+    fiber.opacity = .32;
+    fiber.depthWrite = false;
     // Keep the links outside the pickable bay roots and below the raised decks.
     for (const bay of this.bays.values()) {
       if (bay === hub) continue;
       const delta = bay.center.clone().sub(hub.center);
-      const strip = panel(this.conduits, fiber, .19, delta.length(), hub.center.x + delta.x / 2, .015, hub.center.y + delta.y / 2);
+      const strip = panel(this.conduits, fiber, .105, delta.length(), hub.center.x + delta.x / 2, .015, hub.center.y + delta.y / 2);
       strip.rotation.set(-Math.PI / 2, Math.atan2(delta.x, delta.y), 0, "YXZ");
     }
     this.scene.add(this.conduits);
@@ -1190,7 +852,7 @@ export class DataCenterScene {
       const spec = actor.spec!;
       if (spec.role !== "junior" || !alert) continue;
       spec.bayId = alert.spec.id;
-      actor.pos.copy(this.safePoint(alert.center.clone().add(point(-2.5, 2.3))));
+      actor.pos.copy(this.safePoint(alert.center.clone().add(point(-2.21, 2.28))));
     }
   }
 
@@ -1276,7 +938,6 @@ export class DataCenterScene {
     master.path = path;
     master.destination = bayId;
     master.arrived = undefined;
-    master.tagUntil = 0;
     return true;
   }
 
@@ -1318,7 +979,6 @@ export class DataCenterScene {
     const previousZ = player.pos.y;
     const moving = this.inputEnabled && this.movePlayer(dt);
     if (this.exit.crossed(previousZ, player.pos, moving, now)) this.callbacks.onExitToStreet?.();
-    this.lines.updateThreshold(player.pos);
     if (goal && !player.path.length && player.pos.equals(goal) &&
         [...this.bays.values()].some(bay => bay.approach === goal)) {
       player.facing = Math.PI;
@@ -1352,52 +1012,23 @@ export class DataCenterScene {
       if (destination && actor.handle && !actor.path.length && !walking && turn < .065) {
         actor.destination = undefined;
         actor.arrived = destination;
-        actor.tagUntil = now + 4500;
         this.callbacks.onMasterArrived?.(destination, spec.id);
       }
     }
-    this.updateTags(now);
-    this.updateNearbyTarget();
   }
 
-  private updateNearbyTarget() {
-    let best: NearbyInteractTarget | null = null;
-    let bestDist = 4.6;
-    for (const actor of this.residents.values()) {
-      const spec = actor.spec!;
-      const d = actor.pos.distanceTo(this.player.pos);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { kind: "npc", id: spec.id, label: spec.name, bayId: spec.bayId };
-      }
-    }
-    if (!best) {
-      let bestBayDist = 5.4;
-      for (const bay of this.bays.values()) {
-        const d = bay.center.distanceTo(this.player.pos);
-        if (d < bestBayDist) {
-          bestBayDist = d;
-          best = { kind: "bay", id: bay.spec.id, label: `${bay.spec.code} · ${bay.spec.title}`, bayId: bay.spec.id };
-        }
-      }
-    }
-    const key = best ? `${best.kind}:${best.id}` : null;
-    if (key === this.nearbyTargetKey) return;
-    this.nearbyTargetKey = key;
-    this.callbacks.onNearbyTargetChange?.(best);
+  public setActiveObjective(target: SceneObjectiveTarget | null) {
+    this.guidance.setActiveObjective(target);
+    this.updateNearbyTarget(performance.now());
   }
 
-  private updateTags(now: number) {
-    const showHover = !this.paused && !this.overlaysOpen;
-    this.echo.tag!.visible = showHover && this.hover === "echo";
-    for (const actor of this.residents.values()) {
-      const spec = actor.spec!;
-      const distance = actor.pos.distanceTo(this.player.pos);
-      const onAlert = spec.role === "junior" && this.bays.get(spec.bayId ?? "")?.spec.status === "alert";
-      const inConversation = distance < 6 && (onAlert || !!actor.arrived);
-      actor.tag!.visible = !this.paused && (inConversation ||
-        (showHover && (spec.id === this.hover || distance < 3.7 || now < actor.tagUntil)));
-    }
+  public pingGuidance() {
+    this.guidance.ribbon.ping();
+  }
+
+  private updateNearbyTarget(now: number) {
+    updateLabGuidance(this.guidance, now / 1000, this.player, this.camera, this.residents, this.bays,
+      (a, b) => this.path(a, b), p => this.height(p), this.callbacks.onNearbyTargetChange);
   }
 
   private get drawerOpen() {
@@ -1431,7 +1062,7 @@ export class DataCenterScene {
     this.south.visible = camera.position.z < DEPTH - .2;
     this.sides[0].visible = camera.position.x > .2;
     this.sides[1].visible = camera.position.x < WIDTH - .2;
-    this.ceiling.visible = camera.position.y < 7.2;
+    this.ceiling.visible = camera.position.y < CEILING - .75;
 
     // Cut away only equipment between the camera and the player's silhouette.
     const sight = new THREE.Ray(camera.position.clone());
@@ -1452,9 +1083,6 @@ export class DataCenterScene {
       const box = new THREE.Box3().setFromCenterAndSize(
         new THREE.Vector3(bx, top / 2, bz + RACK_Z), new THREE.Vector3(5.65, top, 1.87));
       bay.racks.visible = !blocks(box);
-      // Reverse the face for a rear approach while the posts stay on the rack.
-      bay.sign.rotation.y = camera.position.z < bz + bay.sign.position.z ? Math.PI : 0;
-      bay.sign.visible = bay.racks.visible;
     }
   }
 
@@ -1506,7 +1134,6 @@ export class DataCenterScene {
 
   private cancelInput() {
     this.keys.clear();
-    this.hover = undefined;
     this.drag = undefined;
     this.renderer.domElement.style.cursor = "";
   }
@@ -1542,11 +1169,9 @@ export class DataCenterScene {
         this.pitch = clamp(this.pitch + dy * .005, .13, 1.18);
         drag.x = e.clientX;
         drag.y = e.clientY;
-        this.hover = undefined;
         canvas.style.cursor = "grabbing";
       } else {
         const hit = this.pick(e);
-        this.hover = hit.actor;
         canvas.style.cursor = hit.actor || hit.bay ? "pointer" : "";
       }
     }, options);
@@ -1558,7 +1183,6 @@ export class DataCenterScene {
       if (this.inputEnabled && !drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) this.click(e);
     }, options);
     canvas.addEventListener("lostpointercapture", () => { this.drag = undefined; }, options);
-    canvas.addEventListener("pointerleave", () => { this.hover = undefined; }, options);
     canvas.addEventListener("wheel", e => {
       if (!this.inputEnabled) return;
       e.preventDefault();
@@ -1573,13 +1197,11 @@ export class DataCenterScene {
 
   public setOverlayPaused(paused: boolean): void {
     this.paused = paused;
-    this.updateTags(performance.now());
   }
 
   public setOverlaysOpen(open: boolean): void {
     this.overlaysOpen = open;
     if (!open) this.selectedBayId = null;
-    this.updateTags(performance.now());
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
@@ -1598,6 +1220,7 @@ export class DataCenterScene {
     this.echo.pos.copy(this.shoulder());
     this.updateActors(0, performance.now());
     this.updateCamera();
+    this.updateNearbyTarget(performance.now());
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1626,18 +1249,12 @@ export class DataCenterScene {
     const dt = clamp((now - this.lastTime) / 1000, 0, .3);
     this.lastTime = now;
     this.updateActors(dt, now);
-    const pulse = .5 + .5 * Math.sin(now * .0045);
-    for (const bay of this.bays.values()) {
-      if (!bay.ring.visible) continue;
-      const distance = bay.footprint.distanceToPoint(this.player.pos);
-      const selected = this.drawerOpen && bay.spec.id === this.selectedBayId;
-      bay.pulse(pulse, selected ? 1 : 1 - smoothstep(distance, 0, 4));
-    }
     if (now - this.lastTelemetry > 80) {
       telemetry(this.display, now / 1000, this.dark);
       this.lastTelemetry = now;
     }
     this.updateCamera();
+    this.updateNearbyTarget(now);
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -1651,6 +1268,7 @@ export class DataCenterScene {
     this.clearFacility();
     this.player.dispose();
     this.echo.dispose();
+    this.horizon.dispose();
     release(this.scene);
     this.environment.dispose();
     this.renderer.dispose();

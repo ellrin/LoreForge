@@ -1,8 +1,9 @@
+import { createCampusHorizon, InteriorGuidance, release, type SceneObjectiveTarget, type SceneProximityTarget } from "./CampusAtmosphere";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
-import { EXIT_Z as SHARED_EXIT_Z, InteriorLinework, SouthExit } from "./DataCenterScene";
+import { EXIT_Z as SHARED_EXIT_Z, SouthExit } from "./DataCenterScene";
 import { DATACENTER_NPCS } from "./k8sMasteryData";
 import { ROBOTICS_NPCS } from "./roboticsMasteryData";
 import { LIVING_EQUATION_LESSONS, type LivingEquationLesson } from "./livingEquationEngine";
@@ -26,6 +27,7 @@ export const LECTURE_PROFESSORS: LectureProfessorSpec[] = [
 
 export interface LectureHallCallbacks {
   onOpenBoard: (topicId: string, professorId: string) => void;
+  onNearbyTargetChange?: (target: SceneProximityTarget | null) => void;
   onNearProfessorChange?: (professorId: string | null) => void;
   onExitToStreet?: () => void;
   onSelectEcho?: () => void;
@@ -485,6 +487,9 @@ function buildSide(parent: THREE.Group, side: number, f: Finishes) {
 
 function buildEnvelope(roof: THREE.Group, south: THREE.Group, f: Finishes) {
   const ceiling = new Joinery(), doors = new Joinery();
+  const windows = new THREE.MeshStandardMaterial({
+    color: 0x87a8be, metalness: .14, roughness: .26, transparent: true, opacity: .18, depthWrite: false,
+  });
   ceiling.box(f.shell, 28, .22, 24, 0, 9.6, 0);
   for (const side of [-1, 1]) {
     ceiling.box(f.dark, .48, .22, 24, side * 10.8, 9.37, 0);
@@ -495,17 +500,18 @@ function buildEnvelope(roof: THREE.Group, south: THREE.Group, f: Finishes) {
     doors.box(f.shell, 11, 1.1, .28, side * 8.5, .55, 12);
     for (let i = 0; i < 4; i++) {
       const x = side * (4.39 + i * 2.75);
-      doors.box(f.glazing, 2.68, 7.8, .13, x, 5, 12);
+      doors.box(windows, 2.68, 7.8, .13, x, 5, 12);
       doors.box(f.dark, .1, 8.9, .31, x - side * 1.375, 4.45, 12);
       doors.box(f.oak, .17, 8.9, .16, x - side * 1.375, 4.45, 11.77);
     }
     doors.box(f.steel, .2, 4, .35, side * 3, 2, 11.86);
+    doors.box(windows, 2.93, 3.9, .11, side * 1.49, 1.95, 12);
+    doors.box(f.steel, .038, 3.9, .14, side * .035, 1.95, 11.98);
   }
   doors.box(f.shell, 28, .6, .32, 0, 9.2, 12);
-  doors.box(f.glazing, 5.9, 4.8, .14, 0, 6.5, 12);
+  doors.box(windows, 5.9, 4.8, .14, 0, 6.5, 12);
   doors.box(f.slate, 6.4, .25, .68, 0, 4, 11.9);
   doors.box(f.edge, 6, .03, .03, 0, 3.91, 11.54);
-  doors.box(f.glazing, 6, 4, .18, 0, 2, 12.8);
   ceiling.mount(roof);
   doors.mount(south);
 }
@@ -628,40 +634,8 @@ function mountBoard(parent: THREE.Group, x: number, f: Finishes, map: THREE.Canv
   return frame;
 }
 
-function paintNameplate(map: THREE.CanvasTexture, prof: LectureProfessorSpec, isActive: boolean) {
-  const ctx = map.image.getContext("2d")!;
-  ctx.clearRect(0, 0, 864, 218);
-  ctx.fillStyle = isActive ? "#0d2236f5" : "#0b1b2beb";
-  ctx.fillRect(0, 0, 864, 218);
-  ctx.fillStyle = prof.accentHex;
-  ctx.fillRect(0, 0, 14, 218);
-  ctx.strokeStyle = isActive ? prof.accentHex + "aa" : "#88c0d048";
-  ctx.lineWidth = isActive ? 6 : 4;
-  ctx.strokeRect(3, 3, 858, 212);
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = "700 66px " + font;
-  ctx.fillStyle = "#ffffff";
-  ctx.fillText(prof.name, 440, 68, 784);
-  ctx.font = "700 60px " + font;
-  ctx.fillStyle = prof.accentHex;
-  ctx.fillText(isActive ? `主講 · ${prof.role}` : prof.role, 440, 156, 784);
-  map.needsUpdate = true;
-}
-
-function nameplate(prof: LectureProfessorSpec) {
-  const map = canvasMap(864, 218);
-  paintNameplate(map, prof, false);
-  const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthWrite: false, toneMapped: false }));
-  tag.scale.set(3.04, .76, 1);
-  tag.position.y = 2.58;
-  tag.renderOrder = 2;
-  return tag;
-}
-
 class Actor {
   readonly root = new THREE.Group();
-  readonly tag?: THREE.Sprite;
   readonly hit = new THREE.Mesh(new THREE.CylinderGeometry(.47, .47, 2.04, 12), new THREE.MeshBasicMaterial({ visible: false }));
   handle?: ReturnType<Cast["make"]>;
   private head?: THREE.Object3D;
@@ -673,10 +647,6 @@ class Actor {
     panel(this.root, shadow, 1.36, 1.06, 0, .018, 0).rotation.x = -Math.PI / 2;
     this.hit.position.y = 1.02;
     this.root.add(this.hit);
-    if (prof) {
-      this.tag = nameplate(prof);
-      this.root.add(this.tag);
-    }
     this.place();
   }
 
@@ -747,7 +717,8 @@ function route(start: Point, end: Point) {
 
 export class LectureHallScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(46.5, 1, .06, 180);
+  private readonly camera = new THREE.PerspectiveCamera(46.5, 1, .06, 260);
+  private readonly horizon = createCampusHorizon({ originOffset: [0, 9.2] });
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x716151);
@@ -765,8 +736,7 @@ export class LectureHallScene {
   private readonly boards: THREE.Group[];
   private readonly probe = new THREE.Mesh(new THREE.CircleGeometry(.072, 24), flat(0xffdb8f));
   private curve: Point[] = [];
-  private readonly threshold = new InteriorLinework();
-  private exitMatMesh?: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  private readonly guidance: InteriorGuidance;
   private readonly exit = new SouthExit(0);
   private readonly exitOffset: number;
   private graceUntil = 0;
@@ -816,7 +786,7 @@ export class LectureHallScene {
     this.key.position.set(-9, 15, 7);
     this.fill.position.set(12, 7, -7);
     this.stageLight.position.set(0, 5.2, -5);
-    this.scene.add(this.hemi, this.key, this.fill, this.stageLight, this.north, this.south, this.roof, ...this.seats,
+    this.scene.add(this.horizon.group, this.hemi, this.key, this.fill, this.stageLight, this.north, this.south, this.roof, ...this.seats,
       ...this.sides, ...this.actors.map(a => a.root));
     panel(this.scene, this.f.floor, 360, 360, 0, 0, 0).rotation.x = -Math.PI / 2;
     const wash = panel(this.scene, this.f.skylight, 5.6, 10.5, 0, .004, 2.05);
@@ -824,25 +794,18 @@ export class LectureHallScene {
     wash.renderOrder = -1;
     this.sides.forEach((wall, i) => buildSide(wall, i ? 1 : -1, this.f));
     buildEnvelope(this.roof, this.south, this.f);
-    // Add matching illuminated inward-facing exit sign right above the auditorium's south double doors
-    const southSignHolder = new THREE.Group();
-    southSignHolder.position.set(0, 0, 11.75);
-    southSignHolder.rotation.y = Math.PI;
-    this.south.add(southSignHolder);
-    this.threshold.exitPortal(southSignHolder, 0, 4.46, .22, true);
+    const portal = new THREE.Group();
+    portal.position.z = 11.86;
+    portal.rotation.y = Math.PI;
+    this.south.add(portal);
+    this.guidance = new InteriorGuidance(this.scene, portal, 0, 0, exitZ, true);
     this.seats.forEach((wing, i) => buildSeats(wing, this.f, i ? 1 : -1));
     buildStage(this.north, this.f);
     this.boards = [mountBoard(this.north, -5.3, this.f, this.main), mountBoard(this.north, 5.3, this.f, this.aux)];
     this.boards[1].add(this.probe);
 
-    // Decouple exit trigger geometry offset from decorative floor stencil mesh!
+    // Convert the physical threshold to the shared crossing coordinate.
     this.exitOffset = (SHARED_EXIT_Z + .22) - exitZ;
-    const sill = new THREE.Scene();
-    this.threshold.threshold(sill, 0);
-    const mat = sill.children[0] as THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
-    mat.position.z = exitZ;
-    this.exitMatMesh = mat;
-    this.scene.add(mat);
     this.resetExit();
     this.applyTheme(true);
     this.setActiveLecturePreview({ professorId: this.active.id, title: LIVING_EQUATION_LESSONS[0].title,
@@ -879,8 +842,9 @@ export class LectureHallScene {
   }
 
   public applyTheme(dark: boolean): void {
+    this.horizon.applyTheme(dark);
     this.f.theme(dark);
-    this.threshold.applyTheme(dark);
+    this.guidance.applyTheme(dark);
     this.scene.background = new THREE.Color(dark ? 0x273747 : 0xd7e5ef);
     this.scene.environmentIntensity = dark ? .48 : .54;
     this.hemi.color.setHex(dark ? 0xd3e4ff : 0xfff8ea);
@@ -891,7 +855,6 @@ export class LectureHallScene {
     this.stageLight.intensity = dark ? 22 : 14;
     this.renderer.toneMapping = dark ? THREE.NoToneMapping : THREE.LinearToneMapping;
     this.renderer.toneMappingExposure = dark ? 1 : .82;
-    // South exit floor stencil & overhead portal sign both repaint cleanly via this.threshold.applyTheme(dark)
   }
 
   public setInputEnabled(enabled: boolean): void {
@@ -947,15 +910,13 @@ export class LectureHallScene {
       actor.pos.copy(isActive ? point(0, -7.55) : flankSlots[flankIdx++ % flankSlots.length]);
       actor.place();
       actor.teach(0, isActive ? .55 : 0, 0);
-      const tagMap = actor.tag?.material.map as THREE.CanvasTexture | undefined;
-      if (tagMap) paintNameplate(tagMap, pSpec, isActive);
     }
     this.updateNear();
   }
 
   public walkToPodium(professorId?: string): void {
     const actor = this.professors.find(a => a.prof!.id === professorId);
-    this.path = route(this.player.pos, point(clamp(actor?.pos.x ?? 0, -2.2, 2.2), -4.5));
+    this.path = route(this.player.pos, point(actor?.pos.x ?? 0, -5.6));
     this.podium = { open: false };
   }
 
@@ -972,15 +933,31 @@ export class LectureHallScene {
     return target.distanceTo(pos) > .7 ? target : safePoint(pos.clone().addScaledVector(left, -1.07));
   }
 
+  public setActiveObjective(target: SceneObjectiveTarget | null) {
+    this.guidance.setActiveObjective(target);
+    this.updateNear();
+  }
+
+  public pingGuidance() {
+    this.guidance.ribbon.ping();
+  }
+
   private updateNear() {
-    let nearest: string | null = null, distance = 4.45;
-    for (const actor of this.professors) {
-      const d = actor.pos.distanceTo(this.player.pos);
-      if (d < distance) {
-        nearest = actor.prof!.id;
-        distance = d;
-      }
+    const { target } = this.guidance;
+    const actor = target?.kind === "professor" ? this.professors.find(a => a.prof!.id === target.id) : undefined;
+    // Place the stage halo just forward of the lectern/desk so it reads clearly from the entire auditorium
+    const haloAnchor = actor ? point(actor.pos.x, actor.pos.y + 0.95) : undefined;
+    this.guidance.update(performance.now() / 1000, this.player.pos, haloAnchor,
+      actor && point(actor.pos.x, -5.6), route, () => 0, stageHeight);
+    const candidates = [this.guidance.exit];
+    for (const { prof, pos } of this.professors) {
+      if (prof) candidates.push({ approach: pos, target: {
+        kind: "professor", id: prof.id, label: prof.name, subtitle: prof.role, actionLabel: "聽課",
+      } });
     }
+    const best = this.guidance.proximity.update(candidates, this.player.pos, this.player.facing,
+      this.camera, target, this.callbacks.onNearbyTargetChange);
+    const nearest = best?.kind === "professor" ? best.id : null;
     if (nearest === this.near) return;
     this.near = nearest;
     this.callbacks.onNearProfessorChange?.(nearest);
@@ -1028,7 +1005,7 @@ export class LectureHallScene {
         if (!manual && !this.path.length) this.path.push(point(pos.x, exitZ));
         break;
       }
-      if (!this.exited && now >= this.graceUntil && prevZ < exitZ - .31 && Math.abs(pos.x) <= 1.2 &&
+      if (!this.exited && now >= this.graceUntil && Math.abs(pos.x) <= 1.2 &&
         this.exit.crossed(prevZ + this.exitOffset, point(pos.x, pos.y + this.exitOffset), pos.y > prevZ, now)) {
         this.exited = true;
         this.cancelInput();
@@ -1050,7 +1027,6 @@ export class LectureHallScene {
     if (echo.pos.distanceTo(follow) < .015) echo.pos.copy(follow);
     echo.facing = player.facing;
     echo.walk(dt, before.distanceTo(echo.pos));
-    this.threshold.updateThreshold(point(pos.x, pos.y + this.exitOffset));
     this.updateNear();
     if (arrived && arrived.open && !this.disposed) {
       const prof = arrived.professor;
@@ -1081,20 +1057,6 @@ export class LectureHallScene {
       const side = i ? 1 : -1;
       wing.visible = side * sight.x < aisle || sight.y < front || sight.y > rear;
     });
-
-    const occupied: THREE.Box2[] = [];
-    const tags = this.professors.slice().sort((a, b) => a.pos.distanceToSquared(eye) - b.pos.distanceToSquared(eye));
-    for (const actor of tags) {
-      const tag = actor.tag!;
-      const center = actor.root.position.clone().add(tag.position).applyMatrix4(camera.matrixWorldInverse);
-      const size = point(tag.scale.x * camera.projectionMatrix.elements[0], tag.scale.y * camera.projectionMatrix.elements[5]);
-      size.divideScalar(Math.max(.01, -center.z));
-      const inFront = center.z < -.1;
-      center.applyMatrix4(camera.projectionMatrix);
-      const rect = new THREE.Box2().setFromCenterAndSize(point(center.x, center.y), size);
-      tag.visible = inFront && !occupied.some(other => other.intersectsBox(rect));
-      if (tag.visible) occupied.push(rect);
-    }
   }
 
   private pick(e: PointerEvent) {
@@ -1105,13 +1067,12 @@ export class LectureHallScene {
     const targets: THREE.Object3D[] = [this.echo.hit];
     for (const a of this.professors) {
       targets.push(a.hit);
-      if (a.tag!.visible) targets.push(a.tag!);
     }
     if (this.north.visible) targets.push(...this.boards);
     const hit = ray.intersectObjects(targets, true)[0];
     if (hit) {
       if (hit.object === this.echo.hit) return "echo";
-      const actor = this.professors.find(a => a.hit === hit.object || a.tag === hit.object);
+      const actor = this.professors.find(a => a.hit === hit.object);
       return actor?.prof ?? "board";
     }
     const p = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0)), new THREE.Vector3());
@@ -1242,17 +1203,8 @@ export class LectureHallScene {
     this.events.abort();
     this.resize.disconnect();
     this.actors.forEach(actor => actor.undress());
-    const resources = new Set<{ dispose(): void }>();
-    this.scene.traverse(obj => {
-      if (obj instanceof THREE.InstancedMesh) resources.add(obj);
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Sprite) {
-        if (obj instanceof THREE.Mesh) resources.add(obj.geometry);
-        resources.add(obj.material);
-        if (obj.material.map) resources.add(obj.material.map);
-      }
-    });
-    resources.forEach(resource => resource.dispose());
-    this.scene.clear();
+    this.horizon.dispose();
+    release(this.scene);
     this.environment.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

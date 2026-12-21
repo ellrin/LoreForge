@@ -1,20 +1,22 @@
+import {
+  Assembly, release, buildChassisBadge, buildCurtainWalls, buildModularSideWalls, buildSuspendedCeiling, createCampusHorizon,
+  InteriorGuidance, objectiveLight, updateLabGuidance, type SceneObjectiveTarget, type SceneProximityTarget,
+} from "./CampusAtmosphere";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { loadCast, type Cast, type Look } from "../arrival/cast";
 import {
-  InteriorHeader, InteriorLinework, SouthExit,
-  type DataCenterBaySpec, type DataCenterCallbacks, type DataCenterNpcSpec, type NearbyInteractTarget,
+  InteriorLinework, SouthExit,
+  type DataCenterBaySpec, type DataCenterCallbacks, type DataCenterNpcSpec,
 } from "./DataCenterScene";
 
 export type { DataCenterBaySpec, DataCenterCallbacks, DataCenterNpcSpec } from "./DataCenterScene";
 
-const CELL = 2, WIDTH = 20 * CELL, DEPTH = 16 * CELL, CEILING = 7.5;
+const CELL = 2, WIDTH = 48, DEPTH = 36, CEILING = 9.0;
 const DECK_X = 3.45, DECK_Z = 3, MACHINE_Z = -.92;
 const AISLE_X = 8 * CELL;
 const FLOOR_SIZE = 320;
-const SIGN_WIDTH = 3.55, SIGN_HEIGHT = .64, SIGN_Y = 3.18;
 const { clamp, smoothstep } = THREE.MathUtils;
-const font = '"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif';
 type Handle = ReturnType<Cast["make"]>;
 type Point = THREE.Vector2; // x, z on the walking plane
 const point = (x: number, z: number) => new THREE.Vector2(x, z);
@@ -54,45 +56,6 @@ function panel(parent: THREE.Object3D, material: THREE.Material, w: number, h: n
   mesh.position.set(x, y, z);
   parent.add(mesh);
   return mesh;
-}
-
-// Keep the fine mechanical details in a single draw per finish.
-class Parts {
-  private batches = new Map<THREE.Material, THREE.Matrix4[]>();
-  box(material: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) {
-    this.add(material, new THREE.Matrix4().makeScale(w, h, d).setPosition(x, y, z));
-  }
-  add(material: THREE.Material, matrix: THREE.Matrix4) {
-    let batch = this.batches.get(material);
-    if (!batch) this.batches.set(material, batch = []);
-    batch.push(matrix);
-  }
-  mount(parent: THREE.Object3D) {
-    const unit = new THREE.BoxGeometry();
-    for (const [material, matrices] of this.batches) {
-      const mesh = new THREE.InstancedMesh(unit, material, matrices.length);
-      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
-      parent.add(mesh);
-    }
-  }
-}
-
-// Each removable group owns its geometry and materials. Cast roots are detached
-// first because their provider owns their disposal.
-function release(group: THREE.Object3D) {
-  const resources = new Set<{ dispose(): void }>();
-  group.traverse(obj => {
-    if (obj instanceof THREE.InstancedMesh) resources.add(obj);
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) resources.add(obj.geometry);
-    if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Sprite) {
-      const material = obj.material;
-      resources.add(material);
-      if (material.map && !material.map.userData.sharedAtlas) resources.add(material.map);
-    }
-  });
-  resources.forEach(resource => resource.dispose());
-  group.removeFromParent();
-  group.clear();
 }
 
 // Copy the inset UV rectangle into its own mip chain. Repeating the floor or
@@ -213,7 +176,8 @@ class Workstation {
   private readonly steel = metal(0xc3d0db);
   private readonly enamel = metal(0xe9f1f5, .21, .35);
   private readonly graphite = metal(0x273b4c, .41);
-  private readonly signal = flat(0x51f4fb);
+  private readonly signal = flat(0x548693);
+  readonly focus = objectiveLight();
   private readonly amber = metal(0xf0952b, .24);
   readonly animate: (t: number) => void;
 
@@ -229,7 +193,7 @@ class Workstation {
 
   // Local origin is the machine centre. Bench height is measured from the deck.
   private bench(width: number, top: THREE.Material, x = 0, height = .88) {
-    const parts = new Parts();
+    const parts = new Assembly();
     this.lines.uprights(this.root, [x - width / 2 + .135, x + width / 2 - .135], .11, height - .12, .72);
     for (const side of [-1, 1]) {
       const leg = x + side * (width / 2 - .24);
@@ -246,7 +210,7 @@ class Workstation {
   private compute() {
     const { root, atlas, graphite, signal, steel } = this;
     this.bench(3.26, steel);
-    const racks = new Parts();
+    const racks = new Assembly();
     const vents = atlas.finish(2, 0), gpu = atlas.finish(0, 0), coolant = atlas.finish(1, 0);
     const screen = flat(0xffffff, atlas.tile(3, 0));
     for (const side of [-1, 1]) {
@@ -263,6 +227,10 @@ class Workstation {
       cable(root, steel, .055, [[x, 2.76, -.4], [x, 2.97, -.4], [side * 1.5, 2.97, -.4], [side * 1.43, .9, -.4]]);
       const display = pivot(root, side * .77, 1.86, -.35);
       display.rotation.y = -side * .24;
+      for (const edge of [-1, 1]) {
+        box(display, this.focus, 1.54, .038, .023, 0, edge * .626, .107);
+        box(display, this.focus, .036, 1.23, .023, edge * .75, 0, .106);
+      }
       box(display, graphite, .11, .9, .12, 0, -.55, -.16);
       // Bend both the bezel and the active surface toward the operator.
       for (const bezel of [true, false]) {
@@ -278,6 +246,7 @@ class Workstation {
     racks.mount(root);
     this.lines.uprights(root, [-2.705, 2.705], .04, 2.67, .525);
     drum(root, graphite, .62, .09, 0, .93, .42);
+    drum(root, this.focus, .54, .013, 0, .996, .42);
     drum(root, signal, .52, .016, 0, .983, .42);
     drum(root, graphite, .47, .02, 0, .99, .42);
     const cart = pivot(root, 0, 1.2, .67);
@@ -318,8 +287,11 @@ class Workstation {
     drum(motor, graphite, .83, .68, 0, 0, -.51, true);
     drum(motor, steel, .96, .45, 0, 0, -.03, true);
     badge(motor, atlas.finish(0, 1), .95, 0, 0, .201);
+    for (const [r, z] of [[.91, .224], [.23, .85]]) {
+      mount(motor, new THREE.Mesh(new THREE.TorusGeometry(r, .035, 8, 48), this.focus), 0, 0, z);
+    }
     const rotor = pivot(motor, 0, 0, .24);
-    const coil = new Parts();
+    const coil = new Assembly();
     for (let i = 0; i < 20; i++) {
       const angle = i * Math.PI / 10;
       const winding = new THREE.Matrix4().makeRotationZ(angle);
@@ -365,6 +337,8 @@ class Workstation {
       for (const side of [-1, 1]) {
         mount(hub, new THREE.Mesh(new THREE.TorusGeometry(radius * .78, radius * .075, 8, 36), bearing),
           0, 0, side * .276);
+        mount(hub, new THREE.Mesh(new THREE.TorusGeometry(radius * .82, .027, 8, 36), this.focus),
+          0, 0, side * .309);
         badge(hub, gears, radius * .70, 0, 0, side * .274).rotation.y = side < 0 ? Math.PI : 0;
       }
       return hub;
@@ -402,10 +376,11 @@ class Workstation {
     const { root, atlas, graphite, enamel, steel, amber, signal } = this;
     const gantry = metal(0x64788b, .33, .66);
     const carbon = atlas.finish(1, 2), lens = atlas.finish(3, 2);
-    const deck = new Parts();
+    const deck = new Assembly();
     deck.box(graphite, 5.48, .26, 2.3, 0, .13, 0);
     deck.box(atlas.finish(1, 3), 5.44, .085, 2.26, 0, .3, 0);
     for (const s of [-1, 1]) {
+      deck.box(this.focus, 5.41, .04, .052, 0, .355, s * 1.15);
       deck.box(amber, 5.4, .054, .07, 0, .33, s * 1.11);
       deck.box(gantry, .14, 2.49, .18, s * 2.52, 1.56, -.85);
       deck.box(graphite, .32, .38, .41, s * 2.52, .53, -.85);
@@ -460,6 +435,7 @@ class Workstation {
       drum(knee, amber, .13, .21, 0, 0, 0, true);
       box(knee, carbon, .12, link, .13, 0, -link / 2, 0);
       mount(knee, new THREE.Mesh(new THREE.SphereGeometry(.103, 16, 10), graphite), 0, -link, 0);
+      mount(knee, new THREE.Mesh(new THREE.SphereGeometry(.113, 16, 10), this.focus), 0, -link, 0);
       legs.push({ hip, knee, side });
     }
     return (t: number) => {
@@ -472,33 +448,6 @@ class Workstation {
       }
     };
   }
-}
-
-function skyline(map: THREE.CanvasTexture, dark: boolean) {
-  const ctx = map.image.getContext("2d")!;
-  const sky = ctx.createLinearGradient(0, 0, 0, 512);
-  sky.addColorStop(0, dark ? "#254469" : "#9fc9ed");
-  sky.addColorStop(.74, dark ? "#8bc7e0" : "#fff6dd");
-  sky.addColorStop(1, dark ? "#658aaf" : "#d5ecf6");
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, 3072, 512);
-  for (let layer = 0; layer < 3; layer++) {
-    for (let x = 0; x < 3072;) {
-      const w = 32 + Math.random() * 110;
-      const top = 350 + layer * 51 - Math.random() ** 2 * 246;
-      ctx.fillStyle = (dark ? ["#6997b6", "#527da1", "#3f658b"] : ["#c4d9e7", "#b5ccdf", "#a2bed4"])[layer];
-      ctx.fillRect(x, top, w, 512);
-      ctx.fillStyle = dark ? "#d5fcff80" : "#f6fdff88";
-      ctx.fillRect(x, top, w, 2);
-      for (let y = top + 10; y < 512; y += 12) {
-        for (let i = x + 6; i < x + w - 6; i += 10) {
-          if (Math.random() < .34) ctx.fillRect(i, y, 5, 3);
-        }
-      }
-      x += w + 3;
-    }
-  }
-  map.needsUpdate = true;
 }
 
 function telemetry(map: THREE.CanvasTexture, time: number, dark: boolean) {
@@ -533,35 +482,10 @@ function telemetry(map: THREE.CanvasTexture, time: number, dark: boolean) {
   map.needsUpdate = true;
 }
 
-function makeTag(name: string) {
-  const map = canvasMap(768, 112);
-  const ctx = map.image.getContext("2d")!;
-  const grad = ctx.createLinearGradient(0, 0, 768, 0);
-  grad.addColorStop(0, "#07132300");
-  grad.addColorStop(.17, "#071323bf");
-  grad.addColorStop(.83, "#071323bf");
-  grad.addColorStop(1, "#07132300");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 8, 768, 96);
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "600 59px " + font;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(name, 384, 58, 650);
-  const tag = new THREE.Sprite(new THREE.SpriteMaterial({
-    map, transparent: true, depthWrite: false, depthTest: true, toneMapped: false,
-  }));
-  tag.scale.set(2.65, .39, 1);
-  tag.position.y = 2.19;
-  tag.visible = false;
-  return tag;
-}
-
 class Bay {
   readonly root = new THREE.Group();
   private readonly lines = new InteriorLinework();
   readonly machine: Workstation;
-  readonly sign: InteriorHeader;
   readonly trim = flat(0xffffff);
   readonly center: Point;
   readonly footprint: THREE.Box2;
@@ -576,7 +500,7 @@ class Bay {
     this.root.userData.bay = spec.id;
     this.footprint = new THREE.Box2().setFromCenterAndSize(this.center, point(DECK_X * 2, DECK_Z * 2));
     this.approach = point(x, z + 2.2);
-    const deck = new Parts();
+    const deck = new Assembly();
     const steel = metal(0x9daebe), amber = flat(0xd89e49);
     deck.box(atlas.finish(1, 3), DECK_X * 2, .08, DECK_Z * 2, 0, .04, 0);
     for (const side of [-1, 1]) {
@@ -597,20 +521,24 @@ class Bay {
     this.obstacle = new THREE.Box2().setFromCenterAndSize(point(x, z + MACHINE_Z),
       point(width + .84, depth + .84));
 
-    // Flank the aisle display and leave a gap above each machine in the opening view.
-    const rear = z < DEPTH / 2;
-    const scale = rear ? 1.92 : 1.08;
-    this.sign = new InteriorHeader(SIGN_WIDTH * scale, SIGN_HEIGHT * scale, this.trim);
-    const offset = Math.sign(x - AISLE_X) * (rear ? 4.35 : 2.6);
-    mount(this.root, this.sign, offset, SIGN_Y + (rear ? .44 : 0), rear ? -6.6 : -4.4);
+    const number = spec.code.match(/\d+/)?.[0] ?? spec.code;
+    const plaque = buildChassisBadge(number.padStart(2, "0"), spec.accentHex);
+    const platform = spec.id === "bay-r4-locomotion";
+    const badgeY = spec.id === "bay-r1-brain" ? .73 : spec.id === "bay-r2-heart" ? .53 : .57;
+    mount(this.machine.root, plaque, spec.id === "bay-r2-heart" ? -2.12 : -1.11,
+      platform ? .14 : badgeY, platform ? 1.166 : .888);
+    if (!platform) box(this.machine.root, steel, .5, .245, .14, plaque.position.x, badgeY, .806);
+  }
+
+  setObjective(active: boolean, time: number) {
+    this.machine.focus.visible = active;
+    if (active) this.machine.focus.opacity = .82 + .09 * Math.sin(time * Math.PI / 1.6);
   }
 
   refresh(dark: boolean) {
     this.lines.applyTheme(dark);
-    const { status, code, title } = this.spec;
-    const led = { lit: "#17cdfa", cleared: "#13d995", alert: "#ff6531", dim: "#8696a8" }[status];
+    const led = { lit: "#917f67", cleared: "#518575", alert: "#d59743", dim: "#687786" }[this.spec.status];
     this.trim.color.set(led);
-    this.sign.paint(code, title, dark, this.center.y < DEPTH / 2 ? 1.22 : 1);
   }
 }
 
@@ -672,19 +600,15 @@ function route(start: Point, end: Point, walls: THREE.Box2[]): Point[] {
 
 class Walker {
   readonly root = new THREE.Group();
-  readonly tag?: THREE.Sprite;
   handle?: Handle;
   path: Point[] = [];
   phase = 0;
   facing = 0;
   destination?: string;
   arrived?: string;
-  tagUntil = 0;
 
   constructor(readonly pos: Point, name?: string, readonly spec?: DataCenterNpcSpec) {
     if (name) {
-      this.tag = makeTag(name);
-      this.root.add(this.tag);
       const hit = new THREE.Mesh(new THREE.CylinderGeometry(.44, .44, 1.95, 10), new THREE.MeshBasicMaterial({ visible: false }));
       hit.position.y = .975;
       this.root.add(hit);
@@ -756,24 +680,22 @@ class Walker {
 
 export class RoboticsFoundryScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(58, 1, .08, 110);
+  private readonly camera = new THREE.PerspectiveCamera(58, 1, .08, 260);
   private readonly renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   private readonly environment: THREE.WebGLRenderTarget;
   private readonly ambient = new THREE.AmbientLight(0xffffff, 1.15);
   private readonly hemi = new THREE.HemisphereLight(0xdbeafe, 0x334155, .95);
   private readonly key = new THREE.DirectionalLight(0xf4faff, 1.4);
-  private readonly lights: THREE.PointLight[] = [];
   private readonly back = new THREE.Group();
   private readonly sides = [new THREE.Group(), new THREE.Group()];
   private readonly ceiling = new THREE.Group();
   private readonly south = new THREE.Group();
-  private readonly lines = new InteriorLinework();
-  private readonly exit = new SouthExit(AISLE_X);
+  private readonly exit = new SouthExit(AISLE_X, DEPTH - 1.4);
+  private readonly horizon = createCampusHorizon({ originOffset: [WIDTH / 2 - 10.5, DEPTH / 2 + 7.2] });
+  private readonly guidance = new InteriorGuidance(this.scene, this.south, WIDTH - this.exit.centerX,
+    this.exit.centerX, this.exit.threshold);
   private readonly architectural = metal(0x64778c, .35);
-  private readonly leds = flat(0xe5f8ff);
-  private readonly diffuser = flat(0xe5f8ff);
   private readonly floor = metal(0x8ea5bf, .28, .53);
-  private readonly sky = canvasMap(3072, 512);
   private readonly display = canvasMap(1280, 384);
   private readonly atlas = new FoundryAtlas();
   private readonly bays = new Map<string, Bay>();
@@ -784,20 +706,17 @@ export class RoboticsFoundryScene {
   private outfitId = "academy-cadet";
   private accentHex = "";
   private activeBayId: string | null = null;
-  private nearbyTargetKey: string | null = null;
   private dark = true;
   private yaw = 0;
   private distance = 11.3;
   private pitch = .48;
   private inputEnabled = true;
-  private overlaysOpen = false;
   private paused = false;
   private disposed = false;
   private readonly keys = new Set<string>();
   private readonly events = new AbortController();
   private readonly resize: ResizeObserver;
   private readonly raycaster = new THREE.Raycaster();
-  private hover?: string;
   private raf = 0;
   private lastTime = performance.now();
   private lastTelemetry = 0;
@@ -849,85 +768,55 @@ export class RoboticsFoundryScene {
     floor.wrapS = floor.wrapT = THREE.RepeatWrapping;
     floor.repeat.set(FLOOR_SIZE / CELL, FLOOR_SIZE / CELL);
     this.floor.map = floor;
-    panel(this.scene, this.floor, FLOOR_SIZE, FLOOR_SIZE, 20, 0, 16).rotation.x = -Math.PI / 2;
+    panel(this.scene, this.floor, FLOOR_SIZE, FLOOR_SIZE, WIDTH / 2, 0, DEPTH / 2).rotation.x = -Math.PI / 2;
 
-    const rim = metal(0xb5c6d6);
-    const seam = metal(0x42566b);
-    const glazing = new Parts();
-    panel(this.back, flat(0xffffff, this.sky), 40, 6, 20, 4, 0);
-    glazing.box(this.architectural, 40, 1, .14, 20, .5, 0);
-    glazing.box(this.architectural, 40, .5, .14, 20, 7.25, 0);
-    for (let x = 0; x <= 40; x += 4) glazing.box(rim, .085, 6, .12, x, 4, .06);
-    for (const y of [1, 7]) glazing.box(this.leds, 40, .045, .06, 20, y, .12);
-    const monitorWidth = 12 * .84, monitorHeight = 3.6 * .84;
-    glazing.box(seam, monitorWidth + .25, monitorHeight + .27, .22, AISLE_X, 4, .28);
-    glazing.box(rim, monitorWidth + .1, monitorHeight + .12, .1, AISLE_X, 4, .43);
-    panel(this.back, flat(0xffffff, this.display), monitorWidth, monitorHeight, AISLE_X, 4, .49);
-    glazing.mount(this.back);
-    this.lines.sideWalls(this.sides, this.architectural, true);
-    const south = this.south;
-    south.position.set(WIDTH, 0, DEPTH);
-    this.scene.add(south);
-    south.rotation.y = Math.PI;
-    const facade = new Parts();
-    const portalLocalX = WIDTH - this.exit.centerX;
-    panel(south, flat(0xffffff, this.sky), WIDTH, 5.8, 20, 4.1, 0);
-    facade.box(this.architectural, Math.max(1, portalLocalX - 2.6), 1.2, .12, (portalLocalX - 2.6) / 2, .6, 0);
-    const rightSpan = Math.max(1, WIDTH - (portalLocalX + 2.6));
-    facade.box(this.architectural, rightSpan, 1.2, .12, portalLocalX + 2.6 + rightSpan / 2, .6, 0);
-    facade.box(this.architectural, WIDTH, .5, .12, 20, 7.25, 0);
-    for (let x = 0; x <= WIDTH; x += 4) {
-      if (Math.abs(x - portalLocalX) < 2.2) continue;
-      facade.box(rim, .11, 5.8, .16, x, 4.1, .05);
-    }
-    facade.box(this.leds, Math.max(1, portalLocalX - 2.7), .05, .08, (portalLocalX - 2.7) / 2, 1.2, .12);
-    facade.box(this.leds, Math.max(1, rightSpan - .1), .05, .08, portalLocalX + 2.65 + rightSpan / 2, 1.2, .12);
-    facade.mount(south);
-    this.lines.exitPortal(south, portalLocalX);
-
-    const overhead = new Parts();
-    const module = this.atlas.tile(2, 3);
-    module.wrapT = THREE.RepeatWrapping;
-    module.repeat.y = DEPTH / CELL;
-    const housing = metal(0x63788d, .34, .58);
-    housing.map = module;
-    panel(this.ceiling, this.architectural, WIDTH, DEPTH, 20, CEILING, 16).rotation.x = Math.PI / 2;
-    for (let z = 0; z <= 32; z += 4) overhead.box(seam, 40, .085, .11, 20, 7.45, z);
-    for (const x of [4, 10, 16, 22, 28, 34]) {
-      const light = new THREE.PointLight(0xe7f6ff, 28, 22, 2);
-      light.position.set(x, 7.1, 16);
-      this.scene.add(light);
-      this.lights.push(light);
-      for (const offset of [-.42, .42]) {
-        const center = x + offset;
-        overhead.box(housing, .72, .094, DEPTH, center, 7.36, 16);
-        for (const side of [-1, 1]) {
-          overhead.box(seam, .054, .065, DEPTH, center + side * .188, 7.29, 16);
-        }
-        for (let z = 2; z < DEPTH; z += 4) overhead.box(this.diffuser, .32, .028, 3.78, center, 7.302, z);
+    // The original grid stations keep their coordinates. The east span is a
+    // walkable gait calibration lane with flush brass gauges at metre intervals.
+    const track = new Assembly();
+    const brass = metal(0xb88950, .38, .58), rubber = metal(0x283847, .14, .83);
+    const steel = metal(0x6b7881);
+    for (const side of [-1, 1]) {
+      const x = 37 + side * 4;
+      track.box(rubber, .54, .012, 26, x, .006, 18);
+      track.box(brass, .044, .008, 26, x, .016, 18);
+      for (let z = 5; z <= 31; z++) {
+        const length = (z - 5) % 5 ? .17 : .38;
+        track.box(brass, length, .007, .034, x - side * length / 2, .016, z);
+      }
+      track.box(steel, .16, .14, 26, x, CEILING - .58, 18);
+      for (const z of [5, 18, 31]) {
+        track.box(rubber, .52, .018, .52, x - side * .68, .009, z);
+        track.box(brass, .36, .008, .04, x - side * .68, .024, z);
+        track.box(brass, .04, .008, .36, x - side * .68, .024, z);
       }
     }
-    overhead.mount(this.ceiling);
-    this.lines.hall(this.back, this.sides, this.ceiling, south, portalLocalX);
-    this.lines.threshold(this.scene, this.exit.centerX);
+    track.mount(this.scene);
+    this.scene.add(this.horizon.group, this.south);
+    buildCurtainWalls(this.back, this.south, WIDTH, DEPTH, CEILING, this.exit.centerX, this.architectural);
+    buildModularSideWalls(this.sides, WIDTH, DEPTH, CEILING, "foundry");
+    this.ceiling.add(buildSuspendedCeiling(WIDTH, DEPTH, CEILING, "foundry"));
+
+    const monitor = new Assembly();
+    const w = 10.08, h = 3.02, x = this.exit.centerX;
+    monitor.box(metal(0x42566b), w + .3, h + .3, .22, x, 4.55, .28);
+    monitor.box(metal(0xb5c6d6), w + .1, h + .1, .1, x, 4.55, .43);
+    panel(this.back, flat(0xc8cdd0, this.display), w, h, x, 4.55, .49);
+    monitor.mount(this.back);
   }
 
   public applyTheme(dark: boolean): void {
     this.dark = dark;
-    this.lines.applyTheme(dark);
-    this.scene.background = new THREE.Color(dark ? 0x7492ab : 0xcfe4f3);
-    this.ambient.intensity = dark ? 1.15 : 1.38;
+    this.guidance.applyTheme(dark);
+    this.horizon.applyTheme(dark);
+    this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xcfe4f3);
+    this.ambient.intensity = dark ? .92 : 1.36;
     this.hemi.color.setHex(dark ? 0xdbeafe : 0xfff8ea);
-    this.hemi.groundColor.setHex(dark ? 0x334155 : 0x8596ab);
-    this.hemi.intensity = dark ? .95 : 1.08;
+    this.hemi.groundColor.setHex(dark ? 0x243040 : 0x8596ab);
+    this.hemi.intensity = dark ? .88 : 1.08;
     this.key.color.setHex(dark ? 0xf4faff : 0xfff1d9);
-    this.key.intensity = dark ? 1.45 : 1.7;
-    this.lights.forEach(light => light.color.setHex(dark ? 0xe7f6ff : 0xfff6e8));
-    this.leds.color.setHex(dark ? 0xe5f8ff : 0xfffdf5);
-    this.diffuser.color.copy(this.leds.color).multiplyScalar(.57);
-    this.floor.color.setHex(dark ? 0x3a4a5e : 0xdce4ee);
-    this.architectural.color.setHex(dark ? 0x8da7c0 : 0xdce5ed);
-    skyline(this.sky, dark);
+    this.key.intensity = dark ? 1.4 : 1.7;
+    this.floor.color.setHex(dark ? 0x2f3e50 : 0xdce4ee);
+    this.architectural.color.setHex(dark ? 0x62778d : 0xdce5ed);
     telemetry(this.display, performance.now() / 1000, dark);
     this.bays.forEach(bay => bay.refresh(dark));
   }
@@ -958,7 +847,6 @@ export class RoboticsFoundryScene {
     this.residents.clear();
     this.player.path = [];
     this.echo.path = [];
-    this.hover = undefined;
   }
 
   public loadFacility(bays: DataCenterBaySpec[], npcs: DataCenterNpcSpec[]): void {
@@ -972,7 +860,6 @@ export class RoboticsFoundryScene {
     }
     this.player.pos.copy(this.safePoint(this.player.pos));
     this.echo.pos.copy(this.shoulder());
-    this.echo.tagUntil = performance.now() + 2400;
     for (const spec of npcs) {
       const home = this.safePoint(cell(spec.homeGridX, spec.homeGridZ));
       const actor = new Walker(home, spec.name, { ...spec });
@@ -984,6 +871,7 @@ export class RoboticsFoundryScene {
     this.updateActiveBay();
     this.updateActors(0, performance.now());
     this.updateCamera();
+    this.updateNearbyTarget(performance.now());
   }
 
   public updateBayStatus(bayId: string, status: DataCenterBaySpec["status"]): void {
@@ -999,11 +887,9 @@ export class RoboticsFoundryScene {
     for (const actor of this.residents.values()) {
       const spec = actor.spec!;
       if (spec.role !== "junior" || !alert) continue;
-      const home = cell(spec.homeGridX, spec.homeGridZ);
       spec.bayId = alert.spec.id;
-      const station = alert.footprint.distanceToPoint(home) < .8
-        ? home : alert.center.clone().add(point(2.8, 2.8));
-      actor.pos.copy(this.safePoint(station));
+      // Keep both feet and the full contact halo on the same deck surface.
+      actor.pos.copy(this.safePoint(alert.center.clone().add(point(2.72, 2.26))));
     }
   }
 
@@ -1098,7 +984,6 @@ export class RoboticsFoundryScene {
     master.path = path;
     master.destination = bayId;
     master.arrived = undefined;
-    master.tagUntil = 0;
     return true;
   }
 
@@ -1139,7 +1024,6 @@ export class RoboticsFoundryScene {
     const previousZ = player.pos.y;
     const moving = this.inputEnabled && this.movePlayer(dt);
     if (this.exit.crossed(previousZ, player.pos, moving, now)) this.callbacks.onExitToStreet?.();
-    this.lines.updateThreshold(player.pos);
     player.pose(dt, moving, this.height(player.pos));
     this.updateActiveBay();
     const shoulder = this.shoulder();
@@ -1167,49 +1051,23 @@ export class RoboticsFoundryScene {
       if (destination && actor.handle && !actor.path.length && !walking && turn < .065) {
         actor.destination = undefined;
         actor.arrived = destination;
-        actor.tagUntil = now + 4500;
-        actor.tag!.visible = !this.overlaysOpen;
         this.callbacks.onMasterArrived?.(destination, spec.id);
       }
     }
-    this.updateTags(now);
-    this.updateNearbyTarget();
   }
 
-  private updateNearbyTarget() {
-    let best: NearbyInteractTarget | null = null;
-    let bestDist = 4.6;
-    for (const actor of this.residents.values()) {
-      const spec = actor.spec!;
-      const d = actor.pos.distanceTo(this.player.pos);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { kind: "npc", id: spec.id, label: spec.name, bayId: spec.bayId };
-      }
-    }
-    if (!best) {
-      let bestBayDist = 5.4;
-      for (const bay of this.bays.values()) {
-        const d = bay.center.distanceTo(this.player.pos);
-        if (d < bestBayDist) {
-          bestBayDist = d;
-          best = { kind: "bay", id: bay.spec.id, label: `${bay.spec.code} · ${bay.spec.title}`, bayId: bay.spec.id };
-        }
-      }
-    }
-    const key = best ? `${best.kind}:${best.id}` : null;
-    if (key === this.nearbyTargetKey) return;
-    this.nearbyTargetKey = key;
-    this.callbacks.onNearbyTargetChange?.(best);
+  public setActiveObjective(target: SceneObjectiveTarget | null) {
+    this.guidance.setActiveObjective(target);
+    this.updateNearbyTarget(performance.now());
   }
 
-  private updateTags(now: number) {
-    this.echo.tag!.visible = !this.overlaysOpen && (this.hover === "echo" ||
-      (this.echo.pos.distanceTo(this.player.pos) < 2 && now < this.echo.tagUntil));
-    for (const actor of this.residents.values()) {
-      actor.tag!.visible = !this.overlaysOpen && (actor.spec!.id === this.hover ||
-        actor.pos.distanceTo(this.player.pos) < 3.7 || now < actor.tagUntil);
-    }
+  public pingGuidance() {
+    this.guidance.ribbon.ping();
+  }
+
+  private updateNearbyTarget(now: number) {
+    updateLabGuidance(this.guidance, now / 1000, this.player, this.camera, this.residents, this.bays,
+      (a, b) => this.path(a, b), p => this.height(p), this.callbacks.onNearbyTargetChange);
   }
 
   private updateCamera(dt = 0) {
@@ -1222,9 +1080,10 @@ export class RoboticsFoundryScene {
     const gz = clamp(z + dz * horizontal, .82, DEPTH + 5);
     const wallLift = 3.1 * (1 - smoothstep(Math.hypot(gx - x, gz - z), 0, 4));
     const goal = new THREE.Vector3(gx,
-      Math.min(CEILING - .52, 1.65 + Math.sin(this.pitch) * this.distance + wallLift), gz);
+      Math.min(CEILING - .85, 1.65 + Math.sin(this.pitch) * this.distance + wallLift), gz);
     camera.position.lerp(goal, dt ? 1 - Math.exp(-18 * dt) : 1);
     this.south.visible = camera.position.z < DEPTH - .2;
+    this.ceiling.visible = camera.position.y < CEILING - .75;
     // Continue zooming optically when the rear wall and ceiling limit travel.
     const baseFov = Math.max(58, THREE.MathUtils.radToDeg(2 * Math.atan(.88 / camera.aspect)));
     const fov = baseFov + Math.max(0, this.distance - 11.3) * 1.6;
@@ -1254,20 +1113,6 @@ export class RoboticsFoundryScene {
     };
     for (const bay of this.bays.values()) {
       bay.machine.root.visible = !blocks(bay.housing);
-      const signCenter = bay.root.position.clone().add(bay.sign.position);
-      const facing = Math.atan2(camera.position.x - signCenter.x, camera.position.z - signCenter.z);
-      // Ease the front row toward the wall axis while keeping side and reverse views readable.
-      const front = bay.center.y >= DEPTH / 2;
-      const angle = front ? facing - .2 * Math.sin(2 * facing) : facing;
-      const elevation = Math.atan2(camera.position.y - signCenter.y,
-        Math.hypot(camera.position.x - signCenter.x, camera.position.z - signCenter.z));
-      bay.sign.rotation.set(-clamp(elevation, -.18, front ? .12 : .24), angle, 0, "YXZ");
-      const { frameWidth, frameHeight } = bay.sign;
-      const depth = .14 + frameHeight * Math.abs(Math.sin(bay.sign.rotation.x));
-      const signBox = new THREE.Box3().setFromCenterAndSize(signCenter,
-        new THREE.Vector3(frameWidth * Math.abs(Math.cos(angle)) + depth, frameHeight + .04,
-          frameWidth * Math.abs(Math.sin(angle)) + depth));
-      bay.sign.visible = !this.overlaysOpen && !blocks(signBox);
     }
   }
 
@@ -1314,7 +1159,6 @@ export class RoboticsFoundryScene {
 
   private cancelInput() {
     this.keys.clear();
-    this.hover = undefined;
     this.drag = undefined;
     this.renderer.domElement.style.cursor = "";
   }
@@ -1350,11 +1194,9 @@ export class RoboticsFoundryScene {
         this.pitch = clamp(this.pitch + dy * .005, .13, 1.18);
         drag.x = e.clientX;
         drag.y = e.clientY;
-        this.hover = undefined;
         canvas.style.cursor = "grabbing";
       } else {
         const hit = this.pick(e);
-        this.hover = hit.actor;
         canvas.style.cursor = hit.actor || hit.bay ? "pointer" : "";
       }
     }, options);
@@ -1366,7 +1208,6 @@ export class RoboticsFoundryScene {
       if (this.inputEnabled && !drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) this.click(e);
     }, options);
     canvas.addEventListener("lostpointercapture", () => { this.drag = undefined; }, options);
-    canvas.addEventListener("pointerleave", () => { this.hover = undefined; }, options);
     canvas.addEventListener("wheel", e => {
       if (!this.inputEnabled) return;
       e.preventDefault();
@@ -1383,9 +1224,7 @@ export class RoboticsFoundryScene {
     this.paused = paused;
   }
 
-  public setOverlaysOpen(open: boolean): void {
-    this.overlaysOpen = open;
-    this.updateTags(performance.now());
+  public setOverlaysOpen(_open: boolean): void {
     this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
@@ -1404,6 +1243,7 @@ export class RoboticsFoundryScene {
     this.echo.pos.copy(this.shoulder());
     this.updateActors(0, performance.now());
     this.updateCamera();
+    this.updateNearbyTarget(performance.now());
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1413,6 +1253,10 @@ export class RoboticsFoundryScene {
     for (const [id, actor] of this.residents) {
       npcPositions[id] = [actor.pos.x, actor.pos.y];
       if (actor.destination) walkingMasters.push(id);
+    }
+    // Older in-page probes use the former intern ID. Keep a single actor in the roster.
+    if (npcPositions["rob-intern-lin"]) {
+      Object.defineProperty(npcPositions, "junior-xiang", { value: npcPositions["rob-intern-lin"] });
     }
     const playerCell: [number, number] = [Math.round(this.player.pos.x / CELL), Math.round(this.player.pos.y / CELL)];
     const castReady = !!this.player.handle && !!this.echo.handle && [...this.residents.values()].every(actor => actor.handle);
@@ -1438,6 +1282,7 @@ export class RoboticsFoundryScene {
     }
     this.bays.forEach(bay => bay.machine.animate(now / 1000));
     this.updateCamera(dt);
+    this.updateNearbyTarget(now);
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -1451,6 +1296,7 @@ export class RoboticsFoundryScene {
     this.clearFacility();
     this.player.dispose();
     this.echo.dispose();
+    this.horizon.dispose();
     release(this.scene);
     this.environment.dispose();
     this.renderer.dispose();

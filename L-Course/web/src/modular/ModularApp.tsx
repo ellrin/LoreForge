@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { SceneProximityTarget } from "./CampusAtmosphere";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { DistrictBlueprint, FixtureAnchor, LayoutPreset } from "../../../contracts/types";
 import {
   CreateCourseModal,
@@ -17,7 +18,7 @@ import {
 } from "./blueprintData";
 import { BayMissionDrawer } from "./BayMissionDrawer";
 import { CampusStreetScene, type CampusFacilityId } from "./CampusStreetScene";
-import { DataCenterScene, type DataCenterBaySpec, type NearbyInteractTarget } from "./DataCenterScene";
+import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
 import { DigitalLectureBoard } from "./DigitalLectureBoard";
 import { HomeBaseView } from "./HomeBaseView";
 import { LECTURE_PROFESSORS, LectureHallScene } from "./LectureHallScene";
@@ -151,8 +152,24 @@ declare global {
   }
 }
 
+const NO_PROGRESS: string[] = [];
+const REPORTS: Record<string, string> = {
+  "junior-an": "A 區有一台工作節點心跳逾時，能幫我查一下叢集狀態嗎？",
+  "rob-intern-lin": "四足機器人一落地就打滑，能幫我到一號中控台檢查訓練設定嗎？",
+};
 const DISTRICTS_STORAGE_KEY = "lore-course-districts-v5";
 const DEFAULT_OWNED_IDS = ITEM_CATALOG.filter((i) => i.ownedByDefault).map((i) => i.id);
+
+function readCourseProgress(key: string): Record<string, string[]> {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+    const entries = Object.entries(stored).filter((entry): entry is [string, string[]] =>
+      Array.isArray(entry[1]) && entry[1].every(id => typeof id === "string"));
+    return Object.fromEntries(entries);
+  } catch {
+    return {};
+  }
+}
 
 function loadInitialDistricts(): DistrictOption[] {
   try {
@@ -195,24 +212,19 @@ export function ModularApp() {
   const [dcBays, setDcBays] = useState<DataCenterBaySpec[]>(DATACENTER_BAYS);
   const [robBays, setRobBays] = useState<DataCenterBaySpec[]>(ROBOTICS_BAYS);
   const [activeBayId, setActiveBayId] = useState<string | null>(null);
-  const [nearbyTarget, setNearbyTarget] = useState<NearbyInteractTarget | null>(null);
+  const [nearbyTarget, setNearbyTarget] = useState<SceneProximityTarget | null>(null);
+  const [report, setReport] = useState<{ id: string; name: string; line: string } | null>(null);
   const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   // Course-instance-scoped progress (cloning a course NEVER contaminates another instance!)
   const [completedStagesByCourse, setCompletedStagesByCourse] = useState<Record<string, string[]>>({});
-  const [completedLecturesByCourse, setCompletedLecturesByCourse] = useState<Record<string, string[]>>(() => {
-    try {
-      const raw = window.localStorage.getItem("lcourse.completed.lectures.v2");
-      const parsed = raw ? JSON.parse(raw) : {};
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-    } catch {
-      return {};
-    }
-  });
-  const [talkedNpcsByCourse, setTalkedNpcsByCourse] = useState<Record<string, string[]>>({});
-  const completedDcStageIds = completedStagesByCourse[districtId] ?? [];
-  const completedLectureIds = completedLecturesByCourse[districtId] ?? [];
-  const talkedNpcIds = talkedNpcsByCourse[districtId] ?? [];
+  const [completedLecturesByCourse, setCompletedLecturesByCourse] = useState(() =>
+    readCourseProgress("lcourse.completed.lectures.v2"));
+  const [talkedNpcsByCourse, setTalkedNpcsByCourse] = useState(() =>
+    readCourseProgress("lcourse.confirmed.reports.v1"));
+  const completedDcStageIds = completedStagesByCourse[districtId] ?? NO_PROGRESS;
+  const completedLectureIds = completedLecturesByCourse[districtId] ?? NO_PROGRESS;
+  const talkedNpcIds = talkedNpcsByCourse[districtId] ?? NO_PROGRESS;
   const [masterWalkState, setMasterWalkState] = useState<"idle" | "walking" | "arrived">("idle");
   const [arrivedMasterName, setArrivedMasterName] = useState<string | null>(null);
   const [bayStepProgressByStage, setBayStepProgressByStage] = useState<Record<string, number>>({});
@@ -296,7 +308,16 @@ export function ModularApp() {
   }, [completedLecturesByCourse]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem("lcourse.confirmed.reports.v1", JSON.stringify(talkedNpcsByCourse));
+    } catch {
+      // In-memory confirmation still works when storage is unavailable.
+    }
+  }, [talkedNpcsByCourse]);
+
+  useEffect(() => {
     setNearbyTarget(null);
+    setReport(null);
     loreVoice.stop();
   }, [view]);
 
@@ -338,6 +359,13 @@ export function ModularApp() {
     () => resolveObjective(activeDistrict, view, courseProgress),
     [activeDistrict, view, courseProgress],
   );
+  useEffect(() => {
+    if (report && (overlay !== "none" || selectedBayId || resolvedObjective.inViewTarget?.id !== report.id)) {
+      loreVoice.stop();
+      setReport(null);
+    }
+  }, [overlay, selectedBayId, report, resolvedObjective]);
+
   const manualEntries = DISTRICT_MANUAL_ENTRIES[districtId] ?? DISTRICT_MANUAL_ENTRIES["k8s-campaign"];
   const farBridges = DISTRICT_FAR_BRIDGES[districtId] ?? DISTRICT_FAR_BRIDGES["k8s-campaign"];
   const quests = useMemo(
@@ -365,7 +393,7 @@ export function ModularApp() {
   }, [darkMode]);
 
   useEffect(() => {
-    const blocksInput = overlay !== "none";
+    const blocksInput = overlay !== "none" || !!report;
     const heavyOverlay =
       overlay === "inventory" || overlay === "manual" || overlay === "review" || overlay === "console";
     sceneRef.current?.setInputEnabled(!blocksInput);
@@ -382,7 +410,7 @@ export function ModularApp() {
     robSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
     lectureSceneRef.current?.setInputEnabled(!blocksInput && !lectureFocused);
     lectureSceneRef.current?.setOverlayPaused(heavyOverlay || lectureFocused);
-  }, [overlay, selectedBayId, lectureFocused]);
+  }, [overlay, selectedBayId, lectureFocused, report]);
 
   useEffect(() => {
     const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
@@ -439,6 +467,7 @@ export function ModularApp() {
           setView("lecture");
         }
       },
+      onNearbyTargetChange: setNearbyTarget,
       onNearFacilityChange: (fid) => {
         setNearFacilityId(fid);
       },
@@ -449,8 +478,6 @@ export function ModularApp() {
     streetSceneRef.current = street;
     street.applyTheme(darkMode);
     street.applyOutfitAccent(equippedOutfitId);
-    street.setFacilityAlert("datacenter", dcBays.some((b) => b.status === "alert"));
-    street.setFacilityAlert("robotics", robBays.some((b) => b.status === "alert"));
     street.spawnOutside(streetSpawnFacilityRef.current);
 
     return () => {
@@ -458,6 +485,10 @@ export function ModularApp() {
       streetSceneRef.current = null;
     };
   }, [view]);
+
+  const onSceneNpcClick = useEffectEvent((id: string, bayId?: string) => {
+    handleInteractWithFacilityNpc(id, view === "robotics", bayId);
+  });
 
   // Mount Bright 3D Supercompute Data Center ONLY when in "datacenter" view
   useEffect(() => {
@@ -473,20 +504,7 @@ export function ModularApp() {
       onActiveBayChange: (bayId) => {
         setActiveBayId(bayId);
       },
-      onClickNpc: (npcId, bayId) => {
-        const npc = DATACENTER_NPCS.find((n) => n.id === npcId);
-        const targetBayId = bayId ?? npc?.bayId ?? "bay-a-control";
-        setOverlay("none");
-        setSelectedBayId(targetBayId);
-        setSelectedMissionId(null);
-        if (npc?.role === "master" || npc?.role === "senior") {
-          setMasterWalkState("arrived");
-          setArrivedMasterName(npc.name);
-        } else {
-          setMasterWalkState("idle");
-          setArrivedMasterName(null);
-        }
-      },
+      onClickNpc: onSceneNpcClick,
       onClickEcho: () => {
         setSelectedBayId(null);
         setOverlay("echo");
@@ -496,19 +514,13 @@ export function ModularApp() {
         setMasterWalkState("arrived");
         setArrivedMasterName(npc?.name ?? "技術大師");
       },
-      onNearbyTargetChange: (target) => {
-        setNearbyTarget(target);
-      },
+      onNearbyTargetChange: setNearbyTarget,
       onExitToStreet: () => exitToStreetFrom("datacenter"),
     });
     dcSceneRef.current = dc;
     dc.applyTheme(darkMode);
     dc.applyOutfitAccent(equippedOutfitId);
     dc.loadFacility(dcBays, DATACENTER_NPCS);
-    if (districtIdRef.current === "kuberay-campaign") {
-      dc.walkToBay("bay-e-kuberay");
-    }
-
     return () => {
       dc.dispose();
       dcSceneRef.current = null;
@@ -529,20 +541,7 @@ export function ModularApp() {
       onActiveBayChange: (bayId) => {
         setActiveBayId(bayId);
       },
-      onClickNpc: (npcId, bayId) => {
-        const npc = ROBOTICS_NPCS.find((n) => n.id === npcId);
-        const targetBayId = bayId ?? npc?.bayId ?? "bay-r1-brain";
-        setOverlay("none");
-        setSelectedBayId(targetBayId);
-        setSelectedMissionId(null);
-        if (npc?.role === "master" || npc?.role === "senior") {
-          setMasterWalkState("arrived");
-          setArrivedMasterName(npc.name);
-        } else {
-          setMasterWalkState("idle");
-          setArrivedMasterName(null);
-        }
-      },
+      onClickNpc: onSceneNpcClick,
       onClickEcho: () => {
         setSelectedBayId(null);
         setOverlay("echo");
@@ -552,9 +551,7 @@ export function ModularApp() {
         setMasterWalkState("arrived");
         setArrivedMasterName(npc?.name ?? "機器人大師");
       },
-      onNearbyTargetChange: (target) => {
-        setNearbyTarget(target);
-      },
+      onNearbyTargetChange: setNearbyTarget,
       onExitToStreet: () => exitToStreetFrom("robotics"),
     });
     robSceneRef.current = rob;
@@ -569,18 +566,16 @@ export function ModularApp() {
     };
   }, [view]);
 
+  const openProfessorBoard = useEffectEvent((topicId: string, professorId: string) => {
+    openBoardFor(professorId, topicId);
+  });
+
   // Mount Real 3D Tiered Lecture Hall ONLY when in "lecture" view (kept mounted underneath focus view for instant return!)
   useEffect(() => {
     if (view !== "lecture" || !lectureHostRef.current) return;
     const hall = new LectureHallScene(lectureHostRef.current, {
-      onOpenBoard: (topicId) => {
-        setOverlay("none");
-        if (topicId && topicId !== lectureTopicId) {
-          setLectureTopicId(topicId);
-          setLectureTopicSeq((s) => s + 1);
-        }
-        setLectureFocused(true);
-      },
+      onOpenBoard: openProfessorBoard,
+      onNearbyTargetChange: setNearbyTarget,
       onNearProfessorChange: (profId) => {
         setNearProfessorId(profId);
       },
@@ -618,6 +613,15 @@ export function ModularApp() {
       lectureSceneRef.current = null;
     };
   }, [view]);
+
+  // Scene constructors run first. A theme change never rebuilds or re-seeds the world.
+  useEffect(() => {
+    const target = resolvedObjective.inViewTarget;
+    streetSceneRef.current?.setActiveObjective(target);
+    dcSceneRef.current?.setActiveObjective(target);
+    robSceneRef.current?.setActiveObjective(target);
+    lectureSceneRef.current?.setActiveObjective(target);
+  }, [view, resolvedObjective]);
 
   // Mount 3D ModularWorldScene ONLY when inside "district" view (saves 100% GPU on Home & WorldMap!)
   useEffect(() => {
@@ -763,10 +767,12 @@ export function ModularApp() {
   };
 
   const handleCompleteLecture = (courseId: string) => {
+    // The lecture catalog and the course plan use different IDs for the same seminar.
+    const progressId = courseId === "math-llm-attention" ? "math-transformer-attention" : courseId;
     setCompletedLecturesByCourse((prev) => {
       const cur = prev[districtId] ?? [];
-      if (cur.includes(courseId)) return prev;
-      return { ...prev, [districtId]: [...cur, courseId] };
+      if (cur.includes(progressId)) return prev;
+      return { ...prev, [districtId]: [...cur, progressId] };
     });
   };
 
@@ -816,9 +822,16 @@ export function ModularApp() {
   };
 
   const handleInteractWithFacilityNpc = (npcId: string, isRoboticsHall: boolean, bayId?: string) => {
-    markNpcTalked(npcId);
     const npcList = isRoboticsHall ? ROBOTICS_NPCS : DATACENTER_NPCS;
     const npc = npcList.find((n) => n.id === npcId);
+    const target = resolvedObjective.inViewTarget;
+    if (target?.kind === "npc" && target.id === npcId && REPORTS[npcId]) {
+      const line = REPORTS[npcId];
+      setSelectedBayId(null);
+      setReport({ id: npcId, name: npc?.name.split(" · ")[0] ?? target.label, line });
+      void loreVoice.speak(line, "echo");
+      return;
+    }
     const targetBayId = bayId ?? npc?.bayId ?? (isRoboticsHall ? "bay-r1-brain" : "bay-a-control");
     setOverlay("none");
     setSelectedBayId(targetBayId);
@@ -837,99 +850,67 @@ export function ModularApp() {
       setArrivedMasterName(null);
       const missions = isRoboticsHall ? getRoboticsMissionsForBay(targetBayId) : getMissionsForBay(targetBayId);
       const cry = missions[0]?.juniorCry;
-      if (cry) void loreVoice.speak(cry, "echo");
+      if (cry && !talkedNpcIds.includes(npcId)) void loreVoice.speak(cry, "echo");
     }
   };
 
-  // Global 3D Spacebar (IME-safe via e.code) to talk to nearby NPCs, enter facilities, or open bays!
-  useEffect(() => {
-    if (overlay !== "none") return;
+  const openBoardFor = (professorId?: string, requestedTopic?: string) => {
+    const target = resolvedObjective.inViewTarget;
+    const topic = target?.kind === "professor" && target.id === professorId
+      ? resolvedObjective.lectureTopicId
+      : requestedTopic ?? LECTURE_PROFESSORS.find(p => p.id === professorId)?.defaultTopicId;
+    if (topic && topic !== lectureTopicId) {
+      setLectureTopicId(topic);
+      setLectureTopicSeq(s => s + 1);
+    }
+    setOverlay("none");
+    setLectureFocused(true);
+  };
+
+  const interact = () => {
+    if (report) {
+      loreVoice.stop();
+      markNpcTalked(report.id);
+      setReport(null);
+      return;
+    }
+    if (!nearbyTarget) return;
+    const { kind, id, bayId } = nearbyTarget;
+    if (kind === "portal") {
+      if (view === "datacenter" || view === "robotics" || view === "lecture") exitToStreetFrom(view);
+    } else if (kind === "facility-entrance") {
+      streetSceneRef.current?.walkToFacility(id);
+    } else if (kind === "professor") {
+      openBoardFor(id);
+    } else if (kind === "npc") {
+      handleInteractWithFacilityNpc(id, view === "robotics", bayId);
+    } else if (kind === "bay") {
+      setSelectedBayId(id);
+      setSelectedMissionId(null);
+      setMasterWalkState("idle");
+      setArrivedMasterName(null);
+    }
+  };
+
+  const onExploreKey = useEffectEvent((e: KeyboardEvent) => {
+    if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || overlay !== "none") return;
     if (view === "lecture" && lectureFocused) return;
     if ((view === "datacenter" || view === "robotics") && selectedBayId) return;
-    if (view !== "street" && view !== "lecture" && view !== "datacenter" && view !== "robotics") return;
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.code !== "Space" || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
+    if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
+    const scene = streetSceneRef.current ?? dcSceneRef.current ?? robSceneRef.current ?? lectureSceneRef.current;
+    if (!scene) return;
+    if (e.code === "KeyG") {
       e.preventDefault();
-      if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "BUTTON") {
-        document.activeElement.blur();
-      }
-
-      if (view === "street") {
-        const recFacilityId: CampusFacilityId =
-          resolvedObjective.targetFacility === "robotics"
-            ? "robotics"
-            : resolvedObjective.targetFacility === "datacenter"
-              ? "datacenter"
-              : "lecture";
-        streetSceneRef.current?.walkToFacility(nearFacilityId ?? recFacilityId);
-        return;
-      }
-
-      if (view === "lecture") {
-        const nearProf = nearProfessorId
-          ? LECTURE_PROFESSORS.find((p) => p.id === nearProfessorId) ?? null
-          : null;
-        if (nearProf && nearProf.defaultTopicId !== lectureTopicId) {
-          setLectureTopicId(nearProf.defaultTopicId);
-          setLectureTopicSeq((s) => s + 1);
-        }
-        setLectureFocused(true);
-        return;
-      }
-
-      if (view === "datacenter") {
-        if (nearbyTarget?.kind === "npc") {
-          handleInteractWithFacilityNpc(nearbyTarget.id, false, nearbyTarget.bayId);
-          return;
-        }
-        if (nearbyTarget?.kind === "bay") {
-          setSelectedBayId(nearbyTarget.id);
-          return;
-        }
-        const recBay =
-          (districtId === "kuberay-campaign" ? dcBays.find((b) => b.id === "bay-e-kuberay") : null) ??
-          dcBays.find((b) => b.status === "alert") ??
-          dcBays.find((b) => b.status !== "cleared") ??
-          dcBays[0];
-        if (recBay) setSelectedBayId(recBay.id);
-        return;
-      }
-
-      if (view === "robotics") {
-        if (nearbyTarget?.kind === "npc") {
-          handleInteractWithFacilityNpc(nearbyTarget.id, true, nearbyTarget.bayId);
-          return;
-        }
-        if (nearbyTarget?.kind === "bay") {
-          setSelectedBayId(nearbyTarget.id);
-          return;
-        }
-        const recBay =
-          robBays.find((b) => b.status === "alert") ??
-          robBays.find((b) => b.status !== "cleared") ??
-          robBays[0];
-        if (recBay) setSelectedBayId(recBay.id);
-      }
-    };
-
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [
-    view,
-    overlay,
-    lectureFocused,
-    selectedBayId,
-    nearFacilityId,
-    nearProfessorId,
-    nearbyTarget,
-    districtId,
-    activeDistrict?.domain,
-    lectureTopicId,
-    dcBays,
-    robBays,
-  ]);
+      scene.pingGuidance();
+    } else if (e.code === "Space" && (report || nearbyTarget)) {
+      e.preventDefault();
+      interact();
+    }
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onExploreKey);
+    return () => window.removeEventListener("keydown", onExploreKey);
+  }, []);
 
   const handleCompleteDcMission = (mission: DataCenterStageMission) => {
     const nextCompleted = completedDcStageIds.includes(mission.stageId)
@@ -1254,6 +1235,41 @@ export function ModularApp() {
     lectureTopicId,
   ]);
 
+  const visibleTarget = resolvedObjective.inViewTarget;
+  const hint = visibleTarget?.kind === "portal" ||
+    (visibleTarget?.kind === "facility-entrance" && !resolvedObjective.stepLabel.startsWith(visibleTarget.label))
+    ? `${visibleTarget.label} · ${resolvedObjective.stepLabel}`
+    : visibleTarget?.kind === "npc"
+      ? `找${visibleTarget.label.split(" · ")[0]}了解故障 · ${resolvedObjective.stepLabel}`
+      : resolvedObjective.stepLabel;
+  const objectiveHint = (
+    <button type="button" className="hud-objective-hint" onClick={() => toggleOverlay("quest")}
+      aria-label="開啟任務日誌" title={hint}>
+      <span>{hint}</span>
+      {visibleTarget && <kbd>G 導引</kbd>}
+    </button>
+  );
+
+  const proximityHud = overlay === "none" && (
+    report ? (
+      <button type="button" className="hud-field-report" onClick={interact}>
+        <strong>{report.name}</strong>
+        <span aria-live="polite">{report.line}</span>
+        <kbd>空白鍵</kbd>確認
+      </button>
+    ) : nearbyTarget && (
+      <button type="button" key={nearbyTarget.id} className="hud-proximity-pill" onClick={interact}
+        data-objective={nearbyTarget.isObjective || undefined}>
+        {nearbyTarget.kind === "portal" ? "↑ 返回學院大道" : (
+          <>
+            <span>{nearbyTarget.label}{nearbyTarget.subtitle && <small> · {nearbyTarget.subtitle}</small>}</span>
+            <kbd>空白鍵</kbd>{nearbyTarget.actionLabel}
+          </>
+        )}
+      </button>
+    )
+  );
+
   if (view === "home") {
     return (
       <HomeView
@@ -1332,18 +1348,6 @@ export function ModularApp() {
       robotics: "機器人全端工廠",
       homebase: "主角的家",
     };
-    const recFacilityId: CampusFacilityId =
-      resolvedObjective.targetFacility === "robotics"
-        ? "robotics"
-        : resolvedObjective.targetFacility === "datacenter"
-          ? "datacenter"
-          : "lecture";
-    const targetFacilityId: CampusFacilityId = nearFacilityId ?? recFacilityId;
-    const streetObjectiveTitle = resolvedObjective.allMainCleared
-      ? `${coursePlan.title} · 主線已完成`
-      : `下個目標：${resolvedObjective.stepLabel}`;
-    const streetObjectiveSub = `前往${FACILITY_TITLES[targetFacilityId]} · WASD 移動`;
-
     return (
       <main className="modular-stage" aria-label="Lore 學院大道">
         <div className="modular-canvas-host" ref={streetHostRef} aria-label="Lore 學院大道 3D 場景" />
@@ -1368,6 +1372,7 @@ export function ModularApp() {
               </>
             )}
           </header>
+          {objectiveHint}
         </div>
 
         <div className="hud-top-actions">
@@ -1389,21 +1394,7 @@ export function ModularApp() {
           </button>
         </div>
 
-        {overlay === "none" && (
-          <aside className="hud-next-dock" aria-label="下一步引導">
-            <div className="hud-next-copy">
-              <strong className="hud-next-title">{streetObjectiveTitle}</strong>
-              <span className="hud-next-sub">{streetObjectiveSub}</span>
-            </div>
-            <button
-              type="button"
-              className="hud-btn hud-btn-primary hud-next-cta"
-              onClick={() => streetSceneRef.current?.walkToFacility(targetFacilityId)}
-            >
-              前往{FACILITY_TITLES[targetFacilityId]}（空白鍵）→
-            </button>
-          </aside>
-        )}
+        {proximityHud}
 
         {overlay === "quest" && (
           <QuestPanel
@@ -1498,6 +1489,7 @@ export function ModularApp() {
   }
 
   if (view === "lecture") {
+    const boardTopic = lectureTopicId === "math-transformer-attention" ? "math-llm-attention" : lectureTopicId;
     const nearProf = nearProfessorId
       ? LECTURE_PROFESSORS.find((p) => p.id === nearProfessorId) ?? null
       : null;
@@ -1523,18 +1515,14 @@ export function ModularApp() {
               </button>
               <header className="hud-location hud-location-inline" role="status" aria-live="polite">
                 <span className="hud-loc-primary">數位講堂</span>
-                {nearProf && (
-                  <>
-                    <span className="hud-sep">·</span>
-                    <span className="hud-loc-sub">
-                      {nearProf.name}（{nearProf.role}）
-                    </span>
-                  </>
-                )}
               </header>
+              {objectiveHint}
             </div>
 
             <div className="hud-top-actions">
+              <button type="button" className="hud-btn hud-btn-quiet" onClick={() => setLectureFocused(true)}>
+                聚焦黑板上課
+              </button>
               <button type="button" className="hud-btn" aria-expanded={overlay === "quest"} onClick={() => toggleOverlay("quest")}>
                 任務
               </button>
@@ -1553,38 +1541,7 @@ export function ModularApp() {
               </button>
             </div>
 
-            {overlay === "none" && (
-              <aside className="hud-next-dock" aria-label="課堂引導">
-                <div className="hud-next-copy">
-                  <strong className="hud-next-title">
-                    {nearProf
-                      ? `靠近講者：${nearProf.name}`
-                      : `目前課程：${
-                          lectureTopicId.includes("k8s")
-                            ? "Kelsey Hightower · K8s 控制平面"
-                            : lectureTopicId.includes("kr") || lectureTopicId.includes("kuberay")
-                              ? "Ion Stoica · KubeRay Operator"
-                              : "Russ Tedrake · 機器人 PID 控制"
-                        }`}
-                  </strong>
-                  <span className="hud-next-sub">點講台教授換題，或按空白鍵直接開始講課</span>
-                </div>
-                <button
-                  type="button"
-                  className="hud-btn hud-btn-primary hud-next-cta"
-                  onClick={() => {
-                    setOverlay("none");
-                    if (nearProf && nearProf.defaultTopicId !== lectureTopicId) {
-                      setLectureTopicId(nearProf.defaultTopicId);
-                      setLectureTopicSeq((s) => s + 1);
-                    }
-                    setLectureFocused(true);
-                  }}
-                >
-                  {nearProf ? `與 ${nearProf.name} 上課（空白鍵）` : "開始聽講（空白鍵）"}
-                </button>
-              </aside>
-            )}
+            {proximityHud}
 
             {overlay === "quest" && (
               <QuestPanel
@@ -1683,8 +1640,8 @@ export function ModularApp() {
           aria-hidden={!lectureFocused}
         >
           <DigitalLectureBoard
-            initialTopicId={lectureTopicId}
-            topicRequest={{ topicId: lectureTopicId, seq: lectureTopicSeq }}
+            initialTopicId={boardTopic}
+            topicRequest={{ topicId: boardTopic, seq: lectureTopicSeq }}
             visible={lectureFocused}
             darkMode={darkMode}
             onToggleTheme={() => setDarkMode((v) => !v)}
@@ -1771,11 +1728,6 @@ export function ModularApp() {
   if (view === "robotics") {
     const selectedBay = selectedBayId ? robBays.find((b) => b.id === selectedBayId) ?? null : null;
     const activeBayObj = activeBayId ? robBays.find((b) => b.id === activeBayId) ?? null : null;
-    const recRobBay =
-      robBays.find((b) => b.status === "alert") ??
-      robBays.find((b) => b.status !== "cleared") ??
-      robBays[0];
-
     return (
       <main className="modular-stage" aria-label="機器人全端工廠">
         <div className="modular-canvas-host" ref={robHostRef} aria-label="機器人全端工廠 3D 場景" />
@@ -1791,15 +1743,8 @@ export function ModularApp() {
 
           <header className="hud-location hud-location-inline" role="status" aria-live="polite">
             <span className="hud-loc-primary">機器人全端工廠</span>
-            {activeBayObj && (
-              <>
-                <span className="hud-sep">·</span>
-                <span className="hud-loc-sub">
-                  {activeBayObj.code} · {activeBayObj.title}
-                </span>
-              </>
-            )}
           </header>
+          {objectiveHint}
         </div>
 
         <div className="hud-top-actions">
@@ -1821,43 +1766,7 @@ export function ModularApp() {
           </button>
         </div>
 
-        {!selectedBay && overlay === "none" && recRobBay && (
-          <aside className="hud-next-dock" aria-label="工位任務起點">
-            <div className="hud-next-copy">
-              <strong className="hud-next-title">
-                {nearbyTarget?.kind === "npc"
-                  ? `靠近角色：${nearbyTarget.label}`
-                  : nearbyTarget?.kind === "bay"
-                    ? `靠近工位：${nearbyTarget.label}`
-                    : `建議起點：${recRobBay.code} · ${recRobBay.title}`}
-              </strong>
-              <span className="hud-next-sub">
-                {nearbyTarget?.kind === "npc"
-                  ? "按空白鍵直接與角色對話並展開排查 · WASD 移動"
-                  : "靠近 NPC 或工位按空白鍵互動 · WASD 移動"}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="hud-btn hud-btn-primary hud-next-cta"
-              onClick={() => {
-                if (nearbyTarget?.kind === "npc") {
-                  handleInteractWithFacilityNpc(nearbyTarget.id, true, nearbyTarget.bayId);
-                } else if (nearbyTarget?.kind === "bay") {
-                  setSelectedBayId(nearbyTarget.id);
-                } else {
-                  setSelectedBayId(recRobBay.id);
-                }
-              }}
-            >
-              {nearbyTarget?.kind === "npc"
-                ? "對話（空白鍵）→"
-                : nearbyTarget?.kind === "bay"
-                  ? "檢查工位（空白鍵）→"
-                  : `進入 ${recRobBay.code}（空白鍵）→`}
-            </button>
-          </aside>
-        )}
+        {!selectedBay && proximityHud}
 
         {selectedBay && overlay === "none" && (
           <BayMissionDrawer
@@ -1981,12 +1890,6 @@ export function ModularApp() {
   if (view === "datacenter") {
     const selectedBay = selectedBayId ? dcBays.find((b) => b.id === selectedBayId) ?? null : null;
     const activeBayObj = activeBayId ? dcBays.find((b) => b.id === activeBayId) ?? null : null;
-    const recDcBay =
-      (districtId === "kuberay-campaign" ? dcBays.find((b) => b.id === "bay-e-kuberay") : null) ??
-      dcBays.find((b) => b.status === "alert") ??
-      dcBays.find((b) => b.status !== "cleared") ??
-      dcBays[0];
-
     return (
       <main className="modular-stage" aria-label="超級運算機房">
         <div className="modular-canvas-host" ref={dcHostRef} aria-label="超級運算機房 3D 場景" />
@@ -2003,15 +1906,8 @@ export function ModularApp() {
 
           <header className="hud-location hud-location-inline" role="status" aria-live="polite">
             <span className="hud-loc-primary">超級運算機房</span>
-            {activeBayObj && (
-              <>
-                <span className="hud-sep">·</span>
-                <span className="hud-loc-sub">
-                  {activeBayObj.code} · {activeBayObj.title}
-                </span>
-              </>
-            )}
           </header>
+          {objectiveHint}
         </div>
 
         {/* Top-right: Same clean RPG bar */}
@@ -2054,43 +1950,7 @@ export function ModularApp() {
           </button>
         </div>
 
-        {!selectedBay && overlay === "none" && recDcBay && (
-          <aside className="hud-next-dock" aria-label="機櫃任務起點">
-            <div className="hud-next-copy">
-              <strong className="hud-next-title">
-                {nearbyTarget?.kind === "npc"
-                  ? `靠近角色：${nearbyTarget.label}`
-                  : nearbyTarget?.kind === "bay"
-                    ? `靠近機櫃：${nearbyTarget.label}`
-                    : `建議起點：${recDcBay.code} · ${recDcBay.title}`}
-              </strong>
-              <span className="hud-next-sub">
-                {nearbyTarget?.kind === "npc"
-                  ? "按空白鍵直接與角色對話並展開排查 · WASD 移動"
-                  : "靠近 NPC 或機櫃按空白鍵互動 · WASD 移動"}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="hud-btn hud-btn-primary hud-next-cta"
-              onClick={() => {
-                if (nearbyTarget?.kind === "npc") {
-                  handleInteractWithFacilityNpc(nearbyTarget.id, false, nearbyTarget.bayId);
-                } else if (nearbyTarget?.kind === "bay") {
-                  setSelectedBayId(nearbyTarget.id);
-                } else {
-                  setSelectedBayId(recDcBay.id);
-                }
-              }}
-            >
-              {nearbyTarget?.kind === "npc"
-                ? "對話（空白鍵）→"
-                : nearbyTarget?.kind === "bay"
-                  ? "檢查機櫃（空白鍵）→"
-                  : `檢查 ${recDcBay.code}（空白鍵）→`}
-            </button>
-          </aside>
-        )}
+        {!selectedBay && proximityHud}
 
         {/* Right-Docked Bay Incident & Hands-On Cluster Terminal Drawer */}
         {selectedBay && overlay === "none" && (

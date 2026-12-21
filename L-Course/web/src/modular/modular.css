@@ -6082,66 +6082,122 @@ body,
   border-left: 3px solid var(--warn);
 }
 
-/* =========================================================================
- * Quiet Bottom-Left Lore Next-Action Dock (3D Exploration Continuity)
- * Answers Q1 ("Where am I / What's active?") & Q2 ("What do I click next?")
- * without obscuring characters, buildings, or the bottom-center exit sign.
- * ========================================================================= */
-.hud-next-dock {
+/* Contextual controls for the walkable campus */
+.hud-objective-hint {
   position: absolute;
-  left: 22px;
-  bottom: 20px;
+  left: 0;
+  top: calc(100% + 8px);
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: max-content;
+  max-width: min(480px, 90vw);
+  padding: 5px 10px;
+  background: color-mix(in srgb, var(--panel) 66%, transparent);
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.hud-objective-hint span,
+.hud-proximity-pill span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hud-objective-hint kbd {
+  flex: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.hud-proximity-pill,
+.hud-field-report {
+  position: absolute;
+  left: 50%;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
   z-index: 16;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 12px 14px 12px 16px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 82%, transparent);
-  border-left: 3px solid var(--accent-text);
-  box-shadow: 0 10px 26px rgba(4, 10, 18, 0.28);
-  max-width: 520px;
-}
-
-:root[data-mode="light"] .hud-next-dock {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: #cbd5e1;
-  border-left-color: #2563eb;
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.10);
-}
-
-.hud-next-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.hud-next-title {
-  font-size: 14.5px;
-  font-weight: 700;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  min-height: 48px;
+  padding: 9px 19px;
+  gap: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 24px;
   color: var(--text);
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 6px 22px #07121e24;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 550;
+  line-height: 1.55;
   white-space: nowrap;
+  cursor: pointer;
+  animation: proximity-appear 180ms ease-out both;
 }
 
-.hud-next-sub {
-  font-size: 13px;
-  color: #c2d2e2;
-  white-space: nowrap;
+.hud-proximity-pill[data-objective],
+.hud-field-report {
+  border-color: color-mix(in srgb, var(--accent-text) 46%, var(--line-strong));
 }
 
-:root[data-mode="light"] .hud-next-sub {
-  color: #475569;
+.hud-proximity-pill small {
+  font-size: 14px;
+  font-weight: 400;
 }
 
-.hud-next-cta {
-  flex-shrink: 0;
-  padding: 8px 15px;
-  font-size: 13.5px;
-  font-weight: 700;
+.hud-proximity-pill kbd,
+.hud-field-report kbd {
+  margin-left: 12px;
+  padding: 2px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.hud-field-report {
+  padding: 14px 20px;
+  border-radius: 14px;
+}
+.hud-field-report strong { color: var(--accent-text); }
+.hud-field-report span { white-space: normal; text-align: left; }
+.hud-objective-hint:hover,
+.hud-proximity-pill:hover,
+.hud-field-report:hover { background: var(--panel); }
+
+@keyframes proximity-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-proximity-pill, .hud-field-report { animation: none; }
+}
+
+@media (max-width: 960px) {
+  .hud-top-left:has(.hud-objective-hint) { left: 12px; top: 12px; }
+  .hud-top-left:has(.hud-objective-hint) + .hud-top-actions {
+    top: 98px;
+    left: 12px;
+    right: 12px;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .hud-top-left:has(.hud-objective-hint) .hud-loc-sub { display: none; }
+  .hud-top-left:has(.hud-objective-hint) .hud-sep { display: none; }
+  .hud-field-report { padding: 10px 14px; font-size: 14px; }
 }
 
 /* Updated Quest Panel: live progress pill & clickable quest steps */

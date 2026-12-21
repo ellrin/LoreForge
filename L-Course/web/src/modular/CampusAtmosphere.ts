@@ -1,0 +1,573 @@
+import * as THREE from "three";
+
+export type SceneObjectiveTarget = {
+  kind: "npc" | "bay" | "portal" | "facility-entrance" | "professor" | "station";
+  id: string;
+  bayId?: string;
+};
+export interface SceneProximityTarget extends SceneObjectiveTarget {
+  label: string;
+  subtitle?: string;
+  actionLabel: string;
+  isObjective?: boolean;
+}
+
+type Point = THREE.Vector2;
+type Variant = "datacenter" | "foundry" | "salon";
+const { smoothstep, clamp } = THREE.MathUtils;
+const ice = 0x8debff;
+const tau = 2 * Math.PI;
+const breathe = (seconds: number) => 1 + .1 * Math.sin(tau * seconds / 3.2);
+
+export function objectiveLight() {
+  return new THREE.MeshBasicMaterial({
+    color: ice, transparent: true, depthWrite: false, toneMapped: false, visible: false,
+  });
+}
+
+function alloy(color: number, metalness = .54, roughness = .46) {
+  return new THREE.MeshStandardMaterial({ color, metalness, roughness });
+}
+
+// A draw call per finish, even for the narrowest mullions and ventilation slots.
+export class Assembly {
+  private batches = new Map<THREE.Material, THREE.Matrix4[]>();
+  box(mat: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number, tilt = 0) {
+    const matrix = tilt
+      ? new THREE.Matrix4().makeRotationZ(tilt).scale(new THREE.Vector3(w, h, d))
+      : new THREE.Matrix4().makeScale(w, h, d);
+    this.add(mat, matrix.setPosition(x, y, z));
+  }
+  add(mat: THREE.Material, matrix: THREE.Matrix4) {
+    let batch = this.batches.get(mat);
+    if (!batch) this.batches.set(mat, batch = []);
+    batch.push(matrix);
+  }
+  mount(parent: THREE.Object3D) {
+    const unit = new THREE.BoxGeometry();
+    this.batches.forEach((batch, mat) => {
+      const mesh = new THREE.InstancedMesh(unit, mat, batch.length);
+      batch.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      parent.add(mesh);
+    });
+  }
+}
+
+// Detach cast handles first. The foundry atlas owns the shared tile textures.
+export function release(group: THREE.Object3D) {
+  const resources = new Set<{ dispose(): void }>();
+  group.traverse(obj => {
+    if (obj instanceof THREE.InstancedMesh) resources.add(obj);
+    if (!(obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments)) return;
+    resources.add(obj.geometry);
+    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+      resources.add(mat);
+      if (mat.map && !mat.map.userData.sharedAtlas) resources.add(mat.map);
+    }
+  });
+  resources.forEach(item => item.dispose());
+  group.removeFromParent();
+  group.clear();
+}
+
+function mulberry32(seed: number) {
+  return () => {
+    let t = seed += 0x6d2b79f5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+export function createCampusHorizon(options: { originOffset?: [number, number]; radiusScale?: number } = {}) {
+  const group = new THREE.Group();
+  const [x, z] = options.originOffset ?? [0, 0];
+  group.position.set(x, 0, z);
+  const random = mulberry32(20261222);
+  const city = new THREE.Group();
+  city.scale.setScalar(options.radiusScale ?? 1);
+  group.add(city);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 40, 32),
+    new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true, fog: false, depthWrite: false }));
+  sky.renderOrder = -100;
+  group.add(sky);
+  const vertices = sky.geometry.getAttribute("position");
+  const colors = new THREE.BufferAttribute(new Float32Array(vertices.count * 3), 3);
+  sky.geometry.setAttribute("color", colors);
+
+  const finishes = [0, 1, 2, 3].map(() => new THREE.MeshBasicMaterial());
+  const [near, middle, windows, coping] = finishes;
+  for (const layer of [0, 1, 2]) {
+    const batch = new Assembly();
+    const count = [18, 35, 50][layer];
+    for (let i = 0; i < count; i++) {
+      const angle = (i + .38 * random()) * tau / count;
+      const r = [55, 86, 117][layer] + random() * 10;
+      const cx = Math.cos(angle) * r, cz = Math.sin(angle) * r;
+      const w = 6 + random() * 6, d = 5 + random() * 5;
+      const h = 4 + random() ** 1.6 * [9, 22, 32][layer];
+      const body = layer ? middle : near;
+      batch.box(body, w, h + 2, d, cx, h / 2 - 1, cz);
+      batch.box(coping, w + .35, .24, d + .35, cx, h, cz);
+      batch.box(body, w * .46, 1.15, d * .5, cx, h + .57, cz);
+      for (let y = h - 1.2; y > 0; y -= 2.15) {
+        batch.box(windows, w + .04, .48, d + .04, cx, y, cz);
+      }
+      if (!layer) for (const side of [-1, 1]) {
+        for (let j = -2; j <= 2; j++) batch.box(coping, .12, h, .14, cx + j * w / 5, h / 2, cz + side * d / 2);
+      }
+    }
+    batch.mount(city);
+  }
+
+  const wire = new THREE.LineBasicMaterial({ transparent: true, opacity: .55, depthWrite: false });
+  const segments: number[] = [];
+  for (const side of [-1, 1]) {
+    // Ruled hyperboloid and a ribbed observatory, both deliberately open to the sky.
+    for (const dome of [false, true]) {
+      const sample = (a: number, t: number, twist = 1) => {
+        const cap = Math.max(0, (t - .8) * 2.5 * Math.PI);
+        const radius = dome ? 9 * Math.cos(cap) : Math.hypot(3.8, (t - .58) * 14);
+        const angle = dome ? a : a + twist * Math.atan((t - .58) * 14 / 3.8);
+        return [(dome ? 57 : -40) * side + radius * Math.cos(angle),
+          dome ? Math.min(.8, t) * 49 + Math.sin(cap) * 9 : 60 * t,
+          side * 139 + radius * Math.sin(angle)];
+      };
+      for (let i = 0; i < 24; i++) for (let j = 0; j < 32; j++) {
+        const a = i * tau / 24, t = j / 32;
+        segments.push(...sample(a, t), ...sample(a, t + 1 / 32));
+        if (!dome && j === 0) segments.push(...sample(a, 0, -1), ...sample(a, 1, -1));
+        if (j % 3 === 0 || j === 31) segments.push(...sample(a, t), ...sample(a + tau / 24, t));
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(segments, 3));
+  city.add(new THREE.LineSegments(geometry, wire));
+  const fog = new THREE.Fog(0, 35, 205);
+  group.addEventListener("added", () => {
+    if (group.parent instanceof THREE.Scene) group.parent.fog = fog;
+  });
+  function applyTheme(dark: boolean) {
+    fog.color.setHex(dark ? 0x47617b : 0xc0d7e7);
+    const zenith = new THREE.Color(dark ? 0x091527 : 0x759fc5);
+    const color = new THREE.Color();
+    for (let i = 0; i < vertices.count; i++) {
+      color.copy(fog.color).lerp(zenith, smoothstep(vertices.getY(i) / 190, -.05, .58));
+      colors.setXYZ(i, color.r, color.g, color.b);
+    }
+    colors.needsUpdate = true;
+    const palette = dark ? [0x233749, 0x2b4056, 0x506a7e, 0x354d60] : [0x8da3b4, 0x97aec0, 0xb9cfda, 0xa5b8c5];
+    finishes.forEach((mat, i) => mat.color.setHex(palette[i]));
+    wire.color.setHex(dark ? 0xa4d9e7 : 0x537797);
+  }
+  applyTheme(true);
+  function dispose() {
+    if (group.parent instanceof THREE.Scene && group.parent.fog === fog) group.parent.fog = null;
+    release(group);
+  }
+  return { group, applyTheme, dispose };
+}
+
+export function buildSuspendedCeiling(width: number, depth: number, ceilingY: number, variant: Variant) {
+  const group = new THREE.Group(), parts = new Assembly();
+  const shell = alloy(0x202a35, .25, .78), steel = alloy(0x526273), tray = alloy(0x334150);
+  const industrial = variant === "foundry";
+  const light = new THREE.MeshBasicMaterial({ color: industrial ? 0xd7bc93 : 0xa6c1cf });
+  const accent = alloy(industrial ? 0xb37b39 : 0x647f91);
+  const mid = industrial ? width / 3 : width / 2;
+  parts.box(shell, width, .14, depth, width / 2, ceilingY + .07, depth / 2);
+  for (let x = 2; x < width; x += 4) {
+    parts.box(tray, .56, .15, depth, x, ceilingY - .17, depth / 2);
+    for (const s of [-1, 1]) parts.box(accent, .055, .18, depth, x + s * .28, ceilingY - .18, depth / 2);
+    for (let z = 1; z < depth; z += 2) parts.box(steel, .68, .055, .08, x, ceilingY - .29, z);
+  }
+  for (let z = .5; z < depth; z += 1) {
+    const beam = (z - .5) % 4 === 0;
+    parts.box(beam ? steel : tray, width, beam ? .21 : .11, beam ? .13 : .055, width / 2, ceilingY - .44, z);
+    if (beam) for (let x = 2; x < width; x += 4) parts.box(steel, .05, .38, .05, x, ceilingY - .19, z);
+  }
+  for (const x of [mid - 1.45, mid + 1.45, 3, width - 3]) {
+    parts.box(shell, .32, .12, depth, x, ceilingY - .55, depth / 2);
+    for (let z = 2; z < depth; z += 4) parts.box(light, .135, .025, 3.68, x, ceilingY - .614, z);
+  }
+  parts.mount(group);
+  return group;
+}
+
+export function buildModularSideWalls(sides: THREE.Group[], width: number, depth: number, ceilingY: number, variant: Variant) {
+  const face = alloy(variant === "salon" ? 0x78695b : 0x526477, .29, .75);
+  const post = alloy(0x8897a6), shadow = alloy(0x25313d), blade = alloy(0x485360);
+  const wash = new THREE.MeshBasicMaterial({ color: variant === "foundry" ? 0xcb9457 : 0x869faa });
+  sides.forEach((wall, i) => {
+    wall.position.x = i ? width : 0;
+    const s = i ? -1 : 1, parts = new Assembly();
+    parts.box(shadow, .12, ceilingY, depth, -.26 * s, ceilingY / 2, depth / 2);
+    for (let z = 0; z <= depth; z += 4) {
+      parts.box(post, .4, ceilingY, .24, 0, ceilingY / 2, z);
+      if (z === depth) break;
+      parts.box(face, .05, ceilingY - 2.3, 3.69, -.175 * s, (ceilingY - 1.1) / 2, z + 2);
+      parts.box(blade, .27, .55, 3.76, -.065 * s, .275, z + 2);
+      for (let j = 0; j < 8; j++) parts.box(blade, .16, .047, 3.65, -.11 * s, ceilingY - 1.55 + .09 * j, z + 2);
+      parts.box(wash, .045, .035, 3.62, -.03 * s, ceilingY - .79, z + 2);
+      parts.box(post, .22, .08, 3.76, -.07 * s, ceilingY - .85, z + 2);
+    }
+    parts.mount(wall);
+  });
+}
+
+export function buildDiegeticExitPortal(southWall: THREE.Group, localX: number, opts: { signOnly?: boolean } = {}) {
+  const parts = new Assembly();
+  const aluminium = alloy(0xb1bfca, .72, .4);
+  if (!opts.signOnly) {
+    const grain = document.createElement("canvas");
+    grain.width = 32;
+    grain.height = 256;
+    const brush = grain.getContext("2d")!;
+    for (let y = 0; y < grain.height; y++) {
+      const level = Math.round(230 + 14 * Math.sin(y * 2.7) + 10 * Math.cos(y * .37));
+      brush.fillStyle = `rgb(${level},${level},${level})`;
+      brush.fillRect(0, y, grain.width, 1);
+    }
+    aluminium.map = new THREE.CanvasTexture(grain);
+    aluminium.map.colorSpace = THREE.SRGBColorSpace;
+  }
+  const light = objectiveLight();
+  light.visible = true;
+  light.opacity = .45;
+  const span = opts.signOnly ? 2.95 : 2.5;
+  for (const s of [-1, 1]) {
+    if (!opts.signOnly) {
+      const glass = alloy(0x7497a7, .18, .23);
+      glass.transparent = true;
+      glass.opacity = .38;
+      glass.depthWrite = false;
+      parts.box(glass, 2.42, 3.78, .055, localX + s * 1.22, 1.89, .11);
+      parts.box(aluminium, .055, 3.78, .09, localX + s * .04, 1.89, .15);
+      parts.box(aluminium, .22, 3.9, .41, localX + s * span, 1.95, .1);
+    }
+    parts.box(light, .056, 3.62, .026, localX + s * span, 1.92, .32);
+  }
+  if (!opts.signOnly) parts.box(aluminium, 5.22, .22, .41, localX, 3.87, .1);
+  parts.box(light, span * 2, .033, .035, localX, 3.81, .32);
+  parts.mount(southWall);
+  const scan = new THREE.Mesh(new THREE.BoxGeometry(.56, .05, .045), new THREE.MeshBasicMaterial({ color: 0xd4faff }));
+  southWall.add(scan);
+  let active = false, dark = true;
+  scan.visible = false;
+  return {
+    setObjectiveActive(value: boolean) { active = scan.visible = value; },
+    applyTheme(value: boolean) { dark = value; },
+    update(time: number) {
+      light.color.setHex(active ? ice : dark ? 0x8eaaba : 0x507383);
+      light.opacity = active ? .9 * breathe(time) : .5;
+      scan.position.set(localX + (span - .35) * Math.sin(time * 1.4), 3.81, .35);
+    },
+  };
+}
+
+export function buildExitFloorChevrons(parent: THREE.Object3D, x: number, z: number) {
+  const mat = objectiveLight();
+  mat.visible = true;
+  for (const dz of [-.27, .27]) for (const s of [-1, 1]) {
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(.92, .012, .072), mat);
+    arm.rotation.y = s * .48;
+    arm.position.set(x + s * .398, .024, z + dz);
+    parent.add(arm);
+  }
+  let dark = true;
+  return {
+    applyTheme(value: boolean) { dark = value; },
+    update(pos: Point, isObjective: boolean, time: number) {
+      mat.color.setHex(isObjective ? ice : dark ? 0x91a9ba : 0x567382);
+      mat.opacity = isObjective ? .88 * breathe(time) : .14 + .27 * (1 - smoothstep(Math.hypot(pos.x - x, pos.y - z), 1, 4));
+    },
+  };
+}
+
+export function buildChassisBadge(code: string, accentHex: string) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d")!;
+  for (let y = 0; y < 128; y++) {
+    const c = Math.round(166 + 18 * Math.cos(y / 27) + 6 * Math.sin(y * 7));
+    ctx.fillStyle = `rgb(${c},${c + 9},${c + 15})`;
+    ctx.fillRect(0, y, 256, 1);
+  }
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(9, 9, 9, 110);
+  ctx.font = "bold 92px monospace";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#dce7ed";
+  ctx.fillText(code, 132, 99);
+  ctx.fillStyle = "#324150";
+  ctx.fillText(code, 132, 97);
+  const mat = alloy(0xffffff, .44, .47);
+  mat.map = new THREE.CanvasTexture(canvas);
+  mat.map.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Mesh(new THREE.BoxGeometry(.48, .24, .025), mat);
+}
+
+export class NpcObjectiveHalo extends THREE.Group {
+  private readonly arc = objectiveLight();
+  private readonly spill = objectiveLight();
+  constructor() {
+    super();
+    this.visible = false;
+    this.arc.visible = this.spill.visible = true;
+    for (const angle of [.31, Math.PI + .31]) {
+      const arc = new THREE.Mesh(new THREE.RingGeometry(.605, .635, 54, 1, angle, 2.49), this.arc);
+      arc.rotation.x = -Math.PI / 2;
+      this.add(arc);
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d")!;
+    const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gradient.addColorStop(0, "#ffffff00");
+    gradient.addColorStop(.62, "#ffffffcc");
+    gradient.addColorStop(1, "#ffffff00");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 128, 128);
+    this.spill.map = new THREE.CanvasTexture(canvas);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.spill);
+    floor.rotation.x = -Math.PI / 2;
+    this.add(floor);
+  }
+
+  update(pos: Point | undefined, height: number, player: Point, time: number) {
+    this.visible = !!pos;
+    if (!pos) return;
+    this.position.set(pos.x, height + .028, pos.y);
+    const distance = smoothstep(pos.distanceTo(player), .4, 2.4);
+    this.scale.setScalar(.86 + .14 * distance);
+    this.arc.opacity = (.54 + .35 * distance) * breathe(time);
+    this.spill.opacity = this.arc.opacity * .22;
+  }
+}
+
+// Cache the navigation graph result between steps. The moving origin still follows
+// the walker every frame, including on raised decks and around aisle corners.
+export class GuidancePulseRibbon extends THREE.Group {
+  private readonly mat = objectiveLight();
+  private readonly strip = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 2, 32), this.mat);
+  private readonly start = new THREE.Vector2(Infinity, Infinity);
+  private readonly end = new THREE.Vector2(Infinity, Infinity);
+  private path: Point[] = [];
+  private epoch = 0;
+  constructor() {
+    super();
+    this.mat.visible = true;
+    this.mat.side = THREE.DoubleSide;
+    this.strip.frustumCulled = false;
+    const position = this.strip.geometry.getAttribute("position");
+    if (position instanceof THREE.BufferAttribute) position.setUsage(THREE.DynamicDrawUsage);
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 256;
+    const ctx = canvas.getContext("2d")!;
+    const gradient = ctx.createLinearGradient(0, 0, 64, 0);
+    for (const [x, a] of [[0, 0], [.34, .24], [.46, 1], [.54, 1], [.66, .24], [1, 0]]) {
+      gradient.addColorStop(x, `rgba(255,255,255,${a})`);
+    }
+    ctx.fillStyle = gradient;
+    for (let y = 0; y < 256; y++) {
+      ctx.globalAlpha = Math.sin(Math.PI * y / 256) ** .7;
+      ctx.fillRect(0, y, 64, 1);
+    }
+    this.mat.map = new THREE.CanvasTexture(canvas);
+    this.visible = false;
+    this.add(this.strip);
+  }
+  ping() {
+    this.epoch = performance.now() / 1000;
+    this.start.set(Infinity, Infinity);
+  }
+  update(player: Point, destination: Point | undefined, route: (a: Point, b: Point) => Point[],
+    time: number, height: (p: Point) => number = () => 0) {
+    this.visible = false;
+    if (!destination) return;
+    if (this.start.distanceTo(player) > .18 || !this.end.equals(destination)) {
+      this.start.copy(player);
+      this.end.copy(destination);
+      this.path = route(player, destination);
+    }
+    if (!this.path.length) return;
+    let length = 0, last = player;
+    for (const p of this.path) {
+      length += last.distanceTo(p);
+      last = p;
+    }
+    const head = Math.max(0, time - this.epoch) % 3.6 * 4.3;
+    const limit = Math.min(11.6, length);
+    if (head - 1.8 >= limit || length < 1.35) return;
+    this.visible = true;
+    this.mat.opacity = smoothstep(length, 1.35, 3.6) * (1 - smoothstep(head, limit, limit + 1.8));
+    const vertices = this.strip.geometry.attributes.position;
+    const p = new THREE.Vector2(), tangent = new THREE.Vector2();
+    let index = 0, from = player, offset = 0;
+    for (let i = 0; i <= 32; i++) {
+      const distance = clamp(head - 1.8 + 1.8 * i / 32, 0, limit);
+      while (index < this.path.length - 1 && distance > offset + from.distanceTo(this.path[index])) {
+        offset += from.distanceTo(this.path[index]);
+        from = this.path[index++];
+      }
+      tangent.subVectors(this.path[index], from).normalize();
+      p.copy(from).addScaledVector(tangent, distance - offset);
+      const y = height(p) + .044;
+      for (let j = 0; j < 3; j++) {
+        const width = (j - 1) * .24;
+        vertices.setXYZ(i * 3 + j, p.x + width * tangent.y, y, p.y - width * tangent.x);
+      }
+    }
+    vertices.needsUpdate = true;
+  }
+}
+
+export type ProximityCandidate = {
+  target: SceneProximityTarget;
+  approach: Point;
+  focus?: Point;
+};
+
+const ranges = {
+  npc: [2.3, 2.8], professor: [2.8, 3.4], bay: [2.6, 3.2], station: [2.6, 3.2],
+  portal: [2.8, 3.4], "facility-entrance": [4.2, 4.9],
+};
+
+// The approach point controls reach. Facing and screen position use the actual
+// object, so a walker standing directly on a bay's approach can still aim at it.
+export class ProximitySelector {
+  private current: SceneProximityTarget | null = null;
+  update(candidates: ProximityCandidate[], player: Point, facing: number, camera: THREE.Camera,
+    objective: SceneObjectiveTarget | null, notify?: (target: SceneProximityTarget | null) => void) {
+    let best: SceneProximityTarget | null = null, score = -Infinity;
+    for (const { target, approach, focus = approach } of candidates) {
+      const d = approach.distanceTo(player);
+      const held = target.id === this.current?.id && target.kind === this.current.kind;
+      const [enter, leave] = ranges[target.kind];
+      if (d > (held ? leave : enter)) continue;
+      const delta = focus.clone().sub(player);
+      const front = delta.length() < .35 ? 1 : .5 + .5 * Math.cos(Math.atan2(delta.x, delta.y) - facing);
+      const projected = new THREE.Vector3(focus.x, 1.2, focus.y).project(camera);
+      const central = Number.isFinite(projected.z) && Math.abs(projected.z) <= 1
+        ? clamp(1 - Math.hypot(projected.x, projected.y), 0, 1) : 0;
+      const isObjective = target.kind === objective?.kind && target.id === objective.id;
+      const value = .35 * front + .30 * (1 - d / leave) + .20 * Number(isObjective) + .15 * central;
+      if (value > score) {
+        best = { ...target, isObjective };
+        score = value;
+      }
+    }
+    if (best?.id !== this.current?.id || best?.kind !== this.current?.kind ||
+        best?.isObjective !== this.current?.isObjective || best?.bayId !== this.current?.bayId ||
+        best?.label !== this.current?.label) {
+      this.current = best;
+      notify?.(best);
+    }
+    return best;
+  }
+}
+
+export function exitCandidate(approach: Point): ProximityCandidate {
+  return { approach, target: { kind: "portal", id: "south-exit", label: "返回學院大道", actionLabel: "離開" } };
+}
+
+export class InteriorGuidance {
+  readonly halo = new NpcObjectiveHalo();
+  readonly ribbon = new GuidancePulseRibbon();
+  readonly proximity = new ProximitySelector();
+  readonly door: Point;
+  readonly exit: ProximityCandidate;
+  private readonly portal: ReturnType<typeof buildDiegeticExitPortal>;
+  private readonly arrows: ReturnType<typeof buildExitFloorChevrons>;
+  target: SceneObjectiveTarget | null = null;
+
+  constructor(scene: THREE.Scene, wall: THREE.Group, localX: number, x: number, z: number, signOnly = false) {
+    this.door = new THREE.Vector2(x, z);
+    // Measure reach from the jambs, independently of the walk-through trigger.
+    this.exit = exitCandidate(new THREE.Vector2(x, z + 1.25));
+    this.portal = buildDiegeticExitPortal(wall, localX, { signOnly });
+    this.arrows = buildExitFloorChevrons(scene, x, z);
+    scene.add(this.halo, this.ribbon);
+  }
+  setActiveObjective(target: SceneObjectiveTarget | null) {
+    if (target?.id !== this.target?.id || target?.kind !== this.target?.kind) this.ribbon.ping();
+    this.target = target;
+    this.portal.setObjectiveActive(target?.kind === "portal");
+  }
+  applyTheme(dark: boolean) {
+    this.portal.applyTheme(dark);
+    this.arrows.applyTheme(dark);
+  }
+  update(time: number, player: Point, person: Point | undefined, approach: Point | undefined,
+    route: (a: Point, b: Point) => Point[], height: (p: Point) => number, stageY?: number) {
+    const portal = this.target?.kind === "portal";
+    this.portal.update(time);
+    this.arrows.update(player, portal, time);
+    this.halo.update(person, person ? stageY ?? height(person) : 0, player, time);
+    this.ribbon.update(player, portal ? this.door : approach ?? person, route, time, height);
+  }
+}
+
+export function buildCurtainWalls(back: THREE.Group, south: THREE.Group, width: number, depth: number,
+  height: number, doorX: number, frame: THREE.Material) {
+  south.position.set(width, 0, depth);
+  south.rotation.y = Math.PI;
+  const rim = alloy(0x98acbb), trim = alloy(0x435568);
+  const glass = alloy(0x82adc3, .1, .29);
+  glass.transparent = true;
+  glass.opacity = .105;
+  glass.depthWrite = false;
+  for (const wall of [back, south]) {
+    const parts = new Assembly(), top = height - .5;
+    const center = width - doorX;
+    const span = (a: number, b: number) => {
+      const mid = (a + b) / 2;
+      parts.box(frame, b - a, 1, .16, mid, .5, 0);
+      parts.box(trim, b - a, .09, .33, mid, 1, .06);
+      parts.box(glass, b - a, top - 1, .04, mid, (top + 1) / 2, 0);
+    };
+    if (wall === south) {
+      span(0, center - 2.6);
+      span(center + 2.6, width);
+      parts.box(glass, 5.2, top - 4, .04, center, (top + 4) / 2, 0);
+    } else span(0, width);
+    parts.box(frame, width, .5, .2, width / 2, height - .25, 0);
+    for (let x = 0; x <= width; x += 4) {
+      if (wall === south && Math.abs(x - center) < 2.6) continue;
+      parts.box(rim, .092, top - 1, .17, x, (top + 1) / 2, .06);
+    }
+    parts.mount(wall);
+  }
+}
+
+// Both labs expose the same walking and operation surfaces, independently of
+// whether they contain a rack or articulated machinery.
+export function updateLabGuidance(
+  guidance: InteriorGuidance, time: number, player: { pos: Point; facing: number }, camera: THREE.Camera,
+  residents: ReadonlyMap<string, { pos: Point; spec?: { name: string; bayId?: string }; arrived?: string }>,
+  bays: ReadonlyMap<string, { approach: Point; center: Point; spec: { code: string; title: string };
+    setObjective(active: boolean, time: number): void }>,
+  route: (start: Point, end: Point) => Point[], height: (p: Point) => number,
+  notify?: (target: SceneProximityTarget | null) => void,
+) {
+  const target = guidance.target;
+  const npc = target?.kind === "npc" ? residents.get(target.id) : undefined;
+  const machine = target?.kind === "bay" ? bays.get(target.id) : undefined;
+  const candidates = [guidance.exit];
+  residents.forEach(({ pos, spec, arrived }, id) => {
+    if (!spec) return;
+    const [label, subtitle] = spec.name.split(" · ");
+    candidates.push({ approach: pos, target: { kind: "npc", id, label, subtitle,
+      bayId: arrived ?? spec.bayId, actionLabel: "對話" } });
+  });
+  bays.forEach((bay, id) => {
+    bay.setObjective(bay === machine, time);
+    candidates.push({ approach: bay.approach, focus: bay.center, target: { kind: "bay", id, bayId: id,
+      label: bay.spec.code, subtitle: bay.spec.title, actionLabel: "檢查" } });
+  });
+  guidance.update(time, player.pos, npc?.pos, machine?.approach, route, height);
+  guidance.proximity.update(candidates, player.pos, player.facing, camera, target, notify);
+}
