@@ -426,6 +426,8 @@ pub struct DeckSummary {
     /// At most one new paper waiting on a street.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontier_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier_link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

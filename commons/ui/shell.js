@@ -1194,6 +1194,7 @@
 //   lore-sc://deck/<name>               http://127.0.0.1:7880/?deck=<name>
 //   lore-sc://job/<id>                  http://127.0.0.1:7880/?job=<id>   (論文報告 job)
 //   lore-lr://paper/<sha>?page=<n>      http://127.0.0.1:7890/?paper=<sha>&page=<n>
+//   lore-crs://district/<id>            http://127.0.0.1:7910/?district=<id>
 //   lore-kb://node/<id>                 http://127.0.0.1:7700/#/node/<id>
 //   lore-<app>://                       the app's home
 // open(): the desktop shell's hook (window.LoreDesktop.openUrl) when there is
@@ -1205,11 +1206,12 @@
 // ensure(app) starts it in the background and waits.
 (() => {
   const enc = encodeURIComponent;
-  const ports = { pc: 7878, sc: 7880, lr: 7890, kb: 7700, ls: 7900 };
+  const ports = { pc: 7878, sc: 7880, lr: 7890, kb: 7700, ls: 7900, crs: 7910 };
   const FORMS = {
     pc: (p) => (p.booksetup ? [`booksetup/${enc(p.booksetup)}`, `/?book-setup=${enc(p.booksetup)}`] : p.bookjob ? [`bookjob/${enc(p.bookjob)}`, `/?book-job=${enc(p.bookjob)}`] : p.note ? [`note/${enc(p.note)}`, `/?note=${enc(p.note)}`] : p.path ? [`open?path=${enc(p.path)}`, `/?open=${enc(p.path)}`] : ["", "/"]),
     sc: (p) => (p.deck ? [`deck/${enc(p.deck)}`, `/?deck=${enc(p.deck)}`] : p.job ? [`job/${enc(p.job)}`, `/?job=${enc(p.job)}`] : ["", "/"]),
     lr: (p) => (p.paper ? [`paper/${enc(p.paper)}${p.page ? `?page=${enc(p.page)}` : ""}`, `/?paper=${enc(p.paper)}${p.page ? `&page=${enc(p.page)}` : ""}`] : ["", "/"]),
+    crs: (p) => (p.district ? [`district/${enc(p.district)}`, `/?district=${enc(p.district)}`] : ["", "/"]),
     kb: (p) => (p.pending ? [`pending/${enc(p.pending)}`, `/#/pending/${enc(p.pending)}`] : p.node ? [`node/${enc(p.node)}`, `/#/node/${enc(p.node)}`] : ["", "/"]),
   };
   function url(app, params = {}) {

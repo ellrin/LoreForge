@@ -127,7 +127,7 @@ impl CourseStore {
     }
 
     /// Writes `<root>/summary.json` guaranteed to stay <= 4,096 bytes for zero-cost L-Deck reads.
-    pub fn write_deck_summary(&self, state: &PlayerState, alerts: Vec<AlertBuildingSummary>, lit_this_week: usize, frontier: Option<String>) -> Result<DeckSummary, StorageError> {
+    pub fn write_deck_summary(&self, state: &PlayerState, alerts: Vec<AlertBuildingSummary>, lit_this_week: usize, frontier: Option<(String, String)>) -> Result<DeckSummary, StorageError> {
         let mut trimmed_alerts = alerts;
         trimmed_alerts.truncate(6);
         let summary = DeckSummary {
@@ -143,7 +143,8 @@ impl CourseStore {
             weekly_clock_total: 6,
             streak_days: state.clock.streak_days,
             next_step: state.next_step.clone(),
-            frontier_title: frontier.map(|t| t.chars().take(80).collect()),
+            frontier_title: frontier.as_ref().map(|(t, _)| t.chars().take(80).collect()),
+            frontier_link: frontier.map(|(_, link)| link),
         };
         let mut bytes = serde_json::to_vec(&summary)?;
         if bytes.len() > MAX_SUMMARY_BYTES {

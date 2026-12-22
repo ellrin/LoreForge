@@ -1412,7 +1412,7 @@ export function DigitalLectureBoard({
       {/* ==================== POST-CLASS NOTES & ADAPTIVE EXAM (STATE-AWARE CTA, ZERO OVERFLOW!) ==================== */}
       {phase === "afterclass" && (
         <section className="zen-afterclass-stage" aria-label="課堂筆記與隨堂測驗">
-          <div className="zen-afterclass-col">
+          <div className={`zen-afterclass-col${teaching ? " is-covered" : ""}`} aria-hidden={teaching}>
             <div className="zen-after-head">
               <h2>課堂筆記</h2>
               <span className="zen-saved-badge">

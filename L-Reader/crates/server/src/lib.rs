@@ -47,6 +47,7 @@
 //! | POST | /api/papers/{sha}/export | `{path}` / `{last: true}` (overwrite the last export) / `{choose: true}` (desktop save panel) → PDF with the notes written to that file |
 //! | POST | /api/papers/{sha}/export.pdf | the PDF with the notes as a download (browser) |
 //! | POST | /api/papers/{sha}/export/decline | "不儲存" on close: not dirty until the notes change |
+//! | POST | /api/papers/{sha}/course | 送到 L-Course: `{title, districtId}` of the street the paper now stands on (never when isolated) |
 //! | GET | /api/dirty | every paper whose notes changed since their last export (not the close path: the shell and the page ask about the open paper only, via `…/export`) |
 //! | POST | /api/print | `{sha}` → `{native}`: the desktop app opens its print dialog |
 //! | POST | /api/print/ready?id= | print.html is rendered (desktop: show the dialog) |
@@ -291,6 +292,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/papers/{sha}/export", get(export_state).post(export))
         .route("/api/papers/{sha}/export.pdf", post(export_download))
         .route("/api/papers/{sha}/export/decline", post(export_decline))
+        .route("/api/papers/{sha}/course", post(to_course))
         .route("/api/dirty", get(dirty))
         .route("/api/print", post(print))
         .route("/api/print/ready", post(print_ready))
@@ -910,6 +912,28 @@ async fn export_decline(State(s): State<Shared>, Path(sha): Path<String>) -> R {
     let _g = s.write.lock().unwrap();
     s.papers.set_declined(&sha)?;
     Ok(Json(json!({ "declined": true })))
+}
+
+/// 送到 L-Course: the paper becomes a station on the street it belongs to. L-Course looks the paper
+/// up by its id and reads the PDF here, so only the id is sent; it is started when closed.
+async fn to_course(State(s): State<Shared>, Path(sha): Path<String>) -> R {
+    sha_ok(&sha)?;
+    if !lib(&s)?.has(&sha) {
+        return Err(ApiError(StatusCode::NOT_FOUND, json!({ "error": "書庫裡沒有這篇" })));
+    }
+    let down = |e: String| ApiError(StatusCode::BAD_GATEWAY, json!({ "error": e }));
+    if s.isolated {
+        return Err(down("L-Course 沒有開".into()));
+    }
+    let port = tokio::task::spawn_blocking(|| lore_home::ports::ensure("crs", Some(7910))).await.map_err(|e| down(e.to_string()))?.map_err(down)?;
+    let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build().map_err(|e| down(e.to_string()))?;
+    let r = http.post(format!("http://127.0.0.1:{port}/api/frontier/add")).json(&json!({ "reference": format!("lore-lr://paper/{sha}") })).send().await.map_err(|_| down("L-Course 沒有回應，再試一次".into()))?;
+    let ok = r.status().is_success();
+    let v: Value = r.json().await.unwrap_or_default();
+    if !ok {
+        return Err(down(v["error"].as_str().unwrap_or("L-Course 沒有接受這篇").to_string()));
+    }
+    Ok(Json(v["place"].clone()))
 }
 
 /// Papers in this library whose notes changed since they were last saved into a PDF.

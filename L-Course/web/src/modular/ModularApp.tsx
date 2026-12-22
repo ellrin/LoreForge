@@ -343,8 +343,13 @@ export function ModularApp() {
     api<{ districts: DistrictOption[] | null }>("/api/courses/mine").then(async ({ districts: mine }) => {
       if (!alive) return;
       courseSaving.current = "ready";
-      if (mine) setDistricts(ensureDistrictCoords(mine));
-      else await api("/api/courses/mine", "PUT", { districts });
+      let list = mine ?? districts;
+      // a paper sent from another app may stand on the lab's street before the map has one
+      if (!list.some((d) => d.id === LAB) && (await loadStreet(LAB).catch(() => EMPTY_STREET)).stations.length > 0) {
+        list = [...list, { ...LAB_DISTRICT, hexCoord: computeFrontierHexes(list, 1)[0] ?? [0, 1] }];
+      }
+      if (alive) setDistricts(ensureDistrictCoords(list));
+      if (!mine) await api("/api/courses/mine", "PUT", { districts: list });
     }).catch(() => { /* the list on this computer stays */ });
     return () => { alive = false; };
   }, []);
@@ -1198,7 +1203,7 @@ export function ModularApp() {
     return () => { for (const t of ["paste", "dragover", "drop"]) window.removeEventListener(t, on); };
   }, []);
 
-  // lore-crs://district/<id>, …/review, …/lecture/<id> arrive as a query.
+  // lore-crs://district/<id>, …/review, …/paper/<id> and lore-crs://lecture/<id> arrive as a query.
   const linked = useRef<URLSearchParams | null>(new URLSearchParams(window.location.search));
   useEffect(() => {
     const q = linked.current;
@@ -1210,6 +1215,7 @@ export function ModularApp() {
     if (d) handleEnterDistrict(d);
     if (q.get("lecture")) handleOpenLecture(q.get("lecture")!, true);
     if (q.get("go") === "review") setOverlay("review");
+    if (d && q.get("step")) { setPaperId(q.get("step")!); setOverlay("station"); }
   }, [districts]);
 
   const recordStage = (stageId: string, buildingId: string, more: Command[], minutes = minutesSpent()) => {

@@ -18,7 +18,7 @@ fn repo_app_dir() -> PathBuf {
     p.canonicalize().unwrap_or(p)
 }
 
-/// `lore-crs://district/<id>` → the course; `…/review` → its review; `lore-crs://lecture/<id>` → that
+/// `lore-crs://district/<id>` → the course; `…/review` → its review; `…/paper/<id>` → that new paper; `lore-crs://lecture/<id>` → that
 /// lesson; anything else → the academy.
 fn page_of(u: &url::Url) -> String {
     let safe = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');

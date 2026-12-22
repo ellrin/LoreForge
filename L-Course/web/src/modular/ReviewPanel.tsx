@@ -124,8 +124,8 @@ function Round({ districtId, buildingIds, everywhere, onReviewed, onClose }: Pro
           )}
         </div>
       ) : (
-        <div className="review-all-clear">
-          <h3>{at > 0 ? "這一輪複習完了" : "現在沒有要複習的概念"}</h3>
+        <div className={`review-all-clear${review.problem ? " is-unread" : ""}`}>
+          <h3>{at > 0 ? "這一輪複習完了" : review.problem ? "這次讀不到複習清單" : "現在沒有要複習的概念"}</h3>
           {review.pending > 0 && <p>{review.pending} 個新概念在 L-Brain 等你收下</p>}
           {at > 0 && <button type="button" className="primary-btn" onClick={onClose}>繼續學習</button>}
         </div>
