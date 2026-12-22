@@ -19,7 +19,6 @@ fn day(v: &Value) -> NaiveDate {
 }
 
 #[tokio::test]
-#[ignore = "package L-Chron"]
 async fn a_draft_has_a_name_a_question_words_and_seven_dates_and_writes_nothing() {
     let reply = r#"{"name":"街樹降溫","question":"街樹能讓夏天的路面降溫多少？","keywords":["street tree","surface temperature","urban heat island"],"due":null,"weeks":12}"#;
     let a = app_with(Models::scripted(&[("ch-research", &[reply][..])]));
@@ -41,7 +40,6 @@ async fn a_draft_has_a_name_a_question_words_and_seven_dates_and_writes_nothing(
 }
 
 #[tokio::test]
-#[ignore = "package L-Chron"]
 async fn the_date_he_gives_wins_and_a_past_one_is_no_date() {
     let soon = today() + Duration::days(60);
     let said = format!(r#"{{"name":"街樹","question":"降溫多少？","keywords":["street tree"],"due":"{soon}","weeks":20}}"#);
@@ -57,7 +55,6 @@ async fn the_date_he_gives_wins_and_a_past_one_is_no_date() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Chron"]
 async fn an_empty_idea_is_refused_and_no_model_still_gives_a_form() {
     let a = app_with(Models::scripted(&[]));
     assert_eq!(a.post("/api/research/draft", json!({ "about": "  " })).await.0, StatusCode::BAD_REQUEST);
@@ -70,7 +67,6 @@ async fn an_empty_idea_is_refused_and_no_model_still_gives_a_form() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Chron"]
 async fn a_moved_deadline_moves_only_what_is_left() {
     let a = app_with(Models::scripted(&[]));
     let (_, v) = a.post("/api/research", json!({ "name": "街樹", "question": "？", "due": today() + Duration::days(100) })).await;

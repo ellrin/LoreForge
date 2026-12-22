@@ -94,3 +94,13 @@ needs = { json = true, context = 24000 }
 default = "tier:fast"
 fallback = "tier:fallback-fast"
 max_tokens = 800
+
+# An idea → name, question, search words and dates of a new research (routes/research.rs).
+[task.ch-research]
+label = "L-Chron 研究草稿"
+agy = true
+class = "create"
+needs = { json = true, context = 8000 }
+default = "tier:balanced"
+fallback = "local:current"
+max_tokens = 1500
