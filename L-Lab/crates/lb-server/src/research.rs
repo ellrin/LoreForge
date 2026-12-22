@@ -49,7 +49,7 @@ use crate::{ApiError, Res, Shared, find_host, new_study_id};
 /// Runs with a job of ours have a session named like this; others are records typed in by hand.
 const JOB_PREFIX: &str = "lab_";
 /// Held from loading a study to saving it: several runs are refreshed at once.
-static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -182,13 +182,24 @@ async fn start(State(s): State<Shared>, Path((sid, eid)): Path<(String, String)>
         true => None,
         false => s.hosts_backend.git_status(&host, &cwd).await.ok().filter(|g| g.is_repo),
     };
+    // its own task: a page closed meanwhile must not leave a running job without a record
+    let task = tokio::spawn(async move {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     let run_id = format!("run_{}_{}", Utc::now().timestamp_millis(), SEQ.fetch_add(1, Ordering::Relaxed));
     let job = JobSpec { id: format!("{JOB_PREFIX}{run_id}"), cwd: cwd.clone(), command: req.command.clone(), env };
-    if let Err(e) = s.hosts_backend.start_job(&host, &job).await {
-        // the answer can be lost after the job started: it counts only if the host has it
-        if s.hosts_backend.job_status(&host, &job.id, 1).await.is_err() {
+    // a host that does not answer before the launch has surely started nothing
+    if let Err(e) = s.hosts_backend.job_status(&host, &job.id, 1).await {
+        if no_answer(&e) {
             return Err(gateway(format!("沒有啟動：{e}")));
+        }
+    }
+    let mut anomaly = None;
+    if let Err(e) = s.hosts_backend.start_job(&host, &job).await {
+        // the answer can be lost after the job started
+        match s.hosts_backend.job_status(&host, &job.id, 1).await {
+            Ok(_) => {}
+            Err(x) if no_answer(&x) => anomaly = Some(UNCONFIRMED.to_string()),
+            Err(_) => return Err(gateway(format!("沒有啟動：{e}"))),
         }
     }
     let run = RunRecord {
@@ -211,7 +222,7 @@ async fn start(State(s): State<Shared>, Path((sid, eid)): Path<(String, String)>
         final_metrics: BTreeMap::new(),
         checkpoint_path: None,
         log_excerpt: String::new(),
-        anomaly: None,
+        anomaly,
     };
     let _lock = WRITE.lock().await;
     let saved = s.store.load_study(&sid).and_then(|mut b| {
@@ -230,6 +241,8 @@ async fn start(State(s): State<Shared>, Path((sid, eid)): Path<(String, String)>
         return Err(ApiError::internal(format!("啟動了但紀錄存不進去（{e}），{left}")));
     }
     Ok(Json(run))
+    });
+    task.await.map_err(|e| ApiError::internal(format!("啟動到一半出錯：{e}。請重新整理看有沒有這次執行")))?
 }
 
 // ───────────────────────────── refresh, stop, log, live ─────────────────────────────
@@ -254,8 +267,25 @@ fn last_lines(text: &str, n: usize) -> String {
     all[all.len().saturating_sub(n)..].join("\n")
 }
 
+/// The launch's answer was lost and the host could not be asked: the next look decides.
+const UNCONFIRMED: &str = "連線中斷，稍後會再確認";
+
+/// The host was not reached, so its error says nothing about the job.
+fn no_answer(e: &str) -> bool {
+    e.starts_with("連不上")
+}
+
 fn apply(run: &mut RunRecord, seen: Result<JobStatus, String>) {
+    let unconfirmed = run.anomaly.as_deref() == Some(UNCONFIRMED);
     let job = match seen {
+        Err(e) if unconfirmed => {
+            // the host answers and has no such job
+            if !no_answer(&e) {
+                (run.status, run.anomaly) = (RunStatus::Failed, Some("沒有啟動".into()));
+                run.ended_at = Some(Utc::now().to_rfc3339());
+            }
+            return;
+        }
         // not knowing is not a failure
         Err(e) => {
             run.anomaly = Some(format!("還不知道跑得如何：{e}"));
@@ -502,6 +532,49 @@ mod tests {
         assert_eq!(load_run(&s, "study_seg_bench", &run.id).ok().unwrap().status, RunStatus::Running);
         let l = log(State(s.clone()), Path(("study_seg_bench".into(), run.id)), Query(LogQuery { lines: None })).await.ok().unwrap().0;
         assert!(l["error"].as_str().unwrap().contains("連不上"), "{l}");
+    }
+
+    #[tokio::test]
+    async fn a_page_closed_after_the_launch_still_leaves_a_record() {
+        let (_d, s, hosts) = app();
+        let lock = WRITE.lock().await;
+        {
+            let req = StartReq { host_id: "gpu-01".into(), command: "x".into(), cwd: None, seed: 1, config: BTreeMap::new() };
+            let request = start(State(s.clone()), Path(("study_seg_bench".into(), "E3".into())), Json(req));
+            tokio::pin!(request);
+            while hosts.jobs.lock().unwrap().is_empty() {
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(5), &mut request).await.is_err());
+            }
+        }
+        drop(lock);
+        let recorded = || s.store.load_study("study_seg_bench").unwrap().experiments.iter().flat_map(|e| &e.runs).any(|r| r.status == RunStatus::Running);
+        for _ in 0..200 {
+            if recorded() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(recorded());
+    }
+
+    #[tokio::test]
+    async fn a_launch_nobody_can_confirm_is_kept_until_the_host_says() {
+        for started_there in [true, false] {
+            let (_d, s, hosts) = app();
+            *hosts.cut_at_start.lock().unwrap() = true;
+            let run = started(&s).await;
+            assert_eq!((run.status, run.anomaly.as_deref()), (RunStatus::Running, Some(UNCONFIRMED)));
+            // still cut off: nothing is decided
+            let at = At::none();
+            assert_eq!(refresh_run(&s, &at, "study_seg_bench", &run.id).await.ok().unwrap().anomaly.as_deref(), Some(UNCONFIRMED));
+            *hosts.unreachable.lock().unwrap() = None;
+            if !started_there {
+                hosts.jobs.lock().unwrap().clear();
+            }
+            let got = refresh_run(&s, &at, "study_seg_bench", &run.id).await.ok().unwrap();
+            let want = if started_there { (RunStatus::Running, None) } else { (RunStatus::Failed, Some("沒有啟動")) };
+            assert_eq!((got.status, got.anomaly.as_deref()), want);
+        }
     }
 
     #[tokio::test]

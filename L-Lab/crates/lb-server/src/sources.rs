@@ -325,6 +325,7 @@ impl Host for LabEchoHost {
                     }
                 }
                 "study_note_draft" => {
+                    let _lock = crate::research::WRITE.lock().await;
                     let sid = done
                         .record
                         .get("study_id")
@@ -648,6 +649,21 @@ pub fn open_sibling_app(app_id: &str, isolated: bool) -> Result<String, String> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_study_note_waits_for_the_study_being_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let shared = crate::mock_state(None, d.join("p"), d.join("l"), d.join("w"), None).unwrap();
+        let host = super::LabEchoHost::new(shared);
+        let done = serde_json::from_value(serde_json::json!({ "function": "f", "answer": "note", "record": { "kind": "study_note_draft", "study_id": "study_seg_bench" } })).unwrap();
+        let lock = crate::research::WRITE.lock().await;
+        let turn = lore_shell::focus::Host::turn(&*host, done);
+        tokio::pin!(turn);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut turn).await.is_err());
+        drop(lock);
+        assert!(turn.await.is_ok());
+    }
+
     use super::*;
 
     #[test]

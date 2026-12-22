@@ -394,6 +394,8 @@ pub struct FakeHostBackend {
     pub jobs: Mutex<BTreeMap<String, (JobSpec, JobStatus)>>,
     /// The host does not answer: every job call is this error.
     pub unreachable: Mutex<Option<String>>,
+    /// The connection drops as a job starts: it starts, and the host is unreachable from then on.
+    pub cut_at_start: Mutex<bool>,
 }
 
 impl Default for FakeHostBackend {
@@ -432,6 +434,7 @@ impl Default for FakeHostBackend {
             keys: Mutex::new(keys),
             jobs: Default::default(),
             unreachable: Default::default(),
+            cut_at_start: Default::default(),
         }
     }
 }
@@ -743,6 +746,10 @@ impl HostBackend for FakeHostBackend {
         }
         let st = JobStatus { started_at: Some("2026-12-01T01:00:00Z".into()), log: "epoch 1\n".into(), ..Default::default() };
         jobs.insert(job.id.clone(), (job.clone(), st));
+        if *self.cut_at_start.lock().unwrap() {
+            *self.unreachable.lock().unwrap() = Some("連不上".into());
+            return Err("連不上".into());
+        }
         Ok(())
     }
 

@@ -298,7 +298,7 @@ pub async fn bind(
         lore_home::ports::register(APP_ID, addr.port());
     }
     let app = router(shared);
-    Ok((addr, async move { axum::serve(listener, app).await }))
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }
 
 // ───────────────────────────── Shared Theme Routes ─────────────────────────────
@@ -1084,6 +1084,7 @@ async fn studies_update(
     AxPath(sid): AxPath<String>,
     Json(req): Json<UpdateStudyReq>,
 ) -> Res<StudyBundle> {
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     if let Some(n) = req.name {
         let t = n.trim();
@@ -1111,6 +1112,7 @@ async fn studies_update(
 }
 
 async fn studies_delete(State(s): State<Shared>, AxPath(sid): AxPath<String>) -> Res<Value> {
+    let _w = research::WRITE.lock().await;
     s.store.delete_study(&sid)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -1165,6 +1167,7 @@ async fn study_add_plan(
     }
 
     // read again: a run may have been written while the host was being reached
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     let version = bundle.plans.last().map(|p| p.version + 1).unwrap_or(1);
     let plan = PlanVersion {
@@ -1212,6 +1215,7 @@ async fn study_add_experiment(
     if req.title.trim().is_empty() {
         return Err(ApiError::bad("請填寫實驗標題"));
     }
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     let inherited = bundle
         .experiments
@@ -1269,6 +1273,7 @@ async fn study_fork_experiment(
     AxPath((sid, eid)): AxPath<(String, String)>,
     Json(req): Json<ForkReq>,
 ) -> Res<Experiment> {
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     let parent = bundle
         .experiments
@@ -1320,6 +1325,7 @@ async fn study_add_run(
     AxPath((sid, eid)): AxPath<(String, String)>,
     Json(mut run): Json<RunRecord>,
 ) -> Res<RunRecord> {
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     let exp = bundle
         .experiments
@@ -1356,6 +1362,7 @@ async fn study_add_thought(
     if req.text.trim().is_empty() {
         return Err(ApiError::bad("請填寫觀察與反思內容"));
     }
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     let th = ThoughtRecord {
         id: format!("th_{}", bundle.thoughts.len() + 1),
@@ -1375,6 +1382,7 @@ async fn study_put_tables(
     AxPath(sid): AxPath<String>,
     Json(tables): Json<Vec<TableSpec>>,
 ) -> Res<Vec<TableSpec>> {
+    let _lock = research::WRITE.lock().await;
     let mut bundle = s.store.load_study(&sid)?;
     bundle.tables = tables.clone();
     bundle.study.updated_at = chrono::Utc::now().to_rfc3339();
@@ -2123,6 +2131,31 @@ mod tests {
         gone.address = String::new();
         shared.store.upsert_host(gone).unwrap();
         (dir, shared.clone(), router(shared))
+    }
+
+    #[tokio::test]
+    async fn every_change_of_a_study_waits_for_the_one_being_written() {
+        let (_d, _s, app) = fake();
+        let sid = "/api/studies/study_seg_bench";
+        let writes = [
+            ("PUT", sid.to_string(), json!({ "name": "n" })),
+            ("POST", format!("{sid}/plans"), json!({ "title": "t", "hypothesis": "h", "markdown": "m" })),
+            ("POST", format!("{sid}/experiments"), json!({ "title": "t" })),
+            ("POST", format!("{sid}/experiments/E1/fork"), json!({ "title": "t", "change": "c" })),
+            ("POST", format!("{sid}/experiments/E1/runs"), serde_json::to_value(&lb_core::fake::sample_study_bundle().experiments[0].runs[0]).unwrap()),
+            ("POST", format!("{sid}/thoughts"), json!({ "text": "t" })),
+            ("PUT", format!("{sid}/tables"), json!([])),
+        ];
+        for (method, uri, body) in writes {
+            let lock = research::WRITE.lock().await;
+            let request = json_req(&app, method, &uri, Some(body));
+            tokio::pin!(request);
+            let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut request).await;
+            assert!(early.is_err(), "{method} {uri} did not wait: {early:?}");
+            drop(lock);
+            let (status, v) = request.await;
+            assert_eq!(status, StatusCode::OK, "{method} {uri}: {v}");
+        }
     }
 
     #[tokio::test]
