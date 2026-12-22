@@ -241,17 +241,49 @@ needs = { json = true }
 default = "tier:fast"
 fallback = "tier:fallback-fast"
 
-# 圖表規劃: the paper's figures and tables from the record and the journal's habit (one call,
-# in parallel with 規劃題組)
+# 圖表規劃: the paper's figures and tables from the record, key value, and journal motives (deep thinking)
 [task.pc-draft-figures]
 purpose = "plan"
 agy = true
 label = "圖表規劃"
 class = "create"
 needs = { json = true }
-default = "tier:balanced"
-fallback = "tier:fallback-balanced"
-max_tokens = 8000
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 12000
+
+# 期刊圖表動機提煉: extract narrative motives & figure/table habits from venue blueprints (once per venue update)
+[task.pc-venue-float-motives]
+purpose = "plan"
+agy = true
+label = "期刊圖表動機提煉"
+class = "create"
+needs = { json = true }
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 12000
+
+# 新實驗影響評估: assess multi-file experiment additions against the paper and recommend Patch / Revise / Skeleton
+[task.pc-record-impact]
+purpose = "plan"
+agy = true
+label = "新實驗影響評估"
+class = "create"
+needs = { json = true }
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 12000
+
+# 骨架增量重整: selectively restructure affected blocks while preserving untouched paragraphs
+[task.pc-skeleton-delta]
+purpose = "plan"
+agy = true
+label = "骨架增量重整"
+class = "create"
+needs = { json = true }
+default = "tier:deep"
+fallback = "tier:fallback-strong"
+max_tokens = 16000
 
 # 深度討論: a conversation about one interview question (never material for the paper).
 # Cloud only, so no class: a class lets the shared routing add the local model, and `ask`
@@ -272,8 +304,8 @@ purpose = "plan"
 agy = true
 label = "排骨架"
 needs = { json = true }
-default = "tier:strong"
-fallback = "tier:fallback-balanced"
+default = "tier:deep"
+fallback = "tier:fallback-strong"
 # the reply is the whole paper's skeleton and its questions: a long paper passes 16000
 max_tokens = 32000
 

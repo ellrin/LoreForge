@@ -1959,8 +1959,28 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
         let t0 = std::time::Instant::now();
         let sess = match Session::load_in(&c.draft_dir) { Ok(x) => x, Err(_) => return };
         let venue = topaper::venue_of(&c);
-        let targets = venue.profile.as_ref().map(|p| p.float_targets());
-        let floats = venue.profile.as_ref().map(|p| p.floats_block()).unwrap_or_default();
+        let bp_pack = meta::read_meta(&c.dir)
+            .journal
+            .as_deref()
+            .filter(|j| !j.trim().is_empty())
+            .map(|j| pc_core::venue_blueprints::load(&c.ws, j));
+        let targets = venue.profile.as_ref().map(|p| p.float_targets()).or_else(|| {
+            bp_pack.as_ref().filter(|p| p.float_motives.papers_analyzed > 0).map(|p| {
+                let b = &p.float_motives.bounds;
+                (b.total_figures, b.tables)
+            })
+        });
+        let mut floats = venue.profile.as_ref().map(|p| p.floats_block()).unwrap_or_default();
+        if !venue.blueprints.is_empty() {
+            floats.push('\n');
+            floats.push_str(&venue.blueprints);
+        } else if let Some(pack) = bp_pack.as_ref() {
+            let mot = pc_core::venue_blueprints::motives_prompt_block(pack);
+            if !mot.is_empty() {
+                floats.push('\n');
+                floats.push_str(&mot);
+            }
+        }
         let (_, mtext) = material_of(&c);
         let context = dp::context(&c.key_value, &sess, &mtext) + &metrics::guidance(&c, &sess);
         let prompt = pc_core::draft::figures::prompt(&context, &floats, targets);
@@ -1994,6 +2014,7 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
                         it.status = o.status;
                         it.own = o.own.clone();
                         it.chosen = o.chosen.filter(|k| *k < it.options.len());
+                        it.author_requested = o.author_requested;
                     }
                 }
                 plan.items = items;
@@ -2008,6 +2029,12 @@ fn spawn_figures_with(s: &Shared, c: &Ctx, mref: Option<String>) {
         autofloats::review_plots(&mut now);
         if !now.claims.is_empty() {
             pc_core::draft::figures::reconcile(&mut now);
+        }
+        if let Some(fp) = &now.figures {
+            let mut tlist = pc_core::todos::load(&c.dir);
+            if pc_core::todos::sync_from_figure_plan(&mut tlist, fp, &pc_core::review::now()) > 0 {
+                let _ = pc_core::todos::save(&c.dir, &tlist);
+            }
         }
         let _ = now.save_in(&c.draft_dir);
     });
@@ -4750,8 +4777,10 @@ mod tests {
         assert_eq!(t.task["pc-draft-revise"].fallback.as_deref().map(res).as_deref(), Some("claude:sonnet"));
         assert_eq!(res(&t.task["pc-draft-plan"].default), "agy:gemini-4-hydrogen-medium");
         assert_eq!(t.task["pc-draft-plan"].fallback.as_deref().map(res).as_deref(), Some("claude:sonnet"));
-        assert_eq!(res(&t.task["pc-draft-figures"].default), "agy:gemini-4-hydrogen-medium");
-        assert_eq!(t.task["pc-draft-figures"].fallback.as_deref().map(res).as_deref(), Some("claude:sonnet"));
+        assert_eq!(res(&t.task["pc-draft-figures"].default), "agy:gemini-4-neon-medium", "圖表規劃 via tier:deep");
+        assert_eq!(t.task["pc-draft-figures"].fallback.as_deref().map(res).as_deref(), Some("claude:opus"));
+        assert_eq!(res(&t.task["pc-draft-skeleton"].default), "agy:gemini-4-neon-medium", "骨架規劃 via tier:deep");
+        assert_eq!(res(&t.task["pc-record-impact"].default), "agy:gemini-4-neon-medium", "新結果影響評估 via tier:deep");
         assert_eq!(res(&t.task["pc-draft-candidates"].default), "agy:gemini-4-neon-medium", "預想選項 via tier:deep");
         for id in ["pc-draft-claims", "pc-draft-review", "pc-draft-outline"] {
             assert_eq!(res(&t.task[id].default), "agy:gemini-4-hydrogen-medium", "{id}");

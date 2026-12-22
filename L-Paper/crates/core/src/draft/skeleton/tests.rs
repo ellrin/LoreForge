@@ -130,7 +130,7 @@ fn undo_restores_structure_but_keeps_what_was_written_meanwhile() {
     sk.apply(Op::Move { id: "p1".into(), to: "b2".into(), at: None, reason: "r".into() }).unwrap();
     // a fill lands on p1 after the move
     let p = sk.para_mut("p1").unwrap();
-    p.points.push(Point { text: "來自回答".into(), from: Some("q1".into()) });
+    p.points.push(Point { text: "來自回答".into(), from: Some("q1".into()), ..Default::default() });
     p.settle_state();
     sk.apply(Op::Undo).unwrap();
     assert_eq!(sk.order(), ["p1", "p2", "p3", "p4", "p5"], "back where it was");
@@ -141,7 +141,7 @@ fn undo_restores_structure_but_keeps_what_was_written_meanwhile() {
     // an edit's undo restores only the fields it changed
     let f = |v: serde_json::Value| v.as_object().unwrap().clone();
     sk.apply(Op::Edit { id: "p2".into(), fields: f(serde_json::json!({ "say": "改過" })) }).unwrap();
-    sk.para_mut("p2").unwrap().points.push(Point { text: "背景".into(), from: Some("q2".into()) });
+    sk.para_mut("p2").unwrap().points.push(Point { text: "背景".into(), from: Some("q2".into()), ..Default::default() });
     sk.apply(Op::Undo).unwrap();
     let p = sk.para("p2").unwrap();
     assert_eq!(p.say, "B 對 C");
@@ -374,42 +374,43 @@ fn inventory_comes_from_the_record_and_the_figure_plan() {
     let s = recorded();
     let fresh = inventory::fresh(&s, &[("eq:loss".into(), "損失函數".into())]);
     let kinds: Vec<(&str, &str, &str, bool)> = fresh.iter().map(|(src, i)| (src.as_str(), i.kind.as_str(), i.label.as_str(), i.keep)).collect();
+    // Unclaimed ResultTable R2 is kept in unused_tables rather than auto-spawning a paper table.
     assert_eq!(
         kinds,
         [
             ("fig:T1", "table", "tab:main", true),
             ("fig:F1", "flow", "fig:overview", true),
             ("fig:F2", "figure", "fig:cut", false),
-            ("tab:R2", "table", "tab:external-set", true),
             ("exp:E1", "finding", "", true),
             ("thought:H1", "finding", "", true),
             ("eq:eq:loss", "equation", "eq:loss", true),
         ]
     );
+    assert_eq!(inventory::unused_tables(&s).iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["R2"]);
     assert_eq!(fresh[0].1.evidence, ["R1"], "an id the record does not have is dropped");
-    assert_eq!(fresh[5].1.evidence, ["H1", "E1"]);
+    assert_eq!(fresh[4].1.evidence, ["H1", "E1"]);
     let mut sk = Skeleton::default();
     inventory::merge(&mut sk, fresh.clone());
-    assert_eq!(sk.inventory.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["v1", "v2", "v3", "v4", "v5", "v6", "v7"]);
+    assert_eq!(sk.inventory.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["v1", "v2", "v3", "v4", "v5", "v6"]);
     // the same list again: same ids
     inventory::merge(&mut sk, fresh.clone());
-    assert_eq!(sk.inventory.len(), 7);
-    assert_eq!(sk.inventory[6].id, "v7");
+    assert_eq!(sk.inventory.len(), 6);
+    assert_eq!(sk.inventory[5].id, "v6");
     // the author chooses, adds an algorithm; a later record change adds one item and drops one
-    inventory::choose(&mut sk, &["v1".into(), "v5".into()], vec![inventory::Added { kind: "algorithm".into(), title: "Training loop".into(), note: "".into() }, inventory::Added { kind: "figure".into(), title: "失敗案例".into(), note: "作者新增".into() }]).unwrap();
+    inventory::choose(&mut sk, &["v1".into(), "v4".into()], vec![inventory::Added { kind: "algorithm".into(), title: "Training loop".into(), note: "".into() }, inventory::Added { kind: "figure".into(), title: "失敗案例".into(), note: "作者新增".into() }]).unwrap();
     let alg = sk.inventory.iter().find(|i| i.kind == "algorithm").unwrap();
-    assert_eq!((alg.id.as_str(), alg.label.as_str(), alg.tool.as_str(), alg.by_author, alg.pending, alg.keep), ("v8", "alg:training-loop", "algorithm", true, true, true));
-    assert_eq!(sk.inventory.iter().find(|i| i.id == "v9").unwrap().label, "fig:v9", "a Chinese title: the id as the label");
+    assert_eq!((alg.id.as_str(), alg.label.as_str(), alg.tool.as_str(), alg.by_author, alg.pending, alg.keep), ("v7", "alg:training-loop", "algorithm", true, true, true));
+    assert_eq!(sk.inventory.iter().find(|i| i.id == "v8").unwrap().label, "fig:v8", "a Chinese title: the id as the label");
     assert!(inventory::choose(&mut sk, &[], vec![inventory::Added { kind: "poem".into(), title: "x".into(), note: "".into() }]).is_err());
     let mut s2 = s.clone();
     s2.thoughts.clear();
     s2.experiments.push(crate::draft::session::Experiment { id: "E3".into(), title: "Ablation".into(), result: "-0.02".into(), ..Default::default() });
     let keep_before: Vec<(String, bool)> = sk.inventory.iter().map(|i| (i.id.clone(), i.keep)).collect();
     inventory::merge(&mut sk, inventory::fresh(&s2, &[("eq:loss".into(), "損失函數".into())]));
-    assert!(sk.inventory.iter().all(|i| i.id != "v6"), "the thought is gone from the record");
+    assert!(sk.inventory.iter().all(|i| i.id != "v5"), "the thought is gone from the record");
     let new = sk.inventory.iter().find(|i| i.title == "Ablation").unwrap();
-    assert_eq!(new.id, "v10");
-    for (id, keep) in keep_before.iter().filter(|(id, _)| id != "v6") {
+    assert_eq!(new.id, "v9");
+    for (id, keep) in keep_before.iter().filter(|(id, _)| id != "v5") {
         assert_eq!(sk.inventory.iter().find(|i| &i.id == id).unwrap().keep, *keep, "{id}: the author's choice stays");
     }
     let b = inventory::block(&sk);
@@ -431,6 +432,7 @@ fn plot_claimed_result_table_does_not_spawn_duplicate_auto_table() {
         ResultTable { id: "R1".into(), caption: "External evaluation".into(), ..Default::default() },
         ResultTable { id: "R2".into(), caption: "Unplottable summary".into(), ..Default::default() },
         ResultTable { id: "R3".into(), caption: "Removed plot data".into(), ..Default::default() },
+        ResultTable { id: "R4".into(), caption: "Already inserted table".into(), inserted: true, ..Default::default() },
     ];
     s.figures = Some(FigurePlan {
         items: vec![
@@ -442,9 +444,16 @@ fn plot_claimed_result_table_does_not_spawn_duplicate_auto_table() {
     });
     let fresh = inventory::fresh(&s, &[]);
     let srcs: Vec<&str> = fresh.iter().map(|(src, _)| src.as_str()).collect();
-    assert!(!srcs.contains(&"tab:R1"), "R1 is claimed by kept plottable figure F1: {srcs:?}");
-    assert!(srcs.contains(&"tab:R2"), "R2's plot failed plot_review so fallback table must stay: {srcs:?}");
-    assert!(srcs.contains(&"tab:R3"), "R3's plot was removed so fallback table must stay: {srcs:?}");
+    assert!(!srcs.contains(&"tab:R1"), "R1 is claimed by kept figure F1: {srcs:?}");
+    assert!(!srcs.contains(&"tab:R2"), "F2 stays kept (pending) so R2 must not auto-spawn a table: {srcs:?}");
+    assert!(!srcs.contains(&"tab:R3"), "unallocated R3 stays in unused_tables instead of auto-spawning a paper table: {srcs:?}");
+    assert!(srcs.contains(&"tab:R4"), "already-inserted R4 stays in inventory: {srcs:?}");
+    // F2 stays kept with pending = true even though plot_review is Some
+    let f2 = fresh.iter().find(|(src, _)| src == "fig:F2").map(|(_, inv)| inv).unwrap();
+    assert!(f2.keep && f2.pending, "awaiting/unplottable figure stays kept and marked pending");
+    // Unallocated R3 is exposed cleanly in unused_tables
+    let unused = inventory::unused_tables(&s);
+    assert_eq!(unused.iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["R3"]);
 }
 
 fn known() -> plan::Known {
@@ -495,7 +504,7 @@ fn a_plan_is_checked_by_code() {
     let x1 = &p.sections[1].blocks[0].paras[0];
     assert_eq!(x1.id, "p1");
     assert_eq!((x1.floats.clone(), x1.cites.clone(), x1.sources.clone(), x1.pending.clone()), (vec!["tab:main".to_string()], vec!["lee2020".to_string()], vec!["E1".to_string()], vec!["P1".to_string()]));
-    assert_eq!(x1.points, [Point { text: "A 0.91，B 0.87".into(), from: None }]);
+    assert_eq!(x1.points, [Point { id: "pt1".into(), text: "A 0.91，B 0.87".into(), from: None, ..Default::default() }]);
     assert_eq!(x1.state, State::Points, "a paragraph with points starts in points");
     assert_eq!(p.sections[1].blocks[0].paras[1].state, State::Outline);
     assert_eq!(p.uses.get("p1").unwrap(), &vec!["g1".to_string()]);
@@ -579,7 +588,7 @@ fn fill(points: &[&str], conclusion: &str, follow: Option<&str>) -> plan::FillRe
 #[test]
 fn a_fill_lands_where_the_paragraph_is_now() {
     let mut sk = small();
-    sk.para_mut("p3").unwrap().points.push(Point { text: "planner".into(), from: None });
+    sk.para_mut("p3").unwrap().points.push(Point { text: "planner".into(), from: None, ..Default::default() });
     let q = answered(&mut sk, "p3", "兩邊資料來源不同");
     sk.para_mut("p3").unwrap().busy = Some("fill".into());
     // the author moves the paragraph while the fill runs
@@ -781,7 +790,7 @@ fn the_later_steps_read_the_skeleton() {
     let mut sk = small();
     sk.sections.insert(0, Section { id: "s3".into(), title: "Related work".into(), role: "related".into(), blocks: vec![Block { id: "b9".into(), title: "前人".into(), paras: vec![para("p9", "前人做法")], ..Default::default() }] });
     sk.para_mut("p1").unwrap().text = "Method A was better.".into();
-    sk.para_mut("p1").unwrap().points.push(Point { text: "0.91".into(), from: None });
+    sk.para_mut("p1").unwrap().points.push(Point { text: "0.91".into(), from: None, ..Default::default() });
     sk.para_mut("p4").unwrap().text = "The prior helps \\pendingdep{P1}.".into();
     s.drafts.push(DraftSection { section: "Abstract".into(), paras: vec![DraftPara { para: "abs".into(), text: "We compare.".into(), ..Default::default() }], ..Default::default() });
     s.drafts.push(DraftSection { section: "Results".into(), paras: vec![DraftPara { para: "old".into(), text: "Old.".into(), ..Default::default() }], ..Default::default() });

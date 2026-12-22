@@ -39,7 +39,12 @@ pub fn schema() -> Value {
         ("key", json_string()),
         ("kind", json_string()),
         ("say", json_string()),
-        ("points", strings()),
+        ("points", json_array(json_object(&[
+            ("text", json_string()),
+            ("detail", json_string()),
+            ("floats", strings()),
+            ("sources", strings()),
+        ]))),
         ("link_prev", json_string()),
         ("link_next", json_string()),
         ("floats", strings()),
@@ -197,14 +202,14 @@ one) and Conclusion. Return the sections in PAPER order (Introduction first).\n\
 Rules:\n\
 1. Section `role`: introduction, related, methods, results, discussion, conclusion or other. `title` = the section title \
 in English (the journal's wording when given).\n\
-2. Block: `key` (b1, b2 … yours), `title` and `purpose` for the author (what the reader knows after it), `heading` = a concise English \\subsection heading (2–6 words, e.g. \"Datasets and Preprocessing\", \"Network Architecture\", \"Loss Function\", \"Ablation Study\", \"Limitations\") when a section has >= 2 blocks (\"\" for Introduction, Conclusion, or single-block sections; must be English, never identical to the section title; when a section—especially Methods, Results, or Discussion—has >= 2 blocks, EVERY block in that section MUST have a non-empty, distinct English heading so later architecture/experiment blocks never fall under an earlier subsection), `of` = the key of \
+2. Block: `key` (b1, b2 … yours), `title` (concise 4–8 Chinese characters, max 12, naming the sub-group) and `purpose` (compact rationale stored in the detail drawer), `heading` = a concise English \\subsection heading (2–6 words, e.g. \"Datasets and Preprocessing\", \"Network Architecture\", \"Loss Function\", \"Ablation Study\", \"Limitations\") when a section has >= 2 blocks (\"\" for Introduction, Conclusion, or single-block sections; must be English, never identical to the section title; when a section—especially Methods, Results, or Discussion—has >= 2 blocks, EVERY block in that section MUST have a non-empty, distinct English heading so later architecture/experiment blocks never fall under an earlier subsection), `of` = the key of \
 the block or paragraph it expands (a Discussion block that explains a Results block), else \"\".\n\
-3. Paragraph: `key` (x1, x2 … yours, unique), `kind` = one of the author's paragraph types from the style notes when one \
-fits, else \"\"; `say` = what it says in one line; `points` = what the record ALREADY supports for it, short lines, numbers \
-copied exactly as the record has them, each backed by an id in `sources` ([] when the record has nothing for it); \
+3. Paragraph (scannable folder-tree style — SHORT text on screen): `key` (x1, x2 … yours, unique), `kind` = one of the author's paragraph types from the style notes when one \
+fits, else \"\"; `say` = ultra-concise paragraph headline (6–14 Chinese characters, max 16, stating topic + claim/intent, e.g. \"缺漏讓誤報變多\" or \"方法整體流程\"); \
+`points` = 2–5 numbered action steps for this paragraph, each 8–18 Chinese characters (max 24), verb-first naming concrete objects (e.g. \"指出感測常中斷的瓶頸\", \"帶出公開資料集 A\", \"畫流程圖，描述主要方法\", \"比較不同資料規模下的表現差距\"), NEVER vague filler like \"介紹背景\"; ONLY include facts and numbers already supported by the record (copy numbers verbatim; NEVER fabricate results or pre-write unverified conclusions for awaiting/pending floats — for pending paragraphs, write framing/procedural steps only and leave `sources` empty or list `P…`); each item in `points` is `{{\"text\":\"…\",\"detail\":\"…\",\"floats\":[\"fig:…\"],\"sources\":[\"E1\"]}}` (use empty `\"\"` / `[]` when no extra detail, float, or record source applies to that step); \
 `link_prev` / `link_next` = in a few words how it follows the paragraph before and what it hands to the next (\"\" at the \
-ends of the paper); `floats` = labels of the author's list below that it presents (each label presented once, where its \
-result is read; a workflow figure in Methods); `cites` = keys of the paper's references it cites (only keys listed, \
+ends of the paper; kept in the detail layer); `floats` = labels of the author's list below that it presents (each label presented once, where its \
+result is read; a workflow figure in Methods; a comparison figure in Related Work when planned); `cites` = keys of the paper's references it cites (only keys listed, \
 within the author's note on each reference); `sources` = record ids it draws on (E…, T…, H…, R…, P…; only ids listed); \
 `pending` = pending result ids (P…) whose value it states or concludes from; `answers` = ids of the interview groups whose \
 answers it uses (only when interview answers are listed, else []); `keywords` = 2 to 4 concise English retrieval keywords \
@@ -266,6 +271,21 @@ struct RawBlock {
     paras: Vec<RawPara>,
 }
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawPoint {
+    Text(String),
+    Obj {
+        text: String,
+        #[serde(default)]
+        detail: String,
+        #[serde(default)]
+        floats: Vec<String>,
+        #[serde(default)]
+        sources: Vec<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
 struct RawPara {
     #[serde(default)]
     key: String,
@@ -274,7 +294,7 @@ struct RawPara {
     #[serde(default)]
     say: String,
     #[serde(default)]
-    points: Vec<String>,
+    points: Vec<RawPoint>,
     #[serde(default)]
     link_prev: String,
     #[serde(default)]
@@ -426,20 +446,56 @@ pub fn parse(reply: &str, known: &Known, sk: &mut Skeleton) -> Result<Planned, S
                         break;
                     }
                 }
+                let mut para_floats = keep(rp.floats, &known.labels);
+                let mut para_sources = sources;
+                let mut points: Vec<Point> = vec![];
+                for raw_pt in rp.points {
+                    let (text, detail, pt_floats, pt_sources) = match raw_pt {
+                        RawPoint::Text(t) => (t.trim().to_string(), String::new(), vec![], vec![]),
+                        RawPoint::Obj { text, detail, floats, sources } => (
+                            text.trim().to_string(),
+                            detail.trim().to_string(),
+                            keep(floats, &known.labels),
+                            keep(sources, &known.sources),
+                        ),
+                    };
+                    if text.is_empty() {
+                        continue;
+                    }
+                    for fl in &pt_floats {
+                        if !para_floats.contains(fl) {
+                            para_floats.push(fl.clone());
+                        }
+                    }
+                    for src in &pt_sources {
+                        if !para_sources.contains(src) {
+                            para_sources.push(src.clone());
+                        }
+                    }
+                    points.push(Point {
+                        id: sk.new_id("pt"),
+                        text,
+                        detail,
+                        floats: pt_floats,
+                        sources: pt_sources,
+                        from: None,
+                    });
+                }
                 let mut p = Para {
                     id: sk.new_id("p"),
                     kind: rp.kind.trim().to_string(),
                     say: rp.say.trim().to_string(),
-                    points: rp.points.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).map(|text| Point { text, from: None }).collect(),
+                    points,
                     link_prev: rp.link_prev.trim().to_string(),
                     link_next: rp.link_next.trim().to_string(),
-                    floats: keep(rp.floats, &known.labels),
+                    floats: para_floats,
                     cites: keep(rp.cites, &known.cites),
-                    sources,
+                    sources: para_sources,
                     pending: keep(rp.pending, &known.pending),
                     keywords,
                     ..Default::default()
                 };
+                p.evidence_ids = collect_evidence_ids(&p);
                 p.settle_state();
                 let used = keep(rp.answers, &known.groups);
                 if !used.is_empty() {
@@ -880,7 +936,7 @@ pub fn apply_fill_with_cites(sk: &mut Skeleton, thread: &str, r: FillReply, ids:
     if let Some(p) = target.as_deref().and_then(|id| sk.para_mut(id)) {
         p.points.retain(|x| x.from.as_deref() != Some(thread));
         let grew = !points.is_empty();
-        p.points.extend(points.into_iter().map(|text| Point { text, from: Some(thread.to_string()) }));
+        p.points.extend(points.into_iter().map(|text| Point { text, from: Some(thread.to_string()), ..Default::default() }));
         for k in r.add_cites {
             let k = k.trim().to_string();
             if known_cites.contains(&k) && !p.cites.contains(&k) {

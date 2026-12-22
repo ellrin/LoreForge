@@ -1660,6 +1660,18 @@ fn distinct_panels(spec: &mut lore_plot::Spec) {
     }
 }
 
+/// Deterministic FNV-1a fingerprint of the numeric plot tables so `generate_plot_pdf` detects
+/// when underlying experimental results changed and re-renders while preserving author style.
+fn evidence_fingerprint(tables: &BTreeMap<String, lore_plot::Table>) -> String {
+    let json = serde_json::to_string(tables).unwrap_or_default();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in json.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
 async fn generate_plot_pdf(
     s: &Shared,
     sess: &Session,
@@ -1669,14 +1681,32 @@ async fn generate_plot_pdf(
     caption: &str,
     stem: &str,
 ) -> Result<(String, String), String> {
+    let fp = evidence_fingerprint(tables);
     let existing = dir.join("figures").join(format!("{stem}.pdf"));
+    let mut preserved_style: Option<String> = None;
+    let mut preserved_set: BTreeMap<String, Value> = BTreeMap::new();
     if is_valid_pdf(&existing) {
         let side = existing.with_extension("plot.json");
         let raw = std::fs::read_to_string(&side).map_err(|_| "已有 PDF 缺少可驗證的圖表規格，已保留原檔")?;
         let spec = lore_plot::Spec::from_json(&raw).map_err(|e| e.to_string())?;
-        lore_plot::publication::check(&spec)?;
-        let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
-        return Ok((format!("figures/{stem}.pdf"), bound));
+        let same_hash = spec
+            .set
+            .get("_evidence_hash")
+            .and_then(Value::as_str)
+            .is_some_and(|h| h == fp);
+        let same_data = !spec.data.is_empty() && spec.data == *tables;
+        if same_hash || same_data {
+            lore_plot::publication::check(&spec)?;
+            let bound = plot_caption::comparison(&spec)?.unwrap_or_else(|| caption.to_owned());
+            return Ok((format!("figures/{stem}.pdf"), bound));
+        }
+        // Underlying numeric data changed: preserve the author's visual style/settings and re-render.
+        preserved_style = spec.style.clone();
+        for (k, v) in &spec.set {
+            if k != "_evidence_hash" {
+                preserved_set.insert(k.clone(), v.clone());
+            }
+        }
     }
 
     let home = crate::loreforge_home();
@@ -1718,11 +1748,16 @@ async fn generate_plot_pdf(
     };
 
     let (mut spec, _engine) = lore_plot::propose::propose(&AutoPlotLlm(s.clone()), &ask).await?;
-    // Honour the selected paper style. A proposal cannot lift the physical
-    // width limit of the author's style or silently switch to the slide preset.
-    spec.style = Some(current.clone());
+    // Honour the selected paper style (or the author's preserved style on data refresh).
+    // A proposal cannot lift the physical width limit of the author's style or silently switch to the slide preset.
+    let active_style = preserved_style.unwrap_or_else(|| current.clone());
+    spec.style = Some(active_style.clone());
+    for (k, v) in preserved_set {
+        spec.set.insert(k, v);
+    }
+    spec.set.insert("_evidence_hash".into(), serde_json::json!(fp));
     if let Some(limit) = styles_val["styles"].as_array().into_iter().flatten()
-        .find(|s| s["id"] == current).and_then(|s| s["bars"]["max_mm"].as_f64())
+        .find(|s| s["id"] == active_style).and_then(|s| s["bars"]["max_mm"].as_f64())
         .filter(|x| *x > 0.)
     {
         spec.set.insert("bars.max_mm".into(), serde_json::json!(limit));
@@ -1955,8 +1990,76 @@ fn is_plot_table_duplicate(cand_key: &str, cand: &lore_plot::Table, materialized
     false
 }
 
+/// True when a planned plot provides a distinct complementary visual/statistical reading task
+/// even if its underlying numbers come from the same `ResultTable` as a materialized table:
+/// - author explicitly requested/locked it (`author_requested`),
+/// - declared as complementary (`!complements.is_empty()`),
+/// - reading task / motive is trend, spread/distribution, subgroup, delta, uncertainty, or trade-off,
+/// - or the data carries >= 3 ordered/grouped rows with intervals or multiple metrics for visual comparison.
+fn has_word_ci(haystack: &str, word: &str) -> bool {
+    if word.contains(' ') || word.contains('-') {
+        return haystack.contains(word);
+    }
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == word)
+}
+
+pub(crate) fn is_complementary_plot(it: &PlannedFloat, cand: &lore_plot::Table) -> bool {
+    if it.author_requested || !it.complements.is_empty() {
+        return true;
+    }
+    let task = it.reading_task.to_ascii_lowercase();
+    let motive = it.motive.to_ascii_lowercase();
+    if matches!(
+        task.as_str(),
+        "trend" | "spread" | "distribution" | "subgroup" | "delta" | "tradeoff" | "uncertainty"
+    ) || matches!(
+        motive.as_str(),
+        "trend"
+            | "trend_scaling"
+            | "distribution"
+            | "distribution_error"
+            | "subgroup"
+            | "subgroup_generalization"
+            | "ablation"
+            | "correlation"
+            | "tradeoff_pareto"
+            | "error_analysis"
+    ) {
+        return true;
+    }
+    let hint = format!("{} {} {}", it.title, it.caption, it.rendering()).to_ascii_lowercase();
+    let has_visual_cue = [
+        "trend", "curve", "line", "sweep", "sensitivity", "epoch", "shot", "delta", "drop", "gain",
+        "ablation", "subgroup", "stratified", "boxplot", "box plot", "violin", "scatter", "trade-off", "tradeoff",
+        "distribution", "error bar", "confidence interval", "ci", "趨勢", "折線", "分佈", "分布",
+        "分組", "子群", "差值", "消融", "誤差棒", "信賴區間", "箱型", "散點", "取捨",
+    ]
+    .iter()
+    .any(|kw| has_word_ci(&hint, kw));
+    if has_visual_cue && cand.rows.len() >= 3 {
+        return true;
+    }
+    false
+}
+
+/// Filter out candidate plot tables that purely duplicate already-materialized LaTeX tables
+/// WITHOUT adding a complementary visual/statistical reading task.
+fn filter_non_duplicate_plot_tables_for(
+    it: &PlannedFloat,
+    raw_tables: BTreeMap<String, lore_plot::Table>,
+    materialized: &[MaterializedTableSig],
+) -> BTreeMap<String, lore_plot::Table> {
+    raw_tables
+        .into_iter()
+        .filter(|(k, pt)| is_complementary_plot(it, pt) || !is_plot_table_duplicate(k, pt, materialized))
+        .collect()
+}
+
 /// Filter out candidate plot tables that purely duplicate already-materialized LaTeX tables.
 /// A match in another caption does not change the evidence this figure cites.
+#[cfg_attr(not(test), allow(dead_code))]
 fn filter_non_duplicate_plot_tables(
     raw_tables: BTreeMap<String, lore_plot::Table>,
     materialized: &[MaterializedTableSig],
@@ -2624,7 +2727,7 @@ pub(crate) async fn materialize_figures_in(
             continue;
         }
 
-        let plot_tables = filter_non_duplicate_plot_tables(raw_plot_tables, &materialized_tables);
+        let plot_tables = filter_non_duplicate_plot_tables_for(&enriched, raw_plot_tables, &materialized_tables);
         if plot_tables.is_empty() {
             let msg = format!(
                 "Skipping redundant plot {} — its data duplicates an already-materialized table with no additional metric/breakdown/interval.",
@@ -2672,6 +2775,43 @@ pub(crate) async fn materialize_figures_in(
 /// Materialize planned tables and figures for a draft context (`draft.rs` / `topaper.rs`).
 pub(super) async fn materialize_figures(s: &crate::Shared, c: &super::Ctx, sess: &Session) -> MaterializeReport {
     materialize_figures_in(s, &c.dir, Some(&c.ws), sess).await
+}
+
+/// Generate a single data plot PDF and return `(rel_pdf_path, latex_figure_block)` for the
+/// multi-file result intake flow (`result_intake.rs`). Checks `renderable()` / `review_tables()`
+/// and never fabricates numbers when no numeric table exists for the requested plot.
+pub(crate) async fn generate_plot_block_for_intake(
+    s: &Shared,
+    sess: &Session,
+    dir: &Path,
+    it: &PlannedFloat,
+    cap_above: bool,
+) -> Result<(String, String), String> {
+    if !it.renderable() {
+        return Err("此圖目前為待補或尚未通過繪圖檢查".into());
+    }
+    let raw_tables = plot_tables_for(sess, it);
+    if raw_tables.is_empty() {
+        return Err("目前沒有可供繪圖的數值表格資料".into());
+    }
+    if let Some(reason) = review_tables(&raw_tables) {
+        return Err(format!("資料尚未達繪圖門檻：{reason}"));
+    }
+    let slug_src = it.label.split_once(':').map_or(it.label.as_str(), |(_, n)| n);
+    let stem = lore_plot::figure::stem_of(slug_src);
+    let caption = if !it.caption.trim().is_empty() {
+        it.caption.trim().to_string()
+    } else if !it.title.trim().is_empty() {
+        it.title.trim().to_string()
+    } else {
+        it.label.clone()
+    };
+    let (rel_pdf, bound) = generate_plot_pdf(s, sess, dir, &raw_tables, it, &caption, &stem).await?;
+    let caption_tex = lore_notation::unicode::prose_to_latex(&bound);
+    let block = lore_plot::figure::figure_block(&rel_pdf, &caption_tex, &it.label, cap_above);
+    pc_core::paper::ensure_packages(dir, &["graphicx".to_string()])
+        .map_err(|e| format!("補入 graphicx 套件失敗：{e}"))?;
+    Ok((rel_pdf, block))
 }
 
 /// `POST /api/papers/{name}/draft/materialize-floats`: batch-materialize all planned tables and
@@ -2733,18 +2873,20 @@ mod tests {
         s.figures=Some(dfig::FigurePlan{items:vec![item],..Default::default()});
         let before=serde_json::to_value(&s).unwrap();
         review_plots(&mut s);
-        assert!(dfig::outline_block(&s).is_empty());
-        assert!(collect_planned_floats(&s).is_empty());
+        // Decoupled kept() vs renderable(): under-populated charts stay kept as pending awaiting
+        // slots in inventory/outline instead of being silently dropped, while renderable() stays false.
+        let plan_item = &s.figures.as_ref().unwrap().items[0];
+        assert!(plan_item.kept() && !plan_item.renderable());
         let inv=inventory::fresh(&s,&[]);
         let f=&inv.iter().find(|(_,i)|i.label=="fig:result").unwrap().1;
-        assert!(!f.keep && !f.note.is_empty());
+        assert!(f.keep && f.pending && !f.note.is_empty());
         assert_eq!(before,serde_json::to_value(&s).unwrap());
         s.tables[0].rows[2][1]="4".into();
         review_plots(&mut s);
-        assert!(dfig::outline_block(&s).is_empty());
-        assert!(collect_planned_floats(&s).is_empty());
+        assert!(!s.figures.as_ref().unwrap().items[0].renderable());
         s.tables[0].rows.push(vec!["D".into(),"5".into(),"[4, 6]".into()]);
         review_plots(&mut s);
+        assert!(s.figures.as_ref().unwrap().items[0].renderable());
         assert!(dfig::outline_block(&s).contains("fig:result"));
         assert_eq!(collect_planned_floats(&s).len(),1);
     }
@@ -3362,5 +3504,58 @@ end"#.to_string();
 
         let pt = result_table_to_plot_table(&rt, &[]).expect("plot table built");
         assert!(!pt.columns.iter().any(|c| c.to_ascii_lowercase().contains("seed deltas")), "{:?}", pt.columns);
+    }
+
+    #[test]
+    fn complementary_plot_sharing_table_values_is_not_skipped() {
+        let rt = ResultTable {
+            id: "R1".into(),
+            caption: "Subgroup Dice comparison".into(),
+            columns: vec!["Group".into(), "Dice".into()],
+            rows: vec![
+                vec!["Small".into(), "0.80 ± 0.02".into()],
+                vec!["Medium".into(), "0.86 ± 0.02".into()],
+                vec!["Large".into(), "0.92 ± 0.02".into()],
+            ],
+            ..Default::default()
+        };
+        let pt = result_table_to_plot_table(&rt, &[]).unwrap();
+        let mat = vec![MaterializedTableSig {
+            id: "r1".into(),
+            caption_tokens: tokenize(&rt.caption),
+            plot_table: pt.clone(),
+        }];
+        let mut raw = BTreeMap::new();
+        raw.insert("R1".into(), pt);
+
+        // Plain duplicate with no complementary motive/task/author flag is still filtered
+        let plain = PlannedFloat {
+            id: "F9".into(),
+            kind: "figure".into(),
+            label: "fig:dup".into(),
+            title: "重複數字".into(),
+            tool: "plot".into(),
+            ..Default::default()
+        };
+        assert!(filter_non_duplicate_plot_tables_for(&plain, raw.clone(), &mat).is_empty());
+
+        // Complementary subgroup / trend / ablation plot sharing R1 is preserved
+        let comp = PlannedFloat {
+            id: "F2".into(),
+            kind: "figure".into(),
+            label: "fig:subgroup".into(),
+            title: "病灶大小分組比較圖".into(),
+            motive: "subgroup".into(),
+            reading_task: "subgroup".into(),
+            complements: vec!["tab:main".into()],
+            tool: "plot".into(),
+            ..Default::default()
+        };
+        let kept = filter_non_duplicate_plot_tables_for(&comp, raw.clone(), &mat);
+        assert_eq!(kept.len(), 1, "complementary plot sharing R1 must survive deduplication");
+
+        // Author-requested plot is never dropped
+        let req = PlannedFloat { author_requested: true, ..plain };
+        assert_eq!(filter_non_duplicate_plot_tables_for(&req, raw, &mat).len(), 1);
     }
 }

@@ -22,6 +22,7 @@ Field names are snake_case. Ids are stable for the life of the skeleton and neve
   "can_undo": true,
   "targets": { "figure": [4, 7], "table": [2, 4], "equation": [3, 10] },   // the journal's habit, or null
   "inventory": [ Inv ],
+  "unused_results": [ UnusedResult ],   // optional: unallocated ResultTables in the evidence layer
   "sections": [ Section ],
   "threads": [ Thread ],        // in the order they are asked
   "next": "q7"                  // the open thread to show now, or null
@@ -35,7 +36,8 @@ Field names are snake_case. Ids are stable for the life of the skeleton and neve
   "evidence": ["E2", "T3"],             // record ids that exist
   "label": "tab:main",                  // what the text \ref's ("" for a finding)
   "keep": true, "by_author": false, "pending": false,
-  "tool": "table|plot|flow|image|equation|algorithm|" }
+  "tool": "table|plot|flow|image|equation|algorithm|",
+  "motive": "main_value", "readiness": "ready|partial|awaiting|conflict", "author_locked": false }
 
 // Section
 { "id": "s3", "title": "Results", "role": "results",   // introduction|related|methods|results|discussion|conclusion|other
@@ -48,11 +50,14 @@ Field names are snake_case. Ids are stable for the life of the skeleton and neve
 
 // Para
 { "id": "p9", "kind": "Results key result",   // a paragraph type of the author's style, or ""
-  "say": "A 對 B：…",                          // what it says, one line
-  "points": [ { "text": "…", "from": "q7" } ], // `from`: the thread it grew from, or null (the planner's)
-  "link_prev": "…", "link_next": "…",          // how it follows / hands over ("" at the ends)
+  "say": "缺漏讓誤報變多",                       // concise paragraph headline (6–14 zh-TW chars)
+  "points": [ { "id": "pt1", "text": "…", "detail": "", "floats": ["tab:main"], "sources": ["E2"], "from": "q7" } ],
+  "link_prev": "…", "link_next": "…",          // how it follows / hands over (kept in detail drawer)
   "jump": null,                                // or { "why": "…", "fix": "…" }: too far from the paragraph before
   "floats": ["tab:main"], "cites": ["key2024"], "sources": ["E2"], "pending": ["P1"],
+  "evidence_ids": ["E2", "P1", "tab:main"],    // normalized evidence ids for incremental impact tracking
+  "evidence_hash": "…",                        // FNV-1a hash of bound evidence when written
+  "update_badge": "",                          // optional: "有更新" | "待核" from multi-file intake
   "text": "",                                  // LaTeX prose once written
   "state": "outline|points|text|done",
   "busy": null,                                // or "fill|write|refine|repair"

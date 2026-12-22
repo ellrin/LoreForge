@@ -84,25 +84,58 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
     let mut out: Vec<(String, Inv)> = vec![];
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut covered_tables: BTreeSet<String> = BTreeSet::new();
+    let has_figure_plan = sess.figures.as_ref().is_some_and(|p| !p.items.is_empty());
     for f in sess.figures.iter().flat_map(|p| p.items.iter()) {
         let kind = if f.kind == "table" { "table" } else if f.tool == "flow" { "flow" } else { "figure" };
         let evidence = ev(&f.evidence);
-        // Any ResultTable already claimed by a kept planned table OR a kept plottable figure
-        // should not also spawn a duplicate auto-table (which would later cause autofloats
-        // deduplication to skip the planned plot).
-        if f.kept() && (kind == "table" || (f.tool == "plot" && f.plot_review.is_none())) {
+        if f.kept() && (kind == "table" || f.tool == "plot") {
             covered_tables.extend(evidence.iter().filter(|e| e.starts_with('R')).cloned());
         }
         taken.insert(f.label.clone());
         let tool = if crate::draft::figures::TOOLS.contains(&f.tool.as_str()) { f.tool.clone() } else { tool_for(kind).into() };
-        let pending = !f.pending.is_empty() || evidence.iter().any(|e| pending_ids.contains(e));
+        let readiness_str = match f.readiness {
+            crate::draft::figures::FloatReadiness::Ready => "ready",
+            crate::draft::figures::FloatReadiness::Partial => "partial",
+            crate::draft::figures::FloatReadiness::Awaiting => "awaiting",
+            crate::draft::figures::FloatReadiness::Conflict => "conflict",
+        };
+        let pending = !f.pending.is_empty()
+            || f.readiness == crate::draft::figures::FloatReadiness::Awaiting
+            || f.plot_review.is_some()
+            || evidence.iter().any(|e| pending_ids.contains(e));
+        let note = f
+            .plot_review
+            .clone()
+            .or_else(|| (!f.question.trim().is_empty()).then(|| f.question.clone()))
+            .unwrap_or_else(|| f.supports.clone());
         out.push((
             format!("fig:{}", f.id),
-            Inv { id: String::new(), kind: kind.into(), title: f.title.clone(), note: f.plot_review.clone().unwrap_or_else(||f.supports.clone()), evidence, label: f.label.clone(), keep: f.kept(), by_author: false, pending, tool },
+            Inv {
+                id: String::new(),
+                kind: kind.into(),
+                title: f.title.clone(),
+                note,
+                evidence,
+                label: f.label.clone(),
+                keep: f.kept(),
+                by_author: false,
+                pending,
+                tool,
+                motive: f.motive.clone(),
+                readiness: readiness_str.into(),
+                author_locked: f.author_requested,
+            },
         ));
     }
+    // When a deep-thinking FigurePlan exists, do NOT blindly turn every unallocated ResultTable
+    // into a paper table (that was the root cause of table-heavy, figure-starved drafts).
+    // Only tables already inserted into the paper stay auto-promoted; unallocated ResultTables
+    // remain in the evidence layer (`unused_tables`) for intentional author/model selection.
     for t in &sess.tables {
         if t.id.is_empty() || covered_tables.contains(&t.id) {
+            continue;
+        }
+        if has_figure_plan && !t.inserted {
             continue;
         }
         let label = label_for("table", &t.caption, &t.id, &taken);
@@ -110,7 +143,24 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
         let mut evidence = ev(&[t.id.clone()]);
         evidence.extend(ev(&t.from).into_iter().filter(|e| !evidence.contains(e)).collect::<Vec<_>>());
         let pending = sess.pending.iter().any(|p| p.table.as_deref() == Some(t.id.as_str()));
-        out.push((format!("tab:{}", t.id), Inv { id: String::new(), kind: "table".into(), title: t.caption.clone(), note: t.note.clone(), evidence, label, keep: true, by_author: false, pending, tool: "table".into() }));
+        out.push((
+            format!("tab:{}", t.id),
+            Inv {
+                id: String::new(),
+                kind: "table".into(),
+                title: t.caption.clone(),
+                note: t.note.clone(),
+                evidence,
+                label,
+                keep: true,
+                by_author: false,
+                pending,
+                tool: "table".into(),
+                motive: String::new(),
+                readiness: if pending { "partial".into() } else { "ready".into() },
+                author_locked: t.inserted,
+            },
+        ));
     }
     for e in &sess.experiments {
         if e.result.trim().is_empty() {
@@ -118,7 +168,24 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
         }
         let title = if e.title.trim().is_empty() { e.change.clone() } else { e.title.clone() };
         let pending = sess.pending.iter().any(|p| p.experiment.as_deref() == Some(e.id.as_str()));
-        out.push((format!("exp:{}", e.id), Inv { id: String::new(), kind: "finding".into(), title, note: e.result.clone(), evidence: ev(&[e.id.clone()]), label: String::new(), keep: true, by_author: false, pending, tool: String::new() }));
+        out.push((
+            format!("exp:{}", e.id),
+            Inv {
+                id: String::new(),
+                kind: "finding".into(),
+                title,
+                note: e.result.clone(),
+                evidence: ev(&[e.id.clone()]),
+                label: String::new(),
+                keep: true,
+                by_author: false,
+                pending,
+                tool: String::new(),
+                motive: String::new(),
+                readiness: String::new(),
+                author_locked: false,
+            },
+        ));
     }
     for h in &sess.thoughts {
         if h.text.trim().is_empty() || h.id.is_empty() {
@@ -126,16 +193,87 @@ pub fn fresh(sess: &Session, equations: &[(String, String)]) -> Vec<(String, Inv
         }
         let mut evidence = ev(&[h.id.clone()]);
         evidence.extend(ev(&h.about).into_iter().filter(|e| !evidence.contains(e)).collect::<Vec<_>>());
-        out.push((format!("thought:{}", h.id), Inv { id: String::new(), kind: "finding".into(), title: h.text.clone(), note: String::new(), evidence, label: String::new(), keep: true, by_author: false, pending: false, tool: String::new() }));
+        out.push((
+            format!("thought:{}", h.id),
+            Inv {
+                id: String::new(),
+                kind: "finding".into(),
+                title: h.text.clone(),
+                note: String::new(),
+                evidence,
+                label: String::new(),
+                keep: true,
+                by_author: false,
+                pending: false,
+                tool: String::new(),
+                motive: String::new(),
+                readiness: String::new(),
+                author_locked: false,
+            },
+        ));
     }
     for (label, title) in equations {
         if label.trim().is_empty() || taken.contains(label) {
             continue;
         }
         taken.insert(label.clone());
-        out.push((format!("eq:{label}"), Inv { id: String::new(), kind: "equation".into(), title: if title.trim().is_empty() { label.clone() } else { title.clone() }, note: String::new(), evidence: vec![], label: label.clone(), keep: true, by_author: false, pending: false, tool: "equation".into() }));
+        out.push((
+            format!("eq:{label}"),
+            Inv {
+                id: String::new(),
+                kind: "equation".into(),
+                title: if title.trim().is_empty() { label.clone() } else { title.clone() },
+                note: String::new(),
+                evidence: vec![],
+                label: label.clone(),
+                keep: true,
+                by_author: false,
+                pending: false,
+                tool: "equation".into(),
+                motive: String::new(),
+                readiness: String::new(),
+                author_locked: false,
+            },
+        ));
     }
     out
+}
+
+/// Structured results in `sess.tables` that are not currently allocated to any kept planned float
+/// and not yet inserted into the paper. Exposed in the evidence layer rather than auto-spawning tables.
+pub fn unused_tables(sess: &Session) -> Vec<UnusedResult> {
+    let has_figure_plan = sess.figures.as_ref().is_some_and(|p| !p.items.is_empty());
+    if !has_figure_plan {
+        return vec![];
+    }
+    let known = known_ids(sess);
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    for f in sess.figures.iter().flat_map(|p| p.items.iter()) {
+        if f.kept() && (f.kind == "table" || f.tool == "plot") {
+            claimed.extend(f.evidence.iter().map(|e| e.trim().to_string()).filter(|e| e.starts_with('R')));
+        }
+    }
+    sess.tables
+        .iter()
+        .filter(|t| !t.id.is_empty() && !t.inserted && !claimed.contains(&t.id))
+        .map(|t| {
+            let mut evidence = vec![t.id.clone()];
+            for e in &t.from {
+                let e = e.trim().to_string();
+                if known.contains(&e) && !evidence.contains(&e) {
+                    evidence.push(e);
+                }
+            }
+            let pending = sess.pending.iter().any(|p| p.table.as_deref() == Some(t.id.as_str()));
+            UnusedResult {
+                id: t.id.clone(),
+                caption: t.caption.clone(),
+                note: t.note.clone(),
+                evidence,
+                pending,
+            }
+        })
+        .collect()
 }
 
 /// Bring a fresh list into the stored one. Before the author chose, the fresh list replaces it
@@ -146,13 +284,29 @@ pub fn merge(sk: &mut Skeleton, fresh: Vec<(String, Inv)>) {
     let srcs: BTreeSet<String> = fresh.iter().map(|(s, _)| s.clone()).collect();
     let mut kept: Vec<Inv> = vec![];
     let mut src_of: BTreeMap<String, String> = BTreeMap::new();
+    let referenced_labels: BTreeSet<String> = sk
+        .sections
+        .iter()
+        .flat_map(|s| s.blocks.iter())
+        .flat_map(|b| b.paras.iter())
+        .flat_map(|p| {
+            p.floats
+                .iter()
+                .chain(p.points.iter().flat_map(|pt| pt.floats.iter()))
+        })
+        .cloned()
+        .collect();
     for it in &sk.inventory {
+        let keep_legacy_table = it.kind == "table"
+            && (it.keep || referenced_labels.contains(&it.label))
+            && sk.inv_src.get(&it.id).is_some_and(|s| s.starts_with("table:"));
         match sk.inv_src.get(&it.id) {
             Some(src) if srcs.contains(src) => {}
+            Some(_) if keep_legacy_table => {}
             Some(_) => continue,
             None => {}
         }
-        if it.by_author || sk.inventory_set {
+        if it.by_author || sk.inventory_set || keep_legacy_table {
             if let Some(src) = sk.inv_src.get(&it.id) {
                 src_of.insert(it.id.clone(), src.clone());
             }
@@ -211,7 +365,21 @@ pub fn choose(sk: &mut Skeleton, keep: &[String], add: Vec<Added>) -> Result<(),
         let id = sk.new_id("v");
         let label = label_for(&kind, &a.title, &id, &taken);
         taken.insert(label.clone());
-        sk.inventory.push(Inv { id, kind: kind.clone(), title: a.title.trim().to_string(), note: a.note.trim().to_string(), evidence: vec![], label, keep: true, by_author: true, pending: kind != "finding", tool: tool_for(&kind).into() });
+        sk.inventory.push(Inv {
+            id,
+            kind: kind.clone(),
+            title: a.title.trim().to_string(),
+            note: a.note.trim().to_string(),
+            evidence: vec![],
+            label,
+            keep: true,
+            by_author: true,
+            pending: kind != "finding",
+            tool: tool_for(&kind).into(),
+            motive: String::new(),
+            readiness: if kind != "finding" { "awaiting".into() } else { String::new() },
+            author_locked: true,
+        });
     }
     sk.inventory_set = true;
     sk.rev += 1;

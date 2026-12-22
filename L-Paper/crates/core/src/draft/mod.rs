@@ -22,6 +22,7 @@ pub mod candidates;
 pub mod discuss;
 pub mod fallback;
 pub mod figures;
+pub mod intake;
 pub mod lens;
 pub mod notes;
 pub mod material;

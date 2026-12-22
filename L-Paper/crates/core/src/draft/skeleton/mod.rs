@@ -42,7 +42,20 @@ pub enum State {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Point {
+    /// Stable step id (`pt1`, `pt2`, …) so inline floats, RAG evidence, and threads stay anchored
+    /// when steps are inserted or reordered.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub text: String,
+    /// Optional expanded detail (only shown when the author opens the step's detail drawer).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// Float labels (`fig:…`, `tab:…`) anchored specifically to this step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floats: Vec<String>,
+    /// Record/evidence ids (`E1`, `R1`, …) supporting this step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
     /// The thread it grew from; None = the planner's.
     #[serde(default)]
     pub from: Option<String>,
@@ -106,6 +119,15 @@ pub struct Para {
     /// Edited since the last 暫存.
     #[serde(default)]
     pub touched: bool,
+    /// Normalized evidence ids (record/table/figure sources) bound to this paragraph for incremental impact tracking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_ids: Vec<String>,
+    /// Deterministic hash of the bound evidence when `text` was last written (unchanged = safe to keep verbatim).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence_hash: String,
+    /// Incremental intake marker (`"有更新"` | `"待核"` | `""`) shown inline when new records affect this paragraph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub update_badge: String,
 }
 
 impl Para {
@@ -287,6 +309,30 @@ pub struct Inv {
     /// `table|plot|flow|image|equation|algorithm|`.
     #[serde(default)]
     pub tool: String,
+    /// Canonical narrative motive (`workflow`, `main_value`, `ablation`, `comparison`, `trend`, …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub motive: String,
+    /// Data readiness (`ready|partial|awaiting|conflict`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub readiness: String,
+    /// Explicitly locked/requested by the author.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub author_locked: bool,
+}
+
+/// Structured result table in `sess.tables` not currently allocated to a planned paper table.
+/// Kept in the evidence layer so the author can intentionally promote it or send it to an appendix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct UnusedResult {
+    pub id: String,
+    #[serde(default)]
+    pub caption: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -373,6 +419,9 @@ pub struct Skeleton {
     /// nowhere (the thread still closes).
     #[serde(default)]
     pub orphaned: Vec<String>,
+    /// Unallocated structured results kept in the evidence layer instead of auto-spawning paper tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused_results: Vec<UnusedResult>,
 }
 
 /// What the page gets (the contract's `View`).
@@ -386,6 +435,8 @@ pub struct View {
     pub can_undo: bool,
     pub targets: Option<Targets>,
     pub inventory: Vec<Inv>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused_results: Vec<UnusedResult>,
     pub sections: Vec<Section>,
     pub threads: Vec<Thread>,
     pub next: Option<String>,
@@ -586,11 +637,123 @@ impl Skeleton {
             can_undo: !self.undo.is_empty(),
             targets,
             inventory: self.inventory.clone(),
+            unused_results: self.unused_results.clone(),
             sections: self.sections.clone(),
             threads: self.threads.clone(),
             next: self.next(),
         }
     }
+
+    /// Assign stable `pt1`, `pt2`, … ids to any `Point` that does not have one yet (backward compat
+    /// with legacy sessions). Never renumbers existing ids.
+    pub fn ensure_point_ids(&mut self) {
+        let mut next = self.counters.get("pt").copied().unwrap_or(0);
+        for s in &self.sections {
+            for b in &s.blocks {
+                for p in &b.paras {
+                    for pt in &p.points {
+                        if let Some(n) = pt.id.strip_prefix("pt").and_then(|x| x.parse::<u64>().ok()) {
+                            next = next.max(n);
+                        }
+                    }
+                }
+            }
+        }
+        for s in &mut self.sections {
+            for b in &mut s.blocks {
+                for p in &mut b.paras {
+                    for pt in &mut p.points {
+                        if pt.id.trim().is_empty() {
+                            next += 1;
+                            pt.id = format!("pt{next}");
+                        }
+                    }
+                }
+            }
+        }
+        if next > 0 {
+            self.counters.insert("pt".into(), next);
+        }
+    }
+}
+
+/// Collect the sorted, deduplicated set of record/float/pending ids that a paragraph depends on.
+pub fn collect_evidence_ids(p: &Para) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for s in p.sources.iter().chain(&p.floats).chain(&p.pending) {
+        let t = s.trim();
+        if !t.is_empty() {
+            set.insert(t.to_string());
+        }
+    }
+    for pt in &p.points {
+        for s in pt.sources.iter().chain(&pt.floats) {
+            let t = s.trim();
+            if !t.is_empty() {
+                set.insert(t.to_string());
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Deterministic FNV-1a hash of the session evidence currently bound to `p`, including transitive
+/// evidence tables/experiments backing any figure/table labels attached to `p`.
+pub fn compute_evidence_hash(sess: &crate::draft::session::Session, p: &Para) -> String {
+    let mut ids: std::collections::BTreeSet<String> = collect_evidence_ids(p).into_iter().collect();
+    // Transitively expand figure/table labels to their backing record items (E*/R*/P*/T*/H*)
+    let initial: Vec<String> = ids.iter().cloned().collect();
+    for id in &initial {
+        if let Some(f) = sess.figures.iter().flat_map(|fp| &fp.items).find(|f| f.label == *id) {
+            for ev in &f.evidence {
+                let t = ev.trim();
+                if !t.is_empty() {
+                    ids.insert(t.to_string());
+                }
+            }
+        }
+    }
+    let mut buf = String::new();
+    for id in &ids {
+        buf.push_str(id);
+        buf.push('|');
+        if let Some(e) = sess.experiments.iter().find(|e| e.id == *id) {
+            buf.push_str(&e.title);
+            buf.push('|');
+            buf.push_str(&e.metrics);
+            buf.push('|');
+            buf.push_str(&e.result);
+        } else if let Some(t) = sess.tables.iter().find(|t| t.id == *id) {
+            buf.push_str(&t.caption);
+            buf.push('|');
+            buf.push_str(&t.columns.join("\t"));
+            buf.push('\n');
+            for r in &t.rows {
+                buf.push_str(&r.join("\t"));
+                buf.push('\n');
+            }
+        } else if let Some(pd) = sess.pending.iter().find(|x| x.id == *id) {
+            buf.push_str(&format!("{:?}|{}|{:?}", pd.status, pd.result, pd.values));
+        } else if let Some(step_num) = id.strip_prefix('T').and_then(|n| n.parse::<usize>().ok()) {
+            if let Some(st) = sess.timeline.iter().find(|x| x.step == step_num) {
+                buf.push_str(&format!("{}|{}|{}", st.what, st.observed, st.changed));
+            }
+        } else if let Some(th) = sess.thoughts.iter().find(|x| x.id == *id) {
+            buf.push_str(&th.text);
+        } else if let Some(f) = sess.figures.iter().flat_map(|fp| &fp.items).find(|f| f.label == *id) {
+            buf.push_str(&format!("{}|{:?}|{:?}", f.caption, f.readiness, f.evidence));
+        }
+        buf.push('\n');
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in buf.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+impl Skeleton {
 
     fn mark_seams_around(&mut self, id: &str) {
         let (a, b) = self.neighbours(id);
@@ -1056,12 +1219,18 @@ impl Skeleton {
                 *cur = to.to_string();
             }
             "points" => {
-                let cur = serde_json::to_string(&p.points.iter().map(|x| x.text.clone()).collect::<Vec<_>>()).unwrap_or_default();
-                if cur != from {
+                let cur_full = serde_json::to_string(&p.points).unwrap_or_default();
+                let cur_texts = serde_json::to_string(&p.points.iter().map(|x| x.text.clone()).collect::<Vec<_>>()).unwrap_or_default();
+                if cur_full != from && cur_texts != from {
                     return Err("要點已經改過，不能套用".into());
                 }
-                let texts: Vec<String> = serde_json::from_str(to).unwrap_or_default();
-                p.points = texts.into_iter().map(|text| Point { text, from: None }).collect();
+                if let Ok(pts) = serde_json::from_str::<Vec<Point>>(to) {
+                    p.points = pts;
+                } else if let Ok(texts) = serde_json::from_str::<Vec<String>>(to) {
+                    p.points = texts.into_iter().map(|text| Point { text, from: None, ..Default::default() }).collect();
+                } else {
+                    return Err("要點格式無法解析，已取消還原".into());
+                }
                 p.settle_state();
             }
             "cites" => {
@@ -1099,7 +1268,7 @@ fn points_of(v: &serde_json::Value) -> Result<Vec<Point>, String> {
     let mut out = vec![];
     for x in arr {
         match x {
-            serde_json::Value::String(s) => out.push(Point { text: s.trim().to_string(), from: None }),
+            serde_json::Value::String(s) => out.push(Point { text: s.trim().to_string(), from: None, ..Default::default() }),
             serde_json::Value::Object(_) => out.push(serde_json::from_value::<Point>(x.clone()).map_err(|e| format!("points：{e}"))?),
             _ => return Err("points 的每一項要是文字".into()),
         }

@@ -44,7 +44,7 @@ const PCSkeleton = window.PCSkeleton = (() => {
   document.addEventListener("compositionend", () => (imeEnd = performance.now()), true);
   const composing = (e) => e.isComposing || e.keyCode === 229 || performance.now() - imeEnd < 80;
   const STATES = ["outline", "points", "text", "done"];
-  const KINDS = [["table", "表"], ["figure", "圖"], ["flow", "流程圖"], ["equation", "公式"], ["algorithm", "偽代碼"], ["finding", "發現"]];
+  const KINDS = [["figure", "圖"], ["flow", "流程圖"], ["table", "表"], ["equation", "公式"], ["algorithm", "偽代碼"], ["finding", "發現"]];
   const TARGET_OF = { table: "table", figure: "figure", flow: "figure", equation: "equation" };
   const THREAD_ZH = { conflict: "不一致", choice: "取捨", missing: "要補", audit: "審稿", note: "你說", edit: "修補", refine: "細修", verify: "核查" };
   const BUSY_ZH = { fill: "整理中", write: "寫作中", refine: "細修中", repair: "修補中", verify: "核查中" };
@@ -64,7 +64,10 @@ const PCSkeleton = window.PCSkeleton = (() => {
     hints: true,                // the hint layer (roles, links, jumps)
     active: null,               // the thread the author opened (else view.next)
     openThreads: new Set(),     // finished threads shown in full, open jump notes, open RAG details
-    folded: new Set(),          // collapsed frames
+    folded: new Set(),          // collapsed frames, sections, or paragraphs
+    depth: "steps",             // "sections" | "paras" | "steps" | "prose"
+    drawer: null,               // { paraId, pointKey, tab: "evidence"|"floats"|"threads"|"links"|"prose" }
+    invAddKind: null,           // kind currently expanded for quick-add in 素材 tab
     editing: null,              // { id, field }
     drafts: {},                 // unsent text by key
     noteAt: null,               // anchor of the note being written
@@ -844,17 +847,224 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return d;
   };
 
-  function paraNode(p, n, idx) {
-    const ts = threadsAt(p.id);
+  const ZH_NUM = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十"];
+  const zhNum = (n) => ZH_NUM[n] || String(n);
+
+  /** Build document-order numbering for figures/tables/equations across the skeleton + inventory. */
+  function buildFloatIndex(v = S.view) {
+    const invByLabel = new Map();
+    for (const it of v?.inventory ?? []) {
+      if (it.label) invByLabel.set(it.label, it);
+    }
+    const kindOf = (lbl) => {
+      const it = invByLabel.get(lbl);
+      if (it) return it.kind === "table" ? "table" : it.kind === "equation" ? "equation" : "figure";
+      if (lbl.startsWith("tab:")) return "table";
+      if (lbl.startsWith("eq:")) return "equation";
+      return "figure";
+    };
+    const counts = { figure: 0, table: 0, equation: 0 };
+    const map = new Map(); // label -> { kind, num, zh, pending, firstPara }
+    const seen = new Set();
+    const register = (lbl, paraId) => {
+      if (!lbl || seen.has(lbl)) return;
+      seen.add(lbl);
+      const kind = kindOf(lbl);
+      const num = ++counts[kind];
+      const prefix = kind === "table" ? "表" : kind === "equation" ? "式" : "圖";
+      const it = invByLabel.get(lbl);
+      const pending = !!(it?.pending || it?.readiness === "awaiting" || it?.readiness === "partial");
+      map.set(lbl, { kind, num, zh: `${prefix}${zhNum(num)}`, pending, firstPara: paraId || null, inv: it || null });
+    };
+    for (const p of paras(v)) {
+      for (const pt of p.points ?? []) {
+        for (const lbl of pt.floats ?? []) register(lbl, p.id);
+      }
+      for (const lbl of p.floats ?? []) register(lbl, p.id);
+    }
+    for (const it of v?.inventory ?? []) {
+      if (it.keep && it.label) register(it.label, null);
+    }
+    return map;
+  }
+
+  function floatBadgeNode(lbl, paraId, pointIdx, fidx) {
+    const info = fidx.get(lbl);
+    const isFirst = !info?.firstPara || info.firstPara === paraId;
+    const base = info ? info.zh : lbl;
+    const text = info?.pending
+      ? `[${base}·待補]`
+      : isFirst ? `[${base}]` : `見${base}`;
+    const cls = `sk-fbadge${!isFirst && !info?.pending ? " ref" : ""}${info?.pending ? " pending" : ""}`;
+    const b = h("button", cls, text);
+    b.type = "button";
+    b.title = info?.inv?.title ? `${lbl}：${info.inv.title}` : lbl;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      toggleDrawer(paraId, pointIdx, "floats");
+    };
+    return b;
+  }
+
+  function toggleDrawer(paraId, pointKey = null, tab = "evidence") {
+    const d = S.drawer;
+    if (d && d.paraId === paraId && d.pointKey === pointKey && d.tab === tab) {
+      S.drawer = null;
+    } else {
+      S.drawer = { paraId, pointKey, tab };
+    }
+    draw();
+  }
+
+  function drawerNode(p, pointKey, idx, fidx, blockThreads = []) {
+    const d = S.drawer;
+    if (!d || d.paraId !== p.id) return null;
+    const pt = pointKey != null ? (p.points ?? []).find((x, i) => (x.id || `i${i}`) === pointKey) : null;
+    const ts = [...threadsAt(p.id), ...blockThreads];
+    const openQs = ts.filter(isOpenQ).length;
+    const pFloats = pt?.floats?.length ? pt.floats : (p.floats ?? []);
+    const box = h("div", "sk-drawer");
+    box.onclick = (e) => e.stopPropagation();
+
+    const tabs = h("div", "sk-drawer-tabs");
+    const tabDefs = [
+      ["evidence", "依據"],
+      ["floats", pFloats.length ? `圖表 (${pFloats.length})` : "圖表"],
+      ["threads", openQs ? `問答 (${openQs})` : ts.length ? `問答 (${ts.length})` : "問答"],
+      ["links", "銜接"],
+      ["prose", p.text ? "正文" : "寫正文"],
+    ];
+    for (const [tid, label] of tabDefs) {
+      const b = h("button", `sk-dtab${d.tab === tid ? " active" : ""}`, label);
+      b.type = "button";
+      b.onclick = () => { S.drawer = { paraId: p.id, pointKey, tab: tid }; draw(); };
+      tabs.append(b);
+    }
+    tabs.append(h("span", "sk-grow"), ico("x", "收合 Esc", () => { S.drawer = null; if (S.noteAt === p.id) S.noteAt = null; draw(); }, "ico tiny"));
+    box.append(tabs);
+
+    const body = h("div", "sk-drawer-body");
+    if (d.tab === "evidence") {
+      if (pt?.detail) body.append(h("p", "sk-dtext", pt.detail));
+      const stepSrcs = pt?.sources ?? [];
+      const paraSrcs = p.evidence_ids?.length ? p.evidence_ids : (p.sources ?? []);
+      if (pt && stepSrcs.length) {
+        const grp = h("div", "sk-rag-group");
+        grp.append(h("span", "sk-rag-lbl", "步驟來源"), ...stepSrcs.map((s) => h("span", "sk-src", s)));
+        body.append(grp);
+      }
+      if (paraSrcs.length) {
+        const grp = h("div", "sk-rag-group");
+        grp.append(h("span", "sk-rag-lbl", pt ? "本段來源" : "來源"), ...paraSrcs.map((s) => h("span", "sk-src", s)));
+        body.append(grp);
+      }
+      const cites = p.cites ?? [];
+      const cgrp = h("div", "sk-rag-group");
+      cgrp.append(h("span", "sk-rag-lbl", "引文"));
+      if (cites.length) cites.forEach((k) => cgrp.append(citeChipNode(k, idx, p.id)));
+      else cgrp.append(h("span", "sk-dempty", "尚未指定"));
+      if (!p.id.startsWith("tmp") && S.refsList.length > 0) {
+        const addCite = h("button", "sk-cite-add", "＋引用");
+        addCite.type = "button";
+        addCite.onclick = (e) => { e.stopPropagation(); openCitePicker(addCite, p.id); };
+        cgrp.append(addCite);
+      }
+      body.append(cgrp);
+      if ((p.pending ?? []).length) {
+        const pgrp = h("div", "sk-rag-group");
+        pgrp.append(h("span", "sk-rag-lbl", "待補"), ...p.pending.map((x) => h("span", "sk-pend", x)));
+        body.append(pgrp);
+      }
+      const cards = p.used_cards ?? [];
+      const phrases = p.used_phrases ?? [];
+      if (cards.length) {
+        const grp = h("div", "sk-rag-group");
+        grp.append(h("span", "sk-rag-lbl", "知識卡"), ...cards.map((c) => h("span", "sk-rag-item", c)));
+        body.append(grp);
+      }
+      if (phrases.length) {
+        const grp = h("div", "sk-rag-group");
+        grp.append(h("span", "sk-rag-lbl", "句型"), ...phrases.map((x) => h("span", "sk-rag-item mono", x)));
+        body.append(grp);
+      }
+      if (!pt?.detail && !stepSrcs.length && !paraSrcs.length && !cites.length && !(p.pending ?? []).length && !cards.length && !phrases.length) {
+        body.append(h("p", "sk-dempty", "這一步目前沒有額外展開依據。"));
+      }
+    } else if (d.tab === "floats") {
+      const allLabels = [...new Set([...(pt?.floats ?? []), ...(p.floats ?? [])])];
+      if (!allLabels.length) {
+        body.append(h("p", "sk-dempty", "這一段目前沒有掛載圖表或公式。"));
+      } else {
+        const fl = h("div", "sk-floats-drawer");
+        for (const lbl of allLabels) fl.append(floatCardNode(lbl));
+        body.append(fl);
+      }
+    } else if (d.tab === "threads") {
+      for (const t of ts) body.append(threadNode(t));
+      if (S.noteAt === p.id) body.append(noteNode(p.id));
+      else if (!p.id.startsWith("tmp")) {
+        const acts = h("div", "sk-acts");
+        acts.append(btn("＋對這段補充一句", () => openNote(p.id), "ghost small"));
+        body.append(acts);
+      }
+    } else if (d.tab === "links") {
+      if (p.link_prev) body.append(h("p", "sk-dlink", `↑ 承接上段：${p.link_prev}`));
+      if (p.link_next) body.append(h("p", "sk-dlink", `↓ 引導下段：${p.link_next}`));
+      if (p.jump) {
+        const w = h("div", "sk-jumpwhy");
+        w.append(h("span", "", `邏輯跳躍：${p.jump.why}`), h("b", "", `建議：${p.jump.fix}`));
+        body.append(w);
+      }
+      if (!p.link_prev && !p.link_next && !p.jump) body.append(h("p", "sk-dempty", "尚無銜接備註。"));
+      body.append(field(p.id, "reason", p.reason, "sk-reason", "修改或移動理由（可空）"));
+    } else if (d.tab === "prose") {
+      const busy = working();
+      if (p.text) {
+        if (isEditing(p.id, "text")) body.append(field(p.id, "text", p.text, "sk-text sk-drawer-prose", "", true));
+        else {
+          const t = h("div", "sk-text sk-drawer-prose");
+          t.append(prose(p.text, p.id, idx));
+          t.ondblclick = (e) => { e.stopPropagation(); S.editing = { id: p.id, field: "text" }; draw(); };
+          body.append(t);
+        }
+        const acts = h("div", "sk-acts");
+        const edBtn = btn("編輯正文", () => { S.editing = { id: p.id, field: "text" }; draw(); }, "ghost small");
+        const rwBtn = btn("重寫這段", async (e) => {
+          if (working()) return;
+          if (!(await sure(e.currentTarget, ["重寫這一段？", "現在的文字會被換掉，可以復原。"], "重寫"))) return;
+          post("/write", { id: p.id, ...modelOf("write") }, "寫文字");
+        }, "ghost small");
+        rwBtn.disabled = busy;
+        acts.append(edBtn, rwBtn);
+        body.append(acts);
+      } else {
+        body.append(h("p", "sk-dempty", "這一段尚未生成英文正文。"));
+        const wBtn = btn("生成這段正文", () => { if (!working()) post("/write", { id: p.id, ...modelOf("write") }, "寫文字"); }, "btn small");
+        wBtn.disabled = busy;
+        body.append(wBtn);
+      }
+    }
+
+    box.append(body);
+    return box;
+  }
+
+  function paraNode(p, n, idx, fidx, blockThreads = []) {
+    const ts = [...threadsAt(p.id), ...blockThreads];
+    const openQs = ts.filter(isOpenQ);
     const act = nextThread();
-    const anchored = ts.some((t) => t.id === act) || S.noteAt === p.id;
-    const jumpOpen = S.openThreads.has(`jump:${p.id}`);
-    const ragOpen = S.openThreads.has(`rag:${p.id}`);
+    const anchored = ts.some((t) => t.id === act) || S.noteAt === p.id || S.drawer?.paraId === p.id;
     const busy = working();
     const reasonLine = !!p.reason || (p.touched && S.moved.has(p.id)) || isEditing(p.id, "reason");
-    const floatSigs = (p.floats ?? []).map((lbl) => floatCardData(lbl));
+    const floatSigs = [...(p.floats ?? []), ...(p.points ?? []).flatMap((x) => x.floats ?? [])].map((lbl) => [lbl, fidx.get(lbl)?.zh ?? "", fidx.get(lbl)?.pending ?? false, floatCardData(lbl)]);
     const citeNums = (p.cites ?? []).map((k) => [k, idx.numOf.get(k) ?? null, S.refs.has(k)]);
-    const li = leaf(h("article", "sk-para"), p.id, [p, n, anchored, S.hints, editingOn(p.id), jumpOpen, ragOpen, busy, reasonLine, floatSigs, citeNums, S.citeMode, S.refsTick, S.inline && [ts, act, S.noteAt === p.id, [...S.openThreads]]]);
+    const folded = S.depth === "paras" || S.folded.has(`p:${p.id}`);
+    const drawerHere = S.drawer?.paraId === p.id ? S.drawer : null;
+    const li = leaf(
+      h("article", "sk-para"),
+      p.id,
+      [p, n, anchored, S.hints, S.depth, folded, editingOn(p.id), drawerHere, busy, reasonLine, floatSigs, citeNums, S.citeMode, S.refsTick, ts, act, S.noteAt === p.id, [...S.openThreads]],
+    );
     const id = p.id;
     li.dataset.id = id;
     li.dataset.s = p.state;
@@ -866,9 +1076,31 @@ const PCSkeleton = window.PCSkeleton = (() => {
     const head = h("header", "sk-phead");
     const grip = h("span", "sk-grip");
     grip.onpointerdown = (e) => dragStart(e, id, "para");
-    head.append(grip, dot(p.state, p.busy && p.busy !== "failed", true), h("span", "sk-n", `¶${n}`));
-    if (p.kind) head.append(h("span", "sk-kind", p.kind));
+    const caret = h("button", "sk-caret", folded ? "▸" : "▾");
+    caret.type = "button";
+    caret.setAttribute("aria-label", folded ? "展開步驟" : "摺疊步驟");
+    caret.onclick = (e) => {
+      e.stopPropagation();
+      if (S.depth === "paras") S.depth = "steps";
+      else toggle(S.folded, `p:${id}`);
+      draw();
+    };
+    head.append(grip, caret, dot(p.state, p.busy && p.busy !== "failed", true), h("span", "sk-n", `¶${n}`));
+    head.append(field(id, "say", p.say, "sk-say-inline", "這段要說什麼"));
+    if (p.update_badge) head.append(h("span", "sk-ubadge", p.update_badge));
     if (p.busy && p.busy !== "failed") head.append(h("span", "sk-busy", BUSY_ZH[p.busy] ?? p.busy));
+    if (openQs.length) {
+      const qb = h("button", "sk-qbadge", `${openQs.length} 題`);
+      qb.type = "button";
+      qb.onclick = (e) => { e.stopPropagation(); S.active = openQs[0].id; toggleDrawer(id, null, "threads"); };
+      head.append(qb);
+    }
+    if (hasText && S.depth !== "prose") {
+      const enBtn = h("button", `sk-enbtn${drawerHere?.tab === "prose" ? " on" : ""}`, "正文");
+      enBtn.type = "button";
+      enBtn.onclick = (e) => { e.stopPropagation(); toggleDrawer(id, null, "prose"); };
+      head.append(enBtn);
+    }
     const tools = h("span", "sk-tools");
     if (!id.startsWith("tmp")) {
       tools.append(ico("comment", "對這段說一句", () => openNote(id)));
@@ -895,33 +1127,53 @@ const PCSkeleton = window.PCSkeleton = (() => {
     head.append(tools);
     li.append(head);
 
-    // once there is text, what the paragraph is for stays as a caption above it (the hint layer)
-    if (!hasText || S.hints) li.append(field(id, "say", p.say, hasText ? "sk-say sk-cap" : "sk-say", "這段要說什麼"));
-    if (S.hints && (p.link_prev || p.link_next || p.jump)) {
-      const l = h("div", "sk-links");
-      if (p.link_prev) l.append(h("span", "sk-link up", p.link_prev));
-      if (p.link_next) l.append(h("span", "sk-link down", p.link_next));
-      if (p.jump) {
-        const j = h("button", "sk-jump", "跳");
-        j.type = "button";
-        j.setAttribute("aria-expanded", jumpOpen);
-        j.onclick = (e) => { e.stopPropagation(); toggle(S.openThreads, `jump:${id}`); draw(); };
-        l.append(j);
-        if (jumpOpen) { const w = h("div", "sk-jumpwhy"); w.append(h("span", "", p.jump.why), h("b", "", p.jump.fix)); l.append(w); }
-      }
-      li.append(l);
+    // Level 3: numbered steps with inline dynamic float badges & in-place rightward detail drawer
+    const stepFloatsShown = new Set();
+    if (!folded && (p.points ?? []).length) {
+      const ol = h("ol", "sk-steps");
+      p.points.forEach((x, pi) => {
+        const ptKey = x.id || `i${pi}`;
+        const step = h("li", `sk-step${drawerHere && drawerHere.pointKey === ptKey ? " active" : ""}`);
+        if (x.from) step.dataset.from = x.from;
+        if (S.grew.delete(`pt:${id}:${x.text}`)) step.classList.add("sk-grew");
+
+        const line = h("div", "sk-step-line");
+        line.append(h("span", "sk-step-num", `${pi + 1}.`));
+        const txt = h("button", "sk-step-txt", x.text);
+        txt.type = "button";
+        txt.onclick = (e) => { e.stopPropagation(); toggleDrawer(id, ptKey, "evidence"); };
+        line.append(txt);
+
+        const pFloats = x.floats ?? [];
+        if (pFloats.length) {
+          const badges = h("span", "sk-step-badges");
+          for (const lbl of pFloats) {
+            stepFloatsShown.add(lbl);
+            badges.append(floatBadgeNode(lbl, id, ptKey, fidx));
+          }
+          line.append(badges);
+        }
+        step.append(line);
+
+        if (drawerHere && drawerHere.pointKey === ptKey) {
+          const dn = drawerNode(p, ptKey, idx, fidx, blockThreads);
+          if (dn) step.append(dn);
+        }
+        ol.append(step);
+      });
+      li.append(ol);
     }
-    if (p.points.length && !hasText) {
-      const ul = h("ul", "sk-points");
-      for (const x of p.points) {
-        const i = h("li", "", x.text);
-        if (x.from) i.dataset.from = x.from;
-        if (S.grew.delete(`pt:${id}:${x.text}`)) i.classList.add("sk-grew");
-        ul.append(i);
-      }
-      li.append(ul);
+
+    // Paragraph-level float badges not already displayed on a step
+    const remFloats = (p.floats ?? []).filter((lbl) => !stepFloatsShown.has(lbl));
+    if (!folded && remFloats.length) {
+      const pb = h("div", "sk-step-badges sk-para-badges");
+      for (const lbl of remFloats) pb.append(floatBadgeNode(lbl, id, null, fidx));
+      li.append(pb);
     }
-    if (hasText) {
+
+    // Full prose inline only in "prose" depth mode or when actively editing text outside drawer
+    if (hasText && (S.depth === "prose" || (isEditing(id, "text") && !drawerHere))) {
       if (isEditing(id, "text")) li.append(field(id, "text", p.text, "sk-text", "", true));
       else {
         const t = h("div", "sk-text");
@@ -930,34 +1182,15 @@ const PCSkeleton = window.PCSkeleton = (() => {
         t.ondblclick = (e) => { e.stopPropagation(); S.editing = { id, field: "text" }; draw(); };
         li.append(t);
       }
-      const cards = p.used_cards ?? [];
-      const phrases = p.used_phrases ?? [];
-      if (cards.length || phrases.length) {
-        const rag = h("div", "sk-rag");
-        const parts = [cards.length && `${cards.length} 張知識卡`, phrases.length && `${phrases.length} 個句型`].filter(Boolean);
-        const pill = h("button", "sk-rag-pill", `參考：${parts.join(" · ")}`);
-        pill.type = "button";
-        pill.setAttribute("aria-expanded", String(ragOpen));
-        pill.title = [cards.length && `知識卡：${cards.join("、")}`, phrases.length && `句型：${phrases.join("、")}`].filter(Boolean).join("\n");
-        pill.onclick = (e) => { e.stopPropagation(); toggle(S.openThreads, `rag:${id}`); draw(); };
-        rag.append(pill);
-        if (ragOpen) {
-          const detail = h("div", "sk-rag-detail");
-          if (cards.length) {
-            const grp = h("div", "sk-rag-group");
-            grp.append(h("span", "sk-rag-lbl", "知識卡"), ...cards.map((c) => h("span", "sk-rag-item", c)));
-            detail.append(grp);
-          }
-          if (phrases.length) {
-            const grp = h("div", "sk-rag-group");
-            grp.append(h("span", "sk-rag-lbl", "句型"), ...phrases.map((x) => h("span", "sk-rag-item mono", x)));
-            detail.append(grp);
-          }
-          rag.append(detail);
-        }
-        li.append(rag);
-      }
     }
+
+    // Paragraph-level drawer (e.g. from question badge, float badge, or "正文" button)
+    if (drawerHere && drawerHere.pointKey == null) {
+      const dn = drawerNode(p, null, idx, fidx, blockThreads);
+      if (dn) li.append(dn);
+    }
+
+    // Keep critical stale/failure alerts visible even when drawer is closed
     for (const x of p.problems ?? []) {
       const pr = h("p", "sk-problem", x);
       if (x === STALE || x.startsWith("寫作失敗") || !hasText) {
@@ -967,31 +1200,16 @@ const PCSkeleton = window.PCSkeleton = (() => {
       }
       li.append(pr);
     }
-    if ((p.floats ?? []).length) {
-      const fl = h("div", "sk-floats");
-      for (const lbl of p.floats) fl.append(floatCardNode(lbl));
-      li.append(fl);
+
+    if (reasonLine && !(drawerHere && drawerHere.tab === "links")) {
+      li.append(field(id, "reason", p.reason, "sk-reason", "理由（可空）"));
     }
-    if (!hasText) {
-      const c = h("div", "sk-chips");
-      for (const k of p.cites ?? []) c.append(citeChipNode(k, idx, id));
-      for (const x of p.pending ?? []) c.append(h("span", "sk-pend", x));
-      if (!id.startsWith("tmp") && S.refsList.length > 0) {
-        const addCite = h("button", "sk-cite-add", "＋引用");
-        addCite.type = "button";
-        addCite.onclick = (e) => { e.stopPropagation(); openCitePicker(addCite, id); };
-        c.append(addCite);
-      }
-      if (c.children.length) li.append(c);
-    }
-    // a paragraph the author added or moved: one optional line of why, read at the next 暫存
-    if (reasonLine) li.append(field(id, "reason", p.reason, "sk-reason", "理由（可空）"));
-    if (S.inline) { for (const t of ts) li.append(threadNode(t)); if (S.noteAt === id) li.append(noteNode(id)); }
 
     li.onkeydown = (e) => {
       if (e.target !== li) return;
       if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); shift(id, e.key === "ArrowUp" ? -1 : 1); }
-      else if (e.key === "Enter") { e.preventDefault(); S.editing = { id, field: hasText ? "text" : "say" }; draw(); }
+      else if (e.key === "Enter") { e.preventDefault(); S.editing = { id, field: hasText && S.depth === "prose" ? "text" : "say" }; draw(); }
+      else if (e.key === "Escape" && S.drawer?.paraId === id) { e.preventDefault(); S.drawer = null; draw(); }
       else if ((e.key === "Backspace" || e.key === "Delete") && !hasText) { e.preventDefault(); remove(id); }
       else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const all = [...S.root.querySelectorAll(".sk-para")]; all[all.indexOf(li) + (e.key === "ArrowDown" ? 1 : -1)]?.focus(); }
     };
@@ -1007,75 +1225,171 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return g;
   };
 
-  function blockNode(b, count, idx) {
+  function blockNode(b, count, idx, fidx, showHeader) {
     const id = b.id;
     const level = levelOf(b);
     const folded = S.folded.has(id);
-    const left = openIn(b);
-    const box = group(h("section", "sk-block"), id);
+    const box = group(h("section", "sk-block sk-block-lite"), id);
     box.dataset.id = id;
     box.dataset.s = level;
     if (folded) box.dataset.folded = "1";
-    if (!left && (S.view.threads ?? []).some((t) => ASKED.includes(t.kind) && (t.anchor === id || b.paras.some((p) => p.id === t.anchor)))) box.dataset.asked = "1";
 
-    const o = b.of && find(b.of);
-    const ofName = o?.block?.title || o?.para?.say || "";
-    const now = thread(nextThread())?.anchor;
-    const here = now === id || b.paras.some((p) => p.id === now);
-    const busy = working();
-    const head = leaf(h("header", "sk-bhead"), "head", [id, b.title, ofName, level, b.paras.map((p) => [p.state, !!p.busy]), folded, editingOn(id), left, here, busy]);
-    const grip = h("span", "sk-grip");
-    grip.onpointerdown = (e) => dragStart(e, id, "block");
-    const mark = h("span", "sk-level");
-    mark.dataset.s = level;
-    if (level === "done" && typeof icon === "function") mark.append(icon("check"));
-    const titles = h("div", "sk-btitles");
-    titles.append(field(id, "title", b.title, "sk-btitle", "這幾段要做什麼"));
-    if (ofName) titles.append(h("span", "sk-of", `展開「${ofName}」`));
-    const dots = h("span", "sk-dots");
-    b.paras.forEach((p) => dots.append(dot(p.state, p.busy && p.busy !== "failed")));
-    const tools = h("span", "sk-tools");
-    if (!id.startsWith("tmp")) {
-      tools.append(ico("comment", "對這個框說一句", () => openNote(id)));
-      if (b.paras.some((p) => !p.text)) {
-        const bWrite = ico("spark", "寫這個框還沒寫的段落", () => { if (!working()) post("/write", { id, ...modelOf("write") }, "寫文字"); });
-        bWrite.disabled = busy;
-        tools.append(bWrite);
+    if (showHeader) {
+      const busy = working();
+      const head = leaf(h("header", "sk-bhead sk-bhead-lite"), "head", [id, b.title, level, folded, editingOn(id), busy]);
+      const grip = h("span", "sk-grip");
+      grip.onpointerdown = (e) => dragStart(e, id, "block");
+      const caret = h("button", "sk-caret", folded ? "▸" : "▾");
+      caret.type = "button";
+      caret.onclick = (e) => { e.stopPropagation(); toggle(S.folded, id); draw(); };
+      head.append(grip, caret, field(id, "title", b.title, "sk-btitle-lite", "小節主題"));
+      const tools = h("span", "sk-tools");
+      if (!id.startsWith("tmp")) {
+        if (b.paras.some((p) => !p.text)) {
+          const bWrite = ico("spark", "寫這組還沒寫的段落", () => { if (!working()) post("/write", { id, ...modelOf("write") }, "寫文字"); });
+          bWrite.disabled = busy;
+          tools.append(bWrite);
+        }
+        tools.append(ico("trash", "刪除", () => remove(id)));
       }
-      tools.append(ico("trash", "刪除這個框", () => remove(id)));
+      head.append(tools);
+      box.append(head);
     }
-    const fold = ico("chevron", folded ? "展開" : "摺起來", () => { toggle(S.folded, id); const first = rects(); draw(); glide(first); }, "ico small sk-fold");
-    head.append(grip, mark, titles);
-    if (left) { const l = h("span", "sk-left", `${left} 題`); if (here) l.classList.add("now"); head.append(l); }
-    head.append(dots, tools, fold);
-    box.append(head);
+
     if (folded) { count.n += b.paras.length; return box; }
-    if (b.purpose || isEditing(id, "purpose") || !id.startsWith("tmp")) {
-      const pu = leaf(h("div", "sk-purposebox"), "purpose", [b.purpose, isEditing(id, "purpose")]);
-      pu.append(field(id, "purpose", b.purpose, "sk-purpose", "讀者看完這幾段會知道什麼"));
-      box.append(pu);
-    }
     const list = group(h("div", "sk-paras"), "paras");
     list.dataset.block = id;
     list.append(gap(`g:${id}:0`, () => add("para", { block: id, at: 0 })));
-    b.paras.forEach((p, i) => { list.append(paraNode(p, count.n++, idx), gap(`g:${id}:${i + 1}`, () => add("para", { block: id, at: i + 1 }))); });
+    const bThreads = threadsAt(id);
+    b.paras.forEach((p, i) => {
+      list.append(paraNode(p, count.n++, idx, fidx, i === 0 ? bThreads : []), gap(`g:${id}:${i + 1}`, () => add("para", { block: id, at: i + 1 })));
+    });
     box.append(list);
-    if (S.inline) { for (const t of threadsAt(id)) box.append(threadNode(t)); if (S.noteAt === id) box.append(noteNode(id)); }
     return box;
   }
 
+  function hudBar(idx) {
+    const v = S.view;
+    const all = paras(v);
+    const left = (v.threads ?? []).filter(isOpenQ).length;
+    const inv = v.inventory ?? [];
+    const figKeep = inv.filter((x) => x.keep && (x.kind === "figure" || x.kind === "flow")).length;
+    const tabKeep = inv.filter((x) => x.keep && x.kind === "table").length;
+    const figTgt = v.targets?.figure ? `${v.targets.figure[0]}–${v.targets.figure[1]}` : "";
+    const tabTgt = v.targets?.table ? `${v.targets.table[0]}–${v.targets.table[1]}` : "";
+    const refCount = idx.order.length;
+    const missCount = idx.missing.length;
+
+    const hud = leaf(
+      h("div", "sk-hud"),
+      "hud",
+      [all.length, figKeep, tabKeep, figTgt, tabTgt, left, refCount, missCount, S.depth, v.sections.map((s) => [s.id, s.title, s.blocks.flatMap((b) => b.paras.map((p) => p.state))])],
+    );
+    const top = h("div", "sk-hud-top");
+    const stats = h("div", "sk-hud-stats");
+    stats.append(
+      h("span", "sk-hud-stat", `${all.length} 段`),
+      h("span", "sk-hud-sep", "·"),
+      h("span", "sk-hud-stat", `圖 ${figKeep}${figTgt ? `/${figTgt}` : ""}`),
+      h("span", "sk-hud-sep", "·"),
+      h("span", "sk-hud-stat", `表 ${tabKeep}${tabTgt ? `/${tabTgt}` : ""}`),
+    );
+    top.append(stats);
+
+    if (left) {
+      const qPill = h("button", "sk-hud-pill accent", `待答 ${left} 題`);
+      qPill.type = "button";
+      qPill.onclick = () => {
+        const nid = nextThread();
+        const t = thread(nid);
+        if (!t) return;
+        const found = find(t.anchor);
+        const pId = found?.para?.id || found?.block?.paras?.[0]?.id;
+        if (pId) {
+          if (found?.section) S.folded.delete(`s:${found.section.id}`);
+          if (found?.block) S.folded.delete(found.block.id);
+          S.folded.delete(`p:${pId}`);
+          if (S.depth === "sections") S.depth = "steps";
+          S.active = nid;
+          S.drawer = { paraId: pId, pointKey: null, tab: "threads" };
+          draw();
+          reveal(nid);
+        }
+      };
+      top.append(qPill);
+    }
+
+    const refPill = h("button", `sk-hud-pill${missCount ? " warn" : ""}`, missCount ? `文獻 ${refCount}（${missCount} 缺）` : `文獻 ${refCount}`);
+    refPill.type = "button";
+    refPill.onclick = () => { S.tab = "refs"; draw(); };
+    top.append(refPill);
+
+    top.append(h("span", "sk-grow"));
+
+    const depthSeg = h("div", "seg sk-depth");
+    for (const [d, lbl] of [["sections", "章"], ["paras", "段"], ["steps", "步驟"], ["prose", "正文"]]) {
+      const b = btn(lbl, () => {
+        S.depth = d;
+        if (d === "steps" || d === "prose") S.folded.clear();
+        draw();
+      }, "");
+      b.setAttribute("aria-pressed", String(S.depth === d));
+      depthSeg.append(b);
+    }
+    top.append(depthSeg);
+    hud.append(top);
+
+    const secbar = h("nav", "sk-secbar");
+    for (const s of v.sections) {
+      const b = h("button", "sk-secpill");
+      b.type = "button";
+      b.append(h("span", "", SEC_ZH[s.role] ?? s.title));
+      const dots = h("span", "sk-secbar-dots");
+      s.blocks.flatMap((x) => x.paras).forEach((p) => { const i = h("i"); i.dataset.s = p.state; dots.append(i); });
+      b.append(dots);
+      b.onclick = () => {
+        S.folded.delete(`s:${s.id}`);
+        if (S.depth === "sections") S.depth = "steps";
+        draw();
+        S.root.querySelector(`[data-sec="${s.id}"]`)?.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
+      };
+      secbar.append(b);
+    }
+    hud.append(secbar);
+    return hud;
+  }
+
   function canvas(idx) {
+    const fidx = buildFloatIndex(S.view);
     const c = group(h("div", "sk-canvas"), "canvas");
     const count = { n: 1 };
     for (const s of S.view.sections) {
       const sec = group(h("section", "sk-section"), s.id);
       sec.dataset.sec = s.id;
-      sec.append(leaf(h("h3", "sk-stitle", SEC_ZH[s.role] ?? s.title), "title", s.title));
-      const list = group(h("div", "sk-blocks"), "blocks");
-      list.dataset.section = s.id;
-      s.blocks.forEach((b) => list.append(blockNode(b, count, idx)));
-      const more = leaf(btn("＋ 框", () => add("block", { section: s.id, at: find(s.id).section.blocks.length }), "ghost sk-addblock"), "add", s.id);
-      sec.append(list, more);
+      const secFolded = S.depth === "sections" || S.folded.has(`s:${s.id}`);
+      const secParas = s.blocks.reduce((acc, b) => acc + b.paras.length, 0);
+      const sh = leaf(h("header", "sk-shead"), "shead", [s.id, s.title, secFolded, secParas]);
+      const tog = h("button", "sk-sec-toggle");
+      tog.type = "button";
+      tog.append(h("span", "sk-caret", secFolded ? "▸" : "▾"), h("h3", "sk-stitle", SEC_ZH[s.role] ?? s.title));
+      tog.onclick = () => {
+        if (S.depth === "sections") S.depth = "steps";
+        else toggle(S.folded, `s:${s.id}`);
+        draw();
+      };
+      sh.append(tog, h("span", "sk-smeta", `${secParas} 段`));
+      sec.append(sh);
+
+      if (secFolded) {
+        count.n += secParas;
+      } else {
+        const list = group(h("div", "sk-blocks"), "blocks");
+        list.dataset.section = s.id;
+        const showBlockHeader = s.blocks.length >= 2;
+        s.blocks.forEach((b) => list.append(blockNode(b, count, idx, fidx, showBlockHeader)));
+        const more = leaf(btn("＋ 新增段落組", () => add("block", { section: s.id, at: find(s.id).section.blocks.length }), "ghost sk-addblock"), "add", s.id);
+        sec.append(list, more);
+      }
       c.append(sec);
     }
     return c;
@@ -1227,6 +1541,14 @@ const PCSkeleton = window.PCSkeleton = (() => {
 
   function openNote(anchor) {
     S.noteAt = anchor;
+    const found = find(anchor);
+    const pId = found?.para?.id || found?.block?.paras?.[0]?.id;
+    if (pId) {
+      if (found?.section) S.folded.delete(`s:${found.section.id}`);
+      if (found?.block) S.folded.delete(found.block.id);
+      if (S.depth === "sections") S.depth = "steps";
+      S.drawer = { paraId: pId, pointKey: null, tab: "threads" };
+    }
     draw();
     S.root.querySelector(`[data-k="${CSS.escape(`note:${anchor}`)}"]`)?.focus({ preventScroll: true });
   }
@@ -1304,8 +1626,18 @@ const PCSkeleton = window.PCSkeleton = (() => {
   function reveal(threadId) {
     if (!threadId) return;
     const anchor = thread(threadId)?.anchor;
-    // in a folded frame the paragraph is not drawn: the frame stands for it
-    const a = S.root.querySelector(`.sk-canvas [data-id="${anchor}"]`) ?? S.root.querySelector(`.sk-canvas [data-id="${find(anchor)?.block?.id}"]`);
+    const found = find(anchor);
+    const pId = found?.para?.id || found?.block?.paras?.[0]?.id;
+    if (pId) {
+      if (found?.section) S.folded.delete(`s:${found.section.id}`);
+      if (found?.block) S.folded.delete(found.block.id);
+      if (S.depth === "sections") S.depth = "steps";
+      if (S.drawer?.paraId !== pId || S.drawer?.tab !== "threads") {
+        S.drawer = { paraId: pId, pointKey: null, tab: "threads" };
+        draw();
+      }
+    }
+    const a = S.root.querySelector(`.sk-canvas [data-id="${pId || anchor}"]`);
     const card = S.root.querySelector(`.sk-thread[data-thread="${threadId}"]`);
     const sc = S.root.querySelector(".sk-scroll");
     card?.querySelector(".sk-answer")?.focus({ preventScroll: true });
@@ -1560,22 +1892,24 @@ const PCSkeleton = window.PCSkeleton = (() => {
     return wrap;
   }
 
-  // ── 素材 ─────────────────────────────────────────────
+  // ── 素材（單欄由上到下，隱藏空類別）─────────────────────
   function inventory() {
     const v = S.view;
+    const scroll = group(h("div", "sk-scroll"), "inv-scroll");
     const main = group(h("div", "sk-inv"), "inv");
     const keep = () => S.view.inventory.filter((x) => x.keep).map((x) => x.id);
     for (const [kind, zh] of KINDS) {
       const items = v.inventory.filter((x) => x.kind === kind);
+      const showAdd = S.invAddKind === kind;
+      if (!items.length && !showAdd) continue;
       const tk = TARGET_OF[kind];
       const range = (kind !== "flow" && tk && v.targets?.[tk]) || null;
       const n = range ? v.inventory.filter((x) => x.keep && TARGET_OF[x.kind] === tk).length : 0;
       const invFloatSigs = items.map((x) => (x.label ? floatCardData(x.label) : null));
-      const sec = leaf(h("section", "sk-invsec"), kind, [items, range, n, invFloatSigs]);
+      const sec = leaf(h("section", "sk-invsec"), kind, [items, range, n, invFloatSigs, showAdd]);
       const hd = h("header", "sk-invhead");
       hd.append(h("h3", "", zh), h("span", "sk-count", String(items.filter((x) => x.keep).length)));
       if (range) {
-        // figures are counted with the flow charts, as the journal counts them
         const t = h("span", "sk-target", `${kind === "figure" && n !== items.filter((x) => x.keep).length ? `含流程圖 ${n}・` : ""}期刊 ${range[0]}–${range[1]}`);
         if (n < range[0] || n > range[1]) t.classList.add("off");
         hd.append(t);
@@ -1626,17 +1960,61 @@ const PCSkeleton = window.PCSkeleton = (() => {
         row.append(cb, body);
         sec.append(row);
       }
-      const addRow = h("div", "sk-invadd");
-      const inp = h("input", "sk-input");
-      const key = `inv:${kind}`;
-      inp.placeholder = `加一個${zh}`;
-      inp.dataset.k = key;
-      inp.value = S.drafts[key] ?? "";
-      inp.oninput = () => { S.drafts[key] = inp.value; };
-      inp.onkeydown = (e) => { if (e.key === "Enter" && !composing(e) && inp.value.trim()) { const title = inp.value.trim(); delete S.drafts[key]; inp.value = ""; post("/inventory", { keep: keep(), add: [{ kind, title, note: "" }] }, "素材"); } };
-      addRow.append(inp);
-      sec.append(addRow);
+      if (showAdd) {
+        const addRow = h("div", "sk-invadd");
+        const inp = h("input", "sk-input");
+        const key = `inv:${kind}`;
+        inp.placeholder = `輸入新的${zh}名稱，按 Enter 加入（Esc 取消）`;
+        inp.dataset.k = key;
+        inp.value = S.drafts[key] ?? "";
+        inp.oninput = () => { S.drafts[key] = inp.value; };
+        inp.onkeydown = (e) => {
+          if (e.key === "Escape") { e.preventDefault(); S.invAddKind = null; draw(); }
+          else if (e.key === "Enter" && !composing(e) && inp.value.trim()) {
+            const title = inp.value.trim();
+            delete S.drafts[key];
+            inp.value = "";
+            S.invAddKind = null;
+            post("/inventory", { keep: keep(), add: [{ kind, title, note: "" }] }, "素材");
+          }
+        };
+        addRow.append(inp);
+        sec.append(addRow);
+      }
       main.append(sec);
+    }
+
+    const addBar = leaf(h("div", "sk-inv-addbar"), "inv-addbar", [S.invAddKind]);
+    addBar.append(h("span", "sk-inv-addlbl", "新增素材"));
+    for (const [kind, zh] of KINDS) {
+      const b = h("button", `sk-secpill${S.invAddKind === kind ? " active" : ""}`, `＋ ${zh}`);
+      b.type = "button";
+      b.onclick = () => {
+        S.invAddKind = S.invAddKind === kind ? null : kind;
+        draw();
+        if (S.invAddKind) S.root.querySelector(`[data-k="inv:${kind}"]`)?.focus();
+      };
+      addBar.append(b);
+    }
+    main.append(addBar);
+
+    const unused = v.unused_results ?? [];
+    if (unused.length) {
+      const usec = leaf(h("section", "sk-invsec sk-unused-sec"), "unused", [unused]);
+      const uhd = h("header", "sk-invhead");
+      uhd.append(h("h3", "", "未單獨成表的實驗結果（已保留於證據庫）"), h("span", "sk-count", String(unused.length)));
+      usec.append(uhd);
+      for (const u of unused) {
+        const row = h("div", "sk-invrow sk-unused-row");
+        const body = h("div", "sk-invbody");
+        const topLine = h("div", "sk-inv-top");
+        topLine.append(h("b", "sk-inv-title", u.title || u.id), h("span", "sk-src", u.id));
+        body.append(topLine);
+        if (u.reason) body.append(h("span", "sk-unused-note", u.reason));
+        row.append(body);
+        usec.append(row);
+      }
+      main.append(usec);
     }
     const busy = working();
     const foot = leaf(h("div", "sk-invfoot"), "foot", [v.exists, v.can_convert, busy]);
@@ -1654,7 +2032,8 @@ const PCSkeleton = window.PCSkeleton = (() => {
     go.disabled = busy;
     foot.append(go);
     main.append(foot);
-    return main;
+    scroll.append(main);
+    return scroll;
   }
 
   // ── 風格 ─────────────────────────────────────────────
@@ -1757,6 +2136,11 @@ const PCSkeleton = window.PCSkeleton = (() => {
       }, "btn small");
       place.disabled = !written || busy;
       bar.append(undo, lay, h("span", "vsep"), save);
+      if (window.PCResultIntake && paperId()) {
+        const intakeBtn = btn("匯入新結果", () => PCResultIntake.open(paperId()), "ghost small");
+        intakeBtn.disabled = busy;
+        bar.append(intakeBtn);
+      }
       if (staleCount > 0) {
         const retryStale = btn(`重寫失敗／過期段落 (${staleCount})`, () => post("/rewrite-stale", {}, "重寫過期段落"), "ghost small sk-retry-stale");
         retryStale.disabled = busy;
@@ -1787,13 +2171,13 @@ const PCSkeleton = window.PCSkeleton = (() => {
     else if (S.tab === "refs") body.append(refsView(idx));
     else if (S.tab === "style") body.append(styleView());
     else {
+      body.classList.add("sk-single-col");
+      body.append(hudBar(idx));
       const scroll = group(h("div", "sk-scroll"), "scroll");
       const page = group(h("div", "sk-page"), "page");
       page.append(canvas(idx));
-      if (!S.inline) page.append(margin());
       scroll.append(page);
-      body.append(nav(idx), scroll);
-      body.classList.add("sk-three");
+      body.append(scroll);
     }
     top.append(body);
     return top;
@@ -1848,7 +2232,13 @@ const PCSkeleton = window.PCSkeleton = (() => {
       }
     };
     root.onmouseup = () => setTimeout(showSelectionBar, 10);
-    root.onkeyup = (e) => { if (e.shiftKey && e.key.startsWith("Arrow")) setTimeout(showSelectionBar, 10); else if (e.key === "Escape") closePopovers(); };
+    root.onkeyup = (e) => {
+      if (e.shiftKey && e.key.startsWith("Arrow")) setTimeout(showSelectionBar, 10);
+      else if (e.key === "Escape") {
+        closePopovers();
+        if (S.drawer && !e.target.matches("textarea, input")) { S.drawer = null; draw(); }
+      }
+    };
     root.onmousedown = (e) => { if (!e.target.closest?.(".sk-selbar")) document.querySelectorAll(".sk-selbar").forEach((n) => n.remove()); };
     S.ro = new ResizeObserver(() => { if ((root.clientWidth < 900) !== S.inline) draw(); else place(); });
     S.ro.observe(root);

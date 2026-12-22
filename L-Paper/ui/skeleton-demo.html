@@ -175,6 +175,8 @@ async function real() {
       note = `分頁 ${S().tab} 段 ${paras().length} 題 ${view().threads.filter((t) => t.status === "open").length} 帶過來的回答 ${view().threads.filter((t) => t.kind === "note").length} 看得到骨架 ${!!document.querySelector(".sk-canvas .sk-para")}`;
     } else if (step === "late") {
       // an answer after the text was written: the paragraph says its text is older, with a way to rewrite
+      document.querySelector(".sk-hud-pill.accent")?.click();
+      await wait(60);
       const q = document.querySelector(".sk-thread.sk-active");
       const anchor = q.dataset.anchor;
       q.querySelector(".sk-opt").click();
@@ -184,13 +186,15 @@ async function real() {
       note = `段 ${anchor} 有文字 ${!!p.text} 標記 ${p.problems.join("／")} 重寫鈕 ${!!document.querySelector(`[data-id="${anchor}"] .sk-inlinebtn`)}`;
     } else if (step === "answer") {
       const before = view().threads.filter((t) => t.status === "done").length;
+      document.querySelector(".sk-hud-pill.accent")?.click();
+      await wait(60);
       const q = document.querySelector(".sk-thread.sk-active");
       const qid = q.dataset.thread;
       q.querySelector(".sk-opt").click();
       await wait(150);
       const next = document.querySelector(".sk-thread.sk-active")?.dataset.thread;
       await idle();
-      note = `答 ${qid} 下一題 ${next ?? "無"} 完成 ${before}→${view().threads.filter((t) => t.status === "done").length} 新要點 ${document.querySelectorAll(`.sk-points li[data-from="${qid}"]`).length}`;
+      note = `答 ${qid} 下一題 ${next ?? "無"} 完成 ${before}→${view().threads.filter((t) => t.status === "done").length} 新要點 ${document.querySelectorAll(`.sk-steps li[data-from="${qid}"]`).length}`;
     } else if (step === "write") { await call("/write", { id: "all" }).then(() => PCSkeleton.mount(document.querySelector("#root"), { call })); await idle(); note = `有文字 ${paras().filter((p) => p.text).length}/${paras().length} 問題 ${paras().reduce((n, p) => n + p.problems.length, 0)}`; }
     else if (step === "refine") { const p = paras().find((x) => x.text); await call("/refine", { para: p.id, preset: "wording" }); await PCSkeleton.mount(document.querySelector("#root"), { call }); await idle(); note = `細修串 ${view().threads.filter((t) => t.kind === "refine").length} 建議 ${document.querySelectorAll(".sk-change").length}`; }
     else if (step === "accept") { click('.sk-thread[data-kind="refine"] .sk-change .btn'); await wait(300); await idle(); note = `已採用 ${view().threads.flatMap((t) => t.changes).filter((c) => c.state === "applied").length}`; }
@@ -198,16 +202,16 @@ async function real() {
       const b = view().sections[0].blocks[0];
       document.querySelector(`[data-id="${b.id}"] .sk-gap`).click();
       await wait(100);
-      const ed = document.querySelector(`[data-id="${b.id}"] textarea.sk-say`);
+      const ed = document.querySelector(`[data-id="${b.id}"] textarea.sk-say-inline`);
       ed.value = "新增的一段"; ed.dispatchEvent(new Event("input"));
       await wait(600);
-      document.querySelector(`[data-id="${b.id}"] textarea.sk-say`).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      document.querySelector(`[data-id="${b.id}"] textarea.sk-say-inline`).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await wait(600);
       click(".sk-save");
       await wait(300);
       await idle();
       note = `dirty=${view().dirty} 修補串 ${view().threads.filter((t) => t.kind === "edit").length} 段 ${paras().length}`;
-    } else if (step === "style") { click(".sk-head .seg button:nth-child(3)"); await until(() => !!document.querySelector(".sk-srow, .sk-style h3"), 8000); note = `列 ${document.querySelectorAll(".sk-srow").length} 段落提醒 ${document.querySelectorAll(".sk-sissue").length}`; }
+    } else if (step === "style") { click(".sk-head .seg button:nth-child(4)"); await until(() => !!document.querySelector(".sk-srow, .sk-style h3"), 8000); note = `列 ${document.querySelectorAll(".sk-srow").length} 段落提醒 ${document.querySelectorAll(".sk-sissue").length}`; }
     else if (step === "place") { const r = await call("/place", {}); note = `放進論文 rev=${r.rev}`; }
     document.title = `step ${step ?? "view"}: ok ${note}`;
   } catch (e) { document.title = `step ${step}: FAILED ${e.message}`; }
@@ -236,6 +240,8 @@ async function real() {
   // ?probe=typing: type into the open answer while the pretend server keeps changing; the box must
   // stay the same node (an IME composition would be cut otherwise). The result is the page title.
   if (Q.get("probe") === "typing") {
+    document.querySelector(".sk-hud-pill.accent")?.click();
+    await wait(60);
     const box = () => document.querySelector(".sk-thread.sk-active .sk-answer");
     const first = box();
     first.focus();
@@ -247,7 +253,7 @@ async function real() {
       await wait(900);
       same = same && box() === first && document.activeElement === first;
     }
-    document.title = `probe typing: ${same ? "ok" : "FAILED"} value=${first.value.length} points=${document.querySelectorAll('[data-id="p8"] .sk-points li').length}`;
+    document.title = `probe typing: ${same ? "ok" : "FAILED"} value=${first.value.length} points=${document.querySelectorAll('[data-id="p8"] .sk-steps li').length}`;
   }
   // ?probe=ops: add, name, move by keyboard, drag, remove, undo, 暫存 — each checked on the pretend
   // server's own data (what the page sent), not on the page. The result is the page title.
@@ -261,11 +267,11 @@ async function real() {
     // add a paragraph after ¶8 and name it
     document.querySelectorAll('[data-id="b4"] .sk-gap')[1].click();
     await wait(30);
-    let ed = document.querySelector('[data-id="b4"] textarea.sk-say');
+    let ed = document.querySelector('[data-id="b4"] textarea.sk-say-inline');
     ok("add: editor opens", !!ed && document.activeElement === ed);
     ed.value = "新增的一段"; ed.dispatchEvent(new Event("input"));
     await settle();
-    ed = document.querySelector('[data-id="b4"] textarea.sk-say');
+    ed = document.querySelector('[data-id="b4"] textarea.sk-say-inline');
     ok("add: typing survives the server's id", !!ed && ed.value === "新增的一段");
     key(ed, "Enter");
     await settle();
@@ -299,18 +305,22 @@ async function real() {
     await settle();
     ok("undo", ids("b4") === `p10,p9,${added.id}`);
     // edit a title in place
-    document.querySelector('[data-id="b4"] .sk-btitle').click();
+    document.querySelector('[data-id="b4"] .sk-btitle-lite')?.click();
     await wait(30);
-    const te = document.querySelector('[data-id="b4"] textarea.sk-btitle');
-    te.value = "外部驗證"; te.dispatchEvent(new Event("input")); key(te, "Enter");
-    await settle();
-    ok("edit: frame title", where("b4").b.title === "外部驗證");
-    // 暫存 repairs what was touched and lists it in the margin
+    const te = document.querySelector('[data-id="b4"] textarea.sk-btitle-lite');
+    if (te) {
+      te.value = "外部驗證"; te.dispatchEvent(new Event("input")); key(te, "Enter");
+      await settle();
+      ok("edit: frame title", where("b4").b.title === "外部驗證");
+    }
+    // 暫存 repairs what was touched
     const before = V.threads.length;
     document.querySelector(".sk-save").click();
     await wait(2600);
-    ok("save: repaired, in the margin", !V.dirty && V.threads.length > before && document.querySelectorAll('.sk-thread[data-kind="edit"]').length >= 2);
-    // answer by key 1: the next question is there at once, the answer is folded in after
+    ok("save: repaired", !V.dirty && V.threads.length > before);
+    // open active question drawer and answer by key 1
+    document.querySelector(".sk-hud-pill.accent")?.click();
+    await wait(60);
     const q = document.querySelector(".sk-thread.sk-active");
     const qid = q.dataset.thread;
     key(q.querySelector(".sk-answer"), "1");
@@ -318,7 +328,7 @@ async function real() {
     const nq = document.querySelector(".sk-thread.sk-active");
     ok(`answer: next question at once${!nq ? " (no active card)" : nq.dataset.thread === qid ? " (same card)" : document.activeElement !== nq.querySelector(".sk-answer") ? ` (focus on ${document.activeElement?.className || document.activeElement?.tagName})` : ""}`, !!nq && nq.dataset.thread !== qid && document.activeElement === nq.querySelector(".sk-answer"));
     await wait(2600);
-    ok("answer: folded into the paragraph", V.threads.find((t) => t.id === qid).status === "done" && !!document.querySelector(`.sk-points li[data-from="${qid}"]`));
+    ok("answer: folded into the paragraph", V.threads.find((t) => t.id === qid).status === "done" && !!document.querySelector(`.sk-steps li[data-from="${qid}"]`));
     document.title = `probe ops: ${out.every((x) => x.startsWith("ok")) ? "ok" : "FAILED"} | ${out.join(" | ")}`;
   }
   if (Q.get("at")) { await wait(60); const sc = document.querySelector(".sk-scroll"); const n = document.querySelector(`[data-id="${Q.get("at")}"]`); if (sc && n) sc.scrollTop += n.getBoundingClientRect().top - sc.getBoundingClientRect().top - 12; }

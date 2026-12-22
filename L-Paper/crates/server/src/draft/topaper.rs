@@ -415,8 +415,17 @@ pub(crate) fn place_with_profile(
         let journal = meta::read_meta(dir).journal;
         let have = pc_core::open::source_files(dir).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n") + &floats.join("\n");
         let mut stand_ins: Vec<String> = vec![];
-        super::deferred::resolve(dir, journal.as_deref(), sess, &have, &mut paras, &mut stand_ins)?;
+        let deferred_warnings = super::deferred::resolve(dir, journal.as_deref(), sess, &have, &mut paras, &mut stand_ins)?;
+        done.notation_warnings.extend(deferred_warnings);
         let mut seen_labels: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for f in &stand_ins {
+            if let Some(i) = f.find("\\label{") {
+                let rest = &f[i + 7..];
+                if let Some(end) = rest.find('}') {
+                    seen_labels.insert(rest[..end].trim().to_string());
+                }
+            }
+        }
         for it in sess.figures.iter().flat_map(|p| p.kept()) {
             if sess.skeleton.as_ref().is_some_and(|s|s.inventory_set && s.inventory.iter().any(|i|i.label==it.label && !i.keep)){continue}
             let lab = format!("\\label{{{}}}", it.label);

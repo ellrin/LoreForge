@@ -130,6 +130,7 @@ fn view_of(c: &Ctx, sess: &Session) -> sk::View {
         None => {
             let mut k = Skeleton::default();
             inventory::merge(&mut k, inventory::fresh(sess, &equations(c)));
+            k.unused_results = inventory::unused_tables(sess);
             k.view(can_convert, targets)
         }
     }
@@ -150,8 +151,11 @@ async fn read(s: &Shared, c: &Ctx) -> Result<Session, Resp> {
     let draft_dir = c.draft_dir.clone();
     let (sess, refill) = with_sk(&c.draft_dir, |sess| {
         let fresh = inventory::fresh(sess, &eqs);
+        let unused = inventory::unused_tables(sess);
         let k = sess.skeleton.get_or_insert_with(Default::default);
         inventory::merge(k, fresh);
+        k.unused_results = unused;
+        k.ensure_point_ids();
         Ok(settle(&draft_dir, k))
     })
     .await?;
@@ -183,8 +187,10 @@ async fn post_inventory(State(s): State<Shared>, AxPath(name): AxPath<String>, A
     let (sess, _) = tri!(
         with_sk(&c.draft_dir, |sess| {
             let fresh = inventory::fresh(sess, &eqs);
+            let unused = inventory::unused_tables(sess);
             let k = sess.skeleton.get_or_insert_with(Default::default);
             inventory::merge(k, fresh);
+            k.unused_results = unused;
             k.job = k.job.take().filter(|j| j.error.is_empty());
             inventory::choose(k, &b.keep, b.add)
         })
@@ -270,8 +276,12 @@ fn local_research_plan(model: Option<&str>, convert: bool, profile: &skp::DocPro
 
 fn check_material(sections: &[sk::Section], inventory: &[sk::Inv]) -> Result<(), String> {
     let missing: Vec<_> = inventory.iter()
-        .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "flow" | "table"))
-        .filter(|i| !sections.iter().flat_map(|s| &s.blocks).flat_map(|b| &b.paras).any(|p| p.floats.contains(&i.label)))
+        .filter(|i| i.keep && !i.label.is_empty() && matches!(i.kind.as_str(), "flow" | "table" | "figure"))
+        .filter(|i| {
+            !sections.iter().flat_map(|s| &s.blocks).flat_map(|b| &b.paras).any(|p| {
+                p.floats.contains(&i.label) || p.points.iter().any(|pt| pt.floats.contains(&i.label))
+            })
+        })
         .map(|i| i.label.as_str()).collect();
     let absent: Vec<_> = ["methods", "results"].into_iter()
         .filter(|role| !sections.iter().any(|s| s.role == *role)).collect();
@@ -377,8 +387,10 @@ async fn post_plan(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQuer
     let (sess, _) = tri!(
         with_sk(&c.draft_dir, |sess| {
             let fresh = inventory::fresh(sess, &eqs);
+            let unused = inventory::unused_tables(sess);
             let k = sess.skeleton.get_or_insert_with(Default::default);
             inventory::merge(k, fresh);
+            k.unused_results = unused;
             k.job = Some(job("plan", "排骨架", 1));
             Ok(())
         })
@@ -403,9 +415,11 @@ async fn post_convert(State(s): State<Shared>, AxPath(name): AxPath<String>, AxQ
     let (sess, later) = tri!(
         with_sk(&c.draft_dir, |sess| {
             let fresh = inventory::fresh(sess, &eqs);
+            let unused = inventory::unused_tables(sess);
             let converted = sk::convert::from_session(sess, &turns);
             let k = sess.skeleton.get_or_insert_with(Default::default);
             inventory::merge(k, fresh);
+            k.unused_results = unused;
             match converted {
                 Some(new) => {
                     k.sections = new.sections;
@@ -1357,11 +1371,13 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
         }));
         super::forget_removed(&c.ws, &c.dir, &env.section, &section_paras.iter().map(|x| x.id.as_str()).collect::<Vec<_>>());
         let more = skp::write_more(&k, id);
+        let pre_hash = sk::compute_evidence_hash(&sess, &p);
         let r = super::compose_one(s, c, &sess, &env, &skp::outline_para(&p), at, section_paras.len(), &earlier, &more).await;
         if r.is_err() {
             errors.push(format!("{id}：{}", r.as_ref().err().cloned().unwrap_or_default()));
         }
         let _ = with_sk(&c.draft_dir, |sess| {
+            let snap = sess.clone();
             let Some(k) = sess.skeleton.as_mut() else { return Ok(()) };
             let block = k.block_of(id).map(|b| b.id.clone());
             if let Some(x) = k.para_mut(id) {
@@ -1372,6 +1388,13 @@ async fn write_section(s: &Shared, c: &Ctx, _sec: &str, ids: &[String], force: b
                     x.problems = d.problems.clone();
                     x.used_cards = d.used_cards.clone();
                     x.used_phrases = d.used_phrases.clone();
+                    x.evidence_ids = sk::collect_evidence_ids(x);
+                    x.evidence_hash = pre_hash.clone();
+                    if sk::compute_evidence_hash(&snap, x) == pre_hash {
+                        x.update_badge.clear();
+                    } else {
+                        x.update_badge = "有更新".into();
+                    }
                     x.state = sk::State::Text;
                     x.jump = None;
                 } else if let (Err(e), false) = (&r, typed) {
@@ -1832,7 +1855,7 @@ mod tests {
                         Para { id: "p4".into(), say: "Busy para".into(), state: State::Outline, busy: Some("fill".into()), ..Default::default() },
                         Para { id: "p5".into(), say: "Pending para".into(), state: State::Outline, pending: vec!["P1".into()], ..Default::default() },
                         Para { id: "p6".into(), say: "".into(), points: vec![], state: State::Outline, ..Default::default() },
-                        Para { id: "p7".into(), say: "Closed thread ready".into(), points: vec![Point { text: "pt".into(), from: Some("q2".into()) }], state: State::Points, ..Default::default() },
+                        Para { id: "p7".into(), say: "Closed thread ready".into(), points: vec![Point { text: "pt".into(), from: Some("q2".into()), ..Default::default() }], state: State::Points, ..Default::default() },
                         Para { id: "p8".into(), say: "Answered filling".into(), state: State::Outline, ..Default::default() },
                     ],
                     ..Default::default()

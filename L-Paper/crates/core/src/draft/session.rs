@@ -61,10 +61,28 @@ pub struct Hook {
     pub twist: String,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct RecordFile {
     pub file: String,
     pub bytes: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_hash: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parsed: bool,
+}
+
+/// Deterministic FNV-1a content fingerprint used for incremental multi-file record deduplication.
+pub fn content_hash(data: &[u8]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}-{}", data.len())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -1256,7 +1274,32 @@ pub fn save_record_in(draft_root: &Path, name: &str, data: &[u8]) -> Result<Reco
         k += 1;
     }
     std::fs::write(dir.join(&file), data).map_err(|e| e.to_string())?;
-    Ok(RecordFile { file, bytes: data.len() })
+    Ok(RecordFile { file, bytes: data.len(), content_hash: content_hash(data), parsed: false })
+}
+
+/// Save an uploaded record only if no existing record in `existing` has the exact same content hash.
+/// Returns `Ok(None)` when an identical file is already stored.
+pub fn save_record_if_new_in(
+    draft_root: &Path,
+    existing: &[RecordFile],
+    name: &str,
+    data: &[u8],
+) -> Result<Option<RecordFile>, String> {
+    let hash = content_hash(data);
+    let rec_dir = draft_root.join(RECORDS_DIR);
+    for prev in existing {
+        let prev_hash = if !prev.content_hash.is_empty() {
+            prev.content_hash.clone()
+        } else {
+            std::fs::read(rec_dir.join(&prev.file))
+                .map(|b| content_hash(&b))
+                .unwrap_or_default()
+        };
+        if !prev_hash.is_empty() && prev_hash == hash {
+            return Ok(None);
+        }
+    }
+    save_record_in(draft_root, name, data).map(Some)
 }
 
 /// The text of every record, each under its file name (for the prompt).
@@ -1467,7 +1510,7 @@ max_turns_per_group = 2
         let l = lens();
         let mut s = planned();
         s.hook.twist = "twist".into();
-        s.records.push(RecordFile { file: "log.md".into(), bytes: 3 });
+        s.records.push(RecordFile { file: "log.md".into(), bytes: 3, ..Default::default() });
         s.experiments.push(Experiment { id: "E1".into(), title: "run".into(), ..Default::default() });
         s.apply(&l, "g1", &[], vec![ItemUpdate { id: Some("i1".into()), mode: Some("comply".into()), stance: Some("常規".into()), ..Default::default() }]);
         s.start_group("g1");
@@ -1567,7 +1610,7 @@ max_turns_per_group = 2
         assert_eq!(b.file, "exp-log-2.md");
         let text = records_text(&p, &[a, b], 1000);
         assert!(text.contains("run 1") && text.contains("=== exp-log-2.md ==="));
-        assert!(records_text(&p, &[RecordFile { file: "exp-log.md".into(), bytes: 0 }], 5).contains("truncated"));
+        assert!(records_text(&p, &[RecordFile { file: "exp-log.md".into(), bytes: 0, ..Default::default() }], 5).contains("truncated"));
         let _ = std::fs::remove_dir_all(&p);
     }
 

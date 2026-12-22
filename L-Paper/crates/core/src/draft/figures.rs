@@ -16,6 +16,23 @@ use std::collections::BTreeSet;
 pub const TASK: &str = "pc-draft-figures";
 pub const TOOLS: &[&str] = &["flow", "plot", "table", "image"];
 
+/// Cross-venue canonical narrative motives explaining WHY a figure or table exists.
+pub const MOTIVES: &[&str] = &[
+    "workflow",
+    "architecture",
+    "cohort",
+    "main_value",
+    "ablation",
+    "comparison",
+    "trend",
+    "distribution",
+    "subgroup",
+    "correlation",
+    "error_analysis",
+    "qualitative",
+    "other",
+];
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Status {
@@ -23,6 +40,49 @@ pub enum Status {
     Proposed,
     Kept,
     Removed,
+}
+
+/// Data readiness of a planned float (kept separate from author keep/remove decision).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum FloatReadiness {
+    /// Current record already has enough data to materialize this float.
+    #[default]
+    Ready,
+    /// Some data exists, some cells/groups remain pending.
+    Partial,
+    /// Anticipated from topic/venue/experiments; awaiting data before rendering.
+    Awaiting,
+    /// Conflicting measurements detected across uploaded records.
+    Conflict,
+}
+
+impl<'de> Deserialize<'de> for FloatReadiness {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d).unwrap_or_default();
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "partial" => Self::Partial,
+            "awaiting" | "pending" | "missing" => Self::Awaiting,
+            "conflict" => Self::Conflict,
+            _ => Self::Ready,
+        })
+    }
+}
+
+/// Concrete data requirement for an awaiting or partial planned float.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct DataNeed {
+    /// Target metric or column (e.g. "F1 score", "AUROC").
+    pub metric: String,
+    /// Grouping or x-axis conditions (e.g. "4 input-size bins", "3 ablation variants").
+    pub grouping: String,
+    /// Required summary stats (e.g. "mean and SD", "median and IQR", "95% CI").
+    pub stats: String,
+    /// Whether case-level observations are required (e.g. for boxplot/scatter).
+    pub case_level: bool,
+    /// Extra concrete instruction in zh-TW for the author.
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -36,12 +96,21 @@ pub struct PlannedFloat {
     pub label: String,
     /// What it shows (for the author).
     pub title: String,
-    /// The caption to start from (English).
+    /// The caption to start from (English; describes what is shown, conditions, axes, and error bars — no result numbers).
     #[serde(default)]
     pub caption: String,
     /// What it supports in the paper's argument.
     #[serde(default)]
     pub supports: String,
+    /// Canonical narrative motive (`workflow`, `main_value`, `ablation`, `comparison`, `trend`, `distribution`, `subgroup`, …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub motive: String,
+    /// The reader question this float answers (Traditional Chinese).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    /// What the reader reads from this float (`exact_value`, `trend`, `comparison`, `spread`, `subgroup`, `delta`, `tradeoff`, `workflow`, `qualitative`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reading_task: String,
     /// Record items it stands on (E2, R1, T3, H1, P1), only ones that exist.
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -65,6 +134,21 @@ pub struct PlannedFloat {
     pub existing: String,
     #[serde(default)]
     pub status: Status,
+    /// Data readiness (independent of author keep/remove status).
+    #[serde(default)]
+    pub readiness: FloatReadiness,
+    /// Concrete data specs needed when `readiness` is `Awaiting` or `Partial`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<DataNeed>,
+    /// Labels of companion tables/figures this float complements (shared evidence, distinct visual/statistical view).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub complements: Vec<String>,
+    /// Venue habit or Key Value basis justifying this float.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub basis: String,
+    /// Explicitly requested or locked by the author (never silently skipped).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub author_requested: bool,
     /// Calculated from the current observations. Never trust model or file input for this.
     #[serde(skip)]
     pub plot_review: Option<String>,
@@ -77,8 +161,18 @@ pub struct PlannedFloat {
 }
 
 impl PlannedFloat {
+    /// Author's keep/remove decision — kept strictly separate from data readiness or `plot_review`,
+    /// so awaiting figures remain in the skeleton and are never silently kicked out.
     pub fn kept(&self) -> bool {
-        self.status != Status::Removed && self.plot_review.is_none()
+        self.status != Status::Removed
+    }
+    /// Whether current observations are sufficient to render this float right now.
+    pub fn renderable(&self) -> bool {
+        self.kept() && self.plot_review.is_none() && self.readiness != FloatReadiness::Awaiting
+    }
+    /// Whether this planned float is a quantitative data plot (as opposed to flow/image/table).
+    pub fn is_data_plot(&self) -> bool {
+        self.kind == "figure" && self.tool == "plot"
     }
     /// How it will be drawn: the author's words, the chosen option, else the first.
     pub fn rendering(&self) -> &str {
@@ -132,48 +226,63 @@ impl FigurePlan {
 }
 
 pub fn schema() -> Value {
+    let need = json_object(&[
+        ("metric", json_string()),
+        ("grouping", json_string()),
+        ("stats", json_string()),
+        ("case_level", serde_json::json!({ "type": "boolean" })),
+        ("note", json_string()),
+    ]);
     let it = json_object(&[
         ("kind", json_string()),
         ("label", json_string()),
         ("title", json_string()),
         ("caption", json_string()),
         ("supports", json_string()),
+        ("motive", json_string()),
+        ("question", json_string()),
+        ("reading_task", json_string()),
         ("evidence", json_array(json_string())),
         ("tool", json_string()),
         ("options", json_array(json_string())),
         ("pending", json_array(json_string())),
         ("existing", json_string()),
+        ("readiness", serde_json::json!({"type": "string", "enum": ["ready", "partial", "awaiting", "conflict"]})),
+        ("needs", json_array(need)),
+        ("complements", json_array(json_string())),
+        ("basis", json_string()),
     ]);
     json_object(&[("items", json_array(it))])
 }
 
 /// One call: the figures and tables from the record, the key value and the journal's habit.
 /// `context` = the shared context (record, tables, pending results, what the paper has);
-/// `venue` = [`crate::venueprofile::Profile::floats_block`] (may be empty).
+/// `venue` = [`crate::venueprofile::Profile::floats_block`] + venue motive guidance (may be empty).
 pub fn prompt(context: &str, venue: &str, targets: Option<([usize; 2], [usize; 2])>) -> Prompt {
     let aim = match targets {
-        Some((f, t)) => format!("Aim for {}–{} figures and {}–{} tables in total, counting those already in the paper.", f[0], f[1], t[0], t[1]),
+        Some((f, t)) => format!("Aim for {}–{} figures and {}–{} tables in total, counting those already in the paper, and do not exceed {} total figures or {} total tables across ready and awaiting items.", f[0], f[1], t[0], t[1], f[1], t[1]),
         None => "Propose only what the argument needs.".into(),
     };
     let system = format!(
-        "You plan the figures and tables of a research paper from the study's experiment record, before the paper \
-is written. Each serves the paper's argument (the key value) and the journal's habit. {aim}\n\
-For each item give: `kind` figure or table; `label` (fig:short-name or tab:short-name, lowercase, hyphens); \
-`title` = what it shows, for the author in Traditional Chinese (繁體中文); `caption` = a first caption in English \
-(what is shown, no results); `supports` = which point of the argument it carries (繁體中文); `evidence` = ids of \
-the record items it is made from (experiments E…, results tables R…, timeline steps T…, the author's thoughts H…, \
-pending results P…), only ids listed below; `tool` = flow (a workflow or pipeline diagram), plot (a chart from \
-numbers), table, or image (the author's pictures). Give 2 or 3 concrete `options` in \
-繁體中文; `pending` = pending ids it waits for; `existing` = the label of a table or figure already in the paper \
-when the item is that one (keep it), else \"\".\n\
-Figure 1 follows the journal's habit when it fits the study. Do not plan a figure the record cannot fill, except \
-a workflow diagram of the method.\n\
-Avoid repeating the same comparison in a table and a plot. For a workflow, name inputs, transformations and outputs in order, reuse the paper’s variable names and explain each branch. For a plot, identify axes, units and the comparison. Never invent values or uncertainty to meet a count target.\n\
+        "You plan the figures and tables of a research paper from the study's topic, key value, experiment record, \
+and the target journal's habits, before the skeleton is laid out. {aim}\n\
+Universal planning principles:\n\
+1. Plan every table and figure from a concrete question a reader will ask (`question` in 繁體中文) and a canonical `motive` \
+(workflow, architecture, cohort, main_value, ablation, comparison, trend, distribution, subgroup, correlation, error_analysis, qualitative, other).\n\
+2. Use a table when the reader needs exact point values (main Key Value comparison, cohort characteristics, full ablation table). \
+Use a data plot (`tool: \"plot\"`) when the reader needs a trend, a grouped comparison, a spread or distribution, subgroup generalization, uncertainty intervals, or relative delta from a baseline.\n\
+3. A data plot MAY share source values (`R...`) with a table when it adds new visual or statistical information (an ordered axis with at least 3 points, case-level spread, intervals or subgroups not in the table, baseline delta, or two-metric trade-off). Name the companion label in `complements` and set `reading_task` (exact_value, trend, comparison, spread, subgroup, delta, tradeoff, workflow, qualitative).\n\
+4. Anticipate expected figures and tables even when current data is incomplete: if the key value, experiment direction, or venue motive distribution calls for a figure or table that the record cannot fill yet, KEEP the item with `readiness: \"awaiting\"` (or `\"partial\"`) and specify exact required columns/stats in `needs`. Never invent numbers, rankings, or trend directions.\n\
+5. For every item give: `kind` (figure or table), `label` (fig:short-name or tab:short-name, lowercase hyphens), `title` (繁體中文), \
+`caption` (concise English describing what is shown, conditions, axes, and error bar definitions — NO result numbers or conclusions, only periods and commas), \
+`supports` (繁體中文), `motive`, `question`, `reading_task`, `evidence` (existing E/R/T/H/P ids only), `tool` (flow, plot, table, image), \
+`options` (2 or 3 concrete drawing/layout options in 繁體中文), `pending`, `existing` (existing paper label if kept, else \"\"), `readiness` (ready, partial, awaiting), `needs`, `complements`, and `basis` (venue habit or key value reason in 繁體中文).\n\
+6. Figure 1 follows the journal's habit when it fits the study. For a workflow, name inputs, transformations and outputs in order, reuse the paper's variable names and explain each branch. For a plot, identify axes, units and the comparison.\n\
 Reply with JSON only."
     );
     let mut user = context.to_string();
     if !venue.trim().is_empty() {
-        user += "\n## The journal's figures and tables\n";
+        user += "\n## The journal's figures, tables and narrative motives\n";
         user += venue;
     }
     Prompt { system, user }
@@ -249,10 +358,24 @@ pub fn parse(reply: &str, known: &BTreeSet<String>, pending: &[String], paper_la
                 it.pending.push(p);
             }
         }
+        it.motive = it.motive.trim().to_lowercase().replace([' ', '-'], "_");
+        if !it.motive.is_empty() && !MOTIVES.contains(&it.motive.as_str()) {
+            it.motive = "other".into();
+        }
+        it.reading_task = it.reading_task.trim().to_lowercase().replace([' ', '-'], "_");
+        it.needs.retain(|n| !n.metric.trim().is_empty() || !n.grouping.trim().is_empty() || !n.note.trim().is_empty());
+        it.complements.retain(|c| !c.trim().is_empty());
+        if it.readiness == FloatReadiness::Ready {
+            if it.evidence.is_empty() && !it.needs.is_empty() && it.tool != "flow" && it.existing.is_empty() {
+                it.readiness = FloatReadiness::Awaiting;
+            } else if !it.pending.is_empty() || !it.needs.is_empty() {
+                it.readiness = FloatReadiness::Partial;
+            }
+        }
         it.options.retain(|o| !o.trim().is_empty());
         it.options.truncate(3);
         it.warnings.clear();
-        if it.evidence.is_empty() && it.tool != "flow" && it.existing.is_empty() {
+        if it.evidence.is_empty() && it.tool != "flow" && it.existing.is_empty() && it.readiness != FloatReadiness::Awaiting {
             it.warnings.push(if before > 0 { "引用的紀錄項目不存在：先確認資料從哪裡來".into() } else { "紀錄裡找不到這張的資料".into() });
         }
         if missing && !it.evidence.is_empty() {
@@ -692,7 +815,38 @@ mod tests {
     fn the_prompt_carries_the_journal_and_the_targets() {
         let p = prompt("CONTEXT", "Figure 1 is usually: study workflow", Some(([4, 7], [2, 4])));
         assert!(p.system.contains("Aim for 4–7 figures and 2–4 tables") && p.user.contains("Figure 1 is usually") && p.user.starts_with("CONTEXT"));
-        assert!(p.system.contains("Avoid repeating") && p.system.contains("variable names"));
+        assert!(p.system.contains("complements") && p.system.contains("variable names") && p.system.contains("awaiting"));
         assert_eq!(schema()["type"], "object");
+    }
+
+    #[test]
+    fn kept_is_independent_of_plot_review_and_awaiting_items_preserve_needs() {
+        let mut f = PlannedFloat {
+            id: "F4".into(),
+            kind: "figure".into(),
+            label: "fig:ablation-delta".into(),
+            title: "消融差值圖".into(),
+            motive: "ablation".into(),
+            reading_task: "delta".into(),
+            tool: "plot".into(),
+            readiness: FloatReadiness::Awaiting,
+            needs: vec![DataNeed {
+                metric: "Dice".into(),
+                grouping: "4 ablation variants".into(),
+                stats: "mean and SD".into(),
+                case_level: false,
+                note: "各模組移除實驗結果".into(),
+            }],
+            plot_review: Some("缺少可繪製的實測資料".into()),
+            ..Default::default()
+        };
+        assert!(f.kept(), "author keep decision must not be cancelled by plot_review");
+        assert!(!f.renderable(), "awaiting figure with plot_review is not yet renderable");
+        f.readiness = FloatReadiness::Ready;
+        f.plot_review = None;
+        assert!(f.renderable());
+        f.status = Status::Removed;
+        assert!(!f.kept());
+        assert!(!f.renderable());
     }
 }

@@ -130,7 +130,7 @@ pub fn from_session(sess: &Session, turns: &[Turn]) -> Option<Skeleton> {
                 id: pid,
                 kind: p.kind.clone(),
                 say: p.zh.trim().to_string(),
-                points: p.en.iter().filter(|e| !e.trim().is_empty()).map(|e| Point { text: e.trim().to_string(), from: None }).collect(),
+                points: p.en.iter().filter(|e| !e.trim().is_empty()).map(|e| Point { text: e.trim().to_string(), from: None, ..Default::default() }).collect(),
                 floats: p.floats.clone(),
                 cites: p.cites.clone(),
                 sources: p.sources.clone(),
