@@ -1,5 +1,5 @@
 //! The shared LoreForge shell (`docs/shell.md`): `commons/ui/icons.js`, `base.css`,
-//! `shell.js`, `makedeck.js`, `choices.js`, `makebook.js`, `polish.js`, `findfile.js`, `selection.js`, `focus.js` and `addcard.js` (with [`findfile`], 搜尋檔案 through L-Echo, and [`selection`], selected text through L-Echo), compiled in like `lore_home::theme`, so an app server only needs
+//! `shell.js`, `makedeck.js`, `choices.js`, `makebook.js`, `polish.js`, `findfile.js`, `selection.js`, `focus.js`, `research.js` and `addcard.js` (with [`findfile`], 搜尋檔案 through L-Echo, and [`selection`], selected text through L-Echo), compiled in like `lore_home::theme`, so an app server only needs
 //! these routes:
 //!
 //! ```ignore
@@ -42,6 +42,8 @@ pub const FINDFILE_JS: &str = include_str!("../../../ui/findfile.js");
 pub const SELECTION_JS: &str = include_str!("../../../ui/selection.js");
 /// `commons/ui/focus.js`: `LoreFocus`, the window in front told to L-Echo (`LoreShell.focus`, started by `LoreShell.mount`).
 pub const FOCUS_JS: &str = include_str!("../../../ui/focus.js");
+/// `commons/ui/research.js`: `LoreResearch.page`, an app's part of one piece of research (docs/research-flow.md).
+pub const RESEARCH_JS: &str = include_str!("../../../ui/research.js");
 
 /// `(route, content type, body)` for each file.
 pub const FILES: &[(&str, &str, &str)] = &[
@@ -56,6 +58,7 @@ pub const FILES: &[(&str, &str, &str)] = &[
     ("/addcard.js", "text/javascript; charset=utf-8", ADDCARD_JS),
     ("/selection.js", "text/javascript; charset=utf-8", SELECTION_JS),
     ("/focus.js", "text/javascript; charset=utf-8", FOCUS_JS),
+    ("/research.js", "text/javascript; charset=utf-8", RESEARCH_JS),
 ];
 
 /// The names in `const ICONS = { … }` of an icons.js, in order (duplicates kept).
@@ -304,7 +307,8 @@ mod tests {
 
     #[test]
     fn files_are_served() {
-        assert_eq!(FILES.len(), 11);
+        assert_eq!(FILES.len(), 12);
+        assert!(RESEARCH_JS.contains("window.LoreResearch") && FILES.iter().any(|(p, _, b)| *p == "/research.js" && *b == RESEARCH_JS));
         assert!(FOCUS_JS.contains("window.LoreFocus") && FOCUS_JS.contains("/api/lore/focus"));
         assert!(FILES.iter().any(|(p, _, b)| *p == "/focus.js" && *b == FOCUS_JS));
         assert!(SELECTION_JS.contains("window.LoreSelection") && SELECTION_JS.contains("/api/lore/selection") && SELECTION_JS.contains("/done"));

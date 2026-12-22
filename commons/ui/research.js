@@ -9,11 +9,15 @@
 //       return { body: Node | [Node], primary: { label, busy, run: async () => {} } };
 //     },
 //     fresh(ui) { },                       // `research=new` (L-Chron); returns the same as draw
+//     opened(id) { },                      // optional: it was opened (again)
+//     strip: true,                         // only the name and the line, above the app's own page: the app
+//                                          // keeps `--lrs-h` free under its top bar (0px when closed)
 //   })
 //
 // `primary` left out: 「下一步：…」 once the stage is finished, else nothing. `ui`: `{ id, view, api(method,
 // path, body), set(view), redraw(), go(stage), close() }`; `api` paths starting with `/` are the app's own,
 // others are below `/api/research/<id>/`. An error of `run` is a toast; the page stays.
+// `docs(links, {…})` draws a stage's documents with their parts, `lab(view)` brings L-Lab's record.
 // `LoreResearch.h` is the small element maker its pages use. Colours: theme tokens only.
 "use strict";
 
@@ -53,6 +57,34 @@ window.LoreResearch = (() => {
 .lrs-empty .btn.primary { height: 42px; padding: 0 22px; font-size: 15px; }
 .lrs-in2 { box-sizing: border-box; width: 100%; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); font: 15px/1.6 var(--sans); padding: 9px 12px; }
 .lrs-in2:focus { outline: 2px solid var(--accent-text); outline-offset: -1px; }
+.lrs-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lrs-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-2-soft); border-radius: 16px; padding: 4px 6px 4px 13px; font-size: 13.5px; }
+.lrs-chip button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.lrs-chip button:hover { color: var(--text); background: var(--surface-hover); }
+.lrs-chip svg.i { width: 12px; height: 12px; }
+.lrs-chips input { border: 0; border-bottom: 1px dashed var(--line-strong); background: none; color: var(--text); font: 13.5px var(--sans); padding: 5px 4px; }
+.lrs-chips input:focus { outline: none; border-bottom: 1px solid var(--accent-text); }
+.lrs-chips input::placeholder { color: var(--muted); }
+.lrs-docs { display: grid; gap: 12px; }
+.lrs-doc { display: grid; grid-template-columns: 1fr auto; gap: 10px 16px; align-items: center; text-align: left; padding: 16px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); font: 14px var(--sans); cursor: pointer; }
+.lrs-doc:hover { border-color: var(--accent-text); }
+.lrs-doc .t { display: flex; align-items: center; gap: 10px; font: 600 16px/1.4 var(--sans); }
+.lrs-doc .t svg.i { width: 18px; height: 18px; color: var(--accent-text); }
+.lrs-doc .n { font: 600 13px var(--mono); color: var(--muted); }
+.lrs-doc .bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--surface-hover); overflow: hidden; }
+.lrs-doc .bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--accent-2), var(--accent)); }
+.lrs-doc .its { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 13px; }
+.lrs-doc .its > span { display: inline-flex; align-items: center; gap: 7px; }
+.lrs-doc .its i { width: 14px; height: 14px; box-sizing: border-box; border: 1.5px solid var(--line-strong); border-radius: 50%; display: grid; place-items: center; }
+.lrs-doc .its i svg { width: 9px; height: 9px; }
+.lrs-doc .its .ok { color: var(--text); }
+.lrs-doc .its .ok i { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.lrs.strip { bottom: auto; z-index: 30; }
+.lrs.strip .lrs-head { padding: 12px 40px 10px; background: var(--bg); }
+.lrs.strip .lrs-in { display: flex; align-items: center; gap: 28px; max-width: none; }
+.lrs.strip .lrs-title { order: 1; }
+.lrs.strip .lrs-title h1, .lrs.strip .lrs-title .due { display: none; }
+.lrs.strip .lrs-stops { margin-top: 0; flex: 1; }
 .lrs .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: lrs-spin .9s linear infinite; }
 @keyframes lrs-spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .lrs .spin { animation-duration: 4s; } }
@@ -91,9 +123,11 @@ window.LoreResearch = (() => {
     return v;
   }
 
+  let LINE = false; // `strip` pages
   let P = null; // the open page: { opts, id, view, root, busy }
 
   function page(opts) {
+    LINE = !!opts.strip;
     if (!document.getElementById("lrs-css")) document.head.append(h("style", { id: "lrs-css" }, CSS));
     const look = () => { const id = asked(); if (id && id !== P?.id) open(opts, id); else if (!id && P) close(true); };
     window.addEventListener("hashchange", look);
@@ -101,7 +135,7 @@ window.LoreResearch = (() => {
     // another app may have moved it on meanwhile
     window.addEventListener("focus", () => { if (P?.view && !P.busy && !P.root.contains(document.activeElement?.closest?.("input, textarea"))) reload(); });
     // the brand goes home, as everywhere
-    document.addEventListener("click", (e) => { if (P && e.target.closest?.(".brand")) close(); }, true);
+    document.addEventListener("click", (e) => { if (P && !LINE && e.target.closest?.(".brand")) close(); }, true);
     look();
   }
   async function open(opts, id) {
@@ -110,14 +144,25 @@ window.LoreResearch = (() => {
     const top = document.querySelector("header.top, .top");
     root.style.setProperty("--lrs-top", `${Math.max(0, Math.round(top?.getBoundingClientRect().bottom ?? 0))}px`);
     document.body.append(root);
-    P = { opts, id, view: null, root, busy: null };
+    P = { opts, id, view: null, root, busy: null, bare: !top }; // bare: an app without a top bar, so the page has its own way back
+    root.classList.toggle("strip", !!opts.strip);
+    opts.opened?.(id);
     if (id === "new") return draw();
     await reload(true);
+  }
+  /** Open the page from inside the app: `show(id)`, or `show("new")`. */
+  function show(id) {
+    const q = new URLSearchParams(location.search);
+    q.set("research", id); q.delete("about");
+    // the line above an app's own page is no place to go back to
+    history[LINE ? "replaceState" : "pushState"](null, "", `${location.pathname}?${q}${LINE ? location.hash : ""}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
   }
   function close(quiet) {
     if (!P) return;
     P.root.remove();
     P = null;
+    document.documentElement.style.removeProperty("--lrs-h");
     if (quiet) return;
     const q = new URLSearchParams(location.search);
     q.delete("research"); q.delete("about");
@@ -140,7 +185,7 @@ window.LoreResearch = (() => {
   const ui = {
     get id() { return P?.id; },
     get view() { return P?.view; },
-    api: (method, path, body) => call(method, path.startsWith("/") ? path : `/api/research/${P.id}/${path}`, body),
+    api: (method, path, body) => call(method, path.startsWith("/") ? path : `/api/research/${P.id}${path && `/${path}`}`, body),
     set(v) { if (!P || !v?.stages) return; P.view = v; if (P.id !== v.id) { P.id = v.id; address(v.id); } draw(); },
     redraw: () => P && draw(),
     go: (stage) => { const s = P?.view?.stages.find((x) => x.stage === stage); if (s) LoreLinks.open(s.app, { research: P.id }); },
@@ -195,18 +240,65 @@ window.LoreResearch = (() => {
     const empty = out.empty && h("div", { class: "lrs-empty" }, out.empty, button);
     p.root.replaceChildren(
       h("div", { class: "lrs-head" }, h("div", { class: "lrs-in" },
-        h("div", { class: "lrs-title" }, h("h1", null, v ? v.name : out.title || "新的研究"), h("span", { class: "due" }, out.due ?? due), h("div", { class: "r" }, mark, empty ? null : button)),
+        h("div", { class: "lrs-title" }, p.bare && h("button", { type: "button", class: "ico", icon: "back", "aria-label": "返回", title: "返回", onclick: () => close() }), h("h1", null, v ? v.name : out.title || "新的研究"), h("span", { class: "due" }, out.due ?? due), h("div", { class: "r" }, mark, empty ? null : button)),
         v && stops(v, here))),
-      h("div", { class: "lrs-body" }, h("div", { class: "lrs-in" }, empty || out.body || null)));
-    p.root.querySelector(".lrs-body").scrollTop = scroll;
+      p.opts.strip ? "" : h("div", { class: "lrs-body" }, h("div", { class: "lrs-in" }, empty || out.body || null)));
+    if (p.opts.strip) document.documentElement.style.setProperty("--lrs-h", `${p.root.offsetHeight}px`);
+    else p.root.querySelector(".lrs-body").scrollTop = scroll;
     paintIcons(p.root);
   }
   async function close_(stage, done) {
     try { ui.set(await ui.api("PUT", "stages", { stage, done })); } catch (e) { LoreShell.toast(e.message, { err: true }); }
   }
 
+  /** The documents of a stage as a list: `docs(links, { title, icon, open(link), items(link) → [{ text, done }], more })`. */
+  function docs(links, { title, icon, open, items, more } = {}) {
+    return [sec(title, null, more), h("div", { class: "lrs-docs" }, links.map((l) => {
+      const its = items?.(l) ?? [], n = its.filter((x) => x.done).length;
+      return h("button", { type: "button", class: "lrs-doc", onclick: () => open(l) },
+        h("span", { class: "t", icon }, l.title), its.length ? h("span", { class: "n" }, `${n}/${its.length}`) : "",
+        its.length > 0 && h("span", { class: "bar" }, h("i", { style: { width: `${(n / its.length) * 100}%` } })),
+        its.length > 0 && h("span", { class: "its" }, its.map((x) => h("span", { class: x.done ? "ok" : "" }, h("i", { html: x.done ? CHECK : "" }), x.text))));
+    }))];
+  }
+  /** L-Lab's record of research `v` (its lore-json export); null without a study. L-Lab is started when needed. */
+  async function lab(v) {
+    const l = v.stages.flatMap((s) => s.links).filter((x) => x.app === "lb").pop();
+    if (!l) return null;
+    const port = await LoreLinks.ensure("lb", { onWait: () => LoreShell.toast("正在開啟 L-Lab…") });
+    if (!port) throw new Error("L-Lab 沒有開啟，實驗紀錄沒有帶進來");
+    return call("GET", `http://127.0.0.1:${port}/api/studies/${encodeURIComponent(l.key)}/export/lore-json`);
+  }
+
+  /** A page's own rules, once. */
+  const style = (css) => { if (!document.getElementById("lrs-own")) document.head.append(h("style", { id: "lrs-own" }, css)); };
+  /** Words he can take out (✕) and add (Enter): `chips(list, (list) => …, "再加一個")`. */
+  function chips(list, onchange, hint = "") {
+    const box = h("div", { class: "lrs-chips" });
+    const paint = (focus) => {
+      const set = (l, again) => { list = l; onchange(l); if (box.isConnected) paint(again); };
+      const more = h("input", { type: "text", placeholder: hint, "aria-label": hint, size: Math.max(8, hint.length * 2),
+        onkeydown: (e) => {
+          if (LoreShell.composing?.(e)) return;
+          if (e.key === "Backspace" && !more.value && list.length) return set(list.slice(0, -1), true);
+          if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(true); }
+        },
+        onblur: () => more.isConnected && add(false) });
+      const add = (again) => {
+        const w = more.value.split(/[,，、;；]/).map((x) => x.trim()).filter((x, i, l) => x && l.indexOf(x) === i && !list.some((y) => y.toLowerCase() === x.toLowerCase()));
+        more.value = "";
+        if (w.length) set([...list, ...w], again);
+      };
+      box.replaceChildren(...list.map((w, i) => h("span", { class: "lrs-chip" }, w, h("button", { type: "button", "aria-label": `拿掉 ${w}`, icon: "x", onclick: () => set(list.filter((_, k) => k !== i)) }))), more);
+      paintIcons(box);
+      if (focus === true) more.focus();
+    };
+    paint();
+    return box;
+  }
+
   /** A section head: `sec("文獻", "說明", [buttons])`. */
   const sec = (title, m, right) => h("div", { class: "lrs-sec" }, h("h2", null, title), m && h("span", { class: "m" }, m), right && h("div", { class: "r" }, right));
 
-  return { page, h, sec, md, asked, call };
+  return { page, show, hide: () => close(), redraw: () => P?.view && draw(), reload: () => P?.view && reload(), h, sec, md, asked, call, chips, style, docs, lab };
 })();
