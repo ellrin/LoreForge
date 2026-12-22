@@ -56,6 +56,8 @@ window.ChronApi = (function () {
 
     projects: () => (demo ? dem(fake.projects)() : live("/api/projects?overview=true")),
     project: (pid) => (demo ? dem(fake.project)(pid) : live(`/api/projects/${pid}`)),
+    /** The ids of the projects that are a piece of research. */
+    research: () => (demo ? Promise.resolve(new Set()) : live("/api/research").then((r) => new Set(r.research.map((x) => x.id)))),
     progress: (pid) => (demo ? dem(() => D().progress[pid] || [])() : live(`/api/projects/${pid}/progress`)),
     layout: (pid, lid) => (demo ? dem(fake.layout)(pid, lid) : live(`/api/projects/${pid}/layouts/${lid}`)),
     currentLayout: (pid, lid) => (demo ? dem(fake.layout)(pid, lid) : live(`/api/projects/${pid}/layouts/current`)),

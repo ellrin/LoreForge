@@ -6,7 +6,7 @@
   const ic = (n) => icon(n).outerHTML;
   const $ = (s, r = document) => r.querySelector(s);
   const qs = new URLSearchParams(location.search);
-  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null, collapsed: false };
+  const S = { projects: [], pid: null, view: "dashboard", filter: {}, settings: null, collapsed: false, research: new Set() };
 
   LoreShell.mount({
     app: "ch", brand: "L/CHRON", host: "#top",
@@ -191,7 +191,7 @@
   }
 
   async function reloadProjects() {
-    try { S.projects = await ChronApi.projects(); }
+    try { [S.projects, S.research] = await Promise.all([ChronApi.projects(), ChronApi.research()]); }
     catch (e) { LoreShell.toast(e.message, { err: true }); return; }
     return select(S.pid, S.view, S.filter);
   }
@@ -236,7 +236,8 @@
     v.className = "view";
     const viewLabel = { dashboard: "", timeline: "時間軸", milestones: "里程碑", feed: "動態", sources: "來源", settings: "設定" }[S.view];
     const anchorsHtml = (p.anchor || []).map((a) => `<span class="lab rg0">${esc(a.name)} ${esc(a.date)}</span>`).join("");
-    const tabsHtml = ACTS.map((a) => `<button class="vtab${S.view === a.view ? " on" : ""}" data-view="${a.view}" title="${a.label}">${ic(a.icon)}<span>${a.label}</span></button>`).join("");
+    const isResearch = S.research.has(pid);
+    const tabsHtml = (isResearch ? `<button class="vtab" id="toResearch" title="研究的七站">${ic("target")}<span>研究</span></button>` : "") + ACTS.map((a) => `<button class="vtab${S.view === a.view ? " on" : ""}" data-view="${a.view}" title="${a.label}">${ic(a.icon)}<span>${a.label}</span></button>`).join("");
 
     v.innerHTML = `<header class="vhead">
         <div class="vhead-readout">
@@ -250,7 +251,8 @@
         </div>
       </header>`;
 
-    v.querySelectorAll(".vtab").forEach((b) => (b.onclick = () => select(pid, b.dataset.view)));
+    v.querySelectorAll(".vtab[data-view]").forEach((b) => (b.onclick = () => select(pid, b.dataset.view)));
+    v.querySelector("#toResearch")?.addEventListener("click", () => LoreResearch.show(pid));
     v.append(quickBar(ctx));
     if (S.settings && S.settings.schedule === "missing") {
       const h = document.createElement("div");
@@ -398,6 +400,10 @@
         <div class="cr-sec">
           <div class="cr-sec-title">起手範本</div>
           <div class="starters">
+            <button type="button" class="starter" id="newResearch">
+              <span class="st-head"><span class="st-ico">${ic("target")}</span><span class="st">一個新研究</span></span>
+              <span class="sb">從想法到簡報，排成七站</span>
+            </button>
             ${starters.map(cardHtml).join("")}
             <button type="button" class="starter blank on" data-id="">
               <span class="st-head"><span class="st-ico">${ic("plus")}</span><span class="st">從空白開始</span></span>
@@ -519,7 +525,8 @@
       inp.hidden = !show;
       if (show) inp.focus();
     }));
-    dlg.querySelectorAll(".starter").forEach((b) => (b.onclick = () => {
+    $("#newResearch", dlg).onclick = () => { close(); LoreResearch.show("new"); };
+    dlg.querySelectorAll(".starter[data-id]").forEach((b) => (b.onclick = () => {
       dlg.querySelectorAll(".starter").forEach((x) => x.classList.remove("on"));
       b.classList.add("on");
       starter = starters.find((x) => x.id === b.dataset.id) || null;
@@ -702,7 +709,7 @@
 
   // ── start ──
   await ChronApi.init();
-  try { S.projects = await ChronApi.projects(); }
+  try { [S.projects, S.research] = await Promise.all([ChronApi.projects(), ChronApi.research()]); }
   catch (e) { $("#main").innerHTML = `<div class="empty-main"><div>連不上 L-Chron 伺服器：${esc(e.message)}</div></div>`; return; }
   const first = S.projects[0] && S.projects[0].project.id;
   LoreShell.focus({
@@ -712,6 +719,9 @@
   if (qs.has("p") || qs.has("view")) await select(qs.get("p") || first || null, qs.get("view") || "dashboard");
   else await select(null,"overview");
   if (qs.get("create")) openCreate();
+  // a research made or changed on its own page (research-page.js)
+  window.addEventListener("lore-research-made", (e) => { S.pid = e.detail; S.view = "dashboard"; reloadProjects(); });
+  window.addEventListener("lore-research-closed", () => reloadProjects());
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea")) return;
     if (e.key === "/") { e.preventDefault(); const i = $("#qin"); if (i) i.focus(); }

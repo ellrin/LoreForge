@@ -68,7 +68,14 @@ fn one_line(t: &str) -> String {
 }
 
 fn cut_name(t: &str) -> String {
-    let cut: String = one_line(t).chars().take(NAME_CHARS).collect();
+    let line = one_line(t);
+    let mut cut: String = line.chars().take(NAME_CHARS).collect();
+    // too long: end at a clause, not inside a word
+    if cut.len() < line.len()
+        && let Some((i, _)) = cut.char_indices().rfind(|(i, c)| *i > 0 && "，。、；：,;: ".contains(*c)).filter(|(i, _)| cut[..*i].chars().count() >= 4)
+    {
+        cut.truncate(i);
+    }
     cut.trim_end_matches(|c: char| c.is_whitespace() || "，。、；：,.;:".contains(c)).to_string()
 }
 
