@@ -106,6 +106,30 @@ pub fn closing_run(items: &[MinuteItem]) -> (usize, usize) {
     (start, end)
 }
 
+/// What a labelled item of the minutes says.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Labelled {
+    /// `conclusion`, `decision`, `todo` or `question`.
+    pub kind: &'static str,
+    /// As the minutes head it: 結論, 決定, 待辦 or 未解.
+    pub label: &'static str,
+    /// One line, without the [`CLOSING_MARK`] and the label; a 待辦 keeps who (「誰：…」).
+    pub text: String,
+}
+
+/// An item as its label reads it; `None` for a plain record (想法, no label, nothing after the label).
+pub fn labelled(i: &MinuteItem) -> Option<Labelled> {
+    let (label, body) = Label::split(i.text.trim_start().trim_start_matches(CLOSING_MARK));
+    let kind = match label {
+        Label::Concluded => "conclusion",
+        Label::Decided => "decision",
+        Label::Todo => "todo",
+        Label::Open => "question",
+        Label::Record => return None,
+    };
+    Some(Labelled { kind, label: label.heading(), text: one_line(&body) })
+}
+
 /// Where the closing at the very end of `items` begins (the last closing run, when nothing follows it); `items.len()`
 /// when the minutes do not end with a closing (an unmarked 想法 after its last item is still the closing). What follows the index is the author's wrap-up list: the tidying of old
 /// minutes never reads, folds or drops it ([`crate::export`]'s doc: it restates the whole meeting).
@@ -980,6 +1004,23 @@ mod tests {
         ] {
             let (l, b) = Label::split(text);
             assert_eq!((l.heading(), b.as_str()), (label, body), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_labelled_item_is_given_without_mark_and_label() {
+        let got = |t: &str| labelled(&minute("", t)).map(|l| (l.kind, l.label, l.text));
+        for (text, kind, label, body) in [
+            ("【整理】結論：好", "conclusion", "結論", "好"),
+            (" 【整理】 決定:好", "decision", "決定", "好"),
+            ("【整理】待辦（daidai）：寫問卷", "todo", "待辦", "daidai：寫問卷"),
+            ("待辦(ellrin）:寄出", "todo", "待辦", "ellrin：寄出"),
+            ("未決：第一行\n第二行", "question", "未解", "第一行 第二行"),
+        ] {
+            assert_eq!(got(text), Some((kind, label, body.to_string())), "{text}");
+        }
+        for plain in ["", "【整理】", "【整理】想法：或許", "結論：", "結論：　 ", "待辦（daidai）：", "閒聊"] {
+            assert_eq!(got(plain), None, "{plain}");
         }
     }
 }

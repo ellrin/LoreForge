@@ -52,7 +52,6 @@ fn pair(a: &str, b: &str) -> (String, String) {
 }
 
 #[tokio::test]
-#[ignore = "package L-Council"]
 async fn a_wrapped_up_meeting_gives_its_closing_only() {
     let t = with(&["決定：先問問看", "閒聊了一下", "【整理】結論：先做一條街", "【整理】決定：用紅外線相機", "【整理】待辦（daidai）：借相機", "【整理】未解：陰天算不算"]).await;
     let v = t.decisions().await;
@@ -62,14 +61,12 @@ async fn a_wrapped_up_meeting_gives_its_closing_only() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Council"]
 async fn without_a_closing_every_labelled_item_counts() {
     let t = with(&["討論了背景", "決定：先做一條街", "想法：也許加上風速", "待辦：寫量測表"]).await;
     assert_eq!(kinds(&t.decisions().await), [pair("decision", "先做一條街"), pair("todo", "寫量測表")]);
 }
 
 #[tokio::test]
-#[ignore = "package L-Council"]
 async fn the_chosen_items_become_entries_and_the_meeting_is_linked() {
     let t = with(&["決定：先做一條街", "待辦：寫量測表", "未決：陰天算不算"]).await;
     let v = t.decisions().await;
@@ -89,7 +86,6 @@ async fn the_chosen_items_become_entries_and_the_meeting_is_linked() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Council"]
 async fn an_unknown_item_writes_nothing_and_no_items_only_link() {
     let t = with(&["決定：先做一條街"]).await;
     let id = t.decisions().await["items"][0]["id"].clone();
