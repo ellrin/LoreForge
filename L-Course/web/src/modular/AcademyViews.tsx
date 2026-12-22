@@ -13,7 +13,8 @@ import {
 } from "./academyMapLayout";
 import { COURSE_TEMPLATES, type DistrictOption } from "./blueprintData";
 import { DistrictLandmarkSkyline, HubSpireLandmark } from "./DistrictLandmarks";
-import { COURSE_REQUIRED_TAGS, matchFacilitiesForCourse } from "./facilityRegistry";
+import type { TemplateRoomKind } from "./objectiveResolver";
+import { COURSE_REQUIRED_TAGS, matchFacilitiesForCourse, type FacilityTag } from "./facilityRegistry";
 import type { ChronPlanResult } from "./ReviewLorePanel";
 
 export interface MapCameraState {
@@ -1135,11 +1136,19 @@ interface CreateCourseModalProps {
   onClose: () => void;
 }
 
+const ROOM_OPTIONS: Array<{ kind: TemplateRoomKind; title: string; tags: FacilityTag[] }> = [
+  { kind: "generic-seminar", title: "通用研討館", tags: ["theory", "flow-diagram"] },
+  { kind: "observation-lab", title: "觀察實驗館", tags: ["psychology", "cognitive", "social"] },
+  { kind: "immersion-street", title: "情境街區", tags: ["language", "japanese", "roleplay"] },
+  { kind: "seminar-salon", title: "思辨沙龍", tags: ["philosophy", "debate"] },
+];
+
 export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }: CreateCourseModalProps) {
   const defaultTemplate =
     COURSE_TEMPLATES.find((t) => !existingIds.includes(t.id)) ?? COURSE_TEMPLATES[0];
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(defaultTemplate.id);
+  const [customRoom, setCustomRoom] = useState(ROOM_OPTIONS[0]);
   const [title, setTitle] = useState<string>(defaultTemplate.title);
   const [layout, setLayout] = useState<LayoutPreset>(defaultTemplate.defaultLayout);
   const [stagesText, setStagesText] = useState<string>(
@@ -1170,10 +1179,10 @@ export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }:
     .filter(Boolean)
     .slice(0, 6);
 
-  const facilityMatch = useMemo(() => {
-    const tags = COURSE_REQUIRED_TAGS[selectedTemplateId] ?? ["theory", "flow-diagram"];
-    return matchFacilitiesForCourse(tags, true);
-  }, [selectedTemplateId]);
+  const requiredTags = COURSE_REQUIRED_TAGS[selectedTemplateId] ?? customRoom.tags;
+  const room = selectedTemplateId === "custom" ? customRoom :
+    ROOM_OPTIONS.slice(1).find(option => option.tags.some(tag => requiredTags.includes(tag)));
+  const facilityMatch = useMemo(() => matchFacilitiesForCourse(requiredTags, true), [requiredTags]);
 
   const canSubmit = title.trim().length > 0 && parsedStageNames.length > 0 && !submitting;
 
@@ -1195,10 +1204,21 @@ export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }:
       defaultLayout: layout,
       accent: tpl ? tpl.accent : "#38BDF8",
       hexCoord: targetHex ?? undefined,
+      manifest: {
+        requiredTags,
+        templateKind: room?.kind,
+        facilityTitle:
+          facilityMatch.recommendedNewFacilityTitle ??
+          (selectedTemplateId === "custom" && room?.kind === "generic-seminar"
+            ? `${cleanTitle.slice(0, 8)} 研討館`
+            : room?.title) ??
+          tpl?.title,
+        residentNpcName: facilityMatch.recommendedNpcs[0],
+      },
       buildings: parsedStageNames.map((name, idx) => ({
         id: `${newId}-b${idx + 1}`,
         stageId: tpl?.buildings[idx]?.stageId ?? `${newId}-stage-${idx + 1}`,
-        title: tpl?.buildings[idx]?.title ?? name.slice(0, 6),
+        title: tpl?.buildings[idx]?.title ?? name.slice(0, 12),
         topic: name,
         // Real initial state: Stage 1 is open, rest are locked — NEVER fake red '待複習' on a brand-new course!
         powerState: idx === 0 ? "lit" : "dim",
@@ -1243,6 +1263,20 @@ export function CreateCourseModal({ existingIds, targetHex, onCreate, onClose }:
             </button>
           </div>
         </div>
+
+        {selectedTemplateId === "custom" && (
+          <div className="form-field">
+            <span className="form-label">空間範本</span>
+            <div className="seg-row four-col room-options" role="group" aria-label="空間範本">
+              {ROOM_OPTIONS.map(option => (
+                <button key={option.kind} type="button" className="seg-btn"
+                  aria-pressed={customRoom.kind === option.kind} onClick={() => setCustomRoom(option)}>
+                  {option.title}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="form-two-col">
           <label className="form-field">
@@ -1400,6 +1434,7 @@ export function DeleteDistrictModal({ district, onConfirmDelete, onClose }: Dele
 }
 
 interface EchoCompanionModalProps {
+  studyHint?: string;
   primaryBuildingName: string;
   buildingTitle: string | null;
   dueReviewCount: number;
@@ -1412,6 +1447,7 @@ interface EchoCompanionModalProps {
 }
 
 export function EchoCompanionModal({
+  studyHint,
   primaryBuildingName,
   buildingTitle,
   dueReviewCount,
@@ -1441,7 +1477,7 @@ export function EchoCompanionModal({
           </button>
         </div>
 
-        <p className="echo-tip-text">{tip}</p>
+        <p className="echo-tip-text">{studyHint ?? tip}</p>
 
         <div className="echo-actions">
           {buildingTitle ? (

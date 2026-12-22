@@ -138,7 +138,7 @@ function outline(parent: THREE.Group, mat: THREE.LineBasicMaterial, w: number, h
 
 // Fine, low-contrast grain keeps the oak readable at shoulder height without
 // turning the long parallel fins into high-frequency stripes in the overview.
-function oakFinish() {
+export function oakFinish() {
   const mat = finish(0xd69b64, .04, .52);
   const map = canvasMap(256, 512);
   const ctx = map.image.getContext("2d")!;
@@ -157,7 +157,7 @@ function oakFinish() {
   return mat;
 }
 
-function brushedSill() {
+export function brushedSill() {
   const mat = finish(0xa6b5c1, .66, .39);
   const map = canvasMap(128, 64);
   const ctx = map.image.getContext("2d")!;
@@ -195,7 +195,8 @@ function paintChalkboard(map: THREE.CanvasTexture, dark: boolean) {
 }
 
 class Finishes {
-  readonly board = canvasMap(1024, 534);
+  private chalkboard?: THREE.CanvasTexture;
+  get board() { return this.chalkboard ??= canvasMap(1024, 534); }
   readonly sill = brushedSill();
   readonly stone = finish(0xd5e1eb);
   readonly steel = finish(0x97acbf, .64, .33);
@@ -216,7 +217,7 @@ class Finishes {
   readonly gold = stroke(0xfcd34d, .79);
   readonly grid = stroke(0x5ce1ff, .14);
   theme(dark: boolean) {
-    paintChalkboard(this.board, dark);
+    if (this.chalkboard) paintChalkboard(this.chalkboard, dark);
     this.honey.color.setHex(0xc48b59);
     this.stone.color.setHex(dark ? 0x627d97 : 0xdde5ee);
     this.steel.color.setHex(dark ? 0x90a8bc : 0xabbfd1);
@@ -691,7 +692,7 @@ export class CampusStreetScene {
   }
 
   public applyTheme(dark: boolean): void {
-    const sky = dark ? 0x172028 : 0xe6eef5;
+    const sky = dark ? 0x1c2938 : 0xdce8f4;
     this.scene.background = new THREE.Color(sky);
     this.dark = dark;
     this.horizon.applyTheme(dark);
@@ -800,7 +801,7 @@ export class CampusStreetScene {
     this.callbacks.onNearFacilityChange?.(near);
   }
 
-  public spawnOutside(facilityId?: CampusFacilityId): void {
+  public spawnOutside(facilityId?: CampusFacilityId | "template"): void {
     const site = this.sites.find(s => s.id === facilityId);
     const pos = site ? site.world(0, site.front + 2.85) : point(0, 8.8);
     this.teleportForTest(pos.x, pos.y, site?.yaw);

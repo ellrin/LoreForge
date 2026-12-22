@@ -67,7 +67,7 @@ const point = (x: number, z: number) => new THREE.Vector2(x, z);
 const cell = (x: number, z: number) => point(x * CELL, z * CELL);
 const bounds = new THREE.Box2(point(.5, .5), point(WIDTH - .5, DEPTH - .5));
 
-const outfits: Record<string, Look> = {
+export const outfits: Record<string, Look> = {
   "academy-cadet": { jacket: "Cyber", trousers: "Tapered", fabric: "#24242f", bottom: "#21232c", accent: "#ffb326", bag: "None", glasses: "None" },
   "systems-architect": { jacket: "Trench", trousers: "Tapered", fabric: "#1c384a", bottom: "#151c26", accent: "#a3ff12", bag: "Satchel", glasses: "Square" },
   "ops-engineer": { jacket: "Bomber", trousers: "Cargo", fabric: "#3c5244", bottom: "#252b27", accent: "#f59e0b", bag: "Rucksack", glasses: "None" },
@@ -479,7 +479,7 @@ class Bay {
 }
 
 // Test the whole segment, including the distance travelled between slow frames.
-function crosses(a: Point, b: Point, rect: THREE.Box2) {
+export function crosses(a: Point, b: Point, rect: THREE.Box2) {
   let enter = 0, exit = 1;
   for (const axis of ["x", "y"] as const) {
     const delta = b[axis] - a[axis];
@@ -497,7 +497,7 @@ function crosses(a: Point, b: Point, rect: THREE.Box2) {
 
 // Visibility graph over padded corners. Only the start and destination decks
 // need to be traversed. Other decks route traffic out into the open aisles.
-function route(start: Point, end: Point, walls: THREE.Box2[]): Point[] {
+export function route(start: Point, end: Point, walls: THREE.Box2[], roomBounds = bounds): Point[] {
   const clear = (a: Point, b: Point) => !walls.some(wall => crosses(a, b, wall));
   if (clear(start, end)) return [end];
   const nodes = [start, end];
@@ -505,7 +505,7 @@ function route(start: Point, end: Point, walls: THREE.Box2[]): Point[] {
     const { min, max } = wall.clone().expandByScalar(.16);
     for (const x of [min.x, max.x]) for (const z of [min.y, max.y]) {
       const p = point(x, z);
-      if (bounds.containsPoint(p) && !walls.some(rect => rect.containsPoint(p))) nodes.push(p);
+      if (roomBounds.containsPoint(p) && !walls.some(rect => rect.containsPoint(p))) nodes.push(p);
     }
   }
   const cost = nodes.map(() => Infinity);
@@ -534,7 +534,7 @@ function route(start: Point, end: Point, walls: THREE.Box2[]): Point[] {
   }
 }
 
-class Walker {
+export class Walker {
   readonly root = new THREE.Group();
   handle?: Handle;
   path: Point[] = [];
@@ -733,7 +733,7 @@ export class DataCenterScene {
     this.dark = dark;
     this.guidance.applyTheme(dark);
     this.horizon.applyTheme(dark);
-    this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xcfe4f3);
+    this.scene.background = new THREE.Color(dark ? 0x1c2938 : 0xdce8f4);
     this.ambient.intensity = dark ? .88 : 1.36;
     this.hemi.color.setHex(dark ? 0xdbeafe : 0xfff8ea);
     this.hemi.groundColor.setHex(dark ? 0x243040 : 0x8596ab);

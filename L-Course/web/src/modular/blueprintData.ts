@@ -14,6 +14,13 @@ export interface DistrictOption {
   domain: "systems" | "robotics" | "ai" | "custom";
   defaultLayout: LayoutPreset;
   accent: string;
+  manifest?: {
+    requiredTags: string[];
+    templateKind?: "observation-lab" | "immersion-street" | "seminar-salon" | "generic-seminar";
+    facilityTitle?: string;
+    residentNpcName?: string;
+    residentNpcRole?: string;
+  };
   /** Permanent axial hex coordinate [q, r] on the infinite Academy City map (never shifts when other districts are deleted!) */
   hexCoord?: [number, number];
   buildings: Array<{

@@ -104,6 +104,8 @@ export interface ObjectiveProgressState {
 
 function classifyTemplateKey(district: DistrictOption): string {
   const id = district.id.toLowerCase();
+  // Explicit room choices on user-created courses take precedence over title keywords.
+  if (id.startsWith("course-") && district.manifest?.templateKind) return "custom";
   const text = `${district.id} ${district.title} ${district.topicSummary}`.toLowerCase();
   if (id.startsWith("k8s-campaign")) return "k8s-campaign";
   if (id.startsWith("kuberay-campaign")) return "kuberay-campaign";
@@ -420,7 +422,14 @@ export function resolveCoursePlan(district: DistrictOption | null): CoursePlan {
     },
   };
 
-  const meta = templateMeta[key] ?? templateMeta.custom;
+  const manifest = district.manifest;
+  const meta = key === "custom" && manifest?.templateKind ? {
+    ...templateMeta.custom,
+    kind: manifest.templateKind,
+    facilityTitle: manifest.facilityTitle ?? templateMeta.custom.facilityTitle,
+    npcName: manifest.residentNpcName ?? templateMeta.custom.npcName,
+    npcRole: manifest.residentNpcRole ?? templateMeta.custom.npcRole,
+  } : templateMeta[key] ?? templateMeta.custom;
   const stations = makeTemplateStationsFromDistrict(district, meta.npcName, meta.npcRole, meta.lectureTopicId);
 
   return {
@@ -441,10 +450,10 @@ export function resolveCoursePlan(district: DistrictOption | null): CoursePlan {
       label: `${meta.facilityTitle} · ${st.code} ${st.title}`,
       facility: "template" as const,
       bayId: st.id,
-      npcId: `tpl-npc-${st.id}`,
+      npcId: "tpl-scholar",
       npcName: st.npcName,
       stageIds: [st.stageId],
-      action: { kind: "template-station" as QuestStepAction["kind"], targetId: st.id, ctaLabel: `前往 ${st.title}` },
+      action: { kind: "template-station" as const, targetId: st.id, ctaLabel: `前往 ${st.title}` },
     })),
   };
 }

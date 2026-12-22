@@ -30,6 +30,7 @@ import {
   type DataCenterStageMission,
 } from "./k8sMasteryData";
 import { ModularWorldScene } from "./ModularWorldScene";
+import { TemplateFacilityScene } from "./TemplateFacilityScene";
 import { RoboticsFoundryScene } from "./RoboticsFoundryScene";
 import {
   ROBOTICS_BAYS,
@@ -141,12 +142,13 @@ declare global {
       completeStageForTest: () => void;
       openInventory: (open: boolean) => void;
       selectOutfitForTest: (outfitId: string) => void;
+      selectStation: (stationId: string | null) => void;
       selectBay: (bayId: string | null) => void;
       callMaster: (bayId: string, masterId?: string) => boolean;
       openLecture: (topicId?: string, focusBoard?: boolean) => void;
       setLectureFocused: (focused: boolean) => void;
       walkToLecturePodium: (professorId?: string) => void;
-      walkToFacility: (facilityId: CampusFacilityId) => void;
+      walkToFacility: (facilityId: CampusFacilityId | "template") => void;
       getState: () => unknown;
     };
   }
@@ -198,7 +200,9 @@ export function ModularApp() {
   const dcSceneRef = useRef<DataCenterScene | null>(null);
   const robSceneRef = useRef<RoboticsFoundryScene | null>(null);
   const lectureSceneRef = useRef<LectureHallScene | null>(null);
-  const streetSpawnFacilityRef = useRef<CampusFacilityId | undefined>(undefined);
+  const templateHostRef = useRef<HTMLDivElement | null>(null);
+  const templateSceneRef = useRef<TemplateFacilityScene | null>(null);
+  const streetSpawnFacilityRef = useRef<CampusFacilityId | "template" | undefined>(undefined);
   const districtIdRef = useRef("k8s-campaign");
 
   const [view, setView] = useState<AppView>("home");
@@ -214,6 +218,8 @@ export function ModularApp() {
   const [activeBayId, setActiveBayId] = useState<string | null>(null);
   const [nearbyTarget, setNearbyTarget] = useState<SceneProximityTarget | null>(null);
   const [report, setReport] = useState<{ id: string; name: string; line: string } | null>(null);
+  const [selectedStationId, setSelectedStationId] = useState<string | null>(null);
+  const [stationStepProgressByStage, setStationStepProgressByStage] = useState<Record<string, number>>({});
   const [selectedBayId, setSelectedBayId] = useState<string | null>(null);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   // Course-instance-scoped progress (cloning a course NEVER contaminates another instance!)
@@ -351,6 +357,10 @@ export function ModularApp() {
   }, [districts, stageClearedByDistrict]);
 
   const coursePlan = useMemo(() => resolveCoursePlan(activeDistrict), [activeDistrict]);
+  const selectedStation = coursePlan.templateStations.find(st => st.id === selectedStationId);
+  const stationProgressKey = JSON.stringify([districtId, selectedStation?.stageId]);
+  const stationDone = !!selectedStation && completedDcStageIds.includes(selectedStation.stageId);
+  const stationSteps = stationDone ? selectedStation.steps.length : stationStepProgressByStage[stationProgressKey] ?? 0;
   const courseProgress = useMemo(
     () => ({ completedLectureIds, completedStageIds: completedDcStageIds, talkedNpcIds }),
     [completedLectureIds, completedDcStageIds, talkedNpcIds],
@@ -389,28 +399,9 @@ export function ModularApp() {
     dcSceneRef.current?.applyTheme(darkMode);
     robSceneRef.current?.applyTheme(darkMode);
     lectureSceneRef.current?.applyTheme(darkMode);
+    templateSceneRef.current?.applyTheme(darkMode);
     setTimePhase(darkMode ? "night" : "afternoon");
   }, [darkMode]);
-
-  useEffect(() => {
-    const blocksInput = overlay !== "none" || !!report;
-    const heavyOverlay =
-      overlay === "inventory" || overlay === "manual" || overlay === "review" || overlay === "console";
-    sceneRef.current?.setInputEnabled(!blocksInput);
-    sceneRef.current?.setOverlayPaused(heavyOverlay);
-    sceneRef.current?.setOverlaysOpen(blocksInput);
-    streetSceneRef.current?.setInputEnabled(!blocksInput);
-    streetSceneRef.current?.setOverlayPaused(heavyOverlay);
-    streetSceneRef.current?.setOverlaysOpen(blocksInput);
-    dcSceneRef.current?.setInputEnabled(!blocksInput);
-    dcSceneRef.current?.setOverlayPaused(heavyOverlay);
-    dcSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
-    robSceneRef.current?.setInputEnabled(!blocksInput);
-    robSceneRef.current?.setOverlayPaused(heavyOverlay);
-    robSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
-    lectureSceneRef.current?.setInputEnabled(!blocksInput && !lectureFocused);
-    lectureSceneRef.current?.setOverlayPaused(heavyOverlay || lectureFocused);
-  }, [overlay, selectedBayId, lectureFocused, report]);
 
   useEffect(() => {
     const outfit = PROFESSION_OUTFITS.find((o) => o.id === equippedOutfitId);
@@ -420,6 +411,7 @@ export function ModularApp() {
       dcSceneRef.current?.applyOutfitAccent(outfit.id);
       robSceneRef.current?.applyOutfitAccent(outfit.id, outfit.accentHex);
       lectureSceneRef.current?.applyOutfitAccent(outfit.id);
+      templateSceneRef.current?.applyOutfitAccent(outfit.id);
     }
   }, [equippedOutfitId]);
 
@@ -439,7 +431,8 @@ export function ModularApp() {
     }
   }, [districtId, activeStageKey, isRobotics]);
 
-  const exitToStreetFrom = (facilityId?: CampusFacilityId) => {
+  const exitToStreetFrom = (facilityId?: CampusFacilityId | "template") => {
+    setSelectedStationId(null);
     streetSpawnFacilityRef.current = facilityId;
     setOverlay("none");
     setSelectedBayId(null);
@@ -452,6 +445,11 @@ export function ModularApp() {
   useEffect(() => {
     if (view !== "street" || !streetHostRef.current) return;
     const street = new CampusStreetScene(streetHostRef.current, {
+      onEnterCustomFacility: () => {
+        setOverlay("none");
+        setSelectedStationId(null);
+        setView("template");
+      },
       onEnterFacility: (fid) => {
         setOverlay("none");
         setSelectedBayId(null);
@@ -478,13 +476,80 @@ export function ModularApp() {
     streetSceneRef.current = street;
     street.applyTheme(darkMode);
     street.applyOutfitAccent(equippedOutfitId);
-    street.spawnOutside(streetSpawnFacilityRef.current);
 
     return () => {
       street.dispose();
       streetSceneRef.current = null;
     };
   }, [view]);
+
+  useEffect(() => {
+    const street = streetSceneRef.current;
+    if (!street) return;
+    street.setCustomFacility(coursePlan.primaryFacility === "template" ? {
+      id: "template",
+      title: coursePlan.templateFacilityTitle ?? "學科實驗館",
+      accentHex: coursePlan.accentHex,
+      templateKind: coursePlan.templateKind ?? "generic-seminar",
+    } : null);
+    // Pavilion 05 must exist before looking up its exterior landing.
+    if (streetSpawnFacilityRef.current) {
+      street.spawnOutside(streetSpawnFacilityRef.current);
+      streetSpawnFacilityRef.current = undefined;
+    }
+  }, [view, coursePlan]);
+
+  const selectStation = (id: string | null) => {
+    loreVoice.stop();
+    setOverlay("none");
+    setSelectedStationId(id);
+  };
+
+  const nextStation = coursePlan.templateStations.find(st => st.id === resolvedObjective.bayId)
+    ?? coursePlan.templateStations[0];
+  const briefScholar = () => {
+    if (!nextStation) return;
+    selectStation(nextStation.id);
+    void loreVoice.speak(nextStation.prompt, "tpl-scholar");
+  };
+  const onScholarClick = useEffectEvent(briefScholar);
+
+  useEffect(() => {
+    if (view !== "template" || !templateHostRef.current) return;
+    const hall = new TemplateFacilityScene(templateHostRef.current, {
+      onSelectStation: selectStation,
+      onClickNpc: onScholarClick,
+      onClickEcho: () => {
+        selectStation(null);
+        setOverlay("echo");
+      },
+      onNearbyTargetChange: setNearbyTarget,
+      onExitToStreet: () => exitToStreetFrom("template"),
+    });
+    templateSceneRef.current = hall;
+    hall.applyTheme(darkMode);
+    hall.applyOutfitAccent(equippedOutfitId);
+    return () => {
+      hall.dispose();
+      templateSceneRef.current = null;
+    };
+  }, [view]);
+
+  useEffect(() => {
+    const hall = templateSceneRef.current;
+    if (!hall) return;
+    const first = coursePlan.templateStations[0];
+    hall.loadTemplate(coursePlan.templateKind ?? "generic-seminar", coursePlan.templateStations, {
+      id: "tpl-scholar",
+      name: first?.npcName ?? coursePlan.defaultProfessorName,
+      role: first?.npcRole ?? "學院駐館導師",
+    }, coursePlan.accentHex, completedDcStageIds);
+    if (selectedStationId) hall.walkToStation(selectedStationId);
+  }, [view, coursePlan]);
+
+  useEffect(() => {
+    templateSceneRef.current?.updateCompletedStages(completedDcStageIds);
+  }, [completedDcStageIds]);
 
   const onSceneNpcClick = useEffectEvent((id: string, bayId?: string) => {
     handleInteractWithFacilityNpc(id, view === "robotics", bayId);
@@ -621,6 +686,7 @@ export function ModularApp() {
     dcSceneRef.current?.setActiveObjective(target);
     robSceneRef.current?.setActiveObjective(target);
     lectureSceneRef.current?.setActiveObjective(target);
+    templateSceneRef.current?.setActiveObjective(target);
   }, [view, resolvedObjective]);
 
   // Mount 3D ModularWorldScene ONLY when inside "district" view (saves 100% GPU on Home & WorldMap!)
@@ -661,6 +727,29 @@ export function ModularApp() {
     };
   }, [view]);
 
+  useEffect(() => {
+    const blocksInput = overlay !== "none" || !!report;
+    const heavyOverlay =
+      overlay === "inventory" || overlay === "manual" || overlay === "review" || overlay === "console";
+    sceneRef.current?.setInputEnabled(!blocksInput);
+    sceneRef.current?.setOverlayPaused(heavyOverlay);
+    sceneRef.current?.setOverlaysOpen(blocksInput);
+    streetSceneRef.current?.setInputEnabled(!blocksInput);
+    streetSceneRef.current?.setOverlayPaused(heavyOverlay);
+    streetSceneRef.current?.setOverlaysOpen(blocksInput);
+    dcSceneRef.current?.setInputEnabled(!blocksInput);
+    dcSceneRef.current?.setOverlayPaused(heavyOverlay);
+    dcSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
+    robSceneRef.current?.setInputEnabled(!blocksInput);
+    robSceneRef.current?.setOverlayPaused(heavyOverlay);
+    robSceneRef.current?.setOverlaysOpen(blocksInput || Boolean(selectedBayId));
+    lectureSceneRef.current?.setInputEnabled(!blocksInput && !lectureFocused);
+    lectureSceneRef.current?.setOverlayPaused(heavyOverlay || lectureFocused);
+    templateSceneRef.current?.setInputEnabled(!blocksInput);
+    templateSceneRef.current?.setOverlayPaused(heavyOverlay);
+    templateSceneRef.current?.setOverlaysOpen(blocksInput || !!selectedStationId);
+  }, [view, overlay, selectedStationId, selectedBayId, lectureFocused, report]);
+
   // Load district blueprint whenever entering or changing district/layout
   useEffect(() => {
     if (view !== "district" || !activeDistrict) return;
@@ -679,6 +768,7 @@ export function ModularApp() {
   }, [view, activeDistrict, activeLayout]);
 
   const toggleOverlay = (next: OverlayMode) => {
+    if (view === "template" && selectedStationId) selectStation(null);
     setSelectedBayId(null);
     setOverlay((cur) => (cur === next ? "none" : next));
   };
@@ -731,6 +821,7 @@ export function ModularApp() {
 
   const handleEnterDistrict = (district: DistrictOption) => {
     const plan = resolveCoursePlan(district);
+    setSelectedStationId(null);
     setDistrictId(district.id);
     setLectureTopicId(plan.defaultLectureTopicId);
     setLectureTopicSeq((s) => s + 1);
@@ -792,6 +883,13 @@ export function ModularApp() {
     }
     if (action.kind === "lecture") {
       handleOpenLecture(action.targetId, true);
+      return;
+    }
+    if (action.kind === "template-station") {
+      setLectureFocused(false);
+      if (view === "template") templateSceneRef.current?.walkToStation(action.targetId);
+      else setView("template");
+      selectStation(action.targetId);
       return;
     }
     if (action.kind === "datacenter-bay") {
@@ -877,13 +975,16 @@ export function ModularApp() {
     if (!nearbyTarget) return;
     const { kind, id, bayId } = nearbyTarget;
     if (kind === "portal") {
-      if (view === "datacenter" || view === "robotics" || view === "lecture") exitToStreetFrom(view);
+      if (view === "datacenter" || view === "robotics" || view === "lecture" || view === "template") exitToStreetFrom(view);
     } else if (kind === "facility-entrance") {
       streetSceneRef.current?.walkToFacility(id);
     } else if (kind === "professor") {
       openBoardFor(id);
+    } else if (kind === "station") {
+      selectStation(id);
     } else if (kind === "npc") {
-      handleInteractWithFacilityNpc(id, view === "robotics", bayId);
+      if (view === "template") briefScholar();
+      else handleInteractWithFacilityNpc(id, view === "robotics", bayId);
     } else if (kind === "bay") {
       setSelectedBayId(id);
       setSelectedMissionId(null);
@@ -894,10 +995,14 @@ export function ModularApp() {
 
   const onExploreKey = useEffectEvent((e: KeyboardEvent) => {
     if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || overlay !== "none") return;
+    if (view === "template" && selectedStationId) {
+      if (e.code === "Escape") selectStation(null);
+      return;
+    }
     if (view === "lecture" && lectureFocused) return;
     if ((view === "datacenter" || view === "robotics") && selectedBayId) return;
     if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input,textarea,select"))) return;
-    const scene = streetSceneRef.current ?? dcSceneRef.current ?? robSceneRef.current ?? lectureSceneRef.current;
+    const scene = streetSceneRef.current ?? dcSceneRef.current ?? robSceneRef.current ?? lectureSceneRef.current ?? templateSceneRef.current;
     if (!scene) return;
     if (e.code === "KeyG") {
       e.preventDefault();
@@ -912,26 +1017,8 @@ export function ModularApp() {
     return () => window.removeEventListener("keydown", onExploreKey);
   }, []);
 
-  const handleCompleteDcMission = (mission: DataCenterStageMission) => {
-    const nextCompleted = completedDcStageIds.includes(mission.stageId)
-      ? completedDcStageIds
-      : [...completedDcStageIds, mission.stageId];
-    setCompletedStagesByCourse((prev) => ({ ...prev, [districtId]: nextCompleted }));
-
-    if (mission.decodesTerms.length > 0) {
-      setDecodedTerms((prev) => Array.from(new Set([...prev, ...mission.decodesTerms])));
-    }
-
-    // Main-only bay completion (optional side quests never block bay completion!)
-    const isRobBay = mission.bayId.startsWith("bay-r");
-    if (isBayMainCleared(mission.bayId, nextCompleted)) {
-      if (isRobBay) {
-        robSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
-      } else {
-        dcSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
-      }
-    }
-
+  const recordStage = (stageId: string, buildingId: string, nextCompleted: string[]) => {
+    setCompletedStagesByCourse(prev => ({ ...prev, [districtId]: nextCompleted }));
     const nextObj = resolveObjective(activeDistrict, view, {
       completedLectureIds,
       completedStageIds: nextCompleted,
@@ -947,12 +1034,42 @@ export function ModularApp() {
       body: JSON.stringify({
         cmd: "complete_stage",
         districtId,
-        stageId: mission.stageId,
-        buildingId: mission.bayId,
+        stageId,
+        buildingId,
         scorePct: 100,
         usedCyberware: equippedCyberware,
       }),
     }).catch(() => {});
+  };
+
+  const completeStation = () => {
+    if (!selectedStation || stationDone || stationSteps !== selectedStation.steps.length) return;
+    const { stageId, id } = selectedStation;
+    const buildingId = activeDistrict?.buildings.find(b => b.stageId === stageId)?.id ?? id;
+    recordStage(stageId, buildingId, [...completedDcStageIds, stageId]);
+    selectStation(null);
+  };
+
+  const handleCompleteDcMission = (mission: DataCenterStageMission) => {
+    const nextCompleted = completedDcStageIds.includes(mission.stageId)
+      ? completedDcStageIds
+      : [...completedDcStageIds, mission.stageId];
+
+    if (mission.decodesTerms.length > 0) {
+      setDecodedTerms((prev) => Array.from(new Set([...prev, ...mission.decodesTerms])));
+    }
+
+    // Main-only bay completion (optional side quests never block bay completion!)
+    const isRobBay = mission.bayId.startsWith("bay-r");
+    if (isBayMainCleared(mission.bayId, nextCompleted)) {
+      if (isRobBay) {
+        robSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
+      } else {
+        dcSceneRef.current?.updateBayStatus(mission.bayId, "cleared");
+      }
+    }
+
+    recordStage(mission.stageId, mission.bayId, nextCompleted);
   };
 
   const handleChangeDistrictLayout = (id: string, nextLayout: LayoutPreset) => {
@@ -1133,10 +1250,14 @@ export function ModularApp() {
         streetSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
         dcSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
         robSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
+        templateSceneRef.current?.teleportForTest(gx, gz, yaw, dist, pitch);
         lectureSceneRef.current?.teleportForTest(gx, gz);
       },
       setLayout: (l) => handleChangeDistrictLayout(districtId, l),
-      setDistrict: (id) => setDistrictId(id),
+      setDistrict: (id) => {
+        setSelectedStationId(null);
+        setDistrictId(id);
+      },
       setTheme: (d) => setDarkMode(d),
       setTimePhase: (p) => handleChangeTimePhase(p),
       openQuest: (o) => setOverlay(o ? "quest" : "none"),
@@ -1160,6 +1281,7 @@ export function ModularApp() {
         if (found) sceneRef.current?.applyOutfitAccent(found.id, found.accentHex);
         dcSceneRef.current?.applyOutfitAccent(id);
       },
+      selectStation,
       selectBay: (bayId) => {
         if (bayId) setOverlay("none");
         setSelectedBayId(bayId);
@@ -1191,6 +1313,7 @@ export function ModularApp() {
         decodedCount: decodedTerms.length,
         equippedCyberware,
         equippedOutfitId,
+        selectedStationId,
         selectedBayId,
         activeBayId,
         masterWalkState,
@@ -1201,6 +1324,7 @@ export function ModularApp() {
         street: streetSceneRef.current?.getDebugState(),
         datacenter: dcSceneRef.current?.getDebugState(),
         robotics: robSceneRef.current?.getDebugState(),
+        template: templateSceneRef.current?.getDebugState(),
         lectureFocused,
         lectureTopicId,
         lecture: lectureSceneRef.current?.getState(),
@@ -1226,6 +1350,7 @@ export function ModularApp() {
     decodedTerms.length,
     equippedCyberware,
     equippedOutfitId,
+    selectedStationId,
     selectedBayId,
     activeBayId,
     masterWalkState,
@@ -1341,7 +1466,15 @@ export function ModularApp() {
     );
   }
 
-  if (view === "street") {
+  if (view === "street" || view === "template") {
+    const inHall = view === "template";
+    const location = inHall ? coursePlan.templateFacilityTitle ?? "學科實驗館" : "Lore 學院大道";
+    const echoDestination = inHall ? "template" : nearFacilityId ?? coursePlan.primaryFacility;
+    const followEcho = () => {
+      setOverlay("none");
+      if (inHall && nextStation) templateSceneRef.current?.walkToStation(nextStation.id);
+      else streetSceneRef.current?.walkToFacility(echoDestination);
+    };
     const FACILITY_TITLES: Record<CampusFacilityId, string> = {
       datacenter: "超級運算機房",
       lecture: "數位講堂",
@@ -1349,23 +1482,24 @@ export function ModularApp() {
       homebase: "主角的家",
     };
     return (
-      <main className="modular-stage" aria-label="Lore 學院大道">
-        <div className="modular-canvas-host" ref={streetHostRef} aria-label="Lore 學院大道 3D 場景" />
+      <main className="modular-stage" aria-label={location}>
+        <div className="modular-canvas-host" ref={inHall ? templateHostRef : streetHostRef} aria-label={`${location} 3D 場景`} />
 
         <div className="hud-top-left">
           <button
             type="button"
             className="hud-btn hud-btn-quiet"
             onClick={() => {
+              if (inHall) return exitToStreetFrom("template");
               setOverlay("none");
               setView("map");
             }}
           >
-            ← 學院地圖
+            {inHall ? "← 學院大道" : "← 學院地圖"}
           </button>
           <header className="hud-location hud-location-inline" role="status" aria-live="polite">
-            <span className="hud-loc-primary">Lore 學院大道</span>
-            {activeDistrict && (
+            <span className="hud-loc-primary">{location}</span>
+            {!inHall && activeDistrict && (
               <>
                 <span className="hud-sep">·</span>
                 <span className="hud-loc-sub">{activeDistrict.title}</span>
@@ -1394,7 +1528,47 @@ export function ModularApp() {
           </button>
         </div>
 
-        {proximityHud}
+        {(!inHall || !selectedStation) && proximityHud}
+        {inHall && selectedStation && overlay === "none" && (
+          <aside className="bay-mission-drawer lore-reticle-panel station-study-drawer"
+            aria-label={`${selectedStation.code} ${selectedStation.title} 研討`}>
+            <div className="bay-drawer-head" style={{ borderLeftColor: coursePlan.accentHex }}>
+              <h2 className="bay-drawer-title">{selectedStation.code} · {selectedStation.title}</h2>
+              <button type="button" className="icon-close" aria-label="關閉" onClick={() => selectStation(null)}>×</button>
+            </div>
+            <div className="station-brief">
+              <div>
+                <strong>{selectedStation.npcName}</strong>
+                <button type="button" className="sub-pill" onClick={() => void loreVoice.speak(selectedStation.prompt, "tpl-scholar")}>
+                  朗讀
+                </button>
+              </div>
+              <small>{selectedStation.npcRole}</small>
+              <p>{selectedStation.prompt}</p>
+            </div>
+            <div className="bay-steps-stack" role="group" aria-label="研討驗證步驟">
+              {selectedStation.steps.map((step, i) => (
+                <button key={step.id} type="button" className="bay-step-btn" disabled={i !== stationSteps}
+                  aria-pressed={i < stationSteps}
+                  onClick={() => setStationStepProgressByStage(prev => ({ ...prev, [stationProgressKey]: i + 1 }))}>
+                  <span aria-hidden="true">{i < stationSteps ? "✓" : "○"}</span>
+                  {step.label}
+                </button>
+              ))}
+            </div>
+            <output aria-live="polite">{selectedStation.steps[stationSteps - 1]?.output}</output>
+            <div className="bay-drawer-footer">
+              <button type="button" className="secondary-btn" onClick={() => handleOpenLecture(selectedStation.lectureTopicId)}>
+                前往數位講堂精讀
+              </button>
+              {stationSteps === selectedStation.steps.length && (
+                <button type="button" className="primary-btn bay-primary-full" disabled={stationDone} onClick={completeStation}>
+                  {stationDone ? "已完成本站研討" : "完成本站研討"}
+                </button>
+              )}
+            </div>
+          </aside>
+        )}
 
         {overlay === "quest" && (
           <QuestPanel
@@ -1407,8 +1581,8 @@ export function ModularApp() {
         {overlay === "review" && activeDistrict && (
           <ReviewLorePanel
             districtId={activeDistrict.id}
-            districtTitle="Lore 學院大道 · 綜合複習"
-            stageTitles={DATACENTER_MISSIONS.map((m) => ({ stageId: m.stageId, title: m.title }))}
+            districtTitle={inHall ? coursePlan.title : "Lore 學院大道 · 綜合複習"}
+            stageTitles={(inHall ? coursePlan.templateStations : DATACENTER_MISSIONS).map((m) => ({ stageId: m.stageId, title: m.title }))}
             reviewedCardIds={reviewedCardIds}
             tripleLockSolved={Boolean(tripleLockSolvedByDistrict[activeDistrict.id])}
             chronPlan={chronPlanByDistrict[activeDistrict.id] ?? null}
@@ -1440,25 +1614,28 @@ export function ModularApp() {
             equippedOutfitId={equippedOutfitId}
             socraticCount={socraticCount}
             onToggleCyberware={() => setEquippedCyberware((v) => !v)}
-            onUseSocraticLens={handleUseSocraticLens}
+            onUseSocraticLens={inHall ? () => {
+              if (socraticCount <= 0) return;
+              setSocraticCount(count => count - 1);
+              briefScholar();
+            } : handleUseSocraticLens}
             onAssignThoughtSlot={(idx, itemId) =>
               setThoughtSlots((prev) => prev.map((v, i) => (i === idx ? itemId : v)))
             }
-            onSelectOutfit={(id) => {
-              setEquippedOutfitId(id);
-              streetSceneRef.current?.applyOutfitAccent(id);
-            }}
+            onSelectOutfit={setEquippedOutfitId}
             onClose={() => setOverlay("none")}
           />
         )}
 
         {overlay === "manual" && (
           <ManualPanel
-            districtTitle="Lore 學院 · 實戰手冊"
+            districtTitle={inHall ? coursePlan.title : "Lore 學院 · 實戰手冊"}
             darkMode={darkMode}
-            entries={manualEntries}
+            entries={inHall ? coursePlan.templateStations.map(st => ({
+              termId: st.stageId, title: st.title, summary: st.prompt, keyRelation: st.npcRole, unlockedByDefault: true,
+            })) : manualEntries}
             decodedTermIds={decodedTerms}
-            farBridges={farBridges}
+            farBridges={inHall ? [] : farBridges}
             marginNote={marginNotes[districtId] ?? ""}
             onChangeMarginNote={handleChangeMarginNote}
             onClose={() => setOverlay("none")}
@@ -1467,20 +1644,16 @@ export function ModularApp() {
 
         {overlay === "echo" && (
           <EchoCompanionModal
-            primaryBuildingName={nearFacilityId ? FACILITY_TITLES[nearFacilityId] : "超級運算機房"}
-            buildingTitle={null}
+            primaryBuildingName={echoDestination === "template" ? coursePlan.templateFacilityTitle ?? "學科實驗館" : FACILITY_TITLES[echoDestination]}
+            studyHint={inHall ? resolvedObjective.allMainCleared ? "所有研討站都完成了，可以回顧筆記或複習。" :
+              `前往「${nextStation?.title}」，與 ${nextStation?.npcName} 一起完成三個驗證步驟。` : undefined}
+            buildingTitle={inHall ? location : null}
             dueReviewCount={totalDueReviews}
             talkedToMentor={masterWalkState === "arrived"}
             stageCleared={completedDcStageIds.length > 0}
-            onWalkIntoBuilding={() => {
-              setOverlay("none");
-              streetSceneRef.current?.walkToFacility(nearFacilityId ?? "datacenter");
-            }}
+            onWalkIntoBuilding={followEcho}
             onOpenReview={() => setOverlay("review")}
-            onOpenDialogue={() => {
-              setOverlay("none");
-              streetSceneRef.current?.walkToFacility(nearFacilityId ?? "datacenter");
-            }}
+            onOpenDialogue={inHall ? briefScholar : followEcho}
             onClose={() => setOverlay("none")}
           />
         )}
@@ -1652,7 +1825,7 @@ export function ModularApp() {
                   ? "返回主角的家"
                   : lectureReturnView === "robotics"
                     ? "返回機器人工廠"
-                    : "返回機櫃繼續實戰"
+                    : lectureReturnView === "template" ? "返回研討站" : "返回機櫃繼續實戰"
             }
             secondaryBackLabel={lectureReturnView === "street" ? "離開至學院大道" : "進入 3D 教室"}
             onSecondaryBack={() => {
@@ -1674,13 +1847,8 @@ export function ModularApp() {
                 setLectureFocused(false);
               } else {
                 setLectureFocused(false);
-                setView(
-                  lectureReturnView === "homebase"
-                    ? "homebase"
-                    : lectureReturnView === "robotics"
-                      ? "robotics"
-                      : "datacenter",
-                );
+                setView(lectureReturnView === "template" || lectureReturnView === "homebase" ||
+                  lectureReturnView === "robotics" ? lectureReturnView : "datacenter");
               }
             }}
           />

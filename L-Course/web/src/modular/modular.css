@@ -6254,3 +6254,39 @@ body,
   font-weight: 600;
   color: var(--accent-text);
 }
+
+.room-options .seg-btn {
+  padding: 7px 4px;
+  font-size: 14px;
+}
+
+@media (max-width: 480px) {
+  .seg-row.room-options { grid-template-columns: repeat(2, 1fr); }
+}
+
+.station-study-drawer {
+  bottom: auto;
+  max-height: calc(100% - 96px);
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+
+.station-brief {
+  padding-block: 12px;
+  border-block: 1px solid var(--line);
+}
+
+.station-brief > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.station-brief small { color: var(--muted); }
+.station-brief p { margin: 8px 0 0; line-height: 1.65; }
+.station-study-drawer .bay-step-btn:disabled { cursor: default; }
+.station-study-drawer .bay-step-btn:disabled[aria-pressed="false"] { opacity: .58; }
+.station-study-drawer .bay-step-btn:enabled { border-color: var(--accent-text); }
+.station-study-drawer output { color: var(--accent-text); font-size: 14px; line-height: 1.6; }
+.station-study-drawer output:empty { display: none; }
+.station-study-drawer .bay-drawer-footer { display: grid; gap: 10px; }
