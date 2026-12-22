@@ -330,7 +330,7 @@
     const labs = it.labels.filter((l) => lkey(l) !== rk).slice(0, 2);
     const full = membersOf(id).length > 1 ? stemOf(it.name) : it.name;
     const more = it.labels.filter((l) => !labs.includes(l));
-    nm.replaceChildren(h("span", { class: labs.length ? "lb" : "lb stub" }, labs.length ? labs.join(" · ") : shortName(it.name)), more.length ? h("span", { class: "more" }, more.join(" · ")) : null, h("span", { class: "fn" }, full));
+    nm.replaceChildren(h("span", { class: labs.length ? "lb" : "lb stub" }, labs.length ? labs.join(" · ") : shortName(it.name)), ...(more.length ? [h("span", { class: "more" }, more.join(" · "))] : []), h("span", { class: "fn" }, full));
   }
   // the picture, cropped to fill the circle ("切邊"); a page shows its top
   function paintOrb(e, bmp) {
@@ -540,6 +540,28 @@
     g = c.createRadialGradient(cx - rv * 0.32, cy - rv * 0.38, 0, cx, cy, rv);
     g.addColorStop(0, css(glow, 0.1 * k)); g.addColorStop(0.7, css(glow, 0.03 * k)); g.addColorStop(1, css(col.bg, col.light ? 0 : 0.25));
     c.fillStyle = g; c.beginPath(); c.arc(cx, cy, rv, 0, 7); c.fill();
+    // The scale belongs to the cached backdrop. It costs no idle animation frames.
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(-Math.PI / 12);
+    c.lineWidth = 2;
+    for (let i = 0; i < 96; i++) {
+      if (i % 24 < 21) {
+        const major = i % 6 === 0;
+        c.strokeStyle = css(major ? glow : col.wire, (major ? 0.56 : 0.28) * k);
+        c.beginPath();
+        c.moveTo(rv * 1.09, 0);
+        c.lineTo(rv * 1.09 + (major ? 13 : 5), 0);
+        c.stroke();
+      }
+      c.rotate(Math.PI / 48);
+    }
+    c.strokeStyle = css(glow, 0.27 * k);
+    for (let i = 0; i < 4; i++) {
+      c.beginPath(); c.arc(0, 0, rv * 1.055, 0, Math.PI * 0.42); c.stroke();
+      c.rotate(Math.PI / 2);
+    }
+    c.restore();
     // rays from the far distance towards the sphere
     c.lineWidth = 1;
     for (let i = 0; i < 40; i++) {
@@ -735,13 +757,21 @@
       paintRegionWords(c, L, M, near);
       // bonds: arcs along the sphere from frame to frame; thickness = similarity; the candidate's in --accent
       c.lineCap = "round";
+      // Follow the same parent links as the actual bond geometry, including second neighbours.
+      const trace = new Set();
+      for (let at = S.hover; at && at !== S.focus && !trace.has(at);) {
+        const entry = S.nodes.get(at);
+        if (!entry) break;
+        trace.add(at);
+        at = entry.role === "l1" ? entry.link ?? S.focus : entry.via;
+      }
       for (const [id, e] of S.nodes) {
         if (e.role === "focus") continue;
         const A = geo.get(e.role === "l1" ? e.link ?? S.focus : e.via), B = geo.get(id);
         const rgb = e.region != null && S.regions[e.region] ? col.rg[S.regions[e.region].ci] : col.bond;
         if (!A || !B) continue;
-        const lit = id === S.candidate;
-        const a = Math.min(A.a, B.a) * (lit ? 1 : e.region != null ? 0.8 : e.role === "l1" ? 0.62 : 0.4);
+        const lit = trace.size ? trace.has(id) : id === S.candidate;
+        const a = Math.min(A.a, B.a) * (lit ? 1 : trace.size ? 0.18 : e.region != null ? 0.8 : e.role === "l1" ? 0.62 : 0.4);
         if (a < 0.01) continue;
         const N = 12, pts = [];
         for (let i = 0; i <= N; i++) { const t = i / N; pts.push(proj(norm([A.v[0] + (B.v[0] - A.v[0]) * t, A.v[1] + (B.v[1] - A.v[1]) * t, A.v[2] + (B.v[2] - A.v[2]) * t]), L)); }
@@ -808,7 +838,7 @@
   async function showPreview(id, nodeEl) {
     if (S.tier !== 1 || S.moving || !S.items.has(id)) return;
     const it = S.items.get(id), L = layout();
-    S.hover = id; updateCard(id);
+    S.hover = id; frames.invalidate(); updateCard(id);
     const r = nodeEl.querySelector(".orb").getBoundingClientRect();
     const cv = previewEl.querySelector("canvas");
     const bmp = await getThumb(id, thumbSize("preview", it));
@@ -828,7 +858,7 @@
   function hidePreview(now = false) {
     clearTimeout(hoverT);
     if (S.hover == null && previewEl.hidden) return;
-    S.hover = null;
+    S.hover = null; frames.invalidate();
     previewEl.classList.remove("open");
     const cv = previewEl.querySelector("canvas");
     const done = () => { if (S.hover == null) { previewEl.hidden = true; cv.width = cv.height = 0; } };

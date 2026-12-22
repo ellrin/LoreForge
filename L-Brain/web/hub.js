@@ -76,7 +76,7 @@ const Hub = (() => {
     const R = 138, C = 2 * Math.PI * R, GAP = 5; let acc = 0;
     const ring = sv("svg", { viewBox: "0 0 350 350" },
       Array.from({ length: 60 }, (_, i) => { const a = (i / 60) * 2 * Math.PI, r1 = 158, r2 = i % 5 ? 162 : 167; return sv("line", { x1: 175 + r1 * Math.cos(a), y1: 175 + r1 * Math.sin(a), x2: 175 + r2 * Math.cos(a), y2: 175 + r2 * Math.sin(a), stroke: "var(--line-strong)", "stroke-width": 1 }); }),
-      total ? fams.map((f, i) => { const len = (f.count / total) * C; const c = sv("circle", { cx: 175, cy: 175, r: R, fill: "none", stroke: colour(i), "stroke-width": 20, "stroke-dasharray": `${Math.max(len - GAP, 1)} ${C}`, "stroke-dashoffset": -acc, transform: "rotate(-90 175 175)", "data-tip": `${f.label} ${fmt(f.count)}（${Math.round((f.count / total) * 100)}%）` }); acc += len; return f.count ? c : null; })
+      total ? fams.map((f, i) => { const len = (f.count / total) * C; const c = sv("circle", { "data-segment": i, onclick: () => { location.hash = famHash(f); }, cx: 175, cy: 175, r: R, fill: "none", stroke: colour(i), "stroke-width": 20, "stroke-dasharray": `${Math.max(len - GAP, 1)} ${C}`, "stroke-dashoffset": -acc, transform: "rotate(-90 175 175)", "data-tip": `${f.label} ${fmt(f.count)}（${Math.round((f.count / total) * 100)}%）` }); acc += len; return f.count ? c : null; })
         : sv("circle", { cx: 175, cy: 175, r: R, fill: "none", stroke: "var(--surface)", "stroke-width": 20 }));
     // additions per week, the outside sets left out (one import would flatten everything else)
     const wk = Array.from({ length: nW }, (_, i) => fams.filter((f) => !f.independent).reduce((n, f) => n + (f.weeks?.[i] ?? 0), 0));
@@ -90,7 +90,8 @@ const Hub = (() => {
       wk.map((v, i) => sv("circle", { cx: X(i), cy: Y(v), r: 7, fill: "transparent", "data-tip": `${weekTip(ws[i] ?? "")} +${v}` })));
     const spark = (f, i) => { const v = f.weeks ?? [], m2 = Math.max(...v, 1); return sv("svg", { class: "h-sp", viewBox: "0 0 150 30" }, v.map((x, k) => { const hh = Math.max((x / m2) * 28, x ? 2 : 1); return sv("rect", { x: k * 12.5, y: 30 - hh, width: 9, height: hh, rx: 1.5, fill: x ? colour(i) : "var(--line)", "data-tip": `${weekTip(ws[k] ?? "")} +${x}` }); })); };
     const big = Math.max(...fams.map((f) => f.count), 1);
-    const row = (f, i) => el("tr", { class: "r", onclick: () => { location.hash = famHash(f); } },
+    const row = (f, i) => el("tr", { class: "r", tabindex: 0, "data-family": i, onclick: () => { location.hash = famHash(f); },
+      onkeydown: e => { if (e.key === "Enter") location.hash = famHash(f); } },
       el("td", { class: "nm" }, el("i", { style: `background:${colour(i)}` }), f.label),
       el("td", { class: "n" }, fmt(f.count)),
       el("td", { class: "c3" }, el("div", { class: "sb", style: `width:${Math.max((f.count / big) * 100, 1.5)}%;background:${colour(i)}`, "data-tip": total ? `${Math.round((f.count / total) * 100)}%` : null }),
@@ -114,6 +115,21 @@ const Hub = (() => {
             el("th", {}, "新增", marks.length ? el("span", { class: "h-ym" }, marks.length > 1 ? `${marks[0][1]} – ${marks.at(-1)[1]}` : marks[0][1]) : null),
             el("th", { style: "text-align:right" }, "30 天用到"), el("th", { style: "text-align:right;padding-right:6px" }, "缺口")),
           fams.map(row))), sourcesBox(sources)));
+    const center = node.querySelector(".h-ring .mid");
+    const focusFamily = i => {
+      const family = fams[i];
+      center.querySelector("b").textContent = fmt(family ? family.count : total);
+      center.querySelector("span").textContent = family ? family.label : "條知識";
+      ring.classList.toggle("has-focus", !!family?.count);
+      ring.querySelectorAll("[data-segment]").forEach(c => c.classList.toggle("lit", c.dataset.segment === i));
+      node.querySelectorAll("[data-family]").forEach(r => r.classList.toggle("lit", r.dataset.family === i));
+    };
+    node.querySelectorAll("[data-family], [data-segment]").forEach(item => {
+      const highlight = () => focusFamily(item.dataset.family ?? item.dataset.segment);
+      const restore = () => focusFamily(node.contains(document.activeElement) ? document.activeElement.dataset.family : undefined);
+      item.onpointerenter = item.onfocus = highlight;
+      item.onpointerleave = item.onblur = restore;
+    });
     tips(node);
     return node;
   }

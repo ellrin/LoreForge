@@ -326,3 +326,34 @@ button.open-item:hover, button.open-item:focus-visible, .open-item[aria-current=
 .open-row .open-del { flex: none; opacity: .45; transition: opacity .15s, color .15s; }
 .open-row:hover .open-del, .open-row .open-del:focus-visible { opacity: 1; }
 .open-row .open-del:hover { color: var(--warn); }
+
+/* Echo the round table at the entrance without animating an idle window. */
+.home { position: relative; isolation: isolate; }
+.home::before, .home::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: -1;
+}
+.home::before {
+  background: repeating-radial-gradient(circle at center, transparent 0 83px,
+    color-mix(in srgb, var(--accent-2-text) 15%, transparent) 84px, transparent 85px 112px);
+  mask-image: linear-gradient(transparent, black 24% 76%, transparent);
+}
+.home::after {
+  background: repeating-conic-gradient(from 15deg, var(--accent-text) 0 .18deg, transparent .18deg 3deg);
+  opacity: .42;
+  mask-image: radial-gradient(circle, transparent calc(37vw - 9px), black calc(37vw - 8px) 37vw, transparent calc(37vw + 1px));
+}
+.home-card:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .home-card, .home-card:hover, .home-card:focus-visible { transform: none; transition: none; }
+}
+
+/* The four meeting modes light up the matching compass sector. */
+.home:has(.home-card:is(:hover, :focus-visible))::after {
+  background: conic-gradient(from var(--heading, 0deg), var(--accent-2-text) 0deg 12deg, transparent 12deg 16deg,
+    var(--accent-text) 16deg 48deg, transparent 48deg 50deg, var(--accent-2-text) 50deg 54deg, transparent 54deg);
+  opacity: .86;
+}
+.home:has(.home-card:nth-child(1):is(:hover, :focus-visible)) { --heading: 258deg; }
+.home:has(.home-card:nth-child(2):is(:hover, :focus-visible)) { --heading: 309deg; }
+.home:has(.home-card:nth-child(3):is(:hover, :focus-visible)) { --heading: 3deg; }
+.home:has(.home-card:nth-child(4):is(:hover, :focus-visible)) { --heading: 54deg; }
