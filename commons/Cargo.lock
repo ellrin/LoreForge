@@ -1369,9 +1369,11 @@ dependencies = [
 name = "lore-chron"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "dirs",
  "hex",
+ "http-body-util",
  "kb-core",
  "lore-catalog",
  "lore-home",
@@ -1384,7 +1386,9 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "tokio",
  "toml",
+ "tower",
 ]
 
 [[package]]

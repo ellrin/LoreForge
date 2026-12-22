@@ -1198,6 +1198,9 @@
 //   lore-lr://paper/<sha>?page=<n>      http://127.0.0.1:7890/?paper=<sha>&page=<n>
 //   lore-crs://district/<id>            http://127.0.0.1:7910/?district=<id>
 //   lore-kb://node/<id>                 http://127.0.0.1:7700/#/node/<id>
+//   lore-ch://project/<id>              http://127.0.0.1:…/?p=<id>
+//   lore-lc://meeting/<id>              http://127.0.0.1:…/?meeting=<id>
+//   lore-<app>://research/<id>          its part of a piece of research (docs/research-flow.md): /?research=<id>
 //   lore-<app>://                       the app's home
 // open(): the desktop shell's hook (window.LoreDesktop.openUrl) when there is
 // one, else POST /api/links/open { url } on this app's server (it hands the URL
@@ -1208,7 +1211,7 @@
 // ensure(app) starts it in the background and waits.
 (() => {
   const enc = encodeURIComponent;
-  const ports = { pc: 7878, sc: 7880, lr: 7890, kb: 7700, ls: 7900, crs: 7910, lb: 7920 };
+  const ports = { pc: 7878, sc: 7880, lr: 7890, kb: 7700, ls: 7900, crs: 7910, lb: 7920 }; // L-Chron and L-Council have no fixed one
   const FORMS = {
     pc: (p) => (p.booksetup ? [`booksetup/${enc(p.booksetup)}`, `/?book-setup=${enc(p.booksetup)}`] : p.bookjob ? [`bookjob/${enc(p.bookjob)}`, `/?book-job=${enc(p.bookjob)}`] : p.note ? [`note/${enc(p.note)}`, `/?note=${enc(p.note)}`] : p.path ? [`open?path=${enc(p.path)}`, `/?open=${enc(p.path)}`] : ["", "/"]),
     sc: (p) => (p.deck ? [`deck/${enc(p.deck)}`, `/?deck=${enc(p.deck)}`] : p.job ? [`job/${enc(p.job)}`, `/?job=${enc(p.job)}`] : ["", "/"]),
@@ -1216,12 +1219,14 @@
     crs: (p) => (p.district ? [`district/${enc(p.district)}`, `/?district=${enc(p.district)}`] : ["", "/"]),
     kb: (p) => (p.pending ? [`pending/${enc(p.pending)}`, `/#/pending/${enc(p.pending)}`] : p.node ? [`node/${enc(p.node)}`, `/#/node/${enc(p.node)}`] : ["", "/"]),
     lb: (p) => (p.study ? [`study/${enc(p.study)}${p.exp ? `/exp/${enc(p.exp)}` : ""}`, `/?study=${enc(p.study)}${p.exp ? `&exp=${enc(p.exp)}` : ""}`] : ["", "/"]),
+    ch: (p) => (p.project ? [`project/${enc(p.project)}`, `/?p=${enc(p.project)}`] : ["", "/"]),
+    lc: (p) => (p.meeting ? [`meeting/${enc(p.meeting)}`, `/?meeting=${enc(p.meeting)}`] : ["", "/"]),
   };
   function url(app, params = {}) {
     const f = FORMS[app];
     if (!f) throw new Error(`unknown app ${app}`);
-    const [s, path] = f(params);
-    return { scheme: `lore-${app}://${s}`, http: `http://127.0.0.1:${ports[app]}${path}` };
+    const [s, path] = params.research ? [`research/${enc(params.research)}`, app === "kb" ? `/#/research/${enc(params.research)}` : `/?research=${enc(params.research)}`] : f(params);
+    return { scheme: `lore-${app}://${s}`, http: ports[app] ? `http://127.0.0.1:${ports[app]}${path}` : "" };
   }
   // background: start the app behind this window (only its server is needed); no new window either.
   async function open(app, params, { background = false } = {}) {
@@ -1231,7 +1236,7 @@
       const r = await fetch("/api/links/open", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: u.scheme, background }) });
       if (r.ok) return;
     } catch {}
-    if (!background) window.open(u.http, "_blank", "noopener");
+    if (!background && u.http) window.open(u.http, "_blank", "noopener");
   }
   // The desktop apps run on free ports and record them (GET /api/links/ports, from the
   // servers' shared runtime file): fetched once at startup, then on demand.

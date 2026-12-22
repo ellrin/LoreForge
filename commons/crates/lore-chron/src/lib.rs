@@ -14,6 +14,9 @@ pub mod llm;
 pub mod lore;
 pub mod ops;
 pub mod progress;
+pub mod research;
+#[cfg(feature = "http")]
+pub mod research_http;
 pub mod rows;
 pub mod starter;
 pub mod store;
