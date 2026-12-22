@@ -4153,50 +4153,122 @@ body,
 }
 
 /* Home Base View */
-.homebase-content {
-  flex: 1;
-  min-height: 0;
-  padding: 24px 36px 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+.homebase-screen {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+
+.study-room {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.study-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+}
+
+.homebase-top h1 { margin: 0; }
+
+.homebase-top {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+}
+
+.study-panel {
+  position: absolute;
+  inset: 84px auto auto 24px;
+  width: min(520px, calc(100% - 48px));
+  max-height: calc(100% - 108px);
+  box-sizing: border-box;
   overflow-y: auto;
-}
-
-.homebase-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 22px;
-}
-
-.homebase-card {
-  padding: 22px 24px;
+  padding: 26px 32px;
   border-radius: 10px;
-  background: var(--panel);
   border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.study-panel.is-right { inset: 84px 24px auto auto; }
+.study-panel h2 { margin: 24px 0 10px; font-size: 21px; line-height: 1.45; }
+.study-panel-head { display: flex; justify-content: space-between; gap: 10px; }
+
+.note-list { max-width: 36em; }
+.note-list h3 { margin: 26px 0 4px; font-size: 14px; font-weight: 500; color: var(--muted); }
+
+.note-row { border-bottom: 1px solid var(--line); }
+.note-row:last-child { border-bottom: 0; }
+
+.note-row summary {
   display: flex;
-  flex-direction: column;
-  gap: 18px;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 2px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.5;
+  cursor: pointer;
+  list-style: none;
 }
 
-.homebase-card h2 {
-  margin: 0;
-  font-size: 20px;
+.note-row summary::-webkit-details-marker { display: none; }
+.note-row summary::after { content: "+"; color: var(--muted); font-weight: 400; }
+.note-row[open] summary { color: var(--accent-text); }
+.note-row[open] summary::after { content: "−"; }
+
+.note-row p {
+  margin: 0 28px 20px 2px;
+  font-size: 15px;
+  line-height: 1.9;
 }
 
-.homebase-metrics {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: none;
+.inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent-text) 12%, transparent);
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.92em;
 }
 
-.homebase-btn-row {
+.study-book {
+  appearance: none;
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 13px 16px;
+  margin-bottom: 10px;
+  border: 0;
+  border-left: 3px solid;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
+
+.study-book:hover { background: var(--surface-hover); }
+.study-book strong {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.study-book span { color: var(--muted); }
 
 .wardrobe-grid {
+  position: absolute;
+  inset: 84px auto 24px 24px;
+  width: min(460px, calc(100% - 48px));
+  overflow-y: auto;
+  align-content: start;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 16px;
@@ -4226,94 +4298,6 @@ body,
   width: 96px;
   height: 96px;
   object-fit: contain;
-}
-
-.facility-catalog-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.facility-card {
-  padding: 18px 20px;
-  border-radius: 8px;
-  background: var(--panel);
-  border: 1px solid var(--line-strong);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  text-align: left;
-  color: var(--text);
-  font-family: inherit;
-}
-
-.facility-card-btn {
-  appearance: none;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.facility-card-btn:hover {
-  border-color: var(--accent-text);
-  background: var(--surface-hover);
-}
-
-.facility-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.facility-card-head h3 {
-  margin: 0;
-  font-size: 18px;
-  white-space: nowrap;
-}
-
-.facility-phase-tag {
-  font-size: 13px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 5px;
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.facility-phase-tag.active {
-  color: var(--ok);
-  border-color: var(--ok);
-}
-
-.facility-card-desc {
-  margin: 0;
-  font-size: 14.5px;
-  line-height: 1.55;
-  opacity: 0.88;
-}
-
-.facility-tag-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.facility-tag-chip {
-  font-size: 12.5px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: var(--surface);
-  color: var(--accent-text);
-}
-
-.facility-npc-line {
-  font-size: 13.5px;
-  color: var(--text);
-  opacity: 0.8;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
 }
 
 /* Facility Tag Reuse Preview inside CreateCourseModal */
@@ -5892,77 +5876,10 @@ body,
   gap: 16px;
 }
 
-.zen-note-list,
 .zen-quiz-list {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.zen-note-item {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding-bottom: 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--zen-border) 70%, transparent);
-}
-
-.zen-note-item:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
-}
-
-.zen-note-num {
-  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--accent-text);
-  padding-top: 2px;
-}
-
-.zen-note-item strong {
-  font-size: 15px;
-  color: var(--zen-ink);
-}
-
-.zen-note-item p {
-  margin: 4px 0 0;
-  font-size: 14.5px;
-  line-height: 1.62;
-  color: var(--zen-ink-muted);
-}
-
-.zen-note-qa-block {
-  padding-top: 14px;
-  border-top: 1px solid var(--zen-border);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.zen-note-qa-block h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-  color: var(--accent-text);
-}
-
-.zen-note-qa-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.zen-note-qa-item strong {
-  font-size: 14.5px;
-  color: var(--zen-ink);
-}
-
-.zen-qa-note-answer {
-  margin: 4px 0 0;
-  font-size: 14px;
-  line-height: 1.58;
-  color: var(--zen-ink-muted);
 }
 
 .zen-note-foot-meta {
@@ -6794,9 +6711,3 @@ body,
   overflow: hidden;
 }
 
-/* Teaching Echo is from memory: the notes are out of sight until it is done. */
-.zen-afterclass-col.is-covered > * {
-  filter: blur(9px);
-  user-select: none;
-  pointer-events: none;
-}

@@ -283,6 +283,12 @@ export function makeWalker(companion = false, dress: Dress = {}) {
   if (!companion && (dress.glasses === "Round" || dress.glasses === "Square")) {
     for (const side of [-1, 1]) ell(body, side * 0.056, 1.8, 0.142, 0.042, dress.glasses === "Round" ? 0.04 : 0.028, 0.012, visor);
   }
+  if (companion) {
+    // a band of light where the eyes are: it tells from any distance which way Echo is looking
+    const glow = color(0x7df3ff);
+    glow.color.multiplyScalar(1.7);
+    ell(body, 0, 1.815, 0.04, 0.15, 0.022, 0.19, glow);
+  }
   if (!companion && dress.detail === "Beard") ell(body, 0, 1.7, 0.085, 0.1, 0.075, 0.07, hair);
   // Bake the rigid pieces of each joint into one vertex-coloured mesh.
   const cloth = new T.MeshStandardMaterial({

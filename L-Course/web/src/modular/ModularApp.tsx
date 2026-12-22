@@ -23,7 +23,7 @@ import { BayMissionDrawer, type DiagnosisState } from "./BayMissionDrawer";
 import { CampusStreetScene, type CampusFacilityId } from "./CampusStreetScene";
 import { conceptsOf, conceptsOfLesson } from "./concepts";
 import { DataCenterScene, type DataCenterBaySpec } from "./DataCenterScene";
-import { DigitalLectureBoard } from "./DigitalLectureBoard";
+import { DigitalLectureBoard, type Telling } from "./DigitalLectureBoard";
 import { ArchivePanel, DecideCard, StationPanel } from "./FrontierPanel";
 import { districtOf, EMPTY_STREET, LAB, loadStreet, looksLikePaper, type Paper, type Street, type Syllabus } from "./frontier";
 import { HomeBaseView } from "./HomeBaseView";
@@ -273,6 +273,7 @@ export function ModularApp() {
   const [lectureTopicSeq, setLectureTopicSeq] = useState<number>(0);
   const [lectureFocused, setLectureFocused] = useState<boolean>(false);
   const [nearProfessorId, setNearProfessorId] = useState<string | null>(null);
+  const [telling, setTelling] = useState<Telling | null>(null);
   const [lectureReturnView, setLectureReturnView] = useState<AppView>("street");
 
   // Map-level modals, camera persistence (3D <-> Map continuity!) & frontier placement
@@ -996,6 +997,20 @@ export function ModularApp() {
     setView(back);
   };
 
+  /** Back to where the lesson was opened from. */
+  const leaveLecture = () => {
+    setTelling(null);
+    if (guest) { leaveGuest(); return; }
+    setLectureFocused(false);
+    setView(lectureReturnView === "street" ? "lecture"
+      : lectureReturnView === "template" || lectureReturnView === "homebase" || lectureReturnView === "robotics" ? lectureReturnView : "datacenter");
+  };
+  const lessonOf = (topicId: string) => {
+    const home = districts.find((d) => world.learning[d.id]?.completedLectures?.includes(topicId)) ?? activeDistrict;
+    const best = home && world.learning[home.id]?.teachBacks?.[topicId];
+    return { districtId: home?.id ?? districtId, accent: home?.accent ?? "#5DDEFA", told: best && best.total > 0 ? Math.round(best.right * 100 / best.total) : null };
+  };
+
   const startStation = async () => {
     if (!selectedStation) return;
     setStationState({ busy: true, problem: null });
@@ -1587,7 +1602,7 @@ export function ModularApp() {
           learning={world.learning[districtId]}
           chronPlan={chronPlanByDistrict[districtId] ?? null}
           buildingIds={reviewScope}
-          everywhere={view === "home"}
+          everywhere={view === "home" || view === "homebase" || dueHere.size === 0}
           onSave={world.save}
           onReviewed={() => void world.refreshReview()}
           onSaveChronPlan={(plan) => setChronPlanByDistrict((prev) => ({ ...prev, [districtId]: plan }))}
@@ -1939,7 +1954,7 @@ export function ModularApp() {
               districtId={districtId}
               guest={guest?.board ?? null}
               onPredict={(predictionId, closeness) => void world.save([{ type: "RECORD_PREDICTION", districtId, predictionId, closeness }])}
-              onSelfCheck={(topicId, covered, total) => void world.save([{ type: "RECORD_TEACH_BACK", districtId, topicId, covered, total }])}
+              onTeach={(lesson) => { setTelling(lesson); setView("homebase"); }}
               initialTopicId={boardTopic}
               topicRequest={{ topicId: boardTopic, seq: lectureTopicSeq }}
               visible={lectureFocused}
@@ -1970,16 +1985,7 @@ export function ModularApp() {
                 lectureSceneRef.current?.setActiveLecturePreview(meta);
               }}
               onCompleteCourse={handleCompleteLecture}
-              onReturnToBay={() => {
-                if (guest) { leaveGuest(); return; }
-                if (lectureReturnView === "street") {
-                  setLectureFocused(false);
-                } else {
-                  setLectureFocused(false);
-                  setView(lectureReturnView === "template" || lectureReturnView === "homebase" ||
-                    lectureReturnView === "robotics" ? lectureReturnView : "datacenter");
-                }
-              }}
+              onReturnToBay={leaveLecture}
             />
           </div>
         </main>
@@ -1991,21 +1997,16 @@ export function ModularApp() {
         <HomeBaseView
           darkMode={darkMode}
           equippedOutfitId={equippedOutfitId}
-          completedStageCount={completedDcStageIds.length}
-          totalStageCount={DATACENTER_MISSIONS.length + ROBOTICS_MISSIONS.length}
+          lessonOf={lessonOf}
+          telling={telling}
+          onSelfCheck={(d, topicId, covered, total) => void world.save([{ type: "RECORD_TEACH_BACK", districtId: d, topicId, covered, total }])}
+          onTold={leaveLecture}
+          covered={overlay !== "none"}
           dueReviewCount={totalDueReviews}
+          onContinue={continueToday}
           onSelectOutfit={(id) => setEquippedOutfitId(id)}
           onOpenReview={() => setOverlay("review")}
-          onOpenManual={() => setOverlay("manual")}
           onOpenInventory={() => setOverlay("inventory")}
-          onGoDataCenter={() => setView("datacenter")}
-          onGoRobotics={() => {
-            setSelectedBayId(null);
-            setMasterWalkState("idle");
-            setArrivedMasterName(null);
-            setView("robotics");
-          }}
-          onGoLecture={() => handleOpenLecture(lectureTopicId, false)}
           onGoStreet={() => exitToStreetFrom("homebase")}
           onGoMap={() => setView("map")}
           onToggleTheme={() => setDarkMode((v) => !v)}

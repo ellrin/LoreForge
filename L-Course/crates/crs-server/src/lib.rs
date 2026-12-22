@@ -178,6 +178,7 @@ pub fn build_router_with_assets(
         .route("/api/lecture/pack-lessons", get(get_lecture_pack_lessons))
         .route("/api/lecture/ask", post(post_lecture_ask))
         .route("/api/lecture/notes/record", post(post_lecture_notes_record))
+        .route("/api/lecture/notes", get(list_lecture_notes))
         .route("/api/lecture/notes/{course_id}", get(get_lecture_notes))
         .route("/api/curriculum/validate", post(post_curriculum_validate))
         .route("/api/curriculum/compile", post(post_curriculum_compile))
@@ -1167,6 +1168,22 @@ async fn post_lecture_notes_record(
     }))
 }
 
+/// `GET /api/lecture/notes` → every lesson's notes, the latest first: the shelf in the study.
+async fn list_lecture_notes(State(st): State<AppState>) -> Json<Value> {
+    let mut notes: Vec<LectureAutoNotes> = std::fs::read_dir(st.store.root().join("lecture-notes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|f| f.ends_with(".json"))
+        .filter_map(|f| st.store.read_json::<LectureAutoNotes>(&format!("lecture-notes/{f}")).ok())
+        // a board that was only opened is not a lesson yet
+        .filter(|n| n.key_points.len() > 1 || !n.qa_history.is_empty())
+        .collect();
+    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Json(json!({ "notes": notes }))
+}
+
 async fn get_lecture_notes(
     State(st): State<AppState>,
     AxumPath(course_id): AxumPath<String>,
@@ -1431,6 +1448,10 @@ mod tests {
         let md_content = std::fs::read_to_string(&md_path).unwrap();
         assert!(md_content.contains("origin: lorecourse"));
         assert!(md_content.contains("如果把 Kd 拿掉會發生什麼事？"));
+
+        let shelf = app.clone().oneshot(Request::get("/api/lecture/notes").body(Body::empty()).unwrap()).await.unwrap();
+        let shelf: Value = serde_json::from_slice(&axum::body::to_bytes(shelf.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(shelf["notes"][0]["courseId"], "math-robotics-pid");
 
         let get_res = app
             .oneshot(Request::get("/api/lecture/notes/math-robotics-pid").body(Body::empty()).unwrap())

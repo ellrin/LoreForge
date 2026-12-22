@@ -1004,6 +1004,8 @@ export function parsePackLessonsPayload(payload: unknown): DocSeminarLesson[] {
         nodeKind: kindMap[rawKind.toLowerCase()] ?? rawKind,
         heading: `第 ${idx + 1} 段 · ${monTitle}`,
         causalBridge: String(turn.causalBridge ?? ""),
+        // the way from one idea to the next is not a note
+        takeaway: rawKind.toLowerCase() === "transition" || !turn.monitorTitle ? "" : String(turn.text ?? ""),
         professorVoice: String(turn.text ?? ""),
         monitorTitle: monTitle,
         monitorCode: String(turn.monitorCode ?? obj.initialMonitorCode ?? ""),

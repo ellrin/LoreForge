@@ -104,7 +104,7 @@ class Site {
 
   illuminate(distance: number, now: number) {
     const approach = 1 - smoothstep(distance, 0, 3);
-    const power = this.dimmed ? .3 : 1;
+    const power = this.dimmed ? .12 : 1;
     this.edge.color.copy(this.tint).multiplyScalar((.62 + .18 * approach) * power * (this.f.dark ? 1.25 : 1));
     this.frost.emissiveIntensity = (.06 + .13 * approach) * (this.id === "homebase" ? HOME_LIGHT : 1) * power;
     this.entrance.opacity = .84 + .12 * Math.sin(now * Math.PI / 1600);
@@ -241,19 +241,20 @@ class Finishes {
   theme(dark: boolean, dimmed = false, learned = false, tint = new THREE.Color(0x9ceaff)) {
     this.dark = dark;
     if (this.chalkboard) paintChalkboard(this.chalkboard, dark);
-    const { facade } = activeLook(), day = dimmed ? .5 : 1, lamp = dimmed ? .16 : dark ? 1.35 : 1;
+    const { facade } = activeLook(), day = dimmed ? .3 : 1, lamp = dimmed ? .02 : dark ? 1.35 : 1;
     this.honey.color.setHex(0xc48b59).multiplyScalar(day);
     this.oak.color.setHex(0xd69b64).multiplyScalar(day);
     this.birch.color.setHex(0xdcb88c).multiplyScalar(day);
-    this.stone.color.setHex(dark ? 0x4d6479 : 0xdde5ee).multiplyScalar(dimmed ? .75 : 1);
+    this.stone.color.setHex(dark ? 0x4d6479 : 0xdde5ee).multiplyScalar(dimmed ? .55 : 1);
+    this.glass.color.setHex(0x8fd7f1).multiplyScalar(dimmed ? .12 : 1);
     this.steel.color.setHex(dark ? 0x90a8bc : 0xabbfd1).multiplyScalar(day);
     this.slate.color.copy(tinted(dark ? 0x22364a : 0x5a738b, facade, dark));
     this.ice.color.setHex(0x9ceaff).multiplyScalar(lamp);
     this.lamp.color.setHex(0xffdf9d).multiplyScalar(lamp);
     this.blue.color.setHex(dark ? 0x5ce1ff : 0x247ca7);
     this.gold.color.setHex(dark ? 0xf3cc84 : 0xb98a47);
-    this.blue.opacity = dimmed ? .2 : .72;
-    this.gold.opacity = dimmed ? .2 : .79;
+    this.blue.opacity = dimmed ? .08 : .72;
+    this.gold.opacity = dimmed ? .08 : .79;
     // The roof line is dark until everything here is learned.
     this.crown.color.copy(tint).multiplyScalar(dimmed || !learned ? .12 : dark ? 1.9 : 1);
     skin(this.slate, facade);
@@ -782,10 +783,10 @@ export class CampusStreetScene {
     const { dark } = this;
     site.tint.setHex(dark || !isHall(site.id) ? site.accent : daylight[site.id]);
     site.f.theme(dark, site.dimmed, site.learned, site.tint);
-    site.frost.color.setHex(dark ? 0x344a59 : 0xb4c4ce).lerp(site.tint, .27);
+    site.frost.color.setHex(dark ? 0x344a59 : 0xb4c4ce).lerp(site.tint, .27).multiplyScalar(site.dimmed ? .35 : 1);
     site.frost.emissive.copy(site.tint);
     site.root.traverse(obj => {
-      if (obj instanceof THREE.PointLight && obj.userData.full) obj.intensity = obj.userData.full * (site.dimmed ? .12 : 1);
+      if (obj instanceof THREE.PointLight && obj.userData.full) obj.intensity = obj.userData.full * (site.dimmed ? .02 : 1);
     });
     site.illuminate(site.mat.distanceToPoint(site.local(this.player.pos)), performance.now());
   }

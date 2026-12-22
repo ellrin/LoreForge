@@ -3,6 +3,16 @@
 > 本檔案為後端（Rust `L-Course/crates/**`）與前端＋美術（Astra 6.3 `L-Course/web/**` & `L-Course/docs/art/**`）唯一狀態同步介面。
 > 雙方完全物理隔離，不互踩檔案；如需新增 API 欄位，請登記於 `L-Course/contracts/CONTRACT_REQUEST.md`。
 
+## 目前狀態（2026-12-22）
+
+先看這三份，下面的舊紀錄只當歷史：
+- [`docs/testing.md`](docs/testing.md)：測過什麼、怎麼跑、還沒測什麼、踩過的坑。**改之前先看，不要重測已經測過的。**
+- `contracts/openapi.yaml`、`contracts/types.ts`：和伺服器現在的路由、指令一致。
+- `README.md`：功能與資料放在哪裡。
+
+原則：複習日期只由 L-Brain 決定；畫面上的數字只從 `PlayerState.learning` 算，沒有資料就留白；
+所有 3D 場景共用 `web/src/modular/stage.ts`（光、反射、自動降畫質）、`skins.ts`（材質）、`look.ts`（每門課的外觀）。
+
 ## 物理隔離邊界（已嚴格遵守）
 - **後端獨家領地**：`Cargo.toml`, `CLAUDE.md`, `crates/**`, `contracts/**`, `packs/**`, `scripts/**`, `HANDOFF.md`, `private-example/LoreCourse/**`, `commons/crates/{lore-engines,lore-research}`, `L-Deck/desktop/widgets/course.js`
 - **前端＋美術獨家領地（後端零觸碰）**：`l-course-master-plan.html`, `docs/art/**`, `web/**`

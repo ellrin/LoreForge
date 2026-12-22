@@ -18,6 +18,8 @@ export interface CourseLearning {
   completedLectures?: string[];
   confirmedReports?: string[];
   links?: string[];
+  /** Best telling per lesson: key points covered of all. */
+  teachBacks?: Record<string, { right: number; total: number }>;
   concepts?: Array<ConceptCard & { cardId?: string | null; supersededBy?: string | null }>;
 }
 export interface Road { from: string; to: string; terms: string[] }

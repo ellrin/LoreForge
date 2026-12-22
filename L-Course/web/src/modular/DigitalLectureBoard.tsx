@@ -1,3 +1,4 @@
+import { NoteList, pointsOf } from "./NoteList";
 import { useEffect, useMemo, useRef, useState } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -21,7 +22,6 @@ import { lectureKey } from "./concepts";
 import type { SourceRef } from "./lessonAdapter";
 import { PredictCard } from "./PredictCard";
 import { PREDICTIONS, type Predict } from "./predictions";
-import { TeachBack } from "./TeachBack";
 import { loreVoice } from "./voicePlayer";
 
 const STAGE_TAG_ZH: Record<string, string> = {
@@ -94,7 +94,7 @@ function renderLatexHtml(tex: string, displayMode = true, darkMode = true): stri
 }
 
 /** Crisp inline mathematical subscript/superscript renderer — zero raw underscores anywhere */
-function RichMathText({ text }: { text: string }) {
+export function RichMathText({ text }: { text: string }) {
   const normalized = text
     .replace(/Kₚ/g, "K_p")
     .replace(/Kᵢ/g, "K_i")
@@ -106,12 +106,13 @@ function RichMathText({ text }: { text: string }) {
     .replace(/\b(Kp|Kd|Ki)\b/g, (_, m: string) => `K_${m.slice(1)}`);
 
   const parts = normalized.split(
-    /((?:K|p|d|C|F|q|α|ω|π)_(?:target|xy|z|p|d|i|t|k|n|D|θ)|\(1\s*[−-]\s*p_t\)ᵞ)/g,
+    /(`[^`]+`|(?:K|p|d|C|F|q|α|ω|π)_(?:target|xy|z|p|d|i|t|k|n|D|θ)|\(1\s*[−-]\s*p_t\)ᵞ)/g,
   );
   return (
     <>
       {parts.map((part, idx) => {
         if (!part) return null;
+        if (part.length > 2 && part.startsWith("`")) return <code key={idx} className="inline-code">{part.slice(1, -1)}</code>;
         if (/^\(1\s*[−-]\s*p_t\)ᵞ$/.test(part)) {
           return (
             <span key={idx} className="inline-math-tok">
@@ -200,6 +201,9 @@ interface LectureCue {
   predict?: Predict;
 }
 
+/** What is told to Echo, and the points it listens for. */
+export interface Telling { topicId: string; title: string; points: string[] }
+
 interface DigitalLectureBoardProps {
   initialTopicId?: string;
   topicRequest?: { topicId: string; seq: number };
@@ -214,7 +218,8 @@ interface DigitalLectureBoardProps {
   /** A lesson written from papers, beside the shipped ones. */
   guest?: DocSeminarLesson | null;
   onPredict?: (predictionId: string, closeness: number) => void;
-  onSelfCheck?: (topicId: string, covered: number, total: number) => void;
+  /** After class: tell Echo, in the study. */
+  onTeach: (lesson: Telling) => void;
   onCompleteCourse?: (courseId: string, lesson: DocSeminarLesson | null) => void;
   onActiveLectureChange?: (meta: {
     topicId: string;
@@ -237,7 +242,7 @@ interface BrowserSpeechRecognition {
   stop: () => void;
 }
 
-function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
+export function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
   const w = window as unknown as Record<string, unknown>;
   const ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
   return typeof ctor === "function" ? (ctor as new () => BrowserSpeechRecognition) : null;
@@ -375,7 +380,7 @@ export function DigitalLectureBoard({
   guest = null,
   onReturnToBay,
   onPredict,
-  onSelfCheck,
+  onTeach,
   onCompleteCourse,
   onActiveLectureChange,
 }: DigitalLectureBoardProps) {
@@ -457,7 +462,6 @@ export function DigitalLectureBoard({
   >({});
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
   const [guessed, setGuessed] = useState<Record<string, number>>({});
-  const [teaching, setTeaching] = useState(false);
 
   const lastTopicSeqRef = useRef<number>(topicRequest?.seq ?? 0);
   const blackboardFocusRef = useRef<HTMLDivElement | null>(null);
@@ -488,7 +492,6 @@ export function DigitalLectureBoard({
     const nextKind = resolveKind(nextTopicId);
     setCourseKind(nextKind);
     setPhase("class");
-    setTeaching(false);
     setCueIdx(0);
     setLiveAnswer(null);
     setAskOpen(false);
@@ -527,7 +530,7 @@ export function DigitalLectureBoard({
       docLesson.beats.forEach((bt, bIdx) => {
         ask(out, bIdx);
         const lines = splitSpokenLines(bt.professorVoice);
-        const beatTakeaway = bt.takeaway || bt.causalBridge || cleanMonitorHeader(bt.monitorTitle);
+        const beatTakeaway = bt.takeaway ?? bt.causalBridge;
         lines.forEach((spokenLine, lIdx) => {
           out.push({
             id: `${bt.id}-l${lIdx}`,
@@ -666,7 +669,7 @@ export function DigitalLectureBoard({
 
   // Automatically log each visited beat's DISTILLED TAKEAWAY (never conversational filler!) into background notes
   useEffect(() => {
-    if (!visible || !activeCue || phase !== "class") return;
+    if (!visible || !activeCue?.takeaway || phase !== "class") return;
     recordNoteSilently({
       keyPoint: {
         id: `${activeCourseId}-beat-${activeCue.beatIdx}`,
@@ -913,18 +916,9 @@ export function DigitalLectureBoard({
     cues.length,
   ]);
 
-  const teachPoints = (courseKind === "doc"
-    ? docLesson.keyPoints ?? docLesson.beats.map((b) => b.takeaway || b.causalBridge)
-    : mathSeminar.beats.map((b) => b.takeaway || b.heading)).filter(Boolean).slice(0, 5);
-  const listenOnce = (put: (text: string) => void) => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) return;
-    const rec = new Ctor();
-    rec.lang = "zh-TW"; rec.interimResults = false; rec.maxAlternatives = 1;
-    rec.onresult = (ev) => put(Array.from(ev.results, (r) => r[0]?.transcript ?? "").join(""));
-    rec.start();
-  };
-
+  const teachPoints = docLesson.keyPoints && courseKind === "doc" ? docLesson.keyPoints.slice(0, 5)
+    : pointsOf((courseKind === "doc" ? docLesson.beats.map((b) => ({ heading: cleanMonitorHeader(b.monitorTitle), summary: b.takeaway ?? b.causalBridge }))
+      : mathSeminar.beats.map((b) => ({ heading: b.heading, summary: b.takeaway ?? "" }))).filter((k) => k.summary));
   const handleAdvance = () => {
     setLiveAnswer(null);
     if (!isLastCue) setCueIdx((i) => Math.min(cues.length - 1, i + 1));
@@ -1415,53 +1409,17 @@ export function DigitalLectureBoard({
       {/* ==================== POST-CLASS NOTES & ADAPTIVE EXAM (STATE-AWARE CTA, ZERO OVERFLOW!) ==================== */}
       {phase === "afterclass" && (
         <section className="zen-afterclass-stage" aria-label="課堂筆記與隨堂測驗">
-          <div className={`zen-afterclass-col${teaching ? " is-covered" : ""}`} aria-hidden={teaching}>
+          <div className="zen-afterclass-col">
             <div className="zen-after-head">
               <h2>課堂筆記</h2>
-              <span className="zen-saved-badge">
-                已整理 {courseNotes.keyPoints.length} 個重點 · 進度 {safeCueIdx + 1} / {cues.length} 句
-              </span>
+              <span className="zen-saved-badge">{courseNotes.keyPoints.length} 個重點</span>
             </div>
             <div className="zen-after-scroll">
-              <div className="zen-note-list">
-                {courseNotes.keyPoints.map((kp, i) => (
-                  <div key={kp.id} className="zen-note-item">
-                    <span className="zen-note-num">{String(i + 1).padStart(2, "0")}</span>
-                    <div>
-                      <strong>{kp.heading}</strong>
-                      <p>
-                        <RichMathText text={kp.summary} />
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {courseNotes.qaHistory.length > 0 && (
-                <div className="zen-note-qa-block">
-                  <h3>本堂舉手提問與結論</h3>
-                  {courseNotes.qaHistory.map((qa, i) => (
-                    <div key={i} className="zen-note-qa-item">
-                      <strong>問：{qa.question}</strong>
-                      <p className="zen-qa-note-answer">
-                        結論：<RichMathText text={qa.answer} />
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <NoteList points={courseNotes.keyPoints} asked={courseNotes.qaHistory} />
             </div>
             {courseNotes.savedPath && <div className="zen-note-foot-meta">筆記存在 {courseNotes.savedPath}</div>}
           </div>
 
-          {teaching ? (
-          <div className="zen-afterclass-col">
-            <div className="zen-after-head"><h2>講給 Echo 聽</h2></div>
-            <TeachBack districtId={districtId} topicId={activeCourseId} title={activeCourseTitle} keyPoints={teachPoints}
-              onListen={getSpeechRecognitionCtor() ? listenOnce : undefined}
-              onSelfCheck={(covered, total) => onSelfCheck?.(activeCourseId, covered, total)}
-              onDone={() => { setTeaching(false); onReturnToBay(); }} />
-          </div>
-          ) : (
           <div className="zen-afterclass-col">
             <div className="zen-after-head">
               <h2>隨堂測驗</h2>
@@ -1549,14 +1507,13 @@ export function DigitalLectureBoard({
                   <button type="button" className="zen-top-btn" onClick={() => setPhase("class")}>
                     ← 回到黑板
                   </button>
-                  <button type="button" className="zen-next-btn" onClick={() => setTeaching(true)}>
+                  <button type="button" className="zen-next-btn" onClick={() => onTeach({ topicId: activeCourseId, title: activeCourseTitle, points: teachPoints })}>
                     講給 Echo 聽 →
                   </button>
                 </>
               )}
             </div>
           </div>
-          )}
         </section>
       )}
     </main>

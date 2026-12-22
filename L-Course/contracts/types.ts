@@ -151,6 +151,44 @@ export interface PlayerState {
   fsrsSidecar: Record<string, FsrsCardState>;
   bonusWordsPool: string[];
   unlockedManualPages: string[];
+  /** What was really learned, per course: every number the app shows is counted from here. */
+  learning: Record<string, CourseLearning>;
+  nextStep?: NextStep;
+}
+
+export interface NextStep { districtId: string; courseTitle: string; label: string }
+export interface Tally { right: number; total: number }
+
+export interface ConceptQuestion { kind: string; question: string; answer: string }
+export interface ConceptCard {
+  term: string;
+  summary: string;
+  questions: ConceptQuestion[];
+  source: string;
+  buildingId: string;
+}
+/** `cardId`: its L-Brain card. L-Brain alone decides when it is asked again. */
+export interface ConceptRecord extends ConceptCard {
+  learnedOn: string;
+  cardId: string | null;
+  sent: boolean;
+  asked: number;
+  firstCheckOn: string | null;
+  supersededBy: string | null;
+}
+
+export interface CourseLearning {
+  completedLectures: string[];
+  confirmedReports: string[];
+  links: string[];
+  linkTries: Tally;
+  concepts: ConceptRecord[];
+  /** Best telling to Echo per lesson: key points covered of all. */
+  teachBacks: Record<string, Tally>;
+  predictions: Record<string, number>;
+  diagnosis: Tally;
+  reviews: Record<string, Tally>;
+  exportedToPaper: string | null;
 }
 
 export interface DeckSummary {
@@ -165,9 +203,22 @@ export interface DeckSummary {
   weeklyClockFilled: number;
   weeklyClockTotal: number;
   streakDays: number;
+  nextStep?: NextStep;
+  /** At most one new paper waiting on a street. */
+  frontierTitle?: string;
+  frontierLink?: string;
 }
 
 export type GameCommand =
+  | { type: "COMPLETE_LECTURE"; districtId: string; lectureId: string; title: string }
+  | { type: "CONFIRM_REPORT"; districtId: string; npcId: string }
+  | { type: "LEARN_CONCEPTS"; districtId: string; concepts: ConceptCard[] }
+  | { type: "TRY_LINK"; districtId: string; linkId: string; right: boolean }
+  | { type: "RECORD_PREDICTION"; districtId: string; predictionId: string; closeness: number }
+  | { type: "RECORD_TEACH_BACK"; districtId: string; topicId: string; covered: number; total: number }
+  | { type: "RECORD_DIAGNOSIS"; districtId: string; stageId: string; right: number; total: number }
+  | { type: "RECORD_REVIEW"; districtId: string; term: string; kind: string; remembered: boolean }
+  | { type: "SET_NEXT_STEP"; step: NextStep | null }
   | { type: "SET_FOCUS_MODE"; mode: FocusMode }
   | { type: "TOGGLE_SAFE_HARBOR"; enabled: boolean }
   | { type: "ADVANCE_PHASE"; phase?: GameTimePhase }

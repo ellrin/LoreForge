@@ -18,7 +18,7 @@
 - **Read with a pen**: highlights, notes, free text boxes, and quotes you can cite later in L-Paper.
 - **Ask in place**: translate a selection, or ask Claude with the paragraph as context.
 - **Pages without touching the original**: delete, duplicate, reorder, insert, merge; each result is a new PDF.
-- **Hand-offs**: send the paper to L-Slide as a deck, or to L-Paper to write a review.
+- **Hand-offs**: send the paper to L-Slide as a deck, to L-Paper to write a review, or to L-Course to learn it as a lesson.
 
 ## Run
 

@@ -6,6 +6,8 @@ LoreForge 第 10 位成員：專職知識學習系統、3D 數位學院、受限
 - **短代號 / 開發埠 / Scheme**：`crs` / `http://127.0.0.1:7910` / `lore-crs://`
 - **主視覺色**：電光萊姆綠 `#A3FF12`（1024×1024 透明圓角數位學院 HUD 圖示位於 `apps/desktop/icons/`）
 
+先讀 [`docs/testing.md`](docs/testing.md)（測過什麼、怎麼跑、還沒測什麼）；測了新的就更新它，不要重測已經測過的。
+
 ## 協作分工與 UX 零容忍守則
 
 - **系統架構、200 積木引擎、UX、前後端實作與計畫書**：由主責工程 Agent 統一維護（`Cargo.toml`, `CLAUDE.md`, `UX_CONSTITUTION.md`, `l-course-master-plan.html`, `crates/**`, `contracts/**`, `packs/**`, `web/**`, `scripts/**`, `HANDOFF.md`, `private-example/LoreCourse/**`）。
@@ -25,4 +27,5 @@ LoreForge 第 10 位成員：專職知識學習系統、3D 數位學院、受限
 - 啟動 Mock 伺服器（解鎖前端零等待開發）：`cargo run -p crs-server -- --mock --port 7910`
 - 執行後端測試：`cargo test --offline`（全部測試限用 `tempfile::TempDir` 與合成資料 `ellrin`/`daidai`，絕不讀寫真實 `private/`）
 - 日誌輪轉上限：每日輪轉、保留 ≤ 7 天、總容量 ≤ 50 MB（寫於 OS 快取目錄，絕不進 repo）
+- 前端檢查：`cd web && npm run build && npm test`（在完整的 app 與暫存資料上跑；設定見 `web/scripts/app.mjs`）
 - 收尾衛生檢查：`sh scripts/hygiene-check.sh`

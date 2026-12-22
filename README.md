@@ -391,4 +391,4 @@ Selected interactive canvas, diagram, slide, and manuscript editing UX patterns 
 
 ## Development notes
 
-This project is developed together with Claude (Anthropic); the code is written in claude.ai and Claude Code.
+This project is developed together with AI: Claude (Anthropic), with the code written in claude.ai and Claude Code, and Astra for the first front end and the art of L-Course.
