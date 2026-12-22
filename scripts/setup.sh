@@ -318,8 +318,8 @@ add_remote() {
   fi
   visibility=$(remote_visibility "$url")
   case $visibility in
-    public) say stop "that GitHub repository is PUBLIC: not added"; return 1 ;;
-    unknown) say note "could not check whether it is public: make sure it is private" ;;
+    public) say stop "that repository is PUBLIC: not added"; return 1 ;;
+    offline) say stop "not added or pushed, cannot tell whether it is public: go online (or gh auth login), then run setup again"; return 1 ;;
     other) say note "not on GitHub, not checked: make sure it is private" ;;
   esac
   if heads=$(git -C "$private" ls-remote --heads -- "$url" 2>/dev/null); then

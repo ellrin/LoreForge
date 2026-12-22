@@ -66,16 +66,40 @@ github_slug() {
   printf '%s\n' "$1" | sed -nE 's#^([a-z+]+://)?([^/@]*@)?(ssh\.)?[Gg]it[Hh]ub\.com(:[0-9]+)?[:/]+([^/]+)/([^/]+)/?$#\5/\6#p' | sed 's/\.git$//'
 }
 
-# public | private | unknown (could not be checked) | other (not GitHub)
-remote_visibility() {
-  local slug v
-  slug=$(github_slug "$1")
-  [ -n "$slug" ] || { echo other; return; }
-  command -v gh >/dev/null 2>&1 || { echo unknown; return; }
-  v=$(gh repo view "$slug" --json visibility -q .visibility 2>/dev/null </dev/null) || v=""
-  case $v in
-    PUBLIC|public) echo public ;;
-    PRIVATE|private|INTERNAL|internal) echo private ;;
-    *) echo unknown ;;
+# The https form of a github / gitlab / bitbucket URL (SSH ones too), nothing for anything else.
+forge_url() {
+  printf '%s\n' "$1" | sed -nE 's#^((ssh|git\+ssh|git|https?)://)?([^/@]*@)?(ssh\.|altssh\.|www\.)?([Gg]it[Hh]ub\.com|[Gg]it[Ll]ab\.com|[Bb]itbucket\.org)(:[0-9]+)?[:/]+(.+)$#https://\5/\7#p'
+}
+
+# Can anyone read it? Asked with no credentials, no prompt and none of the caller's git settings
+# (they could rewrite the URL to SSH or add a token): public | private | offline (no answer).
+probe_anonymously() {
+  local err
+  err=$(
+    unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT SSH_ASKPASS
+    export HOME=/dev/null XDG_CONFIG_HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= LC_ALL=C
+    # perl's alarm is the time limit: macOS has no `timeout`
+    perl -e 'alarm 15; exec @ARGV' git -C / -c credential.helper= ls-remote --heads -- "$1" 2>&1 >/dev/null
+  ) && { echo public; return; }
+  case $err in
+    *"could not read Username"*|*"terminal prompts disabled"*|*"Authentication failed"*|*"Repository not found"*|*"repository "*" not found"*|*"error: 401"*|*"error: 403"*|*"error: 404"*) echo private ;;
+    *) echo offline ;;
   esac
+}
+
+# public | private | offline (could not be checked) | other (a host that is not checked)
+remote_visibility() {
+  local slug v url
+  slug=$(github_slug "$1")
+  if [ -n "$slug" ] && command -v gh >/dev/null 2>&1; then
+    v=$(gh repo view "$slug" --json visibility -q .visibility 2>/dev/null </dev/null) || v=""
+    case $v in
+      PUBLIC|public) echo public; return ;;
+      PRIVATE|private|INTERNAL|internal) echo private; return ;;
+    esac
+  fi
+  url=$(forge_url "$1")
+  [ -n "$url" ] || { echo other; return; }
+  probe_anonymously "$url"
 }

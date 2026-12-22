@@ -35,6 +35,13 @@ conflict() {
   exit 1
 }
 
+# A stash put back after a pull can clash and still exit 0: never commit the markers.
+unmerged() {
+  fail "CONFLICT in $(g diff --name-only --diff-filter=U | tr '\n' ' ')- nothing more committed or pushed. Fix the files, then: git -C \"${repo}\" add <file>"
+  echo "Stopped."
+  exit 1
+}
+
 sync_one() {
   local branch changed remote url upstream hit n other
   if ! is_own_repo "$repo"; then fail "not a usable repository: skipped"; return; fi
@@ -45,6 +52,7 @@ sync_one() {
     case $other in /*) ;; *) other="${repo}/${other}" ;; esac
     if [ -e "$other" ]; then fail "unfinished merge or rebase: finish it first"; echo "Stopped."; exit 1; fi
   done
+  if [ $status_only = 0 ] && [ -n "$(g ls-files -u)" ]; then unmerged; fi
   changed=$(g status --porcelain --untracked-files=all | grep -c . || true)
   remote=$(g config "branch.${branch}.remote" || true)
   [ -n "$remote" ] || remote=$(g remote | grep -x origin || g remote | head -n1)
@@ -81,7 +89,10 @@ sync_one() {
   if [ -z "$remote" ]; then line "no remote: kept on this computer"; return; fi
 
   url=$(g config "remote.${remote}.url" || true)
-  if [ "$(remote_visibility "$url")" = public ]; then fail "REFUSED, the remote is a PUBLIC repository"; return; fi
+  case $(remote_visibility "$url") in
+    public) fail "REFUSED, the remote is a PUBLIC repository"; return ;;
+    offline) fail "not pushed, cannot tell whether the remote is public: go online (or gh auth login), then run again"; return ;;
+  esac
   g fetch -q "$remote" 2>/dev/null || { fail "cannot reach the remote: not pushed"; return; }
   if [ $upstream = 0 ] && g rev-parse --verify -q "refs/remotes/${remote}/${branch}" >/dev/null; then
     g branch -q --set-upstream-to="${remote}/${branch}" "$branch"
@@ -98,6 +109,7 @@ sync_one() {
   if [ $upstream = 1 ]; then
     if [ "$(g rev-list --count 'HEAD..@{u}')" != 0 ]; then
       g pull -q --rebase --autostash >/dev/null 2>&1 || conflict
+      [ -z "$(g ls-files -u)" ] || unmerged
       line "pulled"
     fi
     [ "$(g rev-list --count '@{u}..HEAD')" != 0 ] || { line "up to date"; return; }

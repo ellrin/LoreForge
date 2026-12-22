@@ -146,6 +146,67 @@ printf 'gh\nqzx-notes\ny\n' | "$r2/scripts/setup.sh" >"$tmp/out" 2>&1 || die "gh
 grep -q "repo create qzx-notes --private" "$tmp/calls" || die "gh create"
 git -C "$remotes/qzx-notes.git" rev-parse -q --verify main >/dev/null || die "gh: not pushed"; ok
 
+# ── no gh answer: ask the host as a stranger (git is faked for https URLs only) ──
+fake git 'case "$*" in *ls-remote*https://*)
+  echo "$HOME|$GIT_TERMINAL_PROMPT|$*" >>"'"$tmp"'/probes"
+  case $(cat "'"$tmp"'/answer") in
+    readable) exit 0 ;;
+    closed) echo "fatal: could not read Username for x: terminal prompts disabled" >&2; exit 128 ;;
+    *) echo "fatal: unable to access x: Could not resolve host" >&2; exit 128 ;;
+  esac ;;
+esac
+exec /usr/bin/git "$@"'
+fake gh 'exit 1' # signed out
+mine=$(git -C "$remotes/mine.git" rev-parse main)
+git -C "$p" pull -q --rebase -X theirs
+git -C "$p" config remote.origin.url https://github.com/qzx/mine.git
+echo more >"$p/shared/docs/more.md"
+echo readable >"$tmp/answer"
+if run "$repo/scripts/sync.sh"; then die "readable remote accepted"; fi
+has "PUBLIC"
+echo offline >"$tmp/answer"
+if run "$repo/scripts/sync.sh"; then die "offline pushed"; fi
+has "cannot tell whether"
+[ "$(git -C "$remotes/mine.git" rev-parse main)" = "$mine" ] || die "pushed without knowing"; ok
+echo closed >"$tmp/answer"
+run "$repo/scripts/sync.sh" || die "private by probe"; has "pushed"
+grep -qF '/dev/null|0|-C / -c credential.helper= ls-remote --heads -- https://github.com/qzx/mine.git' "$tmp/probes" || die "probe not anonymous"; ok
+
+r5="$tmp/five"
+copy "$r5"
+git init -q --bare "$remotes/fresh.git"
+echo readable >"$tmp/answer"
+run "$r5/scripts/setup.sh" --yes --id daidai --remote git@gitlab.com:qzx/fresh.git || die "gitlab run"
+has "PUBLIC: not added"
+grep -qF -- '-- https://gitlab.com/qzx/fresh.git' "$tmp/probes" || die "ssh url not probed as https"
+echo offline >"$tmp/answer"
+run "$r5/scripts/setup.sh" --yes --remote ssh://git@bitbucket.org/qzx/fresh.git || die "bitbucket run"
+has "cannot tell whether"
+[ -z "$(git -C "$r5/private" remote)" ] || die "remote added without knowing"; ok
+rm "$bin/git"
+
+# ── a stash that clashes on the way back: stop, never commit the markers ──
+git clone -q "$remotes/fresh.git" "$tmp/stash-seed"
+git -C "$tmp/stash-seed" commit -q --allow-empty -m seed
+echo base >"$tmp/stash-seed/note.md"; echo a >"$tmp/stash-seed/other.md"
+git -C "$tmp/stash-seed" add -A && git -C "$tmp/stash-seed" commit -qm base && git -C "$tmp/stash-seed" push -q origin HEAD:main
+r6="$tmp/six"
+copy "$r6"
+s="$r6/private"
+git clone -q "$remotes/fresh.git" "$s"
+echo theirs >"$tmp/stash-seed/note.md"
+git -C "$tmp/stash-seed" commit -qam theirs && git -C "$tmp/stash-seed" push -q origin HEAD:main
+# something writes while sync runs
+printf '#!/bin/sh\necho mine >note.md\nrm "$0"\n' >"$s/.git/hooks/post-commit"; chmod +x "$s/.git/hooks/post-commit"
+echo b >"$s/other.md"
+if run "$r6/scripts/sync.sh"; then die "stash conflict not reported"; fi
+has "CONFLICT in note.md"
+head=$(git -C "$s" rev-parse HEAD)
+if run "$r6/scripts/sync.sh"; then die "conflict markers accepted"; fi
+has "CONFLICT in note.md"
+[ "$(git -C "$s" rev-parse HEAD)" = "$head" ] || die "markers committed"
+! git -C "$remotes/fresh.git" show main:note.md | grep -q '^<<<<<<<' || die "markers pushed"; ok
+
 # ── interactive: everything skippable ──
 r3="$tmp/three"
 copy "$r3"
