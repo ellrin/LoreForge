@@ -7,6 +7,7 @@ pub mod milestones;
 pub mod misc;
 mod overview;
 pub mod projects;
+pub mod research;
 pub mod series;
 pub mod shared;
 pub mod sources;

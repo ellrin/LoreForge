@@ -22,6 +22,7 @@ pub mod voice;
 #[cfg(test)]
 mod joined;
 
+use lore_chron::research_http::At;
 use axum::Router;
 use axum::http::header;
 use axum::routing::get;
@@ -266,6 +267,13 @@ fn shell_files(mut r: Router<Shared>) -> Router<Shared> {
 
 /// Every route of this app and the shared ones; `web/` as the fallback.
 pub fn router(shared: Shared) -> Router {
+    // the research a meeting belongs to; a server without the author's home has none
+    let at = shared.home.as_ref().map_or_else(At::none, At::home);
+    router_with(shared, at)
+}
+
+/// [`router`] with the research files in a given folder (tests).
+pub fn router_with(shared: Shared, at: At) -> Router {
     // static files: always revalidate (no build step; a WebView keeps old copies otherwise)
     let web = tower::ServiceBuilder::new()
         .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache")))
@@ -284,6 +292,8 @@ pub fn router(shared: Shared) -> Router {
         .route("/theme.js", get(routes::shared::theme_js))
         .route("/api/theme", get(routes::shared::theme_get).put(routes::shared::theme_put));
     shell_files(api)
+        .merge(lore_chron::research_http::router(at.clone()))
+        .merge(routes::research::routes().layer(axum::Extension(at)))
         .merge(theme)
         .merge(lore_engines::router(routes::shared::engines(&shared)))
         .merge(lore_voice::web::router(shared.voice.clone(), Arc::new(speak)))

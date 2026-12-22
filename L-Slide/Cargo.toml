@@ -14,6 +14,7 @@ lore-canvas = { path = "../commons/crates/lore-canvas" }
 lore-ooxml = { path = "../commons/crates/lore-ooxml" }
 lore-math = { path = "../commons/crates/lore-math" }
 lore-home = { path = "../commons/crates/lore-home" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 lore-fonts = { path = "../commons/crates/lore-fonts" }
 lore-notation = { path = "../commons/crates/lore-notation" }
 lore-shell = { path = "../commons/crates/lore-shell" }

@@ -429,6 +429,15 @@ pub fn from_latex(dir: &Path, cache: &Path) -> Result<Material, String> {
     Ok(m)
 }
 
+/// L-Lab's record as material (what its `GET /api/studies/{sid}/export/lore-json` answers; the contract
+/// is in `crate::research`): the question as the abstract, one section per experiment, the plan and what
+/// happened, the result tables as `tab1`, `tab2`, … with their cells as they are. An experiment without a
+/// result is written as planned and is a line of `warnings`. `Err`: not such a record, or one without
+/// experiments.
+pub fn from_lab(_bundle: &Value) -> Result<Material, String> {
+    Err("還沒有".into())
+}
+
 /// An L-Reader paper (its library PDF): crops through lore-docsrc's PDF extraction.
 pub fn from_lorereader(r: &Reader, sha: &str, cache: &Path) -> Result<Material, String> {
     let meta = r.paper_json(sha).ok_or("L-Reader 沒有這篇論文")?;

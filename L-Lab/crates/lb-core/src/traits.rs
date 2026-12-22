@@ -1,6 +1,7 @@
 //! Clean async traits isolating SSH/local OS operations and AI CLI agents so all
 //! business logic and HTTP routes are 100% testable offline with fakes.
 
+use crate::jobs::{JobSpec, JobStatus};
 use crate::types::*;
 use async_trait::async_trait;
 
@@ -61,6 +62,15 @@ pub trait HostBackend: Send + Sync {
         to: &HostConfig,
         to_path: &str,
     ) -> Result<String, String>;
+
+    // Runs that outlive this app (`crate::jobs`)
+    /// Start it; `Ok` only when the session is really there. The same id twice is refused.
+    async fn start_job(&self, host: &HostConfig, job: &JobSpec) -> Result<(), String>;
+    /// How it is now, with the last `lines` lines of its output. `Err` = the host cannot be asked
+    /// (off, no network): not knowing is not a failed job. A job that was never there is `Err` too.
+    async fn job_status(&self, host: &HostConfig, id: &str, lines: usize) -> Result<JobStatus, String>;
+    /// End it: the command gets an interrupt and ten seconds, then its session is closed.
+    async fn stop_job(&self, host: &HostConfig, id: &str) -> Result<(), String>;
 }
 
 #[async_trait]

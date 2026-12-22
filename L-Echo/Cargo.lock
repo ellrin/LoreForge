@@ -2467,6 +2467,7 @@ dependencies = [
 name = "lore-chron"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "dirs 6.0.0",
  "hex",

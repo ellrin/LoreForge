@@ -12,7 +12,8 @@ struct Links {
     pending: Mutex<Vec<url::Url>>,
 }
 
-/// `lore-lb://study/<sid>` or `lore-lb://study/<sid>/exp/<eid>` -> `/?study=<sid>&exp=<eid>`.
+/// `lore-lb://study/<sid>` or `lore-lb://study/<sid>/exp/<eid>` -> `/?study=<sid>&exp=<eid>`;
+/// `lore-lb://research/<pid>` -> `/?research=<pid>` (the experiments of that research).
 fn link_query(u: &url::Url) -> Option<String> {
     let host = u.host_str()?;
     let segs: Vec<&str> = u
@@ -21,7 +22,7 @@ fn link_query(u: &url::Url) -> Option<String> {
         .split('/')
         .filter(|s| !s.is_empty())
         .collect();
-    if host != "study" || segs.is_empty() {
+    if !matches!(host, "study" | "research") || segs.is_empty() {
         return None;
     }
     let sid = segs[0];
@@ -30,6 +31,9 @@ fn link_query(u: &url::Url) -> Option<String> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return None;
+    }
+    if host == "research" {
+        return Some(format!("?research={sid}"));
     }
     if segs.len() >= 3 && segs[1] == "exp" {
         let eid = segs[2];

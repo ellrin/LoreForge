@@ -48,6 +48,11 @@ fn link_page(u: &url::Url) -> Option<String> {
             let id = u.path_segments().and_then(|mut s| s.next()).filter(|s| !s.is_empty())?;
             Some(page(&[(if h == "bookjob" { "book-job" } else { "book-setup" }, id)]))
         }
+        // the papers of a piece of research
+        "research" => {
+            let id = u.path().trim_matches('/');
+            (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| page(&[("research", id)]))
+        }
         _ => None,
     }
 }

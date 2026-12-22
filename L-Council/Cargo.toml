@@ -11,6 +11,7 @@ edition = "2024"
 [workspace.dependencies]
 lc-core = { path = "crates/core" }
 lore-home = { path = "../commons/crates/lore-home" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 lore-llm = { path = "../commons/crates/lore-llm" }
 lore-engines = { path = "../commons/crates/lore-engines" }
 lore-shell = { path = "../commons/crates/lore-shell" }

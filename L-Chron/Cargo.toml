@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-lore-chron = { path = "../commons/crates/lore-chron" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 ch-crawl = { path = "crates/crawl" }
 lore-home = { path = "../commons/crates/lore-home" }
 lore-llm = { path = "../commons/crates/lore-llm" }

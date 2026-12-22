@@ -377,7 +377,10 @@ pub enum RunStatus {
     Running,
     Done,
     Failed,
+    /// The author stopped it.
     Stopped,
+    /// The machine slept, restarted or lost it: it never ended by itself.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

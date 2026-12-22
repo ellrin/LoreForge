@@ -23,7 +23,7 @@ edition = "2024"
 lb-core = { path = "crates/lb-core" }
 lb-ssh = { path = "crates/lb-ssh" }
 lb-agent = { path = "crates/lb-agent" }
-lore-chron = { path = "../commons/crates/lore-chron" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 lore-home = { path = "../commons/crates/lore-home" }
 lore-llm = { path = "../commons/crates/lore-llm" }
 lore-engines = { path = "../commons/crates/lore-engines" }

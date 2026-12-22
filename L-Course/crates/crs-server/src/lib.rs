@@ -8,6 +8,7 @@ pub mod llm;
 pub mod lore;
 mod papers;
 mod play;
+mod research;
 mod review;
 
 pub use lore::Lore;
@@ -176,6 +177,7 @@ pub fn build_router_with_assets(
     // model calls and open apps
     let cors = CorsLayer::new().allow_origin(AllowOrigin::predicate(|o, _| allowed_origin(o))).allow_methods(Any).allow_headers(Any);
 
+    let at = state.lore.chron.as_ref().map_or_else(lore_chron::research_http::At::none, lore_chron::research_http::At::dir);
     let mut router = Router::new()
         .route("/api/health", get(health))
         .route("/api/world", get(play::get_world))
@@ -199,6 +201,8 @@ pub fn build_router_with_assets(
         .route("/api/review", get(review::get_review))
         .route("/api/review/answer", post(review::post_answer))
         .merge(papers::routes())
+        .merge(lore_chron::research_http::router(at.clone()))
+        .merge(research::routes().layer(axum::Extension(at)))
         .merge(courses::routes())
         .route("/api/scholars", get(list_scholars))
         .route("/api/scholars/{id}/chat", post(scholar_chat))

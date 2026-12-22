@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod research;
 mod sources;
 use sources::{EchoDraftState, LabEchoHost};
 
@@ -271,7 +272,10 @@ pub fn router(shared: Shared) -> Router {
         engines.install_routing = false;
     }
 
+    let at = shared.chron_dir.as_ref().map_or_else(lore_chron::research_http::At::none, lore_chron::research_http::At::dir);
     shell_files(api)
+        .merge(lore_chron::research_http::router(at.clone()))
+        .merge(research::routes().layer(axum::Extension(at)))
         .merge(theme)
         .merge(lore_engines::router(engines))
         .merge(lore_shell::focus::router(focus))

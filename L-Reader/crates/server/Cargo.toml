@@ -9,6 +9,8 @@ edition.workspace = true
 [dependencies]
 lr-core = { path = "../core" }
 lore-home.workspace = true
+lore-chron.workspace = true
+lore-research.workspace = true
 lore-know.workspace = true
 lore-llm.workspace = true
 lore-granite.workspace = true

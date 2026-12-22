@@ -16,6 +16,7 @@ pub mod llm;
 pub mod notation;
 pub mod readnote;
 pub mod reminders;
+pub mod research;
 pub mod review;
 
 use std::net::SocketAddr;
@@ -30,6 +31,7 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 pub use config::Config;
+use lore_chron::research_http::At;
 
 pub struct AppState {
     pub kb: Mutex<KnowledgeBase>,
@@ -135,17 +137,23 @@ pub fn router(shared: Shared) -> Router {
     if let Some(rt) = shared.llm.local_rt.clone() {
         e = e.shared(rt); // 本機 status, 釋放, and this app's share of the idle checks
     }
-    router_with(shared, e)
+    let at = At::home(&shared.home);
+    router_with(shared, e, at)
 }
 
 /// Tests: never the keychain, the `claude` CLI, the network, the OS opener or the process routing.
 pub fn router_isolated(shared: Shared) -> Router {
-    let mut e = engines(&shared).isolated();
-    e.install_routing = false;
-    router_with(shared, e)
+    router_isolated_with(shared, At::none())
 }
 
-fn router_with(shared: Shared, engines: lore_engines::Engines) -> Router {
+/// The same with research files in a temporary folder.
+pub fn router_isolated_with(shared: Shared, at: At) -> Router {
+    let mut e = engines(&shared).isolated();
+    e.install_routing = false;
+    router_with(shared, e, at)
+}
+
+fn router_with(shared: Shared, engines: lore_engines::Engines, at: At) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|o, _| allowed_origin(o)))
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
@@ -162,7 +170,8 @@ fn router_with(shared: Shared, engines: lore_engines::Engines) -> Router {
     }
     // the shared equation tool (/plot/: a card's 動起來, the live view and simulation scenes); no model task here
     let plot = lore_plot::router(lore_plot::Plot::new(shared.home.clone()));
-    api::routes().merge(notation::routes()).merge(hub::routes(&shared)).merge(readnote::routes()).merge(inbox::routes()).merge(figmake::routes()).with_state(shared).merge(lore_engines::router(engines)).merge(kit).merge(plot).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("kb", "L-Brain"))).fallback_service(web).layer(cors)
+    let research = lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at)));
+    api::routes().merge(research).merge(notation::routes()).merge(hub::routes(&shared)).merge(readnote::routes()).merge(inbox::routes()).merge(figmake::routes()).with_state(shared).merge(lore_engines::router(engines)).merge(kit).merge(plot).merge(lore_shell::focus::router(lore_shell::focus::Focus::new("kb", "L-Brain"))).fallback_service(web).layer(cors)
 }
 
 /// Bind 127.0.0.1:`port` (0 = any free port), start the reminder scheduler and return the

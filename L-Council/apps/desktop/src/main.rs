@@ -16,10 +16,16 @@ struct Links {
 }
 
 /// The page address a `lore-lc://` link stands for: `lore-lc://meeting/<id>` → `/?meeting=<id>`
-/// (that meeting, as the server lists it). Anything else, including a link whose id is not a valid
+/// (that meeting, as the server lists it), `lore-lc://research/<id>` → `/?research=<id>` (a new meeting
+/// about that research). Anything else, including a link whose id is not a valid
 /// meeting id, is the home page `/`.
 fn link_page(u: &url::Url) -> String {
     const HOME: &str = "/";
+    if let Some(id) = u.path().trim_matches('/').split('/').next().filter(|_| u.scheme() == "lore-lc" && u.host_str() == Some("research"))
+        && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return format!("/?research={id}");
+    }
     if u.scheme() != "lore-lc" || u.host_str() != Some("meeting") {
         return HOME.into();
     }
@@ -242,6 +248,7 @@ mod tests {
     fn a_link_becomes_the_page_address() {
         assert_eq!(p("lore-lc://meeting/m0sample"), "/?meeting=m0sample");
         assert_eq!(p("lore-lc://meeting/m0sample/"), "/?meeting=m0sample");
+        assert_eq!(p("lore-lc://research/p_ab1"), "/?research=p_ab1");
         assert_eq!(p("lore-lc://meeting/2026-12-05-a?x=1#y"), "/?meeting=2026-12-05-a");
         // the home page: no meeting, a bad id, more than an id, another host, another scheme
         assert_eq!(p("lore-lc://"), "/");

@@ -16,11 +16,12 @@ struct Links {
     pending: Mutex<Vec<url::Url>>,
 }
 
-/// The page hash a `lore-kb://` link stands for: `node/<id>` → `#/node/<id>`.
+/// The page hash a `lore-kb://` link stands for: `node/<id>` → `#/node/<id>`, `research/<id>` →
+/// `#/research/<id>` (what a piece of research needs to know).
 fn link_hash(u: &url::Url) -> Option<String> {
     let id = u.path().trim_matches('/');
     let host = u.host_str()?;
-    let ok = matches!(host, "node" | "pending") && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let ok = matches!(host, "node" | "pending" | "research") && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ok.then(|| format!("#/{host}/{id}"))
 }
 
@@ -135,6 +136,7 @@ mod tests {
     fn link_hash_and_plist() {
         let h = |s: &str| link_hash(&url::Url::parse(s).unwrap());
         assert_eq!(h("lore-kb://node/abc-1"), Some("#/node/abc-1".into()));
+        assert_eq!(h("lore-kb://research/p_ab1"), Some("#/research/p_ab1".into()));
         assert_eq!(h("lore-kb://node/"), None);
         assert_eq!(h("lore-kb://pending/p01abc"), Some("#/pending/p01abc".into()));
         assert_eq!(h("lore-kb://other/x"), None);

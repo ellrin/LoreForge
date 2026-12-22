@@ -15,6 +15,7 @@ lore-store = { path = "../commons/crates/lore-store" }
 # SMTP app password in the Keychain (keyring only; no HTTP client, no OpenCC tables).
 lore-secrets = { path = "../commons/crates/lore-secrets" }
 lore-home = { path = "../commons/crates/lore-home" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 # Model calls (card drafts): local model first, Claude when chosen/available.
 lore-llm = { path = "../commons/crates/lore-llm" }
 # The shared UI kit (icons.js, base.css, shell.js) and the global notation registry (對照表).

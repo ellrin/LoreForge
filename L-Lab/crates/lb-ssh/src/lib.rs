@@ -5,6 +5,7 @@
 //! inside a git work tree, and never modifies dataset folders during verification.
 
 use async_trait::async_trait;
+use lb_core::jobs::{JobSpec, JobStatus};
 use lb_core::traits::HostBackend;
 use lb_core::types::*;
 use sha2::{Digest, Sha256};
@@ -19,6 +20,10 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Debug, Clone)]
 pub struct SystemHostBackend {
     ssh_dir: PathBuf,
+    /// Where jobs keep their files on a host (`lb_core::jobs`).
+    jobs_dir: String,
+    /// A tmux server of its own (`tmux -L`); `None` = the user's.
+    tmux_socket: Option<String>,
 }
 
 impl Default for SystemHostBackend {
@@ -26,13 +31,18 @@ impl Default for SystemHostBackend {
         let ssh_dir = dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("/tmp"))
             .join(".ssh");
-        Self { ssh_dir }
+        Self::with_ssh_dir(ssh_dir)
     }
 }
 
 impl SystemHostBackend {
     pub fn with_ssh_dir(ssh_dir: PathBuf) -> Self {
-        Self { ssh_dir }
+        Self { ssh_dir, jobs_dir: "~/.lorelab/jobs".into(), tmux_socket: None }
+    }
+    /// Jobs in another folder and on a tmux server of their own (tests).
+    pub fn with_jobs(mut self, dir: impl Into<String>, socket: &str) -> Self {
+        (self.jobs_dir, self.tmux_socket) = (dir.into(), Some(socket.into()));
+        self
     }
 
     fn expand_tilde(&self, p: &str) -> PathBuf {
@@ -1221,6 +1231,18 @@ impl HostBackend for SystemHostBackend {
             bytes as f64 / 1_073_741_824.0,
             to.name
         ))
+    }
+
+    async fn start_job(&self, _host: &HostConfig, _job: &JobSpec) -> Result<(), String> {
+        Err("還沒有".into())
+    }
+
+    async fn job_status(&self, _host: &HostConfig, _id: &str, _lines: usize) -> Result<JobStatus, String> {
+        Err("還沒有".into())
+    }
+
+    async fn stop_job(&self, _host: &HostConfig, _id: &str) -> Result<(), String> {
+        Err("還沒有".into())
     }
 }
 

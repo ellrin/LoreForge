@@ -58,6 +58,7 @@ pub mod kb;
 pub mod llm;
 pub mod notes;
 pub mod reading;
+pub mod research;
 
 use std::net::SocketAddr;
 use std::collections::HashMap;
@@ -127,6 +128,9 @@ pub struct AppState {
     pub printer: Mutex<Option<Arc<dyn Printer>>>,
     pub saver: Mutex<Option<Arc<dyn Saver>>>,
     pub windows: Mutex<Option<Arc<dyn WindowOpener>>>,
+    /// Literature search (OpenAlex, arXiv, Semantic Scholar) for research.rs; made on first use, set
+    /// by tests to one over a `MockHttp`. Empty in an isolated server = no network: 503.
+    pub finder: std::sync::OnceLock<Arc<lore_research::Client>>,
     /// Tests and the isolated example: never start other apps.
     pub isolated: bool,
     /// Where cards are written (lore-cards): L-Brain's API, else its folder.
@@ -243,6 +247,7 @@ pub fn state(config: Config, workspace: PathBuf, web: PathBuf, isolated: bool) -
         printer: Mutex::new(None),
         saver: Mutex::new(None),
         windows: Mutex::new(None),
+        finder: std::sync::OnceLock::new(),
         isolated,
     })
 }
@@ -352,7 +357,10 @@ pub fn router(shared: Shared) -> Router {
     if shared.isolated {
         focus = focus.with_echo(Arc::new(|| None));
     }
-    routes().merge(notes::routes()).merge(plot_routes(&shared)).merge(lore_engines::router(engines(&shared))).merge(lore_shell::selection::router(sel)).merge(lore_shell::focus::router(focus)).with_state(shared).fallback_service(web)
+    // isolated: the home is the test's own workspace
+    let at = lore_chron::research_http::At::home(&shared.home);
+    let research = lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at)));
+    routes().merge(research).merge(notes::routes()).merge(plot_routes(&shared)).merge(lore_engines::router(engines(&shared))).merge(lore_shell::selection::router(sel)).merge(lore_shell::focus::router(focus)).with_state(shared).fallback_service(web)
 }
 
 /// The shell's 模型 tab (`GET/PUT /api/engines`) and `POST /api/links/open`, shared by every

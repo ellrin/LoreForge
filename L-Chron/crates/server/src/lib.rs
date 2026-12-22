@@ -258,7 +258,10 @@ pub fn router(shared: Shared) -> Router {
         .route("/theme.js", get(routes::shared::theme_js))
         .route("/api/theme", get(routes::shared::theme_get).put(routes::shared::theme_put))
         .route("/api/pick", axum::routing::post(routes::misc::pick));
+    let at = lore_chron::research_http::At::dir(&shared.data);
     shell_files(api)
+        .merge(lore_chron::research_http::router(at.clone()))
+        .merge(routes::research::routes().layer(axum::Extension(at)))
         .merge(theme)
         .merge(lore_engines::router(routes::shared::engines(&shared)))
         .merge(lore_voice::web::router(voice, Arc::new(speak)))

@@ -14,10 +14,12 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// Target parsed from a `lore-lr://` URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct LinkTarget {
     sha: Option<String>,
     page: Option<u32>,
+    /// The literature of a piece of research.
+    research: Option<String>,
 }
 
 /// PDFs opened from Finder (double-click, "Open With", L-Reader as the default PDF app) and
@@ -40,13 +42,18 @@ fn decode(seg: &str) -> String {
 }
 
 /// The target a `lore-lr://` link stands for: `lore-lr://` → Home,
-/// `lore-lr://paper/<sha256>?page=<n>` → paper at optional page `n > 0`.
+/// `lore-lr://paper/<sha256>?page=<n>` → paper at optional page `n > 0`, `lore-lr://research/<id>` →
+/// the literature of that research.
 fn link_target(u: &url::Url) -> Option<LinkTarget> {
     if u.scheme() != "lore-lr" {
         return None;
     }
     match u.host_str().unwrap_or("") {
-        "" => Some(LinkTarget { sha: None, page: None }),
+        "" => Some(LinkTarget::default()),
+        "research" => {
+            let id = u.path().trim_matches('/');
+            (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| LinkTarget { research: Some(id.into()), ..Default::default() })
+        }
         "paper" => {
             let sha = decode(u.path().trim_matches('/'));
             if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -60,6 +67,7 @@ fn link_target(u: &url::Url) -> Option<LinkTarget> {
             Some(LinkTarget {
                 sha: Some(sha.to_ascii_lowercase()),
                 page,
+                research: None,
             })
         }
         _ => None,
@@ -67,6 +75,9 @@ fn link_target(u: &url::Url) -> Option<LinkTarget> {
 }
 
 fn dispatch_link(app: &AppHandle, addr: SocketAddr, target: LinkTarget) {
+    if let Some(pid) = target.research {
+        return windows::open_research(app, addr, &pid);
+    }
     match target.sha {
         Some(sha) => windows::open_target(app, addr, Some(&sha), target.page, false),
         None => windows::reopen_or_focus(app, addr),
@@ -363,18 +374,20 @@ mod tests {
     #[test]
     fn links_map_to_targets() {
         let sha = "ab".repeat(32);
-        assert_eq!(t("lore-lr://"), Some(LinkTarget { sha: None, page: None }));
+        assert_eq!(t("lore-lr://"), Some(LinkTarget::default()));
+        assert_eq!(t("lore-lr://research/p_ab1").and_then(|t| t.research).as_deref(), Some("p_ab1"));
+        assert!(t("lore-lr://research/").is_none());
         assert_eq!(
             t(&format!("lore-lr://paper/{sha}?page=3")),
-            Some(LinkTarget { sha: Some(sha.clone()), page: Some(3) })
+            Some(LinkTarget { sha: Some(sha.clone()), page: Some(3), research: None })
         );
         assert_eq!(
             t(&format!("lore-lr://paper/{sha}")),
-            Some(LinkTarget { sha: Some(sha.clone()), page: None })
+            Some(LinkTarget { sha: Some(sha.clone()), ..Default::default() })
         );
         assert_eq!(
             t(&format!("lore-lr://paper/{sha}?page=0")),
-            Some(LinkTarget { sha: Some(sha), page: None })
+            Some(LinkTarget { sha: Some(sha), ..Default::default() })
         );
         assert_eq!(t("lore-lr://paper/short?page=3"), None);
         assert_eq!(t("lore-lr://paper/"), None);

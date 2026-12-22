@@ -13,7 +13,7 @@ kb-core = { path = "../commons/crates/kb-core" }
 lore-cards = { path = "../commons/crates/lore-cards" }
 lore-catalog = { path = "../commons/crates/lore-catalog" }
 lore-characters = { path = "../commons/crates/lore-characters" }
-lore-chron = { path = "../commons/crates/lore-chron" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 lore-engines = { path = "../commons/crates/lore-engines" }
 lore-home = { path = "../commons/crates/lore-home" }
 lore-jobs = { path = "../commons/crates/lore-jobs" }

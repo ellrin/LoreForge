@@ -19,6 +19,7 @@ thiserror = "2"
 lore-llm = { path = "../commons/crates/lore-llm" }
 lore-gitsync = { path = "../commons/crates/lore-gitsync" }
 lore-home = { path = "../commons/crates/lore-home" }
+lore-chron = { path = "../commons/crates/lore-chron", features = ["http"] }
 lore-notation = { path = "../commons/crates/lore-notation" }
 lore-notes = { path = "../commons/crates/lore-notes" }
 lore-shell = { path = "../commons/crates/lore-shell" }

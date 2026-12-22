@@ -2370,6 +2370,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-catalog"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "hex",
+ "lopdf",
+ "lore-home",
+ "lore-words",
+ "plist",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "xattr",
+ "zip",
+]
+
+[[package]]
+name = "lore-chron"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "dirs 6.0.0",
+ "hex",
+ "kb-core",
+ "lore-catalog",
+ "lore-home",
+ "lore-know",
+ "lore-learn",
+ "quick-xml",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "lore-docsrc"
 version = "0.1.0"
 dependencies = [
@@ -2557,6 +2599,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-research"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "quick-xml",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "lore-secrets"
 version = "0.1.0"
 dependencies = [
@@ -2636,6 +2692,7 @@ dependencies = [
  "dirs 6.0.0",
  "http-body-util",
  "lore-cards",
+ "lore-chron",
  "lore-engines",
  "lore-granite",
  "lore-home",
@@ -2644,6 +2701,7 @@ dependencies = [
  "lore-llm",
  "lore-notation",
  "lore-plot",
+ "lore-research",
  "lore-shell",
  "lr-core",
  "reqwest 0.12.28",

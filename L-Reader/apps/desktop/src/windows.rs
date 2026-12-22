@@ -426,6 +426,31 @@ pub fn open_target(
 }
 
 /// Focuses the frontmost reader window, or opens a fresh Home window if none exist.
+/// The literature of research `pid`: in a window that shows no paper, else in a new one (a paper being
+/// read keeps its window).
+pub fn open_research(app: &AppHandle, addr: SocketAddr, pid: &str) {
+    let mut target = page_url(addr, None, None);
+    target.query_pairs_mut().append_pair("research", pid);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let windows = reader_windows(&handle);
+        if let Some(w) = windows.iter().find(|w| window_paper(w).is_none()) {
+            let _ = w.navigate(target);
+            focus_window(w);
+            return;
+        }
+        let shown: Vec<(String, Option<String>)> = windows.iter().map(|w| (w.label().to_string(), window_paper(w))).collect();
+        let registry = handle.state::<WindowRegistry>();
+        registry.sync_live(&shown);
+        if let OpenAction::CreateNew { label } = registry.plan_open(None, None, true, &shown) {
+            match create_reader_window(&handle, &label, target, true, windows.first(), usize::from(!windows.is_empty())) {
+                Ok(w) => focus_window(&w),
+                Err(e) => eprintln!("create window {label}: {e}"),
+            }
+        }
+    });
+}
+
 pub fn reopen_or_focus(app: &AppHandle, addr: SocketAddr) {
     if let Some(w) = reader_windows(app).into_iter().next() {
         focus_window(&w);

@@ -37,6 +37,7 @@ mod flow; // web/figflow.js: 流程圖 (lore-flow editor, one picture that carri
 mod plot; // web/figplot.js: 繪圖 (lore-plot editor, a PNG picture that carries its spec)
 mod notation;
 mod reader;
+pub mod research;
 pub mod deckpolish;
 mod rewrite; // polish.js: 語句潤飾 (lore-polish) and the voice (lore-voice)
 pub mod deckvoice;
@@ -57,6 +58,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use lore_chron::research_http::At;
 use sc_core::{Session, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -414,7 +416,8 @@ pub fn router(shared: Shared) -> Router {
     }
     let voice = lore_voice::Voice::system();
     let perms = permissions(&voice);
-    router_with(shared, e, voice, perms)
+    let at = At::home(&shared.home);
+    router_with(shared, e, voice, perms, at)
 }
 
 /// What L-Slide asks for at its first launch (設定 → 一般 → 權限 afterwards): the voice's three
@@ -426,15 +429,20 @@ fn permissions(voice: &lore_voice::Voice) -> lore_shell::permissions::Permission
 
 /// Tests: never the keychain, the `claude` CLI, the network, the OS opener or the process routing.
 pub fn router_isolated(shared: Shared) -> Router {
+    router_isolated_with(shared, At::none())
+}
+
+/// The same with research files in a temporary folder.
+pub fn router_isolated_with(shared: Shared, at: At) -> Router {
     shared.real_kb.store(false, std::sync::atomic::Ordering::Relaxed);
     let mut e = engines(&shared).isolated();
     e.install_routing = false;
     let voice = lore_voice::Voice::unavailable("這裡沒有語音");
     let perms = permissions(&voice).isolated();
-    router_with(shared, e, voice, perms)
+    router_with(shared, e, voice, perms, at)
 }
 
-fn router_with(shared: Shared, engines: lore_engines::Engines, voice: lore_voice::Voice, perms: lore_shell::permissions::Permissions) -> Router {
+fn router_with(shared: Shared, engines: lore_engines::Engines, voice: lore_voice::Voice, perms: lore_shell::permissions::Permissions, at: At) -> Router {
     // static files: always revalidate (no build step, edits show up on reload)
     let web = tower::ServiceBuilder::new()
         .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(
@@ -454,7 +462,8 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, voice: lore_voice
     }
     // 加入知識庫 for selected words (lore-cards: L-Brain's API while it runs, else its folder)
     let cards = lore_cards::router(Arc::new(kbterms::brain(&shared)), Arc::new(kbterms::CardHost(shared.clone())), "slidecomposer");
-    routes().merge(plot::routes()).merge(flow::routes()).merge(know::routes()).with_state(shared).merge(cards).merge(plots).merge(flows).merge(polish).merge(pageedits).merge(lore_shell::permissions::router(perms)).merge(lore_shell::selection::router(lore_shell::selection::Selections::new("sc"))).merge(lore_shell::focus::router(focus)).merge(lore_engines::router(engines)).fallback_service(web)
+    let research = lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at)));
+    routes().merge(research).merge(plot::routes()).merge(flow::routes()).merge(know::routes()).with_state(shared).merge(cards).merge(plots).merge(flows).merge(polish).merge(pageedits).merge(lore_shell::permissions::router(perms)).merge(lore_shell::selection::router(lore_shell::selection::Selections::new("sc"))).merge(lore_shell::focus::router(focus)).merge(lore_engines::router(engines)).fallback_service(web)
 }
 
 pub fn state(ws: Workspace, web: PathBuf) -> Shared {

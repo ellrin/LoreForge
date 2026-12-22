@@ -12,6 +12,7 @@ lore-canvas.workspace = true
 lore-ooxml.workspace = true
 lore-math.workspace = true
 lore-home.workspace = true
+lore-chron.workspace = true
 lore-fonts.workspace = true
 lore-notation.workspace = true
 lore-shell.workspace = true

@@ -12,6 +12,7 @@ rand = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 lc-core.workspace = true
 lore-home.workspace = true
+lore-chron.workspace = true
 lore-llm.workspace = true
 lore-engines.workspace = true
 lore-shell.workspace = true

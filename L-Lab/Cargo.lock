@@ -2363,6 +2363,7 @@ dependencies = [
  "hex",
  "lb-core",
  "lore-gitsync",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
@@ -2561,6 +2562,7 @@ dependencies = [
 name = "lore-chron"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "dirs 6.0.0",
  "hex",

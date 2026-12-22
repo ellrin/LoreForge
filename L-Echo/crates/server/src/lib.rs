@@ -46,6 +46,7 @@ pub mod know;
 pub mod llm;
 pub mod open;
 pub mod page;
+pub mod research;
 mod paper;
 pub mod selection;
 pub mod shelfctx;
@@ -210,7 +211,8 @@ fn router_with(shared: Shared, engines: lore_engines::Engines, perms: lore_shell
         kit = kit.route(path, axum::routing::get(move || async move { ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "no-cache")], *body) }));
     }
     let voice = voice::routes(&shared);
-    api::routes().merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(cors)
+    let at = lore_chron::research_http::At::home(&shared.home);
+    lore_chron::research_http::router(at.clone()).merge(research::routes().layer(axum::Extension(at))).merge(api::routes()).merge(actions::routes()).merge(fix::routes()).merge(know::routes()).merge(collect::routes()).merge(find::routes()).merge(selection::routes()).merge(page::routes()).merge(focus::routes()).merge(chronctx::routes()).merge(open::routes()).route("/api/kb/recall", axum::routing::post(kbctx::recall_post)).route("/api/shelf/focus", axum::routing::post(shelfctx::focus_post)).with_state(shared).merge(voice).merge(lore_shell::permissions::router(perms)).merge(lore_engines::router(engines)).merge(kit).fallback_service(web).layer(cors)
 }
 
 /// Bind 127.0.0.1:`config.port` (0 = any free port); the address, the state and the server.

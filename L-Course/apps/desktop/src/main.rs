@@ -19,7 +19,7 @@ fn repo_app_dir() -> PathBuf {
 }
 
 /// `lore-crs://district/<id>` → the course; `…/review` → its review; `…/paper/<id>` → that new paper; `lore-crs://lecture/<id>` → that
-/// lesson; anything else → the academy.
+/// lesson; `lore-crs://research/<id>` → a course for that research; anything else → the academy.
 fn page_of(u: &url::Url) -> String {
     let safe = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let path: Vec<&str> = u.path().trim_matches('/').split('/').collect();
@@ -28,6 +28,7 @@ fn page_of(u: &url::Url) -> String {
         ("district", [id, "review" | "alert", ..]) if safe(id) => format!("?district={id}&go=review"),
         ("district", [id, _, step, ..]) if safe(id) && safe(step) => format!("?district={id}&step={step}"),
         ("lecture", [id]) if safe(id) => format!("?lecture={id}"),
+        ("research", [id]) if safe(id) => format!("?research={id}"),
         _ => String::new(),
     }
 }
@@ -174,6 +175,7 @@ mod tests {
     fn links_open_the_right_page() {
         let p = |s: &str| page_of(&url::Url::parse(s).unwrap());
         assert_eq!(p("lore-crs://hub"), "");
+        assert_eq!(p("lore-crs://research/p_ab1"), "?research=p_ab1");
         assert_eq!(p("lore-crs://district/k8s-campaign"), "?district=k8s-campaign");
         assert_eq!(p("lore-crs://district/k8s-campaign/review"), "?district=k8s-campaign&go=review");
         assert_eq!(p("lore-crs://district/k8s-campaign/stage/k8s-07"), "?district=k8s-campaign&step=k8s-07");

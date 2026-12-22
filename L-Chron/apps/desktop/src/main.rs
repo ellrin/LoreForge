@@ -16,6 +16,19 @@ struct Links {
 fn link_query(u: &url::Url) -> Option<String> {
     let host = u.host_str()?;
     let segs: Vec<&str> = u.path().trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    // `lore-ch://research/new?about=<text>` → a draft from what he wrote to L-Echo; `research/<id>` → that one
+    if let ("research", Some(id)) = (host, segs.first()) {
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        let about = u.query_pairs().find(|(k, _)| k == "about").map(|(_, v)| v.into_owned()).filter(|v| *id == "new" && !v.trim().is_empty());
+        let mut q = url::form_urlencoded::Serializer::new(String::new());
+        q.append_pair("research", id);
+        if let Some(a) = about {
+            q.append_pair("about", &a);
+        }
+        return Some(format!("?{}", q.finish()));
+    }
     if host != "project" || segs.is_empty() {
         return None;
     }
@@ -170,5 +183,7 @@ mod tests {
         assert_eq!(parse("lore-ch://project/p_test/timeline").as_deref(), Some("?p=p_test&view=timeline"));
         assert_eq!(parse("lore-ch://project/p_test/invalid").as_deref(), Some("?p=p_test"));
         assert!(parse("lore-ch://project/a%2fb").is_none());
+        assert_eq!(parse("lore-ch://research/p_ab1").as_deref(), Some("?research=p_ab1"));
+        assert_eq!(parse("lore-ch://research/new?about=a%20%26%20b").as_deref(), Some("?research=new&about=a+%26+b"));
     }
 }

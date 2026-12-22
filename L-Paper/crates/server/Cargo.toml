@@ -11,6 +11,7 @@ pc-core = { path = "../core" }
 lore-llm.workspace = true
 lore-gitsync.workspace = true
 lore-home.workspace = true
+lore-chron.workspace = true
 lore-notation.workspace = true
 lore-shell.workspace = true
 lore-engines.workspace = true
@@ -53,3 +54,4 @@ trash = { version = "5", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+chrono = { version = "0.4", default-features = false }

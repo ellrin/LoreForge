@@ -41,6 +41,7 @@ pub mod proc;
 mod know; // 知識中樞: what outside applications aligned to the writing categories, merged at load
 mod kb; // kbcards.js: 知識卡 (L-Brain cards, read-only)
 mod reader;
+mod research;
 pub mod models;
 pub mod refimport;
 pub mod settings;
@@ -4022,6 +4023,9 @@ pub fn router(paths: Paths) -> Router {
         cancel_tokens: Default::default(),
     });
     models::register(state.models.clone());
+    // tests and the isolated example have research only in the folder they name
+    let named = std::env::var_os("LOREFORGE_PRIVATE").is_some() || std::env::var_os("LORECHRON_DATA").is_some();
+    let at = if (cfg!(test) || engines_isolated()) && !named { lore_chron::research_http::At::none() } else { lore_chron::research_http::At::home(&loreforge_home()) };
     let voice = polish::voice();
     // The model loads when a task needs it (any app may start the shared server). Once:
     // the model this app used to start at launch becomes the shared default when none is set.
@@ -4156,6 +4160,8 @@ pub fn router(paths: Paths) -> Router {
         .route("/api/engines/test", post(test_engine))
         .route("/api/claude-code/login", post(claude_code_login))
         .route("/api/compose", post(compose_paragraph))
+        .merge(lore_chron::research_http::router(at.clone()))
+        .merge(research::routes().layer(axum::Extension(at)))
         .merge(draft::routes())
         .merge(home::routes())
         .merge(books::routes().layer(book::local_cors()))

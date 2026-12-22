@@ -4,6 +4,7 @@
 
 pub mod chron_bridge;
 pub mod fake;
+pub mod jobs;
 pub mod lore_json;
 pub mod stats;
 pub mod store;

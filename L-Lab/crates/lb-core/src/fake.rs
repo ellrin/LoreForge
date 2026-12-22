@@ -1,6 +1,7 @@
 //! Deterministic synthetic data & fake backends for offline tests and `--mock` mode.
 //! Uses neutral synthetic entities only (`ellrin`, synthetic imaging benchmark).
 
+use crate::jobs::{JobSpec, JobStatus};
 use crate::store::{LabStore, Result as StoreResult};
 use crate::traits::{AgentBackend, HostBackend};
 use crate::types::*;
@@ -388,6 +389,10 @@ pub fn seed_demo_store(store: &LabStore) -> StoreResult<()> {
 pub struct FakeHostBackend {
     files: Mutex<BTreeMap<String, String>>,
     keys: Mutex<Vec<SshKeyInfo>>,
+    /// Jobs that were started: a test changes how one is.
+    pub jobs: Mutex<BTreeMap<String, (JobSpec, JobStatus)>>,
+    /// The host does not answer: every job call is this error.
+    pub unreachable: Mutex<Option<String>>,
 }
 
 impl Default for FakeHostBackend {
@@ -424,6 +429,8 @@ impl Default for FakeHostBackend {
         Self {
             files: Mutex::new(files),
             keys: Mutex::new(keys),
+            jobs: Default::default(),
+            unreachable: Default::default(),
         }
     }
 }
@@ -720,6 +727,42 @@ impl HostBackend for FakeHostBackend {
             "已將 3,600 筆檔案（16.4 GB）從「{}」快取至「{}」的 {}",
             from.name, to.name, to_path
         ))
+    }
+
+    async fn start_job(&self, _host: &HostConfig, job: &JobSpec) -> Result<(), String> {
+        if let Some(e) = self.unreachable.lock().unwrap().clone() {
+            return Err(e);
+        }
+        if !crate::jobs::valid_id(&job.id) || job.command.trim().is_empty() {
+            return Err("工作的編號或指令不對".into());
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if jobs.contains_key(&job.id) {
+            return Err(format!("已經有工作 {}", job.id));
+        }
+        let st = JobStatus { started_at: Some("2026-12-01T01:00:00Z".into()), log: "epoch 1\n".into(), ..Default::default() };
+        jobs.insert(job.id.clone(), (job.clone(), st));
+        Ok(())
+    }
+
+    async fn job_status(&self, _host: &HostConfig, id: &str, lines: usize) -> Result<JobStatus, String> {
+        if let Some(e) = self.unreachable.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let mut st = self.jobs.lock().unwrap().get(id).map(|(_, s)| s.clone()).ok_or_else(|| format!("沒有工作 {id}"))?;
+        let all: Vec<&str> = st.log.lines().collect();
+        st.log = all[all.len().saturating_sub(lines)..].join("\n");
+        Ok(st)
+    }
+
+    async fn stop_job(&self, _host: &HostConfig, id: &str) -> Result<(), String> {
+        if let Some(e) = self.unreachable.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        let (_, st) = jobs.get_mut(id).ok_or_else(|| format!("沒有工作 {id}"))?;
+        (st.state, st.exit_code) = (crate::jobs::JobState::Failed, Some(130));
+        Ok(())
     }
 }
 

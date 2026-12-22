@@ -49,6 +49,11 @@ fn link_page(u: &url::Url) -> Option<String> {
             let id = decode(u.path().trim_matches('/'));
             sc_server::jobs::valid_id(&id).then(|| page(&[("job", &id)]))
         }
+        // the decks of a piece of research
+        "research" => {
+            let id = u.path().trim_matches('/');
+            (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| page(&[("research", id)]))
+        }
         _ => None,
     }
 }
@@ -276,6 +281,7 @@ mod tests {
     #[test]
     fn links_map_to_pages() {
         assert_eq!(p("lore-sc://"), Some("/".into()));
+        assert_eq!(p("lore-sc://research/p_ab1"), Some("/?research=p_ab1".into()));
         assert_eq!(p("lore-sc://deck/My%20deck"), Some("/?deck=My+deck".into()));
         assert_eq!(p("lore-sc://deck/%E7%B0%A1%E5%A0%B1"), Some("/?deck=%E7%B0%A1%E5%A0%B1".into()));
         assert_eq!(p("lore-sc://deck/"), None);
