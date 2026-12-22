@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use lore_canvas::StyleSystem;
-use lore_canvas::{Bullet, Cell, Crop, Frame, Geom, Kind, Look, Object, Para, Paint, PicObj, Row, Run, Slide, SpObj, TableObj, TextBody};
+use lore_canvas::{Bullet, Cell, Crop, Frame, Geom, Kind, Look, Object, Para, Paint, PicObj, Row, Run, Slide, SpObj, Stroke, TableObj, TextBody};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -412,9 +412,60 @@ fn two_digits_after_slash(t: &str, max: u32) -> bool {
         && (1..=max).contains(&t[1..3].parse::<u32>().unwrap_or(0))
 }
 
-/// The length of the time at the start of `s`, or None. Grammar: `[Mon[.] ]YYYY[s][ ?[-–] ?YYYY[s]]`
-/// or `YYYY[/-]MM[[/-]DD]`, YYYY in 1900..=2100; the time ends at the end, a space or a separator.
+/// The length of the time/stage prefix at the start of `s`, or None.
+/// Matches years (`[Mon[.] ]YYYY[s][ ?[-–] ?YYYY[s]]`), quarters (`Q1`–`Q4`), timepoints (`T1`–`T9`),
+/// phases (`Phase 1`, `Stage 1`, `Step 1`, `M1–M3`), and Chinese phases (`第一階段`, `第1階段`, `階段一`).
 fn time_len(s: &str) -> Option<usize> {
+    for pfx in ["第一階段", "第二階段", "第三階段", "第四階段", "第五階段", "第六階段", "階段一", "階段二", "階段三", "階段四", "階段五", "階段六"] {
+        if s.starts_with(pfx) {
+            return boundary(s, pfx.len());
+        }
+    }
+    if let Some(rest) = s.strip_prefix('第') {
+        let digits: usize = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits >= 1 && rest[digits..].starts_with("階段") {
+            let end = '第'.len_utf8() + digits + "階段".len();
+            return boundary(s, end);
+        }
+    }
+    let b = s.as_bytes();
+    if b.len() >= 2 && matches!(b[0], b'Q' | b'q' | b'T' | b't' | b'M' | b'm') && b[1].is_ascii_digit() {
+        let mut end = 2;
+        while b.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        let tail = &s[end..];
+        for sep in ["-", "–", "—", "→", "~"] {
+            if let Some(after) = tail.strip_prefix(sep) {
+                let ab = after.as_bytes();
+                let mut k = 0;
+                if ab.first().is_some_and(|c| matches!(c, b'Q' | b'q' | b'T' | b't' | b'M' | b'm')) {
+                    k += 1;
+                }
+                let d0 = k;
+                while ab.get(k).is_some_and(u8::is_ascii_digit) {
+                    k += 1;
+                }
+                if k > d0 {
+                    end += sep.len() + k;
+                    break;
+                }
+            }
+        }
+        if let Some(ok) = boundary(s, end) {
+            return Some(ok);
+        }
+    }
+    for kw in ["Phase ", "Stage ", "Step ", "Month ", "Week ", "Year ", "phase ", "stage ", "step ", "month ", "week ", "year "] {
+        if let Some(rest) = s.strip_prefix(kw) {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits >= 1 {
+                if let Some(ok) = boundary(s, kw.len() + digits) {
+                    return Some(ok);
+                }
+            }
+        }
+    }
     let mut at = 0;
     // a month name before the year: "Mar 2021", "Sept. 2021"
     let word: String = s.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
@@ -482,7 +533,49 @@ fn as_timeline(labels: &[String]) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-/// A chain drawn by lore-flow as one picture: a timeline when every label starts with a time,
+/// Render a planner-supplied `lore-flow` DSL flowchart with harmonious auto-assigned colors.
+fn diagram_picture(cx: &mut Ctx, ws: &sc_core::Workspace, dsl: &str) -> Result<Object, String> {
+    let graph = lore_flow::dsl::parse(dsl).map_err(|e| e.to_string())?;
+    let pal = lore_flow::figure::PALETTE;
+    let mut types = Vec::new();
+    let mut nodes = serde_json::Map::new();
+    let multi = graph.panels.len() > 1;
+    let panel_idx = |pid: &str| graph.panels.iter().position(|p| p.id == pid).unwrap_or(0);
+    for (i, n) in graph.nodes.iter().enumerate() {
+        let ci = if multi { panel_idx(&n.panel) % pal.len() } else { (i + 1) % pal.len() };
+        let tid = format!("t{}", i + 1);
+        types.push(serde_json::json!({ "id": tid, "label": "", "fill": pal[ci].1, "line": pal[ci].2 }));
+        nodes.insert(n.id.clone(), serde_json::Value::String(tid));
+    }
+    let spec = lore_flow::figure::FlowSpec::from_value(serde_json::json!({
+        "lore_flow": 1,
+        "dsl": dsl,
+        "types": types,
+        "nodes": nodes,
+        "legend": { "show": "off" }
+    }))?;
+    let mut pic = render_spec(cx, ws, &spec)?;
+    if graph.panels.len() == 1 && graph.panels[0].title.trim().is_empty() {
+        strip_outer_panel_border(&mut pic);
+    }
+    Ok(pic)
+}
+
+/// Remove the heavy outer black border on an untitled single-panel chain/diagram.
+fn strip_outer_panel_border(o: &mut Object) {
+    if let Kind::Group(g) = &mut o.kind {
+        for c in &mut g.children {
+            if c.name.contains("/panel:")
+                && let Kind::Shape(sp) = &mut c.kind
+                && sp.text.is_none()
+            {
+                sp.line = None;
+            }
+        }
+    }
+}
+
+/// A chain drawn by lore-flow as one picture: a timeline when every label starts with a time/stage,
 /// else boxes joined by arrows. A group of native shapes that keeps its spec, so 編輯流程圖
 /// reopens it in the flow editor.
 fn flow_picture(cx: &mut Ctx, ws: &sc_core::Workspace, labels: &[String]) -> Result<Object, String> {
@@ -500,15 +593,161 @@ fn flow_picture(cx: &mut Ctx, ws: &sc_core::Workspace, labels: &[String]) -> Res
         dsl += &format!("  n{}: box \"{}\"\n", i + 1, esc(l));
     }
     dsl += &format!("  {}\nend\n", (1..=labels.len()).map(|i| format!("n{i}")).collect::<Vec<_>>().join(" -> "));
-    // coloured like a figure of the flow tool: its block colours in turn, the last box (what
-    // the chain arrives at) in the first, strongest one
     let pal = lore_flow::figure::PALETTE;
     let n = labels.len();
     let pick = |i: usize| if i + 1 == n { 0 } else { 1 + i % 6 };
     let types: Vec<serde_json::Value> = (0..n).map(|i| serde_json::json!({ "id": format!("t{}", i + 1), "label": "", "fill": pal[pick(i)].1, "line": pal[pick(i)].2 })).collect();
     let nodes: serde_json::Map<String, serde_json::Value> = (0..n).map(|i| (format!("n{}", i + 1), serde_json::Value::String(format!("t{}", i + 1)))).collect();
     let spec = lore_flow::figure::FlowSpec::from_value(serde_json::json!({ "lore_flow": 1, "dsl": dsl, "types": types, "nodes": nodes, "legend": { "show": "off" } }))?;
-    render_spec(cx, ws, &spec)
+    let mut pic = render_spec(cx, ws, &spec)?;
+    strip_outer_panel_border(&mut pic);
+    Ok(pic)
+}
+
+/// Render 2–4 structured `[heading, detail]` cards side-by-side with colored top accent strips.
+fn cards_objects(cx: &mut Ctx, frame: &Frame, cards: &[Vec<String>], tag: &str) -> Vec<Object> {
+    const CARD_PALETTE: [(&str, &str, &str); 4] = [
+        ("F2F7FC", "2F6DB0", "D5E5F5"),
+        ("F2F9F4", "2E7D4F", "D4EBDC"),
+        ("FDF6EE", "C26A10", "F3DEC7"),
+        ("F9F3FA", "8A3B8F", "E8D5EC"),
+    ];
+    let n = cards.len().clamp(1, 4) as i64;
+    let gap = frame.w / 45;
+    let cw = (frame.w - gap * (n - 1)) / n;
+    let bar_h = 54_000i64;
+    let mut out = Vec::new();
+    let base_look = cx.look(tag, None);
+    let mut head_look = base_look.clone();
+    head_look.bold = true;
+    head_look.size = (base_look.size + 1.0).min(16.0);
+    for (i, item) in cards.iter().take(4).enumerate() {
+        let (bg, accent, border) = CARD_PALETTE[i % CARD_PALETTE.len()];
+        let x = frame.x + (i as i64) * (cw + gap);
+        out.push(Object {
+            id: 0,
+            name: format!("card-bg-{}", i + 1),
+            frame: Frame::new(x, frame.y, cw, frame.h),
+            hidden: false,
+            ph: None,
+            slot: None,
+            kind: Kind::Shape(SpObj {
+                geom: Geom::preset("roundRect"),
+                fill: Paint::Solid { color: bg.into(), alpha: 1.0 },
+                line: Some(Stroke::new(border, 1.0)),
+                text: None,
+                equation: false,
+            }),
+            src: None,
+        });
+        out.push(Object {
+            id: 0,
+            name: format!("card-bar-{}", i + 1),
+            frame: Frame::new(x + 20_000, frame.y, cw - 40_000, bar_h),
+            hidden: false,
+            ph: None,
+            slot: None,
+            kind: Kind::Shape(SpObj {
+                geom: Geom::preset("rect"),
+                fill: Paint::Solid { color: accent.into(), alpha: 1.0 },
+                line: None,
+                text: None,
+                equation: false,
+            }),
+            src: None,
+        });
+        let heading = item.first().map(String::as_str).unwrap_or("");
+        let detail = item.get(1).map(String::as_str).unwrap_or("");
+        let mut h_look = head_look.clone();
+        h_look.color = accent.into();
+        let mut hp = Para::new(vec![Run::text(heading, tag, h_look.clone())]);
+        hp.end = Some(h_look);
+        hp.after_pt = Some(8.0);
+        let runs = cx.rich(detail, tag, None);
+        let mut dp = cx.para(runs, tag);
+        dp.line = Some(1.22);
+        let pad = 110_000i64;
+        let tb = TextBody { insets: [pad, pad, pad, pad], anchor: "t".into(), wrap: true, autofit: "none".into(), paras: vec![hp, dp], ..Default::default() };
+        out.push(text_obj(&format!("card-{}", i + 1), Frame::new(x, frame.y + bar_h + 20_000, cw, (frame.h - bar_h - 20_000).max(100_000)), tb, None));
+    }
+    out
+}
+
+/// Render a two-column comparison (`[[left_title, pt1, ...], [right_title, pt1, ...]]`) as
+/// side-by-side contrasted panels (neutral left vs. accent-highlighted right).
+fn compare_objects(cx: &mut Ctx, frame: &Frame, cols: &[Vec<String>], tag: &str) -> Vec<Object> {
+    if cols.len() != 2 {
+        return vec![];
+    }
+    let gap = frame.w / 32;
+    let cw = (frame.w - gap) / 2;
+    let hdr_h = 400_000i64;
+    let styles: [(&str, &str, &str, &str); 2] = [
+        ("F4F5F7", "5A6577", "D8DDE6", "FFFFFF"),
+        ("EEF6FA", "1B5E7A", "BDD9E8", "FFFFFF"),
+    ];
+    let mut out = Vec::new();
+    let base_look = cx.look(tag, None);
+    for (i, col) in cols.iter().enumerate() {
+        let (bg, hdr_bg, border, hdr_fg) = styles[i];
+        let x = frame.x + (i as i64) * (cw + gap);
+        out.push(Object {
+            id: 0,
+            name: format!("compare-bg-{}", i + 1),
+            frame: Frame::new(x, frame.y, cw, frame.h),
+            hidden: false,
+            ph: None,
+            slot: None,
+            kind: Kind::Shape(SpObj {
+                geom: Geom::preset("roundRect"),
+                fill: Paint::Solid { color: bg.into(), alpha: 1.0 },
+                line: Some(Stroke::new(border, 1.0)),
+                text: None,
+                equation: false,
+            }),
+            src: None,
+        });
+        let header = col.first().map(String::as_str).unwrap_or("");
+        let mut hl = base_look.clone();
+        hl.bold = true;
+        hl.size = (base_look.size + 1.5).min(16.5);
+        hl.color = hdr_fg.into();
+        let mut hp = Para::new(vec![Run::text(header, tag, hl.clone())]);
+        hp.align = "l".into();
+        hp.end = Some(hl);
+        let htb = TextBody { insets: [120_000, 40_000, 120_000, 40_000], anchor: "ctr".into(), wrap: true, autofit: "none".into(), paras: vec![hp], ..Default::default() };
+        out.push(Object {
+            id: 0,
+            name: format!("compare-hdr-{}", i + 1),
+            frame: Frame::new(x, frame.y, cw, hdr_h),
+            hidden: false,
+            ph: None,
+            slot: None,
+            kind: Kind::Shape(SpObj {
+                geom: Geom::preset("rect"),
+                fill: Paint::Solid { color: hdr_bg.into(), alpha: 1.0 },
+                line: None,
+                text: Some(htb),
+                equation: false,
+            }),
+            src: None,
+        });
+        let mut paras = Vec::new();
+        for pt in col.iter().skip(1) {
+            let runs = cx.rich(pt, tag, None);
+            let mut p = cx.para(runs, tag);
+            p.bullet = Bullet::Char { ch: "•".into() };
+            p.mar_l = 210_000;
+            p.indent = -210_000;
+            p.after_pt = Some(7.0);
+            p.line = Some(1.18);
+            paras.push(p);
+        }
+        let pad = 120_000i64;
+        let tb = TextBody { insets: [pad, pad, pad, pad], anchor: "t".into(), wrap: true, autofit: "none".into(), paras, ..Default::default() };
+        out.push(text_obj(&format!("compare-body-{}", i + 1), Frame::new(x, frame.y + hdr_h + 20_000, cw, (frame.h - hdr_h - 20_000).max(100_000)), tb, None));
+    }
+    out
 }
 
 /// Draw `spec` with the workspace's flow folder as the catalogue, in the deck's fonts.
@@ -1416,14 +1655,58 @@ pub fn build(plan: &Plan, m: &Material, inp: BuildInput) -> Result<Built, String
                     }
                     }
                 }
-                // the plan's chain (steps, a timeline, issue → solution) drawn with the flow tool:
-                // one picture across the body, the lines under it
+                // Structured visuals when the slide has no paper figure/table/equation:
+                // 1) rich lore-flow DSL `diagram` (architecture / branching flowchart)
+                // 2) two-column `compare` panels
+                // 3) 2–4 pillar `cards`
+                // 4) linear `flow` / timeline
                 let mut drawn = false;
-                if table_grid.is_none() && image.is_none() && !own_pic && ps.equations.is_empty() && ps.flow.len() >= 2 {
+                let free_for_visual = table_grid.is_none() && image.is_none() && !own_pic && ps.equations.is_empty();
+                if free_for_visual && !ps.diagram.trim().is_empty() {
+                    match diagram_picture(&mut cx, inp.ws, &ps.diagram) {
+                        Ok(picture) => {
+                            let aspect = picture.frame.w.max(1) as f64 / picture.frame.h.max(1) as f64;
+                            let share = if has_text { 58 } else { 90 };
+                            let room = (bottom - c.y) * share / 100;
+                            let pw = c.w.min((room as f64 * aspect) as i64);
+                            let o = lore_canvas::geom::scaled_to(&picture, c.x + (c.w - pw) / 2, c.y, pw);
+                            low = o.frame.y + o.frame.h;
+                            y = low + 2 * gap;
+                            text_f = Frame::new(c.x, y, c.w, (bottom - y).max(h / 10));
+                            extra.push(o);
+                            drawn = true;
+                        }
+                        Err(e) => cx.warnings.push(format!("「{}」的架構流程圖畫不出來（{e}），改用備用視覺", clip(&ps.title, 30))),
+                    }
+                }
+                if !drawn && free_for_visual && ps.compare.len() == 2 {
+                    let share = if has_text { 62 } else { 92 };
+                    let vh = ((bottom - c.y) * share / 100).max(h / 4);
+                    let vf = Frame::new(c.x, c.y, c.w, vh);
+                    let tag = cx.tag(&["body"]);
+                    extra.extend(compare_objects(&mut cx, &vf, &ps.compare, &tag));
+                    low = vf.y + vf.h;
+                    y = low + 2 * gap;
+                    text_f = Frame::new(c.x, y, c.w, (bottom - y).max(h / 10));
+                    drawn = true;
+                }
+                if !drawn && free_for_visual && ps.cards.len() >= 2 {
+                    let share = if has_text { 56 } else { 88 };
+                    let vh = ((bottom - c.y) * share / 100).max(h / 4);
+                    let vf = Frame::new(c.x, c.y, c.w, vh);
+                    let tag = cx.tag(&["body"]);
+                    extra.extend(cards_objects(&mut cx, &vf, &ps.cards, &tag));
+                    low = vf.y + vf.h;
+                    y = low + 2 * gap;
+                    text_f = Frame::new(c.x, y, c.w, (bottom - y).max(h / 10));
+                    drawn = true;
+                }
+                if !drawn && free_for_visual && ps.flow.len() >= 2 {
                     match flow_picture(&mut cx, inp.ws, &ps.flow) {
                         Ok(picture) => {
                             let aspect = picture.frame.w.max(1) as f64 / picture.frame.h.max(1) as f64;
-                            let room = (bottom - c.y) * 45 / 100;
+                            let share = if has_text { 48 } else { 82 };
+                            let room = (bottom - c.y) * share / 100;
                             let pw = c.w.min((room as f64 * aspect) as i64);
                             let o = lore_canvas::geom::scaled_to(&picture, c.x + (c.w - pw) / 2, c.y, pw);
                             low = o.frame.y + o.frame.h;
@@ -1800,5 +2083,31 @@ mod tests {
         names(&p, &mut n);
         assert!(n.iter().any(|s| s.starts_with("flow:chain/n1")), "{n:?}");
         assert!(!n.iter().any(|s| s.starts_with("flow:timeline/")), "{n:?}");
+    }
+
+    #[test]
+    fn quarters_and_chinese_stages_are_timelines() {
+        let q = as_timeline(&labels(&["Q1: 收集資料", "Q2: 建立基準", "Q3: 加入新方法", "Q4: 完整驗證"])).unwrap();
+        assert_eq!(q.len(), 4);
+        assert_eq!(q[0], ("Q1".into(), "收集資料".into()));
+        let zh = as_timeline(&labels(&["第一階段：小量試跑", "第二階段：完整訓練"])).unwrap();
+        assert_eq!(zh[0], ("第一階段".into(), "小量試跑".into()));
+    }
+
+    #[test]
+    fn diagram_cards_and_compare_render_native_shapes() {
+        let dsl = "fig arch\npanel a \"1. 輸入\" dir=right\n  raw: box \"原始資料\"\n  enc: box \"編碼器\"\n  raw -> enc\nend\npanel b \"2. 模型\" dir=right\n  fuse: box \"融合\"\n  pred: box \"預測\"\n  fuse -> pred\nend\n";
+        let pic = with_ctx(|cx, ws| diagram_picture(cx, ws, dsl).unwrap());
+        let mut n = vec![];
+        names(&pic, &mut n);
+        assert!(n.iter().any(|s| s.contains("raw")), "{n:?}");
+        assert!(n.iter().any(|s| s.contains("pred")), "{n:?}");
+
+        let f = Frame::new(365_760, 1_085_278, 8_412_480, 2_200_000);
+        let cards = with_ctx(|cx, _| cards_objects(cx, &f, &[vec!["情境 A".into(), "只改變輸入".into()], vec!["情境 B".into(), "只改變模型".into()], vec!["情境 C".into(), "兩者並存".into()]], "body"));
+        assert_eq!(cards.len(), 9); // 3 cards × (bg + accent bar + text)
+
+        let cmp = with_ctx(|cx, _| compare_objects(cx, &f, &[vec!["前一版".into(), "單一輸入".into()], vec!["這一版".into(), "多個輸入".into()]], "body"));
+        assert_eq!(cmp.len(), 6); // 2 columns × (bg + header + body)
     }
 }

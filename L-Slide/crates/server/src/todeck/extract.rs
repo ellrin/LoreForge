@@ -834,7 +834,7 @@ pub async fn verify(llm: &Llm, m: &mut Material, inp: &Input<'_>) -> Report {
             Some(c) => c.to_string(),
             None => f.caption.clone(),
         };
-        let mut fig = Fig { id: f.id.clone(), caption, image: img_from(crop, "png"), grid: None, page: Some(f.page), bbox: Some(bbox), number: f.number.clone() };
+        let mut fig = Fig { id: f.id.clone(), caption, image: img_from(crop, "png"), grid: None, page: Some(f.page), bbox: Some(bbox), number: f.number.clone(), text_preview: String::new() };
         if f.kind == "table" {
             // 3. the cells: the PDF's own words inside the confirmed box
             match (inp.table_grid)(f.page, bbox) {
@@ -842,6 +842,13 @@ pub async fn verify(llm: &Llm, m: &mut Material, inp: &Input<'_>) -> Report {
                     let (rows, cols) = (g.len(), g.iter().map(Vec::len).max().unwrap_or(0));
                     if (f.cols > 0 && cols != f.cols) || (f.rows > 0 && rows.abs_diff(f.rows) > 1) {
                         notes.push(format!("{label}：PDF 文字排出 {rows} 列 {cols} 欄，模型看到的是 {} 列 {} 欄，對不起來：改放表格的截圖", f.rows, f.cols));
+                        // Keep a text preview so the outline planner still knows what the table contains.
+                        fig.text_preview = g
+                            .iter()
+                            .take(14)
+                            .map(|r| format!("| {} |", r.join(" | ")))
+                            .collect::<Vec<_>>()
+                            .join("\n");
                     } else {
                         if f.rows > 0 && rows != f.rows {
                             notes.push(format!("{label}：PDF 文字排出 {rows} 列，模型看到 {} 列，請核對表格", f.rows));

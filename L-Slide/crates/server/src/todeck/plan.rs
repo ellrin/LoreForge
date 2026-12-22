@@ -29,6 +29,15 @@ pub struct PlanSlide {
     /// A chain the program draws as a flow diagram (lore-flow): the boxes' labels in order —
     /// steps, a before → now timeline, issue → solution.
     pub flow: Vec<String>,
+    /// A rich multi-node / multi-panel flowchart in lore-flow DSL (`fig ... / panel ... / end`).
+    /// Rendered as native vector shapes when present, giving real architecture & workflow diagrams.
+    pub diagram: String,
+    /// Structured 2–4 pillar cards: each item is `[heading, detail]`, rendered side-by-side.
+    /// Ideal for challenges, constraints, scenarios (A/B/C), or parallel highlights.
+    pub cards: Vec<Vec<String>>,
+    /// Structured two-column comparison: `[ [left_title, pt1, ...], [right_title, pt1, ...] ]`.
+    /// Ideal for old vs. new plan, baseline vs. proposed, normal vs. abnormal cohorts.
+    pub compare: Vec<Vec<String>>,
     /// No picture of the paper fits this slide: which picture the presenter should put there
     /// (one short line). The build leaves an empty picture slot with it.
     pub suggest: String,
@@ -151,9 +160,34 @@ pub mod limit {
 }
 
 /// A slide that walks through one part of the main figure (`build.rs`).
-/// Does the slide show something besides text: a figure, a table, key-value rows or an equation?
+/// Does the slide show something besides text: a figure, a table, key-value rows, an equation,
+/// a diagram, cards, a two-column comparison, or a flow/timeline?
 pub fn has_visual(s: &PlanSlide) -> bool {
-    !s.figure.is_empty() || !s.table.is_empty() || !s.kv.is_empty() || !s.equations.is_empty() || s.flow.len() >= 2 || s.part >= 1 || !s.trained.is_empty()
+    !s.figure.is_empty()
+        || !s.table.is_empty()
+        || !s.kv.is_empty()
+        || !s.equations.is_empty()
+        || !s.diagram.trim().is_empty()
+        || s.cards.len() >= 2
+        || s.compare.len() == 2
+        || s.flow.len() >= 2
+        || s.part >= 1
+        || !s.trained.is_empty()
+}
+
+/// True when the source material looks like a research proposal, grant blueprint, or project plan
+/// rather than a completed academic paper.
+pub fn is_proposal(m: &Material) -> bool {
+    let hay = format!(
+        "{} {}",
+        m.title.to_lowercase(),
+        m.sections.iter().map(|(h, _)| h.to_lowercase()).collect::<Vec<_>>().join(" ")
+    );
+    const KEYS: [&str; 11] = [
+        "計畫", "藍圖", "提案", "國科會", "企劃", "分階段", "階段性成果", "proposal", "grant",
+        "blueprint", "roadmap",
+    ];
+    KEYS.iter().any(|k| hay.contains(k))
 }
 
 /// Only these may be text alone: every other slide argues from something it shows (the
@@ -194,7 +228,16 @@ pub fn check_plan(p: &Plan, length: &str) -> Vec<String> {
         if !matches!(s.role.as_str(), "cover") && chars(&s.title) > limit::TITLE {
             out.push(format!("{at}: the title has {} characters, at most {}.", chars(&s.title), limit::TITLE));
         }
-        let visual = !s.figure.is_empty() || !s.table.is_empty() || !s.kv.is_empty() || !s.suggest.is_empty() || !s.flow.is_empty() || s.part >= 1 || !s.trained.is_empty();
+        let visual = !s.figure.is_empty()
+            || !s.table.is_empty()
+            || !s.kv.is_empty()
+            || !s.suggest.is_empty()
+            || !s.diagram.trim().is_empty()
+            || !s.cards.is_empty()
+            || !s.compare.is_empty()
+            || !s.flow.is_empty()
+            || s.part >= 1
+            || !s.trained.is_empty();
         if !text_only_ok(&s.role) {
             if !has_visual(s) && s.suggest.trim().is_empty() {
                 out.push(format!("{at}: it shows nothing but text. Give it a figure, table or equation id it argues from, or `suggest` = which picture the presenter should put there."));
@@ -214,6 +257,17 @@ pub fn check_plan(p: &Plan, length: &str) -> Vec<String> {
         }
         if s.flow.len() == 1 || s.flow.len() > limit::FLOW || s.flow.iter().any(|x| chars(x) > limit::FLOW_LABEL) {
             out.push(format!("{at}: `flow` is 2 to {} boxes of at most {} characters each.", limit::FLOW, limit::FLOW_LABEL));
+        }
+        if !s.diagram.trim().is_empty()
+            && let Err(e) = lore_flow::dsl::parse(&s.diagram)
+        {
+            out.push(format!("{at}: `diagram` has invalid lore-flow DSL ({e}). Fix the syntax (fig name / panel id \"title\" dir=right / node: box \"label\" / a -> b / end) or clear `diagram`."));
+        }
+        if !s.cards.is_empty() && (s.cards.len() < 2 || s.cards.len() > 4 || s.cards.iter().any(|c| c.len() != 2 || c[0].trim().is_empty() || c[1].trim().is_empty())) {
+            out.push(format!("{at}: `cards` must be 2 to 4 items, each a [heading, detail] pair."));
+        }
+        if !s.compare.is_empty() && (s.compare.len() != 2 || s.compare.iter().any(|col| col.len() < 2 || col.len() > 5)) {
+            out.push(format!("{at}: `compare` must be 2 columns, each [header, point1, ...] (2 to 5 strings per column)."));
         }
         if chars(&s.suggest) > limit::SUGGEST {
             out.push(format!("{at}: `suggest` has {} characters, at most {}.", chars(&s.suggest), limit::SUGGEST));
@@ -430,7 +484,8 @@ pub fn schema() -> Value {
                     "role": { "type": "string", "enum": ROLES },
                     "title": s, "bullets": list, "figure": s, "table": s, "equations": list,
                     "takeaway": s, "steps": list, "module": { "type": "integer" },
-                    "kv": { "type": "array", "items": list }, "key_row": s, "flow": list, "suggest": s,
+                    "kv": { "type": "array", "items": list }, "key_row": s, "flow": list, "diagram": s,
+                    "cards": { "type": "array", "items": list }, "compare": { "type": "array", "items": list }, "suggest": s,
                     "part": { "type": "integer" }, "trained": { "type": "array", "items": { "type": "integer" } }, "explains": { "type": "array", "items": { "type": "integer" } },
                     "cites": list, "notes": s
                 }
@@ -503,7 +558,7 @@ pub fn pictures(m: &Material) -> Vec<(&str, &'static str, &super::source::Img)> 
 pub fn prompt(m: &Material, length: &str, lang: &str, parts: Option<&super::figparts::FigureParts>) -> (String, String) {
     let (lo, hi) = target_slides(length);
     let language = if lang == "en" { "English" } else { "Traditional Chinese as used in Taiwan (keep technical terms, model names and metrics in English)" };
-    let (lt, lb, lbc, lv, lvc, ltk, ls, lf, lfc) = (limit::TITLE, limit::BULLETS, limit::BULLET, limit::BULLETS_VISUAL, limit::BULLET_VISUAL, limit::TAKEAWAY, limit::SUGGEST, limit::FLOW, limit::FLOW_LABEL);
+    let (lt, lb, lbc, lv, lvc, ltk, ls, _lf, _lfc) = (limit::TITLE, limit::BULLETS, limit::BULLET, limit::BULLETS_VISUAL, limit::BULLET_VISUAL, limit::TAKEAWAY, limit::SUGGEST, limit::FLOW, limit::FLOW_LABEL);
     // how the method is shown depends on what a model saw in the main figure (`figparts.rs`)
     let (wl, wc) = (limit::WALK_LINES, limit::WALK_LINE);
     let method = match parts.filter(|p| !p.figure.is_empty()) {
@@ -534,10 +589,23 @@ Only these {n} parts exist; part = 0 when the slide is about no single part.\n\
     };
     // with confirmed parts of the main figure, a slide about one of them takes `part`
     let part_hint = if parts.is_some_and(|p| p.walk() && !p.figure.is_empty()) { " For a part of the main figure set part instead (see the method lines above): the program crops it." } else { "" };
-    let system = format!(
+    let proposal = is_proposal(m);
+    let deck_intro = if proposal {
+        "You plan a crisp, well-structured research proposal / grant blueprint presentation (研究計畫簡報). \
+A program lays out the slides from your plan: you decide WHAT each slide says and which visual format (flowchart diagram, timeline, comparison, cards, table, equation, or figure) fits it best.\n\n\
+Reply with one JSON object {venue, keywords, slides}. Between {lo} and {hi} slides in total (cover and thanks included), following the proposal's actual logical flow (skip roles that do not apply — do NOT force an `ablation` or `Some opinions` slide unless the document specifically has them):\n\
+- cover: the proposal title as title; venue = funding agency/year if stated (else empty); keywords = 3–6.\n\
+- background / challenge (1–3): why the work is needed, key differences from the prior version (use `compare`!), how much data there is and what that allows, or preliminary results.\n\
+- overview: the end-to-end system/methodology architecture — ALWAYS draw a real multi-stage or multi-branch flowchart using `diagram` (lore-flow DSL) when no architecture figure exists in the PDF.\n\
+- method (2–4): break down each core technical pillar on its own slide (e.g. the input, the model, the constraint it obeys) — mix `diagram`, `cards`, `equations`, and `compare` so consecutive slides look visually distinct.\n\
+- training (1–2): phased experimental roadmap / schedule (e.g. Q1–Q4 timeline using `flow` with `Q1: ...`, `Q2: ...` prefixes, or control scenarios A/B/C using `cards`).\n\
+- results (1–3): expected outcomes and evaluation metrics hierarchy — use EVERY available table from the document (never invent fake experimental numbers for a proposal!).\n\
+- takeaway: title \"Take home messages\" (or core value summary); 3–5 concise contributions.\n\
+- thanks: title \"Thanks\"."
+    } else {
         "You plan a paper-report seminar deck about one research paper, the way the presenter always builds them. \
 A program lays out the slides from your plan: you decide WHAT each slide says and which of the paper's figures, tables and equations it shows, never where things go.\n\n\
-Reply with one JSON object {{venue, keywords, slides}}. Between {lo} and {hi} slides in total (cover and thanks included), in this order (skip a role the paper has no material for, repeat method / results when needed):\n\
+Reply with one JSON object {venue, keywords, slides}. Between {lo} and {hi} slides in total (cover and thanks included), in this order (skip a role the paper has no material for, repeat method / results when needed):\n\
 - cover: the paper title as title; venue = journal or conference and year if the text says so (else empty); keywords = 3–6.\n\
 - background (1–2): the field or clinical context.\n\
 - challenge: the problem and the intuition.\n\
@@ -549,30 +617,41 @@ Reply with one JSON object {{venue, keywords, slides}}. Between {lo} and {hi} sl
 - visual: qualitative figure id; bullets about what it shows, including failure cases if any.\n\
 - opinion: title \"Some opinions\"; the presenter's critical view (strengths, limits, questions).\n\
 - takeaway: title \"Take home messages\"; 3–5 messages in bullets.\n\
-- thanks: title \"Thanks\".\n\n\
+- thanks: title \"Thanks\"."
+    };
+    let deck_intro = deck_intro
+        .replace("{lo}", &lo.to_string())
+        .replace("{hi}", &hi.to_string())
+        .replace("{method}", &method);
+    let system = format!(
+        "{deck_intro}\n\n\
 Rules:\n\
 - A title says what THIS slide tells — its subject and the angle taken (\"Why frame-level models fail on full recordings\", \"Depth separates obstructed from patent\"), at most {lt} characters. \
 Every title is used once in the deck: two slides never share one, and a walk-through slide's title names its part and what that part does. No agenda slide.\n\
 - Every slide uses the same text size and nothing is shrunk to fit, so the limits are hard: at most {lb} bullets of at most {lbc} characters each; \
-on a slide with a figure, a table or kv rows at most {lv} bullets of at most {lvc} characters; on a slide with equations at most 2 equations and 3 bullets; a takeaway of at most {ltk} characters. \
+on a slide with a figure, a table, diagram, cards, compare, or kv rows at most {lv} bullets of at most {lvc} characters (or 0 bullets when `cards`/`compare` already carry the points); on a slide with equations at most 2 equations and 3 bullets; a takeaway of at most {ltk} characters. \
 When a point needs more room, cut words or make a second slide — never go over.\n\
-- Every slide except cover, takeaway and thanks argues from something it SHOWS: a figure, table or equation id. When the paper has nothing that fits the slide (background, challenge, opinion…), draw it: \
-flow = 2 to {lf} short box labels in order (at most {lfc} characters each), which the program draws as a chain of boxes joined by arrows — the steps of a procedure, a timeline \
-(what was done before → what changed → what this paper does; start a label with the year when the text gives one), or issue → cause → solution. Prefer flow whenever the slide's point is a sequence or a contrast in time. \
-Only when a diagram cannot stand for the picture (a photo, a plot) set suggest = one line of at most {ls} characters naming the picture the presenter should put there. \
-For each slide first weigh which of the three serves its point best — something the paper shows, a drawn flow, or a slot for the presenter's own picture; they are three formats, not a ranking of fallbacks, and a deck normally mixes them. \
-With flow or suggest keep to at most {lv} bullets. Never a slide of bullets alone.\n\
+- Visual diversity (CRITICAL — never repeat the same visual format on 3 consecutive slides!): every slide except cover, takeaway and thanks shows a structured visual:\n\
+  1. Paper asset: `figure`, `table`, or `equations` id from the material list.\n\
+  2. Architecture / workflow flowchart (`diagram`): a `lore-flow` DSL string for real pipelines with branches, parallel blocks, or multi-stage panels! Example:\n\
+     `fig arch\\npanel a \"1. Input\" dir=right\\n  in: box \"Raw data\"\\n  enc: box \"Encoder\"\\n  in -> enc\\nend\\npanel b \"2. Model\" dir=right\\n  fuse: box \"Fusion\"\\n  pred: box \"Predictor\"\\n  out: box \"Output\"\\n  fuse -> pred -> out\\nend`\n\
+     Use `diagram` for system overviews and multi-step/branching methods (up to 8 nodes, short labels).\n\
+  3. Timeline (`flow`): ONLY for chronological sequences or phased roadmaps! Start EVERY label with a stage/time prefix (`Q1: ...`, `Q2: ...`, `第一階段：...`, `2020: ...`, `T1: ...`) so the program renders a clean native timeline instead of plain boxes. NEVER use `flow` for unordered items (challenges, opinions, constraints)!\n\
+  4. Multi-pillar cards (`cards`): 2 to 4 `[heading, detail]` pairs rendered as clean side-by-side cards — ideal for parallel constraints, challenges, experimental scenarios (A/B/C), or key highlights.\n\
+  5. Two-column comparison (`compare`): 2 columns `[[left_header, pt1, pt2, ...], [right_header, pt1, pt2, ...]]` — ideal for old vs. new plan, baseline vs. proposed, or cohort contrasts.\n\
+  6. Key-value table (`kv`) or presenter picture slot (`suggest`, at most {ls} chars, ONLY when an actual photo or plot is needed).{part_hint}\n\
+- Every claim, number, dataset size, method name, and metric MUST come directly from the source document — NEVER invent unrelated scenarios or unstated results.\n\
 - A picture earns its space: put a figure on a slide only when the bullets explain what it shows, beside it. When only one part of a large figure matters to the slide, \
-do not show the whole figure small: draw that part as a flow, or suggest = the part to crop.{part_hint}\n\
+do not show the whole figure small: draw that part as a `diagram`, or suggest = the part to crop.{part_hint}\n\
 - One thing per slide: a slide explains one idea (one input, one function, one rule, one group of results). When the paper defines several inputs, a function and several rules, \
 give them their own slides instead of packing them together. Spread the content evenly: no slide crammed while the next is nearly empty.\n\
 - Each input quantity or variable is its own bullet: its plain name and a definition in everyday words (what it is measured or computed from), the symbol only after that. \
 Never a bullet of symbols or jargon alone.\n\
-- Abbreviated states, classes or categories: one bullet (or kv row) per item, with its full name, its formula or rule, and the reason that item maps to that rule.\n\
+- Abbreviated states, classes or categories: one bullet (or kv row / card) per item, with its full name, its formula or rule, and the reason that item maps to that rule.\n\
 - No \"where $x$ denotes …\" line on a slide: the meaning of the symbols goes in the notes.\n\
 - Each equation stays with its own explanation: one equation per slide, unless the same bullets explain two; then the bullets follow the equations' order. \
 On a slide with equations and bullets, explains = for each equation in order the number (1-based) of the bullet that explains it, each bullet for one equation: the program sets every equation with its line.\n\
-- A table: one bullet names what the rows are (each compared setting). A chart (a plot of results): one bullet says how to read it (what each panel shows, \
+- A table: one bullet names what the rows are (each compared setting or metric tier). A chart (a plot of results): one bullet says how to read it (what each panel shows, \
 what the axes, lines, colours and bands mean), then one conclusion per panel.\n\
 - takeaway: the ONE conclusion of a slide, a full sentence a listener can repeat. Results and ablation slides always have one; any other slide has one only when it reaches \
 a conclusion worth repeating, and a detail slide (one input, one definition, one step) may leave it empty, its title already says its point. Each bullet is a step toward the slide's point \
@@ -627,6 +706,10 @@ A bullet that does not lead to the slide's point is cut.\n\
         if let Some(g) = &t.grid {
             for row in g.iter().take(14) {
                 u += &format!("    | {} |\n", row.join(" | "));
+            }
+        } else if !t.text_preview.is_empty() {
+            for line in t.text_preview.lines().take(14) {
+                u += &format!("    {line}\n");
             }
         }
     }

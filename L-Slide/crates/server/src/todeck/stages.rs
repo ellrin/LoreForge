@@ -270,8 +270,19 @@ async fn source(s: &Arc<AppState>, cx: &StageCx) -> Result<Value, StageError> {
         }
         let pdf_path = lazy_ctx.as_ref().map(|(_, p)| p.clone());
         let renders = Arc::new(Mutex::new(renders));
+        let page_locks: Arc<Mutex<HashMap<(u32, u32), Arc<Mutex<()>>>>> = Arc::new(Mutex::new(HashMap::new()));
         let (sha_lazy, cache_lazy) = (sha.clone(), cache.clone());
         let page_png: Arc<dyn Fn(u32, u32) -> Option<Vec<u8>> + Send + Sync> = Arc::new(move |n: u32, dpi: u32| {
+            if let Some(b) = renders.lock().unwrap_or_else(|e| e.into_inner()).get(&(n, dpi)).cloned() {
+                return Some(b);
+            }
+            // Serialize concurrent renders of the same (page, dpi) so parallel table/figure
+            // checks on the same page don't race on writing `p{n}-{dpi}.png`.
+            let key_lock = {
+                let mut map = page_locks.lock().unwrap_or_else(|e| e.into_inner());
+                map.entry((n, dpi)).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+            };
+            let _guard = key_lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(b) = renders.lock().unwrap_or_else(|e| e.into_inner()).get(&(n, dpi)).cloned() {
                 return Some(b);
             }

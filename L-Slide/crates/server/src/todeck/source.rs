@@ -144,6 +144,10 @@ pub struct Fig {
     pub bbox: Option<[f64; 4]>,
     /// The printed number (`1`, `II`).
     pub number: String,
+    /// Raw text preview extracted from the PDF inside this table's box when `grid` is None
+    /// (so the outline planner still knows what the table contains even when shown as an image).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text_preview: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -456,6 +460,31 @@ pub fn from_lorereader(r: &Reader, sha: &str, cache: &Path) -> Result<Material, 
         lr_symbols: r.symbols_json(sha),
         ..Default::default()
     };
+    // Safety net: if heading detection yielded no sections (or nearly empty text, e.g. memos,
+    // proposals, or non-standard layouts), fall back to full text grouped by page so the
+    // outline planner never plans blindly from the title alone.
+    let body_chars: usize = m.sections.iter().map(|(_, t)| t.chars().count()).sum();
+    if body_chars < 200 {
+        if let Ok(pages) = lore_docsrc::pdf::table::text_pages(&pdf) {
+            let mut fallback: Vec<(String, String)> = vec![];
+            for pg in pages {
+                let text = pg
+                    .lines
+                    .iter()
+                    .map(|l| l.squeezed())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !text.is_empty() {
+                    fallback.push((format!("第 {} 頁", pg.number), text));
+                }
+            }
+            if !fallback.is_empty() {
+                m.sections = fallback;
+            }
+        }
+    }
     let crop = |a: &lore_docsrc::Asset| a.crop.as_ref().and_then(|c| std::fs::read(out.join(c)).ok()).and_then(|b| img_from(b, "png"));
     // where the detector saw it (a proposal for the model that looks at the pages, `extract.rs`)
     let place = |a: &lore_docsrc::Asset| {
@@ -465,7 +494,7 @@ pub fn from_lorereader(r: &Reader, sha: &str, cache: &Path) -> Result<Material, 
     };
     m.pages = cat.pages.len() as u32;
     for a in &cat.assets {
-        let fig = || Fig { id: a.id.clone(), caption: a.caption.clone().unwrap_or_default(), image: crop(a), grid: None, page: a.page, bbox: place(a), number: a.number.clone().unwrap_or_default() };
+        let fig = || Fig { id: a.id.clone(), caption: a.caption.clone().unwrap_or_default(), image: crop(a), grid: None, page: a.page, bbox: place(a), number: a.number.clone().unwrap_or_default(), text_preview: String::new() };
         match a.kind {
             AssetKind::Figure => m.figures.push(fig()),
             AssetKind::Table => m.tables.push(fig()),
