@@ -72,7 +72,6 @@ impl T {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn a_research_has_one_study_and_it_is_linked() {
     let t = T::new().await;
     let (c, again) = call(&t.app, "POST", &format!("/api/research/{}/study", t.pid), json!({})).await;
@@ -83,7 +82,6 @@ async fn a_research_has_one_study_and_it_is_linked() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn a_run_starts_really_and_comes_back_with_its_numbers() {
     let t = T::new().await;
     let (c, r) = t.start("python train.py --seed 7").await;
@@ -108,7 +106,6 @@ async fn a_run_starts_really_and_comes_back_with_its_numbers() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn what_did_not_start_is_no_run_and_not_knowing_is_no_failure() {
     let t = T::new().await;
     assert_eq!(t.start("   ").await.0, StatusCode::BAD_REQUEST);
@@ -131,7 +128,6 @@ async fn what_did_not_start_is_no_run_and_not_knowing_is_no_failure() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn he_can_stop_a_run() {
     let t = T::new().await;
     let (_, r) = t.start("python train.py").await;
@@ -140,7 +136,6 @@ async fn he_can_stop_a_run() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn the_desktop_widget_may_read_and_strangers_may_not() {
     let t = T::new().await;
     for (origin, ok) in [("deck://desktop", true), ("http://127.0.0.1:7880", true), ("https://example.com", false), ("http://127.0.0.1.example.com", false)] {

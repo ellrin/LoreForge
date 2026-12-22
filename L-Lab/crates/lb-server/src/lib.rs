@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod cors;
 mod research;
 mod sources;
 use sources::{EchoDraftState, LabEchoHost};
@@ -281,6 +282,7 @@ pub fn router(shared: Shared) -> Router {
         .merge(lore_shell::focus::router(focus))
         .with_state(shared)
         .fallback_service(web)
+        .layer(axum::middleware::from_fn(cors::origins))
 }
 
 pub async fn bind(
@@ -361,7 +363,7 @@ async fn theme_get(State(s): State<Shared>) -> Json<Value> {
 
 async fn theme_put(State(s): State<Shared>, Json(b): Json<Value>) -> Res<Value> {
     let Some(home) = &s.home else {
-        return Ok(Json(json!({ "theme": b["theme"].as_str().unwrap_or("ice") })));
+        return Err(ApiError::internal("找不到 LoreForge 資料夾，主題沒有儲存"));
     };
     let t = home
         .set_theme(b["theme"].as_str().unwrap_or_default())
@@ -482,6 +484,8 @@ async fn overview(State(s): State<Shared>) -> Res<Value> {
 }
 
 async fn deck_summary(State(s): State<Shared>) -> Res<DeckSummary> {
+    // what ended while the app was closed is not shown as running
+    research::refresh_all(&s, &research::at(s.chron_dir.as_deref())).await?;
     let hosts = s.store.list_hosts()?;
     let mut hosts_online = 0usize;
     for h in &hosts {
@@ -493,7 +497,10 @@ async fn deck_summary(State(s): State<Shared>) -> Res<DeckSummary> {
     let mut active_runs = Vec::new();
     let mut alert_count = 0usize;
     for st in &studies {
-        if let Ok(bundle) = s.store.load_study(&st.id) {
+        let loaded = s.store.load_study(&st.id);
+        // a study nobody can read may hold a failed run
+        alert_count += usize::from(loaded.is_err());
+        if let Ok(bundle) = loaded {
             for exp in &bundle.experiments {
                 for r in &exp.runs {
                     if r.anomaly.is_some() || r.status == RunStatus::Failed {
@@ -612,7 +619,7 @@ async fn wizard_ssh_config_hosts(State(s): State<Shared>) -> Res<Vec<SshConfigEn
     if s.mock_mode {
         return Ok(Json(Vec::new()));
     }
-    Ok(Json(lb_ssh::read_local_ssh_config_entries()))
+    Ok(Json(lb_ssh::read_local_ssh_config_entries().map_err(ApiError::internal)?))
 }
 
 async fn wizard_ssh_config_sync(State(s): State<Shared>) -> Res<Value> {
@@ -727,6 +734,16 @@ async fn dataset_add_location(
     if loc.path.trim().is_empty() {
         return Err(ApiError::bad("請填寫該主機上的原始路徑"));
     }
+    // only 「驗證」 looks at the folder: what was seen is never taken from the request
+    let seen = s
+        .store
+        .list_locations()?
+        .into_iter()
+        .find(|l| l.id == loc.id && l.host_id == loc.host_id && l.path == loc.path);
+    (loc.status, loc.verified_at, loc.file_count, loc.bytes, loc.fingerprint) = match seen {
+        Some(l) => (l.status, l.verified_at, l.file_count, l.bytes, l.fingerprint),
+        None => (LocationStatus::Unchecked, None, None, None, String::new()),
+    };
     Ok(Json(s.store.upsert_location(loc)?))
 }
 
@@ -748,10 +765,15 @@ async fn dataset_verify_location(
             loc.status = LocationStatus::Verified;
             loc.verified_at = Some(chrono::Utc::now().to_rfc3339());
         }
-        Err(_) => {
+        // the screen says 「驗證通過」 for every success answer, so a missing folder is an error
+        Err(e) if e.starts_with("找不到資料集路徑") => {
             loc.status = LocationStatus::Missing;
             loc.verified_at = Some(chrono::Utc::now().to_rfc3339());
+            s.store.upsert_location(loc)?;
+            return Err(ApiError::not_found(format!("{e}。已標為缺漏，請確認路徑或重新同步")));
         }
+        // not looked at: the record stays as it was
+        Err(e) => return Err(ApiError { status: StatusCode::BAD_GATEWAY, message: e }),
     }
     Ok(Json(s.store.upsert_location(loc)?))
 }
@@ -800,19 +822,50 @@ async fn dataset_sync_run(
         .run_sync(&from_host, &src_loc.path, &to_host, &req.to_path)
         .await
         .map_err(ApiError::bad)?;
-    let new_loc = s.store.upsert_location(DatasetLocation {
-        id: format!("loc_{}_{}", to_host.id, chrono::Utc::now().timestamp() % 10000),
-        dataset_id,
-        host_id: to_host.id,
-        path: req.to_path,
-        role: LocationRole::HotCache,
-        file_count: src_loc.file_count,
-        bytes: src_loc.bytes,
-        fingerprint: src_loc.fingerprint,
-        verified_at: Some(chrono::Utc::now().to_rfc3339()),
-        status: LocationStatus::Verified,
-        protected: false,
-    })?;
+
+    // rsync ending well is not yet the copy being there: look at both ends
+    let there = s.hosts_backend.verify_dataset_path(&to_host, &req.to_path).await;
+    let here = s.hosts_backend.verify_dataset_path(&from_host, &src_loc.path).await;
+    let problem = match (&here, &there) {
+        (_, Err(e)) => Some(format!("傳完了，但無法確認目標：{e}。請到資料集按「驗證」")),
+        (Err(e), _) => Some(format!("傳完了，但無法確認來源：{e}。請到資料集按「驗證」")),
+        // the mock's fingerprint depends on the path, not on the files
+        (Ok(a), Ok(b)) if a.0 != b.0 || (!s.mock_mode && a.2 != b.2) => {
+            Some(format!("目標和來源不一樣（來源 {} 個檔案、目標 {} 個），請檢查目標資料夾後再同步一次", a.0, b.0))
+        }
+        _ => None,
+    };
+    // a place already on record keeps its id, role and protection
+    let mut loc = s
+        .store
+        .list_locations()?
+        .into_iter()
+        .find(|l| l.dataset_id == dataset_id && l.host_id == to_host.id && l.path == req.to_path)
+        .unwrap_or_else(|| DatasetLocation {
+            id: format!("loc_{}", chrono::Utc::now().timestamp_millis()),
+            dataset_id,
+            host_id: to_host.id,
+            path: req.to_path,
+            role: LocationRole::HotCache,
+            file_count: None,
+            bytes: None,
+            fingerprint: String::new(),
+            verified_at: None,
+            status: LocationStatus::Unchecked,
+            protected: false,
+        });
+    match there {
+        Ok((count, bytes, fingerprint)) => {
+            (loc.file_count, loc.bytes, loc.fingerprint) = (Some(count), Some(bytes), fingerprint);
+            loc.verified_at = Some(chrono::Utc::now().to_rfc3339());
+            loc.status = if problem.is_none() { LocationStatus::Verified } else { LocationStatus::Stale };
+        }
+        Err(_) => loc.status = LocationStatus::Unchecked,
+    }
+    let new_loc = s.store.upsert_location(loc)?;
+    if let Some(problem) = problem {
+        return Err(ApiError { status: StatusCode::BAD_GATEWAY, message: problem });
+    }
     Ok(Json(json!({ "message": message, "location": new_loc })))
 }
 
@@ -854,12 +907,21 @@ struct CreateStudyReq {
     primary_unit: Option<String>,
 }
 
+/// `study_<seconds>`, moved on when that one is taken: a second study must not overwrite the first.
+fn new_study_id(s: &AppState) -> String {
+    let mut n = chrono::Utc::now().timestamp();
+    while s.store.data_dir.join("studies").join(format!("study_{n}")).exists() {
+        n += 1;
+    }
+    format!("study_{n}")
+}
+
 async fn studies_create(State(s): State<Shared>, Json(req): Json<CreateStudyReq>) -> Res<StudyBundle> {
     if req.name.trim().is_empty() {
         return Err(ApiError::bad("請輸入研究名稱"));
     }
     let now = chrono::Utc::now().to_rfc3339();
-    let id = format!("study_{}", chrono::Utc::now().timestamp());
+    let id = new_study_id(&s);
     let summary = req.summary.trim().to_string();
     let metric = req
         .primary_metric
@@ -996,7 +1058,8 @@ async fn studies_get(State(s): State<Shared>, AxPath(sid): AxPath<String>) -> Re
         })
         .collect();
     Ok(Json(json!({
-        "bundle": bundle,
+        "experiments": &bundle.experiments,
+        "bundle": &bundle,
         "stats": stats,
         "resolved_paths": paths_json,
     })))
@@ -1071,13 +1134,16 @@ async fn study_add_plan(
     AxPath(sid): AxPath<String>,
     Json(req): Json<AddPlanReq>,
 ) -> Res<Value> {
-    let mut bundle = s.store.load_study(&sid)?;
-    let version = bundle.plans.last().map(|p| p.version + 1).unwrap_or(1);
+    let bundle = s.store.load_study(&sid)?;
     let mut synced_hosts = Vec::new();
     let mut sync_note: Option<String> = None;
 
     if let Some(hid) = req.sync_host_id.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
-        if let Ok(host) = find_host(&s, hid) {
+        let found = find_host(&s, hid);
+        if found.is_err() {
+            sync_note = Some(format!("只存在本機，沒有同步：找不到主機 {hid}，請重新選主機"));
+        }
+        if let Ok(host) = found {
             let base = bundle
                 .study
                 .work_dir
@@ -1092,12 +1158,15 @@ async fn study_add_plan(
                     sync_note = Some(format!("已存本機並同步至 {}:{target}", host.name));
                 }
                 Err(e) => {
-                    sync_note = Some(format!("已存本機（遠端同步略過：{e}）"));
+                    sync_note = Some(format!("只存在本機，沒有同步到 {}：{e}。連上後再按一次", host.name));
                 }
             }
         }
     }
 
+    // read again: a run may have been written while the host was being reached
+    let mut bundle = s.store.load_study(&sid)?;
+    let version = bundle.plans.last().map(|p| p.version + 1).unwrap_or(1);
     let plan = PlanVersion {
         version,
         created_at: chrono::Utc::now().to_rfc3339(),
@@ -1345,9 +1414,12 @@ async fn study_sync_chron(
 ) -> Res<Value> {
     let bundle = s.store.load_study(&sid)?;
     let Some(chron_dir) = &s.chron_dir else {
+        if !s.mock_mode {
+            return Err(ApiError { status: StatusCode::SERVICE_UNAVAILABLE, message: "沒有同步：找不到 L-Chron 的資料夾，請先開一次 L-Chron".into() });
+        }
         return Ok(Json(json!({
             "synced": false,
-            "message": "模擬模式或尚未初始化 L-Chron 資料夾；已驗證進度紀錄格式就緒。",
+            "message": "範例模式：沒有寫入 L-Chron",
             "preview_text": format!("【L-Lab】{} 實驗進度更新", bundle.study.name),
         })));
     };
@@ -1677,8 +1749,6 @@ struct CreateTermReq {
     host_id: String,
     #[serde(default)]
     cwd: String,
-    #[serde(default)]
-    tmux_session: Option<String>,
 }
 
 async fn term_create(State(s): State<Shared>, Json(req): Json<CreateTermReq>) -> Res<TerminalEntry> {
@@ -1694,8 +1764,9 @@ async fn term_create(State(s): State<Shared>, Json(req): Json<CreateTermReq>) ->
         host_id: host.id,
         title: format!("{} · 終端", host.name),
         cwd,
-        tmux_session: req.tmux_session,
-        lines: vec![format!("已連線至「{}」，輸入指令後按 Enter 執行。", host.name)],
+        // `term_exec` runs each command by itself: nothing here lives in tmux
+        tmux_session: None,
+        lines: vec![format!("「{}」終端：輸入指令後按 Enter 執行。", host.name)],
     };
     s.terminals.lock().unwrap().insert(tid, entry.clone());
     Ok(Json(entry))
@@ -1754,13 +1825,17 @@ async fn agent_run(
         return Err(ApiError::bad("請輸入要交給 AI 幫手的指示"));
     }
     let host = find_host(&s, &req.host_id)?;
+    // running without the plan and paths he asked for would look like running with them
     let bundle = req
         .study_id
         .as_deref()
-        .and_then(|sid| s.store.load_study(sid).ok());
+        .filter(|sid| !sid.is_empty())
+        .map(|sid| s.store.load_study(sid))
+        .transpose()?;
     let resolved = bundle
         .as_ref()
-        .and_then(|b| s.store.resolve_study_paths(&b.study, &host.id).ok())
+        .map(|b| s.store.resolve_study_paths(&b.study, &host.id))
+        .transpose()?
         .unwrap_or_default();
     let (ctx, labels) = build_context_bundle(bundle.as_ref(), &resolved, &req);
     let resp = s
@@ -1774,17 +1849,11 @@ async fn agent_run(
 // ───────────────────────────── Multi-Source Creation (Echo / Council / Chron) ─────────────────────────────
 
 async fn sources_council(State(s): State<Shared>) -> Res<Vec<sources::CouncilMeetingSummary>> {
-    Ok(Json(sources::list_council_meetings(
-        s.home.as_ref(),
-        s.mock_mode,
-    )))
+    Ok(Json(sources::list_council_meetings(s.home.as_ref(), s.mock_mode).map_err(ApiError::internal)?))
 }
 
 async fn sources_chron(State(s): State<Shared>) -> Res<Vec<sources::ChronProjectSummary>> {
-    Ok(Json(sources::list_chron_projects(
-        s.chron_dir.as_deref(),
-        s.mock_mode,
-    )))
+    Ok(Json(sources::list_chron_projects(s.chron_dir.as_deref(), s.mock_mode).map_err(ApiError::internal)?))
 }
 
 async fn sources_echo_draft_get(State(s): State<Shared>) -> Res<Value> {
@@ -2034,5 +2103,94 @@ mod tests {
             serde_json::to_vec(&Value::Object(map)).unwrap(),
         )
         .unwrap();
+    }
+
+    fn fake() -> (tempfile::TempDir, Shared, Router) {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let shared = mock_state(None, d.join("p"), d.join("l"), d.join("w"), None).unwrap();
+        (dir, shared.clone(), router(shared))
+    }
+
+    /// The real backend on folders of this Mac, and a host nobody can reach.
+    fn real() -> (tempfile::TempDir, Shared, Router) {
+        let (dir, shared, _) = fake();
+        let mut st = Arc::try_unwrap(shared).unwrap_or_else(|_| panic!("one owner"));
+        st.hosts_backend = Arc::new(lb_ssh::SystemHostBackend::with_ssh_dir(dir.path().join("ssh")));
+        st.mock_mode = false;
+        let shared = Arc::new(st);
+        let mut gone = shared.store.list_hosts().unwrap()[1].clone();
+        gone.address = String::new();
+        shared.store.upsert_host(gone).unwrap();
+        (dir, shared.clone(), router(shared))
+    }
+
+    #[tokio::test]
+    async fn a_place_is_verified_only_after_somebody_looked() {
+        let (dir, s, app) = real();
+        let path = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        std::fs::create_dir_all(path("src")).unwrap();
+        std::fs::write(path("src/a"), "a").unwrap();
+        let add = |id: &str, host: &str, p: String| json!({ "id": id, "dataset_id": "", "host_id": host, "path": p, "role": "dev_subset", "status": "verified", "file_count": 9 });
+        let (_, l) = json_req(&app, "POST", "/api/datasets/ds_x/locations", Some(add("src", "mac-local", path("src")))).await;
+        assert_eq!((&l["status"], &l["file_count"]), (&json!("unchecked"), &Value::Null), "{l}");
+
+        // copied and looked at
+        let body = json!({ "from_location_id": "src", "to_host_id": "mac-local", "to_path": path("dst") });
+        let (st, v) = json_req(&app, "POST", "/api/datasets/ds_x/sync-run", Some(body.clone())).await;
+        assert_eq!((st, &v["location"]["status"], &v["location"]["file_count"]), (StatusCode::OK, &json!("verified"), &json!(1)), "{v}");
+        // something else in the target: not the same data
+        std::fs::write(path("dst/extra"), "x").unwrap();
+        let (st, v) = json_req(&app, "POST", "/api/datasets/ds_x/sync-run", Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_GATEWAY, "{v}");
+        let made: Vec<_> = s.store.list_locations().unwrap().into_iter().filter(|l| l.path == path("dst")).collect();
+        assert_eq!((made.len(), made[0].status), (1, LocationStatus::Stale));
+
+        // unreachable is not missing; missing is not a success
+        json_req(&app, "POST", "/api/datasets/ds_x/locations", Some(add("far", "gpu-01", "/d".into()))).await;
+        let (st, _) = json_req(&app, "POST", "/api/datasets/locations/far/verify", None).await;
+        assert_eq!(st, StatusCode::BAD_GATEWAY);
+        json_req(&app, "POST", "/api/datasets/ds_x/locations", Some(add("none", "mac-local", path("nowhere")))).await;
+        let (st, _) = json_req(&app, "POST", "/api/datasets/locations/none/verify", None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let status = |id: &str| s.store.list_locations().unwrap().into_iter().find(|l| l.id == id).unwrap().status;
+        assert_eq!((status("far"), status("none")), (LocationStatus::Unchecked, LocationStatus::Missing));
+    }
+
+    #[tokio::test]
+    async fn what_was_not_sent_or_saved_says_so() {
+        let (_d, s, app) = real();
+        let body = json!({ "title": "t", "markdown": "m", "sync_host_id": "gpu-01" });
+        let (_, v) = json_req(&app, "POST", "/api/studies/study_seg_bench/plans", Some(body)).await;
+        assert!(v["message"].as_str().unwrap().contains("沒有同步到"), "{v}");
+        let body = json!({ "title": "t", "markdown": "m", "sync_host_id": "gone" });
+        let (_, v) = json_req(&app, "POST", "/api/studies/study_seg_bench/plans", Some(body)).await;
+        assert!(v["message"].as_str().unwrap().contains("沒有同步"), "{v}");
+        let (st, _) = json_req(&app, "POST", "/api/studies/study_seg_bench/sync-chron", Some(json!({}))).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        let (st, _) = json_req(&app, "PUT", "/api/theme", Some(json!({ "theme": "ice" }))).await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        let (_, t) = json_req(&app, "POST", "/api/terminal/sessions", Some(json!({ "host_id": "mac-local", "tmux_session": "x" }))).await;
+        assert_eq!(t["tmux_session"], Value::Null);
+        let req = json!({ "kind": "claude", "host_id": "mac-local", "study_id": "nope", "work_dir": "/w", "prompt": "p", "safety_mode": "plan_read_only" });
+        let (st, _) = json_req(&app, "POST", "/api/agent/run", Some(req)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let n = s.store.list_studies().unwrap().len();
+        for _ in 0..2 {
+            json_req(&app, "POST", "/api/studies", Some(json!({ "name": "同一秒" }))).await;
+        }
+        assert_eq!(s.store.list_studies().unwrap().len(), n + 2);
+    }
+
+    #[tokio::test]
+    async fn a_stranger_cannot_even_send_and_a_preflight_is_answered() {
+        let (_d, _s, app) = fake();
+        let send = |method: &str, origin: &str| {
+            let req = Request::builder().method(method).uri("/api/wizards/ssh/config-sync").header("origin", origin).header("access-control-request-method", "POST").body(Body::empty()).unwrap();
+            app.clone().oneshot(req)
+        };
+        assert_eq!(send("POST", "https://example.com").await.unwrap().status(), StatusCode::FORBIDDEN);
+        let ok = send("OPTIONS", "deck://app").await.unwrap();
+        assert_eq!((ok.status(), ok.headers()["access-control-allow-origin"].to_str().unwrap()), (StatusCode::NO_CONTENT, "deck://app"));
     }
 }

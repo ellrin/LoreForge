@@ -282,6 +282,9 @@ impl Host for LabEchoHost {
     fn turn(&self, done: TurnDone) -> Fut<()> {
         let s = self.shared.clone();
         Box::pin(async move {
+            if done.answer.trim().is_empty() {
+                return Err((502u16, "模型沒有回任何內容，沒有儲存；請再試一次".to_string()));
+            }
             let kind = done
                 .record
                 .get("kind")
@@ -426,10 +429,12 @@ fn council_scene_label(scene: &str, app: &str) -> (&'static str, &'static str) {
     }
 }
 
-pub fn read_council_meetings_dir(council_dir: &Path) -> Vec<CouncilMeetingSummary> {
+pub fn read_council_meetings_dir(council_dir: &Path) -> Result<Vec<CouncilMeetingSummary>, String> {
     let meetings_dir = council_dir.join("meetings");
-    let Ok(rd) = std::fs::read_dir(&meetings_dir) else {
-        return vec![];
+    let rd = match std::fs::read_dir(&meetings_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("讀不到 L-Council 的會議：{e}。請檢查資料夾權限")),
     };
     let mut out = Vec::new();
     for entry in rd.flatten() {
@@ -523,15 +528,15 @@ pub fn read_council_meetings_dir(council_dir: &Path) -> Vec<CouncilMeetingSummar
         });
     }
     out.sort_by(|a, b| b.created.cmp(&a.created));
-    out
+    Ok(out)
 }
 
 pub fn list_council_meetings(
     home: Option<&lore_home::Home>,
     mock_mode: bool,
-) -> Vec<CouncilMeetingSummary> {
+) -> Result<Vec<CouncilMeetingSummary>, String> {
     if mock_mode {
-        return vec![
+        return Ok(vec![
             CouncilMeetingSummary {
                 id: "m-demo-boundary".into(),
                 title: "輕量多尺度分割模型：邊界誤差消融討論".into(),
@@ -559,10 +564,10 @@ pub fn list_council_meetings(
                 ],
                 markdown: "# 機械臂視覺抓取策略：Sim2Real 領域隨機化\n\n## 研究方向與目的\n規劃仿真到實體機械臂的光照與摩擦係數隨機化對照實驗。\n\n## L-Council 圓桌結論\n- 決定：先驗證純光照隨機化 (E1)，再加入接觸摩擦與延遲擾動 (E2)。".into(),
             },
-        ];
+        ]);
     }
     let Some(dir) = home.and_then(|h| h.app_dir("LoreCouncil")) else {
-        return vec![];
+        return Ok(vec![]);
     };
     read_council_meetings_dir(&dir)
 }
@@ -572,9 +577,9 @@ pub fn list_council_meetings(
 pub fn list_chron_projects(
     chron_dir: Option<&Path>,
     mock_mode: bool,
-) -> Vec<ChronProjectSummary> {
+) -> Result<Vec<ChronProjectSummary>, String> {
     if mock_mode {
-        return vec![
+        return Ok(vec![
             ChronProjectSummary {
                 id: "p_demo_seg".into(),
                 name: "多尺度邊界分割論文投稿".into(),
@@ -589,18 +594,14 @@ pub fn list_chron_projects(
                 tags: vec!["機器人".into()],
                 created: "2026-12-10".into(),
             },
-        ];
+        ]);
     }
     let Some(dir) = chron_dir else {
-        return vec![];
+        return Ok(vec![]);
     };
-    let Ok(store) = lore_chron::store::Store::open(dir) else {
-        return vec![];
-    };
-    let Ok(projects) = store.projects() else {
-        return vec![];
-    };
-    projects
+    let fail = |e: lore_chron::Error| format!("讀不到 L-Chron 的專案：{e}。請開 L-Chron 檢查");
+    let projects = lore_chron::store::Store::open(dir).map_err(fail)?.projects().map_err(fail)?;
+    Ok(projects
         .into_iter()
         .filter(|p| !p.archived)
         .map(|p| ChronProjectSummary {
@@ -610,7 +611,7 @@ pub fn list_chron_projects(
             tags: p.tags,
             created: p.created.to_string(),
         })
-        .collect()
+        .collect())
 }
 
 // ───────────────────────────── Sibling App Launcher ─────────────────────────────
@@ -680,12 +681,20 @@ title = "輕量架構發想會議"
         )
         .unwrap();
 
-        let list = read_council_meetings_dir(dir.path());
+        let list = read_council_meetings_dir(dir.path()).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "輕量架構發想會議");
         assert_eq!(list[0].scene_name, "研究發想");
         assert_eq!(list[0].closing_items.len(), 1);
         assert!(list[0].markdown.contains("三組種子配對 t 檢定"));
     }
-}
 
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_council_meetings_dir(dir.path()).unwrap().is_empty());
+        std::fs::write(dir.path().join("meetings"), "a file, not a folder").unwrap();
+        assert!(read_council_meetings_dir(dir.path()).is_err());
+        assert!(list_chron_projects(Some(&dir.path().join("meetings")), false).is_err());
+    }
+}

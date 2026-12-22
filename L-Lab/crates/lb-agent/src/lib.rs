@@ -54,6 +54,21 @@ impl SystemAgentBackend {
     }
 }
 
+/// What the probe script of [`AgentBackend::detect_agents`] printed: path, version, logged in.
+fn parse_probe(out: &str) -> (Option<String>, Option<String>, bool) {
+    let (mut bin, mut version, mut auth) = (None, None, false);
+    for line in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(b) = line.strip_prefix("BIN:") {
+            bin = Some(b.trim().to_string());
+        } else if line == "AUTH:ok" {
+            auth = true;
+        } else if bin.is_some() && version.is_none() {
+            version = Some(line.to_string());
+        }
+    }
+    (bin, version, auth)
+}
+
 /// Build the structured zero-copy context block injected into any coding agent
 /// so the researcher never has to re-explain the plan, host data paths, or last delta.
 pub fn build_context_bundle(
@@ -117,7 +132,8 @@ pub fn build_context_bundle(
 impl AgentBackend for SystemAgentBackend {
     async fn github_status(&self) -> GithubStatus {
         let gh_res = self.run_local("gh", &["auth", "status"]).await;
-        let gh_installed = gh_res.is_ok();
+        // only "no such program" means not installed; a time-out is not knowing
+        let gh_installed = !matches!(&gh_res, Err(e) if e.starts_with("無法執行"));
         let (authenticated, username, detail) = match gh_res {
             Ok((0, out, err)) => {
                 let combined = format!("{out}\n{err}");
@@ -134,7 +150,8 @@ impl AgentBackend for SystemAgentBackend {
                 None,
                 err.lines().next().unwrap_or("尚未登入 GitHub").to_string(),
             ),
-            Err(_) => (false, None, "尚未安裝 GitHub CLI（gh），仍可使用 SSH 金鑰連線".into()),
+            Err(_) if !gh_installed => (false, None, "尚未安裝 GitHub CLI（gh），仍可使用 SSH 金鑰連線".into()),
+            Err(e) => (false, None, format!("沒有檢查到登入狀態：{e}，請再檢查一次")),
         };
 
         let ssh_ok = self
@@ -179,7 +196,7 @@ impl AgentBackend for SystemAgentBackend {
         LoginGuidance {
             kind: "github".into(),
             host_id: "mac-local".into(),
-            started: true,
+            started: false,
             verification_url: Some("https://github.com/login/device".into()),
             device_code: None,
             command_preview: "gh auth login --web --git-protocol ssh".into(),
@@ -200,7 +217,8 @@ impl AgentBackend for SystemAgentBackend {
                     "nameWithOwner,description,isPrivate,sshUrl,defaultBranchRef,updatedAt",
                 ],
             )
-            .await?;
+            .await
+            .map_err(|e| format!("{e}。請先安裝 GitHub CLI 並登入（gh auth login）"))?;
         if code != 0 {
             return Err(format!("無法取得 GitHub 倉庫清單（請先登入 gh）：{err}"));
         }
@@ -233,42 +251,41 @@ impl AgentBackend for SystemAgentBackend {
         ssh_url: &str,
         dest_dir: &str,
     ) -> Result<String, String> {
-        let cmd = format!(
-            "git clone {} {}",
-            lb_ssh::shell_quote(ssh_url),
-            lb_ssh::shell_quote(dest_dir)
-        );
-        let (code, _, err) = self.hosts.exec_command(host, None, &cmd).await?;
+        // `~` is expanded; no folder given = git's own name for it, in the home folder
+        let dest = dest_dir.trim();
+        let target = if dest.is_empty() { String::new() } else { format!(" {}", lb_ssh::shell_quote_path(dest)) };
+        let cmd = format!("git clone -- {}{target}", lb_ssh::shell_quote(ssh_url));
+        let (code, _, err) = self.hosts.exec_command(host, Some("~"), &cmd).await?;
         if code != 0 {
             return Err(format!("下載專案失敗：{err}"));
         }
-        Ok(format!("已下載至「{}」的 {dest_dir}", host.name))
+        let place = if dest.is_empty() { "家目錄" } else { dest };
+        Ok(format!("已下載至「{}」的 {place}", host.name))
     }
 
     async fn detect_agents(&self, host: &HostConfig) -> Vec<AgentStatus> {
         let mut results = Vec::new();
         for kind in AgentKind::all() {
             let cli = kind.cli_name();
+            // each CLI's own status command; agy has none we know, so it stays unconfirmed
+            let check = match kind {
+                AgentKind::Claude => "\"$bin\" auth status >/dev/null 2>&1 && echo AUTH:ok; ",
+                AgentKind::Codex => "\"$bin\" login status >/dev/null 2>&1 && echo AUTH:ok; ",
+                AgentKind::Agy => "",
+            };
             let probe = format!(
                 "bin=$(command -v {cli} 2>/dev/null || (test -x \"$HOME/.local/bin/{cli}\" && echo \"$HOME/.local/bin/{cli}\")); \
-                 if [ -n \"$bin\" ]; then echo \"BIN:$bin\"; \"$bin\" --version 2>/dev/null | head -n 1; fi"
+                 if [ -n \"$bin\" ]; then echo \"BIN:$bin\"; \"$bin\" --version 2>/dev/null | head -n 1; {check}fi; true"
             );
-            let res = self.hosts.exec_command(host, None, &probe).await;
-            let (installed, binary_path, version) = match res {
+            let (binary_path, version, logged_in, failed) = match self.hosts.exec_command(host, None, &probe).await {
                 Ok((0, out, _)) => {
-                    let mut bin = None;
-                    let mut ver = None;
-                    for line in out.lines() {
-                        if let Some(b) = line.strip_prefix("BIN:") {
-                            bin = Some(b.trim().to_string());
-                        } else if !line.trim().is_empty() && ver.is_none() {
-                            ver = Some(line.trim().to_string());
-                        }
-                    }
-                    (bin.is_some(), bin, ver)
+                    let (bin, ver, auth) = parse_probe(&out);
+                    (bin, ver, auth, None)
                 }
-                _ => (false, None, None),
+                Ok((code, _, err)) => (None, None, false, Some(format!("exit {code} {}", err.lines().next().unwrap_or("")))),
+                Err(e) => (None, None, false, Some(e)),
             };
+            let installed = binary_path.is_some();
 
             let (install_hint, login_hint) = match kind {
                 AgentKind::Agy => (
@@ -291,16 +308,17 @@ impl AgentBackend for SystemAgentBackend {
                 host_id: host.id.clone(),
                 installed,
                 version,
-                logged_in: installed,
+                logged_in,
                 account_hint: installed.then(|| "已偵測官方 CLI".into()),
                 models: vec![],
                 binary_path,
-                detail: if installed {
-                    "已安裝，可透過精靈確認登入或直接派發任務".into()
-                } else {
-                    "這台主機尚未安裝此工具".into()
+                install_hint: (!installed && failed.is_none()).then_some(install_hint.unwrap()),
+                detail: match failed {
+                    Some(e) => format!("沒有檢查到，請確認連線後重試：{e}"),
+                    None if logged_in => "已安裝並登入".into(),
+                    None if installed => "已安裝，登入狀態未確認".into(),
+                    None => "這台主機尚未安裝此工具".into(),
                 },
-                install_hint: (!installed).then_some(install_hint.unwrap()),
                 login_hint,
             });
         }
@@ -324,7 +342,7 @@ impl AgentBackend for SystemAgentBackend {
         LoginGuidance {
             kind: cli.into(),
             host_id: host.id.clone(),
-            started: true,
+            started: false,
             verification_url: None,
             device_code: None,
             command_preview,
@@ -339,6 +357,9 @@ impl AgentBackend for SystemAgentBackend {
         context_bundle: &str,
         injected_labels: Vec<String>,
     ) -> Result<AgentRunResponse, String> {
+        if req.work_dir.trim().is_empty() {
+            return Err("請先選工作資料夾".into());
+        }
         let full_prompt = if context_bundle.is_empty() {
             req.prompt.clone()
         } else {
@@ -384,21 +405,29 @@ impl AgentBackend for SystemAgentBackend {
             ));
         }
 
-        let diff_preview = self
-            .hosts
-            .git_diff(host, &req.work_dir)
-            .await
-            .unwrap_or_default();
-        let status = self.hosts.git_status(host, &req.work_dir).await.ok();
-        let changed_files = status
-            .map(|s| s.files.into_iter().map(|f| f.path).collect())
-            .unwrap_or_default();
+        // no diff because nothing changed and no diff because nobody could look are not the same
+        let mut summary = format!("{} 已執行完畢，請檢視下方輸出與變更差異。", req.kind.display_name());
+        let diff_preview = match self.hosts.git_diff(host, &req.work_dir).await {
+            Ok(d) => d,
+            Err(e) => format!("沒有讀到變更：{e}"),
+        };
+        let changed_files = match self.hosts.git_status(host, &req.work_dir).await {
+            Ok(s) if s.is_repo => s.files.into_iter().map(|f| f.path).collect(),
+            Ok(_) => {
+                summary = format!("{} 已執行完畢。這個資料夾不是 git 倉庫，無法列出改了哪些檔案。", req.kind.display_name());
+                Vec::new()
+            }
+            Err(e) => {
+                summary = format!("{} 已執行完畢，但讀不到改了哪些檔案（{e}），請自己查看。", req.kind.display_name());
+                Vec::new()
+            }
+        };
 
         Ok(AgentRunResponse {
             session_id: format!("agt_{}", chrono::Utc::now().timestamp()),
             kind: req.kind,
             host_id: host.id.clone(),
-            summary: format!("{} 已完成任務，請檢視下方輸出與變更差異。", req.kind.display_name()),
+            summary,
             injected_context: injected_labels,
             stdout,
             diff_preview,
@@ -439,5 +468,24 @@ mod tests {
         assert!(ctx.contains("DATA_SEG_BENCH"));
         assert!(ctx.contains("/fastdata/cache/seg_bench_v2"));
         assert!(ctx.contains("Boundary Loss"));
+    }
+
+    #[test]
+    fn logged_in_only_when_the_cli_said_so() {
+        assert_eq!(parse_probe("BIN:/b/claude\n2.1\n"), (Some("/b/claude".into()), Some("2.1".into()), false));
+        assert!(parse_probe("BIN:/b/codex\n1\nAUTH:ok\n").2);
+        assert_eq!(parse_probe("noise\n"), (None, None, false));
+    }
+
+    #[tokio::test]
+    async fn an_unreached_host_has_no_missing_tools_and_no_folder_means_no_run() {
+        let agents = SystemAgentBackend::new(Arc::new(lb_ssh::SystemHostBackend::with_ssh_dir("unused".into())));
+        let mut host = lb_core::fake::sample_hosts()[1].clone();
+        host.address = String::new();
+        for a in agents.detect_agents(&host).await {
+            assert!(!a.logged_in && a.install_hint.is_none() && a.detail.contains("沒有檢查到"), "{a:?}");
+        }
+        let req = AgentRunRequest { kind: AgentKind::Claude, host_id: host.id.clone(), study_id: None, work_dir: " ".into(), prompt: "x".into(), safety_mode: AgentSafetyMode::PlanReadOnly, include_plan: false, include_data_paths: false, include_prev_delta: false, model: None };
+        assert!(agents.run_agent(&host, &req, "", vec![]).await.is_err());
     }
 }

@@ -4,6 +4,8 @@
 //! `nvidia-smi`) with strict argv separation and timeouts. Never writes SSH keys
 //! inside a git work tree, and never modifies dataset folders during verification.
 
+mod jobs;
+
 use async_trait::async_trait;
 use lb_core::jobs::{JobSpec, JobStatus};
 use lb_core::traits::HostBackend;
@@ -312,38 +314,39 @@ pub fn parse_ssh_config_entries(raw: &str) -> Vec<SshConfigEntry> {
 }
 
 /// Read local `~/.ssh/config` (and non-managed `~/.ssh/config.d/*.conf`) strictly locally.
-pub fn read_local_ssh_config_entries() -> Vec<SshConfigEntry> {
+pub fn read_local_ssh_config_entries() -> Result<Vec<SshConfigEntry>, String> {
     let Some(home) = dirs::home_dir() else {
-        return Vec::new();
+        return Err("找不到家目錄".into());
     };
-    let ssh_dir = home.join(".ssh");
+    read_ssh_config_dir(&home.join(".ssh"))
+}
+
+fn read_ssh_config_dir(ssh_dir: &Path) -> Result<Vec<SshConfigEntry>, String> {
+    let fail = |p: &Path, e: std::io::Error| format!("讀不到 {}：{e}。請檢查權限與內容", p.display());
+    let mut files = vec![ssh_dir.join("config")];
+    match std::fs::read_dir(ssh_dir.join("config.d")) {
+        Ok(rd) => {
+            let mut more: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()) != Some("lorelab.conf"))
+                .collect();
+            more.sort();
+            files.append(&mut more);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(&ssh_dir.join("config.d"), e)),
+    }
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    let mut push_file = |path: &Path| {
-        if let Ok(raw) = std::fs::read_to_string(path) {
-            for e in parse_ssh_config_entries(&raw) {
-                if seen.insert(e.alias.clone()) {
-                    out.push(e);
-                }
-            }
-        }
-    };
-    push_file(&ssh_dir.join("config"));
-    if let Ok(rd) = std::fs::read_dir(ssh_dir.join("config.d")) {
-        let mut files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.file_name().and_then(|n| n.to_str()) != Some("lorelab.conf")
-            })
-            .collect();
-        files.sort();
-        for f in files {
-            push_file(&f);
+    for path in files {
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => out.extend(parse_ssh_config_entries(&raw).into_iter().filter(|e| seen.insert(e.alias.clone()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(fail(&path, e)),
         }
     }
-    out
+    Ok(out)
 }
 
 /// Generate clean managed SSH config content for `~/.ssh/config.d/lorelab.conf`.
@@ -598,6 +601,7 @@ impl HostBackend for SystemHostBackend {
     async fn diagnose_host(&self, host: &HostConfig) -> DiagnosticReport {
         let now = chrono::Utc::now().to_rfc3339();
         let mut steps = Vec::new();
+        let mut connected = true;
 
         if host.kind == HostKind::LocalMac {
             steps.push(DiagnosticStep {
@@ -623,6 +627,7 @@ impl HostBackend for SystemHostBackend {
                 .run_on_host(host, "echo ok", CMD_TIMEOUT)
                 .await
                 .is_ok_and(|(c, out, _)| c == 0 && out.trim() == "ok");
+            connected = ssh_ok;
 
             let direct_tcp_ok = if ssh_ok {
                 true
@@ -722,6 +727,13 @@ impl HostBackend for SystemHostBackend {
             fix_hint: (!tools_ok).then(|| "建議安裝 git 與 rsync".into()),
         });
 
+        if !connected {
+            for step in steps.iter_mut().filter(|s| matches!(s.id.as_str(), "fs" | "tmux" | "tools")) {
+                step.detail = "連不上，沒有檢查".into();
+                step.fix_hint = Some("先讓 SSH 連線通過，再檢查一次".into());
+            }
+        }
+
         let all_ok = steps.iter().all(|s| s.ok);
         DiagnosticReport {
             host_id: host.id.clone(),
@@ -817,10 +829,15 @@ impl HostBackend for SystemHostBackend {
 
         let main_cfg = self.ssh_dir.join("config");
         let include_line = "Include config.d/lorelab.conf";
-        let existing = std::fs::read_to_string(&main_cfg).unwrap_or_default();
+        let existing = match std::fs::read_to_string(&main_cfg) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("讀不到 ~/.ssh/config：{e}。沒有改它，請先修好這個檔案")),
+        };
         if !existing.lines().any(|l| l.trim() == include_line) {
             if main_cfg.exists() {
-                let _ = std::fs::copy(&main_cfg, self.ssh_dir.join("config.lorelab.bak"));
+                std::fs::copy(&main_cfg, self.ssh_dir.join("config.lorelab.bak"))
+                    .map_err(|e| format!("無法備份 ~/.ssh/config：{e}。沒有改它"))?;
             }
             let updated = format!("{include_line}\n\n{existing}");
             std::fs::write(&main_cfg, updated).map_err(|e| format!("無法更新 ~/.ssh/config：{e}"))?;
@@ -855,7 +872,7 @@ impl HostBackend for SystemHostBackend {
 
         let pq = shell_quote_path(path);
         let cmd = format!(
-            "cd {pq} && for f in * .[!.]*; do [ -e \"$f\" ] || continue; if [ -d \"$f\" ]; then printf 'D\\t%s\\n' \"$f\"; else printf 'F\\t%s\\n' \"$f\"; fi; done"
+            "cd {pq} && test -r . && for f in * .[!.]*; do [ -e \"$f\" ] || continue; if [ -d \"$f\" ]; then printf 'D\\t%s\\n' \"$f\"; else printf 'F\\t%s\\n' \"$f\"; fi; done"
         );
         let (code, out, err) = self.run_on_host(host, &cmd, CMD_TIMEOUT).await?;
         if code != 0 {
@@ -900,18 +917,28 @@ impl HostBackend for SystemHostBackend {
     }
 
     async fn read_file(&self, host: &HostConfig, path: &str) -> Result<String, String> {
+        const MAX: usize = 2 * 1024 * 1024;
+        let too_big = || "檔案超過 2 MB，不直接在編輯器載入全文".to_string();
+        // a half-read or re-encoded file would be saved back over the original
+        let binary = || format!("{path} 不是 UTF-8 文字檔，不在編輯器開啟");
         if host.kind == HostKind::LocalMac {
             let p = self.expand_tilde(path);
             let bytes = std::fs::read(&p).map_err(|e| format!("無法讀取 {path}：{e}"))?;
-            if bytes.len() > 2 * 1024 * 1024 {
-                return Err("檔案超過 2 MB，不直接在編輯器載入全文".into());
+            if bytes.len() > MAX {
+                return Err(too_big());
             }
-            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+            return String::from_utf8(bytes).map_err(|_| binary());
         }
-        let cmd = format!("head -c 2097152 {}", shell_quote_path(path));
+        let cmd = format!("head -c {} {}", MAX + 1, shell_quote_path(path));
         let (code, out, err) = self.run_on_host(host, &cmd, CMD_TIMEOUT).await?;
         if code != 0 {
             return Err(format!("無法讀取遠端檔案：{err}"));
+        }
+        if out.contains('\u{FFFD}') {
+            return Err(binary());
+        }
+        if out.len() > MAX {
+            return Err(too_big());
         }
         Ok(out)
     }
@@ -966,12 +993,17 @@ impl HostBackend for SystemHostBackend {
             return Ok(vec![]);
         }
         let root_q = shell_quote_path(root);
+        let q = shell_quote(query);
+        // exit 1 = nothing found; more than that with nothing to show = the search failed
         let script = format!(
-            "if command -v rg >/dev/null 2>&1; then rg -n --max-count 40 -F {} {root_q} 2>/dev/null; else grep -rn -F {} {root_q} 2>/dev/null | head -n 40; fi",
-            shell_quote(query),
-            shell_quote(query),
+            "test -e {root_q} || exit 4; if command -v rg >/dev/null 2>&1; then out=$(rg -n --max-count 40 -F -- {q} {root_q} 2>/dev/null); else out=$(grep -rn -F -- {q} {root_q} 2>/dev/null); fi; rc=$?; [ $rc -le 1 ] || [ -n \"$out\" ] || exit $rc; printf '%s\\n' \"$out\" | head -n 50"
         );
-        let (_, out, _) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
+        let (code, out, err) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
+        match code {
+            0 => {}
+            4 => return Err(format!("找不到資料夾 {root}")),
+            _ => return Err(format!("搜尋失敗，請確認連線與資料夾權限（exit {code}）{}", err.trim())),
+        }
         let mut hits = Vec::new();
         for line in out.lines().take(50) {
             let mut parts = line.splitn(3, ':');
@@ -993,22 +1025,28 @@ impl HostBackend for SystemHostBackend {
             repo_dir.to_string()
         };
         let script = format!(
-            "cd {} && git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; \
-             git branch --show-current; git rev-parse --short HEAD 2>/dev/null || echo none; \
+            "command -v git >/dev/null 2>&1 || exit 5; cd {} || exit 4; git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; \
+             echo \"$(git branch --show-current)\"; git rev-parse --short --verify -q HEAD || echo none; \
              echo __ST__; git status --porcelain",
             shell_quote_path(&dir)
         );
-        let (code, out, _) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
-        if code != 0 {
-            return Ok(GitStatusReport {
-                is_repo: false,
-                branch: String::new(),
-                head_sha: String::new(),
-                dirty: false,
-                ahead: 0,
-                behind: 0,
-                files: vec![],
-            });
+        let (code, out, err) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
+        match code {
+            0 => {}
+            3 => {
+                return Ok(GitStatusReport {
+                    is_repo: false,
+                    branch: String::new(),
+                    head_sha: String::new(),
+                    dirty: false,
+                    ahead: 0,
+                    behind: 0,
+                    files: vec![],
+                });
+            }
+            4 => return Err(format!("找不到資料夾 {repo_dir}")),
+            5 => return Err(format!("「{}」沒有安裝 git", host.name)),
+            _ => return Err(format!("讀不到 git 狀態，請確認連線：{}", err.trim())),
         }
         let mut lines = out.lines();
         let branch = lines.next().unwrap_or("").trim().to_string();
@@ -1044,8 +1082,11 @@ impl HostBackend for SystemHostBackend {
         } else {
             repo_dir.to_string()
         };
-        let script = format!("cd {} && git diff | head -c 100000", shell_quote_path(&dir));
-        let (_, out, _) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
+        let script = format!("cd {} && git rev-parse --git-dir >/dev/null && git diff | head -c 100000", shell_quote_path(&dir));
+        let (code, out, err) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
+        if code != 0 {
+            return Err(format!("讀不到變更，請確認連線與資料夾：{}", err.trim()));
+        }
         Ok(out)
     }
 
@@ -1058,23 +1099,26 @@ impl HostBackend for SystemHostBackend {
         if message.trim().is_empty() {
             return Err("請輸入提交說明".into());
         }
-        let diff = self.git_diff(host, repo_dir).await.unwrap_or_default();
-        if lore_gitsync::vcs::secret_like(&diff).is_some() {
-            return Err("安全防護：變更內容疑似包含金鑰或 Token，已阻止提交".into());
-        }
         let dir = if host.kind == HostKind::LocalMac {
             self.expand_tilde(repo_dir).to_string_lossy().into_owned()
         } else {
             repo_dir.to_string()
         };
-        let script = format!(
-            "cd {} && git add -A && git commit -m {} && git rev-parse --short HEAD",
-            shell_quote_path(&dir),
-            shell_quote(message.trim())
-        );
+        let cd = format!("cd {}", shell_quote_path(&dir));
+        // staged first, so that new files are looked at too
+        let (code, diff, err) = self.run_on_host(host, &format!("{cd} && git add -A && git diff --cached"), CMD_TIMEOUT).await?;
+        if code != 0 {
+            return Err(format!("提交失敗，什麼都沒提交：{}", err.trim()));
+        }
+        if lore_gitsync::vcs::secret_like(&diff).is_some() {
+            let (code, _, _) = self.run_on_host(host, &format!("{cd} && git reset -q"), CMD_TIMEOUT).await?;
+            let staged = if code == 0 { "" } else { "（變更仍在暫存區，請執行 git reset）" };
+            return Err(format!("安全防護：變更內容疑似包含金鑰或 Token，已阻止提交{staged}"));
+        }
+        let script = format!("{cd} && git commit -m {} && git rev-parse --short HEAD", shell_quote(message.trim()));
         let (code, out, err) = self.run_on_host(host, &script, CMD_TIMEOUT).await?;
         if code != 0 {
-            return Err(format!("提交失敗：{err}"));
+            return Err(format!("提交失敗：{}", format!("{}\n{}", out.trim(), err.trim()).trim()));
         }
         let sha = out.lines().last().unwrap_or("").trim();
         Ok(format!("已建立版本快照 {sha}"))
@@ -1091,8 +1135,10 @@ impl HostBackend for SystemHostBackend {
         if code != 0 {
             return Err(format!("推送失敗：{err}"));
         }
-        Ok(if out.trim().is_empty() {
-            "已推送至遠端 GitHub".into()
+        Ok(if err.contains("Everything up-to-date") {
+            "沒有新的提交可推送".into()
+        } else if out.trim().is_empty() {
+            "已推送".into()
         } else {
             out.trim().to_string()
         })
@@ -1115,7 +1161,9 @@ impl HostBackend for SystemHostBackend {
             }
             None => command.to_string(),
         };
-        self.run_on_host(host, &script, Duration::from_secs(30)).await
+        self.run_on_host(host, &script, Duration::from_secs(30))
+            .await
+            .map_err(|e| if e.contains("逾時") { "超過 30 秒，已中斷；長時間的實驗請用「啟動實驗」".into() } else { e })
     }
 
     async fn verify_dataset_path(
@@ -1129,30 +1177,34 @@ impl HostBackend for SystemHostBackend {
             path.to_string()
         };
         // Strictly read-only manifest check: count + total size + top-level entries hash.
-        let pq = shell_quote_path(&p);
+        // The trailing slash follows a linked folder.
+        let pq = format!("{}/", shell_quote_path(&p));
         let script = format!(
             "test -d {pq} || exit 2; \
-             cnt=$(find {pq} -type f 2>/dev/null | wc -l | tr -d ' '); \
-             sz=$(du -sk {pq} 2>/dev/null | awk '{{print $1}}'); \
-             ls -1 {pq} 2>/dev/null | head -n 50; echo \"__META__:$cnt:$sz\"",
+             cnt=$( {{ find {pq} -type f 2>/dev/null; echo \"__RC__ $?\"; }} | awk '/^__RC__ /{{rc=$2; next}} {{n++}} END {{ if (rc != 0) print \"?\"; else print n+0 }}'); \
+             [ \"$cnt\" != '?' ] || exit 4; \
+             sz=$(du -sk {pq} 2>/dev/null) || exit 4; sz=$(echo \"$sz\" | awk '{{print $1}}'); \
+             names=$(LC_ALL=C ls -1 {pq}) || exit 4; [ -z \"$names\" ] || printf '%s\\n' \"$names\" | head -n 50; \
+             echo \"__META__:$cnt:$sz\"",
         );
-        let (code, out, _) = self.run_on_host(host, &script, Duration::from_secs(30)).await?;
-        if code != 0 {
-            return Err(format!("找不到資料集路徑：{path}"));
+        let (code, out, err) = self.run_on_host(host, &script, Duration::from_secs(30)).await?;
+        match code {
+            0 => {}
+            2 => return Err(format!("找不到資料集路徑：{path}")),
+            4 => return Err(format!("{path} 有讀不到的檔案，請檢查權限後再驗證")),
+            _ => return Err(format!("連不上「{}」，沒有驗證：{}", host.name, err.trim())),
         }
-        let mut count = 0u64;
-        let mut bytes = 0u64;
+        let mut totals = None;
         let mut hasher = Sha256::new();
         for line in out.lines() {
             if let Some(meta) = line.strip_prefix("__META__:") {
-                let mut parts = meta.split(':');
-                count = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                bytes = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) * 1024;
+                totals = meta.split_once(':').and_then(|(c, k)| Some((c.parse::<u64>().ok()?, k.parse::<u64>().ok()? * 1024)));
             } else {
                 hasher.update(line.as_bytes());
                 hasher.update(b"\n");
             }
         }
+        let (count, bytes) = totals.ok_or_else(|| "算不出檔案數和大小，請再驗證一次".to_string())?;
         let digest = hex::encode(hasher.finalize());
         Ok((count, bytes, format!("sha256:{}", &digest[..12])))
     }
@@ -1165,8 +1217,8 @@ impl HostBackend for SystemHostBackend {
         to: &HostConfig,
         to_path: &str,
     ) -> Result<SyncPreview, String> {
-        let src = format_rsync_endpoint(from, from_path);
-        let dst = format_rsync_endpoint(to, to_path);
+        let src = self.sync_endpoint(from, from_path)?;
+        let dst = self.sync_endpoint(to, to_path)?;
         let preview_cmd = format!("rsync -avh --partial --info=progress2 {src}/ {dst}/");
         let (code, out, err) = self
             .run_local(
@@ -1179,15 +1231,20 @@ impl HostBackend for SystemHostBackend {
         if code != 0 {
             return Err(format!("同步預覽失敗（尚未傳輸任何檔案）：{err}"));
         }
+        if !out.to_ascii_lowercase().contains("files transferred:") {
+            return Err("看不懂 rsync 的預覽結果，沒有傳任何檔案".into());
+        }
         let (files, bytes) = parse_rsync_stats(&out);
         let dst_metrics = self.probe_metrics(to).await;
         let dest_free_bytes = match (dst_metrics.disk_total_gb, dst_metrics.disk_used_gb) {
             (Some(tot), Some(used)) => Some(((tot - used).max(0.0) * 1_073_741_824.0) as u64),
             _ => None,
         };
-        let fits = dest_free_bytes.is_none_or(|free| free > bytes + 1_073_741_824);
+        let fits = dest_free_bytes.is_some_and(|free| free > bytes + 1_073_741_824);
         let mut warnings = Vec::new();
-        if !fits {
+        if dest_free_bytes.is_none() {
+            warnings.push("讀不到目標主機的剩餘空間，請自己確認放得下。".into());
+        } else if !fits {
             warnings.push("目標主機剩餘磁碟空間不足，請先釋放快取或更換目標路徑。".into());
         }
         Ok(SyncPreview {
@@ -1212,8 +1269,8 @@ impl HostBackend for SystemHostBackend {
         to: &HostConfig,
         to_path: &str,
     ) -> Result<String, String> {
-        let src = format_rsync_endpoint(from, from_path);
-        let dst = format_rsync_endpoint(to, to_path);
+        let src = self.sync_endpoint(from, from_path)?;
+        let dst = self.sync_endpoint(to, to_path)?;
         let (code, out, err) = self
             .run_local(
                 "rsync",
@@ -1233,16 +1290,30 @@ impl HostBackend for SystemHostBackend {
         ))
     }
 
-    async fn start_job(&self, _host: &HostConfig, _job: &JobSpec) -> Result<(), String> {
-        Err("還沒有".into())
+    async fn start_job(&self, host: &HostConfig, job: &JobSpec) -> Result<(), String> {
+        self.job_start(host, job).await
     }
 
-    async fn job_status(&self, _host: &HostConfig, _id: &str, _lines: usize) -> Result<JobStatus, String> {
-        Err("還沒有".into())
+    async fn job_status(&self, host: &HostConfig, id: &str, lines: usize) -> Result<JobStatus, String> {
+        self.job_read(host, id, lines).await
     }
 
-    async fn stop_job(&self, _host: &HostConfig, _id: &str) -> Result<(), String> {
-        Err("還沒有".into())
+    async fn stop_job(&self, host: &HostConfig, id: &str) -> Result<(), String> {
+        self.job_stop(host, id).await
+    }
+}
+
+impl SystemHostBackend {
+    /// An rsync end. rsync runs without a shell here, so a local `~` is expanded first.
+    fn sync_endpoint(&self, host: &HostConfig, path: &str) -> Result<String, String> {
+        if path.trim().trim_end_matches('/').is_empty() {
+            return Err("請填資料夾路徑（不能是空的或根目錄）".into());
+        }
+        if host.kind == HostKind::LocalMac {
+            let p = self.expand_tilde(path.trim()).to_string_lossy().into_owned();
+            return Ok(format_rsync_endpoint(host, &p));
+        }
+        Ok(format_rsync_endpoint(host, path))
     }
 }
 
@@ -1323,5 +1394,53 @@ Host gpu-box
         let backend = SystemHostBackend::with_ssh_dir(dir.path().join("keys"));
         let err = backend.generate_ssh_key("test_key", "ellrin").await.unwrap_err();
         assert!(err.contains("安全防護"));
+    }
+
+    fn gone() -> HostConfig {
+        HostConfig { address: String::new(), ..lb_core::fake::sample_hosts()[1].clone() }
+    }
+
+    #[tokio::test]
+    async fn a_host_nobody_reached_is_not_reported_as_empty_or_missing() {
+        let b = SystemHostBackend::with_ssh_dir("unused".into());
+        assert!(b.git_status(&gone(), "~").await.is_err());
+        assert!(b.git_diff(&gone(), "~").await.is_err());
+        assert!(b.search_files(&gone(), "~", "x").await.is_err());
+        assert!(!b.verify_dataset_path(&gone(), "/d").await.unwrap_err().starts_with("找不到資料集路徑"));
+        let report = b.diagnose_host(&gone()).await;
+        assert!(report.steps.iter().filter(|s| s.id != "tcp" && s.id != "ssh").all(|s| !s.ok && s.detail.contains("沒有檢查")), "{report:?}");
+    }
+
+    #[tokio::test]
+    async fn local_reads_searches_and_commits_say_what_happened() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        let b = SystemHostBackend::with_ssh_dir(dir.path().join("ssh"));
+        let mac = lb_core::fake::sample_hosts()[0].clone();
+        std::fs::write(p("bin"), [0xff, 0xfe, 0]).unwrap();
+        assert!(b.read_file(&mac, &p("bin")).await.is_err());
+        assert!(b.search_files(&mac, &p("nowhere"), "x").await.is_err());
+        assert!(b.search_files(&mac, &p(""), "zzz-not-there").await.unwrap().is_empty());
+        assert!(!b.git_status(&mac, &p("")).await.unwrap().is_repo);
+        assert!(b.git_status(&mac, &p("nowhere")).await.is_err());
+        assert!(b.git_diff(&mac, &p("")).await.is_err());
+        assert!(b.git_commit(&mac, &p(""), "x").await.is_err(), "not a repository");
+        std::fs::create_dir_all(p("data/sub")).unwrap();
+        std::fs::write(p("data/sub/a"), "a").unwrap();
+        std::os::unix::fs::symlink(p("data"), p("link")).unwrap();
+        assert_eq!(b.verify_dataset_path(&mac, &p("link")).await.unwrap().0, 1);
+        assert!(b.verify_dataset_path(&mac, &p("nowhere")).await.unwrap_err().starts_with("找不到資料集路徑"));
+        assert!(b.sync_endpoint(&mac, "/").is_err());
+        assert!(!b.sync_endpoint(&mac, "~/d").unwrap().starts_with('~'));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_ssh_config_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config"), [0xff, 0xfe]).unwrap();
+        let b = SystemHostBackend::with_ssh_dir(dir.path().to_path_buf());
+        assert!(b.sync_ssh_config(&[]).await.is_err());
+        assert_eq!(std::fs::read(dir.path().join("config")).unwrap(), [0xff, 0xfe]);
+        assert!(read_ssh_config_dir(dir.path()).is_err());
     }
 }

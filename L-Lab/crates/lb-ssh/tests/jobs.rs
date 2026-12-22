@@ -59,7 +59,6 @@ impl Drop for T {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn a_job_runs_in_its_folder_with_its_words_and_leaves_its_results() {
     let Some(t) = T::new("ok") else { return };
     let cmd = "pwd; echo \"$GREETING\"; echo oops >&2; echo '{\"dice\": 0.912, \"note\": \"x\"}' > \"$LORELAB_OUT/metrics.json\"; for i in 1 2 3; do echo line $i; done";
@@ -75,7 +74,6 @@ async fn a_job_runs_in_its_folder_with_its_words_and_leaves_its_results() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn it_goes_on_without_the_app_and_a_failure_is_a_failure() {
     let Some(t) = T::new("on") else { return };
     // `backend()` is made anew for every call: nothing is kept in the app
@@ -88,7 +86,6 @@ async fn it_goes_on_without_the_app_and_a_failure_is_a_failure() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn a_lost_session_is_an_interruption_and_stop_gives_time_to_save() {
     let Some(t) = T::new("lost") else { return };
     t.backend().start_job(&t.host, &t.job("lost", "echo here; sleep 60")).await.unwrap();
@@ -105,7 +102,6 @@ async fn a_lost_session_is_an_interruption_and_stop_gives_time_to_save() {
 }
 
 #[tokio::test]
-#[ignore = "package L-Lab"]
 async fn what_cannot_start_is_refused() {
     let Some(t) = T::new("no") else { return };
     let b = t.backend();
