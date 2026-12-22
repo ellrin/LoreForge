@@ -65,6 +65,7 @@ import {
   resolveObjective,
 } from "./objectiveResolver";
 import { BUILDING_STAGES, type TacticalStepDef } from "./stageCatalog";
+import { useMarginNotes } from "./useMarginNotes";
 import { useWorld, type Command } from "./useWorld";
 import { loreVoice } from "./voicePlayer";
 
@@ -328,14 +329,7 @@ export function ModularApp() {
   const [equippedOutfitId, setEquippedOutfitId] = useState<string>("academy-cadet");
   const [socraticCount, setSocraticCount] = useState<number>(3);
   const [talkedTerms, setDecodedTerms] = useState<string[]>([]);
-  const [marginNotes, setMarginNotes] = useState<Record<string, string>>(() => {
-    try {
-      const raw = window.localStorage.getItem("lore-course-margin-notes");
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [marginNotes, changeMarginNote] = useMarginNotes(setToast);
 
   // The course list lives on the server; this computer's copy is what shows while it is away.
   const courseSaving = useRef<"loading" | "ready">("loading");
@@ -1406,18 +1400,6 @@ export function ModularApp() {
     setOverlay("console");
   };
 
-  const handleChangeMarginNote = (text: string) => {
-    setMarginNotes((prev) => {
-      const next = { ...prev, [districtId]: text };
-      try {
-        window.localStorage.setItem("lore-course-margin-notes", JSON.stringify(next));
-      } catch {
-        // ignore quota error
-      }
-      return next;
-    });
-  };
-
   useEffect(() => {
     window.__MODULAR_WORLD__ = {
       setView: (v) => setView(v),
@@ -1639,7 +1621,7 @@ export function ModularApp() {
           decodedTermIds={decodedTerms}
           farBridges={DISTRICT_FAR_BRIDGES[districtId] ?? []}
           marginNote={marginNotes[districtId] ?? ""}
-          onChangeMarginNote={handleChangeMarginNote}
+          onChangeMarginNote={(text) => changeMarginNote(districtId, text)}
           onClose={() => setOverlay("none")}
         />
       )}

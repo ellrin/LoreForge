@@ -2,6 +2,8 @@
 //! (find reviews → the learner ticks one to three → a syllabus in five acts → they approve it).
 //! A stage's lesson is written from the course's papers the first time it is opened.
 
+use std::collections::BTreeMap;
+
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::Json;
@@ -24,6 +26,7 @@ type R = Result<Json<Value>, Fail>;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/courses/mine", get(mine_get).put(mine_put))
+        .route("/api/courses/margin-notes", get(margin_get).put(margin_put))
         .route("/api/courses/{id}", get(course_get))
         .route("/api/courses/{id}/stages/{stage}/lesson", post(stage_lesson))
         .route("/api/courses/{id}/look", get(look_get).put(look_put).post(look_draft).delete(look_undo))
@@ -105,6 +108,36 @@ async fn mine_get(State(st): State<AppState>) -> Json<Value> {
 async fn mine_put(State(st): State<AppState>, Json(v): Json<Value>) -> R {
     let list = v["districts"].as_array().filter(|a| a.len() <= 200 && a.iter().all(|d| d["id"].as_str().is_some_and(valid_id))).ok_or_else(|| bad("課程清單的格式不對"))?;
     st.store.write_json(&format!("players/{}/districts.json", st.member_id), list).map_err(|e| Fail(StatusCode::INTERNAL_SERVER_ERROR, format!("課程清單沒有存下來：{e}")))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn margin_file(st: &AppState) -> Result<(String, BTreeMap<String, String>), Fail> {
+    let rel = format!("players/{}/margin-notes.json", st.member_id);
+    let kept = if st.store.root().join(&rel).exists() {
+        st.store.read_json(&rel).map_err(|e| Fail(StatusCode::INTERNAL_SERVER_ERROR, format!("邊註讀不出來，檔案沒有動：{e}")))?
+    } else {
+        BTreeMap::new()
+    };
+    Ok((rel, kept))
+}
+
+/// The learner's own note in the manual, one per course.
+async fn margin_get(State(st): State<AppState>) -> R {
+    Ok(Json(json!({ "notes": margin_file(&st)?.1 })))
+}
+
+/// Changes the notes that are sent and keeps the others; an empty one is removed.
+async fn margin_put(State(st): State<AppState>, Json(v): Json<Value>) -> R {
+    let new: BTreeMap<String, String> = serde_json::from_value(v["notes"].clone()).map_err(|_| bad("邊註的格式不對"))?;
+    if new.len() > 200 || new.iter().any(|(id, t)| !valid_id(id) || t.len() > 100_000) {
+        return Err(bad("邊註太長，或課程名稱不對"));
+    }
+    let lock = st.writing.lock().unwrap().entry("margin-notes".into()).or_default().clone();
+    let _one = lock.lock().await;
+    let (rel, mut notes) = margin_file(&st)?;
+    notes.extend(new);
+    notes.retain(|_, t| !t.trim().is_empty());
+    st.store.write_json(&rel, &notes).map_err(|e| Fail(StatusCode::INTERNAL_SERVER_ERROR, format!("邊註沒有存下來：{e}")))?;
     Ok(Json(json!({ "ok": true })))
 }
 

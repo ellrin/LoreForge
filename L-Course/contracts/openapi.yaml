@@ -74,6 +74,11 @@ paths:
       summary: "The learner's own courses on the map"
     put:
       summary: "The learner's own courses on the map"
+  /api/courses/margin-notes:
+    get:
+      summary: "The learner's own note per course"
+    put:
+      summary: "Change the notes sent, keep the others; an empty one is removed"
   /api/courses/{id}:
     get:
       summary: "One course with its syllabus"

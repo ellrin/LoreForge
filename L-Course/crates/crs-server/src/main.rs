@@ -21,13 +21,17 @@ async fn main() {
     }
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let home = lore_home::Home::discover(&manifest_dir);
+    let mut home = lore_home::Home::discover(&manifest_dir);
+    // trying things out never touches the learner's own data
+    if mock_mode && std::env::var_os("LOREFORGE_PRIVATE").is_none_or(|v| v.is_empty()) {
+        home.private = Some(std::env::temp_dir().join("l-course-mock"));
+    }
     let store_dir = home
         .seed_app("LoreCourse")
         .ok()
         .flatten()
         .or_else(|| home.app_dir("LoreCourse"))
-        .unwrap_or_else(|| PathBuf::from(".tmp-course-data"));
+        .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("LoreCourse"));
     let member_id = home
         .prefs()
         .profile
@@ -40,12 +44,13 @@ async fn main() {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("LoreForge/course/logs");
 
+    let data = store_dir.clone();
     let state = AppState::new(store_dir, packs_dir, log_dir, member_id, mock_mode).with_home(home);
     crs_server::start_background(&state);
     let app = build_router(state);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind 127.0.0.1");
-    println!("L-Course server listening on http://{addr} (mock={mock_mode})");
+    println!("L-Course server listening on http://{addr} (mock={mock_mode}), data in {}", data.display());
     if !mock_mode {
         lore_home::ports::register("crs", port);
     }

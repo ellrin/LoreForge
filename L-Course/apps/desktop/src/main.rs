@@ -83,7 +83,7 @@ fn main() {
                     .ok()
                     .flatten()
                     .or_else(|| home.app_dir("LoreCourse"))
-                    .unwrap_or_else(|| repo_app.join("../private/LoreCourse")),
+                    .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("LoreCourse")),
             };
             let member_id = home
                 .prefs()

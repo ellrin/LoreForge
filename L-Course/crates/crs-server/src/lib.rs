@@ -1411,6 +1411,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn margin_notes_keep_the_others_and_never_overwrite_a_broken_file() {
+        let dir = TempDir::new().unwrap();
+        let app = build_router(AppState::new(dir.path().into(), dir.path().into(), dir.path().join("logs"), "ellrin".into(), true));
+        let put = |v: Value| app.clone().oneshot(Request::put("/api/courses/margin-notes").header("content-type", "application/json").body(Body::from(v.to_string())).unwrap());
+        assert_eq!(put(json!({ "notes": { "a": "one", "b": "two" } })).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(put(json!({ "notes": { "b": " " } })).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(put(json!({ "notes": { "../x": "no" } })).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let file = dir.path().join("players/ellrin/margin-notes.json");
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({ "a": "one" }));
+        std::fs::write(&file, "{ broken").unwrap();
+        assert_eq!(put(json!({ "notes": { "a": "new" } })).await.unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    }
+
+    #[tokio::test]
     async fn lecture_auto_notes_persist_lore_markdown_and_generate_adaptive_quiz() {
         let dir = TempDir::new().unwrap();
         let app = build_router(AppState::new(

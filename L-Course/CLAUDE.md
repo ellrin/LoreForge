@@ -24,7 +24,7 @@ LoreForge 第 10 位成員：專職知識學習系統、3D 數位學院、受限
 
 ## 開發、測試與衛生規範
 
-- 啟動 Mock 伺服器（解鎖前端零等待開發）：`cargo run -p crs-server -- --mock --port 7910`
+- 啟動 Mock 伺服器（解鎖前端零等待開發）：`cargo run -p crs-server -- --mock --port 7910`（資料寫在系統暫存資料夾，不碰 `private/`）
 - 執行後端測試：`cargo test --offline`（全部測試限用 `tempfile::TempDir` 與合成資料 `ellrin`/`daidai`，絕不讀寫真實 `private/`）
 - 日誌輪轉上限：每日輪轉、保留 ≤ 7 天、總容量 ≤ 50 MB（寫於 OS 快取目錄，絕不進 repo）
 - 前端檢查：`cd web && npm run build && npm test`（在完整的 app 與暫存資料上跑；設定見 `web/scripts/app.mjs`）
