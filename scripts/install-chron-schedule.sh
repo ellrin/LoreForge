@@ -7,7 +7,7 @@
 #   scripts/install-chron-schedule.sh [選項]
 #
 # 選項：
-#   --skip-build   略過 release 編譯，直接寫入並載入排程
+#   --skip-build   略過 release 編譯，沿用上次安裝的執行檔
 #   --dry-run      只印出 plist，不寫檔、不載入、不編譯
 #   --uninstall    卸載並移除 LaunchAgent plist
 #   --status       查看 launchctl 狀態與最近紀錄
@@ -19,7 +19,9 @@ LABEL="com.loreforge.lorechron.due"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG_DIR="$HOME/Library/Caches/LoreForge/chron"
 LOG_FILE="$LOG_DIR/due.log"
-BIN="$REPO_DIR/L-Chron/target/release/lorechron-cli"
+# The job runs a copy outside the build folder: cleaning target/ must not stop it.
+BUILT="${CARGO_TARGET_DIR:-$REPO_DIR/L-Chron/target}/release/lorechron-cli"
+BIN="$HOME/Library/Application Support/LoreChron/bin/lorechron-cli"
 UID_NUM="$(id -u)"
 INTERVAL=900
 
@@ -131,10 +133,12 @@ if [[ "$ACTION" == "status" ]]; then
   exit 0
 fi
 
-# 找執行檔；沒有就編譯（--skip-build 時只提醒）
-if [[ ! -x "$BIN" && "$SKIP_BUILD" -eq 0 ]]; then
+# 編譯後複製到固定位置（--skip-build 時沿用上次安裝的執行檔）
+if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "正在編譯 lorechron-cli（release）..."
   cargo build --release --manifest-path "$REPO_DIR/L-Chron/Cargo.toml" -p ch-cli
+  mkdir -p "$(dirname "$BIN")"
+  cp "$BUILT" "$BIN.new" && mv "$BIN.new" "$BIN"
 elif [[ ! -x "$BIN" ]]; then
   echo "注意：找不到執行檔 ${BIN}（因為加了 --skip-build）；請先編譯再執行排程。" >&2
 fi

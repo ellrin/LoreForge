@@ -9,7 +9,7 @@
 #   --daily <HH:MM>          每日執行（24 小時制，例如 03:30）
 #   --idle-mins <N>          至少閒置 N 分鐘才執行（預設：20；0 表示不檢查）
 #   --hours <HH:MM-HH:MM>    只在這段本地時間內做事，時間一到就停（預設：03:00-06:00；可跨午夜，如 23:00-05:00）
-#   --skip-build             略過 release 編譯，直接寫入並載入排程
+#   --skip-build             略過 release 編譯，沿用上次安裝的執行檔
 #   --uninstall              卸載並移除 LaunchAgent plist
 #   --status                 查看 launchctl 狀態與最近紀錄
 #   -h, --help               顯示此說明
@@ -20,7 +20,9 @@ LABEL="com.loreforge.loreshelf.auto"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG_DIR="$HOME/Library/Caches/LoreForge/shelf"
 LOG_FILE="$LOG_DIR/auto.log"
-BIN="$REPO_DIR/L-Shelf/target/release/loreshelf-cli"
+# The job runs a copy outside the build folder: cleaning target/ must not stop it.
+BUILT="${CARGO_TARGET_DIR:-$REPO_DIR/L-Shelf/target}/release/loreshelf-cli"
+BIN="$HOME/Library/Application Support/LoreShelf/bin/loreshelf-cli"
 UID_NUM="$(id -u)"
 
 MODE="weekly"
@@ -213,6 +215,8 @@ fi
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "正在編譯 loreshelf-cli（release）..."
   cargo build --release --manifest-path "$REPO_DIR/L-Shelf/Cargo.toml" -p loreshelf-cli
+  mkdir -p "$(dirname "$BIN")"
+  cp "$BUILT" "$BIN.new" && mv "$BIN.new" "$BIN"
 elif [[ ! -x "$BIN" ]]; then
   echo "注意：找不到執行檔 ${BIN}（因為加了 --skip-build）；請先編譯再執行排程。" >&2
 fi
