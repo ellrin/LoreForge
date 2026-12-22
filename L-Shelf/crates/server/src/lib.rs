@@ -283,7 +283,7 @@ pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(std::net::Socke
     lore_home::ports::register(PORT_NAME, addr.port());
     watcher::spawn_background_watcher(shared.clone());
     let app = router(shared);
-    Ok((addr, async move { axum::serve(listener, app).await }))
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }
 
 async fn theme_css() -> impl IntoResponse {

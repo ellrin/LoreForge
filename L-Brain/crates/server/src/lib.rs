@@ -184,7 +184,7 @@ pub async fn bind(config: Config, kb: KnowledgeBase) -> std::io::Result<(SocketA
     reminders::spawn_scheduler(shared.clone());
     inbox::spawn_worker(shared.clone());
     let app = router(shared);
-    Ok((addr, async move { axum::serve(listener, app).await }))
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }
 
 #[cfg(test)]

@@ -15,6 +15,8 @@ pub mod findfile;
 #[cfg(feature = "web")]
 pub mod focus;
 #[cfg(feature = "web")]
+pub mod guard;
+#[cfg(feature = "web")]
 pub mod pageedit;
 pub mod permissions;
 #[cfg(feature = "web")]

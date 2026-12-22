@@ -4315,7 +4315,7 @@ pub async fn bind(
     let addr = listener.local_addr()?;
     let _ = BOUND_PORT.set(addr.port());
     let app = router(paths);
-    Ok((addr, async move { axum::serve(listener, app).await }))
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }
 
 #[cfg(test)]

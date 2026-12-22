@@ -501,7 +501,7 @@ pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(SocketAddr, imp
     let addr = listener.local_addr()?;
     *shared.port.lock().unwrap() = addr.port();
     let app = router(shared);
-    Ok((addr, async move { axum::serve(listener, app).await }))
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }
 
 pub(crate) fn session(s: &Shared, name: &str) -> Result<Arc<Mutex<Session>>, ApiError> {

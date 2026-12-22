@@ -281,5 +281,5 @@ pub async fn bind(shared: Shared, port: u16) -> std::io::Result<(std::net::Socke
         tokio::task::spawn_blocking(move || s.sync_index());
     }
     let app = router(shared);
-    Ok((addr, async move { axum::serve(listener, app).await }))
+    Ok((addr, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }

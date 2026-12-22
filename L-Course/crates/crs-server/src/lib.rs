@@ -260,13 +260,14 @@ pub fn build_router_with_assets(
         router = router.fallback_service(ServeDir::new(web_dir));
     }
 
-    router
+    let app = router
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store, must-revalidate"),
         ))
         .layer(cors)
-        .with_state(state)
+        .with_state(state);
+    lore_shell::guard::this_machine_only(app)
 }
 
 fn default_world() -> WorldManifest {

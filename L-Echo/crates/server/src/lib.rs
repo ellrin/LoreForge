@@ -221,7 +221,7 @@ pub async fn bind(config: Config, hook: Option<DesktopHook>) -> std::io::Result<
     let addr = listener.local_addr()?;
     let shared = AppState::system(config.home.clone(), config.web.clone(), hook);
     let app = router(shared.clone());
-    Ok((addr, shared, async move { axum::serve(listener, app).await }))
+    Ok((addr, shared, async move { axum::serve(listener, lore_shell::guard::this_machine_only(app)).await }))
 }
 
 #[cfg(test)]
